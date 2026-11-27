@@ -569,9 +569,6 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 					item.Year = year
 				}
 			}
-			if len(p.SubTitle) > 0 {
-				item.EpisodeTitle = p.SubTitle[0].Value
-			}
 			for _, category := range p.Category {
 				genre := strings.TrimSpace(category.Value)
 				if genre != "" && !slices.Contains(item.Genres, genre) {
@@ -595,6 +592,7 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 			if len(p.Rating) > 0 {
 				item.Rating = p.Rating[0].Value
 			}
+			applyXMLTVEpisode(&item, p)
 			g.Programmes = append(g.Programmes, Programme{ID: stableID(p.Channel, p.Start), ChannelID: p.Channel, Start: start, End: end, Item: item})
 		}
 	}

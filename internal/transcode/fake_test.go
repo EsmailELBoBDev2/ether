@@ -478,7 +478,11 @@ func (p *fakeProc) simulate(cmd Command, delay time.Duration, lastSeg, failAfter
 		case <-time.After(delay):
 		}
 		name := fmt.Sprintf(pattern, n)
-		if !p.publish(name, []byte(fmt.Sprintf("segment %d args-ss=%s input=%s", n, argValue(args, "-ss"), argValue(args, "-i")))) {
+		body := []byte(fmt.Sprintf("segment %d args-ss=%s input=%s", n, argValue(args, "-ss"), argValue(args, "-i")))
+		if strings.HasSuffix(name, ".m4s") {
+			body = testChunk(uint32(n+1), int64(n)*4*90000, 3750, 96, body)
+		}
+		if !p.publish(name, body) {
 			return
 		}
 		fmt.Fprintf(&list, "#EXTINF:4.000000,\n%s\n", filepath.Base(name))

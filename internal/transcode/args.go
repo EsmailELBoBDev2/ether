@@ -809,6 +809,11 @@ func buildCodecArgs(s runSpec) []string {
 					}
 				}
 				audioFilters = append(audioFilters, "noise=amount=0:drop='lt(pts*tb,"+dropAt+")'")
+			} else if container == ContainerFMP4 && (s.Protocol == "" || s.Protocol == core.ProtocolHLS) {
+				// Copied audio can carry priming before title zero (for
+				// example AAC in Matroska). Keep the shared video clock
+				// and drop packets whose decode time would wrap in tfdt.
+				audioFilters = append(audioFilters, "noise=amount=0:drop='lt(dts,0)'")
 			}
 			// The HLS muxer's nested MP4 writer does not auto-insert the
 			// ADTS-to-ASC filter. Preserve compressed audio while moving its
@@ -878,9 +883,10 @@ func buildCodecArgs(s runSpec) []string {
 				// already establishes its own exact sample grid.
 				filters = append(filters, fmt.Sprintf("aresample=%d:async=1", decisionAudioRate(d)))
 			}
-			if s.AdaptiveHLS && s.Start > 0 {
-				// A fresh AAC encoder can emit priming before the common cut.
-				// The preceding variant already owns those timestamps.
+			if s.AdaptiveHLS && (s.Start > 0 || container == ContainerFMP4) {
+				// A fresh AAC encoder emits priming before the common cut.
+				// At title zero it can wrap the unsigned MP4 decode time.
+				// Drop pre-cut packets while keeping each rung on the title clock.
 				args = append(args, "-bsf:a", fmt.Sprintf("noise=amount=0:drop='lt(pts*tb,%.9f)'", s.Start.Seconds()))
 			}
 			if s.AudioGainDB != 0 {

@@ -42,7 +42,7 @@ import {
   type BuiltinMetadataSource,
 } from "../lib/metadataSources";
 import { loadLocale, localized, rememberLocale, t, tn, tx } from "../i18n";
-import { api, apiFetch, newId, setToken } from "../lib/api";
+import { api, apiFetch, getToken, newId, setToken } from "../lib/api";
 import { usePageTitle } from "../lib/document-title";
 import { formatBytes } from "../lib/format";
 import type { DebridProvider, DiskInfo, EtherConfig, Indexer, UsenetProvider } from "../lib/types";
@@ -51,6 +51,7 @@ import { claimFailureMessage } from "./apps/plex-account";
 import { CachePresetCards, cachePresetKey, presetForFreeBytes } from "./cache/presets";
 import { ProwlarrImport } from "../components/ProwlarrImport";
 import { DEBRID_KINDS } from "./sources/Debrid";
+import { ProviderImportDrawer } from "./sources/ProviderImport";
 import { DEBRID_TOKEN_URL } from "./sources/cards";
 import { addonUrlHasDebridKey, isStremio, normalizeAddonUrl } from "./sources/Indexers";
 import { LanguageStep } from "./setup/LanguageStep";
@@ -446,6 +447,8 @@ export default function Setup() {
   const [frontends, setFrontends] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
+  const [providerImport, setProviderImport] = useState(false);
+  const pendingImports = useRef(new Set<string>());
   const [cacheRestartRequired, setCacheRestartRequired] = useState(false);
   const [skipped, setSkipped] = useState<Record<string, boolean>>(() => {
     try {
@@ -900,6 +903,25 @@ export default function Setup() {
     navigate("/server");
   };
 
+  async function readImportedProviders(draft: EtherConfig) {
+    if (!pendingImports.current.size) return draft;
+    const saved = await api.getConfig();
+    const usenet = (saved.usenet.providers ?? []).filter((p) => pendingImports.current.has(p.id));
+    const debrid = (saved.debrid?.providers ?? []).filter((p) => pendingImports.current.has(p.id));
+    const passed = (rows: { id: string }[]) =>
+      Object.fromEntries(rows.map(({ id }) => [id, { status: "ok" as const }]));
+    setProviderTests((tests) => ({ ...tests, ...passed(usenet) }));
+    setDebridTests((tests) => ({ ...tests, ...passed(debrid) }));
+    pendingImports.current.clear();
+    return {
+      ...draft,
+      usenet: { ...draft.usenet, providers: [...(draft.usenet.providers ?? []), ...usenet] },
+      debrid: draft.debrid
+        ? { ...draft.debrid, providers: [...(draft.debrid.providers ?? []), ...debrid] }
+        : saved.debrid,
+    };
+  }
+
   const next = async (opts?: { defer?: boolean; skipMetadata?: boolean }) => {
     setSaving(true);
     setError(null);
@@ -907,6 +929,7 @@ export default function Setup() {
       if (opts?.defer && (stepId === "sources" || stepId === "indexers")) {
         // Start the next page with saved settings; unfinished fields from the skipped page stay unsaved.
         const saved = await api.getConfig();
+        pendingImports.current.clear();
         setCfg(saved);
         setReadyMade(false);
         recordDeferred(stepId, true);
@@ -923,7 +946,8 @@ export default function Setup() {
         const status = await api.setupStatus();
         setServerSteps(Object.fromEntries(status.steps.map((item) => [item.id, item.complete])));
       }
-      let draft = cfg;
+      let draft = await readImportedProviders(cfg);
+      if (draft !== cfg) setCfg(draft);
       if (stepId === "catalog") {
         const catalog = { ...cfg.catalog };
         if (tmdbEnabled !== null) catalog.tmdbDisabled = !tmdbEnabled;
@@ -1395,6 +1419,19 @@ export default function Setup() {
 
       {stepId === "sources" ? (
         <div className="space-y-3">
+          {getToken() ? (
+            <Button variant="outline" disabled={saving} onClick={() => setProviderImport(true)}>
+              {t("Import")}
+            </Button>
+          ) : null}
+          <ProviderImportDrawer
+            open={providerImport}
+            onClose={() => setProviderImport(false)}
+            onImported={async (ids) => {
+              for (const id of ids) pendingImports.current.add(id);
+              setCfg(await readImportedProviders(cfg));
+            }}
+          />
           {debridSupported ? (
             <SourceChoice
               pressed={debrid.length > 0}

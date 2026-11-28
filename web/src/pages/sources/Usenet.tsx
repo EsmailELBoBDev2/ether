@@ -124,12 +124,14 @@ const DEFAULT_REPAIR: NonNullable<EtherConfig["usenet"]["repair"]> = {
 /** Usenet providers in priority order; each provider is edited in a drawer. */
 export function UsenetProviders({
   addNonce,
+  importVersion,
 }: {
+  importVersion?: number;
   /** Changes when the add gallery asks for a new provider. */
   addNonce?: number | null;
 } = {}) {
   const { dashboard, refreshDashboard } = useApp();
-  const config = useAsync(() => api.getConfig(), []);
+  const config = useAsync(() => api.getConfig(), [importVersion]);
   const seenAdd = useRef(0);
   const [repairDraft, setRepairDraft] = useState<NonNullable<
     EtherConfig["usenet"]["repair"]

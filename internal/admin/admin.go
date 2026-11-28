@@ -380,6 +380,7 @@ type Handler struct {
 	authLimit      *authLimiter
 	loginBodySlots chan struct{}
 	proxyHintNames proxyHintCache
+	imports        providerImports
 }
 
 // NewHandler builds the admin handler. It panics when Deps.Config is nil.
@@ -529,6 +530,9 @@ func (h *Handler) routes() *route.Mux {
 	api("GET /api/poster-folders", h.posterFolders)
 	api("GET /api/posters/status", h.posterStatus)
 	api("POST /api/posters/clear", h.clearPosters)
+	api("POST /api/provider-import/preview", h.handleProviderImportPreview)
+	api("POST /api/provider-import/apply", h.handleProviderImportApply)
+
 	api("GET /api/config", h.handleGetConfig)
 	api("PUT /api/config", h.handlePutConfig)
 	api("GET /api/config/{section}", h.handleGetSection)

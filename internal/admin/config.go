@@ -42,7 +42,7 @@ var errConfigValidation = errors.New("invalid configuration")
 // replaces. Cluster conflict retries call prepare again with the latest state.
 func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []FieldError, error), plexFields map[string]json.RawMessage, requestPlex *config.Plex, bumpPosters func(config.Config, config.Config) bool) ([]FieldError, error) {
 	var errs []FieldError
-	err := h.deps.Config.Update(func(c *config.Config) error {
+	err := h.persistConfig(func(c *config.Config) error {
 		prev := *c
 		next, prepareErrs, err := prepare(prev)
 		if err != nil {
@@ -123,8 +123,15 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 	if err != nil {
 		return nil, err
 	}
-	h.log.Info("admin: config updated")
 	return nil, nil
+}
+
+func (h *Handler) persistConfig(edit func(*config.Config) error) error {
+	if err := h.deps.Config.Update(edit); err != nil {
+		return err
+	}
+	h.log.Info("admin: config updated")
+	return nil
 }
 
 // Provenance and the notice timestamp belong to the migration. Only the

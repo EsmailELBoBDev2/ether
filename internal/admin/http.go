@@ -111,6 +111,7 @@ func isMutating(r *http.Request) bool {
 // binaryUploads are the endpoints that take a raw file body
 // (application/octet-stream) instead of JSON.
 var binaryUploads = map[string]bool{
+	"/api/provider-import/preview":  true,
 	"/api/adoption/backups/restore": true,
 	"/api/frontends/vela/wordmark":  true,
 	"/api/frontends/vela/icon":      true,

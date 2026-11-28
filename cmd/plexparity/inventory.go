@@ -65,6 +65,12 @@ func missingRoutes() []string {
 // unprobedRoutes are GET routes the offline parity world cannot compare
 // byte for byte, each with the reason. They are not counted as covered.
 var unprobedRoutes = map[string]string{
+	// Plex Web, served only when the image carries it at
+	// /usr/share/ether/plex-web. Static files from the operator's copy, with
+	// nothing of PMS's API to compare. internal/frontends/plex web tests
+	// cover serving and the absent case.
+	"/web":   "operator-supplied Plex Web files",
+	"/web/*": "operator-supplied Plex Web files",
 	// New in 0.3.22 (Live TV catch-up library, #812): artwork for an archived
 	// airing, an Ether-only route with no PMS equivalent to compare.
 	// internal/frontends/plex catch-up tests cover listing and play.

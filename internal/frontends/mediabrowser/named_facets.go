@@ -3,6 +3,7 @@ package mediabrowser
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
@@ -36,20 +37,23 @@ func (i *instance) addNamedFacets(r *http.Request, viewer *frontend.Viewer, deta
 		}
 		var compact map[string]int32
 		if i.protocol == "emby" {
+			// Genres and studios share one namespace, keyed "kind:id", so
+			// the number Emby Web opens as an item names one facet; see
+			// namedFacetWireID.
 			refs := make([]string, 0, len(authorized))
 			for _, name := range names {
 				if id := authorized[name]; id != "" {
-					refs = append(refs, id)
+					refs = append(refs, group.kind+":"+id)
 				}
 			}
 			compact = make(map[string]int32, len(refs))
 			for start := 0; start < len(refs); start += 250 {
-				allocated, err := i.host.IDs.CompactBatch(r.Context(), "emby", "facet-"+group.kind, refs[start:min(start+250, len(refs))])
+				allocated, err := i.host.IDs.CompactBatch(r.Context(), "emby", embyNamedFacetKind, refs[start:min(start+250, len(refs))])
 				if err != nil {
 					continue
 				}
 				for ref, id := range allocated {
-					compact[ref] = id
+					compact[strings.TrimPrefix(ref, group.kind+":")] = id
 				}
 			}
 		}

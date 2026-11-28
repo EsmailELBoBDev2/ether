@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,9 +93,18 @@ func homeRating(value, source, region string) bool {
 // ratingPrecedence is the ON CONFLICT expression for one rating column. It
 // takes one parameter: 1 when the incoming rating is a home rating.
 func ratingPrecedence(col string) string {
+	incoming := "excluded." + col
+	if col == "content_rating_rank" {
+		// A summary can update the display rating while retaining the stored
+		// enforcement rating. Keep its stricter rank until a detail write can
+		// replace both ratings together.
+		incoming = `CASE WHEN excluded.detail=0 AND excluded.enforcement_rating=''
+ AND catalog_titles.enforcement_rating<>'' AND catalog_titles.content_rating_rank>excluded.content_rating_rank
+ THEN catalog_titles.content_rating_rank ELSE excluded.content_rating_rank END`
+	}
 	return `CASE WHEN ?=1 THEN excluded.` + col + `
  WHEN catalog_titles.content_rating_source IN ('omdb','mdblist') AND catalog_titles.content_rating_rank>0 THEN catalog_titles.` + col + `
- WHEN excluded.detail=1 OR excluded.content_rating<>'' THEN excluded.` + col + `
+ WHEN excluded.detail=1 OR excluded.content_rating<>'' THEN ` + incoming + `
  ELSE catalog_titles.` + col + ` END`
 }
 
@@ -108,11 +118,15 @@ func enforcementPrecedence() string {
  ELSE catalog_titles.enforcement_rating END`
 }
 
+// In SQL filters and rating histograms an uncertified adult title must
+// exceed even the highest certified band.
+const uncertifiedAdultRank = int(contentrating.Adult) + 1
+
 func titleRatingRank(contentRating, enforcementRating string) int {
-	if r := int(contentrating.LevelOf(contentRating)); r > 0 {
-		return r
+	if strings.TrimSpace(enforcementRating) == contentrating.UncertifiedAdult {
+		return uncertifiedAdultRank
 	}
-	return int(contentrating.EnforceLevelOf(enforcementRating))
+	return max(int(contentrating.LevelOf(contentRating)), int(contentrating.EnforceLevelOf(enforcementRating)))
 }
 
 var (
@@ -140,7 +154,8 @@ func adultKeywordsExistsSQL(keyExpr string) string {
 // (persisted 'XXX' or pre-refresh uncertified adult-keyword rows) whenever a
 // viewer has any content-rating filter active.
 func sqlBlockUncertifiedAdult(titleAlias string) string {
-	return titleAlias + `.enforcement_rating<>'` + contentrating.UncertifiedAdult + `' AND NOT (` +
+	return titleAlias + `.enforcement_rating<>'` + contentrating.UncertifiedAdult + `' AND ` +
+		titleAlias + `.content_rating_rank<>` + strconv.Itoa(uncertifiedAdultRank) + ` AND NOT (` +
 		titleAlias + `.content_rating_rank=0 AND ` + titleAlias + `.enforcement_rating='' AND ` + adultKeywordsExistsSQL(titleAlias+`.key`) + `)`
 }
 
@@ -199,7 +214,7 @@ func sqlMatchRatings(ratingExpr, rankExpr string, values []string) (string, []an
 const (
 	// ratingLevels versions content_rating_rank's numbering (contentrating
 	// levels); raising it re-ranks every row at startup without a sweep.
-	ratingLevels       = "2"
+	ratingLevels       = "3"
 	ratingModel        = "1"
 	ratingModelKey     = "content_rating_model"
 	ratingRankedKey    = "content_rating_ranked"
@@ -207,38 +222,38 @@ const (
 	ratingSweepPerTick = 300
 )
 
-// rankRatings recomputes content_rating_rank from content_rating for every
-// row, once per level numbering (ratingLevels). Labels are few (a few hundred distinct), so
-// it is one UPDATE with a CASE over them.
+// rankRatings recomputes content_rating_rank from content_rating and
+// enforcement_rating for every row, once per level numbering (ratingLevels).
 func (c *Catalog) rankRatings(ctx context.Context) error {
 	if c.getMeta(ctx, ratingRankedKey) == ratingLevels {
 		return nil
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT DISTINCT content_rating FROM catalog_titles WHERE content_rating<>''`)
+	rows, err := c.db.QueryContext(ctx, `SELECT DISTINCT content_rating, enforcement_rating FROM catalog_titles WHERE content_rating<>'' OR enforcement_rating<>''`)
 	if err != nil {
 		return err
 	}
-	var labels []string
+	type pair struct{ display, enf string }
+	var pairs []pair
 	for rows.Next() {
-		var v string
-		if err := rows.Scan(&v); err != nil {
+		var p pair
+		if err := rows.Scan(&p.display, &p.enf); err != nil {
 			rows.Close()
 			return err
 		}
-		labels = append(labels, v)
+		pairs = append(pairs, p)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if len(labels) == 0 {
+	if len(pairs) == 0 {
 		return c.setMeta(ctx, ratingRankedKey, ratingLevels)
 	}
-	q := `UPDATE catalog_titles SET content_rating_rank=CASE content_rating`
-	args := make([]any, 0, 2*len(labels))
-	for _, v := range labels {
-		q += ` WHEN ? THEN ?`
-		args = append(args, v, int(contentrating.EnforceLevelOf(v)))
+	q := `UPDATE catalog_titles SET content_rating_rank=CASE`
+	args := make([]any, 0, 3*len(pairs))
+	for _, p := range pairs {
+		q += ` WHEN content_rating=? AND enforcement_rating=? THEN ?`
+		args = append(args, p.display, p.enf, titleRatingRank(p.display, p.enf))
 	}
 	q += ` ELSE 0 END`
 	if _, err := c.db.ExecContext(ctx, q, args...); err != nil {
@@ -495,10 +510,14 @@ func (c *Catalog) storeRating(ctx context.Context, key core.RatingKey, show bool
 	if enf == "" {
 		enfExpr = `CASE WHEN catalog_titles.enforcement_rating='` + contentrating.UncertifiedAdult + `' OR catalog_titles.adult<>0 OR (` + adultKeywordsExistsSQL("catalog_titles.key") + `) THEN '` + contentrating.UncertifiedAdult + `' ELSE '' END`
 	}
-	q := `UPDATE catalog_titles SET content_rating=?,content_rating_rank=?,content_rating_source=?,enforcement_rating=` + enfExpr + `,certifications=CASE WHEN ?<>'' THEN ? ELSE certifications END
+	rankExpr := `?`
+	if enf == "" {
+		rankExpr = fmt.Sprintf("CASE WHEN (%s)='%s' THEN %d ELSE ? END", enfExpr, contentrating.UncertifiedAdult, uncertifiedAdultRank)
+	}
+	q := `UPDATE catalog_titles SET content_rating=?,content_rating_rank=` + rankExpr + `,content_rating_source=?,enforcement_rating=` + enfExpr + `,certifications=CASE WHEN ?<>'' THEN ? ELSE certifications END
 		WHERE (key=?` + map[bool]string{true: ` OR (show_key=? AND type IN ('season','episode'))`, false: ``}[show] + `)
 		AND (?=1 OR NOT (content_rating_source IN ('omdb','mdblist') AND content_rating_rank>0))
-		AND (content_rating<>? OR content_rating_source<>? OR content_rating_rank<>? OR enforcement_rating<>(` + enfExpr + `) OR (?<>'' AND certifications<>?))`
+		AND (content_rating<>? OR content_rating_source<>? OR content_rating_rank<>(` + rankExpr + `) OR enforcement_rating<>(` + enfExpr + `) OR (?<>'' AND certifications<>?))`
 	args := []any{value, rank, source}
 	if enf != "" {
 		args = append(args, enf)

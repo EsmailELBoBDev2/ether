@@ -10,12 +10,12 @@ import (
 func TestReleaseLookupsByCheckedIDUseIndexes(t *testing.T) {
 	x := setup(t)
 	for name, q := range map[string]string{
-		"invalidate-id":      `UPDATE availability_releases SET revision=revision+1 WHERE id=?`,
-		"invalidate-checked": `UPDATE availability_releases SET revision=revision+1 WHERE checked_id=?`,
+		"invalidate-id":      invalidateReleaseSQL + `id=?`,
+		"invalidate-checked": invalidateReleaseSQL + `checked_id=? AND id<>?`,
 		"console-evidence":   `SELECT id FROM availability_releases WHERE id=? UNION SELECT id FROM availability_releases WHERE checked_id=?`,
 	} {
 		args := []any{"a"}
-		if strings.Contains(q, "UNION") {
+		if name != "invalidate-id" {
 			args = append(args, "a")
 		}
 		plan := queryPlanText(t, x, q, args...)

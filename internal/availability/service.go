@@ -765,14 +765,29 @@ func (s *Service) Candidates(ctx context.Context, t *core.Title) []core.Release 
 func (s *Service) Invalidate(ctx context.Context, id string) {
 	s.invalidateConsoleEvidence(ctx, id)
 	defer s.clearVisibility()
-	// Two statements so each lookup uses its own index (id, checked_id); an
-	// OR over both scanned the table.
-	for _, where := range []string{"id=?", "checked_id=?"} {
-		_, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET revision=revision+1,verified_at=0,state='unknown',reason='Source health invalidated; awaiting a fresh check',next_check=0 WHERE `+where, id)
-		if err != nil {
-			s.log.Debug("availability invalidation failed", "error", err)
-		}
+	if err := s.invalidateReleaseRows(ctx, id); err != nil {
+		s.log.Debug("availability invalidation failed", "error", err)
 	}
+}
+
+const invalidateReleaseSQL = `UPDATE availability_releases
+SET revision=revision+1,verified_at=0,state='unknown',reason='Source health invalidated; awaiting a fresh check',next_check=0
+WHERE `
+
+func (s *Service) invalidateReleaseRows(ctx context.Context, id string) error {
+	// Use both indexes and revise each matching row once in the same transaction.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, invalidateReleaseSQL+`id=?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, invalidateReleaseSQL+`checked_id=? AND id<>?`, id, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Empty digests on upgraded observations are unknown, never trusted as a

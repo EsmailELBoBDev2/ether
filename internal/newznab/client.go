@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -2847,26 +2846,27 @@ func (c *Client) keepNZB(ctx context.Context, r core.Release, body []byte) {
 	}
 	r.IndexerID = c.indexerID()
 	private := c.publicIndexer == nil || !c.publicIndexer(ctx, c.Config())
-	aliases := c.nzbIdentities(r)[1:]
+	ids := c.nzbIdentities(r)
+	aliases := ids[1:]
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	if _, err := c.vault.Put(writeCtx, vault.PutRequest{Release: r, Source: r.IndexerID, Private: private, NZB: body, Aliases: aliases}); err != nil {
-		const nzbStoreFailureTTL = 5 * time.Minute
-		now := c.now()
-		until := now.Add(nzbStoreFailureTTL)
+		const nzbStoreFailureCap = 4096
+		until := c.now().Add(5 * time.Minute)
 		c.nzbFlightMu.Lock()
 		if c.nzbStoreFailures == nil {
 			c.nzbStoreFailures = make(map[string]time.Time)
 		}
-		if len(c.nzbStoreFailures) >= 4096 {
-			maps.DeleteFunc(c.nzbStoreFailures, func(_ string, deadline time.Time) bool { return !now.Before(deadline) })
-			if len(c.nzbStoreFailures) >= 4096 {
-				clear(c.nzbStoreFailures)
+		// Reserve space for all aliases together so one failure cannot push
+		// the map over its limit or erase every other cooldown.
+		for id := range c.nzbStoreFailures {
+			if len(c.nzbStoreFailures)+len(ids) <= nzbStoreFailureCap {
+				break
 			}
+			delete(c.nzbStoreFailures, id)
 		}
-		c.nzbStoreFailures[r.ID] = until
-		for _, alias := range aliases {
-			c.nzbStoreFailures[alias] = until
+		for _, id := range ids {
+			c.nzbStoreFailures[id] = until
 		}
 		c.nzbFlightMu.Unlock()
 		c.log.Warn("could not store indexer release in vault", "indexer", r.IndexerID)

@@ -40,7 +40,7 @@ var errConfigValidation = errors.New("invalid configuration")
 
 // saveConfig builds and validates the candidate against the same snapshot it
 // replaces. Cluster conflict retries call prepare again with the latest state.
-func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []FieldError, error), plexFields map[string]json.RawMessage, bumpPosters func(config.Config, config.Config) bool) ([]FieldError, error) {
+func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []FieldError, error), plexFields map[string]json.RawMessage, requestPlex *config.Plex, bumpPosters func(config.Config, config.Config) bool) ([]FieldError, error) {
 	var errs []FieldError
 	err := h.deps.Config.Update(func(c *config.Config) error {
 		prev := *c
@@ -62,6 +62,10 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 		rollPosters := bumpPosters(next, prev)
 		keepMachine, keepClient := c.Server.MachineIdentifier, c.Plex.ClientIdentifier
 		livePlex := c.Plex
+		oldPlex := livePlex
+		if requestPlex != nil {
+			oldPlex = *requestPlex
+		}
 		// An omitted field or a redacted token represents no identity edit.
 		// Unchanged snapshot values also must not undo a concurrent claim.
 		_, claimProvided := plexFields["claimed"]
@@ -72,13 +76,13 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 		// as stale when they omit claimed and a claim now exists; explicit
 		// unclaim or a new nonempty account value remains an owner edit.
 		staleEmptyIdentity := !claimProvided && livePlex.Claimed && next.Plex.Token == ""
-		if raw, ok := plexFields["token"]; !ok || isRedactedJSON(raw) || staleEmptyIdentity || next.Plex.Token == prev.Plex.Token {
+		if raw, ok := plexFields["token"]; !ok || isRedactedJSON(raw) || staleEmptyIdentity || next.Plex.Token == oldPlex.Token {
 			next.Plex.Token = livePlex.Token
 		}
-		if _, ok := plexFields["ownerplexid"]; !ok || (staleEmptyIdentity && next.Plex.OwnerPlexID == 0) || next.Plex.OwnerPlexID == prev.Plex.OwnerPlexID {
+		if _, ok := plexFields["ownerplexid"]; !ok || (staleEmptyIdentity && next.Plex.OwnerPlexID == 0) || next.Plex.OwnerPlexID == oldPlex.OwnerPlexID {
 			next.Plex.OwnerPlexID = livePlex.OwnerPlexID
 		}
-		if _, ok := plexFields["ownerusername"]; !ok || (staleEmptyIdentity && next.Plex.OwnerUsername == "") || next.Plex.OwnerUsername == prev.Plex.OwnerUsername {
+		if _, ok := plexFields["ownerusername"]; !ok || (staleEmptyIdentity && next.Plex.OwnerUsername == "") || next.Plex.OwnerUsername == oldPlex.OwnerUsername {
 			next.Plex.OwnerUsername = livePlex.OwnerUsername
 		}
 		// The database is node-local and chosen at startup (config file or
@@ -160,6 +164,9 @@ func postersEqual(a, b config.Posters) bool {
 }
 
 func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
+	// Distinguish explicit identity edits from values echoed by a request
+	// that was already in flight when another operation claimed the server.
+	requestPlex := h.deps.Config.Read().Plex
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
 	if err != nil || len(body) > maxBodyBytes || len(body) == 0 {
 		writeError(w, http.StatusBadRequest, "bad_json", "could not read request body")
@@ -246,7 +253,7 @@ func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			candidate.Cache, candidate.SharedCache = prev.Cache, prev.SharedCache
 		}
 		return candidate, errs, nil
-	}, identityFields(plexRaw), func(next, prev config.Config) bool {
+	}, identityFields(plexRaw), &requestPlex, func(next, prev config.Config) bool {
 		return !postersEqual(next.Posters, prev.Posters)
 	})
 	switch {
@@ -336,7 +343,7 @@ func (h *Handler) handlePutSection(w http.ResponseWriter, r *http.Request) {
 		badSection = nil
 		errors.As(err, &badSection)
 		return next, fieldErrors, err
-	}, identity, func(_, _ config.Config) bool { return field == "posters" })
+	}, identity, nil, func(_, _ config.Config) bool { return field == "posters" })
 	switch {
 	case badSection != nil:
 		writeError(w, http.StatusBadRequest, "bad_json", badSection.Error())

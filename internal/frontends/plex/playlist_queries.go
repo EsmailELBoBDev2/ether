@@ -542,6 +542,7 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 		}
 	}
 	ctx = s.withSeriesRows(ctx, pr.User, series)
+	ctx = s.withCachedPlexMeta(ctx, page)
 	var slotPage *slotMediaPage
 	if len(page) > 1 {
 		slotPage = &slotMediaPage{}

@@ -502,18 +502,17 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		// A list item names no other crew (plex convert: Director, Writer, Role).
 		creditFrom += ` AND (c.kind IN ('director','writer') OR (c.kind='cast' AND c.ord<` + strconv.Itoa(listCast) + `))`
 	}
-	if set&(factCredits|factListCredits) != 0 {
+	if set&(factCredits|factListCredits|factRankCredits) != 0 {
+		if set&(factCredits|factListCredits) == 0 {
+			// Keep every credit tied at the cut. The same credit ordering
+			// below is used for full titles and ranking candidates.
+			creditFrom = `(SELECT key, person_tmdb, name, role, kind, ord, thumb, provider_id, RANK() OVER (PARTITION BY key, kind ORDER BY ord) AS rk FROM catalog_credits WHERE key IN (` + ph + `)) c LEFT JOIN catalog_people p ON p.person_tmdb=c.person_tmdb` +
+				` WHERE c.kind='director' OR (c.kind='writer' AND c.rk<=` + strconv.Itoa(core.RankWriters) + `) OR (c.kind='crew' AND c.rk<=` + strconv.Itoa(core.RankCrew) + `) OR (c.kind NOT IN ('director','writer','crew') AND c.rk<=` + strconv.Itoa(core.RankCast) + `)`
+		}
 		// A title's credits arrive together with one key and tag. Keep the
 		// tuple values and their existing ordering rules on both databases.
 		packed := "CAST(" + array + "(" + tuple + "(c.kind,c.name,c.role,c.thumb,CAST(c.person_tmdb AS TEXT),COALESCE(p.imdb,''),CAST(c.ord AS TEXT),c.provider_id) ORDER BY c.kind,c.ord,c.person_tmdb,c.role,c.name,c.thumb,c.provider_id) AS TEXT)"
 		part("c.key", "'credits'", packed, "''", "''", "''", "''", "''", "''", "''", creditFrom+" GROUP BY c.key")
-	} else if set&factRankCredits != 0 {
-		// RANK keeps every credit tied with the last one a ranking reads;
-		// the credit sort below then cuts each list as the full read does.
-		// A kind the lists do not name joins the cast, as below.
-		ranked := `(SELECT key, person_tmdb, name, role, kind, ord, thumb, provider_id, RANK() OVER (PARTITION BY key, kind ORDER BY ord) AS rk FROM catalog_credits WHERE key IN (` + ph + `)) c LEFT JOIN catalog_people p ON p.person_tmdb=c.person_tmdb` +
-			` WHERE c.kind='director' OR (c.kind='writer' AND c.rk<=` + strconv.Itoa(core.RankWriters) + `) OR (c.kind='crew' AND c.rk<=` + strconv.Itoa(core.RankCrew) + `) OR (c.kind NOT IN ('director','writer','crew') AND c.rk<=` + strconv.Itoa(core.RankCast) + `)`
-		part("c.key", "'credit'", "c.kind", "c.name", "c.role", "c.thumb", "CAST(c.person_tmdb AS TEXT)", "COALESCE(p.imdb,'')", "CAST(c.ord AS TEXT)", "c.provider_id", ranked)
 	} else if set&factRowCredits != 0 {
 		part("key", "'credit'", "kind", "name", "''", "''", "CAST(person_tmdb AS TEXT)", "''", "CAST(ord AS TEXT)", "''", `catalog_credits WHERE key IN (`+ph+`) AND (kind='director' OR (kind='cast' AND ord<`+strconv.Itoa(listCast)+`))`)
 	}

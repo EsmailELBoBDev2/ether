@@ -108,7 +108,7 @@ func newHomeCache() *homeCache {
 func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string, build homeBuildFunc) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
-	head := r.Method == http.MethodHead && (route == "hubs" || route == "hubs/promoted")
+	head := r.Method == http.MethodHead
 	uncached := func() {
 		if head {
 			s.writeHomeHead(w, r)
@@ -133,7 +133,9 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		e := s.homeCache().entries[key]
 		if e != nil && e.hard.matches(hard, e.pluginItems) && now.Sub(e.builtAt) < homeMaxStale {
 			e.usedAt = now
-			e.tmpl, e.pr = detachedTemplate(r, pr)
+			if !head {
+				e.tmpl, e.pr = detachedTemplate(r, pr)
+			}
 			stale := e.soft != soft || now.Sub(e.builtAt) >= homeRefreshAfter || e.provisional && now.Sub(e.builtAt) >= homeProvisionalRefresh
 			body, gz, offset, total := e.body, e.gz, e.offset, e.total
 			impressions, warm, section := e.impressions, e.warm, e.section

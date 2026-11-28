@@ -809,6 +809,11 @@ func buildCodecArgs(s runSpec) []string {
 					}
 				}
 				audioFilters = append(audioFilters, "noise=amount=0:drop='lt(pts*tb,"+dropAt+")'")
+			} else if container == ContainerFMP4 && (s.Protocol == "" || s.Protocol == core.ProtocolHLS) {
+				// Copied audio can carry priming before title zero (for
+				// example AAC in Matroska). Keep the shared video clock
+				// and drop packets whose decode time would wrap in tfdt.
+				audioFilters = append(audioFilters, "noise=amount=0:drop='lt(dts,0)'")
 			}
 			// The HLS muxer's nested MP4 writer does not auto-insert the
 			// ADTS-to-ASC filter. Preserve compressed audio while moving its

@@ -30,7 +30,9 @@ describe("plugin screen logo boundary", () => {
     ]) {
       expect(safeLogoUrl(logo)).toBeNull();
     }
-    expect(safeLogoUrl("https://cdn.example.com/logo.png")).toBe("https://cdn.example.com/logo.png");
+    expect(safeLogoUrl("https://cdn.example.com/logo.png")).toBe(
+      "https://cdn.example.com/logo.png",
+    );
     expect(safeLogoUrl("http://logos.example.net/a.png")).toBe("http://logos.example.net/a.png");
   });
 });

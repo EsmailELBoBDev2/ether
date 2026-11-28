@@ -457,12 +457,7 @@ function ChannelRowWidget({ props }: { props: Record<string, unknown> }) {
         </span>
       ) : null}
       {logo ? (
-        <Artwork
-          src={logo}
-          alt=""
-          title={str(props.name)}
-          className="h-9 w-14 shrink-0 rounded"
-        />
+        <Artwork src={logo} alt="" title={str(props.name)} className="h-9 w-14 shrink-0 rounded" />
       ) : (
         <span
           aria-hidden

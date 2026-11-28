@@ -102,6 +102,8 @@ type Service struct {
 	knownMu sync.Mutex
 	known   map[string]knownState // providerID|hash
 
+	playTrials sync.Map // leaseKey -> *playTrial
+
 	payloadMetaMu sync.RWMutex
 	payloadMeta   map[string]CachedFileMeta // payloadKey or bt:<hash> -> already-fetched file metadata
 
@@ -2164,6 +2166,8 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	p := base
 	p.Provider, p.Kind = e.cfg.ID, e.cfg.Kind
 	p.TorrentID, p.FileID, p.Path, p.Size, p.Link, p.Zip = acq.TorrentID, acq.File.ID, acq.File.Path, acq.File.Size, acq.File.Link, acq.File.Zip
+	tracked := acq.Added && !download && !lowPriority(ctx) && s.trackPlayTrial(ctx, e, p)
+	s.reusePlayTrial(ctx, p)
 	linkStart := s.now()
 	linkWallStarted := time.Now()
 	dl, err := e.link(ctx, p.handle())
@@ -2173,7 +2177,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		if errors.Is(err, ErrBlockedFile) {
 			e.count(func(st *ProviderStats) { st.Blocked++ })
 		} else if errors.Is(err, ErrBlocked) {
-			s.blockedFile(ctx, e, hash, acq.TorrentID, acq.Added && cfg.RemoveUncached, req.MayRemove)
+			s.blockedFile(ctx, e, hash, acq.TorrentID, acq.Added && !tracked && cfg.RemoveUncached, req.MayRemove)
 		}
 		return Payload{}, err
 	}

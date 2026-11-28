@@ -2936,6 +2936,7 @@
   "m_08588538e50153": "Composition",
   "m_085950cdfc7dd9": "Dernière vérification de Plex",
   "m_08597a15cc2a55": "Matériel de transcodage",
+  "m_08597b0f8456ef": "Aucune version avec une piste audio en {audio} trouvée. Lecture de la piste audio d’origine avec des sous-titres en {subtitle}.",
   "m_0859a766bb8938": "Fusionner",
   "m_085a9bf460483c": "Stremio sur téléviseur, ordinateur, Android et le web",
   "m_085b629efc3f82": "5 minutes (recommandé)",
@@ -10408,6 +10409,7 @@
   "m_1d3fb621c0ec51": "Comment les groupes sont triés dans l’onglet.",
   "m_1d3fbd0b729caf": "{start}–{end} heure locale",
   "m_1d4034170c5e2b": "Un nouveau lien est créé lorsque vous le demandez. Il s'affiche ici une seule fois.",
+  "m_1d41746f35afbb": "Aucune version avec une piste audio en {audio} trouvée. Lecture de la piste audio d’origine.",
   "m_1d41deeb7b1f2b": "Rechercher des titres, des fichiers, des bibliothèques ou des identifiants…",
   "m_1d428c51dede9f": "Pâque",
   "m_1d437533645548": {

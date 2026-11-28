@@ -2875,6 +2875,7 @@
   "m_08588538e50153": "Komposition",
   "m_085950cdfc7dd9": "Plex senast kontrollerat",
   "m_08597a15cc2a55": "Omkodningshårdvara",
+  "m_08597b0f8456ef": "Hittade ingen utgåva med ljud på {audio}. Spelar upp originalljudet med undertexter på {subtitle}.",
   "m_0859a766bb8938": "Slå ihop",
   "m_085a9bf460483c": "Stremio på TV, dator, Android och webben",
   "m_085b629efc3f82": "5 minuter (rekommenderas)",
@@ -10170,6 +10171,7 @@
   "m_1d3fb621c0ec51": "Hur grupper sorteras på fliken.",
   "m_1d3fbd0b729caf": "{start}–{end} lokal tid",
   "m_1d4034170c5e2b": "En ny länk skapas när du ber om den. Den visas här en gång.",
+  "m_1d41746f35afbb": "Hittade ingen utgåva med ljud på {audio}. Spelar upp originalljudet.",
   "m_1d41deeb7b1f2b": "Sök efter titlar, filer, bibliotek eller ID:n…",
   "m_1d428c51dede9f": "Pesach",
   "m_1d437533645548": {

@@ -244,7 +244,13 @@ type DecideOptions struct {
 // Playback orchestration (internal/playback)
 
 // PlaySession binds a user, a title and a client to a resolved, open source.
+// AudioFallbackTracks supplies automatic defaults for an opened original-audio
+// release. The indices are absolute stream indices, with -1 for no match.
+type AudioFallbackTracks struct{ Audio, Subtitle int }
+
 type PlaySession struct {
+	AudioFallback *AudioFallbackTracks `json:"-"`
+
 	// OriginalRevision is the revision a replanned native file URL must name.
 	OriginalRevision string `json:"-"`
 

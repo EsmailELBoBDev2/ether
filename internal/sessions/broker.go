@@ -967,13 +967,22 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if err := bindSourceTracks(&req.Intent, ps.Info); err != nil {
 		return frontend.PlayPlan{}, err
 	}
+	audioSet, subtitleSet := req.Intent.AudioSet, req.Intent.SubtitleSet
+	if defaults := ps.AudioFallback; defaults != nil {
+		if !audioSet && defaults.Audio >= 0 {
+			req.Intent.Options.AudioStream, audioSet = defaults.Audio, true
+		}
+		if !subtitleSet && defaults.Subtitle >= 0 {
+			req.Intent.Options.SubtitleStream, subtitleSet = defaults.Subtitle, true
+		}
+	}
 	if b.deps.SelectScopedTracks != nil || b.deps.SelectTracks != nil {
 		var selected core.DecideOptions
 		var err error
 		if b.deps.SelectScopedTracks != nil {
-			selected, err = b.deps.SelectScopedTracks(ctx, v, req.Device, title, ps.Info, req.Intent.Options, req.Intent.AudioSet, req.Intent.SubtitleSet)
+			selected, err = b.deps.SelectScopedTracks(ctx, v, req.Device, title, ps.Info, req.Intent.Options, audioSet, subtitleSet)
 		} else {
-			selected, err = b.deps.SelectTracks(ctx, v, title, ps.Info, req.Intent.Options, req.Intent.AudioSet, req.Intent.SubtitleSet)
+			selected, err = b.deps.SelectTracks(ctx, v, title, ps.Info, req.Intent.Options, audioSet, subtitleSet)
 		}
 		if err != nil {
 			return frontend.PlayPlan{}, err

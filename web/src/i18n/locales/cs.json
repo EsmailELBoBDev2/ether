@@ -2997,6 +2997,7 @@
   "m_08588538e50153": "Kompozice",
   "m_085950cdfc7dd9": "Plex naposledy zkontrolován",
   "m_08597a15cc2a55": "Hardware pro překódování",
+  "m_08597b0f8456ef": "Nebyla nalezena žádná verze se zvukem v jazyce {audio}. Přehrává se původní zvuk s titulky v jazyce {subtitle}.",
   "m_0859a766bb8938": "Sloučit",
   "m_085a9bf460483c": "Stremio na TV, počítači, Androidu a webu",
   "m_085b629efc3f82": "5 minut (doporučeno)",
@@ -10657,6 +10658,7 @@
   "m_1d3fb621c0ec51": "Jak jsou skupiny seřazeny na kartě.",
   "m_1d3fbd0b729caf": "{start}–{end} místního času",
   "m_1d4034170c5e2b": "Nový odkaz se vytvoří, když o něj požádáte. Zobrazí se zde jen jednou.",
+  "m_1d41746f35afbb": "Nebyla nalezena žádná verze se zvukem v jazyce {audio}. Přehrává se původní zvuk.",
   "m_1d41deeb7b1f2b": "Hledat názvy, soubory, knihovny nebo ID…",
   "m_1d428c51dede9f": "Pesach",
   "m_1d437533645548": {

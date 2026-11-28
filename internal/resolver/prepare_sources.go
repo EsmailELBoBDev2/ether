@@ -93,7 +93,7 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 	background := core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx)
 	startHedge := func(from int) {
 		hedge, hedgeIdx = nil, -1
-		if !scoped || (background && !core.SpeculativeGrabsAllowed(ctx)) || s.resolverCfg().OptimisticStart || s.usenetBackingOff() {
+		if core.PlaybackAudioSearch(ctx) != nil || !scoped || (background && !core.SpeculativeGrabsAllowed(ctx)) || s.resolverCfg().OptimisticStart || s.usenetBackingOff() {
 			return
 		}
 		// Speculative checks share ranked validation's attempt budget.

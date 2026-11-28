@@ -50,6 +50,7 @@ type generation struct {
 	finishSource         func(error)
 	res                  *core.Resolution
 	info                 core.MediaInfo
+	audioFallback        *core.AudioFallbackTracks
 	tmap                 TimeMap
 
 	// indexReady is closed once the container keyframe index has been
@@ -604,6 +605,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		ps.QualityFallback = res.QualityFallback
 		ps.Source = g.src
 		ps.Info = g.infoSnapshot()
+		ps.AudioFallback = g.audioFallback
 		ps.SegmentStart = segmentStart(s.title, res.Release, ps.Info.Duration)
 		ps.Origin = sourceOrigin(g.src, res.Release.Protocol)
 	}

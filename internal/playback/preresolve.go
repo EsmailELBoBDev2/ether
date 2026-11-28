@@ -1029,9 +1029,13 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if reqReason := probedRequiredAudioRejection(profile, title, res.Release, info, fromResume); reqReason != "" {
 				m.noteSelectionProbe(key, res, info)
 				m.log.Debug("prewarm skipped: required audio absent", "key", key, "release", res.Release.Name, "reason", reqReason)
+				if (e.nextEpisode || playProbe) && !info.Estimated {
+					chosenGen, chosenRes = generation, res
+					break
+				}
 				m.dropGeneration(generation)
 				lastRel, lastErr = res.Release, errors.New(reqReason)
-				if cachedMetadata || detailOnly {
+				if cachedMetadata || detailOnly || e.nextEpisode || playProbe {
 					break
 				}
 				if needsAudioProbe && unknownAudioProbes < maxUnknownAudioProbes {
@@ -1060,6 +1064,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 							m.dropGeneration(fallbackGen)
 						}
 						fallbackGen, fallbackRes, fallbackBurned = generation, res, burned
+						if !audioOK && (e.nextEpisode || playProbe) {
+							break
+						}
 					} else {
 						m.dropGeneration(generation)
 					}

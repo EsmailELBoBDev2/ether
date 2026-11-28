@@ -132,7 +132,7 @@ func (p *searchPreparation) startFeed() {
 // as a hedge once the first has run past healthHedgeDelay, so a healthy
 // title normally costs one grab.
 func (p *searchPreparation) pumpLocked() {
-	if channelAvailabilityCheck(p.ctx) {
+	if channelAvailabilityCheck(p.ctx) || core.PlaybackAudioSearch(p.ctx) != nil {
 		return
 	}
 	background := core.SpeculativeIndexerWork(p.ctx) || core.IsBackgroundCheck(p.ctx)

@@ -2936,6 +2936,7 @@
   "m_08588538e50153": "Composizione",
   "m_085950cdfc7dd9": "Ultimo controllo di Plex",
   "m_08597a15cc2a55": "Hardware di transcodifica",
+  "m_08597b0f8456ef": "Nessuna versione con audio in {audio} trovata. Riproduzione dell’audio originale con sottotitoli in {subtitle}.",
   "m_0859a766bb8938": "Unisci",
   "m_085a9bf460483c": "Stremio su TV, desktop, Android e web",
   "m_085b629efc3f82": "5 minuti (consigliato)",
@@ -10412,6 +10413,7 @@
   "m_1d3fb621c0ec51": "Come sono ordinati i gruppi nella scheda.",
   "m_1d3fbd0b729caf": "{start}–{end} ora locale",
   "m_1d4034170c5e2b": "Un nuovo link viene creato quando lo chiedi. Viene mostrato qui una sola volta.",
+  "m_1d41746f35afbb": "Nessuna versione con audio in {audio} trovata. Riproduzione dell’audio originale.",
   "m_1d41deeb7b1f2b": "Cerca titoli, file, librerie o ID…",
   "m_1d428c51dede9f": "Pasqua",
   "m_1d437533645548": {

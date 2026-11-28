@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
@@ -133,13 +134,30 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 // openInitial finds and opens the first release of a session: the stored
 // resume release when it was resolved for the same profile, else the
 // resolver's answer, moving to the next candidate when a release fails.
-func (m *Manager) openInitial(ctx context.Context, s *session, profile core.QualityProfile) (*generation, error) {
+func (m *Manager) openInitial(ctx context.Context, s *session, profile core.QualityProfile) (selected *generation, err error) {
 	original := ""
 	if s.title != nil {
 		original = s.title.Language
 	}
 	isSlot := core.IsExplicitVersionSlotSelector(s.prefer)
 	auto := !s.exact && isAutoVersionSelector(s.prefer)
+	wanted, _ := m.wantedAudioLanguages(s, profile)
+	var audioSearch *core.AudioSearch
+	if auto && (len(wanted) != 0 || len(profile.ReleaseRules) != 0) {
+		ctx, audioSearch = core.WithAudioSearch(ctx, func(rel core.Release) bool {
+			info, ok := m.CachedReleaseProbe(rel)
+			return ok && len(releasepolicy.ProbedAudioLanguages(info.Streams)) > 0 &&
+				(!m.probedAudioAcceptable(s, profile, info) || probedRequiredAudioRejection(profile, s.title, rel, info, false) != "")
+		})
+	}
+	ctx, finishTrials := debrid.TrackPlayTrials(ctx)
+	defer func() {
+		if selected == nil {
+			finishTrials(nil, nil)
+			return
+		}
+		finishTrials(selected.res.NZB, selected.src)
+	}()
 	res, cached, fromResume := m.preparedResolution(ctx, s, profile, original, s.prefer)
 	if res == nil && s.prefer != "" && !s.exact && !isSlot {
 		if auto, facts, remembered := m.preparedResolution(ctx, s, profile, original, ""); auto != nil {
@@ -171,6 +189,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 		lastErr            error
 		fallbackGen        *generation
 		fallbackBurned     bool
+		fallbackLanguage   string
 		wrongContentSkips  int
 		unknownAudioProbes int
 		// allUncached: every release that failed to open was a torrent
@@ -209,7 +228,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 	})
 	defer rt.close(m)
 	adoptInitial := func(g *generation, extraTried ...string) (*generation, error) {
-		if s.offlineOriginal == nil {
+		if s.offlineOriginal == nil && len(audioRejected) == 0 {
 			if alt := m.copySourceAtCapacity(ctx, s, profile, g, tried); alt != nil {
 				m.dropGeneration(g)
 				g = alt
@@ -224,6 +243,14 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 			m.startGenerationFills(g)
 		}
 		return g, nil
+	}
+	adoptFallback := func(extraTried ...string) (*generation, error) {
+		g := fallbackGen
+		fallbackGen = nil
+		if fallbackLanguage != "" {
+			m.selectAudioFallback(ctx, s, g, fallbackLanguage)
+		}
+		return adoptInitial(g, extraTried...)
 	}
 	adoptRuntimeFallback := func(extraTried ...string) (*generation, error) {
 		g, fRes, med, disagree, ok := rt.takeFallback()
@@ -264,8 +291,8 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 	}
 	const maxMoreCandidatePasses = 8
 	morePasses := 0
-	for attempt := 0; m.attemptAllowed(attempt) && ctx.Err() == nil; attempt++ {
-		if res == nil && attempt > 0 && s.offlineOriginal == nil && !s.exact && (s.prefer == "" || isSlot) && m.deps.FetchNZB != nil &&
+	for attempt := 0; m.attemptAllowed(attempt) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
+		if audioSearch == nil && res == nil && attempt > 0 && s.offlineOriginal == nil && !s.exact && (s.prefer == "" || isSlot) && m.deps.FetchNZB != nil &&
 			s.caps.BroadcastReadyRelease == "" && !s.isKind() && fallbackGen == nil && len(alternates) >= 2 {
 			maxBudget := 0
 			if m.opts.MaxAttempts > 0 {
@@ -306,6 +333,9 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 		if res == nil {
 			fromResume = false
 			var err error
+			if len(audioRejected) > 0 {
+				alternates = m.audioSearchAlternates(audioSearch, wanted, fallbackLanguage, alternates)
+			}
 			res, err = m.nextResolutionTracking(ctx, s, &tried, audioRejected, alternates)
 			if err == nil && len(tried) == 0 && s.prefer != "" && !s.exact && !isSlot && !res.MatchesVersion(s.prefer) {
 				// The picked version fell back to normal ranking. Play the
@@ -326,9 +356,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 				}
 				if !errors.Is(ctx.Err(), context.Canceled) && m.ctx.Err() == nil {
 					if fallbackGen != nil {
-						g := fallbackGen
-						fallbackGen = nil
-						return adoptInitial(g)
+						return adoptFallback()
 					}
 					if g, aerr := adoptRuntimeFallback(); g != nil || aerr != nil {
 						return g, aerr
@@ -418,6 +446,10 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 			}
 		}
 		g, err := m.openGeneration(openCtx, s, res, fallback, cached)
+		if err == nil && fallbackLanguage != "" && g.infoSnapshot().Estimated {
+			m.dropGeneration(g)
+			err = frontend.ErrTrackSourceUnavailable
+		}
 		if err == nil && s.offlineOriginal == nil && m.videoOff(s.caps) {
 			if dec, needs := m.probedNeedsVideoTranscode(g.infoSnapshot(), s.caps); needs {
 				reason := core.ErrVideoTranscodingDisabled.Error()
@@ -462,38 +494,37 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 		}
 		if err == nil && auto {
 			info := g.infoSnapshot()
-			if reqReason := probedRequiredAudioRejection(profile, s.title, res.Release, info, fromResume); reqReason != "" {
-				m.noteSelectionProbe(s.ident.key, res, info)
-				m.log.Info("trying next candidate", "release", res.Release.Name, "reason", reqReason)
-				m.dropGeneration(g)
-				if reqLang := normalizedProfileLanguage(profile); reqLang != "" && strings.HasPrefix(reqReason, "audio is not in the profile's language (") {
-					lastErr = &core.RequiredAudioLanguageError{Language: releaseparse.LanguageDisplayName(reqLang)}
-				} else {
-					lastErr = errors.New(reqReason)
-				}
-				allUncached = false
-				if needsAudioProbe && unknownAudioProbes < maxUnknownAudioProbes {
-					attempt--
-				}
-				tried = append(tried, res.Release.ID)
-				audioRejected = append(audioRejected, res.Release)
-				alternates = res.Alternates
-				res, cached, fromResume = nil, nil, false
-				continue
-			}
-		}
-		if err == nil && auto {
-			info := g.infoSnapshot()
+			required := probedRequiredAudioLanguage(profile, s.title, res.Release, info, fromResume)
 			audioOK := m.probedAudioAcceptable(s, profile, info)
 			if !audioOK && m.hasAuthoritativeAutoChoice(s) && m.ownerPinAllows(s, res.Release.ID) && m.rememberedChoiceAllows(s, res.Release.ID) {
 				audioOK = true
 			}
-			if burned || !audioOK {
+			if required != "" || !audioOK || len(audioRejected) != 0 {
+				m.persistReleaseProbe(ctx, res.Release, res.NZB, info)
+				if m.deps.OnVersionProbed != nil {
+					m.deps.OnVersionProbed(s.ident.key, res.Release)
+				}
+			}
+			if required != "" || burned || !audioOK {
 				reason := "probed release lacks viewer audio language"
-				if burned {
+				lang := ""
+				if required != "" {
+					lang = required
+					reason = fmt.Sprintf("audio is not in the profile's language (%s)", lang)
+					lastErr = &core.RequiredAudioLanguageError{Language: releaseparse.LanguageDisplayName(lang)}
+				} else if !audioOK && len(wanted) > 0 {
+					lang = wanted[0]
+				} else if burned {
 					reason = "burned-in subtitles detected"
+				}
+				usable := !info.Estimated || lang == ""
+				if usable && (fallbackGen == nil || fallbackBurned && !burned) {
+					if fallbackGen != nil {
+						m.dropGeneration(fallbackGen)
+					}
+					fallbackGen, fallbackBurned, fallbackLanguage = g, burned, lang
 				} else {
-					m.noteSelectionProbe(s.ident.key, res, info)
+					m.dropGeneration(g)
 				}
 				m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", reason)
 				m.recordTimeline(s, TimelineEvent{
@@ -502,19 +533,16 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 					Message: "Skipped candidate " + releaseLabel(res.Release),
 					Detail:  reason,
 				})
-				if fallbackGen == nil || fallbackBurned && !burned {
-					if fallbackGen != nil {
-						m.dropGeneration(fallbackGen)
-					}
-					fallbackGen = g
-					fallbackBurned = burned
-				} else {
-					m.dropGeneration(g)
-				}
 				allUncached = false
+				if required != "" && needsAudioProbe && unknownAudioProbes < maxUnknownAudioProbes {
+					attempt--
+				}
 				tried = append(tried, res.Release.ID)
-				if !audioOK {
+				if lang != "" {
 					audioRejected = append(audioRejected, res.Release)
+					if audioSearch != nil && fallbackGen != nil {
+						audioSearch.Start()
+					}
 				}
 				alternates = res.Alternates
 				res, cached, fromResume = nil, nil, false
@@ -528,9 +556,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 			if !s.exact && errors.Is(ctx.Err(), context.DeadlineExceeded) && m.ctx.Err() == nil {
 				m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
 				if fallbackGen != nil {
-					g := fallbackGen
-					fallbackGen = nil
-					return adoptInitial(g, res.Release.ID)
+					return adoptFallback(res.Release.ID)
 				}
 				if g, aerr := adoptRuntimeFallback(res.Release.ID); g != nil || aerr != nil {
 					return g, aerr
@@ -576,9 +602,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 	if ctx.Err() != nil {
 		if !s.exact && errors.Is(ctx.Err(), context.DeadlineExceeded) && m.ctx.Err() == nil {
 			if fallbackGen != nil {
-				g := fallbackGen
-				fallbackGen = nil
-				return adoptInitial(g)
+				return adoptFallback()
 			}
 			if g, aerr := adoptRuntimeFallback(); g != nil || aerr != nil {
 				return g, aerr
@@ -589,9 +613,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 	}
 	if !errors.Is(ctx.Err(), context.Canceled) && m.ctx.Err() == nil {
 		if fallbackGen != nil {
-			g := fallbackGen
-			fallbackGen = nil
-			return adoptInitial(g)
+			return adoptFallback()
 		}
 		if g, aerr := adoptRuntimeFallback(); g != nil || aerr != nil {
 			return g, aerr
@@ -671,6 +693,9 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 				return nil, fetchErr
 			}
 			fetched++
+			if !core.PlaybackAudioSearch(ctx).Admit() {
+				return nil, core.ErrNotAvailable
+			}
 			nzb, err := m.deps.FetchNZB(ctx, alt)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -718,6 +743,9 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 			return nil, fetchErr
 		}
 	}
+	if core.PlaybackAudioSearch(ctx).Exhausted() {
+		return nil, core.ErrNotAvailable
+	}
 	u := m.effectiveResolveUser(ctx, s.user)
 	if s.caps.BroadcastReadyRelease != "" {
 		ready, ok := m.deps.Resolver.(interface {
@@ -742,6 +770,8 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 		}
 		return ready.ResolveReadyChannel(ctx, req)
 	}
+	search := core.PlaybackAudioSearch(ctx)
+	remaining := search.Remaining()
 	res, err := m.deps.Resolver.Resolve(ctx, core.ResolveRequest{
 		Title:           s.title,
 		Client:          s.caps,
@@ -764,6 +794,9 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 	}
 	if res == nil || res.Release.ID == "" || len(res.NZB) == 0 {
 		return nil, fmt.Errorf("%w: resolver returned no usable release", core.ErrNotAvailable)
+	}
+	if search.KnownWrong(res.Release) || (remaining == search.Remaining() && !search.Admit()) {
+		return nil, core.ErrNotAvailable
 	}
 	if isSlot && len(res.FailedReleases) > 0 {
 		for _, failedID := range res.FailedReleases {
@@ -2747,53 +2780,12 @@ func (m *Manager) probedAudioAcceptable(s *session, profile core.QualityProfile,
 	if s.title == nil || info.Estimated {
 		return true
 	}
-	orig := strings.TrimSpace(s.title.Language)
-	if orig == "" && s.title.ShowKey != 0 && m.deps.Catalog != nil {
-		if cached, ok := m.deps.Catalog.(interface {
-			CachedGet(context.Context, core.RatingKey) (*core.Title, error)
-		}); ok {
-			if show, err := cached.CachedGet(m.ctx, s.title.ShowKey); err == nil && show != nil {
-				orig = strings.TrimSpace(show.Language)
-			}
-		}
-	}
-	// The profile's Language (Radarr-style) decides first: Any accepts
-	// every probed track, a specific language is the wanted one.
-	profileLang := strings.ToLower(strings.TrimSpace(profile.Language))
-	if profileLang == core.ProfileLanguageAny {
-		return true
-	}
-	user := m.effectiveResolveUser(m.ctx, s.user)
-	userAudio := user.AudioLanguages
-	preferOriginal := releasepolicy.PrefersOriginalAudio(profile, &user)
-	if preferOriginal && orig != "" {
+	wanted, original := m.wantedAudioLanguages(s, profile)
+	if original {
 		langs := releasepolicy.ProbedAudioLanguages(info.Streams)
-		if len(langs) > 0 {
-			return slices.ContainsFunc(langs, func(lang string) bool {
-				return releaseparse.LanguageMatch(lang, orig) != releaseparse.LanguageNoMatch
-			})
-		}
-		return true
-	}
-	specificProfileLang := profileLang != "" && profileLang != core.ProfileLanguageOriginal && releaseparse.KnownLanguage(profileLang)
-	var wanted []string
-	switch {
-	case specificProfileLang:
-		wanted = append(wanted, profileLang)
-		if profile.EffectiveAudioLanguageMode() == core.AudioLanguageModePreferred && len(userAudio) > 0 {
-			wanted = append(wanted, userAudio...)
-		}
-	case len(profile.PreferredLanguages) > 0:
-		wanted = append(wanted, profile.PreferredLanguages...)
-	case len(userAudio) > 0:
-		wanted = append(wanted, userAudio...)
-	case preferOriginal:
-		// Preferring original language must not fall back to Catalog.Language.
-	default:
-		if serverLang := strings.TrimSpace(m.config().Catalog.Language); serverLang != "" {
-			base, _, _ := strings.Cut(serverLang, "-")
-			wanted = append(wanted, base)
-		}
+		return len(langs) == 0 || slices.ContainsFunc(langs, func(lang string) bool {
+			return releaseparse.LanguageMatch(lang, wanted[0]) != releaseparse.LanguageNoMatch
+		})
 	}
 	if len(wanted) == 0 {
 		return true
@@ -2815,6 +2807,55 @@ func (m *Manager) probedAudioAcceptable(s *session, profile core.QualityProfile,
 		}
 	}
 	return audioCount == 0
+}
+
+func (m *Manager) wantedAudioLanguages(s *session, profile core.QualityProfile) ([]string, bool) {
+	if s.title == nil {
+		return nil, false
+	}
+	orig := strings.TrimSpace(s.title.Language)
+	if orig == "" && s.title.ShowKey != 0 && m.deps.Catalog != nil {
+		if cached, ok := m.deps.Catalog.(interface {
+			CachedGet(context.Context, core.RatingKey) (*core.Title, error)
+		}); ok {
+			if show, err := cached.CachedGet(m.ctx, s.title.ShowKey); err == nil && show != nil {
+				orig = strings.TrimSpace(show.Language)
+			}
+		}
+	}
+	// The profile's Language (Radarr-style) decides first: Any accepts
+	// every probed track, a specific language is the wanted one.
+	profileLang := strings.ToLower(strings.TrimSpace(profile.Language))
+	if profileLang == core.ProfileLanguageAny {
+		return nil, false
+	}
+	user := m.effectiveResolveUser(m.ctx, s.user)
+	userAudio := user.AudioLanguages
+	preferOriginal := releasepolicy.PrefersOriginalAudio(profile, &user)
+	if preferOriginal && orig != "" {
+		return []string{orig}, true
+	}
+	specificProfileLang := profileLang != "" && profileLang != core.ProfileLanguageOriginal && releaseparse.KnownLanguage(profileLang)
+	var wanted []string
+	switch {
+	case specificProfileLang:
+		wanted = append(wanted, profileLang)
+		if profile.EffectiveAudioLanguageMode() == core.AudioLanguageModePreferred && len(userAudio) > 0 {
+			wanted = append(wanted, userAudio...)
+		}
+	case len(profile.PreferredLanguages) > 0:
+		wanted = append(wanted, profile.PreferredLanguages...)
+	case len(userAudio) > 0:
+		wanted = append(wanted, userAudio...)
+	case preferOriginal:
+		// Preferring original language must not fall back to Catalog.Language.
+	default:
+		if serverLang := strings.TrimSpace(m.config().Catalog.Language); serverLang != "" {
+			base, _, _ := strings.Cut(serverLang, "-")
+			wanted = append(wanted, base)
+		}
+	}
+	return wanted, false
 }
 
 // A size/runtime estimate is sufficient for admission; never publish that

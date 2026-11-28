@@ -217,7 +217,9 @@ func (s *Service) applyFallbackValidations(ctx context.Context, tr *Trace, fbs [
 // Losing checks are cancelled and joined, except an already-running fallback
 // retained by ready-source validation under the service shutdown lifecycle.
 func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr *Trace, race int) (int, []byte, error) {
-	if !core.IsSpeculative(ctx) && !channelAvailabilityCheck(ctx) {
+	if core.PlaybackAudioSearch(ctx) != nil {
+		race = 1
+	} else if !core.IsSpeculative(ctx) && !channelAvailabilityCheck(ctx) {
 		if peer := s.readyPeer(cands); peer >= 0 {
 			return s.validateReady(ctx, cands, tr, peer)
 		}
@@ -237,7 +239,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 	limit := min(len(cands), maxHealthAttempts)
 	var transient error
 	budgetHit := false
-	for base := 0; base < limit; {
+	for base := 0; base < limit && !core.PlaybackAudioSearch(ctx).Exhausted(); {
 		if core.IsSpeculative(ctx) && base >= speculativeHealthAttempts {
 			budgetHit = true
 			break
@@ -358,7 +360,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 		}
 		base += count
 	}
-	if transient == nil && (budgetHit || len(cands) > limit || (core.IsSpeculative(ctx) && len(cands) > speculativeHealthAttempts)) {
+	if transient == nil && (budgetHit || core.PlaybackAudioSearch(ctx).Exhausted() || len(cands) > limit || (core.IsSpeculative(ctx) && len(cands) > speculativeHealthAttempts)) {
 		return -1, nil, errHealthBudget
 	}
 	return -1, nil, transient

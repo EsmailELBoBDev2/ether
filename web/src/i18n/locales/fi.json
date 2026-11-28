@@ -2875,6 +2875,7 @@
   "m_08588538e50153": "Koostaminen",
   "m_085950cdfc7dd9": "Plex viimeksi tarkistettu",
   "m_08597a15cc2a55": "Transkoodauslaitteisto",
+  "m_08597b0f8456ef": "Julkaisua, jossa on ääni kielellä {audio}, ei löytynyt. Toistetaan alkuperäinen ääni tekstityksellä kielellä {subtitle}.",
   "m_0859a766bb8938": "Yhdistä",
   "m_085a9bf460483c": "Stremio televisiossa, tietokoneella, Androidissa ja verkossa",
   "m_085b629efc3f82": "5 minuuttia (suositus)",
@@ -10170,6 +10171,7 @@
   "m_1d3fb621c0ec51": "Miten ryhmät järjestetään välilehdellä.",
   "m_1d3fbd0b729caf": "{start}–{end} paikallista aikaa",
   "m_1d4034170c5e2b": "Uusi linkki luodaan, kun pyydät sitä. Se näytetään tässä kerran.",
+  "m_1d41746f35afbb": "Julkaisua, jossa on ääni kielellä {audio}, ei löytynyt. Toistetaan alkuperäinen ääni.",
   "m_1d41deeb7b1f2b": "Hae nimikkeitä, tiedostoja, kirjastoja tai tunnuksia…",
   "m_1d428c51dede9f": "Pääsiäinen",
   "m_1d437533645548": {

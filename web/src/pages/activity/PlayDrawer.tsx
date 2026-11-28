@@ -36,6 +36,7 @@ import {
 import { useAsync, useInterval } from "../../lib/hooks";
 import { qualityFallback } from "../../lib/quality-fallback";
 import { useTitle } from "../../lib/titles";
+import { trackLanguageName } from "../viewers/shared";
 import { ToneValue } from "./ExperienceDrawer";
 import {
   DASH,
@@ -103,6 +104,19 @@ function levelTag(level: TimelineLevel): string {
 }
 
 function timelineMessage(entry: TimelineEntry) {
+  if (entry.kind === "audio_language_fallback") {
+    const [wanted, subtitle] = (entry.detail ?? "").split("|");
+    const audio = trackLanguageName(wanted ?? "");
+    return subtitle
+      ? t(
+          "No release with {audio} audio found. Playing original audio with {subtitle} subtitles.",
+          {
+            audio,
+            subtitle: trackLanguageName(subtitle),
+          },
+        )
+      : t("No release with {audio} audio found. Playing original audio.", { audio });
+  }
   return entry.kind === "damage_concealed" ? t("Usenet data gap concealed") : entry.message;
 }
 
@@ -122,7 +136,7 @@ function formatTimelineCopy(
   lines.push("");
   for (const e of timeline.entries) {
     const kind = e.type === "log" ? " (log)" : "";
-    const detail = e.detail ? ` — ${e.detail}` : "";
+    const detail = e.detail && e.kind !== "audio_language_fallback" ? ` — ${e.detail}` : "";
     lines.push(
       `${formatTimelineOffset(e.offsetMs)} [${levelTag(e.level)}]${kind} ${timelineMessage(e)}${detail}`,
     );
@@ -316,7 +330,7 @@ function TimelinePanel({
                               {timelineMessage(entry)}
                             </span>
                           </div>
-                          {entry.detail ? (
+                          {entry.detail && entry.kind !== "audio_language_fallback" ? (
                             <p className="break-words font-mono text-xs text-fg-muted">
                               {entry.detail}
                             </p>

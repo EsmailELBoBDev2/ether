@@ -95,7 +95,27 @@ func (s *Server) mediaTrackSelection(ctx context.Context, pr *Request, t *fronte
 			sel = resolveSelection(sel, info)
 		}
 	}
+	sel = s.audioFallbackSelection(ctx, pr, ps, info, sel)
 	return s.preferredSelection(ctx, pr.User, t.Key, info, t.Language, sel)
+}
+
+func (s *Server) audioFallbackSelection(ctx context.Context, pr *Request, ps *frontend.PlaySession, info frontend.MediaInfo, sel selection) selection {
+	if ps == nil || ps.AudioFallback == nil {
+		return sel
+	}
+	for pos, stream := range info.Streams {
+		switch stream.Type {
+		case "audio":
+			if !sel.audioSet && stream.Index == ps.AudioFallback.Audio {
+				sel.audio, sel.audioSet, sel.audioStream = pos, true, &info.Streams[pos]
+			}
+		case "subtitle":
+			if !sel.subtitleSet && stream.Index == ps.AudioFallback.Subtitle && !s.rememberedSubtitleOff(ctx, pr, ps.Key) {
+				sel.subtitle, sel.subtitleSet, sel.subtitleStream = pos, true, &info.Streams[pos]
+			}
+		}
+	}
+	return sel
 }
 
 // rememberedSubtitleOff reports a viewer who turned subtitles off for key's

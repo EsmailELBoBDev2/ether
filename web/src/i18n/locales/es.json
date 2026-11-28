@@ -2936,6 +2936,7 @@
   "m_08588538e50153": "Composición",
   "m_085950cdfc7dd9": "Última comprobación de Plex",
   "m_08597a15cc2a55": "Hardware de transcodificación",
+  "m_08597b0f8456ef": "No se encontró ninguna versión con audio en {audio}. Se reproduce el audio original con subtítulos en {subtitle}.",
   "m_0859a766bb8938": "Fusionar",
   "m_085a9bf460483c": "Stremio en televisor, escritorio, Android y web",
   "m_085b629efc3f82": "5 minutos (recomendado)",
@@ -10408,6 +10409,7 @@
   "m_1d3fb621c0ec51": "Cómo se ordenan los grupos en la pestaña.",
   "m_1d3fbd0b729caf": "{start}–{end} hora local",
   "m_1d4034170c5e2b": "Se crea un enlace nuevo cuando lo pides. Se muestra aquí una sola vez.",
+  "m_1d41746f35afbb": "No se encontró ninguna versión con audio en {audio}. Se reproduce el audio original.",
   "m_1d41deeb7b1f2b": "Buscar títulos, archivos, bibliotecas o identificadores…",
   "m_1d428c51dede9f": "Pésaj",
   "m_1d437533645548": {

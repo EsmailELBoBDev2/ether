@@ -2997,6 +2997,7 @@
   "m_08588538e50153": "Kompozycja",
   "m_085950cdfc7dd9": "Ostatnio sprawdzono Plex",
   "m_08597a15cc2a55": "Sprzęt do transkodowania",
+  "m_08597b0f8456ef": "Nie znaleziono wersji z dźwiękiem w języku {audio}. Odtwarzany jest oryginalny dźwięk z napisami w języku {subtitle}.",
   "m_0859a766bb8938": "Połącz",
   "m_085a9bf460483c": "Stremio na telewizor, komputer, Android i w przeglądarce",
   "m_085b629efc3f82": "5 minut (zalecane)",
@@ -10657,6 +10658,7 @@
   "m_1d3fb621c0ec51": "Sposób sortowania grup na karcie.",
   "m_1d3fbd0b729caf": "{start}–{end} czasu lokalnego",
   "m_1d4034170c5e2b": "Nowy link powstaje, gdy o niego poprosisz. Jest pokazywany tutaj jeden raz.",
+  "m_1d41746f35afbb": "Nie znaleziono wersji z dźwiękiem w języku {audio}. Odtwarzany jest oryginalny dźwięk.",
   "m_1d41deeb7b1f2b": "Szukaj tytułów, plików, bibliotek lub identyfikatorów…",
   "m_1d428c51dede9f": "Pesach",
   "m_1d437533645548": {

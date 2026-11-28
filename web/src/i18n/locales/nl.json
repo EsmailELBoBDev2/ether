@@ -2875,6 +2875,7 @@
   "m_08588538e50153": "Compositie",
   "m_085950cdfc7dd9": "Plex laatst gecontroleerd",
   "m_08597a15cc2a55": "Transcoderingshardware",
+  "m_08597b0f8456ef": "Geen versie gevonden met audio in het {audio}. De originele audio wordt afgespeeld met ondertitels in het {subtitle}.",
   "m_0859a766bb8938": "Samenvoegen",
   "m_085a9bf460483c": "Stremio op tv, desktop, Android en web",
   "m_085b629efc3f82": "5 minuten (aanbevolen)",
@@ -10170,6 +10171,7 @@
   "m_1d3fb621c0ec51": "Hoe groepen op het tabblad worden gesorteerd.",
   "m_1d3fbd0b729caf": "{start}–{end} lokale tijd",
   "m_1d4034170c5e2b": "Er wordt een nieuwe link gemaakt wanneer je erom vraagt. Die wordt hier één keer getoond.",
+  "m_1d41746f35afbb": "Geen versie gevonden met audio in het {audio}. De originele audio wordt afgespeeld.",
   "m_1d41deeb7b1f2b": "Zoek naar titels, bestanden, bibliotheken of ID’s…",
   "m_1d428c51dede9f": "Pesach",
   "m_1d437533645548": {

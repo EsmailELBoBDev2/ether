@@ -2875,6 +2875,7 @@
   "m_08588538e50153": "Birleştirme",
   "m_085950cdfc7dd9": "Plex son denetim",
   "m_08597a15cc2a55": "Kod dönüştürme donanımı",
+  "m_08597b0f8456ef": "{audio} dilinde ses içeren bir sürüm bulunamadı. Orijinal ses {subtitle} dilinde altyazıyla oynatılıyor.",
   "m_0859a766bb8938": "Birleştir",
   "m_085a9bf460483c": "TV, masaüstü, Android ve web’de Stremio",
   "m_085b629efc3f82": "5 dakika (önerilen)",
@@ -10158,6 +10159,7 @@
   "m_1d3fb621c0ec51": "Grupların sekmede nasıl sıralandığı.",
   "m_1d3fbd0b729caf": "{start}–{end} yerel saat",
   "m_1d4034170c5e2b": "İstediğinizde yeni bir bağlantı oluşturulur. Burada bir kez gösterilir.",
+  "m_1d41746f35afbb": "{audio} dilinde ses içeren bir sürüm bulunamadı. Orijinal ses oynatılıyor.",
   "m_1d41deeb7b1f2b": "Başlık, dosya, kitaplık veya kimlik ara…",
   "m_1d428c51dede9f": "Fısıh",
   "m_1d437533645548": {

@@ -2936,6 +2936,7 @@
   "m_08588538e50153": "Composição",
   "m_085950cdfc7dd9": "Última verificação do Plex",
   "m_08597a15cc2a55": "Hardware de transcodificação",
+  "m_08597b0f8456ef": "Nenhuma versão com áudio em {audio} foi encontrada. Reproduzindo o áudio original com legendas em {subtitle}.",
   "m_0859a766bb8938": "Mesclar",
   "m_085a9bf460483c": "Stremio na TV, no computador, no Android e na web",
   "m_085b629efc3f82": "5 minutos (recomendado)",
@@ -10412,6 +10413,7 @@
   "m_1d3fb621c0ec51": "Como os grupos são ordenados na aba.",
   "m_1d3fbd0b729caf": "{start}–{end} no horário local",
   "m_1d4034170c5e2b": "Um novo link é criado quando você pede. Ele aparece aqui uma única vez.",
+  "m_1d41746f35afbb": "Nenhuma versão com áudio em {audio} foi encontrada. Reproduzindo o áudio original.",
   "m_1d41deeb7b1f2b": "Pesquisar títulos, arquivos, bibliotecas ou IDs…",
   "m_1d428c51dede9f": "Pessach",
   "m_1d437533645548": {

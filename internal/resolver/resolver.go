@@ -929,6 +929,9 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	req.Client = dec.caps
 	profile := dec.profile
 	req = s.withClientDeliveryBudget(req)
+	if core.PlaybackAudioSearch(ctx) != nil {
+		return s.resolve(context.WithValue(ctx, observationTitleKey{}, req.Title), req, profile, q, dec)
+	}
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
 	key := fmt.Sprintf("%s|pin:%s|vc:%s|vt:%t|link:%d", flightKey(req, profile), s.PinnedReleaseID(req), s.viewerChoiceFlightKey(req), videoOff, req.ClientDeliveryBudgetKbps)
 	if channelAvailabilityCheck(ctx) {
@@ -1567,7 +1570,7 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 			if !reserveSpeculativeCheck(ctx) {
 				return nil, errHealthBudget
 			}
-			nzb, err := s.indexer.FetchNZB(ctx, m.rel)
+			nzb, err := s.fetchPlaybackCandidate(ctx, m.rel)
 			trace.Candidates[m.trace].Attempted = true
 			trace.Candidates[m.trace].FetchDuration = time.Since(at)
 			if err == nil {
@@ -1576,7 +1579,9 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 				cands[0] = winner
 				trace.Winner = winner.rel.ID
 				trace.Candidates[winner.trace].Reason = "optimistic start: health check pending"
-				s.optimisticCheck(winner.rel, nzb)
+				if core.PlaybackAudioSearch(ctx) == nil {
+					s.optimisticCheck(winner.rel, nzb)
+				}
 				return s.resolution(t.Key, cands, 0, nzb, &trace), nil
 			}
 			if ctx.Err() != nil {
@@ -2370,7 +2375,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		var reason string
 		identityReason := identity.reject(rel, t, sreq)
 		identityEv := identity.evidence(rel, t, sreq)
-		if excludedByRelease(env.excludeReleases, rel) {
+		if excludedByRelease(env.excludeReleases, rel) || core.PlaybackAudioSearch(ctx).KnownWrong(rel) {
 			reason = "excluded (already tried)"
 		} else if rcfg.HardSubtitles == "exclude" && hardSubbed {
 			reason = "blocked hardcoded subtitles"

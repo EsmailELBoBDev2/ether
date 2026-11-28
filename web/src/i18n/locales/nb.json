@@ -2875,6 +2875,7 @@
   "m_08588538e50153": "Sammensetting",
   "m_085950cdfc7dd9": "Plex sist sjekket",
   "m_08597a15cc2a55": "Transkodingsmaskinvare",
+  "m_08597b0f8456ef": "Fant ingen utgivelse med lyd på {audio}. Spiller av original lyd med undertekster på {subtitle}.",
   "m_0859a766bb8938": "Slå sammen",
   "m_085a9bf460483c": "Stremio på TV, datamaskin, Android og nett",
   "m_085b629efc3f82": "5 minutter (anbefalt)",
@@ -10170,6 +10171,7 @@
   "m_1d3fb621c0ec51": "Hvordan grupper sorteres på fanen.",
   "m_1d3fbd0b729caf": "{start}–{end} lokal tid",
   "m_1d4034170c5e2b": "En ny lenke opprettes når du ber om den. Den vises her én gang.",
+  "m_1d41746f35afbb": "Fant ingen utgivelse med lyd på {audio}. Spiller av original lyd.",
   "m_1d41deeb7b1f2b": "Søk etter titler, filer, biblioteker eller ID-er…",
   "m_1d428c51dede9f": "Påske",
   "m_1d437533645548": {

@@ -937,7 +937,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 				if !reserveSpeculativeCheck(ctx) {
 					return nil, errHealthBudget
 				}
-				nzb, err := s.indexer.FetchNZB(ctx, m.rel)
+				nzb, err := s.fetchPlaybackCandidate(ctx, m.rel)
 				p.trace.Candidates[m.trace].Attempted = true
 				p.trace.Candidates[m.trace].FetchDuration = time.Since(at)
 				if err == nil {

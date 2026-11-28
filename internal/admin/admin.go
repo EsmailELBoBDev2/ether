@@ -487,7 +487,7 @@ func (h *Handler) routes() *route.Mux {
 	mux.HandleFunc("POST /api/me/favorites-mirror", h.portalFavoritesMirror)
 	mux.HandleFunc("GET /api/me/apps", h.portalConnectApps)
 	mux.HandleFunc("POST /api/me/apps/{surface}", h.portalConnectApps)
-	mux.HandleFunc("GET /api/me/trakt", h.portalTraktStatus)
+	mux.HandleFunc("POST /api/me/trakt", h.portalTraktStatus)
 	mux.HandleFunc("POST /api/me/trakt/device", h.portalTraktStart)
 	mux.HandleFunc("POST /api/me/trakt/poll", h.portalTraktPoll)
 	mux.HandleFunc("POST /api/me/trakt/disconnect", h.portalTraktDisconnect)

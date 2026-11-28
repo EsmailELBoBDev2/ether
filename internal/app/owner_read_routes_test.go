@@ -15,8 +15,10 @@ import (
 )
 
 // Classify GET (including implicit HEAD), explicit HEAD, and method-less
-// console registrations. Inspect source so disabled extensions and routes
-// hidden behind middleware are covered without starting an application.
+// console registrations. Track the methods of the newly merged owner actions
+// as well so a missing or changed action registration fails this check.
+// Inspect source so disabled extensions and routes behind middleware are
+// covered without starting an application.
 func TestOwnerReadRoutesAreClassified(t *testing.T) {
 	packages := []string{
 		".", "../admin", "../agent", "../auth", "../availability",
@@ -128,8 +130,9 @@ func ownerReadRegistration(set *token.FileSet, function string, n ast.Node) stri
 			if err != nil {
 				return ""
 			}
-			method, _, explicit := strings.Cut(value, " ")
-			if explicit && method != "GET" && method != "HEAD" && method != "OPTIONS" {
+			method, path, explicit := strings.Cut(value, " ")
+			if explicit && method != "GET" && method != "HEAD" && method != "OPTIONS" &&
+				!trackedOwnerAction(function, path) {
 				return ""
 			}
 			if explicit {
@@ -148,6 +151,10 @@ func ownerReadRegistration(set *token.FileSet, function string, n ast.Node) stri
 		}
 		return "pattern " + pattern
 	case *ast.KeyValueExpr:
+		if function == "buildAdmin" && render(n.Key) == `"catalog-jobs"` {
+			// ExtraStatus dispatches this through GET /api/status/{name}.
+			return "GET /api/status/catalog-jobs -> " + render(n.Value)
+		}
 		if function == "extensionHandlers" || function == "publicExtensionHandlers" {
 			if key, ok := n.Key.(*ast.BasicLit); ok && key.Kind == token.STRING {
 				return "mount " + render(key)
@@ -167,4 +174,20 @@ func ownerReadRegistration(set *token.FileSet, function string, n ast.Node) stri
 		}
 	}
 	return ""
+}
+
+func trackedOwnerAction(function, path string) bool {
+	if function == "manualTitleRoutes" {
+		return true
+	}
+	switch path {
+	case "/api/collections/bulk", "/api/catalog/retier", "/api/catalog/sync":
+		return true
+	}
+	for _, prefix := range []string{"/api/provider-import", "/api/viewers/{id}/trakt", "/api/me/trakt"} {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return true
+		}
+	}
+	return false
 }

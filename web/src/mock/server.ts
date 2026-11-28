@@ -3248,6 +3248,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     }
     if (p === "/metadata/manual-titles") {
       if (method === "POST") return json(card(manualTitle(body as Fields)), 201);
+      if (method !== "GET") return err(405, "method_not_allowed", "method not allowed");
       const list = url.searchParams.get("list");
       if (list === "suggestions") return json({ items: [] });
       const rows =
@@ -3261,7 +3262,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         })),
       });
     }
-    if (p === "/metadata/manual-nfo") return json({ fields: ingestShow });
+    if (method === "GET" && p === "/metadata/manual-nfo") return json({ fields: ingestShow });
     if (p === "/metadata/manual-episodes/preview" && method === "POST") {
       return json(
         (body as AttachedSource[]).map((source): EpisodeInput & { season: number } => {
@@ -3284,8 +3285,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
         }),
       );
     }
-    if (p === "/metadata/manual-files/matches") return json([]);
-    if (p === "/metadata/manual-files") {
+    if (method === "GET" && p === "/metadata/manual-files/matches") return json([]);
+    if (method === "POST" && p === "/metadata/manual-files") {
       const plugin = "community.studio.localfiles";
       const root = "/media/home-video";
       if (!url.searchParams.has("plugin")) return json([{ plugin, root, name: "Local folders" }]);
@@ -6573,11 +6574,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
     }
     if (seg[0] === "catalog" && seg[1] === "title" && seg[2]) {
       const t = byKey.get(decodeURIComponent(seg[2]));
-      const followed = t ? null : calendar.title(decodeURIComponent(seg[2]));
+      const titleRequest = method === "POST" && seg.length === 3;
+      const followed = !t && titleRequest ? calendar.title(decodeURIComponent(seg[2])) : null;
       if (followed) return json(followed);
       if (!t) return err(404, "not_found", "no such title");
       const children = manualSeasons.get(t.key);
-      if (children && seg[3] === "manual-hierarchy") {
+      if (children && seg[3] === "manual-hierarchy" && method === "GET") {
         return json(
           children.flatMap((row) => [
             { key: row.key, season: row.number },
@@ -6585,22 +6587,22 @@ export function createFakeServer(opts: FakeOptions = {}) {
           ]),
         );
       }
-      if (children && seg[3] === "schedule") {
+      if (t.type === "show" && seg[3] === "schedule" && method === "POST") {
         return json({
-          seasons: children.map((row) => ({
+          seasons: (children ?? []).map((row) => ({
             season: row.number,
             title: row.title,
             episodes: row.episodes.length,
             aired: row.episodes.length,
           })),
-          window: [],
+          episodes: [],
         });
       }
-      if (children && seg[3] === "season") {
+      if (t.type === "show" && seg[3] === "season" && method === "POST" && seg[4]) {
         const season = Number(seg[4]);
         return json({
           season,
-          episodes: (children.find((row) => row.number === season)?.episodes ?? []).map((ep) => ({
+          episodes: (children?.find((row) => row.number === season)?.episodes ?? []).map((ep) => ({
             key: ep.key,
             season: ep.season,
             episode: ep.episode,
@@ -6612,7 +6614,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
           })),
         });
       }
-      if (seg[3] === "edits") {
+      if (t.type === "movie" && seg[3] === "releases" && method === "GET") {
+        return json({ region: state.config.catalog.region, dates: [] });
+      }
+      if (seg[3] === "edits" && (method === "GET" || method === "PATCH")) {
         let source = sources.get(t.key);
         if (!source) {
           source = {
@@ -6715,7 +6720,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             })),
         );
       }
-      if (seg[3] === "tags") {
+      if (seg[3] === "tags" && (method === "GET" || method === "PUT")) {
         if (method === "PUT")
           ownerTags.set(t.key, [
             ...new Set(
@@ -6726,7 +6731,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           ]);
         return json({ tags: ownerTags.get(t.key) || [] });
       }
-      if (seg[3] === "library") {
+      if (seg[3] === "library" && (method === "GET" || method === "PUT" || method === "DELETE")) {
         if (method === "PUT") ownerIncludes.add(t.key);
         else if (method === "DELETE") ownerIncludes.delete(t.key);
         const included = ownerIncludes.has(t.key);
@@ -6740,6 +6745,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           items: [],
         });
       }
+      if (!titleRequest) return err(404, "not_found", "no such API endpoint");
       return json({
         ...card(t),
         episodeOrder: t.type === "show" ? episodeOrder(t.key) : undefined,
@@ -6968,8 +6974,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
         );
         const cur = traktAccounts.get(id) ?? { connected: false };
         const portalUrl = "https://ether.example/ether/me";
-        if (!seg[3] && method === "GET") {
+        if (!seg[3] && method === "POST") {
           return json({ configured, ...cur, portalUrl });
+        }
+        if (seg[3] === "unmatched" && method === "GET") {
+          return json((cur.progress?.unmatched ?? []).slice(Number(q.get("offset"))));
         }
         if (seg[3] === "device" && method === "POST") {
           if (!configured) return err(409, "not_configured", "Trakt is not configured");
@@ -7323,9 +7332,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
       state.joinTokens.splice(i, 1);
       return new Response(null, { status: 204 });
     }
-    if (method === "POST" && seg[0] === "auth" && seg[1] === "pin" && seg[2])
+    if (method === "POST" && seg[0] === "auth" && seg[1] === "pin" && seg.length === 3)
       return json({ done: true, token: "mock-owner-token" });
-    if (method === "POST" && seg[0] === "plex" && seg[1] === "pin" && seg[2])
+    if (method === "POST" && seg[0] === "plex" && seg[1] === "pin" && seg.length === 3)
       return json({ done: true });
     if (seg.join("/") === "status/database/compact") {
       return json({
@@ -7362,6 +7371,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json({ handle: "pin1", code: "ABCD", authUrl: "https://plex.example/auth" });
       if (method === "POST" && sub === "pin/pin1")
         return json({ done: true, token: "viewer-grant" });
+      if (method === "POST" && sub === "link/plex")
+        return json({ handle: "link1", code: "ABCD", authUrl: "https://plex.example/auth" });
+      if (method === "POST" && sub === "link/plex/link1") return json({ done: true });
       if (method === "GET" && sub === "") return json({ id: 1, username: "alice", title: "Alice" });
       if (method === "POST" && sub === "quickconnect") {
         const code = String((body as { code?: string } | null)?.code ?? "");

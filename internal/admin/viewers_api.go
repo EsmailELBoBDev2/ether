@@ -53,7 +53,7 @@ func (h *Handler) personalizationRoutes(api func(pattern string, fn http.Handler
 	api("GET /api/viewers/{id}/taste", h.handleViewerTaste)
 	api("PUT /api/viewers/{id}/taste/overrides", h.handleViewerOverrides)
 	api("POST /api/viewers/{id}/refresh", h.handleViewerRefresh)
-	api("GET /api/viewers/{id}/trakt", h.handleTraktStatus)
+	api("POST /api/viewers/{id}/trakt", h.handleTraktStatus)
 	api("PUT /api/viewers/{id}/trakt/direction", h.handleTraktDirection)
 	api("POST /api/viewers/{id}/trakt/check", h.handleTraktCheck)
 	api("GET /api/viewers/{id}/trakt/unmatched", h.handleTraktUnmatched)

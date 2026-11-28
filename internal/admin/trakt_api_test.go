@@ -304,10 +304,10 @@ func TestTraktDeviceFlowRoutes(t *testing.T) {
 	bobBase := fmt.Sprintf("/ether/api/viewers/%d/trakt", bobID)
 
 	// 1. Auth and CSRF checks on owner and viewer-portal routes.
-	if rec := serve(h, req(http.MethodGet, bobBase, "")); rec.Code != http.StatusUnauthorized {
+	if rec := serve(h, req(http.MethodPost, bobBase, "")); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("anon owner status: got %d, want 401", rec.Code)
 	}
-	if rec := serve(h, portalReq(http.MethodGet, bobBase)); rec.Code != http.StatusUnauthorized {
+	if rec := serve(h, portalReq(http.MethodPost, bobBase)); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("portal token on owner route: got %d, want 401", rec.Code)
 	}
 	noCSRF := ownerReq(http.MethodPost, bobBase+"/device")
@@ -315,13 +315,13 @@ func TestTraktDeviceFlowRoutes(t *testing.T) {
 	if rec := serve(h, noCSRF); rec.Code != http.StatusForbidden {
 		t.Fatalf("owner POST without CSRF: got %d, want 403", rec.Code)
 	}
-	if rec := serve(h, req(http.MethodGet, "/ether/api/me/trakt", "")); rec.Code != http.StatusUnauthorized {
+	if rec := serve(h, req(http.MethodPost, "/ether/api/me/trakt", "")); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("anon portal status: got %d, want 401", rec.Code)
 	}
-	if rec := serve(h, ownerReq(http.MethodGet, "/ether/api/me/trakt")); rec.Code != http.StatusUnauthorized {
+	if rec := serve(h, ownerReq(http.MethodPost, "/ether/api/me/trakt")); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("owner token on portal route: got %d, want 401", rec.Code)
 	}
-	wrongSurface := req(http.MethodGet, "/ether/api/me/trakt", "")
+	wrongSurface := req(http.MethodPost, "/ether/api/me/trakt", "")
 	wrongSurface.Header.Set("Authorization", "Bearer "+bobDeviceGrant)
 	if rec := serve(h, wrongSurface); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong-surface grant on portal route: got %d, want 401", rec.Code)
@@ -333,7 +333,7 @@ func TestTraktDeviceFlowRoutes(t *testing.T) {
 	}
 
 	// 2. Unconfigured Trakt reports configured=false and rejects starting a code.
-	rec := serve(h, ownerReq(http.MethodGet, bobBase))
+	rec := serve(h, ownerReq(http.MethodPost, bobBase))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("owner status unconfigured: %d %s", rec.Code, rec.Body)
 	}
@@ -503,7 +503,7 @@ func TestTraktDeviceFlowRoutes(t *testing.T) {
 		t.Fatalf("expected portal authorized, got %+v", st)
 	}
 
-	rec = serve(h, portalReq(http.MethodGet, "/ether/api/me/trakt"))
+	rec = serve(h, portalReq(http.MethodPost, "/ether/api/me/trakt"))
 	assertNoSecrets(rec.Body.String())
 	st = admin.TraktStatus{}
 	decode(t, rec, &st)

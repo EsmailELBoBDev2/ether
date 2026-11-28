@@ -103,6 +103,7 @@ func (h *Handler) ownerTraktCall(w http.ResponseWriter, r *http.Request, call fu
 	h.writeTrakt(w, st, err)
 }
 
+// Trakt status can discard an expired or invalidated device challenge.
 func (h *Handler) handleTraktStatus(w http.ResponseWriter, r *http.Request) {
 	h.ownerTraktCall(w, r, Trakt.Status)
 }

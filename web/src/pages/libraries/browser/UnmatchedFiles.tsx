@@ -26,7 +26,10 @@ export function UnmatchedFiles({
   onPreview?: (files: AttachedSource[]) => void;
   initialFolder?: FolderSelection;
 }) {
-  const roots = useAsync((signal) => apiFetch<Root[]>("/metadata/manual-files", { signal }), []);
+  const roots = useAsync(
+    (signal) => apiFetch<Root[]>("/metadata/manual-files", { method: "POST", signal }),
+    [],
+  );
   if (roots.loading) return <Spinner label={t("Loading…")} />;
   if (roots.error) return <ErrorPanel error={roots.error} onRetry={() => void roots.reload()} />;
   if (!roots.data?.length)
@@ -82,7 +85,7 @@ function FolderFiles({
   const path = folders.at(-1)?.path ?? "";
   const params = new URLSearchParams({ plugin: root.plugin, root: root.root, path, cursor });
   const files = useAsync(
-    (signal) => apiFetch<Page>(`/metadata/manual-files?${params}`, { signal }),
+    (signal) => apiFetch<Page>(`/metadata/manual-files?${params}`, { method: "POST", signal }),
     [params.toString()],
   );
   const items =

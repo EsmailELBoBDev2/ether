@@ -25,7 +25,7 @@ describe("Libraries workspace", () => {
       server.fetch = async (input, init) => {
         const res = await base(input, init);
         const url = new URL(String(input), "http://localhost");
-        if (url.pathname !== "/ether/api/libraries" || (init?.method && init.method !== "GET")) {
+        if (url.pathname !== "/ether/api/libraries/list" || init?.method !== "POST") {
           return res;
         }
         const body = await res.json();
@@ -215,7 +215,7 @@ describe("Libraries workspace", () => {
       server.fetch = async (input, init) => {
         const res = await base(input, init);
         const url = new URL(String(input), "http://localhost");
-        if (url.pathname !== "/ether/api/libraries/3" || (init?.method && init.method !== "GET")) {
+        if (url.pathname !== "/ether/api/libraries/3" || init?.method !== "POST") {
           return res;
         }
         const lib = await res.json();

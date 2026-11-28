@@ -1,5 +1,6 @@
 # GET includes implicit HEAD when the underlying router provides it.
 # read: queries, status, previews, or cached representations.
+# action: explicit non-read method pinned for the merged owner features.
 # derived: fills a read cache for the requested representation.
 # media: authorized media reads and lifetime bookkeeping for an existing session.
 # mount: delegates to the extension or an explicit method dispatcher.
@@ -30,7 +31,6 @@ admin/admin.go routes GET /api/me/devices | read
 admin/admin.go routes GET /api/me/favorite-episode-alert | read
 admin/admin.go routes GET /api/me/favorites-mirror | read
 admin/admin.go routes GET /api/me/identities | read
-admin/admin.go routes GET /api/me/trakt | read
 admin/admin.go routes GET /api/metadata/sources | read
 admin/admin.go routes GET /api/plex/status | read
 admin/admin.go routes GET /api/poster-folders | read
@@ -55,6 +55,12 @@ admin/admin.go routes GET /api/viewers/{id}/favorite-episode-alert | read
 admin/admin.go routes GET /api/viewers/{id}/favorites-mirror | read
 admin/admin.go routes GET /api/viewers/{id}/not-interested | read
 admin/admin.go routes GET /api/web-player | read
+admin/admin.go routes POST /api/me/trakt | action
+admin/admin.go routes POST /api/me/trakt/device | action
+admin/admin.go routes POST /api/me/trakt/disconnect | action
+admin/admin.go routes POST /api/me/trakt/poll | action
+admin/admin.go routes POST /api/provider-import/apply | action
+admin/admin.go routes POST /api/provider-import/preview | action
 admin/admin.go routes pattern pattern | mount
 admin/admin.go routes pattern prefix | mount
 admin/admin.go routes pattern prefix + "/" | mount
@@ -71,16 +77,25 @@ admin/collections_api.go collectionRoutes GET /api/collections/{id} | read
 admin/collections_api.go collectionRoutes GET /api/collections/{id}/artwork | read
 admin/collections_api.go collectionRoutes GET /api/image | derived
 admin/collections_api.go collectionRoutes GET /api/image/generated | derived
+admin/collections_api.go collectionRoutes POST /api/catalog/retier | action
+admin/collections_api.go collectionRoutes POST /api/catalog/sync | action
+admin/collections_api.go collectionRoutes POST /api/collections/bulk | action
 admin/flows.go flowsRoutes * /api/flows | mount
 admin/flows.go flowsRoutes * /api/flows/ | mount
 admin/flows.go flowsRoutes * /api/flows/hooks/ | protocol
 admin/manual_titles.go manualTitleRoutes GET /api/catalog/title/{key}/edits | read
 admin/manual_titles.go manualTitleRoutes GET /api/catalog/title/{key}/manual-artwork/{kind} | read
 admin/manual_titles.go manualTitleRoutes GET /api/catalog/title/{key}/manual-hierarchy | read
-admin/manual_titles.go manualTitleRoutes GET /api/metadata/manual-files | read
 admin/manual_titles.go manualTitleRoutes GET /api/metadata/manual-files/matches | read
 admin/manual_titles.go manualTitleRoutes GET /api/metadata/manual-nfo | read
 admin/manual_titles.go manualTitleRoutes GET /api/metadata/manual-titles | read
+admin/manual_titles.go manualTitleRoutes PATCH /api/catalog/title/{key}/edits | action
+admin/manual_titles.go manualTitleRoutes POST /api/catalog/title/{key}/manual-artwork/{kind} | action
+admin/manual_titles.go manualTitleRoutes POST /api/metadata/manual-episodes/preview | action
+admin/manual_titles.go manualTitleRoutes POST /api/metadata/manual-files | action
+admin/manual_titles.go manualTitleRoutes POST /api/metadata/manual-titles | action
+admin/manual_titles.go manualTitleRoutes POST /api/metadata/manual-titles/link-preview | action
+admin/manual_titles.go manualTitleRoutes PUT /api/metadata/manual-files/match | action
 admin/pages_api.go pageRoutes GET /api/collections/{id}/usage | read
 admin/pages_api.go pageRoutes GET /api/pages | read
 admin/pages_api.go pageRoutes GET /api/pages/{key} | read
@@ -108,12 +123,18 @@ admin/viewers_api.go personalizationRoutes GET /api/viewers/{id} | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/catalog-rules | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/plex-watch | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/taste | read
-admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/trakt | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/trakt/unmatched | read
+admin/viewers_api.go personalizationRoutes POST /api/viewers/{id}/trakt | action
+admin/viewers_api.go personalizationRoutes POST /api/viewers/{id}/trakt/check | action
+admin/viewers_api.go personalizationRoutes POST /api/viewers/{id}/trakt/device | action
+admin/viewers_api.go personalizationRoutes POST /api/viewers/{id}/trakt/disconnect | action
+admin/viewers_api.go personalizationRoutes POST /api/viewers/{id}/trakt/poll | action
+admin/viewers_api.go personalizationRoutes PUT /api/viewers/{id}/trakt/direction | action
 admin/viewers_plex_import.go viewersPlexImportRoutes GET /api/viewers/plex-candidates | read
 agent/http.go Handler GET /status | read
 agent/http.go Handler GET /threads | read
 agent/http.go Handler GET /threads/{id}/messages | read
+app/admin.go buildAdmin GET /api/status/catalog-jobs -> a.catalog.JobsStatus | read
 app/adoption.go adoptionHandlers mount "adoption/backups" | mount
 app/adoption.go adoptionHandlers mount "adoption/migration" | mount
 app/agent.go agentHandlers mount "agent" | mount

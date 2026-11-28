@@ -183,7 +183,7 @@ describe("Cache management", () => {
       ttlSeconds: 7 * 86400,
     };
     const { fake } = renderAppWith("/cache/libraries", (method, path, body) => {
-      if (method === "GET" && path === "/libraries") {
+      if (method === "POST" && path === "/libraries/list") {
         return {
           libraries: [
             {

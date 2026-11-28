@@ -103,7 +103,7 @@ export function ViewerTrakt({ viewerId, ready }: { viewerId: number; ready: bool
 
 function TraktAccount({ viewerId }: { viewerId: number }) {
   const status = useAsync(
-    (signal) => apiFetch<TraktStatus>(`/viewers/${viewerId}/trakt`, { signal }),
+    (signal) => apiFetch<TraktStatus>(`/viewers/${viewerId}/trakt`, { method: "POST", signal }),
     [viewerId],
   );
   const [open, setOpen] = useState(false);
@@ -195,6 +195,7 @@ function TraktAccount({ viewerId }: { viewerId: number }) {
     const refresh = async () => {
       try {
         const next = await apiFetch<TraktStatus>(`/viewers/${viewerId}/trakt`, {
+          method: "POST",
           signal: controller.signal,
         });
         if (!controller.signal.aborted) status.setData(next);

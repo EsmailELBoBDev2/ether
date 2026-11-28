@@ -4,7 +4,7 @@ These routes are served under `/ether/api` and require an owner session.
 
 ## Trakt viewing progress
 
-- `GET /viewers/{id}/trakt` includes a `progress` object on a linked account.
+- `POST /viewers/{id}/trakt` includes a `progress` object on a linked account.
   It contains the direction, last check, count imported on that check,
   unmatched count, a first page of unmatched titles, and check/failure status.
 - `PUT /viewers/{id}/trakt/direction` accepts `{"direction":"send"}`.

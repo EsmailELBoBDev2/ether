@@ -32,7 +32,8 @@ func (h *Handler) manualTitleRoutes(api func(string, http.HandlerFunc)) {
 	api("GET /api/metadata/manual-titles", h.handleOwnerTitles)
 	api("GET /api/metadata/manual-nfo", h.handleManualNFO)
 	api("POST /api/metadata/manual-episodes/preview", h.handleManualEpisodePreview)
-	api("GET /api/metadata/manual-files", h.handleManualFiles)
+	// Paging advances the directory handle stored for the cursor.
+	api("POST /api/metadata/manual-files", h.handleManualFiles)
 	api("GET /api/metadata/manual-files/matches", h.handleManualFileMatch)
 	api("PUT /api/metadata/manual-files/match", h.handleManualFileMatch)
 	api("GET /api/catalog/title/{key}/manual-hierarchy", h.handleManualHierarchy)

@@ -2344,14 +2344,14 @@ func (h *Hub) evictEventsLocked(feedKey string, batchStart int64) {
 		}
 		sort.Slice(candidates, func(i, j int) bool {
 			a, b := candidates[i], candidates[j]
-			aInBatch, bInBatch := a.touchSeq > batchStart, b.touchSeq > batchStart
-			if aInBatch != bInBatch {
-				return !aInBatch
-			}
 			aLive := a.event.Status.State == core.LiveEventStateIn
 			bLive := b.event.Status.State == core.LiveEventStateIn
 			if aLive != bLive {
 				return !aLive
+			}
+			aInBatch, bInBatch := a.touchSeq > batchStart, b.touchSeq > batchStart
+			if aInBatch != bInBatch {
+				return !aInBatch
 			}
 			return a.touchSeq < b.touchSeq
 		})

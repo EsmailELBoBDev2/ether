@@ -46,7 +46,7 @@ func matrixRouteExceptions() map[perfharness.MatrixRouteKey]string {
 		"/ether/api/stream-preferences", "/ether/api/stream-preferences/", "/ether/api/subtitle-sync", "/ether/api/subtitle-sync/",
 		"/ether/api/updates", "/ether/api/viewer-plex-defaults", "/ether/api/viewer-plex-defaults/")
 	add("console", "*", "fallback 404 for unregistered API paths", "/ether/api/")
-	add("console", http.MethodGet, "requires an active Plex account-link PIN issued by plex.tv",
+	add("console", http.MethodPost, "requires an active Plex account-link PIN issued by plex.tv",
 		"/ether/api/auth/pin/{handle}", "/ether/api/me/link/plex/{handle}", "/ether/api/me/pin/{handle}", "/ether/api/plex/pin/{id}")
 	add("console", http.MethodGet, "requires an external metadata provider configured for matching", "/ether/api/catalog/title/{key}/matches")
 	add("console", http.MethodGet, "requires a linked Plex Media Server with imported accounts",

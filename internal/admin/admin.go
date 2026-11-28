@@ -492,7 +492,7 @@ func (h *Handler) routes() *route.Mux {
 	mux.HandleFunc("POST /api/me/trakt/poll", h.portalTraktPoll)
 	mux.HandleFunc("POST /api/me/trakt/disconnect", h.portalTraktDisconnect)
 	mux.HandleFunc("POST /api/me/link/plex", h.limitIdentityAuth(h.handlePlexLinkStart))
-	mux.HandleFunc("GET /api/me/link/plex/{handle}", h.limitIdentityPoll(h.handlePlexLinkPoll))
+	mux.HandleFunc("POST /api/me/link/plex/{handle}", requireCSRF(h.limitIdentityPoll(h.handlePlexLinkPoll)))
 	mux.HandleFunc("POST /api/me/invite", h.handleInviteCreate)
 	mux.HandleFunc("POST /api/me/invite/redeem", h.handleInviteRedeem)
 	mux.HandleFunc("GET /api/me/identities", h.handleMeIdentities)
@@ -500,12 +500,12 @@ func (h *Handler) routes() *route.Mux {
 	mux.HandleFunc("GET /api/me/devices", h.handleMeDevices)
 	mux.HandleFunc("POST /api/me/devices/revoke", h.handleMeRevoke)
 	mux.HandleFunc("POST /api/me/pin", h.limitIdentityAuth(h.handlePortalPIN))
-	mux.HandleFunc("GET /api/me/pin/{handle}", h.limitIdentityPoll(h.handlePortalPINPoll))
+	mux.HandleFunc("POST /api/me/pin/{handle}", requireCSRF(h.limitIdentityPoll(h.handlePortalPINPoll)))
 	mux.HandleFunc("POST /api/me/quickconnect", h.handleApproveQuickConnect)
 	// Public sign-in: yields a console session only to the browser that
 	// started the PIN, and only if the account owns the server.
 	mux.HandleFunc("POST /api/auth/pin", h.limitAuth(h.handleSignInStart))
-	mux.HandleFunc("GET /api/auth/pin/{handle}", h.limitAuth(h.handleSignInPoll))
+	mux.HandleFunc("POST /api/auth/pin/{handle}", requireCSRF(h.limitAuth(h.handleSignInPoll)))
 	api("GET /api/auth/lockouts", h.handleListLockouts)
 	api("DELETE /api/auth/lockouts", h.handleClearAllLockouts)
 	api("DELETE /api/auth/lockouts/{key}", h.handleClearLockout)
@@ -549,7 +549,7 @@ func (h *Handler) routes() *route.Mux {
 	api("POST /api/setup/reopen", h.handleSetupReopen)
 
 	api("POST /api/plex/pin", h.handlePINStart)
-	api("GET /api/plex/pin/{id}", h.handlePINPoll)
+	api("POST /api/plex/pin/{id}", h.handlePINPoll)
 	api("POST /api/plex/claim", h.handleClaim)
 	api("POST /api/plex/friends/sync", h.handleSyncPlexFriends)
 	api("GET /api/plex/status", h.handlePlexStatus)

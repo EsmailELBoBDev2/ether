@@ -176,6 +176,7 @@ export async function resolveTitles(ids: string[]): Promise<Record<string, Title
   try {
     const r = await apiFetch<{ items: TitleCardLite[] }>(
       `/catalog/external?imdb=${encodeURIComponent(unique.join(","))}`,
+      { method: "POST" },
     );
     const out: Record<string, TitleCardLite> = {};
     for (const item of r.items ?? []) if (item.imdbId) out[item.imdbId] = item;

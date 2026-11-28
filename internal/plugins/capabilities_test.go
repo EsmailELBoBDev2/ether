@@ -224,7 +224,7 @@ func TestPluginViewActionProposal(t *testing.T) {
 	}
 	h := env.m.Handler()
 	view := httptest.NewRecorder()
-	h.ServeHTTP(view, httptest.NewRequest("GET", "/"+rec.ID+"/views/home", nil))
+	h.ServeHTTP(view, httptest.NewRequest("POST", "/"+rec.ID+"/views/home", nil))
 	if view.Code != 200 || !strings.Contains(view.Body.String(), `"spec"`) || !strings.Contains(view.Body.String(), `"data"`) {
 		t.Fatalf("view: %d %s", view.Code, view.Body.String())
 	}
@@ -234,7 +234,7 @@ func TestPluginViewActionProposal(t *testing.T) {
 		t.Fatal(err)
 	}
 	slot := httptest.NewRecorder()
-	h.ServeHTTP(slot, httptest.NewRequest("GET", "/"+rec.ID+"/views/panel", nil))
+	h.ServeHTTP(slot, httptest.NewRequest("POST", "/"+rec.ID+"/views/panel", nil))
 	if slot.Code != 200 {
 		t.Fatalf("slot view: %d %s", slot.Code, slot.Body.String())
 	}
@@ -273,7 +273,7 @@ func TestPluginViewActionProposal(t *testing.T) {
 		return Response{Status: 200, Body: []byte(`{"spec":{"specVersion":1,"layout":"list","header":[],"body":[],"className":"bad"},"data":{}}`)}, nil
 	}
 	invalid := httptest.NewRecorder()
-	h.ServeHTTP(invalid, httptest.NewRequest("GET", "/"+rec.ID+"/views/home", nil))
+	h.ServeHTTP(invalid, httptest.NewRequest("POST", "/"+rec.ID+"/views/home", nil))
 	if invalid.Code != http.StatusBadGateway {
 		t.Fatalf("invalid view accepted: %d %s", invalid.Code, invalid.Body.String())
 	}

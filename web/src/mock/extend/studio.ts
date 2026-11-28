@@ -381,7 +381,7 @@ export function createStudioMock(onInstallPlugin?: (project: StudioProject) => v
       if (!sp) {
         return json({ error: { code: "not_found", message: "Studio project not found." } }, 404);
       }
-      if (method === "GET" && seg[2] === "views" && seg[3]) {
+      if (method === "POST" && seg[2] === "views" && seg[3]) {
         const doc = defaultViewSpec(sp.project.name);
         return json({
           plugin: sp.project.pluginId,
@@ -544,7 +544,7 @@ export function createStudioMock(onInstallPlugin?: (project: StudioProject) => v
         });
       }
 
-      if ((method === "GET" || method === "POST") && action === "preview") {
+      if (method === "POST" && action === "preview") {
         const doc = defaultViewSpec(sp.project.name);
         return json({
           kind: sp.project.defaultPage ? "view" : "route",

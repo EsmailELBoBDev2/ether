@@ -276,6 +276,7 @@ type Manager struct {
 	// that can lose to a loaded machine.
 	sourceCleanupBudget context.Context
 	events              eventBus
+	damageReports       damageReports
 	deps                Deps
 	opts                Options
 	log                 *slog.Logger

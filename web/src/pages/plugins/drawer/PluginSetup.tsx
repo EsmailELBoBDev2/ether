@@ -75,6 +75,7 @@ export function PluginSetup({
               options: { value: string; label: string; hint?: string }[];
             }>(
               `/plugins/${encodeURIComponent(id)}/options/${encodeURIComponent(field)}?locale=${encodeURIComponent(locale)}`,
+              { method: "POST" },
             );
             return [field, r.options ?? []] as const;
           } catch {

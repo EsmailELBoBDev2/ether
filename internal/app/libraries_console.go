@@ -422,7 +422,7 @@ func (c *librariesConsole) library(w http.ResponseWriter, r *http.Request) (core
 
 func (c *librariesConsole) handler() http.Handler {
 	mux := &route.Mux{}
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /list", func(w http.ResponseWriter, r *http.Request) {
 		libs, err := c.app.libraries.List(r.Context())
 		if err != nil {
 			libError(w, libErrStatus(err), "Could not list libraries")
@@ -540,7 +540,7 @@ func (c *librariesConsole) handler() http.Handler {
 		c.app.publishLibrarySections()
 		libJSON(w, http.StatusCreated, c.decorate(r.Context(), lib))
 	})
-	mux.HandleFunc("GET /{id}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /{id}", func(w http.ResponseWriter, r *http.Request) {
 		lib, ok := c.library(w, r)
 		if !ok {
 			return
@@ -742,15 +742,15 @@ func (c *librariesConsole) handler() http.Handler {
 	mux.HandleFunc("PUT /{id}/tabs", c.handleTabsPut)
 	mux.HandleFunc("DELETE /{id}/tabs", c.handleTabsReset)
 	mux.HandleFunc("POST /{id}/tabs/preview", c.handleTabsPreview)
-	mux.HandleFunc("GET /{id}/live", c.handleLiveList)
+	mux.HandleFunc("POST /{id}/live", c.handleLiveList)
 	mux.HandleFunc("GET /{id}/live/thumb/{hash}", c.handleLiveThumb)
 	mux.HandleFunc("POST /{id}/live/play", c.handleLivePlay)
 	mux.HandleFunc("GET /{id}/live/sessions/{session}/index.m3u8", c.handleLiveSessionPlaylist)
 	mux.HandleFunc("GET /{id}/live/sessions/{session}/relay/{segment}", c.handleLiveSessionRelay)
 	mux.HandleFunc("GET /{id}/live/sessions/{session}/resource/{resource}", c.handleLiveSessionResource)
 	mux.HandleFunc("DELETE /{id}/live/sessions/{session}", c.handleLiveSessionStop)
-	mux.HandleFunc("GET /{id}/items", c.handleItems)
-	mux.HandleFunc("GET /collection-sources", c.handleCollectionSources)
+	mux.HandleFunc("POST /{id}/items", c.handleItems)
+	mux.HandleFunc("POST /collection-sources", c.handleCollectionSources)
 	mux.HandleFunc("GET /catalogue-sources", c.handleCatalogueSources)
 	mux.HandleFunc("POST /catalogue-sources/{source}/sync", c.handleCatalogueSourceSync)
 	mux.HandleFunc("GET /{id}/facets/{field...}", c.handleFacets)

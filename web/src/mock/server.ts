@@ -2851,7 +2851,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       if (seg[2] === "settings") return json({ fieldErrors: null });
       return json({ ok: true });
     }
-    if (seg[1] === "collection-sources") {
+    if (seg[1] === "collection-sources" && method === "POST") {
       // The "From a collection" picker: the owner's collections, never their
       // members.
       return json({
@@ -3014,6 +3014,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
               .map((lib) => ({ id: lib.id, name: lib.name })),
           })),
       });
+    if (seg[1] === "list" && method === "POST") {
+      return json({
+        libraries: [...mockLibs].map(hydrateLib).sort((a, z) => Number(a.sort) - Number(z.sort)),
+      });
+    }
     if (!seg[1]) {
       if (method === "POST") {
         const id = Math.max(0, ...mockLibs.map((l) => Number(l.id))) + 1;
@@ -3037,9 +3042,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         mockLibs.push(lib);
         return json(hydrateLib(lib), 201);
       }
-      return json({
-        libraries: [...mockLibs].map(hydrateLib).sort((a, z) => Number(a.sort) - Number(z.sort)),
-      });
+      return err(405, "method_not_allowed", "method not allowed");
     }
     const lib = mockLibs.find((l) => l.id === Number(seg[1]));
     if (!lib) return err(404, "not_found", "Library not found");
@@ -3097,9 +3100,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
         mockLibs.splice(mockLibs.indexOf(lib), 1);
         return new Response(null, { status: 204 });
       }
-      return json(hydrateLib(lib));
+      if (method === "POST") return json(hydrateLib(lib));
+      return err(405, "method_not_allowed", "method not allowed");
     }
-    if (seg[2] === "items") {
+    if (seg[2] === "items" && method === "POST") {
       const items =
         lib.source === "plugin"
           ? [
@@ -5729,7 +5733,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             state.logs.map((e) => `${e.time} ${e.level} ${e.message}`).join("\n"),
           { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } },
         );
-      case "GET /collections":
+      case "POST /collections/list":
         return json({ collections: state.collections });
       case "POST /collections/bulk": {
         const req = body as { ids?: unknown; action?: string } | null;
@@ -6183,7 +6187,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return state.config.llm.enabled
           ? json({ chips: interpretDemo((body as { text: string }).text || "") })
           : err(501, "not_configured", "AI filters are unavailable");
-      case "GET /catalog/browse": {
+      case "POST /catalog/browse": {
         const needle = (q.get("q") ?? "").toLowerCase();
         const advanced = JSON.parse(q.get("filter") || "{}");
         const type = q.get("type");
@@ -6244,7 +6248,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           nextCursor: hasMore ? page.at(-1)?.key : "",
         });
       }
-      case "GET /catalog/search": {
+      case "POST /catalog/search": {
         const needle = (q.get("q") ?? "").toLowerCase();
         const type = q.get("type");
         const includeOrder = type === "show" && q.get("episodeOrder") === "1";
@@ -6273,7 +6277,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             }),
         });
       }
-      case "GET /catalog/facets": {
+      case "POST /catalog/facets": {
         const facet = q.get("facet");
         const type = q.get("type");
         const pool = catalog.filter((t) => !type || type === "mixed" || t.type === type);
@@ -7319,9 +7323,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
       state.joinTokens.splice(i, 1);
       return new Response(null, { status: 204 });
     }
-    if (seg[0] === "auth" && seg[1] === "pin" && seg[2])
+    if (method === "POST" && seg[0] === "auth" && seg[1] === "pin" && seg[2])
       return json({ done: true, token: "mock-owner-token" });
-    if (seg[0] === "plex" && seg[1] === "pin" && seg[2]) return json({ done: true });
+    if (method === "POST" && seg[0] === "plex" && seg[1] === "pin" && seg[2])
+      return json({ done: true });
     if (seg.join("/") === "status/database/compact") {
       return json({
         value: {
@@ -7355,7 +7360,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       if (method === "POST" && sub === "login") return json({ token: "viewer-grant" });
       if (method === "POST" && sub === "pin")
         return json({ handle: "pin1", code: "ABCD", authUrl: "https://plex.example/auth" });
-      if (method === "GET" && sub === "pin/pin1")
+      if (method === "POST" && sub === "pin/pin1")
         return json({ done: true, token: "viewer-grant" });
       if (method === "GET" && sub === "") return json({ id: 1, username: "alice", title: "Alice" });
       if (method === "POST" && sub === "quickconnect") {

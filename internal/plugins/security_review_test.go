@@ -178,7 +178,7 @@ func TestPluginViewsAndActionsDoNotExposeSavedSecrets(t *testing.T) {
 	env.fake.routes["/ether/action/change"] = func(Request) (Response, error) {
 		return Response{Status: 200, Body: json.RawMessage(`{"toast":"private-value-472815"}`)}, nil
 	}
-	for _, endpoint := range []struct{ method, path string }{{"GET", "/" + rec.ID + "/views/home"}, {"POST", "/" + rec.ID + "/actions/change"}} {
+	for _, endpoint := range []struct{ method, path string }{{"POST", "/" + rec.ID + "/views/home"}, {"POST", "/" + rec.ID + "/actions/change"}} {
 		w := httptest.NewRecorder()
 		env.m.Handler().ServeHTTP(w, httptest.NewRequest(endpoint.method, endpoint.path, strings.NewReader(`{}`)))
 		if w.Code != 200 {

@@ -525,7 +525,7 @@ func TestPlexPINFlow(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"ABCD"`) {
 		t.Fatalf("pin start: %d %s", rec.Code, rec.Body)
 	}
-	rec = serve(h, req(http.MethodGet, "/ether/api/plex/pin/pin-1", ""))
+	rec = serve(h, req(http.MethodPost, "/ether/api/plex/pin/pin-1", ""))
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"done":true`) {
 		t.Fatalf("pin poll: %d %s", rec.Code, rec.Body)
 	}

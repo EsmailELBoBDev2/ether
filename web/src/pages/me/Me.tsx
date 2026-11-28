@@ -266,6 +266,7 @@ export default function Me() {
         const result = await request<{ done: boolean; token?: string }>(
           `/pin/${encodeURIComponent(pin.handle)}`,
           "",
+          {},
         );
         if (result.done && result.token) {
           sessionStorage.setItem(SESSION_KEY, result.token);
@@ -672,6 +673,7 @@ function FirstPassword({
         const result = await request<{ done: boolean }>(
           `/link/plex/${encodeURIComponent(pin.handle)}`,
           token,
+          {},
         );
         if (result.done) {
           onDone(t("All set. Next time, choose Sign in with Plex."));

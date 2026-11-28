@@ -25,6 +25,7 @@ it("searches without saving and preserves the opaque selected value", async () =
   fireEvent.click(screen.getByRole("button", { name: "Search" }));
   await waitFor(() =>
     expect(apiFetch).toHaveBeenCalledWith("/plugins/weather/options/location?q=Paris&locale=en", {
+      method: "POST",
       signal: expect.any(AbortSignal),
     }),
   );

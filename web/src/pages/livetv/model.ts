@@ -821,7 +821,7 @@ export const tv = {
       until: until.toISOString(),
     });
     if (channels?.length) p.set("channels", channels.join(","));
-    return apiFetch<Programme[]>(`/livetv/guide?${p}`, { signal });
+    return apiFetch<Programme[]>(`/livetv/guide?${p}`, { method: "POST", signal });
   },
   updateChannels: (
     ids: string[],

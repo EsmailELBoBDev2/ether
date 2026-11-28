@@ -236,7 +236,7 @@ export function CatalogBrowser({
       for (let attempt = 0; attempt < 24; attempt++) {
         const result = await apiFetch<{ total: number; pending: boolean; totalExact: boolean }>(
           `/catalog/browse?${p}`,
-          { signal },
+          { method: "POST", signal },
         );
         if (!result.pending) return { ...result, key: countKey };
         await new Promise<void>((resolve, reject) => {

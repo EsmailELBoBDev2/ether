@@ -228,7 +228,7 @@ func TestPortalPlexLinkCannotAttachAnotherViewer(t *testing.T) {
 	}
 	decode(t, res, &p)
 	si.approve("4242", "other-token")
-	r = req("GET", "/ether/api/me/link/plex/"+p.Handle, "")
+	r = req("POST", "/ether/api/me/link/plex/"+p.Handle, "")
 	r.Header.Set("Authorization", "Bearer "+portal)
 	res = serve(h, r)
 	if res.Code != 403 {

@@ -108,10 +108,10 @@ func stremioLibrarySteps() []Step {
 // viewer and title pages beyond its first screens.
 func consoleLibrarySteps() []Step {
 	return []Step{
-		{Name: "catalog browse genre", Class: classConsole, Path: "/catalog/browse?type=movie&genre=Drama&offset=0&limit=48"},
-		{Name: "catalog browse shows", Class: classConsole, Path: "/catalog/browse?type=show&offset=0&limit=48", Discover: discoverConsoleKey},
-		{Name: "catalog title", Class: classConsole, Path: "/catalog/title/{consoleKey}"},
-		{Name: "catalog title season", Class: classConsole, Path: "/catalog/title/{consoleKey}/season/1"},
+		{Name: "catalog browse genre", Class: classConsole, Method: http.MethodPost, Path: "/catalog/browse?type=movie&genre=Drama&offset=0&limit=48"},
+		{Name: "catalog browse shows", Class: classConsole, Method: http.MethodPost, Path: "/catalog/browse?type=show&offset=0&limit=48", Discover: discoverConsoleKey},
+		{Name: "catalog title", Class: classConsole, Method: http.MethodPost, Path: "/catalog/title/{consoleKey}"},
+		{Name: "catalog title season", Class: classConsole, Method: http.MethodPost, Path: "/catalog/title/{consoleKey}/season/1"},
 		{Name: "users", Class: classConsole, Path: "/users"},
 		{Name: "viewer", Class: classConsole, Path: "/viewers/{viewerId}"},
 		{Name: "viewer taste", Class: classConsole, Path: "/viewers/{viewerId}/taste"},
@@ -123,9 +123,9 @@ func consoleLibrarySteps() []Step {
 		// The Libraries page and one plugin library's browser. The library id
 		// is discovered from the list; the browse steps are skipped when the
 		// fixture has no plugin library.
-		{Name: "libraries", Class: classConsole, Path: "/libraries", Discover: discoverPluginLibrary},
-		{Name: "plugin library items", Class: classConsole, Path: "/libraries/{pluginLibrary}/items?limit=48", Discover: discoverPluginLibrary},
-		{Name: "plugin library items deep", Class: classConsole, Path: "/libraries/{pluginLibrary}/items?limit=48&cursor={pluginLibraryCursor}"},
+		{Name: "libraries", Class: classConsole, Method: http.MethodPost, Path: "/libraries/list", Discover: discoverPluginLibrary},
+		{Name: "plugin library items", Class: classConsole, Method: http.MethodPost, Path: "/libraries/{pluginLibrary}/items?limit=48", Discover: discoverPluginLibrary},
+		{Name: "plugin library items deep", Class: classConsole, Method: http.MethodPost, Path: "/libraries/{pluginLibrary}/items?limit=48&cursor={pluginLibraryCursor}"},
 		{Name: "plugin library facets genre", Class: classConsole, Path: "/libraries/{pluginLibrary}/facets/genre"},
 	}
 }

@@ -61,21 +61,20 @@ func addMatrixConsoleCoverage(c *Client, availabilityMonitor bool) {
 		Step{Name: "GET /plex-servers/step-aside/explain", Class: classConsole, Path: "/plex-servers/step-aside/explain?key={consoleKey}"},
 	)
 	for _, path := range []string{
-		"/catalog/title/{consoleKey}/library",
-		"/catalog/title/{consoleMovieKey}/releases", "/catalog/title/{consoleKey}/schedule",
+		"/catalog/title/{consoleKey}/library", "/catalog/title/{consoleMovieKey}/releases",
 		"/catalog/title/{consoleKey}/tags", "/availability/title/{consoleKey}",
 		"/discovery/overlays/artwork/{consoleKey}",
 		"/discovery/overlays/variants/{consoleKey}", "/discovery/overlays/explain/{consoleMovieKey}?userId={viewerId}",
 		"/discovery/overlays/preview/{consoleMovieKey}?userId={viewerId}",
 		"/stats/plays/{consolePlay}", "/stats/plays/{consolePlay}/timeline", "/activity/plays/{consolePlay}/timeline", "/frontends/jellyfin/api-keys",
 		"/frontends/plex/health", "/frontends/plex/settings", "/frontends/plex/status",
-		"/libraries/{pluginLibrary}", "/libraries/{pluginLibrary}/cache",
+		"/libraries/{pluginLibrary}/cache",
 		"/config/server", "/status/catalog", "/row-sources/facets/{pluginLibrary}/genre",
 		"/libraries/{pluginLibrary}/tabs", "/libraries/{consoleLiveLibrary}/setup",
 		"/libraries/{pluginLibrary}/item/{consoleItemRef}", "/libraries/{pluginLibrary}/item/{consoleItemRef}/match",
-		"/plugins-setup/{consolePlugin}", "/libraries/{consoleLiveLibrary}/live?tab=fixture-live&limit=24",
+		"/plugins-setup/{consolePlugin}",
 		"/metadata/shows/{consoleKey}/groups", "/metadata/shows/{consoleKey}/release-numbering",
-		"/metadata/shows/{consoleKey}/users/{viewerId}", "/metadata/shows/{consoleKey}/users/{viewerId}/preview",
+		"/metadata/shows/{consoleKey}/users/{viewerId}",
 		"/mdblist/{viewerId}/status", "/users/{viewerId}", "/users/{viewerId}/devices", "/users/{viewerId}/identities",
 		"/viewers/{viewerId}/apps", "/viewers/{viewerId}/catalog-rules",
 		"/viewers/{viewerId}/favorite-episode-alert", "/viewers/{viewerId}/favorites-mirror",
@@ -83,6 +82,12 @@ func addMatrixConsoleCoverage(c *Client, availabilityMonitor bool) {
 		"/viewers/{viewerId}/plex-watch", "/viewers/{viewerId}/trakt",
 	} {
 		c.Steps = append(c.Steps, Step{Name: "fixture GET " + path, Class: classConsole, Path: path})
+	}
+	for _, path := range []string{
+		"/catalog/title/{consoleKey}/schedule", "/metadata/shows/{consoleKey}/users/{viewerId}/preview",
+		"/libraries/{pluginLibrary}", "/libraries/{consoleLiveLibrary}/live?tab=fixture-live&limit=24",
+	} {
+		c.Steps = append(c.Steps, Step{Name: "fixture POST " + path, Class: classConsole, Method: http.MethodPost, Path: path})
 	}
 	c.Steps = append(c.Steps, Step{Name: "viewer safety policy", Class: classConsole, Path: "/safety/policies/{viewerId}"})
 	const draftHome = `{"mode":"curated","picks":false,"length":{},"rows":[]}`

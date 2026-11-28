@@ -377,7 +377,9 @@ export const api = {
     post<{ token: string }>("/setup/local", { username, password }),
   signInStart: () => post<{ handle: string; code: string; authUrl: string }>("/auth/pin"),
   signInPoll: (handle: string) =>
-    apiFetch<{ done: boolean; token?: string }>(`/auth/pin/${encodeURIComponent(handle)}`),
+    apiFetch<{ done: boolean; token?: string }>(`/auth/pin/${encodeURIComponent(handle)}`, {
+      method: "POST",
+    }),
   /** Exchanges a pasted owner Plex token for a console session. */
   createSession: (plexToken: string) =>
     apiFetch<{ done: boolean; token: string }>("/auth/session", {
@@ -399,7 +401,8 @@ export const api = {
     post<SetupStatus>("/setup/complete", { skippedSteps }),
   setupReopen: () => post<SetupStatus>("/setup/reopen"),
   pinStart: () => post<{ id: string; code: string; authUrl: string }>("/plex/pin"),
-  pinPoll: (id: string) => apiFetch<{ done: boolean }>(`/plex/pin/${encodeURIComponent(id)}`),
+  pinPoll: (id: string) =>
+    apiFetch<{ done: boolean }>(`/plex/pin/${encodeURIComponent(id)}`, { method: "POST" }),
   claim: () => post<{ ok: boolean }>("/plex/claim"),
   syncPlexFriends: () => post<{ ok: boolean }>("/plex/friends/sync"),
 
@@ -580,8 +583,11 @@ export const api = {
 
   // ---- Collection Studio ------------------------------------------------------
   collections: async () =>
-    (await apiFetch<{ collections: CollectionSpec[] | null } | null>("/collections"))
-      ?.collections ?? [],
+    (
+      await apiFetch<{ collections: CollectionSpec[] | null } | null>("/collections/list", {
+        method: "POST",
+      })
+    )?.collections ?? [],
   collection: (id: string) => apiFetch<CollectionSpec>(`/collections/${encodeURIComponent(id)}`),
   createCollection: (spec: CollectionSpec) => post<CollectionSpec>("/collections", spec),
   updateCollection: (id: string, spec: CollectionSpec) =>
@@ -674,7 +680,7 @@ export const api = {
       totalExact?: boolean;
       hasMore?: boolean;
       nextCursor?: string;
-    }>(`/catalog/browse${qs(params)}`, { signal }),
+    }>(`/catalog/browse${qs(params)}`, { method: "POST", signal }),
   searchCatalog: async (
     q: string,
     type?: string,
@@ -685,12 +691,15 @@ export const api = {
     (
       await apiFetch<{ items: TitleCard[] | null }>(
         `/catalog/search${qs({ q, type, limit, all: all ? 1 : undefined })}`,
-        { signal },
+        { method: "POST", signal },
       )
     ).items ?? [],
   facets: async (type: string, facet: FacetName) =>
-    (await apiFetch<{ values: FacetValue[] | null }>(`/catalog/facets${qs({ type, facet })}`))
-      .values ?? [],
+    (
+      await apiFetch<{ values: FacetValue[] | null }>(`/catalog/facets${qs({ type, facet })}`, {
+        method: "POST",
+      })
+    ).values ?? [],
   lookup: async (kind: LookupKind, q: string, region?: string, signal?: AbortSignal) =>
     (
       await apiFetch<{ results: LookupResult[] | null }>(
@@ -698,7 +707,8 @@ export const api = {
         { signal },
       )
     ).results ?? [],
-  title: (key: string) => apiFetch<TitleDetail>(`/catalog/title/${encodeURIComponent(key)}`),
+  title: (key: string) =>
+    apiFetch<TitleDetail>(`/catalog/title/${encodeURIComponent(key)}`, { method: "POST" }),
   titleLibrary: (key: string, signal?: AbortSignal) =>
     apiFetch<TitleLibraryStatus>(`/catalog/title/${encodeURIComponent(key)}/library`, { signal }),
   includeTitle: (key: string) =>

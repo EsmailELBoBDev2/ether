@@ -947,10 +947,6 @@ func (s *Service) PlayTimeline(ctx context.Context, id string) (*PlayTimeline, e
 	if id == "" {
 		return nil, nil
 	}
-	flushCtx, cancel := context.WithTimeout(ctx, time.Second)
-	_ = s.FlushTimeline(flushCtx)
-	cancel()
-
 	now := s.opts.Now().UTC()
 	live, isLive := s.liveSession(id)
 	s.vmu.Lock()

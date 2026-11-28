@@ -108,7 +108,7 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 	r.Get("/diagnostics", func(w http.ResponseWriter, r *http.Request) {
 		ownerResult(w, map[string]any{"maintenance": s.MaintenanceDiagnostics()}, nil)
 	})
-	r.Get("/channels/{id}/timeline", s.timelineRoute)
+	r.Post("/channels/{id}/timeline", s.timelineRoute)
 	r.Get("/channels/{id}/logo", func(w http.ResponseWriter, r *http.Request) {
 		c, err := s.Channel(r.Context(), chi.URLParam(r, "id"))
 		if err != nil || (c.Logo == "" && c.GuideID == "") {
@@ -153,7 +153,7 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 		w.Header().Set("Cache-Control", "private, max-age=300")
 		_, _ = w.Write(data)
 	})
-	r.Get("/channels/{id}/rundown", func(w http.ResponseWriter, r *http.Request) {
+	r.Post("/channels/{id}/rundown", func(w http.ResponseWriter, r *http.Request) {
 		viewer, err := strconv.ParseInt(r.URL.Query().Get("viewer"), 10, 64)
 		if err != nil {
 			ownerResult(w, nil, fmt.Errorf("viewer must be positive"))
@@ -334,7 +334,7 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 	r.Delete("/sources/{id}", func(w http.ResponseWriter, r *http.Request) {
 		ownerResult(w, map[string]bool{"ok": true}, s.DeleteSource(r.Context(), chi.URLParam(r, "id")))
 	})
-	r.Get("/guide", func(w http.ResponseWriter, r *http.Request) {
+	r.Post("/guide", func(w http.ResponseWriter, r *http.Request) {
 		from, until, e := s.guideWindow(r)
 		if e != nil {
 			ownerResult(w, nil, e)
@@ -354,7 +354,7 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 	})
 	s.guideRoutes(r)
 	s.previewRoutes(r, owner)
-	r.Get("/guide.xml", func(w http.ResponseWriter, r *http.Request) { s.ServeXMLTV(w, r, owner) })
+	r.Post("/guide.xml", func(w http.ResponseWriter, r *http.Request) { s.ServeXMLTV(w, r, owner) })
 	r.Get("/policies", func(w http.ResponseWriter, r *http.Request) { v, e := s.Policies(r.Context()); ownerResult(w, v, e) })
 	r.Get("/policies/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, e := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)

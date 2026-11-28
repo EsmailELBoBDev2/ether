@@ -102,6 +102,10 @@ function levelTag(level: TimelineLevel): string {
   }
 }
 
+function timelineMessage(entry: TimelineEntry) {
+  return entry.kind === "damage_concealed" ? t("Usenet data gap concealed") : entry.message;
+}
+
 function formatTimelineCopy(
   title: string,
   startedAt: Date | null,
@@ -120,7 +124,7 @@ function formatTimelineCopy(
     const kind = e.type === "log" ? " (log)" : "";
     const detail = e.detail ? ` — ${e.detail}` : "";
     lines.push(
-      `${formatTimelineOffset(e.offsetMs)} [${levelTag(e.level)}]${kind} ${e.message}${detail}`,
+      `${formatTimelineOffset(e.offsetMs)} [${levelTag(e.level)}]${kind} ${timelineMessage(e)}${detail}`,
     );
   }
   return lines.join("\n");
@@ -309,7 +313,7 @@ function TimelinePanel({
                                     : "break-words font-medium text-fg"
                               }
                             >
-                              {entry.message}
+                              {timelineMessage(entry)}
                             </span>
                           </div>
                           {entry.detail ? (

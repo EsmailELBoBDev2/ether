@@ -286,7 +286,7 @@ func (h *Handler) handleManualFileMatch(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
-	if r.Method == http.MethodGet {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		q := r.URL.Query()
 		year, _ := strconv.Atoi(q.Get("year"))
 		matches, err := h.deps.TitleManagement.SearchMetadataMatches(ctx, core.MetadataSourceID(q.Get("source")), core.MetadataSearch{Title: q.Get("q"), Year: year, Type: core.TypeMovie})

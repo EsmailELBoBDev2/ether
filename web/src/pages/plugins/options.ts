@@ -13,6 +13,7 @@ export function usePluginOptions(plugin: string) {
       const result = await apiFetch<{
         options?: { value: string; label: string; hint?: string }[];
       }>(`/plugins/${encodeURIComponent(plugin)}/options/${encodeURIComponent(field)}?${params}`, {
+        method: "POST",
         signal,
       });
       return (result.options ?? []).map((option) => ({

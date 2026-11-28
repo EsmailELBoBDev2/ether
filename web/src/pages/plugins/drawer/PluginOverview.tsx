@@ -205,10 +205,11 @@ function usePluginLiveEvents(
       // subscriber rules without forcing extra plugin polling.
       if (cancelled || !hasLiveFeeds || !detail.enabled || detail.shadow) return;
       try {
-        const headers: Record<string, string> = { Accept: "text/event-stream" };
+        const headers = new Headers({ Accept: "text/event-stream", "X-Ether-Request": "1" });
         const token = getToken();
-        if (token) headers[SESSION_HEADER] = token;
-        const res = await fetch(`${API_BASE}${path}&stream=1`, {
+        if (token) headers.set(SESSION_HEADER, token);
+        const res = await fetch(`${API_BASE}${path}`, {
+          method: "POST",
           headers,
           signal: ctrl.signal,
         });
@@ -976,7 +977,7 @@ function CatalogueNow({
             }[];
           }>(
             `/plugins/${encodeURIComponent(detail.id)}/resources/catalog?type=${encodeURIComponent(ref.slice(0, slash))}&contentId=${encodeURIComponent(ref.slice(slash + 1))}`,
-            { signal: ctl.signal },
+            { method: "POST", signal: ctl.signal },
           ).then((r) => {
             const metas = r.metas ?? [];
             return {
@@ -1355,7 +1356,9 @@ function Placements({
   const [collections, setCollections] = useState(0);
   useEffect(() => {
     let live = true;
-    apiFetch<{ collections: { sources?: { kind?: string }[] }[] }>("/collections")
+    apiFetch<{ collections: { sources?: { kind?: string }[] }[] }>("/collections/list", {
+      method: "POST",
+    })
       .then((r) => {
         const prefix = `plugin:${detail.id}/`;
         const n = (r.collections ?? []).filter((c) =>

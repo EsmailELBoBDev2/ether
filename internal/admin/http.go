@@ -100,6 +100,16 @@ func decodeJSONLenient(r *http.Request, dst any) error {
 	return nil
 }
 
+func requireCSRF(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !csrfOK(r) {
+			writeError(w, http.StatusForbidden, "csrf", "mutating requests require the X-Ether-Request: 1 header and a JSON content type")
+			return
+		}
+		next(w, r)
+	}
+}
+
 func isMutating(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:

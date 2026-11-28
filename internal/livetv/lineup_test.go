@@ -229,7 +229,7 @@ func TestOwnerChannelPageAndGuideFilterRoutes(t *testing.T) {
 		t.Fatalf("single channel route: %d %+v", code, one)
 	}
 	var guide []Programme
-	if code := ownerJSON(t, s, "GET", "/guide?from="+guideTestNow.Format(time.RFC3339)+"&until="+guideTestNow.Add(2*time.Hour).Format(time.RFC3339)+"&channels=r1", "", &guide); code != 200 {
+	if code := ownerJSON(t, s, "POST", "/guide?from="+guideTestNow.Format(time.RFC3339)+"&until="+guideTestNow.Add(2*time.Hour).Format(time.RFC3339)+"&channels=r1", "", &guide); code != 200 {
 		t.Fatalf("guide route: %d", code)
 	}
 	if len(guide) != 0 {
@@ -382,7 +382,7 @@ func TestOwnerGuideChannelFilterRemainsBounded(t *testing.T) {
 	for i := range ids {
 		ids[i] = fmt.Sprintf("channel-%d", i)
 	}
-	if code := ownerJSON(t, s, "GET", "/guide?channels="+strings.Join(ids, ","), "", nil); code != 400 {
+	if code := ownerJSON(t, s, "POST", "/guide?channels="+strings.Join(ids, ","), "", nil); code != 400 {
 		t.Fatalf("owner guide cap: %d", code)
 	}
 }

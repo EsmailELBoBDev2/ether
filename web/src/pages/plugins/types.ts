@@ -943,7 +943,7 @@ interface RawField {
 }
 
 /**
- * Extracts field names that need dynamic options from GET /api/plugins/{id}/options/{field}.
+ * Extracts field names that need dynamic options from POST /api/plugins/{id}/options/{field}.
  */
 export function selectFieldsNeedingOptions(schema: Record<string, unknown>): string[] {
   const out: string[] = [];

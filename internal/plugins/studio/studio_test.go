@@ -246,7 +246,7 @@ func TestSlotPrewiringAndHTTPRoutes(t *testing.T) {
 	}
 
 	// Fetch view via /api/plugins/studio:{id}/views/title-panel (as PluginView does).
-	viewReq := httptest.NewRequest(http.MethodGet, "/api/plugins/studio:"+created.Project.ID+"/views/title-panel", nil)
+	viewReq := httptest.NewRequest(http.MethodPost, "/api/plugins/studio:"+created.Project.ID+"/views/title-panel", nil)
 	viewRec := httptest.NewRecorder()
 	mux.ServeHTTP(viewRec, viewReq)
 	if viewRec.Code != http.StatusOK {

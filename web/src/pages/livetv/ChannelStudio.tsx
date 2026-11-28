@@ -256,6 +256,7 @@ export function ChannelStudio({
     const ctl = new AbortController();
     setRundown([]);
     apiFetch<Programme[]>(`/livetv/channels/${encodeURIComponent(c.id)}/rundown?viewer=${viewer}`, {
+      method: "POST",
       signal: ctl.signal,
     })
       .then((items) => {

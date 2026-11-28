@@ -154,11 +154,11 @@ export function AwayFromHome() {
               <p>
                 {p.name
                   ? t(
-                      "{name} ({address}) is forwarding visitor addresses, but Ether does not trust it. Every viewer behind it looks like they are at home, so limits for viewers away from home do not apply. Trust it only if it is your own reverse proxy.",
+                      "{name} ({address}) is forwarding visitor addresses, but Ether does not trust it. Trust it only if it is your own reverse proxy.",
                       { name: p.name, address: p.address },
                     )
                   : t(
-                      "{address} is forwarding visitor addresses, but Ether does not trust it. Every viewer behind it looks like they are at home, so limits for viewers away from home do not apply. Trust it only if it is your own reverse proxy.",
+                      "{address} is forwarding visitor addresses, but Ether does not trust it. Trust it only if it is your own reverse proxy.",
                       { address: p.address },
                     )}
               </p>

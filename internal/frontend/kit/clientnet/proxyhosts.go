@@ -14,8 +14,8 @@ import (
 
 // A trusted proxy may be named instead of numbered, for example a Docker
 // container ("nginx-proxy-manager") whose address changes when it is
-// recreated. Lookups start on use and refresh asynchronously after the first
-// lookup.
+// recreated. Lookups start on use and refresh asynchronously while the last
+// answer is still usable.
 const (
 	proxyHostTTL      = 30 * time.Second
 	proxyHostRetry    = 5 * time.Second
@@ -26,12 +26,11 @@ const (
 var lookupProxyHost = LookupProxyHost
 
 type proxyHostEntry struct {
-	prefixes     []netip.Prefix
-	expires      time.Time
-	staleUntil   time.Time
-	initialUntil time.Time
-	refreshing   bool
-	ready        chan struct{}
+	prefixes   []netip.Prefix
+	expires    time.Time
+	staleUntil time.Time
+	refreshing bool
+	ready      chan struct{}
 }
 
 var proxyHosts struct {
@@ -101,7 +100,7 @@ func HasProxyHostNames(entries []string) bool {
 }
 
 // startProxyHost starts a lookup on first use or refreshes an expired entry.
-// Only callers sharing the initial lookup may wait for it.
+// Callers may wait while there is no usable cached answer.
 func startProxyHost(name string) (*proxyHostEntry, <-chan struct{}) {
 	proxyHosts.mu.Lock()
 	defer proxyHosts.mu.Unlock()
@@ -111,7 +110,7 @@ func startProxyHost(name string) (*proxyHostEntry, <-chan struct{}) {
 	e := proxyHosts.entries[name]
 	now := time.Now()
 	if e == nil {
-		e = &proxyHostEntry{initialUntil: now.Add(proxyLookupBudget)}
+		e = &proxyHostEntry{}
 		proxyHosts.entries[name] = e
 	}
 	if !e.refreshing && !now.Before(e.expires) {
@@ -119,7 +118,7 @@ func startProxyHost(name string) (*proxyHostEntry, <-chan struct{}) {
 		e.ready = make(chan struct{})
 		go resolveProxyHost(name, e, lookupProxyHost)
 	}
-	if e.expires.IsZero() && now.Before(e.initialUntil) {
+	if e.refreshing && !now.Before(e.staleUntil) {
 		return e, e.ready
 	}
 	return e, nil

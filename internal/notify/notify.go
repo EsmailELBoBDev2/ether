@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/faillog"
 	"github.com/braedonsaunders/ether/internal/playback"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/usenet"
 	"log/slog"
@@ -175,6 +176,7 @@ type Service struct {
 	watchMu                 sync.Mutex
 	watchUpdate             func() error
 	pushPrivate, pushPublic string
+	viewerPushClient        func() *http.Client
 
 	drainMu        chan struct{}
 	healthMu       sync.Mutex
@@ -242,7 +244,15 @@ func New(db *sql.DB, opts Options) *Service {
 	if kinds == nil {
 		kinds = builtinRegistry()
 	}
-	return &Service{drainMu: make(chan struct{}, 1), db: db, opts: opts, kinds: kinds, indexerLog: faillog.New(opts.Logger, "enqueue indexer notification")}
+	viewerPushClient := sync.OnceValue(func() *http.Client {
+		client := (&safefetch.Guard{}).Client(opts.Client)
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		return client
+	})
+	return &Service{
+		drainMu: make(chan struct{}, 1), db: db, opts: opts, kinds: kinds,
+		indexerLog: faillog.New(opts.Logger, "enqueue indexer notification"), viewerPushClient: viewerPushClient,
+	}
 }
 
 // claimTimeout is how long a claimed row may stay in 'sending' before it is

@@ -15,7 +15,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -303,7 +302,7 @@ func (p *ViewerPush) send(ctx context.Context, subscription PushSubscription, ev
 	}
 	// Delivery goes through a public-only guard so viewer-supplied endpoints
 	// cannot reach loopback or private network hosts at dial time.
-	client := (&safefetch.Guard{}).Client(p.Notifications.opts.Client)
+	client := p.Notifications.viewerPushClient()
 	resp, err := webpush.SendNotificationWithContext(ctx, payload, &webpush.Subscription{Endpoint: subscription.Endpoint, Keys: webpush.Keys{Auth: subscription.Keys.Auth, P256dh: subscription.Keys.P256dh}}, &webpush.Options{HTTPClient: client, Subscriber: "https://ether.local", VAPIDPrivateKey: private, VAPIDPublicKey: public, TTL: 3600, Urgency: webpush.UrgencyHigh})
 	if err != nil {
 		return errors.New("browser push transport failed")

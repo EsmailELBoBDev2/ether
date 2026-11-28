@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 
@@ -14,15 +15,19 @@ import (
 )
 
 func (a *App) CreateManualTitle(ctx context.Context, input catalog.ManualTitleInput, source *core.ManualTitleSource) (*core.Title, error) {
-	if len(input.Collections) > 16 {
+	if len(input.Collections) > 16 || len(input.Seasons) > 100 || input.Type == "show" && source != nil {
 		return nil, core.ErrUnsupported
+	}
+	typ := core.TypeMovie
+	if input.Type == "show" {
+		typ = core.TypeShow
 	}
 	if input.LibraryID != 0 {
 		lib, err := a.libraries.Get(ctx, input.LibraryID)
 		if err != nil {
 			return nil, err
 		}
-		if lib.MediaType != core.TypeMovie || (lib.Source != core.LibraryBuiltin && lib.Source != core.LibraryCatalog && lib.Source != core.LibraryCollection) {
+		if lib.MediaType != typ || (lib.Source != core.LibraryBuiltin && lib.Source != core.LibraryCatalog && lib.Source != core.LibraryCollection) {
 			return nil, core.ErrUnsupported
 		}
 		if lib.Source == core.LibraryCollection {
@@ -44,6 +49,29 @@ func (a *App) CreateManualTitle(ctx context.Context, input catalog.ManualTitleIn
 			return nil, err
 		}
 	}
+	total := 0
+	for si := range input.Seasons {
+		total += len(input.Seasons[si].Episodes)
+	}
+	if total > catalog.MaxManualEpisodes {
+		return nil, core.ErrUnsupported
+	}
+	for _, season := range input.Seasons {
+		for i, ep := range season.Episodes {
+			if ep.Source == nil {
+				continue
+			}
+			ss := a.streamSources()
+			if ss == nil || ep.Source.Kind != "file" {
+				return nil, core.ErrUnsupported
+			}
+			normalized, err := ss.NormalizeManualSource(ctx, *ep.Source)
+			if err != nil {
+				return nil, err
+			}
+			season.Episodes[i].Source = &normalized
+		}
+	}
 	var changed []int64
 	sortIDs := slices.Clone(input.Collections)
 	slices.Sort(sortIDs)
@@ -59,6 +87,8 @@ func (a *App) CreateManualTitle(ctx context.Context, input catalog.ManualTitleIn
 			return nil
 		}
 		return attachTitleSource(ctx, tx, key, attached)
+	}, func(tx *sql.Tx, key core.RatingKey, source core.ManualTitleSource) error {
+		return attachTitleSource(ctx, tx, key, source)
 	})
 	if err == nil && len(changed) != 0 && a.collections != nil {
 		a.collections.TitleMatchesChanged(changed)
@@ -128,12 +158,16 @@ func (a *App) ManualTitleSuggestions(ctx context.Context, t core.Title) ([]front
 // AttachFileMatch materializes the selected provider record and binds the file
 // using the same grant checks as the Create title drawer.
 func (a *App) AttachFileMatch(ctx context.Context, ref core.ProviderRef, source core.ManualTitleSource) (core.RatingKey, error) {
-	if source.Kind != "file" || a.streamSources() == nil {
-		return 0, core.ErrUnsupported
-	}
-	attached, err := a.streamSources().NormalizeManualSource(ctx, source)
-	if err != nil {
-		return 0, err
+	var attached core.ManualTitleSource
+	if source != (core.ManualTitleSource{}) {
+		if source.Kind != "file" || a.streamSources() == nil {
+			return 0, core.ErrUnsupported
+		}
+		var err error
+		attached, err = a.streamSources().NormalizeManualSource(ctx, source)
+		if err != nil {
+			return 0, err
+		}
 	}
 	if _, err := a.matchSource(ref.Source, ref.Type); err != nil {
 		return 0, err
@@ -141,6 +175,9 @@ func (a *App) AttachFileMatch(ctx context.Context, ref core.ProviderRef, source 
 	title, err := a.catalog.MaterializeSourceTitle(ctx, ref)
 	if err != nil {
 		return 0, err
+	}
+	if attached == (core.ManualTitleSource{}) {
+		return title.Key, nil
 	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -167,4 +204,72 @@ func attachTitleSource(ctx context.Context, tx *sql.Tx, key core.RatingKey, sour
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE catalog_titles SET attached_source=1 WHERE key=?`, key)
 	return err
+}
+
+func (a *App) ManualHierarchy(ctx context.Context, key core.RatingKey) (catalog.EpisodeLayout, error) {
+	title, err := a.catalog.StoredTitle(ctx, key)
+	if err != nil {
+		return catalog.EpisodeLayout{}, err
+	}
+	if title.ManualType != "show" {
+		return catalog.EpisodeLayout{}, core.ErrUnsupported
+	}
+	layout, _, err := a.catalog.CachedEpisodeLayout(ctx, key)
+	return layout, err
+}
+
+func (a *App) AttachManualShowMatch(ctx context.Context, ref core.ProviderRef, seasons []catalog.ManualSeasonInput) (core.RatingKey, error) {
+	if _, err := a.matchSource(ref.Source, ref.Type); err != nil {
+		return 0, err
+	}
+	title, err := a.catalog.MaterializeSourceTitle(ctx, ref)
+	if err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, season := range seasons {
+		total += len(season.Episodes)
+	}
+	if len(seasons) > 100 || total > catalog.MaxManualEpisodes {
+		return 0, core.ErrUnsupported
+	}
+	bindings := map[core.RatingKey]core.ManualTitleSource{}
+	for _, season := range seasons {
+		for _, ep := range season.Episodes {
+			if ep.Source == nil {
+				continue
+			}
+			ss := a.streamSources()
+			if ss == nil || ep.Source.Kind != "file" {
+				return 0, core.ErrUnsupported
+			}
+			file, err := ss.NormalizeManualSource(ctx, *ep.Source)
+			if err != nil {
+				return 0, err
+			}
+			target, err := a.catalog.ResolveEpisodeAt(ctx, title.Key, season.Number, ep.Number)
+			if err != nil {
+				return 0, err
+			}
+			if _, exists := bindings[target.Key]; exists {
+				return 0, core.ErrUnsupported
+			}
+			bindings[target.Key] = file
+		}
+	}
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, key := range slices.Sorted(maps.Keys(bindings)) {
+		if err := attachTitleSource(ctx, tx, key, bindings[key]); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	a.catalog.CatalogueSourcesChanged()
+	return title.Key, nil
 }

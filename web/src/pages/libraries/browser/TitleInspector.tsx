@@ -83,7 +83,8 @@ export function TitleInspector({
     (signal) => (isMovie ? titleScheduleApi.releases(titleKey, signal) : Promise.resolve(null)),
     [titleKey, isMovie],
   );
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<{ key: string; title: string }>();
+  const [episodeRevision, setEpisodeRevision] = useState(0);
   const [artworkRevision, setArtworkRevision] = useState(0);
   const [orderOpen, setOrderOpen] = useState(openEpisodeOrder);
   const [tab, setTab] = useState<InspectorTab>("overview");
@@ -119,7 +120,7 @@ export function TitleInspector({
     <Drawer
       open
       onClose={onClose}
-      title={title?.title ?? t("Title details")}
+      title={editing?.title ?? title?.title ?? t("Title details")}
       documentTitle={(title?.key === titleKey ? title.title : null) ?? t("Title details")}
       size="lg"
       bodyClassName="overflow-y-auto p-0"
@@ -129,8 +130,10 @@ export function TitleInspector({
             key={title.key}
             title={title}
             manualSeed={manualSeed}
-            onEdit={() => setEditing(true)}
-            onEpisodeOrder={title.episodeOrder ? () => setOrderOpen(true) : undefined}
+            onEdit={() => setEditing({ key: title.key, title: title.title })}
+            onEpisodeOrder={
+              title.episodeOrder && !title.manualType ? () => setOrderOpen(true) : undefined
+            }
             onRefresh={async () => {
               await Promise.all([
                 state.reload(),
@@ -150,6 +153,14 @@ export function TitleInspector({
               onLibraryChange?.();
             }}
           />
+        ) : title?.type === "episode" && !editing ? (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setEditing({ key: title.key, title: title.title })}
+          >
+            {t("Edit details")}
+          </Button>
         ) : null
       }
       subtabs={
@@ -163,7 +174,7 @@ export function TitleInspector({
         ) : undefined
       }
     >
-      {title?.episodeOrder && !state.error ? (
+      {title?.episodeOrder && !title.manualType && !state.error ? (
         <TitleEpisodeOrder
           key={titleKey}
           details={title.episodeOrder}
@@ -186,16 +197,30 @@ export function TitleInspector({
         </div>
       ) : editing ? (
         <EditTitleDetails
-          key={title.key}
-          titleKey={title.key}
-          onClose={() => setEditing(false)}
+          key={editing.key}
+          titleKey={editing.key}
+          onClose={() => setEditing(undefined)}
           onSaved={() => {
             void state.reload();
+            if (editing.key !== title.key) {
+              void schedule.reload();
+              setEpisodeRevision((rev) => rev + 1);
+            }
             onLibraryChange?.();
           }}
         />
       ) : active === "episodes" ? (
-        <TitleEpisodes title={title} schedule={schedule} focus={focus} onCheck={checkEpisode} />
+        <TitleEpisodes
+          key={episodeRevision}
+          title={title}
+          schedule={schedule}
+          focus={focus}
+          onCheck={checkEpisode}
+          onEdit={(e) => {
+            setFocus({ season: e.season, key: e.key });
+            setEditing({ key: e.key, title: e.title });
+          }}
+        />
       ) : active === "calendar" ? (
         <TitleCalendar title={title} schedule={schedule} onOpen={openEpisode} />
       ) : active === "releases" ? (

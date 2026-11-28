@@ -24,6 +24,7 @@ const (
 	ManualPoster = 1 << iota
 	ManualBackdrop
 	ManualLogo
+	ManualStill
 )
 
 const (

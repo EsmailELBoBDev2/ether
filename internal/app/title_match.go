@@ -263,6 +263,11 @@ func (a *App) moveTitleBindings(ctx context.Context, old, next *core.Title, rang
 		return err
 	}
 	if old.ManualType != "" {
+		if old.Type == core.TypeShow {
+			if err := catalog.RetireManualShow(ctx, tx, old.Key, ranges); err != nil {
+				return err
+			}
+		}
 		if err := catalog.RetireManualTitle(ctx, tx, old.Key, next.Key); err != nil {
 			return err
 		}

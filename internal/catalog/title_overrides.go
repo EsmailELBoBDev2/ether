@@ -33,6 +33,8 @@ var lockedColumns = map[string][]string{
 	"language":       {"language"},
 	"contentRating":  {"content_rating", "content_rating_rank", "content_rating_source", "enforcement_rating", "certifications"},
 	"searchTerms":    {"manual_search"},
+	"season":         {"season"},
+	"episode":        {"episode"},
 }
 
 type titleLock struct {
@@ -152,6 +154,12 @@ func encodeTitleEdit(field string, raw json.RawMessage, manual bool) (string, er
 			genres = appendUnique(genres, strings.TrimSpace(v))
 		}
 		values = genres
+	case "season", "episode":
+		if !manual || json.Unmarshal(raw, &n) != nil ||
+			field == "season" && (n < 0 || n > 999) || field == "episode" && (n < 1 || n > 99999) {
+			return "", core.ErrUnsupported
+		}
+		values = []any{n}
 	case "year", "runtimeMinutes":
 		if json.Unmarshal(raw, &n) != nil || n < 0 ||
 			(field == "year" && n != 0 && (n < 1800 || n > 2200)) ||
@@ -207,7 +215,7 @@ func encodeTitleEdit(field string, raw json.RawMessage, manual bool) (string, er
 }
 
 func (c *Catalog) EditTitle(ctx context.Context, key core.RatingKey, edit TitleEdit) error {
-	if key.Kind() != core.KindMovie && key.Kind() != core.KindShow || len(edit.Fields) > len(lockedColumns)+1 || len(edit.Reset) > len(lockedColumns)+1 {
+	if (key.Kind() != core.KindMovie && key.Kind() != core.KindShow && key.Kind() != core.KindEpisode) || len(edit.Fields) > len(lockedColumns)+1 || len(edit.Reset) > len(lockedColumns)+1 {
 		return core.ErrUnsupported
 	}
 	tx, err := c.db.BeginTx(ctx, nil)
@@ -226,11 +234,25 @@ func (c *Catalog) EditTitle(ctx context.Context, key core.RatingKey, edit TitleE
 	if err != nil {
 		return err
 	}
+	coordinatesChanged := false
 	for _, lock := range locks {
 		if !edit.ResetAll && !slices.Contains(edit.Reset, lock.field) {
 			continue
 		}
-		if err := applyLockedValue(ctx, tx, key, lock.field, lock.source); err != nil {
+		coordinatesChanged = coordinatesChanged || lock.field == "season" || lock.field == "episode"
+		if lock.field == "stillImage" {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_manual_artwork WHERE key=? AND kind='still'`, key); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_manual_artwork(key,kind,data,content_type,stamp)
+ SELECT key,'still',data,content_type,stamp FROM catalog_manual_artwork WHERE key=? AND kind='still-source'`, key); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET manual_artwork=manual_artwork & ~CAST(? AS BIGINT)
+ WHERE key=? AND NOT EXISTS (SELECT 1 FROM catalog_manual_artwork WHERE key=? AND kind='still')`, core.ManualStill, key, key); err != nil {
+				return err
+			}
+		} else if err := applyLockedValue(ctx, tx, key, lock.field, lock.source); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_title_overrides WHERE key=? AND field=?`, key, lock.field); err != nil {
@@ -238,6 +260,12 @@ func (c *Catalog) EditTitle(ctx context.Context, key core.RatingKey, edit TitleE
 		}
 	}
 	for field, raw := range edit.Fields {
+		coordinate := field == "season" || field == "episode"
+		if coordinate && manual != "episode" || !coordinate && typ == core.TypeEpisode &&
+			field != "title" && field != "summary" && field != "releaseDate" && field != "runtimeMinutes" {
+			return core.ErrUnsupported
+		}
+		coordinatesChanged = coordinatesChanged || coordinate
 		value, err := encodeTitleEdit(field, raw, manual != "")
 		if err != nil {
 			return err
@@ -251,6 +279,11 @@ func (c *Catalog) EditTitle(ctx context.Context, key core.RatingKey, edit TitleE
 			return err
 		}
 		if err := applyLockedValue(ctx, tx, key, field, value); err != nil {
+			return err
+		}
+	}
+	if coordinatesChanged {
+		if err := updateManualCoordinate(ctx, tx, key, store.DialectOf(c.db) == store.Postgres); err != nil {
 			return err
 		}
 	}
@@ -302,6 +335,9 @@ func upsertProviderTitle(ctx context.Context, tx *sql.Tx, t core.Title, o upsert
 		o.joins = &joinBatch{bulk: o.joins.bulk}
 	}
 	for _, lock := range locks {
+		if lock.field == "stillImage" {
+			continue
+		}
 		if err := applyLockedValue(ctx, tx, t.Key, lock.field, lock.source); err != nil {
 			return err
 		}
@@ -315,6 +351,9 @@ func upsertProviderTitle(ctx context.Context, tx *sql.Tx, t core.Title, o upsert
 		}
 	}
 	for _, lock := range locks {
+		if lock.field == "stillImage" {
+			continue
+		}
 		source, err := readLockedValue(ctx, tx, t.Key, lock.field)
 		if err != nil {
 			return err

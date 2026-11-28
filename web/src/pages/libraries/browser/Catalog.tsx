@@ -113,7 +113,8 @@ export function CatalogBrowser({
   const [create, setCreate] = useState<ManualTitleSeed>();
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
   const unmatched = params.get("unmatched") === "1";
-  const canAdd = !!libraryScope?.id && libraryScope.type === "movie";
+  const canAdd =
+    !!libraryScope?.id && (libraryScope.type === "movie" || libraryScope.type === "show");
   const [lookupOpen, setLookupOpen] = useState(false);
   // Router transitions can update the URL before the previous controls commit.
   // Merge rapid interactions into the latest requested state, not a stale render.
@@ -494,7 +495,16 @@ export function CatalogBrowser({
                 >
                   {t("Unmatched files")}
                 </Button>
-                <Button size="sm" onClick={() => setCreate({ libraryId: libraryScope?.id })}>
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    setCreate({
+                      libraryId: libraryScope?.id,
+                      libraryType: libraryScope?.type === "show" ? "show" : "movie",
+                      type: libraryScope?.type === "show" ? "show" : "movie",
+                    })
+                  }
+                >
                   <Plus size={15} />
                   {t("Add title")}
                 </Button>
@@ -517,7 +527,13 @@ export function CatalogBrowser({
         <div className="catalog-content">
           <UnmatchedFiles
             attachedFiles={attachedFiles}
-            onCreate={(seed) => setCreate({ ...seed, libraryId: libraryScope?.id })}
+            onCreate={(seed) =>
+              setCreate({
+                ...seed,
+                libraryId: libraryScope?.id,
+                libraryType: libraryScope?.type === "show" ? "show" : "movie",
+              })
+            }
             onMatch={(key) => update("title", key)}
           />
         </div>

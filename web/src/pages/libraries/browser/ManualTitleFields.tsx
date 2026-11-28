@@ -14,6 +14,8 @@ export type Fields = {
   genres: string[];
   contentRating: string;
   searchTerms: string;
+  season?: number;
+  episode?: number;
 };
 
 export const initialFields: Fields = {
@@ -41,6 +43,8 @@ export function fieldLabels() {
     genres: t("Genres"),
     contentRating: t("Content rating"),
     searchTerms: t("Search terms"),
+    season: t("Season"),
+    episode: t("Episode"),
   };
 }
 
@@ -51,6 +55,8 @@ export function ManualTitleFields({
   onReset,
   disabled,
   showSearch,
+  episode,
+  manualEpisode,
 }: {
   fields: Fields;
   onChange: (key: keyof Fields, value: Fields[keyof Fields]) => void;
@@ -58,11 +64,13 @@ export function ManualTitleFields({
   onReset?: (key: keyof Fields) => void;
   disabled?: boolean;
   showSearch?: boolean;
+  episode?: boolean;
+  manualEpisode?: boolean;
 }) {
   const labels = fieldLabels();
   const id = useId();
   const change = (key: keyof Fields, value: string) => {
-    if (key === "year" || key === "runtimeMinutes") {
+    if (key === "year" || key === "runtimeMinutes" || key === "season" || key === "episode") {
       onChange(key, Number(value));
     } else if (key === "genres") {
       onChange(key, value.split(","));
@@ -74,7 +82,12 @@ export function ManualTitleFields({
   return (
     <fieldset disabled={disabled} className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
       {(Object.keys(labels) as (keyof Fields)[])
-        .filter((key) => key !== "searchTerms" || showSearch)
+        .filter((key) =>
+          episode
+            ? ["title", "summary", "releaseDate", "runtimeMinutes"].includes(key) ||
+              (manualEpisode && (key === "season" || key === "episode"))
+            : key !== "season" && key !== "episode" && (key !== "searchTerms" || showSearch),
+        )
         .map((key) => {
           const value = fields[key];
           const isLocked = locked.includes(key);
@@ -87,7 +100,7 @@ export function ManualTitleFields({
                   className="flex min-h-8 items-center gap-1.5 text-sm font-medium"
                   htmlFor={`${id}-${key}`}
                 >
-                  {labels[key]}
+                  {episode && key === "releaseDate" ? t("Air date") : labels[key]}
                   {isLocked ? <LockKeyhole size={14} aria-label={t("Locked")} /> : null}
                 </label>
                 {isLocked && onReset ? (
@@ -112,7 +125,15 @@ export function ManualTitleFields({
                   type={
                     key === "releaseDate" ? "date" : typeof value === "number" ? "number" : "text"
                   }
-                  min={key === "year" ? 1800 : typeof value === "number" ? 0 : undefined}
+                  min={
+                    key === "year"
+                      ? 1800
+                      : key === "episode"
+                        ? 1
+                        : typeof value === "number"
+                          ? 0
+                          : undefined
+                  }
                   max={key === "year" ? 2200 : key === "runtimeMinutes" ? 14400 : undefined}
                   maxLength={
                     key === "language"
@@ -124,7 +145,13 @@ export function ManualTitleFields({
                           : 300
                   }
                   placeholder={key === "genres" ? t("Separate with commas") : undefined}
-                  value={Array.isArray(value) ? value.join(",") : value || ""}
+                  value={
+                    Array.isArray(value)
+                      ? value.join(",")
+                      : key === "season"
+                        ? (value ?? 0)
+                        : value || ""
+                  }
                   onChange={(event) => change(key, event.target.value)}
                 />
               )}
@@ -135,12 +162,14 @@ export function ManualTitleFields({
   );
 }
 
+export type ManualType = "movie" | "other" | "show";
+
 export function ManualVideoType({
   value,
   onChange,
 }: {
-  value: string;
-  onChange: (value: "movie" | "other") => void;
+  value: ManualType;
+  onChange: (value: ManualType) => void;
 }) {
   return (
     <label className="grid gap-1 text-sm font-medium">
@@ -148,10 +177,11 @@ export function ManualVideoType({
       <Select
         value={value}
         searchable={false}
-        onChange={(event) => onChange(event.target.value === "other" ? "other" : "movie")}
+        onChange={(event) => onChange(event.target.value as ManualType)}
       >
         <option value="movie">{t("Movie")}</option>
         <option value="other">{t("Other video")}</option>
+        <option value="show">{t("Show")}</option>
       </Select>
     </label>
   );

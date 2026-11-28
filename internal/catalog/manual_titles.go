@@ -52,38 +52,44 @@ func init() {
 }
 
 type ManualTitleInput struct {
-	Type           string         `json:"type"`
-	Title          string         `json:"title"`
-	OriginalTitle  string         `json:"originalTitle"`
-	Year           int            `json:"year"`
-	ReleaseDate    string         `json:"releaseDate"`
-	Summary        string         `json:"summary"`
-	RuntimeMinutes int            `json:"runtimeMinutes"`
-	Language       string         `json:"language"`
-	Genres         []string       `json:"genres"`
-	ContentRating  string         `json:"contentRating"`
-	Tags           []string       `json:"tags"`
-	Cast           []string       `json:"cast"`
-	IDs            core.IDs       `json:"ids"`
-	SearchTerms    string         `json:"searchTerms"`
-	Collections    []string       `json:"collections"`
-	LibraryID      core.LibraryID `json:"libraryId"`
+	Seasons        []ManualSeasonInput `json:"seasons,omitempty"`
+	Studios        []string            `json:"studios,omitempty"`
+	Type           string              `json:"type"`
+	Title          string              `json:"title"`
+	OriginalTitle  string              `json:"originalTitle"`
+	Year           int                 `json:"year"`
+	ReleaseDate    string              `json:"releaseDate"`
+	Summary        string              `json:"summary"`
+	Rating         float64             `json:"rating,omitempty"`
+	RuntimeMinutes int                 `json:"runtimeMinutes"`
+	Language       string              `json:"language"`
+	Genres         []string            `json:"genres"`
+	ContentRating  string              `json:"contentRating"`
+	Tags           []string            `json:"tags"`
+	Cast           []string            `json:"cast"`
+	IDs            core.IDs            `json:"ids"`
+	SearchTerms    string              `json:"searchTerms"`
+	Collections    []string            `json:"collections"`
+	LibraryID      core.LibraryID      `json:"libraryId"`
 }
 
 func (in ManualTitleInput) title() (core.Title, error) {
 	name := strings.TrimSpace(in.Title)
-	if (in.Type != "movie" && in.Type != "other") || name == "" || len(name) > 300 ||
+	if (in.Type != "movie" && in.Type != "other" && in.Type != "show") || name == "" || len(name) > 300 ||
 		len(in.OriginalTitle) > 300 || len(in.Summary) > 16000 || len(in.Language) > 35 ||
-		len(in.ContentRating) > 64 || len(in.SearchTerms) > 300 || in.RuntimeMinutes < 0 || in.RuntimeMinutes > 14400 ||
+		in.Rating < 0 || in.Rating > 10 || len(in.ContentRating) > 64 || len(in.SearchTerms) > 300 || in.RuntimeMinutes < 0 || in.RuntimeMinutes > 14400 ||
 		(in.Year != 0 && (in.Year < 1800 || in.Year > 2200)) ||
 		in.IDs.TMDB < 0 || in.IDs.TVDB < 0 || (in.IDs.IMDB != "" && !validProviderIMDbID(in.IDs.IMDB)) ||
-		!validManualList(in.Tags) || !validManualList(in.Genres) || !validManualList(in.Cast) {
+		!validManualList(in.Tags) || !validManualList(in.Genres) || !validManualList(in.Cast) || !validManualList(in.Studios) {
 		return core.Title{}, core.ErrUnsupported
 	}
 	t := core.Title{Type: core.TypeMovie, ManualType: in.Type, Title: name, OriginalTitle: strings.TrimSpace(in.OriginalTitle),
 		Summary: in.Summary, Year: in.Year, YearSource: "manual", Runtime: time.Duration(in.RuntimeMinutes) * time.Minute,
 		Language: strings.TrimSpace(in.Language), Genres: in.Genres, IDs: in.IDs, ManualSearch: strings.TrimSpace(in.SearchTerms),
-		ContentRating: strings.TrimSpace(in.ContentRating)}
+		ContentRating: strings.TrimSpace(in.ContentRating), Studios: in.Studios, Rating: in.Rating}
+	if in.Type == "show" {
+		t.Type = core.TypeShow
+	}
 	if t.ContentRating == "" {
 		t.ContentRating = "Unrated"
 	}
@@ -118,9 +124,12 @@ func validManualList(items []string) bool {
 
 // CreateManualTitle commits the allocation, indexed metadata and initial library
 // membership together. prepare persists any app-owned bindings in that transaction.
-func (c *Catalog) CreateManualTitle(ctx context.Context, in ManualTitleInput, prepare func(*sql.Tx, core.RatingKey) error) (*core.Title, error) {
+func (c *Catalog) CreateManualTitle(ctx context.Context, in ManualTitleInput, prepare func(*sql.Tx, core.RatingKey) error, bindEpisode func(*sql.Tx, core.RatingKey, core.ManualTitleSource) error) (*core.Title, error) {
 	t, err := in.title()
 	if err != nil {
+		return nil, err
+	}
+	if err := in.validateSeasons(&t); err != nil {
 		return nil, err
 	}
 	tx, err := c.db.BeginTx(ctx, nil)
@@ -133,7 +142,11 @@ func (c *Catalog) CreateManualTitle(ctx context.Context, in ManualTitleInput, pr
 		return nil, err
 	}
 	now := c.now().Unix()
-	t.Key, err = putSourceIdentity(ctx, tx, core.KindMovie, core.MetadataManual, hex.EncodeToString(uid[:]), 0, now)
+	kind := core.KindMovie
+	if t.Type == core.TypeShow {
+		kind = core.KindShow
+	}
+	t.Key, err = putSourceIdentity(ctx, tx, kind, core.MetadataManual, hex.EncodeToString(uid[:]), 0, now)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +166,11 @@ func (c *Catalog) CreateManualTitle(ctx context.Context, in ManualTitleInput, pr
 			}
 		}
 	}
+	if t.Type == core.TypeShow {
+		if err := writeManualShow(ctx, tx, &t, in.Seasons, now, bindEpisode); err != nil {
+			return nil, err
+		}
+	}
 	if prepare != nil {
 		if err := prepare(tx, t.Key); err != nil {
 			return nil, err
@@ -161,12 +179,15 @@ func (c *Catalog) CreateManualTitle(ctx context.Context, in ManualTitleInput, pr
 	if err := c.commitOrderWrite(tx); err != nil {
 		return nil, err
 	}
+	if t.Type == core.TypeShow {
+		c.hasEpisodeLayouts.Store(true)
+	}
 	c.noteSearchWrites([]core.Title{t})
 	return &t, nil
 }
 
 func (c *Catalog) OwnerTitlePage(ctx context.Context, edited bool, after core.RatingKey, limit int) ([]core.Title, error) {
-	q := `SELECT key FROM catalog_titles WHERE manual_type<>'' AND key>? ORDER BY key LIMIT ?`
+	q := `SELECT key FROM catalog_titles WHERE manual_type<>'' AND type IN ('movie','show') AND key>? ORDER BY key LIMIT ?`
 	if edited {
 		q = `SELECT DISTINCT key FROM catalog_title_overrides WHERE key>? ORDER BY key LIMIT ?`
 	}
@@ -214,13 +235,59 @@ func RetireManualTitle(ctx context.Context, tx *sql.Tx, from, to core.RatingKey)
 		{`DELETE FROM catalog_title_overrides WHERE key=?`, []any{from}},
 		{`UPDATE catalog_titles SET manual_library=(SELECT manual_library FROM catalog_titles WHERE key=?) WHERE key=? AND manual_library=0`, []any{from, to}},
 		{`UPDATE catalog_identity SET key=? WHERE key=? AND provider='manual'`, []any{to, from}},
-		{`INSERT INTO catalog_manual_artwork(key,kind,data,content_type,stamp) SELECT ?,kind,data,content_type,stamp FROM catalog_manual_artwork WHERE key=? ON CONFLICT DO NOTHING`, []any{to, from}},
+		{`INSERT INTO catalog_manual_artwork(key,kind,data,content_type,stamp) SELECT CAST(? AS BIGINT),kind,data,content_type,stamp FROM catalog_manual_artwork WHERE key=? AND kind<>'still-source' ON CONFLICT DO NOTHING`, []any{to, from}},
 		{`UPDATE catalog_titles SET manual_artwork=manual_artwork | (SELECT manual_artwork FROM catalog_titles WHERE key=?) WHERE key=?`, []any{from, to}},
+		{`INSERT INTO catalog_title_overrides(key,field,source_value,value) SELECT CAST(? AS BIGINT),'stillImage','','' FROM catalog_manual_artwork WHERE key=? AND kind='still' ON CONFLICT DO NOTHING`, []any{to, to}},
 		{`DELETE FROM catalog_manual_artwork WHERE key=?`, []any{from}},
 		{`DELETE FROM catalog_titles WHERE key=?`, []any{from}},
 	}
 	for _, s := range statements {
 		if _, err := tx.ExecContext(ctx, s.sql, s.args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RetireManualShow transfers the complete child tree using the same key
+// mapping that already moved watch state. Refuse a partial match so no
+// episode sources or watch history are stranded.
+func RetireManualShow(ctx context.Context, tx *sql.Tx, show core.RatingKey, ranges []core.TitleKeyRange) error {
+	rows, err := tx.QueryContext(ctx, `SELECT key FROM catalog_allocated_child WHERE show_key=? ORDER BY key`, show)
+	if err != nil {
+		return err
+	}
+	var children []core.RatingKey
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err != nil {
+			rows.Close()
+			return err
+		}
+		children = append(children, key)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	targets := map[core.RatingKey]core.RatingKey{}
+	for _, r := range ranges {
+		if r.First == r.Last {
+			targets[core.RatingKey(r.First)] = core.RatingKey(r.First + r.Delta)
+		}
+	}
+	for _, key := range children {
+		destination := targets[key]
+		if destination == 0 {
+			return core.ErrUnsupported
+		}
+		if err := RetireManualTitle(ctx, tx, key, destination); err != nil {
+			return err
+		}
+	}
+	for _, table := range []string{"catalog_order_episodes", "catalog_order_seasons", "catalog_order_manifest", "catalog_allocated_child"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE show_key=?`, show); err != nil {
 			return err
 		}
 	}

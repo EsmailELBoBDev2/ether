@@ -1313,7 +1313,7 @@ Repeat requests for the same title within 10 minutes do nothing new.
 
 ## Add a title by hand
 
-In a movie library, open **Browse** and choose **Add title**. Pick **Movie**
+In a movie or show library, open **Browse** and choose **Add title**. Pick **Movie**
 or **Other video** and enter the details you know. **Artwork** accepts a
 poster, backdrop and logo from a file or an image URL. **Playback** attaches
 a file from a folder granted to a source plugin, or a stream supplied by an
@@ -1324,6 +1324,32 @@ Choose **Unmatched files** to open a granted folder. Use **Create title from
 this file** to carry the file and its name into the drawer. You can also use
 **Fix match** to attach it to an existing title. When the provider search
 finds no matches, choose **Not listed anywhere? Create it manually**.
+
+Choose **Show** to add a series. In **Episodes**, add seasons and episodes,
+enter their numbers and titles, and expand **Details** to fill in the air
+date, overview, runtime or still image. Add a poster beside each season.
+Use the arrow buttons to reorder rows by number.
+
+To attach your media, start from **Unmatched files** and choose **Create
+show from this folder**, or open **Generate from files** on the **Episodes**
+tab. Select the files from one folder page or enter a file list for a
+source plugin. Ether proposes numbers from filenames such as `S02E03`,
+`2x03` and `Episode 3`. For a dated file, review the air date and enter the
+episode number when the filename omits it. Correct any proposed mapping,
+choose **Add episodes**, and continue to the next page when needed. The
+files are attached when you create the show.
+
+Choose **Import NFO** when the drawer was opened from a file or folder.
+Ether reads Kodi or Jellyfin metadata and looks for local `poster.jpg`,
+`folder.jpg` and `fanart.jpg`. Review the prefilled details before saving.
+Choose **Use the matched title instead** when a provider ID identifies the
+title you want. A show file attaches to the episode at the reviewed
+coordinates. URLs within an NFO are ignored.
+
+Open an episode in a show's **Episodes** tab and select **Edit details**
+to lock metadata or replace its still image. For a manual episode you can
+also change its number or move it to an existing season. **Reset to source**
+restores the provider's value or the manual value entered during creation.
 
 Use **Edit details** in a title inspector's metadata menu to correct a
 provider's title, overview, release date or other details. Saved edits show

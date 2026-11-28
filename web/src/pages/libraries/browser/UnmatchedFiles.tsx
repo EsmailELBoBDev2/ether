@@ -8,6 +8,7 @@ import { useAsync } from "../../../lib/hooks";
 import type { AttachedSource, ManualTitleSeed } from "./CreateTitleDrawer";
 import { FixMatchDrawer } from "./TitleMetadataActions";
 
+export type FolderSelection = { plugin: string; root: string; path: string; directory: boolean };
 type Root = { plugin: string; name: string; root: string };
 type FileEntry = { name: string; path: string; directory: boolean; source?: AttachedSource };
 type Page = { items: FileEntry[]; next?: string };
@@ -16,10 +17,14 @@ export function UnmatchedFiles({
   attachedFiles,
   onCreate,
   onMatch,
+  onPreview,
+  initialFolder,
 }: {
   attachedFiles: string[];
-  onCreate: (seed: ManualTitleSeed) => void;
-  onMatch: (key: string) => void;
+  onCreate?: (seed: ManualTitleSeed) => void;
+  onMatch?: (key: string) => void;
+  onPreview?: (files: AttachedSource[]) => void;
+  initialFolder?: FolderSelection;
 }) {
   const roots = useAsync((signal) => apiFetch<Root[]>("/metadata/manual-files", { signal }), []);
   if (roots.loading) return <Spinner label={t("Loading…")} />;
@@ -32,6 +37,8 @@ export function UnmatchedFiles({
       attachedFiles={attachedFiles}
       onCreate={onCreate}
       onMatch={onMatch}
+      onPreview={onPreview}
+      initialFolder={initialFolder}
     />
   );
 }
@@ -41,15 +48,35 @@ function FolderFiles({
   attachedFiles,
   onCreate,
   onMatch,
+  onPreview,
+  initialFolder,
 }: {
   roots: Root[];
   attachedFiles: string[];
-  onCreate: (seed: ManualTitleSeed) => void;
-  onMatch: (key: string) => void;
+  onCreate?: (seed: ManualTitleSeed) => void;
+  onMatch?: (key: string) => void;
+  onPreview?: (files: AttachedSource[]) => void;
+  initialFolder?: FolderSelection;
 }) {
   const [match, setMatch] = useState<ManualTitleSeed>();
-  const [rootIndex, setRootIndex] = useState(0);
-  const [folders, setFolders] = useState<FileEntry[]>([]);
+  const [rootIndex, setRootIndex] = useState(() =>
+    Math.max(
+      0,
+      roots.findIndex(
+        (root) => root.plugin === initialFolder?.plugin && root.root === initialFolder.root,
+      ),
+    ),
+  );
+  const [folders, setFolders] = useState<FileEntry[]>(() => {
+    const parts = initialFolder?.path.split(/[\\/]/).filter(Boolean) ?? [];
+    if (!initialFolder?.directory) parts.pop();
+    return parts.map((name, i) => ({
+      name,
+      path: parts.slice(0, i + 1).join("/"),
+      directory: true,
+    }));
+  });
+  const [selected, setSelected] = useState<string[]>([]);
   const [cursor, setCursor] = useState("");
   const root = roots[rootIndex] ?? roots[0]!;
   const path = folders.at(-1)?.path ?? "";
@@ -62,6 +89,15 @@ function FolderFiles({
     files.data?.items.filter(
       (item) => item.source == null || !attachedFiles.includes(item.source.ref),
     ) ?? [];
+  const selection = (filePath: string, directory: boolean): FolderSelection => ({
+    plugin: root.plugin,
+    root: root.root,
+    path: filePath,
+    directory,
+  });
+  const filesToPreview = items.flatMap((item) =>
+    item.source && selected.includes(item.path) ? [item.source] : [],
+  );
   return (
     <div className="grid gap-3">
       <label className="grid max-w-lg gap-1 text-sm">
@@ -72,6 +108,7 @@ function FolderFiles({
             setRootIndex(Number(event.target.value));
             setFolders([]);
             setCursor("");
+            setSelected([]);
           }}
         >
           {roots.map((value, i) => (
@@ -83,18 +120,33 @@ function FolderFiles({
       </label>
       {folders.length ? (
         <Button
+          type="button"
           size="sm"
           variant="outline"
           className="justify-self-start"
           onClick={() => {
             setFolders((old) => old.slice(0, -1));
             setCursor("");
+            setSelected([]);
           }}
         >
           {t("Back")}
         </Button>
       ) : null}
       {path ? <p className="break-all text-sm text-fg-muted">{path}</p> : null}
+      {onCreate ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="justify-self-start"
+          onClick={() =>
+            onCreate({ type: "show", title: folders.at(-1)?.name, folder: selection(path, true) })
+          }
+        >
+          {t("Create show from this folder")}
+        </Button>
+      ) : null}
       {files.loading ? (
         <Spinner label={t("Loading…")} />
       ) : files.error ? (
@@ -117,22 +169,39 @@ function FolderFiles({
                   </span>
                   {item.directory ? (
                     <Button
+                      type="button"
                       size="sm"
                       variant="ghost"
                       onClick={() => {
                         setFolders([...folders, item]);
                         setCursor("");
+                        setSelected([]);
                       }}
                     >
                       {t("Open folder")}
                     </Button>
+                  ) : onPreview ? (
+                    <input
+                      type="checkbox"
+                      aria-label={item.name}
+                      checked={selected.includes(item.path)}
+                      onChange={(e) =>
+                        setSelected((old) =>
+                          e.target.checked
+                            ? [...old, item.path]
+                            : old.filter((path) => path !== item.path),
+                        )
+                      }
+                    />
                   ) : (
                     <div className="flex flex-wrap gap-1">
                       <Button
+                        type="button"
                         size="sm"
                         variant="ghost"
                         onClick={() =>
                           setMatch({
+                            folder: selection(item.path, false),
                             source: item.source,
                             title: item.name.replace(/\.[^.]+$/, ""),
                           })
@@ -141,10 +210,12 @@ function FolderFiles({
                         {t("Fix match")}
                       </Button>
                       <Button
+                        type="button"
                         size="sm"
                         variant="outline"
                         onClick={() =>
-                          onCreate({
+                          onCreate?.({
+                            folder: selection(item.path, false),
                             source: item.source,
                             title: item.name.replace(/\.[^.]+$/, ""),
                           })
@@ -160,12 +231,36 @@ function FolderFiles({
           ) : (
             <p className="text-sm text-fg-muted">{t("No unmatched files on this page")}</p>
           )}
+          {onPreview && items.some((item) => item.source) ? (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  setSelected(items.filter((item) => item.source).map((item) => item.path))
+                }
+              >
+                {t("Select page")}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!filesToPreview.length}
+                onClick={() => onPreview(filesToPreview)}
+              >
+                {t("Preview episodes")}
+              </Button>
+            </div>
+          ) : null}
           {files.data?.next ? (
             <Button
+              type="button"
               size="sm"
               variant="outline"
               className="justify-self-end"
               onClick={() => {
+                setSelected([]);
                 const next = files.data?.next;
                 if (next === cursor) void files.reload();
                 else setCursor(next ?? "");
@@ -183,14 +278,14 @@ function FolderFiles({
           file={match.source}
           onClose={() => setMatch(undefined)}
           onMatch={(key) => {
-            onMatch(key);
+            onMatch?.(key);
             files.setData((page) => ({
               items: (page?.items ?? []).filter((item) => item.source?.ref !== match.source?.ref),
               next: page?.next,
             }));
           }}
           onCreate={(title, year) => {
-            onCreate({ ...match, title, year });
+            onCreate?.({ ...match, title, year });
             setMatch(undefined);
           }}
         />

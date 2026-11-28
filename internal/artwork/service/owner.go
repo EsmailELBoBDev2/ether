@@ -39,6 +39,10 @@ func (a Source) ownerImage(ctx context.Context, key core.RatingKey, kind string)
 	return nil, fmt.Sprintf("owner:%d:%d", info.ModTime().UnixNano(), info.Size())
 }
 func (a Source) Upload(ctx context.Context, req frontend.ArtworkRequest, kind string, data []byte, ct string) error {
+	return a.upload(ctx, req, kind, data, ct, false)
+}
+
+func (a Source) upload(ctx context.Context, req frontend.ArtworkRequest, kind string, data []byte, ct string, initial bool) error {
 	if req.Viewer == nil || !req.Viewer.IsOwner || req.Viewer.Delegated {
 		return core.ErrUnauthorized
 	}
@@ -52,6 +56,9 @@ func (a Source) Upload(ctx context.Context, req frontend.ArtworkRequest, kind st
 	if err != nil || t == nil || !a.visible(ctx, req.Viewer, t) {
 		return core.ErrNotFound
 	}
+	if kind == frontend.ImageStill && t.Type != core.TypeEpisode || initial && (kind != frontend.ImageStill || t.ManualType != "episode") {
+		return core.ErrUnsupported
+	}
 	if len(data) == 0 || len(data) > MaxImageBytes || (ct != "image/jpeg" && ct != "image/png" && ct != "image/webp") || http.DetectContentType(data) != ct {
 		return core.ErrNotAvailable
 	}
@@ -59,14 +66,14 @@ func (a Source) Upload(ctx context.Context, req frontend.ArtworkRequest, kind st
 	if err != nil || cfg.Width < 1 || cfg.Height < 1 || int64(cfg.Width)*int64(cfg.Height) > 40000000 {
 		return core.ErrNotAvailable
 	}
-	if t.ManualType != "" && a.ManualArtworkDB != nil {
+	if (t.ManualType != "" || kind == frontend.ImageStill && t.Type == core.TypeEpisode) && a.ManualArtworkDB != nil {
 		tx, err := a.ManualArtworkDB.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback()
-		bits := map[string]int{frontend.ImagePoster: core.ManualPoster, frontend.ImageBackdrop: core.ManualBackdrop, frontend.ImageLogo: core.ManualLogo}
-		res, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET manual_artwork=manual_artwork | ? WHERE key=? AND manual_type<>''`, bits[kind], req.Item)
+		bits := map[string]int{frontend.ImagePoster: core.ManualPoster, frontend.ImageBackdrop: core.ManualBackdrop, frontend.ImageLogo: core.ManualLogo, frontend.ImageStill: core.ManualStill}
+		res, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET manual_artwork=manual_artwork | ? WHERE key=? AND (manual_type<>'' OR type='episode' AND ?='still')`, bits[kind], req.Item, kind)
 		if err != nil {
 			return err
 		}
@@ -74,12 +81,36 @@ func (a Source) Upload(ctx context.Context, req frontend.ArtworkRequest, kind st
 			return core.ErrNotFound
 		}
 		stamp := fmt.Sprintf("owner:%x", sha256.Sum256(data))
+		if initial {
+			var overridden bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_title_overrides WHERE key=? AND field='stillImage')`, req.Item).Scan(&overridden); err != nil {
+				return err
+			}
+			if overridden {
+				return nil
+			}
+			res, err := tx.ExecContext(ctx, `INSERT INTO catalog_manual_artwork(key,kind,data,content_type,stamp)
+ VALUES(?,'still-source',?,?,?) ON CONFLICT DO NOTHING`, req.Item, data, ct, stamp)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil || n == 0 {
+				return err
+			}
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO catalog_manual_artwork(key,kind,data,content_type,stamp)
 		VALUES(?,?,?,?,?)
 		ON CONFLICT(key,kind) DO UPDATE SET data=excluded.data,content_type=excluded.content_type,stamp=excluded.stamp`,
 			req.Item, kind, data, ct, stamp)
 		if err != nil {
 			return err
+		}
+		if kind == frontend.ImageStill && !initial {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_title_overrides(key,field,source_value,value)
+ VALUES(?,'stillImage','','') ON CONFLICT DO NOTHING`, req.Item); err != nil {
+				return err
+			}
 		}
 		if err := tx.Commit(); err != nil {
 			return err
@@ -297,7 +328,7 @@ func (a Source) ClearOwner() (bool, error) {
 }
 
 func manualArtworkKind(kind string) bool {
-	return kind == frontend.ImagePoster || kind == frontend.ImageBackdrop || kind == frontend.ImageLogo
+	return kind == frontend.ImagePoster || kind == frontend.ImageBackdrop || kind == frontend.ImageLogo || kind == frontend.ImageStill
 }
 
 func (a Source) manualArtworkStamp(ctx context.Context, key core.RatingKey, kind string) string {
@@ -317,7 +348,7 @@ func (a Source) UploadManualArtwork(w http.ResponseWriter, r *http.Request, view
 		if err != nil {
 			return core.ErrUnsupported
 		}
-		return a.Upload(r.Context(), frontend.ArtworkRequest{Item: key, Viewer: viewer}, kind, data, http.DetectContentType(data))
+		return a.upload(r.Context(), frontend.ArtworkRequest{Item: key, Viewer: viewer}, kind, data, http.DetectContentType(data), r.URL.Query().Get("initial") == "1")
 	}
 	return a.UploadRequest(w, r, frontend.ArtworkRequest{Item: key, Viewer: viewer}, kind, false)
 }

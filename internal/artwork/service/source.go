@@ -396,6 +396,9 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 		ownerKind := item.kind
 		if ownerKind == frontend.ImageThumb {
 			ownerKind = frontend.ImagePoster
+			if title != nil && title.ManualArtwork&core.ManualStill != 0 {
+				ownerKind = frontend.ImageStill
+			}
 		}
 		if title != nil && title.ManualArtwork != 0 {
 			if stamp := a.manualArtworkStamp(ctx, req.Item, ownerKind); stamp != "" {
@@ -465,7 +468,13 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 				add(frontend.ImageBackdrop, "ultrablur\x00"+title.BackdropPath+"\x00"+stamp, frontendArtworkEntry{ultra: colors})
 			}
 		}
-		if validRemoteArtwork(title.StillPath) {
+		stillStamp := ""
+		if title.ManualArtwork&core.ManualStill != 0 && frontend.ArtworkKindWanted(ctx, frontend.ImageStill) {
+			stillStamp = a.manualArtworkStamp(ctx, req.Item, frontend.ImageStill)
+		}
+		if stillStamp != "" {
+			add(frontend.ImageStill, stillStamp, frontendArtworkEntry{ownerKind: frontend.ImageStill})
+		} else if validRemoteArtwork(title.StillPath) {
 			add(frontend.ImageStill, "still\x00"+title.StillPath, frontendArtworkEntry{remotePath: title.StillPath})
 		}
 		if virtualSeason == nil && a.Variants != nil {

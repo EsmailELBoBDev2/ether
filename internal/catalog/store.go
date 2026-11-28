@@ -1330,7 +1330,7 @@ ON CONFLICT(key) DO UPDATE SET
 }
 
 func upsertOne(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts, now int64) error {
-	if !o.ownerWrite && (t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindShow) && (o.stored == nil || o.stored[int64(t.Key)]) {
+	if !o.ownerWrite && (t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindShow || t.Key.Kind() == core.KindEpisode) && (o.stored == nil || o.stored[int64(t.Key)]) {
 		return upsertProviderTitle(ctx, tx, t, o, now)
 	}
 	return upsertTitleRow(ctx, tx, t, o, now)

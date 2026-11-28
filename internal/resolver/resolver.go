@@ -805,7 +805,7 @@ func (s *Service) ProfileFor(caps core.ClientCaps, user *core.User) core.Quality
 }
 
 func searchRequestFor(t *core.Title) core.SearchRequest {
-	if t.ManualType != "" {
+	if t.ManualType != "" && t.Type != core.TypeEpisode {
 		req := core.SearchRequest{Type: t.Type, Title: t.Title, Year: t.Year, AttachedKey: t.Key, AttachedOnly: t.ManualSearch == ""}
 		if t.ManualSearch != "" {
 			req.Title = t.ManualSearch
@@ -820,8 +820,18 @@ func searchRequestFor(t *core.Title) core.SearchRequest {
 		if title == "" {
 			title = t.Title
 		}
-		return core.SearchRequest{Type: core.TypeEpisode, IDs: t.ShowIDs, EpisodeSource: t.EpisodeOrder.Source, Title: title, OriginalTitle: t.ShowOriginalTitle, EnglishTitle: t.ShowEnglishTitle, Year: t.ShowYear, Season: t.Season, Episode: t.Episode, EpisodeTitle: t.Title,
+		req := core.SearchRequest{Type: core.TypeEpisode, IDs: t.ShowIDs, EpisodeSource: t.EpisodeOrder.Source, Title: title, OriginalTitle: t.ShowOriginalTitle, EnglishTitle: t.ShowEnglishTitle, Year: t.ShowYear, Season: t.Season, Episode: t.Episode, EpisodeTitle: t.Title,
 			AbsoluteEpisode: t.AbsoluteEpisode, Anime: t.IsAnime(), AlternativeTitles: t.ShowAlternativeTitles, Released: cmp.Or(t.EpisodeAirDate, t.Released)}
+		if t.ManualType == "episode" || t.AttachedSource {
+			req.AttachedKey = t.Key
+		}
+		if t.ManualType == "episode" {
+			req.AttachedOnly = t.ManualSearch == ""
+			if t.ManualSearch != "" {
+				req.Title = t.ManualSearch
+			}
+		}
+		return req
 	}
 	return core.SearchRequest{Type: core.TypeMovie, IDs: t.IDs, Title: t.Title, OriginalTitle: t.OriginalTitle, EnglishTitle: t.EnglishTitle, Year: t.Year, Anime: t.IsAnime(), AlternativeTitles: t.AlternativeTitles, Released: t.Released}
 }

@@ -74,6 +74,10 @@ func (s *StreamSources) attachedReleases(ctx context.Context, req core.SearchReq
 	if !ok {
 		return nil, nil
 	}
+	if req.Type == core.TypeEpisode {
+		rel.Info.Seasons, rel.Info.Episodes = []int{req.Season}, []int{req.Episode}
+		rel.Info.AirDate = ""
+	}
 	rel.ID = fmt.Sprintf("attached:%x", sha256.Sum256([]byte(rel.GUID)))
 	rel.Indexer = rec.Name
 	return []core.Release{rel}, nil

@@ -141,7 +141,11 @@ export function ManualTitles() {
                           <p className="flex items-center gap-1 text-xs text-fg-muted">
                             <LockKeyhole size={12} aria-label={t("Locked")} />
                             {title.locked
-                              .map((field) => labels[field as keyof Fields])
+                              .map((field) =>
+                                field === "stillImage"
+                                  ? t("Still image")
+                                  : labels[field as keyof Fields],
+                              )
                               .filter(Boolean)
                               .join(" · ")}
                           </p>

@@ -8,7 +8,7 @@ import type { EpisodeOrderDetails, EpisodeOrderProvenance } from "./metadataSour
 type MediaKind = "movie" | "show" | "season" | "episode";
 
 export interface TitleCard {
-  manualType?: "movie" | "other";
+  manualType?: "movie" | "other" | "show" | "episode" | "season";
   key: string;
   type: MediaKind;
   title: string;

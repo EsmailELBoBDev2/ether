@@ -29,9 +29,12 @@ type manualArtwork interface {
 func (h *Handler) manualTitleRoutes(api func(string, http.HandlerFunc)) {
 	api("POST /api/metadata/manual-titles", h.handleOwnerTitles)
 	api("GET /api/metadata/manual-titles", h.handleOwnerTitles)
+	api("GET /api/metadata/manual-nfo", h.handleManualNFO)
+	api("POST /api/metadata/manual-episodes/preview", h.handleManualEpisodePreview)
 	api("GET /api/metadata/manual-files", h.handleManualFiles)
 	api("GET /api/metadata/manual-files/matches", h.handleManualFileMatch)
 	api("PUT /api/metadata/manual-files/match", h.handleManualFileMatch)
+	api("GET /api/catalog/title/{key}/manual-hierarchy", h.handleManualHierarchy)
 	api("GET /api/catalog/title/{key}/edits", h.handleTitleEdits)
 	api("PATCH /api/catalog/title/{key}/edits", h.handleTitleEdits)
 	api("GET /api/catalog/title/{key}/manual-artwork/{kind}", h.handleManualArtwork)
@@ -148,7 +151,7 @@ func (h *Handler) handleTitleEdits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key, err := core.ParseRatingKey(r.PathValue("key"))
-	if err != nil || key.Kind() != core.KindMovie && key.Kind() != core.KindShow {
+	if err != nil || key.Kind() != core.KindMovie && key.Kind() != core.KindShow && key.Kind() != core.KindEpisode {
 		writeTitleManagementError(w, core.ErrNotFound)
 		return
 	}
@@ -175,18 +178,22 @@ func (h *Handler) handleTitleEdits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	date := ""
-	if !title.Released.IsZero() {
-		date = title.Released.Format(time.DateOnly)
+	released := title.Released
+	if !title.EpisodeAirDate.IsZero() {
+		released = title.EpisodeAirDate
+	}
+	if !released.IsZero() {
+		date = released.Format(time.DateOnly)
 	}
 	genres := title.Genres
 	if genres == nil {
 		genres = []string{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"locked": fields, "manualType": title.ManualType,
+		"locked": fields, "manualType": title.ManualType, "type": title.Type,
 		"fields": map[string]any{
 			"title": title.Title, "originalTitle": title.OriginalTitle, "summary": title.Summary,
-			"year": title.Year, "releaseDate": date, "runtimeMinutes": int(title.Runtime / time.Minute),
+			"year": title.Year, "season": title.Season, "episode": title.Episode, "releaseDate": date, "runtimeMinutes": int(title.Runtime / time.Minute),
 			"language": title.Language, "contentRating": title.ContentRating, "genres": genres, "searchTerms": title.ManualSearch,
 		},
 	})
@@ -200,12 +207,12 @@ func (h *Handler) handleManualArtwork(w http.ResponseWriter, r *http.Request) {
 	a, ok := h.deps.OwnerArtwork.(manualArtwork)
 	key, err := core.ParseRatingKey(r.PathValue("key"))
 	kind := r.PathValue("kind")
-	if !ok || err != nil || kind != frontend.ImagePoster && kind != frontend.ImageBackdrop && kind != frontend.ImageLogo {
+	if !ok || err != nil || kind != frontend.ImagePoster && kind != frontend.ImageBackdrop && kind != frontend.ImageLogo && kind != frontend.ImageStill {
 		writeTitleManagementError(w, core.ErrNotFound)
 		return
 	}
 	title, err := svc.EditableTitle(r.Context(), key)
-	if err != nil || title.Key != key || (title.ManualType == "" && (r.Method == http.MethodPost || title.ManualArtwork == 0)) {
+	if err != nil || title.Key != key || (kind == frontend.ImageStill && title.Type != core.TypeEpisode) || (kind != frontend.ImageStill && title.ManualType == "" && (r.Method == http.MethodPost || title.ManualArtwork == 0)) {
 		writeTitleManagementError(w, core.ErrNotFound)
 		return
 	}
@@ -240,7 +247,7 @@ func manualArtworkUpload(path string) bool {
 	if !ok || strings.Contains(key, "/") {
 		return false
 	}
-	return kind == frontend.ImagePoster || kind == frontend.ImageBackdrop || kind == frontend.ImageLogo
+	return kind == frontend.ImagePoster || kind == frontend.ImageBackdrop || kind == frontend.ImageLogo || kind == frontend.ImageStill
 }
 
 func (h *Handler) handleManualFiles(w http.ResponseWriter, r *http.Request) {
@@ -301,15 +308,32 @@ func (h *Handler) handleManualFileMatch(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var body struct {
-		Source     core.MetadataSourceID  `json:"source"`
-		ProviderID string                 `json:"providerId"`
-		File       core.ManualTitleSource `json:"file"`
+		Source     core.MetadataSourceID       `json:"source"`
+		ProviderID string                      `json:"providerId"`
+		File       core.ManualTitleSource      `json:"file"`
+		Type       core.MediaType              `json:"type"`
+		Seasons    []catalog.ManualSeasonInput `json:"seasons"`
 	}
 	if decodeJSON(r, &body) != nil {
 		writeTitleManagementError(w, core.ErrUnsupported)
 		return
 	}
-	key, err := attach.AttachFileMatch(ctx, core.ProviderRef{Source: body.Source, ID: strings.TrimSpace(body.ProviderID), Type: core.TypeMovie}, body.File)
+	ref := core.ProviderRef{Source: body.Source, ID: strings.TrimSpace(body.ProviderID), Type: core.TypeMovie}
+	var key core.RatingKey
+	var err error
+	if body.Type == core.TypeShow {
+		ref.Type = body.Type
+		shows, ok := h.deps.TitleManagement.(interface {
+			AttachManualShowMatch(context.Context, core.ProviderRef, []catalog.ManualSeasonInput) (core.RatingKey, error)
+		})
+		if !ok {
+			writeTitleManagementError(w, core.ErrNotAvailable)
+			return
+		}
+		key, err = shows.AttachManualShowMatch(ctx, ref, body.Seasons)
+	} else {
+		key, err = attach.AttachFileMatch(ctx, ref, body.File)
+	}
 	if err != nil {
 		writeTitleManagementError(w, err)
 		return

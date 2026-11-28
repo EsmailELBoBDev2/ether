@@ -6,7 +6,13 @@ import {
 import type { EpisodeOrder, EpisodeOrderDetails, MetadataSource } from "../lib/metadataSources";
 import { interpretDemo } from "./catalogInterpret";
 import { indexerUsage, infrastructure, saveCost, sourceHistory } from "./source-stats";
-import { initialFields, type Fields } from "../pages/libraries/browser/ManualTitleFields";
+import type { SeasonInput, EpisodeInput } from "../pages/libraries/browser/ManualEpisodes";
+import type { AttachedSource } from "../pages/libraries/browser/CreateTitleDrawer";
+import {
+  initialFields,
+  type Fields,
+  type ManualType,
+} from "../pages/libraries/browser/ManualTitleFields";
 import { matchesCatalogFilter } from "./catalogFilter";
 import { createOnAirMock } from "./onair";
 import { createVelaSkinsMock } from "./velaSkins";
@@ -775,7 +781,24 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const overrides = new Map<string, Partial<Fields>>();
   const sources = new Map<string, Fields>();
   let nextManualKey = 1900000000000000;
-  function manualTitle(fields: Partial<Fields> & { type?: "movie" | "other" }) {
+  const manualSeasons = new Map<
+    string,
+    { number: number; title: string; key: string; episodes: FakeTitle[] }[]
+  >();
+  const ingestShow = {
+    ...initialFields,
+    type: "show" as const,
+    title: "The Coast Road",
+    year: 2019,
+    releaseDate: "2019-05-11",
+    summary: "A family travels the coast, recording the people and places they meet along the way.",
+    contentRating: "TV-PG",
+    genres: ["Documentary", "Travel"],
+    cast: ["Maya Chen", "Jules Laurent"],
+    studios: ["Harbour Workshop"],
+    ids: {},
+  };
+  function manualTitle(fields: Partial<Fields> & { type?: ManualType; seasons?: SeasonInput[] }) {
     const key = String(++nextManualKey);
     const year =
       fields.year || (fields.releaseDate ? Number(fields.releaseDate.slice(0, 4)) : undefined);
@@ -784,7 +807,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       key,
       year,
       title,
-      type: "movie",
+      type: fields.type === "show" ? "show" : "movie",
       manualType: fields.type ?? "movie",
       summary: fields.summary,
       poster: posterFor(key, title, year),
@@ -811,9 +834,61 @@ export function createFakeServer(opts: FakeOptions = {}) {
     });
     catalog.push(row);
     byKey.set(key, row);
+    if (row.type === "show") {
+      manualSeasons.set(
+        key,
+        (fields.seasons ?? []).map((season) => ({
+          number: season.number,
+          title: season.title,
+          key: String(++nextManualKey),
+          episodes: season.episodes.map((episode) => {
+            const item: FakeTitle = {
+              ...row,
+              key: String(++nextManualKey),
+              type: "episode",
+              manualType: "episode",
+              season: season.number,
+              episode: episode.number,
+              poster: undefined,
+              title: episode.title,
+              summary: episode.summary,
+              released: episode.airDate,
+              runtimeMinutes: episode.runtimeMinutes,
+            };
+            byKey.set(item.key, item);
+            return item;
+          }),
+        })),
+      );
+    }
     return row;
   }
   if (opts.manualTitles) {
+    manualTitle({
+      ...ingestShow,
+      seasons: [
+        {
+          number: 1,
+          title: "The Northern Coast",
+          episodes: [
+            {
+              number: 1,
+              title: "First Light",
+              airDate: "2019-05-11",
+              summary: "Maya and Jules take the early ferry out of the harbour.",
+              runtimeMinutes: 28,
+            },
+            {
+              number: 2,
+              title: "The Tide Pool",
+              airDate: "2019-05-18",
+              summary: "A local guide takes them down to the shore at low tide.",
+              runtimeMinutes: 31,
+            },
+          ],
+        },
+      ],
+    });
     const title = manualTitle({
       type: "other",
       title: "North Shore Sessions",
@@ -3119,20 +3194,56 @@ export function createFakeServer(opts: FakeOptions = {}) {
         })),
       });
     }
+    if (p === "/metadata/manual-nfo") return json({ fields: ingestShow });
+    if (p === "/metadata/manual-episodes/preview" && method === "POST") {
+      return json(
+        (body as AttachedSource[]).map((source): EpisodeInput & { season: number } => {
+          const title =
+            source.ref
+              .split("/")
+              .at(-1)
+              ?.replace(/\.[^.]+$/, "") ?? "";
+          const match = /S(\d+)E(\d+)/i.exec(title);
+          const date = /\d{4}-\d{2}-\d{2}/.exec(title);
+          return {
+            season: Number(match?.[1] ?? 1),
+            number: Number(match?.[2] ?? 0),
+            title,
+            airDate: date?.[0] ?? "",
+            summary: "",
+            runtimeMinutes: 0,
+            source,
+          };
+        }),
+      );
+    }
     if (p === "/metadata/manual-files/matches") return json([]);
     if (p === "/metadata/manual-files") {
       const plugin = "community.studio.localfiles";
       const root = "/media/home-video";
       if (!url.searchParams.has("plugin")) return json([{ plugin, root, name: "Local folders" }]);
       return json({
-        items: [
-          {
-            name: "Winter Concert.mov",
-            path: "Winter Concert.mov",
-            directory: false,
-            source: { plugin, kind: "file", ref: root + "/Winter Concert.mov" },
-          },
-        ],
+        items:
+          url.searchParams.get("path") === "The Coast Road"
+            ? [
+                "First Light S01E01.mp4",
+                "The Tide Pool S01E02.mp4",
+                "The Coast Road 2019-05-25.mp4",
+              ].map((name) => ({
+                name,
+                path: "The Coast Road/" + name,
+                directory: false,
+                source: { plugin, kind: "file", ref: root + "/The Coast Road/" + name },
+              }))
+            : [
+                { name: "The Coast Road", path: "The Coast Road", directory: true },
+                {
+                  name: "Winter Concert.mov",
+                  path: "Winter Concert.mov",
+                  directory: false,
+                  source: { plugin, kind: "file", ref: root + "/Winter Concert.mov" },
+                },
+              ],
       });
     }
     if (p === "/vela/status" && method === "GET") return json(velaStatus);
@@ -6340,6 +6451,42 @@ export function createFakeServer(opts: FakeOptions = {}) {
       const followed = t ? null : calendar.title(decodeURIComponent(seg[2]));
       if (followed) return json(followed);
       if (!t) return err(404, "not_found", "no such title");
+      const children = manualSeasons.get(t.key);
+      if (children && seg[3] === "manual-hierarchy") {
+        return json(
+          children.flatMap((row) => [
+            { key: row.key, season: row.number },
+            ...row.episodes.map((ep) => ({ key: ep.key, season: row.number, episode: ep.episode })),
+          ]),
+        );
+      }
+      if (children && seg[3] === "schedule") {
+        return json({
+          seasons: children.map((row) => ({
+            season: row.number,
+            title: row.title,
+            episodes: row.episodes.length,
+            aired: row.episodes.length,
+          })),
+          window: [],
+        });
+      }
+      if (children && seg[3] === "season") {
+        const season = Number(seg[4]);
+        return json({
+          season,
+          episodes: (children.find((row) => row.number === season)?.episodes ?? []).map((ep) => ({
+            key: ep.key,
+            season: ep.season,
+            episode: ep.episode,
+            title: ep.title,
+            overview: ep.summary,
+            runtimeMinutes: ep.runtimeMinutes,
+            airDate: ep.released,
+            aired: true,
+          })),
+        });
+      }
       if (seg[3] === "edits") {
         let source = sources.get(t.key);
         if (!source) {
@@ -6353,6 +6500,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
             language: t.language,
             genres: t.genres ?? [],
             releaseDate: t.released,
+            season: t.season,
+            episode: t.episode,
           };
           sources.set(t.key, source);
         }
@@ -6383,6 +6532,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           fields: { ...source, ...locked },
           locked: Object.keys(locked),
           manualType: t.manualType,
+          type: t.type,
         });
       }
       if (seg[3] === "manual-artwork" && method === "POST")

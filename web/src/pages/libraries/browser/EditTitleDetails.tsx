@@ -1,4 +1,4 @@
-import { Button, Spinner, toast } from "@braedonsaunders/appkit-ui";
+import { Button, Input, Spinner, toast } from "@braedonsaunders/appkit-ui";
 import { useState } from "react";
 import { ErrorPanel } from "../../../components/feedback";
 import { t } from "../../../i18n";
@@ -6,7 +6,7 @@ import { apiFetch } from "../../../lib/api";
 import { useAsync } from "../../../lib/hooks";
 import { ManualTitleFields, type Fields } from "./ManualTitleFields";
 
-type Details = { fields: Fields; locked: string[]; manualType?: string };
+type Details = { fields: Fields; locked: string[]; manualType?: string; type?: string };
 type Edit = { fields?: Partial<Fields>; reset?: string[]; resetAll?: boolean };
 
 export const titleEditsPath = (key: string) => `/catalog/title/${encodeURIComponent(key)}/edits`;
@@ -29,6 +29,8 @@ export function EditTitleDetails({
   const [updated, setUpdated] = useState<Details>();
   const [draft, setDraft] = useState<Partial<Fields>>({});
   const [busy, setBusy] = useState(false);
+  const [still, setStill] = useState<File>();
+  const [fileInput, setFileInput] = useState(0);
   const details = updated ?? loaded.data;
   if (loaded.error)
     return <ErrorPanel className="m-5" error={loaded.error} onRetry={() => void loaded.reload()} />;
@@ -42,6 +44,15 @@ export function EditTitleDetails({
   async function save(edit: Edit) {
     setBusy(true);
     try {
+      if (edit.fields && still) {
+        await apiFetch(`/catalog/title/${titleKey}/manual-artwork/still`, {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: still,
+        });
+        setStill(undefined);
+        setFileInput((old) => old + 1);
+      }
       setUpdated(await editTitleDetails(titleKey, edit));
       if (edit.reset?.length) {
         setDraft((old) =>
@@ -59,6 +70,7 @@ export function EditTitleDetails({
     }
   }
 
+  const episode = details.type === "episode";
   return (
     <form
       className="grid gap-4 p-5"
@@ -73,9 +85,39 @@ export function EditTitleDetails({
         locked={details.locked}
         disabled={busy}
         showSearch={!!details.manualType}
+        episode={episode}
+        manualEpisode={details.manualType === "episode"}
         onChange={(field, value) => setDraft((old) => ({ ...old, [field]: value }))}
         onReset={(field) => void save({ reset: [field] })}
       />
+      {episode ? (
+        <div className="grid gap-2">
+          <label className="grid gap-1 text-sm">
+            {t("Still image")}
+            <Input
+              key={fileInput}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              disabled={busy}
+              onChange={(e) => setStill(e.target.files?.[0])}
+            />
+          </label>
+          {details.locked.includes("stillImage") ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-xs text-fg-muted">{t("Locked")}</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => void save({ reset: ["stillImage"] })}
+              >
+                {t("Reset to source")}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
         {details.locked.length ? (
           <Button
@@ -91,7 +133,7 @@ export function EditTitleDetails({
         <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
           {t("Done")}
         </Button>
-        <Button type="submit" disabled={busy || !Object.keys(draft).length}>
+        <Button type="submit" disabled={busy || (!still && !Object.keys(draft).length)}>
           {t("Save changes")}
         </Button>
       </div>

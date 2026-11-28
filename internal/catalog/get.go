@@ -96,6 +96,13 @@ func (c *Catalog) Get(ctx context.Context, key core.RatingKey) (*core.Title, err
 	if season, ok := c.preparedExportSeason(ctx, key); ok {
 		return season, nil
 	}
+	if key.Allocated() && !key.IsTitleKey() {
+		canonical, err := c.canonicalSourceKey(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		key = canonical
+	}
 	t, err := c.get(ctx, key)
 	if err == nil {
 		err = c.projectSingle(ctx, t)
@@ -836,9 +843,11 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 		}
 		return items, nil
 	}
-	if _, err := c.Get(ctx, key); err != nil {
+	resolved, err := c.Get(ctx, key)
+	if err != nil {
 		return nil, err
 	}
+	key = resolved.Key
 	parent, show, order, err := c.orderForParent(ctx, key)
 	if err != nil {
 		return nil, err
@@ -853,7 +862,10 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 			out := make([]core.Title, 0, len(seasons))
 			for _, season := range seasons {
 				t := orderedSeasonTitle(show, order, season)
-				if (t.Released.IsZero() || t.IsReleased(c.now())) && season.EpisodeCount != 0 {
+				if (t.Released.IsZero() || t.IsReleased(c.now())) && (season.EpisodeCount != 0 || show.ManualType == "show") {
+					if show.ManualType == "show" {
+						t.ManualType = "season"
+					}
 					out = append(out, t)
 				}
 			}
@@ -1220,15 +1232,16 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 			anchor := byKey[w.from]
 			choice, known := choices[anchor.ShowKey]
 			if known && providerLayout(&choice.title, choice.order) {
-				cond := ` WHERE e.show_key=? AND e.provider=? AND e.order_kind=? AND e.season>0 AND e.air_date<>'' AND e.air_date<=? AND t.adult=0
+				cond := ` WHERE e.show_key=? AND e.provider=? AND e.order_kind=? AND e.season>0 AND ((e.provider<>'manual' AND d.key IS NULL AND e.air_date<>'' AND e.air_date<=?) OR ((e.provider='manual' OR d.key IS NOT NULL) AND t.released_ts<>0 AND t.released_ts<=?)) AND t.adult=0
  AND (a.episode_key IS NOT NULL AND (e.season>a.season OR (e.season=a.season AND e.episode>a.episode))
  OR (a.episode_key IS NULL AND (?=0 OR e.air_date>?)))`
-				bind := []any{w.from, anchor.ShowKey, choice.order.Source, choice.order.Kind, now.UTC().Format(time.DateOnly), anchor.Season, anchor.Released.UTC().Format(time.DateOnly)}
+				bind := []any{w.from, anchor.ShowKey, choice.order.Source, choice.order.Kind, now.UTC().Format(time.DateOnly), now.Unix(), anchor.Season, anchor.Released.UTC().Format(time.DateOnly)}
 				if uid != nil {
 					cond += ` AND NOT EXISTS(SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=t.key AND w.view_count>0 AND w.view_offset_ns<=0)`
 					bind = append(bind, *uid)
 				}
 				w.query = `FROM catalog_order_episodes e JOIN catalog_titles t ON t.key=e.episode_key
+ LEFT JOIN catalog_title_overrides d ON d.key=e.episode_key AND d.field='releaseDate'
  LEFT JOIN catalog_order_episodes a ON a.show_key=e.show_key AND a.provider=e.provider AND a.order_kind=e.order_kind AND a.episode_key=?` +
 					cond + ` ORDER BY e.season,e.episode LIMIT 1 OFFSET ?`
 				w.args = bind

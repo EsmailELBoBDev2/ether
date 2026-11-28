@@ -31,7 +31,11 @@ func AddExplicitTitle(ctx context.Context, tx *sql.Tx, id string, key core.Ratin
 	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
 		return 0, err
 	}
-	if spec.MediaType != "movie" && spec.MediaType != "mixed" {
+	expected := "movie"
+	if key.Kind() == core.KindShow {
+		expected = "show"
+	}
+	if spec.MediaType != expected && spec.MediaType != "mixed" {
 		return 0, core.ErrUnsupported
 	}
 	found := false

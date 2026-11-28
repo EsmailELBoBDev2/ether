@@ -79,23 +79,31 @@ func (h *host) openFolderFile(ctx context.Context, root, path string) (*openedFo
 	if err != nil {
 		return nil, fmt.Errorf("folders: cannot open picked folder")
 	}
+	f, info, err := OpenRegularFolderFile(fs, path)
+	if err != nil {
+		fs.Close()
+		return nil, err
+	}
+	return &openedFolderFile{File: f, root: fs, info: info, path: path}, nil
+}
+
+// OpenRegularFolderFile verifies the file through the already authorized root.
+// Open without waiting on a FIFO if the path changes after Stat.
+func OpenRegularFolderFile(fs *os.Root, path string) (*os.File, os.FileInfo, error) {
 	before, err := fs.Stat(path)
 	if err != nil || !before.Mode().IsRegular() {
-		fs.Close()
-		return nil, fmt.Errorf("folders: a regular file is required")
+		return nil, nil, fmt.Errorf("folders: a regular file is required")
 	}
 	f, err := fs.OpenFile(path, folderReadFlags, 0)
 	if err != nil {
-		fs.Close()
-		return nil, fmt.Errorf("folders: cannot open picked file")
+		return nil, nil, fmt.Errorf("folders: cannot open picked file")
 	}
 	info, err := f.Stat()
 	if err != nil || !os.SameFile(before, info) || !info.Mode().IsRegular() {
 		f.Close()
-		fs.Close()
-		return nil, fmt.Errorf("folders: a regular file is required")
+		return nil, nil, fmt.Errorf("folders: a regular file is required")
 	}
-	return &openedFolderFile{File: f, root: fs, info: info, path: path}, nil
+	return f, info, nil
 }
 
 func (f *openedFolderFile) Close() {

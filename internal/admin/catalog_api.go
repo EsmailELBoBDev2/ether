@@ -301,6 +301,9 @@ func CardFor(t core.Title) TitleCard {
 		c.Poster = GeneratedPosterURL(&t, 342)
 	}
 	c.Backdrop = ImageURL(t.BackdropPath, 780)
+	if t.ManualArtwork&core.ManualStill != 0 {
+		c.Poster = "/ether/api/catalog/title/" + c.Key + "/manual-artwork/still"
+	}
 	if t.ManualArtwork&core.ManualPoster != 0 {
 		c.Poster = "/ether/api/catalog/title/" + c.Key + "/manual-artwork/poster"
 	}

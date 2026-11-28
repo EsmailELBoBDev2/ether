@@ -190,7 +190,7 @@ func (c *Catalog) sourceTitleKey(ctx context.Context, ref core.ProviderRef, ids 
 // canonicalSourceKey resolves published aliases while retaining the old key
 // in the durable allocation namespace.
 func (c *Catalog) canonicalSourceKey(ctx context.Context, key core.RatingKey) (core.RatingKey, error) {
-	if !key.Allocated() || !key.IsTitleKey() {
+	if !key.Allocated() {
 		return key, nil
 	}
 	var canonical core.RatingKey

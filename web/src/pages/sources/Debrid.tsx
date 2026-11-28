@@ -235,14 +235,16 @@ function StateBadge({ p, s }: { p: DebridProvider; s?: DebridProviderStatus }) {
  */
 export function DebridSources({
   addKind,
+  importVersion,
 }: {
+  importVersion?: number;
   /** Set when the add gallery picks a debrid service. */
   addKind?: { nonce: number; kind: DebridKind } | null;
 } = {}) {
   const { refreshDashboard } = useApp();
-  const config = useAsync(() => api.getConfig(), []);
+  const config = useAsync(() => api.getConfig(), [importVersion]);
   // Live status refreshes on its own; a failed poll leaves the list usable.
-  const status = useAsync(() => api.debridStatus().catch(() => null), []);
+  const status = useAsync(() => api.debridStatus().catch(() => null), [importVersion]);
   useInterval(() => void status.reload(), 5_000);
   const [now, setNow] = useState(Date.now);
   useInterval(

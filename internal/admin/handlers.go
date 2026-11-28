@@ -523,13 +523,17 @@ func (h *Handler) handleTestDebrid(w http.ResponseWriter, r *http.Request) {
 		writeSecretRequired(w, perrs)
 		return
 	}
-	c := config.Defaults(os.TempDir())
-	c.Debrid.Providers = []config.DebridProvider{p}
-	if errs := ValidateConfig(c); len(errs) > 0 {
+	if errs := ValidateConfig(withDebridProvider(p)); len(errs) > 0 {
 		writeValidationError(w, errs)
 		return
 	}
 	h.runTest(w, r, func(ctx context.Context) error { return h.deps.TestDebrid(ctx, p) })
+}
+
+func withDebridProvider(p config.DebridProvider) config.Config {
+	c := config.Defaults(os.TempDir())
+	c.Debrid.Providers = []config.DebridProvider{p}
+	return c
 }
 
 func (h *Handler) handleTestIntroDB(w http.ResponseWriter, r *http.Request) {

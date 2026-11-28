@@ -384,3 +384,21 @@ validate through the canonical config validator before proposing):
   1-based `position`.
 - `quality_defaults_set` proposes changing `default` and/or `defaultAway`
   (pass `""` for `defaultAway` to use the same profile as at home).
+
+### Apple TV hardware
+
+Ether uses the Plex client's `X-Plex-Model` to identify Apple TV HD
+(`AppleTV5,3`, also reported as `5,3` by Plex for Apple TV). Its built-in
+`apple-tv-hd` playback and policy records default to 1080p SDR.
+**Playback › Devices** lists separate Apple TV HD and Apple TV 4K profiles,
+and shows the reported model for seen devices when available.
+
+The 4K row keeps the quality rule type ID `Apple TV`. Rules using that ID
+still match the Apple TV family, including HD. Use `Apple TV HD` to target
+the HD model specifically. Release History can show when a device's
+resolution limit lowered the configured profile ceiling.
+
+The owner console endpoint `GET /ether/api/playback/policy` exposes two
+optional fields on `seenDevices`. The `model` field is the raw reported
+hardware code. The `profile` field is the registry profile ID when the
+model changes the selected playback profile, such as `apple-tv-hd`.

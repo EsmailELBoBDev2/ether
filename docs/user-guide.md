@@ -158,6 +158,21 @@ add a rule under **Releases › Rules**. A rule wins over the Away profile.
 in an app, at home or away, and which rule decided.
 Ether supplies no media, provider accounts or indexer access.
 
+## Import provider accounts
+
+Select **Import** under **Sources › Debrid**, **Sources › Usenet**, or on
+the Sources step during setup. Choose a Decypharr `config.json`, SABnzbd
+`sabnzbd.ini`, or NZBGet `nzbget.conf`. For NZBGet you can also connect
+to the running service and read its configuration. If the service masks
+provider passwords, use the configuration file or an administrator login.
+
+Review the preview, select accounts, and add them. Ether checks each
+selected account and appends successful additions to the current
+providers. Existing entries keep their settings. NZBGet levels become
+priority order, and levels above zero become backfill. NZBGet server
+groups are specific to NZBGet. Decypharr import reads the configured
+provider API key.
+
 ## Stream torrents through debrid
 
 1. Under **Sources › Indexers**, add a torrent source: a torrent site (see
@@ -398,6 +413,19 @@ fails, the console reports it and the change remains in Ether; update Trakt
 separately. Plex watchlist changes stay in Ether: Ether does not write to
 plex.tv, and a subsequent Plex watchlist sync can restore an item removed in
 Ether. Remove it in Plex as well if you do not want it restored.
+
+## Import viewing progress from Trakt
+
+Enable Trakt under **Integrations**, then link the viewer under **Viewers ›
+Sign-in & devices › Connected accounts**. Under **Trakt**, choose the viewing
+progress direction. **Trakt → Ether** imports from Trakt, **Ether → Trakt** sends from Ether,
+and **Both** enables both directions. The direction applies to watch history and
+resume points. Watchlist sync has its own settings.
+
+Ether checks when the viewer uses a playback app. Use **Check Trakt now** to request
+a check from the console. The check runs independently of playback and
+matches movies and episodes already in Ether by their external IDs. Review
+titles Ether could not match in the Trakt section.
 
 ## Organise your Home
 

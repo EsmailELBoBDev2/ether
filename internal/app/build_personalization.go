@@ -95,12 +95,15 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		}
 	})
 	a.trakt = trakt.New(trakt.Options{
-		Config:  cfg.Trakt,
-		DB:      a.db,
-		Sealer:  a.cfg,
-		Catalog: a.catalog,
-		NodeID:  a.clusterNodeID(),
-		Logger:  log.With("component", "trakt"),
+		Config:           cfg.Trakt,
+		State:            a.state,
+		ProgressCatalog:  a.catalog,
+		PlaybackActivity: a.traktPlaybackActivity,
+		DB:               a.db,
+		Sealer:           a.cfg,
+		Catalog:          a.catalog,
+		NodeID:           a.clusterNodeID(),
+		Logger:           log.With("component", "trakt"),
 		OnTokenExpired: func(userID int64, username, errMsg string) {
 			a.emitTokenExpired("trakt", "watch_sync", username, userID, errMsg)
 		},

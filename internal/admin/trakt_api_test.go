@@ -76,6 +76,22 @@ func (a testTraktAdapter) Disconnect(ctx context.Context, userID int64) (admin.T
 	return toAdminTraktStatus(st), toAdminTraktErr(err)
 }
 
+func (a testTraktAdapter) SetDirection(ctx context.Context, userID int64, direction string) (admin.TraktStatus, error) {
+	if err := a.client.SetDirection(ctx, userID, trakt.Direction(direction)); err != nil {
+		return admin.TraktStatus{}, err
+	}
+	return a.Status(ctx, userID)
+}
+
+func (a testTraktAdapter) CheckProgress(ctx context.Context, userID int64) (admin.TraktStatus, error) {
+	a.client.CheckProgress(userID, true)
+	return a.Status(ctx, userID)
+}
+
+func (a testTraktAdapter) ProgressUnmatched(ctx context.Context, userID int64, offset int) ([]string, error) {
+	return a.client.ProgressUnmatched(ctx, userID, offset)
+}
+
 type fakeUpstreamTrakt struct {
 	mu              sync.Mutex
 	codeHits        int

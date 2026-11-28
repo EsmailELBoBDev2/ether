@@ -6,6 +6,7 @@ for JSON bodies. Title keys are decimal strings.
 
 | Method and path | Request and response |
 | --- | --- |
+| `POST /metadata/manual-titles/link-preview` | Accepts `{url}` and returns a draft for review. |
 | `POST /metadata/manual-titles` | Create a movie, other video or show with its seasons and episodes. Returns a title card with status 201. |
 | `GET /metadata/manual-titles` | List titles with `list=manual\|edited\|suggestions` and optional `after`. Returns `{items, next?}`. Edited cards include `locked`. Suggested cards include `match` with `source` and `providerId`. |
 | `GET /catalog/title/{key}/edits` | Read editable `fields`, the `locked` field names, `type` and the optional `manualType`. Accepts episode keys. |
@@ -69,3 +70,21 @@ A file cursor is node-local and expires after inactivity. Reopen a folder to
 restart its listing. Suggested matches make at most three title lookups per
 page using the normal TMDB request budget. Artwork accepts JPEG, PNG and WebP
 up to 15 MiB and uses Ether's untrusted-image fetcher for URLs.
+
+The link preview returns `{fields, artworkUrl?, ai}`. Fields are a partial
+create body containing only title metadata and external IDs. The `ai` value
+is `used`, `unconfigured`, or `unavailable`. The latter two return any
+structured metadata Ether found on the page. HTTP(S) pages and each redirect
+must resolve to public addresses. The page request has a 12-second timeout
+and accepts up to 2 MiB of HTML. Ether sends bounded page text and structured
+metadata to the configured model in a tool-free completion with a separate
+30-second deadline. The preview performs no catalogue writes or artwork
+downloads. The console submits the selected artwork through the existing
+manual artwork endpoint when the owner creates the title.
+
+The Create title drawer offers **Fill from a link** for movies, other videos
+and shows. It applies reviewed fields to the current title type and leaves
+any seasons and episodes in place. Use the **Episodes** tab or **Generate
+from files** to add episodes. When the drawer is opened from a file or
+folder, **Import NFO** is available in the same action row. NFO import
+can populate show details and episode rows from the sidecar.

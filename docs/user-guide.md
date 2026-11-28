@@ -1329,12 +1329,25 @@ Repeat requests for the same title within 10 minutes do nothing new.
 
 ## Add a title by hand
 
-In a movie or show library, open **Browse** and choose **Add title**. Pick **Movie**
-or **Other video** and enter the details you know. **Artwork** accepts a
+In a movie or show library, open **Browse** and choose **Add title**. Pick **Movie**,
+**Other video** or **Show** and enter the details you know. **Artwork** accepts a
 poster, backdrop and logo from a file or an image URL. **Playback** attaches
 a file from a folder granted to a source plugin, or a stream supplied by an
 enabled plugin. To search for releases, turn on **Enable release search**
 and enter the words Ether should search for.
+
+In **Create title**, choose **Fill from a link** and paste a public page
+about the title, such as a Wikipedia, IMDb, label, or festival page. Select
+**Read page** and compare Ether's suggestions with your current entries.
+Ether uses your configured AI to read the page. Without AI, it can use
+metadata the publisher supplies, such as JSON-LD or Open Graph. Pages that
+block automated requests may be unavailable.
+
+Choose **Apply to form** to copy the suggested changes into the drawer,
+where you can edit them. If there is a poster suggestion, select its
+download checkbox to include it. **Create title** saves the title and
+downloads the selected poster. For a show, the link fills the series details.
+Add episodes on the **Episodes** tab or use **Generate from files**.
 
 Choose **Unmatched files** to open a granted folder. Use **Create title from
 this file** to carry the file and its name into the drawer. You can also use

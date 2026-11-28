@@ -28,6 +28,7 @@ type manualArtwork interface {
 
 func (h *Handler) manualTitleRoutes(api func(string, http.HandlerFunc)) {
 	api("POST /api/metadata/manual-titles", h.handleOwnerTitles)
+	api("POST /api/metadata/manual-titles/link-preview", h.handleManualTitleLink)
 	api("GET /api/metadata/manual-titles", h.handleOwnerTitles)
 	api("GET /api/metadata/manual-nfo", h.handleManualNFO)
 	api("POST /api/metadata/manual-episodes/preview", h.handleManualEpisodePreview)

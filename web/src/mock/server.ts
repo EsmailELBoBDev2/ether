@@ -3208,6 +3208,25 @@ export function createFakeServer(opts: FakeOptions = {}) {
   let uploadedPosters = 24;
   async function handle(method: string, url: URL, body: unknown): Promise<Response> {
     const p = url.pathname.replace(/^\/ether\/api/, "");
+    if (method === "POST" && p === "/metadata/manual-titles/link-preview") {
+      const link = (body as { url?: string }).url ?? "";
+      if (!/^https?:\/\//i.test(link)) return err(400, "invalid_title_link", "Invalid URL");
+      return json({
+        fields: {
+          title: "The Red Turtle",
+          originalTitle: "La Tortue rouge",
+          year: 2016,
+          releaseDate: "2016-05-18",
+          summary:
+            "A shipwrecked man struggles to escape a tropical island until he encounters a mysterious red turtle.",
+          genres: ["Animation", "Fantasy"],
+          runtimeMinutes: 81,
+          ids: { imdb: "tt3666024" },
+        },
+        artworkUrl: "https://example.com/posters/the-red-turtle.jpg",
+        ai: "unconfigured",
+      });
+    }
     if (p === "/metadata/manual-titles") {
       if (method === "POST") return json(card(manualTitle(body as Fields)), 201);
       const list = url.searchParams.get("list");

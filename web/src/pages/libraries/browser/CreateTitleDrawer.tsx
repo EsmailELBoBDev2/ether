@@ -1,20 +1,13 @@
 import { Button, Input, Select, SubtabNav, toast } from "@braedonsaunders/appkit-ui";
 import { Film } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Artwork } from "../../../components/Artwork";
 import { Drawer } from "../../../components/Drawer";
 import { t } from "../../../i18n";
-import { useAsync } from "../../../lib/hooks";
 import { api, apiFetch, apiStream } from "../../../lib/api";
 import type { TitleCard } from "../../../lib/contract";
-import {
-  initialFields,
-  ManualTitleFields,
-  ManualVideoType,
-  type Fields,
-  type ManualType,
-} from "./ManualTitleFields";
-
+import { useAsync } from "../../../lib/hooks";
+import { FillTitleFromLink } from "./FillTitleFromLink";
 import {
   hasInvalidEpisodes,
   ManualEpisodes,
@@ -22,6 +15,13 @@ import {
   type Season,
   type SeasonInput,
 } from "./ManualEpisodes";
+import {
+  initialFields,
+  ManualTitleFields,
+  ManualVideoType,
+  type Fields,
+  type ManualType,
+} from "./ManualTitleFields";
 import type { FolderSelection } from "./UnmatchedFiles";
 
 export type AttachedSource = { plugin: string; kind: "file" | "lazy"; ref: string };
@@ -55,12 +55,10 @@ export function CreateTitleDrawer({
   seed,
   onClose,
   onCreated,
-  fillFromLink,
 }: {
   seed: ManualTitleSeed;
   onClose: () => void;
   onCreated: (key: string, source?: AttachedSource) => void;
-  fillFromLink?: ReactNode;
 }) {
   const [tab, setTab] = useState("details");
   const [fields, setFields] = useState({
@@ -79,7 +77,7 @@ export function CreateTitleDrawer({
   const rowId = useRef(0);
   const nextID = () => ++rowId.current;
   const [tags, setTags] = useState("");
-  const [cast, setCast] = useState("");
+  const [cast, setCast] = useState<string | string[]>("");
   const [imdb, setImdb] = useState("");
   const [tmdb, setTmdb] = useState("");
   const [tvdb, setTvdb] = useState("");
@@ -171,7 +169,7 @@ export function CreateTitleDrawer({
             episodes: row.episodes.map((episode) => ({ ...episode, id: nextID() })),
           })),
         );
-      setCast(cast?.join(", ") ?? "");
+      setCast(cast ?? "");
       setStudios(studios?.join(", ") ?? "");
       setRating(rating ?? 0);
       setImdb(ids.imdb ?? "");
@@ -254,7 +252,7 @@ export function CreateTitleDrawer({
             rating,
             seasons: type === "show" ? seasonPayload(seasons) : undefined,
             tags: split(tags),
-            cast: split(cast),
+            cast: typeof cast === "string" ? split(cast) : cast,
             collections: collectionIds,
             ids: { imdb, tmdb: Number(tmdb), tvdb: Number(tvdb) },
             source: type !== "show" && (source.plugin || source.ref) ? source : undefined,
@@ -343,8 +341,8 @@ export function CreateTitleDrawer({
       }
     >
       <form id="manual-title-create" onSubmit={(event) => void save(event)} className="space-y-5">
-        {seed.folder || fillFromLink ? (
-          <div className="flex flex-wrap gap-2">
+        {!created ? (
+          <div className="flex flex-wrap items-start gap-2">
             {seed.folder ? (
               <Button
                 type="button"
@@ -367,7 +365,45 @@ export function CreateTitleDrawer({
                 {t("Use the matched title instead")}
               </Button>
             ) : null}
-            {fillFromLink}
+            <fieldset disabled={busy} className="min-w-0 max-w-full has-[section]:w-full">
+              <FillTitleFromLink
+                current={{
+                  title: fields.title,
+                  originalTitle: fields.originalTitle,
+                  year: fields.year,
+                  releaseDate: fields.releaseDate,
+                  summary: fields.summary,
+                  runtimeMinutes: fields.runtimeMinutes,
+                  language: fields.language,
+                  genres: fields.genres,
+                  contentRating: fields.contentRating,
+                  cast: typeof cast === "string" ? split(cast) : cast,
+                  imdb,
+                  tmdb,
+                  tvdb,
+                }}
+                currentArtwork={
+                  art.poster?.file instanceof File
+                    ? art.poster.file.name
+                    : art.poster?.file
+                      ? t("Local file")
+                      : art.poster?.url
+                }
+                onApply={(
+                  { cast: names, imdb: imdbId, tmdb: tmdbId, tvdb: tvdbId, ...draft },
+                  artwork,
+                ) => {
+                  setFields((old) => ({ ...old, ...draft }));
+                  if (names !== undefined) setCast(names);
+                  if (imdbId !== undefined) setImdb(imdbId);
+                  if (tmdbId !== undefined) setTmdb(tmdbId);
+                  if (tvdbId !== undefined) setTvdb(tvdbId);
+                  if (artwork) setArt((old) => ({ ...old, poster: { url: artwork } }));
+                  setError("");
+                  setTab("details");
+                }}
+              />
+            </fieldset>
           </div>
         ) : null}
         {imported ? (
@@ -424,7 +460,7 @@ export function CreateTitleDrawer({
               <label className="grid gap-1 text-sm">
                 {t("Cast")}
                 <Input
-                  value={cast}
+                  value={typeof cast === "string" ? cast : cast.join(", ")}
                   onChange={(e) => setCast(e.target.value)}
                   placeholder={t("Separate with commas")}
                 />

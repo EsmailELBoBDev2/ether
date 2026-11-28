@@ -676,19 +676,16 @@ func (c *Client) refreshFrom(ctx context.Context, stale Tokens) (Tokens, error) 
 		"refresh_token": t.RefreshToken, "client_id": id,
 		"grant_type": "refresh_token",
 	}, secret), "")
-	if err != nil && status == 0 {
+	if err != nil {
 		return Tokens{}, err
 	}
 	if status == http.StatusBadRequest || status == http.StatusUnauthorized {
-		// Only invalid_grant (or an empty error body) means this viewer's
-		// refresh token was revoked; client-level errors like invalid_client
-		// must not disconnect every viewer.
+		// Require an explicit OAuth grant rejection before removing the link.
 		var oauthErr struct {
 			Error string `json:"error"`
 		}
-		_ = json.Unmarshal(b, &oauthErr)
-		if oauthErr.Error != "" && oauthErr.Error != "invalid_grant" {
-			return Tokens{}, fmt.Errorf("trakt refresh (%s): %w", oauthErr.Error, traktStatus(status))
+		if json.Unmarshal(b, &oauthErr) != nil || oauthErr.Error != "invalid_grant" {
+			return Tokens{}, fmt.Errorf("trakt refresh: %w", traktStatus(status))
 		}
 		res, err := c.db.ExecContext(ctx, `DELETE FROM trakt_tokens WHERE user_id=? AND link_id=? AND access_token=?`, userID, t.linkID, t.storedAccess)
 		if err != nil {
@@ -710,9 +707,6 @@ func (c *Client) refreshFrom(ctx context.Context, stale Tokens) (Tokens, error) 
 	}
 	if status != http.StatusOK {
 		return Tokens{}, fmt.Errorf("trakt refresh: %w", traktStatus(status))
-	}
-	if err != nil {
-		return Tokens{}, err
 	}
 	var tr tokenResponse
 	if err := json.Unmarshal(b, &tr); err != nil {

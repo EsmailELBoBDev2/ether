@@ -2,7 +2,6 @@ package trakt
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -46,18 +45,20 @@ func TestRefreshNonInvalidGrantDoesNotRevokeTokens(t *testing.T) {
 
 	for _, tc := range []struct {
 		name         string
-		oauthErr     string
+		body         string
 		wantRevoked  bool
 		wantKeptInDB bool
 	}{
-		{"invalid_client keeps tokens", "invalid_client", false, true},
-		{"invalid_grant revokes tokens", "invalid_grant", true, false},
+		{"invalid_client keeps tokens", `{"error":"invalid_client"}`, false, true},
+		{"empty response keeps tokens", "", false, true},
+		{"malformed response keeps tokens", `{"error":"invalid_grant"`, false, true},
+		{"invalid_grant revokes tokens", `{"error":"invalid_grant"}`, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusUnauthorized)
-				_ = json.NewEncoder(w).Encode(map[string]string{"error": tc.oauthErr})
+				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer srv.Close()
 

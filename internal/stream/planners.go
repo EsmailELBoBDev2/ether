@@ -1935,19 +1935,15 @@ func (b *builder) probeAll(ctx context.Context, unknown []*postedFile, set *par2
 	}
 	b.rel.infoMu.RUnlock()
 	if unprobed == 0 && stillUnknown == 0 {
-		// Keep actual provider misses distinct from a numbered volume gap. The
-		// missing opaque file cannot be assigned to a volume, but the observed
-		// miss is still useful evidence if this leading RAR candidate fails.
-		for pf := range missingHeads {
+		if lead.kind == nzb.KindRAR {
 			b.rel.infoMu.RLock()
-			obfuscated := pf.file.Obfuscated
-			b.rel.infoMu.RUnlock()
-			if obfuscated {
-				if b.confirmedMissing == nil {
-					b.confirmedMissing = make(map[*postedFile]bool)
+			for pf := range missingHeads {
+				if pf.file.Obfuscated && pf.file.Info.Kind == nzb.KindUnknown {
+					b.missingOpaqueHeadSet = lead.set.Name
+					break
 				}
-				b.confirmedMissing[pf] = true
 			}
+			b.rel.infoMu.RUnlock()
 		}
 		return nil // every file was resolved; planning reports structural gaps
 	}
@@ -2037,12 +2033,19 @@ func (b *builder) probeObfuscated(ctx context.Context, unknown []*postedFile, se
 	}
 	unreadable := map[*postedFile]bool{}
 	for i, pr := range probes {
-		if pr.err != nil && isMissing(pr.err) {
-			if missingHeads != nil {
-				missingHeads[unknown[i]] = true
-			}
-		} else if pr.err != nil {
-			unreadable[unknown[i]] = true
+		pf := unknown[i]
+		delete(missingHeads, pf)
+		if pr.err == nil {
+			continue
+		}
+		if !isMissing(pr.err) {
+			unreadable[pf] = true
+			continue
+		}
+		// An absent NZB slot or a yEnc identity error can also wrap
+		// ErrArticleMissing. Neither confirms a provider miss.
+		if missingHeads != nil && pf.msgID(0) != "" && !errors.Is(pr.err, ErrCorrupt) {
+			missingHeads[pf] = true
 		}
 	}
 	if set == nil {

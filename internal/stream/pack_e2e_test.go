@@ -237,8 +237,8 @@ func TestOpenIncompleteNamedRARSetDoesNotClaimProviderMiss(t *testing.T) {
 	)
 	e := newTestEngine(t, f, nil, Options{})
 	_, err := e.Open(context.Background(), "gap", doc)
-	if !errors.Is(err, ErrIncomplete) || errors.Is(err, core.ErrArticleMissing) {
-		t.Fatalf("Open = %v, want ErrIncomplete without ErrArticleMissing", err)
+	if !errors.Is(err, ErrIncomplete) || !errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrArticleMissing) {
+		t.Fatalf("Open = %v, want ErrIncomplete and ErrReleaseRejected without ErrArticleMissing", err)
 	}
 }
 

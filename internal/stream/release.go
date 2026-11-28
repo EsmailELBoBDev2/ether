@@ -149,10 +149,9 @@ type builder struct {
 	prio           core.Priority
 	fo             fetchOpts
 	candidateReady func([]*postedFile)
-	// confirmedMissing records opaque posted files whose heads were explicitly
-	// reported missing during identification. It is evidence of a provider miss,
-	// not evidence that a particular RAR volume is absent.
-	confirmedMissing map[*postedFile]bool
+	// missingOpaqueHeadSet is the leading RAR set when identification observed
+	// a separate provider miss for an opaque file. Its volume is unknown.
+	missingOpaqueHeadSet string
 	// memberISOs are the other disc images of the archive planFor just planned,
 	// the further discs of a multi-disc release.
 	memberISOs []*plan
@@ -459,17 +458,13 @@ func (b *builder) hasMultipleMovieCandidates(cands []candidate) bool {
 	return features > 1
 }
 
-func (b *builder) hasConfirmedMissingOpaqueHead() bool {
-	return len(b.confirmedMissing) > 0
-}
-
 func (b *builder) planFor(ctx context.Context, c candidate) (*plan, error) {
 	if c.set != nil && len(c.set.Missing) > 0 {
 		if c.kind == nzb.KindRAR {
-			if b.hasConfirmedMissingOpaqueHead() {
-				return nil, fmt.Errorf("%w: %s set %q lacks volumes %v; an opaque posted file head was also missing on all providers: %w", ErrIncomplete, c.kind, c.set.Name, c.set.Missing, core.ErrArticleMissing)
+			if b.missingOpaqueHeadSet != "" && c.set.Name == b.missingOpaqueHeadSet {
+				return nil, fmt.Errorf("%w: %s set %q lacks volumes %v; an opaque posted file head was also missing on all providers: %w: %w", ErrIncomplete, c.kind, c.set.Name, c.set.Missing, core.ErrArticleMissing, core.ErrReleaseRejected)
 			}
-			return nil, fmt.Errorf("%w: %s set %q lacks volumes %v", ErrIncomplete, c.kind, c.set.Name, c.set.Missing)
+			return nil, fmt.Errorf("%w: %s set %q lacks volumes %v: %w", ErrIncomplete, c.kind, c.set.Name, c.set.Missing, core.ErrReleaseRejected)
 		}
 		return nil, incompleteError("%s set %q lacks volumes %v", c.kind, c.set.Name, c.set.Missing)
 	}

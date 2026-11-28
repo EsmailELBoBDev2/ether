@@ -388,14 +388,43 @@ func (r *tapRegistry) acquire(key, source string, limit int, g *inputGrant) (t *
 // key. Re-checking cached under r.mu closes the race where a concurrent
 // manifest tap caches its master playlist and closes itself between a second
 // reader's pre-acquire cache miss and its call to acquire.
+// retiringTapWait bounds how long a new open waits for a closing tap on the
+// same key to release its upstream body, for example when a viewer flips
+// straight back to a channel.
+const retiringTapWait = 3 * time.Second
+
 func (r *tapRegistry) acquireOrManifest(key, source string, limit int, g *inputGrant, cached func() *cachedManifest) (t *upstreamTap, cm *cachedManifest, created bool, err error) {
+	deadline := time.Now().Add(retiringTapWait)
+	for {
+		var retiring <-chan struct{}
+		t, cm, created, retiring, err = r.tryAcquireOrManifest(key, source, limit, g, cached)
+		if retiring == nil || !time.Now().Before(deadline) {
+			return t, cm, created, err
+		}
+		var ctxDone <-chan struct{}
+		if g.ctx != nil {
+			ctxDone = g.ctx.Done()
+		}
+		timer := time.NewTimer(time.Until(deadline))
+		select {
+		case <-retiring:
+		case <-timer.C:
+		case <-ctxDone:
+		}
+		timer.Stop()
+	}
+}
+
+// tryAcquireOrManifest is one acquisition attempt. When a retiring tap holds
+// the key it returns ErrProviderBusy together with that tap's close signal.
+func (r *tapRegistry) tryAcquireOrManifest(key, source string, limit int, g *inputGrant, cached func() *cachedManifest) (t *upstreamTap, cm *cachedManifest, created bool, retiring <-chan struct{}, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.byKey == nil {
 		r.byKey, r.bySource = map[string]*upstreamTap{}, map[string]map[*upstreamTap]struct{}{}
 	}
 	if g.ctx != nil && g.ctx.Err() != nil {
-		return nil, nil, false, g.ctx.Err()
+		return nil, nil, false, nil, g.ctx.Err()
 	}
 	if t = r.byKey[key]; t != nil {
 		t.mu.Lock()
@@ -405,21 +434,21 @@ func (r *tapRegistry) acquireOrManifest(key, source string, limit int, g *inputG
 		}
 		t.mu.Unlock()
 		if available {
-			return t, nil, false, nil
+			return t, nil, false, nil, nil
 		}
 	}
 	if cached != nil {
 		if cm = cached(); cm != nil {
-			return nil, cm, false, nil
+			return nil, cm, false, nil, nil
 		}
 	}
 	// A retiring tap occupies its key until the old body closes. A
 	// cached manifest above can still be served without opening a body.
 	if t != nil {
-		return nil, nil, false, ErrProviderBusy
+		return nil, nil, false, t.closedDone, ErrProviderBusy
 	}
 	if g.releaseSlot == nil && source != "" && limit > 0 && r.inUseLocked(source) >= limit {
-		return nil, nil, false, ErrProviderBusy
+		return nil, nil, false, nil, ErrProviderBusy
 	}
 	t = &upstreamTap{finite: g.finite, managed: g.releaseSlot != nil, key: key, source: source, reg: r, ready: make(chan struct{}), closedDone: make(chan struct{}), refs: map[*inputGrant]struct{}{g: {}}}
 	t.cond = sync.NewCond(&t.mu)
@@ -430,7 +459,7 @@ func (r *tapRegistry) acquireOrManifest(key, source string, limit int, g *inputG
 		}
 		r.bySource[source][t] = struct{}{}
 	}
-	return t, nil, true, nil
+	return t, nil, true, nil, nil
 }
 
 // canJoinOrOpen reports whether key already has an open tap that a new grant

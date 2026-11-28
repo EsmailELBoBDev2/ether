@@ -301,7 +301,7 @@ func (m *Manager) SearchRescueWith(ctx context.Context, req core.SearchRequest, 
 	seen := map[string]int{}
 	var merged []core.Release
 	for _, s := range slots {
-		if missingAnswer(s.err) {
+		if s.err != nil {
 			core.NoteSearchIncomplete(ctx)
 		}
 		for _, r := range s.results {
@@ -542,10 +542,4 @@ func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 	}
 	b, _, err := cl.fetchNZBReporting(ctx, r)
 	return b, err
-}
-
-// missingAnswer reports an indexer whose answer a fleet search lacks because
-// it was paused or did not answer, rather than because it found nothing.
-func missingAnswer(err error) bool {
-	return errors.Is(err, ErrIndexerPaused) || errors.Is(err, core.ErrForegroundOnly) || transientFailure(err)
 }

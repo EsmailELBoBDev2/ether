@@ -96,7 +96,12 @@ func TestManagerReusesSearchAndNZBAfterBudgetsExhausted(t *testing.T) {
 	if b, err := m.FetchNZB(ctx, results[0]); err != nil || string(b) != fakeNZB {
 		t.Fatalf("cached NZB: %v", err)
 	}
-	if _, err := m.Search(ctx, core.SearchRequest{Type: core.TypeMovie, Title: "Uncached"}); !errors.Is(err, core.ErrBudgetExhausted) {
+	uncached := core.SearchRequest{Type: core.TypeMovie, Title: "Uncached"}
+	if _, err := m.Search(ctx, uncached); !errors.Is(err, core.ErrBudgetExhausted) {
 		t.Fatalf("uncached search bypassed allowance: %v", err)
+	}
+	rescueCtx, coverage := core.WithSearchCoverage(ctx)
+	if results, err := m.SearchRescue(rescueCtx, uncached); err != nil || len(results) != 0 || !coverage.Incomplete() {
+		t.Fatalf("rescue at budget limit: results=%d err=%v incomplete=%v", len(results), err, coverage.Incomplete())
 	}
 }

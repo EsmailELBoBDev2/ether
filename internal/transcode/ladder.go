@@ -85,19 +85,8 @@ func rungCodecs(info core.MediaInfo, d core.Decision, outHeight int) string {
 			c = "avc1.640033"
 		}
 	}
-	if a := findStream(info, d.AudioStream, "audio"); a != nil {
-		ac := a.Codec
-		ap := a.Profile
-		if !d.AudioCopy {
-			ac = d.AudioCodec
-			if ac == "" {
-				ac = "aac"
-			}
-			ap = ""
-		}
-		if s := estimateCodecs(ac, ap, 0, 0); s != "" {
-			c += "," + s
-		}
+	if audio := segmentedAudioCodecs(info, d); audio != "" {
+		c += "," + audio
 	}
 	return c
 }

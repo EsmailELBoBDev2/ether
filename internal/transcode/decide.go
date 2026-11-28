@@ -537,10 +537,18 @@ func planAudio(a *core.StreamInfo, caps core.ClientCaps, audioIssues []string, b
 	return audioCopy, audioCodec, audioKbps, audioNote
 }
 
-// pceAudioPlan avoids copying AAC that relies on an in-band configuration
-// emitted only at source start into formats which cannot retain that state.
-func pceAudioPlan(a *core.StreamInfo, caps core.ClientCaps, opts core.DecideOptions, sourceContainer, video string, copy bool, codec string, kbps int, note string) (bool, string, int, string) {
+// segmentedAudioPlan applies audio constraints of the selected output container.
+func segmentedAudioPlan(a *core.StreamInfo, caps core.ClientCaps, opts core.DecideOptions, sourceContainer, video string, copy bool, codec string, kbps int, note string) (bool, string, int, string) {
 	out := outputContainer(caps, opts, video, codec)
+	if a != nil && codec == "mp3" && out == ContainerFMP4 && caps.SupportsAudio("aac") && !caps.Download &&
+		(opts.Protocol == "" || opts.Protocol == core.ProtocolHLS) {
+		// A client can support MP3 files but reject the mp4a.6b sample
+		// entry in HLS. Plan AAC before building any quality rungs.
+		ch := outputChannels("aac", a)
+		return false, "aac", audioBitrateKbps("aac", ch), fmt.Sprintf("audio %s %s -> %s %dch", a.Codec, channelLabel(a), "aac", ch)
+	}
+	// An AAC program config emitted only at source start cannot be
+	// retained by these muxers at an arbitrary seek point.
 	needsConversion := out == ContainerMPEGTS || (out == ContainerFMP4 && sourceContainer == "mpegts")
 	if a == nil || !a.AACProgramConfig || !copy || caps.Download || opts.Protocol == core.ProtocolDASH || opts.Protocol == core.ProtocolHTTP || !needsConversion {
 		return copy, codec, kbps, note
@@ -906,7 +914,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if v != nil {
 		copyVideo = v.Codec
 	}
-	remuxCopy, remuxCodec, remuxKbps, remuxNote := pceAudioPlan(a, caps, opts, info.Container, copyVideo, audioCopy, audioCodec, audioKbps, audioNote)
+	remuxCopy, remuxCodec, remuxKbps, remuxNote := segmentedAudioPlan(a, caps, opts, info.Container, copyVideo, audioCopy, audioCodec, audioKbps, audioNote)
 	if opts.DirectStream && videoCopyable && !burn && (bitrateCap == 0 || info.BitrateKbps <= bitrateCap ||
 		// only the audio pushes it over: transcoding audio may fix that
 		(!remuxCopy && info.BitrateKbps-copiedAudioKbps(a)+remuxKbps <= bitrateCap)) {
@@ -1014,7 +1022,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	// A per-decoder bound limits only the output codec it names.
 	heightCap = minPositive(heightCap, caps.VideoMaxHeights[codec])
 
-	audioCopy, audioCodec, audioKbps, audioNote = pceAudioPlan(a, caps, opts, info.Container, codec, audioCopy, audioCodec, audioKbps, audioNote)
+	audioCopy, audioCodec, audioKbps, audioNote = segmentedAudioPlan(a, caps, opts, info.Container, codec, audioCopy, audioCodec, audioKbps, audioNote)
 	d.AudioCopy, d.AudioCodec = audioCopy, audioCodec
 	applyAudioLimits(&d, a, caps, audioCopy, audioCodec)
 

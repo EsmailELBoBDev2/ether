@@ -180,6 +180,14 @@ func (c *KindCatalog) QuotaFor(pluginID, libraryKey string) blobcache.Quota {
 	return blobcache.Quota{}
 }
 
+// OwnsCacheLibrary checks the exact owner registered by library reconciliation.
+func (c *KindCatalog) OwnsCacheLibrary(pluginID, libraryKey string) bool {
+	c.quotaMu.RLock()
+	defer c.quotaMu.RUnlock()
+	_, ok := c.quotas[pluginID+"\x00"+libraryKey]
+	return ok
+}
+
 func (c *KindCatalog) setQuota(pluginID, libraryKey string, decl plugins.KindCacheDecl) blobcache.Quota {
 	q := blobcache.Quota{
 		MaxBytes: decl.MaxBytes,

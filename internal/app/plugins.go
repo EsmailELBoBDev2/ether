@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -516,6 +517,9 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	}
 	mgr.SetKindBackends(plugins.KindBackends{
 		CacheLimit: func(pluginID, libraryKey string) int64 {
+			if !kindCatalog.OwnsCacheLibrary(pluginID, libraryKey) {
+				return 0
+			}
 			return blobs.Namespace(libraryKey, kindCatalog.QuotaFor(pluginID, libraryKey)).Quota().MaxBytes
 		},
 		NormalizeStoredReleaseLinks: kindResolver.NormalizeStoredReleaseLinks,
@@ -535,15 +539,28 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		ResolveSourcesResult:       kindResolver.ResolveSourcesWithResult,
 		PeekUsenetCheck:            kindResolver.PeekUsenetCheck,
 		AdmitBackgroundUsenetCheck: admitUsenetCheck,
-		CachePut:                   cachePut,
+		CachePut: func(ctx context.Context, pluginID, libraryKey, name string, data io.Reader) (string, error) {
+			if !kindCatalog.OwnsCacheLibrary(pluginID, libraryKey) {
+				return "", plugins.ErrPermissionDenied
+			}
+			return cachePut(ctx, pluginID, libraryKey, name, data)
+		},
 		CacheLookup: func(pluginID, libraryKey, key string) (string, bool) {
+			if !kindCatalog.OwnsCacheLibrary(pluginID, libraryKey) {
+				return "", false
+			}
 			ref, ok := blobs.Namespace(libraryKey, kindCatalog.QuotaFor(pluginID, libraryKey)).LookupKey(key)
 			return string(ref), ok
 		},
 		CacheOpen:        cacheOpen,
 		CacheOpenForStat: blobs.OpenPluginBlobForStat,
 		CacheDelete:      cacheDelete,
-		CachePartial:     cachePartial,
+		CachePartial: func(ctx context.Context, pluginID, libraryKey, key string) (*blobcache.Partial, error) {
+			if !kindCatalog.OwnsCacheLibrary(pluginID, libraryKey) {
+				return nil, plugins.ErrPermissionDenied
+			}
+			return cachePartial(ctx, pluginID, libraryKey, key)
+		},
 		StreamURL:        a.adapterStreamURL(adapterTickets),
 		StreamPartURL:    a.adapterStreamPartURL(adapterTickets),
 		StreamURLOptions: a.adapterStreamURLOptions(adapterTickets),

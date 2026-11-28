@@ -539,8 +539,8 @@ func (c *Cache) enforceGlobalLimitLocked(need int64, protectNS *Namespace, prote
 // for wiring into plugins.KindBackends (spec §3.6, §5.4).
 //
 // quotaFor may be nil, in which case the namespace's existing or default quota
-// is used. CacheOpen and CacheDelete search only namespaces owned by pluginID
-// (or any namespace whose libraryKey starts with "pk-" + slug(pluginID) + "-").
+// is used. CacheOpen and CacheDelete search only namespaces explicitly bound
+// to pluginID via BindPluginLibrary.
 func (c *Cache) HostBackends(quotaFor func(pluginID, libraryKey string) Quota) (
 	cachePut func(ctx context.Context, pluginID, libraryKey, name string, r io.Reader) (string, error),
 	cacheOpen func(ctx context.Context, pluginID, blobRef string) (io.ReadSeekCloser, error),
@@ -570,10 +570,7 @@ func (c *Cache) HostBackends(quotaFor func(pluginID, libraryKey string) Quota) (
 		if _, err := ParseRef(blobRef); err != nil {
 			return nil, err
 		}
-		nss, err := c.namespacesForPlugin(pluginID)
-		if err != nil {
-			return nil, err
-		}
+		nss := c.namespacesForPlugin(pluginID)
 		for _, ns := range nss {
 			src, err := ns.Open(Ref(blobRef))
 			if err == nil {
@@ -595,10 +592,7 @@ func (c *Cache) HostBackends(quotaFor func(pluginID, libraryKey string) Quota) (
 		if strings.TrimSpace(pluginID) == "" {
 			return nil
 		}
-		nss, err := c.namespacesForPlugin(pluginID)
-		if err != nil {
-			return err
-		}
+		nss := c.namespacesForPlugin(pluginID)
 		for _, ns := range nss {
 			if _, err := ns.Delete(Ref(blobRef)); err != nil {
 				return err
@@ -642,10 +636,7 @@ func (c *Cache) NamespaceForPluginBlob(pluginID, blobRef string) *Namespace {
 	if _, err := ParseRef(blobRef); err != nil {
 		return nil
 	}
-	nss, err := c.namespacesForPlugin(pluginID)
-	if err != nil {
-		return nil
-	}
+	nss := c.namespacesForPlugin(pluginID)
 	for _, ns := range nss {
 		if src, err := ns.Open(Ref(blobRef)); err == nil {
 			_ = src.Close()
@@ -655,21 +646,7 @@ func (c *Cache) NamespaceForPluginBlob(pluginID, blobRef string) *Namespace {
 	return nil
 }
 
-func (c *Cache) namespacesForPlugin(pluginID string) ([]*Namespace, error) {
-	if c.options.Shared {
-		c.mu.Lock()
-		bound := len(c.pluginLibs[pluginID]) > 0
-		c.mu.Unlock()
-		if !bound {
-			// A peer can publish the first file in a canonical namespace before
-			// this node has reconciled the matching plugin's libraries.
-			unlock, err := c.readGuard()
-			if err != nil {
-				return nil, err
-			}
-			unlock()
-		}
-	}
+func (c *Cache) namespacesForPlugin(pluginID string) []*Namespace {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var out []*Namespace
@@ -682,34 +659,7 @@ func (c *Cache) namespacesForPlugin(pluginID string) ([]*Namespace, error) {
 			}
 		}
 	}
-	// Also match by canonical plugin library key prefix if namespaces were
-	// loaded from disk on restart before BindPluginLibrary was called.
-	slug := slugify(pluginID)
-	prefix := "pk-" + slug + "-"
-	for key, ns := range c.namespaces {
-		if !seen[ns] && ((slug != "" && strings.HasPrefix(key, prefix)) || pluginID == "") {
-			seen[ns] = true
-			out = append(out, ns)
-		}
-	}
-	return out, nil
-}
-
-func slugify(s string) string {
-	var b strings.Builder
-	dash := false
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			if dash && b.Len() > 0 {
-				b.WriteByte('-')
-			}
-			dash = false
-			b.WriteRune(r)
-		} else {
-			dash = true
-		}
-	}
-	return b.String()
+	return out
 }
 
 func sanitizeNamespaceKey(key string) string {

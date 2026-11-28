@@ -158,6 +158,21 @@ add a rule under **Releases › Rules**. A rule wins over the Away profile.
 in an app, at home or away, and which rule decided.
 Ether supplies no media, provider accounts or indexer access.
 
+## Import provider accounts
+
+Select **Import** under **Sources › Debrid**, **Sources › Usenet**, or on
+the Sources step during setup. Choose a Decypharr `config.json`, SABnzbd
+`sabnzbd.ini`, or NZBGet `nzbget.conf`. For NZBGet you can also connect
+to the running service and read its configuration. If the service masks
+provider passwords, use the configuration file or an administrator login.
+
+Review the preview, select accounts, and add them. Ether checks each
+selected account and appends successful additions to the current
+providers. Existing entries keep their settings. NZBGet levels become
+priority order, and levels above zero become backfill. NZBGet server
+groups are specific to NZBGet. Decypharr import reads the configured
+provider API key.
+
 ## Stream torrents through debrid
 
 1. Under **Sources › Indexers**, add a torrent source: a torrent site (see

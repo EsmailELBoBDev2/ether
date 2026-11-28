@@ -139,6 +139,10 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 	if !ok {
 		return
 	}
+	if sec.ID == catchUpSectionID {
+		s.write(w, r, s.catchUpSectionHubs(r, sec, promotedOnly))
+		return
+	}
 	route := "hubs/sections/" + strconv.Itoa(sec.ID)
 	if promotedOnly {
 		route += "/promoted"

@@ -36,7 +36,13 @@ func (*CatchUpLive) CatchUpLibraryVisible(context.Context, *frontend.Viewer) (bo
 }
 func (f *CatchUpLive) CatchUpItems(_ context.Context, _ *frontend.Viewer, q frontend.CatchUpQuery) (frontend.CatchUpPage, error) {
 	item := f.Item
-	if _, kind := frontend.CatchUpGUIDGroup(q.Parent); !q.Recursive && kind != frontend.TypeSeason {
+	if q.InProgress && item.Watch.ViewOffset <= 0 {
+		return frontend.CatchUpPage{}, nil
+	}
+	if q.Offset > 0 {
+		return frontend.CatchUpPage{Total: 1}, nil
+	}
+	if _, kind := frontend.CatchUpGUIDGroup(q.Parent); !q.Recursive && !q.InProgress && kind != frontend.TypeSeason {
 		item = f.group(frontend.TypeShow)
 		if kind == frontend.TypeShow {
 			item = f.group(frontend.TypeSeason)

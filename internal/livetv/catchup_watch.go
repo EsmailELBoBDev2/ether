@@ -3,6 +3,8 @@ package livetv
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,11 +36,81 @@ func init() {
 	store.Register("livetv", 29, `ALTER TABLE livetv_catchup_watch ADD COLUMN watch_at_ms BIGINT NOT NULL DEFAULT 0;
 		ALTER TABLE livetv_catchup_watch ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;
 		ALTER TABLE livetv_catchup_watch ADD COLUMN rating DOUBLE PRECISION NOT NULL DEFAULT 0;`)
+	store.Register("livetv", 31, `CREATE INDEX livetv_catchup_watch_resume ON livetv_catchup_watch(user_id, last_viewed_ms DESC, programme_id DESC) WHERE offset_ms>0;`)
 }
 
 // catchUpWatchMaxAge bounds state for airings whose source no longer imports
 // (archives are capped at 30 days).
 const catchUpWatchMaxAge = 31 * 24 * time.Hour
+
+// catchUpInProgress walks the viewer's resume index and rechecks each
+// candidate against the current archive and viewing policy.
+func (h liveTVHost) catchUpInProgress(ctx context.Context, u *core.User, offset, limit int) (frontend.CatchUpPage, error) {
+	var page frontend.CatchUpPage
+	if u == nil {
+		return page, nil
+	}
+	ctx, pol, err := h.s.withPolicy(ctx, u)
+	if err != nil || pol.Disabled {
+		return page, err
+	}
+	offset = max(0, offset)
+	limit = min(max(1, limit), 1000)
+	oldest := h.s.clockNow().Add(-catchUpWatchMaxAge).UnixMilli()
+	const batchSize = 64
+	type candidate struct {
+		id string
+		at int64
+	}
+	cursor := candidate{at: math.MaxInt64}
+	for {
+		rows, err := h.s.o.DB.QueryContext(ctx, `SELECT programme_id,last_viewed_ms FROM livetv_catchup_watch
+			WHERE user_id=? AND start_ms>=? AND offset_ms>0 AND (last_viewed_ms,programme_id)<(?,?)
+			ORDER BY last_viewed_ms DESC, programme_id DESC LIMIT ?`, u.ID, oldest, cursor.at, cursor.id, batchSize)
+		if err != nil {
+			return page, err
+		}
+		var batch []candidate
+		for rows.Next() {
+			var c candidate
+			if err = rows.Scan(&c.id, &c.at); err != nil {
+				break
+			}
+			batch = append(batch, c)
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		rows.Close()
+		if err != nil {
+			return page, err
+		}
+		for _, c := range batch {
+			item, err := h.CatchUpItem(ctx, u, frontend.CatchUpEpisodeID(c.id))
+			if errors.Is(err, core.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return page, err
+			}
+			if item.Watch.ViewOffset <= 0 {
+				continue
+			}
+			page.Total++
+			if page.Total <= offset {
+				continue
+			}
+			if len(page.Items) == limit {
+				return page, nil
+			}
+			page.Items = append(page.Items, item)
+		}
+		if len(batch) < batchSize {
+			return page, nil
+		}
+		cursor = batch[len(batch)-1]
+	}
+}
 
 // CatchUpProgress records a timeline update for a catch-up airing with the
 // thresholds normal titles use: crossing state.WatchedThreshold marks it

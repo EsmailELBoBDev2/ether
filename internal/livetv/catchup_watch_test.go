@@ -121,6 +121,17 @@ func TestCatchUpWatchState(t *testing.T) {
 		t.Fatalf("offline airing state: %+v", w)
 	}
 
+	for i, want := range episodes.Items {
+		resume, err := h.CatchUpItems(t.Context(), owner, frontend.CatchUpQuery{InProgress: true, Limit: 1, Offset: i})
+		if err != nil || len(resume.Items) != 1 || resume.Items[0].ID != want.ID || resume.Total != 2 {
+			t.Fatalf("resume page %d: %+v, %v", i, resume, err)
+		}
+	}
+	resume, err := h.CatchUpItems(t.Context(), &core.User{ID: 2, IsOwner: true}, frontend.CatchUpQuery{InProgress: true})
+	if err != nil || resume.Total != 0 {
+		t.Fatalf("another viewer's resume list: %+v, %v", resume, err)
+	}
+
 	// A resumed play reports 0 (buffering, then playing) before it seeks:
 	// neither clears the resume point. Stopping near the start does.
 	if w := progressAs("buffering", 0, 0); w.ViewOffset != 10*time.Minute {

@@ -344,13 +344,14 @@ func (s *Server) liveDiscoveryItems(r *http.Request, id string, limit int) ([]fr
 func (s *Server) liveDiscoveryToMetadata(r *http.Request, ps []frontend.LiveTVProgramme, cs map[string]frontend.LiveTVChannel) []model.Metadata {
 	r = s.withProgrammeGuideLogos(r, ps, cs)
 	out := make([]model.Metadata, 0, len(ps))
+	now := s.now()
 	for _, p := range ps {
 		c := cs[p.ChannelID]
 		if p.ID == "" {
 			out = append(out, s.liveChannelMetadata(r, c))
 			continue
 		}
-		md := s.liveProgrammeMetadata(c, p)
+		md := s.liveProgrammeMetadata(c, p, liveProgrammeOnAir(p, now))
 		s.applyGuideChannelThumb(r, &md, c)
 		out = append(out, md)
 	}

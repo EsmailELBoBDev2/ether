@@ -22,7 +22,9 @@ type CatchUpQuery struct {
 	Parent        string
 	Offset, Limit int
 	Recursive     bool
-	Sort          CatchUpSort
+	// InProgress lists only playable airings with a resume point, newest viewed first.
+	InProgress bool
+	Sort       CatchUpSort
 	// Search matches the title or episode title, ignoring case, spacing and punctuation.
 	Search string
 	// Rollup fills Watch on listed shows and seasons with the viewer's

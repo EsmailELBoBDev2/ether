@@ -213,6 +213,86 @@ func (s *Server) catchUpScrobble(w http.ResponseWriter, r *http.Request, watched
 	return true
 }
 
+func (s *Server) catchUpSectionHubs(r *http.Request, sec Section, promotedOnly bool) *model.MediaContainer {
+	mc := hubContainer()
+	mc.LibrarySectionID = model.Ptr(sec.ID)
+	mc.LibrarySectionTitle, mc.LibrarySectionUUID = sec.Title, sec.UUID
+	lib, ok := s.svc().liveTV.(frontend.CatchUpLibrary)
+	if !ok {
+		return mc
+	}
+	viewer := FromContext(r.Context()).User
+	labels := frontend.CatchUpPresentationFor(sec.Language)
+	id := strconv.Itoa(sec.ID)
+	base := "/library/sections/" + id
+	hubs := []struct {
+		id, title, context, key string
+		kind                    frontend.MediaType
+		query                   frontend.CatchUpQuery
+		promoted                bool
+	}{
+		{"tv.inprogress." + id, labels.ContinueWatching, "hub.tv.inprogress", "/hubs/sections/" + id + "/continueWatching/items", frontend.TypeEpisode, frontend.CatchUpQuery{InProgress: true}, false},
+		{"catchup.recentlyaired", labels.RecentlyAired, "hub.tv.recentlyaired", base + "/recentlyAdded", frontend.TypeEpisode, frontend.CatchUpQuery{Recursive: true}, true},
+		{"catchup.shows", labels.Shows, "hub.tv.shows", base + "/all", frontend.TypeShow, frontend.CatchUpQuery{}, true},
+	}
+	for _, row := range hubs {
+		if !row.promoted && (promotedOnly || metadataOptionOn(r.URL.Query().Get("excludeContinueWatching"))) {
+			continue
+		}
+		row.query.Limit = countParam(r, 12)
+		page, err := lib.CatchUpItems(r.Context(), viewer, row.query)
+		if err != nil {
+			s.log.Warn("catch-up section hub", "hub", row.id, "err", err)
+			continue
+		}
+		if len(page.Items) == 0 {
+			continue
+		}
+		mh := model.Hub{
+			HubIdentifier: row.id, Title: row.title, Context: row.context,
+			Key: row.key, HubKey: row.key, Type: string(row.kind), Style: "shelf",
+			Size: len(page.Items), TotalSize: model.Ptr(page.Total), More: page.Total > len(page.Items),
+		}
+		if row.promoted {
+			mh.Promoted = model.Ptr(true)
+		}
+		for _, item := range page.Items {
+			mh.Metadata = append(mh.Metadata, catchUpMetadata(sec, item))
+		}
+		mc.Hub = append(mc.Hub, mh)
+	}
+	mc.Size = len(mc.Hub)
+	return mc
+}
+
+func (s *Server) catchUpContinueItems(w http.ResponseWriter, r *http.Request, sec Section) {
+	lib, ok := s.svc().liveTV.(frontend.CatchUpLibrary)
+	if !ok {
+		writeHTTPError(w, http.StatusNotFound)
+		return
+	}
+	pr := FromContext(r.Context())
+	limit := countParam(r, 50)
+	if pr.HasPage && pr.Size >= 0 {
+		limit = min(pr.Size, 200)
+	}
+	offset := max(pr.Start, 0)
+	page, err := lib.CatchUpItems(r.Context(), pr.User, frontend.CatchUpQuery{
+		InProgress: true, Offset: offset, Limit: max(1, limit),
+	})
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	mc := s.sectionContainer(sec)
+	for _, item := range page.Items[:min(limit, len(page.Items))] {
+		mc.Metadata = append(mc.Metadata, catchUpMetadata(sec, item))
+	}
+	mc.Size = len(mc.Metadata)
+	mc.SetPage(min(offset, page.Total), page.Total)
+	s.write(w, r, mc)
+}
+
 func (s *Server) catchUpBrowse(w http.ResponseWriter, r *http.Request, parent string, recursive bool) {
 	lib, ok := s.svc().liveTV.(frontend.CatchUpLibrary)
 	if !ok {

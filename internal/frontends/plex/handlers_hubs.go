@@ -1010,10 +1010,13 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 	if r.URL.Path == "/hubs/home/continueWatching" {
 		v = cwHome
 	}
-	if id, err := strconv.Atoi(chi.URLParam(r, "section")); err == nil {
+	if chi.URLParam(r, "section") != "" {
 		var ok bool
-		if sec, ok = s.sectionByID(id); !ok || !s.canSeeSection(pr.User, id) {
-			writeHTTPError(w, http.StatusNotFound)
+		if sec, ok = s.sectionParam(w, r); !ok {
+			return
+		}
+		if sec.ID == catchUpSectionID {
+			s.catchUpContinueItems(w, r, sec)
 			return
 		}
 		v = cwSection

@@ -152,6 +152,9 @@ func (h liveTVHost) CatchUpItem(ctx context.Context, u *frontend.Viewer, id stri
 }
 
 func (h liveTVHost) CatchUpItems(ctx context.Context, u *frontend.Viewer, q frontend.CatchUpQuery) (frontend.CatchUpPage, error) {
+	if q.InProgress {
+		return h.catchUpInProgress(ctx, u, q.Offset, q.Limit)
+	}
 	page, view, err := h.catchUpItems(ctx, u, q, "")
 	if err != nil {
 		return page, err

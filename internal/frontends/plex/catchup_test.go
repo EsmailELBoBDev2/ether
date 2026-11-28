@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 )
 
 type catchUpTestLive struct {
@@ -67,6 +68,19 @@ func (*catchUpTestLive) ServeDASH(w http.ResponseWriter, _ *http.Request, _ stri
 	w.Header().Set("Content-Type", "application/dash+xml")
 	_, _ = w.Write([]byte(`<MPD type="static"/>`))
 	return nil
+}
+
+func TestGoldenCatchUpHubs(t *testing.T) {
+	f := newFixture()
+	t.Cleanup(func() { _ = f.srv.Close() })
+	live := frontendtest.NewCatchUpLive()
+	live.Item.Programme.Item.EpisodeTitle = "Evening Bulletin"
+	f.srv.setLiveTV(live)
+	hubs := "/hubs/sections/2147483646"
+	checkGolden(t, "catchup_section_hubs", f.get(t, hubs, "X-Plex-Platform", "Roku"))
+	live.Item.Watch.ViewOffset = 10 * time.Minute
+	checkGolden(t, "catchup_section_resume_hubs", f.get(t, hubs, jsonAccept...))
+	checkGolden(t, "catchup_section_resume_items", f.get(t, hubs+"/continueWatching/items", jsonAccept...))
 }
 
 func TestCatchUpSectionPlayback(t *testing.T) {

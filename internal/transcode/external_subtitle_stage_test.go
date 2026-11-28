@@ -63,6 +63,7 @@ func TestStageExternalSubtitlesForBurnInAndMatroskaMux(t *testing.T) {
 		BurnSubtitles:  true,
 	}
 	burnSpec := baseSpec(staged, burnDecision)
+	burnSpec.SubtitleDir = dir
 	burnArgs := buildArgs(burnSpec)
 	mustContain(t, burnArgs, escapeFilterValue(wantPath))
 	mustNotContain(t, burnArgs, "ether-subtitle:sub123")
@@ -78,8 +79,11 @@ func TestStageExternalSubtitlesForBurnInAndMatroskaMux(t *testing.T) {
 		BurnSubtitles:  false,
 	}
 	mkvSpec := baseSpec(staged, mkvDecision)
+	mkvSpec.SubtitleDir = dir
 	mkvSpec.Protocol = core.ProtocolHTTP
 	mkvArgs := buildArgs(mkvSpec)
 	mustContain(t, mkvArgs, "-i "+wantPath)
 	mustNotContain(t, mkvArgs, "ether-subtitle:sub123")
+	burnSpec.Info = orig
+	mustNotContain(t, buildArgs(burnSpec), "ether-subtitle:sub123", "subtitles=filename=")
 }

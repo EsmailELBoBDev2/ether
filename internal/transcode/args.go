@@ -36,6 +36,7 @@ type runSpec struct {
 	// filter failed to start on this session's source record.
 	KeepSourceRecord  bool
 	TextSubtitlePaths map[int]string
+	SubtitleDir       string // session directory holding normalized external subtitles
 	SoftSubtitlePath  string
 	SoftSubtitleIndex int
 	LoopInput         bool
@@ -614,7 +615,7 @@ func buildCodecArgs(s runSpec) []string {
 		// stay on the title's zero while output_ts_offset places the video
 		// at the resume point, and the Matroska muxer holds the picture
 		// waiting to interleave them.
-		args = append(args, subtitleInputSafetyArgs(textSub.ExternalURL)...)
+		args = append(args, subtitleInputSafetyArgs()...)
 		if s.Start > 0 {
 			args = append(args, "-ss", secs(s.Start))
 		}
@@ -1504,6 +1505,10 @@ func androidSilenceCodecArgs(s runSpec) []string {
 	return args
 }
 
+func (s runSpec) hasStagedSubtitle(sub *core.StreamInfo) bool {
+	return s.SubtitleDir != "" && sub.ExternalURL == stagedSubtitlePath(s.SubtitleDir, sub.Index)
+}
+
 // matroskaSubtitle is the selected track Plex tvOS reads from
 // inside segmented Matroska. Burned and non-Matroska decisions keep the
 // sidecar path. A nil return means the run stays subtitle-free (-sn).
@@ -1515,7 +1520,7 @@ func matroskaSubtitle(s runSpec) *core.StreamInfo {
 	if sub == nil || (!IsTextSubtitle(sub.Codec) && !IsImageSubtitle(sub.Codec)) {
 		return nil
 	}
-	if sub.External && (sub.ExternalURL == "" || IsImageSubtitle(sub.Codec)) {
+	if sub.External && (!s.hasStagedSubtitle(sub) || IsImageSubtitle(sub.Codec)) {
 		return nil
 	}
 	return sub
@@ -2042,7 +2047,7 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		return p
 	}
 	sub := findStream(s.Info, d.SubtitleStream, "subtitle")
-	burn := d.BurnSubtitles && sub != nil
+	burn := d.BurnSubtitles && sub != nil && (!sub.External || s.hasStagedSubtitle(sub))
 
 	// Software pixel format the encoder receives.
 	swFmt := "yuv420p"

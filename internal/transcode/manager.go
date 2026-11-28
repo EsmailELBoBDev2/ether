@@ -26,6 +26,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
 )
 
 // ErrTooManyTranscodes is returned by StartHLS when config MaxTranscodes
@@ -223,7 +224,7 @@ func (m *Manager) stageExternalSubtitle(dir string, info core.MediaInfo, source 
 		if st.Index != decision.SubtitleStream || st.Type != "subtitle" || !st.External || !strings.HasPrefix(st.ExternalURL, "ether-subtitle:") {
 			continue
 		}
-		rc, actual, err := m.opts.openSubtitle(st.ExternalURL, "srt", source)
+		rc, _, err := m.opts.openSubtitle(st.ExternalURL, "srt", source)
 		if err != nil || rc == nil {
 			if rc != nil {
 				_ = rc.Close()
@@ -238,17 +239,17 @@ func (m *Manager) stageExternalSubtitle(dir string, info core.MediaInfo, source 
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return info
 		}
-		ext := "srt"
-		if actual == "vtt" {
-			ext = "vtt"
+		cues, err := subtext.ParseCues(string(data))
+		if err != nil || len(cues) == 0 {
+			return info
 		}
-		target := filepath.Join(dir, fmt.Sprintf("sidecar-%d.%s", st.Index, ext))
-		if err := os.WriteFile(target, data, 0o600); err != nil {
+		target := stagedSubtitlePath(dir, st.Index)
+		if err := os.WriteFile(target, []byte(subtext.RenderSRT(cues)), 0o600); err != nil {
 			return info
 		}
 		info = core.CloneMediaInfo(info)
 		info.Streams[i].ExternalURL = target
-		info.Streams[i].Codec = ext
+		info.Streams[i].Codec = "srt"
 		break
 	}
 	return info

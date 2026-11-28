@@ -435,6 +435,7 @@ func (s *Session) startRunLocked(seg int, bigProbe bool) error {
 		InputHeaders:         s.inputHeaders,
 		Input:                s.input,
 		Info:                 s.info,
+		SubtitleDir:          s.dir,
 		Decision:             rp.decision,
 		Start:                s.segStart(seg),
 		SegDur:               rp.hlsDur,

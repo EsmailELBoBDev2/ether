@@ -8,17 +8,20 @@ import (
 )
 
 func TestSidecarSubtitleInputHasSafetyArgs(t *testing.T) {
+	dir := t.TempDir()
+	path := stagedSubtitlePath(dir, 2)
 	spec := runSpec{
-		Input:    "http://127.0.0.1:8080/video.mkv",
-		Protocol: core.ProtocolHTTP,
-		Dir:      t.TempDir(),
+		Input:       "http://127.0.0.1:8080/video.mkv",
+		Protocol:    core.ProtocolHTTP,
+		Dir:         dir,
+		SubtitleDir: dir,
 		Info: core.MediaInfo{
 			Container: "matroska",
 			Duration:  120_000_000_000,
 			Streams: []core.StreamInfo{
 				{Index: 0, Type: "video", Codec: "h264", Width: 1920, Height: 1080},
 				{Index: 1, Type: "audio", Codec: "aac", Channels: 2},
-				{Index: 2, Type: "subtitle", Codec: "subrip", External: true, ExternalURL: "/tmp/sub.srt"},
+				{Index: 2, Type: "subtitle", Codec: "subrip", External: true, ExternalURL: path},
 			},
 		},
 		Decision: core.Decision{
@@ -30,7 +33,7 @@ func TestSidecarSubtitleInputHasSafetyArgs(t *testing.T) {
 		},
 	}
 	args := buildArgs(spec)
-	idx := slices.Index(args, "/tmp/sub.srt")
+	idx := slices.Index(args, path)
 	if idx < 5 {
 		t.Fatalf("sidecar subtitle input missing from args: %v", args)
 	}

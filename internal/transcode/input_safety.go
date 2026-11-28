@@ -1,5 +1,10 @@
 package transcode
 
+import (
+	"fmt"
+	"path/filepath"
+)
+
 // These demuxers cover the self-contained video containers accepted by
 // nzb.IsVideoExt. In particular, a downloaded file's extension is not proof
 // of its contents: generic probing must not turn a VOD source into a playlist
@@ -31,17 +36,11 @@ func inputSafetyArgs(input string, live bool) []string {
 	return []string{"-format_whitelist", formats, "-protocol_whitelist", protocols}
 }
 
-// subtitleInputFormats lists self-contained subtitle demuxers (plus container
-// formats that may carry a single subtitle stream) for sidecar -i inputs.
-const subtitleInputFormats = "srt,subrip,ass,ssa,webvtt,vtt,microdvd,mpl2,pjs,realtext,sami,stl,subviewer,subviewer1,jacosub,vplayer,matroska,webm,mov,mp4"
+// stagedSubtitlePath is the session-owned file used by both subtitle paths.
+func stagedSubtitlePath(dir string, index int) string {
+	return filepath.Join(dir, fmt.Sprintf("sidecar-%d.srt", index))
+}
 
-// subtitleInputSafetyArgs bounds a sidecar subtitle -i to subtitle demuxers
-// and its transport protocol so a provider-supplied file cannot act as a
-// playlist or open other inputs.
-func subtitleInputSafetyArgs(input string) []string {
-	protocols := "http,https,tcp,tls,crypto"
-	if !isNetworkURL(input) {
-		protocols = "file"
-	}
-	return []string{"-format_whitelist", subtitleInputFormats, "-protocol_whitelist", protocols}
+func subtitleInputSafetyArgs() []string {
+	return []string{"-format_whitelist", "srt", "-protocol_whitelist", "file"}
 }

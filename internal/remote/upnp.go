@@ -184,8 +184,11 @@ func locationMatchesResponder(location string, src *net.UDPAddr) bool {
 }
 
 func validGatewayURL(u *url.URL) bool {
-	return u != nil && (u.Scheme == "http" || u.Scheme == "https") &&
-		u.User == nil && net.ParseIP(u.Hostname()) != nil
+	if u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip.IsGlobalUnicast() || ip.IsLinkLocalUnicast() || ip.IsLoopback()
 }
 
 func sameGateway(a, b *url.URL) bool {
@@ -235,6 +238,9 @@ func LoadIGD(ctx context.Context, client *http.Client, location string) (*IGD, e
 	if err != nil || !validGatewayURL(locURL) {
 		return nil, errors.New("upnp: invalid gateway location")
 	}
+	if client == nil {
+		client = egress.Client(egress.CapDirect, 5*time.Second)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, locURL.String(), nil)
 	if err != nil {
 		return nil, err
@@ -268,7 +274,10 @@ func LoadIGD(ctx context.Context, client *http.Client, location string) (*IGD, e
 		}
 	}
 	walk(root.Device)
-	base := resp.Request.URL
+	base := locURL
+	if resp.Request != nil && sameGateway(locURL, resp.Request.URL) {
+		base = resp.Request.URL
+	}
 	if root.URLBase != "" {
 		if b, err := url.Parse(strings.TrimSpace(root.URLBase)); err == nil && sameGateway(b, locURL) {
 			base = b

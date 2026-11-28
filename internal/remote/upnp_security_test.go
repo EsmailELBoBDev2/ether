@@ -43,3 +43,25 @@ func TestLoadIGDRejectsCrossHostControlURL(t *testing.T) {
 		t.Fatal("expected cross-host controlURL to be rejected")
 	}
 }
+
+func TestLoadIGDResolvesControlURLFromRedirectedDescription(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/describe", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/device/description.xml", http.StatusFound)
+	})
+	mux.HandleFunc("/device/description.xml", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `<root><device><serviceList><service>
+			<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+			<controlURL>control</controlURL>
+			</service></serviceList></device></root>`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	igd, err := LoadIGD(context.Background(), srv.Client(), srv.URL+"/describe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := srv.URL + "/device/control"; igd.ControlURL != want {
+		t.Fatalf("control URL = %q, want %q", igd.ControlURL, want)
+	}
+}

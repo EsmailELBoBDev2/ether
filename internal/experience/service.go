@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/state"
 )
@@ -615,7 +616,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		start := min(max(q.Offset, 0), total)
 		end := total
 		if q.Limit > 0 {
-			end = min(start+q.Limit, total)
+			end = start + min(q.Limit, total-start)
 		}
 		return core.Page{Items: all[start:end], Total: total}, nil
 	}
@@ -1005,7 +1006,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	start := min(max(q.Offset, 0), total)
 	end := total
 	if q.Limit > 0 {
-		end = min(start+q.Limit, total)
+		end = start + min(q.Limit, total-start)
 	}
 	return core.Page{Items: permitted[start:end], Total: total, TotalExact: true}, nil
 }
@@ -1930,7 +1931,7 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		start := min(max(q.Offset, 0), total)
 		end := total
 		if q.Limit > 0 {
-			end = min(start+q.Limit, total)
+			end = start + min(q.Limit, total-start)
 		}
 		return core.Page{Items: items[start:end], Total: total}, nil
 	}
@@ -2001,21 +2002,23 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 	start := min(max(q.Offset, 0), total)
 	end := total
 	if q.Limit > 0 {
-		end = min(start+q.Limit, total)
+		end = start + min(q.Limit, total-start)
 	}
 	return core.Page{Items: out[start:end], Total: total}, nil
 }
 
+// maxRootWindow bounds the prefix read from each library before merging.
+const maxRootWindow = 4000
+
 // rootWindow answers a bounded page across every library (Swiftfin's and
 // Infuse's cross-library "Recently Added"): each library returns only its
-// own first offset+limit titles in the requested order, from its indexed
-// page, and the windows are merged. The old path listed every title of
-// every library and sorted them in memory.
+// own requested prefix up to maxRootWindow, from its indexed page. Merging
+// those prefixes gives the first maxRootWindow results in the requested order.
 func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Device, q frontend.ItemQuery) (core.Page, error) {
 	inner := q
 	inner.Offset = 0
-	inner.Limit = max(q.Offset, 0) + q.Limit
-	all := make([]core.Title, 0, inner.Limit*2)
+	_, inner.Limit = paging.Bounds(maxRootWindow, q.Offset, q.Limit)
+	all := []core.Title{}
 	total := 0
 	if s.d.PluginLibraries != nil {
 		views, err := s.storedViews(ctx, v)
@@ -2072,8 +2075,7 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 	if err := s.sortTitles(ctx, all, q); err != nil {
 		return core.Page{}, err
 	}
-	start := min(max(q.Offset, 0), len(all))
-	end := min(start+q.Limit, len(all))
+	start, end := paging.Bounds(min(len(all), inner.Limit), q.Offset, q.Limit)
 	return core.Page{Items: all[start:end], Total: total}, nil
 }
 
@@ -2167,7 +2169,7 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	if offset >= 1000 {
 		return frontend.SearchPage{Continuation: frontend.ContinuationUnknown}, false, nil
 	}
-	end := min(offset+limit, 1000)
+	_, end := paging.Bounds(1000, offset, limit)
 	// The candidate window grows with the page asked for, so a first page
 	// of search results does not load and hydrate a thousand titles.
 	window := min(max(2*end, searchWindowMin), 1000)
@@ -3074,7 +3076,7 @@ func (s *Service) Similar(ctx context.Context, viewer *core.Viewer, device core.
 	offset := min(max(q.Offset, 0), len(items))
 	end := len(items)
 	if q.Limit > 0 {
-		end = min(offset+q.Limit, end)
+		end = offset + min(q.Limit, end-offset)
 	}
 	// Existing catalogue Similar may use only one upstream page even when
 	// fewer than requested are returned; exhaustion is not knowable here.

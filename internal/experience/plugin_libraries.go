@@ -1183,7 +1183,6 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 	var permitted []core.Title
 	cursor := ""
 	needAll := q.AdjacentTo != 0 || q.StartAt != 0 || q.Limit <= 0
-	wantEnd := offset + limit
 	totalMatched := 0
 	exhausted := false
 	scanQ := q
@@ -1216,7 +1215,7 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 		if q.PluginScanLimit > 0 && scanned >= q.PluginScanLimit {
 			break
 		}
-		if !needAll && totalMatched >= wantEnd && q.NoTotal {
+		if !needAll && len(permitted) >= limit && q.NoTotal {
 			break
 		}
 		cursor = page.NextCursor
@@ -1420,7 +1419,7 @@ func slicePluginTitles(items []core.Title, q frontend.ItemQuery) (core.Page, err
 	start := min(max(q.Offset, 0), total)
 	end := total
 	if q.Limit > 0 {
-		end = min(start+q.Limit, total)
+		end = start + min(q.Limit, total-start)
 	}
 	slice := items[start:end]
 	if slice == nil {

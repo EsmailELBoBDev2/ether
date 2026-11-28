@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
@@ -1495,8 +1496,7 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 		if limit <= 0 {
 			limit = 200
 		}
-		start := min(offset, len(all))
-		end := min(start+limit, len(all))
+		start, end := paging.Bounds(len(all), offset, limit)
 		next := ""
 		if end < len(all) {
 			next = strconv.Itoa(end)
@@ -1637,8 +1637,7 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 	if limit <= 0 {
 		limit = 200
 	}
-	start := min(offset, len(leaves))
-	end := min(start+limit, len(leaves))
+	start, end := paging.Bounds(len(leaves), offset, limit)
 	next := ""
 	if end < len(leaves) {
 		next = strconv.Itoa(end)
@@ -2726,8 +2725,7 @@ func paginateSyntheticParts(parent core.Title, parts []core.KindItemPart, cursor
 	if limit <= 0 {
 		limit = 200
 	}
-	start := min(offset, len(parts))
-	end := min(start+limit, len(parts))
+	start, end := paging.Bounds(len(parts), offset, limit)
 	items := make([]core.Title, 0, end-start)
 	for _, p := range parts[start:end] {
 		if pt, ok := buildSyntheticPartTitle(parent, p); ok {

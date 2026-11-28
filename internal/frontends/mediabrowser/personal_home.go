@@ -423,9 +423,7 @@ func (i *instance) loadPersonalLibraryShelves(ctx context.Context, v *frontend.V
 		return nil, nil
 	}
 	cfg := i.personalConfig()
-	if budget > cfg.count {
-		cfg.count = budget
-	}
+	cfg.count = max(cfg.count, min(budget, personalRowMax))
 	rows, err := i.personalLibraryRows(ctx, v, dev, viewID)
 	if err != nil {
 		return nil, err
@@ -451,7 +449,7 @@ func shelvesFromRows(cfg personalHomeConfig, v *frontend.Viewer, rows []frontend
 	}
 	optionalBudget := max(0, cfg.count-alwaysCount)
 	optionalUsed := 0
-	out := make([]personalShelf, 0, max(cfg.count, alwaysCount))
+	out := make([]personalShelf, 0, min(len(rows), max(cfg.count, alwaysCount)))
 	seen := map[string]bool{}
 	var pinned []personalShelf
 	for _, row := range rows {

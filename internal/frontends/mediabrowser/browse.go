@@ -23,7 +23,14 @@ import (
 // episode list omits Limit. Jellyfin returns the whole list; this ceiling
 // covers a long-running soap's seasons and one season's episodes without
 // the silent page of 50 those routes used to apply.
-const showChildPageMax = 1000
+const showChildPageMax = maxPageSize
+
+// Keep page sizes large enough for long season lists while bounding the work
+// for clients that seek by offset through a cursor-backed catalogue.
+const (
+	maxPageSize   = 1000
+	maxPageOffset = 10000
+)
 
 func queryInt(r *http.Request, name string, def int) int {
 	v := route.Query(r.URL.Query(), name)
@@ -34,7 +41,14 @@ func queryInt(r *http.Request, name string, def int) int {
 	if e != nil || n < 0 {
 		return def
 	}
-	return n
+	switch name {
+	case "StartIndex":
+		return min(n, maxPageOffset)
+	case "CategoryLimit":
+		return min(n, personalRowMax)
+	default:
+		return min(n, maxPageSize)
+	}
 }
 func (i *instance) userDataDTO(id string, st frontend.WatchStatus) map[string]any {
 	data := map[string]any{"PlaybackPositionTicks": st.ViewOffset.Nanoseconds() / 100, "PlayCount": st.ViewCount, "Played": st.ViewCount > 0, "IsFavorite": st.IsFavorite, "PlayedPercentage": float64(0)}

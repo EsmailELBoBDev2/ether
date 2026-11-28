@@ -304,6 +304,7 @@ type Catalog struct {
 	listCache    map[string]listEntry
 
 	syncing      atomic.Bool
+	retier       retierWorker
 	syncBatch    atomic.Int64 // adaptive sync write batch (sync.go nextSyncBatch)
 	syncContend  atomic.Int32 // consecutive sync attempts ended by write contention (sync.go)
 	detailWrites detailWrites // batched detail writes (detail_writer.go)

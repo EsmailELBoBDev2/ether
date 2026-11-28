@@ -12,8 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
 // The Collection Studio API.
@@ -76,6 +78,8 @@ func (h *Handler) collectionRoutes(mux *route.Mux, api func(string, http.Handler
 
 	api("POST /api/catalog/visibility/preview", h.handleVisibilityPreview)
 	api("POST /api/catalog/tier-migration", h.handleTierMigration)
+	api("POST /api/catalog/retier", h.handleResumeCatalogRetier)
+	api("POST /api/catalog/sync", h.handleStartCatalogSync)
 	api("GET /api/catalog/browse", h.handleCatalogBrowse)
 	api("GET /api/catalog/interpret", h.handleCatalogInterpretCapability)
 	api("POST /api/catalog/interpret", h.handleCatalogInterpret)
@@ -541,6 +545,33 @@ func (h *Handler) handleDeleteAddonImport(w http.ResponseWriter, r *http.Request
 		h.invalidateOwnerRows()
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) handleStartCatalogSync(w http.ResponseWriter, r *http.Request) {
+	if h.deps.StartCatalogSync == nil {
+		writeError(w, http.StatusServiceUnavailable, "catalog_unavailable", "catalogue unavailable")
+		return
+	}
+	switch err := h.deps.StartCatalogSync(r.Context()); {
+	case err == nil:
+		w.WriteHeader(http.StatusAccepted)
+	case errors.Is(err, catalog.ErrSyncInProgress):
+		writeError(w, http.StatusConflict, "catalog_sync_running", "catalogue sync already running")
+	case errors.Is(err, tmdb.ErrNoKey):
+		writeError(w, http.StatusConflict, "catalog_unavailable", "TMDB is not configured")
+	default:
+		h.log.Warn("admin: start catalogue sync", "err", err)
+		writeError(w, http.StatusServiceUnavailable, "catalog_sync_failed", "could not start catalogue sync")
+	}
+}
+
+func (h *Handler) handleResumeCatalogRetier(w http.ResponseWriter, _ *http.Request) {
+	if h.deps.ResumeCatalogRetier == nil {
+		writeError(w, http.StatusServiceUnavailable, "catalog_unavailable", "catalogue unavailable")
+		return
+	}
+	h.deps.ResumeCatalogRetier()
+	w.WriteHeader(http.StatusAccepted)
 }
 
 // handleTierMigration pauses or resumes the library-tier migration:

@@ -190,8 +190,19 @@ func (a *App) buildAdmin() http.Handler {
 			return s
 		},
 		PauseTierMigration: a.catalog.SetTierMigrationPaused,
-		RemoteStatus:       func(context.Context) any { return a.registrar.Status() },
-		SystemLoad:         func(context.Context) any { return a.load.Snapshot() },
+		StartCatalogSync: func(ctx context.Context) error {
+			return a.catalog.StartFullSync(ctx, a.catalogJobs)
+		},
+		ResumeCatalogRetier: func() { a.catalog.ResumeRetier(a.catalogJobs) },
+		CatalogBarsChanged: func(prev, next config.Catalog) {
+			ctx, cancel := context.WithTimeout(a.catalogJobs, 5*time.Second)
+			defer cancel()
+			if err := a.catalog.BrowseBarsChanged(ctx, a.catalogJobs, prev, next); err != nil {
+				a.log.Warn("catalog: queue browse re-tier", "err", err)
+			}
+		},
+		RemoteStatus: func(context.Context) any { return a.registrar.Status() },
+		SystemLoad:   func(context.Context) any { return a.load.Snapshot() },
 		HWAccelStatus: func(context.Context) any {
 			if a.transcoder == nil {
 				return map[string]string{"error": "ffmpeg not found"}
@@ -227,6 +238,7 @@ func (a *App) buildAdmin() http.Handler {
 		DatabaseCompactStatus: a.compactionStatus,
 		DatabaseCompact:       a.startCompaction,
 		ExtraStatus: map[string]admin.StatusFunc{
+			"catalog-jobs":  a.catalog.JobsStatus,
 			"stream":        func(context.Context) any { return a.engine.Stats() },
 			"widget":        a.widgetStatus,
 			"prefetch":      func(context.Context) any { return a.prefetch.Stats() },

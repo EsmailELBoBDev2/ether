@@ -17,6 +17,7 @@ import { asObj } from "../settings/SchemaForm";
 import { librariesApi, type Library, type LibrarySyncRequest } from "./api";
 import { LibrarySourceIcon } from "./CatalogueSources";
 import { CatalogBrowser } from "./browser/Catalog";
+import { LibraryVisibilityWarning } from "./LibraryVisibilityWarning";
 import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
 import { LibraryEditor } from "./LibraryEditor";
 import { LibrarySettings } from "./LibrarySettings";
@@ -42,7 +43,7 @@ function LibraryRulesTab({
 }: {
   library: Library;
   mediaType: "movie" | "show";
-  onSaved: () => void;
+  onSaved: () => Promise<void>;
 }) {
   const stored = useMemo<RulesDraft>(
     () => ({
@@ -71,7 +72,7 @@ function LibraryRulesTab({
         visibilityDefault: draft.visibilityDefault,
       });
       toast.success(t("Settings saved"));
-      onSaved();
+      await onSaved();
     } catch (e) {
       setError(e);
       if (!(e instanceof ApiError)) toast.error(errorMessage(e));
@@ -79,6 +80,19 @@ function LibraryRulesTab({
       setSaving(false);
     }
   }, [draft, library.id, onSaved]);
+
+  const showUnmatched = async () => {
+    setSaving(true);
+    try {
+      await librariesApi.patch(library.id, { visibilityDefault: "show" });
+      toast.success(t("Settings saved"));
+      await onSaved();
+    } catch {
+      toast.error(t("Could not save visibility rules"));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <div className="catalog-scroll app-scroll">
@@ -90,6 +104,11 @@ function LibraryRulesTab({
             )}
           </p>
         ) : null}
+        <LibraryVisibilityWarning
+          library={library}
+          disabled={saving || dirty}
+          onShowUnmatched={() => void showUnmatched()}
+        />
         <RulesPanel
           pluginLibrary={library.source === "plugin" ? library : undefined}
           libraryId={library.id}
@@ -142,13 +161,14 @@ export function LibraryPage() {
   const catalogHealth = health.find((h) => h.id === "catalog");
   const pluginRunning = Boolean(lib?.source === "plugin" && lib.sync?.running);
 
+  const visibilityPending = activeLib?.visibilityPending && rawTab === "rules";
   useEffect(() => {
-    if (!pluginRunning) return;
+    if (!pluginRunning && !visibilityPending) return;
     const timer = window.setInterval(() => {
       void library.reload();
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [pluginRunning, library.reload]);
+  }, [pluginRunning, visibilityPending, library.reload]);
 
   const runPluginSync = useCallback(
     async (action: "keep" | "force" | "sync" | "full", opts: LibrarySyncRequest) => {
@@ -287,8 +307,8 @@ export function LibraryPage() {
           <LibraryRulesTab
             library={lib}
             mediaType={catalogType === "show" ? "show" : "movie"}
-            onSaved={() => {
-              void library.reload();
+            onSaved={async () => {
+              await library.reload();
               void refreshDashboard();
             }}
           />

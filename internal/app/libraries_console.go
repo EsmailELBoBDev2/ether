@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -125,17 +126,19 @@ func kindDTOs(items []core.KindItem) []kindItemDTO {
 
 type libraryDTO struct {
 	core.Library
-	EffectiveTabs  []core.LibraryTab           `json:"effectiveTabs,omitempty"`
-	Presentations  *core.ResolvedPresentations `json:"presentations,omitempty"`
-	ItemCount      *int                        `json:"itemCount,omitempty"`
-	StoredItems    *int                        `json:"storedItems,omitempty"`
-	PluginItems    *int                        `json:"pluginItems,omitempty"`
-	MaxPluginItems *int                        `json:"maxPluginItems,omitempty"`
-	Sync           *pluginitems.SyncState      `json:"sync,omitempty"`
-	Kind           *plugins.MediaKindMeta      `json:"kind,omitempty"`
-	Logo           string                      `json:"logo,omitempty"`
-	HasVideo       bool                        `json:"hasVideo"`
-	PluginName     string                      `json:"pluginName,omitempty"`
+	EffectiveTabs     []core.LibraryTab           `json:"effectiveTabs,omitempty"`
+	Presentations     *core.ResolvedPresentations `json:"presentations,omitempty"`
+	NoVisibleTitles   bool                        `json:"noVisibleTitles,omitempty"`
+	VisibilityPending bool                        `json:"visibilityPending,omitempty"`
+	ItemCount         *int                        `json:"itemCount,omitempty"`
+	StoredItems       *int                        `json:"storedItems,omitempty"`
+	PluginItems       *int                        `json:"pluginItems,omitempty"`
+	MaxPluginItems    *int                        `json:"maxPluginItems,omitempty"`
+	Sync              *pluginitems.SyncState      `json:"sync,omitempty"`
+	Kind              *plugins.MediaKindMeta      `json:"kind,omitempty"`
+	Logo              string                      `json:"logo,omitempty"`
+	HasVideo          bool                        `json:"hasVideo"`
+	PluginName        string                      `json:"pluginName,omitempty"`
 }
 
 func consoleKindPresentationInput(decl plugins.MediaKindMeta) libraries.KindPresentationInput {
@@ -179,9 +182,16 @@ func (c *librariesConsole) resolveLibraryPresentations(ctx context.Context, lib 
 }
 
 func (c *librariesConsole) decorate(ctx context.Context, lib core.Library) libraryDTO {
+	// A hide fallback with no Show rule cannot admit a title. Report it
+	// immediately, including while catalogue writes invalidate count caches.
+	emptyByPolicy := lib.RulesBroken || (lib.VisibilityDefault == "hide" &&
+		!slices.ContainsFunc(lib.Rules, func(rule core.LibraryExclusion) bool {
+			return rule.Action == "show"
+		}))
 	dto := libraryDTO{
-		Library:       lib,
-		EffectiveTabs: c.effectiveTabs(ctx, lib),
+		Library:         lib,
+		EffectiveTabs:   c.effectiveTabs(ctx, lib),
+		NoVisibleTitles: emptyByPolicy,
 	}
 	switch lib.Source {
 	case core.LibraryPlugin:
@@ -207,6 +217,16 @@ func (c *librariesConsole) decorate(ctx context.Context, lib core.Library) libra
 						n = tally[decl.Levels[0].Key]
 					}
 					dto.ItemCount = &n
+					switch {
+					case n == 0 || emptyByPolicy:
+						dto.NoVisibleTitles = true
+					case len(lib.Rules) > 0 || lib.VisibilityDefault == "hide":
+						if len(decl.Levels) > 0 {
+							visible, pending, err := items.ConsoleHasVisible(ctx, lib, decl.Levels[0].Key)
+							dto.VisibilityPending = pending
+							dto.NoVisibleTitles = err == nil && !pending && !visible
+						}
+					}
 				}
 				if st, err := items.SyncStateOf(ctx, lib.PluginID, lib.KindKey); err == nil {
 					dto.Sync = &st
@@ -219,37 +239,23 @@ func (c *librariesConsole) decorate(ctx context.Context, lib core.Library) libra
 				dto.Logo = c.app.pluginsRT.mgr.CatalogueIconURL(ctx, rec, lib.KindKey)
 			}
 		}
-	case core.LibraryBuiltin:
-		if core.HasLibraryScopedRules(lib.Rules) && c.app.collections != nil {
-			if n, pending, err := c.app.collections.ConsoleCount(ctx, libraryScopeFilter(lib, core.Filter{})); err != nil {
-				if c.app.log != nil {
-					c.app.log.Warn("libraries: library could not be counted", "id", int64(lib.ID), "source", lib.Source, "err", err)
-				}
-			} else if !pending || n > 0 {
-				dto.ItemCount = &n
-			}
-		} else if c.app.catalog != nil {
-			if st, err := c.app.catalog.Stats(ctx); err == nil {
-				n := st.BrowsableMovies
-				if lib.MediaType == core.TypeShow {
-					n = st.BrowsableShows
-				}
-				dto.ItemCount = &n
-			}
+	case core.LibraryBuiltin, core.LibraryCatalog, core.LibraryCollection:
+		if emptyByPolicy {
+			dto.setVisibleCount(0, false)
+			break
 		}
-	case core.LibraryCatalog, core.LibraryCollection:
 		// The listing never counts a library-sized scope on the request: the
 		// cached count refreshes in the background, and the count is omitted
 		// until the first one completes. A deleted collection counts as empty.
-		if c.app.collections == nil {
+		if c.app.catalog == nil {
 			break
 		}
-		if n, pending, err := c.app.collections.ConsoleCount(ctx, libraryScopeFilter(lib, core.Filter{})); err != nil {
+		if n, pending, err := c.app.catalog.ConsoleCount(ctx, libraryScopeFilter(lib, core.Filter{})); err != nil {
 			if c.app.log != nil {
 				c.app.log.Warn("libraries: library could not be counted", "id", int64(lib.ID), "source", lib.Source, "err", err)
 			}
-		} else if !pending || n > 0 {
-			dto.ItemCount = &n
+		} else {
+			dto.setVisibleCount(n, pending)
 		}
 	}
 	resolved := c.resolveLibraryPresentations(ctx, lib, dto.Kind)
@@ -265,6 +271,14 @@ func (c *librariesConsole) decorate(ctx context.Context, lib core.Library) libra
 		}
 	}
 	return dto
+}
+
+func (dto *libraryDTO) setVisibleCount(n int, pending bool) {
+	dto.VisibilityPending = pending
+	dto.NoVisibleTitles = !pending && n == 0
+	if !pending || n > 0 {
+		dto.ItemCount = &n
+	}
 }
 
 // libraryScopeFilter applies sources and visible rules to the request. Draft

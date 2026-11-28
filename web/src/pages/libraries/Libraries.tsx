@@ -35,6 +35,7 @@ import { useAsync } from "../../lib/hooks";
 import { librariesApi, publishedTo, type Library, type LibrarySync } from "./api";
 import { NewLibraryDrawer } from "./LibraryEditor";
 import { LibraryPage } from "./LibraryPage";
+import { LibraryVisibilityWarning } from "./LibraryVisibilityWarning";
 import {
   formatDeleteGuardSummary,
   formatItemStorageSummary,
@@ -137,24 +138,24 @@ function LibrariesList() {
   const [busy, setBusy] = useState(false);
   const catalogHealth = health.find((h) => h.id === "catalog");
   const libs = list.data ?? [];
-  const anyPluginSyncing = libs.some((l) => l.source === "plugin" && l.sync?.running);
+  const needsRefresh = libs.some((l) => l.sync?.running || l.visibilityPending);
 
   useEffect(() => {
-    if (!anyPluginSyncing) return;
+    if (!needsRefresh) return;
     const timer = window.setInterval(() => {
       void list.reload();
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [anyPluginSyncing, list.reload]);
+  }, [needsRefresh, list.reload]);
 
-  const act = async (run: () => Promise<unknown>, done?: string) => {
+  const act = async (run: () => Promise<unknown>, done?: string, failure?: string) => {
     setBusy(true);
     try {
       await run();
       await list.reload();
       if (done) toast.success(done);
     } catch (e) {
-      toast.error(errorMessage(e));
+      toast.error(failure ?? errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -337,6 +338,17 @@ function LibrariesList() {
                     t("Not shown in any app yet")
                   )}
                 </p>
+                <LibraryVisibilityWarning
+                  library={lib}
+                  disabled={busy}
+                  onShowUnmatched={() =>
+                    void act(
+                      () => librariesApi.patch(lib.id, { visibilityDefault: "show" }),
+                      t("Settings saved"),
+                      t("Could not save visibility rules"),
+                    )
+                  }
+                />
                 {syncBad ||
                 syncGuard ||
                 (lib.source === "builtin" && catalogHealth && catalogHealth.level !== "ok") ? (

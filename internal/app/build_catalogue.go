@@ -69,6 +69,9 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("catalog: %w", err)
 	}
 
+	var stopJobs context.CancelFunc
+	a.catalogJobs, stopJobs = context.WithCancel(context.WithoutCancel(ctx))
+	a.closers = append(a.closers, stopJobs)
 	a.metadataSources = a.catalog.MetadataSources() // Catalog registers the TMDB adapter.
 	a.metadataSources.Register(tvdb.NewSource(filepath.Join(a.opts.DataDir, "cache", "tvdb"), func() (string, string) {
 		cfg := a.cfg.Read().Catalog

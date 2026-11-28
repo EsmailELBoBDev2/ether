@@ -2769,6 +2769,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
     return String((Number(key) % 1e15) + (source === "tvdb" ? 100000 : 0));
   }
 
+  let mockRetier: { scanned: number; total: number } | undefined;
+  const mockCatalogSync = { running: false, titlesSeen: 0, failed: false, finished: false };
+
   function hydrateLib(lib: Record<string, unknown>) {
     if (!lib.sources)
       lib.sources = [
@@ -2785,6 +2788,19 @@ export function createFakeServer(opts: FakeOptions = {}) {
       lib.rules = structuredClone(cat.exclusions ?? []);
       lib.visibilityDefault = cat.visibilityDefault ?? "show";
     }
+    const rules = (lib.rules ?? []) as VisibilityGroup[];
+    const fallback = String(lib.visibilityDefault ?? "show");
+    if (lib.source !== "plugin" && (rules.length || fallback === "hide")) {
+      lib.noVisibleTitles = !catalog.some(
+        (title) =>
+          (!lib.mediaType || title.type === lib.mediaType) &&
+          !hiddenByRules(title, rules, fallback),
+      );
+    } else {
+      lib.noVisibleTitles =
+        lib.itemCount === 0 ||
+        (fallback === "hide" && !rules.some((rule) => rule.action === "show"));
+    }
     const tabsDto = libraryTabs.getTabs(lib);
     lib.tabsCustomized = tabsDto.customized;
     lib.tabs = tabsDto.tabs;
@@ -2799,7 +2815,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           (level) => level.playable && (level.media || presentations.mediaClass) === "video",
         ),
       );
-    return lib;
+    return lib.noVisibleTitles && lib.source !== "plugin" ? { ...lib, itemCount: 0 } : lib;
   }
   function mockLibraries(method: string, seg: string[], url: URL, body: unknown): Response {
     const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
@@ -3073,8 +3089,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           Object.assign(lib, b);
         }
         if (b.cardShape === "") delete lib.cardShape;
-        hydrateLib(lib);
-        return json(lib);
+        return json(hydrateLib(lib));
       }
       if (method === "DELETE") {
         if (lib.source === "builtin" || lib.source === "plugin")
@@ -3082,7 +3097,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         mockLibs.splice(mockLibs.indexOf(lib), 1);
         return new Response(null, { status: 204 });
       }
-      return json(lib);
+      return json(hydrateLib(lib));
     }
     if (seg[2] === "items") {
       const items =
@@ -6075,6 +6090,32 @@ export function createFakeServer(opts: FakeOptions = {}) {
           subscription: sub,
         });
       }
+      case "GET /status/catalog-jobs": {
+        if (mockRetier) {
+          mockRetier.scanned += 1600;
+          if (mockRetier.scanned >= mockRetier.total) mockRetier = undefined;
+        }
+        if (mockCatalogSync.running) {
+          mockCatalogSync.titlesSeen += 8400;
+          if (mockCatalogSync.titlesSeen >= 135000) {
+            mockCatalogSync.running = false;
+            mockCatalogSync.finished = true;
+          }
+        }
+        return json({
+          value: {
+            sync: mockCatalogSync,
+            retier: mockRetier && { ...mockRetier, pending: true, running: true, planned: true },
+          },
+        });
+      }
+      case "POST /catalog/sync":
+        if (mockCatalogSync.running)
+          return err(409, "catalog_sync_running", "Sync already running");
+        Object.assign(mockCatalogSync, { running: true, titlesSeen: 0, finished: false });
+        return new Response(null, { status: 202 });
+      case "POST /catalog/retier":
+        return new Response(null, { status: 202 });
       case "POST /libraries/preview":
       case "POST /catalog/visibility/preview": {
         const reqLibId = Number((body as { libraryId?: number }).libraryId ?? 0);
@@ -7247,6 +7288,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       if (key === "catalog" && value && typeof value === "object") {
         const catalog = value as Record<string, unknown>;
+        const before = (prev ?? {}) as Record<string, unknown>;
+        if (
+          Number(catalog.minPopularity ?? 0) > Number(before.minPopularity ?? 0) ||
+          Number(catalog.minVotes ?? 0) > Number(before.minVotes ?? 0)
+        ) {
+          mockRetier = { scanned: 0, total: 49000 };
+        }
         for (const field of ["tmdbKey", "tvdbKey"]) {
           if (catalog[field] && (body as Record<string, unknown>)?.[field]) catalog[field] = "••••";
         }

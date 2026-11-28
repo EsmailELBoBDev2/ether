@@ -42,6 +42,7 @@ var errConfigValidation = errors.New("invalid configuration")
 // replaces. Cluster conflict retries call prepare again with the latest state.
 func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []FieldError, error), plexFields map[string]json.RawMessage, requestPlex *config.Plex, bumpPosters func(config.Config, config.Config) bool) ([]FieldError, error) {
 	var errs []FieldError
+	var prevCatalog, nextCatalog config.Catalog
 	err := h.persistConfig(func(c *config.Config) error {
 		prev := *c
 		next, prepareErrs, err := prepare(prev)
@@ -115,6 +116,7 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 		if keepClient != "" {
 			c.Plex.ClientIdentifier = keepClient
 		}
+		prevCatalog, nextCatalog = prev.Catalog, next.Catalog
 		return nil
 	})
 	if errors.Is(err, errConfigValidation) {
@@ -122,6 +124,10 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 	}
 	if err != nil {
 		return nil, err
+	}
+	if h.deps.CatalogBarsChanged != nil &&
+		(prevCatalog.MinPopularity != nextCatalog.MinPopularity || prevCatalog.MinVotes != nextCatalog.MinVotes) {
+		h.deps.CatalogBarsChanged(prevCatalog, nextCatalog)
 	}
 	return nil, nil
 }

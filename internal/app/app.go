@@ -226,6 +226,7 @@ type App struct {
 	manualFileBrowser manualFileBrowser
 	libProfiles       *libraryProfiles
 	catalog           *catalog.Catalog
+	catalogJobs       context.Context
 	metadataSources   *core.MetadataSources
 	// titleRefresh serves app "Refresh metadata" requests (title_refresh.go).
 	titleRefresh     *titleRefresher

@@ -321,6 +321,8 @@ export interface CatalogueSourceSyncResult {
 
 export interface Library {
   rulesBroken?: boolean;
+  noVisibleTitles?: boolean;
+  visibilityPending?: boolean;
   id: number;
   key: string;
   name: string;

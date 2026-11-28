@@ -446,11 +446,11 @@ func TestQuickConnectRefusesStoredOwnerAPIRequest(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO identity_quickconnect(code,secret_hash,surface,device_id,client,product,version,expires,viewer_id) VALUES('AAAAAA',?,?,'dev','script','x','',?,1)`, pendingHash, SurfaceOwnerAPI, expires); err != nil {
 		t.Fatal(err)
 	}
-	if token, err := q.PollSurface(ctx, SurfaceOwnerAPI, pending); err == nil {
-		t.Fatalf("stored owner API request redeemed through its surface: %q", token)
+	if token, err := q.PollSurface(ctx, SurfaceOwnerAPI, pending); err == nil || token != "" {
+		t.Fatal("stored owner API request redeemed through its surface")
 	}
-	if token, err := q.Poll(ctx, pending); err == nil {
-		t.Fatalf("stored owner API request redeemed by an unscoped poll: %q", token)
+	if token, err := q.Poll(ctx, pending); err == nil || token != "" {
+		t.Fatal("stored owner API request redeemed by an unscoped poll")
 	}
 	var n int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM identity_grants`).Scan(&n); err != nil || n != 0 {
@@ -471,8 +471,8 @@ func TestQuickConnectRefusesStoredOwnerAPIReplay(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO identity_quickconnect(code,secret_hash,surface,device_id,client,product,version,expires,viewer_id,consumed,replay_token,replay_until) VALUES('BBBBBB',?,?,'dev','script','x','',?,1,1,?,?)`, replayedHash, SurfaceOwnerAPI, expires, token, expires); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := q.PollSurfaceDevice(ctx, SurfaceOwnerAPI, replayed, core.Device{ID: "dev", Client: "script"}); err == nil {
-		t.Fatalf("stored owner API request replayed the token: %q", got)
+	if got, err := q.PollSurfaceDevice(ctx, SurfaceOwnerAPI, replayed, core.Device{ID: "dev", Client: "script"}); err == nil || got != "" {
+		t.Fatal("stored owner API request replayed the token")
 	}
 }
 

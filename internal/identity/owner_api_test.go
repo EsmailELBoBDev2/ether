@@ -22,7 +22,7 @@ func TestIssueOwnerAPIStoresNamedScopedGrant(t *testing.T) {
 	}
 	hash, ok := grantHash(token)
 	if !ok || !strings.HasPrefix(token, core.GrantCredentialPrefix) {
-		t.Fatalf("token %q is not an Ether grant credential", token)
+		t.Fatal("issued token is not an Ether grant credential")
 	}
 	if rec.ID != hash || rec.Name != "plugin dev" || rec.Scope != ScopeFull || rec.Created != now.UnixMilli() || rec.LastUsed != 0 {
 		t.Fatalf("record = %+v", rec)

@@ -516,7 +516,10 @@ alongside `candidates`, where `status` is `"answered"`, `"pending"`,
 Ether's stalled-indexer circuit breaker), or `"error"` (with a sanitized short
 `error` code on failure), plus top-level `pending: [{indexerId, indexer}]`
 whenever indexers remain running in the background (and `searchId`/`done` for
-streaming calls).
+streaming calls). An indexer that answers with zero matches has status
+`"answered"` even when another indexer has exhausted its budget. Ether
+treats a completed lookup as fleet-wide budget exhaustion only when
+every eligible indexer reports a budget failure.
 
 `ResolveSources({kind: "indexers"})` (gated by the same `permissions.sources: "search"`
 permission) lists the owner's currently enabled indexers in priority order under

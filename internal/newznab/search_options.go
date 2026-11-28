@@ -555,13 +555,13 @@ waitLoop:
 	stateMu.Lock()
 	remaining := active - doneCount
 	if remaining == 0 {
-		merged, statuses, _, errs := snapshotSearchSlots(slots, searchStart, core.IndexerStatusTimedOut)
+		merged, statuses, _, searchErr := snapshotSearchSlots(slots, searchStart, core.IndexerStatusTimedOut)
 		stateMu.Unlock()
 		wg.Wait()
 		finishBG()
 		m.recordSlotsAfterWait(ctx, slots, false)
-		if len(merged) == 0 && len(errs) > 0 && !earlyCut && !timedOutWait {
-			return SearchResult{Indexers: statuses}, aggregateSearchErrors(errs)
+		if len(merged) == 0 && searchErr != nil && !earlyCut && !timedOutWait {
+			return SearchResult{Indexers: statuses}, searchErr
 		}
 		return SearchResult{Releases: merged, Indexers: statuses}, nil
 	}
@@ -687,11 +687,12 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 	return nil, ctx.Err()
 }
 
-func snapshotSearchSlots(slots []searchSlot, searchStart time.Time, unfinishedStatus string) ([]core.Release, []core.IndexerSearchStatus, []core.IndexerRef, []error) {
+func snapshotSearchSlots(slots []searchSlot, searchStart time.Time, unfinishedStatus string) ([]core.Release, []core.IndexerSearchStatus, []core.IndexerRef, error) {
 	now := time.Now()
 	seen := map[string]int{}
 	var merged []core.Release
-	var errs []error
+	var failures fleetSearchFailures
+	hasError := false
 	var pending []core.IndexerRef
 	statuses := make([]core.IndexerSearchStatus, len(slots))
 
@@ -700,6 +701,9 @@ func snapshotSearchSlots(slots []searchSlot, searchStart time.Time, unfinishedSt
 			IndexerID:      s.id,
 			Indexer:        s.name,
 			ConfiguredName: s.configuredName,
+		}
+		if !s.skipped && s.finished {
+			failures.add(s.err)
 		}
 		switch {
 		case s.skipped:
@@ -726,7 +730,7 @@ func snapshotSearchSlots(slots []searchSlot, searchStart time.Time, unfinishedSt
 			st.Reason = core.IndexerSkipReasonPaused
 			st.MS = 0
 		case s.err != nil:
-			errs = append(errs, s.err)
+			hasError = true
 			st.MS = max(int64(0), s.duration.Milliseconds())
 			if errors.Is(s.err, context.DeadlineExceeded) {
 				st.Status = core.IndexerStatusTimedOut
@@ -750,24 +754,10 @@ func snapshotSearchSlots(slots []searchSlot, searchStart time.Time, unfinishedSt
 		}
 		statuses[i] = st
 	}
-	return merged, statuses, pending, errs
-}
-
-func aggregateSearchErrors(errs []error) error {
-	if len(errs) == 0 {
-		return nil
+	if hasError && len(merged) == 0 {
+		return nil, statuses, pending, failures.err()
 	}
-	allBudget := true
-	for _, e := range errs {
-		if !errors.Is(e, core.ErrBudgetExhausted) {
-			allBudget = false
-			break
-		}
-	}
-	if allBudget {
-		return fmt.Errorf("all indexers: %w", core.ErrBudgetExhausted)
-	}
-	return errs[0]
+	return merged, statuses, pending, nil
 }
 
 func (m *Manager) recordSlotsAfterWait(ctx context.Context, slots []searchSlot, deadlineHit bool) {
@@ -775,14 +765,12 @@ func (m *Manager) recordSlotsAfterWait(ctx context.Context, slots []searchSlot, 
 	purpose := usagePurpose(ctx)
 	day := time.Now().UTC().Format("2006-01-02")
 	for _, s := range slots {
-		if missingAnswer(s.err) {
-			core.NoteSearchIncomplete(ctx)
-		}
 		if s.skipped {
 			continue
 		}
 		e := ""
 		if s.err != nil {
+			core.NoteSearchIncomplete(ctx)
 			e = s.err.Error()
 		}
 		timings = append(timings, SearchTiming{Indexer: s.name, Duration: s.duration, Err: e})

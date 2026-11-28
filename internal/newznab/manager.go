@@ -21,12 +21,6 @@ import (
 // them within their budgets. It implements core.Indexer so the
 // resolver can treat the fleet as one indexer; FetchNZB routes by
 // the release's Indexer name.
-type searchOutcome struct {
-	results []core.Release
-	err     error
-	skipped bool
-}
-
 type Manager struct {
 	events eventBus
 	db     *sql.DB
@@ -323,32 +317,51 @@ func (m *Manager) SearchRescueWith(ctx context.Context, req core.SearchRequest, 
 	return merged, nil
 }
 
-// SearchWith is Search, also handing each indexer's results to arrived as
-// soon as that indexer answers (concurrently, from its own goroutine), so
-// callers can start follow-up work, such as debrid cache checks, before
-// the slowest indexer is done.
+type searchOutcome struct {
+	results []core.Release
+	err     error
+	skipped bool
+}
+
+// fleetSearchFailures classifies empty results from a completed fan-out.
+type fleetSearchFailures struct {
+	eligible, budgetErrors int
+	firstNonBudgetErr      error
+}
+
+func (f *fleetSearchFailures) add(err error) {
+	f.eligible++
+	if errors.Is(err, core.ErrBudgetExhausted) {
+		f.budgetErrors++
+	} else if err != nil && f.firstNonBudgetErr == nil {
+		f.firstNonBudgetErr = err
+	}
+}
+
+func (f fleetSearchFailures) err() error {
+	switch {
+	case f.eligible > 0 && f.budgetErrors == f.eligible:
+		return fmt.Errorf("all indexers: %w", core.ErrBudgetExhausted)
+	case f.firstNonBudgetErr != nil:
+		return f.firstNonBudgetErr
+	case f.budgetErrors > 0:
+		return fmt.Errorf("indexer coverage incomplete: %w", core.ErrSourceUnavailable)
+	default:
+		return nil
+	}
+}
+
 func classifySearchOutcomes(ctx context.Context, outcomes []searchOutcome) ([]core.Release, error) {
-	var errs []error
-	var firstNonBudgetErr error
-	eligible, budgetErrors := 0, 0
-	anySuccessfulEmpty := false
+	var failures fleetSearchFailures
 	seen := map[string]int{}
 	var merged []core.Release
 	for _, s := range outcomes {
 		if s.skipped {
 			continue
 		}
-		eligible++
+		failures.add(s.err)
 		if s.err != nil {
 			core.NoteSearchIncomplete(ctx)
-			errs = append(errs, s.err)
-			if errors.Is(s.err, core.ErrBudgetExhausted) {
-				budgetErrors++
-			} else if firstNonBudgetErr == nil {
-				firstNonBudgetErr = s.err
-			}
-		} else if len(s.results) == 0 {
-			anySuccessfulEmpty = true
 		}
 		for _, r := range s.results {
 			key := mergeDedupeKey(r)
@@ -360,20 +373,16 @@ func classifySearchOutcomes(ctx context.Context, outcomes []searchOutcome) ([]co
 			merged = append(merged, r)
 		}
 	}
-	if len(merged) == 0 && len(errs) > 0 {
-		if eligible > 0 && budgetErrors == eligible {
-			return nil, fmt.Errorf("all indexers: %w", core.ErrBudgetExhausted)
-		}
-		if firstNonBudgetErr != nil {
-			return nil, firstNonBudgetErr
-		}
-		if anySuccessfulEmpty {
-			return nil, fmt.Errorf("indexer coverage incomplete: %w", core.ErrSourceUnavailable)
-		}
+	if len(merged) == 0 {
+		return nil, failures.err()
 	}
 	return merged, nil
 }
 
+// SearchWith is Search, also handing each indexer's results to arrived as
+// soon as that indexer answers (concurrently, from its own goroutine), so
+// callers can start follow-up work, such as debrid cache checks, before
+// the slowest indexer is done.
 func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
 	clients := m.Clients()
 	ctx = m.reuseWarmSearch(ctx, req, clients)

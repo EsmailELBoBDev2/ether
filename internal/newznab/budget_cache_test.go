@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -15,22 +16,21 @@ func TestSearchErrorClassification(t *testing.T) {
 	budget := fmt.Errorf("budget: %w", core.ErrBudgetExhausted)
 	foreground := fmt.Errorf("foreground: %w", core.ErrForegroundOnly)
 	release := core.Release{Name: "available", Size: 10}
-	type outcome = searchOutcome
 	tests := []struct {
 		name      string
-		slots     []outcome
+		slots     []searchOutcome
 		want      error
 		wantCount int
 	}{
-		{"empty success then budget", []outcome{{}, {err: budget}}, core.ErrSourceUnavailable, 0},
-		{"budget then empty success", []outcome{{err: budget}, {}}, core.ErrSourceUnavailable, 0},
-		{"foreground then budget", []outcome{{err: foreground}, {err: budget}}, core.ErrForegroundOnly, 0},
-		{"budget then foreground", []outcome{{err: budget}, {err: foreground}}, core.ErrForegroundOnly, 0},
-		{"valid release and budget", []outcome{{results: []core.Release{release}}, {err: budget}}, nil, 1},
-		{"all budget", []outcome{{err: budget}, {err: budget}}, core.ErrBudgetExhausted, 0},
-		{"skipped and budget", []outcome{{skipped: true}, {err: budget}}, core.ErrBudgetExhausted, 0},
-		{"all skipped", []outcome{{skipped: true}}, nil, 0},
-		{"successful empty control", []outcome{{}}, nil, 0},
+		{"empty success then budget", []searchOutcome{{}, {err: budget}}, core.ErrSourceUnavailable, 0},
+		{"budget then empty success", []searchOutcome{{err: budget}, {}}, core.ErrSourceUnavailable, 0},
+		{"foreground then budget", []searchOutcome{{err: foreground}, {err: budget}}, core.ErrForegroundOnly, 0},
+		{"budget then foreground", []searchOutcome{{err: budget}, {err: foreground}}, core.ErrForegroundOnly, 0},
+		{"valid release and budget", []searchOutcome{{results: []core.Release{release}}, {err: budget}}, nil, 1},
+		{"all budget", []searchOutcome{{err: budget}, {err: budget}}, core.ErrBudgetExhausted, 0},
+		{"skipped and budget", []searchOutcome{{skipped: true}, {err: budget}}, core.ErrBudgetExhausted, 0},
+		{"all skipped", []searchOutcome{{skipped: true}}, nil, 0},
+		{"successful empty control", []searchOutcome{{}}, nil, 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -38,6 +38,14 @@ func TestSearchErrorClassification(t *testing.T) {
 			got, err := classifySearchOutcomes(ctx, tc.slots)
 			if !errors.Is(err, tc.want) || len(got) != tc.wantCount {
 				t.Fatalf("got (%d, %v), want (%d, %v)", len(got), err, tc.wantCount, tc.want)
+			}
+			slots := make([]searchSlot, len(tc.slots))
+			for i, s := range tc.slots {
+				slots[i] = searchSlot{finished: !s.skipped, skipped: s.skipped, results: s.results, err: s.err}
+			}
+			got, _, _, err = snapshotSearchSlots(slots, time.Now(), core.IndexerStatusTimedOut)
+			if !errors.Is(err, tc.want) || len(got) != tc.wantCount {
+				t.Fatalf("controlled search got (%d, %v), want (%d, %v)", len(got), err, tc.wantCount, tc.want)
 			}
 			wantIncomplete := false
 			for _, s := range tc.slots {

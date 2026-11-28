@@ -602,15 +602,11 @@ describe("Settings", () => {
     fireEvent.click(screen.getByRole("button", { name: /Save changes/ }));
     await waitFor(() => expect(calls(fake, "PUT", "/config/plex")).toHaveLength(1), WAIT);
     expect(calls(fake, "PUT", "/config/plex")[0]!.body).toMatchObject({ remoteAccess: !before });
-    const wholeSaves = () => calls(fake, "PUT", "/config").filter((c) => c.path === "/config");
-    await waitFor(() => expect(wholeSaves()).toHaveLength(1), WAIT);
-    const whole = wholeSaves()[0]!.body as {
-      plex: { remoteAccess: boolean };
-      downloads: { allowFriends: boolean };
-    };
-    expect(whole.downloads.allowFriends).toBe(true);
-    // The whole-config save merges into the live config, so it can't undo the Plex save.
-    expect(whole.plex.remoteAccess).toBe(!before);
+    type Saved = { plex: { remoteAccess: boolean }; downloads: { allowFriends: boolean } };
+    const live = () => fake.state.config as unknown as Saved;
+    // Each form saves its own section, so neither save can undo the other.
+    await waitFor(() => expect(live().downloads.allowFriends).toBe(true), WAIT);
+    expect(live().plex.remoteAccess).toBe(!before);
   });
 
   it("saves trailers on Pre-rolls and up-next picks on Extras together", async () => {
@@ -624,9 +620,7 @@ describe("Settings", () => {
     fireEvent.click(await screen.findByLabelText("Personal “up next” picks", {}, WAIT));
     expect(screen.getByRole("switch", { name: "Skip intro" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Save changes/ }));
-    const wholeSaves = () => calls(fake, "PUT", "/config").filter((c) => c.path === "/config");
-    await waitFor(() => expect(wholeSaves()).toHaveLength(2), WAIT);
-    // Each whole-config save merges into the live config, so neither undoes the other.
+    // Each form saves its own section, so neither save undoes the other.
     await waitFor(() => expect(live().extras.enabled).toBe(!trailers), WAIT);
     expect(live().personalize.postPlay).toBe(!upNext);
   });

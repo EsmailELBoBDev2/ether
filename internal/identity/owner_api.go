@@ -45,12 +45,13 @@ CREATE TRIGGER identity_owner_api_owner_lost AFTER UPDATE OF active,is_owner ON 
 // device list never touch one; console sign-ins never depend on one.
 const (
 	ownerAPIProduct = "Ether Owner API"
-	// ownerAPINoExpiry (9999-12-31T23:59:59.999Z) is stored as the expiry
-	// of every owner API token, so the sliding TTL and Prune's expiry
-	// sweep never end one. It is a fixed value: touches leave it alone.
-	ownerAPINoExpiry int64 = 253402300799999
-	ownerAPINameMax        = 64
+	ownerAPINameMax = 64
 )
+
+// ownerAPINoExpiry (9999-12-31T23:59:59.999Z) is stored as the expiry
+// of every owner API token, so the sliding TTL and Prune's expiry
+// sweep never end one. It is a fixed value: touches leave it alone.
+const ownerAPINoExpiry int64 = 253402300799999
 
 // OwnerAPIGrant is one owner API token as the console lists it. It never
 // carries the secret. ID is the stored hash RevokeSurface takes; LastUsed

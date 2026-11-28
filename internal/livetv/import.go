@@ -569,9 +569,6 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 					item.Year = year
 				}
 			}
-			if len(p.SubTitle) > 0 {
-				item.EpisodeTitle = p.SubTitle[0].Value
-			}
 			for _, category := range p.Category {
 				genre := strings.TrimSpace(category.Value)
 				if genre != "" && !slices.Contains(item.Genres, genre) {

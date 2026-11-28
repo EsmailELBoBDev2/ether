@@ -534,24 +534,20 @@ func (i *instance) browseRoutes() error {
 			if fieldSet(r)["mediasources"] {
 				r = i.withPageEditions(r, v, keys)
 			}
-			i.fillSeriesTitles(r, v, page)
 			if purpose == frontend.RowNextUp && i.host.Experience != nil {
-				// The stored episode can lack the series name, so fill the page
-				// again in one batch rather than looking each show up per item.
-				replaced := false
 				for n, title := range page {
 					if title.Type != "episode" {
 						continue
 					}
 					if stored, ok := i.storedListTitle(r, v, title.Key); ok && stored.Type == "episode" {
+						if stored.ShowTitle == "" {
+							stored.ShowTitle = title.ShowTitle
+						}
 						page[n] = stored
-						replaced = true
 					}
 				}
-				if replaced {
-					i.fillSeriesTitles(r, v, page)
-				}
 			}
+			i.fillSeriesTitles(r, v, page)
 			i.prefetchParentArtwork(r, page)
 			i.primeTitleLibraries(r, v, page)
 			for _, title := range page {

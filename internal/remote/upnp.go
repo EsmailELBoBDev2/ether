@@ -176,25 +176,39 @@ func locationMatchesResponder(location string, src *net.UDPAddr) bool {
 		return false
 	}
 	u, err := url.Parse(strings.TrimSpace(location))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || !validGatewayURL(u) {
 		return false
 	}
 	hostIP := net.ParseIP(u.Hostname())
 	return hostIP != nil && hostIP.Equal(src.IP)
 }
 
-func sameHost(a, b *url.URL) bool {
-	if a == nil || b == nil {
-		return false
+func validGatewayURL(u *url.URL) bool {
+	return u != nil && (u.Scheme == "http" || u.Scheme == "https") &&
+		u.User == nil && net.ParseIP(u.Hostname()) != nil
+}
+
+func sameGateway(a, b *url.URL) bool {
+	return validGatewayURL(a) && validGatewayURL(b) &&
+		net.ParseIP(a.Hostname()).Equal(net.ParseIP(b.Hostname()))
+}
+
+func gatewayClient(base *http.Client, gateway *url.URL) *http.Client {
+	if base == nil {
+		base = egress.Client(egress.CapDirect, 5*time.Second)
 	}
-	ha, hb := strings.TrimSpace(a.Hostname()), strings.TrimSpace(b.Hostname())
-	if ha == "" || hb == "" {
-		return false
+	client := *base
+	// Both the description and SOAP operations stay on the discovered IP.
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 || !sameGateway(gateway, req.URL) {
+			return http.ErrUseLastResponse
+		}
+		if base.CheckRedirect != nil {
+			return base.CheckRedirect(req, via)
+		}
+		return nil
 	}
-	if ipa, ipb := net.ParseIP(ha), net.ParseIP(hb); ipa != nil && ipb != nil {
-		return ipa.Equal(ipb)
-	}
-	return strings.EqualFold(ha, hb)
+	return &client
 }
 
 type upnpRoot struct {
@@ -217,14 +231,15 @@ type upnpService struct {
 // LoadIGD fetches a device description and picks its best WAN connection
 // service.
 func LoadIGD(ctx context.Context, client *http.Client, location string) (*IGD, error) {
-	if client == nil {
-		client = egress.Client(egress.CapDirect, 5*time.Second)
+	locURL, err := url.Parse(location)
+	if err != nil || !validGatewayURL(locURL) {
+		return nil, errors.New("upnp: invalid gateway location")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, location, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, locURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := client.Do(req)
+	resp, err := gatewayClient(client, locURL).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -253,13 +268,9 @@ func LoadIGD(ctx context.Context, client *http.Client, location string) (*IGD, e
 		}
 	}
 	walk(root.Device)
-	locURL, err := url.Parse(location)
-	if err != nil || (locURL.Scheme != "http" && locURL.Scheme != "https") || locURL.Hostname() == "" {
-		return nil, fmt.Errorf("upnp: invalid location %q", location)
-	}
-	base := locURL
+	base := resp.Request.URL
 	if root.URLBase != "" {
-		if b, err := url.Parse(strings.TrimSpace(root.URLBase)); err == nil && (b.Scheme == "http" || b.Scheme == "https") && sameHost(b, locURL) {
+		if b, err := url.Parse(strings.TrimSpace(root.URLBase)); err == nil && sameGateway(b, locURL) {
 			base = b
 		}
 	}
@@ -269,7 +280,7 @@ func LoadIGD(ctx context.Context, client *http.Client, location string) (*IGD, e
 				continue
 			}
 			ctl, err := base.Parse(strings.TrimSpace(f.svc.ControlURL))
-			if err != nil || (ctl.Scheme != "http" && ctl.Scheme != "https") || !sameHost(ctl, locURL) {
+			if err != nil || !sameGateway(ctl, locURL) {
 				continue
 			}
 			name := root.Device.FriendlyName
@@ -327,11 +338,14 @@ func (g *IGD) soap(ctx context.Context, action string, args []soapArg) (map[stri
 	}
 	req.Header.Set("Content-Type", `text/xml; charset="utf-8"`)
 	req.Header.Set("SOAPAction", `"`+g.ServiceType+"#"+action+`"`)
-	client := g.Client
-	if client == nil {
-		client = egress.Client(egress.CapDirect, 5*time.Second)
+	gateway := req.URL
+	if g.Location != "" {
+		gateway, err = url.Parse(g.Location)
 	}
-	resp, err := client.Do(req)
+	if err != nil || !sameGateway(gateway, req.URL) {
+		return nil, errors.New("upnp: invalid control URL")
+	}
+	resp, err := gatewayClient(g.Client, gateway).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("upnp %s: %w", action, err)
 	}

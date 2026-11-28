@@ -546,8 +546,8 @@ each one; download a backup from the node that holds it. To keep them in one
 place, set a **Shared backup folder** on *Backups & import*: a folder every
 node reaches at the same path, such as a network share.
 
-Creating snapshots, changing their schedule, and downloading them require the
-owner account after setup is complete. In **Backups & import › Backups**, enter
+Listing, creating, and downloading snapshots and changing their schedule
+require the owner account after setup is complete. In **Backups & import › Backups**, enter
 a password of at least 12 characters before downloading. Downloads use the
 encrypted `.etherbackup` format. Ether does not store the password.
 

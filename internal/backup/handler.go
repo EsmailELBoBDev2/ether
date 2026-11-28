@@ -19,7 +19,7 @@ import (
 // Handler is the owner's backup API, mounted behind the admin API's
 // requireAuth (which also enforces the CSRF header):
 //
-//	GET  /               bundles, schedule and a filesystem warning
+//	GET  /               bundles, schedule and filesystem warning   owner, setup complete
 //	POST /settings       change the schedule              owner, setup complete
 //	POST /               create a bundle now              owner, setup complete
 //	POST /export/{name}  {"password"} → .etherbackup      owner, setup complete

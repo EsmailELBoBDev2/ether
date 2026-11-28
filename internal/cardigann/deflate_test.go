@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 )
 
@@ -42,7 +43,11 @@ func TestDeflateResponseZlibAndRaw(t *testing.T) {
 				rw.Write(buf.Bytes())
 			}))
 			defer srv.Close()
-			s := newHTTPSession(&Definition{Name: "t"}, nil, nil, nil)
+			site, err := url.Parse(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := newHTTPSession(&Definition{Name: "t"}, site, nil, nil, quietLog())
 			// A manual Accept-Encoding disables the transport's own decoding.
 			resp, err := s.do(context.Background(), request{method: http.MethodGet, url: srv.URL, headers: http.Header{"Accept-Encoding": {"deflate"}}})
 			if err != nil {

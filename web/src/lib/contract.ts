@@ -213,7 +213,6 @@ export interface CollectionSpec {
   sortOrder?: number;
   /** Present when this collection is kept in sync with a Stremio add-on catalogue. */
   addonSync?: CollectionAddonSync | null;
-  builtIn?: boolean;
 }
 
 export interface CollectionAddonSync {

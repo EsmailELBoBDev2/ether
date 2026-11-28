@@ -878,9 +878,10 @@ func buildCodecArgs(s runSpec) []string {
 				// already establishes its own exact sample grid.
 				filters = append(filters, fmt.Sprintf("aresample=%d:async=1", decisionAudioRate(d)))
 			}
-			if s.AdaptiveHLS && s.Start > 0 {
-				// A fresh AAC encoder can emit priming before the common cut.
-				// The preceding variant already owns those timestamps.
+			if s.AdaptiveHLS && (s.Start > 0 || container == ContainerFMP4) {
+				// A fresh AAC encoder emits priming before the common cut.
+				// At title zero it can wrap the unsigned MP4 decode time.
+				// Drop pre-cut packets while keeping each rung on the title clock.
 				args = append(args, "-bsf:a", fmt.Sprintf("noise=amount=0:drop='lt(pts*tb,%.9f)'", s.Start.Seconds()))
 			}
 			if s.AudioGainDB != 0 {

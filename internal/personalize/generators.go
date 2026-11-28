@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -250,7 +249,7 @@ func (b *builder) genUpNext() []*candRow {
 				if ws := statuses[next.Key]; ws.ViewCount > 0 || ws.ViewOffset > 0 {
 					continue
 				}
-				if !contentrating.Allowed(next.ContentRating, b.user.MaxContentRating) {
+				if !titleAllowedByRating(next, b.user.MaxContentRating) {
 					continue
 				}
 				show := next.ShowTitle
@@ -276,7 +275,7 @@ func (b *builder) genUpNext() []*candRow {
 			if ws, err := b.e.state.Get(b.ctx, b.user.ID, next.Key); err == nil && (ws.ViewCount > 0 || ws.ViewOffset > 0) {
 				continue
 			}
-			if !contentrating.Allowed(next.ContentRating, b.user.MaxContentRating) {
+			if !titleAllowedByRating(next, b.user.MaxContentRating) {
 				continue
 			}
 			show := next.ShowTitle
@@ -913,7 +912,7 @@ func (b *builder) genComfort() []*candRow {
 		if b.now.Sub(e.At) < 45*24*time.Hour {
 			continue // still fresh in memory
 		}
-		if !contentrating.Allowed(e.Title.ContentRating, b.user.MaxContentRating) {
+		if !titleAllowedByRating(&e.Title, b.user.MaxContentRating) {
 			continue
 		}
 		reason := "One of your favourites"
@@ -1084,7 +1083,7 @@ func (b *builder) genFranchise() []*candRow {
 				watched++
 				continue
 			}
-			if !contentrating.Allowed(m.ContentRating, b.user.MaxContentRating) {
+			if !titleAllowedByRating(&m, b.user.MaxContentRating) {
 				continue
 			}
 			fit, _ := b.fit(&m)
@@ -1201,7 +1200,7 @@ func (b *builder) genTrakt() []*candRow {
 		var items []candItem
 		for _, t := range wl {
 			ws := b.statuses[t.Key]
-			if ws.ViewCount > 0 || !contentrating.Allowed(t.ContentRating, b.user.MaxContentRating) {
+			if ws.ViewCount > 0 || !titleAllowedByRating(&t, b.user.MaxContentRating) {
 				continue
 			}
 			items = append(items, candItem{t: t, base: rankScore(len(items), len(wl)), qual: quality(&t), reason: "On your Trakt watchlist"})

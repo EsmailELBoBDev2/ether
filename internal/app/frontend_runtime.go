@@ -252,6 +252,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 			MachineID:    currentCfg.Server.MachineIdentifier,
 			FriendlyName: currentCfg.Server.FriendlyName,
 			Version:      plextv.DefaultServerVersion,
+			EtherVersion: updater.Version,
 			Platform:     plexPlatform(),
 		}
 		ownerSub := func() (bool, []string) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -18,6 +19,9 @@ var configSections = map[string]string{
 	"posters":      "posters",
 	"plexservers":  "plexServers",
 	"availability": "availability",
+	"downloads":    "downloads",
+	"extras":       "extras",
+	"personalize":  "personalize",
 	"markers":      "markers", "server": "server", "plex": "plex", "usenet": "usenet", "indexers": "indexers",
 	"cache": "cache", "catalog": "catalog", "resolver": "resolver", "quality": "quality",
 	"transcode": "transcode", "trakt": "trakt", "simkl": "simkl", "opensubtitles": "openSubtitles",
@@ -32,18 +36,30 @@ func (h *Handler) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// saveConfig validates and persists next (secrets already unredacted),
-// preserving identity fields the UI must never rotate accidentally.
-func (h *Handler) saveConfig(next, prev config.Config, plexFields map[string]json.RawMessage, rollPosters bool) ([]FieldError, error) {
-	config.AssignRuleIDs(&next.Quality)
-	errs := ValidateConfig(next)
-	if h.deps.ValidateExtra != nil {
-		errs = append(errs, h.deps.ValidateExtra(next)...)
-	}
-	if len(errs) > 0 {
-		return errs, nil
-	}
+var errConfigValidation = errors.New("invalid configuration")
+
+// saveConfig builds and validates the candidate against the same snapshot it
+// replaces. Cluster conflict retries call prepare again with the latest state.
+func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []FieldError, error), plexFields map[string]json.RawMessage, bumpPosters func(config.Config, config.Config) bool) ([]FieldError, error) {
+	var errs []FieldError
 	err := h.deps.Config.Update(func(c *config.Config) error {
+		prev := *c
+		next, prepareErrs, err := prepare(prev)
+		if err != nil {
+			return err
+		}
+		errs = prepareErrs
+		if len(errs) == 0 {
+			config.AssignRuleIDs(&next.Quality)
+			errs = ValidateConfig(next)
+			if h.deps.ValidateExtra != nil {
+				errs = append(errs, h.deps.ValidateExtra(next)...)
+			}
+		}
+		if len(errs) > 0 {
+			return errConfigValidation
+		}
+		rollPosters := bumpPosters(next, prev)
 		keepMachine, keepClient := c.Server.MachineIdentifier, c.Plex.ClientIdentifier
 		livePlex := c.Plex
 		// An omitted field or a redacted token represents no identity edit.
@@ -97,6 +113,9 @@ func (h *Handler) saveConfig(next, prev config.Config, plexFields map[string]jso
 		}
 		return nil
 	})
+	if errors.Is(err, errConfigValidation) {
+		return errs, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -141,14 +160,14 @@ func postersEqual(a, b config.Posters) bool {
 }
 
 func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
-	prev := h.deps.Config.Get()
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
 	if err != nil || len(body) > maxBodyBytes || len(body) == 0 {
 		writeError(w, http.StatusBadRequest, "bad_json", "could not read request body")
 		return
 	}
-	var next config.Config
-	if err := strictDecode(body, &next); err != nil {
+	var submitted config.Config
+	document := body
+	if err := strictDecode(body, &submitted); err != nil {
 		// Accept the {"config": {...}} envelope the GET returns.
 		var env struct {
 			Config config.Config `json:"config"`
@@ -157,7 +176,7 @@ func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "bad_json", err.Error())
 			return
 		}
-		next = env.Config
+		document = nil
 	}
 	// A full document may come from an older client that does not know the
 	// claim field. Only an explicit false is an instruction to unclaim.
@@ -173,13 +192,11 @@ func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusBadRequest, "bad_json", err.Error())
 				return
 			}
+			document = envelope
 			fields = nil
 			_ = json.Unmarshal(envelope, &fields)
 			break
 		}
-	}
-	if _, present := fields["plexServers"]; !present {
-		next.PlexServers = prev.PlexServers
 	}
 	var plexRaw json.RawMessage
 	hasPlex := false
@@ -201,23 +218,37 @@ func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !present {
-		next.Plex.Claimed = prev.Plex.Claimed
+	hasCache, hasPlexServers := false, false
+	for field := range fields {
+		hasCache = hasCache || strings.EqualFold(field, "cache")
+		hasPlexServers = hasPlexServers || strings.EqualFold(field, "plexServers")
 	}
-	next, perrs := UnredactConfig(next, prev)
-	if len(perrs) > 0 {
-		writeValidationError(w, perrs)
-		return
-	}
-	next.Availability.ApplyMode()
-	// GET returns the effective cache policy; a document without "cache"
-	// keeps the stored node-local and shared policies untouched.
-	if _, present := fields["cache"]; present {
-		next.SetCachePolicy(next.Cache)
-	} else {
-		next.Cache, next.SharedCache = prev.Cache, prev.SharedCache
-	}
-	errs, err := h.saveConfig(next, prev, identityFields(plexRaw), !postersEqual(next.Posters, prev.Posters))
+	errs, err := h.saveConfig(func(prev config.Config) (config.Config, []FieldError, error) {
+		var candidate config.Config
+		if len(document) != 0 {
+			if err := json.Unmarshal(document, &candidate); err != nil {
+				return config.Config{}, nil, err
+			}
+		}
+		if !hasPlexServers {
+			candidate.PlexServers = prev.PlexServers
+		}
+		if !present {
+			candidate.Plex.Claimed = prev.Plex.Claimed
+		}
+		candidate, errs := UnredactConfig(candidate, prev)
+		candidate.Availability.ApplyMode()
+		// GET returns effective cache settings. An omitted cache policy
+		// preserves the node-local and shared policies at commit time.
+		if hasCache {
+			candidate.SetCachePolicy(candidate.Cache)
+		} else {
+			candidate.Cache, candidate.SharedCache = prev.Cache, prev.SharedCache
+		}
+		return candidate, errs, nil
+	}, identityFields(plexRaw), func(next, prev config.Config) bool {
+		return !postersEqual(next.Posters, prev.Posters)
+	})
 	switch {
 	case err != nil:
 		h.log.Error("admin: save config", "err", err)
@@ -295,21 +326,51 @@ func (h *Handler) handlePutSection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	prev := h.deps.Config.Get()
+	var identity map[string]json.RawMessage
+	if field == "plex" {
+		identity = identityFields(body)
+	}
+	var badSection *configSectionInputError
+	errs, err := h.saveConfig(func(prev config.Config) (config.Config, []FieldError, error) {
+		next, fieldErrors, err := mergeConfigSection(prev, field, body)
+		badSection = nil
+		errors.As(err, &badSection)
+		return next, fieldErrors, err
+	}, identity, func(_, _ config.Config) bool { return field == "posters" })
+	switch {
+	case badSection != nil:
+		writeError(w, http.StatusBadRequest, "bad_json", badSection.Error())
+	case err != nil:
+		h.log.Error("admin: save config section", "section", field, "err", err)
+		writeError(w, http.StatusInternalServerError, "save_failed", "could not save configuration")
+	case len(errs) > 0:
+		writeValidationError(w, errs)
+	default:
+		raw, _ := json.Marshal(effectiveRedacted(h.deps.Config.Get()))
+		var out map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &out)
+		writeJSON(w, http.StatusOK, map[string]any{"section": field, "value": json.RawMessage(out[field])})
+	}
+}
+
+type configSectionInputError struct{ error }
+
+func mergeConfigSection(prev config.Config, field string, body []byte) (config.Config, []FieldError, error) {
 	// Merge onto the redacted config: a stored secret the patch leaves out
 	// then comes back as a placeholder and is restored only if still bound
 	// to its destination (UnredactConfig), so a patch that repoints an
 	// endpoint cannot carry the old secret along by omitting it.
-	prevRaw, _ := json.Marshal(effectiveRedacted(prev))
+	prevRaw, err := json.Marshal(effectiveRedacted(prev))
+	if err != nil {
+		return config.Config{}, nil, err
+	}
 	var all map[string]json.RawMessage
 	if err := json.Unmarshal(prevRaw, &all); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "could not encode config")
-		return
+		return config.Config{}, nil, err
 	}
 	merged, err := mergeSection(all[field], body)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_json", err.Error())
-		return
+		return config.Config{}, nil, &configSectionInputError{err}
 	}
 	if field == "quality" {
 		merged = mergeQualitySync(all[field], merged)
@@ -318,8 +379,7 @@ func (h *Handler) handlePutSection(w http.ResponseWriter, r *http.Request) {
 	mergedAll, _ := json.Marshal(all)
 	var next config.Config
 	if err := json.Unmarshal(mergedAll, &next); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_json", "section value does not match the config schema: "+err.Error())
-		return
+		return config.Config{}, nil, &configSectionInputError{fmt.Errorf("section value does not match the config schema: %w", err)}
 	}
 	if field == "catalog" {
 		var edit struct {
@@ -333,8 +393,7 @@ func (h *Handler) handlePutSection(w http.ResponseWriter, r *http.Request) {
 	}
 	next, perrs := UnredactConfig(next, prev)
 	if len(perrs) > 0 {
-		writeValidationError(w, perrs)
-		return
+		return config.Config{}, perrs, nil
 	}
 	if field == "availability" {
 		next.Availability.ApplyMode()
@@ -342,25 +401,9 @@ func (h *Handler) handlePutSection(w http.ResponseWriter, r *http.Request) {
 	if field == "cache" {
 		next.SetCachePolicy(next.Cache)
 	} else {
-		next.Cache = prev.Cache
+		next.Cache, next.SharedCache = prev.Cache, prev.SharedCache
 	}
-	var identity map[string]json.RawMessage
-	if field == "plex" {
-		identity = identityFields(body)
-	}
-	errs, err := h.saveConfig(next, prev, identity, field == "posters")
-	switch {
-	case err != nil:
-		h.log.Error("admin: save config section", "section", field, "err", err)
-		writeError(w, http.StatusInternalServerError, "save_failed", "could not save configuration")
-	case len(errs) > 0:
-		writeValidationError(w, errs)
-	default:
-		raw, _ := json.Marshal(effectiveRedacted(h.deps.Config.Get()))
-		var out map[string]json.RawMessage
-		_ = json.Unmarshal(raw, &out)
-		writeJSON(w, http.StatusOK, map[string]any{"section": field, "value": json.RawMessage(out[field])})
-	}
+	return next, nil, nil
 }
 
 // Reject null and duplicate spellings: JSON null decoded into a bool would

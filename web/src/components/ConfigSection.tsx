@@ -90,8 +90,7 @@ export function ConfigSection({
   /** Key in config.json, e.g. "cache" or "openSubtitles". */
   configKey: string;
   /**
-   * `/config/<endpoint>` for sections the server saves on their own; omit to
-   * save the whole config (sections this UI has no dedicated endpoint for).
+   * `/config/<endpoint>` when the route uses a different spelling than configKey.
    */
   endpoint?: string;
   /** Field groups built by the caller. Prefer schemaId for served schemas. */
@@ -144,19 +143,7 @@ export function ConfigSection({
     try {
       // Send only the keys this form shows: the server merges a section patch onto
       // the stored value, so another form editing the same section is never undone.
-      if (endpoint) await api.putSection(endpoint, pickShown(draft, groups));
-      else {
-        // Merge only this form's keys into the live section: another form on
-        // the page may have just saved the same section. The live `cache` is
-        // the effective (possibly shared) policy, so it is only sent back by
-        // the cache form itself; the server keeps the stored one otherwise.
-        const live = (await api.getConfig()) as unknown as Obj;
-        const { cache: _effectiveCache, ...rest } = live;
-        await api.putConfig({
-          ...rest,
-          [configKey]: { ...asObj(live[configKey]), ...pickShown(draft, groups) },
-        } as unknown as EtherConfig);
-      }
+      await api.putSection(endpoint ?? configKey, pickShown(draft, groups));
       toast.success(t("Settings saved"), { description: label });
       await config.reload();
       void refreshDashboard();

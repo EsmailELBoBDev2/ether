@@ -1516,6 +1516,9 @@ export function DeviceCapabilities() {
                       cell: (item) => {
                         const parts = [
                           item.row.platform,
+                          item.row.model && !sameText(item.row.model, item.row.device)
+                            ? item.row.model
+                            : "",
                           item.row.app || t("Unknown"),
                           item.row.device && item.row.device !== item.row.name
                             ? item.row.device

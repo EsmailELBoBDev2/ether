@@ -538,10 +538,14 @@ func TestPlayingPingKeepsSessionAlive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, query, body, want string }{
-		{"query", "?playSessionId=abc", "", "abc"},
-		{"body fallback", "", `{"PlaySessionId":"def","PositionTicks":123}`, "def"},
-		{"query takes precedence", "?PlaySessionId=abc", `{"PlaySessionId":"def"}`, "abc"},
+	for _, tc := range []struct {
+		name, query, body, want string
+		status                  int
+	}{
+		{"query", "?playSessionId=abc", "", "abc", http.StatusNoContent},
+		{"body fallback", "", `{"PlaySessionId":"def","PositionTicks":123}`, "def", http.StatusNoContent},
+		{"query takes precedence", "?PlaySessionId=abc", `{"PlaySessionId":"def"}`, "abc", http.StatusNoContent},
+		{"missing session", "", "", "", http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kept = ""
@@ -549,7 +553,7 @@ func TestPlayingPingKeepsSessionAlive(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/Sessions/Playing/Ping"+tc.query, strings.NewReader(tc.body))
 			r.Header.Set("X-Emby-Token", "grant")
 			inst.Handler().ServeHTTP(w, r)
-			if w.Code != http.StatusNoContent || kept != tc.want || reports != 0 {
+			if w.Code != tc.status || kept != tc.want || reports != 0 {
 				t.Fatalf("ping status=%d kept=%q reports=%d", w.Code, kept, reports)
 			}
 		})

@@ -1371,11 +1371,13 @@ func (i *instance) playingPing(w http.ResponseWriter, r *http.Request) {
 		}
 		id = body.PlaySessionId
 	}
-	if id != "" {
-		access := frontend.SessionAccess{Viewer: v, Device: device(r), Protocol: i.protocol}
-		// The playback manager owns the timeout. A late ping is harmless.
-		_ = i.host.Sessions.KeepAlive(r.Context(), access, id)
+	if strings.TrimSpace(id) == "" {
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+		return
 	}
+	access := frontend.SessionAccess{Viewer: v, Device: device(r), Protocol: i.protocol}
+	// A late ping is harmless. The playback manager owns the timeout.
+	_ = i.host.Sessions.KeepAlive(r.Context(), access, id)
 	w.WriteHeader(http.StatusNoContent)
 }
 

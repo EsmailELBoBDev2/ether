@@ -399,6 +399,19 @@ separately. Plex watchlist changes stay in Ether: Ether does not write to
 plex.tv, and a subsequent Plex watchlist sync can restore an item removed in
 Ether. Remove it in Plex as well if you do not want it restored.
 
+## Import viewing progress from Trakt
+
+Enable Trakt under **Integrations**, then link the viewer under **Viewers ›
+Sign-in & devices › Connected accounts**. Under **Trakt**, choose the viewing
+progress direction. **Trakt → Ether** imports from Trakt, **Ether → Trakt** sends from Ether,
+and **Both** enables both directions. The direction applies to watch history and
+resume points. Watchlist sync has its own settings.
+
+Ether checks when the viewer uses a playback app. Use **Check Trakt now** to request
+a check from the console. The check runs independently of playback and
+matches movies and episodes already in Ether by their external IDs. Review
+titles Ether could not match in the Trakt section.
+
 ## Organise your Home
 
 Movies, TV and Home put populated **Continue Watching** first, followed by

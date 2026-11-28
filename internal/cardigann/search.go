@@ -667,6 +667,7 @@ func (r *Runner) searchPath(ctx context.Context, p SearchPath, v vars, reserve R
 			return nil, fmt.Errorf("%s: search redirected to a magnet link", r.def.Name)
 		}
 		next := req
+		next.anonymous = resp.anonymous
 		next.url, next.method, next.form, next.raw, next.follow = resp.location, http.MethodGet, nil, "", true
 		if resp, err = r.http.do(ctx, next); err != nil {
 			return nil, err

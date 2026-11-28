@@ -90,7 +90,7 @@ func newRunner(def *Definition, o runnerOptions) (*Runner, error) {
 	if r.id == "" {
 		r.id = def.ID
 	}
-	r.http = newHTTPSession(def, o.HTTPClient, o.FlareURL, o.Logger)
+	r.http = newHTTPSession(def, site, o.HTTPClient, o.FlareURL, o.Logger)
 	r.http.hosts = o.HostLimiter
 	return r, nil
 }

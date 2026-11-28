@@ -854,6 +854,7 @@ func (qs *appQualityRulesService) QualityRules(ctx context.Context, includeDevic
 						Product:    d.App,
 						Platform:   d.Platform,
 						Device:     d.Device,
+						Model:      d.Model,
 						DeviceName: d.Name,
 					}
 					name := firstNonEmptyStr(d.Name, d.App, d.Device, d.ClientIdentifier)
@@ -906,6 +907,7 @@ func (qs *appQualityRulesService) ExplainQuality(ctx context.Context, req builti
 					Product:  d.App,
 					Platform: d.Platform,
 					Device:   d.Device,
+					Model:    d.Model,
 				}
 				return true
 			}

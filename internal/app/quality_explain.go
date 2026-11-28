@@ -146,6 +146,7 @@ func (a *App) handleQualityDevices(w http.ResponseWriter, r *http.Request) {
 					Product:    d.App,
 					Platform:   d.Platform,
 					Device:     d.Device,
+					Model:      d.Model,
 					DeviceName: d.Name,
 				}
 				name := strings.TrimSpace(d.Name)
@@ -210,7 +211,7 @@ func (a *App) handleQualitySummary(w http.ResponseWriter, r *http.Request) {
 		if seen, err := a.seenPlaybackDevices(r.Context()); err == nil {
 			for _, d := range seen {
 				if d.ClientIdentifier == device.Value {
-					id := clientreg.Identity{Product: d.App, Platform: d.Platform, Device: d.Device, DeviceName: d.Name}
+					id := clientreg.Identity{Product: d.App, Platform: d.Platform, Device: d.Device, DeviceName: d.Name, Model: d.Model}
 					device.ClientGroup = clientreg.Class(id)
 					device.ClientType = clientreg.DeviceType(id)
 					device.ClientApp = clientreg.AppFor("", id)
@@ -219,6 +220,7 @@ func (a *App) handleQualitySummary(w http.ResponseWriter, r *http.Request) {
 						Product:    d.App,
 						Platform:   d.Platform,
 						Device:     d.Device,
+						Model:      d.Model,
 						DeviceName: d.Name,
 					}
 					break
@@ -452,7 +454,7 @@ func (a *App) qualityClientByID(ctx context.Context, id string) (client qualityC
 			want := strings.TrimPrefix(id, "client:")
 			for _, d := range seen {
 				if d.ClientIdentifier == want {
-					return qualityClient{ID: d.ClientIdentifier, Name: d.Name, Product: d.App, Platform: d.Platform, Device: d.Device}, d.ClientIdentifier, true
+					return qualityClient{ID: d.ClientIdentifier, Name: d.Name, Product: d.App, Platform: d.Platform, Device: d.Device, Model: d.Model}, d.ClientIdentifier, true
 				}
 			}
 		}

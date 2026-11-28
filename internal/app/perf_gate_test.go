@@ -56,7 +56,9 @@ func TestPerformanceGate(t *testing.T) {
 	if mode == "" {
 		t.Skip("set " + PerfGateEnv + "=1 (or -args -perf-gate=1) to run the library-scale performance gate (docs/performance.md)")
 	}
-	if mode == "1" {
+	if mode == "matrix" {
+		// The full route-by-configuration matrix is on demand only, never
+		// in CI (docs/performance.md).
 		testPerformanceMatrix(t)
 		return
 	}

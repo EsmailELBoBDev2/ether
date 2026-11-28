@@ -146,8 +146,9 @@ forward proxy (`HTTPS_PROXY`) that refuses every other host.
 
 ## Configuration matrix
 
-Run the matrix on an isolated local App with the fixture cache on the scratch
-volume. Set the Music source to a local checkout of the hosted Music plugin.
+The matrix runs on demand only, never in CI. Run it with
+`ETHER_PERF_GATE=matrix` on an isolated local App with the fixture cache on the
+scratch volume. CI's `ETHER_PERF_GATE=1` runs the library-scale gate. Set the Music source to a local checkout of the hosted Music plugin.
 The gate loads that checkout with network permission revoked, seeds artists,
 albums and tracks, and reads the Subsonic method list from its dispatcher.
 A full or Subsonic-selected run fails before replay if the checkout is missing
@@ -155,7 +156,7 @@ or the adapter cannot be installed and mounted.
 
 ```sh
 mkdir -p "$HOME/.scratch/tmp/ether-perf"
-ETHER_PERF_GATE=1 \
+ETHER_PERF_GATE=matrix \
 ETHER_PERF_GATE_FIXTURES="$HOME/.scratch/tmp/ether-perf" \
 ETHER_PERF_GATE_MUSIC_SOURCE="/path/to/ether-plugin-music" \
 ETHER_PERF_GATE_REPORT="$PWD/perf-matrix-report.md" \
@@ -637,6 +638,6 @@ answers in about 350 ms warm (2 statements), and `get_series` in about 14 ms.
 Before this, every request encoded the library itself and hit the gate's 15 s
 client cap on CI.
 
-Reproduce with `ETHER_PERF_GATE=1 ETHER_PERF_GATE_CLIENTS=xtream go test ./internal/app -run 'TestPerformanceGate$'`.
+Reproduce with `ETHER_PERF_GATE=matrix ETHER_PERF_GATE_CLIENTS=xtream go test ./internal/app -run 'TestPerformanceGate$'`.
 The semantics are covered by `TestXtreamListingNeverServesStaleVisibility` and
 `TestListingLifecycle`.

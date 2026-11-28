@@ -48,6 +48,12 @@ CREATE TABLE trakt_progress_echo (
 );
 CREATE INDEX trakt_progress_unmatched ON trakt_progress_item(user_id, section, trakt_id) WHERE rating_key=0;
 `)
+	store.Register("trakt", 6, `
+ALTER TABLE trakt_progress_cursor ADD COLUMN overlap_digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE trakt_progress_cursor ADD COLUMN audit_attempted BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE trakt_progress_cursor ADD COLUMN audit_pending INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE trakt_progress_item ADD COLUMN observed BIGINT NOT NULL DEFAULT 0;
+`)
 	store.RegisterViewerTable("trakt", "trakt_progress_cursor", "user_id", store.ViewerMergeDrop)
 	store.RegisterViewerTable("trakt", "trakt_progress_item", "user_id", store.ViewerMergeDrop)
 	store.RegisterViewerTable("trakt", "trakt_progress_echo", "user_id", store.ViewerMergeDrop)

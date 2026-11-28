@@ -2,7 +2,9 @@ package trakt
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,11 +41,16 @@ func (s progressSection) path() string {
 	return "history/" + s.media
 }
 
+const progressAuditInterval = time.Hour
+
 type historyCursor struct {
-	activity int64
-	observed int64
-	head     int64
-	total    int
+	activity       int64
+	observed       int64 // last complete snapshot
+	head           int64
+	total          int
+	overlapDigest  string
+	auditAttempted int64
+	auditPending   bool
 }
 
 type progressImport struct {
@@ -90,10 +97,7 @@ func (c *Client) checkProgress(ctx context.Context, userID int64, manual bool) (
 	}
 	var sectionErr error
 	for _, section := range sections {
-		if section.activity.IsZero() {
-			continue
-		}
-		n, err := imp.readSection(ctx, section, now)
+		n, err := imp.readSection(ctx, section, now, manual)
 		imported += n
 		if err != nil {
 			sectionErr = errors.Join(sectionErr, fmt.Errorf("%s: %w", section.path(), err))
@@ -174,6 +178,7 @@ type remoteItem struct {
 	title    string
 	at       int64
 	progress float64
+	observed int64
 }
 
 func (imp *progressImport) liveClock(ctx context.Context, key core.RatingKey) time.Time {
@@ -186,21 +191,39 @@ func (imp *progressImport) liveClock(ctx context.Context, key core.RatingKey) ti
 	return imp.playing[key]
 }
 
-func (imp *progressImport) readSection(ctx context.Context, section progressSection, observed time.Time) (int, error) {
+func (imp *progressImport) readSection(ctx context.Context, section progressSection, observed time.Time, manual bool) (int, error) {
 	db, path := imp.client.db, section.path()
 	var prior historyCursor
-	err := db.QueryRowContext(ctx, `SELECT activity,observed,head,total FROM trakt_progress_cursor WHERE user_id=? AND section=?`,
-		imp.userID, path).Scan(&prior.activity, &prior.observed, &prior.head, &prior.total)
+	var pending int
+	err := db.QueryRowContext(ctx, `SELECT activity,observed,head,total,overlap_digest,audit_attempted,audit_pending
+		FROM trakt_progress_cursor WHERE user_id=? AND section=?`, imp.userID, path).
+		Scan(&prior.activity, &prior.observed, &prior.head, &prior.total, &prior.overlapDigest, &prior.auditAttempted, &pending)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
-	if prior.activity >= section.activity.UnixNano() {
+	prior.auditPending = pending != 0
+	lastAudit := time.Unix(0, max(prior.observed, prior.auditAttempted))
+	audit := !manual && prior.observed != 0 && (section.playback || prior.auditPending) &&
+		!observed.Before(lastAudit.Add(progressAuditInterval))
+	activity := prior.activity
+	if !section.activity.IsZero() {
+		activity = max(activity, section.activity.UnixNano())
+	}
+	if !audit && activity == prior.activity {
 		return 0, nil
 	}
-	remote, head, total, full, err := imp.fetchSection(ctx, section, prior)
+	if audit {
+		// Persist the attempt before contacting Trakt. Failed snapshots and
+		// process restarts must still respect the hourly audit interval.
+		if err := imp.markAudit(ctx, path, observed); err != nil {
+			return 0, err
+		}
+	}
+	snapshot, err := imp.fetchSection(ctx, section, prior, audit)
 	if err != nil {
 		return 0, err
 	}
+	remote, full := snapshot.items, snapshot.full
 	old, err := imp.previousItems(ctx, path, remote, full)
 	if err != nil {
 		return 0, err
@@ -226,7 +249,7 @@ func (imp *progressImport) readSection(ctx context.Context, section progressSect
 		if err != nil {
 			return imported, err
 		}
-		cur := remoteItem{title: label, at: at.UnixNano(), progress: item.Progress}
+		cur := remoteItem{title: label, at: at.UnixNano(), progress: item.Progress, observed: observed.UnixNano()}
 		if title != nil {
 			cur.key = title.Key
 			present[cur.key] = true
@@ -244,11 +267,15 @@ func (imp *progressImport) readSection(ctx context.Context, section progressSect
 	}
 
 	if full && prior.observed != 0 {
+		removedAt := section.activity
+		if activity == prior.activity {
+			removedAt = observed
+		}
 		for _, item := range old {
 			if item.key == 0 || present[item.key] {
 				continue
 			}
-			n, err := imp.removeItem(ctx, section, item.key, time.Unix(0, prior.observed))
+			n, err := imp.removeItem(ctx, section, item.key, removedAt, time.Unix(0, max(prior.observed, item.observed)))
 			imported += n
 			if err != nil {
 				return imported, err
@@ -270,76 +297,151 @@ func (imp *progressImport) readSection(ctx context.Context, section progressSect
 		}
 	}
 	for id, item := range changed {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO trakt_progress_item(user_id,section,trakt_id,rating_key,title,event_at,progress)
-			VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,section,trakt_id) DO UPDATE SET rating_key=excluded.rating_key,
-			title=excluded.title,event_at=excluded.event_at,progress=excluded.progress`, imp.userID, path, id, item.key, item.title, item.at, item.progress); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO trakt_progress_item(user_id,section,trakt_id,rating_key,title,event_at,progress,observed)
+			VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(user_id,section,trakt_id) DO UPDATE SET rating_key=excluded.rating_key,
+			title=excluded.title,event_at=excluded.event_at,progress=excluded.progress,observed=excluded.observed`,
+			imp.userID, path, id, item.key, item.title, item.at, item.progress, item.observed); err != nil {
 			return imported, err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO trakt_progress_cursor(user_id,section,activity,observed,head,total) VALUES(?,?,?,?,?,?)
-		ON CONFLICT(user_id,section) DO UPDATE SET activity=excluded.activity,observed=excluded.observed,head=excluded.head,total=excluded.total`,
-		imp.userID, path, section.activity.UnixNano(), observed.UnixNano(), head, total)
+	lastFull := prior.observed
+	if full {
+		lastFull = observed.UnixNano()
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO trakt_progress_cursor(user_id,section,activity,observed,head,total,overlap_digest,audit_pending)
+		VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(user_id,section) DO UPDATE SET activity=excluded.activity,observed=excluded.observed,
+		head=excluded.head,total=excluded.total,overlap_digest=excluded.overlap_digest,audit_pending=excluded.audit_pending`,
+		imp.userID, path, activity, lastFull, snapshot.head, snapshot.total, snapshot.overlapDigest, boolInt(!full))
 	if err != nil {
 		return imported, err
 	}
 	return imported, tx.Commit()
 }
 
-// History is newest first. A prefix ending at the previous head, with a
-// matching increase in Trakt's item count, is an append. Otherwise read the
-// remaining pages: only a complete snapshot can prove an item was removed.
-// Playback always uses a complete snapshot of just the changed media type.
-func (imp *progressImport) fetchSection(ctx context.Context, section progressSection, prior historyCursor) (map[int64]progressItem, int64, int, bool, error) {
-	const limit = 250
-	items := make(map[int64]progressItem)
+func (imp *progressImport) markAudit(ctx context.Context, path string, observed time.Time) error {
+	tx, err := imp.client.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := imp.guard(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE trakt_progress_cursor SET audit_attempted=? WHERE user_id=? AND section=?`,
+		observed.UnixNano(), imp.userID, path); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+const (
+	progressPageSize      = 250
+	historyOverlap        = progressPageSize
+	historySnapshotPages  = 100
+	playbackSnapshotPages = 20
+)
+
+type progressSnapshot struct {
+	items         map[int64]progressItem
+	head          int64
+	total         int
+	full          bool
+	overlapDigest string
+}
+
+func historyDigest(items []progressItem, media string) string {
+	digest := sha256.New()
+	for _, item := range items {
+		_, _ = fmt.Fprintf(digest, "%d:%d:%d\n", item.ID, item.mediaID(media), item.Watched.UnixNano())
+	}
+	return hex.EncodeToString(digest.Sum(nil))
+}
+
+// Validate the overlap before using the append shortcut. A matching count and
+// head alone can hide compensating edits. A matching window proves only that
+// window, so active viewers also reconcile the unverified tail periodically.
+// Only a complete snapshot is allowed to remove missing items.
+func (imp *progressImport) fetchSection(ctx context.Context, section progressSection, prior historyCursor, audit bool) (progressSnapshot, error) {
+	snapshot := progressSnapshot{items: make(map[int64]progressItem)}
 	seen := make(map[int64]struct{})
-	var head int64
+	var window []progressItem
+	var overlap []progressItem
+	overlapSize := min(historyOverlap, prior.total)
+	tryAppend := !section.playback && !audit && prior.overlapDigest != "" && overlapSize > 0
+	maxPages := historySnapshotPages
+	if section.playback {
+		maxPages = playbackSnapshotPages
+	}
 	count, total := 0, -1
 	for page := 1; ; page++ {
+		if page > maxPages {
+			return progressSnapshot{}, errors.New("trakt: progress snapshot exceeds page limit")
+		}
 		var batch []progressItem
-		h, err := imp.get(ctx, fmt.Sprintf("%s?page=%d&limit=%d", section.path(), page, limit), &batch)
+		h, err := imp.get(ctx, fmt.Sprintf("%s?page=%d&limit=%d", section.path(), page, progressPageSize), &batch)
 		if err != nil {
-			return nil, 0, 0, false, err
+			return progressSnapshot{}, err
 		}
-		if batch == nil {
-			return nil, 0, 0, false, errors.New("trakt: missing progress snapshot")
+		if batch == nil || len(batch) > progressPageSize {
+			return progressSnapshot{}, errors.New("trakt: invalid progress snapshot page")
 		}
-		if page == 1 {
-			if n, err := strconv.Atoi(h.Get("X-Pagination-Item-Count")); err == nil {
-				total = n
+		if n, err := strconv.Atoi(h.Get("X-Pagination-Item-Count")); err == nil {
+			if page > 1 && total >= 0 && n != total {
+				return progressSnapshot{}, errors.New("trakt: progress snapshot changed during pagination")
 			}
-			if len(batch) > 0 {
-				head = batch[0].ID
-			}
+			total = n
 		}
+		var overlapMatched bool
 		for _, item := range batch {
 			if _, duplicate := seen[item.ID]; duplicate {
-				return nil, 0, 0, false, errors.New("trakt: progress snapshot changed during pagination")
+				return progressSnapshot{}, errors.New("trakt: progress snapshot changed during pagination")
 			}
 			seen[item.ID] = struct{}{}
-			if !section.playback && prior.head > 0 && item.ID == prior.head && count > 0 && total == prior.total+count {
-				return items, head, total, false, nil
-			}
-			count++
 			id, at := item.mediaID(section.media), item.Watched
 			if section.playback {
 				at = item.Paused
 			}
 			if id <= 0 || item.ID <= 0 || at.IsZero() || math.IsNaN(item.Progress) || item.Progress < 0 || item.Progress > 100 {
-				return nil, 0, 0, false, errors.New("trakt: invalid progress item")
+				return progressSnapshot{}, errors.New("trakt: invalid progress item")
 			}
-			if _, exists := items[id]; !exists {
-				items[id] = item
+			if count == 0 {
+				snapshot.head = item.ID
+			}
+			if !section.playback && len(window) < historyOverlap {
+				window = append(window, item)
+			}
+			if tryAppend && (len(overlap) > 0 || item.ID == prior.head && count > 0 && total == prior.total+count) {
+				overlap = append(overlap, item)
+				if len(overlap) == overlapSize {
+					overlapMatched = historyDigest(overlap, section.media) == prior.overlapDigest
+					tryAppend = false
+				}
+			}
+			count++
+			if _, exists := snapshot.items[id]; !exists {
+				snapshot.items[id] = item
 			}
 		}
 		last, _ := strconv.Atoi(h.Get("X-Pagination-Page-Count"))
-		if len(batch) == 0 || last > 0 && page >= last || last == 0 && len(batch) < limit {
+		if total >= 0 && count > total || len(batch) == 0 && page < last {
+			return progressSnapshot{}, errors.New("trakt: progress snapshot changed during pagination")
+		}
+		if len(batch) == 0 || last > 0 && page >= last || last == 0 && (len(batch) < progressPageSize || count == total) {
 			if total >= 0 && count != total {
-				return nil, 0, 0, false, errors.New("trakt: progress snapshot changed during pagination")
+				return progressSnapshot{}, errors.New("trakt: progress snapshot changed during pagination")
 			}
-			return items, head, count, true, nil
+			snapshot.full, snapshot.total = true, count
+			break
+		}
+		if overlapMatched {
+			snapshot.total = total
+			break
 		}
 	}
+	if !section.playback {
+		snapshot.overlapDigest = historyDigest(window, section.media)
+	}
+	return snapshot, nil
 }
 
 func (it progressItem) mediaID(media string) int64 {
@@ -352,11 +454,11 @@ func (it progressItem) mediaID(media string) int64 {
 func (imp *progressImport) previousItems(ctx context.Context, path string, remote map[int64]progressItem, full bool) (map[int64]remoteItem, error) {
 	db := imp.client.db
 	old := make(map[int64]remoteItem)
-	const query = `SELECT trakt_id,rating_key,title,event_at,progress FROM trakt_progress_item WHERE user_id=? AND section=?`
+	const query = `SELECT trakt_id,rating_key,title,event_at,progress,observed FROM trakt_progress_item WHERE user_id=? AND section=?`
 	if !full {
 		for id := range remote {
 			var it remoteItem
-			err := db.QueryRowContext(ctx, query+` AND trakt_id=?`, imp.userID, path, id).Scan(&id, &it.key, &it.title, &it.at, &it.progress)
+			err := db.QueryRowContext(ctx, query+` AND trakt_id=?`, imp.userID, path, id).Scan(&id, &it.key, &it.title, &it.at, &it.progress, &it.observed)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
@@ -375,7 +477,7 @@ func (imp *progressImport) previousItems(ctx context.Context, path string, remot
 	for rows.Next() {
 		var id int64
 		var it remoteItem
-		if err := rows.Scan(&id, &it.key, &it.title, &it.at, &it.progress); err != nil {
+		if err := rows.Scan(&id, &it.key, &it.title, &it.at, &it.progress, &it.observed); err != nil {
 			return nil, err
 		}
 		old[id] = it

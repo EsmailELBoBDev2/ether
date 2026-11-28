@@ -54,6 +54,15 @@ func TestTraktProgressImport(t *testing.T) {
 	first := movie(11, 1, start.Add(10*time.Second), false, 0)
 	older := movie(10, 2, old, false, 0)
 	newest := movie(12, 3, start.Add(2*time.Minute), false, 0)
+	backdated := movie(13, 8, old.Add(-time.Minute), false, 0)
+	// Repeat plays span three pages without growing the local catalogue.
+	longHistory := []progressItem{newest}
+	for i := range 2 * progressPageSize {
+		longHistory = append(longHistory, movie(int64(100+i), 1, start.Add(110*time.Second-time.Duration(i)*time.Millisecond), false, 0))
+	}
+	longHistory = append(longHistory, movie(1000, 9, start.Add(time.Minute), false, 0))
+	editedHistory := append([]progressItem{movie(1001, 3, start.Add(90*time.Minute), false, 0)}, longHistory[:len(longHistory)-1]...)
+	editedHistory = append(editedHistory, backdated)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		respond := func(value any) { _ = json.NewEncoder(w).Encode(value) }
 		p := phase.Load()
@@ -63,8 +72,10 @@ func TestTraktProgressImport(t *testing.T) {
 			if p >= 2 {
 				watched = start.Add(3 * time.Minute)
 			}
-			if p == 3 {
-				watched, paused = start.Add(35*time.Minute), start.Add(35*time.Minute)
+			if p == 5 {
+				watched = start.Add(85 * time.Minute)
+			} else if p > 5 {
+				watched = start.Add(95 * time.Minute)
 			}
 			respond(progressActivities{Movies: activityTimes{Watched: watched, Paused: paused}})
 		case "/sync/history/movies":
@@ -76,9 +87,26 @@ func TestTraktProgressImport(t *testing.T) {
 				w.Header().Set("X-Pagination-Item-Count", "3")
 				w.Header().Set("X-Pagination-Page-Count", "2")
 				respond([]progressItem{newest, first})
-			case p == 3:
-				w.Header().Set("X-Pagination-Item-Count", "2")
-				respond([]progressItem{newest, first})
+			case p == 2 && r.URL.Query().Get("page") == "2":
+				// The net count and old head alone suggest a pure append.
+				w.Header().Set("X-Pagination-Item-Count", "3")
+				w.Header().Set("X-Pagination-Page-Count", "2")
+				respond([]progressItem{backdated})
+			case p >= 5:
+				items := longHistory
+				if p > 5 {
+					items = editedHistory
+				}
+				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+				offset := (page - 1) * progressPageSize
+				if page < 1 || offset >= len(items) || p == 6 && page > 2 {
+					t.Errorf("unexpected history page %d in phase %d", page, p)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("X-Pagination-Item-Count", strconv.Itoa(len(items)))
+				w.Header().Set("X-Pagination-Page-Count", strconv.Itoa((len(items)+progressPageSize-1)/progressPageSize))
+				respond(items[offset:min(offset+progressPageSize, len(items))])
 			default:
 				t.Errorf("history read outside its changed prefix in phase %d", p)
 				w.WriteHeader(http.StatusBadRequest)
@@ -93,7 +121,7 @@ func TestTraktProgressImport(t *testing.T) {
 					movie(24, 99, old, true, 50),
 					movie(25, 7, old, true, 50),
 				})
-			case 3:
+			case 3, 7:
 				respond([]progressItem{})
 			default:
 				t.Errorf("untouched playback fetched in phase %d", p)
@@ -145,7 +173,13 @@ func TestTraktProgressImport(t *testing.T) {
 		t.Helper()
 		phase.Store(p)
 		now = start.Add(time.Duration(p+1) * 10 * time.Minute)
-		if err := c.checkProgress(ctx, 1, true); err != nil {
+		if p >= 3 {
+			now = start.Add(time.Duration(p-2)*10*time.Minute + time.Hour)
+		}
+		if p == 7 {
+			now = start.Add(150 * time.Minute)
+		}
+		if err := c.checkProgress(ctx, 1, p < 3); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -162,8 +196,8 @@ func TestTraktProgressImport(t *testing.T) {
 	}
 	check(1)
 	check(2)
-	if status(3).ViewCount == 0 {
-		t.Fatal("incremental history did not apply the new play")
+	if status(3).ViewCount == 0 || status(8).ViewCount == 0 || status(2).ViewCount != 0 {
+		t.Fatal("history reconciliation missed the new head, older deletion, or backdated addition")
 	}
 	unsub()
 	if err := st.Progress(ctx, 1, core.MovieKey(5), 45*time.Minute, 100*time.Minute, "paused"); err != nil {
@@ -171,11 +205,21 @@ func TestTraktProgressImport(t *testing.T) {
 	}
 	defer c.SubscribeTo(st)()
 	check(3)
+	check(4) // Same paused_at. The successful hourly read must not repeat yet.
 	if status(5).ViewOffset != 45*time.Minute {
 		t.Fatal("a disappeared playback entry erased local activity since the previous snapshot")
 	}
-	if status(2).ViewCount != 0 || status(6).ViewOffset != 0 {
-		t.Fatal("remote history and playback removals did not clear state")
+	if status(6).ViewOffset != 0 {
+		t.Fatal("hourly playback reconciliation missed a removal with unchanged paused_at")
+	}
+	check(5)
+	check(6)
+	if status(9).ViewCount == 0 {
+		t.Fatal("the bounded overlap should defer evaluation of an older play to the audit")
+	}
+	check(7)
+	if status(9).ViewCount != 0 {
+		t.Fatal("the audit missed a deletion beyond an otherwise matching overlap")
 	}
 	if len(c.queue) != 0 || importQueueCount(t, c) != 0 {
 		t.Fatal("imported account changes were queued for upload")

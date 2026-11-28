@@ -142,15 +142,15 @@ func (imp *progressImport) applyItem(ctx context.Context, section progressSectio
 	return progressApplied(s.ApplyRemotePlayback(ctx, imp.userID, title.Key, offset, duration, item.Paused, time.Time{}))
 }
 
-func (imp *progressImport) removeItem(ctx context.Context, section progressSection, key core.RatingKey, previous time.Time) (int, error) {
+func (imp *progressImport) removeItem(ctx context.Context, section progressSection, key core.RatingKey, removedAt, previous time.Time) (int, error) {
 	s := imp.client.progressState
 	if section.playback {
 		if imp.liveClock(ctx, key).After(previous) {
 			return 0, nil
 		}
-		return progressApplied(s.ApplyRemotePlayback(ctx, imp.userID, key, 0, 0, section.activity, previous))
+		return progressApplied(s.ApplyRemotePlayback(ctx, imp.userID, key, 0, 0, removedAt, previous))
 	}
-	return progressApplied(s.RemoveRemoteWatch(ctx, imp.userID, key, section.activity, previous))
+	return progressApplied(s.RemoveRemoteWatch(ctx, imp.userID, key, removedAt, previous))
 }
 
 func progressApplied(err error) (int, error) {

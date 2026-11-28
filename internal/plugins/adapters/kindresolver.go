@@ -813,24 +813,47 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 	itemDur := extractItemDuration(item, rec.Decl)
 	nowUnix := r.now().Unix()
 	type entry struct {
-		rel     core.Release
-		variant core.ReleaseVariant
+		variant   core.ReleaseVariant
+		source    core.PlayableSource
+		localPath string
 	}
 	entries := make([]entry, 0, len(sources))
 	seen := make(map[string]bool, len(sources))
+	rejectedLocal := false
 	for _, src := range sources {
 		if src.ExpiresAt > 0 && nowUnix >= src.ExpiresAt {
 			continue
+		}
+		var localPath string
+		if strings.EqualFold(strings.TrimSpace(src.Pattern), kindstream.PatternFile) {
+			local := &StreamSources{mgr: r.mgr}
+			resolved, fi, err := local.validateLocalFile(ctx, rec.PluginID, src.Path)
+			if errors.Is(err, plugins.ErrPermissionDenied) {
+				rejectedLocal = true
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			localPath = resolved
+			src.Size = fi.Size()
 		}
 		rel := playableSourceRelease(src, item.Title)
 		if rel.ID == "" || seen[rel.ID] {
 			continue
 		}
 		seen[rel.ID] = true
-		entries = append(entries, entry{
-			rel:     rel,
-			variant: r.kindVariantFor(src, rel, item.Title, itemDur),
-		})
+		variant := r.kindVariantFor(src, rel, item.Title, itemDur)
+		if localPath != "" {
+			if info, ok := r.cachedSourceProbe(rec.PluginID, src, "", src.Size); ok {
+				variant.Info = info
+			}
+			labelLocalKindVariant(&variant)
+		}
+		entries = append(entries, entry{variant: variant, source: src, localPath: localPath})
+	}
+	if rejectedLocal {
+		r.invalidateLocalCandidates(ctx, item.Ref, partIdx)
 	}
 	if len(entries) == 0 {
 		return nil, nil
@@ -842,7 +865,7 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 		title := r.projectedTitle(ctx, item, rec, lib)
 		rels := make([]core.Release, len(entries))
 		for i, e := range entries {
-			rels[i] = e.rel
+			rels[i] = e.variant.Release
 		}
 		if idx, _ := r.resolver.MatchViewerChoice(viewer.ID, title, rels); idx >= 0 {
 			autoIdx = idx
@@ -850,7 +873,23 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 		}
 	}
 
-	autoEntry := entries[autoIdx].variant
+	// An interactive version request can read the selected local file's
+	// header when playback hasn't recorded its dimensions yet.
+	pick := &entries[autoIdx]
+	if pick.localPath != "" && pick.variant.Info.Estimated && allowResolve &&
+		!core.LocalResponse(ctx) && !speculative && !core.IsBackgroundCheck(ctx) {
+		local := &StreamSources{mgr: r.mgr}
+		if f, err := local.openGrantedLocalFile(ctx, rec.PluginID, pick.localPath); err == nil {
+			bs := &kindLocalFile{File: f, size: pick.source.Size, mime: pick.source.MIME}
+			info, err := r.probeOpenByteSource(ctx, rec.PluginID, pick.source, "", bs)
+			_ = bs.Close()
+			if err == nil && info != nil {
+				pick.variant.Info = *info
+				labelLocalKindVariant(&pick.variant)
+			}
+		}
+	}
+	autoEntry := pick.variant
 	autoLabel := "Auto"
 	if lbl := strings.TrimSpace(autoEntry.Label); lbl != "" {
 		autoLabel = "Auto · " + lbl
@@ -882,6 +921,25 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 		variants[len(variants)-1] = entries[autoIdx].variant
 	}
 	return variants, nil
+}
+
+// labelLocalKindVariant uses the selected file's name and actual picture
+// dimensions instead of the plugin's release label.
+func labelLocalKindVariant(v *core.ReleaseVariant) {
+	info := &v.Release.Info
+	if video := v.Info.Video(); video != nil && !v.Info.Estimated {
+		info.Height = core.ResolutionTier(video.Width, video.Height)
+		info.VideoCodec = video.Codec
+		info.DolbyVision = video.DolbyVision
+		info.HDR10 = video.ColorTransfer == "smpte2084" || video.ColorTransfer == "arib-std-b67"
+	}
+	v.Label = v.Release.Name
+	if info.Height > 0 {
+		v.Label = core.ResolutionLabel(0, info.Height)
+		if source := core.SourceLabel(info.Source); source != "" {
+			v.Label += " " + source
+		}
+	}
 }
 
 // kindVariantFor projects one plugin /resolve source into a ReleaseVariant
@@ -2790,11 +2848,14 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 		OpenFile: func(ctx context.Context, src core.PlayableSource) (kindstream.ByteSource, error) {
 			s := &StreamSources{mgr: r.mgr}
 			resolved, _, err := s.validateLocalFile(ctx, rec.PluginID, src.Path)
-			if err != nil {
-				return nil, err
+			var f *os.File
+			if err == nil {
+				f, err = s.openGrantedLocalFile(ctx, rec.PluginID, resolved)
 			}
-			f, err := s.openGrantedLocalFile(ctx, rec.PluginID, resolved)
 			if err != nil {
+				if errors.Is(err, plugins.ErrPermissionDenied) || errors.Is(err, os.ErrNotExist) {
+					r.invalidateLocalCandidates(ctx, item.Ref, partIdx)
+				}
 				return nil, err
 			}
 			info, err := f.Stat()
@@ -3372,6 +3433,13 @@ func (r *KindResolver) cachedCandidates(fk resolveFlightKey) ([]core.PlayableSou
 	return slices.Clone(entry.sources), true
 }
 
+func (r *KindResolver) invalidateLocalCandidates(ctx context.Context, ref core.ItemRef, partIdx *int) {
+	r.deleteCandidates(flightKeyForItem(ref, partIdx))
+	if r.items != nil {
+		_ = r.items.InvalidateExactResolution(ctx, ref, partIdx)
+	}
+}
+
 func (r *KindResolver) deleteCandidates(fk resolveFlightKey) {
 	if r == nil {
 		return
@@ -3698,13 +3766,25 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 	if len(resolvedParts) > 0 && partIdx == nil && r.items != nil {
 		_, _ = r.items.SaveParts(ctx, item.Ref, resolvedParts, "resolve")
 	}
+	var rejectedFile error
+	sources := resolved.Sources[:0]
 	for _, src := range resolved.Sources {
-		if strings.EqualFold(strings.TrimSpace(src.Pattern), "file") {
-			s := &StreamSources{mgr: r.mgr}
-			if _, _, err := s.validateLocalFile(ctx, rec.PluginID, src.Path); err != nil {
+		if strings.EqualFold(strings.TrimSpace(src.Pattern), kindstream.PatternFile) {
+			local := &StreamSources{mgr: r.mgr}
+			_, _, err := local.validateLocalFile(ctx, rec.PluginID, src.Path)
+			if errors.Is(err, plugins.ErrPermissionDenied) {
+				rejectedFile = err
+				continue
+			}
+			if err != nil {
 				return kindResolveResult{}, err
 			}
 		}
+		sources = append(sources, src)
+	}
+	resolved.Sources = sources
+	if len(resolved.Sources) == 0 && rejectedFile != nil {
+		return kindResolveResult{}, errors.Join(core.ErrSourceUnavailable, rejectedFile)
 	}
 	if len(resolved.Sources) == 0 {
 		return r.emptyKindResolve(ctx, rec.PluginID, item, partIdx, fk, searchState, len(exclude) > 0, resp.Body)
@@ -4069,12 +4149,17 @@ func playableSourceRelease(src core.PlayableSource, defaultTitle string) core.Re
 	}
 	sum := sha256.Sum256([]byte(seed))
 	name := firstNonEmpty(src.Label, defaultTitle, "kind-stream")
+	parseName := firstNonEmpty(src.Label, src.Path, src.URL)
+	if strings.EqualFold(strings.TrimSpace(src.Pattern), kindstream.PatternFile) {
+		name = filepath.Base(strings.TrimSpace(src.Path))
+		parseName = name
+	}
 	return core.Release{
 		ID:       "kind:src:" + hex.EncodeToString(sum[:8]),
 		Name:     name,
 		Protocol: core.ProtocolHTTP,
 		Size:     src.Size,
-		Info:     releaseparse.Parse(firstNonEmpty(src.Label, src.Path, src.URL)),
+		Info:     releaseparse.Parse(parseName),
 	}
 }
 

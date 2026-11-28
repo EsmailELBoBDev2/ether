@@ -2087,10 +2087,11 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 				return s.transcoder().Decide(ps.Info, caps, opts)
 			}
 		}
-		videoOK := !(ps.Info.Video() != nil && caps.EffectiveAlwaysEncodeVideo()) && (dec.VideoCodec == "" || frontend.SegmentedVideoCopyOK(caps, dec.VideoCodec))
+		videoOK := !(ps.Info.Video() != nil && caps.EffectiveAlwaysEncodeVideo()) && (dec.VideoCodec == "" || frontend.HLSVideoCopyOK(caps, dec.VideoCodec))
 		audioOK := dec.AudioCodec == "" || frontend.SegmentedAudioCopyOK(caps, dec.AudioCodec)
 		if !videoOK || !audioOK {
 			opts := entry.opts
+			opts.Protocol = frontend.ProtocolHLS
 			opts.DirectPlay = false
 			opts.DirectStream = videoOK
 			return s.transcoder().Decide(ps.Info, caps, opts)

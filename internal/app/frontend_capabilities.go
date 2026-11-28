@@ -46,7 +46,7 @@ func (s surfaceCapabilities) Build(ctx context.Context, req frontend.CapabilityR
 	if !s.policy.NativePlaybackCapabilities {
 		declared = playbackFloor(declared, overrides)
 	} else {
-		if transcode.PlaybackDefaultsFor(declared.Product, declared.Platform, declared.Device, declared.DeviceName, "", declared.Version, overrides).AlwaysEncodeVideo {
+		if transcode.PlaybackDefaultsForClient(declared, overrides).AlwaysEncodeVideo {
 			declared.AlwaysEncodeVideo = true
 		}
 	}
@@ -59,7 +59,7 @@ func (s surfaceCapabilities) Build(ctx context.Context, req frontend.CapabilityR
 		// profiles from the client declaration.
 		declared.DVProfiles = policy.DolbyVisionProfiles
 		declared.DVProfilesExplicit = declared.DVProfiles != nil && len(declared.DVProfiles) == 0
-		if transcode.PlaybackDefaultsFor(declared.Product, declared.Platform, declared.Device, declared.DeviceName, "", declared.Version, overrides).DolbyVisionOff {
+		if transcode.PlaybackDefaultsForClient(declared, overrides).DolbyVisionOff {
 			declared.DolbyVision = false
 			declared.DolbyVisionBaseOnly = true
 		}
@@ -175,7 +175,7 @@ func playbackFloor(declared core.ClientCaps, overrides []core.ClientCapabilityOv
 	if device == "" {
 		device = declared.DeviceName
 	}
-	defaults := transcode.PlaybackDefaultsFor(declared.Product, declared.Platform, declared.Device, declared.DeviceName, "", declared.Version, overrides)
+	defaults := transcode.PlaybackDefaultsForClient(declared, overrides)
 	if defaults.AlwaysEncodeVideo {
 		declared.AlwaysEncodeVideo = true
 	}

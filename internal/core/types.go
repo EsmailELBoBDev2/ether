@@ -701,7 +701,12 @@ func FilterOutSurroundAudio(codecs []string) []string {
 	return kept
 }
 
-func (c ClientCaps) SupportsVideo(codec string) bool { return contains(c.VideoCodecs, codec) }
+func (c ClientCaps) SupportsVideo(codec string) bool {
+	if codec == "av1" || codec == "av01" {
+		return contains(c.VideoCodecs, "av1") || contains(c.VideoCodecs, "av01")
+	}
+	return contains(c.VideoCodecs, codec)
+}
 
 // EffectiveAlwaysEncodeVideo reports whether the app compatibility override
 // forcing video encoding applies to this request. "No video transcoding" takes

@@ -460,6 +460,19 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 		}
 	}
 	rule = extendDeviceProfile(rule, pr.ProfileExtra)
+	// Named profiles describe older devices. Carry model-backed AV1 into
+	// a supported file container while keeping the profile's other limits.
+	if v := ps.Info.Video(); v != nil && normalizeCodec(v.Codec) == "av1" &&
+		p.caps.SupportsVideo("av1") && p.caps.SupportsContainer(ps.Info.Container) &&
+		(ps.Info.Container == "mp4" || ps.Info.Container == "mkv") {
+		for i := range rule.direct {
+			direct := &rule.direct[i]
+			if direct.video != "" && profileContains(direct.container, ps.Info.Container) &&
+				!profileContains(direct.video, "av1") {
+				direct.video += ",av1"
+			}
+		}
+	}
 	if p.caps.ConvertSurroundAudio {
 		for i := range rule.direct {
 			rule.direct[i].audio = strings.Join(frontend.FilterOutSurroundAudio(splitList(rule.direct[i].audio)), ",")

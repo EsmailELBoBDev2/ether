@@ -3866,6 +3866,12 @@ func (s *Service) InvalidatePartResolution(ctx context.Context, ref core.ItemRef
 	if partIdx == nil {
 		return s.InvalidateResolution(ctx, ref)
 	}
+	return s.InvalidateExactResolution(ctx, ref, partIdx)
+}
+
+// InvalidateExactResolution removes only the cached resolution for the supplied
+// item or part, leaving all other parts of the item alone.
+func (s *Service) InvalidateExactResolution(ctx context.Context, ref core.ItemRef, partIdx *int) error {
 	_, err := s.db.ExecContext(ctx,
 		`DELETE FROM plugin_resolutions WHERE item_ref = ?`,
 		resolutionStorageKey(ref, partIdx))

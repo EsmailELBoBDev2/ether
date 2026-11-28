@@ -2092,7 +2092,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           matchedViewerId: 0,
           plexUsername: "morganr",
           plexRelation: "home",
-          plexSources: ["home", "pms_share"],
+          plexSources: ["home", "managed_home", "pms_share"],
         },
         {
           serverId: 1,
@@ -6524,14 +6524,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
     if (seg[0] === "viewers" && seg[1] === "import-plex" && seg[2] === "all" && method === "POST") {
       const results = mockPlexCandidateServers.flatMap((srv) =>
         srv.accounts.map((acct) => {
-          if (acct.matchedViewerId) {
+          if (acct.matchedViewerId || acct.plexSources?.includes("managed_home")) {
             return {
               id: acct.matchedViewerId,
               name: acct.accountName,
               serverId: acct.serverId,
               accountId: acct.accountId,
               status: "skipped",
-              reason: "already_mapped",
+              reason: acct.matchedViewerId ? "already_mapped" : "ineligible_plex_account",
               sharedPlex: false,
             };
           }

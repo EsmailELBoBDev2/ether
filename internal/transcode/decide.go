@@ -860,6 +860,10 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		d.Reason = strings.Join(parts, "; ")
 		return d
 	}
+	// Roku supports AV1 files and DASH, but its HLS player cannot copy AV1.
+	if v != nil && opts.Protocol == core.ProtocolHLS && rokuRejectsHLSVideo(caps, v.Codec) {
+		videoIssues = append(videoIssues, "Roku HLS does not support AV1")
+	}
 	// Segmented Matroska cannot copy TrueHD/MLP. Some players also stall
 	// on other audio their streaming target lists:
 	// Plex for Android phones on copied E-AC-3, Google TV sticks on DTS
@@ -1208,6 +1212,16 @@ func SegmentedVideoCopyOK(caps core.ClientCaps, codec string) bool {
 		return false
 	}
 	return len(caps.TranscodeVideoCodecs) == 0 || slices.Contains(caps.TranscodeVideoCodecs, codec)
+}
+
+func rokuRejectsHLSVideo(caps core.ClientCaps, codec string) bool {
+	return (codec == "av1" || codec == "av01") &&
+		(strings.EqualFold(caps.Platform, "Roku") || strings.Contains(strings.ToLower(caps.Product), "roku"))
+}
+
+// HLSVideoCopyOK also checks codecs that a client supports only in files or DASH.
+func HLSVideoCopyOK(caps core.ClientCaps, codec string) bool {
+	return SegmentedVideoCopyOK(caps, codec) && !rokuRejectsHLSVideo(caps, codec)
 }
 
 // SegmentedAudioCopyOK reports whether codec may be copied into this

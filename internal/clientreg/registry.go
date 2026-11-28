@@ -26,7 +26,7 @@ var registryJSON []byte
 // identifier (such as X-Plex-Device); DeviceName is the user-visible name
 // (such as X-Plex-Device-Name or Jellyfin's Device/X-Emby-Device-Name).
 type Identity struct {
-	Product, Platform, Device, DeviceName, Model, Version string
+	Product, Platform, PlatformVersion, Device, DeviceName, Model, Version string
 }
 
 // Result is one resolved registry record after presets, patches and overrides.
@@ -225,10 +225,11 @@ type definition struct {
 	Quirks              []string `json:"quirks"`
 	// Class is the kind of device a policy or playback record describes:
 	// "tv", "mobile" or "computer" (rule device groups).
-	Class       string `json:"class"`
-	PatchHeight *int   `json:"patchHeight"`
-	PatchHDR10  *bool  `json:"patchHdr10"`
-	Match       Match  `json:"match"`
+	Class         string   `json:"class"`
+	PatchAddVideo []string `json:"patchAddVideo"`
+	PatchHeight   *int     `json:"patchHeight"`
+	PatchHDR10    *bool    `json:"patchHdr10"`
+	Match         Match    `json:"match"`
 }
 
 // Match is one rule. A leaf compares Field. All, Any and None combine rules.
@@ -347,6 +348,8 @@ func fieldValue(id Identity, name string) string {
 		return id.Product
 	case "platform":
 		return id.Platform
+	case "platformversion":
+		return id.PlatformVersion
 	case "device":
 		return id.Device
 	case "model":
@@ -498,6 +501,11 @@ func Playback(id Identity, overrides []core.ClientCapabilityOverride) Result {
 			base.Video = slices.DeleteFunc(base.Video, func(codec string) bool {
 				return !slices.Contains(d.Video, codec)
 			})
+		}
+		for _, codec := range d.PatchAddVideo {
+			if !slices.Contains(base.Video, codec) {
+				base.Video = append(base.Video, codec)
+			}
 		}
 		if d.PatchHeight != nil {
 			base.MaxHeight = *d.PatchHeight

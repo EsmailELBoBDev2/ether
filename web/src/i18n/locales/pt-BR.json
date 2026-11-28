@@ -742,6 +742,7 @@
   "m_0226aef86209ed": "Abrir login do plex.tv",
   "m_02273feb202083": "Plex mais tarde",
   "m_02285198d5f455": "Mapear a porta automaticamente (UPnP)",
+  "m_0228663e703e0c": "Adiciona uma ferramenta: {tool}",
   "m_0228876e08de48": "O Jellyfin mostra Favoritos primeiro; seus grupos viram tags de canais.",
   "m_0229f3ebb5c5f4": "IntroDB",
   "m_022ac34b13be42": "Aclamados que você ainda não viu",
@@ -1873,6 +1874,7 @@
   "m_0551eae506dab3": "Ordem dos episódios salva",
   "m_0552c6ffcc22ae": "Informe um nome.",
   "m_0552fdeb4cbe9b": "Abra a página de login do Plex",
+  "m_05530bab922ad5": "Adiciona um recurso: {capability}",
   "m_05540c1a70a266": "Todos os espectadores veem as mesmas fileiras. O Ether não adiciona nenhuma, e uma fileira sem nada para mostrar é pulada.",
   "m_05540d691b35bf": "Cole a chave de API do MDBList deste espectador das MDBList Preferences. Ela é armazenada criptografada e enviada somente ao MDBList.",
   "m_0554ee071cc108": "Enviar o relatório semanal por e-mail",
@@ -10874,6 +10876,7 @@
   "m_1efb260fb4c650": "Omitir títulos já exibidos no Início",
   "m_1efc6504b15cf8": "Concluindo as solicitações em andamento…",
   "m_1efcfa369c8f3f": "Agrupe itens em categorias navegáveis como gênero, estúdio, década ou assunto.",
+  "m_1eff405f44bb78": "Aumenta o limite de {limit} para {value}",
   "m_1efffbc50076c6": "Executar",
   "m_1f0022e1e428ab": "Pushover",
   "m_1f010a3512751c": {

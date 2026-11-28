@@ -730,6 +730,7 @@
   "m_0226aef86209ed": "plex.tv-Anmeldung öffnen",
   "m_02273feb202083": "Plex später",
   "m_02285198d5f455": "Port automatisch zuordnen (UPnP)",
+  "m_0228663e703e0c": "Fügt ein Werkzeug hinzu: {tool}",
   "m_0228876e08de48": "Jellyfin zeigt Favoriten zuerst; Ihre Gruppen werden zu Kanal-Tags.",
   "m_0229f3ebb5c5f4": "IntroDB",
   "m_022ac34b13be42": "Gefeiert und noch ungesehen",
@@ -1834,6 +1835,7 @@
   "m_0551eae506dab3": "Episodenreihenfolge gespeichert",
   "m_0552c6ffcc22ae": "Gib einen Namen ein.",
   "m_0552fdeb4cbe9b": "Plex-Anmeldeseite öffnen",
+  "m_05530bab922ad5": "Fügt eine Funktion hinzu: {capability}",
   "m_05540c1a70a266": "Alle Zuschauer bekommen dieselben Reihen. Ether ergänzt keine, und eine Reihe ohne Inhalt wird übersprungen.",
   "m_05540d691b35bf": "Füge den MDBList-API-Schlüssel dieses Zuschauers aus den MDBList Preferences ein. Er wird verschlüsselt gespeichert und nur an MDBList gesendet.",
   "m_0554ee071cc108": "Wochenbericht per E-Mail senden",
@@ -10620,6 +10622,7 @@
   "m_1efb260fb4c650": "Titel von der Startseite auslassen",
   "m_1efc6504b15cf8": "Laufende Anfragen werden abgeschlossen…",
   "m_1efcfa369c8f3f": "Gruppiere Einträge in durchsuchbare Kategorien wie Genre, Studio, Jahrzehnt oder Thema.",
+  "m_1eff405f44bb78": "Erhöht das Limit für {limit} auf {value}",
   "m_1efffbc50076c6": "Ausführen",
   "m_1f0022e1e428ab": "Pushover",
   "m_1f010a3512751c": {

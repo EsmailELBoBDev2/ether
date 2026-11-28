@@ -742,6 +742,7 @@
   "m_0226aef86209ed": "Ouvrir la connexion plex.tv",
   "m_02273feb202083": "Plex plus tard",
   "m_02285198d5f455": "Rediriger le port automatiquement (UPnP)",
+  "m_0228663e703e0c": "Ajoute un outil : {tool}",
   "m_0228876e08de48": "Jellyfin affiche d’abord les Favoris ; vos groupes deviennent des étiquettes de chaînes.",
   "m_0229f3ebb5c5f4": "IntroDB",
   "m_022ac34b13be42": "Acclamés et encore inédits pour vous",
@@ -1873,6 +1874,7 @@
   "m_0551eae506dab3": "Ordre des épisodes enregistré",
   "m_0552c6ffcc22ae": "Saisissez un nom.",
   "m_0552fdeb4cbe9b": "Ouvrir la page de connexion Plex",
+  "m_05530bab922ad5": "Ajoute une fonctionnalité : {capability}",
   "m_05540c1a70a266": "Tous les spectateurs voient les mêmes rangées. Ether n'en ajoute aucune, et une rangée sans contenu est ignorée.",
   "m_05540d691b35bf": "Collez la clé API MDBList de ce spectateur depuis MDBList Preferences. Elle est stockée chiffrée et envoyée uniquement à MDBList.",
   "m_0554ee071cc108": "Envoyer le rapport hebdomadaire par e-mail",
@@ -10870,6 +10872,7 @@
   "m_1efb260fb4c650": "Ignorer les titres déjà affichés sur l’accueil",
   "m_1efc6504b15cf8": "Fin des requêtes en cours…",
   "m_1efcfa369c8f3f": "Regroupez les éléments par genre, studio, décennie ou sujet.",
+  "m_1eff405f44bb78": "Augmente la limite pour {limit} à {value}",
   "m_1efffbc50076c6": "Lancer",
   "m_1f0022e1e428ab": "Pushover",
   "m_1f010a3512751c": {

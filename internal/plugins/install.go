@@ -338,7 +338,10 @@ func readPkg(pkg []byte) (json.RawMessage, map[string][]byte, error) {
 	var total int64
 	for _, f := range zr.File {
 		name := strings.TrimPrefix(f.Name, "./")
-		if f.FileInfo().IsDir() || unsafePath(name) || strings.HasPrefix(name, "__MACOSX") {
+		if unsafePath(name) {
+			return nil, nil, fmt.Errorf("plugins: unsafe package path %q", name)
+		}
+		if f.FileInfo().IsDir() || strings.HasPrefix(name, "__MACOSX/") {
 			continue
 		}
 		if _, exists := files[name]; exists {
@@ -636,7 +639,7 @@ func (m *Manager) PreviewInstall(ctx context.Context, src Source) (*Preview, err
 	if cur, err := m.store.record(ctx, man.ID); err == nil {
 		p.AlreadyInstalled = true
 		p.InstalledVersion = cur.Version
-		p.AddedPermissions = PermissionDiff(cur.Manifest, man)
+		p.AddedPermissions = m.permissionDiff(cur.Manifest, man)
 	}
 	return p, nil
 }
@@ -761,7 +764,7 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 				return Record{}, fmt.Errorf("plugins: version %s is older than the installed %s; use rollback", man.Version, cur.Version)
 			}
 		}
-		added := PermissionDiff(cur.Manifest, man)
+		added := m.permissionDiff(cur.Manifest, man)
 		if len(added) > 0 && !opts.AcceptAddedPermissions {
 			return Record{}, &PermissionIncreaseError{Added: added}
 		}
@@ -969,7 +972,7 @@ func (m *Manager) CheckUpdate(ctx context.Context, id string) (*Preview, bool, e
 	if CompareSemVer(p.Manifest.Version, r.Version) <= 0 {
 		return p, false, nil
 	}
-	added := PermissionDiff(r.Manifest, p.Manifest)
+	added := m.permissionDiff(r.Manifest, p.Manifest)
 	if r.AutoUpdate && r.Verified && len(added) == 0 {
 		if _, err := m.Install(ctx, p, InstallOptions{AutoUpdate: r.AutoUpdate, Shadow: r.Shadow}); err == nil {
 			return p, true, nil
@@ -1486,6 +1489,7 @@ func catalogueReviewDiff(reviewed CatalogueArtifact, man Manifest) []string {
 	approved := Manifest{Ether: &EtherBlock{Permissions: reviewed.Permissions, Capabilities: reviewed.Capabilities}}
 	if man.Ether != nil {
 		approved.Ether.Contributes = man.Ether.Contributes
+		approved.Ether.Runtime = man.Ether.Runtime
 	}
 	return PermissionDiff(approved, man)
 }

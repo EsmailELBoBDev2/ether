@@ -730,6 +730,7 @@
   "m_0226aef86209ed": "Åbn plex.tv-login",
   "m_02273feb202083": "Plex senere",
   "m_02285198d5f455": "Videresend porten automatisk (UPnP)",
+  "m_0228663e703e0c": "Tilføjer et værktøj: {tool}",
   "m_0228876e08de48": "Jellyfin viser Favoritter først; dine grupper bliver til kanaltags.",
   "m_0229f3ebb5c5f4": "IntroDB",
   "m_022ac34b13be42": "Anmelderrost og uset",
@@ -1834,6 +1835,7 @@
   "m_0551eae506dab3": "Episoderækkefølge gemt",
   "m_0552c6ffcc22ae": "Angiv et navn.",
   "m_0552fdeb4cbe9b": "Åbn Plex-loginsiden",
+  "m_05530bab922ad5": "Tilføjer en funktion: {capability}",
   "m_05540c1a70a266": "Alle seere får de samme rækker. Ether tilføjer ingen, og en række uden indhold springes over.",
   "m_05540d691b35bf": "Indsæt denne seers MDBList-API-nøgle fra MDBList Preferences. Den gemmes krypteret og sendes kun til MDBList.",
   "m_0554ee071cc108": "Send den ugentlige rapport på e-mail",
@@ -10620,6 +10622,7 @@
   "m_1efb260fb4c650": "Spring titler, der allerede vises på Hjem, over",
   "m_1efc6504b15cf8": "Afslutter igangværende forespørgsler…",
   "m_1efcfa369c8f3f": "Gruppér elementer i overskuelige grupper som genre, studie, årti eller emne.",
+  "m_1eff405f44bb78": "Hæver grænsen for {limit} til {value}",
   "m_1efffbc50076c6": "Kør",
   "m_1f0022e1e428ab": "Pushover",
   "m_1f010a3512751c": {

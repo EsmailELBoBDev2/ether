@@ -730,6 +730,7 @@
   "m_0226aef86209ed": "plex.tv oturum açmayı aç",
   "m_02273feb202083": "Plex daha sonra",
   "m_02285198d5f455": "Bağlantı noktasını otomatik eşle (UPnP)",
+  "m_0228663e703e0c": "Bir araç ekler: {tool}",
   "m_0228876e08de48": "Jellyfin önce Favorileri gösterir; gruplarınız kanal etiketlerine dönüşür.",
   "m_0229f3ebb5c5f4": "IntroDB",
   "m_022ac34b13be42": "Beğenilen ama henüz izlemedikleriniz",
@@ -1834,6 +1835,7 @@
   "m_0551eae506dab3": "Bölüm sırası kaydedildi",
   "m_0552c6ffcc22ae": "Bir ad girin.",
   "m_0552fdeb4cbe9b": "Plex oturum açma sayfasını aç",
+  "m_05530bab922ad5": "Bir özellik ekler: {capability}",
   "m_05540c1a70a266": "Her izleyici aynı satırları görür. Ether hiç satır eklemez ve gösterecek bir şeyi olmayan satır atlanır.",
   "m_05540d691b35bf": "Bu izleyicinin MDBList API anahtarını MDBList Preferences'tan yapıştırın. Şifreli olarak saklanır ve yalnızca MDBList'e gönderilir.",
   "m_0554ee071cc108": "Haftalık raporu e-postayla gönder",
@@ -10608,6 +10610,7 @@
   "m_1efb260fb4c650": "Ana Sayfa'da gösterilen başlıkları atla",
   "m_1efc6504b15cf8": "Devam eden istekler tamamlanıyor…",
   "m_1efcfa369c8f3f": "Öğeleri tür, stüdyo, on yıl veya konu gibi göz atılabilir gruplara ayırın.",
+  "m_1eff405f44bb78": "{limit} sınırını {value} değerine yükseltir",
   "m_1efffbc50076c6": "Çalıştır",
   "m_1f0022e1e428ab": "Pushover",
   "m_1f010a3512751c": {

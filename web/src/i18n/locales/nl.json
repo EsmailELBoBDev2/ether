@@ -730,6 +730,7 @@
   "m_0226aef86209ed": "plex.tv-inlogpagina openen",
   "m_02273feb202083": "Plex daarna",
   "m_02285198d5f455": "De poort automatisch toewijzen (UPnP)",
+  "m_0228663e703e0c": "Voegt een hulpmiddel toe: {tool}",
   "m_0228876e08de48": "Jellyfin toont eerst Favorieten; je groepen worden zendertags.",
   "m_0229f3ebb5c5f4": "IntroDB",
   "m_022ac34b13be42": "Geprezen en nog niet gezien",
@@ -1834,6 +1835,7 @@
   "m_0551eae506dab3": "Afleveringsvolgorde opgeslagen",
   "m_0552c6ffcc22ae": "Voer een naam in.",
   "m_0552fdeb4cbe9b": "Open de Plex-inlogpagina",
+  "m_05530bab922ad5": "Voegt een functie toe: {capability}",
   "m_05540c1a70a266": "Elke kijker krijgt dezelfde rijen. Ether voegt er geen toe, en een rij zonder inhoud wordt overgeslagen.",
   "m_05540d691b35bf": "Plak de MDBList-API-sleutel van deze kijker uit MDBList Preferences. Deze wordt versleuteld opgeslagen en alleen naar MDBList verzonden.",
   "m_0554ee071cc108": "Het wekelijks rapport e-mailen",
@@ -10620,6 +10622,7 @@
   "m_1efb260fb4c650": "Sla titels over die al op Home staan",
   "m_1efc6504b15cf8": "Lopende verzoeken afronden…",
   "m_1efcfa369c8f3f": "Groepeer items in overzichtelijke groepen zoals genre, studio, decennium of onderwerp.",
+  "m_1eff405f44bb78": "Verhoogt de limiet voor {limit} naar {value}",
   "m_1efffbc50076c6": "Uitvoeren",
   "m_1f0022e1e428ab": "Pushover",
   "m_1f010a3512751c": {

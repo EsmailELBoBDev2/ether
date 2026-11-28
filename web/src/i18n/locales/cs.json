@@ -754,6 +754,7 @@
   "m_0226aef86209ed": "Otevřít přihlášení plex.tv",
   "m_02273feb202083": "Plex později",
   "m_02285198d5f455": "Namapovat port automaticky (UPnP)",
+  "m_0228663e703e0c": "Přidává nástroj: {tool}",
   "m_0228876e08de48": "Jellyfin zobrazuje nejprve Oblíbené; vaše skupiny se stanou štítky kanálů.",
   "m_0229f3ebb5c5f4": "IntroDB",
   "m_022ac34b13be42": "Oceňované a dosud neviděné",
@@ -1912,6 +1913,7 @@
   "m_0551eae506dab3": "Pořadí epizod uloženo",
   "m_0552c6ffcc22ae": "Zadejte název.",
   "m_0552fdeb4cbe9b": "Otevřít přihlašovací stránku Plexu",
+  "m_05530bab922ad5": "Přidává funkci: {capability}",
   "m_05540c1a70a266": "Všichni diváci vidí stejné řady. Ether žádné nepřidává a řada bez obsahu se přeskočí.",
   "m_05540d691b35bf": "Vložte klíč API MDBList tohoto diváka z MDBList Preferences. Je uložen šifrovaně a odeslán pouze do MDBList.",
   "m_0554ee071cc108": "Posílat týdenní report e-mailem",
@@ -11131,6 +11133,7 @@
   "m_1efb260fb4c650": "Vynechat tituly ze stránky Domů",
   "m_1efc6504b15cf8": "Dokončování probíhajících požadavků…",
   "m_1efcfa369c8f3f": "Seskupujte položky do přehledných skupin podle žánru, studia, dekády nebo tématu.",
+  "m_1eff405f44bb78": "Zvyšuje limit {limit} na {value}",
   "m_1efffbc50076c6": "Spustit",
   "m_1f0022e1e428ab": "Pushover",
   "m_1f010a3512751c": {

@@ -2,7 +2,7 @@ import { Bell, Blocks, FolderOpen, Globe, Library, Network, Plug, Puzzle, Tv } f
 import { createElement, type ReactNode } from "react";
 import { settingHref } from "../../components/SettingFocus";
 import { formatBytes, formatNumber } from "../../lib/format";
-import { getLocale, t } from "../../i18n";
+import { getLocale, localized, t } from "../../i18n";
 import type { Viewer } from "../../lib/contract";
 import { textOf, type Descriptor } from "../../lib/extend";
 import type { HealthLevel } from "../../lib/health";
@@ -484,7 +484,71 @@ export function durablePermissionLine(quota?: DurableQuota): string {
     : t("Stores saved data until deleted");
 }
 
+const capabilityPermissionLabels = localized((): Record<string, string> => ({
+  "Adds tools for the AI assistant": t("Assistant tool"),
+  "Adds a frontend adapter": t("Apps"),
+  "Resolves playback sources for custom libraries": t("Playback"),
+  "Provides custom library catalogues": t("Catalogue sources"),
+  "Matches custom library items": t("Matching"),
+  "Acts as a debrid provider": t("Debrid provider"),
+  "Provides stream sources": t("Stream sources"),
+  "Adds console pages or panels": t("Console"),
+  "Provides subtitles": t("Subtitles"),
+  "Adds a notification channel": t("Notifications"),
+  "Provides metadata": t("Metadata"),
+  "Provides playback markers": t("Chapters and skip markers"),
+  "Provides live TV channels": t("Live TV channels"),
+  "Provides On Air content": t("On air"),
+  "Provides a live TV style pack": t("Look"),
+  "Provides curated lists": t("Plugin lists"),
+  "Provides a plugin directory": t("Plugin directory"),
+  "Adds a release ranking step": t("Ranking step"),
+  "Adds a rule condition": t("Rule condition"),
+}));
+
+const runtimePermissionLabels = localized((): Record<string, string> => ({
+  "memory limit": t("Memory"),
+  "fetch size limit": t("Download limit"),
+  "read size limit": t("Read"),
+  "archive member limit": t("Archive member (GiB)"),
+  "archive expanded limit": t("Archive total (GiB)"),
+  "archive member count limit": t("Archive members"),
+  "stored items limit": t("Catalogue items"),
+  "compute budget limit": t("Work units"),
+  "instance pool size": t("Instances"),
+  "call deadline": t("Time"),
+}));
+
 export function translatePermissionLine(line: string): string {
+  const capabilityPrefix = "Adds capability: ";
+  const capability =
+    capabilityPermissionLabels[line] ??
+    (line.startsWith(capabilityPrefix) ? line.slice(capabilityPrefix.length) : null);
+  if (capability) return t("Adds a capability: {capability}", { capability });
+
+  const toolPrefix = "Adds tool: ";
+  if (line.startsWith(toolPrefix)) {
+    return t("Adds a tool: {tool}", { tool: line.slice(toolPrefix.length) });
+  }
+
+  const increase = /^Raises (.+) to (.+)$/.exec(line);
+  const limit = increase && runtimePermissionLabels[increase[1]!];
+  if (increase && limit) {
+    const raw = increase[2]!;
+    let value = raw;
+    if (raw.endsWith(" bytes")) {
+      const bytes = Number(raw.slice(0, -" bytes".length));
+      const archiveGiB = ["archive member limit", "archive expanded limit"].includes(increase[1]!);
+      value = archiveGiB ? formatNumber(bytes / 1073741824) : formatBytes(bytes);
+    } else if (/^\d+$/.test(raw)) {
+      value =
+        increase[1] === "compute budget limit" && Number(raw) >= 2 ** 53
+          ? t("Unlimited")
+          : formatNumber(Number(raw));
+    }
+    return t("Raises {limit} to {value}", { limit, value });
+  }
+
   if (line === "Stores saved data until deleted") return durablePermissionLine();
   const listItems = LIST_ITEMS_LINE.exec(line);
   if (listItems) {

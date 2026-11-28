@@ -754,6 +754,7 @@
   "m_0226aef86209ed": "Otwórz logowanie plex.tv",
   "m_02273feb202083": "Plex później",
   "m_02285198d5f455": "Mapuj port automatycznie (UPnP)",
+  "m_0228663e703e0c": "Dodaje narzędzie: {tool}",
   "m_0228876e08de48": "Jellyfin pokazuje najpierw Ulubione; Twoje grupy stają się tagami kanałów.",
   "m_0229f3ebb5c5f4": "IntroDB",
   "m_022ac34b13be42": "Uznane i jeszcze nieobejrzane",
@@ -1912,6 +1913,7 @@
   "m_0551eae506dab3": "Kolejność odcinków zapisana",
   "m_0552c6ffcc22ae": "Wpisz nazwę.",
   "m_0552fdeb4cbe9b": "Otwórz stronę logowania Plex",
+  "m_05530bab922ad5": "Dodaje funkcję: {capability}",
   "m_05540c1a70a266": "Wszyscy widzowie widzą te same rzędy. Ether nie dodaje żadnych, a rząd bez treści jest pomijany.",
   "m_05540d691b35bf": "Wklej klucz API MDBList tego widza z MDBList Preferences. Jest przechowywany zaszyfrowany i wysyłany tylko do MDBList.",
   "m_0554ee071cc108": "Wysyłaj raport tygodniowy e-mailem",
@@ -11131,6 +11133,7 @@
   "m_1efb260fb4c650": "Pomijaj tytuły widoczne już na Stronie głównej",
   "m_1efc6504b15cf8": "Kończenie trwających żądań…",
   "m_1efcfa369c8f3f": "Grupuj pozycje w kategorie do przeglądania, takie jak gatunek, studio, dekada czy temat.",
+  "m_1eff405f44bb78": "Podnosi limit dla {limit} do {value}",
   "m_1efffbc50076c6": "Uruchom",
   "m_1f0022e1e428ab": "Pushover",
   "m_1f010a3512751c": {

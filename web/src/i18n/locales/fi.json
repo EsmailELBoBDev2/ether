@@ -730,6 +730,7 @@
   "m_0226aef86209ed": "Avaa plex.tv-kirjautuminen",
   "m_02273feb202083": "Plex myöhemmin",
   "m_02285198d5f455": "Avaa portti automaattisesti (UPnP)",
+  "m_0228663e703e0c": "Lisää työkalun: {tool}",
   "m_0228876e08de48": "Jellyfin näyttää Suosikit ensin; ryhmistäsi tulee kanavatunnisteita.",
   "m_0229f3ebb5c5f4": "IntroDB",
   "m_022ac34b13be42": "Ylistetyt ja vielä näkemättömät",
@@ -1834,6 +1835,7 @@
   "m_0551eae506dab3": "Jaksojärjestys tallennettu",
   "m_0552c6ffcc22ae": "Anna nimi.",
   "m_0552fdeb4cbe9b": "Avaa Plexin kirjautumissivu",
+  "m_05530bab922ad5": "Lisää toiminnon: {capability}",
   "m_05540c1a70a266": "Kaikki katsojat saavat samat rivit. Ether ei lisää yhtään, ja rivi, jossa ei ole näytettävää, ohitetaan.",
   "m_05540d691b35bf": "Liitä tämän katsojan MDBList-API-avain MDBList Preferences -kohdasta. Se tallennetaan salattuna ja lähetetään vain MDBListille.",
   "m_0554ee071cc108": "Lähetä viikkoraportti sähköpostilla",
@@ -10620,6 +10622,7 @@
   "m_1efb260fb4c650": "Ohita Etusivulla jo näkyvät nimikkeet",
   "m_1efc6504b15cf8": "Viimeistellään käynnissä olevat pyynnöt…",
   "m_1efcfa369c8f3f": "Ryhmittele kohteet selattaviin ryhmiin, kuten lajityypin, studion, vuosikymmenen tai aiheen mukaan.",
+  "m_1eff405f44bb78": "Nostaa kohteen {limit} rajaksi {value}",
   "m_1efffbc50076c6": "Suorita",
   "m_1f0022e1e428ab": "Pushover",
   "m_1f010a3512751c": {

@@ -742,6 +742,7 @@
   "m_0226aef86209ed": "Apri l'accesso a plex.tv",
   "m_02273feb202083": "Plex più tardi",
   "m_02285198d5f455": "Mappa la porta automaticamente (UPnP)",
+  "m_0228663e703e0c": "Aggiunge uno strumento: {tool}",
   "m_0228876e08de48": "Jellyfin mostra prima i Preferiti; i tuoi gruppi diventano tag dei canali.",
   "m_0229f3ebb5c5f4": "IntroDB",
   "m_022ac34b13be42": "Acclamati e non ancora visti",
@@ -1873,6 +1874,7 @@
   "m_0551eae506dab3": "Ordine degli episodi salvato",
   "m_0552c6ffcc22ae": "Inserisci un nome.",
   "m_0552fdeb4cbe9b": "Apri la pagina di accesso di Plex",
+  "m_05530bab922ad5": "Aggiunge una funzionalità: {capability}",
   "m_05540c1a70a266": "Tutti gli spettatori vedono le stesse righe. Ether non ne aggiunge, e una riga senza nulla da mostrare viene saltata.",
   "m_05540d691b35bf": "Incolla la chiave API MDBList di questo spettatore da MDBList Preferences. È memorizzata cifrata e inviata solo a MDBList.",
   "m_0554ee071cc108": "Invia il resoconto settimanale via email",
@@ -10874,6 +10876,7 @@
   "m_1efb260fb4c650": "Salta i titoli già presenti nella Home",
   "m_1efc6504b15cf8": "Completamento delle richieste in corso…",
   "m_1efcfa369c8f3f": "Raggruppa gli elementi in raccolte sfogliabili come genere, studio, decennio o soggetto.",
+  "m_1eff405f44bb78": "Aumenta il limite di {limit} a {value}",
   "m_1efffbc50076c6": "Esegui",
   "m_1f0022e1e428ab": "Pushover",
   "m_1f010a3512751c": {

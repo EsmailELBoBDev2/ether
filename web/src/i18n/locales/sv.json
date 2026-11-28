@@ -730,6 +730,7 @@
   "m_0226aef86209ed": "Öppna plex.tv-inloggning",
   "m_02273feb202083": "Plex senare",
   "m_02285198d5f455": "Mappa porten automatiskt (UPnP)",
+  "m_0228663e703e0c": "Lägger till ett verktyg: {tool}",
   "m_0228876e08de48": "Jellyfin visar Favoriter först; dina grupper blir kanaltaggar.",
   "m_0229f3ebb5c5f4": "IntroDB",
   "m_022ac34b13be42": "Hyllat och ännu inte sett",
@@ -1834,6 +1835,7 @@
   "m_0551eae506dab3": "Avsnittsordningen sparades",
   "m_0552c6ffcc22ae": "Ange ett namn.",
   "m_0552fdeb4cbe9b": "Öppna Plex inloggningssida",
+  "m_05530bab922ad5": "Lägger till en funktion: {capability}",
   "m_05540c1a70a266": "Alla tittare får samma rader. Ether lägger inte till några, och en rad utan innehåll hoppas över.",
   "m_05540d691b35bf": "Klistra in den här tittarens MDBList-API-nyckel från MDBList Preferences. Den lagras krypterad och skickas bara till MDBList.",
   "m_0554ee071cc108": "Skicka veckorapporten via e-post",
@@ -10620,6 +10622,7 @@
   "m_1efb260fb4c650": "Hoppa över titlar som redan visas på Hem",
   "m_1efc6504b15cf8": "Slutför pågående begäranden…",
   "m_1efcfa369c8f3f": "Gruppera objekt i bläddringsbara grupper som genre, studio, årtionde eller ämne.",
+  "m_1eff405f44bb78": "Höjer gränsen för {limit} till {value}",
   "m_1efffbc50076c6": "Kör",
   "m_1f0022e1e428ab": "Pushover",
   "m_1f010a3512751c": {

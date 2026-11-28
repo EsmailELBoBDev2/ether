@@ -730,6 +730,7 @@
   "m_0226aef86209ed": "Open plex.tv sign-in",
   "m_02273feb202083": "Plex later",
   "m_02285198d5f455": "Map the port automatically (UPnP)",
+  "m_0228663e703e0c": "Adds a tool: {tool}",
   "m_0228876e08de48": "Jellyfin shows Favorites first; your groups become channel tags.",
   "m_0229f3ebb5c5f4": "IntroDB",
   "m_022ac34b13be42": "Acclaimed and Unwatched",
@@ -1837,6 +1838,7 @@
   "m_0551eae506dab3": "Episode order saved",
   "m_0552c6ffcc22ae": "Enter a name.",
   "m_0552fdeb4cbe9b": "Open the Plex sign-in page",
+  "m_05530bab922ad5": "Adds a capability: {capability}",
   "m_05540c1a70a266": "Every viewer gets the same rows. Ether adds none, and a row with nothing to show is skipped.",
   "m_05540d691b35bf": "Paste this viewer's MDBList API key from MDBList Preferences. It is stored encrypted and sent only to MDBList.",
   "m_0554ee071cc108": "Email the weekly report",
@@ -10638,6 +10640,7 @@
   "m_1efb260fb4c650": "Skip titles Home already shows",
   "m_1efc6504b15cf8": "Finishing requests in progress…",
   "m_1efcfa369c8f3f": "Group items into browsable buckets like genre, studio, decade or subject.",
+  "m_1eff405f44bb78": "Raises {limit} to {value}",
   "m_1efffbc50076c6": "Run it",
   "m_1f0022e1e428ab": "Pushover",
   "m_1f010a3512751c": {

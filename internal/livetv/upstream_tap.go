@@ -463,19 +463,16 @@ func (r *tapRegistry) tryAcquireOrManifest(key, source string, limit int, g *inp
 	return t, nil, true, nil, nil
 }
 
-// canJoinOrOpen reports whether key already has an open tap that a new grant
-// will join without starting a provider stream, or ErrProviderBusy when a
-// capped source has no free connection for a new tap.
+// canJoinOrOpen reports whether a grant can reuse an open tap. A retiring
+// tap for the same key gets the bounded wait in acquireOrManifest.
 func (r *tapRegistry) canJoinOrOpen(key, source string, limit int) (joined bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if t := r.byKey[key]; t != nil {
 		t.mu.Lock()
-		closed := t.closed
+		available := !t.closed && len(t.refs) != 0
 		t.mu.Unlock()
-		if !closed {
-			return true, nil
-		}
+		return available, nil
 	}
 	if source != "" && limit > 0 && r.inUseLocked(source) >= limit {
 		return false, ErrProviderBusy

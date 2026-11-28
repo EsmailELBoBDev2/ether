@@ -219,3 +219,58 @@ func TestTapIgnoresIdleCallbackFromPreviousReader(t *testing.T) {
 		}
 	})
 }
+
+func TestSameKeyReopenWaitsForRetiringTap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var r tapRegistry
+		tap, _, err := r.acquire("same", "provider", 1, &inputGrant{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := &tapCloseBarrier{entered: make(chan struct{}), finish: make(chan struct{})}
+		tap.body = body
+		go tap.close(nil)
+		<-body.entered
+		release := sync.OnceFunc(func() { close(body.finish) })
+		defer func() {
+			release()
+			<-tap.closedDone
+		}()
+
+		if joined, err := r.canJoinOrOpen("same", "provider", 1); joined || err != nil {
+			t.Fatalf("same-key preflight = %t, %v", joined, err)
+		}
+		if _, err := r.canJoinOrOpen("other", "provider", 1); !errors.Is(err, ErrProviderBusy) {
+			t.Fatalf("different-key preflight = %v", err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			next, created, err := r.acquire("same", "provider", 1, &inputGrant{})
+			if err == nil && (!created || next == tap) {
+				err = errors.New("reopen did not create a new tap")
+			}
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("reopen completed before the old body closed: %v", err)
+		default:
+		}
+		release()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+type tapCloseBarrier struct {
+	entered, finish chan struct{}
+}
+
+func (b *tapCloseBarrier) Close() error {
+	close(b.entered)
+	<-b.finish
+	return nil
+}

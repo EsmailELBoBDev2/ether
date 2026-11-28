@@ -210,6 +210,9 @@ func (o *providerOrigin) get(ctx context.Context, uri string, n, off int64) ([]b
 }
 
 func (o *providerOrigin) fetch(ctx context.Context, raw string, n, off int64, limit int64) ([]byte, *url.URL, error) {
+	if (n != 0 || off != 0) && !validHLSByteRange(n, off) {
+		return nil, nil, errors.New("livetv: invalid upstream byte range")
+	}
 	in := &http.Request{Header: http.Header{}}
 	if n > 0 {
 		in.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, off+n-1))
@@ -231,7 +234,7 @@ func (o *providerOrigin) fetch(ctx context.Context, raw string, n, off int64, li
 	}
 	if n > 0 && res.StatusCode == http.StatusOK {
 		// The server ignored the range: cut it out ourselves.
-		if off+n > int64(len(body)) {
+		if off > int64(len(body))-n {
 			return nil, nil, fmt.Errorf("livetv: upstream byte range out of bounds")
 		}
 		body = body[off : off+n]

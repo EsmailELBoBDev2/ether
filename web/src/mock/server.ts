@@ -1,3 +1,4 @@
+import type { TraktProgress, TraktStatus } from "../pages/viewers/sections/ViewerTrakt";
 import {
   recommendationPerformance,
   recommendationPerformanceDetail,
@@ -791,7 +792,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const safetyPolicies = new Map<number, Record<string, unknown>>();
   const simklAccounts = new Map<number, { connected: boolean; lastSync?: string }>();
   const mdblistAccounts = new Map<number, { connected: boolean; lastSync?: string }>();
-  const traktAccounts = new Map<number, { connected: boolean; username?: string }>();
+  const traktAccounts = new Map<number, Omit<TraktStatus, "configured">>();
   const extendMock = createExtendMock();
   const velaBranding = createVelaBrandingMock();
   const prerolls = createPrerollsMock({
@@ -6548,6 +6549,65 @@ export function createFakeServer(opts: FakeOptions = {}) {
           ),
         );
       }
+      if (seg[2] === "trakt") {
+        const configured = Boolean(
+          state.config.trakt.enabled && state.config.trakt.clientId.trim(),
+        );
+        const cur = traktAccounts.get(id) ?? { connected: false };
+        const portalUrl = "https://ether.example/ether/me";
+        if (!seg[3] && method === "GET") {
+          return json({ configured, ...cur, portalUrl });
+        }
+        if (seg[3] === "device" && method === "POST") {
+          if (!configured) return err(409, "not_configured", "Trakt is not configured");
+          return json({
+            configured: true,
+            ...cur,
+            status: "pending",
+            portalUrl,
+            device: {
+              userCode: "TRKT-1234",
+              verificationUrl: "https://trakt.tv/activate",
+              expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+              interval: 5,
+            },
+          });
+        }
+        if (seg[3] === "poll" && method === "POST") {
+          if (!configured) return err(409, "not_configured", "Trakt is not configured");
+          const progress: TraktProgress = {
+            direction: "both",
+            imported: 0,
+            unmatchedCount: 0,
+            checking: false,
+            failed: false,
+          };
+          const next = { connected: true, username: v.username || "viewer", progress };
+          traktAccounts.set(id, next);
+          return json({ configured: true, ...next, status: "authorized", portalUrl });
+        }
+        if (cur.progress && seg[3] === "direction" && method === "PUT") {
+          const direction = (body as { direction?: unknown })?.direction;
+          if (direction !== "send" && direction !== "receive" && direction !== "both") {
+            return err(400, "bad_request", "invalid sync direction");
+          }
+          cur.progress.direction = direction;
+          return json({ configured, ...cur, portalUrl });
+        }
+        if (cur.progress && seg[3] === "check" && method === "POST") {
+          if (cur.progress.direction !== "send") {
+            cur.progress.lastCheck = new Date().toISOString();
+            cur.progress.imported = 4;
+            cur.progress.unmatchedCount = 2;
+            cur.progress.unmatched = ["The Last Observatory", "Harbor Lights · S02E03"];
+          }
+          return json({ configured, ...cur, portalUrl });
+        }
+        if (seg[3] === "disconnect" && method === "POST") {
+          traktAccounts.delete(id);
+          return json({ configured, connected: false, portalUrl });
+        }
+      }
       if (seg[2] === "plex-watch") {
         const cur = plexWatch.get(id) ?? {
           connected: false,
@@ -6695,42 +6755,6 @@ export function createFakeServer(opts: FakeOptions = {}) {
         state.pausedViewers.delete(id);
         state.removedViewers.add(id);
         return json({ merged: true, into });
-      }
-      if (seg[2] === "trakt") {
-        if (!target || state.removedViewers.has(id)) return err(404, "not_found", "no such viewer");
-        const configured = Boolean(
-          state.config.trakt.enabled && state.config.trakt.clientId.trim(),
-        );
-        const cur = traktAccounts.get(id) ?? { connected: false };
-        const portalUrl = "https://ether.example/ether/me";
-        if (!seg[3] && method === "GET") {
-          return json({ configured, ...cur, portalUrl });
-        }
-        if (seg[3] === "device" && method === "POST") {
-          if (!configured) return err(409, "not_configured", "Trakt is not configured");
-          return json({
-            configured: true,
-            ...cur,
-            status: "pending",
-            portalUrl,
-            device: {
-              userCode: "TRKT-1234",
-              verificationUrl: "https://trakt.tv/activate",
-              expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
-              interval: 5,
-            },
-          });
-        }
-        if (seg[3] === "poll" && method === "POST") {
-          if (!configured) return err(409, "not_configured", "Trakt is not configured");
-          const next = { connected: true, username: target.username || "viewer" };
-          traktAccounts.set(id, next);
-          return json({ configured: true, ...next, status: "authorized", portalUrl });
-        }
-        if (seg[3] === "disconnect" && method === "POST") {
-          traktAccounts.delete(id);
-          return json({ configured, connected: false, portalUrl });
-        }
       }
       if (seg[2] === "invite" && method === "POST") {
         if (!target || state.removedViewers.has(id)) return err(404, "not_found", "no such viewer");

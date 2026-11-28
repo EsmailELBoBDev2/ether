@@ -145,8 +145,8 @@ type Event struct {
 	Imported  bool // reviewed history import; never an active playback timeline
 	Offline   bool // playback observed on a downloaded copy
 	Origin    Origin
-	// Account is a manual Plex-account import. Local clients refresh from it.
-	// It is not journaled and is not a Trakt or Simkl export.
+	// Account identifies imported watch state from a connected account.
+	// Local clients refresh from it without uploading it to watch services.
 	Account bool
 	// ResumeSet is true on an EventProgress that changed the stored resume
 	// point; Resume is the point now stored (0 when it was cleared). A

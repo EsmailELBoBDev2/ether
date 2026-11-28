@@ -144,6 +144,7 @@ export interface FakeOptions {
   /** Override /status/hwaccel and dashboard.sections.hwaccel for OS/GPU tests. */
   hwaccel?: Record<string, unknown>;
   bootstrap?: Partial<Bootstrap>;
+  collectionBulkDemo?: boolean;
   /** Preview the one-time release notes drawer after an update. */
   whatsNew?: boolean;
   /** Artificial latency for realism in the browser; 0 in tests. */
@@ -1142,6 +1143,34 @@ export function createFakeServer(opts: FakeOptions = {}) {
     spec.itemCount = evaluate(spec).total;
     Object.assign(spec, { ratingKey: String(20000 + seq) });
     state.collections.push(spec);
+  }
+
+  if (opts.collectionBulkDemo) {
+    const base = state.collections[0]!;
+    for (const [catalogId, name] of [
+      ["spotlight", "Festival Spotlight"],
+      ["indies", "Independent Cinema"],
+    ]) {
+      state.collections.push({
+        ...base,
+        id: `c${seq++}`,
+        name: name!,
+        folder: "Cinema Guide",
+        addonSync: {
+          addonId: "cinema-guide",
+          addonName: "Cinema Guide",
+          catalogId: catalogId!,
+          catalogType: "movie",
+          catalogKey: `movie/${catalogId}`,
+        },
+      });
+    }
+    state.collections.push({
+      ...base,
+      id: "builtin-weekend",
+      name: "Weekend Picks",
+      builtIn: true,
+    });
   }
 
   const levels = ["debug", "info", "info", "info", "warn", "error"];
@@ -5668,6 +5697,38 @@ export function createFakeServer(opts: FakeOptions = {}) {
         );
       case "GET /collections":
         return json({ collections: state.collections });
+      case "POST /collections/bulk": {
+        const req = body as { ids?: unknown; action?: string } | null;
+        if (!req?.action || !["delete", "publish", "unpublish", "rebuild"].includes(req.action)) {
+          return err(400, "invalid_action", "unknown collection action");
+        }
+        const { ids, action } = req;
+        if (
+          !Array.isArray(ids) ||
+          ids.length < 1 ||
+          ids.length > 500 ||
+          ids.some((id) => typeof id !== "string" || !id.trim())
+        ) {
+          return err(400, "invalid_ids", "supply between 1 and 500 collection IDs");
+        }
+        return json({
+          results: ids.map((id: string) => {
+            const index = state.collections.findIndex((c) => c.id === id.trim());
+            const current = state.collections[index];
+            if (!current)
+              return action === "delete"
+                ? { id, ok: true }
+                : { id, ok: false, reason: "not_found" };
+            if (action === "delete") {
+              if (current.builtIn) return { id, ok: false, reason: "conflict" };
+              state.collections.splice(index, 1);
+            } else if (action !== "rebuild") {
+              current.enabled = action === "publish";
+            }
+            return { id, ok: true };
+          }),
+        });
+      }
       case "POST /collections": {
         const spec = normalizeSpec(body as CollectionSpec);
         const saved = {

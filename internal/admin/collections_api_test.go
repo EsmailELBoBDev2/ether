@@ -91,6 +91,10 @@ func (f *fakeStudio) Preview(ctx context.Context, s core.CollectionSpec, n int) 
 	}}, nil
 }
 
+func (f *fakeStudio) BulkAction(_ context.Context, ids []string, _ string) []error {
+	return make([]error, len(ids))
+}
+
 func (f *fakeStudio) Rebuild(ctx context.Context, id string) (*core.CollectionSpec, error) {
 	return f.GetSpec(ctx, id)
 }

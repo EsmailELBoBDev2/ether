@@ -32,6 +32,7 @@ type CollectionStudio interface {
 	CreateSpec(ctx context.Context, spec core.CollectionSpec) (*core.CollectionSpec, error)
 	UpdateSpec(ctx context.Context, id string, spec core.CollectionSpec) (*core.CollectionSpec, error)
 	DeleteSpec(ctx context.Context, id string) error
+	BulkAction(ctx context.Context, ids []string, action string) []error
 	Preview(ctx context.Context, spec core.CollectionSpec, n int) (*core.CollectionPreview, error)
 	Rebuild(ctx context.Context, id string) (*core.CollectionSpec, error)
 	Templates() []core.CollectionTemplate
@@ -56,6 +57,7 @@ type AddonCatalogImporter interface {
 func (h *Handler) collectionRoutes(mux *route.Mux, api func(string, http.HandlerFunc)) {
 	api("GET /api/collections", h.handleListCollections)
 	api("POST /api/collections", h.handleCreateCollection)
+	api("POST /api/collections/bulk", h.handleBulkCollections)
 	api("POST /api/collections/preview", h.handlePreviewCollection)
 	api("GET /api/collections/templates", h.handleCollectionTemplates)
 	api("GET /api/collections/template-bundles", h.handleCollectionTemplateBundles)
@@ -252,6 +254,75 @@ func (h *Handler) handleDeleteCollection(w http.ResponseWriter, r *http.Request)
 	}
 	h.invalidateOwnerRows()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+const maxBulkCollections = 500
+
+type bulkCollectionResult struct {
+	ID     string `json:"id"`
+	OK     bool   `json:"ok"`
+	Reason string `json:"reason,omitempty"`
+}
+
+func (h *Handler) handleBulkCollections(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs    []string `json:"ids"`
+		Action string   `json:"action"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_json", err.Error())
+		return
+	}
+	switch req.Action {
+	case "delete", "publish", "unpublish", "rebuild":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_action", "unknown collection action")
+		return
+	}
+	if len(req.IDs) < 1 || len(req.IDs) > maxBulkCollections {
+		writeError(w, http.StatusBadRequest, "invalid_ids", "supply between 1 and 500 collection IDs")
+		return
+	}
+	for _, id := range req.IDs {
+		if strings.TrimSpace(id) == "" {
+			writeError(w, http.StatusBadRequest, "invalid_ids", "collection IDs must not be blank")
+			return
+		}
+	}
+
+	errs := h.deps.Collections.BulkAction(r.Context(), req.IDs, req.Action)
+	results := make([]bulkCollectionResult, len(req.IDs))
+	invalidate := false
+	for i, id := range req.IDs {
+		err := errs[i]
+		results[i] = bulkCollectionResult{ID: id, OK: err == nil, Reason: h.bulkCollectionReason(err)}
+		invalidate = invalidate || (err == nil && req.Action != "rebuild")
+	}
+	if invalidate {
+		h.invalidateOwnerRows()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+func (h *Handler) bulkCollectionReason(err error) string {
+	var invalid interface{ InvalidFields() map[string]string }
+	var conflict interface{ Conflict() bool }
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, core.ErrNotFound):
+		return "not_found"
+	case errors.As(err, &invalid):
+		return "validation"
+	case errors.As(err, &conflict) && conflict.Conflict():
+		return "conflict"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return "timeout"
+	default:
+		h.log.Warn("admin: bulk collection action failed", "err", err)
+		return "internal"
+	}
 }
 
 // previewResponse is the contract shape: TitleCards, not titles.

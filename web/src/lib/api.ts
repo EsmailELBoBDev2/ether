@@ -192,6 +192,12 @@ export function setToken(token: string): void {
   }
 }
 
+export type CollectionBulkAction = "delete" | "publish" | "unpublish" | "rebuild";
+export const MAX_BULK_COLLECTIONS = 500;
+
+export type CollectionBulkResult =
+  { id: string; ok: true } | { id: string; ok: false; reason: string };
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -582,6 +588,8 @@ export const api = {
     put<CollectionSpec>(`/collections/${encodeURIComponent(id)}`, spec),
   deleteCollection: (id: string) =>
     apiFetch<null>(`/collections/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  bulkCollections: (ids: string[], action: CollectionBulkAction) =>
+    post<{ results: CollectionBulkResult[] }>("/collections/bulk", { ids, action }),
   previewCollection: (spec: CollectionSpec, signal?: AbortSignal, n?: number) =>
     post<CollectionPreview>(`/collections/preview${qs({ n })}`, spec, signal),
   /** The Recommendations pages and rows that show this collection ("Used on"). */

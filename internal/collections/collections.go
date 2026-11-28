@@ -404,19 +404,25 @@ func (s *Service) cached(id int64) *memberSet {
 }
 
 func (s *Service) invalidate(id int64) {
+	s.invalidateMany(map[int64]struct{}{id: {}})
+}
+
+func (s *Service) invalidateMany(ids map[int64]struct{}) {
 	s.mu.Lock()
-	delete(s.members, id)
+	defer s.mu.Unlock()
+	for id := range ids {
+		delete(s.members, id)
+	}
 	for k := range s.failed {
-		if k.id == id {
+		if _, ok := ids[k.id]; ok {
 			delete(s.failed, k)
 		}
 	}
-	for k := range s.personal {
-		if pe := s.personal[k]; pe.id == id {
+	for k, pe := range s.personal {
+		if _, ok := ids[pe.id]; ok {
 			delete(s.personal, k)
 		}
 	}
-	s.mu.Unlock()
 }
 
 func (s *Service) recentlyFailed(bk buildKey) bool {
@@ -1632,6 +1638,7 @@ func (s *Service) DeleteSmart(ctx context.Context, key core.RatingKey) error {
 	if err := s.deleteRow(ctx, row.id); err != nil {
 		return err
 	}
+	s.forgetRowMemo(ctx)
 	s.changed(row.id)
 	return nil
 }

@@ -19,6 +19,7 @@ export function installMockBackend(): void {
   const fake = createFakeServer({
     latencyMs: 120,
     manualTitles: params.has("manualTitles"),
+    collectionBulkDemo: params.get("collections") === "bulk",
     fastUsenetSpeed: params.get("usenetSpeed") === "fast",
     whatsNew: params.has("whatsNew"),
     // `?vela` previews an owner-installed Vela client.

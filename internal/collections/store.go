@@ -479,6 +479,14 @@ func (s *Service) updateRow(ctx context.Context, id int64, sp core.CollectionSpe
 }
 
 func (s *Service) updateRowWarnings(ctx context.Context, id int64, sp core.CollectionSpec, keepBuild bool, warnings []string, setWarnings bool) error {
+	if err := s.writeSpecUpdate(ctx, id, sp, keepBuild, warnings, setWarnings, nil); err != nil {
+		return err
+	}
+	s.forgetRowMemo(ctx)
+	return nil
+}
+
+func (s *Service) writeSpecUpdate(ctx context.Context, id int64, sp core.CollectionSpec, keepBuild bool, warnings []string, setWarnings bool, expected *specRow) error {
 	js, err := specJSON(sp)
 	if err != nil {
 		return err
@@ -496,14 +504,22 @@ func (s *Service) updateRowWarnings(ctx context.Context, id int64, sp core.Colle
 	if !keepBuild {
 		q += `,build_hash=''`
 	}
-	res, err := s.db.ExecContext(ctx, q+` WHERE id=?`, append(args, id)...)
+	q += ` WHERE id=?`
+	args = append(args, id)
+	if expected != nil {
+		q += ` AND spec_json=? AND enabled=?`
+		args = append(args, expected.rawSpec, store.BoolInt(expected.enabled))
+	}
+	res, err := s.db.ExecContext(ctx, q, args...)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		if expected != nil {
+			return conflictError{errors.New("the collection changed during the update")}
+		}
 		return core.ErrNotFound
 	}
-	s.forgetRowMemo(ctx)
 	return nil
 }
 
@@ -523,11 +539,7 @@ func (s *Service) deleteRow(ctx context.Context, id int64) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=?`, id); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.forgetRowMemo(ctx)
-	return nil
+	return tx.Commit()
 }
 
 // saveBuild persists a build's members and report.

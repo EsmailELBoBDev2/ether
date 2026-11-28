@@ -93,6 +93,7 @@ import {
   type PreviewRow,
   type RowPage,
 } from "../../lib/pages";
+import { collectionIdsFromAddParam } from "../../lib/recommendations";
 import { RowDrawer, type DrawerState } from "./RowDrawer";
 import { KindChip, PlacementChip, RowBody, VelaOnlyChip } from "./RowVisuals";
 import { TuningPanel } from "./TuningPanel";
@@ -633,6 +634,38 @@ export default function Recommendations() {
     handledLink.current = sig;
     if (rowParam && draft.rows.some((r) => r.id === rowParam)) {
       setDrawer({ kind: "edit", rowId: rowParam });
+    } else if (addParam?.startsWith("collections:")) {
+      const source = sources.data.sources.find((s) => s.kind === "collection");
+      const ref = source?.params?.find((p) => p.type === "ref");
+      if (source && ref) {
+        const alreadyOnPage = new Set(
+          draft.rows
+            .filter((row) => row.source.kind === source.kind)
+            .map((row) => row.source.params?.[ref.key]),
+        );
+        const rows = collectionIdsFromAddParam(addParam).filter((id) => !alreadyOnPage.has(id));
+        setDraft({
+          ...draft,
+          rows: [
+            ...draft.rows,
+            ...rows.map((id, index) => {
+              const row = rowForSource(
+                source,
+                { [ref.key]: id },
+                {
+                  page: draft,
+                  position: draft.rows.length + index + 1,
+                  editingFor,
+                },
+              );
+              return { ...row, placement: withMode(row.placement, "show") };
+            }),
+          ],
+        });
+      } else {
+        toast.error(t("That didn't work"));
+      }
+      setQuery({ add: null });
     } else if (addParam) {
       const [kind, ref] = [addParam.split(":")[0]!, addParam.split(":").slice(1).join(":")];
       const source = sources.data.sources.find((s) => s.kind === kind);
@@ -655,7 +688,7 @@ export default function Recommendations() {
         setDrawer({ kind: "add", at, picking: true });
       }
     }
-  }, [draft, sources.data, params, addParam, editingFor]);
+  }, [draft, sources.data, params, addParam, editingFor, setQuery]);
 
   // An Ether row opened just to look at it changes nothing until it's
   // edited, and a row still missing a required choice (which collection)
@@ -1372,7 +1405,14 @@ export default function Recommendations() {
 
   if (!pageKey) {
     return (
-      <Workspace title={t("Recommendations")} subtitle={t("Which page should the row go on?")}>
+      <Workspace
+        title={t("Recommendations")}
+        subtitle={
+          addParam?.startsWith("collections:")
+            ? t("Which page should the collections go on?")
+            : t("Which page should the row go on?")
+        }
+      >
         <div className="mx-auto max-w-lg space-y-2 p-6">
           {(pages.data ?? []).map((p) => (
             <button

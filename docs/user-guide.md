@@ -459,6 +459,22 @@ appear from their air dates. Items with no known release date stay hidden.
 Under **Upcoming content** in Catalog settings, **Show upcoming movies** and
 **Show upcoming episodes** list unreleased titles early; both are off by default.
 
+### Manage collections in bulk
+
+In **Collections**, choose **Select** and tick the collections you want to
+change. Shift-click selects a range in the displayed order. **Select all
+matches** includes every collection matching the search and status filter,
+including collections in collapsed folders. Changing the search or filter
+clears the selection.
+
+Use the action bar to **Publish**, **Unpublish**, **Rebuild**, **Add to page**,
+or **Delete**. Rebuild queues work and reports how many requests were accepted.
+To place several collections as rows, choose a page in Recommendations, review
+the draft, and choose **Save page**. The delete confirmation names collections
+imported from an add-on. A later add-on sync may bring them back. If only some
+collections succeed, expand **see details** in the result to find out which
+ones failed and why. See the [owner API reference](admin-api.md#bulk-collection-actions).
+
 ### Choose Home rows
 
 1. Open **Home** in Ether. Choose **Everyone** for the default layout, or the

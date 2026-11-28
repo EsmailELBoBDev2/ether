@@ -15,14 +15,20 @@ import (
 )
 
 func TestRedirectDropsCredentialsAndRefusesNonPublicTarget(t *testing.T) {
-	var gotKey, gotAuth, gotCustom, gotMethod, gotBody string
+	type observedRequest struct {
+		forwardedPrivateHeader bool
+		method                 string
+		hasBody                bool
+	}
+	observed := make(chan observedRequest, 1)
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotKey = r.Header.Get("X-Api-Key")
-		gotAuth = r.Header.Get("Authorization")
-		gotCustom = r.Header.Get("X-Private")
-		gotMethod = r.Method
-		b, _ := io.ReadAll(r.Body)
-		gotBody = string(b)
+		body, _ := io.ReadAll(r.Body)
+		observed <- observedRequest{
+			forwardedPrivateHeader: r.Header.Get("X-Api-Key") != "" ||
+				r.Header.Get("Authorization") != "" || r.Header.Get("X-Private") != "",
+			method:  r.Method,
+			hasBody: len(body) != 0,
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer other.Close()
@@ -73,10 +79,15 @@ func TestRedirectDropsCredentialsAndRefusesNonPublicTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("allowed redirect failed: %v", err)
 	}
-	if gotKey != "" || gotAuth != "" || gotCustom != "" {
-		t.Fatal("cross-origin redirect forwarded private headers")
-	}
-	if gotMethod != http.MethodGet || gotBody != "" {
-		t.Fatalf("cross-host redirect forwarded POST body: method=%q body=%q", gotMethod, gotBody)
+	select {
+	case got := <-observed:
+		if got.forwardedPrivateHeader {
+			t.Fatal("cross-origin redirect forwarded private headers")
+		}
+		if got.method != http.MethodGet || got.hasBody {
+			t.Fatal("cross-origin redirect did not become a bodyless GET")
+		}
+	default:
+		t.Fatal("redirect did not reach the public endpoint")
 	}
 }

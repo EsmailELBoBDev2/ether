@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { AddAddonDrawer } from "../../components/addons/AddAddonDrawer";
 import { Drawer } from "../../components/Drawer";
+import { PluginIcon } from "../../components/PluginIcon";
 import { getLocale, t, tn } from "../../i18n";
 
 export function AddCatalogueSource({
@@ -62,13 +63,18 @@ export function AddCatalogueSource({
   );
 }
 export function SourceIcon({ source, size = 18 }: { source: CatalogueSource; size?: number }) {
-  if (source.logo) return <SourceLogo url={source.logo} size={size} />;
   const Icon = source.group === "plugin" ? Plug : source.mediaTypes[0] === "show" ? Tv : Film;
-  return <Icon size={18} aria-hidden />;
+  return (
+    <PluginIcon
+      src={source.logo}
+      size={size}
+      fallback={<Icon size={18} aria-hidden />}
+      className="shrink-0 object-contain"
+    />
+  );
 }
 
 export function LibrarySourceIcon({ library, size = 18 }: { library: Library; size?: number }) {
-  if (library.logo) return <SourceLogo url={library.logo} size={size} />;
   const Icon =
     library.source === "plugin"
       ? Plug
@@ -77,12 +83,16 @@ export function LibrarySourceIcon({ library, size = 18 }: { library: Library; si
         : library.mediaType === "show"
           ? Tv
           : Film;
-  return <Icon size={size} aria-hidden />;
+  return (
+    <PluginIcon
+      src={library.logo}
+      size={size}
+      fallback={<Icon size={size} aria-hidden />}
+      className="shrink-0 object-contain"
+    />
+  );
 }
 
-function SourceLogo({ url, size }: { url: string; size: number }) {
-  return <img src={url} width={size} height={size} alt="" className="shrink-0 object-contain" />;
-}
 export function sourceOwner(source: CatalogueSource) {
   return source.group === "builtin"
     ? t("Included with Ether")

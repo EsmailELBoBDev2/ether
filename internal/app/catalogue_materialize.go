@@ -55,7 +55,7 @@ type catalogueSourceRef struct {
 // can attach always syncs through a list-source kind the plugin registers.
 // Errors name the source and say why it can't be used.
 func (a *App) resolveCatalogueSource(ctx context.Context, id string) (catalogueSourceRef, error) {
-	if id == "tmdb-movies" {
+	if id == string(core.MetadataManual) || id == "tmdb-movies" {
 		return catalogueSourceRef{typ: "movie"}, nil
 	}
 	if id == "tmdb-tv" {

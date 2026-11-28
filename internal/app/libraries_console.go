@@ -273,6 +273,9 @@ func libraryScopeFilter(lib core.Library, req core.Filter) core.Filter {
 	f := req
 	f.LocalOnly = true
 	f.CatalogueSources = lib.Sources
+	if lib.Source == core.LibraryCatalog {
+		f.ManualLibraryID = lib.ID
+	}
 	if lib.MediaType != "" {
 		f.Type = lib.MediaType
 	}

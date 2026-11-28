@@ -24,7 +24,7 @@ import (
 const titleCols = `key,type,tmdb_id,imdb,tvdb,show_key,show_tmdb,show_title,season_title,season,episode,
 title,original_title,english_title,sort_title,tagline,summary,year,released_ts,runtime_sec,status,language,
 content_rating,rating,vote_count,popularity,poster,backdrop,still,logo,collection_id,collection_name,
-child_count,leaf_count,browsable,added_at,fetched_at,detail,adult,last_air_ts,content_rating_source,enforcement_rating,certifications`
+child_count,leaf_count,browsable,added_at,fetched_at,detail,adult,last_air_ts,content_rating_source,enforcement_rating,certifications,manual_type,manual_search,attached_source,manual_artwork`
 
 type storedTitle struct {
 	t         core.Title
@@ -202,7 +202,7 @@ type scanner interface{ Scan(dest ...any) error }
 
 func scanTitle(s scanner) (*storedTitle, error) {
 	var st storedTitle
-	var key, showKey int64
+	var key, showKey, attachedSource int64
 	var typ, imdb, showTitle, seasonTitle, title, orig, english, sortT, tagline, summary, status, lang, crating, csource, erating, certsRaw string
 	var tmdbID, tvdb, showTMDB int64
 	var season, episode, year, voteCount, collID, child, leaf, browsable, detail, adult int
@@ -212,12 +212,12 @@ func scanTitle(s scanner) (*storedTitle, error) {
 	err := s.Scan(&key, &typ, &tmdbID, &imdb, &tvdb, &showKey, &showTMDB, &showTitle, &seasonTitle, &season, &episode,
 		&title, &orig, &english, &sortT, &tagline, &summary, &year, &releasedTS, &runtimeSec, &status, &lang,
 		&crating, &rating, &voteCount, &pop, &poster, &backdrop, &still, &logo, &collID, &collName,
-		&child, &leaf, &browsable, &addedAt, &fetchedAt, &detail, &adult, &lastAirTS, &csource, &erating, &certsRaw)
+		&child, &leaf, &browsable, &addedAt, &fetchedAt, &detail, &adult, &lastAirTS, &csource, &erating, &certsRaw, &st.t.ManualType, &st.t.ManualSearch, &attachedSource, &st.t.ManualArtwork)
 	if err != nil {
 		return nil, err
 	}
 	t := core.Title{
-		Key: core.RatingKey(key), Type: core.MediaType(typ),
+		Key: core.RatingKey(key), Type: core.MediaType(typ), ManualType: st.t.ManualType, ManualSearch: st.t.ManualSearch, AttachedSource: attachedSource != 0, ManualArtwork: st.t.ManualArtwork,
 		IDs:     core.IDs{TMDB: tmdbID, IMDB: imdb, TVDB: tvdb},
 		ShowKey: core.RatingKey(showKey), ShowTitle: showTitle, SeasonTitle: seasonTitle,
 		Season: season, Episode: episode, Title: title, OriginalTitle: orig, EnglishTitle: english, SortTitle: sortT,
@@ -882,6 +882,8 @@ func placeholders(n int) string {
 }
 
 type upsertOpts struct {
+	ownerWrite bool
+	postgres   bool
 	// preserveDetailed keeps a delayed source snapshot from overwriting details
 	// that completed after the snapshot was queued. Enforced by the UPSERT.
 	preserveDetailed bool
@@ -926,7 +928,7 @@ func (c *Catalog) UpsertCollectionTitles(ctx context.Context, titles []core.Titl
 	}
 	defer tx.Rollback()
 	for _, t := range titles {
-		if err := upsertOne(ctx, tx, t, upsertOpts{browsable: t.IsReleased(c.now()), preserveDetailed: true}, c.now().Unix()); err != nil {
+		if err := upsertOne(ctx, tx, t, upsertOpts{browsable: t.IsReleased(c.now()), preserveDetailed: true, postgres: store.DialectOf(c.db) == store.Postgres}, c.now().Unix()); err != nil {
 			return err
 		}
 	}
@@ -1077,6 +1079,7 @@ func (c *Catalog) upsertTx(ctx context.Context, items []upsertItem, budget time.
 	for _, it := range items {
 		o := it.o
 		o.region, o.ratingCuts, o.stored, o.joins = region, &cuts, stored, joins
+		o.postgres = store.DialectOf(c.db) == store.Postgres
 		if err := upsertOne(ctx, tx, it.t, o, now); err != nil {
 			return 0, err
 		}
@@ -1210,6 +1213,10 @@ func prepareTitleUpsert(t core.Title, o upsertOpts, now int64) (preparedTitleUps
 	}
 	// For episodes/seasons, IDs.TMDB is their own TMDB id. show_tmdb stored separately.
 	var releasedTS int64
+	if t.ManualType != "" && t.Released.IsZero() {
+		// The indexed release predicate admits owner-created videos with no release date.
+		releasedTS = t.Released.Unix()
+	}
 	var lastAirTS int64
 	if !t.LastAirDate.IsZero() {
 		lastAirTS = t.LastAirDate.Unix()
@@ -1324,6 +1331,13 @@ ON CONFLICT(key) DO UPDATE SET
 }
 
 func upsertOne(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts, now int64) error {
+	if !o.ownerWrite && (t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindShow) && (o.stored == nil || o.stored[int64(t.Key)]) {
+		return upsertProviderTitle(ctx, tx, t, o, now)
+	}
+	return upsertTitleRow(ctx, tx, t, o, now)
+}
+
+func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts, now int64) error {
 	prepared, err := prepareTitleUpsert(t, o, now)
 	if err != nil {
 		return err

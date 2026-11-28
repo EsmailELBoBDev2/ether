@@ -8,6 +8,7 @@ import type { EpisodeOrderDetails, EpisodeOrderProvenance } from "./metadataSour
 type MediaKind = "movie" | "show" | "season" | "episode";
 
 export interface TitleCard {
+  manualType?: "movie" | "other";
   key: string;
   type: MediaKind;
   title: string;
@@ -178,6 +179,8 @@ export type ArtworkMode = "auto" | "collage" | "backdrop" | "tmdb" | "custom";
 export type DeviceClass = "tv" | "mobile" | "web" | "desktop";
 
 export interface CollectionSpec {
+  builtIn?: boolean;
+  ownerUserId?: number;
   localOnly?: boolean;
   releaseMode?: "released" | "upcoming" | "mixed";
   lookaheadDays?: number;

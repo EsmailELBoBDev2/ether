@@ -399,7 +399,7 @@ func (c *Catalog) RefreshRatings(ctx context.Context, limit int) (int, error) {
 		cursor, _ = strconv.ParseInt(key, 10, 64)
 	}
 	rows, err := c.db.QueryContext(ctx, `SELECT key,type,tmdb_id FROM catalog_titles
-		WHERE key>? AND type IN ('movie','show') AND detail=1 AND tmdb_id>0
+		WHERE key>? AND type IN ('movie','show') AND detail=1 AND tmdb_id>0 AND manual_type=''
 		ORDER BY key ASC LIMIT ?`, cursor, limit)
 	if err != nil {
 		return 0, err
@@ -516,6 +516,8 @@ func (c *Catalog) storeRating(ctx context.Context, key core.RatingKey, show bool
 	}
 	q := `UPDATE catalog_titles SET content_rating=?,content_rating_rank=` + rankExpr + `,content_rating_source=?,enforcement_rating=` + enfExpr + `,certifications=CASE WHEN ?<>'' THEN ? ELSE certifications END
 		WHERE (key=?` + map[bool]string{true: ` OR (show_key=? AND type IN ('season','episode'))`, false: ``}[show] + `)
+		AND manual_type=''
+		AND NOT EXISTS (SELECT 1 FROM catalog_title_overrides o WHERE o.key=catalog_titles.key AND o.field='contentRating')
 		AND (?=1 OR NOT (content_rating_source IN ('omdb','mdblist') AND content_rating_rank>0))
 		AND (content_rating<>? OR content_rating_source<>? OR content_rating_rank<>(` + rankExpr + `) OR enforcement_rating<>(` + enfExpr + `) OR (?<>'' AND certifications<>?))`
 	args := []any{value, rank, source}
@@ -585,7 +587,7 @@ func (c *Catalog) UnratedTitles(ctx context.Context, after core.RatingKey, limit
 		return nil, nil
 	}
 	rows, err := c.db.QueryContext(ctx, `SELECT key,type,tmdb_id,imdb FROM catalog_titles
-		WHERE key>? AND type IN ('movie','show') AND browsable=1 AND adult=0 AND detail=1 AND content_rating_rank=0
+		WHERE key>? AND type IN ('movie','show') AND browsable=1 AND adult=0 AND detail=1 AND content_rating_rank=0 AND manual_type=''
 		ORDER BY key ASC LIMIT ?`, int64(after), limit)
 	if err != nil {
 		return nil, err

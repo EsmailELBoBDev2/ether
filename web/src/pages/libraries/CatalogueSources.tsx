@@ -100,6 +100,7 @@ export function sourceOwner(source: CatalogueSource) {
 }
 
 export function sourceName(source: CatalogueSource) {
+  if (source.id === "manual") return t("Manual titles");
   if (source.group !== "stremio") return source.name;
   return source.mediaTypes[0] === "show"
     ? t("{name} TV shows", { name: source.name })

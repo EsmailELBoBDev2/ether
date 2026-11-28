@@ -15,6 +15,8 @@ type Item = { root: string; path: string; season?: number; episode?: number };
 type Unmatched = { root: string; name: string };
 const matchKey = (root: string, name: string) =>
   "match:" + JSON.stringify([root, name]);
+const matchedKey = (root: string, name: string) =>
+  "matched-file-head:" + JSON.stringify([root, name]);
 const rootedPath = (root: string, path: string) =>
   root.endsWith("/") ? root + path : root + "/" + path;
 const read = <T>(v: unknown): T => v as T;
@@ -83,6 +85,7 @@ function scanRoot(
   root: string,
   byId: Record<string, Item[]>,
   unmatched: Unmatched[],
+  matched: Set<string>,
 ) {
   const grouped: Record<string, Item[]> = {};
   const pending: { path: string; top: string; depth: number; cursor?: string }[] = [
@@ -143,6 +146,7 @@ function scanRoot(
       unmatched.push({ root, name: top });
       continue;
     }
+    matched.add(matchedKey(root, top));
     const key = `index:${match.type}:${match.tmdbId}`;
     (byId[key] ||= []).push(...grouped[top]);
   }
@@ -151,7 +155,13 @@ function scanRoot(
 function scan(ctx: PluginContext, roots = read<string[]>(ctx.ether.folders.roots())) {
   const byId: Record<string, Item[]> = {};
   const unmatched: Unmatched[] = [];
-  for (const root of roots) scanRoot(ctx, root, byId, unmatched);
+  const matched = new Set<string>();
+  for (const root of roots) scanRoot(ctx, root, byId, unmatched, matched);
+  const previous = new Set(read<string[]>(ctx.ether.kv.list("matched-file-head:")));
+  for (const key of matched) {
+    if (!previous.delete(key)) ctx.ether.kv.put(key, "1");
+  }
+  for (const key of previous) ctx.ether.kv.delete(key);
 
   const old = read<string[]>(ctx.ether.kv.list("index:"));
   for (const key of Object.keys(byId))

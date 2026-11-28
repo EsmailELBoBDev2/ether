@@ -81,6 +81,7 @@ func (h *Handler) collectionRoutes(mux *route.Mux, api func(string, http.Handler
 	api("GET /api/catalog/facets", h.handleCatalogFacets)
 	api("GET /api/catalog/lookup", h.handleCatalogLookup)
 	api("GET /api/catalog/external", h.handleCatalogExternal)
+	h.manualTitleRoutes(api)
 	api("GET /api/catalog/title/{key}", h.handleCatalogTitle)
 	api("POST /api/catalog/title/{key}/refresh", h.handleCatalogTitleManagement)
 	api("GET /api/catalog/title/{key}/matches", h.handleCatalogTitleManagement)

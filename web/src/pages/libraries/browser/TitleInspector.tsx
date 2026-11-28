@@ -17,6 +17,8 @@ import { localToday } from "../../calendar/model";
 import { CatalogTags } from "./CatalogTags";
 import { TitleAvailability } from "./TitleAvailability";
 import { TitleEpisodeOrder } from "./TitleEpisodeOrder";
+import { EditTitleDetails } from "./EditTitleDetails";
+import type { ManualTitleSeed } from "./CreateTitleDrawer";
 import { TitleMetadataActions } from "./TitleMetadataActions";
 import { TitleCalendar } from "./TitleCalendar";
 import { NextEpisodeCard, TitleEpisodes } from "./TitleEpisodes";
@@ -46,10 +48,12 @@ export function TitleInspector({
   watchlistViewers,
   onLibraryChange,
   onMatch,
+  manualSeed,
   openEpisodeOrder = false,
   onEpisodeOrderSaved,
 }: {
   titleKey: string;
+  manualSeed?: ManualTitleSeed;
   onClose: () => void;
   watchlistAction?: ReactNode;
   watchlistViewers?: ReactNode;
@@ -79,6 +83,7 @@ export function TitleInspector({
     (signal) => (isMovie ? titleScheduleApi.releases(titleKey, signal) : Promise.resolve(null)),
     [titleKey, isMovie],
   );
+  const [editing, setEditing] = useState(false);
   const [artworkRevision, setArtworkRevision] = useState(0);
   const [orderOpen, setOrderOpen] = useState(openEpisodeOrder);
   const [tab, setTab] = useState<InspectorTab>("overview");
@@ -119,10 +124,12 @@ export function TitleInspector({
       size="lg"
       bodyClassName="overflow-y-auto p-0"
       headerActions={
-        title && (isShow || isMovie) ? (
+        title && !editing && (isShow || isMovie) ? (
           <TitleMetadataActions
             key={title.key}
             title={title}
+            manualSeed={manualSeed}
+            onEdit={() => setEditing(true)}
             onEpisodeOrder={title.episodeOrder ? () => setOrderOpen(true) : undefined}
             onRefresh={async () => {
               await Promise.all([
@@ -146,7 +153,7 @@ export function TitleInspector({
         ) : null
       }
       subtabs={
-        tabs.length ? (
+        tabs.length && !editing ? (
           <SubtabNav
             ariaLabel={t("Title sections")}
             tabs={tabs}
@@ -177,6 +184,16 @@ export function TitleInspector({
         <div className="grid min-h-64 place-items-center">
           <Spinner label={t("Loading title details")} />
         </div>
+      ) : editing ? (
+        <EditTitleDetails
+          key={title.key}
+          titleKey={title.key}
+          onClose={() => setEditing(false)}
+          onSaved={() => {
+            void state.reload();
+            onLibraryChange?.();
+          }}
+        />
       ) : active === "episodes" ? (
         <TitleEpisodes title={title} schedule={schedule} focus={focus} onCheck={checkEpisode} />
       ) : active === "calendar" ? (

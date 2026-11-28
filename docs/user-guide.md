@@ -1311,6 +1311,34 @@ title from TMDB when the owner asks; a season or episode refreshes its show.
 Other viewers get the same refusal Plex and Jellyfin give non-administrators.
 Repeat requests for the same title within 10 minutes do nothing new.
 
+## Add a title by hand
+
+In a movie library, open **Browse** and choose **Add title**. Pick **Movie**
+or **Other video** and enter the details you know. **Artwork** accepts a
+poster, backdrop and logo from a file or an image URL. **Playback** attaches
+a file from a folder granted to a source plugin, or a stream supplied by an
+enabled plugin. To search for releases, turn on **Enable release search**
+and enter the words Ether should search for.
+
+Choose **Unmatched files** to open a granted folder. Use **Create title from
+this file** to carry the file and its name into the drawer. You can also use
+**Fix match** to attach it to an existing title. When the provider search
+finds no matches, choose **Not listed anywhere? Create it manually**.
+
+Use **Edit details** in a title inspector's metadata menu to correct a
+provider's title, overview, release date or other details. Saved edits show
+a lock and survive provider refreshes. **Reset to source** restores an
+individual field. **Metadata › Manual titles** lists your manual titles,
+edited titles and suggested provider matches. Use **Match now** to move
+watch history, favourites, collection membership and saved releases to the
+confirmed match.
+
+Your usual library rules and viewer restrictions also apply to manual
+titles. A manual title is **Unrated** unless you give it a rating, and
+ratings-limited kids profiles cannot see unrated titles. Database backups
+include manual metadata and artwork. Keep your media files in their granted
+folders or restore them separately.
+
 ## Metadata artwork
 
 **Metadata → Artwork** previews real catalogue posters with your unsaved design.

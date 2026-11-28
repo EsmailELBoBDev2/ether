@@ -183,7 +183,7 @@ func (c *Catalog) get(ctx context.Context, key core.RatingKey) (*core.Title, err
 	if key.IsTitleKey() && (key.Allocated() || c.metadataSourceDefault.Load() != nil || !c.MetadataSources().Get(core.MetadataTMDB).Configured()) {
 		t, err := c.storedTitle(ctx, key)
 		if err == nil {
-			if len(c.metadataSources.Configured()) == 0 || (noReadWait(ctx) && !core.ColdDetail(ctx, t.Key)) {
+			if t.ManualType != "" || len(c.metadataSources.Configured()) == 0 || (noReadWait(ctx) && !core.ColdDetail(ctx, t.Key)) {
 				return t, nil
 			}
 			source, err := c.titleDetailsSource(ctx, t)
@@ -1475,6 +1475,9 @@ func (c *Catalog) refreshTitle(ctx context.Context, key core.RatingKey, persist,
 		t, err := c.storedTitle(ctx, key)
 		if err != nil {
 			return nil, err
+		}
+		if t.ManualType != "" {
+			return t, nil
 		}
 		source, err := c.titleDetailsSource(ctx, t)
 		if err != nil {

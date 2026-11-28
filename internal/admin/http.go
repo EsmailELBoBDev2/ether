@@ -169,7 +169,7 @@ func csrfOK(r *http.Request) bool {
 // playlist and guide uploads carry the source id in the path, so they
 // cannot be listed as a single map key.
 func binaryUpload(path string) bool {
-	if binaryUploads[path] {
+	if binaryUploads[path] || manualArtworkUpload(path) {
 		return true
 	}
 	rest, ok := strings.CutPrefix(path, "/api/livetv/sources/")

@@ -188,6 +188,7 @@ function resolveBuiltinSubparts(
           artwork: () => t("Artwork"),
           ratings: () => t("Ratings"),
           episodes: () => t("Episode order"),
+          "manual-titles": () => t("Manual titles"),
         },
         "artwork",
       );

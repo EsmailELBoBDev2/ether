@@ -564,7 +564,7 @@ func (v *VODIndexer) SearchWith(ctx context.Context, r core.SearchRequest, arriv
 	// Generic plugin streaming searches carry a status observer and no
 	// TMDB/year VOD target; forward directly to Inner without spawning a
 	// VODSearch goroutine.
-	if core.HasIndexerStatusObserver(ctx) && r.IDs.TMDB == 0 && r.Year == 0 {
+	if r.AttachedOnly || (core.HasIndexerStatusObserver(ctx) && r.IDs.TMDB == 0 && r.Year == 0) {
 		if streaming, ok := v.Inner.(core.StreamingIndexer); ok {
 			return streaming.SearchWith(ctx, r, arrived)
 		}

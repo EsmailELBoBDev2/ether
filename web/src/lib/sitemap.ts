@@ -175,6 +175,7 @@ const PAGES = localized<PageDef[]>(() => [
         title: t("Episode order"),
         keywords: searchTerms(msg("dvd absolute aired ordering")),
       },
+      { key: "manual-titles", title: t("Manual titles") },
     ],
   },
   {

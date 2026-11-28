@@ -805,6 +805,16 @@ func (s *Service) ProfileFor(caps core.ClientCaps, user *core.User) core.Quality
 }
 
 func searchRequestFor(t *core.Title) core.SearchRequest {
+	if t.ManualType != "" {
+		req := core.SearchRequest{Type: t.Type, Title: t.Title, Year: t.Year, AttachedKey: t.Key, AttachedOnly: t.ManualSearch == ""}
+		if t.ManualSearch != "" {
+			req.Title = t.ManualSearch
+		}
+		return req
+	}
+	if t.AttachedSource && t.Type == core.TypeMovie {
+		return core.SearchRequest{Type: t.Type, IDs: t.IDs, Title: t.Title, Year: t.Year, AttachedKey: t.Key, Released: t.Released}
+	}
 	if t.Type == core.TypeEpisode || t.Key.Kind() == core.KindEpisode {
 		title := t.ShowTitle
 		if title == "" {
@@ -1159,7 +1169,7 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	// Nothing to search at all (no enabled indexer, or debrid as the only
 	// source without a torrent indexer) is a setup problem: say so instead
 	// of "not available", and record nothing about the title.
-	if pin == nil && len(discovered) == 0 && len(library) == 0 {
+	if sreq.AttachedKey == 0 && pin == nil && len(discovered) == 0 && len(library) == 0 {
 		if err := s.missingSources(); err != nil {
 			trace.Err = err.Error()
 			return nil, err
@@ -1738,6 +1748,9 @@ func titleOriginalLanguage(t *core.Title) string {
 // matches (searchCacheEntry.serves). The alias-only numbering search is a different search.
 func searchCacheKey(req core.SearchRequest) string {
 	key := fmt.Sprintf("%s|%v|%s|%d|%d|%d|only:%t", req.Type, req.IDs, strings.ToLower(req.Title), req.Year, req.Season, req.Episode, req.ReleaseAliasesOnly)
+	if req.AttachedKey != 0 {
+		key += fmt.Sprintf("|attached:%s:%t", req.AttachedKey, req.AttachedOnly)
+	}
 	if req.EpisodeSource == core.MetadataTVDB {
 		key += "|tvdb:" + req.Released.UTC().Format(time.DateOnly)
 	}

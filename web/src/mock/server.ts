@@ -6,6 +6,7 @@ import {
 import type { EpisodeOrder, EpisodeOrderDetails, MetadataSource } from "../lib/metadataSources";
 import { interpretDemo } from "./catalogInterpret";
 import { indexerUsage, infrastructure, saveCost, sourceHistory } from "./source-stats";
+import { initialFields, type Fields } from "../pages/libraries/browser/ManualTitleFields";
 import { matchesCatalogFilter } from "./catalogFilter";
 import { createOnAirMock } from "./onair";
 import { createVelaSkinsMock } from "./velaSkins";
@@ -127,6 +128,7 @@ const COLLECTION_USAGE: Record<string, CollectionUse[]> = {
 };
 
 export interface FakeOptions {
+  manualTitles?: boolean;
   /** Owner-installed Vela client; absent by default. */
   velaInstalled?: boolean;
   velaDistribution?: "installing" | "rollback";
@@ -770,6 +772,64 @@ export function createFakeServer(opts: FakeOptions = {}) {
   >();
   const catalog = buildCatalog();
   const byKey = new Map(catalog.map((t) => [t.key, t]));
+  const overrides = new Map<string, Partial<Fields>>();
+  const sources = new Map<string, Fields>();
+  let nextManualKey = 1900000000000000;
+  function manualTitle(fields: Partial<Fields> & { type?: "movie" | "other" }) {
+    const key = String(++nextManualKey);
+    const year =
+      fields.year || (fields.releaseDate ? Number(fields.releaseDate.slice(0, 4)) : undefined);
+    const title = fields.title?.trim() || "";
+    const row: FakeTitle = {
+      key,
+      year,
+      title,
+      type: "movie",
+      manualType: fields.type ?? "movie",
+      summary: fields.summary,
+      poster: posterFor(key, title, year),
+      popularity: 1,
+      votes: 0,
+      contentRating: fields.contentRating || "Unrated",
+      genres: fields.genres || [],
+      runtimeMinutes: fields.runtimeMinutes,
+      released: fields.releaseDate || "",
+      addedAt: new Date().toISOString(),
+      country: "",
+      language: fields.language || "",
+      people: [],
+      keywords: [],
+      studio: 0,
+      providers: [],
+    };
+    sources.set(key, {
+      ...initialFields,
+      ...fields,
+      title,
+      year: year ?? 0,
+      contentRating: row.contentRating!,
+    });
+    catalog.push(row);
+    byKey.set(key, row);
+    return row;
+  }
+  if (opts.manualTitles) {
+    const title = manualTitle({
+      type: "other",
+      title: "North Shore Sessions",
+      year: 1998,
+      runtimeMinutes: 52,
+      summary: "A restored recording of an evening concert on the north shore.",
+      originalTitle: "North Shore Sessions",
+      genres: ["Music"],
+    });
+    overrides.set(title.key, { summary: title.summary });
+    manualTitle({
+      title: "The Cypress Cut",
+      year: 2016,
+      summary: "An independently recut feature preserved from the director’s archive.",
+    });
+  }
   const ownerTags = new Map<string, string[]>();
   const ownerIncludes = new Set<string>();
   const watchlistChanges = new Map<string, boolean>();
@@ -3044,6 +3104,37 @@ export function createFakeServer(opts: FakeOptions = {}) {
   let uploadedPosters = 24;
   async function handle(method: string, url: URL, body: unknown): Promise<Response> {
     const p = url.pathname.replace(/^\/ether\/api/, "");
+    if (p === "/metadata/manual-titles") {
+      if (method === "POST") return json(card(manualTitle(body as Fields)), 201);
+      const list = url.searchParams.get("list");
+      if (list === "suggestions") return json({ items: [] });
+      const rows =
+        list === "edited"
+          ? [...overrides.keys()].map((key) => byKey.get(key)!)
+          : catalog.filter((item) => item.manualType);
+      return json({
+        items: rows.map((row) => ({
+          ...card(row),
+          locked: Object.keys(overrides.get(row.key) ?? {}),
+        })),
+      });
+    }
+    if (p === "/metadata/manual-files/matches") return json([]);
+    if (p === "/metadata/manual-files") {
+      const plugin = "community.studio.localfiles";
+      const root = "/media/home-video";
+      if (!url.searchParams.has("plugin")) return json([{ plugin, root, name: "Local folders" }]);
+      return json({
+        items: [
+          {
+            name: "Winter Concert.mov",
+            path: "Winter Concert.mov",
+            directory: false,
+            source: { plugin, kind: "file", ref: root + "/Winter Concert.mov" },
+          },
+        ],
+      });
+    }
     if (p === "/vela/status" && method === "GET") return json(velaStatus);
     if (p === "/vela/check" && method === "POST") return json(velaStatus);
     if (p === "/vela/install" && method === "POST") {
@@ -6249,6 +6340,53 @@ export function createFakeServer(opts: FakeOptions = {}) {
       const followed = t ? null : calendar.title(decodeURIComponent(seg[2]));
       if (followed) return json(followed);
       if (!t) return err(404, "not_found", "no such title");
+      if (seg[3] === "edits") {
+        let source = sources.get(t.key);
+        if (!source) {
+          source = {
+            ...initialFields,
+            title: t.title,
+            year: t.year ?? 0,
+            summary: t.summary ?? "",
+            runtimeMinutes: t.runtimeMinutes ?? 0,
+            contentRating: t.contentRating ?? "",
+            language: t.language,
+            genres: t.genres ?? [],
+            releaseDate: t.released,
+          };
+          sources.set(t.key, source);
+        }
+        let locked = overrides.get(t.key) ?? {};
+        if (method === "PATCH") {
+          const edit = body as { fields?: Partial<Fields>; reset?: string[]; resetAll?: boolean };
+          locked = Object.fromEntries(
+            Object.entries(locked).filter(
+              ([field]) => !edit.resetAll && !edit.reset?.includes(field),
+            ),
+          );
+          Object.assign(locked, edit.fields);
+          if (Object.keys(locked).length) overrides.set(t.key, locked);
+          else overrides.delete(t.key);
+          const effective = { ...source, ...locked };
+          Object.assign(t, {
+            title: effective.title,
+            year: effective.year,
+            summary: effective.summary,
+            genres: effective.genres,
+            language: effective.language,
+            contentRating: effective.contentRating,
+            released: effective.releaseDate,
+            runtimeMinutes: effective.runtimeMinutes,
+          });
+        }
+        return json({
+          fields: { ...source, ...locked },
+          locked: Object.keys(locked),
+          manualType: t.manualType,
+        });
+      }
+      if (seg[3] === "manual-artwork" && method === "POST")
+        return new Response(null, { status: 204 });
       if (seg[3] === "refresh" && method === "POST") return new Response(null, { status: 204 });
       if (seg[3] === "episode-order" && method === "PUT") {
         const order = (body as { order: EpisodeOrder | null }).order;
@@ -6330,7 +6468,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       return json({
         ...card(t),
         episodeOrder: t.type === "show" ? episodeOrder(t.key) : undefined,
-        tmdbId: Number(t.key) % 1e15,
+        tmdbId: t.manualType ? undefined : Number(t.key) % 1e15,
         cast: t.people.map((id) => PEOPLE.find((p) => p.id === id)).filter(Boolean),
         directors: [],
         keywords: t.keywords.map((id) => KEYWORDS.find((k) => k.id === id)).filter(Boolean),

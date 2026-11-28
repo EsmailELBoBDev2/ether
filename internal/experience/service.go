@@ -1021,7 +1021,7 @@ func filterHasLibraryScope(f core.Filter) bool {
 		len(f.TabRules) > 0 || (f.TabFallback != "" && f.TabFallback != "show") ||
 		len(f.PreviewRules) > 0 || (f.PreviewFallback != "" && f.PreviewFallback != "show") ||
 		(f.RuleVisibility != "" && f.RuleVisibility != "all") || f.ApplyCanonicalInPreview ||
-		len(f.CatalogueSources) > 0 || f.CollectionMembers != 0
+		len(f.CatalogueSources) > 0 || f.CollectionMembers != 0 || f.ManualLibraryID != 0
 }
 
 // scopedShowFilter extracts the series-scoping fields of a library/tab filter

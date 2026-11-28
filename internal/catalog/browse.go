@@ -904,7 +904,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		if len(f.AvailabilityKeepKeys) > 0 {
 			digital += " OR t.key IN (" + placeholders(len(f.AvailabilityKeepKeys)) + ")"
 		}
-		conds = append(conds, "(t.type<>'movie' OR (t.key>=? AND t.key<?) OR (t.release_known=1 AND t.released_ts>? AND ?<>0) OR ("+digital+"))")
+		conds = append(conds, "(t.type<>'movie' OR t.manual_type<>'' OR (t.key>=? AND t.key<?) OR (t.release_known=1 AND t.released_ts>? AND ?<>0) OR ("+digital+"))")
 		args = append(args, int64(core.LocalKey(0)), int64(core.LocalKey(0))+1000000000000000, nowTS, flagInt(c.config().ShowUpcomingMovies))
 		if f.DigitalDateEvidence {
 			args = append(args, homeReleaseDeadline(c.now(), f.HomeReleaseOffsetDays))
@@ -913,13 +913,24 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 			args = append(args, key)
 		}
 	}
+	if f.ManualLibraryID != 0 && !hasRestrictedCatalogueSources(f.CatalogueSources) {
+		conds = append(conds, "(t.manual_type='' OR t.manual_library=?)")
+		args = append(args, f.ManualLibraryID)
+	}
 	if hasRestrictedCatalogueSources(f.CatalogueSources) {
 		marks := make([]string, len(f.CatalogueSources))
 		for i, id := range f.CatalogueSources {
 			marks[i] = "?"
 			args = append(args, id)
 		}
-		conds = append(conds, "t.key IN (SELECT lcm.key FROM libraries_catalogue_members lcm WHERE lcm.source_id IN ("+strings.Join(marks, ",")+"))")
+		clause := "t.key IN (SELECT lcm.key FROM libraries_catalogue_members lcm WHERE lcm.source_id IN (" + strings.Join(marks, ",") + "))"
+		if slices.Contains(f.CatalogueSources, string(core.MetadataManual)) {
+			clause = "(" + clause + " OR t.manual_type<>'')"
+		} else if f.ManualLibraryID != 0 {
+			clause = "(" + clause + " OR t.manual_library=?)"
+			args = append(args, f.ManualLibraryID)
+		}
+		conds = append(conds, clause)
 	}
 	if f.CollectionMembers != 0 {
 		// A collection library is a semi-join on the collection's

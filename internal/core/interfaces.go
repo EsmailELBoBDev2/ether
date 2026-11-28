@@ -108,6 +108,7 @@ type Filter struct {
 	Topic               string       `json:"topic,omitempty"`
 	LocalOnly           bool         `json:"-"` // console filtering never hydrates remote credits on the request path
 	CatalogCandidates   bool         `json:"-"`
+	ManualLibraryID     LibraryID    `json:"-"`
 	CatalogViewerID     int64        `json:"-"`
 	CatalogRuleRevision int64        `json:"-"`
 	Group               *FilterGroup `json:"group,omitempty"`
@@ -662,6 +663,8 @@ type Auth interface {
 // Indexers and resolver (internal/newznab, internal/resolver)
 
 type SearchRequest struct {
+	AttachedKey  RatingKey `json:"-"`
+	AttachedOnly bool      `json:"-"`
 	// Category is an explicit Newznab category list for a generic plugin search.
 	Category string
 	// Lookup is an optional typed lookup on a category search; only plugin

@@ -21,11 +21,24 @@ const SetupOwnerID int64 = 1<<63 - 1
 type MediaType string
 
 const (
+	ManualPoster = 1 << iota
+	ManualBackdrop
+	ManualLogo
+)
+
+const (
 	TypeMovie   MediaType = "movie"
 	TypeShow    MediaType = "show"
 	TypeSeason  MediaType = "season"
 	TypeEpisode MediaType = "episode"
 )
+
+// ManualTitleSource is an explicitly attached stream or granted file.
+type ManualTitleSource struct {
+	Plugin string `json:"plugin"`
+	Kind   string `json:"kind"`
+	Ref    string `json:"ref"`
+}
 
 // IDs are the external identifiers of a title. Episodes carry their show's
 // IMDb/TVDB ids in ShowIDs on Title, and their own TMDB episode id here.
@@ -84,9 +97,14 @@ type TitleFact struct {
 // Title is a catalogue item: movie, show, season or episode. Image paths are
 // TMDB paths ("/abc.jpg"); the front end turns them into URLs.
 type Title struct {
-	Key  RatingKey `json:"key"`
-	Type MediaType `json:"type"`
-	IDs  IDs       `json:"ids"`
+	Key          RatingKey `json:"key"`
+	Type         MediaType `json:"type"`
+	IDs          IDs       `json:"ids"`
+	ManualType   string    `json:"manualType,omitempty"`
+	ManualSearch string    `json:"-"`
+
+	AttachedSource bool `json:"-"`
+	ManualArtwork  int  `json:"-"`
 
 	// Plugin kind projections (spec §6.3, additive). KindLevel is the
 	// declared MediaKindMeta level key a projected plugin item came from
@@ -263,7 +281,7 @@ func (t *Title) IsAnime() bool {
 // IsReleased reports a passed release/air date or a verified movie home release.
 // Home evidence does not change the theatrical date used for date added.
 func (t *Title) IsReleased(now time.Time) bool {
-	return (!t.Released.IsZero() && !t.Released.After(now)) || (t.Type == TypeMovie && t.HomeReleaseChecked && !t.HomeReleased.IsZero() && !t.HomeReleased.After(now))
+	return (t.ManualType != "" && t.Released.IsZero()) || (!t.Released.IsZero() && !t.Released.After(now)) || (t.Type == TypeMovie && t.HomeReleaseChecked && !t.HomeReleased.IsZero() && !t.HomeReleased.After(now))
 }
 
 // IsFutureRelease distinguishes a future cinema date from a movie already
@@ -762,4 +780,23 @@ func contains(xs []string, x string) bool {
 		}
 	}
 	return false
+}
+
+// ManualFolder is an owner-granted plugin root available for file attachment.
+type ManualFolder struct {
+	Plugin string `json:"plugin"`
+	Name   string `json:"name"`
+	Root   string `json:"root"`
+}
+
+type ManualFile struct {
+	Name      string             `json:"name"`
+	Path      string             `json:"path"`
+	Directory bool               `json:"directory"`
+	Source    *ManualTitleSource `json:"source,omitempty"`
+}
+
+type ManualFilePage struct {
+	Items []ManualFile `json:"items"`
+	Next  string       `json:"next,omitempty"`
 }

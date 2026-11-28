@@ -4,6 +4,7 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -23,19 +24,21 @@ import (
 
 // Source has no protocol server or protocol wire model dependencies.
 type Source struct {
-	OwnerEnabled     func() bool
-	PosterGen        func() uint64
-	OwnerDir         string
-	AssetFolder      func() string
-	Assets           *artwork.LocalAssets
-	LandscapeThumb   bool
-	Catalog          core.StoredTitleLookup
-	CollectionDevice string
-	Collections      core.Collections
-	CollectionCards  func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]*core.Collection, error)
-	Playlists        core.Playlists
-	Visibility       experience.Visibility
-	LiveTV           interface {
+	OwnerEnabled         func() bool
+	PosterGen            func() uint64
+	OwnerDir             string
+	ManualArtworkDB      *sql.DB
+	ManualArtworkChanged func()
+	AssetFolder          func() string
+	Assets               *artwork.LocalAssets
+	LandscapeThumb       bool
+	Catalog              core.StoredTitleLookup
+	CollectionDevice     string
+	Collections          core.Collections
+	CollectionCards      func(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey]*core.Collection, error)
+	Playlists            core.Playlists
+	Visibility           experience.Visibility
+	LiveTV               interface {
 		PermittedChannels(context.Context, *core.User, []string) (map[string]livetv.Channel, error)
 	}
 	Discovery        *frontend.DiscoveryFeatures
@@ -393,6 +396,12 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 		ownerKind := item.kind
 		if ownerKind == frontend.ImageThumb {
 			ownerKind = frontend.ImagePoster
+		}
+		if title != nil && title.ManualArtwork != 0 {
+			if stamp := a.manualArtworkStamp(ctx, req.Item, ownerKind); stamp != "" {
+				add(item.kind, stamp, frontendArtworkEntry{ownerKind: ownerKind})
+				continue
+			}
 		}
 		if _, stamp := a.ownerImage(ctx, req.Item, ownerKind); stamp != "" {
 			add(item.kind, stamp, frontendArtworkEntry{ownerKind: ownerKind})

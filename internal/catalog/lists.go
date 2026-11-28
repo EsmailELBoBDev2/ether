@@ -41,7 +41,7 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 	defer tx.Rollback()
 	now := c.now().Unix()
 	for _, t := range titles {
-		if err := upsertOne(ctx, tx, t, upsertOpts{browsable: c.meetsThreshold(t), preserveDetailed: preserveDetailed}, now); err != nil {
+		if err := upsertOne(ctx, tx, t, upsertOpts{browsable: c.meetsThreshold(t), preserveDetailed: preserveDetailed, postgres: store.DialectOf(c.db) == store.Postgres}, now); err != nil {
 			return err
 		}
 	}

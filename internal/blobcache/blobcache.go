@@ -851,6 +851,8 @@ func (n *Namespace) flushIndex() {
 	}
 }
 func (n *Namespace) saveIndex() (err error) {
+	n.saveMu.Lock()
+	defer n.saveMu.Unlock()
 	defer func() {
 		if err != nil {
 			n.mu.Lock()
@@ -858,9 +860,6 @@ func (n *Namespace) saveIndex() (err error) {
 			n.mu.Unlock()
 		}
 	}()
-	n.saveMu.Lock()
-	defer n.saveMu.Unlock()
-
 	n.mu.Lock()
 	if !n.dirty {
 		n.mu.Unlock()
@@ -907,7 +906,7 @@ func (n *Namespace) SetQuota(q Quota) {
 
 // Quota returns the namespace's current quota.
 func (n *Namespace) Quota() Quota {
-	if n.cache.options.Shared {
+	if n.cache.options.Shared && (n.cache.options.CheckVolume == nil || n.cache.options.CheckVolume() == nil) {
 		_ = n.readOwnerQuota()
 	}
 	n.mu.Lock()
@@ -958,7 +957,9 @@ func (n *Namespace) LookupKey(key string) (Ref, bool) {
 			}
 			unlock()
 		} else {
-			_ = n.readOwnerQuota()
+			if !os.IsNotExist(err) || n.readOwnerQuota() != nil {
+				return "", false
+			}
 			if err := n.refreshIndexUnlocked(); err != nil {
 				return "", false
 			}

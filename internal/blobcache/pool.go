@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -161,22 +162,45 @@ func (n *Namespace) refreshIndex() error { return n.reloadIndex(false) }
 // the file would drop it, so unsaved local state wins.
 func (n *Namespace) refreshIndexUnlocked() error { return n.reloadIndex(true) }
 
-func (n *Namespace) reloadIndex(keepDirty bool) error {
-	info, err := os.Stat(n.indexPath())
-	if err != nil && !os.IsNotExist(err) {
-		return err
+// openMetadata allows Windows readers to share deletion with atomic replacement.
+func (n *Namespace) openMetadata(name string) (*os.File, error) {
+	if runtime.GOOS != "windows" {
+		return os.Open(filepath.Join(n.dir, name))
 	}
+	root, err := os.OpenRoot(n.dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Open(name)
+}
+
+func (n *Namespace) reloadIndex(keepDirty bool) error {
+	n.saveMu.Lock()
+	defer n.saveMu.Unlock()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if keepDirty && n.dirty {
 		return nil
 	}
-	if info != nil && n.indexInfo != nil && os.SameFile(info, n.indexInfo) && info.ModTime().Equal(n.indexInfo.ModTime()) {
-		return nil
+	f, err := n.openMetadata(filepath.Base(n.indexPath()))
+	if err != nil && !os.IsNotExist(err) {
+		return err
 	}
+	var info os.FileInfo
 	var d indexDoc
-	if info != nil {
-		b, err := os.ReadFile(n.indexPath())
+	if f != nil {
+		defer f.Close()
+		info, err = f.Stat()
+		if err != nil {
+			return err
+		}
+		if n.indexInfo != nil && os.SameFile(info, n.indexInfo) && info.ModTime().Equal(n.indexInfo.ModTime()) {
+			return nil
+		}
+		// Read the same generation whose identity we cache, even if the
+		// pathname is replaced while the read is in progress.
+		b, err := io.ReadAll(f)
 		if err != nil {
 			return err
 		}
@@ -650,10 +674,17 @@ func (n *Namespace) applyQuotaLocked() {
 }
 
 func (n *Namespace) readOwnerQuota() error {
-	raw, err := os.ReadFile(filepath.Join(n.dir, "quota.json"))
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	f, err := n.openMetadata("quota.json")
 	if os.IsNotExist(err) {
 		return nil
 	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(f)
 	if err != nil {
 		return err
 	}
@@ -664,10 +695,8 @@ func (n *Namespace) readOwnerQuota() error {
 	if q.MaxBytes < 0 || q.TTL < 0 {
 		return errors.New("invalid stored library quota")
 	}
-	n.mu.Lock()
 	n.owner = &q
 	n.applyQuotaLocked()
-	n.mu.Unlock()
 	return nil
 }
 

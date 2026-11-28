@@ -575,7 +575,7 @@ func (s *resumeStore) rememberedResolution(userID int64, key core.RatingKey, pro
 			return nil
 		}
 	}
-	if !rememberedOriginalAudioCurrent(profile, got.originalLanguage, original, got.res.Release) || !rememberedCodecCurrent(got.res.Release, caps) || !sourceFitsBitrate(got.size, got.duration, 0, caps.MaxBitrateKbps) || !sourceFitsBitrate(got.size, got.duration, 0, caps.BroadcastBitrateKbps) {
+	if !rememberedOriginalAudioCurrent(profile, got.originalLanguage, original, got.res.Release) || !offlineSourceFits(got.res.Release, caps, got.size, got.duration) || !sourceFitsBitrate(got.size, got.duration, 0, caps.BroadcastBitrateKbps) {
 		return nil
 	}
 	if got.probe != nil && !rememberedInfoCodecCurrent(got.probe.info, caps) {

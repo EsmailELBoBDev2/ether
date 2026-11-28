@@ -633,6 +633,8 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.broker.mu.Unlock()
 	access := frontend.SessionAccess{Viewer: viewer, Device: req.Device, Protocol: s.protocol}
 	var existingLive, existingHLS *brokerSession
+	progressive := (s.protocol == "stremio" || s.protocol == "xtream") && req.Intent.Options.Protocol == core.ProtocolHTTP
+	var decision core.DecisionKind
 	if id != "" {
 		if existing, _, err := s.broker.access(ctx, access, id); err != nil {
 			id = ""
@@ -661,6 +663,8 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		} else if stored.HLS != nil && existing.format == frontend.StreamHLS && !existing.live {
 			existingHLS = existing
+		} else {
+			decision = existing.decision.Kind
 		}
 	}
 	if req.Channel != "" && !liveEntryTail(tail) && id == "" {
@@ -694,6 +698,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.writePlaybackError(w, r, err)
 			return
 		}
+		decision = plan.Decision.Kind
 		session, err := s.broker.Open(ctx, frontend.OpenRequest{Viewer: viewer, Device: req.Device, Protocol: s.protocol, PlanID: plan.ID})
 		if err != nil {
 			s.writePlaybackError(w, r, err)
@@ -711,6 +716,8 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	format := frontend.StreamDirect
 	if req.Channel != "" || stored.HLS != nil {
 		format = frontend.StreamHLS
+	} else if progressive && (decision == core.DecisionTranscode || decision == core.DecisionRemux) {
+		format = frontend.StreamHTTP
 	}
 	var path string
 	if existingLive != nil {

@@ -136,6 +136,7 @@ func (i *instance) serveVideoDownload(w http.ResponseWriter, r *http.Request, ct
 	client.ClientID = "download:" + title.Key.String() + ":" + release + ":" + dev.ID
 	client.Protocol = i.protocol
 	client.NoPlaybackTelemetry = true
+	client.Download, client.OriginalDownload = true, true
 	client.DeferSourceCodecValidation = true
 	if i.host.HostConfig != nil {
 		if height := i.host.HostConfig().Downloads.MaxHeight; height > 0 && (client.MaxHeight == 0 || client.MaxHeight > height) {

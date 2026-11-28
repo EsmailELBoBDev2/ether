@@ -442,6 +442,9 @@ func applyClientRules(q config.Quality, caps core.ClientCaps, user *core.User, t
 	ev := evaluate(q, caps, user, target)
 	eff := ruleEffect{choice: ev.choice, limits: ev.limits, limitRules: ev.limitRules, fallbackLimitSource: ev.fallbackLimitSource}
 	if caps.Download {
+		if caps.OriginalDownload {
+			return applyRuleLimits(caps, &eff), eff
+		}
 		caps.QualityRuleMaxHeight = 0
 		return caps, eff
 	}
@@ -487,13 +490,9 @@ func (s *Service) membershipFor(ctx context.Context, t *core.Title) Membership {
 	return func(id core.LibraryID) bool { return s.libProfiles.InLibrary(ctx, t, id) }
 }
 
-// SelectProfile picks the quality profile for a client and clamps it
-// to what the client can direct-play. Playback uses it for
-// pre-resolution estimates; the resolver uses it for ranking.
-//
-// Selection is evaluate's. Clamping: MaxHeight is capped at
-// caps.MaxHeight, HDR/DV are only allowed when the client supports them,
-// and preferred codecs the client cannot decode are dropped.
+// SelectProfile picks the quality profile for source selection. Client
+// playback limits apply to delivery, except
+// for downloads, which require a native file.
 func SelectProfile(q config.Quality, caps core.ClientCaps, user *core.User) core.QualityProfile {
 	return SelectProfileForMedia(q, caps, user, core.MediaAny)
 }
@@ -512,7 +511,7 @@ func SelectProfileForTitle(q config.Quality, caps core.ClientCaps, user *core.Us
 
 // profileDecision is SelectProfile's answer with what decided it.
 type profileDecision struct {
-	profile core.QualityProfile // selected, then clamped to the client
+	profile core.QualityProfile // selected, with owner rules and offline limits applied
 	caps    core.ClientCaps     // the client after quality rules
 	effect  ruleEffect
 }
@@ -572,8 +571,7 @@ func decideProfile(q config.Quality, caps core.ClientCaps, user *core.User, targ
 	}
 
 	// Key of the configured definition, taken from this pristine copy
-	// before the configured-height snapshot, download reshaping, and
-	// the client-cap clamp below, so the same configured profile keys
+	// before applying source limits, so the same configured profile keys
 	// identically for every client.
 	prof.SelectionKey = prof.ComputeSelectionKey()
 
@@ -583,7 +581,7 @@ func decideProfile(q config.Quality, caps core.ClientCaps, user *core.User, targ
 	// when the reshape is what ends up limiting the release.
 	prof = snapshotConfiguredMaxHeight(prof)
 
-	if caps.Download {
+	if caps.Download && !caps.OriginalDownload {
 		before := prof.MaxHeight
 		prof = downloadProfile(prof, caps)
 		if prof.MaxHeight > 0 && (before == 0 || prof.MaxHeight < before) {
@@ -591,24 +589,20 @@ func decideProfile(q config.Quality, caps core.ClientCaps, user *core.User, targ
 		}
 	}
 
-	// Clamp to client capabilities.
-	if caps.MaxHeight > 0 && (prof.MaxHeight == 0 || prof.MaxHeight > caps.MaxHeight) {
-		prof.MaxHeight = caps.MaxHeight
-		prof.CeilingSource = caps.MaxHeightSource
+	// Owner quality rules limit the source even when the device's
+	// delivery ceiling is already lower than the rule.
+	ceiling, ceilingSource := caps.QualityRuleMaxHeight, "quality rule"
+	if caps.Download {
+		ceiling, ceilingSource = caps.MaxHeight, caps.MaxHeightSource
+		prof.AllowHDR = prof.AllowHDR && caps.HDR10
+		prof.AllowDolbyVision = prof.AllowDolbyVision && caps.DolbyVision
+	}
+	if ceiling > 0 && (prof.MaxHeight == 0 || prof.MaxHeight > ceiling) {
+		prof.MaxHeight = ceiling
+		prof.CeilingSource = ceilingSource
 	}
 	if prof.MinHeight > prof.MaxHeight && prof.MaxHeight > 0 {
 		prof.MinHeight = prof.MaxHeight
-	}
-	prof.AllowHDR = prof.AllowHDR && caps.HDR10
-	prof.AllowDolbyVision = prof.AllowDolbyVision && caps.DolbyVision
-	// A codec the client can't decode earns nothing from its format: it
-	// plays only through a transcode, which the streaming formats score.
-	if len(caps.VideoCodecs) > 0 {
-		for _, c := range core.FormatCodecs {
-			if !caps.SupportsVideo(c) {
-				delete(prof.CustomFormatScores, core.CodecFormat(c))
-			}
-		}
 	}
 	if eff.limits.stereo && len(caps.AudioCodecs) > 0 {
 		for _, a := range core.FormatAudioCodecs {

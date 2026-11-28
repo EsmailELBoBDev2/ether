@@ -685,18 +685,27 @@ func audioCodecFitsHTTPContainer(container, codec string) bool {
 	return false
 }
 
-// Decide chooses direct play, remux into HLS, or full transcode, in that
-// order of preference, and explains why in Decision.Reason.
+func httpVideoContainer(target string) string {
+	switch target {
+	case ContainerFMP4, ContainerMPEGTS:
+		return target
+	default:
+		return ContainerMatroska
+	}
+}
+
 func outputContainer(caps core.ClientCaps, opts core.DecideOptions, videoCodec, audioCodec string) string {
 	if opts.Protocol == core.ProtocolHTTP {
 		if videoCodec == "" {
 			return httpAudioContainer(caps, audioCodec)
 		}
-		return ContainerMatroska
+		return httpVideoContainer(opts.HTTPContainer)
 	}
 	return HLSContainer(caps, videoCodec, audioCodec)
 }
 
+// Decide chooses direct play, remux into HLS, or full transcode, in that
+// order of preference, and explains why in Decision.Reason.
 func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, pol Policy) core.Decision {
 	v := info.Video()
 	a := pickAudio(info, opts.AudioStream)

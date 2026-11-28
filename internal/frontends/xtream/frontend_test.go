@@ -317,7 +317,7 @@ func TestXtreamPlaybackUsesBrokerAndPreservesRange(t *testing.T) {
 	r.Header.Set("Range", "bytes=10-19")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if w.Code != 206 || lazy.got.Item != key || lazy.got.Intent.AllowTranscoding == nil || *lazy.got.Intent.AllowTranscoding || !lazy.got.Intent.Options.DirectPlay {
+	if w.Code != 206 || lazy.got.Item != key || lazy.got.Intent.AllowTranscoding != nil || lazy.got.Intent.Options.Protocol != frontend.ProtocolHTTP || !lazy.got.Intent.Options.DirectPlay {
 		t.Fatalf("bad playback: %d %+v", w.Code, lazy.got)
 	}
 	id, err = host.IDs.Compact(context.Background(), "xtream", "channel", "allowed")

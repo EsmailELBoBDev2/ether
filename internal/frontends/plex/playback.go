@@ -2117,6 +2117,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	hs, err := s.startPlexHLS(ctx, pr.User, ps.ID, p.sessionID, frontend.HLSRequest{
 		SoftSubtitleStream:  sessionSoftSubtitle(entry, startPR, dec),
 		TextSubtitleStreams: s.plexTextTracks(startPR, ps.Info, dec),
+		LadderVideoCodecs:   entry.caps.DeliveryVideoCodecs(),
 		SessionID:           p.sessionID,
 		ReleaseID:           ps.SourceReleaseID(),
 		InputURL:            s.playback().InputURL(ps.ID),

@@ -171,8 +171,8 @@ func TestLinuxDesktopProfileLimits(t *testing.T) {
 			}
 			caps := ParseRequest(r).ClientCaps(0)
 			profile := resolver.SelectProfile(quality, caps, nil)
-			if profile.MaxHeight != tc.wantHeight {
-				t.Fatalf("profile max height = %d, want %d (client caps: %+v)", profile.MaxHeight, tc.wantHeight, caps)
+			if profile.MaxHeight != 2160 || caps.MaxHeight != tc.wantHeight {
+				t.Fatalf("source ceiling %d and delivery ceiling %d, want 2160 and %d", profile.MaxHeight, caps.MaxHeight, tc.wantHeight)
 			}
 		})
 	}

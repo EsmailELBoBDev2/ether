@@ -218,7 +218,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	qualityChanged := req.MaxHeight != nil && *req.MaxHeight >= 0 && (req.Format == frontend.StreamHLS || req.Format == frontend.StreamDASH)
 	tracksChanged := req.AudioStream != nil || req.SubtitleStream != nil || qualityChanged
-	reencode := req.ReencodeVideo && s.opts.DirectStream
+	reencode := req.ReencodeVideo && (s.opts.DirectStream || s.decision.VideoCopy)
 	if !tracksChanged && !reencode && s.adaptiveHLS == adaptive && s.adaptiveMaxBitrate == req.AdaptiveMaxBitrate && (s.format == req.Format || (s.public.Protocol == "vela" && s.format == frontend.StreamDirect && req.Format == frontend.StreamHLS)) && s.streamPosition == req.Position && s.segmentDuration == req.SegmentDuration {
 		if hs, ok := b.transcodeSession(id); ok && hs != nil {
 			var mediaPath string
@@ -448,7 +448,8 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		case s.allowTranscoding != nil && !*s.allowTranscoding || b.videoOff(s.caps):
 			request.AdaptiveUnavailable = "transcoding_disabled"
 		default:
-			base, shared := transcode.AdaptiveAudio(ps.Info, dec, s.caps)
+			base := b.adaptiveVideoDecision(ps, s, dec)
+			base, shared := transcode.AdaptiveAudio(ps.Info, base, s.caps)
 			if !shared || !profileDeliveryAllowed(s.caps.Profiles, base, ps.Info, "hls") {
 				request.AdaptiveUnavailable = "shared_audio_unavailable"
 				break
@@ -490,16 +491,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			return "", &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "hls", Reasons: []string{"bitrate_limit"}}}}
 		}
 	}
-	if request.Continuous {
-		// A continuous playback client declares its decoder set. Optional
-		// encoded rungs must also respect its session's transcoding policy.
-		request.LadderVideoCodecs = []string{}
-		if (s.allowTranscoding == nil || *s.allowTranscoding) && (s.live || !b.videoOff(s.caps)) {
-			request.LadderVideoCodecs = append(request.LadderVideoCodecs, s.caps.VideoCodecs...)
-		}
+	if codecs := s.caps.DeliveryVideoCodecs(); request.Continuous || len(codecs) > 0 {
+		request.LadderVideoCodecs = append([]string{}, codecs...)
 	}
-	if s.caps.NoVideoTranscode && !s.live && request.LadderVideoCodecs == nil {
-		// This viewer's video is never re-encoded: offer the primary rung only.
+	if !s.live && (s.allowTranscoding != nil && !*s.allowTranscoding || b.videoOff(s.caps)) {
 		request.LadderVideoCodecs = []string{}
 	}
 	if s.public.Protocol == "jellyfin" && dec.VideoCopy && !s.live && !adaptive {
@@ -587,6 +582,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	httpExt := ""
 	if req.Format == frontend.StreamHTTP {
 		httpExt = httpStreamExt(dec.Container, dec.AudioCodec)
+		if ps.Info.Video() != nil && dec.Container == transcode.ContainerFMP4 {
+			httpExt = "mp4"
+		}
 	}
 	entry, ok := b.bindings.Get(id)
 	if ok {
@@ -615,7 +613,11 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		live.adaptiveHLS = adaptive
 		live.adaptiveMaxBitrate = req.AdaptiveMaxBitrate
 		if tracksChanged || reencode {
-			live.opts = s.opts
+			// A server handoff replaces the active output. Keep the original
+			// file available for an explicit switch back.
+			if tracksChanged || !req.AdaptiveHLS || s.public.Protocol != "vela" || s.format != frontend.StreamDirect {
+				live.opts = s.opts
+			}
 			live.decision = dec
 			live.qualityCapped = s.qualityCapped
 		}
@@ -708,7 +710,8 @@ func (b *Broker) httpOutputDecision(ps *core.PlaySession, caps core.ClientCaps, 
 	if b.videoOff(caps) {
 		caps.NoVideoTranscode = true
 	}
-	if dec.Kind == core.DecisionDirectPlay || dec.Container != transcode.ContainerMatroska {
+	target := cmp.Or(opts.HTTPContainer, transcode.ContainerMatroska)
+	if dec.Kind == core.DecisionDirectPlay || dec.Container != target {
 		dec = b.deps.Transcoder.Decide(ps.Info, caps, opts)
 	}
 	if b.videoOff(caps) && decisionEncodesVideo(dec, ps.Info) {

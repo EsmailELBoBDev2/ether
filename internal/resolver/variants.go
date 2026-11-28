@@ -97,8 +97,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	strict = pinFirst(strict, pinID)
 	pool := strict
 	// Taller tiers (a 4K copy on a 1080p profile) are listed only when the
-	// owner opts in. The relaxed pool still stops at the client's own
-	// limits, and HDR policy and size limits stay on the strict profile.
+	// owner opts in. Owner rules, HDR policy and size limits still apply.
 	// Without the opt-in, Resolve also refuses a Play Version pick above
 	// that ceiling (resolver.go).
 	allowTaller := s.resolverCfg().OfferHigherVersions
@@ -250,21 +249,21 @@ func labelPlayedAuto(t *core.Title, vs []core.ReleaseVariant, played string, res
 	}
 }
 
-// relaxedVariantProfile raises the profile's height cap to the client's
-// own maximum so taller tiers can be offered as explicit picks. HDR
-// policy and size limits are left as the owner set them. It reports
-// false when nothing changes. Callers use it only when the owner has
-// opted in to offering higher versions.
+// relaxedVariantProfile opens taller tiers for explicit Play Version picks
+// when the owner opted in. Owner rules and offline admission keep their limits.
 func relaxedVariantProfile(profile core.QualityProfile, caps core.ClientCaps) (core.QualityProfile, bool) {
-	clientMax := caps.MaxHeight
-	if clientMax <= 0 {
-		clientMax = 2160
+	if caps.Download {
+		return profile, false
 	}
-	if profile.MaxHeight <= 0 || profile.MaxHeight >= clientMax {
+	ceiling := caps.QualityRuleMaxHeight
+	if ceiling <= 0 {
+		ceiling = 2160
+	}
+	if profile.MaxHeight <= 0 || profile.MaxHeight >= ceiling {
 		return profile, false
 	}
 	p := profile
-	p.MaxHeight = clientMax
+	p.MaxHeight = ceiling
 	return p, true
 }
 
@@ -477,9 +476,7 @@ func canOffer4KHDR(caps core.ClientCaps, profile core.QualityProfile) bool {
 	if caps.MaxHeight > 0 && caps.MaxHeight < 2160 {
 		return false
 	}
-	// profile.AllowHDR/AllowDolbyVision are already clamped to the
-	// client's HDR/DV support by SelectProfile.
-	return profile.AllowHDR || profile.AllowDolbyVision
+	return profile.AllowHDR && caps.HDR10 || profile.AllowDolbyVision && caps.DolbyVision
 }
 
 // bestCompat picks the most compatible release at (or below) the client's

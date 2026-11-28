@@ -1083,7 +1083,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			old := s.id
 			m.mu.Unlock()
 			m.stopReplaced(promotedReplaced)
-			m.log.Debug("variant or bitrate cap picked a different release; replacing session", "session", old, "old", old, "prefer", prefer, "maxBitrateKbps", caps.MaxBitrateKbps)
+			m.log.Debug("source selection changed; replacing session", "session", old, "prefer", prefer)
 			m.recordTimelineByID(old, TimelineEvent{
 				Kind:    "quality",
 				Level:   "info",

@@ -2,10 +2,7 @@ package playback
 
 import "github.com/braedonsaunders/ether/internal/core"
 
-// sessionFitsSelection reports whether s satisfies the requested variant and
-// current quality-rule resolution ceiling and explicit client bitrate ceiling.
-// A session already opened under the same or a
-// tighter explicit bitrate cap is kept even when no smaller source existed.
+// sessionFitsSelection checks source identity, owner policy and offline limits.
 func (m *Manager) sessionFitsSelection(s *session, caps core.ClientCaps, prefer string, exact bool) bool {
 	if s == nil || s.closed || s.exact != exact {
 		return false
@@ -25,34 +22,24 @@ func (m *Manager) sessionFitsSelection(s *session, caps core.ClientCaps, prefer 
 	if m.sessionNeedsVideoTranscode(s, g, caps) {
 		return false
 	}
-	if prefer != "" {
-		if g.releaseID() == prefer || (!exact && g.res.MatchesVersion(prefer)) {
-			return true
-		}
-		// A live session already opened for this configured version slot
-		// (including a lower-tier step-down when no copy at that tier worked)
-		// satisfies repeat requests for the same slot as long as bitrate caps fit.
-		if !exact && core.IsExplicitVersionSlotSelector(prefer) && s.prefer == prefer {
-			// Fall through to the bitrate cap check below.
-		} else {
+	if prefer != "" && g.releaseID() != prefer {
+		// Reuse a session opened for the same configured slot, including a
+		// lower tier when that slot's preferred height was unavailable.
+		if exact || (!g.res.MatchesVersion(prefer) && !(core.IsExplicitVersionSlotSelector(prefer) && s.prefer == prefer)) {
 			return false
 		}
 	}
-	if !caps.DefaultRemoteBitrate && caps.MaxBitrateKbps > 0 &&
-		(s.caps.DefaultRemoteBitrate || s.caps.MaxBitrateKbps <= 0 || caps.MaxBitrateKbps < s.caps.MaxBitrateKbps) {
+	if caps.Download && g.res != nil {
 		info := g.infoSnapshot()
-		if info.BitrateKbps > 0 {
-			if info.BitrateKbps > caps.MaxBitrateKbps {
-				return false
-			}
-		} else {
-			dur := info.Duration
-			if dur <= 0 && s.title != nil {
-				dur = s.title.Runtime
-			}
-			if !sourceFitsBitrate(g.res.Release.Size, dur, 0, caps.MaxBitrateKbps) {
-				return false
-			}
+		if exceedsRuleHeight(caps.MaxHeight, g.res.Release, info) || !rememberedInfoCodecCurrent(info, caps) {
+			return false
+		}
+		dur := info.Duration
+		if dur <= 0 && s.title != nil {
+			dur = s.title.Runtime
+		}
+		if !sourceFitsBitrate(g.res.Release.Size, dur, info.BitrateKbps, caps.MaxBitrateKbps) {
+			return false
 		}
 	}
 	return true

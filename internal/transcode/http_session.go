@@ -48,7 +48,7 @@ func (sp *audioSpool) stop() {
 }
 
 // httpSession is one protocol=http conversion: ffmpeg writes streamable
-// Matroska (video) or the target audio container (audio-only) to stdout.
+// video or audio in the negotiated container to stdout.
 type httpSession struct {
 	m    *Manager
 	id   string
@@ -269,7 +269,14 @@ func rangeNeedsFullSpool(rng string) bool {
 func (s *httpSession) httpContentType() string {
 	audioOnly := s.req.Info.Video() == nil
 	if !audioOnly {
-		return "video/x-matroska"
+		switch s.req.Decision.Container {
+		case ContainerFMP4:
+			return "video/mp4"
+		case ContainerMPEGTS:
+			return "video/mp2t"
+		default:
+			return "video/x-matroska"
+		}
 	}
 	switch normalizeHTTPAudioContainer(s.req.Decision.Container) {
 	case "mp3":

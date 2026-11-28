@@ -31,7 +31,7 @@ func (f *adaptiveOutputFixture) AdaptiveBitrateLimit() int { return int(f.cap.Lo
 
 func TestVelaAdaptivePlaybackPaths(t *testing.T) {
 	const reportedTitle = "000000000000000100038d7ea4cf6b8a"
-	for _, route := range []string{"fresh", "resume_source", "remembered_choice", "original", "original_auto"} {
+	for _, route := range []string{"fresh", "resume_source", "remembered_choice", "original", "original_auto", "original_stall"} {
 		t.Run(route, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -51,7 +51,7 @@ func TestVelaAdaptivePlaybackPaths(t *testing.T) {
 						decision.Kind, decision.Reason = core.DecisionDirectPlay, "original_runtime"
 						audio = "truehd"
 					}
-					plan := frontend.PlayPlan{ID: "plan", HLS: true, DirectStream: true, ETag: "edition", Decision: decision,
+					plan := frontend.PlayPlan{ID: "plan", HLS: true, DirectStream: true, Transcoding: true, ETag: "edition", Decision: decision,
 						Media: core.MediaInfo{Container: "mkv", Duration: time.Hour, BitrateKbps: 8000, Streams: []core.StreamInfo{
 							{Type: "video", Codec: "h264", Width: 1920, Height: 1080},
 							{Type: "audio", Codec: audio, Channels: 2},
@@ -133,40 +133,44 @@ func TestVelaAdaptivePlaybackPaths(t *testing.T) {
 			if route == "original" && (paths[0]["transport"] != "file" || len(paths) < 2 || paths[1]["id"] != adaptivePathID || paths[1]["adaptive"] != true || !requests[1].PrepareOnly) {
 				t.Fatalf("original did not retain a separate adaptive master: %+v", paths)
 			}
-			if route == "original_auto" {
+			if route == "original_auto" || route == "original_stall" {
 				if !strings.Contains(initial.Body.String(), `"serverHandoff":"pending"`) {
 					t.Fatal("original did not signal that a handoff was armed")
 				}
 				observation := object{"sourceGeneration": 1, "seekGeneration": 1, "sequence": 1,
 					"positionSeconds": 257, "state": "buffering", "selectedPathId": paths[0]["id"]}
-				call(i.observe, observation)
-				if len(requests) != 2 {
-					t.Fatal("one buffering observation switched away from direct play")
+				if route == "original_stall" {
+					observation["error"] = object{"class": "transient", "message": "Core startup made no byte, packet or PCM progress for 8 seconds"}
+				} else {
+					call(i.observe, observation)
+					if len(requests) != 2 {
+						t.Fatal("one buffering observation switched away from direct play")
+					}
+					s.mu.Lock()
+					// Model consecutive delivered ranges without sleeping for the sample window.
+					now := time.Now()
+					begin := now.Add(-20 * time.Second)
+					s.directDelivery.buffering = begin
+					for n := range 4 {
+						start := begin.Add(time.Duration(n) * 5 * time.Second)
+						s.directDelivery.add(start, start.Add(5*time.Second), 250000)
+					}
+					s.directDelivery.clientBps, s.directDelivery.clientAt = 8000000, now
+					s.mu.Unlock()
+					observation["sequence"] = 2
+					call(i.observe, observation)
+					if len(requests) != 2 {
+						t.Fatal("server estimate overrode fresh client throughput")
+					}
+					s.mu.Lock()
+					s.directDelivery.clientAt = begin
+					s.mu.Unlock()
+					observation["sequence"] = 3
 				}
-				s.mu.Lock()
-				// Model consecutive delivered ranges without sleeping for the sample window.
-				now := time.Now()
-				begin := now.Add(-20 * time.Second)
-				s.directDelivery.buffering = begin
-				for n := range 4 {
-					start := begin.Add(time.Duration(n) * 5 * time.Second)
-					s.directDelivery.add(start, start.Add(5*time.Second), 250000)
-				}
-				s.directDelivery.clientBps, s.directDelivery.clientAt = 8000000, now
-				s.mu.Unlock()
-				observation["sequence"] = 2
-				call(i.observe, observation)
-				if len(requests) != 2 {
-					t.Fatal("server estimate overrode fresh client throughput")
-				}
-				s.mu.Lock()
-				s.directDelivery.clientAt = begin
-				s.mu.Unlock()
-				observation["sequence"] = 3
 				call(i.observe, observation)
 				req := requests[len(requests)-1]
 				path := selectedPlaybackPath(s.plan, assertPaths())
-				if req.AdaptiveMaxBitrate != 0 || req.Position != 257*time.Second ||
+				if !req.ReencodeVideo || req.AdaptiveMaxBitrate != 0 || req.Position != 257*time.Second ||
 					path["id"] != adaptivePathID || path["url"] != "/sessions/media/session/grant/master.m3u8?start=low" ||
 					len(path["qualities"].([]object)) != 3 || s.plan["serverHandoff"] != "completed" ||
 					s.source != 2 || s.seek != 2 {

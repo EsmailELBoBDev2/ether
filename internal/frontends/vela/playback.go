@@ -77,6 +77,7 @@ type playSession struct {
 	media             frontend.MediaInfo
 	subtitleFormats   []string
 	canBurn           bool
+	canHandoff        bool
 	mse               bool
 	preparation       []frontend.HLSPreparationEvent
 	diagnostics       any
@@ -472,7 +473,7 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		mvGroup = s.Multiview.GroupID
 		mvTile = s.Multiview.Tile
 	}
-	ps := &playSession{id: s.ID, item: item, titleID: b.TitleID, channelID: b.ChannelID, client: b.Client, declaredCaps: declared.Client, active: planActiveVersion(plan), scope: scope, canBurn: canBurn, media: plan.Media, subtitleFormats: append([]string(nil), b.Client.SubtitleFormats...), mse: b.Client.MSE, viewer: v.ID, device: dev.ID, accessViewer: v, accessDevice: dev, plan: p, source: 1, seek: 1, revision: 1, cursor: 1, signal: make(chan struct{}), position: pos, multiviewGroup: mvGroup, multiviewTile: mvTile}
+	ps := &playSession{id: s.ID, item: item, titleID: b.TitleID, channelID: b.ChannelID, client: b.Client, declaredCaps: declared.Client, active: planActiveVersion(plan), scope: scope, canBurn: canBurn, canHandoff: plan.Transcoding && !plan.VideoTranscodingOff, media: plan.Media, subtitleFormats: append([]string(nil), b.Client.SubtitleFormats...), mse: b.Client.MSE, viewer: v.ID, device: dev.ID, accessViewer: v, accessDevice: dev, plan: p, source: 1, seek: 1, revision: 1, cursor: 1, signal: make(chan struct{}), position: pos, multiviewGroup: mvGroup, multiviewTile: mvTile}
 	if b.ChannelID != "" && i.host.LiveEventLink != nil {
 		if progKey, ref, err := i.host.LiveEventLink.LiveEventForChannel(r.Context(), v, b.ChannelID); err == nil {
 			ps.liveProgrammeKey = progKey
@@ -1191,6 +1192,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.qualityRungs = qSnap.qualityRungs
+		s.canHandoff = plan.Transcoding && !plan.VideoTranscodingOff
 		s.plan["paths"] = qSnap.plan["paths"]
 		if fb, ok := qSnap.plan["fallback"]; ok {
 			s.plan["fallback"] = fb
@@ -1287,7 +1289,7 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	var url string
 	var err error
 	if !s.port(w, func() {
-		url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: format, Position: origin, LazyStart: true, Continuous: true, AdaptiveHLS: s.client.Features.AdaptiveHLS && s.rungFor(path) == "", AdaptiveMaxBitrate: adaptiveCap})
+		url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: format, Position: origin, LazyStart: true, Continuous: true, AdaptiveHLS: s.client.Features.AdaptiveHLS && s.rungFor(path) == "", AdaptiveMaxBitrate: adaptiveCap, ReencodeVideo: handoff})
 	}) {
 		return false, nil
 	}
@@ -1452,6 +1454,11 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Decoder failures can arrive before delivery has produced enough samples
+	// to diagnose throughput. Use the same handoff, preserving source and seek
+	// fencing, when the player reports a startup stall.
+	playerFailed := b.Error != nil && (b.Error.Class == "decoder" ||
+		(b.Error.Class == "source" || b.Error.Class == "transient") && strings.HasPrefix(b.Error.Message, "Core startup made no "))
 	s.observeDirectDelivery(time.Now(), b.State, pos, throughput)
 	s.sequence = b.Sequence
 	s.observedSource = s.source
@@ -1507,7 +1514,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		}
 		previous, previousHandoff := s.plan["state"], s.plan["serverHandoff"]
 		s.plan["state"] = state
-		adapted, current := i.adaptDirectPlayback(w, r, v, s)
+		adapted, current := i.adaptDirectPlayback(w, r, v, s, playerFailed)
 		if !current {
 			return
 		}

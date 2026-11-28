@@ -188,13 +188,8 @@ func warnVideoEncoderFallback(log *slog.Logger, codec string, accel core.HWAccel
 	return false
 }
 
-// httpMuxArgs returns the output muxer flags for ProtocolHTTP. Video streams
-// default to streamable Matroska; audio-only streams honor the target audio
-// container (fMP4/M4A, MP3, ADTS AAC, Ogg/Opus, WebM, FLAC, WAV, TS).
+// httpMuxArgs writes the negotiated progressive container to stdout.
 func httpMuxArgs(s runSpec) []string {
-	if s.Info.Video() != nil {
-		return []string{"-flush_packets", "1", "-f", "matroska", "pipe:1"}
-	}
 	switch normalizeHTTPAudioContainer(s.Decision.Container) {
 	case "mp3":
 		return []string{"-flush_packets", "1", "-f", "mp3", "pipe:1"}

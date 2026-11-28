@@ -968,7 +968,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	}
 	if proto == core.ProtocolHTTP {
 		if v != nil {
-			d.Container = ContainerMatroska
+			d.Container = httpVideoContainer(d.Container)
 		} else if c := normalizeHTTPAudioContainer(d.Container); c != "" {
 			d.Container = c
 		} else {

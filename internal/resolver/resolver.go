@@ -234,9 +234,8 @@ type DiscoveryTrace struct {
 }
 type TraceLimits struct {
 	ProfileMinHeight int `json:"profileMinHeight"`
-	// ProfileMaxHeight is the effective (client-clamped) ceiling;
-	// ProfileConfiguredMaxHeight is the profile's own ceiling before
-	// that clamp, so a rejection can name whoever actually limited it.
+	// ProfileMaxHeight is the source ceiling after owner rules or offline limits.
+	// ProfileConfiguredMaxHeight is the ceiling in the selected profile.
 	ProfileMaxHeight int `json:"profileMaxHeight"`
 	// ProfileConfiguredMaxHeight carries presence: nil means the
 	// trace predates the field (configured ceiling unknown), while a
@@ -894,7 +893,7 @@ func flightKey(req core.ResolveRequest, profile core.QualityProfile) string {
 	if req.User != nil {
 		audio, subtitles = req.User.AudioLanguages, req.User.SubtitleLanguages
 	}
-	return fmt.Sprintf("%d|%s|%s|%s|%s|%s|%s|%t|%t|%s|%s|%t", req.Title.Key, profile.Name, strings.Join(ex, ","), strings.Join(exRel, ","), capsJSON, profileJSON, req.Prefer+"|"+req.PreferVideoCodec+"|"+req.PlayedRelease+"|"+req.PlayedSelector, req.PreferredOnly, req.ExactHEVCTranscode, strings.Join(audio, ","), strings.Join(subtitles, ","), releasepolicy.PrefersOriginalAudio(profile, req.User))
+	return fmt.Sprintf("%d|%s|%s|%s|%s|%s|%s|%t|%s|%s|%t", req.Title.Key, profile.Name, strings.Join(ex, ","), strings.Join(exRel, ","), capsJSON, profileJSON, req.Prefer+"|"+req.PreferVideoCodec+"|"+req.PlayedRelease+"|"+req.PlayedSelector, req.PreferredOnly, strings.Join(audio, ","), strings.Join(subtitles, ","), releasepolicy.PrefersOriginalAudio(profile, req.User))
 }
 
 // Resolve implements core.Resolver. Concurrent calls for the same
@@ -2276,7 +2275,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	// ceiling excluding every measured release. Owner profiles still permit
 	// conservative SD fallbacks when their preferred quality is unavailable.
 	aboveCeiling, withinCeiling := false, false
-	if req.Client.ExplicitMaxHeight && req.Client.MaxHeight > 0 && profile.MaxHeight == req.Client.MaxHeight {
+	if req.Client.Download && req.Client.ExplicitMaxHeight && req.Client.MaxHeight > 0 && profile.MaxHeight == req.Client.MaxHeight {
 		for _, rel := range results {
 			if rel.Info.Height > profile.MaxHeight {
 				aboveCeiling = true
@@ -2369,15 +2368,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		} else if policyResult.Rejected {
 			reason = audioAbsentPolicyReason(policy, policyContext, langRel, policyResult)
 		} else {
-			videoOff, _ := s.transcodeSettingsFor(req.Client)
 			reason = s.rejectReasonFor(rel, t, sreq, profile, rcfg, req.Client, exclude, preferred, req.User, probedLangs, env)
-			if !videoOff && reason == "video codec unsupported by client" && req.ExactHEVCTranscode && !req.Client.Download && req.Prefer != "" && rel.ID == req.Prefer && strings.EqualFold(rel.Info.VideoCodec, "hevc") {
-				// Only relax the codec gate for the explicitly selected source;
-				// every other policy and the final probed output decision still apply.
-				caps := req.Client
-				caps.VideoCodecs = append(slices.Clone(caps.VideoCodecs), rel.Info.VideoCodec)
-				reason = s.rejectReasonFor(rel, t, sreq, profile, rcfg, caps, exclude, preferred, req.User, probedLangs, env)
-			}
 			if strings.HasPrefix(reason, "audio is not in the profile's language (") {
 				clientRejected = true
 				reason = audioAbsentProfileReason(reason, profile)
@@ -2775,7 +2766,14 @@ func (s *Service) scoreRelease(rel core.Release, profile core.QualityProfile, ca
 	if facts.originalLanguage == "" && t != nil {
 		facts.originalLanguage = titleOriginalLanguage(t)
 	}
+	codec := formatRel.Info.VideoCodec
 	for _, id := range builtinFormatMatches(formatRel, profile, caps, facts) {
+		// An unsupported direct codec loses its positive ranking bonus. The
+		// owner's eligibility checks still see the actual source format.
+		if codec != "" && len(caps.VideoCodecs) > 0 && !caps.SupportsVideo(codec) &&
+			id == core.CodecFormat(codec) && profile.CustomFormatScores[id] > 0 {
+			continue
+		}
 		if id == core.FormatRepackProper && revisionScored {
 			// The profile scores revisions with its own Repack/Proper
 			// format; the built-in one would count them twice.
@@ -3221,17 +3219,6 @@ func releaseNeedsVideoTranscode(rel core.Release, t *core.Title, caps core.Clien
 }
 
 func rejectPolicyWithTranscode(rel core.Release, t *core.Title, profile core.QualityProfile, caps core.ClientCaps, preferred, ceilingBypass, videoOff bool, remoteCap int) string {
-	if !ceilingBypass && profile.MaxHeight > 0 && rel.Info.Height > profile.MaxHeight {
-		if configured := configuredMaxHeight(profile); caps.MaxHeight > 0 &&
-			(configured == configuredUnlimited || caps.MaxHeight < configured) &&
-			rel.Info.Height > caps.MaxHeight {
-			if videoOff {
-				return ReasonNeedsVideoTranscode
-			}
-			return ReasonAboveClientMaxResolution
-		}
-		return ReasonAboveProfileMaxResolution
-	}
 	if videoOff && releaseNeedsVideoTranscode(rel, t, caps, remoteCap) {
 		return ReasonNeedsVideoTranscode
 	}
@@ -3242,14 +3229,17 @@ func rejectPolicyWithTranscode(rel core.Release, t *core.Title, profile core.Qua
 // Release rules are judged once in rankCandidates; this does not compile them again.
 // preferred lets an explicit pick go below the profile floor. ceilingBypass,
 // set only when the owner opted in to higher versions, is what lets that
-// pick exceed the ceiling. Codec support is never bypassed.
+// pick exceed the profile ceiling. Offline decoder limits still apply.
 func rejectPolicy(rel core.Release, t *core.Title, profile core.QualityProfile, caps core.ClientCaps, preferred, ceilingBypass bool) string {
-	if !ceilingBypass && profile.MaxHeight > 0 && rel.Info.Height > profile.MaxHeight {
-		// The effective ceiling is min(configured profile, client caps):
+	if caps.QualityRuleMaxHeight > 0 && rel.Info.Height > caps.QualityRuleMaxHeight {
+		return ReasonAboveProfileMaxResolution
+	}
+	if (!ceilingBypass || caps.Download) && profile.MaxHeight > 0 && rel.Info.Height > profile.MaxHeight {
+		// Offline playback also has a native-file ceiling:
 		// name the strictly lower one as the limiter. An unlimited
 		// configured profile leaves the client as the only limiter. A
 		// tie keeps the profile wording, as before.
-		if configured := configuredMaxHeight(profile); caps.MaxHeight > 0 &&
+		if configured := configuredMaxHeight(profile); caps.Download && caps.MaxHeight > 0 &&
 			(configured == configuredUnlimited || caps.MaxHeight < configured) &&
 			rel.Info.Height > caps.MaxHeight {
 			return ReasonAboveClientMaxResolution
@@ -3259,9 +3249,12 @@ func rejectPolicy(rel core.Release, t *core.Title, profile core.QualityProfile, 
 	if !ceilingBypass && rel.Info.DolbyVision && !profile.AllowDolbyVision && !(rel.Info.HDR10 && profile.AllowHDR) {
 		return "dolby vision not allowed for client"
 	}
-	if rel.Info.VideoCodec != "" && len(caps.VideoCodecs) > 0 && !caps.SupportsVideo(rel.Info.VideoCodec) {
-		if caps.Download || !isLegacyTranscodableCodec(rel.Info.VideoCodec) {
+	if caps.Download {
+		if rel.Info.VideoCodec != "" && len(caps.VideoCodecs) > 0 && !caps.SupportsVideo(rel.Info.VideoCodec) {
 			return "video codec unsupported by client"
+		}
+		if sourceBandwidthFit(sizedForEpisode(rel), caps, t) < 0 {
+			return "size too large for runtime"
 		}
 	}
 	// Size sanity against runtime. An explicit pick may be smaller than
@@ -3300,18 +3293,6 @@ func movieYearMatches(got, want int, verifiedIdentity bool) bool {
 		return d >= -2 && d <= 2
 	}
 	return false
-}
-
-// isLegacyTranscodableCodec reports codecs used by older DVD/TV/HD-DVD
-// releases ("xvid", "mpeg2", "vc1") that modern client direct-play lists
-// omit even though live playback transcodes them seamlessly.
-func isLegacyTranscodableCodec(codec string) bool {
-	switch codec {
-	case "xvid", "mpeg2", "vc1":
-		return true
-	default:
-		return false
-	}
 }
 
 // floorHeight is the height a release is held to against a profile's

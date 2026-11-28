@@ -24,6 +24,7 @@ func (m *Manager) OpenOriginalDownload(ctx context.Context, viewer *core.Viewer,
 	defer stop()
 	ctx = withDeferredGenerationFills(ctx)
 
+	caps.Download, caps.OriginalDownload = true, true
 	caps.NoPlaybackTelemetry, caps.DeferSourceCodecValidation = true, true
 	if caps.DefaultRemoteBitrate {
 		caps.MaxBitrateKbps, caps.DefaultRemoteBitrate = 0, false

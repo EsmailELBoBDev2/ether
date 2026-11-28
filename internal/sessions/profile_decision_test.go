@@ -66,6 +66,12 @@ func TestClientProfilePairsAndDelivery(t *testing.T) {
 	if !profileDeliveryAllowed(p, out, info, "dash") {
 		t.Fatal("rejected output within declared audio channels")
 	}
+	videoOnly := info
+	videoOnly.Streams = info.Streams[:1]
+	out.AudioCodec, out.AudioStream = "", -1
+	if !profileDirectAllowed(p, videoOnly, d) || !profileDeliveryAllowed(p, out, videoOnly, "dash") {
+		t.Fatal("audio capabilities rejected a video-only source")
+	}
 	if !profileDirectAllowed(nil, info, d) || !profileDeliveryAllowed(nil, out, info, "hls") {
 		t.Fatal("legacy nil profile path changed")
 	}

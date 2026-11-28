@@ -847,6 +847,9 @@ func profileRestrictions(p *core.ClientCapabilityProfiles, info core.MediaInfo, 
 				continue
 			}
 			stream = profileStream(info, "audio", audioIndex)
+			if stream == nil {
+				continue
+			}
 			codec = audio
 		default:
 			for _, x := range append(append([]core.ClientProfileCondition(nil), c.Conditions...), c.ApplyConditions...) {
@@ -931,11 +934,12 @@ func profileDirectAllowed(p *core.ClientCapabilityProfiles, info core.MediaInfo,
 		return true
 	}
 	video, audio := "", ""
+	audioStream := profileStream(info, "audio", d.AudioStream)
 	if s := info.Video(); s != nil {
 		video = s.Codec
 	}
-	if s := profileStream(info, "audio", d.AudioStream); s != nil {
-		audio = s.Codec
+	if audioStream != nil {
+		audio = audioStream.Codec
 	}
 	audioOnly := video == "" && audio != ""
 	if p.MaxStaticBitrate > 0 && info.BitrateKbps > 0 && int64(info.BitrateKbps)*1000 > int64(p.MaxStaticBitrate) {
@@ -965,7 +969,7 @@ func profileDirectAllowed(p *core.ClientCapabilityProfiles, info core.MediaInfo,
 			}
 			continue
 		}
-		if (candidate.MediaType == "" || strings.EqualFold(candidate.MediaType, "video")) && profileContains(candidate.Containers, info.Container) && profileContains(candidate.VideoCodecs, video) && profileContains(candidate.AudioCodecs, audio) {
+		if (candidate.MediaType == "" || strings.EqualFold(candidate.MediaType, "video")) && profileContains(candidate.Containers, info.Container) && profileContains(candidate.VideoCodecs, video) && (audioStream == nil || profileContains(candidate.AudioCodecs, audio)) {
 			return true
 		}
 	}
@@ -999,10 +1003,11 @@ func profileDeliveryAllowed(p *core.ClientCapabilityProfiles, d core.Decision, i
 	// but evaluate output predicates (notably IsSecondaryAudio) against
 	// this actual stream set. A second language becomes the only audio.
 	output.Streams = nil
+	audio := profileStream(info, "audio", d.AudioStream)
 	if video := info.Video(); video != nil {
 		output.Streams = append(output.Streams, *video)
 	}
-	if audio := profileStream(info, "audio", d.AudioStream); audio != nil {
+	if audio != nil {
 		output.Streams = append(output.Streams, *audio)
 	}
 	for i := range output.Streams {
@@ -1041,7 +1046,7 @@ func profileDeliveryAllowed(p *core.ClientCapabilityProfiles, d core.Decision, i
 			}
 		}
 	}
-	audioOnly := info.Video() == nil && profileStream(info, "audio", d.AudioStream) != nil
+	audioOnly := info.Video() == nil && audio != nil
 	for _, c := range p.Transcoding {
 		candDelivery := strings.ToLower(strings.TrimSpace(c.Delivery))
 		if candDelivery == "" && audioOnly {
@@ -1055,11 +1060,11 @@ func profileDeliveryAllowed(p *core.ClientCapabilityProfiles, d core.Decision, i
 				continue
 			}
 		} else {
-			if (c.MediaType != "" && !strings.EqualFold(c.MediaType, "video")) || !profileContains(c.Containers, d.Container) || !profileContains(c.VideoCodecs, d.VideoCodec) || !profileContains(c.AudioCodecs, d.AudioCodec) {
+			if (c.MediaType != "" && !strings.EqualFold(c.MediaType, "video")) || !profileContains(c.Containers, d.Container) || !profileContains(c.VideoCodecs, d.VideoCodec) || (audio != nil && !profileContains(c.AudioCodecs, d.AudioCodec)) {
 				continue
 			}
 		}
-		if c.MaxAudioChannels != "" && (d.AudioCodec != "" || profileStream(info, "audio", d.AudioStream) != nil) {
+		if c.MaxAudioChannels != "" && audio != nil {
 			limit, err := strconv.Atoi(c.MaxAudioChannels)
 			channels := d.AudioChannels
 			if channels == 0 {
@@ -1627,13 +1632,14 @@ func (b *Broker) originalBudgetRejection(info core.MediaInfo, req frontend.PlanR
 		}
 		if req.Caps.MaxHeightSource == "App compatibility override" && req.Caps.MaxHeight > 0 && v.Height > req.Caps.MaxHeight {
 			reasons = append(reasons, fmt.Sprintf("%dp exceeds %dp app compatibility limit", v.Height, req.Caps.MaxHeight))
+		} else if height := stricterLimit(req.Caps.QualityRuleMaxHeight, req.Caps.MaxHeight); height > 0 &&
+			(req.Caps.ExplicitMaxHeight || req.Caps.QualityRuleMaxHeight > 0) && v.Height > height &&
+			(req.Intent.Options.MaxHeight <= 0 || height < req.Intent.Options.MaxHeight) {
+			reasons = append(reasons, fmt.Sprintf("%dp exceeds client %dp limit", v.Height, height))
 		}
 	}
-	bitrateCap := req.Intent.Options.MaxBitrateKbps
+	bitrateCap := stricterLimit(req.Intent.Options.MaxBitrateKbps, req.Caps.MaxBitrateKbps)
 	if req.Caps.Remote {
-		if req.Caps.MaxBitrateKbps > 0 && (bitrateCap == 0 || req.Caps.MaxBitrateKbps < bitrateCap) {
-			bitrateCap = req.Caps.MaxBitrateKbps
-		}
 		if b != nil && b.deps.RemoteBitrateLimit != nil {
 			if limit := b.deps.RemoteBitrateLimit(); limit > 0 && (bitrateCap == 0 || limit < bitrateCap) {
 				bitrateCap = limit

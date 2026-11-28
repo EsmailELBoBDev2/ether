@@ -55,8 +55,7 @@ func (i *instance) play(w http.ResponseWriter, r *http.Request, l login) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	no := false
-	req := frontend.PlanRequest{Viewer: l.viewer, Device: l.device, Protocol: "xtream", Caps: profile.Client, Intent: frontend.PlayIntent{AllowTranscoding: &no, Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true}}}
+	req := frontend.PlanRequest{Viewer: l.viewer, Device: l.device, Protocol: "xtream", Caps: profile.Client, Intent: frontend.PlayIntent{Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true, Protocol: frontend.ProtocolHTTP}}}
 	kind := strings.ToLower(strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")[0])
 	if kind == "live" {
 		c, ok := i.findChannel(r, l, id)
@@ -65,7 +64,7 @@ func (i *instance) play(w http.ResponseWriter, r *http.Request, l login) {
 			return
 		}
 		req.Channel = c.ID
-		req.Intent.AllowTranscoding = nil // Shared live output is already encoded by the channel service.
+		req.Intent.Options.Protocol = "" // Live output is already encoded by the channel service.
 		if !i.admit(w, r.WithContext(ctx), l, req) {
 			return
 		}
@@ -98,7 +97,30 @@ func (i *instance) play(w http.ResponseWriter, r *http.Request, l login) {
 		return
 	}
 	req.Item = detail.Title.Key
+	switch ext {
+	case "m3u8":
+		req.Intent.Options.Protocol = ""
+	case "mp4":
+		req.Intent.Options.HTTPContainer = "fmp4"
+	case "ts":
+		req.Intent.Options.HTTPContainer = "mpegts"
+	}
 	if !i.admit(w, r.WithContext(ctx), l, req) {
+		return
+	}
+	if ext == "m3u8" {
+		issuer, ok := i.host.LazyStreams.(frontend.LazyHLSStreams)
+		base := i.base(r)
+		if !ok || base == "" {
+			http.Error(w, "Unavailable", 503)
+			return
+		}
+		path, err := issuer.IssueHLS(ctx, l.credential, req, frontend.StreamRequest{Format: frontend.StreamHLS})
+		if err != nil || !strings.HasPrefix(path, "/sessions/lazy/") {
+			http.Error(w, "Unavailable", 503)
+			return
+		}
+		http.Redirect(w, r, base+path, http.StatusTemporaryRedirect)
 		return
 	}
 	lazy, ok := i.host.LazyStreams.(frontend.AuthenticatedLazyStreams)
@@ -106,7 +128,7 @@ func (i *instance) play(w http.ResponseWriter, r *http.Request, l login) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	// The normal broker serves the original file and implements Range/If-Range.
+	// The broker preserves original file ranges when the source matches the client.
 	lazy.ServeAuthenticated(w, r.WithContext(ctx), l.credential, req)
 }
 

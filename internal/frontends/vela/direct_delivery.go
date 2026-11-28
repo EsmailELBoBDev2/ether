@@ -16,6 +16,7 @@ const (
 type directDeliveryWindow struct {
 	source, seek              uint64
 	buffering, previousBuffer time.Time
+	bufferPosition            time.Duration
 	observed, attempted       time.Time
 	first, last               time.Time
 	bytes                     int64
@@ -29,7 +30,7 @@ type directDeliveryWindow struct {
 func (s *playSession) observeDirectDelivery(now time.Time, state string, pos time.Duration, throughput float64) {
 	d := &s.directDelivery
 	if !s.client.Features.AdaptiveHLS || (state != "buffering" && state != "playing") {
-		*d = directDeliveryWindow{}
+		*d = directDeliveryWindow{source: s.source, seek: s.seek}
 		return
 	}
 	elapsed := now.Sub(d.observed)
@@ -38,8 +39,8 @@ func (s *playSession) observeDirectDelivery(now time.Time, state string, pos tim
 		*d = directDeliveryWindow{source: s.source, seek: s.seek}
 	}
 	d.observed = now
-	if state == "buffering" && d.buffering.IsZero() {
-		d.buffering = now
+	if state == "buffering" && (d.buffering.IsZero() || pos > d.bufferPosition+time.Second) {
+		d.buffering, d.bufferPosition = now, pos
 	} else if state == "playing" && !d.buffering.IsZero() {
 		d.previousBuffer, d.buffering = d.buffering, time.Time{}
 	}
@@ -78,7 +79,10 @@ func (d *directDeliveryWindow) starved(now time.Time, mediaBps float64) bool {
 	case d.samples >= 3 && d.last.Sub(d.first) >= directBufferingWindow && now.Sub(d.last) <= directDeliveryGap:
 		rate = float64(d.bytes) * 8 / d.last.Sub(d.first).Seconds()
 	}
-	return rate > 0 && rate < 0.9*mediaBps
+	if rate > 0 {
+		return rate < 0.9*mediaBps
+	}
+	return d.samples == 0 && now.Sub(d.buffering) >= directBufferingWindow
 }
 
 // handoffPath is available while an opted-in original can move to an encoded
@@ -86,12 +90,12 @@ func (d *directDeliveryWindow) starved(now time.Time, mediaBps float64) bool {
 func (s *playSession) handoffPath() object {
 	paths, _ := s.plan["paths"].([]object)
 	selected := selectedPlaybackPath(s.plan, paths)
-	if !s.client.Features.AdaptiveHLS || selected["kind"] != "direct" || selected["transport"] != "file" {
+	if !s.canHandoff || !s.client.Features.AdaptiveHLS || selected["kind"] != "direct" || selected["transport"] != "file" {
 		return nil
 	}
 	for _, path := range paths {
 		if path["id"] == adaptivePathID && path["readiness"] != "unavailable" &&
-			(path["adaptive"] == true || (path["readiness"] == "ready" && path["kind"] == "transcode")) {
+			(path["adaptive"] == true || path["readiness"] == "ready") {
 			return path
 		}
 	}
@@ -111,10 +115,10 @@ func (s *playSession) updateServerHandoff() {
 }
 
 // Adapt via the same generation-advancing handoff as an explicit switch.
-func (i *instance) adaptDirectPlayback(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, s *playSession) (adapted, current bool) {
+func (i *instance) adaptDirectPlayback(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, s *playSession, playerFailed bool) (adapted, current bool) {
 	d := &s.directDelivery
 	now := time.Now()
-	if d.buffering.IsZero() || now.Sub(d.attempted) < 2*directBufferingWindow || s.commandActive {
+	if (d.buffering.IsZero() && !playerFailed) || now.Sub(d.attempted) < 2*directBufferingWindow || s.commandActive {
 		return false, true
 	}
 	path := s.handoffPath()
@@ -125,7 +129,7 @@ func (i *instance) adaptDirectPlayback(w http.ResponseWriter, r *http.Request, v
 	if mediaBps <= 0 && s.media.Size > 0 && s.media.Duration > 0 {
 		mediaBps = float64(s.media.Size) * 8 / s.media.Duration.Seconds()
 	}
-	if !d.starved(now, mediaBps) || !s.commandMu.TryLock() {
+	if (!playerFailed && !d.starved(now, mediaBps)) || !s.commandMu.TryLock() {
 		return false, true
 	}
 	defer s.commandMu.Unlock()

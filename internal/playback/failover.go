@@ -84,49 +84,8 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 				info = cached.info
 			}
 			if exceedsRuleHeight(s.caps.QualityRuleMaxHeight, res.Release, info) ||
-				(cached != nil && !rememberedInfoCodecCurrent(info, s.caps)) {
+				(cached != nil && s.caps.Download && !rememberedInfoCodecCurrent(info, s.caps)) {
 				res, cached, fromResume = nil, nil, false
-			}
-		}
-	}
-	// For a new quality request, look for an HD source matching the output
-	// before reusing an oversized stored source. Active sessions are reused by
-	// prepareOwnedWithin before this path; explicit picks remain authoritative.
-	if res != nil && prefer == "" && s.caps.PreferredSourceHeight >= 720 && (res.Release.Info.Height == 0 || res.Release.Info.Height > s.caps.PreferredSourceHeight) {
-		return nil, nil, false
-	}
-	if res != nil && prefer == "" && !s.caps.DefaultRemoteBitrate && s.caps.MaxBitrateKbps > 0 {
-		if cached != nil && cached.info.BitrateKbps > 0 {
-			if cached.info.BitrateKbps > s.caps.MaxBitrateKbps {
-				return nil, nil, false
-			}
-		} else {
-			dur := time.Duration(0)
-			if cached != nil && cached.info.Duration > 0 {
-				dur = cached.info.Duration
-			} else if s.title != nil {
-				dur = s.title.Runtime
-			}
-			if !sourceFitsBitrate(res.Release.Size, dur, 0, s.caps.MaxBitrateKbps) {
-				return nil, nil, false
-			}
-		}
-	}
-	if res != nil && (prefer == "" || isAutoVersionSelector(prefer)) {
-		if budget := m.clientDeliveryBudget(s); budget > 0 && !m.hasAuthoritativeAutoChoice(s) {
-			var dur time.Duration
-			var bitrate int
-			if s.title != nil {
-				dur = s.title.Runtime
-			}
-			if cached != nil {
-				if cached.info.Duration > 0 {
-					dur = cached.info.Duration
-				}
-				bitrate = cached.info.BitrateKbps
-			}
-			if !sourceFitsBitrate(res.Release.Size, dur, bitrate, budget) {
-				return nil, nil, false
 			}
 		}
 	}
@@ -784,13 +743,12 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 		return ready.ResolveReadyChannel(ctx, req)
 	}
 	res, err := m.deps.Resolver.Resolve(ctx, core.ResolveRequest{
-		Title:              s.title,
-		Client:             s.caps,
-		User:               &u,
-		Exclude:            slices.Clone(exclude),
-		ExcludeReleases:    slices.Clone(audioRejected),
-		Prefer:             s.prefer,
-		ExactHEVCTranscode: s.exact && s.ident.surface != "" && allowsH264Transcode(s.caps),
+		Title:           s.title,
+		Client:          s.caps,
+		User:            &u,
+		Exclude:         slices.Clone(exclude),
+		ExcludeReleases: slices.Clone(audioRejected),
+		Prefer:          s.prefer,
 	})
 	if err != nil {
 		if ctx.Err() == nil {
@@ -822,25 +780,6 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 		Detail:  timelineCandidateDetail(res.Release, len(res.Alternates)),
 	})
 	return res, nil
-}
-
-// This is only permission to inspect the selected source. The broker's
-// decision still checks output delivery, audio, conditions and capacity.
-func allowsH264Transcode(c core.ClientCaps) bool {
-	if c.Download || c.Profiles == nil {
-		return false
-	}
-	for _, p := range c.Profiles.Transcoding {
-		if !strings.EqualFold(p.MediaType, "video") {
-			continue
-		}
-		for _, codec := range p.VideoCodecs {
-			if strings.EqualFold(codec, "h264") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // openGeneration opens a release through the engine, exposes it on the
@@ -1699,12 +1638,12 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	// Compare file consumption, independently of the codecs the muxer can
 	// copy. Allow a margin for variable-rate media and short fetch stalls.
 	maxSourceBps := fo.sourceBps * 0.8
-	maxReplacementBps := maxSourceBps
+	maxOutputBps := maxSourceBps
 	if fo.down {
-		// The last mile can tighten the swap budget. It supplies no evidence
-		// that the source can feed a video encode.
-		if budget := float64(m.clientDeliveryBudget(s)) * (1000.0 / 8); budget > 0 && (maxSourceBps == 0 || budget < maxSourceBps) {
-			maxReplacementBps = budget
+		// Last-mile throughput can cap the encoder without constraining
+		// which replacement file the server can read.
+		if budget := float64(m.clientDeliveryBudget(s)) * (1000.0 / 8); budget > 0 && (maxOutputBps == 0 || budget < maxOutputBps) {
+			maxOutputBps = budget
 		}
 	}
 	admitDown := func(next *generation) error {
@@ -1712,9 +1651,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			return nil
 		}
 		bps := replacementBps(next, oldInfo.Duration)
-		if bps <= 0 || bps >= curBps || (maxReplacementBps > 0 && bps > maxReplacementBps) ||
+		if bps <= 0 || bps >= curBps || (maxSourceBps > 0 && bps > maxSourceBps) ||
 			(cur.src.Size() > 0 && next.src.Size() >= cur.src.Size()) {
-			return fmt.Errorf("down-failover candidate exceeds bitrate budget (candidate %.0f B/s, current %.0f B/s, budget %.0f B/s): %w", bps, curBps, maxReplacementBps, core.ErrNotAvailable)
+			return fmt.Errorf("down-failover candidate exceeds bitrate budget (candidate %.0f B/s, current %.0f B/s, budget %.0f B/s): %w", bps, curBps, maxSourceBps, core.ErrNotAvailable)
 		}
 		return nil
 	}
@@ -1963,8 +1902,8 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			if fo.stillNeeded != nil && !fo.stillNeeded() {
 				return cur, nil
 			}
-			if maxSourceBps > 0 && !direct && ctx.Err() == nil {
-				if err := m.reduceOutputBitrate(ctx, s, cur, int(maxReplacementBps*8/1000)); err == nil {
+			if maxOutputBps > 0 && !direct && ctx.Err() == nil {
+				if err := m.reduceOutputBitrate(ctx, s, cur, int(maxOutputBps*8/1000)); err == nil {
 					return cur, nil
 				} else if !errors.Is(err, core.ErrNotAvailable) {
 					lastErr = err
@@ -2076,8 +2015,8 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		if err == nil {
 			if fo.down {
-				if adaptive, ok := hls.(core.AdaptiveBitrateCapper); ok && maxReplacementBps > 0 {
-					if _, capErr := adaptive.CapAdaptiveBitrate(m.urlFor(g), int(maxReplacementBps*8/1000)); capErr != nil {
+				if adaptive, ok := hls.(core.AdaptiveBitrateCapper); ok && maxOutputBps > 0 {
+					if _, capErr := adaptive.CapAdaptiveBitrate(m.urlFor(g), int(maxOutputBps*8/1000)); capErr != nil {
 						log.Debug("adaptive bitrate cap could not be applied after source replacement", "err", capErr)
 					}
 				}
@@ -2455,7 +2394,7 @@ func (m *Manager) resumeResolution(ctx context.Context, userID int64, key core.R
 		m.log.Warn("resume lookup failed", "err", err)
 		return nil
 	}
-	if rec == nil || m.releaseBlocked(ctx, rec.releaseID) || rec.profile != profileKey(profile) || !rememberedOriginalAudioCurrent(profile, rec.originalLanguage, originalLanguage, rec.release) || !rememberedCodecCurrent(rec.release, caps) || !m.resumeSourceAllowed(rec.release) || !sourceFitsBitrate(rec.size, rec.duration, 0, caps.MaxBitrateKbps) || !sourceFitsBitrate(rec.size, rec.duration, 0, caps.BroadcastBitrateKbps) {
+	if rec == nil || m.releaseBlocked(ctx, rec.releaseID) || rec.profile != profileKey(profile) || !rememberedOriginalAudioCurrent(profile, rec.originalLanguage, originalLanguage, rec.release) || !offlineSourceFits(rec.release, caps, rec.size, rec.duration) || !m.resumeSourceAllowed(rec.release) || !sourceFitsBitrate(rec.size, rec.duration, 0, caps.BroadcastBitrateKbps) {
 		return nil
 	}
 	if caps.BroadcastBitrateKbps > 0 && (rec.size <= 0 || rec.duration <= 0) {
@@ -2652,7 +2591,7 @@ func (m *Manager) Remember(ctx context.Context, user *core.User, key core.Rating
 	if err != nil {
 		return err
 	}
-	if rec != nil && rec.profile == profile && rememberedOriginalAudioCurrent(prof, rec.originalLanguage, current, rec.release) && rememberedCodecCurrent(rec.release, caps) && m.resumeSourceAllowed(rec.release) && sourceFitsBitrate(rec.size, rec.duration, 0, caps.MaxBitrateKbps) {
+	if rec != nil && rec.profile == profile && rememberedOriginalAudioCurrent(prof, rec.originalLanguage, current, rec.release) && offlineSourceFits(rec.release, caps, rec.size, rec.duration) && m.resumeSourceAllowed(rec.release) {
 		return nil
 	}
 	return m.resume.save(ctx, resumeRecord{
@@ -2690,7 +2629,7 @@ func (m *Manager) resumeFor(ctx context.Context, user *core.User, key core.Ratin
 		}
 		current = lang
 	}
-	if rp.profileKey != profileKey(prof) || !rememberedOriginalAudioCurrent(prof, rp.originalLanguage, current, rp.Release) || !rememberedCodecCurrent(rp.Release, caps) || !m.resumeSourceAllowed(rp.Release) || !sourceFitsBitrate(rp.Size, rp.Duration, 0, caps.MaxBitrateKbps) {
+	if rp.profileKey != profileKey(prof) || !rememberedOriginalAudioCurrent(prof, rp.originalLanguage, current, rp.Release) || !offlineSourceFits(rp.Release, caps, rp.Size, rp.Duration) || !m.resumeSourceAllowed(rp.Release) {
 		return nil, nil
 	}
 	probe := m.persistedProbeInfoHash(ctx, user.ID, key, rp.Release.ID, rp.payloadHash())
@@ -2699,7 +2638,7 @@ func (m *Manager) resumeFor(ctx context.Context, user *core.User, key core.Ratin
 		info = probe.info
 	}
 	if exceedsRuleHeight(caps.QualityRuleMaxHeight, rp.Release, info) ||
-		(probe != nil && !rememberedInfoCodecCurrent(info, caps)) {
+		(probe != nil && caps.Download && !rememberedInfoCodecCurrent(info, caps)) {
 		return nil, nil
 	}
 	rp.Profile = prof.Name // name from the profile object, not the stored column
@@ -2750,6 +2689,10 @@ func rememberedOriginalAudioCurrent(profile core.QualityProfile, stored, current
 		return false
 	}
 	return !pol.Evaluate(rel, releasepolicy.Context{OriginalLanguage: current}).Rejected
+}
+
+func offlineSourceFits(rel core.Release, caps core.ClientCaps, size int64, duration time.Duration) bool {
+	return !caps.Download || (rememberedCodecCurrent(rel, caps) && sourceFitsBitrate(size, duration, 0, caps.MaxBitrateKbps))
 }
 
 func rememberedCodecCurrent(rel core.Release, caps core.ClientCaps) bool {

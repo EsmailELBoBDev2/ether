@@ -119,7 +119,7 @@ func TestConfiguredVersionSlots(t *testing.T) {
 			}
 		})
 	}
-	t.Run("higher slot and device ceiling", func(t *testing.T) {
+	t.Run("higher slot with a delivery ceiling", func(t *testing.T) {
 		cfg := testCfg()
 		cfg.Quality.Rules = nil
 		cfg.Resolver.AlternativesPerResolution = true
@@ -148,8 +148,8 @@ func TestConfiguredVersionSlots(t *testing.T) {
 		}
 		req.Client.MaxHeight = 1080
 		res, err = svc.Resolve(context.Background(), req)
-		if err != nil || res.Release.ID != "hd" || res.VersionSelector != "" {
-			t.Fatalf("device ceiling: %+v %v", res, err)
+		if err != nil || !res.MatchesVersion(req.Prefer) || res.Release.ID != "high" {
+			t.Fatalf("delivery ceiling displaced selected source: %+v %v", res, err)
 		}
 	})
 

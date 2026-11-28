@@ -753,10 +753,6 @@ type ResolveRequest struct {
 	// validating an automatic fallback. Playback uses it when it already
 	// holds a policy-checked remembered source to fall back to.
 	PreferredOnly bool
-	// ExactHEVCTranscode permits the explicitly preferred HEVC source to reach
-	// playback admission for an H.264 encode. The broker must still validate
-	// the probed source and the client's complete output profile.
-	ExactHEVCTranscode bool
 }
 
 type Resolver interface {

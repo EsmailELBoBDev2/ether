@@ -641,6 +641,8 @@ type ClientCaps struct {
 	// Sync) rather than live playback: the resolver prefers compact,
 	// mobile-native releases and the whole file is remuxed (additive).
 	Download bool `json:"download,omitempty"`
+	// OriginalDownload delivers native bytes using the selected source profile.
+	OriginalDownload bool `json:"originalDownload,omitempty"`
 
 	// DownloadSourceMaxHeight permits a higher source on a download retry;
 	// MaxHeight remains the output constraint at the download remuxer.
@@ -700,6 +702,14 @@ func FilterOutSurroundAudio(codecs []string) []string {
 		}
 	}
 	return kept
+}
+
+// DeliveryVideoCodecs returns the containerized output decoder set.
+func (c ClientCaps) DeliveryVideoCodecs() []string {
+	if len(c.TranscodeVideoCodecs) > 0 {
+		return c.TranscodeVideoCodecs
+	}
+	return c.VideoCodecs
 }
 
 func (c ClientCaps) SupportsVideo(codec string) bool {

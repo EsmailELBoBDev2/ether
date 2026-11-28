@@ -1417,7 +1417,7 @@ func warmAcceptable(e *warmEntry, profile core.QualityProfile, caps core.ClientC
 		return false
 	}
 	f := e.facts()
-	if !caps.DefaultRemoteBitrate && !sourceFitsBitrate(f.size, f.duration, f.bitrate, caps.MaxBitrateKbps) {
+	if caps.Download && !sourceFitsBitrate(f.size, f.duration, f.bitrate, caps.MaxBitrateKbps) {
 		return false
 	}
 	if !f.known {
@@ -1427,7 +1427,7 @@ func warmAcceptable(e *warmEntry, profile core.QualityProfile, caps core.ClientC
 			(profile.AllowHDR || !w.AllowHDR) && (profile.AllowDolbyVision || !w.AllowDolbyVision)
 	}
 	capHeight := profile.MaxHeight
-	if caps.MaxHeight > 0 && (capHeight == 0 || caps.MaxHeight < capHeight) {
+	if caps.Download && caps.MaxHeight > 0 && (capHeight == 0 || caps.MaxHeight < capHeight) {
 		capHeight = caps.MaxHeight
 	}
 	if capHeight > 0 && f.height > capHeight {
@@ -1436,13 +1436,13 @@ func warmAcceptable(e *warmEntry, profile core.QualityProfile, caps core.ClientC
 	if profile.MinHeight > 0 && f.height > 0 && f.height < profile.MinHeight {
 		return false
 	}
-	if !caps.DeferSourceCodecValidation && f.codec != "" && len(caps.VideoCodecs) > 0 && !caps.SupportsVideo(f.codec) {
+	if (caps.Download || caps.NoVideoTranscode) && !caps.DeferSourceCodecValidation && f.codec != "" && len(caps.VideoCodecs) > 0 && !caps.SupportsVideo(f.codec) {
 		return false
 	}
-	if f.hdr && !(profile.AllowHDR && caps.HDR10) {
+	if f.hdr && !(profile.AllowHDR && (!caps.Download || caps.HDR10)) {
 		return false
 	}
-	if f.dv && !(profile.AllowDolbyVision && caps.DolbyVision) {
+	if f.dv && !(profile.AllowDolbyVision && (!caps.Download || caps.DolbyVision)) {
 		return false
 	}
 	if f.size > 0 && f.duration > 0 {

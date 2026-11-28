@@ -315,7 +315,9 @@ func (s *Service) configuredSlots(profile core.QualityProfile, caps core.ClientC
 	}
 	ceiling := profile.MaxHeight
 	if cfg.OfferHigherVersions {
-		ceiling = caps.MaxHeight
+		if relaxed, ok := relaxedVariantProfile(profile, caps); ok {
+			ceiling = relaxed.MaxHeight
+		}
 	}
 	if ceiling <= 0 {
 		ceiling = 2160

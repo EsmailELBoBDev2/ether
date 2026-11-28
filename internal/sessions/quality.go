@@ -111,6 +111,28 @@ func (b *Broker) qualityBitrateCap(ctx context.Context, s *brokerSession, viewer
 	return kbps
 }
 
+// Use a single H.264 decoder across an SDR adaptive presentation when the
+// client accepts it. HEVC stays available for native playback and supported HDR.
+func (b *Broker) adaptiveVideoDecision(ps *core.PlaySession, s *brokerSession, d core.Decision) core.Decision {
+	v := ps.Info.Video()
+	if s.public.Protocol != "vela" || v == nil || d.VideoCodec != "hevc" || !s.caps.SupportsVideo("h264") ||
+		(v.DolbyVision || v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67") && !d.ToneMap {
+		return d
+	}
+	caps := s.caps
+	caps.TranscodeVideoCodecs = []string{"h264"}
+	opts := s.opts
+	opts.DirectPlay, opts.DirectStream, opts.Protocol = false, false, core.ProtocolHLS
+	opts.AudioStream = d.AudioStream
+	opts.SubtitleStream, opts.BurnSubtitles = d.SubtitleStream, d.BurnSubtitles
+	encoded := b.deps.Transcoder.Decide(ps.Info, caps, opts)
+	encoded, ok := constrainedH264(encoded, ps.Info, caps, b.h264EncoderVerified())
+	if ok && encoded.VideoCodec == "h264" && profileDeliveryAllowed(caps.Profiles, encoded, ps.Info, "hls") {
+		return encoded
+	}
+	return d
+}
+
 func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brokerSession, caps core.ClientCaps, kbps int, adaptive bool) ([]core.QualityVariant, []core.QualityLimitation) {
 	width, height := s.opts.MaxWidth, stricterLimit(s.opts.MaxHeight, caps.MaxHeight)
 	support := transcode.QualitySupport{}

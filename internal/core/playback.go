@@ -236,6 +236,8 @@ type DecideOptions struct {
 	// Protocol is the conversion protocol the client asked for (hls, dash,
 	// http). Empty keeps the HLS target. Additive.
 	Protocol string
+	// HTTPContainer selects a progressive mux when conversion is required.
+	HTTPContainer string
 }
 
 // ---------------------------------------------------------------------------

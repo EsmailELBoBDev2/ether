@@ -133,60 +133,6 @@ func TestRefillSearchCacheDedupCapacityAndNoQueue(t *testing.T) {
 	}
 }
 
-// Detail discovery runs at most once per title per unavailable cooloff,
-// whatever it found; only a budget refusal (no request sent) may be retried
-// sooner. A title remembered unavailable is not discovered at all.
-func TestRefillSearchCacheOncePerCooloff(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		results []core.Release
-		err     error
-		retry   time.Duration
-	}{
-		{"results", variantReleases(), nil, time.Hour},
-		{"empty", nil, nil, time.Hour},
-		{"error", nil, errors.New("offline search failed"), time.Hour},
-		{"budget", nil, core.ErrBudgetExhausted, refillRetryDelay},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			clock := &fakeClock{t: time.Now()}
-			idx := &refillIndexer{started: make(chan refillSearch, 8), results: tc.results, err: tc.err}
-			s := New(idx, nil, nil, testCfg(), Options{Now: clock.now})
-			defer s.Close()
-			title := matrixTitle()
-			waitRefill(t, s.RefillSearchCache(title))
-			call := <-idx.started
-			if core.IndexerPurpose(call.ctx) != core.IndexerPurposeDetail || !core.SpeculativeIndexerWork(call.ctx) {
-				t.Fatal("detail discovery must run as speculative work")
-			}
-			if tc.err != nil {
-				if _, ok := s.peekSearchCache(searchCacheKey(searchRequestFor(title))); ok {
-					t.Fatal("failed search cached as successful")
-				}
-			}
-			clock.add(tc.retry - time.Nanosecond)
-			if s.RefillSearchCache(title) != nil {
-				t.Fatal("discovery repeated within its cooloff")
-			}
-			clock.add(time.Nanosecond)
-			waitRefill(t, s.RefillSearchCache(title))
-			if idx.searches.Load() != 2 || idx.fetches.Load() != 0 {
-				t.Fatal("refill count/source work")
-			}
-		})
-	}
-	t.Run("unavailable", func(t *testing.T) {
-		idx := &refillIndexer{started: make(chan refillSearch, 8)}
-		s := New(idx, nil, nil, testCfg(), Options{})
-		defer s.Close()
-		title := matrixTitle()
-		s.setAvailability(context.Background(), int64(title.Key), false, time.Hour)
-		if s.RefillSearchCache(title) != nil || idx.searches.Load() != 0 {
-			t.Fatal("a title remembered unavailable was discovered again")
-		}
-	})
-}
-
 func TestRefillSearchCacheDeadline(t *testing.T) {
 	// Virtual time exercises the actual 45-second context deadline without
 	// wall-clock sleeps, polling or a special production timeout setting.

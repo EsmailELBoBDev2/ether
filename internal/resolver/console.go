@@ -339,8 +339,8 @@ type ConsoleSearch struct {
 	Releases   []ConsoleRelease `json:"releases"`
 }
 
-// SearchReleases runs the indexer search for a title (through the search
-// cache unless opts.Fresh) and returns every result with the score,
+// SearchReleases runs the indexer search for a title (reusing candidates
+// unless opts.Fresh or the previous search missed) and returns every result with the score,
 // custom formats and rejection reason Resolve would give it, plus its
 // blocklist, pin and last known health. It never health-checks.
 func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts SearchOptions) (*ConsoleSearch, error) {
@@ -356,7 +356,8 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	}
 	sreq := s.searchRequest(ctx, t)
 	start := time.Now()
-	results, cached, err := s.searchWithNumbering(ctx, &sreq, opts.Fresh)
+	fresh := opts.Fresh || s.searchNeedsRefresh(ctx, t, sreq)
+	results, cached, err := s.searchWithNumbering(ctx, &sreq, fresh)
 	if err != nil {
 		return nil, err
 	}

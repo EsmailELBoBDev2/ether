@@ -37,8 +37,7 @@ type refillMark struct {
 // waits for capacity or performs resolution, descriptor fetching, health
 // checks or provider work.
 //
-// Nobody pressed Play. The picker may reuse durable results from previous
-// searches and only refills once per title per unavailable cooloff.
+// An open detail page can retry a miss using the bounded detail allowance.
 func (s *Service) RefillSearchCache(title *core.Title) <-chan struct{} {
 	return s.refillSearchCache(title, false)
 }
@@ -76,14 +75,20 @@ func (s *Service) refillSearchCache(title *core.Title, unattended bool) <-chan s
 	if until, ok := s.speculativeBudgetUntil[purpose]; ok && s.now().Before(until) {
 		return nil
 	}
-	if mark := s.refillRetryAfter[key]; s.now().Before(mark.until) {
+	if s.activeLiveSearch(key) != nil || len(s.refills) >= maxSearchRefills {
 		return nil
 	}
-	if _, ok := s.peekSearchCache(key); ok || s.activeLiveSearch(key) != nil || len(s.refills) >= maxSearchRefills {
-		return nil
-	}
-	if e, ok := s.getAvailability(s.bgCtx, int64(title.Key)); ok && !e.available {
-		// Remembered unavailable: the cooloff stands for discovery too.
+	if unattended {
+		if mark := s.refillRetryAfter[key]; s.now().Before(mark.until) {
+			return nil
+		}
+		if _, ok := s.peekSearchCache(key); ok {
+			return nil
+		}
+		if e, ok := s.getAvailability(s.bgCtx, int64(title.Key)); ok && !e.available {
+			return nil
+		}
+	} else if _, cached := s.peekSearchCache(key); cached && !s.searchNeedsRefresh(s.bgCtx, title, req) {
 		return nil
 	}
 	if s.refills == nil {
@@ -140,7 +145,7 @@ func (s *Service) refillSearchCache(title *core.Title, unattended bool) <-chan s
 		// Recheck the cache: a foreground search may have filled it since
 		// admission. No admin-console discovery/observation side effects.
 		var results []core.Release
-		results, _, err = s.searchCached(ctx, sreq, false)
+		results, _, err = s.searchCached(ctx, sreq, !unattended && s.searchNeedsRefresh(ctx, title, sreq))
 		if !unattended && err == nil && len(results) > 0 {
 			s.warmReleaseTitlesForSearch(title, sreq, results)
 		}

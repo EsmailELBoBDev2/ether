@@ -1396,6 +1396,8 @@ func stampMissingCategory(results []core.Release, media config.IdentityMediaType
 	}
 }
 
+type freshSearchKey struct{}
+
 // doSearch caches each exact wire query across title, rescue and plugin paths.
 func (c *Client) doSearch(ctx context.Context, params url.Values, id config.Identity, media config.IdentityMediaType) ([]core.Release, error) {
 	if !hasTitleQuery(params) {
@@ -1412,12 +1414,19 @@ func (c *Client) doSearch(ctx context.Context, params url.Values, id config.Iden
 	fmt.Fprintf(hash, "%s|%s|%s|%v|%s", c.indexerID(), searchIdentity(c.Config()), id.Fingerprint(), media, params.Encode())
 	key := "query:" + hex.EncodeToString(hash.Sum(nil))
 	emit, _ := ctx.Value(searchArrivalKey{}).(func([]core.Release))
-	return c.queryFlights.run(ctx, key, emit, func() ([]core.Release, error) {
-		if cached, ok := c.cacheGet(ctx, key); ok {
-			if emit != nil && len(cached) > 0 {
-				emit(slices.Clone(cached))
+	flight := key
+	fresh := ctx.Value(freshSearchKey{}) != nil
+	if fresh {
+		flight += "|fresh"
+	}
+	return c.queryFlights.run(ctx, flight, emit, func() ([]core.Release, error) {
+		if !fresh {
+			if cached, ok := c.cacheGet(ctx, key); ok {
+				if emit != nil && len(cached) > 0 {
+					emit(slices.Clone(cached))
+				}
+				return cached, nil
 			}
-			return cached, nil
 		}
 		rs, err := c.requestSearch(ctx, params, id, media)
 		if err == nil {
@@ -1567,20 +1576,25 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	if req.Category != "" && strings.TrimSpace(req.Title) == "" && (!cfg.UsesBackend() || req.Lookup == nil) {
 		return c.cachedCategoryListing(ctx, cats)
 	}
-	if cached, ok := c.cacheGet(ctx, key); ok {
-		c.emit(Event{Kind: "cache", Purpose: usagePurpose(ctx), Success: true, Cached: true, Results: len(cached)})
-		c.noteQuery(ctx, "cache", req.Title, nil, len(cached), nil)
-		return cached, nil
-	}
 	speculative := core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx)
-	if speculative {
-		// A primary query that already missed for speculative work.
-		if cached, ok := c.cacheGet(ctx, key+primaryMissKey); ok {
+	if req.Fresh {
+		ctx = context.WithValue(ctx, freshSearchKey{}, true)
+	} else {
+		if cached, ok := c.cacheGet(ctx, key); ok {
 			c.emit(Event{Kind: "cache", Purpose: usagePurpose(ctx), Success: true, Cached: true, Results: len(cached)})
+			c.noteQuery(ctx, "cache", req.Title, nil, len(cached), nil)
 			return cached, nil
 		}
+		if speculative {
+			// A primary query that already missed for speculative work.
+			if cached, ok := c.cacheGet(ctx, key+primaryMissKey); ok {
+				c.emit(Event{Kind: "cache", Purpose: usagePurpose(ctx), Success: true, Cached: true, Results: len(cached)})
+				return cached, nil
+			}
+		}
 	}
-	if cacheOnlySearch(ctx, c) {
+	detailRefresh := req.Fresh && core.IndexerPurpose(ctx) == core.IndexerPurposeDetail && !core.IsUnattendedSearch(ctx)
+	if !detailRefresh && cacheOnlySearch(ctx, c) {
 		return nil, core.ErrForegroundOnly
 	}
 	// Exhausted limits prohibit new requests, not reuse of already fetched
@@ -2018,7 +2032,9 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	catState := c.loadSearchCatState(ctx, searchIdentity(cfg))
 	key := cacheKey(c, req) + "|rescue"
 	ctx = withCacheAge(core.WithSearchRescue(ctx), req.Released)
-	if cached, ok := c.cacheGet(ctx, key); ok {
+	if req.Fresh {
+		ctx = context.WithValue(ctx, freshSearchKey{}, true)
+	} else if cached, ok := c.cacheGet(ctx, key); ok {
 		c.emit(Event{Kind: "cache", Purpose: usagePurpose(ctx), Success: true, Cached: true, Results: len(cached)})
 		c.noteQuery(ctx, "cache", req.Title, nil, len(cached), nil)
 		return cached, nil

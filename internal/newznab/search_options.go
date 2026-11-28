@@ -629,6 +629,9 @@ func (m *Manager) searchClientCoalesced(ctx context.Context, cl *Client, req cor
 
 func (m *Manager) searchClientCoalescedWith(ctx context.Context, cl *Client, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
 	key := cl.indexerID() + "|" + cacheKey(cl, req)
+	if req.Fresh {
+		key += "|fresh"
+	}
 	return m.flights.run(ctx, key, arrived, func() ([]core.Release, error) {
 		return cl.SearchWith(ctx, req, arrived)
 	})

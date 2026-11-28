@@ -665,6 +665,9 @@ type Auth interface {
 type SearchRequest struct {
 	AttachedKey  RatingKey `json:"-"`
 	AttachedOnly bool      `json:"-"`
+	// Fresh bypasses completed indexer search results while retaining the
+	// same cache key for the new answer.
+	Fresh bool `json:"-"`
 	// Category is an explicit Newznab category list for a generic plugin search.
 	Category string
 	// Lookup is an optional typed lookup on a category search; only plugin

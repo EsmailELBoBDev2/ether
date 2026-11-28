@@ -62,9 +62,8 @@ const (
 	// timestamp. With cached-only on, or in the other request shapes, the
 	// remembered answer stands until its entry expires. The resolver
 	// itself never polls: the recheck runs only when a caller invokes
-	// Resolve, which includes user-initiated playback as well as
-	// PreResolve and the watchlist Check, each bounded by that caller's
-	// own budgets and gates.
+	// Resolve for preparation or a watchlist check. Interactive playback
+	// can retry a remembered miss immediately within its indexer limits.
 	unavailableRecheck = 5 * time.Minute
 )
 
@@ -280,6 +279,7 @@ type inflight struct {
 	err       error
 	abandoned bool   // the leader's own context ended the resolution
 	play      func() // marks the shared resolution as an explicit Play
+	playback  bool   // the leader started under foreground playback rules
 }
 
 // Service implements core.Resolver.
@@ -896,6 +896,24 @@ func flightKey(req core.ResolveRequest, profile core.QualityProfile) string {
 	return fmt.Sprintf("%d|%s|%s|%s|%s|%s|%s|%t|%s|%s|%t", req.Title.Key, profile.Name, strings.Join(ex, ","), strings.Join(exRel, ","), capsJSON, profileJSON, req.Prefer+"|"+req.PreferVideoCodec+"|"+req.PlayedRelease+"|"+req.PlayedSelector, req.PreferredOnly, strings.Join(audio, ","), strings.Join(subtitles, ","), releasepolicy.PrefersOriginalAudio(profile, req.User))
 }
 
+func playbackSearch(ctx context.Context) bool {
+	return (core.IndexerPurpose(ctx) == core.IndexerPurposePlayback || core.ExplicitPlay(ctx)) &&
+		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
+}
+
+// A remembered miss must not delay an interactive lookup. Cached candidates
+// can still be reused when there is no negative verdict.
+func (s *Service) searchNeedsRefresh(ctx context.Context, title *core.Title, req core.SearchRequest) bool {
+	if known, available := s.Available(ctx, title.Key); known {
+		return !available
+	}
+	if _, unavailable := s.lastUnavailableChecked(ctx, int64(title.Key)); unavailable {
+		return true
+	}
+	results, _ := s.peekSearchCacheFor(req)
+	return len(results) == 0
+}
+
 // Resolve implements core.Resolver. Concurrent calls for the same
 // title+profile share one search via a singleflight.
 func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
@@ -919,6 +937,7 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	if core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) {
 		key += "/background"
 	}
+	playback := playbackSearch(ctx)
 
 	for {
 		s.flightMu.Lock()
@@ -935,6 +954,11 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 					// caller's answer. Resolve again.
 					continue
 				}
+				if playback && !f.playback && !req.PreferredOnly && ctx.Err() == nil && errors.Is(f.err, core.ErrNotAvailable) {
+					// A passive leader can finish on a remembered miss
+					// before the Play mark reaches the search stage.
+					continue
+				}
 				if f.err != nil && errors.Is(f.err, core.ErrForegroundOnly) && ctx.Err() == nil && core.OnDemandStreamsAllowed(ctx) {
 					// A warm-up or background check stopped at a source
 					// only a Play may open; this caller may open it.
@@ -945,7 +969,7 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 				return nil, ctx.Err()
 			}
 		}
-		f := &inflight{done: make(chan struct{})}
+		f := &inflight{done: make(chan struct{}), playback: playback}
 		ctx, f.play = core.WithExplicitPlayLatch(ctx)
 		s.flights[key] = f
 		s.flightMu.Unlock()
@@ -1185,11 +1209,13 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 		}
 	}
 
-	// Fast path: cached unavailable answer, unless this is a failover
+	// Passive fast path: cached unavailable answer, unless this is a failover
 	// request that already knows about specific releases, the viewer
 	// picked a specific version, or the owner pinned a release.
 	forceFresh := retry || forgotten
-	if !forceFresh && !hasExclude && req.Prefer == "" && pin == nil && len(discovered) == 0 && len(library) == 0 {
+	if playbackSearch(ctx) && !req.PreferredOnly {
+		forceFresh = forceFresh || s.searchNeedsRefresh(ctx, t, sreq)
+	} else if !forceFresh && !hasExclude && req.Prefer == "" && pin == nil && len(discovered) == 0 && len(library) == 0 {
 		if e, ok := s.getAvailability(ctx, int64(t.Key)); ok && !e.available {
 			// With cached-only off, a remembered unavailable answer older
 			// than unavailableRecheck may predate a download that has since
@@ -1221,6 +1247,7 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	}
 
 	searchStart := time.Now()
+	sreq.Fresh = forceFresh
 	results, cached, searchErr := s.searchWithNumbering(ctx, &sreq, forceFresh)
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {
 		s.log.Info("playback trace: resolver.searchCached",
@@ -1820,7 +1847,7 @@ func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]c
 	s.mu.RLock()
 	e, ok := s.searchCache[key]
 	s.mu.RUnlock()
-	if ok && s.now().Before(e.expires) && e.serves(req) {
+	if !req.Fresh && ok && s.now().Before(e.expires) && e.serves(req) {
 		return append([]core.Release(nil), e.results...), "cache"
 	}
 	rctx, coverage := core.WithSearchCoverage(ctx)
@@ -1873,6 +1900,7 @@ func (s *Service) searchSeasonPacks(ctx context.Context, req core.SearchRequest,
 		}
 	}
 	rctx, coverage := core.WithSearchCoverage(ctx)
+	req.Fresh = fresh
 	results, err := rs.SearchRescue(rctx, req)
 	if err != nil {
 		return nil
@@ -1976,7 +2004,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		}
 		return cachedRes, true, nil
 	}
-	if !fresh && s.speculativeBudgetPaused(ctx) {
+	if s.speculativeBudgetPaused(ctx) {
 		if ls != nil {
 			s.finishLiveSearch(ls, nil)
 		}
@@ -1996,6 +2024,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		}
 	}()
 	partial := false
+	req.Fresh = fresh
 	if early, ok := ctx.Value(searchPreparationKey{}).(*searchPreparation); ok && early != nil {
 		if streaming, ok := s.indexer.(core.StreamingIndexer); ok {
 			liveOwnedByBg = !early.disabled

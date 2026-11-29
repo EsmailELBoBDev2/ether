@@ -429,6 +429,23 @@ func TestBrowseStoredChildrenRespectLibraryScoping(t *testing.T) {
 		t.Fatalf("unscoped seasons = total %d len %d err %v", page.Total, len(page.Items), err)
 	}
 
+	for _, tt := range []struct {
+		kind core.MediaType
+		key  core.RatingKey
+	}{
+		{core.TypeEpisode, core.EpisodeKey(30, 1, 2)},
+		{core.TypeSeason, core.SeasonKey(30, 1)},
+	} {
+		q := core.BrowseQuery{Filter: core.Filter{Type: tt.kind, IncludeKeys: []core.RatingKey{tt.key}}, Limit: 10}
+		if page, err := c.Browse(ctx, q); err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].Key != tt.key {
+			t.Fatalf("included %s: page=%+v err=%v", tt.kind, page, err)
+		}
+		q.Filter.IncludeKeys = []core.RatingKey{}
+		if page, err := c.Browse(ctx, q); err != nil || page.Total != 0 || len(page.Items) != 0 {
+			t.Fatalf("empty include list for %s: page=%+v err=%v", tt.kind, page, err)
+		}
+	}
+
 	// 1. Rule-based Anime library (ExtraRules + ExtraFallback="hide"), including
 	// sequential key-order cursor pagination and descending release sort.
 	animeRules := []core.LibraryExclusion{{

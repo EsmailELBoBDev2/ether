@@ -146,6 +146,14 @@ func splitStoredFilter(f core.Filter, childKind core.KeyKind) (show core.Filter,
 func (c *Catalog) childFilterConds(alias string, f core.Filter, childExclude []core.RatingKey) ([]string, []any) {
 	var conds []string
 	var args []any
+	if f.IncludeKeys != nil {
+		if len(f.IncludeKeys) == 0 {
+			return []string{"1=0"}, nil
+		}
+		cond, keys := c.keyMembership(alias+".key", false, f.IncludeKeys)
+		conds = append(conds, cond)
+		args = append(args, keys...)
+	}
 	if alias == "e" {
 		if ec, ea := episodeGateSQL(alias, f, c.now().Unix()); ec != "" {
 			conds = append(conds, ec)

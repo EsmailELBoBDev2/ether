@@ -1156,6 +1156,7 @@ func (s *Server) janitor() {
 			now := s.now()
 
 			s.expireDownloads(now)
+			s.expirePeerActivities(now)
 			s.queues.Expire(now, 6*time.Hour)
 			s.playIDs.expire(now, s.playIdentityAlive)
 			s.trackRestarts.expire(now)

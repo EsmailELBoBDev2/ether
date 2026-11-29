@@ -305,13 +305,14 @@ func (m *Manager) IsExpandJobRunning(pluginID, dedupKey string) bool {
 // it returns started=false, err=nil. If two background jobs are already running
 // for pluginID, it returns ErrJobsBusy.
 func (m *Manager) StartExpandJob(pluginID, routePath, dedupKey string, fn func(ctx context.Context, run *ExpandJobRunner) error) (bool, error) {
-	return m.StartExpandJobPriority(pluginID, routePath, dedupKey, false, fn)
+	return m.StartExpandJobPriority(pluginID, routePath, dedupKey, false, fn, nil)
 }
 
 // StartExpandJobPriority is StartExpandJob for an expansion a viewer is
 // waiting on (an artist page being opened): it may use one slot beyond the
 // background pool, so a viewer's open never waits behind background work.
-func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, interactive bool, fn func(ctx context.Context, run *ExpandJobRunner) error) (bool, error) {
+// afterFinish runs after the job's slot becomes available.
+func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, interactive bool, fn func(ctx context.Context, run *ExpandJobRunner) error, afterFinish func()) (bool, error) {
 	if m == nil {
 		return false, ErrUnavailable
 	}
@@ -403,6 +404,9 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 			}
 		} else {
 			j.finish("done", "")
+		}
+		if afterFinish != nil {
+			afterFinish()
 		}
 	}()
 	return true, nil

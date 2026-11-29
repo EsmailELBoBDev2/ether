@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+
+	"github.com/braedonsaunders/ether/internal/config"
 )
 
 func TestSettingsDefaultsPreserveExplicitValuesAndExcludeSecrets(t *testing.T) {
@@ -61,4 +63,51 @@ func TestInstalledSettingsDefaultsAgreeAcrossSetupRuntimeAndConfigure(t *testing
 	if runtime["maxItems"] != float64(0) || runtime["minimumYear"] != float64(1950) {
 		t.Fatalf("configured=%#v", runtime)
 	}
+}
+
+func TestConfigureAndMigrateSchemaSecrets(t *testing.T) {
+	env := newTestEnv(t)
+	sealer, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.m.store.sealer = sealer
+	ctx := context.Background()
+	rec := env.installHello(t, "1.0.0")
+	row, err := env.m.store.settings(ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.Schema = json.RawMessage(`{"fields":[{"key":"token","type":"secret"}],"properties":{"password":{"kind":"secret"}}}`)
+	row.Settings = map[string]any{"token": "old-token", "password": "old-password", "label": "keep"}
+	if err := env.m.store.putSettings(ctx, rec.ID, row); err != nil {
+		t.Fatal(err)
+	}
+	check := func(token, password string) {
+		t.Helper()
+		row, err := env.m.store.settings(ctx, rec.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(row.Settings, map[string]any{"label": "keep"}) ||
+			!config.IsSealed(row.Secrets["token"]) || !config.IsSealed(row.Secrets["password"]) {
+			t.Fatal("settings and sealed values were not stored separately")
+		}
+		public, _, err := env.m.GetSettings(ctx, rec.ID)
+		if err != nil || public["token"] != savedSecret || public["password"] != savedSecret {
+			t.Fatal("saved markers missing", err)
+		}
+		delivered, err := env.m.mergedSettings(ctx, rec.ID)
+		if err != nil || delivered["token"] != token || delivered["password"] != password {
+			t.Fatal("saved settings were not restored", err)
+		}
+	}
+	if err := env.m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check("old-token", "old-password")
+	if _, err := env.m.Configure(ctx, rec.ID, map[string]any{"token": savedSecret, "password": "new-password", "label": "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	check("old-token", "new-password")
 }

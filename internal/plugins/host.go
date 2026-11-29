@@ -200,7 +200,7 @@ func (h *host) SecretSet(ctx context.Context, name, value string, ttlSec int64) 
 	if err != nil {
 		return err
 	}
-	if secretFieldNames(row.Schema)[name] || row.Secrets[name] != "" {
+	if secretFieldNames(row.Schema, nil)[name] || row.Secrets[name] != "" {
 		return fmt.Errorf("%w: secret %s is owner-configured and cannot be modified by the plugin", ErrPermissionDenied, name)
 	}
 	if value == "" {
@@ -243,7 +243,7 @@ func (h *host) SecretDelete(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if secretFieldNames(row.Schema)[name] || row.Secrets[name] != "" {
+	if secretFieldNames(row.Schema, nil)[name] || row.Secrets[name] != "" {
 		return fmt.Errorf("%w: secret %s is owner-configured and cannot be modified by the plugin", ErrPermissionDenied, name)
 	}
 	return h.m.store.deleteDerivedSecret(ctx, h.plugin, name)

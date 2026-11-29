@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins/pkgdigest"
 	"github.com/braedonsaunders/ether/internal/stremio"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -840,12 +841,18 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	if p.source.LAN {
 		g.LAN = true
 	}
-	row, _ := m.store.settings(ctx, man.ID)
+	row, err := m.store.settings(ctx, man.ID)
+	if err != nil {
+		return Record{}, err
+	}
 	if opts.Settings != nil {
-		row.Settings = opts.Settings
+		row.Settings = maps.Clone(opts.Settings)
 	}
 	row.Strings = p.resolvedStrings
 	row.Schema = p.resolvedSettings
+	if _, err := m.store.sealSettings(r, row); err != nil {
+		return Record{}, err
+	}
 	if err := m.store.putSettings(ctx, man.ID, row); err != nil {
 		return Record{}, err
 	}
@@ -1063,9 +1070,6 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 	}
 	r.PrevVersion = ""
 	r.UpdateVersion, r.updateManifest, r.updateFiles = "", "", ""
-	if err := m.store.upsert(ctx, r); err != nil {
-		return Record{}, err
-	}
 	// Strings and schema come from the rolled-back package files.
 	p := &Preview{Manifest: man, RuntimeLimits: m.grantedRuntimeLimits(man), files: map[string][]byte{}, source: Source{Kind: r.SourceKind}}
 	// Reload known files for the target version so resolution works.
@@ -1075,9 +1079,20 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 		}
 	}
 	if err := p.resolve(); err == nil {
-		row, _ := m.store.settings(ctx, id)
+		row, err := m.store.settings(ctx, id)
+		if err != nil {
+			return Record{}, err
+		}
 		row.Strings, row.Schema = p.resolvedStrings, p.resolvedSettings
-		_ = m.store.putSettings(ctx, id, row)
+		if _, err := m.store.sealSettings(r, row); err != nil {
+			return Record{}, err
+		}
+		if err := m.store.putSettings(ctx, id, row); err != nil {
+			return Record{}, err
+		}
+	}
+	if err := m.store.upsert(ctx, r); err != nil {
+		return Record{}, err
 	}
 	m.closeRuntime(id)
 	// Rollback is one step: the version rolled back from is no longer
@@ -1134,34 +1149,6 @@ func (m *Manager) SettingsSchema(ctx context.Context, id string) (json.RawMessag
 		return json.RawMessage("{}"), nil
 	}
 	return row.Schema, nil
-}
-
-// secretFieldNames walks a settings schema for secret-kind field names.
-func secretFieldNames(schema json.RawMessage) map[string]bool {
-	out := map[string]bool{}
-	var walk func(any)
-	walk = func(n any) {
-		switch t := n.(type) {
-		case map[string]any:
-			if t["kind"] == "secret" {
-				if name, ok := firstString(t, "key", "name", "id", "field"); ok {
-					out[name] = true
-				}
-			}
-			for _, v := range t {
-				walk(v)
-			}
-		case []any:
-			for _, v := range t {
-				walk(v)
-			}
-		}
-	}
-	var doc any
-	if json.Unmarshal(schema, &doc) == nil {
-		walk(doc)
-	}
-	return out
 }
 
 func firstString(m map[string]any, keys ...string) (string, bool) {
@@ -1237,11 +1224,9 @@ func (m *Manager) Configure(ctx context.Context, id string, incoming map[string]
 	if err := validateSettingsValues(row.Schema, incoming); err != nil {
 		return nil, err
 	}
-	secretNames := secretFieldNames(row.Schema)
-	if r.Manifest.Ether != nil {
-		for _, s := range r.Manifest.Ether.Permissions.Secrets {
-			secretNames[s] = true
-		}
+	secretNames := secretFieldNames(row.Schema, settingsSecrets(r))
+	if _, err := m.store.sealSettings(r, row); err != nil {
+		return nil, err
 	}
 	settings := map[string]any{}
 	secrets := map[string]string{}

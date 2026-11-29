@@ -398,3 +398,22 @@ func TestMediaHandlerSourceScopedTickets(t *testing.T) {
 		t.Fatalf("missing source serve: code=%d hdr=%q", rec.Code, rec.Header().Get("X-Ether-Media-Error"))
 	}
 }
+
+func TestMediaHandlerIsolatesActiveDocuments(t *testing.T) {
+	body := []byte("document")
+	for _, size := range []int64{0, int64(len(body))} {
+		for _, mimeType := range []string{"TEXT/HTML; charset=utf-8", "image/svg+xml", "application/xhtml+xml"} {
+			rec := httptest.NewRecorder()
+			(&MediaHandler{}).serve(rec, httptest.NewRequest(http.MethodGet, "/", nil), &frontend.KindMedia{
+				ReaderAt: bytes.NewReader(body), Size: size, MIME: mimeType,
+			})
+			headers := rec.Result().Header
+			if headers.Get("Content-Type") != "application/octet-stream" ||
+				headers.Get("Content-Disposition") != "attachment" ||
+				headers.Get("Content-Security-Policy") != "sandbox" ||
+				headers.Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatalf("media %q (size %d) returned %v", mimeType, size, headers)
+			}
+		}
+	}
+}

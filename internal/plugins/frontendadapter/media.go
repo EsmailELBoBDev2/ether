@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -211,13 +212,21 @@ func openFailure(err error) (int, string, string) {
 // io.ReadSeeker, so the ReaderAt is wrapped in a SectionReader over the
 // whole object.
 func (h *MediaHandler) serve(w http.ResponseWriter, r *http.Request, media *frontend.KindMedia) {
+	SetSandboxHeaders(w.Header())
 	mimeType := strings.TrimSpace(media.MIME)
-	if mimeType == "" {
+	base, _, err := mime.ParseMediaType(mimeType)
+	if err != nil {
 		mimeType = "application/octet-stream"
 	}
+	switch base {
+	case "text/html", "application/xhtml+xml", "image/svg+xml",
+		"application/javascript", "text/javascript", "application/ecmascript", "text/ecmascript":
+		mimeType = "application/octet-stream"
+		w.Header().Set("Content-Disposition", "attachment")
+	}
+	w.Header().Set("Content-Type", mimeType)
 	if media.Size <= 0 {
 		// Unknown size: stream once, no Range.
-		w.Header().Set("Content-Type", mimeType)
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.Copy(w, io.NewSectionReader(media.ReaderAt, 0, 1<<62))
 		return
@@ -226,7 +235,6 @@ func (h *MediaHandler) serve(w http.ResponseWriter, r *http.Request, media *fron
 	if name == "" {
 		name = "media"
 	}
-	w.Header().Set("Content-Type", mimeType)
 	// One read-ahead buffer per response: ServeContent copies 32 KiB at a
 	// time, and a range source would otherwise make one upstream request
 	// per copy (#666).

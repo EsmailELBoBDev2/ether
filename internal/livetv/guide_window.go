@@ -81,6 +81,12 @@ func authEntryFromSource(src Source, now time.Time) authEntry {
 	}
 	if src.Account != nil {
 		e.limit = src.Account.MaxConnections
+		acct := *src.Account
+		if acct.ExpiresAt != nil {
+			exp := *acct.ExpiresAt
+			acct.ExpiresAt = &exp
+		}
+		e.account = &acct
 	}
 	if src.LoginPool || len(src.Logins) > 0 {
 		e.limit = loginLimit(src.Account)
@@ -693,16 +699,7 @@ LEFT JOIN livetv_source_refresh r ON r.id=src.id`, args...)
 				entry = authEntry{at: now, adultGroups: map[string]bool{}}
 			}
 			out[id] = info
-			s.authCache.mu.Lock()
-			if s.authCache.gen == authGen {
-				if cur, exists := s.authCache.m[id]; !exists || now.Sub(cur.at) >= authCacheTTL {
-					if s.authCache.m == nil {
-						s.authCache.m = map[string]authEntry{}
-					}
-					s.authCache.m[id] = entry
-				}
-			}
-			s.authCache.mu.Unlock()
+			s.cacheSourceEntry(id, authGen, entry)
 		}
 		if err = rows.Err(); err != nil {
 			rows.Close()

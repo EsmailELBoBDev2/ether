@@ -770,44 +770,33 @@ func (s *Service) sourceEntry(ctx context.Context, id string) (authEntry, error)
 	if err != nil {
 		return authEntry{}, err
 	}
-	if src.Disabled {
-		c.mu.Lock()
-		if c.gen == gen {
-			if c.m == nil {
-				c.m = map[string]authEntry{}
-			}
-			c.m[id] = authEntry{at: s.o.Now(), disabled: true}
-		}
-		c.mu.Unlock()
-		if ok && !e.disabled {
-			s.bumpHealthRevision()
-		}
+	e = s.cacheSourceEntry(id, gen, authEntryFromSource(src, s.o.Now()))
+	if e.disabled {
 		return authEntry{}, core.ErrNotAvailable
 	}
-	prevEntry, hadPrev := e, ok
-	e = authEntryFromSource(src, s.o.Now())
-	if src.Account != nil {
-		acct := *src.Account
-		if src.Account.ExpiresAt != nil {
-			exp := *src.Account.ExpiresAt
-			acct.ExpiresAt = &exp
-		}
-		e.account = &acct
-	}
+	return e, nil
+}
+
+// cacheSourceEntry is shared by the individual and bulk source loaders.
+func (s *Service) cacheSourceEntry(id string, gen uint64, e authEntry) authEntry {
+	c := &s.authCache
 	c.mu.Lock()
-	if c.gen == gen {
-		if c.m == nil {
-			c.m = map[string]authEntry{}
-		}
-		c.m[id] = e
-	} else if cur, exists := c.m[id]; exists && !cur.disabled && s.o.Now().Sub(cur.at) < authCacheTTL {
-		e = cur
+	defer c.mu.Unlock()
+	prev, exists := c.m[id]
+	if exists && e.at.Sub(prev.at) < authCacheTTL {
+		return prev
 	}
-	c.mu.Unlock()
-	if hadPrev && (prevEntry.disabled != e.disabled || !sameAccountHealth(prevEntry.account, e.account)) {
+	if c.gen != gen {
+		return e
+	}
+	if c.m == nil {
+		c.m = map[string]authEntry{}
+	}
+	c.m[id] = e
+	if exists && (prev.disabled != e.disabled || !sameAccountHealth(prev.account, e.account)) {
 		s.bumpHealthRevision()
 	}
-	return e, nil
+	return e
 }
 
 // upstreamHeaders returns the request headers for fetching one channel input

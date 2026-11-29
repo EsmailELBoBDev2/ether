@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -131,6 +132,7 @@ type Server struct {
 
 	activityMu       sync.Mutex
 	activities       map[string]recordedActivity
+	pluginShelfReads singleflight.Group
 	emittedHubMu     sync.Mutex
 	emittedHubs      map[string]emittedHub
 	emittedHubBytes  int

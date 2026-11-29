@@ -184,7 +184,7 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 	if !ok || visibleCount <= 0 {
 		return pluginSectionPaint{}
 	}
-	rows, err := reader.PluginLibraryRows(ctx, pr.User, plexDevice(pr), sec.IDString(), "")
+	rows, err := s.readPluginShelfRows(ctx, pr, sec, reader)
 	if err != nil {
 		s.log.Warn("plugin section rows", "section", sec.ID, "err", err)
 		return pluginSectionPaint{err: err}
@@ -198,6 +198,7 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 		}
 		rawItems := row.Items
 		if len(rawItems) == 0 {
+			rawItems = nil
 			for _, e := range row.Entries {
 				if e.Title != nil {
 					rawItems = append(rawItems, *e.Title)

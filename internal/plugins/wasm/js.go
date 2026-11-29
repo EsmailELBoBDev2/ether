@@ -476,6 +476,7 @@ type jsInstance struct {
 	instanceCaps caps
 	hot          bool
 	cs           *callState // set for the duration of one call
+	pendingJobs  bool
 }
 
 func newJSArrayBuffer(qc *qjs.Context, data []byte) (*qjs.Value, error) {
@@ -884,6 +885,10 @@ func newJSInstance(ctx context.Context, source string, lim *Limits, hot bool, lo
 		in.closeInstance()
 		return nil, &Error{Status: StatusError, Message: "probe exports: " + err.Error(), Trap: true}
 	}
+	if qc.HasPendingJobs() {
+		in.closeInstance()
+		return nil, &Error{Status: StatusError, Message: "plugin initialization left pending jobs", Trap: true}
+	}
 	in.instanceCaps = caps{Handle: found.Handle, RankKey: found.RankKey, CondMatch: found.CondMatch}
 	return in, nil
 }
@@ -902,9 +907,21 @@ func (in *jsInstance) closeInstance() {
 	in.rt.Close()
 }
 
+// checkPendingJobs runs before the call context is cleared. A timed-out
+// runtime may already be closed, so leave it marked for disposal.
+func (in *jsInstance) checkPendingJobs(ctx context.Context) {
+	in.pendingJobs = true
+	if ctx.Err() == nil {
+		in.pendingJobs = in.qc.HasPendingJobs()
+	}
+}
+
 // jsCall runs fn with the call context installed, converting qjs panics
 // (it panics when a deadline closes the module mid-call) into *Error.
 func (in *jsInstance) jsCall(ctx context.Context, cs *callState, fn func() (*qjs.Value, error)) (val *qjs.Value, callErr *Error) {
+	if in.pendingJobs {
+		return nil, &Error{Status: StatusError, Message: "plugin instance has pending jobs", Trap: true}
+	}
 	in.cs = cs
 	in.swap.set(ctx)
 	defer func() {
@@ -923,6 +940,7 @@ func (in *jsInstance) jsCall(ctx context.Context, cs *callState, fn func() (*qjs
 			callErr = &Error{Status: StatusError, Message: fmt.Sprintf("%v", r), Trap: true}
 		}
 	}()
+	defer in.checkPendingJobs(ctx)
 	v, err := fn()
 	if err != nil {
 		return nil, classifyJSError(ctx, cs, err)
@@ -959,6 +977,9 @@ func (in *jsInstance) globalFn(name string) *qjs.Value {
 }
 
 func (in *jsInstance) handle(ctx context.Context, cs *callState, reqJSON []byte) (out []byte, callErr *Error) {
+	if in.pendingJobs {
+		return nil, &Error{Status: StatusError, Message: "plugin instance has pending jobs", Trap: true}
+	}
 	in.cs = cs
 	in.swap.set(ctx)
 	defer func() {
@@ -977,6 +998,7 @@ func (in *jsInstance) handle(ctx context.Context, cs *callState, reqJSON []byte)
 			callErr = &Error{Status: StatusError, Message: fmt.Sprintf("%v", r), Trap: true}
 		}
 	}()
+	defer in.checkPendingJobs(ctx)
 	g := in.qc.Global()
 	fn := in.globalFn("__ether_dispatch_handle")
 	reqVal := in.qc.NewString(string(reqJSON))

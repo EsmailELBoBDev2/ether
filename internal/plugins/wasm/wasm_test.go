@@ -791,3 +791,31 @@ globalThis.handle = function(req) {
 		t.Fatalf("viewer host deadline %v exceeds caller deadline %v", seenDeadline, callerDeadline)
 	}
 }
+
+func TestJSInstanceWithQueuedJobsIsRetired(t *testing.T) {
+	const source = `
+let calls = 0;
+globalThis.handle = function(req) {
+  calls++;
+  if (req.path === "/background") {
+    queueMicrotask(() => {});
+  }
+  return { status: 200, body: calls };
+};`
+	plugin, err := testEngine(t).LoadJS("test.jobs", "1.0.0", source, nil, Limits{PoolSize: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = plugin.Close() })
+	ctx := context.Background()
+	for _, tc := range []struct{ path, count string }{
+		{"/normal", "1"},
+		{"/background", "2"},
+		{"/normal", "1"},
+	} {
+		resp, err := plugin.Call(ctx, Request{Method: "GET", Path: tc.path})
+		if err != nil || string(resp.Body) != tc.count {
+			t.Fatalf("%s returned %s, %v, want %s", tc.path, resp.Body, err, tc.count)
+		}
+	}
+}

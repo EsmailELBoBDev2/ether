@@ -274,6 +274,11 @@ func (c *Context) NewError(e error) *Value {
 	return errVal
 }
 
+// HasPendingJobs reports whether QuickJS has jobs queued without running them.
+func (c *Context) HasPendingJobs() bool {
+	return c.runtime.Call("QJS_HasPendingJobs", c.Raw()).Bool()
+}
+
 // HasException returns true if there is a pending exception.
 func (c *Context) HasException() bool {
 	return c.Call("JS_HasException", c.Raw()).Bool()

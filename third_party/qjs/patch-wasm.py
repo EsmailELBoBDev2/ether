@@ -30,7 +30,25 @@ with tempfile.TemporaryDirectory() as tmp:
     text = text.replace(calls, "")
     # The context was left on the stack by local.tee; avoid an extra value.
     text = text.replace("    local.tee 0\n\n)", "    local.tee 0)")
+    # In this pinned build JS_ExecutePendingJob (func 279) compares the
+    # queue's first link (rt+184) with its sentinel (rt+180). Export that
+    # same check without executing a job. JSContext->rt is at offset 16,
+    # as used by js_std_await (func 1102) before calling func 279.
+    text = text.rstrip()[:-1] + """
+  (func $qjs_has_pending_jobs (param $ctx i32) (result i32)
+    (local $rt i32)
+    local.get $ctx
+    i32.load offset=16
+    local.tee $rt
+    i32.load offset=184
+    local.get $rt
+    i32.const 180
+    i32.add
+    i32.ne)
+  (export "QJS_HasPendingJobs" (func $qjs_has_pending_jobs))
+)
+"""
     wat.write_text(text)
     output = pathlib.Path(__file__).with_name("qjs.wasm")
     subprocess.run(["wat2wasm", str(wat), "-o", str(output)], check=True)
-    assert hashlib.sha256(output.read_bytes()).hexdigest() == "1dd090ffc9297bb0c994c091e88e2f9063fe6ec63317fe7b0bdb79e9aabe4d37"
+    assert hashlib.sha256(output.read_bytes()).hexdigest() == "1a1a4eefd7a84aff2a1ba1b8eb64e9e006d4b03f475fae98f01a821eda0c5867"

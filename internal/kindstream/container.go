@@ -41,6 +41,10 @@ func wrapArchiveUnstreamable(err error) error {
 // Encrypted non-stored members and unsupported archive formats/methods fail with
 // ErrMemberUndecodable (wrapping core.ErrArchiveUnstreamable).
 func OpenContainer(ctx context.Context, c core.ContainerRef, declaredMIME string, maxBytes int64, deps Deps) (ByteSource, error) {
+	return openContainer(ctx, c, declaredMIME, maxBytes, deps, nil)
+}
+
+func openContainer(ctx context.Context, c core.ContainerRef, declaredMIME string, maxBytes int64, deps Deps, memberKey *string) (ByteSource, error) {
 	if len(c.Volumes) == 0 {
 		return nil, errors.New("kindstream: container has no volumes")
 	}
@@ -96,6 +100,9 @@ func OpenContainer(ctx context.Context, c core.ContainerRef, declaredMIME string
 		return nil, err
 	}
 
+	if memberKey != nil {
+		*memberKey = containerExtractCacheKey(c, selected.Name, nonDirIdx, deps.ItemIndex)
+	}
 	streamErr := selected.Streamable()
 	if streamErr == nil {
 		if format == archive.FormatZIP && len(selected.Extents) == 0 && selected.Size > 0 {

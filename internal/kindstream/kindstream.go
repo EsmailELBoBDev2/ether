@@ -248,13 +248,15 @@ func openSource(ctx context.Context, src core.PlayableSource, deps Deps) (ByteSo
 		if src.Container == nil {
 			return nil, errors.New("kindstream: container pattern requires core.ContainerRef")
 		}
-		bs, err := OpenContainer(ctx, *src.Container, src.MIME, src.MaxBytes, deps)
+		var memberKey string
+		bs, err := openContainer(ctx, *src.Container, src.MIME, src.MaxBytes, deps, &memberKey)
 		if err != nil {
 			return nil, err
 		}
-		keySum := sha256.Sum256([]byte(containerExtractCacheKey(*src.Container, bs.Name(), 0, deps.ItemIndex)))
+		d := digestsOf(src)
+		keySum := sha256.Sum256(fmt.Appendf(nil, "%q|%q|%q|%q|%d|%t", memberKey, d.sha256, d.sha1, d.crc32, d.size, d.sizeApproximate))
 		cacheKey := "container-" + hex.EncodeToString(keySum[:12]) + "-" + bs.Name()
-		return applyDigests(ctx, bs, digestsOf(src), src.MaxBytes, cacheKey, deps)
+		return applyDigests(ctx, bs, d, src.MaxBytes, cacheKey, deps)
 	case PatternRelease:
 		return openReleaseSource(ctx, src, deps)
 	default:

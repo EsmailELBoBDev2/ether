@@ -299,8 +299,8 @@ func TestAndroidMobileClientRuleOverridesDefault1080pCap(t *testing.T) {
 		t.Fatalf("default Android mobile caps = %+v, want MaxHeight=1080 HDR10=false", base)
 	}
 	prof := resolver.SelectProfile(q, base, nil)
-	if prof.MaxHeight != 1080 {
-		t.Fatalf("default Android mobile profile MaxHeight = %d, want 1080", prof.MaxHeight)
+	if prof.MaxHeight != 2160 || !prof.AllowHDR {
+		t.Fatalf("default Android mobile source profile = %+v, want configured 4K HDR profile", prof)
 	}
 
 	// Rule assigning 4K profile to Plex for Android (Mobile) lifts ceiling to 2160p + HDR10.

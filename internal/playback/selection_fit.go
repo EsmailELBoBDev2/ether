@@ -2,7 +2,8 @@ package playback
 
 import "github.com/braedonsaunders/ether/internal/core"
 
-// sessionFitsSelection checks source identity, owner policy and offline limits.
+// sessionFitsSelection also checks whether a tighter delivery request merits
+// a fresh source selection.
 func (m *Manager) sessionFitsSelection(s *session, caps core.ClientCaps, prefer string, exact bool) bool {
 	if s == nil || s.closed || s.exact != exact {
 		return false
@@ -29,6 +30,11 @@ func (m *Manager) sessionFitsSelection(s *session, caps core.ClientCaps, prefer 
 			return false
 		}
 	}
+	if !exact && prefer == "" && !caps.DefaultRemoteBitrate && caps.MaxBitrateKbps > 0 &&
+		(s.caps.DefaultRemoteBitrate || s.caps.MaxBitrateKbps <= 0 || caps.MaxBitrateKbps < s.caps.MaxBitrateKbps) &&
+		g.res != nil && !fitsRequestedBitrate(g.res.Release, g.infoSnapshot(), s.title, caps.MaxBitrateKbps) {
+		return false
+	}
 	if caps.Download && g.res != nil {
 		info := g.infoSnapshot()
 		if exceedsRuleHeight(caps.MaxHeight, g.res.Release, info) || !rememberedInfoCodecCurrent(info, caps) {
@@ -43,6 +49,31 @@ func (m *Manager) sessionFitsSelection(s *session, caps core.ClientCaps, prefer 
 		}
 	}
 	return true
+}
+
+func prefersFreshQualitySource(s *session, res *core.Resolution, cached *probeCache) bool {
+	if res == nil {
+		return false
+	}
+	var info core.MediaInfo
+	if cached != nil {
+		info = cached.info
+	}
+	caps := s.caps
+	return (!caps.DefaultRemoteBitrate && caps.MaxBitrateKbps > 0 &&
+		!fitsRequestedBitrate(res.Release, info, s.title, caps.MaxBitrateKbps)) ||
+		(caps.PreferredSourceHeight >= 720 && (res.Release.Info.Height == 0 || res.Release.Info.Height > caps.PreferredSourceHeight))
+}
+
+func fitsRequestedBitrate(release core.Release, info core.MediaInfo, title *core.Title, limit int) bool {
+	if !info.Estimated && info.BitrateKbps > 0 {
+		return info.BitrateKbps <= limit
+	}
+	duration := info.Duration
+	if duration <= 0 && title != nil {
+		duration = title.Runtime
+	}
+	return sourceFitsBitrate(release.Size, duration, info.BitrateKbps, limit)
 }
 
 // Use measured dimensions when available and the release tier otherwise.

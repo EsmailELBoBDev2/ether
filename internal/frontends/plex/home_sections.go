@@ -193,18 +193,7 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 	vis := s.sectionVisibility(sec)
 	plan := pluginSectionPaint{served: map[string]frontend.Hub{}}
 	for _, row := range rows {
-		if row.Layout.Present.Surface != nil {
-			continue
-		}
-		rawItems := row.Items
-		if len(rawItems) == 0 {
-			rawItems = nil
-			for _, e := range row.Entries {
-				if e.Title != nil {
-					rawItems = append(rawItems, *e.Title)
-				}
-			}
-		}
+		rawItems := pluginShelfTitles(row)
 		if len(rawItems) == 0 {
 			continue
 		}

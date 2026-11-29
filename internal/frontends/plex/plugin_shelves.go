@@ -51,3 +51,20 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 		return got.Val.([]frontend.Row), ctx.Err()
 	}
 }
+
+// Surface rows have a dedicated renderer and never become shelf item hubs.
+func pluginShelfTitles(row frontend.Row) []frontend.Title {
+	if row.Layout.Present.Surface != nil {
+		return nil
+	}
+	if len(row.Items) > 0 {
+		return row.Items
+	}
+	var items []frontend.Title
+	for _, entry := range row.Entries {
+		if entry.Title != nil {
+			items = append(items, *entry.Title)
+		}
+	}
+	return items
+}

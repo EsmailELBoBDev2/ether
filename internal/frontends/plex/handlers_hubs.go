@@ -1211,6 +1211,16 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 		return remembered.spec, true, nil
 	}
 	candidates := candidateHubIDs(id)
+	if prefix, ok := strings.CutPrefix(native, "plugin:"); ok {
+		viewID, _, hasRow := strings.Cut(prefix, ":")
+		if pluginSection, err := strconv.Atoi(viewID); hasRow && err == nil {
+			sec, ok := s.sectionByID(pluginSection)
+			if !ok || !isPluginKindSection(sec) || !s.canSeeSection(pr.User, sec.ID) || len(sections) > 0 && !containsInt(sections, sec.ID) {
+				return hubSpec{}, false, nil
+			}
+			return s.findPluginHub(ctx, pr, sec, id, candidates, count)
+		}
+	}
 	singleKindSection := false
 	if len(sections) == 1 {
 		if sec, ok := s.sectionByID(sections[0]); ok && isKindSection(sec) {
@@ -1234,18 +1244,6 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 			h.ID = id
 			return h, true, nil
 		}
-	}
-	pluginID, _, _ := strings.Cut(strings.TrimPrefix(native, "plugin:"), ":")
-	pluginSection, _ := strconv.Atoi(pluginID)
-	if !strings.HasPrefix(native, "plugin:") {
-		pluginSection = 0
-	}
-	if pluginSection != 0 {
-		sec, ok := s.sectionByID(pluginSection)
-		if !ok || !isPluginKindSection(sec) || !s.canSeeSection(pr.User, sec.ID) || len(sections) > 0 && !containsInt(sections, sec.ID) {
-			return hubSpec{}, false, nil
-		}
-		return s.findPluginHub(ctx, pr, sec, id, candidates, count)
 	}
 	if s.recommender() == nil {
 		return hubSpec{}, false, nil
@@ -1316,14 +1314,31 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 }
 
 func (s *Server) findPluginHub(ctx context.Context, pr *Request, sec Section, id string, candidates []string, count int) (hubSpec, bool, error) {
-	_, served, err := s.pluginSectionHubs(ctx, pr, sec, count)
+	reader, ok := s.exp().(frontend.PluginLibraryRowsReader)
+	if !ok || count <= 0 {
+		return hubSpec{}, false, nil
+	}
+	rows, err := s.readPluginShelfRows(ctx, pr, sec, reader)
 	if err != nil {
+		s.log.Warn("plugin section rows", "section", sec.ID, "err", err)
 		return hubSpec{}, false, err
 	}
+	ctx = withStoredPolicy(ctx)
+	vis := s.sectionVisibility(sec)
 	for _, candidate := range candidates {
-		if h, ok := served[candidate]; ok {
-			h.ID = id
-			return hubSpec{Hub: h}, true, nil
+		// A continuation only needs admission for the requested row. Its
+		// page is decorated by the normal item handler after pagination.
+		for i := len(rows) - 1; i >= 0; i-- {
+			row := rows[i]
+			if row.ID != candidate {
+				continue
+			}
+			items := pluginShelfTitles(row)
+			visible := items[:min(count, len(items))]
+			if len(s.openableTitlesWith(ctx, vis, pr.User, visible, shelfContainsAll(ctx, visible))) > 0 {
+				h := frontend.Hub{ID: id, Title: row.Title, Type: sec.Type, Items: items, Promoted: true}
+				return hubSpec{Hub: h}, true, nil
+			}
 		}
 	}
 	return hubSpec{}, false, nil

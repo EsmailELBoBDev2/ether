@@ -246,11 +246,20 @@ func (s *Service) describeSpec(ctx context.Context, key, query string, publish f
 	if draft != nil {
 		select {
 		case <-draft.done:
-			s.describeMu.Unlock()
-			return draft.spec, draft.err
+			ttl := 6 * time.Hour
+			if draft.err != nil {
+				ttl = time.Minute
+			}
+			if s.now().Sub(draft.at) < ttl {
+				s.describeMu.Unlock()
+				return draft.spec, draft.err
+			}
+			delete(s.describeDrafts, key)
+			draft = nil
 		default:
 		}
-	} else {
+	}
+	if draft == nil {
 		if len(s.describeDrafts) >= describeCacheMax {
 			for k, d := range s.describeDrafts {
 				select {
@@ -265,7 +274,7 @@ func (s *Service) describeSpec(ctx context.Context, key, query string, publish f
 		}
 		draftCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), describeJobTimeout)
 		draft = &describeDraft{
-			done: make(chan struct{}), at: s.now(), cancel: cancel,
+			done: make(chan struct{}), cancel: cancel,
 			listeners: make(map[int]func(*core.CollectionSpec, []core.Title)),
 		}
 		s.describeDrafts[key] = draft

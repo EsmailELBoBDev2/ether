@@ -84,3 +84,37 @@ func TestSharedDescriptiveDraftSurvivesUntilLastSubscriberLeaves(t *testing.T) {
 		})
 	}
 }
+
+type retryDraftAgent struct {
+	err error
+}
+
+func (a *retryDraftAgent) DescribeCollectionAvailable() bool { return true }
+
+func (a *retryDraftAgent) DescribeCollection(context.Context, string) (*core.CollectionSpec, error) {
+	if a.err != nil {
+		err := a.err
+		a.err = nil
+		return nil, err
+	}
+	return &core.CollectionSpec{Name: "Recovered draft"}, nil
+}
+
+func TestDescriptiveDraftRetriesAfterTransientFailureExpires(t *testing.T) {
+	now := time.Unix(100, 0)
+	s := &Service{now: func() time.Time { return now }}
+	transient := errors.New("temporary model failure")
+	s.SetDescribeAgent(&retryDraftAgent{err: transient})
+	request := func() (*core.CollectionSpec, error) {
+		return s.describeSpec(context.Background(), "query", "Query", func(*core.CollectionSpec, []core.Title) {})
+	}
+	for range 2 {
+		if _, err := request(); !errors.Is(err, transient) {
+			t.Fatalf("expected cached transient failure, got %v", err)
+		}
+	}
+	now = now.Add(time.Minute)
+	if spec, err := request(); err != nil || spec == nil || spec.Name != "Recovered draft" {
+		t.Fatalf("retry: %+v, %v", spec, err)
+	}
+}

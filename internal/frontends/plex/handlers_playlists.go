@@ -302,7 +302,10 @@ func (s *Server) expandURI(ctx context.Context, pr *Request, uri string) ([]fron
 				return nil, err
 			}
 		}
-		h, ok := s.findHub(ctx, pr, id, parseSectionList(q.Get("contentDirectoryID")), q.Get("metadataID"), maxExpand)
+		h, ok, err := s.findHub(ctx, pr, id, parseSectionList(q.Get("contentDirectoryID")), q.Get("metadataID"), maxExpand)
+		if err != nil {
+			return nil, err
+		}
 		if !ok {
 			return nil, frontend.ErrNotFound
 		}

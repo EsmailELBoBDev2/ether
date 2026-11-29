@@ -52,7 +52,8 @@ const (
 
 // homeBuild is one built Home screen.
 type homeBuild struct {
-	mc *model.MediaContainer
+	err error
+	mc  *model.MediaContainer
 	// served is the recommender's view of the written rows (impressions).
 	served map[string]frontend.Hub
 	// section is the personalization context's section (0 = Home).
@@ -172,6 +173,10 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		break
 	}
 	b := s.buildHomeScreen(r, build)
+	if b.err != nil {
+		writePluginShelfUnavailable(w)
+		return
+	}
 	body, err := s.encodeResponse(r, b.mc)
 	if err != nil {
 		s.log.Error("encode response", "path", r.URL.Path, "err", err)
@@ -247,6 +252,10 @@ func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild
 
 // writeHomeBuild writes an uncached build exactly as the handler always did.
 func (s *Server) writeHomeBuild(w http.ResponseWriter, r *http.Request, b homeBuild) {
+	if b.err != nil {
+		writePluginShelfUnavailable(w)
+		return
+	}
 	pr := FromContext(r.Context())
 	s.write(w, r, b.mc)
 	s.recordImpressions(pr, s.hubContext(pr, b.section), b.mc.Hub, b.served)
@@ -443,7 +452,7 @@ func (s *Server) refreshHome(key string) {
 	}()
 	r := tmpl.WithContext(ctx)
 	b := s.buildHomeScreen(r, build)
-	if ctx.Err() != nil {
+	if b.err != nil || ctx.Err() != nil {
 		return
 	}
 	body, err := s.encodeResponse(r, b.mc)

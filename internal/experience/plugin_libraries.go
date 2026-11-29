@@ -2168,7 +2168,11 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	// music-only tabs and track-role items are excluded).
 	contScope := resolvePluginContinueScope(p, activeShelves)
 	if s.d.State != nil && contScope.allow {
-		if sts, sErr := s.d.State.InProgress(ctx, v.ID, 200); sErr == nil && len(sts) > 0 {
+		sts, err := s.d.State.InProgress(ctx, v.ID, 200)
+		if err != nil {
+			return nil, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf resume state: %w", err)
+		}
+		if len(sts) > 0 {
 			var keys []core.RatingKey
 			for _, st := range sts {
 				if (st.ViewOffset > 0 || (st.Reading != nil && st.Reading.Locator != "" && st.Reading.Fraction > 0 && st.Reading.Fraction < 0.98)) && st.Key.IsPluginKey() {
@@ -2176,26 +2180,28 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 				}
 			}
 			if len(keys) > 0 {
-				if pivs, pErr := s.d.PluginLibraries.ItemsMany(ctx, keys); pErr == nil {
-					var cont []core.Title
-					for _, k := range keys {
-						piv, ok := pivs[k]
-						if !ok || piv.Library.ID != lib.ID || piv.SkipContinue || !s.pluginItemAllowed(ctx, v, piv) {
-							continue
-						}
-						if len(contScope.allowedLevels) > 0 && piv.Title.KindLevel != "" && !contScope.allowedLevels[piv.Title.KindLevel] {
-							continue
-						}
-						if len(contScope.allowedMedia) > 0 && piv.Title.MediaClass != "" && !contScope.allowedMedia[piv.Title.MediaClass] {
-							continue
-						}
-						cont = append(cont, piv.Title)
-						if len(cont) >= rowLimit {
-							break
-						}
-					}
-					appendRow(rowPrefix+"continue", pluginContinueTitle(contScope.titleMedia, dev.Language), frontend.RowContinue, "", "continue", cont)
+				pivs, err := s.d.PluginLibraries.ItemsMany(ctx, keys)
+				if err != nil {
+					return nil, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf resume items: %w", err)
 				}
+				var cont []core.Title
+				for _, k := range keys {
+					piv, ok := pivs[k]
+					if !ok || piv.Library.ID != lib.ID || piv.SkipContinue || !s.pluginItemAllowed(ctx, v, piv) {
+						continue
+					}
+					if len(contScope.allowedLevels) > 0 && piv.Title.KindLevel != "" && !contScope.allowedLevels[piv.Title.KindLevel] {
+						continue
+					}
+					if len(contScope.allowedMedia) > 0 && piv.Title.MediaClass != "" && !contScope.allowedMedia[piv.Title.MediaClass] {
+						continue
+					}
+					cont = append(cont, piv.Title)
+					if len(cont) >= rowLimit {
+						break
+					}
+				}
+				appendRow(rowPrefix+"continue", pluginContinueTitle(contScope.titleMedia, dev.Language), frontend.RowContinue, "", "continue", cont)
 			}
 		}
 	}
@@ -2286,9 +2292,14 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 				}
 			}
 			if len(batchQs) > 1 {
-				if pages, bErr := batcher.BrowseBatch(ctx, lib, batchQs); bErr == nil && len(pages) == len(batchQs) {
-					batchPages = pages
+				pages, err := batcher.BrowseBatch(ctx, lib, batchQs)
+				if err != nil {
+					return nil, true, isDefaultTab, fmt.Errorf("browse plugin shelf batch: %w", err)
 				}
+				if len(pages) != len(batchQs) {
+					return nil, true, isDefaultTab, fmt.Errorf("browse plugin shelf batch: got %d pages for %d queries", len(pages), len(batchQs))
+				}
+				batchPages = pages
 			}
 		}
 
@@ -2296,9 +2307,13 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		for idx, cq := range queries {
 			if slot := batchSlot[idx]; slot >= 0 && batchPages != nil {
 				results[idx] = batchPages[slot].Items
-			} else if page, pErr := s.pluginLibraryItems(ctx, v, lib, cq.q); pErr == nil {
-				results[idx] = page.Items
+				continue
 			}
+			page, err := s.pluginLibraryItems(ctx, v, lib, cq.q)
+			if err != nil {
+				return nil, true, isDefaultTab, fmt.Errorf("browse plugin shelf %s: %w", cq.id, err)
+			}
+			results[idx] = page.Items
 		}
 		for i := range queries {
 			idx := (i + len(generic)) % len(queries) // shelves, then the library's own rows
@@ -2317,21 +2332,25 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 
 	// 2. Newest, Recently added and Playlists.
 	for _, cq := range generic {
-		if page, pErr := s.pluginLibraryItems(ctx, v, lib, cq.q); pErr == nil {
-			appendRow(cq.id, cq.title, cq.purpose, cq.layout, cq.kind, page.Items)
+		page, err := s.pluginLibraryItems(ctx, v, lib, cq.q)
+		if err != nil {
+			return nil, false, isDefaultTab, fmt.Errorf("browse plugin shelf %s: %w", cq.id, err)
 		}
+		appendRow(cq.id, cq.title, cq.purpose, cq.layout, cq.kind, page.Items)
 	}
 
 	// 4. Top rated (when rating is a declared sort).
 	if slices.Contains(p.Sorts, "rating") && len(rows) < maxCandidates {
-		if page, pErr := s.pluginLibraryItems(ctx, v, lib, frontend.ItemQuery{
+		page, pErr := s.pluginLibraryItems(ctx, v, lib, frontend.ItemQuery{
 			Sort:    core.SortRating,
 			Desc:    true,
 			Limit:   rowLimit,
 			NoTotal: true,
-		}); pErr == nil {
-			appendRow(rowPrefix+"rating", "Top Rated", frontend.RowRecommendation, "", "topRated", page.Items)
+		})
+		if pErr != nil {
+			return nil, false, isDefaultTab, fmt.Errorf("browse top rated plugin shelf: %w", pErr)
 		}
+		appendRow(rowPrefix+"rating", "Top Rated", frontend.RowRecommendation, "", "topRated", page.Items)
 	}
 
 	// 5. Facet shelves: a few from the first declared facet, then a few from
@@ -2357,8 +2376,8 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 				break
 			}
 			buckets, bErr := pres.FacetBuckets(ctx, lib, facet.ID)
-			if bErr != nil || len(buckets) == 0 {
-				continue
+			if bErr != nil {
+				return nil, false, isDefaultTab, fmt.Errorf("read plugin shelf facet %s: %w", facet.ID, bErr)
 			}
 			pool := dailyFacetPool(buckets, lib.ID, facet.ID, day, pluginFacetPoolSize)
 			added := 0
@@ -2376,7 +2395,10 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 						Facets: map[string][]string{facet.ID: {b.ID}},
 					},
 				})
-				if pErr != nil || len(page.Items) == 0 {
+				if pErr != nil {
+					return nil, false, isDefaultTab, fmt.Errorf("browse plugin shelf facet %s: %w", facet.ID, pErr)
+				}
+				if len(page.Items) == 0 {
 					continue
 				}
 				title := b.Label

@@ -1114,7 +1114,12 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	var ranked bool
 	var total int
 	if (rawDir == "" || len(sections) > 0) && id != "" {
-		if hs, ok := s.findHub(ctx, pr, id, sections, q.Get("metadataID"), count); ok {
+		hs, ok, err := s.findHub(ctx, pr, id, sections, q.Get("metadataID"), count)
+		if err != nil {
+			writePluginShelfUnavailable(w)
+			return
+		}
+		if ok {
 			hc := hubCtx{pageItems: true}
 			if len(sections) == 1 {
 				hc.section = sections[0]
@@ -1140,6 +1145,11 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	s.write(w, r, mc)
 }
 
+func writePluginShelfUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	writeHTTPError(w, http.StatusServiceUnavailable)
+}
+
 // sectionFromHubID parses the trailing section id of "movie.inprogress.1".
 func (s *Server) sectionFromHubID(id string) (Section, bool) {
 	i := strings.LastIndexByte(id, '.')
@@ -1153,39 +1163,40 @@ func (s *Server) sectionFromHubID(id string) (Section, bool) {
 	return s.sectionByID(n)
 }
 
-func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections []int, metadataID string, count int) (hubSpec, bool) {
+func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections []int, metadataID string, count int) (hubSpec, bool, error) {
 	// A library block's hub id is <rowID>@<lib>; Plex's own rows resolve by row id.
 	native := rowHubID(id)
 	switch {
 	case native == "tv.upnext":
 		k, err := frontend.ParseRatingKey(metadataID)
 		if err != nil || !s.relatedSourceVisible(ctx, pr, k) {
-			return hubSpec{}, false
+			return hubSpec{}, false, nil
 		}
-		return s.upNextHub(ctx, pr, k)
+		h, ok := s.upNextHub(ctx, pr, k)
+		return h, ok, nil
 	case native == "home.continue":
-		return s.continueHub(ctx, pr, cwHome, Section{}, count), true
+		return s.continueHub(ctx, pr, cwHome, Section{}, count), true, nil
 	case native == "continueWatching":
-		return s.continueHub(ctx, pr, cwGlobal, Section{}, count), true
+		return s.continueHub(ctx, pr, cwGlobal, Section{}, count), true, nil
 	case strings.HasPrefix(native, "movie.inprogress.") || strings.HasPrefix(native, "tv.inprogress."):
 		if sec, ok := s.sectionFromHubID(native); ok && s.canSeeSection(pr.User, sec.ID) {
-			return s.continueHub(ctx, pr, cwSection, sec, count), true
+			return s.continueHub(ctx, pr, cwSection, sec, count), true, nil
 		}
-		return hubSpec{}, false
+		return hubSpec{}, false, nil
 	case strings.HasPrefix(native, "movie.recentlyviewed.") || strings.HasPrefix(native, "tv.recentlyviewed."):
 		if sec, ok := s.sectionFromHubID(native); ok && s.canSeeSection(pr.User, sec.ID) {
 			if hs, err := s.recentlyWatchedHub(ctx, pr, sec, count); err == nil {
-				return hs, true
+				return hs, true, nil
 			}
 		}
-		return hubSpec{}, false
+		return hubSpec{}, false, nil
 	case strings.HasPrefix(native, "movie.recentlyadded.") || strings.HasPrefix(native, "tv.recentlyadded."):
 		if sec, ok := s.sectionFromHubID(native); ok && s.canSeeSection(pr.User, sec.ID) {
 			if hs, err := s.recentlyAddedHub(ctx, pr, sec, count); err == nil {
-				return hs, true
+				return hs, true, nil
 			}
 		}
-		return hubSpec{}, false
+		return hubSpec{}, false, nil
 	}
 	section := 0
 	if len(sections) == 1 {
@@ -1197,7 +1208,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 	s.emittedHubMu.Unlock()
 	if found && (remembered.related == 0 || metadataID == "") && s.now().Before(remembered.expires) && s.hubInSections(remembered.spec.Hub, sections) &&
 		(remembered.related == 0 || (metadataID == "" || metadataID == remembered.related.String()) && s.relatedSourceVisible(ctx, pr, remembered.related)) {
-		return remembered.spec, true
+		return remembered.spec, true, nil
 	}
 	candidates := candidateHubIDs(id)
 	singleKindSection := false
@@ -1221,17 +1232,29 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 				}
 			}
 			h.ID = id
-			return h, true
+			return h, true, nil
 		}
 	}
+	pluginID, _, _ := strings.Cut(strings.TrimPrefix(native, "plugin:"), ":")
+	pluginSection, _ := strconv.Atoi(pluginID)
+	if !strings.HasPrefix(native, "plugin:") {
+		pluginSection = 0
+	}
+	if pluginSection != 0 {
+		sec, ok := s.sectionByID(pluginSection)
+		if !ok || !isPluginKindSection(sec) || !s.canSeeSection(pr.User, sec.ID) || len(sections) > 0 && !containsInt(sections, sec.ID) {
+			return hubSpec{}, false, nil
+		}
+		return s.findPluginHub(ctx, pr, sec, id, candidates, count)
+	}
 	if s.recommender() == nil {
-		return hubSpec{}, false
+		return hubSpec{}, false, nil
 	}
 	if k, err := frontend.ParseRatingKey(metadataID); err == nil && s.relatedSourceVisible(ctx, pr, k) {
 		if hubs, err := s.recommender().Related(ctx, pr.User, k, count); err == nil {
 			for _, h := range hubs {
 				if h.ID == id {
-					return hubSpec{Hub: h}, true
+					return hubSpec{Hub: h}, true, nil
 				}
 			}
 		}
@@ -1239,7 +1262,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 	if hubs, err := s.recommendHome(ctx, pr, s.hubContext(pr, 0), count); len(sections) == 0 && err == nil {
 		for _, h := range hubs {
 			if h.ID == id {
-				return hubSpec{Hub: h}, true
+				return hubSpec{Hub: h}, true, nil
 			}
 		}
 	}
@@ -1248,12 +1271,9 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 			continue
 		}
 		if isPluginKindSection(sec) {
-			_, kindServed := s.pluginSectionHubs(ctx, pr, sec, count)
-			for hid, h := range kindServed {
-				if matchHubID(hid, candidates) {
-					h.ID = id
-					return hubSpec{Hub: h}, true
-				}
+			h, ok, err := s.findPluginHub(ctx, pr, sec, id, candidates, count)
+			if ok || err != nil && section == sec.ID {
+				return h, ok, err
 			}
 			continue
 		}
@@ -1265,7 +1285,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 				if matchHubID(h.ID, candidates) {
 					if view, ok := frontend.SectionView(h, sec.Type); ok {
 						view.ID = id
-						return hubSpec{Hub: view}, true
+						return hubSpec{Hub: view}, true, nil
 					}
 				}
 			}
@@ -1288,11 +1308,25 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 					}
 				}
 				h.ID = id
-				return hubSpec{Hub: h}, true
+				return hubSpec{Hub: h}, true, nil
 			}
 		}
 	}
-	return hubSpec{}, false
+	return hubSpec{}, false, nil
+}
+
+func (s *Server) findPluginHub(ctx context.Context, pr *Request, sec Section, id string, candidates []string, count int) (hubSpec, bool, error) {
+	_, served, err := s.pluginSectionHubs(ctx, pr, sec, count)
+	if err != nil {
+		return hubSpec{}, false, err
+	}
+	for _, candidate := range candidates {
+		if h, ok := served[candidate]; ok {
+			h.ID = id
+			return hubSpec{Hub: h}, true, nil
+		}
+	}
+	return hubSpec{}, false, nil
 }
 
 func containsInt(xs []int, x int) bool {

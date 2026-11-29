@@ -153,6 +153,7 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 }
 
 type pluginSectionPaint struct {
+	err    error
 	pages  []hubRender
 	layout []frontend.NeutralHomeRow
 	served map[string]frontend.Hub
@@ -168,9 +169,9 @@ func (p pluginSectionPaint) rows(painted []model.Hub) []model.Hub {
 	return out
 }
 
-func (s *Server) pluginSectionHubs(ctx context.Context, pr *Request, sec Section, count int) ([]model.Hub, map[string]frontend.Hub) {
+func (s *Server) pluginSectionHubs(ctx context.Context, pr *Request, sec Section, count int) ([]model.Hub, map[string]frontend.Hub, error) {
 	plan := s.preparePluginSectionHubs(ctx, pr, sec, count)
-	return plan.rows(s.paintHubPages(ctx, pr, plan.pages)), plan.served
+	return plan.rows(s.paintHubPages(ctx, pr, plan.pages)), plan.served, plan.err
 }
 
 // preparePluginSectionHubs prepares a plugin library's first rows tab,
@@ -186,6 +187,7 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 	rows, err := reader.PluginLibraryRows(ctx, pr.User, plexDevice(pr), sec.IDString(), "")
 	if err != nil {
 		s.log.Warn("plugin section rows", "section", sec.ID, "err", err)
+		return pluginSectionPaint{err: err}
 	}
 	secCopy := sec
 	vis := s.sectionVisibility(sec)
@@ -275,10 +277,10 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	mc.LibrarySectionTitle = sec.Title
 	mc.LibrarySectionUUID = sec.UUID
 	if isPluginKindSection(sec) {
-		hubs, served := s.pluginSectionHubs(ctx, pr, sec, visibleCount)
+		hubs, served, err := s.pluginSectionHubs(ctx, pr, sec, visibleCount)
 		mc.Hub = ownerHeroHubs(stableHomeHubs(pr, hubs))
 		mc.Size = len(mc.Hub)
-		return homeBuild{mc: mc, served: served, section: sec.ID}
+		return homeBuild{mc: mc, served: served, section: sec.ID, err: err}
 	}
 	if !isVideoSection(sec) {
 		return homeBuild{mc: mc, section: sec.ID}
@@ -656,10 +658,14 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 
 	type finishSection func([]model.Hub) ([]model.Hub, map[string]frontend.Hub, bool)
 	var pages []hubRender
+	var pluginErr error
 	prepareSection := func(sec Section, withContinue bool, sel map[string]bool) finishSection {
 		secServed := map[string]frontend.Hub{}
 		if isPluginKindSection(sec) {
 			plan := s.preparePluginSectionHubs(ctx, pr, sec, count)
+			if plan.err != nil {
+				pluginErr = plan.err
+			}
 			start := len(pages)
 			pages = append(pages, plan.pages...)
 			return func(painted []model.Hub) ([]model.Hub, map[string]frontend.Hub, bool) {
@@ -1002,5 +1008,5 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	if len(allowedSecs) == 1 && !wantPlaylists {
 		buildSec = allowedSecs[0].ID
 	}
-	return homeBuild{mc: mc, served: served, section: buildSec, provisional: provisional}
+	return homeBuild{mc: mc, served: served, section: buildSec, provisional: provisional, err: pluginErr}
 }

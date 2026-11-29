@@ -3,6 +3,7 @@ package experience
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -135,5 +136,51 @@ func TestDeclaredLastViewedShelfRequiresViewerHistoryAndHidesWhenEmpty(t *testin
 	}
 	if len(rows) != 1 || rows[0].Title != "Jump back in" || len(rows[0].Items) != 1 || rows[0].Items[0].Title != "Kind of Blue" {
 		t.Fatalf("unexpected rows with history: %+v", rows)
+	}
+}
+
+type failingShelfLibraries struct {
+	lastViewedShelfPluginLibs
+	batchErr, browseErr error
+}
+
+func (f *failingShelfLibraries) BrowseBatch(_ context.Context, _ core.Library, qs []frontend.ItemQuery) ([]PluginBrowsePage, error) {
+	return make([]PluginBrowsePage, len(qs)), f.batchErr
+}
+
+func (f *failingShelfLibraries) Browse(context.Context, core.Library, frontend.ItemQuery, string, int) (PluginBrowsePage, error) {
+	return PluginBrowsePage{}, f.browseErr
+}
+
+func TestPluginLibraryRowsPropagatesReadFailures(t *testing.T) {
+	failure := errors.New("catalogue read failed")
+	for _, tc := range []struct {
+		name                string
+		batchErr, browseErr error
+	}{
+		{name: "batch", batchErr: failure},
+		{name: "individual history shelf", browseErr: failure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lib := core.Library{ID: 88, Source: core.LibraryPlugin, PluginID: "community.music", KindKey: "music", MediaType: core.TypeShow}
+			plug := &failingShelfLibraries{
+				lastViewedShelfPluginLibs: lastViewedShelfPluginLibs{
+					fakePluginLibraries: fakePluginLibraries{libs: []core.Library{lib}},
+					pres: PluginPresentation{Media: core.MediaClassMusic, Shelves: []PluginShelf{
+						{Key: "recent", Level: "album", Sort: core.SortLastViewed},
+					}},
+				},
+				batchErr: tc.batchErr, browseErr: tc.browseErr,
+			}
+			svc, _ := peopleFixture()
+			svc.d.PluginLibraries = plug
+			svc.d.LibraryPresentation = func(_ core.Presentations, mt core.MediaType) (core.MediaType, string, bool) {
+				return mt, "shows", true
+			}
+			rows, err := svc.PluginLibraryRows(context.Background(), &core.User{ID: 1, IsOwner: true}, core.Device{}, "88", "")
+			if !errors.Is(err, failure) || len(rows) != 0 {
+				t.Fatalf("rows = %v, err = %v, want read failure", rows, err)
+			}
+		})
 	}
 }

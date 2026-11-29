@@ -481,8 +481,17 @@ func (c *Catalog) refreshMovieYearKey(ctx context.Context, key core.RatingKey) (
 	if err != nil {
 		return false, err
 	}
-	if source != "" || detail != 1 || released == 0 || time.Unix(released, 0).UTC().Month() > time.March {
+	if source != "" {
 		return false, nil
+	}
+	if detail != 1 || released == 0 || time.Unix(released, 0).UTC().Month() > time.March {
+		settled := yearSourceReleased
+		if released == 0 {
+			settled = yearSourceNone
+		}
+		_, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET year_source=? WHERE key=? AND type='movie' AND year_source='' AND detail=? AND released_ts=?`,
+			settled, int64(key), detail, released)
+		return false, err
 	}
 	return c.fetchMovieYear(ctx, key)
 }

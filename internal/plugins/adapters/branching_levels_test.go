@@ -606,3 +606,54 @@ func TestBranchingContainerDirectChildCountHydrationAndTypedChildren(t *testing.
 		}
 	}
 }
+
+func TestRecursivePlaylistExpansionReadsPastBrowseCeiling(t *testing.T) {
+	h := newKindTestHarness(t, 250*time.Millisecond, nil)
+	ctx := context.Background()
+	const pluginID = "community.example.long-series"
+	const kind = "series"
+	installStudioManifest(t, h.mgr, map[string]any{
+		"id": pluginID, "version": "1.0.0", "name": "Long series",
+		"ether": map[string]any{
+			"protocol": 1, "kind": "content", "summary": "Series fixture",
+			"runtime":      map[string]any{"kind": "hosted", "entry": "dist/plugin.js"},
+			"capabilities": []string{"catalog_provider", "kind_resolver"},
+			"contributes": map[string]any{"mediaKinds": []any{map[string]any{
+				"key": kind, "label": "Series", "media": "video",
+				"library": map[string]any{"name": "Series", "card": "landscape"},
+				"levels": []any{
+					map[string]any{"key": "show", "label": "Show", "container": true},
+					map[string]any{"key": "season", "label": "Season", "parent": "show", "container": true},
+					map[string]any{"key": "episode", "label": "Episode", "parent": "season", "playable": true},
+				},
+				"present": map[string]any{"vela": map[string]any{"type": "shows"}},
+				"browse":  map[string]any{"sorts": []string{"title"}},
+				"sync":    map[string]any{"mode": "push"},
+			}}},
+		},
+	}, nil)
+	items := []core.KindItem{
+		{ID: "show", Level: "show", Title: "Show"},
+		{ID: "season", Level: "season", ParentID: "show", Title: "Season", Index: 1},
+	}
+	const episodeCount = 2001
+	for i := 1; i <= episodeCount; i++ {
+		id := strconv.Itoa(i)
+		items = append(items, core.KindItem{ID: id, Level: "episode", ParentID: "season", Title: "Episode " + id, Index: i, Playable: true})
+	}
+	if _, err := h.items.KindUpsert(ctx, pluginID, kind, items); err != nil {
+		t.Fatal(err)
+	}
+	ref := core.NewItemRef(pluginID, kind, "show")
+	keyed, err := h.items.GetByRefs(ctx, []core.ItemRef{ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := keyed[ref].Item.Key
+	page, err := h.catalog.ChildrenQuery(core.WithNoContainerExpand(ctx), root, frontend.ItemQuery{
+		Recursive: true, PlaylistExpansion: true,
+	}, "", frontend.PlaylistChildScanLimit)
+	if err != nil || len(page.Items) != episodeCount || page.NextCursor != "" {
+		t.Fatalf("playlist subtree: %d episodes, next %q, %v", len(page.Items), page.NextCursor, err)
+	}
+}

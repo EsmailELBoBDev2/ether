@@ -489,6 +489,8 @@ type ItemQuery struct {
 	// ChildScanLimit bounds work for a stored plugin subtree probe. If the
 	// subtree cannot be read within this window, the probe returns no items.
 	ChildScanLimit int
+	// PlaylistExpansion requires a complete recursive scan or an overflow error.
+	PlaylistExpansion bool
 	// PluginScanLimit bounds the candidate window when viewer policy requires
 	// filtering a plugin library outside SQL.
 	PluginScanLimit int
@@ -855,6 +857,9 @@ var ErrBadPlaylist = errors.New("invalid playlist request")
 // MaxPlaylistEntries is the maximum number of entries permitted in a viewer
 // playlist created or extended through the ViewerPlaylists contract.
 const MaxPlaylistEntries = 5000
+
+// PlaylistChildScanLimit also bounds scans with non-playable or hidden children.
+const PlaylistChildScanLimit = 4 * MaxPlaylistEntries
 
 var (
 	// ErrPlaylistReadOnly marks mutations on read-only playlists (such as smart

@@ -423,25 +423,39 @@ func (s *Service) TitlePlaylists(ctx context.Context, viewer *core.Viewer, title
 			return nil, core.ErrNotFound
 		}
 	}
-	if _, err := s.item(ctx, v, titleKey); err != nil {
+	target, err := s.item(core.WithNoContainerExpand(ctx), v, titleKey)
+	if err != nil {
 		return nil, err
 	}
 	lists, err := s.d.Playlists.List(ctx, v.ID)
 	if err != nil {
 		return nil, err
 	}
-	// A show or season is added as its episodes, so membership is the
-	// entries of those episodes; a movie or episode matches itself.
+	// Match only entries in the viewer's playlists. A series' total number of
+	// descendants has no bearing on the membership lookup.
 	members := map[core.RatingKey]bool{titleKey: true}
-	if !titleKey.IsPluginKey() {
-		switch titleKey.Kind() {
-		case core.KindShow, core.KindSeason:
-			expanded, err := s.expandPlaylistKeys(ctx, v, []core.RatingKey{titleKey}, frontend.MaxPlaylistEntries)
-			if err != nil && !errors.Is(err, frontend.ErrPlaylistTooLarge) {
-				return nil, err
+	if target.Type == core.TypeShow || target.Type == core.TypeSeason {
+		plugin := titleKey.IsPluginKey()
+		var candidates []core.RatingKey
+		seen := make(map[core.RatingKey]bool)
+		for _, pl := range lists {
+			if pl.UserID != v.ID || pl.Key == 0 {
+				continue
 			}
-			for _, k := range expanded {
-				members[k] = true
+			for _, key := range pl.Items {
+				if key != titleKey && key.IsPluginKey() == plugin && (plugin || key.Kind() == core.KindEpisode) && !seen[key] {
+					seen[key] = true
+					candidates = append(candidates, key)
+				}
+			}
+		}
+		titles, err := s.loadPlaylistTitles(ctx, v, candidates, true)
+		if err != nil {
+			return nil, err
+		}
+		for key, title := range titles {
+			if playlistDescendant(title, target) {
+				members[key] = true
 			}
 		}
 	}
@@ -465,6 +479,33 @@ func (s *Service) TitlePlaylists(ctx context.Context, viewer *core.Viewer, title
 		})
 	}
 	return out, nil
+}
+
+func playlistDescendant(title core.Title, target *core.Title) bool {
+	if target.Key.IsPluginKey() {
+		if title.ParentKey == target.Key || title.ShowKey == target.Key {
+			return true
+		}
+		for _, p := range title.MediaParents {
+			if p.Key == target.Key {
+				return true
+			}
+		}
+		return false
+	}
+	if target.Type == core.TypeShow {
+		if title.ShowKey != 0 {
+			return title.ShowKey == target.Key
+		}
+		return !title.Key.Allocated() && core.ShowKey(title.Key.TMDB()) == target.Key
+	}
+	if title.ParentKey != 0 {
+		return title.ParentKey == target.Key
+	}
+	if title.ShowKey != 0 {
+		return title.ShowKey == target.ShowKey && title.Season == target.Season
+	}
+	return !title.Key.Allocated() && core.SeasonKey(title.Key.TMDB(), title.Key.Season()) == target.Key
 }
 
 func (s *Service) mutablePlaylist(ctx context.Context, viewer *core.Viewer, key core.RatingKey) (*core.User, *core.Playlist, error) {
@@ -556,33 +597,8 @@ func (s *Service) expandPlaylistKeys(ctx context.Context, v *core.User, keys []c
 			if piv.Title.Type != core.TypeShow && piv.Title.Type != core.TypeSeason {
 				return nil, frontend.ErrPlaylistUnsupportedKind
 			}
-			remaining := maxEntries - len(expanded)
-			page, err := s.pluginChildren(noExpandCtx, v, key, frontend.ItemQuery{
-				Recursive: piv.Title.Type == core.TypeShow,
-				Limit:     remaining + 1,
-			})
-			if err != nil {
+			if err := s.appendPluginPlaylistChildren(noExpandCtx, v, piv, appendKey); err != nil {
 				return nil, err
-			}
-			childKeys := make([]core.RatingKey, 0, len(page.Items))
-			for _, child := range page.Items {
-				childKeys = append(childKeys, child.Key)
-			}
-			if len(childKeys) == 0 {
-				continue
-			}
-			views, err := s.d.PluginLibraries.ItemsMany(ctx, childKeys)
-			if err != nil {
-				return nil, err
-			}
-			for _, ck := range childKeys {
-				childPiv, ok := views[ck]
-				if !ok || !childPiv.Playable || !s.pluginItemAllowed(ctx, v, childPiv) {
-					continue
-				}
-				if err := appendKey(ck); err != nil {
-					return nil, err
-				}
 			}
 			continue
 		}
@@ -652,6 +668,64 @@ func (s *Service) expandPlaylistKeys(ctx context.Context, v *core.User, keys []c
 		}
 	}
 	return expanded, nil
+}
+
+func (s *Service) appendPluginPlaylistChildren(ctx context.Context, v *core.User, parent PluginItemView, appendKey func(core.RatingKey) error) error {
+	q := frontend.ItemQuery{Recursive: parent.Title.Type == core.TypeShow, PlaylistExpansion: true}
+	reader, hasQuery := s.d.PluginLibraries.(PluginQueryChildrenLibraries)
+	cursor := ""
+	scanned := 0
+	pubCache := make(map[core.LibraryID]bool)
+	for {
+		limit := min(frontend.PlaylistChildScanLimit-scanned, playlistTitleBatchSize)
+		if q.Recursive && hasQuery {
+			// A recursive adapter materializes the bounded traversal once.
+			limit = frontend.PlaylistChildScanLimit - scanned
+		}
+		if limit <= 0 {
+			return frontend.ErrPlaylistTooLarge
+		}
+		var page PluginBrowsePage
+		var err error
+		if hasQuery {
+			page, err = reader.ChildrenQuery(ctx, parent.Title.Key, q, cursor, limit)
+		} else {
+			page, err = s.d.PluginLibraries.Children(ctx, parent.Title.Key, q.Recursive, cursor, limit)
+		}
+		if err != nil {
+			return err
+		}
+		scanned += len(page.Items)
+		if scanned > frontend.PlaylistChildScanLimit {
+			return frontend.ErrPlaylistTooLarge
+		}
+		items := s.dropHiddenCopies(ctx, v, page.Items)
+		for start := 0; start < len(items); start += playlistTitleBatchSize {
+			batch := items[start:min(start+playlistTitleBatchSize, len(items))]
+			keys := make([]core.RatingKey, len(batch))
+			for i, item := range batch {
+				keys[i] = item.Key
+			}
+			views, err := s.d.PluginLibraries.ItemsMany(ctx, keys)
+			if err != nil {
+				return err
+			}
+			for _, key := range keys {
+				if child, ok := views[key]; ok && child.Playable && s.pluginItemAllowedCached(ctx, v, child, pubCache) {
+					if err := appendKey(key); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if page.NextCursor == "" {
+			return nil
+		}
+		if page.NextCursor == cursor || len(page.Items) == 0 {
+			return frontend.ErrPlaylistTooLarge
+		}
+		cursor = page.NextCursor
+	}
 }
 
 func (s *Service) visiblePlaylistIndexes(ctx context.Context, v *core.User, items []core.RatingKey) ([]core.RatingKey, []int, error) {

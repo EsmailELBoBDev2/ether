@@ -1046,9 +1046,15 @@ func pmsIDs(md pmsMetadata) []pmsID {
 			if i := strings.IndexByte(v, '?'); i >= 0 {
 				v = v[:i]
 			}
-			if v != "" && !strings.Contains(v, "/") {
-				out = append(out, pmsID{want.source, v})
+			if v == "" || strings.Contains(v, "/") {
+				continue
 			}
+			if want.source == "tvdb" {
+				if n, err := strconv.ParseInt(v, 10, 64); err != nil || n <= 0 {
+					continue
+				}
+			}
+			out = append(out, pmsID{want.source, v})
 		}
 	}
 	return out

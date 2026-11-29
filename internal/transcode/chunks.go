@@ -608,7 +608,8 @@ func emptyFMP4DecodeTime(start time.Duration, timescale uint32) uint64 {
 	if timescale == 0 || start <= 0 {
 		return 0
 	}
-	return uint64(int64(start) * int64(timescale) / int64(time.Second))
+	seconds, remainder := start/time.Second, start%time.Second
+	return uint64(seconds)*uint64(timescale) + uint64(remainder)*uint64(timescale)/uint64(time.Second)
 }
 
 // chunkVint reads an EBML variable-length integer: an element ID (marker

@@ -199,11 +199,19 @@ func TestExtractIndexedSubtitleCachesAndSkipsFFmpegWhenUnindexed(t *testing.T) {
 	}
 
 	uctx := WithSubtitleSource(context.Background(), "src-unindexed")
+	opened := false
 	uctx = WithSubtitleReader(uctx, func() (io.ReaderAt, int64, func(), bool) {
+		if opened {
+			t.Error("reopened a source with a known index miss")
+		}
+		opened = true
 		return bytes.NewReader(unindexed), int64(len(unindexed)), func() {}, true
 	})
 	if _, ok := m.ExtractIndexedSubtitle(uctx, 1, "subrip"); ok {
 		t.Fatal("unindexed MKV unexpectedly succeeded")
+	}
+	if _, ok := m.ExtractIndexedSubtitle(uctx, 1, "subrip"); ok {
+		t.Fatal("cached index miss unexpectedly succeeded")
 	}
 	if got := r.runs.Load(); got != 0 {
 		t.Fatalf("ExtractIndexedSubtitle invoked ffmpeg %d times, want 0", got)
@@ -231,7 +239,7 @@ func TestSubtitleStreamArgsFormats(t *testing.T) {
 	}
 }
 
-func TestIndexedSubtitleSharesDecodedBudget(t *testing.T) {
+func TestIndexedSubtitleSharesReadAndDecodedBudgets(t *testing.T) {
 	block := func(body string) []byte {
 		return ebmlEl(mkvCluster, 0, ebmlEl(mkvSimpleBlock, 0,
 			[]byte{0x82, 0, 0, 0}, zlibBytes(t, body)))
@@ -245,10 +253,16 @@ func TestIndexedSubtitleSharesDecodedBudget(t *testing.T) {
 			track: 2, frame: frameDecoding{zlib: true},
 		}
 	}
-	if got, err := newReader().readAll(lines, 19); err != nil || string(got[0]) != "First cue" || string(got[1]) != "Second cue" {
+	if got, err := newReader().readAll(lines, nativeReadBudget, 19); err != nil || string(got[0]) != "First cue" || string(got[1]) != "Second cue" {
 		t.Fatalf("within budget: got %q, err %v", got, err)
 	}
-	if got, err := newReader().readAll(lines, 18); !errors.Is(err, errNoSubtitleIndex) || got != nil {
+	if got, err := newReader().readAll(lines, nativeReadBudget, 18); !errors.Is(err, errNoSubtitleIndex) || got != nil {
 		t.Fatalf("over budget: got %q, err %v", got, err)
+	}
+	if got, err := newReader().readAll(lines, 12, 19); !errors.Is(err, errNoSubtitleIndex) || got != nil {
+		t.Fatalf("over raw read budget: got %q, err %v", got, err)
+	}
+	if got, err := newReader().readAll([]indexedLine{lines[0], lines[0]}, nativeReadBudget, 19); !errors.Is(err, errNoSubtitleIndex) || got != nil {
+		t.Fatalf("repeated block address: got %q, err %v", got, err)
 	}
 }

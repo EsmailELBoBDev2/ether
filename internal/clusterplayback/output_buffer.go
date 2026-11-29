@@ -35,13 +35,19 @@ type bufferedSession struct {
 	*controlledSession // Preserve all negotiated optional session methods.
 	r                  *Runtime
 	route              Route
-	access             atomic.Int64
-	published          atomic.Bool
-	mu                 sync.Mutex
-	capture            chan struct{}
-	headers            map[int64]http.Header // At most one entry per retained segment.
-	supersededAt       int64                 // -1 until a fixed-grid replacement is committed (Runtime.mu).
-	reason             string
+	*bufferedOutput
+}
+
+// bufferedOutput is shared by adapter handles for the same exact route when
+// coordination is reacquired. Readers already holding a handle can drain.
+type bufferedOutput struct {
+	access       atomic.Int64
+	published    atomic.Bool
+	mu           sync.Mutex
+	capture      chan struct{}
+	headers      map[int64]http.Header // At most one entry per retained segment.
+	supersededAt int64                 // -1 until a fixed-grid replacement is committed (Runtime.mu).
+	reason       string
 	// unbuffered is set once a segment could not be retained and was delivered
 	// anyway: the viewer is past the restart watermark, so this session is no
 	// longer recoverable and later segments pass straight through.
@@ -62,7 +68,11 @@ func (r *Runtime) newBufferedSession(route Route, q core.HLSRequest, s *remotetr
 		slog.Warn("recovery buffer admission refused", "session", route.Fence.Session, "error", err)
 		return nil // Existing public sequences are never overwritten or evicted.
 	}
-	return &bufferedSession{controlledSession: &controlledSession{Session: s, r: r}, r: r, route: route, capture: make(chan struct{}, 1), headers: make(map[int64]http.Header), supersededAt: -1}
+	return r.bufferedHandle(route, s, &bufferedOutput{headers: make(map[int64]http.Header), supersededAt: -1})
+}
+
+func (r *Runtime) bufferedHandle(route Route, session *remotetranscode.Session, output *bufferedOutput) *bufferedSession {
+	return &bufferedSession{controlledSession: &controlledSession{Session: session, r: r}, r: r, route: route, bufferedOutput: output}
 }
 
 const (
@@ -135,14 +145,40 @@ func (r *Runtime) ReleaseOutput(ctx context.Context, id string, fence placement.
 	if err != nil || record.Fence != fence || !record.Retired {
 		return ErrPending
 	}
+	return r.closeRetiredOutput(id, fence)
+}
+
+// Only call after durable retirement was proven. Keep the slot locked through
+// disposal and record success before a same-ID start can open a new buffer.
+func (r *Runtime) closeRetiredOutput(id string, fence placement.Fence) error {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	x := r.executions[id]
-	valid := x != nil && x.route.Fence == fence && x.retired && x.output != nil
-	r.mu.Unlock()
-	if !valid {
+	if x == nil || x.route.Fence != fence || !x.retired || !x.hasOutput() {
 		return ErrDenied
 	}
-	return r.o.OutputBuffer.CloseSession(id)
+	if x.outputReleased {
+		return nil
+	}
+	if err := r.o.OutputBuffer.CloseSession(id); err != nil {
+		return err
+	}
+	x.outputReleased = true
+	return nil
+}
+
+func (r *Runtime) releaseObsoleteOutput(ctx context.Context, x *execution) {
+	fence := x.route.Fence
+	if !r.generationTerminal(ctx, fence.Session, x.obsoleteOutput) {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	current := r.executions[fence.Session]
+	if current != nil && current.route == x.route && current.epoch == x.epoch && current.output == nil &&
+		current.obsoleteOutput == x.obsoleteOutput && r.o.OutputBuffer.CloseSession(fence.Session) == nil {
+		current.obsoleteOutput = 0
+	}
 }
 
 func (s *bufferedSession) LastAccess() time.Time {

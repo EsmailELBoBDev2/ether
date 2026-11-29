@@ -818,3 +818,96 @@ func TestConcurrentBufferedSessionsAndScratchReuse(t *testing.T) {
 		t.Fatalf("20 small segment captures allocated %d MiB (want < 32 MiB with grow-on-demand pooling)", allocated>>20)
 	}
 }
+
+func TestCoordinatorReattachKeepsBufferAndStop(t *testing.T) {
+	out, data := outputFixture(t)
+	r := out.r
+	r.o.HistoryCapacity = 2
+	id := out.route.Fence.Session
+	out.serveSegment(httptest.NewRecorder(), httptest.NewRequest("GET", "/segment", nil), 0, outputResponse(data))
+	old := r.executions[id]
+	old.epoch, old.stopping, old.done = 1, true, make(chan struct{})
+	old.previous = []*bufferedSession{out}
+	old.failed = []*execution{{retired: true}}
+	token := executionRetirement{r: r, id: id, x: old}
+	newSession := &remotetranscode.Session{}
+	err := r.installAttachedExecution(id, &execution{route: out.route, epoch: 2, session: newSession, done: make(chan struct{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := r.executions[id]
+	if got.output == nil || got.output.bufferedOutput != out.bufferedOutput || got.output.Session != newSession ||
+		!got.output.published.Load() || !got.stopping || len(got.previous) != 1 || len(got.failed) != 1 || token.EncoderDone() != got.done {
+		t.Fatalf("reattach lost live bookkeeping: %+v", got)
+	}
+
+	// An incompatible route cannot serve these bytes, but still owns their
+	// disposal until the former generation is durably terminal.
+	nextRoute := out.route
+	nextRoute.Fence.Generation++
+	if err := r.installAttachedExecution(id, &execution{route: nextRoute, epoch: 3, done: make(chan struct{})}); err != nil {
+		t.Fatal(err)
+	}
+	got = r.executions[id]
+	if got.output != nil || got.obsoleteOutput != out.route.Fence.Generation {
+		t.Fatalf("incompatible reattach lost buffer ownership: %+v", got)
+	}
+	if err := r.o.Placement.Retire(context.Background(), out.route.Fence, "test"); err != nil {
+		t.Fatal(err)
+	}
+	r.releaseObsoleteOutput(context.Background(), got)
+	if _, err := r.o.OutputBuffer.Snapshot(id); err == nil || got.hasOutput() {
+		t.Fatal("obsolete buffer still occupies a slot")
+	}
+}
+
+func TestSameIDWaitsForRetiredBufferToClose(t *testing.T) {
+	out, data := outputFixture(t)
+	r := out.r
+	ctx, id := context.Background(), out.route.Fence.Session
+	out.serveSegment(httptest.NewRecorder(), httptest.NewRequest("GET", "/segment", nil), 0, outputResponse(data))
+	lease, err := r.o.OutputBuffer.Acquire(out.key(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	if err := r.o.Placement.Retire(ctx, out.route.Fence, "test"); err != nil {
+		t.Fatal(err)
+	}
+	r.executions[id].retired = true
+	if err := r.ReleaseOutput(ctx, id, out.route.Fence); err == nil || r.executionSlotLocked(id) {
+		t.Fatal("same id admitted with retired buffer still pinned")
+	}
+	if err := lease.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ReleaseOutput(ctx, id, out.route.Fence); err != nil || !r.executionSlotLocked(id) {
+		t.Fatalf("successful disposal did not release the session slot: %v", err)
+	}
+}
+
+func TestFormerCoordinatorReclaimsDurablyRetiredOutput(t *testing.T) {
+	out, _ := outputFixture(t)
+	r := out.r
+	r.o.Roles = config.NodeRoles{config.RoleDelivery}
+	r.o.HistoryCapacity = 1
+	ctx, id := context.Background(), out.route.Fence.Session
+	x := r.executions[id]
+	x.epoch, x.reserved, x.done = -1, true, make(chan struct{})
+	_ = r.Tick(ctx)
+	if x.retired || channelDone(x.done) {
+		t.Fatal("loss of coordination alone retired a live execution")
+	}
+	if err := r.o.Placement.Retire(ctx, out.route.Fence, "test"); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Tick(ctx)
+	if !x.retired || !x.outputReleased || !channelDone(x.done) {
+		t.Fatal("former coordinator kept durably retired execution")
+	}
+	x.forgetAt = time.Now().Add(-time.Second)
+	r.forgetTerminal(ctx)
+	if !r.executionSlotLocked("different-id") {
+		t.Fatal("former coordinator retained its history slot")
+	}
+}

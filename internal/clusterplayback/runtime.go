@@ -278,9 +278,9 @@ func (r *Runtime) Close() error {
 	for _, life := range r.reopenLives {
 		life.retiring = true
 	}
-	list := make([]*execution, 0, len(r.executions))
-	for _, x := range r.executions {
-		list = append(list, x)
+	list := make([]string, 0, len(r.executions))
+	for id := range r.executions {
+		list = append(list, id)
 	}
 	inputs := make([]*workerInput, 0, len(r.inputs))
 	for _, x := range r.inputs {
@@ -299,8 +299,8 @@ func (r *Runtime) Close() error {
 	if r.worker != nil {
 		_ = r.worker.Close()
 	}
-	for _, x := range list {
-		r.Stop(x.route.Fence.Session)
+	for _, id := range list {
+		r.Stop(id)
 	}
 	for _, x := range inputs {
 		x.cancel()

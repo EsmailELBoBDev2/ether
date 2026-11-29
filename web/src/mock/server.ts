@@ -3349,8 +3349,20 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return err(404, "release_not_found", "Release notes not found for this version.");
       return json({
         version,
-        markdown: `## Vela ${version}\n\n- New in this release.\n- Playback fixes.`,
-        notesUrl: `https://github.com/braedonsaunders/vela/releases/tag/vela-${version}`,
+        markdown: [
+          `## What's new in Vela ${version}`,
+          "",
+          "### Playback",
+          "",
+          "- Faster startup when resuming a partially watched episode.",
+          "- Fixed a stall when switching audio tracks mid-stream.",
+          "",
+          "### Interface",
+          "",
+          "- Library rows keep their place after a refresh.",
+          "- Search now matches titles with accents.",
+        ].join("\n"),
+        notesUrl: `https://github.com/braedonsaunders/vela/releases/tag/v${version}`,
         published: "2026-11-01T12:00:00Z",
       });
     }

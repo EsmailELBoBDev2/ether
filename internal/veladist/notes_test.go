@@ -14,12 +14,15 @@ import (
 )
 
 func TestNotes(t *testing.T) {
+	if got := githubNotesURL("0.1.42"); got != "https://api.github.com/repos/braedonsaunders/vela/releases/tags/v0.1.42" {
+		t.Fatalf("githubNotesURL = %q", got)
+	}
 	var hits atomic.Int32
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"body":         "## Vela\n\nNew player.",
-			"html_url":     "https://github.com/braedonsaunders/vela/releases/tag/vela-0.1.42",
+			"html_url":     "https://github.com/braedonsaunders/vela/releases/tag/v0.1.42",
 			"published_at": "2026-11-01T12:00:00Z",
 		})
 	}))
@@ -44,7 +47,7 @@ func TestNotes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if notes.Version != "0.1.42" || notes.Markdown != "## Vela\n\nNew player." ||
-		notes.NotesURL != "https://github.com/braedonsaunders/vela/releases/tag/vela-0.1.42" ||
+		notes.NotesURL != "https://github.com/braedonsaunders/vela/releases/tag/v0.1.42" ||
 		notes.Published.Format(time.RFC3339) != "2026-11-01T12:00:00Z" {
 		t.Fatalf("notes = %+v", notes)
 	}

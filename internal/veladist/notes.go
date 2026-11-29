@@ -29,7 +29,7 @@ type Notes struct {
 const maxNotesResponse = 1 << 20
 
 func githubNotesURL(version string) string {
-	return "https://api.github.com/repos/braedonsaunders/vela/releases/tags/vela-" + version
+	return "https://api.github.com/repos/braedonsaunders/vela/releases/tags/v" + version
 }
 
 // Notes returns the GitHub release body for the installed or offered Vela
@@ -96,7 +96,7 @@ func (m *Manager) Notes(ctx context.Context, version string) (Notes, error) {
 		}
 	}
 	if notes.NotesURL == "" {
-		notes.NotesURL = fmt.Sprintf("https://github.com/braedonsaunders/vela/releases/tag/vela-%s", version)
+		notes.NotesURL = fmt.Sprintf("https://github.com/braedonsaunders/vela/releases/tag/v%s", version)
 	}
 	m.mu.Lock()
 	if m.notes == nil {

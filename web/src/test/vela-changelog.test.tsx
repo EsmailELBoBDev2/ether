@@ -21,7 +21,7 @@ describe("Vela changelog", () => {
           JSON.stringify({
             version: "0.1.42",
             markdown: "## Player\n\n- Faster startup",
-            notesUrl: "https://github.com/braedonsaunders/vela/releases/tag/vela-0.1.42",
+            notesUrl: "https://github.com/braedonsaunders/vela/releases/tag/v0.1.42",
             published: "2026-11-01T12:00:00Z",
           }),
         );
@@ -37,7 +37,7 @@ describe("Vela changelog", () => {
     expect(screen.getByText(/Published/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Release notes on GitHub" })).toHaveAttribute(
       "href",
-      "https://github.com/braedonsaunders/vela/releases/tag/vela-0.1.42",
+      "https://github.com/braedonsaunders/vela/releases/tag/v0.1.42",
     );
   });
 });

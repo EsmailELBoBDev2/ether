@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -211,6 +213,9 @@ func TestPluginToolCatalogueValidationAndBound(t *testing.T) {
 
 func TestPluginViewActionProposal(t *testing.T) {
 	env := newTestEnv(t)
+	var clock atomic.Int64
+	clock.Store(time.Now().Unix())
+	env.m.now = func() time.Time { return time.Unix(clock.Load(), 0) }
 	rec := env.installHello(t, "1.0.0")
 	env.fake.routes["/ether/view/home"] = func(Request) (Response, error) {
 		return Response{Status: 200, Body: []byte(`{"spec":{"specVersion":1,"layout":"list","header":[],"body":[]},"data":{"count":2}}`)}, nil
@@ -225,12 +230,17 @@ func TestPluginViewActionProposal(t *testing.T) {
 		decisionsMu.Lock()
 		decisions = append(decisions, string(req.Body))
 		decisionKeys = append(decisionKeys, req.Headers[HeaderIdempotencyKey])
-		first := len(decisions) == 1
+		attempt := len(decisions)
 		decisionsMu.Unlock()
-		if first {
+		if attempt == 1 {
 			close(entered)
 			<-release
+		}
+		switch attempt {
+		case 1, 2:
 			return Response{Status: 503}, nil
+		case 3:
+			return Response{}, errors.New("proposal transport failed")
 		}
 		return Response{Status: 200, Body: []byte(`{"refresh":true}`)}, nil
 	}
@@ -287,15 +297,27 @@ func TestPluginViewActionProposal(t *testing.T) {
 	if opposite.Code != 404 || len(decisions) != 1 {
 		t.Fatalf("opposite decision %d %v", opposite.Code, decisions)
 	}
+	for i, want := range []int{502, 500, 404} {
+		attempt := httptest.NewRecorder()
+		h.ServeHTTP(attempt, httptest.NewRequest("POST", path, strings.NewReader(`{"decision":"approved"}`)))
+		if attempt.Code != want {
+			t.Fatalf("retry %d: status %d, want %d, callback calls %d", i+1, attempt.Code, want, len(decisions))
+		}
+	}
+	clock.Add(int64((10 * time.Minute) / time.Second))
 	result := httptest.NewRecorder()
 	h.ServeHTTP(result, httptest.NewRequest("POST", path, strings.NewReader(`{"decision":"approved"}`)))
-	if result.Code != 200 || len(decisions) != 2 || decisions[1] != decisions[0] ||
-		decisionKeys[0] != response.Proposal.ID || decisionKeys[1] != decisionKeys[0] {
-		t.Fatalf("retry %d %s %v, keys %v", result.Code, result.Body.String(), decisions, decisionKeys)
+	if result.Code != 200 || len(decisions) != 4 {
+		t.Fatalf("retry after lease expiry: %d %s %v", result.Code, result.Body.String(), decisions)
+	}
+	for i := range decisions {
+		if decisions[i] != decisions[0] || decisionKeys[i] != response.Proposal.ID {
+			t.Fatalf("retry changed delivery: %v, keys %v", decisions, decisionKeys)
+		}
 	}
 	again := httptest.NewRecorder()
 	h.ServeHTTP(again, httptest.NewRequest("POST", path, strings.NewReader(`{"decision":"approved"}`)))
-	if again.Code != 404 || len(decisions) != 2 {
+	if again.Code != 404 || len(decisions) != 4 {
 		t.Fatalf("replay %d %v", again.Code, decisions)
 	}
 	second := httptest.NewRecorder()
@@ -305,7 +327,7 @@ func TestPluginViewActionProposal(t *testing.T) {
 	}
 	rejected := httptest.NewRecorder()
 	h.ServeHTTP(rejected, httptest.NewRequest("POST", "/"+rec.ID+"/proposals/"+response.Proposal.ID, strings.NewReader(`{"decision":"rejected"}`)))
-	if rejected.Code != 200 || len(decisions) != 3 || !strings.Contains(decisions[2], `"rejected"`) {
+	if rejected.Code != 200 || len(decisions) != 5 || !strings.Contains(decisions[4], `"rejected"`) {
 		t.Fatalf("reject: %d %v", rejected.Code, decisions)
 	}
 	env.fake.routes["/ether/view/home"] = func(Request) (Response, error) {

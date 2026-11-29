@@ -14,6 +14,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+const (
+	proposalCallTimeout   = 30 * time.Second
+	proposalDeliveryLease = 2 * time.Minute
+)
+
 func init() {
 	store.Register("plugins_proposals", 1, `CREATE TABLE plugins_proposals(id TEXT PRIMARY KEY, plugin TEXT NOT NULL, plugin_id TEXT NOT NULL, status TEXT NOT NULL, created INTEGER NOT NULL);`)
 	store.Register("plugins_proposals", 2, `
@@ -25,6 +30,7 @@ UPDATE plugins_proposals SET delivered=0 WHERE status='pending';
 ALTER TABLE plugins_proposals ADD COLUMN delivery_active INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE plugins_proposals ADD COLUMN delivery_attempts INTEGER NOT NULL DEFAULT 0;
 `)
+	store.Register("plugins_proposals", 4, `ALTER TABLE plugins_proposals ADD COLUMN delivery_claimed_at BIGINT NOT NULL DEFAULT 0;`)
 }
 
 // saveActionProposal replaces the plugin's opaque proposal ID with a host ID.
@@ -68,15 +74,19 @@ func (m *Manager) handleProposalDecision(w http.ResponseWriter, r *http.Request)
 	}
 	plugin, id := r.PathValue("id"), r.PathValue("pid")
 	var pluginID string
-	// Claim before invoking the plugin. An interrupted delivery stays claimed:
-	// its outcome is unknown, including after a host restart.
-	err := m.store.db.QueryRowContext(r.Context(), `
+	var attempt int
+	// Bound the claim and callback together so the lease outlasts the call.
+	callCtx, cancelCall := context.WithTimeout(r.Context(), proposalCallTimeout)
+	defer cancelCall()
+	now := m.now()
+	err := m.store.db.QueryRowContext(callCtx, `
 UPDATE plugins_proposals
 SET decision_note=CASE WHEN status='pending' THEN ? ELSE decision_note END, status=?,
-    delivery_active=1, delivery_attempts=delivery_attempts+1
-WHERE id=? AND plugin=? AND delivered=0 AND delivery_active=0 AND delivery_attempts<2
+    delivery_active=1, delivery_claimed_at=?, delivery_attempts=delivery_attempts+1
+WHERE id=? AND plugin=? AND delivered=0 AND (delivery_active=0 OR delivery_claimed_at<?)
   AND status IN ('pending', ?)
-RETURNING plugin_id, decision_note`, in.Note, in.Decision, id, plugin, in.Decision).Scan(&pluginID, &in.Note)
+RETURNING plugin_id, decision_note, delivery_attempts`,
+		in.Note, in.Decision, now.Unix(), id, plugin, now.Add(-proposalDeliveryLease).Unix(), in.Decision).Scan(&pluginID, &in.Note, &attempt)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, 404, "not_found", "Proposal not found or already decided.", nil)
 		return
@@ -86,20 +96,20 @@ RETURNING plugin_id, decision_note`, in.Note, in.Decision, id, plugin, in.Decisi
 		return
 	}
 	body, _ := json.Marshal(in)
-	resp, err := m.Call(r.Context(), plugin, Request{Method: "POST", Path: "/ether/proposal/" + url.PathEscape(pluginID), Body: body, Headers: map[string]string{HeaderIdempotencyKey: id}})
+	resp, err := m.Call(callCtx, plugin, Request{Method: "POST", Path: "/ether/proposal/" + url.PathEscape(pluginID), Body: body, Headers: map[string]string{HeaderIdempotencyKey: id}})
 	if err != nil {
 		m.fail(w, err)
 		return
 	}
-	// A response ends the attempt. A transport error leaves the claim in place
-	// since the callback may still be running remotely.
+	// A response releases this attempt. An ambiguous failure keeps the claim
+	// until its lease expires, since the callback may still be running remotely.
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
 	delivered := 1
 	if resp.Status < 200 || resp.Status >= 300 {
 		delivered = 0
 	}
-	if _, err := m.store.db.ExecContext(finishCtx, `UPDATE plugins_proposals SET delivered=?, delivery_active=0 WHERE id=? AND plugin=?`, delivered, id, plugin); err != nil {
+	if _, err := m.store.db.ExecContext(finishCtx, `UPDATE plugins_proposals SET delivered=?, delivery_active=0 WHERE id=? AND plugin=? AND delivery_attempts=?`, delivered, id, plugin, attempt); err != nil {
 		m.fail(w, err)
 		return
 	}

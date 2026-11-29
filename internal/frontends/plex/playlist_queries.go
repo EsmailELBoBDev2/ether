@@ -201,24 +201,8 @@ func (s *Server) writePlaylistListing(w http.ResponseWriter, r *http.Request) {
 			if !titleContains(pl.Title) {
 				continue
 			}
-			if section := q.Get("sectionID"); section != "" {
-				found := len(pl.Items) == 0 && pl.SmartURI == ""
-				for _, key := range pl.Items {
-					if sec, ok := entrySecs[key]; ok && slices.Contains(strings.Split(section, ","), strconv.Itoa(sec.ID)) {
-						found = true
-						break
-					}
-				}
-				if pl.SmartURI != "" {
-					for _, id := range strings.Split(section, ",") {
-						if strings.HasPrefix(pl.SmartURI, "/library/sections/"+id+"/") {
-							found = true
-						}
-					}
-				}
-				if !found {
-					continue
-				}
+			if section := q.Get("sectionID"); section != "" && !s.playlistInSection(pl, section, entrySecs) {
+				continue
 			}
 			st, hasState := states[pl.Key]
 			rows = append(rows, s.playlistListingMetadataWithState(ctx, pl, typ, st, hasState))

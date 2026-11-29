@@ -587,17 +587,21 @@ function LiveWorkspace({
         }
         return JSON.stringify(parsed, null, 2) + "\n";
       };
-      // Save only the toggle. Carry it into any unsaved manifest separately.
-      const draft = edits["manifest.json"];
-      const updatedDraft = draft === undefined ? undefined : update(draft);
       const r = await apiFetch<{ project: StudioProject }>(
         `/plugins/studio/projects/${encodeURIComponent(project.id)}/files`,
         { method: "PUT", body: JSON.stringify({ files: { "manifest.json": update(manifest) } }) },
       );
       setProject(r.project);
-      if (updatedDraft !== undefined) {
-        setEdits((current) => ({ ...current, "manifest.json": updatedDraft }));
-      }
+      setEdits((current) => {
+        const draft = current["manifest.json"];
+        if (draft === undefined) return current;
+        try {
+          return { ...current, "manifest.json": update(draft) };
+        } catch {
+          // Keep incomplete manifest edits intact.
+          return current;
+        }
+      });
       setEpoch((e) => e + 1);
       return true;
     } catch (e) {

@@ -68,20 +68,10 @@ vi.mock("./StudioActions", () => ({
     <button onClick={onInstall}>Install draft</button>
   ),
 }));
-vi.mock("./LiveStage", () => ({
+vi.mock("./LiveStage", async (importOriginal) => ({
+  NativePreview: (await importOriginal<typeof import("./LiveStage")>()).NativePreview,
   readAgentStream: vi.fn(),
   momentsForTool: async () => [],
-  NativePreview: ({
-    onLiveSearch,
-    saving,
-  }: {
-    onLiveSearch: (state: boolean) => Promise<boolean>;
-    saving: boolean;
-  }) => (
-    <button disabled={saving} onClick={() => void onLiveSearch(true)}>
-      Enable live search
-    </button>
-  ),
   LiveStageView: ({ moments }: { moments: { text?: string }[] }) => (
     <div>
       {moments.map((m, i) => (
@@ -243,14 +233,15 @@ it("opens the draft created by this conversation even when another draft is newe
   expect(apiFetch).not.toHaveBeenCalledWith("/plugins/studio/projects/someone-else");
 });
 
-it("keeps unsaved files and carries a Live search toggle into the next editor save", async () => {
-  const manifest = (name: string, liveSearch: boolean) =>
-    JSON.stringify({
-      name,
-      ether: {
-        contributes: { mediaKinds: [{ key: "test", browse: { liveSearch, browseAll: true } }] },
-      },
-    });
+const manifest = (name: string, liveSearch: boolean) =>
+  JSON.stringify({
+    name,
+    ether: {
+      contributes: { mediaKinds: [{ key: "test", browse: { liveSearch, browseAll: true } }] },
+    },
+  });
+
+function mockLiveSearchProject() {
   const savedProject = {
     ...project,
     template: "content_kind",
@@ -269,7 +260,11 @@ it("keeps unsaved files and carries a Live search toggle into the next editor sa
     }
     return { project: { ...savedProject } };
   });
+  return writes;
+}
 
+it("keeps unsaved files and carries a Live search toggle into the next editor save", async () => {
+  const writes = mockLiveSearchProject();
   mount("/plugins/studio?project=viktor&view=code");
   await screen.findByText("Code editor");
   fireEvent.change(screen.getByRole("textbox", { name: "src/plugin.ts" }), {
@@ -280,7 +275,7 @@ it("keeps unsaved files and carries a Live search toggle into the next editor sa
     target: { value: manifest("Unsaved name", false) },
   });
 
-  fireEvent.click(screen.getByRole("button", { name: "Enable live search" }));
+  fireEvent.click(await screen.findByRole("switch", { name: "Live search" }));
   await waitFor(() =>
     expect(
       JSON.parse(
@@ -300,4 +295,31 @@ it("keeps unsaved files and carries a Live search toggle into the next editor sa
   expect(JSON.parse(writes[1]!["manifest.json"]!)).toEqual(
     JSON.parse(manifest("Unsaved name", true)),
   );
+});
+
+it("saves the Live search switch while preserving an invalid manifest draft", async () => {
+  const writes = mockLiveSearchProject();
+  const errorToast = vi.spyOn(toast, "error");
+  try {
+    mount("/plugins/studio?project=viktor&view=code");
+    const liveSearch = await screen.findByRole("switch", { name: "Live search" });
+    fireEvent.click(screen.getByRole("button", { name: "Edit manifest" }));
+    const draft = screen.getByRole("textbox", { name: "manifest.json" });
+    fireEvent.change(draft, { target: { value: '{"name":' } });
+
+    expect(liveSearch).not.toBeChecked();
+    fireEvent.click(liveSearch);
+
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(JSON.parse(writes[0]!["manifest.json"]!)).toEqual(
+      JSON.parse(manifest("Saved name", true)),
+    );
+    const savedSwitch = await screen.findByRole("switch", { name: "Live search", checked: true });
+    expect(savedSwitch).toBeEnabled();
+    expect(draft).toHaveValue('{"name":');
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(errorToast).not.toHaveBeenCalled();
+  } finally {
+    errorToast.mockRestore();
+  }
 });

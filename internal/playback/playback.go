@@ -145,8 +145,8 @@ type Options struct {
 	// last caller gave up (default 30s; negative cancels at once). A Plex
 	// client that drops its decision request follows it with start.mpd,
 	// start.m3u8 or a retry, which joins the same preparation instead of
-	// inheriting its cancellation (#304). Unclaimed work is released when
-	// the grace ends.
+	// inheriting its cancellation (#304). A compatible retry can retain a
+	// completed source until its replacement finishes.
 	AbandonedPrepareGrace time.Duration
 	// ProbeTimeout bounds one Transcoder.Probe (default 30s).
 	ProbeTimeout time.Duration
@@ -316,6 +316,9 @@ type Manager struct {
 	warm           map[identity]*warmEntry
 	warmRequests   map[warmBudgetKey][]time.Time
 	warmMisses     map[identity]time.Time // warm-ups that ended without a source (warmMissTTL)
+
+	abandonedPrepares map[*flight]flightKey
+
 	// onDemandWarmAt / onDemandWarmByAddon budget add-on streams opened
 	// by warm-ups (onDemandWarmAdmit); lazily created under mu.
 	onDemandWarmAt      map[int64]time.Time
@@ -407,10 +410,12 @@ type flight struct {
 	playAt time.Time
 	// abandoned counts the times the last caller left; a grace timer
 	// acts only if no caller joined since it was armed.
-	abandoned  int
-	sess       *session
-	failedSess *session
-	err        error
+	abandoned       int
+	abandonDeadline time.Time
+	fallbackWaiters int
+	sess            *session
+	failedSess      *session
+	err             error
 	// kind, when set, makes this flight open a non-catalogue plugin item
 	// instead of resolving a catalogue title (spec §15.1).
 	kind *core.KindInput
@@ -1149,6 +1154,13 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	if f.play != nil && core.ExplicitPlay(ctx) {
 		f.play()
 	}
+	var prior *flight
+	if play && caps.Protocol == "plex" && caps.ClientID != "" && !detail {
+		prior = m.holdAbandonedPrepareLocked(id, f, caps, prefer, exact)
+		if prior != nil {
+			defer m.releaseAbandonedPrepare(prior)
+		}
+	}
 	f.waiters++
 	f.playRequest = f.playRequest || play
 	if play && f.playAt.IsZero() {
@@ -1165,6 +1177,10 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	select {
 	case <-f.done:
 		if f.err != nil {
+			if prior != nil && canReuseAfterPrepareFailure(f.err) &&
+				m.claimAbandonedPrepare(ctx, prior, id, user, caps, prefer, exact, deferSupersession, arrived) {
+				return m.snapshotForAdmission(ctx, prior.sess, caps, prepareStarted, wait)
+			}
 			return nil, f.sources, f.err
 		}
 		if !deferSupersession && f.sess != nil {
@@ -1214,6 +1230,13 @@ func (m *Manager) abandonFlightLocked(fk flightKey, f *flight) {
 	}
 	f.abandoned++
 	gen := f.abandoned
+	f.abandonDeadline = time.Now().Add(m.opts.AbandonedPrepareGrace)
+	if fk.deferSupersession && f.kind == nil && fk.id.surface == m.playbackSurface("plex") {
+		if m.abandonedPrepares == nil {
+			m.abandonedPrepares = make(map[*flight]flightKey)
+		}
+		m.abandonedPrepares[f] = fk
+	}
 	time.AfterFunc(m.opts.AbandonedPrepareGrace, func() { m.expireAbandonedFlight(fk, f, gen) })
 }
 
@@ -1226,7 +1249,12 @@ func (m *Manager) cancelFlightLocked(fk flightKey, f *flight) {
 
 func (m *Manager) expireAbandonedFlight(fk flightKey, f *flight, gen int) {
 	m.mu.Lock()
-	if f.waiters > 0 || f.detached || f.abandoned != gen {
+	if f.abandoned != gen || f.fallbackWaiters > 0 {
+		m.mu.Unlock()
+		return
+	}
+	delete(m.abandonedPrepares, f)
+	if f.waiters > 0 || f.detached {
 		m.mu.Unlock()
 		return
 	}

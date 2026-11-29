@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/trackprefs"
 )
 
 func automaticFixture() AutomaticPlayback {
@@ -46,6 +47,56 @@ func TestAutomaticEligibility(t *testing.T) {
 			tc.change(&p)
 			if got := strings.Join(NeededAutomaticLanguages(p), ","); got != tc.want {
 				t.Fatalf("got %q want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAutomaticRememberedSubtitleFromEarlierEpisode(t *testing.T) {
+	ctx := context.Background()
+	prefs := trackprefs.New(store.OpenTest(t))
+	first, next := core.EpisodeKey(1, 1, 1), core.EpisodeKey(1, 1, 2)
+	english := core.StreamInfo{Type: "subtitle", Codec: "srt", Language: "en"}
+	forcedEnglish := english
+	forcedEnglish.Forced = true
+	for i, tc := range []struct {
+		name     string
+		remember bool
+		track    *core.StreamInfo
+		streams  []core.StreamInfo
+		manual   bool
+		want     string
+		reason   string
+	}{
+		{name: "no memory uses first preference", want: "de"},
+		{name: "missing remembered language", remember: true, track: &english, want: "en"},
+		{name: "remembered language already covered", remember: true, track: &english, streams: []core.StreamInfo{english}, reason: "embedded_present"},
+		{name: "forced track does not cover normal preference", remember: true, track: &english, streams: []core.StreamInfo{forcedEnglish}, want: "en"},
+		{name: "remembered off", remember: true, reason: "remembered_off"},
+		{name: "current manual selection wins", remember: true, track: &english, manual: true, reason: "manual_selection"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := automaticFixture()
+			p.Viewer = int64(i + 1)
+			rules := trackprefs.Default()
+			rules.SubtitleMode = "always"
+			rules.SubtitleLanguages = []string{"de", "en"}
+			if err := prefs.PutRules(ctx, p.Viewer, rules); err != nil {
+				t.Fatal(err)
+			}
+			if tc.remember {
+				if err := prefs.Remember(ctx, p.Viewer, first, "subtitle", tc.track); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rules, _, remembered, err := prefs.AutomaticSubtitleRules(ctx, p.Viewer, next, "ja", trackprefs.Scope{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Languages, p.Streams, p.Manual, p.Remembered = rules.SubtitleLanguages, tc.streams, tc.manual, remembered
+			p.Preferences = Preferences{Mode: rules.SubtitleMode, Style: rules.SubtitleStyle}
+			if got, reason := automaticLanguage(p); got != tc.want || reason != tc.reason {
+				t.Fatalf("got language %q reason %q, want language %q reason %q", got, reason, tc.want, tc.reason)
 			}
 		})
 	}

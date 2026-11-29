@@ -11,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/langtag"
+	"github.com/braedonsaunders/ether/internal/trackprefs"
 )
 
 // AutomaticPlayback is a detached, effective preference snapshot supplied by
@@ -20,6 +21,7 @@ type AutomaticPlayback struct {
 	Title                      *core.Title
 	Viewer                     int64
 	Playing, Manual            bool
+	Remembered                 *trackprefs.Choice
 	Languages, UnderstoodAudio []string
 	SelectedAudio              string
 	Preferences                Preferences
@@ -28,27 +30,51 @@ type AutomaticPlayback struct {
 }
 
 // NeededAutomaticLanguages is conservative when playback or language evidence is
-// unknown. Suitable text tracks cover their language without consuming quota.
+// unknown. A remembered language takes precedence over
+// configured preferences. Suitable embedded tracks cover their language
+// without consuming quota.
 func NeededAutomaticLanguages(p AutomaticPlayback) []string {
-	if !p.Playing || p.Manual || p.Title == nil || p.Viewer <= 0 || p.Release == "" || len(p.Languages) == 0 {
-		return nil
+	language, _ := automaticLanguages(p)
+	return language
+}
+
+func automaticLanguages(p AutomaticPlayback) ([]string, string) {
+	if p.Manual {
+		return nil, "manual_selection"
+	}
+	if p.Remembered != nil && p.Remembered.Off {
+		return nil, "remembered_off"
+	}
+	if !p.Playing || p.Title == nil || p.Viewer <= 0 || p.Release == "" {
+		return nil, "playback_unavailable"
 	}
 	switch p.Preferences.Mode {
 	case "always":
 	case "foreign-only":
 		if langtag.Normalize(p.SelectedAudio) == "" || len(p.UnderstoodAudio) == 0 {
-			return nil
+			return nil, "audio_language_unknown"
 		}
 		for _, lang := range p.UnderstoodAudio {
 			if langtag.MatchTier(lang, p.SelectedAudio) > 0 {
-				return nil
+				return nil, "audio_language_understood"
 			}
 		}
 	default:
-		return nil
+		return nil, "subtitle_mode_ineligible"
 	}
 	if p.Preferences.Style == "forced" {
-		return nil
+		return nil, "subtitle_style_ineligible"
+	}
+	wanted := p.Languages
+	if p.Remembered != nil {
+		language := langtag.Normalize(p.Remembered.Language)
+		if language == "" {
+			return nil, "remembered_language_unknown"
+		}
+		wanted = []string{language}
+	}
+	if !slices.ContainsFunc(wanted, func(language string) bool { return langtag.Normalize(language) != "" }) {
+		return nil, "preferred_language_unknown"
 	}
 	var text []core.StreamInfo
 	for _, stream := range p.Streams {
@@ -60,7 +86,11 @@ func NeededAutomaticLanguages(p AutomaticPlayback) []string {
 			text = append(text, stream)
 		}
 	}
-	return missingForPreferences(&core.User{SubtitleLanguages: p.Languages}, text, p.Preferences)
+	missing := missingForPreferences(&core.User{SubtitleLanguages: wanted}, text, p.Preferences)
+	if len(missing) == 0 {
+		return nil, "embedded_present"
+	}
+	return missing, ""
 }
 
 // AutomaticTarget supplies the live session fence. Current must freshly check
@@ -86,9 +116,9 @@ func (s *Service) RunAutomatic(ctx context.Context, budget *AutomaticBudget, tar
 	if err != nil {
 		return err
 	}
-	languages := NeededAutomaticLanguages(p)
+	languages, skipReason := automaticLanguages(p)
 	if len(languages) == 0 {
-		s.log.Info("automatic subtitle skipped", "viewer", p.Viewer, "reason", "no_missing_preferred_language", "manual", p.Manual, "mode", p.Preferences.Mode)
+		s.log.Info("automatic subtitle skipped", "viewer", p.Viewer, "reason", skipReason, "manual", p.Manual, "mode", p.Preferences.Mode)
 		return nil
 	}
 	var attemptErr error

@@ -102,6 +102,13 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol) {
 	rules.SubtitleMode = "always"
 	rules.SubtitleLanguages = []string{"nl", "de"}
 	rules.AudioLanguages = []string{"en"}
+	if protocol == "plex" {
+		rules.SubtitleLanguages = []string{"de", "nl"}
+		remembered := core.StreamInfo{Type: "subtitle", Language: "nl", Codec: "srt"}
+		if err = a.trackprefs.Remember(ctx, viewer.ID, title.Key, "subtitle", &remembered); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err = a.trackprefs.PutRules(ctx, viewer.ID, rules); err != nil {
 		t.Fatal(err)
 	}

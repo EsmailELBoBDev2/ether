@@ -347,13 +347,20 @@ func (s *State) rewriteItems(ctx context.Context, userID int64, key core.RatingK
 	if err != nil {
 		return err
 	}
+	if err := rewritePlaylistEntries(ctx, tx, id, items, now.UnixNano()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func rewritePlaylistEntries(ctx context.Context, tx *sql.Tx, id int64, items []playlistEntry, addedAt int64) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM state_playlist_items WHERE playlist_id=?`, id); err != nil {
 		return err
 	}
 	for i, k := range items {
 		var err error
 		if k.id == 0 {
-			_, err = tx.ExecContext(ctx, `INSERT INTO state_playlist_items(playlist_id, position, rating_key, added_at) VALUES(?,?,?,?)`, id, i, int64(k.key), now.UnixNano())
+			_, err = tx.ExecContext(ctx, `INSERT INTO state_playlist_items(playlist_id, position, rating_key, added_at) VALUES(?,?,?,?)`, id, i, int64(k.key), addedAt)
 		} else {
 			_, err = tx.ExecContext(ctx, `INSERT INTO state_playlist_items(item_id,playlist_id, position, rating_key, added_at) VALUES(?,?,?,?,?)`, k.id, id, i, int64(k.key), k.added)
 		}
@@ -361,7 +368,7 @@ func (s *State) rewriteItems(ctx context.Context, userID int64, key core.RatingK
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 type playlistEntry struct {
@@ -684,7 +691,8 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 		return nil, 0, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE state_playlists SET updated_at=? WHERE id=? AND user_id=?`, v.s.now().UTC().UnixNano(), id, userID)
+	now := v.s.now().UTC().UnixNano()
+	res, err := tx.ExecContext(ctx, `UPDATE state_playlists SET updated_at=? WHERE id=? AND user_id=?`, now, id, userID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -753,18 +761,8 @@ func (v playlistsView) MutatePlaylist(ctx context.Context, userID int64, key cor
 	default:
 		return nil, 0, fmt.Errorf("unsupported playlist operation")
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM state_playlist_items WHERE playlist_id=?`, id); err != nil {
+	if err := rewritePlaylistEntries(ctx, tx, id, entries, now); err != nil {
 		return nil, 0, err
-	}
-	for i, e := range entries {
-		if e.id == 0 {
-			_, err = tx.ExecContext(ctx, `INSERT INTO state_playlist_items(playlist_id,position,rating_key) VALUES(?,?,?)`, id, i, int64(e.key))
-		} else {
-			_, err = tx.ExecContext(ctx, `INSERT INTO state_playlist_items(item_id,playlist_id,position,rating_key) VALUES(?,?,?,?)`, e.id, id, i, int64(e.key))
-		}
-		if err != nil {
-			return nil, 0, err
-		}
 	}
 	pl, err = v.s.loadPlaylistFrom(ctx, tx, userID, id)
 	if err != nil {

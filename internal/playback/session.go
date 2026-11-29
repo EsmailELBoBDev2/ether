@@ -157,6 +157,13 @@ func (g *generation) setIndex(points []IndexPoint) {
 	g.mu.Unlock()
 }
 
+// videoAbsent distinguishes an audio-only probe from missing probe data.
+func (g *generation) videoAbsent() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.info.Streams) > 0 && g.info.Video() == nil
+}
+
 // infoSnapshot copies the generation's info under its lock (the background
 // index fill may still be updating Keyframes).
 func (g *generation) infoSnapshot() core.MediaInfo {
@@ -527,7 +534,7 @@ func (s *session) markDirectPlay() bool {
 	s.mu.Lock()
 	first := false
 	if !s.explicit {
-		hasVideo := s.cur == nil || len(s.cur.info.Streams) == 0 || s.cur.info.Video() != nil
+		hasVideo := s.cur == nil || !s.cur.videoAbsent()
 		s.decision = core.DecisionDirectPlay
 		s.decisionVideoCopy, s.decisionAudioCopy = hasVideo, true
 		if !s.timelineDecided {

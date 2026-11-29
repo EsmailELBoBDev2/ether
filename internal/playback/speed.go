@@ -260,7 +260,7 @@ func (s *session) resetSpeed(now time.Time, grace time.Duration) {
 
 func encoderBound(s *session, hls core.HLSSession) bool {
 	if s != nil {
-		if g := s.current(); g != nil && len(g.info.Streams) > 0 && g.info.Video() == nil {
+		if g := s.current(); g != nil && g.videoAbsent() {
 			return false
 		}
 	}

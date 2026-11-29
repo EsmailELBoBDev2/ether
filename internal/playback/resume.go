@@ -190,10 +190,10 @@ type resumeStore struct {
 
 	// orphanSeen holds the index and probe rows the last orphan sweep found
 	// with no resume row (guarded by orphanMu); see sweepOrphans.
-	orphanMu   sync.Mutex
-	orphanSeen map[orphanRow]bool
-	// orphanNext is when ReconcilePins sweeps next (its goroutine only).
-	orphanNext time.Time
+	orphanMu         sync.Mutex
+	orphanSeen       map[orphanRow]bool
+	orphanScheduleMu sync.Mutex
+	orphanNext       time.Time
 }
 
 type resumeLive struct {

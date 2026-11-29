@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -14,7 +15,7 @@ import (
 // KindPlayback pipeline (spec §15.1). It mirrors the catalogue tail of Plan:
 // resolve version handle, reserve, gate, prepare, validate exact version,
 // decide, store.
-func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core.Viewer, clientCap clientCapPolicy) (frontend.PlayPlan, error) {
+func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core.Viewer, clientCap clientCapPolicy, requested time.Time) (frontend.PlayPlan, error) {
 	b.stampViewerTranscoding(v, &req.Caps)
 	in, err := b.deps.KindSource(ctx, v, req.Item)
 	if err != nil || in == nil {
@@ -94,6 +95,15 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 			versionHandle, req.Version = normalizeVersionHandle(req.Version), release
 		}
 	}
+	if in.AwaitSource != nil {
+		ctx, err = in.AwaitSource(ctx)
+		if err != nil {
+			if req.Intent.ExactVersion && req.Protocol == "vela" && errors.Is(err, core.ErrNotAvailable) && !errors.Is(err, core.ErrPreparing) {
+				return frontend.PlayPlan{}, core.ErrVersionUnavailable
+			}
+			return frontend.PlayPlan{}, err
+		}
+	}
 	if chosen == nil && req.Version != "" {
 		if req.Version == core.KindAutoVersionID {
 			chosen = &core.ReleaseVariant{ID: core.KindAutoVersionID, Auto: true}
@@ -164,7 +174,6 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 		previous, existed = kindPlayback.SessionForKind(v.ID, req.Caps.ClientID, req.Item)
 	}
 
-	requested := b.deps.Now()
 	ps, err := kindPlayback.PrepareKind(ctx, v, *in, req.Caps)
 	if err != nil {
 		if req.Intent.ExactVersion && req.Protocol == "vela" && errors.Is(err, core.ErrNotAvailable) && !errors.Is(err, core.ErrPreparing) {

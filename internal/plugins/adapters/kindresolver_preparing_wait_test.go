@@ -141,6 +141,14 @@ func TestKindOpenWaitsForSharedStagedAlbumResolve(t *testing.T) {
 			defer wg.Done()
 			openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
+			if i%2 == 0 {
+				prepared, err := kr.AwaitKindSource(openCtx, viewer, key, nil)
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				openCtx = prepared
+			}
 			media, err := kr.OpenKind(openCtx, viewer, key, nil)
 			if err != nil {
 				errs[i] = err

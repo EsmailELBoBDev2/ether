@@ -462,6 +462,10 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 	}
 
 	decl := recordingsKindDecl(true)
+	levels := decl["levels"].([]map[string]any)
+	levels[1]["parent"] = "album"
+	decl["levels"] = append(levels,
+		map[string]any{"key": "video", "label": "Video", "parent": "album", "playable": true, "media": "video", "role": "movie"})
 	decl["sync"] = map[string]any{"mode": "push"}
 	installStudioManifest(t, h.mgr, map[string]any{
 		"id":      pluginID,
@@ -484,6 +488,8 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 		{ID: "alb-1", Level: "album", Title: "Concerts"},
 		{ID: "deadline-1", Level: "track", ParentID: "alb-1", Index: 1, Title: "Deadline Concert", Playable: true},
 		{ID: "pending-1", Level: "track", ParentID: "alb-1", Index: 2, Title: "Pending Search Concert", Playable: true},
+		{ID: "empty-1", Level: "track", ParentID: "alb-1", Index: 4, Title: "Unavailable Concert", Playable: true},
+		{ID: "video-1", Level: "video", ParentID: "alb-1", Index: 5, Title: "Unavailable Video", Playable: true},
 		{ID: "spec-1", Level: "track", ParentID: "alb-1", Index: 3, Title: "Speculative Miss Concert", Playable: true},
 	}); err != nil {
 		t.Fatalf("KindUpsert: %v", err)
@@ -585,6 +591,37 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 		t.Fatalf("explicit Play after terminal track miss: %v", err)
 	}
 	_ = media3.Closer.Close()
+
+	// A playback version lookup surfaces the first miss. Another explicit
+	// play can retry, and a second empty answer starts the negative cache.
+	mode.Store(2)
+	emptyItem, _, _ := h.items.GetByExternal(ctx, pluginID, "recordings", "empty-1")
+	if _, err := kr.KindVersions(playCtx, viewer, emptyItem.Key, nil, true); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("playback version lookup must report the empty reply: %v", err)
+	}
+	if _, found, err := h.items.GetPartResolution(ctx, emptyItem.Ref, nil); found || err != nil {
+		t.Fatalf("first miss consumed the retry: found=%v err=%v", found, err)
+	}
+	if _, err := kr.OpenKind(playCtx, viewer, emptyItem.Key, nil); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("second empty play error = %v", err)
+	}
+	if _, found, err := h.items.GetPartResolution(ctx, emptyItem.Ref, nil); !found || !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("second track miss did not start backoff: found=%v err=%v", found, err)
+	}
+	mode.Store(3)
+	if _, err := kr.OpenKind(playCtx, viewer, emptyItem.Key, nil); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("play bypassed active negative cache: %v", err)
+	}
+
+	// Non-track terminal misses back off immediately.
+	mode.Store(2)
+	videoItem, _, _ := h.items.GetByExternal(ctx, pluginID, "recordings", "video-1")
+	if _, err := kr.OpenKind(playCtx, viewer, videoItem.Key, nil); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("empty video open error = %v", err)
+	}
+	if _, found, err := h.items.GetPartResolution(ctx, videoItem.Ref, nil); !found || !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("first video miss did not start backoff: found=%v err=%v", found, err)
+	}
 }
 
 type blockingUsenetCheckIndexer struct {

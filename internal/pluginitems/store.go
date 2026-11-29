@@ -3786,6 +3786,28 @@ ON CONFLICT(item_ref) DO UPDATE SET
 	return err
 }
 
+// A first track miss is stored for the same window as a negative entry but
+// is invisible to readers. A second miss within that window starts backoff.
+const firstTrackMiss = 2
+
+// SaveTrackPartMiss grants one immediate retry per track part before backoff.
+func (s *Service) SaveTrackPartMiss(ctx context.Context, ref core.ItemRef, partIdx *int) error {
+	now := s.now()
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO plugin_resolutions(item_ref, pattern, source, candidates, negative, expires_at)
+VALUES(?, '', '{}', '', ?, ?)
+ON CONFLICT(item_ref) DO UPDATE SET
+	pattern = '',
+	source = '{}',
+	candidates = '',
+	negative = CASE WHEN plugin_resolutions.negative = ? AND plugin_resolutions.expires_at > ? THEN 1 ELSE excluded.negative END,
+	expires_at = excluded.expires_at
+WHERE plugin_resolutions.negative != 1 OR plugin_resolutions.expires_at <= ?`,
+		resolutionStorageKey(ref, partIdx), firstTrackMiss, now.Add(ResolutionNegativeCacheTTL).Unix(),
+		firstTrackMiss, now.Unix(), now.Unix())
+	return err
+}
+
 // SavePartCandidates caches the full ordered list of PlayableSources returned
 // by a plugin's /resolve for ref and optional partIdx until
 // min(min(src.ExpiresAt), now+15m). An existing winning source in the row is
@@ -3837,7 +3859,7 @@ func (s *Service) GetPartCandidates(ctx context.Context, ref core.ItemRef, partI
 		}
 		return nil, false, err
 	}
-	if expiresAt <= nowUnix {
+	if expiresAt <= nowUnix || negative == firstTrackMiss {
 		return nil, false, nil
 	}
 	if negative != 0 {
@@ -3893,7 +3915,7 @@ func (s *Service) partResolution(ctx context.Context, ref core.ItemRef, partIdx 
 		return core.PlayableSource{}, false, false, err
 	}
 	expired := expiresAt <= nowUnix
-	if expired && (!allowExpired || negative != 0) {
+	if negative == firstTrackMiss || (expired && (!allowExpired || negative != 0)) {
 		return core.PlayableSource{}, false, false, nil
 	}
 	if negative != 0 {

@@ -246,8 +246,12 @@ func (r *KindResolver) emptyKindResolve(ctx context.Context, rec pluginitems.Kin
 		if found {
 			return kindResolveResult{}, r.kindRejection(ctx, rec.PluginID, reply)
 		}
-		if !key.background && r.items != nil && !isKindTrack(rec, lib, item) {
-			_ = r.items.SaveNegativePartResolution(ctx, item.Ref, part)
+		if !key.background && r.items != nil {
+			if isKindTrack(rec, lib, item) {
+				_ = r.items.SaveTrackPartMiss(ctx, item.Ref, part)
+			} else {
+				_ = r.items.SaveNegativePartResolution(ctx, item.Ref, part)
+			}
 		}
 	}
 	return kindResolveResult{}, core.ErrNotAvailable

@@ -47,7 +47,8 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 	if s.handleExtraPlayback(w, r) {
 		return
 	}
-	if !s.admitStart(w, r) {
+	r = s.admitStart(w, r)
+	if r == nil {
 		return
 	}
 	ctx := r.Context()

@@ -734,6 +734,71 @@ func (r *KindResolver) openExactPartSource(ctx context.Context, rec pluginitems.
 	return km, nil
 }
 
+// kindVersionTarget identifies the item and part shared by version lookup and
+// admission preflight. Composite items have no per-release menu.
+func (r *KindResolver) kindVersionTarget(ctx context.Context, viewer *core.Viewer, key core.RatingKey, firstPart bool) (item core.KindItem, lib core.Library, rec pluginitems.KindRecord, part *int, playable bool, err error) {
+	parent, index, isPart := key.PluginPart()
+	if isPart {
+		key = parent
+	}
+	item, lib, rec, err = r.loadAuthorized(ctx, viewer, key)
+	if !isPart && errors.Is(err, core.ErrNotFound) {
+		if stored, parent, _, partErr := r.items.GetPartByKey(ctx, key); partErr == nil {
+			index, isPart = stored.PartIndex, true
+			item, lib, rec, err = r.loadAuthorized(ctx, viewer, parent.Key)
+		}
+	}
+	if err != nil || item.Unavailable != nil {
+		return
+	}
+	level, _, ok := rec.Decl.Level(item.Level)
+	if !ok || !level.Playable || !item.Playable {
+		return
+	}
+	if isPart {
+		parts := r.itemParts(ctx, item)
+		if len(parts) > 0 && index >= len(parts) {
+			err = core.ErrNotFound
+			return
+		}
+		if index < len(parts) && parts[index].FileIndex != nil && *parts[index].FileIndex >= 0 {
+			if src, _ := r.cachedPartParentSource(ctx, item); src != nil {
+				return // the resolved parent supplies this file
+			}
+		}
+		part, playable = &index, true
+		return
+	}
+	part, playable = singlePartIndex(item)
+	if !playable && firstPart {
+		// A whole multi-part item opens part zero before the rest of the
+		// sequence is read on demand.
+		zero := 0
+		part, playable = &zero, true
+	}
+	return
+}
+
+// AwaitKindSource resolves a playable leaf through the shared flight, without
+// opening bytes or creating a session. Mixed replies can only be reused by the
+// current request, so carry the result into version lookup and the opener.
+func (r *KindResolver) AwaitKindSource(ctx context.Context, viewer *core.Viewer, key core.RatingKey, accept []string) (context.Context, error) {
+	if r == nil || r.items == nil || r.libs == nil || viewer == nil || !key.IsPluginKey() {
+		return ctx, core.ErrNotFound
+	}
+	item, lib, rec, part, playable, err := r.kindVersionTarget(ctx, viewer, key, true)
+	if err != nil || !playable {
+		return ctx, err
+	}
+	playCtx := core.WithoutLocalResponse(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
+	result, err := r.resolveCandidates(playCtx, rec, lib, item, part, accept)
+	if err != nil {
+		r.recordKindDecision(playCtx, rec.PluginID, item, core.PlayableSource{}, nil, false, err)
+		return ctx, err
+	}
+	return context.WithValue(ctx, kindOpenResultKey{flightKeyForItem(item.Ref, part)}, kindOpenOutcome{result: result}), nil
+}
+
 // KindVersions lists the playable version menu of a plugin kind item in the
 // W152 shape: index 0 is the synthetic Auto slot (backed by the viewer's
 // remembered choice when matched, else the plugin's first source), followed by
@@ -744,35 +809,9 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 	if r == nil || r.items == nil || r.libs == nil || viewer == nil || !key.IsPluginKey() {
 		return nil, core.ErrNotFound
 	}
-	var forcedPart *int
-	if parentKey, pIdx, isPart := key.PluginPart(); isPart {
-		key = parentKey
-		idx := pIdx
-		forcedPart = &idx
-	}
-	item, lib, rec, err := r.loadAuthorized(ctx, viewer, key)
-	if err != nil {
+	item, lib, rec, partIdx, playable, err := r.kindVersionTarget(ctx, viewer, key, false)
+	if err != nil || !playable {
 		return nil, err
-	}
-	if item.Unavailable != nil {
-		return nil, nil
-	}
-	lv, _, ok := rec.Decl.Level(item.Level)
-	if !ok || !lv.Playable || !item.Playable {
-		return nil, nil
-	}
-	var partIdx *int
-	if forcedPart != nil {
-		parts := r.itemParts(ctx, item)
-		if len(parts) > 0 && *forcedPart >= len(parts) {
-			return nil, core.ErrNotFound
-		}
-		partIdx = forcedPart
-	} else {
-		partIdx, ok = singlePartIndex(item)
-		if !ok {
-			return nil, nil
-		}
 	}
 	fk := flightKeyForItem(item.Ref, partIdx)
 	speculative := core.SpeculativeIndexerWork(ctx)
@@ -800,7 +839,8 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 		}
 	}
 	if err != nil {
-		if !speculative && errors.As(err, new(*core.IndexersPausedError)) {
+		if !speculative && (errors.As(err, new(*core.IndexersPausedError)) ||
+			(allowResolve && core.IndexerPurpose(ctx) == core.IndexerPurposePlayback)) {
 			return nil, err
 		}
 		if (speculative && errors.Is(err, core.ErrBudgetExhausted)) ||
@@ -1167,11 +1207,12 @@ func (r *KindResolver) OpenKindExcluding(ctx context.Context, viewer *core.Viewe
 					_, hasShow = r.resolver.ViewerChoiceFor(viewer.ID, title.ShowKey)
 				}
 				if hasTitle || hasShow {
-					if result, cerr := r.resolveCandidates(ctx, rec, lib, item, partIdx, accept); cerr == nil && len(result.sources) > 0 {
+					result, cerr := r.resolveCandidates(ctx, rec, lib, item, partIdx, accept)
+					if cerr != nil || result.pendingFallback != nil {
+						ctx = context.WithValue(ctx, kindOpenResultKey{flightKeyForItem(item.Ref, partIdx)}, kindOpenOutcome{result: result, err: cerr})
+					}
+					if cerr == nil && len(result.sources) > 0 {
 						sources := result.sources
-						if result.pendingFallback != nil {
-							ctx = context.WithValue(ctx, kindOpenResultKey{flightKeyForItem(item.Ref, partIdx)}, result)
-						}
 						nowUnix := r.now().Unix()
 						live := make([]core.PlayableSource, 0, len(sources))
 						rels := make([]core.Release, 0, len(sources))
@@ -1360,10 +1401,7 @@ func (r *KindResolver) openStoredPartForViewer(ctx context.Context, viewer *core
 	return r.OpenKindPartExcluding(ctx, viewer, parentKey, part.PartIndex, accept, exclude)
 }
 
-func (r *KindResolver) tryOpenPartFromParentRelease(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, parent core.KindItem, partIndex int, part core.KindItemPart, accept, exclude []string) (*frontend.KindMedia, bool, error) {
-	if part.FileIndex == nil || *part.FileIndex < 0 {
-		return nil, false, nil
-	}
+func (r *KindResolver) cachedPartParentSource(ctx context.Context, parent core.KindItem) (*core.PlayableSource, bool) {
 	nowUnix := r.now().Unix()
 	var baseSrc *core.PlayableSource
 	var vaultedOnly bool
@@ -1385,6 +1423,14 @@ func (r *KindResolver) tryOpenPartFromParentRelease(ctx context.Context, rec plu
 			}
 		}
 	}
+	return baseSrc, vaultedOnly
+}
+
+func (r *KindResolver) tryOpenPartFromParentRelease(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, parent core.KindItem, partIndex int, part core.KindItemPart, accept, exclude []string) (*frontend.KindMedia, bool, error) {
+	if part.FileIndex == nil || *part.FileIndex < 0 {
+		return nil, false, nil
+	}
+	baseSrc, vaultedOnly := r.cachedPartParentSource(ctx, parent)
 	if baseSrc == nil {
 		return nil, false, nil
 	}
@@ -3570,15 +3616,20 @@ func (r *KindResolver) cachedCandidatesFor(ctx context.Context, item core.KindIt
 	return nil, false, nil
 }
 
-// kindOpenResultKey carries the mixed reply from the remembered version attempt
-// into the default open for the same item and part.
+// kindOpenResultKey carries a resolved candidate list into subsequent lookup
+// and open for the same item and part within a playback request.
 type kindOpenResultKey struct{ resolveFlightKey }
+
+type kindOpenOutcome struct {
+	result kindResolveResult
+	err    error
+}
 
 // resolveCandidates returns the cached candidate list when fresh (or an active
 // negative cache error), calling the plugin's /resolve only on a cache miss.
 func (r *KindResolver) resolveCandidates(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, item core.KindItem, partIdx *int, accept []string) (kindResolveResult, error) {
-	if result, ok := ctx.Value(kindOpenResultKey{flightKeyForItem(item.Ref, partIdx)}).(kindResolveResult); ok {
-		return result, nil
+	if outcome, ok := ctx.Value(kindOpenResultKey{flightKeyForItem(item.Ref, partIdx)}).(kindOpenOutcome); ok {
+		return outcome.result, outcome.err
 	}
 	if sources, ok, err := r.cachedCandidatesFor(ctx, item, partIdx); ok {
 		return kindResolveResult{sources: sources}, err

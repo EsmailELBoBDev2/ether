@@ -22,6 +22,7 @@ const (
 	KindLive               = "live"
 	KindWatchlist          = "watchlist"
 	KindRediscover         = "rediscover"
+	KindNewlyAvail         = "newly-available"
 	KindNewlyAvailMovies   = "newly-available-movies"
 	KindNewlyAvailEpisodes = "newly-available-episodes"
 	KindYearReview         = "year-in-review"

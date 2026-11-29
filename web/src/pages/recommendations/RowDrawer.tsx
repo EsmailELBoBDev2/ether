@@ -1685,6 +1685,7 @@ export function RowDrawer({
   row,
   source,
   isNew,
+  restoring,
   ctx,
   onClose,
   onPick,
@@ -1699,6 +1700,7 @@ export function RowDrawer({
   row: PageRow | null;
   source: PageSource | undefined;
   isNew: boolean;
+  restoring?: boolean;
   ctx: DrawerContext;
   onClose: () => void;
   onPick: (s: PageSource, params: Record<string, string>) => void;
@@ -1712,7 +1714,7 @@ export function RowDrawer({
   const adding = state?.kind === "add" && isNew;
   const location = useLocation();
   const picking = adding && (state.picking || !row);
-  const viewerOnly = Boolean(ctx.editingFor) && !isNew;
+  const viewerOnly = Boolean(ctx.editingFor) && (!isNew || restoring);
   const experience: Experience =
     ctx.library?.experience ??
     ctx.libraries.find((l) => l.id === row?.scope.libraries?.[0])?.experience ??

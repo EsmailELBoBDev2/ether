@@ -148,6 +148,7 @@ func (e *Engine) compilePlan(ctx context.Context, p core.RowPage, saved bool, vi
 
 // compilePage compiles a page for a viewer (pure).
 func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.LibraryID]core.PageLibrary) *pagePlan {
+	p, _ = splitAvailabilityRows(p)
 	pl := &pagePlan{key: p.Key, saved: saved, viewer: viewer, byRow: map[string]*rule{}, bySrc: map[string]*rule{}, listed: map[string]bool{},
 		libraries: libs}
 	v := p.VariantFor(viewer)

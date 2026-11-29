@@ -570,6 +570,15 @@ interface Pending {
    * the moment it's changed. Opening it changes nothing.
    */
   onPage?: boolean;
+  restore?: boolean;
+}
+
+function applyPending(page: RowPage, pending: Pending, viewer: number | null): RowPage {
+  const { row, beforeId, restore } = pending;
+  if (restore && viewer != null) {
+    return setOverride(page, viewer, row.id, { look: row.look, placement: row.placement });
+  }
+  return insertRow(page, row, beforeId);
 }
 
 export default function Recommendations() {
@@ -720,12 +729,9 @@ export default function Recommendations() {
   const previewPage = useMemo(
     () =>
       draft && pendingShown
-        ? normalizePins(
-            insertRow(draft, pendingShown.row, pendingShown.beforeId),
-            pendingShown.row.id,
-          )
+        ? normalizePins(applyPending(draft, pendingShown, editingFor), pendingShown.row.id)
         : draft && normalizePins(draft),
-    [draft, pendingShown],
+    [draft, pendingShown, editingFor],
   );
 
   // ---- the live preview -------------------------------------------------------
@@ -935,7 +941,24 @@ export default function Recommendations() {
     if (!draft || drawer?.kind !== "add") return;
     const index = display.findIndex((d) => d.position === drawer.at);
     const beforeId = index < 0 ? null : rowIdAtOrAfter(index);
-    const keep = pending?.row;
+    const keep = pending?.restore ? undefined : pending?.row;
+    const hidden =
+      !keep && automaticHomeSources.has(source.kind)
+        ? draft.rows
+            .map((row) => effectiveRow(draft, row, editingFor))
+            .find((row) => {
+              const audience = row.placement.audience;
+              return (
+                row.source.kind === source.kind &&
+                row.placement.mode === "hide" &&
+                (editingFor == null
+                  ? audience.mode === "everyone"
+                  : audience.mode === "only"
+                    ? audience.viewers?.includes(editingFor)
+                    : audience.mode !== "except" || !audience.viewers?.includes(editingFor))
+              );
+            })
+        : undefined;
     const collectionCards = source.kind === "collection-cards";
     const row = rowForSource(source, params, {
       page: draft,
@@ -954,9 +977,15 @@ export default function Recommendations() {
             look: collectionCards && keep.source.kind !== source.kind ? {} : keep.look,
             placement: keep.placement,
           }
-        : row,
+        : hidden
+          ? {
+              ...hidden,
+              placement: withMode(hidden.placement, curated ? "show" : "pinned", drawer.at),
+            }
+          : row,
       beforeId,
       at: drawer.at,
+      restore: Boolean(hidden),
     });
     setDrawer({ ...drawer, picking: false });
   };
@@ -979,27 +1008,30 @@ export default function Recommendations() {
   };
   /**
    * Keeps one of Ether's rows (a pick, Continue Watching…) on the page.
-   * Editing for one viewer, the page gets Ether's own row (Auto, for
-   * everyone, as if Ether picked it) and the change goes into that viewer's
-   * variant, so nobody else's page changes.
+   * Editing for one viewer stores the change in their variant. A Watchlist
+   * base row only replaces the fallback for that viewer, since Watchlist
+   * can serve several separately configured rows.
    */
   const keepEtherRow = (row: PageRow, beforeId: string | null) => {
     if (editingFor == null) {
       update((p) => insertRow(p, row, beforeId), row.id);
       return;
     }
-    const everyone = { mode: "everyone" as const };
+    const audience =
+      row.source.kind === "watchlist"
+        ? { mode: "only" as const, viewers: [editingFor] }
+        : { mode: "everyone" as const };
     const base: PageRow = {
       ...row,
       name: undefined,
       look: {},
-      placement: { mode: "auto", audience: everyone },
+      placement: { mode: "auto", audience },
     };
     update(
       (p) =>
         setOverride(insertRow(p, base, beforeId), editingFor, row.id, {
           look: row.look,
-          placement: { ...row.placement, audience: everyone },
+          placement: { ...row.placement, audience },
         }),
       row.id,
     );
@@ -1007,7 +1039,7 @@ export default function Recommendations() {
   const commitAdd = () => {
     if (!pending || !pendingComplete) return;
     if (pending.onPage) keepEtherRow(pending.row, pending.beforeId);
-    else update((p) => insertRow(p, pending.row, pending.beforeId));
+    else update((p) => applyPending(p, pending, editingFor), pending.row.id);
     setPending(null);
     setDrawer(null);
     if (params.get("add")) setQuery({ add: null });
@@ -1020,7 +1052,11 @@ export default function Recommendations() {
     }
     if (drawer?.kind !== "edit") return;
     const row = effective(drawer.rowId);
-    if (row && automaticHomeSources.has(row.source.kind)) {
+    if (
+      row &&
+      automaticHomeSources.has(row.source.kind) &&
+      (editingFor != null || (!curated && row.placement.mode !== "hide"))
+    ) {
       updateRow({ ...row, placement: withMode(row.placement, "hide") });
     } else if (editingFor == null) {
       update((p) => removeRow(p, drawer.rowId));
@@ -2181,6 +2217,7 @@ export default function Recommendations() {
         row={drawerRow}
         source={drawerSource}
         isNew={drawer?.kind === "add" && !pending?.onPage}
+        restoring={pending?.restore}
         ctx={{
           pageKey,
           curated,

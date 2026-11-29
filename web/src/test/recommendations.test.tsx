@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { PageDoc, PagePreview, RowPage, SourcesDoc } from "../lib/pages";
-import { calls, renderApp } from "./harness";
+import type { PageDoc, PagePreview, PageRow, RowPage, SourcesDoc } from "../lib/pages";
+import { calls, renderApp, settleUi } from "./harness";
 
 const WAIT = { timeout: 4000 };
 
@@ -195,161 +195,136 @@ describe("Recommendations designer", () => {
   });
 });
 
-const etherRows = [
-  ["discovery.rediscover", "rediscover", "Rediscover"],
-  ["discovery.review.2025", "year-in-review", "Your 2025 in Review"],
-  ["availability.movies", "newly-available-movies", "Newly available movies"],
-  ["availability.episodes", "newly-available-episodes", "Newly available episodes"],
-  ["live", "live", "On Now"],
-  ["watchlist.rwatchlst.coming", "watchlist", "Watchlist coming"],
-] as const;
-
-it.runIf(process.env.ETHER_TEST_ETHER_ROW_FLOW === "1").each([undefined, 2])(
-  "round-trips Ether's Home rows in the console (viewer %s)",
-  async (viewer) => {
-    const watchlist = {
-      id: "rwatchlst",
-      source: { kind: "watchlist", params: { splitByAvailability: "true" } },
-      scope: {},
-      look: {},
-      placement: { mode: "auto", audience: { mode: "everyone" } },
-    } as const;
-    const { fake } = renderApp("/recommendations", {}, (f) => {
-      const fetch = f.fetch;
-      f.fetch = async (input, init) => {
+function automaticHome(
+  kind: string,
+  hubId: string,
+  title: string,
+  viewer?: number,
+  rows: PageRow[] = [],
+) {
+  return renderApp(
+    viewer ? `/recommendations?editing=${viewer}` : "/recommendations",
+    {},
+    (fake) => {
+      const fetch = fake.fetch;
+      fake.fetch = async (input, init) => {
         const response = await fetch(input, init);
         const path = String(input);
-        if (path.endsWith("/pages/home/sources")) {
-          const doc = (await response.json()) as SourcesDoc;
-          for (const [, kind, title] of etherRows) {
-            if (doc.sources.some((source) => source.kind === kind)) continue;
-            doc.sources.push({
-              kind,
-              title,
-              description: "",
-              group: "new",
-              available: true,
-              used: 0,
-              libraries: [],
-              look: {},
-              personal: false,
-            });
-          }
-          return Response.json(doc);
-        }
         if (path.endsWith("/pages/home") && (!init?.method || init.method === "GET")) {
           const doc = (await response.json()) as PageDoc;
-          doc.page.rows.push(watchlist);
-          return Response.json(doc);
+          return Response.json({ ...doc, page: { ...doc.page, rows, variants: [] } });
+        }
+        if (path.endsWith("/pages/home/sources")) {
+          const doc = (await response.json()) as SourcesDoc;
+          return Response.json({
+            ...doc,
+            sources: [
+              {
+                kind,
+                title,
+                description: "",
+                group: "new",
+                available: true,
+                used: 0,
+                libraries: [],
+                look: {},
+                personal: false,
+              },
+            ],
+          });
         }
         if (!path.endsWith("/pages/home/preview")) return response;
+        const { page } = lastPreview(fake);
+        const row = page?.rows.find(
+          (r) =>
+            r.source.kind === kind &&
+            (r.placement.audience.mode === "everyone" ||
+              (viewer !== undefined && r.placement.audience.viewers?.includes(viewer))),
+        );
+        const placement =
+          page?.variants?.find((v) => v.viewer === viewer)?.rows.find((o) => o.row === row?.id)
+            ?.placement ?? row?.placement;
         const preview = (await response.json()) as PagePreview;
-        const draft = lastPreview(f).page;
-        const variant = draft?.variants?.find((v) => v.viewer === viewer);
-        const kinds = new Set<string>(etherRows.map(([, kind]) => kind));
-        preview.rows = (preview.rows ?? []).filter((r) => !kinds.has(r.kind));
-        for (const [hubId, kind, title] of etherRows) {
-          const row =
-            draft?.rows.find((r) => r.source.kind === kind) ??
-            (kind === "watchlist" ? watchlist : undefined);
-          const placement =
-            variant?.rows.find((o) => o.row === row?.id)?.placement ?? row?.placement;
-          if (placement?.mode === "hide") continue;
-          const r = {
-            hubId,
-            kind,
-            title,
-            rowId: row?.id,
-            look: {},
-            present: {},
-            items: [],
-            personal: false,
-          };
-          const shelves =
-            kind === "watchlist"
-              ? [
+        return Response.json({
+          ...preview,
+          picks: [],
+          notShown: [],
+          rows:
+            placement?.mode === "hide"
+              ? []
+              : [
                   {
-                    ...r,
-                    hubId: hubId.replace(/\.coming$/, ".available"),
-                    title: "Watchlist available",
+                    hubId,
+                    kind,
+                    title,
+                    rowId: row?.id,
+                    look: {},
+                    present: {},
+                    items: [],
+                    personal: false,
                   },
-                  r,
-                ]
-              : [r];
-          if (placement?.mode === "pinned")
-            preview.rows.splice((placement.position ?? 1) - 1, 0, ...shelves);
-          else preview.rows.push(...shelves);
-        }
-        return Response.json(preview);
+                ],
+        });
       };
-    });
+    },
+  );
+}
 
-    // The same viewer supplies the personal shelves in both editing scopes.
-    const picker = viewer ? "Editing for" : "Preview as";
-    fireEvent.click(await screen.findByRole("button", { name: picker }, WAIT));
-    fireEvent.click(
-      await screen.findByRole(
-        "menuitemradio",
-        {
-          name: viewer ? /^Just Sam Rivera/ : /^Sam Rivera/,
-        },
-        WAIT,
-      ),
-    );
+async function saveHome(fake: Parameters<typeof calls>[0]): Promise<RowPage> {
+  fireEvent.click(screen.getByRole("button", { name: /Save page/ }));
+  await waitFor(() => expect(calls(fake, "PUT", "/pages/home")).toHaveLength(1), WAIT);
+  return calls(fake, "PUT", "/pages/home")[0]!.body as RowPage;
+}
 
-    const close = async (drawer: HTMLElement) => {
-      fireEvent.click(within(drawer).getByText("Close", { selector: "button" }));
-      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
-    };
-    const edit = async (title: string) => {
-      fireEvent.click(await screen.findByRole("button", { name: `Edit ${title}` }, WAIT));
-      const drawer = await screen.findByRole("dialog", {}, WAIT);
-      expect(within(drawer).getByRole("tab", { name: "Settings" })).toBeInTheDocument();
-      expect(within(drawer).getByRole("button", { name: "Remove from page" })).toBeInTheDocument();
-      return drawer;
-    };
+it("saves a re-added automatic row using the hidden row's ID", async () => {
+  const title = "Newly available movies";
+  const kind = "newly-available-movies";
+  const { fake } = automaticHome(kind, "availability.movies", title);
+  fireEvent.click(await screen.findByLabelText(`Edit ${title}`, {}, WAIT));
+  const drawer = screen.getByRole("dialog");
+  fireEvent.click(within(drawer).getByRole("button", { name: "Remove from page" }));
+  await waitFor(() => expect(lastPreview(fake).page?.rows[0]?.placement.mode).toBe("hide"), WAIT);
+  const hidden = lastPreview(fake).page!.rows[0]!;
+  await settleUi(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    const expectPlacement = (kind: string, mode: string, position?: number) =>
-      waitFor(() => {
-        const request = lastPreview(fake);
-        expect(request.viewer).toBe(2);
-        const row = request.page?.rows.find((r) => r.source.kind === kind);
-        const expected = position === undefined ? { mode } : { mode, position };
-        expect(row).toBeDefined();
-        if (viewer) {
-          expect(row?.placement.mode).toBe("auto");
-          const variant = request.page?.variants?.find((v) => v.viewer === viewer);
-          expect(variant?.rows.find((o) => o.row === row?.id)?.placement).toMatchObject(expected);
-        } else {
-          expect(row?.placement).toMatchObject(expected);
-        }
-      }, WAIT);
+  fireEvent.click(screen.getByLabelText("Add a row at position 1"));
+  fireEvent.click(await screen.findByRole("button", { name: title }, WAIT));
+  fireEvent.click(screen.getByRole("button", { name: "Add to page" }));
+  await settleUi(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    for (const [, kind, title] of etherRows) {
-      await close(await edit(title));
-      const pin = await screen.findByRole("button", { name: `Pin ${title} here` }, WAIT);
-      const region = pin.closest("section")!;
-      const position = Number(region.getAttribute("aria-label")?.match(/^#(\d+):/)?.[1]);
-      expect(position).toBeGreaterThan(0);
-      fireEvent.click(pin);
-      await expectPlacement(kind, "pinned", kind === "watchlist" ? position - 1 : position);
-      const drawer = await edit(title);
-      const remove = within(drawer).getByRole("button", { name: "Remove from page" });
-      fireEvent.click(within(drawer).getByRole("radio", { name: "Auto" }));
-      await expectPlacement(kind, "auto");
-      if (kind === "rediscover") fireEvent.click(remove);
-      else {
-        await close(drawer);
-        fireEvent.click(screen.getByRole("button", { name: `Hide ${title}` }));
-      }
-      await expectPlacement(kind, "hide");
-      await waitFor(() => {
-        expect(screen.queryByRole("button", { name: `Hide ${title}` })).toBeNull();
-        if (kind === "watchlist") {
-          expect(screen.queryByRole("button", { name: "Hide Watchlist available" })).toBeNull();
-        }
-      }, WAIT);
-    }
-  },
-  30000,
-);
+  const saved = await saveHome(fake);
+  expect(saved.rows).toHaveLength(1);
+  expect(saved.rows[0]).toMatchObject({
+    id: hidden.id,
+    source: { kind },
+    placement: { mode: "pinned" },
+  });
+});
+
+it("saves a viewer's automatic Watchlist change without adding a row for another viewer", async () => {
+  const other: PageRow = {
+    id: "rwatchlst",
+    source: { kind: "watchlist" },
+    scope: {},
+    look: {},
+    placement: { mode: "show", audience: { mode: "only", viewers: [1] } },
+  };
+  const { fake } = automaticHome("watchlist", "watchlist.saved", "Watchlist", 2, [other]);
+  fireEvent.click(await screen.findByLabelText("Hide Watchlist", {}, WAIT));
+
+  const saved = await saveHome(fake);
+  expect(saved.rows).toHaveLength(2);
+  expect(saved.rows[0]).toEqual(other);
+  const base = saved.rows[1]!;
+  const audience = { mode: "only", viewers: [2] };
+  expect(base).toMatchObject({
+    source: { kind: "watchlist" },
+    placement: { mode: "auto", audience },
+  });
+  expect(saved.variants).toEqual([
+    expect.objectContaining({
+      viewer: 2,
+      rows: [expect.objectContaining({ row: base.id, placement: { mode: "hide", audience } })],
+    }),
+  ]);
+});

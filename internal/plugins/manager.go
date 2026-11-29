@@ -72,7 +72,7 @@ type Backends struct {
 
 	// PeekUsenetCheck returns a cached shared Usenet verdict by keyless NZB URL
 	// before admitting a background check against the plugin's daily allowance.
-	PeekUsenetCheck func(q core.SourceQuery) (core.SourceCandidate, bool)
+	PeekUsenetCheck func(pluginID string, q core.SourceQuery) (core.SourceCandidate, bool)
 	// AdmitBackgroundUsenetCheck admits one background usenet_check candidate
 	// check against the plugin's daily allowance in availability_budget.
 	AdmitBackgroundUsenetCheck func(ctx context.Context, pluginID string) (outCtx context.Context, refund func(), resetAt time.Time, err error)

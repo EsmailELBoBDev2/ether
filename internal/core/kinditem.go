@@ -535,6 +535,9 @@ type SourceQuery struct {
 	// back for release_files or usenet_check, so an NZB or torrent link is
 	// resolved through its originating indexer.
 	Candidate *SourceCandidate `json:"candidate,omitempty"`
+	// Probe asks usenet_check to read container facts after the article check
+	// passes, using the candidate's fileIndex when present.
+	Probe bool `json:"probe,omitempty"`
 	// FileCount optionally hints how many files a torrent contains when Ether
 	// has not seen its file list yet (e.g. a magnet for a large collection),
 	// so zip-only debrid caches are checked via cached-only add.
@@ -762,6 +765,11 @@ type UsenetCheckResult struct {
 	// CheckedAt is the Unix timestamp (seconds) when this verdict or
 	// playback failure was recorded.
 	CheckedAt int64 `json:"checkedAt,omitempty"`
+	// Probe contains the measured container facts when requested and available.
+	Probe *MediaProbeResult `json:"probe,omitempty"`
+	// ProbeError reports "budget_exhausted", "timeout", or "unavailable"
+	// when a requested probe could not complete after an available verdict.
+	ProbeError string `json:"probeError,omitempty"`
 }
 
 // ReleaseFile is one file inside a candidate release, as returned by a

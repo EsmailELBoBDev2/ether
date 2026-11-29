@@ -119,7 +119,8 @@ func (r *release) ensurePlanWithCandidate(ctx context.Context, prio core.Priorit
 	if r.planErr != nil {
 		return nil, r.planErr
 	}
-	b := &builder{e: r.e, rel: r, prio: prio, fo: fetchOpts{cacheID: cacheID}, candidateReady: ready}
+	probeOnly := ctx.Value(probeOpenKey{}) == true
+	b := &builder{e: r.e, rel: r, prio: prio, fo: fetchOpts{cacheID: cacheID, noRepair: probeOnly}, candidateReady: ready}
 	if r.saved != nil {
 		p, err := b.restore(ctx, r.saved)
 		if err != nil {
@@ -132,8 +133,11 @@ func (r *release) ensurePlanWithCandidate(ctx context.Context, prio core.Priorit
 		r.saved = nil
 	}
 	p, err := b.build(ctx)
+	if probeOnly && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
-		if IsRejection(err) && ctx.Err() == nil {
+		if IsRejection(err) && ctx.Err() == nil && !probeOnly {
 			r.planErr = err
 		}
 		return nil, err

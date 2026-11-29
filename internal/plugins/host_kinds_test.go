@@ -1379,7 +1379,7 @@ func TestHostUsenetCheckBackgroundPermissionAllowanceAndRevocation(t *testing.T)
 	var backendCalls int
 
 	env.m.SetKindBackends(KindBackends{
-		PeekUsenetCheck: func(q core.SourceQuery) (core.SourceCandidate, bool) {
+		PeekUsenetCheck: func(_ string, q core.SourceQuery) (core.SourceCandidate, bool) {
 			if q.NZBURL == cachedURL {
 				return core.SourceCandidate{
 					NZBURL: cachedURL,

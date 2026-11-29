@@ -3,6 +3,8 @@
  * Mirrors internal/plugins/contract.go and internal/viewspec.
  */
 
+import type { MediaProbeResult } from "./host.ts";
+
 export type MaybePromise<T> = T | Promise<T>;
 
 export type PluginKind =
@@ -1191,6 +1193,8 @@ export interface SourceQuery {
   nzbIdentity?: NZBIdentity;
   /** A candidate from indexer_search handed back for release_files or usenet_check, so an NZB or torrent link is resolved through its indexer. */
   candidate?: SourceCandidate;
+  /** Read container facts after usenet_check passes, using candidate.fileIndex when present. */
+  probe?: boolean;
   /** Optional torrent file count hint for release_files or debrid_acquire when passing a magnet or infoHash without a file list. */
   fileCount?: number;
 }
@@ -1266,6 +1270,10 @@ export interface UsenetCheckResult {
   reason?: string;
   /** Unix timestamp (seconds) when this verdict or playback failure was recorded. */
   checkedAt?: number;
+  /** Measured container facts when requested and available. */
+  probe?: MediaProbeResult;
+  /** Why the requested probe could not complete after a passing article check. */
+  probeError?: "budget_exhausted" | "timeout" | "unavailable";
 }
 
 /** One file inside a candidate release, from a release_files query. Index is the order Ether's file selection counts. */

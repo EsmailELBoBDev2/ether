@@ -71,6 +71,21 @@ type source struct {
 	meter deliveryMeter // network delivery for this source (delivery.go)
 }
 
+// probeSource confines even plain ReaderAt calls (for example, archive
+// inspection) to the probe's lifetime and the no-read-ahead lane.
+type probeSource struct {
+	*source
+	ctx context.Context
+}
+
+func (s *probeSource) ReadAt(p []byte, off int64) (int, error) {
+	return s.ReadAtContext(s.ctx, p, off)
+}
+
+func (s *probeSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	return s.ReadAtPrefetchContext(ctx, p, off)
+}
+
 func newSource(e *Engine, rel *release, p *plan, releaseID string) *source {
 
 	ctx, cancel := context.WithCancel(e.ctx)
@@ -224,6 +239,9 @@ func (s *source) readAtPriority(parent context.Context, p []byte, off int64, pri
 }
 
 func (s *source) readAtWithPriority(parent context.Context, p []byte, off int64, ahead bool, prio core.Priority) (int, error) {
+	if s.fo.noRepair {
+		parent = context.WithValue(parent, healthWorkKey{}, true)
+	}
 	if off < 0 {
 		return 0, fmt.Errorf("stream: negative offset %d", off)
 	}

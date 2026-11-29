@@ -2609,22 +2609,8 @@ func (r *KindResolver) ResolveSources(ctx context.Context, pluginID string, q co
 		return cloneSourceCandidates(cands), nil
 
 	case "usenet_check":
-		cand := core.SourceCandidate{
-			NZBURL: strings.TrimSpace(q.NZBURL),
-			NZBRef: strings.TrimSpace(q.NZBRef),
-		}
-		if q.Candidate != nil {
-			cand = *q.Candidate
-			if q.NZBRef != "" {
-				cand.NZBRef = strings.TrimSpace(q.NZBRef)
-			}
-			cand.NZBURL = strings.TrimSpace(cand.NZBURL)
-			if strings.TrimSpace(q.NZBURL) != "" {
-				cand.NZBURL = strings.TrimSpace(q.NZBURL)
-			}
-		}
-		cand = r.stripCandidateAuth(cand)
-		res, err := r.checkUsenetCandidate(ctx, cand)
+		cand := r.stripCandidateAuth(usenetCheckCandidate(q))
+		res, err := r.checkUsenetCandidate(ctx, pluginID, cand, q.Probe)
 		if err != nil {
 			return nil, err
 		}

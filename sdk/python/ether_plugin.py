@@ -4283,6 +4283,8 @@ class UsenetCheckResult(TypedDict, total=False):
     playbackFailed: bool
     reason: str
     checkedAt: int
+    probe: MediaProbeResult
+    probeError: Literal["budget_exhausted", "timeout", "unavailable"]
 
 
 class ReleaseFile(TypedDict, total=False):
@@ -4408,6 +4410,7 @@ class SourceQuery(TypedDict, total=False):
     torrentRef: str
     nzbIdentity: NZBIdentity
     candidate: SourceCandidate
+    probe: bool
     fileCount: int
 
 

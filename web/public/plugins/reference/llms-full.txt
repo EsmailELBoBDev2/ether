@@ -1579,7 +1579,7 @@ plugin that declares `source.search`.
 `ResolveSources({kind: "usenet_check", candidate})` (or `nzbRef`) checks an
 NZB's article availability before your resolver offers it, returning a single
 candidate with `usenetCheck: {available, checked, missing, cached?,
-playbackFailed?, reason?, checkedAt?}`:
+playbackFailed?, reason?, checkedAt?, probe?, probeError?}`:
 
 - **Bounded & playback-safe:** runs Ether's sampled, bounded STAT/BODY check
   (capped at 32 articles per NZB, regardless of file or segment count) at
@@ -1598,8 +1598,21 @@ playbackFailed?, reason?, checkedAt?}`:
   record `playbackFailed: true` and `available: false` and are never
   overwritten by a sampled check while live. Transient provider or indexer
   errors are not cached as unavailable.
+- **Optional container facts (`probe: true`):** after a passing check, Ether
+  uses the same NZB and background NNTP pool to read the selected file's
+  container metadata. Pass `candidate.fileIndex` to select a file, or omit it
+  to probe the default playable file. Use the same selection on the
+  playable source to reuse the durable `release_probes` entry during duration
+  verification. The verdict's `probe` object contains `durationSec`,
+  `container`, `width`, `height`, and `sizeBytes`. Ether bounds the
+  probe at 10 seconds and 32 MiB of NNTP downloads, including file layout
+  reads. Background reads share the daily verification byte allowance.
+  If a passing check leaves too little allowance, `probeError` is
+  `budget_exhausted` and `available` stays true. Other probe failures report
+  `timeout` or `unavailable`. A cached article verdict and cached probe
+  facts can be returned without spending allowance.
 - **On-demand viewer calls (`permissions.sources: "search"` or `"acquire"`):**
-  never count against the daily background allowance; bounded only by the
+  never count against the daily background allowance. Calls are subject to the
   per-plugin burst limit (`20` checks per minute; excess calls fail with
   `rate_limited` / HTTP 429 carrying `retryAfterSec` / `retryAt` /
   `Retry-After`).
@@ -1611,8 +1624,8 @@ playbackFailed?, reason?, checkedAt?}`:
   candidate checks per UTC day per plugin, configurable under
   **Sources › Indexers › Daily budgets**; `0` disables background checks) using
   Ether's `availability` admission machinery and foreground indexer reserve.
-  Cached verdict hits do not consume the daily allowance. Once spent, further
-  uncached background checks answer `rate_limited` (HTTP 429) with
+  Cached verdict hits skip admission unless a requested probe still needs to
+  run. Once spent, further uncached background checks answer `rate_limited` (HTTP 429) with
   `retryAfterSec`, `retryAt` (next UTC midnight), and `Retry-After`.
 
 ### Multi-file items (`hints.parts` and resolve-time `parts`)
@@ -3382,6 +3395,7 @@ type KindMatchResponse struct {
 | `nzbRef` | `string` | may be omitted (see validation for conditions) |  |
 | `nzbIdentity` | `*NZBIdentity` | may be omitted (see validation for conditions) |  |
 | `candidate` | `*SourceCandidate` | may be omitted (see validation for conditions) | Candidate carries a candidate previously returned by indexer_search back for release_files or usenet_check, so an NZB or torrent link is resolved through its originating indexer. |
+| `probe` | `bool` | may be omitted (see validation for conditions) | Probe asks usenet_check to read container facts after the article check passes, using the candidate's fileIndex when present. |
 | `fileCount` | `int` | may be omitted (see validation for conditions) | FileCount optionally hints how many files a torrent contains when Ether has not seen its file list yet (e.g. a magnet for a large collection), so zip-only debrid caches are checked via cached-only add. |
 | `stream` | `bool` | may be omitted (see validation for conditions) | Stream, when true on indexer_search, starts the indexer fan-out and returns immediately with a searchId handle to poll via indexer_search_results or stop via indexer_search_cancel. |
 | `searchId` | `string` | may be omitted (see validation for conditions) | SearchID identifies a streaming search started by indexer_search with stream:true; required on indexer_search_results and indexer_search_cancel. |
@@ -3428,6 +3442,9 @@ type SourceQuery struct {
 	// back for release_files or usenet_check, so an NZB or torrent link is
 	// resolved through its originating indexer.
 	Candidate *SourceCandidate `json:"candidate,omitempty"`
+	// Probe asks usenet_check to read container facts after the article check
+	// passes, using the candidate's fileIndex when present.
+	Probe bool `json:"probe,omitempty"`
 	// FileCount optionally hints how many files a torrent contains when Ether
 	// has not seen its file list yet (e.g. a magnet for a large collection),
 	// so zip-only debrid caches are checked via cached-only add.
@@ -3726,6 +3743,8 @@ type ReleaseMember struct {
 | `playbackFailed` | `bool` | may be omitted (see validation for conditions) | PlaybackFailed is true when a previous real playback attempt against this NZB failed with an article or release error (such as missing or corrupt articles), overriding or pre-empting any sampled check. |
 | `reason` | `string` | may be omitted (see validation for conditions) | Reason carries a short diagnostic code when Available is false (e.g. "articles_missing", "playback_article_missing", "playback_article_corrupt", "playback_release_rejected"). |
 | `checkedAt` | `int64` | may be omitted (see validation for conditions) | CheckedAt is the Unix timestamp (seconds) when this verdict or playback failure was recorded. |
+| `probe` | `*MediaProbeResult` | may be omitted (see validation for conditions) | Probe contains the measured container facts when requested and available. |
+| `probeError` | `string` | may be omitted (see validation for conditions) | ProbeError reports "budget_exhausted", "timeout", or "unavailable" when a requested probe could not complete after an available verdict. |
 
 
 ## Source: internal/core/kinditem.go#UsenetCheckResult
@@ -3752,6 +3771,11 @@ type UsenetCheckResult struct {
 	// CheckedAt is the Unix timestamp (seconds) when this verdict or
 	// playback failure was recorded.
 	CheckedAt int64 `json:"checkedAt,omitempty"`
+	// Probe contains the measured container facts when requested and available.
+	Probe *MediaProbeResult `json:"probe,omitempty"`
+	// ProbeError reports "budget_exhausted", "timeout", or "unavailable"
+	// when a requested probe could not complete after an available verdict.
+	ProbeError string `json:"probeError,omitempty"`
 }
 ``````
 
@@ -19506,7 +19530,7 @@ type KindBackends struct {
 
 	// PeekUsenetCheck returns a cached shared Usenet verdict by keyless NZB URL
 	// before admitting a background check against the plugin's daily allowance.
-	PeekUsenetCheck func(q core.SourceQuery) (core.SourceCandidate, bool)
+	PeekUsenetCheck func(pluginID string, q core.SourceQuery) (core.SourceCandidate, bool)
 	// AdmitBackgroundUsenetCheck reserves one background usenet_check candidate
 	// check against the plugin's daily allowance in availability_budget.
 	AdmitBackgroundUsenetCheck func(ctx context.Context, pluginID string) (outCtx context.Context, refund func(), resetAt time.Time, err error)
@@ -20530,7 +20554,7 @@ func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery)
 			// Reuse a live verdict from the shared cache before spending the
 			// plugin's daily background allowance.
 			if q.Kind == "usenet_check" && backends.PeekUsenetCheck != nil {
-				if cand, ok := backends.PeekUsenetCheck(q); ok {
+				if cand, ok := backends.PeekUsenetCheck(h.plugin, q); ok {
 					return core.SourceResolveResult{Candidates: []core.SourceCandidate{pluginSourceCandidate(cand)}}, nil
 				}
 			}
@@ -20541,6 +20565,17 @@ func (h *host) ResolveSourcesWithResult(ctx context.Context, q core.SourceQuery)
 			callCtx, refundCheck, resetAt, admitErr = backends.AdmitBackgroundUsenetCheck(ctx, h.plugin)
 			if admitErr != nil {
 				if errors.Is(admitErr, core.ErrBudgetExhausted) {
+					if q.Kind == "usenet_check" && q.Probe && backends.PeekUsenetCheck != nil {
+						q.Probe = false
+						if cand, ok := backends.PeekUsenetCheck(h.plugin, q); ok && cand.UsenetCheck != nil {
+							verdict := *cand.UsenetCheck
+							if verdict.Available {
+								verdict.ProbeError = "budget_exhausted"
+							}
+							cand.UsenetCheck = &verdict
+							return core.SourceResolveResult{Candidates: []core.SourceCandidate{pluginSourceCandidate(cand)}}, nil
+						}
+					}
 					return core.SourceResolveResult{}, h.m.rateLimitError(
 						"background usenet_check daily allowance exhausted",
 						resetAt,
@@ -60929,6 +60964,7 @@ type KindChangesRequest struct {
 | `torrentRef` | `string` | may be omitted (see validation for conditions) |  |
 | `nzbIdentity` | `*NZBIdentity` | may be omitted (see validation for conditions) |  |
 | `candidate` | `*SourceCandidate` | may be omitted (see validation for conditions) | Candidate carries an indexer_search candidate back for release_files or usenet_check. |
+| `probe` | `bool` | may be omitted (see validation for conditions) | Probe asks usenet_check to read container facts after the article check passes, using the candidate's fileIndex when present. |
 | `fileCount` | `int` | may be omitted (see validation for conditions) | FileCount optionally hints how many files a torrent contains when passing a magnet or infoHash without a file list (e.g. large collection torrents held as zip-only caches on TorBox). |
 
 
@@ -60998,6 +61034,9 @@ type SourceQuery struct {
 	// Candidate carries an indexer_search candidate back for release_files
 	// or usenet_check.
 	Candidate *SourceCandidate `json:"candidate,omitempty"`
+	// Probe asks usenet_check to read container facts after the article check
+	// passes, using the candidate's fileIndex when present.
+	Probe bool `json:"probe,omitempty"`
 	// FileCount optionally hints how many files a torrent contains when passing
 	// a magnet or infoHash without a file list (e.g. large collection torrents
 	// held as zip-only caches on TorBox).
@@ -61244,6 +61283,8 @@ type ReleaseMember struct {
 | `playbackFailed` | `bool` | may be omitted (see validation for conditions) | PlaybackFailed is true when a prior real playback attempt against this NZB failed with an article or release error. |
 | `reason` | `string` | may be omitted (see validation for conditions) | Reason carries a short diagnostic code when Available is false. |
 | `checkedAt` | `int64` | may be omitted (see validation for conditions) | CheckedAt is the Unix timestamp (seconds) when this verdict or playback failure was recorded. |
+| `probe` | `*MediaProbeResult` | may be omitted (see validation for conditions) | Probe contains the measured container facts when requested and available. |
+| `probeError` | `string` | may be omitted (see validation for conditions) | ProbeError reports "budget_exhausted", "timeout", or "unavailable" when a requested probe could not complete after an available verdict. |
 
 
 ## Source: sdk/go/kinds.go#UsenetCheckResult
@@ -61267,6 +61308,11 @@ type UsenetCheckResult struct {
 	// CheckedAt is the Unix timestamp (seconds) when this verdict or
 	// playback failure was recorded.
 	CheckedAt int64 `json:"checkedAt,omitempty"`
+	// Probe contains the measured container facts when requested and available.
+	Probe *MediaProbeResult `json:"probe,omitempty"`
+	// ProbeError reports "budget_exhausted", "timeout", or "unavailable"
+	// when a requested probe could not complete after an available verdict.
+	ProbeError string `json:"probeError,omitempty"`
 }
 ``````
 
@@ -75576,6 +75622,8 @@ class UsenetCheckResult(TypedDict, total=False):
     playbackFailed: bool
     reason: str
     checkedAt: int
+    probe: MediaProbeResult
+    probeError: Literal["budget_exhausted", "timeout", "unavailable"]
 
 
 class ReleaseFile(TypedDict, total=False):
@@ -75701,6 +75749,7 @@ class SourceQuery(TypedDict, total=False):
     torrentRef: str
     nzbIdentity: NZBIdentity
     candidate: SourceCandidate
+    probe: bool
     fileCount: int
 
 
@@ -81781,6 +81830,8 @@ export function createConditionTemplate(opts: TemplateOptions): PluginDefinition
  * Mirrors internal/plugins/contract.go and internal/viewspec.
  */
 
+import type { MediaProbeResult } from "./host.ts";
+
 export type MaybePromise<T> = T | Promise<T>;
 
 export type PluginKind =
@@ -82969,6 +83020,8 @@ export interface SourceQuery {
   nzbIdentity?: NZBIdentity;
   /** A candidate from indexer_search handed back for release_files or usenet_check, so an NZB or torrent link is resolved through its indexer. */
   candidate?: SourceCandidate;
+  /** Read container facts after usenet_check passes, using candidate.fileIndex when present. */
+  probe?: boolean;
   /** Optional torrent file count hint for release_files or debrid_acquire when passing a magnet or infoHash without a file list. */
   fileCount?: number;
 }
@@ -83044,6 +83097,10 @@ export interface UsenetCheckResult {
   reason?: string;
   /** Unix timestamp (seconds) when this verdict or playback failure was recorded. */
   checkedAt?: number;
+  /** Measured container facts when requested and available. */
+  probe?: MediaProbeResult;
+  /** Why the requested probe could not complete after a passing article check. */
+  probeError?: "budget_exhausted" | "timeout" | "unavailable";
 }
 
 /** One file inside a candidate release, from a release_files query. Index is the order Ether's file selection counts. */

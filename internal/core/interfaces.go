@@ -936,6 +936,11 @@ type CompressedZipMemberSource interface {
 	CompressedZipMember() (name string, method uint16, uncompressedSize int64, expectedCRC32 uint32)
 }
 
+// NZBProbeOpener opens an NZB at background priority for bounded metadata reads.
+type NZBProbeOpener interface {
+	OpenForProbe(ctx context.Context, releaseID string, nzbData []byte) (MediaSource, error)
+}
+
 type Engine interface {
 	// Open builds the byte-offset index for the main video file of an NZB.
 	Open(ctx context.Context, releaseID string, nzb []byte) (MediaSource, error)

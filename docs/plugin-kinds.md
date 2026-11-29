@@ -730,7 +730,7 @@ plugin that declares `source.search`.
 `ResolveSources({kind: "usenet_check", candidate})` (or `nzbRef`) checks an
 NZB's article availability before your resolver offers it, returning a single
 candidate with `usenetCheck: {available, checked, missing, cached?,
-playbackFailed?, reason?, checkedAt?}`:
+playbackFailed?, reason?, checkedAt?, probe?, probeError?}`:
 
 - **Bounded & playback-safe:** runs Ether's sampled, bounded STAT/BODY check
   (capped at 32 articles per NZB, regardless of file or segment count) at
@@ -749,8 +749,21 @@ playbackFailed?, reason?, checkedAt?}`:
   record `playbackFailed: true` and `available: false` and are never
   overwritten by a sampled check while live. Transient provider or indexer
   errors are not cached as unavailable.
+- **Optional container facts (`probe: true`):** after a passing check, Ether
+  uses the same NZB and background NNTP pool to read the selected file's
+  container metadata. Pass `candidate.fileIndex` to select a file, or omit it
+  to probe the default playable file. Use the same selection on the
+  playable source to reuse the durable `release_probes` entry during duration
+  verification. The verdict's `probe` object contains `durationSec`,
+  `container`, `width`, `height`, and `sizeBytes`. Ether bounds the
+  probe at 10 seconds and 32 MiB of NNTP downloads, including file layout
+  reads. Background reads share the daily verification byte allowance.
+  If a passing check leaves too little allowance, `probeError` is
+  `budget_exhausted` and `available` stays true. Other probe failures report
+  `timeout` or `unavailable`. A cached article verdict and cached probe
+  facts can be returned without spending allowance.
 - **On-demand viewer calls (`permissions.sources: "search"` or `"acquire"`):**
-  never count against the daily background allowance; bounded only by the
+  never count against the daily background allowance. Calls are subject to the
   per-plugin burst limit (`20` checks per minute; excess calls fail with
   `rate_limited` / HTTP 429 carrying `retryAfterSec` / `retryAt` /
   `Retry-After`).
@@ -762,8 +775,8 @@ playbackFailed?, reason?, checkedAt?}`:
   candidate checks per UTC day per plugin, configurable under
   **Sources › Indexers › Daily budgets**; `0` disables background checks) using
   Ether's `availability` admission machinery and foreground indexer reserve.
-  Cached verdict hits do not consume the daily allowance. Once spent, further
-  uncached background checks answer `rate_limited` (HTTP 429) with
+  Cached verdict hits skip admission unless a requested probe still needs to
+  run. Once spent, further uncached background checks answer `rate_limited` (HTTP 429) with
   `retryAfterSec`, `retryAt` (next UTC midnight), and `Retry-After`.
 
 ### Multi-file items (`hints.parts` and resolve-time `parts`)

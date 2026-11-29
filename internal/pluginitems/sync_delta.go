@@ -177,12 +177,19 @@ UPDATE plugin_sync_state SET delta_end=?, delta_cursor=? WHERE plugin_id=? AND k
 func (s *Service) applyStagedDelta(ctx context.Context, kind KindRecord, end int, res *SyncResult) error {
 	isSQLite := store.DialectOf(s.db) == store.SQLite
 	leafLevels := kind.Decl.LeafLevels()
+	levelCount := len(kind.Decl.Levels)
 	for {
 		var position int
 		var payload string
 		err := s.db.QueryRowContext(ctx, `
 SELECT position, payload FROM plugin_delta_pages WHERE plugin_id=? AND kind_key=? AND position<?
 ORDER BY position LIMIT 1`, kind.PluginID, kind.KindKey, end).Scan(&position, &payload)
+		if errors.Is(err, sql.ErrNoRows) {
+			_, err := s.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				return finishStagedDelta(ctx, tx, kind)
+			})
+			return err
+		}
 		if err != nil {
 			return err
 		}
@@ -197,16 +204,13 @@ ORDER BY position LIMIT 1`, kind.PluginID, kind.KindKey, end).Scan(&position, &p
 			}
 			res.Upserted += stats.Accepted
 		} else {
-			targets, err := loadDeleteTargets(ctx, s.db, isSQLite, op.Deletes, 1, nil)
+			// Live writes between passes can attach new descendants to a
+			// journaled deletion. Collect them again under the kind lock.
+			targets, err := loadDeleteTargets(ctx, s.db, isSQLite, op.Deletes, levelCount, leafLevels)
 			if err != nil {
 				return err
 			}
-			ordered := make([]deleteTarget, 0, len(targets))
-			for _, ref := range op.Deletes {
-				if target, ok := targets[ref]; ok {
-					ordered = append(ordered, target)
-				}
-			}
+			ordered := orderDeleteTargets(targets, levelCount)
 			if err := s.writeChunks(ctx, len(ordered), func(start, end int) (time.Duration, error) {
 				return s.writeDeleteChunk(ctx, kind, ordered[start:end], isSQLite, leafLevels, false, func(ctx context.Context, tx *sql.Tx) error {
 					_, err := s.bumpKindSyncStateTx(ctx, tx, kind.PluginID, kind.KindKey, kind.LibraryID, s.now().Unix(), false)
@@ -226,10 +230,7 @@ ORDER BY position LIMIT 1`, kind.PluginID, kind.KindKey, end).Scan(&position, &p
 			if !last {
 				return nil
 			}
-			_, err := tx.ExecContext(ctx, `
-UPDATE plugin_sync_state SET cursor=CASE WHEN delta_cursor='' THEN cursor ELSE delta_cursor END,
-delta_end=0, delta_cursor='' WHERE plugin_id=? AND kind_key=?`, kind.PluginID, kind.KindKey)
-			return err
+			return finishStagedDelta(ctx, tx, kind)
 		})
 		if err != nil || last {
 			return err
@@ -238,6 +239,13 @@ delta_end=0, delta_cursor='' WHERE plugin_id=? AND kind_key=?`, kind.PluginID, k
 			return err
 		}
 	}
+}
+
+func finishStagedDelta(ctx context.Context, tx *sql.Tx, kind KindRecord) error {
+	_, err := tx.ExecContext(ctx, `
+UPDATE plugin_sync_state SET cursor=CASE WHEN delta_cursor='' THEN cursor ELSE delta_cursor END,
+delta_end=0, delta_cursor='' WHERE plugin_id=? AND kind_key=?`, kind.PluginID, kind.KindKey)
+	return err
 }
 
 func (s *Service) resumeStagedDelta(ctx context.Context, kind KindRecord, res *SyncResult) (bool, error) {
@@ -250,34 +258,47 @@ func (s *Service) resumeStagedDelta(ctx context.Context, kind KindRecord, res *S
 		return true, err
 	}
 	if end == 0 {
-		err := s.clearDeltaJournal(ctx, kind)
+		err := s.clearDeltaJournal(ctx, kind, false)
 		return err != nil, err
 	}
 	return true, s.applyStagedDelta(ctx, kind, end, res)
 }
 
 // Discard an unpublished pass or one superseded by a declaration rebuild.
+// Unpublish a superseded pass in the same transaction as the first removal.
 // Positions may contain full plugin pages, so delete one row per write.
-func (s *Service) clearDeltaJournal(ctx context.Context, kind KindRecord) error {
+func (s *Service) clearDeltaJournal(ctx context.Context, kind KindRecord, unpublish bool) error {
 	for {
 		var position int
 		err := s.db.QueryRowContext(ctx, `
 SELECT position FROM plugin_delta_pages WHERE plugin_id=? AND kind_key=?
 ORDER BY position LIMIT 1`, kind.PluginID, kind.KindKey).Scan(&position)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		empty := errors.Is(err, sql.ErrNoRows)
+		if empty {
+			if !unpublish {
+				return nil
+			}
+		} else if err != nil {
 			return err
 		}
 		_, err = s.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			if unpublish {
+				if _, err := tx.ExecContext(ctx, `
+UPDATE plugin_sync_state SET delta_end=0, delta_cursor='' WHERE plugin_id=? AND kind_key=?`, kind.PluginID, kind.KindKey); err != nil {
+					return err
+				}
+			}
+			if empty {
+				return nil
+			}
 			_, err := tx.ExecContext(ctx, `DELETE FROM plugin_delta_pages WHERE plugin_id=? AND kind_key=? AND position=?`,
 				kind.PluginID, kind.KindKey, position)
 			return err
 		})
-		if err != nil {
+		if err != nil || empty {
 			return err
 		}
+		unpublish = false
 		if err := s.betweenWriteChunks(ctx); err != nil {
 			return err
 		}

@@ -291,6 +291,26 @@ func (m *Manager) AllowNetworkHost(ctx context.Context, pluginID, hostName strin
 	return false
 }
 
+// AuthorizeLiveStreamURL checks current grants and selects guarded egress
+// for native plugins. Plain Stremio add-ons use their existing playback path.
+func (m *Manager) AuthorizeLiveStreamURL(ctx context.Context, pluginID string, u *url.URL) (context.Context, bool, error) {
+	h := &host{m: m, plugin: pluginID}
+	r, g, err := h.record(ctx)
+	if err != nil {
+		return ctx, false, err
+	}
+	if r.Manifest.SpeaksStremio() {
+		return ctx, false, nil
+	}
+	if u == nil || u.User != nil || r.Manifest.Ether == nil ||
+		m.CheckIndexerNetwork(u.Hostname()) != nil || g.revoked("network") ||
+		!(networkAllowedURL(r.Manifest.Ether.Permissions.Network, u) || g.allowsLocalURL(u) ||
+			(DeclaresOperatorHosts(r.Manifest) && g.allowsOperatorURL(u))) {
+		return ctx, false, ErrPermissionDenied
+	}
+	return safefetch.WithTrustedHosts(ctx, trustedFetchHosts(r.Manifest, g)), true, nil
+}
+
 // hostAllowed matches a host against the manifest network list.
 func hostAllowed(patterns []string, host string) bool {
 	host = strings.ToLower(host)

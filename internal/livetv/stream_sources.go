@@ -461,18 +461,21 @@ func (s *Service) expandChannelForTune(ctx context.Context, c Channel) (Channel,
 // URLs return directly; plugin:// inputs delegate to the installed stream
 // opener under its Open deadline.
 func (s *Service) ResolveStreamSource(ctx context.Context, c Channel, src StreamSource) (string, http.Header, error) {
-	effSourceID := src.AuthSourceID
-	if effSourceID == "" {
-		effSourceID = c.SourceID
-	}
-	if !s.channelSourceEnabled(ctx, effSourceID) {
+	if !s.channelSourceEnabled(ctx, streamSourceOwner(c, src)) {
 		return "", nil, core.ErrNotAvailable
+	}
+	policy, err := s.streamPolicy(ctx, c, src)
+	if err != nil {
+		return "", nil, err
 	}
 	headers, err := s.upstreamHeaders(ctx, c, src)
 	if err != nil {
 		return "", nil, err
 	}
 	if !strings.HasPrefix(src.URL, "plugin://") {
+		if err := policy.checkRaw(ctx, src.URL); err != nil {
+			return "", nil, err
+		}
 		return src.URL, headers, nil
 	}
 	r := s.kindRegistry()
@@ -489,12 +492,122 @@ func (s *Service) ResolveStreamSource(ctx context.Context, c Channel, src Stream
 	if !validHTTP(resolved) {
 		return "", nil, core.ErrNotAvailable
 	}
+	if err := policy.checkRaw(ctx, resolved); err != nil {
+		return "", nil, err
+	}
 	for k, vals := range extra {
 		for _, v := range vals {
 			headers.Add(k, v)
 		}
 	}
 	return resolved, headers, nil
+}
+
+var errStreamDestination = fmt.Errorf("%w: stream destination is outside the plugin's network grants", core.ErrNotAvailable)
+
+// streamURLPolicy is carried into playback so redirects and playlist
+// resources use the same plugin identity as the initial stream URL.
+type streamURLAuthorizer func(context.Context, string, *url.URL) (context.Context, bool, error)
+
+type streamURLPolicy struct {
+	pluginID  string
+	authorize streamURLAuthorizer
+}
+
+func (p streamURLPolicy) authorizeURL(ctx context.Context, u *url.URL) (context.Context, bool, error) {
+	if p.pluginID == "" {
+		return ctx, false, nil
+	}
+	if p.authorize == nil || u == nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ctx, false, errStreamDestination
+	}
+	authorized, guarded, err := p.authorize(ctx, p.pluginID, u)
+	if err != nil {
+		return ctx, false, errStreamDestination
+	}
+	return authorized, guarded, nil
+}
+
+func (p streamURLPolicy) checkRaw(ctx context.Context, raw string) error {
+	if p.pluginID == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return errStreamDestination
+	}
+	_, _, err = p.authorizeURL(ctx, u)
+	return err
+}
+
+type streamURLTransport struct {
+	policy        streamURLPolicy
+	base, guarded http.RoundTripper
+}
+
+func (t streamURLTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx, guarded, err := t.policy.authorizeURL(req.Context(), req.URL)
+	if err != nil {
+		return nil, err
+	}
+	if guarded {
+		return t.guarded.RoundTrip(req.WithContext(ctx))
+	}
+	return t.base.RoundTrip(req)
+}
+
+func (s *Service) applyStreamURLPolicy(client *http.Client, policy streamURLPolicy) {
+	if policy.pluginID != "" {
+		client.Transport = streamURLTransport{policy: policy, base: client.Transport, guarded: sourceUserAgentTransport{base: s.pluginStreamClient.Transport}}
+	}
+}
+
+func livePluginID(raw string) string {
+	if path, ok := strings.CutPrefix(strings.TrimSpace(raw), "plugin:"); ok {
+		id, _, _ := strings.Cut(strings.TrimPrefix(path, "//"), "/")
+		return id
+	}
+	return ""
+}
+
+func streamSourceOwner(c Channel, input StreamSource) string {
+	if input.AuthSourceID != "" {
+		return input.AuthSourceID
+	}
+	return c.SourceID
+}
+
+func (s *Service) streamPolicy(ctx context.Context, c Channel, input StreamSource) (streamURLPolicy, error) {
+	var pluginID string
+	if sourceID := streamSourceOwner(c, input); sourceID != "" {
+		src, err := s.storedSourceByID(ctx, sourceID)
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			return streamURLPolicy{}, err
+		}
+		if src.Disabled {
+			return streamURLPolicy{}, core.ErrNotAvailable
+		}
+		pluginID = livePluginID(src.Kind)
+		if pluginID == "" {
+			pluginID = livePluginID(src.PlaylistURL)
+		}
+	}
+	if pluginID == "" {
+		pluginID = livePluginID(input.URL)
+		for _, original := range c.StreamSources {
+			if pluginID == "" && original.ID == input.ID {
+				pluginID = livePluginID(original.URL)
+			}
+		}
+	}
+	if pluginID == "" {
+		return streamURLPolicy{}, nil
+	}
+	r := s.kindRegistry()
+	r.mu.RLock()
+	authorize := r.streamAuthorize
+	r.mu.RUnlock()
+	return streamURLPolicy{pluginID: pluginID, authorize: authorize}, nil
 }
 
 var errSilentInput = errors.New("live input has no audio")

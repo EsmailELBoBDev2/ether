@@ -23,6 +23,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
@@ -44,6 +45,8 @@ type Service struct {
 	searchMu                                  sync.Mutex
 	searchBuilding, searchReady, searchClosed bool
 	searchDone                                chan struct{}
+
+	pluginStreamClient *http.Client
 
 	ownerGroupsMu        sync.Mutex
 	ownerGroupWriteMu    sync.Mutex
@@ -189,6 +192,7 @@ func New(o Options) (*Service, error) {
 	if o.HTTPClient == nil {
 		o.HTTPClient = egress.Client(egress.CapLiveTV, 20*time.Second)
 	}
+	pluginClient := (&safefetch.Guard{}).Client(o.HTTPClient)
 	o.HTTPClient = sourceHTTPClient(o.HTTPClient)
 	ctx, cancel := context.WithCancel(context.Background())
 	kinds := o.Kinds
@@ -207,6 +211,7 @@ func New(o Options) (*Service, error) {
 		cancel:         cancel,
 		lineupUnix:     o.Now().Unix(),
 	}
+	s.pluginStreamClient = pluginClient
 	// Identity and wake channels stay stable across worker restarts. History
 	// loading and background work remain gated on channel existence.
 	s.history.s = s
@@ -399,6 +404,7 @@ func (s *Service) Close() error {
 			ss.close(s)
 		}
 		s.history.close()
+		s.pluginStreamClient.CloseIdleConnections()
 	})
 	return nil
 }

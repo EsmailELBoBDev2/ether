@@ -78,6 +78,7 @@ type cachedManifest struct {
 }
 
 type inputGrant struct {
+	policy        streamURLPolicy
 	finite        bool
 	variantCaps   core.ClientCaps // immutable input quality ceilings
 	variantLogged sync.Once
@@ -281,6 +282,13 @@ func (s *Service) grantInputForContext(ctx context.Context, ss *session, src Str
 	if err != nil || !validHTTP(src.URL) {
 		return core.ErrNotAvailable
 	}
+	policy, err := s.streamPolicy(ctx, c, src)
+	if err != nil {
+		return err
+	}
+	if _, _, err := policy.authorizeURL(ctx, u); err != nil {
+		return err
+	}
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return err
@@ -297,7 +305,7 @@ func (s *Service) grantInputForContext(ctx context.Context, ss *session, src Str
 	if ss.inputSource.ID != "" {
 		histSrc = ss.inputSource
 	}
-	g := &inputGrant{finite: ss.archiveInput, variantCaps: core.ClientCaps{MaxHeight: ss.caps.MaxHeight, MaxBitrateKbps: ss.caps.MaxBitrateKbps}, login: lease, provider: providerForInput(entry, src, lease), reserve: reserve, lead: lead, steady: steady, service: s, direct: direct, directGen: directGen, histChannel: c.ID, histSrc: histSrc,
+	g := &inputGrant{policy: policy, finite: ss.archiveInput, variantCaps: core.ClientCaps{MaxHeight: ss.caps.MaxHeight, MaxBitrateKbps: ss.caps.MaxBitrateKbps}, login: lease, provider: providerForInput(entry, src, lease), reserve: reserve, lead: lead, steady: steady, service: s, direct: direct, directGen: directGen, histChannel: c.ID, histSrc: histSrc,
 		log:   s.sessionLog(ss).With("input", src.ID),
 		token: base64.RawURLEncoding.EncodeToString(b[:]), origin: relayOrigin(u), headers: headers.Clone(), mediaHeaders: redirectMediaHeaders(src.Headers),
 		ctx: grantCtx, cancel: cancel, releaseSlot: release, slots: make(chan struct{}, relayConcurrency), source: source,
@@ -1368,6 +1376,7 @@ func (s *Service) relayFetchAs(ctx context.Context, cancel context.CancelFunc, g
 	if err != nil {
 		return nil, errRelayUnsupported
 	}
+	s.applyStreamURLPolicy(&client, g.policy)
 	// A provider that sells connections counts every attempt; it gets one,
 	// not a burst of retries.
 	attempts := 3
@@ -1419,6 +1428,9 @@ func (s *Service) relayFetchAs(ctx context.Context, cancel context.CancelFunc, g
 			g.finishUpstreamAttempt(err != nil || res.StatusCode >= 400)
 		}
 		t.Stop()
+		if errors.Is(err, errStreamDestination) {
+			return nil, errStreamDestination
+		}
 		if timedOut.Load() || errors.Is(err, context.DeadlineExceeded) {
 			if res != nil {
 				res.Body.Close()

@@ -186,6 +186,7 @@ func (s *Service) acquirePassthrough(ss *session) *ownedLease {
 // providerOrigin reads a provider's media playlist and resources with the
 // channel's headers (origin-scoped) and media identity (every hop).
 type providerOrigin struct {
+	policy   streamURLPolicy
 	s        *Service
 	mediaURL string
 	source   string
@@ -217,7 +218,7 @@ func (o *providerOrigin) fetch(ctx context.Context, raw string, n, off int64, li
 	if n > 0 {
 		in.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, off+n-1))
 	}
-	res, err := o.s.upstreamWithHeaders(ctx, raw, in, o.headers, o.source, o.public)
+	res, err := o.s.upstreamWithHeaders(ctx, raw, in, o.headers, o.source, o.policy, o.public)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -397,11 +398,17 @@ func (p *passthroughProducer) open(ctx context.Context, src StreamSource, raw st
 }
 
 func (p *passthroughProducer) openAttempt(ctx context.Context, src StreamSource, raw string, headers http.Header, keep, refreshed bool) error {
-	o := &providerOrigin{s: p.s, mediaURL: raw, source: raw, headers: headers, public: redirectMediaHeaders(src.Headers), name: "provider:" + src.ID}
+	policy, err := p.s.streamPolicy(ctx, p.c, src)
+	if err != nil {
+		return err
+	}
+	if err := policy.checkRaw(ctx, raw); err != nil {
+		return err
+	}
+	o := &providerOrigin{policy: policy, s: p.s, mediaURL: raw, source: raw, headers: headers, public: redirectMediaHeaders(src.Headers), name: "provider:" + src.ID}
 	var (
 		body []byte
 		base *url.URL
-		err  error
 	)
 	if cm := p.manifestFor(raw); cm != nil && cm.hls {
 		if !cm.isMaster {

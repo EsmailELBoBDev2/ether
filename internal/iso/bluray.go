@@ -238,6 +238,7 @@ const (
 	maxPlaylistBytes     = 1 << 20
 	maxPlaylists         = 4096
 	maxPlaylistReadBytes = 128 << 20 // all runs together
+	maxPlaylistCopyBytes = 64 << 20  // multi-extent reconstructions
 )
 
 // byteRun is one contiguous span of disc bytes read in a single pass. buf is
@@ -331,14 +332,33 @@ func readPlaylistsCoalesced(rs io.ReadSeeker, entries []isoFileEntry) map[string
 		r.buf = buf
 	}
 
-	// Reconstruct each entry from the run buffers, preserving extent order.
+	return reconstructPlaylists(runs, entries, maxPlaylistCopyBytes)
+}
+
+// reconstructPlaylists borrows immutable single-extent slices. Fragmented
+// playlists need their own contiguous copies, charged before allocation.
+func reconstructPlaylists(runs []byteRun, entries []isoFileEntry, copyBytesLeft uint64) map[string][]byte {
 	out := make(map[string][]byte, len(entries))
 	for _, e := range entries {
-		data := make([]byte, 0, e.size)
+		if e.size == 0 || e.size > maxPlaylistBytes || len(e.extents) == 0 {
+			continue
+		}
+		var data []byte
+		if len(e.extents) > 1 {
+			if e.size > copyBytesLeft {
+				continue
+			}
+			copyBytesLeft -= e.size
+			data = make([]byte, 0, e.size)
+		}
 		ok := true
 		for _, x := range e.extents {
 			if x.length == 0 {
 				continue
+			}
+			if x.length > e.size-uint64(len(data)) {
+				ok = false
+				break
 			}
 			off := int64(x.lba) * iso9660SectorSize
 			length := int64(x.length)
@@ -349,13 +369,13 @@ func readPlaylistsCoalesced(rs io.ReadSeeker, entries []isoFileEntry) map[string
 			}
 			lo := off - r.start
 			hi := lo + length
-			if lo < 0 || hi > int64(len(r.buf)) {
-				ok = false
-				break
+			if data == nil {
+				data = r.buf[lo:hi:hi]
+			} else {
+				data = append(data, r.buf[lo:hi]...)
 			}
-			data = append(data, r.buf[lo:hi]...)
 		}
-		if ok && len(data) > 0 {
+		if ok && uint64(len(data)) == e.size {
 			out[e.path] = data
 		}
 	}

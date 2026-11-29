@@ -672,3 +672,24 @@ func TestResolvePlaylistStreamsBoundsRepeatedClipExtents(t *testing.T) {
 		t.Fatalf("over limit: ok=%v streams=%d", ok, len(got.streams))
 	}
 }
+
+func TestReconstructPlaylistsBoundsCopiesAndBorrowsSingleExtents(t *testing.T) {
+	buf := make([]byte, iso9660SectorSize+2)
+	copy(buf, "ab")
+	copy(buf[iso9660SectorSize:], "cd")
+	runs := []byteRun{{end: int64(len(buf)), buf: buf}}
+	fragmented := isoFileEntry{
+		path: "first", size: 4,
+		extents: []isoExtent{{lba: 1, length: 2}, {length: 2}},
+	}
+	next := fragmented
+	next.path = "next"
+	single := mkEntry("single", 0, 2)
+	got := reconstructPlaylists(runs, []isoFileEntry{fragmented, next, single}, 4)
+	if string(got["first"]) != "cdab" || len(got) != 2 {
+		t.Fatalf("expected one reconstructed copy and one single extent, got %q", got)
+	}
+	if data := got["single"]; string(data) != "ab" || &data[0] != &buf[0] || cap(data) != len(data) {
+		t.Fatalf("single extent did not borrow a capacity-limited slice: %q", data)
+	}
+}

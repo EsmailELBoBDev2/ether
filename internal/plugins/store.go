@@ -870,8 +870,8 @@ func (s *storage) kvList(ctx context.Context, plugin, prefix string) ([]string, 
 	// The prefix is matched in the query, before the limit, so a plugin
 	// with many keys still sees every key under the prefix it asks for
 	// (up to kvListLimit; the per-plugin KV quota bounds the total).
-	rows, err := s.db.QueryContext(ctx, `SELECT kkey FROM plugins_kv WHERE plugin=? AND substr(kkey, 1, ?)=? ORDER BY kkey LIMIT ?`,
-		plugin, len(prefix), prefix, kvListLimit)
+	rows, err := s.db.QueryContext(ctx, `SELECT kkey FROM plugins_kv WHERE plugin=? AND substr(kkey, 1, length(?))=? ORDER BY kkey LIMIT ?`,
+		plugin, prefix, prefix, kvListLimit)
 	if err != nil {
 		return nil, err
 	}

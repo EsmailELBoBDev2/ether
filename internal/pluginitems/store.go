@@ -268,7 +268,7 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 			scheduleReindex = true
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO plugin_kinds(plugin_id, kind_key, library_id, decl, decl_hash, schema_version, fts_version) VALUES(?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO plugin_kinds(plugin_id, kind_key, library_id, decl, decl_hash, schema_version, fts_version, person_tally_ready) VALUES(?, ?, ?, ?, ?, ?, ?, 1)`,
 			pluginID, decl.Key, int64(libraryID), string(declJSON), declHash, schemaVer, ftsVer); err != nil {
 			return KindRecord{}, err
 		}
@@ -355,7 +355,7 @@ func (s *Service) upsertKindLocked(ctx context.Context, pluginID string, library
 			if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_kind_rebuilds WHERE plugin_id = ? AND kind_key = ?`, pluginID, decl.Key); err != nil {
 				return KindRecord{}, err
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE plugin_sync_state SET cursor = '', last_started = 0, last_ok = 0, last_error = '', failure_json = '', guard_json = '', items = 0, generation = ? WHERE plugin_id = ? AND kind_key = ?`, s.syncGen.Add(1), pluginID, decl.Key); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE plugin_sync_state SET cursor = '', delta_end = 0, delta_cursor = '', last_started = 0, last_ok = 0, last_error = '', failure_json = '', guard_json = '', items = 0, generation = ? WHERE plugin_id = ? AND kind_key = ?`, s.syncGen.Add(1), pluginID, decl.Key); err != nil {
 				return KindRecord{}, err
 			}
 		}
@@ -758,6 +758,10 @@ func (s *Service) upsertItemsWithUndoLocked(ctx context.Context, pluginID, kindK
 }
 
 func prepareUpsertItems(ctx context.Context, q queryer, kind KindRecord, items []core.KindItem) ([]preparedItem, int, error) {
+	return prepareUpsertItemsWithOverlay(ctx, q, kind, items, nil)
+}
+
+func prepareUpsertItemsWithOverlay(ctx context.Context, q queryer, kind KindRecord, items []core.KindItem, overlay *deltaTree) ([]preparedItem, int, error) {
 	// Track levels in the incoming batch so parent levels within the same
 	// batch are verified even before DB insertion.
 	batchLevels := make(map[string]string, len(items))
@@ -781,6 +785,14 @@ func prepareUpsertItems(ctx context.Context, q queryer, kind KindRecord, items [
 	dbParentLevels, err := lookupLevelsByExternalIDs(ctx, q, kind.PluginID, kind.KindKey, parentIDs)
 	if err != nil {
 		return nil, 0, err
+	}
+
+	if overlay != nil {
+		for _, id := range parentIDs {
+			if target, changed := overlay.items[core.NewItemRef(kind.PluginID, kind.KindKey, id)]; changed {
+				dbParentLevels[id] = target.level
+			}
+		}
 	}
 
 	// Validate every item and deduplicate by ID (last occurrence in batch wins).
@@ -2906,6 +2918,10 @@ func orderDeleteTargets(targets map[core.ItemRef]deleteTarget, levelCount int) [
 }
 
 func loadDeleteTargets(ctx context.Context, q queryer, isSQLite bool, rootRefs []core.ItemRef, levelCount int, leafLevels map[string]bool) (map[core.ItemRef]deleteTarget, error) {
+	return loadDeleteTargetsWithOverlay(ctx, q, isSQLite, rootRefs, levelCount, leafLevels, nil)
+}
+
+func loadDeleteTargetsWithOverlay(ctx context.Context, q queryer, isSQLite bool, rootRefs []core.ItemRef, levelCount int, leafLevels map[string]bool, overlay *deltaTree) (map[core.ItemRef]deleteTarget, error) {
 	allTargets := make(map[core.ItemRef]deleteTarget, len(rootRefs))
 	frontier := append([]core.ItemRef(nil), rootRefs...)
 
@@ -2937,6 +2953,11 @@ func loadDeleteTargets(ctx context.Context, q queryer, isSQLite bool, rootRefs [
 						return nil, err
 					}
 					r := core.ItemRef(refStr)
+					if overlay != nil {
+						if _, changed := overlay.items[r]; changed {
+							continue
+						}
+					}
 					allTargets[r] = deleteTarget{ref: r, seq: seq, level: lv, parentRef: core.ItemRef(parentStr), recording: recording}
 				}
 				if err := rows.Err(); err != nil {
@@ -2944,6 +2965,13 @@ func loadDeleteTargets(ctx context.Context, q queryer, isSQLite bool, rootRefs [
 					return nil, err
 				}
 				rows.Close()
+				if overlay != nil {
+					for _, ref := range chunk {
+						if t := overlay.items[ref]; t.ref != "" {
+							allTargets[ref] = t
+						}
+					}
+				}
 			}
 			// Find direct children of this chunk. A single-level kind
 			// has none, and an item at the deepest level cannot be a
@@ -2993,6 +3021,11 @@ func loadDeleteTargets(ctx context.Context, q queryer, isSQLite bool, rootRefs [
 					return nil, err
 				}
 				r := core.ItemRef(refStr)
+				if overlay != nil {
+					if _, changed := overlay.items[r]; changed {
+						continue
+					}
+				}
 				if _, already := allTargets[r]; !already {
 					allTargets[r] = deleteTarget{ref: r, seq: seq, level: lv, parentRef: core.ItemRef(parentStr), recording: recording}
 					nextFrontier = append(nextFrontier, r)
@@ -3003,6 +3036,16 @@ func loadDeleteTargets(ctx context.Context, q queryer, isSQLite bool, rootRefs [
 				return nil, err
 			}
 			crows.Close()
+			if overlay != nil {
+				for _, parent := range parents {
+					for ref, target := range overlay.children[parent] {
+						if _, already := allTargets[ref]; !already {
+							allTargets[ref] = target
+							nextFrontier = append(nextFrontier, ref)
+						}
+					}
+				}
+			}
 		}
 		frontier = nextFrontier
 	}

@@ -1112,9 +1112,9 @@ INSERT INTO plugin_items(
 
 func TestDeltaDeleteCascadeGuardAndOrderedReplay(t *testing.T) {
 	for _, guard := range []bool{true, false} {
-		name := "restore after tombstone"
+		name := "resume restoration after cascade"
 		if guard {
-			name = "guard rolls back earlier page"
+			name = "guard rejects the pass before applying earlier pages"
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -1124,51 +1124,70 @@ func TestDeltaDeleteCascadeGuardAndOrderedReplay(t *testing.T) {
 			other := core.KindItem{ID: "other", Level: "series", Title: "Other"}
 			restored := parent
 			restored.Title = "Restored"
+			capacity := 100
 			fc := &fakeSyncCaller{changesSupported: true, changesPages: map[string]core.KindChangePage{}}
-			s, db := openTestService(t, Options{Caller: fc})
+			s, db := openTestService(t, Options{Caller: fc, MaxPluginItemsFor: func(string) int { return capacity }})
 			if _, err := s.UpsertKind(ctx, plugin, 10, sampleBookDecl(), false); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.UpsertItems(ctx, plugin, kind, []core.KindItem{parent, child, other}); err != nil {
+			items := []core.KindItem{parent, child, other}
+			if !guard {
+				items = append(items, core.KindItem{ID: "second-other", Level: "series", Title: "Other"})
+			}
+			if _, err := s.UpsertItems(ctx, plugin, kind, items); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := db.ExecContext(ctx, "UPDATE plugin_sync_state SET cursor='start'"); err != nil {
 				t.Fatal(err)
 			}
+			wantFirstCount := int64(3)
 			if guard {
 				fc.changesPages["start"] = core.KindChangePage{Upserts: []core.KindItem{restored}, NextCursor: "second"}
 				fc.changesPages["second"] = core.KindChangePage{Deletes: []string{parent.ID}, Complete: true, NextCursor: "done"}
 			} else {
-				fc.changesPages["start"] = core.KindChangePage{Deletes: []string{child.ID}, NextCursor: "second"}
-				// Force a failure after the tombstone and verify it is safe to retry.
-				fc.changesPages["second"] = core.KindChangePage{Upserts: []core.KindItem{{ID: "bad", Level: "invalid"}}, Complete: true, NextCursor: "done"}
+				fc.changesPages["start"] = core.KindChangePage{Deletes: []string{parent.ID}, NextCursor: "second"}
+				fc.changesPages["second"] = core.KindChangePage{Upserts: []core.KindItem{restored, child}, Complete: true, NextCursor: "done"}
+				capacity = 3
+				wantFirstCount = 2
 			}
 			_, err := s.SyncKind(ctx, plugin, kind, SyncOptions{})
 			var guardErr *DeleteGuardError
-			if err == nil || (guard && (!errors.As(err, &guardErr) || guardErr.Missing != 2)) {
+			if guard && (!errors.As(err, &guardErr) || guardErr.Missing != 2) || !guard && !errors.Is(err, ErrMaxItemsExceeded) {
 				t.Fatalf("unexpected first sync error: %v", err)
 			}
 			state, err := s.SyncStateOf(ctx, plugin, kind)
-			if err != nil || state.Cursor != "start" || state.Items != 3 {
+			if err != nil || state.Cursor != "start" || state.Items != wantFirstCount {
 				t.Fatalf("partial delta state: %+v, %v", state, err)
 			}
 			var title string
-			if err := db.QueryRowContext(ctx, "SELECT title FROM plugin_items WHERE external_id='series'").Scan(&title); err != nil || title != "Before" {
-				t.Fatalf("partial upsert: %q, %v", title, err)
+			err = db.QueryRowContext(ctx, "SELECT title FROM plugin_items WHERE external_id='series'").Scan(&title)
+			if guard && (err != nil || title != "Before") || !guard && !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("first pass series: %q, %v", title, err)
 			}
+			want := int64(1)
 			if !guard {
-				fc.changesPages["second"] = core.KindChangePage{Upserts: []core.KindItem{child}, Complete: true, NextCursor: "done"}
+				// The source can change after a failure. Resume the approved pass
+				// from its journal, even when the producer stops serving it.
+				fc.changesSupported = false
+				capacity = 100
+				want = 4
 			}
 			if _, err := s.SyncKind(ctx, plugin, kind, SyncOptions{Force: guard}); err != nil {
 				t.Fatal(err)
 			}
 			state, err = s.SyncStateOf(ctx, plugin, kind)
-			want := 3
-			if guard {
-				want = 1
-			}
-			if err != nil || state.Cursor != "done" || state.Items != int64(want) {
+			if err != nil || state.Cursor != "done" || state.Items != want {
 				t.Fatalf("completed delta state: %+v, %v", state, err)
+			}
+			if !guard {
+				ref := core.NewItemRef(plugin, kind, child.ID)
+				item, _, err := s.GetByRef(ctx, ref)
+				if err != nil || item.ParentID != parent.ID {
+					t.Fatalf("restored child: %+v, %v", item, err)
+				}
+				if err := db.QueryRowContext(ctx, "SELECT title FROM plugin_items WHERE external_id='series'").Scan(&title); err != nil || title != "Restored" {
+					t.Fatalf("restored series: %q, %v", title, err)
+				}
 			}
 		})
 	}

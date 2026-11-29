@@ -31,12 +31,6 @@ var pluginItemsRestoreGen atomic.Uint64
 func init() {
 	store.Register("pluginitems", 26, `ALTER TABLE plugin_sync_state ADD COLUMN failure_json TEXT NOT NULL DEFAULT '';`)
 	store.Register("pluginitems", 27, `SELECT 1;`)
-	store.RegisterSQLiteApply("pluginitems", 27, func(ctx context.Context, tx *sql.Tx) error {
-		return rebuildDistinctPersonTallies(ctx, tx, false)
-	})
-	store.RegisterPostgresApply("pluginitems", 27, func(ctx context.Context, tx *sql.Tx) error {
-		return rebuildDistinctPersonTallies(ctx, tx, true)
-	})
 	// search_tsv exists only on PostgreSQL (SQLite searches plugin_item_fts),
 	// so a cluster's dump restored on a standalone server skips it.
 	store.RegisterLocalColumn("plugin_items", "search_tsv")
@@ -565,6 +559,9 @@ type Service struct {
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
 
+	personRepairGate chan struct{}
+	personRepairs    map[core.LibraryID]*syncWorker
+
 	workersMu    sync.Mutex
 	workers      map[string]*syncWorker
 	manualSyncs  map[string]*syncWorker
@@ -617,6 +614,7 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 		syncLocks:         map[string]*sync.Mutex{},
 		bgCtx:             bgCtx,
 		bgCancel:          bgCancel,
+		personRepairGate:  make(chan struct{}, 1),
 		workers:           map[string]*syncWorker{},
 		manualSyncs:       map[string]*syncWorker{},
 		draining:          map[string]chan struct{}{},
@@ -795,10 +793,16 @@ func (s *Service) runPinWorker() {
 			err := s.db.QueryRowContext(ctx,
 				`UPDATE plugin_items SET pinned = 1 WHERE item_ref = ? AND pinned = 0 RETURNING pinned`,
 				string(ref)).Scan(&pinned)
-			cancel()
-			if err == nil && store.DialectOf(s.db) == store.SQLite {
-				s.rememberPinned(ref)
+			if store.DialectOf(s.db) == store.SQLite {
+				if errors.Is(err, sql.ErrNoRows) {
+					// An item missing at open time must remain eligible for a later pin.
+					err = s.db.QueryRowContext(ctx, `SELECT pinned FROM plugin_items WHERE item_ref = ?`, string(ref)).Scan(&pinned)
+				}
+				if err == nil && pinned == 1 {
+					s.rememberPinned(ref)
+				}
 			}
+			cancel()
 			s.pinMu.Lock()
 			delete(s.pinPending, ref)
 			s.pinMu.Unlock()

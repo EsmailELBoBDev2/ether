@@ -11,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type recordedJob struct {
@@ -385,5 +386,15 @@ func TestPinWorkerPersistsOnFollowerAndRetriesMissingItem(t *testing.T) {
 	var pinned int
 	if err := db.QueryRowContext(ctx, "SELECT pinned FROM plugin_items WHERE item_ref=?", ref).Scan(&pinned); err != nil || pinned != 1 {
 		t.Fatalf("follower pin = %d, %v", pinned, err)
+	}
+	if store.DialectOf(db) == store.SQLite {
+		s.forgetPinnedRefs([]core.ItemRef{ref})
+		awaitPin()
+		s.pinMu.Lock()
+		_, cached := s.pinSeen[ref]
+		s.pinMu.Unlock()
+		if !cached {
+			t.Fatal("the worker did not cache the already-pinned item")
+		}
 	}
 }

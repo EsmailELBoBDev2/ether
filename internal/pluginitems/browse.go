@@ -886,6 +886,9 @@ func (s *Service) queryPersonTallyCounts(ctx context.Context, libraryID core.Lib
 	if len(fieldPIDs) == 0 {
 		return nil, nil
 	}
+	if err := s.requirePersonTallies(ctx, libraryID); err != nil {
+		return nil, err
+	}
 	out := make(map[browsePersonTallyKey]int)
 	fields := make([]string, 0, len(fieldPIDs))
 	for fk := range fieldPIDs {
@@ -1500,6 +1503,9 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 		return bucketFloatValues(vals), nil
 	case "people":
 		if policy.Passive() && libTally.active {
+			if err := s.requirePersonTallies(ctx, libraryID); err != nil {
+				return nil, err
+			}
 			if libTally.countFor(targetLevel) == 0 {
 				return []FacetBucket{}, nil
 			}
@@ -1541,7 +1547,7 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 		if !smallLib {
 			return s.scanPeopleBucketsLarge(ctx, fieldKey, fieldDrivenWhere, itemArgs)
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT MIN(f.v_text), COUNT(*) FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE `+itemWhere+` AND f.field = ? AND f.v_int <> 0 AND f.v_int > 0 AND f.v_text <> '' GROUP BY f.v_int`, args...)
+		rows, err := s.db.QueryContext(ctx, `SELECT MIN(f.v_text), COUNT(DISTINCT f.item_ref) FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref = f.item_ref WHERE `+itemWhere+` AND f.field = ? AND f.v_int <> 0 AND f.v_int > 0 AND f.v_text <> '' GROUP BY f.v_int`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -2103,7 +2109,7 @@ SELECT pid,
 	), ''),
 	(
 		SELECT COUNT(*) FROM (
-			SELECT 1 FROM plugin_item_fields f
+			SELECT DISTINCT f.item_ref FROM plugin_item_fields f
 			JOIN plugin_items i ON i.item_ref = f.item_ref
 			WHERE f.field = ? AND f.v_int <> 0 AND f.v_int = distinct_pids.pid AND f.v_text <> '' AND `+fieldDrivenWhere+`
 			LIMIT ?
@@ -3517,6 +3523,9 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 	switch {
 	case !isEnv && !isDateDecade && fieldType == "people":
 		if q.Policy.Passive() && libTally.active {
+			if err := s.requirePersonTallies(ctx, q.LibraryID); err != nil {
+				return FacetCollectionsPage{}, err
+			}
 			if libTally.countFor(targetLevel) == 0 {
 				break
 			}

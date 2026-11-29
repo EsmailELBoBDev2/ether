@@ -1125,13 +1125,26 @@ func TestArtistVariantsCountOneCreditPerItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(2)
-	if _, err := db.ExecContext(ctx, `DELETE FROM plugin_item_person_tally WHERE level='clip';
-		UPDATE plugin_item_person_tally SET cnt=3;
+	if _, err := db.ExecContext(ctx, `UPDATE plugin_item_person_tally SET cnt=3;
+		UPDATE plugin_kinds SET person_tally_ready=0;
 		DELETE FROM schema_migrations WHERE component='pluginitems' AND version=27`); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
+	}
+	check(3)
+	if err := s.requirePersonTallies(ctx, 10); !errors.Is(err, ErrKindRebuildPending) {
+		t.Fatalf("first access should start the repair: %v", err)
+	}
+	s.workersMu.Lock()
+	worker := s.personRepairs[10]
+	s.workersMu.Unlock()
+	if worker != nil {
+		<-worker.done
+	}
+	if err := s.requirePersonTallies(ctx, 10); err != nil {
+		t.Fatalf("repair did not finish: %v", err)
 	}
 	check(2)
 	if _, err := s.UpsertItems(ctx, plugin, kind, []core.KindItem{makeItem("variants", "DAFT PUNK", "Daft Punk", "daft punk")}); err != nil {

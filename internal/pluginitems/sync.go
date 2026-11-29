@@ -383,11 +383,10 @@ func (s *Service) SyncKind(ctx context.Context, pluginID, kindKey string, opts S
 		Trigger:     trigger,
 	})
 
-	var (
-		res     SyncResult
-		syncErr error
-	)
+	var res SyncResult
+	resumed, syncErr := s.resumeStagedDelta(runCtx, rec, &res)
 	switch {
+	case resumed:
 	case !opts.FullWalk && state.Cursor != "" && storedCount > 0:
 		var notSupported bool
 		res, notSupported, syncErr = s.syncViaChanges(runCtx, caller, rec, state.Cursor, storedCount, opts, job)
@@ -1621,6 +1620,10 @@ func (s *Service) Close() {
 	for k, d := range s.draining {
 		delete(s.draining, k)
 		drains = append(drains, d)
+	}
+	for k, w := range s.personRepairs {
+		delete(s.personRepairs, k)
+		toWait = append(toWait, w)
 	}
 	for k, rw := range s.reindexers {
 		delete(s.reindexers, k)

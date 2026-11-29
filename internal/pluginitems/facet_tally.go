@@ -283,16 +283,6 @@ func applyMigration17Postgres(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-func rebuildDistinctPersonTallies(ctx context.Context, tx *sql.Tx, isPG bool) error {
-	if _, err := tx.ExecContext(ctx, "DELETE FROM plugin_item_person_tally"); err != nil {
-		return err
-	}
-	if err := backfillPersonTallyTx(ctx, tx, isPG, 0); err != nil {
-		return err
-	}
-	return backfillTallyRepsTx(ctx, tx, isPG, 0)
-}
-
 func backfillFacetTalliesTx(ctx context.Context, tx *sql.Tx, isPG bool) error {
 	if err := backfillFieldTallyCaseTx(ctx, tx, isPG, 0); err != nil {
 		return err

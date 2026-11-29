@@ -2106,6 +2106,8 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	const (
 		maxCandidates = 16
 		rowLimit      = 20
+		// Bound the in-memory scan when viewer rules cannot be applied in SQL.
+		rowScanLimit = 500
 	)
 	tabID = strings.TrimSpace(tabID)
 	firstRecTabID := pluginFirstRecommendedTabID(p.Tabs)
@@ -2215,12 +2217,12 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		q               frontend.ItemQuery
 	}
 	generic := []candidateQuery{
-		{id: rowPrefix + "released", title: "Newest", kind: "recentlyReleased", purpose: frontend.RowRecentlyReleased, q: frontend.ItemQuery{Sort: core.SortReleased, Desc: true, Limit: rowLimit, NoTotal: true, SuppressExpand: true}},
-		{id: rowPrefix + "added", title: "Recently Added", kind: "recentlyAdded", purpose: frontend.RowRecentlyAdded, q: frontend.ItemQuery{Sort: core.SortAdded, Desc: true, Limit: rowLimit, NoTotal: true, SuppressExpand: true}},
+		{id: rowPrefix + "released", title: "Newest", kind: "recentlyReleased", purpose: frontend.RowRecentlyReleased, q: frontend.ItemQuery{Sort: core.SortReleased, Desc: true, Limit: rowLimit, PluginScanLimit: rowScanLimit, NoTotal: true, SuppressExpand: true}},
+		{id: rowPrefix + "added", title: "Recently Added", kind: "recentlyAdded", purpose: frontend.RowRecentlyAdded, q: frontend.ItemQuery{Sort: core.SortAdded, Desc: true, Limit: rowLimit, PluginScanLimit: rowScanLimit, NoTotal: true, SuppressExpand: true}},
 	}
 	if lvl := p.roleLevel(core.RolePlaylist); lvl != "" {
 		generic = append(generic, candidateQuery{id: rowPrefix + "playlists", title: "Playlists", kind: "playlists", purpose: frontend.RowRecommendation,
-			q: frontend.ItemQuery{Level: lvl, Sort: core.SortAdded, Desc: true, Limit: rowLimit, NoTotal: true, SuppressExpand: true}})
+			q: frontend.ItemQuery{Level: lvl, Sort: core.SortAdded, Desc: true, Limit: rowLimit, PluginScanLimit: rowScanLimit, NoTotal: true, SuppressExpand: true}})
 	}
 
 	// Plugin-declared shelves (tab-specific or library-level) replace the
@@ -2238,12 +2240,13 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			}
 			desc := sh.Direction != "asc"
 			q := frontend.ItemQuery{
-				Level:          sh.Level,
-				Sort:           sortOrder,
-				Desc:           desc,
-				Limit:          rowLimit,
-				NoTotal:        true,
-				SuppressExpand: true,
+				Level:           sh.Level,
+				Sort:            sortOrder,
+				Desc:            desc,
+				Limit:           rowLimit,
+				PluginScanLimit: rowScanLimit,
+				NoTotal:         true,
+				SuppressExpand:  true,
 			}
 			if len(sh.Filters) > 0 {
 				facets := make(map[string][]string, len(sh.Filters))
@@ -2342,10 +2345,12 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	// 4. Top rated (when rating is a declared sort).
 	if slices.Contains(p.Sorts, "rating") && len(rows) < maxCandidates {
 		page, pErr := s.pluginLibraryItems(ctx, v, lib, frontend.ItemQuery{
-			Sort:    core.SortRating,
-			Desc:    true,
-			Limit:   rowLimit,
-			NoTotal: true,
+			Sort:            core.SortRating,
+			Desc:            true,
+			Limit:           rowLimit,
+			PluginScanLimit: rowScanLimit,
+			SuppressExpand:  true,
+			NoTotal:         true,
 		})
 		if pErr != nil {
 			return nil, false, isDefaultTab, fmt.Errorf("browse top rated plugin shelf: %w", pErr)
@@ -2386,11 +2391,12 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 					break
 				}
 				page, pErr := s.pluginLibraryItems(ctx, v, lib, frontend.ItemQuery{
-					Sort:           core.SortReleased,
-					Desc:           true,
-					Limit:          rowLimit,
-					NoTotal:        true,
-					SuppressExpand: true,
+					Sort:            core.SortReleased,
+					Desc:            true,
+					Limit:           rowLimit,
+					PluginScanLimit: rowScanLimit,
+					NoTotal:         true,
+					SuppressExpand:  true,
 					Filter: core.Filter{
 						Facets: map[string][]string{facet.ID: {b.ID}},
 					},

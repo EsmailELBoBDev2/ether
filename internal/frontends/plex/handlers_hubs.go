@@ -55,6 +55,7 @@ type hubSpec struct {
 	plain            bool
 	state            map[frontend.RatingKey]frontend.WatchStatus
 	stalePluginShelf bool
+	renderSec        *Section
 }
 
 // Retain the bounded candidate row that was actually advertised. Clients can
@@ -90,6 +91,9 @@ func (s *Server) rememberHub(ctx context.Context, pr *Request, hs hubSpec, hc hu
 	}
 	s.emittedHubMu.Lock()
 	defer s.emittedHubMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	previous := s.emittedHubs[key]
 	if s.emittedHubs == nil || (len(s.emittedHubs) >= 512 && previous.bytes == 0) || s.emittedHubBytes-previous.bytes+len(data) > 4<<20 {
 		s.emittedHubs = map[string]emittedHub{}
@@ -126,6 +130,10 @@ func (s *Server) renderHub(ctx context.Context, pr *Request, hs hubSpec, hc hubC
 
 func (s *Server) hubVisibility(hs hubSpec, hc hubCtx) (hubCtx, frontend.Visibility) {
 	vis := s.visibility()
+	if hs.renderSec != nil {
+		hc.renderSec = hs.renderSec
+		return hc, s.sectionVisibility(*hs.renderSec)
+	}
 	if hc.section != 0 && hs.ID != "home.continue" && hs.ID != "home.ondeck" && hs.ID != "continueWatching" {
 		if sec, ok := s.sectionByID(hc.section); ok {
 			vis = s.sectionVisibility(sec)
@@ -210,7 +218,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		}
 	}
 	related := hc.related != 0
-	pinned := (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related
+	pinned := (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.stalePluginShelf
 	isWatchlist := frontend.IsWatchlistHub(h.ID)
 	var page []frontend.Title
 	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis, section: renderSec, searchIdentity: hc.searchIdentity}
@@ -1119,7 +1127,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	if (rawDir == "" || len(sections) > 0) && id != "" {
 		hs, ok, err := s.findHub(ctx, pr, id, sections, q.Get("metadataID"), count)
 		if err != nil {
-			writePluginShelfUnavailable(w)
+			writePluginShelfError(w, err)
 			return
 		}
 		if ok {
@@ -1134,7 +1142,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 			prepared := s.prepareHub(ctx, pr, hs, hc, vis)
 			mh := prepared.paint(ctx)
 			if strings.HasPrefix(rowHubID(id), "plugin:") && ctx.Err() != nil {
-				writePluginShelfUnavailable(w)
+				writePluginShelfError(w, ctx.Err())
 				return
 			}
 			total = prepared.total
@@ -1152,9 +1160,25 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	s.write(w, r, mc)
 }
 
-func writePluginShelfUnavailable(w http.ResponseWriter) {
-	w.Header().Set("Retry-After", "1")
-	writeHTTPError(w, http.StatusServiceUnavailable)
+func pluginShelfErrorStatus(err error) int {
+	switch {
+	case errors.Is(err, frontend.ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, frontend.ErrForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, frontend.ErrUnauthorized):
+		return http.StatusUnauthorized
+	default:
+		return http.StatusServiceUnavailable
+	}
+}
+
+func writePluginShelfError(w http.ResponseWriter, err error) {
+	status := pluginShelfErrorStatus(err)
+	if status == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", "1")
+	}
+	writeHTTPError(w, status)
 }
 
 // sectionFromHubID parses the trailing section id of "movie.inprogress.1".
@@ -1209,15 +1233,7 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 	if len(sections) == 1 {
 		section = sections[0]
 	}
-	cacheKey := s.emittedHubKey(ctx, pr, id, section)
-	s.emittedHubMu.Lock()
-	remembered, found := s.emittedHubs[cacheKey]
-	s.emittedHubMu.Unlock()
-	if found && (remembered.related == 0 || metadataID == "") && s.now().Before(remembered.expires) && s.hubInSections(remembered.spec.Hub, sections) &&
-		(remembered.related == 0 || (metadataID == "" || metadataID == remembered.related.String()) && s.relatedSourceVisible(ctx, pr, remembered.related)) {
-		return remembered.spec, true, nil
-	}
-	candidates := candidateHubIDs(id)
+	var pluginSec *Section
 	if prefix, ok := strings.CutPrefix(native, "plugin:"); ok {
 		viewID, _, hasRow := strings.Cut(prefix, ":")
 		if pluginSection, err := strconv.Atoi(viewID); hasRow && err == nil {
@@ -1225,8 +1241,24 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 			if !ok || !isPluginKindSection(sec) || !s.canSeeSection(pr.User, sec.ID) || len(sections) > 0 && !containsInt(sections, sec.ID) {
 				return hubSpec{}, false, nil
 			}
-			return s.findPluginHub(ctx, pr, sec, id, candidates, count)
+			pluginSec = &sec
 		}
+	}
+	cacheKey := s.emittedHubKey(ctx, pr, id, section)
+	s.emittedHubMu.Lock()
+	remembered, found := s.emittedHubs[cacheKey]
+	s.emittedHubMu.Unlock()
+	if found && (remembered.related == 0 || metadataID == "") && s.now().Before(remembered.expires) && s.hubInSections(remembered.spec.Hub, sections) &&
+		(remembered.related == 0 || (metadataID == "" || metadataID == remembered.related.String()) && s.relatedSourceVisible(ctx, pr, remembered.related)) {
+		hs := remembered.spec
+		if pluginSec != nil {
+			hs.renderSec = pluginSec
+		}
+		return hs, true, nil
+	}
+	candidates := candidateHubIDs(id)
+	if pluginSec != nil {
+		return s.findPluginHub(ctx, pr, *pluginSec, id, candidates, count)
 	}
 	singleKindSection := false
 	if len(sections) == 1 {
@@ -1344,7 +1376,7 @@ func (s *Server) findPluginHub(ctx context.Context, pr *Request, sec Section, id
 			visible := items[:min(count, len(items))]
 			if len(s.openableTitlesWith(ctx, vis, pr.User, visible, shelfContainsAll(ctx, visible))) > 0 {
 				h := frontend.Hub{ID: id, Title: row.Title, Type: sec.Type, Items: items, Promoted: true}
-				return hubSpec{Hub: h, stalePluginShelf: stale}, true, nil
+				return hubSpec{Hub: h, stalePluginShelf: stale, renderSec: &sec}, true, nil
 			}
 		}
 	}

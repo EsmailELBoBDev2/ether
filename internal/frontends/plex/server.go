@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -130,7 +129,9 @@ type Server struct {
 	titlesPtr     atomic.Pointer[titleCache]
 	homePtr       atomic.Pointer[homeCache]
 
-	pluginShelfReads    singleflight.Group
+	pluginShelfReadsMu  sync.Mutex
+	pluginShelfReads    map[string]*pluginShelfRead
+	pluginShelvesClosed bool
 	pluginShelfLastGood pluginShelfSnapshots
 
 	activityMu       sync.Mutex
@@ -862,6 +863,9 @@ func (s *Server) Done() <-chan struct{} { return s.ctx.Done() }
 // Close stops background goroutines and disconnects notification clients.
 func (s *Server) Close() error {
 	s.once.Do(func() {
+		s.pluginShelfReadsMu.Lock()
+		s.pluginShelvesClosed = true
+		s.pluginShelfReadsMu.Unlock()
 		s.companion.stop()
 		s.pauseDownloads(true)
 		s.liveDiscovery.mu.Lock()

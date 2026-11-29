@@ -61,6 +61,7 @@ type homeBuild struct {
 	// provisional: the recommender had no rows yet.
 	provisional bool
 	pluginItems bool
+	skipCache   bool
 }
 
 type homeBuildFunc func(ctx context.Context, r *http.Request) homeBuild
@@ -174,7 +175,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	}
 	b := s.buildHomeScreen(r, build)
 	if b.err != nil {
-		writePluginShelfUnavailable(w)
+		writePluginShelfError(w, b.err)
 		return
 	}
 	body, err := s.encodeResponse(r, b.mc)
@@ -189,8 +190,11 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	s.recordCompactImpressions(pr, s.hubContext(pr, b.section), impressions)
 	warm, _ := firstBrowseWarmKey(b.mc.Hub)
 	s.warmKey(ctx, pr, warm)
+	if b.skipCache || ctx.Err() != nil {
+		return
+	}
 	tmpl, prc := detachedTemplate(r, pr)
-	s.storeHome(&homeEntry{key: key, hard: hard, soft: soft, body: body, gz: gz, offset: b.mc.Offset, total: b.mc.TotalSize,
+	s.storeHome(ctx, &homeEntry{key: key, hard: hard, soft: soft, body: body, gz: gz, offset: b.mc.Offset, total: b.mc.TotalSize,
 		builtAt: time.Now(), usedAt: time.Now(), provisional: b.provisional, pluginItems: b.pluginItems, impressions: impressions, warm: warm, section: b.section,
 		build: build, tmpl: tmpl, pr: prc})
 }
@@ -253,7 +257,7 @@ func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild
 // writeHomeBuild writes an uncached build exactly as the handler always did.
 func (s *Server) writeHomeBuild(w http.ResponseWriter, r *http.Request, b homeBuild) {
 	if b.err != nil {
-		writePluginShelfUnavailable(w)
+		writePluginShelfError(w, b.err)
 		return
 	}
 	pr := FromContext(r.Context())
@@ -342,7 +346,7 @@ func detachedTemplate(r *http.Request, pr *Request) (*http.Request, Request) {
 	return t, *pr
 }
 
-func (s *Server) storeHome(e *homeEntry) {
+func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 	e.size = int64(len(e.body)+len(e.gz)) + 2048
 	for _, r := range e.impressions {
 		e.size += int64(len(r.id)+len(r.title)) + 8*int64(len(r.keys)) + 64
@@ -350,6 +354,9 @@ func (s *Server) storeHome(e *homeEntry) {
 	c := s.homeCache()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	if old := c.entries[e.key]; old != nil {
 		c.bytes -= old.size
 		e.queued = old.queued
@@ -452,7 +459,7 @@ func (s *Server) refreshHome(key string) {
 	}()
 	r := tmpl.WithContext(ctx)
 	b := s.buildHomeScreen(r, build)
-	if b.err != nil || ctx.Err() != nil {
+	if b.err != nil || b.skipCache || ctx.Err() != nil {
 		return
 	}
 	body, err := s.encodeResponse(r, b.mc)
@@ -468,7 +475,7 @@ func (s *Server) refreshHome(key string) {
 		tmpl, prc = cur.tmpl, cur.pr
 	}
 	c.mu.Unlock()
-	s.storeHome(&homeEntry{key: key, hard: hard, soft: soft, body: body, gz: gzipBody(body), offset: b.mc.Offset, total: b.mc.TotalSize,
+	s.storeHome(ctx, &homeEntry{key: key, hard: hard, soft: soft, body: body, gz: gzipBody(body), offset: b.mc.Offset, total: b.mc.TotalSize,
 		builtAt: time.Now(), usedAt: usedAt, provisional: b.provisional, pluginItems: b.pluginItems, impressions: impressions, warm: warm, section: section,
 		build: build, tmpl: tmpl, pr: prc})
 }

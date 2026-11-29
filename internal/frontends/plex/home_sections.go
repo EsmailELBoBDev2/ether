@@ -258,7 +258,11 @@ func pluginRowContext(id string) string {
 func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly bool) homeBuild {
 	batch := &shelfBatch{}
 	ctx := withStoredPolicy(context.WithValue(r.Context(), shelfBatchKey{}, batch))
-	defer func() { s.enqueueShelves(batch.records) }()
+	defer func() {
+		if ctx.Err() == nil {
+			s.enqueueShelves(batch.records)
+		}
+	}()
 	pr := FromContext(ctx)
 	visibleCount := countParam(r, 12)
 	count := 200
@@ -652,6 +656,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	type finishSection func([]model.Hub) ([]model.Hub, map[string]frontend.Hub, bool)
 	var pages []hubRender
 	var pluginErr error
+	multiSection := len(allowedSecs) > 1 || wantPlaylists
 	prepareSection := func(sec Section, withContinue bool, sel map[string]bool) finishSection {
 		secServed := map[string]frontend.Hub{}
 		if isPluginKindSection(sec) {
@@ -1001,5 +1006,13 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	if len(allowedSecs) == 1 && !wantPlaylists {
 		buildSec = allowedSecs[0].ID
 	}
-	return homeBuild{mc: mc, served: served, section: buildSec, provisional: provisional, err: pluginErr}
+	skipCache := pluginErr != nil
+	if multiSection {
+		// The plugin read already logged its failure. Serve the other libraries
+		// and let the next request rebuild the missing rows.
+		pluginErr = nil
+	} else if pluginErr == nil && len(allowedSecs) == 1 && isPluginKindSection(allowedSecs[0]) {
+		pluginErr = ctx.Err()
+	}
+	return homeBuild{mc: mc, served: served, section: buildSec, provisional: provisional, err: pluginErr, skipCache: skipCache}
 }

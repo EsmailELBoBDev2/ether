@@ -64,10 +64,7 @@ func (s *Service) hasSweepableIPTV(ctx context.Context) bool {
 		if c.Kind != "iptv" || !c.Enabled || !s.channelSourceEnabled(ctx, c.SourceID) {
 			continue
 		}
-		if !channelHasStaticHTTPInput(c) {
-			continue
-		}
-		if c.SourceID != "" && s.sourceConnectionLimit(c.SourceID) > 0 {
+		if !s.hasSweepableInput(ctx, c) {
 			continue
 		}
 		return true
@@ -75,16 +72,21 @@ func (s *Service) hasSweepableIPTV(ctx context.Context) bool {
 	return false
 }
 
-// channelHasStaticHTTPInput reports whether c has at least one enabled HTTP(S)
-// input that can be probed directly. Lazy plugin:// inputs (including event
-// channels) are resolved only on tune so background health sweeps neither poll
-// add-ons while idle nor mark them unavailable.
-func channelHasStaticHTTPInput(c Channel) bool {
+// Background sweeps leave lazy inputs and connection-limited providers to real tunes.
+func (s *Service) sweepInputAllowed(ctx context.Context, c Channel, in StreamSource) bool {
+	if !in.Enabled || isPluginStreamURL(in.URL) {
+		return false
+	}
+	entry, err := s.sourceEntry(ctx, providerSourceID(c, in))
+	return err == nil && entry.limit <= 0
+}
+
+func (s *Service) hasSweepableInput(ctx context.Context, c Channel) bool {
 	if normalizeStreamSources(&c) != nil {
 		return false
 	}
 	for _, in := range c.StreamSources {
-		if in.Enabled && !isPluginStreamURL(in.URL) {
+		if s.sweepInputAllowed(ctx, c, in) {
 			return true
 		}
 	}
@@ -148,36 +150,44 @@ func (s *Service) sweepChannels(ctx context.Context) {
 			defer wg.Done()
 			for c := range jobs {
 				signature := sweepSignature(c)
-				playable := false
-				if normalizeStreamSources(&c) == nil {
-					for _, input := range c.StreamSources {
-						if !input.Enabled || isPluginStreamURL(input.URL) {
-							continue
-						}
-						probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-						headers, err := s.upstreamHeaders(probeCtx, c, input)
-						ss := &session{}
+				playable, skipped := false, false
+				if normalizeStreamSources(&c) != nil {
+					continue
+				}
+				for _, input := range c.StreamSources {
+					if !input.Enabled {
+						continue
+					}
+					if !s.sweepInputAllowed(ctx, c, input) {
+						skipped = true
+						continue
+					}
+					probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+					headers, err := s.upstreamHeaders(probeCtx, c, input)
+					ss := &session{info: SessionInfo{Channel: c}}
+					if err == nil {
+						err = s.grantInput(ss, input, headers)
+					}
+					if err == nil {
+						var relay string
+						relay, err = s.relayInput(ss)
 						if err == nil {
-							err = s.grantInput(ss, input, headers)
-						}
-						if err == nil {
-							var relay string
-							relay, err = s.relayInput(ss)
-							if err == nil {
-								var infoErr error
-								info, e := s.probeLiveCached(probeCtx, sourceHealthKey(c.ID, input), relay)
-								infoErr = e
-								if infoErr == nil && info != nil && info.Video() != nil {
-									playable = true
-								}
+							var infoErr error
+							info, e := s.probeLiveCached(probeCtx, sourceHealthKey(c.ID, input), relay)
+							infoErr = e
+							if infoErr == nil && info != nil && info.Video() != nil {
+								playable = true
 							}
 						}
-						s.revokeInput(ss)
-						cancel()
-						if playable || ctx.Err() != nil {
-							break
-						}
 					}
+					s.revokeInput(ss)
+					cancel()
+					if playable || ctx.Err() != nil {
+						break
+					}
+				}
+				if !playable && skipped {
+					continue
 				}
 				mu.Lock()
 				next[c.ID] = sweepResult{signature: signature, available: playable}
@@ -188,14 +198,6 @@ func (s *Service) sweepChannels(ctx context.Context) {
 feed:
 	for _, c := range cs {
 		if c.Kind != "iptv" || !c.Enabled || !s.channelSourceEnabled(ctx, c.SourceID) {
-			continue
-		}
-		if !channelHasStaticHTTPInput(c) {
-			continue
-		}
-		// A provider that sells connections sees a sweep as a channel scan
-		// and may ban the account; its channels are judged by real tunes.
-		if c.SourceID != "" && s.sourceConnectionLimit(c.SourceID) > 0 {
 			continue
 		}
 		select {

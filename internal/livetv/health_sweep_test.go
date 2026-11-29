@@ -35,3 +35,31 @@ func TestHealthSweepHidesAndRestores(t *testing.T) {
 		t.Fatalf("not restored: %+v", cs[0])
 	}
 }
+
+func TestHealthSweepSkipsCappedBackup(t *testing.T) {
+	ctx := t.Context()
+	s := testService(t, Options{Transcoder: &fixtureLiveProber{err: errors.New("offline")}})
+	if _, err := s.o.DB.ExecContext(ctx, `INSERT INTO livetv_sources(id,data) VALUES('capped','{"id":"capped","maxConnections":1}')`); err != nil {
+		t.Fatal(err)
+	}
+	backup := StreamSource{ID: "backup", URL: "https://example.invalid/backup", AuthSourceID: "capped", Enabled: true}
+	c := Channel{ID: "ch", Name: "Test", Number: "1", Kind: "iptv", Enabled: true, StreamSources: []StreamSource{backup}}
+	if _, err := s.SaveChannel(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if s.hasSweepableIPTV(ctx) {
+		t.Fatal("capped provider alone woke the sweep")
+	}
+	c.StreamSources = append([]StreamSource{{ID: "primary", URL: "https://example.invalid/primary", Enabled: true}}, backup)
+	c, err := s.SaveChannel(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.hasSweepableIPTV(ctx) {
+		t.Fatal("unlimited primary should be sweepable")
+	}
+	s.sweepChannels(ctx)
+	if got := s.sweepState(c); got != "unchecked" {
+		t.Fatalf("failed primary with untested backup: %s", got)
+	}
+}

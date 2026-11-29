@@ -22,7 +22,7 @@ var (
 	reMetadataPath   = regexp.MustCompile(`^/library/metadata/([\d,]+)(?:/(children|allLeaves|grandchildren))?/?$`)
 	reCollectionPath = regexp.MustCompile(`^/library/collections/(\d+)(?:/(children|items))?/?$`)
 	rePlaylistPath   = regexp.MustCompile(`^/playlists/(\d+)(?:/items)?/?$`)
-	reSectionPath    = regexp.MustCompile(`^/library/sections/(\d+)/(all|unwatched|newest|recentlyAdded)$`)
+	reSectionPath    = regexp.MustCompile(`^/library/sections/(\d+)/(all|allLeaves|unwatched|newest|recentlyAdded|recentlyViewedShows)$`)
 )
 
 // uriPath extracts the library path (and query) from a Plex content URI:
@@ -224,7 +224,8 @@ func (s *Server) smartPlaylistRequest(ctx context.Context, pr *Request, uri stri
 	if t == "" {
 		t = sec.Type
 	}
-	br := s.parseBrowse(ctx, sec, t, pr.User, q, raw)
+	br, _ := s.sectionBrowseRequest(ctx, sec, t, pr.User, q, raw, m[2])
+	br.q.Filter, _ = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
 	if t == frontend.TypeShow {
 		// Select episodes by the complete show predicate in SQL. Do not
 		// reinterpret show title/year/watch rules as episode rules or expand
@@ -421,14 +422,35 @@ func (s *Server) expandURI(ctx context.Context, pr *Request, uri string) ([]fron
 			}
 			return capKeys(out), nil
 		}
-		br := s.parseBrowse(ctx, sec, sec.Type, pr.User, q, rawQuery)
-		br.q.Offset, br.q.Limit = 0, maxExpand
-		page, err := s.catalog().Browse(ctx, br.q)
+		sub := m[2]
+		t := typeFromParam(q.Get("type"))
+		if sub == "unwatched" && q.Has("type") && t != sec.Type {
+			return nil, nil
+		}
+		if t == "" {
+			t = sec.Type
+			if sub == "allLeaves" && t == frontend.TypeShow {
+				t = frontend.TypeEpisode
+			}
+		}
+		if t != sec.Type && !(sec.Type == frontend.TypeShow && (t == frontend.TypeSeason || t == frontend.TypeEpisode)) {
+			return nil, nil
+		}
+		br, _ := s.sectionBrowseRequest(ctx, sec, t, pr.User, q, rawQuery, sub)
+		if isKindSection(sec) {
+			if query := strings.TrimSpace(q.Get("query")); query != "" {
+				br.q.Filter.Query = query
+			}
+		}
+		br.q.Filter, _ = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
+		queueRequest := *pr
+		queueRequest.HasPage, queueRequest.Start, queueRequest.Size = true, 0, maxExpand
+		items, _, _, err := s.browse(ctx, &queueRequest, br)
 		if err != nil {
 			return nil, err
 		}
 		var out []frontend.RatingKey
-		for _, t := range page.Items {
+		for _, t := range items {
 			sub, err := s.expandKey(ctx, pr, t.Key)
 			if err == nil {
 				out = append(out, sub...)
@@ -437,7 +459,7 @@ func (s *Server) expandURI(ctx context.Context, pr *Request, uri string) ([]fron
 				break
 			}
 		}
-		return out, nil
+		return capKeys(out), nil
 	}
 	return nil, fmt.Errorf("unsupported uri path %q", path)
 }

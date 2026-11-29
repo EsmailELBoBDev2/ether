@@ -161,30 +161,9 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		}
 	}
 
-	br := s.parseBrowse(ctx, sec, t, pr.User, q, r.URL.RawQuery)
-	switch sub {
-	case "unwatched":
-		br.q.Sort, br.q.Desc = frontend.SortTitle, false
-		br.q.SecondarySorts = nil
-		br.sortLastViewed = false
-		want := true
-		br.unwatched = &want
-		mc.Title2 = "Unplayed"
-	case "newest":
-		br.q.Sort, br.q.Desc = frontend.SortReleased, true
-		br.q.SecondarySorts = nil
-		br.sortLastViewed = false
-		mc.Title2 = "Recently Released"
-	case "recentlyViewedShows":
-		br.sortLastViewed = true
-		br.lastViewedDesc = true
-		br.lastViewedAfter = 1
-	case "recentlyAdded":
-		br.q.Sort, br.q.Desc = frontend.SortAdded, true
-		br.q.SecondarySorts = nil
-		br.sortLastViewed = false
-		br.q.Filter.KnownAddedDate = true
-		mc.Title2 = "Recently Added"
+	br, title := s.sectionBrowseRequest(ctx, sec, t, pr.User, q, r.URL.RawQuery, sub)
+	if title != "" {
+		mc.Title2 = title
 	}
 
 	if !isPlugin {

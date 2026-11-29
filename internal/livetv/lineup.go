@@ -372,7 +372,7 @@ func channelMatches(c ChannelSummary, q ChannelPageQuery, stats map[guideKey]gui
 			return false
 		}
 	case "off":
-		if !c.Enabled {
+		if c.Enabled {
 			return false
 		}
 	}

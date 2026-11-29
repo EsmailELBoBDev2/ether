@@ -386,3 +386,19 @@ func TestOwnerGuideChannelFilterRemainsBounded(t *testing.T) {
 		t.Fatalf("owner guide cap: %d", code)
 	}
 }
+
+func TestChannelPageOffMatchesDisabled(t *testing.T) {
+	s := testService(t, Options{})
+	for _, c := range []Channel{
+		{ID: "on", Name: "On", Number: "1", Kind: "iptv", Enabled: true, StreamURL: "https://example.invalid/on"},
+		{ID: "off", Name: "Off", Number: "2", Kind: "iptv", StreamURL: "https://example.invalid/off"},
+	} {
+		if _, err := s.SaveChannel(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := s.ChannelPage(t.Context(), ChannelPageQuery{Filter: "off"})
+	if err != nil || len(page.Channels) != 1 || page.Channels[0].ID != "off" || page.Counts.Off != 1 {
+		t.Fatalf("off page = %+v, error = %v", page, err)
+	}
+}

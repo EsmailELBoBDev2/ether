@@ -247,7 +247,8 @@ func (s *QualitySyncer) plan(ctx context.Context, imp core.ProfileImport, cfg co
 			return QualityImportPlan{}, errors.New("Profilarr (Dictionarry) is not configured")
 		}
 		client := s.deps.Dictionarry
-		if dbID := strings.TrimSpace(imp.Database); dbID != "" {
+		dbID := strings.TrimSpace(imp.Database)
+		if dbID != "" {
 			foundDB := false
 			for _, db := range cfg.Quality.Databases {
 				if db.ID == dbID {
@@ -272,7 +273,9 @@ func (s *QualitySyncer) plan(ctx context.Context, imp core.ProfileImport, cfg co
 		if qimp.App != "" {
 			app = qimp.App
 		}
-		return PlanQualityImport(qimp, app, found, cfg), nil
+		plan := PlanQualityImport(qimp, app, found, cfg)
+		plan.Database = dbID
+		return plan, nil
 	default:
 		return QualityImportPlan{}, fmt.Errorf("unknown import source %q", imp.Source)
 	}

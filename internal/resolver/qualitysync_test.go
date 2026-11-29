@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -275,6 +276,37 @@ func TestQualitySyncDictionarry(t *testing.T) {
 		if d.ManagedBy != "dictionarry:radarr" {
 			t.Fatalf("definition %+v", d)
 		}
+	}
+}
+
+func TestQualitySyncKeepsCustomProfilarrProvenance(t *testing.T) {
+	const dbID = "custom"
+	cfg := config.Config{Quality: config.Quality{
+		Databases: []config.ProfileDatabase{{ID: dbID, Repo: "https://github.com/example/profiles"}},
+		Profiles: []core.QualityProfile{{Name: "Custom", Import: &core.ProfileImport{
+			Source: ImportSourceProfilarr, App: AppRadarr, Profile: "2160p-remux", Database: dbID,
+		}}},
+	}}
+	data := buildDictionarryTarGz(t, dictionarryTestFiles())
+	f := newSyncFixture(t, trashTree(), cfg)
+	f.syncer.deps.Dictionarry = NewDictionarry(DictionarryOptions{Client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "codeload.github.com" || !strings.HasPrefix(r.URL.Path, "/example/profiles/") {
+			return nil, fmt.Errorf("unexpected archive URL %s", r.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})}})
+	report, err := f.syncer.Sync(t.Context())
+	if err != nil || len(report.Warnings) != 0 || len(f.cfg.Resolver.CustomFormats) == 0 {
+		t.Fatalf("sync report %+v, err=%v", report, err)
+	}
+	for _, format := range f.cfg.Resolver.CustomFormats {
+		if format.ManagedBy != "dictionarry:custom:radarr" {
+			t.Fatalf("format %q owner = %q", format.ID, format.ManagedBy)
+		}
+	}
+	report, err = f.syncer.Sync(t.Context())
+	if err != nil || len(report.Warnings) != 0 || report.FormatsUpdated != 0 {
+		t.Fatalf("repeat sync report %+v, err=%v", report, err)
 	}
 }
 

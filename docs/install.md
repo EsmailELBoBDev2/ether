@@ -166,6 +166,13 @@ precedence over a key saved under **Catalog settings**, is never written to
 Switching TMDB off in the console still disables it. Unset the variable to go
 back to the saved key.
 
+To supply the TheTVDB API key from the environment instead of the console, set
+`ETHER_TVDB_API_KEY`. It takes precedence over a key saved under
+**Integrations › Catalogues**, is never written to `config.json`, is redacted in
+support bundles, and the console shows the key field as set by the environment.
+TheTVDB stays on while the variable is set. Unset it to go back to the saved
+key.
+
 Keep `/config` on a disk in this machine. Ether checks the filesystem under
 it at startup, and the error or warning always names the filesystem type and
 the path it found:

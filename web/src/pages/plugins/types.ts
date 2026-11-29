@@ -444,24 +444,6 @@ export function pluginHealthLevel(health: string, enabled = true): HealthLevel {
   }
 }
 
-export function isPrivateUrl(raw: string): boolean {
-  try {
-    const u = new URL(raw.trim());
-    const h = u.hostname.toLowerCase();
-    return (
-      h === "localhost" ||
-      h === "127.0.0.1" ||
-      h.endsWith(".local") ||
-      h.endsWith(".lan") ||
-      /^10\./.test(h) ||
-      /^192\.168\./.test(h) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(h)
-    );
-  } catch {
-    return false;
-  }
-}
-
 const LOCAL_REACH_PREFIX = "May reach on your network: ";
 const CONNECTS_PREFIX = "Connects to ";
 const ADDS_SCREEN_PREFIX = "Adds a screen: ";

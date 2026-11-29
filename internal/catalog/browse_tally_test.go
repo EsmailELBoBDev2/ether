@@ -572,3 +572,37 @@ func TestRestrictedEpisodeTotalsMatchPages(t *testing.T) {
 	}
 	check("after a rebuild")
 }
+
+func TestStateFacetRecountsAfterJumpBarWindow(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	ctx := t.Context()
+	c.SetNow(func() time.Time { return time.Unix(1770000000, 0) })
+	key := core.MovieKey(1)
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,title,sort_title,released_ts,browsable)
+		VALUES(?,'movie','Alpha','alpha',1600000000,1)`, key); err != nil {
+		t.Fatal(err)
+	}
+	filter := func() core.Filter {
+		return core.Filter{Type: core.TypeMovie, Group: &core.FilterGroup{UserID: 1, LastViewedAfter: 1600000000}}
+	}
+	const facet = "firstCharacter"
+	if vals, err := c.FacetFilter(ctx, filter(), facet); err != nil || len(vals) != 0 {
+		t.Fatalf("before viewing: %+v, %v", vals, err)
+	}
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,last_viewed_at) VALUES(1,?,?)`, key, c.now().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	f := filter()
+	k := c.facetCacheKey(f, facet)
+	c.cacheMu.Lock()
+	ent, ok := c.facetCache[k]
+	ent.counted = time.Now().Add(-jumpBarRecountEvery)
+	c.facetCache[k] = ent
+	c.cacheMu.Unlock()
+	if !ok {
+		t.Fatal("equivalent state filter did not share the facet cache key")
+	}
+	if vals, err := c.FacetFilter(ctx, f, facet); err != nil || len(vals) != 1 || vals[0].Key != "A" || vals[0].Count != 1 {
+		t.Fatalf("after viewing and expiry: %+v, %v", vals, err)
+	}
+}

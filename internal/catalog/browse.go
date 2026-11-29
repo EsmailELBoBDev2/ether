@@ -1483,10 +1483,15 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 	}
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
-	fkey := fmt.Sprintf("%+v|%s", digestExcluded(normalizeGateCacheFilter(f)), facet) + excludedKey(f) + c.consoleGateKey(f)
+	fkey := c.facetCacheKey(f, facet)
 	c.cacheMu.RLock()
 	ent, cached := c.facetCache[fkey]
 	c.cacheMu.RUnlock()
+	// Viewer state can change independently of the catalogue generation.
+	viewerState := filterHasViewerState(f)
+	if cached && viewerState && time.Since(ent.counted) >= jumpBarRecountEvery {
+		cached = false
+	}
 	if cached && ent.gen == gen && ent.minute == minBucket {
 		return append([]core.FacetValue(nil), ent.vals...), nil
 	}
@@ -1496,7 +1501,7 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 		// continuously would recount them on every read.
 		return append([]core.FacetValue(nil), ent.vals...), nil
 	}
-	if !cached && facet != "firstCharacter" {
+	if !cached && facet != "firstCharacter" && !viewerState {
 		// Availability generations and session keep-keys move with the
 		// catalogue's evidence, and each new value was a new key that
 		// counted the whole browse set on the request. The same filter's
@@ -1529,6 +1534,10 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 	return slices.Clone(vals), err
 }
 
+func (c *Catalog) facetCacheKey(f core.Filter, facet string) string {
+	return browseFilterKey(f) + "|" + facet + c.consoleGateKey(f)
+}
+
 // facetFamilyKey is a facet's cache key without the fields that move with
 // availability evidence rather than with the filter: hidden-set
 // generations and the viewer's playing titles.
@@ -1536,7 +1545,7 @@ func facetFamilyKey(f core.Filter, facet string) string {
 	clearGateFields(&f)
 	f.HiddenMovieSeq, f.HiddenShowSeq, f.HiddenEpisodeSeq = 0, 0, 0
 	f.AvailabilityKeepKeys = nil
-	return "family|" + fmt.Sprintf("%+v|%s", digestExcluded(f), facet) + excludedKey(f)
+	return "family|" + browseFilterKey(f) + "|" + facet
 }
 
 // jumpBarRecountEvery is the most a jump bar's counts lag the catalogue.
@@ -1593,7 +1602,7 @@ func (c *Catalog) countFacet(ctx context.Context, f core.Filter, facet string) (
 	}
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
-	fkey := fmt.Sprintf("%+v|%s", digestExcluded(normalizeGateCacheFilter(f)), facet) + excludedKey(f) + c.consoleGateKey(f)
+	fkey := c.facetCacheKey(f, facet)
 	base, args, err := c.browseWhere(f)
 	if err != nil {
 		return nil, err

@@ -373,6 +373,10 @@ func (s *Servers) finishPair(ctx context.Context, p *pmsPair, err error) error {
 func (s *Servers) pull(ctx context.Context, p *pmsPair) error {
 	backfill := p.inBackfill != pmsBackfillIdle
 	if p.inBackfill == pmsBackfillQueued {
+		// Retry misses from earlier imports, including legacy step-aside rejections.
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM plexwatch_pms_item WHERE server_id=? AND rating_key=0`, p.serverID); err != nil {
+			return err
+		}
 		p.inCursor, p.inSkip = 1, 0
 		p.inBackfill, p.inBackfillRead, p.inBackfillTotal = pmsBackfillRunning, 0, 0
 		if err := s.saveInCursor(ctx, p, backfill, nil); err != nil {
@@ -943,7 +947,7 @@ func (s *Servers) keyFromMetadata(ctx context.Context, p *pmsPair, md pmsMetadat
 			if err != nil {
 				return 0, "", err
 			}
-			if sk != 0 {
+			if sk.Kind() == core.KindShow && sk.TMDB() > 0 && sk.TMDB() < 100_000_000 {
 				return core.EpisodeKey(sk.TMDB(), season, episode), "", nil
 			}
 		}
@@ -978,19 +982,22 @@ func (s *Servers) showKey(ctx context.Context, p *pmsPair, pmsShow int64) (core.
 				return 0, nil
 			}
 		}
+		md, err := p.client.metadata(ctx, p.serverToken, pmsShow)
+		if isNotFound(err) {
+			return 0, nil
+		}
+		if err != nil || md.Type != "show" {
+			return 0, err
+		}
+		key, _, err := s.matchHeldMetadata(ctx, p, md, false)
+		return key, err
 	}
 	var cached, checked int64
 	err := s.db.QueryRowContext(ctx, `SELECT rating_key,checked_at FROM plexwatch_pms_item WHERE server_id=? AND pms_key=?`, p.serverID, pmsShow).Scan(&cached, &checked)
 	switch {
 	case err == nil && cached > 0:
-		if p.items != nil {
-			p.items[pmsShow] = pmsCachedItem{ratingKey: core.RatingKey(cached), checkedAt: checked}
-		}
 		return core.RatingKey(cached), nil
 	case err == nil && s.now().Sub(time.Unix(checked, 0)) < pmsNoMatchRetry:
-		if p.items != nil {
-			p.items[pmsShow] = pmsCachedItem{checkedAt: checked}
-		}
 		return 0, nil
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
 		return 0, err
@@ -1012,9 +1019,6 @@ func (s *Servers) showKey(ctx context.Context, p *pmsPair, pmsShow int64) (core.
 	_, err = s.db.ExecContext(ctx, `INSERT INTO plexwatch_pms_item(server_id,pms_key,rating_key,checked_at) VALUES(?,?,?,?)
 		ON CONFLICT(server_id,pms_key) DO UPDATE SET rating_key=excluded.rating_key,checked_at=excluded.checked_at`,
 		p.serverID, pmsShow, int64(k), checked)
-	if err == nil && p.items != nil {
-		p.items[pmsShow] = pmsCachedItem{ratingKey: k, checkedAt: checked}
-	}
 	return k, err
 }
 

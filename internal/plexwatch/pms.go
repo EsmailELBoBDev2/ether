@@ -440,6 +440,7 @@ func (s *Servers) Remove(ctx context.Context, id int64) error {
 		`DELETE FROM plexwatch_pms_sent WHERE server_id=?`,
 		`DELETE FROM plexwatch_pms_unmatched WHERE server_id=?`,
 		`DELETE FROM plexwatch_pms_held WHERE server_id=?`,
+		`DELETE FROM plexwatch_pms_held_item WHERE server_id=?`,
 		`DELETE FROM plexwatch_pms WHERE id=?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, id); err != nil {

@@ -138,3 +138,40 @@ func TestDirectFailoverFallbackRegressions(t *testing.T) {
 		}
 	})
 }
+
+func TestSlowSlotReleaseIsExcludedOnlyDuringRecovery(t *testing.T) {
+	for _, recovery := range []struct {
+		name string
+		opts failoverOpts
+	}{
+		{"downshift", failoverOpts{reason: "source slower than playback", down: true}},
+		{"encoder input", failoverOpts{reason: "encoder input failed", stopOnFailure: true}},
+	} {
+		t.Run(recovery.name, func(t *testing.T) {
+			h := newHarness(t, []*fakeRelease{mkv("A", 100_000, time.Minute)}, []string{"A"})
+			slot := core.VersionSelectorPrefix + "eyJrIjoidGllciIsImgiOjEwODB9"
+			h.m.deps.Resolver = slotTestResolver{Resolver: h.resolver, selector: slot, release: "A"}
+			caps := defaultCaps("slot-client")
+			ps, err := h.m.PrepareVariant(t.Context(), owner, movieKey, caps, slot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := h.m.lookup(ps.ID)
+			if _, err := h.m.failoverWith(t.Context(), s, s.current(), time.Second, recovery.opts); !errors.Is(err, core.ErrNotAvailable) {
+				t.Fatalf("recovery = %v, want no alternate", err)
+			}
+			h.resolver.mu.Lock()
+			excluded := slices.Contains(h.resolver.excludes[len(h.resolver.excludes)-1], "A")
+			h.resolver.mu.Unlock()
+			if !excluded {
+				t.Fatal("recovery tried to replace the source with itself")
+			}
+
+			h.m.Stop(ps.ID)
+			retry, err := h.m.PrepareVariant(t.Context(), owner, movieKey, caps, slot)
+			if err != nil || retry.ID == ps.ID || !retry.Resolution.MatchesVersion(slot) || retry.Resolution.Release.ID != "A" {
+				t.Fatalf("fresh slot play = %+v, %v, want A", retry, err)
+			}
+		})
+	}
+}

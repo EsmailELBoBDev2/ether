@@ -1669,7 +1669,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	if unreadable {
 		m.forgetUnreadable(s, cur, fo.reason)
 	}
-	if !fo.encoder && core.IsExplicitVersionSlotSelector(s.prefer) {
+	// Speed, stalls, and an encoder exiting without a permanent source
+	// verdict only exclude this release for the active recovery chain.
+	transientRecovery := fo.down || fo.stallRecovery || fo.stopOnFailure
+	if !fo.encoder && (unreadable || !transientRecovery) && core.IsExplicitVersionSlotSelector(s.prefer) {
 		m.noteStaleRelease(s.ident.key, cur.releaseID(), s.title, "", fo.reason)
 	}
 	if cur.res != nil {

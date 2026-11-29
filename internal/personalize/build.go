@@ -851,13 +851,10 @@ func (e *Engine) InvalidateOwnerRows() {
 
 func (e *Engine) clearOwnerRows() {
 	e.mu.Lock()
-	for k, v := range e.owner {
-		if !v.loading {
-			delete(e.owner, k)
-		} else {
-			v.at = time.Time{}
-		}
+	for _, ent := range e.owner {
+		ent.rows, ent.at = nil, time.Time{}
 	}
+	clear(e.owner)
 	e.layoutVer++
 	e.mu.Unlock()
 	e.memoMu.Lock()
@@ -974,7 +971,7 @@ func (e *Engine) fetchOwnerRows(key string, user *core.User, hc core.HubContext,
 			e.log.Error("personalize: owner rows panicked", "panic", v)
 		}
 		e.mu.Lock()
-		if ent.at.IsZero() {
+		if e.owner[key] == ent && ent.at.IsZero() {
 			ent.at = e.now()
 		}
 		ent.loading = false
@@ -999,6 +996,10 @@ func (e *Engine) fetchOwnerRows(key string, user *core.User, hc core.HubContext,
 		}
 	}
 	e.mu.Lock()
+	if e.owner[key] != ent {
+		e.mu.Unlock()
+		return
+	}
 	if !failed || len(rows) > 0 || ent.rows == nil {
 		ent.rows = rows
 	}

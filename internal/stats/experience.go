@@ -475,6 +475,18 @@ func (s *Service) experienceWindow(ctx context.Context, limit int, where string,
 	if err != nil {
 		return nil, err
 	}
+	if len(plays) == limit && len(plays) > 0 {
+		// The play window was truncated: count only attempts inside the span
+		// the plays cover, so failure rates compare like with like.
+		oldest := plays[len(plays)-1].Started
+		kept := attempts[:0]
+		for _, a := range attempts {
+			if a.Started >= oldest {
+				kept = append(kept, a)
+			}
+		}
+		attempts = kept
+	}
 	outcomes := append(plays, attempts...)
 	sort.SliceStable(outcomes, func(i, j int) bool { return outcomes[i].Started > outcomes[j].Started })
 	return outcomes, nil

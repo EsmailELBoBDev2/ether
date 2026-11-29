@@ -37,15 +37,13 @@ type viewingKey struct {
 	channel string
 	mvGroup string
 	mvTile  int
-	attempt bool // pre-session attempts have their own coalescing window
 }
 
 func makeViewingKey(p core.PlaySession) viewingKey {
 	k := viewingKey{
-		user:    p.UserID,
-		client:  cmp.Or(p.ClientID, p.Client.ClientID),
-		key:     p.Key,
-		attempt: p.Experience != nil && p.Experience.AttemptMS != nil,
+		user:   p.UserID,
+		client: cmp.Or(p.ClientID, p.Client.ClientID),
+		key:    p.Key,
 	}
 	if p.Client.MultiviewGroup != "" {
 		k.mvGroup = p.Client.MultiviewGroup
@@ -102,7 +100,6 @@ type viewingStart struct {
 	picturedAt  time.Time
 	startPaused time.Duration
 	failure     string
-	attemptMS   *int64
 }
 
 func (s *viewingStart) observe(e *core.PlayExperience) {
@@ -116,9 +113,6 @@ func (s *viewingStart) observe(e *core.PlayExperience) {
 	if e.Pictured && !e.PicturedAt.IsZero() && (s.picturedAt.IsZero() || e.PicturedAt.Before(s.picturedAt)) {
 		s.picturedAt, s.startPaused = e.PicturedAt, e.StartPaused
 	}
-	if e.AttemptMS != nil {
-		s.attemptMS = e.AttemptMS
-	}
 	if e.StartFailure != "" {
 		s.failure = e.StartFailure
 	}
@@ -131,7 +125,7 @@ func (s viewingStart) experience(t viewingPart) *core.PlayExperience {
 	if !s.requested {
 		return nil
 	}
-	e := &core.PlayExperience{Requested: true, StartTime: -1, AttemptMS: s.attemptMS, RequestedAt: s.requestedAt, PicturedAt: s.picturedAt, BufferEvents: t.bufferEvents, Buffering: t.buffering}
+	e := &core.PlayExperience{Requested: true, StartTime: -1, RequestedAt: s.requestedAt, PicturedAt: s.picturedAt, BufferEvents: t.bufferEvents, Buffering: t.buffering}
 	if !s.picturedAt.IsZero() {
 		e.Pictured = true
 		if !s.requestedAt.IsZero() {

@@ -257,12 +257,8 @@ const experienceColumns = `id,user_id,username,title,channel_id,channel_name,cha
 // realPlay includes delivered media and measured session starts.
 const realPlay = `(attempt_ms IS NULL AND (bytes>0 OR watched_ms>0 OR (measured=1 AND played=1)))`
 
-// experienceOutcome also includes pre-session failures for startup diagnostics.
-const experienceOutcome = `(` + realPlay + ` OR attempt_ms IS NOT NULL)`
-
-// detailPlay also admits recorded failure rows shown in Activity › History
-// even when they failed before any client timeline or media bytes arrived.
-const detailPlay = `(` + experienceOutcome + ` OR error<>'')`
+// detailPlay admits both diagnostic attempts and recorded History failures.
+const detailPlay = `(` + realPlay + ` OR attempt_ms IS NOT NULL OR error<>'')`
 
 func (s *Service) experienceRowsFilter(ctx context.Context, where, filter string, limit int, args ...any) ([]ExperiencePlay, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+experienceColumns+` FROM stats_plays WHERE `+where+` AND `+filter+` ORDER BY started DESC LIMIT ?`, append(args, limit)...)
@@ -469,12 +465,27 @@ func experienceDays(r *http.Request) int {
 	return 7
 }
 
+// Read diagnostics with their own limit so they never displace plays in a window.
+func (s *Service) experienceWindow(ctx context.Context, limit int, where string, args ...any) ([]ExperiencePlay, error) {
+	plays, err := s.experienceRowsFilter(ctx, where, realPlay, limit, args...)
+	if err != nil {
+		return nil, err
+	}
+	attempts, err := s.experienceRowsFilter(ctx, where, `attempt_ms IS NOT NULL`, limit, args...)
+	if err != nil {
+		return nil, err
+	}
+	outcomes := append(plays, attempts...)
+	sort.SliceStable(outcomes, func(i, j int) bool { return outcomes[i].Started > outcomes[j].Started })
+	return outcomes, nil
+}
+
 // Experience returns the household and per-viewer experience for the last
 // days (7 or 30).
 func (s *Service) Experience(ctx context.Context, days int) (ExperienceOverview, error) {
 	since := s.opts.Now().UTC().AddDate(0, 0, -days)
 	out := ExperienceOverview{Days: days, Since: since.Unix(), MeasuredSince: s.measuredSince(ctx), Viewers: []ExperienceViewerRow{}}
-	plays, err := s.experienceRowsFilter(ctx, `started>=?`, experienceOutcome, experienceRowCap, since.Unix())
+	plays, err := s.experienceWindow(ctx, experienceRowCap, `started>=?`, since.Unix())
 	if err != nil {
 		return out, err
 	}
@@ -503,7 +514,7 @@ func (s *Service) ExperienceForViewer(ctx context.Context, user int64, days int)
 	now := s.opts.Now().UTC()
 	since := now.AddDate(0, 0, -days)
 	out := ExperienceViewer{UserID: user, Days: days, Since: since.Unix(), MeasuredSince: s.measuredSince(ctx), Trend: []ExperienceDay{}}
-	plays, err := s.experienceRowsFilter(ctx, `user_id=? AND started>=?`, experienceOutcome, experienceRowCap, user, since.Unix())
+	plays, err := s.experienceWindow(ctx, experienceRowCap, `user_id=? AND started>=?`, user, since.Unix())
 	if err != nil {
 		return out, err
 	}

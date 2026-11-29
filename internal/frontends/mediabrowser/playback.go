@@ -473,6 +473,10 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	autoSwitchedRelease := ""
 	planBase := frontend.PlanRequest{Viewer: v, Device: dev, Protocol: i.protocol, Item: key, Channel: channel, Version: version, ResolvedRelease: resolvedRelease, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: intent}
+	planCtx := r.Context()
+	if playback && channel == "" {
+		planCtx = frontend.WithPlaybackDelivery(planCtx)
+	}
 	// Auto skips a video transcode: when the automatic pick would re-encode
 	// video for this device and a ranked alternative would not, play the
 	// first alternative that avoids it (up to maxAutoTranscodeTrials). The
@@ -487,7 +491,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		if guess, e := i.host.Sessions.Plan(r.Context(), estimate); e == nil && videoTranscode(guess) {
 			triedAlternatives = true
 			if release := i.avoidVideoTranscode(r.Context(), planBase, variants); release != "" {
-				if alt, p, handle, ok := i.autoSwitchPlan(r, scope, planBase, release); ok {
+				if alt, p, handle, ok := i.autoSwitchPlan(planCtx, r, scope, planBase, release); ok {
 					planBase, plan, planned = alt, p, true
 					autoSwitchedRelease, version = release, handle
 				}
@@ -495,14 +499,14 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !planned {
-		plan, err = i.host.Sessions.Plan(r.Context(), planBase)
+		plan, err = i.host.Sessions.Plan(planCtx, planBase)
 		if err != nil && errors.Is(err, frontend.ErrVideoTranscodingDisabled) && detailSource != "" && version == "" {
 			detailSource = ""
 			planBase.DetailSource, planBase.ExpectedSourceETag = "", ""
 			planBase.Intent.AudioSet, planBase.Intent.SubtitleSet = false, false
 			planBase.Intent.Options.AudioStream, planBase.Intent.Options.SubtitleStream = -1, -1
 			planBase.Intent.Options.BurnSubtitles = false
-			plan, err = i.host.Sessions.Plan(r.Context(), planBase)
+			plan, err = i.host.Sessions.Plan(planCtx, planBase)
 		}
 	}
 	if err != nil {
@@ -527,7 +531,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// real plan too.
 	if playback && !versionRequested && !triedAlternatives && videoTranscode(plan) && len(variants) > 1 {
 		if release := i.avoidVideoTranscode(r.Context(), planBase, variants); release != "" {
-			if alt, p, handle, ok := i.autoSwitchPlan(r, scope, planBase, release); ok {
+			if alt, p, handle, ok := i.autoSwitchPlan(planCtx, r, scope, planBase, release); ok {
 				planBase, plan = alt, p
 				autoSwitchedRelease, version = release, handle
 			}

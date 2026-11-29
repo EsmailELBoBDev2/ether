@@ -134,8 +134,8 @@ func TestRefusedAttemptRetriesStaySeparateFromPlayback(t *testing.T) {
 		t.Fatalf("refused attempts wrote %d rows, error %v", count, err)
 	}
 	var elapsed, ended int64
-	var failure string
-	if err := db.QueryRow("SELECT attempt_ms, ended, error FROM stats_plays WHERE measured=0 AND played=0 AND pictured=0 AND start_failed=1").Scan(&elapsed, &ended, &failure); err != nil ||
+	var attemptID, failure string
+	if err := db.QueryRow("SELECT id, attempt_ms, ended, error FROM stats_plays WHERE measured=0 AND played=0 AND pictured=0 AND start_failed=1").Scan(&attemptID, &elapsed, &ended, &failure); err != nil ||
 		elapsed != 53 || ended == 0 || failure != "Forbidden" {
 		t.Fatalf("attempt: %d ms, ended %d, failure %q, query error %v", elapsed, ended, failure, err)
 	}
@@ -151,7 +151,7 @@ func TestRefusedAttemptRetriesStaySeparateFromPlayback(t *testing.T) {
 		t.Fatal(err)
 	}
 	history, err := svc.History(ctx, time.Unix(0, 0), now.Add(time.Second), 1, 10)
-	if err != nil || len(history) != 2 || history[0].ID != played.ID || history[0].Error != "" || history[1].Error != "Forbidden" {
+	if err != nil || len(history) != 1 || history[0].ID != played.ID || history[0].Error != "" {
 		t.Fatalf("history = %+v, err %v", history, err)
 	}
 	viewer, err := svc.ExperienceForViewer(ctx, 1, 7)
@@ -167,7 +167,7 @@ func TestRefusedAttemptRetriesStaySeparateFromPlayback(t *testing.T) {
 	if err != nil || overview.Household.Plays != 1 || overview.Household.FailedStarts != 1 {
 		t.Fatalf("household experience = %+v, err %v", overview.Household, err)
 	}
-	detail, err := svc.PlayByID(ctx, history[1].ID)
+	detail, err := svc.PlayByID(ctx, attemptID)
 	if err != nil || detail["measured"] != false || detail["failed"] != true || detail["attemptMs"] != float64(53) {
 		t.Fatalf("attempt detail = %+v, err %v", detail, err)
 	}
@@ -177,4 +177,67 @@ func TestRefusedAttemptRetriesStaySeparateFromPlayback(t *testing.T) {
 		t.Fatalf("source history daily = %+v, hourly = %+v, err %v", sources.Plays, sources.Hours, err)
 	}
 
+}
+
+func TestAttemptStormKeepsViewingAndDeviceHistory(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	now := time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC)
+	start := now
+	svc := New(db, Options{Now: func() time.Time { return now }})
+	t.Cleanup(func() { _ = svc.Close(context.Background()) })
+	played := &core.PlaySession{
+		ID: "played", UserID: 1, Key: 5, ClientID: "known", StartedAt: now, BytesServed: viewingMinBytes,
+		Client: core.ClientCaps{Model: "Apple TV"},
+	}
+	if err := svc.Record(ctx, played, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	for i := range attemptSlotsPerDay * 2 {
+		now = now.Add(6 * time.Minute)
+		device := fmt.Sprintf("retry-%d", i)
+		if i == 0 {
+			device = played.ClientID
+		}
+		attempt := &core.PlaySession{
+			ID: fmt.Sprint(i), UserID: 1, Key: core.MovieKey(int64(i + 100)), ClientID: device,
+			Experience: &core.PlayExperience{AttemptMS: new(int64), StartFailure: "Forbidden"},
+		}
+		if err := svc.Record(ctx, attempt, true, "Forbidden"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var attempts int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM stats_plays WHERE attempt_ms IS NOT NULL").Scan(&attempts); err != nil || attempts <= 1 || attempts > attemptSlotsPerDay {
+		t.Fatalf("attempt rows = %d, err %v", attempts, err)
+	}
+	for _, user := range []int64{0, played.UserID} {
+		history, err := svc.History(ctx, start, now.Add(time.Second), user, 1)
+		if err != nil || len(history) != 1 || history[0].ID != played.ID {
+			t.Fatalf("history for %d = %+v, err %v", user, history, err)
+		}
+	}
+	outcomes, err := svc.experienceWindow(ctx, 1, "started>=?", start.Unix())
+	if err != nil || len(outcomes) != 2 || outcomes[0].AttemptMS == nil || outcomes[1].ID != played.ID {
+		t.Fatalf("experience = %+v, err %v", outcomes, err)
+	}
+	var latest, model string
+	var lastSeen int64
+	if err := db.QueryRowContext(ctx, `SELECT d.latest_play_id,d.last_seen,p.model FROM stats_device_registry d
+		JOIN stats_plays p ON p.id=d.latest_play_id WHERE d.client_identifier=?`, played.ClientID).Scan(&latest, &lastSeen, &model); err != nil ||
+		latest != played.ID || lastSeen != start.Unix() || model != played.Client.Model {
+		t.Fatalf("device latest play = %q, last seen = %d, model = %q, err %v", latest, lastSeen, model, err)
+	}
+	var devices int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM stats_device_registry WHERE client_identifier<>''").Scan(&devices); err != nil || devices != 1 {
+		t.Fatalf("registered devices = %d, err %v", devices, err)
+	}
+	now = now.Add(attemptRetention + time.Second)
+	if n, err := svc.Prune(ctx); err != nil || n != int64(attempts) {
+		t.Fatalf("prune removed %d rows, want %d, err %v", n, attempts, err)
+	}
+	history, err := svc.History(ctx, start, now, 0, 1)
+	if err != nil || len(history) != 1 || history[0].ID != played.ID {
+		t.Fatalf("history after prune = %+v, err %v", history, err)
+	}
 }

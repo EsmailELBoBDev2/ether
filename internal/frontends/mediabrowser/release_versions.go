@@ -357,7 +357,7 @@ func (i *instance) releaseVersionSourcesFor(r *http.Request, scope frontend.Vers
 // that version is planned: through its scoped handle and exact release. The
 // session is then bound to the handle returned as the MediaSource Id, so the
 // stream the client opens with it matches the session.
-func (i *instance) autoSwitchPlan(r *http.Request, scope frontend.VersionScope, base frontend.PlanRequest, release string) (frontend.PlanRequest, frontend.PlayPlan, string, bool) {
+func (i *instance) autoSwitchPlan(ctx context.Context, r *http.Request, scope frontend.VersionScope, base frontend.PlanRequest, release string) (frontend.PlanRequest, frontend.PlayPlan, string, bool) {
 	handle := i.issueReleaseHandle(r, scope, base.Item, release)
 	if handle == "" {
 		return base, frontend.PlayPlan{}, "", false
@@ -365,7 +365,7 @@ func (i *instance) autoSwitchPlan(r *http.Request, scope frontend.VersionScope, 
 	alt := base
 	alt.Version, alt.ResolvedRelease = handle, release
 	alt.Intent.ExactVersion, alt.Intent.AutoVersion = true, true
-	plan, err := i.host.Sessions.Plan(r.Context(), alt)
+	plan, err := i.host.Sessions.Plan(ctx, alt)
 	if err != nil || plan.Estimated {
 		return base, frontend.PlayPlan{}, "", false
 	}

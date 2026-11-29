@@ -43,6 +43,7 @@ func TestOwnerReadRoutesAreClassified(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			path = filepath.ToSlash(path)
 			if dir == "." {
 				path = "app/" + path
 			} else {

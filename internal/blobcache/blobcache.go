@@ -1109,8 +1109,14 @@ func (n *Namespace) PutWithExpectedSHA256(ctx context.Context, key string, r io.
 		return "", fmt.Errorf("blobcache: mkdir shard: %w", err)
 	}
 	if err := os.Rename(tmpPath, finalPath); err != nil {
+		// Blobs are content-addressed: an existing file at finalPath with the
+		// same size already holds these bytes. Windows refuses to replace a
+		// file another reader has open, so reuse it instead of failing.
+		if st, serr := os.Stat(finalPath); serr != nil || !st.Mode().IsRegular() || st.Size() != written {
+			_ = os.Remove(tmpPath)
+			return "", fmt.Errorf("blobcache: rename blob: %w", err)
+		}
 		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("blobcache: rename blob: %w", err)
 	}
 
 	nowNs := n.cache.now().UnixNano()

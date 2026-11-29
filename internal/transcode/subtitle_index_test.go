@@ -230,3 +230,25 @@ func TestSubtitleStreamArgsFormats(t *testing.T) {
 		}
 	}
 }
+
+func TestIndexedSubtitleSharesDecodedBudget(t *testing.T) {
+	block := func(body string) []byte {
+		return ebmlEl(mkvCluster, 0, ebmlEl(mkvSimpleBlock, 0,
+			[]byte{0x82, 0, 0, 0}, zlibBytes(t, body)))
+	}
+	first, second := block("First cue"), block("Second cue")
+	file := append(first, second...)
+	lines := []indexedLine{{}, {cluster: int64(len(first))}}
+	newReader := func() *blockReader {
+		return &blockReader{
+			ctx: context.Background(), src: bytes.NewReader(file), size: int64(len(file)),
+			track: 2, frame: frameDecoding{zlib: true},
+		}
+	}
+	if got, err := newReader().readAll(lines, 19); err != nil || string(got[0]) != "First cue" || string(got[1]) != "Second cue" {
+		t.Fatalf("within budget: got %q, err %v", got, err)
+	}
+	if got, err := newReader().readAll(lines, 18); !errors.Is(err, errNoSubtitleIndex) || got != nil {
+		t.Fatalf("over budget: got %q, err %v", got, err)
+	}
+}

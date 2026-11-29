@@ -11,8 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
 	"github.com/braedonsaunders/ether/internal/subtitles"
 )
 
@@ -50,8 +52,10 @@ const (
 	subtitleIndexMaxLines = 40000
 	// subtitleIndexMaxCues bounds the Cues element read.
 	subtitleIndexMaxCues = 64 << 20
-	subtitleBlockRead    = 4 << 10
-	subtitleBlockMax     = 256 << 10
+	// subtitleIndexDecodedBytes bounds the payloads retained across workers.
+	subtitleIndexDecodedBytes = 2 * subtitleEntryMax
+	subtitleBlockRead         = 4 << 10
+	subtitleBlockMax          = 256 << 10
 )
 
 const (
@@ -198,12 +202,13 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 		}
 	}
 	r := &blockReader{ctx: ctx, src: src, size: size, segStart: segStart, track: track.number, frame: frame}
-	out, err := r.readAll(lines)
+	out, err := r.readAll(lines, subtitleIndexDecodedBytes)
 	if err != nil {
 		return nil, err
 	}
 	cuesOut := make([]subtitles.Cue, 0, len(out))
 	ass := isASSCodecID(track.codecID)
+	cleanedBytes := 0
 	for i, line := range lines {
 		text, ok := out[i], out[i] != nil
 		if !ok {
@@ -216,6 +221,10 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 		body = strings.TrimSpace(subtitles.CleanCueText(body))
 		if body == "" {
 			continue
+		}
+		cleanedBytes += len(body)
+		if cleanedBytes > subtitleIndexDecodedBytes {
+			return nil, errNoSubtitleIndex
 		}
 		start := time.Duration(line.at * scale)
 		dur := time.Duration(r.durations[i] * scale)
@@ -231,7 +240,11 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 		return nil, errNoSubtitleIndex
 	}
 	sort.SliceStable(cuesOut, func(i, j int) bool { return cuesOut[i].Start < cuesOut[j].Start })
-	return []byte(subtitles.RenderVTT(cuesOut)), nil
+	vtt, ok := subtext.RenderVTTBounded(cuesOut, subtitleEntryMax)
+	if !ok {
+		return nil, errNoSubtitleIndex
+	}
+	return []byte(vtt), nil
 }
 
 // frameDecoding undoes a track's frame ContentEncoding: header stripping
@@ -374,6 +387,7 @@ func indexedLines(cues []byte, number uint64) ([]indexedLine, error) {
 		return nil, errNoSubtitleIndex
 	}
 	var lines []indexedLine
+	seen := make(map[[2]uint64]struct{})
 	for _, p := range points {
 		if p.id != mkvCuePoint {
 			continue
@@ -417,6 +431,11 @@ func indexedLines(cues []byte, number uint64) ([]indexedLine, error) {
 			if !hasTime || !hasCluster || !hasRel || cluster > 1<<62 || rel > 1<<40 {
 				return nil, errNoSubtitleIndex
 			}
+			ref := [2]uint64{cluster, rel}
+			if _, duplicate := seen[ref]; duplicate {
+				return nil, errNoSubtitleIndex
+			}
+			seen[ref] = struct{}{}
 			lines = append(lines, indexedLine{at: at, duration: dur, cluster: int64(cluster), rel: int64(rel)})
 			if len(lines) > subtitleIndexMaxLines {
 				return nil, errNoSubtitleIndex
@@ -465,7 +484,7 @@ func (r *blockReader) read(off int64, n int) ([]byte, error) {
 
 // readAll reads every line's block concurrently. A block that cannot be read
 // fails the whole track, so a partial track is never cached as complete.
-func (r *blockReader) readAll(lines []indexedLine) ([][]byte, error) {
+func (r *blockReader) readAll(lines []indexedLine, decodedLimit int64) ([][]byte, error) {
 	out := make([][]byte, len(lines))
 	r.durations = make([]uint64, len(lines))
 	r.headers = map[int64]int64{}
@@ -477,6 +496,7 @@ func (r *blockReader) readAll(lines []indexedLine) ([][]byte, error) {
 		wg       sync.WaitGroup
 		errOnce  sync.Once
 		firstErr error
+		decoded  atomic.Int64
 	)
 	for range min(subtitleIndexReaders, len(lines)) {
 		wg.Add(1)
@@ -484,6 +504,9 @@ func (r *blockReader) readAll(lines []indexedLine) ([][]byte, error) {
 			defer wg.Done()
 			for i := range next {
 				text, dur, err := r.line(lines[i])
+				if err == nil && decoded.Add(int64(len(text))) > decodedLimit {
+					err = errNoSubtitleIndex
+				}
 				if err != nil {
 					errOnce.Do(func() { firstErr = err; cancel() })
 					continue
@@ -619,12 +642,19 @@ func (r *blockReader) block(off int64, l indexedLine) ([]byte, uint64, bool, err
 			return nil, 0, false, errNoSubtitleIndex
 		}
 		inflated, err := io.ReadAll(io.LimitReader(zr, subtitleBlockMax+1))
+		_ = zr.Close()
 		if err != nil || len(inflated) > subtitleBlockMax {
 			return nil, 0, false, errNoSubtitleIndex
 		}
-		data = inflated
+		return inflated, dur, true, nil
 	case len(r.frame.prefix) > 0:
-		data = append(append([]byte(nil), r.frame.prefix...), data...)
+		if len(r.frame.prefix) > subtitleBlockMax-len(data) {
+			return nil, 0, false, errNoSubtitleIndex
+		}
+		decoded := make([]byte, len(r.frame.prefix)+len(data))
+		copy(decoded, r.frame.prefix)
+		copy(decoded[len(r.frame.prefix):], data)
+		return decoded, dur, true, nil
 	}
 	return append([]byte(nil), data...), dur, true, nil
 }

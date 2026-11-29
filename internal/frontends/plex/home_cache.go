@@ -33,9 +33,8 @@ import (
 // the request, so Continue Watching and policy changes are never late.
 // Shared inputs (catalogue writes, the epoch for unrestricted viewers, the
 // daypart, age) refresh the screen behind the response, one background
-// build at a time. The key holds the viewer and the client's effective
-// rendering profile, never the client identifier or session, so a second
-// device or a reinstalled app of the same kind is served from the cache.
+// build at a time. The key includes the viewer and the client's rendering
+// and shelf scope so each device receives links it can open.
 const (
 	homeCacheMaxEntries = 256
 	homeCacheMaxBytes   = 48 << 20
@@ -269,10 +268,8 @@ func (s *Server) liveSessionOnClient(pr *Request) bool {
 	return false
 }
 
-// homeKey is the viewer, route and everything of the request that shapes
-// the response, except the client's identity: the query (minus credentials
-// and client identity), the response format and page, and the effective
-// client profile the media estimates are drawn for.
+// homeKey includes the request scope used by shelf generation links,
+// along with the route, query, paging, format and effective client profile.
 func (s *Server) homeKey(route string, r *http.Request, pr *Request) string {
 	q := url.Values{}
 	for k, vs := range r.URL.Query() {
@@ -288,14 +285,10 @@ func (s *Server) homeKey(route string, r *http.Request, pr *Request) string {
 	caps.ClientID, caps.DeviceName = "", ""
 	capsJSON, _ := json.Marshal(caps)
 	h := sha256.New()
-	// Section screens contain client-scoped generation URLs.
-	if strings.HasPrefix(route, "hubs/sections/") {
-		h.Write([]byte(pr.ClientID))
-		h.Write([]byte{0})
-	}
 	for _, part := range []string{route, strconv.FormatInt(pr.User.ID, 10), q.Encode(), strconv.Itoa(int(pr.Format)),
 		strconv.Itoa(pr.Start), strconv.Itoa(pr.Size), strconv.FormatBool(pr.HasPage), strconv.FormatBool(pr.Remote),
-		pr.Product, pr.Version, pr.Platform, pr.PlatformVersion, pr.Device, pr.Model, pr.Language, string(capsJSON)} {
+		pr.ClientID, pr.DeviceName, pr.Product, pr.Version, pr.Platform, pr.PlatformVersion, pr.Device, pr.Model,
+		pr.Language, pr.ProfileExtra, pr.ClientCapabilities, string(capsJSON)} {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
 	}

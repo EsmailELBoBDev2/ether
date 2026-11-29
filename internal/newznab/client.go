@@ -1572,7 +1572,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	if namedAnimeSource(cfg) && !isAnimeSearch(req) {
 		return nil, nil
 	}
-	if req.Category != "" && (cfg.IsStremio() || cfg.IsAddon()) && !c.backendAnswersCategories(ctx, cfg, cats) {
+	if !c.supportsSearchCategory(ctx, cfg, req.Category, cats) {
 		return nil, fmt.Errorf("indexer %q does not support category searches", c.Name())
 	}
 	if !cfg.Enabled {
@@ -2584,9 +2584,12 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 	return body, true, nil
 }
 
-// backendAnswersCategories reports whether an add-on row's backend
-// declared one of the requested categories. Stremio rows never do.
-func (c *Client) backendAnswersCategories(ctx context.Context, cfg config.Indexer, cats []int) bool {
+// supportsSearchCategory checks the category restriction for Stremio and
+// add-on rows. Newznab and built-in sources route their own categories.
+func (c *Client) supportsSearchCategory(ctx context.Context, cfg config.Indexer, category string, cats []int) bool {
+	if category == "" || (!cfg.IsStremio() && !cfg.IsAddon()) {
+		return true
+	}
 	if !cfg.IsAddon() || len(cats) == 0 {
 		return false
 	}

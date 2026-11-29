@@ -288,6 +288,11 @@ func (m *Manager) SearchWithOptions(ctx context.Context, req core.SearchRequest,
 		})
 	}
 
+	if len(skipIDs) > 0 {
+		ctx = core.WithIndexerSkip(ctx, skipIDs)
+	}
+	ctx = m.reuseWarmSearch(ctx, req, allClients)
+
 	if active == 0 {
 		statuses := make([]core.IndexerSearchStatus, len(slots))
 		for i, s := range slots {
@@ -300,11 +305,6 @@ func (m *Manager) SearchWithOptions(ctx context.Context, req core.SearchRequest,
 		}
 		return SearchResult{Indexers: statuses}, nil
 	}
-
-	if len(skipIDs) > 0 {
-		ctx = core.WithIndexerSkip(ctx, skipIDs)
-	}
-	ctx = m.reuseWarmSearch(ctx, req, allClients)
 
 	earlyReturn := opts.FirstResults || opts.MinResults > 0
 	hasWaitTimeout := opts.WaitTimeout > 0

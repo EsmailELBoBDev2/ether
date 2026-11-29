@@ -106,6 +106,7 @@ type Service struct {
 	now             func() time.Time
 
 	mu                    sync.Mutex
+	configGeneration      uint64
 	token                 string // login token, cached
 	flights               flight.Group[string, string]
 	negative              map[string]time.Time // title+lang -> when nothing was found
@@ -256,6 +257,7 @@ func (s *Service) send(ctx context.Context, mk func() (*http.Request, error)) (*
 func (s *Service) UpdateConfig(cfg config.OpenSubtitles) {
 	s.mu.Lock()
 	s.cfg = cfg
+	s.configGeneration++
 	s.token = ""
 	s.mu.Unlock()
 }
@@ -488,29 +490,36 @@ func (s *Service) searchWithHashAndSize(ctx context.Context, title *core.Title, 
 			HearingImp: a.HearingImp, AITranslated: a.AITranslated, Forced: a.ForeignOnly && !a.HearingImp,
 		})
 	}
-	if len(out) == 0 && ctx.Err() == nil {
-		s.mu.Lock()
-		now := s.now()
-		for key, until := range s.negative {
-			if !now.Before(until) {
-				delete(s.negative, key)
-			}
-		}
-		if len(s.negative) >= 4096 {
-			var oldest string
-			var expiry time.Time
-			for key, until := range s.negative {
-				if oldest == "" || until.Before(expiry) {
-					oldest, expiry = key, until
-				}
-			}
-			delete(s.negative, oldest)
-		}
-		s.negative[cacheKey] = now.Add(s.negTTL)
-		s.mu.Unlock()
+	if len(out) == 0 {
+		s.recordNegative(ctx, cacheKey)
 	}
 	Rank(out, releaseName)
 	return out, nil
+}
+
+func (s *Service) recordNegative(ctx context.Context, cacheKey string) {
+	if ctx.Err() != nil {
+		return
+	}
+	s.mu.Lock()
+	now := s.now()
+	for k, until := range s.negative {
+		if !now.Before(until) {
+			delete(s.negative, k)
+		}
+	}
+	for len(s.negative) >= 4096 {
+		var oldest string
+		var expiry time.Time
+		for k, until := range s.negative {
+			if expiry.IsZero() || until.Before(expiry) {
+				oldest, expiry = k, until
+			}
+		}
+		delete(s.negative, oldest)
+	}
+	s.negative[cacheKey] = now.Add(s.negTTL)
+	s.mu.Unlock()
 }
 
 var tokenSplit = regexp.MustCompile(`[^a-z0-9]+`)
@@ -595,18 +604,19 @@ func (s *Service) setHeaders(req *http.Request, withToken bool) {
 // (logged-in users get a larger daily download quota).
 func (s *Service) login(ctx context.Context) error {
 	s.mu.Lock()
-	user, pass, tok := s.cfg.Username, s.cfg.Password, s.token
+	cfg, tok, generation := s.cfg, s.token, s.configGeneration
 	s.mu.Unlock()
-	if tok != "" || user == "" {
+	if tok != "" || cfg.Username == "" {
 		return nil
 	}
-	body, _ := json.Marshal(map[string]string{"username": user, "password": pass})
+	body, _ := json.Marshal(map[string]string{"username": cfg.Username, "password": cfg.Password})
 	resp, err := s.send(ctx, func() (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.base+"/login", bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
 		s.setHeaders(req, false)
+		req.Header.Set("Api-Key", cfg.APIKey)
 		req.Header.Set("Content-Type", "application/json")
 		return req, nil
 	})
@@ -625,7 +635,9 @@ func (s *Service) login(ctx context.Context) error {
 		return fmt.Errorf("opensubtitles login: no token")
 	}
 	s.mu.Lock()
-	s.token = lr.Token
+	if s.configGeneration == generation {
+		s.token = lr.Token
+	}
 	s.mu.Unlock()
 	return nil
 }

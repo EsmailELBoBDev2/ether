@@ -705,7 +705,7 @@ func (s *Service) resolveSubSourceMovieID(ctx context.Context, title *core.Title
 		}
 		if len(s.subsourceMovies) >= 4096 {
 			var oldest string
-			expiry := now.Add(s.negTTL + time.Hour)
+			var expiry time.Time
 			for k, e := range s.subsourceMovies {
 				if e.expires.Before(expiry) {
 					oldest, expiry = k, e.expires
@@ -861,7 +861,7 @@ func (s *Service) searchSubSource(ctx context.Context, title *core.Title, lang, 
 		return nil, err
 	}
 	if movieID == 0 {
-		s.recordSubSourceNegative(ctx, cacheKey)
+		s.recordNegative(ctx, cacheKey)
 		return nil, nil
 	}
 
@@ -959,34 +959,9 @@ func (s *Service) searchSubSource(ctx context.Context, title *core.Title, lang, 
 		return nil, firstErr
 	}
 	if len(out) == 0 {
-		s.recordSubSourceNegative(ctx, cacheKey)
+		s.recordNegative(ctx, cacheKey)
 	}
 	return out, nil
-}
-
-func (s *Service) recordSubSourceNegative(ctx context.Context, cacheKey string) {
-	if ctx.Err() != nil {
-		return
-	}
-	s.mu.Lock()
-	now := s.now()
-	for k, until := range s.negative {
-		if !now.Before(until) {
-			delete(s.negative, k)
-		}
-	}
-	if len(s.negative) >= 4096 {
-		var oldest string
-		expiry := now.Add(s.negTTL + time.Hour)
-		for k, until := range s.negative {
-			if until.Before(expiry) {
-				oldest, expiry = k, until
-			}
-		}
-		delete(s.negative, oldest)
-	}
-	s.negative[cacheKey] = now.Add(s.negTTL)
-	s.mu.Unlock()
 }
 
 // downloadSubSource fetches and unzips a SubSource candidate using X-API-Key.

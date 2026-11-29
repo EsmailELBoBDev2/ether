@@ -22,6 +22,10 @@ import (
 // return without hitting disk.
 func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
 	q.Filter.MovieFilter, q.Filter.EpisodeFilter = nil, nil
+	if q.PlaylistSource == nil && (q.Filter.Type == core.TypeEpisode || q.Filter.Type == core.TypeSeason) &&
+		q.Filter.IncludeKeys != nil && len(q.Filter.IncludeKeys) == 0 {
+		return emptyStoredChildPage(q), nil
+	}
 	if err := c.ensureCatalogueSources(ctx, q.Filter); err != nil {
 		return core.Page{}, err
 	}

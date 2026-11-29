@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestStoredEpisodesByKey(t *testing.T) {
@@ -429,23 +430,6 @@ func TestBrowseStoredChildrenRespectLibraryScoping(t *testing.T) {
 		t.Fatalf("unscoped seasons = total %d len %d err %v", page.Total, len(page.Items), err)
 	}
 
-	for _, tt := range []struct {
-		kind core.MediaType
-		key  core.RatingKey
-	}{
-		{core.TypeEpisode, core.EpisodeKey(30, 1, 2)},
-		{core.TypeSeason, core.SeasonKey(30, 1)},
-	} {
-		q := core.BrowseQuery{Filter: core.Filter{Type: tt.kind, IncludeKeys: []core.RatingKey{tt.key}}, Limit: 10}
-		if page, err := c.Browse(ctx, q); err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].Key != tt.key {
-			t.Fatalf("included %s: page=%+v err=%v", tt.kind, page, err)
-		}
-		q.Filter.IncludeKeys = []core.RatingKey{}
-		if page, err := c.Browse(ctx, q); err != nil || page.Total != 0 || len(page.Items) != 0 {
-			t.Fatalf("empty include list for %s: page=%+v err=%v", tt.kind, page, err)
-		}
-	}
-
 	// 1. Rule-based Anime library (ExtraRules + ExtraFallback="hide"), including
 	// sequential key-order cursor pagination and descending release sort.
 	animeRules := []core.LibraryExclusion{{
@@ -457,6 +441,57 @@ func TestBrowseStoredChildrenRespectLibraryScoping(t *testing.T) {
 			{Field: "language", Op: "is", Value: json.RawMessage(`"ja"`)},
 		},
 	}}
+	for _, tt := range []struct {
+		kind          core.MediaType
+		key, excluded core.RatingKey
+	}{
+		{core.TypeEpisode, core.EpisodeKey(30, 1, 2), core.EpisodeKey(20, 1, 1)},
+		{core.TypeSeason, core.SeasonKey(30, 1), core.SeasonKey(20, 1)},
+	} {
+		q := core.BrowseQuery{Filter: core.Filter{Type: tt.kind, ExtraRules: animeRules, ExtraFallback: "hide", IncludeKeys: []core.RatingKey{tt.key, tt.excluded}}, Limit: 10}
+		if page, err := c.Browse(ctx, q); err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].Key != tt.key {
+			t.Fatalf("included %s: page=%+v err=%v", tt.kind, page, err)
+		}
+		if storedShowScoped(q.Filter) {
+			t.Errorf("scoped %s inclusion list drives from the parent series", tt.kind)
+		}
+		if store.DialectOf(c.db) != store.Postgres {
+			var query, where, alias string
+			var args []any
+			var err error
+			if tt.kind == core.TypeEpisode {
+				where, args, err = c.storedEpisodesProbeWhere(q.Filter)
+				alias = "e"
+				query = `SELECT ` + prefixedCols(alias) + ` FROM catalog_titles e WHERE e.key>? AND e.key<? AND ` + where + ` ORDER BY e.key LIMIT ?`
+				args = append([]any{episodeKeyStart, c.storedEpisodeKeyEnd()}, args...)
+			} else {
+				where, args, err = c.storedSeasonsWhere(q.Filter, false)
+				alias = "s"
+				query = `SELECT ` + prefixedCols(alias) + ` FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key>? AND s.key<? AND ` + where + ` ORDER BY s.key ASC LIMIT ?`
+				args = append([]any{seasonKeyStart, seasonKeyEnd}, args...)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := explainPlanLines(t, ctx, c, query, append(args, q.Limit)...)
+			t.Logf("%s inclusion: %s", tt.kind, plan)
+			childSeek := strings.HasPrefix(plan, "SEARCH "+alias+" USING INTEGER PRIMARY KEY (rowid=?)") ||
+				(alias == "s" && strings.HasPrefix(plan, "SEARCH s USING INDEX catalog_titles_season_key (key=? AND rowid=?)"))
+			if !childSeek ||
+				!strings.Contains(plan, "SEARCH t USING INTEGER PRIMARY KEY (rowid=?)") {
+				t.Fatalf("expected child-key and parent primary-key lookups: %s", plan)
+			}
+		}
+		q.Filter.IncludeKeys = []core.RatingKey{}
+		if page, err := c.Browse(ctx, q); err != nil || page.Total != 0 || len(page.Items) != 0 {
+			t.Fatalf("empty include list for %s: page=%+v err=%v", tt.kind, page, err)
+		}
+		q.NoTotal, q.Offset = true, 1
+		if page, err := c.Browse(ctx, q); err != nil || page.Total != q.Offset || len(page.Items) != 0 {
+			t.Fatalf("empty include list for %s with NoTotal: page=%+v err=%v", tt.kind, page, err)
+		}
+	}
+
 	animeEp := core.Filter{Type: core.TypeEpisode, ExtraRules: animeRules, ExtraFallback: "hide"}
 	p1, err := c.Browse(ctx, core.BrowseQuery{Filter: animeEp, Offset: 0, Limit: 2})
 	if err != nil || p1.Total != 4 || len(p1.Items) != 2 || p1.Items[0].Key != core.EpisodeKey(10, 1, 1) || p1.Items[1].Key != core.EpisodeKey(10, 1, 2) {

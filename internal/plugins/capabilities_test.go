@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -218,10 +219,17 @@ func TestPluginViewActionProposal(t *testing.T) {
 		return Response{Status: 200, Body: []byte(`{"refresh":true,"proposal":{"id":"plugin-task","title":"Change things","lines":["One change"]}}`)}, nil
 	}
 	var decisions, decisionKeys []string
+	var decisionsMu sync.Mutex
+	entered, release := make(chan struct{}), make(chan struct{})
 	env.fake.routes["/ether/proposal/plugin-task"] = func(req Request) (Response, error) {
+		decisionsMu.Lock()
 		decisions = append(decisions, string(req.Body))
 		decisionKeys = append(decisionKeys, req.Headers[HeaderIdempotencyKey])
-		if len(decisions) == 1 {
+		first := len(decisions) == 1
+		decisionsMu.Unlock()
+		if first {
+			close(entered)
+			<-release
 			return Response{Status: 503}, nil
 		}
 		return Response{Status: 200, Body: []byte(`{"refresh":true}`)}, nil
@@ -254,7 +262,23 @@ func TestPluginViewActionProposal(t *testing.T) {
 	}
 	path := "/" + rec.ID + "/proposals/" + response.Proposal.ID
 	failed := httptest.NewRecorder()
-	h.ServeHTTP(failed, httptest.NewRequest("POST", path, strings.NewReader(`{"decision":"approved","note":"yes"}`)))
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		h.ServeHTTP(failed, httptest.NewRequest("POST", path, strings.NewReader(`{"decision":"approved","note":"yes"}`)))
+	}()
+	select {
+	case <-entered:
+	case <-firstDone:
+		t.Fatalf("first decision did not enter the callback: %d", failed.Code)
+	}
+	concurrent := httptest.NewRecorder()
+	h.ServeHTTP(concurrent, httptest.NewRequest("POST", path, strings.NewReader(`{"decision":"approved"}`)))
+	close(release)
+	<-firstDone
+	if concurrent.Code != 404 || len(decisions) != 1 {
+		t.Fatalf("concurrent decision %d, callback calls %d", concurrent.Code, len(decisions))
+	}
 	if failed.Code != 502 || len(decisions) != 1 {
 		t.Fatalf("initial decision %d %v", failed.Code, decisions)
 	}

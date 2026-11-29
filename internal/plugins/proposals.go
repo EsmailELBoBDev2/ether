@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -19,6 +20,10 @@ func init() {
 ALTER TABLE plugins_proposals ADD COLUMN decision_note TEXT NOT NULL DEFAULT '';
 ALTER TABLE plugins_proposals ADD COLUMN delivered INTEGER NOT NULL DEFAULT 1;
 UPDATE plugins_proposals SET delivered=0 WHERE status='pending';
+`)
+	store.Register("plugins_proposals", 3, `
+ALTER TABLE plugins_proposals ADD COLUMN delivery_active INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE plugins_proposals ADD COLUMN delivery_attempts INTEGER NOT NULL DEFAULT 0;
 `)
 }
 
@@ -63,12 +68,14 @@ func (m *Manager) handleProposalDecision(w http.ResponseWriter, r *http.Request)
 	}
 	plugin, id := r.PathValue("id"), r.PathValue("pid")
 	var pluginID string
-	// A retry keeps the original decision and note. The stable callback key
-	// also identifies retries after an ambiguous response or concurrent request.
+	// Claim before invoking the plugin. An interrupted delivery stays claimed:
+	// its outcome is unknown, including after a host restart.
 	err := m.store.db.QueryRowContext(r.Context(), `
 UPDATE plugins_proposals
-SET decision_note=CASE WHEN status='pending' THEN ? ELSE decision_note END, status=?
-WHERE id=? AND plugin=? AND delivered=0 AND status IN ('pending', ?)
+SET decision_note=CASE WHEN status='pending' THEN ? ELSE decision_note END, status=?,
+    delivery_active=1, delivery_attempts=delivery_attempts+1
+WHERE id=? AND plugin=? AND delivered=0 AND delivery_active=0 AND delivery_attempts<2
+  AND status IN ('pending', ?)
 RETURNING plugin_id, decision_note`, in.Note, in.Decision, id, plugin, in.Decision).Scan(&pluginID, &in.Note)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, 404, "not_found", "Proposal not found or already decided.", nil)
@@ -84,7 +91,19 @@ RETURNING plugin_id, decision_note`, in.Note, in.Decision, id, plugin, in.Decisi
 		m.fail(w, err)
 		return
 	}
+	// A response ends the attempt. A transport error leaves the claim in place
+	// since the callback may still be running remotely.
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	delivered := 1
 	if resp.Status < 200 || resp.Status >= 300 {
+		delivered = 0
+	}
+	if _, err := m.store.db.ExecContext(finishCtx, `UPDATE plugins_proposals SET delivered=?, delivery_active=0 WHERE id=? AND plugin=?`, delivered, id, plugin); err != nil {
+		m.fail(w, err)
+		return
+	}
+	if delivered == 0 {
 		writeErr(w, 502, "plugin_error", fmt.Sprintf("Plugin proposal decision failed (%d).", resp.Status), nil)
 		return
 	}
@@ -94,10 +113,6 @@ RETURNING plugin_id, decision_note`, in.Note, in.Decision, id, plugin, in.Decisi
 	}
 	if !json.Valid([]byte(clean)) {
 		writeErr(w, http.StatusBadGateway, "plugin_error", "Plugin returned an invalid result.", nil)
-		return
-	}
-	if _, err := m.store.db.ExecContext(r.Context(), `UPDATE plugins_proposals SET delivered=1 WHERE id=? AND plugin=?`, id, plugin); err != nil {
-		m.fail(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

@@ -371,8 +371,8 @@ type Service struct {
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
 	bgMu     sync.Mutex
-	// availPersistMu orders a queued availability write against forgetAvailability's
-	// delete, so a revoked verdict is never written back after it was cleared.
+	// availPersistMu orders queued availability writes against invalidation
+	// so a revoked verdict is never written back after it was cleared.
 	availPersistMu           sync.Mutex
 	bgClosed                 bool
 	bookkeeping              []bookkeepingJob
@@ -578,6 +578,8 @@ func sourcesKey(cfg config.Config) string {
 // briefly-skipped failed sources, so the next play searches the current
 // sources afresh.
 func (s *Service) forgetSourceResults(ctx context.Context) {
+	s.availPersistMu.Lock()
+	defer s.availPersistMu.Unlock()
 	s.mu.Lock()
 	for k, e := range s.avail {
 		if !e.available {
@@ -607,6 +609,8 @@ func (s *Service) forgetSourceResults(ctx context.Context) {
 // are about indexer and Usenet releases and stay, so a catalogue change does
 // not make Ether re-grab NZBs it already knows are broken.
 func (s *Service) VODCatalogChanged(ctx context.Context) {
+	s.availPersistMu.Lock()
+	defer s.availPersistMu.Unlock()
 	s.mu.Lock()
 	for k, e := range s.avail {
 		if !e.available {
@@ -2511,6 +2515,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 		}
 		if blocked {
+			clientRejected = true
 			if trace != nil {
 				trace.Candidates = append(trace.Candidates, ct)
 			}

@@ -295,7 +295,9 @@ func TestBranchingLevelsVideoChildrenTabsAndPlayback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	defaultRows, err := exp.PluginLibraryRows(ctx, h.users[1], core.Device{}, viewID, "recommended")
+	defaultRowsResult, err := exp.PluginLibraryRows(ctx, h.users[1], core.Device{}, viewID, "recommended")
+
+	defaultRows := defaultRowsResult.Rows
 	if err != nil {
 		t.Fatalf("PluginLibraryTabRows(recommended): %v", err)
 	}
@@ -311,7 +313,9 @@ func TestBranchingLevelsVideoChildrenTabsAndPlayback(t *testing.T) {
 		t.Fatalf("recommended rows = %+v, want single legacy shelf %q with 2 albums", defaultRows, wantDefaultShelfID)
 	}
 
-	concertRows, err := exp.PluginLibraryRows(ctx, h.users[1], core.Device{}, viewID, "concerts")
+	concertRowsResult, err := exp.PluginLibraryRows(ctx, h.users[1], core.Device{}, viewID, "concerts")
+
+	concertRows := concertRowsResult.Rows
 	if err != nil {
 		t.Fatalf("PluginLibraryTabRows(concerts): %v", err)
 	}

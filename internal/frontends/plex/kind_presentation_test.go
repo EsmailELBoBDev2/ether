@@ -852,14 +852,14 @@ type kindVideoHubRowsExperience struct {
 	*kindVideoHubExperience
 }
 
-func (e *kindVideoHubRowsExperience) PluginLibraryRows(_ context.Context, _ *core.Viewer, _ core.Device, viewID, _ string) ([]frontend.Row, error) {
+func (e *kindVideoHubRowsExperience) PluginLibraryRows(_ context.Context, _ *core.Viewer, _ core.Device, viewID, _ string) (frontend.PluginShelfRows, error) {
 	if viewID != "9" {
-		return nil, nil
+		return frontend.PluginShelfRows{}, nil
 	}
-	return []frontend.Row{
+	return frontend.PluginShelfRows{Rows: []frontend.Row{
 		{ID: "studio.featured", Title: "Featured Clips", Items: kindClipItems()},
 		{ID: "studio.recent", Title: "Recently Added Clips", Items: kindClipItems()[:1]},
-	}, nil
+	}}, nil
 }
 
 func TestKindVideoHubsAndContinuation(t *testing.T) {

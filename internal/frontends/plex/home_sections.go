@@ -153,10 +153,11 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 }
 
 type pluginSectionPaint struct {
-	err    error
-	pages  []hubRender
-	layout []frontend.NeutralHomeRow
-	served map[string]frontend.Hub
+	scanTruncated bool
+	err           error
+	pages         []hubRender
+	layout        []frontend.NeutralHomeRow
+	served        map[string]frontend.Hub
 }
 
 func (p pluginSectionPaint) rows(painted []model.Hub) []model.Hub {
@@ -169,11 +170,6 @@ func (p pluginSectionPaint) rows(painted []model.Hub) []model.Hub {
 	return out
 }
 
-func (s *Server) pluginSectionHubs(ctx context.Context, pr *Request, sec Section, count int) ([]model.Hub, map[string]frontend.Hub, error) {
-	plan := s.preparePluginSectionHubs(ctx, pr, sec, count)
-	return plan.rows(s.paintHubPages(ctx, pr, plan.pages)), plan.served, plan.err
-}
-
 // preparePluginSectionHubs prepares a plugin library's first rows tab,
 // already arranged by that page (order, length, Look), with their own row
 // ids, drawn the way each row's Present asks.
@@ -184,15 +180,15 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 	if !ok || visibleCount <= 0 {
 		return pluginSectionPaint{}
 	}
-	rows, _, err := s.readPluginShelfRows(ctx, pr, sec, reader, nil)
+	result, _, err := s.readPluginShelfRows(ctx, pr, sec, reader, nil)
 	if err != nil {
 		s.log.Warn("plugin section rows", "section", sec.ID, "err", err)
 		return pluginSectionPaint{err: err}
 	}
 	secCopy := sec
 	vis := s.sectionVisibility(sec)
-	plan := pluginSectionPaint{served: map[string]frontend.Hub{}}
-	for _, row := range rows {
+	plan := pluginSectionPaint{scanTruncated: result.ScanTruncated, served: map[string]frontend.Hub{}}
+	for _, row := range result.Rows {
 		rawItems := pluginShelfTitles(row)
 		if len(rawItems) == 0 {
 			continue
@@ -218,7 +214,9 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 				keys = append(keys, md[i].RatingKey)
 			}
 			fh := frontend.Hub{ID: row.ID, Title: row.Title, Type: sec.Type, Items: rawItems, Promoted: true}
-			s.rememberHub(ctx, pr, hubSpec{Hub: fh}, hubCtx{section: sec.ID})
+			if !row.ScanTruncated {
+				s.rememberHub(ctx, pr, hubSpec{Hub: fh}, hubCtx{section: sec.ID})
+			}
 			total := len(rawItems)
 			if hasExtra && total <= len(md) {
 				total = len(md) + 1
@@ -232,10 +230,13 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 				Context:       "hub." + string(sec.Type) + "." + pluginRowContext(row.ID),
 				Size:          len(md),
 				TotalSize:     model.Ptr(total),
-				More:          hasExtra || total > len(md),
+				More:          row.ScanTruncated || hasExtra || total > len(md),
 				Style:         "shelf",
 				Promoted:      model.Ptr(true),
 				Metadata:      md,
+			}
+			if row.ScanTruncated {
+				mh.TotalSize = nil
 			}
 			plan.served[row.ID] = fh
 			return mh
@@ -271,13 +272,15 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	mc.LibrarySectionTitle = sec.Title
 	mc.LibrarySectionUUID = sec.UUID
 	if isPluginKindSection(sec) {
-		hubs, served, err := s.pluginSectionHubs(ctx, pr, sec, visibleCount)
+		plan := s.preparePluginSectionHubs(ctx, pr, sec, visibleCount)
+		hubs := plan.rows(s.paintHubPages(ctx, pr, plan.pages))
+		err := plan.err
 		if err == nil {
 			err = ctx.Err()
 		}
 		mc.Hub = ownerHeroHubs(stableHomeHubs(pr, hubs))
 		mc.Size = len(mc.Hub)
-		return homeBuild{mc: mc, served: served, section: sec.ID, err: err}
+		return homeBuild{mc: mc, served: plan.served, section: sec.ID, err: err, skipCache: plan.scanTruncated}
 	}
 	if !isVideoSection(sec) {
 		return homeBuild{mc: mc, section: sec.ID}
@@ -656,11 +659,13 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	type finishSection func([]model.Hub) ([]model.Hub, map[string]frontend.Hub, bool)
 	var pages []hubRender
 	var pluginErr error
+	var pluginScanTruncated bool
 	multiSection := len(allowedSecs) > 1 || wantPlaylists
 	prepareSection := func(sec Section, withContinue bool, sel map[string]bool) finishSection {
 		secServed := map[string]frontend.Hub{}
 		if isPluginKindSection(sec) {
 			plan := s.preparePluginSectionHubs(ctx, pr, sec, count)
+			pluginScanTruncated = pluginScanTruncated || plan.scanTruncated
 			if plan.err != nil {
 				pluginErr = plan.err
 			}
@@ -1006,7 +1011,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	if len(allowedSecs) == 1 && !wantPlaylists {
 		buildSec = allowedSecs[0].ID
 	}
-	skipCache := pluginErr != nil
+	skipCache := pluginErr != nil || pluginScanTruncated
 	if multiSection {
 		// The plugin read already logged its failure. Serve the other libraries
 		// and let the next request rebuild the missing rows.

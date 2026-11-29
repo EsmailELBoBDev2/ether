@@ -310,17 +310,17 @@ func (i *instance) views(w http.ResponseWriter, r *http.Request) {
 // page does). The shared library placement does not know plugin views, so
 // without this a plugin library's tab answered 503 and the app showed it as
 // empty. ok is false for ordinary libraries.
-func (i *instance) pluginLibraryRows(r *http.Request, v *frontend.Viewer, placement frontend.Placement, view string, limit int) ([]frontend.Row, bool, error) {
+func (i *instance) pluginLibraryRows(r *http.Request, v *frontend.Viewer, placement frontend.Placement, view string, limit int) (frontend.PluginShelfRows, bool, error) {
 	if placement != frontend.PlacementLibrary || view == "" {
-		return nil, false, nil
+		return frontend.PluginShelfRows{}, false, nil
 	}
 	reader, ok := i.host.Experience.(frontend.PluginLibraryRowsReader)
 	if !ok {
-		return nil, false, nil
+		return frontend.PluginShelfRows{}, false, nil
 	}
 	views, err := i.host.Experience.Views(r.Context(), v)
 	if err != nil {
-		return nil, false, nil
+		return frontend.PluginShelfRows{}, false, nil
 	}
 	plugin := false
 	for _, candidate := range views {
@@ -330,13 +330,14 @@ func (i *instance) pluginLibraryRows(r *http.Request, v *frontend.Viewer, placem
 		}
 	}
 	if !plugin {
-		return nil, false, nil
+		return frontend.PluginShelfRows{}, false, nil
 	}
-	rows, err := reader.PluginLibraryRows(r.Context(), v, device(r), view, "")
+	result, err := reader.PluginLibraryRows(r.Context(), v, device(r), view, "")
 	if err != nil {
-		return nil, true, err
+		return frontend.PluginShelfRows{}, true, err
 	}
 	if limit > 0 {
+		rows := result.Rows
 		for n := range rows {
 			if len(rows[n].Items) > limit {
 				rows[n].Items = rows[n].Items[:limit]
@@ -348,7 +349,7 @@ func (i *instance) pluginLibraryRows(r *http.Request, v *frontend.Viewer, placem
 			}
 		}
 	}
-	return rows, true, nil
+	return result, true, nil
 }
 
 func (i *instance) logSectionError(stage string, placement frontend.Placement, view, row string, err error) {
@@ -415,10 +416,11 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var rows []frontend.Row
+	var partial bool
 	if view == nowAvailableLibraryID {
 		rows, err = i.snapshotHome(r, v, limit)
 	} else if pluginRows, ok, e := i.pluginLibraryRows(r, v, placement, view, limit); ok {
-		rows, err = pluginRows, e
+		rows, partial, err = pluginRows.Rows, pluginRows.ScanTruncated, e
 	} else {
 		rows, err = i.snapshotRows(r, frontend.RowRequest{Viewer: v, Device: device(r), Placement: placement, ViewID: view, Limit: limit})
 	}
@@ -453,7 +455,6 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 	var impressions []frontend.NeutralImpression
 	seen := map[string]int{}
 	used := map[string]bool{}
-	partial := false
 	for _, row := range rows {
 		// Plugin surface rows are drawn by Vela from the plugin's document;
 		// Silo has no documents and the rows carry no titles.
@@ -518,7 +519,7 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 			featured = false
 		}
 		section := map[string]any{"id": id, "title": row.Title, "section_type": kind, "customized": false, "featured": featured, "is_custom": kind == "custom", "item_limit": len(items), "items": items}
-		if !row.More || row.RankedTop10 {
+		if !row.ScanTruncated && (!row.More || row.RankedTop10) {
 			section["total_count"] = len(items)
 		}
 		if row.Purpose != frontend.RowLive && len(items) > 0 {

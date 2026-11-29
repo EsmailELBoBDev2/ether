@@ -52,10 +52,10 @@ type hubSpec struct {
 	included bool
 	// plain keeps episodes in list form (the Home hero row); other rows
 	// carry episodes in full, as PMS does.
-	plain            bool
-	state            map[frontend.RatingKey]frontend.WatchStatus
-	stalePluginShelf bool
-	renderSec        *Section
+	plain                  bool
+	state                  map[frontend.RatingKey]frontend.WatchStatus
+	uncacheablePluginShelf bool
+	renderSec              *Section
 }
 
 // Retain the bounded candidate row that was actually advertised. Clients can
@@ -162,7 +162,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	if len(h.Collections) > 0 {
 		return hubRender{paint: func(ctx context.Context) model.Hub { return s.renderCollectionCardHub(ctx, pr, h) }}
 	}
-	if !hs.stalePluginShelf {
+	if !hs.uncacheablePluginShelf {
 		s.rememberHub(ctx, pr, hs, hc)
 	}
 	renderSec := hc.renderSec
@@ -218,7 +218,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		}
 	}
 	related := hc.related != 0
-	pinned := (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.stalePluginShelf
+	pinned := (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
 	isWatchlist := frontend.IsWatchlistHub(h.ID)
 	var page []frontend.Title
 	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis, section: renderSec, searchIdentity: hc.searchIdentity}
@@ -1145,6 +1145,9 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 				writePluginShelfError(w, ctx.Err())
 				return
 			}
+			if hs.uncacheablePluginShelf {
+				w.Header().Set("Cache-Control", "no-store")
+			}
 			total = prepared.total
 			mc.Metadata = mh.Metadata
 			ranked = mh.RankedTop10
@@ -1357,7 +1360,7 @@ func (s *Server) findPluginHub(ctx context.Context, pr *Request, sec Section, id
 	if !ok || count <= 0 {
 		return hubSpec{}, false, nil
 	}
-	rows, stale, err := s.readPluginShelfRows(ctx, pr, sec, reader, candidates)
+	result, stale, err := s.readPluginShelfRows(ctx, pr, sec, reader, candidates)
 	if err != nil {
 		s.log.Warn("plugin section rows", "section", sec.ID, "err", err)
 		return hubSpec{}, false, err
@@ -1367,8 +1370,8 @@ func (s *Server) findPluginHub(ctx context.Context, pr *Request, sec Section, id
 	for _, candidate := range candidates {
 		// A continuation only needs admission for the requested row. Its
 		// page is decorated by the normal item handler after pagination.
-		for i := len(rows) - 1; i >= 0; i-- {
-			row := rows[i]
+		for i := len(result.Rows) - 1; i >= 0; i-- {
+			row := result.Rows[i]
 			if row.ID != candidate {
 				continue
 			}
@@ -1376,7 +1379,7 @@ func (s *Server) findPluginHub(ctx context.Context, pr *Request, sec Section, id
 			visible := items[:min(count, len(items))]
 			if len(s.openableTitlesWith(ctx, vis, pr.User, visible, shelfContainsAll(ctx, visible))) > 0 {
 				h := frontend.Hub{ID: id, Title: row.Title, Type: sec.Type, Items: items, Promoted: true}
-				return hubSpec{Hub: h, stalePluginShelf: stale, renderSec: &sec}, true, nil
+				return hubSpec{Hub: h, uncacheablePluginShelf: stale || row.ScanTruncated, renderSec: &sec}, true, nil
 			}
 		}
 	}

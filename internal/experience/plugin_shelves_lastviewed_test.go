@@ -116,7 +116,8 @@ func TestDeclaredLastViewedShelfRequiresViewerHistoryAndHidesWhenEmpty(t *testin
 	}
 
 	// Empty history: shelf must inject viewer history filter AND hide cleanly (0 rows).
-	rows, err := svc.PluginLibraryRows(ctx, owner, core.Device{}, "88", "")
+	rowsResult, err := svc.PluginLibraryRows(ctx, owner, core.Device{}, "88", "")
+	rows := rowsResult.Rows
 	if err != nil {
 		t.Fatalf("PluginLibraryRows err=%v", err)
 	}
@@ -132,7 +133,8 @@ func TestDeclaredLastViewedShelfRequiresViewerHistoryAndHidesWhenEmpty(t *testin
 
 	// Once viewer has history, the shelf appears with the rolled-up album.
 	plug.emptyWhen = nil
-	rows, err = svc.PluginLibraryRows(ctx, owner, core.Device{}, "88", "")
+	rowsResult, err = svc.PluginLibraryRows(ctx, owner, core.Device{}, "88", "")
+	rows = rowsResult.Rows
 	if err != nil {
 		t.Fatalf("PluginLibraryRows with history err=%v", err)
 	}
@@ -179,7 +181,8 @@ func TestPluginLibraryRowsPropagatesReadFailures(t *testing.T) {
 			svc.d.LibraryPresentation = func(_ core.Presentations, mt core.MediaType) (core.MediaType, string, bool) {
 				return mt, "shows", true
 			}
-			rows, err := svc.PluginLibraryRows(context.Background(), &core.User{ID: 1, IsOwner: true}, core.Device{}, "88", "")
+			rowsResult, err := svc.PluginLibraryRows(context.Background(), &core.User{ID: 1, IsOwner: true}, core.Device{}, "88", "")
+			rows := rowsResult.Rows
 			if !errors.Is(err, failure) || len(rows) != 0 {
 				t.Fatalf("rows = %v, err = %v, want read failure", rows, err)
 			}
@@ -202,13 +205,16 @@ func TestPluginShelfBoundedViewerScan(t *testing.T) {
 		size, blocked int
 		stall         bool
 		wantItems     int
+		wantTruncated bool
 		wantErr       bool
 	}{
 		{name: "fills past the old window", size: 540, blocked: 520, wantItems: 20},
 		{name: "exhausts with a short shelf", size: 525, blocked: 520, wantItems: 5},
 		{name: "fills at the candidate cap", size: 5_100, blocked: 4_980, wantItems: 20},
-		{name: "cap leaves a short shelf incomplete", size: 5_100, blocked: 4_990, wantErr: true},
-		{name: "budget leaves a short shelf incomplete", size: 540, blocked: 520, stall: true, wantErr: true},
+		{name: "cap returns a partial shelf", size: 5_100, blocked: 4_990, wantItems: 10, wantTruncated: true},
+		{name: "cap with no matches is incomplete", size: 5_100, blocked: 5_100, wantTruncated: true},
+		{name: "budget returns a partial shelf", size: 540, blocked: 190, stall: true, wantItems: 10, wantTruncated: true},
+		{name: "budget with no matches is retryable", size: 540, blocked: 520, stall: true, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -246,15 +252,29 @@ func TestPluginShelfBoundedViewerScan(t *testing.T) {
 				svc.d.ViewerRules = func(*core.User) (int64, bool) { return 1, true }
 				viewer := &core.User{ID: 1, IsOwner: true, MaxContentRating: "PG"}
 				svc.d.Active = func(context.Context, int64) (*core.User, error) { return viewer, nil }
-				rows, err := svc.PluginLibraryRows(t.Context(), viewer, core.Device{}, "88", "")
+				rowsResult, err := svc.PluginLibraryRows(t.Context(), viewer, core.Device{}, "88", "")
+				rows := rowsResult.Rows
 				if tc.wantErr {
 					if !errors.Is(err, frontend.ErrNotAvailable) || len(rows) != 0 {
 						t.Fatalf("incomplete shelves: rows=%d err=%v", len(rows), err)
 					}
 					return
 				}
-				if err != nil || len(rows) == 0 || len(rows[0].Items) != tc.wantItems || rows[0].Items[0].Key != core.PluginKey(int64(tc.blocked+1)) {
-					t.Fatalf("eligible shelves: rows=%v err=%v", rows, err)
+				if err != nil || rowsResult.ScanTruncated != tc.wantTruncated {
+					t.Fatalf("shelves: truncated=%v err=%v", rowsResult.ScanTruncated, err)
+				}
+				if tc.wantItems == 0 {
+					if len(rows) != 0 {
+						t.Fatalf("empty truncated scan returned %d rows", len(rows))
+					}
+					return
+				}
+				if len(rows) == 0 {
+					t.Fatal("eligible shelf missing")
+				}
+				row := rows[0]
+				if len(row.Items) != tc.wantItems || row.Items[0].Key != core.PluginKey(int64(tc.blocked+1)) || row.ScanTruncated != tc.wantTruncated {
+					t.Fatalf("eligible shelf: items=%d truncated=%v", len(row.Items), row.ScanTruncated)
 				}
 			})
 		})

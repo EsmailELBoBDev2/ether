@@ -185,6 +185,9 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		return
 	}
 	gz := gzipBody(body)
+	if b.skipCache {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	s.writeBody(w, r, http.StatusOK, body, gz, b.mc.Offset, b.mc.TotalSize)
 	impressions := s.impressionHubs(pr, b.mc.Hub, b.served)
 	s.recordCompactImpressions(pr, s.hubContext(pr, b.section), impressions)
@@ -259,6 +262,9 @@ func (s *Server) writeHomeBuild(w http.ResponseWriter, r *http.Request, b homeBu
 	if b.err != nil {
 		writePluginShelfError(w, b.err)
 		return
+	}
+	if b.skipCache {
+		w.Header().Set("Cache-Control", "no-store")
 	}
 	pr := FromContext(r.Context())
 	s.write(w, r, b.mc)

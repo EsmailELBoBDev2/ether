@@ -56,17 +56,17 @@ func (c *pluginShelfSnapshots) store(key string, snapshot pluginShelfSnapshot) {
 }
 
 type pluginShelfRead struct {
-	done chan struct{}
-	rows []frontend.Row
-	err  error
+	done   chan struct{}
+	result frontend.PluginShelfRows
+	err    error
 }
 
 // Share only source rows. Each response still applies its own page size,
 // visibility and metadata rendering.
-func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Section, reader frontend.PluginLibraryRowsReader, candidates []string) ([]frontend.Row, bool, error) {
+func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Section, reader frontend.PluginLibraryRowsReader, candidates []string) (frontend.PluginShelfRows, bool, error) {
 	rev, known, err := s.homeRevision(ctx, pr.User)
 	if err != nil {
-		return nil, false, err
+		return frontend.PluginShelfRows{}, false, err
 	}
 	dev := plexDevice(pr)
 	scope := s.shelfScopeHash(pr, rev)
@@ -80,27 +80,27 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	}
 	canFallback := slices.ContainsFunc(snapshot.rows, func(row frontend.Row) bool { return matchHubID(row.ID, candidates) }) &&
 		s.now().Before(snapshot.expires)
-	read, err := s.startPluginShelfRead(ctx, key, func(work context.Context) ([]frontend.Row, error) {
-		rows, err := reader.PluginLibraryRows(s.exp().NoProviderWait(work), pr.User, dev, sec.IDString(), "")
+	read, err := s.startPluginShelfRead(ctx, key, func(work context.Context) (frontend.PluginShelfRows, error) {
+		result, err := reader.PluginLibraryRows(s.exp().NoProviderWait(work), pr.User, dev, sec.IDString(), "")
 		if err == nil {
 			err = work.Err()
 		}
 		if known {
 			switch {
-			case err == nil:
-				retained := retainPluginShelfRows(rows)
+			case err == nil && !result.ScanTruncated:
+				retained := retainPluginShelfRows(result.Rows)
 				s.pluginShelfLastGood.store(key, pluginShelfSnapshot{rows: retained, expires: s.now().Add(pluginShelfLastGoodTTL)})
-			case pluginShelfErrorStatus(err) != http.StatusServiceUnavailable:
+			case err != nil && pluginShelfErrorStatus(err) != http.StatusServiceUnavailable:
 				s.pluginShelfLastGood.store(key, pluginShelfSnapshot{})
 			}
 		}
-		return rows, err
+		return result, err
 	})
 	if err != nil {
 		if errors.Is(err, frontend.ErrNotAvailable) && canFallback && ctx.Err() == nil {
-			return snapshot.rows, true, nil
+			return frontend.PluginShelfRows{Rows: snapshot.rows}, true, nil
 		}
-		return nil, false, err
+		return frontend.PluginShelfRows{}, false, err
 	}
 	var fallback <-chan time.Time
 	if canFallback {
@@ -111,32 +111,32 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, false, ctx.Err()
+			return frontend.PluginShelfRows{}, false, ctx.Err()
 		case <-fallback:
 			fallback = nil
 			if ctx.Err() == nil && s.now().Before(snapshot.expires) {
-				return snapshot.rows, true, nil
+				return frontend.PluginShelfRows{Rows: snapshot.rows}, true, nil
 			}
 		case <-read.done:
 			if err := ctx.Err(); err != nil {
-				return nil, false, err
+				return frontend.PluginShelfRows{}, false, err
 			}
 			if read.err == nil {
-				return read.rows, false, nil
+				return read.result, false, nil
 			}
 			if fallback != nil && s.now().Before(snapshot.expires) &&
 				pluginShelfErrorStatus(read.err) == http.StatusServiceUnavailable {
 				s.log.Warn("using last plugin shelf rows", "section", sec.ID, "err", read.err)
-				return snapshot.rows, true, nil
+				return frontend.PluginShelfRows{Rows: snapshot.rows}, true, nil
 			}
-			return nil, false, read.err
+			return frontend.PluginShelfRows{}, false, read.err
 		}
 	}
 }
 
 // Join an existing read before checking capacity. Distinct keys fail fast
 // under load so disconnected callers cannot leave a queue of detached reads.
-func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func(context.Context) ([]frontend.Row, error)) (*pluginShelfRead, error) {
+func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func(context.Context) (frontend.PluginShelfRows, error)) (*pluginShelfRead, error) {
 	s.pluginShelfReadsMu.Lock()
 	defer s.pluginShelfReadsMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -164,7 +164,7 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 		stop := context.AfterFunc(s.ctx, cancel)
 		defer stop()
 		work = reqmemo.With(frontend.WithFreshRequestMemo(work))
-		read.rows, read.err = load(work)
+		read.result, read.err = load(work)
 
 		s.pluginShelfReadsMu.Lock()
 		delete(s.pluginShelfReads, key)

@@ -252,7 +252,14 @@ type CollectionPager interface {
 // plugin library's rows tab (Recommendations page "library:<id>/<tab>";
 // tab "" is the library's first rows tab), arranged by that page.
 type PluginLibraryRowsReader interface {
-	PluginLibraryRows(ctx context.Context, viewer *core.Viewer, device core.Device, viewID, tab string) ([]Row, error)
+	PluginLibraryRows(ctx context.Context, viewer *core.Viewer, device core.Device, viewID, tab string) (PluginShelfRows, error)
+}
+
+// PluginShelfRows carries scan completeness even if layout omitted an
+// incomplete or empty row.
+type PluginShelfRows struct {
+	Rows          []Row
+	ScanTruncated bool
 }
 
 // RowEntryKind identifies a neutral entry independently of wire formats.
@@ -349,10 +356,12 @@ type Row struct {
 	// Handle is a server-issued row interaction capability.
 	Handle string
 	// Entries is the ordered heterogeneous row; Items remains for compatibility.
-	Entries    []RowEntry
-	Items      []core.Title
-	More       bool
-	Collection core.RatingKey
+	Entries []RowEntry
+	Items   []core.Title
+	More    bool
+	// ScanTruncated reports that the viewer-filter scan could not fill this row.
+	ScanTruncated bool
+	Collection    core.RatingKey
 }
 type RowRequest struct {
 	// HomeFallbackOnly requests a bounded, indexed hero fill through the normal

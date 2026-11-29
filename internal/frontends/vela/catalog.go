@@ -936,6 +936,8 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 		offset := sourceOffset + sourceEntries
 		wire["nextCursor"] = i.rowToken(r, v, row.ID, offset, excludedHeroes)
 		wire["continuation"] = "more"
+	} else if row.ScanTruncated {
+		wire["continuation"] = "unknown"
 	}
 	return wire, nil
 }

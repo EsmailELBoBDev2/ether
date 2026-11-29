@@ -866,11 +866,12 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 			fail(w, frontend.ErrLiveGuideStale)
 			return
 		}
-		srcRows, err := reader.PluginLibraryRows(r.Context(), v, requestDevice(r), id, tabID)
+		result, err := reader.PluginLibraryRows(r.Context(), v, requestDevice(r), id, tabID)
 		if err != nil {
 			fail(w, err, r)
 			return
 		}
+		srcRows := result.Rows
 		assignRowKeys(srcRows)
 		start := min(c.Offset, len(srcRows))
 		end := min(start+pageLimit, len(srcRows))
@@ -893,8 +894,14 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			out["continuation"], out["nextCursor"] = "more", next
+		} else if result.ScanTruncated {
+			out["continuation"] = "unknown"
 		}
 		varyLanguage(w)
+		if result.ScanTruncated {
+			send(w, http.StatusOK, out)
+			return
+		}
 		cache(w, r, out)
 		return
 	}

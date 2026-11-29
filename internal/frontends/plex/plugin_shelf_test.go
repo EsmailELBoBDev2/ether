@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,8 +23,9 @@ type pluginShelfTestExperience struct {
 	read func(context.Context, *frontend.Viewer, frontend.Device, string, string) ([]frontend.Row, error)
 }
 
-func (e *pluginShelfTestExperience) PluginLibraryRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device, view, tab string) ([]frontend.Row, error) {
-	return e.read(ctx, v, dev, view, tab)
+func (e *pluginShelfTestExperience) PluginLibraryRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device, view, tab string) (frontend.PluginShelfRows, error) {
+	rows, err := e.read(ctx, v, dev, view, tab)
+	return frontend.PluginShelfRows{Rows: rows, ScanTruncated: slices.ContainsFunc(rows, func(row frontend.Row) bool { return row.ScanTruncated })}, err
 }
 
 func TestPluginShelfReadFailureIsRetryable(t *testing.T) {
@@ -154,6 +156,89 @@ func (e *revisionedPluginShelfExperience) HomeRevision(context.Context, *fronten
 	return frontend.HomeRevision{Viewer: e.revision}, true, nil
 }
 
+func TestIncompletePluginShelfServesRowsWithoutPublishingCaches(t *testing.T) {
+	const rowID = "plugin:9:shelf:featured"
+	base := testServerDeps{Catalog: &fakeCatalog{}}
+	partial := true
+	var readErr error
+	exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
+		kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
+		read: func(context.Context, *frontend.Viewer, frontend.Device, string, string) ([]frontend.Row, error) {
+			if readErr != nil {
+				return nil, readErr
+			}
+			items := kindClipItems()
+			if partial {
+				items[0].Title = "Partial Cut"
+				items = items[:1]
+			}
+			return []frontend.Row{{ID: rowID, Title: "Featured", Items: items, ScanTruncated: partial}}, nil
+		},
+	}}
+	base.Experience = exp
+	srv := newTestServer(base)
+	defer srv.Close()
+	pr := &Request{User: &ownerUser, Format: model.JSON}
+	section := func(path string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		route := chi.NewRouteContext()
+		route.URLParams.Add("section", "9")
+		ctx := withRequest(context.WithValue(req.Context(), chi.RouteCtxKey, route), pr)
+		if req.URL.Path == "/hubs/sections/9" {
+			srv.handleSectionHubs(rr, req.WithContext(ctx))
+		} else {
+			srv.handlePromotedHubs(rr, req.WithContext(ctx))
+		}
+		return rr
+	}
+	items := func() *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/hubs/items?identifier="+rowID+"&contentDirectoryID=9", nil)
+		srv.handleHubItems(rr, req.WithContext(withRequest(req.Context(), pr)))
+		return rr
+	}
+	paths := []string{"/hubs/sections/9", "/hubs/promoted?contentDirectoryID=1,9"}
+	for _, path := range paths {
+		if rr := section(path); rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rr.Body.String(), "Partial Cut") {
+			t.Fatalf("partial %s: status=%d headers=%v body=%s", path, rr.Code, rr.Header(), rr.Body.String())
+		}
+	}
+	if rr := items(); rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rr.Body.String(), "Partial Cut") {
+		t.Fatalf("partial continuation: status=%d headers=%v body=%s", rr.Code, rr.Header(), rr.Body.String())
+	}
+	srv.emittedHubMu.Lock()
+	remembered := len(srv.emittedHubs)
+	srv.emittedHubMu.Unlock()
+	srv.shelfMu.Lock()
+	cuts, generations := len(srv.shelfCuts), len(srv.shelfGenerations)
+	srv.shelfMu.Unlock()
+	if remembered != 0 || cuts != 0 || generations != 0 {
+		t.Fatalf("partial shelf published %d hubs, %d cuts, %d generations", remembered, cuts, generations)
+	}
+
+	readErr = frontend.ErrNotAvailable
+	if rr := items(); rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") == "" {
+		t.Fatalf("empty timeout with no complete snapshot: status=%d headers=%v", rr.Code, rr.Header())
+	}
+	partial, readErr = false, nil
+	for _, path := range paths {
+		if rr := section(path); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Opening Cut") {
+			t.Fatalf("recovered %s: status=%d body=%s", path, rr.Code, rr.Body.String())
+		}
+	}
+	partial = true
+	result, stale, err := srv.readPluginShelfRows(t.Context(), pr, Section{ID: 9}, exp, []string{rowID})
+	if err != nil || stale || !result.ScanTruncated {
+		t.Fatalf("partial refresh: truncated=%v stale=%v err=%v", result.ScanTruncated, stale, err)
+	}
+	readErr = frontend.ErrNotAvailable
+	result, stale, err = srv.readPluginShelfRows(t.Context(), pr, Section{ID: 9}, exp, []string{rowID})
+	if err != nil || !stale || len(result.Rows) != 1 || result.Rows[0].Items[0].Title != "Opening Cut" {
+		t.Fatalf("empty timeout with a complete snapshot: rows=%d stale=%v err=%v", len(result.Rows), stale, err)
+	}
+}
+
 func TestPluginShelfSaturationUsesLastGoodRows(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const rowID = "plugin:9:shelf:featured"
@@ -170,8 +255,8 @@ func TestPluginShelfSaturationUsesLastGoodRows(t *testing.T) {
 		srv := newTestServer(testServerDeps{Experience: exp})
 		defer srv.Close()
 		pr := &Request{User: &ownerUser, ClientID: "plexamp"}
-		if rows, stale, err := srv.readPluginShelfRows(t.Context(), pr, Section{ID: 9}, exp, nil); len(rows) != 1 || stale || err != nil {
-			t.Fatalf("prime snapshot: rows=%d stale=%v err=%v", len(rows), stale, err)
+		if rows, stale, err := srv.readPluginShelfRows(t.Context(), pr, Section{ID: 9}, exp, nil); len(rows.Rows) != 1 || stale || err != nil {
+			t.Fatalf("prime snapshot: rows=%d stale=%v err=%v", len(rows.Rows), stale, err)
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -185,8 +270,8 @@ func TestPluginShelfSaturationUsesLastGoodRows(t *testing.T) {
 			t.Fatalf("cold shelf at capacity: %v", err)
 		}
 		rows, stale, err := srv.readPluginShelfRows(ctx, pr, Section{ID: 9}, exp, []string{rowID})
-		if err != nil || !stale || len(rows) != 1 || rows[0].ID != rowID {
-			t.Fatalf("primed shelf at capacity: rows=%d stale=%v err=%v", len(rows), stale, err)
+		if err != nil || !stale || len(rows.Rows) != 1 || rows.Rows[0].ID != rowID {
+			t.Fatalf("primed shelf at capacity: rows=%d stale=%v err=%v", len(rows.Rows), stale, err)
 		}
 	})
 }
@@ -219,8 +304,8 @@ func TestPluginShelfUsesRecentRowsDuringSlowRead(t *testing.T) {
 		pr := &Request{User: &ownerUser, ClientID: "plexamp", Format: model.JSON}
 		sec := Section{ID: 9}
 		candidates := []string{"plugin:9:shelf:featured"}
-		if rows, stale, err := srv.readPluginShelfRows(t.Context(), pr, sec, exp, nil); len(rows) != 2 || stale || err != nil {
-			t.Fatalf("prime snapshot: rows=%d stale=%v err=%v", len(rows), stale, err)
+		if rows, stale, err := srv.readPluginShelfRows(t.Context(), pr, sec, exp, nil); len(rows.Rows) != 2 || stale || err != nil {
+			t.Fatalf("prime snapshot: rows=%d stale=%v err=%v", len(rows.Rows), stale, err)
 		}
 		slow.Store(true)
 		rr := httptest.NewRecorder()
@@ -244,13 +329,13 @@ func TestPluginShelfUsesRecentRowsDuringSlowRead(t *testing.T) {
 		}
 
 		exp.revision = "changed"
-		if rows, stale, err := srv.readPluginShelfRows(t.Context(), pr, sec, exp, candidates); len(rows) != 0 || stale || !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("changed revision: rows=%d stale=%v err=%v", len(rows), stale, err)
+		if rows, stale, err := srv.readPluginShelfRows(t.Context(), pr, sec, exp, candidates); len(rows.Rows) != 0 || stale || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("changed revision: rows=%d stale=%v err=%v", len(rows.Rows), stale, err)
 		}
 		exp.revision = "initial"
 		time.Sleep(pluginShelfLastGoodTTL)
-		if rows, stale, err := srv.readPluginShelfRows(t.Context(), pr, sec, exp, candidates); len(rows) != 0 || stale || !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("expired snapshot: rows=%d stale=%v err=%v", len(rows), stale, err)
+		if rows, stale, err := srv.readPluginShelfRows(t.Context(), pr, sec, exp, candidates); len(rows.Rows) != 0 || stale || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expired snapshot: rows=%d stale=%v err=%v", len(rows.Rows), stale, err)
 		}
 		recovered.Store(true)
 		slow.Store(false)

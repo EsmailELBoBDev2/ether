@@ -1029,7 +1029,7 @@ func (s *Service) pluginLibraryItems(ctx context.Context, v *core.User, lib core
 			expanding = exp.MaybeExpand(ctx, lib, q)
 		}
 	}
-	page, err := s.readPluginLibraryItems(ctx, v, lib, q)
+	page, err := s.readPluginLibraryItems(ctx, v, lib, q, nil)
 	if err != nil {
 		return core.Page{}, err
 	}
@@ -1069,7 +1069,7 @@ func (s *Service) sortTitlesByLastViewed(ctx context.Context, v *core.User, item
 // through.
 const pluginSearchWindow = 500
 
-func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery) (core.Page, error) {
+func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery, shelfScanContext func() context.Context) (core.Page, error) {
 	if v != nil && core.CatalogViewerID(ctx) == 0 {
 		ctx = core.WithCatalogViewer(ctx, v)
 	}
@@ -1196,17 +1196,32 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 	scanQ := q
 	scanQ.NoTotal = true
 	scanQ.CheapTotal = false
+	scanCtx := ctx
+	if shelfScanContext != nil {
+		scanCtx = shelfScanContext()
+	}
+	budgetExpired := func() bool {
+		return scanCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
+	}
 	for scanned := 0; ; {
+		if budgetExpired() {
+			scanTruncated = true
+			break
+		}
 		step := 200
 		if q.PluginScanLimit > 0 {
 			step = min(step, q.PluginScanLimit-scanned)
 		}
-		page, err := s.d.PluginLibraries.Browse(ctx, lib, scanQ, cursor, step)
-		if err != nil {
-			return core.Page{}, err
+		page, err := s.d.PluginLibraries.Browse(scanCtx, lib, scanQ, cursor, step)
+		var batch []core.Title
+		if err == nil {
+			batch, err = s.filterPluginTitles(scanCtx, v, page.Items, q)
 		}
-		batch, err := s.filterPluginTitles(ctx, v, page.Items, q)
 		if err != nil {
+			if budgetExpired() && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+				scanTruncated = true
+				break
+			}
 			return core.Page{}, err
 		}
 		if err := ctx.Err(); err != nil {
@@ -2008,8 +2023,8 @@ func (s *Service) PluginLibraryCandidateRows(ctx context.Context, viewer *core.V
 	if err != nil {
 		return nil, err
 	}
-	rows, _, _, err := s.pluginLibraryCandidateRowsForTab(ctx, v, core.Device{}, viewID, tab)
-	return rows, err
+	result, _, _, err := s.pluginLibraryCandidateRowsForTab(ctx, v, core.Device{}, viewID, tab)
+	return result.Rows, err
 }
 
 func pluginFirstRecommendedTabID(tabs []frontend.ViewTab) string {
@@ -2103,10 +2118,10 @@ func resolvePluginContinueScope(p PluginPresentation, activeShelves []PluginShel
 	}
 }
 
-func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.User, dev core.Device, viewID, tabID string) ([]frontend.Row, bool, bool, error) {
+func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.User, dev core.Device, viewID, tabID string) (frontend.PluginShelfRows, bool, bool, error) {
 	lib, pres, p, err := s.pluginLibraryByViewID(ctx, v, viewID)
 	if err != nil {
-		return nil, false, false, err
+		return frontend.PluginShelfRows{}, false, false, err
 	}
 	const (
 		maxCandidates = 16
@@ -2143,7 +2158,9 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	}
 
 	var rows []frontend.Row
-	appendRow := func(id, title string, purpose frontend.RowPurpose, layout, kind string, items []core.Title) {
+	var scanTruncated, budgetExpired bool
+	appendRow := func(id, title string, purpose frontend.RowPurpose, layout, kind string, page core.Page) {
+		items := page.Items
 		if len(items) == 0 || (!declaredShelves && len(rows) >= maxCandidates) {
 			return
 		}
@@ -2157,13 +2174,14 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			entries[i] = frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: &copied[i]}
 		}
 		row := frontend.Row{
-			ID:      id,
-			Title:   title,
-			Purpose: purpose,
-			Kind:    kind,
-			Style:   "shelf",
-			Entries: entries,
-			Items:   copied,
+			ID:            id,
+			Title:         title,
+			Purpose:       purpose,
+			Kind:          kind,
+			Style:         "shelf",
+			Entries:       entries,
+			Items:         copied,
+			ScanTruncated: page.ScanTruncated,
 		}
 		// A shelf's declared look is its default; a page's look wins.
 		row.Layout.Present.Layout = layout
@@ -2178,7 +2196,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	if s.d.State != nil && contScope.allow {
 		sts, err := s.d.State.InProgress(ctx, v.ID, 200)
 		if err != nil {
-			return nil, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf resume state: %w", err)
+			return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf resume state: %w", err)
 		}
 		if len(sts) > 0 {
 			var keys []core.RatingKey
@@ -2190,7 +2208,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			if len(keys) > 0 {
 				pivs, err := s.d.PluginLibraries.ItemsMany(ctx, keys)
 				if err != nil {
-					return nil, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf resume items: %w", err)
+					return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf resume items: %w", err)
 				}
 				var cont []core.Title
 				for _, k := range keys {
@@ -2209,23 +2227,42 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 						break
 					}
 				}
-				appendRow(rowPrefix+"continue", pluginContinueTitle(contScope.titleMedia, dev.Language), frontend.RowContinue, "", "continue", cont)
+				appendRow(rowPrefix+"continue", pluginContinueTitle(contScope.titleMedia, dev.Language), frontend.RowContinue, "", "continue", core.Page{Items: cont})
 			}
 		}
 	}
 
-	budgetErr := fmt.Errorf("plugin shelf browse budget exhausted: %w", frontend.ErrNotAvailable)
-	ctx, cancel := context.WithTimeoutCause(ctx, browseBudget, budgetErr)
-	defer cancel()
+	// The shared budget starts with the first in-process scan. Indexed
+	// reads and layout still use the original request context.
+	var scanCtx context.Context
+	var cancelScan context.CancelFunc
+	defer func() {
+		if cancelScan != nil {
+			cancelScan()
+		}
+	}()
 	browseShelf := func(q frontend.ItemQuery) (core.Page, error) {
-		page, err := s.pluginLibraryItems(ctx, v, lib, q)
-		if errors.Is(context.Cause(ctx), budgetErr) {
-			return core.Page{}, budgetErr
-		}
-		if page.ScanTruncated {
-			return core.Page{}, fmt.Errorf("plugin shelf candidate limit reached: %w", frontend.ErrNotAvailable)
-		}
+		page, err := s.readPluginLibraryItems(ctx, v, lib, q, func() context.Context {
+			if scanCtx == nil {
+				scanCtx, cancelScan = context.WithTimeout(ctx, browseBudget)
+			}
+			return scanCtx
+		})
+		scanTruncated = scanTruncated || page.ScanTruncated
+		budgetExpired = budgetExpired || (page.ScanTruncated && scanCtx.Err() == context.DeadlineExceeded)
 		return page, err
+	}
+	finish := func() (frontend.PluginShelfRows, bool, bool, error) {
+		if err := ctx.Err(); err != nil {
+			return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, err
+		}
+		if len(rows) == 0 && budgetExpired {
+			return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, fmt.Errorf("plugin shelf browse budget exhausted: %w", frontend.ErrNotAvailable)
+		}
+		if rows == nil {
+			rows = []frontend.Row{}
+		}
+		return frontend.PluginShelfRows{Rows: rows, ScanTruncated: scanTruncated}, declaredShelves, isDefaultTab, nil
 	}
 
 	// The library's own rows every page can place (Recently added, New,
@@ -2316,30 +2353,27 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			}
 			if len(batchQs) > 1 {
 				pages, err := batcher.BrowseBatch(ctx, lib, batchQs)
-				if errors.Is(context.Cause(ctx), budgetErr) {
-					err = budgetErr
-				}
 				if err != nil {
-					return nil, true, isDefaultTab, fmt.Errorf("browse plugin shelf batch: %w", err)
+					return frontend.PluginShelfRows{}, true, isDefaultTab, fmt.Errorf("browse plugin shelf batch: %w", err)
 				}
 				if len(pages) != len(batchQs) {
-					return nil, true, isDefaultTab, fmt.Errorf("browse plugin shelf batch: got %d pages for %d queries", len(pages), len(batchQs))
+					return frontend.PluginShelfRows{}, true, isDefaultTab, fmt.Errorf("browse plugin shelf batch: got %d pages for %d queries", len(pages), len(batchQs))
 				}
 				batchPages = pages
 			}
 		}
 
-		results := make([][]core.Title, len(queries))
+		results := make([]core.Page, len(queries))
 		for idx, cq := range queries {
 			if slot := batchSlot[idx]; slot >= 0 && batchPages != nil {
-				results[idx] = batchPages[slot].Items
+				results[idx].Items = batchPages[slot].Items
 				continue
 			}
 			page, err := browseShelf(cq.q)
 			if err != nil {
-				return nil, true, isDefaultTab, fmt.Errorf("browse plugin shelf %s: %w", cq.id, err)
+				return frontend.PluginShelfRows{}, true, isDefaultTab, fmt.Errorf("browse plugin shelf %s: %w", cq.id, err)
 			}
-			results[idx] = page.Items
+			results[idx] = page
 		}
 		for i := range queries {
 			idx := (i + len(generic)) % len(queries) // shelves, then the library's own rows
@@ -2350,19 +2384,16 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 				rows[n-1].Layout.Present.Personal = true
 			}
 		}
-		if rows == nil {
-			return []frontend.Row{}, true, isDefaultTab, nil
-		}
-		return rows, true, isDefaultTab, nil
+		return finish()
 	}
 
 	// 2. Newest, Recently added and Playlists.
 	for _, cq := range generic {
 		page, err := browseShelf(cq.q)
 		if err != nil {
-			return nil, false, isDefaultTab, fmt.Errorf("browse plugin shelf %s: %w", cq.id, err)
+			return frontend.PluginShelfRows{}, false, isDefaultTab, fmt.Errorf("browse plugin shelf %s: %w", cq.id, err)
 		}
-		appendRow(cq.id, cq.title, cq.purpose, cq.layout, cq.kind, page.Items)
+		appendRow(cq.id, cq.title, cq.purpose, cq.layout, cq.kind, page)
 	}
 
 	// 4. Top rated (when rating is a declared sort).
@@ -2376,9 +2407,9 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			NoTotal:         true,
 		})
 		if pErr != nil {
-			return nil, false, isDefaultTab, fmt.Errorf("browse top rated plugin shelf: %w", pErr)
+			return frontend.PluginShelfRows{}, false, isDefaultTab, fmt.Errorf("browse top rated plugin shelf: %w", pErr)
 		}
-		appendRow(rowPrefix+"rating", "Top Rated", frontend.RowRecommendation, "", "topRated", page.Items)
+		appendRow(rowPrefix+"rating", "Top Rated", frontend.RowRecommendation, "", "topRated", page)
 	}
 
 	// 5. Facet shelves: a few from the first declared facet, then a few from
@@ -2405,7 +2436,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			}
 			buckets, bErr := pres.FacetBuckets(ctx, lib, facet.ID)
 			if bErr != nil {
-				return nil, false, isDefaultTab, fmt.Errorf("read plugin shelf facet %s: %w", facet.ID, bErr)
+				return frontend.PluginShelfRows{}, false, isDefaultTab, fmt.Errorf("read plugin shelf facet %s: %w", facet.ID, bErr)
 			}
 			pool := dailyFacetPool(buckets, lib.ID, facet.ID, day, pluginFacetPoolSize)
 			added := 0
@@ -2425,7 +2456,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 					},
 				})
 				if pErr != nil {
-					return nil, false, isDefaultTab, fmt.Errorf("browse plugin shelf facet %s: %w", facet.ID, pErr)
+					return frontend.PluginShelfRows{}, false, isDefaultTab, fmt.Errorf("browse plugin shelf facet %s: %w", facet.ID, pErr)
 				}
 				if len(page.Items) == 0 {
 					continue
@@ -2435,17 +2466,14 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 					title = "From " + b.Label
 				}
 				before := len(rows)
-				appendRow(rowPrefix+"facet:"+facet.ID+":"+b.ID, title, frontend.RowRecommendation, "", "facet", page.Items)
+				appendRow(rowPrefix+"facet:"+facet.ID+":"+b.ID, title, frontend.RowRecommendation, "", "facet", page)
 				if len(rows) > before {
 					added++
 				}
 			}
 		}
 	}
-	if rows == nil {
-		return []frontend.Row{}, false, isDefaultTab, nil
-	}
-	return rows, false, isDefaultTab, nil
+	return finish()
 }
 
 // PluginLibraryRows implements frontend.PluginLibraryRowsReader: the plugin
@@ -2453,18 +2481,18 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 // "library:<id>/<tab>" exactly like a catalogue library's page (Curated or
 // Personalized, length, devices, Look), with the page's Hide watched
 // applied. tab "" is the first rows tab.
-func (s *Service) PluginLibraryRows(ctx context.Context, viewer *core.Viewer, dev core.Device, viewID, tab string) ([]frontend.Row, error) {
+func (s *Service) PluginLibraryRows(ctx context.Context, viewer *core.Viewer, dev core.Device, viewID, tab string) (frontend.PluginShelfRows, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
-		return nil, err
+		return frontend.PluginShelfRows{}, err
 	}
-	rows, declaredShelves, isDefaultTab, err := s.pluginLibraryCandidateRowsForTab(ctx, v, dev, viewID, tab)
+	result, declaredShelves, isDefaultTab, err := s.pluginLibraryCandidateRowsForTab(ctx, v, dev, viewID, tab)
 	if err != nil {
-		return nil, err
+		return frontend.PluginShelfRows{}, err
 	}
 	if s.d.Layout == nil {
-		return rows, nil
+		return result, nil
 	}
 	if isDefaultTab {
 		tab = ""
@@ -2495,14 +2523,15 @@ func (s *Service) PluginLibraryRows(ctx context.Context, viewer *core.Viewer, de
 	// The page's own length applies; an unsaved page shows its declared
 	// shelves (Curated) or up to eight automatic rows.
 	sit.DefaultMaxRows = 8
-	if declaredShelves && len(rows) > 0 {
-		sit.DefaultMaxRows = len(rows)
+	if declaredShelves && len(result.Rows) > 0 {
+		sit.DefaultMaxRows = len(result.Rows)
 	}
-	arranged, err := LayoutRows(ctx, s.d.Layout, nil, req, sit, rows)
+	arranged, err := LayoutRows(ctx, s.d.Layout, nil, req, sit, result.Rows)
 	if err != nil {
-		return nil, err
+		return frontend.PluginShelfRows{}, err
 	}
-	return DropWatched(ctx, v, arranged, s.titlesWatched), nil
+	result.Rows = DropWatched(ctx, v, arranged, s.titlesWatched)
+	return result, nil
 }
 
 const (

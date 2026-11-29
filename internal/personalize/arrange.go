@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/homefilter"
 )
 
 // The final, shared composition pass for every app: the page's rules
@@ -905,6 +906,11 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 	if u != nil {
 		user = *u
 	}
+	ctx = core.WithCatalogViewer(ctx, &user)
+	excluded, _, err := e.exclusions(ctx, &user)
+	if err != nil {
+		return core.Hub{}, false
+	}
 	var section core.MediaType
 	switch {
 	case strings.HasPrefix(id, "movie."):
@@ -940,13 +946,14 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 	for _, mod := range models {
 		a := &assembly{visit: int64(day), plan: pl, model: mod, user: user, hc: hc, section: section, limit: limit,
 			owner:   append(append([]*candRow{}, owner...), e.pageRows(ctx, pl, mod, owner, &user, section)...),
-			allowed: allowed, day: day, intent: intent, tune: &tune,
+			allowed: allowed, excluded: excluded, day: day, intent: intent, tune: &tune,
 			metadataRows: func(kind string) bool { return e.metadataRowAvailable(kind, section) }}
 		cands := append(append([]*candRow{}, mod.rows...), a.owner...)
 		for _, c := range cands {
 			if a.hubID(c) != id {
 				continue
 			}
+			a.hidden = e.hubHiddenTitles(ctx, &user, c)
 			items := a.contextItems(c)
 			if len(items) == 0 {
 				continue
@@ -973,26 +980,6 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 					}
 				}
 			}
-			if e.opts.FilterAvailable != nil {
-				pool := make([]core.Title, len(items))
-				for i, it := range items {
-					pool[i] = it.t
-				}
-				avail := map[core.RatingKey]bool{}
-				for _, t := range e.opts.FilterAvailable(ctx, pool) {
-					avail[t.Key] = true
-				}
-				filtered := items[:0]
-				for _, it := range items {
-					if avail[it.t.Key] {
-						filtered = append(filtered, it)
-					}
-				}
-				items = filtered
-				if len(items) == 0 {
-					continue
-				}
-			}
 			limitN := a.rowCap(c)
 			more := len(items) > limitN
 			if more {
@@ -1015,4 +1002,33 @@ func (e *Engine) WatchlistRows(ctx context.Context, viewer *core.User) []core.Ro
 		}
 	}
 	return rows
+}
+
+// hubHiddenTitles applies availability and the viewer policy to the full
+// fallback row before contextItems ranks and limits it.
+func (e *Engine) hubHiddenTitles(ctx context.Context, viewer *core.User, row *candRow) map[core.RatingKey]bool {
+	if e.opts.FilterAvailable == nil && e.opts.Allowed == nil {
+		return nil
+	}
+	var pool []core.Title
+	for _, item := range row.items {
+		pool = append(pool, item.t)
+	}
+	for _, items := range row.typed {
+		for _, item := range items {
+			pool = append(pool, item.t)
+		}
+	}
+	var available map[core.RatingKey]bool
+	if e.opts.FilterAvailable != nil {
+		available = homefilter.Allowed(ctx, pool, e.opts.FilterAvailable)
+	}
+	hidden := make(map[core.RatingKey]bool)
+	for i := range pool {
+		t := &pool[i]
+		if (e.opts.FilterAvailable != nil && !available[t.Key]) || (e.opts.Allowed != nil && !e.opts.Allowed(viewer, t)) {
+			hidden[t.Key] = true
+		}
+	}
+	return hidden
 }

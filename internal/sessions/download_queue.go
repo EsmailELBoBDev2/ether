@@ -28,10 +28,12 @@ type DownloadQueueStore struct {
 	NextItem  int64
 	NextRun   int64
 	Wake      chan struct{}
+	// Workers retain their slot through cancellation until remux cleanup is done.
+	workers map[*DownloadItem]struct{}
 }
 
 func NewDownloadQueueStore() *DownloadQueueStore {
-	return &DownloadQueueStore{Wake: make(chan struct{}, 1), Queues: map[int64]*DownloadQueue{}, ByClient: map[string]int64{}}
+	return &DownloadQueueStore{Wake: make(chan struct{}, 1), Queues: map[int64]*DownloadQueue{}, ByClient: map[string]int64{}, workers: make(map[*DownloadItem]struct{})}
 }
 
 func (st *DownloadQueueStore) QueueFor(UserID int64, ClientID string, create bool) *DownloadQueue {
@@ -99,16 +101,13 @@ func (st *DownloadQueueStore) StartReady(ctx context.Context, perUser int, allow
 	var jobs []DownloadStart
 	st.Mu.Lock()
 	active := map[int64]int{}
-	for _, q := range st.Queues {
-		for _, it := range q.Items {
-			if it.Started && (it.Status == downloadDeciding || it.Status == downloadWaiting || it.Status == downloadProcessing) {
-				active[it.User.ID]++
-			}
-		}
+	for it := range st.workers {
+		active[it.User.ID]++
 	}
 	for _, q := range st.Queues {
 		for _, it := range q.Items {
-			if !allowed(it.User) || it.Started || (it.Status != downloadDeciding && it.Status != downloadWaiting) {
+			_, running := st.workers[it]
+			if running || it.Started || !allowed(it.User) || (it.Status != downloadDeciding && it.Status != downloadWaiting) {
 				continue
 			}
 			if active[it.User.ID] >= perUser {
@@ -121,12 +120,24 @@ func (st *DownloadQueueStore) StartReady(ctx context.Context, perUser int, allow
 			it.Started = true
 			it.Status = downloadDeciding
 			it.Run = st.NextRun
+			st.workers[it] = struct{}{}
 			active[it.User.ID]++
 			jobs = append(jobs, DownloadStart{Item: it, Context: ctx, Run: it.Run})
 		}
 	}
 	st.Mu.Unlock()
 	return jobs
+}
+
+// FinishRun releases a worker's slot after its processing and cleanup return.
+func (st *DownloadQueueStore) FinishRun(it *DownloadItem) {
+	st.Mu.Lock()
+	defer st.Mu.Unlock()
+	delete(st.workers, it)
+	if it.Cancel != nil {
+		it.Cancel()
+		it.Cancel = nil
+	}
 }
 
 // Expire clears retained artifacts under the queue lock; callers release files

@@ -996,6 +996,7 @@ type DownloadQueueStore interface {
 	QueueByID(ID, UserID int64, ClientID string) *DownloadQueue
 	Add(q *DownloadQueue, u *core.User, t core.Title, caps core.ClientCaps, burn bool, admit func() (reserved bool, refusal string)) *DownloadItem
 	StartReady(ctx context.Context, perUser int, allowed func(*core.User) bool) []DownloadStart
+	FinishRun(*DownloadItem)
 	Expire(now time.Time, expiry time.Duration) []string
 	StopForRestart()
 	Remove(q *DownloadQueue, ids []int64) []*DownloadItem

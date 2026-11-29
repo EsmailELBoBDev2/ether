@@ -504,6 +504,11 @@ func TestSubtitleUpload(t *testing.T) {
 		t.Fatalf("upload: %d %q", rec.Code, rec.Body.String())
 	}
 	uploadID := externalID(fightClub.Key, "ether-subtitle:upload-movie.en.srt")
+	sel := f.srv.selections.get(ownerUser.ID, int64(fightClub.Key))
+	variantInfo, variantSelection := subtitleInfoForPart(core.MediaInfo{}, sel, int64(fightClub.Key)+1)
+	if !variantSelection.subtitleSet || len(variantInfo.Streams) != 1 {
+		t.Fatal("title upload is missing from a different version's part")
+	}
 	found := false
 	for _, tag := range subtitleTags(f.get(t, "/library/metadata/"+key).Body.String()) {
 		if strings.Contains(tag, fmt.Sprintf(`id="%d"`, uploadID)) {

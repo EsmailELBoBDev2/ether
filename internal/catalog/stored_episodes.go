@@ -71,11 +71,30 @@ func storedShowScoped(f core.Filter) bool {
 		len(f.TabRules) > 0 || (f.TabFallback != "" && f.TabFallback != "show") ||
 		len(f.PreviewRules) > 0 || (f.PreviewFallback != "" && f.PreviewFallback != "show") ||
 		(f.RuleVisibility != "" && f.RuleVisibility != "all") || f.ApplyCanonicalInPreview ||
-		f.CollectionMembers != 0 || hasRestrictedCatalogueSources(f.CatalogueSources)
+		hasCollectionMembers(f) || hasRestrictedCatalogueSources(f.CatalogueSources)
 }
 
 func storedBrowseUncacheable(f core.Filter) bool {
-	return filterHasViewerState(f) || f.CollectionMembers != 0
+	return filterHasViewerState(f) || hasCollectionMembers(f)
+}
+
+func hasCollectionMembers(f core.Filter) bool {
+	return f.CollectionMembers != 0 || groupHasCollectionMembers(f.Group)
+}
+
+func groupHasCollectionMembers(g *core.FilterGroup) bool {
+	if g == nil {
+		return false
+	}
+	if g.Filter != nil && hasCollectionMembers(*g.Filter) {
+		return true
+	}
+	for i := range g.Children {
+		if groupHasCollectionMembers(&g.Children[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 // splitStoredFilter separates a child browse filter (episode or season) into

@@ -81,8 +81,8 @@ func (s *Server) readShelfScope(ctx context.Context, pr *Request) (string, strin
 	// Local config/layout counters and timestamp formatting are not cluster
 	// identities. Authorization is the shared policy epoch and stable user data.
 	data, _ := json.Marshal([]any{json.RawMessage(user), pr.User != nil && pr.User.Delegated, policy,
-		pr.ClientID, pr.Language, pr.Product, pr.Version, pr.Platform, pr.PlatformVersion,
-		pr.Device, pr.DeviceName, pr.Model, pr.ProfileExtra, pr.ClientCapabilities, pr.Remote})
+		pr.Language, pr.Product, pr.Version, pr.Platform, pr.PlatformVersion,
+		pr.Device, pr.Model, pr.ProfileExtra, pr.ClientCapabilities, pr.Remote})
 	return fmt.Sprintf("%x", sha256.Sum256(data)), viewerRevision, true
 }
 

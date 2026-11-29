@@ -534,14 +534,23 @@ func TestBrowseStoredChildrenRespectLibraryScoping(t *testing.T) {
 	if _, err := c.db.ExecContext(ctx, `INSERT INTO collections_members(spec_id,pos,key,shared) VALUES (99,0,?,1)`, int64(core.ShowKey(30))); err != nil {
 		t.Fatal(err)
 	}
-	colEp, err := c.Browse(ctx, core.BrowseQuery{Filter: core.Filter{Type: core.TypeEpisode, CollectionMembers: 99}, Limit: 10})
+	collection := core.BrowseQuery{Filter: core.Filter{
+		Type: core.TypeEpisode,
+		Group: &core.FilterGroup{Operator: "and", Children: []core.FilterGroup{{
+			ParentOnly: true, Filter: &core.Filter{Type: core.TypeShow, CollectionMembers: 99},
+		}}},
+	}, Limit: 10}
+	if !storedShowScoped(collection.Filter) {
+		t.Fatal("nested collection membership should drive the read from admitted shows")
+	}
+	colEp, err := c.Browse(ctx, collection)
 	if err != nil || colEp.Total != 2 || len(colEp.Items) != 2 || colEp.Items[0].ShowKey != core.ShowKey(30) {
 		t.Fatalf("collection episodes = %+v (%v)", colEp, err)
 	}
 	if _, err := c.db.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=99`); err != nil {
 		t.Fatal(err)
 	}
-	colEpEmpty, err := c.Browse(ctx, core.BrowseQuery{Filter: core.Filter{Type: core.TypeEpisode, CollectionMembers: 99}, Limit: 10})
+	colEpEmpty, err := c.Browse(ctx, collection)
 	if err != nil || colEpEmpty.Total != 0 || len(colEpEmpty.Items) != 0 {
 		t.Fatalf("collection episodes after rebuild = %+v (%v)", colEpEmpty, err)
 	}

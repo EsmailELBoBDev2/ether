@@ -390,9 +390,21 @@ func (s *Server) expandURI(ctx context.Context, pr *Request, uri string) ([]fron
 			return nil, frontend.ErrNotFound
 		}
 		q, _ := url.ParseQuery(rawQuery)
+		sub := m[2]
 		if sec.PluginID != "" {
-			query := frontend.ItemQuery{Limit: maxExpand}
-			if tp := typeFromParam(q.Get("type")); tp != "" && tp != "collection" {
+			query := frontend.ItemQuery{Limit: maxExpand, Recursive: sub == "allLeaves"}
+			tp := pluginSectionRequestedType(sec, sub, q.Get("type"))
+			if sub == "recentlyViewedShows" {
+				browseType := sec.Type
+				if tp != "" && tp != "collection" {
+					browseType = tp
+				}
+				br, _ := s.sectionBrowseRequest(ctx, sec, browseType, pr.User, q, rawQuery, sub)
+				queueRequest := *pr
+				queueRequest.HasPage, queueRequest.Start, queueRequest.Size = true, 0, maxExpand
+				query, _, _ = s.browseItemQuery(&queueRequest, br)
+			}
+			if tp != "" && tp != "collection" {
 				query.Recursive = true
 				query.Types = []frontend.MediaType{tp}
 			}
@@ -422,7 +434,6 @@ func (s *Server) expandURI(ctx context.Context, pr *Request, uri string) ([]fron
 			}
 			return capKeys(out), nil
 		}
-		sub := m[2]
 		t := typeFromParam(q.Get("type"))
 		if sub == "unwatched" && q.Has("type") && t != sec.Type {
 			return nil, nil

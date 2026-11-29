@@ -282,18 +282,25 @@ func FormatASSTimestamp(d time.Duration) string {
 }
 
 func assText(s string) string {
-	s = CleanCueText(html.UnescapeString(s))
-	s = htmlTagRe.ReplaceAllStringFunc(s, func(tag string) string {
-		m := htmlTagRe.FindStringSubmatch(tag)
-		switch name := strings.ToLower(m[1]); name {
-		case "i", "b", "u":
-			if strings.HasPrefix(tag, "</") {
-				return `{\` + name + `0}`
-			}
-			return `{\` + name + `1}`
+	s = CleanCueText(s)
+	var b strings.Builder
+	start := 0
+	for _, loc := range htmlTagRe.FindAllStringIndex(s, -1) {
+		b.WriteString(assLiteral(s[start:loc[0]]))
+		tag := s[loc[0]:loc[1]]
+		switch tag {
+		case "<i>", "<b>", "<u>":
+			b.WriteString(`{\` + tag[1:2] + `1}`)
+		case "</i>", "</b>", "</u>":
+			b.WriteString(`{\` + tag[2:3] + `0}`)
 		}
-		return ""
-	})
-	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+		start = loc[1]
+	}
+	b.WriteString(assLiteral(s[start:]))
+	s = strings.ReplaceAll(strings.ReplaceAll(b.String(), "\r\n", "\n"), "\r", "\n")
 	return strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", `\N`)
+}
+
+func assLiteral(s string) string {
+	return tagRe.ReplaceAllString(html.UnescapeString(s), "")
 }

@@ -24,8 +24,24 @@ func TestDownloadQueueRestartIgnoresCancelledRun(t *testing.T) {
 		return jobs[0]
 	}
 	old := start()
-	st.StopForRestart()
 	t.Cleanup(st.StopForRestart)
+	assertBusy := func() {
+		t.Helper()
+		if jobs := st.StartReady(context.Background(), 2, func(*core.User) bool { return true }); len(jobs) != 0 {
+			t.Fatal("a replacement started while the cancelled worker was still cleaning up")
+		}
+	}
+	st.StopForRestart()
+	assertBusy()
+	st.FinishRun(it)
+
+	restarted := start()
+	st.Restart(q, []int64{it.ID}, func(string) {})
+	assertBusy()
+	if restarted.Context.Err() == nil {
+		t.Fatal("restart did not cancel the worker")
+	}
+	st.FinishRun(it)
 	current := start()
 	st.Progress(old.Context, it, .75)
 	st.Fail(old.Context, it, "old error")

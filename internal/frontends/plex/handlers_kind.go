@@ -85,7 +85,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 	t := sec.Type
 	var pluginRequestedType frontend.MediaType
 	if isPlugin {
-		if tp := typeFromParam(q.Get("type")); tp != "" {
+		if tp := pluginSectionRequestedType(sec, sub, q.Get("type")); tp != "" {
 			if tp == "collection" {
 				s.sectionCollections(w, r, sec, "collections")
 				return
@@ -105,19 +105,6 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 			case string(frontend.TypeSeason):
 				mc.Title2 = "All Seasons"
 			case string(frontend.TypeEpisode):
-				mc.Title2 = "All Episodes"
-			}
-		} else if sub == "allLeaves" {
-			switch string(sec.Type) {
-			case plexBaseArtist:
-				t = frontend.MediaType(plexBaseTrack)
-				pluginRequestedType = t
-				mc.ViewGroup = plexBaseTrack
-				mc.Title2 = "All Tracks"
-			case string(frontend.TypeShow):
-				t = frontend.TypeEpisode
-				pluginRequestedType = t
-				mc.ViewGroup = string(frontend.TypeEpisode)
 				mc.Title2 = "All Episodes"
 			}
 		}
@@ -291,6 +278,20 @@ func (s *Server) browseItemQuery(pr *Request, br browseRequest) (iq frontend.Ite
 		}
 	}
 	return iq, offset, size
+}
+
+// pluginSectionRequestedType defaults leaf routes to the section's playable type.
+func pluginSectionRequestedType(sec Section, sub, rawType string) frontend.MediaType {
+	t := typeFromParam(rawType)
+	if t == "" && sub == "allLeaves" {
+		switch sec.Type {
+		case frontend.MediaType(plexBaseArtist):
+			return frontend.MediaType(plexBaseTrack)
+		case frontend.TypeShow:
+			return frontend.TypeEpisode
+		}
+	}
+	return t
 }
 
 // sanitizePluginSectionQuery strips any sort or filter a plugin library did

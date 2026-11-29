@@ -858,7 +858,7 @@ func (s *Server) pauseDownloads(shutdown bool) {
 	s.downloadMu.Lock()
 	defer s.downloadMu.Unlock()
 	s.downloadsPaused = true
-	if s.runtimeDB() != nil {
+	if !shutdown || s.runtimeDB() != nil {
 		s.downloads.StopForRestart()
 		s.stageDownloads()
 	} else {
@@ -888,12 +888,16 @@ func (s *Server) scheduleDownloads() {
 	jobs := s.downloads.StartReady(s.ctx, s.cfg().Downloads.MaxConcurrentPerUser, s.downloadsAllowed)
 	for _, job := range jobs {
 		s.wg.Add(1)
-		go func() { defer s.wg.Done(); s.processDownloadItem(job.Context, job.Item, job.Run) }()
+		go func() {
+			defer s.wg.Done()
+			s.processDownloadItem(job.Context, job.Item, job.Run)
+			s.downloads.FinishRun(job.Item)
+			s.scheduleDownloads()
+		}()
 	}
 }
 
 func (s *Server) processDownloadItem(ctx context.Context, it *downloadItem, run int64) {
-	defer s.scheduleDownloads()
 	fail := func(msg string) { s.downloads.Fail(ctx, it, msg) }
 
 	noRelease := func(err error) bool {

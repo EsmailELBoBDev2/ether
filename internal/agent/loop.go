@@ -631,7 +631,7 @@ func (s *Service) DecideApproval(ctx context.Context, p tools.Principal, id, dec
 	if err := s.store.UpdateApproval(finishCtx, appr); err != nil {
 		return appr, err
 	}
-	s.patchPart(ctx, appr.ThreadID, appr.MessageID, "approval-request", "approvalId", appr.ID, map[string]any{
+	s.patchPart(finishCtx, appr.ThreadID, appr.MessageID, "approval-request", "approvalId", appr.ID, map[string]any{
 		"status": appr.Status, "decisionNote": appr.DecisionNote, "failureReason": appr.FailureReason,
 	})
 	return appr, nil
@@ -737,7 +737,7 @@ func (s *Service) SubmitSecret(ctx context.Context, id, value string) error {
 	if err := s.store.UpdateSecretStatus(finishCtx, id, "stored"); err != nil {
 		return err
 	}
-	s.patchPart(ctx, req.ThreadID, req.MessageID, "secret-request", "requestId", id, map[string]any{"status": "stored"})
+	s.patchPart(finishCtx, req.ThreadID, req.MessageID, "secret-request", "requestId", id, map[string]any{"status": "stored"})
 	return nil
 }
 
@@ -745,6 +745,7 @@ func (s *Service) SubmitSecret(ctx context.Context, id, value string) error {
 func (s *Service) patchPart(ctx context.Context, threadID, messageID, partType, idKey, id string, fields map[string]any) {
 	msgs, err := s.store.AllMessages(ctx, threadID)
 	if err != nil {
+		s.log.Warn("agent card lookup failed", "message", messageID, "type", partType, "err", err)
 		return
 	}
 	for _, m := range msgs {
@@ -752,7 +753,8 @@ func (s *Service) patchPart(ctx context.Context, threadID, messageID, partType, 
 			continue
 		}
 		var parts []map[string]any
-		if json.Unmarshal(m.Parts, &parts) != nil {
+		if err := json.Unmarshal(m.Parts, &parts); err != nil {
+			s.log.Warn("agent card could not be read", "message", messageID, "type", partType, "err", err)
 			return
 		}
 		changed := false
@@ -769,7 +771,9 @@ func (s *Service) patchPart(ctx context.Context, threadID, messageID, partType, 
 		}
 		if changed {
 			b, _ := json.Marshal(parts)
-			_ = s.store.UpdateParts(ctx, messageID, b)
+			if err := s.store.UpdateParts(ctx, messageID, b); err != nil {
+				s.log.Warn("agent card update failed", "message", messageID, "type", partType, "err", err)
+			}
 		}
 		return
 	}

@@ -82,12 +82,13 @@ func callEv(id, name, input string) []llm.Event {
 }
 
 type fixture struct {
-	svc     *Service
-	store   *Store
-	model   *fakeModel
-	applied *[]string
-	stored  *[]string
-	p       tools.Principal
+	afterApply func()
+	svc        *Service
+	store      *Store
+	model      *fakeModel
+	applied    *[]string
+	stored     *[]string
+	p          tools.Principal
 }
 
 func newFixture(t *testing.T, model *fakeModel, opts Options) *fixture {
@@ -120,6 +121,9 @@ func newFixture(t *testing.T, model *fakeModel, opts Options) *fixture {
 					Details: []tools.ProposalDetail{{Label: "Release", Value: title}},
 					Apply: func(ctx context.Context) (tools.Result, error) {
 						*fx.applied = append(*fx.applied, title)
+						if fx.afterApply != nil {
+							fx.afterApply()
+						}
 						return tools.Result{Data: map[string]any{"blocked": title}}, nil
 					}}}, nil
 			}},
@@ -220,7 +224,10 @@ func TestLoopMultiToolWithApproval(t *testing.T) {
 		t.Error("model not told change waits for approval")
 	}
 	// Approve: rebuilds via Execute, applies, patches part.
-	appr, err := fx.svc.DecideApproval(context.Background(), fx.p, approvalID, "approved", "yes")
+	decisionCtx, disconnect := context.WithCancel(context.Background())
+	defer disconnect()
+	fx.afterApply = disconnect
+	appr, err := fx.svc.DecideApproval(decisionCtx, fx.p, approvalID, "approved", "yes")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,13 +399,29 @@ func TestSecretFlowNeverStoredOrSentToModel(t *testing.T) {
 		t.Fatalf("no secret part in %s", msgs[1].Parts)
 	}
 	secretValue := "s3cr3t-token-value"
-	if err := fx.svc.SubmitSecret(context.Background(), reqID, secretValue); err != nil {
+	submitCtx, disconnect := context.WithCancel(context.Background())
+	defer disconnect()
+	storeSecret := fx.svc.secrets[reqID]
+	fx.svc.secrets[reqID] = func(ctx context.Context, value string) error {
+		err := storeSecret(ctx, value)
+		disconnect()
+		return err
+	}
+	if err := fx.svc.SubmitSecret(submitCtx, reqID, secretValue); err != nil {
 		t.Fatal(err)
 	}
 	if len(*fx.stored) != 1 || (*fx.stored)[0] != secretValue {
 		t.Fatalf("store did not receive value: %v", *fx.stored)
 	}
 	msgs, _ = fx.store.AllMessages(context.Background(), threadID)
+	if err := json.Unmarshal(msgs[1].Parts, &parts); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range parts {
+		if p["requestId"] == reqID && p["status"] != "stored" {
+			t.Errorf("patched secret part = %v", p)
+		}
+	}
 	for _, m := range msgs {
 		if strings.Contains(string(m.Parts), secretValue) {
 			t.Fatalf("secret in stored message: %s", m.Parts)

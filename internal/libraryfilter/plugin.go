@@ -315,7 +315,8 @@ func pluginSQL(q string, typ core.MediaType, fields map[string]string) string {
 	for _, pair := range [][2]string{{"year", "year"}, {"rating", "rating"}} {
 		q = strings.ReplaceAll(q, "t."+pair[0], "i."+pair[1])
 	}
-	for _, pair := range [][2]string{{"votes", "vote_count"}, {"popularity", "popularity"}, {"runtime", "runtime_sec"}, {"language", "language"}, {"contentRating", "content_rating_rank"}} {
+	q = strings.ReplaceAll(q, "t.content_rating_rank", "i.rating_level")
+	for _, pair := range [][2]string{{"votes", "vote_count"}, {"popularity", "popularity"}, {"runtime", "runtime_sec"}, {"language", "language"}} {
 		expr := "0"
 		column := "v_int + pf.v_real"
 		if pair[0] == "language" {

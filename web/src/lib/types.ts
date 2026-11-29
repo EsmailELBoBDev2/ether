@@ -211,6 +211,8 @@ export interface DebridProvider {
   /** Lower is tried first. */
   priority: number;
   enabled: boolean;
+  /** Fixed account capacity in Mbps. 0 uses automatic measurement. */
+  throughputMbps?: number;
 }
 
 export interface DebridConfig {

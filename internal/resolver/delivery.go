@@ -119,8 +119,7 @@ func (s *Service) hasRecentStall(r core.Release) bool {
 // deliveryFitReason returns the hard bandwidth gate (bandwidth), the soft
 // tie-break signal for unverified throughput estimates (delivery), and the
 // honest source-history reason when a hard limit demotes the release: the
-// client's declared bitrate, the debrid account's measured speed, or stall-backed
-// source read speed.
+// client's declared bitrate or stall-backed source read speed.
 func (s *Service) deliveryFitReason(r core.Release, caps core.ClientCaps, title *core.Title) (int, int, string) {
 	fit := sourceBandwidthFit(r, caps, title)
 	reason := ""
@@ -131,16 +130,6 @@ func (s *Service) deliveryFitReason(r core.Release, caps core.ClientCaps, title 
 		return fit, 0, reason
 	}
 	need := float64(r.Size) / title.Runtime.Seconds()
-	if source, ok := s.indexer.(interface{ RecentSourceThroughput(core.Release) float64 }); ok {
-		if rate := source.RecentSourceThroughput(r); rate > 0 {
-			if need > rate*.75 {
-				return -1, 0, fmt.Sprintf("needs %s, more than the debrid account recently delivered (%s)", mbps(need*8), mbps(rate*8))
-			}
-			if fit >= 0 {
-				return 1, 0, ""
-			}
-		}
-	}
 	now := s.now()
 	s.delivery.mu.Lock()
 	e := s.delivery.samples[deliveryKey(r)]
@@ -155,6 +144,11 @@ func (s *Service) deliveryFitReason(r core.Release, caps core.ClientCaps, title 
 	// otherwise equal candidates, never a veto over quality, language or score.
 	if e.count >= 3 && !e.at.IsZero() && now.Sub(e.at) <= 2*time.Minute && need > e.rate*.75 {
 		return fit, -1, reason
+	}
+	if source, ok := s.indexer.(interface{ RecentSourceThroughput(core.Release) float64 }); ok {
+		if rate := source.RecentSourceThroughput(r); rate > 0 && need > rate*.75 {
+			return fit, -1, reason
+		}
 	}
 	return fit, 0, reason
 }

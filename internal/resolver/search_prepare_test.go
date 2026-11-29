@@ -538,3 +538,31 @@ func TestHealthyTitleCostsOneGrab(t *testing.T) {
 		})
 	}
 }
+
+type accountThroughputIndexer struct {
+	fakeIndexer
+	rate float64
+}
+
+func (i *accountThroughputIndexer) RecentSourceThroughput(core.Release) float64 {
+	return i.rate
+}
+
+func TestDebridAccountEstimateIsSoftAndPreservesStallEvidence(t *testing.T) {
+	idx := &accountThroughputIndexer{rate: 875_000} // 7 Mbps
+	s := New(idx, nil, nil, testCfg(), Options{})
+	defer s.Close()
+	r := core.Release{ID: "preferred", Protocol: core.ProtocolTorrent, Size: 2_250_000_000}
+	title := &core.Title{Runtime: 1000 * time.Second} // 18 Mbps
+	bw, soft, reason := s.deliveryFitReason(r, core.ClientCaps{}, title)
+	if bw != 0 || soft != -1 || reason != "" {
+		t.Fatalf("account estimate: bandwidth=%d delivery=%d reason=%q", bw, soft, reason)
+	}
+
+	idx.rate = 27_500_000 // 220 Mbps on the account, but this release stalled
+	s.ObserveSourceStall(r, 875_000)
+	bw, soft, reason = s.deliveryFitReason(r, core.ClientCaps{}, title)
+	if bw != -1 || soft != -1 || !strings.Contains(reason, "recent reads from this source") {
+		t.Fatalf("stall evidence: bandwidth=%d delivery=%d reason=%q", bw, soft, reason)
+	}
+}

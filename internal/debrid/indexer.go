@@ -829,24 +829,30 @@ func hashOnly(hashes []string) []core.Release {
 	return out
 }
 
-// RecentSourceThroughput uses only account measurements already collected by
-// active streams. An unmeasured eligible account leaves selection unrestricted.
+// RecentSourceThroughput returns the best eligible account's capacity in bytes
+// per second. An eligible account with unknown capacity leaves selection unrestricted.
 func (x *Indexer) RecentSourceThroughput(r core.Release) float64 {
 	if x.svc == nil || r.Protocol != core.ProtocolTorrent {
 		return 0
 	}
 	var best float64
+	now := x.svc.now()
 	for _, e := range x.svc.active() {
-		if len(r.DebridCached) > 0 && !slices.Contains(r.DebridCached, e.config().Kind) {
+		cfg := e.config()
+		if len(r.DebridCached) > 0 && !slices.Contains(r.DebridCached, cfg.Kind) {
+			continue
+		}
+		if cfg.ThroughputMbps > 0 {
+			best = max(best, float64(cfg.ThroughputMbps)*1e6/8)
 			continue
 		}
 		e.mu.Lock()
-		l := e.stats.Latency
+		rate := e.stats.Latency.recentThroughput(now)
 		e.mu.Unlock()
-		if l.ThroughputBps <= 0 || x.svc.now().Sub(l.ThroughputAt) > 2*time.Minute {
+		if rate <= 0 {
 			return 0
 		}
-		best = max(best, l.ThroughputBps)
+		best = max(best, rate)
 	}
 	return best
 }

@@ -202,6 +202,12 @@ never downloads a whole file.
 - **Season packs:** for an episode, Ether streams that episode's file from a
   torrent season pack. Pins, blocks and health checks apply to the episode.
 
+Ether uses recent sustained playback reads to estimate account capacity.
+The estimate can break ties between similar releases. If you know your
+account's capacity, set `throughputMbps` on its entry in `debrid.providers`
+in `config.json`. Use a positive whole number in Mbps, or use `0` to measure
+automatically.
+
 Torrents whose video is inside RAR archives are skipped. A result that only
 offers a `.torrent` link costs one indexer download to read its hash.
 

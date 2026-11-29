@@ -1264,7 +1264,8 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 					runCtx = f.ctx
 				}
 			}
-			fl, _ = f.startRun(inheritReadPriority(runCtx, ctx), idx, runBlocks, mode, false)
+			run := inheritReadPriority(runCtx, ctx)
+			fl, _ = f.startRun(withAccountSample(run, ctx), idx, runBlocks, mode, false)
 		}
 		if fl.demand != nil && mode == fetchUrgent && callerUrgent(ctx) {
 			f.promoteDemand(fl)
@@ -1480,11 +1481,32 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	f.bmu.Unlock()
 	var got int64
 	bodyRetries := 0
+	accountSample, _ := ctx.Value(accountSampleKey{}).(bool)
+	measureAccount := accountSample && served.provider != "" && end+1-start >= minAccountSampleBytes &&
+		(mode == fetchUrgent || mode == fetchReadAhead) && f.playback.Load() > 0
+	var bodyElapsed time.Duration
 	for ; i < len(fls); i++ {
 		idx := first + int64(i)
 		buf := make([]byte, f.blockLen(idx))
 		for {
-			_, err = io.ReadFull(body, buf)
+			if measureAccount && bodyRetries == 0 {
+				dst := buf
+				if i == 0 {
+					// The first byte may already be buffered by the hedge.
+					// Either way, exclude the wait for it from the sample.
+					_, err = io.ReadFull(body, dst[:1])
+					if err == nil {
+						dst = dst[1:]
+					}
+				}
+				if err == nil {
+					readAt := f.e.now()
+					_, err = io.ReadFull(body, dst)
+					bodyElapsed += f.e.now().Sub(readAt)
+				}
+			} else {
+				_, err = io.ReadFull(body, buf)
+			}
 			if err == nil || reqCtx.Err() != nil || bodyRetries >= maxRangeAttempts-1 {
 				break
 			}
@@ -1553,8 +1575,10 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		f.tput = ewma(f.tput, float64(got)/elapsed.Seconds(), f.tput == 0)
 		f.bmu.Unlock()
 	}
-	p, _ := f.payload()
-	f.e.svc.RecordStream(p.Provider, tm.connect, tm.ttfb, got, elapsed)
+	if err != nil || bodyRetries != 0 || ctx.Err() != nil || reqCtx.Err() != nil || httpCtx.Err() != nil {
+		bodyElapsed = 0
+	}
+	f.e.svc.recordStream(served.provider, tm.connect, tm.ttfb, got, bodyElapsed)
 }
 
 // An abandoned background run may finish a small remainder to retain a
@@ -1572,6 +1596,14 @@ type fetchPreemptKey struct{}
 // request's cancellation. The callback preserves warm-up promotion to Play.
 type readPriorityKey struct{}
 type playheadDemandKey struct{}
+type accountSampleKey struct{}
+
+func withAccountSample(run, caller context.Context) context.Context {
+	if !callerUrgent(caller) || core.IsPlaybackProbe(caller) {
+		return run
+	}
+	return context.WithValue(run, accountSampleKey{}, true)
+}
 
 func callerUrgent(ctx context.Context) bool {
 	if priority, ok := ctx.Value(readPriorityKey{}).(func() bool); ok {
@@ -1864,10 +1896,13 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				resp.Body.Close()
 				return nil, tm, servedBy{}, directMediaError(payload, err)
 			}
+			if !payload.IsDirect() {
+				served.provider = payload.Provider
+			}
 			if !payload.IsDirect() && !payload.IsPluginProvider() {
 				// This edge answered with the right bytes. It becomes a
 				// replay candidate only when a reader finishes the block.
-				served = servedBy{payload.Provider, resp.Request.URL.Host}
+				served.host = resp.Request.URL.Host
 			}
 			f.mu.Lock()
 			if final := resp.Request.URL.String(); payload.IsDirect() && final != u && f.gen == gen {
@@ -1883,7 +1918,10 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			f.mu.Lock()
 			f.mediaHealthyKey = mediaPauseKey(payload.Provider, u)
 			f.mu.Unlock()
-			return readCloser{Reader: io.LimitReader(resp.Body, end+1), Closer: resp.Body}, tm, servedBy{}, nil
+			if !payload.IsDirect() {
+				served.provider = payload.Provider
+			}
+			return readCloser{Reader: io.LimitReader(resp.Body, end+1), Closer: resp.Body}, tm, served, nil
 		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden ||
 			resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone || resp.StatusCode == http.StatusOK:
 			// A 200 that is not this file (hosters answer dead links with an
@@ -2792,7 +2830,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		fl := f.flights[first]
 		f.bmu.Unlock()
 		if !present {
-			fl, _ = f.startRun(inheritReadPriority(liveRun, ctx), first,
+			fl, _ = f.startRun(withAccountSample(inheritReadPriority(liveRun, ctx), ctx), first,
 				min(maxRun, max(runLen, lastBlock-first+1)), mode, false)
 		}
 		firstFlight = fl
@@ -2800,7 +2838,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 			f.promoteDemand(fl)
 		}
 		// Start the entire bounded burst before waiting for the playhead.
-		s.readAhead(lastBlock)
+		s.readAhead(ctx, lastBlock)
 	}
 	for idx := first; idx <= lastBlock; idx++ {
 		data, err := f.block(ctx, idx, mode, min(maxRun, max(runLen, lastBlock-idx+1)), liveRun)
@@ -2832,7 +2870,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 }
 
 // readAhead is topped up only by a live reader; it has no background pump.
-func (s *httpSource) readAhead(from int64) {
+func (s *httpSource) readAhead(caller context.Context, from int64) {
 	f := s.f
 	maxRun, _, fixed := f.e.tuning()
 	if fixed < 0 || f.isRateLimited() {
@@ -2847,6 +2885,7 @@ func (s *httpSource) readAhead(from int64) {
 	// Evaluate the source's current reserve when the transport actually dials,
 	// including retries after a run has waited in admission.
 	epoch := ctx
+	ctx = withAccountSample(ctx, caller)
 	ctx = core.WithReadOrigin(ctx, "debrid.readahead", "after client read")
 	ctx = context.WithValue(ctx, readAheadDialKey{}, func() bool { return s.readAheadDialUrgent(epoch) })
 	capRuns := min(cap(f.conns), defaultHostConnections)

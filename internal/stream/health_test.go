@@ -111,7 +111,8 @@ func TestCheckReleaseRecordsQualityCause(t *testing.T) {
 func TestRepairRecordsCause(t *testing.T) {
 	cache := &recordingCache{}
 	e := newTestEngine(t, newFakeFetcher(), cache, Options{})
-	e.persistRepair("repair", 0, 1, &segData{data: []byte("x"), fileSize: 1, total: 2, name: "f.mkv"})
+	pf := newPostedFile(0, &nzb.File{ExpectedSegments: 2}, 0, nil)
+	e.persistRepair("repair", pf, 0, 1, &segData{data: []byte("x"), fileSize: 1, total: 2, name: "f.mkv"})
 	e.wg.Wait()
 	if !cache.has("repair", core.CacheCauseRepair) {
 		t.Fatalf("repair cause missing: %+v", cache.seen)

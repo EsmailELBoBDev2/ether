@@ -663,7 +663,7 @@ func (s *source) scheduleCursor(from, to int64, c *cursor) int64 {
 			if innerEnd <= floor {
 				continue
 			}
-			key := segKey{s.rel.digest, pf.segBase + i}
+			key := segKey{s.rel.digest, pf.cacheSlot(i)}
 			if s.e.hot.has(key) {
 				continue
 			}
@@ -764,10 +764,10 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 	for _, pc := range p.fetchPieces(offset, length) {
 		pf := p.vols[pc.vol]
 		for _, i := range pf.slotsFor(pc.off, pc.n) {
-			if fo.noHot && hc != nil && hc.Has(releaseID, pf.segBase+i) {
+			if fo.noHot && hc != nil && hc.Has(releaseID, pf.cacheSlot(i)) {
 				continue
 			}
-			if e.hot.has(segKey{rel.digest, pf.segBase + i}) && !fo.noHot {
+			if e.hot.has(segKey{rel.digest, pf.cacheSlot(i)}) && !fo.noHot {
 				continue
 			}
 			jobs = append(jobs, job{pf, i})
@@ -801,7 +801,7 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 			// A segment served from the hot buffer or a flight another
 			// reader started may not be on disk yet; prefetch exists to put
 			// it there, so finish that before reporting success.
-			global := j.pf.segBase + j.i
+			global := j.pf.cacheSlot(j.i)
 			if fo.noHot && hc != nil && !hc.Has(releaseID, global) {
 				if perr := e.cache.Put(releaseID, global, encodeSegment(seg)); perr != nil {
 					e.log.Debug("prefetch cache put failed", "release", releaseID, "segment", global, "err", perr)

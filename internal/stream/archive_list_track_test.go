@@ -9,11 +9,46 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	at "github.com/braedonsaunders/ether/internal/archive/archivetest"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nzb"
 )
+
+func TestListNativeRARPrefetchPreservesMembersBeforeMissingVolume(t *testing.T) {
+	f := newFakeFetcher()
+	f.latency = 30 * time.Millisecond
+	e := newTestEngine(t, f, nil, Options{OpenParallel: 2})
+
+	vols, err := at.BuildRAR([]at.RARFile{
+		{Name: "01-intro.flac", Data: flacBytes(1, 1_000)},
+		{Name: "02-long-track.flac", Data: flacBytes(2, 100_000)},
+	}, at.RAROptions{Version: 5, VolumeSize: 24_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vols) < 4 {
+		t.Fatalf("fixture has %d volumes, want at least four", len(vols))
+	}
+	files := make([]postFile, len(vols))
+	for i, vol := range vols {
+		files[i] = postFile{name: fmt.Sprintf("album.part%02d.rar", i+1), data: vol}
+	}
+	rawNZB := post(t, f, 32*1024, files...)
+	f.missing[postID(files[3].name, 1)] = true
+
+	byFile, err := e.ListArchiveMembers(context.Background(), rawNZB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if members := byFile[0]; len(members) == 0 || members[0].Path != "01-intro.flac" || members[0].Size != 1_000 {
+		t.Fatalf("members with a missing later volume = %+v, want the complete intro", members)
+	}
+	if got := f.maxInflight.Load(); got != 2 {
+		t.Fatalf("concurrent head fetches = %d, want 2", got)
+	}
+}
 
 func TestListArchiveMembersAndTrackHintSceneRARZIPAnd7z(t *testing.T) {
 	t.Run("scene RAR5 members cached + track hint + unchanged fileHint", func(t *testing.T) {

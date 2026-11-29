@@ -1704,7 +1704,7 @@ export function RowDrawer({
   onPick: (s: PageSource, params: Record<string, string>) => void;
   onChange: (r: PageRow) => void;
   onAdd: () => void;
-  onRemove: () => void;
+  onRemove?: () => void;
   onChangeSource: () => void;
   onTab: (tab: "settings" | "content") => void;
 }) {
@@ -1843,12 +1843,12 @@ export function RowDrawer({
           </div>
         ) : (
           <div className="flex w-full items-center justify-between">
-            {viewerOnly ? (
-              <span />
-            ) : (
+            {onRemove ? (
               <Button variant="ghost" className="text-destructive" onClick={onRemove}>
                 {t("Remove from page")}
               </Button>
+            ) : (
+              <span />
             )}
             <Button onClick={onClose}>{t("Close")}</Button>
           </div>

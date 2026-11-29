@@ -2,89 +2,142 @@ package personalize
 
 import (
 	"context"
+	"slices"
 	"testing"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// Rows Ether adds to Home itself are served under their hub id; the
-// preview names them by their page source so the console can open, hide
-// and pin them like any other row.
+// Owner previews round-trip an automatic hub through the same stored placement
+// rules as the apps, with viewer overrides isolated from Everyone.
 func TestPreviewNamesEtherRowsBySource(t *testing.T) {
+	ctx := context.Background()
 	h := newHarness(t, nil)
-	u := core.User{ID: 1, Username: "mia", IsOwner: true}
-	h.users.users = []core.User{u}
-	key := core.MovieKey(77901)
-	item := core.Title{Key: key, Type: core.TypeMovie, IDs: core.IDs{TMDB: key.TMDB()}, Title: "Fresh Off The Feed", Year: 2026,
-		Genres: []string{"Drama"}, Language: "en", Rating: 7.4, VoteCount: 900, Popularity: 9, Runtime: 100 * time.Minute,
-		Released: testNow.AddDate(0, -1, 0)}
-	h.cat.add(item)
+	viewer := &core.User{ID: 2, Username: "mia"}
+	h.users.users = []core.User{*viewer}
+	movie := core.Title{Key: core.MovieKey(77901), Title: "Movie", Type: core.TypeMovie}
+	episode := core.Title{Key: core.EpisodeKey(77902, 1, 1), Title: "Episode", Type: core.TypeEpisode}
+	watchlist := prow(KindWatchlist, core.PlacementAuto, 0)
+	watchlist.Source.Params = map[string]string{core.WatchlistSplitParam: "true"}
+	shelves := []struct {
+		hub  core.Hub
+		kind string
+	}{
+		{core.Hub{ID: "availability.movies", Title: "Newly available movies", Items: []core.Title{movie}}, KindNewlyAvailMovies},
+		{core.Hub{ID: "availability.episodes", Title: "Newly available episodes", Items: []core.Title{episode}}, KindNewlyAvailEpisodes},
+		{core.Hub{ID: "discovery.rediscover", Title: "Rediscover", Items: []core.Title{movie}}, KindRediscover},
+		{core.Hub{ID: "discovery.review.2025", Title: "Your 2025 in Review", Items: []core.Title{movie}}, KindYearReview},
+		{core.Hub{ID: "live", Title: "On Now", Items: []core.Title{movie}}, KindLive},
+		{core.Hub{ID: "watchlist." + watchlist.ID + ".coming", Title: "Watchlist coming", Items: []core.Title{movie}}, KindWatchlist},
+	}
+	available := core.Hub{ID: "watchlist." + watchlist.ID + ".available", Title: "Watchlist available", Items: []core.Title{episode}}
+	includeAvailable := true
 	h.e.SetExtraHomeRows(func(context.Context, *core.User, core.HubContext, string, int) []core.Hub {
-		return []core.Hub{{ID: "availability.movies", Title: "Newly available movies", Type: core.TypeMovie, Items: []core.Title{item}}}
+		var hubs []core.Hub
+		if includeAvailable {
+			hubs = append(hubs, available)
+		}
+		for _, shelf := range shelves {
+			hubs = append(hubs, shelf.hub)
+		}
+		return hubs
 	})
-	p, err := h.e.PreviewPage(context.Background(), &u, core.PageHome, core.PagePreviewRequest{Device: core.DeviceTV})
-	if err != nil {
-		t.Fatal(err)
+	page := func() core.RowPage {
+		p := rpage(core.PageHome, watchlist)
+		p.Length.Rows = 20
+		return p
 	}
-	for _, r := range p.Rows {
-		if r.HubID == "availability.movies" {
-			if r.Kind != KindNewlyAvail {
-				t.Fatalf("kind = %q, want %q", r.Kind, KindNewlyAvail)
+	preview := func(p core.RowPage, as *core.User) []core.HomeRow {
+		t.Helper()
+		got, err := h.e.PreviewPage(ctx, as, core.PageHome, core.PagePreviewRequest{Page: &p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Rows
+	}
+	find := func(rows []core.HomeRow, hubID string) core.HomeRow {
+		i := slices.IndexFunc(rows, func(r core.HomeRow) bool { return r.HubID == hubID })
+		if i >= 0 {
+			return rows[i]
+		}
+		return core.HomeRow{}
+	}
+	for _, as := range []*core.User{nil, viewer} {
+		start := preview(page(), as)
+		for _, shelf := range shelves {
+			original := find(start, shelf.hub.ID)
+			if original.Kind != shelf.kind {
+				t.Fatalf("%s preview kind = %q, want %q", shelf.hub.ID, original.Kind, shelf.kind)
 			}
-			return
+			p := page()
+			row := prow(original.Kind, core.PlacementAuto, 0)
+			index := len(p.Rows)
+			if original.RowID == watchlist.ID {
+				row, index = watchlist, 0
+			}
+			for _, mode := range []string{core.PlacementPinned, core.PlacementAuto, core.PlacementHide} {
+				placement := core.RowPlacement{Mode: mode, Audience: core.Audience{Mode: core.AudienceEveryone}}
+				if mode == core.PlacementPinned {
+					placement.Position = 1
+				}
+				effective := row
+				if as == nil {
+					effective.Placement = placement
+				} else {
+					p.Variants = nil
+					viewerOverride(&p, as.ID, row.ID, mode, placement.Position)
+				}
+				if index == len(p.Rows) {
+					p.Rows = append(p.Rows, effective)
+				} else {
+					p.Rows[index] = effective
+				}
+				out := preview(p, as)
+				got := find(out, shelf.hub.ID)
+				if mode == core.PlacementHide {
+					if got.HubID != "" {
+						t.Fatalf("%s still visible after Hide", shelf.hub.ID)
+					}
+				} else if got.RowID != row.ID || got.Mode != mode {
+					t.Fatalf("%s after %s: row id %q, mode %q", shelf.hub.ID, mode, got.RowID, got.Mode)
+				} else if mode == core.PlacementPinned {
+					want := 1
+					if shelf.kind == KindWatchlist {
+						want = 2
+						includeAvailable = false
+						if solo := find(preview(p, as), shelf.hub.ID); solo.Slot != 1 {
+							t.Fatalf("unpaired coming shelf pinned at %d, want 1", solo.Slot)
+						}
+						includeAvailable = true
+					}
+					if got.Slot != want {
+						t.Fatalf("%s pinned at %d, want %d", shelf.hub.ID, got.Slot, want)
+					}
+				}
+				for _, sibling := range shelves {
+					if sibling.hub.ID != shelf.hub.ID && find(out, sibling.hub.ID).HubID == "" {
+						t.Fatalf("%s disappeared while changing %s", sibling.hub.ID, shelf.hub.ID)
+					}
+				}
+				if as != nil && mode != core.PlacementAuto {
+					if other := find(preview(p, nil), shelf.hub.ID); other.Mode != core.PlacementAuto {
+						t.Fatalf("Everyone's %s changed to %q", shelf.hub.ID, other.Mode)
+					}
+				}
+			}
 		}
 	}
-	for _, pk := range p.Picks {
-		if pk.Title == "Newly available movies" {
-			if pk.Kind != KindNewlyAvail {
-				t.Fatalf("pick kind = %q, want %q", pk.Kind, KindNewlyAvail)
-			}
-			return
-		}
-	}
-	t.Fatalf("newly available row not in preview: %+v", p.Rows)
 }
 
 func TestPreviewSourceKindKeepsParamSources(t *testing.T) {
 	h := newHarness(t, nil)
 	for _, tc := range []struct{ hub, kind, want string }{
-		{"availability.episodes", "availability.episodes", KindNewlyAvail},
-		{"watchlist.coming", "watchlist.coming", KindWatchlist},
+		{"watchlist.saved", "watchlist.saved", KindWatchlist},
 		{"home.collection.42", KindCollectionPrefix + "42", KindCollectionPrefix + "42"},
 		{"home.top10", KindTop10, KindTop10},
 	} {
 		if got := h.e.previewSourceKind(tc.hub, tc.kind); got != tc.want {
 			t.Errorf("previewSourceKind(%q, %q) = %q, want %q", tc.hub, tc.kind, got, tc.want)
-		}
-	}
-}
-
-// Removing the row in the console stores its source hidden; both of
-// Ether's Newly available rows then stay off the page.
-func TestHiddenNewlyAvailableKeepsEtherRowsOff(t *testing.T) {
-	h := newHarness(t, nil)
-	u := core.User{ID: 1, Username: "mia", IsOwner: true}
-	h.users.users = []core.User{u}
-	movie := core.Title{Key: core.MovieKey(77902), Type: core.TypeMovie, IDs: core.IDs{TMDB: 77902}, Title: "Fresh Film", Year: 2026,
-		Genres: []string{"Drama"}, Language: "en", Rating: 7.4, VoteCount: 900, Popularity: 9, Runtime: 100 * time.Minute,
-		Released: testNow.AddDate(0, -1, 0)}
-	h.cat.add(movie)
-	h.e.SetExtraHomeRows(func(context.Context, *core.User, core.HubContext, string, int) []core.Hub {
-		return []core.Hub{{ID: "availability.movies", Title: "Newly available movies", Type: core.TypeMovie, Items: []core.Title{movie}}}
-	})
-	mustSavePage(t, h.e, rpage(core.PageHome, core.Row{
-		ID:        "rnewly001",
-		Source:    core.RowSource{Kind: KindNewlyAvail},
-		Placement: core.RowPlacement{Mode: core.PlacementHide},
-	}))
-	p, err := h.e.PreviewPage(context.Background(), &u, core.PageHome, core.PagePreviewRequest{Device: core.DeviceTV})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range p.Rows {
-		if r.HubID == "availability.movies" {
-			t.Fatalf("hidden newly available row still shown: %+v", r)
 		}
 	}
 }

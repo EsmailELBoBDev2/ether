@@ -288,9 +288,6 @@ func (pl *pagePlan) match(row core.HomeRow) *rule {
 			if core.WatchlistHubComing(row.HubID) && base.row.Source.Param(core.WatchlistSplitParam, "false") == "true" {
 				r := *base
 				r.Row = row.HubID
-				if r.Slot > 0 {
-					r.Slot++
-				}
 				return &r
 			}
 			return base

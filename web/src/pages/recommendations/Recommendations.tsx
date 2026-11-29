@@ -267,6 +267,21 @@ function Folded({
   );
 }
 
+// These Home sources have automatic rows that would reappear after deletion.
+const automaticHomeSources = new Set([
+  "newly-available-movies",
+  "newly-available-episodes",
+  "watchlist",
+  "live",
+  "rediscover",
+  "year-in-review",
+]);
+
+function availabilityTitle(kind: string): string | undefined {
+  if (kind === "newly-available-movies") return t("Newly available movies");
+  if (kind === "newly-available-episodes") return t("Newly available episodes");
+}
+
 // ---------------------------------------------------------------- one row in the page
 
 interface DisplayRow {
@@ -798,9 +813,17 @@ export default function Recommendations() {
   const mode: PageMode = draft ? effectiveMode(draft, editingFor) : "personalized";
   const curated = mode === "curated";
   const isLibraryPage = Boolean(pageLibrary) || (pageKey ?? "").startsWith("library:");
+  const pageSources = useMemo(() => {
+    return sources.data?.sources.map((source) => {
+      const title = availabilityTitle(source.kind);
+      return title
+        ? { ...source, title, description: t("Titles that just became playable here.") }
+        : source;
+    });
+  }, [sources.data, locale]);
   const sourceByKind = useMemo(
-    () => new Map((sources.data?.sources ?? []).map((s) => [s.kind, s])),
-    [sources.data],
+    () => new Map((pageSources ?? []).map((source) => [source.kind, source])),
+    [pageSources],
   );
   const savedIds = useMemo(() => new Set(saved?.rows.map((r) => r.id) ?? []), [saved]);
   const libraryName = (id?: number) => libraries.find((l) => l.id === id)?.name;
@@ -996,7 +1019,12 @@ export default function Recommendations() {
       return closeDrawer();
     }
     if (drawer?.kind !== "edit") return;
-    update((p) => removeRow(p, drawer.rowId));
+    const row = effective(drawer.rowId);
+    if (row && automaticHomeSources.has(row.source.kind)) {
+      updateRow({ ...row, placement: withMode(row.placement, "hide") });
+    } else if (editingFor == null) {
+      update((p) => removeRow(p, drawer.rowId));
+    }
     closeDrawer();
   };
 
@@ -1008,7 +1036,16 @@ export default function Recommendations() {
   /** Pins any row on the page where it is; a row not stored yet is stored, pinned. */
   const pinRow = (d: DisplayRow) => {
     if (!d.position) return;
-    if (d.row.rowId && rowOf(d.row.rowId)) return pinAt(d.row.rowId, d.position);
+    if (d.row.rowId && rowOf(d.row.rowId)) {
+      // A split watchlist is one configured row. Pin its first shelf.
+      const companion =
+        d.row.kind === "watchlist" && d.row.hubId.endsWith(".coming")
+          ? display.find(
+              (other) => other.row.hubId === d.row.hubId.replace(/\.coming$/, ".available"),
+            )
+          : undefined;
+      return pinAt(d.row.rowId, companion?.position ?? d.position);
+    }
     const source = sourceByKind.get(d.row.kind);
     if (!source || !draft) return;
     const row = rowForSource(
@@ -2149,7 +2186,7 @@ export default function Recommendations() {
           curated,
           library: pageLibrary,
           libraries,
-          sources: sources.data?.sources ?? null,
+          sources: pageSources ?? null,
           sourcesError: sources.error,
           viewers: viewers ?? [],
           editingFor: editingViewer,
@@ -2164,7 +2201,11 @@ export default function Recommendations() {
         onPick={pickSource}
         onChange={updateRow}
         onAdd={commitAdd}
-        onRemove={removeOpen}
+        onRemove={
+          editingFor == null || (drawerRow && automaticHomeSources.has(drawerRow.source.kind))
+            ? removeOpen
+            : undefined
+        }
         onChangeSource={changeSource}
         onTab={(tab) => drawer && setDrawer({ ...drawer, tab })}
       />

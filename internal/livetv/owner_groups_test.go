@@ -395,6 +395,13 @@ func TestConcurrentOwnerGroupPatchesPreserveEdits(t *testing.T) {
 	}
 	start := make(chan struct{})
 	results := make(chan *httptest.ResponseRecorder, 3)
+	appResult := make(chan error, 1)
+	go func() {
+		<-start
+		show := false
+		_, err := s.SetChannelsApp(t.Context(), ChannelAppChange{OwnerGroup: "news", App: "plex", Show: &show})
+		appResult <- err
+	}()
 	for _, patch := range []struct{ id, body string }{
 		{"news", `{"name":"Renamed","position":1}`},
 		{"news", `{"hidden":true}`},
@@ -417,8 +424,14 @@ func TestConcurrentOwnerGroupPatchesPreserveEdits(t *testing.T) {
 			t.Errorf("patch returned %d %s", rec.Code, rec.Body)
 		}
 	}
+	if err := <-appResult; err != nil {
+		t.Fatal(err)
+	}
 	gs, err := s.OwnerGroups(t.Context())
 	if err != nil || len(gs) != 2 || gs[0].Name != "Sports HD" || gs[1].Name != "Renamed" || !gs[1].Hidden {
 		t.Fatalf("saved groups = %+v, error = %v", gs, err)
+	}
+	if show, ok := gs[1].Apps["plex"]; !ok || show {
+		t.Fatalf("saved Plex rule = %v, present = %v", show, ok)
 	}
 }

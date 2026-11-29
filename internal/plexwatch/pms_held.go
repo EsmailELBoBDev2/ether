@@ -23,6 +23,8 @@ const (
 	pmsHeldCap             = 2_000_000
 	pmsHeldItemCacheCap    = 2_000_000
 	pmsHeldUncachedLookups = 500
+	pmsHeldCatchUp         = time.Minute
+	pmsHeldJitterSlots     = 53
 )
 
 // HeldShow summarizes the seasons and episodes held across step-aside PMS
@@ -525,7 +527,7 @@ func (s *Servers) finishHeld(ctx context.Context, serverID, lease int64, interva
 	}
 	delay := time.Duration(interval) * time.Minute
 	if capped && err == nil {
-		delay = time.Minute
+		delay = pmsHeldCatchUp
 	}
 	failures, nextAllowed := 0, int64(0)
 	serverProblem := ""
@@ -547,7 +549,7 @@ func (s *Servers) finishHeld(ctx context.Context, serverID, lease int64, interva
 		}
 		nextAllowed = now.Add(delay).UnixNano()
 	}
-	jitter := time.Duration((serverID*17)%53) * time.Second
+	jitter := time.Duration((serverID*17)%pmsHeldJitterSlots) * time.Second
 	next := now.Add(delay + jitter).UnixNano()
 	syncedAt := int64(0)
 	if err == nil {

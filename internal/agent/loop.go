@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"strings"
 	"sync"
@@ -645,6 +646,11 @@ func (s *Service) applyApproval(ctx context.Context, p tools.Principal, appr *Ap
 	input := appr.Input
 	if input == nil {
 		input = map[string]any{}
+	}
+	// Older prompt-only collection proposals persisted an empty optional enum.
+	if appr.ToolName == "collection_create_from_prompt" && input["mediaType"] == "" {
+		input = maps.Clone(input)
+		delete(input, "mediaType")
 	}
 	if err := validateInput(tool.InputSchema, input); err != nil {
 		return tools.Userf("The stored change no longer validates: %v", err)

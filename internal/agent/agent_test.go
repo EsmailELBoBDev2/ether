@@ -602,7 +602,7 @@ func TestApprovalPreservesCollectionDraft(t *testing.T) {
 	fx := newFixture(t, model, Options{})
 	generated := 0
 	var applied string
-	err := fx.svc.catalogue.Register(tools.Tool{Name: "collection_create_from_prompt", Title: "Create a collection", Description: "Draft", Audience: tools.AudienceOwner, Owner: "builtin", InputSchema: json.RawMessage(`{"type":"object","properties":{"prompt":{"type":"string"},"draft":{"type":"string"}},"required":["prompt"]}`), Execute: func(ctx context.Context, p tools.Principal, in map[string]any) (tools.Result, error) {
+	err := fx.svc.catalogue.Register(tools.Tool{Name: "collection_create_from_prompt", Title: "Create a collection", Description: "Draft", Audience: tools.AudienceOwner, Owner: "builtin", InputSchema: json.RawMessage(`{"type":"object","properties":{"prompt":{"type":"string"},"draft":{"type":"string"},"mediaType":{"enum":["movie","show","mixed"]}},"required":["prompt"]}`), Execute: func(ctx context.Context, p tools.Principal, in map[string]any) (tools.Result, error) {
 		draft, _ := in["draft"].(string)
 		if draft == "" {
 			generated++
@@ -637,6 +637,10 @@ func TestApprovalPreservesCollectionDraft(t *testing.T) {
 	}
 	if id == "" {
 		t.Fatal("approval missing")
+	}
+	// Simulate a pending proposal persisted by an older version.
+	if _, err := fx.store.db.ExecContext(ctx, `UPDATE agent_approvals SET input=? WHERE id=?`, `{"prompt":"films","draft":"draft-1","mediaType":""}`, id); err != nil {
+		t.Fatal(err)
 	}
 	approval, err := fx.svc.DecideApproval(ctx, fx.p, id, "approved", "")
 	if err != nil || approval.Status != "approved" || applied != "draft-1" || generated != 1 {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/plugins"
@@ -625,6 +627,7 @@ func TestRecursivePlaylistExpansionReadsPastBrowseCeiling(t *testing.T) {
 					map[string]any{"key": "show", "label": "Show", "container": true},
 					map[string]any{"key": "season", "label": "Season", "parent": "show", "container": true},
 					map[string]any{"key": "episode", "label": "Episode", "parent": "season", "playable": true},
+					map[string]any{"key": "list", "label": "List", "container": true, "members": true},
 				},
 				"present": map[string]any{"vela": map[string]any{"type": "shows"}},
 				"browse":  map[string]any{"sorts": []string{"title"}},
@@ -635,12 +638,14 @@ func TestRecursivePlaylistExpansionReadsPastBrowseCeiling(t *testing.T) {
 	items := []core.KindItem{
 		{ID: "show", Level: "show", Title: "Show"},
 		{ID: "season", Level: "season", ParentID: "show", Title: "Season", Index: 1},
+		{ID: "list", Level: "list", Title: "List", Members: []string{"3", "missing", "1"}},
 	}
 	const episodeCount = 2001
 	for i := 1; i <= episodeCount; i++ {
 		id := strconv.Itoa(i)
 		items = append(items, core.KindItem{ID: id, Level: "episode", ParentID: "season", Title: "Episode " + id, Index: i, Playable: true})
 	}
+	items = append(items, core.KindItem{ID: "unplayable", Level: "episode", ParentID: "season", Title: "Unavailable episode", Index: episodeCount + 1})
 	if _, err := h.items.KindUpsert(ctx, pluginID, kind, items); err != nil {
 		t.Fatal(err)
 	}
@@ -650,10 +655,54 @@ func TestRecursivePlaylistExpansionReadsPastBrowseCeiling(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := keyed[ref].Item.Key
-	page, err := h.catalog.ChildrenQuery(core.WithNoContainerExpand(ctx), root, frontend.ItemQuery{
-		Recursive: true, PlaylistExpansion: true,
-	}, "", frontend.PlaylistChildScanLimit)
-	if err != nil || len(page.Items) != episodeCount || page.NextCursor != "" {
-		t.Fatalf("playlist subtree: %d episodes, next %q, %v", len(page.Items), page.NextCursor, err)
+	ctx = core.WithNoContainerExpand(ctx)
+	for _, tc := range []struct {
+		name                        string
+		capacity, budget, wantCount int
+		wantErr                     error
+	}{
+		{"complete", episodeCount, frontend.PlaylistChildScanLimit, episodeCount, nil},
+		{"capacity overflow", 1, frontend.PlaylistChildScanLimit, 1, frontend.ErrPlaylistTooLarge},
+		{"scan overflow", episodeCount, 2, 1, frontend.ErrPlaylistTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := 0
+			scanned, err := h.catalog.VisitPlaylistChildren(ctx, root, true, tc.budget, tc.capacity,
+				func(items []experience.PluginItemView) (int, error) {
+					for _, item := range items {
+						if count == tc.capacity {
+							return 0, frontend.ErrPlaylistTooLarge
+						}
+						count++
+						if !item.Playable || item.Title.ItemIndex != count {
+							t.Fatalf("episode %d: %+v", count, item)
+						}
+					}
+					return tc.capacity - count, nil
+				})
+			if !errors.Is(err, tc.wantErr) || count != tc.wantCount || scanned > tc.budget {
+				t.Fatalf("playlist subtree: %d episodes, scanned %d, %v", count, scanned, err)
+			}
+			if tc.name == "capacity overflow" && scanned >= episodeCount {
+				t.Fatalf("capacity overflow walked the full show: %d rows", scanned)
+			}
+		})
 	}
+	t.Run("stored list order", func(t *testing.T) {
+		list, _, err := h.items.GetByExternal(ctx, pluginID, kind, "list")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var order []int
+		_, err = h.catalog.VisitPlaylistChildren(ctx, list.Key, true, 3, 2,
+			func(items []experience.PluginItemView) (int, error) {
+				for _, item := range items {
+					order = append(order, item.Title.ItemIndex)
+				}
+				return 2 - len(order), nil
+			})
+		if err != nil || !slices.Equal(order, []int{3, 1}) {
+			t.Fatalf("stored list order: %v, %v", order, err)
+		}
+	})
 }

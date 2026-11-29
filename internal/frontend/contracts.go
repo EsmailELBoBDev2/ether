@@ -489,8 +489,6 @@ type ItemQuery struct {
 	// ChildScanLimit bounds work for a stored plugin subtree probe. If the
 	// subtree cannot be read within this window, the probe returns no items.
 	ChildScanLimit int
-	// PlaylistExpansion requires a complete recursive scan or an overflow error.
-	PlaylistExpansion bool
 	// PluginScanLimit bounds the candidate window when viewer policy requires
 	// filtering a plugin library outside SQL.
 	PluginScanLimit int

@@ -1571,18 +1571,12 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 	queue := []core.ItemRef{parentItem.Ref}
 	const maxExpanded = 2000
 	scanned := 0
-	for len(queue) > 0 && (q.PlaylistExpansion || len(leaves) < maxExpanded) {
+	for len(queue) > 0 && len(leaves) < maxExpanded {
 		cur := queue[0]
 		queue = queue[1:]
 		childCursor := ""
 		for {
 			scanLimit := 200
-			if q.PlaylistExpansion {
-				scanLimit = min(scanLimit, frontend.PlaylistChildScanLimit-scanned)
-				if scanLimit == 0 {
-					return experience.PluginBrowsePage{}, frontend.ErrPlaylistTooLarge
-				}
-			}
 			if q.ChildScanLimit > 0 {
 				scanLimit = min(scanLimit, q.ChildScanLimit-scanned)
 				if scanLimit == 0 {
@@ -1611,18 +1605,18 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 				if filtering {
 					if targetLevelSet[it.Level] {
 						leaves = append(leaves, it)
-						if !q.PlaylistExpansion && len(leaves) >= maxExpanded {
+						if len(leaves) >= maxExpanded {
 							break
 						}
 					}
 				} else if !isContainer {
 					leaves = append(leaves, it)
-					if !q.PlaylistExpansion && len(leaves) >= maxExpanded {
+					if len(leaves) >= maxExpanded {
 						break
 					}
 				}
 			}
-			if page.NextCursor == "" || len(page.Items) == 0 || (!q.PlaylistExpansion && len(leaves) >= maxExpanded) {
+			if page.NextCursor == "" || len(page.Items) == 0 || len(leaves) >= maxExpanded {
 				break
 			}
 			childCursor = page.NextCursor

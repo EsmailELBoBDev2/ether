@@ -86,7 +86,8 @@ func TestPlaylistLibraryHidesTitlesAndKeepsVisibleIndexes(t *testing.T) {
 
 type pagedPlaylistLibraries struct {
 	recapLibraries
-	pages map[string]PluginBrowsePage
+	pages        map[string]PluginBrowsePage
+	scanOverhead int
 }
 
 func (p *pagedPlaylistLibraries) Item(_ context.Context, key core.RatingKey) (PluginItemView, error) {
@@ -96,8 +97,24 @@ func (p *pagedPlaylistLibraries) Item(_ context.Context, key core.RatingKey) (Pl
 	return PluginItemView{}, core.ErrNotFound
 }
 
-func (p *pagedPlaylistLibraries) Children(_ context.Context, _ core.RatingKey, _ bool, cursor string, _ int) (PluginBrowsePage, error) {
-	return p.pages[cursor], nil
+func (p *pagedPlaylistLibraries) VisitPlaylistChildren(_ context.Context, _ core.RatingKey, _ bool, scanLimit, _ int, visit func([]PluginItemView) (int, error)) (int, error) {
+	scanned := p.scanOverhead
+	for cursor := ""; ; {
+		page := p.pages[cursor]
+		scanned += len(page.Items)
+		if scanned > scanLimit {
+			return scanned, frontend.ErrPlaylistTooLarge
+		}
+		children := make([]PluginItemView, 0, len(page.Items))
+		for _, title := range page.Items {
+			children = append(children, p.views[title.Key])
+		}
+		_, err := visit(children)
+		if err != nil || page.NextCursor == "" {
+			return scanned, err
+		}
+		cursor = page.NextCursor
+	}
 }
 
 func playlistPluginFixture() (*pagedPlaylistLibraries, core.Title, core.Title, core.Title) {
@@ -135,6 +152,11 @@ func TestPluginPlaylistExpansionCountsAuthorizedChildrenAcrossPages(t *testing.T
 	got, err = s.expandPlaylistKeys(ctx, v, []core.RatingKey{show.Key}, 1)
 	if got != nil || !errors.Is(err, frontend.ErrPlaylistTooLarge) {
 		t.Fatalf("overflow: %v, %v", got, err)
+	}
+	libs.scanOverhead = frontend.PlaylistChildScanLimit / 2
+	got, err = s.expandPlaylistKeys(ctx, v, []core.RatingKey{show.Key, show.Key}, 4)
+	if got != nil || !errors.Is(err, frontend.ErrPlaylistTooLarge) {
+		t.Fatalf("shared scan overflow: %v, %v", got, err)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -570,6 +571,12 @@ func (s *Service) playlistTitles(ctx context.Context, v *core.User, items []core
 }
 
 func (s *Service) expandPlaylistKeys(ctx context.Context, v *core.User, keys []core.RatingKey, maxEntries int) ([]core.RatingKey, error) {
+	if len(keys) > frontend.PlaylistChildScanLimit {
+		return nil, frontend.ErrPlaylistTooLarge
+	}
+	scanLeft := frontend.PlaylistChildScanLimit
+	pubCache := make(map[core.LibraryID]bool)
+	hiddenCopies := sync.OnceValue(func() map[core.RatingKey]bool { return s.hiddenCopyKeys(ctx, v) })
 	expanded := make([]core.RatingKey, 0, len(keys))
 	appendKey := func(k core.RatingKey) error {
 		if len(expanded) >= maxEntries {
@@ -583,6 +590,10 @@ func (s *Service) expandPlaylistKeys(ctx context.Context, v *core.User, keys []c
 			return nil, frontend.ErrPlaylistUnsupportedKind
 		}
 		if key.IsPluginKey() {
+			if scanLeft == 0 || len(expanded) >= maxEntries {
+				return nil, frontend.ErrPlaylistTooLarge
+			}
+			scanLeft--
 			noExpandCtx := core.WithNoContainerExpand(ctx)
 			piv, err := s.pluginItem(noExpandCtx, v, key)
 			if err != nil {
@@ -597,9 +608,27 @@ func (s *Service) expandPlaylistKeys(ctx context.Context, v *core.User, keys []c
 			if piv.Title.Type != core.TypeShow && piv.Title.Type != core.TypeSeason {
 				return nil, frontend.ErrPlaylistUnsupportedKind
 			}
-			if err := s.appendPluginPlaylistChildren(noExpandCtx, v, piv, appendKey); err != nil {
+			reader, ok := s.d.PluginLibraries.(PluginPlaylistChildrenLibraries)
+			if !ok {
+				return nil, core.ErrNotAvailable
+			}
+			scanned, err := reader.VisitPlaylistChildren(noExpandCtx, piv.Title.Key, piv.Title.Type == core.TypeShow, scanLeft, maxEntries-len(expanded),
+				func(children []PluginItemView) (int, error) {
+					hidden := hiddenCopies()
+					for _, child := range children {
+						key := child.Title.Key
+						if child.Playable && !hidden[key] && s.pluginItemAllowedCached(ctx, v, child, pubCache) {
+							if err := appendKey(key); err != nil {
+								return 0, err
+							}
+						}
+					}
+					return maxEntries - len(expanded), nil
+				})
+			if err != nil {
 				return nil, err
 			}
+			scanLeft -= scanned
 			continue
 		}
 		switch key.Kind() {
@@ -668,64 +697,6 @@ func (s *Service) expandPlaylistKeys(ctx context.Context, v *core.User, keys []c
 		}
 	}
 	return expanded, nil
-}
-
-func (s *Service) appendPluginPlaylistChildren(ctx context.Context, v *core.User, parent PluginItemView, appendKey func(core.RatingKey) error) error {
-	q := frontend.ItemQuery{Recursive: parent.Title.Type == core.TypeShow, PlaylistExpansion: true}
-	reader, hasQuery := s.d.PluginLibraries.(PluginQueryChildrenLibraries)
-	cursor := ""
-	scanned := 0
-	pubCache := make(map[core.LibraryID]bool)
-	for {
-		limit := min(frontend.PlaylistChildScanLimit-scanned, playlistTitleBatchSize)
-		if q.Recursive && hasQuery {
-			// A recursive adapter materializes the bounded traversal once.
-			limit = frontend.PlaylistChildScanLimit - scanned
-		}
-		if limit <= 0 {
-			return frontend.ErrPlaylistTooLarge
-		}
-		var page PluginBrowsePage
-		var err error
-		if hasQuery {
-			page, err = reader.ChildrenQuery(ctx, parent.Title.Key, q, cursor, limit)
-		} else {
-			page, err = s.d.PluginLibraries.Children(ctx, parent.Title.Key, q.Recursive, cursor, limit)
-		}
-		if err != nil {
-			return err
-		}
-		scanned += len(page.Items)
-		if scanned > frontend.PlaylistChildScanLimit {
-			return frontend.ErrPlaylistTooLarge
-		}
-		items := s.dropHiddenCopies(ctx, v, page.Items)
-		for start := 0; start < len(items); start += playlistTitleBatchSize {
-			batch := items[start:min(start+playlistTitleBatchSize, len(items))]
-			keys := make([]core.RatingKey, len(batch))
-			for i, item := range batch {
-				keys[i] = item.Key
-			}
-			views, err := s.d.PluginLibraries.ItemsMany(ctx, keys)
-			if err != nil {
-				return err
-			}
-			for _, key := range keys {
-				if child, ok := views[key]; ok && child.Playable && s.pluginItemAllowedCached(ctx, v, child, pubCache) {
-					if err := appendKey(key); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		if page.NextCursor == "" {
-			return nil
-		}
-		if page.NextCursor == cursor || len(page.Items) == 0 {
-			return frontend.ErrPlaylistTooLarge
-		}
-		cursor = page.NextCursor
-	}
 }
 
 func (s *Service) visiblePlaylistIndexes(ctx context.Context, v *core.User, items []core.RatingKey) ([]core.RatingKey, []int, error) {

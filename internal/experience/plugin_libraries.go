@@ -62,6 +62,13 @@ type PluginLibraries interface {
 	MemberOf(ctx context.Context, lib core.Library, key core.RatingKey) (bool, error)
 }
 
+// PluginPlaylistChildrenLibraries walks stored descendants in playlist order.
+// The visitor returns remaining entry capacity after applying viewer access.
+// The scan budget counts traversed rows, including containers and skipped leaves.
+type PluginPlaylistChildrenLibraries interface {
+	VisitPlaylistChildren(ctx context.Context, parent core.RatingKey, recursive bool, scanLimit, remaining int, visit func([]PluginItemView) (int, error)) (scanned int, err error)
+}
+
 // PluginBatchBrowseLibraries is an optional capability for plugin library
 // adapters that execute multiple SQL-ready browse queries for one library
 // together (sharing kind/tally reads, shelf ref queries, and item hydration).

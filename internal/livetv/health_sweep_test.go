@@ -13,7 +13,10 @@ func TestHealthSweepHidesAndRestores(t *testing.T) {
 	now := time.Unix(100, 0)
 	prober := &fixtureLiveProber{err: errors.New("offline")}
 	s := testService(t, Options{Now: func() time.Time { return now }, Transcoder: prober})
-	c := Channel{ID: "ch", Name: "Test", Number: "1", Kind: "iptv", Enabled: true, StreamURL: "https://example.invalid/live"}
+	c := Channel{ID: "ch", Name: "Test", Number: "1", Kind: "iptv", Enabled: true, StreamSources: []StreamSource{
+		{ID: "primary", URL: "https://example.invalid/live", Enabled: true},
+		{ID: "backup", URL: "plugin://addon/channel/1", Enabled: true},
+	}}
 	if _, err := s.SaveChannel(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}

@@ -3,9 +3,12 @@ package livetv
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 type sweepResult struct {
@@ -72,13 +75,14 @@ func (s *Service) hasSweepableIPTV(ctx context.Context) bool {
 	return false
 }
 
-// Background sweeps leave lazy inputs and connection-limited providers to real tunes.
-func (s *Service) sweepInputAllowed(ctx context.Context, c Channel, in StreamSource) bool {
+// A skipped provider keeps the sweep inconclusive. Lazy inputs don't
+// participate in the sweep result at all.
+func (s *Service) sweepInputPolicy(ctx context.Context, c Channel, in StreamSource) (allowed, skipped bool) {
 	if !in.Enabled || isPluginStreamURL(in.URL) {
-		return false
+		return false, false
 	}
 	entry, err := s.sourceEntry(ctx, providerSourceID(c, in))
-	return err == nil && entry.limit <= 0
+	return err == nil && entry.limit <= 0, entry.limit > 0 || errors.Is(err, core.ErrNotAvailable)
 }
 
 func (s *Service) hasSweepableInput(ctx context.Context, c Channel) bool {
@@ -86,7 +90,7 @@ func (s *Service) hasSweepableInput(ctx context.Context, c Channel) bool {
 		return false
 	}
 	for _, in := range c.StreamSources {
-		if s.sweepInputAllowed(ctx, c, in) {
+		if allowed, _ := s.sweepInputPolicy(ctx, c, in); allowed {
 			return true
 		}
 	}
@@ -150,18 +154,17 @@ func (s *Service) sweepChannels(ctx context.Context) {
 			defer wg.Done()
 			for c := range jobs {
 				signature := sweepSignature(c)
-				playable, skipped := false, false
+				var playable, skipped, attempted bool
 				if normalizeStreamSources(&c) != nil {
 					continue
 				}
 				for _, input := range c.StreamSources {
-					if !input.Enabled {
+					allowed, deferred := s.sweepInputPolicy(ctx, c, input)
+					if !allowed {
+						skipped = skipped || deferred
 						continue
 					}
-					if !s.sweepInputAllowed(ctx, c, input) {
-						skipped = true
-						continue
-					}
+					attempted = true
 					probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 					headers, err := s.upstreamHeaders(probeCtx, c, input)
 					ss := &session{info: SessionInfo{Channel: c}}
@@ -186,7 +189,7 @@ func (s *Service) sweepChannels(ctx context.Context) {
 						break
 					}
 				}
-				if !playable && skipped {
+				if !attempted || (!playable && skipped) {
 					continue
 				}
 				mu.Lock()

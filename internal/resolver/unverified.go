@@ -34,7 +34,8 @@ type unverifiedPool struct {
 	nzbs         map[string][]byte // release id -> fetched NZB
 	previous     map[string][]byte // prior capped passes, read-only
 	final        bool
-	playDeadline time.Time // zero for speculative/background resolves
+	warm         recentWarmPick // consumed by this Resolve only
+	playDeadline time.Time      // zero for speculative/background resolves
 }
 
 type unverifiedPoolKey struct{}
@@ -212,8 +213,14 @@ func (s *Service) lastResort(ctx context.Context, p *unverifiedPool, key core.Ra
 			return nzb
 		}
 		ct := tr.Candidates[c.trace]
-		if p.final && (!ct.Rejected || (ct.HealthChecked && checkTimedOut(ct.err))) {
-			return p.previous[c.rel.ID]
+		if !ct.Rejected || (ct.HealthChecked && checkTimedOut(ct.err)) {
+			if p.final && len(p.previous[c.rel.ID]) > 0 {
+				return p.previous[c.rel.ID]
+			}
+			if p.warm.matches(c.rel) && s.now().Before(p.warm.expires) &&
+				!s.recentlyFailedRelease(p.warm.release) && !s.isBadRelease(p.warm.release) {
+				return p.warm.nzb
+			}
 		}
 		return nil
 	}

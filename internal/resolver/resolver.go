@@ -346,6 +346,7 @@ type Service struct {
 	reps             map[string]reputation
 	avail            map[int64]availEntry
 	searchCache      map[string]searchCacheEntry
+	recentWarmPicks  map[warmPickKey]recentWarmPick
 	retentionDays    int
 	verified         map[string]time.Time // release id -> last passed health check
 	verifiedMiss     map[string]time.Time // release id -> when resolver_verified last had no fresh check
@@ -588,6 +589,7 @@ func (s *Service) forgetSourceResults(ctx context.Context) {
 		}
 	}
 	clear(s.searchCache)
+	clear(s.recentWarmPicks)
 	clear(s.failedHealth)
 	clear(s.failedGrabs)
 	s.mu.Unlock()
@@ -957,6 +959,9 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 		key += "/background"
 	}
 	playback := playbackSearch(ctx)
+	if warmKey, ok := recentWarmKey(req); ok && (playback || core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup) {
+		key += fmt.Sprintf("/viewer:%d", warmKey.viewer)
+	}
 
 	for {
 		s.flightMu.Lock()
@@ -1048,6 +1053,9 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	ctx, queryLog := core.WithSearchLog(ctx)
 	t := req.Title
 	hasExclude := len(req.Exclude) > 0 || len(req.ExcludeReleases) > 0
+	warmKey, shareWarmPick := recentWarmKey(req)
+	warming := core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup &&
+		!core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
 	profSource, profRuleID, limitRuleIDs := dec.ruleDecision(q)
 	trace := Trace{TitleKey: t.Key, TitleName: consoleTitleName(t), Profile: profile.Name,
 		ProfileSource: profSource, ProfileRuleID: profRuleID, LimitRuleIDs: limitRuleIDs,
@@ -1062,6 +1070,9 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 		trace.Queries, trace.QueriesDropped = queryLog.Queries()
 		if resolved != nil {
 			failedReleases = rejectedAttemptedReleaseIDs(&trace, resolved.Release.ID)
+			if shareWarmPick && warming && ctx.Err() == nil {
+				s.rememberWarmPick(warmKey, resolved, trace.Unverified)
+			}
 		}
 		if !core.IsSpeculative(ctx) && !channelAvailabilityCheck(ctx) {
 			s.logPlayDecision(trace)
@@ -1084,7 +1095,8 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	// Precedence in the Auto slot: viewer choice, then owner pin, then owner
 	// quality rules. A viewer choice retains full safety gates and falls back
 	// silently when unhealthy, blocklisted or unavailable.
-	if titleVC := s.viewerTitleChoiceForResolve(req, exclude); titleVC != nil {
+	titleVC := s.viewerTitleChoiceForResolve(req, exclude)
+	if titleVC != nil {
 		sreq := s.numberedRequest(ctx, s.searchRequest(ctx, t), true)
 		if s.pinRejectReason(titleVC.Release, sreq, req.Client, exclude) == "" {
 			vResults := withRelease(nil, titleVC.Release)
@@ -1574,6 +1586,13 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	var checks candidateChecks
 	defer checks.close()
 	cands = s.prepareSources(ctx, cands, req.Title, &trace, &checks)
+	if shareWarmPick && !warming && playbackSearch(ctx) && titleVC == nil && pin == nil && showVC == nil &&
+		!forgotten && !retry && !channelAvailabilityCheck(ctx) && !rcfg.OptimisticStart {
+		if res := s.reuseWarmPick(ctx, warmKey, cands, inconclusive, &trace); res != nil {
+			trace.SourcePreparationDuration = time.Since(prepareStart)
+			return res, nil
+		}
+	}
 	cands = groupRepostCandidates(cands, pinID, req.Prefer)
 	trace.SourcePreparationDuration = time.Since(prepareStart)
 	if rcfg.OptimisticStart && !preferTried && vault.KeyOf(cands[0].rel) == "" {

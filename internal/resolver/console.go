@@ -948,6 +948,11 @@ func (s *Service) Forget(ctx context.Context, t *core.Title) error {
 	}
 	key := searchCacheKey(searchRequestFor(t))
 	s.mu.Lock()
+	for k := range s.recentWarmPicks {
+		if k.title == t.Key {
+			delete(s.recentWarmPicks, k)
+		}
+	}
 	if s.vault != nil {
 		boundMap(s.searchCache, maxSearchCache, func(e searchCacheEntry) bool { return !s.now().Before(e.expires) })
 		s.searchCache[key] = searchCacheEntry{forgotten: true}

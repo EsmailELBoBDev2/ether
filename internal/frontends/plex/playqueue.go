@@ -472,7 +472,7 @@ func (s *Server) handlePlayQueueMutate(op string) http.HandlerFunc {
 				p.Selected = 0
 				p.BaseOffset = 0
 				p.TailCount = 0
-				p.Original = nil
+				p.Original, p.Shuffled = nil, false
 				p.Version++
 			case "remove":
 				idx := frontend.QueueItemIndex(p.Items, itemID)

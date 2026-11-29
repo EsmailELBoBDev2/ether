@@ -500,13 +500,25 @@ func UnshuffleQueue(p *PlayQueue) {
 	for _, it := range p.Items {
 		present[it.ID] = true
 	}
-	var items []QueueItem
+	var restored []QueueItem
 	for _, it := range p.Original {
 		if present[it.ID] {
-			items = append(items, it)
+			restored = append(restored, it)
+			delete(present, it.ID)
 		}
 	}
-	p.Items, p.Original, p.Shuffled = items, nil, false
+	// Older cleared queues may be missing the playing item from Original.
+	// Keep it before the items subsequently added Up Next.
+	var missing []QueueItem
+	for _, it := range p.Items {
+		if present[it.ID] {
+			missing = append(missing, it)
+		}
+	}
+	if len(missing) > 0 {
+		restored = append(missing, restored...)
+	}
+	p.Items, p.Original, p.Shuffled = restored, nil, false
 	for i, it := range p.Items {
 		if it.ID == sel {
 			p.Selected = i

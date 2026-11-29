@@ -743,13 +743,13 @@ func applyMKVHeaderBitrates(ctx context.Context, src io.ReaderAt, size int64, m 
 	if m == nil || m.Container != "mkv" || size <= 0 {
 		return
 	}
-	needAudio := false
-	for _, stream := range m.Streams {
-		if stream.Type == "audio" && stream.Codec == "ac3" && stream.BitrateKbps == 0 {
-			needAudio = true
+	want := map[uint64]int{}
+	for i, stream := range m.Streams {
+		if stream.Type == "audio" && stream.Codec == "ac3" && stream.BitrateKbps == 0 && stream.ContainerTrackID > 0 {
+			want[uint64(stream.ContainerTrackID)] = i
 		}
 	}
-	if !needAudio {
+	if len(want) == 0 {
 		return
 	}
 	s := &nativeSource{ctx: ctx, src: src, size: size, left: nativeReadBudget}
@@ -777,51 +777,19 @@ func applyMKVHeaderBitrates(ctx context.Context, src io.ReaderAt, size int64, m 
 	if segStart == 0 {
 		return
 	}
-	var tracks []byte
 	var clusterStart, clusterEnd int64
-	for off, n := segStart, 0; off < segEnd && n < 64 && clusterStart == 0; n++ {
+	for off, n := segStart, 0; off < segEnd && n < 64; n++ {
 		id, start, stop, err := s.header(off, segEnd)
 		if err != nil || stop <= off {
 			return
 		}
-		switch id {
-		case mkvTracks:
-			if stop-start > nativeElementLimit {
-				return
-			}
-			tracks, err = s.read(start, int(stop-start))
-			if err != nil {
-				return
-			}
-		case mkvCluster:
+		if id == mkvCluster {
 			clusterStart, clusterEnd = start, stop
+			break
 		}
 		off = stop
 	}
-	if tracks == nil || clusterStart == 0 {
-		return
-	}
-	parsed, err := mkvTracksOf(tracks)
-	if err != nil {
-		return
-	}
-	want := map[uint64]int{}
-	index := 0
-	for _, t := range parsed {
-		si, accepted, err := t.stream(index)
-		if err != nil || !accepted {
-			continue
-		}
-		index++
-		if si.Type == "audio" && si.Codec == "ac3" {
-			for i := range m.Streams {
-				if m.Streams[i].Index == si.Index && m.Streams[i].BitrateKbps == 0 {
-					want[t.number] = i
-				}
-			}
-		}
-	}
-	if len(want) == 0 {
+	if clusterStart == 0 {
 		return
 	}
 	limit := clusterEnd - clusterStart
@@ -950,21 +918,16 @@ func applyParsedBitrates(m *core.MediaInfo, parsed []mkvTrack, bps map[uint64]in
 	if m == nil || len(bps) == 0 {
 		return false
 	}
-	changed := false
-	index := 0
+	byNumber := make(map[uint64]int, len(parsed))
 	for _, t := range parsed {
-		si, accepted, err := t.stream(index)
-		if err != nil || !accepted {
-			continue
-		}
-		index++
-		kbps := bps[t.uid]
-		if kbps <= 0 {
-			continue
-		}
-		for i := range m.Streams {
-			if m.Streams[i].Index == si.Index && m.Streams[i].BitrateKbps == 0 {
-				m.Streams[i].BitrateKbps = kbps
+		byNumber[t.number] = bps[t.uid]
+	}
+	changed := false
+	for i := range m.Streams {
+		stream := &m.Streams[i]
+		if stream.ContainerTrackID > 0 && stream.BitrateKbps == 0 {
+			if kbps := byNumber[uint64(stream.ContainerTrackID)]; kbps > 0 {
+				stream.BitrateKbps = kbps
 				changed = true
 			}
 		}

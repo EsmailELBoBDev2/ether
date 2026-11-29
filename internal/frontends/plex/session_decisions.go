@@ -78,10 +78,10 @@ func (s *Server) admitStart(w http.ResponseWriter, r *http.Request) *http.Reques
 		}
 	}
 	preparedCtx, _, err := s.awaitSource(ctx, r, pr)
+	if playbackAdmissionInterrupted(w, r, ctx) {
+		return nil
+	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
 		s.log.Info("start playback failed", "key", p.key, "reason", playbackMessage(err), "err", err, "decision", "implicit")
 		s.writeStartErr(w, r, pr, err)
 		return nil

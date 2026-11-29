@@ -1233,7 +1233,7 @@ func onDemandSession(ps *frontend.PlaySession) bool {
 
 // handleDecision is /video/:/transcode/universal/decision.
 func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), decisionTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), playbackAdmissionTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
 	if s.refuseCapability(w, r) {
@@ -1257,7 +1257,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	// A slow source search must not hold the owner gates (timeline and stop
 	// share them) or outlast the client's request timeout.
 	preparedCtx, t, err := s.awaitSource(ctx, r, pr)
-	if decisionInterrupted(w, r, ctx) {
+	if playbackAdmissionInterrupted(w, r, ctx) {
 		return
 	}
 	if err != nil {
@@ -1277,7 +1277,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	unlockOwner, locked := s.lockPlaybackRequest(w, r)
 	if !locked {
 		if pr.User != nil {
-			decisionInterrupted(w, r, ctx)
+			playbackAdmissionInterrupted(w, r, ctx)
 		}
 		return
 	}
@@ -1294,13 +1294,13 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	unlockEncoder, lockErr := s.lockEncoder(ctx, p.sessionID)
 	if lockErr != nil {
-		decisionInterrupted(w, r, ctx)
+		playbackAdmissionInterrupted(w, r, ctx)
 		return
 	}
 	defer unlockEncoder()
 
 	t, ps, dec, err := s.prepare(ctx, pr, &p)
-	if decisionInterrupted(w, r, ctx) {
+	if playbackAdmissionInterrupted(w, r, ctx) {
 		return
 	}
 	if err != nil {
@@ -1329,7 +1329,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mc := s.decisionContainer(ctx, pr, t, ps, dec, p)
-	if decisionInterrupted(w, r, ctx) {
+	if playbackAdmissionInterrupted(w, r, ctx) {
 		return
 	}
 	audio, subtitles, selectedSubtitle := 0, 0, int64(0)
@@ -1364,10 +1364,10 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	s.write(w, r, mc)
 }
 
-// decisionTimeout leaves a margin before the proxy's 60-second read timeout.
-const decisionTimeout = 50 * time.Second
+// playbackAdmissionTimeout leaves a margin before the proxy's 60-second read timeout.
+const playbackAdmissionTimeout = 50 * time.Second
 
-func decisionInterrupted(w http.ResponseWriter, r *http.Request, ctx context.Context) bool {
+func playbackAdmissionInterrupted(w http.ResponseWriter, r *http.Request, ctx context.Context) bool {
 	err := ctx.Err()
 	if errors.Is(err, context.DeadlineExceeded) {
 		frontend.WritePlaybackPending(w, frontend.ErrPrepareSlow, notificationLanguage(r))
@@ -2034,14 +2034,19 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	if s.handleExtraPlayback(w, r) {
 		return
 	}
-	r = s.admitStart(w, r)
-	if r == nil {
+	ctx, cancel := context.WithTimeout(r.Context(), playbackAdmissionTimeout)
+	defer cancel()
+	admitted := s.admitStart(w, r.WithContext(ctx))
+	if admitted == nil {
 		return
 	}
-	ctx := r.Context()
+	ctx = admitted.Context()
 	pr := FromContext(ctx)
-	unlockOwner, locked := s.lockPlaybackRequest(w, r)
+	unlockOwner, locked := s.lockPlaybackRequest(w, admitted)
 	if !locked {
+		if pr.User != nil {
+			playbackAdmissionInterrupted(w, r, ctx)
+		}
 		return
 	}
 	defer unlockOwner()
@@ -2063,6 +2068,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	}
 	unlockEncoder, lockErr := s.lockEncoder(ctx, p.sessionID)
 	if lockErr != nil {
+		playbackAdmissionInterrupted(w, r, ctx)
 		return
 	}
 	defer unlockEncoder()
@@ -2101,23 +2107,31 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		// A client can change quality or tracks in start itself, without a
 		// preceding decision request. Reapply the normal policy and decision
 		// path before deciding whether a running encoder can be reused.
-		if _, ps, _, err = s.prepare(ctx, startPR, &p); err != nil {
-			if ctx.Err() != nil {
-				return // the player dropped this request; its preparation carries on
-			}
+		_, ps, _, err = s.prepare(ctx, startPR, &p)
+		if playbackAdmissionInterrupted(w, r, ctx) {
+			return
+		}
+		if err != nil {
 			s.log.Info("start playback failed", "key", p.key, "reason", playbackMessage(err), "err", err)
 			s.writeStartErr(w, r, pr, err)
 			return
 		}
 		entry, _ = s.transcodes.get(p.sessionID)
 		startPR = mergeSessionProfile(pr, entry)
-	} else if dec, err := s.publishBrokerPlayback(ctx, startPR, replayPlay(p, entry), ps); err != nil {
-		s.writeStartErr(w, r, pr, err)
-		return
 	} else {
+		dec, err := s.publishBrokerPlayback(ctx, startPR, replayPlay(p, entry), ps)
+		if playbackAdmissionInterrupted(w, r, ctx) {
+			return
+		}
+		if err != nil {
+			s.writeStartErr(w, r, pr, err)
+			return
+		}
 		entry.decision = dec
 		startPR = mergeSessionProfile(pr, entry)
 	}
+	cancel()
+	ctx = r.Context()
 	s.playbackOwners.Bind(pr.User.ID, pr.ClientID, p.key, pr.SessionID, ps.ID, true, s.now())
 	preserveStartIdentity(entry, pr, priorEntry)
 	s.transcodes.put(entry)
@@ -3363,16 +3377,22 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	ctx, cancel := context.WithTimeout(ctx, playbackAdmissionTimeout)
+	defer cancel()
 	if key.IsPluginKey() && !s.plexSources().Part(pr.User.ID, pr.ClientID, key, releaseID).Matches {
-		ctx, err = s.sessionRuntime().AwaitKindSource(ctx, pr.User, key)
+		prepared, err := s.sessionRuntime().AwaitKindSource(ctx, pr.User, key)
+		if playbackAdmissionInterrupted(w, r, ctx) {
+			return
+		}
 		if err != nil {
 			s.writePartErr(w, r, pr, err)
 			return
 		}
-		r = r.WithContext(ctx)
+		ctx = prepared
 	}
-	unlockOwner, locked := s.lockPlaybackRequest(w, r)
+	unlockOwner, locked := s.lockPlaybackRequest(w, r.WithContext(ctx))
 	if !locked {
+		playbackAdmissionInterrupted(w, r, ctx)
 		return
 	}
 	defer unlockOwner()
@@ -3423,6 +3443,9 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		// A restart after a track change keeps the release being watched.
 		prepareRelease, exact := s.restartRelease(s.playIdentityFor(pr, key), releaseID)
 		ps, err = s.prepareForRelease(ctx, pr.User, key, caps, prepareRelease, exact)
+		if playbackAdmissionInterrupted(w, r, ctx) {
+			return
+		}
 		if err != nil {
 			s.log.Info("direct play failed", "key", key, "reason", playbackMessage(err), "err", err)
 			s.writePartErr(w, r, pr, err)
@@ -3477,13 +3500,19 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		// no broker is mounted (standalone runtime, fixture) it is served
 		// directly from the prepared kind session without a broker publish.
 		if !already && (s.broker() != nil || !key.IsPluginKey()) {
-			if _, err := s.publishBrokerPlayback(ctx, pr, &partPlay, ps); err != nil {
+			_, err := s.publishBrokerPlayback(ctx, pr, &partPlay, ps)
+			if playbackAdmissionInterrupted(w, r, ctx) {
+				return
+			}
+			if err != nil {
 				s.log.Info("direct play broker publish failed", "key", key, "err", err)
 				s.writeErr(w, r, err)
 				return
 			}
 		}
 	}
+	cancel()
+	ctx = r.Context()
 	if download {
 		if dlPolicy != nil && pr.User != nil && r.Method != http.MethodHead {
 			if actual := preparedDownloadBytes(ps.Info, frontend.DecideOptions{}); actual > 0 {

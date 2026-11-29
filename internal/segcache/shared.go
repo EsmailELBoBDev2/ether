@@ -213,6 +213,25 @@ func (s *sharedCache) get(id string, seg int) ([]byte, bool) {
 	s.c.mu.Unlock()
 	return b, true
 }
+func (s *sharedCache) peek(id string, seg, n int) ([]byte, int64, bool) {
+	if s.closed() {
+		return nil, 0, false
+	}
+	ctx, cancel := s.context()
+	defer cancel()
+	var file string
+	var size int64
+	err := s.db.QueryRowContext(ctx, `SELECT file,size FROM segcache_segments WHERE release_id=? AND segment=?`, id, seg).Scan(&file, &size)
+	if err != nil || !validFile(file) || size < 0 || s.checkMount() != nil {
+		return nil, 0, false
+	}
+	prefix, err := peekSegment(s.path(file), size, n)
+	if err != nil {
+		return nil, 0, false
+	}
+	return prefix, size, true
+}
+
 func (s *sharedCache) miss() ([]byte, bool) {
 	s.c.mu.Lock()
 	s.c.metrics.Misses++

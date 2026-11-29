@@ -354,11 +354,7 @@ func (c *Cache) Get(releaseID string, segment int) ([]byte, bool) {
 // still caught by Get when the block is actually read.
 func (c *Cache) Peek(releaseID string, segment, n int) ([]byte, int64, bool) {
 	if c.shared != nil {
-		data, ok := c.shared.get(releaseID, segment)
-		if !ok {
-			return nil, 0, false
-		}
-		return data[:min(n, len(data))], int64(len(data)), true
+		return c.shared.peek(releaseID, segment, n)
 	}
 	st := c.stripe(releaseID, segment)
 	st.RLock()

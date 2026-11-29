@@ -1253,8 +1253,9 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (frontend.S
 		return frontend.Session{}, barrierErr
 	}
 	s.transferBarrier = barrier
+	s.queued = p.request.Intent.Queued && !p.live && p.request.Multiview == nil
 	if b.cluster != nil {
-		if err := b.cluster.store.put(ctx, session, ps.ID, *v, b.deps.Now()); err != nil {
+		if err := b.cluster.store.putPlayback(ctx, session, ps.ID, *v, b.deps.Now(), s.queued); err != nil {
 			return frontend.Session{}, err
 		}
 	}
@@ -1290,7 +1291,6 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (frontend.S
 	b.bindings.Put(&Binding[frontend.PlayIntent]{ID: id, UserID: v.ID, ClientID: s.clientID, Key: session.Item, PlayID: ps.ID, PlaybackID: s.playbackID, Requested: p.request.Intent, Decision: p.decision, Info: ps.Info, Caps: s.caps, Opts: s.opts, UpdatedAt: b.deps.Now()})
 	// A queued next item opens beside the playing session; it takes over the
 	// device (ownership, supersession) only once it is observed playing.
-	s.queued = p.request.Intent.Queued && !p.live && p.request.Multiview == nil
 	var superseded []*brokerSession
 	if s.queued {
 		superseded = b.collectStaleQueuedLocked(s)
@@ -1553,11 +1553,6 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		return err
 	}
 	defer unlock()
-	// A queued next item observed playing takes over the device now, under
-	// the same owner gate an open holds.
-	if s.queued && (t.State == "playing" || t.State == "paused" || t.State == "buffering") {
-		b.activateQueued(ctx, id)
-	}
 	s, v, err := b.accessSession(ctx, a, id, t.State != "stopped")
 	if err != nil {
 		return err
@@ -1576,6 +1571,19 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		}
 		return core.ErrUnauthorized
 	}
+	// A queued item takes over only after an authorized playback report.
+	if s.queued && (t.State == "playing" || t.State == "paused" || t.State == "buffering") {
+		if err := b.activateQueued(ctx, id); err != nil {
+			return err
+		}
+		s, _, err = b.accessSession(ctx, a, id, true)
+		if err != nil {
+			return err
+		}
+	}
+	if s.queued && t.State == "stopped" {
+		return b.stopLocked(ctx, s)
+	}
 	if s.outgoing {
 		// Playing out after its successor took over: already recorded as
 		// played; its stop ends it, other reports change nothing.
@@ -1585,11 +1593,17 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		return nil
 	}
 	if b.cluster != nil && !b.policy(s.public.Protocol).ExternalAdmission {
-		active, err := b.cluster.store.active(ctx, s.public.ID)
+		active, updated, err := b.cluster.store.brokerRowState(ctx, s.public.ID)
 		if err != nil {
 			return err
 		}
-		if !active {
+		if active == 3 {
+			b.adoptOutgoing(ctx, s.public.ID, updated.Add(OutgoingHandover))
+			if t.State == "stopped" {
+				b.retireOutgoing(ctx, s.public.ID, "")
+			}
+		}
+		if active != 1 {
 			return nil
 		}
 	}

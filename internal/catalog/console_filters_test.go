@@ -2,9 +2,10 @@ package catalog
 
 import (
 	"context"
-	"github.com/braedonsaunders/ether/internal/core"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 func TestConsoleNumericAndComposerFilters(t *testing.T) {
@@ -201,5 +202,24 @@ func TestConsoleNormalizationKeepsViewerStateResidual(t *testing.T) {
 	}
 	if original.Group.Children[0].Filter.YearFrom != 1990 || original.YearFrom != 0 || len(original.Group.Children) != 3 {
 		t.Fatal("mutated caller AST")
+	}
+}
+
+func TestConsoleCursorIncludesUpcomingMovieOutsideMirror(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	cfg := c.config()
+	cfg.ShowUpcomingMovies = true
+	c.UpdateConfig(cfg)
+	const year = 2099
+	key := core.MovieKey(1)
+	released := time.Date(year, 6, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := c.db.ExecContext(t.Context(), `INSERT INTO catalog_titles(key,type,title,sort_title,year,released_ts,browsable,popularity)
+		VALUES(?,'movie','Upcoming','upcoming',?,?,0,10)`, key, year, released.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	f := core.Filter{Type: core.TypeMovie, YearFrom: year, YearTo: year}
+	page, err := c.Browse(t.Context(), core.BrowseQuery{Filter: f, CursorPage: true, Limit: 10})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Key != key {
+		t.Fatalf("upcoming cursor page: %+v, %v", page, err)
 	}
 }

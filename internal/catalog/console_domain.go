@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -12,6 +13,9 @@ import (
 // popularity-ordered page can walk every candidate. Only mandatory AND bounds
 // are used; OR alternatives are deliberately left to the ordinary query.
 func (c *Catalog) consoleYearEmpty(ctx context.Context, f core.Filter) (bool, error) {
+	if (f.Type == "" || f.Type == core.TypeMovie) && f.RuleVisibility == "" && c.config().ShowUpcomingMovies {
+		return false, nil
+	}
 	from, to := 0, 0
 	var filter func(core.Filter)
 	var group func(*core.FilterGroup)

@@ -598,7 +598,8 @@ func (s *Service) syncViaChanges(ctx context.Context, caller Caller, rec KindRec
 		res        SyncResult
 		cursor     = sinceCursor
 		allUpserts []core.KindItem
-		allDeletes []string
+		pages      []core.KindChangePage
+		hasDeletes bool
 	)
 	seenChanges := 0
 	checkpointable := true
@@ -617,7 +618,8 @@ func (s *Service) syncViaChanges(ctx context.Context, caller Caller, rec KindRec
 			return res, false, err
 		}
 		allUpserts = append(allUpserts, page.Upserts...)
-		allDeletes = append(allDeletes, page.Deletes...)
+		pages = append(pages, page)
+		hasDeletes = hasDeletes || len(page.Deletes) > 0
 		seenChanges += len(page.Upserts) + len(page.Deletes)
 		// Tombstones and ordinary feeds retain whole-pass validation. A producer
 		// may opt in when its page is independently applicable and replayable.
@@ -639,6 +641,7 @@ func (s *Service) syncViaChanges(ctx context.Context, caller Caller, rec KindRec
 				return res, false, err
 			}
 			allUpserts = nil
+			pages = nil
 		}
 		s.setSyncProgress(rec.PluginID, rec.KindKey, syncProgress{
 			running:     true,
@@ -662,37 +665,12 @@ func (s *Service) syncViaChanges(ctx context.Context, caller Caller, rec KindRec
 		}
 	}
 
-	// Only live tombstones contribute to the guard. On a retry the plugin
-	// can replay the same cursor even though some deletes already committed.
-	if exceedsDeleteGuard(storedCount, len(allDeletes), opts.Force) {
-		existing, err := s.lookupLevelsByExternalIDs(ctx, rec.PluginID, rec.KindKey, allDeletes)
-		if err != nil {
-			return res, false, err
-		}
-		if exceedsDeleteGuard(storedCount, len(existing), opts.Force) {
-			return res, false, &DeleteGuardError{
-				PluginID: rec.PluginID,
-				KindKey:  rec.KindKey,
-				Source:   "changes",
-				Missing:  len(existing),
-				Total:    storedCount,
-			}
-		}
-	}
-
-	if err := s.applyChangeUpserts(ctx, rec, allUpserts, &res); err != nil {
+	if hasDeletes {
+		err := s.applyChangesWithDeletes(ctx, rec, pages, opts.Force, &res)
 		return res, false, err
 	}
-
-	for start := 0; start < len(allDeletes); start += MaxUpsertBatch {
-		end := min(start+MaxUpsertBatch, len(allDeletes))
-		if err := s.DeleteItems(ctx, rec.PluginID, rec.KindKey, allDeletes[start:end]); err != nil {
-			return res, false, err
-		}
-		res.Deleted += end - start
-	}
-
-	return res, false, nil
+	err := s.applyChangeUpserts(ctx, rec, allUpserts, &res)
+	return res, false, err
 }
 
 func (s *Service) applyChangeUpserts(ctx context.Context, rec KindRecord, items []core.KindItem, res *SyncResult) error {

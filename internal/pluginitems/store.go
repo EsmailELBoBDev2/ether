@@ -715,73 +715,12 @@ func (s *Service) upsertItemsWithUndoLocked(ctx context.Context, pluginID, kindK
 		return UpsertStats{}, upsertUndoCapture{}, nil
 	}
 
-	// Track levels in the incoming batch so parent levels within the same
-	// batch are verified even before DB insertion.
-	batchLevels := make(map[string]string, len(items))
-	for _, it := range items {
-		if it.ID != "" && it.Level != "" {
-			batchLevels[it.ID] = it.Level
-		}
-	}
-
-	// Look up any referenced parents already in the database.
-	parentIDs := make([]string, 0)
-	seenParents := map[string]bool{}
-	for _, it := range items {
-		if it.ParentID != "" && !seenParents[it.ParentID] {
-			if _, inBatch := batchLevels[it.ParentID]; !inBatch {
-				seenParents[it.ParentID] = true
-				parentIDs = append(parentIDs, it.ParentID)
-			}
-		}
-	}
-	dbParentLevels, err := s.lookupLevelsByExternalIDs(ctx, pluginID, kindKey, parentIDs)
+	prepared, droppedFields, err := prepareUpsertItems(ctx, s.db, kind, items)
 	if err != nil {
 		return UpsertStats{}, upsertUndoCapture{}, err
 	}
-
-	// Validate every item and deduplicate by ID (last occurrence in batch wins).
-	validated := make([]ValidatedItem, 0, len(items))
-	posByID := make(map[string]int, len(items))
-	totalDroppedFields := 0
-	for _, it := range items {
-		parentLevel := ""
-		if it.ParentID != "" {
-			if lv, ok := batchLevels[it.ParentID]; ok {
-				parentLevel = lv
-			} else if lv, ok := dbParentLevels[it.ParentID]; ok {
-				parentLevel = lv
-			}
-		}
-		v, err := ValidateItem(kind.Decl, it, parentLevel)
-		if err != nil {
-			return UpsertStats{}, upsertUndoCapture{}, err
-		}
-		v.Item.Ref = core.NewItemRef(pluginID, kindKey, v.Item.ID)
-		totalDroppedFields += v.DroppedFields
-		if idx, dup := posByID[v.Item.ID]; dup {
-			validated[idx] = v
-		} else {
-			posByID[v.Item.ID] = len(validated)
-			validated = append(validated, v)
-		}
-	}
-	if totalDroppedFields > 0 {
-		s.noteAttention(ctx, pluginID, fmt.Sprintf("dropped %d undeclared field(s) on kind %s", totalDroppedFields, kindKey))
-	}
-
-	// Prepare every stored representation and content hash before the
-	// first write transaction opens, then commit in bounded chunks so
-	// the write gate is released between them (#646). The per-kind lock
-	// is held throughout, so the batch stays atomic to this kind's
-	// writers; a failure partway leaves earlier chunks committed.
-	prepared := make([]preparedItem, len(validated))
-	for i, v := range validated {
-		p, err := prepareUpsertItem(pluginID, kindKey, kind.DeclHash, v)
-		if err != nil {
-			return UpsertStats{}, upsertUndoCapture{}, err
-		}
-		prepared[i] = p
+	if droppedFields > 0 {
+		s.noteAttention(ctx, pluginID, fmt.Sprintf("dropped %d undeclared field(s) on kind %s", droppedFields, kindKey))
 	}
 
 	nowUnix := s.now().Unix()
@@ -816,6 +755,70 @@ func (s *Service) upsertItemsWithUndoLocked(ctx context.Context, pluginID, kindK
 		s.noteLibraryItems(kind.LibraryID, totalItems, false)
 	}
 	return stats, undo, nil
+}
+
+func prepareUpsertItems(ctx context.Context, q queryer, kind KindRecord, items []core.KindItem) ([]preparedItem, int, error) {
+	// Track levels in the incoming batch so parent levels within the same
+	// batch are verified even before DB insertion.
+	batchLevels := make(map[string]string, len(items))
+	for _, it := range items {
+		if it.ID != "" && it.Level != "" {
+			batchLevels[it.ID] = it.Level
+		}
+	}
+
+	// Look up any referenced parents already in the database.
+	parentIDs := make([]string, 0)
+	seenParents := map[string]bool{}
+	for _, it := range items {
+		if it.ParentID != "" && !seenParents[it.ParentID] {
+			if _, inBatch := batchLevels[it.ParentID]; !inBatch {
+				seenParents[it.ParentID] = true
+				parentIDs = append(parentIDs, it.ParentID)
+			}
+		}
+	}
+	dbParentLevels, err := lookupLevelsByExternalIDs(ctx, q, kind.PluginID, kind.KindKey, parentIDs)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Validate every item and deduplicate by ID (last occurrence in batch wins).
+	validated := make([]ValidatedItem, 0, len(items))
+	posByID := make(map[string]int, len(items))
+	totalDroppedFields := 0
+	for _, it := range items {
+		parentLevel := ""
+		if it.ParentID != "" {
+			if lv, ok := batchLevels[it.ParentID]; ok {
+				parentLevel = lv
+			} else if lv, ok := dbParentLevels[it.ParentID]; ok {
+				parentLevel = lv
+			}
+		}
+		v, err := ValidateItem(kind.Decl, it, parentLevel)
+		if err != nil {
+			return nil, 0, err
+		}
+		v.Item.Ref = core.NewItemRef(kind.PluginID, kind.KindKey, v.Item.ID)
+		totalDroppedFields += v.DroppedFields
+		if idx, dup := posByID[v.Item.ID]; dup {
+			validated[idx] = v
+		} else {
+			posByID[v.Item.ID] = len(validated)
+			validated = append(validated, v)
+		}
+	}
+	prepared := make([]preparedItem, len(validated))
+	for i, v := range validated {
+		p, err := prepareUpsertItem(kind.PluginID, kind.KindKey, kind.DeclHash, v)
+		if err != nil {
+			return nil, 0, err
+		}
+		prepared[i] = p
+	}
+
+	return prepared, totalDroppedFields, nil
 }
 
 func applyMigration3SQLite(ctx context.Context, tx *sql.Tx) error {
@@ -1908,7 +1911,7 @@ LIMIT ?`, pluginID, kindKey, cursor, upsertChunkSize)
 		for i, r := range batch {
 			seqs[i] = r.seq
 		}
-		oldFTSBySeq, err = s.lookupExistingSQLiteFTS(ctx, seqs)
+		oldFTSBySeq, err = lookupExistingSQLiteFTS(ctx, s.db, seqs)
 		if err != nil {
 			return 0, cursor, false, false, err
 		}
@@ -2196,7 +2199,7 @@ func (s *Service) lookupExistingIndexedFields(ctx context.Context, batch []reind
 	return out, nil
 }
 
-func (s *Service) lookupExistingSQLiteFTS(ctx context.Context, seqs []any) (map[int64]existingFTSRow, error) {
+func lookupExistingSQLiteFTS(ctx context.Context, q queryer, seqs []any) (map[int64]existingFTSRow, error) {
 	out := make(map[int64]existingFTSRow, len(seqs))
 	if len(seqs) == 0 {
 		return out, nil
@@ -2204,7 +2207,7 @@ func (s *Service) lookupExistingSQLiteFTS(ctx context.Context, seqs []any) (map[
 	const chunkSize = 250
 	for start := 0; start < len(seqs); start += chunkSize {
 		end := min(start+chunkSize, len(seqs))
-		rows, err := s.db.QueryContext(ctx,
+		rows, err := q.QueryContext(ctx,
 			`SELECT rowid, item_ref, library_id, title, fields, people FROM plugin_item_fts WHERE rowid IN (`+store.Placeholders(end-start)+`)`, seqs[start:end]...)
 		if err != nil {
 			return nil, err
@@ -2579,7 +2582,7 @@ func lookupExistingItems(ctx context.Context, tx queryer, items []preparedItem) 
 	return out, nil
 }
 
-func (s *Service) lookupLevelsByExternalIDs(ctx context.Context, pluginID, kindKey string, ids []string) (map[string]string, error) {
+func lookupLevelsByExternalIDs(ctx context.Context, q queryer, pluginID, kindKey string, ids []string) (map[string]string, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -2595,7 +2598,7 @@ func (s *Service) lookupLevelsByExternalIDs(ctx context.Context, pluginID, kindK
 			placeholders[i] = "?"
 			args = append(args, id)
 		}
-		rows, err := s.db.QueryContext(ctx,
+		rows, err := q.QueryContext(ctx,
 			`SELECT external_id, level FROM plugin_items WHERE plugin_id = ? AND kind_key = ? AND external_id IN (`+strings.Join(placeholders, ",")+`)`,
 			args...)
 		if err != nil {
@@ -2780,30 +2783,12 @@ func (s *Service) deleteItemsLocked(ctx context.Context, pluginID, kindKey strin
 
 	leafLevels := kind.Decl.LeafLevels()
 	levelCount := len(kind.Decl.Levels)
-	targets, err := s.loadDeleteTargets(ctx, refs, levelCount, leafLevels)
+	targets, err := loadDeleteTargets(ctx, s.db, store.DialectOf(s.db) == store.SQLite, refs, levelCount, leafLevels)
 	if err != nil {
 		return err
 	}
 
-	// Commit children before their parents. If interrupted, a replay can
-	// still discover every remaining descendant from the original roots.
-	depth := func(t deleteTarget) int {
-		n := 0
-		for parent, ok := targets[t.parentRef]; ok && n < levelCount; parent, ok = targets[parent.parentRef] {
-			n++
-		}
-		return n
-	}
-	ordered := make([]deleteTarget, 0, len(targets))
-	for _, t := range targets {
-		ordered = append(ordered, t)
-	}
-	slices.SortFunc(ordered, func(a, b deleteTarget) int {
-		if d := depth(b) - depth(a); d != 0 {
-			return d
-		}
-		return strings.Compare(string(a.ref), string(b.ref))
-	})
+	ordered := orderDeleteTargets(targets, levelCount)
 
 	// Keep the state update in the last successful transaction, including
 	// for a tombstone that was already applied.
@@ -2896,7 +2881,31 @@ func refsFromDeleteTargets(targets []deleteTarget) []core.ItemRef {
 	return refs
 }
 
-func (s *Service) loadDeleteTargets(ctx context.Context, rootRefs []core.ItemRef, levelCount int, leafLevels map[string]bool) (map[core.ItemRef]deleteTarget, error) {
+func orderDeleteTargets(targets map[core.ItemRef]deleteTarget, levelCount int) []deleteTarget {
+	// Commit children before their parents. If interrupted, a replay can
+	// still discover every remaining descendant from the original roots.
+	depth := func(t deleteTarget) int {
+		n := 0
+		for parent, ok := targets[t.parentRef]; ok && n < levelCount; parent, ok = targets[parent.parentRef] {
+			n++
+		}
+		return n
+	}
+	ordered := make([]deleteTarget, 0, len(targets))
+	for _, t := range targets {
+		ordered = append(ordered, t)
+	}
+	slices.SortFunc(ordered, func(a, b deleteTarget) int {
+		if d := depth(b) - depth(a); d != 0 {
+			return d
+		}
+		return strings.Compare(string(a.ref), string(b.ref))
+	})
+
+	return ordered
+}
+
+func loadDeleteTargets(ctx context.Context, q queryer, isSQLite bool, rootRefs []core.ItemRef, levelCount int, leafLevels map[string]bool) (map[core.ItemRef]deleteTarget, error) {
 	allTargets := make(map[core.ItemRef]deleteTarget, len(rootRefs))
 	frontier := append([]core.ItemRef(nil), rootRefs...)
 
@@ -2915,7 +2924,7 @@ func (s *Service) loadDeleteTargets(ctx context.Context, rootRefs []core.ItemRef
 			}
 			inClause := strings.Join(placeholders, ",")
 			if depth == 0 {
-				rows, err := s.db.QueryContext(ctx,
+				rows, err := q.QueryContext(ctx,
 					`SELECT item_ref, seq, level, parent_ref, recording FROM plugin_items WHERE item_ref IN (`+inClause+`)`, args...)
 				if err != nil {
 					return nil, err
@@ -2969,10 +2978,10 @@ func (s *Service) loadDeleteTargets(ctx context.Context, rootRefs []core.ItemRef
 				inClause = strings.Join(placeholders, ",")
 			}
 			childrenQuery := `SELECT item_ref, seq, level, parent_ref, recording FROM plugin_items WHERE parent_ref IN (` + inClause + `) AND parent_ref <> ''`
-			if store.DialectOf(s.db) == store.SQLite {
+			if isSQLite {
 				childrenQuery = `SELECT item_ref, seq, level, parent_ref, recording FROM plugin_items INDEXED BY plugin_items_parent WHERE parent_ref IN (` + inClause + `) AND parent_ref <> ''`
 			}
-			crows, err := s.db.QueryContext(ctx, childrenQuery, parentArgs...)
+			crows, err := q.QueryContext(ctx, childrenQuery, parentArgs...)
 			if err != nil {
 				return nil, err
 			}

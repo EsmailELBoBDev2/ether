@@ -73,7 +73,7 @@ func (s *Service) writeUpsertChunk(ctx context.Context, kind KindRecord, pluginI
 		if err != nil {
 			return upsertChunkResult{}, err
 		}
-		if err := s.planUpsertFTS(ctx, kind.LibraryID, chunk, plan); err != nil {
+		if err := planUpsertFTS(ctx, s.db, kind.LibraryID, chunk, plan); err != nil {
 			return upsertChunkResult{}, err
 		}
 		if err := prepareTallyRepairs(ctx, s.db, kind.LibraryID, kind.Decl, plan.fieldTally, plan.personTally); err != nil {
@@ -446,14 +446,14 @@ func (s *Service) writeChunks(ctx context.Context, count int, write func(start, 
 
 // planUpsertFTS reads stored search documents in one rowid lookup and
 // keeps token writes out of updates whose indexed text is unchanged.
-func (s *Service) planUpsertFTS(ctx context.Context, libraryID core.LibraryID, chunk []preparedItem, plan *upsertChunkPlan) error {
+func planUpsertFTS(ctx context.Context, q queryer, libraryID core.LibraryID, chunk []preparedItem, plan *upsertChunkPlan) error {
 	var seqs []any
 	for i, p := range chunk {
 		if ex, ok := plan.existing[p.validated.Item.Ref]; ok && plan.changed[i] {
 			seqs = append(seqs, ex.seq)
 		}
 	}
-	old, err := s.lookupExistingSQLiteFTS(ctx, seqs)
+	old, err := lookupExistingSQLiteFTS(ctx, q, seqs)
 	if err != nil {
 		return err
 	}

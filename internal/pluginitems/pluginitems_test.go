@@ -1109,3 +1109,67 @@ INSERT INTO plugin_items(
 		}
 	}
 }
+
+func TestDeltaDeleteCascadeGuardAndOrderedReplay(t *testing.T) {
+	for _, guard := range []bool{true, false} {
+		name := "restore after tombstone"
+		if guard {
+			name = "guard rolls back earlier page"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			const plugin, kind = "community.books", "book"
+			parent := core.KindItem{ID: "series", Level: "series", Title: "Before"}
+			child := core.KindItem{ID: "child", Level: "book", ParentID: parent.ID, Title: "Book"}
+			other := core.KindItem{ID: "other", Level: "series", Title: "Other"}
+			restored := parent
+			restored.Title = "Restored"
+			fc := &fakeSyncCaller{changesSupported: true, changesPages: map[string]core.KindChangePage{}}
+			s, db := openTestService(t, Options{Caller: fc})
+			if _, err := s.UpsertKind(ctx, plugin, 10, sampleBookDecl(), false); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.UpsertItems(ctx, plugin, kind, []core.KindItem{parent, child, other}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, "UPDATE plugin_sync_state SET cursor='start'"); err != nil {
+				t.Fatal(err)
+			}
+			if guard {
+				fc.changesPages["start"] = core.KindChangePage{Upserts: []core.KindItem{restored}, NextCursor: "second"}
+				fc.changesPages["second"] = core.KindChangePage{Deletes: []string{parent.ID}, Complete: true, NextCursor: "done"}
+			} else {
+				fc.changesPages["start"] = core.KindChangePage{Deletes: []string{child.ID}, NextCursor: "second"}
+				// Force a failure after the tombstone and verify it is safe to retry.
+				fc.changesPages["second"] = core.KindChangePage{Upserts: []core.KindItem{{ID: "bad", Level: "invalid"}}, Complete: true, NextCursor: "done"}
+			}
+			_, err := s.SyncKind(ctx, plugin, kind, SyncOptions{})
+			var guardErr *DeleteGuardError
+			if err == nil || (guard && (!errors.As(err, &guardErr) || guardErr.Missing != 2)) {
+				t.Fatalf("unexpected first sync error: %v", err)
+			}
+			state, err := s.SyncStateOf(ctx, plugin, kind)
+			if err != nil || state.Cursor != "start" || state.Items != 3 {
+				t.Fatalf("partial delta state: %+v, %v", state, err)
+			}
+			var title string
+			if err := db.QueryRowContext(ctx, "SELECT title FROM plugin_items WHERE external_id='series'").Scan(&title); err != nil || title != "Before" {
+				t.Fatalf("partial upsert: %q, %v", title, err)
+			}
+			if !guard {
+				fc.changesPages["second"] = core.KindChangePage{Upserts: []core.KindItem{child}, Complete: true, NextCursor: "done"}
+			}
+			if _, err := s.SyncKind(ctx, plugin, kind, SyncOptions{Force: guard}); err != nil {
+				t.Fatal(err)
+			}
+			state, err = s.SyncStateOf(ctx, plugin, kind)
+			want := 3
+			if guard {
+				want = 1
+			}
+			if err != nil || state.Cursor != "done" || state.Items != int64(want) {
+				t.Fatalf("completed delta state: %+v, %v", state, err)
+			}
+		})
+	}
+}

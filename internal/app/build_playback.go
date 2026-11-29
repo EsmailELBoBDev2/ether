@@ -185,6 +185,12 @@ func (a *App) buildPlaybackPresentation() {
 			})
 			return langs
 		},
+		ViewerGeneration: func() uint64 {
+			if a.users == nil {
+				return 0
+			}
+			return a.users.Generation()
+		},
 		AccountLayer: func(_ context.Context, user int64) (trackprefs.AccountLayer, bool) {
 			if a.users == nil {
 				return trackprefs.AccountLayer{}, false

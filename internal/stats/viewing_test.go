@@ -102,3 +102,15 @@ func TestOnePlayIsOneHistoryRow(t *testing.T) {
 		t.Fatalf("summary %+v", sum)
 	}
 }
+
+func TestViewingStartUsesPauseFromFirstPicture(t *testing.T) {
+	var start viewingStart
+	at := time.Unix(100, 0)
+	start.observe(&core.PlayExperience{Requested: true, RequestedAt: at})
+	start.observe(&core.PlayExperience{Requested: true, RequestedAt: at.Add(time.Second),
+		Pictured: true, PicturedAt: at.Add(20*time.Minute + 3*time.Second), StartPaused: 20 * time.Minute})
+	start.observe(&core.PlayExperience{Requested: true, Pictured: true, PicturedAt: at.Add(21 * time.Minute)})
+	if got := start.experience(viewingPart{}); got.StartTime != 3*time.Second {
+		t.Fatalf("viewing experience = %+v", got)
+	}
+}

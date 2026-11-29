@@ -98,6 +98,7 @@ type viewingStart struct {
 	requested   bool
 	requestedAt time.Time
 	picturedAt  time.Time
+	startPaused time.Duration
 	failure     string
 }
 
@@ -110,7 +111,7 @@ func (s *viewingStart) observe(e *core.PlayExperience) {
 		s.requestedAt = e.RequestedAt
 	}
 	if e.Pictured && !e.PicturedAt.IsZero() && (s.picturedAt.IsZero() || e.PicturedAt.Before(s.picturedAt)) {
-		s.picturedAt = e.PicturedAt
+		s.picturedAt, s.startPaused = e.PicturedAt, e.StartPaused
 	}
 	if e.StartFailure != "" {
 		s.failure = e.StartFailure
@@ -128,7 +129,7 @@ func (s viewingStart) experience(t viewingPart) *core.PlayExperience {
 	if !s.picturedAt.IsZero() {
 		e.Pictured = true
 		if !s.requestedAt.IsZero() {
-			e.StartTime = max(0, s.picturedAt.Sub(s.requestedAt))
+			e.StartTime = max(0, s.picturedAt.Sub(s.requestedAt)-s.startPaused)
 		}
 	} else {
 		e.StartFailure = s.failure

@@ -393,6 +393,8 @@ type PlayExperience struct {
 	// measure from its first request to its first picture.
 	RequestedAt time.Time `json:"requestedAt,omitzero"`
 	PicturedAt  time.Time `json:"picturedAt,omitzero"`
+	// StartPaused is the reported pause time preceding the first picture.
+	StartPaused time.Duration `json:"startPaused,omitempty"`
 	// StartFailure names why a start never reached a picture even though
 	// the client reported one (a stalled start the server ended).
 	StartFailure string `json:"startFailure,omitempty"`

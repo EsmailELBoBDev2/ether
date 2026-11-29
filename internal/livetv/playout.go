@@ -288,6 +288,12 @@ func (s *Service) sessionSnapshotLocked(ss *session, now time.Time) core.PlaySes
 
 func (s *Service) sessionSnapshotLockedWithUsage(ss *session, now time.Time, usage map[providerLoginKey]int) core.PlaySession {
 	p := ss.view
+	if programme := ss.info.Programme; programme != nil {
+		p.TitleName = programme.Item.Title
+		if d := programme.End.Sub(programme.Start); d > 0 {
+			p.Info.Duration = d
+		}
+	}
 	if archive := ss.catchUp; archive != nil {
 		p.Decision = archive.info.Decision.Kind
 		p.DecisionVideoCopy = archive.info.Decision.VideoCopy
@@ -680,10 +686,6 @@ func (s *Service) TuneWithSession(ctx context.Context, u *core.User, channelID s
 	ss.ready = true
 	if matched, ok := eventProgs[ss.inputSource.ID]; ok {
 		ss.info.Programme = &matched
-		ss.view.TitleName = matched.Item.Title
-		if d := matched.End.Sub(matched.Start); d > 0 {
-			ss.view.Info.Duration = d
-		}
 	}
 	info := ss.info
 	ss.servingProviderLocked().attachSession(&info, u.IsOwner, nil)

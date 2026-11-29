@@ -305,3 +305,29 @@ func TestLiveTVEmitsAllEvents(t *testing.T) {
 		t.Fatalf("unexpected channel stopped: %+v", stopP)
 	}
 }
+
+func TestViewingSessionsUsesLockedProgrammeMetadata(t *testing.T) {
+	s := testService(t, Options{})
+	now := s.o.Now()
+	ss := &session{view: core.PlaySession{ID: "event", TitleName: "Event channel"}}
+	s.mu.Lock()
+	s.sessions["event"] = ss
+	s.mu.Unlock()
+	t.Cleanup(func() {
+		s.mu.Lock()
+		delete(s.sessions, "event")
+		s.mu.Unlock()
+	})
+
+	ss.mu.Lock()
+	ss.info.Programme = &Programme{Start: now, End: now.Add(time.Hour), Item: Item{Title: "The match"}}
+	pending := s.ViewingSessions()[0]
+	ss.mu.Unlock()
+	if pending.TitleName != "Event channel" || pending.Info.Duration != 0 {
+		t.Fatalf("fallback snapshot = %+v", pending)
+	}
+	ready := s.ViewingSessions()[0]
+	if ready.TitleName != "The match" || ready.Info.Duration != time.Hour {
+		t.Fatalf("locked snapshot = %+v", ready)
+	}
+}

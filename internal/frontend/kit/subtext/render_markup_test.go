@@ -13,3 +13,10 @@ func TestRenderVTTTreatsControlBytesAsText(t *testing.T) {
 		t.Fatalf("VTT = %q, want payload %q", got, want)
 	}
 }
+
+func TestRenderASSStripsEncodedOverrideBlocks(t *testing.T) {
+	got := RenderASS([]Cue{{End: time.Second, Text: "&#123;&#92;fs300\\pos(0,0)&#125;<i>A &amp; B</i>&#10;Next"}})
+	if want := `,,{\i1}A & B{\i0}\NNext` + "\n"; !strings.HasSuffix(got, want) {
+		t.Fatalf("ASS = %q, want dialogue ending in %q", got, want)
+	}
+}

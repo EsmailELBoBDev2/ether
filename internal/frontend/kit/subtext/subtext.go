@@ -282,7 +282,7 @@ func FormatASSTimestamp(d time.Duration) string {
 }
 
 func assText(s string) string {
-	s = CleanCueText(s)
+	s = CleanCueText(html.UnescapeString(s))
 	s = htmlTagRe.ReplaceAllStringFunc(s, func(tag string) string {
 		m := htmlTagRe.FindStringSubmatch(tag)
 		switch name := strings.ToLower(m[1]); name {
@@ -294,7 +294,6 @@ func assText(s string) string {
 		}
 		return ""
 	})
-	s = html.UnescapeString(s)
 	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
 	return strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", `\N`)
 }

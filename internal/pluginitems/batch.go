@@ -153,7 +153,7 @@ func (s *Service) FilterVisibleRefs(ctx context.Context, lib core.Library, refs 
 		args = append(args, int64(lib.ID))
 		for i, r := range chunk {
 			placeholders[i] = "?"
-			args[i] = string(r)
+			args = append(args, string(r))
 		}
 		args = append(args, pArgs...)
 		rows, err := s.db.QueryContext(ctx,

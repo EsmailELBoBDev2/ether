@@ -43,6 +43,7 @@ func recapPeriod(period string, at, now time.Time, loc *time.Location) (from, to
 // per day. It reads that viewer's own history for the period (indexed) and
 // projects the titles it played in batches; it never walks a library.
 func (s *Service) HistoryRecap(ctx context.Context, viewer *core.Viewer, q frontend.RecapQuery) (frontend.HistoryRecap, error) {
+	ctx = core.WithCatalogViewer(ctx, viewer)
 	if s.d.HistoryPlays == nil || s.d.PluginLibraries == nil {
 		return frontend.HistoryRecap{}, core.ErrNotAvailable
 	}

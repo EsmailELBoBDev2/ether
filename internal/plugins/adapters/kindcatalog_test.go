@@ -244,6 +244,7 @@ func (h *kindTestHarness) experienceFor(t *testing.T, protocol core.Protocol) *e
 			return mediabrowser.ProjectLibrary(p, mt)
 		},
 		PluginLibraries: h.catalog,
+		HistoryPlays:    h.state.PluginHistoryPlays,
 		Get:             get,
 		CachedGet: func(ctx context.Context, k core.RatingKey) (*core.Title, error) {
 			return get(ctx, nil, k)

@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/remotetranscode"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 )
@@ -256,6 +257,7 @@ func (r *Runtime) controlClient(ctx context.Context, id nodewire.Identity) (*htt
 // Cleanup may block in backend Close. Never run it on the lease/control executor.
 func (r *Runtime) Cleanup() {
 	r.mu.Lock()
+	r.pruneEncoderTokensLocked()
 	list := make([]*workerInput, 0, len(r.inputs))
 	for _, v := range r.inputs {
 		list = append(list, v)
@@ -353,8 +355,8 @@ func (r *Runtime) PendingDetails(ctx context.Context) (ResponsibilityCounts, err
 	}
 	r.mu.Unlock()
 	r.mu.Lock()
-	tokens := append([]core.EncoderRetirement(nil), r.encoderTokens...)
-	starting := r.workerStarting
+	r.pruneEncoderTokensLocked()
+	tokens, starting := len(r.encoderTokens), r.workerStarting
 	r.mu.Unlock()
 	r.mu.Lock()
 	preps := make([]preparation, 0, len(r.preparations))
@@ -379,7 +381,7 @@ func (r *Runtime) PendingDetails(ctx context.Context) (ResponsibilityCounts, err
 		}
 	}
 	r.mu.Unlock()
-	counts := ResponsibilityCounts{EncoderStarts: starting, Reopens: reopenPending, Executions: executionPending}
+	counts := ResponsibilityCounts{EncoderStarts: starting, EncoderTokens: tokens, Reopens: reopenPending, Executions: executionPending}
 	if remote != nil {
 		counts.RemotePreparing, counts.RemoteLive, counts.RemoteRetiring = remote.responsibilities()
 	}
@@ -400,11 +402,6 @@ func (r *Runtime) PendingDetails(ctx context.Context) (ResponsibilityCounts, err
 			default:
 				counts.PreparationLifetimes++
 			}
-		}
-	}
-	for _, token := range tokens {
-		if token.EncoderErr() != nil {
-			counts.EncoderTokens++
 		}
 	}
 	for _, s := range sources {
@@ -449,6 +446,17 @@ func (r *Runtime) PendingDetails(ctx context.Context) (ResponsibilityCounts, err
 		return counts, publicationErr
 	}
 	return counts, err
+}
+
+func (r *Runtime) pruneEncoderTokensLocked() {
+	r.encoderTokens = slices.DeleteFunc(r.encoderTokens, func(token core.EncoderRetirement) bool {
+		select {
+		case <-token.EncoderDone():
+			return token.EncoderErr() == nil
+		default:
+			return false
+		}
+	})
 }
 
 type recordingEncoder struct{ r *Runtime }

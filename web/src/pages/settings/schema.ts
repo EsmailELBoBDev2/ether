@@ -700,7 +700,7 @@ export const OPENSUBTITLES: FieldGroup[] = localized(() => [
         label: t("Download a subtitle automatically when playback starts"),
         kind: "bool",
         help: t(
-          "When a viewer's subtitle setting asks for subtitles and none in their language is available, Ether downloads one once the video starts playing. Uses one OpenSubtitles download per title per viewer, so standard accounts may run out sooner.",
+          "When the viewer's settings call for subtitles, Ether looks for each missing preferred language after playback starts. OpenSubtitles downloads count toward the daily quota.",
         ),
       },
     ],

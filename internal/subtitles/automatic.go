@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -26,38 +27,28 @@ type AutomaticPlayback struct {
 	Release                    string
 }
 
-// NeededAutomaticLanguage is conservative when playback or language evidence is
-// unknown. Only the first valid preference is considered; suitable embedded
-// tracks cover their language without consuming quota.
-func NeededAutomaticLanguage(p AutomaticPlayback) string {
+// NeededAutomaticLanguages is conservative when playback or language evidence is
+// unknown. Suitable text tracks cover their language without consuming quota.
+func NeededAutomaticLanguages(p AutomaticPlayback) []string {
 	if !p.Playing || p.Manual || p.Title == nil || p.Viewer <= 0 || p.Release == "" || len(p.Languages) == 0 {
-		return ""
+		return nil
 	}
 	switch p.Preferences.Mode {
 	case "always":
 	case "foreign-only":
 		if langtag.Normalize(p.SelectedAudio) == "" || len(p.UnderstoodAudio) == 0 {
-			return ""
+			return nil
 		}
 		for _, lang := range p.UnderstoodAudio {
 			if langtag.MatchTier(lang, p.SelectedAudio) > 0 {
-				return ""
+				return nil
 			}
 		}
 	default:
-		return ""
+		return nil
 	}
 	if p.Preferences.Style == "forced" {
-		return ""
-	}
-	wanted := ""
-	for _, language := range p.Languages {
-		if wanted = langtag.Normalize(language); wanted != "" {
-			break
-		}
-	}
-	if wanted == "" {
-		return ""
+		return nil
 	}
 	var text []core.StreamInfo
 	for _, stream := range p.Streams {
@@ -69,10 +60,7 @@ func NeededAutomaticLanguage(p AutomaticPlayback) string {
 			text = append(text, stream)
 		}
 	}
-	if len(missingForPreferences(&core.User{SubtitleLanguages: []string{wanted}}, text, p.Preferences)) == 0 {
-		return ""
-	}
-	return wanted
+	return missingForPreferences(&core.User{SubtitleLanguages: p.Languages}, text, p.Preferences)
 }
 
 // AutomaticTarget supplies the live session fence. Current must freshly check
@@ -85,22 +73,54 @@ type AutomaticTarget struct {
 	Attach  func(context.Context, AutomaticPlayback, core.StreamInfo) error
 }
 
+var errAutomaticProviderPaused = errors.New("automatic subtitle provider paused")
+
 // RunAutomatic handles one eligible playback attempt. It is intentionally not
-// wired to Enrich: preparation and metadata must remain cache-only. This method
-// does not establish client hot-add support or schedule itself.
+// wired to Enrich: preparation and metadata must remain cache-only. The worker
+// can attach tracks to the server session; clients may need to reopen playback.
 func (s *Service) RunAutomatic(ctx context.Context, budget *AutomaticBudget, target AutomaticTarget) error {
-	if s == nil || target.Current == nil || target.Attach == nil || !s.openSubtitlesEnabled() {
+	if s == nil || target.Current == nil || target.Attach == nil || !s.Enabled() {
 		return nil
 	}
 	p, err := target.Current(ctx)
 	if err != nil {
 		return err
 	}
-	lang := NeededAutomaticLanguage(p)
-	if lang == "" {
+	languages := NeededAutomaticLanguages(p)
+	if len(languages) == 0 {
 		s.log.Info("automatic subtitle skipped", "viewer", p.Viewer, "reason", "no_missing_preferred_language", "manual", p.Manual, "mode", p.Preferences.Mode)
 		return nil
 	}
+	var attemptErr error
+	for i, lang := range languages {
+		if i > 0 {
+			current, err := target.Current(ctx)
+			if err != nil {
+				return errors.Join(attemptErr, err)
+			}
+			if !sameAutomaticPlayback(p, current) {
+				return errors.Join(attemptErr, core.ErrSourceChanged)
+			}
+			if !slices.Contains(NeededAutomaticLanguages(current), lang) {
+				continue
+			}
+		}
+		err := s.runAutomaticLanguage(ctx, budget, target, p, lang)
+		attemptErr = errors.Join(attemptErr, err)
+		if ctx.Err() != nil || errors.Is(err, core.ErrSourceChanged) || errors.Is(err, core.ErrUnauthorized) {
+			break
+		}
+	}
+	return attemptErr
+}
+
+func sameAutomaticPlayback(expected, current AutomaticPlayback) bool {
+	return current.Viewer == expected.Viewer && current.Title != nil && current.Title.Key == expected.Title.Key &&
+		current.Release == expected.Release && current.Preferences == expected.Preferences &&
+		slices.Equal(current.Languages, expected.Languages)
+}
+
+func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBudget, target AutomaticTarget, p AutomaticPlayback, lang string) error {
 	attach := func(st core.StreamInfo) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -108,12 +128,19 @@ func (s *Service) RunAutomatic(ctx context.Context, budget *AutomaticBudget, tar
 		return target.Attach(ctx, p, st)
 	}
 	// Only a source-compatible cache entry is automatically selected.
-	if sel, ok := s.loadSelection(p.Title, lang, p.Release, p.Preferences); ok && selectionSatisfies(sel, p.Preferences) {
+	hash, size := s.lookupVideoHash(p.Title, p.Release)
+	cacheRelease := subtitleCacheRelease(p.Release, hash)
+	sel, found := s.loadSelection(p.Title, lang, cacheRelease, p.Preferences)
+	if !found && hash != "" {
+		// Older automatic selections were indexed by release name alone.
+		sel, found = s.loadSelection(p.Title, lang, p.Release, p.Preferences)
+	}
+	if found && selectionSatisfies(sel, p.Preferences) {
 		return attach(sidecarStream(0, lang, sel))
 	}
-	attempt, ok, err := budget.Begin(ctx, p.Viewer, p.Title.Key, s.now())
+	attempt, ok, err := budget.Begin(ctx, p.Viewer, p.Title.Key, lang, s.now())
 	if err != nil || !ok {
-		s.log.Info("automatic subtitle", "viewer", p.Viewer, "key", p.Title.Key, "status", "reservation_or_backoff")
+		s.log.Info("automatic subtitle", "viewer", p.Viewer, "key", p.Title.Key, "language", lang, "status", "reservation_or_backoff")
 		return err
 	}
 	finish := func(status string) {
@@ -122,20 +149,24 @@ func (s *Service) RunAutomatic(ctx context.Context, budget *AutomaticBudget, tar
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), automaticStatusTimeout)
 		defer cancel()
 		_ = budget.Finish(finishCtx, attempt, status)
-		s.log.Info("automatic subtitle", "viewer", p.Viewer, "key", p.Title.Key, "status", status)
+		s.log.Info("automatic subtitle", "viewer", p.Viewer, "key", p.Title.Key, "language", lang, "status", status)
 	}
 	ctx = context.WithValue(ctx, automaticHTTPKey{}, budget)
-	hash, _ := s.lookupVideoHash(p.Title, p.Release)
-	candidates, err := s.SearchWithHash(ctx, p.Title, lang, p.Release, hash)
+	candidates, err := s.searchProviders(ctx, p.Title, lang, p.Release, hash, size)
+	if errors.Is(err, errAutomaticProviderPaused) {
+		finish("paused")
+		return nil
+	}
 	if err != nil {
 		finish("error")
 		return err
 	}
 	var chosen *Candidate
+	release := releaseSig(p.Release)
 	for _, c := range candidates {
 		// Automatic choices require affirmative release compatibility. A high
 		// popularity score alone must not spend quota on a different edition.
-		if !c.HashMatch && releaseSig(c.Release) != releaseSig(p.Release) {
+		if !c.HashMatch && releaseMatch(p.Release, c) < 2 && (release == "any" || releaseSig(c.Release) != release) {
 			continue
 		}
 		if langtag.MatchTier(lang, c.Language) == 0 || !selectionSatisfies(selection{Forced: c.Forced, SDH: c.HearingImp}, p.Preferences) {
@@ -154,18 +185,22 @@ func (s *Service) RunAutomatic(ctx context.Context, budget *AutomaticBudget, tar
 		finish("cancelled")
 		return err
 	}
-	if current.Viewer != p.Viewer || current.Title == nil || current.Title.Key != p.Title.Key || current.Release != p.Release || NeededAutomaticLanguage(current) != lang || current.Preferences != p.Preferences {
+	if !sameAutomaticPlayback(p, current) || !slices.Contains(NeededAutomaticLanguages(current), lang) {
 		finish("cancelled")
 		return core.ErrSourceChanged
 	}
 	id := cacheID(p.Title, lang, chosen.FileID)
 	if !s.cached(id, "srt") || !s.cached(id, "vtt") {
-		ok, err = budget.Spend(ctx, attempt, s.now())
+		ok, err = budget.Spend(ctx, attempt, s.now(), chosen.ProviderID == "opensubtitles")
 		if err != nil || !ok {
 			finish("cancelled")
 			return err
 		}
-		if _, err = s.fetchAndCache(ctx, id, *chosen, p.Title.Key); err != nil {
+		downloadCtx, err := s.pickPluginSubtitle(ctx, p.Title, *chosen)
+		if err == nil {
+			_, err = s.fetchAndCache(downloadCtx, id, *chosen, p.Title.Key)
+		}
+		if err != nil {
 			if errors.Is(err, ErrQuota) {
 				finish("quota")
 			} else {
@@ -174,8 +209,8 @@ func (s *Service) RunAutomatic(ctx context.Context, budget *AutomaticBudget, tar
 			return err
 		}
 	}
-	sel := selection{ProviderTitle: "OpenSubtitles", ID: id, FileID: chosen.FileID, Language: lang, Release: chosen.Release, At: s.now().UTC(), Forced: chosen.Forced, SDH: chosen.HearingImp, Preference: prefSig(p.Preferences)}
-	path := s.indexPath(p.Title, lang, p.Release, p.Preferences)
+	sel = selection{ProviderTitle: chosen.Provider, ID: id, FileID: chosen.FileID, Language: lang, Release: chosen.Release, At: s.now().UTC(), Forced: chosen.Forced, SDH: chosen.HearingImp, Preference: prefSig(p.Preferences)}
+	path := s.indexPath(p.Title, lang, cacheRelease, p.Preferences)
 	if err = os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		finish("error")
 		return err

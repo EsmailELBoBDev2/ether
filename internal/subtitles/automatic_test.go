@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -13,7 +14,7 @@ import (
 )
 
 func automaticFixture() AutomaticPlayback {
-	return AutomaticPlayback{Title: episode, Viewer: 1, Playing: true, Languages: []string{"de", "fr"}, UnderstoodAudio: []string{"de"}, SelectedAudio: "en", Preferences: Preferences{Mode: "always", Style: "normal"}, Release: "Show.S01E02.1080p.WEB"}
+	return AutomaticPlayback{Title: episode, Viewer: 1, Playing: true, Languages: []string{"de"}, UnderstoodAudio: []string{"de"}, SelectedAudio: "en", Preferences: Preferences{Mode: "always", Style: "normal"}, Release: "Show.S01E02.1080p.WEB"}
 }
 
 func TestAutomaticEligibility(t *testing.T) {
@@ -43,7 +44,7 @@ func TestAutomaticEligibility(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := base
 			tc.change(&p)
-			if got := NeededAutomaticLanguage(p); got != tc.want {
+			if got := strings.Join(NeededAutomaticLanguages(p), ","); got != tc.want {
 				t.Fatalf("got %q want %q", got, tc.want)
 			}
 		})
@@ -110,7 +111,7 @@ func TestAutomaticUnknownOutcomeNeverRetriesAndManualStillWorks(t *testing.T) {
 	if f.downloads.Load() != 1 {
 		t.Fatal("quota retried", f.downloads.Load())
 	}
-	status, err := budget.Status(ctx, p.Viewer, p.Title.Key)
+	status, err := budget.Status(ctx, p.Viewer, p.Title.Key, "de")
 	if err != nil || !status.Spent {
 		t.Fatal(status, err)
 	}
@@ -120,5 +121,115 @@ func TestAutomaticUnknownOutcomeNeverRetriesAndManualStillWorks(t *testing.T) {
 	}
 	if f.searches.Load() != 2 {
 		t.Fatal("manual search suppressed")
+	}
+}
+
+func TestAutomaticDownloadsMissingPreferredLanguages(t *testing.T) {
+	ctx := t.Context()
+	f := newOSFake(t)
+	svc := newSvc(t, f, config.OpenSubtitles{}, t.TempDir())
+	budget := NewAutomaticBudget(store.OpenTest(t))
+	p := automaticFixture()
+	p.Languages = []string{"en", "hu", "de", "hun"}
+	p.Streams = []core.StreamInfo{{Type: "subtitle", Codec: "srt", Language: "eng"}}
+	var attached []string
+	target := AutomaticTarget{
+		Current: func(context.Context) (AutomaticPlayback, error) { return p, nil },
+		Attach: func(_ context.Context, _ AutomaticPlayback, track core.StreamInfo) error {
+			attached = append(attached, track.Language)
+			return nil
+		},
+	}
+	if err := svc.RunAutomatic(ctx, budget, target); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(attached, ",") != "hu,de" || f.searches.Load() != 2 || f.downloads.Load() != 2 {
+		t.Fatalf("attached %v, searches %d, downloads %d", attached, f.searches.Load(), f.downloads.Load())
+	}
+}
+
+type automaticPlugin struct {
+	searches, picks, downloads int
+}
+
+func (*automaticPlugin) ID() string { return "fixture" }
+
+func (p *automaticPlugin) Search(_ context.Context, _ *core.Title, lang, hash string, size int64) ([]Candidate, error) {
+	p.searches++
+	return []Candidate{
+		{FileID: 100, Language: lang, Release: "Different.Edition", Provider: "Fixture", PluginID: p.ID()},
+		{FileID: 101, Language: lang, Release: "Fixture File", Provider: "Fixture", PluginID: p.ID(), HashMatch: hash == "0000000000000001" && size == 42},
+	}, nil
+}
+
+type automaticPickKey struct{}
+
+func (p *automaticPlugin) Pick(ctx context.Context, _ *core.Title, candidate Candidate) (context.Context, error) {
+	p.picks++
+	return context.WithValue(ctx, automaticPickKey{}, candidate.FileID), nil
+}
+
+func (p *automaticPlugin) Download(ctx context.Context, candidate Candidate) ([]byte, error) {
+	p.downloads++
+	if picked, _ := ctx.Value(automaticPickKey{}).(int64); picked != 101 || picked != candidate.FileID {
+		return nil, errors.New("download did not use the matching provider offer")
+	}
+	return []byte("1\n00:00:01,000 --> 00:00:02,000\nSzia\n"), nil
+}
+
+func TestAutomaticUsesPluginAndCachesForReplay(t *testing.T) {
+	ctx := t.Context()
+	svc := New(Options{CacheDir: t.TempDir()})
+	plugin := &automaticPlugin{}
+	svc.RegisterPluginProvider(plugin)
+	budget := NewAutomaticBudget(store.OpenTest(t))
+	p := automaticFixture()
+	p.Languages = []string{"en", "hu"}
+	p.Streams = []core.StreamInfo{{Type: "subtitle", Codec: "srt", Language: "eng"}}
+	const hash = "0000000000000001"
+	svc.RememberVideoHash(p.Title.Key, p.Release, hash, 42)
+	var attached core.StreamInfo
+	target := AutomaticTarget{
+		Current: func(context.Context) (AutomaticPlayback, error) { return p, nil },
+		Attach: func(_ context.Context, _ AutomaticPlayback, track core.StreamInfo) error {
+			attached = track
+			return nil
+		},
+	}
+	if err := svc.RunAutomatic(ctx, budget, target); err != nil {
+		t.Fatal(err)
+	}
+	tracks, err := svc.SidecarsWithHash(ctx, p.Title, &core.User{SubtitleLanguages: p.Languages}, p.Streams, p.Release, hash, p.Preferences)
+	if err != nil || len(tracks) != 1 || tracks[0].Language != "hu" || tracks[0].ExternalURL != attached.ExternalURL || tracks[0].ProviderTitle != "Fixture" {
+		t.Fatal("cached tracks", tracks, err)
+	}
+	if err := svc.RunAutomatic(ctx, NewAutomaticBudget(budget.db), target); err != nil {
+		t.Fatal(err)
+	}
+	if plugin.searches != 1 || plugin.picks != 1 || plugin.downloads != 1 {
+		t.Fatalf("provider calls: %+v", plugin)
+	}
+}
+
+func TestAutomaticRetriesUnspentLanguageAfterProviderPause(t *testing.T) {
+	ctx := t.Context()
+	f := newOSFake(t)
+	now := time.Now()
+	svc := New(Options{Config: config.OpenSubtitles{Enabled: true, APIKey: "k"}, CacheDir: t.TempDir(), BaseURL: f.srv.URL, Now: func() time.Time { return now }})
+	budget := NewAutomaticBudget(store.OpenTest(t))
+	p := automaticFixture()
+	target := AutomaticTarget{
+		Current: func(context.Context) (AutomaticPlayback, error) { return p, nil },
+		Attach:  func(context.Context, AutomaticPlayback, core.StreamInfo) error { return nil },
+	}
+	if err := budget.Pause(ctx, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RunAutomatic(ctx, budget, target); err != nil || f.searches.Load() != 0 {
+		t.Fatal("searched paused provider", f.searches.Load(), err)
+	}
+	now = now.Add(time.Minute)
+	if err := svc.RunAutomatic(ctx, budget, target); err != nil || f.downloads.Load() != 1 {
+		t.Fatal("pause retained after deadline", f.downloads.Load(), err)
 	}
 }

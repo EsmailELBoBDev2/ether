@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/sessions"
 	"github.com/braedonsaunders/ether/internal/subtitles"
 	"github.com/braedonsaunders/ether/internal/trackprefs"
@@ -87,7 +89,7 @@ func (a *App) automaticSubtitleWork(ctx context.Context, b *sessions.Broker, sta
 		}
 		return subtitles.AutomaticPlayback{Title: title, Viewer: start.Access.Viewer.ID, Playing: true, Manual: manual, Languages: rules.SubtitleLanguages, UnderstoodAudio: understood, SelectedAudio: audio, Preferences: subtitles.Preferences{Mode: rules.SubtitleMode, Style: rules.SubtitleStyle}, Streams: source.Info.Streams, Release: release}, nil
 	}
-	selection := "server_selection_unsupported"
+	selectionUnavailable := "server_selection_unsupported"
 	var selectTrack func(core.StreamInfo) error
 	if frontendHostPolicy(start.Access.Protocol).AutomaticSubtitleSelection && a.frontends != nil {
 		if inst, ok := a.frontends.registry.Instance(start.Access.Protocol); ok {
@@ -98,10 +100,10 @@ func (a *App) automaticSubtitleWork(ctx context.Context, b *sessions.Broker, sta
 					return selector.SelectAutomaticSubtitle(start.Access, start.Item, track)
 				}
 			} else {
-				selection = "frontend_selection_handler_unavailable"
+				selectionUnavailable = "frontend_selection_handler_unavailable"
 			}
 		} else {
-			selection = "frontend_not_mounted"
+			selectionUnavailable = "frontend_not_mounted"
 		}
 	}
 	target := subtitles.AutomaticTarget{Current: current, Attach: func(ctx context.Context, expected subtitles.AutomaticPlayback, track core.StreamInfo) error {
@@ -109,8 +111,20 @@ func (a *App) automaticSubtitleWork(ctx context.Context, b *sessions.Broker, sta
 		if err != nil {
 			return err
 		}
-		if latest.Release != expected.Release || latest.Preferences != expected.Preferences || subtitles.NeededAutomaticLanguage(latest) != subtitles.NeededAutomaticLanguage(expected) {
+		if latest.Release != expected.Release || latest.Preferences != expected.Preferences || !slices.Equal(latest.Languages, expected.Languages) || !slices.Contains(subtitles.NeededAutomaticLanguages(latest), track.Language) {
 			return core.ErrSourceChanged
+		}
+		// Listing additional languages must not replace the viewer's primary
+		// subtitle choice, including an embedded track in that language.
+		primary := ""
+		for _, lang := range latest.Languages {
+			if primary = langtag.Normalize(lang); primary != "" {
+				break
+			}
+		}
+		selection := selectionUnavailable
+		if track.Language != primary {
+			selection = "additional_language"
 		}
 		err = lease.WithPublication(ctx, func(attach func(core.StreamInfo) (core.StreamInfo, error)) error {
 			return intents.Publish(ctx, start.Access.Viewer.ID, start.Item, intent, func() error {
@@ -119,7 +133,7 @@ func (a *App) automaticSubtitleWork(ctx context.Context, b *sessions.Broker, sta
 				if err != nil {
 					return err
 				}
-				if selectTrack != nil {
+				if selectTrack != nil && track.Language == primary {
 					if err = selectTrack(track); err != nil {
 						selection = "server_selection_failed"
 					} else {

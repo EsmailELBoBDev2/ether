@@ -690,22 +690,20 @@ and in the Emby apps. Infuse, Swiftfin, Silo, Stremio and DLNA players do not
 ask the server for intros, so they start the title without a pre-roll. In a
 cluster, a pre-roll plays only on the node that converted it.
 
-## Subtitles from OpenSubtitles
+## Subtitle providers
 
-With OpenSubtitles enabled, Ether adds subtitles in each viewer's preferred
-languages (**Audio & subtitles**) when a release doesn't include them. They
-appear in the Plex app's subtitle menu as external tracks, such as "English (SRT
-External)", and subtitle mode **Always** selects them.
+Enable **Download a subtitle automatically when playback starts** to have Ether
+look for each missing preferred subtitle language once the video is playing.
+Ether checks enabled subtitle providers for a match to the chosen release.
+Manual subtitle choices and subtitles-off settings take precedence.
 
-- Ether downloads them while a title's page is open and when playback starts.
-  The first time a title is opened they can take a few seconds to appear; reopen
-  the page or start playback to see them.
-- **Search** in the Plex subtitle menu lists OpenSubtitles results for a
-  language. Choosing one downloads it, adds it to the title for every viewer and
+- Downloads run in the background. Some players may only show the new external
+  tracks after reopening playback. Opening a title page does not trigger a download.
+- **Search** in the Plex subtitle menu lists results from enabled providers.
+  Choosing a result downloads it, adds it to the title for every viewer and
   selects it for you.
-- Every download counts against the OpenSubtitles daily quota. Signing in with
-  an OpenSubtitles account raises it. Ether limits background downloads so
-  browsing doesn't use it up.
+- OpenSubtitles downloads count toward its daily quota. Ether limits automatic
+  downloads to one per viewer, title and language.
 - When a stream is converted, text subtitles are sent alongside the video
   rather than burned into it.
 

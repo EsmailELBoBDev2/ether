@@ -101,9 +101,20 @@ func (a *App) buildDiscovery() {
 			}
 		},
 	})
+	repairCtx, cancelRepair := context.WithTimeout(context.Background(), 10*time.Second)
+	repaired, err := a.watchlist.RepairTitleSnapshots(repairCtx, a.catalog.StoredTitle)
+	if err != nil && a.log != nil {
+		a.log.Warn("repair watchlist title snapshots", "err", err)
+	}
+	cancelRepair()
 	if a.collections != nil {
 		ensureCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if err := a.collections.EnsureFriendsWatchlist(ensureCtx); err != nil && a.log != nil {
+		if repaired {
+			err = a.collections.SyncFriendsWatchlist(ensureCtx)
+		} else {
+			err = a.collections.EnsureFriendsWatchlist(ensureCtx)
+		}
+		if err != nil && a.log != nil {
 			a.log.Warn("watchlist friends collection startup check failed", "err", err)
 		}
 		cancel()

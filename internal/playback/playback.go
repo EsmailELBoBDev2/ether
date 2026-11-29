@@ -922,6 +922,14 @@ func userLabel(u *core.User) string {
 	return fmt.Sprintf("user %d", u.ID)
 }
 
+func (m *Manager) prepareIdentity(userID int64, key core.RatingKey, caps core.ClientCaps, prefer string, exact, deferSupersession bool) identity {
+	id := identity{userID: userID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
+	if deferSupersession {
+		id.variant, id.exact = prefer, exact
+	}
+	return id
+}
+
 // Prepare resolves and opens a source for the user and client, enforcing
 // stream limits, or returns the existing session for the same user, client
 // and title. Concurrent calls for the same session share one resolution.
@@ -973,10 +981,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	if prefer != "" && !exact && m.titleReleaseRejected(ctx, key, core.Release{ID: prefer}) {
 		prefer = ""
 	}
-	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
-	if deferSupersession {
-		id.variant, id.exact = prefer, exact
-	}
+	id := m.prepareIdentity(user.ID, key, caps, prefer, exact, deferSupersession)
 	picked := prefer
 	arrived, play := m.now(), !deferSupersession || playRequested
 	for {

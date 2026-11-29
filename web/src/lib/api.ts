@@ -544,6 +544,8 @@ export const api = {
   updateNotes: (version: string, signal?: AbortSignal) =>
     apiFetch<UpdateNotes>(`/updates/notes${qs({ version })}`, { signal }),
   dismissUpdateNotes: (version: string) => post<void>("/updates/notes/dismiss", { version }),
+  velaNotes: (version: string, signal?: AbortSignal) =>
+    post<UpdateNotes>("/vela/notes", { version }, signal),
 
   // ---- Cluster ---------------------------------------------------------------------
   clusterSetupStatus: (signal?: AbortSignal) =>

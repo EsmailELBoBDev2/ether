@@ -889,6 +889,7 @@ export interface UpdateNotes {
   version: string;
   markdown?: string;
   notesUrl?: string;
+  published?: string;
   unseen?: boolean;
   installed?: UpdateStatus["installed"];
 }

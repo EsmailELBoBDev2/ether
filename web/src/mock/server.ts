@@ -3343,6 +3343,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
       velaStatus.availableVersion = "0.1.42";
       return json(velaStatus);
     }
+    if (p === "/vela/notes" && method === "POST") {
+      const version = (body as { version?: string } | null)?.version ?? "";
+      if (version !== velaStatus.installedVersion && version !== velaStatus.availableVersion)
+        return err(404, "release_not_found", "Release notes not found for this version.");
+      return json({
+        version,
+        markdown: `## Vela ${version}\n\n- New in this release.\n- Playback fixes.`,
+        notesUrl: `https://github.com/braedonsaunders/vela/releases/tag/vela-${version}`,
+        published: "2026-11-01T12:00:00Z",
+      });
+    }
     const vs = velaSkins.handle(method, p, body);
     if (vs) return json(vs.body, vs.status);
     if (method === "GET" && p.startsWith("/viewer-plex-defaults/")) {

@@ -399,7 +399,10 @@ func parseJSONFeed(body []byte, indexer string) ([]core.Release, error) {
 			}
 		}
 	}
-	items := findItems(root)
+	return jsonItemReleases(findItems(root), indexer), nil
+}
+
+func jsonItemReleases(items []map[string]any, indexer string) []core.Release {
 	out := make([]core.Release, 0, len(items))
 	for _, it := range items {
 		r := rawItem{
@@ -440,7 +443,7 @@ func parseJSONFeed(body []byte, indexer string) ([]core.Release, error) {
 		}
 		out = append(out, r.toRelease(indexer))
 	}
-	return out, nil
+	return out
 }
 
 func attrList(item map[string]any) []map[string]any {

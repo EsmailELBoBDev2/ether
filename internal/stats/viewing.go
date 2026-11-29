@@ -37,13 +37,15 @@ type viewingKey struct {
 	channel string
 	mvGroup string
 	mvTile  int
+	attempt bool // pre-session attempts have their own coalescing window
 }
 
 func makeViewingKey(p core.PlaySession) viewingKey {
 	k := viewingKey{
-		user:   p.UserID,
-		client: cmp.Or(p.ClientID, p.Client.ClientID),
-		key:    p.Key,
+		user:    p.UserID,
+		client:  cmp.Or(p.ClientID, p.Client.ClientID),
+		key:     p.Key,
+		attempt: p.Experience != nil && p.Experience.AttemptMS != nil,
 	}
 	if p.Client.MultiviewGroup != "" {
 		k.mvGroup = p.Client.MultiviewGroup
@@ -271,9 +273,6 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 				return playRecord{}, cur.row, false
 			}
 			if !begin.Before(cur.started.Add(-viewingWindow)) && !begin.After(cur.last.Add(viewingWindow)) {
-				if p.Experience != nil && p.Experience.AttemptMS != nil && (cur.watched || !cur.start.picturedAt.IsZero() || cur.totals().bytes >= viewingMinBytes) {
-					return playRecord{}, cur.row, false
-				}
 				v = cur
 			}
 		}

@@ -131,6 +131,13 @@ func TestInfrastructureIncludesDailySeriesAndPlayFailures(t *testing.T) {
 	if err := s.Record(ctx, &core.PlaySession{ID: "play", UserID: 1, StartedAt: now, Failovers: 2}, true, "source failed"); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.Record(ctx, &core.PlaySession{
+		ID: "refused", UserID: 1, StartedAt: now,
+		Experience: &core.PlayExperience{Requested: true, AttemptMS: new(int64), StartFailure: "Forbidden"},
+	}, true, "Forbidden"); err != nil {
+		t.Fatal(err)
+	}
+
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/infrastructure", nil))
 	if w.Code != 200 {

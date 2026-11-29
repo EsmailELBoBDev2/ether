@@ -693,7 +693,11 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reserved = true
-		plan, err := s.broker.Plan(ctx, req)
+		planCtx := ctx
+		if r.Method == http.MethodGet {
+			planCtx = core.WithPlaybackDelivery(ctx)
+		}
+		plan, err := s.broker.Plan(planCtx, req)
 		if err != nil {
 			s.writePlaybackError(w, r, err)
 			return

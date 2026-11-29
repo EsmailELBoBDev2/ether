@@ -256,6 +256,9 @@ func WithPlaybackProbe(ctx context.Context) context.Context { return core.WithPl
 
 func IsPlaybackProbe(ctx context.Context) bool { return core.IsPlaybackProbe(ctx) }
 
+// WithPlaybackDelivery marks a media fetch for attempt accounting.
+func WithPlaybackDelivery(ctx context.Context) context.Context { return core.WithPlaybackDelivery(ctx) }
+
 // WithExplicitPlay marks ctx as a viewer pressing Play (core.ExplicitPlay).
 func WithExplicitPlay(ctx context.Context) context.Context {
 	return core.WithExplicitPlay(ctx)

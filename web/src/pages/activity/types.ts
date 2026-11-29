@@ -108,6 +108,7 @@ export type ExperienceMetrics = {
   bufferMs: number;
   measuredWatchedMs: number;
   failedStarts: number;
+  preSessionFailures: number;
   failedReasons: { reason: string; count: number }[];
   decisions: { directplay: number; copy: number; transcode: number };
   topTranscodeReason: { kind: ReasonKind; detail: string; count: number } | null;

@@ -1171,7 +1171,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	if play && f.playAt.IsZero() {
 		f.playAt = arrived
 	}
-	f.noteAttempt(ctx, caps, play, arrived)
+	f.noteAttempt(ctx, caps, play || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx), arrived)
 	m.mu.Unlock()
 	var timeout <-chan time.Time
 	if wait > 0 {

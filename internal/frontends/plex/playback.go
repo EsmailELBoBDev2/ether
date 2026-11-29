@@ -947,6 +947,20 @@ func (s *Server) notePlaybackRefusal(ctx context.Context, pr *Request, title *fr
 	}
 }
 
+// notePartRefusal resolves telemetry identity without changing how the part
+// request is matched to an existing source.
+func (s *Server) notePartRefusal(r *http.Request, pr *Request, title *frontend.Title, key frontend.RatingKey, started time.Time) {
+	if frontend.IsPlaybackProbe(r.Context()) {
+		return
+	}
+	client := *pr
+	s.recentClients.apply(r, &client, key, started)
+	if client.ClientID == "" {
+		client.adoptNativeDevice(r)
+	}
+	s.notePlaybackRefusal(r.Context(), &client, title, client.ClientCaps(0), started)
+}
+
 // prepare resolves the title for this client and makes the decision.
 func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (*frontend.Title, *frontend.PlaySession, frontend.Decision, error) {
 	started := s.now()
@@ -3264,9 +3278,6 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if r.Method == http.MethodHead {
-		ctx = frontend.WithPlaybackProbe(ctx)
-	}
 	pr := FromContext(ctx)
 	if s.playbackTerminated(pr) {
 		writePlaybackStatus(w, http.StatusServiceUnavailable)
@@ -3293,7 +3304,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok && !policy.CanPlay(pr.User, pr.ClientCaps(0).Remote, s.now()) {
-		s.notePlaybackRefusal(ctx, pr, title, pr.ClientCaps(0), started)
+		s.notePartRefusal(r, pr, title, key, started)
 		writeHTTPError(w, http.StatusForbidden)
 		return
 	}
@@ -3307,7 +3318,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		// policy (an owner override or plex.tv allowSync=0) refuses it. The
 		// download queue being off is a different feature.
 		if p, ok := s.policy().(frontend.DownloadAccessPolicy); ok && !p.AllowDownloads(pr.User) {
-			s.notePlaybackRefusal(ctx, pr, title, pr.ClientCaps(0), started)
+			s.notePartRefusal(r, pr, title, key, started)
 			writeHTTPError(w, http.StatusForbidden)
 			return
 		}

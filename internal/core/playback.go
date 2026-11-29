@@ -391,6 +391,18 @@ func IsPlaybackProbe(ctx context.Context) bool {
 	return ctx.Value(playbackProbeKey{}) == true
 }
 
+type playbackDeliveryKey struct{}
+
+// WithPlaybackDelivery identifies a media fetch that can start playback.
+func WithPlaybackDelivery(ctx context.Context) context.Context {
+	return context.WithValue(ctx, playbackDeliveryKey{}, true)
+}
+
+// IsPlaybackDelivery reports whether the request fetches media for playback.
+func IsPlaybackDelivery(ctx context.Context) bool {
+	return ctx.Value(playbackDeliveryKey{}) == true
+}
+
 // PlayExperience measures what the viewer saw (additive).
 type PlayExperience struct {
 	// AttemptMS records the elapsed request time for a failed pre-session attempt.

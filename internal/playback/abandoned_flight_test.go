@@ -208,45 +208,66 @@ func TestPlexRetryKeepsCompatibleAbandonedPreparation(t *testing.T) {
 }
 
 func TestCanceledPreparationReportsElapsedAttempt(t *testing.T) {
-	h := newHarness(t, nil, nil, func(_ *harness, opts *Options) {
-		opts.AbandonedPrepareGrace = 10 * time.Millisecond
-	})
-	attempts := make(chan Event, 1)
-	defer h.m.Subscribe(func(ev Event) {
-		if ev.Kind == "attempt" {
-			attempts <- ev
-		}
-	})()
-	entered := make(chan struct{})
-	in := core.KindInput{
-		Title: &core.Title{Key: movieKey, Title: "Test film"},
-		Open: func(ctx context.Context) (core.MediaSource, error) {
-			close(entered)
-			<-ctx.Done()
-			return nil, ctx.Err()
-		},
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	result := make(chan error, 1)
-	go func() {
-		_, err := h.m.PrepareKind(ctx, owner, in, defaultCaps("client"))
-		result <- err
-	}()
-	waitRetirementTest(t, entered, "source open")
-	h.clock.Advance(2300 * time.Millisecond)
-	cancel()
-	if err := <-result; !errors.Is(err, context.Canceled) {
-		t.Fatalf("prepare returned %v", err)
-	}
-	select {
-	case ev := <-attempts:
-		p := ev.Session
-		if p.Key != movieKey || p.TitleName != in.Title.Title || p.Experience == nil ||
-			p.Experience.AttemptMS == nil || *p.Experience.AttemptMS != 2300 || ev.Error != context.Canceled.Error() {
-			t.Fatalf("attempt = %+v, experience = %+v", ev, p.Experience)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("no failed attempt event")
+	for _, surface := range []string{"kind", "silo", "jellyfin"} {
+		t.Run(surface, func(t *testing.T) {
+			h := newHarness(t, nil, nil, func(_ *harness, opts *Options) {
+				opts.AbandonedPrepareGrace = 10 * time.Millisecond
+			})
+			attempts := make(chan Event, 1)
+			defer h.m.Subscribe(func(ev Event) {
+				if ev.Kind == "attempt" {
+					attempts <- ev
+				}
+			})()
+			entered := make(chan struct{}, 1)
+			block := func(ctx context.Context) error {
+				entered <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			in := core.KindInput{
+				Title: &core.Title{Key: movieKey, Title: "Test film"},
+				Open:  func(ctx context.Context) (core.MediaSource, error) { return nil, block(ctx) },
+			}
+			h.m.deps.Resolver = &playProbeFuncResolver{Resolver: h.resolver, fn: func(ctx context.Context, _ core.ResolveRequest) (*core.Resolution, error) {
+				return nil, block(ctx)
+			}}
+			request := t.Context()
+			if surface == "silo" {
+				request = core.WithExplicitPlay(request)
+			} else if surface == "jellyfin" {
+				request = core.WithPlaybackDelivery(request)
+			}
+			ctx, cancel := context.WithCancel(request)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				caps := defaultCaps("client")
+				if surface == "kind" {
+					_, err := h.m.PrepareKind(ctx, owner, in, caps)
+					result <- err
+				} else {
+					caps.Protocol = core.Protocol(surface)
+					_, err := h.m.PrepareSurface(ctx, owner, movieKey, caps, "", false)
+					result <- err
+				}
+			}()
+			waitRetirementTest(t, entered, "source preparation")
+			h.clock.Advance(2300 * time.Millisecond)
+			cancel()
+			if err := <-result; !errors.Is(err, context.Canceled) {
+				t.Fatalf("prepare returned %v", err)
+			}
+			select {
+			case ev := <-attempts:
+				p := ev.Session
+				if p.Key != movieKey || p.TitleName == "" || p.Experience == nil ||
+					p.Experience.AttemptMS == nil || *p.Experience.AttemptMS != 2300 || ev.Error != context.Canceled.Error() {
+					t.Fatalf("attempt = %+v, experience = %+v", ev, p.Experience)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("no failed attempt event")
+			}
+		})
 	}
 }

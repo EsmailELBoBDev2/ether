@@ -29,6 +29,7 @@ import {
   pct,
   reasonPhrase,
   startTone,
+  startupOutcomes,
   type Tone,
 } from "./experience-format";
 import type { ExperienceMetrics, ExperiencePlay, ExperienceViewer } from "./types";
@@ -205,6 +206,7 @@ export function Fact({
 
 /** The four headline measures plus quality, decisions and endings, compactly. */
 export function MetricFacts({ m, wide = false }: { m: ExperienceMetrics; wide?: boolean }) {
+  const starts = startupOutcomes(m);
   const direct = directShare(m);
   const total = m.decisions.directplay + m.decisions.copy + m.decisions.transcode;
   return (
@@ -238,12 +240,14 @@ export function MetricFacts({ m, wide = false }: { m: ExperienceMetrics; wide?: 
       <Fact
         label={t("Failed starts")}
         hint={
-          m.measuredPlays ? tn(m.measuredPlays, "of {count} play", "of {count} plays") : undefined
+          m.measuredPlays && !m.preSessionFailures
+            ? tn(m.measuredPlays, "of {count} play", "of {count} plays")
+            : undefined
         }
       >
         <ToneValue
-          value={m.measuredPlays ? String(m.failedStarts) : DASH}
-          tone={failedTone(m.failedStarts, m.measuredPlays)}
+          value={starts ? String(m.failedStarts) : DASH}
+          tone={failedTone(m.failedStarts, starts)}
         />
       </Fact>
       <Fact

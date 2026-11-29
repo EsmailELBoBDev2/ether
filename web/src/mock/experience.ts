@@ -243,6 +243,7 @@ function metrics(plays: MockPlay[]): ExperienceMetrics {
     bufferMs: measured.reduce((n, p) => n + (p.bufferMs ?? 0), 0),
     measuredWatchedMs,
     failedStarts: failed.length,
+    preSessionFailures: 0,
     failedReasons: [...reasons]
       .map(([reason, count]) => ({ reason, count }))
       .sort((a, b) => b.count - a.count)

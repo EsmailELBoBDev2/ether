@@ -1,6 +1,7 @@
 package plex
 
 import (
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"net/http"
@@ -97,7 +98,9 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 				}
 			}
 			r.Get(pattern, handler)
-			r.Head(pattern, handler)
+			r.Head(pattern, func(w http.ResponseWriter, r *http.Request) {
+				handler(w, r.WithContext(frontend.WithPlaybackProbe(r.Context())))
+			})
 		}
 		any := func(pattern string, h http.HandlerFunc) {
 			if observe != nil {

@@ -116,9 +116,9 @@ func TestViewingStartUsesPauseFromFirstPicture(t *testing.T) {
 	}
 }
 
-func TestRefusedAttemptRetriesWriteOneFailedViewing(t *testing.T) {
+func TestRefusedAttemptRetriesStaySeparateFromPlayback(t *testing.T) {
 	db := store.OpenTest(t)
-	now := time.Unix(100, 0)
+	now := time.Unix(1000, 0)
 	svc := New(db, Options{Now: func() time.Time { return now }})
 	t.Cleanup(func() { _ = svc.Close(context.Background()) })
 	for i, id := range []string{"decision", "part"} {
@@ -135,8 +135,46 @@ func TestRefusedAttemptRetriesWriteOneFailedViewing(t *testing.T) {
 	}
 	var elapsed, ended int64
 	var failure string
-	if err := db.QueryRow("SELECT attempt_ms, ended, error FROM stats_plays WHERE played=1 AND pictured=0 AND start_failed=1").Scan(&elapsed, &ended, &failure); err != nil ||
+	if err := db.QueryRow("SELECT attempt_ms, ended, error FROM stats_plays WHERE measured=0 AND played=0 AND pictured=0 AND start_failed=1").Scan(&elapsed, &ended, &failure); err != nil ||
 		elapsed != 53 || ended == 0 || failure != "Forbidden" {
 		t.Fatalf("attempt: %d ms, ended %d, failure %q, query error %v", elapsed, ended, failure, err)
 	}
+	ctx := t.Context()
+	now = now.Add(3 * time.Minute)
+	start := now
+	now = start.Add(1200 * time.Millisecond)
+	played := &core.PlaySession{
+		ID: "played", UserID: 1, Key: 5, ClientID: "plex-device", StartedAt: start, BytesServed: viewingMinBytes, Origin: "Usenet",
+		Experience: &core.PlayExperience{Requested: true, RequestedAt: start, Pictured: true, PicturedAt: now},
+	}
+	if err := svc.Record(ctx, played, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	history, err := svc.History(ctx, time.Unix(0, 0), now.Add(time.Second), 1, 10)
+	if err != nil || len(history) != 2 || history[0].ID != played.ID || history[0].Error != "" || history[1].Error != "Forbidden" {
+		t.Fatalf("history = %+v, err %v", history, err)
+	}
+	viewer, err := svc.ExperienceForViewer(ctx, 1, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := viewer.Metrics
+	if m.Plays != 1 || m.MeasuredPlays != 1 || m.FailedStarts != 1 || m.PreSessionFailures != 1 ||
+		len(viewer.Plays) != 1 || viewer.Plays[0].AttemptMS != nil || viewer.Plays[0].StartMS == nil || *viewer.Plays[0].StartMS != 1200 {
+		t.Fatalf("viewer experience = %+v, recent plays = %+v", m, viewer.Plays)
+	}
+	overview, err := svc.Experience(ctx, 7)
+	if err != nil || overview.Household.Plays != 1 || overview.Household.FailedStarts != 1 {
+		t.Fatalf("household experience = %+v, err %v", overview.Household, err)
+	}
+	detail, err := svc.PlayByID(ctx, history[1].ID)
+	if err != nil || detail["measured"] != false || detail["failed"] != true || detail["attemptMs"] != float64(53) {
+		t.Fatalf("attempt detail = %+v, err %v", detail, err)
+	}
+	sources, err := svc.SourceHistoryFor(ctx, 1)
+	if err != nil || len(sources.Plays) != 1 || len(sources.Hours) != 1 ||
+		sources.Plays[0].Plays != 1 || sources.Plays[0].Failed != 0 || sources.Hours[0].Plays != 1 || sources.Hours[0].Failed != 0 {
+		t.Fatalf("source history daily = %+v, hourly = %+v, err %v", sources.Plays, sources.Hours, err)
+	}
+
 }

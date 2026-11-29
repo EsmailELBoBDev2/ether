@@ -1144,10 +1144,11 @@ const savedSecret = "Saved"
 
 // SettingsSchema returns the resolved settings schema for a plugin.
 func (m *Manager) SettingsSchema(ctx context.Context, id string) (json.RawMessage, error) {
-	if _, err := m.store.record(ctx, id); err != nil {
+	rec, err := m.store.record(ctx, id)
+	if err != nil {
 		return nil, err
 	}
-	row, err := m.store.settings(ctx, id)
+	row, err := m.ownerSettings(ctx, rec)
 	if err != nil {
 		return nil, err
 	}
@@ -1172,7 +1173,7 @@ func (m *Manager) GetSettings(ctx context.Context, id string) (map[string]any, j
 	if err != nil {
 		return nil, nil, err
 	}
-	row, err := m.store.settings(ctx, id)
+	row, err := m.ownerSettings(ctx, rec)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1188,6 +1189,9 @@ func (m *Manager) GetSettings(ctx context.Context, id string) (map[string]any, j
 // mergedSettings returns the full settings document (secrets opened) for
 // delivery to the plugin through /ether/configure. Never logged.
 func (m *Manager) mergedSettings(ctx context.Context, id string) (map[string]any, error) {
+	if m.settingsQuarantined(id) {
+		return nil, ErrDisabled
+	}
 	rec, err := m.store.record(ctx, id)
 	if err != nil {
 		return nil, err
@@ -1244,7 +1248,7 @@ func (m *Manager) Configure(ctx context.Context, id string, incoming map[string]
 	if err != nil {
 		return nil, err
 	}
-	row, err := m.store.settings(ctx, id)
+	row, err := m.ownerSettings(ctx, r)
 	if err != nil {
 		return nil, err
 	}
@@ -1267,6 +1271,11 @@ func (m *Manager) Configure(ctx context.Context, id string, incoming map[string]
 	}
 	for k := range row.Secrets {
 		_ = m.store.deleteDerivedSecret(ctx, id, k)
+	}
+	if m.settingsQuarantined(id) {
+		m.settingsQuarantine.Delete(id)
+		m.syncDescriptors(ctx, r)
+		m.broadcast(ctx)
 	}
 	// Deliver to the plugin. No runtime yet (WS8) is not an error: the
 	// settings are stored and will be delivered on first start.
@@ -1415,6 +1424,9 @@ func (m *Manager) Options(ctx context.Context, id, field string, query ...map[st
 // A failing call feeds the failure policy through Call already; a plugin
 // reporting attention or error is recorded without counting as a crash.
 func (m *Manager) CheckHealth(ctx context.Context, id string) (Health, error) {
+	if m.settingsQuarantined(id) {
+		return m.HealthOf(ctx, id)
+	}
 	if m.stremioOnly(ctx, id) {
 		if err := m.stremioProbe(ctx, id); err == nil {
 			m.recordOK(ctx, id)

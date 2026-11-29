@@ -37,6 +37,9 @@ func (h *host) requireWritableToolContext(ctx context.Context) error {
 }
 
 func (h *host) record(ctx context.Context) (Record, Grants, error) {
+	if h.m.settingsQuarantined(h.plugin) {
+		return Record{}, Grants{}, ErrDisabled
+	}
 	return h.m.store.hostAccess(ctx, h.plugin)
 }
 

@@ -10023,6 +10023,7 @@ func ToolName(plugin, name string) string {
 // syncDescriptors replaces a plugin's registry descriptors and tools to
 // match its record: none while disabled.
 func (m *Manager) syncDescriptors(ctx context.Context, r Record) {
+	r = m.effectiveRecord(r)
 	if !r.Enabled {
 		m.deps.OnAirContent.RemovePlugin(r.ID)
 	} else {
@@ -11257,6 +11258,13 @@ func (m *Manager) runOnce(ctx context.Context, lastHealth map[string]time.Time) 
 		return
 	}
 	now := m.now()
+	for i, r := range recs {
+		if migrated, ok := m.retryPluginSettings(ctx, r.ID, true); ok {
+			r = migrated
+			m.syncDescriptors(ctx, r)
+		}
+		recs[i] = m.effectiveRecord(r)
+	}
 	m.refreshOnAir(ctx, recs, now)
 	for _, r := range recs {
 		if r.Enabled && r.Manifest.IsStremioOnly() && r.SourceKind == "url" && m.isLeader() {
@@ -12386,6 +12394,9 @@ func (h *host) requireWritableToolContext(ctx context.Context) error {
 
 ``````
 func (h *host) record(ctx context.Context) (Record, Grants, error) {
+	if h.m.settingsQuarantined(h.plugin) {
+		return Record{}, Grants{}, ErrDisabled
+	}
 	return h.m.store.hostAccess(ctx, h.plugin)
 }
 ``````
@@ -37084,15 +37095,45 @@ func (in *jsInstance) closeInstance() {
 }
 ``````
 
-## Source: internal/plugins/wasm/js.go#*jsInstance.checkPendingJobs
+## Source: internal/plugins/wasm/js.go#*jsInstance.finishJSCall
 
 ``````
-// checkPendingJobs runs before the call context is cleared. A timed-out
-// runtime may already be closed, so leave it marked for disposal.
-func (in *jsInstance) checkPendingJobs(ctx context.Context, callErr *Error) {
+// finishJSCall checks for queued work before clearing the call context.
+func (in *jsInstance) finishJSCall(ctx context.Context, cs *callState, callErr **Error, clearResult func()) {
+	defer func() {
+		in.cs = nil
+		in.swap.reset()
+	}()
 	in.pendingJobs = true
-	if ctx.Err() == nil && (callErr == nil || !callErr.Trap) {
-		in.pendingJobs = in.qc.HasPendingJobs()
+	if r := recover(); r != nil {
+		clearResult()
+		*callErr = jsPanicError(ctx, cs, r)
+		return
+	}
+	if ctx.Err() != nil || (*callErr != nil && (*callErr).Trap) {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			clearResult()
+			*callErr = jsPanicError(ctx, cs, r)
+		}
+	}()
+	in.pendingJobs = in.qc.HasPendingJobs()
+}
+``````
+
+## Source: internal/plugins/wasm/js.go#jsPanicError
+
+``````
+func jsPanicError(ctx context.Context, cs *callState, r any) *Error {
+	switch ctx.Err() {
+	case context.DeadlineExceeded:
+		return &Error{Status: StatusTimeout, Message: cs.timeoutMessage(), Trap: true}
+	case context.Canceled:
+		return &Error{Status: StatusError, Message: context.Canceled.Error(), Err: context.Canceled, Trap: true}
+	default:
+		return &Error{Status: StatusError, Message: fmt.Sprintf("%v", r), Trap: true}
 	}
 }
 ``````
@@ -37108,23 +37149,7 @@ func (in *jsInstance) jsCall(ctx context.Context, cs *callState, fn func() (*qjs
 	}
 	in.cs = cs
 	in.swap.set(ctx)
-	defer func() {
-		in.cs = nil
-		in.swap.reset()
-		if r := recover(); r != nil {
-			val = nil
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				callErr = &Error{Status: StatusTimeout, Message: cs.timeoutMessage(), Trap: true}
-				return
-			}
-			if errors.Is(ctx.Err(), context.Canceled) {
-				callErr = &Error{Status: StatusError, Message: context.Canceled.Error(), Err: context.Canceled, Trap: true}
-				return
-			}
-			callErr = &Error{Status: StatusError, Message: fmt.Sprintf("%v", r), Trap: true}
-		}
-	}()
-	defer func() { in.checkPendingJobs(ctx, callErr) }()
+	defer in.finishJSCall(ctx, cs, &callErr, func() { val = nil })
 	v, err := fn()
 	if err != nil {
 		return nil, classifyJSError(ctx, cs, err)
@@ -37178,23 +37203,7 @@ func (in *jsInstance) handle(ctx context.Context, cs *callState, reqJSON []byte)
 	}
 	in.cs = cs
 	in.swap.set(ctx)
-	defer func() {
-		in.cs = nil
-		in.swap.reset()
-		if r := recover(); r != nil {
-			out = nil
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				callErr = &Error{Status: StatusTimeout, Message: cs.timeoutMessage(), Trap: true}
-				return
-			}
-			if errors.Is(ctx.Err(), context.Canceled) {
-				callErr = &Error{Status: StatusError, Message: context.Canceled.Error(), Err: context.Canceled, Trap: true}
-				return
-			}
-			callErr = &Error{Status: StatusError, Message: fmt.Sprintf("%v", r), Trap: true}
-		}
-	}()
-	defer func() { in.checkPendingJobs(ctx, callErr) }()
+	defer in.finishJSCall(ctx, cs, &callErr, func() { out = nil })
 	g := in.qc.Global()
 	fn := in.globalFn("__ether_dispatch_handle")
 	reqVal := in.qc.NewString(string(reqJSON))
@@ -51651,12 +51660,12 @@ Pluto determines the actual lineup from the server's public IP; the region setti
 
 ``````
 {
-  "id": "tv.ether.examples.pluto", "version": "1.0.3", "name": "Pluto TV", "description": "Live channels and guide from Pluto TV.",
+  "id": "tv.ether.examples.pluto", "version": "1.0.4", "name": "Pluto TV", "description": "Live channels and guide from Pluto TV.",
   "types": ["tv"], "resources": ["stream"],
   "ether": {
     "protocol": 1, "kind": "livetv_source", "capabilities": ["livetv_channels"],
     "summary": "$t:summary", "icon": "assets/icon.svg", "runtime": {"kind":"hosted", "entry":"plugin.ts"},
-    "permissions": {"network":["*.pluto.tv","siloh-ns1.plutotv.net"]},
+    "permissions": {"network":["*.pluto.tv","*.plutotv.net"]},
     "strings": {"en":"i18n/en.json", "fr":"i18n/fr.json"},
     "settings": {"fields":[{"key":"region", "kind":"select", "label":"$t:region", "hint":"$t:regionHint", "default":"auto", "options":[{"value":"auto","label":"$t:auto"},{"value":"us","label":"United States"},{"value":"ca","label":"Canada"},{"value":"gb","label":"United Kingdom"}]}]},
     "contributes": {"channels":{"refresh":"1h","test":true}}

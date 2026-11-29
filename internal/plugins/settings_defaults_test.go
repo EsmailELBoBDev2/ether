@@ -109,23 +109,26 @@ func TestConfigureAndMigrateSchemaSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.m.store.sealer = failingSettingsSealer{sealer}
-	if err := env.m.Start(ctx); !errors.Is(err, errTestSettingsSeal) {
-		t.Fatal("startup should return the migration error", err)
+	if err := env.m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.m.mergedSettings(ctx, rec.ID); !errors.Is(err, ErrDisabled) {
+		t.Fatal("migration failure did not quarantine settings", err)
 	}
 	after, err := env.m.store.readSettings(ctx, rec.ID)
 	if err != nil || before != after {
 		t.Fatal("failed migration changed stored settings", err)
 	}
 	env.m.store.sealer = sealer
-	if err := env.m.Start(ctx); err != nil {
-		t.Fatal(err)
+	if _, ok := env.m.retryPluginSettings(ctx, rec.ID, true); !ok {
+		t.Fatal("migration did not recover")
 	}
 	check("old-token", "old-password")
 	first, err := env.m.store.readSettings(ctx, rec.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := env.m.Start(ctx); err != nil {
+	if err := env.m.store.migrateSettingsSecrets(ctx, rec); err != nil {
 		t.Fatal(err)
 	}
 	second, err := env.m.store.readSettings(ctx, rec.ID)

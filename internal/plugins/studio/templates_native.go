@@ -8,7 +8,7 @@ import "github.com/braedonsaunders/ether/internal/plugins"
 func templateChannels() Template {
 	manifest := map[string]any{
 		"id":          "community.studio.channels",
-		"version":     "0.1.1",
+		"version":     "0.1.2",
 		"name":        "Free live channels",
 		"description": "Free ad-supported live channels from Pluto TV in the Live TV guide.",
 		"types":       []string{"tv"},
@@ -22,7 +22,7 @@ func templateChannels() Template {
 			"license":      "MIT",
 			"runtime":      map[string]any{"kind": "hosted", "entry": "src/plugin.ts"},
 			"permissions": map[string]any{
-				"network": []string{"*.pluto.tv", "siloh-ns1.plutotv.net"},
+				"network": []string{"*.pluto.tv", "*.plutotv.net"},
 			},
 			"settings": map[string]any{"$ref": "settings.schema.json"},
 			"strings":  map[string]any{"en": "i18n/en.json"},

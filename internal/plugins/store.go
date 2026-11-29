@@ -695,8 +695,8 @@ func (s *storage) migrateSettingsSecrets(ctx context.Context, rec Record) error 
 			return err
 		}
 		row, err := doc.decode()
-		if err != nil {
-			return err
+		if err != nil || (doc.schema != "" && !json.Valid([]byte(doc.schema))) {
+			return errInvalidStoredSettings
 		}
 		changed, err := s.sealSettings(rec, row)
 		if err != nil || !changed {

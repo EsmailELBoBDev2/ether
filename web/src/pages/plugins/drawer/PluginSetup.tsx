@@ -19,6 +19,7 @@ import {
 import { RuntimeLimitsEditor } from "../RuntimeLimitsEditor";
 import { usePluginOptions } from "../options";
 import { AddonSettings } from "./AddonSettings";
+import { settingsQuarantineReason } from "./health";
 import {
   buildGrantItems,
   mapApiFieldErrors,
@@ -171,6 +172,12 @@ export function PluginSetup({
 
   const groups = schemaToFieldGroups(schema, draft, options, viewers);
   const hasSettings = groups.length > 0;
+  const quarantined = detail.healthDetail.reason === settingsQuarantineReason;
+  const saveButton = (
+    <Button type="button" size="sm" disabled={saving} onClick={() => void save()}>
+      {saving ? t("Saving…") : t("Save settings")}
+    </Button>
+  );
   const grants = detail.permissions.grants ?? {};
   const revoked = new Set(grants.revoked ?? []);
   const grantItems = buildGrantItems(detail).filter((g) => g.revocable);
@@ -209,7 +216,7 @@ export function PluginSetup({
           }}
         />
       ) : null}
-      {!loaded || (detail.host && !hasSettings) ? null : hasSettings ? (
+      {!loaded || (detail.host && !hasSettings && !quarantined) ? null : hasSettings ? (
         <SchemaGroups
           groups={groups}
           value={draft}
@@ -219,13 +226,15 @@ export function PluginSetup({
           searchOptions={searchOptions}
           footer={
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
-              <TestButton state={test} onTest={() => void runTest()} />
-              <Button type="button" size="sm" disabled={saving} onClick={() => void save()}>
-                {saving ? t("Saving…") : t("Save settings")}
-              </Button>
+              {!quarantined && <TestButton state={test} onTest={() => void runTest()} />}
+              {saveButton}
             </div>
           }
         />
+      ) : quarantined ? (
+        <Section title={t("Settings")} footer={saveButton}>
+          {null}
+        </Section>
       ) : (
         <Section
           title={t("Settings")}

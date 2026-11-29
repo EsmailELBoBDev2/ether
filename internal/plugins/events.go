@@ -580,6 +580,13 @@ func (m *Manager) runOnce(ctx context.Context, lastHealth map[string]time.Time) 
 		return
 	}
 	now := m.now()
+	for i, r := range recs {
+		if migrated, ok := m.retryPluginSettings(ctx, r.ID, true); ok {
+			r = migrated
+			m.syncDescriptors(ctx, r)
+		}
+		recs[i] = m.effectiveRecord(r)
+	}
 	m.refreshOnAir(ctx, recs, now)
 	for _, r := range recs {
 		if r.Enabled && r.Manifest.IsStremioOnly() && r.SourceKind == "url" && m.isLeader() {

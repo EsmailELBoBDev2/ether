@@ -915,12 +915,38 @@ func (in *jsInstance) closeInstance() {
 	in.rt.Close()
 }
 
-// checkPendingJobs runs before the call context is cleared. A timed-out
-// runtime may already be closed, so leave it marked for disposal.
-func (in *jsInstance) checkPendingJobs(ctx context.Context, callErr *Error) {
+// finishJSCall checks for queued work before clearing the call context.
+func (in *jsInstance) finishJSCall(ctx context.Context, cs *callState, callErr **Error, clearResult func()) {
+	defer func() {
+		in.cs = nil
+		in.swap.reset()
+	}()
 	in.pendingJobs = true
-	if ctx.Err() == nil && (callErr == nil || !callErr.Trap) {
-		in.pendingJobs = in.qc.HasPendingJobs()
+	if r := recover(); r != nil {
+		clearResult()
+		*callErr = jsPanicError(ctx, cs, r)
+		return
+	}
+	if ctx.Err() != nil || (*callErr != nil && (*callErr).Trap) {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			clearResult()
+			*callErr = jsPanicError(ctx, cs, r)
+		}
+	}()
+	in.pendingJobs = in.qc.HasPendingJobs()
+}
+
+func jsPanicError(ctx context.Context, cs *callState, r any) *Error {
+	switch ctx.Err() {
+	case context.DeadlineExceeded:
+		return &Error{Status: StatusTimeout, Message: cs.timeoutMessage(), Trap: true}
+	case context.Canceled:
+		return &Error{Status: StatusError, Message: context.Canceled.Error(), Err: context.Canceled, Trap: true}
+	default:
+		return &Error{Status: StatusError, Message: fmt.Sprintf("%v", r), Trap: true}
 	}
 }
 
@@ -932,23 +958,7 @@ func (in *jsInstance) jsCall(ctx context.Context, cs *callState, fn func() (*qjs
 	}
 	in.cs = cs
 	in.swap.set(ctx)
-	defer func() {
-		in.cs = nil
-		in.swap.reset()
-		if r := recover(); r != nil {
-			val = nil
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				callErr = &Error{Status: StatusTimeout, Message: cs.timeoutMessage(), Trap: true}
-				return
-			}
-			if errors.Is(ctx.Err(), context.Canceled) {
-				callErr = &Error{Status: StatusError, Message: context.Canceled.Error(), Err: context.Canceled, Trap: true}
-				return
-			}
-			callErr = &Error{Status: StatusError, Message: fmt.Sprintf("%v", r), Trap: true}
-		}
-	}()
-	defer func() { in.checkPendingJobs(ctx, callErr) }()
+	defer in.finishJSCall(ctx, cs, &callErr, func() { val = nil })
 	v, err := fn()
 	if err != nil {
 		return nil, classifyJSError(ctx, cs, err)
@@ -990,23 +1000,7 @@ func (in *jsInstance) handle(ctx context.Context, cs *callState, reqJSON []byte)
 	}
 	in.cs = cs
 	in.swap.set(ctx)
-	defer func() {
-		in.cs = nil
-		in.swap.reset()
-		if r := recover(); r != nil {
-			out = nil
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				callErr = &Error{Status: StatusTimeout, Message: cs.timeoutMessage(), Trap: true}
-				return
-			}
-			if errors.Is(ctx.Err(), context.Canceled) {
-				callErr = &Error{Status: StatusError, Message: context.Canceled.Error(), Err: context.Canceled, Trap: true}
-				return
-			}
-			callErr = &Error{Status: StatusError, Message: fmt.Sprintf("%v", r), Trap: true}
-		}
-	}()
-	defer func() { in.checkPendingJobs(ctx, callErr) }()
+	defer in.finishJSCall(ctx, cs, &callErr, func() { out = nil })
 	g := in.qc.Global()
 	fn := in.globalFn("__ether_dispatch_handle")
 	reqVal := in.qc.NewString(string(reqJSON))

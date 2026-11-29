@@ -11,7 +11,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins/pkgdigest"
 	"github.com/braedonsaunders/ether/internal/stremio"
 	"io"
-	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -845,13 +844,20 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	if err != nil {
 		return Record{}, err
 	}
-	if opts.Settings != nil {
-		row.Settings = maps.Clone(opts.Settings)
+	if existing {
+		if _, err := m.store.sealSettings(cur, row); err != nil {
+			return Record{}, err
+		}
 	}
 	row.Strings = p.resolvedStrings
 	row.Schema = p.resolvedSettings
 	if _, err := m.store.sealSettings(r, row); err != nil {
 		return Record{}, err
+	}
+	if opts.Settings != nil {
+		if err := m.store.applySettings(r, &row, opts.Settings); err != nil {
+			return Record{}, err
+		}
 	}
 	if err := m.store.putSettings(ctx, man.ID, row); err != nil {
 		return Record{}, err
@@ -1201,6 +1207,32 @@ func (m *Manager) mergedSettings(ctx context.Context, id string) (map[string]any
 	return out, nil
 }
 
+// applySettings replaces the public document and updates explicitly supplied credentials.
+func (s *storage) applySettings(rec Record, row *settingsRow, incoming map[string]any) error {
+	secretNames := secretFieldNames(row.Schema, settingsSecrets(rec))
+	row.Settings = make(map[string]any, len(incoming))
+	for name, value := range incoming {
+		if !secretNames[name] {
+			row.Settings[name] = value
+			continue
+		}
+		plain, _ := value.(string)
+		switch plain {
+		case savedSecret:
+			continue
+		case "":
+			delete(row.Secrets, name)
+		default:
+			sealed, err := s.sealSecret(rec.ID, name, plain)
+			if err != nil {
+				return err
+			}
+			row.Secrets[name] = sealed
+		}
+	}
+	return nil
+}
+
 // Configure validates incoming settings against the schema, stores them
 // (secrets sealed per plugin; a "Saved" value keeps the stored secret),
 // then calls the plugin's /ether/configure and surfaces its field errors.
@@ -1224,39 +1256,16 @@ func (m *Manager) Configure(ctx context.Context, id string, incoming map[string]
 	if err := validateSettingsValues(row.Schema, incoming); err != nil {
 		return nil, err
 	}
-	secretNames := secretFieldNames(row.Schema, settingsSecrets(r))
 	if _, err := m.store.sealSettings(r, row); err != nil {
 		return nil, err
 	}
-	settings := map[string]any{}
-	secrets := map[string]string{}
-	for k, v := range row.Secrets {
-		secrets[k] = v
+	if err := m.store.applySettings(r, &row, incoming); err != nil {
+		return nil, err
 	}
-	for k, v := range incoming {
-		if secretNames[k] {
-			s, _ := v.(string)
-			if s == savedSecret {
-				continue
-			}
-			sealed, err := m.store.sealSecret(id, k, s)
-			if err != nil {
-				return nil, err
-			}
-			if s == "" {
-				delete(secrets, k)
-			} else {
-				secrets[k] = sealed
-			}
-			continue
-		}
-		settings[k] = v
-	}
-	row.Settings, row.Secrets = settings, secrets
 	if err := m.store.putSettings(ctx, id, row); err != nil {
 		return nil, err
 	}
-	for k := range secrets {
+	for k := range row.Secrets {
 		_ = m.store.deleteDerivedSecret(ctx, id, k)
 	}
 	// Deliver to the plugin. No runtime yet (WS8) is not an error: the

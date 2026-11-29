@@ -306,8 +306,10 @@ func (m *Manager) Start(ctx context.Context) error {
 	}
 	for _, r := range recs {
 		if err := m.store.migrateSettingsSecrets(ctx, r); err != nil {
-			m.log.Warn("could not migrate plugin settings", "plugin", r.ID, "err", err)
+			return fmt.Errorf("plugins: migrate settings for %s: %w", r.ID, err)
 		}
+	}
+	for _, r := range recs {
 		m.syncDescriptors(ctx, r)
 	}
 	m.mu.Lock()

@@ -656,11 +656,40 @@ func (s *storage) sealSettings(rec Record, row settingsRow) (bool, error) {
 		delete(row.Settings, name)
 		changed = true
 	}
+	if s.sealer != nil {
+		for name, stored := range row.Secrets {
+			if stored == "" || config.IsSealed(stored) {
+				continue
+			}
+			sealed, err := s.sealSecret(rec.ID, name, stored)
+			if err != nil {
+				return false, err
+			}
+			row.Secrets[name] = sealed
+			changed = true
+		}
+	}
 	return changed, nil
 }
 
 func (s *storage) migrateSettingsSecrets(ctx context.Context, rec Record) error {
-	for {
+	if s.sealer == nil {
+		return nil
+	}
+	const maxAttempts = 8
+	for attempt := range maxAttempts {
+		if attempt > 0 {
+			timer := time.NewTimer(time.Duration(attempt) * 10 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		doc, err := s.readSettings(ctx, rec.ID)
 		if err != nil {
 			return err
@@ -696,6 +725,7 @@ func (s *storage) migrateSettingsSecrets(ctx context.Context, rec Record) error 
 			return nil
 		}
 	}
+	return errors.New("settings changed during credential migration")
 }
 
 // sealContext binds a secret to its plugin: no other plugin can open it.

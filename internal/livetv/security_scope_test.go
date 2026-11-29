@@ -164,7 +164,7 @@ func TestPluginPlaybackChecksRedirectsAndResources(t *testing.T) {
 				if res != nil {
 					res.Body.Close()
 				}
-				if !errors.Is(err, errStreamDestination) {
+				if !errors.Is(err, errStreamDestination) || Diagnose("test", err).Code != "plugin_network_denied" {
 					t.Fatalf("fetch %q: %v", raw, err)
 				}
 			}

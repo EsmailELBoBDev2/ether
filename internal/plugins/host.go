@@ -291,24 +291,55 @@ func (m *Manager) AllowNetworkHost(ctx context.Context, pluginID, hostName strin
 	return false
 }
 
-// AuthorizeLiveStreamURL checks current grants and selects guarded egress
-// for native plugins. Plain Stremio add-ons use their existing playback path.
+type liveStreamNetworkError struct {
+	Host string
+}
+
+func (e *liveStreamNetworkError) BlockedHost() string { return e.Host }
+func (e *liveStreamNetworkError) Error() string       { return ErrPermissionDenied.Error() }
+func (e *liveStreamNetworkError) Unwrap() error       { return ErrPermissionDenied }
+
+// AuthorizeLiveStreamURL checks current grants for each plugin playback request.
 func (m *Manager) AuthorizeLiveStreamURL(ctx context.Context, pluginID string, u *url.URL) (context.Context, bool, error) {
 	h := &host{m: m, plugin: pluginID}
 	r, g, err := h.record(ctx)
 	if err != nil {
 		return ctx, false, err
 	}
-	if r.Manifest.SpeaksStremio() {
-		return ctx, false, nil
-	}
-	if u == nil || u.User != nil || r.Manifest.Ether == nil ||
-		m.CheckIndexerNetwork(u.Hostname()) != nil || g.revoked("network") ||
-		!(networkAllowedURL(r.Manifest.Ether.Permissions.Network, u) || g.allowsLocalURL(u) ||
-			(DeclaresOperatorHosts(r.Manifest) && g.allowsOperatorURL(u))) {
+	if u == nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+		m.CheckIndexerNetwork(u.Hostname()) != nil {
 		return ctx, false, ErrPermissionDenied
 	}
-	return safefetch.WithTrustedHosts(ctx, trustedFetchHosts(r.Manifest, g)), true, nil
+	blocked := &liveStreamNetworkError{Host: u.Hostname()}
+	if g.revoked("network") {
+		h.noteDenied("network")
+		return ctx, false, blocked
+	}
+	ctx = safefetch.WithTrustedOriginFor(ctx, "", u.String())
+	if r.Manifest.IsStremioOnly() {
+		if r.SourceKind != "url" || r.SourceURL == "" {
+			return ctx, false, ErrPermissionDenied
+		}
+		ctx = safefetch.WithTrustedHosts(ctx, nil)
+		if g.LAN {
+			ctx = safefetch.WithTrustedOriginFor(ctx, r.SourceURL, u.String())
+		}
+		return ctx, true, nil
+	}
+	operator := DeclaresOperatorHosts(r.Manifest)
+	if networkAllowedURL(r.Manifest.Ether.Permissions.Network, u) || g.allowsLocalURL(u) ||
+		(operator && g.allowsOperatorURL(u)) {
+		return safefetch.WithTrustedHosts(ctx, trustedFetchHosts(r.Manifest, g)), true, nil
+	}
+	switch {
+	case operator:
+		m.noteBlockedOperatorHost(ctx, pluginID, urlHostPortDisplay(u))
+	case IsLocalNetworkHost(u.Hostname()):
+		m.noteBlockedLocalHost(ctx, pluginID, urlHostPortDisplay(u))
+	default:
+		h.noteDenied("network")
+	}
+	return ctx, false, blocked
 }
 
 // hostAllowed matches a host against the manifest network list.

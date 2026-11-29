@@ -116,7 +116,7 @@ func (s *Service) upstreamWithHeaders(ctx context.Context, raw string, r *http.R
 			res.Body.Close()
 		}
 		if errors.Is(err, errStreamDestination) {
-			return nil, errStreamDestination
+			return nil, Diagnose("upstream_headers", err)
 		}
 		last = err
 		if last == nil {

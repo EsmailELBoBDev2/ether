@@ -340,7 +340,7 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 				i.failFor(w, v, e, r)
 				return
 			}
-			detail := frontend.DiagnoseLiveTV("tune", e)
+			detail := frontend.DiagnoseLiveTV("tune", e, r.Header.Get("Accept-Language"))
 			send(w, 503, object{"error": object{"class": "source", "code": detail.Code, "message": detail.Message, "retry": object{"allowed": false}}})
 		} else {
 			i.failFor(w, v, e, r)

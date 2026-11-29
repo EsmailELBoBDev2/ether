@@ -12601,7 +12601,7 @@ func (h *host) SecretSet(ctx context.Context, name, value string, ttlSec int64) 
 	if err != nil {
 		return err
 	}
-	if secretFieldNames(row.Schema)[name] || row.Secrets[name] != "" {
+	if secretFieldNames(row.Schema, nil)[name] || row.Secrets[name] != "" {
 		return fmt.Errorf("%w: secret %s is owner-configured and cannot be modified by the plugin", ErrPermissionDenied, name)
 	}
 	if value == "" {
@@ -12648,7 +12648,7 @@ func (h *host) SecretDelete(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if secretFieldNames(row.Schema)[name] || row.Secrets[name] != "" {
+	if secretFieldNames(row.Schema, nil)[name] || row.Secrets[name] != "" {
 		return fmt.Errorf("%w: secret %s is owner-configured and cannot be modified by the plugin", ErrPermissionDenied, name)
 	}
 	return h.m.store.deleteDerivedSecret(ctx, h.plugin, name)
@@ -12706,6 +12706,85 @@ func (m *Manager) AllowNetworkHost(ctx context.Context, pluginID, hostName strin
 	}
 	h.noteDenied("network")
 	return false
+}
+``````
+
+## Source: internal/plugins/host.go#liveStreamNetworkError.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: internal/plugins/host.go#liveStreamNetworkError
+
+``````
+type liveStreamNetworkError struct {
+	Host string
+}
+``````
+
+## Source: internal/plugins/host.go#*liveStreamNetworkError.BlockedHost
+
+``````
+func (e *liveStreamNetworkError) BlockedHost() string { return e.Host }
+``````
+
+## Source: internal/plugins/host.go#*liveStreamNetworkError.Error
+
+``````
+func (e *liveStreamNetworkError) Error() string       { return ErrPermissionDenied.Error() }
+``````
+
+## Source: internal/plugins/host.go#*liveStreamNetworkError.Unwrap
+
+``````
+func (e *liveStreamNetworkError) Unwrap() error       { return ErrPermissionDenied }
+``````
+
+## Source: internal/plugins/host.go#*Manager.AuthorizeLiveStreamURL
+
+``````
+// AuthorizeLiveStreamURL checks current grants for each plugin playback request.
+func (m *Manager) AuthorizeLiveStreamURL(ctx context.Context, pluginID string, u *url.URL) (context.Context, bool, error) {
+	h := &host{m: m, plugin: pluginID}
+	r, g, err := h.record(ctx)
+	if err != nil {
+		return ctx, false, err
+	}
+	if u == nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+		m.CheckIndexerNetwork(u.Hostname()) != nil {
+		return ctx, false, ErrPermissionDenied
+	}
+	blocked := &liveStreamNetworkError{Host: u.Hostname()}
+	if g.revoked("network") {
+		h.noteDenied("network")
+		return ctx, false, blocked
+	}
+	ctx = safefetch.WithTrustedOriginFor(ctx, "", u.String())
+	if r.Manifest.IsStremioOnly() {
+		if r.SourceKind != "url" || r.SourceURL == "" {
+			return ctx, false, ErrPermissionDenied
+		}
+		ctx = safefetch.WithTrustedHosts(ctx, nil)
+		if g.LAN {
+			ctx = safefetch.WithTrustedOriginFor(ctx, r.SourceURL, u.String())
+		}
+		return ctx, true, nil
+	}
+	operator := DeclaresOperatorHosts(r.Manifest)
+	if networkAllowedURL(r.Manifest.Ether.Permissions.Network, u) || g.allowsLocalURL(u) ||
+		(operator && g.allowsOperatorURL(u)) {
+		return safefetch.WithTrustedHosts(ctx, trustedFetchHosts(r.Manifest, g)), true, nil
+	}
+	switch {
+	case operator:
+		m.noteBlockedOperatorHost(ctx, pluginID, urlHostPortDisplay(u))
+	case IsLocalNetworkHost(u.Hostname()):
+		m.noteBlockedLocalHost(ctx, pluginID, urlHostPortDisplay(u))
+	default:
+		h.noteDenied("network")
+	}
+	return ctx, false, blocked
 }
 ``````
 
@@ -32706,18 +32785,10 @@ func (h *host) DataLimits(ctx context.Context) RuntimeLimits {
 // Explicit zero, false, empty and null values take precedence over defaults.
 // Studio uses the same secret field classifier as installed settings storage.
 func NonSecretSettings(settings map[string]any, schema json.RawMessage, declaredSecrets []string) map[string]any {
-	secretNames := secretFieldNames(schema)
-	for _, key := range declaredSecrets {
-		secretNames[key] = true
-	}
+	secretNames := secretFieldNames(schema, declaredSecrets)
 	out := make(map[string]any, len(settings))
 	var doc map[string]any
 	if json.Unmarshal(schema, &doc) == nil {
-		visitSettingsFields(doc, func(key string, field map[string]any) {
-			if field["kind"] == "secret" || field["type"] == "secret" {
-				secretNames[key] = true
-			}
-		})
 		visitSettingsFields(doc, func(key string, field map[string]any) {
 			if value, exists := field["default"]; exists && !secretNames[key] {
 				out[key] = value
@@ -32730,6 +32801,26 @@ func NonSecretSettings(settings map[string]any, schema json.RawMessage, declared
 		}
 	}
 	return out
+}
+``````
+
+## Source: internal/plugins/settings_public.go#secretFieldNames
+
+``````
+func secretFieldNames(schema json.RawMessage, declaredSecrets []string) map[string]bool {
+	names := make(map[string]bool, len(declaredSecrets))
+	for _, key := range declaredSecrets {
+		names[key] = true
+	}
+	var doc map[string]any
+	if json.Unmarshal(schema, &doc) == nil {
+		visitSettingsFields(doc, func(key string, field map[string]any) {
+			if field["kind"] == "secret" || field["type"] == "secret" {
+				names[key] = true
+			}
+		})
+	}
+	return names
 }
 ``````
 
@@ -36513,6 +36604,7 @@ type jsInstance struct {
 	instanceCaps caps
 	hot          bool
 	cs           *callState // set for the duration of one call
+	pendingJobs  bool
 }
 ``````
 
@@ -36923,13 +37015,17 @@ func newJSInstance(ctx context.Context, source string, lim *Limits, hot bool, lo
 	} else {
 		v.Free()
 	}
-	if v, err := qc.Eval("plugin.js", qjs.Code(source)); err != nil {
+	if v, err := qc.EvalScript("plugin.js", source); err != nil {
 		in.closeInstance()
 		return nil, &Error{Status: StatusError, Message: "load plugin: " + firstLine(err.Error()), Trap: false}
 	} else {
 		v.Free()
 	}
-	v, err := qc.Eval("ether-probe.js", qjs.Code(exportProbe))
+	if qc.HasPendingJobs() {
+		in.closeInstance()
+		return nil, pendingInitJobsError()
+	}
+	v, err := qc.EvalScript("ether-probe.js", exportProbe)
 	if err != nil {
 		in.closeInstance()
 		return nil, &Error{Status: StatusError, Message: "probe exports: " + err.Error(), Trap: true}
@@ -36945,8 +37041,20 @@ func newJSInstance(ctx context.Context, source string, lim *Limits, hot bool, lo
 		in.closeInstance()
 		return nil, &Error{Status: StatusError, Message: "probe exports: " + err.Error(), Trap: true}
 	}
+	if qc.HasPendingJobs() {
+		in.closeInstance()
+		return nil, pendingInitJobsError()
+	}
 	in.instanceCaps = caps{Handle: found.Handle, RankKey: found.RankKey, CondMatch: found.CondMatch}
 	return in, nil
+}
+``````
+
+## Source: internal/plugins/wasm/js.go#pendingInitJobsError
+
+``````
+func pendingInitJobsError() *Error {
+	return &Error{Status: StatusError, Message: "plugin initialization left pending jobs", Trap: true}
 }
 ``````
 
@@ -36976,12 +37084,28 @@ func (in *jsInstance) closeInstance() {
 }
 ``````
 
+## Source: internal/plugins/wasm/js.go#*jsInstance.checkPendingJobs
+
+``````
+// checkPendingJobs runs before the call context is cleared. A timed-out
+// runtime may already be closed, so leave it marked for disposal.
+func (in *jsInstance) checkPendingJobs(ctx context.Context, callErr *Error) {
+	in.pendingJobs = true
+	if ctx.Err() == nil && (callErr == nil || !callErr.Trap) {
+		in.pendingJobs = in.qc.HasPendingJobs()
+	}
+}
+``````
+
 ## Source: internal/plugins/wasm/js.go#*jsInstance.jsCall
 
 ``````
 // jsCall runs fn with the call context installed, converting qjs panics
 // (it panics when a deadline closes the module mid-call) into *Error.
 func (in *jsInstance) jsCall(ctx context.Context, cs *callState, fn func() (*qjs.Value, error)) (val *qjs.Value, callErr *Error) {
+	if in.pendingJobs {
+		return nil, &Error{Status: StatusError, Message: "plugin instance has pending jobs", Trap: true}
+	}
 	in.cs = cs
 	in.swap.set(ctx)
 	defer func() {
@@ -37000,6 +37124,7 @@ func (in *jsInstance) jsCall(ctx context.Context, cs *callState, fn func() (*qjs
 			callErr = &Error{Status: StatusError, Message: fmt.Sprintf("%v", r), Trap: true}
 		}
 	}()
+	defer func() { in.checkPendingJobs(ctx, callErr) }()
 	v, err := fn()
 	if err != nil {
 		return nil, classifyJSError(ctx, cs, err)
@@ -37048,6 +37173,9 @@ func (in *jsInstance) globalFn(name string) *qjs.Value {
 
 ``````
 func (in *jsInstance) handle(ctx context.Context, cs *callState, reqJSON []byte) (out []byte, callErr *Error) {
+	if in.pendingJobs {
+		return nil, &Error{Status: StatusError, Message: "plugin instance has pending jobs", Trap: true}
+	}
 	in.cs = cs
 	in.swap.set(ctx)
 	defer func() {
@@ -37066,6 +37194,7 @@ func (in *jsInstance) handle(ctx context.Context, cs *callState, reqJSON []byte)
 			callErr = &Error{Status: StatusError, Message: fmt.Sprintf("%v", r), Trap: true}
 		}
 	}()
+	defer func() { in.checkPendingJobs(ctx, callErr) }()
 	g := in.qc.Global()
 	fn := in.globalFn("__ether_dispatch_handle")
 	reqVal := in.qc.NewString(string(reqJSON))
@@ -37319,16 +37448,19 @@ func (in *jsInstance) installDispatch() (err error) {
 			err = &Error{Status: StatusError, Message: fmt.Sprintf("install dispatch: %v", r), Trap: true}
 		}
 	}()
-	v, err2 := in.qc.Eval("ether-dispatch.js", qjs.Code(`
+	v, err2 := in.qc.EvalScript("ether-dispatch.js", `
 globalThis.__ether_dispatch_handle = (reqJson) => {
   const res = handle(JSON.parse(reqJson));
   if (res && typeof res.then === "function") return res.then((r) => JSON.stringify(r == null ? {} : r));
   return JSON.stringify(res == null ? {} : res);
-};`))
+};`)
 	if err2 != nil {
 		return &Error{Status: StatusError, Message: "install dispatch: " + err2.Error(), Trap: true}
 	}
 	v.Free()
+	if in.qc.HasPendingJobs() {
+		return pendingInitJobsError()
+	}
 	return nil
 }
 ``````
@@ -38911,6 +39043,9 @@ func (p *pool) put(in instance, healthy bool) {
 
 ``````
 func (p *pool) putLease(in instance, leaseID uint64, healthy bool) {
+	if js, ok := in.(*jsInstance); ok && js.pendingJobs {
+		healthy = false
+	}
 	p.mu.Lock()
 	p.releaseLeaseLocked(leaseID)
 	if !healthy {
@@ -51516,12 +51651,12 @@ Pluto determines the actual lineup from the server's public IP; the region setti
 
 ``````
 {
-  "id": "tv.ether.examples.pluto", "version": "1.0.2", "name": "Pluto TV", "description": "Live channels and guide from Pluto TV.",
+  "id": "tv.ether.examples.pluto", "version": "1.0.3", "name": "Pluto TV", "description": "Live channels and guide from Pluto TV.",
   "types": ["tv"], "resources": ["stream"],
   "ether": {
     "protocol": 1, "kind": "livetv_source", "capabilities": ["livetv_channels"],
     "summary": "$t:summary", "icon": "assets/icon.svg", "runtime": {"kind":"hosted", "entry":"plugin.ts"},
-    "permissions": {"network":["api.pluto.tv","boot.pluto.tv"]},
+    "permissions": {"network":["*.pluto.tv","siloh-ns1.plutotv.net"]},
     "strings": {"en":"i18n/en.json", "fr":"i18n/fr.json"},
     "settings": {"fields":[{"key":"region", "kind":"select", "label":"$t:region", "hint":"$t:regionHint", "default":"auto", "options":[{"value":"auto","label":"$t:auto"},{"value":"us","label":"United States"},{"value":"ca","label":"Canada"},{"value":"gb","label":"United Kingdom"}]}]},
     "contributes": {"channels":{"refresh":"1h","test":true}}

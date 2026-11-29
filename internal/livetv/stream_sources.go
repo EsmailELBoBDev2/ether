@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 // StreamSource is one independently replaceable input to a channel. EPG,
@@ -292,7 +293,7 @@ func (s *Service) StreamSourceStatuses(ctx context.Context, channelID string) ([
 
 func (s *Service) recordSourceHealth(channelID string, src StreamSource, err error, played bool) {
 	if src.ID == "" || strings.HasPrefix(channelID, directChannelPrefix) || errors.Is(err, context.Canceled) ||
-		errors.Is(err, core.ErrStreamLimit) || errors.Is(err, ErrProviderPaced) {
+		errors.Is(err, core.ErrStreamLimit) || errors.Is(err, ErrProviderPaced) || errors.Is(err, errStreamDestination) {
 		return
 	}
 	s.sourceMu.Lock()
@@ -523,7 +524,12 @@ func (p streamURLPolicy) authorizeURL(ctx context.Context, u *url.URL) (context.
 	}
 	authorized, guarded, err := p.authorize(ctx, p.pluginID, u)
 	if err != nil {
-		return ctx, false, errStreamDestination
+		var blocked interface{ BlockedHost() string }
+		detail := Diagnose("stream_destination", errStreamDestination)
+		if errors.As(err, &blocked) {
+			detail.BlockedHost = blocked.BlockedHost()
+		}
+		return ctx, false, detail
 	}
 	return authorized, guarded, nil
 }
@@ -551,7 +557,13 @@ func (t streamURLTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		return nil, err
 	}
 	if guarded {
-		return t.guarded.RoundTrip(req.WithContext(ctx))
+		res, err := t.guarded.RoundTrip(req.WithContext(ctx))
+		if errors.Is(err, safefetch.ErrBlocked) {
+			detail := Diagnose("stream_destination", errStreamDestination)
+			detail.BlockedHost = req.URL.Hostname()
+			return res, detail
+		}
+		return res, err
 	}
 	return t.base.RoundTrip(req)
 }

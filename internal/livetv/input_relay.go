@@ -78,10 +78,11 @@ type cachedManifest struct {
 }
 
 type inputGrant struct {
-	policy        streamURLPolicy
-	finite        bool
-	variantCaps   core.ClientCaps // immutable input quality ceilings
-	variantLogged sync.Once
+	policy              streamURLPolicy
+	finite              bool
+	variantCaps         core.ClientCaps // immutable input quality ceilings
+	variantLogged       sync.Once
+	networkDenialLogged sync.Once
 
 	login        *loginLease
 	releaseSlot  func()
@@ -1429,7 +1430,13 @@ func (s *Service) relayFetchAs(ctx context.Context, cancel context.CancelFunc, g
 		}
 		t.Stop()
 		if errors.Is(err, errStreamDestination) {
-			return nil, errStreamDestination
+			detail := Diagnose("upstream_headers", err)
+			if g.log != nil {
+				g.networkDenialLogged.Do(func() {
+					g.log.Warn("live input destination blocked", detail.LogAttrs()...)
+				})
+			}
+			return nil, detail
 		}
 		if timedOut.Load() || errors.Is(err, context.DeadlineExceeded) {
 			if res != nil {

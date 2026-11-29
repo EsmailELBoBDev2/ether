@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -391,5 +392,49 @@ func TestPackageRejectsOversizedEntry(t *testing.T) {
 	binary.LittleEndian.PutUint32(pkg[index+24:index+28], (64<<20)+1)
 	if _, _, err = readPkg(pkg); err == nil {
 		t.Fatal("accepted oversized entry")
+	}
+}
+
+func TestLiveStreamAuthorizationUsesInstalledPluginKind(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := t.Context()
+	target, err := url.Parse("https://video.example.net/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	man := baseManifest()
+	man.Ether.Stremio = true
+	man.Ether.Permissions.Network = []string{"allowed.example.net"}
+	raw, err := json.Marshal(man)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := env.m.PreviewInstall(ctx, Source{Kind: "studio", Manifest: raw, Files: map[string][]byte{"dist/plugin.js": []byte("// example")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := env.m.Install(ctx, p, InstallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, guarded, err := env.m.AuthorizeLiveStreamURL(ctx, native.ID, target); guarded || !errors.Is(err, ErrPermissionDenied) {
+		t.Fatal("native playback should require a matching network grant")
+	}
+	allowed := *target
+	allowed.Host = "allowed.example.net"
+	if _, guarded, err := env.m.AuthorizeLiveStreamURL(ctx, native.ID, &allowed); !guarded || err != nil {
+		t.Fatal("a native playback grant must still use guarded egress")
+	}
+	p, err = env.m.PreviewInstall(ctx, Source{Kind: "url", URL: "https://addon.example.net/manifest.json",
+		Manifest: []byte(`{"id":"test.addon","version":"1.0.0","name":"Test add-on","resources":["stream"],"types":["tv"]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addon, err := env.m.Install(ctx, p, InstallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, guarded, err := env.m.AuthorizeLiveStreamURL(ctx, addon.ID, target); !guarded || err != nil {
+		t.Fatal("plain add-on playback must use guarded egress")
 	}
 }

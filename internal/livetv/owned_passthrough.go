@@ -516,7 +516,7 @@ func (p *passthroughProducer) run(ctx context.Context) {
 			p.tl.fail(Diagnose("source_open", err))
 		}
 	}
-	warmed := false
+	warmed, networkDenialLogged := false, false
 	backoff := 250 * time.Millisecond
 	defer p.reportHistory()
 	defer p.closeSteady()
@@ -565,6 +565,10 @@ func (p *passthroughProducer) run(ctx context.Context) {
 		}
 		if err != nil {
 			p.errs++
+			if !networkDenialLogged && errors.Is(err, errStreamDestination) {
+				networkDenialLogged = true
+				p.log.Warn("live input destination blocked", Diagnose("media_fetch", err).LogAttrs()...)
+			}
 		}
 		td := p.tl.targetDuration()
 		if td <= 0 {

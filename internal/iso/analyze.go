@@ -75,7 +75,11 @@ func Analyze(ctx context.Context, r io.ReaderAt, size int64, progress func(done,
 		}
 		out.Files = append(out.Files, fileOf(e))
 	}
-	if mf := ResolveMainFeature(ctx, rs, entries, progress); mf != nil {
+	mf := ResolveMainFeature(ctx, rs, entries, progress)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if mf != nil {
 		out.DurationTicks = mf.DurationTicks
 		for i, e := range mf.Streams {
 			c := Clip{File: fileOf(e)}

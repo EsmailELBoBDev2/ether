@@ -126,6 +126,12 @@ func TestResolveMainFeature(t *testing.T) {
 				t.Errorf("update %d = %v, want [%d 2]", i, u, i+1)
 			}
 		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if got := ResolveMainFeature(ctx, rs, files, func(_, _ int) { cancel() }); got != nil {
+			t.Fatal("canceled playlist selection returned a feature")
+		}
 	})
 
 	t.Run("non-BDMV disc returns nil", func(t *testing.T) {
@@ -664,11 +670,11 @@ func TestResolvePlaylistStreamsBoundsRepeatedClipExtents(t *testing.T) {
 	for i := range items {
 		items[i] = MPLSPlayItem{ClipName: "00001", InTime: uint32(i), OutTime: uint32(i) + 90}
 	}
-	got, ok := resolvePlaylistStreams(&MPLSPlayList{PlayItems: items[:atLimit]}, entries, "m2ts")
+	got, ok := resolvePlaylistStreams(context.Background(), &MPLSPlayList{PlayItems: items[:atLimit]}, entries, "m2ts")
 	if !ok || len(got.streams) != atLimit || got.uniqueClipBytes != 123 || got.inTimes[atLimit-1] != int64(atLimit-1) {
 		t.Fatalf("valid repeats: ok=%v streams=%d unique bytes=%d", ok, len(got.streams), got.uniqueClipBytes)
 	}
-	if got, ok := resolvePlaylistStreams(&MPLSPlayList{PlayItems: items}, entries, "m2ts"); ok || len(got.streams) != 0 {
+	if got, ok := resolvePlaylistStreams(context.Background(), &MPLSPlayList{PlayItems: items}, entries, "m2ts"); ok || len(got.streams) != 0 {
 		t.Fatalf("over limit: ok=%v streams=%d", ok, len(got.streams))
 	}
 }

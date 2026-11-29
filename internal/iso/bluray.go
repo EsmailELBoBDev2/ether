@@ -55,6 +55,9 @@ func ResolveMainFeature(ctx context.Context, rs io.ReadSeeker, files []isoFileEn
 	ssifByClip := make(map[string]isoFileEntry)
 	var playlistEntries []isoFileEntry
 	for _, f := range files {
+		if ctx.Err() != nil {
+			return nil
+		}
 		up := strings.ToUpper(f.path)
 		switch {
 		case strings.HasPrefix(up, "BDMV/PLAYLIST/") && strings.HasSuffix(up, ".MPLS"):
@@ -75,11 +78,28 @@ func ResolveMainFeature(ctx context.Context, rs io.ReadSeeker, files []isoFileEn
 		return nil
 	}
 
-	// Deterministic order: shorter filenames (and lexicographic ties) win
-	// the tie-break later.
+	// Lexicographic order gives both scoring ties and extent aliases the
+	// same deterministic winner.
 	sort.Slice(playlistEntries, func(i, j int) bool {
 		return playlistEntries[i].path < playlistEntries[j].path
 	})
+
+	seen := make(map[isoExtent]struct{})
+	unique := playlistEntries[:0]
+	for _, pe := range playlistEntries {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if len(pe.extents) == 1 && pe.extents[0].length == pe.size {
+			extent := pe.extents[0]
+			if _, duplicate := seen[extent]; duplicate {
+				continue
+			}
+			seen[extent] = struct{}{}
+		}
+		unique = append(unique, pe)
+	}
+	playlistEntries = unique
 
 	// Read every playlist up front in as few sequential passes as possible.
 	// Reading one .mpls at a time costs a reader teardown + a fresh NNTP
@@ -92,12 +112,18 @@ func ResolveMainFeature(ctx context.Context, rs io.ReadSeeker, files []isoFileEn
 
 	var best *MainFeaturePlaylist
 	for idx, pe := range playlistEntries {
+		if ctx.Err() != nil {
+			return nil
+		}
 		// Report progress per playlist examined — the granular signal that
 		// keeps the queue item's bar moving during BD analysis. Network I/O
 		// is now front-loaded into readPlaylistsCoalesced, so this loop only
 		// parses already-buffered bytes. nil-safe.
 		if progress != nil {
 			progress(idx+1, len(playlistEntries))
+		}
+		if ctx.Err() != nil {
+			return nil
 		}
 		data, ok := playlistData[pe.path]
 		if !ok {
@@ -111,9 +137,9 @@ func ResolveMainFeature(ctx context.Context, rs io.ReadSeeker, files []isoFileEn
 		// Resolve every PlayItem against one source family. Do not mix M2TS
 		// and SSIF within one virtual file: Plex accepts the resulting stream
 		// list but can fail once byte ranges and timestamps cross families.
-		resolved, ok := resolvePlaylistStreams(pl, m2tsByClip, "m2ts")
-		if !ok {
-			resolved, ok = resolvePlaylistStreams(pl, ssifByClip, "ssif")
+		resolved, ok := resolvePlaylistStreams(ctx, pl, m2tsByClip, "m2ts")
+		if !ok && ctx.Err() == nil {
+			resolved, ok = resolvePlaylistStreams(ctx, pl, ssifByClip, "ssif")
 		}
 		if !ok {
 			continue
@@ -142,6 +168,9 @@ func ResolveMainFeature(ctx context.Context, rs io.ReadSeeker, files []isoFileEn
 			best = cand
 		}
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	if best != nil {
 		slog.InfoContext(ctx, "Blu-ray main feature playlist resolved",
 			"playlist", best.PlaylistName,
@@ -167,19 +196,17 @@ type resolvedPlaylistStreams struct {
 // resolvePlaylistStreams resolves a playlist only if every PlayItem exists in
 // one source family. It preserves playlist order, including legitimate repeats,
 // while deduping only the scoring metrics.
-func resolvePlaylistStreams(pl *MPLSPlayList, byClip map[string]isoFileEntry, sourceKind string) (resolvedPlaylistStreams, bool) {
+func resolvePlaylistStreams(ctx context.Context, pl *MPLSPlayList, byClip map[string]isoFileEntry, sourceKind string) (resolvedPlaylistStreams, bool) {
 	if len(pl.PlayItems) == 0 || len(byClip) == 0 {
 		return resolvedPlaylistStreams{}, false
 	}
-	out := resolvedPlaylistStreams{
-		sourceKind: sourceKind,
-		streams:    make([]isoFileEntry, 0, len(pl.PlayItems)),
-		inTimes:    make([]int64, 0, len(pl.PlayItems)),
-		durations:  make([]int64, 0, len(pl.PlayItems)),
-	}
-	seenClips := make(map[string]struct{}, len(pl.PlayItems))
+	out := resolvedPlaylistStreams{sourceKind: sourceKind}
+	seenClips := make(map[string]struct{})
 	extentsLeft := MaxPlaybackExtents
 	for _, it := range pl.PlayItems {
+		if ctx.Err() != nil {
+			return resolvedPlaylistStreams{}, false
+		}
 		name := strings.ToUpper(it.ClipName)
 		entry, ok := byClip[name]
 		if !ok || len(entry.extents) > extentsLeft {

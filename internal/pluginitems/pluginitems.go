@@ -566,10 +566,11 @@ type Service struct {
 	syncProgress map[string]syncProgress
 	lastOutcome  map[string]SyncOutcome
 
-	pinMu   sync.Mutex
-	pinSeen map[core.ItemRef]struct{}
-	pinCh   chan core.ItemRef
-	pinDone chan struct{}
+	pinMu      sync.Mutex
+	pinSeen    map[core.ItemRef]struct{}
+	pinPending map[core.ItemRef]struct{}
+	pinCh      chan core.ItemRef
+	pinDone    chan struct{}
 
 	stats *statsRefresher
 }
@@ -616,6 +617,7 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 		syncProgress:      map[string]syncProgress{},
 		lastOutcome:       map[string]SyncOutcome{},
 		pinSeen:           map[core.ItemRef]struct{}{},
+		pinPending:        map[core.ItemRef]struct{}{},
 		pinCh:             make(chan core.ItemRef, 256),
 		pinDone:           make(chan struct{}),
 	}
@@ -725,20 +727,17 @@ func (s *Service) PinItemAsync(ref core.ItemRef) {
 		s.pinMu.Unlock()
 		return
 	}
-	if len(s.pinSeen) >= maxPinCacheEntries {
-		s.pinSeen = map[core.ItemRef]struct{}{}
+	if _, ok := s.pinPending[ref]; ok {
+		s.pinMu.Unlock()
+		return
 	}
-	s.pinSeen[ref] = struct{}{}
-	s.pinMu.Unlock()
-
 	select {
 	case s.pinCh <- ref:
+		s.pinPending[ref] = struct{}{}
 	default:
-		// Queue full; drop cache entry so a later open retries.
-		s.pinMu.Lock()
-		delete(s.pinSeen, ref)
-		s.pinMu.Unlock()
+		// Queue full. A later open can retry.
 	}
+	s.pinMu.Unlock()
 }
 
 func (s *Service) rememberPinned(ref core.ItemRef) {
@@ -780,19 +779,23 @@ func (s *Service) runPinWorker() {
 		case <-s.bgCtx.Done():
 			return
 		case ref := <-s.pinCh:
-			if ref == "" || !s.leader() {
-				continue
-			}
+			// PG followers share the writable database with the leader.
+			// Avoid a persistent cache there: another node can recreate a ref.
 			ctx, cancel := context.WithTimeout(s.bgCtx, 5*time.Second)
-			_, err := s.db.ExecContext(ctx,
-				`UPDATE plugin_items SET pinned = 1 WHERE item_ref = ? AND pinned = 0`,
-				string(ref))
+			mu := s.kindLock(ref.Plugin(), ref.Kind())
+			mu.Lock()
+			var pinned int
+			err := s.db.QueryRowContext(ctx,
+				`UPDATE plugin_items SET pinned = 1 WHERE item_ref = ? AND pinned = 0 RETURNING pinned`,
+				string(ref)).Scan(&pinned)
 			cancel()
-			if err != nil {
-				s.pinMu.Lock()
-				delete(s.pinSeen, ref)
-				s.pinMu.Unlock()
+			if err == nil && store.DialectOf(s.db) == store.SQLite {
+				s.rememberPinned(ref)
 			}
+			s.pinMu.Lock()
+			delete(s.pinPending, ref)
+			s.pinMu.Unlock()
+			mu.Unlock()
 		}
 	}
 }

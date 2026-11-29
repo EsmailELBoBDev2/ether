@@ -806,10 +806,7 @@ func (s *Service) ProfileFor(caps core.ClientCaps, user *core.User) core.Quality
 func searchRequestFor(t *core.Title) core.SearchRequest {
 	if t.ManualType != "" && t.Type != core.TypeEpisode {
 		req := core.SearchRequest{Type: t.Type, Title: t.Title, Year: t.Year, AttachedKey: t.Key, AttachedOnly: t.ManualSearch == ""}
-		if t.ManualSearch != "" {
-			req.Title = t.ManualSearch
-		}
-		return req
+		return withManualSearch(req, t.ManualSearch)
 	}
 	if t.AttachedSource && t.Type == core.TypeMovie {
 		return core.SearchRequest{Type: t.Type, IDs: t.IDs, Title: t.Title, Year: t.Year, AttachedKey: t.Key, Released: t.Released}
@@ -826,13 +823,27 @@ func searchRequestFor(t *core.Title) core.SearchRequest {
 		}
 		if t.ManualType == "episode" {
 			req.AttachedOnly = t.ManualSearch == ""
-			if t.ManualSearch != "" {
-				req.Title = t.ManualSearch
-			}
+			return withManualSearch(req, t.ManualSearch)
 		}
 		return req
 	}
 	return core.SearchRequest{Type: core.TypeMovie, IDs: t.IDs, Title: t.Title, OriginalTitle: t.OriginalTitle, EnglishTitle: t.EnglishTitle, Year: t.Year, Anime: t.IsAnime(), AlternativeTitles: t.AlternativeTitles, Released: t.Released}
+}
+
+func withManualSearch(req core.SearchRequest, terms string) core.SearchRequest {
+	if terms == "" {
+		return req
+	}
+	info := releaseparse.Parse(terms)
+	req.ManualQuery, req.Title, req.Year = terms, info.Title, info.Year
+	if req.Type == core.TypeEpisode {
+		req.Year = releaseparse.EpisodeSeriesYear(terms, info.Year)
+		if len(info.Seasons) == 1 && len(info.Episodes) == 1 {
+			req.Season, req.Episode = info.Seasons[0], info.Episodes[0]
+			req.AbsoluteEpisode = 0
+		}
+	}
+	return req
 }
 
 func (s *Service) searchRequest(ctx context.Context, t *core.Title) core.SearchRequest {
@@ -1789,6 +1800,9 @@ func titleOriginalLanguage(t *core.Title) string {
 // matches (searchCacheEntry.serves). The alias-only numbering search is a different search.
 func searchCacheKey(req core.SearchRequest) string {
 	key := fmt.Sprintf("%s|%v|%s|%d|%d|%d|only:%t", req.Type, req.IDs, strings.ToLower(req.Title), req.Year, req.Season, req.Episode, req.ReleaseAliasesOnly)
+	if req.ManualQuery != "" {
+		key += fmt.Sprintf("|manual:%q", req.ManualQuery)
+	}
 	if req.AttachedKey != 0 {
 		key += fmt.Sprintf("|attached:%s:%t", req.AttachedKey, req.AttachedOnly)
 	}
@@ -3014,7 +3028,8 @@ func rejectIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchReq
 	}
 	if isEpisode {
 		releaseYear := releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year)
-		if !releaseparse.SeriesYearMatches(releaseYear, sreq.Year) && !longRunningEpisodeYear(rel, t, sreq, releaseYear) && (acceptYear == nil || !acceptYear(releaseYear)) {
+		if !releaseparse.SeriesYearMatches(releaseYear, sreq.Year) &&
+			(sreq.ManualQuery != "" || !longRunningEpisodeYear(rel, t, sreq, releaseYear) && (acceptYear == nil || !acceptYear(releaseYear))) {
 			return "series year mismatch"
 		}
 		if sreq.Season != 0 && releaseYear == 0 && !idMatch && !metadataMatch && !localizedEpisodeTitle(rel.Info, t, catalogLang) && !episodeTitleMatchesRelease(rel, sreq.EpisodeTitle) && !releaseparse.EpisodeTitleEvidence(rel.Name, sreq.EpisodeTitle) {

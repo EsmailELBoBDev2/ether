@@ -917,6 +917,9 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	fmt.Fprintf(h, "%s|%s|%d|%s|%d|%s|%d|%d|%d",
 		c.indexerID(), req.Type, req.IDs.TMDB, req.IDs.IMDB, req.IDs.TVDB,
 		strings.ToLower(strings.TrimSpace(req.Title)), req.Year, req.Season, req.Episode)
+	if req.ManualQuery != "" {
+		fmt.Fprintf(h, "|manual:%q", req.ManualQuery)
+	}
 	if req.EpisodeSource == core.MetadataTVDB {
 		fmt.Fprintf(h, "|tvdb:%s", req.Released.UTC().Format(time.DateOnly))
 	}
@@ -1092,7 +1095,7 @@ func interleaveAttempts(lists [][]url.Values) []url.Values {
 }
 
 func (c *Client) searchAttemptsSplit(req core.SearchRequest, caps *Caps) (primary, packs []url.Values) {
-	if req.Category != "" || req.Type != core.TypeEpisode {
+	if req.Category != "" || req.Type != core.TypeEpisode || req.ManualQuery != "" {
 		return c.numberedSearchAttemptsSplit(req, caps)
 	}
 	var epLists, packLists [][]url.Values
@@ -1164,6 +1167,12 @@ func (c *Client) numberedSearchAttemptsSplit(req core.SearchRequest, caps *Caps)
 		v := url.Values{"extended": {"1"}, "limit": {strconv.Itoa(defaultSearchLimit)}}
 		applyDefaultSearchCats(v, cfg, caps, isTV, catMode)
 		return v
+	}
+	if req.ManualQuery != "" {
+		v := base()
+		v.Set("t", "search")
+		v.Set("q", req.ManualQuery)
+		return []url.Values{v}, nil
 	}
 	imdb := strings.TrimPrefix(req.IDs.IMDB, "tt")
 	titles := queryTitles(req)
@@ -2018,6 +2027,9 @@ func rescueAlternativeTitles(req core.SearchRequest, existing []string) []string
 // candidate. Results are cached under a separate rescue key and respect
 // the indexer's daily budget and rate-limit state.
 func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
+	if req.ManualQuery != "" {
+		return nil, nil
+	}
 	if cfg := c.Config(); !cfg.Enabled {
 		return nil, fmt.Errorf("indexer %q is disabled", c.Name())
 	}

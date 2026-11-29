@@ -677,6 +677,9 @@ type SearchRequest struct {
 	IDs           IDs              // movie ids, or the show's ids for episodes
 	EpisodeSource MetadataSourceID // provider whose coordinates this episode search uses
 	Title         string
+	// ManualQuery is the owner's literal indexer query. Title and the
+	// numbering fields hold the parsed release identity.
+	ManualQuery   string `json:"-"`
 	OriginalTitle string // optional original-language or canonical title (additive)
 	// EnglishTitle is TMDB's primary en-US title when the catalogue language
 	// is non-English; matching only, never part of a query or cache key (additive).

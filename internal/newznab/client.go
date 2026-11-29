@@ -284,9 +284,13 @@ func (c *Client) emitGrab(ctx context.Context, name string, started time.Time, r
 		return
 	}
 	localBudget := !reserved && errors.Is(err, core.ErrBudgetExhausted)
+	hostBusy := errors.Is(err, core.ErrIndexerHostBusy)
 	err = logredact.SourceError(err)
 	if err != nil && logWarn && !localBudget {
 		c.log.Warn("indexer NZB fetch failed", "indexer", c.Name(), "release", logredact.Source(name), "err", err)
+	}
+	if hostBusy {
+		return
 	}
 	var dur time.Duration
 	if !localBudget {
@@ -786,7 +790,7 @@ func (c *Client) Caps(ctx context.Context) (*Caps, error) {
 	c.capsMu.Lock()
 	current := c.capsEndpoint() == ep // the config did not change meanwhile
 	if err != nil {
-		if current && !callerLeft(ctx, capsElapsed) && !errors.Is(err, core.ErrBudgetExhausted) {
+		if current && !callerLeft(ctx, capsElapsed) && !errors.Is(err, core.ErrBudgetExhausted) && !errors.Is(err, core.ErrIndexerHostBusy) {
 			if background {
 				c.capsBackgroundFailAt = c.now()
 			} else {
@@ -1630,6 +1634,9 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	capsStarted := time.Now()
 	br := c.searchBreaker(ctx)
 	caps, capsErr := c.Caps(ctx) // best effort; failures just mean no param gating
+	if errors.Is(capsErr, core.ErrIndexerHostBusy) {
+		return nil, capsErr
+	}
 	if capsErr != nil && ctx.Err() != nil {
 		capsElapsed := time.Since(capsStarted)
 		if !callerLeft(ctx, capsElapsed) {
@@ -1671,7 +1678,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		results = filterVideoReleases(results)
 	}
 	if err != nil {
-		if errors.Is(err, core.ErrBudgetExhausted) {
+		if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) {
 			return nil, err
 		}
 		firstErr = err
@@ -1703,9 +1710,9 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		// When the primary attempt misses on an uncapped indexer, fan out the
 		// fallback queries (alternate IDs, keyword search, OriginalTitle/aliases,
 		// season packs) in bounded parallel bursts so obscure titles resolve in
-		// a single round-trip instead of N serial timeouts. An indexer with a
-		// personal cap tries them one at a time and stops at the first hit.
-		if c.DailyAPILimit() == 0 && firstErr == nil {
+		// a single round-trip instead of N serial timeouts. A capped indexer
+		// or background request tries them one at a time.
+		if !backgroundSearch(ctx) && c.DailyAPILimit() == 0 && firstErr == nil {
 			const maxBurstWidth = 4
 			for base := 0; base < len(rest); {
 				if err := ctx.Err(); err != nil {
@@ -1780,7 +1787,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 					results = filterVideoReleases(results)
 				}
 				if err != nil {
-					if errors.Is(err, core.ErrBudgetExhausted) {
+					if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) {
 						return nil, err
 					}
 					if firstErr == nil {
@@ -1804,7 +1811,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		len(capsSubcategories(caps, isTVRequest(req))) > 0 {
 		probed, mode, perr := c.probeBroaderSearchCats(ctx, req, caps, attempts, id, media, identity)
 		if perr != nil {
-			if errors.Is(perr, core.ErrBudgetExhausted) || transientFailure(perr) {
+			if errors.Is(perr, core.ErrBudgetExhausted) || errors.Is(perr, core.ErrIndexerHostBusy) || transientFailure(perr) {
 				return nil, perr
 			}
 			firstErr = perr
@@ -2137,7 +2144,10 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	}
 	media := config.IdentityMediaTypeForSearch(req)
 	id := c.identityFor(config.RequestSearch, c.Config().URL, media)
-	caps, _ := c.Caps(ctx)
+	caps, capsErr := c.Caps(ctx)
+	if errors.Is(capsErr, core.ErrIndexerHostBusy) {
+		return nil, capsErr
+	}
 	cats := routedCategories(cfg, caps, req)
 	if len(cats) == 0 {
 		return nil, nil
@@ -2156,7 +2166,7 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	seen := map[string]bool{}
 	var firstErr error
 	// As for Search: a capped indexer's rescue goes one query at a time.
-	if c.Config().DailyLimit == 0 {
+	if !backgroundSearch(ctx) && c.Config().DailyLimit == 0 {
 		for base := 0; base < len(attempts); {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -2223,7 +2233,7 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 				res = filterVideoReleases(res)
 			}
 			if err != nil {
-				if errors.Is(err, core.ErrBudgetExhausted) {
+				if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) {
 					// A refused query proves nothing: never cache it as a miss.
 					firstErr = err
 					break
@@ -2309,13 +2319,13 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 			return nil, leader, ctx.Err()
 		}
 		body := c.takeNZB(f)
-		// A background check runs on a reduced grab share; a foreground
-		// caller must not inherit its budget refusal.
+		// A foreground caller can retry after a background grab loses
+		// admission or runs out of its reduced grab share.
 		if !leader && f.background {
 			foreground := !backgroundSearch(ctx)
-			budgetRefused := foreground && errors.Is(f.err, core.ErrBudgetExhausted)
+			backgroundRefused := foreground && (errors.Is(f.err, core.ErrBudgetExhausted) || errors.Is(f.err, core.ErrIndexerHostBusy))
 			grabAllowed := (foreground || core.SpeculativeGrabsAllowed(ctx)) && errors.Is(f.err, core.ErrForegroundOnly)
-			if budgetRefused || grabAllowed {
+			if backgroundRefused || grabAllowed {
 				continue
 			}
 		}

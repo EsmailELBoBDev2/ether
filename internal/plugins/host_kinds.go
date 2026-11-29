@@ -1054,7 +1054,7 @@ func pluginSourceError(err error) error {
 	}
 	for _, public := range []error{
 		context.DeadlineExceeded, context.Canceled, ErrNotFound, ErrPermissionDenied,
-		core.ErrBudgetExhausted, core.ErrReleaseRejected, core.ErrSourceUnavailable,
+		core.ErrBudgetExhausted, core.ErrIndexerHostBusy, core.ErrReleaseRejected, core.ErrSourceUnavailable,
 		core.ErrNotCached, core.ErrNotAvailable,
 	} {
 		if errors.Is(err, public) {

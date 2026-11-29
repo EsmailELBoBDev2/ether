@@ -39,6 +39,9 @@ function classifyDecisionClause(line: string): { text: string; generic?: boolean
   if (/discovery share reached|held back by local budget/i.test(line)) {
     return { text: t("Search budget saved for playback") };
   }
+  if (/indexer host busy/i.test(line)) {
+    return { text: t("Indexer host is busy") };
+  }
   if (/indexer daily budget exhausted|daily api limit reached/i.test(line)) {
     return { text: t("Daily indexer search limit reached") };
   }

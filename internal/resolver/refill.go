@@ -158,9 +158,6 @@ func (s *Service) speculativeBudgetPaused(ctx context.Context) bool {
 		return false
 	}
 	purpose := core.IndexerPurpose(ctx)
-	if purpose == "" {
-		return false
-	}
 	s.bgMu.Lock()
 	until := s.speculativeBudgetUntil[purpose]
 	s.bgMu.Unlock()
@@ -172,9 +169,6 @@ func (s *Service) noteSpeculativeBudgetExhausted(ctx context.Context) {
 		return
 	}
 	purpose := core.IndexerPurpose(ctx)
-	if purpose == "" {
-		return
-	}
 	s.bgMu.Lock()
 	if s.speculativeBudgetUntil == nil {
 		s.speculativeBudgetUntil = make(map[string]time.Time)

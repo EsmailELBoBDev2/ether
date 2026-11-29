@@ -97,7 +97,7 @@ func recentCategories(cfg config.Indexer) []int {
 func (c *Client) recent(ctx context.Context, offset, limit int) ([]core.Release, error) {
 	cfg := c.Config()
 	caps, err := c.Caps(ctx)
-	if ctx.Err() != nil || errors.Is(err, core.ErrBudgetExhausted) {
+	if ctx.Err() != nil || errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) {
 		return nil, err
 	}
 	cats := supportedCategories(recentCategories(cfg), caps)

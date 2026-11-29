@@ -1948,6 +1948,7 @@ type kindSearchOutcome struct {
 	pending    bool
 	timedOut   bool
 	unanswered []string
+	hostBusy   bool
 }
 
 func noteResolveSearchResult(ctx context.Context, key string, res core.SourceResolveResult, err error) {
@@ -1961,6 +1962,7 @@ func noteResolveSearchResult(ctx context.Context, key string, res core.SourceRes
 	outcome := kindSearchOutcome{
 		pending:  len(res.Pending) > 0 || (res.Done != nil && !*res.Done),
 		timedOut: errors.Is(err, context.DeadlineExceeded),
+		hostBusy: errors.Is(err, core.ErrIndexerHostBusy),
 	}
 	incomplete := err != nil
 	st.mu.Lock()
@@ -1971,6 +1973,8 @@ func noteResolveSearchResult(ctx context.Context, key string, res core.SourceRes
 		case status.Status == core.IndexerStatusAnswered:
 			st.indexerAnswered = true
 			continue
+		case status.Error == "host_busy":
+			outcome.hostBusy = true
 		case status.Error == "budget_exhausted":
 			st.budgetSkipped = true
 		case status.Status == core.IndexerStatusSkipped && status.Reason == core.IndexerSkipReasonPaused:
@@ -1998,6 +2002,7 @@ func noteResolveSearchResult(ctx context.Context, key string, res core.SourceRes
 			// outstanding indexers from the previous snapshot.
 			outcome.unanswered = previous.unanswered
 			outcome.timedOut = outcome.timedOut || previous.timedOut
+			outcome.hostBusy = outcome.hostBusy || previous.hostBusy
 		}
 		st.searches[key] = outcome
 	} else {
@@ -2044,13 +2049,21 @@ func (s *resolveSearchState) hasPendingLocked() bool {
 	return false
 }
 
-func (s *resolveSearchState) hadBudgetSkip() bool {
+func (s *resolveSearchState) shouldReportBudgetSkip() bool {
 	if s == nil {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.budgetSkipped
+	if !s.budgetSkipped {
+		return false
+	}
+	for _, outcome := range s.searches {
+		if outcome.hostBusy {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *KindResolver) resolveIndexerSearch(ctx context.Context, pluginID string, q core.SourceQuery) (res core.SourceResolveResult, err error) {
@@ -3494,9 +3507,6 @@ func (r *KindResolver) speculativeSourceBudgetPaused(ctx context.Context) bool {
 		return false
 	}
 	purpose := core.IndexerPurpose(ctx)
-	if purpose == "" {
-		return false
-	}
 	now := r.now()
 	r.specBudgetMu.Lock()
 	until := r.specBudgetUntil[purpose]
@@ -3509,9 +3519,6 @@ func (r *KindResolver) noteSpeculativeSourceBudgetExhausted(ctx context.Context)
 		return
 	}
 	purpose := core.IndexerPurpose(ctx)
-	if purpose == "" {
-		return
-	}
 	r.specBudgetMu.Lock()
 	if r.specBudgetUntil == nil {
 		r.specBudgetUntil = make(map[string]time.Time)
@@ -3728,7 +3735,7 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 		if searchState.indexerLookupLimitHit() {
 			return kindResolveResult{}, core.ErrSourceUnavailable
 		}
-		if searchState.hadBudgetSkip() && !searchState.hasPending() {
+		if searchState.shouldReportBudgetSkip() && !searchState.hasPending() {
 			r.clearResolveProgress(fk)
 			return kindResolveResult{}, core.ErrBudgetExhausted
 		}

@@ -27,6 +27,8 @@ func TestSearchErrorClassification(t *testing.T) {
 		{"foreground then budget", []searchOutcome{{err: foreground}, {err: budget}}, core.ErrForegroundOnly, 0},
 		{"budget then foreground", []searchOutcome{{err: budget}, {err: foreground}}, core.ErrForegroundOnly, 0},
 		{"valid release and budget", []searchOutcome{{results: []core.Release{release}}, {err: budget}}, nil, 1},
+		{"busy and budget", []searchOutcome{{err: core.ErrIndexerHostBusy}, {err: budget}}, core.ErrIndexerHostBusy, 0},
+		{"empty success then busy", []searchOutcome{{}, {err: core.ErrIndexerHostBusy}}, core.ErrIndexerHostBusy, 0},
 		{"all budget", []searchOutcome{{err: budget}, {err: budget}}, core.ErrBudgetExhausted, 0},
 		{"skipped and budget", []searchOutcome{{skipped: true}, {err: budget}}, core.ErrBudgetExhausted, 0},
 		{"all skipped", []searchOutcome{{skipped: true}}, nil, 0},

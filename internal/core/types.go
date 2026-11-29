@@ -309,6 +309,7 @@ var (
 	ErrArchiveUnstreamable = errors.New("this archive format or compression method cannot be streamed")
 	ErrSourceUnavailable   = errors.New("media source temporarily unavailable")
 	ErrBudgetExhausted     = errors.New("indexer daily budget exhausted")
+	ErrIndexerHostBusy     = errors.New("indexer host busy")
 	ErrStreamLimit         = errors.New("stream limit reached")
 	ErrUnauthorized        = errors.New("unauthorized")
 	// ErrPolicyUnconfirmed means the durable policy store could not be read.

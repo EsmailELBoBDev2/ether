@@ -818,6 +818,8 @@ func classifyIndexerError(err error) string {
 	switch {
 	case errors.Is(err, core.ErrBudgetExhausted):
 		return "budget_exhausted"
+	case errors.Is(err, core.ErrIndexerHostBusy):
+		return "host_busy"
 	case errors.Is(err, ErrIndexerPaused):
 		return "paused"
 	case errors.Is(err, ErrMissingDefinition):

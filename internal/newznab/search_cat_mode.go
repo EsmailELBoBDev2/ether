@@ -265,7 +265,7 @@ func (c *Client) probeBroaderSearchCats(ctx context.Context, req core.SearchRequ
 			}
 			rs, err := c.doSearch(probeCtx, q, id, media)
 			if err != nil {
-				if errors.Is(err, core.ErrBudgetExhausted) || transientFailure(err) {
+				if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) || transientFailure(err) {
 					return nil, searchCatDefault, err
 				}
 				continue

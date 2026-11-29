@@ -119,7 +119,7 @@ func kindFailureReason(err error) string {
 		return "indexer paused after repeated failures"
 	}
 	for _, reason := range []error{
-		core.ErrBudgetExhausted, core.ErrKindCandidatesRejected, core.ErrArticleMissing,
+		core.ErrIndexerHostBusy, core.ErrBudgetExhausted, core.ErrKindCandidatesRejected, core.ErrArticleMissing,
 		core.ErrArticleCorrupt, core.ErrNotAvailable, core.ErrDownloadQueued, core.ErrPreparing,
 		core.ErrJobsBusy,
 	} {
@@ -215,15 +215,23 @@ func (r *KindResolver) emptyKindResolve(ctx context.Context, pluginID string, it
 		return kindResolveResult{}, core.PreparingFromPending(2000)
 	}
 	r.clearResolveProgress(key)
-	if state.hadBudgetSkip() {
-		return kindResolveResult{}, core.ErrBudgetExhausted
-	}
 	state.mu.Lock()
-	found, incomplete, timedOut := state.candidatesFound, len(state.searches) > 0 || state.inFlight > 0, false
+	found, incomplete := state.candidatesFound, len(state.searches) > 0 || state.inFlight > 0
+	budgetSkipped := state.budgetSkipped
+	var timedOut, hostBusy bool
 	for _, outcome := range state.searches {
 		timedOut = timedOut || outcome.timedOut
+		hostBusy = hostBusy || outcome.hostBusy
 	}
 	state.mu.Unlock()
+	if hostBusy {
+		return kindResolveResult{}, &kindDecisionError{
+			cause: core.PreparingFromPending(2000), reason: core.ErrIndexerHostBusy.Error(),
+		}
+	}
+	if budgetSkipped {
+		return kindResolveResult{}, core.ErrBudgetExhausted
+	}
 	if incomplete {
 		reason := "media source temporarily unavailable (indexer search incomplete)"
 		if timedOut {

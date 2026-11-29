@@ -130,9 +130,11 @@ type Server struct {
 	titlesPtr     atomic.Pointer[titleCache]
 	homePtr       atomic.Pointer[homeCache]
 
+	pluginShelfReads    singleflight.Group
+	pluginShelfLastGood pluginShelfSnapshots
+
 	activityMu       sync.Mutex
 	activities       map[string]recordedActivity
-	pluginShelfReads singleflight.Group
 	emittedHubMu     sync.Mutex
 	emittedHubs      map[string]emittedHub
 	emittedHubBytes  int

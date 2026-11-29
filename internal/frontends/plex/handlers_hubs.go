@@ -52,8 +52,9 @@ type hubSpec struct {
 	included bool
 	// plain keeps episodes in list form (the Home hero row); other rows
 	// carry episodes in full, as PMS does.
-	plain bool
-	state map[frontend.RatingKey]frontend.WatchStatus
+	plain            bool
+	state            map[frontend.RatingKey]frontend.WatchStatus
+	stalePluginShelf bool
 }
 
 // Retain the bounded candidate row that was actually advertised. Clients can
@@ -153,7 +154,9 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	if len(h.Collections) > 0 {
 		return hubRender{paint: func(ctx context.Context) model.Hub { return s.renderCollectionCardHub(ctx, pr, h) }}
 	}
-	s.rememberHub(ctx, pr, hs, hc)
+	if !hs.stalePluginShelf {
+		s.rememberHub(ctx, pr, hs, hc)
+	}
 	renderSec := hc.renderSec
 	if h.ID == "home.continue" || h.ID == "home.ondeck" || h.ID == "continueWatching" {
 		renderSec = nil
@@ -1130,6 +1133,10 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 			hc, vis := s.hubVisibility(hs, hc)
 			prepared := s.prepareHub(ctx, pr, hs, hc, vis)
 			mh := prepared.paint(ctx)
+			if strings.HasPrefix(rowHubID(id), "plugin:") && ctx.Err() != nil {
+				writePluginShelfUnavailable(w)
+				return
+			}
 			total = prepared.total
 			mc.Metadata = mh.Metadata
 			ranked = mh.RankedTop10
@@ -1318,7 +1325,7 @@ func (s *Server) findPluginHub(ctx context.Context, pr *Request, sec Section, id
 	if !ok || count <= 0 {
 		return hubSpec{}, false, nil
 	}
-	rows, err := s.readPluginShelfRows(ctx, pr, sec, reader)
+	rows, stale, err := s.readPluginShelfRows(ctx, pr, sec, reader, candidates)
 	if err != nil {
 		s.log.Warn("plugin section rows", "section", sec.ID, "err", err)
 		return hubSpec{}, false, err
@@ -1337,7 +1344,7 @@ func (s *Server) findPluginHub(ctx context.Context, pr *Request, sec Section, id
 			visible := items[:min(count, len(items))]
 			if len(s.openableTitlesWith(ctx, vis, pr.User, visible, shelfContainsAll(ctx, visible))) > 0 {
 				h := frontend.Hub{ID: id, Title: row.Title, Type: sec.Type, Items: items, Promoted: true}
-				return hubSpec{Hub: h}, true, nil
+				return hubSpec{Hub: h, stalePluginShelf: stale}, true, nil
 			}
 		}
 	}

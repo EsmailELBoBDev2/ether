@@ -184,7 +184,7 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 	if !ok || visibleCount <= 0 {
 		return pluginSectionPaint{}
 	}
-	rows, err := s.readPluginShelfRows(ctx, pr, sec, reader)
+	rows, _, err := s.readPluginShelfRows(ctx, pr, sec, reader, nil)
 	if err != nil {
 		s.log.Warn("plugin section rows", "section", sec.ID, "err", err)
 		return pluginSectionPaint{err: err}
@@ -268,6 +268,9 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	mc.LibrarySectionUUID = sec.UUID
 	if isPluginKindSection(sec) {
 		hubs, served, err := s.pluginSectionHubs(ctx, pr, sec, visibleCount)
+		if err == nil {
+			err = ctx.Err()
+		}
 		mc.Hub = ownerHeroHubs(stableHomeHubs(pr, hubs))
 		mc.Size = len(mc.Hub)
 		return homeBuild{mc: mc, served: served, section: sec.ID, err: err}

@@ -817,7 +817,7 @@ type slotResolveParams struct {
 // resolveVersionSlot resolves an explicit non-Auto version slot using Auto's
 // validation, racing, rescue, and start-up bounds within that slot, stepping
 // down only to lower tiers the client allows and never up to Auto/4K.
-func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (*core.Resolution, error) {
+func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (resolved *core.Resolution, resolveErr error) {
 	t := p.req.Title
 	cands := p.cands
 	results := p.results
@@ -914,6 +914,36 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		slotErr       error
 		rescuePrimary []candidate
 	)
+	unverified := func() *core.Resolution {
+		all := concat(slotPrimary, rescuePrimary, sameHeight, stepDown)
+		res := s.lastResort(ctx, p.inconclusive, t.Key, all, p.trace)
+		if res == nil {
+			return nil
+		}
+		inPrimary := slices.ContainsFunc(slotPrimary, func(c candidate) bool { return c.rel.ID == res.Release.ID }) ||
+			slices.ContainsFunc(rescuePrimary, func(c candidate) bool { return c.rel.ID == res.Release.ID })
+		if inPrimary && allowFulfill {
+			fulfill(res.Release.ID, true)
+		} else {
+			fulfill("", false)
+		}
+		if !inPrimary {
+			triedSlot := len(slotPrimary)+len(rescuePrimary) > 0 || p.hasExclude
+			note := slotFallbackNote(p.slot, matcher.targetH, res.Release, triedSlot)
+			res.QualityFallback = note
+			p.trace.Downgrade = note
+		}
+		return res
+	}
+	if _, final := core.ValidationPass(ctx); final && !p.req.PreferredOnly {
+		defer func() {
+			if errors.Is(resolveErr, errHealthBudget) {
+				if res := unverified(); res != nil {
+					resolved, resolveErr = res, nil
+				}
+			}
+		}()
+	}
 	defer checks.close()
 
 	if len(slotPrimary) > 0 {
@@ -1096,22 +1126,10 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		}
 	}
 
-	all := concat(slotPrimary, rescuePrimary, sameHeight, stepDown)
-	if res := s.lastResort(ctx, p.inconclusive, t.Key, all, p.trace); res != nil {
-		inPrimary := slices.ContainsFunc(slotPrimary, func(c candidate) bool { return c.rel.ID == res.Release.ID }) ||
-			slices.ContainsFunc(rescuePrimary, func(c candidate) bool { return c.rel.ID == res.Release.ID })
-		if inPrimary && allowFulfill {
-			fulfill(res.Release.ID, true)
-		} else {
-			fulfill("", false)
-			if !inPrimary {
-				note := slotFallbackNote(p.slot, matcher.targetH, res.Release, triedSlot)
-				res.QualityFallback = note
-				p.trace.Downgrade = note
-			}
-		}
+	if res := unverified(); res != nil {
 		return res, nil
 	}
+	all := concat(slotPrimary, rescuePrimary, sameHeight, stepDown)
 	if optimisticErr != nil {
 		return nil, optimisticErr
 	}

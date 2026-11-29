@@ -944,7 +944,8 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	req.Client = dec.caps
 	profile := dec.profile
 	req = s.withClientDeliveryBudget(req)
-	if core.PlaybackAudioSearch(ctx) != nil {
+	// Continuation payloads belong to one playback retry chain.
+	if previous, final := core.ValidationPass(ctx); previous != nil || final || core.PlaybackAudioSearch(ctx) != nil {
 		return s.resolve(context.WithValue(ctx, observationTitleKey{}, req.Title), req, profile, q, dec)
 	}
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
@@ -1148,6 +1149,11 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	}
 
 	ctx, inconclusive := withUnverifiedPool(ctx)
+	defer func() {
+		if errors.Is(resolveErr, errHealthBudget) && ctx.Err() == nil {
+			resolveErr = inconclusive.continuation(resolveErr, &trace)
+		}
+	}()
 	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
 	forgotten := false
 	if s.vault != nil {
@@ -1583,6 +1589,11 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 			}
 			at := time.Now()
 			if !reserveSpeculativeCheck(ctx) {
+				if _, final := core.ValidationPass(ctx); final {
+					if res := s.lastResort(ctx, inconclusive, t.Key, concat(lead, cands), &trace); res != nil {
+						return res, nil
+					}
+				}
 				return nil, errHealthBudget
 			}
 			nzb, err := s.fetchPlaybackCandidate(ctx, m.rel)

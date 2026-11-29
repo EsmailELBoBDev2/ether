@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -481,4 +482,43 @@ func TestPickedTierSlotFailsOverWithinTierAndStepsDownNeverUp(t *testing.T) {
 			t.Fatalf("exhausted tier with only 4K left = %+v, %v; want ErrNotAvailable (never 4K)", res, err)
 		}
 	})
+}
+
+func TestCappedVersionSlotUsesEarlierTimeoutNZB(t *testing.T) {
+	cfg := testCfg()
+	cfg.Quality.Rules = nil
+	cfg.Quality.Default, cfg.Quality.DefaultAway = "4K", "4K"
+	cfg.Resolver.AlternativesPerResolution = true
+	cfg.Resolver.SameQualityAlternatives = 1
+	releases := []core.Release{
+		rel("uhd", "The.Signal.1999.2160p.WEB-DL.DV.DDP5.1.HEVC-UHD", 20000),
+		rel("hd", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-HD", 8000),
+	}
+	health := timeoutHealth(map[string]error{"hd": context.DeadlineExceeded})
+	for i := range maxHealthAttempts + 1 {
+		id := fmt.Sprintf("sd%d", i)
+		releases = append(releases, rel(id, "The.Signal.1999.720p.BluRay.x264-"+id, 4000))
+		health.failure[id] = errHealthBudget
+	}
+	indexer := fetchFailIndexer{fakeIndexer: &fakeIndexer{releases: releases}, fail: map[string]error{}}
+	s := New(indexer, health, nil, cfg, Options{})
+	defer s.Close()
+	slot := versionSlot{Kind: "tier", Height: 1080}.id()
+	req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps(), Prefer: slot}
+	_, err := s.Resolve(t.Context(), req)
+	var prior *core.ValidationContinuation
+	if !errors.As(err, &prior) || string(prior.NZBs["hd"]) != "nzb:hd" {
+		t.Fatalf("first capped slot pass = %v, want the earlier timeout NZB", err)
+	}
+
+	// The next pass hits its validation cap before it can fetch the HD NZB.
+	indexer.fail["hd"] = errHealthBudget
+	if res, err := s.Resolve(core.WithValidationPass(t.Context(), prior, false), req); res != nil || !errors.Is(err, core.ErrMoreCandidates) {
+		t.Fatalf("intermediate pass = %+v, %v, want the cap error", res, err)
+	}
+	res, err := s.Resolve(core.WithValidationPass(t.Context(), prior, true), req)
+	if err != nil || res == nil || res.Release.ID != "hd" || !res.MatchesVersion(slot) {
+		t.Fatalf("final pass = %+v, %v, want the carried HD slot pick", res, err)
+	}
+	assertUnverifiedPlay(t, s, res, "hd")
 }

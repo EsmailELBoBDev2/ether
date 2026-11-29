@@ -443,6 +443,8 @@ type Resolution struct {
 	Alternates      []Release `json:"alternates"` // next candidates, best first
 	FailedReleases  []string  `json:"-"`          // concrete release IDs rejected during this resolve
 	ResolvedAt      time.Time `json:"resolvedAt"`
+	// ValidationFallback is the last unverified candidate after bounded validation.
+	ValidationFallback bool `json:"-"`
 }
 
 // MatchesVersion compares concrete picks and resolver-validated logical slots.

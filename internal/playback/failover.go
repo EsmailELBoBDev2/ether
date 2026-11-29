@@ -132,6 +132,8 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	return res, cached, fromResume
 }
 
+const maxMoreCandidatePasses = 8
+
 // openInitial finds and opens the first release of a session: the stored
 // resume release when it was resolved for the same profile, else the
 // resolver's answer, moving to the next candidate when a release fails.
@@ -301,9 +303,12 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 	if !s.exact {
 		openCtx = withRuntimeTracker(openCtx, rt)
 	}
-	const maxMoreCandidatePasses = 8
 	morePasses := 0
-	for attempt := 0; m.attemptAllowed(attempt) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
+	continuing := false
+	var continuation *core.ValidationContinuation
+	var lastCapErr error
+	capFallbackAttempted := false
+	for attempt := 0; !capFallbackAttempted && m.attemptAllowed(attempt) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
 		if audioSearch.Remaining() < 0 && res == nil && attempt > 0 && s.offlineOriginal == nil && !s.exact && (s.prefer == "" || isSlot) && m.deps.FetchNZB != nil &&
 			s.caps.BroadcastReadyRelease == "" && !s.isKind() && fallbackGen == nil && len(alternates) >= 2 {
 			maxBudget := 0
@@ -352,7 +357,12 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 			if len(audioRejected) > 0 {
 				alternates = m.audioSearchAlternates(audioSearch, wanted, fallbackLanguage, alternates)
 			}
-			res, err = m.nextResolutionTracking(ctx, s, &tried, audioRejected, alternates)
+			resolveCtx := ctx
+			if continuing {
+				resolveCtx = core.WithValidationPass(ctx, continuation, morePasses == maxMoreCandidatePasses)
+			}
+			res, err = m.nextResolutionTracking(resolveCtx, s, &tried, audioRejected, alternates)
+			continuing, continuation = false, nil
 			if err == nil && len(tried) == 0 && s.prefer != "" && !s.exact && !isSlot && !res.MatchesVersion(s.prefer) {
 				// The picked version fell back to normal ranking. Play the
 				// automatic choice the warm-up (or resume) already holds, so
@@ -366,6 +376,11 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 			if err != nil {
 				if errors.Is(err, core.ErrMoreCandidates) && ctx.Err() == nil && morePasses < maxMoreCandidatePasses {
 					morePasses++
+					continuing = true
+					lastCapErr = err
+					if errors.As(err, &continuation) {
+						lastCapErr = continuation.Cause
+					}
 					alternates = nil
 					attempt--
 					continue
@@ -415,6 +430,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 				return nil, err
 			}
 		}
+		capFallbackAttempted = res.ValidationFallback
 		if s.caps.BroadcastReadyRelease != "" && cached == nil {
 			cached = m.persistedProbe(ctx, s.ident.userID, s.ident.key, res.Release.ID, res.NZB)
 		}
@@ -635,6 +651,9 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 			return g, aerr
 		}
 		rt.commitPendingRejections(m.ctx, m, s)
+	}
+	if capFallbackAttempted && lastCapErr != nil {
+		return nil, lastCapErr
 	}
 	return nil, releasesFailed(len(tried), lastErr, allUncached)
 }

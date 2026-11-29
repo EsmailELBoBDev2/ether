@@ -380,8 +380,21 @@ func (s *PlaySession) SourcePosition(client time.Duration) time.Duration {
 	return client + s.SegmentStart
 }
 
+type playbackProbeKey struct{}
+
+// WithPlaybackProbe identifies a metadata-only request for attempt accounting.
+func WithPlaybackProbe(ctx context.Context) context.Context {
+	return context.WithValue(ctx, playbackProbeKey{}, true)
+}
+
+func IsPlaybackProbe(ctx context.Context) bool {
+	return ctx.Value(playbackProbeKey{}) == true
+}
+
 // PlayExperience measures what the viewer saw (additive).
 type PlayExperience struct {
+	// AttemptMS records the elapsed request time for a failed pre-session attempt.
+	AttemptMS *int64 `json:"attemptMs,omitempty"`
 	// Requested is set once a play request (decision, start, part or
 	// stream open) or a client timeline reached the source.
 	Requested bool `json:"requested"`
@@ -396,8 +409,7 @@ type PlayExperience struct {
 	PicturedAt  time.Time `json:"picturedAt,omitzero"`
 	// StartPaused is the reported pause time preceding the first picture.
 	StartPaused time.Duration `json:"startPaused,omitempty"`
-	// StartFailure names why a start never reached a picture even though
-	// the client reported one (a stalled start the server ended).
+	// StartFailure is the reported reason an attempt failed before its first picture.
 	StartFailure string `json:"startFailure,omitempty"`
 	// BufferEvents counts mid-play stalls after the first picture; Buffering
 	// is their total length (startup excluded).
@@ -428,6 +440,11 @@ type EncoderStatus struct {
 	MinOffsetAvailable time.Duration `json:"minOffsetAvailable,omitempty"`
 	HWDecoder          string        `json:"hwDecoder,omitempty"`
 	HWEncoder          string        `json:"hwEncoder,omitempty"`
+}
+
+// PlaybackAttemptRecorder records a refusal before the caller opens a session.
+type PlaybackAttemptRecorder interface {
+	NotePlaybackAttempt(*User, *Title, ClientCaps, time.Time, error)
 }
 
 type Playback interface {

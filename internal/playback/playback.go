@@ -408,6 +408,11 @@ type flight struct {
 	playRequest bool
 	// playAt is when the first play request joined (experience start time).
 	playAt time.Time
+	// attemptAt and canceledAt track the shared flight's first real play
+	// request and when its last caller left. They are guarded by Manager.mu.
+	attemptAt  time.Time
+	canceledAt time.Time
+	title      *core.Title // set by the prepare worker
 	// abandoned counts the times the last caller left; a grace timer
 	// acts only if no caller joined since it was armed.
 	abandoned       int
@@ -1166,6 +1171,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	if play && f.playAt.IsZero() {
 		f.playAt = arrived
 	}
+	f.noteAttempt(ctx, caps, play, arrived)
 	m.mu.Unlock()
 	var timeout <-chan time.Time
 	if wait > 0 {
@@ -1200,6 +1206,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	case <-ctx.Done():
 		m.mu.Lock()
 		if f.waiters--; f.waiters == 0 && !f.detached {
+			f.noteCancellation(ctx.Err(), m.now())
 			if caps.BroadcastBitrateKbps > 0 {
 				m.cancelFlightLocked(fk, f)
 			} else {
@@ -1302,7 +1309,7 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	if err != nil && m.byIdent[fk.id] == nil {
 		delete(m.channelGroups, fk.id)
 	}
-	playAt := f.playAt
+	playAt, attemptAt, canceledAt := f.playAt, f.attemptAt, f.canceledAt
 	m.mu.Unlock()
 	if s != nil && !playAt.IsZero() {
 		s.mu.Lock()
@@ -1312,16 +1319,16 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	f.sess, f.err = s, err
 	if err != nil {
 		f.sources.seal()
+		if s == nil && !canceledAt.IsZero() {
+			m.notePlaybackAttempt(user, fk.id.key, f.title, caps, attemptAt, canceledAt, context.Canceled)
+			return
+		}
 		errSess := s
-		if errSess == nil && f.failedSess != nil && f.playRequest && !core.IsBackgroundAnalysis(ctx) && !errors.Is(err, context.Canceled) && !errors.Is(err, core.ErrPrepareSlow) && !errors.Is(err, core.ErrPreparing) && !errors.Is(err, core.ErrDownloadQueued) && !errors.Is(err, core.ErrJobsBusy) {
+		if errSess == nil && f.failedSess != nil && !attemptAt.IsZero() && !errors.Is(err, context.Canceled) && !errors.Is(err, core.ErrPrepareSlow) && !errors.Is(err, core.ErrPreparing) && !errors.Is(err, core.ErrDownloadQueued) && !errors.Is(err, core.ErrJobsBusy) {
 			errSess = f.failedSess
 			errSess.mu.Lock()
 			errSess.preparedOnly = false
-			if !playAt.IsZero() {
-				errSess.exp.noteRequest(playAt)
-			} else {
-				errSess.exp.noteRequest(errSess.startedAt)
-			}
+			errSess.exp.noteRequest(attemptAt)
 			errSess.exp.failure = OwnerError(err)
 			errSess.mu.Unlock()
 		}
@@ -1367,6 +1374,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	if title.Type == core.TypeShow || title.Type == core.TypeSeason {
 		return nil, fmt.Errorf("playback: %s is a %s, not a playable item: %w", id.key, title.Type, core.ErrNotFound)
 	}
+	f.title = title
 	profile := m.selectProfile(caps, user, title.Key)
 	s := newSession(randomID(16), id, user, caps, title, profileKey(profile), m.now())
 	s.timelineEnabled = !core.IsBackgroundAnalysis(ctx)

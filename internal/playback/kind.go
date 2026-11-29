@@ -96,6 +96,7 @@ func (m *Manager) PrepareKind(ctx context.Context, user *core.User, in core.Kind
 	if f.playAt.IsZero() {
 		f.playAt = m.now()
 	}
+	f.noteAttempt(ctx, caps, true, m.now())
 	m.mu.Unlock()
 
 	select {
@@ -108,6 +109,7 @@ func (m *Manager) PrepareKind(ctx context.Context, user *core.User, in core.Kind
 	case <-ctx.Done():
 		m.mu.Lock()
 		if f.waiters--; f.waiters == 0 && !f.detached {
+			f.noteCancellation(ctx.Err(), m.now())
 			m.abandonFlightLocked(fk, f)
 		}
 		m.mu.Unlock()

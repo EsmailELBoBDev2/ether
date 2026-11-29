@@ -100,6 +100,7 @@ type viewingStart struct {
 	picturedAt  time.Time
 	startPaused time.Duration
 	failure     string
+	attemptMS   *int64
 }
 
 func (s *viewingStart) observe(e *core.PlayExperience) {
@@ -113,6 +114,9 @@ func (s *viewingStart) observe(e *core.PlayExperience) {
 	if e.Pictured && !e.PicturedAt.IsZero() && (s.picturedAt.IsZero() || e.PicturedAt.Before(s.picturedAt)) {
 		s.picturedAt, s.startPaused = e.PicturedAt, e.StartPaused
 	}
+	if e.AttemptMS != nil {
+		s.attemptMS = e.AttemptMS
+	}
 	if e.StartFailure != "" {
 		s.failure = e.StartFailure
 	}
@@ -125,7 +129,7 @@ func (s viewingStart) experience(t viewingPart) *core.PlayExperience {
 	if !s.requested {
 		return nil
 	}
-	e := &core.PlayExperience{Requested: true, StartTime: -1, RequestedAt: s.requestedAt, PicturedAt: s.picturedAt, BufferEvents: t.bufferEvents, Buffering: t.buffering}
+	e := &core.PlayExperience{Requested: true, StartTime: -1, AttemptMS: s.attemptMS, RequestedAt: s.requestedAt, PicturedAt: s.picturedAt, BufferEvents: t.bufferEvents, Buffering: t.buffering}
 	if !s.picturedAt.IsZero() {
 		e.Pictured = true
 		if !s.requestedAt.IsZero() {
@@ -267,6 +271,9 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 				return playRecord{}, cur.row, false
 			}
 			if !begin.Before(cur.started.Add(-viewingWindow)) && !begin.After(cur.last.Add(viewingWindow)) {
+				if p.Experience != nil && p.Experience.AttemptMS != nil && (cur.watched || !cur.start.picturedAt.IsZero() || cur.totals().bytes >= viewingMinBytes) {
+					return playRecord{}, cur.row, false
+				}
 				v = cur
 			}
 		}

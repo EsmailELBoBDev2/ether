@@ -206,3 +206,47 @@ func TestPlexRetryKeepsCompatibleAbandonedPreparation(t *testing.T) {
 		})
 	}
 }
+
+func TestCanceledPreparationReportsElapsedAttempt(t *testing.T) {
+	h := newHarness(t, nil, nil, func(_ *harness, opts *Options) {
+		opts.AbandonedPrepareGrace = 10 * time.Millisecond
+	})
+	attempts := make(chan Event, 1)
+	defer h.m.Subscribe(func(ev Event) {
+		if ev.Kind == "attempt" {
+			attempts <- ev
+		}
+	})()
+	entered := make(chan struct{})
+	in := core.KindInput{
+		Title: &core.Title{Key: movieKey, Title: "Test film"},
+		Open: func(ctx context.Context) (core.MediaSource, error) {
+			close(entered)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := h.m.PrepareKind(ctx, owner, in, defaultCaps("client"))
+		result <- err
+	}()
+	waitRetirementTest(t, entered, "source open")
+	h.clock.Advance(2300 * time.Millisecond)
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("prepare returned %v", err)
+	}
+	select {
+	case ev := <-attempts:
+		p := ev.Session
+		if p.Key != movieKey || p.TitleName != in.Title.Title || p.Experience == nil ||
+			p.Experience.AttemptMS == nil || *p.Experience.AttemptMS != 2300 || ev.Error != context.Canceled.Error() {
+			t.Fatalf("attempt = %+v, experience = %+v", ev, p.Experience)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no failed attempt event")
+	}
+}

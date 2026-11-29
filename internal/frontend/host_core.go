@@ -20,6 +20,7 @@ type HomeLayoutSource = core.HomeLayoutSource
 type HubItemSource = core.HubItemSource
 type ImpressionSink = core.ImpressionSink
 type NeutralHomeLayoutSource = core.NeutralHomeLayoutSource
+type PlaybackAttemptRecorder = core.PlaybackAttemptRecorder
 type Playback = core.Playback
 type PlaybackPrepareWithin = core.PlaybackPrepareWithin
 type SurfaceScopedPlayback = core.SurfaceScopedPlayback
@@ -249,6 +250,11 @@ const (
 func WithIndexerPurpose(ctx context.Context, purpose string) context.Context {
 	return core.WithIndexerPurpose(ctx, purpose)
 }
+
+// WithPlaybackProbe marks a metadata-only playback request for attempt accounting.
+func WithPlaybackProbe(ctx context.Context) context.Context { return core.WithPlaybackProbe(ctx) }
+
+func IsPlaybackProbe(ctx context.Context) bool { return core.IsPlaybackProbe(ctx) }
 
 // WithExplicitPlay marks ctx as a viewer pressing Play (core.ExplicitPlay).
 func WithExplicitPlay(ctx context.Context) context.Context {

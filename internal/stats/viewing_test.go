@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -112,5 +113,30 @@ func TestViewingStartUsesPauseFromFirstPicture(t *testing.T) {
 	start.observe(&core.PlayExperience{Requested: true, Pictured: true, PicturedAt: at.Add(21 * time.Minute)})
 	if got := start.experience(viewingPart{}); got.StartTime != 3*time.Second {
 		t.Fatalf("viewing experience = %+v", got)
+	}
+}
+
+func TestRefusedAttemptRetriesWriteOneFailedViewing(t *testing.T) {
+	db := store.OpenTest(t)
+	now := time.Unix(100, 0)
+	svc := New(db, Options{Now: func() time.Time { return now }})
+	t.Cleanup(func() { _ = svc.Close(context.Background()) })
+	for i, id := range []string{"decision", "part"} {
+		elapsed := int64(53)
+		start := now.Add(-time.Duration(elapsed+int64(i)*1000) * time.Millisecond)
+		svc.ObservePlayback(playback.Event{Kind: "attempt", At: now, Error: "Forbidden", Session: &core.PlaySession{
+			ID: id, UserID: 1, Key: 5, ClientID: "plex-device", StartedAt: start,
+			Experience: &core.PlayExperience{Requested: true, RequestedAt: start, StartTime: -1, AttemptMS: &elapsed, StartFailure: "Forbidden"},
+		}})
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM stats_plays").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("refused attempts wrote %d rows, error %v", count, err)
+	}
+	var elapsed, ended int64
+	var failure string
+	if err := db.QueryRow("SELECT attempt_ms, ended, error FROM stats_plays WHERE played=1 AND pictured=0 AND start_failed=1").Scan(&elapsed, &ended, &failure); err != nil ||
+		elapsed != 53 || ended == 0 || failure != "Forbidden" {
+		t.Fatalf("attempt: %d ms, ended %d, failure %q, query error %v", elapsed, ended, failure, err)
 	}
 }

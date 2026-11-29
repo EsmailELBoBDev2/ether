@@ -938,8 +938,18 @@ func applySelections(p *playRequest, info frontend.MediaInfo, langs []string) {
 	p.audioSel = audio
 }
 
+func (s *Server) notePlaybackRefusal(ctx context.Context, pr *Request, title *frontend.Title, caps frontend.ClientCaps, started time.Time) {
+	if frontend.IsPlaybackProbe(ctx) {
+		return
+	}
+	if observer, ok := s.playback().(frontend.PlaybackAttemptRecorder); ok {
+		observer.NotePlaybackAttempt(pr.User, title, caps, started, errors.New(http.StatusText(http.StatusForbidden)))
+	}
+}
+
 // prepare resolves the title for this client and makes the decision.
 func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (*frontend.Title, *frontend.PlaySession, frontend.Decision, error) {
+	started := s.now()
 	requested := *p
 	if s.playback() == nil {
 		return nil, nil, frontend.Decision{}, errors.New("playback not configured")
@@ -961,6 +971,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (*fro
 		return nil, nil, frontend.Decision{}, frontend.ErrNotFound
 	}
 	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok && !policy.CanPlay(pr.User, p.caps.Remote, s.now()) {
+		s.notePlaybackRefusal(ctx, pr, t, p.caps, started)
 		return nil, nil, frontend.Decision{}, frontend.ErrUnauthorized
 	}
 	s.stampViewerTranscoding(pr.User, &p.caps)
@@ -3206,6 +3217,7 @@ func transcodeAudioBitrate(dec frontend.Decision, channels int) int {
 // support through Playback.ServeRange. A variant Part id names a specific
 // release of the title ("Play Version" direct play).
 func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
+	started := s.now()
 	// Validate before acquisition; padded binary integers are accepted by PMS.
 	download := false
 	if values, present := r.URL.Query()["download"]; present {
@@ -3222,6 +3234,9 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if r.Method == http.MethodHead {
+		ctx = frontend.WithPlaybackProbe(ctx)
+	}
 	pr := FromContext(ctx)
 	if s.playbackTerminated(pr) {
 		writePlaybackStatus(w, http.StatusServiceUnavailable)
@@ -3249,6 +3264,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok && !policy.CanPlay(pr.User, pr.ClientCaps(0).Remote, s.now()) {
+		s.notePlaybackRefusal(ctx, pr, title, pr.ClientCaps(0), started)
 		writeHTTPError(w, http.StatusForbidden)
 		return
 	}
@@ -3262,6 +3278,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		// policy (an owner override or plex.tv allowSync=0) refuses it. The
 		// download queue being off is a different feature.
 		if p, ok := s.policy().(frontend.DownloadAccessPolicy); ok && !p.AllowDownloads(pr.User) {
+			s.notePlaybackRefusal(ctx, pr, title, pr.ClientCaps(0), started)
 			writeHTTPError(w, http.StatusForbidden)
 			return
 		}

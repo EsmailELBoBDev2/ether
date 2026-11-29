@@ -513,3 +513,26 @@ func TestPlaylistMutationPreservesEntryDates(t *testing.T) {
 		t.Fatalf("removed: %+v, %v", removed, err)
 	}
 }
+
+func TestRecentlyViewedKeysRanksDistinctRecentTitles(t *testing.T) {
+	s, clock := newTestState(t)
+	old, first, latest := core.MovieKey(1), core.MovieKey(2), core.MovieKey(3)
+	if err := s.Scrobble(ctx, 1, old); err != nil {
+		t.Fatal(err)
+	}
+	*clock = clock.Add(time.Hour)
+	since := *clock
+	if err := s.Scrobble(ctx, 1, first); err != nil {
+		t.Fatal(err)
+	}
+	*clock = clock.Add(time.Hour)
+	for _, user := range []int64{1, 2} {
+		if err := s.Scrobble(ctx, user, latest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.RecentlyViewedKeys(ctx, since, 3)
+	if err != nil || !slices.Equal(got, []core.RatingKey{latest, first}) {
+		t.Fatalf("recent keys: %v, %v", got, err)
+	}
+}

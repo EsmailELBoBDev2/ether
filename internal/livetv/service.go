@@ -46,6 +46,7 @@ type Service struct {
 	searchDone                                chan struct{}
 
 	ownerGroupsMu        sync.Mutex
+	ownerGroupWriteMu    sync.Mutex
 	ownerGroupsIndex     *ownerGroupIndex
 	ownerGroupsIndexRev  int64
 	ownerGroupChoices    []OwnerGroupChoice

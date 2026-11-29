@@ -490,7 +490,7 @@ func (s *Service) prepareLiveOutputInput(ctx context.Context, ss *session) (bool
 	if serving != nil && serving.active.sourceID != src.ID {
 		for _, candidate := range c.StreamSources {
 			if candidate.ID == serving.active.sourceID {
-				raw, resolveHeaders, err := s.ResolveStreamSource(ctx, c, candidate)
+				raw, resolveHeaders, err := s.resolveStreamSource(ctx, c, &candidate)
 				if err != nil {
 					return false, err
 				}

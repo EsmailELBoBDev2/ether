@@ -36,6 +36,10 @@ type StreamSource struct {
 	// Headers are request headers this input needs (a Stremio stream's
 	// proxy headers), sent after the source's own.
 	Headers map[string]string `json:"headers,omitempty"`
+
+	// The policy carries the resolved input's owner into playback. Its
+	// authorizer still checks current grants for each URL.
+	resolvedPolicy *streamURLPolicy
 }
 
 // MaxChannelInputs bounds one channel's stream inputs.
@@ -462,14 +466,16 @@ func (s *Service) expandChannelForTune(ctx context.Context, c Channel) (Channel,
 // URLs return directly; plugin:// inputs delegate to the installed stream
 // opener under its Open deadline.
 func (s *Service) ResolveStreamSource(ctx context.Context, c Channel, src StreamSource) (string, http.Header, error) {
-	if !s.channelSourceEnabled(ctx, streamSourceOwner(c, src)) {
-		return "", nil, core.ErrNotAvailable
-	}
-	policy, err := s.streamPolicy(ctx, c, src)
+	return s.resolveStreamSource(ctx, c, &src)
+}
+
+func (s *Service) resolveStreamSource(ctx context.Context, c Channel, src *StreamSource) (string, http.Header, error) {
+	// Check availability and identify the owner from the same source row.
+	policy, err := s.loadStreamPolicy(ctx, c, *src, true)
 	if err != nil {
 		return "", nil, err
 	}
-	headers, err := s.upstreamHeaders(ctx, c, src)
+	headers, err := s.upstreamHeaders(ctx, c, *src)
 	if err != nil {
 		return "", nil, err
 	}
@@ -477,6 +483,7 @@ func (s *Service) ResolveStreamSource(ctx context.Context, c Channel, src Stream
 		if err := policy.checkRaw(ctx, src.URL); err != nil {
 			return "", nil, err
 		}
+		src.resolvedPolicy = &policy
 		return src.URL, headers, nil
 	}
 	r := s.kindRegistry()
@@ -486,7 +493,7 @@ func (s *Service) ResolveStreamSource(ctx context.Context, c Channel, src Stream
 	if opener == nil {
 		return "", nil, core.ErrNotAvailable
 	}
-	resolved, extra, err := opener(ctx, c, src)
+	resolved, extra, err := opener(ctx, c, *src)
 	if err != nil {
 		return "", nil, err
 	}
@@ -501,6 +508,7 @@ func (s *Service) ResolveStreamSource(ctx context.Context, c Channel, src Stream
 			headers.Add(k, v)
 		}
 	}
+	src.resolvedPolicy = &policy
 	return resolved, headers, nil
 }
 
@@ -590,11 +598,23 @@ func streamSourceOwner(c Channel, input StreamSource) string {
 }
 
 func (s *Service) streamPolicy(ctx context.Context, c Channel, input StreamSource) (streamURLPolicy, error) {
+	if input.resolvedPolicy != nil {
+		return *input.resolvedPolicy, nil
+	}
+	return s.loadStreamPolicy(ctx, c, input, false)
+}
+
+func (s *Service) loadStreamPolicy(ctx context.Context, c Channel, input StreamSource, requireOwner bool) (streamURLPolicy, error) {
 	var pluginID string
 	if sourceID := streamSourceOwner(c, input); sourceID != "" {
 		src, err := s.storedSourceByID(ctx, sourceID)
-		if err != nil && !errors.Is(err, core.ErrNotFound) {
-			return streamURLPolicy{}, err
+		if err != nil {
+			if requireOwner {
+				return streamURLPolicy{}, core.ErrNotAvailable
+			}
+			if !errors.Is(err, core.ErrNotFound) {
+				return streamURLPolicy{}, err
+			}
 		}
 		if src.Disabled {
 			return streamURLPolicy{}, core.ErrNotAvailable
@@ -697,7 +717,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session) error {
 		connectBudget := remaining / time.Duration(len(candidates)-index)
 		resolveCtx, stopResolve := context.WithTimeout(ctx, connectBudget)
 		resolveStarted := time.Now()
-		resolvedURL, resolvedRawHdrs, headers, err := s.resolveSessionSource(resolveCtx, ss, c, src)
+		resolvedURL, resolvedRawHdrs, headers, err := s.resolveSessionSource(resolveCtx, ss, c, &src)
 		resolveElapsed := time.Since(resolveStarted)
 		stopResolve()
 		if err != nil {

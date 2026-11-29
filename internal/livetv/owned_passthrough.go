@@ -695,11 +695,12 @@ func (p *passthroughProducer) reresolve(ctx context.Context) error {
 		}
 		return p.open(rctx, src, raw, headers, true)
 	}
-	raw, headers, err := p.s.ResolveStreamSource(rctx, p.c, p.src)
+	src := p.src
+	raw, headers, err := p.s.resolveStreamSource(rctx, p.c, &src)
 	if err != nil {
 		return err
 	}
-	return p.open(rctx, p.src, raw, headers, true)
+	return p.open(rctx, src, raw, headers, true)
 }
 
 // failover tries every other enabled source in health order, then the
@@ -730,7 +731,7 @@ func (p *passthroughProducer) failover(ctx context.Context) bool {
 			return false
 		}
 		rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		raw, headers, err := p.s.ResolveStreamSource(rctx, p.c, src)
+		raw, headers, err := p.s.resolveStreamSource(rctx, p.c, &src)
 		if err == nil {
 			err = p.open(rctx, src, raw, headers, src.ID == failed.ID)
 		}

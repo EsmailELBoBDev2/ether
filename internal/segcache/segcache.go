@@ -287,9 +287,14 @@ func (c *Cache) Get(releaseID string, segment int) ([]byte, bool) {
 	data, err := readSegment(path, size)
 	if err != nil {
 		// Holding the stripe read lock excludes our own renames/unlinks of this
-		// key, so the file genuinely vanished or was damaged externally.
+		// key. Keep the index and file when the read failed without evidence
+		// that the segment vanished or is corrupt.
 		c.mu.Lock()
 		c.metrics.Misses++
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errCorrupt) {
+			c.mu.Unlock()
+			return nil, false
+		}
 		dropped := r.segs[segment] == e
 		if dropped {
 			c.dropLocked(e)
@@ -298,7 +303,7 @@ func (c *Cache) Get(releaseID string, segment int) ([]byte, bool) {
 		if errors.Is(err, fs.ErrNotExist) {
 			c.logger.Warn("cached segment vanished from disk", "release", releaseID, "segment", segment)
 		} else {
-			c.logger.Warn("dropping unreadable cached segment", "release", releaseID,
+			c.logger.Warn("dropping corrupt cached segment", "release", releaseID,
 				"segment", segment, "err", err)
 			if rerr := os.Remove(path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
 				c.logger.Warn("remove corrupt segment", "path", path, "err", rerr)
@@ -374,15 +379,21 @@ func (c *Cache) Peek(releaseID string, segment, n int) ([]byte, int64, bool) {
 	}
 	size, dir := e.size, r.dir
 	c.mu.Unlock()
-	prefix, err := peekSegment(filepath.Join(dir, segName(segment)), size, n)
+	path := filepath.Join(dir, segName(segment))
+	prefix, err := peekSegment(path, size, n)
 	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errCorrupt) {
+			return nil, 0, false
+		}
 		c.mu.Lock()
 		dropped := r.segs[segment] == e
 		if dropped {
 			c.dropLocked(e)
 		}
 		c.mu.Unlock()
-		_ = os.Remove(filepath.Join(dir, segName(segment)))
+		if errors.Is(err, errCorrupt) {
+			_ = os.Remove(path)
+		}
 		if dropped {
 			c.mu.Lock()
 			c.finishDeletingLocked(r, segment)
@@ -1564,12 +1575,17 @@ func (c *Cache) discoverLocked(id string, seg int) *release {
 		return r
 	}
 	stored, err := readReleaseMeta(dir)
-	if err != nil || stored != id || info.Size() < headerSize {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errCorrupt) {
+		return r
+	}
+	if stored != id || info.Size() < headerSize {
 		_ = os.Remove(path)
 		return r
 	}
 	if _, err := peekSegment(path, info.Size()-headerSize, 0); err != nil {
-		_ = os.Remove(path)
+		if errors.Is(err, errCorrupt) {
+			_ = os.Remove(path)
+		}
 		return r
 	}
 	if r == nil {

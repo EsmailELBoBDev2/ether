@@ -431,11 +431,11 @@ func (s *Service) Artwork(ctx context.Context, id string, w int) ([]byte, string
 	if err != nil {
 		return nil, "", time.Time{}, err
 	}
-	keys, err := s.serve(ctx, row, nil, true)
+	keys, ms, err := s.serveWithMembers(ctx, row, nil, true)
 	if err != nil {
 		keys = nil
 	}
-	return s.artworkFor(ctx, row, keys, w)
+	return s.artworkFor(ctx, row.withMembership(ms), keys, w)
 }
 
 // CollectionArtwork serves generated posters to Plex for owner collections

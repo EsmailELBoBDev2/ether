@@ -543,14 +543,14 @@ func (s *Service) deleteRow(ctx context.Context, id int64) error {
 }
 
 // saveBuild persists a build's members and report.
-func (s *Service) saveBuild(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time) error {
+func (s *Service) saveBuild(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time) (time.Time, error) {
 	wj, _ := json.Marshal(warnings)
 	if warnings == nil {
 		wj = []byte("[]")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	defer tx.Rollback()
 	q := `UPDATE collections_specs SET build_hash=build_hash`
@@ -561,15 +561,15 @@ func (s *Service) saveBuild(ctx context.Context, id int64, expected, resolved st
 	}
 	result, err := tx.ExecContext(ctx, q+` WHERE id=? AND spec_json=?`, append(args, id, expected)...)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if n, err := result.RowsAffected(); err != nil {
-		return err
+		return time.Time{}, err
 	} else if n != 1 {
-		return errBuildSuperseded
+		return time.Time{}, errBuildSuperseded
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=? AND (pos<0 OR pos>=?)`, id, len(keys)); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	// Keep identical positions intact. Deleting and reinserting them would
 	// invalidate every policy snapshot on each scheduled refresh.
@@ -577,24 +577,25 @@ func (s *Service) saveBuild(ctx context.Context, id int64, expected, resolved st
 		ON CONFLICT(spec_id,pos) DO UPDATE SET key=excluded.key,shared=excluded.shared
 		WHERE collections_members.key<>excluded.key OR collections_members.shared<>excluded.shared`)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	defer stmt.Close()
 	for i, k := range keys {
 		if _, err := stmt.ExecContext(ctx, id, i, int64(k), store.BoolInt(!unshared[k])); err != nil {
-			return err
+			return time.Time{}, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE collections_specs SET changed_at=CASE WHEN build_hash<>? THEN ? ELSE changed_at END,
-		last_built_at=?, item_count=?, warnings_json=?, build_hash=? WHERE id=?`,
-		hash, at.Unix(), at.Unix(), itemCount, string(wj), hash, id); err != nil {
-		return err
+	var changedAt int64
+	if err := tx.QueryRowContext(ctx, `UPDATE collections_specs SET changed_at=CASE WHEN build_hash<>? THEN ? ELSE changed_at END,
+		last_built_at=?, item_count=?, warnings_json=?, build_hash=? WHERE id=? RETURNING changed_at`,
+		hash, at.Unix(), at.Unix(), itemCount, string(wj), hash, id).Scan(&changedAt); err != nil {
+		return time.Time{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	s.forgetRowMemo(ctx)
-	return nil
+	return unixStamp(changedAt), nil
 }
 
 func (s *Service) loadMembers(ctx context.Context, id int64) ([]core.RatingKey, map[core.RatingKey]bool, error) {

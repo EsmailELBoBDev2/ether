@@ -42,6 +42,8 @@ type MainFeaturePlaylist struct {
 // Failures parsing individual playlists are non-fatal — we skip them and
 // keep evaluating the rest, mirroring how every Blu-ray player tolerates
 // malformed entries in BDMV/PLAYLIST/.
+// If the cumulative parse budget is exhausted, returns the best playlist
+// found so far.
 func ResolveMainFeature(ctx context.Context, rs io.ReadSeeker, files []isoFileEntry, progress func(done, total int)) *MainFeaturePlaylist {
 	// Build per-clip indexes. M2TS streams live at BDMV/STREAM/<NNNNN>.M2TS
 	// and carry the 2D version (or the only version on a 2D disc). SSIF
@@ -78,28 +80,30 @@ func ResolveMainFeature(ctx context.Context, rs io.ReadSeeker, files []isoFileEn
 		return nil
 	}
 
-	// Lexicographic order gives both scoring ties and extent aliases the
-	// same deterministic winner.
-	sort.Slice(playlistEntries, func(i, j int) bool {
-		return playlistEntries[i].path < playlistEntries[j].path
-	})
-
-	seen := make(map[isoExtent]struct{})
+	byLBA := make(map[uint32]int)
 	unique := playlistEntries[:0]
 	for _, pe := range playlistEntries {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if len(pe.extents) == 1 && pe.extents[0].length == pe.size {
-			extent := pe.extents[0]
-			if _, duplicate := seen[extent]; duplicate {
+		if pe.size > 0 && len(pe.extents) == 1 && pe.extents[0].length == pe.size {
+			lba := pe.extents[0].lba
+			// Aliases start at the same MPLS header. Keep the longest
+			// view so a truncated alias cannot hide a complete playlist.
+			if i, duplicate := byLBA[lba]; duplicate {
+				if old := unique[i]; pe.size > old.size || (pe.size == old.size && pe.path < old.path) {
+					unique[i] = pe
+				}
 				continue
 			}
-			seen[extent] = struct{}{}
+			byLBA[lba] = len(unique)
 		}
 		unique = append(unique, pe)
 	}
 	playlistEntries = unique
+	sort.Slice(playlistEntries, func(i, j int) bool {
+		return playlistEntries[i].path < playlistEntries[j].path
+	})
 
 	// Read every playlist up front in as few sequential passes as possible.
 	// Reading one .mpls at a time costs a reader teardown + a fresh NNTP
@@ -111,10 +115,18 @@ func ResolveMainFeature(ctx context.Context, rs io.ReadSeeker, files []isoFileEn
 	playlistData := readPlaylistsCoalesced(rs, playlistEntries)
 
 	var best *MainFeaturePlaylist
+	parseBytesLeft := maxPlaylistCopyBytes
 	for idx, pe := range playlistEntries {
 		if ctx.Err() != nil {
 			return nil
 		}
+		data := playlistData[pe.path]
+		// Borrowed slices can overlap. Charge each parse independently,
+		// including malformed playlists.
+		if len(data) > parseBytesLeft {
+			break
+		}
+		parseBytesLeft -= len(data)
 		// Report progress per playlist examined — the granular signal that
 		// keeps the queue item's bar moving during BD analysis. Network I/O
 		// is now front-loaded into readPlaylistsCoalesced, so this loop only
@@ -125,8 +137,7 @@ func ResolveMainFeature(ctx context.Context, rs io.ReadSeeker, files []isoFileEn
 		if ctx.Err() != nil {
 			return nil
 		}
-		data, ok := playlistData[pe.path]
-		if !ok {
+		if len(data) == 0 {
 			continue
 		}
 		pl, err := ParseMPLS(data)

@@ -43,6 +43,38 @@ func makeImage(t *testing.T, pieces map[uint32][]byte) io.ReadSeeker {
 	return bytes.NewReader(img)
 }
 
+func TestResolveMainFeatureBoundsOverlappingPlaylists(t *testing.T) {
+	const firstSector = 100
+	const pages = maxPlaylistCopyBytes / maxPlaylistBytes
+	pieces := make(map[uint32][]byte)
+	files := []isoFileEntry{
+		mkEntry("BDMV/PLAYLIST/000-alias.MPLS", firstSector, maxPlaylistBytes-1),
+		mkEntry("BDMV/STREAM/00001.M2TS", 1000, 1_000_000),
+		mkEntry("BDMV/STREAM/00002.M2TS", 2000, 2_000_000),
+		mkEntry("BDMV/STREAM/00003.M2TS", 3000, 3_000_000),
+	}
+	for i := range pages + 1 {
+		clip := "00001"
+		switch i {
+		case pages - 1:
+			clip = "00002"
+		case pages:
+			clip = "00003"
+		}
+		// Each playlist has its own body. Their declared trailing ranges
+		// overlap and are backed by one coalesced buffer.
+		sector := uint32(firstSector + i)
+		pieces[sector] = buildMPLS(t, "0200", []MPLSPlayItem{{ClipName: clip, OutTime: 45000}}, nil)
+		files = append(files, mkEntry(fmt.Sprintf("BDMV/PLAYLIST/%05d.MPLS", i), sector, maxPlaylistBytes))
+	}
+	pieces[firstSector+pages+maxPlaylistBytes/iso9660SectorSize-1] = make([]byte, iso9660SectorSize)
+	got := ResolveMainFeature(context.Background(), makeImage(t, pieces), files, nil)
+	want := fmt.Sprintf("BDMV/PLAYLIST/%05d.MPLS", pages-1)
+	if got == nil || got.PlaylistName != want {
+		t.Fatalf("expected best playlist within budget %s, got %+v", want, got)
+	}
+}
+
 func TestResolveMainFeature(t *testing.T) {
 	t.Parallel()
 

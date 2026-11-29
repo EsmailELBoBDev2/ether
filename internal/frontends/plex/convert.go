@@ -1909,7 +1909,9 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		s.sectionsForTitles(ctx, ts)
 	}
 	batch, batched := ctx.Value(hubTitlePageKey{}).(hubTitlePage)
-	s.warmTitleDetails(ts, o.storedOnly)
+	if !o.storedOnly {
+		s.warmTitleDetails(ts)
+	}
 	if d := s.discovery(); d != nil {
 		if d.Ratings != nil {
 			ctx = d.Ratings.WithPage(ctx, ts)

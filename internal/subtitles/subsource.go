@@ -703,11 +703,11 @@ func (s *Service) resolveSubSourceMovieID(ctx context.Context, title *core.Title
 				delete(s.subsourceMovies, k)
 			}
 		}
-		if len(s.subsourceMovies) >= 4096 {
+		for len(s.subsourceMovies) >= 4096 {
 			var oldest string
 			var expiry time.Time
 			for k, e := range s.subsourceMovies {
-				if e.expires.Before(expiry) {
+				if expiry.IsZero() || e.expires.Before(expiry) {
 					oldest, expiry = k, e.expires
 				}
 			}

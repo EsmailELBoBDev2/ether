@@ -329,8 +329,11 @@ func writeResponse(w http.ResponseWriter, resp plugins.Response) {
 	_, _ = w.Write(resp.Body)
 }
 
-// copyResponseHeaders copies the allowlisted plugin response headers.
+// copyResponseHeaders applies the host policy and copies allowlisted plugin headers.
 func copyResponseHeaders(w http.ResponseWriter, headers map[string]string) {
+	// Shared adapters can serve documents on the console's origin.
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	for _, name := range forwardedResponseHeaders {
 		if v := headerValue(headers, name); v != "" {
 			w.Header().Set(name, v)

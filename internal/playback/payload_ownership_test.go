@@ -537,3 +537,24 @@ func TestFailedPayloadGCReleasesActiveSlot(t *testing.T) {
 		}
 	}
 }
+
+func TestPayloadReconciliationRetriesLocalGCMarker(t *testing.T) {
+	ctx := context.Background()
+	p := payloadFixture(t)
+	hash := nzbHash([]byte("retry after unlink"))
+	p.afterRemove = func() error { return errors.New("marker delete failed") }
+	if err := p.gc(ctx, hash); err == nil {
+		t.Fatal("expected GC failure")
+	}
+	if n := payloadRows(t, p, "playback_payload_deleting", p.incarnation); n != 1 {
+		t.Fatalf("deletion markers = %d", n)
+	}
+	p.afterRemove = nil
+	if err := p.reconcileSlots(ctx); err != nil {
+		t.Fatal(err)
+	}
+	o := payloadReserve(t, p, hash)
+	if err := p.release(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+}

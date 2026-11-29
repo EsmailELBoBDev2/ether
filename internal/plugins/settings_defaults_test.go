@@ -120,7 +120,7 @@ func TestConfigureAndMigrateSchemaSecrets(t *testing.T) {
 		t.Fatal("failed migration changed stored settings", err)
 	}
 	env.m.store.sealer = sealer
-	if _, ok := env.m.retryPluginSettings(ctx, rec.ID, true); !ok {
+	if _, ok := env.m.retryPluginSettings(ctx, rec.ID, false); !ok {
 		t.Fatal("migration did not recover")
 	}
 	check("old-token", "old-password")

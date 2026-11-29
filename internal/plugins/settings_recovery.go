@@ -4,11 +4,29 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 var errInvalidStoredSettings = errors.New("invalid stored settings document")
 
 const settingsQuarantineReason = "settings_quarantined"
+
+const (
+	settingsRetryLimit       = 7
+	settingsRetryInitial     = 15 * time.Second
+	settingsRetryMaxDelay    = 5 * time.Minute
+	settingsRetryPassTimeout = 200 * time.Millisecond
+)
+
+type settingsRetryState struct {
+	attempts  int
+	nextRetry time.Time
+	retryable bool
+}
+
+func (s settingsRetryState) due(now time.Time) bool {
+	return s.retryable && s.attempts < settingsRetryLimit && !now.Before(s.nextRetry)
+}
 
 func (m *Manager) settingsQuarantined(id string) bool {
 	_, blocked := m.settingsQuarantine.Load(id)
@@ -33,7 +51,10 @@ func (m *Manager) PrepareSettings(ctx context.Context) error {
 		}
 		for _, r := range recs {
 			if err := m.store.migrateSettingsSecrets(ctx, r); err != nil {
-				m.settingsQuarantine.Store(r.ID, !errors.Is(err, errInvalidStoredSettings))
+				m.settingsQuarantine.Store(r.ID, settingsRetryState{
+					nextRetry: m.now().Add(settingsRetryInitial),
+					retryable: !errors.Is(err, errInvalidStoredSettings),
+				})
 				m.log.Error("plugins: saved settings could not be prepared", "plugin", r.ID, "err", err)
 			}
 		}
@@ -44,33 +65,61 @@ func (m *Manager) PrepareSettings(ctx context.Context) error {
 
 // retryPluginSettings runs only for quarantined plugins. A cluster invalidation
 // can also indicate that the owner repaired a damaged document on another node.
-func (m *Manager) retryPluginSettings(ctx context.Context, id string, transientOnly bool) (Record, bool) {
-	if !m.settingsQuarantined(id) {
+func (m *Manager) retryPluginSettings(ctx context.Context, id string, automatic bool) (Record, bool) {
+	value, blocked := m.settingsQuarantine.Load(id)
+	if !blocked || (automatic && !value.(settingsRetryState).due(m.now())) {
 		return Record{}, false
 	}
 	lock := m.notificationLock(id)
-	lock.Lock()
+	if automatic {
+		// Configure and notification delivery may hold this lock across a plugin call.
+		if !lock.TryLock() {
+			return Record{}, false
+		}
+	} else {
+		lock.Lock()
+	}
 	defer lock.Unlock()
-	retry, blocked := m.settingsQuarantine.Load(id)
-	if !blocked || (transientOnly && !retry.(bool)) {
+	value, blocked = m.settingsQuarantine.Load(id)
+	if !blocked || ctx.Err() != nil {
 		return Record{}, false
 	}
+	retry := value.(settingsRetryState)
+	if automatic && !retry.due(m.now()) {
+		return Record{}, false
+	}
+
 	r, err := m.store.record(ctx, id)
 	if errors.Is(err, ErrNotFound) {
-		m.settingsQuarantine.Delete(id)
-	}
-	if err != nil {
+		m.settingsQuarantine.CompareAndDelete(id, retry)
 		return Record{}, false
 	}
-	if err := m.store.migrateSettingsSecrets(ctx, r); err != nil {
-		if errors.Is(err, errInvalidStoredSettings) {
-			m.settingsQuarantine.Store(id, false)
+	if err == nil {
+		err = m.store.migrateSettingsSecrets(ctx, r)
+	}
+	if err == nil {
+		return r, m.settingsQuarantine.CompareAndDelete(id, retry)
+	}
+	next := retry
+	switch {
+	case errors.Is(err, errInvalidStoredSettings):
+		next.retryable = false
+		if retry.retryable && m.settingsQuarantine.CompareAndSwap(id, retry, next) {
 			m.log.Error("plugins: saved settings are damaged", "plugin", id)
 		}
-		return Record{}, false
+	case automatic && !errors.Is(ctx.Err(), context.Canceled):
+		next.attempts++
+		if next.attempts < settingsRetryLimit {
+			delay := min(settingsRetryInitial<<next.attempts, settingsRetryMaxDelay)
+			next.nextRetry = m.now().Add(delay)
+		} else {
+			next.nextRetry = time.Time{}
+		}
+		if m.settingsQuarantine.CompareAndSwap(id, retry, next) && next.attempts == settingsRetryLimit {
+			m.log.Warn("plugins: automatic settings migration retries exhausted", "plugin", id, "attempts", next.attempts)
+		}
 	}
-	m.settingsQuarantine.Delete(id)
-	return r, true
+	return Record{}, false
 }
 
 // ownerSettings preserves the readable portions of a quarantined row so the

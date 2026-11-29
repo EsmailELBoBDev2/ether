@@ -174,7 +174,7 @@ type Manager struct {
 
 	settingsPrepareOnce sync.Once
 	settingsPrepareErr  error
-	settingsQuarantine  sync.Map // plugin ID -> whether migration should be retried
+	settingsQuarantine  sync.Map // plugin ID -> settingsRetryState
 
 	// schedule bookkeeping: "plugin|call" -> next run, in-flight call, and continuation job
 	nextRun          map[string]time.Time

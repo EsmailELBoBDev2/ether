@@ -1697,11 +1697,11 @@ func (s *Service) getFranchise(ctx context.Context, user *core.User, key core.Ra
 	if art, err := s.mirror.CollectionArt(ctx, key.TMDB()); err == nil {
 		c.PosterPath, c.BackdropPath, c.Summary = art.PosterPath, art.BackdropPath, art.Summary
 	}
-	if c.PosterPath == "" && len(items) > 0 {
-		c.PosterPath = items[0].PosterPath
+	if c.PosterPath == "" && len(allowed) > 0 {
+		c.PosterPath = allowed[0].PosterPath
 	}
-	if c.BackdropPath == "" && len(items) > 0 {
-		c.BackdropPath = items[0].BackdropPath
+	if c.BackdropPath == "" && len(allowed) > 0 {
+		c.BackdropPath = allowed[0].BackdropPath
 	}
 	return c, nil
 }

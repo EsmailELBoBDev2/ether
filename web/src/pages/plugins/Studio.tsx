@@ -407,9 +407,9 @@ function LiveWorkspace({
   const [project, setProject] = useState<StudioProject | null>(null);
   usePageTitle(project?.name ? [t("Plugins"), t("Studio"), project.name] : null);
   const [file, setFile] = useState("src/plugin.ts");
-  const [source, setSource] = useState("");
   const [edits, setEdits] = useState<Record<string, string>>({});
-  const [dirty, setDirty] = useState(false);
+  const source = edits[file] ?? project?.files[file] ?? "";
+  const dirty = Object.keys(edits).length > 0;
   const [enabled, setEnabled] = useState(false);
   const [model, setModel] = useState("");
   const [error, setError] = useState("");
@@ -430,7 +430,6 @@ function LiveWorkspace({
     onProjectRef.current(id);
     if (!dirtyRef.current) {
       setFile("src/plugin.ts");
-      setSource(r.project.files["src/plugin.ts"] ?? "");
       setEdits({});
     }
     setEpoch((e) => e + 1);
@@ -556,20 +555,54 @@ function LiveWorkspace({
     }
   };
   const save = async () => {
-    if (!project) return;
+    if (!project || saving) return;
     setSaving(true);
     setError("");
     try {
       const r = await apiFetch<{ project: StudioProject; compile: StudioCompileResult }>(
         `/plugins/studio/projects/${encodeURIComponent(project.id)}/files`,
-        { method: "PUT", body: JSON.stringify({ files: { ...edits, [file]: source } }) },
+        { method: "PUT", body: JSON.stringify({ files: edits }) },
       );
       setProject(r.project);
       setEdits({});
-      setDirty(false);
       setEpoch((e) => e + 1);
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const saveLiveSearch = async (enabled: boolean) => {
+    const manifest = project?.files["manifest.json"];
+    if (!project || !manifest || saving) return false;
+    setSaving(true);
+    setError("");
+    try {
+      const update = (text: string) => {
+        const parsed = JSON.parse(text) as {
+          ether?: { contributes?: { mediaKinds?: { browse?: { liveSearch?: boolean } }[] } };
+        };
+        for (const kind of parsed.ether?.contributes?.mediaKinds ?? []) {
+          kind.browse = { ...kind.browse, liveSearch: enabled };
+        }
+        return JSON.stringify(parsed, null, 2) + "\n";
+      };
+      // Save only the toggle. Carry it into any unsaved manifest separately.
+      const draft = edits["manifest.json"];
+      const updatedDraft = draft === undefined ? undefined : update(draft);
+      const r = await apiFetch<{ project: StudioProject }>(
+        `/plugins/studio/projects/${encodeURIComponent(project.id)}/files`,
+        { method: "PUT", body: JSON.stringify({ files: { "manifest.json": update(manifest) } }) },
+      );
+      setProject(r.project);
+      if (updatedDraft !== undefined) {
+        setEdits((current) => ({ ...current, "manifest.json": updatedDraft }));
+      }
+      setEpoch((e) => e + 1);
+      return true;
+    } catch (e) {
+      setError(errorMessage(e));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -610,6 +643,8 @@ function LiveWorkspace({
                     projectId={project.id}
                     template={project.template}
                     manifest={project.files["manifest.json"]}
+                    onLiveSearch={saveLiveSearch}
+                    saving={saving}
                     epoch={project.updatedAt ? Date.parse(project.updatedAt) : 0}
                   />
                   {project.defaultPage ? (
@@ -625,17 +660,9 @@ function LiveWorkspace({
             edits={edits}
             dirty={dirty}
             saving={saving}
-            onFile={(f) => {
-              if (!project) return;
-              const next = { ...edits };
-              if (dirty) next[file] = source;
-              setEdits(next);
-              setFile(f);
-              setSource(next[f] ?? project.files[f] ?? "");
-            }}
-            onChange={(v) => {
-              setSource(v);
-              setDirty(true);
+            onFile={setFile}
+            onChange={(value) => {
+              if (!saving) setEdits((current) => ({ ...current, [file]: value }));
             }}
             onSave={() => void save()}
           />
@@ -703,6 +730,8 @@ function LiveWorkspace({
                     projectId={project.id}
                     template={project.template}
                     manifest={project.files["manifest.json"]}
+                    onLiveSearch={saveLiveSearch}
+                    saving={saving}
                     epoch={project.updatedAt ? Date.parse(project.updatedAt) : 0}
                   />
                   {project.defaultPage ? (

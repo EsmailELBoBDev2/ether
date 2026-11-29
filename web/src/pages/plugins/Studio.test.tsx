@@ -24,7 +24,38 @@ vi.mock("../../components/workspace", () => ({
 }));
 vi.mock("./code/CodeMirrorPane", () => ({ default: () => <div>Starter code</div> }));
 vi.mock("./CodeStudio", () => ({
-  CodeStudio: () => <div>Code editor</div>,
+  CodeStudio: ({
+    preview,
+    file,
+    source,
+    onChange,
+    onFile,
+    onSave,
+    saving,
+  }: {
+    preview: ReactNode;
+    file: string;
+    source: string;
+    onChange: (value: string) => void;
+    onFile: (file: string) => void;
+    onSave: () => void;
+    saving: boolean;
+  }) => (
+    <div>
+      Code editor
+      <button onClick={() => onFile("manifest.json")}>Edit manifest</button>
+      <button onClick={() => onFile("src/plugin.ts")}>Edit plugin</button>
+      <textarea
+        aria-label={file}
+        value={source}
+        onChange={(e) => onChange(e.currentTarget.value)}
+      />
+      <button disabled={saving} onClick={onSave}>
+        Save draft
+      </button>
+      {preview}
+    </div>
+  ),
   Reference: () => null,
   ReferenceButton: () => null,
 }));
@@ -40,7 +71,17 @@ vi.mock("./StudioActions", () => ({
 vi.mock("./LiveStage", () => ({
   readAgentStream: vi.fn(),
   momentsForTool: async () => [],
-  NativePreview: () => null,
+  NativePreview: ({
+    onLiveSearch,
+    saving,
+  }: {
+    onLiveSearch: (state: boolean) => Promise<boolean>;
+    saving: boolean;
+  }) => (
+    <button disabled={saving} onClick={() => void onLiveSearch(true)}>
+      Enable live search
+    </button>
+  ),
   LiveStageView: ({ moments }: { moments: { text?: string }[] }) => (
     <div>
       {moments.map((m, i) => (
@@ -200,4 +241,63 @@ it("opens the draft created by this conversation even when another draft is newe
   send("Create my draft");
   await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("project=viktor"));
   expect(apiFetch).not.toHaveBeenCalledWith("/plugins/studio/projects/someone-else");
+});
+
+it("keeps unsaved files and carries a Live search toggle into the next editor save", async () => {
+  const manifest = (name: string, liveSearch: boolean) =>
+    JSON.stringify({
+      name,
+      ether: {
+        contributes: { mediaKinds: [{ key: "test", browse: { liveSearch, browseAll: true } }] },
+      },
+    });
+  const savedProject = {
+    ...project,
+    template: "content_kind",
+    files: { ...project.files, "manifest.json": manifest("Saved name", false) } as Record<
+      string,
+      string
+    >,
+  };
+  const writes: Record<string, string>[] = [];
+  vi.mocked(apiFetch).mockImplementation(async (path, init) => {
+    if (path === "/plugins/studio/projects") return { projects: [savedProject] };
+    if (path === "/plugins/studio/projects/viktor/files" && init?.method === "PUT") {
+      const { files } = JSON.parse(String(init.body)) as { files: Record<string, string> };
+      writes.push(files);
+      savedProject.files = { ...savedProject.files, ...files };
+    }
+    return { project: { ...savedProject } };
+  });
+
+  mount("/plugins/studio?project=viktor&view=code");
+  await screen.findByText("Code editor");
+  fireEvent.change(screen.getByRole("textbox", { name: "src/plugin.ts" }), {
+    target: { value: "unsaved plugin code" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Edit manifest" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "manifest.json" }), {
+    target: { value: manifest("Unsaved name", false) },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Enable live search" }));
+  await waitFor(() =>
+    expect(
+      JSON.parse(
+        (screen.getByRole("textbox", { name: "manifest.json" }) as HTMLTextAreaElement).value,
+      ),
+    ).toEqual(JSON.parse(manifest("Unsaved name", true))),
+  );
+  expect(writes).toHaveLength(1);
+  expect(Object.keys(writes[0]!)).toEqual(["manifest.json"]);
+  expect(JSON.parse(writes[0]!["manifest.json"]!)).toEqual(
+    JSON.parse(manifest("Saved name", true)),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+  await waitFor(() => expect(writes).toHaveLength(2));
+  expect(writes[1]!["src/plugin.ts"]).toBe("unsaved plugin code");
+  expect(JSON.parse(writes[1]!["manifest.json"]!)).toEqual(
+    JSON.parse(manifest("Unsaved name", true)),
+  );
 });

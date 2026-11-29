@@ -355,21 +355,33 @@ func copiedAudioKbps(a *core.StreamInfo) int {
 // heightForBitrate is the largest output height worth encoding at a video
 // bitrate (the "ladder").
 func heightForBitrate(kbps int, codec string) int {
-	f := 1.0
-	if codec == "hevc" {
-		f = 0.6
-	}
-	switch {
-	case float64(kbps) >= 16000*f:
-		return 2160
-	case float64(kbps) >= 5000*f:
-		return 1080
-	case float64(kbps) >= 2000*f:
-		return 720
-	case float64(kbps) >= 1000*f:
-		return 480
+	for _, height := range [...]int{2160, 1080, 720, 480} {
+		if kbps >= bitrateFloor(height, codec) {
+			return height
+		}
 	}
 	return 360
+}
+
+// bitrateFloor is the minimum video budget for an output height class.
+func bitrateFloor(height int, codec string) int {
+	var kbps int
+	switch {
+	case height > 1080:
+		kbps = 16000
+	case height > 720:
+		kbps = 5000
+	case height > 480:
+		kbps = 2000
+	case height > 360:
+		kbps = 1000
+	default:
+		return minRungVideoKbps
+	}
+	if codec == "hevc" {
+		kbps = kbps * 6 / 10
+	}
+	return kbps
 }
 
 // bitrateCeiling is the bitrate past which a height gains little.
@@ -1035,16 +1047,14 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	// A per-decoder bound limits only the output codec it names.
 	heightCap = minPositive(heightCap, caps.VideoMaxHeights[codec])
 
-	audioCopy, audioCodec, audioKbps, audioNote = segmentedAudioPlan(a, caps, opts, info.Container, codec, audioCopy, audioCodec, audioKbps, audioNote)
+	audioCopy, audioCodec, _, audioNote = segmentedAudioPlan(a, caps, opts, info.Container, codec, audioCopy, audioCodec, audioKbps, audioNote)
 	d.AudioCopy, d.AudioCodec = audioCopy, audioCodec
 	applyAudioLimits(&d, a, caps, audioCopy, audioCodec)
+	audioKbps = decisionAudioKbps(info, d)
 
 	videoBudget := 0
 	if bitrateCap > 0 {
-		videoBudget = bitrateCap - audioKbps
-		if videoBudget < 300 {
-			videoBudget = 300
-		}
+		videoBudget = max(minRungVideoKbps, bitrateCap-audioKbps)
 	}
 	height := srcH
 	if heightCap > 0 && heightCap < height {
@@ -1059,19 +1069,16 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if videoBudget > 0 && videoBudget < videoKbps {
 		videoKbps = videoBudget
 	}
-	if src := sourceVideoKbps(info, v, a); src > 0 && height >= srcH {
-		// Same resolution: spending more than the source (plus headroom for
-		// a less efficient codec) adds nothing.
-		limit := src
-		if v != nil && v.Codec != codec {
-			limit = src * 3 / 2
+	// When the source exceeds the cap, the output budget already reduces its
+	// total bitrate. A low track bitrate (e.g. stale Matroska statistics)
+	// must not shrink the target after the budget has selected a height.
+	if height == srcH && (bitrateCap == 0 || info.BitrateKbps <= bitrateCap) {
+		if src := sourceVideoKbps(info, v, a); src > 0 {
+			if v != nil && v.Codec != codec {
+				src = src * 3 / 2
+			}
+			videoKbps = min(videoKbps, max(src, bitrateFloor(height, codec)))
 		}
-		if limit < videoKbps {
-			videoKbps = limit
-		}
-	}
-	if videoKbps < 200 {
-		videoKbps = 200
 	}
 	d.VideoCodec = codec
 	d.MaxHeight = height

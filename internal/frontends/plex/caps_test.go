@@ -229,6 +229,43 @@ func TestLegacyCapabilities(t *testing.T) {
 	}
 }
 
+func TestRokuTranscodeUsesAvailableVideoBudget(t *testing.T) {
+	pr := &Request{Product: "Plex for Roku", Platform: "Roku", Device: "TCL Roku TV"}
+	opts := core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: 1, SubtitleStream: -1, Protocol: core.ProtocolHLS}
+	policy := transcode.Policy{HEVCEncoder: true, HEVCHardware: true}
+	const audioKbps = 640
+	for _, tc := range []struct {
+		name       string
+		queryCap   string
+		capKbps    int
+		streamKbps int
+		height     int
+	}{
+		{"container bitrate only", "15725", 15725, 0, 2160},
+		{"low stream bitrate", "15725", 15725, 384, 2160},
+		{"restart cap", "14701", 14701, 384, 2160},
+		{"budget below 4K floor", "8000", 8000, 384, 1080},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caps := pr.ClientCaps(0)
+			applyDecisionQuery(&caps, url.Values{"maxVideoBitrate": {tc.queryCap}})
+			info := core.MediaInfo{Container: "mkv", BitrateKbps: 16066, Streams: []core.StreamInfo{
+				{Index: 0, Type: "video", Codec: "hevc", Width: 3840, Height: 2160, BitrateKbps: tc.streamKbps},
+				{Index: 1, Type: "audio", Codec: "ac3", Channels: 6, BitrateKbps: audioKbps},
+			}}
+			d := transcode.Decide(info, caps, opts, policy)
+			if d.Kind != core.DecisionTranscode || d.VideoCopy || d.VideoCodec != "hevc" || d.MaxHeight != tc.height ||
+				!d.AudioCopy || d.AudioCodec != "ac3" {
+				t.Fatalf("want %dp HEVC transcode with copied AC-3: %s", tc.height, d.Reason)
+			}
+			budget := tc.capKbps - audioKbps
+			if video := d.BitrateKbps - audioKbps; video*100 < budget*70 || video > budget {
+				t.Fatalf("video target %d kbps outside 70–100%% of %d kbps budget: %s", video, budget, d.Reason)
+			}
+		})
+	}
+}
+
 func TestRemoteBitrateCap(t *testing.T) {
 	c := (&Request{Product: "Plex for iOS", Platform: "iOS", Remote: true}).ClientCaps(8000)
 	if c.MaxBitrateKbps != 8000 || !c.Remote {

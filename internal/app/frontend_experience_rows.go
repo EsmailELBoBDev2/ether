@@ -234,7 +234,11 @@ func (a *App) experienceContinueKind(ctx context.Context, viewer *core.User, lib
 		return a.catalog.Grandchildren(ctx, key)
 	}
 	var loadErr error
-	c := experience.Continue{State: a.state, Now: time.Now, FavoriteShows: a.favoriteShows, GetTitles: getTitles, PrefetchTitles: prefetch, Grandchildren: grandchildren, NextEpisode: a.catalog.NextStoredEpisode, NextEpisodes: func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]*core.Title, error) {
+	now := a.opts.fixtureNow
+	if now == nil {
+		now = time.Now
+	}
+	c := experience.Continue{State: a.state, Now: now, FavoriteShows: a.favoriteShows, GetTitles: getTitles, PrefetchTitles: prefetch, Grandchildren: grandchildren, NextEpisode: a.catalog.NextStoredEpisode, NextEpisodes: func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]*core.Title, error) {
 		// Pending SQLite edits overlay persisted flags. Retain the state-aware
 		// walk until those bounded edits have drained, without flushing here.
 		if a.state.HasPendingEpisodeWatch(viewer.ID) {
@@ -247,7 +251,7 @@ func (a *App) experienceContinueKind(ctx context.Context, viewer *core.User, lib
 			if a.resolver != nil {
 				source = a.resolver
 			}
-			return experience.SameDayUnavailable(ctx, title, time.Now(), filter, source)
+			return experience.SameDayUnavailable(ctx, title, now(), filter, source)
 		}, SectionAllowed: func(u *core.User, kind core.MediaType) bool {
 			id, ok := visibility.SectionFor(kind)
 			return !ok || experience.SectionAllowed(u, id)

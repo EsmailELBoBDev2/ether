@@ -138,6 +138,8 @@ type Options struct {
 	// CatalogNow, when set, is the catalog clock from construction. Tests
 	// pin it so a minute snapshot cannot expire while a background browse runs.
 	CatalogNow func() time.Time
+	// fixtureNow supplies a shared clock to time-sensitive fixture services.
+	fixtureNow func() time.Time
 	// FlowActions optionally injects a Flows action registry; nil creates an
 	// empty registry ready for dynamic built-in and plugin action registration.
 	FlowActions flows.ActionRegistry
@@ -365,6 +367,13 @@ type App struct {
 	liveAlertScheduler *liveevents.AlertScheduler
 	pluginLiveOnce     sync.Once
 	pluginLive         *PluginLiveService
+}
+
+func (a *App) fixtureClock() func() time.Time {
+	if a.opts.fixtureNow != nil {
+		return a.opts.fixtureNow
+	}
+	return parityClock()
 }
 
 // New builds every component. Nothing listens until Run.

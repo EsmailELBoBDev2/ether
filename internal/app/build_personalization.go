@@ -33,7 +33,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	// closed until buildPlexWatch installs per-viewer consent checks, so a
 	// server without Plex never accumulates undeliverable journal rows.
 	a.state = state.New(a.db, state.Options{
-		Now:                parityClock(),
+		Now:                a.fixtureClock(),
 		Logger:             log.With("component", "state"),
 		Availability:       a.dbAvail,
 		PendingSQLite:      store.DialectOf(a.db) == store.SQLite,
@@ -177,7 +177,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 			page, err := a.collections.Items(ctx, u, key, 0, 500)
 			return page.Items, err
 		},
-		Now:          parityClock(),
+		Now:          a.fixtureClock(),
 		RefreshEvery: parityRefreshEvery(),
 		Ranker:       parityRankerOptions(),
 		DB:           a.db, Catalog: a.catalog, State: a.state, Events: a.state, Users: a.users,
@@ -246,6 +246,9 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 			}
 			return c.Catalog.Language
 		},
+	}
+	if a.opts.fixtureNow != nil {
+		personalizeOptions.Location = a.opts.fixtureNow().Location()
 	}
 	if err := personalizeOptions.UpgradeRecommendationHistory(ctx); err != nil {
 		return fmt.Errorf("personalization history: %w", err)

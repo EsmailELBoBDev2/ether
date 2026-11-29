@@ -74,6 +74,7 @@ type Runner struct {
 
 	// before, when set, runs before each request (the gate's quiesce).
 	before       func(context.Context)
+	requestTime  time.Time
 	matrixRoutes map[string][]matrixRoute
 
 	mu       sync.Mutex
@@ -92,6 +93,9 @@ type Runner struct {
 // SetHost sends requests to host instead of 127.0.0.1, for a server in a
 // container or on another machine.
 func (r *Runner) SetHost(host string) { r.host = host }
+
+// SetRequestTime pins date placeholders in requests to the fixture clock.
+func (r *Runner) SetRequestTime(now time.Time) { r.requestTime = now }
 
 // Measure records each response's size on the wire and gzipped, and, when
 // probe is not nil, the server's CPU time and block IO during each request.
@@ -184,7 +188,10 @@ func (r *Runner) do(ctx context.Context, phase string, c Client, s *session, st 
 	if r.before != nil {
 		r.before(ctx)
 	}
-	now := time.Now()
+	now := r.requestTime
+	if now.IsZero() {
+		now = time.Now()
+	}
 	r.mu.Lock()
 	s.vars["now"] = strconv.FormatInt(now.Unix(), 10)
 	s.vars["now3h"] = strconv.FormatInt(now.Add(3*time.Hour).Unix(), 10)

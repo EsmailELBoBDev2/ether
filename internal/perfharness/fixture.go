@@ -126,7 +126,7 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool
 		if err := reindex(); err != nil {
 			return fmt.Errorf("indexes: %w", err)
 		}
-		if err := rebuildDerived(ctx, db); err != nil {
+		if err := rebuildDerived(ctx, db, now); err != nil {
 			return fmt.Errorf("rebuild: %w", err)
 		}
 		if err := restore(); err != nil {
@@ -151,15 +151,20 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live bool
 // rebuildDerived rebuilds, from the stored rows, every table and column the
 // suspended triggers keep; TestGenerateMatchesLiveTriggers proves the
 // result is what the triggers write.
-func rebuildDerived(ctx context.Context, db *sql.DB) error {
+func rebuildDerived(ctx context.Context, db *sql.DB, now time.Time) error {
+	// A series' date added: its latest aired episode, else its premiere
+	// (catalog 28).
+	if _, err := db.ExecContext(ctx, `UPDATE catalog_titles AS t SET show_added_ts=x.ts FROM (SELECT s.key, COALESCE(a.ts, CASE WHEN s.released_ts<>0 THEN s.released_ts ELSE 0 END) AS ts FROM catalog_titles s LEFT JOIN (SELECT show_key, MAX(released_ts) AS ts FROM catalog_titles WHERE type='episode' AND release_known=1 AND released_ts<=? GROUP BY show_key) AS a ON a.show_key=s.key WHERE s.type='show') AS x WHERE t.key=x.key`, now.Unix()); err != nil {
+		return fmt.Errorf("rebuild show dates: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		return err
+	}
 	for _, q := range []string{
 		// Per-series episode counts.
 		`DELETE FROM catalog_show_episodes`,
 		`INSERT INTO catalog_show_episodes(show_key, known)
 		SELECT show_key, COUNT(*) FROM catalog_titles WHERE type='episode' AND adult=0 AND release_known=1 AND show_key<>0 GROUP BY show_key`,
-		// A series' date added: its latest aired episode, else its premiere
-		// (catalog 28).
-		`UPDATE catalog_titles AS t SET show_added_ts=x.ts FROM (SELECT s.key, COALESCE(a.ts, CASE WHEN s.released_ts<>0 THEN s.released_ts ELSE 0 END) AS ts FROM catalog_titles s LEFT JOIN (SELECT show_key, MAX(released_ts) AS ts FROM catalog_titles WHERE type='episode' AND release_known=1 AND released_ts<=CAST(strftime('%s','now') AS INTEGER) GROUP BY show_key) AS a ON a.show_key=s.key WHERE s.type='show') AS x WHERE t.key=x.key`,
 		// Genre pairs (the console's genre domain).
 		`DELETE FROM catalog_genre_pairs`,
 		`INSERT INTO catalog_genre_pairs(a,b,key) SELECT a.genre,b.genre,a.key FROM catalog_genres a JOIN catalog_genres b ON b.key=a.key`,

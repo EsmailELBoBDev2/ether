@@ -786,7 +786,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			return best, found
 		}
 	}
-	deps.Now = parityClock()
+	deps.Now = a.fixtureClock()
 	deps.Log = a.log
 	if a.db != nil {
 		db := a.db

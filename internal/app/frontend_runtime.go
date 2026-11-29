@@ -454,7 +454,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 				f.Grants ^= apiKeys.Generation()
 			}
 			return f
-		}, Config: settings, HostConfig: hostConfig, Now: parityClock(), MetadataLanguage: func() string {
+		}, Config: settings, HostConfig: hostConfig, Now: a.fixtureClock(), MetadataLanguage: func() string {
 			if a.cfg == nil {
 				return ""
 			}

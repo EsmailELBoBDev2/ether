@@ -1365,7 +1365,10 @@ alongside `candidates`, where `status` is `"answered"`, `"pending"`,
 Ether's stalled-indexer circuit breaker), or `"error"` (with a sanitized short
 `error` code on failure), plus top-level `pending: [{indexerId, indexer}]`
 whenever indexers remain running in the background (and `searchId`/`done` for
-streaming calls).
+streaming calls). An indexer that answers with zero matches has status
+`"answered"` even when another indexer has exhausted its budget. Ether
+treats a completed lookup as fleet-wide budget exhaustion only when
+every eligible indexer reports a budget failure.
 
 `ResolveSources({kind: "indexers"})` (gated by the same `permissions.sources: "search"`
 permission) lists the owner's currently enabled indexers in priority order under
@@ -11500,23 +11503,35 @@ func (h *host) openFolderFile(ctx context.Context, root, path string) (*openedFo
 	if err != nil {
 		return nil, fmt.Errorf("folders: cannot open picked folder")
 	}
+	f, info, err := OpenRegularFolderFile(fs, path)
+	if err != nil {
+		fs.Close()
+		return nil, err
+	}
+	return &openedFolderFile{File: f, root: fs, info: info, path: path}, nil
+}
+``````
+
+## Source: internal/plugins/folder_hash.go#OpenRegularFolderFile
+
+``````
+// OpenRegularFolderFile verifies the file through the already authorized root.
+// Open without waiting on a FIFO if the path changes after Stat.
+func OpenRegularFolderFile(fs *os.Root, path string) (*os.File, os.FileInfo, error) {
 	before, err := fs.Stat(path)
 	if err != nil || !before.Mode().IsRegular() {
-		fs.Close()
-		return nil, fmt.Errorf("folders: a regular file is required")
+		return nil, nil, fmt.Errorf("folders: a regular file is required")
 	}
 	f, err := fs.OpenFile(path, folderReadFlags, 0)
 	if err != nil {
-		fs.Close()
-		return nil, fmt.Errorf("folders: cannot open picked file")
+		return nil, nil, fmt.Errorf("folders: cannot open picked file")
 	}
 	info, err := f.Stat()
 	if err != nil || !os.SameFile(before, info) || !info.Mode().IsRegular() {
 		f.Close()
-		fs.Close()
-		return nil, fmt.Errorf("folders: a regular file is required")
+		return nil, nil, fmt.Errorf("folders: a regular file is required")
 	}
-	return &openedFolderFile{File: f, root: fs, info: info, path: path}, nil
+	return f, info, nil
 }
 ``````
 
@@ -50762,7 +50777,7 @@ Only files under the granted roots are indexed. The scanner recognizes MKV, MP4,
 
 ``````
 {
- "id":"tv.ether.examples.local-folders", "version":"1.1.0", "name":"Local folders", "description":"Match local video files to catalogue titles.", "types":["movie","series"], "idPrefixes":["tmdb"], "resources":["stream"],
+ "id":"tv.ether.examples.local-folders", "version":"1.2.0", "name":"Local folders", "description":"Match local video files to catalogue titles.", "types":["movie","series"], "idPrefixes":["tmdb"], "resources":["stream"],
  "ether":{"protocol":1,"kind":"source","capabilities":["stream_source","ui"],"summary":"$t:summary","icon":"assets/icon.svg", "runtime":{"kind":"hosted","entry":"plugin.ts"}, "permissions":{"folders":"read","catalog":"read"},
  "strings":{"en":"i18n/en.json","fr":"i18n/fr.json"},
  "schedule":[{"every":"1h","call":"/ether/job/scan"}],
@@ -50791,6 +50806,8 @@ type Item = { root: string; path: string; season?: number; episode?: number };
 type Unmatched = { root: string; name: string };
 const matchKey = (root: string, name: string) =>
   "match:" + JSON.stringify([root, name]);
+const matchedKey = (root: string, name: string) =>
+  "matched-file-head:" + JSON.stringify([root, name]);
 const rootedPath = (root: string, path: string) =>
   root.endsWith("/") ? root + path : root + "/" + path;
 const read = <T>(v: unknown): T => v as T;
@@ -50859,6 +50876,7 @@ function scanRoot(
   root: string,
   byId: Record<string, Item[]>,
   unmatched: Unmatched[],
+  matched: Set<string>,
 ) {
   const grouped: Record<string, Item[]> = {};
   const pending: { path: string; top: string; depth: number; cursor?: string }[] = [
@@ -50919,6 +50937,7 @@ function scanRoot(
       unmatched.push({ root, name: top });
       continue;
     }
+    matched.add(matchedKey(root, top));
     const key = `index:${match.type}:${match.tmdbId}`;
     (byId[key] ||= []).push(...grouped[top]);
   }
@@ -50927,7 +50946,13 @@ function scanRoot(
 function scan(ctx: PluginContext, roots = read<string[]>(ctx.ether.folders.roots())) {
   const byId: Record<string, Item[]> = {};
   const unmatched: Unmatched[] = [];
-  for (const root of roots) scanRoot(ctx, root, byId, unmatched);
+  const matched = new Set<string>();
+  for (const root of roots) scanRoot(ctx, root, byId, unmatched, matched);
+  const previous = new Set(read<string[]>(ctx.ether.kv.list("matched-file-head:")));
+  for (const key of matched) {
+    if (!previous.delete(key)) ctx.ether.kv.put(key, "1");
+  }
+  for (const key of previous) ctx.ether.kv.delete(key);
 
   const old = read<string[]>(ctx.ether.kv.list("index:"));
   for (const key of Object.keys(byId))

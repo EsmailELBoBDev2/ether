@@ -461,6 +461,7 @@ type blockReader struct {
 
 	mu        sync.Mutex
 	headers   map[int64]int64    // cluster position -> header length
+	guess     int64              // first verified cluster header length
 	seen      map[int64]struct{} // resolved block offsets
 	rawLeft   atomic.Int64
 	durations []uint64
@@ -560,7 +561,27 @@ func (r *blockReader) line(l indexedLine) ([]byte, uint64, error) {
 	cluster := r.segStart + l.cluster
 	r.mu.Lock()
 	header := r.headers[cluster]
+	guess := r.guess
+	guessOff := int64(0)
+	probe := false
+	if header == 0 && guess > 0 && l.rel < r.size-cluster-guess {
+		guessOff = cluster + guess + l.rel
+		_, duplicate := r.seen[guessOff]
+		probe = !duplicate
+	}
 	r.mu.Unlock()
+	if probe {
+		text, dur, err := r.block(guessOff)
+		if err == nil {
+			if !r.claimBlock(guessOff, cluster, 0) {
+				return nil, 0, errNoSubtitleIndex
+			}
+			return text, dur, nil
+		}
+		if !errors.Is(err, errNoSubtitleIndex) {
+			return nil, 0, err
+		}
+	}
 	if header == 0 {
 		b, err := r.read(cluster, 12)
 		if err != nil {
@@ -575,22 +596,33 @@ func (r *blockReader) line(l indexedLine) ([]byte, uint64, error) {
 			return nil, 0, errNoSubtitleIndex
 		}
 		header = int64(ni + ns)
-		r.mu.Lock()
-		r.headers[cluster] = header
-		r.mu.Unlock()
 	}
 	if l.rel >= r.size-cluster-header {
 		return nil, 0, errNoSubtitleIndex
 	}
 	off := cluster + header + l.rel
-	r.mu.Lock()
-	_, duplicate := r.seen[off]
-	r.seen[off] = struct{}{}
-	r.mu.Unlock()
-	if duplicate {
+	if !r.claimBlock(off, cluster, header) {
 		return nil, 0, errNoSubtitleIndex
 	}
 	return r.block(off)
+}
+
+// claimBlock publishes a verified header together with its first claimed
+// offset so other workers can skip speculative reads of that block.
+func (r *blockReader) claimBlock(off, cluster, header int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, duplicate := r.seen[off]; duplicate {
+		return false
+	}
+	r.seen[off] = struct{}{}
+	if header > 0 {
+		r.headers[cluster] = header
+		if r.guess == 0 {
+			r.guess = header
+		}
+	}
+	return true
 }
 
 // block reads a BlockGroup or SimpleBlock of this track at the resolved offset.

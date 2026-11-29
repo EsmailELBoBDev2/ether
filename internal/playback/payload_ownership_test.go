@@ -524,3 +524,16 @@ func TestSetupPrincipalDoesNotPermitZeroPayloadOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFailedPayloadGCReleasesActiveSlot(t *testing.T) {
+	p := payloadFixture(t)
+	p.afterRemove = func() error { return errors.New("marker delete failed") }
+	for _, hash := range []string{"invalid", nzbHash([]byte("valid"))} {
+		if err := p.gc(context.Background(), hash); err == nil {
+			t.Fatalf("GC of %s unexpectedly succeeded", hash)
+		}
+		if err := p.pendingError(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

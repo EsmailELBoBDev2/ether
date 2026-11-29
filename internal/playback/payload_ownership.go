@@ -750,6 +750,9 @@ func (p *payloadStore) removeMarked(ctx context.Context, hash, incarnation, mark
 }
 
 func (p *payloadStore) gc(ctx context.Context, hash string) error {
+	if !validPayloadID(hash) {
+		return core.ErrNotAvailable
+	}
 	if err := p.enter(ctx); err != nil {
 		return err
 	}
@@ -757,11 +760,8 @@ func (p *payloadStore) gc(ctx context.Context, hash string) error {
 	if err := p.begin(); err != nil {
 		return err
 	}
-	if err := p.removeUnreferenced(ctx, hash, p.incarnation, p.file); err != nil {
-		return err
-	}
-	p.finish()
-	return nil
+	defer p.finish()
+	return p.removeUnreferenced(ctx, hash, p.incarnation, p.file)
 }
 
 // queueRelease is bounded by the same admitted-owner budget as reserve. It is

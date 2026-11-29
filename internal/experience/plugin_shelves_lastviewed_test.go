@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
+	"testing/synctest"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -181,6 +183,80 @@ func TestPluginLibraryRowsPropagatesReadFailures(t *testing.T) {
 			if !errors.Is(err, failure) || len(rows) != 0 {
 				t.Fatalf("rows = %v, err = %v, want read failure", rows, err)
 			}
+		})
+	}
+}
+
+type pagedShelfLibraries struct {
+	fakePluginLibraries
+	browse func(context.Context, string, int) (PluginBrowsePage, error)
+}
+
+func (f *pagedShelfLibraries) Browse(ctx context.Context, _ core.Library, _ frontend.ItemQuery, cursor string, limit int) (PluginBrowsePage, error) {
+	return f.browse(ctx, cursor, limit)
+}
+
+func TestPluginShelfBoundedViewerScan(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		size, blocked int
+		stall         bool
+		wantItems     int
+		wantErr       bool
+	}{
+		{name: "fills past the old window", size: 540, blocked: 520, wantItems: 20},
+		{name: "exhausts with a short shelf", size: 525, blocked: 520, wantItems: 5},
+		{name: "fills at the candidate cap", size: 5_100, blocked: 4_980, wantItems: 20},
+		{name: "cap leaves a short shelf incomplete", size: 5_100, blocked: 4_990, wantErr: true},
+		{name: "budget leaves a short shelf incomplete", size: 540, blocked: 520, stall: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				lib := core.Library{ID: 88, Source: core.LibraryPlugin, PluginID: "test", KindKey: "test", MediaType: core.TypeMovie}
+				svc, _ := peopleFixture()
+				svc.d.PluginLibraries = &pagedShelfLibraries{
+					fakePluginLibraries: fakePluginLibraries{libs: []core.Library{lib}},
+					browse: func(ctx context.Context, cursor string, limit int) (PluginBrowsePage, error) {
+						offset, _ := strconv.Atoi(cursor)
+						if tc.stall && offset > 0 {
+							<-ctx.Done()
+							return PluginBrowsePage{}, ctx.Err()
+						}
+						end := min(offset+limit, tc.size)
+						var page PluginBrowsePage
+						for i := offset; i < end; i++ {
+							rating := "PG"
+							if i < tc.blocked {
+								rating = "R"
+							}
+							page.Items = append(page.Items, core.Title{Key: core.PluginKey(int64(i + 1)), Type: core.TypeMovie, ContentRating: rating})
+						}
+						if end < tc.size {
+							page.NextCursor = strconv.Itoa(end)
+						}
+						return page, nil
+					},
+				}
+				svc.d.LibraryPresentation = func(_ core.Presentations, mt core.MediaType) (core.MediaType, string, bool) {
+					return mt, "movies", true
+				}
+				svc.d.PageExclusions = func(context.Context, *core.User, core.MediaType) LibraryPageExclusions {
+					return LibraryPageExclusions{}
+				}
+				svc.d.ViewerRules = func(*core.User) (int64, bool) { return 1, true }
+				viewer := &core.User{ID: 1, IsOwner: true, MaxContentRating: "PG"}
+				svc.d.Active = func(context.Context, int64) (*core.User, error) { return viewer, nil }
+				rows, err := svc.PluginLibraryRows(t.Context(), viewer, core.Device{}, "88", "")
+				if tc.wantErr {
+					if !errors.Is(err, frontend.ErrNotAvailable) || len(rows) != 0 {
+						t.Fatalf("incomplete shelves: rows=%d err=%v", len(rows), err)
+					}
+					return
+				}
+				if err != nil || len(rows) == 0 || len(rows[0].Items) != tc.wantItems || rows[0].Items[0].Key != core.PluginKey(int64(tc.blocked+1)) {
+					t.Fatalf("eligible shelves: rows=%v err=%v", rows, err)
+				}
+			})
 		})
 	}
 }

@@ -1192,6 +1192,7 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 	needAll := q.AdjacentTo != 0 || q.StartAt != 0 || q.Limit <= 0
 	totalMatched := 0
 	exhausted := false
+	scanTruncated := false
 	scanQ := q
 	scanQ.NoTotal = true
 	scanQ.CheapTotal = false
@@ -1208,6 +1209,9 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 		if err != nil {
 			return core.Page{}, err
 		}
+		if err := ctx.Err(); err != nil {
+			return core.Page{}, err
+		}
 		for _, item := range batch {
 			if needAll || (totalMatched >= offset && len(permitted) < limit) {
 				permitted = append(permitted, item)
@@ -1220,6 +1224,7 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 		}
 		scanned += len(page.Items)
 		if q.PluginScanLimit > 0 && scanned >= q.PluginScanLimit {
+			scanTruncated = len(permitted) < limit
 			break
 		}
 		if !needAll && len(permitted) >= limit && q.NoTotal {
@@ -1231,7 +1236,7 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 		if permitted == nil {
 			permitted = []core.Title{}
 		}
-		return core.Page{Items: permitted, Total: totalMatched, TotalExact: exhausted}, nil
+		return core.Page{Items: permitted, Total: totalMatched, TotalExact: exhausted, ScanTruncated: scanTruncated}, nil
 	}
 	return slicePluginTitles(permitted, q)
 }
@@ -2106,8 +2111,9 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	const (
 		maxCandidates = 16
 		rowLimit      = 20
-		// Bound the in-memory scan when viewer rules cannot be applied in SQL.
-		rowScanLimit = 500
+		// Bound both the candidate count per row and the time across browses.
+		rowScanLimit = 5_000
+		browseBudget = 2 * time.Second
 	)
 	tabID = strings.TrimSpace(tabID)
 	firstRecTabID := pluginFirstRecommendedTabID(p.Tabs)
@@ -2208,6 +2214,20 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		}
 	}
 
+	budgetErr := fmt.Errorf("plugin shelf browse budget exhausted: %w", frontend.ErrNotAvailable)
+	ctx, cancel := context.WithTimeoutCause(ctx, browseBudget, budgetErr)
+	defer cancel()
+	browseShelf := func(q frontend.ItemQuery) (core.Page, error) {
+		page, err := s.pluginLibraryItems(ctx, v, lib, q)
+		if errors.Is(context.Cause(ctx), budgetErr) {
+			return core.Page{}, budgetErr
+		}
+		if page.ScanTruncated {
+			return core.Page{}, fmt.Errorf("plugin shelf candidate limit reached: %w", frontend.ErrNotAvailable)
+		}
+		return page, err
+	}
+
 	// The library's own rows every page can place (Recently added, New,
 	// Playlists): one LIMIT query each, batched with the declared shelves.
 	type candidateQuery struct {
@@ -2296,6 +2316,9 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			}
 			if len(batchQs) > 1 {
 				pages, err := batcher.BrowseBatch(ctx, lib, batchQs)
+				if errors.Is(context.Cause(ctx), budgetErr) {
+					err = budgetErr
+				}
 				if err != nil {
 					return nil, true, isDefaultTab, fmt.Errorf("browse plugin shelf batch: %w", err)
 				}
@@ -2312,7 +2335,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 				results[idx] = batchPages[slot].Items
 				continue
 			}
-			page, err := s.pluginLibraryItems(ctx, v, lib, cq.q)
+			page, err := browseShelf(cq.q)
 			if err != nil {
 				return nil, true, isDefaultTab, fmt.Errorf("browse plugin shelf %s: %w", cq.id, err)
 			}
@@ -2335,7 +2358,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 
 	// 2. Newest, Recently added and Playlists.
 	for _, cq := range generic {
-		page, err := s.pluginLibraryItems(ctx, v, lib, cq.q)
+		page, err := browseShelf(cq.q)
 		if err != nil {
 			return nil, false, isDefaultTab, fmt.Errorf("browse plugin shelf %s: %w", cq.id, err)
 		}
@@ -2344,7 +2367,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 
 	// 4. Top rated (when rating is a declared sort).
 	if slices.Contains(p.Sorts, "rating") && len(rows) < maxCandidates {
-		page, pErr := s.pluginLibraryItems(ctx, v, lib, frontend.ItemQuery{
+		page, pErr := browseShelf(frontend.ItemQuery{
 			Sort:            core.SortRating,
 			Desc:            true,
 			Limit:           rowLimit,
@@ -2390,7 +2413,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 				if len(rows) >= maxCandidates || added >= pluginFacetShelves || tried >= pluginFacetProbes {
 					break
 				}
-				page, pErr := s.pluginLibraryItems(ctx, v, lib, frontend.ItemQuery{
+				page, pErr := browseShelf(frontend.ItemQuery{
 					Sort:            core.SortReleased,
 					Desc:            true,
 					Limit:           rowLimit,

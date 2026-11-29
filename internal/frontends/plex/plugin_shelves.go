@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -71,6 +72,14 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	scope := s.shelfScopeHash(pr, rev)
 	hard, soft := s.homeStamps(pr, rev)
 	key := fmt.Sprintf("%s/%d/%q/%q/%d/%q", scope, sec.ID, dev.ID, hard.authorization, hard.kindSync, soft)
+	var snapshot pluginShelfSnapshot
+	if known && len(candidates) > 0 {
+		s.pluginShelfLastGood.mu.Lock()
+		snapshot = s.pluginShelfLastGood.entries[key]
+		s.pluginShelfLastGood.mu.Unlock()
+	}
+	canFallback := slices.ContainsFunc(snapshot.rows, func(row frontend.Row) bool { return matchHubID(row.ID, candidates) }) &&
+		s.now().Before(snapshot.expires)
 	read, err := s.startPluginShelfRead(ctx, key, func(work context.Context) ([]frontend.Row, error) {
 		rows, err := reader.PluginLibraryRows(s.exp().NoProviderWait(work), pr.User, dev, sec.IDString(), "")
 		if err == nil {
@@ -88,16 +97,13 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 		return rows, err
 	})
 	if err != nil {
+		if errors.Is(err, frontend.ErrNotAvailable) && canFallback && ctx.Err() == nil {
+			return snapshot.rows, true, nil
+		}
 		return nil, false, err
 	}
-	var snapshot pluginShelfSnapshot
 	var fallback <-chan time.Time
-	if known && len(candidates) > 0 {
-		s.pluginShelfLastGood.mu.Lock()
-		snapshot = s.pluginShelfLastGood.entries[key]
-		s.pluginShelfLastGood.mu.Unlock()
-	}
-	if slices.ContainsFunc(snapshot.rows, func(row frontend.Row) bool { return matchHubID(row.ID, candidates) }) && s.now().Before(snapshot.expires) {
+	if canFallback {
 		timer := time.NewTimer(pluginShelfFallbackAfter)
 		defer timer.Stop()
 		fallback = timer.C

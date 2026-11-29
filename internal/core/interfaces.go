@@ -322,6 +322,9 @@ type Page struct {
 	// TotalExact reports whether Total is an exact count of all items matching
 	// the query (never a page-window estimate).
 	TotalExact bool
+	// ScanTruncated reports that a bounded plugin candidate scan stopped
+	// before it could fill the requested page or exhaust the candidates.
+	ScanTruncated bool
 	// Expanding reports whether a background plugin facet or person expansion
 	// is currently running for this slice.
 	Expanding bool

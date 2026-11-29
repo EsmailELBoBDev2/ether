@@ -154,6 +154,43 @@ func (e *revisionedPluginShelfExperience) HomeRevision(context.Context, *fronten
 	return frontend.HomeRevision{Viewer: e.revision}, true, nil
 }
 
+func TestPluginShelfSaturationUsesLastGoodRows(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const rowID = "plugin:9:shelf:featured"
+		exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
+			kindVideoHubExperience: &kindVideoHubExperience{Experience: frontend.NoopExperience()},
+			read: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, view, _ string) ([]frontend.Row, error) {
+				if view == "9" {
+					return []frontend.Row{{ID: rowID, Items: kindClipItems()}}, nil
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}}
+		srv := newTestServer(testServerDeps{Experience: exp})
+		defer srv.Close()
+		pr := &Request{User: &ownerUser, ClientID: "plexamp"}
+		if rows, stale, err := srv.readPluginShelfRows(t.Context(), pr, Section{ID: 9}, exp, nil); len(rows) != 1 || stale || err != nil {
+			t.Fatalf("prime snapshot: rows=%d stale=%v err=%v", len(rows), stale, err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		for i := range pluginShelfMaxConcurrentReads {
+			go func() {
+				_, _, _ = srv.readPluginShelfRows(ctx, pr, Section{ID: 10 + i}, exp, nil)
+			}()
+		}
+		synctest.Wait()
+		if _, _, err := srv.readPluginShelfRows(ctx, pr, Section{ID: 10 + pluginShelfMaxConcurrentReads}, exp, nil); !errors.Is(err, frontend.ErrNotAvailable) {
+			t.Fatalf("cold shelf at capacity: %v", err)
+		}
+		rows, stale, err := srv.readPluginShelfRows(ctx, pr, Section{ID: 9}, exp, []string{rowID})
+		if err != nil || !stale || len(rows) != 1 || rows[0].ID != rowID {
+			t.Fatalf("primed shelf at capacity: rows=%d stale=%v err=%v", len(rows), stale, err)
+		}
+	})
+}
+
 func TestPluginShelfUsesRecentRowsDuringSlowRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{

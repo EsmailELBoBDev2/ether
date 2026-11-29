@@ -559,7 +559,7 @@ func (c *Catalog) tallyTotal(ctx context.Context, f core.Filter, where string, a
 		// listing counts it once. A substring matching several names is
 		// counted directly (rare next to an exact studio name).
 		var names int
-		if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+s.studioNames+`)`, s.studioNamesArgs...).Scan(&names); err != nil {
+		if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+s.studioNames+`) AS studio_names`, s.studioNamesArgs...).Scan(&names); err != nil {
 			return 0, false, err
 		}
 		if names > 1 {

@@ -142,15 +142,18 @@ func TestDirectFailoverFallbackRegressions(t *testing.T) {
 
 func TestSlotRecoveryCooldownAcrossPlays(t *testing.T) {
 	for _, recovery := range []struct {
-		name      string
-		opts      failoverOpts
-		sourceErr error
-		short     bool
+		name       string
+		opts       failoverOpts
+		sourceErrs []error
+		short      bool
 	}{
 		{"downshift", failoverOpts{reason: "source slower than playback", down: true}, nil, true},
 		{"stall recovery", failoverOpts{reason: "source stalled", stallRecovery: true}, nil, true},
-		{"timed out encoder input", failoverOpts{reason: "encoder input failed", stopOnFailure: true}, context.DeadlineExceeded, true},
-		{"truncated encoder input", failoverOpts{reason: "encoder input failed", stopOnFailure: true}, io.ErrUnexpectedEOF, false},
+		{"timed out encoder input", failoverOpts{reason: "encoder input failed", stopOnFailure: true}, []error{context.DeadlineExceeded}, true},
+		{"truncated encoder input", failoverOpts{reason: "encoder input failed", stopOnFailure: true}, []error{io.ErrUnexpectedEOF}, false},
+		{"encoder input truncated after timeout", failoverOpts{reason: "encoder input failed", stopOnFailure: true}, []error{context.DeadlineExceeded, io.ErrUnexpectedEOF}, false},
+		{"downshift after truncation", failoverOpts{reason: "source slower than playback", down: true}, []error{context.DeadlineExceeded, io.ErrUnexpectedEOF}, false},
+		{"stall recovery after truncation", failoverOpts{reason: "source stalled", stallRecovery: true}, []error{context.DeadlineExceeded, io.ErrUnexpectedEOF}, false},
 		{"unclassified encoder exit", failoverOpts{reason: "encoder input failed", stopOnFailure: true}, nil, false},
 	} {
 		t.Run(recovery.name, func(t *testing.T) {
@@ -164,7 +167,9 @@ func TestSlotRecoveryCooldownAcrossPlays(t *testing.T) {
 			}
 			s := h.m.lookup(ps.ID)
 			g := s.current()
-			g.noteReadFailure(recovery.sourceErr)
+			for _, err := range recovery.sourceErrs {
+				g.noteReadFailure(err)
+			}
 			_, err = h.m.failoverWith(t.Context(), s, g, time.Second, recovery.opts)
 			if err != nil && !errors.Is(err, core.ErrNotAvailable) {
 				t.Fatalf("recovery = %v, want no alternate", err)
@@ -174,6 +179,17 @@ func TestSlotRecoveryCooldownAcrossPlays(t *testing.T) {
 			h.resolver.mu.Unlock()
 			if !excluded {
 				t.Fatal("recovery tried to replace the source with itself")
+			}
+
+			wantTTL := 10 * time.Minute
+			if recovery.short {
+				wantTTL = 2 * time.Minute
+			}
+			h.m.mu.Lock()
+			note := h.m.stalePrefers[stalePreferKey{s.ident.key, "A"}]
+			h.m.mu.Unlock()
+			if note.ttl != wantTTL {
+				t.Fatalf("cooldown = %s, want %s", note.ttl, wantTTL)
 			}
 
 			h.m.Stop(ps.ID)

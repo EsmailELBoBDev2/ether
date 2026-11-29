@@ -742,7 +742,10 @@ func (r *rateMeter) rate(now time.Time) int64 {
 func (g *generation) noteReadFailure(err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.readFailure == nil || errors.Is(err, core.ErrOriginalLost) {
+	// Keep the strongest evidence for recovery and slot cooldown decisions.
+	if g.readFailure == nil || errors.Is(err, core.ErrOriginalLost) ||
+		(!permanentSourceFailure(g.readFailure) &&
+			(permanentSourceFailure(err) || (truncatedSourceFailure(err) && !truncatedSourceFailure(g.readFailure)))) {
 		g.readFailure = err
 	}
 }

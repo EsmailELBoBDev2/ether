@@ -1684,7 +1684,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				errors.Is(sourceErr, context.DeadlineExceeded) ||
 				(errors.As(sourceErr, &netErr) && netErr.Timeout())
 		}
-		if slow && !unreadable {
+		if slow && !unreadable && !truncatedSourceFailure(sourceErr) {
 			ttl = slowSourceTTL
 		}
 		m.noteStaleReleaseFor(s.ident.key, cur.releaseID(), s.title, "", fo.reason, ttl)
@@ -2798,8 +2798,13 @@ func rememberedInfoCodecCurrent(info core.MediaInfo, caps core.ClientCaps) bool 
 func permanentSourceFailure(err error) bool {
 	return errors.Is(err, core.ErrOriginalLost) || errors.Is(err, core.ErrArticleMissing) || errors.Is(err, core.ErrArticleCorrupt) || errors.Is(err, core.ErrReleaseRejected)
 }
+
+func truncatedSourceFailure(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
 func recoverableSourceFailure(err error) bool {
-	if permanentSourceFailure(err) || errors.Is(err, core.ErrSourceUnavailable) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrNoProgress) {
+	if permanentSourceFailure(err) || errors.Is(err, core.ErrSourceUnavailable) || truncatedSourceFailure(err) || errors.Is(err, io.ErrNoProgress) {
 		return true
 	}
 	var ne net.Error

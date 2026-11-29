@@ -75,6 +75,56 @@ func TestResolveMainFeatureBoundsOverlappingPlaylists(t *testing.T) {
 	}
 }
 
+type playlistReaderAt func([]byte, int64) (int, error)
+
+func (read playlistReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	return read(p, off)
+}
+
+func TestResolveMainFeatureFragmentedPlaylist(t *testing.T) {
+	const fragments = 8192
+	const fragmentSize = 16
+	const stride = playlistRunGapThreshold + iso9660SectorSize
+
+	path := "BDMV/PLAYLIST/00001.MPLS"
+	data := make([]byte, fragments*fragmentSize)
+	copy(data, buildMPLS(t, "0200", []MPLSPlayItem{{ClipName: "00001", OutTime: 45000}}, nil))
+	extents := make([]isoExtent, fragments)
+	for i := range extents {
+		// Store the playlist in reverse physical order, with each fragment
+		// far enough from its neighbors to require a separate run.
+		extents[i] = isoExtent{lba: uint32((fragments - i) * (stride / iso9660SectorSize)), length: fragmentSize}
+	}
+	files := []isoFileEntry{
+		{path: path, size: uint64(len(data)), extents: extents},
+		mkEntry("BDMV/STREAM/00001.M2TS", 1, 1_000_000),
+	}
+	// Back only the populated portions of the sparse disc image.
+	read := playlistReaderAt(func(p []byte, off int64) (int, error) {
+		start := (fragments - off/stride) * fragmentSize
+		return copy(p, data[start:start+fragmentSize]), nil
+	})
+	const imageSize = fragments*stride + iso9660SectorSize
+	if got := ResolveMainFeature(context.Background(), io.NewSectionReader(read, 0, imageSize), files, nil); got == nil ||
+		got.PlaylistName != path || got.DurationTicks != 45000 {
+		t.Fatalf("fragmented playlist did not resolve correctly: %+v", got)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancelOnRead := playlistReaderAt(func(p []byte, off int64) (int, error) {
+		if ctx.Err() != nil {
+			t.Fatal("started another run after cancellation")
+		}
+		cancel()
+		return read.ReadAt(p, off)
+	})
+	got := ResolveMainFeature(ctx, io.NewSectionReader(cancelOnRead, 0, imageSize), files, nil)
+	if ctx.Err() == nil || got != nil {
+		t.Fatalf("expected cancellation during the run reads and no feature, got %+v", got)
+	}
+}
+
 func TestResolveMainFeature(t *testing.T) {
 	t.Parallel()
 
@@ -531,7 +581,7 @@ func TestReadPlaylistsCoalesced(t *testing.T) {
 			mkEntry("BDMV/PLAYLIST/00001.MPLS", 10, uint64(len(a))),
 			mkEntry("BDMV/PLAYLIST/00002.MPLS", 11, uint64(len(b))),
 		}
-		got := readPlaylistsCoalesced(rs, entries)
+		got := readPlaylistsCoalesced(context.Background(), rs, entries)
 		if !bytes.Equal(got["BDMV/PLAYLIST/00001.MPLS"], a) {
 			t.Errorf("entry 00001 bytes mismatch")
 		}
@@ -552,7 +602,7 @@ func TestReadPlaylistsCoalesced(t *testing.T) {
 			mkEntry("near.MPLS", 10, uint64(len(a))),
 			mkEntry("far.MPLS", far, uint64(len(b))),
 		}
-		got := readPlaylistsCoalesced(rs, entries)
+		got := readPlaylistsCoalesced(context.Background(), rs, entries)
 		if !bytes.Equal(got["near.MPLS"], a) {
 			t.Errorf("near bytes mismatch")
 		}
@@ -579,7 +629,7 @@ func TestReadPlaylistsCoalesced(t *testing.T) {
 				{lba: 10, length: 100}, // second in file order
 			},
 		}
-		got := readPlaylistsCoalesced(rs, []isoFileEntry{entry})
+		got := readPlaylistsCoalesced(context.Background(), rs, []isoFileEntry{entry})
 		want := append(append([]byte{}, hi...), lo...)
 		if !bytes.Equal(got["multi.MPLS"], want) {
 			t.Errorf("multi-extent concat order wrong")
@@ -595,7 +645,7 @@ func TestReadPlaylistsCoalesced(t *testing.T) {
 		rs := makeImage(t, map[uint32][]byte{10: s10, 11: s11})
 		entryA := isoFileEntry{path: "A", size: 2 * iso9660SectorSize, extents: []isoExtent{{lba: 10, length: 2 * iso9660SectorSize}}}
 		entryB := mkEntry("B", 10, iso9660SectorSize)
-		got := readPlaylistsCoalesced(rs, []isoFileEntry{entryA, entryB})
+		got := readPlaylistsCoalesced(context.Background(), rs, []isoFileEntry{entryA, entryB})
 		wantA := append(append([]byte{}, s10...), s11...)
 		if !bytes.Equal(got["A"], wantA) {
 			t.Errorf("entry A (overlapping span) mismatch")
@@ -614,7 +664,7 @@ func TestReadPlaylistsCoalesced(t *testing.T) {
 			{path: "empty.MPLS", size: 0, extents: nil},
 			{path: "zerolen.MPLS", size: 0, extents: []isoExtent{{lba: 20, length: 0}}},
 		}
-		got := readPlaylistsCoalesced(rs, entries)
+		got := readPlaylistsCoalesced(context.Background(), rs, entries)
 		if _, ok := got["empty.MPLS"]; ok {
 			t.Errorf("empty.MPLS should be absent")
 		}
@@ -637,7 +687,7 @@ func TestReadPlaylistsCoalesced(t *testing.T) {
 			mkEntry("good.MPLS", 10, uint64(len(good))),
 			mkEntry("bad.MPLS", 5000, 4096),
 		}
-		got := readPlaylistsCoalesced(rs, entries)
+		got := readPlaylistsCoalesced(context.Background(), rs, entries)
 		if !bytes.Equal(got["good.MPLS"], good) {
 			t.Errorf("good.MPLS should still be present and correct")
 		}
@@ -659,7 +709,7 @@ func TestReadPlaylistsCoalesced(t *testing.T) {
 			// multi-extent file pulling from sectors 12 and 13
 			{path: "three.MPLS", size: 200, extents: []isoExtent{{lba: 12, length: 100}, {lba: 13, length: 100}}},
 		}
-		got := readPlaylistsCoalesced(rs, entries)
+		got := readPlaylistsCoalesced(context.Background(), rs, entries)
 		for _, e := range entries {
 			want, err := readISOFile(rs, e)
 			if err != nil {
@@ -683,7 +733,7 @@ func TestReadPlaylistsCoalesced(t *testing.T) {
 			entries = append(entries, mkEntry(fmt.Sprintf("BDMV/PLAYLIST/%05d.MPLS", i), sect, uint64(len(data))))
 		}
 		rs := &countingReadSeeker{rs: makeImage(t, pieces)}
-		got := readPlaylistsCoalesced(rs, entries)
+		got := readPlaylistsCoalesced(context.Background(), rs, entries)
 		if len(got) != 50 {
 			t.Fatalf("got %d playlists, want 50", len(got))
 		}
@@ -723,7 +773,7 @@ func TestReconstructPlaylistsBoundsCopiesAndBorrowsSingleExtents(t *testing.T) {
 	next := fragmented
 	next.path = "next"
 	single := mkEntry("single", 0, 2)
-	got := reconstructPlaylists(runs, []isoFileEntry{fragmented, next, single}, 4)
+	got := reconstructPlaylists(context.Background(), runs, []isoFileEntry{fragmented, next, single}, 4)
 	if string(got["first"]) != "cdab" || len(got) != 2 {
 		t.Fatalf("expected one reconstructed copy and one single extent, got %q", got)
 	}

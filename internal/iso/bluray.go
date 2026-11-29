@@ -112,7 +112,7 @@ func ResolveMainFeature(ctx context.Context, rs io.ReadSeeker, files []isoFileEn
 	// BDMV/PLAYLIST/, so coalescing their reads lets the reader prefetch
 	// across the whole directory at once instead of re-fetching overlapping
 	// segments once per file. See readPlaylistsCoalesced.
-	playlistData := readPlaylistsCoalesced(rs, playlistEntries)
+	playlistData := readPlaylistsCoalesced(ctx, rs, playlistEntries)
 
 	var best *MainFeaturePlaylist
 	parseBytesLeft := maxPlaylistCopyBytes
@@ -279,24 +279,22 @@ const (
 	maxPlaylistCopyBytes = 64 << 20  // multi-extent reconstructions
 )
 
-// byteRun is one contiguous span of disc bytes read in a single pass. buf is
-// the span's bytes once read, or nil if the read failed (callers skip any
-// playlist whose extents fall in a failed run).
+// byteRun is one contiguous span of disc bytes read in a single pass. buf holds
+// the span's bytes after a successful read.
 type byteRun struct {
 	start int64 // inclusive byte offset
 	end   int64 // exclusive byte offset
 	buf   []byte
 }
 
-// findRun returns the run fully containing [off, end), or nil. Every extent
-// passed to readPlaylistsCoalesced is contained in exactly one run by
-// construction, so this only returns nil when the matching run's read failed
-// (buf == nil) — which the caller treats the same as "not found".
+// findRun returns the first readable run fully containing [off, end), or nil.
+// Runs are ordered by start and have strictly increasing ends. The first run
+// reaching end is the only candidate needed: any later run starts at least
+// as far into the image.
 func findRun(runs []byteRun, off, end int64) *byteRun {
-	for i := range runs {
-		if runs[i].buf != nil && runs[i].start <= off && end <= runs[i].end {
-			return &runs[i]
-		}
+	i := sort.Search(len(runs), func(i int) bool { return runs[i].end >= end })
+	if i < len(runs) && runs[i].start <= off {
+		return &runs[i]
 	}
 	return nil
 }
@@ -310,7 +308,7 @@ func findRun(runs []byteRun, off, end int64) *byteRun {
 // Reconstruction is byte-identical to readISOFile: each entry's extents are
 // concatenated in disc order, taking each extent's bytes from the run buffer
 // that covers it.
-func readPlaylistsCoalesced(rs io.ReadSeeker, entries []isoFileEntry) map[string][]byte {
+func readPlaylistsCoalesced(ctx context.Context, rs io.ReadSeeker, entries []isoFileEntry) map[string][]byte {
 	// Flatten all non-empty extents and sort by disc offset so we can group
 	// neighbours into runs.
 	type flatExtent struct {
@@ -320,6 +318,9 @@ func readPlaylistsCoalesced(rs io.ReadSeeker, entries []isoFileEntry) map[string
 	var exts []flatExtent
 	for _, e := range entries {
 		for _, x := range e.extents {
+			if ctx.Err() != nil {
+				return nil
+			}
 			if x.length == 0 || x.length > maxPlaylistBytes {
 				continue // an oversized extent leaves its entry unread
 			}
@@ -340,6 +341,9 @@ func readPlaylistsCoalesced(rs io.ReadSeeker, entries []isoFileEntry) map[string
 	var runs []byteRun
 	cur := byteRun{start: exts[0].offset, end: exts[0].offset + exts[0].length}
 	for _, x := range exts[1:] {
+		if ctx.Err() != nil {
+			return nil
+		}
 		xEnd := x.offset + x.length
 		if x.offset-cur.end > playlistRunGapThreshold || xEnd-cur.start > playlistRunSizeCeiling {
 			runs = append(runs, cur)
@@ -352,32 +356,47 @@ func readPlaylistsCoalesced(rs io.ReadSeeker, entries []isoFileEntry) map[string
 	}
 	runs = append(runs, cur)
 
-	// One Seek + one ReadFull per run. A failed run keeps buf == nil, as does
-	// every run past the total budget.
+	// One Seek + one ReadFull per run within the budget. Compact successful
+	// runs in place. A run ending inside an earlier readable run is fully
+	// covered by it, so keeping only increasing ends enables binary search
+	// even when a split at the size ceiling creates overlapping runs.
+	readable := runs[:0]
 	var total int64
 	for i := range runs {
-		r := &runs[i]
+		if ctx.Err() != nil {
+			return nil
+		}
+		r := runs[i]
 		if total += r.end - r.start; total > maxPlaylistReadBytes {
 			break
 		}
 		if _, err := rs.Seek(r.start, io.SeekStart); err != nil {
 			continue
 		}
+		if ctx.Err() != nil {
+			return nil
+		}
 		buf := make([]byte, r.end-r.start)
 		if _, err := io.ReadFull(rs, buf); err != nil {
 			continue
 		}
-		r.buf = buf
+		if len(readable) == 0 || readable[len(readable)-1].end < r.end {
+			r.buf = buf
+			readable = append(readable, r)
+		}
 	}
 
-	return reconstructPlaylists(runs, entries, maxPlaylistCopyBytes)
+	return reconstructPlaylists(ctx, readable, entries, maxPlaylistCopyBytes)
 }
 
 // reconstructPlaylists borrows immutable single-extent slices. Fragmented
 // playlists need their own contiguous copies, charged before allocation.
-func reconstructPlaylists(runs []byteRun, entries []isoFileEntry, copyBytesLeft uint64) map[string][]byte {
+func reconstructPlaylists(ctx context.Context, runs []byteRun, entries []isoFileEntry, copyBytesLeft uint64) map[string][]byte {
 	out := make(map[string][]byte, len(entries))
 	for _, e := range entries {
+		if ctx.Err() != nil {
+			return nil
+		}
 		if e.size == 0 || e.size > maxPlaylistBytes || len(e.extents) == 0 {
 			continue
 		}
@@ -391,6 +410,9 @@ func reconstructPlaylists(runs []byteRun, entries []isoFileEntry, copyBytesLeft 
 		}
 		ok := true
 		for _, x := range e.extents {
+			if ctx.Err() != nil {
+				return nil
+			}
 			if x.length == 0 {
 				continue
 			}

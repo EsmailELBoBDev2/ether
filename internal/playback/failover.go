@@ -1606,7 +1606,11 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	cur, closed, failovers := s.cur, s.closed, s.failovers
 	// A release that is provably unreadable (corrupt or missing data) can
 	// never deliver this session, wherever its selection came from.
-	unreadable := !fo.encoder && cur == observed && cur != nil && permanentSourceFailure(cur.sourceFailure())
+	var sourceErr error
+	if !fo.encoder && cur == observed && cur != nil {
+		sourceErr = cur.sourceFailure()
+	}
+	unreadable := permanentSourceFailure(sourceErr)
 	replaceable := s.replaceableLocked(unreadable)
 	direct := fo.strictDirect || (s.decision == core.DecisionDirectPlay && !spliceable(s.container, s.name))
 	s.mu.Unlock()
@@ -1669,11 +1673,21 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	if unreadable {
 		m.forgetUnreadable(s, cur, fo.reason)
 	}
-	// Speed, stalls, and an encoder exiting without a permanent source
-	// verdict only exclude this release for the active recovery chain.
-	transientRecovery := fo.down || fo.stallRecovery || fo.stopOnFailure
-	if !fo.encoder && (unreadable || !transientRecovery) && core.IsExplicitVersionSlotSelector(s.prefer) {
-		m.noteStaleRelease(s.ident.key, cur.releaseID(), s.title, "", fo.reason)
+	// An unexplained encoder exit can be a truncated file. Only a known
+	// slowdown or provider outage gets the shorter slot cooldown.
+	if !fo.encoder && core.IsExplicitVersionSlotSelector(s.prefer) {
+		ttl := stalePreferTTL
+		slow := fo.down || fo.stallRecovery
+		if fo.stopOnFailure {
+			var netErr net.Error
+			slow = errors.Is(sourceErr, core.ErrSourceUnavailable) ||
+				errors.Is(sourceErr, context.DeadlineExceeded) ||
+				(errors.As(sourceErr, &netErr) && netErr.Timeout())
+		}
+		if slow && !unreadable {
+			ttl = slowSourceTTL
+		}
+		m.noteStaleReleaseFor(s.ident.key, cur.releaseID(), s.title, "", fo.reason, ttl)
 	}
 	if cur.res != nil {
 		s.setAlternateMeta(cur.res.VersionSelector, cur.res.QualityFallback)

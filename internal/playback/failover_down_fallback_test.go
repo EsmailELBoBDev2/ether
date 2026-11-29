@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"testing"
 	"time"
@@ -139,13 +140,18 @@ func TestDirectFailoverFallbackRegressions(t *testing.T) {
 	})
 }
 
-func TestSlowSlotReleaseIsExcludedOnlyDuringRecovery(t *testing.T) {
+func TestSlotRecoveryCooldownAcrossPlays(t *testing.T) {
 	for _, recovery := range []struct {
-		name string
-		opts failoverOpts
+		name      string
+		opts      failoverOpts
+		sourceErr error
+		short     bool
 	}{
-		{"downshift", failoverOpts{reason: "source slower than playback", down: true}},
-		{"encoder input", failoverOpts{reason: "encoder input failed", stopOnFailure: true}},
+		{"downshift", failoverOpts{reason: "source slower than playback", down: true}, nil, true},
+		{"stall recovery", failoverOpts{reason: "source stalled", stallRecovery: true}, nil, true},
+		{"timed out encoder input", failoverOpts{reason: "encoder input failed", stopOnFailure: true}, context.DeadlineExceeded, true},
+		{"truncated encoder input", failoverOpts{reason: "encoder input failed", stopOnFailure: true}, io.ErrUnexpectedEOF, false},
+		{"unclassified encoder exit", failoverOpts{reason: "encoder input failed", stopOnFailure: true}, nil, false},
 	} {
 		t.Run(recovery.name, func(t *testing.T) {
 			h := newHarness(t, []*fakeRelease{mkv("A", 100_000, time.Minute)}, []string{"A"})
@@ -157,7 +163,10 @@ func TestSlowSlotReleaseIsExcludedOnlyDuringRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := h.m.lookup(ps.ID)
-			if _, err := h.m.failoverWith(t.Context(), s, s.current(), time.Second, recovery.opts); !errors.Is(err, core.ErrNotAvailable) {
+			g := s.current()
+			g.noteReadFailure(recovery.sourceErr)
+			_, err = h.m.failoverWith(t.Context(), s, g, time.Second, recovery.opts)
+			if err != nil && !errors.Is(err, core.ErrNotAvailable) {
 				t.Fatalf("recovery = %v, want no alternate", err)
 			}
 			h.resolver.mu.Lock()
@@ -168,10 +177,22 @@ func TestSlowSlotReleaseIsExcludedOnlyDuringRecovery(t *testing.T) {
 			}
 
 			h.m.Stop(ps.ID)
-			retry, err := h.m.PrepareVariant(t.Context(), owner, movieKey, caps, slot)
-			if err != nil || retry.ID == ps.ID || !retry.Resolution.MatchesVersion(slot) || retry.Resolution.Release.ID != "A" {
-				t.Fatalf("fresh slot play = %+v, %v, want A", retry, err)
+			prepare := func(wantSource bool) {
+				t.Helper()
+				retry, err := h.m.PrepareVariant(t.Context(), owner, movieKey, caps, slot)
+				if !wantSource {
+					if retry != nil || !errors.Is(err, core.ErrNotAvailable) {
+						t.Fatalf("fresh slot play = %+v, %v, want A cooling down", retry, err)
+					}
+					return
+				}
+				if err != nil || retry.ID == ps.ID || !retry.Resolution.MatchesVersion(slot) || retry.Resolution.Release.ID != "A" {
+					t.Fatalf("fresh slot play = %+v, %v, want A", retry, err)
+				}
 			}
+			prepare(false)
+			h.clock.Advance(2 * time.Minute)
+			prepare(recovery.short)
 		})
 	}
 }

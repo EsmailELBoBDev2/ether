@@ -454,8 +454,8 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		parts = append(parts, `SELECT `+key+`, `+tag+`, `+a+`, `+b+`, `+c+`, `+d+`, `+e+`, `+f+`, `+g+`, `+extra+` FROM `+from)
 	}
 	if set&factEpisodeAirLoaded == 0 {
-		for _, t := range items {
-			if t.Type == core.TypeEpisode {
+		for i := range items {
+			if items[i].Type == core.TypeEpisode {
 				titles := "catalog_titles t"
 				if store.DialectOf(c.db) == store.SQLite {
 					// With JSON-bound keys SQLite can prefer a type index and

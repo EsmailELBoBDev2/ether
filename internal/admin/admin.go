@@ -256,7 +256,7 @@ type Deps struct {
 	// load, served on its own route because only the Overview polls it.
 	SystemLoad StatusFunc
 	// ExtraStatus adds/overrides named status providers generically. The
-	// "widget" entry is required: it backs GET /ether/api/status.
+	// "widget" entry, when provided, backs GET /ether/api/status.
 	ExtraStatus map[string]StatusFunc
 
 	// DatabaseCheck runs an owner-requested integrity check. Optional for offline consoles.

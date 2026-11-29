@@ -1277,3 +1277,12 @@ func TestPutConfigPreservesExtrasDefaultOnMigrated(t *testing.T) {
 		t.Fatalf("Extras = %+v, want Enabled=false DefaultOnMigrated=true", got)
 	}
 }
+
+func TestWidgetStatusWithoutProvider(t *testing.T) {
+	store := newStore(t, nil)
+	h := admin.NewHandler(admin.Deps{Config: store, IsOwnerToken: storedOwner(store)})
+	rec := serve(h, req(http.MethodGet, "/ether/api/status", ""))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("widget status: %d %s", rec.Code, rec.Body)
+	}
+}

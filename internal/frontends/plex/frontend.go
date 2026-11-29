@@ -168,6 +168,7 @@ func (f Frontend) Mount(ctx context.Context, host frontend.Host) (frontend.Insta
 	if !boundAtCreate {
 		srv.bindHost(host)
 	}
+	srv.resumeDownloads()
 
 	explicitOnly := f.ExplicitWatchOnly || (host.HostConfig != nil && host.HostConfig().Spike.Enabled)
 	instance := &plexInstance{

@@ -994,7 +994,7 @@ type VersionFlows interface {
 type DownloadQueueStore interface {
 	QueueFor(UserID int64, ClientID string, create bool) *DownloadQueue
 	QueueByID(ID, UserID int64, ClientID string) *DownloadQueue
-	Add(q *DownloadQueue, u *core.User, t core.Title, caps core.ClientCaps, burn bool) *DownloadItem
+	Add(q *DownloadQueue, u *core.User, t core.Title, caps core.ClientCaps, burn bool, admit func() (reserved bool, refusal string)) *DownloadItem
 	StartReady(ctx context.Context, perUser int, allowed func(*core.User) bool) []DownloadStart
 	Expire(now time.Time, expiry time.Duration) []string
 	StopForRestart()

@@ -212,6 +212,10 @@ type Server struct {
 	facets            *facetCache
 	cl                *clusterState // nil on a standalone server
 
+	// Serializes scheduling, mount transitions, and worker quota changes.
+	downloadMu      sync.Mutex
+	downloadsPaused bool
+
 	// Background enrichment (nil when disabled).
 	titles    *titleCache
 	ultra     frontend.ArtworkPaletteCache
@@ -855,11 +859,7 @@ func (s *Server) Done() <-chan struct{} { return s.ctx.Done() }
 func (s *Server) Close() error {
 	s.once.Do(func() {
 		s.companion.stop()
-		if s.runtimeDB() != nil {
-			s.stopDownloadsForRestart()
-		} else {
-			s.releaseAllDownloads()
-		}
+		s.pauseDownloads(true)
 		s.liveDiscovery.mu.Lock()
 		s.liveDiscovery.closed = true
 		if s.liveDiscovery.idleTimer != nil {
@@ -868,7 +868,6 @@ func (s *Server) Close() error {
 		s.liveDiscovery.entries = nil
 		s.liveDiscovery.mu.Unlock()
 		s.liveGuideDay.close()
-		s.cancel()
 
 		s.notifier.close()
 		s.wg.Wait()
@@ -1188,6 +1187,7 @@ func (s *Server) releaseMountedPlayback() {
 	if s == nil {
 		return
 	}
+	s.pauseDownloads(false)
 	s.usePlaybackBroker(nil)
 	var ids []string
 	if s.transcodes != nil {
@@ -1198,13 +1198,6 @@ func (s *Server) releaseMountedPlayback() {
 			s.stopPlexHLS(id)
 		}
 		s.dropTranscode(id)
-	}
-
-	if s.runtimeDB() != nil {
-		s.stopDownloadsForRestart()
-		s.stageDownloads()
-	} else {
-		s.releaseAllDownloads()
 	}
 }
 

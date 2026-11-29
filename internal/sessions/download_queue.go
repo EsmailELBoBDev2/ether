@@ -62,7 +62,9 @@ func (st *DownloadQueueStore) QueueByID(ID, UserID int64, ClientID string) *Down
 	return q
 }
 
-func (st *DownloadQueueStore) Add(q *DownloadQueue, u *core.User, t core.Title, caps core.ClientCaps, burn bool) *DownloadItem {
+// Add checks for duplicates and admits a new item before publishing it to
+// the queue. admit runs under the store lock and must not call back into it.
+func (st *DownloadQueueStore) Add(q *DownloadQueue, u *core.User, t core.Title, caps core.ClientCaps, burn bool, admit func() (reserved bool, refusal string)) *DownloadItem {
 	st.Mu.Lock()
 	defer st.Mu.Unlock()
 	for _, it := range q.Items {
@@ -77,6 +79,10 @@ func (st *DownloadQueueStore) Add(q *DownloadQueue, u *core.User, t core.Title, 
 		ID: st.NextItem, QueueID: q.ID, Key: t.Key, Title: t.Title,
 		Caps: caps, User: u, Status: downloadDeciding, Bandwidth: caps.MaxBitrateKbps,
 		Burn: burn,
+	}
+	it.LimitReserved, it.Error = admit()
+	if it.Error != "" {
+		it.Status = downloadError
 	}
 	q.Items = append(q.Items, it)
 	return it
@@ -144,16 +150,22 @@ func (st *DownloadQueueStore) Expire(now time.Time, expiry time.Duration) []stri
 	return paths
 }
 
+// StopForRestart cancels the active runs and makes them eligible for a
+// fresh reservation when the frontend resumes scheduling.
 func (st *DownloadQueueStore) StopForRestart() {
 	st.Mu.Lock()
+	defer st.Mu.Unlock()
 	for _, q := range st.Queues {
 		for _, it := range q.Items {
 			if it.Cancel != nil {
 				it.Cancel()
+				it.Cancel = nil
+			}
+			if it.Started && (it.Status == downloadDeciding || it.Status == downloadWaiting || it.Status == downloadProcessing) {
+				it.Status, it.Started, it.Progress = downloadWaiting, false, 0
 			}
 		}
 	}
-	st.Mu.Unlock()
 }
 
 func (st *DownloadQueueStore) Remove(q *DownloadQueue, ids []int64) []*DownloadItem {
@@ -169,6 +181,10 @@ func (st *DownloadQueueStore) Remove(q *DownloadQueue, ids []int64) []*DownloadI
 			}
 		}
 		if drop {
+			if it.Cancel != nil {
+				it.Cancel()
+				it.Cancel = nil
+			}
 			removed = append(removed, it)
 		} else {
 			keep = append(keep, it)
@@ -188,6 +204,7 @@ func (st *DownloadQueueStore) Restart(q *DownloadQueue, ids []int64, release fun
 		}
 		if it.Cancel != nil {
 			it.Cancel()
+			it.Cancel = nil
 		}
 		if it.Path != "" {
 			release(it.Path)
@@ -200,12 +217,13 @@ func (st *DownloadQueueStore) Restart(q *DownloadQueue, ids []int64, release fun
 
 func (st *DownloadQueueStore) CancelItem(it *DownloadItem) string {
 	st.Mu.Lock()
-	cancel, path := it.Cancel, it.Path
-	it.Path = ""
-	st.Mu.Unlock()
-	if cancel != nil {
-		cancel()
+	defer st.Mu.Unlock()
+	if it.Cancel != nil {
+		it.Cancel()
+		it.Cancel = nil
 	}
+	path := it.Path
+	it.Path = ""
 	return path
 }
 

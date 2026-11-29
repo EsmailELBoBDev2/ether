@@ -1949,6 +1949,17 @@ func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) 
 	if err != nil {
 		return err
 	}
+	if !s.outgoing && b.cluster != nil && !b.policy(s.public.Protocol).ExternalAdmission {
+		active, updated, err := b.cluster.store.brokerRowState(ctx, s.public.ID)
+		if err != nil {
+			return err
+		}
+		if active == 3 {
+			b.adoptOutgoing(ctx, s.public.ID, updated.Add(OutgoingHandover))
+			b.retireOutgoing(ctx, s.public.ID, "")
+			return nil
+		}
+	}
 	if s.outgoing {
 		b.retireOutgoing(ctx, s.public.ID, "")
 		return nil

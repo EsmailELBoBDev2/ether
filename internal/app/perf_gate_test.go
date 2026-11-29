@@ -72,8 +72,8 @@ func TestPerformanceGate(t *testing.T) {
 		// Too slow for every push (docs/performance.md).
 		smallScale, largeScale = perfharness.XLargeScale.Divide(10), perfharness.XLargeScale
 	}
-	small := runPerfScale(t, "small", smallScale)
-	large := runPerfScale(t, "large", largeScale)
+	small := runPerfScale(t, "small", smallScale, mode == "quick")
+	large := runPerfScale(t, "large", largeScale, mode == "quick")
 	var report bytes.Buffer
 	failures := comparePerfScales(&report, small, large)
 	t.Log("\n" + report.String())
@@ -149,7 +149,7 @@ var gateOmittedSteps = map[string]bool{
 
 // gateSequence trims Plex Web to webSteps and drops gateOmittedSteps from all
 // gate clients.
-func gateSequence(cs []perfharness.Client) []perfharness.Client {
+func gateSequence(cs []perfharness.Client, quick bool) []perfharness.Client {
 	for i := range cs {
 		var hubDiscover func(map[string]string, []byte)
 		if cs[i].Name == "plex-appletv" {
@@ -165,7 +165,10 @@ func gateSequence(cs []perfharness.Client) []perfharness.Client {
 			if cs[i].Name == "plex-web" && !webSteps[st.Name] {
 				continue
 			}
-			if gateOmittedSteps[cs[i].Name+" | "+st.Name] {
+			// In quick mode, open bare Home on the first Apple TV before
+			// measuring the second device against that cached screen.
+			primeBareHome := quick && cs[i].Name == "plex-appletv" && st.Name == "/hubs/promoted bare"
+			if !primeBareHome && gateOmittedSteps[cs[i].Name+" | "+st.Name] {
 				continue
 			}
 			if cs[i].Name == "plex-appletv" && st.Name == "/hubs" && st.Discover == nil && hubDiscover != nil {
@@ -363,7 +366,7 @@ func freePorts(t *testing.T, n int) []int {
 	return out
 }
 
-func runPerfScale(t *testing.T, name string, scale perfharness.Scale) []*perfharness.Row {
+func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool) []*perfharness.Row {
 	ctx := context.Background()
 	dir := t.TempDir()
 	start := time.Now()
@@ -506,7 +509,7 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale) []*perfhar
 	if only := os.Getenv("ETHER_PERF_GATE_CLIENTS"); only != "" {
 		clients = strings.Split(only, ",")
 	}
-	cs := gateSequence(perfharness.Only(perfharness.Clients(), clients))
+	cs := gateSequence(perfharness.Only(perfharness.Clients(), clients), quick)
 	if steps := os.Getenv("ETHER_PERF_GATE_STEPS"); steps != "" {
 		cs = perfharness.OnlySteps(cs, strings.Split(steps, ","))
 	}
@@ -779,5 +782,5 @@ var perfWalkApp *App
 func runPerfScaleHook(t *testing.T, name string, scale perfharness.Scale) []*perfharness.Row {
 	perfAppStarted = func(a *App) { perfWalkApp = a }
 	defer func() { perfAppStarted = nil }()
-	return runPerfScale(t, name, scale)
+	return runPerfScale(t, name, scale, false)
 }

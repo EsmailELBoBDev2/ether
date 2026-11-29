@@ -456,7 +456,9 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 		}
 		if resolvedPlayerProfile(pr) != "Generic" {
 			applyExtraTranscodeTargetLimits(pr.ProfileExtra, p.protocol, target, ps.Info, p)
-			applyMDEAudioTarget(rule, target, p)
+			if p.protocol == frontend.ProtocolHTTP && strings.EqualFold(pr.Platform, "Roku") {
+				applyMDEAudioTarget(extendDeviceProfile(rule, pr.ProfileExtra), target, p)
+			}
 			return nil
 		}
 	}
@@ -609,19 +611,38 @@ func (s *Server) selectLegacyDecoderAudio(pr *Request, p *playRequest, info fron
 	}
 }
 
-// applyMDEAudioTarget keeps an MDE plan's audio within what the player
-// declared. The MDE path keeps the registry's video support, because a 4K
-// HEVC copy is valid although the legacy profile target cannot describe it.
-// Audio has no such reason to widen: Plex for Roku appends ac3/eac3
-// transcode targets only when its display or receiver decodes them, and a
-// codec it did not declare, copied or encoded, plays silent.
+// applyMDEAudioTarget uses the Roku progressive stream's declared audio
+// targets while keeping the MDE video capability model.
 func applyMDEAudioTarget(rule devicePlaybackRule, target *deviceMediaRule, p *playRequest) {
 	if target == nil || target.audio == "" {
 		return
 	}
 	declared := splitList(target.audio)
-	for _, d := range rule.direct {
-		declared = addUnique(declared, splitList(d.audio)...)
+	for _, l := range rule.limits {
+		n, err := strconv.Atoi(l.value)
+		if l.scope != "audio" || err != nil || n < 0 || l.comparison != "UpperBound" {
+			continue
+		}
+		for _, codec := range strings.Split(l.codec, ",") {
+			codec = normalizeCodec(codec)
+			if codec != "*" && !slices.Contains(declared, codec) {
+				continue
+			}
+			if n == 0 && codec != "*" && l.field == "audio.channels" {
+				declared = slices.DeleteFunc(declared, func(c string) bool { return c == codec })
+				continue
+			}
+			if n > 0 {
+				limit := frontend.AudioLimit{Codec: codec, Name: l.field, Type: "upperBound", Value: n}
+				if !slices.Contains(p.caps.AudioLimits, limit) {
+					p.caps.AudioLimits = append(p.caps.AudioLimits, limit)
+				}
+			}
+		}
+	}
+	// The request's audioCodec parameter is itself an explicit output target.
+	if len(p.caps.TranscodeAudioCodecs) != 0 || len(declared) == 0 {
+		return
 	}
 	var kept []string
 	for _, codec := range p.caps.AudioCodecs {
@@ -632,22 +653,7 @@ func applyMDEAudioTarget(rule devicePlaybackRule, target *deviceMediaRule, p *pl
 	if len(kept) == 0 {
 		kept = declared
 	}
-	p.caps.AudioCodecs = kept
-	for _, l := range rule.limits {
-		n, err := strconv.Atoi(l.value)
-		if l.scope != "audio" || err != nil || n <= 0 || l.comparison != "UpperBound" {
-			continue
-		}
-		for _, codec := range strings.Split(l.codec, ",") {
-			if codec != "*" && !profileContains(target.audio, codec) {
-				continue
-			}
-			limit := frontend.AudioLimit{Codec: normalizeCodec(codec), Name: l.field, Type: "upperBound", Value: n}
-			if !slices.Contains(p.caps.AudioLimits, limit) {
-				p.caps.AudioLimits = append(p.caps.AudioLimits, limit)
-			}
-		}
-	}
+	p.caps.TranscodeAudioCodecs = kept
 }
 
 func applyDeviceTargetLimits(rule devicePlaybackRule, target *deviceMediaRule, info frontend.MediaInfo, p *playRequest) {

@@ -147,6 +147,8 @@ export interface FakeOptions {
   collectionBulkDemo?: boolean;
   /** Preview the one-time release notes drawer after an update. */
   whatsNew?: boolean;
+  /** Preview an update status in the header and Maintenance › Updates. */
+  updateState?: "available" | "none" | "downloading" | "applying" | "waiting-for-idle";
   /** Artificial latency for realism in the browser; 0 in tests. */
   latencyMs?: number;
   fastUsenetSpeed?: boolean;
@@ -1726,11 +1728,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
         "providers",
         "remote",
         "sessions",
+        "updates",
         "upload-budget",
       ],
       setupComplete: state.config.setupComplete,
       version: state.boot.version,
       sections: {
+        updates: updateStatus(),
         "upload-budget": uploadBudget,
         cache: { used: 87 * 1024 ** 3, budget: state.config.cache.budgetBytes },
         database: state.clustered
@@ -1942,28 +1946,39 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const availableVersion = "0.9.1";
   const notesUrl = "https://github.com/braedonsaunders/ether/releases";
   let lastUpdateCheck = Date.now() - 3600_000;
-  let updateRequested = false;
-  let updateForced = false;
+  let updateRequested = opts.updateState === "applying" || opts.updateState === "waiting-for-idle";
+  let updateForced = opts.updateState === "applying";
   function updateStatus() {
-    return {
-      enabled: true,
-      current: state.boot.version,
-      available: {
-        version: availableVersion,
-        kind: "binary",
-        notes: availableNotes,
-        notesUrl,
-        staged: true,
-      },
-      capability: "self-apply",
-      state: updateForced
+    const mode = opts.updateState ?? "available";
+    const hasUpdate = mode !== "none";
+    const updatePhase = !hasUpdate
+      ? "idle"
+      : updateForced
         ? "applying"
         : updateRequested
           ? "waiting-for-idle"
-          : "waiting-for-window",
+          : mode === "downloading"
+            ? "downloading"
+            : "waiting-for-window";
+    return {
+      enabled: true,
+      current: state.boot.version,
+      ...(hasUpdate
+        ? {
+            available: {
+              version: availableVersion,
+              kind: "binary",
+              notes: availableNotes,
+              notesUrl,
+              staged: mode !== "downloading",
+            },
+          }
+        : {}),
+      capability: "self-apply",
+      state: updatePhase,
       autoUpdate: state.config.updates.autoUpdate,
-      requested: updateRequested,
-      force: updateForced,
+      requested: hasUpdate && updateRequested,
+      force: hasUpdate && updateForced,
       lastCheck: new Date(lastUpdateCheck).toISOString(),
       nextCheck: new Date(lastUpdateCheck + 6 * 3600_000).toISOString(),
       window: {

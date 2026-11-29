@@ -1484,13 +1484,14 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
 	fkey := c.facetCacheKey(f, facet)
-	c.cacheMu.RLock()
-	ent, cached := c.facetCache[fkey]
-	c.cacheMu.RUnlock()
 	// Viewer state can change independently of the catalogue generation.
-	viewerState := filterHasViewerState(f)
-	if cached && viewerState && time.Since(ent.counted) >= jumpBarRecountEvery {
-		cached = false
+	cacheable := !filterHasViewerState(f)
+	var ent cachedFacet
+	var cached bool
+	if cacheable {
+		c.cacheMu.RLock()
+		ent, cached = c.facetCache[fkey]
+		c.cacheMu.RUnlock()
 	}
 	if cached && ent.gen == gen && ent.minute == minBucket {
 		return append([]core.FacetValue(nil), ent.vals...), nil
@@ -1501,7 +1502,7 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 		// continuously would recount them on every read.
 		return append([]core.FacetValue(nil), ent.vals...), nil
 	}
-	if !cached && facet != "firstCharacter" && !viewerState {
+	if cacheable && !cached && facet != "firstCharacter" {
 		// Availability generations and session keep-keys move with the
 		// catalogue's evidence, and each new value was a new key that
 		// counted the whole browse set on the request. The same filter's
@@ -1595,7 +1596,7 @@ func (c *Catalog) facetCountSQL(facet, base string) (string, error) {
 }
 
 // countFacet computes a facet's value counts over the browsable set and
-// caches them.
+// caches counts for catalogue-only filters.
 func (c *Catalog) countFacet(ctx context.Context, f core.Filter, facet string) ([]core.FacetValue, error) {
 	if facet == "firstCharacter" {
 		f.FirstCharacter = ""
@@ -1663,6 +1664,9 @@ func (c *Catalog) countFacet(ctx context.Context, f core.Filter, facet string) (
 	}
 	if out == nil {
 		out = []core.FacetValue{}
+	}
+	if filterHasViewerState(f) {
+		return out, nil
 	}
 	// Stamped with the generation it started at, as countBrowse does: a
 	// write during the count makes the next read recount, and storing it

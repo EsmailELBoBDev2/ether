@@ -573,7 +573,7 @@ func TestRestrictedEpisodeTotalsMatchPages(t *testing.T) {
 	check("after a rebuild")
 }
 
-func TestStateFacetRecountsAfterJumpBarWindow(t *testing.T) {
+func TestStateFacetReflectsWatchWrite(t *testing.T) {
 	c := newChunkTestCatalog(t)
 	ctx := t.Context()
 	c.SetNow(func() time.Time { return time.Unix(1770000000, 0) })
@@ -592,17 +592,15 @@ func TestStateFacetRecountsAfterJumpBarWindow(t *testing.T) {
 	if _, err := c.db.ExecContext(ctx, `INSERT INTO state_watch(user_id,rating_key,last_viewed_at) VALUES(1,?,?)`, key, c.now().UnixNano()); err != nil {
 		t.Fatal(err)
 	}
-	f := filter()
-	k := c.facetCacheKey(f, facet)
-	c.cacheMu.Lock()
-	ent, ok := c.facetCache[k]
-	ent.counted = time.Now().Add(-jumpBarRecountEvery)
-	c.facetCache[k] = ent
-	c.cacheMu.Unlock()
-	if !ok {
-		t.Fatal("equivalent state filter did not share the facet cache key")
+	if vals, err := c.FacetFilter(ctx, filter(), facet); err != nil || len(vals) != 1 || vals[0].Key != "A" || vals[0].Count != 1 {
+		t.Fatalf("after viewing: %+v, %v", vals, err)
 	}
-	if vals, err := c.FacetFilter(ctx, f, facet); err != nil || len(vals) != 1 || vals[0].Key != "A" || vals[0].Count != 1 {
-		t.Fatalf("after viewing and expiry: %+v, %v", vals, err)
+	f := filter()
+	c.cacheMu.RLock()
+	_, cached := c.facetCache[c.facetCacheKey(f, facet)]
+	_, familyCached := c.facetCache[facetFamilyKey(f, facet)+c.consoleGateKey(f)]
+	c.cacheMu.RUnlock()
+	if cached || familyCached {
+		t.Fatal("viewer-state facet counts entered the cache")
 	}
 }

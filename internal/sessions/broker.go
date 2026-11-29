@@ -259,7 +259,6 @@ type Broker struct {
 	timelineDone     chan struct{}
 
 	previews            map[string]previewSession
-	previewPending      map[int64]bool
 	previewPreparations map[int64]*previewPreparation
 	previewWG           sync.WaitGroup
 	autoSubtitleWG      sync.WaitGroup

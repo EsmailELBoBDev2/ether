@@ -387,7 +387,7 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	cacheKey := siloSectionKey(v, configGen, policyGen, device(r), r.URL.RequestURI())
+	cacheKey := siloSectionKey(v, configGen, policyGen, device(r), i.pathPrefix(r), r.URL.RequestURI())
 	if cached, ok := i.cachedSections(cacheKey); ok {
 		reply(w, 200, map[string]any{"sections": cached.sections})
 		i.recordDeliveredRows(v, cached.impressions)
@@ -541,12 +541,12 @@ type siloSectionPage struct {
 	impressions []frontend.NeutralImpression
 }
 
-func siloSectionKey(v *frontend.Viewer, configGen uint64, policyGen int64, dev frontend.Device, uri string) string {
+func siloSectionKey(v *frontend.Viewer, configGen uint64, policyGen int64, dev frontend.Device, prefix, uri string) string {
 	id := int64(0)
 	if v != nil {
 		id = v.ID
 	}
-	return strconv.FormatInt(id, 10) + "\n" + strconv.FormatUint(configGen, 10) + "\n" + strconv.FormatInt(policyGen, 10) + "\n" + dev.ID + "\n" + uri
+	return strconv.FormatInt(id, 10) + "\n" + strconv.FormatUint(configGen, 10) + "\n" + strconv.FormatInt(policyGen, 10) + "\n" + dev.ID + "\n" + prefix + "\n" + uri
 }
 
 func (i *instance) cachedSections(key string) (siloSectionPage, bool) {

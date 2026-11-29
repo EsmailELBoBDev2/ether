@@ -274,15 +274,17 @@ func TestHomeSectionItemsIncludeArtwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := httptest.NewRequest("GET", "/api/v2/home/sections", nil)
-	r.Header.Set("Authorization", "Bearer grant")
-	w := httptest.NewRecorder()
-	inst.Handler().ServeHTTP(w, r)
-	body := w.Body.String()
-	if w.Code != 200 || !strings.Contains(body, `"poster_url":"/api/v2/images/poster-token"`) || !strings.Contains(body, `"backdrop_url":"/api/v2/images/backdrop-token?w=1920"`) || !strings.Contains(body, `"logo_url":"/api/v2/images/logo-token"`) {
-		t.Fatalf("home artwork: %d %s", w.Code, body)
+	for _, prefix := range []string{"/silo", "", "/silo"} {
+		r := httptest.NewRequest("GET", prefix+"/api/v2/home/sections", nil)
+		r.Header.Set("Authorization", "Bearer grant")
+		w := httptest.NewRecorder()
+		inst.Handler().ServeHTTP(w, r)
+		body := w.Body.String()
+		if w.Code != 200 || !strings.Contains(body, `"poster_url":"`+prefix+`/api/v2/images/poster-token"`) || !strings.Contains(body, `"backdrop_url":"`+prefix+`/api/v2/images/backdrop-token?w=1920"`) || !strings.Contains(body, `"logo_url":"`+prefix+`/api/v2/images/logo-token"`) {
+			t.Fatalf("home artwork at %q: %d %s", prefix, w.Code, body)
+		}
 	}
-	if len(signed) != 1 {
+	if len(signed) != 2 {
 		t.Fatalf("signed %d pages", len(signed))
 	}
 }

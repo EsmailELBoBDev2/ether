@@ -106,6 +106,10 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 		return nil, ErrDenied
 	}
 	r.mu.Lock()
+	prior := r.executions[q.SessionID]
+	if !r.closed && prior != nil && prior.retired && !prior.busy && prior.hasOutput() && !prior.outputReleased {
+		_ = r.closeRetiredOutputLocked(q.SessionID, prior)
+	}
 	if !r.executionSlotLocked(q.SessionID) {
 		r.mu.Unlock()
 		return nil, ErrPending
@@ -113,6 +117,14 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	x := &execution{busy: true, done: make(chan struct{})}
 	r.executions[q.SessionID] = x
 	r.mu.Unlock()
+	if prior != nil {
+		// Tick can reattach displaced retirement from the placement ledger.
+		for _, displaced := range prior.failed {
+			if displaced.adapter != nil {
+				displaced.adapter.Close()
+			}
+		}
+	}
 	running := false
 	defer func() {
 		r.mu.Lock()

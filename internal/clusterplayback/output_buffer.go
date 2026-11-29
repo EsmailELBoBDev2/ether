@@ -157,6 +157,10 @@ func (r *Runtime) closeRetiredOutput(id string, fence placement.Fence) error {
 	if x == nil || x.route.Fence != fence || !x.retired || !x.hasOutput() {
 		return ErrDenied
 	}
+	return r.closeRetiredOutputLocked(id, x)
+}
+
+func (r *Runtime) closeRetiredOutputLocked(id string, x *execution) error {
 	if x.outputReleased {
 		return nil
 	}

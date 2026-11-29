@@ -37,7 +37,7 @@ const (
 // and not-yet-forgotten executions are already tracked.
 func (r *Runtime) executionSlotLocked(id string) bool {
 	x := r.executions[id]
-	return !r.closed && (x != nil && x.forgettable() || x == nil && len(r.executions) < r.o.HistoryCapacity)
+	return !r.closed && (x != nil && x.reusable() || x == nil && len(r.executions) < r.o.HistoryCapacity)
 }
 
 // generationTerminal reports durable proof that generation gen of session can
@@ -129,8 +129,12 @@ func channelDone(c <-chan struct{}) bool {
 	}
 }
 
+func (x *execution) reusable() bool {
+	return x.retired && !x.busy && !x.reservePending && x.replacement == nil && (!x.hasOutput() || x.outputReleased) && channelDone(x.done)
+}
+
 func (x *execution) forgettable() bool {
-	if !x.retired || x.busy || x.reservePending || x.replacement != nil || x.hasOutput() && !x.outputReleased || !channelDone(x.done) {
+	if !x.reusable() {
 		return false
 	}
 	for _, f := range x.failed {

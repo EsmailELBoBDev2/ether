@@ -91,20 +91,22 @@ func applySubtitleProfiles(caps *core.ClientCaps) {
 		if !strings.EqualFold(p.Method, "embed") {
 			continue
 		}
-		codec := strings.ToLower(strings.TrimSpace(p.Format))
-		if codec == "" {
-			continue
-		}
-		names := []string{codec}
-		for _, group := range imageSubtitleProfileNames {
-			if slices.Contains(group, codec) {
-				names = group
-				break
+		for _, format := range strings.Split(strings.ToLower(p.Format), ",") {
+			codec := strings.TrimSpace(format)
+			if codec == "" {
+				continue
 			}
-		}
-		for _, name := range names {
-			if !slices.Contains(caps.SubtitleCodecs, name) {
-				caps.SubtitleCodecs = append(caps.SubtitleCodecs, name)
+			names := []string{codec}
+			for _, group := range imageSubtitleProfileNames {
+				if slices.Contains(group, codec) {
+					names = group
+					break
+				}
+			}
+			for _, name := range names {
+				if !slices.Contains(caps.SubtitleCodecs, name) {
+					caps.SubtitleCodecs = append(caps.SubtitleCodecs, name)
+				}
 			}
 		}
 	}

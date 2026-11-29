@@ -914,6 +914,8 @@ func TestSubtitleProfilesCoverProbedImageNames(t *testing.T) {
 		{"dvd_subtitle", "vobsub"},
 		{"dvbsub", "dvbsub"},
 		{"dvb_subtitle", "dvbsub"},
+		{"PGSSUB, dvd_subtitle", "pgs"},
+		{"PGSSUB, dvd_subtitle", "vobsub"},
 	} {
 		caps := core.ClientCaps{Profiles: &core.ClientCapabilityProfiles{Subtitles: []core.ClientSubtitleProfile{{Format: tc.declared, Method: "Embed"}}}}
 		applySubtitleProfiles(&caps)

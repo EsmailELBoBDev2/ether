@@ -3501,7 +3501,7 @@
   },
   {
     "path": "internal/plugins/host_kinds.go#pluginSourceError",
-    "code": "// Backend errors can contain an upstream response or request URL. Return\n// fixed classifications and allow structured errors produced by the host.\nfunc pluginSourceError(err error) error {\n\tvar invalid *ValidationError\n\tvar limit *RateLimitError\n\tif errors.As(err, \u0026invalid) {\n\t\treturn invalid\n\t}\n\tif errors.As(err, \u0026limit) {\n\t\treturn limit\n\t}\n\tfor _, public := range []error{\n\t\tcontext.DeadlineExceeded, context.Canceled, ErrNotFound, ErrPermissionDenied,\n\t\tcore.ErrBudgetExhausted, core.ErrReleaseRejected, core.ErrSourceUnavailable,\n\t\tcore.ErrNotCached, core.ErrNotAvailable,\n\t} {\n\t\tif errors.Is(err, public) {\n\t\t\treturn public\n\t\t}\n\t}\n\treturn ErrUnavailable\n}"
+    "code": "// Backend errors can contain an upstream response or request URL. Return\n// fixed classifications and allow structured errors produced by the host.\nfunc pluginSourceError(err error) error {\n\tvar invalid *ValidationError\n\tvar limit *RateLimitError\n\tif errors.As(err, \u0026invalid) {\n\t\treturn invalid\n\t}\n\tif errors.As(err, \u0026limit) {\n\t\treturn limit\n\t}\n\tfor _, public := range []error{\n\t\tcontext.DeadlineExceeded, context.Canceled, ErrNotFound, ErrPermissionDenied,\n\t\tcore.ErrBudgetExhausted, core.ErrIndexerHostBusy, core.ErrReleaseRejected, core.ErrSourceUnavailable,\n\t\tcore.ErrNotCached, core.ErrNotAvailable,\n\t} {\n\t\tif errors.Is(err, public) {\n\t\t\treturn public\n\t\t}\n\t}\n\treturn ErrUnavailable\n}"
   },
   {
     "path": "internal/plugins/host_kinds.go#sizedCacheInput.fields.md",

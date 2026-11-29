@@ -321,7 +321,7 @@ func (s *httpSession) roundTrip(ctx context.Context, req request) (*response, er
 		if s.log != nil {
 			s.log.Debug("cardigann request", "site", s.site, "method", method, "host", target.Host, "path", target.Path)
 		}
-		releaseHost, err := s.hosts.Acquire(ctx, target.String())
+		releaseHost, err := s.hosts.Acquire(ctx, target.String(), s.site)
 		if err != nil {
 			return nil, err
 		}
@@ -471,7 +471,7 @@ func (s *httpSession) solve(ctx context.Context, flare, target string) (*flareSo
 	if s.log != nil {
 		s.log.Info("cardigann: solving browser challenge through FlareSolverr", "site", s.site)
 	}
-	releaseHost, err := s.hosts.Acquire(ctx, endpoint)
+	releaseHost, err := s.hosts.Acquire(ctx, endpoint, s.site)
 	if err != nil {
 		return nil, err
 	}

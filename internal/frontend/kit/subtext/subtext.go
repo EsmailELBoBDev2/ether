@@ -207,18 +207,21 @@ func RenderSRT(cues []Cue) string {
 // (forbidden in VTT cue text) is replaced.
 func vttText(s string) string {
 	s = CleanCueText(s)
-	s = htmlTagRe.ReplaceAllStringFunc(s, func(tag string) string {
-		m := htmlTagRe.FindStringSubmatch(tag)
-		switch strings.ToLower(m[1]) {
-		case "i", "b", "u":
-			if strings.HasPrefix(tag, "</") {
-				return "\x01/" + strings.ToLower(m[1]) + "\x02"
-			}
-			return "\x01" + strings.ToLower(m[1]) + "\x02"
-		}
-		return ""
-	})
 	var b strings.Builder
+	start := 0
+	for _, loc := range htmlTagRe.FindAllStringIndex(s, -1) {
+		writeVTTText(&b, s[start:loc[0]])
+		switch tag := s[loc[0]:loc[1]]; tag {
+		case "<i>", "</i>", "<b>", "</b>", "<u>", "</u>":
+			b.WriteString(tag)
+		}
+		start = loc[1]
+	}
+	writeVTTText(&b, s[start:])
+	return strings.ReplaceAll(b.String(), "--&gt;", "→")
+}
+
+func writeVTTText(b *strings.Builder, s string) {
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; c {
 		case '&':
@@ -231,12 +234,12 @@ func vttText(s string) string {
 			b.WriteString("&lt;")
 		case '>':
 			b.WriteString("&gt;")
+		case '\x01', '\x02':
+			// Drop control bytes from malformed source cues.
 		default:
 			b.WriteByte(c)
 		}
 	}
-	out := strings.NewReplacer("\x01", "<", "\x02", ">", "--&gt;", "→").Replace(b.String())
-	return out
 }
 
 // RenderVTT renders cues as WebVTT.

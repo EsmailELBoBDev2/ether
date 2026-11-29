@@ -116,3 +116,49 @@ func TestPlayCarriesWarmTimeoutPastValidationCap(t *testing.T) {
 		t.Fatal("timeout-only warm source became verified")
 	}
 }
+
+func TestPlayWarmPickRespectsCurrentRank(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		height int
+		score  float64
+		warm   bool
+	}{
+		{"higher quality lead", 2160, 100, false},
+		{"higher score lead", 1080, 100, false},
+		{"equivalent lead", 1080, 10, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(&fakeIndexer{}, fakeHealth{}, nil, testCfg(), Options{})
+			defer s.Close()
+			key := warmPickKey{viewer: 1, client: "screen", title: matrixTitle().Key}
+			lead := core.Release{ID: "lead", Protocol: core.ProtocolUsenet, Score: tc.score, Info: core.ReleaseInfo{Height: tc.height}}
+			warm := core.Release{ID: "warm", Protocol: core.ProtocolUsenet, Score: 10, Info: core.ReleaseInfo{Height: 1080}}
+			s.rememberWarmPick(key, &core.Resolution{Release: warm, NZB: []byte("warm NZB"), HealthVerified: true}, false)
+			ranked := []candidate{
+				{rel: lead, keys: rankKeys{height: tc.height}, trace: 0},
+				{rel: warm, keys: rankKeys{height: 1080}, trace: 1},
+			}
+			tr := Trace{Candidates: make([]CandidateTrace, len(ranked))}
+			pool := &unverifiedPool{}
+			res := s.reuseWarmPick(t.Context(), key, ranked, pool, &tr)
+			if tc.warm {
+				if res == nil || res.Release.ID != warm.ID || !res.HealthVerified {
+					t.Fatalf("reuse = %+v, want verified warm pick", res)
+				}
+				return
+			}
+			if res != nil {
+				t.Fatalf("reuse = %+v, want current lead to get its normal validation", res)
+			}
+			winner, _, err := s.validateRanked(t.Context(), ranked, &tr)
+			if err != nil || winner != 0 {
+				t.Fatalf("validation = %d, %v, want current lead", winner, err)
+			}
+			res = s.lastResort(t.Context(), pool, key.title, ranked, &tr)
+			if res == nil || res.Release.ID != warm.ID {
+				t.Fatalf("last resort = %+v, want warm pick", res)
+			}
+		})
+	}
+}

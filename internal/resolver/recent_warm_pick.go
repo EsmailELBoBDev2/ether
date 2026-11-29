@@ -76,8 +76,9 @@ func (p recentWarmPick) matches(rel core.Release) bool {
 }
 
 // reuseWarmPick runs on currently ranked primary candidates, after viewer
-// choice, owner pins and release policy have been applied. Timeout evidence
-// still needs a fresh validation pass and can only enter the last resort.
+// choice, owner pins and release policy have been applied. Immediate reuse
+// requires verification and current rank equivalence. Other eligible picks
+// enter the last resort while normal validation runs.
 func (s *Service) reuseWarmPick(ctx context.Context, key warmPickKey, ranked []candidate, pool *unverifiedPool, tr *Trace) *core.Resolution {
 	if ctx.Err() != nil || len(ranked) == 0 || ranked[0].keys.addonOrder > 0 || ranked[0].rel.OpensOnDemand() {
 		return nil
@@ -89,6 +90,10 @@ func (s *Service) reuseWarmPick(ctx context.Context, key warmPickKey, ranked []c
 	}
 	reference := s.referenceHeight(ranked, nil)
 	lead := ranked[0]
+	margin := s.resolverCfg().SourceScoreMargin
+	if margin <= 0 {
+		margin = defaultSourceScoreMargin
+	}
 	for i, c := range ranked {
 		if !pick.matches(c.rel) || tr.Candidates[c.trace].Rejected ||
 			drasticDowngrade(c, reference) || !samePreferenceTier(lead, c) ||
@@ -96,7 +101,7 @@ func (s *Service) reuseWarmPick(ctx context.Context, key warmPickKey, ranked []c
 			s.recentlyFailedRelease(c.rel) || s.isBadRelease(c.rel) {
 			continue
 		}
-		if !pick.verified {
+		if !pick.verified || (i != 0 && !equivalentHedge(lead, c, margin)) {
 			pool.warm = pick
 			return nil
 		}

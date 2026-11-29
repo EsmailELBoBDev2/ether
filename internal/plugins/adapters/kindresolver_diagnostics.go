@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/textclip"
 )
@@ -201,7 +202,7 @@ func (r *KindResolver) kindRejection(ctx context.Context, pluginID string, reply
 	}
 }
 
-func (r *KindResolver) emptyKindResolve(ctx context.Context, pluginID string, item core.KindItem, part *int, key resolveFlightKey, state *resolveSearchState, excluded bool, reply json.RawMessage) (kindResolveResult, error) {
+func (r *KindResolver) emptyKindResolve(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, item core.KindItem, part *int, key resolveFlightKey, state *resolveSearchState, excluded bool, reply json.RawMessage) (kindResolveResult, error) {
 	if err := ctx.Err(); err != nil {
 		return kindResolveResult{}, err
 	}
@@ -243,9 +244,9 @@ func (r *KindResolver) emptyKindResolve(ctx context.Context, pluginID string, it
 	}
 	if key.source == "" && !excluded {
 		if found {
-			return kindResolveResult{}, r.kindRejection(ctx, pluginID, reply)
+			return kindResolveResult{}, r.kindRejection(ctx, rec.PluginID, reply)
 		}
-		if !key.background && r.items != nil {
+		if !key.background && r.items != nil && !isKindTrack(rec, lib, item) {
 			_ = r.items.SaveNegativePartResolution(ctx, item.Ref, part)
 		}
 	}

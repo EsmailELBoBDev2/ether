@@ -568,16 +568,23 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 	}
 	_ = media2.Closer.Close()
 
-	// 4. Genuine non-speculative empty result with no pending indexers still
-	// returns ErrNotAvailable and caches negatively.
+	// 4. A terminal empty track reply is unavailable for this open. The
+	// next explicit play can immediately resolve a source.
 	mode.Store(2)
-	_, err = kr.OpenKind(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), viewer, deadlineItem.Key, nil)
+	playCtx := core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
+	_, err = kr.OpenKind(playCtx, viewer, deadlineItem.Key, nil)
 	if !errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrPreparing) {
 		t.Fatalf("genuine empty Play err = %v, want core.ErrNotAvailable", err)
 	}
-	if _, ok, rerr := h.items.GetPartResolution(ctx, deadlineItem.Ref, nil); !ok || !errors.Is(rerr, core.ErrNotAvailable) {
-		t.Fatalf("genuine empty Play negative cache = (ok=%v, err=%v), want (true, ErrNotAvailable)", ok, rerr)
+	if _, ok, rerr := h.items.GetPartResolution(ctx, deadlineItem.Ref, nil); ok || rerr != nil {
+		t.Fatalf("empty track reply cached a negative resolution: ok=%v err=%v", ok, rerr)
 	}
+	mode.Store(3)
+	media3, err := kr.OpenKind(playCtx, viewer, deadlineItem.Key, nil)
+	if err != nil {
+		t.Fatalf("explicit Play after terminal track miss: %v", err)
+	}
+	_ = media3.Closer.Close()
 }
 
 type blockingUsenetCheckIndexer struct {

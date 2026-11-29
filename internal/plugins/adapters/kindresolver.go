@@ -3746,7 +3746,7 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 		if json.Unmarshal(resp.Body, &pending) == nil && pending.Pending {
 			return kindResolveResult{}, core.PreparingFromPending(pending.RetryInMS)
 		}
-		return r.emptyKindResolve(ctx, rec.PluginID, item, partIdx, fk, searchState, len(exclude) > 0, resp.Body)
+		return r.emptyKindResolve(ctx, rec, lib, item, partIdx, fk, searchState, len(exclude) > 0, resp.Body)
 	}
 	if resp.Status != http.StatusOK && resp.Status != http.StatusAccepted {
 		return kindResolveResult{}, fmt.Errorf("%w: resolver status %d", core.ErrSourceUnavailable, resp.Status)
@@ -3794,7 +3794,7 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 		return kindResolveResult{}, errors.Join(core.ErrSourceUnavailable, rejectedFile)
 	}
 	if len(resolved.Sources) == 0 {
-		return r.emptyKindResolve(ctx, rec.PluginID, item, partIdx, fk, searchState, len(exclude) > 0, resp.Body)
+		return r.emptyKindResolve(ctx, rec, lib, item, partIdx, fk, searchState, len(exclude) > 0, resp.Body)
 	}
 	if err := r.validateNoRawSecretsInHeaders(ctx, pr.ID, pr.Manifest.Ether.Permissions.Secrets, resolved.Sources); err != nil {
 		return kindResolveResult{}, err

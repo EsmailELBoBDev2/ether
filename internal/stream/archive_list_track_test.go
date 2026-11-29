@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -274,4 +275,44 @@ func TestMultiDiscSetsAndNestedNonVideoRAR(t *testing.T) {
 			t.Fatal("nested disc 2 bytes mismatch")
 		}
 	})
+}
+
+func TestArchiveMemberScanDuringFileIdentification(t *testing.T) {
+	f := newFakeFetcher()
+	e := newTestEngine(t, f, nil, Options{})
+	zipData := buildZipArchive(t, zip.Store, []struct {
+		name string
+		data []byte
+	}{{name: "track.flac", data: flacBytes(1, 1024)}})
+	doc := post(t, f, 8192, postFile{name: "album.zip", data: zipData})
+	rel, err := e.acquire(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.release(rel)
+	file := rel.files[0].file
+	first := file.Info
+	second := first
+	second.SetName = "identified"
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			rel.setFileInfo(func() { file.Info = second })
+			rel.setFileInfo(func() { file.Info = first })
+			runtime.Gosched()
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	for range 25 {
+		members, err := e.scanArchiveMembers(context.Background(), doc)
+		if err != nil || len(members[0]) != 1 || members[0][0].Path != "track.flac" {
+			t.Fatalf("members = %+v, error = %v", members, err)
+		}
+	}
 }

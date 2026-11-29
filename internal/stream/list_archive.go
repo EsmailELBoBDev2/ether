@@ -196,6 +196,7 @@ func (e *Engine) scanArchiveMembers(ctx context.Context, nzbData []byte) (map[in
 	var archFiles []*nzb.File
 	byFile := make(map[*nzb.File]*postedFile, len(rel.files))
 	fileIdx := make(map[*nzb.File]int, len(rel.files))
+	rel.infoMu.RLock()
 	for i, pf := range rel.files {
 		byFile[pf.file] = pf
 		fileIdx[pf.file] = i
@@ -204,6 +205,7 @@ func (e *Engine) scanArchiveMembers(ctx context.Context, nzbData []byte) (map[in
 		}
 	}
 	sets := nzb.GroupSets(archFiles)
+	rel.infoMu.RUnlock()
 	if len(sets) == 0 {
 		return nil, nil
 	}

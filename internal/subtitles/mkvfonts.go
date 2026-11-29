@@ -680,7 +680,7 @@ func ReadMKVFontAttachments(ctx context.Context, src io.ReaderAt, size int64, as
 	if totalBytes <= MaxUnfilteredFontBytes {
 		out := make([]FontAttachment, 0, len(slots))
 		for _, slot := range slots {
-			data, err := r.readFontBytes(slot.dataOff, int(slot.dataLen))
+			data, err := r.readFontPayload(slot.dataOff, int(slot.dataLen))
 			if err != nil {
 				return nil, err
 			}
@@ -733,7 +733,7 @@ func ReadMKVFontAttachments(ctx context.Context, src io.ReaderAt, size int64, as
 		if int64(len(prefix)) == slot.dataLen {
 			fullData = prefix
 		} else {
-			fullData, err = r.readFontBytes(slot.dataOff, int(slot.dataLen))
+			fullData, err = r.readFontPayload(slot.dataOff, int(slot.dataLen))
 			if err != nil {
 				return nil, err
 			}
@@ -790,6 +790,22 @@ func ReadMKVEmbeddedASS(ctx context.Context, src io.ReaderAt, size int64, stream
 		return nil, errMKV
 	}
 	return r.readMKVTrackASS(seg, tracksElem, streamIndex)
+}
+
+func (r *rangeReader) readFontPayload(off int64, n int) ([]byte, error) {
+	const chunkSize = 16 << 20 // stream.IndexRange's per-read limit
+	if n <= chunkSize {
+		return r.readFontBytes(off, n)
+	}
+	data := make([]byte, n)
+	for pos := 0; pos < n; pos += chunkSize {
+		part, err := r.readFontBytes(off+int64(pos), min(chunkSize, n-pos))
+		if err != nil {
+			return nil, err
+		}
+		copy(data[pos:], part)
+	}
+	return data, nil
 }
 
 func (r *rangeReader) readFontBytes(off int64, n int) ([]byte, error) {

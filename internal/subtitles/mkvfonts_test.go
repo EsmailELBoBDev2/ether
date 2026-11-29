@@ -411,3 +411,15 @@ func TestReadMKVFontAttachmentsAndEmbeddedASS(t *testing.T) {
 		t.Fatalf("expected ErrASSTrackIncomplete on truncated MKV, got %v", err)
 	}
 }
+
+func TestReadMKVFontLargerThanIndexRange(t *testing.T) {
+	payload := make([]byte, 17<<20)
+	payload[0], payload[len(payload)-1] = 'a', 'z'
+	file := buildTestMKVWithASSAndFonts("", nil, [][]byte{
+		buildMKVAttachedFile("Large.ttf", "font/ttf", payload),
+	})
+	fonts, err := ReadMKVFontAttachments(t.Context(), bytes.NewReader(file), int64(len(file)), nil)
+	if err != nil || len(fonts) != 1 || !bytes.Equal(fonts[0].Data, payload) {
+		t.Fatalf("large font extraction returned %d fonts, error %v", len(fonts), err)
+	}
+}

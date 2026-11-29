@@ -836,7 +836,7 @@ func (x *Indexer) RecentSourceThroughput(r core.Release) float64 {
 	}
 	var best float64
 	for _, e := range x.svc.active() {
-		if len(r.DebridCached) > 0 && !slices.Contains(r.DebridCached, e.cfg.Kind) {
+		if len(r.DebridCached) > 0 && !slices.Contains(r.DebridCached, e.config().Kind) {
 			continue
 		}
 		e.mu.Lock()

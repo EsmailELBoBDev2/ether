@@ -278,7 +278,7 @@ func rememberAnswer(t *testing.T, h *harness, id, hash, verdict string) {
 	(&accountPacer{identity: id, now: time.Now, answers: &answerStore{db: db}}).
 		writeAnswer(t.Context(), answerKey{hash: hash}, learnedAnswer{verdict: verdict}, time.Now())
 	for _, e := range h.svc.active() {
-		if e.cfg.ID == id {
+		if e.config().ID == id {
 			e.api = &accountPacer{identity: id, now: time.Now, answers: &answerStore{db: db}}
 			return
 		}

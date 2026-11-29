@@ -206,5 +206,5 @@ func (s *Service) cacheHintCandidates(ctx context.Context, lead string, all []Ca
 func (s *Service) kindOf(e *entry) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return e.cfg.Kind
+	return e.config().Kind
 }

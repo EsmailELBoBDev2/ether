@@ -23,7 +23,7 @@ type playbackSpeedSample struct {
 func (e *entry) rememberSpeedSample(at time.Time, id string, p Payload) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if p.Provider == e.cfg.ID && !p.IsDirect() && !p.IsPluginProvider() && !at.Before(e.lastSpeedSample.at) {
+	if p.Provider == e.config().ID && !p.IsDirect() && !p.IsPluginProvider() && !at.Before(e.lastSpeedSample.at) {
 		e.lastSpeedSample = playbackSpeedSample{at: at, id: id, p: p}
 	}
 }

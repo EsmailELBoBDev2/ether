@@ -306,7 +306,7 @@ func (s *Service) onBackoff(msg []byte) {
 	s.mu.RLock()
 	var e *entry
 	for _, x := range s.entries {
-		if x.cfg.ID == ev.Provider {
+		if x.config().ID == ev.Provider {
 			e = x
 		}
 	}
@@ -480,21 +480,21 @@ func (s *Service) claimAdd(ctx context.Context, e *entry, hash string) (string, 
 	token := node.NodeID() + "/" + clusterbus.NewOrigin()
 	deadline := s.now().Add(claimWait)
 	for {
-		tid, won, recentUncached, err := s.tryClaim(ctx, e.cfg.ID, hash, token)
+		tid, won, recentUncached, err := s.tryClaim(ctx, e.config().ID, hash, token)
 		switch {
 		case err != nil:
 			if ctx.Err() != nil {
 				return "", noop, ctx.Err()
 			}
-			s.log.Warn("debrid: claim torrent add", "provider", displayName(e.cfg), "err", err)
+			s.log.Warn("debrid: claim torrent add", "provider", displayName(e.config()), "err", err)
 			return "", noop, nil
 		case tid != "":
 			return tid, noop, nil
 		case won:
-			return "", func() { s.releaseClaim(e.cfg.ID, hash, token) }, nil
+			return "", func() { s.releaseClaim(e.config().ID, hash, token) }, nil
 		case recentUncached:
 			// Another node's add just found the torrent uncached.
-			return "", noop, fmt.Errorf("debrid: %s: %w", displayName(e.cfg), errNotCachedElsewhere)
+			return "", noop, fmt.Errorf("debrid: %s: %w", displayName(e.config()), errNotCachedElsewhere)
 		}
 		if !s.now().Before(deadline) {
 			return "", noop, errClaimBusy
@@ -520,7 +520,7 @@ func (s *Service) reclaimAdd(ctx context.Context, e *entry, hash, stale string) 
 		return "", func() {}, nil
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE debrid_torrents SET torrent_id = '' WHERE provider_id = ? AND info_hash = ? AND torrent_id = ?`,
-		e.cfg.ID, hash, stale); err != nil {
+		e.config().ID, hash, stale); err != nil {
 		s.log.Debug("debrid: forget stale torrent", "err", err)
 	}
 	id, release, err := s.claimAdd(ctx, e, hash)

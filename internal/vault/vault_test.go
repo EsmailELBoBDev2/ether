@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -126,4 +128,64 @@ func FuzzDecode(f *testing.F) {
 	}
 	f.Add(raw)
 	f.Fuzz(func(t *testing.T, b []byte) { _, _ = Decode(b); _, _ = decodeRaw(b) })
+}
+
+func TestEmptyPasswordTagsAllowLaterPassword(t *testing.T) {
+	ctx := context.Background()
+	sealer, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, first := range []string{"", "<meta type=\"password\"></meta>"} {
+		s, err := Open(ctx, Options{Dir: t.TempDir(), DB: store.OpenTest(t), Sealer: sealer})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var key Key
+		for _, tags := range []string{first, "<meta type=\"pass\"></meta>", "<meta type=\"password\"></meta><meta type=\"password\">real</meta>", "<meta type=\"pwd\">replacement</meta>"} {
+			doc := strings.Replace(fixture, "<nzb>", "<nzb><head>"+tags+"</head>", 1)
+			key, err = s.Put(ctx, PutRequest{NZB: []byte(doc)})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := s.Get(ctx, key)
+		if err != nil || got.NZB.Password() != "real" {
+			t.Fatalf("vault did not retain the first non-empty password (Get error: %v)", err)
+		}
+	}
+}
+
+func TestMergePasswordReplacesLegacySealedEmptyTag(t *testing.T) {
+	sealer, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := nzb.Parse([]byte(fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := ContentKey(doc)
+	label := "vault/" + string(key) + "/pass"
+	empty, err := sealer.Seal(label, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Meta["pass"] = []string{empty}
+	payload, err := Encode(&Record{Key: key, Name: "Test", Kind: KindUsenet, NZB: doc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, err := sealer.Seal(label, []byte("real"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := &library{Options: Options{Sealer: sealer}}
+	merged, ok := v.mergePasswords(payload, map[string][]string{"pass": {real}})
+	if !ok {
+		t.Fatal("sealed empty password blocked merge")
+	}
+	if err := v.passwords(merged, false); err != nil || merged.NZB.Password() != "real" {
+		t.Fatalf("merged password did not open (error: %v)", err)
+	}
 }

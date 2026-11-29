@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -191,13 +190,12 @@ func (a *App) ManualFiles(ctx context.Context, plugin, root, path, cursor string
 			if err != nil {
 				continue
 			}
-			var n int
-			err = a.db.QueryRowContext(ctx, `SELECT 1 FROM catalog_manual_sources WHERE plugin=? AND kind='file' AND ref=?`, plugin, resolved.Ref).Scan(&n)
-			if err == nil {
-				continue
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
+			matched, err := a.catalog.HasManualSource(ctx, resolved)
+			if err != nil {
 				return core.ManualFilePage{}, err
+			}
+			if matched {
+				continue
 			}
 			item.Source = &resolved
 		}

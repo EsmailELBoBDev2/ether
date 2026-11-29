@@ -805,6 +805,7 @@ func stremio() Client {
 func console() Client {
 	return Client{Name: "console", Surface: "console", Prefix: "/ether/api", Headers: func(s *session) http.Header {
 		h := http.Header{}
+		h.Set("X-Ether-Request", "1")
 		h.Set("Accept", "application/json")
 		h.Set("X-Ether-Admin-Token", s.vars["ownerToken"])
 		return h

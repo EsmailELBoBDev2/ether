@@ -29,7 +29,8 @@ func TestManualTitleIdentityRestores(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := ManualTitleInput{Type: "other", Title: "Family archive", Year: 1999}
-	title, err := c.CreateManualTitle(ctx, in, nil, nil)
+	source := core.ManualTitleSource{Plugin: "example.files", Kind: "file", Ref: "/films/archive.mkv"}
+	title, err := c.CreateManualTitle(ctx, in, nil, &source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +46,12 @@ func TestManualTitleIdentityRestores(t *testing.T) {
 		got, err := c.Get(ctx, title.Key)
 		if err != nil || got.Key != title.Key || got.ManualType != "other" || got.Title != in.Title || got.Year != in.Year {
 			t.Fatalf("stored title: %+v, %v", got, err)
+		}
+		if attached, err := c.ManualSource(ctx, title.Key); err != nil || attached != source || !got.AttachedSource {
+			t.Fatalf("manual source or its attached flag did not survive restore: %v", err)
+		}
+		if exists, err := c.HasManualSource(ctx, source); err != nil || !exists {
+			t.Fatalf("manual source reverse lookup: exists=%v, err=%v", exists, err)
 		}
 		page, err := c.Browse(ctx, core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie}, Limit: 8})
 		if err != nil || len(page.Items) != 1 || page.Items[0].Key != title.Key {

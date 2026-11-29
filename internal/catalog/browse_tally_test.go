@@ -94,6 +94,14 @@ func TestBrowseTallyTotalsMatchPages(t *testing.T) {
 	for i := int64(1); i <= 70; i++ {
 		insert(core.ShowKey(i), core.TypeShow)
 	}
+	// Manual-library scope corrects the shared tally without folding the
+	// titles assigned to another library into this library's studio page.
+	for i, library := range []core.LibraryID{0, 1, 2} {
+		key := core.MovieKey(int64(201 + i))
+		exec(`INSERT INTO catalog_titles(key,type,title,sort_title,released_ts,browsable,detail,manual_type,manual_library) VALUES(?,?,?,?,?,1,1,'movie',?)`,
+			key, "movie", fmt.Sprint("manual", i), fmt.Sprint("manual", i), now.AddDate(-2, 0, 0).Unix(), library)
+		exec(`INSERT INTO catalog_studios(key,studio) VALUES(?,?)`, key, fmt.Sprint("Manual Studio ", i))
+	}
 	// An episode and a season never count toward a movie or series library.
 	exec(`INSERT INTO catalog_titles(key,type,title,sort_title,released_ts,browsable,adult,detail) VALUES(?,?,?,?,?,1,0,1)`, int64(core.EpisodeKey(1, 1, 1)), "episode", "e", "e", now.Add(-time.Hour*30).Unix())
 	// The availability component owns this table; its schema as there.
@@ -118,6 +126,7 @@ func TestBrowseTallyTotalsMatchPages(t *testing.T) {
 	unwatched := true
 	filters := []core.Filter{
 		{Type: core.TypeMovie},
+		{Type: core.TypeMovie, ManualLibraryID: 1},
 		{Type: core.TypeShow},
 		{},
 		{Type: core.TypeMovie, Genres: []string{"Drama"}},
@@ -278,6 +287,8 @@ func TestBrowseTallyTotalsMatchPages(t *testing.T) {
 				// byte order, for every window.
 				if got, total, ok, err := c.FacetPage(ctx, f, "studioAll", 0, 1000); err != nil {
 					t.Fatalf("%s config %d filter %d: studio page: %v", stage, ci, fi, err)
+				} else if !ok && ci == 0 && f.ManualLibraryID != 0 {
+					t.Fatal("manual-library scope fell back to listing all studios")
 				} else if ok {
 					tallied++
 					paged++

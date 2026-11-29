@@ -3,8 +3,6 @@ package app
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"maps"
 	"slices"
 	"strconv"
 
@@ -37,17 +35,17 @@ func (a *App) CreateManualTitle(ctx context.Context, input catalog.ManualTitleIn
 			}
 		}
 	}
-	var attached core.ManualTitleSource
+	var attached *core.ManualTitleSource
 	if source != nil {
 		ss := a.streamSources()
 		if ss == nil {
 			return nil, core.ErrUnsupported
 		}
-		var err error
-		attached, err = ss.NormalizeManualSource(ctx, *source)
+		normalized, err := ss.NormalizeManualSource(ctx, *source)
 		if err != nil {
 			return nil, err
 		}
+		attached = &normalized
 	}
 	total := 0
 	for si := range input.Seasons {
@@ -83,26 +81,12 @@ func (a *App) CreateManualTitle(ctx context.Context, input catalog.ManualTitleIn
 			}
 			changed = append(changed, changedID)
 		}
-		if source == nil {
-			return nil
-		}
-		return attachTitleSource(ctx, tx, key, attached)
-	}, func(tx *sql.Tx, key core.RatingKey, source core.ManualTitleSource) error {
-		return attachTitleSource(ctx, tx, key, source)
-	})
+		return nil
+	}, attached)
 	if err == nil && len(changed) != 0 && a.collections != nil {
 		a.collections.TitleMatchesChanged(changed)
 	}
 	return title, err
-}
-
-func (a *App) manualSource(ctx context.Context, key core.RatingKey) (core.ManualTitleSource, error) {
-	var src core.ManualTitleSource
-	err := a.db.QueryRowContext(ctx, `SELECT plugin,kind,ref FROM catalog_manual_sources WHERE key=?`, key).Scan(&src.Plugin, &src.Kind, &src.Ref)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = nil
-	}
-	return src, err
 }
 
 func (a *App) EditTitle(ctx context.Context, key core.RatingKey, edit catalog.TitleEdit) error {
@@ -179,31 +163,10 @@ func (a *App) AttachFileMatch(ctx context.Context, ref core.ProviderRef, source 
 	if attached == (core.ManualTitleSource{}) {
 		return title.Key, nil
 	}
-	tx, err := a.db.BeginTx(ctx, nil)
-	if err != nil {
+	if err := a.catalog.AttachManualSources(ctx, map[core.RatingKey]core.ManualTitleSource{title.Key: attached}); err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
-	if err := attachTitleSource(ctx, tx, title.Key, attached); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	a.catalog.CatalogueSourcesChanged()
 	return title.Key, nil
-}
-
-func attachTitleSource(ctx context.Context, tx *sql.Tx, key core.RatingKey, source core.ManualTitleSource) error {
-	res, err := tx.ExecContext(ctx, `INSERT INTO catalog_manual_sources(key,plugin,kind,ref) VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, key, source.Plugin, source.Kind, source.Ref)
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return core.ErrUnsupported
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE catalog_titles SET attached_source=1 WHERE key=?`, key)
-	return err
 }
 
 func (a *App) ManualHierarchy(ctx context.Context, key core.RatingKey) (catalog.EpisodeLayout, error) {
@@ -257,19 +220,8 @@ func (a *App) AttachManualShowMatch(ctx context.Context, ref core.ProviderRef, s
 			bindings[target.Key] = file
 		}
 	}
-	tx, err := a.db.BeginTx(ctx, nil)
-	if err != nil {
+	if err := a.catalog.AttachManualSources(ctx, bindings); err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
-	for _, key := range slices.Sorted(maps.Keys(bindings)) {
-		if err := attachTitleSource(ctx, tx, key, bindings[key]); err != nil {
-			return 0, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	a.catalog.CatalogueSourcesChanged()
 	return title.Key, nil
 }

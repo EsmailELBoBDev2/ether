@@ -61,7 +61,7 @@ func (in ManualTitleInput) validateSeasons(t *core.Title) error {
 	return nil
 }
 
-func writeManualShow(ctx context.Context, tx *sql.Tx, show *core.Title, seasons []ManualSeasonInput, now int64, bindEpisode func(*sql.Tx, core.RatingKey, core.ManualTitleSource) error) error {
+func writeManualShow(ctx context.Context, tx *sql.Tx, show *core.Title, seasons []ManualSeasonInput, now int64) error {
 	manifest := make([]core.SeasonSummary, 0, len(seasons))
 	for _, season := range seasons {
 		manifest = append(manifest, core.SeasonSummary{Season: season.Number, Title: strings.TrimSpace(season.Title), EpisodeCount: len(season.Episodes)})
@@ -101,10 +101,7 @@ func writeManualShow(ctx context.Context, tx *sql.Tx, show *core.Title, seasons 
 				return err
 			}
 			if episode.Source != nil {
-				if bindEpisode == nil {
-					return core.ErrUnsupported
-				}
-				if err := bindEpisode(tx, key, *episode.Source); err != nil {
+				if err := attachManualSource(ctx, tx, key, *episode.Source); err != nil {
 					return err
 				}
 			}

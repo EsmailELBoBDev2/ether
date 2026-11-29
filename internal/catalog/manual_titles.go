@@ -49,6 +49,7 @@ CREATE TABLE catalog_title_overrides (
 func init() {
 	store.Register("catalog", 86, manualTitlesSchema)
 	store.RegisterDialect("catalog", 86, store.Postgres, manualTitlesSchema)
+	store.Register("catalog", 87, `CREATE INDEX catalog_manual_titles_by_type ON catalog_titles(type, key) WHERE manual_type<>'';`)
 }
 
 type ManualTitleInput struct {
@@ -124,7 +125,7 @@ func validManualList(items []string) bool {
 
 // CreateManualTitle commits the allocation, indexed metadata and initial library
 // membership together. prepare persists any app-owned bindings in that transaction.
-func (c *Catalog) CreateManualTitle(ctx context.Context, in ManualTitleInput, prepare func(*sql.Tx, core.RatingKey) error, bindEpisode func(*sql.Tx, core.RatingKey, core.ManualTitleSource) error) (*core.Title, error) {
+func (c *Catalog) CreateManualTitle(ctx context.Context, in ManualTitleInput, prepare func(*sql.Tx, core.RatingKey) error, source *core.ManualTitleSource) (*core.Title, error) {
 	t, err := in.title()
 	if err != nil {
 		return nil, err
@@ -167,12 +168,17 @@ func (c *Catalog) CreateManualTitle(ctx context.Context, in ManualTitleInput, pr
 		}
 	}
 	if t.Type == core.TypeShow {
-		if err := writeManualShow(ctx, tx, &t, in.Seasons, now, bindEpisode); err != nil {
+		if err := writeManualShow(ctx, tx, &t, in.Seasons, now); err != nil {
 			return nil, err
 		}
 	}
 	if prepare != nil {
 		if err := prepare(tx, t.Key); err != nil {
+			return nil, err
+		}
+	}
+	if source != nil {
+		if err := attachManualSource(ctx, tx, t.Key, *source); err != nil {
 			return nil, err
 		}
 	}

@@ -498,8 +498,15 @@ func (s *tierSeeder) row(table, column string, value any, where string) {
 	}
 	if where != "" {
 		name, v, _ := strings.Cut(where, "=")
-		n, _ := strconv.ParseInt(v, 10, 64)
-		fixed[name] = n
+		if quoted, ok := strings.CutPrefix(v, "'"); ok && strings.HasSuffix(quoted, "'") {
+			fixed[name] = strings.ReplaceAll(strings.TrimSuffix(quoted, "'"), "''", "'")
+		} else {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil {
+				s.t.Fatalf("seed predicate %q: %v", where, err)
+			}
+			fixed[name] = n
+		}
 	}
 	for attempt := 0; ; attempt++ {
 		var names []string

@@ -182,6 +182,24 @@ type AddonSubtitle struct {
 	Forced    bool   `json:"forced,omitempty"`
 }
 
+// DeliveryOrigin is the fallback delivery label when the source reports none.
+func (r Release) DeliveryOrigin() string {
+	switch r.Protocol {
+	case ProtocolUsenet:
+		// The zero protocol is also used by releases without transport metadata.
+		if r.NZBURL != "" || r.NZBRef != "" || strings.HasPrefix(r.ContentID, "nzb:") || !r.UsenetDate.IsZero() {
+			return "Usenet"
+		}
+	case ProtocolTorrent:
+		return "Debrid"
+	case ProtocolHTTP:
+		return "HTTP"
+	case "direct":
+		return r.Indexer
+	}
+	return ""
+}
+
 // IsAddonHTTPStream reports whether an add-on supplies the opened HTTP file.
 func (r Release) IsAddonHTTPStream() bool {
 	return r.Protocol == ProtocolHTTP && r.StreamOrigin != "" && r.StreamProvider == ""

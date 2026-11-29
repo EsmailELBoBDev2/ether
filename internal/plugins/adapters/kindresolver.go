@@ -3928,6 +3928,7 @@ func releaseFromHint(hint core.ReleaseHint, defaultTitle string) (core.Release, 
 	case pluginReleaseOf(&hint) != nil:
 		ref := hint.Candidate.PluginRelease
 		rel.Protocol = "direct"
+		rel.Indexer = firstNonEmpty(rel.Indexer, ref.Plugin)
 		rel.GUID = fmt.Sprintf("plugin:%s:lazy:%s", ref.Plugin, ref.ID)
 	}
 	assignKindReleaseID(&rel)

@@ -63,17 +63,6 @@ func (a *App) configureCache(c config.Cache) {
 	}
 }
 
-func protocolOrigin(protocol string) string {
-	switch protocol {
-	case core.ProtocolTorrent:
-		return "Debrid"
-	case core.ProtocolHTTP:
-		return "HTTP"
-	default:
-		return "Usenet"
-	}
-}
-
 func hasReleaseInfo(info core.ReleaseInfo) bool {
 	return info.Height > 0 || info.Source != "" || info.VideoCodec != "" || info.AudioCodec != "" || info.HDR10 || info.DolbyVision || info.Atmos || info.Group != ""
 }
@@ -230,7 +219,7 @@ func (a *App) cacheHandler() http.Handler {
 						reason.Source = rel.Name
 					}
 					if reason.Origin == "" {
-						reason.Origin = protocolOrigin(rel.Protocol)
+						reason.Origin = rel.DeliveryOrigin()
 					}
 					if reason.Info == nil && hasReleaseInfo(rel.Info) {
 						info := rel.Info

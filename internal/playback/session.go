@@ -614,23 +614,20 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		ps.Info = g.infoSnapshot()
 		ps.AudioFallback = g.audioFallback
 		ps.SegmentStart = segmentStart(s.title, res.Release, ps.Info.Duration)
-		ps.Origin = sourceOrigin(g.src, res.Release.Protocol)
+		ps.Origin = sourceOrigin(g.src, res.Release)
+		ps.SourceIndexer = res.Release.Indexer
 	}
 	return ps
 }
 
 // sourceOrigin names the service a generation streams from.
-func sourceOrigin(src core.MediaSource, protocol string) string {
+func sourceOrigin(src core.MediaSource, release core.Release) string {
 	if o, ok := src.(core.OriginSource); ok {
-		return o.Origin()
+		if name := strings.TrimSpace(o.Origin()); name != "" {
+			return name
+		}
 	}
-	if protocol == core.ProtocolTorrent {
-		return "Debrid"
-	}
-	if protocol == core.ProtocolHTTP {
-		return "HTTP"
-	}
-	return "Usenet"
+	return release.DeliveryOrigin()
 }
 
 func displayTitle(t *core.Title) string {

@@ -351,9 +351,11 @@ func (s *usenetObservedSource) MediaCapWaitKnown() bool {
 
 func (s *usenetObservedSource) Origin() string {
 	if os, ok := s.MediaSource.(core.OriginSource); ok {
-		return os.Origin()
+		if name := os.Origin(); name != "" {
+			return name
+		}
 	}
-	return ""
+	return "Usenet"
 }
 
 func (s *usenetObservedSource) MIME() string {

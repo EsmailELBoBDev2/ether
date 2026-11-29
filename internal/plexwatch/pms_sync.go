@@ -155,8 +155,12 @@ type pmsPair struct {
 	lease                       int64
 	client                      *pmsClient
 	serverToken, writeToken     string
-	// heldPending queues step-aside item matches for one batched write.
-	heldPending       []pmsHeldItemRow
+
+	// Step-aside scan state. A non-nil items map enables the lookup budget.
+	heldLookupsRemaining int
+	heldPending          []pmsHeldItemRow
+	items                map[int64]pmsCachedItem
+
 	inCursor          int64
 	inSkip            int
 	inBackfill        int
@@ -173,7 +177,6 @@ type pmsPair struct {
 	sections          []pmsSection
 	sectionsLoaded    bool
 	pulled, pushed    bool
-	items             map[int64]pmsCachedItem
 }
 
 func (s *Servers) syncPair(ctx context.Context, serverID, accountID int64) error {
@@ -927,6 +930,26 @@ func episodeNumbersFit(season, episode int) bool {
 }
 
 func (s *Servers) keyFromMetadata(ctx context.Context, p *pmsPair, md pmsMetadata) (core.RatingKey, string, error) {
+	if md.Type == "episode" {
+		season, episode := int(md.ParentIndex), int(md.Index)
+		if show := md.showKey(); show > 0 && episodeNumbersFit(season, episode) {
+			sk, err := s.showKey(ctx, p, show)
+			if err != nil {
+				return 0, "", err
+			}
+			if sk.Kind() == core.KindShow && sk.TMDB() > 0 && sk.TMDB() < 100_000_000 {
+				return core.EpisodeKey(sk.TMDB(), season, episode), "", nil
+			}
+		}
+	}
+	// Held scans charge each uncached identifier match against the same
+	// budget, including a parent show resolved on behalf of an episode.
+	if p.items != nil {
+		if p.heldLookupsRemaining == 0 {
+			return 0, "", errHeldLookupDeferred
+		}
+		p.heldLookupsRemaining--
+	}
 	switch md.Type {
 	case "movie":
 		k, err := s.keyFromIDs(ctx, pmsIDs(md), core.TypeMovie)
@@ -941,16 +964,6 @@ func (s *Servers) keyFromMetadata(ctx context.Context, p *pmsPair, md pmsMetadat
 		}
 		return k, "", err
 	case "episode":
-		season, episode := int(md.ParentIndex), int(md.Index)
-		if show := md.showKey(); show > 0 && episodeNumbersFit(season, episode) {
-			sk, err := s.showKey(ctx, p, show)
-			if err != nil {
-				return 0, "", err
-			}
-			if sk.Kind() == core.KindShow && sk.TMDB() > 0 && sk.TMDB() < 100_000_000 {
-				return core.EpisodeKey(sk.TMDB(), season, episode), "", nil
-			}
-		}
 		// The episode's own IMDb/TVDB identifiers. TMDB episode ids are not
 		// Ether keys, so they are not used here.
 		for _, id := range pmsIDs(md) {
@@ -982,6 +995,9 @@ func (s *Servers) showKey(ctx context.Context, p *pmsPair, pmsShow int64) (core.
 				return 0, nil
 			}
 		}
+		if p.heldLookupsRemaining == 0 {
+			return 0, errHeldLookupDeferred
+		}
 		md, err := p.client.metadata(ctx, p.serverToken, pmsShow)
 		if isNotFound(err) {
 			return 0, nil
@@ -989,8 +1005,7 @@ func (s *Servers) showKey(ctx context.Context, p *pmsPair, pmsShow int64) (core.
 		if err != nil || md.Type != "show" {
 			return 0, err
 		}
-		key, _, err := s.matchHeldMetadata(ctx, p, md, false)
-		return key, err
+		return s.matchHeldMetadata(ctx, p, md)
 	}
 	var cached, checked int64
 	err := s.db.QueryRowContext(ctx, `SELECT rating_key,checked_at FROM plexwatch_pms_item WHERE server_id=? AND pms_key=?`, p.serverID, pmsShow).Scan(&cached, &checked)

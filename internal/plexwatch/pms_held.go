@@ -235,11 +235,12 @@ func (s *Servers) runHeldPass(ctx context.Context, serverID int64) (bool, error)
 		return false, err
 	}
 	p := &pmsPair{
-		serverID:    serverID,
-		owner:       true,
-		client:      client,
-		serverToken: token,
-		items:       cached,
+		serverID:             serverID,
+		owner:                true,
+		client:               client,
+		serverToken:          token,
+		items:                cached,
+		heldLookupsRemaining: pmsHeldUncachedLookups,
 	}
 	sections, err := client.sections(ctx, token)
 	if err != nil {
@@ -247,7 +248,6 @@ func (s *Servers) runHeldPass(ctx context.Context, serverID int64) (bool, error)
 	}
 	held := make(map[core.RatingKey]pmsHeldRow)
 	matchedShows := make(map[core.RatingKey]struct{})
-	uncachedLookups := 0
 	capped := false
 
 	scanSection := func(secKey string, libType int) error {
@@ -260,15 +260,13 @@ func (s *Servers) runHeldPass(ctx context.Context, serverID int64) (bool, error)
 				if len(held) >= pmsHeldCap {
 					break
 				}
-				key, lookup, err := s.matchHeldMetadata(ctx, p, md, uncachedLookups >= pmsHeldUncachedLookups)
+				key, err := s.matchHeldMetadata(ctx, p, md)
+				if errors.Is(err, errHeldLookupDeferred) {
+					capped = true
+					continue
+				}
 				if err != nil {
 					return err
-				}
-				switch lookup {
-				case heldLookupUsed:
-					uncachedLookups++
-				case heldLookupDeferred:
-					capped = true
 				}
 				if key == 0 {
 					continue
@@ -401,64 +399,44 @@ func (s *Servers) loadHeldItems(ctx context.Context, serverID int64) (map[int64]
 	return out, rows.Err()
 }
 
-type heldLookup uint8
-
-const (
-	heldLookupCached heldLookup = iota
-	heldLookupUsed
-	heldLookupDeferred
-)
+var errHeldLookupDeferred = errors.New("plexwatch: held lookup budget exhausted")
 
 // matchHeldMetadata uses the watch-sync identifier matcher with a separate,
 // year-validated eligibility cache for step-aside.
-func (s *Servers) matchHeldMetadata(ctx context.Context, p *pmsPair, md pmsMetadata, skipUncached bool) (core.RatingKey, heldLookup, error) {
+func (s *Servers) matchHeldMetadata(ctx context.Context, p *pmsPair, md pmsMetadata) (core.RatingKey, error) {
 	pmsKey := int64(md.RatingKey)
 	if pmsKey <= 0 {
-		return 0, heldLookupCached, nil
+		return 0, nil
 	}
 	if item, ok := p.items[pmsKey]; ok {
 		if item.ratingKey > 0 && s.heldYearAgrees(ctx, md, item.ratingKey) {
-			return item.ratingKey, heldLookupCached, nil
+			return item.ratingKey, nil
 		}
 		if item.ratingKey == 0 && s.now().Sub(time.Unix(item.checkedAt, 0)) < pmsNoMatchRetry {
-			return 0, heldLookupCached, nil
-		}
-	}
-	// Episodes with an already matched parent need no external lookup.
-	if md.Type == "episode" {
-		season, episode := int(md.ParentIndex), int(md.Index)
-		if show := md.showKey(); show > 0 && episodeNumbersFit(season, episode) {
-			if item, ok := p.items[show]; ok && item.ratingKey.Kind() == core.KindShow && item.ratingKey.TMDB() > 0 && item.ratingKey.TMDB() < 100_000_000 {
-				epKey := core.EpisodeKey(item.ratingKey.TMDB(), season, episode)
-				s.cacheHeldItem(p, pmsKey, epKey)
-				return epKey, heldLookupCached, nil
-			}
+			return 0, nil
 		}
 	}
 	// A local TMDB match never uses the external lookup budget.
 	if key := s.localHeldKey(ctx, md); key != 0 {
 		s.cacheHeldItem(p, pmsKey, key)
-		return key, heldLookupCached, nil
+		return key, nil
 	}
 	// A PMS item may expose only its primary Plex GUID.
 	if s.guid != nil && (md.Type == "movie" || md.Type == "show") {
 		if key, err := s.guid.ExactKey(ctx, md.GUID); err == nil && s.heldYearAgrees(ctx, md, key) {
 			s.cacheHeldItem(p, pmsKey, key)
-			return key, heldLookupCached, nil
+			return key, nil
 		}
-	}
-	if skipUncached {
-		return 0, heldLookupDeferred, nil
 	}
 	key, _, err := s.keyFromMetadata(ctx, p, md)
 	if err != nil {
-		return 0, heldLookupUsed, err
+		return 0, err
 	}
 	if key != 0 && !s.heldYearAgrees(ctx, md, key) {
 		key = 0
 	}
 	s.cacheHeldItem(p, pmsKey, key)
-	return key, heldLookupUsed, nil
+	return key, nil
 }
 
 // localHeldKey matches a movie or show by a TMDB id the catalogue stores,

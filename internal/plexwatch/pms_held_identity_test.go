@@ -2,6 +2,7 @@ package plexwatch
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -57,6 +58,41 @@ func TestCappedHeldScanReusesFallbackMatchesAndKeepsSnapshot(t *testing.T) {
 	capped, err = h.svc.runHeldPass(h.ctx, srv.ID)
 	if err != nil || capped || h.svc.Held().HasMovie(movieA) || !h.svc.Held().HasMovie(movieC) {
 		t.Fatalf("catch-up pass: capped=%v err=%v snapshot=%+v", capped, err, h.svc.Held().Movies)
+	}
+}
+
+func TestHeldEpisodeSharesParentLookupBudget(t *testing.T) {
+	h := newPMSHarness(t)
+	f, srv := h.server("held-parent-budget", 100, 0)
+	client, err := h.svc.clientFor(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &pmsPair{
+		client:      client,
+		serverToken: "owner-held-parent-budget",
+		items:       make(map[int64]pmsCachedItem),
+	}
+	md := f.items[111]
+
+	if key, err := h.svc.matchHeldMetadata(h.ctx, p, md); !errors.Is(err, errHeldLookupDeferred) || key != 0 {
+		t.Fatalf("episode with uncached parent and exhausted budget = %v, %v", key, err)
+	}
+	if len(p.items) != 0 || p.heldLookupsRemaining != 0 {
+		t.Fatal("deferred episode changed the held cache or lookup budget")
+	}
+
+	p.heldLookupsRemaining = 1
+	if key, err := h.svc.matchHeldMetadata(h.ctx, p, md); err != nil || key != episodeE {
+		t.Fatalf("episode using the last lookup for its parent = %v, %v", key, err)
+	}
+	if p.heldLookupsRemaining != 0 {
+		t.Fatal("uncached parent resolution did not exhaust the lookup budget")
+	}
+	md.RatingKey++
+	md.Index++
+	if key, err := h.svc.matchHeldMetadata(h.ctx, p, md); err != nil || key != core.EpisodeKey(episodeE.TMDB(), 1, 3) {
+		t.Fatalf("episode with cached parent and exhausted budget = %v, %v", key, err)
 	}
 }
 

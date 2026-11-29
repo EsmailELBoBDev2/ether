@@ -118,8 +118,8 @@ func (s *Service) schedulePassWithTimeout(ctx context.Context, acct accountRow, 
 		_, _ = s.db.ExecContext(cleanup, `UPDATE plexwatch_account SET import_lease=0 WHERE user_id=? AND import_lease=?`, userID, lease)
 		return Status{}, ctx.Err()
 	}
-	if deadlineErr := importCtx.Err(); deadlineErr != nil {
-		err = deadlineErr
+	if err == nil {
+		err = importCtx.Err()
 	}
 	now = s.now()
 	var interval, failures int

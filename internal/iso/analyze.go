@@ -7,6 +7,10 @@ import (
 	"path"
 )
 
+// MaxPlaybackExtents bounds the total extent count of an expanded feature,
+// including each occurrence of a repeated clip.
+const MaxPlaybackExtents = maxTotalExtents
+
 // Extent is one contiguous run of ISO image bytes.
 type Extent struct {
 	Offset, Length int64

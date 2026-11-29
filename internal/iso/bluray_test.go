@@ -654,3 +654,21 @@ func TestReadPlaylistsCoalesced(t *testing.T) {
 		}
 	})
 }
+
+func TestResolvePlaylistStreamsBoundsRepeatedClipExtents(t *testing.T) {
+	entries := map[string]isoFileEntry{
+		"00001": {size: 123, extents: make([]isoExtent, maxFileExtents)},
+	}
+	atLimit := MaxPlaybackExtents / maxFileExtents
+	items := make([]MPLSPlayItem, atLimit+1)
+	for i := range items {
+		items[i] = MPLSPlayItem{ClipName: "00001", InTime: uint32(i), OutTime: uint32(i) + 90}
+	}
+	got, ok := resolvePlaylistStreams(&MPLSPlayList{PlayItems: items[:atLimit]}, entries, "m2ts")
+	if !ok || len(got.streams) != atLimit || got.uniqueClipBytes != 123 || got.inTimes[atLimit-1] != int64(atLimit-1) {
+		t.Fatalf("valid repeats: ok=%v streams=%d unique bytes=%d", ok, len(got.streams), got.uniqueClipBytes)
+	}
+	if got, ok := resolvePlaylistStreams(&MPLSPlayList{PlayItems: items}, entries, "m2ts"); ok || len(got.streams) != 0 {
+		t.Fatalf("over limit: ok=%v streams=%d", ok, len(got.streams))
+	}
+}

@@ -178,12 +178,14 @@ func resolvePlaylistStreams(pl *MPLSPlayList, byClip map[string]isoFileEntry, so
 		durations:  make([]int64, 0, len(pl.PlayItems)),
 	}
 	seenClips := make(map[string]struct{}, len(pl.PlayItems))
+	extentsLeft := MaxPlaybackExtents
 	for _, it := range pl.PlayItems {
 		name := strings.ToUpper(it.ClipName)
 		entry, ok := byClip[name]
-		if !ok {
+		if !ok || len(entry.extents) > extentsLeft {
 			return resolvedPlaylistStreams{}, false
 		}
+		extentsLeft -= len(entry.extents)
 		out.streams = append(out.streams, entry)
 		var dur int64
 		if it.OutTime > it.InTime {

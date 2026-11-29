@@ -863,13 +863,17 @@ func newJSInstance(ctx context.Context, source string, lim *Limits, hot bool, lo
 	} else {
 		v.Free()
 	}
-	if v, err := qc.Eval("plugin.js", qjs.Code(source)); err != nil {
+	if v, err := qc.EvalScript("plugin.js", source); err != nil {
 		in.closeInstance()
 		return nil, &Error{Status: StatusError, Message: "load plugin: " + firstLine(err.Error()), Trap: false}
 	} else {
 		v.Free()
 	}
-	v, err := qc.Eval("ether-probe.js", qjs.Code(exportProbe))
+	if qc.HasPendingJobs() {
+		in.closeInstance()
+		return nil, pendingInitJobsError()
+	}
+	v, err := qc.EvalScript("ether-probe.js", exportProbe)
 	if err != nil {
 		in.closeInstance()
 		return nil, &Error{Status: StatusError, Message: "probe exports: " + err.Error(), Trap: true}
@@ -887,10 +891,14 @@ func newJSInstance(ctx context.Context, source string, lim *Limits, hot bool, lo
 	}
 	if qc.HasPendingJobs() {
 		in.closeInstance()
-		return nil, &Error{Status: StatusError, Message: "plugin initialization left pending jobs", Trap: true}
+		return nil, pendingInitJobsError()
 	}
 	in.instanceCaps = caps{Handle: found.Handle, RankKey: found.RankKey, CondMatch: found.CondMatch}
 	return in, nil
+}
+
+func pendingInitJobsError() *Error {
+	return &Error{Status: StatusError, Message: "plugin initialization left pending jobs", Trap: true}
 }
 
 func firstLine(s string) string {
@@ -909,9 +917,9 @@ func (in *jsInstance) closeInstance() {
 
 // checkPendingJobs runs before the call context is cleared. A timed-out
 // runtime may already be closed, so leave it marked for disposal.
-func (in *jsInstance) checkPendingJobs(ctx context.Context) {
+func (in *jsInstance) checkPendingJobs(ctx context.Context, callErr *Error) {
 	in.pendingJobs = true
-	if ctx.Err() == nil {
+	if ctx.Err() == nil && (callErr == nil || !callErr.Trap) {
 		in.pendingJobs = in.qc.HasPendingJobs()
 	}
 }
@@ -940,7 +948,7 @@ func (in *jsInstance) jsCall(ctx context.Context, cs *callState, fn func() (*qjs
 			callErr = &Error{Status: StatusError, Message: fmt.Sprintf("%v", r), Trap: true}
 		}
 	}()
-	defer in.checkPendingJobs(ctx)
+	defer func() { in.checkPendingJobs(ctx, callErr) }()
 	v, err := fn()
 	if err != nil {
 		return nil, classifyJSError(ctx, cs, err)
@@ -998,7 +1006,7 @@ func (in *jsInstance) handle(ctx context.Context, cs *callState, reqJSON []byte)
 			callErr = &Error{Status: StatusError, Message: fmt.Sprintf("%v", r), Trap: true}
 		}
 	}()
-	defer in.checkPendingJobs(ctx)
+	defer func() { in.checkPendingJobs(ctx, callErr) }()
 	g := in.qc.Global()
 	fn := in.globalFn("__ether_dispatch_handle")
 	reqVal := in.qc.NewString(string(reqJSON))
@@ -1216,15 +1224,18 @@ func (in *jsInstance) installDispatch() (err error) {
 			err = &Error{Status: StatusError, Message: fmt.Sprintf("install dispatch: %v", r), Trap: true}
 		}
 	}()
-	v, err2 := in.qc.Eval("ether-dispatch.js", qjs.Code(`
+	v, err2 := in.qc.EvalScript("ether-dispatch.js", `
 globalThis.__ether_dispatch_handle = (reqJson) => {
   const res = handle(JSON.parse(reqJson));
   if (res && typeof res.then === "function") return res.then((r) => JSON.stringify(r == null ? {} : r));
   return JSON.stringify(res == null ? {} : res);
-};`))
+};`)
 	if err2 != nil {
 		return &Error{Status: StatusError, Message: "install dispatch: " + err2.Error(), Trap: true}
 	}
 	v.Free()
+	if in.qc.HasPendingJobs() {
+		return pendingInitJobsError()
+	}
 	return nil
 }

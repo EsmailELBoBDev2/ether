@@ -90,6 +90,18 @@ func (c *Context) Eval(file string, flags ...EvalOptionFunc) (*Value, error) {
 	return eval(c, file, flags...)
 }
 
+// EvalScript evaluates a global script without awaiting it or running queued jobs.
+func (c *Context) EvalScript(file, source string) (*Value, error) {
+	if file == "" {
+		return nil, ErrInvalidFileName
+	}
+	option := createEvalOption(c, file, Code(source))
+	handle := option.Handle()
+	defer option.Free()
+	result := c.Call("QJS_EvalWithoutJobs", c.Raw(), handle, option.flags, 1)
+	return normalizeJsValue(c, result)
+}
+
 // Compile compiles a script into bytecode.
 func (c *Context) Compile(file string, flags ...EvalOptionFunc) ([]byte, error) {
 	return compile(c, file, flags...)

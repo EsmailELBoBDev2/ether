@@ -793,29 +793,49 @@ globalThis.handle = function(req) {
 }
 
 func TestJSInstanceWithQueuedJobsIsRetired(t *testing.T) {
-	const source = `
+	for _, tc := range []struct{ name, async, queue string }{
+		{"sync", "", "queueMicrotask(() => {});"},
+		{"async", "async", "Promise.resolve().then(() => {}).then(() => {}).then(() => {}).then(() => {});"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := `
 let calls = 0;
-globalThis.handle = function(req) {
+globalThis.handle = ` + tc.async + ` function(req) {
   calls++;
   if (req.path === "/background") {
-    queueMicrotask(() => {});
+    ` + tc.queue + `
   }
   return { status: 200, body: calls };
 };`
-	plugin, err := testEngine(t).LoadJS("test.jobs", "1.0.0", source, nil, Limits{PoolSize: 1})
-	if err != nil {
-		t.Fatal(err)
+			plugin, err := testEngine(t).LoadJS("test.jobs", "1.0.0", source, nil, Limits{PoolSize: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = plugin.Close() })
+			for _, call := range []struct{ path, count string }{
+				{"/normal", "1"},
+				{"/background", "2"},
+				{"/normal", "1"},
+			} {
+				resp, err := plugin.Call(t.Context(), Request{Method: "GET", Path: call.path})
+				if err != nil || string(resp.Body) != call.count {
+					t.Fatalf("%s returned %s, %v, want %s", call.path, resp.Body, err, call.count)
+				}
+			}
+		})
 	}
-	t.Cleanup(func() { _ = plugin.Close() })
-	ctx := context.Background()
-	for _, tc := range []struct{ path, count string }{
-		{"/normal", "1"},
-		{"/background", "2"},
-		{"/normal", "1"},
-	} {
-		resp, err := plugin.Call(ctx, Request{Method: "GET", Path: tc.path})
-		if err != nil || string(resp.Body) != tc.count {
-			t.Fatalf("%s returned %s, %v, want %s", tc.path, resp.Body, err, tc.count)
-		}
+}
+
+func TestJSInitializationRequiresEmptyJobQueue(t *testing.T) {
+	const source = `
+Promise.resolve().then(() => {});
+globalThis.handle = () => ({status: 200});
+`
+	plugin, err := testEngine(t).LoadJS("test.jobs", "1.0.0", source, nil, Limits{PoolSize: 1})
+	if plugin != nil {
+		t.Cleanup(func() { _ = plugin.Close() })
+	}
+	if err == nil || !strings.Contains(err.Error(), "plugin initialization left pending jobs") {
+		t.Fatalf("expected the initialization job queue error, got %v", err)
 	}
 }

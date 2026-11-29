@@ -34,7 +34,12 @@ with tempfile.TemporaryDirectory() as tmp:
     # queue's first link (rt+184) with its sentinel (rt+180). Export that
     # same check without executing a job. JSContext->rt is at offset 16,
     # as used by js_std_await (func 1102) before calling func 279.
+    # QJS_Eval's global branch calls load_buf (func 27), then awaits the
+    # result and pumps the event loop. Export just the script evaluation
+    # so the host can inspect the queue before any pending jobs run.
+    assert "        call 27\n        local.set 3" in text
     text = text.rstrip()[:-1] + """
+  (export "QJS_EvalWithoutJobs" (func 27))
   (func $qjs_has_pending_jobs (param $ctx i32) (result i32)
     (local $rt i32)
     local.get $ctx
@@ -51,4 +56,4 @@ with tempfile.TemporaryDirectory() as tmp:
     wat.write_text(text)
     output = pathlib.Path(__file__).with_name("qjs.wasm")
     subprocess.run(["wat2wasm", str(wat), "-o", str(output)], check=True)
-    assert hashlib.sha256(output.read_bytes()).hexdigest() == "1a1a4eefd7a84aff2a1ba1b8eb64e9e006d4b03f475fae98f01a821eda0c5867"
+    assert hashlib.sha256(output.read_bytes()).hexdigest() == "a95fb1894e1dac76f459087a68c7f8ed96c94d555a1d7eb5d3f7673e719b5851"

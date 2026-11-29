@@ -420,3 +420,21 @@ func TestHealthPriorityFollowsContext(t *testing.T) {
 		t.Fatalf("background priorities: live %d prefetch %d", live, bg)
 	}
 }
+
+func TestStatStreamErrorAfterRepairingEmptyID(t *testing.T) {
+	e := newTestEngine(t, statStreamErrorFetcher{newFakeFetcher()}, nil, repairOpts())
+	pf := newPostedFile(0, &nzb.File{
+		Name: "video.mkv", ExpectedSegments: 2,
+		Segments: []nzb.Segment{{Number: 1, MessageID: "listed"}},
+	}, 0, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	repaired := false
+	out := e.statSampleBounded(ctx, []*postedFile{pf}, 2, func(ref slotRef) bool {
+		repaired = ref.pf == pf && ref.slot == 1
+		return repaired
+	})
+	if !repaired || out.missing != 0 || out.err == nil || out.err.Error() != "fake: provider unreachable" {
+		t.Fatalf("sample = %+v, repaired=%v, want provider error", out, repaired)
+	}
+}

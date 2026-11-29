@@ -420,6 +420,13 @@ func TestMigration17BackfillFromPre17Schema(t *testing.T) {
 		`DROP TABLE plugin_item_field_presence`,
 		`ALTER TABLE plugin_items DROP COLUMN presence_counted`,
 		`ALTER TABLE plugin_sync_state DROP COLUMN failure_json`,
+		`DROP TABLE plugin_delta_pages`,
+		`ALTER TABLE plugin_sync_state DROP COLUMN delta_end`,
+		`ALTER TABLE plugin_sync_state DROP COLUMN delta_cursor`,
+		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_ready`,
+		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_level`,
+		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_field`,
+		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_id`,
 		`DELETE FROM schema_migrations WHERE component = 'pluginitems' AND version >= 17`,
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
@@ -515,6 +522,9 @@ func TestMigration17BackfillFromPre17Schema(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if err := s.repairPersonTallies(ctx, libID); err != nil {
+		t.Fatal(err)
+	}
 
 	// Verify tally-backed queries return exact results and use covering tally indexes with no TEMP B-TREE.
 	peoplePage, err := s.FacetPeople(ctx, FacetPeopleQuery{LibraryID: libID, Level: "entry", FieldKey: "cast", Order: "count", Limit: 10})

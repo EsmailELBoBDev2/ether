@@ -1098,3 +1098,48 @@ func TestTallyRepresentativeMaintenanceInvariants(t *testing.T) {
 	}
 	assertTalliesExact(t, db, libID, "representative removed below newer non-holders")
 }
+
+func TestArtistVariantsCountOneCreditPerItem(t *testing.T) {
+	ctx := context.Background()
+	s, db := openTestService(t, Options{})
+	const plugin, kind = "test.artists", "clips"
+	decl := singleLevelTallyDecl()
+	decl.Fields = append(decl.Fields, plugins.KindField{Key: "artists", Label: "Artists", Type: "strings", Indexed: true})
+	decl.Browse.Facets = append(decl.Browse.Facets, "artists")
+	if _, err := s.UpsertKind(ctx, plugin, 10, decl, false); err != nil {
+		t.Fatal(err)
+	}
+	makeItem := func(id string, artists ...string) core.KindItem {
+		return core.KindItem{ID: id, Level: "clip", Title: id, Fields: map[string]json.RawMessage{"artists": rawJSON(t, artists)}}
+	}
+	check := func(want int) {
+		t.Helper()
+		for _, level := range []string{"clip", ""} {
+			var count int
+			if err := db.QueryRowContext(ctx, "SELECT cnt FROM plugin_item_person_tally WHERE library_id=10 AND level=? AND field='artists' AND v_int=?", level, core.PluginPersonID("Daft Punk")).Scan(&count); err != nil || count != want {
+				t.Fatalf("level %q: got count %d, %v, want %d", level, count, err, want)
+			}
+		}
+	}
+	if _, err := s.UpsertItems(ctx, plugin, kind, []core.KindItem{makeItem("variants", "Daft Punk", "daft punk"), makeItem("other", "Daft Punk")}); err != nil {
+		t.Fatal(err)
+	}
+	check(2)
+	if _, err := db.ExecContext(ctx, `DELETE FROM plugin_item_person_tally WHERE level='clip';
+		UPDATE plugin_item_person_tally SET cnt=3;
+		DELETE FROM schema_migrations WHERE component='pluginitems' AND version=27`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	check(2)
+	if _, err := s.UpsertItems(ctx, plugin, kind, []core.KindItem{makeItem("variants", "DAFT PUNK", "Daft Punk", "daft punk")}); err != nil {
+		t.Fatal(err)
+	}
+	check(2)
+	if err := s.DeleteItems(ctx, plugin, kind, []string{"variants"}); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+}

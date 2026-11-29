@@ -283,6 +283,16 @@ func applyMigration17Postgres(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+func rebuildDistinctPersonTallies(ctx context.Context, tx *sql.Tx, isPG bool) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM plugin_item_person_tally"); err != nil {
+		return err
+	}
+	if err := backfillPersonTallyTx(ctx, tx, isPG, 0); err != nil {
+		return err
+	}
+	return backfillTallyRepsTx(ctx, tx, isPG, 0)
+}
+
 func backfillFacetTalliesTx(ctx context.Context, tx *sql.Tx, isPG bool) error {
 	if err := backfillFieldTallyCaseTx(ctx, tx, isPG, 0); err != nil {
 		return err
@@ -417,7 +427,7 @@ func backfillPersonTallyTx(ctx context.Context, tx *sql.Tx, isPG bool, libraryID
 	}
 
 	rows, err := tx.QueryContext(ctx, `
-SELECT i.library_id, i.level, f.field, f.v_int, `+minExpr+`, COUNT(*)
+SELECT i.library_id, i.level, f.field, f.v_int, `+minExpr+`, COUNT(DISTINCT i.item_ref)
 FROM plugin_item_fields f
 JOIN plugin_items i ON i.item_ref = f.item_ref
 WHERE `+where.String()+`

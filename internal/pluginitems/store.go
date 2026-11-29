@@ -3086,14 +3086,25 @@ func prepareDeleteChunk(ctx context.Context, q queryer, kind KindRecord, targets
 	}
 	fieldTallyDelta := map[fieldTallyKey]*fieldTallyChange{}
 	personTallyDelta := map[personTallyKey]*personTallyChange{}
+	type itemPersonKey struct {
+		ref core.ItemRef
+		personTallyKey
+	}
+	personLabels := make(map[itemPersonKey]string)
 	for _, of := range oldFields {
 		if t, ok := allTargets[of.ref]; ok {
-			refStr := string(of.ref)
-			addFieldTallyChange(fieldTallyDelta, t.level, of.field, of.text, -1, tallyItemRank{}, refStr)
+			addFieldTallyChange(fieldTallyDelta, t.level, of.field, of.text, -1, tallyItemRank{}, string(of.ref))
 			if core.IsPluginPersonID(of.intV) {
-				addPersonTallyChange(personTallyDelta, t.level, of.field, of.intV, -1, "", of.text, tallyItemRank{}, refStr, tallyItemRank{}, refStr, refStr)
+				k := itemPersonKey{of.ref, personTallyKey{level: t.level, field: of.field, vInt: of.intV}}
+				if prev := personLabels[k]; prev == "" || of.text < prev {
+					personLabels[k] = of.text
+				}
 			}
 		}
+	}
+	for k, label := range personLabels {
+		ref := string(k.ref)
+		addPersonTallyChange(personTallyDelta, k.level, k.field, k.vInt, -1, "", label, tallyItemRank{}, ref, tallyItemRank{}, ref, ref)
 	}
 
 	plan := &deleteChunkPlan{

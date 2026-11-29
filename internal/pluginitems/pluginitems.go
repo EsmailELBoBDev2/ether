@@ -30,6 +30,13 @@ var pluginItemsRestoreGen atomic.Uint64
 
 func init() {
 	store.Register("pluginitems", 26, `ALTER TABLE plugin_sync_state ADD COLUMN failure_json TEXT NOT NULL DEFAULT '';`)
+	store.Register("pluginitems", 27, `SELECT 1;`)
+	store.RegisterSQLiteApply("pluginitems", 27, func(ctx context.Context, tx *sql.Tx) error {
+		return rebuildDistinctPersonTallies(ctx, tx, false)
+	})
+	store.RegisterPostgresApply("pluginitems", 27, func(ctx context.Context, tx *sql.Tx) error {
+		return rebuildDistinctPersonTallies(ctx, tx, true)
+	})
 	// search_tsv exists only on PostgreSQL (SQLite searches plugin_item_fts),
 	// so a cluster's dump restored on a standalone server skips it.
 	store.RegisterLocalColumn("plugin_items", "search_tsv")

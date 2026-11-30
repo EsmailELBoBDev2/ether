@@ -56,13 +56,37 @@ certified yet. Emby for TV 2.0.9 on Apple TV is unsupported: it
 requests server-hosted Emby Web assets, which Ether does not ship, and reports
 that the server needs updating. For Apple TV, try Infuse or Swiftfin with
 Ether; their feature support remains subject to the test matrix above.
-Emby's own app restrictions still apply. Its [Premiere feature matrix](https://support.emby.media/support/articles/Premiere-Feature-Matrix.html)
-lists full playback in the iOS and Android mobile apps as requiring an App
-Unlock or Premiere; Windows, Linux, macOS and game-console apps require
-Premiere for full playback. It lists free full playback for Roku, Apple TV and
-LG/Samsung TVs, and up to five TV devices for Android TV or Fire TV; Live TV
-requires Premiere. Availability and device limits can change, so consult Emby's
-matrix. Ether does not provide or emulate an Emby Premiere entitlement.
+
+### Emby Premiere and free playback
+
+Emby apps use the connected server's Premiere status. Ether has no Premiere key
+entry or official way to validate a key, so an existing Emby Premiere key
+cannot unlock features on Ether. Ether never emulates, unlocks, or bypasses Emby
+Premiere or any paid client feature.
+
+| Feature or platform | What stays locked or limited on Ether | How to play without an Emby pass |
+| --- | --- | --- |
+| Browser TV layout (Emby TV Mode) | Playback in Emby's browser TV layout requires Premiere. Ether does not host Emby Web. | Enable Jellyfin and open `/web/` on its port, or use Jellyfin for Android TV or Roku. On Apple TV, use Swiftfin or Silo. |
+| Desktop and consoles | Emby's Windows, Linux, macOS, Xbox and PS4 apps require Premiere for full playback. Emby lists a one-minute preview on these apps. | Use Jellyfin Web or Stremio on desktop, Jellyfin on Xbox, or Plex on a PS4 on your home network. |
+| iOS and Android mobile apps | Emby lists a one-minute preview without a paid App Unlock or Premiere. The separate App Unlock covers full playback in the mobile app. | Use Jellyfin on either platform, Swiftfin on iOS, or Findroid on Android. |
+| Android TV and Fire TV | Emby allows full library playback for up to five TV devices without Premiere. | Use Jellyfin for Android TV on Android TV and Android-based Fire TV devices. Silo is also an option on Android TV. |
+| Roku, LG and Samsung TVs, and Apple TV | Emby lists full library playback as free on these platforms. Emby for TV 2.x on Apple TV requires server-hosted Emby Web assets and cannot connect to Ether. | Use Jellyfin for Roku, Jellyfin on LG webOS, a compatible LAN DLNA player, or Swiftfin or Silo on Apple TV. |
+| Live TV in native Emby apps | Emby Live TV requires Premiere even where library playback is free. | Use Ether's [M3U playlist and XMLTV guide](#m3u-and-xmltv) in a compatible IPTV app. VLC can play the M3U playlist. |
+| Now-playing lyrics | The Emby lyrics panel requires Premiere in apps that enforce the gate, even when lyrics are available for a track. | Use Jellyfin Web or another Jellyfin client that displays lyrics. Ether supplies lyrics when available. |
+| Other paid app features | Offline media, CarPlay, Android Auto, Apple Watch support, camera uploads, client themes, theme songs and videos, and subtitle search during playback remain gated where Emby requires Premiere. | Use the free clients above for library playback. Each app has its own feature set. |
+
+The five-device allowance on Android TV and Fire TV is Emby's free playback
+rule. On a server with Premiere, Emby's standard key covers 30 devices using
+Premiere features, counted across the servers on that key. The free alternatives
+above do not use an Emby Premiere device slot. For current rules, see
+[Emby's Premiere feature matrix](https://emby.media/support/articles/Premiere-Feature-Matrix.html)
+and [Premiere device limits](https://emby.media/support/articles/Premiere-Limits.html).
+
+The same library is also available to compatible WebDAV and LAN DLNA players.
+For Stremio, install the viewer's private addon via the viewer portal. On
+Apple TV, iPhone, iPad and Mac, [Infuse](https://firecore.com/infuse) can play
+supported formats without an Emby pass. Some formats and features require
+Infuse Pro.
 
 ### Choose a version
 

@@ -21,6 +21,10 @@ func (t copySelectionTranscoder) StartHLS(_ context.Context, req core.HLSRequest
 	if !req.Decision.VideoCopy && t.occupiedVideoSlots >= 2 {
 		return nil, transcode.ErrTooManyTranscodes
 	}
+	if req.InputLease != nil {
+		// This fixture never reads media, so it has no producer to drain.
+		req.InputLease.SealInput()
+	}
 	return &fakeHLS{id: req.SessionID}, nil
 }
 

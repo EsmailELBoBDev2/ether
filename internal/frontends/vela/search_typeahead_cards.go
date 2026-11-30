@@ -24,7 +24,15 @@ func (i *instance) typeAheadArtwork(r *http.Request, v *frontend.Viewer, token s
 		return i.titleArtworkBatch(r, v, token, titles)
 	}
 	kinds := []string{frontend.ImagePoster, frontend.ImageStill, frontend.ImageThumb}
-	signed, err := signer.SignPage(r.Context(), frontend.ImagePageRequest{
+	// The experience just authorized these rows for this viewer. The page
+	// signer can reuse their policy facts and still checks artwork policy.
+	ctx := frontend.WithArtworkRows(frontend.WithoutArtworkMetadata(r.Context()))
+	for _, title := range titles {
+		if !title.Key.IsPluginKey() {
+			frontend.ArtworkRowsFrom(ctx).Put(title)
+		}
+	}
+	signed, err := signer.SignPage(ctx, frontend.ImagePageRequest{
 		Credential: token, Device: requestDevice(r), Titles: titles, Kinds: kinds,
 	})
 	if err != nil {

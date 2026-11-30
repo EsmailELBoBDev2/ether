@@ -1582,10 +1582,34 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 // reads; a title availability judges on its facts is read in full. Nil,
 // nil when the request or the catalogue cannot (read the titles in full).
 func (s *Service) artworkRows(ctx context.Context, v *core.User, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
-	if s.d.ArtworkRows == nil || frontend.ArtworkRowsFrom(ctx) == nil {
+	memo := frontend.ArtworkRowsFrom(ctx)
+	if s.d.ArtworkRows == nil || memo == nil {
 		return nil, nil
 	}
-	return s.policyRows(ctx, v, keys, 0, s.d.ArtworkRows)
+	var known map[core.RatingKey]core.Title
+	missing := make([]core.RatingKey, 0, len(keys))
+	for _, key := range keys {
+		title, ok := memo.Get(key)
+		if !ok {
+			missing = append(missing, key)
+			continue
+		}
+		if known == nil {
+			known = make(map[core.RatingKey]core.Title)
+		}
+		known[key] = title
+	}
+	if len(missing) == 0 {
+		return known, nil
+	}
+	rows, err := s.policyRows(ctx, v, missing, 0, s.d.ArtworkRows)
+	if err != nil || rows == nil {
+		return rows, err
+	}
+	for key, title := range known {
+		rows[key] = title
+	}
+	return rows, nil
 }
 
 // visibilityRows keeps synthetic seasons and non-catalogue keys on their

@@ -9,16 +9,26 @@ import (
 )
 
 type sessionTestEngine struct {
-	started chan Disc
-	closed  chan struct{}
-	advance sync.Once
+	inputStarted chan struct{}
+	inputRelease chan struct{}
+	started      chan Disc
+	closed       chan struct{}
+	advance      sync.Once
 }
 
 func (e *sessionTestEngine) Start(_ context.Context, d Disc) (DiscState, error) {
 	e.started <- d
 	return DiscState{Mode: Scene, Scene: &MenuScene{ID: "initial"}}, nil
 }
-func (e *sessionTestEngine) Input(context.Context, DiscInput) (DiscState, error) {
+func (e *sessionTestEngine) Input(ctx context.Context, _ DiscInput) (DiscState, error) {
+	if e.inputStarted != nil {
+		close(e.inputStarted)
+		select {
+		case <-e.inputRelease:
+		case <-ctx.Done():
+			return DiscState{}, ctx.Err()
+		}
+	}
 	return DiscState{}, nil
 }
 func (e *sessionTestEngine) Advance(context.Context) (DiscState, error) {
@@ -87,5 +97,40 @@ func TestDiscServiceIdleCapacityAndAsyncRevision(t *testing.T) {
 	}
 	if _, err := s.Poll(t.Context(), owner, initial.ID, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("poll expired session: %v", err)
+	}
+}
+
+func TestDiscPollTimeoutDuringEngineInput(t *testing.T) {
+	e := &sessionTestEngine{
+		started: make(chan Disc, 1), closed: make(chan struct{}),
+		inputStarted: make(chan struct{}), inputRelease: make(chan struct{}),
+	}
+	s := NewService(t.Context(), ServiceOptions{Poll: 20 * time.Millisecond, Factories: map[DiscFormat]Factory{DVD: func() Engine { return e }}})
+	t.Cleanup(s.Close)
+	defer close(e.inputRelease)
+	owner := Owner{Viewer: 1, Grant: "grant"}
+	first, err := s.Create(t.Context(), owner, DiscSessionRequest{TitleID: "dvd", Start: "topMenu", Viewport: Viewport{Width: 720, Height: 480}}, func(context.Context, context.Context) (Binding, error) {
+		return Binding{Format: DVD}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_, _ = s.Input(t.Context(), owner, first.ID, DiscInput{Revision: first.Revision, Action: "key", Key: "ok"})
+	}()
+	select {
+	case <-e.inputStarted:
+	case <-time.After(time.Second):
+		t.Fatal("engine input did not start")
+	}
+	polled := make(chan DiscSession, 1)
+	go func() { got, _ := s.Poll(t.Context(), owner, first.ID, &first.Revision); polled <- got }()
+	select {
+	case got := <-polled:
+		if got.Revision != first.Revision {
+			t.Fatalf("poll returned revision %d", got.Revision)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("poll was blocked by engine input")
 	}
 }

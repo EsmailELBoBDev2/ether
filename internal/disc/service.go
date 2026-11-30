@@ -50,6 +50,7 @@ type Service struct {
 }
 
 type session struct {
+	stateMu     sync.Mutex
 	position    func() *float64
 	mediaAccess func(context.Context) error
 	stream      http.Handler
@@ -186,14 +187,17 @@ func (s *Service) Create(ctx context.Context, owner Owner, req DiscSessionReques
 	if err := op.Err(); err != nil {
 		return DiscSession{}, err
 	}
-	ss.value = DiscSession{ID: ss.id, TitleID: req.TitleID, Format: b.Format}
 	if state.Mode == "" {
 		return DiscSession{}, ErrInvalid
 	}
+	ss.stateMu.Lock()
+	ss.value = DiscSession{ID: ss.id, TitleID: req.TitleID, Format: b.Format}
+	ss.stateMu.Unlock()
 	ss.setState(state)
 	signal(ss.touch)
 	started = true
-	return ss.value, nil
+	value, _ := ss.snapshot()
+	return value, nil
 }
 
 func (s *Service) reserve(owner Owner) (*session, error) {
@@ -262,7 +266,8 @@ func (s *Service) run(ss *session) {
 			timer.Reset(s.opts.Idle)
 		case <-ss.notify:
 			ss.mu.Lock()
-			if e, ok := ss.engine.(Advancer); ok && ss.ctx.Err() == nil && ss.value.State.Mode != Ended {
+			value, _ := ss.snapshot()
+			if e, ok := ss.engine.(Advancer); ok && ss.ctx.Err() == nil && value.State.Mode != Ended {
 				ctx, cancel := context.WithTimeout(ss.ctx, 90*time.Second)
 				state, err := e.Advance(ctx)
 				cancel()
@@ -277,6 +282,8 @@ func (s *Service) run(ss *session) {
 }
 
 func (ss *session) setState(state DiscState) {
+	ss.stateMu.Lock()
+	defer ss.stateMu.Unlock()
 	if state.Mode == "" || reflect.DeepEqual(ss.value.State, state) {
 		return
 	}
@@ -300,6 +307,12 @@ func (ss *session) setState(state DiscState) {
 	ss.changed = make(chan struct{})
 }
 
+func (ss *session) snapshot() (DiscSession, <-chan struct{}) {
+	ss.stateMu.Lock()
+	defer ss.stateMu.Unlock()
+	return ss.value, ss.changed
+}
+
 func (s *Service) lookup(owner Owner, id string) (*session, error) {
 	s.mu.Lock()
 	ss := s.sessions[id]
@@ -315,12 +328,11 @@ func (s *Service) Title(owner Owner, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ss.mu.Lock()
-	defer ss.mu.Unlock()
 	if ss.ctx.Err() != nil {
 		return "", ErrNotFound
 	}
-	return ss.value.TitleID, nil
+	value, _ := ss.snapshot()
+	return value.TitleID, nil
 }
 
 func (s *Service) Poll(ctx context.Context, owner Owner, id string, after *uint64) (DiscSession, error) {
@@ -332,9 +344,7 @@ func (s *Service) Poll(ctx context.Context, owner Owner, id string, after *uint6
 	timer := time.NewTimer(s.opts.Poll)
 	defer timer.Stop()
 	for {
-		ss.mu.Lock()
-		value, changed := ss.value, ss.changed
-		ss.mu.Unlock()
+		value, changed := ss.snapshot()
 		if ss.ctx.Err() != nil {
 			return DiscSession{}, ErrNotFound
 		}
@@ -348,9 +358,7 @@ func (s *Service) Poll(ctx context.Context, owner Owner, id string, after *uint6
 		case <-ss.ctx.Done():
 			return DiscSession{}, ErrNotFound
 		case <-timer.C:
-			ss.mu.Lock()
-			value = ss.value
-			ss.mu.Unlock()
+			value, _ = ss.snapshot()
 			return value, nil
 		}
 	}
@@ -367,18 +375,19 @@ func (s *Service) Input(ctx context.Context, owner Owner, id string, input DiscI
 	if ss.ctx.Err() != nil {
 		return DiscSession{}, ErrNotFound
 	}
-	if input.Revision < ss.value.Revision {
-		return DiscSession{}, StaleRevision{ss.value}
+	value, _ := ss.snapshot()
+	if input.Revision < value.Revision {
+		return DiscSession{}, StaleRevision{value}
 	}
-	if input.Revision != ss.value.Revision || !input.valid() {
+	if input.Revision != value.Revision || !input.valid() {
 		return DiscSession{}, ErrInvalid
 	}
-	if ss.value.State.Mode == Ended {
-		return ss.value, nil
+	if value.State.Mode == Ended {
+		return value, nil
 	}
 	if input.Action == "key" {
 		input.PositionSeconds = nil
-		if ss.position != nil && ss.value.State.Mode == Play {
+		if ss.position != nil && value.State.Mode == Play {
 			input.PositionSeconds = ss.position()
 		}
 	}
@@ -392,7 +401,8 @@ func (s *Service) Input(ctx context.Context, owner Owner, id string, input DiscI
 		return DiscSession{}, err
 	}
 	ss.setState(state)
-	return ss.value, nil
+	value, _ = ss.snapshot()
+	return value, nil
 }
 
 func (s *Service) Delete(owner Owner, id string) {

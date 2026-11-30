@@ -2,6 +2,7 @@ package app
 
 import (
 	"os"
+	"os/exec"
 
 	"github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/disc/bdj"
@@ -17,7 +18,7 @@ func (a *App) discFactories() map[disc.DiscFormat]disc.Factory {
 	}
 	config := bdj.Config{Bundle: os.Getenv("ETHER_BDJ_BUNDLE")}
 	if a.transcoder != nil && config.Available() {
-		if ffmpeg := a.transcoder.FFmpegPath(); ffmpeg != "" {
+		if ffmpeg, err := exec.LookPath(a.transcoder.FFmpegPath()); err == nil {
 			factories[disc.BDJ] = func() disc.Engine {
 				return bdjstream.NewEngine(bdj.Factory(config), bdjstream.WithFFmpegPath(ffmpeg))
 			}

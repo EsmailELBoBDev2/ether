@@ -33,8 +33,9 @@ SHA-256 in `packaging/bdj.lock.json` after release engineering publishes the
 artifact. The publication lock starts empty.
 
 Copy the contents of the selected platform directory to a `bdj` directory
-beside the Ether executable, or set `bdj.Config.Bundle` explicitly. Register
-`stream.EngineFactory(bdj.Factory(config), opts...)` as the DM1 BD-J factory.
+beside the Ether executable, or set `ETHER_BDJ_BUNDLE` to the platform directory
+in the Ether process environment. Ether advertises BD-J when the staged bundle,
+sandbox launcher, and FFmpeg are available.
 On Linux the runtime requires glibc compatible with the native build, Bubblewrap
 with unprivileged namespace support and a sized tmpfs, and the OpenJDK
 `java.desktop` runtime's system libraries. A release bundle should be compiled

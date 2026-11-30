@@ -33,9 +33,19 @@ type testDiscEngine struct {
 func (e *testDiscEngine) Start(_ context.Context, d disc.Disc) (disc.DiscState, error) {
 	e.d = d
 	url, err := d.Asset("image/png", []byte("test-atlas"))
+	if err != nil {
+		return disc.DiscState{}, err
+	}
+	stream, err := d.Stream(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/index.m3u8" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte("#EXTM3U"))
+	}))
 	return disc.DiscState{Mode: disc.Scene, Scene: &disc.MenuScene{
 		ID: "top", Width: 720, Height: 480, Aspect: "4:3",
-		Background: &disc.MenuBackground{Kind: "still", URL: url},
+		Background: &disc.MenuBackground{Kind: "still", URL: url}, Sounds: map[string]string{"stream": stream + "index.m3u8"},
 	}}, err
 }
 
@@ -130,8 +140,14 @@ func TestDiscSessionHTTP(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != 200 || s.Revision != 1 || s.State.Scene == nil || s.State.Scene.Buttons == nil || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("create: %d %s (%v)", w.Code, w.Body, err)
 	}
+	if replay := request("POST", root, "viewer", payload); replay.Code != 200 || replay.Body.String() != w.Body.String() {
+		t.Fatalf("create replay: %d %s", replay.Code, replay.Body)
+	}
 	root += "/" + s.ID
 	asset := s.State.Scene.Background.URL
+	if w := request("GET", s.State.Scene.Sounds["stream"], "", ""); w.Code != 200 || w.Body.String() != "#EXTM3U" {
+		t.Fatalf("signed stream: %d %s", w.Code, w.Body)
+	}
 	if w := request("GET", asset, "", ""); w.Code != 200 || w.Body.String() != "test-atlas" {
 		t.Fatalf("signed asset: %d %s", w.Code, w.Body)
 	}

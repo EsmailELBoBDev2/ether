@@ -3,6 +3,8 @@ package stream
 import (
 	"bytes"
 	"context"
+	"io/fs"
+	"slices"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -53,6 +55,20 @@ func TestDiscSourceDVDCellAcrossVOBs(t *testing.T) {
 			}
 			if (rawErr == nil) != test.image {
 				t.Fatalf("raw image availability = %v, want %v", rawErr, test.image)
+			}
+			directory := media.(interface {
+				ReadDir(context.Context, string) ([]fs.DirEntry, error)
+			})
+			list, err := directory.ReadDir(t.Context(), "video_ts")
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := make([]string, 0, len(list))
+			for _, child := range list {
+				names = append(names, child.Name())
+			}
+			if !slices.Equal(names, []string{"VIDEO_TS.IFO", "VTS_01_1.VOB", "VTS_01_2.VOB"}) {
+				t.Fatalf("disc directory = %v", names)
 			}
 			if got := src.(*source).DiscMenus().Engine("topMenu"); got != discapi.DVD {
 				t.Fatalf("engine = %s", got)

@@ -13,6 +13,7 @@ type vibeCalls struct {
 	n        int
 	local    bool
 	describe int
+	waited   bool
 	result   *core.DescriptiveResult
 }
 
@@ -25,6 +26,7 @@ func (v *vibeCalls) VibeCollection(ctx context.Context, _ *core.User, _ string) 
 func (v *vibeCalls) DescriptiveSearchAvailable() bool { return true }
 func (v *vibeCalls) DescribeSearch(ctx context.Context, _ *core.User, _ string, wait bool) (core.DescriptiveResult, error) {
 	v.describe++
+	v.waited = wait
 	if v.result != nil {
 		if v.result.State == "failed" {
 			return *v.result, errors.New("provider body must not escape")
@@ -95,5 +97,18 @@ func TestSearchDescriptiveAIFirstAndTitleFastPath(t *testing.T) {
 		if err != nil || page.Descriptive == nil || string(page.Descriptive.State) != state || page.Descriptive.RetryAfterSeconds != 2 || len(page.Page.Items) != 0 {
 			t.Fatalf("shared job state %s: %+v %v", state, page, err)
 		}
+	}
+}
+
+func TestLocalResponseDoesNotWaitForDescriptionModel(t *testing.T) {
+	viewer := &core.User{ID: 1}
+	provider := &vibeCalls{result: &core.DescriptiveResult{State: "pending"}}
+	s := Search{
+		Vibe:    VibeSearch{Source: provider},
+		Catalog: func(context.Context, string, []core.MediaType, int) ([]core.Title, error) { return nil, nil },
+	}
+	result, err := s.Resolve(core.WithLocalResponse(t.Context()), viewer, "cozy rainy day comedy", []core.MediaType{core.TypeMovie}, 10, false)
+	if err != nil || len(result.Items) != 0 || provider.describe != 1 || provider.waited {
+		t.Fatalf("local descriptive search = %+v, %v; provider calls %d, waited %t", result, err, provider.describe, provider.waited)
 	}
 }

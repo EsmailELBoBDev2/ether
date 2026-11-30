@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/text/unicode/norm"
@@ -1853,6 +1854,11 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 		return personSearchScore(query, candidates[i].Name) > personSearchScore(query, candidates[j].Name)
 	})
 	walkBudget, partialBudget := limit+limit/2, min(max(limit/2, 3), 15)
+	if len(terms) == 1 && utf8.RuneCountInString(terms[0]) == 1 {
+		// One letter can match a large fraction of the people index. Walk
+		// a small head of partial names and keep exact names eligible.
+		partialBudget = min(partialBudget, 4)
+	}
 	if !inHub {
 		creditLimit = min(max(limit, 30), 60)
 		walkBudget = min(walkBudget, 60)

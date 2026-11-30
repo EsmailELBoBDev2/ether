@@ -60,3 +60,16 @@ type UnifiedSearchPage struct {
 	// RetryAfterSeconds is when to ask again while Pending.
 	RetryAfterSeconds int
 }
+
+const TypeAheadMaxCards = 12
+
+// TypeAheadSearcher reads a page of locally ranked search-card facts.
+type TypeAheadSearcher interface {
+	SearchTypeAhead(context.Context, *Viewer, Device, string, ItemQuery) (TypeAheadPage, error)
+}
+
+type TypeAheadPage struct {
+	SearchPage
+	Confident bool
+	Exact     bool
+}

@@ -390,7 +390,11 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		// Posters last, on the final page: ranking never sees them. A long-
 		// tail hit whose poster is unknown is looked up under posterWait;
 		// one that misses it shows Ether's generated poster this time.
-		c.FillPosters(ctx, items, func(t *core.Title) bool { return !localKeys[t.Key] && c.tailPosterUnknown(ctx, t) }, posterWait)
+		wait := posterWait
+		if core.LocalResponse(ctx) || noReadWait(ctx) {
+			wait = 0
+		}
+		c.FillPosters(ctx, items, func(t *core.Title) bool { return !localKeys[t.Key] && c.tailPosterUnknown(ctx, t) }, wait)
 		return items, nil
 	}
 	wantMovie, wantTV, wantSeason, wantEpisode := true, true, false, false
@@ -540,7 +544,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		}
 		tailAnswered = tailAnswers(tail, scores)
 		if len(tail) > 0 {
-			if prefetch := c.posterPrefetch; prefetch != nil && !core.IsShortSearch(query) {
+			if prefetch := c.posterPrefetch; prefetch != nil && !core.IsShortSearch(query) && !core.SearchLocalOnly(ctx) {
 				prefetch(ctx, tail) // posters (L), overlapping the TMDB wait
 			}
 			out = mergeTailHits(out, tail, scores, limit)
@@ -563,7 +567,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	}
 	// A one- or two-letter prefix answers from the mirror's indexes only:
 	// asking TMDB on every keystroke is work the next one throws away.
-	if (!wantMovie && !wantTV) || core.IsShortSearch(query) {
+	if (!wantMovie && !wantTV) || core.IsShortSearch(query) || core.SearchLocalOnly(ctx) {
 		return localAnswer()
 	}
 	tmdbReady := c.TMDBConfigured()

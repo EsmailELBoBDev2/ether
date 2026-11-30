@@ -116,6 +116,7 @@ func (c *Catalog) PosterLookups() int64 { return c.posters.lookups.Load() }
 // reorders titles and never writes rows.
 func (c *Catalog) FillPosters(ctx context.Context, titles []core.Title, unknown func(*core.Title) bool, wait time.Duration) {
 	now := c.now()
+	canFetch := !core.SearchLocalOnly(ctx) && c.TMDBConfigured()
 	var pending []int
 	for i := range titles {
 		t := &titles[i]
@@ -126,14 +127,12 @@ func (c *Catalog) FillPosters(ctx context.Context, titles []core.Title, unknown 
 			info.applyTo(t)
 			continue
 		}
-		if unknown != nil && !unknown(t) {
+		if !canFetch || len(pending) == posterLookupsPerPage || (unknown != nil && !unknown(t)) {
 			continue
 		}
-		if len(pending) < posterLookupsPerPage {
-			pending = append(pending, i)
-		}
+		pending = append(pending, i)
 	}
-	if len(pending) == 0 || !c.TMDBConfigured() {
+	if len(pending) == 0 {
 		return
 	}
 	type found struct {
@@ -156,6 +155,9 @@ func (c *Catalog) FillPosters(ctx context.Context, titles []core.Title, unknown 
 			}
 			results <- found{i, info}
 		}()
+	}
+	if wait <= 0 {
+		return
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()

@@ -2113,7 +2113,7 @@ func (c *KindCatalog) MembersOf(ctx context.Context, lib core.Library, keys []co
 func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRecord, query string, limit int) []core.KindItem {
 	// A one- or two-letter prefix answers from the local index only: a
 	// remote lookup per keystroke is work the next keystroke throws away.
-	if core.IsShortSearch(query) {
+	if core.IsShortSearch(query) || core.SearchLocalOnly(ctx) {
 		return nil
 	}
 	superseded := core.SearchSuperseded(ctx)

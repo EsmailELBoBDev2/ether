@@ -91,6 +91,7 @@ type FilterGroup struct {
 	LastViewedBefore int64         `json:"lastViewedBefore,omitempty"`
 	OnWatchlist      *bool         `json:"onWatchlist,omitempty"`
 	Watchlist        *bool         `json:"watchlist,omitempty"`
+	RatingAtLeast    *float64      `json:"ratingAtLeast,omitempty"`
 	Favorite         *bool         `json:"favorite,omitempty"`
 	Watched          *bool         `json:"watched,omitempty"`
 	Unwatched        *bool         `json:"unwatched,omitempty"`

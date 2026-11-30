@@ -814,7 +814,10 @@ const MaxKindLibraryShelves = 40
 //  3. A single rule object: {"field":"viewer","value":{"history":true}}
 //  4. An array of rules: [{"field":"viewer","value":{"history":true}}]
 //
-// Omitted "op" on a "viewer" rule defaults to "is".
+// Omitted "op" on a "viewer" rule defaults to "is". A viewer rule with
+// {"ratingAtLeast":8} includes items the viewer rated 8 or higher on the 0–10
+// scale. The threshold must be greater than 0. To include favourites as well,
+// use a separate {"favorite":true} rule and set "match" to "any".
 type KindLibraryShelfFilters struct {
 	Facets map[string][]string
 	Tab    *core.TabFilter

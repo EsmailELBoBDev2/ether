@@ -395,6 +395,22 @@ func (s *Service) buildBrowsePlan(
 		viewerID = core.CatalogViewerID(ctx)
 	}
 
+	seqSQL, seqArgs := q.TabPolicy.PluginRatingCandidateSeqs(viewerID)
+	if seqSQL == "" && !q.Hidden {
+		seqSQL, seqArgs = q.Policy.PluginRatingCandidateSeqs(viewerID)
+	}
+	if seqSQL != "" {
+		if driver != nil {
+			filterWhere.WriteString(driver.existsSQL)
+			filterArgs = append(filterArgs, driver.existsArgs...)
+		}
+		// Probe the unique seq index once per viewer-state candidate.
+		driver = &browseDriver{
+			cteSQL:  "SELECT (SELECT p.item_ref FROM plugin_items p WHERE p.seq = candidates.seq) AS item_ref FROM (" + seqSQL + ") AS candidates",
+			cteArgs: seqArgs,
+		}
+	}
+
 	// Base filter predicate.
 	var bw strings.Builder
 	baseArgs := []any{int64(q.LibraryID)}

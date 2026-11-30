@@ -82,7 +82,7 @@ func (s *Service) collectionCardHeaders(ctx context.Context, user *core.User, ke
 	}
 	filters := make(map[core.MediaType]policy, 2)
 	for _, row := range rows {
-		if !visible(row, user) || (!extended && row.owner != 0) || (extended && !row.spec.BrowseInApps) {
+		if !visible(row, user) || (!extended && row.owner != 0) || (extended && row.owner != 0 && !row.spec.BrowseInApps) {
 			continue
 		}
 		facet, value, local := cardFacet(row.spec)
@@ -186,7 +186,7 @@ func (s *Service) collectionCardPage(ctx context.Context, user *core.User, key c
 	if err != nil {
 		return nil, "", err
 	}
-	if !visible(row, user) || (!extended && row.owner != 0) || (extended && !row.spec.BrowseInApps) || (section != "" && row.spec.MediaType != MediaMixed) {
+	if !visible(row, user) || (!extended && row.owner != 0) || (extended && row.owner != 0 && !row.spec.BrowseInApps) || (section != "" && row.spec.MediaType != MediaMixed) {
 		return nil, "", core.ErrNotFound
 	}
 	facet, value, local := cardFacet(row.spec)

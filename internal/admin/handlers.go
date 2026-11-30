@@ -596,8 +596,7 @@ func (h *Handler) handleTestTMDB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := body.Key
-	// TMDB is a fixed destination: an empty or placeholder key tests the
-	// stored (or bundled) key.
+	// An empty or placeholder key tests the effective TMDB key.
 	if isRedacted(key) || strings.TrimSpace(key) == "" {
 		key = tmdb.ResolveKey(h.deps.Config.Get().Catalog)
 	}

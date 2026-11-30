@@ -87,7 +87,7 @@ export function MetadataCatalogue({
     setTest({ status: "running" });
     const failed: TestState = { status: "fail", message: t("Could not verify the API key.") };
     try {
-      const result = await provider.test(key.trim());
+      const result = await provider.test(fromEnvironment ? "" : key.trim());
       setTest(result.ok ? { status: "ok", durationMs: result.durationMs } : failed);
     } catch {
       setTest(failed);

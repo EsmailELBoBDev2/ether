@@ -185,7 +185,7 @@ export function TmdbCatalogueSettings({
               message: t("Could not verify the API key."),
             };
             try {
-              const r = await builtinMetadataSources.tmdb.test(key.trim());
+              const r = await builtinMetadataSources.tmdb.test(fromEnvironment ? "" : key.trim());
               setTest(r.ok ? { status: "ok", durationMs: r.durationMs } : failed);
             } catch {
               setTest(failed);

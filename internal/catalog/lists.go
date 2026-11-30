@@ -210,7 +210,11 @@ func (c *Catalog) searchWithOpts(ctx context.Context, query string, types []core
 		limit = 20
 	}
 	coldCtx := ctx
-	if core.ExplicitSearch(ctx) && !c.TMDBConfigured() {
+	if core.ColdSearch(ctx) && c.TMDBConfigured() {
+		// Share the allowance across provider search, an exact release
+		// check and any retry for a trailing year.
+		coldCtx = WithReadWaitBudget(core.WithoutLocalResponse(ctx), 75*time.Millisecond)
+	} else if core.ExplicitSearch(ctx) && !c.TMDBConfigured() {
 		// A query with a trailing year can take two passes. Both share
 		// the same provider allowance.
 		coldCtx = WithReadWaitBudget(ctx, coldSourceSearchWait)
@@ -269,10 +273,12 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	if !unfiltered {
 		windowFacts = c.policyFacts(c.visibilityFor(ctx))
 	}
+	sq := parseSearchQuery(query)
 	finish := func(items []core.Title) ([]core.Title, error) {
 		defer core.MeasureSearch(ctx, "catalog_finish")()
 		doneVisibility := core.MeasureSearch(ctx, "catalog_policy")
 		if !unfiltered {
+			c.checkExactSearchMovieHomeRelease(ctx, sq, items)
 			var remote []core.Title
 			for _, item := range items {
 				if !localKeys[item.Key] {
@@ -422,7 +428,6 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	}
 	seen := map[core.RatingKey]bool{}
 	var out []core.Title
-	sq := parseSearchQuery(query)
 	add := func(ts []core.Title) {
 		for _, t := range ts {
 			if t.Adult || (!unfiltered && !t.IsReleased(c.now())) || t.Key == 0 || seen[t.Key] {
@@ -684,6 +689,8 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	}
 	wait := searchRemoteWait
 	switch {
+	case core.ColdSearch(ctx) && len(out) > 0:
+		wait = 0
 	case tailAnswered || slices.ContainsFunc(out, func(t core.Title) bool { return t.SearchScore >= searchConfident }) || (!noReadWait(ctx) && c.hasExactPersonMatch(ctx, sq)):
 		// The mirror holds the title or credited person the viewer typed:
 		// answer now. TMDB still runs, detached, and what it finds answers the

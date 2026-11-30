@@ -3107,7 +3107,13 @@ func rejectIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchReq
 			return "episode release for a movie request"
 		}
 		if !movieYearMatches(rel.Info.Year, sreq.Year, idMatch && titleOK) {
-			return "year mismatch"
+			// An ID-addressed movie stream can have a different release year.
+			// The lookup only relaxes the year gate; it cannot establish a
+			// match for an unrelated title returned by the add-on.
+			lookupMatch, _ := releaseparse.CompareTitleIDs(rel.StremioMovieLookup, sreq.IDs)
+			if !lookupMatch || !titleOK || sreq.ManualQuery != "" {
+				return "year mismatch"
+			}
 		}
 	}
 	return ""

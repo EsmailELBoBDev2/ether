@@ -119,6 +119,9 @@ type Release struct {
 	TitleIDs IDs `json:"titleIds,omitempty"`
 	// TitleIDsEchoed marks request IDs echoed by a source, not reported evidence.
 	TitleIDsEchoed bool `json:"titleIdsEchoed,omitempty"`
+	// StremioMovieLookup records the IMDb or TMDB ID used on the add-on's
+	// movie stream route. It is lookup provenance, not a reported title ID.
+	StremioMovieLookup IDs `json:"stremioMovieLookup,omitzero"`
 	// FileName retains the add-on's matched filename for torrent file selection.
 	FileName string `json:"fileName,omitempty"`
 

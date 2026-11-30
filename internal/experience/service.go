@@ -2245,6 +2245,11 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	if cand != nil {
 		findCtx = core.WithSearchCandidates(ctx, cand)
 	}
+	// Silo's catalogue requests carry no submitted-search signal. Give a
+	// longer first-page query a small provider allowance on a cold miss.
+	if s.d.Protocol == "silo" && offset == 0 && !core.IsShortSearch(query) {
+		findCtx = core.WithColdSearch(findCtx)
+	}
 	// Plugin libraries are searched alongside the catalogue, never after
 	// it, and never wait on a plugin's remote catalogue: what a plugin is
 	// still fetching arrives on the next ask (SearchPage.Pending).

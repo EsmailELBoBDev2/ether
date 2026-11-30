@@ -7,6 +7,18 @@ import (
 
 type searchPendingKey struct{}
 type searchLocalOnlyKey struct{}
+type coldSearchKey struct{}
+
+// WithColdSearch lets the catalogue briefly check for missing search results
+// while the rest of the request keeps its local-response budget.
+func WithColdSearch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, coldSearchKey{}, true)
+}
+
+func ColdSearch(ctx context.Context) bool {
+	allowed, _ := ctx.Value(coldSearchKey{}).(bool)
+	return allowed
+}
 
 // WithSearchLocalOnly lets a search use only locally held catalogue results.
 // Unlike LocalResponse, it also suppresses detached provider lookups.

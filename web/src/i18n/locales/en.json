@@ -598,6 +598,7 @@
   "m_01cdac6527d443": "Analogue static",
   "m_01ce1515484175": "Rows that show this collection. Open one to change where, when and for whom.",
   "m_01ce8b406458d7": "Rating posters from Rating Poster Database.",
+  "m_01d08a2073c058": "This library stays hidden in apps until you finish plugin setup.",
   "m_01d1d2dcb95d68": "MP4, MKV, MOV and other common formats.",
   "m_01d3d2f23911c2": "Add condition rules…",
   "m_01d3fdf0fd6f74": {
@@ -8072,6 +8073,7 @@
   "m_170a5d02f824bb": "Loading configuration",
   "m_170b6dd02ea242": "Use your mail provider’s SMTP server and app password. STARTTLS usually uses port 587; implicit TLS uses 465. Authentication is optional for a trusted TLS relay. Recipients can be separated by commas.",
   "m_170cd21b8d4e9d": "Identity rule removed",
+  "m_170e261ae60c99": "Open plugin settings",
   "m_170ea0feb2bed4": "Cards",
   "m_170eb46c8e0f7a": "Style · {name}",
   "m_170f2271e2b636": "Trailers use yt-dlp. Install yt-dlp, or set your own resolver command under More options.",
@@ -8442,6 +8444,7 @@
   "m_180db3849ed0ed": "Redirect to the provider",
   "m_180e0bac7cad7a": "Direct play",
   "m_180e84c49e6671": "Couldn't check for updates. Check the server logs for details.",
+  "m_180f604d7d1ea5": "Waiting for plugin setup",
   "m_180f91adf1a5da": "Settings categories",
   "m_180ffca77505bb": "Continue on error",
   "m_1810d74aceda46": "Command search",

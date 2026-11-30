@@ -58,6 +58,38 @@ func (e *Engine) SaveViewerRowPage(ctx context.Context, page core.RowPage) error
 	return err
 }
 
+// carryAutomaticRowHides rebinds a viewer's hide when a newly configured row
+// takes over the same shelf. The saved row ID lets either editor undo the hide.
+func (e *Engine) carryAutomaticRowHides(ctx context.Context, previous core.RowPage, page *core.RowPage) {
+	for n := range page.Variants {
+		variant := &page.Variants[n]
+		var plan *pagePlan
+		for i := range variant.Rows {
+			override := &variant.Rows[i]
+			if override.Hub == "" || override.Placement == nil || override.Placement.Mode != core.PlacementHide {
+				continue
+			}
+			if plan == nil {
+				plan = e.compilePlan(ctx, *page, true, variant.Viewer)
+			}
+			rule := plan.matchBase(core.HomeRow{HubID: override.Hub, Kind: hubKind(override.Hub)})
+			if rule == nil || page.RowByID(rule.RowID) == nil || previous.RowByID(rule.RowID) != nil {
+				continue
+			}
+			claimed := false
+			for _, other := range variant.Rows {
+				if other.Row == rule.RowID {
+					claimed = true
+					break
+				}
+			}
+			if !claimed {
+				override.Row, override.Hub = rule.RowID, ""
+			}
+		}
+	}
+}
+
 // ViewerRowTitle supplies labels for rows absent from the authorized snapshot.
 // A hidden configured row represents the whole fan-out.
 func (e *Engine) ViewerRowTitle(ctx context.Context, viewer *core.User, id string, row *core.Row) (kind, title string) {

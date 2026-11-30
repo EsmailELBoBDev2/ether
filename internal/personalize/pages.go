@@ -170,6 +170,9 @@ func (e *Engine) SavePage(ctx context.Context, p core.RowPage) (core.RowPage, er
 	if had && cur.Revision != p.Revision || !had && p.Revision != 0 {
 		return p, ErrPageConflict
 	}
+	if had && cur.Picks && !p.Picks {
+		e.carryAutomaticRowHides(ctx, cur, &p)
+	}
 	p.Revision++
 	p.UpdatedAt = e.now()
 	if err := e.store.savePage(ctx, p); err != nil {

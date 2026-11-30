@@ -289,6 +289,35 @@ func TestUnsavedPluginPageIsCuratedOverItsShelves(t *testing.T) {
 	}
 }
 
+func TestSaveDefaultRowsCarriesAutomaticViewerHide(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := t.Context()
+	p := rpage(core.PageHome)
+	p.Picks = true
+	p.Variants = []core.PageVariant{{Viewer: 42, Rows: []core.RowOverride{
+		{Hub: "home.continue", Placement: &core.RowPlacement{
+			Mode: core.PlacementHide, Audience: core.Audience{Mode: core.AudienceEveryone},
+		}},
+	}}}
+	p = mustSavePage(t, h.e, p)
+	row := prow(KindContinue, core.PlacementPinned, 1)
+	row.ID = "rcontinue01"
+	p.Picks = false
+	p.Rows = append(p.Rows, row)
+	p = mustSavePage(t, h.e, p)
+	override := p.Variants[0].Rows[0]
+	if override.Hub != "" || override.Row != row.ID || override.Placement.Mode != core.PlacementHide {
+		t.Fatalf("viewer hide did not move to the configured row: %+v", override)
+	}
+	hub := core.HomeRow{HubID: "home.continue", Kind: KindContinue}
+	if rule := compilePage(p, true, 42, nil).match(hub); rule == nil || rule.Mode != core.PlacementHide {
+		t.Fatalf("configured row is visible to the viewer who hid it: %+v", rule)
+	}
+	if rule := compilePage(p, true, 43, nil).match(hub); rule == nil || rule.Mode != core.PlacementPinned {
+		t.Fatalf("configured row changed for another viewer: %+v", rule)
+	}
+}
+
 func TestSavePageRevisionsAndValidation(t *testing.T) {
 	h := newHarness(t, nil)
 	ctx := context.Background()

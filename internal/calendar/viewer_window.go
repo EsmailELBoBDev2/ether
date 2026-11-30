@@ -121,7 +121,16 @@ func (s *Service) ViewerWindow(ctx context.Context, q frontend.ReleaseCalendarQu
 		if n := strings.Compare(a.Date, b.Date); n != 0 {
 			return n
 		}
-		return strings.Compare(a.Title, b.Title)
+		if n := strings.Compare(a.Title, b.Title); n != 0 {
+			return n
+		}
+		if a.Season != b.Season {
+			return a.Season - b.Season
+		}
+		if a.Episode != b.Episode {
+			return a.Episode - b.Episode
+		}
+		return strings.Compare(a.Key.String(), b.Key.String())
 	})
 	return out, nil
 }

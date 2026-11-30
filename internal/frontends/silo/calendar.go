@@ -14,10 +14,17 @@ func invalidQuery(w http.ResponseWriter, field, detail string) {
 }
 
 func validationFailure(w http.ResponseWriter, location, code, detail string) {
-	problemReply(w, 422, map[string]any{
+	requestID, err := controlCommandID()
+	if err != nil {
+		http.Error(w, "Validation failed", http.StatusUnprocessableEntity)
+		return
+	}
+	w.Header().Set("X-Request-ID", requestID)
+	problemReply(w, http.StatusUnprocessableEntity, map[string]any{
 		"type":  "https://siloserver.org/docs/api/v2/problems/validation_failed",
-		"title": "Validation failed", "status": 422, "detail": detail,
-		"errors": []map[string]string{{"location": location, "code": code, "detail": detail}},
+		"title": "Validation failed", "status": http.StatusUnprocessableEntity, "detail": detail,
+		"instance": "urn:silo:request:" + requestID,
+		"errors":   []map[string]string{{"location": location, "code": code, "detail": detail}},
 	})
 }
 

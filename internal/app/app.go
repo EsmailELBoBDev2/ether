@@ -951,6 +951,7 @@ func (a *App) Run(ctx context.Context) error {
 	background.start(func() { a.warmPlaybackPolicy(ctx) })
 	background.start(func() { a.catalog.FinishStartup(ctx) })
 	background.start(func() { a.playback.FinishStartup(ctx) })
+	background.start(func() { a.importLegacyMediaFiles(ctx) })
 
 	background.start(func() { a.runNodeControl(ctx) })
 	background.start(func() { a.refreshHomeNetworks(ctx) })

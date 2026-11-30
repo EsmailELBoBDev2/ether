@@ -5,13 +5,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/segcache"
 )
 
-func (a *App) openMediaFiles(ctx context.Context, disk segcache.DiskUsageFunc) error {
+func (a *App) openMediaFiles(disk segcache.DiskUsageFunc) error {
 	dir := filepath.Join(a.cache.Directory(), "plugin-media")
 	legacy := filepath.Join(a.opts.DataDir, "blobcache")
 	persistent := a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache)
@@ -43,10 +44,24 @@ func (a *App) openMediaFiles(ctx context.Context, disk segcache.DiskUsageFunc) e
 		a.cache.SetFilePool(nil)
 		_ = files.Close()
 	})
-	if persistent {
-		if err := files.ImportLegacy(ctx, legacy); err != nil {
-			a.log.Warn("media cache: legacy import incomplete; retained source files will be retried on restart", "err", err)
-		}
+	return nil
+}
+
+// Cross-volume import reads, copies and verifies cached media. Even one
+// file can be large, so only do this after the listener is ready.
+func (a *App) importLegacyMediaFiles(ctx context.Context) {
+	if !a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
+		return
 	}
-	return ctx.Err()
+	legacy := filepath.Join(a.opts.DataDir, "blobcache")
+	if _, err := os.Lstat(legacy); errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	started := time.Now()
+	a.log.Info("media cache: importing legacy files")
+	if err := a.mediaFiles.ImportLegacy(ctx, legacy); err != nil {
+		a.log.Warn("media cache: legacy import incomplete; retained source files will be retried on restart", "err", err)
+		return
+	}
+	a.log.Info("media cache: legacy import finished", "duration", time.Since(started))
 }

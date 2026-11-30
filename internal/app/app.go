@@ -426,6 +426,9 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 			}
 		}
 	}()
+	if err := config.ValidateOperatorPolicy(); err != nil {
+		return nil, startFail(startup.FailConfig, err)
+	}
 	if err := a.confirmUpdateStartup(); err != nil {
 		return nil, err
 	}

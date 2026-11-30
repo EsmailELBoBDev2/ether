@@ -61,7 +61,8 @@ func (a *App) buildExtras() {
 		Logger: a.log.With("component", "extras"),
 	})
 	a.extras = extras.New(extras.Options{
-		DB: a.db,
+		OperatorPolicy: a.cfg.OperatorPolicy(),
+		DB:             a.db,
 		ThemeFFmpeg: func() string {
 			if a.transcoder != nil {
 				return a.transcoder.FFmpegPath()

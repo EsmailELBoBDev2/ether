@@ -125,6 +125,9 @@ func (h *Handler) frontendToggle(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid_json", "Enabled is required")
 		return
 	}
+	if *body.Enabled && !h.deps.Config.OperatorPolicy().AdmitHTTP(w, "frontend:"+r.PathValue("id")) {
+		return
+	}
 	if err := h.deps.Frontends.Toggle(r.Context(), frontend.Protocol(r.PathValue("id")), *body.Enabled); err != nil {
 		writeError(w, 400, "frontend_error", "Could not update front end")
 		return

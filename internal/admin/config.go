@@ -39,6 +39,21 @@ func (h *Handler) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) environmentLockedSettings() []string {
+	paths := h.deps.Config.LockedSettings()
+	if tmdb.EnvKey() != "" {
+		paths = append(paths, "catalog.tmdbKey")
+	}
+	if tvdb.EnvKey() != "" {
+		paths = append(paths, "catalog.tvdbKey")
+	}
+	if entries, _ := config.EnvTrustedProxies(); entries != nil {
+		paths = append(paths, "server.trustedProxyCIDRs")
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
+}
+
 var errConfigValidation = errors.New("invalid configuration")
 
 // saveConfig builds and validates the candidate against the same snapshot it
@@ -125,6 +140,10 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 		prevCatalog, nextCatalog = prev.Catalog, next.Catalog
 		return nil
 	})
+	var lock *config.OperatorLockError
+	if errors.As(err, &lock) {
+		return []FieldError{{lock.Path, lock.Error()}}, nil
+	}
 	if errors.Is(err, errConfigValidation) {
 		return errs, nil
 	}

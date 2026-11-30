@@ -68,7 +68,7 @@ func (s *Server) serverInfoAttrs(ctx context.Context, providers bool, viewer *fr
 	if !providers {
 		attrs = append(attrs, model.A("hubSearch", true), model.A("itemClusters", false))
 	}
-	if c.Plex.Claimed || c.Plex.Token != "" {
+	if s.downloadsAllowedByOperator() && (c.Plex.Claimed || c.Plex.Token != "") {
 		attrs = append(attrs, model.A("offlineTranscode", 1))
 	}
 	attrs = append(attrs,

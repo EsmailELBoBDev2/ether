@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 )
 
 type Vela struct {
@@ -26,7 +27,8 @@ type Vela struct {
 }
 
 type Config struct {
-	Vela Vela `json:"vela,omitempty"`
+	operatorPolicy operatorpolicy.Policy
+	Vela           Vela `json:"vela,omitempty"`
 	// Frontends selects protocol listeners by their registered ID.
 	Frontends map[string]Frontend `json:"frontends,omitempty"`
 	// FrontendPorts are node-local listener port overrides.
@@ -1087,13 +1089,16 @@ func defaultDataDir(goos string, getenv func(string) string, home func() (string
 
 // Store loads, saves and broadcasts the config.
 type Store struct {
-	policyMu      sync.RWMutex
-	policyBump    func() error
-	policyErr     error
-	path          string
-	credentialKey []byte
-	mu            sync.RWMutex
-	cfg           Config
+	policyMu       sync.RWMutex
+	policyBump     func() error
+	policyErr      error
+	path           string
+	credentialKey  []byte
+	mu             sync.RWMutex
+	cfg            Config
+	rawConfig      Config
+	operatorPolicy operatorpolicy.Policy
+	settingLocks   []settingLock
 	// generation changes whenever the live config is replaced, so readers
 	// can reuse a derived snapshot until the next successful update.
 	generation uint64
@@ -1165,10 +1170,14 @@ func DataDirWarning(dataDir string) string {
 }
 
 func Open(dataDir string) (*Store, error) {
+	policy, locks, err := loadOperatorPolicy()
+	if err != nil {
+		return nil, err
+	}
 	if err := EnsureDataDir(dataDir); err != nil {
 		return nil, err
 	}
-	s := &Store{path: filepath.Join(dataDir, "config.json"), cfg: Defaults(dataDir), kick: make(chan struct{}, 1), syncDir: syncDirAfterRename}
+	s := &Store{path: filepath.Join(dataDir, "config.json"), cfg: Defaults(dataDir), kick: make(chan struct{}, 1), syncDir: syncDirAfterRename, operatorPolicy: policy, settingLocks: locks}
 	b, err := os.ReadFile(s.path)
 	readErr := err
 	_, statErr := os.Lstat(filepath.Join(dataDir, CredentialKeyFile))
@@ -1210,7 +1219,7 @@ func Open(dataDir string) (*Store, error) {
 		// predates sealing). Also rewrite a file that still names a server
 		// per app.
 		if dropped || upgraded || !stats.strict || stats.plaintext > 0 || stats.legacy > 0 {
-			if err := s.save(); err != nil {
+			if err := s.saveCfg(s.cfg); err != nil {
 				return nil, err
 			}
 			if !stats.strict || stats.legacy > 0 || stats.plaintext > 0 {
@@ -1218,12 +1227,13 @@ func Open(dataDir string) (*Store, error) {
 			}
 		}
 	case os.IsNotExist(err):
-		if err := s.save(); err != nil {
+		if err := s.saveCfg(s.cfg); err != nil {
 			return nil, err
 		}
 	default:
 		return nil, err
 	}
+	s.setConfigs(s.cfg)
 	return s, nil
 }
 
@@ -1245,6 +1255,10 @@ func (s *Store) LegacyLibraryNames() (movies, shows string) {
 // server's settings and must not race its writes. Sealed credentials need
 // the existing credential key.
 func Read(dataDir string) (Config, error) {
+	policy, locks, err := loadOperatorPolicy()
+	if err != nil {
+		return Config{}, err
+	}
 	path := filepath.Join(dataDir, "config.json")
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -1264,7 +1278,7 @@ func Read(dataDir string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse %s: %w", path, err)
 	}
-	return cfg, nil
+	return (&Store{operatorPolicy: policy, settingLocks: locks}).effectiveConfig(cfg), nil
 }
 
 // decodeOverDefaults loads the current stored shape without upgrade rewrites.
@@ -1527,26 +1541,26 @@ func (s *Store) update(fn func(*Config) error) error {
 		return s.updateClustered(fn)
 	}
 	s.mu.RLock()
-	next := clone(s.cfg)
+	raw := s.storedConfig()
 	s.mu.RUnlock()
-	if err := fn(&next); err != nil {
+	next, err := s.prepareUpdate(raw, fn)
+	if err != nil {
 		s.writeMu.Unlock()
 		return err
 	}
-	DropFrontendServerNames(&next)
-	syncDerived(&next)
 	if err := s.saveCfg(next); err != nil {
 		s.writeMu.Unlock()
 		return err
 	}
 	s.mu.Lock()
-	s.cfg = next
+	s.setConfigs(next)
+	effective := s.cfg
 	s.generation++
 	subs := append([]func(Config){}, s.subs...)
 	s.mu.Unlock()
 	s.writeMu.Unlock()
 	for _, f := range subs {
-		f(clone(next))
+		f(clone(effective))
 	}
 	return nil
 }
@@ -1558,7 +1572,7 @@ func (s *Store) Subscribe(fn func(Config)) {
 }
 
 func (s *Store) save() error {
-	return s.saveCfg(s.cfg)
+	return s.saveCfg(s.storedConfig())
 }
 
 func (s *Store) saveCfg(cfg Config) error {

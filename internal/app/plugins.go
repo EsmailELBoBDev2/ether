@@ -27,6 +27,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/llm"
 	"github.com/braedonsaunders/ether/internal/notify"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
@@ -85,6 +86,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		ffmpeg, ffprobe = a.transcoder.FFmpegPath(), a.transcoder.FFprobePath()
 	}
 	mgr, err := plugins.New(plugins.Deps{
+		OperatorPolicy:    a.cfg.OperatorPolicy(),
 		FFmpeg:            ffmpeg,
 		FFprobe:           ffprobe,
 		DurableStorage:    durableStorage,
@@ -308,11 +310,12 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	}
 	indexURL, indexKey := cfg.Plugins.Catalogue()
 	cat, err := catalogue.New(catalogue.Options{
-		DB:        a.db,
-		Manager:   mgr,
-		IndexURL:  indexURL,
-		PublicKey: indexKey,
-		Log:       a.log.With("component", "plugins-catalogue"),
+		OperatorPolicy: a.cfg.OperatorPolicy(),
+		DB:             a.db,
+		Manager:        mgr,
+		IndexURL:       indexURL,
+		PublicKey:      indexKey,
+		Log:            a.log.With("component", "plugins-catalogue"),
 	})
 	if err != nil {
 		return nil, err
@@ -697,7 +700,9 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	}
 
 	go mgr.Run(runCtx)
-	go cat.Run(runCtx, catalogue.DefaultRefreshInterval)
+	if a.cfg.OperatorPolicy().Allows(operatorpolicy.Marketplace) {
+		go cat.Run(runCtx, catalogue.DefaultRefreshInterval)
+	}
 	a.closers = append(a.closers, func() {
 		cancelRun()
 		kindResolver.Close()

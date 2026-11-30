@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/datafs"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 	"github.com/braedonsaunders/ether/internal/tvdb"
@@ -70,7 +71,8 @@ func SetupStatus(cfg config.Config) (steps []SetupStep, complete bool) {
 			keylessSources++
 		}
 	}
-	cacheDone := strings.TrimSpace(cfg.Cache.Dir) != "" && cfg.Cache.BudgetBytes >= 0
+	cacheRequired := cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache)
+	cacheDone := !cacheRequired || (strings.TrimSpace(cfg.Cache.Dir) != "" && cfg.Cache.BudgetBytes >= 0)
 	sourcesDone := enabledProviders+enabledDebrid+keylessSources > 0
 	steps = []SetupStep{
 		{ID: accountSetupID, Title: "Sign in to plex.tv and claim", Complete: plexDone, Required: true, Detail: plexDetail},
@@ -78,7 +80,7 @@ func SetupStatus(cfg config.Config) (steps []SetupStep, complete bool) {
 			Detail: fmt.Sprintf("%d debrid, %d Usenet, %d addon", enabledDebrid, enabledProviders, keylessSources)},
 		{ID: "indexers", Title: "Indexers", Complete: enabledIndexers > 0, Required: true,
 			Detail: fmt.Sprintf("%d enabled", enabledIndexers)},
-		{ID: "cache", Title: "Cache folder and disk budget", Complete: cacheDone, Required: true, Detail: cfg.Cache.Dir},
+		{ID: "cache", Title: "Cache folder and disk budget", Complete: cacheDone, Required: cacheRequired, Detail: cfg.Cache.Dir},
 		{ID: "catalog", Title: "Metadata sources", Complete: tmdb.ResolveKey(cfg.Catalog) != "" || tvdb.ResolveKey(cfg.Catalog.TVDBKey) != ""},
 		{ID: "optional", Title: "Optional integrations", Complete: true, Required: false,
 			Detail: "Trakt, OpenSubtitles, LLM, cam policy"},

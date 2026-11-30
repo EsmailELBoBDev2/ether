@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
@@ -25,18 +26,20 @@ const DefaultRefreshInterval = 24 * time.Hour
 
 // Options configures the signed plugin catalogue service.
 type Options struct {
-	DB        *sql.DB
-	Manager   *plugins.Manager
-	IndexURL  string
-	PublicKey string
-	Client    *http.Client
-	Log       *slog.Logger
-	Now       func() time.Time
+	OperatorPolicy operatorpolicy.Policy
+	DB             *sql.DB
+	Manager        *plugins.Manager
+	IndexURL       string
+	PublicKey      string
+	Client         *http.Client
+	Log            *slog.Logger
+	Now            func() time.Time
 }
 
 // Service fetches, verifies, caches, and serves the signed plugin catalogue,
 // and reconciles installed plugins for revocations and auto-updates.
 type Service struct {
+	policy   operatorpolicy.Policy
 	cache    cacheStore
 	mgr      *plugins.Manager
 	indexURL string
@@ -73,6 +76,7 @@ func New(opts Options) (*Service, error) {
 		pub = k
 	}
 	s := &Service{
+		policy:   opts.OperatorPolicy,
 		cache:    cacheStore{db: opts.DB},
 		mgr:      opts.Manager,
 		indexURL: strings.TrimSpace(opts.IndexURL),
@@ -145,6 +149,9 @@ func (s *Service) Run(ctx context.Context, interval time.Duration) {
 // ed25519 signature, caches the index in the database, and reconciles
 // installed plugins (revocations and auto-updates).
 func (s *Service) Refresh(ctx context.Context) (Index, error) {
+	if err := s.policy.Require(operatorpolicy.Marketplace); err != nil {
+		return Index{}, err
+	}
 	if !s.Configured() {
 		return Index{}, fmt.Errorf("catalogue: index URL or public key is not configured")
 	}
@@ -485,6 +492,9 @@ func matchesQuery(e Entry, q string) bool {
 
 // ServeHTTP serves GET /api/plugins/catalogue and POST /api/plugins/catalogue/refresh.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !s.policy.AdmitHTTP(w, operatorpolicy.Marketplace) {
+		return
+	}
 	if r.Method == http.MethodPost {
 		if !s.Configured() {
 			writeJSON(w, http.StatusOK, map[string]any{

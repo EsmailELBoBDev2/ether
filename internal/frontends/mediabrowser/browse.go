@@ -150,7 +150,7 @@ func (i *instance) itemDTO(t frontend.Title, state frontend.WatchStatus) map[str
 		bookPath, container, _ := reading.VirtualPath(t)
 		m["Path"] = bookPath
 		m["Container"] = container
-		m["CanDownload"] = i.host.KindStreams != nil
+		m["CanDownload"] = i.host.KindStreams != nil && i.downloadsAllowedByOperator()
 	}
 	if i.protocol == "emby" {
 		delete(m, "LocationType")

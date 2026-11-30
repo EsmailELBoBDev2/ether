@@ -560,6 +560,7 @@ func (h *Handler) routes() *route.Mux {
 	api("GET /api/server/proxy-hint", h.handleProxyHint)
 
 	api("GET /api/setup/status", h.handleSetupStatus)
+	api("GET /api/setup/presets/{id}", h.handleSetupPreset)
 	api("POST /api/setup/complete", h.handleSetupComplete)
 	api("POST /api/setup/reopen", h.handleSetupReopen)
 

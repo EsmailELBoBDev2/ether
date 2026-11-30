@@ -74,9 +74,10 @@ func (a *App) buildOnAir() error {
 		o.WorkingSize = func() (int, int) { return 1280, 720 }
 	}
 	o.Downloader = extras.NewDownloader(extras.DownloaderOptions{
-		ToolsDir: filepath.Join(a.opts.DataDir, "tools"),
-		Config:   func() config.Extras { return a.cfg.Read().Extras },
-		FFmpeg:   o.FFmpeg,
+		OperatorPolicy: a.cfg.OperatorPolicy(),
+		ToolsDir:       filepath.Join(a.opts.DataDir, "tools"),
+		Config:         func() config.Extras { return a.cfg.Read().Extras },
+		FFmpeg:         o.FFmpeg,
 	})
 	o.AssetDir = filepath.Join(a.opts.DataDir, backup.OnAirAssetDir)
 	if a.cluster != nil {

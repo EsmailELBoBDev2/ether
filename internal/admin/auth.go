@@ -241,6 +241,10 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"plexEnabled":         cfg.Frontends == nil || cfg.Frontends["plex"].Enabled,
 		"proxyAuthEnabled":    h.deps.ProxyAuth != nil,
 		"setupCodeRequired":   !authed && h.setupCodeAvailable(r),
+		"capabilities":        h.deps.Config.OperatorPolicy().Capabilities(),
+		"locked":              h.environmentLockedSettings(),
+		"setupPresets":        h.deps.Config.OperatorPolicy().SetupPresets(),
+		"debridKinds":         h.deps.Config.OperatorPolicy().DebridKinds(),
 	})
 }
 

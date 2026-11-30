@@ -998,3 +998,59 @@ existing local username or uses `owner` for a Plex-only owner. Pass
 The command updates the existing owner and preserves setup, libraries, sources
 and viewer data. If the service uses `ETHER_DATABASE_URL`, provide the same
 environment setting to the reset command.
+## Operator policy
+
+Set `ETHER_POLICY_FILE` to the path of a JSON file readable by the Ether service.
+Ether reads the policy at startup. Restart Ether to apply changes. A missing,
+unreadable or invalid policy file prevents startup.
+
+```json
+{
+  "lock": {
+    "server.allowRemoteConsole": false,
+    "transcode.videoTranscoding": "off",
+    "database.driver": "sqlite"
+  },
+  "disable": [
+    "updates",
+    "downloads",
+    "cache.persistent",
+    "frontend:dlna",
+    "plugins.marketplace",
+    "external-commands"
+  ],
+  "setup": { "presets": [] },
+  "debridKinds": ["torbox", "premiumize"]
+}
+```
+
+Use the exact JSON path and value type from `config.json` for each lock. Lock
+individual settings, for example `downloads.enabled`, `cache.mode`, or
+`frontends.jellyfin.enabled`. The application rejects edits to fixed values.
+The policy applies again on restore, and saves and backups retain the underlying
+owner values. On a cluster, supply the policy on every node where it should
+apply. A lock conflicts with an existing environment override of the same
+setting, for example `database.driver` and `ETHER_DATABASE_URL` or
+`server.trustedProxyCIDRs` and `ETHER_TRUSTED_PROXIES`.
+
+| Disabled capability | Effect |
+| --- | --- |
+| `updates` | Stops release checks and self-updates, including manual requests. An already pending startup rollback can still recover the installation. |
+| `downloads` | Blocks Plex sync, queues and direct attachments, Vela offline downloads, and Jellyfin and Emby file and download endpoints, including books. |
+| `cache.persistent` | Forces pass-through, disables preload and warming, and prevents use of the shared cache backend. |
+| `frontend:<id>` | Stops the named app listener and prevents enabling it. For example, use `frontend:dlna` or `frontend:xtream`. |
+| `plugins.marketplace` | Stops catalogue listing, refresh and installs from the signed catalogue. Existing cached revocations remain in force. |
+| `external-commands` | Stops trailer and import extraction through yt-dlp and blocks its installer. Ether uses its normal executable discovery for FFmpeg, FFprobe and NVEncC instead of owner-supplied paths. |
+
+For simple deployments, `ETHER_POLICY_DISABLE` accepts a comma-separated list
+of capability names and adds them to the file's disabled list. Capability
+restrictions take precedence over locks. `setup.presets` limits the ready-made
+source tiles in setup. The current preset ID is `torrentio`. Owners can still
+enter their own source links. `ETHER_POLICY_SETUP_PRESETS` accepts the same
+list as comma-separated IDs.
+
+`debridKinds` and `ETHER_POLICY_DEBRID_KINDS` configure the allowlist used by the
+debrid kind policy hook. The policy combines each file allowlist with its
+environment allowlist by intersection. Omit both forms for unrestricted access,
+or use an empty JSON list or an explicitly empty environment variable to allow
+no entries.

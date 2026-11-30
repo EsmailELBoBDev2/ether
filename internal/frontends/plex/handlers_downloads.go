@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rangefile"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 )
 
 // Offline downloads (PMS Download Queue API). Each queue belongs to one
@@ -49,6 +50,10 @@ const (
 // DVR keeps /media/subscriptions.
 var downloadSubscribeFeature = model.Feature{Flavor: "download", Type: "subscribe"}
 
+func (s *Server) downloadsAllowedByOperator() bool {
+	return s.cfg().OperatorPolicy().Allows(operatorpolicy.Downloads)
+}
+
 // downloadsEnabled reports whether the server can serve downloads at
 // all: owner setting on, remuxer and playback wired.
 func (s *Server) downloadsEnabled() bool {
@@ -68,6 +73,9 @@ func (s *Server) downloadsAllowed(u *frontend.User) bool {
 func (s *Server) DownloadsAllowed(u *frontend.User) bool { return s.downloadsAllowed(u) }
 
 func (s *Server) requireDownloads(w http.ResponseWriter, r *http.Request) bool {
+	if !s.cfg().OperatorPolicy().AdmitHTTP(w, operatorpolicy.Downloads) {
+		return false
+	}
 	if !s.downloadsEnabled() {
 		writeHTTPError(w, http.StatusNotFound)
 		return false

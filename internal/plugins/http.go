@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/httpjson"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
 	"github.com/braedonsaunders/ether/internal/viewspec"
 )
@@ -69,6 +70,9 @@ func (m *Manager) Handler() http.Handler {
 }
 
 func (m *Manager) handleCatalogue(w http.ResponseWriter, r *http.Request) {
+	if !m.deps.OperatorPolicy.AdmitHTTP(w, operatorpolicy.Marketplace) {
+		return
+	}
 	cat := m.getCatalogue()
 	if cat == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"entries": []any{}, "configured": false})
@@ -357,6 +361,8 @@ func (m *Manager) fail(w http.ResponseWriter, err error) {
 	var runtimeError *wasm.Error
 	var input *CollectionInputError
 	switch {
+	case errors.Is(err, operatorpolicy.ErrDisabled):
+		operatorpolicy.DenyHTTP(w, err.Error())
 	case errors.As(err, &input):
 		writeErr(w, http.StatusBadRequest, "validation", input.Message, nil)
 	case errors.As(err, &runtimeError) && runtimeError.Status == wasm.StatusInvalidInput:

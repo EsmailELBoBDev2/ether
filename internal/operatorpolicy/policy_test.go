@@ -1,0 +1,33 @@
+package operatorpolicy
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestOperatorPolicyCombinesFileAndEnvironment(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "policy.json")
+	raw := `{"disable":["updates"],"setup":{"presets":["torrentio"]},"debridKinds":["torbox","premiumize"]}`
+	if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(FileEnv, file)
+	t.Setenv(DisableEnv, " downloads , frontend:xtream")
+	t.Setenv(DebridKindsEnv, "premiumize, realdebrid")
+	t.Setenv(SetupPresetsEnv, "")
+	p, _, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Allows(Updates) || p.Allows(Downloads) || p.Allows("frontend:xtream") || !p.Allows(Marketplace) {
+		t.Fatal("file and environment disables did not combine")
+	}
+	if p.AllowsDebridKind("torbox") || p.AllowsDebridKind("realdebrid") || !p.AllowsDebridKind("premiumize") || p.AllowsSetupPreset("torrentio") {
+		t.Fatal("file and environment allowlists did not intersect")
+	}
+	t.Setenv(DisableEnv, VideoEncode)
+	if _, _, err := Load(); err == nil {
+		t.Fatal("accepted a capability before its enforcement is available")
+	}
+}

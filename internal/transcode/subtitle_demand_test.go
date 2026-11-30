@@ -296,6 +296,25 @@ func TestSubtitleDemandSteersOnlyItsRendition(t *testing.T) {
 	}
 }
 
+func TestSubtitleDemandIgnoresIneligibleActiveRuns(t *testing.T) {
+	t.Run("different rendition", func(t *testing.T) {
+		s, _, _ := throttleSession(t, 2)
+		s.wantTrack = 1
+		s.demandSubtitleLocked(12)
+		if got := s.subtitleDemandLocked(1); got != -1 {
+			t.Errorf("request during a rendition mismatch recorded demand %d", got)
+		}
+	})
+	t.Run("before run start", func(t *testing.T) {
+		s, r, _ := throttleSession(t, 1)
+		r.startSeg = 13
+		s.demandSubtitleLocked(12)
+		if got := s.subtitleDemandLocked(0); got != -1 {
+			t.Errorf("request before the active run recorded demand %d", got)
+		}
+	})
+}
+
 // A subtitle demand ends once its segment exists, so it neither stretches
 // the window nor restarts a stopped run for media already on disk.
 func TestSubtitleDemandEndsWhenTheSegmentExists(t *testing.T) {

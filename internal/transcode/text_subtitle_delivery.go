@@ -74,6 +74,9 @@ func (s *Session) demandSubtitleLocked(n int) {
 	if n <= s.lastReq || n > s.lastReq+limit {
 		return
 	}
+	if r := s.cur; r != nil && !r.finished && !r.stopped && (r.track != s.wantTrack || n < r.startSeg) {
+		return
+	}
 	want := s.subtitleWant
 	valid := !s.subtitleWantAt.IsZero() && time.Since(s.subtitleWantAt) <= subtitleDemandTTL && s.subtitleTrack == s.wantTrack && want > s.lastReq && want <= s.lastReq+limit
 	if !valid || n > want {
@@ -82,9 +85,6 @@ func (s *Session) demandSubtitleLocked(n int) {
 	s.subtitleTrack = s.wantTrack
 	s.subtitleWantAt = time.Now()
 	if s.pendingStart || s.headerRecovering || s.liveRecovering {
-		return
-	}
-	if r := s.cur; r != nil && !r.finished && !r.stopped && (r.track != s.wantTrack || n < r.startSeg) {
 		return
 	}
 	s.throttleLocked()

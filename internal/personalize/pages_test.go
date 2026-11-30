@@ -299,8 +299,15 @@ func TestSaveDefaultRowsCarriesAutomaticViewerHide(t *testing.T) {
 		}},
 	}}}
 	p = mustSavePage(t, h.e, p)
-	row := prow(KindContinue, core.PlacementPinned, 1)
-	row.ID = "rcontinue01"
+	template, err := h.e.TemplatePage(t.Context(), core.PageHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(template.Rows, func(row core.Row) bool { return row.Source.Kind == KindContinue })
+	if index < 0 {
+		t.Fatal("Continue Watching is missing from the Home template")
+	}
+	row := template.Rows[index]
 	p.Picks = false
 	p.Rows = append(p.Rows, row)
 	p = mustSavePage(t, h.e, p)

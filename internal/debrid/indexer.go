@@ -226,6 +226,7 @@ func (x *Indexer) filterControlledSearch(ctx context.Context, res core.IndexerSe
 // The resolver targets and validates speculative torrents before selecting one.
 func (x *Indexer) SearchWith(ctx context.Context, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
 	started := time.Now()
+	purpose, cacheOnly := core.IndexerPurpose(ctx), core.IndexerSearchCacheOnly(ctx, req.Fresh)
 	early := x.earlyCacheChecks(ctx, arrived)
 	if early != nil {
 		defer func() { early.cancel(); early.wg.Wait() }()
@@ -256,7 +257,7 @@ func (x *Indexer) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 	var cacheDuration time.Duration
 	var hashCount int
 	defer func() {
-		x.svc.log.Info("source search completed", "indexers", searchDuration,
+		x.svc.log.Info("source search completed", "purpose", purpose, "cacheOnly", cacheOnly, "indexers", searchDuration,
 			"cacheDiscovery", cacheDuration, "torrentHashes", hashCount,
 			"results", len(results), "took", time.Since(started), "success", err == nil)
 	}()

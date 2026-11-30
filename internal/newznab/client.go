@@ -1606,8 +1606,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 			}
 		}
 	}
-	detailRefresh := req.Fresh && core.IndexerPurpose(ctx) == core.IndexerPurposeDetail && !core.IsUnattendedSearch(ctx)
-	if !detailRefresh && cacheOnlySearch(ctx, c) {
+	if cacheOnlySearch(ctx, c, req) {
 		return nil, core.ErrForegroundOnly
 	}
 	// Exhausted limits prohibit new requests, not reuse of already fetched

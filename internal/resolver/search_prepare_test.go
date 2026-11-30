@@ -308,9 +308,10 @@ func TestDeliveryEstimateDoesNotOverridePreferredReleaseWithoutStall(t *testing.
 		t.Fatal("preferred candidate missing from trace")
 	}
 
-	// One bad last-mile report has no authority. Three corroborating reports
-	// adapt Auto on that device, despite an outlier, and expire without traffic.
+	// tvOS can report 1.2 Mbps of cache fill on a much faster link.
+	// Auto needs both repeated samples and a stall on the same device.
 	now = now.Add(3 * time.Minute)
+	vela.Platform, vela.MaxHeight = "tvOS", 1080
 	req := core.ResolveRequest{Title: title, Client: vela, User: &core.User{ID: 1}}
 	resolve := func(wantID string, wantReason core.AutoSelectionReason) {
 		t.Helper()
@@ -319,17 +320,37 @@ func TestDeliveryEstimateDoesNotOverridePreferredReleaseWithoutStall(t *testing.
 			t.Fatalf("Auto = %v (%v), want %s with reason %q", got, err, wantID, wantReason)
 		}
 	}
-	sStall.ObserveClientThroughput(req.User.ID, vela, 100_000)
-	resolve("preferred", "")
 	for range 3 {
+		sStall.ObserveClientThroughput(req.User.ID, vela, 1_200_000)
 		now = now.Add(clientSampleInterval)
-		sStall.ObserveClientThroughput(req.User.ID, vela, 7_000_000)
+	}
+	resolve("preferred", "")
+	sStall.ObserveClientStall(req.User.ID, vela)
+	if got := sStall.ClientDeliveryBudgetKbps(req.User.ID, vela); got != 3500 {
+		t.Fatalf("1080p device budget = %d kbps, want 3500", got)
 	}
 	resolve("light", core.AutoConnectionEstimate)
+	req.Client.MaxHeight = 2160
+	if got := sStall.ClientDeliveryBudgetKbps(req.User.ID, req.Client); got != 8000 {
+		t.Fatalf("4K device budget = %d kbps, want 8000", got)
+	}
+	resolve("preferred", "")
+	req.Client = vela
+	req.Client.ClientID = "another-device"
+	for range 3 {
+		sStall.ObserveClientThroughput(req.User.ID, req.Client, 1_200_000)
+		now = now.Add(clientSampleInterval)
+	}
+	resolve("preferred", "")
+	req.Client = vela
 	req.Client.Protocol = "plex"
 	resolve("preferred", "")
-	req.Client.Protocol = "vela"
+	req.Client = vela
 	now = now.Add(clientSampleLifetime)
+	for range 3 {
+		sStall.ObserveClientThroughput(req.User.ID, vela, 1_200_000)
+		now = now.Add(clientSampleInterval)
+	}
 	resolve("preferred", "")
 }
 

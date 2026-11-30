@@ -8,9 +8,10 @@ func ValidClientThroughput(bps float64) bool {
 }
 
 // ClientDeliveryEstimator keeps last-mile measurements separate from provider
-// reads. Its budget is advisory and zero until there is fresh corroboration.
+// reads. Its advisory budget requires fresh samples and a recent device stall.
 type ClientDeliveryEstimator interface {
 	ObserveClientThroughput(viewerID int64, caps ClientCaps, bps float64)
+	ObserveClientStall(viewerID int64, caps ClientCaps)
 	ClientDeliveryBudgetKbps(viewerID int64, caps ClientCaps) int
 }
 

@@ -829,8 +829,9 @@ func hashOnly(hashes []string) []core.Release {
 	return out
 }
 
-// RecentSourceThroughput returns the best eligible account's capacity in bytes
-// per second. An eligible account with unknown capacity leaves selection unrestricted.
+// RecentSourceThroughput returns the best eligible account's configured or
+// observed rate in bytes per second for ranking. An unknown account rate
+// leaves the estimate unknown.
 func (x *Indexer) RecentSourceThroughput(r core.Release) float64 {
 	if x.svc == nil || r.Protocol != core.ProtocolTorrent {
 		return 0

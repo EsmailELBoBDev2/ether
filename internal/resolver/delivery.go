@@ -172,7 +172,7 @@ func mbps(bitsPerSecond float64) string {
 }
 
 // ChannelSourceAllowed applies the hard channel source envelope first.
-// Measurements may reject a slow encode, never admit a heavier source.
+// Recent source stalls can reject an encode inside the envelope.
 func (s *Service) ChannelSourceAllowed(r core.Release, caps core.ClientCaps, title *core.Title) bool {
 	if caps.BroadcastBitrateKbps <= 0 {
 		return true
@@ -186,27 +186,12 @@ func (s *Service) ChannelSourceAllowed(r core.Release, caps core.ClientCaps, tit
 		return true
 	}
 	required := float64(r.Size) / title.Runtime.Seconds()
-	rate := float64(0)
-	if source, ok := s.indexer.(interface{ RecentSourceThroughput(core.Release) float64 }); ok {
-		rate = source.RecentSourceThroughput(r)
-	}
 	now := s.now()
 	s.delivery.mu.Lock()
 	e := s.delivery.samples[deliveryKey(r)]
 	s.delivery.mu.Unlock()
 	if e.stallRate > 0 && !e.stallAt.IsZero() && now.Sub(e.stallAt) <= 2*time.Minute {
-		if rate <= 0 || e.stallRate < rate {
-			rate = e.stallRate
-		}
-	}
-	if e.count >= 3 && !e.at.IsZero() && now.Sub(e.at) <= 2*time.Minute {
-		if rate <= 0 || e.rate < rate {
-			rate = e.rate
-		}
-	}
-	// Known slow delivery rejects even a small encode.
-	if rate > 0 {
-		return required <= rate*.75
+		return required <= e.stallRate*.75
 	}
 	return true
 }

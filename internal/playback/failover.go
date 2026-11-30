@@ -1726,7 +1726,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	maxSourceBps := fo.sourceBps * 0.8
 	maxOutputBps := maxSourceBps
 	if fo.down {
-		// Last-mile throughput can cap the encoder without constraining
+		// Stall-backed last-mile evidence can cap the encoder without constraining
 		// which replacement file the server can read.
 		if budget := float64(m.clientDeliveryBudget(s)) * (1000.0 / 8); budget > 0 && (maxOutputBps == 0 || budget < maxOutputBps) {
 			maxOutputBps = budget

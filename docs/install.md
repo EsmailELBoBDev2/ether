@@ -253,6 +253,27 @@ from support bundles.
 | `ETHER_SETUP_TOKEN` | Optional pinned first-run setup code. Generate one with `openssl rand -hex 16`. Ether generates a random code when this is unset. |
 | `ETHER_PUBLIC_URL` | The one public address of this instance, for example `https://alice.example.com:443`. Ether publishes only this URL to plex.tv and uses it for its own public links. See below. |
 
+### Default AI provider
+
+Operators can pre-configure a default OpenAI-compatible language model for new
+instances without locking the owner out of changing or disabling it:
+
+| Variable | Setting |
+| --- | --- |
+| `ETHER_AI_BASE_URL` | Base URL of an OpenAI-compatible endpoint (`http://` or `https://`). Required together with `ETHER_AI_MODEL`. |
+| `ETHER_AI_API_KEY` | Optional API key for the endpoint. Takes precedence over `ETHER_AI_API_KEY_FILE`. Leave unset if the endpoint authenticates via pod or host identity. |
+| `ETHER_AI_API_KEY_FILE` | Path to a file containing the API key (trimmed of surrounding whitespace). |
+| `ETHER_AI_MODEL` | Model name sent to the endpoint. Required together with `ETHER_AI_BASE_URL`. |
+
+When `ETHER_AI_BASE_URL` and `ETHER_AI_MODEL` are valid, Ether enables the
+default once for an instance whose AI settings have never been changed and shows
+it as **Built in** under **Integrations › Language model**. The URL, key and
+model stay out of `config.json`, and any key supplied through `ETHER_AI_API_KEY`
+or `ETHER_AI_API_KEY_FILE` is redacted from support bundles. If the owner later
+switches AI off, chooses another provider or clears the fields, Ether records
+that choice in its configuration so it persists across restarts and backup
+restores.
+
 The existing `ETHER_PORT` startup option saves the chosen listener port in
 `config.json`.
 

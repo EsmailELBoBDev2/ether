@@ -590,6 +590,7 @@ what you want to change:
 | Pick the poster source | **Metadata › Artwork** |
 | Trust a reverse proxy | **Apps › Overview › Away from home › Reverse proxy** (or `ETHER_TRUSTED_PROXIES`, which then replaces that list) |
 | Publish one public address from behind a proxy | Set `ETHER_PUBLIC_URL` (for example `https://alice.example.com:443`); **Apps › Overview › Away from home** then shows it read-only and Ether publishes only it to Plex |
+| Configure a language model | **Integrations › Language model** (shows **Built in** if supplied by `ETHER_AI_*` on an untouched instance; owner changes persist) |
 
 Activity history has one row per viewing. Opens of the same title by the
 same viewer and device within five minutes of each other (probes, a decision
@@ -1374,6 +1375,13 @@ The TheTVDB card under **Integrations › Catalogues** takes a TheTVDB API key.
 When the `ETHER_TVDB_API_KEY` environment variable sets the key, the card is on,
 its key field is read-only, and it can't be switched off from the console;
 unset the variable to manage the key there again.
+
+Under **Integrations › Language model**, Ether can start with a **Built in**
+language model when the host provides `ETHER_AI_BASE_URL` and `ETHER_AI_MODEL`
+(and optionally `ETHER_AI_API_KEY` or `ETHER_AI_API_KEY_FILE`) on an untouched
+instance. You remain in control: turning the language model off, choosing your
+own provider or clearing the settings overrides the default and persists across
+restarts and backup restores.
 
 ## Add a title by hand
 

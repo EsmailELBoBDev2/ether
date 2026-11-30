@@ -66,14 +66,14 @@ func (c *Catalog) AiredEpisodeTallies(ctx context.Context, userID int64, shows [
 		// Drive both lookups from the selected shows' episodes instead of
 		// scanning the catalogue to find rows in the materialized scope.
 		rows, err := c.db.QueryContext(ctx, scope+`SELECT e.show_key,e.season,CAST(0 AS BIGINT),COUNT(*),COUNT(w.rating_key)
- FROM scoped_episodes e CROSS JOIN catalog_titles t ON t.key=e.key
+ FROM scoped_episodes e CROSS JOIN catalog_titles t
  LEFT JOIN state_watch w ON w.user_id=? AND w.rating_key=e.key AND w.view_count>0
- WHERE t.adult=0 AND `+scopedAired+` AND `+scopedAired+counted+`
+ WHERE t.key=e.key AND t.adult=0 AND `+scopedAired+` AND `+scopedAired+counted+`
  GROUP BY e.show_key,e.season
  UNION ALL
  SELECT e.show_key,e.season,e.key,1,0
- FROM scoped_episodes e CROSS JOIN catalog_titles t ON t.key=e.key
- WHERE t.adult=0 AND `+scopedAired+` AND (`+scopedAirAfter+listed+`)`, args...)
+ FROM scoped_episodes e CROSS JOIN catalog_titles t
+ WHERE t.key=e.key AND t.adult=0 AND `+scopedAired+` AND (`+scopedAirAfter+listed+`)`, args...)
 		if err != nil {
 			return nil, err
 		}

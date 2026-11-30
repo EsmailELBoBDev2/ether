@@ -78,12 +78,14 @@ func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []co
 				continue
 			}
 			q, a := personCreditKeysSQL(p, types, limit)
-			join := ""
+			join, where := "", ""
 			if withTitles {
-				join = ` CROSS JOIN catalog_titles t ON t.key=k.key`
+				join = ` CROSS JOIN catalog_titles t`
+				where = ` AND t.key=k.key`
 			}
 			parts = append(parts, `SELECT `+cols+`CAST(? AS BIGINT) AS person, k.key AS credit_key, k.popularity AS credit_popularity, cr.kind AS kind, cr.name AS name, cr.role AS role, cr.thumb AS thumb, cr.provider_id AS provider_id, COALESCE(pp.imdb,'') AS imdb, cr.ord AS ord
-		FROM (`+q+`) AS k CROSS JOIN catalog_credits cr ON cr.person_tmdb=? AND cr.key=k.key LEFT JOIN catalog_people pp ON pp.person_tmdb=cr.person_tmdb`+join)
+		FROM (`+q+`) AS k CROSS JOIN catalog_credits cr LEFT JOIN catalog_people pp ON pp.person_tmdb=cr.person_tmdb`+join+`
+		WHERE cr.person_tmdb=? AND cr.key=k.key`+where)
 			args = append(append(append(args, p), a...), p)
 		}
 		if len(parts) == 0 {

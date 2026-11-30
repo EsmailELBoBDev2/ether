@@ -6,7 +6,6 @@ import (
 	"errors"
 	"maps"
 	"math"
-	"math/bits"
 	"slices"
 	"sort"
 	"strings"
@@ -1001,31 +1000,24 @@ func (ix *titleIndex) candidates(q searchQuery, into map[uint32]struct{}) map[ui
 	if len(into) >= searchMaxCandidates {
 		return into
 	}
-	nw := (len(ix.keys) + 63) / 64
-	literal := make([][]uint64, 0, len(q.words))
-	fuzzy := make([][]uint64, 0, len(q.words))
-	var optionalLit, optionalFuzzy [][]uint64
+	var literal, fuzzy []searchPostingGroup
+	var optionalLit, optionalFuzzy []searchPostingGroup
 	anyFuzzy := false
 	for i, w := range q.words {
 		last := i == len(q.words)-1
-		lit := make([]uint64, nw)
-		ix.orWord(lit, w, last)
+		lit := ix.wordPostings(w, last)
 		fz := lit
 		if d := q.spell(w); d > 0 {
-			fz = make([]uint64, nw)
-			copy(fz, lit)
 			near := searchNearPerWord
 			if q.relaxed {
 				near = searchRelaxedNear
 			}
 			for _, m := range ix.lx.near(w, d, near) {
-				ix.orPostings(fz, m.idx)
+				fz = append(fz, ix.wordPosting(m.idx))
 				anyFuzzy = true
 			}
 		}
 		if (isSearchFiller(w) && len(q.words) > 1) || (last && q.relaxed && len(literal) > 0) {
-			// A relaxed query's last word may be a typo no correction
-			// reaches ("lsit"): the other words find the candidates.
 			optionalLit, optionalFuzzy = append(optionalLit, lit), append(optionalFuzzy, fz)
 			continue
 		}
@@ -1034,28 +1026,9 @@ func (ix *titleIndex) candidates(q searchQuery, into map[uint32]struct{}) map[ui
 	if len(literal) == 0 {
 		literal, fuzzy = optionalLit, optionalFuzzy
 	}
-	collect := func(sets [][]uint64) {
-		if len(sets) == 0 {
-			return
-		}
-		for wi := range nw {
-			word := sets[0][wi]
-			for _, s := range sets[1:] {
-				word &= s[wi]
-			}
-			for word != 0 {
-				if len(into) >= searchMaxCandidates {
-					return
-				}
-				b := bits.TrailingZeros64(word)
-				word &^= 1 << b
-				into[uint32(wi*64+b)] = struct{}{}
-			}
-		}
-	}
-	collect(literal)
+	collectSearchPostings(literal, into)
 	if anyFuzzy {
-		collect(fuzzy)
+		collectSearchPostings(fuzzy, into)
 	}
 	return into
 }
@@ -1098,7 +1071,7 @@ func (ix *titleIndex) joinPrefix(prefix string, into map[uint32]struct{}) {
 		hi++
 	}
 	if hi-lo == searchPrefixScan {
-		for e := lo; e < n && ix.join(e) == prefix; e++ {
+		for e := lo; e < n && len(into) < searchMaxCandidates && ix.join(e) == prefix; e++ {
 			into[ix.joinTitle[e]] = struct{}{}
 		}
 		return
@@ -1108,31 +1081,28 @@ func (ix *titleIndex) joinPrefix(prefix string, into map[uint32]struct{}) {
 	}
 }
 
-// orWord sets the titles holding word w (as a prefix too, for the query's
-// last word) in set.
-func (ix *titleIndex) orWord(set []uint64, w string, prefix bool) {
+// wordPostings lists the exact word's postings or the bounded vocabulary
+// range that can complete the last word.
+func (ix *titleIndex) wordPostings(w string, prefix bool) searchPostingGroup {
 	if !prefix {
 		if i := ix.lx.find(w); i >= 0 {
-			ix.orPostings(set, i)
+			return searchPostingGroup{ix.wordPosting(i)}
 		}
-		return
+		return nil
 	}
+	var group searchPostingGroup
 	n := ix.lx.size()
 	i := sort.Search(n, func(i int) bool { return ix.lx.key(i) >= w })
 	for read := 0; i < n && read < searchPrefixWords && strings.HasPrefix(ix.lx.key(i), w); i, read = i+1, read+1 {
-		ix.orPostings(set, i)
+		group = append(group, ix.wordPosting(i))
 	}
+	return group
 }
 
-func (ix *titleIndex) orPostings(set []uint64, word int) {
-	for _, t := range ix.posts[ix.postAt[word]:ix.postAt[word+1]] {
-		set[t/64] |= 1 << (t % 64)
-	}
+func (ix *titleIndex) wordPosting(word int) []uint32 {
+	return ix.posts[ix.postAt[word]:ix.postAt[word+1]]
 }
 
-// scoreTitle is the best score of q against any of title t's names. The
-// title's own name counts in full; other names slightly less, so a title
-// found by its alternative name ranks after one found by its own.
 func (ix *titleIndex) scoreTitle(q searchQuery, t uint32, scratch *[]int) float64 {
 	best := 0.0
 	for n := ix.nameAt[t]; n < ix.nameAt[t+1]; n++ {

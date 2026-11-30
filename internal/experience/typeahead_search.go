@@ -17,7 +17,7 @@ func (s *Service) SearchTypeAhead(ctx context.Context, v *core.Viewer, d core.De
 	offset, limit := max(q.Offset, 0), q.Limit
 	// A generation owns one bounded rank window. Persist only the keys
 	// outside this call, so later pages cannot be reordered by new imports.
-	q.Offset, q.Limit = 0, 100
+	q.Offset, q.Limit = 0, 4*frontend.TypeAheadMaxCards
 	ctx = core.WithSearchSummaryFacts(core.WithSearchLocalOnly(ctx))
 	ctx = core.WithCatalogViewer(core.WithExplicitSearch(s.NoProviderWait(ctx)), v)
 	var offers *core.SearchOffers

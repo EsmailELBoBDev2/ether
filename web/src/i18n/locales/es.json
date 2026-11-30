@@ -4057,7 +4057,6 @@
   "m_0b6d39c093a15c": "El servidor rechazó su token. Edita el servidor y pega un token nuevo.",
   "m_0b6e0cfd55b64c": "Cambiar vídeo",
   "m_0b6e7f08fa07b8": "Añade, reemplaza o elimina cabeceras además de la identidad seleccionada. Los valores sensibles se cifran en reposo y se ocultan en las vistas previas.",
-  "m_0b6eda483b2023": "Tus cambios en el límite de retroceso no se han guardado.",
   "m_0b7040c707f838": "Populares: Ciencia ficción",
   "m_0b7138711862cd": "Tasa de bits media",
   "m_0b725108f96a25": "Instalada",
@@ -7510,6 +7509,7 @@
     "one": "Clasificación omitida una vez",
     "other": "Clasificación omitida {count} veces"
   },
+  "m_1519486ecd0a5d": "Ofrecer TV en directo a las aplicaciones",
   "m_1519dfb51db68c": "Canales de TV en directo",
   "m_151a34a47bcede": "Búsquedas diarias en indexers, con y sin resultados",
   "m_151a6b257030f0": "El logotipo textual debe ocupar 512 KB como máximo.",

@@ -3963,7 +3963,6 @@
   "m_0b6d39c093a15c": "Der Server hat sein Token abgelehnt. Bearbeite den Server und füge ein neues Token ein.",
   "m_0b6e0cfd55b64c": "Video ersetzen",
   "m_0b6e7f08fa07b8": "Header zusätzlich zur gewählten Identität hinzufügen, ersetzen oder entfernen. Sensible Header-Werte werden verschlüsselt gespeichert und in Vorschauen maskiert.",
-  "m_0b6eda483b2023": "Deine Änderungen am Zurückspul-Limit wurden nicht gespeichert.",
   "m_0b7040c707f838": "Beliebt: Science-Fiction",
   "m_0b7138711862cd": "Durchschnittliche Bitrate",
   "m_0b725108f96a25": "Installiert",
@@ -7332,6 +7331,7 @@
     "one": "Ranking einmal ausgelassen",
     "other": "Ranking {count}-mal ausgelassen"
   },
+  "m_1519486ecd0a5d": "Live-TV für Apps anbieten",
   "m_1519dfb51db68c": "Live-TV-Kanäle",
   "m_151a34a47bcede": "Indexer-Suchen pro Tag, mit und ohne Ergebnisse",
   "m_151a6b257030f0": "Die Wortmarke darf höchstens 512 KB groß sein.",

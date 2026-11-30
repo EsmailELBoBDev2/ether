@@ -39,6 +39,7 @@ type LiveChannelSelection interface {
 
 type LiveChannelRevision struct {
 	Policy, Lineup int64
+	Hidden         bool
 }
 
 // LiveChannel contains public metadata, never provider URLs or credentials.

@@ -3963,7 +3963,6 @@
   "m_0b6d39c093a15c": "Serveren afviste sit token. Rediger serveren, og indsæt et nyt token.",
   "m_0b6e0cfd55b64c": "Udskift video",
   "m_0b6e7f08fa07b8": "Tilføj, erstat eller fjern headere oven på den valgte identitet. Følsomme værdier krypteres i hvile og maskeres i forhåndsvisninger.",
-  "m_0b6eda483b2023": "Dine ændringer af grænsen for tilbagespoling er ikke gemt.",
   "m_0b7040c707f838": "Populære: Science fiction",
   "m_0b7138711862cd": "Gennemsnitlig bitrate",
   "m_0b725108f96a25": "Installeret",
@@ -7332,6 +7331,7 @@
     "one": "Rangering udeladt én gang",
     "other": "Rangering udeladt {count} gange"
   },
+  "m_1519486ecd0a5d": "Tilbyd live-tv til apps",
   "m_1519dfb51db68c": "Live-tv-kanaler",
   "m_151a34a47bcede": "Indexer-søgninger pr. dag, med og uden resultater",
   "m_151a6b257030f0": "Ordlogoet må højst fylde 512 KB.",

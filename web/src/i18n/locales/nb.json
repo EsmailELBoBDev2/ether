@@ -3963,7 +3963,6 @@
   "m_0b6d39c093a15c": "Serveren avviste tokenet sitt. Rediger serveren og lim inn et nytt token.",
   "m_0b6e0cfd55b64c": "Bytt video",
   "m_0b6e7f08fa07b8": "Legg til, erstatt eller fjern headere oppå valgt identitet. Sensitive verdier krypteres i hvile og maskeres i forhåndsvisninger.",
-  "m_0b6eda483b2023": "Endringene i grensen for tilbakespoling er ikke lagret.",
   "m_0b7040c707f838": "Populære: Science fiction",
   "m_0b7138711862cd": "Gjennomsnittlig bitrate",
   "m_0b725108f96a25": "Installert",
@@ -7332,6 +7331,7 @@
     "one": "Rangering utelatt én gang",
     "other": "Rangering utelatt {count} ganger"
   },
+  "m_1519486ecd0a5d": "Tilby direkte-TV til apper",
   "m_1519dfb51db68c": "Direkte-TV-kanaler",
   "m_151a34a47bcede": "Indekserersøk per dag, med og uten resultater",
   "m_151a6b257030f0": "Ordmerket må være 512 KB eller mindre.",

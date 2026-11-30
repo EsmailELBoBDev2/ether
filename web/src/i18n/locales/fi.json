@@ -3963,7 +3963,6 @@
   "m_0b6d39c093a15c": "Palvelin hylkäsi tokeninsa. Muokkaa palvelinta ja liitä uusi token.",
   "m_0b6e0cfd55b64c": "Vaihda video",
   "m_0b6e7f08fa07b8": "Lisää, korvaa tai poista otsakkeita valitun identiteetin lisäksi. Arkaluontoiset arvot salataan levossa ja peitetään esikatseluissa.",
-  "m_0b6eda483b2023": "Taaksepäinkelauksen rajan muutoksia ei ole tallennettu.",
   "m_0b7040c707f838": "Suositut: Tieteiselokuva",
   "m_0b7138711862cd": "Keskimääräinen bittinopeus",
   "m_0b725108f96a25": "Asennettu",
@@ -7332,6 +7331,7 @@
     "one": "Järjestys ohitettu kerran",
     "other": "Järjestys ohitettu {count} kertaa"
   },
+  "m_1519486ecd0a5d": "Tarjoa suora TV-lähetys sovelluksille",
   "m_1519dfb51db68c": "Suorat TV-kanavat",
   "m_151a34a47bcede": "Indeksoijahaut päivittäin, tuloksin ja ilman",
   "m_151a6b257030f0": "Sanalogo saa olla enintään 512 kt.",

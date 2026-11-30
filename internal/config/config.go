@@ -917,7 +917,8 @@ type LiveTVScreens struct {
 }
 
 type LiveTV struct {
-	TimeshiftMinutes *int `json:"timeshiftMinutes,omitempty"` // nil uses 60; zero keeps only the live window
+	OfferToApps      *bool `json:"offerToApps,omitempty"`      // nil offers Live TV by default
+	TimeshiftMinutes *int  `json:"timeshiftMinutes,omitempty"` // nil uses 60; zero keeps only the live window
 	// LatencyProfile is the owner preference for every Live TV client.
 	LatencyProfile string `json:"latencyProfile,omitempty"`
 
@@ -946,6 +947,11 @@ const (
 	DefaultTimeshiftMinutes = 60
 	MaxTimeshiftMinutes     = 240
 )
+
+// AppsOffered reports whether apps may discover and use Live TV.
+func (c LiveTV) AppsOffered() bool {
+	return c.OfferToApps == nil || *c.OfferToApps
+}
 
 // EffectiveTimeshiftMinutes applies the default and the supported range.
 func (c LiveTV) EffectiveTimeshiftMinutes() int {

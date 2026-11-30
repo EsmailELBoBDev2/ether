@@ -48,23 +48,27 @@ type Service struct {
 
 	pluginStreamClient *http.Client
 
-	ownerGroupsMu        sync.Mutex
-	ownerGroupWriteMu    sync.Mutex
-	ownerGroupsIndex     *ownerGroupIndex
-	ownerGroupsIndexRev  int64
-	ownerGroupChoices    []OwnerGroupChoice
-	ownerGroupChoicesRev int64
-	inputMergeMu         sync.Mutex
-	inputMergeIdx        *inputMergeIndex
-	inputMergeRev        int64
-	loginPool            loginPool
-	closeOnce            sync.Once
-	lifetimeStop         chan struct{}
-	lifetimeDone         chan struct{}
-	lifetimeWake         chan struct{}
-	hasChannels          atomic.Bool
-	lifecycleMu          sync.Mutex
-	running              bool
+	ownerGroupsMu          sync.Mutex
+	ownerGroupWriteMu      sync.Mutex
+	ownerGroupsIndex       *ownerGroupIndex
+	ownerGroupsIndexRev    int64
+	ownerGroupChoices      []OwnerGroupChoice
+	ownerGroupChoicesRev   int64
+	inputMergeMu           sync.Mutex
+	inputMergeIdx          *inputMergeIndex
+	inputMergeRev          int64
+	loginPool              loginPool
+	closeOnce              sync.Once
+	appAvailability        appAvailabilityCache
+	appAvailabilityContext context.Context
+	appAvailabilityCancel  context.CancelFunc
+	appAvailabilityDone    chan struct{}
+	lifetimeStop           chan struct{}
+	lifetimeDone           chan struct{}
+	lifetimeWake           chan struct{}
+	hasChannels            atomic.Bool
+	lifecycleMu            sync.Mutex
+	running                bool
 
 	readinessWake         chan struct{}
 	readiness             map[string]channelReadiness
@@ -228,6 +232,10 @@ func New(o Options) (*Service, error) {
 	s.sweepWake = make(chan struct{}, 1)
 	s.broadcasts.onAcquire = s.wakeMaintenance
 	s.virtualGuide.wake = make(chan struct{}, 1)
+	s.appAvailability = appAvailabilityCache{entries: make(map[appAudience]*appAvailabilityEntry), work: make(chan func(), 32)}
+	s.appAvailabilityContext, s.appAvailabilityCancel = context.WithCancel(context.Background())
+	s.appAvailabilityDone = make(chan struct{})
+	go s.runAppAvailability()
 	s.lifetimeStop = make(chan struct{})
 	s.lifetimeDone = make(chan struct{})
 	s.lifetimeWake = make(chan struct{}, 1)
@@ -390,6 +398,8 @@ func (s *Service) Close() error {
 		s.searchMu.Lock()
 		s.searchClosed = true
 		s.searchMu.Unlock()
+		s.appAvailabilityCancel()
+		<-s.appAvailabilityDone
 		close(s.lifetimeStop)
 		<-s.lifetimeDone
 		s.cancel()

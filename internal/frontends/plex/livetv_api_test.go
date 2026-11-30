@@ -407,6 +407,10 @@ func TestLiveTVProviderRequiresAccessibleEnabledChannel(t *testing.T) {
 	if !visible(ownerToken) || visible(friendToken) {
 		t.Fatal("private channel advertised to an ungranted viewer")
 	}
+	dvrs := f.request(t, "GET", "/livetv/dvrs", map[string]string{"Accept": "application/json", "X-Plex-Token": friendToken})
+	if dvrs.Code != http.StatusOK || decodeJSON(t, dvrs)["size"] != float64(0) {
+		t.Fatalf("viewer without a visible channel should see an empty DVR list: %d %s", dvrs.Code, dvrs.Body)
+	}
 	if err := service.SetChannelViewers(ctx, channel.ID, livetv.ChannelViewers{Allow: []int64{friendUser.ID}}); err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +429,7 @@ func TestLiveTVProviderRequiresAccessibleEnabledChannel(t *testing.T) {
 	if visible(ownerToken) || visible(friendToken) {
 		t.Fatal("empty lineup advertised Live TV")
 	}
-	dvrs := f.request(t, "GET", "/livetv/dvrs", map[string]string{"Accept": "application/json"})
+	dvrs = f.request(t, "GET", "/livetv/dvrs", map[string]string{"Accept": "application/json"})
 	if dvrs.Code != http.StatusOK || decodeJSON(t, dvrs)["size"].(float64) != 0 {
 		t.Fatalf("last deletion left a DVR: %d %s", dvrs.Code, dvrs.Body.String())
 	}

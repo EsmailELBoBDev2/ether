@@ -3963,7 +3963,6 @@
   "m_0b6d39c093a15c": "De server weigerde zijn token. Bewerk de server en plak een nieuw token.",
   "m_0b6e0cfd55b64c": "Video vervangen",
   "m_0b6e7f08fa07b8": "Voeg headers toe, vervang ze of verwijder ze boven op de gekozen identiteit. Gevoelige waarden worden versleuteld opgeslagen en gemaskeerd in voorbeelden.",
-  "m_0b6eda483b2023": "Je wijzigingen aan de terugspoellimiet zijn niet opgeslagen.",
   "m_0b7040c707f838": "Populair: Sciencefiction",
   "m_0b7138711862cd": "Gemiddelde bitrate",
   "m_0b725108f96a25": "Geïnstalleerd",
@@ -7332,6 +7331,7 @@
     "one": "Rangschikking één keer overgeslagen",
     "other": "Rangschikking {count} keer overgeslagen"
   },
+  "m_1519486ecd0a5d": "Live-tv aanbieden aan apps",
   "m_1519dfb51db68c": "Live-tv-zenders",
   "m_151a34a47bcede": "Indexerzoekopdrachten per dag, met en zonder resultaten",
   "m_151a6b257030f0": "Het woordmerk mag maximaal 512 KB groot zijn.",

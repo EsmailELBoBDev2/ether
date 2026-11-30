@@ -4153,7 +4153,6 @@
   "m_0b6d39c093a15c": "Serwer odrzucił swój token. Edytuj serwer i wklej nowy token.",
   "m_0b6e0cfd55b64c": "Zmień wideo",
   "m_0b6e7f08fa07b8": "Dodawaj, zastępuj lub usuwaj nagłówki ponad wybraną tożsamością. Wrażliwe wartości są szyfrowane w spoczynku i maskowane w podglądach.",
-  "m_0b6eda483b2023": "Zmiany limitu przewijania nie zostały zapisane.",
   "m_0b7040c707f838": "Popularne: Science fiction",
   "m_0b7138711862cd": "Średnia przepływność",
   "m_0b725108f96a25": "Zainstalowano",
@@ -7690,6 +7689,7 @@
     "one": "Ranking pominięty raz",
     "other": "Ranking pominięty {count} razy"
   },
+  "m_1519486ecd0a5d": "Udostępniaj telewizję na żywo w aplikacjach",
   "m_1519dfb51db68c": "Kanały telewizji na żywo",
   "m_151a34a47bcede": "Wyszukiwania w indekserach dziennie, z wynikami i bez",
   "m_151a6b257030f0": "Logo tekstowe może mieć maksymalnie 512 KB.",

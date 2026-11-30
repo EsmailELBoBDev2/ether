@@ -3963,7 +3963,6 @@
   "m_0b6d39c093a15c": "Servern nekade sin token. Redigera servern och klistra in en ny token.",
   "m_0b6e0cfd55b64c": "Byt video",
   "m_0b6e7f08fa07b8": "Lägg till, ersätt eller ta bort headrar utöver vald identitet. Känsliga värden krypteras i vila och maskeras i förhandsvisningar.",
-  "m_0b6eda483b2023": "Dina ändringar av gränsen för tillbakaspolning har inte sparats.",
   "m_0b7040c707f838": "Populära: Science fiction",
   "m_0b7138711862cd": "Genomsnittlig bithastighet",
   "m_0b725108f96a25": "Installerad",
@@ -7332,6 +7331,7 @@
     "one": "Rankning utelämnad en gång",
     "other": "Rankning utelämnad {count} gånger"
   },
+  "m_1519486ecd0a5d": "Erbjud live-tv till appar",
   "m_1519dfb51db68c": "Live-tv-kanaler",
   "m_151a34a47bcede": "Indexerarsökningar per dag, med och utan resultat",
   "m_151a6b257030f0": "Ordmärket får vara högst 512 KB.",

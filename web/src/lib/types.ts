@@ -572,6 +572,7 @@ export interface EtherConfig {
   };
   liveTV?: {
     timeshiftMinutes?: number;
+    offerToApps?: boolean;
     latencyProfile?: "auto" | "low" | "stable";
     logoIndexUrl?: string;
     healthSweepMinutes?: number;

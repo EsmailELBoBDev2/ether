@@ -163,7 +163,8 @@ func (s *Server) registerLiveTVRoutes(r chi.Router) {
 	get("/media/grabbers/operations/{operation}", s.handleLiveOperation)
 	r.Delete("/media/grabbers/operations/{operation}", guard(s.handleLiveOperationStop))
 	listDVRs := func(w http.ResponseWriter, r *http.Request) {
-		if s.svc().liveTV == nil || !s.svc().liveTV.Enabled() {
+		if live := s.svc().liveTV; live == nil || !live.Enabled() ||
+			(s.identity().MyPlexSubscription && !live.VisibleTo(r.Context(), FromContext(r.Context()).User)) {
 			s.write(w, r, &liveContainer{Size: 0, Identifier: frontend.LiveTVProvider, DVR: []liveDVR{}})
 			return
 		}

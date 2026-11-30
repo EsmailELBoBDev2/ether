@@ -14,12 +14,14 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/plextv"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type testRemoteLogo struct{}
@@ -72,6 +74,13 @@ func TestFrontendLiveTVUsesViewerPolicy(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].ID != c.ID {
 		t.Fatal(rows, err)
 	}
+	if facade.VisibleTo(ctx, viewer) || !facade.VisibleTo(ctx, owner) {
+		t.Fatal("Live TV advertised contrary to viewer policy")
+	}
+	cacheCtx, stats := store.WithQueryStats(ctx)
+	if !facade.VisibleTo(cacheCtx, owner) || stats.Queries() != 1 {
+		t.Fatalf("warm Live TV availability should read one revision row, got %d queries", stats.Queries())
+	}
 	if _, err := facade.ResolveChannelGUID(ctx, owner, channelGUID); err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +122,12 @@ func TestFrontendLiveTVUsesViewerPolicy(t *testing.T) {
 	}
 	if _, err := facade.Channels(ctx, nil); !errors.Is(err, core.ErrUnauthorized) {
 		t.Fatal(err)
+	}
+	if err := a.livetv.SetChannelViewers(ctx, c.ID, livetv.ChannelViewers{Allow: []int64{viewerID}}); err != nil {
+		t.Fatal(err)
+	}
+	if !facade.VisibleTo(ctx, viewer) {
+		t.Fatal("cached denial outlived the viewer policy change")
 	}
 }
 
@@ -303,6 +318,9 @@ func TestFrontendLiveTVHonoursPerAppVisibility(t *testing.T) {
 			want = 0
 		}
 		facade := surfaceLiveTV{app: a, surface: app}
+		if got := facade.VisibleTo(ctx, owner); got != (want == 1) {
+			t.Fatalf("%q availability: %v", app, got)
+		}
 		if rows, err := facade.Channels(ctx, owner); err != nil || len(rows) != want {
 			t.Fatalf("%q lineup: %v %v", app, rows, err)
 		}
@@ -318,6 +336,27 @@ func TestFrontendLiveTVHonoursPerAppVisibility(t *testing.T) {
 		if rows, err := (liveForApp{svc: a.livetv, app: app}).AllowedChannels(ctx, owner); err != nil || len(rows) != want {
 			t.Fatalf("%q Home rows: %v %v", app, rows, err)
 		}
+	}
+	facade := surfaceLiveTV{app: a, surface: "vela"}
+	for _, offer := range []bool{false, true} {
+		if err := a.cfg.Update(func(cfg *config.Config) error {
+			cfg.LiveTV.OfferToApps = &offer
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := facade.VisibleTo(ctx, owner); got != offer {
+			t.Fatalf("offer %v: availability %v", offer, got)
+		}
+		if rows, err := facade.Channels(ctx, owner); err != nil || (len(rows) != 0) != offer {
+			t.Fatalf("offer %v: lineup %v, %v", offer, rows, err)
+		}
+	}
+	if err := a.livetv.DeleteChannel(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if facade.VisibleTo(ctx, owner) {
+		t.Fatal("deleted channel remained advertised")
 	}
 }
 

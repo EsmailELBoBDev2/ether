@@ -4057,7 +4057,6 @@
   "m_0b6d39c093a15c": "Le serveur a refusé son jeton. Modifiez le serveur et collez un nouveau jeton.",
   "m_0b6e0cfd55b64c": "Remplacer la vidéo",
   "m_0b6e7f08fa07b8": "Ajoutez, remplacez ou supprimez des en-têtes en plus de l’identité sélectionnée. Les valeurs sensibles sont chiffrées au repos et masquées dans les aperçus.",
-  "m_0b6eda483b2023": "Vos modifications de la limite de retour en arrière n'ont pas été enregistrées.",
   "m_0b7040c707f838": "Populaires: Science-fiction",
   "m_0b7138711862cd": "Débit moyen",
   "m_0b725108f96a25": "Installée",
@@ -7510,6 +7509,7 @@
     "one": "Classement ignoré une fois",
     "other": "Classement ignoré {count} fois"
   },
+  "m_1519486ecd0a5d": "Proposer la TV en direct aux applications",
   "m_1519dfb51db68c": "Chaînes TV en direct",
   "m_151a34a47bcede": "Recherches d’indexeurs par jour, avec et sans résultat",
   "m_151a6b257030f0": "Le logotype doit faire 512 Ko maximum.",

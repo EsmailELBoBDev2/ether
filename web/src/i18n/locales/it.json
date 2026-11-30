@@ -4057,7 +4057,6 @@
   "m_0b6d39c093a15c": "Il server ha rifiutato il suo token. Modifica il server e incolla un nuovo token.",
   "m_0b6e0cfd55b64c": "Sostituisci video",
   "m_0b6e7f08fa07b8": "Aggiungi, sostituisci o rimuovi intestazioni oltre all’identità selezionata. I valori sensibili sono cifrati a riposo e mascherati nelle anteprime.",
-  "m_0b6eda483b2023": "Le modifiche al limite di riavvolgimento non sono state salvate.",
   "m_0b7040c707f838": "Popolari: Fantascienza",
   "m_0b7138711862cd": "Bitrate medio",
   "m_0b725108f96a25": "Installato",
@@ -7510,6 +7509,7 @@
     "one": "Classificazione saltata una volta",
     "other": "Classificazione saltata {count} volte"
   },
+  "m_1519486ecd0a5d": "Offri la TV in diretta alle app",
   "m_1519dfb51db68c": "Canali TV in diretta",
   "m_151a34a47bcede": "Ricerche negli indexer al giorno, con e senza risultati",
   "m_151a6b257030f0": "Il logo testuale deve essere di massimo 512 KB.",

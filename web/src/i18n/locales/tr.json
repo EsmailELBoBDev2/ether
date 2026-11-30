@@ -3963,7 +3963,6 @@
   "m_0b6d39c093a15c": "Sunucu belirtecini reddetti. Sunucuyu düzenleyip yeni bir belirteç yapıştırın.",
   "m_0b6e0cfd55b64c": "Videoyu değiştir",
   "m_0b6e7f08fa07b8": "Seçilen kimliğin üzerine üstbilgi ekleyin, değiştirin veya kaldırın. Hassas üstbilgi değerleri saklanırken şifrelenir ve önizlemelerde maskelenir.",
-  "m_0b6eda483b2023": "Geri sarma sınırındaki değişiklikleriniz kaydedilmedi.",
   "m_0b7040c707f838": "Popüler: Bilim kurgu",
   "m_0b7138711862cd": "Ortalama bit hızı",
   "m_0b725108f96a25": "Yüklü",
@@ -7323,6 +7322,7 @@
     "one": "Sıralama bir kez atlandı",
     "other": "Sıralama {count} kez atlandı"
   },
+  "m_1519486ecd0a5d": "Uygulamalara Canlı TV sun",
   "m_1519dfb51db68c": "Canlı TV kanalları",
   "m_151a34a47bcede": "Günlük dizinleyici aramaları, sonuçlu ve sonuçsuz",
   "m_151a6b257030f0": "Yazı logosu en fazla 512 KB olmalıdır.",

@@ -36,32 +36,9 @@ func detectMenus(r io.ReaderAt, files []File, ig bool) Menus {
 		}
 	}
 	if index != nil {
-		m := Menus{Format: "bluray"}
-		var header [12]byte
-		if _, err := index.ReadAt(r, header[:], 0); err != nil || string(header[:4]) != "INDX" {
-			return m
-		}
-		offset := int64(binary.BigEndian.Uint32(header[8:12]))
-		var objects [30]byte
-		if offset < 40 {
-			return m
-		}
-		if _, err := index.ReadAt(r, objects[:], offset); err != nil || binary.BigEndian.Uint32(objects[:4]) < 26 {
-			return m
-		}
-		engine := func(entry []byte) disc.DiscFormat {
-			switch entry[0] >> 6 {
-			case 1:
-				if ig && binary.BigEndian.Uint16(entry[6:8]) != 0xffff {
-					return disc.HDMV
-				}
-			case 2:
-				return disc.BDJ
-			}
-			return ""
-		}
-		m.FirstPlay, m.TopMenu = engine(objects[4:16]), engine(objects[16:28])
-		return m
+		return DetectBluRayMenus(func(buf []byte, off int64) (int, error) {
+			return index.ReadAt(r, buf, off)
+		}, ig)
 	}
 	if dvd {
 		return Menus{Format: "dvd", FirstPlay: disc.DVD, TopMenu: disc.DVD}
@@ -69,8 +46,45 @@ func detectMenus(r io.ReaderAt, files []File, ig bool) Menus {
 	return Menus{}
 }
 
+// DetectBluRayMenus reads only the index header and its two entry points.
+// ig is the presence of interactive graphics in the analysed playlist tables.
+func DetectBluRayMenus(read func([]byte, int64) (int, error), ig bool) Menus {
+	m := Menus{Format: "bluray"}
+	var header [12]byte
+	if n, err := read(header[:], 0); err != nil || n != len(header) || string(header[:4]) != "INDX" {
+		return m
+	}
+	offset := int64(binary.BigEndian.Uint32(header[8:12]))
+	var objects [30]byte
+	if offset < 40 {
+		return m
+	}
+	if n, err := read(objects[:], offset); err != nil || n != len(objects) || binary.BigEndian.Uint32(objects[:4]) < 26 {
+		return m
+	}
+	engine := func(entry []byte) disc.DiscFormat {
+		switch entry[0] >> 6 {
+		case 1:
+			if ig && binary.BigEndian.Uint16(entry[6:8]) != 0xffff {
+				return disc.HDMV
+			}
+		case 2:
+			return disc.BDJ
+		}
+		return ""
+	}
+	m.FirstPlay, m.TopMenu = engine(objects[4:16]), engine(objects[16:28])
+	if m.FirstPlay == "" && objects[4]>>6 == 1 && binary.BigEndian.Uint16(objects[10:12]) == 0xffff {
+		m.FirstPlay = m.TopMenu
+	}
+	return m
+}
+
 // ReadAt addresses a member by its file-relative offset.
 func (f File) ReadAt(image io.ReaderAt, data []byte, off int64) (int, error) {
+	if len(data) == 0 {
+		return 0, nil
+	}
 	if off < 0 {
 		return 0, io.EOF
 	}

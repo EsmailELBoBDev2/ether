@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/disc"
+	discapi "github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/iso/isotest"
 )
 
@@ -19,45 +19,67 @@ func TestDiscSourceDVDCellAcrossVOBs(t *testing.T) {
 		{Path: "VIDEO_TS/VTS_01_1.VOB", Data: first},
 		{Path: "VIDEO_TS/VTS_01_2.VOB", Data: second},
 	})
-	f := newFakeFetcher()
-	doc := post(t, f, 60_000, postFile{name: "dvd.iso", data: image})
-	e := newTestEngine(t, f, nil, Options{})
-	src := openSource(t, e, "dvd", doc)
-	mediaSource, ok := src.(core.DiscMediaSource)
-	if !ok {
-		t.Fatal("normal playback source did not retain its disc")
-	}
-	start, cancel := context.WithCancel(t.Context())
-	media, err := mediaSource.OpenDisc(start, t.Context())
-	cancel()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer media.Close()
-	if got := src.(*source).DiscMenus().Engine("topMenu"); got != disc.DVD {
-		t.Fatalf("engine = %s", got)
-	}
-	if err := src.Close(); err != nil {
-		t.Fatal(err)
-	}
-	member, err := media.Open(t.Context(), "video_ts/video_ts.ifo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer member.Close()
-	read := make([]byte, len(ifo))
-	if _, err := member.ReadAt(read, 0); err != nil || !bytes.Equal(read, ifo) {
-		t.Fatalf("IFO bytes: %q, %v", read, err)
-	}
-	cell, err := media.Select(t.Context(), disc.PlaybackTarget{
-		DVD: &disc.DVDTarget{VTS: 1, FirstSector: 127, LastSector: 128},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cell.Close()
-	want := append(bytes.Clone(first[len(first)-2048:]), second[:2048]...)
-	if actual := readAll(t, cell, 2048); !bytes.Equal(actual, want) {
-		t.Fatal("cell consists of the wrong VOB sectors")
+	for _, test := range []struct {
+		name  string
+		files []postFile
+		image bool
+	}{
+		{name: "disc image", files: []postFile{{name: "dvd.iso", data: image}}, image: true},
+		{name: "posted VIDEO_TS folder", files: []postFile{
+			{name: "VIDEO_TS.IFO", data: ifo},
+			{name: "VTS_01_1.VOB", data: first},
+			{name: "VTS_01_2.VOB", data: second},
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFakeFetcher()
+			doc := post(t, f, 60_000, test.files...)
+			e := newTestEngine(t, f, nil, Options{})
+			src := openSource(t, e, "dvd", doc)
+			mediaSource, ok := src.(core.DiscMediaSource)
+			if !ok {
+				t.Fatal("normal playback source did not retain its disc")
+			}
+			start, cancel := context.WithCancel(t.Context())
+			media, err := mediaSource.OpenDisc(start, t.Context())
+			cancel()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer media.Close()
+			raw, rawErr := media.OpenImage(t.Context())
+			if raw != nil {
+				_ = raw.Close()
+			}
+			if (rawErr == nil) != test.image {
+				t.Fatalf("raw image availability = %v, want %v", rawErr, test.image)
+			}
+			if got := src.(*source).DiscMenus().Engine("topMenu"); got != discapi.DVD {
+				t.Fatalf("engine = %s", got)
+			}
+			if err := src.Close(); err != nil {
+				t.Fatal(err)
+			}
+			member, err := media.Open(t.Context(), "video_ts/video_ts.ifo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer member.Close()
+			read := make([]byte, len(ifo))
+			if _, err := member.ReadAt(read, 0); err != nil || !bytes.Equal(read, ifo) {
+				t.Fatalf("IFO bytes: %q, %v", read, err)
+			}
+			cell, err := media.Select(t.Context(), discapi.PlaybackTarget{
+				DVD: &discapi.DVDTarget{VTS: 1, FirstSector: 127, LastSector: 128},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cell.Close()
+			want := append(bytes.Clone(first[len(first)-2048:]), second[:2048]...)
+			if actual := readAll(t, cell, 2048); !bytes.Equal(actual, want) {
+				t.Fatal("cell consists of the wrong VOB sectors")
+			}
+		})
 	}
 }

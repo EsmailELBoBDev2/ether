@@ -95,15 +95,18 @@ func (d *discImage) Close() error {
 	return nil
 }
 
-func (d *discImage) reader(ctx context.Context) planReader {
-	return planReader{ctx: core.WithStreamKey(ctx, d.rel), e: d.e, rel: d.rel, p: d.d.p, prio: core.PriorityLive, fo: fetchOpts{cacheID: d.releaseID}}
+func (d *discImage) reader(ctx context.Context, p *plan) planReader {
+	return planReader{ctx: core.WithStreamKey(ctx, d.rel), e: d.e, rel: d.rel, p: p, prio: core.PriorityLive, fo: fetchOpts{cacheID: d.releaseID}}
 }
 
 func (d *discImage) OpenImage(ctx context.Context) (discapi.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return newDiscFile(d.reader(d.ctx), d.d.p.name, d.d.p.size), nil
+	if d.d.p == nil {
+		return nil, fs.ErrNotExist
+	}
+	return newDiscFile(d.reader(d.ctx, d.d.p), d.d.p.name, d.d.p.size), nil
 }
 
 func (d *discImage) Open(ctx context.Context, name string) (discapi.File, error) {
@@ -113,12 +116,28 @@ func (d *discImage) Open(ctx context.Context, name string) (discapi.File, error)
 	if !fs.ValidPath(name) || name == "." {
 		return nil, fs.ErrNotExist
 	}
-	f, found := d.files[strings.ToUpper(name)]
-	if !found {
-		return nil, fs.ErrNotExist
+	f, p, err := d.member(ctx, strings.ToUpper(name))
+	if err != nil {
+		return nil, err
 	}
-	reader := discMemberReader{file: f, image: d.reader(d.ctx)}
+	reader := discMemberReader{file: f, image: d.reader(ctx, p)}
 	return newDiscFile(reader, f.Base(), f.Size), nil
+}
+
+func (d *discImage) member(ctx context.Context, name string) (iso.File, *plan, error) {
+	if folder := d.d.folder; folder != nil {
+		p, err := folder.open(ctx, name)
+		if err != nil {
+			return iso.File{}, nil, err
+		}
+		f := iso.File{Path: name, Size: p.size, Extents: []iso.Extent{{Length: p.size}}}
+		return f, p, nil
+	}
+	f, found := d.files[name]
+	if !found {
+		return iso.File{}, nil, fs.ErrNotExist
+	}
+	return f, d.d.p, nil
 }
 
 type discMemberReader struct {
@@ -155,12 +174,12 @@ func (discFileInfo) IsDir() bool        { return false }
 func (discFileInfo) Sys() any           { return nil }
 
 func (d *discImage) Select(ctx context.Context, target discapi.PlaybackTarget) (core.MediaSource, error) {
-	var files []isoFile
+	var files []discSelectionFile
 	var name string
 	var err error
 	switch {
 	case target.DVD != nil && target.Playlist == nil && d.d.an.Menus.Format == "dvd":
-		name, files, err = d.dvdFiles(target.DVD)
+		name, files, err = d.dvdFiles(ctx, target.DVD)
 	case target.Playlist != nil && target.DVD == nil && d.d.an.Menus.Format == "bluray":
 		name, files, err = d.playlistFiles(ctx, *target.Playlist)
 	default:
@@ -170,7 +189,20 @@ func (d *discImage) Select(ctx context.Context, target discapi.PlaybackTarget) (
 		return nil, err
 	}
 	b := builder{rel: d.rel, e: d.e}
-	p, err := b.isoPlan([]*disc{d.d}, name, files)
+	group := make([]*disc, 0, len(files))
+	mapped := make([]isoFile, 0, len(files))
+	positions := make(map[*plan]int)
+	for _, f := range files {
+		slot, exists := positions[f.plan]
+		if !exists {
+			slot = len(group)
+			positions[f.plan] = slot
+			group = append(group, &disc{p: f.plan})
+		}
+		f.disc = slot
+		mapped = append(mapped, f.isoFile)
+	}
+	p, err := b.isoPlan(group, name, mapped)
 	if err != nil {
 		return nil, err
 	}
@@ -183,13 +215,18 @@ func (d *discImage) Select(ctx context.Context, target discapi.PlaybackTarget) (
 	return newSource(d.e, d.rel, p, d.releaseID+"#"+name), nil
 }
 
-func (d *discImage) dvdFiles(t *discapi.DVDTarget) (string, []isoFile, error) {
+type discSelectionFile struct {
+	isoFile
+	plan *plan
+}
+
+func (d *discImage) dvdFiles(ctx context.Context, t *discapi.DVDTarget) (string, []discSelectionFile, error) {
 	if t.VTS < 0 || t.VTS > 99 || t.LastSector < t.FirstSector || (!t.Menu && t.VTS == 0) {
 		return "", nil, discapi.ErrInvalid
 	}
 	first := int64(t.FirstSector) * 2048
 	left := (int64(t.LastSector) - int64(t.FirstSector) + 1) * 2048
-	var files []isoFile
+	var files []discSelectionFile
 	part, last := 1, 9
 	if t.Menu {
 		part, last = 0, 0
@@ -199,9 +236,9 @@ func (d *discImage) dvdFiles(t *discapi.DVDTarget) (string, []isoFile, error) {
 		if t.VTS == 0 {
 			base = "VIDEO_TS.VOB"
 		}
-		f, ok := d.files["VIDEO_TS/"+base]
-		if !ok {
-			break
+		f, p, err := d.member(ctx, "VIDEO_TS/"+base)
+		if err != nil {
+			return "", nil, err
 		}
 		if first >= f.Size {
 			first -= f.Size
@@ -227,7 +264,7 @@ func (d *discImage) dvdFiles(t *discapi.DVDTarget) (string, []isoFile, error) {
 		if remaining != 0 {
 			return "", nil, ErrCorrupt
 		}
-		files = append(files, isoFile{File: iso.File{Path: f.Path, Size: size, Extents: extents}})
+		files = append(files, discSelectionFile{plan: p, isoFile: isoFile{File: iso.File{Path: f.Path, Size: size, Extents: extents}}})
 		left -= size
 		first = 0
 	}
@@ -237,33 +274,36 @@ func (d *discImage) dvdFiles(t *discapi.DVDTarget) (string, []isoFile, error) {
 	return fmt.Sprintf("dvd-vts%02d-%t-%d-%d.vob", t.VTS, t.Menu, t.FirstSector, t.LastSector), files, nil
 }
 
-func (d *discImage) playlistFiles(ctx context.Context, n int) (string, []isoFile, error) {
+func (d *discImage) playlistFiles(ctx context.Context, n int) (string, []discSelectionFile, error) {
 	if n < 0 || n > 99999 {
 		return "", nil, discapi.ErrInvalid
 	}
 	base := fmt.Sprintf("%05d", n)
-	f, ok := d.files["BDMV/PLAYLIST/"+base+".MPLS"]
-	if !ok || f.Size <= 0 || f.Size > 4<<20 {
+	f, p, err := d.member(ctx, "BDMV/PLAYLIST/"+base+".MPLS")
+	if err != nil {
+		return "", nil, err
+	}
+	if f.Size <= 0 || f.Size > 4<<20 {
 		return "", nil, fs.ErrNotExist
 	}
 	data := make([]byte, f.Size)
-	if _, err := f.ReadAt(d.reader(ctx), data, 0); err != nil {
+	if _, err := f.ReadAt(d.reader(ctx, p), data, 0); err != nil {
 		return "", nil, err
 	}
 	pl, err := iso.ParseMPLS(data)
 	if err != nil {
 		return "", nil, err
 	}
-	files := make([]isoFile, 0, len(pl.PlayItems))
+	files := make([]discSelectionFile, 0, len(pl.PlayItems))
 	for _, item := range pl.PlayItems {
 		if path.Base(item.ClipName) != item.ClipName || item.OutTime <= item.InTime {
 			return "", nil, discapi.ErrInvalid
 		}
-		f, ok := d.files["BDMV/STREAM/"+strings.ToUpper(item.ClipName)+".M2TS"]
-		if !ok {
-			return "", nil, fs.ErrNotExist
+		f, clip, err := d.member(ctx, "BDMV/STREAM/"+strings.ToUpper(item.ClipName)+".M2TS")
+		if err != nil {
+			return "", nil, err
 		}
-		files = append(files, isoFile{File: f, inTicks: int64(item.InTime), durationTicks: int64(item.OutTime - item.InTime), timed: true})
+		files = append(files, discSelectionFile{plan: clip, isoFile: isoFile{File: f, inTicks: int64(item.InTime), durationTicks: int64(item.OutTime - item.InTime), timed: true}})
 	}
 	if len(files) == 0 {
 		return "", nil, discapi.ErrInvalid

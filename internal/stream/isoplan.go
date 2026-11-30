@@ -44,10 +44,11 @@ func (r planReader) ReadAt(buf []byte, off int64) (int, error) {
 
 // disc is one analysed disc image of a release.
 type disc struct {
-	p   *plan
-	an  *iso.Analysis
-	key string
-	num int
+	folder *discFolder
+	p      *plan
+	an     *iso.Analysis
+	key    string
+	num    int
 }
 
 // maxDiscSiblings bounds how many further candidates are planned in search of

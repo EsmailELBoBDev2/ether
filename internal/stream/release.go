@@ -211,6 +211,9 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 			p, err = b.expandISO(ctx, p, b.isoSiblings(cands, i))
 		}
 		if err == nil {
+			if !nonVideo && p.disc == nil && p.kind == kindPlain {
+				b.attachPostedDisc(ctx, p)
+			}
 			b.e.log.Debug("stream plan", "kind", p.kind, "name", p.name, "size", p.size, "volumes", len(p.vols))
 			// A PAR2 index already loaded (obfuscated post, or a health
 			// check reading it alongside) checks the first volume now; the

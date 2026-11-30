@@ -155,11 +155,11 @@ func init() {
 		Capabilities: Capabilities{BulkCacheCheck: true, CacheVerdicts: true},
 		NeedsBaseURL: true,
 		factory: func(cfg config.DebridProvider, opts ProviderOptions) (Provider, error) {
-			if strings.TrimSpace(cfg.BaseURL) == "" && strings.TrimSpace(opts.BaseURL) == "" {
-				return nil, fmt.Errorf("debrid provider %q needs a base URL", displayName(cfg))
+			if base := strings.TrimSpace(cfg.BaseURL); base != "" {
+				opts.BaseURL = base
 			}
-			if strings.TrimSpace(cfg.BaseURL) != "" {
-				opts.BaseURL = cfg.BaseURL
+			if strings.TrimSpace(opts.BaseURL) == "" {
+				return nil, fmt.Errorf("debrid provider %q needs a base URL", displayName(cfg))
 			}
 			return newDebridge(cfg.APIKey, opts), nil
 		},

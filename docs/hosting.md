@@ -186,10 +186,23 @@ for the feed format, data sharing, and hub endpoints.
 Under **Sources › Debrid**, add **Debridge** with the base URL of your running
 service as **Service address** and the service token as the API key. Test the
 connection before saving. The corresponding provider kind is `debridge` and
-its address field is `baseUrl`. A definitive cache miss is distinct from an
-unknown answer caused by a slow or degraded provider. An unknown result can
-be checked again. Include `debridge` in the operator allowlist if you restrict
-provider kinds and want to offer it.
+its address field is `baseUrl`. Ether uses public-consumer cache checks and
+stream requests. It treats a degraded cache answer as unknown and can check
+again later. File lists from cache checks are best-effort. Ether can ask for
+the stream listing when the cache check has no file list.
+
+Ether matches episodes by path and relays Debridge playback through the server.
+It resolves links with a zero validity estimate again for subsequent playback.
+Placeholder videos are surfaced as a cache miss, an account problem for the
+owner to fix, or a temporary capacity issue, depending on the reason returned
+by Debridge. Ether waits at least 90 seconds before trying an account again
+after Debridge returns `try_again` or `no_capacity`.
+
+**Test connection** uses the account endpoint. An upstream is usable when it
+is enabled and out of cooldown. When none are usable, the test reports the
+cooldown reasons if available. With at least one usable upstream, cooldown
+details for the others appear in the server log and in the saved account’s
+status after testing it. A null monthly byte cap means unlimited usage.
 
 ## Operator policy
 
@@ -255,3 +268,9 @@ those kinds through settings or imports. The policy combines each file allowlist
 environment allowlist by intersection. Omit both forms for unrestricted access,
 or use an empty JSON list or an explicitly empty environment variable to allow
 no entries.
+
+The provider kind IDs for a policy that allows these six kinds are `debridge`,
+`torbox`, `premiumize`, `alldebrid`, `debridlink`, and `offcloud`. An existing
+account whose kind is omitted, such as `realdebrid`, stays in the saved
+configuration and is inert. Ether skips construction and playback, including
+previously saved playback links for that kind.

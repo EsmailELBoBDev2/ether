@@ -5,218 +5,314 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// fakeDebridge serves the three assumed endpoints with switchable
-// cache/streams states.
-type fakeDebridge struct {
-	cacheStatus string // cached, not_cached, degraded, transient
-	ttl         *int64
-	topStatus   string // whole-answer status word, "" = none
-	reverse     bool   // serve files in reverse torrent order
-	streamsHits atomic.Int64
-}
-
-func (f *fakeDebridge) handler(t *testing.T) http.Handler {
-	t.Helper()
-	mux := http.NewServeMux()
-	auth := func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Header.Get("Authorization") != "Bearer "+testKey {
-			w.WriteHeader(http.StatusUnauthorized)
-			fmt.Fprint(w, `{"error":"invalid token"}`)
-			return false
+func TestDebridgeCacheCheck(t *testing.T) {
+	var batches atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		batches.Add(1)
+		if r.Method != "POST" || r.URL.RequestURI() != "/v1/cache/check" || r.Header.Get("Authorization") != "Bearer "+testKey {
+			t.Errorf("cache request: %s %s", r.Method, r.URL)
 		}
-		return true
-	}
-	mux.HandleFunc("POST /v1/cache/check", func(w http.ResponseWriter, r *http.Request) {
-		if !auth(w, r) {
-			return
-		}
+		body, err := io.ReadAll(r.Body)
 		var in struct {
-			Hashes []string `json:"hashes"`
+			Items     []string `json:"items"`
+			Consumer  string   `json:"consumer"`
+			WithFiles bool     `json:"with_files"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || len(in.Hashes) == 0 {
-			t.Errorf("cache/check body: %v %+v", err, in)
+		d := json.NewDecoder(strings.NewReader(string(body)))
+		d.DisallowUnknownFields()
+		if err != nil || d.Decode(&in) != nil || len(body) > 1<<20 || len(in.Items) > 5000 || in.Consumer != "public" || !in.WithFiles {
+			t.Errorf("invalid cache request, %d bytes, %d items", len(body), len(in.Items))
 		}
-		results := make([]map[string]any, 0, len(in.Hashes))
-		for _, h := range in.Hashes {
-			m := map[string]any{"hash": h, "status": f.cacheStatus, "cached": f.cacheStatus == "cached"}
-			if f.ttl != nil {
-				m["ttl_seconds"] = *f.ttl
+		results := make([]map[string]any, 0, len(in.Items))
+		for i, item := range in.Items {
+			results = append(results, map[string]any{"item": item, "cached": i%3 == 0, "degraded": i%3 == 2,
+				"files": []map[string]any{{"path": "Episode.mkv", "size": 123, "idx": 42}}})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": results, "degraded_kinds": []string{"upstream"}})
+	}))
+	defer srv.Close()
+	p := newDebridge(testKey, fastOpts(srv.URL))
+	ctx := context.Background()
+	first := []string{strings.ToUpper(testHash), strings.Repeat("cd", 20), strings.Repeat("ef", 20), strings.ToUpper(testHash)}
+	hits, err := p.CheckCached(ctx, first)
+	if err != nil || VerdictOf(hits, first[0]) != CacheCached || VerdictOf(hits, first[1]) != CacheNotCached || VerdictOf(hits, first[2]) != CacheUnknown {
+		t.Fatalf("verdicts: %v, %v", hits, err)
+	}
+	for _, tc := range []struct {
+		items []string
+	}{
+		{slices.Repeat([]string{testHash}, 5001)},
+		{slices.Repeat([]string{bareMagnet(testHash) + "&dn=" + strings.Repeat("<", 1200)}, 200)},
+	} {
+		batches.Store(0)
+		got, err := p.cacheCheck(ctx, tc.items)
+		if err != nil || len(got) != len(tc.items) || batches.Load() != 2 {
+			t.Fatalf("batching: %d answers across %d requests, %v", len(got), batches.Load(), err)
+		}
+		for i, result := range got {
+			if result.Item != tc.items[i] {
+				t.Fatalf("wrong item at position %d", i)
 			}
-			results = append(results, m)
 		}
-		out := map[string]any{"results": results}
-		if f.topStatus != "" {
-			out["status"] = f.topStatus
-		}
-		_ = json.NewEncoder(w).Encode(out)
-	})
-	mux.HandleFunc("POST /v1/streams", func(w http.ResponseWriter, r *http.Request) {
-		if !auth(w, r) {
-			return
-		}
-		f.streamsHits.Add(1)
-		files := []map[string]any{
-			{"name": "Movie.2024/Movie.2024.1080p.mkv", "size": 4000000000, "url": "https://cdn.example/movie.mkv"},
-			{"name": "Movie.2024/Sample/sample.mkv", "size": 30000000, "url": "https://cdn.example/sample.mkv"},
-		}
-		if f.reverse {
-			files[0], files[1] = files[1], files[0]
-		}
-		out := map[string]any{"files": files}
-		if f.topStatus != "" {
-			out["status"] = f.topStatus
-		}
-		_ = json.NewEncoder(w).Encode(out)
-	})
-	mux.HandleFunc("GET /v1/account", func(w http.ResponseWriter, r *http.Request) {
-		if !auth(w, r) {
-			return
-		}
-		fmt.Fprint(w, `{"username":"alice","premium":true,"expires_at":"2999-01-01T00:00:00Z"}`)
-	})
-	return mux
+	}
 }
 
-func TestDebridgeCacheVerdicts(t *testing.T) {
+func TestDebridgeStreams(t *testing.T) {
+	var requests atomic.Int64
+	var ttl atomic.Int64
+	ttl.Store(3600)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.RequestURI() != "/v1/streams" || r.Header.Get("Authorization") != "Bearer "+testKey {
+			t.Errorf("stream request: %s %s", r.Method, r.URL)
+		}
+		var args map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&args); err != nil || len(args) != 2 || args["consumer"] != "public" || args["src"] != bareMagnet(testHash) {
+			t.Errorf("stream args: %v, %v", args, err)
+		}
+		a := `{"path":"Season/Show.S01E01.mkv","size":3000000,"link":"https://cdn.example/ep1"}`
+		b := `{"path":"Season/Show.S01E02.mkv","size":3000000,"link":"https://cdn.example/ep2"}`
+		if requests.Add(1)%2 == 0 {
+			a, b = b, a
+		}
+		fmt.Fprintf(w, `{"link":"https://cdn.example/default","redirectable":false,"ttl_seconds":%d,"files":[{"path":"text.txt","link":"https://cdn.example/text","size":1},{"path":"empty.mkv","link":"","size":7},%s,%s]}`, ttl.Load(), a, b)
+	}))
+	defer srv.Close()
+	now := time.Now()
+	cfg := config.Debrid{Providers: []config.DebridProvider{{ID: "db", Kind: config.DebridDebridge, Enabled: true, BaseURL: srv.URL, APIKey: testKey}}}
+	s := NewService(cfg, Options{Now: func() time.Time { return now }})
 	ctx := context.Background()
-	ttl60 := int64(60)
+	idx := 0
+	rel := core.Release{ID: "pack", InfoHash: testHash, MagnetURL: testHash, Target: &core.ReleaseTarget{FileIndex: &idx, ExactFile: "Season/Show.S01E02.mkv"}}
+	raw, err := s.Acquire(ctx, rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := DecodePayload(raw)
+	if err != nil || p.URL != "https://cdn.example/ep2" || !p.Expires.Equal(now.Add(time.Hour)) || requests.Load() != 1 {
+		t.Fatalf("acquire: %+v, %v; %d requests", p, err, requests.Load())
+	}
+	legacy := p
+	legacy.Link = p.URL
+	decoded, err := DecodePayload(legacy.Encode())
+	if err != nil || decoded.URL != "" || decoded.Link != "" || decoded.Path != p.Path {
+		t.Fatalf("legacy descriptor retained an assumed link: %+v, %v", decoded, err)
+	}
+	ttl.Store(0)
+	refreshed, err := s.Refresh(ctx, p, true)
+	if err != nil || refreshed.URL != p.URL || !refreshed.noCache || !refreshed.Expires.IsZero() || strings.Contains(string(refreshed.Encode()), p.URL) {
+		t.Fatalf("zero TTL refresh: %+v, %v", refreshed, err)
+	}
+	eng := NewEngine(s, EngineOptions{Inner: &fakeInner{}, Cache: newMemCache()})
+	defer eng.Close()
+	for i := range 2 {
+		source, err := eng.Open(ctx, rel.ID, refreshed.Encode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := source.(core.DirectURLSource).DirectURL(); ok {
+			t.Error("Debridge link exposed to the client")
+		}
+		source.Close()
+		if requests.Load() != int64(i+3) {
+			t.Errorf("expected a fresh stream link on each open, got %d requests", requests.Load())
+		}
+	}
+}
+
+func TestDebridgeStreamFailures(t *testing.T) {
 	cases := []struct {
-		name  string
-		f     *fakeDebridge
-		state CacheState
-		ttl   time.Duration
+		code   string
+		status int
+		reason string
+		want   error
 	}{
-		{"cached with ttl", &fakeDebridge{cacheStatus: "cached", ttl: &ttl60}, CacheCached, time.Minute},
-		{"not cached", &fakeDebridge{cacheStatus: "not_cached"}, CacheNotCached, -1},
-		{"degraded is unknown", &fakeDebridge{cacheStatus: "degraded"}, CacheUnknown, -1},
-		{"transient is unknown", &fakeDebridge{cacheStatus: "transient"}, CacheUnknown, -1},
-		{"unrecognised status is unknown", &fakeDebridge{cacheStatus: "frobulating"}, CacheUnknown, -1},
-		{"top-level degraded is unknown", &fakeDebridge{cacheStatus: "cached", topStatus: "degraded"}, CacheUnknown, -1},
+		{"unauthenticated", 401, "", ErrAuth},
+		{"insufficient_scope", 403, "", ErrAuth},
+		{"user_disabled", 403, "", ErrAuth},
+		{"quota_exceeded", 403, "", errDebridgeQuota},
+		{"no_upstream_configured", 412, "", errDebridgeNoUpstream},
+		{"rate_limited", 429, "", ErrRateLimited},
+		{"try_again", 503, "", ErrRateLimited},
+		{"no_capacity", 503, "", ErrRateLimited},
+		{"not_cached", 502, "content_refused", core.ErrNotCached},
+		{"upstream_error", 502, "upstream_rejected", nil},
+		{"", 200, "not_cached_slate", core.ErrNotCached},
+		{"", 200, "provider_auth_failed", ErrAuth},
+		{"", 200, "provider_auth_blocked", ErrAuth},
+		{"", 200, "provider_premium_expired", ErrAuth},
+		{"", 200, "provider_plan_restricted", ErrAuth},
+		{"", 200, "verify_timeout", ErrTransient},
+		{"", 200, "stream_cap", ErrTransient},
+		{"", 200, "plan_cap", ErrTransient},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(tc.f.handler(t))
-			defer srv.Close()
-			p := newDebridge(testKey, fastOpts(srv.URL))
-			verdicts, err := p.checkCachedVerdicts(ctx, []string{testHash})
-			if err != nil {
-				t.Fatal(err)
-			}
-			v, ok := verdicts[testHash]
-			if tc.state == CacheUnknown {
-				// Unknown per entry is present as CacheUnknown or
-				// omitted entirely when the whole answer degraded.
-				if ok && v.State != CacheUnknown {
-					t.Fatalf("state %v, want unknown", v.State)
+		t.Run(tc.code+tc.reason, func(t *testing.T) {
+			var hits atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				w.Header().Set("Retry-After", "45")
+				w.WriteHeader(tc.status)
+				if tc.code == "" {
+					fmt.Fprintf(w, `{"transient":true,"transient_reason":%q,"link":"https://cdn.example/slate"}`, tc.reason)
+				} else {
+					fmt.Fprintf(w, `{"error":%q,"reason":%q,"message":"misleading private message"}`, tc.code, tc.reason)
 				}
-			} else if !ok || v.State != tc.state || v.TTL != tc.ttl {
-				t.Fatalf("verdict %+v ok=%v", v, ok)
+			}))
+			defer srv.Close()
+			opts := fastOpts(srv.URL)
+			now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+			opts.Now = func() time.Time { return now }
+			p := newDebridge(testKey, opts)
+			ctx := context.Background()
+			acq, err := p.Acquire(ctx, acquireReq(true))
+			if acq != nil || err == nil || (tc.want != nil && !errors.Is(err, tc.want)) || strings.Contains(err.Error(), "misleading private message") || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("acquire: %+v, %v", acq, err)
 			}
-			// The bool map must omit unknowns, never report false.
-			res, err := p.CheckCached(ctx, []string{testHash})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := VerdictOf(res, testHash); got != tc.state {
-				t.Fatalf("CheckCached verdict %v, want %v (map %v)", got, tc.state, res)
+			if tc.want == ErrRateLimited || tc.want == errDebridgeQuota {
+				until := now.Add(90 * time.Second)
+				if tc.code == "rate_limited" {
+					until = now.Add(45 * time.Second)
+				}
+				if tc.want == errDebridgeQuota {
+					until = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+				}
+				now = until.Add(-time.Second)
+				_, _ = p.Acquire(ctx, acquireReq(true))
+				if hits.Load() != 1 {
+					t.Fatal("retried during the pause")
+				}
+				now = until
+				_, _ = p.Acquire(ctx, acquireReq(true))
+				if hits.Load() != 2 {
+					t.Fatal("request did not resume after the pause")
+				}
 			}
 		})
 	}
+}
 
-	// ttl_seconds: 0 is preserved as an explicit zero TTL.
-	zero := int64(0)
-	srv := httptest.NewServer((&fakeDebridge{cacheStatus: "cached", ttl: &zero}).handler(t))
+func TestDebridgeAccountHealth(t *testing.T) {
+	var unavailable atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.RequestURI() != "/v1/account" || r.Header.Get("Authorization") != "Bearer "+testKey {
+			t.Errorf("account request: %s %s", r.Method, r.URL)
+		}
+		fmt.Fprintf(w, `{"customer_id":"owner","byte_cap_per_month":null,"limit_used":1,"premium_until":1,"byo_upstreams":[{"label":"backup","enabled":true,"cooldown":true,"cooldown_reason":"premium_expired"},{"label":"primary","enabled":%t,"cooldown":false}]}`, !unavailable.Load())
+	}))
 	defer srv.Close()
 	p := newDebridge(testKey, fastOpts(srv.URL))
-	verdicts, err := p.checkCachedVerdicts(ctx, []string{testHash})
-	if err != nil || verdicts[testHash].TTL != 0 || verdicts[testHash].State != CacheCached {
-		t.Fatalf("ttl0 verdict %+v err %v", verdicts[testHash], err)
+	a, err := p.Account(context.Background())
+	if err != nil || !a.Premium || !a.Expires.IsZero() || a.User != "owner" || !strings.Contains(a.Warning, "premium_expired") {
+		t.Fatalf("account: %+v, %v", a, err)
+	}
+	unavailable.Store(true)
+	_, err = p.Account(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "premium_expired") {
+		t.Fatalf("account: %v", err)
 	}
 }
 
-func TestDebridgeAcquireAndLinkMatchByName(t *testing.T) {
-	ctx := context.Background()
-	f := &fakeDebridge{cacheStatus: "cached", reverse: true}
-	srv := httptest.NewServer(f.handler(t))
-	defer srv.Close()
-	p := newDebridge(testKey, fastOpts(srv.URL))
-
-	// Choose by index 0 in canonical order: path sorting puts
-	// Movie.2024/Movie... before Movie.2024/Sample..., even though the
-	// server sent the sample first.
-	req := acquireReq(true)
-	req.Choose = func(files []File) (File, error) {
-		i := 0
-		return ChooseFile(files, &core.ReleaseTarget{FileIndex: &i, AllowNonVideo: true})
+func TestExcludedProviderCannotOpenSavedLink(t *testing.T) {
+	config.SetDebridKindAllowedFunc(func(kind string) bool { return kind == config.DebridDebridge })
+	t.Cleanup(func() { config.SetDebridKindAllowedFunc(nil) })
+	cfg := config.Debrid{Providers: []config.DebridProvider{{ID: "old", Kind: config.DebridRealDebrid, Enabled: true, APIKey: testKey}}}
+	s := NewService(cfg, Options{NewProvider: func(config.DebridProvider, ProviderOptions) (Provider, error) {
+		t.Fatal("excluded provider constructed")
+		return nil, nil
+	}})
+	if s.Enabled() || len(s.Config().Providers) != 1 {
+		t.Fatal("saved provider should remain configured and inactive")
 	}
-	acq, err := p.Acquire(ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if acq.File.Path != "Movie.2024/Movie.2024.1080p.mkv" || acq.TorrentID != testHash || acq.Added {
-		t.Fatalf("acquired %+v", acq)
-	}
-
-	// Link resolves by name/size even when the server now answers in
-	// the other order.
-	f.reverse = false
-	link, err := p.Link(ctx, Handle{TorrentID: testHash, Path: "Movie.2024/Sample/sample.mkv", Size: 30000000, InfoHash: testHash})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if link.URL != "https://cdn.example/sample.mkv" || link.Size != 30000000 {
-		t.Fatalf("link %+v", link)
-	}
-
-	if a, err := p.Account(ctx); err != nil || a.User != "alice" || !a.Premium {
-		t.Fatalf("account %+v err %v", a, err)
-	}
-	if _, err := newDebridge("bad", fastOpts(srv.URL)).Account(ctx); !errors.Is(err, ErrAuth) {
-		t.Fatalf("bad token: %v", err)
-	}
-	if err := p.Remove(ctx, testHash); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Find(ctx, testHash); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("Find: %v", err)
+	e := NewEngine(s, EngineOptions{Inner: &fakeInner{}, Cache: newMemCache()})
+	defer e.Close()
+	p := Payload{Provider: "old", Kind: config.DebridRealDebrid, InfoHash: testHash, Path: "movie.mkv", Size: 10, URL: "https://cdn.example/saved", Expires: time.Now().Add(time.Hour)}
+	src, err := e.Open(context.Background(), "movie", p.Encode())
+	if src != nil || !errors.Is(err, core.ErrSourceUnavailable) {
+		t.Fatalf("opened blocked payload: %v, %v", src, err)
 	}
 }
 
-// Cached-only acquire must not call /v1/streams for an unknown or
-// not-cached verdict, and unknown must surface as transient, never as
-// not cached.
-func TestDebridgeAcquireCachedOnlyGatesOnVerdict(t *testing.T) {
+func TestDebridgeListingFallsBackAndSlatesStayUnsaved(t *testing.T) {
+	var fileList, slate, noUpstream atomic.Bool
+	var streams atomic.Int64
+	slate.Store(true)
+	fileList.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/cache/check":
+			files := "[]"
+			if fileList.Load() {
+				files = `[{"path":"Show.S01E01.mkv","size":100,"idx":42}]`
+			}
+			fmt.Fprintf(w, `{"results":[{"item":%q,"cached":true,"degraded":false,"files":%s}]}`, testHash, files)
+		case "/v1/account":
+			fmt.Fprint(w, `{"byo_upstreams":[{"enabled":true,"cooldown":false}]}`)
+		case "/v1/streams":
+			streams.Add(1)
+			switch {
+			case noUpstream.Load():
+				w.WriteHeader(http.StatusPreconditionFailed)
+				fmt.Fprint(w, `{"error":"no_upstream_configured"}`)
+			case slate.Load():
+				fmt.Fprint(w, `{"transient":true,"transient_reason":"not_cached_slate","files":[{"path":"Show.S01E01.mkv","size":100,"link":"https://cdn.example/slate"}]}`)
+			default:
+				fmt.Fprint(w, `{"files":[{"path":"Show.S01E01.mkv","size":100,"link":"https://cdn.example/episode"}],"ttl_seconds":0}`)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	pc := config.DebridProvider{ID: "db", Kind: config.DebridDebridge, Enabled: true, BaseURL: srv.URL, APIKey: testKey}
+	s := NewService(config.Debrid{Providers: []config.DebridProvider{pc}}, Options{})
+	rel := core.Release{ID: "list", InfoHash: testHash}
 	ctx := context.Background()
-	for _, tc := range []struct {
-		status string
-		want   error
-	}{
-		{"not_cached", core.ErrNotCached},
-		{"degraded", ErrTransient},
-		{"transient", ErrTransient},
-	} {
-		f := &fakeDebridge{cacheStatus: tc.status}
-		srv := httptest.NewServer(f.handler(t))
-		p := newDebridge(testKey, fastOpts(srv.URL))
-		_, err := p.Acquire(ctx, acquireReq(true))
-		srv.Close()
-		if !errors.Is(err, tc.want) {
-			t.Fatalf("%s: %v, want %v", tc.status, err, tc.want)
+	files, err := s.ListReleaseFiles(ctx, rel)
+	if err != nil || len(files) != 1 || files[0].Index != 0 || streams.Load() != 0 {
+		t.Fatalf("best-effort listing: %+v, %v, %d stream requests", files, err, streams.Load())
+	}
+	fileList.Store(false)
+	for range 2 {
+		got, err := s.Acquire(ctx, rel)
+		if len(got) != 0 || !errors.Is(err, core.ErrNotCached) {
+			t.Fatalf("slate resolve: %s, %v", got, err)
 		}
-		if tc.want == ErrTransient && errors.Is(err, core.ErrNotCached) {
-			t.Fatalf("%s: transient misreported as not cached", tc.status)
+	}
+	if st := s.Stats()[0]; streams.Load() != 2 || st.Cached != 0 || st.NotCached != 2 {
+		t.Fatalf("slate persisted or counted as a successful resolve: %+v, %d stream requests", st, streams.Load())
+	}
+	slate.Store(false)
+	files, err = s.ListReleaseFiles(ctx, rel)
+	if err != nil || len(files) != 1 || files[0].Path != "Show.S01E01.mkv" || streams.Load() != 3 {
+		t.Fatalf("stream fallback: %+v, %v, %d stream requests", files, err, streams.Load())
+	}
+	noUpstream.Store(true)
+	for range 2 {
+		if _, err := s.Acquire(ctx, rel); !errors.Is(err, errDebridgeNoUpstream) {
+			t.Fatalf("no upstream: %v", err)
 		}
-		if f.streamsHits.Load() != 0 {
-			t.Fatalf("%s: streams called %d times", tc.status, f.streamsHits.Load())
-		}
+	}
+	if streams.Load() != 4 {
+		t.Fatalf("retried without an upstream, %d stream requests", streams.Load())
+	}
+	noUpstream.Store(false)
+	if err := s.Test(ctx, pc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Acquire(ctx, rel); err != nil || streams.Load() != 5 {
+		t.Fatalf("account health did not clear the failure: %v, %d stream requests", err, streams.Load())
 	}
 }

@@ -225,7 +225,8 @@ type Acquired struct {
 	TorrentID string
 	File      File
 	// Added reports whether this call added the torrent to the account.
-	Added bool
+	Added  bool
+	direct *DirectLink // when acquisition already obtained the signed URL
 }
 
 // Handle identifies a file for link generation.
@@ -240,6 +241,7 @@ type DirectLink struct {
 	URL     string
 	Size    int64
 	Expires time.Time
+	noCache bool // valid for the active source only
 }
 
 // Account is what the admin test reports.
@@ -247,6 +249,7 @@ type Account struct {
 	User    string
 	Premium bool
 	Expires time.Time
+	Warning string // degraded upstreams on an otherwise usable account
 }
 
 // Provider is one debrid service. Implementations must never wait for an

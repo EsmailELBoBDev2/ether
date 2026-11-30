@@ -7,519 +7,445 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/egress"
 )
 
-// Debridge is a debrid aggregator: it holds the owner's own debrid
-// accounts and serves their cached torrents through one endpoint. It
-// runs against an operator-chosen base URL (DebridProvider.BaseURL)
-// with a bearer token.
-//
-// Wire assumptions live ONLY in this file. The full API specification
-// was not available when this client was written; the endpoint paths
-// and the semantics below are known, everything else is inferred
-// conservatively and decoded flexibly so small shape differences do
-// not break playback:
-//
-//   - Auth: "Authorization: Bearer <token>" on every call.
-//   - POST /v1/cache/check with {"hashes":[...]} answers per hash. The
-//     decoder accepts {"results":[{...}]}, a bare [{...}] array, or an
-//     object keyed by hash. Each entry may carry "status"
-//     (cached / not_cached / degraded / transient / ...), a "cached"
-//     boolean, and "ttl_seconds".
-//   - POST /v1/streams with {"hash","magnet"} answers the servable
-//     files under "files" or "streams", each {name|path, size,
-//     url|link}; a per-file index, if sent, is ignored (see below).
-//   - GET /v1/account answers {user|username|email|id,
-//     premium|is_premium, expires_at|premium_until}.
-//   - Errors are non-2xx, or a body with "error" (string or
-//     {code,message}); 401/403 mean the token was rejected.
-//
-// Known semantics honoured here:
-//
-//   - "degraded" and "transient" answers are non-answers: the hash is
-//     reported unknown / the acquire returns ErrTransient, never a
-//     not-cached verdict. Any unrecognised status is also unknown.
-//   - ttl_seconds: 0 means no caching guarantee: the verdict is used
-//     for the current decision and never remembered. A positive TTL
-//     caps how long Ether remembers the verdict.
-//   - File order may differ from the torrent's (and from call to
-//     call), so files are sorted into one canonical order (path, then
-//     size) before Choose sees them — that is the order FileIndex
-//     counts for this provider — and Link matches a stored payload to
-//     a fresh listing by name and size, never by position.
-//
-// Nothing is added to or removed from an account by this client:
-// Find is unsupported and Remove is a no-op (the aggregator owns the
-// underlying accounts). The "torrent id" is the info hash.
-const debridgeLinkTTL = time.Hour
+const (
+	debridgeConsumer      = "public"
+	debridgeMaxItems      = 5000
+	debridgeMaxCacheBody  = 1 << 20
+	debridgeStreamTimeout = 60 * time.Second
+)
 
 type debridge struct {
-	api    *accountPacer
-	key    string
-	opts   ProviderOptions
-	recent recentLinks
+	api          *accountPacer
+	key          string
+	opts         ProviderOptions
+	streamClient *http.Client
+
+	mu           sync.Mutex
+	quotaUntil   time.Time
+	backoffUntil time.Time
+	backoffErr   error
+	noUpstream   bool
 }
 
 func newDebridge(key string, opts ProviderOptions) *debridge {
-	// No public default endpoint is known; NewProvider's factory
-	// requires a configured base URL before construction.
-	return &debridge{api: opts.paces.forAccount("debridge", key, opts.Now), key: key, opts: opts.withDefaults("")}
+	streamClient := opts.HTTPClient
+	if streamClient == nil {
+		streamClient = egress.Client(egress.CapDebrid, debridgeStreamTimeout)
+	}
+	return &debridge{api: opts.paces.forAccount("debridge", key, opts.Now), key: key, opts: opts.withDefaults(""), streamClient: streamClient}
 }
 
 func (p *debridge) apiAccount() *accountPacer { return p.api }
 
 func (p *debridge) Kind() string { return "debridge" }
 
-type dbErrorBody struct {
-	Error   json.RawMessage `json:"error"`
-	Message string          `json:"message"`
-	Status  string          `json:"status"`
-}
+var errDebridgeQuota = errors.New("debridge: monthly byte cap exhausted; retry next month")
+var errDebridgeNoUpstream = errors.New("debridge: configure an upstream provider on the account")
 
-// dbTransientStatus reports whether a status word is a non-answer.
-func dbTransientStatus(s string) bool {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "degraded", "transient", "unknown", "pending", "unavailable", "error", "timeout", "busy":
-		return true
+func (p *debridge) do(ctx context.Context, client *http.Client, method, endpoint string, body []byte, out any) error {
+	p.mu.Lock()
+	now := p.opts.Now()
+	var paused error
+	if now.Before(p.backoffUntil) {
+		paused = p.backoffErr
 	}
-	return false
-}
+	if endpoint == "/v1/streams" {
+		if now.Before(p.quotaUntil) {
+			paused = errDebridgeQuota
+		} else if p.noUpstream {
+			paused = errDebridgeNoUpstream
+		}
+	}
+	p.mu.Unlock()
+	if paused != nil {
+		return paused
+	}
 
-// do sends one JSON request and returns the raw body, classifying
-// errors. A top-level degraded/transient status on a 2xx body is
-// ErrTransient: the aggregator answered, but said nothing usable.
-func (p *debridge) do(ctx context.Context, r apiRequest, body any) (json.RawMessage, error) {
-	r.pace = p.api
+	var retryDelay time.Duration
+	r := apiRequest{method: method, path: endpoint, pace: p.api, retryDelay: &retryDelay}
 	if body != nil {
-		b, _ := json.Marshal(body)
-		r.body, r.ctype = bytes.NewReader(b), "application/json"
+		r.body, r.ctype = bytes.NewReader(body), "application/json"
 	}
-	status, data, err := call(ctx, p.opts.HTTPClient, p.opts.BaseURL, r, func(req *http.Request) {
+	status, data, err := call(ctx, client, p.opts.BaseURL, r, func(req *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+p.key)
 	})
-	if err != nil {
-		if status != 0 {
-			logProviderHTTPError(ctx, p.key, status, data)
+	if status >= 200 && status < 300 && err == nil {
+		if err := json.Unmarshal(data, out); err != nil {
+			return fmt.Errorf("debridge: invalid response from %s: %w", endpoint, err)
 		}
+		return nil
+	}
+	var failure struct {
+		Code   string `json:"error"`
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(data, &failure)
+	switch failure.Code {
+	case "unauthenticated", "insufficient_scope", "user_disabled":
+		return fmt.Errorf("debridge: %s: %w", failure.Code, ErrAuth)
+	case "rate_limited":
+		if retryDelay <= 0 {
+			retryDelay = 30 * time.Second
+		}
+		return p.backoff(failure.Code, retryDelay)
+	case "no_capacity", "try_again":
+		return p.backoff(failure.Code, max(retryDelay, 90*time.Second))
+	case "no_upstream_configured":
+		p.mu.Lock()
+		p.noUpstream = true
+		p.mu.Unlock()
+		return errDebridgeNoUpstream
+	case "quota_exceeded":
+		now := p.opts.Now().UTC()
+		p.mu.Lock()
+		p.quotaUntil = time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+		p.mu.Unlock()
+		return errDebridgeQuota
+	case "not_cached":
+		if failure.Reason != "" {
+			return fmt.Errorf("debridge: %s: %w", cleanDiagnostic(failure.Reason, p.key), core.ErrNotCached)
+		}
+		return core.ErrNotCached
+	case "upstream_error":
+		if failure.Reason != "" {
+			return fmt.Errorf("debridge: upstream error (%s); check the upstream account", cleanDiagnostic(failure.Reason, p.key))
+		}
+		return errors.New("debridge: upstream error; check the upstream account")
+	case "invalid_request", "too_many_items", "internal":
+		return fmt.Errorf("debridge: HTTP %d: %s", status, failure.Code)
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("debridge: unexpected HTTP %d from %s", status, endpoint)
+}
+
+func (p *debridge) backoff(code string, delay time.Duration) error {
+	err := fmt.Errorf("debridge: %s; retry in %s: %w", code, delay, &rateLimitError{retryAfter: delay})
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if until := p.opts.Now().Add(delay); until.After(p.backoffUntil) {
+		p.backoffUntil, p.backoffErr = until, err
+	}
+	return p.backoffErr
+}
+
+type debridgeFile struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+	Link string `json:"link"`
+}
+
+type debridgeCacheResult struct {
+	Item     string         `json:"item"`
+	Cached   *bool          `json:"cached"`
+	Degraded *bool          `json:"degraded"`
+	Files    []debridgeFile `json:"files"`
+}
+
+func (r debridgeCacheResult) state() CacheState {
+	switch {
+	case r.Cached == nil || r.Degraded == nil || *r.Degraded:
+		return CacheUnknown
+	case *r.Cached:
+		return CacheCached
+	default:
+		return CacheNotCached
+	}
+}
+
+// cacheCheck retains the request order, including duplicate items. Account
+// availability callers collapse the positional answers to a map afterwards.
+func (p *debridge) cacheCheck(ctx context.Context, items []string) ([]debridgeCacheResult, error) {
+	const prefix = `{"consumer":"` + debridgeConsumer + `","with_files":true,"items":[`
+	const suffix = `]}`
+	out := make([]debridgeCacheResult, 0, len(items))
+	for len(items) > 0 {
+		var body bytes.Buffer
+		body.WriteString(prefix)
+		n := 0
+		for ; n < min(len(items), debridgeMaxItems); n++ {
+			item := items[n]
+			item = debridgeCacheItem(item)
+			encoded, _ := json.Marshal(item)
+			size := body.Len() + len(encoded) + len(suffix)
+			if n > 0 {
+				size++
+			}
+			if size > debridgeMaxCacheBody {
+				break
+			}
+			if n > 0 {
+				body.WriteByte(',')
+			}
+			body.Write(encoded)
+		}
+		if n == 0 {
+			return nil, errors.New("debridge: cache item exceeds the request size limit")
+		}
+		body.WriteString(suffix)
+		var reply struct {
+			Results []debridgeCacheResult `json:"results"`
+		}
+		if err := p.do(ctx, p.opts.HTTPClient, http.MethodPost, "/v1/cache/check", body.Bytes(), &reply); err != nil {
+			return nil, err
+		}
+		if len(reply.Results) != n {
+			return nil, errors.New("debridge: cache response count does not match the request")
+		}
+		for i, result := range reply.Results {
+			if result.Item != debridgeCacheItem(items[i]) {
+				return nil, errors.New("debridge: cache response item does not match the request")
+			}
+		}
+		out = append(out, reply.Results...)
+		items = items[n:]
+	}
+	return out, nil
+}
+
+func debridgeCacheItem(item string) string {
+	if len(item) == 32 {
+		if hash := normalizeBareHash(item); hash != "" {
+			return hash
+		}
+	}
+	return item
+}
+
+func (p *debridge) checkCachedVerdicts(ctx context.Context, items []string) (map[string]CacheVerdict, error) {
+	results, err := p.cacheCheck(ctx, items)
+	if err != nil {
 		return nil, err
 	}
-	t := bytes.TrimSpace(data)
-	var eb dbErrorBody
-	if len(t) > 0 && t[0] == '{' {
-		_ = json.Unmarshal(t, &eb)
-	}
-	code, msg := "", eb.Message
-	if len(eb.Error) > 0 {
-		var s string
-		if json.Unmarshal(eb.Error, &s) == nil {
-			code = s
-		} else {
-			var nested struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-			}
-			_ = json.Unmarshal(eb.Error, &nested)
-			code = nested.Code
-			if msg == "" {
-				msg = nested.Message
-			}
+	out := make(map[string]CacheVerdict, len(items))
+	for i, result := range results {
+		key := items[i]
+		if !strings.HasPrefix(strings.ToLower(key), "magnet:") {
+			key = strings.ToLower(key)
 		}
-	}
-	if status >= 200 && status < 300 && code == "" {
-		if dbTransientStatus(eb.Status) {
-			return t, fmt.Errorf("debridge: status %s: %w", eb.Status, ErrTransient)
+		state := result.state()
+		if previous := out[key].State; previous == CacheCached || state == CacheUnknown {
+			state = previous
 		}
-		return t, nil
-	}
-	if msg == "" {
-		msg = code
-	}
-	logProviderResponse(ctx, p.key, status, code, msg)
-	lower := strings.ToLower(msg + " " + code)
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden ||
-		strings.Contains(lower, "unauthorized") || strings.Contains(lower, "invalid token") ||
-		strings.Contains(lower, "api key") || strings.Contains(lower, "not premium") || strings.Contains(lower, "expired"):
-		return nil, fmt.Errorf("debridge: %s: %w", msg, ErrAuth)
-	case dbTransientStatus(code) || dbTransientStatus(msg) || dbTransientStatus(eb.Status):
-		return nil, fmt.Errorf("debridge: %s: %w", msg, ErrTransient)
-	case strings.Contains(lower, "not cached") || strings.Contains(lower, "not_cached") || strings.Contains(lower, "uncached"):
-		return nil, fmt.Errorf("debridge: %s: %w", msg, core.ErrNotCached)
-	case strings.Contains(lower, "not found") || strings.Contains(lower, "no such"):
-		return nil, fmt.Errorf("debridge: %s: %w", msg, ErrGone)
-	case strings.Contains(lower, "too many") || strings.Contains(lower, "rate limit") || strings.Contains(lower, "rate_limit"):
-		return nil, fmt.Errorf("debridge: %s: %w", msg, ErrRateLimited)
-	case strings.Contains(lower, "blocked") || strings.Contains(lower, "infring") || strings.Contains(lower, "dmca"):
-		return nil, fmt.Errorf("debridge: %s: %w", msg, ErrBlocked)
-	}
-	if status >= 200 && status < 300 {
-		status = http.StatusBadGateway
-	}
-	return nil, statusError("debridge", status, msg)
-}
-
-// dbCacheEntry is one hash's cache/check answer.
-type dbCacheEntry struct {
-	Hash       string `json:"hash"`
-	Status     string `json:"status"`
-	Cached     *bool  `json:"cached"`
-	TTLSeconds *int64 `json:"ttl_seconds"`
-}
-
-func (e dbCacheEntry) verdict() CacheVerdict {
-	ttl := time.Duration(-1)
-	if e.TTLSeconds != nil {
-		ttl = time.Duration(*e.TTLSeconds) * time.Second
-	}
-	state := CacheUnknown
-	switch strings.ToLower(strings.TrimSpace(e.Status)) {
-	case "cached", "hit", "available", "ready":
-		state = CacheCached
-	case "not_cached", "notcached", "miss", "uncached", "not_found", "missing":
-		state = CacheNotCached
-	case "":
-		if e.Cached != nil {
-			if *e.Cached {
-				state = CacheCached
-			} else {
-				state = CacheNotCached
-			}
-		}
-	}
-	// Any other status word — degraded, transient, or one this client
-	// does not know — stays CacheUnknown: never a not-cached verdict.
-	return CacheVerdict{State: state, TTL: ttl}
-}
-
-// decodeCacheCheck accepts the three plausible body shapes.
-func decodeCacheCheck(data json.RawMessage, hashes []string) (map[string]CacheVerdict, error) {
-	want := map[string]bool{}
-	for _, h := range hashes {
-		want[strings.ToLower(h)] = true
-	}
-	out := map[string]CacheVerdict{}
-	add := func(e dbCacheEntry) {
-		h := strings.ToLower(strings.TrimSpace(e.Hash))
-		if h != "" && want[h] {
-			out[h] = e.verdict()
-		}
-	}
-	t := bytes.TrimSpace(data)
-	switch {
-	case len(t) > 0 && t[0] == '[':
-		var items []dbCacheEntry
-		if err := json.Unmarshal(t, &items); err != nil {
-			return nil, errors.New("debridge: unexpected cache response")
-		}
-		for _, it := range items {
-			add(it)
-		}
-	case len(t) > 0 && t[0] == '{':
-		var wrap struct {
-			Results []dbCacheEntry `json:"results"`
-		}
-		_ = json.Unmarshal(t, &wrap)
-		if len(wrap.Results) > 0 {
-			for _, it := range wrap.Results {
-				add(it)
-			}
-			return out, nil
-		}
-		var byHash map[string]dbCacheEntry
-		if err := json.Unmarshal(t, &byHash); err != nil {
-			return nil, errors.New("debridge: unexpected cache response")
-		}
-		for h, it := range byHash {
-			if it.Hash == "" {
-				it.Hash = h
-			}
-			add(it)
-		}
-	default:
-		return nil, errors.New("debridge: unexpected cache response")
+		out[key] = CacheVerdict{State: state, TTL: -1}
 	}
 	return out, nil
 }
 
-func (p *debridge) checkCachedVerdicts(ctx context.Context, hashes []string) (map[string]CacheVerdict, error) {
-	out := make(map[string]CacheVerdict, len(hashes))
-	for start := 0; start < len(hashes); start += 100 {
-		batch := hashes[start:min(start+100, len(hashes))]
-		lower := make([]string, len(batch))
-		for i, h := range batch {
-			lower[i] = strings.ToLower(h)
-		}
-		data, err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/v1/cache/check"}, map[string]any{"hashes": lower})
-		if err != nil {
-			if errors.Is(err, ErrTransient) {
-				// The whole batch is a non-answer: every hash in it
-				// stays unknown (absent), other batches still count.
-				continue
-			}
-			return nil, err
-		}
-		got, err := decodeCacheCheck(data, batch)
-		if err != nil {
-			return nil, err
-		}
-		for h, v := range got {
-			out[h] = v
-		}
-	}
-	return out, nil
-}
-
-func (p *debridge) CheckCached(ctx context.Context, hashes []string) (map[string]bool, error) {
-	verdicts, err := p.checkCachedVerdicts(ctx, hashes)
+func (p *debridge) CheckCached(ctx context.Context, items []string) (map[string]bool, error) {
+	verdicts, err := p.checkCachedVerdicts(ctx, items)
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[string]bool, len(verdicts))
-	for h, v := range verdicts {
-		switch v.State {
-		case CacheCached:
-			out[h] = true
-		case CacheNotCached:
-			out[h] = false
+	for item, v := range verdicts {
+		if v.State != CacheUnknown {
+			out[item] = v.State == CacheCached
 		}
-		// CacheUnknown stays absent: the tri-state contract.
 	}
 	return out, nil
 }
 
+func debridgeFiles(raw []debridgeFile, requireLink bool) []File {
+	files := make([]File, 0, len(raw))
+	for _, f := range raw {
+		if f.Path != "" && (!requireLink || strings.TrimSpace(f.Link) != "") {
+			files = append(files, File{ID: f.Path, Path: f.Path, Size: f.Size, Link: f.Link})
+		}
+	}
+	slices.SortStableFunc(files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
+	return files
+}
+
+func (p *debridge) cachedFiles(ctx context.Context, hash string) ([]File, error) {
+	results, err := p.cacheCheck(ctx, []string{hash})
+	if err != nil {
+		return nil, err
+	}
+	switch results[0].state() {
+	case CacheNotCached:
+		return nil, core.ErrNotCached
+	case CacheCached:
+		return debridgeFiles(results[0].Files, false), nil
+	default:
+		return nil, ErrTransient
+	}
+}
+
 func (p *debridge) Find(context.Context, string) (string, error) { return "", ErrUnsupported }
 
-// dbFile is one file in a /v1/streams answer.
-type dbFile struct {
-	Name       string `json:"name"`
-	Path       string `json:"path"`
-	Filename   string `json:"filename"`
-	Size       int64  `json:"size"`
-	Bytes      int64  `json:"bytes"`
-	URL        string `json:"url"`
-	Link       string `json:"link"`
-	Download   string `json:"download_url"`
-	TTLSeconds *int64 `json:"ttl_seconds"`
+// A slate is an outcome for the current request. Its URL is never returned.
+type debridgeSlateError struct {
+	reason string
+	cause  error
 }
 
-func (f dbFile) file() (File, time.Duration, bool) {
-	path := f.Path
-	if path == "" {
-		path = f.Name
-	}
-	if path == "" {
-		path = f.Filename
-	}
-	link := f.URL
-	if link == "" {
-		link = f.Link
-	}
-	if link == "" {
-		link = f.Download
-	}
-	size := f.Size
-	if size <= 0 {
-		size = f.Bytes
-	}
-	if path == "" || link == "" {
-		return File{}, 0, false
-	}
-	ttl := debridgeLinkTTL
-	if f.TTLSeconds != nil && *f.TTLSeconds > 0 {
-		ttl = time.Duration(*f.TTLSeconds) * time.Second
-	}
-	// The file's own identity is its path; there is no stable provider
-	// file id or index to trust.
-	return File{ID: path, Path: path, Size: size, Link: link}, ttl, true
+func (e *debridgeSlateError) Error() string {
+	return fmt.Sprintf("debridge: %s: %v", e.reason, e.cause)
 }
+func (e *debridgeSlateError) Unwrap() error { return e.cause }
 
-// streams lists the servable files for a torrent in canonical order,
-// with each file's link TTL.
-func (p *debridge) streams(ctx context.Context, hash, magnet string) ([]File, map[string]time.Duration, error) {
-	data, err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/v1/streams"}, map[string]string{"hash": strings.ToLower(hash), "magnet": magnet})
-	if err != nil {
-		return nil, nil, err
+func (p *debridge) streams(ctx context.Context, hash, src string) ([]File, time.Time, error) {
+	if src == "" {
+		src = bareMagnet(hash)
+	} else if !strings.HasPrefix(strings.ToLower(src), "magnet:?") {
+		src = bareMagnet(src)
 	}
-	var wrap struct {
-		Status  string   `json:"status"`
-		Files   []dbFile `json:"files"`
-		Streams []dbFile `json:"streams"`
+	if src == "" || utf8.RuneCountInString(src) > 4096 {
+		return nil, time.Time{}, errors.New("debridge: source must be a magnet of at most 4096 characters")
 	}
-	t := bytes.TrimSpace(data)
-	if len(t) > 0 && t[0] == '[' {
-		if err := json.Unmarshal(t, &wrap.Files); err != nil {
-			return nil, nil, errors.New("debridge: unexpected streams response")
+	body, _ := json.Marshal(struct {
+		Src      string `json:"src"`
+		Consumer string `json:"consumer"`
+	}{src, debridgeConsumer})
+	if len(body) > 16<<10 {
+		return nil, time.Time{}, errors.New("debridge: streams body exceeds 16 KiB")
+	}
+	var reply struct {
+		Files           []debridgeFile `json:"files"`
+		TTLSeconds      int64          `json:"ttl_seconds"`
+		Transient       bool           `json:"transient"`
+		TransientReason string         `json:"transient_reason"`
+	}
+	// Direct delivery is restricted to approved provider kinds. Debridge
+	// always uses the relay, including when redirectable is false.
+	ctx, cancel := context.WithTimeout(ctx, debridgeStreamTimeout)
+	defer cancel()
+	if err := p.do(ctx, p.streamClient, http.MethodPost, "/v1/streams", body, &reply); err != nil {
+		return nil, time.Time{}, err
+	}
+	if reply.Transient {
+		reason := cleanDiagnostic(reply.TransientReason, p.key)
+		var cause error
+		switch {
+		case reason == "not_cached_slate":
+			cause = core.ErrNotCached
+		case strings.HasPrefix(reason, "provider_"):
+			cause = fmt.Errorf("owner must fix the upstream account: %w", ErrAuth)
+		case reason == "verify_timeout", reason == "plan_cap", reason == "stream_cap":
+			cause = fmt.Errorf("busy, retry later: %w", ErrTransient)
+		default:
+			cause = ErrTransient
 		}
-	} else if err := json.Unmarshal(t, &wrap); err != nil {
-		return nil, nil, errors.New("debridge: unexpected streams response")
+		return nil, time.Time{}, &debridgeSlateError{reason, cause}
 	}
-	if dbTransientStatus(wrap.Status) {
-		return nil, nil, fmt.Errorf("debridge: streams status %s: %w", wrap.Status, ErrTransient)
+	var expires time.Time
+	if reply.TTLSeconds > 0 {
+		expires = p.opts.Now().Add(time.Duration(min(reply.TTLSeconds, int64((1<<63-1)/time.Second))) * time.Second)
 	}
-	raw := wrap.Files
-	if len(raw) == 0 {
-		raw = wrap.Streams
-	}
-	files := make([]File, 0, len(raw))
-	ttls := map[string]time.Duration{}
-	for _, rf := range raw {
-		if f, ttl, ok := rf.file(); ok {
-			files = append(files, f)
-			ttls[f.Path] = ttl
-		}
-	}
-	// File order from the aggregator is not the torrent's and may vary
-	// between calls. One canonical order everywhere keeps FileIndex
-	// stable for this provider.
-	sort.SliceStable(files, func(i, j int) bool {
-		if files[i].Path != files[j].Path {
-			return files[i].Path < files[j].Path
-		}
-		return files[i].Size < files[j].Size
-	})
-	return files, ttls, nil
+	return debridgeFiles(reply.Files, true), expires, nil
 }
 
 func (p *debridge) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
 	if req.Private && !req.privateChecked {
-		var perr error
-		req, perr = prepareAcquire(ctx, p, req, false)
-		if perr != nil {
-			return nil, perr
-		}
-	}
-	hash := strings.ToLower(strings.TrimSpace(req.InfoHash))
-	if req.CachedOnly {
-		// A streams call may make the aggregator fetch through an
-		// underlying account; in cached-only mode ask first and let a
-		// non-answer skip the release without marking it.
-		verdicts, err := p.checkCachedVerdicts(ctx, []string{hash})
+		var err error
+		req, err = prepareAcquire(ctx, p, req, false)
 		if err != nil {
 			return nil, err
 		}
-		switch verdicts[hash].State {
-		case CacheNotCached:
-			return nil, fmt.Errorf("debridge: %w", core.ErrNotCached)
-		case CacheCached:
-		default:
-			return nil, fmt.Errorf("debridge: cache state unknown for %s: %w", hash, ErrTransient)
-		}
 	}
-	magnet := req.Magnet
-	if magnet == "" {
-		magnet = bareMagnet(hash)
-	}
-	files, _, err := p.streams(ctx, hash, magnet)
+	hash := normalizeBareHash(req.InfoHash)
+	files, expires, err := p.streams(ctx, hash, req.Magnet)
 	if err != nil {
 		return nil, err
 	}
 	if len(files) == 0 {
-		return nil, fmt.Errorf("debridge: no servable files: %w", core.ErrNotCached)
+		return nil, fmt.Errorf("debridge: no files with stream links: %w", ErrTransient)
 	}
 	chosen, err := req.Choose(files)
 	if err != nil {
 		return nil, err
 	}
-	p.recent.put(hash, chosen.ID, chosen.Link, p.opts.Now())
-	return &Acquired{TorrentID: hash, File: chosen, Added: false}, nil
+	dl := DirectLink{URL: chosen.Link, Size: chosen.Size, Expires: expires, noCache: expires.IsZero()}
+	chosen.Link = ""
+	return &Acquired{TorrentID: hash, File: chosen, direct: &dl}, nil
 }
 
-// Link re-lists the torrent's streams and matches the stored file by
-// name and size — never by position, since upstream order varies.
 func (p *debridge) Link(ctx context.Context, h Handle) (DirectLink, error) {
-	hash := strings.ToLower(strings.TrimSpace(h.TorrentID))
-	if hash == "" {
-		hash = strings.ToLower(strings.TrimSpace(h.InfoHash))
-	}
-	if hash == "" {
-		return DirectLink{}, ErrGone
-	}
-	now := p.opts.Now()
-	if u := p.recent.take(hash, h.FileID, now); u != "" {
-		return DirectLink{URL: u, Size: h.Size, Expires: now.Add(debridgeLinkTTL)}, nil
-	}
-	magnet := h.Magnet
-	if magnet == "" {
-		magnet = bareMagnet(hash)
-	}
-	files, ttls, err := p.streams(ctx, hash, magnet)
+	h, err := prepareHandle(h)
 	if err != nil {
 		return DirectLink{}, err
 	}
-	if len(files) == 0 {
-		return DirectLink{}, ErrGone
+	hash := h.InfoHash
+	if hash == "" {
+		hash = h.TorrentID
 	}
-	f, err := sameFile(Payload{Path: h.Path, Size: h.Size})(files)
+	files, expires, err := p.streams(ctx, hash, h.Magnet)
 	if err != nil {
 		return DirectLink{}, err
 	}
-	size := f.Size
-	if size <= 0 {
-		size = h.Size
+	for _, f := range files {
+		if f.Path == h.Path && (f.Size == h.Size || f.Size <= 0 || h.Size <= 0) {
+			return DirectLink{URL: f.Link, Size: max(f.Size, h.Size), Expires: expires, noCache: expires.IsZero()}, nil
+		}
 	}
-	ttl := debridgeLinkTTL
-	if t, ok := ttls[f.Path]; ok {
-		ttl = t
-	}
-	return DirectLink{URL: f.Link, Size: size, Expires: now.Add(ttl)}, nil
+	return DirectLink{}, fmt.Errorf("debridge: %s: %w", h.Path, errFileMissing)
 }
 
-// Remove is a no-op: this client adds nothing to any account.
-func (p *debridge) Remove(_ context.Context, torrentID string) error {
-	p.recent.forget(strings.ToLower(strings.TrimSpace(torrentID)))
-	return nil
-}
+// Debridge manages the lifecycle of entries on its upstream accounts.
+func (p *debridge) Remove(context.Context, string) error { return nil }
 
 func (p *debridge) Account(ctx context.Context) (Account, error) {
-	data, err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/v1/account"}, nil)
-	if err != nil {
+	var reply struct {
+		CustomerID string  `json:"customer_id"`
+		Username   string  `json:"username"`
+		ByteCap    *int64  `json:"byte_cap_per_month"`
+		LimitUsed  float64 `json:"limit_used"`
+		Upstreams  []struct {
+			Label          string `json:"label"`
+			Kind           string `json:"kind"`
+			Enabled        bool   `json:"enabled"`
+			Cooldown       bool   `json:"cooldown"`
+			CooldownReason string `json:"cooldown_reason"`
+		} `json:"byo_upstreams"`
+	}
+	if err := p.do(ctx, p.opts.HTTPClient, http.MethodGet, "/v1/account", nil, &reply); err != nil {
 		return Account{}, err
 	}
-	var out struct {
-		User         string `json:"user"`
-		Username     string `json:"username"`
-		Email        string `json:"email"`
-		ID           string `json:"id"`
-		Premium      *bool  `json:"premium"`
-		IsPremium    *bool  `json:"is_premium"`
-		ExpiresAt    string `json:"expires_at"`
-		PremiumUntil string `json:"premium_until"`
+	a := Account{User: reply.Username}
+	if a.User == "" {
+		a.User = reply.CustomerID
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return Account{}, errors.New("debridge: unexpected account response")
-	}
-	a := Account{User: out.User, Premium: true}
-	for _, s := range []string{out.Username, out.Email, out.ID} {
-		if a.User == "" {
-			a.User = s
-		}
-	}
-	for _, b := range []*bool{out.Premium, out.IsPremium} {
-		if b != nil {
-			a.Premium = *b
-		}
-	}
-	for _, s := range []string{out.ExpiresAt, out.PremiumUntil} {
-		if s == "" {
-			continue
-		}
-		for _, layout := range []string{time.RFC3339, time.DateOnly} {
-			if t, err := time.Parse(layout, s); err == nil {
-				a.Expires = t
-				if !t.After(p.opts.Now()) {
-					a.Premium = false
-				}
-				break
+	var cooldowns []string
+	for _, upstream := range reply.Upstreams {
+		a.Premium = a.Premium || upstream.Enabled && !upstream.Cooldown
+		if upstream.Cooldown {
+			label := upstream.Label
+			if label == "" {
+				label = upstream.Kind
 			}
-		}
-		if !a.Expires.IsZero() {
-			break
+			reason := upstream.CooldownReason
+			if reason == "" {
+				reason = "cooldown"
+			}
+			cooldowns = append(cooldowns, cleanDiagnostic(label+": "+reason, p.key))
 		}
 	}
+	a.Warning = strings.Join(cooldowns, ", ")
+	switch {
+	case reply.ByteCap != nil && reply.LimitUsed >= 1:
+		return a, errDebridgeQuota
+	case len(reply.Upstreams) == 0:
+		return a, errDebridgeNoUpstream
+	case !a.Premium:
+		if a.Warning != "" {
+			return a, fmt.Errorf("debridge: no usable upstream accounts (%s)", a.Warning)
+		}
+		return a, errors.New("debridge: enable an upstream account")
+	}
+	p.mu.Lock()
+	p.noUpstream = false
+	p.mu.Unlock()
 	return a, nil
 }

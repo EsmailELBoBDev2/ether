@@ -18,6 +18,10 @@ func TestTrustedProxiesEnvPrecedence(t *testing.T) {
 	if EnvTrustedProxies() != nil || len(saved.EffectiveTrustedProxyCIDRs()) != 1 {
 		t.Fatal("a blank env var replaced the saved list")
 	}
+	t.Setenv(TrustedProxiesEnv, " , , ")
+	if EnvTrustedProxies() == nil || len(saved.EffectiveTrustedProxyCIDRs()) != 0 {
+		t.Fatal("a nonblank override fell back to saved proxy trust")
+	}
 
 	t.Setenv(TrustedProxiesEnv, " 10.42.0.0/16, traefik ,\n fd00::/8 ")
 	want := []string{"10.42.0.0/16", "traefik", "fd00::/8"}

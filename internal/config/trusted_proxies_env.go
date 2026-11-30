@@ -15,13 +15,13 @@ const TrustedProxiesEnv = "ETHER_TRUSTED_PROXIES"
 // EnvTrustedProxies returns the ETHER_TRUSTED_PROXIES entries, or nil when the
 // variable is unset or blank.
 func EnvTrustedProxies() []string {
-	fields := strings.FieldsFunc(os.Getenv(TrustedProxiesEnv), func(r rune) bool {
-		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
-	})
-	if len(fields) == 0 {
+	raw := strings.TrimSpace(os.Getenv(TrustedProxiesEnv))
+	if raw == "" {
 		return nil
 	}
-	return fields
+	return strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
 }
 
 // EffectiveTrustedProxyCIDRs is the trusted-proxy list Ether applies: the

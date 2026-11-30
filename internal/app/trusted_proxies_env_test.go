@@ -18,7 +18,7 @@ func TestWarnInvalidEnvTrustedProxies(t *testing.T) {
 	t.Setenv(config.TrustedProxiesEnv, "10.42.0.0/16,traefik,10.0.0.0/99")
 	warnInvalidEnvTrustedProxies(log)
 	out := buf.String()
-	if !strings.Contains(out, "10.0.0.0/99") || strings.Contains(out, "10.42.0.0/16") || strings.Contains(out, "entry=traefik") {
+	if !strings.Contains(out, "position=3") || strings.Count(out, "level=WARN") != 1 || strings.Contains(out, "10.0.0.0/99") {
 		t.Fatalf("unexpected warnings: %s", out)
 	}
 }

@@ -39,7 +39,7 @@ func TestProxyHintReportsTrustedProxiesEnv(t *testing.T) {
 	if env := hint(); env != nil {
 		t.Fatalf("environment reported without the variable: %+v", env)
 	}
-	t.Setenv(config.TrustedProxiesEnv, "10.42.0.0/16, traefik")
+	t.Setenv(config.TrustedProxiesEnv, "10.42.0.0/16, traefik, https://user:password@proxy.example")
 	env := hint()
 	if env == nil || env.Variable != "ETHER_TRUSTED_PROXIES" || !slices.Equal(env.Entries, []string{"10.42.0.0/16", "traefik"}) {
 		t.Fatalf("environment not reported: %+v", env)

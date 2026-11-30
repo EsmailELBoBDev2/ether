@@ -132,7 +132,7 @@ func New(db *sql.DB, o Options) *Service {
 		o.OMDbBaseURL = "https://www.omdbapi.com/"
 	}
 	if o.MDBListBaseURL == "" {
-		o.MDBListBaseURL = "https://api.mdblist.com"
+		o.MDBListBaseURL = config.EffectiveMetadataBaseURL(config.MDBListBaseURLEnv, "https://api.mdblist.com")
 	}
 	return &Service{db: db, o: o, queue: make(chan core.Title, 128), queued: map[core.RatingKey]bool{}, retryAt: map[core.RatingKey]time.Time{}}
 }

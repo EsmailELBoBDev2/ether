@@ -1,6 +1,7 @@
 // Package egress routes Ether's outbound dials. One optional, node-local
 // proxy is off by default. While it is off, clients follow the process
-// environment the way they did before the setting existed. While it is on,
+// environment the way they did before the setting existed, while still
+// honoring loopback, private IP, and outbound.bypass rules. While it is on,
 // source traffic uses that proxy and does not fall back to a direct route,
 // and Plex, updates, UPnP and remote access stay direct.
 package egress
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"golang.org/x/net/http/httpproxy"
 )
 
 // Capability is one class of outbound call.
@@ -158,7 +160,7 @@ func (p Policy) ProxyURL(cap Capability, targetURL string) (*url.URL, error) {
 		return nil, nil
 	}
 	if targetURL != "" {
-		if u, err := url.Parse(targetURL); err == nil && bypass(u.Hostname(), p.Bypass) {
+		if u, err := url.Parse(targetURL); err == nil && (bypass(u.Hostname(), p.Bypass) || envNoProxyMatches(u)) {
 			return nil, nil
 		}
 	}
@@ -227,21 +229,44 @@ func baseTransport() *http.Transport {
 
 func (p Policy) selectProxy(req *http.Request, cap Capability) (*url.URL, error) {
 	if !p.Enabled {
-		if req == nil || req.URL == nil || bypassListed(requestHost(req), p.Bypass) {
+		if req == nil || req.URL == nil {
 			return nil, nil
 		}
-		return http.ProxyFromEnvironment(req)
+		if bypassListed(requestHost(req), p.Bypass) {
+			return nil, nil
+		}
+		return httpproxy.FromEnvironment().ProxyFunc()(req.URL)
 	}
 	if !p.routes(cap) {
 		return nil, nil
 	}
-	if req != nil && bypass(requestHost(req), p.Bypass) {
+	if req != nil && (bypass(requestHost(req), p.Bypass) || envNoProxyMatches(req.URL)) {
 		return nil, nil
 	}
 	if p.Proxy == nil || p.Proxy.Hostname() == "" {
 		return nil, ErrNotConfigured
 	}
 	return p.Proxy, nil
+}
+
+func envNoProxyMatches(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	noProxy := os.Getenv("NO_PROXY")
+	if noProxy == "" {
+		noProxy = os.Getenv("no_proxy")
+	}
+	if strings.TrimSpace(noProxy) == "" {
+		return false
+	}
+	cfg := httpproxy.Config{
+		HTTPProxy:  "http://proxy.invalid:3128",
+		HTTPSProxy: "http://proxy.invalid:3128",
+		NoProxy:    noProxy,
+	}
+	proxyURL, err := cfg.ProxyFunc()(u)
+	return err == nil && proxyURL == nil
 }
 
 func (p Policy) routes(cap Capability) bool {

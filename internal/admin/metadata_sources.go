@@ -3,6 +3,7 @@ package admin
 import (
 	"net/http"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 	"github.com/braedonsaunders/ether/internal/tvdb"
@@ -47,5 +48,9 @@ func (h *Handler) handleMetadataSources(w http.ResponseWriter, _ *http.Request) 
 			ID: source.ID(), Name: string(source.ID()), KeySource: "none", Enabled: true, Configured: true, Movies: caps.Movies, Shows: caps.Shows,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sources": cards})
+	resp := map[string]any{"sources": cards}
+	if endpoints := config.EnvMetadataEndpoints(); len(endpoints) > 0 {
+		resp["endpoints"] = endpoints
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

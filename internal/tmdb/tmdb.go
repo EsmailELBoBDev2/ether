@@ -27,6 +27,15 @@ var BundledKey string
 const DefaultBaseURL = "https://api.themoviedb.org/3"
 const defaultImageBase = "https://image.tmdb.org/t/p/"
 
+// BaseURLEnv overrides the TMDB API v3 base URL for this process.
+const BaseURLEnv = config.TMDBBaseURLEnv
+
+// EffectiveBaseURL returns the validated ETHER_TMDB_BASE_URL override, or
+// DefaultBaseURL when unset or invalid.
+func EffectiveBaseURL() string {
+	return config.EffectiveMetadataBaseURL(BaseURLEnv, DefaultBaseURL)
+}
+
 // ErrNoKey is returned when no TMDB key is configured or bundled.
 var ErrNoKey = errors.New("tmdb: no API key configured")
 
@@ -165,7 +174,7 @@ func NewFromConfig(cfg config.Catalog, log *slog.Logger, opts ...Option) *Client
 }
 
 func newClient(key, lang, region string, log *slog.Logger, opts ...Option) *Client {
-	o := options{baseURL: DefaultBaseURL, httpClient: egress.Client(egress.CapMetadata, 30*time.Second),
+	o := options{baseURL: EffectiveBaseURL(), httpClient: egress.Client(egress.CapMetadata, 30*time.Second),
 		ratePerSec: 40, burst: 40, cacheTTL: 10 * time.Minute, maxRetries: 3, userAgent: httpclient.UserAgent()}
 	for _, fn := range opts {
 		fn(&o)

@@ -118,6 +118,66 @@ func TestRouteMatrix(t *testing.T) {
 	}
 }
 
+func TestBypassAndNoProxyForInClusterHosts(t *testing.T) {
+	prev := Current()
+	t.Cleanup(func() { Set(prev) })
+
+	envProxy := "http://env-proxy.example:3128"
+	t.Setenv("HTTP_PROXY", envProxy)
+	t.Setenv("HTTPS_PROXY", envProxy)
+	t.Setenv("NO_PROXY", ".svc.cluster.local,metadata.internal,10.42.0.0/16")
+
+	mustReq := func(raw string) *http.Request {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+
+	// Policy disabled: outbound.bypass and NO_PROXY extend standard environment proxy behavior.
+	disabled := Policy{Enabled: false, Bypass: []string{"cache.local"}}
+	for _, target := range []string{
+		"http://10.42.0.15:8080/3/movie/1",
+		"http://127.0.0.1:9000/v4/login",
+		"http://tmdb.metadata.svc.cluster.local:8080/3/movie/1",
+		"http://metadata.internal/sync/watched",
+		"http://tmdb.cache.local/3/movie/1",
+	} {
+		got, err := disabled.selectProxy(mustReq(target), CapMetadata)
+		if err != nil || got != nil {
+			t.Fatalf("disabled selectProxy(%q) = (%v, %v), want direct", target, got, err)
+		}
+	}
+	if got, err := disabled.selectProxy(mustReq("https://api.themoviedb.org/3/movie/1"), CapMetadata); err != nil || got == nil || got.String() != envProxy {
+		t.Fatalf("disabled public selectProxy = (%v, %v), want %s", got, err, envProxy)
+	}
+
+	// Policy enabled with Metadata routed: private IPs, outbound.bypass, and NO_PROXY still stay direct.
+	cfgProxy, err := url.Parse("http://configured-proxy.example:8888")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled := Policy{Enabled: true, Proxy: cfgProxy, Metadata: true, Bypass: []string{"cache.local"}}
+	for _, target := range []string{
+		"http://10.42.0.15:8080/3/movie/1",
+		"http://tmdb.metadata.svc.cluster.local:8080/3/movie/1",
+		"http://tmdb.cache.local/3/movie/1",
+	} {
+		got, err := enabled.selectProxy(mustReq(target), CapMetadata)
+		if err != nil || got != nil {
+			t.Fatalf("enabled selectProxy(%q) = (%v, %v), want direct", target, got, err)
+		}
+		gotURL, err := enabled.ProxyURL(CapMetadata, target)
+		if err != nil || gotURL != nil {
+			t.Fatalf("enabled ProxyURL(%q) = (%v, %v), want direct", target, gotURL, err)
+		}
+	}
+	if got, err := enabled.selectProxy(mustReq("https://api.themoviedb.org/3/movie/1"), CapMetadata); err != nil || got == nil || got.String() != cfgProxy.String() {
+		t.Fatalf("enabled public selectProxy = (%v, %v), want %s", got, err, cfgProxy)
+	}
+}
+
 func TestFailClosedDoesNotDialDirect(t *testing.T) {
 	prev := Current()
 	t.Cleanup(func() { Set(prev) })

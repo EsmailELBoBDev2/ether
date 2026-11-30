@@ -12,11 +12,15 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/markers"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/plexguide"
 )
 
 func (a *App) buildLiveTV() error {
+	if !a.cfg.OperatorPolicy().Allows(operatorpolicy.LiveTV) {
+		return nil
+	}
 	if err := a.buildOnAir(); err != nil {
 		return err
 	}
@@ -36,7 +40,7 @@ func (a *App) buildLiveTV() error {
 	if a.tmdb != nil {
 		imageURL = a.tmdb.ImageURL
 	}
-	svc, err := livetv.New(livetv.Options{ActivityChanged: a.onair.SetEnabled, SessionsChanged: a.notifySessionsChanged, SessionExpired: func(playID string) {
+	svc, err := livetv.New(livetv.Options{OperatorPolicy: a.cfg.OperatorPolicy(), ActivityChanged: a.onair.SetEnabled, SessionsChanged: a.notifySessionsChanged, SessionExpired: func(playID string) {
 		if playID == "" || a.frontends == nil || a.frontends.broker == nil {
 			return
 		}

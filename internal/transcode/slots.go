@@ -259,7 +259,7 @@ func (m *Manager) admitStartEncoding(ctx context.Context, req core.HLSRequest, l
 		return errors.New("transcode: manager closed")
 	}
 	videoOff := func() bool {
-		return !req.LiveInput && (req.NoVideoTranscode || m.cfg.VideoTranscodingOff())
+		return videoOffForRequest(m.cfg, req)
 	}
 	if !encoding {
 		life.viewer = req.EncoderViewer

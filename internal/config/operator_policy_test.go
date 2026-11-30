@@ -157,3 +157,28 @@ func TestOperatorPolicySharedRefreshAndSave(t *testing.T) {
 		t.Fatalf("cluster refresh bypassed policy: %+v", c.Updates)
 	}
 }
+
+func TestOperatorPolicyRejectsDebridKindWrites(t *testing.T) {
+	t.Setenv(operatorpolicy.DebridKindsEnv, "torbox")
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(kind string) error {
+		return store.Update(func(c *Config) error {
+			c.Debrid.Providers = append(c.Debrid.Providers, DebridProvider{Kind: kind})
+			return nil
+		})
+	}
+	err = save(DebridRealDebrid)
+	var blocked *DebridKindPolicyError
+	if !errors.As(err, &blocked) || blocked.Field() != "debrid.providers[0].kind" {
+		t.Fatalf("save blocked kind: %v", err)
+	}
+	if err := save(DebridTorBox); err != nil {
+		t.Fatalf("save allowed kind: %v", err)
+	}
+	if got := store.Read().Debrid.Providers; len(got) != 1 || got[0].Kind != DebridTorBox {
+		t.Fatalf("saved providers: %+v", got)
+	}
+}

@@ -135,6 +135,11 @@ var knownKinds = map[Kind]bool{
 // IsStremioOnly reports whether m is a plain Stremio add-on (no ether block).
 func (m Manifest) IsStremioOnly() bool { return m.Ether == nil }
 
+// RunsCode identifies plugins with an Ether execution runtime.
+func (m Manifest) RunsCode() bool {
+	return m.Ether != nil && m.RuntimeKind() != "data"
+}
+
 // SpeaksStremio reports whether Ether reads this plugin's catalogues,
 // metadata, subtitles, channels and directories over Stremio routes: a
 // plain add-on, or a native plugin built from one in Studio.

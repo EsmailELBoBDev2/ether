@@ -462,6 +462,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if a.cfg, err = config.Open(opts.DataDir); err != nil {
 		return nil, startFail(startup.FailConfig, fmt.Errorf("config: %w", err))
 	}
+	config.SetDebridKindAllowedFunc(a.cfg.OperatorPolicy().AllowsDebridKind)
 	// Subscribe independently of playback/source wiring: specialist roles also
 	// serve the console. Keep a startup --log-level override until an edit.
 	if a.opts.LogLevel != nil {

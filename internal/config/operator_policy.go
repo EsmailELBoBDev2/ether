@@ -47,8 +47,10 @@ func loadOperatorPolicy() (operatorpolicy.Policy, []settingLock, error) {
 	}
 	// Capability restrictions always win over explicit settings.
 	for capability, values := range map[string]map[string]string{
-		operatorpolicy.Updates:   {"updates.enabled": "false", "updates.autoUpdate": "false"},
-		operatorpolicy.Downloads: {"downloads.enabled": "false"},
+		operatorpolicy.Updates:     {"updates.enabled": "false", "updates.autoUpdate": "false"},
+		operatorpolicy.Downloads:   {"downloads.enabled": "false"},
+		operatorpolicy.VideoEncode: {"transcode.videoTranscoding": `"off"`},
+		operatorpolicy.LiveTV:      {"liveTV.offerToApps": "false"},
 		operatorpolicy.PersistentCache: {
 			"cache.mode": `"off"`, "cache.storage": `"local"`, "cache.preloadEnabled": "false",
 			"cache.disableSpeculation": "true", "cache.detailWarmup": `"off"`, "cache.speculativeWarming": `"off"`,
@@ -216,6 +218,7 @@ func (s *Store) LockedSettings() []string {
 
 func (s *Store) effectiveConfig(raw Config) Config {
 	raw.operatorPolicy = s.operatorPolicy
+	raw.Transcode.videoEncodeBlocked = !s.operatorPolicy.Allows(operatorpolicy.VideoEncode)
 	if len(s.settingLocks) == 0 {
 		return raw
 	}
@@ -238,6 +241,26 @@ func (s *Store) prepareUpdate(raw Config, edit func(*Config) error) (Config, err
 	next := clone(base)
 	if err := edit(&next); err != nil {
 		return Config{}, err
+	}
+	var previous map[DebridProvider]int
+	for i, provider := range next.Debrid.Providers {
+		if s.operatorPolicy.AllowsDebridKind(provider.Kind) {
+			continue
+		}
+		// Keep existing blocked accounts editable as a list so owners can
+		// remove them or add allowed accounts. Reject new or modified rows.
+		if previous == nil {
+			previous = make(map[DebridProvider]int)
+			for _, old := range base.Debrid.Providers {
+				old.Priority = 0
+				previous[old]++
+			}
+		}
+		provider.Priority = 0
+		if previous[provider] == 0 {
+			return Config{}, &DebridKindPolicyError{Index: i, Kind: provider.Kind}
+		}
+		previous[provider]--
 	}
 	for _, lock := range s.settingLocks {
 		if !reflect.DeepEqual(lock.get(next), lock.get(base)) {

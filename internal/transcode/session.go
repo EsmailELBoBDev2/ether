@@ -167,11 +167,13 @@ type sessionInput struct {
 }
 
 // videoTranscodingOff reports whether video re-encoding is forbidden for this
-// session by either the per-viewer switch or the server-wide setting. Live TV
-// sessions are unaffected.
+// session by the operator policy, or by the user and server playback settings.
 func (s *Session) videoTranscodingOff() bool {
-	if s == nil || s.liveInput {
+	if s == nil {
 		return false
+	}
+	if s.liveInput {
+		return s.m != nil && s.m.videoEncodeBlocked()
 	}
 	return s.noVideoTranscode || (s.m != nil && s.m.VideoTranscodingOff())
 }

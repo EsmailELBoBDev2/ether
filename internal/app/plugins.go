@@ -335,6 +335,9 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		a.log.Warn("plugin credentials unavailable", "err", err)
 	}
 	auth := remote.CredentialResolverFunc(func(ctx context.Context, credential string) (string, error) {
+		if err := cfg.OperatorPolicy().Require(operatorpolicy.PluginCode); err != nil {
+			return "", remote.ErrUnauthorized
+		}
 		if grants == nil {
 			return "", remote.ErrUnavailable
 		}
@@ -602,25 +605,28 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	}
 	unsubscribe := mgr.SubscribeInvalidations()
 
-	studioSvc := studio.New(studio.Deps{
-		Manager: mgr,
-		Engine:  engine,
-		Publish: func(pubCtx context.Context, event string, data any) error {
-			if a.streamRT != nil {
-				a.streamRT.Publish(pubCtx, event, data)
-			}
-			return nil
-		},
-		Logger: a.log.With("component", "plugins-studio"),
-		Installed: func(_ context.Context, rec plugins.Record) {
-			a.startPluginLiveTV(rec)
-		},
-	})
+	var studioSvc *studio.Studio
+	if cfg.OperatorPolicy().Allows(operatorpolicy.PluginCode) {
+		studioSvc = studio.New(studio.Deps{
+			Manager: mgr,
+			Engine:  engine,
+			Publish: func(pubCtx context.Context, event string, data any) error {
+				if a.streamRT != nil {
+					a.streamRT.Publish(pubCtx, event, data)
+				}
+				return nil
+			},
+			Logger: a.log.With("component", "plugins-studio"),
+			Installed: func(_ context.Context, rec plugins.Record) {
+				a.startPluginLiveTV(rec)
+			},
+		})
 
-	if err := studioSvc.OpenStorage(ctx, a.db); err != nil {
-		cancelRun()
-		unsubscribe()
-		return nil, err
+		if err := studioSvc.OpenStorage(ctx, a.db); err != nil {
+			cancelRun()
+			unsubscribe()
+			return nil, err
+		}
 	}
 	// Auto-import Live TV channels when a native channels plugin is newly installed.
 	mgr.OnInstall(func(_ context.Context, rec plugins.Record) {
@@ -629,7 +635,9 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		}
 	})
 	// Removing a plugin removes the drafts it was installed from.
-	mgr.OnRemove(func(ctx context.Context, id string) { studioSvc.ForgetPlugin(ctx, id) })
+	if studioSvc != nil {
+		mgr.OnRemove(func(ctx context.Context, id string) { studioSvc.ForgetPlugin(ctx, id) })
+	}
 
 	// Event sources (SPEC §5.7): playback, watch state and notifications.
 	publish := func(ev plugins.Event) {
@@ -737,7 +745,7 @@ func (a *App) pluginHandlers(m map[string]http.Handler) {
 			h = a.pluginsRT.studio.WrapPluginHandler(h)
 		}
 		h = a.wrapPluginLiveEventsHandler(h)
-		if a.pluginsRT.pairing != nil {
+		if a.pluginsRT.pairing != nil && a.cfg.OperatorPolicy().Allows(operatorpolicy.PluginCode) {
 			wrapped := a.pluginsRT.pairing.WrapOwner(h)
 			h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
@@ -777,7 +785,7 @@ func (a *App) publicExtensionHandlers() map[string]http.Handler {
 
 // mountPlugins mounts the plugin tunnel and plugin host API (WS8b).
 func (a *App) mountPlugins(mux *http.ServeMux) {
-	if a.pluginsRT == nil {
+	if a.pluginsRT == nil || !a.cfg.OperatorPolicy().Allows(operatorpolicy.PluginCode) {
 		return
 	}
 	if a.pluginsRT.tunnel != nil {

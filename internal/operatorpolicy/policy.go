@@ -74,9 +74,7 @@ func Load() (Policy, map[string]json.RawMessage, error) {
 	fileDisable := slices.Clone(d.Disable)
 	for _, capability := range append(fileDisable, csvEnv(DisableEnv)...) {
 		switch capability {
-		case Updates, Downloads, PersistentCache, Marketplace, ExternalCommands:
-		case VideoEncode, PluginCode, LiveTV:
-			return Policy{}, nil, fmt.Errorf("operator policy: capability %q is not available in this build", capability)
+		case Updates, Downloads, PersistentCache, Marketplace, ExternalCommands, VideoEncode, PluginCode, LiveTV:
 		default:
 			id, ok := strings.CutPrefix(capability, "frontend:")
 			if !ok || !identifier.MatchString(id) {

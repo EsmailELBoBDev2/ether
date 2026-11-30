@@ -75,6 +75,8 @@ func (e *TuneError) Error() string {
 		return "The connection to the Live TV provider failed."
 	case "stream_limit":
 		return "The viewer has reached their simultaneous stream limit."
+	case "video_transcoding_off":
+		return frontend.MsgVideoTranscodingOff
 	case "playback_capacity":
 		return "The server has reached its concurrent transcode capacity."
 	case "forbidden":
@@ -115,6 +117,8 @@ func Diagnose(stage string, err error) *TuneError {
 		e.Code = "provider_paced"
 	case errors.Is(err, core.ErrStreamLimit):
 		e.Code, e.RetryAfter = "stream_limit", 5*time.Second
+	case errors.Is(err, core.ErrVideoTranscodingDisabled):
+		e.Code = "video_transcoding_off"
 	case errors.Is(err, transcode.ErrTooManyTranscodes):
 		e.Code, e.RetryAfter = "playback_capacity", 5*time.Second
 	case errors.Is(err, core.ErrUnauthorized):

@@ -759,6 +759,8 @@ type ClientCompatibility struct {
 }
 
 type Transcode struct {
+	videoEncodeBlocked bool
+
 	RTXVideo RTXVideo `json:"rtxVideo"`
 
 	VideoTranscoding       string `json:"videoTranscoding"` // "on" (default) or "off" (movies and shows only; Live TV is unaffected)
@@ -792,6 +794,9 @@ type Transcode struct {
 
 // VideoTranscodingOff reports whether video re-encoding is disabled for movies
 // and shows. Empty or "on" leaves video transcoding enabled.
+// VideoEncodeBlocked reports the operator restriction, including live input.
+func (t Transcode) VideoEncodeBlocked() bool { return t.videoEncodeBlocked }
+
 func (t Transcode) VideoTranscodingOff() bool {
 	return t.VideoTranscoding == "off"
 }

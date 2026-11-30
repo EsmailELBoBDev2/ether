@@ -1039,6 +1039,9 @@ setting, for example `database.driver` and `ETHER_DATABASE_URL` or
 | `downloads` | Blocks Plex sync, queues and direct attachments, Vela offline downloads, and Jellyfin and Emby file and download endpoints, including books. |
 | `cache.persistent` | Forces pass-through, disables preload and warming, and prevents use of the shared cache backend. |
 | `frontend:<id>` | Stops the named app listener and prevents enabling it. For example, use `frontend:dlna` or `frontend:xtream`. |
+| `video-encode` | Blocks video encoding in on-demand playback, Live TV, pre-roll conversion, On Air renders and video trims, and generated error slates. Ether can still direct play, remux, convert audio, or convert subtitles. Playback that needs a video encode reports why it cannot start. |
+| `plugins.code` | Blocks hosted JavaScript and WASM, native remote plugins and their host API, Plugin Studio execution, and plugin conformance checks. Installed code plugins remain installed and appear blocked. Plain Stremio add-on links still work. |
+| `livetv` | Disables IPTV and Xtream imports and refresh, Xtream VOD search and playback, channel creation, tuning (including plugin-library live tabs), catch-up, and Live TV listing APIs. Sets “Offer Live TV to apps” off and hides Live TV in the console. |
 | `plugins.marketplace` | Stops catalogue listing, refresh and installs from the signed catalogue. Existing cached revocations remain in force. |
 | `external-commands` | Stops trailer and import extraction through yt-dlp and blocks its installer. Ether uses its normal executable discovery for FFmpeg, FFprobe and NVEncC instead of owner-supplied paths. |
 
@@ -1050,7 +1053,9 @@ enter their own source links. `ETHER_POLICY_SETUP_PRESETS` accepts the same
 list as comma-separated IDs.
 
 `debridKinds` and `ETHER_POLICY_DEBRID_KINDS` configure the allowlist used by the
-debrid kind policy hook. The policy combines each file allowlist with its
+debrid provider registry. Ether does not construct blocked providers, offer
+them for new accounts in the console, or accept new or modified accounts of
+those kinds through settings or imports. The policy combines each file allowlist with its
 environment allowlist by intersection. Omit both forms for unrestricted access,
 or use an empty JSON list or an explicitly empty environment variable to allow
 no entries.

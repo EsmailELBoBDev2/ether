@@ -55,8 +55,10 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 		a.migrateLegacyStremio(mctx)
 		a.reapplyAddonIndexers()
 	}()
-	if err := studio.RegisterTools(a.extendRT.tools, studio.ToolDeps{Studio: a.pluginsRT.studio, Registry: a.extendRT.registry, TextResolver: a.pluginTextResolver(), Manager: a.pluginsRT.mgr}); err != nil {
-		return fmt.Errorf("Studio tools: %w", err)
+	if a.pluginsRT.studio != nil {
+		if err := studio.RegisterTools(a.extendRT.tools, studio.ToolDeps{Studio: a.pluginsRT.studio, Registry: a.extendRT.registry, TextResolver: a.pluginTextResolver(), Manager: a.pluginsRT.mgr}); err != nil {
+			return fmt.Errorf("Studio tools: %w", err)
+		}
 	}
 	if a.agentRT, err = a.buildAgent(ctx, cfg); err != nil {
 		return fmt.Errorf("agent: %w", err)

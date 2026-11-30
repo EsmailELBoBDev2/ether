@@ -1,6 +1,22 @@
 package config
 
-import "sync/atomic"
+import (
+	"fmt"
+	"sync/atomic"
+)
+
+type DebridKindPolicyError struct {
+	Index int
+	Kind  string
+}
+
+func (e *DebridKindPolicyError) Field() string {
+	return fmt.Sprintf("debrid.providers[%d].kind", e.Index)
+}
+
+func (e *DebridKindPolicyError) Error() string {
+	return fmt.Sprintf("debrid provider kind %q is not allowed by operator policy", e.Kind)
+}
 
 // Debrid kinds (DebridProvider.Kind).
 const (
@@ -64,13 +80,13 @@ type Debrid struct {
 
 // DebridProvider is one debrid account.
 type DebridProvider struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Kind     string `json:"kind"` // a config.DebridKinds value
-	APIKey   string `json:"apiKey"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Kind   string `json:"kind"` // a config.DebridKinds value
+	APIKey string `json:"apiKey"`
 	// BaseURL overrides the service endpoint. Only kinds that run against
 	// an operator-chosen endpoint (debridge) read it; other kinds ignore it.
-	BaseURL string `json:"baseUrl,omitempty"`
+	BaseURL  string `json:"baseUrl,omitempty"`
 	Priority int    `json:"priority"` // lower is tried first
 	Enabled  bool   `json:"enabled"`
 	// ThroughputMbps overrides estimated account capacity (0 measures it).

@@ -144,6 +144,10 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 	if errors.As(err, &lock) {
 		return []FieldError{{lock.Path, lock.Error()}}, nil
 	}
+	var debridPolicy *config.DebridKindPolicyError
+	if errors.As(err, &debridPolicy) {
+		return []FieldError{{debridPolicy.Field(), debridPolicy.Error()}}, nil
+	}
 	if errors.Is(err, errConfigValidation) {
 		return errs, nil
 	}

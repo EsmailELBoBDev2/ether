@@ -56,7 +56,7 @@ func SetupStatus(cfg config.Config) (steps []SetupStep, complete bool) {
 		}
 	}
 	for _, p := range cfg.Debrid.Providers {
-		if p.Enabled && strings.TrimSpace(p.APIKey) != "" {
+		if p.Enabled && strings.TrimSpace(p.APIKey) != "" && cfg.OperatorPolicy().AllowsDebridKind(p.Kind) {
 			enabledDebrid++
 		}
 	}
@@ -520,6 +520,10 @@ func (h *Handler) handleTestDebrid(w http.ResponseWriter, r *http.Request) {
 	var p config.DebridProvider
 	if err := decodeJSONLenient(r, &p); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_json", err.Error())
+		return
+	}
+	if !h.deps.Config.OperatorPolicy().AllowsDebridKind(p.Kind) {
+		operatorpolicy.DenyHTTP(w, (&config.DebridKindPolicyError{Kind: p.Kind}).Error())
 		return
 	}
 	var perrs placeholderErrors

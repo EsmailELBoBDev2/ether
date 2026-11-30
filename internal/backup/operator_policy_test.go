@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -52,5 +53,41 @@ func TestOperatorPolicySurvivesBackupRestore(t *testing.T) {
 	underlying, err := config.Read(target)
 	if err != nil || !underlying.Downloads.Enabled {
 		t.Fatalf("backup persisted policy override: %+v, %v", underlying.Downloads, err)
+	}
+}
+
+func TestOperatorPolicyRejectsDisallowedDebridInBackup(t *testing.T) {
+	ctx := context.Background()
+	cfg, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Update(func(c *config.Config) error {
+		c.Debrid.Providers = []config.DebridProvider{{Kind: config.DebridRealDebrid, APIKey: "private-key"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(cfg.Path())
+	db, err := store.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := New(db, cfg.Path(), filepath.Join(dir, "backups"), 1)
+	snap, err := s.Create(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(filepath.Join(s.dir, snap.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	t.Setenv(operatorpolicy.DebridKindsEnv, "torbox")
+	err = RestoreBundle(ctx, f, filepath.Join(dir, "restored"))
+	var blocked *config.DebridKindPolicyError
+	if !errors.As(err, &blocked) || blocked.Kind != config.DebridRealDebrid {
+		t.Fatalf("restore disallowed provider: %v", err)
 	}
 }

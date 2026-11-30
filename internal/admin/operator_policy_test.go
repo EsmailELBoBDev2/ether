@@ -11,7 +11,7 @@ import (
 )
 
 func TestOperatorPolicyBootstrapAndSetup(t *testing.T) {
-	t.Setenv(operatorpolicy.DisableEnv, "updates,downloads,frontend:dlna")
+	t.Setenv(operatorpolicy.DisableEnv, "updates,downloads,frontend:dlna,video-encode,plugins.code,livetv")
 	t.Setenv(operatorpolicy.SetupPresetsEnv, "")
 	t.Setenv(operatorpolicy.DebridKindsEnv, "torbox")
 	cfg := newStore(t, nil)
@@ -22,12 +22,12 @@ func TestOperatorPolicyBootstrapAndSetup(t *testing.T) {
 		Locked, SetupPresets, DebridKinds []string
 	}
 	decode(t, rec, &boot)
-	for _, key := range []string{"updates", "downloads", "frontend:dlna"} {
+	for _, key := range []string{"updates", "downloads", "frontend:dlna", "video-encode", "plugins.code", "livetv"} {
 		if value, ok := boot.Capabilities[key]; !ok || value {
 			t.Fatalf("bootstrap capability %q: %s", key, rec.Body)
 		}
 	}
-	for _, field := range []string{"downloads.enabled", "updates.enabled", "frontends.dlna.enabled"} {
+	for _, field := range []string{"downloads.enabled", "updates.enabled", "frontends.dlna.enabled", "liveTV.offerToApps", "transcode.videoTranscoding"} {
 		if !slices.Contains(boot.Locked, field) {
 			t.Fatalf("bootstrap omitted lock %q", field)
 		}

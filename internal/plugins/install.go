@@ -597,6 +597,9 @@ func (m *Manager) PreviewInstall(ctx context.Context, src Source) (*Preview, err
 	if err := man.Validate(); err != nil {
 		return nil, err
 	}
+	if err := m.requireRuntimeAllowed(man); err != nil {
+		return nil, err
+	}
 	if src.reviewed != nil {
 		reviewed := src.reviewed
 		if man.Ether == nil || man.Ether.Kind != reviewed.Kind {
@@ -742,6 +745,9 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		m.previewMu.Unlock()
 	}
 	man := p.Manifest
+	if err := m.requireRuntimeAllowed(man); err != nil {
+		return Record{}, err
+	}
 	if cat := m.getCatalogue(); cat != nil {
 		if p.source.Kind == "catalogue" {
 			current, err := cat.Resolve(ctx, man.ID, man.Version)
@@ -1438,6 +1444,9 @@ func (m *Manager) Options(ctx context.Context, id, field string, query ...map[st
 // A failing call feeds the failure policy through Call already; a plugin
 // reporting attention or error is recorded without counting as a crash.
 func (m *Manager) CheckHealth(ctx context.Context, id string) (Health, error) {
+	if rec, err := m.store.record(ctx, id); err == nil && m.requireRuntimeAllowed(rec.Manifest) != nil {
+		return m.HealthOf(ctx, id)
+	}
 	if m.settingsQuarantined(id) {
 		return m.HealthOf(ctx, id)
 	}

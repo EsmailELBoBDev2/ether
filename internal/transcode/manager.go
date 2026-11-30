@@ -367,7 +367,7 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 		m.log.Warn("ffmpeg has no libx264; CPU transcoding unavailable", "ffmpeg", m.ffmpeg)
 	}
 	mode := cfg.HWAccel
-	if !o.detectHW {
+	if !o.detectHW || cfg.VideoEncodeBlocked() {
 		mode = AccelNone
 	}
 	detector := hwDetector{runner: m.runner, ffmpeg: m.ffmpeg, goos: f.goos, log: m.log, statDevice: deviceExists}
@@ -377,7 +377,7 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 		m.log.Info("CUDA P010 tone-map probe", "available", m.feat.cudaP010ToneMap)
 	}
 
-	if o.runtimeDir == "" {
+	if o.runtimeDir == "" && !cfg.VideoEncodeBlocked() {
 		m.detectRTX(ctx, f.goos)
 	}
 	m.tempDir = cfg.TempDir
@@ -414,7 +414,9 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 
 	m.wg.Add(1)
 	go m.reaper()
-	m.startRTXSetup(f.goos)
+	if !cfg.VideoEncodeBlocked() {
+		m.startRTXSetup(f.goos)
+	}
 	return m, nil
 }
 
@@ -763,8 +765,21 @@ func (m *Manager) Probe(ctx context.Context, inputURL string) (*core.MediaInfo, 
 	return info, nil
 }
 
+func (m *Manager) videoEncodeBlocked() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cfg.VideoEncodeBlocked()
+}
+
+func videoOffForRequest(cfg config.Transcode, req core.HLSRequest) bool {
+	return cfg.VideoEncodeBlocked() || (!req.LiveInput && (req.NoVideoTranscode || cfg.VideoTranscodingOff()))
+}
+
 // Decide implements core.Transcoder.
 func (m *Manager) Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions) core.Decision {
+	if m.videoEncodeBlocked() {
+		caps.NoVideoTranscode = true
+	}
 	return m.enhanceDecision(info, caps, opts, Decide(info, caps, opts, m.Policy()))
 }
 
@@ -943,6 +958,12 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if proto == core.ProtocolDASH {
 		d = dashDecision(req.Info, d)
 	}
+	m.mu.Lock()
+	videoOff := videoOffForRequest(m.cfg, req)
+	m.mu.Unlock()
+	if videoOff && d.EncodesVideo(req.Info) {
+		return nil, ErrVideoTranscodingDisabled
+	}
 	v := req.Info.Video()
 	// Profile 5 has no HDR10 fallback. Refuse when this ffmpeg cannot reshape
 	// IPTPQc2 through the RPU, rather than delivering a green/purple encode.
@@ -951,9 +972,6 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	}
 	if v == nil {
 		d.VideoCopy = false
-	}
-	if !req.LiveInput && d.EncodesVideo(req.Info) && (req.NoVideoTranscode || m.VideoTranscodingOff()) {
-		return nil, ErrVideoTranscodingDisabled
 	}
 	if d.VideoCopy && v != nil && d.VideoCodec == "" {
 		d.VideoCodec = v.Codec
@@ -992,7 +1010,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	}
 	d = segmentableAudio(req.Info, d)
 	m.mu.Lock()
-	videoOff := !req.LiveInput && (req.NoVideoTranscode || m.cfg.VideoTranscodingOff())
+	videoOff = videoOffForRequest(m.cfg, req)
 	rtxConfig, _ := normalizedRTX(m.cfg.RTXVideo)
 	adapt := adaptiveFromConfig(m.cfg)
 	if req.Ramp.Version != 0 {

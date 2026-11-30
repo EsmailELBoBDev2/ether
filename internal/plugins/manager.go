@@ -568,6 +568,9 @@ func (m *Manager) runtimeFor(ctx context.Context, r Record) (Runtime, error) {
 }
 
 func (m *Manager) runtimeForWithEpoch(ctx context.Context, r Record) (Runtime, uint64, error) {
+	if err := m.requireRuntimeAllowed(r.Manifest); err != nil {
+		return nil, 0, err
+	}
 	if m.settingsQuarantined(r.ID) {
 		return nil, 0, ErrDisabled
 	}
@@ -1277,6 +1280,10 @@ func (m *Manager) PoolStats(pluginID string) (wasm.PoolStats, bool) {
 }
 
 func (m *Manager) liveHealth(r Record, h Health) Health {
+	if err := m.requireRuntimeAllowed(r.Manifest); err != nil {
+		h.Status, h.Reason, h.LastError = "disabled", "operator_policy", ""
+		return h
+	}
 	if m.settingsQuarantined(r.ID) {
 		h.Status, h.Reason, h.LastError = "error", settingsQuarantineReason, ""
 		return h
@@ -1442,6 +1449,9 @@ func (m *Manager) SetEnabled(ctx context.Context, id string, enabled bool) error
 		return err
 	}
 	if enabled {
+		if err := m.requireRuntimeAllowed(r.Manifest); err != nil {
+			return err
+		}
 		if cat := m.getCatalogue(); cat != nil {
 			if _, cerr := cat.Resolve(ctx, id, ""); errors.Is(cerr, ErrRevoked) {
 				return cerr

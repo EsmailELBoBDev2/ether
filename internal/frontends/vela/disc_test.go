@@ -17,12 +17,11 @@ import (
 )
 
 type testDiscBackend struct {
-	open func(context.Context, context.Context, frontend.PlanRequest) (disc.Binding, error)
+	open func(context.Context, context.Context, frontend.PlanRequest) (frontend.DiscSource, error)
 }
 
 func (b testDiscBackend) OpenDisc(ctx, lifetime context.Context, req frontend.PlanRequest, _ string) (frontend.DiscSource, error) {
-	binding, err := b.open(ctx, lifetime, req)
-	return frontend.DiscSource{Binding: binding}, err
+	return b.open(ctx, lifetime, req)
 }
 
 type testDiscEngine struct {
@@ -93,27 +92,50 @@ func TestDiscSessionHTTP(t *testing.T) {
 	f := Frontend{
 		DB: db, ReplayKey: make([]byte, 32),
 		DiscEngines: map[disc.DiscFormat]disc.Factory{disc.DVD: func() disc.Engine { return &testDiscEngine{closed: closed} }},
-		DiscSources: testDiscBackend{open: func(_ context.Context, _ context.Context, r frontend.PlanRequest) (disc.Binding, error) {
+		DiscSources: testDiscBackend{open: func(_ context.Context, _ context.Context, r frontend.PlanRequest) (frontend.DiscSource, error) {
 			if r.Viewer.ID != 1 {
-				return disc.Binding{}, frontend.ErrUnauthorized
+				return frontend.DiscSource{}, frontend.ErrUnauthorized
 			}
 			if r.Item != item || r.Protocol != "vela" || r.Device.ID != "device" {
 				t.Error("incorrect disc admission")
 			}
-			return disc.Binding{
-				Format: disc.DVD, Close: func() { close(bindingClosed) },
-				Playback: func(_ context.Context, target disc.PlaybackTarget) (disc.PlaybackPlan, error) {
-					if target.DVD == nil || target.DVD.PGC != 3 || target.DVD.LastSector != 25 || target.StartSeconds != 5 {
-						t.Error("incorrect authored target")
+			return frontend.DiscSource{
+				Binding: disc.Binding{Format: disc.DVD, Close: func() { close(bindingClosed) }},
+				Plan: func(_ context.Context, target disc.PlaybackTarget, intent frontend.PlayIntent) (frontend.PlayPlan, error) {
+					if target.DVD == nil || target.DVD.PGC != 3 || target.DVD.LastSector != 25 || target.StartSeconds != 5 ||
+						intent.Position != 5*time.Second || !intent.ViewerPlay {
+						t.Error("incorrect authored target or player intent")
 					}
-					return disc.PlaybackPlan{"sessionId": "playback", "positionSeconds": target.StartSeconds}, nil
+					return frontend.PlayPlan{ID: "disc-plan", HLS: true, Decision: frontend.Decision{Kind: frontend.DecisionRemux}}, nil
 				},
 			}, nil
 		}},
 	}
+	playerClosed := make(chan struct{})
+	player := frontendtest.Sessions{
+		OpenFunc: func(_ context.Context, request frontend.OpenRequest) (frontend.Session, error) {
+			if request.Viewer.ID != 1 || request.Device.ID != "device" || request.PlanID != "disc-plan" {
+				t.Error("incorrect broker open")
+			}
+			return frontend.Session{ID: "playback", Item: item}, nil
+		},
+		StartStreamFunc: func(_ context.Context, access frontend.SessionAccess, id string, req frontend.StreamRequest) (string, error) {
+			if id != "playback" || access.Viewer.ID != 1 || req.Position != 5*time.Second || req.Format != frontend.StreamHLS {
+				t.Error("incorrect broker stream")
+			}
+			return "/sessions/media/playback/test/index.m3u8", nil
+		},
+		StopFunc: func(_ context.Context, _ frontend.SessionAccess, id string) error {
+			if id != "playback" {
+				t.Error("incorrect broker stop")
+			}
+			close(playerClosed)
+			return nil
+		},
+	}
 	inst, err := f.Mount(ctx, frontend.Host{
 		Identity: discTestIdentity{}, Experience: frontendtest.Experience{},
-		Sessions: frontendtest.Sessions{}, Capabilities: frontendtest.Capabilities{},
+		Sessions: player, Capabilities: frontendtest.Capabilities{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +182,7 @@ func TestDiscSessionHTTP(t *testing.T) {
 	poll := make(chan *httptest.ResponseRecorder, 1)
 	go func() { poll <- request("GET", root+"/state?after=1", "viewer", "") }()
 	w = request("POST", root+"/input", "viewer", `{"idempotencyKey":"play","revision":1,"action":"activate","button":"2"}`)
-	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != 200 || s.Revision != 2 || s.State.Mode != disc.Play || s.State.Plan["positionSeconds"] != float64(5) {
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != 200 || s.Revision != 2 || s.State.Mode != disc.Play || s.State.Plan["positionSeconds"] != float64(5) || s.State.Plan["sessionId"] != "playback" {
 		t.Fatalf("play: %d %s (%v)", w.Code, w.Body, err)
 	}
 	select {
@@ -192,6 +214,7 @@ func TestDiscSessionHTTP(t *testing.T) {
 		}
 	}
 	<-closed
+	<-playerClosed
 	if w := request("GET", asset, "", ""); w.Code != 404 {
 		t.Fatalf("deleted asset: %d", w.Code)
 	}

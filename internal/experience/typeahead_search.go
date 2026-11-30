@@ -86,6 +86,13 @@ func (s *Service) SearchTypeAhead(ctx context.Context, v *core.Viewer, d core.De
 			ID: "description", Kind: "description", Label: "Matches your description", Lead: true,
 			Read: func(work context.Context) ([]core.Title, error) {
 				page, err := s.AISearch(work, v, d, query, q)
+				if work.Err() != nil {
+					// AISearch has released its waiter. The controller keeps
+					// any shared job that another request is still reading.
+					if ctrl, ok := s.descriptiveSource().(core.DescriptiveSearchController); ok {
+						ctrl.CancelDescribeSearch(v, query)
+					}
+				}
 				return page.Page.Items, err
 			},
 		})

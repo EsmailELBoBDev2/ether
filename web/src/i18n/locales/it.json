@@ -2825,6 +2825,7 @@
   "m_07fecb1c63c491": "Impossibile stabilire una connessione sicura con il fornitore.",
   "m_07ff8fde81ff34": "Nodo di transcodifica",
   "m_07ffab7b91572c": "Lascia vuoto per usare il certificato plex.direct gestito da Ether.",
+  "m_080031c881375d": "Rilascia le transcodifiche in pausa dopo",
   "m_0803e52ddc1924": "Digitale",
   "m_0804e59571e113": "Accesso Xtream Codes",
   "m_0804fac6c882d4": "Aggiorna ogni settimana",
@@ -3209,6 +3210,7 @@
   "m_090b6aa4b7d823": "Cerca i marcatori di intro e titoli di coda",
   "m_090b6d2f2c01df": "Contiene",
   "m_090bf38df1b44d": "il formato video ({format})",
+  "m_090ca5a62635a1": "Minuti prima che un flusso video in pausa rilasci il suo codificatore. Il lettore può riprendere dallo stesso punto quando un codificatore è disponibile. Il valore 0 usa 15 minuti.",
   "m_090cd3d83f5175": "Apri una pagina",
   "m_090d0c4f6429bd": "Allunga scena",
   "m_090d73faa01327": "{used} conservati",
@@ -10856,6 +10858,7 @@
   "m_1e57c9d5e5e2c2": "Non so quale dispositivo",
   "m_1e584df07073ac": "Stabilità dello streaming",
   "m_1e5b8c1f76f17a": "Nomina le locandine nella cartella {id}.jpg o Title (Year)/poster.jpg.",
+  "m_1e5cbdd416dac8": "In pausa (risorse rilasciate)",
   "m_1e5ea221a674fc": "Cerca con IA",
   "m_1e5fdd04cb32af": {
     "one": "{count} catalogo",

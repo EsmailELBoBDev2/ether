@@ -2766,6 +2766,7 @@
   "m_07fecb1c63c491": "Er kon geen beveiligde verbinding met de aanbieder worden gemaakt.",
   "m_07ff8fde81ff34": "Transcoderingsnode",
   "m_07ffab7b91572c": "Laat leeg om het plex.direct-certificaat te gebruiken dat Ether beheert.",
+  "m_080031c881375d": "Gepauzeerde transcoderingen vrijgeven na",
   "m_0803e52ddc1924": "Digitaal",
   "m_0804e59571e113": "Xtream Codes-login",
   "m_0804fac6c882d4": "Wekelijks vernieuwen",
@@ -3140,6 +3141,7 @@
   "m_090b6aa4b7d823": "Markeringen voor intro en aftiteling opzoeken",
   "m_090b6d2f2c01df": "Bevat",
   "m_090bf38df1b44d": "het videoformaat ({format})",
+  "m_090ca5a62635a1": "Aantal minuten voordat een gepauzeerde videostream de encoder vrijgeeft. De speler kan op dezelfde plek verdergaan zodra een encoder beschikbaar is. Bij 0 geldt 15 minuten.",
   "m_090cd3d83f5175": "Een pagina openen",
   "m_090d0c4f6429bd": "Scène verlengen",
   "m_090d73faa01327": "{used} bewaard",
@@ -10606,6 +10608,7 @@
   "m_1e57c9d5e5e2c2": "Ik weet niet welk apparaat",
   "m_1e584df07073ac": "Streamstabiliteit",
   "m_1e5b8c1f76f17a": "Noem posters in de map {id}.jpg of Title (Year)/poster.jpg.",
+  "m_1e5cbdd416dac8": "Gepauzeerd (middelen vrijgegeven)",
   "m_1e5ea221a674fc": "Zoeken met AI",
   "m_1e5fdd04cb32af": {
     "one": "{count} catalogus",

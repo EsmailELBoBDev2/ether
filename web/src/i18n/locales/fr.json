@@ -2825,6 +2825,7 @@
   "m_07fecb1c63c491": "Impossible d’établir une connexion sécurisée avec le fournisseur.",
   "m_07ff8fde81ff34": "Nœud de transcodage",
   "m_07ffab7b91572c": "Laissez vide pour utiliser le certificat plex.direct géré par Ether.",
+  "m_080031c881375d": "Libérer les transcodages en pause après",
   "m_0803e52ddc1924": "Numérique",
   "m_0804e59571e113": "Identifiant Xtream Codes",
   "m_0804fac6c882d4": "Actualiser toutes les semaines",
@@ -3209,6 +3210,7 @@
   "m_090b6aa4b7d823": "Rechercher les marqueurs de génériques de début et de fin",
   "m_090b6d2f2c01df": "Contient",
   "m_090bf38df1b44d": "le format vidéo ({format})",
+  "m_090ca5a62635a1": "Nombre de minutes avant qu’un flux vidéo en pause libère son encodeur. La lecture peut reprendre au même endroit dès qu’un encodeur est disponible. La valeur 0 correspond à 15 minutes.",
   "m_090cd3d83f5175": "Ouvrir une page",
   "m_090d0c4f6429bd": "Allonger la scène",
   "m_090d73faa01327": "{used} conservés",
@@ -10852,6 +10854,7 @@
   "m_1e57c9d5e5e2c2": "Je ne sais pas quel appareil",
   "m_1e584df07073ac": "Stabilité du flux",
   "m_1e5b8c1f76f17a": "Nommez les affiches du dossier {id}.jpg ou Title (Year)/poster.jpg.",
+  "m_1e5cbdd416dac8": "En pause (ressources libérées)",
   "m_1e5ea221a674fc": "Rechercher avec l’IA",
   "m_1e5fdd04cb32af": {
     "one": "{count} catalogue",

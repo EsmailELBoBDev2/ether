@@ -2884,6 +2884,7 @@
   "m_07fecb1c63c491": "Nepodařilo se navázat zabezpečené spojení s poskytovatelem.",
   "m_07ff8fde81ff34": "Překódovací uzel",
   "m_07ffab7b91572c": "Ponechte prázdné pro použití certifikátu plex.direct spravovaného Etherem.",
+  "m_080031c881375d": "Uvolnit prostředky pozastaveného překódování po",
   "m_0803e52ddc1924": "Digitální",
   "m_0804e59571e113": "Přihlášení Xtream Codes",
   "m_0804fac6c882d4": "Obnovovat týdně",
@@ -3278,6 +3279,7 @@
   "m_090b6aa4b7d823": "Vyhledávat značky znělek a závěrečných titulků",
   "m_090b6d2f2c01df": "Obsahuje",
   "m_090bf38df1b44d": "formát videa ({format})",
+  "m_090ca5a62635a1": "Po této době pozastavený videostream uvolní kodér. Přehrávač může pokračovat ze stejného místa, jakmile je kodér k dispozici. Hodnota 0 znamená 15 minut.",
   "m_090cd3d83f5175": "Otevřít stránku",
   "m_090d0c4f6429bd": "Prodloužit scénu",
   "m_090d73faa01327": "Uchováno {used}",
@@ -11109,6 +11111,7 @@
   "m_1e57c9d5e5e2c2": "Nevím, které zařízení",
   "m_1e584df07073ac": "Stabilita vysílání",
   "m_1e5b8c1f76f17a": "Plakáty ve složce pojmenujte {id}.jpg nebo Title (Year)/poster.jpg.",
+  "m_1e5cbdd416dac8": "Pozastaveno (prostředky uvolněny)",
   "m_1e5ea221a674fc": "Hledat pomocí AI",
   "m_1e5fdd04cb32af": {
     "one": "{count} katalog",

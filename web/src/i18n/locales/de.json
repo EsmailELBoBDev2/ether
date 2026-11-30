@@ -2766,6 +2766,7 @@
   "m_07fecb1c63c491": "Eine sichere Verbindung zum Anbieter konnte nicht hergestellt werden.",
   "m_07ff8fde81ff34": "Transkodierungsknoten",
   "m_07ffab7b91572c": "Leer lassen, um das von Ether verwaltete plex.direct-Zertifikat zu verwenden.",
+  "m_080031c881375d": "Pausierte Transkodierungen freigeben nach",
   "m_0803e52ddc1924": "Digital",
   "m_0804e59571e113": "Xtream-Codes-Anmeldung",
   "m_0804fac6c882d4": "Wöchentlich aktualisieren",
@@ -3140,6 +3141,7 @@
   "m_090b6aa4b7d823": "Intro- und Abspann-Marker abrufen",
   "m_090b6d2f2c01df": "Enthält",
   "m_090bf38df1b44d": "das Videoformat ({format})",
+  "m_090ca5a62635a1": "Minuten, bis ein pausierter Videostream seinen Encoder freigibt. Der Player kann an derselben Stelle fortfahren, sobald ein Encoder verfügbar ist. 0 verwendet 15 Minuten.",
   "m_090cd3d83f5175": "Seite öffnen",
   "m_090d0c4f6429bd": "Szene verlängern",
   "m_090d73faa01327": "{used} aufbewahrt",
@@ -10606,6 +10608,7 @@
   "m_1e57c9d5e5e2c2": "Ich weiß nicht, welches Gerät",
   "m_1e584df07073ac": "Stream-Stabilität",
   "m_1e5b8c1f76f17a": "Benenne Poster im Ordner {id}.jpg oder Title (Year)/poster.jpg.",
+  "m_1e5cbdd416dac8": "Pausiert (Ressourcen freigegeben)",
   "m_1e5ea221a674fc": "Mit KI suchen",
   "m_1e5fdd04cb32af": {
     "one": "{count} Katalog",

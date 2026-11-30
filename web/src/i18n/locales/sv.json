@@ -2766,6 +2766,7 @@
   "m_07fecb1c63c491": "Det gick inte att upprätta en säker anslutning till leverantören.",
   "m_07ff8fde81ff34": "Omkodningsnod",
   "m_07ffab7b91572c": "Lämna tomt för att använda det plex.direct-certifikat som Ether hanterar.",
+  "m_080031c881375d": "Frigör resurser för pausade omkodningar efter",
   "m_0803e52ddc1924": "Digital",
   "m_0804e59571e113": "Xtream Codes-inloggning",
   "m_0804fac6c882d4": "Uppdatera varje vecka",
@@ -3140,6 +3141,7 @@
   "m_090b6aa4b7d823": "Slå upp markörer för intro och eftertexter",
   "m_090b6d2f2c01df": "Innehåller",
   "m_090bf38df1b44d": "videoformatet ({format})",
+  "m_090ca5a62635a1": "Antal minuter innan en pausad videoström frigör sin kodare. Spelaren kan fortsätta från samma ställe när en kodare är tillgänglig. Värdet 0 använder 15 minuter.",
   "m_090cd3d83f5175": "Öppna en sida",
   "m_090d0c4f6429bd": "Förläng scenen",
   "m_090d73faa01327": "{used} sparat",
@@ -10606,6 +10608,7 @@
   "m_1e57c9d5e5e2c2": "Jag vet inte vilken enhet",
   "m_1e584df07073ac": "Strömstabilitet",
   "m_1e5b8c1f76f17a": "Döp affischer i mappen till {id}.jpg eller Title (Year)/poster.jpg.",
+  "m_1e5cbdd416dac8": "Pausad (resurser frigjorda)",
   "m_1e5ea221a674fc": "Sök med AI",
   "m_1e5fdd04cb32af": {
     "one": "{count} katalog",

@@ -2825,6 +2825,7 @@
   "m_07fecb1c63c491": "No se pudo establecer una conexión segura con el proveedor.",
   "m_07ff8fde81ff34": "Nodo de transcodificación",
   "m_07ffab7b91572c": "Déjalo vacío para usar el certificado de plex.direct que gestiona Ether.",
+  "m_080031c881375d": "Liberar transcodificaciones en pausa después de",
   "m_0803e52ddc1924": "Digital",
   "m_0804e59571e113": "Inicio de sesión de Xtream Codes",
   "m_0804fac6c882d4": "Actualizar cada semana",
@@ -3209,6 +3210,7 @@
   "m_090b6aa4b7d823": "Buscar marcadores de intro y créditos",
   "m_090b6d2f2c01df": "Contiene",
   "m_090bf38df1b44d": "el formato de vídeo ({format})",
+  "m_090ca5a62635a1": "Minutos antes de que una transmisión de vídeo en pausa libere su codificador. El reproductor puede continuar desde el mismo punto cuando haya un codificador disponible. El valor 0 usa 15 minutos.",
   "m_090cd3d83f5175": "Abrir una página",
   "m_090d0c4f6429bd": "Alargar escena",
   "m_090d73faa01327": "{used} retenidos",
@@ -10852,6 +10854,7 @@
   "m_1e57c9d5e5e2c2": "No sé qué dispositivo",
   "m_1e584df07073ac": "Estabilidad de la emisión",
   "m_1e5b8c1f76f17a": "Nombra los pósteres de la carpeta {id}.jpg o Title (Year)/poster.jpg.",
+  "m_1e5cbdd416dac8": "En pausa (recursos liberados)",
   "m_1e5ea221a674fc": "Buscar con IA",
   "m_1e5fdd04cb32af": {
     "one": "{count} catálogo",

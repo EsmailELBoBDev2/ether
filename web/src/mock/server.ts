@@ -2031,7 +2031,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
                 ip: "192.168.1.42",
                 Decision: opts.pausedSessionDemo ? "transcode" : "directplay",
                 decisionVideoCopy: !opts.pausedSessionDemo,
-                ...(opts.pausedSessionDemo ? { paused: true, encoder: { phase: "released" } } : {}),
+                ...(opts.pausedSessionDemo
+                  ? { liveness: "paused", encoder: { phase: "released" } }
+                  : {}),
                 decisionAudioCopy: true,
                 bitrateKbps: 6540,
                 sourceVideo: "H.264 1080p SDR",

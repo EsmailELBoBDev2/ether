@@ -2766,6 +2766,7 @@
   "m_07fecb1c63c491": "Der kunne ikke oprettes en sikker forbindelse til udbyderen.",
   "m_07ff8fde81ff34": "Transkodningsknude",
   "m_07ffab7b91572c": "Lad feltet stå tomt for at bruge det plex.direct-certifikat, som Ether administrerer.",
+  "m_080031c881375d": "Frigiv ressourcer til pauseret transkodning efter",
   "m_0803e52ddc1924": "Digital",
   "m_0804e59571e113": "Xtream Codes-login",
   "m_0804fac6c882d4": "Opdater ugentligt",
@@ -3140,6 +3141,7 @@
   "m_090b6aa4b7d823": "Slå markører for intro og rulletekster op",
   "m_090b6d2f2c01df": "Indeholder",
   "m_090bf38df1b44d": "videoformatet ({format})",
+  "m_090ca5a62635a1": "Antal minutter før en pauseret videostream frigiver sin encoder. Afspilleren kan fortsætte samme sted, når en encoder er ledig. 0 bruger 15 minutter.",
   "m_090cd3d83f5175": "Åbn en side",
   "m_090d0c4f6429bd": "Forlæng scene",
   "m_090d73faa01327": "{used} opbevaret",
@@ -10606,6 +10608,7 @@
   "m_1e57c9d5e5e2c2": "Jeg ved ikke hvilken enhed",
   "m_1e584df07073ac": "Streamstabilitet",
   "m_1e5b8c1f76f17a": "Navngiv plakater i mappen {id}.jpg eller Title (Year)/poster.jpg.",
+  "m_1e5cbdd416dac8": "På pause (ressourcer frigivet)",
   "m_1e5ea221a674fc": "Søg med AI",
   "m_1e5fdd04cb32af": {
     "one": "{count} katalog",

@@ -616,6 +616,18 @@ export const TRANSCODE: FieldGroup[] = localized(() => {
           ),
         },
         {
+          key: "pauseReleaseMinutes",
+          label: t("Release paused transcodes after"),
+          kind: "number",
+          min: 0,
+          max: 1440,
+          step: 1,
+          unit: "min",
+          help: t(
+            "Minutes before a paused video stream frees its encoder. The player can resume from the same place when an encoder is available. 0 uses 15 minutes.",
+          ),
+        },
+        {
           key: "throttleSeconds",
           label: t("Throttle buffer (seconds)"),
           kind: "number",

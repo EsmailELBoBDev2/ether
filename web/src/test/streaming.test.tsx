@@ -1027,6 +1027,7 @@ describe("Playback", () => {
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "More options: Converting for the app" }));
     expect(screen.getByLabelText("Simultaneous transcodes")).toBeInTheDocument();
+    expect(screen.getByLabelText("Release paused transcodes after")).toHaveValue(15);
     expect(screen.queryByLabelText("VA-API device")).not.toBeInTheDocument();
   });
 
@@ -1195,6 +1196,7 @@ describe("Playback", () => {
     const maxTranscodes = screen.getByLabelText("Simultaneous transcodes");
     expect(maxTranscodes).toBeDisabled();
     expect(maxTranscodes).toHaveValue(2);
+    expect(screen.getByLabelText("Release paused transcodes after")).toBeDisabled();
 
     fireEvent.click(screen.getByRole("button", { name: "More options: Sharper picture" }));
     expect(screen.getByRole("button", { name: "Enhancement quality" })).toBeDisabled();

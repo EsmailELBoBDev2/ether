@@ -52,6 +52,7 @@ const VIDEO_TRANSCODING_OFF_DISABLED = new Set([
   "hwAccel",
   "vaapiDevice",
   "maxTranscodes",
+  "pauseReleaseMinutes",
   "rtxVideo",
 ]);
 

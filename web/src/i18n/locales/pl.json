@@ -2884,6 +2884,7 @@
   "m_07fecb1c63c491": "Nie udało się nawiązać bezpiecznego połączenia z dostawcą.",
   "m_07ff8fde81ff34": "Węzeł transkodowania",
   "m_07ffab7b91572c": "Pozostaw puste, aby użyć certyfikatu plex.direct zarządzanego przez Ether.",
+  "m_080031c881375d": "Zwalniaj zasoby wstrzymanego transkodowania po",
   "m_0803e52ddc1924": "Cyfrowa",
   "m_0804e59571e113": "Logowanie Xtream Codes",
   "m_0804fac6c882d4": "Odświeżaj co tydzień",
@@ -3278,6 +3279,7 @@
   "m_090b6aa4b7d823": "Wyszukuj znaczniki czołówek i napisów końcowych",
   "m_090b6d2f2c01df": "Zawiera",
   "m_090bf38df1b44d": "format wideo ({format})",
+  "m_090ca5a62635a1": "Liczba minut przed zwolnieniem kodera przez wstrzymany strumień wideo. Odtwarzacz może wznowić odtwarzanie od tego samego miejsca, gdy koder będzie dostępny. Wartość 0 oznacza 15 minut.",
   "m_090cd3d83f5175": "Otwórz stronę",
   "m_090d0c4f6429bd": "Wydłuż scenę",
   "m_090d73faa01327": "Zachowano {used}",
@@ -11109,6 +11111,7 @@
   "m_1e57c9d5e5e2c2": "Nie wiem, które urządzenie",
   "m_1e584df07073ac": "Stabilność strumienia",
   "m_1e5b8c1f76f17a": "Nazwij plakaty w folderze {id}.jpg lub Title (Year)/poster.jpg.",
+  "m_1e5cbdd416dac8": "Wstrzymano (zasoby zwolnione)",
   "m_1e5ea221a674fc": "Szukaj z AI",
   "m_1e5fdd04cb32af": {
     "one": "{count} katalog",

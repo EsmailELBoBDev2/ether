@@ -2766,6 +2766,7 @@
   "m_07fecb1c63c491": "Suojattua yhteyttä palveluntarjoajaan ei voitu muodostaa.",
   "m_07ff8fde81ff34": "Transkoodaussolmu",
   "m_07ffab7b91572c": "Jätä tyhjäksi käyttääksesi Etherin hallinnoimaa plex.direct-varmennetta.",
+  "m_080031c881375d": "Vapauta keskeytetyn muunnoksen resurssit, kun on kulunut",
   "m_0803e52ddc1924": "Digitaalinen",
   "m_0804e59571e113": "Xtream Codes -kirjautuminen",
   "m_0804fac6c882d4": "Päivitä viikoittain",
@@ -3140,6 +3141,7 @@
   "m_090b6aa4b7d823": "Hae introjen ja lopputekstien merkinnät",
   "m_090b6d2f2c01df": "Sisältää",
   "m_090bf38df1b44d": "videoformaatti ({format})",
+  "m_090ca5a62635a1": "Minuutit, joiden jälkeen keskeytetty videovirta vapauttaa enkooderin. Soitin voi jatkaa samasta kohdasta, kun enkooderi on käytettävissä. Arvo 0 käyttää 15 minuuttia.",
   "m_090cd3d83f5175": "Avaa sivu",
   "m_090d0c4f6429bd": "Pidennä kohtausta",
   "m_090d73faa01327": "{used} säilytetty",
@@ -10606,6 +10608,7 @@
   "m_1e57c9d5e5e2c2": "En tiedä mikä laite",
   "m_1e584df07073ac": "Lähetyksen vakaus",
   "m_1e5b8c1f76f17a": "Nimeä kansion julisteet {id}.jpg tai Title (Year)/poster.jpg.",
+  "m_1e5cbdd416dac8": "Keskeytetty (resurssit vapautettu)",
   "m_1e5ea221a674fc": "Hae tekoälyllä",
   "m_1e5fdd04cb32af": {
     "one": "{count} luettelo",

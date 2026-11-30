@@ -2766,6 +2766,7 @@
   "m_07fecb1c63c491": "Sağlayıcıyla güvenli bağlantı kurulamadı.",
   "m_07ff8fde81ff34": "Kod dönüştürme düğümü",
   "m_07ffab7b91572c": "Ether'in yönettiği plex.direct sertifikasını kullanmak için boş bırakın.",
+  "m_080031c881375d": "Duraklatılan dönüştürmelerin kaynaklarını şu süre sonra serbest bırak",
   "m_0803e52ddc1924": "Dijital",
   "m_0804e59571e113": "Xtream Codes girişi",
   "m_0804fac6c882d4": "Haftalık yenile",
@@ -3140,6 +3141,7 @@
   "m_090b6aa4b7d823": "Giriş ve jenerik işaretçilerini sorgula",
   "m_090b6d2f2c01df": "İçerik",
   "m_090bf38df1b44d": "video biçimi ({format})",
+  "m_090ca5a62635a1": "Duraklatılan video yayınının kodlayıcısını serbest bırakması için beklenecek dakika sayısı. Bir kodlayıcı kullanılabilir olduğunda oynatıcı aynı yerden devam edebilir. 0 değeri 15 dakikayı kullanır.",
   "m_090cd3d83f5175": "Bir sayfa aç",
   "m_090d0c4f6429bd": "Sahneyi uzat",
   "m_090d73faa01327": "{used} saklanıyor",
@@ -10594,6 +10596,7 @@
   "m_1e57c9d5e5e2c2": "Hangi cihaz olduğunu bilmiyorum",
   "m_1e584df07073ac": "Yayın kararlılığı",
   "m_1e5b8c1f76f17a": "Klasör posterlerini {id}.jpg veya Title (Year)/poster.jpg olarak adlandırın.",
+  "m_1e5cbdd416dac8": "Duraklatıldı (kaynaklar serbest bırakıldı)",
   "m_1e5ea221a674fc": "Yapay zekâ ile ara",
   "m_1e5fdd04cb32af": {
     "one": "{count} katalog",

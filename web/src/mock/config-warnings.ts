@@ -5,6 +5,7 @@ import type { createFakeServer } from "./server";
 export const staleDebridgeProblem: FieldError = {
   field: "debrid.providers[0].baseUrl",
   message: "is required for this service",
+  item: "Old Debridge",
 };
 
 export function installStaleConfig(fake: ReturnType<typeof createFakeServer>) {

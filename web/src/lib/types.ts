@@ -1010,6 +1010,8 @@ export interface UpdateStatus {
 export interface FieldError {
   field: string;
   message: string;
+  /** Owner-given record name, or its service type when unnamed. */
+  item?: string;
 }
 
 export const REDACTED = "••••";

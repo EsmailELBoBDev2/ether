@@ -10,8 +10,12 @@ describe("config field feedback", () => {
     renderApp("/sources/debrid", {}, installStaleConfig);
     const heading = await screen.findByText("Saved settings need attention");
     const warning = heading.closest('[data-slot="alert"]') ?? heading.parentElement!;
+    const pageTitle = screen.getByRole("heading", { level: 1, name: "Sources" });
+    const status = screen.getByRole("list", { name: "Status" });
+    expect(pageTitle.compareDocumentPosition(warning)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(warning.compareDocumentPosition(status)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     const link = within(warning as HTMLElement).getByRole("link", {
-      name: "Provider 1 · Service address",
+      name: "Old Debridge · Service address",
     });
     expect(link).toHaveAttribute("href", "/sources/debrid?provider=0#setting=s=debrid-baseUrl");
     expect(warning).toHaveTextContent("This service requires an address.");
@@ -30,7 +34,7 @@ describe("config field feedback", () => {
     const title = await screen.findByText("Please fix the highlighted fields");
     expect(title.parentElement).toHaveTextContent("This service requires an address.");
     expect(
-      await screen.findAllByRole("link", { name: "Provider 1 · Service address" }),
+      await screen.findAllByRole("link", { name: "Old Debridge · Service address" }),
     ).toHaveLength(2);
   });
 
@@ -42,7 +46,7 @@ describe("config field feedback", () => {
         id: "configuration",
         level: "warn",
         href: "/sources/debrid?provider=0#setting=s=debrid-baseUrl",
-        details: ["Provider 1 · Service address — This service requires an address."],
+        details: ["Old Debridge · Service address — This service requires an address."],
       }),
     );
   });

@@ -27,7 +27,7 @@ export function ConfigFieldList({
   return (
     <ul className="mt-1 list-disc space-y-1 break-words ps-5">
       {fields.map((problem, i) => {
-        const { href, label } = configFieldTarget(problem.field, index);
+        const { href, label } = configFieldTarget(problem.field, index, problem.item);
         return (
           <li key={`${problem.field}-${i}`} title={problem.field}>
             {href ? (
@@ -97,7 +97,7 @@ export function SavedConfigWarnings() {
   });
   if (!fields.length) return null;
   return (
-    <Alert className="mx-4 mt-4 w-auto! border-warning/40 bg-warning-subtle sm:mx-6">
+    <Alert className="border-warning/40 bg-warning-subtle">
       <AlertTitle>{t("Saved settings need attention")}</AlertTitle>
       <AlertDescription>
         <ConfigFieldList fields={fields} />

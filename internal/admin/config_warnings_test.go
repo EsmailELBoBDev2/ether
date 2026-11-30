@@ -39,13 +39,14 @@ func TestSectionSaveWithStaleConfig(t *testing.T) {
 	}
 
 	field := "debrid.providers[0].baseUrl"
-	if body := request("GET", "/config/debrid", "", 200); !strings.Contains(body, field) {
+	item := `"item":"Old Debridge"`
+	if body := request("GET", "/config/debrid", "", 200); !strings.Contains(body, field) || !strings.Contains(body, item) {
 		t.Fatalf("missing section warning: %s", body)
 	}
-	if body := request("GET", "/dashboard", "", 200); !strings.Contains(body, field) {
+	if body := request("GET", "/dashboard", "", 200); !strings.Contains(body, field) || !strings.Contains(body, item) {
 		t.Fatalf("missing dashboard warning: %s", body)
 	}
-	if body := request("PATCH", "/config/debrid", `{"cachedOnly":false}`, 400); !strings.Contains(body, field) {
+	if body := request("PATCH", "/config/debrid", `{"cachedOnly":false}`, 400); !strings.Contains(body, field) || !strings.Contains(body, item) {
 		t.Fatalf("missing validation field: %s", body)
 	}
 	request("PATCH", "/config/server", `{"friendlyName":"Recovered server"}`, 200)

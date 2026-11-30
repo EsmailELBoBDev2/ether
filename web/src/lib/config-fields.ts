@@ -36,7 +36,7 @@ function readable(key: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1).replace(/\bUrl\b/i, "URL");
 }
 
-export function configFieldTarget(field: string, index = settingsIndex()) {
+export function configFieldTarget(field: string, index = settingsIndex(), item?: string) {
   const section = field.split(/[.\[]/, 1)[0]!;
   const page = sectionPages[section];
   const provider = /^debrid\.providers\[(\d+)\]\.(\w+)$/.exec(field);
@@ -50,7 +50,7 @@ export function configFieldTarget(field: string, index = settingsIndex()) {
         key === "id"
           ? `${page}?provider=${position}`
           : settingHref(`${page}?provider=${position}`, `debrid-${key}`),
-      label: `${t("Provider")} ${Number(position) + 1} · ${label}`,
+      label: `${item || `${t("Provider")} ${Number(position) + 1}`} · ${label}`,
     };
   }
 
@@ -75,13 +75,14 @@ export function configFieldTarget(field: string, index = settingsIndex()) {
       : section === "liveTV"
         ? "/livetv?settings=1"
         : page;
+  const listField = /^(.*?)\[(\d+)\](?:\.(.*))?$/.exec(key);
   const label =
     setting?.title ??
-    (key
-      ? readable(
-          key.replace(/\[(\d+)\]/g, (_, n: string) => ` ${Number(n) + 1}`).replaceAll(".", " · "),
-        )
-      : readable(section));
+    (listField
+      ? `${item || `${readable(listField[1]!).replace(/s$/, "")} ${Number(listField[2]) + 1}`} · ${readable(listField[3] ?? listField[1]!)}`
+      : key
+        ? readable(key.replaceAll(".", " · "))
+        : readable(section));
   return {
     page: setting?.href ?? page,
     href: setting ? settingHref(setting.href, setting.key, setting.more) : editor,

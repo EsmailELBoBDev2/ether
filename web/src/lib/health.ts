@@ -1071,7 +1071,7 @@ export function computeHealth(
   if (opts?.configWarnings?.length) {
     const index = settingsIndex();
     const problems = opts.configWarnings.map((problem) => ({
-      ...configFieldTarget(problem.field, index),
+      ...configFieldTarget(problem.field, index, problem.item),
       message: configFieldMessage(problem),
     }));
     items.push({

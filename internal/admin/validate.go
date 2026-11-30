@@ -21,6 +21,7 @@ import (
 type FieldError struct {
 	Field   string `json:"field"`
 	Message string `json:"message"`
+	Item    string `json:"item,omitempty"`
 }
 
 func (e FieldError) Error() string { return e.Field + ": " + e.Message }
@@ -106,7 +107,65 @@ func ValidateConfigSections(cfg config.Config, sections []string) []FieldError {
 			rule.check(v, cfg)
 		}
 	}
-	return v.errs
+	return labelConfigItems(cfg, v.errs)
+}
+
+// labelConfigItems gives list validation errors the owner's record name. If a
+// row is unnamed, its service kind is still more useful than only its position.
+func labelConfigItems(cfg config.Config, errs []FieldError) []FieldError {
+	for i := range errs {
+		var item string
+		var position int
+		switch {
+		case scanListPosition(errs[i].Field, "debrid.providers", &position) && position < len(cfg.Debrid.Providers):
+			row := cfg.Debrid.Providers[position]
+			item = firstNonempty(row.Name, displayServiceType(row.Kind))
+		case scanListPosition(errs[i].Field, "usenet.providers", &position) && position < len(cfg.Usenet.Providers):
+			row := cfg.Usenet.Providers[position]
+			item = firstNonempty(row.Name, "Usenet")
+		case scanListPosition(errs[i].Field, "indexers", &position) && position < len(cfg.Indexers):
+			row := cfg.Indexers[position]
+			item = firstNonempty(row.Name, displayServiceType(row.Kind), displayServiceType(row.Protocol), "Newznab")
+		case scanListPosition(errs[i].Field, "subtitles.providers", &position) && position < len(cfg.Subtitles.Providers):
+			row := cfg.Subtitles.Providers[position]
+			item = firstNonempty(row.Name, displayServiceType(row.Kind))
+		case scanListPosition(errs[i].Field, "quality.profiles", &position) && position < len(cfg.Quality.Profiles):
+			item = cfg.Quality.Profiles[position].Name
+		case scanListPosition(errs[i].Field, "quality.rules", &position) && position < len(cfg.Quality.Rules):
+			row := cfg.Quality.Rules[position]
+			item = firstNonempty(row.Name, row.Profile)
+		case scanListPosition(errs[i].Field, "quality.databases", &position) && position < len(cfg.Quality.Databases):
+			row := cfg.Quality.Databases[position]
+			item = firstNonempty(row.Name, row.ID)
+		case scanListPosition(errs[i].Field, "clients.overrides", &position) && position < len(cfg.Clients.Overrides):
+			row := cfg.Clients.Overrides[position]
+			item = firstNonempty(row.Product, row.Platform, row.Device, row.ID)
+		}
+		errs[i].Item = strings.TrimSpace(item)
+	}
+	return errs
+}
+
+func scanListPosition(field, list string, position *int) bool {
+	_, err := fmt.Sscanf(field, list+"[%d]", position)
+	return err == nil
+}
+
+func firstNonempty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func displayServiceType(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	return strings.ToUpper(value[:1]) + value[1:]
 }
 
 // A shared-mode cache edit replaces both policies and uses the node mount path.
@@ -122,7 +181,7 @@ func (h *Handler) savedConfigWarnings(cfg config.Config, sections []string) []Fi
 	if h.deps.ValidateSaved != nil {
 		warnings = append(warnings, h.deps.ValidateSaved(cfg, sections)...)
 	}
-	return warnings
+	return labelConfigItems(cfg, warnings)
 }
 
 var configChecks = []struct {

@@ -68,7 +68,7 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 		if err != nil {
 			return err
 		}
-		errs = prepareErrs
+		errs = labelConfigItems(next, prepareErrs)
 		if len(errs) == 0 {
 			errs = h.validateEnvironmentLocks(next, prev)
 		}
@@ -87,6 +87,7 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 			if h.deps.ValidateExtra != nil {
 				errs = append(errs, h.deps.ValidateExtra(next, scope)...)
 			}
+			errs = labelConfigItems(next, errs)
 		}
 		if len(errs) > 0 {
 			return errConfigValidation
@@ -157,11 +158,11 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 	})
 	var lock *config.OperatorLockError
 	if errors.As(err, &lock) {
-		return []FieldError{{lock.Path, lock.Error()}}, nil
+		return []FieldError{{Field: lock.Path, Message: lock.Error()}}, nil
 	}
 	var debridPolicy *config.DebridKindPolicyError
 	if errors.As(err, &debridPolicy) {
-		return []FieldError{{debridPolicy.Field(), debridPolicy.Error()}}, nil
+		return []FieldError{{Field: debridPolicy.Field(), Message: debridPolicy.Error()}}, nil
 	}
 	if errors.Is(err, errConfigValidation) {
 		return errs, nil
@@ -193,39 +194,39 @@ func ChangedConfigSections(prev, next config.Config) []string {
 func (h *Handler) validateEnvironmentLocks(next, prev config.Config) []FieldError {
 	var errs []FieldError
 	if h.deps.ProxyAuth != nil && next.Server.AllowRemoteConsole != prev.Server.AllowRemoteConsole {
-		errs = append(errs, FieldError{"server.allowRemoteConsole", "managed by reverse proxy authentication"})
+		errs = append(errs, FieldError{Field: "server.allowRemoteConsole", Message: "managed by reverse proxy authentication"})
 	}
 	if tmdb.EnvKey() != "" && next.Catalog.TMDBKey != prev.Catalog.TMDBKey {
-		errs = append(errs, FieldError{"catalog.tmdbKey", "set by environment (" + tmdb.APIKeyEnv + ")"})
+		errs = append(errs, FieldError{Field: "catalog.tmdbKey", Message: "set by environment (" + tmdb.APIKeyEnv + ")"})
 	}
 	if tvdb.EnvKey() != "" && next.Catalog.TVDBKey != prev.Catalog.TVDBKey {
-		errs = append(errs, FieldError{"catalog.tvdbKey", "set by environment (" + tvdb.APIKeyEnv + ")"})
+		errs = append(errs, FieldError{Field: "catalog.tvdbKey", Message: "set by environment (" + tvdb.APIKeyEnv + ")"})
 	}
 	if env, _ := config.EnvTrustedProxies(); env != nil && !slices.Equal(next.Server.TrustedProxyCIDRs, prev.Server.TrustedProxyCIDRs) {
-		errs = append(errs, FieldError{"server.trustedProxyCIDRs", "set by environment (" + config.TrustedProxiesEnv + ")"})
+		errs = append(errs, FieldError{Field: "server.trustedProxyCIDRs", Message: "set by environment (" + config.TrustedProxiesEnv + ")"})
 	}
 	if config.EnvPublicURLSet() {
 		// ETHER_PUBLIC_URL replaces the saved Plex address settings, so
 		// none of them may change while it is set.
 		lock := "set by environment (" + config.PublicURLEnv + ")"
 		if !slices.Equal(next.Plex.CustomURLs, prev.Plex.CustomURLs) {
-			errs = append(errs, FieldError{"plex.customUrls", lock})
+			errs = append(errs, FieldError{Field: "plex.customUrls", Message: lock})
 		}
 		if next.Plex.RemoteAccess != prev.Plex.RemoteAccess {
-			errs = append(errs, FieldError{"plex.remoteAccess", lock})
+			errs = append(errs, FieldError{Field: "plex.remoteAccess", Message: lock})
 		}
 		if next.Plex.UseUPnP != prev.Plex.UseUPnP {
-			errs = append(errs, FieldError{"plex.useUpnp", lock})
+			errs = append(errs, FieldError{Field: "plex.useUpnp", Message: lock})
 		}
 		if next.Plex.PublicHost != prev.Plex.PublicHost {
-			errs = append(errs, FieldError{"plex.publicHost", lock})
+			errs = append(errs, FieldError{Field: "plex.publicHost", Message: lock})
 		}
 		if next.Plex.PublicPort != prev.Plex.PublicPort {
-			errs = append(errs, FieldError{"plex.publicPort", lock})
+			errs = append(errs, FieldError{Field: "plex.publicPort", Message: lock})
 		}
 	}
 	if _, set := config.EnvReleaseHealthHubURL(); set && next.Usenet.ReleaseHealth.HubURL != prev.Usenet.ReleaseHealth.HubURL {
-		errs = append(errs, FieldError{"usenet.releaseHealth.hubUrl", "set by environment (" + config.ReleaseHealthHubURLEnv + ")"})
+		errs = append(errs, FieldError{Field: "usenet.releaseHealth.hubUrl", Message: "set by environment (" + config.ReleaseHealthHubURLEnv + ")"})
 	}
 	return errs
 }

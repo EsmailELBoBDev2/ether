@@ -1,0 +1,338 @@
+package dvd
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/disc"
+	"github.com/braedonsaunders/ether/internal/disc/dvd/render"
+)
+
+// NewEngine opens one DVD-Video navigation session.
+func NewEngine() disc.Engine { return &engine{} }
+
+var _ disc.Engine = (*engine)(nil)
+var _ disc.Advancer = (*engine)(nil)
+
+type engine struct {
+	session   disc.Disc
+	vm        *VM
+	wake      *time.Timer
+	published uint64
+	focus     int
+	menu      *disc.MenuScene
+}
+
+func (e *engine) Start(ctx context.Context, session disc.Disc) (disc.DiscState, error) {
+	e.session = session
+	if session.Source == nil || session.Asset == nil || session.Playback == nil {
+		return disc.DiscState{}, fmt.Errorf("dvd: incomplete disc session source or services")
+	}
+	d, err := LoadFiles(ctx, func(ctx context.Context, name string) (io.ReadCloser, error) {
+		file, err := session.Source.Open(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		return file, nil
+	})
+	if err != nil {
+		return disc.DiscState{}, err
+	}
+	e.vm = NewVM(d, Options{Language: session.Request.Language})
+	if err := e.vm.Start(session.Request.Start == "topMenu"); err != nil {
+		return disc.DiscState{}, err
+	}
+	return e.project(ctx)
+}
+
+func (e *engine) Input(ctx context.Context, input disc.DiscInput) (disc.DiscState, error) {
+	if e.vm == nil {
+		return disc.DiscState{}, fmt.Errorf("dvd: session is closed")
+	}
+	var err error
+	switch input.Action {
+	case "select", "activate":
+		n, convErr := strconv.Atoi(strings.TrimPrefix(input.Button, "button-"))
+		if convErr != nil || n < 1 || n > 63 {
+			return disc.DiscState{}, fmt.Errorf("dvd: invalid button %q", input.Button)
+		}
+		if input.Action == "select" {
+			err = e.vm.Select(n)
+		} else {
+			err = e.vm.Activate(n)
+		}
+	case "key":
+		if input.PositionSeconds != nil {
+			e.setPosition(*input.PositionSeconds)
+		}
+		err = e.vm.Key(string(input.Key))
+	case "pointer":
+		if input.X != nil && input.Y != nil && e.menu != nil {
+			x, y := *input.X, *input.Y
+			if x >= 0 && x <= 1 && y >= 0 && y <= 1 {
+				w, h := e.menu.Width, e.menu.Height
+				err = e.vm.Pointer(min(w-1, int(x*float64(w))), min(h-1, int(y*float64(h))), input.Kind == "press")
+			}
+		}
+	case "playback":
+		if input.PositionSeconds != nil {
+			e.setPosition(*input.PositionSeconds)
+		}
+		switch input.Event {
+		case "ended":
+			err = e.vm.PlaybackEnded()
+		case "stopped":
+			e.vm.Stop()
+		}
+	}
+	if err != nil {
+		return disc.DiscState{}, err
+	}
+	return e.project(ctx)
+}
+
+func (e *engine) setPosition(seconds float64) {
+	if math.IsNaN(seconds) || seconds < 0 || seconds > float64(math.MaxInt64/int64(time.Second)) {
+		return
+	}
+	e.vm.SetPlaybackOffset(time.Duration(seconds * float64(time.Second)))
+}
+
+func (e *engine) Advance(ctx context.Context) (disc.DiscState, error) {
+	if e.vm == nil {
+		return disc.DiscState{}, nil
+	}
+	if err := e.vm.Advance(); err != nil {
+		return disc.DiscState{}, err
+	}
+	return e.project(ctx)
+}
+
+func (e *engine) Close() error {
+	if e.wake != nil {
+		e.wake.Stop()
+		e.wake = nil
+	}
+	e.menu, e.vm = nil, nil
+	return nil
+}
+
+func (e *engine) schedule() {
+	if e.wake != nil {
+		e.wake.Stop()
+		e.wake = nil
+	}
+	if deadline := e.vm.Deadline(); !deadline.IsZero() && e.session.Notify != nil {
+		e.wake = time.AfterFunc(max(time.Until(deadline), 0), e.session.Notify)
+	}
+}
+
+func playbackTarget(p Presentation, menu bool) disc.PlaybackTarget {
+	return disc.PlaybackTarget{
+		DVD: &disc.DVDTarget{Title: p.Title, Chapter: p.Chapter, VTS: p.VTS, PGC: p.PGC,
+			FirstSector: p.Sectors.FirstSector, LastSector: p.Sectors.LastSector, Menu: menu},
+		StartSeconds: p.Offset.Seconds(),
+	}
+}
+
+func (e *engine) project(ctx context.Context) (disc.DiscState, error) {
+	defer e.schedule()
+	// A forced NAV action may synchronously enter another menu. Bound those
+	// transitions separately from authored IFO command-list execution.
+	for range 64 {
+		if err := ctx.Err(); err != nil {
+			return disc.DiscState{}, err
+		}
+		p := e.vm.State()
+		if p.Ended {
+			e.menu = nil
+			return disc.DiscState{Mode: disc.Ended, Reason: "stopped"}, nil
+		}
+		if p.Serial == e.published {
+			if e.menu == nil || p.Button == e.focus {
+				return disc.DiscState{}, nil
+			}
+			return e.publishMenu(p), nil
+		}
+		if p.Domain == TitleDomain {
+			plan, err := e.session.Playback(ctx, playbackTarget(p, false))
+			if err != nil {
+				return disc.DiscState{}, err
+			}
+			e.published, e.menu = p.Serial, nil
+			return disc.DiscState{Mode: disc.Play, Plan: plan,
+				Menus: &disc.DiscMenus{Top: p.TopMenu, Popup: p.RootMenu},
+				Title: &disc.DiscTitle{Number: p.Title, Chapters: p.Chapters}}, nil
+		}
+		scene, err := e.renderMenu(ctx, p)
+		if err != nil {
+			return disc.DiscState{}, err
+		}
+		current := e.vm.State()
+		if current.Ended || current.Serial != p.Serial {
+			continue
+		}
+		e.published, e.menu = p.Serial, scene
+		// Start the authored video clock after building and admitting its
+		// background, so I/O time does not shorten on-screen menu time.
+		e.vm.deadline = e.vm.now().Add(max(p.Duration-p.Offset, 0))
+		return e.publishMenu(current), nil
+	}
+	return disc.DiscState{}, ErrLoop
+}
+
+func (e *engine) publishMenu(p Presentation) disc.DiscState {
+	scene := *e.menu
+	scene.Focus = ""
+	for _, b := range scene.Buttons {
+		if b.Number == p.Button {
+			scene.Focus = b.ID
+			break
+		}
+	}
+	e.focus = p.Button
+	return disc.DiscState{Mode: disc.Scene, Scene: &scene}
+}
+
+const maxMenuBytes = 64 << 20
+
+func (e *engine) renderMenu(ctx context.Context, p Presentation) (*disc.MenuScene, error) {
+	name := "VIDEO_TS.VOB"
+	if p.Domain == VTSM {
+		name = fmt.Sprintf("VTS_%02d_0.VOB", p.VTS)
+	}
+	file, err := e.session.Source.Open(ctx, "VIDEO_TS/"+name)
+	if isMissing(err) {
+		file, err = e.session.Source.Open(ctx, name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	start, end := int64(p.Sectors.FirstSector)*SectorSize, (int64(p.Sectors.LastSector)+1)*SectorSize
+	if end <= start || end-start > maxMenuBytes {
+		return nil, fmt.Errorf("dvd: unsupported menu cell byte range [%d,%d)", start, end)
+	}
+	meta, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if end > meta.Size() {
+		return nil, fmt.Errorf("dvd: menu cell extends beyond %s", name)
+	}
+	source := &rangeReader{ctx: ctx, src: file, start: start, end: end}
+	var raw [64]byte
+	for i, yuv := range p.Palette {
+		binary.BigEndian.PutUint32(raw[i*4:], yuv)
+	}
+	palette, _ := render.ParsePalette(raw[:])
+	display := render.Display43Only
+	if p.Video.Aspect() == "16:9" {
+		display = render.DisplayWide
+	}
+	// The disc-authored menu is a separate VOB. Its background replaces the
+	// title; playback resumes only if the VM later executes RSM.
+	menu, err := render.RenderMenuCell(render.MenuCellInput{
+		Source: source, Start: start, End: end, SubpictureStream: -1, Palette: palette,
+		Width: 720, Height: p.Video.Height(), Aspect: p.Video.Aspect(), Display: display,
+		ID:          fmt.Sprintf("dvd-%d-%d-%d-%d", p.Domain, p.VTS, p.PGC, p.Cell),
+		FocusButton: p.Button, Assets: e.session.Asset,
+	})
+	if err != nil {
+		return nil, err
+	}
+	h := menu.PCI.Highlight
+	buttons := h.ButtonsForDisplay(display)
+	vmHighlight := Highlight{ForcedSelect: h.ForcedSelect, ForcedActivate: h.ForcedActivate, NumSelectable: h.NumSelectable}
+	for _, b := range buttons {
+		vmHighlight.Buttons = append(vmHighlight.Buttons, Button{
+			Number: b.Number, X0: b.X0, X1: b.X1, Y0: b.Y0, Y1: b.Y1,
+			Up: b.Up, Down: b.Down, Left: b.Left, Right: b.Right, AutoAction: b.AutoAction(), Command: Command(b.Command),
+		})
+	}
+	if err := e.vm.SetHighlight(vmHighlight); err != nil {
+		return nil, err
+	}
+	if current := e.vm.State(); current.Serial != p.Serial || current.Ended {
+		return nil, nil
+	}
+	var stillURL string
+	if (p.Still != 0 || menu.Background.Still) && p.Duration <= time.Second {
+		home, _ := os.UserHomeDir()
+		scratch := filepath.Join(home, ".scratch", "tmp")
+		if st, err := os.Stat(scratch); err != nil || !st.IsDir() {
+			scratch = ""
+		}
+		still, err := render.ExtractStillPNG(ctx, source, start, end, scratch)
+		if err == nil {
+			stillURL, err = e.session.Asset("image/png", still)
+			if err != nil {
+				return nil, err
+			}
+			menu.Scene.Background = render.StillBackground(stillURL)
+			return menu.Scene, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	plan, err := e.session.Playback(ctx, playbackTarget(p, true))
+	if err != nil {
+		return nil, err
+	}
+	menu.Scene.Background = render.VideoBackground(plan, false, stillURL)
+	return menu.Scene, nil
+}
+
+// rangeReader coalesces menu-sector reads for remote-backed VOB members. It
+// retains one bounded window and leaves the absolute VOB offsets intact.
+type rangeReader struct {
+	ctx        context.Context
+	src        io.ReaderAt
+	start, end int64
+	offset     int64
+	window     []byte
+}
+
+func (r *rangeReader) ReadAt(p []byte, off int64) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if off < r.start || off >= r.end {
+		return 0, io.EOF
+	}
+	total := 0
+	for len(p) > 0 && off < r.end {
+		if off < r.offset || off >= r.offset+int64(len(r.window)) {
+			const windowSize = 128 << 10
+			size := int(min(r.end-off, windowSize))
+			if cap(r.window) < size {
+				r.window = make([]byte, size)
+			} else {
+				r.window = r.window[:size]
+			}
+			n, err := r.src.ReadAt(r.window, off)
+			r.offset, r.window = off, r.window[:n]
+			if n == 0 {
+				return total, err
+			}
+			if err != nil && err != io.EOF {
+				return total, err
+			}
+		}
+		n := copy(p, r.window[off-r.offset:])
+		p, off, total = p[n:], off+int64(n), total+n
+	}
+	if len(p) > 0 {
+		return total, io.EOF
+	}
+	return total, nil
+}

@@ -154,14 +154,11 @@ func (a *App) mountMCP(mux *http.ServeMux) {
 	}
 	mux.Handle("/ether/mcp", a.perf.wrap("mcp", direct(srv.Handler())))
 	oauth := pairing.OAuthHandler()
-	for _, path := range []string{
-		"/ether/oauth/register",
-		"/ether/oauth/token",
-		"/.well-known/oauth-protected-resource",
-		"/.well-known/oauth-protected-resource/ether/mcp",
-		"/.well-known/oauth-authorization-server",
-	} {
-		mux.Handle(path, direct(oauth))
-	}
+	machineOAuth := direct(oauth)
+	mux.Handle("/ether/oauth/register", machineOAuth)
+	mux.Handle("/ether/oauth/token", machineOAuth)
+	mux.Handle("/.well-known/oauth-protected-resource", machineOAuth)
+	mux.Handle("/.well-known/oauth-protected-resource/ether/mcp", machineOAuth)
+	mux.Handle("/.well-known/oauth-authorization-server", machineOAuth)
 	mux.Handle("/ether/oauth/authorize", a.proxyConsoleNetwork(oauth, nil))
 }

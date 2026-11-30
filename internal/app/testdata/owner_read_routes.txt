@@ -212,7 +212,9 @@ app/mcp.go mountMCP * /.well-known/oauth-authorization-server | protocol
 app/mcp.go mountMCP * /.well-known/oauth-protected-resource | protocol
 app/mcp.go mountMCP * /.well-known/oauth-protected-resource/ether/mcp | protocol
 app/mcp.go mountMCP * /ether/mcp | protocol
-app/mcp.go mountMCP * /ether/oauth/ | protocol
+app/mcp.go mountMCP * /ether/oauth/authorize | protocol
+app/mcp.go mountMCP * /ether/oauth/register | protocol
+app/mcp.go mountMCP * /ether/oauth/token | protocol
 app/playback_policy.go playbackPolicyHandler GET /policy | read
 app/playback_policy.go playbackPolicyHandler GET /prowlarr | read
 app/plugins.go mountPlugins pattern "GET " + remote.TunnelPath | protocol

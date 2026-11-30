@@ -148,6 +148,40 @@ func TestProxySecretFileFailureClosesConsole(t *testing.T) {
 	}
 }
 
+func TestProxySecretChangesTakeEffectOnReload(t *testing.T) {
+	const header = "X-Console-Gate"
+	t.Setenv("ETHER_PROXY_AUTH_HEADER", header)
+	file := filepath.Join(t.TempDir(), "secret")
+	t.Setenv("ETHER_PROXY_AUTH_SECRET_FILE", file)
+	write := func(secret string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(secret+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	admit := func(policy *admin.ProxyAuth, secret string) bool {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "http://ether.lan/ether/", nil)
+		r.RemoteAddr = "127.0.0.1:80"
+		r.Header.Set(header, secret)
+		ok := policy.Admit(r, []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")})
+		if r.Header.Get(header) != "" {
+			t.Fatal("proxy credential was left on the request")
+		}
+		return ok
+	}
+	write("before-rotation")
+	current := admin.LoadProxyAuth(quietLog())
+	write("after-rotation")
+	if !admit(current, "before-rotation") || admit(current, "after-rotation") {
+		t.Fatal("changing the file changed the live proxy policy")
+	}
+	reloaded := admin.LoadProxyAuth(quietLog())
+	if !admit(reloaded, "after-rotation") || admit(reloaded, "before-rotation") {
+		t.Fatal("reloading proxy policy did not rotate the proxy secret")
+	}
+}
+
 func TestSetupCodeClaim(t *testing.T) {
 	t.Setenv("ETHER_SETUP_TOKEN", "my-pinned-code")
 	dir := t.TempDir()

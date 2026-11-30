@@ -16,9 +16,9 @@ This analysis traces the tagged Ether server code and the published native clien
 - Collections reads reuse existing visible collection specs and members, movie franchise data, and signed artwork. Ether’s computed collections have no per-member creation time. The membership endpoint uses the collection creation time. Collection list responses are bounded. Grouping, sharing, poster editing, imports and Collection editor mutations remain out of scope.
 - The catalog recognizes both `source=library_collection` and `source=user_collection`. Library permissions and content policy also apply to paged collection cards. The application uses this catalog path for opening the collection even when the collection’s own items endpoint exists.
 
-## Remaining gaps by impact
+## Gaps identified during the Calendar and Collections work
 
-1. Home and library layout, section items and per-viewer hide/pin writes. The settings-key 422 and missing layout reads explain why hiding Recently Added has no effect. Bridge those reads and writes to the shared row engine and verify Home and Movies independently.
+1. Home and library layout, section items and per-viewer hide/pin writes. The settings-key 422 and missing layout reads explain why hiding Recently Added has no effect. The layout integration now bridges those reads and writes to the shared row engine.
 2. Catalog query/filter/letter/group/seek contracts. These affect ordinary navigation. Extend collection parity with user-defined placements, curated groups and stable collection-wide totals before claiming the full upstream editor contract.
 3. Profile creation/PIN, connection and bandwidth probes, signup status and password-reset capability reads. These affect onboarding and reconnect.
 4. Notifications on the events socket, recommendations contracts, and optional transfers and integrations. Keep each capability tied to its verified operation.

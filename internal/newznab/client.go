@@ -104,8 +104,11 @@ type Backend interface {
 // and Stremio source refuses a category search, the honest answer for a
 // source that is asked by title id only (#478).
 type CategoryBackend interface {
-	AnswersCategories(ctx context.Context, cats []int) bool
+	AnswersCategories(ctx context.Context, cats []int) (bool, error)
 }
+
+// ErrCategoryUnsupported reports a definitive category capability mismatch.
+var ErrCategoryUnsupported = errors.New("does not support category searches")
 
 // RecentBackend is a Backend that can list a site's latest releases, the
 // release feed of a site with no Newznab API.
@@ -1575,8 +1578,8 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	if namedAnimeSource(cfg) && !isAnimeSearch(req) {
 		return nil, nil
 	}
-	if !c.supportsSearchCategory(ctx, cfg, req.Category, cats) {
-		return nil, fmt.Errorf("indexer %q does not support category searches", c.Name())
+	if err := c.checkSearchCategory(ctx, cfg, req.Category, cats); err != nil {
+		return nil, fmt.Errorf("indexer %q: %w", c.Name(), err)
 	}
 	if !cfg.Enabled {
 		return nil, fmt.Errorf("indexer %q is disabled", c.Name())
@@ -2594,21 +2597,29 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 	return body, true, nil
 }
 
-// supportsSearchCategory checks the category restriction for Stremio and
+// checkSearchCategory checks the category restriction for Stremio and
 // add-on rows. Newznab and built-in sources route their own categories.
-func (c *Client) supportsSearchCategory(ctx context.Context, cfg config.Indexer, category string, cats []int) bool {
+func (c *Client) checkSearchCategory(ctx context.Context, cfg config.Indexer, category string, cats []int) error {
 	if category == "" || (!cfg.IsStremio() && !cfg.IsAddon()) {
-		return true
+		return nil
 	}
 	if !cfg.IsAddon() || len(cats) == 0 {
-		return false
+		return ErrCategoryUnsupported
 	}
 	b, err := c.backend()
 	if err != nil {
-		return false
+		return err
 	}
-	cb, ok := b.(CategoryBackend)
-	return ok && cb.AnswersCategories(ctx, cats)
+	if cb, ok := b.(CategoryBackend); ok {
+		supported, err := cb.AnswersCategories(ctx, cats)
+		if err != nil {
+			return err
+		}
+		if supported {
+			return nil
+		}
+	}
+	return ErrCategoryUnsupported
 }
 
 // backend returns the search backend of a built-in site or addon.

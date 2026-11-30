@@ -2508,6 +2508,8 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	// first, best match first, then the rest in searchHubDefs order.
 	mc := &model.MediaContainer{}
 	var tops []float64 // each hub's best score
+	var titlePages []hubRender
+	var titleHubIndices []int
 	for _, hd := range searchHubDefs {
 		top := 0.0
 		hubMediaType := frontend.MediaType(hd.typ)
@@ -2572,28 +2574,39 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 					relevant[items[i].Key.String()] = items[i].SearchScore > 0
 				}
 			}
-			mh := s.renderHub(ctx, pr, hubSpec{Hub: h, noPromoted: true}, hubCtx{searchIdentity: true})
-			mh.Context, mh.Key, mh.HubKey = "", "", ""
-			for i := range mh.Metadata {
-				score, ok := scores[mh.Metadata[i].RatingKey]
-				if !ok {
-					score = searchScore(i, len(mh.Metadata))
+			hubIndex := len(mc.Hub)
+			spec := hubSpec{Hub: h, noPromoted: true}
+			hc, vis := s.hubVisibility(spec, hubCtx{searchIdentity: true})
+			prepared := s.prepareHub(ctx, pr, spec, hc, vis)
+			paint := prepared.paint
+			prepared.paint = func(paintCtx context.Context) model.Hub {
+				mh := paint(paintCtx)
+				mh.Context, mh.Key, mh.HubKey = "", "", ""
+				for i := range mh.Metadata {
+					score, ok := scores[mh.Metadata[i].RatingKey]
+					if !ok {
+						score = searchScore(i, len(mh.Metadata))
+					}
+					if rt, ok := reasons[mh.Metadata[i].RatingKey]; ok {
+						mh.Metadata[i].Reason = rt.reason
+						mh.Metadata[i].ReasonID = rt.reasonID
+						mh.Metadata[i].ReasonTitle = rt.reasonTitle
+						score = searchReasonedScore
+					}
+					mh.Metadata[i].Score = strconv.FormatFloat(reportedScore(score), 'f', 5, 64)
+					if relevant[mh.Metadata[i].RatingKey] {
+						top = max(top, score)
+					}
 				}
-				if rt, ok := reasons[mh.Metadata[i].RatingKey]; ok {
-					mh.Metadata[i].Reason = rt.reason
-					mh.Metadata[i].ReasonID = rt.reasonID
-					mh.Metadata[i].ReasonTitle = rt.reasonTitle
-					score = searchReasonedScore
+				if hubHasAI && len(mh.Metadata) > 0 {
+					top = max(top, 1.9-float64(bestAIRank)*0.001)
 				}
-				mh.Metadata[i].Score = strconv.FormatFloat(reportedScore(score), 'f', 5, 64)
-				if relevant[mh.Metadata[i].RatingKey] {
-					top = max(top, score)
-				}
+				tops[hubIndex] = top
+				return mh
 			}
-			if hubHasAI && len(mh.Metadata) > 0 {
-				top = max(top, 1.9-float64(bestAIRank)*0.001)
-			}
-			mc.Hub = append(mc.Hub, mh)
+			titlePages = append(titlePages, prepared)
+			titleHubIndices = append(titleHubIndices, hubIndex)
+			mc.Hub = append(mc.Hub, model.Hub{})
 		case hd.id == "collection":
 			mh := model.Hub{
 				Title:         hd.title,
@@ -2661,6 +2674,10 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 			mc.Hub = append(mc.Hub, hd.emptyHub())
 		}
 		tops = append(tops, top)
+	}
+	// Read watch, artwork and playback facts once across the selected hubs.
+	for j, hub := range s.paintHubPages(ctx, pr, titlePages) {
+		mc.Hub[titleHubIndices[j]] = hub
 	}
 	orderSearchHubs(mc.Hub, tops)
 	s.appendLiveSearchHubs(r, mc, query, limit)

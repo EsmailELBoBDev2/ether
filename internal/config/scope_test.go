@@ -24,6 +24,9 @@ func TestScopeClassifiesEveryField(t *testing.T) {
 	for i := 0; i < ct.NumField(); i++ {
 		f := ct.Field(i)
 		name := jsonName(f)
+		if !f.IsExported() || name == "-" {
+			continue
+		}
 		seen[name] = true
 		_, whole := sectionScopes[name]
 		sub, mixed := mixedSections[name]

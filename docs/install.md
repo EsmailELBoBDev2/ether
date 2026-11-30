@@ -155,23 +155,12 @@ Open `http://HOST:32800/ether/`. Jellyfin is `http://HOST:32800/jellyfin`.
 
 Volumes: `/config` (config, database, identity; back this up) and
 `/cache` for the segment cache. The cache defaults to `/config/cache`.
-On a fresh install, a mounted `/cache` volume is used automatically, so
-no restart is required for that path. The budget is set in the setup wizard
-or later on the Cache page.
-
-To supply the TMDB API key from the environment instead of the console, set
-`ETHER_TMDB_API_KEY` (a v3 API key or a v4 read access token). It takes
-precedence over a key saved under **Catalog settings**, is never written to
-`config.json`, and the console shows the key field as set by the environment.
-Switching TMDB off in the console still disables it. Unset the variable to go
-back to the saved key.
-
-To supply the TheTVDB API key from the environment instead of the console, set
-`ETHER_TVDB_API_KEY`. It takes precedence over a key saved under
-**Integrations › Catalogues**, is never written to `config.json`, is redacted in
-support bundles, and the console shows the key field as set by the environment.
-TheTVDB stays on while the variable is set. Unset it to go back to the saved
-key.
+Ether adopts a mounted `/cache` before setup finishes if the local segment
+cache is still at its default path. After setup, adding a volume keeps the
+saved `cache.dir`. To use the new mount on an existing standalone install,
+change the folder on the Cache page and restart Ether. Cluster deployments
+can set the node's `cacheDir` in `ETHER_DEPLOYMENT_FILE`. Set the cache budget
+in the setup wizard or on the Cache page.
 
 Keep `/config` on a disk in this machine. Ether checks the filesystem under
 it at startup, and the error or warning always names the filesystem type and
@@ -233,6 +222,23 @@ NVENC: use the NVIDIA container toolkit flags shown in
 `docker-compose.example.yml`.
 
 Health check: the image includes a built-in Docker `HEALTHCHECK` (`ether healthcheck`) that probes the local `/ether/api/health` endpoint on the configured console port (falling back to the main port) without authentication.
+
+### Environment overrides
+
+Ether documents supported overrides individually. Use uppercase words separated
+by underscores after `ETHER_`, with the service name followed by the setting
+for integration credentials. A nonblank value takes precedence over
+`config.json`, followed by the built-in default. Remove the variable and
+restart Ether to return to the saved value or default. The console labels
+overridden fields as set by the environment and makes them read-only.
+Environment values stay out of `config.json`. Secret values are also redacted
+from support bundles.
+
+| Variable | Setting |
+| --- | --- |
+| `ETHER_TMDB_API_KEY` | TMDB v3 API key or v4 read access token. The TMDB switch still controls whether TMDB is used. |
+| `ETHER_TVDB_API_KEY` | TheTVDB API key. TheTVDB is enabled while a key is available. |
+| `ETHER_TRUSTED_PROXIES` | Trusted reverse proxies, supplied as one comma- or whitespace-delimited value. See the reverse proxy setup below. |
 
 ## From a tarball/zip (any OS)
 
@@ -305,8 +311,8 @@ for remote access outside your LAN:
   `ETHER_TRUSTED_PROXIES=traefik` for a Compose service. Entries are
   separated by commas or spaces. When set, it replaces the saved list
   (including during recovery), is never written to `config.json`, and the
-  console shows its entries in place of the field. Invalid entries are logged
-  at startup and ignored. Unset it to go back to the saved list.
+  console shows its valid entries in place of the field. Invalid entries are
+  ignored, with their positions reported at startup. Unset it to go back to the saved list.
   The owner console at `/ether/` answers only your home network and VPN
   (including Tailscale) by default, wherever the proxy runs. To reach it
   through your domain, turn on **Apps › Overview › Server address ›

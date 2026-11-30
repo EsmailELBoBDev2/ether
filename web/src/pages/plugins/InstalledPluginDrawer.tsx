@@ -31,6 +31,7 @@ import { StatusDot } from "../../components/status";
 import { t, tn } from "../../i18n";
 import { ApiError, apiFetch } from "../../lib/api";
 import { invalidateRegistry, setPluginEnabled } from "../../lib/extend";
+import { relativeTime } from "../../lib/format";
 import { confirmLibraryRebuild } from "./rebuildLibrary";
 import { PluginActivity } from "./drawer/PluginActivity";
 import { usePluginCalls } from "./drawer/calls";
@@ -231,9 +232,21 @@ export function InstalledPluginDrawer({
         updateAvailable: boolean;
         version: string;
         addedPermissions?: string[];
+        cachedCatalogueAt?: string | null;
       }>(`/plugins/${encodeURIComponent(detail!.id)}/update/check`, { method: "POST" });
       if (res.addedPermissions) setPendingPerms(res.addedPermissions);
       await loadDetail(detail!.id, true);
+      if (res.cachedCatalogueAt) {
+        const cached = t("Cached results from {when}", {
+          when: relativeTime(res.cachedCatalogueAt),
+        });
+        toast.warning(t("Could not refresh marketplace"), {
+          description: res.updateAvailable
+            ? `${cached} · ${t("Version {version} is available", { version: res.version })}`
+            : cached,
+        });
+        return;
+      }
       toast.success(
         res.updateAvailable
           ? t("Version {version} is available", { version: res.version })

@@ -958,6 +958,11 @@ func (m *Manager) CheckUpdate(ctx context.Context, id string) (*Preview, bool, e
 	if err != nil {
 		return nil, false, err
 	}
+	return m.checkUpdate(ctx, r)
+}
+
+func (m *Manager) checkUpdate(ctx context.Context, r Record) (*Preview, bool, error) {
+	id := r.ID
 	if r.SourceKind == "studio" {
 		// A Studio build's link (an edited add-on's) is not an update source.
 		return nil, false, fmt.Errorf("plugins: %s: %w", id, ErrNoUpdateSource)

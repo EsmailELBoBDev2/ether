@@ -1,6 +1,8 @@
 package app
 
 import (
+	"os"
+
 	"github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/disc/bdj"
 	bdjstream "github.com/braedonsaunders/ether/internal/disc/bdj/stream"
@@ -13,7 +15,7 @@ func (a *App) discFactories() map[disc.DiscFormat]disc.Factory {
 		disc.DVD:  dvd.NewEngine,
 		disc.HDMV: hdmv.New,
 	}
-	config := bdj.Config{}
+	config := bdj.Config{Bundle: os.Getenv("ETHER_BDJ_BUNDLE")}
 	if a.transcoder != nil && config.Available() {
 		if ffmpeg := a.transcoder.FFmpegPath(); ffmpeg != "" {
 			factories[disc.BDJ] = func() disc.Engine {

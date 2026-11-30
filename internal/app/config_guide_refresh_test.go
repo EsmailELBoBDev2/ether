@@ -67,6 +67,7 @@ func TestConfigPatchWhileLiveGuideRebuilds(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPatch, "/ether/api/config/"+section, strings.NewReader(body))
 			req.Header.Set("X-Ether-Admin-Token", "fixture-owner")
 			req.Header.Set("X-Ether-Request", "1")
+			req.Header.Set("Content-Type", "application/json")
 			handler.ServeHTTP(rec, req)
 			result <- rec
 		})

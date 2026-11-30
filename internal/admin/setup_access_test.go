@@ -33,6 +33,23 @@ func TestSetupCodeStartupLogOmitsCredential(t *testing.T) {
 	}
 }
 
+func TestCodeFreeSetupRequiresClientAddressFromConfiguredProxy(t *testing.T) {
+	trusted := netip.MustParsePrefix("10.12.0.9/32")
+	r := httptest.NewRequest(http.MethodGet, "http://ether.lan/ether/", nil)
+	r.RemoteAddr = "10.12.0.8:80"
+	if !admin.SetupOpen(false, r, trusted) {
+		t.Fatal("direct LAN setup must remain available")
+	}
+	r.RemoteAddr = "10.12.0.9:80"
+	if admin.SetupOpen(false, r, trusted) {
+		t.Fatal("a proxy address does not establish a local client address")
+	}
+	r.Header.Set("X-Forwarded-For", "10.12.0.8")
+	if !admin.SetupOpen(false, r, trusted) {
+		t.Fatal("the trusted proxy's LAN client can complete local setup")
+	}
+}
+
 func TestProxyConsoleAdmission(t *testing.T) {
 	t.Setenv("ETHER_PROXY_AUTH_HEADER", "X-Console-Gate")
 	t.Setenv("ETHER_PROXY_AUTH_SECRET", "fallback")

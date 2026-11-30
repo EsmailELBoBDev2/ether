@@ -71,7 +71,8 @@ func (h *Handler) setupCodeAvailable(r *http.Request) bool {
 }
 
 // RemoteSetupAccess is the exception to the normal LAN policy on a fresh
-// server. Opening the shell and exchanging a code grants no owner API access.
+// server. Redeeming the code admits requests to APIs that allow first-run
+// setup. Routes that require an owner identity still require an owner token.
 func (h *Handler) RemoteSetupAccess(r *http.Request) bool {
 	if h.deps.SetupCode == nil || h.deps.Config.Read().SetupComplete {
 		return false

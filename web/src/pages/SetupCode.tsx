@@ -24,9 +24,7 @@ export function SetupCode({ error, onReady }: { error: unknown; onReady: () => P
         <EtherLogo className="mx-auto mb-6 w-48" />
         <h1 className="text-xl font-semibold">{t("Enter setup code")}</h1>
         <p className="mt-2 text-sm text-fg-muted">
-          {t(
-            "Find your code in setup-code.txt in Ether's data directory.",
-          )}
+          {t("Find your code in setup-code.txt in Ether's data directory.")}
         </p>
         <form
           className="mt-5 space-y-4"

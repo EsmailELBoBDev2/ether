@@ -109,10 +109,20 @@ func setupOpen(cfgSetupComplete bool, r *http.Request, trusted ...netip.Prefix) 
 	}
 	// If a forwarding peer loses trust (including during DNS refresh), its
 	// own LAN address is not evidence that the visitor is local.
-	if !identity.TrustedPeer(r, trusted...) {
-		for _, name := range []string{"X-Forwarded-For", "Forwarded", "X-Real-IP"} {
-			if len(r.Header.Values(name)) > 0 {
-				return false
+	hasForwardedClient := len(r.Header.Values("X-Forwarded-For")) > 0 ||
+		len(r.Header.Values("Forwarded")) > 0 || len(r.Header.Values("X-Real-IP")) > 0
+	if hasForwardedClient && !identity.TrustedPeer(r, trusted...) {
+		return false
+	}
+	if !hasForwardedClient && len(trusted) > 0 {
+		// An explicitly configured proxy with no client address is not
+		// evidence that the visitor is on the LAN.
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if peer, parseErr := netip.ParseAddr(host); err == nil && parseErr == nil {
+			for _, prefix := range trusted {
+				if prefix.Contains(peer.Unmap().WithZone("")) {
+					return false
+				}
 			}
 		}
 	}

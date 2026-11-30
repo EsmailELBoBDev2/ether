@@ -374,12 +374,13 @@ Setup on the local network using a local hostname or IP still opens without
 a code. A LAN-side proxy or NAT that hides the client address can make a
 remote request appear local. For public reverse proxies, enable proxy
 authentication or ensure the proxy passes the real client address and
-overwrites client-supplied forwarding headers. Keep direct backend access
-restricted to trusted networks. With reverse proxy authentication configured,
-the trusted proxy header admits setup and Ether does not issue a setup code.
-Finishing setup closes
-code access and removes the file. The remote-console setting or proxy policy
-then determines where you can open the owner console. For ongoing remote
+overwrites client-supplied forwarding headers. Ether requires a forwarded
+client address from explicitly configured proxies for code-free setup.
+Keep direct backend access restricted to trusted networks. With reverse proxy
+authentication configured, the trusted proxy header admits setup and Ether
+does not issue a setup code. Finishing setup closes code access and removes
+the file. The remote-console setting or proxy policy then determines where
+you can open the owner console. For ongoing remote
 access without a proxy, set `server.allowRemoteConsole` in `config.json`
 before starting Ether or enable it from the local console.
 

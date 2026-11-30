@@ -2050,6 +2050,10 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	}
 	catState := c.loadSearchCatState(ctx, searchIdentity(cfg))
 	key := cacheKey(c, req) + "|rescue"
+	// A cached rescue can only answer for the alternate-title queries it tried.
+	if aliases := rescueAlternativeTitles(req, queryTitles(req)); len(aliases) > 0 {
+		key += fmt.Sprintf(":%q", aliases)
+	}
 	ctx = withCacheAge(core.WithSearchRescue(ctx), req.Released)
 	if req.Fresh {
 		ctx = context.WithValue(ctx, freshSearchKey{}, true)

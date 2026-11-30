@@ -262,17 +262,27 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 			delete(p.failed, key)
 		}
 	}
+	// inactive counts logins the provider itself reports disabled or
+	// expired; other counts every other login considered (cooling off,
+	// playlist unreachable, or tried). Only when every login is inactive is
+	// the account the reason, and the tune says so instead of "all
+	// connections in use". A playlist that could not be fetched says
+	// nothing about the account.
+	inactive, other := 0, 0
 	for index, candidate := range candidates {
 		if strings.HasPrefix(raw, "vod:") && candidate.ID != "primary" {
 			continue
 		}
 		if candidate.Error != "" || now.Before(p.failed[source+"\x00"+candidate.ID]) {
+			other++
 			continue
 		}
 		a := candidate.Account
 		if a != nil && ((a.Status != "" && !strings.EqualFold(a.Status, "active")) || (a.ExpiresAt != nil && !now.Before(*a.ExpiresAt))) {
+			inactive++
 			continue
 		}
+		other++
 		target := raw
 		h := headers.Clone()
 		if candidate.ID != "primary" {
@@ -363,6 +373,9 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 			go s.renewLogin(run, l)
 			return l, nil
 		}
+	}
+	if inactive > 0 && other == 0 {
+		return nil, ErrProviderAccountInactive
 	}
 	return nil, ErrProviderBusy
 }

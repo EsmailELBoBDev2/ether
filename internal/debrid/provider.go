@@ -50,13 +50,13 @@ var (
 	ErrBlocked     = fmt.Errorf("debrid: blocked by the provider: %w", core.ErrNotCached)
 	ErrBlockedHash = fmt.Errorf("debrid: the provider blocks this hash: %w", ErrBlocked)
 	ErrBlockedFile = fmt.Errorf("debrid: the provider blocks this file: %w", ErrBlocked)
-	ErrTransport = errors.New("debrid: provider transport failure")
+	ErrTransport   = errors.New("debrid: provider transport failure")
 	// ErrTransient is a non-answer: the provider could not say whether a
 	// release is cached or servable right now (a degraded upstream, a
 	// transient aggregator state). The release is skipped for now and
 	// must never be remembered as not cached.
 	ErrTransient = fmt.Errorf("debrid: transient non-answer: %w", core.ErrSourceUnavailable)
-	ErrPending     = fmt.Errorf("debrid: provider is still processing the torrent: %w", core.ErrSourceUnavailable)
+	ErrPending   = fmt.Errorf("debrid: provider is still processing the torrent: %w", core.ErrSourceUnavailable)
 	// ErrAddRefused is a temporary refusal to add a torrent. The release is
 	// skipped on that provider for now and repeated refusals pause adds.
 	// Permanent per-release rejections (including infringing_file) use

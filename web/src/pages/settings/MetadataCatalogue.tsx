@@ -21,6 +21,7 @@ export function MetadataCatalogue({
   identity,
   storedKey,
   bundled,
+  hasDefault = false,
   fromEnvironment = false,
   customEndpoint,
   enabled,
@@ -32,6 +33,7 @@ export function MetadataCatalogue({
   identity: { id: string; name: string };
   storedKey: string;
   bundled: boolean;
+  hasDefault?: boolean;
   /** The environment supplies and locks the key. */
   fromEnvironment?: boolean;
   /** Environment base URL override, when active. */
@@ -123,11 +125,17 @@ export function MetadataCatalogue({
         description={provider.description()}
         enabled={enabled}
         onToggle={(next) => void toggle(next)}
-        disabled={locked || switchFixed || (source === "tvdb" && fromEnvironment)}
+        disabled={locked || switchFixed || (source === "tvdb" && (fromEnvironment || hasDefault))}
         busy={busy}
         status={
           <Badge variant={enabled ? (ready ? "success" : "warning") : "secondary"}>
-            {enabled ? (ready ? t("On") : t("Needs an API key")) : t("Off")}
+            {enabled
+              ? source === "tvdb" && bundled
+                ? t("Built in")
+                : ready
+                  ? t("On")
+                  : t("Needs an API key")
+              : t("Off")}
           </Badge>
         }
         configureLabel={actionLabel}
@@ -201,7 +209,7 @@ export function MetadataCatalogue({
             }}
             onTest={() => void runTest()}
           />
-          {source === "tvdb" && enabled && !fromEnvironment && !key.trim() ? (
+          {source === "tvdb" && enabled && !fromEnvironment && !hasDefault && !key.trim() ? (
             <p className="mt-3 text-sm text-fg-muted">
               {t("Saving an empty key disconnects this source.")}
             </p>

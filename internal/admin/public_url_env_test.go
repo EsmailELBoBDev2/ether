@@ -7,6 +7,8 @@ import (
 )
 
 func TestValidateEnvironmentLocksPublicURL(t *testing.T) {
+	h := &Handler{}
+
 	prev := config.Config{}
 	prev.Plex.CustomURLs = []string{"https://saved.example.com"}
 	prev.Plex.PublicHost = "home.example.com"
@@ -20,12 +22,12 @@ func TestValidateEnvironmentLocksPublicURL(t *testing.T) {
 	next.Plex.PublicPort = 443
 
 	t.Setenv(config.PublicURLEnv, "")
-	if errs := validateEnvironmentLocks(next, prev); len(errs) != 0 {
+	if errs := h.validateEnvironmentLocks(next, prev); len(errs) != 0 {
 		t.Fatalf("unset: errs = %+v", errs)
 	}
 
 	t.Setenv(config.PublicURLEnv, "https://alice.example.com:443")
-	errs := validateEnvironmentLocks(next, prev)
+	errs := h.validateEnvironmentLocks(next, prev)
 	want := map[string]bool{
 		"plex.customUrls":   false,
 		"plex.remoteAccess": false,
@@ -44,7 +46,7 @@ func TestValidateEnvironmentLocksPublicURL(t *testing.T) {
 		}
 	}
 	// Unchanged values pass, so unrelated saves still work.
-	if errs := validateEnvironmentLocks(prev, prev); len(errs) != 0 {
+	if errs := h.validateEnvironmentLocks(prev, prev); len(errs) != 0 {
 		t.Fatalf("unchanged: errs = %+v", errs)
 	}
 }

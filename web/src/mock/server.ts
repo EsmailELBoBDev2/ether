@@ -3,7 +3,12 @@ import {
   recommendationPerformance,
   recommendationPerformanceDetail,
 } from "./recommendation-performance";
-import type { EpisodeOrder, EpisodeOrderDetails, MetadataEndpoints, MetadataSource } from "../lib/metadataSources";
+import type {
+  EpisodeOrder,
+  EpisodeOrderDetails,
+  MetadataEndpoints,
+  MetadataSource,
+} from "../lib/metadataSources";
 import { interpretDemo } from "./catalogInterpret";
 import { indexerUsage, infrastructure, saveCost, sourceHistory } from "./source-stats";
 import type { SeasonInput, EpisodeInput } from "../pages/libraries/browser/ManualEpisodes";
@@ -762,7 +767,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
           ? "built-in"
           : "none";
     const tmdbEnabled = !state.config.catalog.tmdbDisabled;
-    const tvdbConfigured = Boolean(envTVDB || state.config.catalog.tvdbKey);
+    const tvdbDefault = previewParams.get("tvdbDefault") === "1";
+    const tvdbConfigured = Boolean(envTVDB || state.config.catalog.tvdbKey || tvdbDefault);
     return [
       {
         id: "tmdb",
@@ -778,7 +784,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
         name: "TheTVDB",
         configured: tvdbConfigured,
         enabled: tvdbConfigured,
-        keySource: envTVDB ? "environment" : tvdbConfigured ? "owner" : "none",
+        hasDefault: tvdbDefault,
+        keySource: envTVDB
+          ? "environment"
+          : state.config.catalog.tvdbKey
+            ? "owner"
+            : tvdbDefault
+              ? "built-in"
+              : "none",
         movies: true,
         shows: true,
       },
@@ -1606,13 +1619,62 @@ export function createFakeServer(opts: FakeOptions = {}) {
       enabled: providers.some((p) => p.enabled && p.apiKey),
       cachedOnly: debrid?.cachedOnly ?? true,
       kinds: [
-        { kind: "realdebrid", label: "Real-Debrid", tokenUrl: "https://real-debrid.com/apitoken", blurb: "Stream torrents Real-Debrid already has.", capabilities: { bulkCacheCheck: false, torrentList: true }, allowed: true },
-        { kind: "torbox", label: "TorBox", tokenUrl: "https://torbox.app/settings", blurb: "Stream torrents TorBox already has.", capabilities: { bulkCacheCheck: true, torrentList: true }, allowed: true },
-        { kind: "alldebrid", label: "AllDebrid", tokenUrl: "https://alldebrid.com/apikeys", blurb: "Stream torrents AllDebrid already has.", capabilities: { bulkCacheCheck: false, torrentList: true }, allowed: true },
-        { kind: "premiumize", label: "Premiumize", tokenUrl: "https://www.premiumize.me/account", blurb: "Stream torrents Premiumize already has.", capabilities: { bulkCacheCheck: true, torrentList: false }, allowed: true },
-        { kind: "debridlink", label: "Debrid-Link", tokenUrl: "https://debrid-link.com/webapp/apikey", blurb: "Stream torrents Debrid-Link already has.", capabilities: { bulkCacheCheck: false, torrentList: true }, allowed: true },
-        { kind: "offcloud", label: "Offcloud", tokenUrl: "https://offcloud.com/#/account", blurb: "Stream torrents Offcloud already has.", capabilities: { bulkCacheCheck: true, torrentList: true }, allowed: true },
-        { kind: "debridge", label: "Debridge", blurb: "Stream torrents Debridge already has.", capabilities: { bulkCacheCheck: true, torrentList: false, cacheVerdicts: true }, needsBaseUrl: true, allowed: true },
+        {
+          kind: "realdebrid",
+          label: "Real-Debrid",
+          tokenUrl: "https://real-debrid.com/apitoken",
+          blurb: "Stream torrents Real-Debrid already has.",
+          capabilities: { bulkCacheCheck: false, torrentList: true },
+          allowed: true,
+        },
+        {
+          kind: "torbox",
+          label: "TorBox",
+          tokenUrl: "https://torbox.app/settings",
+          blurb: "Stream torrents TorBox already has.",
+          capabilities: { bulkCacheCheck: true, torrentList: true },
+          allowed: true,
+        },
+        {
+          kind: "alldebrid",
+          label: "AllDebrid",
+          tokenUrl: "https://alldebrid.com/apikeys",
+          blurb: "Stream torrents AllDebrid already has.",
+          capabilities: { bulkCacheCheck: false, torrentList: true },
+          allowed: true,
+        },
+        {
+          kind: "premiumize",
+          label: "Premiumize",
+          tokenUrl: "https://www.premiumize.me/account",
+          blurb: "Stream torrents Premiumize already has.",
+          capabilities: { bulkCacheCheck: true, torrentList: false },
+          allowed: true,
+        },
+        {
+          kind: "debridlink",
+          label: "Debrid-Link",
+          tokenUrl: "https://debrid-link.com/webapp/apikey",
+          blurb: "Stream torrents Debrid-Link already has.",
+          capabilities: { bulkCacheCheck: false, torrentList: true },
+          allowed: true,
+        },
+        {
+          kind: "offcloud",
+          label: "Offcloud",
+          tokenUrl: "https://offcloud.com/#/account",
+          blurb: "Stream torrents Offcloud already has.",
+          capabilities: { bulkCacheCheck: true, torrentList: true },
+          allowed: true,
+        },
+        {
+          kind: "debridge",
+          label: "Debridge",
+          blurb: "Stream torrents Debridge already has.",
+          capabilities: { bulkCacheCheck: true, torrentList: false, cacheVerdicts: true },
+          needsBaseUrl: true,
+          allowed: true,
+        },
       ],
       engine: {
         openFiles: 1,
@@ -4359,7 +4421,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const observed = mockObservedAddresses(id ?? "", enabled);
         const published = mockPublishedAddresses(id ?? "");
         return json({
-          webPlayerReady: id === "vela" ? velaStatus.installed : id === "jellyfin" ? clientsStatus().jellyfinWeb.ready : false,
+          webPlayerReady:
+            id === "vela"
+              ? velaStatus.installed
+              : id === "jellyfin"
+                ? clientsStatus().jellyfinWeb.ready
+                : false,
           addresses: enabled && port ? [`127.0.0.1:${port}`] : [],
           connectUrls: enabled ? mockConnectUrls(id ?? "", port) : [],
           ...(observed.length ? { observedAddresses: observed } : {}),

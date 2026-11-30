@@ -1036,7 +1036,12 @@ export function clientsHealth(v: unknown): HealthItem | null {
     statusLabel: t("Needs attention"),
     summary,
     details,
-    href: velaMissing && !jfMissing ? "/apps/vela" : jfMissing && !velaMissing ? "/apps/jellyfin" : "/apps",
+    href:
+      velaMissing && !jfMissing
+        ? "/apps/vela"
+        : jfMissing && !velaMissing
+          ? "/apps/jellyfin"
+          : "/apps",
   };
 }
 

@@ -125,3 +125,32 @@ describe("metadata endpoint overrides UI & mock", () => {
     expect(bodyOverridden.endpoints?.cinemeta?.variable).toBe("ETHER_CINEMETA_URL");
   });
 });
+
+it("shows a built-in TheTVDB key and lets the owner save a replacement", async () => {
+  const saves: string[] = [];
+  render(
+    <MemoryRouter>
+      <MetadataCatalogue
+        source="tvdb"
+        identity={{ id: "tvdb", name: "TheTVDB" }}
+        storedKey=""
+        bundled
+        hasDefault
+        enabled
+        onSetEnabled={async () => {}}
+        locked={false}
+        onSave={async (key) => {
+          saves.push(key);
+        }}
+      />
+    </MemoryRouter>,
+  );
+  expect(screen.getByText("Built in")).toBeVisible();
+  expect(screen.getByRole("switch", { name: "TheTVDB enabled" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Manage TheTVDB" }));
+  const key = screen.getByLabelText("TheTVDB API key");
+  expect(key).toBeEnabled();
+  fireEvent.change(key, { target: { value: "owner-key" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(saves).toEqual(["owner-key"]);
+});

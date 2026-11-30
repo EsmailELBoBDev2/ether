@@ -3,6 +3,8 @@ package tvdb
 import (
 	"os"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/config"
 )
 
 // APIKeyEnv supplies the TheTVDB key for this process, so container and
@@ -11,22 +13,30 @@ import (
 // config.json. Unset it to go back to the saved key.
 const APIKeyEnv = "ETHER_TVDB_API_KEY"
 
+const DefaultAPIKeyEnv = "ETHER_TVDB_DEFAULT_API_KEY"
+
+func EnvDefaultKey() string { return config.EnvMetadataDefaultKey(DefaultAPIKeyEnv) }
+
 // Where the effective TheTVDB key comes from, as the console reports it.
 const (
 	KeySourceEnvironment = "environment"
 	KeySourceOwner       = "owner"
+	KeySourceBuiltIn     = "built-in"
 	KeySourceNone        = "none"
 )
 
 // EnvKey returns the trimmed ETHER_TVDB_API_KEY value, or "".
 func EnvKey() string { return strings.TrimSpace(os.Getenv(APIKeyEnv)) }
 
-// ResolveKey returns the environment key, else the saved key.
+// ResolveKey returns the environment key, then the saved key, then the environment default.
 func ResolveKey(saved string) string {
 	if key := EnvKey(); key != "" {
 		return key
 	}
-	return strings.TrimSpace(saved)
+	if key := strings.TrimSpace(saved); key != "" {
+		return key
+	}
+	return EnvDefaultKey()
 }
 
 // KeySource reports which key ResolveKey uses.
@@ -36,6 +46,8 @@ func KeySource(saved string) string {
 		return KeySourceEnvironment
 	case strings.TrimSpace(saved) != "":
 		return KeySourceOwner
+	case EnvDefaultKey() != "":
+		return KeySourceBuiltIn
 	}
 	return KeySourceNone
 }

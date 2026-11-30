@@ -295,8 +295,8 @@ func ewma(cur, x float64, first bool) float64 {
 
 // Status is the admin "debrid" status.
 type Status struct {
-	Enabled    bool            `json:"enabled"`
-	CachedOnly bool            `json:"cachedOnly"`
+	Enabled    bool `json:"enabled"`
+	CachedOnly bool `json:"cachedOnly"`
 	// Kinds is the server's registry of provider kinds; the console
 	// builds its "add a debrid service" list from it.
 	Kinds     []KindInfo      `json:"kinds"`

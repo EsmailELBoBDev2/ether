@@ -10,12 +10,37 @@ import type { DebridKindInfo } from "../../lib/types";
  * stands in until that answers, or for a server too old to send it.
  */
 export const FALLBACK_DEBRID_KINDS: DebridKindInfo[] = [
-  { kind: "realdebrid", label: "Real-Debrid", tokenUrl: "https://real-debrid.com/apitoken", allowed: true },
+  {
+    kind: "realdebrid",
+    label: "Real-Debrid",
+    tokenUrl: "https://real-debrid.com/apitoken",
+    allowed: true,
+  },
   { kind: "torbox", label: "TorBox", tokenUrl: "https://torbox.app/settings", allowed: true },
-  { kind: "alldebrid", label: "AllDebrid", tokenUrl: "https://alldebrid.com/apikeys", allowed: true },
-  { kind: "premiumize", label: "Premiumize", tokenUrl: "https://www.premiumize.me/account", allowed: true },
-  { kind: "debridlink", label: "Debrid-Link", tokenUrl: "https://debrid-link.com/webapp/apikey", allowed: true },
-  { kind: "offcloud", label: "Offcloud", tokenUrl: "https://offcloud.com/#/account", allowed: true },
+  {
+    kind: "alldebrid",
+    label: "AllDebrid",
+    tokenUrl: "https://alldebrid.com/apikeys",
+    allowed: true,
+  },
+  {
+    kind: "premiumize",
+    label: "Premiumize",
+    tokenUrl: "https://www.premiumize.me/account",
+    allowed: true,
+  },
+  {
+    kind: "debridlink",
+    label: "Debrid-Link",
+    tokenUrl: "https://debrid-link.com/webapp/apikey",
+    allowed: true,
+  },
+  {
+    kind: "offcloud",
+    label: "Offcloud",
+    tokenUrl: "https://offcloud.com/#/account",
+    allowed: true,
+  },
   { kind: "debridge", label: "Debridge", needsBaseUrl: true, allowed: true },
 ];
 
@@ -47,7 +72,10 @@ export function kindLabel(kinds: DebridKindInfo[], kind: string): string {
 }
 
 /** Options for a kind picker: addable kinds, plus the current one if disallowed since. */
-export function kindOptions(kinds: DebridKindInfo[], current: string): { value: string; label: string }[] {
+export function kindOptions(
+  kinds: DebridKindInfo[],
+  current: string,
+): { value: string; label: string }[] {
   const offered = addableKinds(kinds);
   const list = offered.some((k) => k.kind === current)
     ? offered

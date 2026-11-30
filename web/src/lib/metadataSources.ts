@@ -5,6 +5,7 @@ export interface MetadataSource {
   id: string;
   name: string;
   configured: boolean;
+  hasDefault?: boolean;
   enabled: boolean;
   keySource: "environment" | "owner" | "built-in" | "none";
   movies: boolean;

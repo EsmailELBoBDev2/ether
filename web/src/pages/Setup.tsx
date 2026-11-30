@@ -1,6 +1,7 @@
 import {
   Alert,
   AlertDescription,
+  Badge,
   Button,
   Checkbox,
   Input,
@@ -1509,8 +1510,7 @@ export default function Setup() {
                             rel="noreferrer"
                           >
                             {t("Find your {service} API token", {
-                              service:
-                                kindLabel(debridKindList, d.kind),
+                              service: kindLabel(debridKindList, d.kind),
                             })}
                           </a>
                         ) : null}
@@ -1970,8 +1970,9 @@ export default function Setup() {
           <div className="grid gap-3 sm:grid-cols-2">
             {SETUP_METADATA_SOURCES.map((source) => {
               const provider = builtinMetadataSources[source];
-              const fromEnvironment =
-                (source === "tmdb" ? tmdb : tvdb)?.keySource === "environment";
+              const status = source === "tmdb" ? tmdb : tvdb;
+              const fromEnvironment = status?.keySource === "environment";
+              const builtIn = status?.keySource === "built-in";
               const value = metadataKeys[source] ?? cfg.catalog[provider.key];
               return (
                 <section
@@ -1981,6 +1982,7 @@ export default function Setup() {
                   <div>
                     <h3 className="text-sm font-semibold text-fg">{provider.name}</h3>
                     <p className="text-sm text-fg-muted">{provider.description()}</p>
+                    {builtIn ? <Badge variant="secondary">{t("Built in")}</Badge> : null}
                   </div>
                   {source === "tmdb" && tmdb?.keySource === "built-in" ? (
                     <div className="flex items-center justify-between gap-2 text-sm">
@@ -2011,7 +2013,8 @@ export default function Setup() {
                       fromEnvironment ||
                       (source === "tmdb" &&
                         tmdb?.keySource === "built-in" &&
-                        (tmdbEnabled ?? tmdb.enabled))
+                        (tmdbEnabled ?? tmdb.enabled)) ||
+                      (source === "tvdb" && builtIn)
                     }
                     onChange={(key) => {
                       setMetadataKeys((current) => ({ ...current, [source]: key }));

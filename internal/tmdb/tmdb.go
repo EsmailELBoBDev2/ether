@@ -69,6 +69,10 @@ func IsBearerKey(key string) bool {
 // and "Use TMDB" switched off still disables it.
 const APIKeyEnv = "ETHER_TMDB_API_KEY"
 
+const DefaultAPIKeyEnv = "ETHER_TMDB_DEFAULT_API_KEY"
+
+func EnvDefaultKey() string { return config.EnvMetadataDefaultKey(DefaultAPIKeyEnv) }
+
 // Where the effective TMDB key comes from, as the console reports it.
 const (
 	KeySourceEnvironment = "environment"
@@ -87,14 +91,14 @@ func KeySource(cfg config.Catalog) string {
 		return KeySourceEnvironment
 	case strings.TrimSpace(cfg.TMDBKey) != "":
 		return KeySourceOwner
-	case strings.TrimSpace(BundledKey) != "":
+	case EnvDefaultKey() != "" || strings.TrimSpace(BundledKey) != "":
 		return KeySourceBuiltIn
 	}
 	return KeySourceNone
 }
 
-// ResolveKey picks the environment key, the owner key or the bundled key, in
-// that order, when TMDB is enabled.
+// ResolveKey picks the environment key, the owner key, the environment default or the bundled key,
+// in that order, when TMDB is enabled.
 func ResolveKey(cfg config.Catalog) string {
 	if cfg.TMDBDisabled {
 		return ""
@@ -103,6 +107,9 @@ func ResolveKey(cfg config.Catalog) string {
 		return key
 	}
 	if key := strings.TrimSpace(cfg.TMDBKey); key != "" {
+		return key
+	}
+	if key := EnvDefaultKey(); key != "" {
 		return key
 	}
 	return strings.TrimSpace(BundledKey)

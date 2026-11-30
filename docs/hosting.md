@@ -1,0 +1,242 @@
+# Running Ether behind a reverse proxy or as a hosted service
+
+Run Ether on a private service address and terminate TLS at the reverse proxy.
+Keep the data directory on a writable persistent volume. In Kubernetes, use a
+ClusterIP Service and restrict ingress to the proxy and other explicitly trusted
+callers. Forward paths unchanged and preserve Host and protocol headers,
+including `X-Plex-*`. Set `X-Forwarded-Proto` and build
+`X-Forwarded-For` from known peers. At the public edge, discard client-supplied
+forwarding headers. Set `ETHER_TRUSTED_PROXIES` to the actual connecting proxy
+IPs, CIDRs, or resolvable names, separated by commas or spaces. This replaces
+the saved list. Trust the smallest range that covers your proxy.
+
+## Public address and console sign-in
+
+Set `ETHER_PUBLIC_URL=https://ether.example.com` to give this instance a single
+public address. Use HTTP or HTTPS and include a port if the URL needs one. Ether
+publishes that address alone to plex.tv, builds public links from it, and permits
+its host at the MCP endpoint. For HTTPS, the proxy provides the certificate.
+Away from home and Plex Remote access show the address read-only. While set,
+Ether skips UPnP and public-IP discovery. An invalid value suppresses Plex
+publication. Unset it to restore saved address settings.
+
+To require an external sign-in before opening the owner console, set
+`ETHER_PROXY_AUTH_HEADER=X-Ether-Console-Key` and mount a high-entropy shared
+secret at the path in `ETHER_PROXY_AUTH_SECRET_FILE`. The file takes precedence
+over `ETHER_PROXY_AUTH_SECRET`. Restart Ether after rotating the secret.
+Proxy admission requires the matching header from an explicitly trusted peer.
+Ether still requires its own owner sign-in after setup.
+
+### Traefik and Kubernetes example
+
+Run an authentication endpoint that returns a 2xx response and sets
+`X-Ether-Console-Key` from its mounted copy of the shared secret only after
+verifying that the user may administer this specific instance. Keep the auth
+endpoint private. Use the following middlewares and route in Ether's namespace.
+The `ether` Service in this example listens on port 32400. Put the strip
+middleware on every route to Ether. The example preserves the viewer portal,
+bootstrap, shared assets, and media paths. If you have clients that call owner
+APIs with an Ether token, route them through a dedicated trusted ingress, with
+the header stripped and access limited to those callers.
+
+```yaml
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: ether-strip-console-key
+spec:
+  headers:
+    customRequestHeaders:
+      X-Ether-Console-Key: ""
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: ether-console-auth
+spec:
+  forwardAuth:
+    address: https://auth.internal.example/ether-owner
+    authRequestHeaders:
+      - Cookie
+      - Authorization
+    authResponseHeaders:
+      - X-Ether-Console-Key
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: ether
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`ether.example.com`) && (Path(`/ether/me`) || Path(`/ether/api/me`) || PathPrefix(`/ether/api/me/`) || Path(`/ether/api/bootstrap`) || Path(`/ether/favicon.svg`) || PathPrefix(`/ether/assets/`))
+      priority: 300
+      kind: Rule
+      middlewares:
+        - name: ether-strip-console-key
+      services:
+        - name: ether
+          port: 32400
+    - match: Host(`ether.example.com`) && (Path(`/ether`) || PathPrefix(`/ether/`))
+      priority: 200
+      kind: Rule
+      middlewares:
+        - name: ether-strip-console-key
+        - name: ether-console-auth
+      services:
+        - name: ether
+          port: 32400
+    - match: Host(`ether.example.com`)
+      priority: 100
+      kind: Rule
+      middlewares:
+        - name: ether-strip-console-key
+      services:
+        - name: ether
+          port: 32400
+  tls: {}
+```
+
+[Traefik ForwardAuth reference](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/forwardauth/) and [Traefik Headers reference](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/headers/).
+
+### First-run setup
+
+With proxy authentication enabled, sign in through the proxy and open
+`/ether/` to set up the owner. For deployments using Ether's setup-code flow,
+read `setup-code.txt` inside the data directory and enter it over HTTPS.
+The startup log identifies the file. A fresh server generates a code at startup
+unless you set `ETHER_SETUP_TOKEN`. Generate a pinned code with
+`openssl rand -hex 16`. It must have at least 24 characters from at least two
+character groups (letters, digits, or punctuation and symbols). Finishing setup
+closes code access and removes the file.
+
+## Pre-seeded clients
+
+`ETHER_CLIENTS_DIR` defaults to `<data dir>/clients`. For read-only hosting,
+mount a pre-seeded directory there or set the variable to its mount path.
+Place Vela in `vela/` with `index.html` and optional `version.json`. Place
+Jellyfin Web in `jellyfin-web/<pinned version>/` with `index.html`, and include
+`jellyfin-web/version-<pinned version>.sha256`. Ether serves available assets
+from the mount. A read-only mount disables Vela check/install/rollback and
+Jellyfin Web automatic downloads. Missing assets appear in Apps and Overview
+health.
+
+## Metadata credentials and endpoints
+
+| Variable | Purpose |
+| --- | --- |
+| `ETHER_TMDB_DEFAULT_API_KEY`, `ETHER_TMDB_DEFAULT_API_KEY_FILE` | Default TMDB v3 key or v4 read token. |
+| `ETHER_TVDB_DEFAULT_API_KEY`, `ETHER_TVDB_DEFAULT_API_KEY_FILE` | Default TheTVDB key. |
+| `ETHER_TMDB_API_KEY`, `ETHER_TVDB_API_KEY` | Existing overrides. They take precedence and lock editing the corresponding key. |
+| `ETHER_TMDB_BASE_URL` | TMDB API root, typically including `/3`. |
+| `ETHER_TVDB_BASE_URL` | TheTVDB API root, typically including `/v4`. |
+| `ETHER_MDBLIST_BASE_URL` | MDBList API root. |
+| `ETHER_CINEMETA_URL` | Cinemeta add-on root. |
+
+A direct default value takes precedence over its mounted file. Setup and
+Integrations show a default in use as **Built in**. An owner's saved key
+takes precedence over the default. Clearing the owner key restores the
+available default. The environment keys stay out of `config.json` and support
+bundles. The TMDB enable switch still applies.
+
+Metadata endpoints must use HTTP or HTTPS with a host and without embedded
+credentials, queries, or fragments. Integrations shows active overrides.
+For an in-cluster cache or service, add its hostname or DNS suffix to
+`NO_PROXY` or `outbound.bypass` if Ether uses an outbound proxy.
+
+## Default AI provider
+
+Set `ETHER_AI_BASE_URL` to an OpenAI-compatible endpoint and
+`ETHER_AI_MODEL` to its model name. If needed, supply `ETHER_AI_API_KEY` or mount
+it at `ETHER_AI_API_KEY_FILE`. A direct value takes precedence. An instance with
+untouched AI settings adopts this as **Built in**. Owners can change or disable
+it, and that choice persists. Environment values stay outside the saved
+configuration.
+
+## Usenet release health
+
+Set `ETHER_RELEASE_BLOCKLIST_URLS` to up to eight comma- or newline-separated
+feed URLs. Set `ETHER_RELEASE_HEALTH_HUB_URL` to the base URL of a trusted hub
+if you also want to offer lookup or reporting. The environment locks the
+respective URL fields. **Sources › Usenet › Release health** supports
+blocklist subscriptions and separate opt-ins for hub lookup and reporting. Hub operations send release digests and
+enabled provider hostnames. Reports include confirmed outcomes and timestamps.
+See [Usenet release health](user-guide.md#usenet-release-health) for feed formats,
+data sharing and hub endpoints. Plugins can subscribe to
+`playback.release.outcome`.
+
+## Debridge
+
+Under **Sources › Debrid**, add **Debridge** with the base URL of your running
+service as **Service address** and the service token as the API key. Test the
+connection before saving. The corresponding provider kind is `debridge` and
+its address field is `baseUrl`. A definitive cache miss is distinct from an
+unknown answer caused by a slow or degraded provider. An unknown result can
+be checked again. Include `debridge` in the operator allowlist if you restrict
+provider kinds and want to offer it.
+
+## Operator policy
+
+Set `ETHER_POLICY_FILE` to the path of a JSON file readable by the Ether service.
+Ether reads the policy at startup. Restart Ether to apply changes. A missing,
+unreadable or invalid policy file prevents startup.
+
+```json
+{
+  "lock": {
+    "server.allowRemoteConsole": false,
+    "transcode.videoTranscoding": "off",
+    "database.driver": "sqlite"
+  },
+  "disable": [
+    "updates",
+    "downloads",
+    "cache.persistent",
+    "frontend:dlna",
+    "plugins.marketplace",
+    "external-commands",
+    "video-encode",
+    "plugins.code",
+    "livetv"
+  ],
+  "setup": { "presets": [] },
+  "debridKinds": ["torbox", "premiumize", "debridge"]
+}
+```
+
+Use the exact JSON path and value type from `config.json` for each lock. Lock
+individual settings, for example `downloads.enabled`, `cache.mode`, or
+`frontends.jellyfin.enabled`. The application rejects edits to fixed values.
+The policy applies again on restore, and saves and backups retain the underlying
+owner values. On a cluster, supply the policy on every node where it should
+apply. A lock conflicts with an existing environment override of the same
+setting, for example `database.driver` and `ETHER_DATABASE_URL` or
+`server.trustedProxyCIDRs` and `ETHER_TRUSTED_PROXIES`.
+
+| Disabled capability | Effect |
+| --- | --- |
+| `updates` | Stops release checks and self-updates, including manual requests. An already pending startup rollback can still recover the installation. |
+| `downloads` | Blocks Plex sync, queues and direct attachments, Vela offline downloads, and Jellyfin and Emby file and download endpoints, including books. |
+| `cache.persistent` | Forces pass-through, disables preload and warming, and prevents use of the shared cache backend. |
+| `frontend:<id>` | Stops the named app listener and prevents enabling it. For example, use `frontend:dlna` or `frontend:xtream`. |
+| `video-encode` | Blocks video encoding in on-demand playback, Live TV, pre-roll conversion, On Air renders and video trims, and generated error slates. Ether can still direct play, remux, convert audio, or convert subtitles. Playback that needs a video encode reports why it cannot start. |
+| `plugins.code` | Blocks hosted JavaScript and WASM, native remote plugins and their host API, Plugin Studio execution, and plugin conformance checks. Installed code plugins remain installed and appear blocked. Plain Stremio add-on links still work. |
+| `livetv` | Disables IPTV and Xtream imports and refresh, Xtream VOD search and playback, channel creation, tuning (including plugin-library live tabs), catch-up, and Live TV listing APIs. Sets “Offer Live TV to apps” off and hides Live TV in the console. |
+| `plugins.marketplace` | Stops catalogue listing, refresh and installs from the signed catalogue. Existing cached revocations remain in force. |
+| `external-commands` | Stops trailer and import extraction through yt-dlp and blocks its installer. Ether uses its normal executable discovery for FFmpeg, FFprobe and NVEncC instead of owner-supplied paths. |
+
+For simple deployments, `ETHER_POLICY_DISABLE` accepts a comma-separated list
+of capability names and adds them to the file's disabled list. Capability
+restrictions take precedence over locks. `setup.presets` limits the ready-made
+source tiles in setup. The current preset ID is `torrentio`. Owners can still
+enter their own source links. `ETHER_POLICY_SETUP_PRESETS` accepts the same
+list as comma-separated IDs.
+
+`debridKinds` and `ETHER_POLICY_DEBRID_KINDS` configure the allowlist used by the
+debrid provider registry. Ether does not construct blocked providers, offer
+them for new accounts in the console, or accept new or modified accounts of
+those kinds through settings or imports. The policy combines each file allowlist with its
+environment allowlist by intersection. Omit both forms for unrestricted access,
+or use an empty JSON list or an explicitly empty environment variable to allow
+no entries.

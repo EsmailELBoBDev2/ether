@@ -523,8 +523,8 @@ export function ConnectedServices({
   const metadataList = sources.data?.sources;
   const metadataEndpoints = sources.data?.endpoints;
   const tmdb = metadataList?.find((source) => source.id === "tmdb");
-  const tvdbFromEnvironment =
-    metadataList?.find((source) => source.id === "tvdb")?.keySource === "environment";
+  const tvdb = metadataList?.find((source) => source.id === "tvdb");
+  const tvdbFromEnvironment = tvdb?.keySource === "environment";
   // i18n: memo holds no copy — only stable config keys and stored values.
   const stored = useMemo(() => {
     if (!cfg) return null;
@@ -993,6 +993,8 @@ export function ConnectedServices({
               tmdbBundled={tmdb?.keySource === "built-in"}
               tmdbFromEnvironment={tmdb?.keySource === "environment"}
               tvdbFromEnvironment={tvdbFromEnvironment}
+              tvdbBundled={tvdb?.keySource === "built-in"}
+              tvdbHasDefault={tvdb?.hasDefault === true}
               metadataEndpoints={metadataEndpoints}
               onMetadataSave={(patch) =>
                 enqueue(async () => {
@@ -1214,6 +1216,8 @@ function ServiceOverview({
   tmdbBundled,
   tmdbFromEnvironment,
   tvdbFromEnvironment = false,
+  tvdbBundled,
+  tvdbHasDefault,
   metadataEndpoints,
   onMetadataSave,
   onRatingsSetup,
@@ -1222,6 +1226,8 @@ function ServiceOverview({
   tmdbFromEnvironment: boolean;
   /** ETHER_TVDB_API_KEY sets the TheTVDB key. */
   tvdbFromEnvironment?: boolean;
+  tvdbBundled: boolean;
+  tvdbHasDefault: boolean;
   /** Active environment base URL overrides for metadata services. */
   metadataEndpoints?: MetadataEndpoints;
   onMetadataSave: (patch: Record<string, string | boolean>) => Promise<void>;
@@ -1293,13 +1299,14 @@ function ServiceOverview({
             identity={{ id: source, name: builtinMetadataSources[source].name }}
             source={source}
             storedKey={String(stored?.catalog?.[builtinMetadataSources[source].key] ?? "")}
-            bundled={source === "tmdb" && tmdbBundled}
+            bundled={source === "tmdb" ? tmdbBundled : tvdbBundled}
+            hasDefault={source === "tvdb" && tvdbHasDefault}
             fromEnvironment={source === "tmdb" ? tmdbFromEnvironment : tvdbFromEnvironment}
             customEndpoint={metadataEndpoints?.[source]}
             enabled={
               source === "tmdb"
                 ? stored?.catalog?.tmdbDisabled !== true
-                : tvdbFromEnvironment || secretConfigured(stored?.catalog?.tvdbKey)
+                : tvdbFromEnvironment || tvdbBundled || secretConfigured(stored?.catalog?.tvdbKey)
             }
             onSetEnabled={async (enabled) => {
               await onMetadataSave(

@@ -27461,6 +27461,15 @@ var knownKinds = map[Kind]bool{
 func (m Manifest) IsStremioOnly() bool { return m.Ether == nil }
 ``````
 
+## Source: internal/plugins/manifest.go#Manifest.RunsCode
+
+``````
+// RunsCode identifies plugins with an Ether execution runtime.
+func (m Manifest) RunsCode() bool {
+	return m.Ether != nil && m.RuntimeKind() != "data"
+}
+``````
+
 ## Source: internal/plugins/manifest.go#Manifest.SpeaksStremio
 
 ``````

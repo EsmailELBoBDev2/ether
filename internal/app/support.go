@@ -72,11 +72,10 @@ func supportSecrets(cfg config.Config) []string {
 	if v := strings.TrimSpace(os.Getenv("ETHER_DATABASE_URL")); v != "" {
 		out = append(out, v)
 	}
-	if v := tmdb.EnvKey(); v != "" {
-		out = append(out, v)
-	}
-	if v := tvdb.EnvKey(); v != "" {
-		out = append(out, v)
+	for _, key := range []string{tmdb.EnvKey(), tvdb.EnvKey(), tmdb.EnvDefaultKey(), tvdb.EnvDefaultKey()} {
+		if key != "" {
+			out = append(out, key)
+		}
 	}
 	if v, err := config.EnvAIAPIKey(); err == nil && v != "" {
 		out = append(out, v)

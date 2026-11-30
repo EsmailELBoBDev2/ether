@@ -20,7 +20,7 @@ const (
 	AIModelEnv      = "ETHER_AI_MODEL"
 )
 
-const maxAIAPIKeyFileBytes = 64 << 10
+const maxEnvSecretFileBytes = 64 << 10
 
 // EnvAIDefaultSpec holds the default language-model settings from the process
 // environment.
@@ -38,24 +38,35 @@ func (e EnvAIDefaultSpec) Valid() bool {
 // EnvAIAPIKey returns the default AI API key from ETHER_AI_API_KEY or, when
 // unset, the trimmed contents of the file named by ETHER_AI_API_KEY_FILE.
 func EnvAIAPIKey() (string, error) {
-	if v := strings.TrimSpace(os.Getenv(AIAPIKeyEnv)); v != "" {
+	return readEnvSecret(AIAPIKeyEnv, AIAPIKeyFileEnv)
+}
+
+// EnvMetadataDefaultKey reads a metadata default, using the corresponding
+// _FILE variable when no direct value is set.
+func EnvMetadataDefaultKey(name string) string {
+	key, _ := readEnvSecret(name, name+"_FILE")
+	return key
+}
+
+func readEnvSecret(name, fileName string) (string, error) {
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
 		return v, nil
 	}
-	path := strings.TrimSpace(os.Getenv(AIAPIKeyFileEnv))
+	path := strings.TrimSpace(os.Getenv(fileName))
 	if path == "" {
 		return "", nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("read %s: %w", AIAPIKeyFileEnv, err)
+		return "", fmt.Errorf("read %s: %w", fileName, err)
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxAIAPIKeyFileBytes+1))
+	b, err := io.ReadAll(io.LimitReader(f, maxEnvSecretFileBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("read %s: %w", AIAPIKeyFileEnv, err)
+		return "", fmt.Errorf("read %s: %w", fileName, err)
 	}
-	if len(b) > maxAIAPIKeyFileBytes {
-		return "", fmt.Errorf("%s exceeds %d bytes", AIAPIKeyFileEnv, maxAIAPIKeyFileBytes)
+	if len(b) > maxEnvSecretFileBytes {
+		return "", fmt.Errorf("%s exceeds %d bytes", fileName, maxEnvSecretFileBytes)
 	}
 	return strings.TrimSpace(string(b)), nil
 }

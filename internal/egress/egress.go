@@ -1,7 +1,7 @@
 // Package egress routes Ether's outbound dials. One optional, node-local
 // proxy is off by default. While it is off, clients follow the process
 // environment the way they did before the setting existed, while still
-// honoring loopback, private IP, and outbound.bypass rules. While it is on,
+// honoring outbound.bypass in addition to standard environment proxy rules. While it is on,
 // source traffic uses that proxy and does not fall back to a direct route,
 // and Plex, updates, UPnP and remote access stay direct.
 package egress
@@ -229,10 +229,7 @@ func baseTransport() *http.Transport {
 
 func (p Policy) selectProxy(req *http.Request, cap Capability) (*url.URL, error) {
 	if !p.Enabled {
-		if req == nil || req.URL == nil {
-			return nil, nil
-		}
-		if bypassListed(requestHost(req), p.Bypass) {
+		if req == nil || req.URL == nil || bypassListed(req.URL.Hostname(), p.Bypass) {
 			return nil, nil
 		}
 		return httpproxy.FromEnvironment().ProxyFunc()(req.URL)

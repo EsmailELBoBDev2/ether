@@ -47,10 +47,9 @@ export function JellyfinWebClient() {
         </div>
         {ready ? (
           <p className="text-sm text-fg-muted">
-            {t(
-              "Managed by the {name} read-only directory. Automatic downloads are disabled.",
-              { name: envVar },
-            )}
+            {t("Managed by the {name} read-only directory. Automatic downloads are disabled.", {
+              name: envVar,
+            })}
           </p>
         ) : (
           <p role="alert" className="text-sm text-danger">

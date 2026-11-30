@@ -36,6 +36,7 @@ type inventory struct {
 	BasePath      string `json:"basePath"`
 	Files         []File `json:"files"`
 }
+
 // ErrManagedByEnvironment is returned when Vela is provided in a read-only
 // clients directory (for example via ETHER_CLIENTS_DIR) and cannot be checked,
 // installed, updated, or rolled back by Ether.
@@ -93,6 +94,7 @@ func (m *Manager) installedVersion() string {
 	_ = json.Unmarshal(b, &r)
 	return r.Version
 }
+
 // SetManagedByEnvironment marks the Vela directory as read-only and supplied
 // by the named environment variable. Check, Install, and Rollback are refused
 // server-side without network or disk writes.

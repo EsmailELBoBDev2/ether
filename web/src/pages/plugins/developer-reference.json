@@ -4436,6 +4436,10 @@
     "code": "// IsStremioOnly reports whether m is a plain Stremio add-on (no ether block).\nfunc (m Manifest) IsStremioOnly() bool { return m.Ether == nil }"
   },
   {
+    "path": "internal/plugins/manifest.go#Manifest.RunsCode",
+    "code": "// RunsCode identifies plugins with an Ether execution runtime.\nfunc (m Manifest) RunsCode() bool {\n\treturn m.Ether != nil \u0026\u0026 m.RuntimeKind() != \"data\"\n}"
+  },
+  {
     "path": "internal/plugins/manifest.go#Manifest.SpeaksStremio",
     "code": "// SpeaksStremio reports whether Ether reads this plugin's catalogues,\n// metadata, subtitles, channels and directories over Stremio routes: a\n// plain add-on, or a native plugin built from one in Studio.\nfunc (m Manifest) SpeaksStremio() bool { return m.Ether == nil || m.Ether.Stremio }"
   },

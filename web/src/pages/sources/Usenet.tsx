@@ -28,6 +28,7 @@ import { api, newId } from "../../lib/api";
 import { formatBytes, formatThroughput, isPlainObject } from "../../lib/format";
 import { useAsync } from "../../lib/hooks";
 import type { EtherConfig, UsenetProvider } from "../../lib/types";
+import { ReleaseHealthSettings } from "./ReleaseHealthSettings";
 import { PluginSourceCards, SourceCard, usenetFix } from "./cards";
 import {
   BoolRow,
@@ -131,7 +132,7 @@ export function UsenetProviders({
   addNonce?: number | null;
 } = {}) {
   const { dashboard, refreshDashboard } = useApp();
-  const config = useAsync(() => api.getConfig(), [importVersion]);
+  const config = useAsync(() => api.getSection<EtherConfig["usenet"]>("usenet"), [importVersion]);
   const seenAdd = useRef(0);
   const [repairDraft, setRepairDraft] = useState<NonNullable<
     EtherConfig["usenet"]["repair"]
@@ -143,8 +144,8 @@ export function UsenetProviders({
   const [savingLoad, setSavingLoad] = useState(false);
   const { tests, runTest, reset } = useTests();
 
-  const cfg = config.data;
-  const providers = cfg?.usenet.providers ?? [];
+  const cfg = config.data?.value;
+  const providers = cfg?.providers ?? [];
   const status = dashboard?.sections?.providers;
   const live = Array.isArray(status) ? status.filter(isPlainObject) : [];
   // Reuse dashboard samples while this drawer is open; no extra polling or requests.
@@ -293,7 +294,7 @@ export function UsenetProviders({
   if (config.error) return <ErrorPanel error={config.error} onRetry={() => void config.reload()} />;
   if (!cfg) return <LoadingRows rows={3} />;
 
-  const balanced = cfg.usenet.loadMode === "balanced";
+  const balanced = cfg.loadMode === "balanced";
   const primaries = providers.filter((p) => p.enabled && !p.backfill).length;
   const draft = editing?.draft;
   const selectedStatus = live.find((p) => p.id === draft?.id);
@@ -417,6 +418,13 @@ export function UsenetProviders({
         ) : null}
       </Section>
 
+      <ReleaseHealthSettings
+        saved={cfg.releaseHealth}
+        listsLocked={config.data?.environment?.releaseBlocklistUrls}
+        hubLocked={config.data?.environment?.releaseHealthHubUrl}
+        onSaved={config.reload}
+      />
+
       <PluginSourceCards
         classes={["usenet"]}
         sectionTitle={t("Usenet plugins")}
@@ -432,13 +440,13 @@ export function UsenetProviders({
         )}
       >
         <SettingsRow
-          title={cfg?.usenet.repair?.enabled ? t("Repair enabled") : t("Repair disabled")}
+          title={cfg?.repair?.enabled ? t("Repair enabled") : t("Repair disabled")}
           control={
             <Button
               variant="outline"
               onClick={() => {
                 setError(null);
-                setRepairDraft(cfg?.usenet.repair ?? DEFAULT_REPAIR);
+                setRepairDraft(cfg?.repair ?? DEFAULT_REPAIR);
               }}
             >
               {t("Configure repair")}

@@ -253,6 +253,9 @@ from support bundles.
 | `ETHER_SETUP_TOKEN` | Optional pinned first-run setup code. Generate one with `openssl rand -hex 16`. Ether generates a random code when this is unset. |
 | `ETHER_PUBLIC_URL` | The one public address of this instance, for example `https://alice.example.com:443`. Ether publishes only this URL to plex.tv and uses it for its own public links. See below. |
 
+| `ETHER_RELEASE_BLOCKLIST_URLS` | Up to eight Usenet release blocklist URLs separated by commas or newlines. Overrides and locks the console's URL field. |
+| `ETHER_RELEASE_HEALTH_HUB_URL` | Base URL for an optional Usenet release health hub. Overrides and locks the URL field. Lookup and reporting require separate owner opt-ins. |
+
 ### Default AI provider
 
 Operators can pre-configure a default OpenAI-compatible language model for new

@@ -422,6 +422,13 @@ export interface EtherConfig {
   };
   usenet: {
     providers: UsenetProvider[] | null;
+    releaseHealth?: {
+      blocklistUrls?: string[];
+      hubUrl?: string;
+      lookup?: boolean;
+      report?: boolean;
+      playEvents?: boolean;
+    };
     /** How primary (non-backfill) providers share requests; "" is inOrder. */
     loadMode?: "" | "inOrder" | "balanced";
     repair?: {

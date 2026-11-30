@@ -1296,6 +1296,85 @@ headers. Provider outages and timeouts are retriable and do not permanently mark
 a release bad. Different cuts of a title can still skip or repeat a short section
 when Ether maps the playback timestamp.
 
+### Usenet release health
+
+Open **Sources › Usenet › Usenet release health**. Leave the URLs empty and
+the three switches off to use Ether's local release checks alone. These options
+apply to Usenet playback, including alternate releases.
+
+**Release blocklist URLs** accepts up to eight trusted HTTP(S) URLs, one per
+line. Ether refreshes at startup, when URLs change, and every five minutes in
+the background. Each fetch has a five-second deadline and an 8 MiB limit on
+the response and on decoded NDJSON. Plain NDJSON and gzip artifacts are
+supported. ETag and Last-Modified validators avoid reprocessing unchanged
+lists. Failed refreshes retain the last usable list in memory. Removing a URL
+stops applying that subscription immediately.
+
+- **AIOStreams native NDJSON** starts with
+  `{"blocklist":1,"updated":<unix seconds>}`. Each subsequent line has a
+  release key in `k`, a verdict in `v`, an observation count in `n`, a timestamp
+  in `at`, and an optional list of provider scopes in `bk`. Ether uses the
+  Usenet keys `wd1` and `nh1` and recognizes `dead`, `defective`, `fake`,
+  and `mislabeled`. An `nd1` key is also accepted from a health service that
+  exports it. [AIOStreams interchange codec](https://github.com/Viren070/AIOStreams/blob/eead34bcd01d91bdb48fd6ef52e352f5096f3520/packages/core/src/release-blocklist/io.ts)
+- **Warden NDJSON** starts with `{"warden":1,"updated":<unix seconds>}`. Its
+  rows contain `fp` (a `wd1` key), `bk` (provider scopes), `deadAt` (Unix
+  seconds) and `n` (count). These rows all mean `dead`. [Warden export implementation](https://github.com/qooode/nzbdavex/blob/ecae3f1/backend/Services/WardenStore.cs)
+
+A `dead` row without scopes applies to every provider. A scoped row applies
+only if it covers all enabled providers, including backfill. A scope can be a
+host name, domain suffix, or the configured Backbone name. Other verdicts
+describe the release itself. Search digests are matched before grabbing the
+NZB. The content digest is matched as soon as the NZB is available.
+
+Set **Release health hub URL** to the base address of a trusted service. The
+two hub switches are independent and off by default. Both send one-way digests
+and enabled Usenet provider hostnames. Reports also send the outcome and time.
+The hub receives no titles, credentials, indexer URLs, NZBs or message IDs.
+These stable digests can link attempts for the same release across instances.
+
+- **Look up releases before playback** sends a JSON POST to
+  `/api/v1/health/lookup` with `keys` and `hosts`. For the name digest, Ether
+  submits the UTC post day and one day on either side. The expected response is
+  `{"verdicts":{"wd1:<digest>":"dead"}}`. A requested key with verdict `dead`
+  or `unplayable` excludes the release. The resolver shares a 200 ms lookup
+  window across candidate checks for a playback attempt and continues on
+  timeout, bad response or overload.
+- **Report confirmed outcomes to the hub** queues a JSON POST to
+  `/api/v1/health/observations`. The body contains an `observations` array
+  with `keys`, `outcome`, `hosts` and `at` (Unix seconds). `ok` requires provider
+  evidence. `missing` requires a definitive absence across the configured
+  provider hosts and a post at least 48 hours old. `defect` covers a release
+  confirmed encrypted or without a playable file. Authentication failures,
+  quota or connection limits, timeouts and busy servers are excluded.
+  Reports run in a bounded background queue with a two-second POST deadline.
+
+`wd1` uses the first 16 bytes of SHA-256 over the decimal size, trimmed
+lowercase poster, and Unix day number joined with `|`. `nh1` uses SHA-1 over
+the decoded segment message IDs. Each ID is trimmed, has one surrounding
+angle bracket on each side removed if present, and retains its case. The IDs
+are sorted, de-duplicated, and hashed with one LF after each. `nd1` uses the
+first 16 bytes of SHA-256 over the canonical release name, a `|`, and the UTC
+date as `YYYY-MM-DD`. Ether currently trims surrounding whitespace from the
+name and preserves case and punctuation. This name rule and the local digest
+test vectors have yet to be verified against a hub implementation.
+
+**Publish release play outcomes to Flows** enables the
+`playback.release.outcome` trigger independently of the hub. Its payload
+contains `keys`, the provider `host`, the `outcome` and `msgids`. A successful
+source open uses a provider verified at open or by a recent playback check
+of that NZB. Conclusive failed playback checks can also emit an outcome.
+The complete message ID list hashes to the payload's `nh1`. A Flow can store
+these IDs or forward them. To forward the payload to your own endpoint, add
+an **HTTP webhook** action and use `{{ payload | json }}` as its body. The
+action accepts up to 16 MiB for this event type.
+
+Operators can set `ETHER_RELEASE_BLOCKLIST_URLS` (comma- or newline-separated)
+and `ETHER_RELEASE_HEALTH_HUB_URL`. A set variable takes precedence over its
+saved URL field and locks editing that field in the console. An explicitly
+empty variable clears the effective URL field. Setting the hub URL leaves
+lookup and reporting off until the owner enables them.
+
 ## Cache management
 
 **Streaming › Cache** controls media retention, opening and resume warming, and an

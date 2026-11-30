@@ -417,7 +417,12 @@ export const api = {
   putConfig: async (config: EtherConfig) =>
     (await put<{ config: EtherConfig }>("/config", config)).config,
   getSection: <T>(section: string) =>
-    apiFetch<{ section: string; value: T; defaultUserAgent?: string }>(`/config/${section}`),
+    apiFetch<{
+      section: string;
+      value: T;
+      defaultUserAgent?: string;
+      environment?: { releaseBlocklistUrls?: boolean; releaseHealthHubUrl?: boolean };
+    }>(`/config/${section}`),
   putSection: (section: string, value: unknown) =>
     put<{ section: string; value: unknown }>(`/config/${section}`, value),
 

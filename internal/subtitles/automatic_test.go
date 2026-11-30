@@ -68,7 +68,7 @@ func TestAutomaticRememberedSubtitleFromEarlierEpisode(t *testing.T) {
 		want     string
 		reason   string
 	}{
-		{name: "no memory uses first preference", want: "de"},
+		{name: "no memory uses all preferences", want: "de,en"},
 		{name: "missing remembered language", remember: true, track: &english, want: "en"},
 		{name: "remembered language already covered", remember: true, track: &english, streams: []core.StreamInfo{english}, reason: "embedded_present"},
 		{name: "forced track does not cover normal preference", remember: true, track: &english, streams: []core.StreamInfo{forcedEnglish}, want: "en"},
@@ -95,7 +95,8 @@ func TestAutomaticRememberedSubtitleFromEarlierEpisode(t *testing.T) {
 			}
 			p.Languages, p.Streams, p.Manual, p.Remembered = rules.SubtitleLanguages, tc.streams, tc.manual, remembered
 			p.Preferences = Preferences{Mode: rules.SubtitleMode, Style: rules.SubtitleStyle}
-			if got, reason := automaticLanguage(p); got != tc.want || reason != tc.reason {
+			languages, reason := automaticLanguages(p)
+			if got := strings.Join(languages, ","); got != tc.want || reason != tc.reason {
 				t.Fatalf("got language %q reason %q, want language %q reason %q", got, reason, tc.want, tc.reason)
 			}
 		})

@@ -2,9 +2,9 @@
 
 Server baseline [Silo main at 2df1b4b77de5860c89f1e114c1b13bc5fcc5f88e](https://github.com/Silo-Server/silo-server/tree/2df1b4b77de5860c89f1e114c1b13bc5fcc5f88e). Native sources [Apple at b4da090b80b92ed06a2b740404a21bd28b6b8622](https://github.com/Silo-Server/silo-apple/tree/b4da090b80b92ed06a2b740404a21bd28b6b8622) and [Android at cb588a39f6e9d8cb28f998d01c93e1854a7e44d1](https://github.com/Silo-Server/silo-android/tree/cb588a39f6e9d8cb28f998d01c93e1854a7e44d1).
 
-The matrix compares method and normalized path in Ether’s mounted Silo adapter against the upstream OpenAPI artifact, media registrations and operational probes. Implemented means the mounted handler provides the operation’s primary behavior. Partial includes known behavioral gaps, disabled capabilities and route families where full parity is unverified. Missing means no matching mounted operation. Route use summarizes the upstream operation and adds app-specific observations for [S1](silo-s1.md) and [S4](silo-s4.md). Admin operations are included because the upstream web client ships an admin console. Internal node APIs and Jellyfin compatibility routes use separate protocols.
+The matrix compares method and normalized path in Ether’s mounted Silo adapter against the upstream OpenAPI artifact, media registrations and operational probes. Implemented means the mounted handler provides the operation’s primary behavior. Partial includes known behavioral gaps, disabled capabilities and route families where full parity is unverified. Missing means no matching mounted operation. Route use summarizes the upstream operation and adds app-specific observations for [S1](silo-s1.md), [S3](silo-s3.md), and [S4](silo-s4.md). Admin operations are included because the upstream web client ships an admin console. Internal node APIs and Jellyfin compatibility routes use separate protocols.
 
-1027 operations. 35 implemented, 77 partial, 915 missing.
+1027 operations. 35 implemented, 84 partial, 908 missing.
 
 ## account
 
@@ -101,7 +101,7 @@ The matrix compares method and normalized path in Ether’s mounted Silo adapter
 
 | Operation | Coverage | Upstream use | Ether behavior |
 | --- | --- | --- | --- |
-| `GET /api/v2/calendar` | Partial | Read calendar | Calendar week and presets. Dates and home releases come from Ether’s mirror. Schedule coverage, local ordering corrections and known airtime parity remain open. |
+| `GET /api/v2/calendar` | Partial | Calendar weeks and Following, Trending and All in web and native apps | Timed episode timestamps are sorted and grouped in the viewer’s time zone. The mirror still supplies date-only data for most episodes. Network schedule ingestion remains open. |
 
 ## capabilities
 
@@ -123,12 +123,12 @@ The matrix compares method and normalized path in Ether’s mounted Silo adapter
 
 | Operation | Coverage | Upstream use | Ether behavior |
 | --- | --- | --- | --- |
-| `GET /api/v2/catalog` | Partial | List catalog items | Catalog cards and collection paging. General query semantics, grouped/faceted browsing and native query-window/seek parity remain open. |
+| `GET /api/v2/catalog` | Partial | Apple and Android library grids, search and source browsing | Indexed video queries, rule groups, sorting, continuations and title-letter seeks. Large unscoped windows, literary work grouping and some overlays stay unavailable. |
 | `GET /api/v2/catalog/audiobook-groups` | Missing | List audiobook groups |  |
 | `GET /api/v2/catalog/box-sets` | Missing | Search catalog box sets |  |
 | `GET /api/v2/catalog/box-sets/{id}` | Missing | Read catalog box set |  |
-| `GET /api/v2/catalog/filters` | Missing | Read catalog filters |  |
-| `GET /api/v2/catalog/filters/search` | Missing | Search catalog facet |  |
+| `GET /api/v2/catalog/filters` | Partial | Web and native filter menus in library browse | Viewer-scoped indexed genres, studios, countries, content ratings and language when indexed or cached. Technical, plugin and non-query source vocabularies remain open. |
+| `GET /api/v2/catalog/filters/search` | Partial | Web and Android facet typeahead | Prefix matches and ranked counts over the shared bounded facet vocabulary. Values outside that vocabulary remain unavailable. |
 | `GET /api/v2/catalog/items/{id}` | Partial | Read catalog item | Registered. Full upstream behavior and optional fields have not been verified. |
 | `GET /api/v2/catalog/items/{id}/box-set` | Missing | Read catalog item box set |  |
 | `GET /api/v2/catalog/items/{id}/collections` | Missing | List catalog item collections | Item detail’s membership rail. Distinct from opening a collection’s items. |
@@ -141,11 +141,11 @@ The matrix compares method and normalized path in Ether’s mounted Silo adapter
 | `POST /api/v2/catalog/items/{id}/trailers/refresh` | Missing | Refresh catalog item trailers |  |
 | `POST /api/v2/catalog/items/{id}/translate-description` | Missing | Translate catalog item description |  |
 | `GET /api/v2/catalog/items/{id}/versions` | Partial | List catalog item versions | Registered. Full upstream behavior and optional fields have not been verified. |
-| `POST /api/v2/catalog/letters` | Missing | Query catalog letters |  |
+| `POST /api/v2/catalog/letters` | Partial | Alphabetical jump bars on web, Apple and Android | Positions and contiguous runs in title order. Release and profile visibility apply before counting. Large rule combinations without an indexed count and plugin letter indexes remain open. |
 | `GET /api/v2/catalog/people` | Partial | List people | Registered. Full upstream behavior and optional fields have not been verified. |
 | `GET /api/v2/catalog/people/{id}` | Partial | Read person | Registered. Full upstream behavior and optional fields have not been verified. |
 | `POST /api/v2/catalog/people/{id}/refresh` | Missing | Refresh person |  |
-| `POST /api/v2/catalog/query` | Missing | Query catalog items |  |
+| `POST /api/v2/catalog/query` | Partial | Web browse/search and native structured filters | Shares the GET read pipeline for supported boolean rules, sorting and paging. Complete upstream rule coverage, insertion fencing, collection overlays and literary work grouping remain open. |
 | `GET /api/v2/catalog/search/capabilities` | Partial | Read catalog search capabilities | Registered. Full upstream behavior and optional fields have not been verified. |
 | `GET /api/v2/catalog/series/{id}/seasons` | Partial | List series seasons | Registered. Full upstream behavior and optional fields have not been verified. |
 | `GET /api/v2/catalog/series/{id}/seasons/{num}` | Missing | Read series season |  |
@@ -157,7 +157,7 @@ The matrix compares method and normalized path in Ether’s mounted Silo adapter
 
 | Operation | Coverage | Upstream use | Ether behavior |
 | --- | --- | --- | --- |
-| `GET /api/v2/collections` | Partial | List collections | Profile-owned visible smart collections. Contains-item, sharing and write parity remain open. |
+| `GET /api/v2/collections` | Partial | Personal collection picker, profile collections and item actions | Profile-owned visible collections with an optional keyset cursor extension. The pinned clients still request a single envelope. Contains-item, sharing and writes remain open. |
 | `POST /api/v2/collections` | Missing | Create collection |  |
 | `GET /api/v2/collections/capabilities` | Implemented | Read collection capabilities | Collection read availability. Optional operations are disabled in the capability document. |
 | `POST /api/v2/collections/groups` | Missing | Create collection group |  |
@@ -175,7 +175,7 @@ The matrix compares method and normalized path in Ether’s mounted Silo adapter
 | `GET /api/v2/collections/order` | Missing | Read collection order |  |
 | `PUT /api/v2/collections/order` | Missing | Reorder collections |  |
 | `POST /api/v2/collections/preview` | Missing | Preview collection |  |
-| `GET /api/v2/collections/server` | Partial | List server collections | Published server collections grouped by accessible libraries. Groups and full large-list parity remain open. |
+| `GET /api/v2/collections/server` | Partial | Web and native server collection lists | Published collections across accessible libraries with optional per-library cursor paging. Counts on incomplete pages can be estimates. The pinned clients still request a single envelope. |
 | `DELETE /api/v2/collections/sort-preference` | Missing | Clear collection sort preference |  |
 | `PUT /api/v2/collections/sort-preference` | Missing | Save collection sort preference |  |
 | `GET /api/v2/collections/templates` | Missing | List collection templates |  |
@@ -345,8 +345,8 @@ The matrix compares method and normalized path in Ether’s mounted Silo adapter
 | `GET /api/v2/home/capabilities` | Implemented | Read home capabilities |  |
 | `DELETE /api/v2/home/dismissals/{surface}/{item_id}` | Missing | Undismiss home item |  |
 | `PUT /api/v2/home/dismissals/{surface}/{item_id}` | Missing | Dismiss home item |  |
-| `GET /api/v2/home/layout` | Missing | Read home layout |  |
-| `GET /api/v2/home/sections` | Partial | List home sections | Populated Home rows. Home layout and all row-management reads remain separate gaps. |
+| `GET /api/v2/home/layout` | Partial | Read home layout | Uses Ether Home layout and shared viewer row visibility. |
+| `GET /api/v2/home/sections` | Partial | List home sections | Populated Home rows from Ether’s layout, including shared viewer visibility. |
 | `GET /api/v2/home/sections/{id}/items` | Implemented | Read home section items |  |
 
 ## images
@@ -421,11 +421,11 @@ The matrix compares method and normalized path in Ether’s mounted Silo adapter
 
 | Operation | Coverage | Upstream use | Ether behavior |
 | --- | --- | --- | --- |
-| `GET /api/v2/library/{id}/collections` | Partial | Read library collections | Library Collections tab and signed artwork. Groups, opt-in personal placement and complete large lists remain open. |
+| `GET /api/v2/library/{id}/collections` | Partial | Library Collections tab in web, Apple and Android | Existing Ether collection folders drive groups and placement within the page. Optional cursor paging and signed artwork. The pinned clients still request a single envelope, and personal opt-in placement remains open. |
 | `GET /api/v2/library/{id}/collections/{collection_id}/items` | Partial | Read library collection items | Library collection cards. Cursor positions follow Ether’s collection member order. |
-| `GET /api/v2/library/{id}/layout` | Missing | Read library layout |  |
-| `GET /api/v2/library/{id}/sections` | Partial | List library sections | Populated library rows. Separate layout and section-item operations remain open. |
-| `GET /api/v2/library/{id}/sections/{section_id}/items` | Missing | Read library section items |  |
+| `GET /api/v2/library/{id}/layout` | Partial | Read library layout | Uses the active Ether library layout and shared viewer row visibility. |
+| `GET /api/v2/library/{id}/sections` | Partial | List library sections | Populated library rows from Ether’s layout, including shared viewer visibility. |
+| `GET /api/v2/library/{id}/sections/{section_id}/items` | Partial | Read library section items | Reads rows from the active library layout. |
 | `GET /api/v2/library/{id}/user-collections` | Partial | List library user collections | Returns the empty placement list. Ether has no equivalent per-library syndication flag. |
 
 ## library-jobs

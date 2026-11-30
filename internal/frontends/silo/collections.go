@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -140,7 +141,31 @@ func (i *instance) personalCollections(w http.ResponseWriter, r *http.Request) {
 		invalidQuery(w, "contains_item", "collection membership filtering is unsupported")
 		return
 	}
-	cols, more, err := reader.PersonalCollectionList(r.Context(), v, 500)
+	limit, cursor, ok := collectionListWindow(w, r, v)
+	if !ok {
+		return
+	}
+	var cols []frontend.Collection
+	var next any
+	var err error
+	if pager, ok := reader.(interface {
+		PersonalCollectionWindow(context.Context, *frontend.Viewer, int64, int) ([]frontend.Collection, int64, error)
+	}); ok {
+		var after int64
+		cols, after, err = pager.PersonalCollectionWindow(r.Context(), v, int64(cursor.After), limit)
+		if after != 0 {
+			next = (catalogWindow{Scope: cursor.Scope, Offset: cursor.Offset + limit, After: frontend.RatingKey(after)}).encode()
+		}
+	} else if cursor.Offset == 0 && !r.URL.Query().Has("limit") {
+		var more bool
+		cols, more, err = reader.PersonalCollectionList(r.Context(), v, limit)
+		if more && err == nil {
+			err = frontend.ErrNotAvailable
+		}
+	} else {
+		err = frontend.ErrNotAvailable
+	}
+
 	if err != nil {
 		collectionUnavailable(w, err)
 		return
@@ -151,9 +176,7 @@ func (i *instance) personalCollections(w http.ResponseWriter, r *http.Request) {
 		items = append(items, i.personalCollectionDTO(r, v, c, art[c.Key]))
 	}
 	out := map[string]any{"items": items, "groups": []any{}}
-	if more {
-		out["page"] = map[string]any{"has_more": true}
-	}
+	out["page"] = map[string]any{"has_more": next != nil, "next_cursor": next}
 	reply(w, 200, out)
 }
 
@@ -201,15 +224,17 @@ func (i *instance) collectionLibrary(r *http.Request, v *frontend.Viewer, id str
 	return frontend.View{}, frontend.ErrNotFound
 }
 
-func (i *instance) libraryCollectionCards(r *http.Request, v *frontend.Viewer, token, id string, view frontend.View) ([]map[string]any, []map[string]any, int, error) {
+func (i *instance) libraryCollectionCards(r *http.Request, v *frontend.Viewer, token, id string, view frontend.View, limit int, cursor catalogWindow) ([]map[string]any, []map[string]any, int, bool, error) {
 	curated, cards := []map[string]any{}, []map[string]any{}
 	if view.PluginID != "" || (view.Type != frontend.TypeMovie && view.Type != frontend.TypeShow) {
-		return curated, cards, 0, nil
+		return curated, cards, 0, false, nil
 	}
-	page, err := i.host.Experience.Collections(r.Context(), v, device(r), frontend.CollectionQuery{ViewID: view.ID, Limit: 500})
+	page, err := i.host.Experience.Collections(r.Context(), v, device(r), frontend.CollectionQuery{ViewID: view.ID, Limit: limit + 1, Offset: cursor.Offset, After: cursor.After, NoTotal: true, ServerOnly: true, IndexedOnly: true})
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, nil, 0, false, err
 	}
+	more := len(page.Items) > limit
+	page.Items = page.Items[:min(limit, len(page.Items))]
 	art := i.collectionArtwork(r, v, token, page.Items)
 	for _, c := range page.Items {
 		if c.OwnerUserID != 0 || c.Key.IsEphemeral() {
@@ -226,7 +251,7 @@ func (i *instance) libraryCollectionCards(r *http.Request, v *frontend.Viewer, t
 		}
 		full := map[string]any{
 			"library_id": id, "library_ids": []string{id}, "slug": "", "description": c.Summary,
-			"collection_type": collectionType(c), "visibility": "visible", "sort_order": len(curated), "group_id": nil,
+			"collection_type": collectionType(c), "visibility": "visible", "sort_order": cursor.Offset + len(curated), "group_id": nil,
 			"featured": false, "source_url": "", "query_definition": nil, "sort_config": nil, "source_config": nil,
 			"management_mode": "manual", "management_source": "", "management_key": "", "last_sync_status": "",
 			"last_sync_message": "", "created_at": collectionTime(c.CreatedAt), "updated_at": collectionTime(c.UpdatedAt),
@@ -241,9 +266,14 @@ func (i *instance) libraryCollectionCards(r *http.Request, v *frontend.Viewer, t
 		for k, value := range card {
 			full[k] = value
 		}
+		if folder := strings.TrimSpace(c.Folder); folder != "" {
+			sum := sha256.Sum256([]byte(id + ":" + strings.ToLower(folder)))
+			full["group_id"] = base64.RawURLEncoding.EncodeToString(sum[:16])
+			full["folder_name"] = folder
+		}
 		cards, curated = append(cards, card), append(curated, full)
 	}
-	return curated, cards, page.Total, nil
+	return curated, cards, page.Total, more, nil
 }
 
 func (i *instance) libraryCollections(w http.ResponseWriter, r *http.Request) {
@@ -257,14 +287,19 @@ func (i *instance) libraryCollections(w http.ResponseWriter, r *http.Request) {
 		collectionUnavailable(w, err)
 		return
 	}
-	curated, cards, _, err := i.libraryCollectionCards(r, v, token, id, view)
+	limit, cursor, ok := collectionListWindow(w, r, v)
+	if !ok {
+		return
+	}
+	curated, cards, _, more, err := i.libraryCollectionCards(r, v, token, id, view, limit, cursor)
 	if err != nil {
 		collectionUnavailable(w, err)
 		return
 	}
-	out := map[string]any{"library_id": id, "collections": curated, "groups": []any{}}
-	if len(cards) != 0 {
-		out["ungrouped"] = map[string]any{"sort_order": 9999, "collections": cards}
+	groups, ungrouped := collectionTabGroups(curated, cards)
+	out := map[string]any{"library_id": id, "collections": curated, "groups": groups, "page": collectionListPage(cards, cursor, more)}
+	if len(ungrouped) != 0 {
+		out["ungrouped"] = map[string]any{"sort_order": 9999, "collections": ungrouped}
 	}
 	reply(w, 200, out)
 }
@@ -288,6 +323,15 @@ func (i *instance) serverCollections(w http.ResponseWriter, r *http.Request) {
 	if reader == nil {
 		return
 	}
+	limit, cursor, ok := collectionListWindow(w, r, v)
+	if !ok {
+		return
+	}
+	library := r.URL.Query().Get("library_id")
+	if cursor.Offset != 0 && library == "" {
+		invalidQuery(w, "library_id", "Select a library when continuing its collection list.")
+		return
+	}
 	views, err := i.host.Experience.Views(r.Context(), v)
 	if err != nil {
 		collectionUnavailable(w, err)
@@ -303,14 +347,84 @@ func (i *instance) serverCollections(w http.ResponseWriter, r *http.Request) {
 			collectionUnavailable(w, err)
 			return
 		}
-		_, cards, total, err := i.libraryCollectionCards(r, v, token, id, view)
+		if library != "" && id != library {
+			continue
+		}
+		_, cards, total, more, err := i.libraryCollectionCards(r, v, token, id, view, limit, cursor)
 		if err != nil {
 			collectionUnavailable(w, err)
 			return
 		}
-		out = append(out, map[string]any{"library_id": id, "library_name": view.Name, "total_count": total, "collections": cards})
+		pageCursor := cursor
+		query := r.URL.Query()
+		query.Set("library_id", id)
+		query.Set("collection_list_path", r.URL.Path)
+		pageCursor.Scope = catalogWindowScope(query, v)
+		out = append(out, map[string]any{"library_id": id, "library_name": view.Name, "total_count": total, "collections": cards, "page": collectionListPage(cards, pageCursor, more)})
+	}
+	if library != "" && len(out) == 0 {
+		notFound(w)
+		return
 	}
 	reply(w, 200, map[string]any{"libraries": out})
+}
+
+func collectionListWindow(w http.ResponseWriter, r *http.Request, v *frontend.Viewer) (int, catalogWindow, bool) {
+	q := r.URL.Query()
+	limit := 499
+	if q.Has("limit") {
+		var err error
+		limit, err = catalogInt(q, "limit", 1, 499)
+		if err != nil {
+			invalidQuery(w, "limit", err.Error())
+			return 0, catalogWindow{}, false
+		}
+	}
+	// Bind a continuation to its route and viewer, as well as its parameters.
+	q.Set("collection_list_path", r.URL.Path)
+	scope := catalogWindowScope(q, v)
+	if raw := q.Get("cursor"); raw != "" {
+		if cursor, ok := decodeCatalogWindow(raw, scope); ok && cursor.Offset > 0 && cursor.After > 0 {
+			return limit, cursor, true
+		}
+		invalidQuery(w, "cursor", "Invalid collection continuation.")
+		return 0, catalogWindow{}, false
+	}
+	return limit, catalogWindow{Scope: scope}, true
+}
+
+func collectionListPage(cards []map[string]any, cursor catalogWindow, more bool) map[string]any {
+	var next any
+	if more && len(cards) != 0 {
+		cursor.Offset += len(cards)
+		if key, err := ids.ParseRatingKeyGUID(cards[len(cards)-1]["id"].(string)); err == nil {
+			cursor.After = key
+		}
+		next = cursor.encode()
+	}
+	return map[string]any{"has_more": next != nil, "next_cursor": next}
+}
+
+func collectionTabGroups(curated, cards []map[string]any) ([]map[string]any, []map[string]any) {
+	groups, ungrouped := []map[string]any{}, []map[string]any{}
+	index := map[string]int{}
+	for n, c := range curated {
+		id, grouped := c["group_id"].(string)
+		if !grouped {
+			ungrouped = append(ungrouped, cards[n])
+			continue
+		}
+		name := c["folder_name"]
+		delete(c, "folder_name")
+		pos, found := index[id]
+		if !found {
+			pos = len(groups)
+			index[id] = pos
+			groups = append(groups, map[string]any{"id": id, "name": name, "kind": "admin", "sort_mode": "manual", "sort_order": c["sort_order"], "collections": []map[string]any{}})
+		}
+		groups[pos]["collections"] = append(groups[pos]["collections"].([]map[string]any), cards[n])
+	}
+	return groups, ungrouped
 }
 
 type collectionCursor struct {

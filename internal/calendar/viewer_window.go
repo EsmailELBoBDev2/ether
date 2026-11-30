@@ -21,7 +21,20 @@ func (s *Service) ViewerWindow(ctx context.Context, q frontend.ReleaseCalendarQu
 	if !ok {
 		return nil, core.ErrNotAvailable
 	}
-	entries, err := mirror.CalendarWindow(ctx, q.Start, q.End.AddDate(0, 0, 1), maxEntries)
+	location := q.Location
+	if location == nil {
+		location = time.UTC
+	}
+	start, end := q.Start, q.End.AddDate(0, 0, 1)
+	localStart := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, location)
+	localEnd := time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, location)
+	if localStart.Before(start) {
+		start = localStart
+	}
+	if localEnd.After(end) {
+		end = localEnd
+	}
+	entries, err := mirror.CalendarWindow(ctx, start, end, maxEntries)
 	if err != nil {
 		return nil, err
 	}
@@ -87,14 +100,20 @@ func (s *Service) ViewerWindow(ctx context.Context, q frontend.ReleaseCalendarQu
 				continue
 			}
 		}
-		// The mirror stores date-only schedule metadata. Moving midnight
-		// between zones would move the event to the wrong day.
-		date := t.Released.UTC().Format(time.DateOnly)
-		if date < q.Start.Format(time.DateOnly) || date > q.End.Format(time.DateOnly) {
-			continue
-		}
+		// Date-only episode metadata is stored at UTC midnight. A precise
+		// timestamp in the mirror carries an instant, with UTC as its
+		// source zone when the provider supplied no separate zone.
+		air := t.Released.UTC()
+		date, localDate := air.Format(time.DateOnly), air.Format(time.DateOnly)
 		event := frontend.ReleaseEvent{Key: t.Key, Type: string(t.Type), Title: t.Title, Date: date,
 			Poster: t.PosterPath, Watched: watch[t.Key].ViewCount > 0, Badges: []string{}}
+		if t.Type == core.TypeEpisode && (air.Hour() != 0 || air.Minute() != 0 || air.Second() != 0) {
+			event.AirAt, event.AirTime, event.AirTimezone = air, air.Format("15:04"), "UTC"
+			localDate = air.In(location).Format(time.DateOnly)
+		}
+		if localDate < q.Start.Format(time.DateOnly) || localDate > q.End.Format(time.DateOnly) {
+			continue
+		}
 		if t.ShowKey != 0 {
 			event.Series, event.Title, event.Poster = t.ShowKey, t.ShowTitle, e.ShowPoster
 			event.Season = t.Season

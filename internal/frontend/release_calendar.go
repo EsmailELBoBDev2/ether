@@ -17,7 +17,10 @@ type ReleaseEvent struct {
 	Type, Title     string
 	EpisodeTitle    string
 	Season, Episode int
-	Date            string
+	Date            string // Source calendar date.
+	AirAt           time.Time
+	AirTime         string
+	AirTimezone     string
 	Poster          string
 	Watched         bool
 	Badges          []string

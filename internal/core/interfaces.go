@@ -435,6 +435,7 @@ type Hub struct {
 }
 
 type Collection struct {
+	Folder         string    `json:"-"` // Existing collection folder used for client grouping.
 	RankedTop10    bool      `json:"rankedTop10,omitempty"`
 	PreviewOnFocus bool      `json:"previewOnFocus,omitempty"`
 	Key            RatingKey `json:"key"`

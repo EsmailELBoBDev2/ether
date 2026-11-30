@@ -8,29 +8,40 @@ import (
 )
 
 type collectionReadSource interface {
-	PersonalCollectionKeys(context.Context, *core.Viewer, int) ([]core.RatingKey, error)
+	PersonalCollectionKeysAfter(context.Context, *core.Viewer, int64, int) ([]core.RatingKey, error)
 	CollectionReadHeaders(context.Context, *core.Viewer, []core.RatingKey, bool) (map[core.RatingKey]*core.Collection, error)
 	CollectionReadPage(context.Context, *core.Viewer, core.RatingKey, int64, int, int) ([]core.CollectionCardMember, string, error)
 }
 
 func (s *Service) PersonalCollectionList(ctx context.Context, viewer *core.Viewer, limit int) ([]core.Collection, bool, error) {
+	cols, next, err := s.PersonalCollectionWindow(ctx, viewer, 0, limit)
+	return cols, next != 0, err
+}
+
+// PersonalCollectionWindow advances by candidate id, including candidates
+// hidden by the viewer policy, so sparse pages still make progress.
+func (s *Service) PersonalCollectionWindow(ctx context.Context, viewer *core.Viewer, after int64, limit int) ([]core.Collection, int64, error) {
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
-		return nil, false, err
+		return nil, 0, err
 	}
 	src, ok := s.d.Collections.(collectionReadSource)
 	if !ok {
-		return nil, false, core.ErrNotAvailable
+		return nil, 0, core.ErrNotAvailable
 	}
-	keys, err := src.PersonalCollectionKeys(ctx, v, limit+1)
+	limit = normalizeListLimit(limit)
+	keys, err := src.PersonalCollectionKeysAfter(ctx, v, after, limit+1)
 	if err != nil {
-		return nil, false, err
+		return nil, 0, err
 	}
-	more := len(keys) > limit
-	keys = keys[:min(len(keys), limit)]
+	var next int64
+	if len(keys) > limit {
+		next = keys[limit-1].TMDB()
+		keys = keys[:limit]
+	}
 	cols, err := src.CollectionReadHeaders(ctx, v, keys, true)
 	if err != nil {
-		return nil, false, err
+		return nil, 0, err
 	}
 	out := make([]core.Collection, 0, len(cols))
 	for _, key := range keys {
@@ -38,7 +49,7 @@ func (s *Service) PersonalCollectionList(ctx context.Context, viewer *core.Viewe
 			out = append(out, *c)
 		}
 	}
-	return out, more, nil
+	return out, next, nil
 }
 
 func (s *Service) CollectionRead(ctx context.Context, viewer *core.Viewer, key core.RatingKey, personal bool) (core.Collection, error) {

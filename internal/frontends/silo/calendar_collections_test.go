@@ -162,3 +162,75 @@ func TestPersonalCollectionCatalogContinuation(t *testing.T) {
 		t.Fatalf("private collection leaked into shared catalog: %d %s", res.Code, res.Body.String())
 	}
 }
+
+type pagedCollectionTestExperience struct{ collectionTestExperience }
+
+func (e pagedCollectionTestExperience) PersonalCollectionWindow(_ context.Context, v *frontend.Viewer, after int64, limit int) ([]frontend.Collection, int64, error) {
+	if v.ID != 7 || limit != 1 {
+		return nil, 0, frontend.ErrNotFound
+	}
+	switch after {
+	case 0:
+		return []frontend.Collection{e.col}, 42, nil
+	case 42:
+		return []frontend.Collection{{Key: core.SmartKey(43), Title: "Second personal list"}}, 0, nil
+	default:
+		return nil, 0, frontend.ErrNotFound
+	}
+}
+
+func TestCollectionListsPageAndUseExistingFolders(t *testing.T) {
+	v := &frontend.Viewer{ID: 7}
+	first := frontend.Collection{Key: core.SmartKey(3), Title: "First public list", Folder: "Seasonal"}
+	second := frontend.Collection{Key: core.SmartKey(4), Title: "Second public list"}
+	exp := frontendtest.Experience{
+		ViewsFunc: func(context.Context, *frontend.Viewer) ([]frontend.View, error) {
+			return []frontend.View{{ID: "1", Type: core.TypeMovie}}, nil
+		},
+		CollectionsFunc: func(_ context.Context, v *frontend.Viewer, _ frontend.Device, q frontend.CollectionQuery) (frontend.CollectionPage, error) {
+			if v.ID != 7 || q.ViewID != "1" || q.Limit != 2 || !q.NoTotal || !q.ServerOnly || !q.IndexedOnly {
+				t.Fatalf("unscoped collection query: %+v", q)
+			}
+			if q.After == first.Key && q.Offset == 1 {
+				return frontend.CollectionPage{Items: []frontend.Collection{second}, Total: 2}, nil
+			}
+			return frontend.CollectionPage{Items: []frontend.Collection{first, second}, Total: 2}, nil
+		},
+	}
+	inst, err := (Frontend{MachineID: "test"}).Mount(context.Background(), frontend.Host{
+		Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return v, nil }},
+		Experience: pagedCollectionTestExperience{collectionTestExperience{Experience: exp,
+			col: frontend.Collection{Key: core.SmartKey(42), Title: "First personal list", OwnerUserID: 7}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/api/v2"+path, nil)
+		r.Header.Set("Authorization", "Bearer viewer")
+		r.Header.Set("X-Profile-Id", "7")
+		w := httptest.NewRecorder()
+		inst.Handler().ServeHTTP(w, r)
+		return w
+	}
+	for _, tc := range []struct{ route, first, second string }{
+		{"/collections", "First personal list", "Second personal list"},
+		{"/library/1/collections", `"name":"Seasonal"`, "Second public list"},
+	} {
+		path := tc.route + "?limit=1"
+		page := call(path)
+		var dto struct {
+			Page struct {
+				Next string `json:"next_cursor"`
+			}
+		}
+		if page.Code != 200 || !strings.Contains(page.Body.String(), tc.first) ||
+			json.Unmarshal(page.Body.Bytes(), &dto) != nil || dto.Page.Next == "" {
+			t.Fatalf("first %s %d %s", path, page.Code, page.Body)
+		}
+		next := call(path + "&cursor=" + dto.Page.Next)
+		if next.Code != 200 || !strings.Contains(next.Body.String(), tc.second) || !strings.Contains(next.Body.String(), `"has_more":false`) {
+			t.Fatalf("next %s %d %s", path, next.Code, next.Body)
+		}
+	}
+}

@@ -650,6 +650,12 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			return core.Page{}, core.ErrNotFound
 		}
 		if lib.Source == core.LibraryPlugin {
+			if q.IndexedOnly && q.CatalogueOnly {
+				return core.Page{Items: []core.Title{}, TotalExact: true}, nil
+			}
+			if q.IndexedOnly && q.Filter.Group != nil {
+				return core.Page{}, core.ErrNotAvailable
+			}
 			// A catalogue (TMDB) person is credited on no plugin item: plugin
 			// people carry their own ids. Answer empty instead of the whole
 			// library, which put every audiobook on an actor's page and merged
@@ -814,6 +820,11 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		return core.Page{}, err
 	} else if ok {
 		return page, nil
+	} else if q.IndexedOnly {
+		if !q.Recursive && len(q.Types) != 0 && !containsMediaType(q.Types, library.Type) {
+			return core.Page{Items: []core.Title{}, TotalExact: true}, nil
+		}
+		return core.Page{}, core.ErrNotAvailable
 	} else if stored != nil && stored.Source == core.LibraryCollection && !expand && !indexedBrowseQuery(library, q) {
 		// A sort or request shape SQL cannot page uses the bounded
 		// in-process walk; an indexed page already returned above.
@@ -2015,17 +2026,33 @@ const maxRootWindow = 4000
 // own requested prefix up to maxRootWindow, from its indexed page. Merging
 // those prefixes gives the first maxRootWindow results in the requested order.
 func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Device, q frontend.ItemQuery) (core.Page, error) {
+	if q.IndexedOnly && q.Offset >= maxRootWindow {
+		return core.Page{}, core.ErrNotAvailable
+	}
 	inner := q
 	inner.Offset = 0
 	_, inner.Limit = paging.Bounds(maxRootWindow, q.Offset, q.Limit)
 	all := []core.Title{}
-	total := 0
+	total, exact := 0, true
+	types := map[core.MediaType]bool{}
+	add := func(page core.Page, typ core.MediaType) {
+		all = append(all, page.Items...)
+		total += page.Total
+		// The same title can belong to several libraries of the same
+		// media type. Their sum is an estimate unless those sets are disjoint.
+		exact = exact && page.TotalExact && (!types[typ] || page.Total == 0)
+		types[typ] = types[typ] || page.Total > 0
+	}
 	if s.d.PluginLibraries != nil {
 		views, err := s.storedViews(ctx, v)
 		if err != nil {
 			return core.Page{}, err
 		}
 		for _, view := range views {
+			if q.IndexedOnly && ((q.CatalogueOnly && view.PluginID != "") || (len(q.UnservedTypes) != 0 && view.PluginID == "") ||
+				(view.PluginID != "" && q.Filter.Group != nil)) {
+				continue
+			}
 			libQuery := inner
 			if view.KindKey == "" && len(q.Types) > 0 {
 				libQuery.Types = nil
@@ -2042,8 +2069,7 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 			if err != nil {
 				return core.Page{}, err
 			}
-			all = append(all, page.Items...)
-			total += page.Total
+			add(page, view.Type)
 		}
 	} else {
 		for _, lib := range s.libraries() {
@@ -2068,15 +2094,22 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 			if err != nil {
 				return core.Page{}, err
 			}
-			all = append(all, page.Items...)
-			total += page.Total
+			add(page, lib.Type)
 		}
+	}
+	if q.IndexedOnly {
+		keys := make(map[core.RatingKey]bool, len(all))
+		all = slices.DeleteFunc(all, func(title core.Title) bool {
+			seen := keys[title.Key]
+			keys[title.Key] = true
+			return seen
+		})
 	}
 	if err := s.sortTitles(ctx, all, q); err != nil {
 		return core.Page{}, err
 	}
 	start, end := paging.Bounds(min(len(all), inner.Limit), q.Offset, q.Limit)
-	return core.Page{Items: all[start:end], Total: total}, nil
+	return core.Page{Items: all[start:end], Total: total, TotalExact: q.IndexedOnly && exact}, nil
 }
 
 // searchWindowMin is the smallest candidate window a search reads.

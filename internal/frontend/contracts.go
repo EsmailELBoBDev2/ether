@@ -441,6 +441,10 @@ type ProviderID struct {
 }
 
 type ItemQuery struct {
+	// IndexedOnly refuses catalogue-wide fallback walks.
+	IndexedOnly bool
+	// After continues an indexed listing past its previous page boundary.
+	After core.RatingKey
 	// AdjacentTo selects the anchor and its immediately neighboring visible items.
 	AdjacentTo core.RatingKey
 	// StartAt selects an inclusive starting item after authorization, filtering
@@ -827,6 +831,10 @@ type ExternalRequest struct {
 // CollectionQuery requests viewer-scoped collection pagination. A nonpositive
 // Limit defaults to 50; larger requests are capped at 500.
 type CollectionQuery struct {
+	// ServerOnly omits profile-owned collections before constructing a page.
+	ServerOnly bool
+	// IndexedOnly refuses fallback walks over all collection members.
+	IndexedOnly bool
 	// ExistsOnly stops after the first visible collection; Total is then 0 or 1.
 	ExistsOnly bool
 	// NoTotal skips computing an exact total when the caller pages by cursor

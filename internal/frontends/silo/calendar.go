@@ -3,6 +3,8 @@ package silo
 import (
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -92,6 +94,32 @@ func (i *instance) calendar(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
+	type localEvent struct {
+		frontend.ReleaseEvent
+		localDate string
+	}
+	localRows := make([]localEvent, 0, len(rows))
+	for _, row := range rows {
+		localDate := row.Date
+		if !row.AirAt.IsZero() {
+			localDate = row.AirAt.In(location).Format(time.DateOnly)
+		}
+		if localDate >= q.Get("start") && localDate <= q.Get("end") {
+			localRows = append(localRows, localEvent{row, localDate})
+		}
+	}
+	slices.SortStableFunc(localRows, func(a, b localEvent) int {
+		if date := strings.Compare(a.localDate, b.localDate); date != 0 {
+			return date
+		}
+		if a.AirAt.IsZero() != b.AirAt.IsZero() {
+			if a.AirAt.IsZero() {
+				return 1
+			}
+			return -1
+		}
+		return a.AirAt.Compare(b.AirAt)
+	})
 	type day struct {
 		Date  string           `json:"date"`
 		Items []map[string]any `json:"items"`
@@ -99,7 +127,7 @@ func (i *instance) calendar(w http.ResponseWriter, r *http.Request) {
 	days := []day{}
 	var titles []frontend.Title
 	seenArt := map[frontend.RatingKey]bool{}
-	for _, row := range rows {
+	for _, row := range localRows {
 		key, typ := row.Key, frontend.TypeMovie
 		if row.Series != 0 {
 			key, typ = row.Series, frontend.TypeShow
@@ -110,10 +138,19 @@ func (i *instance) calendar(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	art := i.sectionArtwork(r, v, token, titles)
-	for _, row := range rows {
+	for _, row := range localRows {
 		item := map[string]any{
 			"content_id": ids.RatingKeyGUID(row.Key), "type": row.Type, "title": row.Title,
-			"air_date": row.Date, "local_air_date": row.Date, "watched": row.Watched, "badges": nonNil(row.Badges),
+			"air_date": row.Date, "local_air_date": row.localDate, "watched": row.Watched, "badges": nonNil(row.Badges),
+		}
+		if row.AirTime != "" {
+			item["air_time"] = row.AirTime
+		}
+		if row.AirTimezone != "" {
+			item["air_timezone"] = row.AirTimezone
+		}
+		if !row.AirAt.IsZero() {
+			item["air_at"] = collectionTime(row.AirAt)
 		}
 		key := row.Key
 		if row.Series != 0 {
@@ -130,8 +167,8 @@ func (i *instance) calendar(w http.ResponseWriter, r *http.Request) {
 				item[field] = val
 			}
 		}
-		if len(days) == 0 || days[len(days)-1].Date != row.Date {
-			days = append(days, day{Date: row.Date})
+		if len(days) == 0 || days[len(days)-1].Date != row.localDate {
+			days = append(days, day{Date: row.localDate})
 		}
 		days[len(days)-1].Items = append(days[len(days)-1].Items, item)
 	}

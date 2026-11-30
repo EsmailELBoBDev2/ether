@@ -304,11 +304,11 @@ func (s *Service) CustomCardArtwork(ctx context.Context, id string, width int) (
 	return s.artworkFor(ctx, row, nil, width)
 }
 
-// PersonalCollectionKeys reads existing profile-owned collection identities in
+// PersonalCollectionKeysAfter reads profile-owned collection identities in
 // stable order. CollectionReadHeaders resolves their current visibility.
-func (s *Service) PersonalCollectionKeys(ctx context.Context, viewer *core.User, limit int) ([]core.RatingKey, error) {
+func (s *Service) PersonalCollectionKeysAfter(ctx context.Context, viewer *core.User, after int64, limit int) ([]core.RatingKey, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM collections_specs
-		WHERE owner_user_id=? AND enabled=1 AND browse_mode<>0 ORDER BY id LIMIT ?`, viewer.ID, limit)
+		WHERE owner_user_id=? AND enabled=1 AND browse_mode<>0 AND id>? ORDER BY id LIMIT ?`, viewer.ID, after, limit)
 	if err != nil {
 		return nil, err
 	}

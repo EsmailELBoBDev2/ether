@@ -358,19 +358,26 @@ change it are rejected.
 
 #### Complete first-run setup remotely
 
-Open `https://your-server.example/ether/` and enter the code from the server
-startup log or `setup-code.txt` in Ether's data directory. Ether writes the
-file with permissions `0600`. You can also open
+Open `https://your-server.example/ether/` and enter the code from
+`setup-code.txt` in Ether's data directory. The startup log reports the file
+path. On Unix, Ether writes the file with permissions `0600`. On Windows,
+restrict access to the data directory using its ACL. You can also open
 `https://your-server.example/ether/?setup=<code>` to submit it automatically.
-Entering the code is preferable if your proxy records full request URLs.
+Enter the code manually to keep it out of browser history and infrastructure
+logs that record full URLs. Use HTTPS for remote setup.
 The code is regenerated at startup on a fresh server unless you pin it with
 `ETHER_SETUP_TOKEN`. Use a long, randomly generated value if you pin it.
 Ether accepts up to 30 attempts per minute per connecting address. Requests
 through the same proxy share that limit.
 
 Setup on the local network using a local hostname or IP still opens without
-a code. With reverse proxy authentication configured, the trusted proxy
-header admits setup and code redemption is disabled. Finishing setup closes
+a code. A LAN-side proxy or NAT that hides the client address can make a
+remote request appear local. For public reverse proxies, enable proxy
+authentication or ensure the proxy passes the real client address and
+overwrites client-supplied forwarding headers. Keep direct backend access
+restricted to trusted networks. With reverse proxy authentication configured,
+the trusted proxy header admits setup and Ether does not issue a setup code.
+Finishing setup closes
 code access and removes the file. The remote-console setting or proxy policy
 then determines where you can open the owner console. For ongoing remote
 access without a proxy, set `server.allowRemoteConsole` in `config.json`

@@ -25,7 +25,7 @@ export function SetupCode({ error, onReady }: { error: unknown; onReady: () => P
         <h1 className="text-xl font-semibold">{t("Enter setup code")}</h1>
         <p className="mt-2 text-sm text-fg-muted">
           {t(
-            "Find your code in the server startup log or in setup-code.txt in Ether's data directory.",
+            "Find your code in setup-code.txt in Ether's data directory.",
           )}
         </p>
         <form

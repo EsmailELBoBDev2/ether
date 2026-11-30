@@ -355,7 +355,7 @@ func (a *App) buildAdmin() http.Handler {
 	deps.ProxyAuth = a.proxyAuth
 	cfg := a.cfg.Read()
 	deps.SetupCode = admin.NewSetupCode(a.opts.DataDir, a.log,
-		!cfg.SetupComplete && !cfg.Plex.Claimed && !deps.OwnerConfigured(context.Background()))
+		a.proxyAuth == nil && !cfg.SetupComplete && !cfg.Plex.Claimed && !deps.OwnerConfigured(context.Background()))
 	h := admin.NewHandler(deps)
 	a.adminRoutes = h
 	if a.streamRT != nil {

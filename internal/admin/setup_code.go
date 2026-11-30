@@ -38,8 +38,9 @@ func NewSetupCode(dir string, log *slog.Logger, fresh bool) *SetupCode {
 	}
 	if err := atomicfile.Write(file, []byte(code+"\n"), 0o600); err != nil {
 		log.Error("could not write setup code file", "err", err)
+	} else {
+		log.Info("First-run setup code written", "file", file)
 	}
-	log.Info("First-run setup code", "code", code, "file", file)
 	return &SetupCode{file: file, digest: sha256.Sum256([]byte(code)),
 		session: hex.EncodeToString(randomSetupBytes()), limit: newAuthLimiter()}
 }

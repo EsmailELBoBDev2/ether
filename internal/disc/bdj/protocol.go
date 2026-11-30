@@ -56,8 +56,10 @@ func readFrame(r io.Reader) (byte, []byte, error) {
 		return 0, nil, errors.New("oversized BD-J control frame")
 	}
 	data := make([]byte, n-1)
-	_, err := io.ReadFull(r, data)
-	return h[4], data, err
+	if _, err := io.ReadFull(r, data); err != nil {
+		return 0, nil, io.ErrUnexpectedEOF
+	}
+	return h[4], data, nil
 }
 
 func writeFrame(w io.Writer, kind byte, data []byte) error {

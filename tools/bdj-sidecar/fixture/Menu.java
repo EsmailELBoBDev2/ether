@@ -45,9 +45,9 @@ public class Menu implements Xlet, UserEventListener {
             socket.connect(new InetSocketAddress("127.0.0.1", 9), 100);
             color = Color.MAGENTA;
         } catch (SecurityException expected) {
-            // A network attempt is denied at the Java policy boundary.
-        } catch (IOException noListener) {
-            color = Color.MAGENTA; // The policy should have denied the attempt first.
+            // The Xlet policy denies connecting even to loopback.
+        } catch (IOException e) {
+            color = Color.MAGENTA; // The Java policy should deny before socket IO.
         }
         scene.setVisible(true);
         card.requestFocus();

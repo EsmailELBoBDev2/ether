@@ -30,12 +30,17 @@ type DirectorySource interface {
 type virtualDisc struct {
 	source disc.Source
 	next   uint32
-	files  map[uint32]disc.File
+	files  map[uint32]virtualMember
+}
+
+type virtualMember struct {
+	file disc.File
+	size int64
 }
 
 func (v *virtualDisc) close() {
 	for _, file := range v.files {
-		_ = file.Close()
+		_ = file.file.Close()
 	}
 }
 
@@ -63,8 +68,8 @@ func (v *virtualDisc) handle(ctx context.Context, kind byte, data []byte) ([]byt
 			return nil, errors.New("invalid BD-J member close")
 		}
 		id := le.Uint32(data)
-		if f := v.files[id]; f != nil {
-			_ = f.Close()
+		if member, ok := v.files[id]; ok {
+			_ = member.file.Close()
 			delete(v.files, id)
 		}
 		return nil, nil
@@ -87,7 +92,7 @@ func (v *virtualDisc) open(ctx context.Context, name string) ([]byte, error) {
 		return nil, nil
 	}
 	v.next++
-	v.files[v.next] = f
+	v.files[v.next] = virtualMember{file: f, size: stat.Size()}
 	reply := make([]byte, 12)
 	le.PutUint32(reply, v.next)
 	le.PutUint64(reply[4:], uint64(stat.Size()))
@@ -98,13 +103,16 @@ func (v *virtualDisc) read(data []byte) ([]byte, error) {
 	if len(data) != 16 {
 		return nil, errors.New("invalid BD-J member read")
 	}
-	f := v.files[le.Uint32(data)]
-	offset, count := int64(le.Uint64(data[4:])), int(le.Uint32(data[12:]))
-	if f == nil || offset < 0 || count < 1 || count > maxVFSReply {
+	member, ok := v.files[le.Uint32(data)]
+	offset, count := int64(le.Uint64(data[4:])), int64(le.Uint32(data[12:]))
+	if !ok || offset < 0 || count < 1 || count > maxVFSReply {
 		return nil, errors.New("invalid BD-J member read bounds")
 	}
-	result := make([]byte, count)
-	n, err := f.ReadAt(result, offset)
+	if offset >= member.size {
+		return nil, nil
+	}
+	result := make([]byte, min(count, member.size-offset))
+	n, err := member.file.ReadAt(result, offset)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, errors.New("BD-J disc member read failed")
 	}

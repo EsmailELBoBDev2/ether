@@ -9,7 +9,8 @@ and hands off ordinary playback through DM1's playback broker.
 ## Build and stage
 
 Build on Linux amd64 or macOS arm64 with a C compiler, GNU make, curl, tar,
-Python 3, and a full OpenJDK 17 with jmods. The sidecar uses Java 17's
+Python 3, and a full OpenJDK 17 with jmods. Staging uses Python 3.12 or later
+for safe archive extraction. The sidecar uses Java 17's
 SecurityManager. It builds the two BD-J J2SE JARs and links a reduced Java
 runtime with `java.desktop`, `java.rmi`, and extended charsets. The BD toolkit
 runs without a display and uses bundled DejaVu logical fonts through FreeType.
@@ -33,7 +34,7 @@ artifact. The publication lock starts empty.
 
 Copy the contents of the selected platform directory to a `bdj` directory
 beside the Ether executable, or set `bdj.Config.Bundle` explicitly. Register
-`stream.NewEngine(bdj.Factory(config), opts...)` as the DM1 BD-J engine.
+`stream.EngineFactory(bdj.Factory(config), opts...)` as the DM1 BD-J factory.
 On Linux the runtime requires glibc compatible with the native build, Bubblewrap
 with unprivileged namespace support and a sized tmpfs, and the OpenJDK
 `java.desktop` runtime's system libraries. A release bundle should be compiled

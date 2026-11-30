@@ -39,7 +39,7 @@ func TestBundledSidecarStream(t *testing.T) {
 			Start: "firstPlay", Viewport: disc.Viewport{Width: 320, Height: 180}, Pointer: true,
 		},
 		Stream: func(handler http.Handler) (string, error) {
-			h = handler
+			h = http.StripPrefix("/fixture", handler)
 			return "/fixture/", nil
 		},
 	})

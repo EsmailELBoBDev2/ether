@@ -67,6 +67,7 @@ cp COPYING "$stage/licenses/libbluray-LGPL-2.1.txt"
 cp contrib/asm/LICENSE.txt "$stage/licenses/ASM-LICENSE.txt"
 cp contrib/asm/SOURCE "$stage/licenses/ASM-SOURCE.txt"
 cp "$here/NOTICE" "$stage/NOTICE"
+cp "$here/../../LICENSE" "$stage/licenses/Ether-GPL-3.0.txt"
 cp "$here/build-inputs.sha256" "$stage/"
 if [ "$platform" = darwin-arm64 ]; then
   install_name_tool -id "@rpath/$lib" "$stage/lib/$lib"

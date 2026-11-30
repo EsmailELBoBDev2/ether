@@ -177,7 +177,7 @@ func (s *Sidecar) Start(ctx context.Context, d disc.Disc, feed stream.Feed) erro
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			mode = "vfs"
-			p.virtual = &virtualDisc{source: d.Source, files: make(map[uint32]disc.File)}
+			p.virtual = &virtualDisc{source: d.Source, files: make(map[uint32]virtualMember)}
 		case err != nil:
 			return fmt.Errorf("BD-J open disc image: %w", err)
 		default:
@@ -428,7 +428,16 @@ func (s *Sidecar) SendKey(ctx context.Context, ev stream.KeyEvent) error {
 	}
 	var buf [4]byte
 	le.PutUint32(buf[:], key)
-	return s.send(ctx, keyCommand, buf[:])
+	if err := s.send(ctx, keyCommand, buf[:]); err != nil {
+		return err
+	}
+	if ev.Action != stream.KeyUp && ev.Key == "play" {
+		return s.send(ctx, rateCommand, []byte{1})
+	}
+	if ev.Action != stream.KeyUp && ev.Key == "pause" {
+		return s.send(ctx, rateCommand, []byte{0})
+	}
+	return nil
 }
 
 func (s *Sidecar) SendPointer(ctx context.Context, ev stream.PointerEvent) error {

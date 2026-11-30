@@ -18,6 +18,7 @@ func TestFrameBounds(t *testing.T) {
 		{0, 0, 0, 0, overlayFrame},
 		{0xff, 0xff, 0xff, 0xff, overlayFrame},
 		{42, 0, 0, 0, navigationFrame},
+		{2, 0, 0, 0, errorFrame}, // header without its promised payload
 	} {
 		if _, _, err := readFrame(bytes.NewReader(raw)); err == nil {
 			t.Fatalf("accepted malformed frame %v", raw)
@@ -136,7 +137,7 @@ func exerciseSidecar(t *testing.T, bundle, folder string, source disc.Source) {
 	s := &Sidecar{config: Config{
 		Bundle:    bundle,
 		LocalPath: func(context.Context, disc.Disc) (string, error) { return folder, nil },
-		Stderr:    io.Writer(os.Stderr),
+		Stderr:    os.Stderr,
 	}}
 	defer s.Close()
 	start := time.Now()

@@ -51,11 +51,22 @@ replace("src/libbluray/bluray.h", "int  bd_play(BLURAY *bd);",
 java = "src/libbluray/bdj/java/org/videolan/"
 replace(java + "Libbluray.java", 'System.setProperty("bluray.network.connected", "YES");',
         'System.setProperty("bluray.network.connected", "NO");')
+# The legacy SocketImplFactory uses a removed Java 17 no-arg constructor.
+# The SecurityManager and OS sandbox prohibit connections independently.
+replace(java + "Libbluray.java", '''        /* hook sockets (limit network connections) */
+        try {
+            BDJSocketFactory.init();
+        } catch (Throwable t) {
+            System.err.println("Hooking socket factory failed: " + t + "\\n" + Logger.dumpStack(t));
+        }
+
+''', "")
 replace(java + "BDJSecurityManager.java", '''        String enable = System.getProperty("bluray.network.connected");
         if (enable != null && enable.equals("YES"))
             return;
         deny(perm);''', "        deny(perm);")
 file = "src/libbluray/bdj/bdj.c"
+replace(file, '        "jre/lib/jli", "lib/jli",', '        "lib", "jre/lib/jli", "lib/jli",')
 replace(file, '("-Xms256M");', '("-Xms32M");')
 replace(file, '("-Xss2048k");', '''("-Xss512k");
     option[n++].optionString = str_printf("-Djava.io.tmpdir=%s", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");

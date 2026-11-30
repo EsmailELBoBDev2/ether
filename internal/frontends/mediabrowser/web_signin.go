@@ -63,8 +63,10 @@ func webSigninPage(w http.ResponseWriter, r *http.Request) {
  try { const back=new URL(args.get('console')); if(['http:','https:'].includes(back.protocol)&&!back.username&&!back.password) document.getElementById('back').href=back.href; }catch{}
  try{
  const base=location.origin+location.pathname.replace(/\/web\/ether-signin$/,'');
+ // Jellyfin Web's own _deviceId2 (base64 of the user agent and a timestamp)
+ // can be longer than the 128 characters RedeemWebCode accepts; replace it.
  let browser=localStorage.getItem('_deviceId2');
- if(!browser){ const bytes=new Uint8Array(24);crypto.getRandomValues(bytes);browser=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');localStorage.setItem('_deviceId2',browser); }
+ if(!browser||browser.length<16||browser.length>128){ const bytes=new Uint8Array(24);crypto.getRandomValues(bytes);browser=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');localStorage.setItem('_deviceId2',browser); }
  let credentials;try{credentials=JSON.parse(localStorage.getItem('jellyfin_credentials')||'{}');}catch{credentials={};}
  const servers=Array.isArray(credentials.Servers)?credentials.Servers:[];
  const old=servers.find(s=>s.ManualAddress===base||s.LocalAddress===base);

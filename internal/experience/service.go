@@ -2233,6 +2233,11 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	// The candidate window grows with the page asked for, so a first page
 	// of search results does not load and hydrate a thousand titles.
 	window := min(max(2*end, searchWindowMin), 1000)
+	if core.SearchLocalOnly(ctx) && core.IsShortSearch(query) && q.Sort == "" && v.IsOwner {
+		// Type-ahead keeps four pages of rank keys. Reserve one extra
+		// page for gaps before the frontend's final visibility pass.
+		window = min(window, end+frontend.TypeAheadMaxCards)
+	}
 	// The window is ranked and filtered here, so the catalogue returns it
 	// as rows with the facts the filters read; only the page is read in full.
 	ctx, pending := core.WithSearchPending(ctx)

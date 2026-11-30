@@ -50,7 +50,12 @@ var (
 	ErrBlocked     = fmt.Errorf("debrid: blocked by the provider: %w", core.ErrNotCached)
 	ErrBlockedHash = fmt.Errorf("debrid: the provider blocks this hash: %w", ErrBlocked)
 	ErrBlockedFile = fmt.Errorf("debrid: the provider blocks this file: %w", ErrBlocked)
-	ErrTransport   = errors.New("debrid: provider transport failure")
+	ErrTransport = errors.New("debrid: provider transport failure")
+	// ErrTransient is a non-answer: the provider could not say whether a
+	// release is cached or servable right now (a degraded upstream, a
+	// transient aggregator state). The release is skipped for now and
+	// must never be remembered as not cached.
+	ErrTransient = fmt.Errorf("debrid: transient non-answer: %w", core.ErrSourceUnavailable)
 	ErrPending     = fmt.Errorf("debrid: provider is still processing the torrent: %w", core.ErrSourceUnavailable)
 	// ErrAddRefused is a temporary refusal to add a torrent. The release is
 	// skipped on that provider for now and repeated refusals pause adds.
@@ -253,7 +258,11 @@ type Account struct {
 type Provider interface {
 	Kind() string
 	// CheckCached reports which hashes are cached; ErrUnsupported when the
-	// service has no bulk availability check.
+	// service has no bulk availability check. The result is tri-state per
+	// hash: present and true means cached, present and false means
+	// definitively not cached, and absent means unknown (the provider
+	// could not answer for that hash). Unknown must never be treated as
+	// not cached.
 	CheckCached(ctx context.Context, hashes []string) (map[string]bool, error)
 	// Find returns the id of a torrent with this hash already on the
 	// account ("" when none), so re-adds are avoided; ErrUnsupported when
@@ -298,26 +307,20 @@ func (o ProviderOptions) withDefaults(base string) ProviderOptions {
 	return o
 }
 
-// NewProvider builds the provider for a config entry.
+// NewProvider builds the provider for a config entry via the registry
+// (registry.go).
 func NewProvider(cfg config.DebridProvider, opts ProviderOptions) (Provider, error) {
 	if strings.TrimSpace(cfg.APIKey) == "" {
 		return nil, fmt.Errorf("debrid provider %q has no API key: %w", displayName(cfg), ErrAuth)
 	}
-	switch cfg.Kind {
-	case config.DebridRealDebrid:
-		return newRealDebrid(cfg.APIKey, opts), nil
-	case config.DebridTorBox:
-		return newTorBox(cfg.APIKey, opts), nil
-	case config.DebridAllDebrid:
-		return newAllDebrid(cfg.APIKey, opts), nil
-	case config.DebridPremiumize:
-		return newPremiumize(cfg.APIKey, opts), nil
-	case config.DebridDebridLink:
-		return newDebridLink(cfg.APIKey, opts), nil
-	case config.DebridOffcloud:
-		return newOffcloud(cfg.APIKey, opts), nil
+	info, ok := LookupKind(cfg.Kind)
+	if !ok {
+		return nil, fmt.Errorf("debrid: unknown provider kind %q", cfg.Kind)
 	}
-	return nil, fmt.Errorf("debrid: unknown provider kind %q", cfg.Kind)
+	if !config.DebridKindAllowed(cfg.Kind) {
+		return nil, fmt.Errorf("debrid: provider kind %q is not allowed by operator policy", cfg.Kind)
+	}
+	return info.factory(cfg, opts)
 }
 
 // displayName names an account in logs and errors: the owner's name for it,
@@ -326,7 +329,7 @@ func displayName(cfg config.DebridProvider) string {
 	if cfg.Name != "" {
 		return cfg.Name
 	}
-	if label, ok := kindLabels[cfg.Kind]; ok {
+	if label, ok := kindLabel(cfg.Kind); ok {
 		return label
 	}
 	if cfg.Kind != "" {
@@ -335,13 +338,19 @@ func displayName(cfg config.DebridProvider) string {
 	return cfg.ID
 }
 
-var kindLabels = map[string]string{
-	config.DebridRealDebrid: "Real-Debrid",
-	config.DebridTorBox:     "TorBox",
-	config.DebridAllDebrid:  "AllDebrid",
-	config.DebridPremiumize: "Premiumize",
-	config.DebridDebridLink: "Debrid-Link",
-	config.DebridOffcloud:   "Offcloud",
+// kindLabel resolves a kind's display label from the registry
+// (lazily, since package vars initialise before init registers kinds).
+var kindLabels = sync.OnceValue(func() map[string]string {
+	m := map[string]string{}
+	for _, k := range KindInfos() {
+		m[k.Kind] = k.Label
+	}
+	return m
+})
+
+func kindLabel(kind string) (string, bool) {
+	label, ok := kindLabels()[kind]
+	return label, ok
 }
 
 // ---------------------------------------------------------------------------

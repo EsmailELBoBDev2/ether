@@ -1,5 +1,7 @@
 package config
 
+import "sync/atomic"
+
 // Debrid kinds (DebridProvider.Kind).
 const (
 	DebridRealDebrid = "realdebrid"
@@ -8,10 +10,35 @@ const (
 	DebridPremiumize = "premiumize"
 	DebridDebridLink = "debridlink"
 	DebridOffcloud   = "offcloud"
+	DebridDebridge   = "debridge"
 )
 
 // DebridKinds lists the supported debrid services.
-var DebridKinds = []string{DebridRealDebrid, DebridTorBox, DebridAllDebrid, DebridPremiumize, DebridDebridLink, DebridOffcloud}
+var DebridKinds = []string{DebridRealDebrid, DebridTorBox, DebridAllDebrid, DebridPremiumize, DebridDebridLink, DebridOffcloud, DebridDebridge}
+
+// debridKindAllowedFn is the operator-policy hook for debrid provider
+// kinds. Nil (the default) allows every registered kind. A policy layer
+// may install an allowlist with SetDebridKindAllowedFunc; construction of
+// a disallowed provider then fails like an unknown kind, so a saved
+// account of that kind simply never serves.
+var debridKindAllowedFn atomic.Pointer[func(string) bool]
+
+// SetDebridKindAllowedFunc installs the debrid-kind allowlist hook.
+// Passing nil restores the default (all kinds allowed).
+func SetDebridKindAllowedFunc(f func(kind string) bool) {
+	if f == nil {
+		debridKindAllowedFn.Store(nil)
+		return
+	}
+	debridKindAllowedFn.Store(&f)
+}
+
+// DebridKindAllowed reports whether kind may be used. Every kind is
+// allowed until an operator policy installs a hook.
+func DebridKindAllowed(kind string) bool {
+	f := debridKindAllowedFn.Load()
+	return f == nil || (*f)(kind)
+}
 
 // Debrid configures owner-supplied debrid accounts. Torrent releases from
 // Torznab indexers are added to a debrid service that already holds them
@@ -39,8 +66,11 @@ type Debrid struct {
 type DebridProvider struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
-	Kind     string `json:"kind"` // realdebrid, torbox, alldebrid, premiumize, debridlink, offcloud
+	Kind     string `json:"kind"` // a config.DebridKinds value
 	APIKey   string `json:"apiKey"`
+	// BaseURL overrides the service endpoint. Only kinds that run against
+	// an operator-chosen endpoint (debridge) read it; other kinds ignore it.
+	BaseURL string `json:"baseUrl,omitempty"`
 	Priority int    `json:"priority"` // lower is tried first
 	Enabled  bool   `json:"enabled"`
 	// ThroughputMbps overrides estimated account capacity (0 measures it).

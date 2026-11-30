@@ -2633,7 +2633,7 @@ func payloadOrigin(p Payload) string {
 	if p.IsDirect() {
 		return "HTTP"
 	}
-	if label, ok := kindLabels[p.Kind]; ok {
+	if label, ok := kindLabel(p.Kind); ok {
 		return label
 	}
 	if p.Kind != "" {

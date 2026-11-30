@@ -294,8 +294,11 @@ func ewma(cur, x float64, first bool) float64 {
 type Status struct {
 	Enabled    bool            `json:"enabled"`
 	CachedOnly bool            `json:"cachedOnly"`
-	Providers  []ProviderStats `json:"providers"`
-	Engine     *EngineStats    `json:"engine,omitempty"`
+	// Kinds is the server's registry of provider kinds; the console
+	// builds its "add a debrid service" list from it.
+	Kinds     []KindInfo      `json:"kinds"`
+	Providers []ProviderStats `json:"providers"`
+	Engine    *EngineStats    `json:"engine,omitempty"`
 }
 
 // NewService builds a Service from the debrid config section.
@@ -602,7 +605,7 @@ func (s *Service) Latencies() map[string]Latency {
 // caller when an Engine is wired).
 func (s *Service) Status() Status {
 	cfg := s.Config()
-	return Status{Enabled: s.Enabled(), CachedOnly: cfg.CachedOnly, Providers: s.Stats()}
+	return Status{Enabled: s.Enabled(), CachedOnly: cfg.CachedOnly, Kinds: KindInfos(), Providers: s.Stats()}
 }
 
 func (s *Service) noteLatency(providerID string, fn func(*Latency)) {
@@ -660,6 +663,13 @@ func (s *Service) recordKnown(ctx context.Context, providerID, hash, torrentID s
 }
 
 func (s *Service) recordKnownState(ctx context.Context, providerID, hash, torrentID string, cached, checkUncertain bool) string {
+	return s.recordKnownStateTTL(ctx, providerID, hash, torrentID, cached, checkUncertain, -1)
+}
+
+// recordKnownStateTTL records a verdict whose provider attached a TTL:
+// ttl >= 0 caps how long it is remembered (never beyond the Service
+// defaults); ttl < 0 uses the defaults untouched.
+func (s *Service) recordKnownStateTTL(ctx context.Context, providerID, hash, torrentID string, cached, checkUncertain bool, verdictTTL time.Duration) string {
 	hash = strings.ToLower(hash)
 	if cached {
 		checkUncertain = false
@@ -668,12 +678,18 @@ func (s *Service) recordKnownState(ctx context.Context, providerID, hash, torren
 	if cached {
 		ttl = s.opts.CachedTTL
 	}
+	if verdictTTL >= 0 && verdictTTL < ttl {
+		ttl = verdictTTL
+	}
 	now := s.now()
 	key := knownKey(providerID, hash)
 	s.knownMu.Lock()
 	s.known[key] = knownState{cached: cached, checkUncertain: checkUncertain, until: now.Add(ttl)}
 	s.knownMu.Unlock()
-	if s.db == nil {
+	// A provider-capped TTL is memory-only: the stored row has no TTL
+	// column, and re-reading it later would re-extend the verdict past
+	// the provider's guarantee.
+	if s.db == nil || verdictTTL >= 0 {
 		return key
 	}
 	cachedInt := 0
@@ -1135,7 +1151,24 @@ func (s *Service) checkCachedDetail(ctx context.Context, hashes []string, refres
 			return out, by, false
 		}
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		res, err := e.p.CheckCached(cctx, ask)
+		var verdicts map[string]CacheVerdict
+		var err error
+		if vc, ok := e.p.(verdictCacheChecker); ok {
+			verdicts, err = vc.checkCachedVerdicts(cctx, ask)
+		} else {
+			var res map[string]bool
+			res, err = e.p.CheckCached(cctx, ask)
+			if err == nil {
+				verdicts = make(map[string]CacheVerdict, len(res))
+				for h, c := range res {
+					state := CacheNotCached
+					if c {
+						state = CacheCached
+					}
+					verdicts[h] = CacheVerdict{State: state, TTL: -1}
+				}
+			}
+		}
 		cancel()
 		e.release()
 		if errors.Is(err, ErrUnsupported) {
@@ -1155,12 +1188,24 @@ func (s *Service) checkCachedDetail(ctx context.Context, hashes []string, refres
 		keys := make([]string, 0, len(ask))
 		zipBlind := zipOnlyCheckThreshold(e.p) > 0
 		for _, h := range ask {
-			c := res[strings.ToLower(h)]
+			v, answered := verdicts[strings.ToLower(h)]
+			if !answered || v.State == CacheUnknown {
+				// A non-answer (degraded/transient upstream): the hash
+				// stays undecided on this provider and is never
+				// remembered as not cached.
+				definitive = false
+				continue
+			}
+			c := v.State == CacheCached
 			out[h] = out[h] || c
 			if c {
 				addService(h, ref)
 			}
-			keys = append(keys, s.recordKnownState(ctx, ref.ID, h, "", c, !c && zipBlind))
+			if v.TTL == 0 {
+				// No caching guarantee: usable now, never remembered.
+				continue
+			}
+			keys = append(keys, s.recordKnownStateTTL(ctx, ref.ID, h, "", c, !c && zipBlind, v.TTL))
 		}
 		s.notifyKnown(keys...)
 	}

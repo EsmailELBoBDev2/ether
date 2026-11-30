@@ -119,6 +119,26 @@ describe("Sources › Debrid", () => {
     expect(await screen.findByRole("button", { name: "Edit AD" }, WAIT)).toBeInTheDocument();
   });
 
+  it("offers Debridge from the server kind list and asks for its service address", async () => {
+    const { fake } = renderApp("/sources/debrid");
+    fireEvent.click(await screen.findByRole("button", { name: "Add a debrid service" }, WAIT));
+    const drawer = await screen.findByRole("dialog", { name: "New debrid provider" });
+    expect(within(drawer).queryByLabelText("Service address")).not.toBeInTheDocument();
+    await choose("Service", "Debridge");
+    const address = await within(drawer).findByLabelText("Service address", {}, WAIT);
+    fireEvent.change(address, { target: { value: "https://db.example:8443" } });
+    fireEvent.change(within(drawer).getByLabelText("API key"), { target: { value: "tok-1" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls(fake, "PUT", "/config/debrid")).toHaveLength(1));
+    const body = calls(fake, "PUT", "/config/debrid")[0]!.body as DebridConfig;
+    expect(body.providers[2]).toMatchObject({
+      kind: "debridge",
+      baseUrl: "https://db.example:8443",
+      apiKey: "tok-1",
+    });
+    expect(await screen.findByRole("button", { name: "Edit Debridge" }, WAIT)).toBeInTheDocument();
+  });
+
   it("tests a saved provider with its redacted key and shows its KPI strip", async () => {
     const { fake } = renderApp("/sources/debrid");
     fireEvent.click(await screen.findByRole("button", { name: "Edit Real-Debrid" }, WAIT));

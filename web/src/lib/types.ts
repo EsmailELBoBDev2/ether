@@ -199,8 +199,21 @@ export interface SiteUpdateReport {
   failed: { id: string; error: string }[];
 }
 
-export type DebridKind =
-  "realdebrid" | "torbox" | "alldebrid" | "premiumize" | "debridlink" | "offcloud";
+/** A debrid provider kind. The server's registry owns the list. */
+export type DebridKind = string;
+
+/** One registered debrid service, as GET /status/debrid reports it. */
+export interface DebridKindInfo {
+  kind: string;
+  label: string;
+  tokenUrl?: string;
+  blurb?: string;
+  capabilities?: { bulkCacheCheck?: boolean; torrentList?: boolean; cacheVerdicts?: boolean };
+  /** The service runs against an owner-chosen endpoint (see baseUrl). */
+  needsBaseUrl?: boolean;
+  /** False when operator policy disallows new accounts of this kind. */
+  allowed: boolean;
+}
 
 /** One owner-supplied debrid account. `apiKey` is redacted to "••••" when set. */
 export interface DebridProvider {
@@ -208,6 +221,8 @@ export interface DebridProvider {
   name: string;
   kind: DebridKind;
   apiKey: string;
+  /** Service endpoint for kinds that need one (Debridge). */
+  baseUrl?: string;
   /** Lower is tried first. */
   priority: number;
   enabled: boolean;
@@ -231,6 +246,8 @@ export interface DebridConfig {
 export interface DebridStatus {
   enabled: boolean;
   cachedOnly: boolean;
+  /** The server's registry of debrid services. Absent on older servers. */
+  kinds?: DebridKindInfo[] | null;
   providers: DebridProviderStatus[] | null;
   /** Streaming engine counters; absent until the engine is wired. */
   engine?: DebridEngineStatus;

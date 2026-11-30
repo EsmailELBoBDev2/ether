@@ -2386,7 +2386,6 @@
   "m_06f81ddbef08f8": "チャンネルプレビュー",
   "m_06f88211fd4f17": "比較（明）",
   "m_06f9f551c6f34e": "デバイス種別",
-  "m_06fa5235fb7511": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud トレント キャッシュ済み",
   "m_06fa5bc7fe65f3": "再生を開始",
   "m_06fa9f86bf6883": "行を最も強い好みにどれだけ絞るか、ジャンル、年代、気分にどれだけ広げるか。",
   "m_06fb2af1fed0fa": "視聴済みのタイトルを除外します。すべてのアプリに適用されます。",
@@ -2970,6 +2969,7 @@
   "m_08be67f99771a3": "視聴者は「90年代の強盗映画」のように文で検索できます。",
   "m_08beecf0241018": "前夜祭と４日間",
   "m_08bf46a23df1cf": "高評価順",
+  "m_08bfb1d75cea73": "Debridgeがすでに持っているトレントをストリーミングします。",
   "m_08c02cf5ab2b6f": "保存して有効にする",
   "m_08c17ad4feb3e0": {
     "other": "{count} 人の共有ユーザー"
@@ -7726,6 +7726,7 @@
   "m_16b0f4058d2cff": {
     "other": "{count} サイトをブロック"
   },
+  "m_16b34e2426b7e1": "お使いの {service} サービスのアドレスです。",
   "m_16b55d7868e000": "送信",
   "m_16b5e03d146667": "{list}(映画)",
   "m_16b6130abddcc0": "Focus Features",
@@ -9696,6 +9697,7 @@
   "m_1c77cd73c27723": "家庭で使うアプリを選んでください。セットアップ中は「ソース」や「インデクサー」をスキップして、後から設定できます。",
   "m_1c7a0d2c1cd38b": "実行される内容",
   "m_1c7a9ed6aa71fb": "{label}の値(複数)",
+  "m_1c7ac411abe0f6": "サービスアドレス",
   "m_1c7b2e6bff42a9": "確認",
   "m_1c7bbe26444dcc": "ブレイク前",
   "m_1c7cfaa5c4d25e": "{field}が{value}より大きい",
@@ -10727,6 +10729,7 @@
   "m_1f68e194414929": "新しい仮想チャンネル",
   "m_1f69767390b86a": "年",
   "m_1f6c206c676272": "ホストなし",
+  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge トレント キャッシュ済み",
   "m_1f6d25e17a481d": "高信頼度を承認",
   "m_1f6e5b60400f43": "{created} 件追加 · {updated} 件更新 · {removed} 件削除",
   "m_1f6e9a6fca8bf1": "インストールリンク",

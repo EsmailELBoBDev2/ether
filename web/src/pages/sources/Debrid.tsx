@@ -41,10 +41,9 @@ import type {
   EtherConfig,
 } from "../../lib/types";
 import { SchemaField, useSettingsSchema, type FieldDef } from "../settings/SchemaForm";
-import { DEBRID_KINDS, DEBRID_TOKEN_URL, PluginSourceCards, SourceCard, debridFix } from "./cards";
+import { PluginSourceCards, SourceCard, debridFix } from "./cards";
+import { debridKindsFrom, kindInfo, kindLabel, kindOptions } from "./debrid-kinds";
 import { debridMark } from "./marks";
-
-export { DEBRID_KINDS };
 import {
   OrderButtons,
   RecordDrawer,
@@ -57,8 +56,10 @@ import {
 } from "./form";
 import { SortableList } from "../../components/Sortable";
 
-function debridKindLabel(kind: string): string {
-  return DEBRID_KINDS.find((k) => k.value === kind)?.label ?? kind;
+type KindList = ReturnType<typeof debridKindsFrom>;
+
+function debridKindLabel(kinds: KindList, kind: string): string {
+  return kindLabel(kinds, kind);
 }
 
 /** Defaults for servers that report no debrid section yet. */
@@ -85,8 +86,8 @@ function blankProvider(priority: number): DebridProvider {
   };
 }
 
-function providerName(p: DebridProvider, i: number) {
-  return p.name || debridKindLabel(p.kind) || t("Provider {number}", { number: i + 1 });
+function providerName(kinds: KindList, p: DebridProvider, i: number) {
+  return p.name || debridKindLabel(kinds, p.kind) || t("Provider {number}", { number: i + 1 });
 }
 
 function role(i: number) {
@@ -259,6 +260,7 @@ export function DebridSources({
   const seenAdd = useRef(0);
 
   const cfg = config.data;
+  const kinds = debridKindsFrom(status.data?.kinds);
   const debrid = cfg ? debridOf(cfg) : null;
   const providers = useMemo(
     () => [...(debrid?.providers ?? [])].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0)),
@@ -331,7 +333,7 @@ export function DebridSources({
       title: t("Remove provider?"),
       message: t(
         "{provider} will no longer be used for streaming. Its API key is deleted from Ether.",
-        { provider: providerName(draft, index) },
+        { provider: providerName(kinds, draft, index) },
       ),
       confirmLabel: t("Remove"),
       tone: "danger",
@@ -371,7 +373,7 @@ export function DebridSources({
   const set = (patch: Partial<DebridProvider>) =>
     setEditing((e) => (e ? { ...e, draft: { ...e.draft, ...patch } } : e));
   const isNew = editing ? editing.index >= providers.length : false;
-  const name = draft && editing ? providerName(draft, editing.index) : "";
+  const name = draft && editing ? providerName(kinds, draft, editing.index) : "";
   const needsTorrentSource = hasUsableDebrid(cfg) && torrentIndexers === 0;
 
   return (
@@ -421,7 +423,7 @@ export function DebridSources({
             onReorder={(next) => void commit(next, t("Provider order saved"))}
             renderItem={(p, handle, i) => {
               const s = live.find((x) => x.id === p.id);
-              const label = providerName(p, i);
+              const label = providerName(kinds, p, i);
               const latency = latencySummary(s?.latency);
               const retrySeconds = s?.rateLimitedUntil
                 ? Math.ceil((Date.parse(s.rateLimitedUntil) - Math.max(now, Date.now())) / 1000)
@@ -434,7 +436,7 @@ export function DebridSources({
                   {retrySeconds > 0 ? (
                     <span className="block text-danger">
                       {t("{provider} asked Ether to slow down; retrying in {seconds}s", {
-                        provider: debridKindLabel(p.kind),
+                        provider: debridKindLabel(kinds, p.kind),
                         seconds: formatNumber(retrySeconds),
                       })}
                     </span>
@@ -458,7 +460,7 @@ export function DebridSources({
                   problem={retrySeconds > 0 ? null : debridFix(p.enabled, s?.state)}
                   meta={
                     <>
-                      <Badge variant="outline">{debridKindLabel(p.kind)}</Badge>
+                      <Badge variant="outline">{debridKindLabel(kinds, p.kind)}</Badge>
                       <StateBadge p={p} s={s} />
                     </>
                   }
@@ -509,10 +511,10 @@ export function DebridSources({
                 description={
                   !draft.enabled || selectedStatus ? (
                     <>
-                      {debridKindLabel(draft.kind)} · <StateBadge p={draft} s={selectedStatus} />
+                      {debridKindLabel(kinds, draft.kind)} · <StateBadge p={draft} s={selectedStatus} />
                     </>
                   ) : (
-                    debridKindLabel(draft.kind)
+                    debridKindLabel(kinds, draft.kind)
                   )
                 }
               />
@@ -591,7 +593,7 @@ export function DebridSources({
             <TextRow
               label={t("Name")}
               value={draft.name}
-              placeholder={debridKindLabel(draft.kind)}
+              placeholder={debridKindLabel(kinds, draft.kind)}
               error={errors.name}
               onChange={(v) => set({ name: v })}
             />
@@ -609,7 +611,7 @@ export function DebridSources({
                   <SearchSelect
                     value={draft.kind}
                     onChange={(v) => set({ kind: v as DebridKind })}
-                    options={DEBRID_KINDS}
+                    options={kindOptions(kinds, draft.kind)}
                     ariaLabel={t("Service")}
                     searchable={false}
                     placeholder={t("Select…")}
@@ -619,21 +621,33 @@ export function DebridSources({
                 </div>
               }
             />
+            {kindInfo(kinds, draft.kind)?.needsBaseUrl ? (
+              <TextRow
+                label={t("Service address")}
+                value={draft.baseUrl ?? ""}
+                placeholder="https://debridge.example.com"
+                help={t("The address of your {service} service.", {
+                  service: debridKindLabel(kinds, draft.kind),
+                })}
+                error={errors.baseUrl}
+                onChange={(v) => set({ baseUrl: v })}
+              />
+            ) : null}
             <SettingsRow
               stacked
               title={t("API key")}
               description={
                 <>
                   {t("From your debrid account's settings.")}{" "}
-                  {DEBRID_TOKEN_URL[draft.kind] ? (
+                  {kindInfo(kinds, draft.kind)?.tokenUrl ? (
                     <a
                       className="text-primary underline"
-                      href={DEBRID_TOKEN_URL[draft.kind]}
+                      href={kindInfo(kinds, draft.kind)?.tokenUrl}
                       target="_blank"
                       rel="noreferrer"
                     >
                       {t("Find your {service} API token", {
-                        service: debridKindLabel(draft.kind),
+                        service: debridKindLabel(kinds, draft.kind),
                       })}
                     </a>
                   ) : null}

@@ -3,7 +3,7 @@ import { useId, useState, type FormEvent } from "react";
 import { Drawer } from "../../components/Drawer";
 import { t } from "../../i18n";
 import { ApiError, apiFetch } from "../../lib/api";
-import { DEBRID_KINDS } from "./cards";
+import { kindInfo, useDebridKinds } from "./debrid-kinds";
 
 const maxBytes = 1024 * 1024;
 const sources = [
@@ -125,7 +125,8 @@ function ImportAccount({
   disabled: boolean;
   onCheck: (checked: boolean) => void;
 }) {
-  const service = DEBRID_KINDS.find(({ value }) => value === row.debridKind)?.label;
+  const kinds = useDebridKinds();
+  const service = row.debridKind ? kindInfo(kinds, row.debridKind)?.label : undefined;
   const name = service && row.name === row.debridKind ? service : row.name;
   const status =
     result?.status ??

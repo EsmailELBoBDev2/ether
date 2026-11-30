@@ -50,9 +50,8 @@ import { appInstalled, appLabel, appPurpose, appRank } from "./apps/catalog";
 import { claimFailureMessage } from "./apps/plex-account";
 import { CachePresetCards, cachePresetKey, presetForFreeBytes } from "./cache/presets";
 import { ProwlarrImport } from "../components/ProwlarrImport";
-import { DEBRID_KINDS } from "./sources/Debrid";
+import { kindInfo, kindLabel, kindOptions, useDebridKinds } from "./sources/debrid-kinds";
 import { ProviderImportDrawer } from "./sources/ProviderImport";
-import { DEBRID_TOKEN_URL } from "./sources/cards";
 import { addonUrlHasDebridKey, isStremio, normalizeAddonUrl } from "./sources/Indexers";
 import { LanguageStep } from "./setup/LanguageStep";
 import { StarterBundlesCard } from "./setup/StarterBundlesCard";
@@ -425,6 +424,7 @@ export function canAdvance(
 }
 
 export default function Setup() {
+  const debridKindList = useDebridKinds();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const resumePending = useRef(params.get("resume") === "1");
@@ -1455,7 +1455,7 @@ export default function Setup() {
                   className="rounded-xl border border-border bg-surface p-4"
                 >
                   <legend className="px-1 text-sm font-medium text-fg">
-                    {DEBRID_KINDS.find((k) => k.value === d.kind)?.label ?? d.kind}
+                    {kindLabel(debridKindList, d.kind)}
                   </legend>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Field label={t("Service")}>
@@ -1467,10 +1467,21 @@ export default function Setup() {
                         selectLabel={t("Select")}
                         closeLabel={t("Close")}
                         value={d.kind}
-                        options={DEBRID_KINDS}
+                        options={kindOptions(debridKindList, d.kind)}
                         onChange={(v) => patchDebrid(i, { kind: v as DebridProvider["kind"] })}
                       />
                     </Field>
+                    {kindInfo(debridKindList, d.kind)?.needsBaseUrl ? (
+                      <Field label={t("Service address")}>
+                        <Input
+                          aria-label={t("Service address")}
+                          value={d.baseUrl ?? ""}
+                          placeholder="https://debridge.example.com"
+                          spellCheck={false}
+                          onChange={(e) => patchDebrid(i, { baseUrl: e.currentTarget.value })}
+                        />
+                      </Field>
+                    ) : null}
                     {d.kind ? (
                       <Field label={t("API token")}>
                         <SecretInput
@@ -1478,16 +1489,16 @@ export default function Setup() {
                           value={d.apiKey}
                           onChange={(v) => patchDebrid(i, { apiKey: v })}
                         />
-                        {DEBRID_TOKEN_URL[d.kind] ? (
+                        {kindInfo(debridKindList, d.kind)?.tokenUrl ? (
                           <a
                             className="text-sm text-primary underline"
-                            href={DEBRID_TOKEN_URL[d.kind]}
+                            href={kindInfo(debridKindList, d.kind)?.tokenUrl}
                             target="_blank"
                             rel="noreferrer"
                           >
                             {t("Find your {service} API token", {
                               service:
-                                DEBRID_KINDS.find((k) => k.value === d.kind)?.label ?? d.kind,
+                                kindLabel(debridKindList, d.kind),
                             })}
                           </a>
                         ) : null}

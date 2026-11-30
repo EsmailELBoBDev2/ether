@@ -2386,7 +2386,6 @@
   "m_06f81ddbef08f8": "频道预览",
   "m_06f88211fd4f17": "变亮",
   "m_06f9f551c6f34e": "设备类型",
-  "m_06fa5235fb7511": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud torrent 种子 已缓存",
   "m_06fa5bc7fe65f3": "播放开始",
   "m_06fa9f86bf6883": "各行是紧贴最强的偏好，还是分散覆盖不同类型、年代和心情。",
   "m_06fb2af1fed0fa": "跳过观众已看完的内容。此设置适用于所有应用。",
@@ -2970,6 +2969,7 @@
   "m_08be67f99771a3": "观众可以用一句话搜索，例如“90年代抢劫电影”。",
   "m_08beecf0241018": "前夜及节日四天",
   "m_08bf46a23df1cf": "评分最高",
+  "m_08bfb1d75cea73": "串流Debridge已有的种子。",
   "m_08c02cf5ab2b6f": "保存并启用",
   "m_08c17ad4feb3e0": {
     "other": "{count} 位共享用户"
@@ -7726,6 +7726,7 @@
   "m_16b0f4058d2cff": {
     "other": "已屏蔽 {count} 个站点"
   },
+  "m_16b34e2426b7e1": "您的 {service} 服务的地址。",
   "m_16b55d7868e000": "发送",
   "m_16b5e03d146667": "{list}（电影）",
   "m_16b6130abddcc0": "Focus Features",
@@ -9696,6 +9697,7 @@
   "m_1c77cd73c27723": "选择家中使用的应用。设置时可以跳过“来源”或“索引器”，稍后再配置。",
   "m_1c7a0d2c1cd38b": "会发生什么",
   "m_1c7a9ed6aa71fb": "{label}的值",
+  "m_1c7ac411abe0f6": "服务地址",
   "m_1c7b2e6bff42a9": "检查",
   "m_1c7bbe26444dcc": "进入间歇前",
   "m_1c7cfaa5c4d25e": "{field}大于 {value}",
@@ -10727,6 +10729,7 @@
   "m_1f68e194414929": "新建虚拟频道",
   "m_1f69767390b86a": "年份",
   "m_1f6c206c676272": "无主机",
+  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge torrent 种子 已缓存",
   "m_1f6d25e17a481d": "接受高置信度匹配",
   "m_1f6e5b60400f43": "新增 {created} · 更新 {updated} · 移除 {removed}",
   "m_1f6e9a6fca8bf1": "安装链接",

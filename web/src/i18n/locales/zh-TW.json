@@ -2386,7 +2386,6 @@
   "m_06f81ddbef08f8": "頻道預覽",
   "m_06f88211fd4f17": "變亮",
   "m_06f9f551c6f34e": "裝置類型",
-  "m_06fa5235fb7511": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud 種子 已快取",
   "m_06fa5bc7fe65f3": "播放開始",
   "m_06fa9f86bf6883": "各列要緊貼最強烈的偏好，還是廣泛涵蓋各種類型、年代與心情。",
   "m_06fb2af1fed0fa": "跳過觀看者已看完的內容。此設定適用於所有應用程式。",
@@ -2970,6 +2969,7 @@
   "m_08be67f99771a3": "觀眾可以用一句話搜尋，例如「90年代搶劫電影」。",
   "m_08beecf0241018": "前夜及節日四天",
   "m_08bf46a23df1cf": "評分最高",
+  "m_08bfb1d75cea73": "串流Debridge已有的種子。",
   "m_08c02cf5ab2b6f": "儲存並啟用",
   "m_08c17ad4feb3e0": {
     "other": "{count} 位共用使用者"
@@ -7726,6 +7726,7 @@
   "m_16b0f4058d2cff": {
     "other": "已封鎖 {count} 個網站"
   },
+  "m_16b34e2426b7e1": "您的 {service} 服務的地址。",
   "m_16b55d7868e000": "傳送",
   "m_16b5e03d146667": "{list}（電影）",
   "m_16b6130abddcc0": "Focus Features",
@@ -9696,6 +9697,7 @@
   "m_1c77cd73c27723": "選擇家中使用的應用程式。設定時可以略過「來源」或「索引器」，稍後再設定。",
   "m_1c7a0d2c1cd38b": "會發生什麼事",
   "m_1c7a9ed6aa71fb": "{label}值（多個）",
+  "m_1c7ac411abe0f6": "服務地址",
   "m_1c7b2e6bff42a9": "檢查",
   "m_1c7bbe26444dcc": "進入休息前",
   "m_1c7cfaa5c4d25e": "{field}大於 {value}",
@@ -10727,6 +10729,7 @@
   "m_1f68e194414929": "新增虛擬頻道",
   "m_1f69767390b86a": "年份",
   "m_1f6c206c676272": "無主機",
+  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge 種子 已快取",
   "m_1f6d25e17a481d": "接受高信賴度配對",
   "m_1f6e5b60400f43": "新增 {created} · 更新 {updated} · 移除 {removed}",
   "m_1f6e9a6fca8bf1": "安裝連結",

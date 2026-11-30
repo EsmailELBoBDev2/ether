@@ -1587,6 +1587,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
     return {
       enabled: providers.some((p) => p.enabled && p.apiKey),
       cachedOnly: debrid?.cachedOnly ?? true,
+      kinds: [
+        { kind: "realdebrid", label: "Real-Debrid", tokenUrl: "https://real-debrid.com/apitoken", blurb: "Stream torrents Real-Debrid already has.", capabilities: { bulkCacheCheck: false, torrentList: true }, allowed: true },
+        { kind: "torbox", label: "TorBox", tokenUrl: "https://torbox.app/settings", blurb: "Stream torrents TorBox already has.", capabilities: { bulkCacheCheck: true, torrentList: true }, allowed: true },
+        { kind: "alldebrid", label: "AllDebrid", tokenUrl: "https://alldebrid.com/apikeys", blurb: "Stream torrents AllDebrid already has.", capabilities: { bulkCacheCheck: false, torrentList: true }, allowed: true },
+        { kind: "premiumize", label: "Premiumize", tokenUrl: "https://www.premiumize.me/account", blurb: "Stream torrents Premiumize already has.", capabilities: { bulkCacheCheck: true, torrentList: false }, allowed: true },
+        { kind: "debridlink", label: "Debrid-Link", tokenUrl: "https://debrid-link.com/webapp/apikey", blurb: "Stream torrents Debrid-Link already has.", capabilities: { bulkCacheCheck: false, torrentList: true }, allowed: true },
+        { kind: "offcloud", label: "Offcloud", tokenUrl: "https://offcloud.com/#/account", blurb: "Stream torrents Offcloud already has.", capabilities: { bulkCacheCheck: true, torrentList: true }, allowed: true },
+        { kind: "debridge", label: "Debridge", blurb: "Stream torrents Debridge already has.", capabilities: { bulkCacheCheck: true, torrentList: false, cacheVerdicts: true }, needsBaseUrl: true, allowed: true },
+      ],
       engine: {
         openFiles: 1,
         blockBytes: 524288,

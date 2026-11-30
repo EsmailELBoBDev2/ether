@@ -242,3 +242,41 @@ func TestLiveProviderActivityShapeAndMasking(t *testing.T) {
 		}
 	}
 }
+
+// The tune blames the account only when the provider reports every login
+// disabled or expired; a login whose playlist could not be fetched says
+// nothing about the account, so that case stays "busy".
+func TestProviderLoginInactiveOnlyWhenProviderSaysSo(t *testing.T) {
+	ctx := context.Background()
+	raw := "https://panel.example/live/first/secret/1.ts"
+	expired := time.Now().Add(-time.Hour)
+	cases := []struct {
+		name     string
+		src      Source
+		inactive bool
+	}{
+		{"all disabled or expired", Source{ID: "a", Auth: &SourceAuth{Type: "xtream", Server: "https://panel.example", Username: "first", Password: "secret"},
+			Account: &ProviderAccount{Status: "Disabled"},
+			Logins:  []ProviderLogin{{ID: "second", Username: "second", Password: "x", Account: &ProviderAccount{Status: "Active", ExpiresAt: &expired}}}}, true},
+		{"playlist unreachable", Source{ID: "b", Auth: &SourceAuth{Type: "xtream", Server: "https://panel.example", Username: "first", Password: "secret"},
+			Account: &ProviderAccount{Status: "Disabled"},
+			Logins:  []ProviderLogin{{ID: "second", Username: "second", Password: "x", Error: "could not fetch this login's playlist"}}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testService(t, Options{})
+			src := tc.src
+			s.setSourceEntry(src.ID, authEntry{pool: &src, at: time.Now()})
+			_, err := s.leaseLogin(ctx, src.ID, raw, http.Header{})
+			if got := errors.Is(err, ErrProviderAccountInactive); got != tc.inactive {
+				t.Fatalf("lease error %v: inactive=%v, want %v", err, got, tc.inactive)
+			}
+			if !tc.inactive && !errors.Is(err, ErrProviderBusy) {
+				t.Fatalf("lease error %v, want busy", err)
+			}
+			if code := Diagnose("tune", err).Code; tc.inactive && code != "provider_account_inactive" {
+				t.Fatalf("diagnosis %q", code)
+			}
+		})
+	}
+}

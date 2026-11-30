@@ -492,7 +492,12 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			// Deferred, or for a candidate search, the literal match reads
 			// movies and shows as rows, as the title index's are read.
 			rows := deferredLocal || (cand != nil && !unfiltered)
-			local, err := c.searchLiteral(ctx, query, strings.Join(types, ","), year, limit*2, unfiltered, ix == nil, deferredLocal, cand != nil && !unfiltered)
+			var keys []core.RatingKey
+			bounded := false
+			if ix != nil && year == 0 {
+				keys, bounded = ix.childShort.candidates(query, wantSeason, wantEpisode)
+			}
+			local, err := c.searchLiteral(ctx, query, strings.Join(types, ","), year, limit*2, unfiltered, ix == nil, deferredLocal, cand != nil && !unfiltered, keys, bounded)
 			if err == nil && rows {
 				hydrateLocalLate = true
 				var movies []core.Title
@@ -748,7 +753,10 @@ func sortTitlesForSearch(items []core.Title) {
 // searchLiteral is the literal title match over types (a quoted SQL list):
 // the most popular titles whose name holds query. Without the title index
 // (walk) a dense movie and show term is read from the popularity index.
-func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, n int, unfiltered, walk, deferFacts, partial bool) ([]core.Title, error) {
+func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, n int, unfiltered, walk, deferFacts, partial bool, keys []core.RatingKey, bounded bool) ([]core.Title, error) {
+	if bounded && len(keys) == 0 {
+		return nil, nil
+	}
 	if walk && year == 0 {
 		if keys, ok, err := c.searchByPopularity(ctx, query, n, unfiltered); err == nil && ok {
 			if deferFacts {
@@ -758,6 +766,14 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 		}
 	}
 	match, args := c.titleMatch("", query)
+	if bounded {
+		match = "catalog_titles.key IN (" + placeholders(len(keys)) + ") AND " + match
+		keyArgs := make([]any, 0, len(keys)+len(args))
+		for _, key := range keys {
+			keyArgs = append(keyArgs, int64(key))
+		}
+		args = append(keyArgs, args...)
+	}
 	adult := ""
 	if unfiltered {
 		adult = "adult=0 AND "

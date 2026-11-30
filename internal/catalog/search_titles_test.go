@@ -361,3 +361,39 @@ func TestPrepareSearchPublishesLocalAndTailIndexes(t *testing.T) {
 		t.Fatal("search indexes were not published before startup returned")
 	}
 }
+
+func TestShortChildLookupFollowsVisibilityAndKeepsLiteralMatch(t *testing.T) {
+	ctx := t.Context()
+	c := newChunkTestCatalog(t)
+	released := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	episode := core.EpisodeKey(8, 1, 1)
+	if err := c.upsertMany(ctx, []core.Title{
+		{Key: core.ShowKey(8), Type: core.TypeShow, Title: "Fixture", Released: released},
+		{Key: episode, Type: core.TypeEpisode, ShowKey: core.ShowKey(8), Title: "Aspen", Season: 1, Episode: 1, Released: released},
+		{Key: core.EpisodeKey(8, 1, 2), Type: core.TypeEpisode, ShowKey: core.ShowKey(8), Title: "Space", Season: 1, Episode: 2, Released: released, Adult: true},
+	}, upsertOpts{browsable: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PrepareSearch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Search(WithReadWaitBudget(ctx, 0), "Sp", []core.MediaType{core.TypeEpisode}, 12)
+	if err != nil || len(got) != 1 || got[0].Key != episode {
+		t.Fatalf("short season/episode search = %v, %v", got, err)
+	}
+}
+
+func TestShortHeadsKeepRankedCandidates(t *testing.T) {
+	ix := testTail(t).ix
+	queries := []string{"b", "bl", "l", "cl", "c", "z"}
+	before := make([][]indexHit, len(queries))
+	for i, query := range queries {
+		before[i] = ix.search(parseSearchQuery(query), true, true, 10)
+	}
+	ix.buildShortHeads()
+	for i, query := range queries {
+		if got := ix.search(parseSearchQuery(query), true, true, 10); !slices.Equal(got, before[i]) {
+			t.Errorf("query %q changed ranking: %v, want %v", query, got, before[i])
+		}
+	}
+}

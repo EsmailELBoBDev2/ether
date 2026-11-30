@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"math"
 	"math/bits"
 	"slices"
@@ -334,12 +335,14 @@ func (c *Catalog) searchKeys(ix *titleIndex, q searchQuery, wantMovie, wantShow 
 // popular first, so every posting list, read in order, yields the most
 // popular matches first.
 type titleIndex struct {
-	lx    *searchLexicon
-	keys  []int64
-	kinds []uint8 // titleKindMovie or titleKindShow
-	pops  []float32
-	votes []uint32
-	years []uint16
+	childShort shortChildIndex
+	shortHeads map[string][]uint32
+	lx         *searchLexicon
+	keys       []int64
+	kinds      []uint8 // titleKindMovie or titleKindShow
+	pops       []float32
+	votes      []uint32
+	years      []uint16
 	// Title i's names are names nameAt[i]..nameAt[i+1]-1; name n is
 	// nameBlob[nameOff[n]:nameOff[n+1]], its words' folds joined by spaces.
 	// The first name is the title itself.
@@ -526,6 +529,12 @@ func (c *Catalog) loadTitleIndex(ctx context.Context) (*titleIndex, error) {
 	b.finish(ix)
 	ix.byKey = slices.Clone(ix.keys)
 	slices.Sort(ix.byKey)
+	childShort, err := c.loadShortChildIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ix.childShort = childShort
+	ix.buildShortHeads()
 	return ix, nil
 }
 
@@ -978,6 +987,12 @@ func (ix *titleIndex) candidates(q searchQuery, into map[uint32]struct{}) map[ui
 	if len(q.words) == 0 {
 		return into
 	}
+	if head, ok := ix.shortHeads[q.join]; ok && len(q.words) == 1 {
+		for _, title := range head {
+			into[title] = struct{}{}
+		}
+		return into
+	}
 	ix.joinPrefix(q.join, into)
 	if q.noArticle != "" {
 		ix.joinPrefix(q.noArticle, into)
@@ -1042,6 +1057,30 @@ func (ix *titleIndex) candidates(q searchQuery, into map[uint32]struct{}) map[ui
 		collect(fuzzy)
 	}
 	return into
+}
+
+// buildShortHeads materializes the same bounded candidates as the lexicon
+// for common one- and two-character inputs. Keep at most 4 MiB of ordinals
+// per index. Other scripts still use the full title matcher.
+func (ix *titleIndex) buildShortHeads() {
+	const keys = "abcdefghijklmnopqrstuvwxyz0123456789"
+	const maxOrdinals = 1 << 20
+	heads := make(map[string][]uint32, len(keys)*(len(keys)+1))
+	used := 0
+	for i := range len(keys) {
+		for j := -1; j < len(keys); j++ {
+			prefix := keys[i : i+1]
+			if j >= 0 {
+				prefix += keys[j : j+1]
+			}
+			candidates := ix.candidates(parseSearchQuery(prefix), nil)
+			if used+len(candidates) <= maxOrdinals {
+				heads[prefix] = slices.Sorted(maps.Keys(candidates))
+				used += len(candidates)
+			}
+		}
+	}
+	ix.shortHeads = heads
 }
 
 // joinPrefix adds the titles of names that run together to begin with

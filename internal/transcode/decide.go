@@ -1090,11 +1090,10 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	d.MaxHeight = height
 	d.BitrateKbps = videoKbps + audioKbps
 	d.Container = outputContainer(caps, opts, codec, audioCodec)
-	// A client that shows image subtitles (PGS, VobSub) only from inside
-	// the original file loses them once the video is encoded: the encoded
-	// stream carries no image subtitles, so the selected one is burned in.
-	if !d.BurnSubtitles && sub != nil && IsImageSubtitle(sub.Codec) && !carriesImageSubtitles(d.Container) {
-		d.BurnSubtitles = true
+	// An encode must burn the selected bitmap track if its output cannot
+	// carry it. Progressive and segmented Matroska both map embedded tracks.
+	if opts.Protocol == core.ProtocolDASH || d.Container != ContainerMatroska {
+		d.BurnSubtitles = burn || sub != nil && IsImageSubtitle(sub.Codec)
 	}
 
 	parts := []string{"transcode"}
@@ -1110,7 +1109,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	} else if keepHDR {
 		parts = append(parts, "keeping HDR")
 	}
-	if burn {
+	if d.BurnSubtitles {
 		parts = append(parts, fmt.Sprintf("burning in %s subtitles", sub.Codec))
 	}
 	if audioNote != "" {
@@ -1317,10 +1316,4 @@ func supportsDVStream(caps core.ClientCaps, v *core.StreamInfo) bool {
 			(v.DolbyVisionELPresent == nil || !*v.DolbyVisionELPresent)
 	}
 	return false
-}
-
-// carriesImageSubtitles reports whether an encoded output keeps a selected
-// image subtitle track: only the progressive Matroska output maps one.
-func carriesImageSubtitles(container string) bool {
-	return container == ContainerMatroska
 }

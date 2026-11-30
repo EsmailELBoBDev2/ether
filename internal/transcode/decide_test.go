@@ -392,3 +392,35 @@ func TestAppleTVMP3OutputContract(t *testing.T) {
 		})
 	}
 }
+
+func TestEncodedBitmapSubtitleDelivery(t *testing.T) {
+	info := mustParse(t, "mkv_pgs.json")
+	info.Streams[2].Codec = "dvd_subtitle"
+	caps := core.ClientCaps{
+		VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"},
+		SubtitleCodecs: []string{"dvd_subtitle"}, HLSContainers: []string{ContainerMatroska},
+	}
+	opts := allow()
+	opts.SubtitleStream = 2
+	opts.MaxBitrateKbps = 1500
+	for _, protocol := range []string{core.ProtocolHLS, core.ProtocolHTTP, core.ProtocolDASH} {
+		t.Run(protocol, func(t *testing.T) {
+			opts := opts
+			opts.Protocol = protocol
+			d := Decide(info, caps, opts, Policy{})
+			wantBurn := protocol == core.ProtocolDASH
+			if d.Kind != core.DecisionTranscode || d.BurnSubtitles != wantBurn {
+				t.Fatalf("decision = %+v, want encoded video with burn=%v", d, wantBurn)
+			}
+			if !strings.Contains(d.Reason, "burning in") && wantBurn {
+				t.Fatalf("decision reason = %q, want bitmap burn explanation", d.Reason)
+			}
+			if protocol == core.ProtocolHLS {
+				dash := dashDecision(info, d)
+				if !dash.BurnSubtitles || dash.Container != ContainerFMP4 {
+					t.Fatalf("DASH decision = %+v, want VobSub burned into fMP4", dash)
+				}
+			}
+		})
+	}
+}

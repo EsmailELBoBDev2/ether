@@ -489,6 +489,7 @@ type Host struct {
 	Support            *diagnostics.Recorder
 	Experience         Experience
 	ReleaseCalendar    ReleaseCalendar
+	EpisodeAlerts      EpisodeAlerts
 	ViewerCapabilities ViewerCapabilitiesFunc
 	ViewerPolicy       ViewerPolicy
 	ViewerAdmin        ViewerAdmin
@@ -532,7 +533,10 @@ type Host struct {
 	// HomeInvalidation subscribes a mounted frontend to committed state changes
 	// that invalidate a viewer's home screen.
 	HomeInvalidation HomeInvalidationSubscriber
-	Tickets          Tickets
+	// ConnectionKey is the host secret for scoping saved measurements to a
+	// network path without storing the client address.
+	ConnectionKey []byte
+	Tickets       Tickets
 	// WatchParty is the shared Silo and Jellyfin room. Nil leaves both off.
 	WatchParty WatchParty
 	Images     Images

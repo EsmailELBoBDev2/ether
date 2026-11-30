@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/conformance"
@@ -62,6 +63,9 @@ func (f Frontend) Mount(_ context.Context, host frontend.Host) (frontend.Instanc
 	if err := i.playbackRoutes(); err != nil {
 		return nil, err
 	}
+	if err := i.connectionRoutes(); err != nil {
+		return nil, err
+	}
 	if err := i.watchPartyRoutes(); err != nil {
 		return nil, err
 	}
@@ -111,6 +115,11 @@ type instance struct {
 
 	plansMu sync.Mutex
 	plans   map[string]playbackPlan
+
+	probeMu        sync.Mutex
+	activeProbes   int
+	viewerProbes   map[int64]probeQuota
+	nextProbeSweep time.Time
 
 	liveMu    sync.Mutex
 	liveCards map[string]liveChannelCardMeta

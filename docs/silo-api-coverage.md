@@ -2,9 +2,9 @@
 
 Server baseline [Silo main at 2df1b4b77de5860c89f1e114c1b13bc5fcc5f88e](https://github.com/Silo-Server/silo-server/tree/2df1b4b77de5860c89f1e114c1b13bc5fcc5f88e). Native sources [Apple at b4da090b80b92ed06a2b740404a21bd28b6b8622](https://github.com/Silo-Server/silo-apple/tree/b4da090b80b92ed06a2b740404a21bd28b6b8622) and [Android at cb588a39f6e9d8cb28f998d01c93e1854a7e44d1](https://github.com/Silo-Server/silo-android/tree/cb588a39f6e9d8cb28f998d01c93e1854a7e44d1).
 
-The matrix compares method and normalized path in Ether’s mounted Silo adapter against the upstream OpenAPI artifact, media registrations and operational probes. Implemented means the mounted handler provides the operation’s primary behavior. Partial includes known behavioral gaps, disabled capabilities and route families where full parity is unverified. Missing means no matching mounted operation. Route use summarizes the upstream operation and adds app-specific observations for the S1 routes. Admin operations are included because the upstream web client ships an admin console. Internal node APIs and Jellyfin compatibility routes use separate protocols.
+The matrix compares method and normalized path in Ether’s mounted Silo adapter against the upstream OpenAPI artifact, media registrations and operational probes. Implemented means the mounted handler provides the operation’s primary behavior. Partial includes known behavioral gaps, disabled capabilities and route families where full parity is unverified. Missing means no matching mounted operation. Route use summarizes the upstream operation and adds app-specific observations for [S1](silo-s1.md) and [S4](silo-s4.md). Admin operations are included because the upstream web client ships an admin console. Internal node APIs and Jellyfin compatibility routes use separate protocols.
 
-1027 operations. 33 implemented, 71 partial, 923 missing.
+1027 operations. 35 implemented, 77 partial, 915 missing.
 
 ## account
 
@@ -80,7 +80,7 @@ The matrix compares method and normalized path in Ether’s mounted Silo adapter
 | `GET /api/v2/auth/sessions/capabilities` | Missing | Read login session capabilities |  |
 | `DELETE /api/v2/auth/sessions/{id}` | Missing | Delete session |  |
 | `POST /api/v2/auth/setup` | Missing | Setup server |  |
-| `GET /api/v2/auth/signup` | Missing | Read signup status |  |
+| `GET /api/v2/auth/signup` | Implemented | Sign-in and setup decide whether to show Create Account | Reports `enabled: false`. The Ether owner manages accounts. |
 | `POST /api/v2/auth/signup` | Missing | Signup |  |
 
 ## autoscan
@@ -112,7 +112,7 @@ The matrix compares method and normalized path in Ether’s mounted Silo adapter
 | `GET /api/v2/capabilities/ebooks` | Missing | Read ebook capability |  |
 | `GET /api/v2/capabilities/metadata-ai` | Partial | Read metadata ai capability | Returns unsupported. |
 | `GET /api/v2/capabilities/not-interested` | Partial | Read not interested capability | Registered. Full upstream behavior and optional fields have not been verified. |
-| `GET /api/v2/capabilities/password-reset` | Missing | Read password reset capability |  |
+| `GET /api/v2/capabilities/password-reset` | Implemented | Sign-in decides whether to show Forgot Password | Public capability reports `unsupported`. |
 | `GET /api/v2/capabilities/personal-lists` | Missing | Read personal list capability |  |
 | `GET /api/v2/capabilities/profile-export` | Missing | Read profile export capability |  |
 | `GET /api/v2/capabilities/ratings` | Missing | Read ratings capability |  |
@@ -304,8 +304,8 @@ The matrix compares method and normalized path in Ether’s mounted Silo adapter
 
 | Operation | Coverage | Upstream use | Ether behavior |
 | --- | --- | --- | --- |
-| `GET /api/v2/events/capabilities` | Partial | Read events capabilities | Capabilities for Ether event channels. Notification channel remains open. |
-| `GET /api/v2/events/ws` | Partial | Connect events socket | Catalog and user-state events. Notification channel remains open. |
+| `GET /api/v2/events/capabilities` | Partial | Realtime clients discover subscription protocol and channels | Advertises user state, catalog and notifications when tickets and events are available. |
+| `GET /api/v2/events/ws` | Partial | Web event client subscribes for catalog, progress and notification changes | Accepts notifications subscriptions and sends recent viewer episode alerts and live `notification.created` frames with the `episode.aired` payload type. Inbox sync, read state and upstream-only channels remain open. |
 | `POST /api/v2/events/ws-ticket` | Partial | Create events socket ticket | Registered. Full upstream behavior and optional fields have not been verified. |
 
 ## favorites
@@ -557,16 +557,16 @@ The matrix compares method and normalized path in Ether’s mounted Silo adapter
 
 | Operation | Coverage | Upstream use | Ether behavior |
 | --- | --- | --- | --- |
-| `GET /api/v2/playback/bandwidth-probe` | Missing | Read playback bandwidth probe |  |
-| `POST /api/v2/playback/bandwidth-probe/results` | Missing | Report playback bandwidth probe |  |
-| `GET /api/v2/playback/capabilities` | Partial | Read playback capabilities | Registered. Full upstream behavior and optional fields have not been verified. |
-| `GET /api/v2/playback/connection` | Missing | Read playback connection |  |
+| `GET /api/v2/playback/bandwidth-probe` | Partial | Web, Apple and Android time a binary download before Auto playback or during Test Speed | Serves bounded random bytes on the regular media path with per-viewer and per-node limits. Direct transport and proxy receipts remain open. |
+| `POST /api/v2/playback/bandwidth-probe/results` | Partial | Web, Apple and Android save speed-test readings | Stores the latest measurement for the authenticated viewer, device and observed network path in existing preferences. No direct receipts or learned-limit interactions. |
+| `GET /api/v2/playback/capabilities` | Partial | Players discover playback protocol, deliveries and speed-test support | Advertises `connection_speed_v1` and the same-origin probe URL when the measurement path is configured. Buffering-quality learning remains unadvertised. |
+| `GET /api/v2/playback/connection` | Partial | Web, Apple and Android read the current route and saved speed | Reports local or remote, a current speed reading and its Auto budget when available, and a null learned limit. |
 | `DELETE /api/v2/playback/connection/learned-limit` | Missing | Reset playback learned limit |  |
 | `POST /api/v2/playback/route-events` | Partial | Report playback route event | Registered. Full upstream behavior and optional fields have not been verified. |
 | `GET /api/v2/playback/sessions/control/capabilities` | Partial | Read playback control socket capabilities | Registered. Full upstream behavior and optional fields have not been verified. |
 | `GET /api/v2/playback/sessions/{session_id}/control/ws` | Partial | Connect playback control socket | Registered. Full upstream behavior and optional fields have not been verified. |
 | `POST /api/v2/playback/sessions/{session_id}/control/ws-ticket` | Partial | Create playback control socket ticket | Registered. Full upstream behavior and optional fields have not been verified. |
-| `POST /api/v2/playback/start` | Partial | Start playback | Registered. Full upstream behavior and optional fields have not been verified. |
+| `POST /api/v2/playback/start` | Partial | Start playback and receive a delivery plan | Auto starts use a valid client speed estimate in the shared playback capability builder. Replan and learned-limit parity remain open. |
 | `GET /api/v2/playback/transcode/{session_id}/master.m3u8` | Missing | Read playback manifest |  |
 | `HEAD /api/v2/playback/transcode/{session_id}/master.m3u8` | Missing | Head playback manifest |  |
 | `GET /api/v2/playback/transcode/{session_id}/segment/{name}` | Missing | Read playback segment |  |
@@ -610,11 +610,11 @@ The matrix compares method and normalized path in Ether’s mounted Silo adapter
 
 | Operation | Coverage | Upstream use | Ether behavior |
 | --- | --- | --- | --- |
-| `GET /api/v2/profiles` | Partial | List profiles | Current profile discovery. Creation, PIN and household profile parity remain open. |
-| `POST /api/v2/profiles` | Missing | Create profile |  |
+| `GET /api/v2/profiles` | Partial | Apple, Android and web discover the signed-in profile and gate Add or Switch Profile | The signed-in Ether viewer is the single primary profile. `max_profiles: 1` and `has_pin: false` reflect the owner-managed account model. |
+| `POST /api/v2/profiles` | Partial | Household profile creation | Returns the profile ceiling conflict for authenticated callers. Onboard a separate Ether account through the owner. |
 | `GET /api/v2/profiles/household/sessions` | Missing | List household sessions |  |
 | `DELETE /api/v2/profiles/{id}` | Missing | Delete profile |  |
-| `PATCH /api/v2/profiles/{id}` | Partial | Update profile | Supported profile properties only. |
+| `PATCH /api/v2/profiles/{id}` | Partial | Update profile and playback preferences | Supported profile properties only. PIN changes return a structured capability error. |
 | `GET /api/v2/profiles/{id}/allowed-collections` | Missing | List allowed collections |  |
 | `DELETE /api/v2/profiles/{id}/allowed-collections/{collection_id}` | Missing | Disallow collection |  |
 | `PUT /api/v2/profiles/{id}/allowed-collections/{collection_id}` | Missing | Allow collection |  |
@@ -624,7 +624,7 @@ The matrix compares method and normalized path in Ether’s mounted Silo adapter
 | `PUT /api/v2/profiles/{id}/allowed-titles/{item_id}` | Missing | Allow title |  |
 | `DELETE /api/v2/profiles/{id}/avatar` | Missing | Delete profile avatar |  |
 | `PUT /api/v2/profiles/{id}/avatar` | Missing | Upload profile avatar |  |
-| `POST /api/v2/profiles/{id}/verify-pin` | Missing | Verify profile pin |  |
+| `POST /api/v2/profiles/{id}/verify-pin` | Partial | Client unlocks a PIN-protected profile before selection | The current account has no Silo profile PIN and receives a structured unsupported response. Other viewer IDs return 404. |
 
 ## progress
 
@@ -792,7 +792,7 @@ The matrix compares method and normalized path in Ether’s mounted Silo adapter
 
 | Operation | Coverage | Upstream use | Ether behavior |
 | --- | --- | --- | --- |
-| `GET /api/v2/system/connections` | Missing | Read server connections |  |
+| `GET /api/v2/system/connections` | Partial | Clients discover server identity and offered reconnect addresses | Returns the stable server identity, default route and the configured Silo published address when present. Provider routes and local TLS pins remain open. |
 | `GET /api/v2/system/identity` | Implemented | Read server identity | Server identity and reconnect verification. |
 | `GET /api/v2/system/info` | Implemented | Read system info | API-major handshake and build identity. OpenAPI digest describes the mounted Ether surface. |
 | `GET /api/v2/system/setup` | Implemented | Read setup status | Reports an already configured Ether server. |

@@ -54,8 +54,9 @@ Create a per-instance Kubernetes Secret and mount its value in Ether at
 same Secret and set `customRequestHeaders.X-Ether-Console-Key` in the
 `ether-set-console-key` middleware. The Headers middleware takes a literal
 value. Keep the rendered middleware out of source control and restrict read
-access to it. The existing `ether-console-sso` middleware must verify access
-to this instance before the header is set. The example assumes all
+access to it. Point `ether-console-sso` at your SSO service's authorization
+endpoint. That endpoint must verify access to this instance before returning
+success. The example assumes all
 middlewares are in the Ether Service's namespace and the Service listens on
 port 32400.
 
@@ -68,6 +69,14 @@ spec:
   headers:
     customRequestHeaders:
       X-Ether-Console-Key: ""
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: ether-console-sso
+spec:
+  forwardAuth:
+    address: https://sso.example.com/auth/ether
 ---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
@@ -122,7 +131,7 @@ spec:
   tls: {}
 ```
 
-[Traefik Headers reference](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/headers/).
+[Traefik ForwardAuth reference](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/forwardauth/) and [Traefik Headers reference](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/headers/).
 
 ### First-run setup
 

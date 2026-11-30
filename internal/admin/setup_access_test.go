@@ -1,9 +1,11 @@
 package admin_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -17,6 +19,19 @@ import (
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/config"
 )
+
+func TestSetupCodeStartupLogOmitsCredential(t *testing.T) {
+	const credential = "fixture-setup-credential"
+	t.Setenv("ETHER_SETUP_TOKEN", credential)
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	if admin.NewSetupCode(t.TempDir(), log, true) == nil {
+		t.Fatal("setup code was not initialized")
+	}
+	if strings.Contains(logs.String(), credential) || !strings.Contains(logs.String(), "setup-code.txt") {
+		t.Fatal("startup log should identify the file without recording its contents")
+	}
+}
 
 func TestProxyConsoleAdmission(t *testing.T) {
 	t.Setenv("ETHER_PROXY_AUTH_HEADER", "X-Console-Gate")

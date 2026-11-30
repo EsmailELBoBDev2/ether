@@ -3,6 +3,8 @@ package app
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -21,6 +23,11 @@ func TestFirstRunConsoleNetworkAdmission(t *testing.T) {
 				t.Setenv("ETHER_PROXY_AUTH_SECRET", "routed")
 			}
 			a := setupTestApp(t, false)
+			if viaProxy {
+				if _, err := os.Stat(filepath.Join(a.opts.DataDir, "setup-code.txt")); !os.IsNotExist(err) {
+					t.Fatalf("proxy-auth setup should have no setup code file: %v", err)
+				}
+			}
 			call := func(method, path, peer, secret, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 				r := httptest.NewRequest(method, "http://192.168.1.2"+path, strings.NewReader(body))
 				r.RemoteAddr = peer

@@ -1948,9 +1948,6 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		} else {
 			guids = guidSrc.CachedMany(ctx, lookup)
 		}
-		if o.searchIdentity {
-			guids = resolveSearchGUIDs(ctx, guidSrc, ts, guids)
-		}
 	}
 	ctx = s.withPlexMeta(ctx, lookup, guids, !o.storedOnly, o.searchIdentity)
 	ctx = s.withPlexCredits(ctx, lookup, guids, o.detail && !o.storedOnly)
@@ -2010,9 +2007,8 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 	if !o.detail && !o.skipLeafCounts {
 		s.applyListLeafCountsOpts(ctx, pr, out, ts, o.storedOnly)
 	}
-	// Verification can finish after the search wait expires while Media and
-	// other result fields are rendered. Pick up those proofs without waiting
-	// on the provider again.
+	// Pick up any proofs the background identity worker has already
+	// published. A cold identity keeps its local GUID until then.
 	if len(missingSearchGUIDs) > 0 && ctx.Err() == nil {
 		if verified := guidSrc.CachedMany(ctx, missingSearchGUIDs); len(verified) > 0 {
 			for i := range out {

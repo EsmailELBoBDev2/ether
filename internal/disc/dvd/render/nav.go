@@ -23,7 +23,7 @@ type DVDTime struct {
 }
 
 // Frame returns the frame number within the second.
-func (t DVDTime) Frame() int { return int(t.FrameU & 0x3f) }
+func (t DVDTime) Frame() int { return int(t.FrameU>>4&3)*10 + int(t.FrameU&15) }
 
 // Rect is the disc.ts Rect (DM1 model type): position and size in disc
 // coordinates.
@@ -77,7 +77,7 @@ const (
 	Display43Only    DisplayType = 0 // source is 4:3; the only group
 	DisplayWide      DisplayType = 1 // 16:9 enhanced (wide TV)
 	DisplayLetterbox DisplayType = 2
-	DisplayPanScan   DisplayType = 3
+	DisplayPanScan   DisplayType = 4
 )
 
 // ButtonGroup is one BTNGR: buttons for a single display mode.
@@ -88,7 +88,7 @@ type ButtonGroup struct {
 
 // Highlight is the parsed PCI HLI.
 type Highlight struct {
-	Status         int    // hli_ss raw: 0 no highlight, 1 highlight present (values >1 reserved)
+	Status         int    // hli_ss raw: 0 no highlight, 1 new, 2 inherited, 3 new commands only
 	StartPTM       uint32 // 90 kHz
 	EndPTM         uint32
 	ButtonEndPTM   uint32
@@ -110,7 +110,8 @@ func (h Highlight) Present() bool { return h.Status != 0 && h.ButtonCount > 0 &&
 // the first group.
 func (h Highlight) GroupForDisplay(mode DisplayType) *ButtonGroup {
 	for i := range h.Groups {
-		if h.Groups[i].DisplayType == mode {
+		kind := h.Groups[i].DisplayType
+		if kind == mode || kind&mode != 0 {
 			return &h.Groups[i]
 		}
 	}
@@ -131,7 +132,7 @@ func (h Highlight) ButtonsForDisplay(mode DisplayType) []Button {
 // AngleAvail is one seamless/non-seamless angle address entry.
 type AngleAvail struct {
 	Address uint32 // relative block address of the next VOBU of that angle
-	Size    uint16 // size in blocks (non-seamless only; 0 for seamless PCI entries)
+	Size    uint16 // byte size of the ILVU (DSI only)
 }
 
 // PCI is the Presentation Control Information of one NAV pack.
@@ -180,8 +181,10 @@ type SeamlessInfo struct {
 type SearchInfo struct {
 	NextVideo     uint32
 	Forward       [19]uint32 // +0.5s .. +240s scan addresses
-	PreviousVideo uint32
+	NextVOBU      uint32
+	PreviousVOBU  uint32
 	Backward      [19]uint32
+	PreviousVideo uint32
 }
 
 // Addr strips the flag bit from a scan address entry.
@@ -219,7 +222,8 @@ func parseDVDTime(b []byte) DVDTime {
 // substream id (979 bytes on disc).
 func ParsePCI(data []byte) (PCI, error) {
 	var p PCI
-	if len(data) < 808 {
+	const buttonTableEnd = 60 + 9*4 + 22 + 24 + 36*18
+	if len(data) < buttonTableEnd {
 		return p, fmt.Errorf("render: PCI too short (%d bytes)", len(data))
 	}
 	be := binary.BigEndian
@@ -233,12 +237,12 @@ func ParsePCI(data []byte) (PCI, error) {
 	copy(p.CellID[:], data[28:60])
 	off := 60
 	for i := range p.Angles {
-		p.Angles[i] = AngleAvail{Address: be.Uint32(data[off:]), Size: be.Uint16(data[off+4:])}
-		off += 6
+		p.Angles[i] = AngleAvail{Address: be.Uint32(data[off:])}
+		off += 4
 	}
-	// HLI at 114: HL_GI (22 bytes), BTN_COLIT (24), BTNIT (36*18).
+	// HLI at 96: HL_GI (22 bytes), BTN_COLIT (24), BTNIT (36*18).
 	h := &p.Highlight
-	h.Status = int(be.Uint16(data[off:]))
+	h.Status = int(be.Uint16(data[off:]) & 3)
 	h.StartPTM = be.Uint32(data[off+2:])
 	h.EndPTM = be.Uint32(data[off+6:])
 	h.ButtonEndPTM = be.Uint32(data[off+10:])
@@ -267,10 +271,10 @@ func ParsePCI(data []byte) (PCI, error) {
 			}
 		}
 	}
-	// Buttons are laid out group-major: group g occupies entries
-	// [g*ButtonCount, (g+1)*ButtonCount) of the 36 btni slots.
+	// Each display group has a fixed share of the 36 slots, including
+	// its unused buttons.
 	btnBase := off
-	rawButton := func(idx int) Button {
+	rawButton := func(idx, number int) Button {
 		b := data[btnBase+idx*18:]
 		v1 := uint64(b[0])<<40 | uint64(b[1])<<32 | uint64(b[2])<<24 | uint64(b[3])<<16 | uint64(b[4])<<8 | uint64(b[5])
 		v2 := be.Uint32(b[6:])
@@ -281,7 +285,7 @@ func ParsePCI(data []byte) (PCI, error) {
 			return n + h.ButtonOffset
 		}
 		btn := Button{
-			Number:         idx%maxInt(h.ButtonCount, 1) + 1 + h.ButtonOffset,
+			Number:         number + h.ButtonOffset,
 			ColourScheme:   int(v1 >> 46 & 0x3),
 			X0:             int(v1 >> 36 & 0x3ff),
 			X1:             int(v1 >> 24 & 0x3ff),
@@ -300,7 +304,7 @@ func ParsePCI(data []byte) (PCI, error) {
 		for g := 0; g < groupCount; g++ {
 			grp := ButtonGroup{DisplayType: displayTypes[g]}
 			for i := 0; i < h.ButtonCount; i++ {
-				grp.Buttons = append(grp.Buttons, rawButton(g*h.ButtonCount+i))
+				grp.Buttons = append(grp.Buttons, rawButton(g*(36/groupCount)+i, i+1))
 			}
 			h.Groups = append(h.Groups, grp)
 		}
@@ -308,18 +312,12 @@ func ParsePCI(data []byte) (PCI, error) {
 	return p, nil
 }
 
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
 // ParseDSI parses DSI data starting at the first byte after the DSI
 // substream id (1017 bytes on disc).
 func ParseDSI(data []byte) (DSI, error) {
 	var d DSI
-	if len(data) < 410 {
+	const syncEnd = 32 + 20 + 8*16 + 9*6 + 42*4 + 8*2 + 32*4
+	if len(data) < syncEnd {
 		return d, fmt.Errorf("render: DSI too short (%d bytes)", len(data))
 	}
 	be := binary.BigEndian
@@ -341,7 +339,8 @@ func ParseDSI(data []byte) (DSI, error) {
 		VideoStartPTM: be.Uint32(data[off+12:]),
 		VideoEndPTM:   be.Uint32(data[off+16:]),
 	}
-	off += 20
+	// The DSI seamless block includes timing and gap data for eight audio streams.
+	off += 20 + 8*16
 	for i := range d.Angles {
 		d.Angles[i] = AngleAvail{Address: be.Uint32(data[off:]), Size: be.Uint16(data[off+4:])}
 		off += 6
@@ -352,12 +351,15 @@ func ParseDSI(data []byte) (DSI, error) {
 		d.Search.Forward[i] = be.Uint32(data[off:])
 		off += 4
 	}
-	d.Search.PreviousVideo = be.Uint32(data[off:])
-	off += 4
+	d.Search.NextVOBU = be.Uint32(data[off:])
+	d.Search.PreviousVOBU = be.Uint32(data[off+4:])
+	off += 8
 	for i := range d.Search.Backward {
 		d.Search.Backward[i] = be.Uint32(data[off:])
 		off += 4
 	}
+	d.Search.PreviousVideo = be.Uint32(data[off:])
+	off += 4
 	for i := range d.AudioSync {
 		d.AudioSync[i] = be.Uint16(data[off:])
 		off += 2
@@ -429,7 +431,7 @@ type VOBU struct {
 }
 
 // EndOffset returns the byte offset just past this VOBU's last block.
-func (v VOBU) EndOffset() int64 { return v.Offset + int64(v.DSI.VOBUEndAddr+1)*2048 }
+func (v VOBU) EndOffset() int64 { return v.Offset + (int64(v.DSI.VOBUEndAddr)+1)*2048 }
 
 // ScanVOBUs walks a VOB (2048-byte sectors) and returns every VOBU in order.
 // It steps by DSI VOBUEndAddr when sane and falls back to a sector-by-sector

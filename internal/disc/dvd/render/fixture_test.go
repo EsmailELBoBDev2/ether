@@ -16,7 +16,7 @@ func buildPCI() []byte {
 	be.PutUint32(data[0:], 42)      // LBN
 	be.PutUint32(data[12:], 90000)  // vobu_s_ptm 1s
 	be.PutUint32(data[16:], 180000) // vobu_e_ptm 2s
-	off := 114
+	off := 96
 	be.PutUint16(data[off:], 1) // hli_ss
 	be.PutUint32(data[off+2:], 90000)
 	be.PutUint32(data[off+6:], 180000)

@@ -42,7 +42,7 @@ func episodeScope(shows []core.RatingKey, chosen map[core.RatingKey]showOrder) (
 	sql := `WITH chosen_orders(show_key,provider,order_kind,uses_layout) AS (VALUES ` + strings.Join(parts, ",") + `),
  scoped_episodes(key,show_key,season,episode,season_key,air_ts,air_date,uses_layout) AS (
  SELECT e.episode_key,e.show_key,e.season,e.episode,s.season_key,t.released_ts,e.air_date,CASE WHEN d.key IS NOT NULL OR o.provider='manual' THEN 0 ELSE 1 END
- FROM chosen_orders o JOIN catalog_order_episodes e ON e.show_key=o.show_key AND e.provider=o.provider AND e.order_kind=o.order_kind
+ FROM chosen_orders o CROSS JOIN catalog_order_episodes e ON e.show_key=o.show_key AND e.provider=o.provider AND e.order_kind=o.order_kind
  JOIN catalog_order_seasons s ON s.show_key=e.show_key AND s.provider=e.provider AND s.order_kind=e.order_kind AND s.season=e.season
  JOIN catalog_titles t ON t.key=e.episode_key
  LEFT JOIN catalog_title_overrides d ON d.key=e.episode_key AND d.field='releaseDate'
@@ -51,7 +51,7 @@ func episodeScope(shows []core.RatingKey, chosen map[core.RatingKey]showOrder) (
  SELECT e.key,e.show_key,e.season,CASE WHEN o.uses_layout=1 THEN ` + canonicalSpecialNumber + ` ELSE e.episode END,
  COALESCE(NULLIF(s.season_key,0),3000000000000000+e.show_tmdb*10000+e.season),
  e.released_ts,'',0
- FROM chosen_orders o JOIN catalog_titles e ON e.show_key=o.show_key AND e.type='episode' AND e.key<5000000000000000
+ FROM chosen_orders o CROSS JOIN catalog_titles e ON e.show_key=o.show_key AND e.type='episode' AND e.key<5000000000000000
  LEFT JOIN catalog_order_seasons s ON o.uses_layout=1 AND s.show_key=o.show_key AND s.provider=o.provider AND s.order_kind=o.order_kind AND s.season=0
  WHERE o.uses_layout=0 OR (o.provider<>'tmdb' AND e.season=0
  AND NOT EXISTS (SELECT 1 FROM catalog_order_episodes m WHERE m.show_key=o.show_key AND m.provider=o.provider AND m.order_kind=o.order_kind

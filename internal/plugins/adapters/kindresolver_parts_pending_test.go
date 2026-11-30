@@ -555,13 +555,16 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 		t.Fatalf("successful play missing its winner trace: %+v, %v", entry, err)
 	}
 
-	// 3. A speculative detail warm (KindVersions with SpeculativeIndexerWork)
-	// returning 0 sources must NOT persist a 60s negative cache row that blocks
-	// a subsequent explicit Play.
+	// 3. A cache-only detail read must not call a source-searching plugin on a
+	// cold item. The plugin could store an album-wide miss in its own KV.
 	mode.Store(2)
 	specCtx := core.WithIndexerPurpose(ctx, core.IndexerPurposeDetail)
+	beforeDetail := resolveHits.Load()
 	if _, err := kr.KindVersions(specCtx, viewer, specItem.Key, nil, true); err != nil {
 		t.Fatalf("speculative KindVersions: %v", err)
+	}
+	if got := resolveHits.Load() - beforeDetail; got != 0 {
+		t.Fatalf("cold cache-only detail made %d resolver calls, want 0", got)
 	}
 	if _, ok, rerr := h.items.GetPartResolution(ctx, specItem.Ref, nil); ok || rerr != nil {
 		t.Fatalf("speculative detail miss persisted negative cache: ok=%v err=%v", ok, rerr)
@@ -573,6 +576,13 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 		t.Fatalf("explicit Play after speculative miss: %v", err)
 	}
 	_ = media2.Closer.Close()
+	versions, err := kr.KindVersions(specCtx, viewer, specItem.Key, nil, true)
+	if err != nil || len(versions) != 2 {
+		t.Fatalf("warm cache-only detail returned %d versions, err = %v", len(versions), err)
+	}
+	if got := resolveHits.Load() - beforeDetail; got != 1 {
+		t.Fatalf("detail, Play, then detail made %d resolver calls, want 1", got)
+	}
 
 	// 4. A terminal empty track reply is unavailable for this open. The
 	// next explicit play can immediately resolve a source.

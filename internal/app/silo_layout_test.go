@@ -21,6 +21,11 @@ func TestSiloRowVisibilityRoundTrip(t *testing.T) {
 	a := setupTestApp(t, true)
 	ctx := t.Context()
 	viewer, other := &core.User{ID: 701}, &core.User{ID: 702}
+	for _, user := range []*core.User{viewer, other} {
+		if err := a.personalize.Rebuild(ctx, user); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// The automatic Recently Added shelf needs at least three titles with
 	// enough votes to pass feed curation before visibility can be tested.
 	titles := []core.Title{

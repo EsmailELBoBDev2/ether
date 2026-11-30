@@ -230,6 +230,8 @@ type App struct {
 	catalog           *catalog.Catalog
 	catalogJobs       context.Context
 	metadataSources   *core.MetadataSources
+
+	catalogStatusSnapshot atomic.Pointer[catalog.Stats]
 	// titleRefresh serves app "Refresh metadata" requests (title_refresh.go).
 	titleRefresh     *titleRefresher
 	titleRefreshOnce sync.Once

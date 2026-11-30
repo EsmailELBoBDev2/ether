@@ -182,13 +182,7 @@ func (a *App) buildAdmin() http.Handler {
 			}
 			return r
 		},
-		CatalogStatus: func(ctx context.Context) any {
-			s, err := a.catalog.Stats(ctx)
-			if err != nil {
-				return map[string]string{"error": err.Error()}
-			}
-			return s
-		},
+		CatalogStatus:      a.catalogStatus,
 		PauseTierMigration: a.catalog.SetTierMigrationPaused,
 		StartCatalogSync: func(ctx context.Context) error {
 			return a.catalog.StartFullSync(ctx, a.catalogJobs)
@@ -364,6 +358,7 @@ func (a *App) buildAdmin() http.Handler {
 			})
 		}
 	}
+	a.startCatalogStatus()
 	return catalogueDeadline("console", sourceOwnerContext(h))
 }
 

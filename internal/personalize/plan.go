@@ -47,6 +47,9 @@ type rule struct {
 	audience core.Audience
 	// Name is the owner's row title ("" = the source's own).
 	Name string
+	// libraryName is the library of one row of a per-library fan-out,
+	// filled into Name's "{library}".
+	libraryName string
 	// Derived rows are built for the page (parameters or libraries the
 	// engine's own row doesn't have); bound by row id only.
 	Derived bool
@@ -339,6 +342,7 @@ func (pl *pagePlan) matchBase(row core.HomeRow) *rule {
 		}
 		r := *base
 		r.Row, r.Library = key, lib
+		r.libraryName = pl.libraries[lib].Name
 		if r.Slot > 0 {
 			// The libraries of a pinned fan-out sit together from its slot.
 			r.Slot += pl.libraryIndex(base.row, lib)

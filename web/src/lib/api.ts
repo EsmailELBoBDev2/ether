@@ -455,6 +455,8 @@ export const api = {
   testProviderSpeed: (kind: "usenet" | "debrid", id: string, signal?: AbortSignal) =>
     post<ProviderSpeedResult>(`/test/${kind}/${encodeURIComponent(id)}/speed`, {}, signal),
   testUsenet: (p: UsenetProvider) => post<TestResult>("/test/usenet", p),
+  setupPreset: (id: string) =>
+    apiFetch<{ name: string; url: string }>(`/setup/presets/${encodeURIComponent(id)}`),
   testIndexer: (ix: Indexer) => post<TestResult>("/test/indexer", ix),
   previewIndexer: (req: IndexerPreviewRequest) => post<RequestPreview>("/indexer/preview", req),
   testIndexerIdentity: (indexerId: string, rules?: IdentityRule[]) =>
@@ -822,6 +824,7 @@ export function newId(prefix: string): string {
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 401) return t("Your session has expired. Sign in again.");
+    if (err.code === "operator_policy") return t("Disabled by operator policy");
     if (err.code === "plex_required")
       return t("Create an owner account, or connect Plex, before finishing.");
     return err.message;

@@ -1,3 +1,4 @@
+import { useAppOptional } from "../../app-context";
 import { RuntimeLimitsEditor } from "./RuntimeLimitsEditor";
 import {
   Badge,
@@ -41,6 +42,7 @@ type TabKey = "installed" | "marketplace" | "settings";
 /** Installed plugins, the marketplace and imports, on the real plugin API. */
 export default function Plugins() {
   const navigate = useNavigate();
+  const marketplace = useAppOptional()?.boot.capabilities?.["plugins.marketplace"] !== false;
   const { locale } = useLocale();
   const [plugins, setPlugins] = useState<PluginSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -99,10 +101,10 @@ export default function Plugins() {
         label: t("Installed"),
         count: plugins.length > 0 ? plugins.length : undefined,
       },
-      { key: "marketplace", label: t("Marketplace") },
+      ...(marketplace ? [{ key: "marketplace" as const, label: t("Marketplace") }] : []),
       { key: "settings", label: t("Settings") },
     ],
-    [plugins.length, locale],
+    [plugins.length, locale, marketplace],
   );
   const active = useRouteTab(tabs, "installed");
 
@@ -170,13 +172,15 @@ export default function Plugins() {
               )}
               action={
                 <div className="flex flex-wrap justify-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => navigate("/plugins/marketplace")}
-                  >
-                    {t("Open the marketplace")}
-                  </Button>
+                  {marketplace && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => navigate("/plugins/marketplace")}
+                    >
+                      {t("Open the marketplace")}
+                    </Button>
+                  )}
                   <Link to="/plugins/studio" className={buttonVariants({ size: "sm" })}>
                     <Sparkles size={14} /> {t("Build a plugin")}
                   </Link>

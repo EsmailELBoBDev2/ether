@@ -1,3 +1,4 @@
+import { useAppOptional } from "../../app-context";
 import {
   Alert,
   AlertDescription,
@@ -84,6 +85,7 @@ function group(id: string) {
  * every app uses to reach this server from outside.
  */
 export function AwayFromHome() {
+  const proxyLocked = useAppOptional()?.boot.locked?.includes("server.trustedProxyCIDRs");
   const config = useAsync(() => api.getConfig(), []);
   const address = group("address");
   const proxy = group("proxy");
@@ -230,7 +232,7 @@ export function AwayFromHome() {
                       { address: p.address },
                     )}
               </p>
-              {proxyEnvironment ? null : (
+              {proxyEnvironment || proxyLocked ? null : (
                 <Button
                   type="button"
                   size="sm"

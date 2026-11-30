@@ -759,11 +759,13 @@ function StatusIndicator({
 export function AppOverviewRow({
   info,
   busy,
+  fixed,
   disabled,
   onToggle,
 }: {
   info: HubFrontendInfo;
   busy: boolean;
+  fixed?: boolean;
   disabled: boolean;
   onToggle: (enabled: boolean) => void;
 }) {
@@ -821,7 +823,8 @@ export function AppOverviewRow({
           <Switch
             aria-label={t("{app} enabled", { app: name })}
             checked={info.enabled}
-            disabled={busy || disabled}
+            disabled={busy || disabled || fixed}
+            title={fixed ? t("Fixed by operator policy") : undefined}
             onChange={(e) => onToggle(e.currentTarget.checked)}
           />
           <ChevronRight

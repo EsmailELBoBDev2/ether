@@ -1,3 +1,4 @@
+import { useAppOptional } from "../../app-context";
 import { Badge } from "@braedonsaunders/appkit-ui";
 import { Tv } from "lucide-react";
 import { useState } from "react";
@@ -45,6 +46,9 @@ export function MetadataCatalogue({
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const provider = builtinMetadataSources[source];
+  const policyLocks = useAppOptional()?.boot.locked;
+  const keyFixed = policyLocks?.includes(`catalog.${provider.key}`);
+  const switchFixed = source === "tvdb" ? keyFixed : policyLocks?.includes("catalog.tmdbDisabled");
   const ready = bundled || fromEnvironment || secretConfigured(storedKey);
   const allowEmptyTest = (bundled && enabled) || fromEnvironment;
   const busy = saving || test.status === "running";
@@ -119,7 +123,7 @@ export function MetadataCatalogue({
         description={provider.description()}
         enabled={enabled}
         onToggle={(next) => void toggle(next)}
-        disabled={locked || (source === "tvdb" && fromEnvironment)}
+        disabled={locked || switchFixed || (source === "tvdb" && fromEnvironment)}
         busy={busy}
         status={
           <Badge variant={enabled ? (ready ? "success" : "warning") : "secondary"}>
@@ -157,6 +161,8 @@ export function MetadataCatalogue({
               disabled={busy}
               saveDisabled={
                 locked ||
+                keyFixed ||
+                (!enabled && switchFixed) ||
                 fromEnvironment ||
                 (enabled ? key.trim() === storedKey : !bundled && !key.trim())
               }
@@ -173,6 +179,8 @@ export function MetadataCatalogue({
                 { name: provider.environment },
               )}
             </p>
+          ) : keyFixed ? (
+            <p className="mb-3 text-sm text-fg-muted">{t("Fixed by operator policy")}</p>
           ) : bundled ? (
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <Badge variant="secondary">{t("Built in")}</Badge>
@@ -185,7 +193,7 @@ export function MetadataCatalogue({
             value={key}
             test={test}
             disabled={locked || saving}
-            readOnly={fromEnvironment}
+            readOnly={fromEnvironment || keyFixed}
             allowEmptyTest={allowEmptyTest}
             onChange={(value) => {
               setKey(value);

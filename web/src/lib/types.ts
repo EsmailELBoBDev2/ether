@@ -838,6 +838,10 @@ export interface SetupStatus {
   cacheVolume?: string;
 }
 export interface Bootstrap {
+  capabilities?: Record<string, boolean>;
+  locked?: string[];
+  setupPresets?: string[] | null;
+  debridKinds?: string[] | null;
   ok: boolean;
   version: string;
   setupComplete: boolean;

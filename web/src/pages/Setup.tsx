@@ -430,6 +430,12 @@ export default function Setup() {
   const resumePending = useRef(params.get("resume") === "1");
   const [finishReview, setFinishReview] = useState(false);
   const app = useAppOptional();
+  const capabilities = app?.boot.capabilities;
+  const allowsPersistentCache =
+    capabilities?.["cache.persistent"] !== false &&
+    !app?.boot.locked?.some((path) => path.startsWith("cache."));
+  const presets = app?.boot.setupPresets;
+  const locked = app?.boot.locked;
   const [cfg, setCfg] = useState<EtherConfig | null>(null);
   const [languageChoice, setLanguageChoice] = useState<HouseholdLanguage | null>(null);
   const languageBaseline = useRef<HouseholdLanguage | null>(null);
@@ -443,7 +449,9 @@ export default function Setup() {
     sessionStorage.setItem(DEFERRED_KEY, JSON.stringify(next));
     setDeferred(next);
   };
-  const [apps, setApps] = useState<SetupApp[]>(() => appCatalog(null));
+  const [apps, setApps] = useState<SetupApp[]>(() =>
+    appCatalog(null).filter((item) => capabilities?.[`frontend:${item.id}`] !== false),
+  );
   const [frontends, setFrontends] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
@@ -532,7 +540,9 @@ export default function Setup() {
       apiFetch<Partial<StreamRules>>("/stream-preferences/0").catch(() => ({})),
     ])
       .then(([c, status, list, rules]) => {
-        const catalog = appCatalog(list);
+        const catalog = appCatalog(list).filter(
+          (item) => capabilities?.[`frontend:${item.id}`] !== false,
+        );
         setApps(catalog);
         setFrontends(
           selectionFrom(
@@ -616,7 +626,9 @@ export default function Setup() {
   }, []);
   const plexSelected = Boolean(frontends.plex);
   const showLocalOwner = !plexSelected || plexLater;
-  const steps = wizardSteps(plexSelected && !plexLater);
+  const steps = wizardSteps(plexSelected && !plexLater).filter(
+    (item) => allowsPersistentCache || item.id !== "cache",
+  );
   const stepId = steps[step]?.id ?? "apps";
   const activeStepTitle =
     !cfg || cacheRestartRequired || finished || finishReview ? null : steps[step]?.title;
@@ -1250,7 +1262,7 @@ export default function Setup() {
                 description={item.description}
                 logo={setupAppLogo(item.id)}
                 enabled={Boolean(frontends[item.id])}
-                disabled={saving}
+                disabled={saving || locked?.includes(`frontends.${item.id}.enabled`)}
                 busy={saving}
                 onToggle={(enabled) => setFrontends({ ...frontends, [item.id]: enabled })}
               />
@@ -1658,47 +1670,58 @@ export default function Setup() {
               <Plus size={15} /> {t("Add provider")}
             </Button>
           </SourceChoice>
-          <SourceChoice
-            pressed={
-              readyMade ||
-              indexers.some((item) => isStremio(item) && item.url.trim() === TORRENTIO_URL)
-            }
-            logo={<StremioMark />}
-            title="Torrentio"
-            line={t("finds releases; needs debrid to play")}
-            detail={t(
-              "Lookups go to torrentio.strem.fun. Prefer your own? Use Torznab (Prowlarr, Jackett, Zilean).",
-            )}
-            note={
-              readyMade ||
-              indexers.some((item) => isStremio(item) && item.url.trim() === TORRENTIO_URL)
-                ? t("Added. You'll test it on the next step.")
-                : undefined
-            }
-            onClick={() => {
-              const chosen = indexers.some(
-                (item) => isStremio(item) && item.url.trim() === TORRENTIO_URL,
-              );
-              if (readyMade || chosen) {
-                const removed = indexers.filter(
+          {(!presets || presets.includes("torrentio")) && (
+            <SourceChoice
+              pressed={
+                readyMade ||
+                indexers.some((item) => isStremio(item) && item.url.trim() === TORRENTIO_URL)
+              }
+              logo={<StremioMark />}
+              title="Torrentio"
+              line={t("finds releases; needs debrid to play")}
+              detail={t(
+                "Lookups go to torrentio.strem.fun. Prefer your own? Use Torznab (Prowlarr, Jackett, Zilean).",
+              )}
+              note={
+                readyMade ||
+                indexers.some((item) => isStremio(item) && item.url.trim() === TORRENTIO_URL)
+                  ? t("Added. You'll test it on the next step.")
+                  : undefined
+              }
+              onClick={async () => {
+                const chosen = indexers.some(
                   (item) => isStremio(item) && item.url.trim() === TORRENTIO_URL,
                 );
-                setIndexers(indexers.filter((item) => !removed.some((row) => row.id === item.id)));
-                setIndexerTests((current) => {
-                  const nextTests = { ...current };
-                  for (const row of removed) delete nextTests[row.id];
-                  return nextTests;
-                });
-                setReadyMade(false);
-                return;
-              }
-              const row = { ...blankIndexer("stremio"), name: "Torrentio", url: TORRENTIO_URL };
-              const rest = indexers.filter((item) => !(isStremio(item) && !item.url.trim()));
-              setIndexers([...rest, row]);
-              setReadyMade(true);
-              void runTest("indexer", row.id, () => api.testIndexer(normalizedIndexer(row)));
-            }}
-          />
+                if (readyMade || chosen) {
+                  const removed = indexers.filter(
+                    (item) => isStremio(item) && item.url.trim() === TORRENTIO_URL,
+                  );
+                  setIndexers(
+                    indexers.filter((item) => !removed.some((row) => row.id === item.id)),
+                  );
+                  setIndexerTests((current) => {
+                    const nextTests = { ...current };
+                    for (const row of removed) delete nextTests[row.id];
+                    return nextTests;
+                  });
+                  setReadyMade(false);
+                  return;
+                }
+                let preset: Awaited<ReturnType<typeof api.setupPreset>>;
+                try {
+                  preset = await api.setupPreset("torrentio");
+                } catch (error) {
+                  setError(error);
+                  return;
+                }
+                const row = { ...blankIndexer("stremio"), ...preset };
+                const rest = indexers.filter((item) => !(isStremio(item) && !item.url.trim()));
+                setIndexers([...rest, row]);
+                setReadyMade(true);
+                void runTest("indexer", row.id, () => api.testIndexer(normalizedIndexer(row)));
+              }}
+            />
+          )}
         </div>
       ) : null}
 

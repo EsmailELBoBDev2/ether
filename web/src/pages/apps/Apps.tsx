@@ -711,7 +711,7 @@ function ProtocolSettings({
   serverPort: number;
   serverName: string;
   toggleBusy: boolean;
-  onToggle: (enabled: boolean) => void;
+  onToggle?: (enabled: boolean) => void;
   onReloadFrontends: () => Promise<unknown>;
 }) {
   const state = useAsync(() => apiFetch<Settings>(`/frontends/${id}/settings`), [id]);
@@ -1370,6 +1370,7 @@ export default function Apps() {
                     key={info.descriptor.id}
                     info={info}
                     busy={busy === info.descriptor.id}
+                    fixed={boot.locked?.includes(`frontends.${info.descriptor.id}.enabled`)}
                     disabled={busy != null && busy !== info.descriptor.id}
                     onToggle={(enabled) => void toggle(info, enabled)}
                   />
@@ -1385,7 +1386,11 @@ export default function Apps() {
           section={routeSection}
           info={plexInfo}
           busy={busy === "plex"}
-          onToggle={plexInfo ? (enabled) => void toggle(plexInfo, enabled) : undefined}
+          onToggle={
+            plexInfo && !boot.locked?.includes("frontends.plex.enabled")
+              ? (enabled) => void toggle(plexInfo, enabled)
+              : undefined
+          }
           onReloadFrontends={() => state.reload()}
         />
       )}
@@ -1408,7 +1413,11 @@ export default function Apps() {
                 serverPort={serverPort}
                 serverName={serverName}
                 toggleBusy={busy === info.descriptor.id}
-                onToggle={(enabled) => void toggle(info, enabled)}
+                onToggle={
+                  boot.locked?.includes(`frontends.${info.descriptor.id}.enabled`)
+                    ? undefined
+                    : (enabled) => void toggle(info, enabled)
+                }
                 onReloadFrontends={() => state.reload()}
               />
             </div>

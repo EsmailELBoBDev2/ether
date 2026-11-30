@@ -1,3 +1,4 @@
+import { useAppOptional } from "../../app-context";
 import { useState } from "react";
 import { MetadataKeyFields } from "../../components/MetadataKeyFields";
 import type { TestState } from "../../components/fields";
@@ -130,6 +131,7 @@ export function TmdbCatalogueSettings({
   active: boolean;
   configured: boolean;
 }) {
+  const keyFixed = useAppOptional()?.boot.locked?.includes("catalog.tmdbKey");
   const jobs = useAsync(
     async (signal) => {
       if (!active) return undefined;
@@ -167,6 +169,8 @@ export function TmdbCatalogueSettings({
               { name: builtinMetadataSources.tmdb.environment },
             )}
           </p>
+        ) : keyFixed ? (
+          <p className="text-sm text-fg-muted">{t("Fixed by operator policy")}</p>
         ) : bundled ? (
           <p className="text-sm text-fg-muted">{t("Built in")}</p>
         ) : null}
@@ -183,7 +187,7 @@ export function TmdbCatalogueSettings({
           value={key}
           test={test}
           disabled={disabled}
-          readOnly={fromEnvironment}
+          readOnly={fromEnvironment || keyFixed}
           allowEmptyTest={bundled || fromEnvironment}
           onChange={(value) => {
             setTest({ status: "idle" });

@@ -69,7 +69,8 @@ export default function Playback() {
   // both, so an unsaved change survives a look at the tool.
   const subtitlesPart = tab === "subtitles" && section === "timing" ? "timing" : "settings";
   const { locale } = useLocale();
-  const { dashboard } = useApp();
+  const { boot, dashboard } = useApp();
+  const externalCommands = boot.capabilities?.["external-commands"] !== false;
   const hw = useHardwareStatus(tab === "transcoding");
   const hwData = hw.data ?? (dashboard?.sections?.hwaccel as Hardware | undefined) ?? null;
   const showVaapi = canUseVaapi(hwData);
@@ -124,7 +125,7 @@ export default function Playback() {
         configKey="extras"
         groups={S.EXTRAS}
         label={t("Trailers")}
-        before={(draft) => <TrailerStatus draft={draft} />}
+        before={(draft) => externalCommands && <TrailerStatus draft={draft} />}
       />
       {tab === "prerolls" ? <Prerolls /> : null}
       <SkipButtons hidden={tab !== "extras"} />

@@ -4676,6 +4676,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
             ? { endpoints: opts.envMetadataEndpoints }
             : {}),
         });
+      case "GET /setup/presets/torrentio":
+        return json({ name: "Torrentio", url: "https://torrentio.strem.fun/manifest.json" });
       case "GET /setup/status": {
         const steps = setupSteps();
         return json({

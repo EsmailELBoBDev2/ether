@@ -284,10 +284,10 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 				remoteVisible[item.Key] = item
 			}
 			filtered := items[:0]
-			f := c.visibilityFor(ctx)
-			for _, item := range items {
+			mask := c.searchVisibilityMask(ctx, c.visibilityFor(ctx), items, localKeys)
+			for i, item := range items {
 				if localKeys[item.Key] {
-					if c.visibleFor(ctx, f, &item) {
+					if mask[i/64]&(1<<(i%64)) != 0 {
 						filtered = append(filtered, item)
 					}
 				} else if visible, ok := remoteVisible[item.Key]; ok {

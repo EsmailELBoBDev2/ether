@@ -74,7 +74,7 @@ func TestCalendarV2WireAndMissingRouteProblem(t *testing.T) {
 		{week, "", "header.x-profile-id", 422},
 		{week, "8", "Unauthorized", 401},
 		{"/api/v2/calendar?start=2026-11-01&end=2026-12-02", "7", "the window cannot exceed 31 days", 422},
-		{"/silo/api/v2/home/layout", "7", "problems/not_found", 404},
+		{"/silo/api/v2/unsupported-feature", "7", "problems/not_found", 404},
 		{"/api/v2/system/info", "", `"server_version":"0.3.29"`, 200},
 	} {
 		res := call(tt.path, tt.profile)

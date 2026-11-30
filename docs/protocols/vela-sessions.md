@@ -41,6 +41,8 @@ measured active download rate for playback media in bits per second. Omit
 the field until there is a fresh measurement. A supplied value must be a
 finite number greater than zero and at most 10,000,000,000. Use bytes read
 while downloading to calculate the rate, excluding idle player time.
+Ether discards invalid optional observation fields and still accepts current,
+valid progress and state. Discarded measurements do not update delivery estimates.
 
 Ether keeps at most five recent samples per viewer, device, and client
 address on the serving node. It takes at most one sample every two seconds

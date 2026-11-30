@@ -629,6 +629,10 @@ type Host struct {
 	// mounts: a completed download must survive restarts. Empty disables
 	// runtime client downloads.
 	ClientsDir string
+	// ClientsDirReadOnly is true when ClientsDir comes from a read-only
+	// environment directory (ETHER_CLIENTS_DIR) and runtime downloads must be
+	// disabled.
+	ClientsDirReadOnly bool
 	// PersonalHomes keeps the last personalized library list so the first
 	// UserViews after a restart can include it. Nil keeps that list in memory.
 	PersonalHomes PersonalHomeStore

@@ -302,6 +302,12 @@ func (s *appStatusService) Health(ctx context.Context) ([]builtin.HealthCheck, e
 		out = append(out, builtin.HealthCheck{Name: "Transcoder", Status: st, Detail: det})
 	}
 
+	if cs := s.a.clientsStatusValue(); cs.ReadOnly {
+		if summary := missingClientsSummary(cs); summary != "" {
+			out = append(out, builtin.HealthCheck{Name: "Web clients", Status: "attention", Detail: summary})
+		}
+	}
+
 	return out, nil
 }
 

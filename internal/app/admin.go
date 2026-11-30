@@ -246,6 +246,7 @@ func (a *App) buildAdmin() http.Handler {
 			"upload-budget": a.uploadBudgetStatus,
 			"updates":       a.updateStatus,
 			"storage":       a.storageStatus,
+			"clients":       a.clientsStatus,
 		},
 		ResolverTraces:  func(context.Context) (any, error) { return a.resolver.Traces(), nil },
 		Users:           a.users,

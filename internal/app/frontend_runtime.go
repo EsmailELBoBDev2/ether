@@ -464,7 +464,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 				return ""
 			}
 			return a.cfg.Read().Catalog.Region
-		}, AudioOrder: trackprefs.AudioOrder, PickAudio: experiencepkg.PickAudio, PersonalHomes: a.personalHomeDisk(), CacheDir: a.frontendCacheDir(id), ClientsDir: a.frontendClientsDir()}
+		}, AudioOrder: trackprefs.AudioOrder, PickAudio: experiencepkg.PickAudio, PersonalHomes: a.personalHomeDisk(), CacheDir: a.frontendCacheDir(id), ClientsDir: a.frontendClientsDir(), ClientsDirReadOnly: a.clientsDirReadOnly()}
 	})
 	r.control = newFrontendControl(r.registry, a.cfg)
 	r.control.db = a.db
@@ -934,10 +934,7 @@ func (a *App) frontendCacheDir(id frontend.Protocol) string {
 // apps load from /web). It must survive restarts, unlike the node-local
 // frontend cache, so a completed download is reused forever.
 func (a *App) frontendClientsDir() string {
-	if a == nil || a.opts.DataDir == "" {
-		return ""
-	}
-	return filepath.Join(a.opts.DataDir, "clients")
+	return a.clientsDirInfo().Dir
 }
 
 // backgroundBusy counts work mounted frontends run behind their

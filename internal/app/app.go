@@ -317,6 +317,8 @@ type App struct {
 	safety            *safety.Service
 	updates           *updateState
 	frontends         *frontendRuntime
+	clientsDirOnce    sync.Once
+	clientsDir        config.ClientsDirInfo
 	velaOnce          sync.Once
 	velaDist          *veladist.Manager
 	velaSkinsOnce     sync.Once
@@ -477,6 +479,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	}
 	warnInvalidEnvTrustedProxies(a.log)
 	warnInvalidEnvMetadataEndpoints(a.log)
+	a.logClientsDirStatus()
 	// ETHER_PORT sets the HTTP port before the UI is reachable, e.g. to run
 	// next to a Plex Media Server already using 32400 with host networking.
 	// It is saved, so plex.tv, LAN discovery and port mapping all agree.

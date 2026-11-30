@@ -218,6 +218,7 @@ app/playback_policy.go playbackPolicyHandler GET /prowlarr | read
 app/plugins.go mountPlugins pattern "GET " + remote.TunnelPath | protocol
 app/plugins.go mountPlugins pattern remote.HostPath | protocol
 app/plugins.go mountPlugins pattern remote.PairExchangePath | protocol
+app/plugins.go mountPlugins pattern remote.TunnelPath | protocol
 app/plugins.go pluginHandlers mount "plugin-tests" | mount
 app/plugins.go pluginHandlers mount "plugins" | mount
 app/plugins.go publicExtensionHandlers mount "addon-relay" | mount

@@ -789,9 +789,9 @@ func (a *App) mountPlugins(mux *http.ServeMux) {
 		deny := func(w http.ResponseWriter, _ *http.Request) {
 			operatorpolicy.DenyHTTP(w, err.Error())
 		}
-		for _, path := range []string{remote.TunnelPath, remote.HostPath, remote.PairExchangePath} {
-			mux.HandleFunc(path, deny)
-		}
+		mux.HandleFunc(remote.TunnelPath, deny)
+		mux.HandleFunc(remote.HostPath, deny)
+		mux.HandleFunc(remote.PairExchangePath, deny)
 		return
 	}
 	if a.pluginsRT == nil {

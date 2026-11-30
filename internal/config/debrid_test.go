@@ -51,6 +51,20 @@ func TestDebridDefaultsAndSealedKeys(t *testing.T) {
 	}
 }
 
+func TestDebridProblemsUseEffectiveManagedAddress(t *testing.T) {
+	t.Setenv(DebridDefaultURLsEnv, "debridge=https://operator.example")
+	t.Setenv(DebridDefaultURLsLockedEnv, "true")
+	d := Debrid{Providers: []DebridProvider{
+		{Kind: DebridDebridge, APIKey: "token", Enabled: true},
+		{Kind: DebridDebridge, APIKey: "token", BaseURL: "stale address", Enabled: true},
+		{Kind: DebridDebridge, Enabled: true},
+	}}
+	problems := d.ProviderProblems()
+	if len(problems) != 1 || problems[0].Field != "debrid.providers[2].apiKey" {
+		t.Fatalf("provider problems = %+v, want only the missing owner token", problems)
+	}
+}
+
 func TestLockedDebridDefaultProtectsStoredAddress(t *testing.T) {
 	const saved = "https://original.example"
 	dir := t.TempDir()

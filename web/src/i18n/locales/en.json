@@ -2769,6 +2769,7 @@
   "m_07fecb1c63c491": "A secure connection to the provider could not be established.",
   "m_07ff8fde81ff34": "Transcoding node",
   "m_07ffab7b91572c": "Leave empty to use the plex.direct certificate Ether manages.",
+  "m_080031c881375d": "Release paused transcodes after",
   "m_0803e52ddc1924": "Digital",
   "m_0804e59571e113": "Xtream Codes login",
   "m_0804fac6c882d4": "Refresh weekly",
@@ -3143,6 +3144,7 @@
   "m_090b6aa4b7d823": "Look up intro and credits markers",
   "m_090b6d2f2c01df": "Contains",
   "m_090bf38df1b44d": "the video format ({format})",
+  "m_090ca5a62635a1": "Minutes before a paused video stream frees its encoder. The player can resume from the same place when an encoder is available. 0 uses 15 minutes.",
   "m_090cd3d83f5175": "Open a page",
   "m_090d0c4f6429bd": "Lengthen scene",
   "m_090d73faa01327": "{used} retained",
@@ -10624,6 +10626,7 @@
   "m_1e57c9d5e5e2c2": "I don't know which device",
   "m_1e584df07073ac": "Stream stability",
   "m_1e5b8c1f76f17a": "Name folder posters {id}.jpg or Title (Year)/poster.jpg.",
+  "m_1e5cbdd416dac8": "Paused (resources released)",
   "m_1e5ea221a674fc": "Search with AI",
   "m_1e5fdd04cb32af": {
     "one": "{count} catalogue",

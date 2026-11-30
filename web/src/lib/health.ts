@@ -483,7 +483,6 @@ function yearCorrectionDetail(v: unknown): string {
 export type TierMigration = {
   state?: string;
   paused?: boolean;
-  resourcesReleased?: boolean;
   remove?: number;
   removed?: number;
   finishedAt?: string;
@@ -1143,6 +1142,8 @@ export interface NowPlaying {
   viewerState?: string;
   /** True only when the client explicitly reported paused. */
   paused?: boolean;
+  /** True when a long pause released conversion resources. */
+  resourcesReleased?: boolean;
   /** Viewer-experience accounting on the live session, when playback was requested. */
   startMs?: number | null;
   bufferEvents?: number | null;

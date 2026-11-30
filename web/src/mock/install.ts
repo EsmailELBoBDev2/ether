@@ -45,6 +45,7 @@ export function installMockBackend(): void {
     householdAudio: true,
     liveProviderDemo: params.get("sessions") === "live",
     remoteBudgetDemo: params.get("sessions") !== "single",
+    pausedSessionDemo: params.get("sessions") === "paused",
     cluster,
     startup: params.get("startup") ?? undefined,
     viewers: Number(params.get("viewers") ?? 0),

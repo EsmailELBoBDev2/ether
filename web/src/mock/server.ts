@@ -175,6 +175,7 @@ export interface FakeOptions {
   householdAudio?: boolean;
   /** Include a remote stream capped by the shared upload budget (browser mock preview). */
   remoteBudgetDemo?: boolean;
+  pausedSessionDemo?: boolean;
   liveProviderDemo?: boolean;
   /** Seed pre-rolls, their recent plays and a video still converting. */
   prerolls?: boolean;
@@ -2028,8 +2029,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
                   remote: false,
                 },
                 ip: "192.168.1.42",
-                Decision: "directplay",
-                decisionVideoCopy: true,
+                Decision: opts.pausedSessionDemo ? "transcode" : "directplay",
+                decisionVideoCopy: !opts.pausedSessionDemo,
+                ...(opts.pausedSessionDemo ? { paused: true, encoder: { phase: "released" } } : {}),
                 decisionAudioCopy: true,
                 bitrateKbps: 6540,
                 sourceVideo: "H.264 1080p SDR",

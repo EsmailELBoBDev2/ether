@@ -15,8 +15,9 @@ import (
 // discFolder indexes a release's members by logical disc path. Opening a
 // member defers planning its bytes until the engine needs that member.
 type discFolder struct {
-	names []string
-	open  func(context.Context, string) (*plan, error)
+	names   []string
+	display map[string]string
+	open    func(context.Context, string) (*plan, error)
 }
 
 var dvdFolderFile = regexp.MustCompile(`^(?:VIDEO_TS|VTS_[0-9]{2}_[0-9])\.(?:IFO|VOB|BUP)$`)
@@ -57,7 +58,7 @@ func (b *builder) attachPostedDisc(ctx context.Context, p *plan) {
 		return
 	}
 	r, engine, priority, fetch := b.rel, b.e, b.prio, b.fo
-	folder := &discFolder{names: make([]string, 0, len(members))}
+	folder := &discFolder{names: make([]string, 0, len(members)), display: make(map[string]string, len(members))}
 	folder.open = func(ctx context.Context, name string) (*plan, error) {
 		pf := members[name]
 		if pf == nil {
@@ -69,8 +70,15 @@ func (b *builder) attachPostedDisc(ctx context.Context, p *plan) {
 		b := builder{rel: r, e: engine, prio: priority, fo: fetch}
 		return b.planPlainRaw(ctx, pf)
 	}
-	for name := range members {
+	for name, member := range members {
 		folder.names = append(folder.names, name)
+		display := strings.Split(strings.ReplaceAll(b.rel.stableFileName(member), "\\", "/"), "/")
+		depth := strings.Count(name, "/") + 1
+		if len(display) >= depth {
+			folder.display[name] = strings.Join(display[len(display)-depth:], "/")
+		} else {
+			folder.display[name] = "VIDEO_TS/" + display[len(display)-1]
+		}
 	}
 	if members["VIDEO_TS/VIDEO_TS.IFO"] != nil && strings.HasPrefix(selected, "VIDEO_TS/") {
 		p.disc = &disc{folder: folder, an: &iso.Analysis{Menus: iso.Menus{Format: "dvd", FirstPlay: discapi.DVD, TopMenu: discapi.DVD}}}

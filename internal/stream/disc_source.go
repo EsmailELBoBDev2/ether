@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -124,6 +125,54 @@ func (d *discImage) Open(ctx context.Context, name string) (discapi.File, error)
 	return newDiscFile(reader, f.Base(), f.Size), nil
 }
 
+func (d *discImage) ReadDir(ctx context.Context, name string) ([]fs.DirEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if name == "" {
+		name = "."
+	}
+	if !fs.ValidPath(name) {
+		return nil, fs.ErrNotExist
+	}
+	prefix := ""
+	if name != "." {
+		prefix = strings.ToUpper(name) + "/"
+	}
+	depth := strings.Count(prefix, "/")
+	children := make(map[string]discFileInfo)
+	add := func(key, original string, size int64) {
+		rest, ok := strings.CutPrefix(key, prefix)
+		if !ok || rest == "" {
+			return
+		}
+		child, _, directory := strings.Cut(rest, "/")
+		childName := strings.Split(original, "/")[depth]
+		if directory {
+			size = 0
+		}
+		children[child] = discFileInfo{name: childName, size: size, directory: directory}
+	}
+	if d.d.folder != nil {
+		for _, file := range d.d.folder.names {
+			add(file, d.d.folder.display[file], 0)
+		}
+	} else {
+		for _, file := range d.d.an.Files {
+			add(strings.ToUpper(file.Path), file.Path, file.Size)
+		}
+	}
+	if len(children) == 0 && name != "." {
+		return nil, fs.ErrNotExist
+	}
+	out := make([]fs.DirEntry, 0, len(children))
+	for _, entry := range children {
+		out = append(out, fs.FileInfoToDirEntry(entry))
+	}
+	slices.SortFunc(out, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return out, nil
+}
+
 func (d *discImage) member(ctx context.Context, name string) (iso.File, *plan, error) {
 	if folder := d.d.folder; folder != nil {
 		p, err := folder.open(ctx, name)
@@ -155,22 +204,28 @@ type discFile struct {
 }
 
 func newDiscFile(r io.ReaderAt, name string, size int64) *discFile {
-	return &discFile{SectionReader: io.NewSectionReader(r, 0, size), info: discFileInfo{name, size}}
+	return &discFile{SectionReader: io.NewSectionReader(r, 0, size), info: discFileInfo{name: name, size: size}}
 }
 
 func (f *discFile) Stat() (fs.FileInfo, error) { return f.info, nil }
 func (*discFile) Close() error                 { return nil }
 
 type discFileInfo struct {
-	name string
-	size int64
+	name      string
+	size      int64
+	directory bool
 }
 
-func (f discFileInfo) Name() string     { return f.name }
-func (f discFileInfo) Size() int64      { return f.size }
-func (discFileInfo) Mode() fs.FileMode  { return 0444 }
+func (f discFileInfo) Name() string { return f.name }
+func (f discFileInfo) Size() int64  { return f.size }
+func (f discFileInfo) Mode() fs.FileMode {
+	if f.directory {
+		return fs.ModeDir | 0555
+	}
+	return 0444
+}
 func (discFileInfo) ModTime() time.Time { return time.Time{} }
-func (discFileInfo) IsDir() bool        { return false }
+func (f discFileInfo) IsDir() bool      { return f.directory }
 func (discFileInfo) Sys() any           { return nil }
 
 func (d *discImage) Select(ctx context.Context, target discapi.PlaybackTarget) (core.MediaSource, error) {

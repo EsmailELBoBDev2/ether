@@ -197,7 +197,13 @@ func httpMuxArgs(s runSpec) []string {
 	case "aac":
 		return []string{"-flush_packets", "1", "-f", "adts", "pipe:1"}
 	case "mp4":
-		return []string{"-flush_packets", "1", "-f", "mp4", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "pipe:1"}
+		args := []string{"-flush_packets", "1", "-f", "mp4", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"}
+		if s.Info.AudioOnly() {
+			// There are no video keyframes to cut on. Flush an audio fragment
+			// about once a second so playback can begin during the encode.
+			args = append(args, "-frag_duration", "1000000")
+		}
+		return append(args, "pipe:1")
 	case "ogg":
 		return []string{"-flush_packets", "1", "-f", "ogg", "pipe:1"}
 	case "opus":

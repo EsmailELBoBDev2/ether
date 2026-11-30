@@ -303,6 +303,7 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 			}
 		}
 		item := titleWireForRegions(t, regions)
+		i.projectDisc(item, v.ID, t.Key)
 		if l, ok := loud[t.Key]; ok {
 			if media, ok := item["media"].(object); ok {
 				media["loudness"] = loudnessWire(l)

@@ -252,6 +252,7 @@ type retiredSession struct {
 
 // Broker coordinates playback admission for every protocol, including Plex.
 type Broker struct {
+	discTitles       map[discTitleKey]discTitle
 	timelineReserved int
 	timelineEffects  []timelineEffect
 	timelineRunning  bool
@@ -829,10 +830,11 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		slotSelector = true
 		prepareExact = false
 	}
+	discSelection, selectedDisc := ctx.Value(discSelectionKey{}).(core.KindInput)
 	rememberedFallback := false
 	if remembered, rememberErr := b.rememberedDeliveryRelease(ctx, v.ID, string(req.Protocol), req.Device.ID, req.Item, req.Intent.ClientSessionID); rememberErr != nil {
 		return frontend.PlayPlan{}, rememberErr
-	} else if remembered != "" && release == "" && !prepareExact {
+	} else if !selectedDisc && remembered != "" && release == "" && !prepareExact {
 		release, prepareExact, rememberedFallback = remembered, true, true
 	}
 	previous, existed := playback.SessionForSurface(string(req.Protocol), v.ID, req.Caps.ClientID, req.Item, release, prepareExact)
@@ -863,7 +865,15 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	autoRelease := ((chosen != nil && chosen.Auto) || req.Intent.AutoVersion) && !slotSelector && detail == nil
 	automatic := detail == nil && (release == "" || autoRelease || rememberedFallback)
 	prepStarted := time.Now()
-	if useCachedDetail {
+	if selectedDisc {
+		kind, ok := b.deps.Playback.(core.KindPlayback)
+		if !ok {
+			return frontend.PlayPlan{}, core.ErrNotAvailable
+		}
+		discSelection.Title = title
+		automatic = false
+		ps, err = kind.PrepareKind(ctx, v, discSelection, req.Caps)
+	} else if useCachedDetail {
 		if liveness, ok := b.deps.Playback.(interface{ SessionActive(string) bool }); ok && !liveness.SessionActive(previous.ID) {
 			ps, err = playback.PrepareSurface(ctx, v, req.Item, req.Caps, release, prepareExact)
 		} else {
@@ -958,6 +968,12 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			b.releasePlanSource(ps.ID, pinned)
 		}
 	}()
+	if !selectedDisc {
+		b.rememberDiscTitle(v.ID, req.Item, ps.Source)
+	}
+	if capture, ok := ctx.Value(discOpenKey{}).(func(*core.PlaySession) error); ok {
+		return frontend.PlayPlan{}, capture(ps)
+	}
 	admission := versionAdmission{caps: req.Caps, opts: req.Intent.Options}
 	var pinErr error
 	ps, pinned, pinErr = b.pinRequestedTracks(ctx, &req, ps)

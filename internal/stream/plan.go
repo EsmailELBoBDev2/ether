@@ -92,6 +92,7 @@ type plan struct {
 	report   sync.Once
 	restored bool
 	siblings []*plan
+	disc     *disc // selected image and its cached analysis, when available
 	kind     planKind
 	name     string
 	size     int64

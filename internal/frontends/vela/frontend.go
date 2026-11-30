@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -35,10 +36,12 @@ import (
 type object = map[string]any
 
 type Frontend struct {
-	AssetsDir string
-	DB        *sql.DB
-	ReplayKey []byte
-	Skins     *SkinStore
+	DiscEngines map[disc.DiscFormat]disc.Factory
+	DiscSources DiscSourceBackend
+	AssetsDir   string
+	DB          *sql.DB
+	ReplayKey   []byte
+	Skins       *SkinStore
 }
 
 const DefaultPort = 8098
@@ -246,6 +249,8 @@ func (f Frontend) Mount(ctx context.Context, host frontend.Host) (frontend.Insta
 	if len(f.ReplayKey) > 0 {
 		i.nonceKey = append([]byte(nil), f.ReplayKey...)
 	}
+	i.discSources = f.DiscSources
+	i.discs = disc.NewService(ctx, disc.ServiceOptions{Factories: f.DiscEngines})
 	i.routes()
 	return i, nil
 }
@@ -259,6 +264,8 @@ type replay struct {
 	expires time.Time
 }
 type instance struct {
+	discs           *disc.Service
+	discSources     DiscSourceBackend
 	appearanceMu    sync.Mutex
 	appearanceCache *appearanceEntry
 	skins           *SkinStore
@@ -376,6 +383,9 @@ func (i *instance) Close(context.Context) error {
 		s.mu.Unlock()
 	}
 	i.mu.Unlock()
+	if i.discs != nil {
+		i.discs.Close()
+	}
 	i.closeReadTickets()
 	i.downloads.close()
 	return nil
@@ -755,7 +765,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Sign-out has no request payload or replay result that needs persistence.
-	if r.Pattern == "POST /vela/v0/auth/revoke" {
+	if r.Pattern == "POST /vela/v0/auth/revoke" || r.Pattern == "DELETE /vela/v0/disc-sessions/{id}" {
 		i.mux.ServeHTTP(w, r)
 		return
 	}
@@ -1057,6 +1067,12 @@ func (i *instance) routes() {
 	i.route("POST", "/multiview", i.createMultiviewGroup)
 	i.route("DELETE", "/multiview/{groupId}", i.deleteMultiviewGroup)
 	i.route("POST", "/playback", i.playback)
+	i.route("POST", "/disc-sessions", i.newDiscSession)
+	i.route("GET", "/disc-sessions/{id}/state", i.discState)
+	i.route("POST", "/disc-sessions/{id}/input", i.discInput)
+	i.route("DELETE", "/disc-sessions/{id}", i.deleteDisc)
+	i.route("GET", "/disc-sessions/{id}/assets/{asset}", i.discAsset)
+	i.route("GET", "/disc-sessions/{id}/stream/{sig}/{path...}", i.discStream)
 	i.route("POST", "/titles/{id}/trailer-preview", i.trailerPreview)
 	i.route("GET", "/titles/{id}/trailer-preview", i.trailerPreviewStatus)
 	i.route("POST", "/sessions/{id}/audio-fallback", i.audioFallback)
@@ -1176,6 +1192,11 @@ func (i *instance) capabilitiesForLive(live bool) object {
 	caps := object{"protocolVersion": 0, "revision": i.capabilitiesRevision(), "compatibleClientBuilds": object{"minInclusive": "0.1.0", "maxExclusive": "0.3.0"}, "server": object{"id": s.MachineID, "name": s.FriendlyName, "version": cmp.Or(s.EtherVersion, s.Version)}, "features": object{"versions": f(i.versionsAvailable()), "passwordSignIn": f(passwordAvail), "deviceGrant": f(quickAvail && i.host.ViewerPortalURL != nil), "quickConnect": f(quickAvail), "descriptiveSearch": f(descriptive), "unifiedSearch": f(unified), "aiSearch": f(i.aiSearchAvailable()), "proactiveFallback": f(i.proactiveFallbackAvailable()), "liveTV": f(live), "liveEvents": f(i.liveEventsAvailable()), "multiview": object{"available": live && i.multiviewAvailable(), "maxTiles": frontend.MaxMultiviewTiles}, "livePreview": object{"available": live, "mode": i.livePreviewMode()}, "libraryLive": f(i.host.LibraryLive != nil && i.host.Sessions != nil), "extras": f(i.extrasAvailable()), "initialTrackSelection": f(true), "audioFallback": f(i.audioFallbackAvailable()), "sessionTrackChanges": f(trackChanges), "extraPlayback": f(i.extraPlaybackAvailable()), "trailerPreview": f(i.previewAvailable()), "trailerEmbed": trailerEmbed, "themeMusic": f(i.themeAvailable()), "playlists": object{"available": i.playlistsAvailable(), "maxEntries": frontend.MaxPlaylistEntries}, "removeFromContinue": f(true), "favoritesList": f(i.favoritesListAvailable()), "lyrics": object{"available": i.lyricsAvailable(), "words": i.lyricsAvailable(), "romanization": i.lyricsAvailable(), "translation": false}, "playContexts": f(i.playContextsAvailable()), "queuedPlayback": object{"available": true, "handoverSeconds": int(frontend.QueuedHandover.Seconds())}, "continuation": f(i.continuationAvailable()), "libraryExperiences": object{"available": true, "experiences": frontend.LibraryExperiences}, "loudness": object{"available": i.host.Loudness != nil, "album": i.host.Loudness != nil, "fades": i.host.Loudness != nil}, "audioQuality": f(true), "historyRecap": object{"available": i.recapAvailable(), "periods": frontend.RecapPeriods}, "duplicates": f(i.duplicatesAvailable()), "playlistImport": i.playlistImportFeature(context.Background()), "mediaClasses": object{"available": true, "classes": []string{string(frontend.MediaClassVideo), string(frontend.MediaClassMusic), string(frontend.MediaClassAudiobook), string(frontend.MediaClassBook), string(frontend.MediaClassPodcast), string(frontend.MediaClassPhoto)}}, "audioPlayback": f(true), "reading": object{"available": i.readingAvailable(), "formats": readingFormats}, "pluginLevels": object{"available": true, "tabRows": true, "childRoles": true, "expandOnOpen": true}}, "searchSorts": []object{{"id": "relevance", "directions": []string{"asc"}}, {"id": "title", "directions": []string{"asc", "desc"}}, {"id": "released", "directions": []string{"asc", "desc"}}, {"id": "added", "directions": []string{"asc", "desc"}}, {"id": "rating", "directions": []string{"asc", "desc"}}, {"id": "popularity", "directions": []string{"asc", "desc"}}}, "searchKinds": []object{{"id": "movie", "label": "Movies"}, {"id": "show", "label": "Shows"}}, "searchLibraries": true, "skins": []object{{"id": "cinematic", "name": "Cinematic"}}, "defaultSkinId": i.appearanceDocument().skinID}
 	preferencesAvailable := i.host.Experience != nil
 	adaptive := i.proactiveFallbackAvailable()
+	discFeature := disc.DiscMenusFeature{Version: 1, Formats: []disc.DiscFormat{}}
+	if i.discs != nil && i.discSources != nil && i.host.Capabilities != nil {
+		discFeature = i.discs.Feature()
+	}
+	caps["features"].(object)["discMenus"] = discFeature
 	caps["features"].(object)["adaptiveHLS"] = object{"available": adaptive, "serverHandoff": adaptive}
 	caps["features"].(object)["notInterested"] = object{"available": preferencesAvailable, "thumbsUp": preferencesAvailable}
 	if plexAvail {

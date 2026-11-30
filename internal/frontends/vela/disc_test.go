@@ -1,0 +1,182 @@
+package vela
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/disc"
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+)
+
+type testDiscBackend struct {
+	open func(context.Context, context.Context, frontend.PlanRequest) (disc.Binding, error)
+}
+
+func (b testDiscBackend) OpenDisc(ctx, lifetime context.Context, req frontend.PlanRequest, _ string) (frontend.DiscSource, error) {
+	binding, err := b.open(ctx, lifetime, req)
+	return frontend.DiscSource{Binding: binding}, err
+}
+
+type testDiscEngine struct {
+	d      disc.Disc
+	closed chan struct{}
+}
+
+func (e *testDiscEngine) Start(_ context.Context, d disc.Disc) (disc.DiscState, error) {
+	e.d = d
+	url, err := d.Asset("image/png", []byte("test-atlas"))
+	return disc.DiscState{Mode: disc.Scene, Scene: &disc.MenuScene{
+		ID: "top", Width: 720, Height: 480, Aspect: "4:3",
+		Background: &disc.MenuBackground{Kind: "still", URL: url},
+	}}, err
+}
+
+func (e *testDiscEngine) Input(ctx context.Context, in disc.DiscInput) (disc.DiscState, error) {
+	if in.Action == "playback" {
+		return disc.DiscState{Mode: disc.Ended, Reason: "stopped"}, nil
+	}
+	plan, err := e.d.Playback(ctx, disc.PlaybackTarget{DVD: &disc.DVDTarget{Title: 2, VTS: 1, PGC: 3, FirstSector: 10, LastSector: 25}, StartSeconds: 5})
+	return disc.DiscState{Mode: disc.Play, Plan: plan, Menus: &disc.DiscMenus{Top: true}}, err
+}
+
+func (e *testDiscEngine) Close() error {
+	close(e.closed)
+	return nil
+}
+
+type discTestIdentity struct{ identityFake }
+
+func (discTestIdentity) ResolveDevice(_ context.Context, token string, _ frontend.Device) (*frontend.Viewer, time.Time, error) {
+	id := int64(1)
+	if token == "other" {
+		id = 2
+	}
+	return &frontend.Viewer{ID: id}, time.Now().Add(time.Hour), nil
+}
+
+func (discTestIdentity) GrantScope(_ context.Context, token string, _ frontend.Device) (string, error) {
+	return token, nil
+}
+
+func TestDiscSessionHTTP(t *testing.T) {
+	ctx := t.Context()
+	closed := make(chan struct{})
+	bindingClosed := make(chan struct{})
+	item := frontend.RatingKey(1)
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE vela_replays(key TEXT PRIMARY KEY,digest TEXT NOT NULL,response BLOB,expires INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	f := Frontend{
+		DB: db, ReplayKey: make([]byte, 32),
+		DiscEngines: map[disc.DiscFormat]disc.Factory{disc.DVD: func() disc.Engine { return &testDiscEngine{closed: closed} }},
+		DiscSources: testDiscBackend{open: func(_ context.Context, _ context.Context, r frontend.PlanRequest) (disc.Binding, error) {
+			if r.Viewer.ID != 1 {
+				return disc.Binding{}, frontend.ErrUnauthorized
+			}
+			if r.Item != item || r.Protocol != "vela" || r.Device.ID != "device" {
+				t.Error("incorrect disc admission")
+			}
+			return disc.Binding{
+				Format: disc.DVD, Close: func() { close(bindingClosed) },
+				Playback: func(_ context.Context, target disc.PlaybackTarget) (disc.PlaybackPlan, error) {
+					if target.DVD == nil || target.DVD.PGC != 3 || target.DVD.LastSector != 25 || target.StartSeconds != 5 {
+						t.Error("incorrect authored target")
+					}
+					return disc.PlaybackPlan{"sessionId": "playback", "positionSeconds": target.StartSeconds}, nil
+				},
+			}, nil
+		}},
+	}
+	inst, err := f.Mount(ctx, frontend.Host{
+		Identity: discTestIdentity{}, Experience: frontendtest.Experience{},
+		Sessions: frontendtest.Sessions{}, Capabilities: frontendtest.Capabilities{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close(context.Background()) })
+	h := inst.Handler()
+	request := func(method, path, token, payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(payload))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("X-Vela-Device-Id", "device")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	root := "/vela/v0/disc-sessions"
+	payload := `{"idempotencyKey":"create","titleId":"` + ids.RatingKeyGUID(item) + `","start":"topMenu","viewport":{"width":720,"height":480},"pointer":true}`
+	if w := request("POST", root, "other", payload); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized: %d %s", w.Code, w.Body)
+	}
+	w := request("POST", root, "viewer", payload)
+	var s disc.DiscSession
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != 200 || s.Revision != 1 || s.State.Scene == nil || s.State.Scene.Buttons == nil || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("create: %d %s (%v)", w.Code, w.Body, err)
+	}
+	root += "/" + s.ID
+	asset := s.State.Scene.Background.URL
+	if w := request("GET", asset, "", ""); w.Code != 200 || w.Body.String() != "test-atlas" {
+		t.Fatalf("signed asset: %d %s", w.Code, w.Body)
+	}
+	if w := request("GET", asset+"0", "", ""); w.Code != 404 {
+		t.Fatalf("invalid signature: %d", w.Code)
+	}
+	if w := request("GET", root+"/state", "other", ""); w.Code != 404 {
+		t.Fatalf("cross-viewer: %d", w.Code)
+	}
+	poll := make(chan *httptest.ResponseRecorder, 1)
+	go func() { poll <- request("GET", root+"/state?after=1", "viewer", "") }()
+	w = request("POST", root+"/input", "viewer", `{"idempotencyKey":"play","revision":1,"action":"activate","button":"2"}`)
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != 200 || s.Revision != 2 || s.State.Mode != disc.Play || s.State.Plan["positionSeconds"] != float64(5) {
+		t.Fatalf("play: %d %s (%v)", w.Code, w.Body, err)
+	}
+	select {
+	case w := <-poll:
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"revision":2`) {
+			t.Fatalf("poll: %d %s", w.Code, w.Body)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("poll did not observe new revision")
+	}
+	w = request("POST", root+"/input", "viewer", `{"idempotencyKey":"stale","revision":1,"action":"key","key":"ok"}`)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"stale_revision"`) || !strings.Contains(w.Body.String(), `"detail":{"session"`) {
+		t.Fatalf("stale revision: %d %s", w.Code, w.Body)
+	}
+	w = request("POST", root+"/input", "viewer", `{"idempotencyKey":"ended","revision":2,"action":"playback","event":"ended","positionSeconds":0}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"mode":"ended"`) {
+		t.Fatalf("ended: %d %s", w.Code, w.Body)
+	}
+	if w := request("DELETE", root, "viewer", ""); w.Code != 204 {
+		t.Fatalf("delete: %d %s", w.Code, w.Body)
+	}
+	select {
+	case <-bindingClosed:
+	default:
+		select {
+		case <-bindingClosed:
+		case <-time.After(time.Second):
+			t.Fatal("binding did not close")
+		}
+	}
+	<-closed
+	if w := request("GET", asset, "", ""); w.Code != 404 {
+		t.Fatalf("deleted asset: %d", w.Code)
+	}
+}

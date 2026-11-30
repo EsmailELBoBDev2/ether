@@ -1,0 +1,304 @@
+package vela
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/disc"
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+)
+
+// DiscSourceBackend opens the selected catalogue release under ordinary
+// playback admission and supplies target-specific playback through the broker.
+type DiscSourceBackend interface {
+	OpenDisc(context.Context, context.Context, frontend.PlanRequest, string) (frontend.DiscSource, error)
+}
+
+func (i *instance) discOwner(r *http.Request) (disc.Owner, *frontend.Viewer, error) {
+	v, token, err := i.viewer(r)
+	if err != nil {
+		return disc.Owner{}, nil, err
+	}
+	scope, err := i.grantScope(r.Context(), token, requestDevice(r))
+	if err != nil {
+		return disc.Owner{}, nil, err
+	}
+	return disc.Owner{Viewer: v.ID, Grant: scope}, v, nil
+}
+
+func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
+	owner, v, err := i.discOwner(r)
+	if err != nil {
+		fail(w, err, r)
+		return
+	}
+	var req disc.DiscSessionRequest
+	if body(r, &req) != nil {
+		problem(w, 400, "request", "invalid_request")
+		return
+	}
+	item, err := ids.ParseRatingKeyGUID(req.TitleID)
+	if err != nil {
+		problem(w, 404, "not-found", "not_found")
+		return
+	}
+	if i.discSources == nil || i.host.Capabilities == nil || !i.discs.Feature().Available {
+		i.unavailable(w, r)
+		return
+	}
+	dev := requestDevice(r)
+	// Disc v1 has no client capability object. Use the shared Vela HLS
+	// baseline and the same owner, device and network capability policy.
+	c := discClient(r)
+	declared, err := i.clientCapabilities(r, v, c)
+	if err != nil {
+		fail(w, err, r)
+		return
+	}
+	s, err := i.discs.Create(r.Context(), owner, req, func(ctx, lifetime context.Context) (disc.Binding, error) {
+		intent := frontend.PlayIntent{ExactVersion: req.VersionID != "", DeclaredCaps: true,
+			Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1}}
+		opened, err := i.discSources.OpenDisc(ctx, lifetime, frontend.PlanRequest{
+			Protocol: "vela", Viewer: v, Device: dev, Item: item, Version: req.VersionID, Caps: declared.Client,
+			Intent: intent,
+		}, req.Start)
+		if err != nil {
+			return opened.Binding, err
+		}
+		if opened.Plan != nil {
+			i.bindDiscPlayback(r, v, owner.Grant, item, req.TitleID, c, declared.Client, intent, &opened)
+		}
+		return opened.Binding, nil
+	})
+	if err != nil {
+		i.discProblem(w, r, err)
+		return
+	}
+	send(w, http.StatusOK, s)
+}
+
+func (i *instance) bindDiscPlayback(r *http.Request, viewer *frontend.Viewer, scope string, item frontend.RatingKey, titleID string, c client, caps frontend.ClientCaps, intent frontend.PlayIntent, opened *frontend.DiscSource) {
+	closeSource := opened.Close
+	dev := requestDevice(r)
+	access := frontend.SessionAccess{Viewer: viewer, Device: dev, Protocol: "vela"}
+	var playID, menuID string
+	stop := func(id string) {
+		if id != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = i.host.Sessions.Stop(ctx, access, id)
+			i.mu.Lock()
+			delete(i.sessions, id)
+			i.mu.Unlock()
+		}
+	}
+	opened.Close = func() {
+		stop(playID)
+		stop(menuID)
+		if closeSource != nil {
+			closeSource()
+		}
+	}
+	opened.Playback = func(ctx context.Context, target disc.PlaybackTarget) (disc.PlaybackPlan, error) {
+		pos, ok := seconds(target.StartSeconds)
+		if !ok {
+			return nil, disc.ErrInvalid
+		}
+		menu := target.DVD != nil && target.DVD.Menu
+		start := intent
+		start.Position, start.ExactVersion, start.ViewerPlay = pos, false, !menu
+		if menu {
+			stop(menuID)
+			menuID = ""
+		} else {
+			stop(playID)
+			playID = ""
+			stop(menuID)
+			menuID = ""
+		}
+		plan, err := opened.Plan(ctx, target, start)
+		if err != nil {
+			return nil, err
+		}
+		out := httptest.NewRecorder()
+		i.finishPlayback(out, r.WithContext(ctx), viewer, scope, item, playbackRequest{TitleID: titleID, Client: c}, caps, plan, start.Options, false, pos, nil)
+		if out.Code != 200 {
+			return nil, frontend.ErrNotAvailable
+		}
+		var wire disc.PlaybackPlan
+		if err := json.Unmarshal(out.Body.Bytes(), &wire); err != nil {
+			return nil, err
+		}
+		id, _ := wire["sessionId"].(string)
+		if menu {
+			menuID = id
+		} else {
+			playID = id
+		}
+		return wire, nil
+	}
+}
+
+func (i *instance) discAccess(r *http.Request) (disc.Owner, error) {
+	owner, v, err := i.discOwner(r)
+	if err != nil {
+		return owner, err
+	}
+	policy, ok := i.discSources.(interface {
+		AuthorizeDisc(context.Context, frontend.PlanRequest) error
+	})
+	if !ok {
+		return owner, nil
+	}
+	id := r.PathValue("id")
+	title, err := i.discs.Title(owner, id)
+	if err != nil {
+		return owner, err
+	}
+	item, err := ids.ParseRatingKeyGUID(title)
+	if err != nil {
+		return owner, disc.ErrNotFound
+	}
+	caps, err := i.clientCapabilities(r, v, discClient(r))
+	if err != nil {
+		return owner, err
+	}
+	err = policy.AuthorizeDisc(r.Context(), frontend.PlanRequest{Viewer: v, Device: requestDevice(r), Item: item, Caps: caps.Client, Protocol: "vela"})
+	if err != nil {
+		i.discs.Delete(owner, id)
+	}
+	return owner, err
+}
+
+func (i *instance) discState(w http.ResponseWriter, r *http.Request) {
+	owner, err := i.discAccess(r)
+	if err != nil {
+		i.discProblem(w, r, err)
+		return
+	}
+	var after *uint64
+	if raw, present := r.URL.Query()["after"]; present {
+		n, err := strconv.ParseUint(raw[0], 10, 64)
+		if err != nil || len(raw) != 1 {
+			problem(w, 400, "request", "invalid_revision")
+			return
+		}
+		after = &n
+	}
+	s, err := i.discs.Poll(r.Context(), owner, r.PathValue("id"), after)
+	if err != nil {
+		i.discProblem(w, r, err)
+		return
+	}
+	send(w, http.StatusOK, s)
+}
+
+func (i *instance) discInput(w http.ResponseWriter, r *http.Request) {
+	owner, err := i.discAccess(r)
+	if err != nil {
+		i.discProblem(w, r, err)
+		return
+	}
+	var input disc.DiscInput
+	if body(r, &input) != nil {
+		problem(w, 400, "request", "invalid_request")
+		return
+	}
+	s, err := i.discs.Input(r.Context(), owner, r.PathValue("id"), input)
+	if err != nil {
+		i.discProblem(w, r, err)
+		return
+	}
+	send(w, http.StatusOK, s)
+}
+
+func (i *instance) deleteDisc(w http.ResponseWriter, r *http.Request) {
+	owner, _, err := i.discOwner(r)
+	if err != nil {
+		fail(w, err, r)
+		return
+	}
+	i.discs.Delete(owner, r.PathValue("id"))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (i *instance) discAsset(w http.ResponseWriter, r *http.Request) {
+	a, err := i.discs.Asset(r.PathValue("id"), r.PathValue("asset"), r.URL.Query().Get("sig"))
+	if err != nil {
+		i.discProblem(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", a.ContentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(a.Data))
+}
+
+func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, err error) {
+	var stale disc.StaleRevision
+	switch {
+	case errors.As(err, &stale):
+		send(w, 409, object{"error": object{"class": "conflict", "code": "stale_revision", "message": "stale disc revision", "detail": object{"session": stale.Session}}})
+	case errors.Is(err, disc.ErrNotFound):
+		problem(w, 404, "not-found", "not_found")
+	case errors.Is(err, disc.ErrUnsupported):
+		i.unavailable(w, r)
+	case errors.Is(err, disc.ErrInvalid):
+		problem(w, 400, "request", "invalid_request")
+	case errors.Is(err, disc.ErrCapacity):
+		w.Header().Set("Retry-After", "5")
+		problem(w, 503, "capacity", "disc_session_capacity")
+	case errors.Is(err, context.Canceled):
+		return
+	default:
+		fail(w, err, r)
+	}
+}
+
+func discClient(r *http.Request) client {
+	dev := requestDevice(r)
+	return client{
+		Device: device{ID: dev.ID, Name: dev.DeviceName, Platform: dev.Platform, AppVersion: dev.Version},
+		HLS:    true, Containers: []string{"mp4"}, VideoCodecs: []string{"h264"},
+		AudioCodecs: []string{"aac"}, SubtitleFormats: []string{"webvtt"},
+	}
+}
+
+func (i *instance) discStream(w http.ResponseWriter, r *http.Request) {
+	h, err := i.discs.Stream(r.PathValue("id"), r.PathValue("sig"))
+	if err != nil {
+		i.discProblem(w, r, err)
+		return
+	}
+	http.StripPrefix("/vela/v0/disc-sessions/"+r.PathValue("id")+"/stream/"+r.PathValue("sig"), h).ServeHTTP(w, r)
+}
+
+func (i *instance) projectDisc(result object, viewer int64, item frontend.RatingKey) {
+	cache, ok := i.discSources.(interface {
+		CachedDisc(int64, frontend.RatingKey) (string, disc.DiscFormat)
+	})
+	if !ok {
+		return
+	}
+	format, engine := cache.CachedDisc(viewer, item)
+	if format == "" {
+		return
+	}
+	title := disc.TitleDisc{Format: format, Menus: "none"}
+	for _, f := range i.discs.Feature().Formats {
+		if f == engine {
+			title.Menus = "scene"
+			if engine == disc.BDJ {
+				title.Menus = "stream"
+			}
+			break
+		}
+	}
+	result["disc"] = title
+}

@@ -44,8 +44,9 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 	a.buildPlaybackPresentation()
 	// Playback and prefetch.
 	a.playback, err = playback.New(playback.Deps{
-		OpenResolution: a.openVaultResolution,
-		AugmentMedia:   a.enrichSubtitles,
+		OpenResolution:  a.openVaultResolution,
+		CheckResolution: a.checkReleaseResolution,
+		AugmentMedia:    a.enrichSubtitles,
 		NativeProbe: func(ctx context.Context, src core.MediaSource) (*core.MediaInfo, error) {
 			return transcode.ProbeSource(ctx, src, src.Size())
 		},
@@ -307,5 +308,8 @@ func playbackFetchNZB(a *App, dataDir string) func(context.Context, core.Release
 	if a.opts.FixtureMedia != nil {
 		return a.opts.FixtureMedia.FetchNZB
 	}
-	return parityIndexer(a.sources, dataDir).FetchNZB
+	fetch := parityIndexer(a.sources, dataDir).FetchNZB
+	return func(ctx context.Context, release core.Release) ([]byte, error) {
+		return a.resolver.FetchPlaybackNZB(ctx, release, fetch)
+	}
 }

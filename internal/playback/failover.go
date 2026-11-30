@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -138,6 +139,7 @@ const maxMoreCandidatePasses = 8
 // resume release when it was resolved for the same profile, else the
 // resolver's answer, moving to the next candidate when a release fails.
 func (m *Manager) openInitial(ctx context.Context, s *session, profile core.QualityProfile) (selected *generation, err error) {
+	ctx = releasehealth.WithPlayback(ctx)
 	original := ""
 	if s.title != nil {
 		original = s.title.Language
@@ -624,7 +626,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 		}
 		allUncached = allUncached && errors.Is(err, core.ErrNotCached)
 		m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
-		if isSlot {
+		if isSlot && !errors.Is(err, releasehealth.ErrBlocked) {
 			m.noteStaleRelease(s.ident.key, res.Release.ID, s.title, "", err.Error())
 		}
 		tried = append(tried, res.Release.ID)
@@ -697,7 +699,7 @@ func (m *Manager) nextResolution(ctx context.Context, s *session, tried []string
 // alternates whose FetchNZB fails into *tried so subsequent Resolve calls
 // exclude them instead of retrying dead links.
 func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried *[]string, audioRejected []core.Release, alternates []core.Release) (*core.Resolution, error) {
-	ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
+	ctx = releasehealth.WithLookupBudget(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
 	exclude := append(slices.Clone(*tried), s.caps.BroadcastExclude...)
 	isSlot := core.IsExplicitVersionSlotSelector(s.prefer)
 	m.mu.Lock()
@@ -748,7 +750,7 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 					Detail:  OwnerError(err),
 				})
 				fetchErr = err
-				if isSlot {
+				if isSlot && !errors.Is(err, releasehealth.ErrBlocked) {
 					m.noteStaleRelease(s.ident.key, alt.ID, s.title, "", err.Error())
 				}
 				// A fresh Resolve must not retry a link that just failed.
@@ -1588,6 +1590,7 @@ func (s *session) takeStallContinue(cur *generation) bool {
 // observed the same failing generation share one swap: the first does the
 // work and the others return the generation it installed.
 func (m *Manager) failoverWith(ctx context.Context, s *session, observed *generation, at time.Duration, fo failoverOpts) (result *generation, retErr error) {
+	ctx = releasehealth.WithPlayback(ctx)
 	if err := lock(ctx, s.failSem); err != nil {
 		return nil, err
 	}

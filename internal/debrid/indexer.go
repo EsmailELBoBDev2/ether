@@ -38,8 +38,9 @@ type Indexer struct {
 	flights flight.Group[string, []byte]
 	// usenetReady reports whether a Usenet provider is enabled; nil means
 	// unknown (no debrid-only source check).
-	usenetReady func() bool
-	packNamer   PackNamer
+	usenetReady           func() bool
+	packNamer             PackNamer
+	checkUsenetDescriptor func(core.Release, []byte) error
 }
 
 var _ core.Indexer = (*Indexer)(nil)
@@ -53,6 +54,12 @@ func NewIndexer(inner core.Indexer, svc *Service) *Indexer { return &Indexer{inn
 // season pack (PAR2) so its wanted episode can be found. Without one, only
 // packs with readable file names resolve.
 func (x *Indexer) SetPackNamer(n PackNamer) { x.packNamer = n }
+
+// SetUsenetDescriptorCheck installs the playback policy for original NZBs
+// before narrowing a pack or probing its obfuscated filenames.
+func (x *Indexer) SetUsenetDescriptorCheck(check func(core.Release, []byte) error) {
+	x.checkUsenetDescriptor = check
+}
 
 func (x *Indexer) SetUsenetReady(fn func() bool) { x.usenetReady = fn }
 
@@ -638,6 +645,11 @@ func (x *Indexer) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 		data, err := x.inner.FetchNZB(ctx, r)
 		if err != nil || r.Target == nil {
 			return data, err
+		}
+		if x.checkUsenetDescriptor != nil {
+			if err := x.checkUsenetDescriptor(r, data); err != nil {
+				return nil, err
+			}
 		}
 		if r.Info.FullSeason {
 			// A Usenet season pack plays as its wanted episode's files only.

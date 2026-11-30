@@ -1,0 +1,286 @@
+package releasehealth
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/stream"
+	"github.com/braedonsaunders/ether/internal/usenet"
+)
+
+const (
+	wdVector  = "wd1:ae39335293b328c21eb8c3b29f1b13b2"
+	nhVector  = "nh1:b49a5e35eeb7830544a1d59fcc69f6de4c08ce0c"
+	ndVector  = "nd1:34396fa5541684b6494b024614ed6c1d"
+	vectorNZB = `<?xml version="1.0"?><nzb><file date="1728000000"><segments>
+		<segment number="1"> &lt;z@example.net&gt; </segment>
+		<segment number="1">&lt;A&amp;B@example.net&gt;</segment>
+		<segment number="2">a@example.net</segment>
+		<segment number="3">z@example.net</segment>
+	</segments></file></nzb>`
+)
+
+func vectorRelease() core.Release {
+	return core.Release{ID: "release", SourceHash: "test", Size: 123456,
+		Poster: "  Poster@EXAMPLE.NET ", Name: " Example.Release ",
+		PubDate: time.Unix(1728000010, 0), NZBURL: "https://indexer.example/private"}
+}
+
+// Independently calculated with Python hashlib from the specified preimages.
+// These vectors have not been verified by the hub operator.
+func TestReleaseDigestVectors(t *testing.T) {
+	want := []string{wdVector, ndVector, "nd1:025e6bce2f3ae7c3e36f1ced19a549df", "nd1:feb05893dc552ad21db856db54dff987"}
+	if got := searchKeys(vectorRelease(), true); !slices.Equal(got, want) {
+		t.Fatalf("lookup digests = %v, want %v", got, want)
+	}
+	r := vectorRelease()
+	r.PubDate = time.Unix(-1, 0)
+	if got := searchKeys(r, false)[0]; got != "wd1:485feaa65329eb270a43a43c813873a0" {
+		t.Fatalf("pre-epoch day floor: %s", got)
+	}
+	ids, _, ok := nzb.ReleaseHealthIDs([]byte(vectorNZB))
+	if want := []string{"A&B@example.net", "a@example.net", "z@example.net"}; !ok || !slices.Equal(ids, want) || contentKey(ids) != nhVector {
+		t.Fatalf("content digest = %q, ids = %v", contentKey(ids), ids)
+	}
+}
+
+func TestBlocklistFormatsAndScope(t *testing.T) {
+	input := fmt.Sprintf("{\"blocklist\":1}\n{\"k\":%q,\"v\":\"defective\",\"n\":2,\"at\":7}\n", nhVector) +
+		fmt.Sprintf("{\"warden\":1,\"updated\":7}\n{\"fp\":%q,\"deadAt\":7,\"bk\":[\"news.example.net\"],\"n\":1}\n", wdVector) +
+		`{"fp":"wd1:invalid","bk":[]}` + "\n"
+	got, err := parseList(strings.NewReader(input))
+	if err != nil || len(got) != 2 {
+		t.Fatalf("parse %v, %v", got, err)
+	}
+	providers := []config.UsenetProvider{{Host: "NEWS.EXAMPLE.NET.", Enabled: true}}
+	if !got[wdVector][0].covers(providers) || !got[nhVector][0].covers(providers) {
+		t.Fatal("valid lists did not cover the provider")
+	}
+	providers = append(providers, config.UsenetProvider{Host: "news.other.net", Enabled: true})
+	if got[wdVector][0].covers(providers) || !got[nhVector][0].covers(providers) {
+		t.Fatal("scoped missing record covered an unlisted provider")
+	}
+	if _, err := parseList(strings.NewReader("{\"blocklist\":1}\ntruncated")); err == nil {
+		t.Fatal("malformed refresh could clear an existing subscription")
+	}
+	if _, err := parseList(strings.NewReader(strings.Repeat("\n", maxBlocklistBytes+1))); err == nil {
+		t.Fatal("accepted oversized list")
+	}
+}
+
+func TestNativeGzipBlocksExactNZB(t *testing.T) {
+	var zipped bytes.Buffer
+	zip := gzip.NewWriter(&zipped)
+	fmt.Fprintf(zip, "{\"blocklist\":1}\n{\"k\":%q,\"v\":\"fake\"}\n", nhVector)
+	if err := zip.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.ReleaseHealth{BlocklistURLs: []string{"https://lists.example/base"}}
+	payload := zipped.Bytes()
+	s := &Service{
+		config: func() (config.ReleaseHealth, []config.UsenetProvider) { return cfg, nil },
+		client: &http.Client{Transport: testTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(payload))}, nil
+		})},
+	}
+	s.lists.Store(&subscriptions{})
+	s.refresh(t.Context())
+	if err := s.CheckSearch(t.Context(), vectorRelease()); err != nil {
+		t.Fatalf("content-only list acted without an NZB: %v", err)
+	}
+	if err := s.CheckBlocklist(vectorRelease(), []byte(vectorNZB)); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("native content digest did not block exact NZB: %v", err)
+	}
+	if err := s.CheckBlocklist(vectorRelease(), []byte(strings.ReplaceAll(vectorNZB, "z@example.net", "other@example.net"))); err != nil {
+		t.Fatalf("native content digest excluded a different NZB: %v", err)
+	}
+}
+
+type testTransport func(*http.Request) (*http.Response, error)
+
+func (f testTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestBlocklistConditionalRefresh(t *testing.T) {
+	requests := make(chan http.Header, 4)
+	const modified = "Wed, 21 Oct 2015 07:28:00 GMT"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Header.Clone()
+		if r.Header.Get("If-None-Match") == `"list-v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"list-v1"`)
+		w.Header().Set("Last-Modified", modified)
+		fmt.Fprintf(w, "{\"warden\":1}\n{\"fp\":%q}\n", wdVector)
+	}))
+	defer srv.Close()
+	cfg := config.ReleaseHealth{BlocklistURLs: []string{srv.URL}}
+	s := &Service{client: srv.Client(), config: func() (config.ReleaseHealth, []config.UsenetProvider) { return cfg, nil }}
+	s.lists.Store(&subscriptions{})
+	s.refresh(t.Context())
+	if err := s.CheckSearch(t.Context(), vectorRelease()); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("release was not skipped: %v", err)
+	}
+	s.refresh(t.Context())
+	<-requests
+	conditional := <-requests
+	if conditional.Get("If-None-Match") != `"list-v1"` || conditional.Get("If-Modified-Since") != modified {
+		t.Fatalf("validators: %v", conditional)
+	}
+	if err := s.CheckSearch(t.Context(), vectorRelease()); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("304 discarded the current list: %v", err)
+	}
+	cfg.BlocklistURLs = nil
+	if err := s.CheckSearch(t.Context(), vectorRelease()); err != nil {
+		t.Fatalf("deleted source still blocking: %v", err)
+	}
+}
+
+func TestHubLookupPayloadAndSharedDeadline(t *testing.T) {
+	requests := make(chan map[string][]string, 4)
+	for _, verdict := range []string{"dead", "unplayable", "unknown", "slow"} {
+		t.Run(verdict, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/health/lookup" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				var payload map[string][]string
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					t.Error(err)
+				}
+				requests <- payload
+				if verdict == "slow" {
+					select {
+					case <-r.Context().Done():
+					case <-time.After(400 * time.Millisecond):
+					}
+					return
+				}
+				fmt.Fprintf(w, `{"verdicts":{%q:%q}}`, wdVector, verdict)
+			}))
+			defer srv.Close()
+			cfg := config.ReleaseHealth{HubURL: srv.URL, Lookup: true}
+			providers := []config.UsenetProvider{{Host: "NEWS.EXAMPLE.NET.", Enabled: true, Password: "secret"}, {Host: "disabled.invalid"}}
+			s := New(func() (config.ReleaseHealth, []config.UsenetProvider) { return cfg, providers }, srv.Client(), nil)
+			defer s.Close()
+			ctx := WithLookupBudget(t.Context())
+			start := time.Now()
+			err := s.CheckSearch(ctx, vectorRelease())
+			if blocked := errors.Is(err, ErrBlocked); blocked != (verdict == "dead" || verdict == "unplayable") {
+				t.Fatalf("incorrect lookup decision %v", err)
+			}
+			var sent map[string][]string
+			select {
+			case sent = <-requests:
+			case <-time.After(time.Second):
+				t.Fatalf("no hub request: %v", err)
+			}
+			if len(sent) != 2 || !slices.Equal(sent["hosts"], []string{"news.example.net"}) ||
+				!slices.Equal(sent["keys"], searchKeys(vectorRelease(), true)) {
+				t.Fatalf("unexpected lookup payload %v", sent)
+			}
+			if verdict == "slow" {
+				if err := s.CheckSearch(ctx, vectorRelease()); err != nil || time.Since(start) > 350*time.Millisecond {
+					t.Fatalf("lookup failed to fail open within its shared deadline: %v", err)
+				}
+				if len(requests) != 0 {
+					t.Fatal("exhausted budget still made a request")
+				}
+			}
+		})
+	}
+}
+
+func TestHubObservationAndPlayEvent(t *testing.T) {
+	received := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/health/observations" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		body, _ := io.ReadAll(r.Body)
+		received <- string(body)
+	}))
+	defer srv.Close()
+	cfg := config.ReleaseHealth{HubURL: srv.URL, Report: true, PlayEvents: true}
+	read := func() (config.ReleaseHealth, []config.UsenetProvider) {
+		return cfg, []config.UsenetProvider{{Host: "news.example.net", Enabled: true}}
+	}
+	reg := events.NewBuiltinRegistry()
+	bus := events.NewBus(events.BusOptions{Registry: reg})
+	defer bus.Close()
+	recorder := events.NewRecorder(bus, events.EventReleasePlayOutcome)
+	defer recorder.Close()
+	s := &Service{config: read, client: srv.Client(), events: bus, queue: make(chan result, 8), checked: make(map[string]checkedProvider)}
+	ctx, evidence := core.WithReleaseEvidence(t.Context())
+	nzbBytes := []byte(vectorNZB)
+	r := vectorRelease()
+	evidence.NoteHost("news.example.net")
+	s.Observe(ctx, r, nil, nzbBytes, evidence, nil, true, true, true)
+	s.publish(ctx, <-s.queue)
+	got := recorder.WaitFor(t, events.EventReleasePlayOutcome, time.Second)
+	p, err := events.DecodePayload[events.ReleasePlayOutcomePayload](got)
+	if err != nil || p.Outcome != "ok" || p.Host != "news.example.net" || p.Keys[0] != contentKey(p.MessageIDs) || p.Keys[0] != nhVector {
+		t.Fatalf("invalid play event %+v (%v)", p, err)
+	}
+	var req struct {
+		Observations []observation
+	}
+	raw := <-received
+	if err := json.Unmarshal([]byte(raw), &req); err != nil || len(req.Observations) != 1 {
+		t.Fatalf("invalid observation %s (%v)", raw, err)
+	}
+	o := req.Observations[0]
+	if o.Outcome != "ok" || !slices.Equal(o.Keys, []string{nhVector, wdVector, ndVector}) || !slices.Equal(o.Hosts, []string{"news.example.net"}) || o.At <= 0 {
+		t.Fatalf("invalid observation %+v", o)
+	}
+	for _, private := range []string{"indexer", "poster", "Example.Release", "@example.net", "msgids"} {
+		if strings.Contains(raw, private) {
+			t.Fatalf("observation leaked %q", private)
+		}
+	}
+	for _, bad := range []error{
+		usenet.ErrAuthFailed, usenet.ErrServiceUnavailable, usenet.ErrConnectionLimit,
+		context.DeadlineExceeded, core.ErrArticleMissing, stream.ErrIncomplete,
+		errors.Join(stream.ErrEncrypted, usenet.ErrAuthFailed),
+	} {
+		s.Observe(ctx, r, nil, nzbBytes, evidence, bad, false, false, true)
+		if len(s.queue) != 0 {
+			t.Fatalf("queued inconclusive outcome for %v", bad)
+		}
+	}
+	evidence.NoteAbsent("a@example.net", []string{"news.example.net"})
+	evidence.ConfirmMissing("a@example.net")
+	r.PubDate = time.Now().Add(-47 * time.Hour)
+	s.Observe(ctx, r, nil, nzbBytes, evidence, core.ErrArticleMissing, false, false, true)
+	s.publish(ctx, <-s.queue)
+	if len(received) != 0 {
+		t.Fatal("reported a missing article less than two days old")
+	}
+	r.PubDate = time.Now().Add(-49 * time.Hour)
+	s.Observe(ctx, r, nil, nzbBytes, evidence, core.ErrArticleMissing, false, false, true)
+	s.publish(ctx, <-s.queue)
+	if raw := <-received; !strings.Contains(raw, `"outcome":"missing"`) {
+		t.Fatalf("missing outcome: %s", raw)
+	}
+	r.Target = &core.ReleaseTarget{MovieTitles: []string{"Example"}}
+	s.Observe(ctx, r, nil, nzbBytes, evidence, stream.ErrEncrypted, false, false, true)
+	s.publish(ctx, <-s.queue)
+	if raw := <-received; !strings.Contains(raw, `"outcome":"defect"`) {
+		t.Fatalf("defect outcome: %s", raw)
+	}
+}

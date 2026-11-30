@@ -179,6 +179,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 				if res.out.err != nil {
 					return false, res.out.err
 				}
+				core.ReleaseEvidenceFrom(ctx).ConfirmMissing(res.out.absentID)
 				return false, fmt.Errorf("stream: sampled BODY or STAT unavailable: %w", core.ErrArticleMissing)
 			}
 		case ready = <-planCh:
@@ -208,6 +209,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		return false, res.out.err
 	}
 	if res.out.missing > 0 {
+		core.ReleaseEvidenceFrom(ctx).ConfirmMissing(res.out.absentID)
 		return false, fmt.Errorf("stream: %d of %d sampled articles of %s missing: %w", res.out.missing, res.out.total, p.name, core.ErrArticleMissing)
 	}
 	return true, nil
@@ -362,6 +364,7 @@ type statStreamer interface {
 
 // sampleOutcome is the verdict of sampling one candidate's articles.
 type sampleOutcome struct {
+	absentID       string
 	missing        int
 	checked        int
 	total          int
@@ -586,6 +589,9 @@ func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, 
 			if ev.missing {
 				out.err = nil // a confirmed miss takes precedence over another sample's timeout
 				out.missing = 1
+				if ref.pf != nil && len(ref.pf.alternates(ref.slot)) == 0 {
+					out.absentID = ev.id
+				}
 				out.failFast = decided < len(refs)
 				kind := "STAT"
 				if ev.body {

@@ -275,8 +275,9 @@ type Plex struct {
 }
 
 type Usenet struct {
-	Repair    Repair           `json:"repair"`
-	Providers []UsenetProvider `json:"providers"`
+	ReleaseHealth ReleaseHealth    `json:"releaseHealth"`
+	Repair        Repair           `json:"repair"`
+	Providers     []UsenetProvider `json:"providers"`
 	// MinIdle is how many connections per primary (non-backfill) provider
 	// are kept warm (dialled, authenticated, DATE-pinged) at all times so
 	// Play never pays a cold handshake. 0 = default (2); negative = off

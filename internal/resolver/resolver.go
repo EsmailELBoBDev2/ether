@@ -26,6 +26,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/vault"
@@ -82,8 +83,9 @@ type LibraryProfiles interface {
 
 // Options tunes a Service. Zero values get sensible defaults.
 type Options struct {
-	Vault    vault.Store
-	Verifier vault.Verifier
+	ReleaseHealth *releasehealth.Service
+	Vault         vault.Store
+	Verifier      vault.Verifier
 	// EpisodeNumbering reads independent release numbering. cachedOnly forbids upstream work.
 	EpisodeNumbering func(context.Context, core.SearchRequest, bool) (core.ReleaseNumbering, error)
 	// EpisodeIdentity must read only bounded local catalogue data; no upstream calls.
@@ -317,6 +319,7 @@ type Service struct {
 	usenetServing  func() bool
 	indexer        core.Indexer
 	health         core.HealthChecker
+	releaseHealth  *releasehealth.Service
 	db             *sql.DB
 	log            *slog.Logger
 	now            func() time.Time
@@ -425,7 +428,7 @@ var _ core.Resolver = (*Service)(nil)
 // then skipped); db may be nil (state then lives in memory).
 func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config.Config, opts Options) *Service {
 	s := &Service{vault: opts.Vault, verifier: opts.Verifier, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, episodeIdentity: opts.EpisodeIdentity, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, discovered: opts.Discovered, observed: opts.Observed, invalidated: opts.Invalidated, usenetServing: opts.UsenetServing, probedMedia: opts.ProbedMedia,
-		indexer: indexer, health: health, db: db,
+		indexer: indexer, health: health, db: db, releaseHealth: opts.ReleaseHealth,
 		bad: map[string]badMark{}, badContent: map[string]badMark{},
 		contentByRelease: map[string]contentLink{}, failedGrabs: map[string]failedGrabMark{},
 		reps:  map[string]reputation{},
@@ -1014,6 +1017,9 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 }
 
 func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile, q config.Quality, dec profileDecision) (resolved *core.Resolution, resolveErr error) {
+	if s.releaseHealth != nil {
+		ctx = releasehealth.WithLookupBudget(ctx)
+	}
 	var fp string
 	if s.vault != nil {
 		fp = ProfileFingerprint(profile, wantedAudio(profile, req.User, s.catalogLanguage()))
@@ -1733,7 +1739,7 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	// unavailable title. Other providers and rescue candidates can still win.
 	all := concat(lead, primary, rescuePrimary, downgrades)
 	for _, c := range all {
-		if err := trace.Candidates[c.trace].err; errors.Is(err, core.ErrDebridThrottled) {
+		if err := trace.Candidates[c.trace].err; errors.Is(err, core.ErrDebridThrottled) || errors.Is(err, releasehealth.ErrBlocked) {
 			trace.Err = err.Error()
 			return nil, err
 		}

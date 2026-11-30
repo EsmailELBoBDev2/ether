@@ -81,6 +81,7 @@ func (a *App) buildSourceRole(ctx context.Context, cfg config.Config) error {
 	var tc core.Transcoder = sourceProbeOnly{prober: a.sourceProber}
 	a.playback, err = playback.New(playback.Deps{
 		OpenResolution:         a.openVaultResolution,
+		CheckResolution:        a.checkReleaseResolution,
 		Resolver:               a.resolver,
 		Engine:                 playbackEngine(a),
 		Transcoder:             tc,

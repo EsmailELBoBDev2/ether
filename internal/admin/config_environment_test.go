@@ -65,3 +65,34 @@ func TestEnvironmentLocksPreserveSavedSettings(t *testing.T) {
 		t.Fatal("saved fallbacks or editable settings changed unexpectedly")
 	}
 }
+
+func TestReleaseHealthEnvironmentLocks(t *testing.T) {
+	t.Setenv(config.ReleaseBlocklistURLsEnv, "https://operator.example/list")
+	t.Setenv(config.ReleaseHealthHubURLEnv, "http://owner-hub.internal")
+	store := newStore(t, seededConfig)
+	h := admin.NewHandler(admin.Deps{Config: store, IsOwnerToken: storedOwner(store)})
+	const path = "/ether/api/config/usenet"
+	rec := serve(h, req(http.MethodGet, path, ""))
+	var got struct {
+		Environment map[string]bool
+	}
+	decode(t, rec, &got)
+	if !got.Environment["releaseBlocklistUrls"] || !got.Environment["releaseHealthHubUrl"] {
+		t.Fatalf("missing lock metadata: %s", rec.Body)
+	}
+	rec = serve(h, req(http.MethodPatch, path, `{"releaseHealth":{"blocklistUrls":["https://replace.example/list"],"hubUrl":"https://replace.example"}}`))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("environment-owned URLs could be changed: %d %s", rec.Code, rec.Body)
+	}
+	rec = serve(h, req(http.MethodPatch, path, `{"releaseHealth":{"lookup":true,"playEvents":true}}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("opt-ins could not be set: %d %s", rec.Code, rec.Body)
+	}
+	saved := store.Get().Usenet.ReleaseHealth
+	effective, _ := store.UsenetReleaseHealth()
+	if saved.HubURL != "" || len(saved.BlocklistURLs) != 0 || !effective.Lookup || !effective.PlayEvents || effective.Report ||
+		effective.HubURL != "http://owner-hub.internal" || len(effective.BlocklistURLs) != 1 ||
+		effective.BlocklistURLs[0] != "https://operator.example/list" {
+		t.Fatalf("unexpected effective or saved config: %+v / %+v", effective, saved)
+	}
+}

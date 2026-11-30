@@ -200,6 +200,12 @@ func (h *Handler) validateEnvironmentLocks(next, prev config.Config) []FieldErro
 			errs = append(errs, FieldError{"plex.publicPort", lock})
 		}
 	}
+	if _, set := config.EnvReleaseBlocklistURLs(); set && !slices.Equal(next.Usenet.ReleaseHealth.BlocklistURLs, prev.Usenet.ReleaseHealth.BlocklistURLs) {
+		errs = append(errs, FieldError{"usenet.releaseHealth.blocklistUrls", "set by environment (" + config.ReleaseBlocklistURLsEnv + ")"})
+	}
+	if _, set := config.EnvReleaseHealthHubURL(); set && next.Usenet.ReleaseHealth.HubURL != prev.Usenet.ReleaseHealth.HubURL {
+		errs = append(errs, FieldError{"usenet.releaseHealth.hubUrl", "set by environment (" + config.ReleaseHealthHubURLEnv + ")"})
+	}
 	return errs
 }
 
@@ -386,6 +392,9 @@ func (h *Handler) handleGetSection(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"section": field, "value": json.RawMessage(all[field])}
 	if field == "clientIdentity" {
 		out["defaultUserAgent"] = config.DefaultUserAgent()
+	}
+	if field == "usenet" {
+		out["environment"] = releaseHealthEnvironment()
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -694,4 +703,10 @@ func reconcileLLMWrite(prev, next config.LLM, llmSectionWrite bool) config.LLM {
 		}
 	}
 	return next
+}
+
+func releaseHealthEnvironment() map[string]bool {
+	_, blocklists := config.EnvReleaseBlocklistURLs()
+	_, hub := config.EnvReleaseHealthHubURL()
+	return map[string]bool{"releaseBlocklistUrls": blocklists, "releaseHealthHubUrl": hub}
 }

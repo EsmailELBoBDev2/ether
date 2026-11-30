@@ -65,6 +65,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/prerolls"
 	"github.com/braedonsaunders/ether/internal/ratings"
 	"github.com/braedonsaunders/ether/internal/recommend"
+	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/remote"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/safefetch"
@@ -270,6 +271,7 @@ type App struct {
 	media               *debrid.Engine  // core.Engine + core.HealthChecker over engine
 	sources             *debrid.Indexer // core.Indexer over indexers
 	resolver            *resolver.Service
+	releaseHealth       *releasehealth.Service
 	guides              *resolver.TrashGuides
 	dictionarry         *resolver.Dictionarry
 	qualitySync         *resolver.QualitySyncer

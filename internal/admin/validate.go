@@ -94,6 +94,20 @@ func sortedFrontendIDs(cfg config.Config) []string {
 
 func ValidateConfig(cfg config.Config) []FieldError {
 	v := &validator{}
+	rh := cfg.Usenet.ReleaseHealth
+	if len(rh.BlocklistURLs) > config.MaxReleaseBlocklistURLs {
+		v.add("usenet.releaseHealth.blocklistUrls", "at most eight URLs are allowed")
+	}
+	for _, raw := range rh.BlocklistURLs {
+		if !config.ReleaseHealthURL(raw) {
+			v.add("usenet.releaseHealth.blocklistUrls", "must contain HTTP or HTTPS URLs")
+			break
+		}
+	}
+	if rh.HubURL != "" && !config.ReleaseHealthURL(rh.HubURL) {
+		v.add("usenet.releaseHealth.hubUrl", "must be an HTTP or HTTPS URL")
+	}
+
 	ids := map[string]bool{}
 	openSubtitles := false
 	subdl := false

@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/newznab"
+	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/scenenumbering"
 	"github.com/braedonsaunders/ether/internal/segcache"
@@ -213,7 +214,11 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	}
 	sceneNumbers := scenenumbering.New(scenenumbering.Options{})
 	a.libProfiles = newLibraryProfiles(a)
-	a.resolver = resolver.New(indexer, health, a.db, cfg, resolver.Options{Vault: a.vault, Events: a.eventBus, Verifier: a.vaultVerifier(), EpisodeNumbering: func(ctx context.Context, req core.SearchRequest, cachedOnly bool) (core.ReleaseNumbering, error) {
+	a.releaseHealth = releasehealth.New(a.cfg.UsenetReleaseHealth, egress.Client(egress.CapIndexers, 5*time.Second), a.eventBus)
+	a.closers = append(a.closers, a.releaseHealth.Close)
+	a.sources.SetUsenetDescriptorCheck(a.releaseHealth.CheckBlocklist)
+	a.cfg.Subscribe(func(c config.Config) { a.releaseHealth.UpdateSubscriptions(c.Usenet.ReleaseHealth) })
+	a.resolver = resolver.New(indexer, health, a.db, cfg, resolver.Options{ReleaseHealth: a.releaseHealth, Vault: a.vault, Events: a.eventBus, Verifier: a.vaultVerifier(), EpisodeNumbering: func(ctx context.Context, req core.SearchRequest, cachedOnly bool) (core.ReleaseNumbering, error) {
 		if a.episodeorder == nil {
 			return core.ReleaseNumbering{}, nil
 		}

@@ -649,14 +649,14 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		// they are immediate.
 		wait = searchRemoteGrace
 	}
-	if !tmdbReady && core.ExplicitSearch(ctx) {
+	if noReadWait(ctx) || core.LocalResponse(ctx) {
+		wait = 0
+	} else if !tmdbReady && core.ExplicitSearch(ctx) {
 		wait = 0
 		if len(out) == 0 {
 			wait = coldSourceSearchWait
 			ctx = coldCtx
 		}
-	} else if noReadWait(ctx) {
-		wait = 0
 	}
 	// A detached search that finished answers the next one: its hits are
 	// summaries in memory, never stored, so the mirror cannot.

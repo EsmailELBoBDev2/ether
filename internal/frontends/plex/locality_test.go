@@ -28,7 +28,7 @@ func TestSourceIPDecidesLocalityOverDecisionLocationParam(t *testing.T) {
 		setDepsConfig(d, func() config.Config { return cfg })
 	})
 	defer f.srv.Close()
-	f.srv.host.RemoteUploadCap = func(context.Context, string, bool, bool, int, int) (int, bool) {
+	f.srv.host.RemoteUploadCap = func(context.Context, string, core.ClientCaps, bool, int, int) (int, bool) {
 		uploadCapCalls++
 		return 6000, true
 	}

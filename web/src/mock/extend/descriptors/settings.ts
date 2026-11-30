@@ -976,7 +976,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
                 },
                 help: {
                   source:
-                    "Total upload speed shared across all remote streams. 0 lets Ether measure it automatically from real remote streams.",
+                    "Total upload speed available to remote streams. Leave at 0 to disable the shared upload budget.",
                 },
                 kind: "number",
                 min: 0,

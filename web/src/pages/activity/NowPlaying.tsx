@@ -1,3 +1,4 @@
+import { configuredUploadBudgetLabel } from "./UploadBudget";
 import { formatBitrate } from "../../lib/format";
 import { Badge, Button, EmptyState, Select, toast } from "@braedonsaunders/appkit-ui";
 import {
@@ -239,9 +240,7 @@ function StreamCard({
           <span className="tabular-nums">{rate}</span>
           {s.bitrateCapSource === "upload_budget" && s.bitrateCapKbps ? (
             <span className="block text-xs text-info">
-              {t("Shared upload budget ({cap} cap)", {
-                cap: mbpsOf(s.bitrateCapKbps * 1000),
-              })}
+              {configuredUploadBudgetLabel(s.bitrateCapKbps)}
             </span>
           ) : null}
         </Fact>
@@ -409,9 +408,7 @@ function StreamRow({
             {s.origin ? ` · ${s.origin}` : ""}
           </p>
           {s.bitrateCapSource === "upload_budget" && s.bitrateCapKbps ? (
-            <p className="truncate text-info">
-              {t("Upload budget ({cap} cap)", { cap: mbpsOf(s.bitrateCapKbps * 1000) })}
-            </p>
+            <p className="truncate text-info">{configuredUploadBudgetLabel(s.bitrateCapKbps)}</p>
           ) : null}
         </div>
         <div className="col-span-full min-w-0 lg:col-span-1">

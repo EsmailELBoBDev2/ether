@@ -922,7 +922,7 @@
             },
             {
               "help": {
-                "source": "Total upload speed shared across all remote streams. 0 lets Ether measure it automatically from real remote streams."
+                "source": "Total upload speed available to remote streams. Leave at 0 to disable the shared upload budget."
               },
               "key": "remoteUploadBudgetKbps",
               "kind": "number",

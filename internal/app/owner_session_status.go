@@ -34,6 +34,12 @@ func (a *App) ownerSessionStatusesWithBudget(sessions []*core.PlaySession) []own
 		if capKbps, src := a.sessionBudgetCapInfo(out[i].PlaySession); src != "" && capKbps > 0 {
 			out[i].BitrateCapKbps = capKbps
 			out[i].BitrateCapSource = src
+			if out[i].PlaySession.Encoder != nil &&
+				out[i].PlaySession.Encoder.Decision.Reason == core.UploadBudgetReason(capKbps) {
+				view := *out[i].PlaySession
+				view.DecisionReason = view.Encoder.Decision.Reason
+				out[i].PlaySession = &view
+			}
 			if out[i].PlaySession != nil && out[i].PlaySession.Decision == core.DecisionTranscode && (out[i].BitrateKbps == 0 || out[i].BitrateKbps > int64(capKbps)) {
 				out[i].BitrateKbps = int64(capKbps)
 			}

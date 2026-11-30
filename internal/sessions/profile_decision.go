@@ -1670,7 +1670,7 @@ func (b *Broker) originalBudgetRejection(info core.MediaInfo, req frontend.PlanR
 		sourceKbps = int(float64(info.Size*8) / info.Duration.Seconds() / 1000)
 	}
 	if bitrateCap > 0 && sourceKbps > bitrateCap {
-		reasons = append(reasons, fmt.Sprintf("bitrate %d kbps exceeds %d kbps limit", sourceKbps, bitrateCap))
+		reasons = append(reasons, req.Caps.BitrateLimitReason(sourceKbps, bitrateCap))
 	}
 	return reasons
 }

@@ -194,7 +194,7 @@ function err(status: number, code: string, message: string): Response {
 const DEFAULT_USER_AGENT =
   "Ether/dev (+https://github.com/braedonsaunders/ether/blob/main/docs/indexer-operators.md)";
 
-function defaultConfig(): EtherConfig {
+function defaultConfig(remoteBudgetDemo = false): EtherConfig {
   return {
     liveTV: { latencyProfile: "auto" },
     posters: {
@@ -479,7 +479,7 @@ function defaultConfig(): EtherConfig {
       maxTranscodes: 2,
       throttleSeconds: 0,
       remoteMaxBitrateKbps: 8000,
-      remoteUploadBudgetKbps: 0,
+      remoteUploadBudgetKbps: remoteBudgetDemo ? 40_000 : 0,
       rtxVideo: {
         mode: "off",
         executablePath: "",
@@ -955,7 +955,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       ...opts.bootstrap,
     } as Bootstrap,
     config: {
-      ...defaultConfig(),
+      ...defaultConfig(opts.remoteBudgetDemo),
       ...(opts.capabilityOverrides
         ? {
             clients: {
@@ -1639,11 +1639,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
     const remoteTitle = catalog[1] ?? session;
     const overrideKbps = Math.max(0, Number(state.config.transcode.remoteUploadBudgetKbps) || 0);
     const measuredKbps = 42_000;
-    const effectiveKbps = overrideKbps > 0 ? overrideKbps : measuredKbps;
+    const effectiveKbps = overrideKbps;
     const usableKbps = Math.round(effectiveKbps * 0.85);
     const uploadBudget = {
-      enabled: true,
-      source: overrideKbps > 0 ? "override" : "measured",
+      enabled: overrideKbps > 0,
+      source: overrideKbps > 0 ? "override" : "learning",
       overrideKbps,
       measuredKbps,
       measuredSamples: 18,
@@ -1651,7 +1651,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       usableKbps,
       etherRemoteKbps: 16_000,
       etherRemoteStreams: 2,
-      budgetCappedStreams: 1,
+      budgetCappedStreams: Number(Boolean(overrideKbps && opts.remoteBudgetDemo)),
       otherPmsKbps: 6_500,
       otherPmsStreams: 1,
       totalUsedKbps: 22_500,
@@ -1682,12 +1682,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
       },
       ip: "198.51.100.24",
       Decision: "transcode",
-      decisionReason: "Shared upload budget (8.0 Mbps cap)",
+      decisionReason: overrideKbps ? "upload budget 8.0 Mbps (configured)" : "",
       decisionVideoCopy: false,
       decisionAudioCopy: false,
       bitrateKbps: 8000,
       bitrateCapKbps: 8000,
-      bitrateCapSource: "upload_budget",
+      bitrateCapSource: overrideKbps ? "upload_budget" : undefined,
       sourceVideo: "HEVC 2160p HDR10",
       outputVideo: "H.264 1080p SDR",
       sourceAudio: "TrueHD 7.1",
@@ -3602,6 +3602,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json([
           { direction: "in", ref: "9001", title: "Home Video", reason: "no_match", seenAt: 0 },
         ]);
+      if (seg[1] && seg[2] === "shared-uplink" && method === "PUT") {
+        const srv = servers.find((x) => (x as { id?: number }).id === Number(seg[1])) as
+          | { sharesUplink?: boolean }
+          | undefined;
+        if (!srv) return json({ error: "not_found" }, 404);
+        srv.sharesUplink = Boolean((body as { sharesUplink?: boolean }).sharesUplink);
+        return json(srv);
+      }
       if (seg[1] && seg[2] === "step-aside" && method === "PUT") {
         const next = Boolean((body as { stepAside?: boolean }).stepAside);
         const srv = servers.find((x) => (x as { id?: number }).id === Number(seg[1])) as

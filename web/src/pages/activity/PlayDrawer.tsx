@@ -1,3 +1,4 @@
+import { configuredUploadBudgetLabel } from "./UploadBudget";
 import { Badge, Switch } from "@braedonsaunders/appkit-ui";
 import {
   AlertCircle,
@@ -614,9 +615,7 @@ export function PlayDrawer({
                 }
                 detail={
                   live.bitrateCapSource === "upload_budget" && live.bitrateCapKbps
-                    ? t("Shared upload budget ({rate} cap)", {
-                        rate: formatBitrate(live.bitrateCapKbps * 1000),
-                      })
+                    ? configuredUploadBudgetLabel(live.bitrateCapKbps)
                     : sourceKbps
                       ? t("Source {rate} Mbps", { rate: fixed(sourceKbps / 1000, 1) })
                       : undefined
@@ -743,7 +742,7 @@ export function PlayDrawer({
               </Detail>
               {live?.bitrateCapSource === "upload_budget" && live.bitrateCapKbps ? (
                 <Detail label={t("Bitrate cap")}>
-                  <span>{t("Shared upload budget")}</span>
+                  <span>{configuredUploadBudgetLabel(live.bitrateCapKbps)}</span>
                   <span className="block text-xs text-fg-muted">
                     {t("Capped to {rate} to share remote upload capacity", {
                       rate: formatBitrate(live.bitrateCapKbps * 1000),

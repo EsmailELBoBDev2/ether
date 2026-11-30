@@ -248,7 +248,7 @@ export interface UploadBudgetExternalServer {
 /** GET /status/upload-budget. */
 export interface UploadBudgetStatus {
   enabled: boolean;
-  source: "override" | "measured" | "learning";
+  source: "override" | "learning";
   overrideKbps: number;
   measuredKbps: number;
   measuredSamples: number;

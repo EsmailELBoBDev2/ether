@@ -44,6 +44,9 @@ func TestScopeClassifiesEveryField(t *testing.T) {
 			for j := 0; j < f.Type.NumField(); j++ {
 				sf := f.Type.Field(j)
 				sn := jsonName(sf)
+				if !sf.IsExported() || sn == "-" {
+					continue
+				}
 				subSeen[sn] = true
 				if _, ok := sub[sn]; !ok {
 					t.Errorf("config field %s.%s (%s.%s) is not classified as shared or node-local in mixedSections", name, sn, f.Name, sf.Name)

@@ -18,6 +18,7 @@ func TestOperatorPolicySettings(t *testing.T) {
 	}
 	if err := original.Update(func(c *Config) error {
 		c.Cache.Mode, c.Cache.Storage, c.Cache.PreloadEnabled = "adaptive", "shared", true
+		c.Cache.Dir = filepath.Join(dir, "..", "owner-pool")
 		c.SetCachePolicy(c.Cache)
 		c.Extras.ResolverCommand = "owner-command"
 		c.Extras.ResolverArgs = []string{"owner-arg"}
@@ -40,7 +41,7 @@ func TestOperatorPolicySettings(t *testing.T) {
 	check := func(c Config) {
 		t.Helper()
 		cache := c.EffectiveCache()
-		if c.Updates.Enabled || c.Updates.AutoUpdate || c.Downloads.Enabled || cache.Mode != "off" || cache.Storage != "local" || cache.PreloadEnabled || c.Frontends["plex"].Enabled {
+		if c.Updates.Enabled || c.Updates.AutoUpdate || c.Downloads.Enabled || cache.Mode != "off" || cache.Storage != "local" || cache.Dir != filepath.Join(dir, "cache") || cache.PreloadEnabled || c.Frontends["plex"].Enabled {
 			t.Fatalf("effective restrictions were not applied: updates %+v, downloads %+v, cache %+v, frontends %+v", c.Updates, c.Downloads, cache, c.Frontends)
 		}
 		if c.Extras.ResolverCommand != "" || len(c.Extras.ResolverArgs) != 0 || c.Transcode.FFmpegPath != "" || c.Transcode.FFprobePath != "" || c.Transcode.RTXVideo.ExecutablePath != "" {
@@ -49,6 +50,12 @@ func TestOperatorPolicySettings(t *testing.T) {
 		if c.Server.FriendlyName != "Managed" || !c.Transcode.VideoTranscodingOff() || c.Database.Driver != DatabaseSQLite {
 			t.Fatal("explicit settings locks were not applied")
 		}
+	}
+	if err := s.Update(func(c *Config) error {
+		c.Cache.Dir = "/elsewhere"
+		return nil
+	}); err == nil {
+		t.Fatal("persistent cache policy accepted an alternate path")
 	}
 	check(s.Read())
 	if err := s.Update(func(c *Config) error {

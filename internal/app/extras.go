@@ -8,6 +8,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extras"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plexguid"
 )
 
@@ -19,7 +20,7 @@ func (a *App) buildExtras() {
 		dl = a.onair.Downloader()
 	}
 	cacheDir := ""
-	if root := a.cfg.Read().Cache.Dir; root != "" {
+	if root := a.cfg.Read().Cache.Dir; root != "" && a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
 		cacheDir = filepath.Join(root, "trailers")
 	}
 	plexToken := func() string {

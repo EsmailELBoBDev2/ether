@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -28,11 +29,11 @@ type settingLock struct {
 
 // ValidateOperatorPolicy lets startup reject invalid policy before applying a restore.
 func ValidateOperatorPolicy() error {
-	_, _, err := loadOperatorPolicy()
+	_, _, err := loadOperatorPolicy("")
 	return err
 }
 
-func loadOperatorPolicy() (operatorpolicy.Policy, []settingLock, error) {
+func loadOperatorPolicy(dataDir string) (operatorpolicy.Policy, []settingLock, error) {
 	policy, declared, err := operatorpolicy.Load()
 	if err != nil {
 		return policy, nil, err
@@ -45,6 +46,7 @@ func loadOperatorPolicy() (operatorpolicy.Policy, []settingLock, error) {
 			return policy, nil, fmt.Errorf("operator policy lock %q: %w", path, err)
 		}
 	}
+	cacheDir, _ := json.Marshal(filepath.Join(dataDir, "cache"))
 	// Capability restrictions always win over explicit settings.
 	for capability, values := range map[string]map[string]string{
 		operatorpolicy.OwnerReleaseBlocklists: {"usenet.releaseHealth.blocklistUrls": "null"},
@@ -54,6 +56,7 @@ func loadOperatorPolicy() (operatorpolicy.Policy, []settingLock, error) {
 		operatorpolicy.LiveTV:                 {"liveTV.offerToApps": "false"},
 		operatorpolicy.PersistentCache: {
 			"cache.mode": `"off"`, "cache.storage": `"local"`, "cache.preloadEnabled": "false",
+			"cache.dir":                string(cacheDir),
 			"cache.disableSpeculation": "true", "cache.detailWarmup": `"off"`, "cache.speculativeWarming": `"off"`,
 			"cache.keepWarmTitles": "null", "cache.prefetchNextEpisode": "false", "cache.keepInProgressWarm": "false",
 		},

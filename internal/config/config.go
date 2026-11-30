@@ -1278,7 +1278,7 @@ func OpenAfterRestore(dataDir string) (*Store, error) {
 }
 
 func openStore(dataDir string, restored bool) (*Store, error) {
-	policy, locks, err := loadOperatorPolicy()
+	policy, locks, err := loadOperatorPolicy(dataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -1374,7 +1374,7 @@ func (s *Store) LegacyLibraryNames() (movies, shows string) {
 // server's settings and must not race its writes. Sealed credentials need
 // the existing credential key.
 func Read(dataDir string) (Config, error) {
-	policy, locks, err := loadOperatorPolicy()
+	policy, locks, err := loadOperatorPolicy(dataDir)
 	if err != nil {
 		return Config{}, err
 	}

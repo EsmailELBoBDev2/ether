@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/newznab"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/scenenumbering"
@@ -36,7 +37,9 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	a.applyOutbound(cfg)
 	a.fetcher = usenet.New(cfg.Usenet.Providers, usenet.Options{Logger: log.With("component", "usenet"), MinIdle: cfg.Usenet.MinIdle, Balanced: cfg.Usenet.Balanced(), PrefetchFraction: cfg.Usenet.PrefetchFraction(), DialContext: egress.Dial, OnStateChange: a.publishDashboard, Events: a.eventBus})
 	a.closers = append(a.closers, func() { a.fetcher.Close() })
-	if cfg.Cache.Storage == "shared" {
+	if !a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
+		a.cache = segcache.OpenPassThrough(cfg.Cache.Dir, log)
+	} else if cfg.Cache.Storage == "shared" {
 		if cfg.SharedCache == nil {
 			return errors.New("configure the shared cache policy in Server → Cache before starting a NAS-backed node")
 		}
@@ -248,7 +251,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	a.resolver.SetSourceSignals(a.debrid)
 	a.closers = append(a.closers, func() { a.resolver.Close() })
 
-	a.load = sysload.New(sysload.Options{Logger: log.With("component", "sysload")})
+	a.load = sysload.New(sysload.Options{Logger: log.With("component", "sysload"), DisableGPU: cfg.Transcode.VideoEncodeBlocked()})
 
 	return nil
 }

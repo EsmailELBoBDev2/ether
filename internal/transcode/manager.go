@@ -358,7 +358,7 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 	if m.version, err = toolVersion(ctx, m.runner, m.ffmpeg); err != nil {
 		return nil, err
 	}
-	if m.feat, err = probeFeatures(ctx, m.runner, m.ffmpeg); err != nil {
+	if m.feat, err = probeFeatures(ctx, m.runner, m.ffmpeg, !cfg.VideoEncodeBlocked()); err != nil {
 		return nil, err
 	}
 	// FFmpeg build identity: detects the patched segment-clock encoder, independent of client frontend.
@@ -367,11 +367,16 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 		m.log.Warn("ffmpeg has no libx264; CPU transcoding unavailable", "ffmpeg", m.ffmpeg)
 	}
 	mode := cfg.HWAccel
-	if !o.detectHW || cfg.VideoEncodeBlocked() {
+	if !o.detectHW {
 		mode = AccelNone
 	}
 	detector := hwDetector{runner: m.runner, ffmpeg: m.ffmpeg, goos: f.goos, log: m.log, statDevice: deviceExists}
-	m.hw = detector.detect(ctx, mode, cfg.VAAPIDevice, m.feat)
+	m.hw = core.HWAccel{Name: AccelNone}
+	if !cfg.VideoEncodeBlocked() {
+		m.hw = detector.detect(ctx, mode, cfg.VAAPIDevice, m.feat)
+	} else {
+		m.rtx.support = core.VideoEnhancementSupport{SetupState: "off", Backend: rtxBackend, Reason: hardwareProbingSkipped}
+	}
 	if m.hw.Name == AccelNVENC {
 		m.feat.cudaP010ToneMap = probeCUDAP010(ctx, detector, m.hw, m.feat)
 		m.log.Info("CUDA P010 tone-map probe", "available", m.feat.cudaP010ToneMap)
@@ -593,9 +598,14 @@ func (m *Manager) noteGraphError(err error) {
 	}
 }
 
+const hardwareProbingSkipped = "Video encoding is disabled by operator policy. Hardware acceleration probing was skipped."
+
 func (m *Manager) limitation(vaapiHDR bool) string {
 	if m == nil {
 		return ""
+	}
+	if m.videoEncodeBlocked() {
+		return hardwareProbingSkipped
 	}
 	var parts []string
 	if !m.feat.filtersProbed {

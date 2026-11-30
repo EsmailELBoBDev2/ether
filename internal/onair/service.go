@@ -194,8 +194,9 @@ func New(o Options) (*Service, error) {
 	}
 	if o.Downloader == nil {
 		o.Downloader = extras.NewDownloader(extras.DownloaderOptions{
-			ToolsDir: filepath.Join(o.Dir, "tools"),
-			FFmpeg:   o.FFmpeg,
+			OperatorPolicy: o.OperatorPolicy,
+			ToolsDir:       filepath.Join(o.Dir, "tools"),
+			FFmpeg:         o.FFmpeg,
 		})
 	}
 	linkFail := faillog.New(o.Logger, "onair: link clip resolution")

@@ -21,7 +21,11 @@ func TestOperatorPolicyDisablesDownloader(t *testing.T) {
 	if status, err := d.Install(context.Background(), false); !errors.Is(err, operatorpolicy.ErrDisabled) || status.CanInstall || status.Available {
 		t.Fatalf("install status %+v, error %v", status, err)
 	}
-	svc := New(Options{OperatorPolicy: policy})
+	svc := New(Options{OperatorPolicy: policy, ToolsDir: t.TempDir()})
+	defer svc.Close()
+	if status, err := svc.Downloader().Install(t.Context(), false); !errors.Is(err, operatorpolicy.ErrDisabled) || status.CanInstall {
+		t.Fatalf("fallback downloader install status %+v, error %v", status, err)
+	}
 	if _, err := svc.resolveCommand(context.Background(), Extra{}); !errors.Is(err, operatorpolicy.ErrDisabled) {
 		t.Fatalf("resolver error %v", err)
 	}

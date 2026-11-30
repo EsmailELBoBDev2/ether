@@ -211,10 +211,11 @@ func New(o Options) *Service {
 	dl := o.Downloader
 	if dl == nil && o.ToolsDir != "" {
 		dl = NewDownloader(DownloaderOptions{
-			ToolsDir: o.ToolsDir,
-			Config:   o.Config,
-			LookPath: o.LookPath,
-			Now:      o.Now,
+			OperatorPolicy: o.OperatorPolicy,
+			ToolsDir:       o.ToolsDir,
+			Config:         o.Config,
+			LookPath:       o.LookPath,
+			Now:            o.Now,
 		})
 	}
 	themeCtx, themeCancel := context.WithCancel(context.Background())

@@ -54,6 +54,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/notify"
 	"github.com/braedonsaunders/ether/internal/notinterested"
 	"github.com/braedonsaunders/ether/internal/onair"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/overlays"
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/playback"
@@ -994,7 +995,9 @@ func (a *App) Run(ctx context.Context) error {
 	})
 	background.start(func() { a.load.Run(ctx) })
 	background.start(func() { a.cache.Run(ctx) })
-	background.start(func() { a.cachefill.Run(ctx) })
+	if a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
+		background.start(func() { a.cachefill.Run(ctx) })
+	}
 
 	background.start(func() { a.housekeeping(ctx) })
 	background.start(func() { a.checkpointWAL(ctx) })

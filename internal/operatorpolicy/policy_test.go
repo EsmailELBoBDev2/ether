@@ -32,3 +32,14 @@ func TestOperatorPolicyCombinesFileAndEnvironment(t *testing.T) {
 		t.Fatalf("deep capabilities not enforced: %v, %v", p.Capabilities(), err)
 	}
 }
+
+func TestOperatorPolicyDisablesM3UIndependently(t *testing.T) {
+	t.Setenv(DisableEnv, "frontend:m3u")
+	p, _, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Allows("frontend:m3u") || !p.Allows("frontend:xtream") || !p.Allows(LiveTV) {
+		t.Fatalf("unexpected frontend policy: %v", p.Capabilities())
+	}
+}

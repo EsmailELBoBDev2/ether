@@ -1,11 +1,15 @@
 package app
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
@@ -45,6 +49,11 @@ func TestOperatorPolicyOmitsLiveTVServiceAndPluginTabs(t *testing.T) {
 	if err := a.buildLiveTV(); err != nil || a.livetv != nil || a.onair != nil {
 		t.Fatalf("disabled Live TV started: %v", err)
 	}
+	for _, id := range []string{"m3u", "xtream"} {
+		if cfg.OperatorPolicy().Allows("frontend:"+id) || cfg.Read().Frontends[id].Enabled {
+			t.Errorf("Live TV frontend %s is allowed", id)
+		}
+	}
 	if cfg.Read().LiveTV.AppsOffered() || (surfaceLiveTV{app: a}).appsOffered() {
 		t.Fatal("Live TV is advertised")
 	}
@@ -54,17 +63,43 @@ func TestOperatorPolicyOmitsLiveTVServiceAndPluginTabs(t *testing.T) {
 }
 
 func TestOperatorPolicyManagedStartup(t *testing.T) {
-	t.Setenv(operatorpolicy.DisableEnv, "livetv,plugins.code,video-encode")
+	dir := t.TempDir()
+	other := filepath.Join(t.TempDir(), "external-cache")
+	cfg, err := config.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Update(func(c *config.Config) error {
+		c.Cache.Dir, c.Cache.Storage = other, "shared"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(operatorpolicy.DisableEnv, "livetv,plugins.code,video-encode,cache.persistent")
 	t.Setenv(operatorpolicy.DebridKindsEnv, "torbox")
 	t.Cleanup(func() { config.SetDebridKindAllowedFunc(nil) })
 	a, err := New(t.Context(), Options{
-		DataDir: t.TempDir(), Logger: quietLog(),
+		DataDir: dir, Logger: quietLog(),
 		FixtureTranscoder: &operabilityTranscoder{max: 1},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.Close)
+	if a.cache.Shared() || a.cache.Directory() != filepath.Join(dir, "cache") {
+		t.Fatalf("persistent cache backend was opened at %q", a.cache.Directory())
+	}
+	if err := a.cache.Put("policy-test", 0, []byte("segment")); err != nil || a.cache.Has("policy-test", 0) {
+		t.Fatalf("pass-through segment write was retained: %v", err)
+	}
+	if _, err := a.mediaFiles.Namespace("policy-test", blobcache.Quota{}).OpenPartial(t.Context(), "media"); !errors.Is(err, blobcache.ErrTooLarge) {
+		t.Fatalf("plugin media staging was not blocked: %v", err)
+	}
+	for _, path := range []string{other, filepath.Join(dir, "cache", "plugin-media")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("disabled cache path was opened at %q: %v", path, err)
+		}
+	}
 	if a.livetv != nil || a.onair != nil || a.pluginsRT == nil || a.pluginsRT.studio != nil {
 		t.Fatal("disabled Live TV or Studio was started")
 	}

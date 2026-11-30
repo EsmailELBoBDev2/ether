@@ -87,6 +87,10 @@ func Load() (Policy, map[string]json.RawMessage, error) {
 		}
 		p.disabled[capability] = true
 	}
+	if !p.Allows(LiveTV) {
+		p.disabled["frontend:m3u"] = true
+		p.disabled["frontend:xtream"] = true
+	}
 	var err error
 	p.debridKinds, err = allowlist(d.DebridKinds, DebridKindsEnv)
 	if err != nil {

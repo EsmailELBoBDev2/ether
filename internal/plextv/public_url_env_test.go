@@ -3,6 +3,9 @@ package plextv
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +13,93 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 )
+
+func TestReclaimWithHTTPSPublicURLUsesExchangedServerToken(t *testing.T) {
+	t.Setenv(config.PublicURLEnv, "https://ether.example.test")
+	const oldToken, ownerToken, newToken = "old-server-token", "account-token", "server-token-42"
+	f := newFakePlexTV(t, testMachineID)
+	f.addUser(oldToken, owner())
+	f.addUser(ownerToken, owner())
+	f.deviceOwner = 42
+	f.accessXML = `<tokens><token token="client-token" userID="42" owned="1" /></tokens>`
+	f.usersXML = `<MediaContainer/>`
+
+	// Record the credential and identity on each request that removes,
+	// claims, publishes, or reads this server.
+	type request struct {
+		endpoint, headerToken, queryToken string
+	}
+	want := []request{
+		{"GET /devices.xml", oldToken, ""},
+		{"DELETE /devices/1822812611.xml", oldToken, ""},
+		{"GET /api/claim/token.json", ownerToken, ""},
+		{"POST /api/claim/exchange", "", ""},
+		{"PUT /devices/" + testMachineID, newToken, ""},
+		{"POST /servers.xml", "", newToken},
+		{"GET /api/v2/resources", newToken, ""},
+		{"GET /api/v2/server/access_tokens", newToken, newToken},
+	}
+	cfg := testConfig()
+	cfg.Plex.Claimed, cfg.Plex.Token, cfg.Plex.OwnerPlexID = true, oldToken, 42
+	identity := ServerIdentity(cfg, "")
+	var mu sync.Mutex
+	var got []request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		endpoint := req.Method + " " + req.URL.Path
+		for _, expected := range want {
+			if endpoint != expected.endpoint {
+				continue
+			}
+			for header, value := range map[string]string{
+				"X-Plex-Client-Identifier": identity.ClientIdentifier,
+				"X-Plex-Product":           ServerProduct,
+				"X-Plex-Version":           identity.Version,
+				"X-Plex-Provides":          "server",
+				"X-Plex-Device-Name":       identity.DeviceName,
+			} {
+				if actual := req.Header.Get(header); actual != value {
+					t.Errorf("%s %s = %q, want %q", endpoint, header, actual, value)
+				}
+			}
+			mu.Lock()
+			got = append(got, request{endpoint, req.Header.Get("X-Plex-Token"), req.URL.Query().Get("auth_token")})
+			mu.Unlock()
+			break
+		}
+		f.handle(w, req)
+	}))
+	t.Cleanup(srv.Close)
+	client, err := New(Options{BaseURL: srv.URL, Identity: identity, RetryBackoff: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &memConfig{cfg: cfg}
+	r, err := NewRegistrar(RegistrarOptions{Config: store, Client: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := r.Unclaim(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Claim(ctx, ownerToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.PublishNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SyncFriendsNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st := r.Status(); !st.Listed || st.RegisterError != "" || !slices.Equal(st.PublishedURIs, []string{"https://ether.example.test"}) {
+		t.Fatalf("unexpected registration: listed=%t registration error=%q URIs=%v", st.Listed, st.RegisterError, st.PublishedURIs)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Fatalf("registration sequence:\n got %+v\nwant %+v", got, want)
+	}
+}
 
 type countingWAN struct {
 	mu      sync.Mutex

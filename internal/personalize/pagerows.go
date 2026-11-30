@@ -399,7 +399,7 @@ func (e *Engine) homeShelfRows(ctx context.Context, pl *pagePlan, r *rule, user 
 	var out []*candRow
 	var merged []candItem
 	seen := map[core.RatingKey]bool{}
-	title := r.Name
+	var title string
 	for _, lib := range pl.scopeLibraries(r.row, user, []string{core.CapShelves}) {
 		for _, cand := range plugin(ctx, lib.ID) {
 			if src, param := sourceOf(cand.HubID, cand.Kind); src != SourceShelf || param != key {

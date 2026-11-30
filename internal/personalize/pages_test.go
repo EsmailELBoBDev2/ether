@@ -464,14 +464,18 @@ func TestPageSourcesListsPluginSurfaceOnce(t *testing.T) {
 	t.Fatal("no surface source")
 }
 
-// specCollections is a collection source that also lists its specs.
 type specCollections struct {
 	fakeCollections
-	specs []core.CollectionSpec
+	t     *testing.T
+	reads int
 }
 
-func (s *specCollections) ListSpecs(context.Context) ([]core.CollectionSpec, error) {
-	return s.specs, nil
+func (s *specCollections) GetSpec(_ context.Context, id string) (*core.CollectionSpec, error) {
+	s.reads++
+	if id != "14" {
+		s.t.Fatalf("spec lookup = %q, want 14", id)
+	}
+	return &core.CollectionSpec{ID: id, Name: "Marvel Cinematic Universe"}, nil
 }
 
 func TestPickedSourceRowsAreNamedByWhatWasPicked(t *testing.T) {
@@ -551,25 +555,39 @@ func TestNamedPerLibraryRowKeepsItsLibraryAfterArranging(t *testing.T) {
 }
 
 func TestAbsentDerivedCollectionRowIsListedByItsName(t *testing.T) {
-	e := &Engine{opts: Options{Collections: &specCollections{specs: []core.CollectionSpec{{ID: "14", Name: "Marvel Cinematic Universe"}}}}}
-	row := prow(KindCollectionPrefix+"14", core.PlacementPinned, 1)
-	row.Scope = core.RowScope{PerLibrary: true}
-	pl := compilePage(rpage(core.PageHome, row), true, 1, nil)
-	var r *rule
-	for _, x := range pl.rules {
-		if x.RowID == row.ID {
-			r = x
+	collections := &specCollections{t: t}
+	e := &Engine{opts: Options{Collections: collections}}
+	for name, want := range map[string]string{"": "Marvel Cinematic Universe", "MCU {library}": "MCU"} {
+		row := prow(KindCollectionPrefix+"14", core.PlacementPinned, 1)
+		row.Scope = core.RowScope{PerLibrary: true}
+		row.Name = name
+		pl := compilePage(rpage(core.PageHome, row), true, 1, nil)
+		got := e.appendAbsentPageRows(t.Context(), nil, pl, &core.User{ID: 1}, hubContext(testNow, core.DeviceTV), "", nil)
+		if len(got) != 1 || got[0].Title != want || got[0].Hub.Title != want || got[0].HiddenCode != "collection_disabled" {
+			t.Fatalf("absent row with name %q = %+v, want title %q and disabled reason", name, got, want)
 		}
 	}
-	if r == nil || !r.Derived {
-		t.Fatalf("a per-library collection row should be built for the page: %+v", r)
+	if collections.reads != 2 {
+		t.Fatalf("spec lookups = %d, want one per absent row", collections.reads)
 	}
+}
+
+func TestAbsentParameterizedPluginRowUsesPickedTitle(t *testing.T) {
+	row := prow("plugin:example/list", core.PlacementPinned, 1)
+	row.Source.Params = map[string]string{"genre": "Action"}
+	row.Scope = core.RowScope{PerLibrary: true}
+	pl := compilePage(rpage(core.PageHome, row), true, 1, nil)
+	user := &core.User{ID: 1}
 	hc := hubContext(testNow, core.DeviceTV)
-	if _, _, title, _ := e.pageRowIdentity(context.Background(), r, &core.User{ID: 1}, hc, "", pl); title != "Marvel Cinematic Universe" {
-		t.Fatalf("absent derived collection row title = %q", title)
+	id := core.PluginListRowID(row.Source.Kind, row.Source.Params)
+	e := &Engine{opts: Options{Collections: &fakeCollections{}}, owner: map[string]*ownerEntry{}}
+	prefix, scope := e.ownerScopeKey(user, pl)
+	e.owner[prefix+hc.Now.Format("2006-01-02")+scope] = &ownerEntry{
+		at:   hc.Now,
+		rows: []core.CollectionRow{{CollectionID: id, Hub: core.Hub{Title: "Action in the Alps"}}},
 	}
-	r.Name = "MCU {library}"
-	if _, _, title, _ := e.pageRowIdentity(context.Background(), r, &core.User{ID: 1}, hc, "", pl); title != "MCU" {
-		t.Fatalf("absent named row title = %q", title)
+	_, _, got, _ := e.pageRowIdentity(pl.rules[0], user, hc, "", pl, nil)
+	if got != "Action in the Alps" {
+		t.Fatalf("absent plugin row title = %q", got)
 	}
 }

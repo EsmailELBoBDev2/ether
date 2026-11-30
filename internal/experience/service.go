@@ -2140,6 +2140,9 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 const searchWindowMin = 100
 
 func (s *Service) Search(ctx context.Context, viewer *core.Viewer, device core.Device, query string, q frontend.ItemQuery) (frontend.SearchPage, error) {
+	// The client search endpoint returns local matches and any completed
+	// supplements. Its plugin and description branches share that budget.
+	ctx = core.WithLocalResponse(ctx)
 	page, _, err := s.search(ctx, viewer, device, query, q, false)
 	return page, err
 }
@@ -2149,7 +2152,7 @@ func (s *Service) Search(ctx context.Context, viewer *core.Viewer, device core.D
 // a title, franchise or person the query names, in the catalogue or a
 // plugin library.
 func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.Device, query string, q frontend.ItemQuery, unified bool) (outPage frontend.SearchPage, outConfident bool, outErr error) {
-	ctx = core.WithCatalogViewer(core.WithExplicitSearch(ctx), viewer)
+	ctx = core.WithCatalogViewer(core.WithExplicitSearch(s.NoProviderWait(ctx)), viewer)
 	if core.SearchClientFrom(ctx) == "" && device.ID != "" {
 		ctx = core.WithSearchClient(ctx, device.ID)
 	}
@@ -2237,9 +2240,6 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	if cand != nil {
 		findCtx = core.WithSearchCandidates(ctx, cand)
 	}
-	// Title search answers from the catalogue Ether holds: a provider's
-	// live search (TMDB) still runs, detached, and answers the next search.
-	findCtx = s.NoProviderWait(findCtx)
 	// Plugin libraries are searched alongside the catalogue, never after
 	// it, and never wait on a plugin's remote catalogue: what a plugin is
 	// still fetching arrives on the next ask (SearchPage.Pending).

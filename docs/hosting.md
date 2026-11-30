@@ -165,15 +165,21 @@ the account limit. [Usenet streaming speed settings](user-guide.md#usenet-stream
 
 ## Usenet release health
 
-Set `ETHER_RELEASE_BLOCKLIST_URLS` to up to eight comma- or newline-separated
-feed URLs. Set `ETHER_RELEASE_HEALTH_HUB_URL` to the base URL of a trusted hub
-if you also want to offer lookup or reporting. The environment locks the
-respective URL fields. **Sources › Usenet › Release health** supports
-blocklist subscriptions and separate opt-ins for hub lookup and reporting. Hub
-operations send release digests and enabled provider hostnames. Reports include confirmed outcomes and timestamps.
-See [Usenet release health](user-guide.md#usenet-release-health) for feed formats,
-data sharing and hub endpoints. Plugins can subscribe to
-`playback.release.outcome`.
+Set `ETHER_RELEASE_BLOCKLIST_URLS` to comma- or newline-separated feed URLs.
+These subscriptions are read-only in **Sources › Usenet › Usenet release
+health**. Owners can add their own feeds by default. Ether uses up to eight
+distinct URLs, with operator feeds taking priority. Add
+`release-health.owner-blocklists` to the policy file's `disable` list or
+`ETHER_POLICY_DISABLE` to disallow owner feeds, including previously saved
+ones.
+
+Set `ETHER_RELEASE_HEALTH_HUB_URL` to the base URL of a trusted hub to show it
+as read-only. An explicitly empty value locks the hub URL to empty. Ether
+uses a single hub. Lookup, reporting, and the
+`playback.release.outcome` event each have a separate switch and start off.
+Hub requests send release digests and provider hostnames. Reports also send
+confirmed outcomes and timestamps. See [Usenet release health](user-guide.md#usenet-release-health)
+for the feed format, data sharing, and hub endpoints.
 
 ## Debridge
 

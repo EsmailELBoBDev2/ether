@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releasehealth"
 )
 
 func (s *Service) checkReleaseChoice(ctx context.Context, rel core.Release, data []byte) error {
@@ -13,12 +14,13 @@ func (s *Service) checkReleaseChoice(ctx context.Context, rel core.Release, data
 	if err := s.releaseHealth.CheckSearch(ctx, rel); err != nil {
 		return err
 	}
-	return s.releaseHealth.CheckBlocklist(rel, data)
+	return s.releaseHealth.CheckNZB(ctx, rel, data)
 }
 
 // FetchPlaybackNZB also serves playback's direct alternate path, which
 // bypasses resolver ranking and validation.
 func (s *Service) FetchPlaybackNZB(ctx context.Context, rel core.Release, fetch func(context.Context, core.Release) ([]byte, error)) ([]byte, error) {
+	ctx = releasehealth.WithLookupBudget(ctx)
 	enabled := s.releaseHealth != nil && protocolOf(rel) == core.ProtocolUsenet
 	if enabled {
 		if err := s.releaseHealth.CheckSearch(ctx, rel); err != nil {
@@ -27,7 +29,7 @@ func (s *Service) FetchPlaybackNZB(ctx context.Context, rel core.Release, fetch 
 	}
 	data, err := fetch(ctx, rel)
 	if err == nil && enabled {
-		err = s.releaseHealth.CheckBlocklist(rel, data)
+		err = s.releaseHealth.CheckNZB(ctx, rel, data)
 		if err != nil {
 			return nil, err
 		}

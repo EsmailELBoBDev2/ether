@@ -22,11 +22,15 @@ type Draft = Pick<HealthSettings, "lookup" | "report" | "playEvents"> & {
 
 export function ReleaseHealthSettings({
   saved,
+  operatorLists,
+  operatorHub,
   listsLocked,
   hubLocked,
   onSaved,
 }: {
   saved?: HealthSettings;
+  operatorLists?: string[] | null;
+  operatorHub?: string;
   listsLocked?: boolean;
   hubLocked?: boolean;
   onSaved: () => Promise<void>;
@@ -52,12 +56,12 @@ export function ReleaseHealthSettings({
       await api.putSection("usenet", {
         releaseHealth: {
           blocklistUrls: listsLocked
-            ? saved?.blocklistUrls
+            ? undefined
             : current.listText
                 .split("\n")
                 .map((line) => line.trim())
                 .filter(Boolean),
-          hubUrl: hubLocked ? saved?.hubUrl : current.hubUrl.trim(),
+          hubUrl: hubLocked ? undefined : current.hubUrl.trim(),
           lookup: current.lookup,
           report: current.report,
           playEvents: current.playEvents,
@@ -77,6 +81,22 @@ export function ReleaseHealthSettings({
     <Section id="release-health" title={t("Usenet release health")} bodyClassName="px-1 sm:px-4">
       <form onSubmit={(event) => void save(event)} className="space-y-1">
         <fieldset disabled={saving}>
+          {operatorLists && operatorLists.length > 0 && (
+            <SettingsRow
+              className="max-sm:gap-2 max-sm:py-2"
+              title={t("Operator blocklist URLs")}
+              description={environment}
+              control={
+                <Textarea
+                  aria-label={t("Operator blocklist URLs")}
+                  className="sm:w-72"
+                  rows={2}
+                  readOnly
+                  value={operatorLists.join("\n")}
+                />
+              }
+            />
+          )}
           <SettingsRow
             className="max-sm:gap-2 max-sm:py-2"
             title={t("Release blocklist URLs")}
@@ -90,8 +110,10 @@ export function ReleaseHealthSettings({
                 rows={2}
                 spellCheck={false}
                 readOnly={listsLocked}
-                value={listsLocked ? "" : current.listText}
-                placeholder={listsLocked ? environment : "https://example.net/list"}
+                value={listsLocked ? (saved?.blocklistUrls?.join("\n") ?? "") : current.listText}
+                placeholder={
+                  listsLocked ? t("Managed by operator policy") : "https://example.net/list"
+                }
                 onChange={(event) => set({ listText: event.currentTarget.value })}
               />
             }
@@ -109,7 +131,7 @@ export function ReleaseHealthSettings({
                 type="url"
                 spellCheck={false}
                 readOnly={hubLocked}
-                value={hubLocked ? "" : current.hubUrl}
+                value={hubLocked ? (operatorHub ?? "") : current.hubUrl}
                 placeholder={hubLocked ? environment : "https://example.net"}
                 onChange={(event) => set({ hubUrl: event.currentTarget.value })}
               />

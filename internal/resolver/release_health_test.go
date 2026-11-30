@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ func TestReleaseHealthSkipsBeforeGrabAndFallsBack(t *testing.T) {
 	ranked[1].Poster = "b"
 	ix := &fakeIndexer{releases: ranked}
 	high := ranked[0]
-	preimage := high.Name + "|" + high.PubDate.UTC().Format(time.DateOnly)
+	preimage := strings.ToLower(high.Name) + "|" + high.PubDate.UTC().Format(time.DateOnly)
 	digest := sha256.Sum256([]byte(preimage))
 	blocked := "nd1:" + hex.EncodeToString(digest[:16])
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -31,13 +32,13 @@ func TestReleaseHealthSkipsBeforeGrabAndFallsBack(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Error(err)
 		}
-		verdicts := map[string]string{}
+		results := map[string]any{}
 		for _, key := range payload.Keys {
 			if key == blocked {
-				verdicts[key] = "dead"
+				results[key] = map[string]any{"status": "dead", "at": nil}
 			}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"verdicts": verdicts})
+		_ = json.NewEncoder(w).Encode(map[string]any{"complete": true, "results": results})
 	}))
 	defer server.Close()
 	cfg := config.ReleaseHealth{Lookup: true, HubURL: server.URL}

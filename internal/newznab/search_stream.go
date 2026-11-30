@@ -166,6 +166,7 @@ func (h *headCapture) Read(p []byte) (int, error) {
 // envelopes. Final parsing retains the existing error-document semantics.
 func parseJSONStream(r io.Reader, indexer string, emit func([]core.Release)) ([]core.Release, error) {
 	dec := json.NewDecoder(r)
+	dec.UseNumber()
 	type position uint8
 	const (
 		container position = iota

@@ -19,14 +19,15 @@ const (
 	DebridKindsEnv  = "ETHER_POLICY_DEBRID_KINDS"
 	SetupPresetsEnv = "ETHER_POLICY_SETUP_PRESETS"
 
-	Updates          = "updates"
-	Downloads        = "downloads"
-	PersistentCache  = "cache.persistent"
-	Marketplace      = "plugins.marketplace"
-	ExternalCommands = "external-commands"
-	VideoEncode      = "video-encode"
-	PluginCode       = "plugins.code"
-	LiveTV           = "livetv"
+	Updates                = "updates"
+	Downloads              = "downloads"
+	PersistentCache        = "cache.persistent"
+	Marketplace            = "plugins.marketplace"
+	ExternalCommands       = "external-commands"
+	VideoEncode            = "video-encode"
+	PluginCode             = "plugins.code"
+	LiveTV                 = "livetv"
+	OwnerReleaseBlocklists = "release-health.owner-blocklists"
 )
 
 type document struct {
@@ -74,7 +75,7 @@ func Load() (Policy, map[string]json.RawMessage, error) {
 	fileDisable := slices.Clone(d.Disable)
 	for _, capability := range append(fileDisable, csvEnv(DisableEnv)...) {
 		switch capability {
-		case Updates, Downloads, PersistentCache, Marketplace, ExternalCommands, VideoEncode, PluginCode, LiveTV:
+		case Updates, Downloads, PersistentCache, Marketplace, ExternalCommands, VideoEncode, PluginCode, LiveTV, OwnerReleaseBlocklists:
 		default:
 			id, ok := strings.CutPrefix(capability, "frontend:")
 			if !ok || !identifier.MatchString(id) {

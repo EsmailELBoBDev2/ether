@@ -26,7 +26,7 @@ import (
 const (
 	wdVector  = "wd1:ae39335293b328c21eb8c3b29f1b13b2"
 	nhVector  = "nh1:b49a5e35eeb7830544a1d59fcc69f6de4c08ce0c"
-	ndVector  = "nd1:34396fa5541684b6494b024614ed6c1d"
+	ndVector  = "nd1:eb87370cf907734e4e5fc6c9a95204fd"
 	vectorNZB = `<?xml version="1.0"?><nzb><file date="1728000000"><segments>
 		<segment number="1"> &lt;z@example.net&gt; </segment>
 		<segment number="1">&lt;A&amp;B@example.net&gt;</segment>
@@ -42,9 +42,9 @@ func vectorRelease() core.Release {
 }
 
 // Independently calculated with Python hashlib from the specified preimages.
-// These vectors have not been verified by the hub operator.
+// The published interoperability vectors are covered separately.
 func TestReleaseDigestVectors(t *testing.T) {
-	want := []string{wdVector, ndVector, "nd1:025e6bce2f3ae7c3e36f1ced19a549df", "nd1:feb05893dc552ad21db856db54dff987"}
+	want := []string{wdVector, ndVector, "nd1:38537b7f81d761ed997771345568b614", "nd1:b01203c53e7c3902f440ba4faba6fc95"}
 	if got := searchKeys(vectorRelease(), true); !slices.Equal(got, want) {
 		t.Fatalf("lookup digests = %v, want %v", got, want)
 	}
@@ -90,11 +90,14 @@ func TestNativeGzipBlocksExactNZB(t *testing.T) {
 	if err := zip.Close(); err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.ReleaseHealth{BlocklistURLs: []string{"https://lists.example/base"}}
+	cfg := config.ReleaseHealth{BlocklistURLs: []string{"https://lists.example/api/v1/health/blocklist?format=native&gz=true"}}
 	payload := zipped.Bytes()
 	s := &Service{
 		config: func() (config.ReleaseHealth, []config.UsenetProvider) { return cfg, nil },
-		client: &http.Client{Transport: testTransport(func(*http.Request) (*http.Response, error) {
+		client: &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Query().Get("format") != "native" || r.URL.Query().Get("gz") != "true" {
+				t.Errorf("feed query = %s", r.URL.RawQuery)
+			}
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(payload))}, nil
 		})},
 	}
@@ -153,7 +156,7 @@ func TestBlocklistConditionalRefresh(t *testing.T) {
 
 func TestHubLookupPayloadAndSharedDeadline(t *testing.T) {
 	requests := make(chan map[string][]string, 4)
-	for _, verdict := range []string{"dead", "unplayable", "unknown", "slow"} {
+	for _, verdict := range []string{"dead", "incomplete", "unplayable", "ok", "unknown", "slow"} {
 		t.Run(verdict, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/health/lookup" {
@@ -171,7 +174,11 @@ func TestHubLookupPayloadAndSharedDeadline(t *testing.T) {
 					}
 					return
 				}
-				fmt.Fprintf(w, `{"verdicts":{%q:%q}}`, wdVector, verdict)
+				status := verdict
+				if verdict == "incomplete" {
+					status = "dead"
+				}
+				fmt.Fprintf(w, `{"complete":%t,"results":{%q:{"status":%q,"at":null,"dead_on":["example"]}}}`, verdict != "incomplete", wdVector, status)
 			}))
 			defer srv.Close()
 			cfg := config.ReleaseHealth{HubURL: srv.URL, Lookup: true}
@@ -230,7 +237,7 @@ func TestHubObservationAndPlayEvent(t *testing.T) {
 	nzbBytes := []byte(vectorNZB)
 	r := vectorRelease()
 	evidence.NoteHost("news.example.net")
-	s.Observe(ctx, r, nil, nzbBytes, evidence, nil, true, true, true)
+	s.Observe(ctx, r, searchKeys(r, true), nzbBytes, evidence, nil, true, true, true)
 	s.publish(ctx, <-s.queue)
 	got := recorder.WaitFor(t, events.EventReleasePlayOutcome, time.Second)
 	p, err := events.DecodePayload[events.ReleasePlayOutcomePayload](got)
@@ -282,5 +289,60 @@ func TestHubObservationAndPlayEvent(t *testing.T) {
 	s.publish(ctx, <-s.queue)
 	if raw := <-received; !strings.Contains(raw, `"outcome":"defect"`) {
 		t.Fatalf("defect outcome: %s", raw)
+	}
+}
+
+func TestHubContentLookupAndLinkOnly(t *testing.T) {
+	var requests int
+	s := &Service{
+		config: func() (config.ReleaseHealth, []config.UsenetProvider) {
+			return config.ReleaseHealth{HubURL: "https://hub.example", Lookup: true, Report: true},
+				[]config.UsenetProvider{{Host: "news.example.net", Enabled: true}}
+		},
+		lookupSlots: make(chan struct{}, 1),
+		queue:       make(chan result, 1),
+		client: &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+			requests++
+			body := "{}"
+			switch r.URL.Path {
+			case "/api/v1/health/lookup":
+				var req struct{ Keys []string }
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !slices.Equal(req.Keys, []string{nhVector}) {
+					t.Fatalf("content lookup = %v, %v", req.Keys, err)
+				}
+				body = fmt.Sprintf(`{"complete":false,"results":{%q:{"status":"unplayable","at":null}}}`, nhVector)
+			case "/api/v1/health/observations":
+				var req struct{ Observations []map[string]json.RawMessage }
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Observations) != 1 {
+					t.Fatalf("observations = %v, %v", req.Observations, err)
+				}
+				o := req.Observations[0]
+				if requests == 2 && (o["outcome"] != nil || o["hosts"] != nil || o["keys"] == nil) {
+					t.Fatalf("link-only observation = %v", o)
+				}
+				if requests == 3 && (string(o["outcome"]) != `"defect"` || o["hosts"] != nil || string(o["reason"]) != `"encrypted"`) {
+					t.Fatalf("hostless defect = %v", o)
+				}
+			default:
+				t.Fatalf("unexpected request %s", r.URL)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})},
+	}
+	s.lists.Store(&subscriptions{})
+	r, data := vectorRelease(), []byte(vectorNZB)
+	ctx := WithLookupBudget(t.Context())
+	windows := ctx.Value(lookupBudgetKey{}).(*lookupBudget)
+	windows.search.once.Do(func() { windows.search.end = time.Now().Add(-time.Second) })
+	if err := s.CheckNZB(ctx, r, data); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("content lookup should block an unplayable release: %v", err)
+	}
+	ctx, evidence := core.WithReleaseEvidence(ctx)
+	s.Observe(ctx, r, nil, data, evidence, nil, true, false, true)
+	s.publish(ctx, <-s.queue)
+	s.Observe(ctx, r, nil, data, evidence, stream.ErrEncrypted, false, false, true)
+	s.publish(ctx, <-s.queue)
+	if requests != 3 {
+		t.Fatalf("requests = %d, want 3", requests)
 	}
 }

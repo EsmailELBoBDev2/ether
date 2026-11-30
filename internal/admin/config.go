@@ -200,9 +200,6 @@ func (h *Handler) validateEnvironmentLocks(next, prev config.Config) []FieldErro
 			errs = append(errs, FieldError{"plex.publicPort", lock})
 		}
 	}
-	if _, set := config.EnvReleaseBlocklistURLs(); set && !slices.Equal(next.Usenet.ReleaseHealth.BlocklistURLs, prev.Usenet.ReleaseHealth.BlocklistURLs) {
-		errs = append(errs, FieldError{"usenet.releaseHealth.blocklistUrls", "set by environment (" + config.ReleaseBlocklistURLsEnv + ")"})
-	}
 	if _, set := config.EnvReleaseHealthHubURL(); set && next.Usenet.ReleaseHealth.HubURL != prev.Usenet.ReleaseHealth.HubURL {
 		errs = append(errs, FieldError{"usenet.releaseHealth.hubUrl", "set by environment (" + config.ReleaseHealthHubURLEnv + ")"})
 	}
@@ -394,7 +391,7 @@ func (h *Handler) handleGetSection(w http.ResponseWriter, r *http.Request) {
 		out["defaultUserAgent"] = config.DefaultUserAgent()
 	}
 	if field == "usenet" {
-		out["environment"] = releaseHealthEnvironment()
+		out["environment"] = h.releaseHealthEnvironment()
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -486,6 +483,23 @@ func mergeConfigSection(prev config.Config, field string, body []byte) (config.C
 	var next config.Config
 	if err := json.Unmarshal(mergedAll, &next); err != nil {
 		return config.Config{}, nil, &configSectionInputError{fmt.Errorf("section value does not match the config schema: %w", err)}
+	}
+	if field == "usenet" {
+		var edit struct {
+			ReleaseHealth json.RawMessage `json:"releaseHealth"`
+		}
+		if err := json.Unmarshal(body, &edit); err != nil {
+			return config.Config{}, nil, &configSectionInputError{err}
+		}
+		if len(edit.ReleaseHealth) > 0 && !bytes.Equal(edit.ReleaseHealth, []byte("null")) {
+			// Preserve omitted settings while allowing explicit false and empty values.
+			health := prev.Usenet.ReleaseHealth
+			health.BlocklistURLs = slices.Clone(health.BlocklistURLs)
+			if err := json.Unmarshal(edit.ReleaseHealth, &health); err != nil {
+				return config.Config{}, nil, &configSectionInputError{err}
+			}
+			next.Usenet.ReleaseHealth = health
+		}
 	}
 	if field == "catalog" {
 		var edit struct {
@@ -705,8 +719,12 @@ func reconcileLLMWrite(prev, next config.LLM, llmSectionWrite bool) config.LLM {
 	return next
 }
 
-func releaseHealthEnvironment() map[string]bool {
-	_, blocklists := config.EnvReleaseBlocklistURLs()
+func (h *Handler) releaseHealthEnvironment() map[string]any {
 	_, hub := config.EnvReleaseHealthHubURL()
-	return map[string]bool{"releaseBlocklistUrls": blocklists, "releaseHealthHubUrl": hub}
+	return map[string]any{
+		"operatorReleaseBlocklistUrls": config.OperatorReleaseBlocklistURLs(),
+		"releaseBlocklistUrls":         slices.Contains(h.deps.Config.LockedSettings(), "usenet.releaseHealth.blocklistUrls"),
+		"releaseHealthHubUrl":          hub,
+		"operatorReleaseHealthHubUrl":  config.ReleaseHealth{}.Effective().HubURL,
+	}
 }

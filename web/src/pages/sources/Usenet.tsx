@@ -528,6 +528,8 @@ export function UsenetProviders({
 
       <ReleaseHealthSettings
         saved={cfg.releaseHealth}
+        operatorLists={config.data?.environment?.operatorReleaseBlocklistUrls}
+        operatorHub={config.data?.environment?.operatorReleaseHealthHubUrl}
         listsLocked={config.data?.environment?.releaseBlocklistUrls}
         hubLocked={config.data?.environment?.releaseHealthHubUrl}
         onSaved={config.reload}

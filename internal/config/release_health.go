@@ -28,10 +28,31 @@ func ReleaseHealthURL(raw string) bool {
 		(u.Scheme == "https" || u.Scheme == "http") && u.User == nil && u.Fragment == ""
 }
 
-func (c ReleaseHealth) Effective() ReleaseHealth {
-	if raw, set := EnvReleaseBlocklistURLs(); set {
-		c.BlocklistURLs = strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '\n' })
+// OperatorReleaseBlocklistURLs returns the deployment's read-only feeds.
+func OperatorReleaseBlocklistURLs() []string {
+	raw, _ := EnvReleaseBlocklistURLs()
+	return mergeReleaseBlocklistURLs(strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '\n' }), nil)
+}
+
+func mergeReleaseBlocklistURLs(first, second []string) []string {
+	var urls []string
+	seen := make(map[string]bool)
+	for _, group := range [][]string{first, second} {
+		for _, raw := range group {
+			if len(urls) == MaxReleaseBlocklistURLs {
+				return urls
+			}
+			if u := strings.TrimSpace(raw); ReleaseHealthURL(u) && !seen[u] {
+				urls = append(urls, u)
+				seen[u] = true
+			}
+		}
 	}
+	return urls
+}
+
+func (c ReleaseHealth) Effective() ReleaseHealth {
+	c.BlocklistURLs = mergeReleaseBlocklistURLs(OperatorReleaseBlocklistURLs(), c.BlocklistURLs)
 	if raw, set := EnvReleaseHealthHubURL(); set {
 		c.HubURL = strings.TrimSpace(raw)
 	}

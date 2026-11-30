@@ -31,13 +31,17 @@ const lookupTimeout = 200 * time.Millisecond
 type lookupBudgetKey struct{}
 
 type lookupBudget struct {
+	search, content lookupWindow
+}
+
+type lookupWindow struct {
 	once    sync.Once
 	end     time.Time
 	answers sync.Map
 }
 
-// WithLookupBudget caps sequential and parallel calls together. The clock
-// starts at the first lookup, so indexer discovery does not eat the budget.
+// WithLookupBudget shares a deadline across candidates at each stage. The
+// content window starts after the first descriptor has been fetched.
 func WithLookupBudget(ctx context.Context) context.Context {
 	if ctx.Value(lookupBudgetKey{}) != nil {
 		return ctx
@@ -211,21 +215,70 @@ func (s *Service) CheckSearch(ctx context.Context, rel core.Release) error {
 	if len(cfg.BlocklistURLs) == 0 && !cfg.Lookup {
 		return nil
 	}
-	keys := searchKeys(rel, false)
+	if s.listed(cfg, providers, searchKeys(rel, false)) {
+		return ErrBlocked
+	}
+	return s.lookup(ctx, cfg, providers, searchKeys(rel, true), false)
+}
+
+// CheckNZB applies content-key verdicts after the descriptor becomes available.
+func (s *Service) CheckNZB(ctx context.Context, rel core.Release, data []byte) error {
+	return s.checkNZB(ctx, rel, data, true)
+}
+
+func (s *Service) CheckBlocklist(rel core.Release, data []byte) error {
+	return s.checkNZB(context.Background(), rel, data, false)
+}
+
+func (s *Service) checkNZB(ctx context.Context, rel core.Release, data []byte, lookup bool) error {
+	cfg, providers := s.config()
+	lookup = lookup && lookupEnabled(ctx, cfg)
+	if len(cfg.BlocklistURLs) == 0 && !lookup {
+		return nil
+	}
+	if len(cfg.BlocklistURLs) > 0 && s.listed(cfg, providers, searchKeys(rel, false)) {
+		return ErrBlocked
+	}
+	if len(data) == 0 || (!lookup && !(*s.lists.Load()).hasContentKeys(cfg)) {
+		return nil
+	}
+	ids, _, ok := nzb.ReleaseHealthIDs(data)
+	if !ok {
+		return nil
+	}
+	keys := []string{contentKey(ids)}
 	if s.listed(cfg, providers, keys) {
 		return ErrBlocked
 	}
-	if !cfg.Lookup || !config.ReleaseHealthURL(cfg.HubURL) || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || core.IsBackgroundAnalysis(ctx) {
+	if lookup {
+		return s.lookup(ctx, cfg, providers, keys, true)
+	}
+	return nil
+}
+
+func lookupEnabled(ctx context.Context, cfg config.ReleaseHealth) bool {
+	return cfg.Lookup && config.ReleaseHealthURL(cfg.HubURL) && !core.IsSpeculative(ctx) &&
+		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
+}
+
+func (s *Service) lookup(ctx context.Context, cfg config.ReleaseHealth, providers []config.UsenetProvider, keys []string, content bool) error {
+	// Each call looks up one release, with at most four search keys or one content key.
+	if !lookupEnabled(ctx, cfg) {
 		return nil
 	}
 	hosts := providerHosts(providers)
 	if len(keys) == 0 || len(hosts) == 0 {
 		return nil
 	}
-	keys = searchKeys(rel, true)
 	cacheKey := cfg.HubURL + "\x00" + strings.Join(keys, ",") + "\x00" + strings.Join(hosts, ",")
 	end := time.Now().Add(lookupTimeout)
-	budget, _ := ctx.Value(lookupBudgetKey{}).(*lookupBudget)
+	var budget *lookupWindow
+	if windows, _ := ctx.Value(lookupBudgetKey{}).(*lookupBudget); windows != nil {
+		budget = &windows.search
+		if content {
+			budget = &windows.content
+		}
+	}
 	if budget != nil {
 		if answer, ok := budget.answers.Load(cacheKey); ok {
 			if answer == true {
@@ -252,12 +305,16 @@ func (s *Service) CheckSearch(ctx context.Context, rel core.Release) error {
 		Hosts []string `json:"hosts"`
 	}{keys, hosts}
 	var response struct {
-		Verdicts map[string]string `json:"verdicts"`
+		Complete bool `json:"complete"`
+		Results  map[string]struct {
+			Status string `json:"status"`
+			At     *int64 `json:"at"`
+		} `json:"results"`
 	}
 	if s.post(ctx, cfg.HubURL, "/api/v1/health/lookup", input, &response) {
 		for _, key := range keys {
-			switch response.Verdicts[key] {
-			case "dead", "unplayable":
+			status := response.Results[key].Status
+			if status == "unplayable" || (status == "dead" && response.Complete) {
 				if budget != nil {
 					budget.answers.Store(cacheKey, true)
 				}
@@ -266,23 +323,6 @@ func (s *Service) CheckSearch(ctx context.Context, rel core.Release) error {
 		}
 		if budget != nil {
 			budget.answers.Store(cacheKey, false)
-		}
-	}
-	return nil
-}
-
-func (s *Service) CheckBlocklist(rel core.Release, data []byte) error {
-	cfg, providers := s.config()
-	if len(cfg.BlocklistURLs) == 0 {
-		return nil
-	}
-	keys := searchKeys(rel, false)
-	if s.listed(cfg, providers, keys) {
-		return ErrBlocked
-	}
-	if len(data) > 0 && (*s.lists.Load()).hasContentKeys(cfg) {
-		if ids, _, ok := nzb.ReleaseHealthIDs(data); ok && s.listed(cfg, providers, []string{contentKey(ids)}) {
-			return ErrBlocked
 		}
 	}
 	return nil
@@ -325,6 +365,7 @@ type result struct {
 	data    []byte
 	hosts   []string
 	outcome string
+	reason  string
 	at      time.Time
 	hub     string
 	emit    bool
@@ -368,7 +409,7 @@ func (s *Service) Observe(ctx context.Context, rel core.Release, keys []string, 
 		missing = core.ConfirmedArticleAbsence(err)
 	}
 	missing = configuredEvidence(missing, configured)
-	var outcome string
+	var outcome, reason string
 	var hosts []string
 	switch {
 	case healthy && err == nil:
@@ -380,13 +421,22 @@ func (s *Service) Observe(ctx context.Context, rel core.Release, keys []string, 
 	case !rel.Info.FullSeason && !rel.HasFileOrEpisodeScope() &&
 		(errors.Is(err, stream.ErrEncrypted) || errors.Is(err, stream.ErrNoPlayableFile)):
 		outcome, hosts = "defect", success
-		if len(hosts) == 0 {
-			hosts = configured
+		reason = "no_playable_file"
+		if errors.Is(err, stream.ErrEncrypted) {
+			reason = "encrypted"
 		}
-	case errors.Is(err, core.ErrArticleMissing) && !errors.Is(err, stream.ErrIncomplete) && slices.Equal(missing, configured):
+	case errors.Is(err, core.ErrArticleMissing):
+		if errors.Is(err, stream.ErrIncomplete) || len(missing) == 0 || !slices.Equal(missing, configured) {
+			return
+		}
 		outcome, hosts = "missing", missing
+	case err != nil:
+		return
 	}
-	if len(hosts) == 0 || outcome == "" || len(data) == 0 || len(data) > maxPendingNZBBytes {
+	if outcome == "ok" && len(hosts) == 0 {
+		outcome = ""
+	}
+	if len(data) == 0 || len(data) > maxPendingNZBBytes {
 		return
 	}
 	var hub string
@@ -395,7 +445,7 @@ func (s *Service) Observe(ctx context.Context, rel core.Release, keys []string, 
 	if reporting && cfg.Report && config.ReleaseHealthURL(cfg.HubURL) {
 		hub = cfg.HubURL
 	}
-	emit := cfg.PlayEvents && (opened || !healthy)
+	emit := cfg.PlayEvents && len(hosts) > 0 && outcome != "" && (opened || !healthy)
 	if hub == "" && !emit {
 		return
 	}
@@ -404,7 +454,7 @@ func (s *Service) Observe(ctx context.Context, rel core.Release, keys []string, 
 		s.pending.Add(-size)
 		return
 	}
-	job := result{rel: rel, keys: keys, data: data, hosts: hosts, outcome: outcome, at: time.Now(), hub: hub, emit: emit}
+	job := result{rel: rel, keys: keys, data: data, hosts: hosts, outcome: outcome, reason: reason, at: time.Now(), hub: hub, emit: emit}
 	select {
 	case s.queue <- job:
 	default:
@@ -445,8 +495,14 @@ func (s *Service) publish(ctx context.Context, job result) {
 	}
 	nh1 := contentKey(ids)
 	keys := []string{nh1}
-	for _, key := range append(searchKeys(job.rel, false), job.keys...) {
-		if !slices.Contains(keys, key) {
+	if postDate(job.rel).IsZero() {
+		job.rel.UsenetDate = newest
+	}
+	keys = append(keys, searchKeys(job.rel, false)...)
+	// Preserve the search fingerprint when NZB metadata supplied a poster or
+	// date. Use the exact post day for the single name key.
+	for _, key := range job.keys {
+		if strings.HasPrefix(key, "wd1:") && releaseKey(key) && !slices.Contains(keys, key) {
 			keys = append(keys, key)
 		}
 	}
@@ -457,10 +513,11 @@ func (s *Service) publish(ctx context.Context, job result) {
 			}, events.WithOccurredAt(job.at))
 		}
 	}
-	if report {
+	if report && (job.outcome != "" || len(keys) > 1) {
+		// Send one observation per request.
 		input := struct {
 			Observations []observation `json:"observations"`
-		}{[]observation{{keys, job.outcome, job.hosts, job.at.Unix()}}}
+		}{[]observation{{Keys: keys, Outcome: job.outcome, Reason: job.reason, Hosts: job.hosts, At: job.at.Unix()}}}
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		s.post(ctx, job.hub, "/api/v1/health/observations", input, nil)
@@ -469,7 +526,8 @@ func (s *Service) publish(ctx context.Context, job result) {
 
 type observation struct {
 	Keys    []string `json:"keys"`
-	Outcome string   `json:"outcome"`
-	Hosts   []string `json:"hosts"`
+	Outcome string   `json:"outcome,omitempty"`
+	Reason  string   `json:"reason,omitempty"`
+	Hosts   []string `json:"hosts,omitempty"`
 	At      int64    `json:"at"`
 }

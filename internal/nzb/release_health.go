@@ -20,7 +20,6 @@ func ReleaseHealthIDs(data []byte) ([]string, time.Time, bool) {
 	}
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = false
-	dec.Entity = xml.HTMLEntity
 	dec.CharsetReader = charsetReader
 	var doc struct {
 		XMLName xml.Name `xml:"nzb"`
@@ -61,9 +60,6 @@ func ReleaseHealthIDs(data []byte) ([]string, time.Time, bool) {
 		}
 		for _, id := range file.IDs {
 			id = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(id), "<"), ">")
-			if strings.ContainsAny(id, "\r\n") {
-				return nil, time.Time{}, false
-			}
 			if id != "" {
 				ids = append(ids, id)
 			}

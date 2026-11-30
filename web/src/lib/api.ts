@@ -421,7 +421,12 @@ export const api = {
       section: string;
       value: T;
       defaultUserAgent?: string;
-      environment?: { releaseBlocklistUrls?: boolean; releaseHealthHubUrl?: boolean };
+      environment?: {
+        releaseBlocklistUrls?: boolean;
+        operatorReleaseBlocklistUrls?: string[] | null;
+        releaseHealthHubUrl?: boolean;
+        operatorReleaseHealthHubUrl?: string;
+      };
     }>(`/config/${section}`),
   putSection: (section: string, value: unknown) =>
     put<{ section: string; value: unknown }>(`/config/${section}`, value),

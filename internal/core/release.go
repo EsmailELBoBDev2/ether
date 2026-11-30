@@ -102,6 +102,8 @@ type Release struct {
 	Info       ReleaseInfo `json:"info"`
 	Score      float64     `json:"score"`
 
+	EnclosureLength int64 `json:"enclosureLength,omitempty"` // Newznab enclosure length, when positive
+
 	// DisplayName overrides a synthetic Name with source-supplied display text.
 	// A pointer to an empty string marks a source with no display name.
 	DisplayName *string `json:"-"`

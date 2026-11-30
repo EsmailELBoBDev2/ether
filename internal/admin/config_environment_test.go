@@ -2,7 +2,10 @@ package admin_test
 
 import (
 	"encoding/json"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"net/http"
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/admin"
@@ -68,31 +71,55 @@ func TestEnvironmentLocksPreserveSavedSettings(t *testing.T) {
 
 func TestReleaseHealthEnvironmentLocks(t *testing.T) {
 	t.Setenv(config.ReleaseBlocklistURLsEnv, "https://operator.example/list")
-	t.Setenv(config.ReleaseHealthHubURLEnv, "http://owner-hub.internal")
-	store := newStore(t, seededConfig)
-	h := admin.NewHandler(admin.Deps{Config: store, IsOwnerToken: storedOwner(store)})
-	const path = "/ether/api/config/usenet"
-	rec := serve(h, req(http.MethodGet, path, ""))
-	var got struct {
-		Environment map[string]bool
-	}
-	decode(t, rec, &got)
-	if !got.Environment["releaseBlocklistUrls"] || !got.Environment["releaseHealthHubUrl"] {
-		t.Fatalf("missing lock metadata: %s", rec.Body)
-	}
-	rec = serve(h, req(http.MethodPatch, path, `{"releaseHealth":{"blocklistUrls":["https://replace.example/list"],"hubUrl":"https://replace.example"}}`))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("environment-owned URLs could be changed: %d %s", rec.Code, rec.Body)
-	}
-	rec = serve(h, req(http.MethodPatch, path, `{"releaseHealth":{"lookup":true,"playEvents":true}}`))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("opt-ins could not be set: %d %s", rec.Code, rec.Body)
-	}
-	saved := store.Get().Usenet.ReleaseHealth
-	effective, _ := store.UsenetReleaseHealth()
-	if saved.HubURL != "" || len(saved.BlocklistURLs) != 0 || !effective.Lookup || !effective.PlayEvents || effective.Report ||
-		effective.HubURL != "http://owner-hub.internal" || len(effective.BlocklistURLs) != 1 ||
-		effective.BlocklistURLs[0] != "https://operator.example/list" {
-		t.Fatalf("unexpected effective or saved config: %+v / %+v", effective, saved)
+	t.Setenv(config.ReleaseHealthHubURLEnv, "http://operator-hub.internal")
+	for _, disabled := range []bool{false, true} {
+		t.Run(strconv.FormatBool(disabled), func(t *testing.T) {
+			if disabled {
+				t.Setenv(operatorpolicy.DisableEnv, operatorpolicy.OwnerReleaseBlocklists)
+			}
+			store := newStore(t, seededConfig)
+			h := admin.NewHandler(admin.Deps{Config: store, IsOwnerToken: storedOwner(store)})
+			const path = "/ether/api/config/usenet"
+			rec := serve(h, req(http.MethodGet, path, ""))
+			var got struct {
+				Environment struct {
+					Feeds       []string `json:"operatorReleaseBlocklistUrls"`
+					Hub         string   `json:"operatorReleaseHealthHubUrl"`
+					FeedsLocked bool     `json:"releaseBlocklistUrls"`
+					HubLocked   bool     `json:"releaseHealthHubUrl"`
+				}
+			}
+			decode(t, rec, &got)
+			env := got.Environment
+			if !env.HubLocked || env.FeedsLocked != disabled || env.Hub != "http://operator-hub.internal" ||
+				!slices.Equal(env.Feeds, []string{"https://operator.example/list"}) {
+				t.Fatalf("incorrect operator settings: %s", rec.Body)
+			}
+			rec = serve(h, req(http.MethodPatch, path, `{"releaseHealth":{"hubUrl":"https://replace.example"}}`))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("environment hub could be changed: %d %s", rec.Code, rec.Body)
+			}
+			rec = serve(h, req(http.MethodPatch, path, `{"releaseHealth":{"blocklistUrls":["https://extra.example/list"]}}`))
+			want := http.StatusOK
+			if disabled {
+				want = http.StatusBadRequest
+			}
+			if rec.Code != want {
+				t.Fatalf("add owner feed: %d %s", rec.Code, rec.Body)
+			}
+			rec = serve(h, req(http.MethodPatch, path, `{"releaseHealth":{"lookup":true,"playEvents":true}}`))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("opt-ins could not be set: %d %s", rec.Code, rec.Body)
+			}
+			effective, _ := store.UsenetReleaseHealth()
+			wantURLs := []string{"https://operator.example/list"}
+			if !disabled {
+				wantURLs = append(wantURLs, "https://extra.example/list")
+			}
+			if !effective.Lookup || !effective.PlayEvents || effective.Report ||
+				effective.HubURL != env.Hub || !slices.Equal(effective.BlocklistURLs, wantURLs) {
+				t.Fatalf("unexpected effective config: %+v", effective)
+			}
+		})
 	}
 }

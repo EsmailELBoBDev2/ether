@@ -47,10 +47,11 @@ func loadOperatorPolicy() (operatorpolicy.Policy, []settingLock, error) {
 	}
 	// Capability restrictions always win over explicit settings.
 	for capability, values := range map[string]map[string]string{
-		operatorpolicy.Updates:     {"updates.enabled": "false", "updates.autoUpdate": "false"},
-		operatorpolicy.Downloads:   {"downloads.enabled": "false"},
-		operatorpolicy.VideoEncode: {"transcode.videoTranscoding": `"off"`},
-		operatorpolicy.LiveTV:      {"liveTV.offerToApps": "false"},
+		operatorpolicy.OwnerReleaseBlocklists: {"usenet.releaseHealth.blocklistUrls": "null"},
+		operatorpolicy.Updates:                {"updates.enabled": "false", "updates.autoUpdate": "false"},
+		operatorpolicy.Downloads:              {"downloads.enabled": "false"},
+		operatorpolicy.VideoEncode:            {"transcode.videoTranscoding": `"off"`},
+		operatorpolicy.LiveTV:                 {"liveTV.offerToApps": "false"},
 		operatorpolicy.PersistentCache: {
 			"cache.mode": `"off"`, "cache.storage": `"local"`, "cache.preloadEnabled": "false",
 			"cache.disableSpeculation": "true", "cache.detailWarmup": `"off"`, "cache.speculativeWarming": `"off"`,
@@ -241,6 +242,9 @@ func (s *Store) prepareUpdate(raw Config, edit func(*Config) error) (Config, err
 	next := clone(base)
 	if err := edit(&next); err != nil {
 		return Config{}, err
+	}
+	if _, set := EnvReleaseHealthHubURL(); set && next.Usenet.ReleaseHealth.HubURL != base.Usenet.ReleaseHealth.HubURL {
+		return Config{}, &OperatorLockError{Path: "usenet.releaseHealth.hubUrl"}
 	}
 	var previous map[DebridProvider]int
 	for i, provider := range next.Debrid.Providers {

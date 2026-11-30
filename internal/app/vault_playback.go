@@ -46,13 +46,14 @@ func (a *App) checkReleaseResolution(ctx context.Context, res *core.Resolution) 
 	if a.releaseHealth == nil || (r.Protocol != "" && r.Protocol != core.ProtocolUsenet) || debrid.IsPayload(res.NZB) {
 		return nil
 	}
-	if err := a.releaseHealth.CheckBlocklist(r, res.NZB); err != nil {
-		return err
-	}
 	if releasehealth.PlaybackContext(ctx) {
-		return a.releaseHealth.CheckSearch(ctx, r)
+		ctx = releasehealth.WithLookupBudget(ctx)
+		if err := a.releaseHealth.CheckSearch(ctx, r); err != nil {
+			return err
+		}
+		return a.releaseHealth.CheckNZB(ctx, r, res.NZB)
 	}
-	return nil
+	return a.releaseHealth.CheckBlocklist(r, res.NZB)
 }
 
 func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (src core.MediaSource, resultErr error) {

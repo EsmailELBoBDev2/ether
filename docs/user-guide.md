@@ -1310,7 +1310,7 @@ apply to Usenet playback, including alternate releases.
 line. Ether refreshes at startup, when URLs change, and every five minutes in
 the background. Each fetch has a five-second deadline and an 8 MiB limit on
 the response and on decoded NDJSON. Plain NDJSON and gzip artifacts are
-supported. ETag and Last-Modified validators avoid reprocessing unchanged
+supported, including hub exports with `?format=native&gz=true`. ETag and Last-Modified validators avoid reprocessing unchanged
 lists. Failed refreshes retain the last usable list in memory. Removing a URL
 stops applying that subscription immediately.
 
@@ -1338,30 +1338,36 @@ The hub receives no titles, credentials, indexer URLs, NZBs or message IDs.
 These stable digests can link attempts for the same release across instances.
 
 - **Look up releases before playback** sends a JSON POST to
-  `/api/v1/health/lookup` with `keys` and `hosts`. For the name digest, Ether
-  submits the UTC post day and one day on either side. The expected response is
-  `{"verdicts":{"wd1:<digest>":"dead"}}`. A requested key with verdict `dead`
-  or `unplayable` excludes the release. The resolver shares a 200 ms lookup
-  window across candidate checks for a playback attempt and continues on
-  timeout, bad response or overload.
+  `/api/v1/health/lookup` with `keys` and `hosts`. Ether looks up search keys
+  with the UTC post day and the days on either side, then checks the content
+  digest once the NZB is available. The hub returns a `results` map keyed by
+  digest. Each entry has a `status` of `ok`, `dead` or `unplayable` and may
+  have a null timestamp. Ether skips `unplayable` releases and uses `dead`
+  only when the response has `complete: true`. Each stage shares a 200 ms
+  window across candidates and continues on timeout, bad response or overload.
 - **Report confirmed outcomes to the hub** queues a JSON POST to
-  `/api/v1/health/observations`. The body contains an `observations` array
-  with `keys`, `outcome`, `hosts` and `at` (Unix seconds). `ok` requires provider
-  evidence. `missing` requires a definitive absence across the configured
-  provider hosts and a post at least 48 hours old. `defect` covers a release
-  confirmed encrypted or without a playable file. Authentication failures,
+  `/api/v1/health/observations`. An observation includes `keys` and `at`
+  (Unix seconds). `ok` and `missing` require provider host evidence.
+  `missing` requires definitive absence across the configured hosts and a
+  post at least 48 hours old. `defect` covers a release confirmed encrypted
+  or without a playable file and can include a short reason. An observation
+  without an outcome links keys for the same release. Authentication failures,
   quota or connection limits, timeouts and busy servers are excluded.
   Reports run in a bounded background queue with a two-second POST deadline.
 
 `wd1` uses the first 16 bytes of SHA-256 over the decimal size, trimmed
-lowercase poster, and Unix day number joined with `|`. `nh1` uses SHA-1 over
-the decoded segment message IDs. Each ID is trimmed, has one surrounding
-angle bracket on each side removed if present, and retains its case. The IDs
-are sorted, de-duplicated, and hashed with one LF after each. `nd1` uses the
-first 16 bytes of SHA-256 over the canonical release name, a `|`, and the UTC
-date as `YYYY-MM-DD`. Ether currently trims surrounding whitespace from the
-name and preserves case and punctuation. This name rule and the local digest
-test vectors have yet to be verified against a hub implementation.
+lowercase poster, and Unix day number joined with `|`. It prefers a positive
+enclosure length over the indexer's size attribute. The size must be a
+positive integer no larger than 2^53 − 1. An unknown date uses day zero.
+At least a poster or date is required. `nh1` uses SHA-1 over the decoded
+segment message IDs. Each ID is trimmed, has one surrounding angle bracket
+on each side removed if present, and retains its case. Ether de-duplicates
+IDs across the complete NZB, sorts them by code point, and hashes them with
+one LF after each. `nd1` uses the first 16 bytes of SHA-256 over the canonical
+release name, a `|`, and the UTC date as `YYYY-MM-DD`. Ether lowercases the
+name, replaces filename-forbidden characters with spaces, collapses runs of
+whitespace and dots to single dots, strips edge dots, then removes one trailing
+`.nzb` and strips edge dots again. Reports use only the exact UTC post day.
 
 **Publish release play outcomes to Flows** enables the
 `playback.release.outcome` trigger independently of the hub. Its payload
@@ -1373,11 +1379,10 @@ these IDs or forward them. To forward the payload to your own endpoint, add
 an **HTTP webhook** action and use `{{ payload | json }}` as its body. The
 action accepts up to 16 MiB for this event type.
 
-Operators can set `ETHER_RELEASE_BLOCKLIST_URLS` (comma- or newline-separated)
-and `ETHER_RELEASE_HEALTH_HUB_URL`. A set variable takes precedence over its
-saved URL field and locks editing that field in the console. An explicitly
-empty variable clears the effective URL field. Setting the hub URL leaves
-lookup and reporting off until the owner enables them.
+Operator feed URLs appear read-only. You can add feeds if your operator
+allows it. An operator-supplied hub URL is read-only and uses the same lookup
+and reporting switches. See [Hosting](hosting.md#usenet-release-health) for
+the deployment settings.
 
 
 ### Usenet streaming speed

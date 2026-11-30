@@ -75,9 +75,12 @@ func parseList(r io.Reader) (map[string][]listEntry, error) {
 			continue
 		}
 		switch {
+		case row.Key == placeholderWD1 || row.Fingerprint == placeholderWD1:
+			valid = true
+			continue
 		case validKey(row.Fingerprint, "wd1", 16):
 			row.Key, row.Verdict = row.Fingerprint, "dead"
-		case validKey(row.Key, "wd1", 16), validKey(row.Key, "nh1", 20), validKey(row.Key, "nd1", 16):
+		case releaseKey(row.Key):
 		case row.Blocklist == 1 || row.Warden == 1:
 			header = true
 			continue
@@ -89,7 +92,7 @@ func parseList(r io.Reader) (map[string][]listEntry, error) {
 			continue
 		}
 		switch row.Verdict {
-		case "dead", "defective", "fake", "mislabeled":
+		case "dead", "defective", "unplayable", "fake", "mislabeled":
 			valid = true
 			entry := listEntry{}
 			if row.Verdict == "dead" {

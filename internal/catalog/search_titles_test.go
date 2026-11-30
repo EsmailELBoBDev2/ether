@@ -370,7 +370,7 @@ func TestShortChildLookupFollowsVisibilityAndKeepsLiteralMatch(t *testing.T) {
 	episode := core.EpisodeKey(8, 1, 1)
 	if err := c.upsertMany(ctx, []core.Title{
 		{Key: core.ShowKey(8), Type: core.TypeShow, Title: "Fixture", Released: released},
-		{Key: episode, Type: core.TypeEpisode, ShowKey: core.ShowKey(8), Title: "Aspen", Season: 1, Episode: 1, Released: released},
+		{Key: episode, Type: core.TypeEpisode, ShowKey: core.ShowKey(8), Title: "Aspen", Season: 1, Episode: 1, Released: released, AlternativeTitles: []string{"Aspen alternate"}},
 		{Key: core.EpisodeKey(8, 1, 2), Type: core.TypeEpisode, ShowKey: core.ShowKey(8), Title: "Space", Season: 1, Episode: 2, Released: released, Adult: true},
 	}, upsertOpts{browsable: true}); err != nil {
 		t.Fatal(err)
@@ -378,9 +378,15 @@ func TestShortChildLookupFollowsVisibilityAndKeepsLiteralMatch(t *testing.T) {
 	if err := c.PrepareSearch(ctx); err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.Search(WithReadWaitBudget(ctx, 0), "Sp", []core.MediaType{core.TypeEpisode}, 12)
-	if err != nil || len(got) != 1 || got[0].Key != episode {
-		t.Fatalf("short season/episode search = %v, %v", got, err)
+	ctx = WithReadWaitBudget(ctx, 0)
+	for _, tc := range []struct {
+		ctx   context.Context
+		count int
+	}{{core.WithSearchSummaryFacts(ctx), 0}, {ctx, 1}} {
+		got, err := c.Search(tc.ctx, "Sp", []core.MediaType{core.TypeEpisode}, 12)
+		if err != nil || len(got) != 1 || got[0].Key != episode || got[0].ShowTitle != "Fixture" || len(got[0].AlternativeTitles) != tc.count {
+			t.Fatalf("short season/episode search = %v, %v", got, err)
+		}
 	}
 }
 

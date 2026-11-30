@@ -838,6 +838,11 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 	if unfiltered {
 		return c.queryTitlesUnfiltered(ctx, q, args...)
 	}
+	if core.SearchSummaryFacts(ctx) {
+		// Card and hint searches need episode ancestry and policy facts,
+		// but do not render credits, trailers or alternative titles.
+		ctx = context.WithValue(ctx, listDisplayFactsKey{}, true)
+	}
 	return c.queryTitlesRows(ctx, false, partial, q, args...)
 }
 

@@ -114,7 +114,8 @@ closes code access and removes the file.
 ## Pre-seeded clients
 
 `ETHER_CLIENTS_DIR` defaults to `<data dir>/clients`. For read-only hosting,
-mount a pre-seeded directory there or set the variable to its mount path.
+mount a pre-seeded directory and set the variable to its mount path, even if
+you use the default path. Ether checks the writability of the configured mount.
 Place Vela in `vela/` with `index.html` and optional `version.json`. Place
 Jellyfin Web in `jellyfin-web/<pinned version>/` with `index.html`, and include
 `jellyfin-web/version-<pinned version>.sha256`. Ether serves available assets
@@ -160,8 +161,8 @@ Set `ETHER_RELEASE_BLOCKLIST_URLS` to up to eight comma- or newline-separated
 feed URLs. Set `ETHER_RELEASE_HEALTH_HUB_URL` to the base URL of a trusted hub
 if you also want to offer lookup or reporting. The environment locks the
 respective URL fields. **Sources › Usenet › Release health** supports
-blocklist subscriptions and separate opt-ins for hub lookup and reporting. Hub operations send release digests and
-enabled provider hostnames. Reports include confirmed outcomes and timestamps.
+blocklist subscriptions and separate opt-ins for hub lookup and reporting. Hub
+operations send release digests and enabled provider hostnames. Reports include confirmed outcomes and timestamps.
 See [Usenet release health](user-guide.md#usenet-release-health) for feed formats,
 data sharing and hub endpoints. Plugins can subscribe to
 `playback.release.outcome`.

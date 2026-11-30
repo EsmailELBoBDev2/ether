@@ -104,7 +104,7 @@ export function debridBlurb(info: DebridKindInfo): string {
     case "debridge":
       return t("Stream torrents Debridge already has.");
     default:
-      return info.blurb ? t(info.blurb) : t("Stream torrents this service already has.");
+      return info.blurb || t("Stream torrents this service already has.");
   }
 }
 

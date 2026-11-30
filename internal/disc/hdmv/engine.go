@@ -38,6 +38,7 @@ type Engine struct {
 	igKey        igRef
 	sounds       *ig.SoundData
 	soundsLoaded bool
+	autoActions  int
 }
 
 func New() disc.Engine { return &Engine{} }
@@ -90,6 +91,7 @@ func (e *Engine) Input(ctx context.Context, input disc.DiscInput) (disc.DiscStat
 		e.startTicks = e.timeline.secondsToTicks(*input.PositionSeconds)
 		e.startTime = time.Now()
 	}
+	e.autoActions = 0
 	var graphicsChanged bool
 	if e.plan != nil {
 		before := e.item
@@ -185,6 +187,17 @@ func (e *Engine) Advance(ctx context.Context) (disc.DiscState, error) {
 		m.visible = false
 		return e.publish(ctx)
 	}
+	if m.autoPending {
+		m.autoPending = false
+		if e.autoActions >= 64 {
+			return disc.DiscState{}, fmt.Errorf("hdmv: automatic button action budget exceeded")
+		}
+		e.autoActions++
+		if err := e.runButton(ctx, m.button(uint16(e.vm.PSR[PSRButton])), true); err != nil {
+			return disc.DiscState{}, err
+		}
+		return e.publish(ctx)
+	}
 	if !m.selectionDeadline.IsZero() && !now.Before(m.selectionDeadline) {
 		m.selectionDeadline = time.Time{}
 		if m.page != nil {
@@ -218,6 +231,9 @@ func (e *Engine) schedule() {
 		}
 	}
 	if e.menu != nil && e.menu.visible {
+		if e.menu.autoPending {
+			next = time.Now()
+		}
 		for _, candidate := range []time.Time{e.menu.compositionDeadline, e.menu.selectionDeadline} {
 			if !candidate.IsZero() && (next.IsZero() || candidate.Before(next)) {
 				next = candidate
@@ -352,11 +368,10 @@ func (e *Engine) interactiveStream(id uint32) (igRef, error) {
 		return ref, nil
 	}
 	if int(stream.SubPath) < len(pl.SubPaths) {
-		for _, it := range pl.SubPaths[stream.SubPath].Items {
-			if int(it.SyncPlayItem) == e.item && int(stream.SubClip) < len(it.Clips) {
-				ref.clip = it.Clips[stream.SubClip]
-				return ref, nil
-			}
+		items := pl.SubPaths[stream.SubPath].Items
+		if int(stream.SubClip) < len(items) && len(items[stream.SubClip].Clips) > 0 {
+			ref.clip = items[stream.SubClip].Clips[0]
+			return ref, nil
 		}
 	}
 	return ref, fmt.Errorf("hdmv: unavailable IG subpath %d clip %d for PlayItem %d", stream.SubPath, stream.SubClip, e.item)

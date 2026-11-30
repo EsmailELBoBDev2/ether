@@ -40,6 +40,7 @@ type menuState struct {
 	page                                   *menuPage
 	valid                                  []uint16 // each overlap group contributes at most one button
 	visible                                bool
+	autoPending                            bool
 	compositionDeadline, selectionDeadline time.Time
 }
 
@@ -118,8 +119,12 @@ func (e *Engine) updateGraphics() {
 		switch change.option {
 		case 3:
 			if change.src&0x80000000 != 0 {
-				e.menu.setPage(uint8(change.src))
+				if e.menu.setPage(uint8(change.src)) && change.dst&0x80000000 == 0 {
+					focus := e.menu.defaultFocus(uint16(e.vm.PSR[PSRButton]))
+					e.vm.PSR[PSRButton] = uint32(focus)
+				}
 			}
+			e.queueAutoAction()
 		case 4, 5:
 			e.menu.enable(uint16(change.dst), change.option == 4)
 		case 7:
@@ -135,6 +140,7 @@ func (e *Engine) updateGraphics() {
 		e.vm.PSR[PSRPage] = uint32(e.menu.page.id)
 		if focus := uint16(e.vm.PSR[PSRButton]); e.menu.button(focus) == nil {
 			e.vm.PSR[PSRButton] = uint32(e.menu.defaultFocus(focus))
+			e.queueAutoAction()
 		}
 	}
 }
@@ -152,6 +158,7 @@ func (e *Engine) openMenu() {
 		}
 		e.updateGraphics()
 	}
+	e.queueAutoAction()
 	if m.composition.selectionTimeout > 0 {
 		m.selectionDeadline = time.Now().Add(m.composition.selectionTimeout)
 	}
@@ -168,6 +175,7 @@ func (e *Engine) runButton(ctx context.Context, b *menuButton, activate bool) er
 	e.vm.PSR[PSRButton] = uint32(b.id)
 	if activate || (uint32(b.id) != selected && b.auto) {
 		e.menu.selectionDeadline = time.Time{}
+		e.menu.autoPending = false
 		return e.vm.ExecuteButton(ctx, b.commands, e.position())
 	}
 	return nil
@@ -261,4 +269,12 @@ func (e *Engine) prohibits(op int) bool {
 
 func (e *Engine) canTopMenu() bool {
 	return e.vm.CanTopMenu() && !e.prohibits(ig.UOMenuCall)
+}
+
+func (e *Engine) queueAutoAction() {
+	if e.menu == nil || !e.menu.visible {
+		return
+	}
+	button := e.menu.button(uint16(e.vm.PSR[PSRButton]))
+	e.menu.autoPending = button != nil && button.auto
 }

@@ -74,13 +74,31 @@ func fixturePlaylist(ids ...int) []byte {
 		binary.BigEndian.PutUint32(item[12:], 45000)
 		binary.BigEndian.PutUint32(item[16:], 135000)
 		stn := make([]byte, 14)
-		if id != 3 {
+		switch id {
+		case 1:
 			stn[5] = 1
 			// Entry type 1, in-mux PID 0x1400 and English IG attributes.
 			stn = append(stn, 3, 1, 0x14, 0, 4, 0x91, 'e', 'n', 'g')
+		case 2:
+			stn[5] = 1
+			// Entry type 2, SubPath 0, SubPlayItem 1.
+			stn = append(stn, 5, 2, 0, 1, 0x14, 0, 4, 0x91, 'e', 'n', 'g')
 		}
 		item = append(binary.BigEndian.AppendUint16(item, uint16(len(stn))), stn...)
 		body = append(binary.BigEndian.AppendUint16(body, uint16(len(item))), item...)
+	}
+	if ids[0] == 2 {
+		body[5] = 1
+		subpath := []byte{0, 3, 0, 0, 0, 2}
+		for _, clip := range []string{"01001M2TS", "01002M2TS"} {
+			item := make([]byte, 28)
+			copy(item, clip)
+			item[12] = 2
+			binary.BigEndian.PutUint32(item[14:], 45000)
+			binary.BigEndian.PutUint32(item[18:], 135000)
+			subpath = append(binary.BigEndian.AppendUint16(subpath, uint16(len(item))), item...)
+		}
+		body = append(body, block32(subpath)...)
 	}
 	file := append(header, block32(body)...)
 	binary.BigEndian.PutUint32(file[12:], uint32(len(file)))
@@ -157,7 +175,7 @@ func TestEngineAuthoredNavigation(t *testing.T) {
 		"BDMV/PLAYLIST/00000.mpls": {Data: fixturePlaylist(1)},
 		"BDMV/PLAYLIST/00001.mpls": {Data: fixturePlaylist(2, 3)},
 		"BDMV/STREAM/00001.m2ts":   {Data: fixtureIG(false, rawCommand(jumpTitle, 1, 0))},
-		"BDMV/STREAM/00002.m2ts":   {Data: fixtureIG(true, rawCommand(linkMark, 1, 0))},
+		"BDMV/STREAM/01002.m2ts":   {Data: fixtureIG(true, rawCommand(linkMark, 1, 0))},
 	}
 	e := New()
 	t.Cleanup(func() { _ = e.Close() })
@@ -251,5 +269,87 @@ func TestIndexBdjAndSectionBounds(t *testing.T) {
 		if _, err := ParseIndex(data[:i]); err == nil {
 			t.Fatalf("accepted truncated index with %d bytes", i)
 		}
+	}
+}
+
+func TestTopMenuResumesPlaybackOrHonorsMask(t *testing.T) {
+	index, err := ParseIndex(fixtureIndex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	for _, flags := range []byte{0x80, 0xc0} {
+		objects, err := ParseMovieObjects(fixtureObjects([]byte{flags, 0},
+			[][12]byte{rawCommand(playList, 7, 0)},
+			[][12]byte{rawCommand(resume, 0, 0)},
+		))
+		if err != nil {
+			t.Fatal(err)
+		}
+		vm := NewVM(index, objects)
+		if err := vm.Start(ctx, FirstPlayTitle); err != nil {
+			t.Fatal(err)
+		}
+		if err := vm.TopMenu(ctx, 225000); err != nil {
+			t.Fatal(err)
+		}
+		play, ok := vm.Playback()
+		if !ok || play.Playlist != 7 || vm.PSR[psrTitle] != FirstPlayTitle {
+			t.Fatalf("play=%+v ok=%v PSR4=%d", play, ok, vm.PSR[psrTitle])
+		}
+		if flags&0x40 != 0 {
+			if play.Kind != PlaylistStart || vm.CanTopMenu() {
+				t.Fatalf("masked menu call changed playback: %+v", play)
+			}
+		} else if play.Kind != ResumeStart || play.Ticks != 225000 {
+			t.Fatalf("unmasked menu call failed to resume: %+v", play)
+		}
+	}
+}
+
+func TestGraphicsSystemCommands(t *testing.T) {
+	index, err := ParseIndex(fixtureIndex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects, err := ParseMovieObjects(fixtureObjects([]byte{0}, [][12]byte{rawCommand(playList, 7, 0)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	vm := NewVM(index, objects)
+	if err := vm.Start(ctx, FirstPlayTitle); err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{vm: vm, menu: &menuState{visible: true, composition: &menuComposition{
+		popup: true,
+		pages: []menuPage{
+			{id: 0, focus: 1, groups: []buttonGroup{{initial: 1, buttons: []menuButton{{id: 1}}}}},
+			{id: 2, focus: 3, groups: []buttonGroup{{initial: 3, buttons: []menuButton{{id: 3}, {id: 4}}}}},
+		},
+	}}}
+	e.openMenu()
+	run := func(raw ...[12]byte) {
+		t.Helper()
+		commands := make([]Command, len(raw))
+		for i, r := range raw {
+			commands[i] = DecodeCommand(r)
+		}
+		if err := vm.ExecuteButton(ctx, commands, 0); err != nil {
+			t.Fatal(err)
+		}
+		e.updateGraphics()
+	}
+	run(rawCommand(0x51c00003, 0x80000003, 0x80000002))
+	if vm.PSR[PSRButton] != 3 || vm.PSR[PSRPage] != 2 {
+		t.Fatalf("BUTTON_PAGE: focus=%d page=%d", vm.PSR[PSRButton], vm.PSR[PSRPage])
+	}
+	run(rawCommand(0x31800004, 4, 0), rawCommand(0x31800005, 3, 0), rawCommand(0x11000008, 0, 0))
+	if e.menu.button(3) != nil || e.menu.button(4) == nil || !e.still || vm.PSR[PSRButton] != 4 {
+		t.Fatalf("enable/disable/still: focus=%d valid=%v still=%v", vm.PSR[PSRButton], e.menu.valid, e.still)
+	}
+	run(rawCommand(0x11000009, 0, 0), rawCommand(0x11000007, 0, 0))
+	if e.menu.visible || e.still {
+		t.Fatalf("popup off/still off: visible=%v still=%v", e.menu.visible, e.still)
 	}
 }

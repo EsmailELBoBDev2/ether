@@ -117,9 +117,13 @@ func (a *App) automaticSubtitleWork(ctx context.Context, b *sessions.Broker, sta
 		// Listing additional languages must not replace the viewer's primary
 		// subtitle choice, including an embedded track in that language.
 		primary := ""
-		for _, lang := range latest.Languages {
-			if primary = langtag.Normalize(lang); primary != "" {
-				break
+		if latest.Remembered != nil {
+			primary = langtag.Normalize(latest.Remembered.Language)
+		} else {
+			for _, lang := range latest.Languages {
+				if primary = langtag.Normalize(lang); primary != "" {
+					break
+				}
 			}
 		}
 		selection := selectionUnavailable

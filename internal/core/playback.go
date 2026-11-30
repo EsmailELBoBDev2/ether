@@ -110,6 +110,9 @@ type HLSRequest struct {
 	ArchiveInput     bool               `json:"-"`
 	ArchiveTrim      time.Duration      `json:"-"`
 	OpenArchiveRange ArchiveRangeOpener `json:"-"`
+	// MeasuredArchive publishes a growing playlist for eligible archive
+	// remuxes. The caller can seek beyond its prefix by opening a new range.
+	MeasuredArchive bool `json:"-"`
 	// NoVideoTranscode enforces the owner's per-viewer "no video transcoding"
 	// policy on this session (never re-encode video; LiveInput is unaffected).
 	NoVideoTranscode bool `json:",omitempty"`

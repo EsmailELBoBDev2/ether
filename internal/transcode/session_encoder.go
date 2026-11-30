@@ -522,6 +522,7 @@ func (s *Session) startRunLocked(seg int, bigProbe bool) error {
 		ArchiveInput:         s.archiveInput,
 		ArchiveTrim:          s.archiveTrim,
 		ArchiveRetuned:       s.openArchiveRange != nil,
+		MeasuredArchive:      s.measuredArchive,
 		SoftwareDecode:       s.softwareDecode,
 		HealTimestamps:       s.healTimestamps,
 		CopyOrigin:           s.copyOrigin,

@@ -21,6 +21,7 @@ import (
 // title). ffmpeg runs are started at a segment boundary with -ss and
 // -copyts, so restarting at any segment (a seek far ahead or behind, a
 // failover to another release) keeps numbering and timestamps continuous.
+// Measured archives instead append muxed segments as they become available.
 //
 // An HLS session has one track of muxed segments. A DASH session has one
 // track per representation (video, audio); ffmpeg's dash muxer writes short
@@ -30,6 +31,9 @@ type Session struct {
 	archiveInput     bool
 	openArchiveRange core.ArchiveRangeOpener
 	archiveTrim      time.Duration
+	measuredArchive  bool
+	archiveEnds      []time.Duration // cumulative muxed segment lengths
+	archiveEOF       bool
 	// Explicit quality sessions retire the old run before starting a rung.
 	serialRungs             bool
 	adaptiveHLS             bool
@@ -144,7 +148,7 @@ type sessionInput struct {
 	liveFailures        int
 	liveRecovering      bool
 	liveDiscontinuities map[int]bool
-	liveTarget          time.Duration                 // fixed before the first live media playlist
+	liveTarget          time.Duration                 // fixed before the first live or measured archive playlist
 	liveRejected        map[string]bool               // sources that exceeded this session target
 	liveDurations       map[int]map[int]time.Duration // live: each published segment's real length (session_playlist.go)
 
@@ -284,6 +288,7 @@ type mkvDelivery struct {
 
 // run is one ffmpeg process producing segments from startSeg on.
 type run struct {
+	archivePrepared     bool // written by the output watcher before publishing segment zero
 	textSubtitles       map[int]*textSubtitleRead
 	releaseArchiveInput func()
 

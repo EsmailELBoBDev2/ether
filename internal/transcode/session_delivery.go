@@ -14,6 +14,10 @@ import (
 func (s *Session) HasBufferedPosition(at time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.measuredArchive {
+		return !s.closed && !s.inputFailed && at >= 0 &&
+			len(s.archiveEnds) > 0 && at < s.archiveEnds[len(s.archiveEnds)-1]
+	}
 	return !s.closed && s.segmentPublishedLocked(0, s.segForOffsetLocked(at))
 }
 
@@ -22,6 +26,9 @@ func (s *Session) HasBufferedPosition(at time.Duration) bool {
 func (s *Session) ArchiveRangeComplete() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.measuredArchive {
+		return s.archiveEOF
+	}
 	return s.total > 0 && s.segmentPublishedLocked(0, s.total-1)
 }
 
@@ -34,6 +41,15 @@ func (s *Session) ServeSegment(w http.ResponseWriter, r *http.Request, n int) {
 	if n == InitSegment {
 		s.serveInit(w, r, 0)
 		return
+	}
+	if s.measuredArchive {
+		s.mu.Lock()
+		listed := n >= 0 && n < len(s.archiveEnds)
+		s.mu.Unlock()
+		if !listed {
+			http.NotFound(w, r)
+			return
+		}
 	}
 	s.serveSegment(w, r, 0, n)
 }
@@ -204,7 +220,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		// Only the oldest outstanding fetch may move the encoder. A request
 		// for a segment the encoder has already raced to is a buffer fill,
 		// not a seek, and must not abandon the segment the client is on.
-		if !stale && !handoffFetch && !waitTail && s.needsRestartLocked(n) {
+		if !s.measuredArchive && !stale && !handoffFetch && !waitTail && s.needsRestartLocked(n) {
 			if !s.mayMoveEncoderLocked(t, n, tracked) {
 				s.throttleLocked()
 				s.mu.Unlock()

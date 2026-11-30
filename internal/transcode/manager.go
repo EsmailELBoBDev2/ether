@@ -1443,11 +1443,19 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if _, _, ok := splitMediaGeneration("g-" + mediaGeneration + "-segment"); !ok {
 		return nil, errors.New("transcode: invalid media generation")
 	}
+	measuredArchive := req.MeasuredArchive && req.OpenArchiveRange != nil && proto == core.ProtocolHLS &&
+		d.Container == ContainerMPEGTS && d.VideoCopy && v != nil && v.Codec == "h264"
+	if measuredArchive {
+		// Keep natural muxer cuts. Only completed segments are advertised,
+		// and a seek outside that prefix opens a new media generation.
+		plan, total, startSeg = nil, 0, 0
+	}
 	s := &Session{
 		mediaGeneration:         mediaGeneration,
 		archiveInput:            req.ArchiveInput,
 		archiveTrim:             req.ArchiveTrim,
 		openArchiveRange:        req.OpenArchiveRange,
+		measuredArchive:         measuredArchive,
 		serialRungs:             req.QualityRungs || req.AdaptiveHLS,
 		adaptiveHLS:             req.AdaptiveHLS,
 		adaptiveUnavailable:     req.AdaptiveUnavailable,

@@ -211,6 +211,11 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 	if err != nil {
 		return
 	}
+	var openingErr error
+	if s.measuredArchive && !r.archivePrepared && len(p.entries) > 0 {
+		openingErr = trimArchiveAudio(filepath.Join(r.spec.Dir, p.entries[0].name))
+		r.archivePrepared = true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -220,6 +225,10 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 		return // superseded; its segments may already be discarded
 	}
 	if r.edits != nil && r.edits.failed {
+		return
+	}
+	if openingErr != nil {
+		s.failRunOutputLocked(r, fmt.Errorf("transcode: prepare archive opening: %w", openingErr))
 		return
 	}
 	changed := false
@@ -266,6 +275,18 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 				break
 			}
 		}
+		var archiveDuration time.Duration
+		if s.measuredArchive {
+			archiveDuration = p.entries[i].dur
+			if n != len(s.archiveEnds) {
+				s.failRunOutputLocked(r, fmt.Errorf("transcode: missing archive segment before %d", n))
+				break
+			}
+			if err := s.validateLiveDurationLocked(n, archiveDuration); err != nil {
+				s.failRunOutputLocked(r, err)
+				break
+			}
+		}
 		if s.heldToClock(r) {
 			path := s.trackSegPath(t, n)
 			err := s.moveOntoRetainedLocked(r, t, path)
@@ -287,6 +308,12 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 		r.produced++
 		r.maxDone = n
 		s.done[t][n] = true
+		if s.measuredArchive {
+			if n > 0 {
+				archiveDuration += s.archiveEnds[n-1]
+			}
+			s.archiveEnds = append(s.archiveEnds, archiveDuration)
+		}
 		if s.liveInput && i < len(p.entries) {
 			s.noteLiveDurationLocked(t, n, p.entries[i].dur)
 		}
@@ -533,6 +560,22 @@ func (s *Session) finish(r *run) {
 	defer s.broadcastLocked()
 	if s.closed || r.stopped || s.cur != r {
 		return
+	}
+	if s.measuredArchive {
+		switch {
+		case err == nil && r.produced > 0:
+			s.archiveEOF = true
+			s.endSeg = r.maxDone
+			return
+		case err == nil:
+			err = errors.New("transcode: archive ended without any video segments")
+		case r.produced > 0:
+			// Published numbers refer to measured cuts. Reopening at a
+			// nominal segment offset could replay or skip those pictures.
+			s.failErr = err
+			s.notifyInputFailureLocked(r)
+			return
+		}
 	}
 	var targetErr *liveTargetError
 	if errors.As(err, &targetErr) {

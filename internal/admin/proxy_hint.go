@@ -62,14 +62,8 @@ func (h *Handler) handleProxyHint(w http.ResponseWriter, r *http.Request) {
 	body := map[string]any{"proxies": out}
 	// ETHER_TRUSTED_PROXIES replaces the saved list, so the console shows its
 	// entries and locks the field instead of offering to edit it.
-	if env := config.EnvTrustedProxies(); env != nil {
-		valid := make([]string, 0, len(env))
-		for _, entry := range env {
-			if identity.ValidateProxyEntry(entry) == nil {
-				valid = append(valid, entry)
-			}
-		}
-		body["environment"] = map[string]any{"variable": config.TrustedProxiesEnv, "entries": valid}
+	if env, _ := config.EnvTrustedProxies(); env != nil {
+		body["environment"] = map[string]any{"variable": config.TrustedProxiesEnv, "entries": env}
 	}
 	writeJSON(w, http.StatusOK, body)
 }

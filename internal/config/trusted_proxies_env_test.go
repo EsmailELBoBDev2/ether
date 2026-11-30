@@ -15,11 +15,11 @@ func TestTrustedProxiesEnvPrecedence(t *testing.T) {
 		t.Fatalf("without the env var: %q", got)
 	}
 	t.Setenv(TrustedProxiesEnv, "   ")
-	if EnvTrustedProxies() != nil || len(saved.EffectiveTrustedProxyCIDRs()) != 1 {
+	if env, _ := EnvTrustedProxies(); env != nil || len(saved.EffectiveTrustedProxyCIDRs()) != 1 {
 		t.Fatal("a blank env var replaced the saved list")
 	}
 	t.Setenv(TrustedProxiesEnv, " , , ")
-	if EnvTrustedProxies() == nil || len(saved.EffectiveTrustedProxyCIDRs()) != 0 {
+	if env, _ := EnvTrustedProxies(); env == nil || len(saved.EffectiveTrustedProxyCIDRs()) != 0 {
 		t.Fatal("a nonblank override fell back to saved proxy trust")
 	}
 
@@ -30,7 +30,7 @@ func TestTrustedProxiesEnvPrecedence(t *testing.T) {
 	}
 	got := saved.EffectiveTrustedProxyCIDRs()
 	got[0] = "changed"
-	if EnvTrustedProxies()[0] != "10.42.0.0/16" || saved.TrustedProxyCIDRs[0] != "192.168.1.5" {
+	if env, _ := EnvTrustedProxies(); env[0] != "10.42.0.0/16" || saved.TrustedProxyCIDRs[0] != "192.168.1.5" {
 		t.Fatal("the effective list is not a copy")
 	}
 }

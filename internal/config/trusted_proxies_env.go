@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 )
 
 // TrustedProxiesEnv supplies the trusted reverse-proxy list for this process,
@@ -12,23 +14,32 @@ import (
 // replaces Server.TrustedProxyCIDRs and is never written to config.json.
 const TrustedProxiesEnv = "ETHER_TRUSTED_PROXIES"
 
-// EnvTrustedProxies returns the ETHER_TRUSTED_PROXIES entries, or nil when the
-// variable is unset or blank.
-func EnvTrustedProxies() []string {
+// EnvTrustedProxies returns the valid environment entries and the 1-based
+// positions of invalid entries. A nil list means the override is blank or unset.
+func EnvTrustedProxies() (entries []string, invalid []int) {
 	raw := strings.TrimSpace(os.Getenv(TrustedProxiesEnv))
 	if raw == "" {
-		return nil
+		return nil, nil
 	}
-	return strings.FieldsFunc(raw, func(r rune) bool {
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
 	})
+	entries = make([]string, 0, len(fields))
+	for i, entry := range fields {
+		if strings.Contains(entry, "://") || clientnet.ValidateProxyEntry(entry) != nil {
+			invalid = append(invalid, i+1)
+			continue
+		}
+		entries = append(entries, entry)
+	}
+	return entries, invalid
 }
 
 // EffectiveTrustedProxyCIDRs is the trusted-proxy list Ether applies: the
 // ETHER_TRUSTED_PROXIES entries when set, else the saved list. The result is
 // a copy.
 func (s Server) EffectiveTrustedProxyCIDRs() []string {
-	if env := EnvTrustedProxies(); env != nil {
+	if env, _ := EnvTrustedProxies(); env != nil {
 		return env
 	}
 	return append([]string(nil), s.TrustedProxyCIDRs...)

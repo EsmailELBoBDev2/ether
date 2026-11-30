@@ -83,9 +83,8 @@ type fetchOpts struct {
 	cacheID        string         // release ID for the disk cache; "" = don't use it
 	noHot          bool           // don't fill the hot buffer (background prefetch)
 	meter          *deliveryMeter // the source this fetch delivers for; nil = none
-	// drain: a waiter that cancels the flight (its last) waits for the flight
-	// to end, its cache write included, so canceled background work stays
-	// inside the caller's limit instead of writing on after its slot is freed.
+	// drain keeps a slot charged through persistence if the waiter started
+	// the flight or is its last waiter. Other waiters may still use the data.
 	drain bool
 }
 
@@ -242,7 +241,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			fl.cancel()
 		}
 		e.mu.Unlock()
-		if last && fo.drain {
+		if fo.drain && (!joined || last) {
 			<-fl.stored
 		}
 		return last

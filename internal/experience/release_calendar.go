@@ -66,11 +66,11 @@ func (s *Service) ScheduledVisibility(ctx context.Context, viewer *core.Viewer, 
 		}
 	}
 	for _, t := range titles {
-		root, typ := t.Key, t.Type
+		typ := t.Type
 		parentAllowed := true
 		if t.ShowKey != 0 {
-			root, typ = t.ShowKey, core.TypeShow
-			parent, found := parents[root]
+			typ = core.TypeShow
+			parent, found := parents[t.ShowKey]
 			parentAllowed = found && TitleAllowed(s.d.Visibility.Policy, v, &parent)
 		}
 		allowed[t.Key] = allowed[t.Key] && parentAllowed && TitleAllowed(s.d.Visibility.Policy, v, &t) &&

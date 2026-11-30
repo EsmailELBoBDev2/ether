@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"sort"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/retryafter"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
@@ -115,6 +117,7 @@ type Service struct {
 
 	mediaPausedMu sync.RWMutex
 	mediaPaused   func(provider, rawURL string) error
+	mediaPause    func(provider, rawURL string, status int, after time.Duration) error
 
 	// Cluster (cluster.go); all nil/zero on a standalone server.
 	clusterMu sync.RWMutex
@@ -1773,7 +1776,7 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 			e = x
 		}
 	}
-	if e == nil || e.blocked(s.now()) != nil {
+	if e == nil || e.blocked(s.now()) != nil || s.checkMediaPaused(q.provider, "") != nil {
 		return nil, nil, false
 	}
 	if q.torrent == "" && q.queuedID != "" {
@@ -2004,6 +2007,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			"queue", queueDuration, "find", findDuration, "ready", readyDuration,
 			"link", linkDuration, "took", time.Since(wallStarted))
 	}()
+	if err := s.checkMediaPaused(e.config().ID, ""); err != nil {
+		return Payload{}, err
+	}
 	if err := e.acquire(ctx); err != nil {
 		return Payload{}, err
 	}
@@ -2270,9 +2276,10 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	return p, nil
 }
 
-func (s *Service) setMediaPauseChecker(fn func(provider, rawURL string) error) {
+func (s *Service) setMediaPauseHooks(check func(string, string) error, pause func(string, string, int, time.Duration) error) {
 	s.mediaPausedMu.Lock()
-	s.mediaPaused = fn
+	s.mediaPaused = check
+	s.mediaPause = pause
 	s.mediaPausedMu.Unlock()
 }
 
@@ -2284,6 +2291,23 @@ func (s *Service) checkMediaPaused(provider, rawURL string) error {
 		return nil
 	}
 	return fn(provider, rawURL)
+}
+
+func (s *Service) pauseDirectMedia(raw string, resp *http.Response) error {
+	after, hasDelay := retryafter.Parse(resp.Header.Get("Retry-After"), s.now(), 0)
+	if resp.StatusCode != http.StatusTooManyRequests && !(resp.StatusCode >= 500 && hasDelay && after > 0) {
+		return nil
+	}
+	s.mediaPausedMu.RLock()
+	pause := s.mediaPause
+	s.mediaPausedMu.RUnlock()
+	if pause == nil {
+		return nil
+	}
+	if resp.Request != nil {
+		raw = resp.Request.URL.String()
+	}
+	return pause("", raw, resp.StatusCode, after)
 }
 
 // fresh reports whether a payload's direct link is usable now.
@@ -2307,10 +2331,10 @@ func (s *Service) Refresh(ctx context.Context, p Payload, force bool) (Payload, 
 		return p, nil
 	}
 	if !force {
-		if stored, ok := s.storedPayload(ctx, p.Key); ok && s.fresh(stored) && stored.Path == p.Path && stored.sameStreamEncoding(p) {
+		if stored, ok := s.storedPayload(ctx, p.Key); ok && s.fresh(stored) && s.checkMediaPaused(stored.Provider, stored.URL) == nil && stored.Path == p.Path && stored.sameStreamEncoding(p) {
 			return stored, nil
 		}
-		if s.fresh(p) {
+		if s.fresh(p) && s.checkMediaPaused(p.Provider, p.URL) == nil {
 			return p, nil
 		}
 	}

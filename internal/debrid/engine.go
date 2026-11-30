@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/httpclient"
+	"github.com/braedonsaunders/ether/internal/retryafter"
 	"io"
 	"log/slog"
 	"net"
@@ -258,7 +259,7 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 		e.block = defaultBlockSize
 	}
 	if svc != nil {
-		svc.setMediaPauseChecker(e.checkMediaPause)
+		svc.setMediaPauseHooks(e.checkMediaPause, e.pauseMedia)
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	return e
@@ -339,6 +340,10 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 	}
 	s := &httpSource{f: f, last: -2, priority: func() bool { return callerUrgent(ctx) }}
 	p, _ := f.payload()
+	if err := e.checkMediaPause(p.Provider, p.URL); err != nil {
+		e.releaseFile(f)
+		return nil, err
+	}
 	if !p.IsDirect() && !p.IsPluginProvider() {
 		s.speedAccount = e.svc.entryByID(p.Provider)
 	}
@@ -1959,7 +1964,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			drain(resp)
 			return nil, tm, servedBy{}, fmt.Errorf("debrid: %s is shorter than expected: %w", f.name(), core.ErrArticleCorrupt)
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
-			ra := retryAfter(resp.Header.Get("Retry-After"))
+			ra, _ := retryafter.Parse(resp.Header.Get("Retry-After"), f.e.now(), 0)
 			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
 			if resp.StatusCode == http.StatusTooManyRequests || ra > 0 {
 				// Error bodies can stall too. Headers establish the pause;
@@ -1976,6 +1981,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 						}
 					}
 					if attempt == 0 && urgent && ra > 0 && ra <= 3*time.Second {
+						f.pauseMedia(payload.Provider, u, resp.StatusCode, ra)
 						jitter := time.Duration(uint64(start)%250) * time.Millisecond
 						if err := sleep(ctx, ra+jitter); err != nil {
 							return nil, tm, servedBy{}, err
@@ -1988,6 +1994,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				// Share its pause across this account's files, return promptly
 				// to source selection, and preserve transient classification.
 				pauseErr := f.pauseMedia(payload.Provider, u, resp.StatusCode, ra)
+				if resp.Request != nil && urlHost(resp.Request.URL.String()) != urlHost(u) {
+					f.e.pauseMedia(payload.Provider, resp.Request.URL.String(), resp.StatusCode, ra)
+				}
 				if resp.StatusCode == http.StatusTooManyRequests && attempt == 0 && urgent && !payload.IsDirect() && f.e != nil && f.e.svc != nil && len(f.e.svc.active()) > 1 {
 					if _, _, rerr := f.link(ctx, true, gen); rerr == nil {
 						if np, _ := f.payload(); np.Provider != "" && np.Provider != payload.Provider {

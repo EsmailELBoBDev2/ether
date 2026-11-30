@@ -131,6 +131,7 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 	}
 
 	if !b.reservePlan(v.ID) {
+		b.recordPlanLimit(v, in.Title, req.Caps, requested)
 		return frontend.PlayPlan{}, core.ErrStreamLimit
 	}
 	defer b.releasePlanReservation(v.ID)

@@ -795,6 +795,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		return frontend.PlayPlan{Estimated: true, Media: publicMedia(info), Decision: dec}, nil
 	}
 	if !b.reservePlan(v.ID) {
+		b.recordPlanLimit(v, title, req.Caps, requested)
 		return frontend.PlayPlan{}, core.ErrStreamLimit
 	}
 	defer b.releasePlanReservation(v.ID)

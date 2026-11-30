@@ -1611,10 +1611,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	// A release that is provably unreadable (corrupt or missing data) can
 	// never deliver this session, wherever its selection came from.
 	var sourceErr error
-	if !fo.encoder && cur == observed && cur != nil {
+	if cur == observed && cur != nil {
 		sourceErr = cur.sourceFailure()
 	}
-	unreadable := permanentSourceFailure(sourceErr)
+	unreadable := !fo.encoder && permanentSourceFailure(sourceErr)
 	replaceable := s.replaceableLocked(unreadable)
 	direct := fo.strictDirect || (s.decision == core.DecisionDirectPlay && !spliceable(s.container, s.name))
 	s.mu.Unlock()
@@ -1659,6 +1659,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			return cur, nil
 		}
 		return nil, fmt.Errorf("%w: session %s gave up after %d failovers", core.ErrNotAvailable, s.id, failovers)
+	}
+	if errors.Is(sourceErr, debrid.ErrRateLimited) {
+		fo.reason = "upstream rate limit: " + OwnerError(sourceErr)
 	}
 	log := m.log.With("session", s.id, "key", s.ident.key, "at", at)
 	log.Warn("failing over", "release", cur.res.Release.Name, "reason", fo.reason, "down", fo.down)

@@ -995,6 +995,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	id := m.prepareIdentity(user.ID, key, caps, prefer, exact, deferSupersession)
 	picked := prefer
 	arrived, play := m.now(), !deferSupersession || playRequested
+	recordRefusal := play || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx)
 	for {
 		m.mu.Lock()
 		if m.closed {
@@ -1057,13 +1058,21 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 						m.mu.Unlock()
 						m.stopReplaced(promotedReplaced)
 						m.emitConcurrencyExceeded(user, caps, key, userLimit, userN)
-						return nil, nil, fmt.Errorf("%w: %s is using %d of %d streams", core.ErrStreamLimit, userLabel(user), userN, userLimit)
+						err := fmt.Errorf("%w: %s is using %d of %d streams", core.ErrStreamLimit, userLabel(user), userN, userLimit)
+						if recordRefusal {
+							m.noteStreamRefusal(ctx, user, key, s.title, caps, arrived, err)
+						}
+						return nil, nil, err
 					}
 					if serverLimit > 0 && total >= serverLimit {
 						m.mu.Unlock()
 						m.stopReplaced(promotedReplaced)
 						m.emitConcurrencyExceeded(user, caps, key, serverLimit, total)
-						return nil, nil, fmt.Errorf("%w: server is at its limit of %d streams", core.ErrStreamLimit, serverLimit)
+						err := fmt.Errorf("%w: server is at its limit of %d streams", core.ErrStreamLimit, serverLimit)
+						if recordRefusal {
+							m.noteStreamRefusal(ctx, user, key, s.title, caps, arrived, err)
+						}
+						return nil, nil, err
 					}
 				}
 				if !deferSupersession {
@@ -1320,6 +1329,14 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 	f.sess, f.err = s, err
 	if err != nil {
 		f.sources.seal()
+		if s == nil && f.failedSess == nil && errors.Is(err, core.ErrStreamLimit) {
+			title := f.title
+			if f.kind != nil {
+				title = f.kind.Title
+			}
+			m.noteStreamRefusal(ctx, user, fk.id.key, title, caps, attemptAt, err)
+			return
+		}
 		if s == nil && !canceledAt.IsZero() {
 			m.notePlaybackAttempt(user, fk.id.key, f.title, caps, attemptAt, canceledAt, context.Canceled)
 			return

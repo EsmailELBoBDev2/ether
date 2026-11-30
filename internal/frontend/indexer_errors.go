@@ -17,7 +17,7 @@ const IndexersPausedCode = "indexer_paused"
 
 var playbackErrorLocaleMatcher = language.NewMatcher([]language.Tag{
 	language.English, language.German, language.Spanish, language.French, language.Italian,
-	language.Japanese, language.Korean, language.Dutch, language.Norwegian, language.Polish,
+	language.Japanese, language.Korean, language.Dutch, language.MustParse("nb"), language.Polish,
 	language.MustParse("pt-BR"), language.Russian, language.Swedish, language.Turkish,
 	language.Ukrainian, language.SimplifiedChinese, language.TraditionalChinese,
 	language.Danish, language.Finnish, language.Czech,

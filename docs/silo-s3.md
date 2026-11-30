@@ -10,11 +10,10 @@ Library collection groups come from Ether's existing collection folders and inde
 
 ## Remaining client gaps by impact
 
-1. Home and library layouts, section items and per-viewer row visibility and pinning remain the highest-impact gap from S1.
-2. Catalog work and audiobook grouping, unsupported sort fields and source overlays, technical facets, and large filtered letter counts. The catalog can seek within the indexed video library, and broader parity needs indexed work identities, richer facet data and stable result windows.
-3. Very large lists in clients that require complete collection envelopes, personal placement in library tabs and independent collection-wide totals. Network-zone airing coverage requires additional source facts.
-4. Profile creation and PIN, connection and bandwidth checks, signup status and password-reset capability reads.
-5. Notifications on the events socket and optional recommendation, transfer and integration features. The full operation inventory is in the [coverage matrix](silo-api-coverage.md).
+1. Catalog work and audiobook grouping, unsupported sort fields and source overlays, technical facets, and large filtered letter counts. The catalog can seek within the indexed video library, and broader parity needs indexed work identities, richer facet data and stable result windows.
+2. Very large lists in clients that require complete collection envelopes, personal placement in library tabs and independent collection-wide totals. Network-zone airing coverage requires additional source facts.
+3. Household profile creation and PIN management.
+4. Notification inbox and read state, plus optional recommendation, transfer and integration features. The full operation inventory is in the [coverage matrix](silo-api-coverage.md).
 
 ## Release notes
 

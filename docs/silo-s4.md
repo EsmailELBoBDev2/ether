@@ -18,7 +18,7 @@ The socket accepts `notifications` on initial and later subscribe frames. It sen
 
 ## Remaining gaps by impact
 
-1. Catalog query, filtering, letters, grouped browsing and seek. Collection editing and complete membership parity also remain open.
+1. Advanced catalog grouping, unsupported filter and sort fields, and large result windows. Collection editing and complete membership parity remain open.
 2. Household delegation and PINs, notification inbox and read state, and learned connection limits and direct transport.
 3. Recommendations contracts, optional transfers and integrations, and web administration.
 

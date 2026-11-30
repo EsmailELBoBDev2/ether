@@ -103,7 +103,8 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol) {
 	rules.SubtitleMode = "always"
 	rules.SubtitleLanguages = []string{"nl", "de"}
 	rules.AudioLanguages = []string{"en"}
-	if protocol == "plex" {
+	wantSecondary := protocol != "plex"
+	if !wantSecondary {
 		rules.SubtitleLanguages = []string{"de", "nl"}
 		remembered := core.StreamInfo{Type: "subtitle", Language: "nl", Codec: "srt"}
 		if err = a.trackprefs.Remember(ctx, viewer.ID, title.Key, "subtitle", &remembered); err != nil {
@@ -146,7 +147,7 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol) {
 	for {
 		primary, _ := ledger.Status(ctx, viewer.ID, title.Key, "nl")
 		status, _ := ledger.Status(ctx, viewer.ID, title.Key, "de")
-		if primary.Status == "attached" && status.Status == "attached" {
+		if primary.Status == "attached" && (!wantSecondary || status.Status == "attached") {
 			break
 		}
 		for _, result := range []subtitles.AutomaticStatus{primary, status} {
@@ -179,8 +180,8 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol) {
 			secondary = true
 		}
 	}
-	if index < 0 || !secondary {
-		t.Fatal("preferred subtitles absent from live source")
+	if index < 0 || secondary != wantSecondary {
+		t.Fatalf("preferred subtitles: Dutch index %d, German attached %t (want %t)", index, secondary, wantSecondary)
 	}
 	if protocol == "plex" {
 		// A normal Plex metadata read must expose the downloaded sidecar as selected,
@@ -231,7 +232,11 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol) {
 	if err = b.Report(ctx, access, session.ID, frontend.Timeline{State: "playing", Position: 2 * time.Second, Duration: time.Minute}); err != nil {
 		t.Fatal(err)
 	}
-	if searches.Load() != 2 || downloads.Load() != 2 || encoder.starts() != 0 {
+	wantDownloads := int32(1)
+	if wantSecondary {
+		wantDownloads++
+	}
+	if searches.Load() != wantDownloads || downloads.Load() != wantDownloads || encoder.starts() != 0 {
 		t.Fatal("counts", searches.Load(), downloads.Load(), encoder.starts())
 	}
 	if protocol == "plex" {

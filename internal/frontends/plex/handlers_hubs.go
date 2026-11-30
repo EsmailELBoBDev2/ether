@@ -2450,7 +2450,11 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		plugPeople := s.searchPluginPeople(peopleCtx, pr, query, sectionID, limit, true)
 		peopleDone <- mergePeopleSearchResults(catPeople, plugPeople, limit)
 	}()
-	pluginItems := s.searchPluginTitles(ctx, pr, query, sectionID, fetch)
+	pluginDone := make(chan []frontend.Title, 1)
+	pluginCtx := ctx
+	go func() {
+		pluginDone <- s.searchPluginTitles(pluginCtx, pr, query, sectionID, fetch)
+	}()
 	// Hub items render as list items (three cast members, directors,
 	// genres): the catalogue reads those facts for the titles a hub shows,
 	// not every credit, keyword and alternative title, and returns the rest
@@ -2459,6 +2463,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	searchCtx, listDetails := s.hubSearchCandidates(frontend.WithSearchListFacts(ctx), pr.User)
 	result, err := s.searchExperience().Resolve(searchCtx, pr.User, query, s.searchTypes(pr.User, sectionID), fetch, true)
 	people := <-peopleDone
+	pluginItems := <-pluginDone
 	if err != nil {
 		s.writeSearchErr(w, r, err, emptyHubSearch())
 		return

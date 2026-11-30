@@ -379,10 +379,12 @@ func TestShortChildLookupFollowsVisibilityAndKeepsLiteralMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx = WithReadWaitBudget(ctx, 0)
+	summary := core.WithSearchSummaryFacts(ctx)
+	projected := core.WithSearchCandidates(summary, &core.SearchCandidates{})
 	for _, tc := range []struct {
 		ctx   context.Context
 		count int
-	}{{core.WithSearchSummaryFacts(ctx), 0}, {ctx, 1}} {
+	}{{projected, 0}, {summary, 1}, {ctx, 1}} {
 		got, err := c.Search(tc.ctx, "Sp", []core.MediaType{core.TypeEpisode}, 12)
 		if err != nil || len(got) != 1 || got[0].Key != episode || got[0].ShowTitle != "Fixture" || len(got[0].AlternativeTitles) != tc.count {
 			t.Fatalf("short season/episode search = %v, %v", got, err)

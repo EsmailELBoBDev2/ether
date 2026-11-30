@@ -970,6 +970,7 @@ export function ConnectedServices({
               posterCards={posterCards}
               posterSavedNote={posterSavedNote}
               tmdbBundled={tmdb?.keySource === "built-in"}
+              tmdbFromEnvironment={tmdb?.keySource === "environment"}
               tvdbFromEnvironment={tvdbFromEnvironment}
               onMetadataSave={(patch) =>
                 enqueue(async () => {
@@ -1184,11 +1185,13 @@ function ServiceOverview({
   posterCards,
   posterSavedNote,
   tmdbBundled,
+  tmdbFromEnvironment,
   tvdbFromEnvironment = false,
   onMetadataSave,
   onRatingsSetup,
 }: {
   tmdbBundled: boolean;
+  tmdbFromEnvironment: boolean;
   /** ETHER_TVDB_API_KEY sets the TheTVDB key. */
   tvdbFromEnvironment?: boolean;
   onMetadataSave: (patch: Record<string, string | boolean>) => Promise<void>;
@@ -1251,7 +1254,7 @@ function ServiceOverview({
             source={source}
             storedKey={String(stored?.catalog?.[builtinMetadataSources[source].key] ?? "")}
             bundled={source === "tmdb" && tmdbBundled}
-            fromEnvironment={source === "tvdb" && tvdbFromEnvironment}
+            fromEnvironment={source === "tmdb" ? tmdbFromEnvironment : tvdbFromEnvironment}
             enabled={
               source === "tmdb"
                 ? stored?.catalog?.tmdbDisabled !== true

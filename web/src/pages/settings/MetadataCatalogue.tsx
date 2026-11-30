@@ -26,7 +26,7 @@ export function MetadataCatalogue({
   identity: { id: string; name: string };
   storedKey: string;
   bundled: boolean;
-  /** ETHER_TVDB_API_KEY sets the key and overrides the saved key (TheTVDB only). */
+  /** The environment supplies and locks the key. */
   fromEnvironment?: boolean;
   enabled: boolean;
   onSetEnabled: (enabled: boolean) => Promise<void>;
@@ -41,8 +41,9 @@ export function MetadataCatalogue({
   const ready = bundled || fromEnvironment || secretConfigured(storedKey);
   const allowEmptyTest = (bundled && enabled) || fromEnvironment;
   const busy = saving || test.status === "running";
+  const linkToTMDB = source === "tmdb" && (fromEnvironment || (enabled && ready));
   const actionLabel =
-    enabled && ready
+    linkToTMDB || (enabled && ready)
       ? t("Manage {app}", { app: provider.name })
       : t("Set up {app}", { app: provider.name });
 
@@ -102,7 +103,7 @@ export function MetadataCatalogue({
         description={provider.description()}
         enabled={enabled}
         onToggle={(next) => void toggle(next)}
-        disabled={locked || fromEnvironment}
+        disabled={locked || (source === "tvdb" && fromEnvironment)}
         busy={busy}
         status={
           <Badge variant={enabled ? (ready ? "success" : "warning") : "secondary"}>
@@ -110,7 +111,7 @@ export function MetadataCatalogue({
           </Badge>
         }
         configureLabel={actionLabel}
-        configureHref={source === "tmdb" && enabled && ready ? "/services/tmdb" : undefined}
+        configureHref={linkToTMDB ? "/services/tmdb" : undefined}
         onConfigure={openDrawer}
         details={
           saveFailed && key === null ? (

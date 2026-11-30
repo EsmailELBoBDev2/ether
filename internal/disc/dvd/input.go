@@ -2,6 +2,26 @@ package dvd
 
 import "strings"
 
+// User operation bits shared by PGC and NAV restrictions.
+const (
+	uopStop      uint32 = 1 << 3
+	uopGoUp      uint32 = 1 << 4
+	uopPrevious  uint32 = 1 << 6
+	uopNext      uint32 = 1 << 7
+	uopTitleMenu uint32 = 1 << 10
+	uopResume    uint32 = 1 << 16
+	uopButtons   uint32 = 1 << 17
+	uopStillOff  uint32 = 1 << 18
+)
+
+func (v *VM) prohibited(op uint32) bool {
+	mask := v.navUserOps
+	if v.current != nil {
+		mask |= v.current.UserOps
+	}
+	return op&mask != 0
+}
+
 // Button is the active NAV PCI button's navigation data. Bounds are inclusive
 // and in disc coordinates. Command is the authored eight-byte VM instruction.
 type Button struct {
@@ -16,6 +36,7 @@ type Highlight struct {
 	Buttons                      []Button
 	ForcedSelect, ForcedActivate int
 	NumSelectable                int
+	UserOps                      uint32
 }
 
 // SetHighlight applies a NAV highlight change. Repeated PCI packets that carry
@@ -26,6 +47,8 @@ func (v *VM) SetHighlight(h Highlight) error {
 	}
 	v.buttons = append(v.buttons[:0], h.Buttons...)
 	v.numSelectable = h.NumSelectable
+	v.buttonsLocked = false
+	v.navUserOps = h.UserOps
 	if len(v.buttons) == 0 {
 		return nil
 	}
@@ -43,7 +66,7 @@ func (v *VM) SetHighlight(h Highlight) error {
 		target = selected
 	}
 	if v.button(target) != nil {
-		return v.Activate(target)
+		return v.activate(target)
 	}
 	return nil
 }
@@ -58,7 +81,7 @@ func (v *VM) button(number int) *Button {
 }
 
 func (v *VM) Select(number int) error {
-	if v.ended {
+	if v.ended || v.buttonsLocked || v.prohibited(uopButtons) {
 		return nil
 	}
 	b := v.button(number)
@@ -73,9 +96,13 @@ func (v *VM) Select(number int) error {
 }
 
 func (v *VM) Activate(number int) error {
-	if v.ended {
+	if v.ended || v.buttonsLocked || v.prohibited(uopButtons) {
 		return nil
 	}
+	return v.activate(number)
+}
+
+func (v *VM) activate(number int) error {
 	if number == 0 {
 		number = int(v.sprm[8] >> 10)
 	}
@@ -129,18 +156,18 @@ func (v *VM) Key(key string) error {
 		if b != nil {
 			return v.Activate(n)
 		}
-		if v.waitingStill {
+		if v.waitingStill && !v.prohibited(uopStillOff) {
 			return v.endCell()
 		}
 	case "play":
-		if v.waitingStill {
+		if v.waitingStill && !v.prohibited(uopStillOff) {
 			return v.endCell()
 		}
 	case "back":
-		if v.domain != TitleDomain && v.resume != nil {
+		if v.domain != TitleDomain && v.resume != nil && !v.prohibited(uopResume) {
 			return v.run(transition{op: resume})
 		}
-		if v.current != nil && v.current.GoUp != 0 {
+		if v.current != nil && v.current.GoUp != 0 && !v.prohibited(uopGoUp) {
 			return v.run(transition{op: goUpPGC})
 		}
 	case "topMenu":
@@ -153,13 +180,20 @@ func (v *VM) Key(key string) error {
 		}
 		target := int(v.sprm[7]) + 1
 		if key == "previous" {
+			if v.prohibited(uopPrevious) {
+				return nil
+			}
 			target = max(1, target-2)
+		} else if v.prohibited(uopNext) {
+			return nil
 		}
 		if v.part(int(v.sprm[5]), target).PGC != 0 {
 			return v.run(transition{op: linkPart, a: target})
 		}
 	case "stop":
-		v.Stop()
+		if !v.prohibited(uopStop) {
+			v.Stop()
+		}
 	default:
 		if len(key) == 6 && strings.HasPrefix(key, "digit") && key[5] >= '1' && key[5] <= '9' {
 			n := int(key[5] - '0')

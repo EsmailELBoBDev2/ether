@@ -90,6 +90,8 @@ type VM struct {
 	order           []int
 	orderIndex      int
 	serial          uint64
+	buttonsLocked   bool
+	navUserOps      uint32
 	numSelectable   int
 	buttons         []Button
 }
@@ -107,6 +109,9 @@ func NewVM(d *Disc, opts Options) *VM {
 }
 
 func (v *VM) Start(topMenu bool) error {
+	if v.disc == nil {
+		return fmt.Errorf("dvd: no disc loaded")
+	}
 	*v = VM{disc: v.disc, opts: v.opts, now: v.now, rng: v.rng, started: true}
 	language := strings.ToLower(v.opts.Language)
 	if len(language) != 2 {
@@ -282,6 +287,9 @@ func (v *VM) enterSystem(tr transition) (transition, error) {
 	}
 	if tr.op == callSystem {
 		v.saveResume(tr.c)
+		if v.domain == TitleDomain {
+			v.resume.offset = 0
+		}
 	}
 	switch tr.a {
 	case 0:
@@ -423,8 +431,8 @@ func (v *VM) step(tr transition, budget *int) (transition, error) {
 			if err := v.prepare(TitleDomain, v.vts, part.PGC); err != nil {
 				return transition{}, err
 			}
-			return transition{op: enterPGC, a: part.Program}, nil
 		}
+		v.sprm[7] = uint16(tr.a)
 		return transition{op: linkProgram, a: part.Program}, nil
 	case topProgram, nextProgram, prevProgram, linkProgram:
 		n := tr.a
@@ -451,7 +459,11 @@ func (v *VM) step(tr transition, budget *int) (transition, error) {
 		case nextCell:
 			n = v.followingCell()
 		case prevCell:
-			n = max(v.cell-1, 1)
+			n = v.cell
+			for n > 1 && p.Cells[n-1].angleBlock() && p.Cells[n-1].blockMode() != 1 {
+				n--
+			}
+			n = max(n-1, 1)
 			for n > 1 && p.Cells[n-1].angleBlock() && p.Cells[n-1].blockMode() != 1 {
 				n--
 			}
@@ -496,7 +508,7 @@ func (v *VM) step(tr transition, budget *int) (transition, error) {
 // driven by the program map so Link commands can redirect it naturally.
 func (v *VM) planPrograms(start int) {
 	n := len(v.current.Programs)
-	mode := v.current.PlaybackMode
+	_, mode := v.pgcPresentationMode()
 	v.order, v.orderIndex = nil, 0
 	if mode == 0 || start != 1 {
 		return
@@ -575,7 +587,9 @@ func (v *VM) present(cell int, resuming bool) {
 			}
 			n++
 		}
-		cell = n
+		if n-cell == max(0, int(v.sprm[3])-1) {
+			cell = n
+		}
 	}
 	v.cell, v.program, v.offset = cell, v.programForCell(cell), 0
 	if resuming {
@@ -586,12 +600,24 @@ func (v *VM) present(cell int, resuming bool) {
 	}
 	v.serial++
 	v.buttons = nil
+	v.navUserOps = 0
 	v.waitingStill = false
 	v.deadline = time.Time{}
 	if v.domain != TitleDomain {
 		c := v.current.Cells[v.cell-1]
 		v.deadline = v.now().Add(max(c.Duration-v.offset, 0))
 	}
+}
+
+// dvdauthor's PGC pause option writes the hold in the program-mode byte.
+// Keep the raw bytes visible on PGC; interpret the quirk only for discs whose
+// VMGI provider identifies that authoring tool. A standard still takes precedence.
+func (v *VM) pgcPresentationMode() (still, mode byte) {
+	still, mode = v.current.Still, v.current.PlaybackMode
+	if still == 0 && mode != 0 && strings.HasPrefix(strings.ToLower(v.disc.ProviderID), "dvdauthor ") {
+		return mode, 0
+	}
+	return still, mode
 }
 
 // A PGC hold extends the last presented cell before its cell and post commands.
@@ -607,7 +633,7 @@ func (v *VM) stillDuration() time.Duration {
 		last = v.orderIndex == len(v.order)-1 && (n > len(v.current.Cells) || v.programForCell(n) != v.program)
 	}
 	if last {
-		pgc = v.current.Still
+		pgc, _ = v.pgcPresentationMode()
 	}
 	if cell == 255 || pgc == 255 {
 		return -1
@@ -679,14 +705,20 @@ func (v *VM) SetPlaybackOffset(offset time.Duration) {
 }
 
 func (v *VM) OpenMenu(id MenuID) error {
-	if v.ended || !v.started {
+	if v.ended || !v.started || id < TitleMenu || id > ChapterMenu || v.prohibited(uopTitleMenu<<uint(id-TitleMenu)) {
 		return nil
 	}
 	var target transition
 	if id == TitleMenu {
 		target = v.topMenu()
-	} else if v.menuPGC(VTSM, v.vts, id) != 0 {
-		target = transition{op: jumpSystem, a: 2, b: int(id), c: v.vts}
+	} else {
+		vts := v.vts
+		if vts == 0 {
+			vts = index(v.disc.Titles, int(v.sprm[4])).VTS
+		}
+		if v.menuPGC(VTSM, vts, id) != 0 {
+			target = transition{op: jumpSystem, a: 2, b: int(id), c: vts}
+		}
 	}
 	if target.op == 0 {
 		return nil

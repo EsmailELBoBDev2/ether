@@ -53,7 +53,7 @@ const maxInstructions = 16384
 // list immediately; GoTo and Break operate only on the current list.
 func (v *VM) execute(commands []Command, budget *int) (transition, error) {
 	for pc := 0; pc < len(commands); {
-		*budget--
+		(*budget)--
 		if *budget < 0 {
 			return transition{}, ErrLoop
 		}
@@ -64,6 +64,9 @@ func (v *VM) execute(commands []Command, budget *int) (transition, error) {
 		}
 		if tr.op != next {
 			return tr, nil
+		}
+		if tr.button != 0 {
+			v.sprm[8] = uint16(tr.button) << 10
 		}
 		switch {
 		case line < 0:

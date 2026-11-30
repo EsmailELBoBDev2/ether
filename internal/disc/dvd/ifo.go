@@ -22,6 +22,7 @@ const maxDiscIFO = 64 << 20
 type Command [8]byte
 
 type Disc struct {
+	ProviderID       string
 	Version          byte
 	RegionProhibited byte
 	FirstPlay        *PGC

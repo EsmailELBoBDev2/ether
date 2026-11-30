@@ -28,7 +28,9 @@ type engine struct {
 	wake      *time.Timer
 	published uint64
 	focus     int
+	holding   bool
 	menu      *disc.MenuScene
+	timeline  menuTimeline
 }
 
 func (e *engine) Start(ctx context.Context, session disc.Disc) (disc.DiscState, error) {
@@ -110,8 +112,19 @@ func (e *engine) Advance(ctx context.Context) (disc.DiscState, error) {
 	if e.vm == nil {
 		return disc.DiscState{}, nil
 	}
+	changed, err := e.advanceHighlights()
+	if err != nil {
+		return disc.DiscState{}, err
+	}
+	if e.vm.serial != e.published || e.vm.ended {
+		return e.project(ctx)
+	}
 	if err := e.vm.Advance(); err != nil {
 		return disc.DiscState{}, err
+	}
+	if changed && e.menu != nil && e.vm.serial == e.published && !e.vm.ended {
+		e.schedule()
+		return e.publishMenu(e.vm.State()), nil
 	}
 	return e.project(ctx)
 }
@@ -122,6 +135,7 @@ func (e *engine) Close() error {
 		e.wake = nil
 	}
 	e.menu, e.vm = nil, nil
+	e.timeline = menuTimeline{}
 	return nil
 }
 
@@ -130,7 +144,11 @@ func (e *engine) schedule() {
 		e.wake.Stop()
 		e.wake = nil
 	}
-	if deadline := e.vm.Deadline(); !deadline.IsZero() && e.session.Notify != nil {
+	deadline := e.vm.Deadline()
+	if nav := e.timeline.deadline(); e.menu != nil && !nav.IsZero() && (deadline.IsZero() || nav.Before(deadline)) {
+		deadline = nav
+	}
+	if !deadline.IsZero() && e.session.Notify != nil {
 		e.wake = time.AfterFunc(max(time.Until(deadline), 0), e.session.Notify)
 	}
 }
@@ -154,10 +172,11 @@ func (e *engine) project(ctx context.Context) (disc.DiscState, error) {
 		p := e.vm.State()
 		if p.Ended {
 			e.menu = nil
+			e.timeline = menuTimeline{}
 			return disc.DiscState{Mode: disc.Ended, Reason: "stopped"}, nil
 		}
 		if p.Serial == e.published {
-			if e.menu == nil || p.Button == e.focus {
+			if e.menu == nil || (p.Button == e.focus && p.WaitingStill == e.holding) {
 				return disc.DiscState{}, nil
 			}
 			return e.publishMenu(p), nil
@@ -168,22 +187,29 @@ func (e *engine) project(ctx context.Context) (disc.DiscState, error) {
 				return disc.DiscState{}, err
 			}
 			e.published, e.menu = p.Serial, nil
+			e.timeline = menuTimeline{}
 			return disc.DiscState{Mode: disc.Play, Plan: plan,
 				Menus: &disc.DiscMenus{Top: p.TopMenu, Popup: p.RootMenu},
 				Title: &disc.DiscTitle{Number: p.Title, Chapters: p.Chapters}}, nil
 		}
-		scene, err := e.renderMenu(ctx, p)
+		timeline, err := e.renderMenu(ctx, p)
 		if err != nil {
+			return disc.DiscState{}, err
+		}
+		e.timeline = timeline
+		e.menu = timeline.baseScene
+		// Start the authored video clock after building and admitting its
+		// background, so I/O time does not shorten on-screen menu time.
+		e.timeline.epoch = e.vm.now().Add(-p.Offset)
+		e.vm.deadline = e.timeline.epoch.Add(p.Duration)
+		if _, err := e.advanceHighlights(); err != nil {
 			return disc.DiscState{}, err
 		}
 		current := e.vm.State()
 		if current.Ended || current.Serial != p.Serial {
 			continue
 		}
-		e.published, e.menu = p.Serial, scene
-		// Start the authored video clock after building and admitting its
-		// background, so I/O time does not shorten on-screen menu time.
-		e.vm.deadline = e.vm.now().Add(max(p.Duration-p.Offset, 0))
+		e.published = p.Serial
 		return e.publishMenu(current), nil
 	}
 	return disc.DiscState{}, ErrLoop
@@ -191,6 +217,12 @@ func (e *engine) project(ctx context.Context) (disc.DiscState, error) {
 
 func (e *engine) publishMenu(p Presentation) disc.DiscState {
 	scene := *e.menu
+	if e.vm.prohibited(uopButtons) {
+		scene.Buttons = append([]disc.MenuButton{}, scene.Buttons...)
+		for i := range scene.Buttons {
+			scene.Buttons[i].Disabled = true
+		}
+	}
 	scene.Focus = ""
 	for _, b := range scene.Buttons {
 		if b.Number == p.Button {
@@ -198,13 +230,16 @@ func (e *engine) publishMenu(p Presentation) disc.DiscState {
 			break
 		}
 	}
-	e.focus = p.Button
+	if p.WaitingStill && e.timeline.still != nil {
+		scene.Background = e.timeline.still
+	}
+	e.focus, e.holding = p.Button, p.WaitingStill
 	return disc.DiscState{Mode: disc.Scene, Scene: &scene}
 }
 
 const maxMenuBytes = 64 << 20
 
-func (e *engine) renderMenu(ctx context.Context, p Presentation) (*disc.MenuScene, error) {
+func (e *engine) renderMenu(ctx context.Context, p Presentation) (menuTimeline, error) {
 	name := "VIDEO_TS.VOB"
 	if p.Domain == VTSM {
 		name = fmt.Sprintf("VTS_%02d_0.VOB", p.VTS)
@@ -214,19 +249,19 @@ func (e *engine) renderMenu(ctx context.Context, p Presentation) (*disc.MenuScen
 		file, err = e.session.Source.Open(ctx, name)
 	}
 	if err != nil {
-		return nil, err
+		return menuTimeline{}, err
 	}
 	defer file.Close()
 	start, end := int64(p.Sectors.FirstSector)*SectorSize, (int64(p.Sectors.LastSector)+1)*SectorSize
 	if end <= start || end-start > maxMenuBytes {
-		return nil, fmt.Errorf("dvd: unsupported menu cell byte range [%d,%d)", start, end)
+		return menuTimeline{}, fmt.Errorf("dvd: unsupported menu cell byte range [%d,%d)", start, end)
 	}
 	meta, err := file.Stat()
 	if err != nil {
-		return nil, err
+		return menuTimeline{}, err
 	}
 	if end > meta.Size() {
-		return nil, fmt.Errorf("dvd: menu cell extends beyond %s", name)
+		return menuTimeline{}, fmt.Errorf("dvd: menu cell extends beyond %s", name)
 	}
 	source := &rangeReader{ctx: ctx, src: file, start: start, end: end}
 	var raw [64]byte
@@ -247,49 +282,44 @@ func (e *engine) renderMenu(ctx context.Context, p Presentation) (*disc.MenuScen
 		FocusButton: p.Button, Assets: e.session.Asset,
 	})
 	if err != nil {
-		return nil, err
+		return menuTimeline{}, err
 	}
-	h := menu.PCI.Highlight
-	buttons := h.ButtonsForDisplay(display)
-	vmHighlight := Highlight{ForcedSelect: h.ForcedSelect, ForcedActivate: h.ForcedActivate, NumSelectable: h.NumSelectable}
-	for _, b := range buttons {
-		vmHighlight.Buttons = append(vmHighlight.Buttons, Button{
-			Number: b.Number, X0: b.X0, X1: b.X1, Y0: b.Y0, Y1: b.Y1,
-			Up: b.Up, Down: b.Down, Left: b.Left, Right: b.Right, AutoAction: b.AutoAction(), Command: Command(b.Command),
-		})
-	}
-	if err := e.vm.SetHighlight(vmHighlight); err != nil {
-		return nil, err
-	}
-	if current := e.vm.State(); current.Serial != p.Serial || current.Ended {
-		return nil, nil
-	}
+	timeline := makeMenuTimeline(menu, palette, display, p.Duration, e.session.Asset)
+
 	var stillURL string
-	if (p.Still != 0 || menu.Background.Still) && p.Duration <= time.Second {
+	if p.Still != 0 || menu.Background.Still {
 		home, _ := os.UserHomeDir()
 		scratch := filepath.Join(home, ".scratch", "tmp")
 		if st, err := os.Stat(scratch); err != nil || !st.IsDir() {
 			scratch = ""
 		}
-		still, err := render.ExtractStillPNG(ctx, source, start, end, scratch)
+		// Use the last VOBU's frame as the poster for the hold. A brief
+		// still cell can use it from the outset, avoiding a video plan.
+		posterStart := max(start, menu.VOBUs[len(menu.VOBUs)-1].Offset)
+		still, err := render.ExtractStillPNG(ctx, source, posterStart, end, scratch)
 		if err == nil {
 			stillURL, err = e.session.Asset("image/png", still)
 			if err != nil {
-				return nil, err
+				return menuTimeline{}, err
 			}
-			menu.Scene.Background = render.StillBackground(stillURL)
-			return menu.Scene, nil
+			timeline.still = render.StillBackground(stillURL)
+			if p.Duration <= time.Second {
+				menu.Scene.Background = timeline.still
+				timeline.baseScene.Background = timeline.still
+				return timeline, nil
+			}
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return menuTimeline{}, ctx.Err()
 		}
 	}
 	plan, err := e.session.Playback(ctx, playbackTarget(p, true))
 	if err != nil {
-		return nil, err
+		return menuTimeline{}, err
 	}
 	menu.Scene.Background = render.VideoBackground(plan, false, stillURL)
-	return menu.Scene, nil
+	timeline.baseScene.Background = menu.Scene.Background
+	return timeline, nil
 }
 
 // rangeReader coalesces menu-sector reads for remote-backed VOB members. It
@@ -322,6 +352,9 @@ func (r *rangeReader) ReadAt(p []byte, off int64) (int, error) {
 			n, err := r.src.ReadAt(r.window, off)
 			r.offset, r.window = off, r.window[:n]
 			if n == 0 {
+				if err == nil {
+					err = io.ErrNoProgress
+				}
 				return total, err
 			}
 			if err != nil && err != io.EOF {

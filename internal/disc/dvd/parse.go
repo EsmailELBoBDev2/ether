@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"sort"
+	"strings"
 )
 
 func isMissing(err error) bool { return errors.Is(err, fs.ErrNotExist) }
@@ -68,7 +69,8 @@ func ParseVMGI(b []byte) (*Disc, error) {
 	if n > 99 {
 		return nil, fmt.Errorf("dvd: invalid title set count %d", n)
 	}
-	d := &Disc{Version: b[0x21], RegionProhibited: b[0x23], TitleSets: make(map[int]*TitleSet)}
+	d := &Disc{Version: b[0x21], RegionProhibited: b[0x23], TitleSets: make(map[int]*TitleSet),
+		ProviderID: strings.TrimRight(string(b[0x40:0x60]), "\x00 ")}
 	var err error
 	if off := uint64(be.Uint32(b[0x84:])); off != 0 {
 		end := uint64(be.Uint32(b[0x80:])) + 1

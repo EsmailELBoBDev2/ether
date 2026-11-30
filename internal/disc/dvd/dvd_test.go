@@ -29,7 +29,12 @@ func fixtureFiles() fstest.MapFS {
 	vmg[0x23] = 0xfd // region 2
 	be.PutUint16(vmg[0x3e:], 1)
 	be.PutUint32(vmg[0x84:], 0x400)
-	fp := fixturePGC(nil, []Command{jumpTop}, nil, 0)
+	fp := fixturePGC(nil, []Command{
+		{0, 0xb1, 0, 0x94, 0, 2, 0, 4},  // If player region != 2, exit.
+		{0, 0xb1, 0, 0x8d, 0, 15, 0, 4}, // If parental level is restricted, exit.
+		jumpTop,
+		{0x30, 1},
+	}, nil, 0)
 	copy(vmg[0x400:], fp)
 	be.PutUint32(vmg[0x80:], uint32(0x400+len(fp)-1))
 
@@ -192,6 +197,10 @@ func TestIFOAndVM(t *testing.T) {
 	if len(d.Attributes) != 1 || len(d.TitleSets[1].Title.VOBUs) != 1 || d.TitleSets[1].Title.Cells[0].LastSector != 28 {
 		t.Fatalf("invalid IFO tables: %+v", d)
 	}
+	restricted := NewVM(d, Options{RegionMask: 1})
+	if err := restricted.Start(false); err != nil || !restricted.State().Ended {
+		t.Fatalf("authored region check result: %+v, %v", restricted.State(), err)
+	}
 	now := time.Now()
 	vm := NewVM(d, Options{Now: func() time.Time { return now }})
 	if err := vm.Start(false); err != nil {
@@ -347,5 +356,31 @@ func TestRangeReader(t *testing.T) {
 	}
 	if n, err := reader.ReadAt(buf, 3); n != 4 || err != nil || string(buf) != "3456" {
 		t.Fatalf("read = %q, %d, %v", buf, n, err)
+	}
+}
+
+func TestCombinedSetCompareLink(t *testing.T) {
+	v := NewVM(&Disc{}, Options{})
+	v.writeGPRM(3, 7)
+	v.writeGPRM(4, 8)
+	for _, test := range []struct {
+		name string
+		cmd  Command
+		dst  byte
+		want uint16
+		nav  operation
+	}{
+		{"set before compare", Command{0x91, 0xa2, 0, 9, 0, 9, 0, 1}, 2, 9, topCell},
+		{"compare before register set", Command{0xa1, 0xa2, 3, 4, 0, 8, 0, 2}, 2, 7, nextCell},
+		{"compare before immediate set", Command{0xb1, 0x22, 0, 42, 3, 3, 0, 3}, 2, 42, prevCell},
+		{"compare false skips set and link", Command{0xa1, 0xa2, 3, 4, 0, 1, 0, 5}, 2, 42, next},
+		{"compare false still links", Command{0xc1, 0xa2, 3, 4, 0, 1, 0, 5}, 2, 42, topProgram},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tr, _, err := v.instruction(test.cmd)
+			if err != nil || tr.op != test.nav || v.register(test.dst) != test.want {
+				t.Fatalf("result=%+v register=%d error=%v", tr, v.register(test.dst), err)
+			}
+		})
 	}
 }

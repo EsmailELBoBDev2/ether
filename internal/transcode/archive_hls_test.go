@@ -22,18 +22,25 @@ import (
 
 func TestMeasuredArchiveHLSMidGOP(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		gop  string
-		trim time.Duration
-		hls  bool
+		name    string
+		gop     string
+		trim    time.Duration
+		hls     bool
+		openGOP bool
 	}{
 		{name: "hls_input", gop: "48", hls: true},
 		{name: "ts_input_with_provider_trim", gop: "72", trim: 250 * time.Millisecond},
+		{name: "recovery_point_opening", gop: "48", openGOP: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRealEnv(t, WithoutHWDetection())
-			e.gen(t, "full.ts", 19, "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast",
-				"-s", "1280x720", "-g", tc.gop, "-sc_threshold", "0", "-bf", "2", "-c:a", "aac")
+			encode := []string{"-c:v", "libx264", "-threads", "2", "-preset", "veryfast",
+				"-s", "160x90", "-g", tc.gop, "-sc_threshold", "0", "-bf", "2", "-c:a", "aac"}
+			if tc.openGOP {
+				encode = append(encode, "-x264-params", "open-gop=1", "-forced-idr", "1",
+					"-force_key_frames", "5,10,15")
+			}
+			e.gen(t, "full.ts", 19, encode...)
 			run := func(bin string, args ...string) []byte {
 				t.Helper()
 				out, err := mediaproc.CommandContext(t.Context(), 30*time.Second, bin, args...).CombinedOutput()
@@ -47,7 +54,28 @@ func TestMeasuredArchiveHLSMidGOP(t *testing.T) {
 				"-show_entries", "packet=pos", "-of", "csv=p=0", full)), "\n")
 			// Cut one second into the source at a TS video PES, without its
 			// first keyframe or parameter sets.
-			pos, err := strconv.Atoi(strings.Split(positions[25], ",")[0])
+			cut := positions[25]
+			if tc.openGOP {
+				keys := string(run(e.ffprobe, "-v", "error", "-select_streams", "v:0",
+					"-show_entries", "packet=pos,flags", "-of", "csv=p=0", full))
+				// The first keyframe is the encoder's opening IDR.
+				// Cut at the next keyframe, which is an open-GOP I picture.
+				seen := 0
+				for _, line := range strings.Split(keys, "\n") {
+					pos, flags, _ := strings.Cut(line, ",")
+					if strings.HasPrefix(flags, "K") {
+						seen++
+						if seen == 2 {
+							cut = pos
+							break
+						}
+					}
+				}
+				if seen < 2 {
+					t.Fatal("fixture lacks a second keyframe")
+				}
+			}
+			pos, err := strconv.Atoi(strings.Split(cut, ",")[0])
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -80,8 +108,15 @@ func TestMeasuredArchiveHLSMidGOP(t *testing.T) {
 				url = upstream.URL + "/source.m3u8"
 			}
 			warnings := run(e.ffprobe, "-v", "error", "-analyzeduration", "3000000", "-show_entries", "stream=codec_name", url)
-			if !bytes.Contains(warnings, []byte("non-existing PPS")) {
+			if !tc.openGOP && !bytes.Contains(warnings, []byte("non-existing PPS")) {
 				t.Fatal("fixture must begin without H.264 parameter sets")
+			}
+			if tc.openGOP {
+				trace := firstArchiveVideoPacket(t, run, e.ffmpeg, url)
+				if !strings.Contains(trace, "key frame") || !strings.Contains(trace, "Recovery Point") ||
+					!strings.Contains(trace, "00001 = 1") || strings.Contains(trace, "00101 = 5") {
+					t.Fatalf("fixture must start on a recovery-point non-IDR picture:\n%s", trace)
+				}
 			}
 			info, err := e.m.ProbeLive(t.Context(), url)
 			if err != nil {
@@ -142,23 +177,20 @@ func TestMeasuredArchiveHLSMidGOP(t *testing.T) {
 				if entry.name != s.segName(n) {
 					t.Fatalf("segment %d missing its generation-scoped URI: %s", n, entry.name)
 				}
-				if math.Round(declared) > target(final) {
+				if declared > target(final) {
 					t.Fatalf("segment %d duration %v exceeds target %v", n, declared, target(final))
 				}
 				out := e.writeTemp(t, fmt.Sprintf("segment-%d.ts", n), fetch(t, s, n))
 				run(e.ffmpeg, "-v", "error", "-xerror", "-i", out, "-f", "null", "-")
-				if n == 0 {
-					trace := string(run(e.ffmpeg, "-v", "info", "-i", out, "-map", "0:v:0", "-c:v", "copy",
-						"-bsf:v", "trace_headers", "-frames:v", "1", "-f", "null", "-"))
-					_, packet, found := strings.Cut(trace, "Packet:")
-					if !found || !strings.Contains(packet, "Sequence Parameter Set") ||
-						!strings.Contains(packet, "Picture Parameter Set") || !strings.Contains(packet, "00101 = 5") {
-						t.Fatal("first video packet must start with SPS/PPS and an IDR")
-					}
+				packet := firstArchiveVideoPacket(t, run, e.ffmpeg, out)
+				sps, pps, idr := strings.Index(packet, "Sequence Parameter Set"),
+					strings.Index(packet, "Picture Parameter Set"), strings.Index(packet, "00101 = 5")
+				if sps < 0 || pps < sps || idr < pps || strings.Contains(packet, "Supplemental Enhancement Information") {
+					t.Fatalf("segment %d must start with SPS/PPS and an IDR:\n%s", n, packet)
 				}
 				b := run(e.ffprobe, "-v", "error", "-show_entries", "packet=codec_type,pts_time,duration_time", "-of", "json", out)
 				video, audio, end := archivePacketTimes(t, b)
-				if n == 0 && (audio < video-0.025 || audio > video+0.05) {
+				if n == 0 && (audio < video || audio > video+0.05) {
 					t.Fatalf("first audio PTS %.3f and first video PTS %.3f differ", audio, video)
 				}
 				real := end - min(video, audio)
@@ -174,6 +206,17 @@ func TestMeasuredArchiveHLSMidGOP(t *testing.T) {
 			}
 		})
 	}
+}
+
+func firstArchiveVideoPacket(t *testing.T, run func(string, ...string) []byte, ffmpeg, input string) string {
+	t.Helper()
+	trace := string(run(ffmpeg, "-v", "info", "-i", input, "-map", "0:v:0", "-c:v", "copy",
+		"-bsf:v", "trace_headers", "-frames:v", "1", "-f", "null", "-"))
+	_, packet, found := strings.Cut(trace, "Packet:")
+	if !found {
+		t.Fatal("no video packet in trace")
+	}
+	return packet
 }
 
 func archivePacketTimes(t *testing.T, data []byte) (video, audio, end float64) {

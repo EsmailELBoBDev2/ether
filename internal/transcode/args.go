@@ -262,11 +262,6 @@ func buildArgs(s runSpec) []string {
 			// replacement packet as corrupt. Media timestamps remain unchanged.
 			segmentOptions = append(segmentOptions, "mpegts_flags=+initial_discontinuity")
 		}
-		if s.MeasuredArchive {
-			// Keep audio in individual PES packets so the archive publisher
-			// can drop preroll without also discarding later audio frames.
-			segmentOptions = append(segmentOptions, "pes_payload_size=0")
-		}
 		if len(segmentOptions) > 0 {
 			args = append(args, "-hls_segment_options", strings.Join(segmentOptions, ":"))
 		}
@@ -483,7 +478,7 @@ func buildCodecArgs(s runSpec) []string {
 	vp := planVideo(s, v)
 
 	args := []string{"-hide_banner", "-nostdin", "-loglevel", "warning", "-nostats", "-y"}
-	if s.Protocol != core.ProtocolHTTP {
+	if s.Protocol != core.ProtocolHTTP && !s.MeasuredArchive {
 		args = append(args, "-progress", "pipe:1")
 	}
 	if transcodeVideo {

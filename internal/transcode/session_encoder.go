@@ -891,7 +891,11 @@ func (s *Session) startRunLocked(seg int, bigProbe bool) error {
 			r.rtx, r.hw = true, true
 		}
 	}
-	if err == nil && proc == nil {
+	if err == nil && proc == nil && spec.MeasuredArchive {
+		ctx, cancel := stopContext(stopping)
+		proc, args, err = s.m.startArchiveRun(ctx, spec, runDir, stdout, stderr)
+		cancel()
+	} else if err == nil && proc == nil {
 		proc, err = s.m.runner.Start(Command{Path: s.m.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
 			Stderr: spec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !spec.Decision.EncodesVideo(s.info)})
 	}

@@ -282,8 +282,17 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 				s.failRunOutputLocked(r, fmt.Errorf("transcode: missing archive segment before %d", n))
 				break
 			}
-			if err := s.validateLiveDurationLocked(n, archiveDuration); err != nil {
-				s.failRunOutputLocked(r, err)
+			if s.liveTarget == 0 {
+				// Include every IDR cut that is already on disk when
+				// establishing the immutable EVENT target duration.
+				var longest time.Duration
+				for _, entry := range p.entries {
+					longest = max(longest, entry.dur)
+				}
+				s.establishLiveTargetLocked(longest)
+			}
+			if archiveDuration <= 0 || archiveDuration > s.liveTarget {
+				s.failRunOutputLocked(r, fmt.Errorf("transcode: archive segment %d duration %s outside target %s", n, archiveDuration, s.liveTarget))
 				break
 			}
 		}

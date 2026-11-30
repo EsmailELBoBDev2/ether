@@ -115,13 +115,13 @@ type RecentBackend interface {
 
 // Client is one configured Newznab indexer. It implements core.Indexer.
 type Client struct {
-	cfg  config.Indexer
-	db   *sql.DB
-	http *http.Client
+	cfg config.Indexer
+	db  *sql.DB
 	// guarded fetches through safefetch: destinations are resolved,
 	// validated and rewritten to the validated IP once per request,
 	// direto ou via proxy do dono (see trustedCtx for the exception).
 	guarded       *http.Client
+	nzbTimeout    time.Duration
 	log           *slog.Logger
 	cacheTTL      time.Duration
 	vault         vault.Store
@@ -199,11 +199,14 @@ var _ core.Indexer = (*Client)(nil)
 // then live in memory).
 func New(cfg config.Indexer, db *sql.DB, opts Options) *Client {
 	c := &Client{cfg: cfg, db: db, onEvent: opts.onEvent, events: opts.Events, vault: opts.Vault, legacyDir: opts.LegacyNZBDir, publicIndexer: opts.PublicIndexer, backends: opts.Backend}
-	c.http = opts.HTTPClient
-	if c.http == nil {
-		c.http = egress.Client(egress.CapIndexers, defaultHTTPTimeout)
+	hc := opts.HTTPClient
+	if hc == nil {
+		hc = egress.Client(egress.CapIndexers, defaultHTTPTimeout)
+		c.nzbTimeout = nzbFlightTimeout
+	} else {
+		c.nzbTimeout = hc.Timeout
 	}
-	c.guarded = (&safefetch.Guard{}).Client(c.http)
+	c.guarded = (&safefetch.Guard{}).Client(hc)
 	c.log = opts.Logger
 	if c.log == nil {
 		c.log = slog.Default()
@@ -586,12 +589,12 @@ func (c *Client) applyIdentity(req *http.Request, id config.Identity) {
 // send performs req with non-User-Agent headers confined to the matched origin:
 // net/http copies non-sensitive headers onto a redirect, including one that
 // leaves the origin.
-func (c *Client) send(req *http.Request, id config.Identity) (*http.Response, error) {
+func (c *Client) send(client *http.Client, req *http.Request, id config.Identity) (*http.Response, error) {
 	if len(id.Headers) == 0 && len(id.Ordered) <= 1 {
-		return c.guarded.Do(req)
+		return client.Do(req)
 	}
 	origin := c.identityOrigin(req.URL.String(), id)
-	hc := *c.guarded
+	hc := *client
 	inner := hc.CheckRedirect
 	hc.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		c.dropForeignIdentityHeaders(next, origin, id)
@@ -663,7 +666,7 @@ func (c *Client) trustedCtx(ctx context.Context, rawURL string) context.Context 
 
 // get performs a GET and returns the body, mapping HTTP failures to
 // typed API errors. Responses are size-limited.
-func (c *Client) get(ctx context.Context, rawURL string, limit int64, id config.Identity) ([]byte, error) {
+func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, limit int64, id config.Identity) ([]byte, error) {
 	hctx, releaseHost, err := c.acquireHost(ctx, rawURL)
 	if err != nil {
 		return nil, err
@@ -674,7 +677,7 @@ func (c *Client) get(ctx context.Context, rawURL string, limit int64, id config.
 		return nil, redactURLError(err)
 	}
 	c.applyIdentity(req, id)
-	resp, err := c.send(req, id)
+	resp, err := c.send(client, req, id)
 	if err != nil {
 		// url.Error embeds the request URL, which carries the indexer API
 		// key; callers log and surface this error.
@@ -826,7 +829,7 @@ func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
 	if err := c.reserve(capsPurpose(hctx), "hit"); err != nil {
 		return nil, err
 	}
-	body, err := c.get(hctx, u, 5<<20, id)
+	body, err := c.get(hctx, c.guarded, u, 5<<20, id)
 	if err != nil && c.canFallbackNewznabPath(err, usedNewznab) {
 		alt, aerr := c.apiURLForPath(url.Values{"t": {"caps"}}, id, true)
 		if aerr != nil {
@@ -835,7 +838,7 @@ func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
 		if err := c.reserve(capsPurpose(hctx), "hit"); err != nil {
 			return nil, err
 		}
-		if body, err = c.get(hctx, alt, 5<<20, id); err == nil {
+		if body, err = c.get(hctx, c.guarded, alt, 5<<20, id); err == nil {
 			usedNewznab = true
 			c.newznabPath.Store(true)
 		}
@@ -1502,7 +1505,7 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 			}
 			return rs, serr
 		}
-		body, err := c.get(ctx, u, 20<<20, id)
+		body, err := c.get(ctx, c.guarded, u, 20<<20, id)
 		if err != nil && c.canFallbackNewznabPath(err, usedNewznab) {
 			// {base}/api answered 404: retry once on {base}/api/newznab.
 			alt, aerr := c.apiURLForPath(params, id, true)
@@ -1512,7 +1515,7 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 			if err := c.reserve(ctx, "hit"); err != nil {
 				return nil, err
 			}
-			if body, err = c.get(ctx, alt, 20<<20, id); err == nil {
+			if body, err = c.get(ctx, c.guarded, alt, 20<<20, id); err == nil {
 				c.rememberNewznabPath(ctx)
 			}
 		}
@@ -2555,7 +2558,11 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 	if err := c.reserve(hctx, "grab"); err != nil {
 		return nil, false, err
 	}
-	body, err := c.get(hctx, rawURL, c.maxNZB, id)
+	// Share the guarded transport and redirect policy with searches. The
+	// flight context still caps the combined time spent on any fallback.
+	hc := *c.guarded
+	hc.Timeout = c.nzbTimeout
+	body, err := c.get(hctx, &hc, rawURL, c.maxNZB, id)
 	if err != nil && guidParams != nil && c.canFallbackNewznabPath(err, usedNewznab) {
 		alt, aerr := c.apiURLForPath(guidParams, id, true)
 		if aerr != nil {
@@ -2564,7 +2571,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		if err := c.reserve(hctx, "grab"); err != nil {
 			return nil, true, err
 		}
-		if body, err = c.get(hctx, alt, c.maxNZB, id); err == nil {
+		if body, err = c.get(hctx, &hc, alt, c.maxNZB, id); err == nil {
 			c.rememberNewznabPath(ctx)
 		}
 	}

@@ -90,6 +90,10 @@ func (a *App) buildAdmin() http.Handler {
 		Version:          a.opts.Version,
 		PlexAuth:         &plexAuth{app: a, pins: map[string]*plextv.PIN{}},
 		SignIn:           &plexSignIn{app: a, pins: map[string]*plextv.PIN{}},
+		PlexOwnerConfigured: func() bool {
+			viewer := a.users.ActivePlexUserByPlexID(a.users.OwnerPlexID())
+			return viewer != nil && viewer.IsOwner
+		},
 		ResolveOwnerToken: func(ctx context.Context, token string) (*core.User, error) {
 			if auth.IsOwnerSession(token) {
 				return a.users.OwnerSession(ctx, token)

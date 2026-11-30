@@ -227,7 +227,8 @@ const SERVICES: Service[] = localized(() => [
     ),
     testLabel: t("Test endpoint"),
     test: (v) => api.testLLM(v as EtherConfig["llm"]),
-    blockEnable: (v) => (String(v.model ?? "").trim() ? null : t("Needs a model")),
+    blockEnable: (v) =>
+      v.builtIn === true || String(v.model ?? "").trim() ? null : t("Needs a model"),
     requiredField: "model",
   },
   {
@@ -348,6 +349,7 @@ function textField(section: Obj, key: string, fallback: string): string {
 /** A saved language model can translate and answer search. */
 function languageModelReady(section: Obj | undefined): boolean {
   if (!section || section.enabled !== true) return false;
+  if (section.builtIn === true) return true;
   const model = textField(section, "model", "").trim();
   if (!model) return false;
   const provider = textField(section, "provider", "");
@@ -410,7 +412,8 @@ function mergeSection(
         ...base,
         mdblist: { enabled: boolField(section, "enabled", base.mdblist?.enabled ?? false) },
       };
-    case "llm":
+    case "llm": {
+      const builtIn = section.builtIn === true;
       return {
         ...base,
         llm: {
@@ -419,11 +422,13 @@ function mergeSection(
           baseUrl: textField(section, "baseUrl", base.llm.baseUrl),
           apiKey: textField(section, "apiKey", base.llm.apiKey),
           model: textField(section, "model", base.llm.model),
+          ...(builtIn ? { builtIn: true } : {}),
           speechBaseUrl: textField(section, "speechBaseUrl", base.llm.speechBaseUrl ?? ""),
           speechApiKey: textField(section, "speechApiKey", base.llm.speechApiKey ?? ""),
           speechModel: textField(section, "speechModel", base.llm.speechModel ?? ""),
         },
       };
+    }
     case "openSubtitles":
       return {
         ...base,
@@ -693,7 +698,9 @@ export function ConnectedServices({
           const res = await api.putSection(s.endpoint, sent);
           const latest = model.current.draft ?? draftNow;
           const storedLatest = model.current.stored ?? storedNow;
-          const section = { ...asObj(storedLatest[s.configKey]), ...asObj(res.value) };
+          const resVal = asObj(res.value);
+          const section = { ...asObj(storedLatest[s.configKey]), ...resVal };
+          if (s.configKey === "llm" && resVal.builtIn !== true) delete section.builtIn;
           const editedSinceSend = JSON.stringify(latest[s.configKey]) !== JSON.stringify(sent);
           // The server accepted this body. Adopt its normalized document when
           // the user has not typed over it; otherwise keep the newer draft dirty.
@@ -739,7 +746,9 @@ export function ConnectedServices({
         const res = await api.putSection(service.endpoint, sent);
         const storedLatest = model.current.stored ?? storedNow;
         const draftLatest = model.current.draft ?? draftNow;
-        const section = { ...asObj(storedLatest[service.configKey]), ...asObj(res.value) };
+        const resVal = asObj(res.value);
+        const section = { ...asObj(storedLatest[service.configKey]), ...resVal };
+        if (service.configKey === "llm" && resVal.builtIn !== true) delete section.builtIn;
         section[service.flag] = next;
         const baseline = enablingDraft ? current : saved;
         const unchanged =
@@ -805,10 +814,12 @@ export function ConnectedServices({
         const res = await api.putSection(setup.service.endpoint, body);
         const storedLatest = model.current.stored ?? {};
         const draftLatest = model.current.draft ?? {};
+        const resVal = asObj(res.value);
         const section = {
           ...asObj(storedLatest[setup.service.configKey]),
-          ...asObj(res.value),
+          ...resVal,
         };
+        if (setup.service.configKey === "llm" && resVal.builtIn !== true) delete section.builtIn;
         section[setup.service.flag] = true;
         applySection(setup.service.configKey, section, {
           ...draftLatest,
@@ -1033,6 +1044,9 @@ export function ConnectedServices({
               name={s.label}
               enabled={flagOf(stored?.[s.configKey], s.flag)}
               ready={!s.blockEnable?.(stored?.[s.configKey] ?? {})}
+              statusLabel={
+                s.tab === "llm" && stored?.llm?.builtIn === true ? t("Built in") : undefined
+              }
               onToggle={(next) => void toggleService(s, next)}
               disabled={locked}
               test={testButton}
@@ -1618,7 +1632,7 @@ function ServiceOverview({
           description={t(
             "Describe-it collections, themed Home rows, natural-language search and recaps.",
           )}
-          status={switchStatus(on("llm"), Boolean(saved("llm").model), t("Needs a model"))}
+          status={llmStatus(on("llm"), saved("llm"))}
           enabled={on("llm")}
           busy={locked || busyId === "llm"}
           disabled={switchesHeld}
@@ -1631,6 +1645,12 @@ function ServiceOverview({
       </IntegrationGroup>
     </>
   );
+}
+
+function llmStatus(enabled: boolean, saved: Obj) {
+  if (!enabled) return <Badge variant="secondary">{t("Off")}</Badge>;
+  if (saved.builtIn === true) return <Badge variant="success">{t("Built in")}</Badge>;
+  return switchStatus(enabled, Boolean(saved.model), t("Needs a model"));
 }
 
 function introStatus(enabled: boolean, apiKey: unknown) {

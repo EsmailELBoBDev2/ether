@@ -82,6 +82,7 @@ export function installMockBackend(): void {
           },
         }
       : undefined,
+    envBuiltInAI: params.get("ai") === "builtin",
   });
   // Configured through the API, but the owner has not closed setup yet.
   if (params.get("setup") === "resume") {

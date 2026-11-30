@@ -185,6 +185,8 @@ export interface FakeOptions {
   envMetadataEndpoints?: MetadataEndpoints;
   /** Simulates a read-only ETHER_CLIENTS_DIR ("ro" = pre-seeded, "ro-missing" = missing clients). */
   clientsDir?: "ro" | "ro-missing";
+  /** Simulates ETHER_AI_BASE_URL + ETHER_AI_MODEL applied once on an untouched instance. */
+  envBuiltInAI?: boolean;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -973,7 +975,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const onAir = createOnAirMock(liveTV, opts.onAirLayout);
   const calendar = createCalendarMock();
   const flowsMock = createFlowsMock({
-    llmEnabled: () => Boolean(state.config.llm.enabled && state.config.llm.model),
+    llmEnabled: () =>
+      Boolean(state.config.llm.enabled && (state.config.llm.model || state.config.llm.builtIn)),
     channels: maintenance.channels,
   });
   const qualityMock = createQualityMock();
@@ -1001,6 +1004,21 @@ export function createFakeServer(opts: FakeOptions = {}) {
     } as Bootstrap,
     config: {
       ...defaultConfig(opts.remoteBudgetDemo),
+      ...(opts.envBuiltInAI
+        ? {
+            llm: {
+              enabled: true,
+              builtIn: true,
+              provider: "",
+              baseUrl: "",
+              apiKey: "",
+              model: "",
+              speechBaseUrl: "",
+              speechApiKey: "",
+              speechModel: "",
+            },
+          }
+        : {}),
       ...(opts.capabilityOverrides
         ? {
             clients: {
@@ -6332,7 +6350,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
         });
       }
       case "GET /catalog/interpret":
-        return json({ enabled: Boolean(state.config.llm.enabled && state.config.llm.model) });
+        return json({
+          enabled: Boolean(
+            state.config.llm.enabled && (state.config.llm.model || state.config.llm.builtIn),
+          ),
+        });
       case "POST /catalog/interpret":
         return state.config.llm.enabled
           ? json({ chips: interpretDemo((body as { text: string }).text || "") })
@@ -7459,6 +7481,18 @@ export function createFakeServer(opts: FakeOptions = {}) {
         }
         for (const field of ["tmdbKey", "tvdbKey"]) {
           if (catalog[field] && (body as Record<string, unknown>)?.[field]) catalog[field] = "••••";
+        }
+      }
+      if (key === "llm" && value && typeof value === "object" && !Array.isArray(value)) {
+        const llm = value as Record<string, unknown>;
+        const wasBuiltIn = Boolean((prev as { builtIn?: boolean } | undefined)?.builtIn);
+        const hasOwnerChat = [llm.provider, llm.baseUrl, llm.apiKey, llm.model].some(
+          (v) => typeof v === "string" && v.trim() !== "",
+        );
+        if (wasBuiltIn && llm.enabled === true && !hasOwnerChat) {
+          llm.builtIn = true;
+        } else {
+          delete llm.builtIn;
         }
       }
       if (key === "quality" && value && typeof value === "object" && !Array.isArray(value)) {

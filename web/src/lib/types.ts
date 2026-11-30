@@ -620,6 +620,7 @@ export interface EtherConfig {
     baseUrl: string;
     apiKey: string;
     model: string;
+    builtIn?: boolean;
     speechBaseUrl?: string;
     speechApiKey?: string;
     speechModel?: string;

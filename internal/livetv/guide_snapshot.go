@@ -53,6 +53,7 @@ type virtualGuideCache struct {
 	prepOnce       sync.Once
 	prepSem        chan struct{}
 	wake           chan struct{}
+	refreshPending atomic.Bool
 	builds         atomic.Int64 // snapshot builds, for idle-cost checks
 }
 
@@ -175,6 +176,9 @@ func (s *Service) virtualGuideLoop() {
 	}
 	defer timer.Stop()
 	for {
+		if s.virtualGuide.refreshPending.Swap(false) {
+			s.invalidateGuide()
+		}
 		now := s.o.Now()
 		if !s.virtualGuideActive(now) {
 			s.evictIdleVirtualGuide(now)
@@ -686,17 +690,28 @@ func (s *Service) refreshVirtualGuideIfWarm(ctx context.Context) error {
 	return s.refreshVirtualGuide(ctx)
 }
 
-// RefreshGuide is the owner-save hook for look and schedule changes. Viewer
-// reads never call this method. When Live TV is cold and idle, bumping the
-// revision invalidates any stale state without materializing snapshots.
+// RequestGuideRefresh queues snapshot invalidation on the demand-driven
+// guide worker. Config saves can use it without waiting for catalogue I/O or
+// an in-progress guide build. A cold, idle guide stays cold.
+func (s *Service) RequestGuideRefresh() {
+	s.virtualGuide.refreshPending.Store(true)
+	s.wakeVirtualGuide()
+}
+
+func (s *Service) invalidateGuide() (warm bool) {
+	s.virtualGuide.mu.Lock()
+	defer s.virtualGuide.mu.Unlock()
+	s.virtualGuide.revision++
+	return len(s.virtualGuide.entries) > 0
+}
+
+// RefreshGuide invalidates snapshots and waits for a warm or actively
+// demanded guide to rebuild. Viewer reads never call this method.
 func (s *Service) RefreshGuide(ctx context.Context) error {
 	if !s.Enabled() {
 		return nil
 	}
-	s.virtualGuide.mu.Lock()
-	s.virtualGuide.revision++
-	warm := len(s.virtualGuide.entries) > 0
-	s.virtualGuide.mu.Unlock()
+	warm := s.invalidateGuide()
 	if !warm && (s.serviceContext() == nil || !s.virtualGuideActive(s.o.Now())) {
 		return nil
 	}

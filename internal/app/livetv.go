@@ -106,19 +106,21 @@ func (a *App) buildLiveTV() error {
 	svc.SetOnChange(func() {
 		a.frontends.notifyLiveLineup(0)
 	})
+	a.subscribeLiveTVConfig(svc)
+	a.onair.SetEnabled(svc.Enabled())
+	a.closers = append(a.closers, func() { svc.Close() })
+	return nil
+}
+
+func (a *App) subscribeLiveTVConfig(svc *livetv.Service) {
 	var offered atomic.Bool
 	offered.Store(a.cfg.Read().LiveTV.AppsOffered())
 	a.cfg.Subscribe(func(cfg config.Config) {
 		if next := cfg.LiveTV.AppsOffered(); offered.Swap(next) != next {
 			a.frontends.notifyLiveLineup(0)
 		}
-		if err := svc.RefreshGuide(context.Background()); err != nil {
-			a.log.Warn("live guide configuration refresh failed", "error", err)
-		}
+		svc.RequestGuideRefresh()
 	})
-	a.onair.SetEnabled(svc.Enabled())
-	a.closers = append(a.closers, func() { svc.Close() })
-	return nil
 }
 
 // liveTVInputUser supplies source identity only after admin auth has admitted

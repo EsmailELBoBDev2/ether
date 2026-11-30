@@ -1418,17 +1418,10 @@ func (s *Service) withPolicy(ctx context.Context, u *core.User) (context.Context
 }
 
 func (s *Service) allowedWithLookup(ctx context.Context, u *core.User, c Channel, p *Programme, lookup func(context.Context, core.RatingKey) (*core.Title, error), strict bool) bool {
-	return s.allowedWithLookupOpts(ctx, u, c, p, lookup, strict, false)
-}
-
-func (s *Service) allowedWithLookupOpts(ctx context.Context, u *core.User, c Channel, p *Programme, lookup func(context.Context, core.RatingKey) (*core.Title, error), strict, skipSweep bool) bool {
 	if u == nil || !c.Enabled || c.MergedInto != "" {
 		return false
 	}
 	if app := core.LiveApp(ctx); app != "" && slices.Contains(c.HiddenApps, app) {
-		return false
-	}
-	if !skipSweep && !u.IsOwner && s.sweepState(c) == "unavailable" {
 		return false
 	}
 	var pol Policy
@@ -1609,6 +1602,7 @@ func (s *Service) filterAllowedChannels(ctx context.Context, u *core.User, pol P
 			programme = &p
 		}
 		if s.allowedProgrammeWithLookup(ctx, u, c, programme, policy.lookup(c)) {
+			c.Health = s.sweepState(c)
 			c.StreamURL = ""
 			c.redactArchiveSource()
 			c.StreamSources = nil
@@ -1673,6 +1667,7 @@ func (s *Service) allowedChannelRecord(ctx context.Context, u *core.User, c Chan
 	if !s.allowedProgramme(ctx, u, c, current) {
 		return Channel{}, core.ErrNotFound
 	}
+	c.Health = s.sweepState(c)
 	c.StreamURL = ""
 	c.redactArchiveSource()
 	c.StreamSources = nil

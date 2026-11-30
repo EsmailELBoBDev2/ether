@@ -78,6 +78,7 @@ type cachedManifest struct {
 }
 
 type inputGrant struct {
+	sweepEvidence       *sweepProbeEvidence
 	policy              streamURLPolicy
 	finite              bool
 	variantCaps         core.ClientCaps // immutable input quality ceilings
@@ -306,7 +307,7 @@ func (s *Service) grantInputForContext(ctx context.Context, ss *session, src Str
 	if ss.inputSource.ID != "" {
 		histSrc = ss.inputSource
 	}
-	g := &inputGrant{policy: policy, finite: ss.archiveInput, variantCaps: core.ClientCaps{MaxHeight: ss.caps.MaxHeight, MaxBitrateKbps: ss.caps.MaxBitrateKbps}, login: lease, provider: providerForInput(entry, src, lease), reserve: reserve, lead: lead, steady: steady, service: s, direct: direct, directGen: directGen, histChannel: c.ID, histSrc: histSrc,
+	g := &inputGrant{sweepEvidence: ss.sweepEvidence, policy: policy, finite: ss.archiveInput, variantCaps: core.ClientCaps{MaxHeight: ss.caps.MaxHeight, MaxBitrateKbps: ss.caps.MaxBitrateKbps}, login: lease, provider: providerForInput(entry, src, lease), reserve: reserve, lead: lead, steady: steady, service: s, direct: direct, directGen: directGen, histChannel: c.ID, histSrc: histSrc,
 		log:   s.sessionLog(ss).With("input", src.ID),
 		token: base64.RawURLEncoding.EncodeToString(b[:]), origin: relayOrigin(u), headers: headers.Clone(), mediaHeaders: redirectMediaHeaders(src.Headers),
 		ctx: grantCtx, cancel: cancel, releaseSlot: release, slots: make(chan struct{}, relayConcurrency), source: source,
@@ -777,6 +778,13 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 		segment = h.isSegment(raw)
 	}
 	res, err := s.relayFetchAs(ctx, cancel, g, raw, r, segment)
+	if root && g.sweepEvidence != nil {
+		if err != nil {
+			g.sweepEvidence.noteRootStatus(0)
+		} else {
+			g.sweepEvidence.noteRootStatus(res.StatusCode)
+		}
+	}
 	if err == nil && res.StatusCode >= 400 || err != nil && r.Context().Err() == nil {
 		if err == nil && ((!segment && isExpiredStatus(res.StatusCode)) || (segment && res.StatusCode == http.StatusForbidden)) {
 			g.noteExpiredManifest(res.StatusCode)

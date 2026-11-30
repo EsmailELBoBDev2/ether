@@ -55,6 +55,7 @@ type DirectStream struct {
 }
 
 type session struct {
+	sweepEvidence       *sweepProbeEvidence
 	archiveInput        bool // staged relay grants have a finite upstream
 	catchUp             *catchUpSession
 	outputProvider      *providerChange // direct DASH or HTTP input

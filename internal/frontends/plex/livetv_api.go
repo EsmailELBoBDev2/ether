@@ -25,6 +25,7 @@ import (
 const liveProviderPath = "/" + frontend.LiveTVProvider
 
 type liveChannel struct {
+	Availability    string           `plex:"availability,omitempty"`
 	ID              string           `plex:"id"`
 	GridKey         string           `plex:"gridKey"`
 	VCN             string           `plex:"vcn"`
@@ -441,7 +442,11 @@ func (s *Server) handleLiveChannels(w http.ResponseWriter, r *http.Request) {
 	out := []liveChannel{}
 	maps := []liveMapping{}
 	for _, c := range cs {
-		out = append(out, liveChannel{ID: c.ID, GridKey: c.ID, VCN: c.Number, Thumb: s.liveGuideLogo(r, c), Title: c.Name, CallSign: c.Name, Language: "eng", GenreRatingKeys: genreKeys[c.ID]})
+		var availability string
+		if c.Health == "unavailable" {
+			availability = c.Health
+		}
+		out = append(out, liveChannel{Availability: availability, ID: c.ID, GridKey: c.ID, VCN: c.Number, Thumb: s.liveGuideLogo(r, c), Title: c.Name, CallSign: c.Name, Language: "eng", GenreRatingKeys: genreKeys[c.ID]})
 		maps = append(maps, liveMapping{c.ID, c.Number, "1", c.GuideID})
 	}
 	s.write(w, r, &liveContainer{Size: len(out), Identifier: frontend.LiveTVProvider, Channel: out, ChannelMapping: maps})

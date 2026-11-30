@@ -76,6 +76,36 @@ func TestLiveTuneTimeoutIsRetryableUnavailable(t *testing.T) {
 	}
 }
 
+type unavailableLiveLineup struct{ frontend.LiveTV }
+
+func (l unavailableLiveLineup) AllowedChannels(ctx context.Context, u *frontend.User) ([]frontend.LiveTVChannel, error) {
+	channels, err := l.LiveTV.AllowedChannels(ctx, u)
+	for i := range channels {
+		channels[i].Health = "unavailable"
+	}
+	return channels, err
+}
+
+func TestLiveLineupPublishesUnavailableChannel(t *testing.T) {
+	f, service, channel := liveFixture(t)
+	f.srv.setLiveTV(unavailableLiveLineup{service.Frontend()})
+	for _, token := range []string{ownerToken, friendToken} {
+		headers := map[string]string{"Accept": "application/json", "X-Plex-Token": token}
+		response := f.request(t, "GET", liveProviderPath+"/lineups/dvr/channels", headers)
+		if response.Code != http.StatusOK {
+			t.Fatalf("lineup status %d: %s", response.Code, response.Body.String())
+		}
+		channels := decodeJSON(t, response)["Channel"].([]any)
+		if len(channels) != 1 {
+			t.Fatalf("lineup: %s", response.Body.String())
+		}
+		got := channels[0].(map[string]any)
+		if got["id"] != channel.ID || got["availability"] != "unavailable" {
+			t.Fatalf("channel availability: %s", response.Body.String())
+		}
+	}
+}
+
 func TestLiveChannelIdentifiersForTuning(t *testing.T) {
 	f, _, channel := liveFixture(t)
 	paths := []string{

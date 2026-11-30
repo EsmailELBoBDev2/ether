@@ -54,6 +54,7 @@ func ToFrontendChannel(c Channel) frontend.LiveTVChannel {
 		ID:            c.ID,
 		Number:        c.Number,
 		Name:          c.Name,
+		Health:        c.Health,
 		Kind:          c.Kind,
 		Enabled:       c.Enabled,
 		Logo:          c.Logo,

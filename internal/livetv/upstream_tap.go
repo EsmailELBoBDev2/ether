@@ -1235,6 +1235,7 @@ func (s *Service) serveTapped(w http.ResponseWriter, r *http.Request, g *inputGr
 			if errors.Is(err, ErrProviderBusy) && limit > 0 {
 				s.emitProviderLimitReached(source, limit, limit, g.histChannel)
 			}
+			g.sweepEvidence.noteRootStatus(http.StatusServiceUnavailable)
 			w.Header().Set(tapBusyHeader, "1")
 			http.Error(w, "provider connections in use", http.StatusServiceUnavailable)
 			return true
@@ -1273,9 +1274,11 @@ func (s *Service) serveTapped(w http.ResponseWriter, r *http.Request, g *inputGr
 			if errors.Is(t.openErr, context.DeadlineExceeded) {
 				code = http.StatusGatewayTimeout
 			}
+			g.sweepEvidence.noteRootStatus(code)
 			http.Error(w, "upstream unavailable", code)
 			return true
 		}
+		g.sweepEvidence.noteRootStatus(t.status)
 		if t.isManifest {
 			if cm := g.consumeManifest(raw); cm != nil {
 				s.serveRelayManifest(w, g, raw, cm.base, bytes.NewReader(cm.body), cm.hls)

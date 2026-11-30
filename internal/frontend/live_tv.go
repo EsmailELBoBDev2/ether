@@ -163,6 +163,7 @@ type LiveTVItem struct {
 
 // LiveTVChannel is the frontend boundary representation of a Live TV channel.
 type LiveTVChannel struct {
+	Health        string
 	ID            string
 	Number        string
 	Name          string

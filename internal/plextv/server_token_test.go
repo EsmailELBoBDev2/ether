@@ -104,6 +104,9 @@ func TestRejectedReplacementTokenDoesNotTriggerRepeatedClaims(t *testing.T) {
 	}
 	now = now.Add(rejectedRetry - time.Second)
 	syncRejected(1)
-	now = now.Add(time.Second)
-	syncRejected(2)
+	now = now.Add(24 * time.Hour)
+	syncRejected(1)
+	if d := r.Status().TokenDiagnostics; d == nil || !d.ClaimIdentityMatchesConfig || len(d.ClaimResponseShapes) == 0 {
+		t.Fatalf("missing post-exchange diagnostics: %+v", d)
+	}
 }

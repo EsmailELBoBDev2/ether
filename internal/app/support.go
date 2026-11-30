@@ -52,6 +52,7 @@ func (a *App) supportDeps() diagnostics.Deps {
 						"ownerCredentialAvailable": d.OwnerCredentialAvailable,
 						"matchingDevices":          d.MatchingDevices, "sameNameServers": d.SameNameServers,
 						"tokenMatchesDevice": d.TokenMatchesDevice, "owned": d.Owned,
+						"deviceTokenPresent": d.DeviceTokenPresent, "claimIdentityMatchesConfig": d.ClaimIdentityMatchesConfig,
 						"provides": d.Provides, "product": d.Product, "sourceTitlePresent": d.SourceTitlePresent,
 						"claimResponseShapes": d.ClaimResponseShapes,
 					}

@@ -150,6 +150,7 @@ type RegistrarOptions struct {
 type Registrar struct {
 	claimMu         sync.Mutex // serializes claim and device release
 	nextTokenRepair time.Time  // guarded by claimMu
+	exchangedToken  string     // guarded by claimMu
 
 	o      RegistrarOptions
 	client *Client
@@ -1264,13 +1265,15 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 		// cooldown even when the claim exchange returns a different token.
 		r.claimMu.Lock()
 		current := r.o.Config.Get()
-		if current.Plex.Token == cfg.Plex.Token && current.Plex.Claimed && !r.o.Now().Before(r.nextTokenRepair) {
+		// A fresh exchange has already tried to mint a server credential.
+		// Repeating it on every 1080 can keep rewriting the Plex device.
+		if current.Plex.Token == cfg.Plex.Token && current.Plex.Claimed && cfg.Plex.Token != r.exchangedToken && !r.o.Now().Before(r.nextTokenRepair) {
 			acct, repairErr := r.client.User(ctx, cfg.Plex.Token)
 			if repairErr == nil && acct.ID != cfg.Plex.OwnerPlexID {
 				repairErr = errors.New("plex.tv token does not belong to the saved server owner")
 			}
 			if repairErr == nil {
-				_, repairErr = r.claim(ctx, cfg.Plex.Token)
+				_, repairErr = r.claim(ctx, cfg.Plex.Token, false)
 			}
 			r.nextTokenRepair = r.o.Now().Add(rejectedRetry)
 			if repairErr != nil {
@@ -1278,6 +1281,10 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 			} else {
 				cfg = r.o.Config.Get()
 				friends, err = r.client.Friends(ctx, cfg.Plex.Token)
+				if serverTokenRequired(err) {
+					r.diagnoseServerToken(ctx, cfg, "")
+					r.log.Warn("plex.tv rejected the replacement server token; automatic claim repair stopped")
+				}
 			}
 		}
 		r.claimMu.Unlock()
@@ -1586,11 +1593,11 @@ func (r *Registrar) scheduleCertCheck() {
 func (r *Registrar) Claim(ctx context.Context, userToken string) (*ClaimResult, error) {
 	r.claimMu.Lock()
 	defer r.claimMu.Unlock()
-	return r.claim(ctx, userToken)
+	return r.claim(ctx, userToken, true)
 }
 
 // claim requires claimMu.
-func (r *Registrar) claim(ctx context.Context, userToken string) (*ClaimResult, error) {
+func (r *Registrar) claim(ctx context.Context, userToken string, explicit bool) (*ClaimResult, error) {
 	// Persist before the remote operation so a crash after claim cannot lose
 	// the need to bind a managed certificate to the new device record.
 	if r.o.Certs != nil {
@@ -1611,6 +1618,7 @@ func (r *Registrar) claim(ctx context.Context, userToken string) (*ClaimResult, 
 	}); err != nil {
 		return nil, fmt.Errorf("plextv: persist claim: %w", err)
 	}
+	r.exchangedToken = res.ServerToken
 	if r.o.Users != nil {
 		if err := r.o.Users.SetOwner(ctx, res.Owner, res.ServerToken); err != nil {
 			return nil, fmt.Errorf("plextv: set owner: %w", err)
@@ -1618,8 +1626,11 @@ func (r *Registrar) claim(ctx context.Context, userToken string) (*ClaimResult, 
 	}
 	r.mu.Lock()
 	r.claimedToken = res.ServerToken
-	r.diagnosticOwnerToken = userToken
-	r.diagnosticOwnerUntil = r.o.Now().Add(time.Minute)
+	r.diagnosticOwnerToken = ""
+	if explicit && userToken != res.ServerToken {
+		r.diagnosticOwnerToken = userToken
+		r.diagnosticOwnerUntil = r.o.Now().Add(time.Minute)
+	}
 	r.st.ServerTokenRequired = false
 	r.st.TokenRejected = false
 	r.st.PlexPass = res.Owner.Subscription.Active
@@ -1647,7 +1658,8 @@ func (r *Registrar) claim(ctx context.Context, userToken string) (*ClaimResult, 
 		r.mu.Unlock()
 	}
 	r.refreshConfigStatus(r.o.Config.Get())
-	r.log.Info("server claimed", "owner", res.Owner.Username)
+	r.log.Info("server claimed", "owner", res.Owner.Username, "automaticRepair", !explicit,
+		"exchangeReturnedInputCredential", res.ServerToken == userToken)
 	r.Trigger()
 	r.notifyChange()
 	return res, nil

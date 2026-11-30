@@ -37,6 +37,7 @@ func TestRegistrarEnvPublicURLPublishesOnlyProxyAddress(t *testing.T) {
 	t.Setenv(config.PublicURLEnv, "https://alice.example.com:443")
 	f := newFakePlexTV(t, testMachineID)
 	f.addUser("server-token-42", owner())
+	f.addUser("account-token", owner())
 	cfg := testConfig()
 	cfg.Plex.Token = "server-token-42"
 	cfg.Plex.Claimed = true
@@ -79,6 +80,10 @@ func TestRegistrarEnvPublicURLPublishesOnlyProxyAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	r.runDue(ctx)
+	if _, err := r.Claim(ctx, "account-token"); err != nil {
+		t.Fatal(err)
+	}
 	r.runDue(ctx)
 	if err := r.RenewCertificate(ctx, true); err != nil {
 		t.Fatal(err)

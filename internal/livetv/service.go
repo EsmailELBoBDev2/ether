@@ -268,8 +268,12 @@ func New(o Options) (*Service, error) {
 // It never decodes a lineup or scans the media library. Changes wake the sleeping
 // lifetime controller; workers never wait for themselves to drain.
 func (s *Service) Enabled() bool {
+	return s.enabled(context.Background())
+}
+
+func (s *Service) enabled(ctx context.Context) bool {
 	var exists bool
-	if err := s.o.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1)`).Scan(&exists); err != nil {
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1)`).Scan(&exists); err != nil {
 		return false
 	}
 	if s.hasChannels.Swap(exists) != exists {

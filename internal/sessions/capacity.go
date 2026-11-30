@@ -42,7 +42,14 @@ func (b *Broker) withSourceDecision(ctx context.Context, req frontend.PlanReques
 				return d
 			}
 			request := candidate
-			d, _ := b.admitPlanDecision(probe, &request)
+			d, err := b.admitPlanDecision(probe, &request)
+			if err != nil {
+				// A forbidden video encode still qualifies the source for
+				// replacement. Other rejected delivery paths stay rejected.
+				if rejected, _ := b.decideProfile(probe, request); rejected.EncodesVideo(info) && rejected.Kind != "" {
+					return rejected
+				}
+			}
 			return d
 		},
 	})

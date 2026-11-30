@@ -245,7 +245,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 	defer rt.close(m)
 	adoptInitial := func(g *generation, extraTried ...string) (*generation, error) {
 		if s.offlineOriginal == nil && len(audioRejected) == 0 {
-			if alt := m.copySourceAtCapacity(ctx, s, profile, g, tried); alt != nil {
+			if alt := m.preferVideoCopy(ctx, s, profile, g, tried); alt != nil {
 				m.dropGeneration(g)
 				g = alt
 			}

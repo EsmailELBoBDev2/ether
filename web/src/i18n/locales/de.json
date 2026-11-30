@@ -3283,8 +3283,8 @@
   "m_0979157965c9ae": "{name} gelöscht",
   "m_0979dfed1bb260": "Wann geschaut wird",
   "m_097c710bf915cb": {
-    "many": "{count} Dateien für schnelles Öffnen aufbewahrt",
     "one": "{count} Datei für schnelles Öffnen aufbewahrt",
+    "many": "{count} Dateien für schnelles Öffnen aufbewahrt",
     "other": "{count} Dateien für schnelles Öffnen aufbewahrt"
   },
   "m_097d56af87a7cb": "Einfarbig",
@@ -3618,8 +3618,8 @@
   "m_0a6b302f60b1c7": "Geteilt",
   "m_0a6b3703078971": "Noch nicht auf plex.tv veröffentlicht",
   "m_0a6bc7c9b727a1": {
-    "many": "{count} Elemente",
     "one": "{count} Element",
+    "many": "{count} Elemente",
     "other": "{count} Elemente"
   },
   "m_0a6cd6e2be65bc": "Teil des Gesamtbudgets, kein zusätzlicher Speicher.",
@@ -8943,8 +8943,8 @@
   "m_19773e710c1ca5": "Regulärer Ausdruck",
   "m_19781b1ab256cf": "Fortschritt",
   "m_197aaa92200393": {
-    "many": "{count} darin",
     "one": "{count} darin",
+    "many": "{count} darin",
     "other": "{count} darin"
   },
   "m_197bbb46bc00c3": {

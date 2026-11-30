@@ -155,6 +155,14 @@ untouched AI settings adopts this as **Built in**. Owners can change or disable
 it, and that choice persists. Environment values stay outside the saved
 configuration.
 
+## Usenet streaming speed
+
+Open **Sources › Usenet › Streaming speed** to choose a profile or tune
+parallelism and the background connection share. The settings apply per node
+and take effect without a restart. Size parallelism for the node's bandwidth
+and its share of provider connections. Each node still honors its share of
+the account limit. [Usenet streaming speed settings](user-guide.md#usenet-streaming-speed)
+
 ## Usenet release health
 
 Set `ETHER_RELEASE_BLOCKLIST_URLS` to up to eight comma- or newline-separated

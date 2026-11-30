@@ -3283,8 +3283,8 @@
   "m_0979157965c9ae": "{name} silindi",
   "m_0979dfed1bb260": "Ne zaman izlerler",
   "m_097c710bf915cb": {
-    "many": "{count} dosya hızlı açılış için saklanıyor",
     "one": "{count} dosya hızlı açılış için saklanıyor",
+    "many": "{count} dosya hızlı açılış için saklanıyor",
     "other": "{count} dosya hızlı açılış için saklanıyor"
   },
   "m_097d56af87a7cb": "Tek renk",
@@ -3618,8 +3618,8 @@
   "m_0a6b302f60b1c7": "Paylaşılan",
   "m_0a6b3703078971": "Henüz plex.tv'de yayımlanmadı",
   "m_0a6bc7c9b727a1": {
-    "many": "{count} öğe",
     "one": "{count} öğe",
+    "many": "{count} öğe",
     "other": "{count} öğe"
   },
   "m_0a6cd6e2be65bc": "Toplam bütçenin bir parçasıdır, ek depolama değildir.",
@@ -8931,8 +8931,8 @@
   "m_19773e710c1ca5": "Düzenli ifade",
   "m_19781b1ab256cf": "İlerleme",
   "m_197aaa92200393": {
-    "many": "{count} içinde",
     "one": "{count} içinde",
+    "many": "{count} içinde",
     "other": "{count} içinde"
   },
   "m_197bbb46bc00c3": {

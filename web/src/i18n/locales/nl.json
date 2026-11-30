@@ -3283,8 +3283,8 @@
   "m_0979157965c9ae": "{name} verwijderd",
   "m_0979dfed1bb260": "Wanneer ze kijken",
   "m_097c710bf915cb": {
-    "many": "{count} bestanden bewaard om snel te openen",
     "one": "{count} bestand bewaard om snel te openen",
+    "many": "{count} bestanden bewaard om snel te openen",
     "other": "{count} bestanden bewaard om snel te openen"
   },
   "m_097d56af87a7cb": "Monochroom",
@@ -3618,8 +3618,8 @@
   "m_0a6b302f60b1c7": "Gedeeld",
   "m_0a6b3703078971": "Nog niet gepubliceerd op plex.tv",
   "m_0a6bc7c9b727a1": {
-    "many": "{count} items",
     "one": "{count} item",
+    "many": "{count} items",
     "other": "{count} items"
   },
   "m_0a6cd6e2be65bc": "Een deel van het totale budget, geen extra opslag.",
@@ -8943,8 +8943,8 @@
   "m_19773e710c1ca5": "Reguliere expressie",
   "m_19781b1ab256cf": "Voortgang",
   "m_197aaa92200393": {
-    "many": "{count} erin",
     "one": "{count} erin",
+    "many": "{count} erin",
     "other": "{count} erin"
   },
   "m_197bbb46bc00c3": {

@@ -171,7 +171,9 @@ type Deps struct {
 	// PublicExtensions are API subtrees that authorise each request
 	// themselves (the add-on settings relay takes a short-lived token).
 	PublicExtensions map[string]http.Handler
-	ValidateExtra    func(config.Config) []FieldError
+	ValidateExtra    func(config.Config, []string) []FieldError
+	// ValidateSaved reports supplemental persisted problems without external I/O.
+	ValidateSaved func(config.Config, []string) []FieldError
 	// Config is the owner settings store. Required.
 	Config *config.Store
 	// Logger defaults to slog.Default().

@@ -1,3 +1,4 @@
+import { ConfigSaveFeedback, SavedConfigWarnings } from "./components/ConfigProblems";
 import { McpAuthorize } from "./components/agent/McpAuthorize";
 import {
   AppShell,
@@ -678,6 +679,8 @@ function Shell() {
       >
         <SaveBarHost>
           <SettingFocus />
+          <ConfigSaveFeedback />
+          <SavedConfigWarnings />
           <Suspense fallback={<PageFallback />}>
             <Routes>
               <Route path="/setup" element={<Setup />} />

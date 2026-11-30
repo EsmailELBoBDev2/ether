@@ -1036,6 +1036,7 @@ export interface LLMModel {
 
 /** GET /dashboard: one JSON blob per wired status provider. */
 export interface DashboardData {
+  configWarnings?: FieldError[] | null;
   sections: Record<string, unknown>;
   names: string[];
   setupComplete: boolean;

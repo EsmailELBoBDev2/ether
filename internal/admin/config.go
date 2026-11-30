@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -58,7 +59,7 @@ var errConfigValidation = errors.New("invalid configuration")
 
 // saveConfig builds and validates the candidate against the same snapshot it
 // replaces. Cluster conflict retries call prepare again with the latest state.
-func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []FieldError, error), plexFields map[string]json.RawMessage, requestPlex *config.Plex, bumpPosters func(config.Config, config.Config) bool) ([]FieldError, error) {
+func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []FieldError, error), plexFields map[string]json.RawMessage, requestPlex *config.Plex, bumpPosters func(config.Config, config.Config) bool, sections ...string) ([]FieldError, error) {
 	var errs []FieldError
 	var prevCatalog, nextCatalog config.Catalog
 	err := h.persistConfig(func(c *config.Config) error {
@@ -72,10 +73,19 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 			errs = h.validateEnvironmentLocks(next, prev)
 		}
 		if len(errs) == 0 {
-			config.AssignRuleIDs(&next.Quality)
-			errs = ValidateConfig(next)
+			scope := sections
+			if len(sections) == 0 {
+				// The wizard and older consoles send a full document even
+				// when they edit only part of it.
+				scope = ChangedConfigSections(prev, next)
+			}
+			if slices.Contains(scope, "quality") {
+				config.AssignRuleIDs(&next.Quality)
+			}
+			scope = configValidationScope(next, scope)
+			errs = ValidateConfigSections(next, scope)
 			if h.deps.ValidateExtra != nil {
-				errs = append(errs, h.deps.ValidateExtra(next)...)
+				errs = append(errs, h.deps.ValidateExtra(next, scope)...)
 			}
 		}
 		if len(errs) > 0 {
@@ -164,6 +174,20 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 		h.deps.CatalogBarsChanged(prevCatalog, nextCatalog)
 	}
 	return nil, nil
+}
+
+// ChangedConfigSections returns the persisted JSON sections modified by an edit.
+func ChangedConfigSections(prev, next config.Config) []string {
+	before, after := reflect.ValueOf(prev), reflect.ValueOf(next)
+	typ := after.Type()
+	changed := make([]string, 0, typ.NumField())
+	for i := 0; i < typ.NumField(); i++ {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		if name != "" && name != "-" && !reflect.DeepEqual(before.Field(i).Interface(), after.Field(i).Interface()) {
+			changed = append(changed, name)
+		}
+	}
+	return changed
 }
 
 func (h *Handler) validateEnvironmentLocks(next, prev config.Config) []FieldError {
@@ -379,7 +403,8 @@ func (h *Handler) handleGetSection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "unknown_section", "no such config section")
 		return
 	}
-	raw, err := json.Marshal(effectiveRedacted(h.deps.Config.Get()))
+	cfg := h.deps.Config.Get()
+	raw, err := json.Marshal(effectiveRedacted(cfg))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not encode config")
 		return
@@ -387,6 +412,10 @@ func (h *Handler) handleGetSection(w http.ResponseWriter, r *http.Request) {
 	var all map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &all)
 	out := map[string]any{"section": field, "value": json.RawMessage(all[field])}
+	scope := configValidationScope(cfg, []string{field})
+	if warnings := h.savedConfigWarnings(cfg, scope); len(warnings) > 0 {
+		out["warnings"] = warnings
+	}
 	if field == "clientIdentity" {
 		out["defaultUserAgent"] = config.DefaultUserAgent()
 	}
@@ -432,6 +461,13 @@ func (h *Handler) handlePutSection(w http.ResponseWriter, r *http.Request) {
 	var identity map[string]json.RawMessage
 	if field == "plex" {
 		identity = identityFields(body)
+		// The account action changes only the claim bit. The registrar
+		// observes this transition and releases the device from plex.tv.
+		var patch map[string]json.RawMessage
+		if json.Unmarshal(body, &patch) == nil && len(patch) == 1 && string(patch["claimed"]) == "false" {
+			h.signOutPlex(w)
+			return
+		}
 	}
 	var badSection *configSectionInputError
 	errs, err := h.saveConfig(func(prev config.Config) (config.Config, []FieldError, error) {
@@ -439,7 +475,7 @@ func (h *Handler) handlePutSection(w http.ResponseWriter, r *http.Request) {
 		badSection = nil
 		errors.As(err, &badSection)
 		return next, fieldErrors, err
-	}, identity, nil, func(_, _ config.Config) bool { return field == "posters" })
+	}, identity, nil, func(_, _ config.Config) bool { return field == "posters" }, field)
 	switch {
 	case badSection != nil:
 		writeError(w, http.StatusBadRequest, "bad_json", badSection.Error())
@@ -454,6 +490,18 @@ func (h *Handler) handlePutSection(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(raw, &out)
 		writeJSON(w, http.StatusOK, map[string]any{"section": field, "value": json.RawMessage(out[field])})
 	}
+}
+
+func (h *Handler) signOutPlex(w http.ResponseWriter) {
+	if err := h.persistConfig(func(c *config.Config) error {
+		c.Plex.Claimed = false
+		return nil
+	}); err != nil {
+		h.log.Error("admin: sign out of Plex", "err", err)
+		writeError(w, http.StatusInternalServerError, "save_failed", "could not save configuration")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"section": "plex", "value": effectiveRedacted(h.deps.Config.Get()).Plex})
 }
 
 type configSectionInputError struct{ error }

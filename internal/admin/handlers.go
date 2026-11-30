@@ -39,6 +39,7 @@ type SetupStep struct {
 
 // SetupStatus derives wizard progress from the stored config.
 func SetupStatus(cfg config.Config) (steps []SetupStep, complete bool) {
+	cfg = RuntimeSourceConfig(cfg)
 	plexDone := cfg.Plex.Claimed && cfg.Plex.Token != ""
 	plexDetail := "not signed in"
 	if plexDone {
@@ -56,8 +57,9 @@ func SetupStatus(cfg config.Config) (steps []SetupStep, complete bool) {
 			enabledProviders++
 		}
 	}
-	for _, p := range cfg.Debrid.Providers {
-		if p.Enabled && strings.TrimSpace(p.APIKey) != "" && cfg.OperatorPolicy().AllowsDebridKind(p.Kind) {
+	invalidDebrid := cfg.Debrid.InvalidProviderIndexes()
+	for i, p := range cfg.Debrid.Providers {
+		if p.Enabled && !invalidDebrid[i] && cfg.OperatorPolicy().AllowsDebridKind(p.Kind) {
 			enabledDebrid++
 		}
 	}

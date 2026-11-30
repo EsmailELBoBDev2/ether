@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"github.com/braedonsaunders/ether/internal/admin"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/auth"
@@ -121,6 +122,7 @@ func (a *App) buildSourceRole(ctx context.Context, cfg config.Config) error {
 // applySourceConfig updates only source-owned services. Shared credential and
 // routing changes must not leave a specialist on the old provider pools.
 func (a *App) applySourceConfig(c config.Config) {
+	c = admin.RuntimeSourceConfig(c)
 	c.Cache = c.EffectiveCache()
 	a.applyOutbound(c)
 	a.tmdb.UpdateConfig(c.Catalog)

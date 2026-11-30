@@ -1,3 +1,4 @@
+import { installStaleConfig } from "./config-warnings";
 import { routeApiImagesThroughFetch } from "../lib/api";
 import { fetchUpload, setUploadTransport } from "../pages/playback/prerolls-api";
 import { setMockAgentEnabled, setMockAgentPace } from "./extend/agent";
@@ -244,6 +245,7 @@ export function installMockBackend(): void {
       });
     };
   }
+  if (params.has("staleConfig")) installStaleConfig(fake);
   // `?health=problems|warn|setup` previews the health pill's other verdicts.
   const healthPreview = params.get("health");
   if (healthPreview) {

@@ -30,6 +30,7 @@ import (
 )
 
 func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
+	cfg = admin.RuntimeSourceConfig(cfg)
 	log := a.log
 	dataDir := a.opts.DataDir
 	var err error

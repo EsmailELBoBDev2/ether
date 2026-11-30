@@ -354,7 +354,11 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 		old[[4]string{pc.ID, pc.Kind, pc.APIKey, pc.BaseURL}] = e
 	}
 	next := make([]*entry, 0, len(cfg.Providers))
+	invalid := cfg.InvalidProviderIndexes()
 	for i, pc := range cfg.Providers {
+		if invalid[i] {
+			continue
+		}
 		pc = pc.WithEffectiveBaseURL()
 		if pc.ID == "" {
 			pc.ID = fmt.Sprintf("%s-%d", pc.Kind, i)

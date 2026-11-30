@@ -192,11 +192,7 @@ function PlexAccount({
     setBusy(true);
     setNotice("");
     try {
-      const live = await fetchEtherConfig();
-      await apiFetch("/config/plex", {
-        method: "PUT",
-        body: JSON.stringify({ ...live.plex, claimed: false }),
-      });
+      await api.putSection("plex", { claimed: false });
       await onChanged();
       setNotice("");
     } catch (error) {

@@ -2,7 +2,9 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -96,10 +98,50 @@ type DebridProvider struct {
 	ThroughputMbps uint `json:"throughputMbps,omitempty"`
 }
 
+// DebridProviderProblem describes an invalid persisted account.
+type DebridProviderProblem struct {
+	Index   int
+	Field   string
+	Message string
+}
+
+// ProviderProblems is shared by the editor and provider construction. Indexes
+// refer to the saved order, including disabled providers.
+func (d Debrid) ProviderProblems() []DebridProviderProblem {
+	var problems []DebridProviderProblem
+	seen := make(map[string]bool)
+	for i, p := range d.Providers {
+		p = p.WithEffectiveBaseURL()
+		add := func(field, message string) {
+			problems = append(problems, DebridProviderProblem{i, fmt.Sprintf("debrid.providers[%d].%s", i, field), message})
+		}
+		if !slices.Contains(DebridKinds, p.Kind) {
+			add("kind", "must be one of: "+strings.Join(DebridKinds, ", "))
+		}
+		if p.Kind == DebridDebridge && p.Enabled && strings.TrimSpace(p.BaseURL) == "" {
+			add("baseUrl", "is required for this service")
+		} else if p.BaseURL != "" {
+			u, err := url.Parse(p.BaseURL)
+			if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+				add("baseUrl", "must be an http(s) URL")
+			}
+		}
+		if p.Enabled && strings.TrimSpace(p.APIKey) == "" {
+			add("apiKey", "is required when the provider is enabled")
+		}
+		if p.ID != "" && seen[p.ID] {
+			add("id", fmt.Sprintf("duplicate provider id %q", p.ID))
+		}
+		seen[p.ID] = true
+	}
+	return problems
+}
+
 // EnabledProviders reports whether any provider is enabled with a key.
 func (d Debrid) EnabledProviders() bool {
-	for _, p := range d.Providers {
-		if p.Enabled && p.APIKey != "" {
+	invalid := d.InvalidProviderIndexes()
+	for i, p := range d.Providers {
+		if p.Enabled && !invalid[i] && DebridKindAllowed(p.Kind) {
 			return true
 		}
 	}
@@ -186,4 +228,13 @@ func (p DebridProvider) WithEffectiveBaseURL() DebridProvider {
 		p.BaseURL = address.URL
 	}
 	return p
+}
+
+// InvalidProviderIndexes marks saved accounts that must remain inert.
+func (d Debrid) InvalidProviderIndexes() map[int]bool {
+	invalid := make(map[int]bool)
+	for _, problem := range d.ProviderProblems() {
+		invalid[problem.Index] = true
+	}
+	return invalid
 }

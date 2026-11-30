@@ -198,6 +198,8 @@ export const MAX_BULK_COLLECTIONS = 500;
 export type CollectionBulkResult =
   { id: string; ok: true } | { id: string; ok: false; reason: string };
 
+export const CONFIG_SAVE_FAILURE = "ether:config-save-failure";
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -295,6 +297,13 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     const error = new ApiError(res.status, errCode, errMsg, fields);
     error.phase = errObj?.phase;
     error.body = data;
+    if (
+      fields?.length &&
+      /^(PUT|PATCH)$/.test(init.method ?? "") &&
+      /^\/config(?:\/|$)/.test(path)
+    ) {
+      window.dispatchEvent(new CustomEvent(CONFIG_SAVE_FAILURE, { detail: error }));
+    }
     throw error;
   }
   return data as T;
@@ -421,6 +430,7 @@ export const api = {
       section: string;
       value: T;
       defaultUserAgent?: string;
+      warnings?: FieldError[];
       environment?: {
         releaseBlocklistUrls?: boolean;
         operatorReleaseBlocklistUrls?: string[] | null;

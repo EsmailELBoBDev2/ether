@@ -1,3 +1,6 @@
+import { configFieldMessage, configFieldTarget } from "./config-fields";
+import { settingsIndex } from "./settings-index";
+import type { FieldError } from "./types";
 import { t, tn } from "../i18n";
 import {
   formatBytes,
@@ -13,6 +16,7 @@ export type HealthLevel = "ok" | "warn" | "error" | "off" | "unknown";
 
 export interface HealthItem {
   id:
+    | "configuration"
     | "debrid"
     | "iptv"
     | "usenet"
@@ -1048,7 +1052,7 @@ export function clientsHealth(v: unknown): HealthItem | null {
 export function computeHealth(
   sections: Record<string, unknown> | undefined,
   now = new Date(),
-  opts?: { plexEnabled?: boolean },
+  opts?: { plexEnabled?: boolean; configWarnings?: FieldError[] | null },
 ): HealthItem[] {
   const s = sections ?? {};
   const plexOn = opts?.plexEnabled !== false;
@@ -1064,6 +1068,21 @@ export function computeHealth(
   ].filter((item): item is HealthItem => item !== null);
   const transcode = transcodeHealth(s.hwaccel);
   if (transcode) items.push(transcode);
+  if (opts?.configWarnings?.length) {
+    const index = settingsIndex();
+    const problems = opts.configWarnings.map((problem) => ({
+      ...configFieldTarget(problem.field, index),
+      message: configFieldMessage(problem),
+    }));
+    items.push({
+      id: "configuration",
+      label: t("Settings"),
+      level: "warn",
+      summary: t("Saved settings need attention"),
+      details: problems.map(({ label, message }) => `${label} — ${message}`),
+      href: problems.find(({ href }) => href)?.href ?? "/server",
+    });
+  }
   return items;
 }
 

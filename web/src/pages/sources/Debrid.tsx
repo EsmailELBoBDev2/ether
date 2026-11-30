@@ -20,7 +20,7 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import { Cloud, Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { MoreOptions } from "../../components/ConfigSection";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -258,15 +258,18 @@ export function DebridSources({
   const [saving, setSaving] = useState(false);
   const { tests, runTest, reset } = useTests();
   const seenAdd = useRef(0);
+  const [params] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const providerParam = params.get("provider");
 
   const cfg = config.data;
   const kinds = debridKindsFrom(status.data?.kinds, boot.debridKinds);
   const newKind = addableKinds(kinds)[0]?.kind;
-  const debrid = cfg ? debridOf(cfg) : null;
+  const debrid = useMemo(() => (cfg ? debridOf(cfg) : null), [cfg]);
   const providers = useMemo(
     () => [...(debrid?.providers ?? [])].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0)),
-
-    [JSON.stringify(debrid?.providers ?? [])],
+    [debrid],
   );
   const live = status.data?.providers ?? [];
   const engine = engineSummary(status.data?.engine);
@@ -307,6 +310,18 @@ export function DebridSources({
     }
     // Open once per gallery choice. `open` closes over the list at that moment.
   }, [addKind, debrid, kinds, providers.length]);
+  useEffect(() => {
+    if (providerParam === null || !debrid) return;
+    const provider = debrid.providers?.[Number(providerParam)];
+    const index = provider ? providers.indexOf(provider) : -1;
+    if (provider && index >= 0 && editing?.index !== index) open(index, provider);
+    const next = new URLSearchParams(location.search);
+    next.delete("provider");
+    void navigate(
+      { pathname: location.pathname, search: next.toString(), hash: location.hash },
+      { replace: true },
+    );
+  }, [providerParam, debrid, providers, editing?.index, location, navigate]);
   const close = () => {
     if (!saving) setEditing(null);
   };
@@ -622,6 +637,7 @@ export function DebridSources({
               onChange={(v) => set({ name: v })}
             />
             <SettingsRow
+              setting="debrid-kind"
               title={t("Service")}
               description={
                 errors.kind ? (
@@ -645,8 +661,9 @@ export function DebridSources({
                 </div>
               }
             />
-            {kindInfo(kinds, draft.kind)?.needsBaseUrl ? (
+            {kindInfo(kinds, draft.kind)?.needsBaseUrl || draft.baseUrl || errors.baseUrl ? (
               <TextRow
+                setting="debrid-baseUrl"
                 label={t("Service address")}
                 value={
                   (defaultAddress?.locked
@@ -672,6 +689,7 @@ export function DebridSources({
               />
             ) : null}
             <SettingsRow
+              setting="debrid-apiKey"
               stacked
               title={t("API key")}
               description={

@@ -10,7 +10,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/retryafter"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -43,6 +45,23 @@ func prowlarrRetryAfterHeader(v string) string {
 	}
 	return strconv.FormatInt(int64(d/time.Second), 10)
 }
+func playbackConfigProblems(c config.Config, sections []string) []admin.FieldError {
+	if sections == nil {
+		return validatePlaybackConfig(c)
+	}
+	if !slices.Contains(sections, "plex") && !slices.Contains(sections, "resolver") {
+		return nil
+	}
+	var errs []admin.FieldError
+	for _, problem := range validatePlaybackConfig(c) {
+		section, _, _ := strings.Cut(problem.Field, ".")
+		if slices.Contains(sections, section) {
+			errs = append(errs, problem)
+		}
+	}
+	return errs
+}
+
 func validatePlaybackConfig(c config.Config) []admin.FieldError {
 	var errs []admin.FieldError
 	if c.Plex.FileCheckTimeout < 0 {

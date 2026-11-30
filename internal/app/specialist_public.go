@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/clusterplayback"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/plextv"
@@ -166,6 +167,7 @@ func (a *App) connectServerHooks() {
 	a.closers = append(a.closers, a.cfg.Close)
 }
 func (a *App) applyServerConfig(c config.Config) {
+	c = admin.RuntimeSourceConfig(c)
 	a.tmdb.UpdateConfig(c.Catalog)
 	a.catalog.UpdateConfig(c.Catalog)
 	a.llm.UpdateConfig(c.LLM)

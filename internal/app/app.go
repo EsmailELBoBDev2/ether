@@ -660,6 +660,9 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	}
 	phase("database setup and credential blobs")
 	a.tracker.Set(startup.PhaseStartingServices)
+	for _, problem := range append(admin.ValidateConfig(cfg), validatePlaybackConfig(cfg)...) {
+		a.log.Warn("saved configuration needs attention", "field", problem.Field, "reason", problem.Message)
+	}
 	if a.deployment != nil && !cfg.Server.NodeRoles.FullServer() {
 		if cfg.Server.NodeRoles.Has(config.RoleServer) {
 			if err := a.buildServerRole(ctx, cfg); err != nil {
@@ -770,6 +773,7 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 
 // applyConfig pushes an edited config into the running components.
 func (a *App) applyConfig(c config.Config) {
+	c = admin.RuntimeSourceConfig(c)
 	c.Cache = c.EffectiveCache()
 	a.applyOutbound(c)
 	a.tmdb.UpdateConfig(c.Catalog)

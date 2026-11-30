@@ -516,7 +516,7 @@ func (r *Registrar) Status() Status {
 		st.Claimed = cfg.Plex.Claimed && cfg.Plex.Token != ""
 		st.OwnerUsername = cfg.Plex.OwnerUsername
 		st.MachineIdentifier = cfg.Server.MachineIdentifier
-		st.RemoteAccess = cfg.Plex.RemoteAccess
+		st.RemoteAccess = cfg.Plex.EffectiveRemoteAccess()
 	}
 	age := r.o.Now().Sub(st.RemoteClientLastSeen)
 	st.RemoteClientReachable = !st.RemoteClientLastSeen.IsZero() && age >= 0 && age < 5*time.Minute
@@ -652,7 +652,7 @@ func (r *Registrar) refreshConfigStatus(cfg config.Config) {
 	r.st.Claimed = cfg.Plex.Claimed && cfg.Plex.Token != ""
 	r.st.OwnerUsername = cfg.Plex.OwnerUsername
 	r.st.MachineIdentifier = cfg.Server.MachineIdentifier
-	r.st.RemoteAccess = cfg.Plex.RemoteAccess
+	r.st.RemoteAccess = cfg.Plex.EffectiveRemoteAccess()
 	r.mu.Unlock()
 }
 
@@ -703,11 +703,13 @@ func (r *Registrar) runDue(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	if r.o.Certs != nil && r.due(taskCert, r.o.CertInterval) {
-		_ = r.RenewCertificate(ctx, false)
-		r.scheduleCertCheck()
-	}
-	if r.o.Certs != nil {
+	// An https ETHER_PUBLIC_URL is TLS-terminated by the proxy in front:
+	// no plex.direct certificate is ever requested for it.
+	if r.o.Certs != nil && !cfg.Plex.SkipPlexDirectCert() {
+		if r.due(taskCert, r.o.CertInterval) {
+			_ = r.RenewCertificate(ctx, false)
+			r.scheduleCertCheck()
+		}
 		r.refreshCertTrust(ctx)
 	}
 	claimed := cfg.Plex.Claimed && cfg.Plex.Token != ""
@@ -747,7 +749,7 @@ func (r *Registrar) runDue(ctx context.Context) {
 	}
 	// Custom URLs are published with remote access off too; check them, and
 	// re-check at once when the public routes change (a new public host).
-	if cfg.Plex.RemoteAccess || len(cfg.Plex.CustomURLs) > 0 {
+	if cfg.Plex.EffectiveRemoteAccess() || len(cfg.Plex.EffectiveCustomURLs()) > 0 {
 		uris := r.reachURIs(cfg)
 		r.mu.Lock()
 		if !slices.Equal(uris, r.reachTargets) {
@@ -761,7 +763,7 @@ func (r *Registrar) runDue(ctx context.Context) {
 }
 
 func (r *Registrar) ensureMapping(ctx context.Context, cfg config.Config) {
-	want := plexAppsEnabled(cfg) && cfg.Plex.RemoteAccess && cfg.Plex.UseUPnP
+	want := plexAppsEnabled(cfg) && cfg.Plex.EffectiveRemoteAccess() && cfg.Plex.EffectiveUseUPnP()
 	r.mu.Lock()
 	on := r.mappingOn
 	r.mu.Unlock()
@@ -821,6 +823,9 @@ func publicPort(cfg config.Config) int {
 // the requested port would then advertise a dead address. Otherwise it is
 // publicPort.
 func (r *Registrar) wanPort(cfg config.Config) int {
+	if config.EnvPublicURLSet() {
+		return cfg.Plex.EffectivePublicPort()
+	}
 	if cfg.Plex.RemoteAccess && cfg.Plex.UseUPnP {
 		if m := r.o.Mapper.Status(); m.Active && m.ExternalPort > 0 {
 			return m.ExternalPort
@@ -833,16 +838,21 @@ func (r *Registrar) refreshAddresses(ctx context.Context, cfg config.Config) {
 	r.addrMu.Lock()
 	defer r.addrMu.Unlock()
 	r.addrRefresh = r.o.Now()
+	// With ETHER_PUBLIC_URL the proxy address is the only published
+	// route: collect no LAN/pod addresses and probe no WAN address.
+	envPublic := config.EnvPublicURLSet()
 	var lan []string
-	if ips, err := r.o.LAN(); err == nil {
-		for _, ip := range ips {
-			lan = append(lan, ip.String())
+	if !envPublic {
+		if ips, err := r.o.LAN(); err == nil {
+			for _, ip := range ips {
+				lan = append(lan, ip.String())
+			}
+		} else {
+			r.log.Warn("lan address enumeration failed", "err", err)
 		}
-	} else {
-		r.log.Warn("lan address enumeration failed", "err", err)
 	}
 	wan, wanErr := "", ""
-	if plexAppsEnabled(cfg) && cfg.Plex.RemoteAccess {
+	if plexAppsEnabled(cfg) && cfg.Plex.EffectiveRemoteAccess() {
 		switch {
 		case strings.TrimSpace(cfg.Plex.PublicHost) != "":
 			wan = strings.TrimSpace(cfg.Plex.PublicHost)
@@ -877,6 +887,19 @@ func (r *Registrar) refreshAddresses(ctx context.Context, cfg config.Config) {
 
 // connections builds the connection list from the latest addresses.
 func (r *Registrar) connections(cfg config.Config) []remote.Connection {
+	if config.EnvPublicURLSet() {
+		// Only the proxy address: no LAN/WAN entries and no plex.direct
+		// variants of it. The saved secure-connections mode must not
+		// filter the operator's URL out of its own publish set.
+		secure := cfg.Plex.SecureConnections
+		if cfg.Plex.SkipPlexDirectCert() && secure == remote.SecureDisabled {
+			secure = remote.SecurePreferred
+		}
+		return remote.BuildConnections(remote.BuildOptions{
+			LocalPort: serverPort(cfg), PublicPort: r.wanPort(cfg),
+			Secure: secure, CustomURLs: cfg.Plex.EffectiveCustomURLs(),
+		})
+	}
 	r.mu.Lock()
 	lanS, wanS := slices.Clone(r.lastLAN), r.lastWAN
 	r.mu.Unlock()
@@ -991,7 +1014,7 @@ func publishable(cs []remote.Connection, includePlexDirect bool) []string {
 func (r *Registrar) publishSet(cfg config.Config) ([]remote.Connection, []string) {
 	conns := r.connections(cfg)
 	published := conns
-	if !cfg.Plex.RemoteAccess {
+	if !cfg.Plex.EffectiveRemoteAccess() {
 		// Only LAN and custom URLs when remote access is off.
 		published = nil
 		for _, c := range conns {
@@ -1087,11 +1110,12 @@ func (r *Registrar) PublishNow(ctx context.Context) error {
 	r.mu.Lock()
 	haveAddrs := r.lastLAN != nil || r.lastWAN != ""
 	r.mu.Unlock()
-	if !haveAddrs {
+	envPublic := config.EnvPublicURLSet()
+	if !haveAddrs && !envPublic {
 		r.refreshAddresses(ctx, cfg)
 	}
 	conns, uris := r.publishSet(cfg)
-	if r.o.PeerURIs != nil {
+	if r.o.PeerURIs != nil && !envPublic {
 		for _, peerURI := range r.o.PeerURIs() {
 			if remote.IsPublishableURI(peerURI) {
 				uris = mergeURIs(uris, []string{peerURI})
@@ -1150,7 +1174,7 @@ func (r *Registrar) PublishNow(ctx context.Context) error {
 	r.log.Info("published connections", "count", len(uris))
 
 	mapping := "unknown"
-	if cfg.Plex.RemoteAccess {
+	if cfg.Plex.EffectiveRemoteAccess() {
 		if m := r.o.Mapper.Status(); m.Active || cfg.Plex.PublicPort > 0 {
 			mapping = "mapped"
 		}
@@ -1163,8 +1187,12 @@ func (r *Registrar) PublishNow(ctx context.Context) error {
 			localAddrs = append(localAddrs, addr)
 		}
 	}
+	peerLAN := r.peerLANAddrs()
+	if envPublic {
+		peerLAN = nil
+	}
 	reg := ServerRegistration{
-		Name: cfg.Server.FriendlyName, Version: r.o.Version, LocalAddresses: mergeURIs(localAddrs, r.peerLANAddrs()), MappingState: mapping,
+		Name: cfg.Server.FriendlyName, Version: r.o.Version, LocalAddresses: mergeURIs(localAddrs, peerLAN), MappingState: mapping,
 		PrivatePort: serverPort(cfg),
 		Libraries:   libraries,
 	}
@@ -1178,13 +1206,13 @@ func (r *Registrar) PublishNow(ctx context.Context) error {
 	// account claimed that server's public address and port. wanPort is
 	// plex.publicPort (else the listener port) when remote access is off.
 	reg.Port = r.wanPort(cfg)
-	if cfg.Plex.RemoteAccess {
+	if cfg.Plex.EffectiveRemoteAccess() {
 		if ip := net.ParseIP(wan); ip != nil && !remote.IsCGNAT(ip) {
 			reg.Address = wan
 		}
 	}
 	regErr := r.client.RegisterServer(ctx, cfg.Plex.Token, reg)
-	if regErr == nil && cfg.Plex.RemoteAccess {
+	if regErr == nil && cfg.Plex.EffectiveRemoteAccess() {
 		var id string
 		id, regErr = r.client.ReportConnectivity(ctx, cfg.Plex.Token)
 		if regErr == nil {
@@ -1397,6 +1425,11 @@ func (r *Registrar) RenewCertificate(ctx context.Context, force bool) error {
 		return errors.New("plextv: certificate management disabled")
 	}
 	cfg := r.o.Config.Get()
+	if cfg.Plex.SkipPlexDirectCert() {
+		// The proxy in front of the https public URL provides TLS, so
+		// no plex.direct certificate is requested.
+		return nil
+	}
 	r.mu.Lock()
 	hosts := slices.Clone(r.lastLAN)
 	r.mu.Unlock()

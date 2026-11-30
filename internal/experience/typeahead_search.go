@@ -93,6 +93,9 @@ func (s *Service) SearchTypeAhead(ctx context.Context, v *core.Viewer, d core.De
 						ctrl.CancelDescribeSearch(v, query)
 					}
 				}
+				if page.Descriptive != nil && (page.Descriptive.State == frontend.DescriptiveFailed || page.Descriptive.State == frontend.DescriptiveBusy) {
+					return nil, core.ErrNotAvailable
+				}
 				return page.Page.Items, err
 			},
 		})

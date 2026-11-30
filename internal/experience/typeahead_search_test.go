@@ -2,6 +2,7 @@ package experience
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -9,6 +10,52 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
+
+type typeAheadDescriptionStub struct {
+	fakeVibe
+	cancelled string
+}
+
+func (*typeAheadDescriptionStub) DescriptiveSearchAvailable() bool { return true }
+
+func (*typeAheadDescriptionStub) DescribeSearch(ctx context.Context, _ *core.User, _ string, _ bool) (core.DescriptiveResult, error) {
+	if err := ctx.Err(); err != nil {
+		return core.DescriptiveResult{}, err
+	}
+	return core.DescriptiveResult{State: "failed"}, errors.New("fixture model failed")
+}
+
+func (*typeAheadDescriptionStub) DescribeCached(*core.User, string) bool { return false }
+
+func (s *typeAheadDescriptionStub) CancelDescribeSearch(_ *core.User, query string) {
+	s.cancelled = query
+}
+
+func TestTypeAheadDescriptionSourceReportsFailureAndReleasesCancelledWork(t *testing.T) {
+	viewer := &core.User{ID: 1, IsOwner: true}
+	stub := &typeAheadDescriptionStub{}
+	s := &Service{d: ServiceDeps{
+		Protocol: "vela", Active: func(context.Context, int64) (*core.User, error) { return viewer, nil },
+		Libraries: []Library{{ID: 1, Type: core.TypeMovie}},
+		Search: Search{
+			Catalog: func(context.Context, string, []core.MediaType, int) ([]core.Title, error) { return nil, nil },
+			Vibe:    VibeSearch{Source: stub},
+		},
+	}}
+	const query = "cozy rainy day comedies"
+	page, err := s.SearchTypeAhead(t.Context(), viewer, core.Device{}, query, frontend.ItemQuery{SearchSupplements: true})
+	if err != nil || len(page.Sources) != 1 || !page.Sources[0].Lead {
+		t.Fatalf("description source = %+v, %v", page.Sources, err)
+	}
+	if _, err := page.Sources[0].Read(t.Context()); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("failed source err = %v", err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	if _, err := page.Sources[0].Read(ctx); !errors.Is(err, context.Canceled) || stub.cancelled != query {
+		t.Fatalf("cancelled source query %q, err = %v", stub.cancelled, err)
+	}
+}
 
 func TestTypeAheadReadsBoundedLocalCardPages(t *testing.T) {
 	viewer := &core.User{ID: 1, IsOwner: true}

@@ -148,10 +148,12 @@ type RegistrarOptions struct {
 // Registrar runs Ether's plex.tv presence: claim, connection publishing,
 // friend sync, certificate renewal, port mapping and reachability.
 type Registrar struct {
-	claimMu sync.Mutex // serializes claim and device release
-	o       RegistrarOptions
-	client  *Client
-	log     *slog.Logger
+	claimMu         sync.Mutex // serializes claim and device release
+	nextTokenRepair time.Time  // guarded by claimMu
+
+	o      RegistrarOptions
+	client *Client
+	log    *slog.Logger
 
 	wake               chan struct{}
 	mapWake            chan struct{} // RunPortMapping
@@ -1229,11 +1231,12 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 	friends, err := r.client.Friends(ctx, cfg.Plex.Token)
 	if serverTokenRequired(err) {
 		r.diagnoseServerToken(ctx, cfg, diagnosticOwner)
-		// Old installs could persist the PIN account token. Repair once per
-		// scheduled sync, never in a loop, and serialize with claim/unclaim.
+		// Old installs could persist the PIN account token. Syncs can also
+		// be triggered by clients and admin actions. Keep a separate repair
+		// cooldown even when the claim exchange returns a different token.
 		r.claimMu.Lock()
 		current := r.o.Config.Get()
-		if current.Plex.Token == cfg.Plex.Token && current.Plex.Claimed {
+		if current.Plex.Token == cfg.Plex.Token && current.Plex.Claimed && !r.o.Now().Before(r.nextTokenRepair) {
 			acct, repairErr := r.client.User(ctx, cfg.Plex.Token)
 			if repairErr == nil && acct.ID != cfg.Plex.OwnerPlexID {
 				repairErr = errors.New("plex.tv token does not belong to the saved server owner")
@@ -1241,6 +1244,7 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 			if repairErr == nil {
 				_, repairErr = r.claim(ctx, cfg.Plex.Token)
 			}
+			r.nextTokenRepair = r.o.Now().Add(rejectedRetry)
 			if repairErr != nil {
 				r.log.Warn("server token repair failed", "err", repairErr)
 			} else {

@@ -785,7 +785,16 @@ func (a *App) publicExtensionHandlers() map[string]http.Handler {
 
 // mountPlugins mounts the plugin tunnel and plugin host API (WS8b).
 func (a *App) mountPlugins(mux *http.ServeMux) {
-	if a.pluginsRT == nil || !a.cfg.OperatorPolicy().Allows(operatorpolicy.PluginCode) {
+	if err := a.cfg.OperatorPolicy().Require(operatorpolicy.PluginCode); err != nil {
+		deny := func(w http.ResponseWriter, _ *http.Request) {
+			operatorpolicy.DenyHTTP(w, err.Error())
+		}
+		for _, path := range []string{remote.TunnelPath, remote.HostPath, remote.PairExchangePath} {
+			mux.HandleFunc(path, deny)
+		}
+		return
+	}
+	if a.pluginsRT == nil {
 		return
 	}
 	if a.pluginsRT.tunnel != nil {

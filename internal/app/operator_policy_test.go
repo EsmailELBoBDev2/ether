@@ -76,13 +76,21 @@ func TestOperatorPolicyManagedStartup(t *testing.T) {
 			t.Fatal("Live TV descriptor was published")
 		}
 	}
-	for _, route := range []string{"/ether/api/livetv/channels", "/ether/api/plugins/studio/projects", remote.HostPath, remote.TunnelPath} {
+	for _, route := range []string{"/ether/api/livetv/channels", "/ether/api/plugins/studio/projects"} {
 		req := httptest.NewRequest("GET", route, nil)
 		req.RemoteAddr = "127.0.0.1:1234"
 		rec := httptest.NewRecorder()
 		a.Handler().ServeHTTP(rec, req)
 		if rec.Code < 400 {
 			t.Errorf("disabled route %s returned %d", route, rec.Code)
+		}
+	}
+	for _, path := range []string{remote.HostPath, remote.TunnelPath, remote.PairExchangePath} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		a.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "operator_policy") {
+			t.Errorf("disabled plugin route %s: %d %s", path, rec.Code, rec.Body)
 		}
 	}
 }

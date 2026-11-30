@@ -818,7 +818,7 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 	// With the rank built, movies and shows order by its popularity
 	// snapshot, as the popularity walk does.
 	pop := "popularity"
-	if c.rankReady.Load() {
+	if walk && c.rankReady.Load() {
 		pop = "COALESCE((SELECT -r.rk FROM catalog_rank r WHERE r.key=catalog_titles.key), popularity)"
 	}
 	gateWhere := ""

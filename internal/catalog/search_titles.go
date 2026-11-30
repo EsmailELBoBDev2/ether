@@ -101,6 +101,7 @@ const (
 // applySearchAffinity raises the scores of the titles in items the
 // searching viewer knows.
 func applySearchAffinity(ctx context.Context, items []core.Title) {
+	defer core.MeasureSearch(ctx, "affinity")()
 	fn := core.SearchAffinity(ctx)
 	if fn == nil || len(items) == 0 {
 		return

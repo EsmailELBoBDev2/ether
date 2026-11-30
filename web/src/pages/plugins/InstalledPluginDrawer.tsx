@@ -34,7 +34,7 @@ import { invalidateRegistry, setPluginEnabled } from "../../lib/extend";
 import { confirmLibraryRebuild } from "./rebuildLibrary";
 import { PluginActivity } from "./drawer/PluginActivity";
 import { usePluginCalls } from "./drawer/calls";
-import { healthSummary } from "./drawer/health";
+import { operatorPolicyReason, healthSummary } from "./drawer/health";
 import { contributionTab, primaryContribution } from "./drawer/kinds";
 import { PluginContributions } from "./drawer/PluginContributions";
 import { PluginOverview } from "./drawer/PluginOverview";
@@ -357,7 +357,7 @@ export function InstalledPluginDrawer({
             <Switch
               id="drawer-plugin-enabled"
               checked={detail.enabled}
-              disabled={busy === "enable"}
+              disabled={busy === "enable" || detail.healthDetail.reason === operatorPolicyReason}
               onChange={(e) => void toggleEnabled(e.currentTarget.checked)}
               aria-label={t("Enable {name}", { name: detail.name })}
             />
@@ -538,7 +538,7 @@ export function InstalledPluginDrawer({
               }
             />
           ) : null}
-          {!detail.enabled ? (
+          {!detail.enabled && detail.healthDetail.reason !== operatorPolicyReason ? (
             <Banner
               icon={<PowerOff size={16} className="text-fg-subtle" />}
               text={t("It's off, so Ether doesn't use it.")}

@@ -683,7 +683,16 @@ function Shell() {
               <Route path="/setup" element={<Setup />} />
               <Route path="/mcp/authorize" element={<McpAuthorize />} />
               <Route path="/plugins/reference/:topic?" element={<DeveloperReference />} />
-              <Route path="/plugins/studio" element={<Studio />} />
+              <Route
+                path="/plugins/studio"
+                element={
+                  boot.capabilities?.["plugins.code"] === false ? (
+                    <Navigate to="/plugins" replace />
+                  ) : (
+                    <Studio />
+                  )
+                }
+              />
               <Route path="/plugins/:tab?/*" element={<Plugins />} />
               <Route path="/p/:plugin/:page/*" element={<PluginPage />} />
               {registryLoading && navDescriptors.length === 0 ? (

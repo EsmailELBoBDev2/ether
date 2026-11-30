@@ -71,22 +71,35 @@ export default function Playback() {
   const { locale } = useLocale();
   const { boot, dashboard } = useApp();
   const externalCommands = boot.capabilities?.["external-commands"] !== false;
-  const hw = useHardwareStatus(tab === "transcoding");
+  const videoEncode = boot.capabilities?.["video-encode"] !== false;
+  const liveTV = boot.capabilities?.livetv !== false;
+  const hw = useHardwareStatus(tab === "transcoding" && videoEncode);
   const hwData = hw.data ?? (dashboard?.sections?.hwaccel as Hardware | undefined) ?? null;
   const showVaapi = canUseVaapi(hwData);
   const showRtx = canUseRtxVideo(hwData);
   const transcodeGroups = useMemo(
     () =>
-      S.TRANSCODE.filter((g) => g.id !== "enhance" || showRtx).map((g) =>
-        g.id === "convert" && !showVaapi
-          ? { ...g, more: g.more?.filter((f) => f.key !== "vaapiDevice") }
-          : g,
-      ),
-    [locale, showRtx, showVaapi],
+      S.TRANSCODE.filter((g) => g.id !== "enhance" || (videoEncode && showRtx)).map((g) => {
+        if (g.id !== "convert") return g;
+        if (!videoEncode) {
+          return {
+            ...g,
+            description: undefined,
+            fields: g.fields
+              .filter((field) => !VIDEO_TRANSCODING_OFF_DISABLED.has(field.key))
+              .map((field) => ({ ...field, help: undefined })),
+            more: g.more?.filter((field) => !VIDEO_TRANSCODING_OFF_DISABLED.has(field.key)),
+          };
+        }
+        return showVaapi
+          ? g
+          : { ...g, more: g.more?.filter((field) => field.key !== "vaapiDevice") };
+      }),
+    [locale, showRtx, showVaapi, videoEncode],
   );
   return (
     <DomainPage title={t("Playback")} base="/playback" tabs={TABS} active={tab}>
-      {tab === "transcoding" ? <HardwareStatus state={hw} /> : null}
+      {tab === "transcoding" && videoEncode ? <HardwareStatus state={hw} /> : null}
       <ConfigSection
         hidden={tab !== "transcoding"}
         configKey="server"
@@ -104,13 +117,15 @@ export default function Playback() {
         }
         label={t("Streams & transcoding")}
       />
-      <ConfigSection
-        hidden={tab !== "transcoding"}
-        configKey="liveTV"
-        endpoint="livetv"
-        groups={S.LIVE_LATENCY}
-        label={t("Live TV")}
-      />
+      {liveTV && (
+        <ConfigSection
+          hidden={tab !== "transcoding"}
+          configKey="liveTV"
+          endpoint="livetv"
+          groups={S.LIVE_LATENCY}
+          label={t("Live TV")}
+        />
+      )}
       {tab === "devices" ? <DeviceCapabilities /> : null}
       {tab === "prerolls" ? (
         <SectionHeading

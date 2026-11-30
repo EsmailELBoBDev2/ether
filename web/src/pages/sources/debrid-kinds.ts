@@ -1,3 +1,4 @@
+import { useAppOptional } from "../../app-context";
 import { useEffect, useState } from "react";
 import { t } from "../../i18n";
 import { api } from "../../lib/api";
@@ -19,8 +20,17 @@ export const FALLBACK_DEBRID_KINDS: DebridKindInfo[] = [
 ];
 
 /** Server kinds win; an absent or empty list falls back. */
-export function debridKindsFrom(server: DebridKindInfo[] | null | undefined): DebridKindInfo[] {
-  return server && server.length > 0 ? server : FALLBACK_DEBRID_KINDS;
+export function debridKindsFrom(
+  server: DebridKindInfo[] | null | undefined,
+  allowlist?: readonly string[] | null,
+): DebridKindInfo[] {
+  const kinds = server && server.length > 0 ? server : FALLBACK_DEBRID_KINDS;
+  return allowlist
+    ? kinds.map((info) => ({
+        ...info,
+        allowed: info.allowed !== false && allowlist.includes(info.kind),
+      }))
+    : kinds;
 }
 
 /** Kinds offered when adding an account (server policy may disallow some). */
@@ -84,6 +94,7 @@ function loadKinds(): Promise<DebridKindInfo[]> {
 
 /** The server's debrid kind registry (fallback list until it answers). */
 export function useDebridKinds(): DebridKindInfo[] {
+  const allowlist = useAppOptional()?.boot.debridKinds;
   const [kinds, setKinds] = useState<DebridKindInfo[]>(FALLBACK_DEBRID_KINDS);
   useEffect(() => {
     let live = true;
@@ -94,5 +105,5 @@ export function useDebridKinds(): DebridKindInfo[] {
       live = false;
     };
   }, []);
-  return kinds;
+  return debridKindsFrom(kinds, allowlist);
 }

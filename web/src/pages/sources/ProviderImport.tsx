@@ -68,6 +68,8 @@ function importError(error: unknown) {
 
 function rowProblem(reason?: string) {
   switch (reason) {
+    case "operator_policy":
+      return t("Disabled by operator policy");
     case "unsupported":
       return t("This debrid service is unsupported.");
     case "key":

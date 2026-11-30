@@ -42,7 +42,7 @@ import type {
 } from "../../lib/types";
 import { SchemaField, useSettingsSchema, type FieldDef } from "../settings/SchemaForm";
 import { PluginSourceCards, SourceCard, debridFix } from "./cards";
-import { debridKindsFrom, kindInfo, kindLabel, kindOptions } from "./debrid-kinds";
+import { addableKinds, debridKindsFrom, kindInfo, kindLabel, kindOptions } from "./debrid-kinds";
 import { debridMark } from "./marks";
 import {
   OrderButtons,
@@ -75,11 +75,11 @@ export function hasUsableDebrid(cfg: EtherConfig): boolean {
   return (cfg.debrid?.providers ?? []).some((p) => p.enabled && p.apiKey !== "");
 }
 
-function blankProvider(priority: number): DebridProvider {
+function blankProvider(priority: number, kind: DebridKind): DebridProvider {
   return {
     id: newId("debrid"),
     name: "",
-    kind: "realdebrid",
+    kind,
     apiKey: "",
     priority,
     enabled: true,
@@ -242,7 +242,7 @@ export function DebridSources({
   /** Set when the add gallery picks a debrid service. */
   addKind?: { nonce: number; kind: DebridKind } | null;
 } = {}) {
-  const { refreshDashboard } = useApp();
+  const { boot, refreshDashboard } = useApp();
   const config = useAsync(() => api.getConfig(), [importVersion]);
   // Live status refreshes on its own; a failed poll leaves the list usable.
   const status = useAsync(() => api.debridStatus().catch(() => null), [importVersion]);
@@ -260,7 +260,8 @@ export function DebridSources({
   const seenAdd = useRef(0);
 
   const cfg = config.data;
-  const kinds = debridKindsFrom(status.data?.kinds);
+  const kinds = debridKindsFrom(status.data?.kinds, boot.debridKinds);
+  const newKind = addableKinds(kinds)[0]?.kind;
   const debrid = cfg ? debridOf(cfg) : null;
   const providers = useMemo(
     () => [...(debrid?.providers ?? [])].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0)),
@@ -298,9 +299,11 @@ export function DebridSources({
   useEffect(() => {
     if (!addKind || !debrid || seenAdd.current === addKind.nonce) return;
     seenAdd.current = addKind.nonce;
-    open(providers.length, { ...blankProvider(providers.length), kind: addKind.kind });
+    if (kindInfo(kinds, addKind.kind)?.allowed !== false) {
+      open(providers.length, blankProvider(providers.length, addKind.kind));
+    }
     // Open once per gallery choice. `open` closes over the list at that moment.
-  }, [addKind, debrid, providers.length]);
+  }, [addKind, debrid, kinds, providers.length]);
   const close = () => {
     if (!saving) setEditing(null);
   };
@@ -369,6 +372,7 @@ export function DebridSources({
   if (!cfg || !debrid) return <LoadingRows rows={3} />;
 
   const draft = editing?.draft;
+  const blocked = draft && kindInfo(kinds, draft.kind)?.allowed === false;
   const selectedStatus = live.find((p) => p.id === draft?.id);
   const set = (patch: Partial<DebridProvider>) =>
     setEditing((e) => (e ? { ...e, draft: { ...e.draft, ...patch } } : e));
@@ -401,9 +405,14 @@ export function DebridSources({
           "Ether asks these accounts in order when a torrent needs a debrid service. The first one that can stream it is used.",
         )}
         actions={
-          <Button size="sm" onClick={() => open(providers.length, blankProvider(providers.length))}>
-            <Plus size={14} /> {t("Add a debrid service")}
-          </Button>
+          newKind && (
+            <Button
+              size="sm"
+              onClick={() => open(providers.length, blankProvider(providers.length, newKind))}
+            >
+              <Plus size={14} /> {t("Add a debrid service")}
+            </Button>
+          )
         }
         bodyClassName="space-y-3 p-4"
       >
@@ -461,7 +470,11 @@ export function DebridSources({
                   meta={
                     <>
                       <Badge variant="outline">{debridKindLabel(kinds, p.kind)}</Badge>
-                      <StateBadge p={p} s={s} />
+                      {kindInfo(kinds, p.kind)?.allowed === false ? (
+                        <Badge variant="secondary">{t("Disabled by operator policy")}</Badge>
+                      ) : (
+                        <StateBadge p={p} s={s} />
+                      )}
                     </>
                   }
                   order={
@@ -511,7 +524,8 @@ export function DebridSources({
                 description={
                   !draft.enabled || selectedStatus ? (
                     <>
-                      {debridKindLabel(kinds, draft.kind)} · <StateBadge p={draft} s={selectedStatus} />
+                      {debridKindLabel(kinds, draft.kind)} ·{" "}
+                      <StateBadge p={draft} s={selectedStatus} />
                     </>
                   ) : (
                     debridKindLabel(kinds, draft.kind)
@@ -566,6 +580,7 @@ export function DebridSources({
         onSave={() => void save()}
         saving={saving}
         saveLabel={t("Save")}
+        saveDisabled={blocked}
         onRemove={isNew ? undefined : () => void remove()}
         removeLabel={t("Remove")}
         error={error}
@@ -575,12 +590,16 @@ export function DebridSources({
               <TestButton
                 state={tests[draft.id] ?? { status: "idle" }}
                 onTest={() => runTest(draft.id, () => api.testDebrid(draft))}
-                disabled={!draft.apiKey || speedTest.running}
+                disabled={!draft.apiKey || speedTest.running || blocked}
               />
               {savedProvider && (
                 <ProviderSpeedButton
                   running={speedTest.running}
-                  disabled={!savedProvider.enabled || tests[draft.id]?.status === "running"}
+                  disabled={
+                    !savedProvider.enabled ||
+                    tests[draft.id]?.status === "running" ||
+                    kindInfo(kinds, savedProvider.kind)?.allowed === false
+                  }
                   run={speedTest.run}
                 />
               )}
@@ -611,7 +630,7 @@ export function DebridSources({
                   <SearchSelect
                     value={draft.kind}
                     onChange={(v) => set({ kind: v as DebridKind })}
-                    options={kindOptions(kinds, draft.kind)}
+                    options={kindOptions(kinds, isNew ? "" : draft.kind)}
                     ariaLabel={t("Service")}
                     searchable={false}
                     placeholder={t("Select…")}

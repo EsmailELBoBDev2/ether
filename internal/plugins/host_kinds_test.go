@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -434,8 +436,15 @@ func TestInstallMediaKindsUpgradeGateAndPurgeSetup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PreviewInstall shrunk: %v", err)
 	}
-	if _, err := env.m.Install(ctx, pShrunk, InstallOptions{AcceptAddedPermissions: true}); err == nil {
-		t.Fatal("expected non-additive kind upgrade to be refused without ReplaceLibraries")
+	_, err = env.m.Install(ctx, pShrunk, InstallOptions{AcceptAddedPermissions: true})
+	if err == nil {
+		t.Fatal("expected field removal to require replacement consent")
+	}
+	w := httptest.NewRecorder()
+	env.m.fail(w, err)
+	if body := w.Body.String(); w.Code != http.StatusBadRequest || !strings.Contains(body, `"code":"validation"`) ||
+		!strings.Contains(body, "fields.duration") || !strings.Contains(body, "field was removed") {
+		t.Fatalf("removing field without replacement consent: %d %s", w.Code, body)
 	}
 	if saved, err := env.m.Install(ctx, pShrunk, InstallOptions{AcceptAddedPermissions: true, ReplaceLibraries: true}); err != nil || !saved.ReplaceLibraries {
 		t.Fatalf("upgrade with ReplaceLibraries: approved=%t err=%v", saved.ReplaceLibraries, err)
@@ -448,6 +457,41 @@ func TestInstallMediaKindsUpgradeGateAndPurgeSetup(t *testing.T) {
 	state, err := env.m.store.setupState(ctx, rec.ID)
 	if err != nil || len(state) != 0 {
 		t.Fatalf("setup rows after purge: %+v %v", state, err)
+	}
+}
+
+func TestInstallMediaKindRulesVisibilityUpgrade(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	rec := installContent(t, env)
+
+	man := contentManifest()
+	man.Version = "1.1.0"
+	kind := &man.Ether.Contributes.MediaKinds[0]
+	kind.Sync = KindSyncDecl{Mode: KindSyncPush}
+	kind.Fields[0].Rules = new(false)
+	raw, err := json.Marshal(man)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := env.m.PreviewInstall(ctx, Source{Kind: "studio", Manifest: raw, Files: map[string][]byte{"dist/plugin.js": []byte("// v1.1")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := env.m.Install(ctx, preview, InstallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.ID != rec.ID || saved.ReplaceLibraries || saved.Version != man.Version {
+		t.Fatalf("expected a compatible update, got %s %s (replace libraries: %t)", saved.ID, saved.Version, saved.ReplaceLibraries)
+	}
+	stored, err := env.m.store.record(ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	field := stored.Manifest.Ether.Contributes.MediaKinds[0].Fields[0]
+	if field.RulesVisible() || !field.Indexed {
+		t.Fatalf("expected a hidden, indexed field, got %+v", field)
 	}
 }
 

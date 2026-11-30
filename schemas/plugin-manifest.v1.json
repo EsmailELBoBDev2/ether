@@ -735,6 +735,9 @@
                         "label": {
                           "type": "string"
                         },
+                        "rules": {
+                          "type": "boolean"
+                        },
                         "type": {
                           "enum": [
                             "string",

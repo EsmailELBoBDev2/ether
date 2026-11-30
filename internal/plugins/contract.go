@@ -1089,6 +1089,14 @@ type KindField struct {
 	// Nil follows the default rule (non-structural fields appear as facts);
 	// explicit true/false overrides it.
 	Fact *bool `json:"fact,omitempty"`
+	// Rules opts a field out of rule and facet pickers when false.
+	// Omitted or true keeps the default visibility for the field type.
+	Rules *bool `json:"rules,omitempty"`
+}
+
+// RulesVisible reports whether the field can appear in rule and facet pickers.
+func (f KindField) RulesVisible() bool {
+	return f.Rules == nil || *f.Rules
 }
 
 // KindArt declares one extra artwork role.

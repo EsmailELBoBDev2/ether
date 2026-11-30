@@ -247,6 +247,9 @@ func (c *librariesConsole) buildLibraryTabsDTO(ctx context.Context, lib core.Lib
 				})
 			}
 			addDeclaredField := func(fd plugins.KindField) {
+				if !fd.RulesVisible() {
+					return
+				}
 				label := c.catalogueLabel(ctx, lib.PluginID, fd.Label, fd.Key)
 				if fd.Type == "people" {
 					addPerson(fd.Key, label)

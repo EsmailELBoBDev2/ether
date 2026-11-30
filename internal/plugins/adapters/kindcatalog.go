@@ -3530,8 +3530,18 @@ func (c *KindCatalog) Presentation(ctx context.Context, lib core.Library) (exper
 	for _, fd := range decl.Fields {
 		fieldsByKey[fd.Key] = fd
 	}
+	var hiddenFacets map[string]bool
+	hideFacet := func(key string, fd plugins.KindField) {
+		if !fd.RulesVisible() {
+			if hiddenFacets == nil {
+				hiddenFacets = make(map[string]bool)
+			}
+			hiddenFacets[key] = true
+		}
+	}
 	resolveViewFacet := func(fk string) (frontend.ViewFacet, bool) {
 		if fd, ok := fieldsByKey[fk]; ok {
+			hideFacet(fk, fd)
 			lbl := plugins.ResolveTextValue(fd.Label, fk, resolveText)
 			return frontend.ViewFacet{
 				ID:    fk,
@@ -3542,6 +3552,7 @@ func (c *KindCatalog) Presentation(ctx context.Context, lib core.Library) (exper
 		}
 		if base, ok := libraryfilter.SplitDateDecadeFacet(fk); ok {
 			if fd, exists := fieldsByKey[base]; exists && fd.Type == "date" {
+				hideFacet(fk, fd)
 				lbl := plugins.ResolveTextValue(fd.Label, base, resolveText)
 				return frontend.ViewFacet{
 					ID:    fk,
@@ -3653,6 +3664,7 @@ func (c *KindCatalog) Presentation(ctx context.Context, lib core.Library) (exper
 		Sorts:        sorts,
 		SortLabels:   sortLabels,
 		Facets:       facets,
+		HiddenFacets: hiddenFacets,
 		Shelves:      shelves,
 		TabShelves:   tabShelves,
 		RootLevel:    rootLevel,

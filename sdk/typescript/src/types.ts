@@ -775,6 +775,8 @@ export interface KindField {
   indexed?: boolean;
   enum?: string[];
   values?: string[];
+  /** Set false to hide this field from rule and facet pickers. */
+  rules?: boolean;
 }
 
 export interface KindArt {

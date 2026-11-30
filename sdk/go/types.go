@@ -508,6 +508,8 @@ type KindField struct {
 	Indexed bool     `json:"indexed,omitempty"`
 	Enum    []string `json:"enum,omitempty"`
 	Values  []string `json:"values,omitempty"`
+	// Rules opts a field out of rule and facet pickers when false.
+	Rules *bool `json:"rules,omitempty"`
 }
 
 // KindArt declares one artwork role beyond poster/backdrop/thumb/logo.

@@ -66,6 +66,12 @@ envelope names (`id`, `title`, …); declarations are **additive across
 versions** — removing or retyping a field/level is refused at upgrade
 unless the owner agrees to replace the library's contents.
 
+Set `rules: false` on a field to hide it from new Rules conditions and
+library facet pickers. Existing rules, stored values, and indexed lookups
+through `kinds.browse` still work. Add this flag on an update to keep a
+retired field declared while the plugin stops writing it, or set it on an
+internal lookup field the plugin continues to populate.
+
 ### Sort by an indexed field
 
 Starting in Ether v0.3.28, declare a numeric ordering in `browse.sorts` with

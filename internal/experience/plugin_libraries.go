@@ -101,6 +101,7 @@ type PluginPresentation struct {
 	Sorts        []string
 	SortLabels   map[string]string
 	Facets       []frontend.ViewFacet
+	HiddenFacets map[string]bool // omitted from picker metadata but accepted by queries
 	Shelves      []PluginShelf
 	TabShelves   map[string][]PluginShelf // per-tab shelves keyed by recommended tab key
 	ListLevels   []string
@@ -404,6 +405,11 @@ func (s *Service) storedViews(ctx context.Context, v *core.User) ([]frontend.Vie
 					view.Sorts = p.Sorts
 					view.SortLabels = p.SortLabels
 					view.Facets = p.Facets
+					if len(p.HiddenFacets) > 0 {
+						view.Facets = slices.DeleteFunc(slices.Clone(p.Facets), func(f frontend.ViewFacet) bool {
+							return p.HiddenFacets[f.ID]
+						})
+					}
 					view.ListLevels = p.ListLevels
 				}
 			}

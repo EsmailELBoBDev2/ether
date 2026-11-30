@@ -151,19 +151,6 @@ func (i *instance) typeAheadSearch(w http.ResponseWriter, r *http.Request, v *fr
 	if r.Header.Get("X-Vela-Diagnostics") == "1" {
 		r = r.WithContext(frontend.WithSearchTiming(r.Context()))
 	}
-	type liveResult struct {
-		value object
-		took  time.Duration
-	}
-	var liveDone chan liveResult
-	if offset == 0 && iq.SearchView == "" && b.Kind == "" {
-		liveDone = make(chan liveResult, 1)
-		go func() {
-			start := time.Now()
-			value := i.typeAheadLive(r, v, b.Query)
-			liveDone <- liveResult{value: value, took: time.Since(start)}
-		}()
-	}
 	started := time.Now()
 	var page frontend.TypeAheadPage
 	if turn == nil || iq.SearchSupplements {
@@ -234,15 +221,13 @@ func (i *instance) typeAheadSearch(w http.ResponseWriter, r *http.Request, v *fr
 	}
 	out["items"] = cards
 	cardTime := time.Since(cardsAt)
-	var liveTime time.Duration
-	if liveDone != nil {
-		live := <-liveDone
-		liveTime = live.took
-		if live.value != nil {
-			out["live"] = live.value
+	liveAt := time.Now()
+	if offset == 0 && iq.SearchView == "" && b.Kind == "" {
+		if live := i.typeAheadLive(r, v, b.Query); live != nil {
+			out["live"] = live
 		}
 	}
-	sendTypeAhead(w, r, out, localTime, cardTime, liveTime)
+	sendTypeAhead(w, r, out, localTime, cardTime, time.Since(liveAt))
 }
 
 func failForSearch(w http.ResponseWriter, r *http.Request, err error) {

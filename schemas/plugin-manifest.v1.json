@@ -680,7 +680,23 @@
                       },
                       "sorts": {
                         "items": {
-                          "type": "string"
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "title",
+                                "added",
+                                "released",
+                                "year",
+                                "rating",
+                                "index",
+                                "lastViewed"
+                              ]
+                            },
+                            {
+                              "pattern": "^field:[a-z][a-zA-Z0-9_]{0,39}$",
+                              "type": "string"
+                            }
+                          ]
                         },
                         "type": "array"
                       }
@@ -1436,8 +1452,8 @@
                                   ]
                                 },
                                 {
-                                  "type": "string",
-                                  "pattern": "^field:[a-z][a-zA-Z0-9_]{0,39}$"
+                                  "pattern": "^field:[a-z][a-zA-Z0-9_]{0,39}$",
+                                  "type": "string"
                                 }
                               ]
                             }

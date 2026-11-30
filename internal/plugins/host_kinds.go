@@ -596,6 +596,13 @@ func (h *host) KindBrowse(ctx context.Context, kindKey string, q core.KindBrowse
 			Message: "parentId must be a valid external id",
 		}}}
 	}
+	if key, _, fieldSort := ParseKindFieldSort(q.Sort); fieldSort {
+		if _, ok := decl.IndexedSortField(key); !ok {
+			return core.KindPage{}, &ValidationError{Fields: []FieldError{{
+				Field: "sort", Message: "must name a field sort declared in browse.sorts",
+			}}}
+		}
+	}
 	switch q.Total {
 	case "", "cheap", "none", "exact":
 	default:

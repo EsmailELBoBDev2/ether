@@ -457,7 +457,11 @@ func (a *App) adapterKindBrowse() func(ctx context.Context, pluginID string, vie
 				return &plugins.ValidationError{Fields: []plugins.FieldError{{Field: "cursor", Message: "invalid cursor"}}}
 			}
 			if errors.Is(err, pluginitems.ErrInvalidBrowseField) {
-				return &plugins.ValidationError{Fields: []plugins.FieldError{{Field: "empty", Message: err.Error()}}}
+				field := "empty"
+				if strings.HasPrefix(err.Error(), "sort: ") {
+					field = "sort"
+				}
+				return &plugins.ValidationError{Fields: []plugins.FieldError{{Field: field, Message: err.Error()}}}
 			}
 			return err
 		}

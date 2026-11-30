@@ -66,6 +66,28 @@ envelope names (`id`, `title`, …); declarations are **additive across
 versions** — removing or retyping a field/level is refused at upgrade
 unless the owner agrees to replace the library's contents.
 
+### Sort by an indexed field
+
+Starting in Ether v0.3.28, declare a numeric ordering in `browse.sorts` with
+`"sorts": ["released", "field:performerCount"]`. The field key is case-sensitive.
+Declare the field with `"indexed": true` and type `int`, `float`, `date`, or
+`duration`.
+
+Call `kinds.browse` with `sort: "field:performerCount"` for ascending order.
+Use `desc: true` or `sort: "field:performerCount:desc"` for descending order.
+An explicit `:asc` or `:desc` suffix takes precedence over `desc`.
+Items with equal values are ordered by item ref in the same direction. Items
+without a value come last in either direction, ordered by title and then item
+ref, both ascending. Use `empty: {performerCount: false}` to return only items
+with a value. Stored zeros participate in numeric ordering.
+
+Pass `nextCursor` back with the same sort, direction, and filters. The server
+uses the existing numeric field index for the ordered browse. Use
+`total: "cheap"` (the default) or `total: "none"` for paging without an exact
+filtered count. Field sorts are available to frontend adapters, the console,
+and Vela. Text search uses relevance order, and Plex clients continue to use
+their existing sort options.
+
 ### Library presentation, sub-tabs, sorts and facets in Vela
 
 `library` and `browse` shape how Vela renders the library without per-plugin client logic:

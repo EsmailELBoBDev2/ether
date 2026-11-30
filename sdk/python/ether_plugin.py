@@ -4100,7 +4100,10 @@ class KindLibraryShelf(TypedDict, total=False):
 
 
 class KindLibraryTab(TypedDict, total=False):
-    """One sub-tab declared on a kind library (up to 50)."""
+    """One sub-tab declared on a kind library (up to 50).
+
+    A view or collections tab can use a sort declared in browse.sorts.
+    """
 
     key: str
     label: str
@@ -4112,7 +4115,7 @@ class KindLibraryTab(TypedDict, total=False):
     layout: Literal["grid", "list", "timeline"]
     search: bool
     searchPlaceholder: str
-    sort: Literal["title", "added", "released", "year", "rating", "index", "lastViewed"]
+    sort: str
     direction: Literal["asc", "desc"]
     filters: Dict[str, Any]
     shelves: List[KindLibraryShelf]
@@ -4127,7 +4130,10 @@ class KindBrowseExpand(TypedDict, total=False):
 
 
 class KindBrowseDecl(TypedDict, total=False):
-    """Browse configuration on a contributed content kind."""
+    """Browse configuration on a contributed content kind.
+
+    Sort IDs include field:<key> for indexed int, float, date and duration fields.
+    """
 
     sorts: List[str]
     facets: List[str]
@@ -4157,7 +4163,10 @@ class KindBrowseFacetGroup(TypedDict, total=False):
 
 
 class KindBrowseQuery(TypedDict, total=False):
-    """Query passed to kinds.browse from a frontend adapter (#615, #767, #807)."""
+    """Query passed to kinds.browse from a frontend adapter.
+
+    Sort IDs include field:<key> and accept :asc or :desc.
+    """
 
     parentId: str
     level: str

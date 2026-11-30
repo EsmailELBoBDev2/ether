@@ -531,6 +531,7 @@ type KindBrowseExpand struct {
 
 // KindBrowseDecl is how a kind library is browsed.
 type KindBrowseDecl struct {
+	// Sorts includes built-in sort names or field:<key> for indexed int, float, date and duration fields.
 	Sorts        []string `json:"sorts,omitempty"`
 	Facets       []string `json:"facets,omitempty"`
 	Search       bool     `json:"search"`

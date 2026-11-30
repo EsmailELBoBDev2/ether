@@ -99,6 +99,7 @@ type PluginPresentation struct {
 	Experience   string // declared library experience (empty: the class default)
 	Tabs         []frontend.ViewTab
 	Sorts        []string
+	SortLabels   map[string]string
 	Facets       []frontend.ViewFacet
 	Shelves      []PluginShelf
 	TabShelves   map[string][]PluginShelf // per-tab shelves keyed by recommended tab key
@@ -328,8 +329,8 @@ func libraryTabsToViewTabs(tabs []core.LibraryTab, sorts []string, isCatalogue b
 				}
 				effDir := vt.Direction
 				if effDir == "" {
-					switch effSort {
-					case "server", "title", "index":
+					switch {
+					case effSort == "server", effSort == "title", effSort == "index", strings.HasPrefix(effSort, "field:"):
 						effDir = "asc"
 					default:
 						effDir = "desc"
@@ -401,6 +402,7 @@ func (s *Service) storedViews(ctx context.Context, v *core.User) ([]frontend.Vie
 					view.Experience = core.EffectiveLibraryExperience(p.Experience, p.Media)
 					view.Tabs = p.Tabs
 					view.Sorts = p.Sorts
+					view.SortLabels = p.SortLabels
 					view.Facets = p.Facets
 					view.ListLevels = p.ListLevels
 				}

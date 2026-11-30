@@ -479,8 +479,8 @@ func effectivePreviewSortDir(tab core.LibraryTab, defaultSort string) (string, s
 	s := cmp.Or(tab.Sort, defaultSort)
 	d := tab.Direction
 	if d == "" {
-		switch s {
-		case "server", "title", "index":
+		switch {
+		case s == "server", s == "title", s == "index", strings.HasPrefix(s, "field:"):
 			d = "asc"
 		default:
 			d = "desc"

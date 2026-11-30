@@ -125,7 +125,7 @@ export function PluginBrowse({
 
   const sorts = (kind?.browse.sorts?.length ? kind.browse.sorts : ["title"]).map((s) => ({
     value: s,
-    label: SORT_LABELS[s]?.() ?? s,
+    label: SORT_LABELS[s]?.() ?? kind?.fields?.find((f) => `field:${f.key}` === s)?.label ?? s,
   }));
 
   return (

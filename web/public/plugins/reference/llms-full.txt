@@ -915,6 +915,28 @@ envelope names (`id`, `title`, …); declarations are **additive across
 versions** — removing or retyping a field/level is refused at upgrade
 unless the owner agrees to replace the library's contents.
 
+### Sort by an indexed field
+
+Starting in Ether v0.3.28, declare a numeric ordering in `browse.sorts` with
+`"sorts": ["released", "field:performerCount"]`. The field key is case-sensitive.
+Declare the field with `"indexed": true` and type `int`, `float`, `date`, or
+`duration`.
+
+Call `kinds.browse` with `sort: "field:performerCount"` for ascending order.
+Use `desc: true` or `sort: "field:performerCount:desc"` for descending order.
+An explicit `:asc` or `:desc` suffix takes precedence over `desc`.
+Items with equal values are ordered by item ref in the same direction. Items
+without a value come last in either direction, ordered by title and then item
+ref, both ascending. Use `empty: {performerCount: false}` to return only items
+with a value. Stored zeros participate in numeric ordering.
+
+Pass `nextCursor` back with the same sort, direction, and filters. The server
+uses the existing numeric field index for the ordered browse. Use
+`total: "cheap"` (the default) or `total: "none"` for paging without an exact
+filtered count. Field sorts are available to frontend adapters, the console,
+and Vela. Text search uses relevance order, and Plex clients continue to use
+their existing sort options.
+
 ### Library presentation, sub-tabs, sorts and facets in Vela
 
 `library` and `browse` shape how Vela renders the library without per-plugin client logic:
@@ -3131,7 +3153,7 @@ func (g KindBrowseFacetGroup) Alternatives() []KindBrowseFacetAlt {
 | `level` | `string` | may be omitted (see validation for conditions) |  |
 | `cursor` | `string` | may be omitted (see validation for conditions) |  |
 | `limit` | `int` | may be omitted (see validation for conditions) |  |
-| `sort` | `string` | may be omitted (see validation for conditions) |  |
+| `sort` | `string` | may be omitted (see validation for conditions) | declared sort, including field:<key>; optional :asc or :desc suffix |
 | `desc` | `bool` | may be omitted (see validation for conditions) |  |
 | `facets` | `map[string][]string` | may be omitted (see validation for conditions) | Facets requires any of the listed values per field (OR within a field, AND across fields). AllFacets requires every listed value per field, ExcludeFacets drops items having any listed value, and AnyGroups adds one OR-group per entry — either a single {field, values} list or {any: [{field, values}, ...]} ORed across fields (#767, #807). All four combine with AND and accept the same per-type values (including lo..hi ranges and people names). |
 | `allFacets` | `map[string][]string` | may be omitted (see validation for conditions) |  |
@@ -3154,7 +3176,7 @@ type KindBrowseRequest struct {
 	Level    string `json:"level,omitempty"`
 	Cursor   string `json:"cursor,omitempty"`
 	Limit    int    `json:"limit,omitempty"`
-	Sort     string `json:"sort,omitempty"`
+	Sort     string `json:"sort,omitempty"` // declared sort, including field:<key>; optional :asc or :desc suffix
 	Desc     bool   `json:"desc,omitempty"`
 	// Facets requires any of the listed values per field (OR within a
 	// field, AND across fields). AllFacets requires every listed value
@@ -8323,7 +8345,7 @@ func (d *KindRelatedDecl) Answers(purpose string) bool {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
-| `sorts` | `[]string` | may be omitted (see validation for conditions) | subset of title\|added\|released\|year\|rating\|index |
+| `sorts` | `[]string` | may be omitted (see validation for conditions) | title\|added\|released\|year\|rating\|index\|lastViewed or field:<indexed number field> |
 | `facets` | `[]string` | may be omitted (see validation for conditions) | field keys; each must be indexed |
 | `search` | `bool` | emitted (validation may require a value) | full-text over the title plus SearchFields |
 | `searchFields` | `[]string` | may be omitted (see validation for conditions) | declared text fields included in search |
@@ -8336,7 +8358,7 @@ func (d *KindRelatedDecl) Answers(purpose string) bool {
 ``````
 // KindBrowseDecl is how a kind library is browsed.
 type KindBrowseDecl struct {
-	Sorts        []string          `json:"sorts,omitempty"`        // subset of title|added|released|year|rating|index
+	Sorts        []string          `json:"sorts,omitempty"`        // title|added|released|year|rating|index|lastViewed or field:<indexed number field>
 	Facets       []string          `json:"facets,omitempty"`       // field keys; each must be indexed
 	Search       bool              `json:"search"`                 // full-text over the title plus SearchFields
 	SearchFields []string          `json:"searchFields,omitempty"` // declared text fields included in search
@@ -20023,6 +20045,13 @@ func (h *host) KindBrowse(ctx context.Context, kindKey string, q core.KindBrowse
 			Message: "parentId must be a valid external id",
 		}}}
 	}
+	if key, _, fieldSort := ParseKindFieldSort(q.Sort); fieldSort {
+		if _, ok := decl.IndexedSortField(key); !ok {
+			return core.KindPage{}, &ValidationError{Fields: []FieldError{{
+				Field: "sort", Message: "must name a field sort declared in browse.sorts",
+			}}}
+		}
+	}
 	switch q.Total {
 	case "", "cheap", "none", "exact":
 	default:
@@ -28442,6 +28471,56 @@ var kindFieldTypes = map[string]bool{
 }
 ``````
 
+## Source: internal/plugins/manifest_kinds.go#KindField.CanSort
+
+``````
+// CanSort reports whether a field supports indexed numeric browse ordering.
+func (f KindField) CanSort() bool {
+	switch f.Type {
+	case "int", "float", "date", "duration":
+		return f.Indexed
+	default:
+		return false
+	}
+}
+``````
+
+## Source: internal/plugins/manifest_kinds.go#ParseKindFieldSort
+
+``````
+// ParseKindFieldSort parses a browse request's case-sensitive field key and optional direction.
+func ParseKindFieldSort(sort string) (key, direction string, ok bool) {
+	sort = strings.TrimSpace(sort)
+	if !strings.HasPrefix(strings.ToLower(sort), "field:") {
+		return "", "", false
+	}
+	key = sort[len("field:"):]
+	if field, suffix, found := strings.Cut(key, ":"); found {
+		switch strings.ToLower(suffix) {
+		case "asc", "desc":
+			key, direction = field, strings.ToLower(suffix)
+		}
+	}
+	return key, direction, true
+}
+``````
+
+## Source: internal/plugins/manifest_kinds.go#MediaKindMeta.IndexedSortField
+
+``````
+// IndexedSortField resolves a field sort declared by this kind.
+func (k MediaKindMeta) IndexedSortField(key string) (KindField, bool) {
+	if slices.Contains(k.Browse.Sorts, "field:"+key) {
+		for _, field := range k.Fields {
+			if field.Key == key && field.CanSort() {
+				return field, true
+			}
+		}
+	}
+	return KindField{}, false
+}
+``````
+
 ## Source: internal/plugins/manifest_kinds.go#kindSorts
 
 ``````
@@ -28762,8 +28841,14 @@ func validateMediaKind(m Manifest, k MediaKindMeta, base string, hasProvider boo
 
 	seenSort := map[string]bool{}
 	for j, s := range k.Browse.Sorts {
-		if !kindSorts[s] || seenSort[s] {
-			add(fmt.Sprintf("%s.browse.sorts[%d]", base, j), "must be title, added, released, year, rating, index or lastViewed, listed once")
+		key, fieldSort := strings.CutPrefix(s, "field:")
+		switch path := fmt.Sprintf("%s.browse.sorts[%d]", base, j); {
+		case seenSort[s]:
+			add(path, "is listed twice")
+		case fieldSort && !fields[key].CanSort():
+			add(path, "must name an indexed int, float, date or duration field")
+		case !fieldSort && !kindSorts[s]:
+			add(path, "must be title, added, released, year, rating, index, lastViewed or field:<key>")
 		}
 		seenSort[s] = true
 	}
@@ -39919,7 +40004,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.mediaKinds[].library.tabs[].shelves[].sort` | `any` | false | {"enum":["title","added","released","year","rating","index","lastViewed"]} |
 | `ether.contributes.mediaKinds[].library.tabs[].shelves[].value` | `string` | false | {} |
 | `ether.contributes.mediaKinds[].library.tabs[].shelves[].values` | `array` | false | {} |
-| `ether.contributes.mediaKinds[].library.tabs[].sort` | `any` | false | {"enum":["title","added","released","year","rating","index","lastViewed"]} |
+| `ether.contributes.mediaKinds[].library.tabs[].sort` | `any` | false | {"anyOf":[{"enum":["title","added","released","year","rating","index","lastViewed"]},{"pattern":"^field:[a-z][a-zA-Z0-9_]{0,39}$","type":"string"}]} |
 | `ether.contributes.mediaKinds[].lyrics` | `boolean` | false | {} |
 | `ether.contributes.mediaKinds[].match` | `object` | false | {} |
 | `ether.contributes.mediaKinds[].match.thresholdDefault` | `number` | false | {} |
@@ -41494,14 +41579,22 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                               "type": "array"
                             },
                             "sort": {
-                              "enum": [
-                                "title",
-                                "added",
-                                "released",
-                                "year",
-                                "rating",
-                                "index",
-                                "lastViewed"
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "title",
+                                    "added",
+                                    "released",
+                                    "year",
+                                    "rating",
+                                    "index",
+                                    "lastViewed"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "pattern": "^field:[a-z][a-zA-Z0-9_]{0,39}$"
+                                }
                               ]
                             }
                           },
@@ -60578,7 +60671,7 @@ type KindBrowseFacetGroup struct {
 | `level` | `string` | may be omitted (see validation for conditions) |  |
 | `cursor` | `string` | may be omitted (see validation for conditions) |  |
 | `limit` | `int` | may be omitted (see validation for conditions) |  |
-| `sort` | `string` | may be omitted (see validation for conditions) |  |
+| `sort` | `string` | may be omitted (see validation for conditions) | declared sort, including field:<key>; optional :asc or :desc suffix |
 | `desc` | `bool` | may be omitted (see validation for conditions) |  |
 | `facets` | `map[string][]string` | may be omitted (see validation for conditions) | Facets requires any of the listed values per field; AllFacets requires every listed value, ExcludeFacets drops items having any listed value, and AnyGroups adds one OR-group per entry — either a single {field, values} list or {any: [{field, values}, ...]} ORed across fields (#767, #807). All four combine with AND. |
 | `allFacets` | `map[string][]string` | may be omitted (see validation for conditions) |  |
@@ -60600,7 +60693,7 @@ type KindBrowseRequest struct {
 	Level    string `json:"level,omitempty"`
 	Cursor   string `json:"cursor,omitempty"`
 	Limit    int    `json:"limit,omitempty"`
-	Sort     string `json:"sort,omitempty"`
+	Sort     string `json:"sort,omitempty"` // declared sort, including field:<key>; optional :asc or :desc suffix
 	Desc     bool   `json:"desc,omitempty"`
 	// Facets requires any of the listed values per field; AllFacets
 	// requires every listed value, ExcludeFacets drops items having any
@@ -68793,7 +68886,7 @@ type KindBrowseExpand struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
-| `sorts` | `[]string` | may be omitted (see validation for conditions) |  |
+| `sorts` | `[]string` | may be omitted (see validation for conditions) | Sorts includes built-in sort names or field:<key> for indexed int, float, date and duration fields. |
 | `facets` | `[]string` | may be omitted (see validation for conditions) |  |
 | `search` | `bool` | emitted (validation may require a value) |  |
 | `searchFields` | `[]string` | may be omitted (see validation for conditions) |  |
@@ -68806,6 +68899,7 @@ type KindBrowseExpand struct {
 ``````
 // KindBrowseDecl is how a kind library is browsed.
 type KindBrowseDecl struct {
+	// Sorts includes built-in sort names or field:<key> for indexed int, float, date and duration fields.
 	Sorts        []string `json:"sorts,omitempty"`
 	Facets       []string `json:"facets,omitempty"`
 	Search       bool     `json:"search"`
@@ -75209,7 +75303,10 @@ class KindLibraryShelf(TypedDict, total=False):
 
 
 class KindLibraryTab(TypedDict, total=False):
-    """One sub-tab declared on a kind library (up to 50)."""
+    """One sub-tab declared on a kind library (up to 50).
+
+    A view or collections tab can use a sort declared in browse.sorts.
+    """
 
     key: str
     label: str
@@ -75221,7 +75318,7 @@ class KindLibraryTab(TypedDict, total=False):
     layout: Literal["grid", "list", "timeline"]
     search: bool
     searchPlaceholder: str
-    sort: Literal["title", "added", "released", "year", "rating", "index", "lastViewed"]
+    sort: str
     direction: Literal["asc", "desc"]
     filters: Dict[str, Any]
     shelves: List[KindLibraryShelf]
@@ -75236,7 +75333,10 @@ class KindBrowseExpand(TypedDict, total=False):
 
 
 class KindBrowseDecl(TypedDict, total=False):
-    """Browse configuration on a contributed content kind."""
+    """Browse configuration on a contributed content kind.
+
+    Sort IDs include field:<key> for indexed int, float, date and duration fields.
+    """
 
     sorts: List[str]
     facets: List[str]
@@ -75266,7 +75366,10 @@ class KindBrowseFacetGroup(TypedDict, total=False):
 
 
 class KindBrowseQuery(TypedDict, total=False):
-    """Query passed to kinds.browse from a frontend adapter (#615, #767, #807)."""
+    """Query passed to kinds.browse from a frontend adapter.
+
+    Sort IDs include field:<key> and accept :asc or :desc.
+    """
 
     parentId: str
     level: str
@@ -82391,7 +82494,7 @@ export interface KindLibraryTab {
   search?: boolean;
   /** Optional localizable search input placeholder (at most 60 characters; "$t:" supported) when search is enabled. */
   searchPlaceholder?: string;
-  sort?: "title" | "added" | "released" | "year" | "rating" | "index" | "lastViewed";
+  sort?: KindBrowseSort;
   direction?: "asc" | "desc";
   /** Saved filter rules on "view" tabs (indexed fields and/or viewer-state rules). */
   filters?: KindLibraryTabFilter;
@@ -82460,7 +82563,8 @@ export interface MediaKindMeta {
   art?: KindArt[];
   present?: Presentations;
   browse: {
-    sorts?: string[];
+    /** Built-in sort IDs or field:<key> for indexed int, float, date and duration fields. */
+    sorts?: KindBrowseSort[];
     facets?: string[];
     search: boolean;
     searchFields?: string[];
@@ -82649,12 +82753,17 @@ export type KindBrowseFacetGroup =
   | { field: string; values: string[]; any?: KindBrowseFacetAlt[] }
   | { any: KindBrowseFacetAlt[]; field?: string; values?: string[] };
 
+export type KindBrowseSort =
+  | "title" | "added" | "released" | "year" | "rating" | "index" | "lastViewed"
+  | `field:${string}`;
+
 export interface KindBrowseRequest {
   kind: string;
   parentId?: string;
   level?: string;
   cursor?: string;
   limit?: number;
+  /** Declared sort ID, optionally followed by :asc or :desc. */
   sort?: string;
   desc?: boolean;
   /** Any of the listed values per field (OR within a field, AND across fields). */

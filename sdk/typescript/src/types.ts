@@ -812,7 +812,7 @@ export interface KindLibraryTab {
   search?: boolean;
   /** Optional localizable search input placeholder (at most 60 characters; "$t:" supported) when search is enabled. */
   searchPlaceholder?: string;
-  sort?: "title" | "added" | "released" | "year" | "rating" | "index" | "lastViewed";
+  sort?: KindBrowseSort;
   direction?: "asc" | "desc";
   /** Saved filter rules on "view" tabs (indexed fields and/or viewer-state rules). */
   filters?: KindLibraryTabFilter;
@@ -881,7 +881,8 @@ export interface MediaKindMeta {
   art?: KindArt[];
   present?: Presentations;
   browse: {
-    sorts?: string[];
+    /** Built-in sort IDs or field:<key> for indexed int, float, date and duration fields. */
+    sorts?: KindBrowseSort[];
     facets?: string[];
     search: boolean;
     searchFields?: string[];
@@ -1070,12 +1071,17 @@ export type KindBrowseFacetGroup =
   | { field: string; values: string[]; any?: KindBrowseFacetAlt[] }
   | { any: KindBrowseFacetAlt[]; field?: string; values?: string[] };
 
+export type KindBrowseSort =
+  | "title" | "added" | "released" | "year" | "rating" | "index" | "lastViewed"
+  | `field:${string}`;
+
 export interface KindBrowseRequest {
   kind: string;
   parentId?: string;
   level?: string;
   cursor?: string;
   limit?: number;
+  /** Declared sort ID, optionally followed by :asc or :desc. */
   sort?: string;
   desc?: boolean;
   /** Any of the listed values per field (OR within a field, AND across fields). */

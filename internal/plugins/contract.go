@@ -1167,7 +1167,7 @@ func (d *KindRelatedDecl) Answers(purpose string) bool {
 
 // KindBrowseDecl is how a kind library is browsed.
 type KindBrowseDecl struct {
-	Sorts        []string          `json:"sorts,omitempty"`        // subset of title|added|released|year|rating|index
+	Sorts        []string          `json:"sorts,omitempty"`        // title|added|released|year|rating|index|lastViewed or field:<indexed number field>
 	Facets       []string          `json:"facets,omitempty"`       // field keys; each must be indexed
 	Search       bool              `json:"search"`                 // full-text over the title plus SearchFields
 	SearchFields []string          `json:"searchFields,omitempty"` // declared text fields included in search

@@ -1423,14 +1423,22 @@
                               "type": "array"
                             },
                             "sort": {
-                              "enum": [
-                                "title",
-                                "added",
-                                "released",
-                                "year",
-                                "rating",
-                                "index",
-                                "lastViewed"
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "title",
+                                    "added",
+                                    "released",
+                                    "year",
+                                    "rating",
+                                    "index",
+                                    "lastViewed"
+                                  ]
+                                },
+                                {
+                                  "type": "string",
+                                  "pattern": "^field:[a-z][a-zA-Z0-9_]{0,39}$"
+                                }
                               ]
                             }
                           },

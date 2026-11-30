@@ -3274,6 +3274,9 @@ func mapBrowseSort(sortBy core.SortOrder, desc bool) string {
 		col = "last_viewed"
 	default:
 		col = "title"
+		if strings.HasPrefix(string(sortBy), "field:") {
+			col = string(sortBy)
+		}
 	}
 	if sortBy == "" && !desc {
 		return "title:asc"
@@ -3412,8 +3415,8 @@ func fillPluginTabDefaults(vt *frontend.ViewTab, sorts []string) {
 		}
 		effDir := vt.Direction
 		if effDir == "" {
-			switch effSort {
-			case "server", "title", "index":
+			switch {
+			case effSort == "server", effSort == "title", effSort == "index", strings.HasPrefix(effSort, "field:"):
 				effDir = "asc"
 			default:
 				effDir = "desc"
@@ -3430,8 +3433,8 @@ func fillPluginTabDefaults(vt *frontend.ViewTab, sorts []string) {
 			vt.Layout = core.TabLayoutGrid
 		}
 		if vt.Sort != "" && vt.Direction == "" {
-			switch vt.Sort {
-			case "server", "title", "index":
+			switch {
+			case vt.Sort == "server", vt.Sort == "title", vt.Sort == "index", strings.HasPrefix(vt.Sort, "field:"):
 				vt.Direction = "asc"
 			default:
 				vt.Direction = "desc"
@@ -3455,6 +3458,14 @@ func (c *KindCatalog) Presentation(ctx context.Context, lib core.Library) (exper
 	var resolveText func(string) (string, bool)
 	if c != nil && c.mgr != nil {
 		resolveText = c.mgr.ResolveTextFunc(ctx, rec.PluginID, "")
+	}
+
+	sortLabels := make(map[string]string)
+	for _, field := range decl.Fields {
+		sort := "field:" + field.Key
+		if slices.Contains(sorts, sort) {
+			sortLabels[sort] = plugins.ResolveTextValue(field.Label, field.Key, resolveText)
+		}
 	}
 
 	var tabs []frontend.ViewTab
@@ -3640,6 +3651,7 @@ func (c *KindCatalog) Presentation(ctx context.Context, lib core.Library) (exper
 		Experience:   decl.Library.Experience,
 		Tabs:         tabs,
 		Sorts:        sorts,
+		SortLabels:   sortLabels,
 		Facets:       facets,
 		Shelves:      shelves,
 		TabShelves:   tabShelves,

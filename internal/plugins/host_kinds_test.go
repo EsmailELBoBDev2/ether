@@ -636,6 +636,8 @@ func TestKindVisibleAndBrowseGuardsAndHostedBridge(t *testing.T) {
 
 	man := contentManifest()
 	man.Ether.Contributes.Setup = nil
+	man.Ether.Contributes.MediaKinds[0].Fields[2].Indexed = true
+	man.Ether.Contributes.MediaKinds[0].Browse.Sorts = append(man.Ether.Contributes.MediaKinds[0].Browse.Sorts, "field:duration")
 	man.Ether.Capabilities = append(man.Ether.Capabilities, CapFrontendAdapter)
 	man.Ether.Contributes.FrontendAdapters = []FrontendAdapterMeta{{
 		Key:          "feed",
@@ -721,6 +723,13 @@ func TestKindVisibleAndBrowseGuardsAndHostedBridge(t *testing.T) {
 	}
 	if _, err := h.KindBrowse(WithViewer(ctx, 42), "recording", core.KindBrowseRequest{Total: "bogus"}); !errors.As(err, &valErr) {
 		t.Fatalf("KindBrowse invalid total: %v", err)
+	}
+	if _, err := h.KindBrowse(WithViewer(ctx, 42), "recording", core.KindBrowseRequest{Sort: "field:genre"}); !errors.As(err, &valErr) || valErr.Fields[0].Field != "sort" {
+		t.Fatalf("KindBrowse undeclared field sort: %v", err)
+	}
+	const fieldSort = "field:duration:desc"
+	if _, err := h.KindBrowse(WithViewer(ctx, 42), "recording", core.KindBrowseRequest{Sort: fieldSort}); err != nil || gotQuery.Sort != fieldSort {
+		t.Fatalf("KindBrowse field sort forwarded as %q, error %v", gotQuery.Sort, err)
 	}
 	for _, mode := range []string{"", "cheap", "none", "exact"} {
 		if _, err := h.KindBrowse(WithViewer(ctx, 42), "recording", core.KindBrowseRequest{Total: mode}); err != nil {

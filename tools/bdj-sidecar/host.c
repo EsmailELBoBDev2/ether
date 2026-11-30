@@ -1,0 +1,541 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#define _POSIX_C_SOURCE 200809L
+#include <libbluray/bluray.h>
+#include <libbluray/filesystem.h>
+#include <libbluray/keys.h>
+#include <libbluray/overlay.h>
+
+#include <errno.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifdef __linux__
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/sched.h>
+#include <linux/seccomp.h>
+#include <stddef.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#endif
+
+enum { START=1, KEY, POINTER, STOP, PING, BLOCK_REPLY, CLOCK, RATE,
+       READY=0x81, PONG, NAV, OVERLAY, ERROR, BLOCK, STATS, VFS_OPEN, VFS_READ, VFS_CLOSE, VFS_DIR };
+enum { SECTOR=2048, MAX_BLOCKS=256, COMMAND_CAPACITY=32, MAX_WIDTH=1920, MAX_HEIGHT=1080 };
+
+static FILE *wire;
+static pthread_mutex_t output = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t request = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t input = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static struct command { unsigned type; size_t len; uint8_t data[8]; } commands[COMMAND_CAPACITY];
+static size_t head, count;
+static uint8_t blocks[SECTOR * MAX_BLOCKS];
+static int block_pending, block_result;
+
+static uint32_t get32(const uint8_t *b)
+{
+    return (uint32_t)b[0] | (uint32_t)b[1]<<8 | (uint32_t)b[2]<<16 | (uint32_t)b[3]<<24;
+}
+
+static uint64_t get64(const uint8_t *b)
+{
+    return (uint64_t)get32(b) | (uint64_t)get32(b+4)<<32;
+}
+
+static void put16(uint8_t *b, uint16_t x) { b[0]=x; b[1]=x>>8; }
+static void put32(uint8_t *b, uint32_t x) { put16(b,x); put16(b+2,x>>16); }
+static void put64(uint8_t *b, uint64_t x) { put32(b,x); put32(b+4,x>>32); }
+
+static void write_wire(const void *buf, size_t len)
+{
+    if (fwrite(buf, 1, len, wire) != len) _Exit(1);
+}
+
+static void begin(unsigned type, uint32_t len)
+{
+    uint8_t header[5];
+    put32(header, len+1);
+    header[4] = type;
+    pthread_mutex_lock(&output);
+    write_wire(header, sizeof(header));
+}
+
+static void finish(void)
+{
+    if (fflush(wire)) _Exit(1);
+    pthread_mutex_unlock(&output);
+}
+
+static void send_frame(unsigned type, const void *buf, size_t len)
+{
+    begin(type, len);
+    if (len) write_wire(buf, len);
+    finish();
+}
+
+static void fail(const char *message)
+{
+    send_frame(ERROR, message, strlen(message));
+    _Exit(1);
+}
+
+static void *read_input(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        uint8_t hdr[5];
+        if (fread(hdr, 1, sizeof(hdr), stdin) != sizeof(hdr)) _Exit(feof(stdin) ? 0 : 1);
+        const uint32_t length = get32(hdr);
+        if (!length) _Exit(1);
+        const size_t len = length-1;
+        pthread_mutex_lock(&input);
+        if (hdr[4] == BLOCK_REPLY) {
+            if (!block_pending || len > sizeof(blocks) ||
+                fread(blocks, 1, len, stdin) != len) _Exit(1);
+            block_result = (int)len;
+            block_pending = 0;
+        } else {
+            if (count == COMMAND_CAPACITY || len > sizeof(commands[0].data)) _Exit(1);
+            struct command *cmd = &commands[(head+count)%COMMAND_CAPACITY];
+            cmd->type = hdr[4];
+            cmd->len = len;
+            if (fread(cmd->data, 1, len, stdin) != len) _Exit(1);
+            count++;
+        }
+        pthread_cond_signal(&changed);
+        pthread_mutex_unlock(&input);
+    }
+}
+
+static int exchange(unsigned type, const void *query, size_t len, void *reply, size_t capacity)
+{
+    pthread_mutex_lock(&request);
+    pthread_mutex_lock(&input);
+    block_pending = 1;
+    pthread_mutex_unlock(&input);
+    send_frame(type, query, len);
+    pthread_mutex_lock(&input);
+    while (block_pending) pthread_cond_wait(&changed, &input);
+    int result = block_result;
+    if ((size_t)result > capacity) {
+        result = -1;
+    } else if (result) {
+        memcpy(reply, blocks, result);
+    }
+    pthread_mutex_unlock(&input);
+    pthread_mutex_unlock(&request);
+    return result;
+}
+
+static int read_blocks(void *unused, void *buf, int lba, int n)
+{
+    (void)unused;
+    if (lba < 0 || n <= 0 || (int64_t)lba+n > INT32_MAX) return -1;
+    uint8_t *dst = buf;
+    int left = n;
+    while (left) {
+        int batch = left > MAX_BLOCKS ? MAX_BLOCKS : left;
+        uint8_t desc[8];
+        put32(desc, lba+n-left);
+        put32(desc+4, batch);
+        if (exchange(BLOCK, desc, sizeof(desc), dst, batch*SECTOR) != batch*SECTOR) break;
+        left -= batch;
+        dst += batch*SECTOR;
+    }
+    return left == n ? -1 : n-left;
+}
+
+struct remote_file {
+    BD_FILE_H file;
+    uint32_t id;
+    int64_t pos, size;
+};
+
+static int64_t remote_tell(BD_FILE_H *file)
+{
+    return ((struct remote_file *)file)->pos;
+}
+
+static int64_t remote_seek(BD_FILE_H *file, int64_t offset, int32_t origin)
+{
+    struct remote_file *f = (struct remote_file *)file;
+    int64_t base;
+    switch (origin) {
+    case SEEK_SET: base = 0; break;
+    case SEEK_CUR: base = f->pos; break;
+    case SEEK_END: base = f->size; break;
+    default: return -1;
+    }
+    if (offset < -base || offset > INT64_MAX-base) return -1;
+    return f->pos = base + offset;
+}
+
+static int64_t remote_read(BD_FILE_H *file, uint8_t *buf, int64_t len)
+{
+    struct remote_file *f = (struct remote_file *)file;
+    if (len < 0) return -1;
+    int64_t done = 0;
+    while (len > done && f->pos < f->size) {
+        int64_t n = len-done;
+        if (n > f->size-f->pos) n = f->size-f->pos;
+        if (n > (int64_t)sizeof(blocks)) n = sizeof(blocks);
+        uint8_t query[16];
+        put32(query, f->id);
+        put64(query+4, f->pos);
+        put32(query+12, n);
+        int result = exchange(VFS_READ, query, sizeof(query), buf+done, n);
+        if (result <= 0) return done ? done : result;
+        f->pos += result;
+        done += result;
+    }
+    return done;
+}
+
+static void remote_close(BD_FILE_H *file)
+{
+    struct remote_file *f = (struct remote_file *)file;
+    uint8_t query[4];
+    put32(query, f->id);
+    exchange(VFS_CLOSE, query, sizeof(query), NULL, 0);
+    free(f);
+}
+
+static BD_FILE_H *remote_open(void *unused, const char *path)
+{
+    (void)unused;
+    const size_t len = strlen(path);
+    if (!len || len > 1024) return NULL;
+    struct remote_file *f = calloc(1, sizeof(*f));
+    if (!f) return NULL;
+    uint8_t descriptor[12];
+    if (exchange(VFS_OPEN, path, len, descriptor, sizeof(descriptor)) != sizeof(descriptor)) {
+        free(f);
+        return NULL;
+    }
+    f->id = get32(descriptor);
+    f->size = (int64_t)get64(descriptor+4);
+    f->file.close = remote_close;
+    f->file.seek = remote_seek;
+    f->file.tell = remote_tell;
+    f->file.read = remote_read;
+    return &f->file;
+}
+
+struct remote_dir {
+    BD_DIR_H dir;
+    size_t pos, size;
+    uint8_t names[SECTOR * MAX_BLOCKS];
+};
+
+static void close_dir(BD_DIR_H *dir) { free(dir); }
+
+static int read_dir(BD_DIR_H *dir, BD_DIRENT *entry)
+{
+    struct remote_dir *d = (struct remote_dir *)dir;
+    if (d->pos == d->size) return 1;
+    const uint8_t *name = d->names+d->pos;
+    const uint8_t *nul = memchr(name, 0, d->size-d->pos);
+    if (!nul || nul == name || (size_t)(nul-name) >= sizeof(entry->d_name)) return -1;
+    size_t len = (size_t)(nul-name)+1;
+    memcpy(entry->d_name, name, len);
+    d->pos += len;
+    return 0;
+}
+
+static BD_DIR_H *open_dir(void *unused, const char *path)
+{
+    (void)unused;
+    const size_t len = strlen(path);
+    if (len > 1024) return NULL;
+    struct remote_dir *d = malloc(sizeof(*d));
+    if (!d) return NULL;
+    int result = exchange(VFS_DIR, path, len, d->names, sizeof(d->names));
+    if (result < 1 || d->names[0] != 1) {
+        free(d);
+        return NULL;
+    }
+    d->size = result;
+    d->pos = 1;
+    d->dir = (BD_DIR_H){.close=close_dir, .read=read_dir};
+    return &d->dir;
+}
+
+static void overlay(void *unused, const BD_ARGB_OVERLAY *ev)
+{
+    (void)unused;
+    if (!ev) return;
+    if (ev->x+ev->w > MAX_WIDTH || ev->y+ev->h > MAX_HEIGHT || ev->plane > 1) return;
+    const int draw = ev->cmd == BD_ARGB_OVERLAY_DRAW;
+    if (draw && (!ev->argb || ev->stride < ev->w || !ev->w || !ev->h)) return;
+    uint8_t desc[18] = {ev->cmd, ev->plane};
+    put16(desc+2,ev->x); put16(desc+4,ev->y);
+    put16(desc+6,ev->w); put16(desc+8,ev->h);
+    put64(desc+10,ev->pts);
+    begin(OVERLAY, sizeof(desc) + (draw ? (uint32_t)ev->w*ev->h*4 : 0));
+    write_wire(desc, sizeof(desc));
+    if (draw) {
+        uint8_t row[MAX_WIDTH * 4];
+        for (unsigned y = 0; y < ev->h; y++) {
+            for (unsigned x = 0; x < ev->w; x++) put32(row+4*x, ev->argb[y*ev->stride+x]);
+            write_wire(row, ev->w*4);
+        }
+    }
+    finish();
+}
+
+static uint64_t monotonic90k(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec*90000 + now.tv_nsec*9/100000;
+}
+
+static void limit(int resource, rlim_t ceiling)
+{
+    struct rlimit lim;
+    if (getrlimit(resource, &lim)) _Exit(1);
+    if (lim.rlim_max > ceiling) lim.rlim_max = ceiling;
+    if (lim.rlim_cur > lim.rlim_max) lim.rlim_cur = lim.rlim_max;
+    if (setrlimit(resource, &lim)) _Exit(1);
+}
+
+#ifdef __linux__
+static void restrict_syscalls(void)
+{
+    /* Keep CPU/AS limits process-wide and deny sockets inside the network
+     * namespace too. HotSpot may still create threads and anonymous pipes. */
+#define DENY_SYS(nr) BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, (nr), 0, 1), \
+                     BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ERRNO|EPERM)
+#if defined(__x86_64__)
+#define AUDIT_ARCH_NATIVE AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define AUDIT_ARCH_NATIVE AUDIT_ARCH_AARCH64
+#else
+#error Unsupported Linux sandbox architecture
+#endif
+    struct sock_filter policy[] = {
+        BPF_STMT(BPF_LD|BPF_W|BPF_ABS, offsetof(struct seccomp_data, arch)),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, AUDIT_ARCH_NATIVE, 1, 0),
+        BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_KILL_PROCESS),
+        BPF_STMT(BPF_LD|BPF_W|BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP|BPF_JGE|BPF_K, 0x40000000, 0, 1),
+        BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_KILL_PROCESS),
+        DENY_SYS(__NR_socket),
+        DENY_SYS(__NR_execve),
+        DENY_SYS(__NR_execveat),
+        DENY_SYS(__NR_io_uring_setup),
+#ifdef __NR_fork
+        DENY_SYS(__NR_fork),
+        DENY_SYS(__NR_vfork),
+#endif
+        /* glibc uses clone when clone3 returns ENOSYS. */
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, __NR_clone3, 0, 1),
+        BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ERRNO|ENOSYS),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, __NR_clone, 0, 3),
+        BPF_STMT(BPF_LD|BPF_W|BPF_ABS, offsetof(struct seccomp_data, args[0])),
+        BPF_JUMP(BPF_JMP|BPF_JSET|BPF_K, CLONE_THREAD, 1, 0),
+        BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ERRNO|EPERM),
+        BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ALLOW),
+    };
+#undef DENY_SYS
+#undef AUDIT_ARCH_NATIVE
+    struct sock_fprog program = {sizeof(policy)/sizeof(*policy), policy};
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) ||
+        prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program)) _Exit(1);
+}
+#endif
+
+static struct command next_command(int wait)
+{
+    struct command cmd = {0};
+    pthread_mutex_lock(&input);
+    while (wait && !count) pthread_cond_wait(&changed, &input);
+    if (count) {
+        cmd = commands[head];
+        head = (head+1)%COMMAND_CAPACITY;
+        count--;
+    }
+    pthread_mutex_unlock(&input);
+    return cmd;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 3 || (strcmp(argv[1], "path") && strcmp(argv[1], "blocks") && strcmp(argv[1], "vfs"))) return 2;
+    limit(RLIMIT_CORE, 0);
+    limit(RLIMIT_CPU, 120);
+    limit(RLIMIT_FSIZE, 32*1024*1024);
+    limit(RLIMIT_NOFILE, 96);
+#ifdef __linux__
+    limit(RLIMIT_AS, (rlim_t)3*1024*1024*1024);
+    restrict_syscalls();
+#endif
+
+    /* Xlets and the library may write diagnostics to either standard stream. */
+    const int fd = dup(STDOUT_FILENO);
+    if (fd < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0 || !(wire = fdopen(fd, "wb"))) return 1;
+    pthread_t reader;
+    if (pthread_create(&reader, NULL, read_input, NULL)) return 1;
+
+    const struct command initial = next_command(1);
+    if (initial.type != START || (initial.len != 4 && initial.len != 7)) fail("expected a start command");
+    BLURAY *bd = bd_init();
+    if (!bd) fail("libbluray initialization failed");
+    int opened;
+    if (!strcmp(argv[1], "blocks"))
+        opened = bd_open_stream(bd, NULL, read_blocks);
+    else if (!strcmp(argv[1], "vfs"))
+        opened = bd_open_files(bd, NULL, open_dir, remote_open);
+    else
+        opened = bd_open_disc(bd, argv[2], NULL);
+    if (!opened) fail("could not open Blu-ray source");
+    const BLURAY_DISC_INFO *info = bd_get_disc_info(bd);
+    if (!info || !info->bluray_detected || !info->bdj_handled) fail("no usable BD-J runtime or title");
+    if (initial.len == 7) {
+        char lang[4] = {initial.data[4], initial.data[5], initial.data[6], 0};
+        bd_set_player_setting_str(bd, BLURAY_PLAYER_SETTING_MENU_LANG, lang);
+        bd_set_player_setting_str(bd, BLURAY_PLAYER_SETTING_AUDIO_LANG, lang);
+    }
+    bd_register_argb_overlay_proc(bd, NULL, overlay, NULL);
+    if (!bd_play_from(bd, get32(initial.data))) fail("could not start Blu-ray title");
+    send_frame(READY, NULL, 0);
+
+    uint64_t anchor = monotonic90k(), base = 0, clock = 0;
+    uint32_t playlist = UINT32_MAX, title = UINT32_MAX;
+    uint64_t duration = 0, last_clock_event = 0, still_until = 0;
+    uint32_t chapters = 0;
+    unsigned flags = info->top_menu_supported ? 1 : 0;
+    int running = 1, paused = 0;
+    uint8_t ts[6144 * 16];
+    while (running) {
+        clock = base + (paused ? 0 : monotonic90k()-anchor);
+        const struct command cmd = next_command(0);
+        switch (cmd.type) {
+        case 0: break;
+        case START:
+            if (cmd.len != 4 || !bd_play_title(bd, get32(cmd.data)))
+                fail("could not change Blu-ray title");
+            break;
+        case KEY:
+            if (cmd.len != 4) fail("invalid key command");
+            bd_user_input(bd, (int64_t)clock, get32(cmd.data));
+            break;
+        case POINTER:
+            if (cmd.len != 5) fail("invalid pointer command");
+            bd_mouse_select(bd, (int64_t)clock, cmd.data[0] | cmd.data[1]<<8,
+                            cmd.data[2] | cmd.data[3]<<8);
+            if (cmd.data[4]) bd_user_input(bd, (int64_t)clock, BD_VK_MOUSE_ACTIVATE);
+            break;
+        case CLOCK: {
+            if (cmd.len != 8) fail("invalid clock command");
+            uint64_t tick = get64(cmd.data);
+            const int ended = (tick >> 63) != 0;
+            tick &= INT64_MAX;
+            if (tick >> 33) fail("invalid clock timestamp");
+            paused = !ended;
+            if (playlist != UINT32_MAX) {
+                if (ended && duration > 0) tick = duration - 1;
+                bd_seek_time(bd, tick);
+                bd_set_rate(bd, paused ? BLURAY_RATE_PAUSED : BLURAY_RATE_NORMAL);
+            }
+            base = clock = tick;
+            anchor = monotonic90k();
+            break;
+        }
+        case RATE:
+            if (cmd.len != 1 || cmd.data[0] > 1) fail("invalid rate command");
+            paused = !cmd.data[0];
+            base = clock;
+            anchor = monotonic90k();
+            bd_set_rate(bd, paused ? 0 : 90000);
+            break;
+        case STOP: running = 0; continue;
+        case PING: send_frame(PONG, NULL, 0); break;
+        default: fail("unexpected sidecar command");
+        }
+
+        if (still_until && monotonic90k() >= still_until) {
+            bd_read_skip_still(bd);
+            still_until = 0;
+        }
+        bd_set_scr(bd, (int64_t)clock);
+        BD_EVENT ev = {0};
+        int read_error = 0;
+        /* libbluray needs the TS to drive authored clip transitions. DM7 reads
+         * the actual media itself. Keep the navigation read near the clock. */
+        if (!paused && !still_until && (playlist == UINT32_MAX || bd_tell_time(bd) <= clock + 9000)) {
+            read_error = bd_read_ext(bd, ts, sizeof(ts), &ev) < 0;
+        }
+        if (!ev.event && playlist != UINT32_MAX && monotonic90k()-last_clock_event >= 90000) {
+            ev.event = 0xffff;
+            last_clock_event = monotonic90k();
+        }
+        do {
+            switch (ev.event) {
+            case BD_EVENT_TITLE: title = ev.param; break;
+            case BD_EVENT_PLAYLIST: {
+                still_until = 0;
+                playlist = ev.param;
+                BLURAY_TITLE_INFO *pi = bd_get_playlist_info(bd, playlist, 0);
+                duration = pi ? pi->duration : 0;
+                chapters = pi ? pi->chapter_count : 0;
+                if (pi) bd_free_title_info(pi);
+                break;
+            }
+            case BD_EVENT_PLAYLIST_STOP:
+                still_until = 0;
+                playlist = UINT32_MAX;
+                duration = chapters = 0;
+                break;
+            case BD_EVENT_STILL_TIME:
+                if (ev.param > 0) still_until = monotonic90k() + (uint64_t)ev.param*90000;
+                break;
+            case BD_EVENT_POPUP: flags = (flags & ~2u) | (ev.param ? 2 : 0); break;
+            case BD_EVENT_MENU: flags = (flags & ~4u) | (ev.param ? 4 : 0); break;
+            case BD_EVENT_ERROR:
+            case BD_EVENT_ENCRYPTED: fail("libbluray playback error");
+            default: break;
+            }
+            if (ev.event == BD_EVENT_TITLE || ev.event == BD_EVENT_PLAYLIST ||
+                ev.event == BD_EVENT_PLAYLIST_STOP || ev.event == BD_EVENT_END_OF_TITLE ||
+                ev.event == BD_EVENT_SEEK || ev.event == BD_EVENT_STILL_TIME ||
+                ev.event == BD_EVENT_STILL || ev.event == BD_EVENT_PLAYITEM ||
+                ev.event == BD_EVENT_MENU || ev.event == BD_EVENT_POPUP || ev.event == 0xffff) {
+                if (ev.event == BD_EVENT_PLAYLIST || ev.event == BD_EVENT_SEEK) {
+                    base = ev.event == BD_EVENT_PLAYLIST ? bd_tell_time(bd) : (uint64_t)ev.param*2;
+                    anchor = monotonic90k();
+                }
+                uint8_t nav[40];
+                put32(nav, ev.event); put32(nav+4, title);
+                put32(nav+8, playlist); put32(nav+12, ev.param);
+                put64(nav+16, ev.event == 0xffff ? clock : bd_tell_time(bd));
+                put64(nav+24, duration);
+                put32(nav+32, chapters);
+                put32(nav+36, flags);
+                send_frame(NAV, nav, sizeof(nav));
+            }
+        } while (bd_get_event(bd, &ev));
+        if (read_error) fail("libbluray read failed");
+        const struct timespec interval = {0, 10000000};
+        nanosleep(&interval, NULL);
+    }
+    struct rusage usage;
+    if (!getrusage(RUSAGE_SELF, &usage)) {
+        uint8_t peak[8];
+        uint64_t rss = usage.ru_maxrss;
+#ifdef __linux__
+        rss *= 1024;
+#endif
+        put64(peak, rss);
+        send_frame(STATS, peak, sizeof(peak));
+    }
+    bd_close(bd);
+    return 0;
+}

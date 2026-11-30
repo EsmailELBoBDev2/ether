@@ -177,6 +177,7 @@ export interface FakeOptions {
   untrustedProxy?: boolean;
   /** Simulates ETHER_TRUSTED_PROXIES with these entries. */
   envTrustedProxies?: string[];
+  envMetadataKeys?: ("tmdb" | "tvdb")[];
 }
 
 function json(body: unknown, status = 200): Response {
@@ -704,13 +705,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const bundledTMDB =
     metadataMode !== "none" && metadataMode !== "tvdb" && !previewParams.has("catalogKey");
   function metadataSources(): MetadataSource[] {
-    const tmdbKeySource = state.config.catalog.tmdbKey
-      ? "owner"
-      : bundledTMDB
-        ? "built-in"
-        : "none";
+    const envTMDB = opts.envMetadataKeys?.includes("tmdb");
+    const envTVDB = opts.envMetadataKeys?.includes("tvdb");
+    const tmdbKeySource = envTMDB
+      ? "environment"
+      : state.config.catalog.tmdbKey
+        ? "owner"
+        : bundledTMDB
+          ? "built-in"
+          : "none";
     const tmdbEnabled = !state.config.catalog.tmdbDisabled;
-    const tvdbConfigured = Boolean(state.config.catalog.tvdbKey);
+    const tvdbConfigured = Boolean(envTVDB || state.config.catalog.tvdbKey);
     return [
       {
         id: "tmdb",
@@ -726,7 +731,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         name: "TheTVDB",
         configured: tvdbConfigured,
         enabled: tvdbConfigured,
-        keySource: tvdbConfigured ? "owner" : "none",
+        keySource: envTVDB ? "environment" : tvdbConfigured ? "owner" : "none",
         movies: true,
         shows: true,
       },

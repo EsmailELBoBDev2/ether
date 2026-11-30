@@ -148,7 +148,7 @@ export function MetadataCatalogue({
             <p className="mb-3 text-sm text-fg-muted">
               {t(
                 "Set by the {name} environment variable, which takes precedence over a key saved here.",
-                { name: "ETHER_TVDB_API_KEY" },
+                { name: provider.environment },
               )}
             </p>
           ) : bundled ? (

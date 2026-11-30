@@ -161,7 +161,7 @@ export function TmdbCatalogueSettings({
           <p className="text-sm text-fg-muted">
             {t(
               "Set by the {name} environment variable, which takes precedence over a key saved here.",
-              { name: "ETHER_TMDB_API_KEY" },
+              { name: builtinMetadataSources.tmdb.environment },
             )}
           </p>
         ) : bundled ? (

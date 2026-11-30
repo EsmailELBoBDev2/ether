@@ -997,6 +997,20 @@ type LLM struct {
 	BaseURL string `json:"baseUrl"`
 	APIKey  string `json:"apiKey"`
 	Model   string `json:"model"`
+	// OwnerConfigured records that the owner explicitly changed, disabled or
+	// cleared the language-model settings. Once true, environment defaults
+	// (ETHER_AI_BASE_URL, ETHER_AI_API_KEY, ETHER_AI_MODEL) are not applied,
+	// including across restarts and backup restores.
+	OwnerConfigured bool `json:"ownerConfigured,omitempty"`
+	// DefaultApplied records that the environment default AI provider was
+	// applied to this untouched instance. No environment URLs or keys are
+	// persisted; this flag lets backup restores distinguish an untouched
+	// instance using the built-in default from an older backup with AI off.
+	DefaultApplied bool `json:"defaultApplied,omitempty"`
+	// BuiltIn is true in admin API responses while the effective language model
+	// comes from the environment default rather than owner-saved settings. It
+	// is derived at response time and never persisted.
+	BuiltIn bool `json:"builtIn,omitempty"`
 	// Speech is an OpenAI-compatible transcription endpoint (Whisper).
 	// It is independent of Enabled: subtitle-from-audio uses it only when
 	// an owner turns that feature on and a viewer asks for the track.
@@ -1175,6 +1189,17 @@ func DataDirWarning(dataDir string) string {
 }
 
 func Open(dataDir string) (*Store, error) {
+	return openStore(dataDir, false)
+}
+
+// OpenAfterRestore opens settings just swapped in by a backup restore. Unlike
+// Open, it never applies environment AI defaults onto a restored backup whose
+// AI settings were off and predated DefaultApplied/OwnerConfigured.
+func OpenAfterRestore(dataDir string) (*Store, error) {
+	return openStore(dataDir, true)
+}
+
+func openStore(dataDir string, restored bool) (*Store, error) {
 	policy, locks, err := loadOperatorPolicy()
 	if err != nil {
 		return nil, err
@@ -1220,6 +1245,14 @@ func Open(dataDir string) (*Store, error) {
 			upgraded = true
 			slog.Info("config: settled quality profiles", "changes", notes)
 		}
+		if restored {
+			if !s.cfg.LLM.OwnerConfigured && !s.cfg.LLM.DefaultApplied && !s.cfg.LLM.HasOwnerChatSettings() {
+				s.cfg.LLM.OwnerConfigured = true
+				upgraded = true
+			}
+		} else if s.cfg.LLM.applyEnvDefaultOnce() {
+			upgraded = true
+		}
 		// Seal secrets written in plaintext (by hand, or by a release that
 		// predates sealing). Also rewrite a file that still names a server
 		// per app.
@@ -1232,6 +1265,9 @@ func Open(dataDir string) (*Store, error) {
 			}
 		}
 	case os.IsNotExist(err):
+		if !restored {
+			s.cfg.LLM.applyEnvDefaultOnce()
+		}
 		if err := s.saveCfg(s.cfg); err != nil {
 			return nil, err
 		}

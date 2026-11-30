@@ -664,8 +664,18 @@ func (h *Handler) handleTestSubSource(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) llmSettings(w http.ResponseWriter, r *http.Request) (config.LLM, bool) {
 	prev := h.deps.Config.Get().LLM
 	cfg := redactLLM(prev)
+	cfg.OwnerConfigured = false
+	cfg.DefaultApplied = false
+	cfg.BuiltIn = false
 	if !decodeTestBody(w, r, &cfg) {
 		return cfg, false
+	}
+	hasChatFields := strings.TrimSpace(cfg.Provider) != "" ||
+		strings.TrimSpace(cfg.BaseURL) != "" ||
+		strings.TrimSpace(cfg.APIKey) != "" ||
+		strings.TrimSpace(cfg.Model) != ""
+	if prev.UsingBuiltIn() && !hasChatFields {
+		return prev.Effective(), true
 	}
 	var perrs placeholderErrors
 	cfg = perrs.unredactLLM(cfg, prev)
@@ -673,6 +683,8 @@ func (h *Handler) llmSettings(w http.ResponseWriter, r *http.Request) (config.LL
 		writeSecretRequired(w, perrs)
 		return cfg, false
 	}
+	cfg.OwnerConfigured = true
+	cfg.BuiltIn = false
 	return cfg, true
 }
 

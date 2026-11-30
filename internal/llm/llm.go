@@ -59,13 +59,14 @@ func NewClient(opts ClientOptions) *Client {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	return &Client{cfg: opts.Config, http: opts.HTTPClient, log: opts.Logger}
+	return &Client{cfg: opts.Config.Effective(), http: opts.HTTPClient, log: opts.Logger}
 }
 
 // UpdateConfig swaps the LLM settings.
 func (c *Client) UpdateConfig(cfg config.LLM) {
+	eff := cfg.Effective()
 	c.mu.Lock()
-	c.cfg = cfg
+	c.cfg = eff
 	c.mu.Unlock()
 }
 

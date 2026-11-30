@@ -459,7 +459,11 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if snapshotErr != nil {
 		a.log.Warn("pre-upgrade companion files incomplete; database snapshot alone may not restore settings and credentials", "err", snapshotErr)
 	}
-	if a.cfg, err = config.Open(opts.DataDir); err != nil {
+	openConfig := config.Open
+	if a.restoreApplied() {
+		openConfig = config.OpenAfterRestore
+	}
+	if a.cfg, err = openConfig(opts.DataDir); err != nil {
 		return nil, startFail(startup.FailConfig, fmt.Errorf("config: %w", err))
 	}
 	config.SetDebridKindAllowedFunc(a.cfg.OperatorPolicy().AllowsDebridKind)
@@ -484,6 +488,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	warnInvalidEnvTrustedProxies(a.log)
 	warnInvalidEnvMetadataEndpoints(a.log)
 	a.logClientsDirStatus()
+	warnInvalidEnvAIDefault(a.log)
 	// ETHER_PORT sets the HTTP port before the UI is reachable, e.g. to run
 	// next to a Plex Media Server already using 32400 with host networking.
 	// It is saved, so plex.tv, LAN discovery and port mapping all agree.

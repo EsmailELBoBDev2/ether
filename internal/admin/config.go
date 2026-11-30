@@ -118,11 +118,16 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 		keepExtrasMigrated := c.Extras.DefaultOnMigrated
 		keepMigratedRules := c.Quality.MigratedRules
 		keepPosterGen := c.Posters.Generation
+		keepLLMOwnerConfigured := c.LLM.OwnerConfigured
+		keepLLMDefaultApplied := c.LLM.DefaultApplied
 		preserveQualityMigration(&next.Quality, c.Quality)
 		*c = next
 		c.Database = keepDatabase
 		c.SetupComplete = keepSetup
 		c.Extras.DefaultOnMigrated = keepExtrasMigrated || c.Extras.DefaultOnMigrated
+		c.LLM.OwnerConfigured = keepLLMOwnerConfigured || c.LLM.OwnerConfigured
+		c.LLM.DefaultApplied = keepLLMDefaultApplied || c.LLM.DefaultApplied
+		c.LLM.BuiltIn = false
 		if keepMigratedRules > c.Quality.MigratedRules {
 			c.Quality.MigratedRules = keepMigratedRules
 		}
@@ -304,10 +309,11 @@ func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	hasCache, hasPlexServers := false, false
+	hasCache, hasPlexServers, hasLLM := false, false, false
 	for field := range fields {
 		hasCache = hasCache || strings.EqualFold(field, "cache")
 		hasPlexServers = hasPlexServers || strings.EqualFold(field, "plexServers")
+		hasLLM = hasLLM || strings.EqualFold(field, "llm")
 	}
 	errs, err := h.saveConfig(func(prev config.Config) (config.Config, []FieldError, error) {
 		var candidate config.Config
@@ -323,6 +329,11 @@ func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			candidate.Plex.Claimed = prev.Plex.Claimed
 		}
 		candidate, errs := UnredactConfig(candidate, prev)
+		if !hasLLM && prev.LLM.UsingBuiltIn() {
+			candidate.LLM = prev.LLM
+		} else {
+			candidate.LLM = reconcileLLMWrite(prev.LLM, candidate.LLM, false)
+		}
 		candidate.Availability.ApplyMode()
 		// GET returns effective cache settings. An omitted cache policy
 		// preserves the node-local and shared policies at commit time.
@@ -481,6 +492,9 @@ func mergeConfigSection(prev config.Config, field string, body []byte) (config.C
 	if len(perrs) > 0 {
 		return config.Config{}, perrs, nil
 	}
+	if field == "llm" {
+		next.LLM = reconcileLLMWrite(prev.LLM, next.LLM, true)
+	}
 	if field == "availability" {
 		next.Availability.ApplyMode()
 	}
@@ -629,5 +643,55 @@ func mergeQualitySync(current, merged json.RawMessage) json.RawMessage {
 
 func effectiveRedacted(c config.Config) config.Config {
 	c.Cache = c.EffectiveCache()
-	return RedactConfig(c)
+	out := RedactConfig(c)
+	out.LLM.OwnerConfigured = false
+	out.LLM.DefaultApplied = false
+	out.LLM.BuiltIn = false
+	if c.LLM.UsingBuiltIn() {
+		out.LLM.Enabled = true
+		out.LLM.BuiltIn = true
+	}
+	return out
+}
+
+// reconcileLLMWrite keeps server-owned built-in AI state accurate across full
+// and section config writes. Echoing the built-in representation unchanged
+// (including while editing only speech-to-text) keeps the environment default
+// active; disabling, changing or clearing chat settings marks OwnerConfigured
+// permanently.
+func reconcileLLMWrite(prev, next config.LLM, llmSectionWrite bool) config.LLM {
+	next.BuiltIn = false
+	next.DefaultApplied = prev.DefaultApplied
+	next.OwnerConfigured = prev.OwnerConfigured
+
+	hasChatFields := strings.TrimSpace(next.Provider) != "" ||
+		strings.TrimSpace(next.BaseURL) != "" ||
+		strings.TrimSpace(next.APIKey) != "" ||
+		strings.TrimSpace(next.Model) != ""
+
+	if prev.UsingBuiltIn() {
+		if next.Enabled && !hasChatFields {
+			next.Enabled = false
+			return next
+		}
+		next.OwnerConfigured = true
+		return next
+	}
+
+	if next.Enabled || hasChatFields ||
+		next.Enabled != prev.Enabled ||
+		next.Provider != prev.Provider ||
+		next.BaseURL != prev.BaseURL ||
+		next.APIKey != prev.APIKey ||
+		next.Model != prev.Model {
+		next.OwnerConfigured = true
+	} else if llmSectionWrite {
+		speechChanged := next.SpeechBaseURL != prev.SpeechBaseURL ||
+			next.SpeechAPIKey != prev.SpeechAPIKey ||
+			next.SpeechModel != prev.SpeechModel
+		if !speechChanged {
+			next.OwnerConfigured = true
+		}
+	}
+	return next
 }

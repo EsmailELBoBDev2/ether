@@ -317,6 +317,10 @@ func syncDerived(c *Config) {
 	}
 	c.Catalog.ReleaseMode = c.Availability.ModeFor("movie")
 	c.Catalog.HomeReleaseOffsetDays = c.Availability.HomeReleaseOffsetDays
+	c.LLM.BuiltIn = false
+	if c.LLM.HasOwnerChatSettings() {
+		c.LLM.OwnerConfigured = true
+	}
 }
 
 func fromDoc(doc map[string]any) (Config, error) {

@@ -78,6 +78,9 @@ func supportSecrets(cfg config.Config) []string {
 	if v := tvdb.EnvKey(); v != "" {
 		out = append(out, v)
 	}
+	if v, err := config.EnvAIAPIKey(); err == nil && v != "" {
+		out = append(out, v)
+	}
 	return out
 }
 

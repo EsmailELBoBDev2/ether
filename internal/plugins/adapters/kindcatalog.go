@@ -63,6 +63,7 @@ type KindCatalogDeps struct {
 
 type liveSearchCall struct {
 	done    chan struct{}
+	running chan struct{}
 	items   []core.KindItem
 	ok      bool // the plugin answered (possibly with no items)
 	started time.Time
@@ -2125,6 +2126,8 @@ func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRec
 	sfKey := rec.PluginID + "\x00" + rec.KindKey + "\x00" + strings.ToLower(strings.TrimSpace(query))
 	aiSearch := !c.customLiveTimeout && c.mgr != nil && c.mgr.AISearchGranted(ctx, rec.PluginID)
 	viewerID := core.CatalogViewerID(ctx)
+	pending := core.SearchPendingFrom(ctx)
+	detached := pending != nil || core.LocalResponse(ctx)
 
 	c.liveMu.Lock()
 	if m, ok := c.liveMemo[sfKey]; ok {
@@ -2136,19 +2139,30 @@ func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRec
 	}
 	call, inflight := c.liveCalls[sfKey]
 	if !inflight {
-		bgWait := liveSearchBackgroundWait
-		if aiSearch {
-			bgWait = plugins.AISearchRouteDeadline
-		}
-		callCtx, cancel := context.WithTimeout(c.syncCtx, bgWait)
-		call = &liveSearchCall{done: make(chan struct{}), started: time.Now(), ctx: callCtx, cancel: cancel}
-		c.liveCalls[sfKey] = call
 		sem := c.liveSems[rec.PluginID]
 		if sem == nil {
 			sem = make(chan struct{}, maxLiveSearchPerPlugin)
 			c.liveSems[rec.PluginID] = sem
 		}
-		go c.execLiveSearch(sfKey, sem, rec, query, limit, viewerID, call)
+		if detached {
+			select {
+			case sem <- struct{}{}:
+			default:
+				c.liveMu.Unlock()
+				return nil
+			}
+		}
+		bgWait := liveSearchBackgroundWait
+		if aiSearch {
+			bgWait = plugins.AISearchRouteDeadline
+		}
+		callCtx, cancel := context.WithTimeout(c.syncCtx, bgWait)
+		call = &liveSearchCall{done: make(chan struct{}), running: make(chan struct{}), started: time.Now(), ctx: callCtx, cancel: cancel}
+		c.liveCalls[sfKey] = call
+		if detached {
+			close(call.running)
+		}
+		go c.execLiveSearch(sfKey, sem, rec, query, limit, viewerID, call, detached)
 	}
 	if superseded == nil {
 		call.pinned = true
@@ -2163,13 +2177,17 @@ func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRec
 	// A search that must not wait (core.WithSearchPending) answers from the
 	// local store; the call finishes in the background, stores what it found
 	// and memoizes it, so asking again returns it at once.
-	if pending := core.SearchPendingFrom(ctx); pending != nil {
+	if detached {
 		select {
 		case <-call.done:
 			return call.items
 		default:
-			if time.Since(call.started) < liveSearchPendingWindow {
-				pending.Mark()
+			select {
+			case <-call.running:
+				if time.Since(call.started) < liveSearchPendingWindow {
+					pending.Mark()
+				}
+			default:
 			}
 			return nil
 		}
@@ -2223,7 +2241,7 @@ func (c *KindCatalog) releaseLiveSearchWant(sfKey string, call *liveSearchCall, 
 	}
 }
 
-func (c *KindCatalog) execLiveSearch(sfKey string, sem chan struct{}, rec pluginitems.KindRecord, query string, limit int, viewerID int64, call *liveSearchCall) {
+func (c *KindCatalog) execLiveSearch(sfKey string, sem chan struct{}, rec pluginitems.KindRecord, query string, limit int, viewerID int64, call *liveSearchCall, admitted bool) {
 	defer func() {
 		close(call.done)
 		c.liveMu.Lock()
@@ -2248,12 +2266,15 @@ func (c *KindCatalog) execLiveSearch(sfKey string, sem chan struct{}, rec plugin
 		bgCtx = plugins.WithViewer(bgCtx, viewerID)
 	}
 
-	select {
-	case sem <- struct{}{}:
-		defer func() { <-sem }()
-	case <-bgCtx.Done():
-		return
+	if !admitted {
+		select {
+		case sem <- struct{}{}:
+			close(call.running)
+		case <-bgCtx.Done():
+			return
+		}
 	}
+	defer func() { <-sem }()
 
 	body, err := json.Marshal(core.KindBrowseRequest{Query: query, Limit: limit})
 	if err != nil {

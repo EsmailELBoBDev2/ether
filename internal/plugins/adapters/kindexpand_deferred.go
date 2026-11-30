@@ -118,7 +118,9 @@ func (c *KindCatalog) expandNamedContainer(ctx context.Context, rec pluginitems.
 		return items, 0, nil
 	}
 	named := *hit
-	c.expandContainer(ctx, rec, lib, named, true)
+	if !core.IsShortSearch(query) {
+		c.expandContainer(ctx, rec, lib, named, true)
+	}
 	page, err := c.items.Children(ctx, named.Ref, "", 200)
 	if err != nil || len(page.Items) == 0 {
 		return items, 0, nil

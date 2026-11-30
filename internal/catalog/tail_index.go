@@ -318,6 +318,7 @@ type tailState struct {
 	enabled  atomic.Bool // RunTail runs on this node
 	dir      string
 	free     func(string) (int64, error)
+	loadOnce sync.Once
 
 	mu      sync.Mutex
 	builtAt time.Time

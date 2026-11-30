@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func waitSearchIndex(t *testing.T, c *Catalog, ctx context.Context) {
@@ -339,5 +341,23 @@ func TestSearchFranchiseNameFindsItsFilms(t *testing.T) {
 	}
 	if got := searchTitles(t, c, ctx, "solo saga"); len(got) != 0 {
 		t.Errorf("Search(solo saga) = %v, a one-film collection is not a franchise", got)
+	}
+}
+
+func TestPrepareSearchPublishesLocalAndTailIndexes(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	if _, err := writeTailFile(dir, testTail(t), 1); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(store.OpenTest(t), nil, config.Catalog{}, nil, WithTailIndex(dir, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PrepareSearch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c.searchIx.ix.Load() == nil || !c.TailStatus().Ready {
+		t.Fatal("search indexes were not published before startup returned")
 	}
 }

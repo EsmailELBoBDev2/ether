@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"math"
 	"math/bits"
 	"slices"
@@ -141,6 +142,32 @@ type searchIndexState struct {
 // the first search does not wait for it.
 func (c *Catalog) WarmSearch(ctx context.Context) {
 	_ = c.searchIndex(ctx, false)
+}
+
+// PrepareSearch loads the on-disk tail and publishes the local title index
+// before the public listener begins serving search.
+func (c *Catalog) PrepareSearch(ctx context.Context) error {
+	if c.tail.dir != "" {
+		c.tail.loadOnce.Do(c.loadNewestTail)
+	}
+	if c.searchIndex(ctx, false) != nil {
+		return ctx.Err()
+	}
+	st := &c.searchIx
+	st.mu.Lock()
+	done := st.building
+	st.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if st.ix.Load() == nil {
+		return errors.New("catalogue title search index unavailable")
+	}
+	return ctx.Err()
 }
 
 // searchIndex returns the current index, starting a background rebuild when

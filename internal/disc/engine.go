@@ -60,6 +60,8 @@ type Disc struct {
 // is relative to the selected segment. For Blu-ray, zero is the start of
 // the playlist timeline, with play items summed in order.
 type PlaybackTarget struct {
+	// Menu requests a background plan without claiming the device playhead.
+	Menu         bool
 	DVD          *DVDTarget
 	Playlist     *int
 	StartSeconds float64

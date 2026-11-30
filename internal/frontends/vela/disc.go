@@ -111,9 +111,9 @@ func (i *instance) bindDiscPlayback(r *http.Request, viewer *frontend.Viewer, sc
 		if !ok {
 			return nil, disc.ErrInvalid
 		}
-		menu := target.DVD != nil && target.DVD.Menu
+		menu := target.Menu || (target.DVD != nil && target.DVD.Menu)
 		start := intent
-		start.Position, start.ExactVersion, start.ViewerPlay = pos, false, !menu
+		start.Position, start.ExactVersion, start.ViewerPlay, start.Queued = pos, false, !menu, menu
 		if menu {
 			stop(menuID)
 			menuID = ""

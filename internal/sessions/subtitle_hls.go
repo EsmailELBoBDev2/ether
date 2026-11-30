@@ -124,9 +124,14 @@ func clientRendersASS(caps core.ClientCaps) bool {
 		return false
 	}
 	for _, p := range caps.Profiles.Subtitles {
-		format := strings.ToLower(p.Format)
-		if (format == "ass" || format == "ssa") && strings.EqualFold(p.Method, "embed") {
-			return true
+		if !strings.EqualFold(p.Method, "embed") {
+			continue
+		}
+		for _, format := range strings.Split(p.Format, ",") {
+			switch strings.ToLower(strings.TrimSpace(format)) {
+			case "ass", "ssa":
+				return true
+			}
 		}
 	}
 	return false

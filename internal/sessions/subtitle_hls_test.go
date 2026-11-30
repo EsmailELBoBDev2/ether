@@ -109,6 +109,12 @@ func TestHLSTextTracksLeaveASSToClientsThatRenderIt(t *testing.T) {
 	if got := hlsTextTracks("jellyfin", embed, info); !slices.Equal(got, []int{3}) {
 		t.Errorf("ASS Embed client: tracks %v, want only the SubRip track", got)
 	}
+	embed.Profiles.Subtitles = []core.ClientSubtitleProfile{
+		{Format: " ASS, SSA ", Method: "Embed"}, {Format: "vtt", Method: "Hls"},
+	}
+	if got := hlsTextTracks("jellyfin", embed, info); !slices.Equal(got, []int{3}) {
+		t.Errorf("combined ASS/SSA Embed profile: tracks %v, want only the SubRip track", got)
+	}
 	// PlaybackInfo offers text sidecars only as WebVTT, so an External ASS
 	// profile never gets the ASS file. Its ASS tracks are renditions like
 	// any other text (TestPlaybackInfoExternalASSClientGetsHLSRenditions).

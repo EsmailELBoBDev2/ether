@@ -1891,6 +1891,18 @@ func (c *KindCatalog) Search(ctx context.Context, lib core.Library, query string
 	var namedKey core.RatingKey
 	var discography map[core.RatingKey]bool
 	if rec.Decl.Browse.LiveSearch && c.mgr != nil && c.IsPluginLibraryActive(ctx, lib) {
+		if core.WantsSearchOffers(ctx) && !core.IsShortSearch(query) {
+			core.CollectSearchOffer(ctx, core.SearchOffer{
+				ID: "plugin:" + string(lib.Key), Kind: "plugin", Label: "More from " + lib.Name,
+				Find: func(work context.Context) ([]core.Title, error) {
+					items := c.runLiveSearch(work, rec, query, frontend.TypeAheadMaxCards)
+					items = slices.DeleteFunc(slices.Clone(items), func(it core.KindItem) bool {
+						return len(searchLevels) > 0 && !slices.Contains(searchLevels, it.Level)
+					})
+					return c.projectSearchHits(work, rec, lib, query, q, items, 0, nil)
+				},
+			})
+		}
 		liveItems := c.runLiveSearch(ctx, rec, query, limit)
 		if len(liveItems) > 0 {
 			if len(facets) > 0 || sq.TabPolicy != nil {
@@ -1920,6 +1932,11 @@ func (c *KindCatalog) Search(ctx context.Context, lib core.Library, query string
 		// search itself happened to store: the same expansion its page runs.
 		combined, namedKey, discography = c.expandNamedContainer(ctx, rec, lib, query, combined)
 	}
+	return c.projectSearchHits(ctx, rec, lib, query, q, combined, namedKey, discography)
+}
+
+func (c *KindCatalog) projectSearchHits(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, query string, q frontend.ItemQuery, combined []core.KindItem, namedKey core.RatingKey, discography map[core.RatingKey]bool) ([]core.Title, error) {
+	visCtx := core.WithExplicitSearch(ctx)
 	refs := make([]core.ItemRef, len(combined))
 	for i, it := range combined {
 		refs[i] = it.Ref
@@ -2117,6 +2134,9 @@ func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRec
 		return nil
 	}
 	superseded := core.SearchSuperseded(ctx)
+	if superseded == nil && core.SearchOfferWork(ctx) {
+		superseded = ctx.Done()
+	}
 	select {
 	case <-superseded:
 		// The viewer already typed on: start nothing for this query.
@@ -2194,6 +2214,9 @@ func (c *KindCatalog) runLiveSearch(ctx context.Context, rec pluginitems.KindRec
 	}
 
 	budget := c.liveSearchTimeout
+	if core.SearchOfferWork(ctx) {
+		budget = liveSearchBackgroundWait
+	}
 	if aiSearch {
 		budget = plugins.MaxAISearchTimeout
 	}

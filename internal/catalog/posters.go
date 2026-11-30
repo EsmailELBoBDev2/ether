@@ -115,6 +115,7 @@ func (c *Catalog) PosterLookups() int64 { return c.posters.lookups.Load() }
 // empty path; frontends render Ether's generated poster for them. It never
 // reorders titles and never writes rows.
 func (c *Catalog) FillPosters(ctx context.Context, titles []core.Title, unknown func(*core.Title) bool, wait time.Duration) {
+	defer core.MeasureSearch(ctx, "poster_lookup")()
 	now := c.now()
 	canFetch := !core.SearchLocalOnly(ctx) && c.TMDBConfigured()
 	var pending []int

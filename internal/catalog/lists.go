@@ -201,6 +201,7 @@ func (c *Catalog) SearchAll(ctx context.Context, query string, types []core.Medi
 }
 
 func (c *Catalog) searchWithOpts(ctx context.Context, query string, types []core.MediaType, limit int, unfiltered bool) ([]core.Title, error) {
+	defer core.MeasureSearch(ctx, "catalog")()
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return []core.Title{}, nil
@@ -269,6 +270,8 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		windowFacts = c.policyFacts(c.visibilityFor(ctx))
 	}
 	finish := func(items []core.Title) ([]core.Title, error) {
+		defer core.MeasureSearch(ctx, "catalog_finish")()
+		doneVisibility := core.MeasureSearch(ctx, "catalog_policy")
 		if !unfiltered {
 			var remote []core.Title
 			for _, item := range items {
@@ -293,6 +296,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			}
 			items = filtered
 		}
+		doneVisibility()
 		if year != 0 {
 			var matching []core.Title
 			for _, t := range items {
@@ -381,7 +385,10 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 				at = append(at, i)
 			}
 		}
-		if err := c.ProjectEpisodeTitles(ctx, stored); err != nil {
+		doneProjection := core.MeasureSearch(ctx, "episode_order")
+		err := c.ProjectEpisodeTitles(ctx, stored)
+		doneProjection()
+		if err != nil {
 			return nil, err
 		}
 		for j, i := range at {
@@ -453,7 +460,9 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	}
 	deferredLocal = year == 0 && !wantSeason && !wantEpisode && (unfiltered || (c.visibilityFor(ctx).Passive() && c.config().ReleaseMode != config.ModeDigital))
 	if ix != nil && (wantMovie || wantTV) {
+		doneLexicon := core.MeasureSearch(ctx, "title_lexicon")
 		keys, scores := c.searchKeys(ix, sq, wantMovie, wantTV, max(limit*3, 30))
+		doneLexicon()
 		// The window is three pages: read its rows with only the facts the
 		// visibility rules and the release gate decide by (none when they
 		// decide by nothing). Only the page that survives is read in full,
@@ -537,7 +546,9 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	tailKeys := map[core.RatingKey]bool{}
 	tailAnswered := false
 	if wantMovie || wantTV {
+		doneTail := core.MeasureSearch(ctx, "tail_lexicon")
 		hits, scores := c.searchTail(sq, wantMovie, wantTV, max(limit*3, 30))
+		doneTail()
 		tail := make([]core.Title, 0, len(hits))
 		for _, e := range hits {
 			t := e.Title
@@ -572,7 +583,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	}
 	// A one- or two-letter prefix answers from the mirror's indexes only:
 	// asking TMDB on every keystroke is work the next one throws away.
-	if (!wantMovie && !wantTV) || core.IsShortSearch(query) || core.SearchLocalOnly(ctx) {
+	if (!wantMovie && !wantTV) || core.IsShortSearch(query) || (core.SearchLocalOnly(ctx) && !core.WantsSearchOffers(ctx)) {
 		return localAnswer()
 	}
 	tmdbReady := c.TMDBConfigured()
@@ -633,6 +644,31 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			}
 		}
 		return remote, nil
+	}
+	if core.SearchLocalOnly(ctx) {
+		if tmdbReady {
+			core.CollectSearchOffer(ctx, core.SearchOffer{
+				ID: "metadata:tmdb", Kind: "metadata", Label: "More from TMDB",
+				Find: func(work context.Context) ([]core.Title, error) {
+					titles, err := fetchTMDB(work)
+					if err != nil {
+						return nil, err
+					}
+					c.rememberListSummaries(titles)
+					return c.FilterVisibility(work, titles), nil
+				},
+			})
+		}
+		for _, source := range sources {
+			core.CollectSearchOffer(ctx, core.SearchOffer{
+				ID: "metadata:" + string(source.ID()), Kind: "metadata", Label: "More from the catalogue",
+				Find: func(work context.Context) ([]core.Title, error) {
+					hits := c.searchSourceRows(work, []core.MetadataSource{source}, core.MetadataSearch{Title: query, Year: year, Language: language}, wantMovie, wantTV, 12)
+					return c.FilterVisibility(work, hits), work.Err()
+				},
+			})
+		}
+		return localAnswer()
 	}
 	fetch := func(ctx context.Context) (any, error) {
 		remote, err := fetchTMDB(ctx)
@@ -754,6 +790,7 @@ func sortTitlesForSearch(items []core.Title) {
 // the most popular titles whose name holds query. Without the title index
 // (walk) a dense movie and show term is read from the popularity index.
 func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, n int, unfiltered, walk, deferFacts, partial bool, keys []core.RatingKey, bounded bool) ([]core.Title, error) {
+	defer core.MeasureSearch(ctx, "child_sql")()
 	if bounded && len(keys) == 0 {
 		return nil, nil
 	}

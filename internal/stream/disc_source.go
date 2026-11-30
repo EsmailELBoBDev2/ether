@@ -26,14 +26,28 @@ type discImage struct {
 }
 
 func (s *source) DiscMenus() iso.Menus {
-	if s.plan.disc == nil {
+	d := s.plan.disc
+	if d == nil && s.plan.restored {
+		d = s.rel.discRecovery.Load()
+	}
+	if d == nil {
 		return iso.Menus{}
 	}
-	return s.plan.disc.an.Menus
+	return d.an.Menus
 }
 
-func (s *source) OpenDisc(ctx context.Context) (core.DiscMedia, error) {
+func (s *source) OpenDisc(ctx, lifetime context.Context) (core.DiscMedia, error) {
 	d := s.plan.disc
+	if d == nil && s.plan.restored {
+		ext := strings.ToLower(path.Ext(s.plan.name))
+		if isISOName(s.plan.member) || ext == ".vob" || ext == ".m2ts" {
+			var err error
+			d, err = s.recoverDisc(ctx)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	if d == nil || d.an.Menus.Format == "" {
 		return nil, discapi.ErrUnsupported
 	}
@@ -41,15 +55,39 @@ func (s *source) OpenDisc(ctx context.Context) (core.DiscMedia, error) {
 	defer s.mu.Unlock()
 	s.e.mu.Lock()
 	defer s.e.mu.Unlock()
-	if s.closed || s.e.closed || ctx.Err() != nil {
+	if s.closed || s.e.closed || ctx.Err() != nil || lifetime.Err() != nil {
 		return nil, core.ErrNotAvailable
 	}
 	s.rel.refs++
-	image := &discImage{ctx: ctx, e: s.e, rel: s.rel, d: d, releaseID: s.releaseID, files: make(map[string]iso.File, len(d.an.Files))}
+	image := &discImage{ctx: lifetime, e: s.e, rel: s.rel, d: d, releaseID: s.releaseID, files: make(map[string]iso.File, len(d.an.Files))}
 	for _, file := range d.an.Files {
 		image.files[strings.ToUpper(file.Path)] = file
 	}
 	return image, nil
+}
+
+// A legacy vault record can store only the main feature layout. Rebuild
+// disc metadata on an explicit menu start and keep normal playback's plan.
+func (s *source) recoverDisc(ctx context.Context) (*disc, error) {
+	r := s.rel
+	select {
+	case r.planGate <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-r.planGate }()
+	if d := r.discRecovery.Load(); d != nil {
+		return d, nil
+	}
+	b := builder{e: s.e, rel: r, prio: core.PriorityLive, fo: fetchOpts{cacheID: s.releaseID}}
+	p, err := b.build(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if p.disc != nil {
+		r.discRecovery.Store(p.disc)
+	}
+	return p.disc, nil
 }
 
 func (d *discImage) Close() error {

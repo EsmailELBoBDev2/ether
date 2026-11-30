@@ -30,17 +30,20 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 		if !ok {
 			return disc.ErrUnsupported
 		}
-		if m, ok := ps.Source.(interface{ DiscMenus() iso.Menus }); ok {
-			format = m.DiscMenus().Engine(start)
-		}
-		if format == "" {
-			return disc.ErrUnsupported
-		}
 		var err error
-		media, err = src.OpenDisc(lifetime)
+		media, err = src.OpenDisc(ctx, lifetime)
 		if err != nil {
 			return err
 		}
+		if m, ok := ps.Source.(interface{ DiscMenus() iso.Menus }); ok {
+			format = m.DiscMenus().Engine(start)
+		}
+		b.rememberDiscTitle(req.Viewer.ID, req.Item, ps.Source)
+		if format == "" {
+			_ = media.Close()
+			return disc.ErrUnsupported
+		}
+
 		return errDiscSourceCaptured
 	}
 	_, err := b.plan(context.WithValue(ctx, discOpenKey{}, capture), req, false)

@@ -47,9 +47,9 @@ func (s *sharedSource) DiscMenus() iso.Menus {
 	return iso.Menus{}
 }
 
-func (s *sharedSource) OpenDisc(ctx context.Context) (core.DiscMedia, error) {
+func (s *sharedSource) OpenDisc(ctx, lifetime context.Context) (core.DiscMedia, error) {
 	if src, ok := s.inner.(core.DiscMediaSource); ok {
-		return src.OpenDisc(ctx)
+		return src.OpenDisc(ctx, lifetime)
 	}
 	return nil, disc.ErrUnsupported
 }

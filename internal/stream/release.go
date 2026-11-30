@@ -41,9 +41,10 @@ type release struct {
 	// checks and PAR2 lookups of the same release read them.
 	infoMu sync.RWMutex
 
-	planGate chan struct{}
-	plan     *plan
-	planErr  error // permanent rejection, cached
+	discRecovery atomic.Pointer[disc] // analysed layout recovered from a legacy vault plan
+	planGate     chan struct{}
+	plan         *plan
+	planErr      error // permanent rejection, cached
 
 	// namedMu serialises NameFiles; named is its result, kept so a later
 	// fetch of the same pack never probes its articles again.

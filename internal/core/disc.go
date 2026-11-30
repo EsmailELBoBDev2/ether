@@ -15,5 +15,5 @@ type DiscMedia interface {
 }
 
 type DiscMediaSource interface {
-	OpenDisc(context.Context) (DiscMedia, error)
+	OpenDisc(operation, lifetime context.Context) (DiscMedia, error)
 }

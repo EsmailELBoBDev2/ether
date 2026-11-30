@@ -171,7 +171,7 @@ export function TmdbCatalogueSettings({
           <p className="text-sm text-fg-muted">{t("Built in")}</p>
         ) : null}
         {customEndpoint ? (
-          <p className="break-all text-xs text-fg-muted">
+          <p className="[overflow-wrap:anywhere] text-xs text-fg-muted">
             {t("Using custom endpoint ({variable}): {url}", {
               variable: customEndpoint.variable,
               url: customEndpoint.url,

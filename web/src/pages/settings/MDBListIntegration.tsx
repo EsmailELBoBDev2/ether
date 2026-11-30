@@ -23,7 +23,7 @@ export function MDBListSettings({
       footer={footer ?? undefined}
     >
       {customEndpoint ? (
-        <p className="break-all px-5 py-3 text-xs text-fg-muted">
+        <p className="[overflow-wrap:anywhere] px-5 py-3 text-xs text-fg-muted">
           {t("Using custom endpoint ({variable}): {url}", {
             variable: customEndpoint.variable,
             url: customEndpoint.url,

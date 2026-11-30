@@ -274,7 +274,7 @@ export function RatingSources({
           }
         >
           {mdblistEndpoint ? (
-            <p className="break-all px-5 pt-3 text-xs text-fg-muted">
+            <p className="[overflow-wrap:anywhere] px-5 pt-3 text-xs text-fg-muted">
               {t("MDBList uses a custom endpoint ({variable}): {url}", {
                 variable: mdblistEndpoint.variable,
                 url: mdblistEndpoint.url,

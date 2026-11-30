@@ -1263,7 +1263,7 @@ function ServiceOverview({
               {t("Add catalogue source")}
             </Button>
             {metadataEndpoints?.cinemeta ? (
-              <p className="break-all text-xs text-fg-muted">
+              <p className="[overflow-wrap:anywhere] text-xs text-fg-muted">
                 {t("Cinemeta uses a custom endpoint ({variable}): {url}", {
                   variable: metadataEndpoints.cinemeta.variable,
                   url: metadataEndpoints.cinemeta.url,
@@ -1429,7 +1429,7 @@ function ServiceOverview({
           configureLabel={on("mdblist") ? t("Manage MDBList") : t("Set up MDBList")}
           details={
             metadataEndpoints?.mdblist ? (
-              <p className="break-all text-xs text-fg-muted">
+              <p className="[overflow-wrap:anywhere] text-xs text-fg-muted">
                 {t("Using custom endpoint ({variable}): {url}", {
                   variable: metadataEndpoints.mdblist.variable,
                   url: metadataEndpoints.mdblist.url,
@@ -1475,7 +1475,7 @@ function ServiceOverview({
             })}
             details={
               metadataEndpoints?.mdblist ? (
-                <p className="break-all text-xs text-fg-muted">
+                <p className="[overflow-wrap:anywhere] text-xs text-fg-muted">
                   {t("MDBList uses a custom endpoint ({variable}): {url}", {
                     variable: metadataEndpoints.mdblist.variable,
                     url: metadataEndpoints.mdblist.url,

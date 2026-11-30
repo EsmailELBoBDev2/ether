@@ -4280,8 +4280,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
             status: {
               webPlayerReady:
                 descriptor.id === "vela"
-                  ? opts.velaInstalled === true
-                  : descriptor.id === "jellyfin",
+                  ? velaStatus.installed
+                  : descriptor.id === "jellyfin"
+                    ? clientsStatus().jellyfinWeb.ready
+                    : false,
               addresses: enabled && port ? [`127.0.0.1:${port}`] : [],
               connectUrls: enabled ? mockConnectUrls(descriptor.id, port) : [],
               ...(observed.length ? { observedAddresses: observed } : {}),
@@ -4330,7 +4332,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const observed = mockObservedAddresses(id ?? "", enabled);
         const published = mockPublishedAddresses(id ?? "");
         return json({
-          webPlayerReady: id === "vela" ? opts.velaInstalled === true : id === "jellyfin",
+          webPlayerReady: id === "vela" ? velaStatus.installed : id === "jellyfin" ? clientsStatus().jellyfinWeb.ready : false,
           addresses: enabled && port ? [`127.0.0.1:${port}`] : [],
           connectUrls: enabled ? mockConnectUrls(id ?? "", port) : [],
           ...(observed.length ? { observedAddresses: observed } : {}),

@@ -103,7 +103,7 @@ export function MetadataCatalogue({
   }
 
   const endpointNote = customEndpoint ? (
-    <p className="break-all text-xs text-fg-muted">
+    <p className="[overflow-wrap:anywhere] text-xs text-fg-muted">
       {t("Using custom endpoint ({variable}): {url}", {
         variable: customEndpoint.variable,
         url: customEndpoint.url,

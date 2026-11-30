@@ -21,11 +21,21 @@ func TestSiloRowVisibilityRoundTrip(t *testing.T) {
 	a := setupTestApp(t, true)
 	ctx := t.Context()
 	viewer, other := &core.User{ID: 701}, &core.User{ID: 702}
-	title := core.Title{Key: core.MovieKey(1), Type: core.TypeMovie, Title: "A movie"}
+	// The automatic Recently Added shelf needs at least three titles with
+	// enough votes to pass feed curation before visibility can be tested.
+	titles := []core.Title{
+		{Key: core.MovieKey(1), Type: core.TypeMovie, Title: "First movie", VoteCount: 100},
+		{Key: core.MovieKey(2), Type: core.TypeMovie, Title: "Second movie", VoteCount: 100},
+		{Key: core.MovieKey(3), Type: core.TypeMovie, Title: "Third movie", VoteCount: 100},
+	}
+	entries := make([]frontend.RowEntry, 0, len(titles))
+	for n := range titles {
+		entries = append(entries, frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: &titles[n]})
+	}
 	sit := core.HomeSituation{Now: time.Now(), Device: core.DeviceDesktop, LibraryID: 1}
 	neutral := func(id string) []frontend.Row {
 		return []frontend.Row{{ID: id, Title: "Recently Added", Kind: "recently-added", Purpose: frontend.RowRecentlyAdded,
-			Entries: []frontend.RowEntry{{Kind: frontend.RowEntryTitle, Title: &title}}}}
+			Entries: entries}}
 	}
 	readRows := func(ctx context.Context, req frontend.RowRequest) ([]frontend.Row, error) {
 		return experience.LayoutRows(ctx, a.personalize, nil, req, sit, neutral("library.recent.1"))
@@ -116,7 +126,7 @@ func TestSiloRowVisibilityRoundTrip(t *testing.T) {
 		}
 		// Plex's native hubs use a different producer ID for this shelf.
 		hubs, err := a.personalize.FinalizeHome(ctx, user, core.HubContext{Now: sit.Now}, section,
-			[]core.Hub{{ID: "movie.recentlyadded.1", Title: "Recently Added", Items: []core.Title{title}}})
+			[]core.Hub{{ID: "movie.recentlyadded.1", Title: "Recently Added", Items: titles}})
 		if err != nil || (len(hubs) == 1) != want {
 			t.Fatalf("Plex %s visibility = %+v, want %v: %v", section, hubs, want, err)
 		}

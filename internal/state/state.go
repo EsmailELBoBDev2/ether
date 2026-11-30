@@ -1158,11 +1158,25 @@ func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core
 		pendingKeys = s.pending.userKeys(userID)
 		pending = s.pending.snapshot(userID, pendingKeys)
 	}
+	// resumable keeps a stored video position only when today's save rules
+	// would keep it: at or past the owner's threshold, or (without one) past
+	// a minute or at the started point (5% of a known length). Rows saved
+	// before those rules still hold offsets of a few seconds; they are
+	// filtered here, before LIMIT, so they never push a real resume point
+	// off the page. A row with reading progress is judged by its fraction.
+	resumable := `(view_offset_ns>60000000000 OR (duration_ns>0 AND view_offset_ns*20>=duration_ns))`
+	args := []any{userID}
+	if after := s.ResumeAfter(); after > 0 {
+		resumable = `view_offset_ns>=?`
+		args = append(args, int64(after))
+	}
+	args = append(args, limit+len(pending))
 	rows, err := s.db.QueryContext(ctx, `SELECT rating_key, view_offset_ns, duration_ns, view_count, last_viewed_at, user_rating, updated_at,
 		reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at
 		FROM state_watch
-		WHERE user_id=? AND (view_offset_ns>0 OR (reading_locator<>'' AND reading_fraction>0 AND reading_fraction<0.98))
-		ORDER BY last_viewed_at DESC, updated_at DESC LIMIT ?`, userID, limit+len(pending))
+		WHERE user_id=? AND ((view_offset_ns>0 AND (`+resumable+` OR (reading_locator<>'' AND reading_fraction>0)))
+			OR (reading_locator<>'' AND reading_fraction>0 AND reading_fraction<0.98))
+		ORDER BY last_viewed_at DESC, updated_at DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -3359,9 +3359,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
       return json(velaStatus);
     }
     if (p === "/vela/notes" && method === "POST") {
-      const version = (body as { version?: string } | null)?.version ?? "";
-      if (version !== velaStatus.installedVersion && version !== velaStatus.availableVersion)
+      const version = (body as { version?: string } | null)?.version?.trim().replace(/^v/, "");
+      if (
+        !version ||
+        (version !== velaStatus.installedVersion && version !== velaStatus.availableVersion)
+      )
         return err(404, "release_not_found", "Release notes not found for this version.");
+      const available = version === velaStatus.availableVersion;
       return json({
         version,
         markdown: [
@@ -3369,8 +3373,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
           "",
           "### Playback",
           "",
-          "- Faster startup when resuming a partially watched episode.",
-          "- Fixed a stall when switching audio tracks mid-stream.",
+          available
+            ? "- Faster startup when resuming a partially watched episode."
+            : "- Resume from where you left off in Continue Watching.",
           "",
           "### Interface",
           "",
@@ -3378,7 +3383,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           "- Search now matches titles with accents.",
         ].join("\n"),
         notesUrl: `https://github.com/braedonsaunders/vela/releases/tag/v${version}`,
-        published: "2026-11-01T12:00:00Z",
+        published: available ? "2026-11-01T12:00:00Z" : "2026-10-25T12:00:00Z",
       });
     }
     const vs = velaSkins.handle(method, p, body);

@@ -207,6 +207,18 @@ provider API key.
 2. Under **Sources › Debrid**, add your debrid account with its API key and use
    **Test** to check it. Lower priority numbers are tried first.
 
+The list of services comes from the server, so it always matches the build
+you run. **Debridge** (a debrid aggregator that serves your own underlying
+debrid accounts from one endpoint) also asks for a **Service address**: the
+base URL of your Debridge service, with your token as the API key. In
+`config.json` that is the `baseUrl` field of a `debrid.providers` entry; it
+is required for `kind: "debridge"` and ignored by other services. When a
+provider cannot say whether a torrent is cached (a degraded or transient
+answer), Ether treats that as *unknown* — the release is skipped for now,
+never marked as uncached — and a provider that gives a cache answer a
+lifetime (`ttl_seconds`) bounds how long Ether remembers it; `0` means the
+answer is used once and not remembered at all.
+
 Without an enabled debrid account, torrent results are ignored. Ether streams
 the file over HTTPS from your debrid service; it never joins a torrent swarm and
 never downloads a whole file.

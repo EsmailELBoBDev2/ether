@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
+	"github.com/braedonsaunders/ether/internal/releasehealth"
 )
 
 // PluginNZBStore is Ether's shared indexer and vault path.
@@ -59,7 +60,7 @@ func (r *KindResolver) openSavedKindSource(ctx context.Context, rec pluginitems.
 	openCtx, cancel := withHardTimeout(newznab.WithVaultedPluginNZB(ctx), r.candidateOpenTimeout)
 	defer cancel()
 	media, err := r.openSingleSource(openCtx, rec, lib, item, partIdx, src, false, nil, nil)
-	if ctx.Err() == nil && errors.Is(err, core.ErrSourceUnavailable) {
+	if ctx.Err() == nil && (errors.Is(err, core.ErrSourceUnavailable) || errors.Is(err, releasehealth.ErrBlocked)) {
 		return nil, nil
 	}
 	return media, err

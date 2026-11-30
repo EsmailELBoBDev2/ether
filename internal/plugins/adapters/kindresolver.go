@@ -36,6 +36,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
+	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
 )
@@ -546,6 +547,7 @@ func matchPlayableSource(sources []core.PlayableSource, defaultTitle, sourceID s
 // default winner untouched. A previously opened NZB can also be reused
 // from the vault after the candidate cache expires.
 func (r *KindResolver) OpenKindSource(ctx context.Context, viewer *core.Viewer, key core.RatingKey, sourceID string, accept []string) (*frontend.KindMedia, error) {
+	ctx = releasehealth.WithPlayback(ctx)
 	if r.waitsPreparing(ctx) {
 		return r.waitPreparing(ctx, func(ctx context.Context) (*frontend.KindMedia, error) {
 			return r.OpenKindSource(ctx, viewer, key, sourceID, accept)
@@ -620,6 +622,7 @@ func (r *KindResolver) OpenKindPartSource(ctx context.Context, viewer *core.View
 // OpenKindPartSourceWithFallback keeps an explicit pick strict by default. A
 // preferred pick can fall back within the same authorized leaf and part.
 func (r *KindResolver) OpenKindPartSourceWithFallback(ctx context.Context, viewer *core.Viewer, key core.RatingKey, partIndex *int, sourceID string, fallback bool, accept []string) (*frontend.KindMedia, error) {
+	ctx = releasehealth.WithPlayback(ctx)
 	if r.waitsPreparing(ctx) {
 		return r.waitPreparing(ctx, func(ctx context.Context) (*frontend.KindMedia, error) {
 			return r.OpenKindPartSourceWithFallback(ctx, viewer, key, partIndex, sourceID, fallback, accept)
@@ -1165,6 +1168,7 @@ func kindReleaseSource(raw string) core.Source {
 // falling back to a fresh plugin re-resolve when exhausted or expired, and
 // respecting provider backoff.
 func (r *KindResolver) OpenKindExcluding(ctx context.Context, viewer *core.Viewer, key core.RatingKey, accept, exclude []string) (*frontend.KindMedia, error) {
+	ctx = releasehealth.WithPlayback(ctx)
 	if r.waitsPreparing(ctx) {
 		return r.waitPreparing(ctx, func(ctx context.Context) (*frontend.KindMedia, error) {
 			return r.OpenKindExcluding(ctx, viewer, key, accept, exclude)
@@ -1292,6 +1296,7 @@ func (r *KindResolver) OpenKindPart(ctx context.Context, viewer *core.Viewer, ke
 // OpenKindPartExcluding opens one zero-based part of a multi-part plugin kind
 // item while skipping candidate release IDs listed in exclude.
 func (r *KindResolver) OpenKindPartExcluding(ctx context.Context, viewer *core.Viewer, key core.RatingKey, partIndex int, accept, exclude []string) (*frontend.KindMedia, error) {
+	ctx = releasehealth.WithPlayback(ctx)
 	if r.waitsPreparing(ctx) {
 		return r.waitPreparing(ctx, func(ctx context.Context) (*frontend.KindMedia, error) {
 			return r.OpenKindPartExcluding(ctx, viewer, key, partIndex, accept, exclude)
@@ -4475,7 +4480,14 @@ func (r *KindResolver) openPreparedRelease(ctx context.Context, rel core.Release
 		}
 		fetchStart := time.Now()
 		fetchCtx, fetchCancel := withHardTimeout(ctx, r.nzbFetchTimeout)
-		nzbData, err := r.fetchPluginNZB(fetchCtx, rel)
+		fetch := r.fetchPluginNZB
+		watchHealth := r.resolver != nil && releasehealth.PlaybackContext(ctx)
+		if watchHealth {
+			fetch = func(ctx context.Context, rel core.Release) ([]byte, error) {
+				return r.resolver.FetchPlaybackNZB(ctx, rel, r.fetchPluginNZB)
+			}
+		}
+		nzbData, err := fetch(fetchCtx, rel)
 		fetchCancel()
 		fetchTook := time.Since(fetchStart)
 		if err != nil {
@@ -4491,6 +4503,7 @@ func (r *KindResolver) openPreparedRelease(ctx context.Context, rel core.Release
 			}
 			return nil, err
 		}
+		originalNZB := nzbData
 		var nzbHash, contentID string
 		if rel.Target == nil {
 			nzbHash = hashNZBBytes(nzbData)
@@ -4520,7 +4533,13 @@ func (r *KindResolver) openPreparedRelease(ctx context.Context, rel core.Release
 		}
 		openStart := time.Now()
 		openCtx, openCancel := withHardTimeout(ctx, r.engineOpenTimeout)
-		ms, err := r.engine.Open(openCtx, rel.ID, nzbData)
+		open := func(ctx context.Context) (core.MediaSource, error) { return r.engine.Open(ctx, rel.ID, nzbData) }
+		var ms core.MediaSource
+		if watchHealth {
+			ms, err = r.resolver.OpenPlaybackNZB(openCtx, rel, originalNZB, open)
+		} else {
+			ms, err = open(openCtx)
+		}
 		openCancel()
 		openTook := time.Since(openStart)
 		if err != nil {

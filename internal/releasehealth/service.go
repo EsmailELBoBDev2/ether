@@ -330,7 +330,6 @@ type result struct {
 	emit    bool
 }
 
-// Observe is called only for a fresh health check or foreground source open.
 func (s *Service) checkedHosts(rel core.Release, hosts, keys []string, opened bool) ([]string, []string) {
 	if rel.SourceHash == "" {
 		return hosts, keys
@@ -353,6 +352,7 @@ func (s *Service) checkedHosts(rel core.Release, hosts, keys []string, opened bo
 	return hosts, keys
 }
 
+// Observe records a fresh health check or foreground source open.
 func (s *Service) Observe(ctx context.Context, rel core.Release, keys []string, data []byte, evidence *core.ReleaseEvidence, err error, healthy, opened, reporting bool) {
 	if evidence == nil || ctx.Err() != nil || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || core.IsBackgroundAnalysis(ctx) {
 		return

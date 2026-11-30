@@ -610,6 +610,17 @@ export const TRANSCODE: FieldGroup[] = localized(() => {
             "How far ahead of the viewer Ether prepares video before it pauses the work, in every app (16–600 seconds; Live TV is unaffected). 0 uses the built-in distance: 16 seconds when converting, two minutes otherwise. A larger number survives short network drops but uses more processor, disk and download quota for video that may never be watched.",
           ),
         },
+        {
+          key: "remoteUploadBudgetKbps",
+          label: t("Internet upload speed"),
+          kind: "number",
+          min: 0,
+          step: 1000,
+          unit: "kbps",
+          help: t(
+            "Total upload speed available to remote streams. Leave at 0 to disable the shared upload budget.",
+          ),
+        },
       ],
     },
     {

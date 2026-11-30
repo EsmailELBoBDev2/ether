@@ -34,36 +34,50 @@ type AutomaticPlayback struct {
 // configured preferences. Suitable embedded tracks cover their language
 // without consuming quota.
 func NeededAutomaticLanguages(p AutomaticPlayback) []string {
-	language, _ := automaticLanguages(p)
-	return language
+	languages, _ := automaticLanguages(p)
+	return languages
 }
 
 func automaticLanguages(p AutomaticPlayback) ([]string, string) {
-	if p.Manual {
+	switch {
+	case p.Manual:
 		return nil, "manual_selection"
-	}
-	if p.Remembered != nil && p.Remembered.Off {
+	case p.Remembered != nil && p.Remembered.Off:
 		return nil, "remembered_off"
-	}
-	if !p.Playing || p.Title == nil || p.Viewer <= 0 || p.Release == "" {
-		return nil, "playback_unavailable"
+	case !p.Playing:
+		return nil, "not_playing"
+	case p.Title == nil:
+		return nil, "missing_title"
+	case p.Viewer <= 0:
+		return nil, "invalid_viewer"
+	case p.Release == "":
+		return nil, "unknown_release"
+	case p.Remembered == nil && len(p.Languages) == 0:
+		return nil, "no_preferred_languages"
 	}
 	switch p.Preferences.Mode {
 	case "always":
 	case "foreign-only":
-		if langtag.Normalize(p.SelectedAudio) == "" || len(p.UnderstoodAudio) == 0 {
-			return nil, "audio_language_unknown"
+		if langtag.Normalize(p.SelectedAudio) == "" {
+			return nil, "unknown_selected_audio_language"
+		}
+		if len(p.UnderstoodAudio) == 0 {
+			return nil, "no_understood_audio_languages"
 		}
 		for _, lang := range p.UnderstoodAudio {
 			if langtag.MatchTier(lang, p.SelectedAudio) > 0 {
-				return nil, "audio_language_understood"
+				return nil, "selected_audio_language_understood"
 			}
 		}
+	case "off":
+		return nil, "subtitle_mode_off"
+	case "forced-only":
+		return nil, "subtitle_mode_forced_only"
 	default:
-		return nil, "subtitle_mode_ineligible"
+		return nil, "unsupported_subtitle_mode"
 	}
 	if p.Preferences.Style == "forced" {
-		return nil, "subtitle_style_ineligible"
+		return nil, "forced_subtitle_style"
 	}
 	wanted := p.Languages
 	if p.Remembered != nil {
@@ -74,7 +88,7 @@ func automaticLanguages(p AutomaticPlayback) ([]string, string) {
 		wanted = []string{language}
 	}
 	if !slices.ContainsFunc(wanted, func(language string) bool { return langtag.Normalize(language) != "" }) {
-		return nil, "preferred_language_unknown"
+		return nil, "no_valid_preferred_language"
 	}
 	var text []core.StreamInfo
 	for _, stream := range p.Streams {
@@ -88,7 +102,7 @@ func automaticLanguages(p AutomaticPlayback) ([]string, string) {
 	}
 	missing := missingForPreferences(&core.User{SubtitleLanguages: wanted}, text, p.Preferences)
 	if len(missing) == 0 {
-		return nil, "embedded_present"
+		return nil, "preferred_language_covered"
 	}
 	return missing, ""
 }

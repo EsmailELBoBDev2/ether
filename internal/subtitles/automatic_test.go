@@ -19,34 +19,54 @@ func automaticFixture() AutomaticPlayback {
 }
 
 func TestAutomaticEligibility(t *testing.T) {
-	base := automaticFixture()
 	for _, tc := range []struct {
 		name   string
 		change func(*AutomaticPlayback)
 		want   string
+		reason string
 	}{
-		{"always", func(*AutomaticPlayback) {}, "de"},
-		{"prepare", func(p *AutomaticPlayback) { p.Playing = false }, ""},
-		{"manual", func(p *AutomaticPlayback) { p.Manual = true }, ""},
-		{"off", func(p *AutomaticPlayback) { p.Preferences.Mode = "off" }, ""},
-		{"forced", func(p *AutomaticPlayback) { p.Preferences.Mode = "forced-only" }, ""},
-		{"foreign", func(p *AutomaticPlayback) { p.Preferences.Mode = "foreign-only" }, "de"},
-		{"understood", func(p *AutomaticPlayback) { p.Preferences.Mode = "foreign-only"; p.SelectedAudio = "de" }, ""},
-		{"unknown", func(p *AutomaticPlayback) { p.Preferences.Mode = "foreign-only"; p.SelectedAudio = "" }, ""},
-		{"no preferences", func(p *AutomaticPlayback) { p.Languages = nil }, ""},
+		{"always", func(*AutomaticPlayback) {}, "de", ""},
+		{"Arabic preferred with only English subtitles", func(p *AutomaticPlayback) {
+			p.Languages = []string{"ar"}
+			p.Streams = []core.StreamInfo{
+				{Type: "subtitle", Codec: "subrip", Language: "eng"},
+				{Type: "subtitle", Codec: "subrip", Language: "eng", Title: "English SDH"},
+				{Type: "subtitle", Codec: "subrip", Language: "eng", Title: "English SDH"},
+			}
+		}, "ar", ""},
+		{"prepare", func(p *AutomaticPlayback) { p.Playing = false }, "", "not_playing"},
+		{"manual", func(p *AutomaticPlayback) { p.Manual = true }, "", "manual_selection"},
+		{"missing title", func(p *AutomaticPlayback) { p.Title = nil }, "", "missing_title"},
+		{"invalid viewer", func(p *AutomaticPlayback) { p.Viewer = 0 }, "", "invalid_viewer"},
+		{"missing release", func(p *AutomaticPlayback) { p.Release = "" }, "", "unknown_release"},
+		{"off", func(p *AutomaticPlayback) { p.Preferences.Mode = "off" }, "", "subtitle_mode_off"},
+		{"forced mode", func(p *AutomaticPlayback) { p.Preferences.Mode = "forced-only" }, "", "subtitle_mode_forced_only"},
+		{"unknown mode", func(p *AutomaticPlayback) { p.Preferences.Mode = "" }, "", "unsupported_subtitle_mode"},
+		{"forced style", func(p *AutomaticPlayback) { p.Preferences.Style = "forced" }, "", "forced_subtitle_style"},
+		{"foreign", func(p *AutomaticPlayback) { p.Preferences.Mode = "foreign-only" }, "de", ""},
+		{"understood", func(p *AutomaticPlayback) { p.Preferences.Mode = "foreign-only"; p.SelectedAudio = "de" }, "", "selected_audio_language_understood"},
+		{"unknown audio", func(p *AutomaticPlayback) { p.Preferences.Mode = "foreign-only"; p.SelectedAudio = "" }, "", "unknown_selected_audio_language"},
+		{"no understood languages", func(p *AutomaticPlayback) { p.Preferences.Mode = "foreign-only"; p.UnderstoodAudio = nil }, "", "no_understood_audio_languages"},
+		{"no preferences", func(p *AutomaticPlayback) { p.Languages = nil }, "", "no_preferred_languages"},
+		{"remembered language without configured preferences", func(p *AutomaticPlayback) {
+			p.Languages = nil
+			p.Remembered = &trackprefs.Choice{Language: "en"}
+		}, "en", ""},
+		{"invalid preferences", func(p *AutomaticPlayback) { p.Languages = []string{"und"} }, "", "no_valid_preferred_language"},
 		{"covered", func(p *AutomaticPlayback) {
 			p.Streams = []core.StreamInfo{{Type: "subtitle", Codec: "srt", Language: "de"}}
-		}, ""},
+		}, "", "preferred_language_covered"},
 		{"bitmap does not cover", func(p *AutomaticPlayback) {
 			p.Streams = []core.StreamInfo{{Type: "subtitle", Codec: "hdmv_pgs_subtitle", Language: "de"}}
-		}, "de"},
-		{"unknown codec does not cover", func(p *AutomaticPlayback) { p.Streams = []core.StreamInfo{{Type: "subtitle", Language: "de"}} }, "de"},
+		}, "de", ""},
+		{"unknown codec does not cover", func(p *AutomaticPlayback) { p.Streams = []core.StreamInfo{{Type: "subtitle", Language: "de"}} }, "de", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := base
+			p := automaticFixture()
 			tc.change(&p)
-			if got := strings.Join(NeededAutomaticLanguages(p), ","); got != tc.want {
-				t.Fatalf("got %q want %q", got, tc.want)
+			languages, reason := automaticLanguages(p)
+			if got := strings.Join(languages, ","); got != tc.want || reason != tc.reason {
+				t.Fatalf("eligibility = (%q, %q), want (%q, %q)", got, reason, tc.want, tc.reason)
 			}
 		})
 	}
@@ -70,7 +90,7 @@ func TestAutomaticRememberedSubtitleFromEarlierEpisode(t *testing.T) {
 	}{
 		{name: "no memory keeps the effective language order", want: "de,en,ja"},
 		{name: "missing remembered language", remember: true, track: &english, want: "en"},
-		{name: "remembered language already covered", remember: true, track: &english, streams: []core.StreamInfo{english}, reason: "embedded_present"},
+		{name: "remembered language already covered", remember: true, track: &english, streams: []core.StreamInfo{english}, reason: "preferred_language_covered"},
 		{name: "forced track does not cover normal preference", remember: true, track: &english, streams: []core.StreamInfo{forcedEnglish}, want: "en"},
 		{name: "remembered off", remember: true, reason: "remembered_off"},
 		{name: "current manual selection wins", remember: true, track: &english, manual: true, reason: "manual_selection"},

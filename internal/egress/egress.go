@@ -227,7 +227,7 @@ func baseTransport() *http.Transport {
 
 func (p Policy) selectProxy(req *http.Request, cap Capability) (*url.URL, error) {
 	if !p.Enabled {
-		if req == nil {
+		if req == nil || req.URL == nil || bypassListed(requestHost(req), p.Bypass) {
 			return nil, nil
 		}
 		return http.ProxyFromEnvironment(req)
@@ -284,6 +284,11 @@ func bypass(host string, extra []string) bool {
 			return true
 		}
 	}
+	return bypassListed(host, extra)
+}
+
+func bypassListed(host string, extra []string) bool {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 	for _, b := range extra {
 		b = strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(b)), "."), ".")
 		if b == "" {

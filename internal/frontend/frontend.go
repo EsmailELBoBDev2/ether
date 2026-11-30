@@ -488,6 +488,7 @@ type Host struct {
 	// Support is an owner-initiated, bounded capture; nil disables recording.
 	Support            *diagnostics.Recorder
 	Experience         Experience
+	ReleaseCalendar    ReleaseCalendar
 	ViewerCapabilities ViewerCapabilitiesFunc
 	ViewerPolicy       ViewerPolicy
 	ViewerAdmin        ViewerAdmin

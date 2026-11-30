@@ -18,8 +18,9 @@ type ScheduleEntry struct {
 	// callers can mark a season finale.
 	SeasonEpisodes int
 	// ShowPoster is an episode's or season's series poster path.
-	ShowPoster string
-	Playable   bool
+	ShowPoster  string
+	Playable    bool
+	ReleaseKind string
 }
 
 // scheduleBatch bounds SQLite parameters per statement.

@@ -16,6 +16,11 @@ import (
 )
 
 func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Query().Get("source") {
+	case "library_collection", "user_collection":
+		i.collectionItems(w, r)
+		return
+	}
 	v, token, err := i.viewer(r)
 	if err != nil || v == nil {
 		http.Error(w, "Unauthorized", 401)
@@ -100,28 +105,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	var archive []frontend.CatchUpItem
 	exact := true
 	more := false
-	if collectionID := r.PathValue("collection_id"); collectionID != "" {
-		key, keyErr := ids.ParseRatingKeyGUID(collectionID)
-		view, viewErr := i.nativeID(r.Context(), "library", r.PathValue("id"))
-		if keyErr != nil || viewErr != nil || key.Kind() != frontend.KindSmart {
-			notFound(w)
-			return
-		}
-		detail, detailErr := i.host.Experience.Item(frontend.WithNoContainerExpand(r.Context()), frontend.ItemRequest{Viewer: v, Device: device(r), Key: key})
-		views, err := i.host.Experience.Views(r.Context(), v)
-		_, section := key.CollectionSection()
-		if detailErr != nil || err != nil || detail.Collection == nil || detail.Collection.OwnerUserID != 0 ||
-			!collectionVideoView(view, section, views) {
-			notFound(w)
-			return
-		}
-		page, err = i.host.Experience.Children(r.Context(), v, device(r), key, query)
-		if err != nil {
-			http.Error(w, "Unavailable", 503)
-			return
-		}
-		more = offset+len(page.Items) < page.Total
-	} else if term := q.Get("q"); term != "" {
+	if term := q.Get("q"); term != "" {
 		scopedView := ""
 		if rawLib := q.Get("library_id"); rawLib != "" && rawLib != nowAvailableLibraryID {
 			view, e := i.nativeID(r.Context(), "library", rawLib)
@@ -457,7 +441,7 @@ func (i *instance) catalogRoutes() error {
 	for _, e := range []struct {
 		path string
 		h    http.HandlerFunc
-	}{{"/api/v2/catalog", i.catalog}, {"/api/v2/library/{id}/collections/{collection_id}/items", i.catalog}, {"/api/v2/catalog/series/{id}/seasons", i.childItems}, {"/api/v2/catalog/series/{id}/seasons/{season}/episodes", i.childItems}} {
+	}{{"/api/v2/catalog", i.catalog}, {"/api/v2/catalog/series/{id}/seasons", i.childItems}, {"/api/v2/catalog/series/{id}/seasons/{season}/episodes", i.childItems}} {
 		if err := i.router.Handle("GET", e.path, e.h); err != nil {
 			return err
 		}

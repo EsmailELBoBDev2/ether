@@ -19,7 +19,10 @@ import (
 )
 
 // Frontend is the independent Silo surface.
-type Frontend struct{ MachineID string }
+type Frontend struct {
+	MachineID string
+	Version   string
+}
 
 func (Frontend) Describe() frontend.Descriptor {
 	return frontend.Descriptor{ID: "silo", Name: "Silo", DefaultPort: 8090, SettingsSchema: frontend.NamedServerSchema()}
@@ -29,7 +32,21 @@ func (f Frontend) Mount(_ context.Context, host frontend.Host) (frontend.Instanc
 		return nil, errors.New("silo requires server identity and authentication")
 	}
 	sum := sha256.Sum256([]byte("ether:silo:" + f.MachineID))
-	i := &instance{host: host, id: hex.EncodeToString(sum[:16]), router: &route.Router{}}
+	i := &instance{host: host, id: hex.EncodeToString(sum[:16]), version: f.Version, router: &route.Router{}}
+	i.router.SetFallback(func(w http.ResponseWriter, r *http.Request, status int) {
+		if status == http.StatusNotFound {
+			if strings.HasPrefix(r.URL.Path, "/api/v2/") {
+				notFound(w)
+			} else {
+				http.NotFound(w, r)
+			}
+			return
+		}
+		http.Error(w, http.StatusText(status), status)
+	})
+	if err := i.collectionRoutes(); err != nil {
+		return nil, err
+	}
 	if err := i.publicRoutes(); err != nil {
 		return nil, err
 	}
@@ -82,9 +99,10 @@ func (f Frontend) Mount(_ context.Context, host frontend.Host) (frontend.Instanc
 }
 
 type instance struct {
-	host   frontend.Host
-	id     string
-	router *route.Router
+	host    frontend.Host
+	id      string
+	version string
+	router  *route.Router
 
 	sectionsMu    sync.Mutex
 	sectionsCache map[string]siloSectionPage

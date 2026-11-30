@@ -27,7 +27,11 @@ func (i *instance) pathPrefix(r *http.Request) string {
 func (i *instance) systemInfo(w http.ResponseWriter, r *http.Request) {
 	doc := i.openAPIDocument()
 	sum := sha256.Sum256(doc)
-	data := map[string]any{"server_version": "Ether", "api_major": 2, "contract_digest": hex.EncodeToString(sum[:]), "links": map[string]any{"openapi": "/api/v2/openapi.json", "capabilities": "/api/v2/capabilities", "identity": "/api/v2/system/identity"}}
+	version := i.version
+	if version == "" {
+		version = "Ether"
+	}
+	data := map[string]any{"server_version": version, "api_major": 2, "contract_digest": hex.EncodeToString(sum[:]), "links": map[string]any{"openapi": "/api/v2/openapi.json", "capabilities": "/api/v2/capabilities", "identity": "/api/v2/system/identity"}}
 	mountPrefix := ""
 	if r.Context().Value(sharedPrefix{}) != nil {
 		mountPrefix = "/silo"

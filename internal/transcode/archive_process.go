@@ -22,7 +22,7 @@ func (m *Manager) startArchiveRun(ctx context.Context, spec runSpec, dir string,
 	args := []string{"-hide_banner", "-nostdin", "-loglevel", "warning", "-nostats", "-y", "-progress", "pipe:1",
 		"-protocol_whitelist", "tcp", "-f", "mpegts", "-i", relay.url(),
 		"-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
-		"-hls_segment_options", "pes_payload_size=0"}
+		"-hls_segment_options", fmt.Sprintf("pes_payload_size=0:mpegts_start_pid=%d", archiveVideoPID)}
 	args = append(args, hlsMuxArgs(spec)...)
 	muxer, err := m.runner.Start(Command{Path: m.ffmpeg, Args: args, Dir: dir, Stdout: stdout, Stderr: stderr, Background: true})
 	if err != nil {
@@ -41,12 +41,11 @@ func (m *Manager) startArchiveRun(ctx context.Context, spec runSpec, dir string,
 		muxer.Stop()
 		return nil, args, err
 	}
-	// Removing the SEI NALs also removes buffering-period messages that
-	// some providers place before the SPS they reference.
+	filter := &archiveSEIWriter{dst: conn, from: archiveRecoveryPoint, to: archiveMaskedRecoveryPoint}
 	producerArgs := append(buildCodecArgs(spec),
-		"-bsf:v", "h264_mp4toannexb,filter_units=remove_types=6",
+		"-bsf:v", "h264_mp4toannexb", "-streamid", fmt.Sprintf("0:%d", archiveVideoPID),
 		"-muxdelay", "0", "-f", "mpegts", "pipe:1")
-	producer, err := m.runner.Start(Command{Path: m.ffmpeg, Args: producerArgs, Dir: dir, Stdout: conn,
+	producer, err := m.runner.Start(Command{Path: m.ffmpeg, Args: producerArgs, Dir: dir, Stdout: filter,
 		Stderr: &lineWriter{fn: stderr.fn}, Background: true})
 	if err != nil {
 		relay.close()
@@ -68,6 +67,9 @@ func (m *Manager) startArchiveRun(ctx context.Context, spec runSpec, dir string,
 			producer.Stop()
 		}
 		p.err = errors.Join(producer.Err(), muxer.Err())
+		if p.err == nil && len(filter.buf) != 0 {
+			p.err = errors.New("partial archive TS packet")
+		}
 	}()
 	return p, producerArgs, nil
 }

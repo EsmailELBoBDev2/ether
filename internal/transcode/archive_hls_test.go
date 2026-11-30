@@ -22,15 +22,17 @@ import (
 
 func TestMeasuredArchiveHLSMidGOP(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		gop     string
-		trim    time.Duration
-		hls     bool
-		openGOP bool
+		name     string
+		gop      string
+		trim     time.Duration
+		hls      bool
+		openGOP  bool
+		captions bool
 	}{
 		{name: "hls_input", gop: "48", hls: true},
 		{name: "ts_input_with_provider_trim", gop: "72", trim: 250 * time.Millisecond},
 		{name: "recovery_point_opening", gop: "48", openGOP: true},
+		{name: "embedded_captions", gop: "48", captions: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRealEnv(t, WithoutHWDetection())
@@ -39,6 +41,10 @@ func TestMeasuredArchiveHLSMidGOP(t *testing.T) {
 			if tc.openGOP {
 				encode = append(encode, "-x264-params", "open-gop=1", "-forced-idr", "1",
 					"-force_key_frames", "5,10,15")
+			}
+			if tc.captions {
+				encode = append(encode, "-bf", "0", "-bsf:v",
+					"h264_metadata=sei_user_data=4142434445464748494a4b4c4d4e4f50+ether-caption-fixture")
 			}
 			e.gen(t, "full.ts", 19, encode...)
 			run := func(bin string, args ...string) []byte {
@@ -50,6 +56,9 @@ func TestMeasuredArchiveHLSMidGOP(t *testing.T) {
 				return out
 			}
 			full := filepath.Join(e.dir, "full.ts")
+			if tc.captions {
+				addArchiveFixtureCaptions(t, full)
+			}
 			positions := strings.Split(string(run(e.ffprobe, "-v", "error", "-select_streams", "v:0",
 				"-show_entries", "packet=pos", "-of", "csv=p=0", full)), "\n")
 			// Cut one second into the source at a TS video PES, without its
@@ -185,8 +194,27 @@ func TestMeasuredArchiveHLSMidGOP(t *testing.T) {
 				packet := firstArchiveVideoPacket(t, run, e.ffmpeg, out)
 				sps, pps, idr := strings.Index(packet, "Sequence Parameter Set"),
 					strings.Index(packet, "Picture Parameter Set"), strings.Index(packet, "00101 = 5")
-				if sps < 0 || pps < sps || idr < pps || strings.Contains(packet, "Supplemental Enhancement Information") {
+				if sps < 0 || pps < sps || idr < pps {
 					t.Fatalf("segment %d must start with SPS/PPS and an IDR:\n%s", n, packet)
+				}
+				if tc.openGOP && n == 0 {
+					flags := run(e.ffprobe, "-v", "error", "-select_streams", "v:0",
+						"-show_entries", "packet=flags", "-of", "csv=p=0", out)
+					if bytes.Count(flags, []byte("K")) < 2 {
+						t.Fatal("the recovery-point pictures inside the segment lost their key flags")
+					}
+				}
+				if tc.captions {
+					cc := run(e.ffprobe, "-v", "error", "-analyze_frames", "-select_streams", "v:0",
+						"-show_entries", "stream=closed_captions", "-of", "json", out)
+					var probe struct {
+						Streams []struct {
+							ClosedCaptions int `json:"closed_captions"`
+						}
+					}
+					if err := json.Unmarshal(cc, &probe); err != nil || len(probe.Streams) != 1 || probe.Streams[0].ClosedCaptions != 1 {
+						t.Fatalf("segment %d lost its embedded captions: %q", n, cc)
+					}
 				}
 				b := run(e.ffprobe, "-v", "error", "-show_entries", "packet=codec_type,pts_time,duration_time", "-of", "json", out)
 				video, audio, end := archivePacketTimes(t, b)
@@ -205,6 +233,57 @@ func TestMeasuredArchiveHLSMidGOP(t *testing.T) {
 				t.Fatalf("unlisted segment status = %d", rec.Code)
 			}
 		})
+	}
+}
+
+// h264_metadata supplies a repeatable unregistered user-data slot. Convert it
+// to a registered GA94 caption message of the same size in the synthetic TS.
+func addArchiveFixtureCaptions(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload []byte
+	var offsets []int
+	for start := 0; start+archiveTSPacketSize <= len(data); start += archiveTSPacketSize {
+		packet := data[start : start+archiveTSPacketSize]
+		if int(packet[1]&31)<<8|int(packet[2]) != archiveVideoPID || packet[3]&0x10 == 0 {
+			continue
+		}
+		at := 4
+		if packet[3]&0x20 != 0 {
+			at += 1 + int(packet[4])
+		}
+		for ; at < len(packet); at++ {
+			payload = append(payload, packet[at])
+			offsets = append(offsets, start+at)
+		}
+	}
+	slot := []byte("ABCDEFGHIJKLMNOPether-caption-fixture")
+	caption := []byte{0xb5, 0, 0x31, 'G', 'A', '9', '4', 3, 0x41, 0xff, 0xfc, 0x94, 0x2c, 0xff}
+	replaced := 0
+	for from := 2; from < len(payload); {
+		i := bytes.Index(payload[from:], slot)
+		if i < 0 {
+			break
+		}
+		i += from
+		if payload[i-2] != 5 || int(payload[i-1]) < len(slot) {
+			t.Fatal("unexpected synthetic SEI header")
+		}
+		data[offsets[i-2]] = 4
+		for j, b := range caption {
+			data[offsets[i+j]] = b
+		}
+		replaced++
+		from = i + len(slot)
+	}
+	if replaced < 3 {
+		t.Fatalf("fixture carried only %d caption slots", replaced)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -250,4 +329,33 @@ func archivePacketTimes(t *testing.T, data []byte) (video, audio, end float64) {
 		t.Fatal("segment must carry both audio and video")
 	}
 	return video, audio, end
+}
+
+// A single SEI NAL can carry both recovery points and registered user data.
+// The registered payload here includes an escaped start-code sequence.
+func TestArchiveSEIMixedMessages(t *testing.T) {
+	original := []byte{
+		0, 0, 1, 0x06,
+		0x06, 1, 0x84,
+		0x04, 5, 0xb5, 0, 0, 3, 1, 0x12,
+		0x06, 1, 0x84,
+		0x80,
+	}
+	masked := bytes.Clone(original)
+	filter := archiveSEIWriter{from: archiveRecoveryPoint, to: archiveMaskedRecoveryPoint}
+	for i := range masked {
+		filter.filterByte(&masked[i])
+	}
+	want := bytes.Clone(original)
+	want[4], want[15] = archiveMaskedRecoveryPoint, archiveMaskedRecoveryPoint
+	if !bytes.Equal(masked, want) {
+		t.Fatalf("masked SEI = % x, want % x", masked, want)
+	}
+	filter = archiveSEIWriter{from: archiveMaskedRecoveryPoint, to: archiveRecoveryPoint}
+	for i := range masked {
+		filter.filterByte(&masked[i])
+	}
+	if !bytes.Equal(masked, original) {
+		t.Fatalf("restored SEI = % x, want % x", masked, original)
+	}
 }

@@ -295,6 +295,10 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 				s.failRunOutputLocked(r, fmt.Errorf("transcode: archive segment %d duration %s outside target %s", n, archiveDuration, s.liveTarget))
 				break
 			}
+			if err := restoreArchiveSEI(path); err != nil {
+				s.failRunOutputLocked(r, fmt.Errorf("transcode: restore archive segment %d SEI: %w", n, err))
+				break
+			}
 		}
 		if s.heldToClock(r) {
 			path := s.trackSegPath(t, n)

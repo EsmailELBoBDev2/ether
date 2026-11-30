@@ -711,6 +711,7 @@ describe("Apps connection hub", () => {
       }),
     );
 
+    await waitFor(() => expect(screen.getByLabelText("Remove dark wordmark")).toBeEnabled());
     fireEvent.click(screen.getByLabelText("Remove dark wordmark"));
     expect(within(darkPreview).getByRole("img", { name: "Rialto House" })).toHaveAttribute(
       "src",

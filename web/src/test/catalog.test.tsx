@@ -295,6 +295,7 @@ describe("Catalog workspace", () => {
   it("shows errors with retry and provides an empty-result reset", async () => {
     let fail = true;
     renderAppWith("/catalog?q=missing", (_method, path) => {
+      if (path === "/agent/status") return { enabled: false };
       if (path === "/catalog/browse")
         return fail
           ? new Response(JSON.stringify({ error: { message: "Catalog offline" } }), { status: 503 })

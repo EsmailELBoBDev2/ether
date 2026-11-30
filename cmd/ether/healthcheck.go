@@ -53,9 +53,16 @@ func runHealthcheck(args []string, defaultDataDir string, stdout, stderr io.Writ
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
+	path := "/ether/api/health"
+	for _, key := range []string{"ETHER_PROXY_AUTH_HEADER", "ETHER_PROXY_AUTH_SECRET_FILE", "ETHER_PROXY_AUTH_SECRET"} {
+		if _, present := os.LookupEnv(key); present {
+			path = "/ether/api/bootstrap"
+			break
+		}
+	}
 	var lastErr error
 	for _, baseURL := range baseURLs {
-		if err := probeLocalHealth(ctx, baseURL+"/ether/api/health", *timeout); err == nil {
+		if err := probeLocalHealth(ctx, baseURL+path, *timeout); err == nil {
 			return 0
 		} else {
 			lastErr = err

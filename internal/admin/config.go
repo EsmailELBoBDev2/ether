@@ -54,7 +54,7 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 		}
 		errs = prepareErrs
 		if len(errs) == 0 {
-			errs = validateEnvironmentLocks(next, prev)
+			errs = h.validateEnvironmentLocks(next, prev)
 		}
 		if len(errs) == 0 {
 			config.AssignRuleIDs(&next.Quality)
@@ -138,8 +138,11 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 	return nil, nil
 }
 
-func validateEnvironmentLocks(next, prev config.Config) []FieldError {
+func (h *Handler) validateEnvironmentLocks(next, prev config.Config) []FieldError {
 	var errs []FieldError
+	if h.deps.ProxyAuth != nil && next.Server.AllowRemoteConsole != prev.Server.AllowRemoteConsole {
+		errs = append(errs, FieldError{"server.allowRemoteConsole", "managed by reverse proxy authentication"})
+	}
 	if tmdb.EnvKey() != "" && next.Catalog.TMDBKey != prev.Catalog.TMDBKey {
 		errs = append(errs, FieldError{"catalog.tmdbKey", "set by environment (" + tmdb.APIKeyEnv + ")"})
 	}

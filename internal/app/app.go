@@ -163,7 +163,8 @@ type Options struct {
 
 // App is a running Ether server.
 type App struct {
-	adminRoutes      frontend.RouteSource
+	proxyAuth        *admin.ProxyAuth
+	adminRoutes      *admin.Handler
 	deployment       *deploymentRuntime
 	brokerPlayback   core.Playback
 	brokerTranscoder core.Transcoder
@@ -397,6 +398,11 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	// The in-memory buffer behind Logs and the per-play session sink get the same scrubbing as the file.
 	a.log = slog.New(logredact.Handler(a.playLogs.Wrap(admin.TeeHandler(base.Handler(), a.logs))))
 	slog.SetDefault(a.log)
+	if opts.front != nil {
+		a.proxyAuth = opts.front.proxyAuth
+	} else {
+		a.proxyAuth = admin.LoadProxyAuth(a.log)
+	}
 	// Serve holds the data directory's lock across starts, so a retried
 	// start never lets another instance in; an App run on its own takes it.
 	if opts.lock == nil {
@@ -878,7 +884,7 @@ func (a *App) Run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		front = newFrontDoor(a.tracker, a.log)
+		front = newFrontDoorWithProxyAuth(a.tracker, a.log, a.proxyAuth)
 		front.serve(ln)
 		defer front.close()
 	}

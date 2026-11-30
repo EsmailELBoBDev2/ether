@@ -103,8 +103,8 @@ func (a *App) mountMCP(mux *http.ServeMux) {
 		a.log.Warn("mcp server unavailable", "err", err)
 		return
 	}
-	mux.Handle("/ether/mcp", a.perf.wrap("mcp", lanOnly(srv.Handler(), a.cfg.TrustedProxyCIDRs, nil)))
-	oauth := lanOnly(pairing.OAuthHandler(), a.cfg.TrustedProxyCIDRs, nil)
+	mux.Handle("/ether/mcp", a.perf.wrap("mcp", a.proxyConsoleNetwork(srv.Handler(), nil)))
+	oauth := a.proxyConsoleNetwork(pairing.OAuthHandler(), nil)
 	mux.Handle("/.well-known/oauth-protected-resource", oauth)
 	mux.Handle("/.well-known/oauth-protected-resource/ether/mcp", oauth)
 	mux.Handle("/.well-known/oauth-authorization-server", oauth)

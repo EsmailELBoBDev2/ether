@@ -186,6 +186,9 @@ func (h *Handler) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "save_failed", "could not save configuration")
 		return
 	}
+	if code := h.deps.SetupCode; code != nil {
+		removeSetupCode(code.file, h.log)
+	}
 	h.log.Info("admin: setup marked complete", "forced", body.Force)
 	h.handleSetupStatus(w, r)
 }

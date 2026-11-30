@@ -352,6 +352,10 @@ func (a *App) buildAdmin() http.Handler {
 		deps.SystemLoad = nil
 	}
 	a.remoteSourceAdminDeps(&deps)
+	deps.ProxyAuth = a.proxyAuth
+	cfg := a.cfg.Read()
+	deps.SetupCode = admin.NewSetupCode(a.opts.DataDir, a.log,
+		!cfg.SetupComplete && !cfg.Plex.Claimed && !deps.OwnerConfigured(context.Background()))
 	h := admin.NewHandler(deps)
 	a.adminRoutes = h
 	if a.streamRT != nil {
@@ -363,7 +367,11 @@ func (a *App) buildAdmin() http.Handler {
 		}
 	}
 	a.startCatalogStatus()
-	return catalogueDeadline("console", sourceOwnerContext(h))
+	console := catalogueDeadline("console", sourceOwnerContext(h))
+	if a.proxyAuth != nil {
+		return console
+	}
+	return lanOnly(console, a.cfg.TrustedProxyCIDRs, a.cfg.AllowRemoteConsole, h.RemoteSetupAccess)
 }
 
 func (a *App) plexWatchAPI() admin.PlexWatch {

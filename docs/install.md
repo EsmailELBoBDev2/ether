@@ -221,7 +221,10 @@ probe found.
 NVENC: use the NVIDIA container toolkit flags shown in
 `docker-compose.example.yml`.
 
-Health check: the image includes a built-in Docker `HEALTHCHECK` (`ether healthcheck`) that probes the local `/ether/api/health` endpoint on the configured console port (falling back to the main port) without authentication.
+The image's built-in Docker `HEALTHCHECK` runs `ether healthcheck` against the
+configured console port and falls back to the main port. The probe uses
+`/ether/api/health`, or `/ether/api/bootstrap` when reverse proxy authentication
+is configured.
 
 ### Environment overrides
 
@@ -239,6 +242,10 @@ from support bundles.
 | `ETHER_TMDB_API_KEY` | TMDB v3 API key or v4 read access token. The TMDB switch still controls whether TMDB is used. |
 | `ETHER_TVDB_API_KEY` | TheTVDB API key. TheTVDB is enabled while a key is available. |
 | `ETHER_TRUSTED_PROXIES` | Trusted reverse proxies, supplied as one comma- or whitespace-delimited value. See the reverse proxy setup below. |
+| `ETHER_PROXY_AUTH_HEADER` | Dedicated header your trusted reverse proxy adds after its owner-console sign-in. |
+| `ETHER_PROXY_AUTH_SECRET_FILE` | Path to a file containing the shared header value. Ether reads it at startup and gives it precedence over `ETHER_PROXY_AUTH_SECRET`. |
+| `ETHER_PROXY_AUTH_SECRET` | Shared header value for deployments that supply the secret directly as an environment variable. |
+| `ETHER_SETUP_TOKEN` | Optional operator-chosen first-run setup code. Ether generates a random code when this is unset. |
 
 The existing `ETHER_PORT` startup option saves the chosen listener port in
 `config.json`.
@@ -319,10 +326,55 @@ for remote access outside your LAN:
   the saved list.
   The owner console at `/ether/` answers only your home network and VPN
   (including Tailscale) by default, wherever the proxy runs. To reach it
-  through your domain, turn on **Apps › Overview › Server address ›
-  Open this console from outside your network**; only the Plex account
-  that owns the server can sign in. Complete initial setup before exposing
-  the server.
+  through your domain, turn on **General › Server address ›
+  Open this console from outside your network** and sign in as the owner.
+
+#### Require reverse proxy sign-in for the owner console
+
+Set `ETHER_PROXY_AUTH_HEADER` to a dedicated header such as
+`X-Ether-Console-Key` and set `ETHER_PROXY_AUTH_SECRET_FILE` to the mounted
+file holding a high-entropy secret. `ETHER_PROXY_AUTH_SECRET` also works
+when the file variable is unset. A missing, unreadable, or empty configured
+file blocks owner console access. Ether reports the error at startup. Restart
+Ether after changing the header or secret. Unset all three proxy authentication
+variables to disable this mode.
+
+List the proxy's actual connecting addresses in `ETHER_TRUSTED_PROXIES` or
+`server.trustedProxyCIDRs`. Include loopback explicitly if the proxy connects
+from loopback. Use only addresses from which you trust requests carrying the
+secret. Configure the proxy to remove the incoming header on every route and
+set it to the secret only after its owner sign-in succeeds. Keep the secret
+server-side and use HTTPS for browsers.
+
+Ether requires both the trusted connecting peer and the secret for the owner
+console and all first-run setup, including direct LAN access. The viewer
+portal at `/ether/me`, its `/ether/api/me` routes, bootstrap, shared assets,
+and favicon remain available for Ether viewer sign-in. After setup, a valid
+owner API credential such as `X-Ether-Admin-Token` can call the API without the
+proxy header. The browser console still requires the proxy and Ether owner
+sign-ins. In this mode the **Open this console from outside your network**
+setting (`server.allowRemoteConsole`) is inapplicable and console writes to
+change it are rejected.
+
+#### Complete first-run setup remotely
+
+Open `https://your-server.example/ether/` and enter the code from the server
+startup log or `setup-code.txt` in Ether's data directory. Ether writes the
+file with permissions `0600`. You can also open
+`https://your-server.example/ether/?setup=<code>` to submit it automatically.
+Entering the code is preferable if your proxy records full request URLs.
+The code is regenerated at startup on a fresh server unless you pin it with
+`ETHER_SETUP_TOKEN`. Use a long, randomly generated value if you pin it.
+Ether accepts up to 30 attempts per minute per connecting address. Requests
+through the same proxy share that limit.
+
+Setup on the local network using a local hostname or IP still opens without
+a code. With reverse proxy authentication configured, the trusted proxy
+header admits setup and code redemption is disabled. Finishing setup closes
+code access and removes the file. The remote-console setting or proxy policy
+then determines where you can open the owner console. For ongoing remote
+access without a proxy, set `server.allowRemoteConsole` in `config.json`
+before starting Ether or enable it from the local console.
 
 If Ether runs off-site, open **Apps › Overview › Away from home › Home
 networks** (`server.homeNetworks` in `config.json`) to apply home playback

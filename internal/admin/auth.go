@@ -119,26 +119,40 @@ func setupOpen(cfgSetupComplete bool, r *http.Request, trusted ...netip.Prefix) 
 	return isLocalOrLAN(r, trusted...)
 }
 
+// setupAccess is shared by bootstrap, the claim endpoint and protected APIs.
+func (h *Handler) setupAccess(r *http.Request, closed bool) bool {
+	if closed {
+		return false
+	}
+	if h.deps.ProxyAuth != nil {
+		return ProxyAuthenticated(r)
+	}
+	return h.deps.SetupCode.hasSession(r) || setupOpen(false, r, h.proxyPrefixes()...)
+}
+
 // requireAuth implements the admin access policy:
 //
 //   - A valid owner token always passes, from anywhere.
-//   - Before setup is closed, requests from localhost/LAN that address a
-//     local hostname pass without a token. Setup closes when it is complete
-//     or a local owner exists. Remote requests and public DNS names do not.
+//   - Before setup closes, setupAccess also admits the configured proxy,
+//     a redeemed setup code, or a LAN client on a local hostname.
 //   - After setup is closed, a valid owner credential is mandatory.
 //   - Mutating requests additionally must pass the CSRF header check.
 func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return requireCSRF(func(w http.ResponseWriter, r *http.Request) {
 		token := tokenFromRequest(r)
-		setupComplete := h.deps.Config.Get().SetupComplete
+		setupComplete := h.deps.Config.Read().SetupComplete
+		if access, ok := RequestAccess(r.Context()); ok && access.Owner {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if owner, id := h.ownerAccess(r, token); owner {
 			next.ServeHTTP(w, withAccess(r, Access{Owner: true, OwnerID: id, SetupComplete: setupComplete}))
 			return
 		}
 		if !h.setupClosed(r) {
 			trusted := h.proxyPrefixes()
-			if setupOpen(false, r, trusted...) {
-				next.ServeHTTP(w, withAccess(r, Access{SetupPlayback: setupPlaybackHost(r)}))
+			if h.setupAccess(r, false) {
+				next.ServeHTTP(w, withAccess(r, Access{SetupPlayback: ProxyAuthenticated(r) || h.deps.SetupCode.hasSession(r) || setupPlaybackHost(r)}))
 				return
 			}
 			if !localHost(r) && isLocalOrLAN(r, trusted...) {
@@ -170,10 +184,8 @@ func withAccess(r *http.Request, a Access) *http.Request {
 }
 
 // RequestAccess reports how the admin API admitted the request whose
-// context is ctx. Only requireAuth sets it, from its own checks, so
-// extension handlers can demand more than admission (an owner token, a
-// finished setup); ok is false for a request that did not pass through
-// requireAuth.
+// context is ctx. Protected routes set it after checking owner credentials
+// or setup access, so extensions can require an owner or a finished setup.
 func RequestAccess(ctx context.Context) (a Access, ok bool) {
 	a, ok = ctx.Value(accessKey{}).(Access)
 	return a, ok
@@ -191,7 +203,8 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	cfg := h.deps.Config.Get()
 	token := tokenFromRequest(r)
 	authRequired := h.setupClosed(r)
-	authed := h.isOwner(r, token) || setupOpen(authRequired, r, h.proxyPrefixes()...)
+	setupAccess := h.setupAccess(r, authRequired)
+	authed := h.isOwner(r, token) || setupAccess
 	local, plex := h.portalSignInMethods(cfg.Plex.Claimed)
 	signInMethods := []string{}
 	if local {
@@ -216,6 +229,8 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"serverName":          cfg.Server.FriendlyName,
 		"startupAnimation":    cfg.Server.StartupAnimation,
 		"plexEnabled":         cfg.Frontends == nil || cfg.Frontends["plex"].Enabled,
+		"proxyAuthEnabled":    h.deps.ProxyAuth != nil,
+		"setupCodeRequired":   !authed && h.setupCodeAvailable(r),
 	})
 }
 

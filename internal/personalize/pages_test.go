@@ -290,7 +290,7 @@ func TestUnsavedPluginPageIsCuratedOverItsShelves(t *testing.T) {
 }
 
 func TestSaveDefaultRowsCarriesAutomaticViewerHide(t *testing.T) {
-	h := newHarness(t, nil)
+	h := templateHarness(t)
 	p := rpage(core.PageHome)
 	p.Picks = true
 	p.Variants = []core.PageVariant{{Viewer: 42, Rows: []core.RowOverride{

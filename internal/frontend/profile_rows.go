@@ -15,7 +15,7 @@ type ProfileRowPages interface {
 	ViewerHomeLayoutStamp() string
 	ViewerRowBindings(context.Context, core.RowPage, int64, []Row) map[string]core.RowOverride
 	SaveViewerRowPage(context.Context, core.RowPage) error
-	ViewerRowTitle(string) (kind, title string)
+	ViewerRowTitle(context.Context, *Viewer, string, *core.Row) (kind, title string)
 }
 
 type RowPage = core.RowPage

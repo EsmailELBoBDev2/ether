@@ -466,8 +466,9 @@ func TestPageSourcesListsPluginSurfaceOnce(t *testing.T) {
 
 type specCollections struct {
 	fakeCollections
-	t     *testing.T
-	reads int
+	t       *testing.T
+	reads   int
+	ownerID int64
 }
 
 func (s *specCollections) GetSpec(_ context.Context, id string) (*core.CollectionSpec, error) {
@@ -475,7 +476,7 @@ func (s *specCollections) GetSpec(_ context.Context, id string) (*core.Collectio
 	if id != "14" {
 		s.t.Fatalf("spec lookup = %q, want 14", id)
 	}
-	return &core.CollectionSpec{ID: id, Name: "Marvel Cinematic Universe"}, nil
+	return &core.CollectionSpec{ID: id, Name: "Marvel Cinematic Universe", OwnerUserID: s.ownerID}, nil
 }
 
 func TestPickedSourceRowsAreNamedByWhatWasPicked(t *testing.T) {
@@ -589,5 +590,21 @@ func TestAbsentParameterizedPluginRowUsesPickedTitle(t *testing.T) {
 	_, _, got, _ := e.pageRowIdentity(pl.rules[0], user, hc, "", pl, nil)
 	if got != "Action in the Alps" {
 		t.Fatalf("absent plugin row title = %q", got)
+	}
+}
+
+func TestViewerRowTitleUsesOnlySharedOrOwnedCollectionNames(t *testing.T) {
+	collections := &specCollections{t: t, ownerID: 1}
+	e := &Engine{opts: Options{Collections: collections}}
+	row := prow(KindCollectionPrefix+"14", core.PlacementPinned, 1)
+	for viewer, want := range map[int64]string{1: "Marvel Cinematic Universe", 2: "Collection"} {
+		kind, title := e.ViewerRowTitle(t.Context(), &core.User{ID: viewer}, "", &row)
+		if kind != SourceCollection || title != want {
+			t.Fatalf("viewer %d got (%q, %q), want collection %q", viewer, kind, title, want)
+		}
+	}
+	row.Name = "MCU {library}"
+	if _, title := e.ViewerRowTitle(t.Context(), &core.User{ID: 1}, "", &row); title != "MCU" || collections.reads != 2 {
+		t.Fatalf("explicit title = %q, collection lookups = %d", title, collections.reads)
 	}
 }

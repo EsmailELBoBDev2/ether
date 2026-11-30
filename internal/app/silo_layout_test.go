@@ -172,7 +172,7 @@ func TestSiloRowVisibilityRoundTrip(t *testing.T) {
 	// the same page. A previously cached Silo section read must update.
 	request("GET", "/api/v2/home/sections", "", 200)
 	page, _ := a.personalize.Page(ctx, core.PageHome)
-	page.Rows = append(page.Rows, core.Row{ID: "rrecent01", Source: core.RowSource{Kind: "recently-added"},
+	page.Rows = append(page.Rows, core.Row{ID: "rrecent01", Name: "New in {library}", Source: core.RowSource{Kind: "recently-added"},
 		Placement: core.RowPlacement{Mode: core.PlacementShow, Audience: core.Audience{Mode: core.AudienceEveryone}}})
 	page.Variants = []core.PageVariant{{Viewer: viewer.ID, Rows: []core.RowOverride{{Row: "rrecent01",
 		Placement: &core.RowPlacement{Mode: core.PlacementHide, Audience: core.Audience{Mode: core.AudienceEveryone}}}}}}
@@ -180,6 +180,9 @@ func TestSiloRowVisibilityRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSilo(home, false)
+	if settings := request("GET", profile+"/settings", "", 200); !strings.Contains(string(settings), `"title":"New in"`) || strings.Contains(string(settings), "{library}") {
+		t.Fatalf("hidden configured row title was not formatted: %s", settings)
+	}
 	if body := request("GET", "/api/v2/home/sections", "", 200); strings.Contains(string(body), "library.recent.1") {
 		t.Fatalf("cached Silo feed exposed a console-hidden section: %s", body)
 	}

@@ -58,12 +58,24 @@ func (e *Engine) SaveViewerRowPage(ctx context.Context, page core.RowPage) error
 	return err
 }
 
-// ViewerRowTitle supplies safe labels for automatic rows that are hidden and
-// consequently absent from the authorized frontend row snapshot.
-func (e *Engine) ViewerRowTitle(id string) (kind, title string) {
+// ViewerRowTitle supplies labels for rows absent from the authorized snapshot.
+// A hidden configured row represents the whole fan-out.
+func (e *Engine) ViewerRowTitle(ctx context.Context, viewer *core.User, id string, row *core.Row) (kind, title string) {
 	kind, _ = sourceOf(id, strings.TrimPrefix(id, "home."))
-	source, ok := e.sourceInfo(kind)
-	if ok {
+	if row != nil {
+		kind = row.Source.Kind
+		title = fillLibraryName(row.Name, "")
+		if title == "" && kind == SourceCollection && viewer != nil {
+			spec := e.collectionSpec(ctx, row.Source.Param("collection", ""))
+			if spec != nil && (spec.OwnerUserID == 0 || spec.OwnerUserID == viewer.ID) {
+				title = spec.Name
+			}
+		}
+	}
+	if title != "" {
+		return kind, title
+	}
+	if source, ok := e.sourceInfo(kind); ok {
 		return kind, source.Title
 	}
 	return "", "Section"

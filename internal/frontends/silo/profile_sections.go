@@ -115,7 +115,7 @@ func (i *instance) profileSections(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == "GET" {
 		if strings.HasSuffix(r.URL.Path, "/settings") {
-			i.replyProfileSectionSettings(w, page, projected, allowed, sectionIDs)
+			i.replyProfileSectionSettings(w, r, v, page, projected, allowed, sectionIDs)
 		} else {
 			items := make([]map[string]any, 0, len(allowed))
 			for _, o := range allowed {
@@ -274,7 +274,7 @@ func replaceSectionPlacements(page frontend.RowPage, previous []frontend.RowOver
 	return next, nil
 }
 
-func (i *instance) replyProfileSectionSettings(w http.ResponseWriter, page frontend.RowPage, sections []projectedSection, overrides []frontend.RowOverride, ids map[string]string) {
+func (i *instance) replyProfileSectionSettings(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer, page frontend.RowPage, sections []projectedSection, overrides []frontend.RowOverride, ids map[string]string) {
 	items := make([]map[string]any, 0, len(sections)+len(overrides))
 	visible := make(map[string]bool, len(sections))
 	for _, section := range sections {
@@ -288,13 +288,7 @@ func (i *instance) replyProfileSectionSettings(w http.ResponseWriter, page front
 		if o.Placement == nil || o.Placement.Mode != frontend.RowPlacementHide || visible[id] {
 			continue
 		}
-		kind, title := i.host.ProfileRowPages.ViewerRowTitle(o.Hub)
-		if row := page.RowByID(o.Row); row != nil {
-			kind, title = i.host.ProfileRowPages.ViewerRowTitle(row.Source.Kind)
-			if row.Name != "" {
-				title = row.Name
-			}
-		}
+		kind, title := i.host.ProfileRowPages.ViewerRowTitle(r.Context(), viewer, o.Hub, page.RowByID(o.Row))
 		items = append(items, map[string]any{"id": id, "title": title, "default_title": title, "hidden": true,
 			"section_type": siloSectionType(frontend.Row{Kind: kind}, false), "position": len(items),
 			"item_limit": 24, "featured": false, "is_custom": false, "customized": true})

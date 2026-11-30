@@ -1201,6 +1201,8 @@ type ActionRequest struct {
 
 // ActionResponse is returned by an Action route handler.
 type ActionResponse struct {
+	Job      string          `json:"job,omitempty"`
+	Label    string          `json:"label,omitempty"` // Optional job title, plain text or "$t:key".
 	Toast    string          `json:"toast,omitempty"`
 	Refresh  bool            `json:"refresh,omitempty"`
 	Open     string          `json:"open,omitempty"`

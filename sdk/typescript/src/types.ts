@@ -1453,6 +1453,8 @@ export interface PendingReply {
   pending: true;
   retryInMs?: number;
   job?: string;
+  /** Optional job title, plain text or "$t:key". */
+  label?: string;
   sources?: never;
   matches?: never;
 }
@@ -1462,6 +1464,8 @@ export interface KindResolveResponse {
   pending?: boolean;
   retryInMs?: number;
   job?: string;
+  /** Optional job title, plain text or "$t:key". */
+  label?: string;
   sources: PlayableSource[];
   parts?: KindItemPart[];
   ttlSec?: number;
@@ -1932,6 +1936,9 @@ export interface ActionRequest<P = Record<string, unknown>> {
 }
 
 export interface ActionResponse {
+  job?: string;
+  /** Optional job title, plain text or "$t:key". */
+  label?: string;
   toast?: string;
   refresh?: boolean;
   open?: string;

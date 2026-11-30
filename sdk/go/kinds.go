@@ -536,6 +536,7 @@ type KindMatchResponse struct {
 	Pending   bool             `json:"pending,omitempty"`
 	RetryInMS int64            `json:"retryInMs,omitempty"`
 	Job       string           `json:"job,omitempty"`
+	Label     string           `json:"label,omitempty"` // Optional job title, plain text or "$t:key".
 	Matches   []KindMatchScore `json:"matches"`
 }
 
@@ -678,6 +679,7 @@ type KindResolveResponse struct {
 	Pending   bool             `json:"pending,omitempty"`
 	RetryInMS int64            `json:"retryInMs,omitempty"`
 	Job       string           `json:"job,omitempty"`
+	Label     string           `json:"label,omitempty"` // Optional job title, plain text or "$t:key".
 	Sources   []PlayableSource `json:"sources"`
 	Parts     []KindItemPart   `json:"parts,omitempty"`
 	TTLSec    int              `json:"ttlSec,omitempty"`

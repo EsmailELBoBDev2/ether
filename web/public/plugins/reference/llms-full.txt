@@ -5298,6 +5298,8 @@ const (
 	ResolverJobConcurrency = 4
 	actionJobMinDelay      = 100 * time.Millisecond
 	jobErrorBodyLimit      = 300
+	jobHistoryLimit        = 16
+	jobLabelLimit          = 1024
 )
 ``````
 
@@ -5463,27 +5465,7 @@ func (m *Manager) BeginHostJob(pluginID, dedupKey, routePath, label, kind string
 	key := pluginID + "|host|" + dedupKey
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
-	count := 0
-	oldestKey := ""
-	var oldest time.Time
-	m.jobs.Range(func(k, v any) bool {
-		ks := k.(string)
-		if !strings.HasPrefix(ks, pluginID+"|") {
-			return true
-		}
-		s := v.(*actionJob).snapshot()
-		if s.Code == frontendPreparationWaitCode {
-			return true
-		}
-		count++
-		if s.State != "running" && (oldestKey == "" || s.Started.Before(oldest)) {
-			oldestKey, oldest = ks, s.Started
-		}
-		return true
-	})
-	if _, exists := m.jobs.Load(key); !exists && count >= 16 && oldestKey != "" {
-		m.jobs.Delete(oldestKey)
-	}
+	m.pruneJobHistory(pluginID, key, routePath)
 	started := time.Now().UTC()
 	if m.now != nil {
 		started = m.now()
@@ -5503,6 +5485,64 @@ func (m *Manager) BeginHostJob(pluginID, dedupKey, routePath, label, kind string
 	}
 	m.jobs.Store(key, j)
 	return &HostJobHandle{m: m, pluginID: pluginID, job: j}
+}
+``````
+
+## Source: internal/plugins/action_jobs.go#*Manager.pruneJobHistory
+
+``````
+// pruneJobHistory makes room for a new snapshot under jobsMu. Prefer evicting
+// a finished run whose route has another finished run or is about to run again.
+func (m *Manager) pruneJobHistory(pluginID, key, path string) {
+	if _, exists := m.jobs.Load(key); exists {
+		return
+	}
+	type candidate struct {
+		key     string
+		started time.Time
+	}
+	older := func(a, b candidate) bool {
+		return b.key == "" || a.started.Before(b.started) || (a.started.Equal(b.started) && a.key < b.key)
+	}
+	latest := make(map[string]candidate)
+	count := 0
+	var oldest, repeated candidate
+	prefix := pluginID + "|"
+	m.jobs.Range(func(k, v any) bool {
+		ks := k.(string)
+		if !strings.HasPrefix(ks, prefix) {
+			return true
+		}
+		s := v.(*actionJob).snapshot()
+		if s.Code == frontendPreparationWaitCode {
+			return true
+		}
+		count++
+		if s.State == "running" {
+			return true
+		}
+		current := candidate{key: ks, started: s.Started}
+		if older(current, oldest) {
+			oldest = current
+		}
+		if s.Path != path {
+			previous, ok := latest[s.Path]
+			if !ok || older(previous, current) {
+				latest[s.Path] = current
+				current = previous
+			}
+		}
+		if current.key != "" && older(current, repeated) {
+			repeated = current
+		}
+		return true
+	})
+	if repeated.key != "" {
+		oldest = repeated
+	}
+	if count >= jobHistoryLimit && oldest.key != "" {
+		m.jobs.Delete(oldest.key)
+	}
 }
 ``````
 
@@ -5711,9 +5751,7 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 	}
 	resolverPrefix := pluginID + "|resolver|"
 	hostPrefix := pluginID + "|host|"
-	activeAction, count := 0, 0
-	oldestKey := ""
-	var oldest time.Time
+	activeAction := 0
 	m.jobs.Range(func(k, v any) bool {
 		ks := k.(string)
 		if !strings.HasPrefix(ks, pluginID+"|") {
@@ -5723,13 +5761,10 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 		if s.Code == frontendPreparationWaitCode {
 			return true
 		}
-		count++
 		if s.State == "running" {
 			if !strings.HasPrefix(ks, resolverPrefix) && !strings.HasPrefix(ks, hostPrefix) {
 				activeAction++
 			}
-		} else if oldestKey == "" || s.Started.Before(oldest) {
-			oldestKey, oldest = ks, s.Started
 		}
 		return true
 	})
@@ -5740,9 +5775,7 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 	if activeAction >= limit {
 		return false, &core.JobsBusyError{Message: "Two background jobs are already running; wait for one to finish."}
 	}
-	if _, exists := m.jobs.Load(key); !exists && count >= 16 && oldestKey != "" {
-		m.jobs.Delete(oldestKey)
-	}
+	m.pruneJobHistory(pluginID, key, routePath)
 	started := time.Now().UTC()
 	if m.now != nil {
 		started = m.now()
@@ -5817,7 +5850,8 @@ func (m *Manager) startActionJob(pluginID string, body json.RawMessage) error {
 ``````
 func (m *Manager) startResolverJob(pluginID string, body, initial json.RawMessage, suffix string) (*actionJob, error) {
 	var out struct {
-		Job string `json:"job"`
+		Job   string          `json:"job"`
+		Label json.RawMessage `json:"label"`
 	}
 	if json.Unmarshal(body, &out) != nil || out.Job == "" {
 		return nil, nil
@@ -5828,6 +5862,12 @@ func (m *Manager) startResolverJob(pluginID string, body, initial json.RawMessag
 	}
 	if len(path) > 256 || strings.Contains(path, "..") || strings.ContainsAny(path, "?#\\") {
 		return nil, nil
+	}
+	var label string
+	_ = json.Unmarshal(out.Label, &label)
+	label = strings.TrimSpace(label)
+	if len(label) > jobLabelLimit {
+		label = ""
 	}
 	key := pluginID + "|" + path
 	if suffix != "" {
@@ -5841,9 +5881,7 @@ func (m *Manager) startResolverJob(pluginID string, body, initial json.RawMessag
 	isResolver := suffix != ""
 	resolverPrefix := pluginID + "|resolver|"
 	hostPrefix := pluginID + "|host|"
-	activeAction, activeResolver, count := 0, 0, 0
-	oldestKey := ""
-	var oldest time.Time
+	activeAction, activeResolver := 0, 0
 	m.jobs.Range(func(k, v any) bool {
 		ks := k.(string)
 		if !strings.HasPrefix(ks, pluginID+"|") {
@@ -5853,15 +5891,12 @@ func (m *Manager) startResolverJob(pluginID string, body, initial json.RawMessag
 		if s.Code == frontendPreparationWaitCode {
 			return true
 		}
-		count++
 		if s.State == "running" {
 			if strings.HasPrefix(ks, resolverPrefix) {
 				activeResolver++
 			} else if !strings.HasPrefix(ks, hostPrefix) {
 				activeAction++
 			}
-		} else if oldestKey == "" || s.Started.Before(oldest) {
-			oldestKey, oldest = ks, s.Started
 		}
 		return true
 	})
@@ -5871,9 +5906,7 @@ func (m *Manager) startResolverJob(pluginID string, body, initial json.RawMessag
 	if isResolver && activeResolver >= ResolverJobConcurrency {
 		msg := "Four playback preparation jobs are already running; wait for one to finish."
 		refusedKey := pluginID + "|resolver:refused|" + path
-		if _, exists := m.jobs.Load(refusedKey); !exists && count >= 16 && oldestKey != "" {
-			m.jobs.Delete(oldestKey)
-		}
+		m.pruneJobHistory(pluginID, refusedKey, path)
 		done := make(chan struct{})
 		close(done)
 		started := time.Now().UTC()
@@ -5885,6 +5918,7 @@ func (m *Manager) startResolverJob(pluginID string, body, initial json.RawMessag
 			done:   done,
 			status: ActionJobStatus{
 				Path:         path,
+				Label:        label,
 				State:        "error",
 				Error:        msg,
 				Started:      started,
@@ -5895,11 +5929,9 @@ func (m *Manager) startResolverJob(pluginID string, body, initial json.RawMessag
 		m.log.Warn("plugins: resolver job refused", "plugin", pluginID, "job", path, "err", msg)
 		return nil, &core.JobsBusyError{Message: msg}
 	}
-	if _, exists := m.jobs.Load(key); !exists && count >= 16 && oldestKey != "" {
-		m.jobs.Delete(oldestKey)
-	}
+	m.pruneJobHistory(pluginID, key, path)
 	ctx, cancel := context.WithTimeout(context.Background(), m.runtimeCeilings(pluginID).deadline)
-	j := &actionJob{cancel: cancel, done: make(chan struct{}), status: ActionJobStatus{Path: path, State: "running", Started: time.Now().UTC(), TotalLimitMS: m.runtimeCeilings(pluginID).deadline.Milliseconds(), AttemptLimit: ActionJobAttempts}}
+	j := &actionJob{cancel: cancel, done: make(chan struct{}), status: ActionJobStatus{Path: path, Label: label, State: "running", Started: time.Now().UTC(), TotalLimitMS: m.runtimeCeilings(pluginID).deadline.Milliseconds(), AttemptLimit: ActionJobAttempts}}
 	m.jobs.Store(key, j)
 	go func() {
 		runtime.LockOSThread() // Do not unlock: this lowered-priority thread is discarded on return.
@@ -6171,11 +6203,19 @@ func (m *Manager) handleActionJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jobs := []ActionJobStatus{}
+	resolveLabel := sync.OnceValue(func() func(string) (string, bool) {
+		return m.ResolveTextFunc(r.Context(), id, r.URL.Query().Get("locale"))
+	})
 	m.jobs.Range(func(k, v any) bool {
 		if strings.HasPrefix(k.(string), id+"|") {
 			s := v.(*actionJob).snapshot()
 			if s.Code == frontendPreparationWaitCode {
 				s.Label = frontend.PluginPreparationLabel(r.Header.Get("Accept-Language"))
+			} else {
+				if strings.HasPrefix(s.Label, "$t:") {
+					s.Label = ResolveTextValue(s.Label, s.Path, resolveLabel())
+				}
+				s.Label = truncate(m.store.redactKnown(r.Context(), id, s.Label), jobLabelLimit)
 			}
 			s.Progress = m.store.redactKnown(r.Context(), id, s.Progress)
 			s.Outcome = m.store.redactKnown(r.Context(), id, s.Outcome)
@@ -61444,6 +61484,7 @@ type KindMatchScore struct {
 | `pending` | `bool` | may be omitted (see validation for conditions) |  |
 | `retryInMs` | `int64` | may be omitted (see validation for conditions) |  |
 | `job` | `string` | may be omitted (see validation for conditions) |  |
+| `label` | `string` | may be omitted (see validation for conditions) | Optional job title, plain text or "$t:key". |
 | `matches` | `[]KindMatchScore` | emitted (validation may require a value) |  |
 
 
@@ -61455,6 +61496,7 @@ type KindMatchResponse struct {
 	Pending   bool             `json:"pending,omitempty"`
 	RetryInMS int64            `json:"retryInMs,omitempty"`
 	Job       string           `json:"job,omitempty"`
+	Label     string           `json:"label,omitempty"` // Optional job title, plain text or "$t:key".
 	Matches   []KindMatchScore `json:"matches"`
 }
 ``````
@@ -61755,6 +61797,7 @@ type StreamWaitPolicy struct {
 | `pending` | `bool` | may be omitted (see validation for conditions) | With sources, Pending is a fallback if cache policy blocks every source. |
 | `retryInMs` | `int64` | may be omitted (see validation for conditions) |  |
 | `job` | `string` | may be omitted (see validation for conditions) |  |
+| `label` | `string` | may be omitted (see validation for conditions) | Optional job title, plain text or "$t:key". |
 | `sources` | `[]PlayableSource` | emitted (validation may require a value) |  |
 | `parts` | `[]KindItemPart` | may be omitted (see validation for conditions) |  |
 | `ttlSec` | `int` | may be omitted (see validation for conditions) |  |
@@ -61769,6 +61812,7 @@ type KindResolveResponse struct {
 	Pending   bool             `json:"pending,omitempty"`
 	RetryInMS int64            `json:"retryInMs,omitempty"`
 	Job       string           `json:"job,omitempty"`
+	Label     string           `json:"label,omitempty"` // Optional job title, plain text or "$t:key".
 	Sources   []PlayableSource `json:"sources"`
 	Parts     []KindItemPart   `json:"parts,omitempty"`
 	TTLSec    int              `json:"ttlSec,omitempty"`
@@ -70655,6 +70699,8 @@ type ActionRequest struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `job` | `string` | may be omitted (see validation for conditions) |  |
+| `label` | `string` | may be omitted (see validation for conditions) | Optional job title, plain text or "$t:key". |
 | `toast` | `string` | may be omitted (see validation for conditions) |  |
 | `refresh` | `bool` | may be omitted (see validation for conditions) |  |
 | `open` | `string` | may be omitted (see validation for conditions) |  |
@@ -70666,6 +70712,8 @@ type ActionRequest struct {
 ``````
 // ActionResponse is returned by an Action route handler.
 type ActionResponse struct {
+	Job      string          `json:"job,omitempty"`
+	Label    string          `json:"label,omitempty"` // Optional job title, plain text or "$t:key".
 	Toast    string          `json:"toast,omitempty"`
 	Refresh  bool            `json:"refresh,omitempty"`
 	Open     string          `json:"open,omitempty"`
@@ -76615,6 +76663,11 @@ own CPU and memory; owner download/archive ceilings also apply to their host
 services.
 
 An action or scheduled call returning `{job: "build-catalogue"}` starts a background continuation job.
+Add `label` to give the job a title in Background jobs, for example
+`{job: "build-catalogue", label: "$t:build_catalogue"}`. Pending resolve and match
+replies can also include a `label` alongside `job`. Labels may be plain text or
+`$t:key` references into plugin strings. Missing or unresolved labels fall back
+to the route. Labels longer than 1,024 UTF-8 bytes are ignored.
 Return `{continueInMs: 0, continuation: {next: 41}, progress: "Platform 41 of 92"}`
 from its handler to continue. The next `JobRequest.continuation` is that opaque
 JSON token. Return `{done: true, progress: "Ready"}` to finish, or
@@ -76634,8 +76687,9 @@ Tokens are limited to 64 KiB and progress to 1,024 UTF-8 bytes. The drawer shows
 progress and a Cancel button. The owner API provides `GET /api/plugins/{id}/jobs`
 and `POST /api/plugins/{id}/jobs/cancel` with `{"path":"/ether/job/build-catalogue"}`.
 Status includes total-time and attempt caps. Disabling, removing or reloading a
-plugin, or stopping Ether, cancels work. The last sixteen route snapshots per
-plugin are retained in memory. Store durable checkpoints in KV (`ctx.ether.kv.usage()` reports `{bytes, keys, quotaBytes, quotaKeys}`, including the 256-byte charge per key) to recover on a
+plugin, or stopping Ether, cancels work. Job history keeps up to sixteen snapshots per plugin in memory under normal
+load. At capacity it evicts older completed snapshots of repeated routes first,
+then the oldest completed snapshot if needed. Running jobs are kept. Store durable checkpoints in KV (`ctx.ether.kv.usage()` reports `{bytes, keys, quotaBytes, quotaKeys}`, including the 256-byte charge per key) to recover on a
 later owner-started or scheduled run after restart; Ether does not restart interrupted jobs automatically.
 
 Owner policy is persisted in `plugins.runtimeLimits` and
@@ -83151,6 +83205,8 @@ export interface PendingReply {
   pending: true;
   retryInMs?: number;
   job?: string;
+  /** Optional job title, plain text or "$t:key". */
+  label?: string;
   sources?: never;
   matches?: never;
 }
@@ -83160,6 +83216,8 @@ export interface KindResolveResponse {
   pending?: boolean;
   retryInMs?: number;
   job?: string;
+  /** Optional job title, plain text or "$t:key". */
+  label?: string;
   sources: PlayableSource[];
   parts?: KindItemPart[];
   ttlSec?: number;
@@ -83630,6 +83688,9 @@ export interface ActionRequest<P = Record<string, unknown>> {
 }
 
 export interface ActionResponse {
+  job?: string;
+  /** Optional job title, plain text or "$t:key". */
+  label?: string;
   toast?: string;
   refresh?: boolean;
   open?: string;

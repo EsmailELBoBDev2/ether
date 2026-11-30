@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -20,8 +21,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 )
 
+const pinnedSetupFixture = "917ab682e52f48b09199bfa1a966f87b"
+
 func TestSetupCodeStartupLogOmitsCredential(t *testing.T) {
-	const credential = "fixture-setup-credential"
+	const credential = pinnedSetupFixture
 	t.Setenv("ETHER_SETUP_TOKEN", credential)
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
@@ -30,6 +33,38 @@ func TestSetupCodeStartupLogOmitsCredential(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), credential) || !strings.Contains(logs.String(), "setup-code.txt") {
 		t.Fatal("startup log should identify the file without recording its contents")
+	}
+}
+
+func TestSetupCodeRejectsWeakPinnedTokensAtStartup(t *testing.T) {
+	for _, tc := range []struct{ name, pin string }{
+		{"empty", ""},
+		{"short mixed", "a1b2c3d4e5f6a7b8c9d0e1f"},
+		{"letters only", "AaBbCcDdEeFfGgHhIiJjKkLl"},
+		{"digits only", "012345678901234567890123"},
+		{"symbols only", strings.Repeat("!", 24)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ETHER_SETUP_TOKEN", tc.pin)
+			var logs bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logs, nil))
+			dir := t.TempDir()
+			file := filepath.Join(dir, "setup-code.txt")
+			if err := os.WriteFile(file, []byte("stale"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if admin.NewSetupCode(dir, log, true) != nil {
+				t.Fatal("weak pin enabled code redemption")
+			}
+			if _, err := os.Stat(file); !os.IsNotExist(err) {
+				t.Fatalf("stale code file was not removed: %v", err)
+			}
+			if output := logs.String(); !strings.Contains(output, "level=ERROR") ||
+				!strings.Contains(output, "openssl rand -hex 16") ||
+				(tc.pin != "" && strings.Contains(output, tc.pin)) {
+				t.Fatal("startup error should explain how to generate a code without logging the rejected value")
+			}
+		})
 	}
 }
 
@@ -183,11 +218,12 @@ func TestProxySecretChangesTakeEffectOnReload(t *testing.T) {
 }
 
 func TestSetupCodeClaim(t *testing.T) {
-	t.Setenv("ETHER_SETUP_TOKEN", "my-pinned-code")
+	t.Setenv("ETHER_SETUP_TOKEN", pinnedSetupFixture)
+	const pinnedBody = `{"code":"` + pinnedSetupFixture + `"}`
 	dir := t.TempDir()
 	code := admin.NewSetupCode(dir, quietLog(), true)
 	file := filepath.Join(dir, "setup-code.txt")
-	if b, err := os.ReadFile(file); err != nil || string(b) != "my-pinned-code\n" {
+	if b, err := os.ReadFile(file); err != nil || string(b) != pinnedSetupFixture+"\n" {
 		t.Fatalf("setup code file: %q, %v", b, err)
 	}
 	if info, err := os.Stat(file); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != fs.FileMode(0o600)) {
@@ -221,7 +257,7 @@ func TestSetupCodeClaim(t *testing.T) {
 	if w := request("POST", "/api/setup/code", `{"code":"wrong"}`, peer, nil); w.Code != 401 {
 		t.Fatalf("invalid code: %d", w.Code)
 	}
-	w := request("POST", "/api/setup/code", `{"code":"my-pinned-code"}`, peer, nil)
+	w := request("POST", "/api/setup/code", pinnedBody, peer, nil)
 	cookies := w.Result().Cookies()
 	if w.Code != 200 || len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure {
 		t.Fatalf("code exchange: %d %s %v", w.Code, w.Body, cookies)
@@ -235,16 +271,52 @@ func TestSetupCodeClaim(t *testing.T) {
 			t.Fatalf("attempt %d: %d", i, w.Code)
 		}
 	}
-	if w := request("POST", "/api/setup/code", `{"code":"my-pinned-code"}`, "203.0.113.8:1234", nil); w.Code != 429 || w.Header().Get("Retry-After") != "60" {
+	if w := request("POST", "/api/setup/code", pinnedBody, "203.0.113.8:1234", nil); w.Code != 429 || w.Header().Get("Retry-After") != "60" {
 		t.Fatalf("rate limit: %d %v", w.Code, w.Header())
 	}
 	if err := cfg.Update(func(c *config.Config) error { c.SetupComplete = true; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if w := request("POST", "/api/setup/code", `{"code":"my-pinned-code"}`, peer, nil); w.Code != 403 {
+	if w := request("POST", "/api/setup/code", pinnedBody, peer, nil); w.Code != 403 {
 		t.Fatalf("code still works after completion: %d", w.Code)
 	}
 	if w := request("GET", "/api/setup/status", "", peer, cookie); w.Code != 401 {
 		t.Fatalf("setup session still works after completion: %d", w.Code)
+	}
+}
+
+func TestSetupCodeGlobalBudgetAcrossPeers(t *testing.T) {
+	t.Setenv("ETHER_SETUP_TOKEN", pinnedSetupFixture)
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	code := admin.NewSetupCode(t.TempDir(), log, true)
+	h := admin.NewHandler(admin.Deps{Config: newStore(t, nil), SetupCode: code, Logger: log})
+	redeem := func(peer, body string) *httptest.ResponseRecorder {
+		r := req(http.MethodPost, "/ether/api/setup/code", body)
+		r.RemoteAddr = peer
+		return serve(h, r)
+	}
+	const pinnedBody = `{"code":"` + pinnedSetupFixture + `"}`
+	for i := range 100 {
+		peer := fmt.Sprintf("203.0.113.%d:1234", 1+i/25)
+		if i == 99 {
+			if w := redeem(peer, pinnedBody); w.Code != http.StatusOK {
+				t.Fatalf("valid code before exhaustion: %d %s", w.Code, w.Body)
+			}
+		}
+		if w := redeem(peer, `{"code":"incorrect"}`); w.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: %d %s", i+1, w.Code, w.Body)
+		}
+	}
+	w := redeem("203.0.113.99:1234", pinnedBody)
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("locked redemption: %d %v %s", w.Code, w.Header(), w.Body)
+	}
+	if output := logs.String(); !strings.Contains(output, "level=WARN") ||
+		strings.Count(output, "redemption locked") != 1 || strings.Contains(output, pinnedSetupFixture) {
+		t.Fatal("budget exhaustion should log one warning without credentials")
+	}
+	if w := serve(h, req(http.MethodGet, "/ether/api/setup/status", "")); w.Code != http.StatusOK {
+		t.Fatalf("code-free LAN setup while redemption is locked: %d %s", w.Code, w.Body)
 	}
 }

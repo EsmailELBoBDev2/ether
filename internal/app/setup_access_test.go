@@ -10,7 +10,8 @@ import (
 )
 
 func TestFirstRunConsoleNetworkAdmission(t *testing.T) {
-	t.Setenv("ETHER_SETUP_TOKEN", "setup-network-fixture")
+	const pin = "ff45b334aef940a2b6887600bdaf61dd"
+	t.Setenv("ETHER_SETUP_TOKEN", pin)
 	t.Setenv("ETHER_TRUSTED_PROXIES", "10.12.0.9")
 	for _, viaProxy := range []bool{false, true} {
 		name := "setup code"
@@ -49,7 +50,7 @@ func TestFirstRunConsoleNetworkAdmission(t *testing.T) {
 			const local = "192.168.1.10:1234"
 			const remote = "203.0.113.5:1234"
 			const proxy = "10.12.0.9:1234"
-			const code = `{"code":"setup-network-fixture"}`
+			const code = `{"code":"` + pin + `"}`
 			if viaProxy {
 				if got := call("POST", "/ether/api/setup/local", local, "routed", `{}`, nil); got.Code != 403 {
 					t.Fatalf("direct setup claim: %d %s", got.Code, got.Body)

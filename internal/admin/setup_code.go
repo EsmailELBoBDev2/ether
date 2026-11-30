@@ -9,20 +9,54 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/atomicfile"
 )
 
 const setupCookie = "ether-setup"
 const setupCodePath = "/api/setup/code"
+const setupFailureLimit = 100
+const setupFailureWindow = time.Hour
 
 type SetupCode struct {
 	file    string
 	digest  [sha256.Size]byte
 	session string
 	limit   *authLimiter
+	budget  setupFailureBudget
+}
+
+type setupFailureBudget struct {
+	mu       sync.Mutex
+	failures int
+	until    time.Time
+}
+
+// recordAttempt checks the budget and counts a failure atomically. exhausted
+// reports the transition into lockout, so callers can log it once per window.
+func (b *setupFailureBudget) recordAttempt(now time.Time, failed bool) (retryAfter time.Duration, exhausted bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !now.Before(b.until) {
+		b.failures = 0
+	}
+	if b.failures >= setupFailureLimit {
+		return b.until.Sub(now), false
+	}
+	if !failed {
+		return 0, false
+	}
+	if b.failures == 0 {
+		b.until = now.Add(setupFailureWindow)
+	}
+	b.failures++
+	return 0, b.failures == setupFailureLimit
 }
 
 // NewSetupCode issues a startup code and an independent browser credential.
@@ -32,9 +66,14 @@ func NewSetupCode(dir string, log *slog.Logger, fresh bool) *SetupCode {
 		removeSetupCode(file, log)
 		return nil
 	}
-	code := strings.TrimSpace(os.Getenv("ETHER_SETUP_TOKEN"))
-	if code == "" {
+	pinned, configured := os.LookupEnv("ETHER_SETUP_TOKEN")
+	code := strings.TrimSpace(pinned)
+	if !configured {
 		code = hex.EncodeToString(randomSetupBytes())
+	} else if !validPinnedSetupCode(code) {
+		log.Error("ETHER_SETUP_TOKEN rejected: use at least 24 characters from at least two of letters, digits, and symbols or punctuation. Generate a code with openssl rand -hex 16. Remote setup code redemption is disabled until restart")
+		removeSetupCode(file, log)
+		return nil
 	}
 	if err := atomicfile.Write(file, []byte(code+"\n"), 0o600); err != nil {
 		log.Error("could not write setup code file", "err", err)
@@ -43,6 +82,24 @@ func NewSetupCode(dir string, log *slog.Logger, fresh bool) *SetupCode {
 	}
 	return &SetupCode{file: file, digest: sha256.Sum256([]byte(code)),
 		session: hex.EncodeToString(randomSetupBytes()), limit: newAuthLimiter()}
+}
+
+func validPinnedSetupCode(code string) bool {
+	if !utf8.ValidString(code) || utf8.RuneCountInString(code) < 24 {
+		return false
+	}
+	var letters, digits, symbols bool
+	for _, char := range code {
+		switch {
+		case unicode.IsLetter(char):
+			letters = true
+		case unicode.IsDigit(char):
+			digits = true
+		case unicode.IsPunct(char) || unicode.IsSymbol(char):
+			symbols = true
+		}
+	}
+	return (letters && digits) || (symbols && (letters || digits))
 }
 
 func randomSetupBytes() []byte {
@@ -107,12 +164,24 @@ func (h *Handler) handleSetupCode(w http.ResponseWriter, r *http.Request) {
 		Code string `json:"code"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if decodeLoginJSON(w, r, &body) != nil {
+	decodeErr := decodeLoginJSON(w, r, &body)
+	digest := sha256.Sum256([]byte(strings.TrimSpace(body.Code)))
+	valid := decodeErr == nil && subtle.ConstantTimeCompare(digest[:], code.digest[:]) == 1
+	retryAfter, exhausted := code.budget.recordAttempt(time.Now(), !valid)
+	if exhausted {
+		h.log.Warn("First-run setup code redemption locked after too many failed attempts", "limit", setupFailureLimit, "window", setupFailureWindow)
+	}
+	if retryAfter > 0 {
+		seconds := (retryAfter + time.Second - 1) / time.Second
+		w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
+		writeError(w, http.StatusTooManyRequests, "setup_code_global_rate_limited", "Setup code redemption is temporarily locked after too many failed attempts. Try again after the lockout ends.")
+		return
+	}
+	if decodeErr != nil {
 		writeError(w, http.StatusBadRequest, "setup_code_invalid", "Enter a valid setup code.")
 		return
 	}
-	digest := sha256.Sum256([]byte(strings.TrimSpace(body.Code)))
-	if subtle.ConstantTimeCompare(digest[:], code.digest[:]) != 1 {
+	if !valid {
 		writeError(w, http.StatusUnauthorized, "setup_code_invalid", "Enter a valid setup code.")
 		return
 	}

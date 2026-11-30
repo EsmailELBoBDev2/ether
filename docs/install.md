@@ -245,7 +245,7 @@ from support bundles.
 | `ETHER_PROXY_AUTH_HEADER` | Dedicated header your trusted reverse proxy adds after its owner-console sign-in. |
 | `ETHER_PROXY_AUTH_SECRET_FILE` | Path to a file containing the shared header value. Ether reads it at startup and gives it precedence over `ETHER_PROXY_AUTH_SECRET`. |
 | `ETHER_PROXY_AUTH_SECRET` | Shared header value for deployments that supply the secret directly as an environment variable. |
-| `ETHER_SETUP_TOKEN` | Optional operator-chosen first-run setup code. Ether generates a random code when this is unset. |
+| `ETHER_SETUP_TOKEN` | Optional pinned first-run setup code. Generate one with `openssl rand -hex 16`. Ether generates a random code when this is unset. |
 
 The existing `ETHER_PORT` startup option saves the chosen listener port in
 `config.json`.
@@ -366,9 +366,16 @@ restrict access to the data directory using its ACL. You can also open
 Enter the code manually to keep it out of browser history and infrastructure
 logs that record full URLs. Use HTTPS for remote setup.
 The code is regenerated at startup on a fresh server unless you pin it with
-`ETHER_SETUP_TOKEN`. Use a long, randomly generated value if you pin it.
+`ETHER_SETUP_TOKEN`. Generate a pin with `openssl rand -hex 16`. A pin must
+have at least 24 characters and use at least two groups among letters, digits,
+and symbols or punctuation. An invalid pin disables code redemption and logs
+an error at startup. Correct or unset the value and restart Ether.
+
 Ether accepts up to 30 attempts per minute per connecting address. Requests
-through the same proxy share that limit.
+through the same proxy share that limit. After 100 failed attempts across
+all addresses within an hour, Ether logs a warning and refuses further
+redemption until the window ends. Code-free LAN and proxy-auth setup remain
+available.
 
 Setup on the local network using a local hostname or IP still opens without
 a code. A LAN-side proxy or NAT that hides the client address can make a

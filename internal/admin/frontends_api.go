@@ -22,7 +22,7 @@ func (h *Handler) presentConnectURLs(r *http.Request, info FrontendInfo) Fronten
 	info.Status.ConnectURLs = consoleConnectURLs(r, id, info.Status.ConnectURLs, cfg, h.proxyPrefixes())
 	if len(info.Status.PublishedAddresses) == 0 {
 		if consoleFrontendPolicy(id).MainListener {
-			for _, raw := range cfg.Plex.CustomURLs {
+			for _, raw := range cfg.Plex.EffectiveCustomURLs() {
 				if c, err := remote.ParseCustomURL(strings.TrimSpace(raw)); err == nil {
 					info.Status.PublishedAddresses = append(info.Status.PublishedAddresses, strings.TrimRight(c.URI, "/"))
 				}

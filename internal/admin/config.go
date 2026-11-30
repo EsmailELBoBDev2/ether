@@ -152,6 +152,26 @@ func (h *Handler) validateEnvironmentLocks(next, prev config.Config) []FieldErro
 	if env, _ := config.EnvTrustedProxies(); env != nil && !slices.Equal(next.Server.TrustedProxyCIDRs, prev.Server.TrustedProxyCIDRs) {
 		errs = append(errs, FieldError{"server.trustedProxyCIDRs", "set by environment (" + config.TrustedProxiesEnv + ")"})
 	}
+	if config.EnvPublicURLSet() {
+		// ETHER_PUBLIC_URL replaces the saved Plex address settings, so
+		// none of them may change while it is set.
+		lock := "set by environment (" + config.PublicURLEnv + ")"
+		if !slices.Equal(next.Plex.CustomURLs, prev.Plex.CustomURLs) {
+			errs = append(errs, FieldError{"plex.customUrls", lock})
+		}
+		if next.Plex.RemoteAccess != prev.Plex.RemoteAccess {
+			errs = append(errs, FieldError{"plex.remoteAccess", lock})
+		}
+		if next.Plex.UseUPnP != prev.Plex.UseUPnP {
+			errs = append(errs, FieldError{"plex.useUpnp", lock})
+		}
+		if next.Plex.PublicHost != prev.Plex.PublicHost {
+			errs = append(errs, FieldError{"plex.publicHost", lock})
+		}
+		if next.Plex.PublicPort != prev.Plex.PublicPort {
+			errs = append(errs, FieldError{"plex.publicPort", lock})
+		}
+	}
 	return errs
 }
 

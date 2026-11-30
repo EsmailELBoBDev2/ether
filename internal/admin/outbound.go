@@ -46,8 +46,8 @@ func (h *Handler) handleOutboundCheck(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	res := remote.CheckEgress(ctx, egress.PolicyFrom(o), nil)
-	res.RemoteAccess = cfg.Plex.RemoteAccess
-	if host := strings.TrimSpace(cfg.Plex.PublicHost); host != "" {
+	res.RemoteAccess = cfg.Plex.EffectiveRemoteAccess()
+	if host := strings.TrimSpace(cfg.Plex.EffectivePublicHost()); host != "" {
 		res.PublishedIP = host
 		res.PublishedError = ""
 	}

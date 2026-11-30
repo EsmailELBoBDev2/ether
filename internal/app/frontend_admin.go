@@ -119,7 +119,7 @@ func (f *frontendControl) List(ctx context.Context) ([]admin.FrontendInfo, error
 			status.LiveStreams, status.LiveStreamsKnown = counts[d.ID], true
 		}
 		if frontendHostPolicy(d.ID).MainListener {
-			status.PublishedAddresses = validPlexCustomURLs(cfg.Plex.CustomURLs)
+			status.PublishedAddresses = validPlexCustomURLs(cfg.Plex.EffectiveCustomURLs())
 		} else if frontendHostPolicy(d.ID).PublicURL {
 			status.PublishedAddresses = validPublishedAddresses(cfg.Frontends[string(d.ID)].EffectivePublishedAddresses())
 		}

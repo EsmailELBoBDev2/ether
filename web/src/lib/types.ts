@@ -829,6 +829,8 @@ export interface Bootstrap {
   viewerSignInMethods?: ("local" | "plex")[];
   authenticated: boolean;
   authRequired: boolean;
+  proxyAuthEnabled?: boolean;
+  setupCodeRequired?: boolean;
   serverName: string;
   startupAnimation?: boolean;
   /** False when the Plex app is off. Omitted means Plex is on. */

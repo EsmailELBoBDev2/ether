@@ -99,6 +99,7 @@ import type { Bootstrap } from "./lib/types";
 import { theme } from "./theme";
 import Home from "./pages/Home";
 import Login from "./pages/Login";
+import { SetupCode } from "./pages/SetupCode";
 import Startup, { isStarting } from "./pages/Startup";
 import { studioBackLink } from "./pages/collections/links";
 
@@ -753,10 +754,25 @@ function Gate({ onReady }: { onReady: (animation?: boolean, version?: string) =>
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [unlocked, setUnlocked] = useState(false);
+  const [setupCodeError, setSetupCodeError] = useState<unknown>(null);
+  const pendingCode = useRef<string | null>(null);
+  const initialBootStarted = useRef(false);
 
   const loadBoot = useCallback(async () => {
     try {
-      const next = await api.bootstrap();
+      let next = await api.bootstrap();
+      if (pendingCode.current !== null) {
+        const code = pendingCode.current;
+        pendingCode.current = null;
+        if (next.setupCodeRequired) {
+          try {
+            await api.redeemSetupCode(code);
+            next = await api.bootstrap();
+          } catch (err) {
+            setSetupCodeError(err);
+          }
+        }
+      }
       setBoot(next);
       onReady(next.startupAnimation !== false, next.version);
       setError(null);
@@ -765,6 +781,14 @@ function Gate({ onReady }: { onReady: (animation?: boolean, version?: string) =>
     }
   }, [onReady]);
   useEffect(() => {
+    if (initialBootStarted.current) return;
+    initialBootStarted.current = true;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("setup")) {
+      pendingCode.current = url.searchParams.get("setup");
+      url.searchParams.delete("setup");
+      window.history.replaceState(window.history.state, "", url);
+    }
     void loadBoot();
   }, [loadBoot]);
   useEffect(() => {
@@ -776,9 +800,11 @@ function Gate({ onReady }: { onReady: (animation?: boolean, version?: string) =>
       ? { matched: true, parts: [t("Starting")] }
       : !boot
         ? { matched: true, parts: [] }
-        : boot.authRequired && !boot.authenticated && !unlocked
-          ? { matched: true, parts: [t("Sign in")] }
-          : null;
+        : boot.setupCodeRequired
+          ? { matched: true, parts: [t("Enter setup code")] }
+          : boot.authRequired && !boot.authenticated && !unlocked
+            ? { matched: true, parts: [t("Sign in")] }
+            : null;
   useDocumentBrand(boot?.serverName);
   useRouteDocumentTitle(gateTitle);
 
@@ -798,6 +824,9 @@ function Gate({ onReady }: { onReady: (animation?: boolean, version?: string) =>
         )}
       </main>
     );
+  }
+  if (boot.setupCodeRequired) {
+    return <SetupCode error={setupCodeError} onReady={loadBoot} />;
   }
   if (boot.authRequired && !boot.authenticated && !unlocked) {
     return (

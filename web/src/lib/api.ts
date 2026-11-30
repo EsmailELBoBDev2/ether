@@ -375,6 +375,7 @@ export type TestFn = () => Promise<TestResult>;
 
 export const api = {
   // ---- Bootstrap, sign-in, setup -----------------------------------------
+  redeemSetupCode: (code: string) => post<{ ok: boolean }>("/setup/code", { code }),
   bootstrap: () => apiFetch<Bootstrap>("/bootstrap"),
   localSignIn: (username: string, password: string) =>
     post<{ token: string }>("/auth/local", { username, password }),

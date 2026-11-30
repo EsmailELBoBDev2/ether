@@ -64,8 +64,11 @@ export function GeneralPage() {
 
 /** Server address (main port, local/remote/Tailscale, remote console). */
 function GeneralServerAddress() {
+  const { boot } = useApp();
   const state = useAsync((signal) => apiFetch<HubFrontendInfo[]>("/frontends", { signal }), []);
-  return <ServerAddressPanel frontends={state.data ?? []} />;
+  return (
+    <ServerAddressPanel frontends={state.data ?? []} proxyAuthEnabled={boot.proxyAuthEnabled} />
+  );
 }
 
 function RunSetupWizard() {

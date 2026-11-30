@@ -1558,6 +1558,7 @@ const pluginSearchConcurrency = 8
 // catalogue's scale by unscopedPluginScore; best is the highest score
 // before that, on the plugin's own scale.
 func (s *Service) pluginSearchItems(ctx context.Context, v *core.User, query string, q frontend.ItemQuery, window int) (items []core.Title, best float64, err error) {
+	defer core.MeasureSearch(ctx, "plugins")()
 	if s.d.PluginLibraries == nil || strings.TrimSpace(query) == "" || q.CatalogueOnly {
 		return nil, 0, nil
 	}

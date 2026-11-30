@@ -63,6 +63,7 @@ func (c *Catalog) AiredEpisodeTallies(ctx context.Context, userID int64, shows [
 			_, bind := c.keyMembership("e.key", false, named)
 			args = append(args, bind...)
 		}
+		// Drive both lookups from the selected shows using the shared episode join.
 		rows, err := c.db.QueryContext(ctx, scope+`SELECT e.show_key,e.season,CAST(0 AS BIGINT),COUNT(*),COUNT(w.rating_key)
 `+scopedEpisodeTitles+`
  LEFT JOIN state_watch w ON w.user_id=? AND w.rating_key=e.key AND w.view_count>0

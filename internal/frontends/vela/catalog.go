@@ -1237,8 +1237,9 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 }
 
 type searchRequest struct {
-	Query, Mode, Cursor string
-	Generation, Limit   int
+	Query, Mode, Cursor    string
+	Intent, IdempotencyKey string
+	Generation, Limit      int
 	// Sort orders the results (searchSorts); "relevance" or empty keeps
 	// the search's own order. Kind limits results to movies, shows, or a
 	// plugin kind; Library scopes results to one visible Vela library.
@@ -1337,6 +1338,10 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 	unified, _ := i.host.Experience.(frontend.UnifiedSearcher)
 	if b.Mode == "auto" && unified == nil {
 		problem(w, 400, "request", "invalid_search_mode")
+		return
+	}
+	if b.Mode == "typeahead" {
+		i.typeAheadSearch(w, r, v, t, b, iq, targetView, kindLibrary)
 		return
 	}
 	if b.Cursor != "" {

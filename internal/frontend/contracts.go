@@ -470,6 +470,9 @@ type ItemQuery struct {
 	// separately (Vela's Movies and Shows) asked for films or series, not for
 	// books, music or other plugin items that borrow that card shape.
 	CatalogueOnly bool
+	// SearchView and SearchSupplements apply to the Vela type-ahead read.
+	SearchView        string
+	SearchSupplements bool
 	// Level selects a specific declared hierarchy level key on a plugin library.
 	Level string
 	// Role selects children matching a semantic role (or role-less level key) on a plugin library.

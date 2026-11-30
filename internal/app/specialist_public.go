@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -40,6 +41,11 @@ func (a *App) runPublicRole(ctx context.Context) error {
 		now := time.Now()
 		if !info.Present || now.Before(info.NotBefore) || !now.Before(info.NotAfter) {
 			return errors.New("public delivery certificate is not ready")
+		}
+	}
+	if cfg.Server.NodeRoles.Has(config.RoleServer) {
+		if err := a.catalog.PrepareSearch(ctx); err != nil {
+			return fmt.Errorf("prepare search: %w", err)
 		}
 	}
 	front := a.opts.front
@@ -124,7 +130,6 @@ func (a *App) publicRoleHandler() http.Handler {
 }
 func (a *App) startServerWorkers(ctx context.Context, g *backgroundGroup) {
 	g.start(func() { a.catalog.FinishStartup(ctx) })
-	a.catalog.WarmSearch(ctx)
 	// Every node that serves search keeps its own long-tail index.
 	g.start(func() { a.catalog.RunTail(ctx) })
 	g.start(func() { a.cluster.RunAsLeader(ctx, "catalogue sync", a.catalog.Run) })

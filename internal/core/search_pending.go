@@ -6,6 +6,18 @@ import (
 )
 
 type searchPendingKey struct{}
+type searchLocalOnlyKey struct{}
+
+// WithSearchLocalOnly lets a search use only locally held catalogue results.
+// Unlike LocalResponse, it also suppresses detached provider lookups.
+func WithSearchLocalOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, searchLocalOnlyKey{}, true)
+}
+
+func SearchLocalOnly(ctx context.Context) bool {
+	localOnly, _ := ctx.Value(searchLocalOnlyKey{}).(bool)
+	return localOnly
+}
 
 // SearchPending collects, for one search request, whether a source answered
 // from what it already holds while a slower lookup (a plugin's remote

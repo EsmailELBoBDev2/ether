@@ -196,6 +196,10 @@ func EnterSearchGeneration(ctx context.Context, viewerID int64, client, query st
 	return core.EnterSearchGeneration(ctx, viewerID, client, query, generation)
 }
 
+func WithSearchTiming(ctx context.Context) context.Context       { return core.WithSearchTiming(ctx) }
+func MeasureSearch(ctx context.Context, stage string) func()     { return core.MeasureSearch(ctx, stage) }
+func SearchTimings(ctx context.Context) map[string]time.Duration { return core.SearchTimings(ctx) }
+
 // SearchWasSuperseded reports a search cancelled by a newer one from the
 // same client (core.SearchWasSuperseded); it answers empty, not an error.
 func SearchWasSuperseded(ctx context.Context) bool {

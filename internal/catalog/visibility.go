@@ -455,3 +455,56 @@ func (c *Catalog) bindLibraryRulesModeForViewer(f *libraryfilter.Filter, members
 func (c *Catalog) CompileLibraryRules(rules []core.LibraryExclusion, fallback string) (*libraryfilter.Filter, error) {
 	return c.compileLibraryRules(rules, fallback)
 }
+
+// searchVisibilityMask evaluates the current viewer over a bounded local
+// candidate window. Strict rules with incomplete metadata share one
+// indexed detail check per batch instead of probing each title.
+func (c *Catalog) searchVisibilityMask(ctx context.Context, f *libraryfilter.Filter, items []core.Title, local map[core.RatingKey]bool) []uint64 {
+	mask := make([]uint64, (len(items)+63)/64)
+	mark := func(i int) { mask[i/64] |= 1 << (i % 64) }
+	viewer := core.CatalogViewerID(ctx)
+	custom := c.hasCustomViewerRules(viewer)
+	strict := !f.Passive() && (custom || core.CatalogViewerRestricted(ctx))
+	var keys []core.RatingKey
+	var at map[core.RatingKey][]int
+	for i := range items {
+		title := &items[i]
+		if !local[title.Key] {
+			continue
+		}
+		if !custom && c.isTitleOrShowOwnerIncluded(title) {
+			if c.visibleWith(nil, title) {
+				mark(i)
+			}
+			continue
+		}
+		if !c.visibleWith(f, title) {
+			continue
+		}
+		if !strict || f.Decidable(title) {
+			mark(i)
+			continue
+		}
+		if at == nil {
+			at = make(map[core.RatingKey][]int)
+		}
+		if len(at[title.Key]) == 0 {
+			keys = append(keys, title.Key)
+		}
+		at[title.Key] = append(at[title.Key], i)
+	}
+	for batch := range store.Chunks(keys, 200) {
+		args := make([]any, len(batch))
+		for i, key := range batch {
+			args[i] = key
+		}
+		err := c.scanPairs(ctx, "SELECT key, '1' FROM catalog_titles WHERE detail<>0 AND key IN ("+placeholders(len(args))+")", args, func(i int, _ string) {
+			mark(i)
+		}, at)
+		if err != nil {
+			// An unreadable decision remains denied for this request.
+			return mask
+		}
+	}
+	return mask
+}

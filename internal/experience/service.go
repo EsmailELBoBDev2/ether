@@ -1582,10 +1582,34 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 // reads; a title availability judges on its facts is read in full. Nil,
 // nil when the request or the catalogue cannot (read the titles in full).
 func (s *Service) artworkRows(ctx context.Context, v *core.User, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
-	if s.d.ArtworkRows == nil || frontend.ArtworkRowsFrom(ctx) == nil {
+	memo := frontend.ArtworkRowsFrom(ctx)
+	if s.d.ArtworkRows == nil || memo == nil {
 		return nil, nil
 	}
-	return s.policyRows(ctx, v, keys, 0, s.d.ArtworkRows)
+	var known map[core.RatingKey]core.Title
+	missing := make([]core.RatingKey, 0, len(keys))
+	for _, key := range keys {
+		title, ok := memo.Get(key)
+		if !ok {
+			missing = append(missing, key)
+			continue
+		}
+		if known == nil {
+			known = make(map[core.RatingKey]core.Title)
+		}
+		known[key] = title
+	}
+	if len(missing) == 0 {
+		return known, nil
+	}
+	rows, err := s.policyRows(ctx, v, missing, 0, s.d.ArtworkRows)
+	if err != nil || rows == nil {
+		return rows, err
+	}
+	for key, title := range known {
+		rows[key] = title
+	}
+	return rows, nil
 }
 
 // visibilityRows keeps synthetic seasons and non-catalogue keys on their
@@ -2116,6 +2140,9 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 const searchWindowMin = 100
 
 func (s *Service) Search(ctx context.Context, viewer *core.Viewer, device core.Device, query string, q frontend.ItemQuery) (frontend.SearchPage, error) {
+	// The client search endpoint returns local matches and any completed
+	// supplements. Its plugin and description branches share that budget.
+	ctx = core.WithLocalResponse(ctx)
 	page, _, err := s.search(ctx, viewer, device, query, q, false)
 	return page, err
 }
@@ -2125,7 +2152,7 @@ func (s *Service) Search(ctx context.Context, viewer *core.Viewer, device core.D
 // a title, franchise or person the query names, in the catalogue or a
 // plugin library.
 func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.Device, query string, q frontend.ItemQuery, unified bool) (outPage frontend.SearchPage, outConfident bool, outErr error) {
-	ctx = core.WithCatalogViewer(core.WithExplicitSearch(ctx), viewer)
+	ctx = core.WithCatalogViewer(core.WithExplicitSearch(s.NoProviderWait(ctx)), viewer)
 	if core.SearchClientFrom(ctx) == "" && device.ID != "" {
 		ctx = core.WithSearchClient(ctx, device.ID)
 	}
@@ -2206,6 +2233,11 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	// The candidate window grows with the page asked for, so a first page
 	// of search results does not load and hydrate a thousand titles.
 	window := min(max(2*end, searchWindowMin), 1000)
+	if core.SearchLocalOnly(ctx) && core.IsShortSearch(query) && q.Sort == "" && v.IsOwner {
+		// Type-ahead keeps four pages of rank keys. Reserve one extra
+		// page for gaps before the frontend's final visibility pass.
+		window = min(window, end+frontend.TypeAheadMaxCards)
+	}
 	// The window is ranked and filtered here, so the catalogue returns it
 	// as rows with the facts the filters read; only the page is read in full.
 	ctx, pending := core.WithSearchPending(ctx)
@@ -2213,9 +2245,6 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	if cand != nil {
 		findCtx = core.WithSearchCandidates(ctx, cand)
 	}
-	// Title search answers from the catalogue Ether holds: a provider's
-	// live search (TMDB) still runs, detached, and answers the next search.
-	findCtx = s.NoProviderWait(findCtx)
 	// Plugin libraries are searched alongside the catalogue, never after
 	// it, and never wait on a plugin's remote catalogue: what a plugin is
 	// still fetching arrives on the next ask (SearchPage.Pending).

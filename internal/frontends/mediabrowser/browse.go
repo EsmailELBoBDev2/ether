@@ -1257,7 +1257,9 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 }
 
 func (i *instance) search(w http.ResponseWriter, r *http.Request) {
-	r = r.WithContext(frontend.WithSearchMemo(frontend.WithSearchSummaryFacts(r.Context())))
+	// Search hints carry primary image grants, but no hash or dimensions.
+	ctx := frontend.WithoutArtworkMetadata(frontend.WithoutSynchronousArtworkMetadata(r.Context()))
+	r = r.WithContext(frontend.WithSearchMemo(frontend.WithSearchSummaryFacts(ctx)))
 	v, _, err := i.viewer(r)
 	if err != nil || v == nil {
 		http.Error(w, "Unauthorized", 401)
@@ -1416,6 +1418,10 @@ hintsBuilt:
 }
 
 func (i *instance) items(w http.ResponseWriter, r *http.Request) {
+	if terms := route.Query(r.URL.Query(), "searchTerm"); len(terms) == 1 && strings.TrimSpace(terms[0]) != "" {
+		// Send available image metadata without waiting for background hashing.
+		r = r.WithContext(frontend.WithoutSynchronousArtworkMetadata(r.Context()))
+	}
 	v, token, err := i.viewer(r)
 	if err != nil || v == nil {
 		http.Error(w, "Unauthorized", 401)

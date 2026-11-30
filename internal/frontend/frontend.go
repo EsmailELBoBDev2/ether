@@ -620,6 +620,7 @@ type Host struct {
 	LineupBoundary     func(context.Context, time.Time) (time.Time, error)
 	ObserveLineupBuild func(context.Context, func(context.Context) error) error
 	PageFreshness      func() PageFreshness
+	ProfileRowPages    ProfileRowPages
 	// CacheDir is a node-local directory this frontend alone may fill with
 	// files it can regenerate. It may be emptied between mounts. Empty
 	// disables on-disk caches.

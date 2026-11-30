@@ -62,6 +62,7 @@ type pagePlan struct {
 	picks   bool
 	rules   []*rule
 	byRow   map[string]*rule // "<rowID>" and "<rowID>@<lib>"
+	byHub   map[string]core.RowPlacement
 	bySrc   map[string]*rule // plain binding: sourceKey → rule
 	listed  map[string]bool  // source kinds listed for this viewer
 	derived []*rule          // rules built as page rows
@@ -158,6 +159,14 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 		}
 		if v.Length != nil {
 			p.Length = *v.Length
+		}
+	}
+	if v != nil {
+		pl.byHub = make(map[string]core.RowPlacement)
+		for _, override := range v.Rows {
+			if override.Hub != "" && override.Placement != nil {
+				pl.byHub[override.Hub] = *override.Placement
+			}
 		}
 	}
 	pl.page = p
@@ -279,6 +288,28 @@ func pageRowID(hubID string) (string, core.LibraryID, bool) {
 // picks. A row built for the page binds by its row id (a fan-out row gets
 // its own rule, positioned after the row's first library).
 func (pl *pagePlan) match(row core.HomeRow) *rule {
+	base := pl.matchBase(row)
+	// Explicit Recommendations page rows are edited by their design ID.
+	if pl == nil || base != nil || pl.curated || len(pl.byHub) == 0 {
+		return base
+	}
+	id := core.RowPlacementHub(row.HubID)
+	place, ok := pl.byHub[id]
+	if !ok || (!pl.picks && place.Mode != core.PlacementHide && !isAppAnchor(row)) {
+		return nil
+	}
+	r := &rule{Row: id, Source: row.Kind, Mode: place.Mode, Slot: place.Position, Status: "eligible",
+		Layer: core.RowLayerViewer, audience: place.Audience, Devices: place.Devices, When: place.When}
+	switch place.Mode {
+	case core.PlacementHide:
+		r.Status = "off"
+	case core.PlacementPinned, core.PlacementShow:
+		r.Status = "always"
+	}
+	return r
+}
+
+func (pl *pagePlan) matchBase(row core.HomeRow) *rule {
 	if pl == nil {
 		return nil
 	}

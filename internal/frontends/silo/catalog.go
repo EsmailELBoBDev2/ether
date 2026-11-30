@@ -42,7 +42,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if q.Get("library_id") == frontend.CatchUpLibraryID {
+	if isCatchUpLibrary(q.Get("library_id")) {
 		i.catchUpCatalog(w, r, v, token, offset, limit)
 		return
 	}

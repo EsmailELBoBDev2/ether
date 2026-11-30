@@ -69,6 +69,9 @@ func (f Frontend) Mount(_ context.Context, host frontend.Host) (frontend.Instanc
 	if err := i.settingsRoutes(); err != nil {
 		return nil, err
 	}
+	if err := i.profileSectionRoutes(); err != nil {
+		return nil, err
+	}
 	if err := i.browseRoutes(); err != nil {
 		return nil, err
 	}

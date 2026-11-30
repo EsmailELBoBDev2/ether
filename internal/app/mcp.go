@@ -104,8 +104,7 @@ func (a *App) mcpHandlers(m map[string]http.Handler) {
 	m["agent/mcp"] = pairing.Handler()
 }
 
-// mountMCP mounts the LAN-only MCP and OAuth endpoints
-// over the tool catalogue (WS5).
+// mountMCP keeps OAuth browser authorization behind the console gate.
 func (a *App) mountMCP(mux *http.ServeMux) {
 	if a.extendRT == nil || a.extendRT.tools == nil {
 		return
@@ -144,10 +143,25 @@ func (a *App) mountMCP(mux *http.ServeMux) {
 		a.log.Warn("mcp server unavailable", "err", err)
 		return
 	}
-	mux.Handle("/ether/mcp", a.perf.wrap("mcp", a.proxyConsoleNetwork(srv.Handler(), nil)))
-	oauth := a.proxyConsoleNetwork(pairing.OAuthHandler(), nil)
-	mux.Handle("/.well-known/oauth-protected-resource", oauth)
-	mux.Handle("/.well-known/oauth-protected-resource/ether/mcp", oauth)
-	mux.Handle("/.well-known/oauth-authorization-server", oauth)
-	mux.Handle("/ether/oauth/", oauth)
+	// A hosted MCP client cannot complete interactive proxy SSO. Only the
+	// OAuth browser step uses the console header. Keep LAN-only access for
+	// direct installations that have not configured proxy authentication.
+	direct := func(h http.Handler) http.Handler {
+		if a.proxyAuth != nil {
+			return h
+		}
+		return lanOnly(h, a.cfg.TrustedProxyCIDRs, nil)
+	}
+	mux.Handle("/ether/mcp", a.perf.wrap("mcp", direct(srv.Handler())))
+	oauth := pairing.OAuthHandler()
+	for _, path := range []string{
+		"/ether/oauth/register",
+		"/ether/oauth/token",
+		"/.well-known/oauth-protected-resource",
+		"/.well-known/oauth-protected-resource/ether/mcp",
+		"/.well-known/oauth-authorization-server",
+	} {
+		mux.Handle(path, direct(oauth))
+	}
+	mux.Handle("/ether/oauth/authorize", a.proxyConsoleNetwork(oauth, nil))
 }

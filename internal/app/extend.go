@@ -80,7 +80,7 @@ func (a *App) extensibilityHandlers(m map[string]http.Handler) {
 
 // mountExtensibility mounts routes that do not use owner-token auth: the MCP
 // endpoint (MCP grants) and the plugin tunnel and host API (plugin
-// credentials). Each is LAN-only like the console.
+// credentials). Hosted MCP machine endpoints bypass proxy SSO.
 func (a *App) mountExtensibility(mux *http.ServeMux) {
 	a.mountMCP(mux)
 	a.mountPlugins(mux)

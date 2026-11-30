@@ -849,3 +849,22 @@ chose.
 | `503 Service Unavailable` / `/ether/` shows the startup recovery page | Ether is still migrating/restoring, or database startup failed. Open `/ether/` directly on the host to view the exact startup error, unlock recovery with the owner password or `recovery-code.txt`, and restore a snapshot. |
 | Stremio says `Failed to fetch` or refuses the addon link on LAN | Stremio requires an **`https://`** addon URL on every device except `http://127.0.0.1`. Claim Plex so Ether gets a `*.plex.direct` certificate, enable Tailscale HTTPS, or place Ether behind a TLS reverse proxy, then copy the `https://` addon link from `/ether/me`. |
 | Container starts on Windows or macOS Docker Desktop, but `http://localhost:32400/ether/` does not load | `network_mode: host` does not publish ports on Docker Desktop. Remove `network_mode: host` from `docker-compose.yml` and uncomment `ports: ["32400:32400/tcp"]`. |
+
+### Recover owner console access from a shell
+
+If you cannot sign in as the existing owner, stop Ether and run
+`ether owner reset --data-dir DIR` as the service user. For the Linux package:
+
+```sh
+sudo systemctl stop ether
+sudo -u ether /usr/lib/ether/ether owner reset --data-dir /var/lib/ether
+sudo systemctl start ether
+```
+
+The command prints a generated password and the local username. Use them to
+sign in to the console. Keep the password private. The command keeps an
+existing local username or uses `owner` for a Plex-only owner. Pass
+`--username NAME` to choose a different name when creating the local sign-in.
+The command updates the existing owner and preserves setup, libraries, sources
+and viewer data. If the service uses `ETHER_DATABASE_URL`, provide the same
+environment setting to the reset command.

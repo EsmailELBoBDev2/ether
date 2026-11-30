@@ -18,6 +18,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/stream"
@@ -329,6 +330,9 @@ func (s *Service) lookup(ctx context.Context, cfg config.ReleaseHealth, provider
 }
 
 func (s *Service) post(ctx context.Context, base, suffix string, input, output any) bool {
+	if raw, ok := config.EnvReleaseHealthHubURL(); ok && strings.TrimSpace(raw) == base {
+		ctx = egress.WithOperatorCredential(ctx)
+	}
 	body, err := json.Marshal(input)
 	if err != nil {
 		return false

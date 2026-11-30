@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/stream"
@@ -344,5 +346,44 @@ func TestHubContentLookupAndLinkOnly(t *testing.T) {
 	s.publish(ctx, <-s.queue)
 	if requests != 3 {
 		t.Fatalf("requests = %d, want 3", requests)
+	}
+}
+
+func TestOperatorReleaseHealthURLsKeepTheirOwnRoute(t *testing.T) {
+	const operatorURL = "https://operator.example/health?token=operator-token"
+	const ownerURL = "https://owner.example/health?token=owner-token"
+	t.Setenv(config.ReleaseBlocklistURLsEnv, operatorURL)
+	t.Setenv(config.ReleaseHealthHubURLEnv, operatorURL)
+	t.Setenv("ETHER_OPERATOR_PROXY", "http://operator-proxy.example:3128")
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+	old := egress.Current()
+	t.Cleanup(func() { egress.Set(old) })
+	egress.Set(egress.Policy{Enabled: true, Indexers: true, Proxy: &url.URL{Scheme: "http", Host: "owner-proxy.example:3128"}})
+	calls := 0
+	s := &Service{client: &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		want := "owner-proxy.example"
+		if r.URL.Query().Get("token") == "operator-token" {
+			want = "operator-proxy.example"
+		}
+		proxy, err := egress.ProxyFunc(egress.CapIndexers)(r)
+		if err != nil || proxy == nil || proxy.Hostname() != want {
+			t.Fatalf("proxy for %s = %v, %v; want %s", r.URL.Hostname(), proxy, err, want)
+		}
+		body := "{}"
+		if r.Method == http.MethodGet {
+			body = "{\"blocklist\":1}\n"
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}}
+	for _, endpoint := range []string{operatorURL, ownerURL} {
+		s.fetchList(t.Context(), endpoint, subscription{})
+		if !s.post(t.Context(), endpoint, "/lookup", nil, nil) {
+			t.Fatal("hub request failed")
+		}
+	}
+	if calls != 4 {
+		t.Fatalf("expected four requests, got %d", calls)
 	}
 }

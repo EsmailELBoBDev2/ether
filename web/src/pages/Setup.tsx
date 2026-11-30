@@ -424,6 +424,35 @@ export function canAdvance(
   }
 }
 
+function SetupDebridAddress({
+  value,
+  address,
+  onChange,
+}: {
+  value?: string;
+  address?: { url: string; locked?: boolean };
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Field label={t("Service address")}>
+      <Input
+        aria-label={t("Service address")}
+        value={(address?.locked ? address.url : (value ?? address?.url)) ?? ""}
+        readOnly={address?.locked}
+        placeholder={address?.url ?? "https://debridge.example.com"}
+        spellCheck={false}
+        onChange={(e) => onChange(e.currentTarget.value)}
+      />
+      {address && (address.locked || !value?.trim()) && (
+        <span className="flex flex-wrap gap-1">
+          <Badge variant="secondary">{t("Built in")}</Badge>
+          {address.locked && <Badge variant="secondary">{t("Locked")}</Badge>}
+        </span>
+      )}
+    </Field>
+  );
+}
+
 export default function Setup() {
   const debridKindList = useDebridKinds();
   const navigate = useNavigate();
@@ -1481,19 +1510,17 @@ export default function Setup() {
                         closeLabel={t("Close")}
                         value={d.kind}
                         options={kindOptions(debridKindList, d.kind)}
-                        onChange={(v) => patchDebrid(i, { kind: v as DebridProvider["kind"] })}
+                        onChange={(v) =>
+                          patchDebrid(i, { kind: v as DebridProvider["kind"], baseUrl: undefined })
+                        }
                       />
                     </Field>
                     {kindInfo(debridKindList, d.kind)?.needsBaseUrl ? (
-                      <Field label={t("Service address")}>
-                        <Input
-                          aria-label={t("Service address")}
-                          value={d.baseUrl ?? ""}
-                          placeholder="https://debridge.example.com"
-                          spellCheck={false}
-                          onChange={(e) => patchDebrid(i, { baseUrl: e.currentTarget.value })}
-                        />
-                      </Field>
+                      <SetupDebridAddress
+                        value={d.baseUrl}
+                        address={app?.boot.debridDefaultUrls?.[d.kind]}
+                        onChange={(baseUrl) => patchDebrid(i, { baseUrl })}
+                      />
                     ) : null}
                     {d.kind ? (
                       <Field label={t("API token")}>

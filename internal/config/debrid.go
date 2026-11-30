@@ -2,6 +2,9 @@ package config
 
 import (
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 	"sync/atomic"
 )
 
@@ -101,4 +104,86 @@ func (d Debrid) EnabledProviders() bool {
 		}
 	}
 	return false
+}
+
+const (
+	DebridDefaultURLsEnv       = "ETHER_DEBRID_DEFAULT_URLS"
+	DebridDefaultURLsLockedEnv = "ETHER_DEBRID_DEFAULT_URLS_LOCKED"
+)
+
+type DebridDefaultURL struct {
+	URL    string `json:"url"`
+	Locked bool   `json:"locked,omitempty"`
+}
+
+func parseDebridDefaultURLs() (map[string]DebridDefaultURL, error) {
+	locked := false
+	if value := strings.TrimSpace(os.Getenv(DebridDefaultURLsLockedEnv)); value != "" {
+		var err error
+		locked, err = strconv.ParseBool(value)
+		if err != nil {
+			return nil, fmt.Errorf("%s must be a boolean", DebridDefaultURLsLockedEnv)
+		}
+	}
+	entries := strings.TrimSpace(os.Getenv(DebridDefaultURLsEnv))
+	if entries == "" {
+		return nil, nil
+	}
+	defaults := make(map[string]DebridDefaultURL)
+	for _, entry := range strings.Split(entries, ",") {
+		kind, address, _ := strings.Cut(entry, "=")
+		kind, address = strings.TrimSpace(kind), strings.TrimSpace(address)
+		if kind != DebridDebridge {
+			return nil, fmt.Errorf("%s contains a kind without a configurable address", DebridDefaultURLsEnv)
+		}
+		if _, exists := defaults[kind]; exists {
+			return nil, fmt.Errorf("%s contains a duplicate kind", DebridDefaultURLsEnv)
+		}
+		base, err := ValidateMetadataBaseURL(address)
+		if err != nil || base == "" {
+			return nil, fmt.Errorf("%s requires HTTP(S) service addresses without credentials, queries or fragments", DebridDefaultURLsEnv)
+		}
+		defaults[kind] = DebridDefaultURL{URL: base, Locked: locked}
+	}
+	return defaults, nil
+}
+
+// EnvDebridDefaultURLs returns the process defaults, validated at startup.
+func EnvDebridDefaultURLs() map[string]DebridDefaultURL {
+	defaults, _ := parseDebridDefaultURLs()
+	return defaults
+}
+
+// preserveLockedDebridAddresses keeps the stored owner address intact while the
+// operator address is locked, so removing the lock can restore the prior route.
+func preserveLockedDebridAddresses(next, prev []DebridProvider) error {
+	defaults := EnvDebridDefaultURLs()
+	for i, provider := range next {
+		address := defaults[provider.Kind]
+		if !address.Locked {
+			continue
+		}
+		var saved string
+		for j, old := range prev {
+			if provider.ID == old.ID && provider.Kind == old.Kind && (provider.ID != "" || i == j) {
+				saved = old.BaseURL
+				break
+			}
+		}
+		switch strings.TrimSpace(provider.BaseURL) {
+		case "", address.URL, strings.TrimSpace(saved):
+			next[i].BaseURL = saved
+		default:
+			return &OperatorLockError{Path: fmt.Sprintf("debrid.providers[%d].baseUrl", i)}
+		}
+	}
+	return nil
+}
+
+// WithEffectiveBaseURL applies the operator's fallback or locked address.
+func (p DebridProvider) WithEffectiveBaseURL() DebridProvider {
+	if address, ok := EnvDebridDefaultURLs()[p.Kind]; ok && (address.Locked || strings.TrimSpace(p.BaseURL) == "") {
+		p.BaseURL = address.URL
+	}
+	return p
 }

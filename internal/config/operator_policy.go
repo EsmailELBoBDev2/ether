@@ -34,6 +34,9 @@ func ValidateOperatorPolicy() error {
 }
 
 func loadOperatorPolicy(dataDir string) (operatorpolicy.Policy, []settingLock, error) {
+	if _, err := parseDebridDefaultURLs(); err != nil {
+		return operatorpolicy.Policy{}, nil, err
+	}
 	policy, declared, err := operatorpolicy.Load()
 	if err != nil {
 		return policy, nil, err
@@ -248,6 +251,9 @@ func (s *Store) prepareUpdate(raw Config, edit func(*Config) error) (Config, err
 	}
 	if _, set := EnvReleaseHealthHubURL(); set && next.Usenet.ReleaseHealth.HubURL != base.Usenet.ReleaseHealth.HubURL {
 		return Config{}, &OperatorLockError{Path: "usenet.releaseHealth.hubUrl"}
+	}
+	if err := preserveLockedDebridAddresses(next.Debrid.Providers, base.Debrid.Providers); err != nil {
+		return Config{}, err
 	}
 	var previous map[DebridProvider]int
 	for i, provider := range next.Debrid.Providers {

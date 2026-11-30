@@ -860,6 +860,7 @@ export interface Bootstrap {
   locked?: string[];
   setupPresets?: string[] | null;
   debridKinds?: string[] | null;
+  debridDefaultUrls?: Record<string, { url: string; locked?: boolean }> | null;
   ok: boolean;
   version: string;
   setupComplete: boolean;

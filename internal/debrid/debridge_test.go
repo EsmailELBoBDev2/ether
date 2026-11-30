@@ -316,3 +316,51 @@ func TestDebridgeListingFallsBackAndSlatesStayUnsaved(t *testing.T) {
 		t.Fatalf("account health did not clear the failure: %v, %d stream requests", err, streams.Load())
 	}
 }
+
+func TestDebridDefaultAddressForSavedAccountAndTest(t *testing.T) {
+	for _, tc := range []struct {
+		name, locked        string
+		custom, wantDefault bool
+	}{
+		{name: "existing empty address", wantDefault: true},
+		{name: "owner override", custom: true},
+		{name: "locked override", locked: "true", custom: true, wantDefault: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var builtIn, custom atomic.Int64
+			accountServer := func(requests *atomic.Int64) *httptest.Server {
+				return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/v1/account" || r.Header.Get("Authorization") != "Bearer "+testKey {
+						t.Errorf("unexpected account request %s", r.URL.Path)
+					}
+					requests.Add(1)
+					_, _ = io.WriteString(w, `{"username":"account","byo_upstreams":[{"enabled":true}]}`)
+				}))
+			}
+			defaultServer, customServer := accountServer(&builtIn), accountServer(&custom)
+			defer defaultServer.Close()
+			defer customServer.Close()
+			t.Setenv(config.DebridDefaultURLsEnv, "debridge="+defaultServer.URL)
+			t.Setenv(config.DebridDefaultURLsLockedEnv, tc.locked)
+			provider := config.DebridProvider{ID: "db", Kind: config.DebridDebridge, Enabled: true, APIKey: testKey}
+			if tc.custom {
+				provider.BaseURL = customServer.URL
+			}
+			svc := NewService(config.Debrid{Providers: []config.DebridProvider{provider}}, Options{})
+			entry := svc.entryByID(provider.ID)
+			if entry == nil || entry.p == nil {
+				t.Fatal("saved account did not construct")
+			}
+			if _, err := entry.p.Account(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.Test(t.Context(), provider); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantDefault && (builtIn.Load() != 2 || custom.Load() != 0) ||
+				!tc.wantDefault && (custom.Load() != 2 || builtIn.Load() != 0) {
+				t.Fatalf("default requests %d, custom requests %d", builtIn.Load(), custom.Load())
+			}
+		})
+	}
+}

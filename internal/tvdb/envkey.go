@@ -30,13 +30,20 @@ func EnvKey() string { return strings.TrimSpace(os.Getenv(APIKeyEnv)) }
 
 // ResolveKey returns the environment key, then the saved key, then the environment default.
 func ResolveKey(saved string) string {
+	key, _ := ResolveCredential(saved)
+	return key
+}
+
+// ResolveCredential also reports whether the selected key belongs to the operator.
+func ResolveCredential(saved string) (key string, operator bool) {
 	if key := EnvKey(); key != "" {
-		return key
+		return key, true
 	}
 	if key := strings.TrimSpace(saved); key != "" {
-		return key
+		return key, false
 	}
-	return EnvDefaultKey()
+	key = EnvDefaultKey()
+	return key, key != ""
 }
 
 // KeySource reports which key ResolveKey uses.

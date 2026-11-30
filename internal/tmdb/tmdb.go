@@ -100,19 +100,26 @@ func KeySource(cfg config.Catalog) string {
 // ResolveKey picks the environment key, the owner key, the environment default or the bundled key,
 // in that order, when TMDB is enabled.
 func ResolveKey(cfg config.Catalog) string {
+	key, _ := ResolveCredential(cfg)
+	return key
+}
+
+// ResolveCredential also reports whether the selected key belongs to the operator.
+func ResolveCredential(cfg config.Catalog) (key string, operator bool) {
 	if cfg.TMDBDisabled {
-		return ""
+		return "", false
 	}
 	if key := EnvKey(); key != "" {
-		return key
+		return key, true
 	}
 	if key := strings.TrimSpace(cfg.TMDBKey); key != "" {
-		return key
+		return key, false
 	}
 	if key := EnvDefaultKey(); key != "" {
-		return key
+		return key, true
 	}
-	return strings.TrimSpace(BundledKey)
+	key = strings.TrimSpace(BundledKey)
+	return key, key != ""
 }
 
 type options struct {
@@ -139,6 +146,7 @@ func WithMaxRetries(n int) Option { return func(o *options) { o.maxRetries = n }
 type Client struct {
 	key      string
 	bearer   bool
+	operator bool
 	language string
 	region   string
 	log      *slog.Logger
@@ -177,7 +185,10 @@ func NewFromConfig(cfg config.Catalog, log *slog.Logger, opts ...Option) *Client
 	if region == "" {
 		region = "US"
 	}
-	return newClient(ResolveKey(cfg), lang, region, log, opts...)
+	key, operator := ResolveCredential(cfg)
+	c := newClient(key, lang, region, log, opts...)
+	c.operator = operator
+	return c
 }
 
 func newClient(key, lang, region string, log *slog.Logger, opts ...Option) *Client {
@@ -230,21 +241,22 @@ func (c *Client) Region() string { return c.settings().region }
 // clientSettings is one immutable request snapshot, including its cache generation.
 type clientSettings struct {
 	key, language, region string
-	bearer                bool
+	bearer, operator      bool
 	generation            uint64
 }
 
 func (c *Client) settings() clientSettings {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return clientSettings{c.key, c.language, c.region, c.bearer, c.generation}
+	return clientSettings{c.key, c.language, c.region, c.bearer, c.operator, c.generation}
 }
 
 // UpdateConfig changes credentials and locale without replacing the client held
 // by catalogue workers. Existing requests finish with their original snapshot;
 // they cannot populate the new configuration's cache.
 func (c *Client) UpdateConfig(cfg config.Catalog) {
-	key, lang, region := ResolveKey(cfg), cfg.Language, cfg.Region
+	key, operator := ResolveCredential(cfg)
+	lang, region := cfg.Language, cfg.Region
 	if lang == "" {
 		lang = "en-US"
 	}
@@ -253,10 +265,11 @@ func (c *Client) UpdateConfig(cfg config.Catalog) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.key == key && c.language == lang && c.region == region {
+	if c.key == key && c.operator == operator && c.language == lang && c.region == region {
 		return
 	}
 	c.key, c.bearer, c.language, c.region = key, IsBearerKey(key), lang, region
+	c.operator = operator
 	c.generation++
 	c.cache = newRespCache(c.opts.cacheMaxEntries, c.opts.cacheMaxBytes)
 }

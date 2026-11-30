@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/datafs"
+	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/tmdb"
@@ -536,7 +537,7 @@ func (h *Handler) handleTestDebrid(w http.ResponseWriter, r *http.Request) {
 		writeValidationError(w, errs)
 		return
 	}
-	h.runTest(w, r, func(ctx context.Context) error { return h.deps.TestDebrid(ctx, p) })
+	h.runTest(w, r, func(ctx context.Context) error { return h.deps.TestDebrid(ctx, p.WithEffectiveBaseURL()) })
 }
 
 func withDebridProvider(p config.DebridProvider) config.Config {
@@ -589,12 +590,18 @@ func (h *Handler) handleTestTVDB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := body.Key
+	var operator bool
 	// An empty or placeholder key tests the effective key, which may come
 	// from ETHER_TVDB_API_KEY.
 	if isRedacted(key) || strings.TrimSpace(key) == "" {
-		key = tvdb.ResolveKey(h.deps.Config.Get().Catalog.TVDBKey)
+		key, operator = tvdb.ResolveCredential(h.deps.Config.Get().Catalog.TVDBKey)
 	}
-	h.runTest(w, r, func(ctx context.Context) error { return tvdb.Test(ctx, key) })
+	h.runTest(w, r, func(ctx context.Context) error {
+		if operator {
+			ctx = egress.WithOperatorCredential(ctx)
+		}
+		return tvdb.Test(ctx, key)
+	})
 }
 
 func (h *Handler) handleTestTMDB(w http.ResponseWriter, r *http.Request) {
@@ -605,11 +612,17 @@ func (h *Handler) handleTestTMDB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := body.Key
+	var operator bool
 	// An empty or placeholder key tests the effective TMDB key.
 	if isRedacted(key) || strings.TrimSpace(key) == "" {
-		key = tmdb.ResolveKey(h.deps.Config.Get().Catalog)
+		key, operator = tmdb.ResolveCredential(h.deps.Config.Get().Catalog)
 	}
-	h.runTest(w, r, func(ctx context.Context) error { return h.deps.TestTMDB(ctx, key) })
+	h.runTest(w, r, func(ctx context.Context) error {
+		if operator {
+			ctx = egress.WithOperatorCredential(ctx)
+		}
+		return h.deps.TestTMDB(ctx, key)
+	})
 }
 
 func (h *Handler) handleTestOpenSubtitles(w http.ResponseWriter, r *http.Request) {

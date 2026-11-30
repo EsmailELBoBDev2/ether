@@ -9,10 +9,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/egress"
 )
 
 const maxBlocklistBytes = 8 << 20
@@ -174,6 +176,9 @@ func (s *Service) refresh(ctx context.Context) {
 }
 
 func (s *Service) fetchList(ctx context.Context, url string, prev subscription) subscription {
+	if slices.Contains(config.OperatorReleaseBlocklistURLs(), url) {
+		ctx = egress.WithOperatorCredential(ctx)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

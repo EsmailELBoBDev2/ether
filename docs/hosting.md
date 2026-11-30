@@ -30,6 +30,14 @@ Ether still requires its own owner sign-in after setup. Proxy admission works
 with `server.allowRemoteConsole: false`. That setting controls the console's
 network check when proxy authentication is absent.
 
+To require the trusted proxy header on owner-token API calls after setup, add
+`"require": ["console.require-proxy-key"]` to the policy file or set
+`ETHER_POLICY_REQUIRE=console.require-proxy-key`. The header and secret must
+match and the connecting peer must be trusted. Include the header on
+owner-authenticated bootstrap calls as well. Viewer portal requests keep their
+existing access rules. MCP, OAuth registration and token exchange, and OAuth
+discovery keep their existing machine access rules.
+
 ### Traefik and Kubernetes example
 
 Use three priorities. Route the following paths directly at priority 300 and
@@ -48,6 +56,14 @@ validates client metadata, and token exchange requires the authorization code
 and its PKCE verifier. These routes ignore the console header. Keep the
 browser's `/ether/oauth/authorize` and owner approval behind SSO at priority
 200. Priority 100 serves everything else directly and strips the header.
+
+With `console.require-proxy-key`, add a route above priority 300 for
+`/ether/api/bootstrap` requests carrying the console's
+`X-Ether-Admin-Token`. Apply the same strip, SSO, and set-header middlewares
+as the priority 200 route. If owner clients use bearer or Plex token headers
+on shared API paths, route those calls through the same SSO and header
+injection. Keep unauthenticated bootstrap and machine routes on their
+direct routes.
 
 Create a per-instance Kubernetes Secret and mount its value in Ether at
 `ETHER_PROXY_AUTH_SECRET_FILE`. Have your deployment automation read that
@@ -179,6 +195,13 @@ credentials, queries, or fragments. Integrations shows active overrides.
 For an in-cluster cache or service, add its hostname or DNS suffix to
 `NO_PROXY` or `outbound.bypass` if Ether uses an outbound proxy.
 
+Metadata requests using an operator-supplied or bundled key, the default AI
+provider, and operator-supplied release-health URLs connect directly by
+default. Set `ETHER_OPERATOR_PROXY` to an HTTP(S) or SOCKS5 proxy URL to
+use an operator-managed proxy, or set it to `environment` to opt in to
+`HTTP_PROXY` and `HTTPS_PROXY`. Both options honor `NO_PROXY`. The console's
+outbound policy still applies to requests using owner-supplied keys.
+
 ## Default AI provider
 
 Set `ETHER_AI_BASE_URL` to an OpenAI-compatible endpoint and
@@ -213,6 +236,17 @@ uses a single hub. Lookup, reporting, and the
 Hub requests send release digests and provider hostnames. Reports also send
 confirmed outcomes and timestamps. See [Usenet release health](user-guide.md#usenet-release-health)
 for the feed format, data sharing, and hub endpoints.
+
+## Default debrid service addresses
+
+Set `ETHER_DEBRID_DEFAULT_URLS` to comma-separated `kind=url` entries for
+debrid services with configurable addresses, for example
+`debridge=http://debridge.internal:8080`. The console prefills the address
+and Ether uses it for accounts with an empty `baseUrl`, including existing
+accounts. Owners can enter a different address by default. Set
+`ETHER_DEBRID_DEFAULT_URLS_LOCKED=true` to make each configured default
+read-only and use it for every account of that kind, including accounts with
+an existing custom address. The owner still supplies the service token.
 
 ## Debridge
 

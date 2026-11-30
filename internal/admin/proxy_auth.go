@@ -104,7 +104,9 @@ func viewerConsolePath(p string) bool {
 
 func (h *Handler) admitProxyConsole(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
 	p := h.deps.ProxyAuth
-	if p == nil {
+	apiAfterSetup := strings.HasPrefix(r.URL.Path, "/api/") && h.deps.Config.Read().SetupComplete
+	required := apiAfterSetup && h.deps.Config.OperatorPolicy().ConsoleProxyKeyRequired()
+	if p == nil && !required {
 		return r, true
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -114,9 +116,14 @@ func (h *Handler) admitProxyConsole(w http.ResponseWriter, r *http.Request) (*ht
 		return markProxyAuthenticated(r), true
 	}
 	if viewerConsolePath(r.URL.Path) {
-		return r, true
+		if !required {
+			return r, true
+		}
+		if owner, _ := h.ownerAccess(r, tokenFromRequest(r)); !owner {
+			return r, true
+		}
 	}
-	if p.valid && strings.HasPrefix(r.URL.Path, "/api/") && h.deps.Config.Read().SetupComplete {
+	if !required && p != nil && p.valid && apiAfterSetup {
 		if owner, id := h.ownerAccess(r, tokenFromRequest(r)); owner {
 			return withAccess(r, Access{Owner: true, OwnerID: id, SetupComplete: true}), true
 		}

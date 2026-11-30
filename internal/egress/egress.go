@@ -7,6 +7,7 @@
 package egress
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net"
@@ -227,7 +228,36 @@ func baseTransport() *http.Transport {
 	return &http.Transport{ForceAttemptHTTP2: true}
 }
 
+type operatorRouteKey struct{}
+
+// WithOperatorCredential routes requests carrying an operator credential
+// independently of settings the instance owner can change.
+func WithOperatorCredential(ctx context.Context) context.Context {
+	return context.WithValue(ctx, operatorRouteKey{}, true)
+}
+
+func operatorProxy(target *url.URL) (*url.URL, error) {
+	raw := strings.TrimSpace(os.Getenv("ETHER_OPERATOR_PROXY"))
+	switch raw {
+	case "":
+		return nil, nil
+	case "environment":
+		return httpproxy.FromEnvironment().ProxyFunc()(target)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") {
+		return nil, errors.New("invalid ETHER_OPERATOR_PROXY")
+	}
+	if envNoProxyMatches(target) {
+		return nil, nil
+	}
+	return u, nil
+}
+
 func (p Policy) selectProxy(req *http.Request, cap Capability) (*url.URL, error) {
+	if req != nil && req.Context().Value(operatorRouteKey{}) == true {
+		return operatorProxy(req.URL)
+	}
 	if !p.Enabled {
 		if req == nil || req.URL == nil || bypassListed(req.URL.Hostname(), p.Bypass) {
 			return nil, nil

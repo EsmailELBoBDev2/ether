@@ -176,12 +176,14 @@ func Test(ctx context.Context, key string) error {
 
 type bearer struct {
 	key, token string
+	operator   bool
 	expires    time.Time
 }
 
 // Client implements the TheTVDB metadata source. Construction performs no I/O.
 type Client struct {
 	settings  func() (key, language string)
+	resolve   func() (key string, operator bool)
 	cacheDir  string
 	transport *transport
 
@@ -200,21 +202,38 @@ func NewSource(cacheDir string, settings func() (key, language string)) *Client 
 	return &Client{settings: settings, cacheDir: cacheDir, transport: upstream, snapshots: make(map[string]changeSnapshot)}
 }
 
-func (c *Client) key() string {
-	key, _ := c.settings()
-	return strings.TrimSpace(key)
+// NewConfigSource resolves key provenance with the key on every request.
+func NewConfigSource(cacheDir string, settings func() (savedKey, language string)) *Client {
+	c := NewSource(cacheDir, settings)
+	c.resolve = func() (string, bool) {
+		saved, _ := settings()
+		return ResolveCredential(saved)
+	}
+	return c
 }
 
-func (c *Client) token(ctx context.Context, key string) (bearer, error) {
+func (c *Client) credential() (string, bool) {
+	if c.resolve != nil {
+		return c.resolve()
+	}
+	key, _ := c.settings()
+	return strings.TrimSpace(key), false
+}
+
+func (c *Client) token(ctx context.Context, key string, operator bool) (bearer, error) {
 	read := func() (bearer, bool) {
 		c.authMu.Lock()
 		defer c.authMu.Unlock()
-		return c.auth, c.auth.key == key && time.Now().Before(c.auth.expires)
+		return c.auth, c.auth.key == key && c.auth.operator == operator && time.Now().Before(c.auth.expires)
 	}
 	if token, ok := read(); ok {
 		return token, nil
 	}
-	result, err := waitFlight(ctx, &c.login, key, func() (any, error) {
+	flightKey := "owner:" + key
+	if operator {
+		flightKey = "operator:" + key
+	}
+	result, err := waitFlight(ctx, &c.login, flightKey, func() (any, error) {
 		if token, ok := read(); ok {
 			return token, nil
 		}
@@ -222,7 +241,7 @@ func (c *Client) token(ctx context.Context, key string) (bearer, error) {
 		if err != nil {
 			return bearer{}, err
 		}
-		token := bearer{key: key, token: tok, expires: time.Now().Add(20 * 24 * time.Hour)}
+		token := bearer{key: key, token: tok, operator: operator, expires: time.Now().Add(20 * 24 * time.Hour)}
 		c.authMu.Lock()
 		c.auth = token
 		c.authMu.Unlock()
@@ -247,8 +266,11 @@ type response struct {
 
 func (c *Client) fetchResponse(ctx context.Context, path string) (response, error) {
 	var res response
-	key := c.key()
-	auth, err := c.token(ctx, key)
+	key, operator := c.credential()
+	if operator {
+		ctx = egress.WithOperatorCredential(ctx)
+	}
+	auth, err := c.token(ctx, key, operator)
 	if err != nil {
 		return res, err
 	}
@@ -259,7 +281,7 @@ func (c *Client) fetchResponse(ctx context.Context, path string) (response, erro
 			c.auth = bearer{}
 		}
 		c.authMu.Unlock()
-		if auth, err = c.token(ctx, key); err == nil {
+		if auth, err = c.token(ctx, key, operator); err == nil {
 			res = response{}
 			err = c.transport.request(ctx, http.MethodGet, path, auth.token, nil, &res)
 		}

@@ -320,3 +320,45 @@ func TestSetupCodeGlobalBudgetAcrossPeers(t *testing.T) {
 		t.Fatalf("code-free LAN setup while redemption is locked: %d %s", w.Code, w.Body)
 	}
 }
+
+func TestRequiredConsoleProxyKeyAfterSetup(t *testing.T) {
+	t.Setenv("ETHER_POLICY_REQUIRE", "console.require-proxy-key")
+	t.Setenv("ETHER_PROXY_AUTH_HEADER", "X-Console-Gate")
+	t.Setenv("ETHER_PROXY_AUTH_SECRET", "routed")
+	t.Setenv(config.TrustedProxiesEnv, "10.12.0.9/32")
+	store := newStore(t, func(c *config.Config) { c.SetupComplete = true })
+	proxy := admin.LoadProxyAuth(quietLog())
+	for _, tc := range []struct {
+		name, path, peer, secret, token string
+		missingProxy                    bool
+		want                            int
+	}{
+		{"missing", "/ether/api/setup/status", "10.12.0.9:80", "", "owner", false, 403},
+		{"wrong", "/ether/api/setup/status", "10.12.0.9:80", "wrong", "owner", false, 403},
+		{"untrusted", "/ether/api/setup/status", "10.12.0.10:80", "routed", "owner", false, 403},
+		{"trusted", "/ether/api/setup/status", "10.12.0.9:80", "routed", "owner", false, 200},
+		{"proxy alone", "/ether/api/setup/status", "10.12.0.9:80", "routed", "", false, 401},
+		{"bootstrap owner", "/ether/api/bootstrap", "10.12.0.9:80", "", "owner", false, 403},
+		{"bootstrap viewer", "/ether/api/bootstrap", "10.12.0.9:80", "", "", false, 200},
+		{"missing configuration", "/ether/api/setup/status", "10.12.0.9:80", "", "owner", true, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := admin.Deps{Config: store, ProxyAuth: proxy, IsOwnerToken: func(_ context.Context, token string) bool { return token == "owner" }}
+			if tc.missingProxy {
+				deps.ProxyAuth = nil
+			}
+			r := httptest.NewRequest(http.MethodGet, "http://10.12.0.20"+tc.path, nil)
+			r.RemoteAddr = tc.peer
+			if tc.secret != "" {
+				r.Header.Set("X-Console-Gate", tc.secret)
+			}
+			if tc.token != "" {
+				r.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			got := serve(admin.NewHandler(deps), r)
+			if got.Code != tc.want {
+				t.Fatalf("got %d, want %d: %s", got.Code, tc.want, got.Body)
+			}
+		})
+	}
+}

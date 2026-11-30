@@ -323,7 +323,7 @@ func NewProvider(cfg config.DebridProvider, opts ProviderOptions) (Provider, err
 	if !config.DebridKindAllowed(cfg.Kind) {
 		return nil, fmt.Errorf("debrid: provider kind %q is not allowed by operator policy", cfg.Kind)
 	}
-	return info.factory(cfg, opts)
+	return info.factory(cfg.WithEffectiveBaseURL(), opts)
 }
 
 // displayName names an account in logs and errors: the owner's name for it,

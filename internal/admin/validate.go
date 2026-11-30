@@ -378,6 +378,7 @@ func ValidateConfig(cfg config.Config) []FieldError {
 	for i, p := range cfg.Debrid.Providers {
 		f := fmt.Sprintf("debrid.providers[%d]", i)
 		v.oneOf(f+".kind", p.Kind, config.DebridKinds...)
+		p = p.WithEffectiveBaseURL()
 		v.httpURL(f+".baseUrl", p.BaseURL, false)
 		if p.Kind == config.DebridDebridge && p.Enabled && strings.TrimSpace(p.BaseURL) == "" {
 			v.add(f+".baseUrl", "is required for this service")

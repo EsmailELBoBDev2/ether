@@ -197,3 +197,47 @@ func get(cap Capability, raw string) error {
 	}
 	return err
 }
+
+func TestOperatorCredentialProxySelection(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://ambient.example:8080")
+	t.Setenv("HTTPS_PROXY", "http://ambient.example:8443")
+	t.Setenv("NO_PROXY", "bypass.example")
+	t.Setenv("REQUEST_METHOD", "")
+	old := Current()
+	t.Cleanup(func() { Set(old) })
+	Set(Policy{Enabled: true, Metadata: true, Proxy: &url.URL{Scheme: "http", Host: "owner.example:8080"}})
+	for _, tc := range []struct {
+		name, target, route, want string
+		operator, wantError       bool
+	}{
+		{name: "owner", target: "https://service.example", want: "http://owner.example:8080"},
+		{name: "operator HTTP direct", target: "http://service.example", operator: true},
+		{name: "operator HTTPS direct", target: "https://service.example", operator: true},
+		{name: "operator proxy", target: "https://service.example", route: "socks5://operator.example:8080", want: "socks5://operator.example:8080", operator: true},
+		{name: "operator opt-in", target: "https://service.example", route: "environment", want: "http://ambient.example:8443", operator: true},
+		{name: "operator bypass", target: "https://bypass.example", route: "http://operator.example:8080", operator: true},
+		{name: "invalid operator route", target: "https://service.example", route: "invalid", operator: true, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ETHER_OPERATOR_PROXY", tc.route)
+			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			if tc.operator {
+				req = req.WithContext(WithOperatorCredential(req.Context()))
+			}
+			proxy, err := ProxyFunc(CapMetadata)(req)
+			got := ""
+			if proxy != nil {
+				got = proxy.String()
+			}
+			if (err != nil) != tc.wantError || got != tc.want {
+				t.Fatalf("proxy = %q, err = %v, want %q (error %v)", got, err, tc.want, tc.wantError)
+			}
+		})
+	}
+	t.Setenv("ETHER_OPERATOR_PROXY", "")
+	Set(Policy{})
+	req := httptest.NewRequest(http.MethodGet, "https://service.example", nil)
+	if proxy, err := ProxyFunc(CapMetadata)(req.WithContext(WithOperatorCredential(req.Context()))); proxy != nil || err != nil {
+		t.Fatalf("operator inherited ambient proxy with owner policy disabled: %v, %v", proxy, err)
+	}
+}

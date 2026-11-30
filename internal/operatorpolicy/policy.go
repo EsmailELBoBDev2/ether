@@ -16,6 +16,7 @@ import (
 const (
 	FileEnv         = "ETHER_POLICY_FILE"
 	DisableEnv      = "ETHER_POLICY_DISABLE"
+	RequireEnv      = "ETHER_POLICY_REQUIRE"
 	DebridKindsEnv  = "ETHER_POLICY_DEBRID_KINDS"
 	SetupPresetsEnv = "ETHER_POLICY_SETUP_PRESETS"
 
@@ -27,12 +28,14 @@ const (
 	VideoEncode            = "video-encode"
 	PluginCode             = "plugins.code"
 	LiveTV                 = "livetv"
+	ConsoleRequireProxyKey = "console.require-proxy-key"
 	OwnerReleaseBlocklists = "release-health.owner-blocklists"
 )
 
 type document struct {
 	Lock        map[string]json.RawMessage `json:"lock"`
 	Disable     []string                   `json:"disable"`
+	Require     []string                   `json:"require"`
 	DebridKinds *[]string                  `json:"debridKinds"`
 	Setup       struct {
 		Presets *[]string `json:"presets"`
@@ -41,6 +44,7 @@ type document struct {
 
 type Policy struct {
 	disabled                  map[string]bool
+	consoleRequireProxyKey    bool
 	debridKinds, setupPresets *[]string
 }
 
@@ -71,6 +75,12 @@ func Load() (Policy, map[string]json.RawMessage, error) {
 		if err := dec.Decode(&d); err != nil {
 			return Policy{}, nil, fmt.Errorf("%s: invalid policy: %w", FileEnv, err)
 		}
+	}
+	for _, capability := range append(d.Require, csvEnv(RequireEnv)...) {
+		if capability != ConsoleRequireProxyKey {
+			return Policy{}, nil, fmt.Errorf("operator policy: unknown required capability %q", capability)
+		}
+		p.consoleRequireProxyKey = true
 	}
 	fileDisable := slices.Clone(d.Disable)
 	for _, capability := range append(fileDisable, csvEnv(DisableEnv)...) {
@@ -173,6 +183,8 @@ func allowlist(file *[]string, env string) (*[]string, error) {
 	return list, nil
 }
 
+func (p Policy) ConsoleProxyKeyRequired() bool { return p.consoleRequireProxyKey }
+
 func (p Policy) Allows(capability string) bool { return !p.disabled[capability] }
 
 var ErrDisabled = errors.New("disabled by operator policy")
@@ -188,6 +200,9 @@ func (p Policy) Capabilities() map[string]bool {
 	out := make(map[string]bool, len(p.disabled))
 	for capability := range p.disabled {
 		out[capability] = false
+	}
+	if p.consoleRequireProxyKey {
+		out[ConsoleRequireProxyKey] = true
 	}
 	return out
 }

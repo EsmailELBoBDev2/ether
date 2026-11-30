@@ -294,7 +294,10 @@ export function DebridSources({
     setErrors({});
     setError(null);
     reset(draft.id);
-    setEditing({ index, draft: structuredClone(draft) });
+    setEditing({
+      index,
+      draft: { ...draft, baseUrl: draft.baseUrl?.trim() ? draft.baseUrl : undefined },
+    });
   };
   useEffect(() => {
     if (!addKind || !debrid || seenAdd.current === addKind.nonce) return;
@@ -372,6 +375,8 @@ export function DebridSources({
   if (!cfg || !debrid) return <LoadingRows rows={3} />;
 
   const draft = editing?.draft;
+  const defaultAddress = draft && boot.debridDefaultUrls?.[draft.kind];
+  const usesDefaultAddress = defaultAddress && (defaultAddress.locked || !draft?.baseUrl?.trim());
   const blocked = draft && kindInfo(kinds, draft.kind)?.allowed === false;
   const selectedStatus = live.find((p) => p.id === draft?.id);
   const set = (patch: Partial<DebridProvider>) =>
@@ -629,7 +634,7 @@ export function DebridSources({
                 <div className="w-48">
                   <SearchSelect
                     value={draft.kind}
-                    onChange={(v) => set({ kind: v as DebridKind })}
+                    onChange={(v) => set({ kind: v as DebridKind, baseUrl: undefined })}
                     options={kindOptions(kinds, isNew ? "" : draft.kind)}
                     ariaLabel={t("Service")}
                     searchable={false}
@@ -643,11 +648,25 @@ export function DebridSources({
             {kindInfo(kinds, draft.kind)?.needsBaseUrl ? (
               <TextRow
                 label={t("Service address")}
-                value={draft.baseUrl ?? ""}
+                value={
+                  (defaultAddress?.locked
+                    ? defaultAddress.url
+                    : (draft.baseUrl ?? defaultAddress?.url)) ?? ""
+                }
+                readOnly={defaultAddress?.locked}
                 placeholder="https://debridge.example.com"
-                help={t("The address of your {service} service.", {
-                  service: debridKindLabel(kinds, draft.kind),
-                })}
+                help={
+                  usesDefaultAddress ? (
+                    <span className="flex flex-wrap gap-1">
+                      <Badge variant="secondary">{t("Built in")}</Badge>
+                      {defaultAddress.locked && <Badge variant="secondary">{t("Locked")}</Badge>}
+                    </span>
+                  ) : (
+                    t("The address of your {service} service.", {
+                      service: debridKindLabel(kinds, draft.kind),
+                    })
+                  )
+                }
                 error={errors.baseUrl}
                 onChange={(v) => set({ baseUrl: v })}
               />

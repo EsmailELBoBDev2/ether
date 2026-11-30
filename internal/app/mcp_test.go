@@ -30,6 +30,7 @@ func TestMCPBuiltinToolsAndEndToEndWorkflow(t *testing.T) {
 	t.Setenv("ETHER_PROXY_AUTH_HEADER", "X-Ether-Console-Key")
 	t.Setenv("ETHER_PROXY_AUTH_SECRET", proxyKey)
 	t.Setenv(config.TrustedProxiesEnv, "127.0.0.1/32")
+	t.Setenv("ETHER_POLICY_REQUIRE", "console.require-proxy-key")
 	ctx := context.Background()
 	dir := t.TempDir()
 	cfg, err := config.Open(dir)
@@ -245,6 +246,7 @@ func TestMCPBuiltinToolsAndEndToEndWorkflow(t *testing.T) {
 	body, _ := json.Marshal(map[string]any{"request": location.Query().Get("request"), "approve": true})
 	oauthApproveReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/ether/api/agent/mcp/authorization", bytes.NewReader(body))
 	oauthApproveReq.Header.Set("Authorization", "Bearer "+ownerToken)
+	oauthApproveReq.Header.Set("X-Ether-Console-Key", proxyKey)
 	oauthApproveReq.Header.Set("Content-Type", "application/json")
 	oauthApproveReq.Header.Set("X-Ether-Request", "1")
 	approval, err := http.DefaultClient.Do(oauthApproveReq)
@@ -325,6 +327,7 @@ func TestMCPBuiltinToolsAndEndToEndWorkflow(t *testing.T) {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/ether/api/agent/approvals/"+approvalID, strings.NewReader(`{"decision":"approved"}`))
 		req.Header.Set("Authorization", "Bearer "+ownerToken)
+		req.Header.Set("X-Ether-Console-Key", proxyKey)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Ether-Request", "1")
 		resp, err := http.DefaultClient.Do(req)
@@ -391,6 +394,7 @@ func TestMCPBuiltinToolsAndEndToEndWorkflow(t *testing.T) {
 	approveReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/ether/api/agent/approvals/"+approvalID,
 		strings.NewReader(`{"decision":"approved","note":"Block bad release"}`))
 	approveReq.Header.Set("Authorization", "Bearer "+ownerToken)
+	approveReq.Header.Set("X-Ether-Console-Key", proxyKey)
 	approveReq.Header.Set("Content-Type", "application/json")
 	approveReq.Header.Set("X-Ether-Request", "1")
 	approveResp, err := http.DefaultClient.Do(approveReq)
@@ -559,6 +563,7 @@ func TestMCPBuiltinToolsAndEndToEndWorkflow(t *testing.T) {
 	}
 	approveSecret, _ := http.NewRequest(http.MethodPost, srv.URL+"/ether/api/agent/approvals/"+secretApproval, strings.NewReader(`{"decision":"approved"}`))
 	approveSecret.Header.Set("Authorization", "Bearer "+ownerToken)
+	approveSecret.Header.Set("X-Ether-Console-Key", proxyKey)
 	approveSecret.Header.Set("Content-Type", "application/json")
 	approveSecret.Header.Set("X-Ether-Request", "1")
 	approveSecretResp, err := http.DefaultClient.Do(approveSecret)
@@ -583,6 +588,7 @@ func TestMCPBuiltinToolsAndEndToEndWorkflow(t *testing.T) {
 	const secretURL = "https://example.invalid/key123/manifest.json"
 	secretReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/ether/api/agent/secrets/"+requestID, strings.NewReader(`{"value":"`+secretURL+`"}`))
 	secretReq.Header.Set("Authorization", "Bearer "+ownerToken)
+	secretReq.Header.Set("X-Ether-Console-Key", proxyKey)
 	secretReq.Header.Set("Content-Type", "application/json")
 	secretReq.Header.Set("X-Ether-Request", "1")
 	secretResp, err := http.DefaultClient.Do(secretReq)

@@ -355,6 +355,7 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 	}
 	next := make([]*entry, 0, len(cfg.Providers))
 	for i, pc := range cfg.Providers {
+		pc = pc.WithEffectiveBaseURL()
 		if pc.ID == "" {
 			pc.ID = fmt.Sprintf("%s-%d", pc.Kind, i)
 		}
@@ -2639,6 +2640,7 @@ func (s *Service) forgetTorrent(ctx context.Context, providerID, hash string) {
 // Test checks one provider config for the admin "test" button: the key
 // works and the account can use the API.
 func (s *Service) Test(ctx context.Context, cfg config.DebridProvider) error {
+	cfg = cfg.WithEffectiveBaseURL()
 	if !config.DebridKindAllowed(cfg.Kind) {
 		return fmt.Errorf("debrid: provider kind %q is not allowed by operator policy", cfg.Kind)
 	}

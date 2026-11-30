@@ -17,7 +17,7 @@ const personType core.MediaType = "person"
 var _ core.MetadataSource = (*Client)(nil)
 
 func (c *Client) ID() core.MetadataSourceID { return core.MetadataTVDB }
-func (c *Client) Configured() bool          { return c.key() != "" }
+func (c *Client) Configured() bool          { key, _ := c.credential(); return key != "" }
 
 func (c *Client) Capabilities() core.MetadataCaps {
 	return core.MetadataCaps{

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/identity"
@@ -223,6 +224,10 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	if plex {
 		signInMethods = append(signInMethods, "plex")
 	}
+	var debridDefaultURLs map[string]config.DebridDefaultURL
+	if authed {
+		debridDefaultURLs = config.EnvDebridDefaultURLs()
+	}
 	viewerSignInMethods := signInMethods
 	if !plex && h.deps.SignIn != nil && h.deps.PlexOwnerConfigured != nil && h.deps.PlexOwnerConfigured() {
 		signInMethods = append(signInMethods, "plex")
@@ -245,6 +250,7 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"locked":              h.environmentLockedSettings(),
 		"setupPresets":        h.deps.Config.OperatorPolicy().SetupPresets(),
 		"debridKinds":         h.deps.Config.OperatorPolicy().DebridKinds(),
+		"debridDefaultUrls":   debridDefaultURLs,
 	})
 }
 

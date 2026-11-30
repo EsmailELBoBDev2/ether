@@ -8,7 +8,7 @@ import (
 
 func TestOperatorPolicyCombinesFileAndEnvironment(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "policy.json")
-	raw := `{"disable":["updates"],"setup":{"presets":["torrentio"]},"debridKinds":["torbox","premiumize"]}`
+	raw := `{"require":["console.require-proxy-key"],"disable":["updates"],"setup":{"presets":["torrentio"]},"debridKinds":["torbox","premiumize"]}`
 	if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -19,6 +19,9 @@ func TestOperatorPolicyCombinesFileAndEnvironment(t *testing.T) {
 	p, _, err := Load()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !p.ConsoleProxyKeyRequired() || !p.Capabilities()[ConsoleRequireProxyKey] {
+		t.Fatal("file requirement did not take effect")
 	}
 	if p.Allows(Updates) || p.Allows(Downloads) || p.Allows("frontend:xtream") || !p.Allows(Marketplace) {
 		t.Fatal("file and environment disables did not combine")

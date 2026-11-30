@@ -96,6 +96,29 @@ describe("Sources › Debrid", () => {
     expect(screen.queryByRole("option", { name: "Real-Debrid" })).toBeNull();
   });
 
+  it.each([false, true])("prefills the built-in service address (locked: %s)", async (locked) => {
+    renderApp("/sources/debrid", {
+      bootstrap: {
+        debridKinds: ["debridge"],
+        debridDefaultUrls: { debridge: { url: "http://debridge.internal:8080", locked } },
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Add a debrid service" }, WAIT));
+    const drawer = within(await screen.findByRole("dialog", { name: "New debrid provider" }));
+    const address = drawer.getByRole("textbox", { name: "Service address" });
+    expect(address).toHaveValue("http://debridge.internal:8080");
+    expect(drawer.getByText("Built in")).toBeVisible();
+    if (locked) {
+      expect(address).toHaveAttribute("readonly");
+      expect(drawer.getByText("Locked")).toBeVisible();
+    } else {
+      expect(address).not.toHaveAttribute("readonly");
+      fireEvent.change(address, { target: { value: "https://custom.example" } });
+      expect(address).toHaveValue("https://custom.example");
+      expect(drawer.queryByText("Built in")).toBeNull();
+    }
+  });
+
   it("adds a provider from a drawer, tests it, and keeps stored keys", async () => {
     const { fake } = renderApp("/sources/debrid");
     fireEvent.click(await screen.findByRole("button", { name: "Add a debrid service" }, WAIT));

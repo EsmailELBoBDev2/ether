@@ -68,7 +68,7 @@ func TestAutomaticRememberedSubtitleFromEarlierEpisode(t *testing.T) {
 		want     string
 		reason   string
 	}{
-		{name: "no memory uses all preferences", want: "de,en"},
+		{name: "no memory keeps the effective language order", want: "de,en,ja"},
 		{name: "missing remembered language", remember: true, track: &english, want: "en"},
 		{name: "remembered language already covered", remember: true, track: &english, streams: []core.StreamInfo{english}, reason: "embedded_present"},
 		{name: "forced track does not cover normal preference", remember: true, track: &english, streams: []core.StreamInfo{forcedEnglish}, want: "en"},

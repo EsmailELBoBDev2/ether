@@ -3,7 +3,7 @@ import {
   recommendationPerformance,
   recommendationPerformanceDetail,
 } from "./recommendation-performance";
-import type { EpisodeOrder, EpisodeOrderDetails, MetadataSource } from "../lib/metadataSources";
+import type { EpisodeOrder, EpisodeOrderDetails, MetadataEndpoints, MetadataSource } from "../lib/metadataSources";
 import { interpretDemo } from "./catalogInterpret";
 import { indexerUsage, infrastructure, saveCost, sourceHistory } from "./source-stats";
 import type { SeasonInput, EpisodeInput } from "../pages/libraries/browser/ManualEpisodes";
@@ -182,6 +182,9 @@ export interface FakeOptions {
   /** Simulates ETHER_PUBLIC_URL with this URL (or an invalid value when "invalid"). */
   envPublicUrl?: string;
   envMetadataKeys?: ("tmdb" | "tvdb")[];
+  envMetadataEndpoints?: MetadataEndpoints;
+  /** Simulates a read-only ETHER_CLIENTS_DIR ("ro" = pre-seeded, "ro-missing" = missing clients). */
+  clientsDir?: "ro" | "ro-missing";
 }
 
 function json(body: unknown, status = 200): Response {
@@ -686,16 +689,54 @@ function durationMs(w: string): number {
 }
 
 export function createFakeServer(opts: FakeOptions = {}) {
+  const readOnlyClients = opts.clientsDir === "ro" || opts.clientsDir === "ro-missing";
+  const preseededClients = opts.clientsDir === "ro";
   const velaStatus = {
-    installed: opts.velaInstalled === true,
-    installedVersion: opts.velaInstalled ? "0.1.41" : "",
-    availableVersion: "0.1.42",
-    rollbackAvailable: opts.velaDistribution === "rollback",
-    busy: opts.velaDistribution === "installing",
-    phase: opts.velaDistribution === "installing" ? "downloading" : "",
-    downloaded: opts.velaDistribution === "installing" ? 82_000_000 : 0,
-    total: opts.velaDistribution === "installing" ? 193_700_293 : 0,
+    installed: readOnlyClients ? preseededClients : opts.velaInstalled === true,
+    installedVersion: readOnlyClients
+      ? preseededClients
+        ? "0.1.42"
+        : ""
+      : opts.velaInstalled
+        ? "0.1.41"
+        : "",
+    availableVersion: readOnlyClients ? "" : "0.1.42",
+    rollbackAvailable: readOnlyClients ? false : opts.velaDistribution === "rollback",
+    ...(readOnlyClients
+      ? { managedByEnvironment: true, environmentVariable: "ETHER_CLIENTS_DIR" }
+      : {}),
+    busy: readOnlyClients ? false : opts.velaDistribution === "installing",
+    phase: readOnlyClients ? "" : opts.velaDistribution === "installing" ? "downloading" : "",
+    downloaded: readOnlyClients ? 0 : opts.velaDistribution === "installing" ? 82_000_000 : 0,
+    total: readOnlyClients ? 0 : opts.velaDistribution === "installing" ? 193_700_293 : 0,
   };
+  function clientsStatus() {
+    const velaEnabled = state.config.frontends?.vela?.enabled !== false;
+    const jellyfinEnabled = state.config.frontends?.jellyfin?.enabled !== false;
+    const velaReady = velaStatus.installed;
+    const jfReady = readOnlyClients ? preseededClients : true;
+    return {
+      fromEnvironment: readOnlyClients,
+      readOnly: readOnlyClients,
+      ...(readOnlyClients ? { variable: "ETHER_CLIENTS_DIR" } : {}),
+      vela: {
+        enabled: velaEnabled,
+        ready: velaReady,
+        missing: readOnlyClients && velaEnabled && !velaReady,
+        ...(velaReady && velaStatus.installedVersion
+          ? { version: velaStatus.installedVersion }
+          : {}),
+        expected: "vela/index.html",
+      },
+      jellyfinWeb: {
+        enabled: jellyfinEnabled,
+        ready: jfReady,
+        missing: readOnlyClients && jellyfinEnabled && !jfReady,
+        ...(jfReady ? { version: "10.10.7" } : {}),
+        expected: "jellyfin-web/10.10.7",
+      },
+    };
+  }
   const velaSkins = createVelaSkinsMock((removedId) => {
     const velaSettings = state.config.frontends?.vela?.settings as
       Record<string, unknown> | undefined;
@@ -1723,6 +1764,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       names: [
         "cache",
         "catalog",
+        "clients",
         "database",
         "debrid",
         "hwaccel",
@@ -1736,6 +1778,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       setupComplete: state.config.setupComplete,
       version: state.boot.version,
       sections: {
+        clients: clientsStatus(),
         updates: updateStatus(),
         "upload-budget": uploadBudget,
         cache: { used: 87 * 1024 ** 3, budget: state.config.cache.budgetBytes },
@@ -3339,6 +3382,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
       });
     }
     if (p === "/vela/status" && method === "GET") return json(velaStatus);
+    if (
+      readOnlyClients &&
+      method === "POST" &&
+      (p === "/vela/check" || p === "/vela/install" || p === "/vela/rollback")
+    ) {
+      return err(
+        403,
+        "managed_by_environment",
+        "Vela is provided by the read-only ETHER_CLIENTS_DIR directory.",
+      );
+    }
     if (p === "/vela/check" && method === "POST") return json(velaStatus);
     if (p === "/vela/install" && method === "POST") {
       velaStatus.busy = true;
@@ -4605,7 +4659,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
         }
         return json({ config: state.config });
       case "GET /metadata/sources":
-        return json({ sources: metadataSources() });
+        return json({
+          sources: metadataSources(),
+          ...(opts.envMetadataEndpoints && Object.keys(opts.envMetadataEndpoints).length > 0
+            ? { endpoints: opts.envMetadataEndpoints }
+            : {}),
+        });
       case "GET /setup/status": {
         const steps = setupSteps();
         return json({

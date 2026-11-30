@@ -56,6 +56,32 @@ export function installMockBackend(): void {
     portConflict: params.get("portConflict") || (params.has("portConflict") ? true : undefined),
     // `?publicUrl=https://…` previews the ETHER_PUBLIC_URL lock.
     envPublicUrl: params.get("publicUrl") ?? undefined,
+    clientsDir:
+      params.get("clientsDir") === "ro"
+        ? "ro"
+        : params.get("clientsDir") === "ro-missing"
+          ? "ro-missing"
+          : undefined,
+    envMetadataEndpoints: params.has("metadataEndpoints")
+      ? {
+          tmdb: {
+            variable: "ETHER_TMDB_BASE_URL",
+            url: "http://metadata-proxy.internal/tmdb/3",
+          },
+          tvdb: {
+            variable: "ETHER_TVDB_BASE_URL",
+            url: "http://metadata-proxy.internal/tvdb/v4",
+          },
+          mdblist: {
+            variable: "ETHER_MDBLIST_BASE_URL",
+            url: "http://metadata-proxy.internal/mdblist",
+          },
+          cinemeta: {
+            variable: "ETHER_CINEMETA_URL",
+            url: "http://metadata-proxy.internal/cinemeta",
+          },
+        }
+      : undefined,
   });
   // Configured through the API, but the owner has not closed setup yet.
   if (params.get("setup") === "resume") {

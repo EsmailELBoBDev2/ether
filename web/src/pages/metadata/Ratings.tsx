@@ -24,6 +24,7 @@ import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { apiFetch, errorMessage } from "../../lib/api";
 import type { TitleCard } from "../../lib/contract";
 import { useAsync } from "../../lib/hooks";
+import type { MetadataEndpointOverride } from "../../lib/metadataSources";
 import { MetadataWorkspace } from "./MetadataWorkspace";
 
 export type RatingSettings = {
@@ -98,6 +99,7 @@ export function RatingSources({
   disabled,
   accountOnIntegrations,
   keysOnly,
+  mdblistEndpoint,
   setup = false,
 }: {
   /** Parent-owned saved document. Omit on the metadata page, which loads its own. */
@@ -112,6 +114,8 @@ export function RatingSources({
   accountOnIntegrations?: boolean;
   /** Integrations: only the provider account (provider and API key). */
   keysOnly?: boolean;
+  /** Environment base URL override for MDBList, when active. */
+  mdblistEndpoint?: MetadataEndpointOverride;
   setup?: boolean;
 } = {}) {
   const controlled = saved !== undefined;
@@ -269,6 +273,14 @@ export function RatingSources({
             </Link>
           }
         >
+          {mdblistEndpoint ? (
+            <p className="break-all px-5 pt-3 text-xs text-fg-muted">
+              {t("MDBList uses a custom endpoint ({variable}): {url}", {
+                variable: mdblistEndpoint.variable,
+                url: mdblistEndpoint.url,
+              })}
+            </p>
+          ) : null}
           {providerRow}
           {keyRow}
           <SettingsRow

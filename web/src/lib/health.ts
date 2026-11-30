@@ -23,6 +23,7 @@ export interface HealthItem {
     | "remote"
     | "plexdirect"
     | "storage"
+    | "clients"
     | "transcode";
   label: string;
   level: HealthLevel;
@@ -996,6 +997,49 @@ function plexConnectionHealth(remote: unknown, now: Date): HealthItem[] {
   return [remoteHealth(remote), plexDirectHealth(remote, now)];
 }
 
+/** Missing pre-seeded web clients when ETHER_CLIENTS_DIR is read-only. */
+export function clientsHealth(v: unknown): HealthItem | null {
+  if (!isPlainObject(v) || v.readOnly !== true) return null;
+  const vela = isPlainObject(v.vela) ? v.vela : null;
+  const jf = isPlainObject(v.jellyfinWeb) ? v.jellyfinWeb : null;
+  const velaMissing = vela?.missing === true;
+  const jfMissing = jf?.missing === true;
+  if (!velaMissing && !jfMissing) return null;
+  const envVar = str(v.variable) || "ETHER_CLIENTS_DIR";
+  const details: string[] = [];
+  if (velaMissing) {
+    details.push(
+      t("Expected {path} in the read-only {name} directory. Automatic downloads are disabled.", {
+        path: str(vela?.expected) || "vela/index.html",
+        name: envVar,
+      }),
+    );
+  }
+  if (jfMissing) {
+    details.push(
+      t("Expected {path} in the read-only {name} directory. Automatic downloads are disabled.", {
+        path: str(jf?.expected) || "jellyfin-web",
+        name: envVar,
+      }),
+    );
+  }
+  const summary =
+    velaMissing && jfMissing
+      ? t("Vela and Jellyfin Web are missing from {name}", { name: envVar })
+      : velaMissing
+        ? t("Vela is missing from {name}", { name: envVar })
+        : t("Jellyfin Web is missing from {name}", { name: envVar });
+  return {
+    id: "clients",
+    label: t("Web clients"),
+    level: "warn",
+    statusLabel: t("Needs attention"),
+    summary,
+    details,
+    href: velaMissing && !jfMissing ? "/apps/vela" : jfMissing && !velaMissing ? "/apps/jellyfin" : "/apps",
+  };
+}
+
 export function computeHealth(
   sections: Record<string, unknown> | undefined,
   now = new Date(),
@@ -1010,6 +1054,7 @@ export function computeHealth(
     catalogHealth(s.catalog, now),
     databaseHealth(s.database, now),
     storageHealth(s.storage),
+    clientsHealth(s.clients),
     ...(plexOn ? plexConnectionHealth(s.remote, now) : []),
   ].filter((item): item is HealthItem => item !== null);
   const transcode = transcodeHealth(s.hwaccel);

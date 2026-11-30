@@ -1,3 +1,4 @@
+import { JellyfinWebClient } from "./JellyfinWebClient";
 import { VelaDistribution } from "./VelaDistribution";
 import { VelaSkins } from "./VelaSkins";
 import {
@@ -1024,6 +1025,7 @@ function ProtocolSettings({
             }
           />
         ) : null}
+        {id === "jellyfin" && !hidden ? <JellyfinWebClient /> : null}
         {(id === "jellyfin" || id === "emby") && !hidden ? <APIKeysSection id={id} /> : null}
         {id === "xtream" && info?.enabled ? <XtreamLogins /> : null}
         {id.startsWith("plugin:") &&

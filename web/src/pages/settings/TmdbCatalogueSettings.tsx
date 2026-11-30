@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { MetadataKeyFields } from "../../components/MetadataKeyFields";
 import type { TestState } from "../../components/fields";
-import { builtinMetadataSources } from "../../lib/metadataSources";
+import { builtinMetadataSources, type MetadataEndpointOverride } from "../../lib/metadataSources";
 import { Button, SettingsSection } from "@braedonsaunders/appkit-ui";
 import { MoreOptions } from "../../components/ConfigSection";
 import { Segmented } from "../../components/fields";
@@ -113,6 +113,7 @@ export function TmdbCatalogueSettings({
   errors,
   bundled,
   fromEnvironment = false,
+  customEndpoint,
   disabled,
   active,
   configured,
@@ -123,6 +124,8 @@ export function TmdbCatalogueSettings({
   bundled: boolean;
   /** The key comes from ETHER_TMDB_API_KEY and overrides the saved key. */
   fromEnvironment?: boolean;
+  /** Environment base URL override, when active. */
+  customEndpoint?: MetadataEndpointOverride;
   disabled: boolean;
   active: boolean;
   configured: boolean;
@@ -166,6 +169,14 @@ export function TmdbCatalogueSettings({
           </p>
         ) : bundled ? (
           <p className="text-sm text-fg-muted">{t("Built in")}</p>
+        ) : null}
+        {customEndpoint ? (
+          <p className="break-all text-xs text-fg-muted">
+            {t("Using custom endpoint ({variable}): {url}", {
+              variable: customEndpoint.variable,
+              url: customEndpoint.url,
+            })}
+          </p>
         ) : null}
         <MetadataKeyFields
           source="tmdb"

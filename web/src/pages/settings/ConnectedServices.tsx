@@ -41,7 +41,11 @@ import { api, apiFetch, ApiError, errorMessage, type TestFn } from "../../lib/ap
 import { useAsync } from "../../lib/hooks";
 import type { EtherConfig } from "../../lib/types";
 import { MetadataCatalogue } from "./MetadataCatalogue";
-import { builtinMetadataSources, metadataSources } from "../../lib/metadataSources";
+import {
+  builtinMetadataSources,
+  metadataSourcesOverview,
+  type MetadataEndpoints,
+} from "../../lib/metadataSources";
 import { TmdbCatalogueSettings } from "./TmdbCatalogueSettings";
 import { NewReleasesSettings } from "../libraries/browser/NewReleasesSettings";
 import type { AvailabilityConfig } from "../../lib/types";
@@ -150,6 +154,7 @@ interface Service {
     onChange: (next: Obj) => void;
     errors: Record<string, string>;
     footer: ReactNode;
+    endpoints?: MetadataEndpoints;
   }) => ReactNode;
   testLabel?: string;
   test?: (value: Obj) => ReturnType<TestFn>;
@@ -200,7 +205,9 @@ const SERVICES: Service[] = localized(() => [
     flag: "enabled",
     label: "MDBList",
     groups: [],
-    form: ({ footer }) => <MDBListSettings footer={footer} />,
+    form: ({ footer, endpoints }) => (
+      <MDBListSettings footer={footer} customEndpoint={endpoints?.mdblist} />
+    ),
   },
   {
     tab: "llm",
@@ -507,10 +514,12 @@ export function ConnectedServices({
   const config = useAsync(() => api.getConfig(), []);
   const ratings = useAsync(() => apiFetch<RatingSettings>("/discovery/ratings/settings"), []);
   const cfg = config.data;
-  const sources = useAsync(metadataSources, []);
-  const tmdb = sources.data?.find((source) => source.id === "tmdb");
+  const sources = useAsync(metadataSourcesOverview, []);
+  const metadataList = sources.data?.sources;
+  const metadataEndpoints = sources.data?.endpoints;
+  const tmdb = metadataList?.find((source) => source.id === "tmdb");
   const tvdbFromEnvironment =
-    sources.data?.find((source) => source.id === "tvdb")?.keySource === "environment";
+    metadataList?.find((source) => source.id === "tvdb")?.keySource === "environment";
   // i18n: memo holds no copy — only stable config keys and stored values.
   const stored = useMemo(() => {
     if (!cfg) return null;
@@ -935,6 +944,7 @@ export function ConnectedServices({
               configured={Boolean(tmdb?.configured)}
               bundled={tmdb?.keySource === "built-in"}
               fromEnvironment={tmdb?.keySource === "environment"}
+              customEndpoint={metadataEndpoints?.tmdb}
               disabled={locked || saving}
               draft={draft.catalog ?? {}}
               onChange={(catalog) => setDraft({ ...draft, catalog })}
@@ -972,6 +982,7 @@ export function ConnectedServices({
               tmdbBundled={tmdb?.keySource === "built-in"}
               tmdbFromEnvironment={tmdb?.keySource === "environment"}
               tvdbFromEnvironment={tvdbFromEnvironment}
+              metadataEndpoints={metadataEndpoints}
               onMetadataSave={(patch) =>
                 enqueue(async () => {
                   const res = await api.putSection("catalog", patch);
@@ -1059,6 +1070,7 @@ export function ConnectedServices({
                   onChange={set}
                   errors={errors}
                   footer={null}
+                  endpoints={metadataEndpoints}
                 />
               ) : (
                 <SchemaGroups service={s} value={value} set={set} errors={errors} footer={null} />
@@ -1098,6 +1110,7 @@ export function ConnectedServices({
           >
             <RatingSources
               keysOnly
+              mdblistEndpoint={metadataEndpoints?.mdblist}
               saved={ratings.data ?? null}
               disabled={locked}
               persist={enqueue}
@@ -1187,6 +1200,7 @@ function ServiceOverview({
   tmdbBundled,
   tmdbFromEnvironment,
   tvdbFromEnvironment = false,
+  metadataEndpoints,
   onMetadataSave,
   onRatingsSetup,
 }: {
@@ -1194,6 +1208,8 @@ function ServiceOverview({
   tmdbFromEnvironment: boolean;
   /** ETHER_TVDB_API_KEY sets the TheTVDB key. */
   tvdbFromEnvironment?: boolean;
+  /** Active environment base URL overrides for metadata services. */
+  metadataEndpoints?: MetadataEndpoints;
   onMetadataSave: (patch: Record<string, string | boolean>) => Promise<void>;
   onRatingsSetup: (next: boolean) => void;
   posterCards: ReactNode;
@@ -1241,10 +1257,20 @@ function ServiceOverview({
       <IntegrationGroup
         title={t("Catalogues")}
         footer={
-          <Button variant="secondary" onClick={() => setAddingSource(true)}>
-            <Plus size={14} />
-            {t("Add catalogue source")}
-          </Button>
+          <div className="space-y-2">
+            <Button variant="secondary" onClick={() => setAddingSource(true)}>
+              <Plus size={14} />
+              {t("Add catalogue source")}
+            </Button>
+            {metadataEndpoints?.cinemeta ? (
+              <p className="break-all text-xs text-fg-muted">
+                {t("Cinemeta uses a custom endpoint ({variable}): {url}", {
+                  variable: metadataEndpoints.cinemeta.variable,
+                  url: metadataEndpoints.cinemeta.url,
+                })}
+              </p>
+            ) : null}
+          </div>
         }
       >
         {(["tmdb", "tvdb"] as const).map((source) => (
@@ -1255,6 +1281,7 @@ function ServiceOverview({
             storedKey={String(stored?.catalog?.[builtinMetadataSources[source].key] ?? "")}
             bundled={source === "tmdb" && tmdbBundled}
             fromEnvironment={source === "tmdb" ? tmdbFromEnvironment : tvdbFromEnvironment}
+            customEndpoint={metadataEndpoints?.[source]}
             enabled={
               source === "tmdb"
                 ? stored?.catalog?.tmdbDisabled !== true
@@ -1400,6 +1427,16 @@ function ServiceOverview({
           onToggle={(next) => onToggle(service("mdblist"), next)}
           configureHref="/services/mdblist"
           configureLabel={on("mdblist") ? t("Manage MDBList") : t("Set up MDBList")}
+          details={
+            metadataEndpoints?.mdblist ? (
+              <p className="break-all text-xs text-fg-muted">
+                {t("Using custom endpoint ({variable}): {url}", {
+                  variable: metadataEndpoints.mdblist.variable,
+                  url: metadataEndpoints.mdblist.url,
+                })}
+              </p>
+            ) : null
+          }
         />
         <PlexServersCard
           enabled={on("plexservers")}
@@ -1436,6 +1473,16 @@ function ServiceOverview({
             configureLabel={t(secretConfigured(ratings?.apiKey) ? "Manage {app}" : "Set up {app}", {
               app: t("OMDb and MDBList"),
             })}
+            details={
+              metadataEndpoints?.mdblist ? (
+                <p className="break-all text-xs text-fg-muted">
+                  {t("MDBList uses a custom endpoint ({variable}): {url}", {
+                    variable: metadataEndpoints.mdblist.variable,
+                    url: metadataEndpoints.mdblist.url,
+                  })}
+                </p>
+              ) : null
+            }
           />
         </IntegrationGroup>
       </>

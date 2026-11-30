@@ -9,7 +9,11 @@ import { TmdbMark } from "../../components/integration-brands";
 import { MetadataKeyFields } from "../../components/MetadataKeyFields";
 import type { TestState } from "../../components/fields";
 import { t } from "../../i18n";
-import { builtinMetadataSources, type BuiltinMetadataSource } from "../../lib/metadataSources";
+import {
+  builtinMetadataSources,
+  type BuiltinMetadataSource,
+  type MetadataEndpointOverride,
+} from "../../lib/metadataSources";
 
 export function MetadataCatalogue({
   source,
@@ -17,6 +21,7 @@ export function MetadataCatalogue({
   storedKey,
   bundled,
   fromEnvironment = false,
+  customEndpoint,
   enabled,
   onSetEnabled,
   locked,
@@ -28,6 +33,8 @@ export function MetadataCatalogue({
   bundled: boolean;
   /** The environment supplies and locks the key. */
   fromEnvironment?: boolean;
+  /** Environment base URL override, when active. */
+  customEndpoint?: MetadataEndpointOverride;
   enabled: boolean;
   onSetEnabled: (enabled: boolean) => Promise<void>;
   locked: boolean;
@@ -95,6 +102,15 @@ export function MetadataCatalogue({
     }
   }
 
+  const endpointNote = customEndpoint ? (
+    <p className="break-all text-xs text-fg-muted">
+      {t("Using custom endpoint ({variable}): {url}", {
+        variable: customEndpoint.variable,
+        url: customEndpoint.url,
+      })}
+    </p>
+  ) : null;
+
   return (
     <>
       <IntegrationAppCard
@@ -114,10 +130,15 @@ export function MetadataCatalogue({
         configureHref={linkToTMDB ? "/services/tmdb" : undefined}
         onConfigure={openDrawer}
         details={
-          saveFailed && key === null ? (
-            <p role="alert" className="text-danger">
-              {t("Couldn't save the change")}
-            </p>
+          (saveFailed && key === null) || endpointNote ? (
+            <div className="space-y-1">
+              {endpointNote}
+              {saveFailed && key === null ? (
+                <p role="alert" className="text-danger">
+                  {t("Couldn't save the change")}
+                </p>
+              ) : null}
+            </div>
           ) : null
         }
       />
@@ -158,6 +179,7 @@ export function MetadataCatalogue({
               <p className="text-sm text-fg-muted">{t("Use your own key")}</p>
             </div>
           ) : null}
+          {customEndpoint ? <div className="mb-3">{endpointNote}</div> : null}
           <MetadataKeyFields
             source={source}
             value={key}

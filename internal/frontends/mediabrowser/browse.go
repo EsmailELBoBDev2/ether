@@ -302,6 +302,21 @@ func (i *instance) collectionFolder(r *http.Request, v *frontend.Viewer, view fr
 	if i.protocol == "emby" {
 		i.embyViewDTO(item)
 	}
+	if view.PluginID != "" || view.KindKey != "" {
+		switch {
+		case i.protocol == "emby" && kind == "books":
+			// Emby enables its recursive Book list from the view's subviews.
+			item["Subviews"] = []string{"books", "folders"}
+		case i.protocol == "emby" && kind == "audiobooks":
+			// Emby's audiobook route requests MusicAlbum. The generic mixed
+			// list can browse the plugin's AudioBook leaves directly.
+			item["CollectionType"] = "mixed"
+		case i.protocol == "jellyfin" && (kind == "books" || kind == "audiobooks") && frontend.JellyfinAndroidTVClient(device(r).Client):
+			// Android TV hides Books views. An untyped collection opens its
+			// generic library browser without an item type filter.
+			delete(item, "CollectionType")
+		}
+	}
 	if i.protocol == "jellyfin" {
 		i.jellyfinCollectionFolder(item, viewID)
 		// Every library sits under the same user root. The id is stable so

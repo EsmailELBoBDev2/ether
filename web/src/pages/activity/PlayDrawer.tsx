@@ -39,6 +39,7 @@ import { qualityFallback } from "../../lib/quality-fallback";
 import { useTitle } from "../../lib/titles";
 import { trackLanguageName } from "../viewers/shared";
 import { ToneValue } from "./ExperienceDrawer";
+import { networkReasonLabel } from "./types";
 import {
   DASH,
   decisionLabel as historyDecisionLabel,
@@ -425,7 +426,7 @@ export function PlayDrawer({
     .join(" · ");
   const remote = live ? live.remote : Boolean(p?.remote);
   const ip = live?.ip || p?.ip || "";
-  const networkReason = live?.networkReason || p?.networkReason || "";
+  const networkReason = networkReasonLabel(live?.networkReason || p?.networkReason);
   const origin = live?.origin || p?.origin || "";
   const release = live?.release || p?.release || "";
   const fallback = live?.qualityFallback || p?.qualityFallback;

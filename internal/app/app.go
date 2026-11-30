@@ -930,6 +930,7 @@ func (a *App) Run(ctx context.Context) error {
 	background.start(func() { a.playback.FinishStartup(ctx) })
 
 	background.start(func() { a.runNodeControl(ctx) })
+	background.start(func() { a.refreshHomeNetworks(ctx) })
 	background.start(func() { a.ensureVelaInstalled(ctx) })
 	background.start(func() { a.watchConsoleSessions(ctx) })
 	if a.uploadBudget != nil {

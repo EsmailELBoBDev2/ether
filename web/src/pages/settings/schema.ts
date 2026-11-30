@@ -142,7 +142,13 @@ export const STREAM_LIMITS: FieldGroup[] = localized(() => [
 ]);
 
 /** server.* keys edited on the cluster "This computer" group. */
-const ON_THIS_COMPUTER = new Set(["port", "bindAddress", "machineIdentifier", "trustedProxyCIDRs"]);
+const ON_THIS_COMPUTER = new Set([
+  "port",
+  "bindAddress",
+  "machineIdentifier",
+  "trustedProxyCIDRs",
+  "homeNetworks",
+]);
 
 /**
  * General's server groups on a cluster node. Shared names stay put. The
@@ -256,7 +262,7 @@ export const PLEX: FieldGroup[] = localized(() => [
   },
 ]);
 
-/** plex.* addresses, certificate, and server.trustedProxyCIDRs (Apps › Overview › Away from home). */
+/** App addresses, certificates and playback networks (Apps › Overview › Away from home). */
 export const AWAY: FieldGroup[] = localized(() => [
   {
     id: "address",
@@ -292,7 +298,17 @@ export const AWAY: FieldGroup[] = localized(() => [
   },
   {
     id: "proxy",
-    fields: [],
+    fields: [
+      {
+        key: "homeNetworks",
+        label: t("Home networks"),
+        kind: "list",
+        placeholder: "203.0.113.10, 2001:db8:1::/56, home.example.com",
+        help: t(
+          "Enter your home’s public IP address, exact subnet, or dynamic DNS name. After an address change, playback may count as away until DNS updates.",
+        ),
+      },
+    ],
     more: [
       {
         key: "trustedProxyCIDRs",

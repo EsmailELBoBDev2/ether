@@ -306,7 +306,7 @@ for remote access outside your LAN:
   add its IP address or CIDR range under **Apps › Overview › Away from home ›
   Reverse proxy** (`server.trustedProxyCIDRs` in `config.json`); Ether then
   resolves the real client IP and treats public hops in the trusted suffix
-  as remote for sessions, activity, quality profiles, and playback
+  as remote by default for sessions, activity, quality profiles, and playback
   restrictions.
   In a container or Kubernetes deployment you can set the list with the
   `ETHER_TRUSTED_PROXIES` environment variable instead, for example
@@ -323,6 +323,19 @@ for remote access outside your LAN:
   Open this console from outside your network**; only the Plex account
   that owns the server can sign in. Complete initial setup before exposing
   the server.
+
+If Ether runs off-site, open **Apps › Overview › Away from home › Home
+networks** (`server.homeNetworks` in `config.json`) to apply home playback
+settings to viewers on your home connection. Enter a specific public IP,
+your exact subnet (for example your delegated IPv6 CIDR), or a fully
+qualified dynamic DNS name. Ether checks the name’s IPv4 and IPv6 records
+regularly. After your address changes, playback may count as away until DNS
+updates and Ether refreshes its answer. Behind a reverse proxy, Ether uses
+the client address resolved through the trusted-proxy configuration.
+
+Matches use home quality and skip the remote bitrate cap and upload budget.
+The setting is per server in a cluster. The owner console, MCP, and
+LAN-only discovery continue to use the server’s own LAN rules.
 
 ### Dedicated ports for Vela and the owner console
 

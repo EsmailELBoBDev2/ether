@@ -55,7 +55,10 @@ export function AwayFromHome() {
     () => [...(address.more ?? []), ...(certificate.more ?? [])].map((f) => f.key),
     [address, certificate],
   );
-  const serverKeys = useMemo(() => (proxy.more ?? []).map((f) => f.key), [proxy]);
+  const serverKeys = useMemo(
+    () => [...proxy.fields, ...(proxy.more ?? [])].map((f) => f.key),
+    [proxy],
+  );
   const saved = useMemo<AwayDraft | null>(() => {
     const plex = config.data?.plex as Obj | undefined;
     if (!plex) return null;
@@ -200,6 +203,7 @@ export function AwayFromHome() {
           </Alert>
         );
       })}
+      {fields(proxy.fields, "server")}
       <MoreOptions
         setting={proxy.id}
         label={t("Reverse proxy")}

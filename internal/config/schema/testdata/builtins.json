@@ -82,6 +82,17 @@
             },
             {
               "help": {
+                "source": "Enter your home’s public IP address, exact subnet, or dynamic DNS name. After an address change, playback may count as away until DNS updates."
+              },
+              "key": "homeNetworks",
+              "kind": "list",
+              "label": {
+                "source": "Home networks"
+              },
+              "placeholder": "203.0.113.10, 2001:db8:1::/56, home.example.com"
+            },
+            {
+              "help": {
                 "source": "IP addresses, CIDR ranges or host names of reverse proxies on other machines (such as Caddy or Nginx) whose forwarded client IP headers Ether should trust. A Docker container name such as nginx-proxy-manager also works and keeps working when the container gets a new address. Proxies on this computer are already trusted."
               },
               "key": "trustedProxyCIDRs",
@@ -1939,6 +1950,17 @@
               "label": {
                 "source": "Machine identifier"
               }
+            },
+            {
+              "help": {
+                "source": "Enter your home’s public IP address, exact subnet, or dynamic DNS name. After an address change, playback may count as away until DNS updates."
+              },
+              "key": "homeNetworks",
+              "kind": "list",
+              "label": {
+                "source": "Home networks"
+              },
+              "placeholder": "203.0.113.10, 2001:db8:1::/56, home.example.com"
             },
             {
               "help": {

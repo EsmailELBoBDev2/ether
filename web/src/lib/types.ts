@@ -384,6 +384,7 @@ export interface EtherConfig {
     clusterWeight?: number;
     /** Reverse proxies (IP, CIDR or host/container name) whose forwarded client address is trusted. */
     trustedProxyCIDRs?: string[] | null;
+    homeNetworks?: string[] | null;
   };
   plex: {
     token: string;

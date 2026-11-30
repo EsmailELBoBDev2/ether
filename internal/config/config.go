@@ -175,6 +175,8 @@ type Server struct {
 	StartupAnimation bool `json:"startupAnimation"`
 	// TrustedProxyCIDRs are proxy peer networks whose forwarding headers are trusted.
 	TrustedProxyCIDRs []string `json:"trustedProxyCIDRs,omitempty"`
+	// HomeNetworks marks additional client networks as local for playback.
+	HomeNetworks []string `json:"homeNetworks,omitempty"`
 	// AllowRemoteConsole lets the owner console (/ether/) answer clients
 	// outside the home network (through a domain or reverse proxy). Off by
 	// default; sign-in still admits only the owner's Plex account.

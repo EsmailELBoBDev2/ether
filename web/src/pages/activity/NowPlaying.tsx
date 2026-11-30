@@ -32,6 +32,7 @@ import {
 import type { AsyncState } from "../../lib/hooks";
 import { qualityFallback } from "../../lib/quality-fallback";
 import { useTitle } from "../../lib/titles";
+import { networkReasonLabel } from "./types";
 import { LiveProvider } from "./LiveProvider";
 import { clockOf, Flow, PlayDrawer, progressLabel, usePlayParam } from "./PlayDrawer";
 
@@ -93,6 +94,7 @@ function StreamCard({
 }) {
   const title = useTitle(s.ratingKey ? String(s.ratingKey) : s.key || undefined);
   const converting = isTranscoding(s);
+  const networkReason = networkReasonLabel(s.networkReason);
   const elapsed = s.progress !== null && s.durationMs ? s.progress * s.durationMs : null;
   const displayTitle = title?.title || s.title;
   const subtitle =
@@ -212,7 +214,7 @@ function StreamCard({
         <Fact label={t("Network")}>
           <span
             className="inline-flex min-w-0 items-center gap-1.5"
-            title={s.networkReason || undefined}
+            title={networkReason || undefined}
           >
             {s.remote ? (
               <Globe size={13} className="shrink-0 text-info" />
@@ -224,9 +226,9 @@ function StreamCard({
               {s.ip ? <span className="font-mono text-xs text-fg-muted"> · {s.ip}</span> : null}
             </span>
           </span>
-          {s.networkReason ? (
-            <span className="block truncate text-xs text-fg-muted" title={s.networkReason}>
-              {s.networkReason}
+          {networkReason ? (
+            <span className="block truncate text-xs text-fg-muted" title={networkReason}>
+              {networkReason}
             </span>
           ) : null}
         </Fact>
@@ -282,6 +284,7 @@ function StreamRow({
 }) {
   const title = useTitle(s.ratingKey ? String(s.ratingKey) : s.key || undefined);
   const converting = isTranscoding(s);
+  const networkReason = networkReasonLabel(s.networkReason);
   const elapsed = s.progress !== null && s.durationMs ? s.progress * s.durationMs : null;
   const displayTitle = title?.title || s.title;
   const subtitle =
@@ -386,7 +389,7 @@ function StreamRow({
         <div className="hidden min-w-0 space-y-1 text-xs lg:block">
           <p
             className="flex min-w-0 items-center gap-1.5 text-fg"
-            title={s.networkReason || undefined}
+            title={networkReason || undefined}
           >
             {s.remote ? (
               <Globe size={12} className="shrink-0 text-info" />
@@ -396,9 +399,9 @@ function StreamRow({
             <span className="shrink-0">{s.remote ? t("Away") : t("Home")}</span>
             {s.ip ? <span className="truncate font-mono text-fg-muted">{s.ip}</span> : null}
           </p>
-          {s.networkReason ? (
-            <p className="truncate text-fg-muted" title={s.networkReason}>
-              {s.networkReason}
+          {networkReason ? (
+            <p className="truncate text-fg-muted" title={networkReason}>
+              {networkReason}
             </p>
           ) : null}
           <p className="truncate text-fg-muted">

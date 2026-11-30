@@ -8,7 +8,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/plexguid"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -151,7 +150,7 @@ func (a *App) observeTranscodeRemoteDelivery(ev transcode.RemoteDeliveryEvent) {
 			return
 		}
 		ip, err := netip.ParseAddr(host)
-		if err != nil || clientnet.LAN(ip) {
+		if err != nil || a.playbackLAN(ip) {
 			return
 		}
 	}

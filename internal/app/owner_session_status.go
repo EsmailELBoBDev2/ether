@@ -31,6 +31,7 @@ func (a *App) ownerSessionStatusesWithBudget(sessions []*core.PlaySession) []own
 		return out
 	}
 	for i := range out {
+		out[i].NetworkReason = a.playbackLocalityReason(out[i].IP, out[i].Client.Remote)
 		if capKbps, src := a.sessionBudgetCapInfo(out[i].PlaySession); src != "" && capKbps > 0 {
 			out[i].BitrateCapKbps = capKbps
 			out[i].BitrateCapSource = src

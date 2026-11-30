@@ -18,7 +18,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rangefile"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
-	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 )
 
 const (
@@ -99,7 +98,7 @@ func (i *instance) downloadsFeature(ctx context.Context, v *frontend.Viewer) dow
 }
 
 func (i *instance) grantDownload(w http.ResponseWriter, r *http.Request) {
-	if i.host.HostConfig != nil && !i.host.HostConfig().OperatorPolicy().AdmitHTTP(w, operatorpolicy.Downloads) {
+	if i.host.HostConfig != nil && !i.host.HostConfig().OperatorPolicy().AdmitHTTP(w, frontend.OperatorDownloads) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), downloadGrantTimeout)
@@ -379,7 +378,7 @@ func downloadProblem(w http.ResponseWriter, status int, class, code, message str
 }
 
 func (i *instance) downloadFile(w http.ResponseWriter, r *http.Request) {
-	if i.host.HostConfig != nil && !i.host.HostConfig().OperatorPolicy().AdmitHTTP(w, operatorpolicy.Downloads) {
+	if i.host.HostConfig != nil && !i.host.HostConfig().OperatorPolicy().AdmitHTTP(w, frontend.OperatorDownloads) {
 		return
 	}
 	ticket := i.downloads.acquire(r.PathValue("ticket"), i.serverNow())

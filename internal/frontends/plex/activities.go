@@ -2,6 +2,7 @@ package plex
 
 import (
 	"encoding/json"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"net/http"
 	"sort"
 	"strconv"
@@ -9,7 +10,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
-	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 )
 
 // Peer tasks can outlive a lost completion event. Five minutes exceeds the
@@ -85,7 +85,7 @@ func (s *Server) handleActivityDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdaterCheck(w http.ResponseWriter, r *http.Request) {
-	if !s.cfg().OperatorPolicy().AdmitHTTP(w, operatorpolicy.Updates) {
+	if !s.cfg().OperatorPolicy().AdmitHTTP(w, frontend.OperatorUpdates) {
 		return
 	}
 	// Ether is upgraded by its native manager, not the PMS binary updater. The

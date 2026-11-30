@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -129,7 +128,7 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 		get("/clients/profiles", s.handleClientProfiles)
 		get("/clients/profiles/", s.handleClientProfiles)
 		any("/sync", func(w http.ResponseWriter, r *http.Request) {
-			if !s.cfg().OperatorPolicy().AdmitHTTP(w, operatorpolicy.Downloads) {
+			if !s.cfg().OperatorPolicy().AdmitHTTP(w, frontend.OperatorDownloads) {
 				return
 			}
 			s.write(w, r, &struct {
@@ -157,7 +156,7 @@ func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 		get("/updater/status", s.handleUpdaterStatus)
 		r.Put("/updater/check", s.ownerOnly(s.handleUpdaterCheck))
 		r.Put("/updater/apply", s.ownerOnly(func(w http.ResponseWriter, r *http.Request) {
-			if !s.cfg().OperatorPolicy().AdmitHTTP(w, operatorpolicy.Updates) {
+			if !s.cfg().OperatorPolicy().AdmitHTTP(w, frontend.OperatorUpdates) {
 				return
 			}
 			writeHTTPError(w, http.StatusBadRequest)

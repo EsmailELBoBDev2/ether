@@ -17,7 +17,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rangefile"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
-	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 )
 
 // Offline downloads (PMS Download Queue API). Each queue belongs to one
@@ -51,7 +50,7 @@ const (
 var downloadSubscribeFeature = model.Feature{Flavor: "download", Type: "subscribe"}
 
 func (s *Server) downloadsAllowedByOperator() bool {
-	return s.cfg().OperatorPolicy().Allows(operatorpolicy.Downloads)
+	return s.cfg().OperatorPolicy().Allows(frontend.OperatorDownloads)
 }
 
 // downloadsEnabled reports whether the server can serve downloads at
@@ -73,7 +72,7 @@ func (s *Server) downloadsAllowed(u *frontend.User) bool {
 func (s *Server) DownloadsAllowed(u *frontend.User) bool { return s.downloadsAllowed(u) }
 
 func (s *Server) requireDownloads(w http.ResponseWriter, r *http.Request) bool {
-	if !s.cfg().OperatorPolicy().AdmitHTTP(w, operatorpolicy.Downloads) {
+	if !s.cfg().OperatorPolicy().AdmitHTTP(w, frontend.OperatorDownloads) {
 		return false
 	}
 	if !s.downloadsEnabled() {

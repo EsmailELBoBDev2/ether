@@ -22,7 +22,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
-	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 )
 
 // Decision codes. PMS documents the classes (1xxx ok, 2xxx general error,
@@ -3290,7 +3289,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		}
 		download = raw == "1"
 	}
-	if download && !s.cfg().OperatorPolicy().AdmitHTTP(w, operatorpolicy.Downloads) {
+	if download && !s.cfg().OperatorPolicy().AdmitHTTP(w, frontend.OperatorDownloads) {
 		return
 	}
 	if s.handleExtraPart(w, r) {

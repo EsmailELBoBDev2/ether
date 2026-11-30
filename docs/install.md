@@ -246,6 +246,7 @@ from support bundles.
 | `ETHER_PROXY_AUTH_SECRET_FILE` | Path to a file containing the shared header value. Ether reads it at startup and gives it precedence over `ETHER_PROXY_AUTH_SECRET`. |
 | `ETHER_PROXY_AUTH_SECRET` | Shared header value for deployments that supply the secret directly as an environment variable. |
 | `ETHER_SETUP_TOKEN` | Optional pinned first-run setup code. Generate one with `openssl rand -hex 16`. Ether generates a random code when this is unset. |
+| `ETHER_PUBLIC_URL` | The one public address of this instance, for example `https://alice.example.com:443`. Ether publishes only this URL to plex.tv and uses it for its own public links. See below. |
 
 The existing `ETHER_PORT` startup option saves the chosen listener port in
 `config.json`.
@@ -315,6 +316,24 @@ for remote access outside your LAN:
   resolves the real client IP and treats public hops in the trusted suffix
   as remote by default for sessions, activity, quality profiles, and playback
   restrictions.
+  When the proxy owns the instance's only public address, set
+  `ETHER_PUBLIC_URL` to it instead of filling in the address settings, for
+  example `ETHER_PUBLIC_URL=https://alice.example.com:443`. Ether then
+  publishes only that URL to plex.tv — no LAN or pod addresses, no UPnP
+  port mapping and no public-IP probing — and uses it wherever Ether
+  builds a public link (invites, the viewer portal, app addresses). With
+  an `https://` URL the proxy provides TLS, so Ether requests no
+  `plex.direct` certificate. The saved *Custom server URLs*, *Public host
+  name*, *Public port*, *Allow remote access* and UPnP settings are
+  replaced while the variable is set: **Apps › Overview › Away from home**
+  and **Apps › Plex › Remote access** show the environment value as
+  read-only, and writes to those settings are refused. The MCP endpoint
+  also accepts the public URL's host name (and the hosts of saved custom
+  and published addresses), so MCP works through the proxy; other host
+  names are still rejected. A value that is not a valid `http://` or
+  `https://` server URL publishes nothing rather than falling back to the
+  saved addresses. Unset the variable and restart to go back to the saved
+  settings.
   In a container or Kubernetes deployment you can set the list with the
   `ETHER_TRUSTED_PROXIES` environment variable instead, for example
   `ETHER_TRUSTED_PROXIES=10.42.0.0/16` for Traefik's pod network or

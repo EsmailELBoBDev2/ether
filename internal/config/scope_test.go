@@ -88,6 +88,7 @@ func TestScopeOf(t *testing.T) {
 		"usenet":                     Shared,
 		"usenet.providers":           Shared,
 		"usenet.loadMode":            Shared,
+		"usenet.releaseHealth":       Shared,
 		"usenet.readAheadParallel":   Local,
 		"usenet.readParallel":        Local,
 		"indexers":                   Shared,

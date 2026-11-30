@@ -235,7 +235,12 @@ func TestOpenPreparedReleaseConsultsReleaseHealthBeforePluginGrab(t *testing.T) 
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"verdicts": map[string]string{lookup.Keys[0]: "dead"}})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"complete": true,
+			"results": map[string]any{
+				lookup.Keys[0]: map[string]any{"status": "dead", "at": nil},
+			},
+		})
 	}))
 	defer srv.Close()
 	rh := releasehealth.New(func() (config.ReleaseHealth, []config.UsenetProvider) {

@@ -16,6 +16,7 @@ import (
 // resolve version handle, reserve, gate, prepare, validate exact version,
 // decide, store.
 func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core.Viewer, clientCap clientCapPolicy, requested time.Time, play bool) (frontend.PlayPlan, error) {
+	ctx = core.WithSearchClient(ctx, req.Caps.ClientID)
 	b.stampViewerTranscoding(v, &req.Caps)
 	in, err := b.deps.KindSource(ctx, v, req.Item)
 	if err != nil || in == nil {

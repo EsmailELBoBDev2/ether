@@ -1409,7 +1409,7 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) 
 		return ctx, nil, nil
 	}
 	if p.key.IsPluginKey() {
-		preparedCtx, err := s.sessionRuntime().AwaitKindSource(ctx, pr.User, p.key)
+		preparedCtx, err := s.sessionRuntime().AwaitKindSource(frontend.WithSearchClient(ctx, pr.ClientID), pr.User, p.key)
 		return preparedCtx, t, err
 	}
 	s.stampViewerTranscoding(pr.User, &p.caps)
@@ -3385,7 +3385,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(ctx, playbackAdmissionTimeout)
 	defer cancel()
 	if key.IsPluginKey() && !s.plexSources().Part(pr.User.ID, pr.ClientID, key, releaseID).Matches {
-		prepared, err := s.sessionRuntime().AwaitKindSource(ctx, pr.User, key)
+		prepared, err := s.sessionRuntime().AwaitKindSource(frontend.WithSearchClient(ctx, pr.ClientID), pr.User, key)
 		if playbackAdmissionInterrupted(w, r, ctx) {
 			return
 		}

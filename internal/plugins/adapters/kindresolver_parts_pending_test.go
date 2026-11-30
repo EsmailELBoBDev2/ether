@@ -379,7 +379,8 @@ func (p *pendingSearchIndexer) Search(_ context.Context, _ core.SearchRequest) (
 func (p *pendingSearchIndexer) FetchNZB(_ context.Context, _ core.Release) ([]byte, error) {
 	return nil, core.ErrNotAvailable
 }
-func (p *pendingSearchIndexer) SearchWithOptions(_ context.Context, _ core.SearchRequest, _ core.IndexerSearchOptions) (core.IndexerSearchResult, error) {
+func (p *pendingSearchIndexer) SearchWithOptions(ctx context.Context, req core.SearchRequest, _ core.IndexerSearchOptions) (core.IndexerSearchResult, error) {
+	core.NoteSearchQuery(ctx, core.SearchQuery{Indexer: "Test indexer", Mode: "search", Query: req.Title})
 	if p.pending.Load() {
 		return core.IndexerSearchResult{
 			Indexers: []core.IndexerSearchStatus{{IndexerID: "slow", Indexer: "Slow", Status: core.IndexerStatusPending}},
@@ -516,13 +517,31 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 	// pending background indexers must return ErrPreparing (not ErrNotAvailable)
 	// and must NOT save a 60s negative cache row.
 	mode.Store(1)
-	_, err = kr.OpenKind(ctx, viewer, pendingItem.Key, nil)
+	deviceCtx := core.WithSearchClient(ctx, "music-device")
+	from := time.Now()
+	_, err = kr.OpenKind(deviceCtx, viewer, pendingItem.Key, nil)
 	if !errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrNotAvailable) {
 		t.Fatalf("pending-indexer OpenKind err = %v, want core.ErrPreparing (not ErrNotAvailable)", err)
 	}
 	if _, ok, rerr := h.items.GetPartResolution(ctx, pendingItem.Ref, nil); ok || rerr != nil {
 		t.Fatalf("pending-indexer saved negative resolution: ok=%v err=%v", ok, rerr)
 	}
+	until := time.Now()
+	traces, err := history.SupportTraces(ctx, from, until, viewer.ID, "music-device")
+	if err != nil || len(traces) != 2 {
+		t.Fatalf("expected a search and a decision for the playing device: %+v, %v", traces, err)
+	}
+	queryTrace, decisionTrace := traces[0].Trace, traces[1].Trace
+	if queryTrace.TitleKey != pendingItem.Key || queryTrace.UserID != viewer.ID ||
+		len(queryTrace.Queries) != 1 || queryTrace.Queries[0].Indexer != "Test indexer" ||
+		decisionTrace.UserID != viewer.ID || decisionTrace.ClientID != "music-device" {
+		t.Fatalf("wrong plugin search or decision trace: %+v", traces)
+	}
+	other, err := history.SupportTraces(ctx, from, until, viewer.ID, "other-device")
+	if err != nil || len(other) != 0 {
+		t.Fatalf("plugin search leaked into another device's capture: %+v, %v", other, err)
+	}
+
 	// A terminal timeout alongside an answered indexer is still incomplete.
 	idx.pending.Store(false)
 	idx.timedOut.Store(true)

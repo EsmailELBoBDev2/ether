@@ -497,7 +497,7 @@ func (r *KindResolver) kindMediaForSource(ctx context.Context, rec pluginitems.K
 	if dur == 0 && targetSrc.DurationSec > 0 {
 		dur = time.Duration(targetSrc.DurationSec * float64(time.Second))
 	}
-	rel := playableSourceRelease(targetSrc, item.Title)
+	rel := r.kindDiagnosticRelease(ctx, targetSrc, item.Title)
 	if rel.Size <= 0 {
 		rel.Size = bs.Size()
 		targetSrc.Size = rel.Size
@@ -547,6 +547,7 @@ func matchPlayableSource(sources []core.PlayableSource, defaultTitle, sourceID s
 // default winner untouched. A previously opened NZB can also be reused
 // from the vault after the candidate cache expires.
 func (r *KindResolver) OpenKindSource(ctx context.Context, viewer *core.Viewer, key core.RatingKey, sourceID string, accept []string) (*frontend.KindMedia, error) {
+	ctx = withKindTraceViewer(ctx, viewer)
 	ctx = releasehealth.WithPlayback(ctx)
 	if r.waitsPreparing(ctx) {
 		return r.waitPreparing(ctx, func(ctx context.Context) (*frontend.KindMedia, error) {
@@ -622,6 +623,7 @@ func (r *KindResolver) OpenKindPartSource(ctx context.Context, viewer *core.View
 // OpenKindPartSourceWithFallback keeps an explicit pick strict by default. A
 // preferred pick can fall back within the same authorized leaf and part.
 func (r *KindResolver) OpenKindPartSourceWithFallback(ctx context.Context, viewer *core.Viewer, key core.RatingKey, partIndex *int, sourceID string, fallback bool, accept []string) (*frontend.KindMedia, error) {
+	ctx = withKindTraceViewer(ctx, viewer)
 	ctx = releasehealth.WithPlayback(ctx)
 	if r.waitsPreparing(ctx) {
 		return r.waitPreparing(ctx, func(ctx context.Context) (*frontend.KindMedia, error) {
@@ -786,6 +788,7 @@ func (r *KindResolver) kindVersionTarget(ctx context.Context, viewer *core.Viewe
 // opening bytes or creating a session. Mixed replies can only be reused by the
 // current request, so carry the result into version lookup and the opener.
 func (r *KindResolver) AwaitKindSource(ctx context.Context, viewer *core.Viewer, key core.RatingKey, accept []string) (context.Context, error) {
+	ctx = withKindTraceViewer(ctx, viewer)
 	if r == nil || r.items == nil || r.libs == nil || viewer == nil || !key.IsPluginKey() {
 		return ctx, core.ErrNotFound
 	}
@@ -809,6 +812,7 @@ func (r *KindResolver) AwaitKindSource(ctx context.Context, viewer *core.Viewer,
 // When allowResolve is false or ctx carries LocalResponse, only cached
 // candidates are inspected and the plugin's /resolve endpoint is never called.
 func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, key core.RatingKey, accept []string, allowResolve bool) ([]core.ReleaseVariant, error) {
+	ctx = withKindTraceViewer(ctx, viewer)
 	if r == nil || r.items == nil || r.libs == nil || viewer == nil || !key.IsPluginKey() {
 		return nil, core.ErrNotFound
 	}
@@ -1178,6 +1182,7 @@ func kindReleaseSource(raw string) core.Source {
 // falling back to a fresh plugin re-resolve when exhausted or expired, and
 // respecting provider backoff.
 func (r *KindResolver) OpenKindExcluding(ctx context.Context, viewer *core.Viewer, key core.RatingKey, accept, exclude []string) (*frontend.KindMedia, error) {
+	ctx = withKindTraceViewer(ctx, viewer)
 	ctx = releasehealth.WithPlayback(ctx)
 	if r.waitsPreparing(ctx) {
 		return r.waitPreparing(ctx, func(ctx context.Context) (*frontend.KindMedia, error) {
@@ -1306,6 +1311,7 @@ func (r *KindResolver) OpenKindPart(ctx context.Context, viewer *core.Viewer, ke
 // OpenKindPartExcluding opens one zero-based part of a multi-part plugin kind
 // item while skipping candidate release IDs listed in exclude.
 func (r *KindResolver) OpenKindPartExcluding(ctx context.Context, viewer *core.Viewer, key core.RatingKey, partIndex int, accept, exclude []string) (*frontend.KindMedia, error) {
+	ctx = withKindTraceViewer(ctx, viewer)
 	ctx = releasehealth.WithPlayback(ctx)
 	if r.waitsPreparing(ctx) {
 		return r.waitPreparing(ctx, func(ctx context.Context) (*frontend.KindMedia, error) {
@@ -1357,7 +1363,7 @@ func (r *KindResolver) OpenKindPartExcluding(ctx context.Context, viewer *core.V
 		if dur == 0 && len(parts) <= 1 {
 			dur = extractItemDuration(item, rec.Decl)
 		}
-		rel := playableSourceRelease(winning, firstNonEmpty(bs.Name(), item.Title))
+		rel := r.kindDiagnosticRelease(ctx, winning, firstNonEmpty(bs.Name(), item.Title))
 		if rel.Size <= 0 {
 			rel.Size = bs.Size()
 		}
@@ -1472,7 +1478,7 @@ func (r *KindResolver) tryOpenPartFromParentRelease(ctx context.Context, rec plu
 	if part.Name != "" {
 		partSrc.Label = part.Name
 	}
-	rel := playableSourceRelease(partSrc, firstNonEmpty(part.Name, parent.Title))
+	rel := r.kindDiagnosticRelease(ctx, partSrc, firstNonEmpty(part.Name, parent.Title))
 	if slices.Contains(exclude, rel.ID) {
 		return nil, !vaultedOnly, core.ErrNotAvailable
 	}
@@ -1579,7 +1585,7 @@ func (r *KindResolver) openPlayableItemByteSourceExcluding(ctx context.Context, 
 		if err != nil {
 			return nil, 0, core.Release{}, err
 		}
-		return bs, extractItemDuration(item, rec.Decl), playableSourceRelease(winning, item.Title), nil
+		return bs, extractItemDuration(item, rec.Decl), r.kindDiagnosticRelease(ctx, winning, item.Title), nil
 	}
 	if len(parts) == 1 {
 		idx := 0
@@ -1592,7 +1598,7 @@ func (r *KindResolver) openPlayableItemByteSourceExcluding(ctx context.Context, 
 		if dur == 0 && parts[0].DurationSec > 0 {
 			dur = time.Duration(parts[0].DurationSec * float64(time.Second))
 		}
-		return bs, dur, playableSourceRelease(winning, item.Title), nil
+		return bs, dur, r.kindDiagnosticRelease(ctx, winning, item.Title), nil
 	}
 
 	// Multi-part item (#576): open part 0 up front so any pending/unavailable
@@ -1676,7 +1682,7 @@ func (r *KindResolver) openPlayableItemByteSourceExcluding(ctx context.Context, 
 		dur = sumPartDur
 	}
 	seq := kindstream.NewSequence(seqLeaves)
-	rel := playableSourceRelease(winning0, item.Title)
+	rel := r.kindDiagnosticRelease(ctx, winning0, item.Title)
 	rel.Size = seq.Size()
 	return &preopenedSequence{
 		ByteSource: seq,

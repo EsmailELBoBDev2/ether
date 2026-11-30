@@ -179,6 +179,8 @@ export interface FakeOptions {
   untrustedProxy?: boolean;
   /** Simulates ETHER_TRUSTED_PROXIES with these entries. */
   envTrustedProxies?: string[];
+  /** Simulates ETHER_PUBLIC_URL with this URL (or an invalid value when "invalid"). */
+  envPublicUrl?: string;
   envMetadataKeys?: ("tmdb" | "tvdb")[];
 }
 
@@ -4553,6 +4555,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
             : [];
         return json({
           proxies,
+          ...(opts.envPublicUrl
+            ? {
+                publicUrl:
+                  opts.envPublicUrl === "invalid"
+                    ? { variable: "ETHER_PUBLIC_URL", invalid: true }
+                    : { variable: "ETHER_PUBLIC_URL", url: opts.envPublicUrl },
+              }
+            : {}),
           ...(opts.envTrustedProxies
             ? {
                 environment: {

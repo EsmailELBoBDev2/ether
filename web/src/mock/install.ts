@@ -54,6 +54,8 @@ export function installMockBackend(): void {
     restore: params.get("restore") ?? undefined,
     prerolls: params.has("prerolls"),
     portConflict: params.get("portConflict") || (params.has("portConflict") ? true : undefined),
+    // `?publicUrl=https://…` previews the ETHER_PUBLIC_URL lock.
+    envPublicUrl: params.get("publicUrl") ?? undefined,
   });
   // Configured through the API, but the owner has not closed setup yet.
   if (params.get("setup") === "resume") {

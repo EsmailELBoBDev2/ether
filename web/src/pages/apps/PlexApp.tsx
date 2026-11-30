@@ -24,6 +24,7 @@ import { SchemaField, type FieldDef } from "../settings/SchemaForm";
 import * as schema from "../settings/schema";
 import { PlexStatus } from "../settings/sections";
 import { claimFailureMessage, plexAccountClaimed, translatePlexFieldError } from "./plex-account";
+import { PublicUrlEnvironmentNote, usePublicUrlEnvironment } from "./AwayFromHome";
 import { StatusRow, ConnectionStatusRow } from "../../components/AppStatusList";
 import {
   AppAddressCard,
@@ -297,6 +298,7 @@ export function PlexApp({
   const navigate = useNavigate();
   const { boot, dashboard, refreshDashboard } = useApp();
   const config = useAsync(() => fetchEtherConfig(), []);
+  const publicUrlEnv = usePublicUrlEnvironment(!hidden && plexSection(section) === "remote");
   const saved = useMemo<PlexDraft | null>(() => {
     const cfg = config.data;
     if (!cfg) return null;
@@ -487,7 +489,18 @@ export function PlexApp({
               }
             />
           </SettingsSection>
-          <OptionGroup group={remote} value={draft.plex} errors={activeErrors} onChange={setPlex} />
+          {publicUrlEnv.data ? (
+            <SettingsSection title={remote.title} description={remote.description}>
+              <PublicUrlEnvironmentNote env={publicUrlEnv.data} />
+            </SettingsSection>
+          ) : (
+            <OptionGroup
+              group={remote}
+              value={draft.plex}
+              errors={activeErrors}
+              onChange={setPlex}
+            />
+          )}
           <OptionGroup group={secure} value={draft.plex} errors={activeErrors} onChange={setPlex} />
           <RemoteDiagnostics />
         </>

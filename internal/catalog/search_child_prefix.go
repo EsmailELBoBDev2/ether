@@ -2,6 +2,10 @@ package catalog
 
 import (
 	"context"
+	"encoding/gob"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -15,8 +19,8 @@ const (
 )
 
 type shortChildMatches struct {
-	seasons  []core.RatingKey
-	episodes []core.RatingKey
+	Seasons  []core.RatingKey
+	Episodes []core.RatingKey
 }
 
 type shortChildIndex map[string]*shortChildMatches
@@ -27,14 +31,14 @@ func (ix shortChildIndex) candidates(query string, seasons, episodes bool) ([]co
 	}
 	if head := ix[strings.ToLower(query)]; head != nil {
 		if !seasons {
-			return head.episodes, true
+			return head.Episodes, true
 		}
 		if !episodes {
-			return head.seasons, true
+			return head.Seasons, true
 		}
-		out := make([]core.RatingKey, 0, len(head.seasons)+len(head.episodes))
-		out = append(out, head.seasons...)
-		out = append(out, head.episodes...)
+		out := make([]core.RatingKey, 0, len(head.Seasons)+len(head.Episodes))
+		out = append(out, head.Seasons...)
+		out = append(out, head.Episodes...)
 		return out, true
 	}
 	return nil, true
@@ -49,9 +53,9 @@ func (ix shortChildIndex) add(phrase string, season bool, key core.RatingKey) {
 		head = &shortChildMatches{}
 		ix[strings.Clone(phrase)] = head
 	}
-	keys := &head.episodes
+	keys := &head.Episodes
 	if season {
-		keys = &head.seasons
+		keys = &head.Seasons
 	}
 	if n := len(*keys); n < shortChildHeadSize && (n == 0 || (*keys)[n-1] != key) {
 		*keys = append(*keys, key)
@@ -73,7 +77,7 @@ func (ix shortChildIndex) addName(name string, season bool, key core.RatingKey) 
 
 // loadShortChildIndex ranks the literal season and episode substrings at
 // snapshot build time. Serving search only reads the selected key heads.
-func (c *Catalog) loadShortChildIndex(ctx context.Context) (shortChildIndex, error) {
+func (c *Catalog) buildShortChildIndex(ctx context.Context) (shortChildIndex, error) {
 	rows, err := c.db.QueryContext(ctx, `
 		SELECT t.key, t.type, t.title, t.original_title, COALESCE(a.title, '')
 		FROM catalog_titles t LEFT JOIN catalog_alt_titles a ON a.key=t.key
@@ -100,4 +104,85 @@ func (c *Catalog) loadShortChildIndex(ctx context.Context) (shortChildIndex, err
 		}
 	}
 	return ix, rows.Err()
+}
+
+// The heads are derived from the same local catalogue and stored beside its
+// tail snapshot. A changed catalogue or a missing file rebuilds them off the
+// request path.
+const shortChildSnapshotName = "search-children-v1.gob"
+const maxShortChildSnapshotBytes = 16 << 20
+
+type shortChildSnapshot struct {
+	Revision int64
+	Heads    shortChildIndex
+}
+
+func (c *Catalog) loadShortChildIndex(ctx context.Context) (shortChildIndex, error) {
+	if c.tail.dir == "" {
+		return c.buildShortChildIndex(ctx)
+	}
+	var revision int64
+	readRevision := func(rev *int64) error {
+		return c.db.QueryRowContext(ctx, "SELECT generation FROM viewer_policy_epoch WHERE id=1").Scan(rev)
+	}
+	if err := readRevision(&revision); err != nil {
+		return c.buildShortChildIndex(ctx)
+	}
+	name := filepath.Join(c.tail.dir, shortChildSnapshotName)
+	if ix := readShortChildSnapshot(name, revision); ix != nil {
+		return ix, nil
+	}
+	ix, err := c.buildShortChildIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var after int64
+	if err := readRevision(&after); err == nil && after == revision {
+		if err := writeShortChildSnapshot(name, shortChildSnapshot{Revision: revision, Heads: ix}); err != nil {
+			c.log.Debug("catalog: persist short child search snapshot", "err", err)
+		}
+	}
+	return ix, nil
+}
+
+func readShortChildSnapshot(name string, revision int64) shortChildIndex {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() > maxShortChildSnapshotBytes {
+		return nil
+	}
+	var snap shortChildSnapshot
+	if err := gob.NewDecoder(io.LimitReader(f, maxShortChildSnapshotBytes)).Decode(&snap); err != nil || snap.Revision != revision || len(snap.Heads) > shortChildPhrases {
+		return nil
+	}
+	for phrase, head := range snap.Heads {
+		if head == nil || phrase == "" || utf8.RuneCountInString(phrase) > 2 || len(head.Seasons) > shortChildHeadSize || len(head.Episodes) > shortChildHeadSize {
+			return nil
+		}
+	}
+	return snap.Heads
+}
+
+func writeShortChildSnapshot(name string, snap shortChildSnapshot) error {
+	dir := filepath.Dir(name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".search-children-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = gob.NewEncoder(f).Encode(snap)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), name)
 }

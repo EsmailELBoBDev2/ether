@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -395,5 +396,21 @@ func TestShortHeadsKeepRankedCandidates(t *testing.T) {
 		if got := ix.search(parseSearchQuery(query), true, true, 10); !slices.Equal(got, before[i]) {
 			t.Errorf("query %q changed ranking: %v, want %v", query, got, before[i])
 		}
+	}
+}
+
+func TestShortChildSnapshotRejectsStaleRevision(t *testing.T) {
+	name := filepath.Join(t.TempDir(), shortChildSnapshotName)
+	ix := make(shortChildIndex)
+	key := core.EpisodeKey(8, 1, 1)
+	ix.addName("Aspen", false, key)
+	if err := writeShortChildSnapshot(name, shortChildSnapshot{Revision: 7, Heads: ix}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := readShortChildSnapshot(name, 7).candidates("Sp", false, true); !slices.Equal(got, []core.RatingKey{key}) {
+		t.Fatalf("snapshot restored %v", got)
+	}
+	if got := readShortChildSnapshot(name, 8); got != nil {
+		t.Fatal("accepted a stale short search snapshot")
 	}
 }

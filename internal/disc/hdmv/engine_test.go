@@ -1,0 +1,255 @@
+package hdmv
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io/fs"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/disc"
+)
+
+const (
+	jumpTitle  = 0x21810000
+	jumpObject = 0x21800000
+	callObject = 0x21820000
+	callTitle  = 0x21830000
+	resume     = 0x01040000
+	playList   = 0x22800000
+	playMark   = 0x42c20000
+	linkMark   = 0x22850000
+	timerOp    = 0x51c00002
+)
+
+func rawCommand(op, a, b uint32) [12]byte {
+	var raw [12]byte
+	binary.BigEndian.PutUint32(raw[:4], op)
+	binary.BigEndian.PutUint32(raw[4:8], a)
+	binary.BigEndian.PutUint32(raw[8:], b)
+	return raw
+}
+
+func fixtureIndex() []byte {
+	header := make([]byte, 80)
+	copy(header, "INDX0200")
+	binary.BigEndian.PutUint32(header[8:], 80)
+	// First play object 0, top menu object 1, title 1 object 2.
+	entry := func(id byte) []byte { return []byte{0x40, 0, 0, 0, 0, 0, 0, id, 0, 0, 0, 0} }
+	body := append(entry(0), entry(1)...)
+	body = append(body, 0, 1)
+	body = append(body, entry(2)...)
+	return append(header, block32(body)...)
+}
+
+func fixtureObjects(flags []byte, objects ...[][12]byte) []byte {
+	header := make([]byte, 40)
+	copy(header, "MOBJ0200")
+	body := []byte{0, 0, 0, 0, 0, byte(len(objects))}
+	for i, commands := range objects {
+		body = append(body, flags[i], 0, 0, byte(len(commands)))
+		for _, c := range commands {
+			body = append(body, c[:]...)
+		}
+	}
+	return append(header, block32(body)...)
+}
+
+func block32(b []byte) []byte {
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(b))), b...)
+}
+
+func fixturePlaylist(ids ...int) []byte {
+	header := make([]byte, 40)
+	copy(header, "MPLS0200")
+	binary.BigEndian.PutUint32(header[8:], 40)
+	body := []byte{0, 0, 0, byte(len(ids)), 0, 0}
+	for _, id := range ids {
+		item := make([]byte, 32)
+		copy(item, fmt.Sprintf("%05dM2TS", id))
+		item[10] = 1
+		binary.BigEndian.PutUint32(item[12:], 45000)
+		binary.BigEndian.PutUint32(item[16:], 135000)
+		stn := make([]byte, 14)
+		if id != 3 {
+			stn[5] = 1
+			// Entry type 1, in-mux PID 0x1400 and English IG attributes.
+			stn = append(stn, 3, 1, 0x14, 0, 4, 0x91, 'e', 'n', 'g')
+		}
+		item = append(binary.BigEndian.AppendUint16(item, uint16(len(stn))), stn...)
+		body = append(binary.BigEndian.AppendUint16(body, uint16(len(item))), item...)
+	}
+	file := append(header, block32(body)...)
+	binary.BigEndian.PutUint32(file[12:], uint32(len(file)))
+	var marks []byte
+	marks = append(marks, 0, byte(len(ids)))
+	for i := range ids {
+		mark := []byte{0, 1, 0, byte(i)}
+		mark = binary.BigEndian.AppendUint32(mark, 90000)
+		marks = append(marks, append(mark, 0xff, 0xff, 0, 0, 0, 0)...)
+	}
+	return append(file, block32(marks)...)
+}
+
+func fixtureIG(popup bool, c [12]byte) []byte {
+	// An ICS with page zero, a single overlap group and one button.
+	ui := byte(0x80)
+	if popup {
+		ui |= 0x40
+	}
+	body := []byte{ui, 0, 0, 0, 1}
+	body = append(body, make([]byte, 10)...) // page ID, version and UO mask
+	body = append(body, 0, 0, 0, 0, 0, 0, 1, 0xff, 0xff, 0, 1, 0, 1, 1)
+	body = append(body, 0, 1, 0, 1, 0, 0, 40, 0, 80)
+	for range 4 {
+		body = append(body, 0xff, 0xff)
+	}
+	body = append(body, 0, 1, 0, 1, 0, 0xff, 0, 1, 0, 1, 0, 0xff, 0, 1, 0, 1, 0, 1)
+	body = append(body, c[:]...)
+	ics := []byte{0x07, 0x80, 0x04, 0x38, 0x20, 0, 0, 0x80, 0xc0, 0, 0, byte(len(body))}
+	ics = append(ics, body...)
+	pes := []byte{0, 0, 1, 0xbd, 0, 0, 0x80, 0, 0}
+	add := func(typ byte, b []byte) {
+		pes = append(pes, typ, byte(len(b)>>8), byte(len(b)))
+		pes = append(pes, b...)
+	}
+	add(0x18, ics)
+	add(0x14, []byte{0, 0, 1, 235, 128, 128, 255})
+	add(0x15, []byte{0, 1, 0, 0xc0, 0, 0, 5, 0, 1, 0, 1, 1})
+	add(0x80, nil)
+	binary.BigEndian.PutUint16(pes[4:], uint16(len(pes)-6))
+	packet := make([]byte, 192)
+	copy(packet[4:], []byte{0x47, 0x54, 0, 0x30})
+	packet[8] = byte(183 - len(pes))
+	copy(packet[192-len(pes):], pes)
+	return packet
+}
+
+type fixtureSource fstest.MapFS
+type seekFile struct {
+	fs.File
+	*bytes.Reader
+}
+
+func (f seekFile) Read(p []byte) (int, error) { return f.Reader.Read(p) }
+
+func (s fixtureSource) Open(_ context.Context, path string) (disc.File, error) {
+	f, err := fstest.MapFS(s).Open(path)
+	if err != nil {
+		return nil, err
+	}
+	return seekFile{f, bytes.NewReader(s[path].Data)}, nil
+}
+func (fixtureSource) OpenImage(context.Context) (disc.File, error) { return nil, fs.ErrNotExist }
+
+func TestEngineAuthoredNavigation(t *testing.T) {
+	objects := fixtureObjects([]byte{0, 0, 0x80},
+		[][12]byte{rawCommand(jumpTitle, 0, 0)},
+		[][12]byte{rawCommand(playList, 0, 0)},
+		[][12]byte{rawCommand(playList, 1, 0)},
+	)
+	src := fixtureSource{
+		"BDMV/index.bdmv":          {Data: fixtureIndex()},
+		"BDMV/MovieObject.bdmv":    {Data: objects},
+		"BDMV/PLAYLIST/00000.mpls": {Data: fixturePlaylist(1)},
+		"BDMV/PLAYLIST/00001.mpls": {Data: fixturePlaylist(2, 3)},
+		"BDMV/STREAM/00001.m2ts":   {Data: fixtureIG(false, rawCommand(jumpTitle, 1, 0))},
+		"BDMV/STREAM/00002.m2ts":   {Data: fixtureIG(true, rawCommand(linkMark, 1, 0))},
+	}
+	e := New()
+	t.Cleanup(func() { _ = e.Close() })
+	ctx := context.Background()
+	var targets []disc.PlaybackTarget
+	d := disc.Disc{Source: src,
+		Asset: func(typ string, data []byte) (string, error) {
+			if typ != "image/png" || !bytes.HasPrefix(data, []byte("\x89PNG")) {
+				t.Fatalf("unexpected asset %q", typ)
+			}
+			return "/png", nil
+		},
+		Playback: func(_ context.Context, target disc.PlaybackTarget) (disc.PlaybackPlan, error) {
+			targets = append(targets, target)
+			return disc.PlaybackPlan{"playlist": *target.Playlist}, nil
+		},
+	}
+	menu, err := e.Start(ctx, d)
+	if err != nil || menu.Mode != disc.Scene || menu.Scene.Overlay || menu.Scene.Background == nil || menu.Scene.Focus != "b1" || menu.Scene.Buttons[0].Selected.Atlas != "/png" {
+		t.Fatalf("top menu: %+v, %v", menu, err)
+	}
+	play, err := e.Input(ctx, disc.DiscInput{Action: "activate", Button: "b1"})
+	if err != nil || play.Mode != disc.Play || !play.Menus.Popup || !play.Menus.Top || play.Title.Chapters != 2 {
+		t.Fatalf("play: %+v, %v", play, err)
+	}
+	popup, err := e.Input(ctx, disc.DiscInput{Action: "key", Key: "popupMenu"})
+	if err != nil || popup.Mode != disc.Scene || !popup.Scene.Overlay || popup.Scene.Background != nil || len(targets) != 2 {
+		t.Fatalf("popup: %+v, %v, targets: %v", popup, err, targets)
+	}
+	play, err = e.Input(ctx, disc.DiscInput{Action: "key", Key: "ok"})
+	if err != nil || play.Mode != disc.Play || play.Menus.Popup || len(targets) != 3 || *targets[2].Playlist != 1 || targets[2].StartSeconds != 3 {
+		t.Fatalf("mark link: %+v, %v, targets: %v", play, err, targets)
+	}
+	if chapters := play.Plan["chapters"].([]map[string]any); chapters[1]["startSeconds"] != float64(3) {
+		t.Fatalf("unexpected chapters: %v", chapters)
+	}
+	end, err := e.Input(ctx, disc.DiscInput{Action: "playback", Event: "ended"})
+	if err != nil || end.Mode != disc.Ended {
+		t.Fatalf("end: %+v, %v", end, err)
+	}
+}
+
+func TestVMCallResumeAndTimer(t *testing.T) {
+	index, err := ParseIndex(fixtureIndex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects, err := ParseMovieObjects(fixtureObjects([]byte{0, 0, 0xe0, 0},
+		[][12]byte{rawCommand(callTitle, 1, 0), rawCommand(playMark, 7, 2)},
+		[][12]byte{rawCommand(callObject, 3, 0)},
+		[][12]byte{rawCommand(0x50400001, 4095, 0xfffffffe), rawCommand(0x50400003, 4095, 2), rawCommand(resume, 0, 0)},
+		[][12]byte{rawCommand(timerOp, 2, 4), rawCommand(playList, 9, 0)},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	vm := NewVM(index, objects)
+	if err := vm.Start(ctx, FirstPlayTitle); err != nil {
+		t.Fatal(err)
+	}
+	if play, ok := vm.Playback(); !ok || play.Playlist != 7 || play.Kind != MarkStart || play.Index != 2 || vm.GPR[4095] != 0xffffffff {
+		t.Fatalf("resume: %+v, GPR4095: %x", play, vm.GPR[4095])
+	}
+	if !objects[2].TitleSearchMasked || !objects[2].MenuCallMasked || !objects[2].ResumeIntention {
+		t.Fatal("movie object flags were not parsed")
+	}
+	if err := vm.Start(ctx, TopMenuTitle); err != nil {
+		t.Fatal(err)
+	}
+	if vm.PSR[psrTimer] != 4 {
+		t.Fatalf("timer was not armed")
+	}
+	if err := vm.Advance(ctx, vm.deadline.Add(time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if vm.PSR[psrTimer] != 0 || vm.GPR[4095] != 0xffffffff {
+		t.Fatal("timer did not execute its object")
+	}
+}
+
+func TestIndexBdjAndSectionBounds(t *testing.T) {
+	data := fixtureIndex()
+	data[110] = 0xb0
+	copy(data[116:], "01234")
+	index, err := ParseIndex(data)
+	if err != nil || !index.HasBDJ() || index.Titles[0].BDJO != "01234" || index.Titles[0].AccessType != 3 {
+		t.Fatalf("index=%+v, err=%v", index, err)
+	}
+	for i := range len(data) {
+		if _, err := ParseIndex(data[:i]); err == nil {
+			t.Fatalf("accepted truncated index with %d bytes", i)
+		}
+	}
+}

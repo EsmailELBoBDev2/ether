@@ -212,6 +212,7 @@ func (v *VM) enterObject(object uint32) error {
 	}
 	v.clearPlayback()
 	v.current.cursor = cursor{object: object}
+	v.PSR[PSRButton], v.PSR[PSRPage] = noButton, 0
 	v.ended = false
 	return nil
 }

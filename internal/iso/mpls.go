@@ -35,6 +35,7 @@ type MPLSPlayList struct {
 	InteractiveGraphics bool
 	Version             string // e.g. "0100", "0200", "0300"
 	PlayItems           []MPLSPlayItem
+	UOMasks             []uint64         // indexed by PlayItem
 	IGStreams           [][]MPLSIGStream // indexed by PlayItem
 	Marks               []MPLSMark
 	SubPaths            []MPLSSubPath
@@ -98,6 +99,7 @@ func parseMPLS(data []byte, navigation bool) (*MPLSPlayList, error) {
 	result := &MPLSPlayList{Version: version}
 	if navigation {
 		result.IGStreams = make([][]MPLSIGStream, numPlayItems)
+		result.UOMasks = make([]uint64, numPlayItems)
 	}
 	plBody := pl[:4+int(playListLen)]
 	for i := range numPlayItems {
@@ -134,6 +136,9 @@ func parseMPLS(data []byte, navigation bool) (*MPLSPlayList, error) {
 				return nil, fmt.Errorf("mpls: PlayItem %d: %w", i, err)
 			}
 			result.IGStreams[i] = streams
+			if len(body) >= 28 {
+				result.UOMasks[i] = binary.BigEndian.Uint64(body[20:28])
+			}
 		}
 		cursor = itemEnd
 	}

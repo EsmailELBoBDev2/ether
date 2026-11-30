@@ -18,10 +18,9 @@ The socket accepts `notifications` on initial and later subscribe frames. It sen
 
 ## Remaining gaps by impact
 
-1. Home and library layouts, section items, and per-viewer row hide and pin behavior.
-2. Catalog query, filtering, letters, grouped browsing and seek. Collection editing and complete membership parity also remain open.
-3. Household delegation and PINs, notification inbox and read state, and learned connection limits and direct transport.
-4. Recommendations contracts, optional transfers and integrations, and web administration.
+1. Catalog query, filtering, letters, grouped browsing and seek. Collection editing and complete membership parity also remain open.
+2. Household delegation and PINs, notification inbox and read state, and learned connection limits and direct transport.
+3. Recommendations contracts, optional transfers and integrations, and web administration.
 
 ## Release notes
 

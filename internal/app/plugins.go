@@ -782,7 +782,7 @@ func (a *App) mountPlugins(mux *http.ServeMux) {
 		mux.Handle(remote.HostPath, a.perf.wrap("plugin-host", a.pluginsRT.pluginHost))
 	}
 	if a.pluginsRT.pairing != nil {
-		mux.Handle(remote.PairExchangePath, lanOnly(http.HandlerFunc(a.pluginsRT.pairing.Exchange), a.cfg.TrustedProxyCIDRs, nil))
+		mux.Handle(remote.PairExchangePath, a.proxyConsoleNetwork(http.HandlerFunc(a.pluginsRT.pairing.Exchange), nil))
 	}
 }
 

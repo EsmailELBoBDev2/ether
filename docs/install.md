@@ -241,6 +241,11 @@ from support bundles.
 | --- | --- |
 | `ETHER_TMDB_API_KEY` | TMDB v3 API key or v4 read access token. The TMDB switch still controls whether TMDB is used. |
 | `ETHER_TVDB_API_KEY` | TheTVDB API key. TheTVDB is enabled while a key is available. |
+| `ETHER_TMDB_BASE_URL` | Base URL for TMDB API requests (default `https://api.themoviedb.org/3`). |
+| `ETHER_TVDB_BASE_URL` | Base URL for TheTVDB API requests (default `https://api4.thetvdb.com/v4`). |
+| `ETHER_MDBLIST_BASE_URL` | Base URL for MDBList API requests (default `https://api.mdblist.com`). |
+| `ETHER_CINEMETA_URL` | Base URL for Cinemeta requests (default `https://v3-cinemeta.strem.io`). |
+| `ETHER_CLIENTS_DIR` | Directory holding Vela and Jellyfin Web static assets (default `<data dir>/clients`). Supports read-only pre-seeded mounts. |
 | `ETHER_TRUSTED_PROXIES` | Trusted reverse proxies, supplied as one comma- or whitespace-delimited value. See the reverse proxy setup below. |
 | `ETHER_PROXY_AUTH_HEADER` | Dedicated header your trusted reverse proxy adds after its owner-console sign-in. |
 | `ETHER_PROXY_AUTH_SECRET_FILE` | Path to a file containing the shared header value. Ether reads it at startup and gives it precedence over `ETHER_PROXY_AUTH_SECRET`. |
@@ -250,6 +255,45 @@ from support bundles.
 
 The existing `ETHER_PORT` startup option saves the chosen listener port in
 `config.json`.
+
+#### Metadata endpoint overrides
+
+Use `ETHER_TMDB_BASE_URL`, `ETHER_TVDB_BASE_URL`, `ETHER_MDBLIST_BASE_URL`, and
+`ETHER_CINEMETA_URL` to route metadata requests through an internal cache or
+proxy (for example `http://metadata-proxy.internal/tmdb/3`). Each URL must use
+`http://` or `https://` with a non-empty host and no embedded credentials, query
+string, or fragment; trailing slashes are trimmed automatically. Invalid values
+are logged at startup and ignored so Ether falls back to the built-in upstream
+URL. Active overrides are displayed in **Integrations** and reported on
+`/ether/api/metadata/sources`.
+
+If Ether also runs with an outbound proxy (`HTTP_PROXY` / `HTTPS_PROXY` or
+**How Ether reaches the internet**), add internal proxy hosts or suffixes to
+`NO_PROXY` or `outbound.bypass` so in-cluster metadata requests connect
+directly.
+
+#### Pre-seeded web clients (`ETHER_CLIENTS_DIR`)
+
+By default Ether downloads and stores Vela and Jellyfin Web under
+`<data dir>/clients`. Set `ETHER_CLIENTS_DIR` to point at a separate directory
+or a read-only pre-seeded volume:
+
+- **Vela:** `<ETHER_CLIENTS_DIR>/vela/index.html` (and optionally
+  `<ETHER_CLIENTS_DIR>/vela/version.json`, e.g. `{"version":"0.1.42"}`).
+- **Jellyfin Web:** `<ETHER_CLIENTS_DIR>/jellyfin-web/<version>/index.html`
+  together with the `<ETHER_CLIENTS_DIR>/jellyfin-web/version-<version>.sha256`
+  marker (matching Ether's pinned Jellyfin Web version).
+
+When `ETHER_CLIENTS_DIR` is writable, Ether serves from it and installs client
+updates there instead of `<data dir>/clients`. When the directory is mounted
+read-only (or not writable by the Ether process), Ether serves the pre-seeded
+assets directly, never writes client files under `/config`, disables Vela update
+checks, installs, and rollbacks (`403 managed_by_environment`), and disables
+automatic Jellyfin Web downloads. If an enabled web client is missing from a
+read-only directory, Ether logs a startup warning, reports it on
+`/ether/api/status/clients` and the Overview health checklist, and marks it in
+**Apps**. Native Jellyfin apps continue to work even when Jellyfin Web is
+absent.
 
 ## From a tarball/zip (any OS)
 

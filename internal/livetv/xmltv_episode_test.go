@@ -11,13 +11,15 @@ func TestParseXMLTVKeepsEpisodeFacts(t *testing.T) {
 <channel id="c"><display-name>C</display-name></channel>
 <programme channel="c" start="20261127200000 +0000" stop="20261127210000 +0000">
   <title>Show</title><sub-title>Pilot</sub-title>
+  <episode-num system="onscreen">S01E02</episode-num>
   <episode-num system="xmltv_ns">1.4/10.0/1</episode-num>
   <episode-num system="plex">plex://episode/abc</episode-num>
   <new/><date>20261120</date>
 </programme>
 <programme channel="c" start="20261127210000 +0000" stop="20261127220000 +0000">
   <title>Other</title><sub-title>Other</sub-title>
-  <episode-num system="onscreen">S03E07</episode-num>
+  <episode-num system="dd_progid">S09E08</episode-num>
+  <episode-num>S03E07</episode-num>
   <episode-num system="dd_progid">EP123.0004</episode-num>
   <date>1999</date>
 </programme>
@@ -40,7 +42,7 @@ func TestParseXMLTVKeepsEpisodeFacts(t *testing.T) {
 		t.Fatalf("release = %s", got)
 	}
 	second := g.Programmes[1].Item
-	if second.EpisodeTitle != "" || second.Season != 3 || second.Episode != 7 || second.Premiere || second.GUID != "" {
+	if second.EpisodeTitle != "Other" || second.Season != 3 || second.Episode != 7 || second.Premiere || second.GUID != "" {
 		t.Fatalf("second = %+v", second)
 	}
 	if got := time.UnixMilli(second.ReleasedMS).UTC().Year(); got != 1999 {

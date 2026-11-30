@@ -3604,8 +3604,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         ]);
       if (seg[1] && seg[2] === "shared-uplink" && method === "PUT") {
         const srv = servers.find((x) => (x as { id?: number }).id === Number(seg[1])) as
-          | { sharesUplink?: boolean }
-          | undefined;
+          { sharesUplink?: boolean } | undefined;
         if (!srv) return json({ error: "not_found" }, 404);
         srv.sharesUplink = Boolean((body as { sharesUplink?: boolean }).sharesUplink);
         return json(srv);

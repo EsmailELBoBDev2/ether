@@ -32,6 +32,25 @@ type Config struct {
 	Stderr io.Writer
 }
 
+// Available checks the installed runtime and sandbox launcher before Ether
+// advertises BD-J. Startup still validates and launches the sandbox per disc.
+func (cfg Config) Available() bool {
+	bundle, err := bundlePath(cfg.Bundle)
+	if err != nil {
+		return false
+	}
+	for _, member := range []string{
+		"ether-bdj-sidecar", "jre/bin/java", "jars/libbluray-j2se-1.3.4.jar",
+	} {
+		info, err := os.Stat(filepath.Join(bundle, member))
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return false
+		}
+	}
+	_, err = sandbox(bundle, "vfs", "", "")
+	return err == nil
+}
+
 func Factory(cfg Config) stream.SidecarFactory {
 	return func() stream.Sidecar { return &Sidecar{config: cfg} }
 }

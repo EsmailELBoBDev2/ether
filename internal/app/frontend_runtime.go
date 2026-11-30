@@ -17,9 +17,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
-	"github.com/braedonsaunders/ether/internal/disc"
-	"github.com/braedonsaunders/ether/internal/disc/dvd"
-	"github.com/braedonsaunders/ether/internal/disc/hdmv"
 	"github.com/braedonsaunders/ether/internal/egress"
 	experiencepkg "github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -500,7 +497,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	if err := r.registry.Register(silo.Frontend{MachineID: cfg.Server.MachineIdentifier, Version: a.opts.Version}); err != nil {
 		return nil, err
 	}
-	if err := r.registry.Register(vela.Frontend{AssetsDir: filepath.Join(a.frontendClientsDir(), "vela"), DB: a.db, ReplayKey: a.cfg.DerivedKey("vela-idempotency-v0"), Skins: a.velaSkinsStore(), DiscSources: r.broker, DiscEngines: map[disc.DiscFormat]disc.Factory{disc.DVD: dvd.NewEngine, disc.HDMV: hdmv.New}}); err != nil {
+	if err := r.registry.Register(vela.Frontend{AssetsDir: filepath.Join(a.frontendClientsDir(), "vela"), DB: a.db, ReplayKey: a.cfg.DerivedKey("vela-idempotency-v0"), Skins: a.velaSkinsStore(), DiscSources: r.broker, DiscEngines: a.discFactories()}); err != nil {
 		return nil, err
 	}
 	if err := r.registry.Register(stremio.Frontend{}); err != nil {

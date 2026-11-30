@@ -39,6 +39,10 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 			format = m.DiscMenus().Engine(start)
 		}
 		b.rememberDiscTitle(req.Viewer.ID, req.Item, ps.Source)
+		if format == disc.BDJ && b.videoOff(req.Caps) {
+			_ = media.Close()
+			return frontend.ErrVideoTranscodingDisabled
+		}
 		if format == "" {
 			_ = media.Close()
 			return disc.ErrUnsupported

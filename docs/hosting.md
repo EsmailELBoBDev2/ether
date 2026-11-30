@@ -8,14 +8,15 @@ including `X-Plex-*`. Set `X-Forwarded-Proto` and build
 `X-Forwarded-For` from known peers. At the public edge, discard client-supplied
 forwarding headers. Set `ETHER_TRUSTED_PROXIES` to the actual connecting proxy
 IPs, CIDRs, or resolvable names, separated by commas or spaces. This replaces
-the saved list. Trust the smallest range that covers your proxy.
+the saved list and makes the field read-only without a policy lock. Trust the smallest range that covers your proxy.
 
 ## Public address and console sign-in
 
 Set `ETHER_PUBLIC_URL=https://ether.example.com` to give this instance a single
 public address. Use HTTP or HTTPS and include a port if the URL needs one. Ether
 publishes that address alone to plex.tv, builds public links from it, and permits
-its host at the MCP endpoint. For HTTPS, the proxy provides the certificate.
+its host at the MCP endpoint. For HTTPS, the proxy provides the certificate and
+Ether skips plex.direct certificate requests and renewals, including manual retries.
 Away from home and Plex Remote access show the address read-only. While set,
 Ether skips UPnP and public-IP discovery. An invalid value suppresses Plex
 publication. Unset it to restore saved address settings.
@@ -25,19 +26,38 @@ To require an external sign-in before opening the owner console, set
 secret at the path in `ETHER_PROXY_AUTH_SECRET_FILE`. The file takes precedence
 over `ETHER_PROXY_AUTH_SECRET`. Restart Ether after rotating the secret.
 Proxy admission requires the matching header from an explicitly trusted peer.
-Ether still requires its own owner sign-in after setup.
+Ether still requires its own owner sign-in after setup. Proxy admission works
+with `server.allowRemoteConsole: false`. That setting controls the console's
+network check when proxy authentication is absent.
 
 ### Traefik and Kubernetes example
 
-Run an authentication endpoint that returns a 2xx response and sets
-`X-Ether-Console-Key` from its mounted copy of the shared secret only after
-verifying that the user may administer this specific instance. Keep the auth
-endpoint private. Use the following middlewares and route in Ether's namespace.
-The `ether` Service in this example listens on port 32400. Put the strip
-middleware on every route to Ether. The example preserves the viewer portal,
-bootstrap, shared assets, and media paths. If you have clients that call owner
-APIs with an Ether token, route them through a dedicated trusted ingress, with
-the header stripped and access limited to those callers.
+Use three priorities. Route the following paths directly at priority 300 and
+strip any client-supplied console header.
+
+- Viewer portal and shared assets: exact `/ether/me`, `/ether/api/me`,
+  `/ether/api/bootstrap` and `/ether/favicon.svg`, plus prefixes
+  `/ether/api/me/` and `/ether/assets/`.
+- MCP and OAuth: exact `/ether/mcp`, `/ether/oauth/register`,
+  `/ether/oauth/token`, `/.well-known/oauth-protected-resource`,
+  `/.well-known/oauth-protected-resource/ether/mcp` and
+  `/.well-known/oauth-authorization-server`.
+
+MCP requires its own bearer grant. Discovery is public, client registration
+validates client metadata, and token exchange requires the authorization code
+and its PKCE verifier. These routes ignore the console header. Keep the
+browser's `/ether/oauth/authorize` and owner approval behind SSO at priority
+200. Priority 100 serves everything else directly and strips the header.
+
+Create a per-instance Kubernetes Secret and mount its value in Ether at
+`ETHER_PROXY_AUTH_SECRET_FILE`. Have your deployment automation read that
+same Secret and set `customRequestHeaders.X-Ether-Console-Key` in the
+`ether-set-console-key` middleware. The Headers middleware takes a literal
+value. Keep the rendered middleware out of source control and restrict read
+access to it. The existing `ether-console-sso` middleware must verify access
+to this instance before the header is set. The example assumes all
+middlewares are in the Ether Service's namespace and the Service listens on
+port 32400.
 
 ```yaml
 apiVersion: traefik.io/v1alpha1
@@ -52,15 +72,11 @@ spec:
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
-  name: ether-console-auth
+  name: ether-set-console-key
 spec:
-  forwardAuth:
-    address: https://auth.internal.example/ether-owner
-    authRequestHeaders:
-      - Cookie
-      - Authorization
-    authResponseHeaders:
-      - X-Ether-Console-Key
+  headers:
+    customRequestHeaders:
+      X-Ether-Console-Key: "<render from this instance's Secret>"
 ---
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
@@ -70,7 +86,14 @@ spec:
   entryPoints:
     - websecure
   routes:
-    - match: Host(`ether.example.com`) && (Path(`/ether/me`) || Path(`/ether/api/me`) || PathPrefix(`/ether/api/me/`) || Path(`/ether/api/bootstrap`) || Path(`/ether/favicon.svg`) || PathPrefix(`/ether/assets/`))
+    - match: >-
+        Host(`ether.example.com`) &&
+        (Path(`/ether/me`) || Path(`/ether/api/me`) || PathPrefix(`/ether/api/me/`) ||
+        Path(`/ether/api/bootstrap`) || Path(`/ether/favicon.svg`) || PathPrefix(`/ether/assets/`) ||
+        Path(`/ether/mcp`) || Path(`/ether/oauth/register`) || Path(`/ether/oauth/token`) ||
+        Path(`/.well-known/oauth-protected-resource`) ||
+        Path(`/.well-known/oauth-protected-resource/ether/mcp`) ||
+        Path(`/.well-known/oauth-authorization-server`))
       priority: 300
       kind: Rule
       middlewares:
@@ -83,7 +106,8 @@ spec:
       kind: Rule
       middlewares:
         - name: ether-strip-console-key
-        - name: ether-console-auth
+        - name: ether-console-sso
+        - name: ether-set-console-key
       services:
         - name: ether
           port: 32400
@@ -98,7 +122,7 @@ spec:
   tls: {}
 ```
 
-[Traefik ForwardAuth reference](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/forwardauth/) and [Traefik Headers reference](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/headers/).
+[Traefik Headers reference](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/headers/).
 
 ### First-run setup
 
@@ -246,13 +270,13 @@ setting, for example `database.driver` and `ETHER_DATABASE_URL` or
 | --- | --- |
 | `updates` | Stops release checks and self-updates, including manual requests. An already pending startup rollback can still recover the installation. |
 | `downloads` | Blocks Plex sync, queues and direct attachments, Vela offline downloads, and Jellyfin and Emby file and download endpoints, including books. |
-| `cache.persistent` | Forces pass-through, disables preload and warming, and prevents use of the shared cache backend. |
-| `frontend:<id>` | Stops the named app listener and prevents enabling it. For example, use `frontend:dlna` or `frontend:xtream`. |
-| `video-encode` | Blocks video encoding in on-demand playback, Live TV, pre-roll conversion, On Air renders and video trims, and generated error slates. Ether can still direct play, remux, convert audio, or convert subtitles. Playback that needs a video encode reports why it cannot start. |
+| `cache.persistent` | Forces pass-through, disables preload and warming, blocks new persistent segment and plugin media payloads, disables trailer and theme disk caching, and fixes the cache path at `<data dir>/cache` with local storage. Owners cannot select a different path or a shared backend. Other instance data, including artwork and the release library, can still use the data volume. |
+| `frontend:<id>` | Stops the named app listener and prevents enabling it. Use `frontend:m3u`, `frontend:xtream` or `frontend:dlna` to disable those listeners independently. |
+| `video-encode` | Blocks video encoding in on-demand playback, Live TV, pre-roll conversion, On Air renders and video trims, and generated error slates. Ether can still direct play, remux, convert audio, or convert subtitles. Skips hardware-acceleration probing and GPU telemetry. Transcoder status reports that probing was skipped. Playback that needs a video encode reports why it cannot start. |
 | `plugins.code` | Blocks hosted JavaScript and WASM, native remote plugins and their host API, Plugin Studio execution, and plugin conformance checks. Installed code plugins remain installed and appear blocked. Plain Stremio add-on links still work. |
-| `livetv` | Disables IPTV and Xtream imports and refresh, Xtream VOD search and playback, channel creation, tuning (including plugin-library live tabs), catch-up, and Live TV listing APIs. Sets “Offer Live TV to apps” off and hides Live TV in the console. |
+| `livetv` | Disables IPTV and Xtream imports and refresh, Xtream VOD search and playback, channel creation, tuning (including plugin-library live tabs), catch-up, and Live TV listing APIs. Also disables both the M3U and Xtream listeners. Sets “Offer Live TV to apps” off and hides Live TV in the console. |
 | `plugins.marketplace` | Stops catalogue listing, refresh and installs from the signed catalogue. Existing cached revocations remain in force. |
-| `external-commands` | Stops trailer and import extraction through yt-dlp and blocks its installer. Ether uses its normal executable discovery for FFmpeg, FFprobe and NVEncC instead of owner-supplied paths. |
+| `external-commands` | Stops trailer and import extraction through yt-dlp and blocks its installer. Clears and locks the owner-configurable resolver command and arguments. Ether uses its normal executable discovery for FFmpeg, FFprobe and NVEncC instead of owner-supplied paths. |
 
 For simple deployments, `ETHER_POLICY_DISABLE` accepts a comma-separated list
 of capability names and adds them to the file's disabled list. Capability
@@ -274,3 +298,16 @@ The provider kind IDs for a policy that allows these six kinds are `debridge`,
 account whose kind is omitted, such as `realdebrid`, stays in the saved
 configuration and is inert. Ether skips construction and playback, including
 previously saved playback links for that kind.
+
+## Plex registration diagnostics
+
+If plex.tv returns 403 code 1080 from `/api/v2/server/access_tokens`, capture
+the build SHA, the Plex registration status in a support bundle, and logs from
+startup through the first failed friend sync. For a fresh claim, include the
+`claim exchange response shape`, `server claimed` and
+`plex.tv requires server token: registration diagnostics` lines. Include the
+HTTP status and Plex error code for the failed sync, whether any other running
+instance uses the same data directory or machine identifier, and whether
+`/library/sections` through the proxy returned 200 or 401 for the Plex client.
+Share status codes and equality checks only. Keep tokens, raw exchange
+responses, cookies and full request URLs private.

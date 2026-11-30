@@ -240,6 +240,9 @@ from support bundles.
 | `ETHER_TVDB_API_KEY` | TheTVDB API key. TheTVDB is enabled while a key is available. |
 | `ETHER_TRUSTED_PROXIES` | Trusted reverse proxies, supplied as one comma- or whitespace-delimited value. See the reverse proxy setup below. |
 
+The existing `ETHER_PORT` startup option saves the chosen listener port in
+`config.json`.
+
 ## From a tarball/zip (any OS)
 
 Release archives contain `ether`, the tray (Linux/Windows), `ffmpeg` and
@@ -312,7 +315,8 @@ for remote access outside your LAN:
   separated by commas or spaces. When set, it replaces the saved list
   (including during recovery), is never written to `config.json`, and the
   console shows its valid entries in place of the field. Invalid entries are
-  ignored, with their positions reported at startup. Unset it to go back to the saved list.
+  ignored, with their positions reported at startup. Unset it to go back to
+  the saved list.
   The owner console at `/ether/` answers only your home network and VPN
   (including Tailscale) by default, wherever the proxy runs. To reach it
   through your domain, turn on **Apps › Overview › Server address ›

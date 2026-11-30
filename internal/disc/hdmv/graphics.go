@@ -17,8 +17,8 @@ func (e *Engine) loadMenu(ctx context.Context, ref igRef, reset bool) error {
 	if ref == e.igKey && !reset {
 		return nil
 	}
-	e.menu, e.igKey = nil, ref
 	if ref.clip == "" {
+		e.menu, e.igKey = nil, ref
 		return nil
 	}
 	if len(ref.clip) != 5 {
@@ -68,7 +68,7 @@ func (e *Engine) loadMenu(ctx context.Context, ref igRef, reset bool) error {
 		}
 		e.soundsLoaded = true
 	}
-	e.menu = &menuState{composition: convertMenu(set, e.sounds, e.disc.Asset, pts)}
+	e.menu, e.igKey = &menuState{composition: convertMenu(set, e.sounds, e.disc.Asset, pts)}, ref
 	if !e.menu.composition.popup {
 		e.openMenu()
 	}

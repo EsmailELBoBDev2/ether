@@ -198,7 +198,7 @@ func TestEngineAuthoredNavigation(t *testing.T) {
 		t.Fatalf("top menu: %+v, %v", menu, err)
 	}
 	play, err := e.Input(ctx, disc.DiscInput{Action: "activate", Button: "b1"})
-	if err != nil || play.Mode != disc.Play || !play.Menus.Popup || !play.Menus.Top || play.Title.Chapters != 2 {
+	if err != nil || play.Mode != disc.Play || !play.Menus.Popup || !play.Menus.Top || play.Title.Chapters != 2 || len(targets) != 2 || !targets[0].Menu || targets[1].Menu {
 		t.Fatalf("play: %+v, %v", play, err)
 	}
 	popup, err := e.Input(ctx, disc.DiscInput{Action: "key", Key: "popupMenu"})

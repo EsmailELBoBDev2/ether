@@ -282,28 +282,12 @@ func (e *Engine) publish(ctx context.Context) (disc.DiscState, error) {
 		if err != nil {
 			return disc.DiscState{}, err
 		}
-		playlist := int(selection.Playlist)
-		plan, err := e.disc.Playback(ctx, disc.PlaybackTarget{Playlist: &playlist, StartSeconds: float64(ticks) / ticksPerSecond})
-		if err != nil {
-			return disc.DiscState{}, err
-		}
-		if plan == nil {
-			return disc.DiscState{}, fmt.Errorf("hdmv: empty playback plan for playlist %d", playlist)
-		}
-		if len(t.chapters) > 0 {
-			plan = maps.Clone(plan)
-			plan["chapters"] = t.wireChapters()
-		}
-		e.plan, e.timeline, e.item = plan, t, item
-		e.startTicks, e.startTime = ticks, time.Now()
+		e.plan, e.timeline, e.item = nil, t, item
+		e.startTicks = ticks
 		e.still, e.finished = false, false
 		e.vm.PSR[psrPlaylist] = selection.Playlist
 		t.updateStatus(e.vm, item, ticks)
-		e.sequence = e.vm.sequence
-	}
-	// Effects belong to the composition on which the button was activated.
-	// A movie-object jump replaces that composition.
-	if newPlayback {
+		// Interactive effects belong to the composition being replaced.
 		e.vm.graphics = e.vm.graphics[:0]
 	} else {
 		e.updateGraphics()
@@ -323,6 +307,25 @@ func (e *Engine) publish(ctx context.Context) (disc.DiscState, error) {
 		if err := e.loadMenu(ctx, ref, newPlayback); err != nil {
 			return disc.DiscState{}, err
 		}
+	}
+	if newPlayback {
+		playlist := int(selection.Playlist)
+		background := e.menu != nil && e.menu.visible && e.menu.page != nil && !e.menu.composition.popup
+		plan, err := e.disc.Playback(ctx, disc.PlaybackTarget{
+			Playlist: &playlist, StartSeconds: float64(e.startTicks) / ticksPerSecond,
+			Menu: background,
+		})
+		if err != nil {
+			return disc.DiscState{}, err
+		}
+		if plan == nil {
+			return disc.DiscState{}, fmt.Errorf("hdmv: empty playback plan for playlist %d", playlist)
+		}
+		if len(e.timeline.chapters) > 0 {
+			plan = maps.Clone(plan)
+			plan["chapters"] = e.timeline.wireChapters()
+		}
+		e.plan, e.startTime, e.sequence = plan, time.Now(), e.vm.sequence
 	}
 	title := &disc.DiscTitle{Number: int(e.vm.PSR[psrTitle]), Chapters: len(e.timeline.chapters)}
 	if e.menu != nil && e.menu.visible && e.menu.page != nil {

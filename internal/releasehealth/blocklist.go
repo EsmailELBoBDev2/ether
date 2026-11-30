@@ -39,8 +39,8 @@ func validKey(key, prefix string, bytes int) bool {
 }
 
 func parseList(r io.Reader) (map[string][]listEntry, error) {
-	// Some exporters serve an NDJSON.gz artifact without an HTTP
-	// Content-Encoding header. The transport already decodes HTTP gzip.
+	// Gzip exports may arrive as either HTTP content encoding or a
+	// standalone artifact. Limit the wire and decoded streams separately.
 	wire := &io.LimitedReader{R: r, N: maxBlocklistBytes + 1}
 	buffered := bufio.NewReader(wire)
 	r = buffered
@@ -177,6 +177,9 @@ func (s *Service) fetchList(ctx context.Context, url string, prev subscription) 
 	if err != nil {
 		return prev
 	}
+	// An explicit value leaves gzip decoding to parseList, so the compressed
+	// response is subject to the wire size limit as well.
+	req.Header.Set("Accept-Encoding", "gzip")
 	if prev.etag != "" {
 		req.Header.Set("If-None-Match", prev.etag)
 	}

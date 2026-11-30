@@ -146,15 +146,16 @@ func (s surfaceLiveTV) channels(ctx context.Context, viewer *core.Viewer, ids []
 }
 
 func (s surfaceLiveTV) Groups(ctx context.Context, u *frontend.User) ([]frontend.LiveGroup, error) {
+	h, ok := s.host().(frontend.LiveTVGroups)
+	if !ok {
+		return []frontend.LiveGroup{}, nil
+	}
 	ctx = s.withApp(ctx)
 	viewer, err := s.viewer(ctx, u)
 	if err != nil {
 		return nil, err
 	}
-	if h, ok := s.host().(frontend.LiveTVGroups); ok {
-		return h.Groups(ctx, viewer)
-	}
-	return []frontend.LiveGroup{}, nil
+	return h.Groups(ctx, viewer)
 }
 
 func (s surfaceLiveTV) GroupChannels(ctx context.Context, u *frontend.User, id string) ([]frontend.LiveTVChannel, error) {

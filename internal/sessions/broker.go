@@ -1039,10 +1039,11 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	direct, remux, transcoding := b.planAlternatives(ps, req)
 	hls, hlsContainer := b.hlsPlanOutput(ps, req, dec)
 	httpOK, httpContainer := b.httpPlanOutput(ps, req, dec)
-	relID := ""
+	var relID, releaseName string
 	var autoReason core.AutoSelectionReason
 	if ps.Resolution != nil {
 		relID = ps.Resolution.Release.ID
+		releaseName = frontend.ReleaseDisplayName(ps.Resolution.Release)
 		if req.Protocol == "vela" && !pinned && automatic {
 			switch {
 			case rememberedFallback && relID == release:
@@ -1052,7 +1053,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			}
 		}
 	}
-	return frontend.PlayPlan{AutoSelectionReason: autoReason, SourceChosenAt: sourceChosenAt, DecisionAt: decisionAt, ID: id, Media: publicMedia(ps.Info), Decision: dec, SelectedSubtitle: sideSubtitleStream(ps, req, dec), DirectPlay: direct, DirectStream: remux, Transcoding: transcoding, VideoTranscodingOff: req.Channel == "" && b.videoOff(req.Caps), HLS: hls, HLSContainer: hlsContainer, HTTP: httpOK, HTTPContainer: httpContainer, ETag: etag, VersionHandle: versionHandle, ReleaseID: relID, OriginalOverClientCap: originalChoice}, nil
+	return frontend.PlayPlan{AutoSelectionReason: autoReason, SourceChosenAt: sourceChosenAt, DecisionAt: decisionAt, ID: id, Media: publicMedia(ps.Info), Decision: dec, SelectedSubtitle: sideSubtitleStream(ps, req, dec), DirectPlay: direct, DirectStream: remux, Transcoding: transcoding, VideoTranscodingOff: req.Channel == "" && b.videoOff(req.Caps), HLS: hls, HLSContainer: hlsContainer, HTTP: httpOK, HTTPContainer: httpContainer, ETag: etag, VersionHandle: versionHandle, ReleaseID: relID, ReleaseName: releaseName, OriginalOverClientCap: originalChoice}, nil
 }
 func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (frontend.Session, error) {
 	opened := b.deps.Now()

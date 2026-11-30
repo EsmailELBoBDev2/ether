@@ -502,9 +502,10 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		alignUnobservedLivePosition(ps)
 	}
 	if b.TitleID != "" {
-		ps.versionsCold = i.attachPlaybackVersions(r.Context(), v, dev, item, declared.Client, planActiveVersion(plan), p)
+		ps.versionsCold = i.attachPlaybackVersions(r.Context(), v, dev, item, declared.Client, ps.active, p)
 	}
 	i.refreshInitialTrickplay(r.Context(), i.access(r, v), s.ID, ps)
+	ps.updatePlaybackReleaseName()
 	i.registerPlaySession(ps)
 	send(w, 200, p)
 	i.watchSession(v, dev, s.ID, scope, ps)
@@ -582,12 +583,24 @@ func (s *playSession) snapshot() object {
 }
 func (s *playSession) revisePlan() {
 	s.updateServerHandoff()
+	s.updatePlaybackReleaseName()
 	s.revision++
 	s.plan["revision"] = s.revision
 	s.plan["sourceGeneration"] = s.source
 	s.plan["seekGeneration"] = s.seek
 	s.plan["positionSeconds"] = s.position.Seconds()
 	s.updateBehindLive()
+}
+
+func (s *playSession) updatePlaybackReleaseName() {
+	paths, _ := s.plan["paths"].([]object)
+	for _, path := range paths {
+		if path["id"] == s.plan["selectedPathId"] && s.active.releaseName != "" {
+			path["releaseName"] = s.active.releaseName
+		} else {
+			delete(path, "releaseName")
+		}
+	}
 }
 
 func (s *playSession) publish(kind string) {
@@ -1205,7 +1218,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.item != 0 {
 			item, caps, dev := s.item, s.declaredCaps, requestDevice(r)
-			active := planActiveVersion(plan)
+			active := s.active
 			versionPlan := object{}
 			cold := false
 			if !s.port(w, func() {

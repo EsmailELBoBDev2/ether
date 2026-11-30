@@ -1335,6 +1335,8 @@ type PlayPlan struct {
 	// to correlate the admitted source with offered VersionSlots (never
 	// exposed directly on external APIs).
 	ReleaseID string
+	// ReleaseName is the viewer-facing display name of the admitted source.
+	ReleaseName string
 	// OriginalOverClientCap is the direct-play decision for this source that
 	// only the client's own streaming cap (Vela client.maxBitrate) ruled out;
 	// owner caps still admit it. Frontends offer it as an explicit, unselected
@@ -1655,6 +1657,7 @@ type OriginalPlaybackReader interface {
 type OriginalPlaybackState struct {
 	Unavailable                      bool
 	Revision, URL, ReleaseID, Origin string
+	ReleaseName                      string
 	Media                            core.MediaInfo
 	Decision                         core.Decision
 	Position                         time.Duration

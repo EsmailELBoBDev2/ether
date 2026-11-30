@@ -3971,6 +3971,7 @@ func releaseFromHint(hint core.ReleaseHint, defaultTitle string) (core.Release, 
 	assignKindReleaseID(&rel)
 	if rel.Name == "" {
 		rel.Name = firstNonEmpty(hint.FileHint, defaultTitle, rel.InfoHash, "kind-release")
+		rel.DisplayName = new("")
 	}
 	return rel, nil
 }
@@ -4105,6 +4106,9 @@ func releaseFromSource(src core.PlayableSource, defaultTitle, fallbackMIME strin
 	if err != nil {
 		return core.Release{}, err
 	}
+	if rel.DisplayName != nil {
+		rel.DisplayName = new(strings.TrimSpace(src.Label))
+	}
 	effMIME := nzb.NormalizeMIME(src.MIME)
 	if effMIME == "" {
 		effMIME = nzb.NormalizeMIME(fallbackMIME)
@@ -4194,18 +4198,24 @@ func playableSourceRelease(src core.PlayableSource, defaultTitle string) core.Re
 	}
 	sum := sha256.Sum256([]byte(seed))
 	name := firstNonEmpty(src.Label, defaultTitle, "kind-stream")
+	synthetic := strings.TrimSpace(src.Label) == ""
 	parseName := firstNonEmpty(src.Label, src.Path, src.URL)
 	if strings.EqualFold(strings.TrimSpace(src.Pattern), kindstream.PatternFile) {
 		name = filepath.Base(strings.TrimSpace(src.Path))
 		parseName = name
+		synthetic = false
 	}
-	return core.Release{
+	rel := core.Release{
 		ID:       "kind:src:" + hex.EncodeToString(sum[:8]),
 		Name:     name,
 		Protocol: core.ProtocolHTTP,
 		Size:     src.Size,
 		Info:     releaseparse.Parse(parseName),
 	}
+	if synthetic {
+		rel.DisplayName = new("")
+	}
+	return rel
 }
 
 func (r *KindResolver) openRelease(ctx context.Context, hint core.ReleaseHint) (core.MediaSource, error) {

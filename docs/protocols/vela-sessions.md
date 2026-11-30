@@ -1,5 +1,18 @@
 # Vela v0 playback sessions
 
+## Source display names
+
+`GET /vela/v0/titles/{id}/versions` may include a `releaseName` string on
+each `versions[]` item. Playback plans also carry it on the `paths[]`
+entry whose `id` matches `selectedPathId`. Read that entry to display
+the source actually playing, and use the latest plan after a version
+switch or source failover.
+
+The string is the release title, the basename of a local or folder file,
+or the title supplied by the plugin. The field is available to signed-in
+viewers and is omitted when a display name is unavailable. It contains
+display text only.
+
 ## Observations and events
 
 Send an increasing `sequence`, the current `sourceGeneration` and

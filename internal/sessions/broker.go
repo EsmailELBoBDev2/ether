@@ -671,7 +671,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if req.ExpectedSourceETag != "" || req.DetailSource != "" {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
-		return b.planKind(core.WithLiveApp(ctx, string(req.Protocol)), req, v, clientCap, requested)
+		return b.planKind(core.WithLiveApp(ctx, string(req.Protocol)), req, v, clientCap, requested, play)
 	}
 	title, err := b.deps.Lookup(core.WithLiveApp(ctx, string(req.Protocol)), v, req.Device, req.Item)
 	if err != nil {
@@ -795,7 +795,9 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		return frontend.PlayPlan{Estimated: true, Media: publicMedia(info), Decision: dec}, nil
 	}
 	if !b.reservePlan(v.ID) {
-		b.recordPlanLimit(v, title, req.Caps, requested)
+		if play {
+			b.recordPlanLimit(v, title, req.Caps, requested)
+		}
 		return frontend.PlayPlan{}, core.ErrStreamLimit
 	}
 	defer b.releasePlanReservation(v.ID)

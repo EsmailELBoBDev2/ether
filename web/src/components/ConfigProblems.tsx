@@ -1,7 +1,7 @@
 import { Alert, AlertDescription, AlertTitle, toast } from "@braedonsaunders/appkit-ui";
 import { useEffect } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { useApp } from "../app-context";
+import { useAppOptional } from "../app-context";
 import { t } from "../i18n";
 import { ApiError, CONFIG_SAVE_FAILURE } from "../lib/api";
 import { configFieldMessage, configFieldTarget } from "../lib/config-fields";
@@ -86,9 +86,8 @@ export function ConfigSaveFeedback() {
 }
 
 export function SavedConfigWarnings() {
-  const { dashboard } = useApp();
   const { pathname } = useLocation();
-  const warnings = dashboard?.configWarnings;
+  const warnings = useAppOptional()?.dashboard?.configWarnings;
   if (!warnings?.length) return null;
   const index = settingsIndex();
   const fields = warnings.filter(({ field }) => {

@@ -642,6 +642,20 @@ type SourceMeta struct {
 	// asks GET /ether/search (Routes.SourceSearch) for the declared Newznab
 	// categories, such as 3000 (audio) or 7000 (books).
 	Search *SourceSearchMeta `json:"search,omitempty"`
+	// FileCoverage opts a hosted folder stream source in to POST /ether/source/file-coverage.
+	FileCoverage bool `json:"fileCoverage,omitempty"`
+}
+
+// FileCoverageRequest asks which entries are already matched. Paths are up to
+// 32 slash-separated paths relative to the owner-granted root, including directories.
+type FileCoverageRequest struct {
+	Root  string   `json:"root"`
+	Paths []string `json:"paths"`
+}
+
+// FileCoverageResponse lists the exact requested paths already covered by the plugin.
+type FileCoverageResponse struct {
+	Covered []string `json:"covered"`
 }
 
 // SourceSearchMeta declares the category searches a source plugin answers.

@@ -287,8 +287,21 @@ export interface SourceMeta {
   class: "debrid" | "usenet" | "indexer" | "direct";
   abilities?: string[];
   limits?: Record<string, unknown>;
+  /** Opts a hosted folder stream source in to POST /ether/source/file-coverage. */
+  fileCoverage?: boolean;
   /** Opts a stream_source plugin in to category searches answered by the `sourceSearch` route (GET /ether/search). */
   search?: SourceSearchMeta;
+}
+
+/** Up to 32 slash-separated paths relative to the owner-granted root, including directories. */
+export interface FileCoverageRequest {
+  root: string;
+  paths: string[];
+}
+
+/** The exact requested paths already covered by the plugin. */
+export interface FileCoverageResponse {
+  covered: string[];
 }
 
 /** Newznab categories (3000 audio, 7000 books; a top category covers its subcategories) and optional typed lookups ("album") a source plugin answers. */

@@ -864,7 +864,7 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	resp, err := rt.Call(cctx, req)
 	ms := m.now().Sub(start).Milliseconds()
 	rec := CallRecord{Plugin: pluginID, Route: req.Path, Method: req.Method, Status: resp.Status, MS: ms}
-	private := req.Path == "/ether/notify" || req.Path == "/ether/configure" || strings.HasPrefix(req.Path, "/subtitles/")
+	private := req.Path == "/ether/source/file-coverage" || req.Path == "/ether/notify" || req.Path == "/ether/configure" || strings.HasPrefix(req.Path, "/subtitles/")
 	if !private {
 		rec.Request = redact(redactJSON(req.Body))
 		if len(rec.Request) > diagnosticBodyLimit {

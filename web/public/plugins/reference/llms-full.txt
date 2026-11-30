@@ -6926,6 +6926,7 @@ type PosterBadgeSetMeta struct {
 | `abilities` | `[]string` | may be omitted (see validation for conditions) |  |
 | `limits` | `json.RawMessage` | may be omitted (see validation for conditions) |  |
 | `search` | `*SourceSearchMeta` | may be omitted (see validation for conditions) | Search opts a stream_source plugin in to category searches (#792). Without it the plugin is asked by title id only and category searches refuse it. |
+| `fileCoverage` | `bool` | may be omitted (see validation for conditions) | FileCoverage opts a hosted folder stream source in to POST /ether/source/file-coverage. |
 
 
 ## Source: internal/plugins/contract.go#SourceMeta
@@ -6940,6 +6941,43 @@ type SourceMeta struct {
 	// Without it the plugin is asked by title id only and category
 	// searches refuse it.
 	Search *SourceSearchMeta `json:"search,omitempty"`
+	// FileCoverage opts a hosted folder stream source in to POST /ether/source/file-coverage.
+	FileCoverage bool `json:"fileCoverage,omitempty"`
+}
+``````
+
+## Source: internal/plugins/contract.go#FileCoverageRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `root` | `string` | emitted (validation may require a value) |  |
+| `paths` | `[]string` | emitted (validation may require a value) |  |
+
+
+## Source: internal/plugins/contract.go#FileCoverageRequest
+
+``````
+// FileCoverageRequest asks which entries are already matched. Paths are up to
+// 32 slash-separated paths relative to the owner-granted root, including directories.
+type FileCoverageRequest struct {
+	Root  string   `json:"root"`
+	Paths []string `json:"paths"`
+}
+``````
+
+## Source: internal/plugins/contract.go#FileCoverageResponse.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `covered` | `[]string` | emitted (validation may require a value) |  |
+
+
+## Source: internal/plugins/contract.go#FileCoverageResponse
+
+``````
+// FileCoverageResponse lists the exact requested paths already covered by the plugin.
+type FileCoverageResponse struct {
+	Covered []string `json:"covered"`
 }
 ``````
 
@@ -27982,6 +28020,10 @@ func validateContributes(m Manifest, add func(string, string)) {
 	if c.Source != nil && c.Source.Search != nil {
 		validateSourceSearch(c.Source.Search, m.HasCapability(CapStreamSource), e.Stremio, add)
 	}
+	if c.Source != nil && c.Source.FileCoverage &&
+		(!m.HasCapability(CapStreamSource) || !declaresFolderRead(m)) {
+		add("ether.contributes.source.fileCoverage", "needs a hosted stream_source with folders: read")
+	}
 	if m.HasCapability(CapDebridProvider) && (c.Source == nil || c.Source.Class != "debrid") {
 		add("ether.contributes.source.class", "must be debrid for debrid_provider")
 	}
@@ -39997,6 +40039,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.source` | `object` | false | {"required":["class"]} |
 | `ether.contributes.source.abilities` | `array` | false | {} |
 | `ether.contributes.source.class` | `any` | true | {"enum":["debrid","usenet","indexer","direct"]} |
+| `ether.contributes.source.fileCoverage` | `boolean` | false | {"description":"Opt a hosted stream_source with folders read permission in to POST /ether/source/file-coverage. Ether sends {root, paths} with up to 32 slash-relative paths, including directories. Return {covered} with the exact requested paths already matched by the plugin. Ether keeps entries visible if the callback fails."} |
 | `ether.contributes.source.search` | `object` | false | {"additionalProperties":false,"description":"Opt a stream_source plugin in to category searches (GET /ether/search). Ether routes an indexer_search with a category only to source plugins that declared one of the requested Newznab categories; a top category (3000) covers its subcategories (3010, 3040). Answers use the stream route's shape: lazy releases are listed on GET /ether/files/{id} and opened on GET /ether/open/{id}?file=\u0026fileIndex=; the bytes stream as a Range source on the plugin's permissions.network hosts.","required":["categories"]} |
 | `ether.contributes.source.search.categories` | `array` | true | {"maxItems":16,"minItems":1,"uniqueItems":true} |
 | `ether.contributes.source.search.lookups` | `array` | false | {"description":"Typed lookups the plugin answers (for example album or book); a caller's lookup fields reach the plugin as lookup.\u003cfield\u003e query parameters.","maxItems":8,"uniqueItems":true} |
@@ -42026,6 +42069,10 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                     "indexer",
                     "direct"
                   ]
+                },
+                "fileCoverage": {
+                  "type": "boolean",
+                  "description": "Opt a hosted stream_source with folders read permission in to POST /ether/source/file-coverage. Ether sends {root, paths} with up to 32 slash-relative paths, including directories. Return {covered} with the exact requested paths already matched by the plugin. Ether keeps entries visible if the callback fails."
                 },
                 "limits": true,
                 "search": {
@@ -50999,11 +51046,11 @@ Only files under the granted roots are indexed. The scanner recognizes MKV, MP4,
 
 ``````
 {
- "id":"tv.ether.examples.local-folders", "version":"1.2.0", "name":"Local folders", "description":"Match local video files to catalogue titles.", "types":["movie","series"], "idPrefixes":["tmdb"], "resources":["stream"],
+ "id":"tv.ether.examples.local-folders", "version":"1.3.0", "name":"Local folders", "description":"Match local video files to catalogue titles.", "types":["movie","series"], "idPrefixes":["tmdb"], "resources":["stream"],
  "ether":{"protocol":1,"kind":"source","capabilities":["stream_source","ui"],"summary":"$t:summary","icon":"assets/icon.svg", "runtime":{"kind":"hosted","entry":"plugin.ts"}, "permissions":{"folders":"read","catalog":"read"},
  "strings":{"en":"i18n/en.json","fr":"i18n/fr.json"},
  "schedule":[{"every":"1h","call":"/ether/job/scan"}],
- "contributes":{"source":{"class":"direct","abilities":["file"]},"pages":[{"key":"matches","label":"$t:page","route":"/ether/view/matches"}]}}
+ "contributes":{"source":{"class":"direct","abilities":["file"],"fileCoverage":true},"pages":[{"key":"matches","label":"$t:page","route":"/ether/view/matches"}]}}
 }
 
 ``````
@@ -51193,6 +51240,19 @@ export function createPlugin(host?: EtherHost) {
       job(_req, ctx) {
         scan(ctx);
         return { ok: true };
+      },
+      fileCoverage({ root, paths }, ctx) {
+        const matched = new Map<string, boolean>();
+        const covered = paths.filter((path) => {
+          const head = path.split("/", 1)[0];
+          let found = matched.get(head);
+          if (found === undefined) {
+            found = read<string | null>(ctx.ether.kv.get(matchedKey(root, head))) !== null;
+            matched.set(head, found);
+          }
+          return found;
+        });
+        return { covered };
       },
       stream(req, ctx) {
         const parts = req.id.match(/^tmdb:(\d+)(?::(\d+):(\d+))?$/);
@@ -65038,6 +65098,7 @@ type Routes struct {
 	Meta             func(ctx *Context, req MetaRequest) (MetaResponse, error)
 	Stream           func(ctx *Context, req StreamRequest) (StreamResponse, error)
 	OpenStream       func(ctx *Context, req OpenStreamRequest) (OpenStreamResponse, error)
+	FileCoverage     func(ctx *Context, req FileCoverageRequest) (FileCoverageResponse, error)
 	SourceSearch     func(ctx *Context, req SourceSearchRequest) (SourceSearchResponse, error)
 	ReleaseFiles     func(ctx *Context, req ReleaseFilesRequest) (ReleaseFilesResponse, error)
 	Subtitles        func(ctx *Context, req SubtitlesRequest) (SubtitlesResponse, error)
@@ -65648,6 +65709,24 @@ func (p *Plugin) Dispatch(ctx context.Context, req RawRequest) RawResponse {
 		res, err := p.routes.OpenStream(pctx, open)
 		if err != nil {
 			return toRouteErrorResponse(err)
+		}
+		return okJSON(res, http.StatusOK)
+	}
+
+	if method == http.MethodPost && path == "/ether/source/file-coverage" {
+		if p.routes.FileCoverage == nil {
+			return errorJSON(http.StatusNotFound, "not_found", "File coverage handler is not registered.")
+		}
+		var input FileCoverageRequest
+		if err := json.Unmarshal(req.Body, &input); err != nil || input.Root == "" || input.Paths == nil || len(input.Paths) > 32 {
+			return errorJSON(http.StatusBadRequest, "invalid_request", "File coverage requires a root and up to 32 paths.")
+		}
+		res, err := p.routes.FileCoverage(pctx, input)
+		if err != nil {
+			return toRouteErrorResponse(err)
+		}
+		if res.Covered == nil {
+			res.Covered = []string{}
 		}
 		return okJSON(res, http.StatusOK)
 	}
@@ -69088,6 +69167,7 @@ type SetupStep struct {
 | `abilities` | `[]string` | may be omitted (see validation for conditions) |  |
 | `limits` | `map[string]any` | may be omitted (see validation for conditions) |  |
 | `search` | `*SourceSearchMeta` | may be omitted (see validation for conditions) | Search opts a stream_source plugin in to category searches: Ether asks GET /ether/search (Routes.SourceSearch) for the declared Newznab categories, such as 3000 (audio) or 7000 (books). |
+| `fileCoverage` | `bool` | may be omitted (see validation for conditions) | FileCoverage opts a hosted folder stream source in to POST /ether/source/file-coverage. |
 
 
 ## Source: sdk/go/types.go#SourceMeta
@@ -69102,6 +69182,43 @@ type SourceMeta struct {
 	// asks GET /ether/search (Routes.SourceSearch) for the declared Newznab
 	// categories, such as 3000 (audio) or 7000 (books).
 	Search *SourceSearchMeta `json:"search,omitempty"`
+	// FileCoverage opts a hosted folder stream source in to POST /ether/source/file-coverage.
+	FileCoverage bool `json:"fileCoverage,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#FileCoverageRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `root` | `string` | emitted (validation may require a value) |  |
+| `paths` | `[]string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#FileCoverageRequest
+
+``````
+// FileCoverageRequest asks which entries are already matched. Paths are up to
+// 32 slash-separated paths relative to the owner-granted root, including directories.
+type FileCoverageRequest struct {
+	Root  string   `json:"root"`
+	Paths []string `json:"paths"`
+}
+``````
+
+## Source: sdk/go/types.go#FileCoverageResponse.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `covered` | `[]string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#FileCoverageResponse
+
+``````
+// FileCoverageResponse lists the exact requested paths already covered by the plugin.
+type FileCoverageResponse struct {
+	Covered []string `json:"covered"`
 }
 ``````
 
@@ -73069,6 +73186,16 @@ class PluginInstance:
             if raw_index.isdigit():
                 open_req["fileIndex"] = int(raw_index)
             return _ok_response(fn(open_req, ctx))
+
+        if method == "POST" and path == "/ether/source/file-coverage":
+            fn = self.routes.get("file_coverage") or self.routes.get("fileCoverage")
+            if not fn:
+                return _error_response(404, "not_found", "File coverage handler is not registered.")
+            body = _parse_json_body(req.get("body"))
+            root, paths = body.get("root"), body.get("paths")
+            if not isinstance(root, str) or not root or not isinstance(paths, list) or len(paths) > 32 or not all(isinstance(path, str) for path in paths):
+                return _error_response(400, "invalid_request", "File coverage requires a root and up to 32 paths.")
+            return _ok_response(fn({"root": root, "paths": paths}, ctx))
 
         if method == "GET" and path == "/ether/search":
             fn = self.routes.get("source_search") or self.routes.get("sourceSearch")
@@ -79603,6 +79730,8 @@ import type {
   OpenStreamResponse,
   ReleaseFilesRequest,
   ReleaseFilesResponse,
+  FileCoverageRequest,
+  FileCoverageResponse,
   SourceSearchRequest,
   SourceSearchResponse,
   RankKeyFn,
@@ -79677,6 +79806,7 @@ export interface PluginRoutes<S = Record<string, unknown>> {
   meta?: (req: MetaRequest, ctx: PluginContext<S>) => MaybePromise<MetaResponse>;
   stream?: (req: StreamRequest, ctx: PluginContext<S>) => MaybePromise<StreamResponse>;
   openStream?: (req: OpenStreamRequest, ctx: PluginContext<S>) => MaybePromise<OpenStreamResponse>;
+  fileCoverage?: (req: FileCoverageRequest, ctx: PluginContext<S>) => MaybePromise<FileCoverageResponse>;
   sourceSearch?: (req: SourceSearchRequest, ctx: PluginContext<S>) => MaybePromise<SourceSearchResponse>;
   releaseFiles?: (req: ReleaseFilesRequest, ctx: PluginContext<S>) => MaybePromise<ReleaseFilesResponse>;
   subtitles?: (req: SubtitlesRequest, ctx: PluginContext<S>) => MaybePromise<SubtitlesResponse>;
@@ -80119,6 +80249,18 @@ export function plugin<S = Record<string, unknown>>(
       const fileIndex = Number.parseInt(query.fileIndex ?? "", 10);
       if (Number.isInteger(fileIndex) && fileIndex >= 0) open.fileIndex = fileIndex;
       return mapResult(routes.openStream(open, ctx));
+    }
+
+    if (method === "POST" && path === "/ether/source/file-coverage") {
+      if (!routes.fileCoverage) {
+        return errorResponse(404, "not_found", "File coverage handler is not registered.");
+      }
+      const body = parseJsonBody(req.body);
+      const { root, paths } = body;
+      if (typeof root !== "string" || !root || !Array.isArray(paths) || paths.length > 32 || paths.some((path) => typeof path !== "string")) {
+        return errorResponse(400, "invalid_request", "File coverage requires a root and up to 32 paths.");
+      }
+      return mapResult(routes.fileCoverage({ root, paths }, ctx));
     }
 
     if (method === "GET" && path === "/ether/search") {
@@ -81925,8 +82067,21 @@ export interface SourceMeta {
   class: "debrid" | "usenet" | "indexer" | "direct";
   abilities?: string[];
   limits?: Record<string, unknown>;
+  /** Opts a hosted folder stream source in to POST /ether/source/file-coverage. */
+  fileCoverage?: boolean;
   /** Opts a stream_source plugin in to category searches answered by the `sourceSearch` route (GET /ether/search). */
   search?: SourceSearchMeta;
+}
+
+/** Up to 32 slash-separated paths relative to the owner-granted root, including directories. */
+export interface FileCoverageRequest {
+  root: string;
+  paths: string[];
+}
+
+/** The exact requested paths already covered by the plugin. */
+export interface FileCoverageResponse {
+  covered: string[];
 }
 
 /** Newznab categories (3000 audio, 7000 books; a top category covers its subcategories) and optional typed lookups ("album") a source plugin answers. */

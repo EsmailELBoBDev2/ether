@@ -1920,6 +1920,16 @@ class PluginInstance:
                 open_req["fileIndex"] = int(raw_index)
             return _ok_response(fn(open_req, ctx))
 
+        if method == "POST" and path == "/ether/source/file-coverage":
+            fn = self.routes.get("file_coverage") or self.routes.get("fileCoverage")
+            if not fn:
+                return _error_response(404, "not_found", "File coverage handler is not registered.")
+            body = _parse_json_body(req.get("body"))
+            root, paths = body.get("root"), body.get("paths")
+            if not isinstance(root, str) or not root or not isinstance(paths, list) or len(paths) > 32 or not all(isinstance(path, str) for path in paths):
+                return _error_response(400, "invalid_request", "File coverage requires a root and up to 32 paths.")
+            return _ok_response(fn({"root": root, "paths": paths}, ctx))
+
         if method == "GET" and path == "/ether/search":
             fn = self.routes.get("source_search") or self.routes.get("sourceSearch")
             if not fn:

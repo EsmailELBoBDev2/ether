@@ -76,17 +76,26 @@ func (i *instance) typeAheadCards(r *http.Request, v *frontend.Viewer, token str
 	for idx, title := range titles {
 		keys[idx] = title.Key
 	}
-	doneWatch := frontend.MeasureSearch(ctx, "watch")
-	watch, err := i.host.Experience.UserData(ctx, v, keys)
-	doneWatch()
-	if err != nil {
-		return nil, err
+	type watchResult struct {
+		items map[frontend.RatingKey]frontend.WatchStatus
+		err   error
 	}
+	watchDone := make(chan watchResult, 1)
+	go func() {
+		done := frontend.MeasureSearch(ctx, "watch")
+		items, err := i.host.Experience.UserData(ctx, v, keys)
+		done()
+		watchDone <- watchResult{items, err}
+	}()
 	doneArtwork := frontend.MeasureSearch(ctx, "artwork")
 	art, err := i.typeAheadArtwork(r, v, token, titles)
 	doneArtwork()
 	if err != nil {
 		return nil, err
+	}
+	watch := <-watchDone
+	if watch.err != nil {
+		return nil, watch.err
 	}
 	names := i.resolveShowNames(r, v, titles)
 	regions := i.preferredRatingRegions(r)
@@ -107,7 +116,7 @@ func (i *instance) typeAheadCards(r *http.Request, v *frontend.Viewer, token str
 		if title.Type == frontend.TypeEpisode && title.ParentKey != 0 && title.ParentKey.Kind() == frontend.KindSeason {
 			card["seasonId"] = ids.RatingKeyGUID(title.ParentKey)
 		}
-		card["watch"] = watchWire(watch[title.Key])
+		card["watch"] = watchWire(watch.items[title.Key])
 		card["artwork"] = typeAheadPrimaryArtwork(title, art[title.Key])
 		out = append(out, card)
 	}

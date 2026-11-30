@@ -47,7 +47,10 @@ export function LiveTVSettings({ onClose }: { onClose: () => void }) {
     setSaving(true);
     setError(null);
     try {
-      const response = await api.putSection("livetv", { timeshiftMinutes: minutes, offerToApps });
+      const patch: LiveTVConfig = {};
+      if (minutes !== saved) patch.timeshiftMinutes = minutes;
+      if (offerToApps !== savedOffer) patch.offerToApps = offerToApps;
+      const response = await api.putSection("livetv", patch);
       config.setData({ ...response, value: response.value as LiveTVConfig });
       setDraft(null);
       setDraftOffer(null);

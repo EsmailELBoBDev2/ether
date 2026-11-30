@@ -1824,20 +1824,24 @@ func (i *instance) selectSeasonID(r *http.Request, viewer *frontend.Viewer, show
 	return &title, nil
 }
 
-// pluginSeason resolves the season container a client asked for under a plugin
-// show. asked is false when the request names no season. A zero key with
-// asked true means the season does not exist under this show.
-func (i *instance) pluginSeason(r *http.Request, v *frontend.Viewer, show frontend.RatingKey, number *int) (season frontend.RatingKey, asked bool) {
+// pluginSeason resolves a season container for a plugin show or season path.
+// asked is false when the request names no season. A zero key with asked true
+// means the season could not be resolved for the path.
+func (i *instance) pluginSeason(r *http.Request, v *frontend.Viewer, parent frontend.RatingKey, number *int) (season frontend.RatingKey, asked bool) {
 	if values := route.Query(r.URL.Query(), "SeasonId"); len(values) > 0 && !(len(values) == 1 && values[0] == "") {
 		if len(values) != 1 {
 			return 0, true
 		}
 		key, err := ids.ParseRatingKeyGUID(values[0])
-		if err != nil || !key.IsPluginKey() || key == show {
+		if err != nil || !key.IsPluginKey() {
 			return 0, true
 		}
-		detail, err := i.host.Experience.Item(r.Context(), frontend.ItemRequest{Viewer: v, Device: device(r), Key: key})
-		if err != nil || detail.Title.Type != "season" || (detail.Title.ShowKey != show && detail.Title.ParentKey != show) {
+		title, ok := i.storedListTitle(r, v, key)
+		if !ok || title.Type != frontend.TypeSeason {
+			return 0, true
+		}
+		// Swiftfin can put the same season ID in both the path and query.
+		if key != parent && title.ShowKey != parent && title.ParentKey != parent {
 			return 0, true
 		}
 		return key, true
@@ -1845,7 +1849,7 @@ func (i *instance) pluginSeason(r *http.Request, v *frontend.Viewer, show fronte
 	if number == nil {
 		return 0, false
 	}
-	seasons, err := i.host.Experience.Children(r.Context(), v, device(r), show, frontend.ItemQuery{Limit: showChildPageMax})
+	seasons, err := i.host.Experience.Children(r.Context(), v, device(r), parent, frontend.ItemQuery{Limit: showChildPageMax})
 	if err != nil {
 		return 0, true
 	}

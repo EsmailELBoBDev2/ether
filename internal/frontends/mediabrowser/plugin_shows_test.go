@@ -299,6 +299,26 @@ func TestThreeLevelPluginShowsSeasonsEpisodesAndCounts(t *testing.T) {
 				}
 			}
 
+			// Swiftfin can use the season ID as both the path and query ID.
+			seasonPath := getJSON("/Shows/" + s26ID + "/Episodes?seasonId=" + s26ID)
+			seasonPathItems, _ := seasonPath["Items"].([]any)
+			if len(seasonPathItems) != len(items26) || seasonPath["TotalRecordCount"] != epsByID["TotalRecordCount"] {
+				t.Fatalf("season path differs from series path: %+v", seasonPath)
+			}
+			for idx, raw := range seasonPathItems {
+				if raw.(map[string]any)["Id"] != items26[idx].(map[string]any)["Id"] {
+					t.Fatalf("season path episode differs from series path: %+v", raw)
+				}
+			}
+			wrongSeasonPath := getJSON("/Shows/" + s25ID + "/Episodes?seasonId=" + s26ID)
+			if wrongSeasonPath["TotalRecordCount"] != float64(0) {
+				t.Fatalf("mismatched season path returned items: %+v", wrongSeasonPath)
+			}
+			showAsSeason := getJSON("/Shows/" + showID + "/Episodes?seasonId=" + showID)
+			if showAsSeason["TotalRecordCount"] != float64(0) {
+				t.Fatalf("series accepted as a season: %+v", showAsSeason)
+			}
+
 			// /Shows/{id}/Episodes?season=2025 resolves year-indexed season by number.
 			epsByYear := getJSON("/Shows/" + showID + "/Episodes?season=2025")
 			items25, _ := epsByYear["Items"].([]any)

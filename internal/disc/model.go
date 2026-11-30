@@ -48,6 +48,8 @@ type DiscSession struct {
 	Title    *DiscTitle `json:"title,omitempty"`
 }
 
+// DiscTitle carries the chapter count. Chapter positions are on the
+// playlist-relative PlaybackPlan timeline.
 type DiscTitle struct {
 	Number   int    `json:"number"`
 	Chapters int    `json:"chapters"`

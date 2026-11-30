@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"net/http"
 )
 
 // Engine instances are owned by one session. Calls are serialized, including
@@ -48,12 +49,16 @@ type Disc struct {
 	Notify func()
 	// Asset registers immutable bytes under a session-scoped URL.
 	Asset func(contentType string, data []byte) (string, error)
+	// Stream mounts a live handler beneath a session-scoped signed URL. The
+	// base URL ends in a slash. The handler receives a path relative to it.
+	Stream func(http.Handler) (string, error)
 	// Playback admits an authored selection through the ordinary broker.
 	Playback func(context.Context, PlaybackTarget) (PlaybackPlan, error)
 }
 
 // PlaybackTarget selects one authored segment of the current disc. StartSeconds
-// is relative to the selected segment.
+// is relative to the selected segment. For Blu-ray, zero is the start of
+// the playlist timeline, with play items summed in order.
 type PlaybackTarget struct {
 	DVD          *DVDTarget
 	Playlist     *int

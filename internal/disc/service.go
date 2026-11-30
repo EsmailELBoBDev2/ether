@@ -8,10 +8,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,21 +50,23 @@ type Service struct {
 }
 
 type session struct {
-	stream     http.Handler
-	owner      Owner
-	id         string
-	ctx        context.Context
-	cancel     context.CancelFunc
-	notify     chan struct{}
-	touch      chan struct{}
-	mu         sync.Mutex
-	engine     Engine
-	cleanup    func()
-	value      DiscSession
-	changed    chan struct{}
-	assetsMu   sync.Mutex
-	assets     map[string]Asset
-	assetBytes int
+	position    func() *float64
+	mediaAccess func(context.Context) error
+	stream      http.Handler
+	owner       Owner
+	id          string
+	ctx         context.Context
+	cancel      context.CancelFunc
+	notify      chan struct{}
+	touch       chan struct{}
+	mu          sync.Mutex
+	engine      Engine
+	cleanup     func()
+	value       DiscSession
+	changed     chan struct{}
+	assetsMu    sync.Mutex
+	assets      map[string]Asset
+	assetBytes  int
 }
 
 type Asset struct {
@@ -75,6 +77,10 @@ type Asset struct {
 // Binding is prepared after reserving capacity. Close releases resources
 // owned by the binding, including any playback workers it admitted.
 type Binding struct {
+	// MediaAccess revalidates access to signed assets and streams.
+	MediaAccess func(context.Context) error
+	// Position yields the latest observed position on the current play plan.
+	Position func() *float64
 	Format   DiscFormat
 	Source   Source
 	Playback func(context.Context, PlaybackTarget) (PlaybackPlan, error)
@@ -155,6 +161,10 @@ func (s *Service) Create(ctx context.Context, owner Owner, req DiscSessionReques
 	defer cancel()
 	b, err := bind(op, ss.ctx)
 	ss.cleanup = b.Close
+	ss.position = b.Position
+	ss.assetsMu.Lock()
+	ss.mediaAccess = b.MediaAccess
+	ss.assetsMu.Unlock()
 	if err != nil {
 		return DiscSession{}, err
 	}
@@ -253,7 +263,9 @@ func (s *Service) run(ss *session) {
 		case <-ss.notify:
 			ss.mu.Lock()
 			if e, ok := ss.engine.(Advancer); ok && ss.ctx.Err() == nil && ss.value.State.Mode != Ended {
-				state, err := e.Advance(ss.ctx)
+				ctx, cancel := context.WithTimeout(ss.ctx, 90*time.Second)
+				state, err := e.Advance(ctx)
+				cancel()
 				if err != nil {
 					state = DiscState{Mode: Ended, Reason: "error"}
 				}
@@ -364,6 +376,12 @@ func (s *Service) Input(ctx context.Context, owner Owner, id string, input DiscI
 	if ss.value.State.Mode == Ended {
 		return ss.value, nil
 	}
+	if input.Action == "key" {
+		input.PositionSeconds = nil
+		if ss.position != nil && ss.value.State.Mode == Play {
+			input.PositionSeconds = ss.position()
+		}
+	}
 	op, cancel := operation(ctx, ss.ctx)
 	defer cancel()
 	if err := op.Err(); err != nil {
@@ -396,7 +414,7 @@ func (in DiscInput) valid() bool {
 	case "pointer":
 		return (in.Kind == "move" || in.Kind == "press") && in.X != nil && in.Y != nil && *in.X >= 0 && *in.X <= 1 && *in.Y >= 0 && *in.Y <= 1
 	case "playback":
-		return (in.Event == "ended" || in.Event == "stopped") && in.PositionSeconds != nil && *in.PositionSeconds >= 0
+		return (in.Event == "ended" || in.Event == "stopped") && in.PositionSeconds != nil && *in.PositionSeconds >= 0 && !math.IsInf(*in.PositionSeconds, 0)
 	}
 	return false
 }
@@ -414,15 +432,13 @@ func (s *Service) addAsset(ss *session, contentType string, data []byte) (string
 	default:
 		return "", ErrInvalid
 	}
-	digest := sha256.Sum256(data)
-	name := hex.EncodeToString(digest[:]) + "-" + strconv.Itoa(len(contentType))
+	digest := sha256.New()
+	digest.Write([]byte(contentType + "\x00"))
+	digest.Write(data)
+	name := hex.EncodeToString(digest.Sum(nil))
 	ss.assetsMu.Lock()
 	defer ss.assetsMu.Unlock()
-	if old, exists := ss.assets[name]; exists {
-		if old.ContentType != contentType {
-			return "", ErrInvalid
-		}
-	} else {
+	if _, exists := ss.assets[name]; !exists {
 		if len(ss.assets) >= 256 || len(data) == 0 || len(data) > 32<<20-ss.assetBytes {
 			return "", ErrCapacity
 		}
@@ -432,7 +448,7 @@ func (s *Service) addAsset(ss *session, contentType string, data []byte) (string
 	return fmt.Sprintf("/vela/v0/disc-sessions/%s/assets/%s?sig=%s", ss.id, name, s.signature(ss.id, name)), nil
 }
 
-func (s *Service) Asset(id, name, sig string) (Asset, error) {
+func (s *Service) Asset(ctx context.Context, id, name, sig string) (Asset, error) {
 	if !hmac.Equal([]byte(sig), []byte(s.signature(id, name))) {
 		return Asset{}, ErrNotFound
 	}
@@ -443,9 +459,10 @@ func (s *Service) Asset(id, name, sig string) (Asset, error) {
 		return Asset{}, ErrNotFound
 	}
 	ss.assetsMu.Lock()
-	defer ss.assetsMu.Unlock()
 	a, ok := ss.assets[name]
-	if !ok {
+	check := ss.mediaAccess
+	ss.assetsMu.Unlock()
+	if !ok || (check != nil && check(ctx) != nil) || ss.ctx.Err() != nil {
 		return Asset{}, ErrNotFound
 	}
 	return a, nil
@@ -461,7 +478,7 @@ func (s *Service) mountStream(ss *session, h http.Handler) (string, error) {
 	return fmt.Sprintf("/vela/v0/disc-sessions/%s/stream/%s/", ss.id, s.signature(ss.id, "stream")), nil
 }
 
-func (s *Service) Stream(id, sig string) (http.Handler, error) {
+func (s *Service) Stream(ctx context.Context, id, sig string) (http.Handler, error) {
 	if !hmac.Equal([]byte(sig), []byte(s.signature(id, "stream"))) {
 		return nil, ErrNotFound
 	}
@@ -472,9 +489,10 @@ func (s *Service) Stream(id, sig string) (http.Handler, error) {
 		return nil, ErrNotFound
 	}
 	ss.assetsMu.Lock()
-	defer ss.assetsMu.Unlock()
-	if ss.stream == nil {
+	h, check := ss.stream, ss.mediaAccess
+	ss.assetsMu.Unlock()
+	if h == nil || (check != nil && check(ctx) != nil) || ss.ctx.Err() != nil {
 		return nil, ErrNotFound
 	}
-	return ss.stream, nil
+	return h, nil
 }

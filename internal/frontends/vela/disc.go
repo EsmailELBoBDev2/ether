@@ -72,6 +72,20 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return opened.Binding, err
 		}
+		opened.MediaAccess = func(ctx context.Context) error {
+			grants, ok := i.host.Identity.(frontend.GrantScopes)
+			if !ok {
+				return frontend.ErrUnauthorized
+			}
+			current, err := grants.GrantScopeCurrent(ctx, owner.Grant, dev)
+			if err != nil {
+				return err
+			}
+			if current == nil || current.ID != owner.Viewer {
+				return frontend.ErrUnauthorized
+			}
+			return i.authorizeDisc(ctx, current, dev, item, declared.Client)
+		}
 		if opened.Plan != nil {
 			i.bindDiscPlayback(r, v, owner.Grant, item, req.TitleID, c, declared.Client, intent, &opened)
 		}
@@ -98,6 +112,18 @@ func (i *instance) bindDiscPlayback(r *http.Request, viewer *frontend.Viewer, sc
 			delete(i.sessions, id)
 			i.mu.Unlock()
 		}
+	}
+	opened.Position = func() *float64 {
+		i.mu.Lock()
+		ps := i.sessions[playID]
+		i.mu.Unlock()
+		if ps == nil {
+			return nil
+		}
+		ps.mu.Lock()
+		defer ps.mu.Unlock()
+		value := ps.position.Seconds()
+		return &value
 	}
 	opened.Close = func() {
 		stop(playID)
@@ -151,12 +177,6 @@ func (i *instance) discAccess(r *http.Request) (disc.Owner, error) {
 	if err != nil {
 		return owner, err
 	}
-	policy, ok := i.discSources.(interface {
-		AuthorizeDisc(context.Context, frontend.PlanRequest) error
-	})
-	if !ok {
-		return owner, nil
-	}
 	id := r.PathValue("id")
 	title, err := i.discs.Title(owner, id)
 	if err != nil {
@@ -170,11 +190,20 @@ func (i *instance) discAccess(r *http.Request) (disc.Owner, error) {
 	if err != nil {
 		return owner, err
 	}
-	err = policy.AuthorizeDisc(r.Context(), frontend.PlanRequest{Viewer: v, Device: requestDevice(r), Item: item, Caps: caps.Client, Protocol: "vela"})
+	err = i.authorizeDisc(r.Context(), v, requestDevice(r), item, caps.Client)
 	if err != nil {
 		i.discs.Delete(owner, id)
 	}
 	return owner, err
+}
+
+func (i *instance) authorizeDisc(ctx context.Context, viewer *frontend.Viewer, dev frontend.Device, item frontend.RatingKey, caps frontend.ClientCaps) error {
+	if policy, ok := i.discSources.(interface {
+		AuthorizeDisc(context.Context, frontend.PlanRequest) error
+	}); ok {
+		return policy.AuthorizeDisc(ctx, frontend.PlanRequest{Viewer: viewer, Device: dev, Item: item, Caps: caps, Protocol: "vela"})
+	}
+	return nil
 }
 
 func (i *instance) discState(w http.ResponseWriter, r *http.Request) {
@@ -230,7 +259,7 @@ func (i *instance) deleteDisc(w http.ResponseWriter, r *http.Request) {
 }
 
 func (i *instance) discAsset(w http.ResponseWriter, r *http.Request) {
-	a, err := i.discs.Asset(r.PathValue("id"), r.PathValue("asset"), r.URL.Query().Get("sig"))
+	a, err := i.discs.Asset(r.Context(), r.PathValue("id"), r.PathValue("asset"), r.URL.Query().Get("sig"))
 	if err != nil {
 		i.discProblem(w, r, err)
 		return
@@ -271,7 +300,7 @@ func discClient(r *http.Request) client {
 }
 
 func (i *instance) discStream(w http.ResponseWriter, r *http.Request) {
-	h, err := i.discs.Stream(r.PathValue("id"), r.PathValue("sig"))
+	h, err := i.discs.Stream(r.Context(), r.PathValue("id"), r.PathValue("sig"))
 	if err != nil {
 		i.discProblem(w, r, err)
 		return

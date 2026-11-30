@@ -221,7 +221,10 @@ func (m *Manager) PluginReleaseIndexer(ctx context.Context, rel core.Release) (i
 		ref, prefix, seal = rel.TorrentRef, core.PluginTorrentRefPrefix, pluginTorrentSeal
 	}
 	if ref == "" {
-		ref, _ = strings.CutPrefix(rel.NZBURL, prefix)
+		locator := strings.TrimPrefix(strings.TrimSpace(rel.NZBURL), "nzb:")
+		if value, ok := strings.CutPrefix(locator, prefix); ok {
+			ref = value
+		}
 	}
 	if ref != "" {
 		stored, err := m.openPluginRef(ctx, seal, strings.TrimPrefix(ref, prefix))

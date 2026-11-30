@@ -17,6 +17,7 @@ import (
 )
 
 type discImage struct {
+	foreign   *foreignDisc
 	ctx       context.Context
 	e         *Engine
 	rel       *release
@@ -60,10 +61,7 @@ func (s *source) OpenDisc(ctx, lifetime context.Context) (core.DiscMedia, error)
 		return nil, core.ErrNotAvailable
 	}
 	s.rel.refs++
-	image := &discImage{ctx: lifetime, e: s.e, rel: s.rel, d: d, releaseID: s.releaseID, files: make(map[string]iso.File, len(d.an.Files))}
-	for _, file := range d.an.Files {
-		image.files[strings.ToUpper(file.Path)] = file
-	}
+	image := &discImage{ctx: lifetime, e: s.e, rel: s.rel, d: d, releaseID: s.releaseID, files: indexDiscFiles(d.an.Files)}
 	return image, nil
 }
 
@@ -91,12 +89,34 @@ func (s *source) recoverDisc(ctx context.Context) (*disc, error) {
 	return p.disc, nil
 }
 
-func (d *discImage) Close() error {
-	d.close.Do(func() { d.e.release(d.rel) })
-	return nil
+func indexDiscFiles(files []iso.File) map[string]iso.File {
+	index := make(map[string]iso.File, len(files))
+	for _, file := range files {
+		index[strings.ToUpper(file.Path)] = file
+	}
+	return index
 }
 
-func (d *discImage) reader(ctx context.Context, p *plan) planReader {
+func newForeignDiscImage(ctx context.Context, d *disc, source *foreignDisc) *discImage {
+	return &discImage{ctx: ctx, d: d, foreign: source, files: indexDiscFiles(d.an.Files)}
+}
+
+func (d *discImage) Close() error {
+	var err error
+	d.close.Do(func() {
+		if d.foreign != nil {
+			err = d.foreign.release()
+		} else {
+			d.e.release(d.rel)
+		}
+	})
+	return err
+}
+
+func (d *discImage) reader(ctx context.Context, p *plan) io.ReaderAt {
+	if d.foreign != nil {
+		return contextualMediaReader{ctx: ctx, src: d.foreign.source}
+	}
 	return planReader{ctx: core.WithStreamKey(ctx, d.rel), e: d.e, rel: d.rel, p: p, prio: core.PriorityLive, fo: fetchOpts{cacheID: d.releaseID}}
 }
 
@@ -256,6 +276,13 @@ func (d *discImage) Select(ctx context.Context, target discapi.PlaybackTarget) (
 		}
 		f.disc = slot
 		mapped = append(mapped, f.isoFile)
+	}
+	if d.foreign != nil {
+		feature, err := d.foreign.feature(d.d, name, mapped)
+		if err != nil {
+			return nil, err
+		}
+		return feature, nil
 	}
 	p, err := b.isoPlan(group, name, mapped)
 	if err != nil {

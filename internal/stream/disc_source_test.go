@@ -99,3 +99,56 @@ func TestDiscSourceDVDCellAcrossVOBs(t *testing.T) {
 		})
 	}
 }
+
+type discBackendSource struct {
+	*bytes.Reader
+	closed int
+}
+
+func (s *discBackendSource) Name() string      { return "backend.iso" }
+func (s *discBackendSource) ReleaseID() string { return "backend:release" }
+func (s *discBackendSource) Close() error      { s.closed++; return nil }
+
+func TestDiscSourceBackendISO(t *testing.T) {
+	first := randBytes(103, 32*2048)
+	second := randBytes(104, 32*2048)
+	source := &discBackendSource{Reader: bytes.NewReader(isotest.Build("DVD", []isotest.File{
+		{Path: "VIDEO_TS/VIDEO_TS.IFO", Data: []byte("DVDVIDEO-VMG")},
+		{Path: "VIDEO_TS/VTS_01_1.VOB", Data: first},
+		{Path: "VIDEO_TS/VTS_01_2.VOB", Data: second},
+	}))}
+	feature, err := ExpandDiscSource(t.Context(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if feature.Name() != "backend.vob" || !bytes.Equal(readAll(t, feature, 2048), append(bytes.Clone(first), second...)) {
+		t.Fatal("backend image did not open as its normal playback feature")
+	}
+	media, err := feature.(core.DiscMediaSource).OpenDisc(t.Context(), t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := feature.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cell, err := media.Select(t.Context(), discapi.PlaybackTarget{DVD: &discapi.DVDTarget{VTS: 1, FirstSector: 31, LastSector: 32}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := media.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if source.closed != 0 {
+		t.Fatal("selected cell lost its backing reader")
+	}
+	want := append(bytes.Clone(first[len(first)-2048:]), second[:2048]...)
+	if !bytes.Equal(readAll(t, cell, 2048), want) {
+		t.Fatal("incorrect range from backend image")
+	}
+	if err := cell.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if source.closed != 1 {
+		t.Fatalf("backend closed %d times", source.closed)
+	}
+}

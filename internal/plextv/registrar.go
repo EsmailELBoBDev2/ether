@@ -1386,8 +1386,8 @@ func (r *Registrar) reachURIs(cfg config.Config) []string {
 	return uris
 }
 
-// RenewCertificate runs the certificate manager; force bypasses the
-// failure back-off (admin "retry now").
+// RenewCertificate runs the certificate manager. The admin "retry now"
+// action bypasses ordinary failure backoff and honors Plex rate limits.
 func (r *Registrar) RenewCertificate(ctx context.Context, force bool) error {
 	if r.o.Certs == nil {
 		return errors.New("plextv: certificate management disabled")

@@ -438,3 +438,71 @@ func TestLiveStreamAuthorizationUsesInstalledPluginKind(t *testing.T) {
 		t.Fatal("plain add-on playback must use guarded egress")
 	}
 }
+
+func TestPlutoLiveStreamAuthorizationAfterPluginUpdate(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := t.Context()
+	const example = "../../sdk/examples/pluto-tv"
+	raw, err := os.ReadFile(filepath.Join(example, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var current Manifest
+	if err := json.Unmarshal(raw, &current); err != nil {
+		t.Fatal(err)
+	}
+	const stitcher = "https://cfd-v4-service-channel-stitcher-use1-1.prd.pluto.tv"
+	check := func(target string, wantAllowed bool) {
+		t.Helper()
+		u, err := url.Parse(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, guarded, err := env.m.AuthorizeLiveStreamURL(ctx, current.ID, u)
+		if wantAllowed {
+			if err != nil || !guarded {
+				t.Fatalf("expected guarded playback for %s, got %v", target, err)
+			}
+		} else if guarded || !errors.Is(err, ErrPermissionDenied) {
+			t.Fatalf("expected playback to be denied for %s, got %v", target, err)
+		}
+	}
+
+	legacy := current
+	legacy.Version = "1.0.2"
+	legacy.Ether.Permissions.Network = []string{"api.pluto.tv", "boot.pluto.tv"}
+	legacyRaw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{current.Ether.Runtime.Entry: []byte("// authorization fixture")}
+	for _, name := range []string{"i18n/en.json", "i18n/fr.json", "assets/icon.svg"} {
+		files[name], err = os.ReadFile(filepath.Join(example, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	preview, err := env.m.PreviewInstall(ctx, Source{Kind: "studio", Manifest: legacyRaw, Files: files})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.m.Install(ctx, preview, InstallOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	check(stitcher, false)
+
+	preview, err = env.m.PreviewInstall(ctx, Source{Kind: "studio", Manifest: raw, Files: files})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var increase *PermissionIncreaseError
+	if _, err := env.m.Install(ctx, preview, InstallOptions{}); !errors.As(err, &increase) {
+		t.Fatalf("expected the update to require permission approval, got %v", err)
+	}
+	if _, err := env.m.Install(ctx, preview, InstallOptions{AcceptAddedPermissions: true}); err != nil {
+		t.Fatal(err)
+	}
+	check(stitcher, true)
+	check("https://siloh-ns1.plutotv.net", true)
+	check("https://pluto.tv.example.net", false)
+}

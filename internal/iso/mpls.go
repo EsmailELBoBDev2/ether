@@ -32,9 +32,12 @@ type MPLSPlayItem struct {
 
 // MPLSPlayList is the parsed view of a single .mpls file.
 type MPLSPlayList struct {
+	InteractiveGraphics bool
 	Version             string // e.g. "0100", "0200", "0300"
 	PlayItems           []MPLSPlayItem
-	InteractiveGraphics bool
+	IGStreams           [][]MPLSIGStream // indexed by PlayItem
+	Marks               []MPLSMark
+	SubPaths            []MPLSSubPath
 }
 
 // DurationTicks returns the sum of (OutTime-InTime) across PlayItems in
@@ -55,6 +58,15 @@ func (p *MPLSPlayList) DurationTicks() int64 {
 // are skipped — we use each PlayItem's leading length field to advance
 // past everything we don't need.
 func ParseMPLS(data []byte) (*MPLSPlayList, error) {
+	return parseMPLS(data, false)
+}
+
+// ParseMPLSNavigation also reads playlist marks and interactive graphics references.
+func ParseMPLSNavigation(data []byte) (*MPLSPlayList, error) {
+	return parseMPLS(data, true)
+}
+
+func parseMPLS(data []byte, navigation bool) (*MPLSPlayList, error) {
 	if len(data) < mplsHeaderSize {
 		return nil, errors.New("mpls: truncated header")
 	}
@@ -81,9 +93,12 @@ func ParseMPLS(data []byte) (*MPLSPlayList, error) {
 	}
 
 	items := make([]MPLSPlayItem, 0, numPlayItems)
-	var ig bool
 	// PlayItems start after the 10-byte PlayList header.
 	cursor := 10
+	result := &MPLSPlayList{Version: version}
+	if navigation {
+		result.IGStreams = make([][]MPLSIGStream, numPlayItems)
+	}
 	plBody := pl[:4+int(playListLen)]
 	for i := range numPlayItems {
 		if cursor+2 > len(plBody) {
@@ -112,30 +127,22 @@ func ParseMPLS(data []byte) (*MPLSPlayList, error) {
 			InTime:   binary.BigEndian.Uint32(body[12:16]),
 			OutTime:  binary.BigEndian.Uint32(body[16:20]),
 		})
-		ig = ig || playItemHasIG(body)
+		result.InteractiveGraphics = result.InteractiveGraphics || playItemHasIG(body)
+		if navigation {
+			streams, err := parseIGStreams(body)
+			if err != nil {
+				return nil, fmt.Errorf("mpls: PlayItem %d: %w", i, err)
+			}
+			result.IGStreams[i] = streams
+		}
 		cursor = itemEnd
 	}
 
-	return &MPLSPlayList{Version: version, PlayItems: items, InteractiveGraphics: ig}, nil
-}
-
-// The fixed play-item prefix is followed by the optional angle table and STN.
-// STN starts with length, two reserved bytes, then stream counts in BDA order.
-func playItemHasIG(body []byte) bool {
-	const prefix = 32
-	if len(body) < prefix+8 {
-		return false
-	}
-	stn := prefix
-	if body[10]&0x10 != 0 {
-		if body[stn] == 0 {
-			return false
+	result.PlayItems = items
+	if navigation {
+		if err := result.parseNavigation(data, plBody[cursor:], int(binary.BigEndian.Uint16(plBody[8:10]))); err != nil {
+			return nil, err
 		}
-		stn += 2 + 10*(int(body[stn])-1)
 	}
-	if len(body)-stn < 8 {
-		return false
-	}
-	n := int(binary.BigEndian.Uint16(body[stn:]))
-	return n >= 6 && n <= len(body)-stn-2 && body[stn+7] != 0
+	return result, nil
 }

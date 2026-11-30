@@ -252,6 +252,10 @@ func searchTitleYear(query string) (string, int) {
 }
 
 func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, types []core.MediaType, limit, year int, unfiltered bool) ([]core.Title, error) {
+	providerCtx := ctx
+	if core.ColdSearch(ctx) && c.TMDBConfigured() {
+		providerCtx = coldCtx
+	}
 	// Track origins so visibility and final hydration retain the different
 	// local and remote semantics.
 	localKeys := make(map[core.RatingKey]bool)
@@ -278,7 +282,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		defer core.MeasureSearch(ctx, "catalog_finish")()
 		doneVisibility := core.MeasureSearch(ctx, "catalog_policy")
 		if !unfiltered {
-			c.checkExactSearchMovieHomeRelease(ctx, sq, items)
+			c.checkExactSearchMovieHomeRelease(providerCtx, sq, items)
 			var remote []core.Title
 			for _, item := range items {
 				if !localKeys[item.Key] {
@@ -701,20 +705,20 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		// they are immediate.
 		wait = searchRemoteGrace
 	}
-	if noReadWait(ctx) || core.LocalResponse(ctx) {
+	if noReadWait(providerCtx) || core.LocalResponse(providerCtx) {
 		wait = 0
 	} else if !tmdbReady && core.ExplicitSearch(ctx) {
 		wait = 0
 		if len(out) == 0 {
 			wait = coldSourceSearchWait
-			ctx = coldCtx
+			providerCtx = coldCtx
 		}
 	}
 	// A detached search that finished answers the next one: its hits are
 	// summaries in memory, never stored, so the mirror cannot.
 	remote, ok := c.remoteSearches.get(searchKey, c.now())
 	if !ok {
-		got, err := c.hydrateValue(ctx, searchKey, wait, fetch)
+		got, err := c.hydrateValue(providerCtx, searchKey, wait, fetch)
 		if err != nil {
 			if len(sources) > 0 && errors.Is(err, errHydrating) && c.refreshing(searchKey) {
 				core.SearchPendingFrom(ctx).Mark()

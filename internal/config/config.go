@@ -770,6 +770,7 @@ type Transcode struct {
 	HWAccel                string `json:"hwAccel"` // "auto", "none", "videotoolbox", "nvenc", "qsv", "vaapi"
 	VAAPIDevice            string `json:"vaapiDevice"`
 	TempDir                string `json:"tempDir"`
+	PauseReleaseMinutes    int    `json:"pauseReleaseMinutes"` // 0 uses the 15-minute default
 	MaxTranscodes          int    `json:"maxTranscodes"`
 	RemoteMaxBitrateKbps   int    `json:"remoteMaxBitrateKbps"`
 	RemoteUploadBudgetKbps int    `json:"remoteUploadBudgetKbps"`

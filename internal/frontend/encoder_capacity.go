@@ -10,7 +10,7 @@ import (
 
 // In playbackErrorLocaleMatcher order. Keep viewer names off client responses.
 var videoEncoderCapacityText = [...]string{
-	"The server is already converting video for %d other streams. Try again in a moment, or pick a lower quality.",
+	"The server is already converting video for %d other streams. " + transcode.VideoEncoderCapacityAdvice,
 	"Der Server konvertiert bereits Video für %d andere Streams. Versuche es gleich noch einmal oder wähle eine niedrigere Qualität.",
 	"El servidor ya está convirtiendo vídeo para otras transmisiones (%d). Vuelve a intentarlo en un momento o elige una calidad inferior.",
 	"Le serveur convertit déjà des vidéos pour d’autres flux (%d). Réessaie dans un instant ou choisis une qualité inférieure.",
@@ -40,7 +40,7 @@ func VideoEncoderCapacityMessage(err error, languages ...string) string {
 	}
 	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
 	if locale == 0 && capacity.Running == 1 {
-		return "The server is already converting video for 1 other stream. Try again in a moment, or pick a lower quality."
+		return "The server is already converting video for 1 other stream. " + transcode.VideoEncoderCapacityAdvice
 	}
 	return fmt.Sprintf(videoEncoderCapacityText[locale], capacity.Running)
 }

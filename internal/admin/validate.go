@@ -633,6 +633,9 @@ func ValidateConfig(cfg config.Config) []FieldError {
 	if cfg.Transcode.HWAccel != "" {
 		v.oneOf("transcode.hwAccel", cfg.Transcode.HWAccel, "auto", "none", "videotoolbox", "nvenc", "qsv", "vaapi")
 	}
+	if n := cfg.Transcode.PauseReleaseMinutes; n < 0 || n > 1440 {
+		v.add("transcode.pauseReleaseMinutes", "must be between 0 and 1440")
+	}
 	if cfg.Transcode.MaxTranscodes < 0 {
 		v.add("transcode.maxTranscodes", "must be >= 0")
 	}

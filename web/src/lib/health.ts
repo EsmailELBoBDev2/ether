@@ -483,6 +483,7 @@ function yearCorrectionDetail(v: unknown): string {
 export type TierMigration = {
   state?: string;
   paused?: boolean;
+  resourcesReleased?: boolean;
   remove?: number;
   removed?: number;
   finishedAt?: string;
@@ -1266,6 +1267,9 @@ export function normalizeSessions(v: unknown): NowPlaying[] {
       ...(liveness ? { liveness } : {}),
       ...(viewerState ? { viewerState } : {}),
       ...(paused ? { paused } : {}),
+      ...(isPlainObject(s.encoder) && s.encoder.phase === "released"
+        ? { resourcesReleased: true }
+        : {}),
       ...(exp ? { startMs, bufferEvents, bufferMs } : {}),
     };
   });

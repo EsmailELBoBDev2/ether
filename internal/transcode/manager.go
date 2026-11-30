@@ -1690,6 +1690,12 @@ func (m *Manager) reapIdle(now time.Time) {
 	if m.opts.idleTimeout <= 0 {
 		return
 	}
+	m.mu.Lock()
+	minutes := m.cfg.PauseReleaseMinutes
+	m.mu.Unlock()
+	if minutes <= 0 {
+		minutes = 15
+	}
 	for _, s := range m.Sessions() {
 		// An authenticated stop is terminal even if the dead player keeps
 		// fetching segments: those fetches touch LastAccess, so without
@@ -1704,7 +1710,9 @@ func (m *Manager) reapIdle(now time.Time) {
 		if idle := now.Sub(s.LastAccess()); idle > m.opts.idleTimeout && now.UnixNano() >= s.pauseDeadline() {
 			s.log.Info("closing idle session", "idle", idle.Round(time.Second))
 			_ = s.Close()
+			continue
 		}
+		s.releasePausedResources(now, time.Duration(minutes)*time.Minute)
 	}
 	m.mu.Lock()
 	httpIdle := make([]*httpSession, 0, len(m.httpSessions))

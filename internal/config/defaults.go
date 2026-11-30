@@ -81,6 +81,7 @@ func Defaults(dataDir string) Config {
 			HWAccel:              "auto",
 			TempDir:              filepath.Join(dataDir, "transcode"),
 			MaxTranscodes:        2,
+			PauseReleaseMinutes:  15,
 			RemoteMaxBitrateKbps: 0, // no cap away from home unless the owner sets one
 			FastStart:            true,
 			FastStartSegments:    2,

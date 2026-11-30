@@ -260,7 +260,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				if s.cur != nil && (n < s.cur.startSeg || n < s.cur.next()) {
 					why = "fetch behind"
 				}
-				if err := s.tryStartRunForLocked(n, s.failures > 0, why); err != nil {
+				if err := s.tryStartRunWithDemandLocked(n, s.failures > 0, why, true); err != nil {
 					s.mu.Unlock()
 					if err == errStartSuperseded {
 						superseded = true
@@ -843,7 +843,7 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 				if start < 0 {
 					start = 0
 				}
-				if err := s.tryStartRunForLocked(start, s.failures > 0, "rendition init"); err != nil {
+				if err := s.tryStartRunWithDemandLocked(start, s.failures > 0, "rendition init", true); err != nil {
 					s.mu.Unlock()
 					if err == errStartSuperseded {
 						superseded = true

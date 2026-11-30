@@ -235,6 +235,12 @@ type EncoderCapacityError struct {
 	Viewers []string
 }
 
+// VideoEncoderCapacityAdvice is shared by admission and media delivery.
+const VideoEncoderCapacityAdvice = "Try again when one frees up, or choose Original if your device can play it."
+
+// VideoEncoderCapacityText is the English refusal when resuming media delivery.
+const VideoEncoderCapacityText = "All video conversion slots are in use. " + VideoEncoderCapacityAdvice
+
 func (*EncoderCapacityError) Error() string { return ErrTooManyTranscodes.Error() }
 func (*EncoderCapacityError) Unwrap() error { return ErrTooManyTranscodes }
 

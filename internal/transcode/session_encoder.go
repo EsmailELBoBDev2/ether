@@ -375,8 +375,12 @@ func (s *Session) startRunForLocked(seg int, bigProbe bool, reason string) error
 }
 
 func (s *Session) tryStartRunForLocked(seg int, bigProbe bool, reason string) error {
+	return s.tryStartRunWithDemandLocked(seg, bigProbe, reason, false)
+}
+
+func (s *Session) tryStartRunWithDemandLocked(seg int, bigProbe bool, reason string, demand bool) error {
 	s.traceCause = reason
-	return s.startRunLocked(seg, bigProbe)
+	return s.startRunWithDemandLocked(seg, bigProbe, demand)
 }
 
 // stopRunForLocked stops the current run and, when playback tracing is on, records why.
@@ -386,6 +390,10 @@ func (s *Session) stopRunForLocked(reason string) {
 }
 
 func (s *Session) startRunLocked(seg int, bigProbe bool) error {
+	return s.startRunWithDemandLocked(seg, bigProbe, false)
+}
+
+func (s *Session) startRunWithDemandLocked(seg int, bigProbe, demand bool) error {
 	s.liveRecovering = false
 	cause := s.traceCause
 	s.traceCause = ""
@@ -414,7 +422,10 @@ func (s *Session) startRunLocked(seg int, bigProbe bool) error {
 		return errSegmentExhausted
 	}
 
-	if !s.adaptiveHLS {
+	if s.pauseReleased && !demand {
+		return errPauseDraining
+	}
+	if !s.adaptiveHLS && !s.pauseReleased {
 		s.encoder.decisionEncoding(s.decision.EncodesVideo(s.info))
 	}
 	// Keep a delivered rendition alive while a replacement starts at the exact
@@ -761,11 +772,30 @@ func (s *Session) startRunLocked(seg int, bigProbe bool) error {
 	if s.adaptiveHLS {
 		encoding = rp.decision.EncodesVideo(s.info)
 	}
+	resuming := s.pauseReleased
+	if resuming {
+		if err := s.reservePausedRunLocked(encoding); err != nil {
+			return err
+		}
+		defer func() {
+			if sequence == s.runSeq {
+				if !started {
+					s.pauseRunLocked()
+				} else {
+					// Clients can request data before their next playing report.
+					// Give that new demand a full pause interval.
+					if s.pausedAt.Load() != 0 {
+						s.pausedAt.Store(s.m.now().UnixNano())
+					}
+				}
+			}
+		}()
+	}
 	if s.adaptiveHLS && encoding {
 		// Reserve under the same manager lock that admits other viewers.
 		// runWork takes over the charge until the process and stop fence drain.
 		s.m.mu.Lock()
-		if s.m.transcodeFullLocked(s.encoder.multiviewGroup, s.id) || s.m.slotViewers.Len() > 0 {
+		if !resuming && (s.m.transcodeFullLocked(s.encoder.multiviewGroup, s.id) || s.m.slotViewers.Len() > 0) {
 			s.m.mu.Unlock()
 			return core.ErrStreamLimit
 		}

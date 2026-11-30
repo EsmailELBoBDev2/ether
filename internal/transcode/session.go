@@ -84,6 +84,9 @@ type Session struct {
 	created             time.Time
 	lastAccess          atomic.Int64 // unix nanos
 	lastMediaAccess     atomic.Int64 // unix nanos of last non-HEAD segment/init delivery (0 until media served)
+	pauseReleased       bool         // under mu, until client media demand starts a replacement
+	pauseInputDrained   <-chan struct{}
+	pausedKeepalive     atomic.Int64
 	pausedAt            atomic.Int64 // unix nanos when authenticated player paused (0 when not paused)
 	stoppedAt           atomic.Int64 // authenticated player stop; fetches after it do not revive
 	mu                  sync.Mutex
@@ -381,18 +384,21 @@ func (s *Session) pauseDeadline() int64 {
 	if at <= 0 {
 		return 0
 	}
-	return at + int64(s.m.effectivePauseRetention())
+	return max(at, s.pausedKeepalive.Load()) + int64(s.m.effectivePauseRetention())
 }
 
 var _ core.SessionActivity = (*Session)(nil)
 
 func (s *Session) PlaybackState(state string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	now := s.m.now()
 	switch state {
 	case "paused":
 		s.stoppedAt.Store(0)
 		retention := s.m.effectivePauseRetention()
-		if s.pausedAt.Swap(now.UnixNano()) == 0 {
+		s.pausedKeepalive.Store(now.UnixNano())
+		if s.pausedAt.CompareAndSwap(0, now.UnixNano()) {
 			s.log.Info("player paused; retaining output", "retention", retention)
 		}
 		s.lastAccess.Store(now.UnixNano())
@@ -442,6 +448,9 @@ func (s *Session) Progress() Progress {
 func (s *Session) EncoderStatus() *core.EncoderStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.pauseReleased && s.pausedResourcesDrainedLocked() {
+		return &core.EncoderStatus{Decision: s.decision, Phase: "released"}
+	}
 	r := s.cur
 	if r == nil {
 		return nil

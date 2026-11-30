@@ -154,6 +154,7 @@ var mixedSections = map[string]map[string]Scope{
 		"hwAccel":                Local,
 		"vaapiDevice":            Local,
 		"tempDir":                Local,
+		"pauseReleaseMinutes":    Local,
 		"maxTranscodes":          Local, // sized to this node's hardware
 		"remoteMaxBitrateKbps":   Shared,
 		"remoteUploadBudgetKbps": Shared,

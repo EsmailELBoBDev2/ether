@@ -491,6 +491,7 @@ function defaultConfig(remoteBudgetDemo = false): EtherConfig {
       vaapiDevice: "",
       tempDir: "/tmp/ether-transcode",
       maxTranscodes: 2,
+      pauseReleaseMinutes: 15,
       throttleSeconds: 0,
       remoteMaxBitrateKbps: 8000,
       remoteUploadBudgetKbps: remoteBudgetDemo ? 40_000 : 0,

@@ -353,3 +353,34 @@ func TestGraphicsSystemCommands(t *testing.T) {
 		t.Fatalf("popup off/still off: visible=%v still=%v", e.menu.visible, e.still)
 	}
 }
+
+func TestVMRegisterAddressingAndConditionalSkip(t *testing.T) {
+	index, err := ParseIndex(fixtureIndex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects, err := ParseMovieObjects(fixtureObjects([]byte{0, 0},
+		[][12]byte{
+			rawCommand(0x51c00001, 0x8004c003, 0x80028001), // audio 4, subtitle 3 on, IG 2, angle 1
+			rawCommand(0x51c00006, 0xc0840003, 0x80050000), // secondary video 3 size 4, audio 5
+			rawCommand(0x50000001, 4095, 0x80000000),       // copy PSR0 to GPR4095
+			rawCommand(0x48400200, 4095, 3),                // false equality skips jump
+			rawCommand(jumpObject, 1, 0),
+			rawCommand(playList, 7, 0),
+		},
+		[][12]byte{rawCommand(playList, 8, 0)},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := NewVM(index, objects)
+	if err := vm.Start(t.Context(), FirstPlayTitle); err != nil {
+		t.Fatal(err)
+	}
+	play, ok := vm.Playback()
+	if !ok || play.Playlist != 7 || vm.GPR[4095] != 2 ||
+		vm.PSR[psrAudio] != 4 || vm.PSR[psrPG]&0xfff != 3 || vm.PSR[psrAngle] != 1 ||
+		vm.PSR[psrSecond] != 0x84000305 {
+		t.Fatalf("play=%+v GPR4095=%d PSR=%#x", play, vm.GPR[4095], vm.PSR[:15])
+	}
+}

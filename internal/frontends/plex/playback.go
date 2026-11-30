@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/plexparts"
 	"io"
 	"math"
 	"net/http"
@@ -17,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	parts "github.com/braedonsaunders/ether/internal/frontend/kit/plexparts"
 
 	"github.com/go-chi/chi/v5"
 

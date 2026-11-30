@@ -2,12 +2,13 @@ package plex
 
 import (
 	"encoding/json"
-	"github.com/braedonsaunders/ether/internal/frontend"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/frontend"
 
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )

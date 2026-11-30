@@ -1,12 +1,13 @@
 package plex
 
 import (
-	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
-	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 
 	"github.com/go-chi/chi/v5"
 )

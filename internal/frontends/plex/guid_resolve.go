@@ -3,8 +3,6 @@ package plex
 import (
 	"context"
 	"time"
-
-	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 // maxGUIDResolves bounds the plex.tv identities queued for background

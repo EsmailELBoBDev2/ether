@@ -97,9 +97,10 @@ func (run launcher) start(ctx context.Context, stderr io.Writer) (_ *os.File, _ 
 		return nil, nil, nil, err
 	}
 	started := false
+	var desktop *sandboxDesktop
 	defer func() {
 		if !started {
-			result = errors.Join(result, profile.close())
+			result = errors.Join(result, profile.close(), desktop.close())
 		}
 	}()
 	if err := profile.grant(run.bundle, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_EXECUTE); err != nil {
@@ -114,6 +115,10 @@ func (run launcher) start(ctx context.Context, stderr io.Writer) (_ *os.File, _ 
 		return nil, nil, nil, fmt.Errorf("BD-J temp integrity label: %w", err)
 	}
 	if err := profile.grant(run.temp, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE|windows.FILE_GENERIC_EXECUTE|windows.DELETE); err != nil {
+		return nil, nil, nil, err
+	}
+	desktop, err = newSandboxDesktop(profile)
+	if err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -139,7 +144,7 @@ func (run launcher) start(ctx context.Context, stderr io.Writer) (_ *os.File, _ 
 	if err := ctx.Err(); err != nil {
 		return nil, nil, nil, err
 	}
-	proc, err := run.createProcess(profile.sid, job, &stdio.child)
+	proc, err := run.createProcess(profile.sid, desktop.name, job, &stdio.child)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -168,7 +173,7 @@ func (run launcher) start(ctx context.Context, stderr io.Writer) (_ *os.File, _ 
 			err = errors.Join(ctx.Err(), <-waiting)
 		}
 		windows.CloseHandle(proc)
-		exited <- errors.Join(err, profile.close())
+		exited <- errors.Join(err, profile.close(), desktop.close())
 	}()
 	wait := func() error {
 		err := <-exited
@@ -182,7 +187,7 @@ func (run launcher) start(ctx context.Context, stderr io.Writer) (_ *os.File, _ 
 	return stdio.parent[0], stdio.parent[1], wait, nil
 }
 
-func (run launcher) createProcess(sid *windows.SID, job windows.Handle, handles *[3]windows.Handle) (windows.Handle, error) {
+func (run launcher) createProcess(sid *windows.SID, desktop *uint16, job windows.Handle, handles *[3]windows.Handle) (windows.Handle, error) {
 	attrs, err := windows.NewProcThreadAttributeList(2)
 	if err != nil {
 		return 0, err
@@ -235,6 +240,7 @@ func (run launcher) createProcess(sid *windows.SID, job windows.Handle, handles 
 	info := windows.StartupInfoEx{ProcThreadAttributeList: attrs.List()}
 	info.Cb = uint32(unsafe.Sizeof(info))
 	info.Flags = windows.STARTF_USESTDHANDLES
+	info.Desktop = desktop
 	info.StdInput, info.StdOutput, info.StdErr = handles[0], handles[1], handles[2]
 	var proc windows.ProcessInformation
 	flags := uint32(windows.CREATE_SUSPENDED | windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_NO_WINDOW)

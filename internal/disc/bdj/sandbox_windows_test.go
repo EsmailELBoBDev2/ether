@@ -82,21 +82,36 @@ func TestWindowsSandbox(t *testing.T) {
 	if !strings.Contains(string(output), "sandbox checks passed") {
 		t.Fatalf("sandbox child missed expected checks: %s", output)
 	}
+	var sessionSID, stationName string
 	for _, line := range strings.Split(string(output), "\n") {
-		if sid, ok := strings.CutPrefix(line, "sandbox SID "); ok {
-			for _, path := range []string{bundle, disc, temp, filepath.Join(bundle, "read.txt"), filepath.Join(disc, "read.txt")} {
-				sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if strings.Contains(sd.String(), sid) {
-					t.Errorf("session SID remained on %s", path)
-				}
-			}
-			return
+		if value, ok := strings.CutPrefix(line, "sandbox SID "); ok {
+			sessionSID = value
+		}
+		if value, ok := strings.CutPrefix(line, "sandbox desktop "); ok {
+			stationName = strings.TrimSuffix(value, `\Default`)
 		}
 	}
-	t.Fatal("sandbox child omitted its SID")
+	if sessionSID == "" || stationName == "" {
+		t.Fatalf("sandbox child omitted its SID or desktop: %s", output)
+	}
+	for _, path := range []string{bundle, disc, temp, filepath.Join(bundle, "read.txt"), filepath.Join(disc, "read.txt")} {
+		sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(sd.String(), sessionSID) {
+			t.Errorf("session SID remained on %s", path)
+		}
+	}
+	name, err := windows.UTF16PtrFromString(stationName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	openWindowStation := user32.NewProc("OpenWindowStationW")
+	if station, _, _ := openWindowStation.Call(uintptr(unsafe.Pointer(name)), 0, winStaAllAccess); station != 0 {
+		closeWindowStation.Call(station)
+		t.Errorf("private window station %s remained after child exit", stationName)
+	}
 }
 
 func TestWindowsSandboxChild(t *testing.T) {
@@ -116,6 +131,27 @@ func TestWindowsSandboxChild(t *testing.T) {
 		t.Fatalf("expected AppContainer token: %v", err)
 	}
 	fmt.Printf("sandbox SID %s\n", sid)
+	station, _, callErr := getProcessWindowStation.Call()
+	if station == 0 {
+		t.Fatalf("open process window station: %v", callErr)
+	}
+	stationName, err := userObjectName(windows.Handle(station))
+	if err != nil {
+		t.Fatal(err)
+	}
+	getThreadDesktop := user32.NewProc("GetThreadDesktop")
+	desktop, _, callErr := getThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
+	if desktop == 0 {
+		t.Fatalf("open thread desktop: %v", callErr)
+	}
+	desktopName, err := userObjectName(windows.Handle(desktop))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(stationName, "Ether.BDJ.") || desktopName != "Default" {
+		t.Fatalf("unexpected desktop %s\\%s", stationName, desktopName)
+	}
+	fmt.Printf("sandbox desktop %s\\%s\n", stationName, desktopName)
 	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	if err := windows.QueryInformationJobObject(0, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)), nil); err != nil {
 		t.Fatal(err)

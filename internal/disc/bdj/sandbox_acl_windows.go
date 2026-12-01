@@ -28,8 +28,10 @@ type appContainer struct {
 }
 
 type aclGrant struct {
-	path   string
-	handle windows.Handle
+	name       string
+	handle     windows.Handle
+	objectType windows.SE_OBJECT_TYPE
+	close      bool
 }
 
 func newAppContainer() (*appContainer, error) {
@@ -87,18 +89,27 @@ func (p *appContainer) grant(path string, permissions windows.ACCESS_MASK) error
 	if stat.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
 		entry.Inheritance = windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT
 	}
-	if err := p.updateACL(handle, entry); err != nil {
+	if err := p.updateACL(handle, windows.SE_FILE_OBJECT, entry); err != nil {
 		windows.CloseHandle(handle)
 		return fmt.Errorf("grant BD-J ACL on %s: %w", path, err)
 	}
-	p.grants = append(p.grants, aclGrant{path: path, handle: handle})
+	p.grants = append(p.grants, aclGrant{name: path, handle: handle, objectType: windows.SE_FILE_OBJECT, close: true})
 	return nil
 }
 
-func (p *appContainer) updateACL(handle windows.Handle, entry windows.EXPLICIT_ACCESS) error {
+func (p *appContainer) grantWindowObject(name string, handle windows.Handle, permissions windows.ACCESS_MASK) error {
+	entry := windows.EXPLICIT_ACCESS{AccessPermissions: permissions, AccessMode: windows.GRANT_ACCESS}
+	if err := p.updateACL(handle, windows.SE_WINDOW_OBJECT, entry); err != nil {
+		return fmt.Errorf("grant BD-J ACL on %s: %w", name, err)
+	}
+	p.grants = append(p.grants, aclGrant{name: name, handle: handle, objectType: windows.SE_WINDOW_OBJECT})
+	return nil
+}
+
+func (p *appContainer) updateACL(handle windows.Handle, objectType windows.SE_OBJECT_TYPE, entry windows.EXPLICIT_ACCESS) error {
 	aclMu.Lock()
 	defer aclMu.Unlock()
-	sd, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	sd, err := windows.GetSecurityInfo(handle, objectType, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return err
 	}
@@ -117,17 +128,19 @@ func (p *appContainer) updateACL(handle windows.Handle, entry windows.EXPLICIT_A
 	if err != nil {
 		return err
 	}
-	return windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, updated, nil)
+	return windows.SetSecurityInfo(handle, objectType, windows.DACL_SECURITY_INFORMATION, nil, nil, updated, nil)
 }
 
 func (p *appContainer) close() error {
 	var err error
 	for i := len(p.grants) - 1; i >= 0; i-- {
 		grant := p.grants[i]
-		if revoke := p.updateACL(grant.handle, windows.EXPLICIT_ACCESS{AccessMode: windows.REVOKE_ACCESS}); revoke != nil {
-			err = errors.Join(err, fmt.Errorf("revoke BD-J ACL on %s: %w", grant.path, revoke))
+		if revoke := p.updateACL(grant.handle, grant.objectType, windows.EXPLICIT_ACCESS{AccessMode: windows.REVOKE_ACCESS}); revoke != nil {
+			err = errors.Join(err, fmt.Errorf("revoke BD-J ACL on %s: %w", grant.name, revoke))
 		}
-		windows.CloseHandle(grant.handle)
+		if grant.close {
+			windows.CloseHandle(grant.handle)
+		}
 	}
 	result, _, _ := deleteProfile.Call(uintptr(unsafe.Pointer(p.name)))
 	if int32(result) < 0 {

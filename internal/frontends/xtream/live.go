@@ -3,7 +3,6 @@ package xtream
 import (
 	"bufio"
 	"encoding/base64"
-	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/lineup"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/xmltv"
 )
 
 func xtreamOwnerGroupRef(id string) string {
@@ -310,10 +310,6 @@ func (i *instance) epg(w http.ResponseWriter, r *http.Request, l login, action s
 	jsonResponse(w, map[string]any{"epg_listings": out})
 }
 
-type programmeXMLIcon struct {
-	Source string `xml:"src,attr"`
-}
-
 func (i *instance) xmltv(w http.ResponseWriter, r *http.Request, l login) {
 	now := i.liveNow()
 	from, until := now.Add(-6*time.Hour), now.Add(48*time.Hour)
@@ -348,10 +344,7 @@ func (i *instance) xmltv(w http.ResponseWriter, r *http.Request, l login) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	if _, err := io.WriteString(w, xml.Header); err != nil {
-		return
-	}
-	_ = writeXMLTV(w, cs, ps, iconURL)
+	_ = xmltv.WriteXtream(w, cs, ps, iconURL)
 }
 
 func (i *instance) readXMLTV(r *http.Request, l login, from, until time.Time) ([]frontend.LiveChannel, []frontend.LiveProgramme, error) {
@@ -375,56 +368,6 @@ func (i *instance) readXMLTV(r *http.Request, l login, from, until time.Time) ([
 		ps = append(ps, rows...)
 	}
 	return cs, ps, nil
-}
-
-func writeXMLTV(w io.Writer, channels []frontend.LiveChannel, programmes []frontend.LiveProgramme, iconURL func(frontend.LiveProgramme) string) error {
-	byChannel := make(map[string][]int, len(channels))
-	for j, p := range programmes {
-		if len(byChannel[p.ChannelID]) < 10000 {
-			byChannel[p.ChannelID] = append(byChannel[p.ChannelID], j)
-		}
-	}
-	e := xml.NewEncoder(w)
-	root := xml.StartElement{Name: xml.Name{Local: "tv"}}
-	if err := e.EncodeToken(root); err != nil {
-		return err
-	}
-	for _, c := range channels {
-		row := struct {
-			ID   string `xml:"id,attr"`
-			Name string `xml:"display-name"`
-		}{ID: c.ID, Name: c.Name}
-		if err := e.EncodeElement(row, xml.StartElement{Name: xml.Name{Local: "channel"}}); err != nil {
-			return err
-		}
-	}
-	for _, c := range channels {
-		for _, j := range byChannel[c.ID] {
-			p := programmes[j]
-			if !p.End.After(p.Start) {
-				continue
-			}
-			var icon *programmeXMLIcon
-			if src := iconURL(p); src != "" {
-				icon = &programmeXMLIcon{Source: src}
-			}
-			row := struct {
-				Channel string            `xml:"channel,attr"`
-				Start   string            `xml:"start,attr"`
-				Stop    string            `xml:"stop,attr"`
-				Title   string            `xml:"title"`
-				Desc    string            `xml:"desc"`
-				Icon    *programmeXMLIcon `xml:"icon,omitempty"`
-			}{Icon: icon, Channel: c.ID, Start: p.Start.UTC().Format("20060102150405 -0700"), Stop: p.End.UTC().Format("20060102150405 -0700"), Title: p.Title, Desc: p.Summary}
-			if err := e.EncodeElement(row, xml.StartElement{Name: xml.Name{Local: "programme"}}); err != nil {
-				return err
-			}
-		}
-	}
-	if err := e.EncodeToken(root.End()); err != nil {
-		return err
-	}
-	return e.Flush()
 }
 
 func (i *instance) playlist(w http.ResponseWriter, r *http.Request, l login) {

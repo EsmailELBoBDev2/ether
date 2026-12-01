@@ -825,6 +825,10 @@ func (s *Service) channelSourceEnabled(ctx context.Context, id string) bool {
 	if id == "" {
 		return true
 	}
+	if sources, ok := ctx.Value(exportSourcesKey{}).(map[string]authEntry); ok {
+		entry, exists := sources[id]
+		return exists && !entry.disabled
+	}
 	src, err := s.storedSourceByID(ctx, id)
 	return err == nil && !src.Disabled
 }

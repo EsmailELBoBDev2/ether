@@ -1724,7 +1724,11 @@ func (s *Service) PageArtworkTitles(ctx context.Context, viewer *core.Viewer, ke
 				loaded = append(loaded, title)
 			}
 		}
-		allowedList, err := s.allowTitles(ctx, v, loaded)
+		readParents := s.d.ParentTitles
+		if frontend.ExportTitlesOnly(ctx) && s.d.CachedGetMany != nil {
+			readParents = s.d.CachedGetMany
+		}
+		allowedList, err := s.allowTitlesWithParents(ctx, v, loaded, readParents)
 		if err != nil {
 			return nil, err
 		}

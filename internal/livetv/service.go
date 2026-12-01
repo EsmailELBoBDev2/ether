@@ -1576,6 +1576,12 @@ func (s *Service) allowedChannels(ctx context.Context, u *core.User, ids []strin
 }
 
 func (s *Service) filterAllowedChannels(ctx context.Context, u *core.User, pol Policy, cs []Channel) ([]Channel, error) {
+	return s.filterLineup(ctx, u, pol, cs, nil)
+}
+
+// logos, when supplied, records the full current-airing check required for
+// image grants even when the viewer has no channel rating limit.
+func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs []Channel, logos map[string]bool) ([]Channel, error) {
 	rated := u != nil && (strings.TrimSpace(u.MaxContentRating) != "" || strings.TrimSpace(pol.MaxRating) != "")
 	now := s.o.Now()
 	var guided []Channel
@@ -1583,7 +1589,7 @@ func (s *Service) filterAllowedChannels(ctx context.Context, u *core.User, pol P
 	audience := make([]bool, len(cs))
 	for i, c := range cs {
 		audience[i] = s.audienceAllowed(ctx, u, c)
-		if audience[i] && (rated || c.Kind == "virtual") {
+		if audience[i] && (rated || c.Kind == "virtual" || logos != nil) {
 			guided = append(guided, c)
 			positions = append(positions, i)
 		}
@@ -1609,12 +1615,23 @@ func (s *Service) filterAllowedChannels(ctx context.Context, u *core.User, pol P
 		if p, ok := airing[i]; ok {
 			programme = &p
 		}
-		if s.allowedProgrammeWithLookup(ctx, u, c, programme, policy.lookup(c)) {
+		lookup := policy.lookup(c)
+		if logos != nil {
+			logos[c.ID] = s.allowedProgrammeWithLookup(ctx, u, c, programme, lookup)
+			if !rated && c.Kind != "virtual" {
+				programme = nil
+			}
+		}
+		if s.allowedProgrammeWithLookup(ctx, u, c, programme, lookup) {
 			c.Health = s.sweepState(c)
 			c.StreamURL = ""
 			c.redactArchiveSource()
 			c.StreamSources = nil
-			out = append(out, s.personalChannel(ctx, c, u))
+			personal := s.personalChannel(ctx, c, u)
+			if logos != nil && personal.Name != c.Name {
+				delete(logos, c.ID)
+			}
+			out = append(out, personal)
 		}
 	}
 	return out, nil
@@ -2089,7 +2106,7 @@ func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time
 }
 
 // ExportGuide takes one lineup and policy snapshot for the full IPTV export.
-func (s *Service) ExportGuide(ctx context.Context, u *core.User, from, until time.Time) ([]Channel, []Programme, error) {
+func (s *Service) ExportGuide(ctx context.Context, u *core.User, from, until time.Time, logos map[string]bool) ([]Channel, []Programme, error) {
 	if !s.Enabled() {
 		return nil, nil, nil
 	}
@@ -2108,7 +2125,19 @@ func (s *Service) ExportGuide(ctx context.Context, u *core.User, from, until tim
 	if err != nil {
 		return nil, nil, err
 	}
-	allowed, err := s.filterAllowedChannels(ctx, u, pol, all)
+	now := s.o.Now()
+	personalFrom, personalUntil := from, until
+	if now.Before(personalFrom) {
+		personalFrom = now
+	}
+	if currentEnd := now.Add(time.Second); currentEnd.After(personalUntil) {
+		personalUntil = currentEnd
+	}
+	ctx, err = s.withExportPersonalGuide(ctx, u, all, personalFrom, personalUntil)
+	if err != nil {
+		return nil, nil, err
+	}
+	allowed, err := s.filterLineup(ctx, u, pol, all, logos)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2228,13 +2257,15 @@ func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until
 		if err := policy.preload(ctx, keys); err != nil {
 			return nil, err
 		}
-		channels := make(map[string]Channel, len(cs))
-		for _, c := range cs {
-			channels[c.ID] = c
+		channels := make(map[string]int, len(cs))
+		lookups := make([]func(context.Context, core.RatingKey) (*core.Title, error), len(cs))
+		for i, c := range cs {
+			channels[c.ID] = i
+			lookups[i] = policy.lookup(c)
 		}
 		out = slices.DeleteFunc(out, func(p Programme) bool {
-			c := channels[p.ChannelID]
-			return !s.allowedProgrammeWithLookup(ctx, u, c, &p, policy.lookup(c))
+			i := channels[p.ChannelID]
+			return !s.allowedProgrammeWithLookup(ctx, u, cs[i], &p, lookups[i])
 		})
 	}
 

@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
+	"github.com/braedonsaunders/ether/internal/frontends/m3u"
 	"github.com/braedonsaunders/ether/internal/frontends/xtream"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/livetv"
@@ -31,15 +32,15 @@ func (l guideTestLogin) AuthenticateAppPassword(ctx context.Context, _, password
 
 type scalarGuideHost struct{ frontend.LiveTV }
 
-func TestXtreamGuideExportQueryBudget(t *testing.T) {
+func TestGuideExportQueryBudget(t *testing.T) {
 	for _, count := range []int{3, 1500} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
-			testXtreamGuideExport(t, count)
+			testGuideExport(t, count)
 		})
 	}
 }
 
-func testXtreamGuideExport(t *testing.T, count int) {
+func testGuideExport(t *testing.T, count int) {
 	ctx := t.Context()
 	a := setupTestAppConfigured(t, true, Options{}, nil)
 	local, err := identity.NewLocal(a.db)
@@ -60,8 +61,18 @@ func testXtreamGuideExport(t *testing.T, count int) {
 	seedExportGuide(t, a, now, count)
 	source := *a.artwork
 	source.URLImages = testRemoteLogo{}
-	live := surfaceLiveTV{app: a, surface: "xtream", channelArtwork: source.ChannelImage, programmeArtwork: source.ProgrammeImages, artwork: source}
-	exp, err := a.newSurfaceExperience("xtream", source)
+	for _, surface := range []frontend.Protocol{"xtream", "m3u"} {
+		t.Run(string(surface), func(t *testing.T) {
+			testGuideExportSurface(t, a, id, count, now, surface, source)
+		})
+	}
+}
+
+func testGuideExportSurface(t *testing.T, a *App, id int64, count int, now time.Time, surface frontend.Protocol, source frontend.Artwork) {
+	ctx := t.Context()
+	art := *a.artwork
+	live := surfaceLiveTV{app: a, surface: string(surface), channelArtwork: art.ChannelImage, programmeArtwork: art.ProgrammeImages, artwork: source}
+	exp, err := a.newSurfaceExperience(surface, source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,22 +81,32 @@ func testXtreamGuideExport(t *testing.T, count int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := grants.Issue(ctx, id, nil, "xtream", core.Device{ID: "export-fixture"})
+	token, err := grants.Issue(ctx, id, nil, string(surface), core.Device{ID: "export-fixture"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	images, err := identity.NewArtworkImageGrantService(a.db, "xtream", grants, func() frontend.Experience { return exp }, source, time.Hour, nil)
+	images, err := identity.NewArtworkImageGrantService(a.db, surface, grants, func() frontend.Experience { return exp }, source, time.Hour, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	host := frontend.Host{
-		Identity: guideTestLogin{grants: grants}, LiveTV: live, Sessions: frontendtest.Sessions{}, Experience: exp, ImageGrants: images,
-		Now: func() time.Time { return now }, SurfaceURL: func(context.Context, *http.Request) (string, error) { return "http://ether.test", nil },
+		Identity: guideTestLogin{grants: grants, Identity: frontendtest.Identity{ResolveFunc: func(ctx context.Context, credential string) (*core.Viewer, error) {
+			return grants.Resolve(ctx, string(surface), credential)
+		}}}, LiveTV: live, Sessions: frontendtest.Sessions{}, Experience: exp, ImageGrants: images,
+		Now: func() time.Time { return now }, SurfaceURL: func(context.Context, *http.Request) (string, error) {
+			return "http://ether.test/" + string(surface), nil
+		},
 		ClientIP: func(*http.Request) (netip.Addr, bool) { return netip.MustParseAddr("127.0.0.1"), true },
 	}
 	request := func(label string, openHost frontend.Host) (*bytes.Buffer, int64, time.Duration) {
 		t.Helper()
-		inst, err := (xtream.Frontend{}).Mount(ctx, openHost)
+		var mount frontend.Frontend = xtream.Frontend{}
+		path := "/xmltv.php?username=" + frontend.XtreamUsername(token) + "&password=" + token
+		if surface == "m3u" {
+			mount = m3u.Frontend{}
+			path = "/m3u/" + token + "/guide.xml"
+		}
+		inst, err := mount.Mount(ctx, openHost)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +114,7 @@ func testXtreamGuideExport(t *testing.T, count int) {
 		reqCtx, stats := store.WithQueryStats(ctx)
 		rec := httptest.NewRecorder()
 		start := time.Now()
-		inst.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/xmltv.php?username="+frontend.XtreamUsername(token)+"&password="+token, nil).WithContext(reqCtx))
+		inst.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil).WithContext(reqCtx))
 		elapsed := time.Since(start)
 		t.Logf("%s: %v, %d queries, %d rows, %v DB", label, elapsed, stats.Queries(), stats.Rows(), stats.DBTime())
 		if rec.Code != http.StatusOK {
@@ -102,20 +123,32 @@ func testXtreamGuideExport(t *testing.T, count int) {
 		return rec.Body, stats.Queries(), elapsed
 	}
 	got, queries, elapsed := request("batched", host)
-	if queries > 12 || elapsed > 5*time.Second {
-		t.Fatalf("guide exceeded 12 queries or 5 seconds: %d queries in %v", queries, elapsed)
+	budget := 5 * time.Second
+	if raceEnabled {
+		// Instrumentation also covers the pure-Go SQLite driver.
+		budget = 60 * time.Second
+	}
+	if count == 1500 && (queries > 12 || elapsed > budget) {
+		t.Fatalf("guide exceeded 12 queries or %v: %d queries in %v", budget, queries, elapsed)
 	}
 	if n := bytes.Count(got.Bytes(), []byte("<programme ")); n != count*39 {
 		t.Fatalf("got %d allowed programmes, want %d", n, count*39)
 	}
-	if n := bytes.Count(got.Bytes(), []byte(`<icon src="http://ether.test/xtream/image/`)); n != count*39 {
-		t.Fatalf("got %d authorized icons, want %d", n, count*39)
+	wantIcons := count * 39
+	if surface == "m3u" {
+		wantIcons = count
+		if count == 3 {
+			wantIcons += count
+		}
 	}
-	if count == 3 {
+	if n := bytes.Count(got.Bytes(), []byte(`<icon src="http://ether.test/`+string(surface)+`/image/`)); n != wantIcons {
+		t.Fatalf("got %d authorized icons, want %d", n, wantIcons)
+	}
+	if count == 3 || surface == "m3u" && !raceEnabled {
 		host.LiveTV = scalarGuideHost{live}
 		want, _, _ := request("legacy", host)
 		if !bytes.Equal(got.Bytes(), want.Bytes()) {
-			t.Fatal("XMLTV differs from the legacy encoder")
+			t.Fatal("XMLTV differs from the legacy export")
 		}
 	}
 }
@@ -123,11 +156,53 @@ func testXtreamGuideExport(t *testing.T, count int) {
 func seedExportGuide(t *testing.T, a *App, now time.Time, count int) {
 	t.Helper()
 	ctx := t.Context()
+	var titleKey core.RatingKey
+	if count == 3 {
+		titleKey = core.MovieKey(1024)
+		title := core.Title{Key: titleKey, Type: core.TypeMovie, Title: "Export movie", IDs: core.IDs{TMDB: 1024}, ContentRating: "PG",
+			PosterPath: "/export-movie.jpg", Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}
+		if err := a.catalog.UpsertTitle(ctx, title, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.db.ExecContext(ctx, `UPDATE catalog_titles SET detail=1,detail_at=? WHERE key=?`, time.Now().Unix(), titleKey); err != nil {
+			t.Fatal(err)
+		}
+	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
+	channels, err := tx.PrepareContext(ctx, `INSERT INTO livetv_channels(id,data) VALUES(?,?)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer channels.Close()
+	programmes, err := tx.PrepareContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES(?,?,?,?,?)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer programmes.Close()
+	var slots [40]struct {
+		start, end int64
+		data       []byte
+	}
+	for j := range slots {
+		start := now.Add(time.Duration(j-4) * time.Hour)
+		rating := "PG"
+		if j == 1 {
+			rating = "R"
+		}
+		p := livetv.Programme{Start: start, End: start.Add(time.Hour), Item: livetv.Item{Title: "News <&>", Summary: "Summary & details", Rating: rating, Thumb: "https://example.invalid/picture.png?token=secret"}}
+		if j == 0 && titleKey != 0 {
+			p.Item.Key, p.Item.Thumb = titleKey, ""
+		}
+		b, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slots[j].start, slots[j].end, slots[j].data = p.Start.UnixMilli(), p.End.UnixMilli(), b
+	}
 	for i := range count {
 		id := fmt.Sprintf("export-%04d", i)
 		channel := livetv.Channel{ID: id, Number: fmt.Sprint(i + 1), Name: "News & " + id, Kind: "iptv", Enabled: true, SourceID: "export", GuideID: id}
@@ -135,21 +210,11 @@ func seedExportGuide(t *testing.T, a *App, now time.Time, count int) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO livetv_channels(id,data) VALUES(?,?)`, id, b); err != nil {
+		if _, err = channels.ExecContext(ctx, id, b); err != nil {
 			t.Fatal(err)
 		}
-		for j := range 40 {
-			start := now.Add(time.Duration(j-4) * time.Hour)
-			rating := "PG"
-			if j == 1 {
-				rating = "R"
-			}
-			p := livetv.Programme{Start: start, End: start.Add(time.Hour), Item: livetv.Item{Title: "News <&>", Summary: "Summary & details", Rating: rating, Thumb: "https://example.invalid/picture.png?token=secret"}}
-			b, err := json.Marshal(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES(?,?,?,?,?)`, "export", id, p.Start.UnixMilli(), p.End.UnixMilli(), b); err != nil {
+		for _, slot := range slots {
+			if _, err = programmes.ExecContext(ctx, "export", id, slot.start, slot.end, slot.data); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -309,7 +309,14 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 			}
 		}
 		scores := append([]frontend.RatingScore(nil), ratings[t.Key]...)
-		if t.VoteCount > 0 && t.Rating >= 0 && t.Rating <= 10 && !math.IsNaN(t.Rating) {
+		hasTMDB := false
+		for _, score := range scores {
+			if score.Source == "tmdb" {
+				hasTMDB = true
+				break
+			}
+		}
+		if !hasTMDB && t.VoteCount > 0 && t.Rating >= 0 && t.Rating <= 10 && !math.IsNaN(t.Rating) {
 			scores = append(scores, frontend.RatingScore{Source: "tmdb", Kind: "audience", Value: t.Rating, Scale: 10, Votes: int64(t.VoteCount)})
 		}
 		if len(scores) > 0 {

@@ -39,13 +39,26 @@ func (s *Service) SupportTraces(ctx context.Context, from, until time.Time, user
 		return userID != 0 && tr.UserID == userID
 	}
 	type traceID struct {
-		at  int64
-		key core.RatingKey
+		at         int64
+		key        core.RatingKey
+		clientID   string
+		winner     string
+		err        string
+		queries    int
+		candidates int
 	}
 	seen := map[traceID]bool{}
 	var out []Trace
 	add := func(tr Trace) {
-		id := traceID{tr.At.UnixNano(), tr.TitleKey}
+		id := traceID{
+			at:         tr.At.UnixNano(),
+			key:        tr.TitleKey,
+			clientID:   tr.ClientID,
+			winner:     tr.Winner,
+			err:        tr.Err,
+			queries:    len(tr.Queries),
+			candidates: len(tr.Candidates),
+		}
 		if seen[id] || !mine(tr) {
 			return
 		}

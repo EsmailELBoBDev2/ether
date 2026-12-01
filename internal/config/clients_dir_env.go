@@ -63,6 +63,18 @@ func dirWritable(dir string) bool {
 			return false
 		}
 	} else if errors.Is(err, os.ErrNotExist) {
+		for cur, parent := dir, filepath.Dir(dir); parent != "" && parent != cur; cur, parent = parent, filepath.Dir(parent) {
+			pfi, perr := os.Stat(parent)
+			if perr == nil {
+				if !pfi.IsDir() || pfi.Mode().Perm()&0o222 == 0 {
+					return false
+				}
+				break
+			}
+			if !errors.Is(perr, os.ErrNotExist) {
+				return false
+			}
+		}
 		if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
 			return false
 		}

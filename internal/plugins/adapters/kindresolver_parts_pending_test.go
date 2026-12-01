@@ -518,6 +518,10 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 	// and must NOT save a 60s negative cache row.
 	mode.Store(1)
 	deviceCtx := core.WithSearchClient(ctx, "music-device")
+	afterDeadline := time.Now()
+	for !time.Now().After(afterDeadline) {
+		time.Sleep(time.Millisecond)
+	}
 	from := time.Now()
 	_, err = kr.OpenKind(deviceCtx, viewer, pendingItem.Key, nil)
 	if !errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrNotAvailable) {

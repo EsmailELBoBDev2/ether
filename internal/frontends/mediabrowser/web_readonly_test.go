@@ -88,7 +88,7 @@ func TestDataDirPrefersCacheDirOverExternalClientsDir(t *testing.T) {
 			ClientsDir: filepath.Join("/opt", "shared-clients"),
 		},
 	}
-	if got := inst.dataDir(); got != "/config" {
-		t.Fatalf("dataDir() = %q, want /config", got)
+	if got, want := inst.dataDir(), filepath.Clean("/config"); got != want {
+		t.Fatalf("dataDir() = %q, want %q", got, want)
 	}
 }

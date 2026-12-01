@@ -15,32 +15,28 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 cd "$work"
 
-while read -r sum url; do
-  file=${url##*/}
-  if [ -n "${BDJ_INPUT_DIR:-}" ] && [ -f "$BDJ_INPUT_DIR/$file" ]; then
-    cp "$BDJ_INPUT_DIR/$file" "$file"
-  else
-    curl -fsSL --retry 3 "$url" -o "$file"
-  fi
-  printf '%s  %s\n' "$sum" "$file" | sha256sum -c -
-done < "$here/build-inputs.sha256"
+# Prove the build JDK and Windows jmods are from the same pinned release.
+# The JRE recipe fetches and verifies Ant separately.
+. "$here/fetch-input.sh"
+for input in libbluray-1.3.4.tar.bz2 freetype-2.14.2.tar.xz dejavu-fonts-ttf-2.37.tar.bz2 \
+  llvm-mingw-*-ucrt-ubuntu-22.04-x86_64.tar.xz \
+  OpenJDK17U-jdk_x64_linux_hotspot_*.tar.gz OpenJDK17U-jdk_x64_windows_hotspot_*.zip; do
+  file=$(awk -F/ '{ print $NF }' "$here/build-inputs.sha256" | while read -r name; do
+    case "$name" in $input) printf '%s\n' "$name" ;; esac
+  done)
+  fetch_bdj_input "$file" "$work/$file"
+done
 
-mkdir linux-jdk windows-jdk bin stage
+mkdir linux-jdk windows-jdk stage
 tar xf OpenJDK17U-jdk_x64_linux_hotspot_*.tar.gz -C linux-jdk --strip-components=1
 unzip -q OpenJDK17U-jdk_x64_windows_hotspot_*.zip -d windows-jdk
 tar xf llvm-mingw-*.tar.xz
 export JAVA_HOME="$work/linux-jdk"
 export BDJ_WINDOWS_JDK="$(echo "$work"/windows-jdk/*)"
-export BDJ_ANT_HOME="$work"
-export PATH="$work/bin:$JAVA_HOME/bin:$(echo "$work"/llvm-mingw-*/bin):$PATH"
+export PATH="$(echo "$work"/llvm-mingw-*/bin):$PATH"
 host=x86_64-w64-mingw32
 export CC="$host-gcc" AR="$host-ar" RANLIB="$host-ranlib" STRIP="$host-strip" WINDRES="$host-windres"
 
-cat > bin/ant <<'ANT'
-#!/bin/sh
-exec "$JAVA_HOME/bin/java" -cp "$BDJ_ANT_HOME/ant-1.10.15.jar:$BDJ_ANT_HOME/ant-launcher-1.10.15.jar" org.apache.tools.ant.launch.Launcher "$@"
-ANT
-chmod +x bin/ant
 tar xf freetype-2.14.2.tar.xz
 tar xf dejavu-fonts-ttf-2.37.tar.bz2
 (
@@ -86,7 +82,7 @@ cp "$here/NOTICE" "$here/build-inputs.sha256" "$stage/"
 cp "$here/../../LICENSE" "$stage/licenses/Ether-GPL-3.0.txt"
 cp "$work/libbluray-1.3.4.tar.bz2" "$work/freetype-2.14.2.tar.xz" "$here"/prepare*.py \
   "$here"/host.c "$here"/host-windows.rc "$here"/host-windows.manifest \
-  "$here"/build-windows*.sh "$stage/source/"
+  "$here"/build-windows*.sh "$here"/fetch-input.sh "$here"/jre-windows.sh "$stage/source/"
 
 sh "$here/build-windows-jre.sh" "$stage"
 for member in jre/bin/java.exe jre/bin/server/jvm.dll \

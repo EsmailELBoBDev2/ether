@@ -167,9 +167,7 @@ export function PinnedTab() {
                 <span className="block">
                   <PinStatusBadge pin={p} />
                   {p.lastReason ? (
-                    <span className="mt-1 block text-xs text-fg-muted">
-                      {p.lastReason}
-                    </span>
+                    <span className="mt-1 block text-xs text-fg-muted">{p.lastReason}</span>
                   ) : null}
                   {p.lastStatus ? (
                     <span className="block text-[11px] text-fg-subtle">

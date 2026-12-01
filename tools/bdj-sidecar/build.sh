@@ -89,6 +89,13 @@ fi
 # The patched BD toolkit renders offscreen. Do not set java.awt.headless=true.
 "$JAVA_HOME/bin/jlink" --add-modules java.desktop,java.rmi,jdk.charsets \
   --strip-debug --no-man-pages --no-header-files --compress=2 --output "$stage/jre"
+# jlink links per-module legal notices to java.base on Linux. Bundles must hold
+# regular files only (the installer refuses links), so replace each link with a copy.
+find "$stage/jre" -type l | while IFS= read -r link; do
+  target=$(cd "$(dirname "$link")" && cd "$(dirname "$(readlink "$link")")" && pwd)/$(basename "$(readlink "$link")")
+  case "$target" in "$stage"/*) ;; *) echo "BD-J bundle link escapes the bundle: $link" >&2; exit 1 ;; esac
+  rm "$link" && cp "$target" "$link"
+done
 cp "$JAVA_HOME/release" "$stage/licenses/OpenJDK-release"
 # Ship the exact libbluray source and the recipe for the distributed modifications.
 mkdir -p "$stage/source"

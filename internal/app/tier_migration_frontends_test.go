@@ -154,11 +154,12 @@ func TestTierMigratedKeysOpenOnEveryFrontend(t *testing.T) {
 		"emby":     {http.MethodGet, "/emby/Users/" + userGUID + "/Items/" + ids.RatingKeyGUID(keys["emby"]), "", em},
 		"silo":     {http.MethodGet, "/silo/api/v2/catalog/items/" + ids.RatingKeyGUID(keys["silo"]), "", silo},
 		"stremio":  {http.MethodGet, fmt.Sprintf("/stremio/%s/meta/movie/tmdb:%d.json", tokens["stremio"], keys["stremio"].TMDB()), "", nil},
-		"xtream":   {http.MethodGet, fmt.Sprintf("/xtream/player_api.php?username=%s&password=%s&action=get_vod_info&vod_id=%d", frontend.XtreamUsername(tokens["xtream"]), tokens["xtream"], xtreamID), "", nil},
+		"xtream":   {http.MethodGet, fmt.Sprintf("/xtream/movie/%s/%s/%d.m3u8", frontend.XtreamUsername(tokens["xtream"]), tokens["xtream"], xtreamID), "", nil},
 		"dlna":     {http.MethodPost, "/dlna/ContentDirectory/control", soap(keys["dlna"]), map[string]string{"SOAPACTION": `"urn:schemas-upnp-org:service:ContentDirectory:1#Browse"`, "Content-Type": "text/xml"}},
 		"console":  {http.MethodPost, "/ether/api/catalog/title/" + keys["console"].String(), "", plexHeader},
 	}
 	client := server.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	for _, s := range surfaces {
 		t.Run(s, func(t *testing.T) {
 			o := opens[s]
@@ -186,12 +187,20 @@ func TestTierMigratedKeysOpenOnEveryFrontend(t *testing.T) {
 				body, _ = io.ReadAll(res.Body)
 				res.Body.Close()
 				code = res.StatusCode
-				if code == http.StatusOK {
+				wantCode := http.StatusOK
+				if s == "xtream" {
+					wantCode = http.StatusTemporaryRedirect
+				}
+				if code == wantCode {
 					break
 				}
 				time.Sleep(500 * time.Millisecond)
 			}
-			if code != http.StatusOK {
+			wantCode := http.StatusOK
+			if s == "xtream" {
+				wantCode = http.StatusTemporaryRedirect
+			}
+			if code != wantCode {
 				t.Fatalf("open %s %s: %d %.300s", o.method, o.path, code, body)
 			}
 			deadline := time.Now().Add(5 * time.Second)

@@ -230,8 +230,7 @@ func (i *instance) base(r *http.Request) string {
 	// Shared-listener hosts can return the reachable origin instead of the
 	// frontend prefix. All media and artwork routes belong under /xtream.
 	u.Path = strings.TrimRight(u.Path, "/")
-	_, mounted := frontend.MountPrefix(r.Context(), "xtream")
-	if !mounted && !strings.HasSuffix(u.Path, "/xtream") {
+	if _, mounted := frontend.MountPrefix(r.Context(), "xtream"); !mounted && !strings.HasSuffix(u.Path, "/xtream") {
 		u.Path += "/xtream"
 	}
 	u.RawPath = ""

@@ -60,12 +60,29 @@ func testHost(t *testing.T) (frontend.Host, *appIdentity) {
 }
 func mount(t *testing.T, h frontend.Host) http.Handler {
 	t.Helper()
+	return mountInstance(t, h).Handler()
+}
+
+func mountInstance(t *testing.T, h frontend.Host) *instance {
+	t.Helper()
 	i, err := (Frontend{}).Mount(context.Background(), h)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = i.Close(context.Background()) })
-	return i.Handler()
+	return i.(*instance)
+}
+
+// The wire API no longer exposes VOD listings. These tests exercise their
+// internal encoders directly to retain pagination and visibility coverage.
+func catalogueRequest(t *testing.T, i *instance, w http.ResponseWriter, path string) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "/xtream"+path, nil)
+	l, err := i.authenticate(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i.catalog(w, r, l, r.URL.Query().Get("action"))
 }
 func request(h http.Handler, path string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
@@ -226,20 +243,22 @@ func TestCatalogueUsesNeutralPagesAndCompactIDs(t *testing.T) {
 		}
 		return frontend.ItemDetail{Title: movie}, nil
 	}}
-	h := mount(t, host)
-	w := request(h, "/player_api.php?"+authQuery()+"&action=get_vod_streams&category_id=1")
+	i := mountInstance(t, host)
+	w := httptest.NewRecorder()
+	catalogueRequest(t, i, w, "/player_api.php?"+authQuery()+"&action=get_vod_streams&category_id=1")
 	if w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
 	var rows []map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("movie export: %s: %v", w.Body, err)
 	}
 	id := rows[0]["stream_id"].(float64)
 	if id <= 0 || id > 2147483647 || calls != 1 {
 		t.Fatalf("id=%v calls=%d", id, calls)
 	}
-	w = request(h, fmt.Sprintf("/player_api.php?%s&action=get_vod_info&vod_id=%.0f", authQuery(), id))
+	w = httptest.NewRecorder()
+	catalogueRequest(t, i, w, fmt.Sprintf("/player_api.php?%s&action=get_vod_info&vod_id=%.0f", authQuery(), id))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"duration_secs":5400`) {
 		t.Fatal(w.Body.String())
 	}
@@ -297,10 +316,10 @@ func TestLargeCatalogueExport(t *testing.T) {
 		return core.Page{}, nil
 	}
 	host.Experience = s
-	h := mount(t, host)
+	i := mountInstance(t, host)
 	w := &discardResponse{h: make(http.Header)}
 	start := time.Now()
-	h.ServeHTTP(w, httptest.NewRequest("GET", "/xtream/player_api.php?"+authQuery()+"&action=get_vod_streams&category_id=1", nil))
+	catalogueRequest(t, i, w, "/player_api.php?"+authQuery()+"&action=get_vod_streams&category_id=1")
 	elapsed := time.Since(start)
 	if s.calls != 401 || w.bytes < 1000000 {
 		t.Fatalf("calls=%d bytes=%d", s.calls, w.bytes)
@@ -402,8 +421,9 @@ func TestXtreamSeriesSeasonsAndEpisodeIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := mount(t, host)
-	w := request(h, fmt.Sprintf("/player_api.php?%s&action=get_series_info&series_id=%d", authQuery(), id))
+	i := mountInstance(t, host)
+	w := httptest.NewRecorder()
+	catalogueRequest(t, i, w, fmt.Sprintf("/player_api.php?%s&action=get_series_info&series_id=%d", authQuery(), id))
 	if w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
@@ -454,7 +474,7 @@ func TestXtreamCatalogueFailureResponses(t *testing.T) {
 				}
 				return core.Page{Items: []core.Title{{Key: core.MovieKey(1), Type: core.TypeMovie, Title: "First"}}, Total: 2}, nil
 			}}
-			h := mount(t, host)
+			i := mountInstance(t, host)
 			w := httptest.NewRecorder()
 			aborted := false
 			func() {
@@ -466,7 +486,7 @@ func TestXtreamCatalogueFailureResponses(t *testing.T) {
 						aborted = true
 					}
 				}()
-				h.ServeHTTP(w, httptest.NewRequest("GET", "/xtream/player_api.php?"+authQuery()+"&action=get_vod_streams", nil))
+				catalogueRequest(t, i, w, "/player_api.php?"+authQuery()+"&action=get_vod_streams")
 			}()
 			if late {
 				if !aborted || json.Valid(w.Body.Bytes()) {

@@ -66,7 +66,11 @@ func TestPlaylistIssuesOnlyScopedChannelMediaURLs(t *testing.T) {
 	}
 
 	w := request(http.MethodGet, "/m3u/grant/playlist.m3u")
-	if w.Code != 200 || issuer.issued != 1 || !strings.Contains(w.Body.String(), "https://ether.example/m3u/sessions/lineup/opaque/YWxsb3dlZA/live/index.m3u8") || strings.Contains(w.Body.String(), "grant") {
+	header, channels, _ := strings.Cut(w.Body.String(), "\n")
+	if w.Code != 200 || issuer.issued != 1 ||
+		!strings.Contains(header, `url-tvg="https://ether.example/m3u/grant/guide.xml"`) ||
+		!strings.Contains(channels, "https://ether.example/m3u/sessions/lineup/opaque/YWxsb3dlZA/live/index.m3u8") ||
+		strings.Contains(channels, "grant") {
 		t.Fatalf("playlist %d %q issued=%d", w.Code, w.Body, issuer.issued)
 	}
 	if w = request(http.MethodGet, "/m3u/grant/channel?id=allowed"); w.Code != 404 {

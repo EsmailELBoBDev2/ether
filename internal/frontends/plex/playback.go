@@ -721,6 +721,28 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	if vb, err := strconv.Atoi(q.Get("videoBitrate")); err == nil && vb > 0 && (p.opts.MaxBitrateKbps == 0 || vb < p.opts.MaxBitrateKbps) {
 		p.opts.MaxBitrateKbps = vb
 	}
+	// Native media loaders may omit quality fields on start after the app
+	// negotiated them on /decision. Continue that bound decision unless this
+	// request explicitly replaces the bitrate or resolution. Otherwise a WAN
+	// quality choice can silently become an uncapped video copy between
+	// /decision and start.mpd (notably Plex for Samsung).
+	if hasEntry {
+		prior := entry.requested
+		if !q.Has("maxVideoBitrate") && !q.Has("videoBitrate") && prior.opts.MaxBitrateKbps > 0 &&
+			(p.opts.MaxBitrateKbps == 0 || prior.opts.MaxBitrateKbps < p.opts.MaxBitrateKbps) {
+			p.opts.MaxBitrateKbps = prior.opts.MaxBitrateKbps
+			p.caps.MaxBitrateKbps = prior.opts.MaxBitrateKbps
+			p.caps.DefaultRemoteBitrate = prior.caps.DefaultRemoteBitrate
+		}
+		if !q.Has("videoResolution") && prior.opts.MaxHeight > 0 {
+			p.opts.MaxHeight = prior.opts.MaxHeight
+			if p.caps.MaxHeight == 0 || prior.opts.MaxHeight < p.caps.MaxHeight {
+				p.caps.MaxHeight = prior.opts.MaxHeight
+			}
+			p.caps.ExplicitMaxHeight = prior.caps.ExplicitMaxHeight
+			p.caps.MaxHeightSource = prior.caps.MaxHeightSource
+		}
+	}
 	p.subtitles = strings.ToLower(q.Get("subtitles"))
 	if p.subtitles == "burn" {
 		p.opts.BurnSubtitles = true

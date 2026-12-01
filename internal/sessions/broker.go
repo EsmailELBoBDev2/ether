@@ -921,7 +921,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		// no ExpectedSourceETag was pinned) is no longer available or changed,
 		// fall back cleanly to the next healthy candidate instead of failing
 		// replay with "not available yet: playback: source revision changed".
-		if err != nil && detail == nil && req.ExpectedSourceETag == "" && !slotSelector && (rememberedFallback || autoRelease || errors.Is(err, core.ErrSourceChanged)) {
+		// A disc open selected a concrete authored-disc offer above. Never turn
+		// a stale disc source into an ordinary video fallback: capture would then
+		// report ErrUnsupported and Vela would mislabel it feature_unavailable.
+		if err != nil && !discStart && detail == nil && req.ExpectedSourceETag == "" && !slotSelector && (rememberedFallback || autoRelease || errors.Is(err, core.ErrSourceChanged)) {
 			if fallbackPS, fallbackErr := playback.PrepareSurface(ctx, v, req.Item, req.Caps, "", false); fallbackErr == nil && fallbackPS != nil {
 				ps, err = fallbackPS, nil
 				prepareExact, rememberedFallback = false, false

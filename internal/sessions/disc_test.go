@@ -205,6 +205,42 @@ func newTestDiscBrokerWithTranscoder(t *testing.T, info core.MediaInfo, videoOff
 	return b, pb
 }
 
+func TestOpenDiscNeverFallsBackToNonDiscWhenSourceRevisionChanges(t *testing.T) {
+	active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
+	playback := &sourceChangedPlayback{fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4}}
+	broker, err := NewBroker(BrokerDeps{
+		SurfacePolicy: testSessionPolicy,
+		Events:        NewEventBus(nil, active),
+		Playback:      playback,
+		Transcoder:    fakeBrokerTranscoder{},
+		Progress:      &fakeProgress{},
+		ActiveViewer:  active,
+		CanPlay:       func(*core.Viewer, bool, time.Time) bool { return true },
+		BitrateLimit:  func(*core.Viewer) int { return 0 },
+		OnTimeline:    func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {},
+		Lookup: func(_ context.Context, _ *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
+			return &core.Title{Key: key, Type: core.TypeMovie}, nil
+		},
+		Variants: func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error) {
+			return []core.ReleaseVariant{{ID: "stale-disc", DiscFormat: "bluray"}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { broker.Close(context.Background()) })
+	_, err = broker.OpenDisc(t.Context(), t.Context(), frontend.PlanRequest{
+		Protocol: "vela", Viewer: &core.Viewer{ID: 1}, Device: core.Device{ID: "box"},
+		Item: core.MovieKey(1), Caps: testDiscClientCaps(),
+	}, "firstPlay")
+	if !errors.Is(err, core.ErrSourceChanged) {
+		t.Fatalf("OpenDisc = %v, want source revision changed", err)
+	}
+	if playback.exactCalls != 1 || playback.fallbackCalls != 0 {
+		t.Fatalf("disc open calls exact=%d fallback=%d, want 1/0", playback.exactCalls, playback.fallbackCalls)
+	}
+}
+
 func TestOpenDiscMenuBackgroundUsesSafeH264SDRFormatAndPreservesFeatureCaps(t *testing.T) {
 	uhdInfo := core.MediaInfo{
 		Container:   "mpegts",

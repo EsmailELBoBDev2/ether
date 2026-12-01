@@ -199,6 +199,14 @@ func (s *Service) Create(ctx context.Context, owner Owner, req DiscSessionReques
 		return DiscSession{}, ErrUnsupported
 	}
 	ss.engine = factory()
+	if ss.engine == nil {
+		return DiscSession{}, ErrUnsupported
+	}
+	if available, ok := ss.engine.(FeatureAvailability); ok && !available.DiscMenuAvailable() {
+		_ = ss.engine.Close()
+		ss.engine = nil
+		return DiscSession{}, ErrUnsupported
+	}
 	state, err := ss.engine.Start(op, Disc{
 		Format: b.Format, Request: req, Source: b.Source, Context: ss.ctx,
 		Notify:    func() { signal(ss.notify) },

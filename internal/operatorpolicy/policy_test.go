@@ -6,6 +6,28 @@ import (
 	"testing"
 )
 
+func TestNoPolicyFileAllowsDiscMenus(t *testing.T) {
+	old, had := os.LookupEnv(FileEnv)
+	if err := os.Unsetenv(FileEnv); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if had {
+			_ = os.Setenv(FileEnv, old)
+		} else {
+			_ = os.Unsetenv(FileEnv)
+		}
+	})
+	t.Setenv(DisableEnv, "")
+	p, _, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Allows(DiscMenus) || !p.Allows(DiscMenusJava) {
+		t.Fatal("missing policy file disabled disc menus")
+	}
+}
+
 func TestOperatorPolicyCombinesFileAndEnvironment(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "policy.json")
 	raw := `{"require":["console.require-proxy-key"],"disable":["updates"],"setup":{"presets":["torrentio"]},"debridKinds":["torbox","premiumize"]}`

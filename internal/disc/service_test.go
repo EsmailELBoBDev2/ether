@@ -20,7 +20,9 @@ type sessionTestEngine struct {
 
 type featureTestEngine struct{ available bool }
 
-func (*featureTestEngine) Start(context.Context, Disc) (DiscState, error) { return DiscState{}, nil }
+func (*featureTestEngine) Start(context.Context, Disc) (DiscState, error) {
+	return DiscState{Mode: Scene, Scene: &MenuScene{ID: "menu"}}, nil
+}
 func (*featureTestEngine) Input(context.Context, DiscInput) (DiscState, error) {
 	return DiscState{}, nil
 }
@@ -41,6 +43,30 @@ func TestDiscFeatureKeepsBuiltInMenusWhenBDJIsUnavailable(t *testing.T) {
 	javaAvailable = true
 	if feature := s.Feature(); len(feature.Formats) != 3 || feature.Formats[0] != BDJ || feature.Formats[1] != DVD || feature.Formats[2] != HDMV {
 		t.Fatalf("feature with Java runtime = %+v", feature)
+	}
+}
+
+func TestDiscFeatureAndAdmissionAgreeOnFormatAvailability(t *testing.T) {
+	javaAvailable := false
+	s := NewService(t.Context(), ServiceOptions{Factories: map[DiscFormat]Factory{
+		DVD: func() Engine { return &featureTestEngine{available: true} },
+		BDJ: func() Engine { return &featureTestEngine{available: javaAvailable} },
+	}})
+	t.Cleanup(s.Close)
+	req := DiscSessionRequest{TitleID: "movie", Start: "firstPlay", Viewport: Viewport{Width: 1920, Height: 1080}}
+	bind := func(context.Context, context.Context) (Binding, error) { return Binding{Format: BDJ}, nil }
+	if feature := s.Feature(); !slices.Equal(feature.Formats, []DiscFormat{DVD}) {
+		t.Fatalf("feature = %+v", feature)
+	}
+	if _, err := s.Create(t.Context(), Owner{Viewer: 1}, req, bind); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("unadvertised BD-J admission = %v", err)
+	}
+	javaAvailable = true
+	if feature := s.Feature(); !slices.Equal(feature.Formats, []DiscFormat{BDJ, DVD}) {
+		t.Fatalf("feature = %+v", feature)
+	}
+	if _, err := s.Create(t.Context(), Owner{Viewer: 1}, req, bind); err != nil {
+		t.Fatalf("advertised BD-J admission = %v", err)
 	}
 }
 

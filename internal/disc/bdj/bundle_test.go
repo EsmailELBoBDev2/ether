@@ -29,6 +29,20 @@ func (*closeTrackingEngine) Input(context.Context, disc.DiscInput) (disc.DiscSta
 }
 func (e *closeTrackingEngine) Close() error { e.closed = true; return nil }
 
+type bundleFeatureEngine struct{ manager *BundleManager }
+
+func (*bundleFeatureEngine) Start(context.Context, disc.Disc) (disc.DiscState, error) {
+	return disc.DiscState{}, nil
+}
+func (*bundleFeatureEngine) Input(context.Context, disc.DiscInput) (disc.DiscState, error) {
+	return disc.DiscState{}, nil
+}
+func (*bundleFeatureEngine) Close() error { return nil }
+func (e *bundleFeatureEngine) DiscMenuAvailable() bool {
+	bundle, _ := e.manager.Bundle()
+	return validBundle(bundle)
+}
+
 func testArchive(t *testing.T) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -53,6 +67,19 @@ func testArchive(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return out.Bytes()
+}
+
+func writeTestBundle(t *testing.T, dir string) {
+	t.Helper()
+	for name, data := range map[string]string{"ether-bdj-sidecar": "x", "jre/bin/java": "x", "jars/libbluray-j2se-1.3.4.jar": "x"} {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func testManager(t *testing.T, payload []byte, edit func(*Artifact), enabled *bool) (*BundleManager, func()) {
@@ -206,21 +233,41 @@ func TestBundlePolicyAndEnvironmentLocks(t *testing.T) {
 	})
 	t.Run("environment", func(t *testing.T) {
 		dir := t.TempDir()
-		for name, data := range map[string]string{"ether-bdj-sidecar": "x", "jre/bin/java": "x", "jars/libbluray-j2se-1.3.4.jar": "x"} {
-			p := filepath.Join(dir, name)
-			if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(p, []byte(data), 0755); err != nil {
-				t.Fatal(err)
-			}
-		}
+		writeTestBundle(t, dir)
 		m, err := NewBundleManager(BundleOptions{DataDir: t.TempDir(), Enabled: func() bool { return false }, PolicyAllowed: func() bool { return true }, Environment: func(k string) (string, bool) { return dir, k == "ETHER_BDJ_BUNDLE" }, Manifest: Manifest{Version: "test.1"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if s := m.Status(); !s.Locked || !s.Enabled || s.State != "installed" || s.LockReason != "host" {
 			t.Fatalf("status = %+v", s)
+		}
+	})
+	t.Run("beside executable", func(t *testing.T) {
+		host := t.TempDir()
+		dir := filepath.Join(host, "bdj")
+		writeTestBundle(t, dir)
+		m, err := NewBundleManager(BundleOptions{
+			DataDir: t.TempDir(), Enabled: func() bool { return false }, PolicyAllowed: func() bool { return true },
+			Environment: func(string) (string, bool) { return "", false },
+			Executable:  func() (string, error) { return filepath.Join(host, "ether"), nil },
+			Manifest:    Manifest{Version: "test.1"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := m.Status(); !s.Locked || !s.Enabled || s.State != "installed" || s.LockReason != "host" {
+			t.Fatalf("status = %+v", s)
+		}
+		if bundle, message := m.Bundle(); bundle != dir || message != "" {
+			t.Fatalf("runtime = %q, %q", bundle, message)
+		}
+		service := disc.NewService(t.Context(), disc.ServiceOptions{Factories: map[disc.DiscFormat]disc.Factory{
+			disc.BDJ: func() disc.Engine { return &bundleFeatureEngine{manager: m} },
+		}})
+		t.Cleanup(service.Close)
+		feature := service.Feature()
+		if !feature.Available || len(feature.Formats) != 1 || feature.Formats[0] != disc.BDJ {
+			t.Fatalf("disc feature = %+v", feature)
 		}
 	})
 }

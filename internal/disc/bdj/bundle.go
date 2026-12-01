@@ -85,7 +85,10 @@ type BundleOptions struct {
 	PolicyAllowed func() bool
 	HTTPClient    *http.Client
 	Environment   func(string) (string, bool)
-	Manifest      Manifest
+	// Executable resolves the running Ether binary. A valid bdj directory
+	// beside it is a host-managed runtime, just like ETHER_BDJ_BUNDLE.
+	Executable func() (string, error)
+	Manifest   Manifest
 }
 
 // BundleManager owns the optional downloaded runtime. Installation directories
@@ -99,6 +102,7 @@ type BundleManager struct {
 	generation uint64
 	manifest   Manifest
 	active     map[*managedEngine]struct{}
+	hostBundle string
 }
 
 func NewBundleManager(opts BundleOptions) (*BundleManager, error) {
@@ -107,6 +111,9 @@ func NewBundleManager(opts BundleOptions) (*BundleManager, error) {
 	}
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = http.DefaultClient
+	}
+	if opts.Executable == nil {
+		opts.Executable = os.Executable
 	}
 	m := opts.Manifest
 	if m.Version == "" {
@@ -166,6 +173,7 @@ func installedRuntimesSize(root string) int64 {
 func (b *BundleManager) refreshLocked() {
 	allowed := b.opts.PolicyAllowed == nil || b.opts.PolicyAllowed()
 	enabled := b.opts.Enabled != nil && b.opts.Enabled()
+	b.hostBundle = ""
 	b.status = Status{State: "off", Enabled: enabled, Platform: Platform()}
 	if !allowed {
 		b.status.Locked, b.status.LockReason, b.status.Enabled = true, "operator-policy", false
@@ -174,11 +182,21 @@ func (b *BundleManager) refreshLocked() {
 	if path, ok := b.opts.Environment("ETHER_BDJ_BUNDLE"); ok {
 		b.status.Locked, b.status.LockReason, b.status.Enabled = true, "host", true
 		if validBundle(path) {
+			b.hostBundle = path
 			b.status.State, b.status.Size = "installed", dirSize(path)
 		} else {
 			b.status.State, b.status.Error = "failed", "The runtime provided by the host is incomplete."
 		}
 		return
+	}
+	if executable, err := b.opts.Executable(); err == nil {
+		path := filepath.Join(filepath.Dir(executable), "bdj")
+		if validBundle(path) {
+			b.hostBundle = path
+			b.status.Locked, b.status.LockReason, b.status.Enabled = true, "host", true
+			b.status.State, b.status.Size = "installed", dirSize(path)
+			return
+		}
 	}
 	a, ok := b.manifest.Artifacts[Platform()]
 	if !ok {
@@ -201,8 +219,8 @@ func (b *BundleManager) Bundle() (string, string) {
 	if b.status.State != "installed" || !b.status.Enabled {
 		return "", fallbackMessage(b.status)
 	}
-	if path, ok := b.opts.Environment("ETHER_BDJ_BUNDLE"); ok {
-		return path, ""
+	if b.hostBundle != "" {
+		return b.hostBundle, ""
 	}
 	return b.versionDir(), ""
 }

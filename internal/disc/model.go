@@ -38,6 +38,10 @@ type DiscSessionRequest struct {
 	Viewport       Viewport `json:"viewport"`
 	Pointer        bool     `json:"pointer"`
 	Language       string   `json:"language,omitempty"`
+	// FormatHint lets a frontend project the selected offer onto the preparing
+	// revision. It is not accepted from the wire and the prepared binding
+	// replaces it with the detected engine format.
+	FormatHint DiscFormat `json:"-"`
 }
 
 type DiscSession struct {

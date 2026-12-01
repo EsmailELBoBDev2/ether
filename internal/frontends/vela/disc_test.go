@@ -209,7 +209,7 @@ func TestDiscSessionHTTP(t *testing.T) {
 		t.Fatalf("create blocked on source preparation for %s", elapsed)
 	}
 	var s disc.DiscSession
-	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != 200 || s.Revision != 1 || s.State.Scene == nil || s.State.Scene.Buttons == nil || w.Header().Get("Cache-Control") != "no-store" {
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != 200 || s.Revision != 1 || s.Format != disc.HDMV || s.State.Scene == nil || s.State.Scene.Buttons == nil || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("create: %d %s (%v)", w.Code, w.Body, err)
 	}
 	if replay := request("POST", root, "viewer", payload); replay.Code != 200 || replay.Body.String() != w.Body.String() {
@@ -224,7 +224,7 @@ func TestDiscSessionHTTP(t *testing.T) {
 	root += "/" + s.ID
 	w = request("GET", root+"/state?after=1", "viewer", "")
 	s = disc.DiscSession{}
-	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != 200 || s.Revision != 2 || s.State.Preparing {
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != 200 || s.Revision != 2 || s.Format != disc.DVD || s.State.Preparing {
 		t.Fatalf("ready: %d %s (%v)", w.Code, w.Body, err)
 	}
 	asset := s.State.Scene.Background.URL
@@ -355,6 +355,33 @@ func TestDiscMenusOffTitleDetailDoesNoDiscWork(t *testing.T) {
 	}
 	if got := editions.slotRequests; got != 0 {
 		t.Fatalf("disabled title detail performed %d disc candidate projections", got)
+	}
+}
+
+func TestDiscSessionFormatHintPrefersRequestedVersion(t *testing.T) {
+	item := frontend.MovieKey(902)
+	service := disc.NewService(t.Context(), disc.ServiceOptions{Factories: map[disc.DiscFormat]disc.Factory{
+		disc.DVD: dvd.NewEngine, disc.HDMV: dvd.NewEngine,
+	}})
+	t.Cleanup(service.Close)
+	handle := "11111111-1111-4111-8111-222222222222"
+	release := "release:bluray"
+	i := &instance{
+		discs:       service,
+		discSources: cachedTestDiscBackend{},
+		host: frontend.Host{
+			VersionHandles: &versionsHandlesFake{item: item, toUUID: map[string]string{release: handle}},
+			Editions: &versionsEditionsFake{slots: []frontend.ReleaseVariant{{
+				ID: release, DiscFormat: "bluray", Release: frontend.Release{ID: release, Name: "Movie.COMPLETE.BLURAY"},
+			}}},
+			Experience: frontendtest.Experience{ItemFunc: func(context.Context, frontend.ItemRequest) (frontend.ItemDetail, error) {
+				return frontend.ItemDetail{Title: frontend.Title{Key: item, Type: frontend.TypeMovie}}, nil
+			}},
+		},
+	}
+	got := i.discSessionFormatHint(t.Context(), &frontend.Viewer{ID: 1}, frontend.Device{ID: "device"}, item, handle, frontend.ClientCaps{})
+	if got != disc.HDMV {
+		t.Fatalf("requested Blu-ray hint = %q, want hdmv (cached title offer is DVD)", got)
 	}
 }
 

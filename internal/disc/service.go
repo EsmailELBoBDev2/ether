@@ -187,7 +187,7 @@ func (s *Service) Create(ctx context.Context, owner Owner, req DiscSessionReques
 	// not let the POST lifetime cancel preparation after its response is sent.
 	ss.operation = context.WithoutCancel(ctx)
 	ss.stateMu.Lock()
-	ss.value = DiscSession{ID: ss.id, TitleID: req.TitleID}
+	ss.value = DiscSession{ID: ss.id, TitleID: req.TitleID, Format: req.FormatHint}
 	ss.stateMu.Unlock()
 	still, err := preparingStill(req.Viewport)
 	if err != nil {

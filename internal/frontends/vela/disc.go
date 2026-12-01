@@ -95,6 +95,7 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 			declared.Client.MaxHeightSource = "disc viewport"
 		}
 	}
+	req.FormatHint = i.discSessionFormatHint(r.Context(), v, dev, item, req.VersionID, declared.Client)
 	s, err := i.discs.Create(r.Context(), owner, req, func(ctx, lifetime context.Context) (frontend.DiscBinding, error) {
 		intent := frontend.PlayIntent{ExactVersion: req.VersionID != "", DeclaredCaps: true,
 			Options: frontend.DecideOptions{
@@ -138,6 +139,77 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	send(w, http.StatusOK, s)
+}
+
+func (i *instance) discSessionFormatHint(ctx context.Context, viewer *frontend.Viewer, dev frontend.Device, item frontend.RatingKey, version string, caps frontend.ClientCaps) frontend.DiscFormat {
+	cache, ok := i.discSources.(interface {
+		CachedDisc(int64, frontend.RatingKey) (string, frontend.DiscFormat)
+	})
+	if viewer != nil && version != "" && i.host.VersionHandles != nil {
+		scope := frontend.VersionScope{Viewer: viewer, Device: dev, Protocol: "vela", Caps: caps}
+		var target frontend.VersionTarget
+		var err error
+		if lookup, stored := i.host.VersionHandles.(frontend.StoredVersionLookup); stored {
+			target, err = lookup.LookupStoredVersion(ctx, scope, version)
+		} else {
+			target, err = i.host.VersionHandles.Resolve(ctx, scope, version)
+		}
+		if err == nil && target.Item == item && target.Release != "" {
+			if releaseCache, cached := i.discSources.(interface {
+				CachedDiscRelease(int64, frontend.RatingKey, string) (string, frontend.DiscFormat)
+			}); cached {
+				if format, engine := releaseCache.CachedDiscRelease(viewer.ID, item, target.Release); format != "" {
+					return discEngineFormat(format, engine)
+				}
+			}
+			// A freshly issued handle can precede layout discovery. Recover its
+			// declared disc format from the same bounded slots used to issue it,
+			// rather than inheriting an unrelated cached title-level offer.
+			if slots, available := i.host.Editions.(frontend.VersionSlots); available && i.host.Experience != nil {
+				if detail, detailErr := i.host.Experience.Item(frontend.WithColdDetail(ctx, item), frontend.ItemRequest{Viewer: viewer, Device: dev, Key: item}); detailErr == nil {
+					variants, slotErr := slots.VersionSlots(ctx, frontend.ResolveRequest{Title: &detail.Title, User: viewer, Client: caps}, frontend.MaxVariants, true)
+					if slotErr == nil {
+						for _, variant := range variants {
+							if variant.Release.ID != target.Release {
+								continue
+							}
+							if meta, menu := i.discVersionMeta(viewer.ID, item, variant); menu {
+								if meta.Menus == "stream" {
+									return frontend.DiscBDJ
+								}
+								return discEngineFormat(meta.Format, "")
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if ok && viewer != nil {
+		if format, engine := cache.CachedDisc(viewer.ID, item); format != "" {
+			return discEngineFormat(format, engine)
+		}
+	}
+	// A disc session can only be created while at least one engine is exposed.
+	// Prefer the first advertised engine when a cold offer has not yet produced
+	// cached layout facts, keeping the preparing revision contract valid.
+	if i.discs != nil {
+		if formats := i.discs.Feature().Formats; len(formats) != 0 {
+			return formats[0]
+		}
+	}
+	return frontend.DiscHDMV
+}
+
+func discEngineFormat(layout string, engine frontend.DiscFormat) frontend.DiscFormat {
+	switch engine {
+	case frontend.DiscDVD, frontend.DiscHDMV, frontend.DiscBDJ:
+		return engine
+	}
+	if strings.EqualFold(layout, "dvd") {
+		return frontend.DiscDVD
+	}
+	return frontend.DiscHDMV
 }
 
 func (i *instance) bindDiscPlayback(r *http.Request, viewer *frontend.Viewer, scope string, item frontend.RatingKey, titleID string, c client, caps frontend.ClientCaps, intent frontend.PlayIntent, opened *frontend.DiscSource) {

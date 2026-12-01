@@ -605,7 +605,11 @@ func (s *playSession) updatePlaybackReleaseName() {
 	paths, _ := s.plan["paths"].([]object)
 	for _, path := range paths {
 		if path["id"] == s.plan["selectedPathId"] && s.active.releaseName != "" {
-			path["releaseName"] = s.active.releaseName
+			label, _ := s.plan["playingLabel"].(string)
+			if label == "" {
+				label, _ = formatVersionItem("", s.active.variant())["label"].(string)
+			}
+			path["releaseName"] = label
 		} else {
 			delete(path, "releaseName")
 		}

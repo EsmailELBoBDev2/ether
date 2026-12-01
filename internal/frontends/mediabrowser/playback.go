@@ -568,6 +568,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	media := plan.Media
 	media.Estimated = media.Estimated || plan.Estimated
 	source := i.mediaSourceDTO(sourceID, media)
+	if versionRequested || autoSwitchedRelease != "" {
+		source["Name"] = plannedMediaSourceName(plan)
+	}
 	if channel != "" || plan.Decision.Kind == "transcode" {
 		// These streams are produced by Ether, even when their input is remote.
 		source["IsRemote"] = false

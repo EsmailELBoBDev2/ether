@@ -568,7 +568,9 @@ const (
 )
 
 type Version struct {
-	ID, Name string
+	ID string
+	// Name is a viewer-facing description of the version’s media facts.
+	Name string
 	// Edition is the release's named cut when the catalogue recorded one.
 	Edition string
 	// AddedAt follows date added. Movies and episodes use their own release

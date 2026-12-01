@@ -900,7 +900,7 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 			continue
 		}
 		seen[rel.ID] = true
-		variant := r.kindVariantFor(src, rel, item.Title, itemDur)
+		variant := r.kindVariantFor(src, rel, itemDur)
 		if localPath != "" {
 			if info, ok := r.cachedSourceProbe(rec.PluginID, src, "", src.Size); ok {
 				variant.Info = info
@@ -980,8 +980,7 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 	return variants, nil
 }
 
-// labelLocalKindVariant uses the selected file's name and actual picture
-// dimensions instead of the plugin's release label.
+// labelLocalKindVariant updates the label from probed picture facts.
 func labelLocalKindVariant(v *core.ReleaseVariant) {
 	info := &v.Release.Info
 	if video := v.Info.Video(); video != nil && !v.Info.Estimated {
@@ -990,19 +989,13 @@ func labelLocalKindVariant(v *core.ReleaseVariant) {
 		info.DolbyVision = video.DolbyVision
 		info.HDR10 = video.ColorTransfer == "smpte2084" || video.ColorTransfer == "arib-std-b67"
 	}
-	v.Label = v.Release.Name
-	if info.Height > 0 {
-		v.Label = core.ResolutionLabel(0, info.Height)
-		if source := core.SourceLabel(info.Source); source != "" {
-			v.Label += " " + source
-		}
-	}
+	v.Label = releaseparse.VersionLabel(v.Release, v.Info.Size)
 }
 
 // kindVariantFor projects one plugin /resolve source into a ReleaseVariant
 // whose ID is the source's stable release id, carrying estimated media metadata
 // until the source is probed.
-func (r *KindResolver) kindVariantFor(src core.PlayableSource, rel core.Release, title string, itemDur time.Duration) core.ReleaseVariant {
+func (r *KindResolver) kindVariantFor(src core.PlayableSource, rel core.Release, itemDur time.Duration) core.ReleaseVariant {
 	size := rel.Size
 	if size <= 0 {
 		size = src.Size
@@ -1095,9 +1088,11 @@ func (r *KindResolver) kindVariantFor(src core.PlayableSource, rel core.Release,
 			availNote = "May need to fetch before playback"
 		}
 	}
+	labelRelease := rel
+	labelRelease.Info.AudioCodec = audioCodec
 	return core.ReleaseVariant{
 		ID:               rel.ID,
-		Label:            firstNonEmpty(src.Label, rel.Name, title),
+		Label:            releaseparse.VersionLabel(labelRelease, size),
 		Edition:          rel.Info.Edition,
 		Availability:     avail,
 		AvailabilityNote: availNote,

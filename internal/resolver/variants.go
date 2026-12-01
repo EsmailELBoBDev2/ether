@@ -540,118 +540,30 @@ func bestCompat(pool []candidate, caps core.ClientCaps, used map[string]bool) (c
 	return best, found
 }
 
-// variantLabel is the viewer-facing version name (Plex Media@title,
-// Jellyfin and Emby MediaSources[].Name, Silo and Stremio version names):
-// what the release is, with its source and group when the name says, e.g.
-// "Auto · 1080p WEB-DL · DD+ 5.1 · FLUX", "4K Dolby Vision Remux ·
-// FraMeSToR" or "Director's Cut — 1080p Blu-ray · AMIABLE".
+// variantLabel describes the edition and playback facts for a viewer.
 func variantLabel(rel core.Release, kind string) string {
-	group := strings.TrimSpace(rel.Info.Group)
-	withGroup := func(s string) string {
-		if group == "" {
-			return s
-		}
-		return s + " · " + group
-	}
+	quality := releaseparse.VersionQualityLabel(rel)
+	edition := releaseparse.VersionEditionLabel(rel.Info.Edition)
 	switch kind {
 	case "auto":
 		return autoLabel(rel)
 	case "compat":
-		return withGroup(qualityPhrase(rel.Info)) + " (High Compatibility)"
+		return quality + " (High Compatibility)"
 	case "edition":
-		return rel.Info.Edition + " — " + withGroup(qualityPhrase(rel.Info))
+		if edition != "" {
+			return edition + " — " + quality
+		}
 	case "alt":
-		return alternativeLabel(rel)
+		return releaseparse.VersionLabel(rel, rel.Size)
 	}
-	q := qualityPhrase(rel.Info)
-	if rel.Info.Edition != "" {
-		q += " · " + rel.Info.Edition
+	if edition != "" {
+		return quality + " · " + edition
 	}
-	return withGroup(q)
+	return quality
 }
 
-// autoLabel names the release Auto plays, kept short (no size):
-// "Auto · 1080p WEB-DL · DD+ 5.1 · FLUX".
 func autoLabel(rel core.Release) string {
-	parts := []string{"Auto", qualityPhrase(rel.Info)}
-	if a := audioPhrase(rel.Info); a != "" {
-		parts = append(parts, a)
-	}
-	if g := strings.TrimSpace(rel.Info.Group); g != "" {
-		parts = append(parts, g)
-	}
-	return strings.Join(parts, " · ")
-}
-
-// alternativeLabel tells same-quality releases apart: quality, audio, size
-// and release group, e.g. "1080p WEB-DL · DD+ 5.1 · 2.3 GB · FLUX".
-// Anything the release name does not say is left out.
-func alternativeLabel(rel core.Release) string {
-	parts := []string{qualityPhrase(rel.Info)}
-	if a := audioPhrase(rel.Info); a != "" {
-		parts = append(parts, a)
-	}
-	if rel.Size > 0 {
-		parts = append(parts, sizePhrase(rel.Size))
-	}
-	if g := strings.TrimSpace(rel.Info.Group); g != "" {
-		parts = append(parts, g)
-	}
-	return strings.Join(parts, " · ")
-}
-
-func audioPhrase(info core.ReleaseInfo) string {
-	codec := map[string]string{
-		"aac": "AAC", "ac3": "DD", "eac3": "DD+", "truehd": "TrueHD",
-		"dts": "DTS", "dtshd": "DTS-HD", "flac": "FLAC", "opus": "Opus", "mp3": "MP3",
-	}[info.AudioCodec]
-	if codec == "" {
-		codec = strings.ToUpper(info.AudioCodec)
-	}
-	parts := []string{}
-	if codec != "" {
-		parts = append(parts, codec)
-	}
-	if info.Atmos {
-		parts = append(parts, "Atmos")
-	}
-	if info.Channels != "" {
-		parts = append(parts, info.Channels)
-	}
-	return strings.Join(parts, " ")
-}
-
-func sizePhrase(size int64) string {
-	const gb = 1 << 30
-	if size >= gb {
-		return strconv.FormatFloat(float64(size)/gb, 'f', 1, 64) + " GB"
-	}
-	return strconv.FormatInt((size+(1<<20)/2)>>20, 10) + " MB"
-}
-
-func qualityPhrase(info core.ReleaseInfo) string {
-	res := "SD"
-	switch {
-	case info.Height >= 1800:
-		res = "4K"
-	case info.Height >= 1000:
-		res = "1080p"
-	case info.Height >= 700:
-		res = "720p"
-	case info.Height > 0:
-		res = strconv.Itoa(info.Height) + "p"
-	}
-	parts := []string{res}
-	switch {
-	case info.DolbyVision:
-		parts = append(parts, "Dolby Vision")
-	case info.HDR10:
-		parts = append(parts, "HDR10")
-	}
-	if src := core.SourceLabel(info.Source); src != "" {
-		parts = append(parts, src)
-	}
-	return strings.Join(parts, " ")
+	return "Auto · " + releaseparse.VersionLabel(rel, 0)
 }
 
 // EstimateReleaseMedia returns the resolver's playback estimate for a ranked release.

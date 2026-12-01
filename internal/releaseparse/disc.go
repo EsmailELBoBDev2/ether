@@ -15,7 +15,7 @@ func DiscBackupFormat(name string) string {
 		return "dvd"
 	}
 	if slices.Contains(tokens, "bdmv") || ((slices.Contains(tokens, "complete") || slices.Contains(tokens, "iso")) &&
-		(slices.Contains(tokens, "bluray") || slices.Contains(tokens, "blu-ray") || slices.Contains(tokens, "uhd"))) {
+		(slices.Contains(tokens, "bluray") || strings.Contains(name, "blu-ray") || slices.Contains(tokens, "uhd"))) {
 		return "bluray"
 	}
 	return ""

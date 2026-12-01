@@ -362,7 +362,7 @@ func TestDiscSessionInheritsNegotiatedCapabilitiesAndViewport(t *testing.T) {
 	if got := hdrReq.Intent.Options; got.MaxWidth != 3840 || got.MaxHeight != 2160 || got.MaxBitrateKbps != 80000 || got.ToneMapMaxHeight != 1080 || !got.DirectStream {
 		t.Fatalf("negotiated disc DecideOptions = %+v", got)
 	}
-	if len(gotIntents) != 1 || gotIntents[0].Options.ToneMapMaxHeight != 1080 || gotIntents[0].Options.MaxHeight != 2160 {
+	if len(gotIntents) != 1 || gotIntents[0].Options.ToneMapMaxHeight != 1080 || gotIntents[0].Options.MaxHeight != 2160 || !gotIntents[0].DeclaredCaps {
 		t.Fatalf("negotiated plan intent options = %+v", gotIntents)
 	}
 	if len(gotStreamReqs) != 1 || !gotStreamReqs[0].AdaptiveHLS {
@@ -400,5 +400,88 @@ func TestDiscSessionInheritsNegotiatedCapabilitiesAndViewport(t *testing.T) {
 	}
 	if len(gotCapReqs) == 0 {
 		t.Fatal("expected Capabilities.Build calls")
+	}
+}
+
+type menuBackgroundDiscEngine struct {
+	d disc.Disc
+}
+
+func (e *menuBackgroundDiscEngine) Start(ctx context.Context, d disc.Disc) (disc.DiscState, error) {
+	e.d = d
+	pl := 100
+	plan, err := d.Playback(ctx, disc.PlaybackTarget{Playlist: &pl, StartSeconds: 126.208, Menu: true})
+	if err != nil {
+		return disc.DiscState{}, err
+	}
+	return disc.DiscState{Mode: disc.Scene, Scene: &disc.MenuScene{
+		ID: "top", Width: 1920, Height: 1080, Aspect: "16:9",
+		Background: &disc.MenuBackground{Kind: "video", Plan: plan},
+	}}, nil
+}
+
+func (e *menuBackgroundDiscEngine) Input(context.Context, disc.DiscInput) (disc.DiscState, error) {
+	return disc.DiscState{Mode: disc.Ended}, nil
+}
+
+func (e *menuBackgroundDiscEngine) Close() error { return nil }
+
+func TestDiscMenuBackgroundClearsDeclaredCaps(t *testing.T) {
+	ctx := t.Context()
+	item := frontend.RatingKey(1)
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE vela_replays(key TEXT PRIMARY KEY,digest TEXT NOT NULL,response BLOB,expires INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotIntent frontend.PlayIntent
+	f := Frontend{
+		DB: db, ReplayKey: make([]byte, 32),
+		DiscEngines: map[disc.DiscFormat]disc.Factory{
+			disc.HDMV: func() disc.Engine { return &menuBackgroundDiscEngine{} },
+		},
+		DiscSources: testDiscBackend{open: func(_ context.Context, _ context.Context, _ frontend.PlanRequest) (frontend.DiscSource, error) {
+			return frontend.DiscSource{
+				Binding: disc.Binding{Format: disc.HDMV},
+				Plan: func(_ context.Context, _ disc.PlaybackTarget, intent frontend.PlayIntent) (frontend.PlayPlan, error) {
+					gotIntent = intent
+					return frontend.PlayPlan{ID: "menu-plan", HLS: true, Decision: frontend.Decision{Kind: frontend.DecisionTranscode}}, nil
+				},
+			}, nil
+		}},
+	}
+	player := frontendtest.Sessions{
+		OpenFunc: func(_ context.Context, _ frontend.OpenRequest) (frontend.Session, error) {
+			return frontend.Session{ID: "menu-playback", Item: item}, nil
+		},
+		StartStreamFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, _ frontend.StreamRequest) (string, error) {
+			return "/sessions/media/menu-playback/test/index.m3u8", nil
+		},
+		StopFunc: func(_ context.Context, _ frontend.SessionAccess, _ string) error { return nil },
+	}
+	inst, err := f.Mount(ctx, frontend.Host{
+		Identity: discTestIdentity{}, Experience: frontendtest.Experience{},
+		Sessions: player, Capabilities: frontendtest.Capabilities{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close(context.Background()) })
+
+	req := httptest.NewRequest(http.MethodPost, "/vela/v0/disc-sessions", strings.NewReader(`{"idempotencyKey":"menu","titleId":"`+ids.RatingKeyGUID(item)+`","start":"topMenu","viewport":{"width":1280,"height":720},"pointer":false}`))
+	req.Header.Set("Authorization", "Bearer viewer")
+	req.Header.Set("X-Vela-Device-Id", "tx1-box")
+	w := httptest.NewRecorder()
+	inst.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	if gotIntent.DeclaredCaps || gotIntent.ViewerPlay || !gotIntent.Queued || gotIntent.Options.ToneMapMaxHeight != 720 {
+		t.Fatalf("menu intent = %+v, want DeclaredCaps=false ViewerPlay=false Queued=true ToneMapMaxHeight=720", gotIntent)
 	}
 }

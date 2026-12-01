@@ -159,6 +159,9 @@ func (i *instance) bindDiscPlayback(r *http.Request, viewer *frontend.Viewer, sc
 		menu := target.Menu || (target.DVD != nil && target.DVD.Menu)
 		start := intent
 		start.Position, start.ExactVersion, start.ViewerPlay, start.Queued = pos, false, !menu, menu
+		if menu {
+			start.DeclaredCaps = false
+		}
 		// Mounted popup graphics leave video running and do not request a
 		// background plan. A full scene replaces the previous title delivery.
 		stop(playID)

@@ -4,12 +4,22 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/iso"
+)
+
+const (
+	// Disc menu backgrounds are looping/decorative plates behind interactive
+	// overlays and never need 4K HDR or high-bitrate UHD remuxes that can
+	// overwhelm constrained TV decoders (e.g. hardware VBS buffer limits).
+	discMenuMaxWidth       = 1920
+	discMenuMaxHeight      = 1080
+	discMenuMaxBitrateKbps = 20000
 )
 
 type discOpenKey struct{}
@@ -60,6 +70,13 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 			selected := req
 			selected.Version, selected.ResolvedRelease = "", ""
 			selected.Intent = position
+			if target.Menu || (target.DVD != nil && target.DVD.Menu) {
+				selected.Intent.DeclaredCaps = false
+				b.stampViewerTranscoding(selected.Viewer, &selected.Caps)
+				if !b.videoOff(selected.Caps) {
+					constrainDiscMenuPlan(&selected)
+				}
+			}
 			identity := "disc:" + rand.Text()
 			selection := core.KindInput{
 				SourceID: identity, Exact: true, DeferSupersession: true,
@@ -80,6 +97,86 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 			return b.Plan(context.WithValue(core.WithDiscNavigation(ctx), discSelectionKey{}, selection), selected)
 		},
 	}, nil
+}
+
+// constrainDiscMenuPlan caps interactive disc menu background delivery to a
+// universally decodable format (<=1080p SDR, H.264 when supported, bounded
+// bitrate) while leaving native <=1080p H.264 SDR menus free to remux.
+func constrainDiscMenuPlan(req *frontend.PlanRequest) {
+	req.Intent.DeclaredCaps = false
+	req.Intent.OriginalPlayback = nil
+	if req.Intent.Options.DirectStream {
+		req.Intent.Options.DirectPlay = false
+	}
+
+	menuHeight := stricterLimit(discMenuMaxHeight, req.Intent.Options.ToneMapMaxHeight)
+	req.Intent.Options.MaxWidth = stricterLimit(req.Intent.Options.MaxWidth, discMenuMaxWidth)
+	req.Intent.Options.MaxHeight = stricterLimit(req.Intent.Options.MaxHeight, menuHeight)
+	req.Intent.Options.ToneMapMaxHeight = stricterLimit(req.Intent.Options.ToneMapMaxHeight, menuHeight)
+	req.Intent.Options.MaxBitrateKbps = stricterLimit(req.Intent.Options.MaxBitrateKbps, discMenuMaxBitrateKbps)
+
+	req.Caps.MaxHeight = stricterLimit(req.Caps.MaxHeight, menuHeight)
+	req.Caps.MaxBitrateKbps = stricterLimit(req.Caps.MaxBitrateKbps, discMenuMaxBitrateKbps)
+
+	req.Caps.HDR10 = false
+	req.Caps.HDRFormats = nil
+	req.Caps.ExplicitNoHDR = true
+	req.Caps.DolbyVision = false
+	req.Caps.DolbyVisionBaseOnly = true
+	req.Caps.DVProfiles = nil
+	req.Caps.DVProfileVariants = nil
+	req.Caps.DVProfilesExplicit = true
+	req.Caps.DVProfilesForced = false
+
+	if len(req.Caps.VideoCodecs) == 0 || req.Caps.SupportsVideo("h264") {
+		req.Caps.VideoCodecs = []string{"h264"}
+		req.Caps.TranscodeVideoCodecs = []string{"h264"}
+		req.Caps.Profiles = constrainDiscMenuProfiles(req.Caps.Profiles, "h264")
+	}
+}
+
+func constrainDiscMenuProfiles(p *core.ClientCapabilityProfiles, videoCodec string) *core.ClientCapabilityProfiles {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	if len(p.DirectPlay) > 0 {
+		filtered := make([]core.ClientDirectPlayProfile, 0, len(p.DirectPlay))
+		matchedVideo := false
+		for _, dp := range p.DirectPlay {
+			if dp.MediaType != "" && !strings.EqualFold(dp.MediaType, "video") {
+				filtered = append(filtered, dp)
+				continue
+			}
+			if len(dp.VideoCodecs) == 0 || profileContains(dp.VideoCodecs, videoCodec) {
+				dp.VideoCodecs = []string{videoCodec}
+				filtered = append(filtered, dp)
+				matchedVideo = true
+			}
+		}
+		if matchedVideo {
+			cp.DirectPlay = filtered
+		}
+	}
+	if len(p.Transcoding) > 0 {
+		filtered := make([]core.ClientTranscodeProfile, 0, len(p.Transcoding))
+		matchedVideo := false
+		for _, tp := range p.Transcoding {
+			if tp.MediaType != "" && !strings.EqualFold(tp.MediaType, "video") {
+				filtered = append(filtered, tp)
+				continue
+			}
+			if len(tp.VideoCodecs) == 0 || profileContains(tp.VideoCodecs, videoCodec) {
+				tp.VideoCodecs = []string{videoCodec}
+				filtered = append(filtered, tp)
+				matchedVideo = true
+			}
+		}
+		if matchedVideo {
+			cp.Transcoding = filtered
+		}
+	}
+	return &cp
 }
 
 type discTitleKey struct {

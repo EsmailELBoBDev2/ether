@@ -266,7 +266,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	}()
 	pr := FromContext(ctx)
 	visibleCount := countParam(r, 12)
-	count := 200
+	count := visibleCount
 	mc := hubContainer()
 	mc.LibrarySectionID = model.Ptr(sec.ID)
 	mc.LibrarySectionTitle = sec.Title

@@ -7,7 +7,7 @@ import json
 import tarfile
 from pathlib import Path
 
-SUPPORTED = ("linux-amd64", "darwin-arm64", "windows-amd64")
+SUPPORTED = ("linux-amd64", "linux-arm64", "darwin-arm64", "windows-amd64")
 REQUIRED = {
     "ether-bdj-sidecar",
     "jre/bin/java",

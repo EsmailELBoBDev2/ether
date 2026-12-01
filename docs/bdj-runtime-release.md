@@ -4,7 +4,7 @@ Ether ships DVD and standard Blu-ray (HDMV) menus in the normal server build. Na
 
 ## Build the bundles
 
-Build on each target with a full OpenJDK 17 and `tools/bdj-sidecar/build.sh`. The current sidecar recipe supports `linux-amd64`, `linux-arm64`, and `darwin-arm64`; other platforms stay unavailable in the console until the build script supports and produces their artifact. Each archive must be named `ether-bdj-<os>-<arch>.tar.gz` and retain the bundle root layout produced by the script (`ether-bdj-sidecar`, `jre/`, `lib/`, `jars/`, `fonts/`, `licenses/`, and source/license notices).
+Build on each target with a full OpenJDK 17 and `tools/bdj-sidecar/build.sh`. The sidecar recipes support `linux-amd64`, `linux-arm64` and `darwin-arm64` (`tools/bdj-sidecar/build.sh`, built natively on each target) and `windows-amd64` (`tools/bdj-sidecar/build-windows.sh`, cross-built on Linux x86_64). Other platforms stay unavailable in the console. Each archive must be named `ether-bdj-<os>-<arch>.tar.gz` and retain the bundle root layout produced by the script (`ether-bdj-sidecar`, `jre/`, `lib/`, `jars/`, `fonts/`, `licenses/`, and source/license notices).
 
 The Dockerfiles build this same bundle in a target-architecture stage. All downloaded libbluray, FreeType, font, and Ant inputs are pinned and SHA-256 verified by `build-inputs.sha256`; GoReleaser only needs the existing Docker build and does not require a separate workflow artifact.
 

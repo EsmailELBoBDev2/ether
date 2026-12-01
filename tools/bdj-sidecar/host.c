@@ -64,6 +64,38 @@ static size_t head, count;
 static uint8_t blocks[SECTOR * MAX_BLOCKS];
 static int block_pending, block_result;
 
+static int read_wire(void *buf, size_t len)
+{
+#ifdef _WIN32
+    HANDLE handle = GetStdHandle(STD_INPUT_HANDLE);
+    uint8_t *dst = buf;
+    while (len) {
+        /* Do not leave a synchronous pipe read pending while HotSpot loads its
+         * DLLs: their CRT startup calls GetFileType on this same handle and
+         * Windows serializes it behind the outstanding read. */
+        DWORD available = 0;
+        if (!PeekNamedPipe(handle, NULL, 0, NULL, &available, NULL)) {
+            return GetLastError() == ERROR_BROKEN_PIPE ? 0 : -1;
+        }
+        if (!available) {
+            Sleep(1);
+            continue;
+        }
+        DWORD chunk = available < len ? available : (len > MAXDWORD ? MAXDWORD : (DWORD)len);
+        DWORD done = 0;
+        if (!ReadFile(handle, dst, chunk, &done, NULL)) {
+            return GetLastError() == ERROR_BROKEN_PIPE ? 0 : -1;
+        }
+        if (!done) return 0;
+        dst += done;
+        len -= done;
+    }
+    return 1;
+#else
+    return fread(buf, 1, len, stdin) == len ? 1 : (feof(stdin) ? 0 : -1);
+#endif
+}
+
 static uint32_t get32(const uint8_t *b)
 {
     return (uint32_t)b[0] | (uint32_t)b[1]<<8 | (uint32_t)b[2]<<16 | (uint32_t)b[3]<<24;
@@ -120,14 +152,14 @@ static void *read_input(void *unused)
     (void)unused;
     for (;;) {
         uint8_t hdr[5];
-        if (fread(hdr, 1, sizeof(hdr), stdin) != sizeof(hdr)) _Exit(feof(stdin) ? 0 : 1);
+        int read = read_wire(hdr, sizeof(hdr));
+        if (read <= 0) _Exit(read ? 1 : 0);
         const uint32_t length = get32(hdr);
         if (!length) _Exit(1);
         const size_t len = length-1;
         lock(&input);
         if (hdr[4] == BLOCK_REPLY) {
-            if (!block_pending || len > sizeof(blocks) ||
-                fread(blocks, 1, len, stdin) != len) _Exit(1);
+            if (!block_pending || len > sizeof(blocks) || read_wire(blocks, len) != 1) _Exit(1);
             block_result = (int)len;
             block_pending = 0;
         } else {
@@ -135,7 +167,7 @@ static void *read_input(void *unused)
             struct command *cmd = &commands[(head+count)%COMMAND_CAPACITY];
             cmd->type = hdr[4];
             cmd->len = len;
-            if (fread(cmd->data, 1, len, stdin) != len) _Exit(1);
+            if (read_wire(cmd->data, len) != 1) _Exit(1);
             count++;
         }
         wake(&changed);
@@ -440,7 +472,7 @@ int main(int argc, char **argv)
     /* Xlets and the library may write diagnostics to either standard stream. */
 #ifdef _WIN32
     const int fd = _dup(_fileno(stdout));
-    if (fd < 0 || _setmode(fd, _O_BINARY) < 0 || _setmode(_fileno(stdin), _O_BINARY) < 0 ||
+    if (fd < 0 || _setmode(fd, _O_BINARY) < 0 ||
         _dup2(_fileno(stderr), _fileno(stdout)) < 0 ||
         !SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE)) ||
         !(wire = _fdopen(fd, "wb"))) return 1;

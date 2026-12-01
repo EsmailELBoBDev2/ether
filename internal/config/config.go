@@ -84,11 +84,15 @@ type Config struct {
 	SetupComplete bool     `json:"setupComplete"`
 }
 
-// DiscMenus contains optional menu runtimes. DVD and HDMV menus do not need
-// an extra runtime and remain available independently of these settings.
+// DiscMenus contains the global disc-menu preference and optional runtimes.
+// Enabled is a pointer so existing configurations keep the default-on
+// behaviour when the field is absent.
 type DiscMenus struct {
-	Java bool `json:"java,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
+	Java    bool  `json:"java,omitempty"`
 }
+
+func (d DiscMenus) On() bool { return d.Enabled == nil || *d.Enabled }
 
 // Frontend holds the enabled state of a protocol front end.
 type Frontend struct {

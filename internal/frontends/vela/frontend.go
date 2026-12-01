@@ -37,11 +37,14 @@ type object = map[string]any
 
 type Frontend struct {
 	DiscEngines map[disc.DiscFormat]disc.Factory
-	DiscSources DiscSourceBackend
-	AssetsDir   string
-	DB          *sql.DB
-	ReplayKey   []byte
-	Skins       *SkinStore
+	// DiscMenusEnabled is checked dynamically so a settings change does not
+	// require remounting the frontend.
+	DiscMenusEnabled func() bool
+	DiscSources      DiscSourceBackend
+	AssetsDir        string
+	DB               *sql.DB
+	ReplayKey        []byte
+	Skins            *SkinStore
 }
 
 const DefaultPort = 8098
@@ -250,7 +253,8 @@ func (f Frontend) Mount(ctx context.Context, host frontend.Host) (frontend.Insta
 		i.nonceKey = append([]byte(nil), f.ReplayKey...)
 	}
 	i.discSources = f.DiscSources
-	i.discs = disc.NewService(ctx, disc.ServiceOptions{Factories: f.DiscEngines})
+	i.discMenusEnabled = f.DiscMenusEnabled
+	i.discs = disc.NewService(ctx, disc.ServiceOptions{Factories: f.DiscEngines, Enabled: f.DiscMenusEnabled})
 	i.routes()
 	return i, nil
 }
@@ -264,23 +268,24 @@ type replay struct {
 	expires time.Time
 }
 type instance struct {
-	discs           *disc.Service
-	discSources     DiscSourceBackend
-	appearanceMu    sync.Mutex
-	appearanceCache *appearanceEntry
-	skins           *SkinStore
-	brandingMu      sync.Mutex
-	brandingBlobs   map[string]brandingBlob
-	iconMu          sync.Mutex
-	iconBlobs       map[string]webclient.VelaIconAsset
-	bootstrapMu     sync.Mutex
-	bootstraps      map[string]*bootstrapEntry
-	db              *sql.DB
-	seal            cipher.AEAD
-	nonceMu         sync.Mutex
-	nonceKey        []byte
-	rowMu           sync.Mutex
-	rowMeta         map[string]frontend.RowView
+	discs            *disc.Service
+	discMenusEnabled func() bool
+	discSources      DiscSourceBackend
+	appearanceMu     sync.Mutex
+	appearanceCache  *appearanceEntry
+	skins            *SkinStore
+	brandingMu       sync.Mutex
+	brandingBlobs    map[string]brandingBlob
+	iconMu           sync.Mutex
+	iconBlobs        map[string]webclient.VelaIconAsset
+	bootstrapMu      sync.Mutex
+	bootstraps       map[string]*bootstrapEntry
+	db               *sql.DB
+	seal             cipher.AEAD
+	nonceMu          sync.Mutex
+	nonceKey         []byte
+	rowMu            sync.Mutex
+	rowMeta          map[string]frontend.RowView
 
 	preferenceWrites [64]sync.Mutex
 

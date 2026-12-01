@@ -175,6 +175,8 @@ export interface FakeOptions {
   householdAudio?: boolean;
   /** Preview the optional Blu-ray Java runtime row. */
   bdjState?: "off" | "downloading" | "installed" | "failed" | "host" | "unavailable";
+  /** Preview the global disc-menu switch. */
+  discMenus?: "on" | "off" | "locked";
   /** Include a remote stream capped by the shared upload budget (browser mock preview). */
   remoteBudgetDemo?: boolean;
   pausedSessionDemo?: boolean;
@@ -700,6 +702,12 @@ function durationMs(w: string): number {
 }
 
 export function createFakeServer(opts: FakeOptions = {}) {
+  const discMenusScenario =
+    opts.discMenus ??
+    (new URL(window.location.href).searchParams.get("discMenus") as
+      "on" | "off" | "locked" | null) ??
+    "on";
+  let discMenusEnabled = discMenusScenario === "on";
   let bdjOverride: Record<string, unknown> | null = null;
   let bdjFilesInstalled = opts.bdjState === "installed";
   const readOnlyClients = opts.clientsDir === "ro" || opts.clientsDir === "ro-missing";
@@ -5755,6 +5763,16 @@ export function createFakeServer(opts: FakeOptions = {}) {
           ],
         });
       }
+      case "GET /playback/disc-menus":
+        return json(
+          discMenusScenario === "locked"
+            ? { enabled: false, locked: true, lockReason: "operator-policy" }
+            : { enabled: discMenusEnabled, locked: false },
+        );
+      case "POST /playback/disc-menus":
+        if (discMenusScenario === "locked") return json({ error: "disabled" }, 403);
+        discMenusEnabled = (body as { enabled?: boolean } | null)?.enabled === true;
+        return json({ enabled: discMenusEnabled, locked: false });
       case "GET /playback/disc-menus/java": {
         if (bdjOverride) return json(bdjOverride);
         const scenario =

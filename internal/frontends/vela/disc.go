@@ -29,6 +29,10 @@ type discSessionRequest struct {
 	Client *client `json:"client,omitempty"`
 }
 
+func (i *instance) discMenusOn() bool {
+	return i.discs != nil && (i.discMenusEnabled == nil || i.discMenusEnabled())
+}
+
 func (i *instance) discOwner(r *http.Request) (disc.Owner, *frontend.Viewer, error) {
 	v, token, err := i.viewer(r)
 	if err != nil {
@@ -58,7 +62,7 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "not-found", "not_found")
 		return
 	}
-	if i.discSources == nil || i.host.Capabilities == nil || !i.discs.Feature().Available {
+	if i.discSources == nil || i.host.Capabilities == nil || !i.discMenusOn() || !i.discs.Feature().Available {
 		i.unavailable(w, r)
 		return
 	}
@@ -461,6 +465,9 @@ func (i *instance) serveDiscMedia(w http.ResponseWriter, r *http.Request, id, gr
 }
 
 func (i *instance) projectDisc(result object, viewer int64, item frontend.RatingKey) {
+	if !i.discMenusOn() {
+		return
+	}
 	cache, ok := i.discSources.(interface {
 		CachedDisc(int64, frontend.RatingKey) (string, disc.DiscFormat)
 	})
@@ -487,7 +494,7 @@ func (i *instance) projectDisc(result object, viewer int64, item frontend.Rating
 // projectDiscVersion consults the same cached offers as /versions. Selection
 // and validation of the actual disc layout happen when the client opens it.
 func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *frontend.Viewer, title frontend.Title) {
-	if i.discSources == nil || !i.versionsAvailable() || title.Key.IsPluginKey() ||
+	if !i.discMenusOn() || i.discSources == nil || !i.versionsAvailable() || title.Key.IsPluginKey() ||
 		(title.Type != frontend.TypeMovie && title.Type != frontend.TypeEpisode) {
 		return
 	}

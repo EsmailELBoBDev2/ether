@@ -218,6 +218,7 @@ app/mcp.go mountMCP * /ether/oauth/token | protocol
 app/playback_policy.go playbackPolicyHandler GET /policy | read
 app/playback_policy.go playbackPolicyHandler GET /prowlarr | read
 app/playback_policy.go playbackPolicyHandler GET /disc-menus/java | read
+app/playback_policy.go playbackPolicyHandler GET /disc-menus | read
 app/plugins.go mountPlugins pattern "GET " + remote.TunnelPath | protocol
 app/plugins.go mountPlugins pattern remote.HostPath | protocol
 app/plugins.go mountPlugins pattern remote.PairExchangePath | protocol

@@ -1034,6 +1034,42 @@ describe("Release traces", () => {
 });
 
 describe("Playback", () => {
+  it("defaults disc menus on and disables Java menus when turned off", async () => {
+    const { fake } = renderApp("/playback/transcoding");
+    const global = await screen.findByRole("switch", { name: "Disc menus" }, WAIT);
+    const java = screen.getByRole("switch", { name: "Blu-ray Java menus" });
+    expect(global).toBeChecked();
+    expect(java).not.toBeDisabled();
+    fireEvent.click(global);
+    await waitFor(
+      () =>
+        expect(calls(fake, "POST", "/playback/disc-menus")[0]?.body).toEqual({
+          enabled: false,
+        }),
+      WAIT,
+    );
+    expect(global).not.toBeChecked();
+    expect(java).toBeDisabled();
+  });
+
+  it("shows Java menus disabled beneath a globally disabled switch", async () => {
+    renderApp("/playback/transcoding", { discMenus: "off" });
+    expect(await screen.findByRole("switch", { name: "Disc menus" }, WAIT)).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Blu-ray Java menus" })).toBeDisabled();
+  });
+
+  it("locks disc menus off when operator policy disables them", async () => {
+    renderApp("/playback/transcoding", {
+      discMenus: "locked",
+      bootstrap: { capabilities: { "disc-menus": false } },
+    });
+    const global = await screen.findByRole("switch", { name: "Disc menus" }, WAIT);
+    expect(global).not.toBeChecked();
+    expect(global).toBeDisabled();
+    expect(screen.getByText("Disabled by operator policy")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Blu-ray Java menus" })).toBeDisabled();
+  });
+
   it.each([
     ["off", false],
     ["downloading", true],

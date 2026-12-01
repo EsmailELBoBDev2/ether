@@ -36,6 +36,7 @@ type Owner struct {
 
 type ServiceOptions struct {
 	Factories                 map[DiscFormat]Factory
+	Enabled                   func() bool
 	MaxPerViewer, MaxSessions int
 	Idle, Poll                time.Duration
 }
@@ -119,8 +120,17 @@ func NewService(ctx context.Context, opts ServiceOptions) *Service {
 }
 
 func (s *Service) Feature() DiscMenusFeature {
+	if s.opts.Enabled != nil && !s.opts.Enabled() {
+		return DiscMenusFeature{Available: false, Reason: "disabled", Version: 1, Formats: []DiscFormat{}}
+	}
 	formats := make([]DiscFormat, 0, len(s.opts.Factories))
 	for f, factory := range s.opts.Factories {
+		// DVD and HDMV are built in; their factory presence is the capability.
+		// Only BD-J has an optional runtime whose availability can change.
+		if f != BDJ {
+			formats = append(formats, f)
+			continue
+		}
 		engine := factory()
 		if engine == nil {
 			continue
@@ -151,6 +161,9 @@ func signal(ch chan struct{}) {
 }
 
 func (s *Service) Create(ctx context.Context, owner Owner, req DiscSessionRequest, bind Bind) (DiscSession, error) {
+	if s.opts.Enabled != nil && !s.opts.Enabled() {
+		return DiscSession{}, ErrUnsupported
+	}
 	if req.TitleID == "" || (req.Start != "firstPlay" && req.Start != "topMenu") ||
 		req.Viewport.Width <= 0 || req.Viewport.Height <= 0 || req.Viewport.Width > 8192 || req.Viewport.Height > 8192 {
 		return DiscSession{}, ErrInvalid

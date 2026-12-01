@@ -26,8 +26,11 @@ func (a *App) discFactories() map[disc.DiscFormat]disc.Factory {
 			SetEnabled: func(enabled bool) error {
 				return a.cfg.Update(func(c *config.Config) error { c.DiscMenus.Java = enabled; return nil })
 			},
-			PolicyAllowed: func() bool { return a.cfg.OperatorPolicy().Allows(operatorpolicy.DiscMenusJava) },
-			HTTPClient:    egress.Client(egress.CapDirect, 0),
+			PolicyAllowed: func() bool {
+				p := a.cfg.OperatorPolicy()
+				return p.Allows(operatorpolicy.DiscMenus) && p.Allows(operatorpolicy.DiscMenusJava)
+			},
+			HTTPClient: egress.Client(egress.CapDirect, 0),
 		})
 		if err != nil {
 			a.log.Error("BD-J runtime manifest", "err", err)
@@ -46,6 +49,10 @@ func (a *App) discFactories() map[disc.DiscFormat]disc.Factory {
 		}
 	}
 	return factories
+}
+
+func (a *App) discMenusEnabled() bool {
+	return a.cfg.Read().DiscMenus.On() && a.cfg.OperatorPolicy().Allows(operatorpolicy.DiscMenus)
 }
 
 type bdjEngine struct {

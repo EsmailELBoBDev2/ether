@@ -22,6 +22,12 @@ type testDiscBackend struct {
 	open func(context.Context, context.Context, frontend.PlanRequest) (frontend.DiscSource, error)
 }
 
+type cachedTestDiscBackend struct{ testDiscBackend }
+
+func (cachedTestDiscBackend) CachedDisc(int64, frontend.RatingKey) (string, disc.DiscFormat) {
+	return "bluray", disc.HDMV
+}
+
 func (b testDiscBackend) OpenDisc(ctx, lifetime context.Context, req frontend.PlanRequest, _ string) (frontend.DiscSource, error) {
 	return b.open(ctx, lifetime, req)
 }
@@ -82,6 +88,7 @@ func (discTestIdentity) GrantScope(_ context.Context, token string, _ frontend.D
 
 func TestDiscSessionHTTP(t *testing.T) {
 	ctx := t.Context()
+	discMenusEnabled := true
 	closed := make(chan struct{})
 	bindingClosed := make(chan struct{})
 	item := frontend.RatingKey(1)
@@ -96,8 +103,9 @@ func TestDiscSessionHTTP(t *testing.T) {
 	}
 	f := Frontend{
 		DB: db, ReplayKey: make([]byte, 32),
-		DiscEngines: map[disc.DiscFormat]disc.Factory{disc.DVD: func() disc.Engine { return &testDiscEngine{closed: closed} }},
-		DiscSources: testDiscBackend{open: func(_ context.Context, _ context.Context, r frontend.PlanRequest) (frontend.DiscSource, error) {
+		DiscMenusEnabled: func() bool { return discMenusEnabled },
+		DiscEngines:      map[disc.DiscFormat]disc.Factory{disc.DVD: func() disc.Engine { return &testDiscEngine{closed: closed} }},
+		DiscSources: cachedTestDiscBackend{testDiscBackend{open: func(_ context.Context, _ context.Context, r frontend.PlanRequest) (frontend.DiscSource, error) {
 			if r.Viewer.ID != 1 {
 				return frontend.DiscSource{}, frontend.ErrUnauthorized
 			}
@@ -114,7 +122,7 @@ func TestDiscSessionHTTP(t *testing.T) {
 					return frontend.PlayPlan{ID: "disc-plan", HLS: true, Decision: frontend.Decision{Kind: frontend.DecisionRemux}}, nil
 				},
 			}, nil
-		}},
+		}}},
 	}
 	playerClosed := make(chan struct{})
 	player := frontendtest.Sessions{
@@ -236,6 +244,24 @@ func TestDiscSessionHTTP(t *testing.T) {
 	}
 	if w := request("GET", fragmentURL, "", ""); w.Code != 404 {
 		t.Fatalf("deleted fragment: %d", w.Code)
+	}
+	discMenusEnabled = false
+	w = request("GET", "/vela/v0/capabilities", "", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"discMenus":{"available":false`) {
+		t.Fatalf("disabled disc capability: %d %s", w.Code, w.Body)
+	}
+	disabledPayload := strings.Replace(payload, `"idempotencyKey":"create"`, `"idempotencyKey":"disabled"`, 1)
+	if w := request("POST", "/vela/v0/disc-sessions", "viewer", disabledPayload); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"code":"feature_unavailable"`) {
+		t.Fatalf("disabled disc create: %d %s", w.Code, w.Body)
+	}
+	i := inst.(*instance)
+	projected := object{}
+	i.projectDisc(projected, 1, item)
+	if _, ok := projected["disc"]; ok {
+		t.Fatalf("disabled title projected disc action: %+v", projected)
+	}
+	if _, ok := i.discVersionMeta(1, item, frontend.ReleaseVariant{DiscFormat: "dvd"}); ok {
+		t.Fatal("disabled disc version remained a menu target")
 	}
 }
 

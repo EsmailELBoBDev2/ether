@@ -26,9 +26,9 @@ func TestOperatorPolicyCombinesFileAndEnvironment(t *testing.T) {
 	if p.AllowsDebridKind("torbox") || p.AllowsDebridKind("realdebrid") || !p.AllowsDebridKind("premiumize") || p.AllowsSetupPreset("torrentio") {
 		t.Fatal("file and environment allowlists did not intersect")
 	}
-	t.Setenv(DisableEnv, "video-encode,plugins.code,livetv,disc-menus.java")
+	t.Setenv(DisableEnv, "video-encode,plugins.code,livetv,disc-menus,disc-menus.java")
 	p, _, err = Load()
-	if err != nil || p.Allows(VideoEncode) || p.Allows(PluginCode) || p.Allows(LiveTV) || p.Allows(DiscMenusJava) {
+	if err != nil || p.Allows(VideoEncode) || p.Allows(PluginCode) || p.Allows(LiveTV) || p.Allows(DiscMenus) || p.Allows(DiscMenusJava) {
 		t.Fatalf("deep capabilities not enforced: %v, %v", p.Capabilities(), err)
 	}
 }

@@ -128,8 +128,11 @@ export default function Playback() {
           label={t("Live TV")}
         />
       )}
-      {tab === "transcoding" && boot.capabilities?.["disc-menus.java"] !== false ? (
-        <DiscMenus />
+      {tab === "transcoding" ? (
+        <DiscMenus
+          policyLocked={boot.capabilities?.["disc-menus"] === false}
+          javaAllowed={boot.capabilities?.["disc-menus.java"] !== false}
+        />
       ) : null}
       {tab === "devices" ? <DeviceCapabilities /> : null}
       {tab === "prerolls" ? (

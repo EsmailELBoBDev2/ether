@@ -19,6 +19,13 @@ export type BDJStatus = {
   platform: string;
 };
 
+export type DiscMenusStatus = {
+  enabled: boolean;
+  locked: boolean;
+  lockReason?: "operator-policy";
+};
+
+const globalEndpoint = "/playback/disc-menus";
 const endpoint = "/playback/disc-menus/java";
 
 function statusText(status: BDJStatus): string {
@@ -38,10 +45,27 @@ function statusText(status: BDJStatus): string {
   return t("Off");
 }
 
-export function DiscMenus() {
+export function DiscMenus({
+  policyLocked = false,
+  javaAllowed = true,
+}: {
+  policyLocked?: boolean;
+  javaAllowed?: boolean;
+}) {
+  const [global, setGlobal] = useState<DiscMenusStatus | null>(null);
   const [status, setStatus] = useState<BDJStatus | null>(null);
   const [busy, setBusy] = useState(false);
-  const load = () => apiFetch<BDJStatus>(endpoint).then(setStatus);
+  const load = () =>
+    Promise.all([apiFetch<DiscMenusStatus>(globalEndpoint), apiFetch<BDJStatus>(endpoint)]).then(
+      ([globalStatus, javaStatus]) => {
+        setGlobal(
+          policyLocked
+            ? { enabled: false, locked: true, lockReason: "operator-policy" }
+            : globalStatus,
+        );
+        setStatus(javaStatus);
+      },
+    );
 
   useEffect(() => {
     void load();
@@ -62,7 +86,23 @@ export function DiscMenus() {
       setBusy(false);
     }
   };
-  if (!status || status.lockReason === "operator-policy") return null;
+  const setDiscMenus = async (enabled: boolean) => {
+    setBusy(true);
+    try {
+      setGlobal(
+        await apiFetch<DiscMenusStatus>(globalEndpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled }),
+        }),
+      );
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!status || !global) return null;
   const percent = status.downloadSize
     ? Math.min(100, ((status.downloaded ?? 0) / status.downloadSize) * 100)
     : 0;
@@ -109,24 +149,48 @@ export function DiscMenus() {
   return (
     <SettingsSection title={t("Disc menus")}>
       <SettingsRow
-        setting="disc-menus-java"
-        title={t("Blu-ray Java menus")}
-        description={details}
+        setting="disc-menus"
+        title={t("Disc menus")}
+        description={
+          <span>
+            {t("Let apps open DVD and Blu-ray menus from full-disc copies.")}
+            {global.locked ? (
+              <span role="status" className="mt-2 block text-sm text-fg-muted">
+                {t("Disabled by operator policy")}
+              </span>
+            ) : null}
+          </span>
+        }
         control={
           <Switch
-            aria-label={t("Blu-ray Java menus")}
-            checked={status.enabled}
-            disabled={status.locked || busy}
-            onChange={(event) =>
-              void act(endpoint, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ enabled: event.currentTarget.checked }),
-              })
-            }
+            aria-label={t("Disc menus")}
+            checked={global.enabled}
+            disabled={global.locked || busy}
+            onChange={(event) => void setDiscMenus(event.currentTarget.checked)}
           />
         }
       />
+      {javaAllowed ? (
+        <SettingsRow
+          setting="disc-menus-java"
+          title={t("Blu-ray Java menus")}
+          description={details}
+          control={
+            <Switch
+              aria-label={t("Blu-ray Java menus")}
+              checked={status.enabled}
+              disabled={!global.enabled || global.locked || status.locked || busy}
+              onChange={(event) =>
+                void act(endpoint, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ enabled: event.currentTarget.checked }),
+                })
+              }
+            />
+          }
+        />
+      ) : null}
     </SettingsSection>
   );
 }

@@ -3,6 +3,7 @@ package disc
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -39,6 +40,34 @@ func TestDiscFeatureKeepsBuiltInMenusWhenBDJIsUnavailable(t *testing.T) {
 	javaAvailable = true
 	if feature := s.Feature(); len(feature.Formats) != 3 || feature.Formats[0] != BDJ || feature.Formats[1] != DVD || feature.Formats[2] != HDMV {
 		t.Fatalf("feature with Java runtime = %+v", feature)
+	}
+}
+
+func TestDiscFeatureAndCreateFollowGlobalSwitch(t *testing.T) {
+	enabled := true
+	bound := false
+	s := NewService(t.Context(), ServiceOptions{
+		Enabled: func() bool { return enabled },
+		Factories: map[DiscFormat]Factory{
+			DVD: func() Engine { return &featureTestEngine{available: true} },
+		},
+	})
+	t.Cleanup(s.Close)
+	if feature := s.Feature(); !feature.Available || !slices.Equal(feature.Formats, []DiscFormat{DVD}) {
+		t.Fatalf("enabled feature = %+v", feature)
+	}
+	enabled = false
+	if feature := s.Feature(); feature.Available || feature.Reason != "disabled" || len(feature.Formats) != 0 {
+		t.Fatalf("disabled feature = %+v", feature)
+	}
+	_, err := s.Create(t.Context(), Owner{Viewer: 1, Grant: "grant"}, DiscSessionRequest{
+		TitleID: "movie", Start: "topMenu", Viewport: Viewport{Width: 720, Height: 480},
+	}, func(context.Context, context.Context) (Binding, error) {
+		bound = true
+		return Binding{Format: DVD}, nil
+	})
+	if !errors.Is(err, ErrUnsupported) || bound {
+		t.Fatalf("disabled create = %v, bound = %v", err, bound)
 	}
 }
 

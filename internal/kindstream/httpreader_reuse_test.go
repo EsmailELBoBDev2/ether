@@ -13,6 +13,32 @@ import (
 	"time"
 )
 
+func TestParallelRangeClientUsesOwnHTTP1Pool(t *testing.T) {
+	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	origin.EnableHTTP2 = true
+	origin.StartTLS()
+	defer origin.Close()
+
+	base := origin.Client()
+	rangeClient, closeIdle := cloneRangeHTTPClient(base, 3)
+	defer closeIdle()
+	for _, tc := range []struct {
+		client *http.Client
+		major  int
+	}{{rangeClient, 1}, {base, 2}} {
+		response, err := tc.client.Get(origin.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.ProtoMajor != tc.major {
+			t.Fatalf("got %s, want HTTP/%d", response.Proto, tc.major)
+		}
+	}
+}
+
 type delayedFirstReadListener struct {
 	net.Listener
 	delay   time.Duration
@@ -169,10 +195,16 @@ func TestReadAheadOverlapsNextParallelWindow(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	buffered := newSeqBufferedReaderAt(ctx, reader, int64(len(payload))).(*seqBufferedReaderAt)
+	got := make([]byte, 32<<10)
+	if _, err := buffered.ReadAt(got, window/2); err != nil {
+		t.Fatal(err)
+	}
+	if buffered.prefetch != nil {
+		t.Fatal("a fresh seek started a speculative range request")
+	}
 	buffered.buf = first
 	buffered.bufOff = 0
 	buffered.window = window
-	got := make([]byte, 32<<10)
 	if _, err := buffered.ReadAt(got, 0); err != nil {
 		t.Fatal(err)
 	}

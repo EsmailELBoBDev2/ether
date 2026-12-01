@@ -42,6 +42,7 @@ func (s *Service) SupportTraces(ctx context.Context, from, until time.Time, user
 		at         int64
 		key        core.RatingKey
 		clientID   string
+		userID     int64
 		winner     string
 		err        string
 		queries    int
@@ -54,10 +55,11 @@ func (s *Service) SupportTraces(ctx context.Context, from, until time.Time, user
 			at:         tr.At.UnixNano(),
 			key:        tr.TitleKey,
 			clientID:   tr.ClientID,
+			userID:     tr.UserID,
 			winner:     tr.Winner,
 			err:        tr.Err,
 			queries:    len(tr.Queries),
-			candidates: len(tr.Candidates),
+			candidates: len(tr.Candidates) + tr.Omitted,
 		}
 		if seen[id] || !mine(tr) {
 			return

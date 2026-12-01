@@ -165,10 +165,15 @@ func TestTierMigratedKeysOpenOnEveryFrontend(t *testing.T) {
 			o := opens[s]
 			k := keys[s]
 			before := fake.fetches.Load()
+			wantCode := http.StatusOK
+			if s == "xtream" {
+				wantCode = http.StatusTemporaryRedirect
+			}
 			// A client retries a title that is still being fetched (Plex
 			// gets a "not ready" at the 2 s wait); two tries cover it.
 			var code int
 			var body []byte
+			var location string
 			for try := 0; try < 2; try++ {
 				req, err := http.NewRequest(o.method, server.URL+o.path, strings.NewReader(o.body))
 				if err != nil {
@@ -187,21 +192,17 @@ func TestTierMigratedKeysOpenOnEveryFrontend(t *testing.T) {
 				body, _ = io.ReadAll(res.Body)
 				res.Body.Close()
 				code = res.StatusCode
-				wantCode := http.StatusOK
-				if s == "xtream" {
-					wantCode = http.StatusTemporaryRedirect
-				}
+				location = res.Header.Get("Location")
 				if code == wantCode {
 					break
 				}
 				time.Sleep(500 * time.Millisecond)
 			}
-			wantCode := http.StatusOK
-			if s == "xtream" {
-				wantCode = http.StatusTemporaryRedirect
-			}
 			if code != wantCode {
 				t.Fatalf("open %s %s: %d %.300s", o.method, o.path, code, body)
+			}
+			if s == "xtream" && (!strings.Contains(location, "/sessions/lazy/") || strings.Contains(location, tokens[s])) {
+				t.Fatalf("Xtream playback did not return a scoped broker redirect: %q", location)
 			}
 			deadline := time.Now().Add(5 * time.Second)
 			for !stored(k) && time.Now().Before(deadline) {

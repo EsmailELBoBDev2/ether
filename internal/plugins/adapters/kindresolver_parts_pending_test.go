@@ -413,7 +413,11 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 
 	idx := &pendingSearchIndexer{}
 	idx.pending.Store(true)
-	history := resolver.New(idx, nil, nil, config.Defaults(""), resolver.Options{})
+	var traceSecond atomic.Int64
+	traceSecond.Store(time.Now().Unix())
+	history := resolver.New(idx, nil, nil, config.Defaults(""), resolver.Options{
+		Now: func() time.Time { return time.Unix(traceSecond.Load(), 0) },
+	})
 	defer history.Close()
 	kr := adapters.NewKindResolver(adapters.KindResolverDeps{
 		Manager:   h.mgr,
@@ -518,11 +522,9 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 	// and must NOT save a 60s negative cache row.
 	mode.Store(1)
 	deviceCtx := core.WithSearchClient(ctx, "music-device")
-	afterDeadline := time.Now()
-	for !time.Now().After(afterDeadline) {
-		time.Sleep(time.Millisecond)
-	}
-	from := time.Now()
+	// Record the search and the decision at the same instant, as on clocks
+	// with coarse resolution. Both belong in the device's support capture.
+	from := time.Unix(traceSecond.Add(1), 0)
 	_, err = kr.OpenKind(deviceCtx, viewer, pendingItem.Key, nil)
 	if !errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrNotAvailable) {
 		t.Fatalf("pending-indexer OpenKind err = %v, want core.ErrPreparing (not ErrNotAvailable)", err)
@@ -530,7 +532,7 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 	if _, ok, rerr := h.items.GetPartResolution(ctx, pendingItem.Ref, nil); ok || rerr != nil {
 		t.Fatalf("pending-indexer saved negative resolution: ok=%v err=%v", ok, rerr)
 	}
-	until := time.Now()
+	until := from
 	traces, err := history.SupportTraces(ctx, from, until, viewer.ID, "music-device")
 	if err != nil || len(traces) != 2 {
 		t.Fatalf("expected a search and a decision for the playing device: %+v, %v", traces, err)

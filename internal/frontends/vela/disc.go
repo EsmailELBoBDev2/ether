@@ -54,17 +54,36 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dev := requestDevice(r)
-	// Disc v1 has no client capability object. Use the shared Vela HLS
-	// baseline and the same owner, device and network capability policy.
-	c := discClient(r)
+	// Reuse the device's negotiated Vela client profile when available so disc
+	// playback inherits HEVC/HDR/resolution/bitrate capabilities and adaptive
+	// HLS support, falling back to the shared Vela HLS baseline when cold.
+	c, negotiated := i.discClientFor(r)
 	declared, err := i.clientCapabilities(r, v, c)
 	if err != nil {
 		fail(w, err, r)
 		return
 	}
+	maxWidth, maxHeight := max(c.MaxWidth, 0), max(c.MaxHeight, 0)
+	if !negotiated {
+		if maxWidth == 0 && req.Viewport.Width > 0 {
+			maxWidth = req.Viewport.Width
+		}
+		if maxHeight == 0 && req.Viewport.Height > 0 {
+			maxHeight = req.Viewport.Height
+		}
+	}
 	s, err := i.discs.Create(r.Context(), owner, req, func(ctx, lifetime context.Context) (disc.Binding, error) {
 		intent := frontend.PlayIntent{ExactVersion: req.VersionID != "", DeclaredCaps: true,
-			Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1}}
+			Options: frontend.DecideOptions{
+				MaxWidth:         maxWidth,
+				MaxHeight:        maxHeight,
+				MaxBitrateKbps:   clientBitrateKbps(c.MaxBitrate),
+				ToneMapMaxHeight: max(req.Viewport.Height, 0),
+				DirectPlay:       true,
+				DirectStream:     c.HLS || c.MSE,
+				AudioStream:      -1,
+				SubtitleStream:   -1,
+			}}
 		opened, err := i.discSources.OpenDisc(ctx, lifetime, frontend.PlanRequest{
 			Protocol: "vela", Viewer: v, Device: dev, Item: item, Version: req.VersionID, Caps: declared.Client,
 			Intent: intent,
@@ -183,7 +202,8 @@ func (i *instance) discAccess(r *http.Request) (disc.Owner, error) {
 	if err != nil {
 		return owner, disc.ErrNotFound
 	}
-	caps, err := i.clientCapabilities(r, v, discClient(r))
+	c, _ := i.discClientFor(r)
+	caps, err := i.clientCapabilities(r, v, c)
 	if err != nil {
 		return owner, err
 	}
@@ -287,13 +307,48 @@ func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, err error
 	}
 }
 
-func discClient(r *http.Request) client {
+func (i *instance) discClientFor(r *http.Request) (client, bool) {
 	dev := requestDevice(r)
-	return client{
-		Device: device{ID: dev.ID, Name: dev.DeviceName, Platform: dev.Platform, AppVersion: dev.Version},
-		HLS:    true, Containers: []string{"mp4"}, VideoCodecs: []string{"h264"},
-		AudioCodecs: []string{"aac"}, SubtitleFormats: []string{"webvtt"},
+	base := client{
+		Device:          device{ID: dev.ID, Name: dev.DeviceName, Platform: dev.Platform, AppVersion: dev.Version},
+		HLS:             true,
+		Containers:      []string{"mp4"},
+		VideoCodecs:     []string{"h264"},
+		AudioCodecs:     []string{"aac"},
+		SubtitleFormats: []string{"webvtt"},
 	}
+	c, ok := i.negotiatedClient(r, dev)
+	if !ok {
+		return base, false
+	}
+	if c.Device.ID == "" {
+		c.Device.ID = dev.ID
+	}
+	if c.Device.Name == "" {
+		c.Device.Name = dev.DeviceName
+	}
+	if c.Device.Platform == "" {
+		c.Device.Platform = dev.Platform
+	}
+	if c.Device.AppVersion == "" {
+		c.Device.AppVersion = dev.Version
+	}
+	if !c.HLS && !c.MSE {
+		c.HLS = true
+	}
+	if len(c.Containers) == 0 {
+		c.Containers = base.Containers
+	}
+	if len(c.VideoCodecs) == 0 {
+		c.VideoCodecs = base.VideoCodecs
+	}
+	if len(c.AudioCodecs) == 0 {
+		c.AudioCodecs = base.AudioCodecs
+	}
+	if len(c.SubtitleFormats) == 0 {
+		c.SubtitleFormats = base.SubtitleFormats
+	}
+	return c, true
 }
 
 func (i *instance) serveDiscMedia(w http.ResponseWriter, r *http.Request, id, grant string) {
@@ -345,7 +400,8 @@ func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *fr
 		return
 	}
 	dev := requestDevice(r)
-	declared, err := i.clientCapabilities(r, viewer, discClient(r))
+	c, _ := i.discClientFor(r)
+	declared, err := i.clientCapabilities(r, viewer, c)
 	if err != nil {
 		return
 	}

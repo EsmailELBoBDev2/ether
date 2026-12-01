@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -234,5 +235,170 @@ func TestDiscSessionHTTP(t *testing.T) {
 	}
 	if w := request("GET", fragmentURL, "", ""); w.Code != 404 {
 		t.Fatalf("deleted fragment: %d", w.Code)
+	}
+}
+
+func TestDiscSessionInheritsNegotiatedCapabilitiesAndViewport(t *testing.T) {
+	ctx := t.Context()
+	item := frontend.RatingKey(1)
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE vela_replays(key TEXT PRIMARY KEY,digest TEXT NOT NULL,response BLOB,expires INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotCapReqs []frontend.CapabilityRequest
+	var gotPlanReqs []frontend.PlanRequest
+	var gotIntents []frontend.PlayIntent
+	var gotStreamReqs []frontend.StreamRequest
+
+	f := Frontend{
+		DB: db, ReplayKey: make([]byte, 32),
+		DiscEngines: map[disc.DiscFormat]disc.Factory{
+			disc.DVD: func() disc.Engine { return &testDiscEngine{closed: make(chan struct{})} },
+		},
+		DiscSources: testDiscBackend{open: func(_ context.Context, _ context.Context, r frontend.PlanRequest) (frontend.DiscSource, error) {
+			gotPlanReqs = append(gotPlanReqs, r)
+			return frontend.DiscSource{
+				Binding: disc.Binding{Format: disc.DVD},
+				Plan: func(_ context.Context, _ disc.PlaybackTarget, intent frontend.PlayIntent) (frontend.PlayPlan, error) {
+					gotIntents = append(gotIntents, intent)
+					return frontend.PlayPlan{ID: "disc-plan", HLS: true, Decision: frontend.Decision{Kind: frontend.DecisionTranscode}}, nil
+				},
+			}, nil
+		}},
+	}
+	player := frontendtest.Sessions{
+		OpenFunc: func(_ context.Context, request frontend.OpenRequest) (frontend.Session, error) {
+			return frontend.Session{ID: "playback-" + request.Device.ID, Item: item}, nil
+		},
+		StartStreamFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, req frontend.StreamRequest) (string, error) {
+			gotStreamReqs = append(gotStreamReqs, req)
+			return "/sessions/media/playback/test/index.m3u8", nil
+		},
+		StopFunc: func(_ context.Context, _ frontend.SessionAccess, _ string) error { return nil },
+	}
+	capFake := frontendtest.Capabilities{
+		BuildFunc: func(_ context.Context, req frontend.CapabilityRequest) (frontend.CapabilityResult, error) {
+			gotCapReqs = append(gotCapReqs, req)
+			return frontend.CapabilityResult{
+				Client: frontend.ClientCaps{
+					VideoCodecs:    slices.Clone(req.Device.VideoCodecs),
+					HDR10:          req.Device.HDR10,
+					MaxHeight:      req.Device.MaxHeight,
+					MaxBitrateKbps: req.Device.MaxBitrateKbps,
+				},
+			}, nil
+		},
+	}
+	inst, err := f.Mount(ctx, frontend.Host{
+		Identity: discTestIdentity{}, Experience: frontendtest.Experience{},
+		Sessions: player, Capabilities: capFake,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close(context.Background()) })
+	h := inst.Handler()
+
+	do := func(method, path, deviceID, payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer viewer")
+		req.Header.Set("X-Vela-Device-Id", deviceID)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Negotiate a 4K HDR10 + HEVC + AdaptiveHLS Android TV device.
+	negBody := `{
+		"idempotencyKey": "neg-hdr",
+		"client": {
+			"device": {"id": "tv-hdr", "name": "TV", "platform": "android-tv", "appVersion": "0.2.0"},
+			"protocolVersions": [0],
+			"containers": ["mp4", "mkv"],
+			"videoCodecs": ["h264", "hevc"],
+			"audioCodecs": ["aac", "ac3"],
+			"subtitleFormats": ["webvtt"],
+			"hls": true,
+			"maxWidth": 3840,
+			"maxHeight": 2160,
+			"maxBitrate": 80000000,
+			"hdr": ["hdr10"],
+			"features": {"adaptiveHLS": true}
+		}
+	}`
+	if w := do(http.MethodPost, "/vela/v0/negotiate", "tv-hdr", negBody); w.Code != http.StatusOK {
+		t.Fatalf("negotiate: %d %s", w.Code, w.Body)
+	}
+
+	createBody := `{"idempotencyKey":"create-hdr","titleId":"` + ids.RatingKeyGUID(item) + `","start":"topMenu","viewport":{"width":1920,"height":1080},"pointer":false}`
+	w := do(http.MethodPost, "/vela/v0/disc-sessions", "tv-hdr", createBody)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create negotiated: %d %s", w.Code, w.Body)
+	}
+	var s disc.DiscSession
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if w := do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", "tv-hdr", `{"idempotencyKey":"play-hdr","revision":1,"action":"activate","button":"2"}`); w.Code != http.StatusOK {
+		t.Fatalf("play negotiated: %d %s", w.Code, w.Body)
+	}
+	if w := do(http.MethodDelete, "/vela/v0/disc-sessions/"+s.ID, "tv-hdr", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete negotiated: %d %s", w.Code, w.Body)
+	}
+
+	if len(gotPlanReqs) != 1 {
+		t.Fatalf("expected 1 OpenDisc call for negotiated device, got %d", len(gotPlanReqs))
+	}
+	hdrReq := gotPlanReqs[0]
+	if !slices.Contains(hdrReq.Caps.VideoCodecs, "hevc") || !hdrReq.Caps.HDR10 || hdrReq.Caps.MaxHeight != 2160 || hdrReq.Caps.MaxBitrateKbps != 80000 {
+		t.Fatalf("negotiated disc caps lost: %+v", hdrReq.Caps)
+	}
+	if got := hdrReq.Intent.Options; got.MaxWidth != 3840 || got.MaxHeight != 2160 || got.MaxBitrateKbps != 80000 || got.ToneMapMaxHeight != 1080 || !got.DirectStream {
+		t.Fatalf("negotiated disc DecideOptions = %+v", got)
+	}
+	if len(gotIntents) != 1 || gotIntents[0].Options.ToneMapMaxHeight != 1080 || gotIntents[0].Options.MaxHeight != 2160 {
+		t.Fatalf("negotiated plan intent options = %+v", gotIntents)
+	}
+	if len(gotStreamReqs) != 1 || !gotStreamReqs[0].AdaptiveHLS {
+		t.Fatalf("negotiated stream AdaptiveHLS = %+v, want true", gotStreamReqs)
+	}
+
+	// 2. Cold/unnegotiated device falls back to baseline codecs and caps output to viewport.
+	coldBody := `{"idempotencyKey":"create-cold","titleId":"` + ids.RatingKeyGUID(item) + `","start":"topMenu","viewport":{"width":1920,"height":1080},"pointer":false}`
+	w = do(http.MethodPost, "/vela/v0/disc-sessions", "cold-dev", coldBody)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create cold: %d %s", w.Code, w.Body)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if w := do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", "cold-dev", `{"idempotencyKey":"play-cold","revision":1,"action":"activate","button":"2"}`); w.Code != http.StatusOK {
+		t.Fatalf("play cold: %d %s", w.Code, w.Body)
+	}
+	if w := do(http.MethodDelete, "/vela/v0/disc-sessions/"+s.ID, "cold-dev", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete cold: %d %s", w.Code, w.Body)
+	}
+
+	if len(gotPlanReqs) != 2 {
+		t.Fatalf("expected 2 OpenDisc calls, got %d", len(gotPlanReqs))
+	}
+	coldReq := gotPlanReqs[1]
+	if !slices.Equal(coldReq.Caps.VideoCodecs, []string{"h264"}) || coldReq.Caps.HDR10 || coldReq.Caps.MaxHeight != 0 {
+		t.Fatalf("cold disc caps = %+v, want baseline h264 SDR with MaxHeight=0", coldReq.Caps)
+	}
+	if got := coldReq.Intent.Options; got.MaxWidth != 1920 || got.MaxHeight != 1080 || got.ToneMapMaxHeight != 1080 || !got.DirectStream {
+		t.Fatalf("cold disc DecideOptions = %+v, want viewport 1920x1080 + ToneMapMaxHeight=1080", got)
+	}
+	if len(gotStreamReqs) != 2 || gotStreamReqs[1].AdaptiveHLS {
+		t.Fatalf("cold stream AdaptiveHLS = %+v, want false", gotStreamReqs[1])
+	}
+	if len(gotCapReqs) == 0 {
+		t.Fatal("expected Capabilities.Build calls")
 	}
 }

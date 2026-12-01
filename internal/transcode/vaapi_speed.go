@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 const (
@@ -78,6 +80,26 @@ func vaapiResolutionClass(w, h int) int {
 		return 1080
 	default:
 		return 2160
+	}
+}
+
+// measured returns a completed calibration result without blocking or starting
+// a benchmark.
+func (c *vaapiSpeedCache) measured(key vaapiSpeedKey) (vaapiSpeedResult, bool) {
+	c.mu.Lock()
+	entry := c.runs[key]
+	if entry == nil {
+		c.mu.Unlock()
+		return vaapiSpeedResult{}, false
+	}
+	select {
+	case <-entry.done:
+		res := entry.result
+		c.mu.Unlock()
+		return res, true
+	default:
+		c.mu.Unlock()
+		return vaapiSpeedResult{}, false
 	}
 }
 
@@ -203,6 +225,61 @@ func (r vaapiSpeedResult) choose(output int, cpuBusy bool, activeCPU, activeGPU 
 		d.contended = r.cpu >= vaapiMinimumFactor || r.gpu >= vaapiMinimumFactor
 	}
 	return d
+}
+
+// vaapiToneMapCap returns a lower tone-map output height ceiling when the host
+// has already measured this VAAPI tone-map resolution class below real-time
+// admission even when idle, so Manager.Decide steps down instead of returning a
+// decision that admitVAAPITone will reject at encoder start.
+func (m *Manager) vaapiToneMapCap(info core.MediaInfo, d core.Decision) int {
+	cache := m.vaapiSpeed
+	if cache == nil || m.hw.Name != AccelVAAPI || m.hw.NoGPUTonemap || !d.EncodesVideo(info) {
+		return 0
+	}
+	v := info.Video()
+	if v == nil {
+		return 0
+	}
+	s := runSpec{Info: info, Decision: d, Accel: m.hw, Features: m.feat}
+	encoder, hw := s.videoEncoder()
+	if !hw {
+		return 0
+	}
+	pic := planPicture(s, v, strings.TrimSuffix(encoder, "_vaapi"))
+	source := encodedRange(v)
+	if !pic.tonemap || pic.convert != "" || (source != rangeHDR10 && source != rangeHLG) ||
+		vaapiCPUToneFilter(m.feat, pic.tenBit) == "" || pic.w <= 0 || pic.h <= 0 {
+		return 0
+	}
+	key := vaapiSpeedKey{
+		vaapiToneKey: vaapiToneKey{source: source, encoder: encoder, tenBit: pic.tenBit, full: pictureOf(v).full},
+		input:        vaapiResolutionClass(v.Width, v.Height),
+		output:       vaapiResolutionClass(pic.w, pic.h),
+	}
+	result, ok := cache.measured(key)
+	if !ok {
+		return 0
+	}
+	if m.feat.vaapiVulkan.unavailable() && (result.method == "" || result.method.usesVulkan()) {
+		return 0
+	}
+	if choice := result.choose(key.output, false, 0, 0); choice.Route != "unavailable" || choice.contended {
+		return 0
+	}
+	var targetW, targetH int
+	switch key.output {
+	case 2160:
+		targetW, targetH = 1920, 1080
+	case 1080:
+		targetW, targetH = 1280, 720
+	default:
+		return 0
+	}
+	dw, dh := displaySize(v)
+	if dw > targetW && dh > 0 {
+		return min(targetH, even(dh*targetW/dw))
+	}
+	return targetH
 }
 
 // The main and private transcoders share the same host resources.

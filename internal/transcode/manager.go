@@ -790,7 +790,17 @@ func (m *Manager) Decide(info core.MediaInfo, caps core.ClientCaps, opts core.De
 	if m.videoEncodeBlocked() {
 		caps.NoVideoTranscode = true
 	}
-	return m.enhanceDecision(info, caps, opts, Decide(info, caps, opts, m.Policy()))
+	pol := m.Policy()
+	d := Decide(info, caps, opts, pol)
+	for range 2 {
+		capH := m.vaapiToneMapCap(info, d)
+		if capH <= 0 || (opts.ToneMapMaxHeight > 0 && opts.ToneMapMaxHeight <= capH) {
+			break
+		}
+		opts.ToneMapMaxHeight = capH
+		d = Decide(info, caps, opts, pol)
+	}
+	return m.enhanceDecision(info, caps, opts, d)
 }
 
 var unsafeID = regexp.MustCompile(`[^A-Za-z0-9_-]+`)

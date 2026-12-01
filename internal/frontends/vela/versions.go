@@ -18,17 +18,22 @@ func (i *instance) versionsAvailable() bool {
 	return i.host.Editions != nil && i.host.VersionHandles != nil && i.host.Capabilities != nil
 }
 
-func (i *instance) negotiatedClientFor(r *http.Request, dev frontend.Device) client {
+func (i *instance) negotiatedClient(r *http.Request, dev frontend.Device) (client, bool) {
 	if dev.ID != "" {
 		k := i.negotiationKey(r, dev.ID)
 		i.warmMu.Lock()
 		entry, ok := i.warmClients[k]
 		i.warmMu.Unlock()
 		if ok && time.Since(entry.at) < negotiatedClientTTL {
-			return entry.client
+			return entry.client, true
 		}
 	}
-	return client{Device: device{ID: dev.ID, Name: dev.DeviceName, Platform: dev.Platform, AppVersion: dev.Version}}
+	return client{Device: device{ID: dev.ID, Name: dev.DeviceName, Platform: dev.Platform, AppVersion: dev.Version}}, false
+}
+
+func (i *instance) negotiatedClientFor(r *http.Request, dev frontend.Device) client {
+	c, _ := i.negotiatedClient(r, dev)
+	return c
 }
 
 func (i *instance) versions(w http.ResponseWriter, r *http.Request) {

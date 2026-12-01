@@ -135,6 +135,9 @@ func (b *Broker) adaptiveVideoDecision(ps *core.PlaySession, s *brokerSession, d
 
 func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brokerSession, caps core.ClientCaps, kbps int, adaptive bool) ([]core.QualityVariant, []core.QualityLimitation) {
 	width, height := s.opts.MaxWidth, stricterLimit(s.opts.MaxHeight, caps.MaxHeight)
+	if adaptive && dec.ToneMap {
+		height = stricterLimit(height, stricterLimit(s.opts.ToneMapMaxHeight, dec.MaxHeight))
+	}
 	support := transcode.QualitySupport{}
 	if provider, ok := b.deps.Transcoder.(interface {
 		AdaptiveQualitySupport(core.MediaInfo, core.Decision) transcode.QualitySupport

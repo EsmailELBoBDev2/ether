@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/disc"
+	"github.com/braedonsaunders/ether/internal/disc/dvd"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
@@ -27,6 +29,15 @@ type cachedTestDiscBackend struct{ testDiscBackend }
 
 func (cachedTestDiscBackend) CachedDisc(int64, frontend.RatingKey) (string, disc.DiscFormat) {
 	return "bluray", disc.HDMV
+}
+
+type prewarmCountingDiscBackend struct {
+	testDiscBackend
+	prewarms atomic.Int32
+}
+
+func (b *prewarmCountingDiscBackend) PrewarmDisc(frontend.PlanRequest, string) {
+	b.prewarms.Add(1)
 }
 
 func (b testDiscBackend) OpenDisc(ctx, lifetime context.Context, req frontend.PlanRequest, _ string) (frontend.DiscSource, error) {
@@ -299,6 +310,51 @@ func TestDiscSessionHTTP(t *testing.T) {
 	}
 	if _, ok := i.discVersionMeta(1, item, frontend.ReleaseVariant{DiscFormat: "dvd"}); ok {
 		t.Fatal("disabled disc version remained a menu target")
+	}
+}
+
+func TestDiscMenusOffTitleDetailDoesNoDiscWork(t *testing.T) {
+	item := frontend.MovieKey(901)
+	db := openVelaTestReplayDB(t)
+	backend := &prewarmCountingDiscBackend{testDiscBackend: testDiscBackend{open: func(context.Context, context.Context, frontend.PlanRequest) (frontend.DiscSource, error) {
+		t.Fatal("disabled title detail opened a disc source")
+		return frontend.DiscSource{}, disc.ErrUnsupported
+	}}}
+	editions := &versionsEditionsFake{slots: []frontend.ReleaseVariant{{
+		ID: "slot:disc", DiscFormat: "dvd", Release: frontend.Release{ID: "disc-release", Name: "Movie.DVD9-GRP"},
+	}}}
+	host := frontend.Host{
+		Identity: identityFake{}, Capabilities: frontendtest.Capabilities{}, Editions: editions,
+		Sessions:       &versionsSessionsFake{},
+		VersionHandles: &versionsHandlesFake{item: item, toUUID: map[string]string{"slot:disc": "11111111-1111-4111-8111-111111111111"}},
+		Experience: frontendtest.Experience{
+			ItemFunc: func(context.Context, frontend.ItemRequest) (frontend.ItemDetail, error) {
+				return frontend.ItemDetail{Title: frontend.Title{Key: item, Type: frontend.TypeMovie, Title: "Disc Movie"}}, nil
+			},
+			UserDataFunc: func(context.Context, *frontend.Viewer, []frontend.RatingKey) (map[frontend.RatingKey]frontend.WatchStatus, error) {
+				return map[frontend.RatingKey]frontend.WatchStatus{}, nil
+			},
+		},
+	}
+	inst, err := (Frontend{
+		DB: db, ReplayKey: make([]byte, 32), DiscSources: backend,
+		DiscMenusEnabled: func() bool { return false },
+		NewDiscSessions:  testDiscSessions(map[disc.DiscFormat]disc.Factory{disc.DVD: dvd.NewEngine}, func() bool { return false }),
+	}).Mount(t.Context(), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close(context.Background()) })
+	w := httptest.NewRecorder()
+	inst.Handler().ServeHTTP(w, velaReq(http.MethodGet, "/vela/v0/titles/"+ids.RatingKeyGUID(item), ""))
+	if w.Code != http.StatusOK {
+		t.Fatalf("detail status=%d body=%s", w.Code, w.Body)
+	}
+	if got := backend.prewarms.Load(); got != 0 {
+		t.Fatalf("disabled title detail queued %d disc prewarms", got)
+	}
+	if got := editions.slotRequests; got != 0 {
+		t.Fatalf("disabled title detail performed %d disc candidate projections", got)
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/disc"
+	disccache "github.com/braedonsaunders/ether/internal/disc/cache"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/handles/capability"
@@ -119,6 +120,13 @@ type BrokerDeps struct {
 	// only the runtime owner may Close the provider.
 	Trickplay core.TrickplayProvider
 	Now       func() time.Time
+	// DiscCacheDir stores bounded, release-keyed disc navigation and rendered
+	// menu results beneath the configured cache root.
+	DiscCacheDir string
+	// DiscPrewarmAllowed is rechecked while speculative work is running. An
+	// empty format asks for the global disc-menu switch; BDJ additionally asks
+	// for the effective Java-menu setting and policy.
+	DiscPrewarmAllowed func(disc.DiscFormat) bool
 }
 
 // versionAdmission holds the limits and delivery options before source-specific admission.
@@ -310,6 +318,8 @@ type Broker struct {
 	discMenuStills      map[discMenuStillKey]discMenuStill
 	discMenuStillBytes  int
 	discMenuStillFlight map[discMenuStillKey]*discMenuStillCall
+	discCache           *disccache.Store
+	discPrewarms        map[int64]*discPrewarm
 }
 
 func NewBroker(d BrokerDeps) (*Broker, error) {
@@ -333,7 +343,7 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 	if limit > 4096 {
 		return nil, errors.New("sessions: max pending starts exceeds 4096")
 	}
-	b := &Broker{sampleLimit: 100000, deps: d, startSlots: make(chan struct{}, limit), shutdownTimeout: 10 * time.Second, lazyCleanupWait: 5 * time.Second, planSweepEvery: 5 * time.Second, plans: make(map[string]brokerPlan), pendingByViewer: make(map[int64]int), sourceLeases: make(map[string]*sourceLease), sessions: make(map[string]*brokerSession), adapterActivities: make(map[string]*PlaybackActivity), retired: make(map[string]retiredSession), devices: make(map[deviceKey]frontend.SessionCapabilities), playCapsByDevice: make(map[deviceKey]rememberedPlayCaps), owners: coord.Owners, gates: coord.Gates, bindings: NewBindingTable[frontend.PlayIntent](), adapterStreams: NewStreamTable()}
+	b := &Broker{sampleLimit: 100000, deps: d, startSlots: make(chan struct{}, limit), shutdownTimeout: 10 * time.Second, lazyCleanupWait: 5 * time.Second, planSweepEvery: 5 * time.Second, plans: make(map[string]brokerPlan), pendingByViewer: make(map[int64]int), sourceLeases: make(map[string]*sourceLease), sessions: make(map[string]*brokerSession), adapterActivities: make(map[string]*PlaybackActivity), retired: make(map[string]retiredSession), devices: make(map[deviceKey]frontend.SessionCapabilities), playCapsByDevice: make(map[deviceKey]rememberedPlayCaps), owners: coord.Owners, gates: coord.Gates, bindings: NewBindingTable[frontend.PlayIntent](), adapterStreams: NewStreamTable(), discCache: disccache.New(d.DiscCacheDir, 256<<20), discPrewarms: make(map[int64]*discPrewarm)}
 	if d, ok := b.deps.DistributedHLS.(interface {
 		BindDelivery(func(http.ResponseWriter, *http.Request, string)) error
 	}); ok {
@@ -2271,6 +2281,14 @@ func (b *Broker) Close(ctx context.Context) {
 		s.cancel()
 	}
 	b.previews = nil
+	var discPrewarms []*discPrewarm
+	for _, warm := range b.discPrewarms {
+		discPrewarms = append(discPrewarms, warm)
+		if warm.timer != nil {
+			warm.timer.Stop()
+		}
+	}
+	b.discPrewarms = nil
 	for _, job := range b.previewPreparations {
 		job.cancel()
 	}
@@ -2305,6 +2323,14 @@ func (b *Broker) Close(ctx context.Context) {
 		planIDs = append(planIDs, id)
 	}
 	b.mu.Unlock()
+	for _, warm := range discPrewarms {
+		if warm.source.Close != nil {
+			warm.source.Close()
+		}
+		if warm.cancel != nil {
+			warm.cancel()
+		}
+	}
 	for _, cancel := range transferCancels {
 		cancel()
 	}

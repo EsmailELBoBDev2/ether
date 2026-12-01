@@ -5,14 +5,17 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/extras"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	playlimits "github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/sessions"
@@ -52,7 +55,21 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 			tc = a.spikeLibrary.Transcoder()
 		}
 	}
+	discCacheDir := filepath.Join(a.opts.DataDir, "cache", "disc-menus")
+	if a.cache != nil {
+		discCacheDir = filepath.Join(a.cache.Directory(), "disc-menus")
+	}
 	return sessions.NewBroker(sessions.BrokerDeps{SurfacePolicy: sessionPolicy,
+		DiscCacheDir: discCacheDir,
+		DiscPrewarmAllowed: func(format disc.DiscFormat) bool {
+			if !a.discMenusEnabled() {
+				return false
+			}
+			if format != disc.BDJ {
+				return true
+			}
+			return a.cfg.Read().DiscMenus.Java && a.cfg.OperatorPolicy().Allows(operatorpolicy.DiscMenusJava)
+		},
 		ExtraLookup: func(key core.RatingKey) (frontend.Extra, bool) {
 			if a.extras == nil || !a.extras.Enabled() {
 				return frontend.Extra{}, false

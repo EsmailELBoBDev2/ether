@@ -425,7 +425,11 @@ func (e *Engine) OpenForProbe(ctx context.Context, releaseID string, data []byte
 func (e *Engine) openRelease(ctx context.Context, releaseID, feedbackID string, rel *release) (core.MediaSource, error) {
 	liveStart, missingStart := rel.liveArticles.Load(), rel.missingEpoch.Load()
 	// The plan probe is the cold-start head of line: its reads are one stream.
-	p, err := rel.ensurePlan(core.WithStreamKey(ctx, rel), core.PriorityLive, releaseID)
+	priority := core.PriorityLive
+	if core.DiscPrewarm(ctx) {
+		priority = core.PriorityPrefetch
+	}
+	p, err := rel.ensurePlan(core.WithStreamKey(ctx, rel), priority, releaseID)
 	if err != nil {
 		e.release(rel)
 		if IsRejection(err) {
@@ -439,7 +443,7 @@ func (e *Engine) openRelease(ctx context.Context, releaseID, feedbackID string, 
 		e.release(rel)
 		return nil, err
 	}
-	if e.repairOptions().Enabled {
+	if e.repairOptions().Enabled && !core.DiscPrewarm(ctx) {
 		warmCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		if rel.repairMu.TryLock() {
 			e.prepareRepair(warmCtx, rel, core.PriorityReadahead, fetchOpts{cacheID: releaseID, noRepair: true})

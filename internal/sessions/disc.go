@@ -1,11 +1,13 @@
 package sessions
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"net"
 	"net/http"
@@ -17,6 +19,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/disc"
+	"github.com/braedonsaunders/ether/internal/disc/dvd"
+	"github.com/braedonsaunders/ether/internal/disc/hdmv"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/iso"
 )
@@ -94,9 +98,30 @@ type discMenuStillCall struct {
 	err         error
 }
 
+const discPrewarmTTL = 3 * time.Minute
+
+type discPrewarm struct {
+	item    core.RatingKey
+	version string
+	start   string
+	source  frontend.DiscSource
+	timer   *time.Timer
+	cancel  context.CancelFunc
+}
+
 // OpenDisc uses the ordinary catalogue playback authorization and release
 // selection, then retains the selected disc without opening a player.
 func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanRequest, start string) (frontend.DiscSource, error) {
+	if !b.discPrewarmAllowed("") {
+		return frontend.DiscSource{}, disc.ErrUnsupported
+	}
+	if warm, ok := b.takeDiscPrewarm(req, start); ok {
+		return warm, nil
+	}
+	return b.openDiscCold(ctx, lifetime, req, start)
+}
+
+func (b *Broker) openDiscCold(ctx, lifetime context.Context, req frontend.PlanRequest, start string) (frontend.DiscSource, error) {
 	if req.Protocol != "vela" || req.Item == 0 || req.Item.IsPluginKey() {
 		return frontend.DiscSource{}, disc.ErrUnsupported
 	}
@@ -131,6 +156,7 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 			return fmt.Errorf("disc format %s does not match selected %s offer: %w", format, attempt.expected, disc.ErrUnsupported)
 		}
 		discReleaseID = ps.SourceReleaseID()
+		media = b.discCache.Wrap(media, discReleaseID)
 		b.rememberDiscTitle(req.Viewer.ID, req.Item, ps.Source, discReleaseID)
 
 		return errDiscSourceCaptured
@@ -256,6 +282,203 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 	}, nil
 }
 
+// PrewarmDisc resolves and retains one exact disc per viewer, then reads and
+// parses its navigation metadata at background priority. Normal playback and
+// admission remain authoritative: any active or pending broker work suppresses
+// speculative preparation, and OpenDisc consumes the retained source directly.
+func (b *Broker) PrewarmDisc(req frontend.PlanRequest, start string) {
+	if req.Viewer == nil || req.Viewer.ID <= 0 || req.Item == 0 {
+		return
+	}
+	if !b.discPrewarmAllowed("") {
+		return
+	}
+	b.mu.Lock()
+	if b.closed || len(b.sessions) != 0 || b.pendingPlans != 0 || len(b.plans) != 0 || b.discPrewarms[req.Viewer.ID] != nil {
+		b.mu.Unlock()
+		return
+	}
+	// Reserve the viewer slot before launching so concurrent detail and
+	// versions requests cannot create duplicate provider/debrid work.
+	b.discPrewarms[req.Viewer.ID] = &discPrewarm{item: req.Item, version: req.Version, start: start}
+	b.mu.Unlock()
+	go b.runDiscPrewarm(copyRequest(req), start)
+}
+
+func (b *Broker) runDiscPrewarm(req frontend.PlanRequest, start string) {
+	timeoutCtx, timeoutCancel := context.WithTimeout(context.Background(), discPrewarmTTL)
+	ctx, cancel := context.WithCancel(timeoutCtx)
+	ctx = core.WithDiscPrewarm(ctx)
+	defer timeoutCancel()
+	defer cancel()
+	gateDone := make(chan struct{})
+	go b.watchDiscPrewarmGate(ctx, cancel, gateDone)
+	defer close(gateDone)
+	lifetime, lifetimeCancel := context.WithCancel(context.Background())
+	source, err := b.openDiscCold(ctx, lifetime, req, start)
+	if err == nil && !b.discPrewarmAllowed(source.Format) {
+		err = disc.ErrUnsupported
+	}
+	if err == nil {
+		err = warmDiscNavigation(ctx, source.Format, source.Source)
+	}
+	viewer := req.Viewer.ID
+	b.mu.Lock()
+	reserved := b.discPrewarms[viewer]
+	if err != nil || reserved == nil || reserved.item != req.Item || reserved.version != req.Version || b.closed {
+		delete(b.discPrewarms, viewer)
+		b.mu.Unlock()
+		if err == nil && source.Close != nil {
+			source.Close()
+		}
+		lifetimeCancel()
+		return
+	}
+	reserved.source = source
+	reserved.cancel = lifetimeCancel
+	reserved.timer = time.AfterFunc(discPrewarmTTL, func() { b.expireDiscPrewarm(viewer, reserved) })
+	b.mu.Unlock()
+}
+
+func (b *Broker) discPrewarmAllowed(format disc.DiscFormat) bool {
+	return b.deps.DiscPrewarmAllowed == nil || b.deps.DiscPrewarmAllowed(format)
+}
+
+func (b *Broker) watchDiscPrewarmGate(ctx context.Context, cancel context.CancelFunc, done <-chan struct{}) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			b.mu.Lock()
+			heavy := len(b.sessions) != 0 || b.pendingPlans > 1 || len(b.plans) > 1
+			b.mu.Unlock()
+			if !b.discPrewarmAllowed("") || heavy {
+				cancel()
+				return
+			}
+		}
+	}
+}
+
+func (b *Broker) expireDiscPrewarm(viewer int64, warm *discPrewarm) {
+	b.mu.Lock()
+	if b.discPrewarms[viewer] != warm {
+		b.mu.Unlock()
+		return
+	}
+	delete(b.discPrewarms, viewer)
+	b.mu.Unlock()
+	if warm.source.Close != nil {
+		warm.source.Close()
+	}
+	if warm.cancel != nil {
+		warm.cancel()
+	}
+}
+
+func (b *Broker) takeDiscPrewarm(req frontend.PlanRequest, start string) (frontend.DiscSource, bool) {
+	if req.Viewer == nil || !b.discPrewarmAllowed("") {
+		return frontend.DiscSource{}, false
+	}
+	b.mu.Lock()
+	warm := b.discPrewarms[req.Viewer.ID]
+	if warm == nil || warm.source.Source == nil || warm.item != req.Item || warm.version != req.Version || warm.start != start {
+		b.mu.Unlock()
+		return frontend.DiscSource{}, false
+	}
+	delete(b.discPrewarms, req.Viewer.ID)
+	if warm.timer != nil {
+		warm.timer.Stop()
+	}
+	b.mu.Unlock()
+	source := warm.source
+	closeSource := source.Close
+	source.Close = func() {
+		if closeSource != nil {
+			closeSource()
+		}
+		if warm.cancel != nil {
+			warm.cancel()
+		}
+	}
+	return source, true
+}
+
+type discDirReader interface {
+	ReadDir(context.Context, string) ([]fs.DirEntry, error)
+}
+
+func warmDiscNavigation(ctx context.Context, format disc.DiscFormat, source disc.Source) error {
+	if source == nil {
+		return disc.ErrUnsupported
+	}
+	switch format {
+	case disc.DVD:
+		_, err := dvd.LoadFiles(ctx, func(ctx context.Context, name string) (io.ReadCloser, error) {
+			return source.Open(ctx, name)
+		})
+		return err
+	case disc.HDMV, disc.BDJ:
+		index, err := readDiscNavigation(ctx, source, "BDMV/index.bdmv", "BDMV/BACKUP/index.bdmv")
+		if err != nil {
+			return err
+		}
+		if _, err = hdmv.ParseIndex(index); err != nil {
+			return err
+		}
+		mobj, err := readDiscNavigation(ctx, source, "BDMV/MovieObject.bdmv", "BDMV/BACKUP/MovieObject.bdmv")
+		if err != nil {
+			return err
+		}
+		if _, err = hdmv.ParseMovieObjects(mobj); err != nil {
+			return err
+		}
+		// Populate the persistent playlist/BDJO cache, bounded by file count;
+		// these directories contain the authored routes the first engine start
+		// otherwise discovers serially.
+		if dirs, ok := source.(discDirReader); ok {
+			for _, dir := range []string{"BDMV/PLAYLIST", "BDMV/BDJO"} {
+				entries, _ := dirs.ReadDir(ctx, dir)
+				for n, entry := range entries {
+					if n >= 256 || entry.IsDir() {
+						break
+					}
+					f, openErr := source.Open(ctx, dir+"/"+entry.Name())
+					if openErr == nil {
+						_ = f.Close()
+					}
+				}
+			}
+		}
+		return nil
+	default:
+		return disc.ErrUnsupported
+	}
+}
+
+func readDiscNavigation(ctx context.Context, source disc.Source, names ...string) ([]byte, error) {
+	var last error
+	for _, name := range names {
+		f, err := source.Open(ctx, name)
+		if err != nil {
+			last = err
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(f, 32<<20))
+		_ = f.Close()
+		if readErr == nil {
+			return data, nil
+		}
+		last = readErr
+	}
+	return nil, last
+}
+
 func discFormatMatchesOffer(actual disc.DiscFormat, offered string) bool {
 	switch offered {
 	case "dvd":
@@ -295,6 +518,9 @@ func discMenuStillBounds(req frontend.PlanRequest) (int, int) {
 }
 
 func (b *Broker) getOrExtractDiscMenuStill(ctx context.Context, key discMenuStillKey, extract func(context.Context) (string, []byte, error)) (string, []byte, error) {
+	if !b.discPrewarmAllowed("") {
+		return "", nil, disc.ErrUnsupported
+	}
 	cacheable := key.releaseID != ""
 	for range 2 {
 		if cacheable {
@@ -307,6 +533,17 @@ func (b *Broker) getOrExtractDiscMenuStill(ctx context.Context, key discMenuStil
 				b.mu.Unlock()
 				return ct, data, nil
 			}
+			b.mu.Unlock()
+			if persisted, ok := b.discCache.Get(key.releaseID, "still", discStillCacheName(key)); ok {
+				if split := bytes.IndexByte(persisted, '\n'); split > 0 {
+					ct, data := string(persisted[:split]), persisted[split+1:]
+					b.mu.Lock()
+					b.putDiscMenuStillLocked(key, ct, data)
+					b.mu.Unlock()
+					return ct, slices.Clone(data), nil
+				}
+			}
+			b.mu.Lock()
 			if flight := b.discMenuStillFlight[key]; flight != nil {
 				b.mu.Unlock()
 				select {
@@ -338,6 +575,10 @@ func (b *Broker) getOrExtractDiscMenuStill(ctx context.Context, key discMenuStil
 			flight.contentType, flight.data, flight.err = ct, slices.Clone(data), err
 			close(flight.done)
 			b.mu.Unlock()
+			if err == nil && len(data) > 0 && len(data) <= discMenuStillCacheMaxBytes {
+				persisted := append(append([]byte(ct), '\n'), data...)
+				_ = b.discCache.Put(key.releaseID, "still", discStillCacheName(key), persisted)
+			}
 			if err != nil {
 				return "", nil, err
 			}
@@ -346,6 +587,11 @@ func (b *Broker) getOrExtractDiscMenuStill(ctx context.Context, key discMenuStil
 		return extract(ctx)
 	}
 	return "", nil, context.Canceled
+}
+
+func discStillCacheName(key discMenuStillKey) string {
+	return fmt.Sprintf("%d:%d:%t:%d:%d:%d:%d:%d", key.target.playlist, key.target.dvdVTS, key.target.dvdMenu,
+		key.target.dvdFirst, key.target.dvdLast, key.startDeci, key.maxWidth, key.maxHeight)
 }
 
 func (b *Broker) putDiscMenuStillLocked(key discMenuStillKey, contentType string, data []byte) {

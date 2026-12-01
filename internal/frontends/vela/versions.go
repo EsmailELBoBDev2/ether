@@ -90,6 +90,7 @@ func (i *instance) versions(w http.ResponseWriter, r *http.Request) {
 	if proj.autoSelectionReason != nil {
 		out["autoSelectionReason"] = proj.autoSelectionReason
 	}
+	i.prewarmDiscVersion(r, v, d.Title)
 	cache(w, r, out)
 }
 

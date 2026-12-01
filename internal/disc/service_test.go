@@ -58,14 +58,20 @@ func TestDiscFeatureAndAdmissionAgreeOnFormatAvailability(t *testing.T) {
 	if feature := s.Feature(); !slices.Equal(feature.Formats, []DiscFormat{DVD}) {
 		t.Fatalf("feature = %+v", feature)
 	}
-	if _, err := s.Create(t.Context(), Owner{Viewer: 1}, req, bind); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("unadvertised BD-J admission = %v", err)
+	owner := Owner{Viewer: 1}
+	first, err := s.Create(t.Context(), owner, req, bind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, err := s.Poll(t.Context(), owner, first.ID, &first.Revision)
+	if err != nil || !errors.Is(failed.State.PreparationError, ErrUnsupported) {
+		t.Fatalf("unadvertised BD-J admission = %+v, %v", failed.State, err)
 	}
 	javaAvailable = true
 	if feature := s.Feature(); !slices.Equal(feature.Formats, []DiscFormat{BDJ, DVD}) {
 		t.Fatalf("feature = %+v", feature)
 	}
-	if _, err := s.Create(t.Context(), Owner{Viewer: 1}, req, bind); err != nil {
+	if _, err := s.Create(t.Context(), owner, req, bind); err != nil {
 		t.Fatalf("advertised BD-J admission = %v", err)
 	}
 }
@@ -161,13 +167,10 @@ func TestDiscDeleteWaitsForCapacityRelease(t *testing.T) {
 }
 
 func TestDiscServiceIdleCapacityAndAsyncRevision(t *testing.T) {
-	var engines []*sessionTestEngine
 	s := NewService(t.Context(), ServiceOptions{
 		MaxPerViewer: 1, MaxSessions: 2, Poll: 20 * time.Millisecond, Idle: 200 * time.Millisecond,
 		Factories: map[DiscFormat]Factory{DVD: func() Engine {
-			e := &sessionTestEngine{started: make(chan Disc, 1), closed: make(chan struct{})}
-			engines = append(engines, e)
-			return e
+			return &sessionTestEngine{started: make(chan Disc, 1), closed: make(chan struct{})}
 		}},
 	})
 	t.Cleanup(s.Close)
@@ -175,7 +178,7 @@ func TestDiscServiceIdleCapacityAndAsyncRevision(t *testing.T) {
 	bind := func(context.Context, context.Context) (Binding, error) { return Binding{Format: DVD}, nil }
 	owner := Owner{Viewer: 1, Grant: "a"}
 	initial, err := s.Create(t.Context(), owner, req, bind)
-	if err != nil || initial.Revision != 1 {
+	if err != nil || initial.Revision != 1 || !initial.State.Preparing {
 		t.Fatalf("create: %v, %v", initial, err)
 	}
 	if _, err := s.Create(t.Context(), Owner{Viewer: 1, Grant: "b"}, req, bind); !errors.Is(err, ErrCapacity) {
@@ -187,33 +190,42 @@ func TestDiscServiceIdleCapacityAndAsyncRevision(t *testing.T) {
 	if _, err := s.Create(t.Context(), Owner{Viewer: 3, Grant: "d"}, req, bind); !errors.Is(err, ErrCapacity) {
 		t.Fatalf("server limit: %v", err)
 	}
-	unchanged, err := s.Poll(t.Context(), owner, initial.ID, &initial.Revision)
-	if err != nil || unchanged.Revision != initial.Revision {
-		t.Fatalf("timeout: %v, %v", unchanged, err)
+	ready, err := s.Poll(t.Context(), owner, initial.ID, &initial.Revision)
+	if err != nil || ready.Revision != 2 || ready.State.Preparing || ready.State.Scene.ID != "initial" {
+		t.Fatalf("ready: %v, %v", ready, err)
 	}
-	unchanged, err = s.Input(t.Context(), owner, initial.ID, DiscInput{Revision: initial.Revision, Action: "key", Key: "right"})
-	if err != nil || unchanged.Revision != initial.Revision {
+	unchanged, err := s.Input(t.Context(), owner, initial.ID, DiscInput{Revision: ready.Revision, Action: "key", Key: "right"})
+	if err != nil || unchanged.Revision != ready.Revision {
 		t.Fatalf("no-op input: %v, %v", unchanged, err)
 	}
-	(<-engines[0].started).Notify()
+	ss, err := s.lookup(owner, initial.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss.mu.Lock()
+	initialEngine := ss.engine.(*sessionTestEngine)
+	ss.mu.Unlock()
+	(<-initialEngine.started).Notify()
 	deadline := time.NewTimer(time.Second)
 	defer deadline.Stop()
+	var last DiscSession
 	for {
-		got, err := s.Poll(t.Context(), owner, initial.ID, &initial.Revision)
+		got, err := s.Poll(t.Context(), owner, initial.ID, &ready.Revision)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Revision == 2 && got.State.Scene.ID == "advanced" {
+		last = got
+		if got.Revision == 3 && got.State.Scene.ID == "advanced" {
 			break
 		}
 		select {
 		case <-deadline.C:
-			t.Fatal("advance not published")
+			t.Fatalf("advance not published; last=%+v", last)
 		default:
 		}
 	}
 	select {
-	case <-engines[0].closed:
+	case <-initialEngine.closed:
 	case <-time.After(time.Second):
 		t.Fatal("idle session did not close")
 	}
@@ -237,8 +249,12 @@ func TestDiscPollTimeoutDuringEngineInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ready, err := s.Poll(t.Context(), owner, first.ID, &first.Revision)
+	if err != nil || ready.Revision != 2 {
+		t.Fatalf("ready: %+v, %v", ready, err)
+	}
 	go func() {
-		_, _ = s.Input(t.Context(), owner, first.ID, DiscInput{Revision: first.Revision, Action: "key", Key: "ok"})
+		_, _ = s.Input(t.Context(), owner, first.ID, DiscInput{Revision: ready.Revision, Action: "key", Key: "ok"})
 	}()
 	select {
 	case <-e.inputStarted:
@@ -246,13 +262,156 @@ func TestDiscPollTimeoutDuringEngineInput(t *testing.T) {
 		t.Fatal("engine input did not start")
 	}
 	polled := make(chan DiscSession, 1)
-	go func() { got, _ := s.Poll(t.Context(), owner, first.ID, &first.Revision); polled <- got }()
+	go func() { got, _ := s.Poll(t.Context(), owner, first.ID, &ready.Revision); polled <- got }()
 	select {
 	case got := <-polled:
-		if got.Revision != first.Revision {
+		if got.Revision != ready.Revision {
 			t.Fatalf("poll returned revision %d", got.Revision)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("poll was blocked by engine input")
+	}
+}
+
+func TestDiscCreateReturnsPreparingWhileSlowSourceOpens(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	e := &sessionTestEngine{started: make(chan Disc, 1), closed: make(chan struct{})}
+	s := NewService(t.Context(), ServiceOptions{Factories: map[DiscFormat]Factory{DVD: func() Engine { return e }}})
+	t.Cleanup(s.Close)
+	owner := Owner{Viewer: 1}
+	req := DiscSessionRequest{TitleID: "slow-dvd", Start: "topMenu", Viewport: Viewport{Width: 1280, Height: 720}}
+	begin := time.Now()
+	initial, err := s.Create(t.Context(), owner, req, func(ctx, _ context.Context) (Binding, error) {
+		close(started)
+		select {
+		case <-release:
+			return Binding{Format: DVD}, nil
+		case <-ctx.Done():
+			return Binding{}, ctx.Err()
+		}
+	})
+	if err != nil || time.Since(begin) > 500*time.Millisecond {
+		t.Fatalf("fast create took %s: %v", time.Since(begin), err)
+	}
+	if initial.Revision != 1 || !initial.State.Preparing || initial.State.ProgressHint != "opening_disc" || initial.State.Mode != Scene || initial.State.Scene == nil || initial.State.Scene.Background == nil || initial.State.Scene.Background.Kind != "still" {
+		t.Fatalf("preparing state = %+v", initial)
+	}
+	<-started
+	close(release)
+	ready, err := s.Poll(t.Context(), owner, initial.ID, &initial.Revision)
+	if err != nil || ready.Revision != 2 || ready.State.Preparing || ready.State.Scene == nil || ready.State.Scene.ID != "initial" {
+		t.Fatalf("ready state = %+v, %v", ready, err)
+	}
+}
+
+func TestDiscPreparationFailureIsTerminalAndReleasesCapacity(t *testing.T) {
+	want := errors.New("candidate source_changed")
+	closed := make(chan struct{})
+	s := NewService(t.Context(), ServiceOptions{MaxPerViewer: 1, Factories: map[DiscFormat]Factory{DVD: func() Engine {
+		return &sessionTestEngine{started: make(chan Disc, 1), closed: make(chan struct{})}
+	}}})
+	t.Cleanup(s.Close)
+	owner := Owner{Viewer: 1}
+	req := DiscSessionRequest{TitleID: "dvd", Start: "topMenu", Viewport: Viewport{Width: 720, Height: 480}}
+	initial, err := s.Create(t.Context(), owner, req, func(context.Context, context.Context) (Binding, error) {
+		return Binding{Close: func() { close(closed) }}, want
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed, err := s.Poll(t.Context(), owner, initial.ID, &initial.Revision)
+	if err != nil || failed.Revision != 2 || failed.State.Mode != Ended || failed.State.Reason != "error" || !errors.Is(failed.State.PreparationError, want) {
+		t.Fatalf("terminal state = %+v, %v", failed, err)
+	}
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("failed binding was not closed")
+	}
+	if _, err := s.Create(t.Context(), owner, req, func(context.Context, context.Context) (Binding, error) {
+		return Binding{Format: DVD}, nil
+	}); err != nil {
+		t.Fatalf("failure retained capacity: %v", err)
+	}
+}
+
+func TestDiscDeleteDuringPreparationCancelsAndReleasesEverything(t *testing.T) {
+	started := make(chan struct{})
+	closed := make(chan struct{})
+	s := NewService(t.Context(), ServiceOptions{MaxPerViewer: 1, Factories: map[DiscFormat]Factory{DVD: func() Engine {
+		return &sessionTestEngine{started: make(chan Disc, 1), closed: make(chan struct{})}
+	}}})
+	t.Cleanup(s.Close)
+	owner := Owner{Viewer: 1}
+	req := DiscSessionRequest{TitleID: "dvd", Start: "topMenu", Viewport: Viewport{Width: 720, Height: 480}}
+	initial, err := s.Create(t.Context(), owner, req, func(ctx, _ context.Context) (Binding, error) {
+		close(started)
+		<-ctx.Done()
+		return Binding{Close: func() { close(closed) }}, ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	s.Delete(t.Context(), owner, initial.ID)
+	select {
+	case <-closed:
+	default:
+		t.Fatal("Delete returned before preparation cleanup")
+	}
+	if _, err := s.Poll(t.Context(), owner, initial.ID, nil); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted preparation remains visible: %v", err)
+	}
+	if _, err := s.Create(t.Context(), owner, req, func(context.Context, context.Context) (Binding, error) {
+		return Binding{Format: DVD}, nil
+	}); err != nil {
+		t.Fatalf("Delete retained capacity: %v", err)
+	}
+}
+
+func TestDisablingDiscMenusCancelsInFlightPreparation(t *testing.T) {
+	var enabledMu sync.Mutex
+	enabled := true
+	isEnabled := func() bool {
+		enabledMu.Lock()
+		defer enabledMu.Unlock()
+		return enabled
+	}
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	s := NewService(t.Context(), ServiceOptions{Enabled: isEnabled, Factories: map[DiscFormat]Factory{DVD: func() Engine {
+		return &sessionTestEngine{started: make(chan Disc, 1), closed: make(chan struct{})}
+	}}})
+	t.Cleanup(s.Close)
+	owner := Owner{Viewer: 1}
+	req := DiscSessionRequest{TitleID: "dvd", Start: "topMenu", Viewport: Viewport{Width: 720, Height: 480}}
+	initial, err := s.Create(t.Context(), owner, req, func(ctx, _ context.Context) (Binding, error) {
+		close(started)
+		<-ctx.Done()
+		close(canceled)
+		return Binding{}, ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	enabledMu.Lock()
+	enabled = false
+	enabledMu.Unlock()
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("turning off disc menus did not cancel preparation")
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		if _, err := s.Poll(t.Context(), owner, initial.ID, nil); errors.Is(err, ErrNotFound) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("disabled preparation remained registered")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

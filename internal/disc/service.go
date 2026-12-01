@@ -71,6 +71,11 @@ type session struct {
 	assetsMu    sync.Mutex
 	assets      map[string]Asset
 	assetBytes  int
+	bind        Bind
+	request     DiscSessionRequest
+	operation   context.Context
+	admitted    bool
+	resources   sync.Once
 }
 
 type Asset struct {
@@ -176,61 +181,29 @@ func (s *Service) Create(ctx context.Context, owner Owner, req DiscSessionReques
 	if err != nil {
 		return DiscSession{}, err
 	}
-	defer ss.mu.Unlock()
-	started := false
-	defer func() {
-		if !started {
-			ss.cancel()
-		}
-	}()
-	op, cancel := operation(ctx, ss.ctx)
-	defer cancel()
-	b, err := bind(op, ss.ctx)
-	ss.cleanup = b.Close
-	ss.position = b.Position
-	ss.assetsMu.Lock()
-	ss.mediaAccess = b.MediaAccess
-	ss.assetsMu.Unlock()
-	if err != nil {
-		return DiscSession{}, err
-	}
-	factory := s.opts.Factories[b.Format]
-	if factory == nil {
-		return DiscSession{}, ErrUnsupported
-	}
-	ss.engine = factory()
-	if ss.engine == nil {
-		return DiscSession{}, ErrUnsupported
-	}
-	if available, ok := ss.engine.(FeatureAvailability); ok && !available.DiscMenuAvailable() {
-		_ = ss.engine.Close()
-		ss.engine = nil
-		return DiscSession{}, ErrUnsupported
-	}
-	state, err := ss.engine.Start(op, Disc{
-		Format: b.Format, Request: req, Source: b.Source, Context: ss.ctx,
-		Notify:    func() { signal(ss.notify) },
-		Asset:     func(contentType string, data []byte) (string, error) { return s.addAsset(ss, contentType, data) },
-		Stream:    func(h http.Handler) (string, error) { return s.mountStream(ss, h) },
-		Playback:  b.Playback,
-		MenuStill: b.MenuStill,
-	})
-	if err != nil {
-		return DiscSession{}, err
-	}
-	if err := op.Err(); err != nil {
-		return DiscSession{}, err
-	}
-	if state.Mode == "" {
-		return DiscSession{}, ErrInvalid
-	}
+	ss.bind = bind
+	ss.request = req
+	// Keep request values (locale, device and authorization memoization) but do
+	// not let the POST lifetime cancel preparation after its response is sent.
+	ss.operation = context.WithoutCancel(ctx)
 	ss.stateMu.Lock()
-	ss.value = DiscSession{ID: ss.id, TitleID: req.TitleID, Format: b.Format}
+	ss.value = DiscSession{ID: ss.id, TitleID: req.TitleID}
 	ss.stateMu.Unlock()
-	ss.setState(state)
+	still, err := preparingStill(req.Viewport)
+	if err != nil {
+		s.abandon(ss)
+		return DiscSession{}, err
+	}
+	url, err := s.addAsset(ss, "image/png", still)
+	if err != nil {
+		s.abandon(ss)
+		return DiscSession{}, err
+	}
+	ss.setState(preparingState(req.Viewport, url))
 	signal(ss.touch)
-	started = true
 	value, _ := ss.snapshot()
+	s.wg.Add(1)
+	go s.run(ss)
 	return value, nil
 }
 
@@ -241,21 +214,31 @@ func (s *Service) reserve(owner Owner) (*session, error) {
 		return nil, ErrUnsupported
 	}
 	count := 0
+	active := 0
 	for _, ss := range s.sessions {
+		if !ss.admitted {
+			continue
+		}
+		active++
 		if ss.owner.Viewer == owner.Viewer {
 			count++
 		}
 	}
-	if count >= s.opts.MaxPerViewer || len(s.sessions) >= s.opts.MaxSessions {
+	if count >= s.opts.MaxPerViewer || active >= s.opts.MaxSessions {
 		return nil, ErrCapacity
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	ss := &session{owner: owner, id: rand.Text(), ctx: ctx, cancel: cancel, done: make(chan struct{}), notify: make(chan struct{}, 1), touch: make(chan struct{}, 1), changed: make(chan struct{}), assets: make(map[string]Asset)}
-	ss.mu.Lock() // Create owns initialization before the worker can use the session.
+	ss := &session{owner: owner, id: rand.Text(), ctx: ctx, cancel: cancel, done: make(chan struct{}), notify: make(chan struct{}, 1), touch: make(chan struct{}, 1), changed: make(chan struct{}), assets: make(map[string]Asset), admitted: true}
 	s.sessions[ss.id] = ss
-	s.wg.Add(1)
-	go s.run(ss)
 	return ss, nil
+}
+
+func (s *Service) abandon(ss *session) {
+	ss.cancel()
+	s.mu.Lock()
+	delete(s.sessions, ss.id)
+	s.mu.Unlock()
+	close(ss.done)
 }
 
 func operation(ctx, lifetime context.Context) (context.Context, context.CancelFunc) {
@@ -272,18 +255,21 @@ func (s *Service) run(ss *session) {
 	defer close(ss.done)
 	defer func() {
 		ss.cancel()
-		ss.mu.Lock()
-		if ss.engine != nil {
-			_ = ss.engine.Close()
-		}
-		ss.mu.Unlock()
-		if ss.cleanup != nil {
-			ss.cleanup()
-		}
+		s.releaseResources(ss)
 		s.mu.Lock()
 		delete(s.sessions, ss.id)
 		s.mu.Unlock()
 	}()
+	if err := s.prepareInBackground(ss); err != nil {
+		if ss.ctx.Err() != nil {
+			return
+		}
+		ss.setState(DiscState{Mode: Ended, Reason: "error", Message: err.Error(), PreparationError: err})
+		s.releaseResources(ss)
+		s.mu.Lock()
+		ss.admitted = false
+		s.mu.Unlock()
+	}
 	timer := time.NewTimer(s.opts.Idle)
 	defer timer.Stop()
 	for ss.ctx.Err() == nil {
@@ -314,6 +300,90 @@ func (s *Service) run(ss *session) {
 			ss.mu.Unlock()
 		}
 	}
+}
+
+func (s *Service) prepareInBackground(ss *session) error {
+	done := make(chan error, 1)
+	go func() { done <- s.prepare(ss) }()
+	// The setting is dynamic. Polling is intentionally confined to the short
+	// preparation window so disabling disc menus promptly cancels cold source
+	// opens without adding a permanent goroutine per live session.
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-ss.ctx.Done():
+			return <-done
+		case <-ticker.C:
+			if s.opts.Enabled != nil && !s.opts.Enabled() {
+				ss.cancel()
+				return <-done
+			}
+		}
+	}
+}
+
+func (s *Service) prepare(ss *session) error {
+	op, cancel := operation(ss.operation, ss.ctx)
+	defer cancel()
+	b, err := ss.bind(op, ss.ctx)
+	ss.cleanup = b.Close
+	ss.position = b.Position
+	ss.assetsMu.Lock()
+	ss.mediaAccess = b.MediaAccess
+	ss.assetsMu.Unlock()
+	if err != nil {
+		return err
+	}
+	factory := s.opts.Factories[b.Format]
+	if factory == nil {
+		return ErrUnsupported
+	}
+	ss.engine = factory()
+	if ss.engine == nil {
+		return ErrUnsupported
+	}
+	if available, ok := ss.engine.(FeatureAvailability); ok && !available.DiscMenuAvailable() {
+		return ErrUnsupported
+	}
+	state, err := ss.engine.Start(op, Disc{
+		Format: b.Format, Request: ss.request, Source: b.Source, Context: ss.ctx,
+		Notify:    func() { signal(ss.notify) },
+		Asset:     func(contentType string, data []byte) (string, error) { return s.addAsset(ss, contentType, data) },
+		Stream:    func(h http.Handler) (string, error) { return s.mountStream(ss, h) },
+		Playback:  b.Playback,
+		MenuStill: b.MenuStill,
+	})
+	if err != nil {
+		return err
+	}
+	if err := op.Err(); err != nil {
+		return err
+	}
+	if state.Mode == "" {
+		return ErrInvalid
+	}
+	ss.stateMu.Lock()
+	ss.value.Format = b.Format
+	ss.stateMu.Unlock()
+	ss.setState(state)
+	return nil
+}
+
+func (s *Service) releaseResources(ss *session) {
+	ss.resources.Do(func() {
+		ss.mu.Lock()
+		if ss.engine != nil {
+			_ = ss.engine.Close()
+			ss.engine = nil
+		}
+		ss.mu.Unlock()
+		if ss.cleanup != nil {
+			ss.cleanup()
+		}
+	})
 }
 
 func (ss *session) setState(state DiscState) {
@@ -411,6 +481,12 @@ func (s *Service) Input(ctx context.Context, owner Owner, id string, input DiscI
 		return DiscSession{}, ErrNotFound
 	}
 	value, _ := ss.snapshot()
+	if value.State.Preparing {
+		if input.Revision != value.Revision || !input.valid() {
+			return DiscSession{}, ErrInvalid
+		}
+		return value, nil
+	}
 	if input.Revision < value.Revision {
 		return DiscSession{}, StaleRevision{value}
 	}

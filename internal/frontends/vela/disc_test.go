@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -97,6 +98,10 @@ func TestDiscSessionHTTP(t *testing.T) {
 	discMenusEnabled := true
 	closed := make(chan struct{})
 	bindingClosed := make(chan struct{})
+	prepareStarted := make(chan struct{})
+	prepareRelease := make(chan struct{})
+	var prepareStartOnce, prepareReleaseOnce sync.Once
+	t.Cleanup(func() { prepareReleaseOnce.Do(func() { close(prepareRelease) }) })
 	item := frontend.RatingKey(1)
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -111,9 +116,15 @@ func TestDiscSessionHTTP(t *testing.T) {
 		DB: db, ReplayKey: make([]byte, 32),
 		DiscMenusEnabled: func() bool { return discMenusEnabled },
 		NewDiscSessions:  testDiscSessions(map[disc.DiscFormat]disc.Factory{disc.DVD: func() disc.Engine { return &testDiscEngine{closed: closed} }}, func() bool { return discMenusEnabled }),
-		DiscSources: cachedTestDiscBackend{testDiscBackend{open: func(_ context.Context, _ context.Context, r frontend.PlanRequest) (frontend.DiscSource, error) {
+		DiscSources: cachedTestDiscBackend{testDiscBackend{open: func(op context.Context, _ context.Context, r frontend.PlanRequest) (frontend.DiscSource, error) {
 			if r.Viewer.ID != 1 {
 				return frontend.DiscSource{}, frontend.ErrUnauthorized
+			}
+			prepareStartOnce.Do(func() { close(prepareStarted) })
+			select {
+			case <-prepareRelease:
+			case <-op.Done():
+				return frontend.DiscSource{}, op.Err()
 			}
 			if r.Item != item || r.Protocol != "vela" || r.Device.ID != "device" {
 				t.Error("incorrect disc admission")
@@ -173,10 +184,19 @@ func TestDiscSessionHTTP(t *testing.T) {
 	}
 	root := "/vela/v0/disc-sessions"
 	payload := `{"idempotencyKey":"create","titleId":"` + ids.RatingKeyGUID(item) + `","start":"topMenu","viewport":{"width":720,"height":480},"pointer":true}`
-	if w := request("POST", root, "other", payload); w.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthorized: %d %s", w.Code, w.Body)
+	unauthorized := request("POST", root, "other", payload)
+	var refused disc.DiscSession
+	if json.Unmarshal(unauthorized.Body.Bytes(), &refused) != nil || unauthorized.Code != http.StatusOK || !refused.State.Preparing {
+		t.Fatalf("unauthorized create placeholder: %d %s", unauthorized.Code, unauthorized.Body)
 	}
+	if failed := request("GET", root+"/"+refused.ID+"/state?after=1", "other", ""); failed.Code != http.StatusOK || !strings.Contains(failed.Body.String(), `"mode":"ended"`) || !strings.Contains(failed.Body.String(), `"code":"unauthorized"`) {
+		t.Fatalf("unauthorized terminal state: %d %s", failed.Code, failed.Body)
+	}
+	startedAt := time.Now()
 	w := request("POST", root, "viewer", payload)
+	if elapsed := time.Since(startedAt); elapsed > 500*time.Millisecond {
+		t.Fatalf("create blocked on source preparation for %s", elapsed)
+	}
 	var s disc.DiscSession
 	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != 200 || s.Revision != 1 || s.State.Scene == nil || s.State.Scene.Buttons == nil || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("create: %d %s (%v)", w.Code, w.Body, err)
@@ -184,7 +204,18 @@ func TestDiscSessionHTTP(t *testing.T) {
 	if replay := request("POST", root, "viewer", payload); replay.Code != 200 || replay.Body.String() != w.Body.String() {
 		t.Fatalf("create replay: %d %s", replay.Code, replay.Body)
 	}
+	select {
+	case <-prepareStarted:
+	case <-time.After(time.Second):
+		t.Fatal("background preparation did not start")
+	}
+	prepareReleaseOnce.Do(func() { close(prepareRelease) })
 	root += "/" + s.ID
+	w = request("GET", root+"/state?after=1", "viewer", "")
+	s = disc.DiscSession{}
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != 200 || s.Revision != 2 || s.State.Preparing {
+		t.Fatalf("ready: %d %s (%v)", w.Code, w.Body, err)
+	}
 	asset := s.State.Scene.Background.URL
 	streamURL := s.State.Scene.Sounds["stream"]
 	if !strings.HasPrefix(streamURL, "/sessions/media/"+s.ID+"/") {
@@ -210,24 +241,24 @@ func TestDiscSessionHTTP(t *testing.T) {
 		t.Fatalf("cross-viewer: %d", w.Code)
 	}
 	poll := make(chan *httptest.ResponseRecorder, 1)
-	go func() { poll <- request("GET", root+"/state?after=1", "viewer", "") }()
-	w = request("POST", root+"/input", "viewer", `{"idempotencyKey":"play","revision":1,"action":"activate","button":"2"}`)
-	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != 200 || s.Revision != 2 || s.State.Mode != disc.Play || s.State.Plan["positionSeconds"] != float64(5) || s.State.Plan["sessionId"] != "playback" {
+	go func() { poll <- request("GET", root+"/state?after=2", "viewer", "") }()
+	w = request("POST", root+"/input", "viewer", `{"idempotencyKey":"play","revision":2,"action":"activate","button":"2"}`)
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != 200 || s.Revision != 3 || s.State.Mode != disc.Play || s.State.Plan["positionSeconds"] != float64(5) || s.State.Plan["sessionId"] != "playback" {
 		t.Fatalf("play: %d %s (%v)", w.Code, w.Body, err)
 	}
 	select {
 	case w := <-poll:
-		if w.Code != 200 || !strings.Contains(w.Body.String(), `"revision":2`) {
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"revision":3`) {
 			t.Fatalf("poll: %d %s", w.Code, w.Body)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("poll did not observe new revision")
 	}
-	w = request("POST", root+"/input", "viewer", `{"idempotencyKey":"stale","revision":1,"action":"key","key":"ok"}`)
+	w = request("POST", root+"/input", "viewer", `{"idempotencyKey":"stale","revision":2,"action":"key","key":"ok"}`)
 	if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"stale_revision"`) || !strings.Contains(w.Body.String(), `"detail":{"session"`) {
 		t.Fatalf("stale revision: %d %s", w.Code, w.Body)
 	}
-	w = request("POST", root+"/input", "viewer", `{"idempotencyKey":"ended","revision":2,"action":"playback","event":"ended","positionSeconds":0}`)
+	w = request("POST", root+"/input", "viewer", `{"idempotencyKey":"ended","revision":3,"action":"playback","event":"ended","positionSeconds":0}`)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"mode":"ended"`) {
 		t.Fatalf("ended: %d %s", w.Code, w.Body)
 	}
@@ -346,6 +377,14 @@ func TestDiscSessionInheritsNegotiatedCapabilitiesAndViewport(t *testing.T) {
 		h.ServeHTTP(w, req)
 		return w
 	}
+	awaitReady := func(deviceID string, s *disc.DiscSession) {
+		t.Helper()
+		w := do(http.MethodGet, "/vela/v0/disc-sessions/"+s.ID+"/state?after=1", deviceID, "")
+		*s = disc.DiscSession{}
+		if err := json.Unmarshal(w.Body.Bytes(), s); err != nil || w.Code != http.StatusOK || s.Revision != 2 || s.State.Preparing {
+			t.Fatalf("ready %s: %d %s (%v)", deviceID, w.Code, w.Body, err)
+		}
+	}
 
 	// 1. Negotiate a 4K HDR10 + HEVC + AdaptiveHLS Android TV device.
 	negBody := `{
@@ -378,7 +417,8 @@ func TestDiscSessionInheritsNegotiatedCapabilitiesAndViewport(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil {
 		t.Fatal(err)
 	}
-	if w := do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", "tv-hdr", `{"idempotencyKey":"play-hdr","revision":1,"action":"activate","button":"2"}`); w.Code != http.StatusOK {
+	awaitReady("tv-hdr", &s)
+	if w := do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", "tv-hdr", `{"idempotencyKey":"play-hdr","revision":2,"action":"activate","button":"2"}`); w.Code != http.StatusOK {
 		t.Fatalf("play negotiated: %d %s", w.Code, w.Body)
 	}
 	if w := do(http.MethodDelete, "/vela/v0/disc-sessions/"+s.ID, "tv-hdr", ""); w.Code != http.StatusNoContent {
@@ -411,7 +451,8 @@ func TestDiscSessionInheritsNegotiatedCapabilitiesAndViewport(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil {
 		t.Fatal(err)
 	}
-	if w := do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", "cold-dev", `{"idempotencyKey":"play-cold","revision":1,"action":"activate","button":"2"}`); w.Code != http.StatusOK {
+	awaitReady("cold-dev", &s)
+	if w := do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", "cold-dev", `{"idempotencyKey":"play-cold","revision":2,"action":"activate","button":"2"}`); w.Code != http.StatusOK {
 		t.Fatalf("play cold: %d %s", w.Code, w.Body)
 	}
 	if w := do(http.MethodDelete, "/vela/v0/disc-sessions/"+s.ID, "cold-dev", ""); w.Code != http.StatusNoContent {
@@ -541,6 +582,18 @@ func TestDiscMenuBackgroundClearsDeclaredCaps(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
 	}
+	var created disc.DiscSession
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	readyReq := httptest.NewRequest(http.MethodGet, "/vela/v0/disc-sessions/"+created.ID+"/state?after=1", nil)
+	readyReq.Header.Set("Authorization", "Bearer viewer")
+	readyReq.Header.Set("X-Vela-Device-Id", "tx1-box")
+	ready := httptest.NewRecorder()
+	inst.Handler().ServeHTTP(ready, readyReq)
+	if ready.Code != http.StatusOK || !strings.Contains(ready.Body.String(), `"revision":2`) {
+		t.Fatalf("ready: %d %s", ready.Code, ready.Body)
+	}
 	if gotIntent.DeclaredCaps || gotIntent.ViewerPlay || !gotIntent.Queued || gotIntent.Options.ToneMapMaxHeight != 720 {
 		t.Fatalf("menu intent = %+v, want DeclaredCaps=false ViewerPlay=false Queued=true ToneMapMaxHeight=720", gotIntent)
 	}
@@ -649,6 +702,11 @@ func TestDiscMenuStillFallbackAndAuthoredPlaybackErrors(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil {
 		t.Fatal(err)
 	}
+	w = do(http.MethodGet, "/vela/v0/disc-sessions/"+s.ID+"/state?after=1", "")
+	s = disc.DiscSession{}
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil || w.Code != http.StatusOK || s.Revision != 2 || s.State.Preparing {
+		t.Fatalf("ready menu still fallback: %d %s (%v)", w.Code, w.Body, err)
+	}
 	if s.State.Mode != disc.Scene || s.State.Scene == nil || s.State.Scene.Background == nil || s.State.Scene.Background.Kind != "still" || s.State.Scene.Background.URL == "" {
 		t.Fatalf("expected still scene background, got %+v", s.State)
 	}
@@ -661,7 +719,7 @@ func TestDiscMenuStillFallbackAndAuthoredPlaybackErrors(t *testing.T) {
 	}
 
 	// 2. Authored playback NoCompatiblePathError surfaces Vela's normal 422 no_compatible_path.
-	w = do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", `{"idempotencyKey":"play-fail-422","revision":1,"action":"activate","button":"b1"}`)
+	w = do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", `{"idempotencyKey":"play-fail-422","revision":2,"action":"activate","button":"b1"}`)
 	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), `"code":"no_compatible_path"`) {
 		t.Fatalf("authored 422: %d %s", w.Code, w.Body)
 	}
@@ -669,14 +727,14 @@ func TestDiscMenuStillFallbackAndAuthoredPlaybackErrors(t *testing.T) {
 	// 3. Authored playback stream limit during StartStream surfaces Vela's normal 503 playback_capacity.
 	authoredPlanErr = nil
 	authoredStreamErr = frontend.ErrStreamLimit
-	w = do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", `{"idempotencyKey":"play-fail-503","revision":1,"action":"activate","button":"b1"}`)
+	w = do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", `{"idempotencyKey":"play-fail-503","revision":2,"action":"activate","button":"b1"}`)
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"playback_capacity"`) {
 		t.Fatalf("authored 503 playback_capacity: %d %s", w.Code, w.Body)
 	}
 
 	// 4. Authored playback transcode capacity error preserves Retry-After verbatim.
 	authoredStreamErr = &frontend.TranscodeCapacityError{RetryAfter: 5 * time.Second}
-	w = do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", `{"idempotencyKey":"play-fail-cap","revision":1,"action":"activate","button":"b1"}`)
+	w = do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", `{"idempotencyKey":"play-fail-cap","revision":2,"action":"activate","button":"b1"}`)
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"playback_capacity"`) || w.Header().Get("Retry-After") != "5" {
 		t.Fatalf("authored 503 Retry-After: %d retry=%q %s", w.Code, w.Header().Get("Retry-After"), w.Body)
 	}
@@ -880,7 +938,12 @@ func TestDiscSessionEnforcesSub1080pTVDisplayAndInlineClientCaps(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil {
 			t.Fatal(err)
 		}
-		if play := do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", deviceID, `{"idempotencyKey":"play-`+key+`","revision":1,"action":"activate","button":"2"}`); play.Code != http.StatusOK {
+		ready := do(http.MethodGet, "/vela/v0/disc-sessions/"+s.ID+"/state?after=1", deviceID, "")
+		s = disc.DiscSession{}
+		if err := json.Unmarshal(ready.Body.Bytes(), &s); err != nil || ready.Code != http.StatusOK || s.Revision != 2 || s.State.Preparing {
+			t.Fatalf("ready %s: %d %s (%v)", deviceID, ready.Code, ready.Body, err)
+		}
+		if play := do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", deviceID, `{"idempotencyKey":"play-`+key+`","revision":2,"action":"activate","button":"2"}`); play.Code != http.StatusOK {
 			t.Fatalf("play %s: %d %s", deviceID, play.Code, play.Body)
 		}
 		if del := do(http.MethodDelete, "/vela/v0/disc-sessions/"+s.ID, deviceID, ""); del.Code != http.StatusNoContent {

@@ -68,14 +68,21 @@ const (
 
 // DiscState is discriminated by Mode. Title is projected onto DiscSession.
 type DiscState struct {
-	Mode    Mode         `json:"mode"`
-	Scene   *MenuScene   `json:"scene,omitempty"`
-	Stream  *DiscStream  `json:"stream,omitempty"`
-	Plan    PlaybackPlan `json:"plan,omitempty"`
-	Menus   *DiscMenus   `json:"menus,omitempty"`
-	Reason  string       `json:"reason,omitempty"`
-	Message string       `json:"message,omitempty"`
-	Title   *DiscTitle   `json:"-"`
+	Mode         Mode           `json:"mode"`
+	Scene        *MenuScene     `json:"scene,omitempty"`
+	Stream       *DiscStream    `json:"stream,omitempty"`
+	Plan         PlaybackPlan   `json:"plan,omitempty"`
+	Menus        *DiscMenus     `json:"menus,omitempty"`
+	Reason       string         `json:"reason,omitempty"`
+	Message      string         `json:"message,omitempty"`
+	Preparing    bool           `json:"preparing,omitempty"`
+	ProgressHint string         `json:"progressHint,omitempty"`
+	Error        map[string]any `json:"error,omitempty"`
+	Title        *DiscTitle     `json:"-"`
+	// PreparationError is projected into Error by the protocol frontend. It is
+	// deliberately not placed on the wire so each frontend can preserve its
+	// established error codes, messages and retry policy.
+	PreparationError error `json:"-"`
 }
 
 type DiscMenus struct {

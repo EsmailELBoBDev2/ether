@@ -276,7 +276,32 @@ func (i *instance) discState(w http.ResponseWriter, r *http.Request) {
 		i.discProblem(w, r, v, err)
 		return
 	}
+	i.projectDiscPreparationError(r, v, &s)
 	send(w, http.StatusOK, s)
+}
+
+// projectDiscPreparationError preserves the exact Vela error envelope that a
+// synchronous create used to return, but nests it in the terminal session
+// state so an existing long-poll can deliver the failure.
+func (i *instance) projectDiscPreparationError(r *http.Request, v *frontend.Viewer, s *frontend.DiscSession) {
+	if s == nil || s.State.PreparationError == nil {
+		return
+	}
+	out := httptest.NewRecorder()
+	i.discProblem(out, r, v, s.State.PreparationError)
+	var envelope struct {
+		Error map[string]any `json:"error"`
+	}
+	if json.Unmarshal(out.Body.Bytes(), &envelope) != nil || envelope.Error == nil {
+		envelope.Error = map[string]any{
+			"class": "transient", "code": "service_unavailable", "message": "service unavailable",
+			"retry": map[string]any{"allowed": false},
+		}
+	}
+	s.State.Error = envelope.Error
+	if message, ok := envelope.Error["message"].(string); ok {
+		s.State.Message = message
+	}
 }
 
 func (i *instance) discInput(w http.ResponseWriter, r *http.Request) {

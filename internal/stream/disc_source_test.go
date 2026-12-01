@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/archive/archivetest"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	discapi "github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/iso/isotest"
 	"github.com/braedonsaunders/ether/internal/par2/par2test"
@@ -226,5 +227,52 @@ func TestDiscSourceBDMVPathsFromPAR2(t *testing.T) {
 	src := openSource(t, e, "par2-bdmv", doc)
 	if got := src.(*source).DiscMenus().Engine("topMenu"); got != discapi.HDMV {
 		t.Fatalf("recovered disc format = %s", got)
+	}
+}
+
+func TestDiscSourceBDMVFlatPostFromPAR2(t *testing.T) {
+	members := discBDMVFixtureMembers(t)
+	backup := []byte("a different backup index")
+	posted := []postFile{{name: "backup-index.bdmv", subject: `"index.bdmv" yEnc (1/1)`, yName: "index.bdmv", data: backup}}
+	recovery := []par2test.File{{Name: "fixture/BDMV/BACKUP/index.bdmv", Data: backup}}
+	var main []byte
+	for _, m := range members {
+		name := filepath.Base(m.Name)
+		if name == "index.bdmv" {
+			main = m.Data
+		}
+		posted = append(posted, postFile{name: name, data: m.Data})
+		recovery = append(recovery, par2test.File{Name: m.Name, Data: m.Data})
+	}
+	f := newFakeFetcher()
+	raw := post(t, f, 16<<10, append(posted, postFile{name: "disc.par2", data: par2Index(4096, recovery...)})...)
+	doc, err := debrid.EpisodeNZB(raw, &core.ReleaseTarget{MovieTitles: []string{"Example Movie"}, MovieYear: 2026})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newTestEngine(t, f, nil, Options{})
+	src := openSource(t, e, "flat-par2-bdmv", doc)
+	if got := src.(*source).DiscMenus().Engine("topMenu"); got != discapi.HDMV {
+		t.Fatalf("flat disc format = %s", got)
+	}
+	media, err := src.(core.DiscMediaSource).OpenDisc(t.Context(), t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer media.Close()
+	for name, want := range map[string][]byte{"BDMV/index.bdmv": main, "BDMV/BACKUP/index.bdmv": backup} {
+		if len(want) == 0 {
+			t.Fatalf("fixture member %s is empty", name)
+		}
+		file, err := media.Open(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := make([]byte, len(want))
+		_, err = file.ReadAt(data, 0)
+		file.Close()
+		if err != nil || !bytes.Equal(data, want) {
+			t.Fatalf("incorrect bytes for %s: %v", name, err)
+		}
 	}
 }

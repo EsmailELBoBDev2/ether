@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/handles/capability"
@@ -49,6 +50,7 @@ type BrokerDeps struct {
 	DecisionTraces   core.DecisionTraceSource
 	Live             LiveBackend
 	Variants         func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error)
+	DiscVariants     func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error)
 	SelectTracks     func(context.Context, *core.Viewer, *core.Title, core.MediaInfo, core.DecideOptions, bool, bool) (core.DecideOptions, error)
 	// SelectScopedTracks receives the authenticated device as well. If present,
 	// it replaces SelectTracks and must preserve the unscoped behavior.
@@ -724,12 +726,17 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if err != nil {
 			return frontend.PlayPlan{}, err
 		}
-		for j := range variants {
-			if variants[j].DiscFormat != "" {
-				chosen = &variants[j]
-				autoDiscRelease = true
-				break
+		chosen = firstDiscOffer(variants, "")
+		if chosen == nil && b.deps.DiscVariants != nil {
+			variants, err = b.deps.DiscVariants(ctx, v, title, req.Caps)
+			if err != nil {
+				return frontend.PlayPlan{}, err
 			}
+			chosen = firstDiscOffer(variants, "")
+		}
+		autoDiscRelease = chosen != nil
+		if !autoDiscRelease {
+			return frontend.PlayPlan{}, disc.ErrUnsupported
 		}
 	}
 	if req.Intent.ExactVersion && req.ResolvedRelease != "" {
@@ -753,6 +760,17 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
 		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
 		item, release, err := h.resolveRecord(ctx, scope, req.Version)
+		if discStart && errors.Is(err, core.ErrNotFound) && b.deps.DiscVariants != nil {
+			// The issued handle is opaque and scoped to this title. Revalidate
+			// its concrete disc release against policy-checked current offers.
+			if knownItem, knownRelease, lookupErr := h.lookupRow(ctx, scope, req.Version); lookupErr == nil && knownItem == req.Item {
+				if offers, offerErr := b.deps.DiscVariants(ctx, v, title, req.Caps); offerErr == nil {
+					if candidate := firstDiscOffer(offers, knownRelease); candidate != nil {
+						item, release, err, chosen = knownItem, knownRelease, nil, candidate
+					}
+				}
+			}
+		}
 		if errors.Is(err, core.ErrNotFound) {
 			// An id names one release. When this viewer is no longer offered
 			// it (the release went away), Vela rejects with ErrVersionUnavailable

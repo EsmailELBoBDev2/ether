@@ -50,7 +50,7 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 
 		return errDiscSourceCaptured
 	}
-	_, err := b.plan(context.WithValue(core.WithDiscNavigation(ctx), discOpenKey{}, capture), req, false)
+	_, err := b.plan(context.WithValue(core.WithExplicitPlay(core.WithDiscNavigation(ctx)), discOpenKey{}, capture), req, false)
 	if !errors.Is(err, errDiscSourceCaptured) {
 		return frontend.DiscSource{}, err
 	}
@@ -156,6 +156,15 @@ func (b *Broker) AuthorizeDisc(ctx context.Context, req frontend.PlanRequest) er
 	}
 	if title == nil || title.Key != req.Item || title.IsFutureRelease(b.deps.Now()) {
 		return frontend.ErrNotFound
+	}
+	return nil
+}
+
+func firstDiscOffer(variants []core.ReleaseVariant, release string) *core.ReleaseVariant {
+	for i := range variants {
+		if v := &variants[i]; v.DiscFormat != "" && (release == "" || v.Release.ID == release) {
+			return v
+		}
 	}
 	return nil
 }

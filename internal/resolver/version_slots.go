@@ -1227,3 +1227,19 @@ func discReleaseFormat(name string) string {
 	}
 	return ""
 }
+
+// DiscVariants discovers full-backup offers on explicit disc playback when
+// the display cache is cold. Detail and version listings remain cache-only.
+func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest) ([]core.ReleaseVariant, error) {
+	if req.Title == nil || s.indexer == nil {
+		return nil, nil
+	}
+	req.Client.Protocol = "vela"
+	search := s.searchRequest(ctx, req.Title)
+	results, _, err := s.searchWithNumbering(ctx, &search, s.searchNeedsRefresh(ctx, req.Title, search))
+	if err != nil {
+		return nil, err
+	}
+	s.rememberReleases(req.Title, results)
+	return s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
+}

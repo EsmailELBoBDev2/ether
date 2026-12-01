@@ -424,7 +424,11 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 		if status == http.StatusTooManyRequests {
 			class = "capacity"
 		}
-		send(w, status, object{"error": object{"class": class, "code": code, "message": msg, "retry": object{"allowed": false}}})
+		problem := object{"class": class, "code": code, "message": msg, "retry": object{"allowed": false}}
+		if detail := frontend.PlaybackProblemDetail(err); detail != "" {
+			problem["detail"] = detail
+		}
+		send(w, status, object{"error": problem})
 		return
 	}
 	pending := err

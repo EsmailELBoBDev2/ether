@@ -43,8 +43,20 @@ type kindDecisionError struct {
 	candidates []resolver.CandidateTrace
 }
 
+const missingKindRejectionDetail = "plugin_rejection_reason_missing"
+
 func (e *kindDecisionError) Error() string { return e.cause.Error() }
 func (e *kindDecisionError) Unwrap() error { return e.cause }
+
+// PlaybackProblemDetail exposes the existing scrubbed rejection detail to
+// client protocols. History-only diagnostics such as indexer labels fail the
+// typed cause check and remain private.
+func (e *kindDecisionError) PlaybackProblemDetail() string {
+	if errors.Is(e.cause, core.ErrKindCandidatesRejected) && e.detail != missingKindRejectionDetail {
+		return e.detail
+	}
+	return ""
+}
 
 func (s *resolveSearchState) searchError(cause error, reason string) error {
 	var names []string
@@ -228,7 +240,7 @@ func (r *KindResolver) kindRejection(ctx context.Context, pluginID string, reply
 		}
 	}
 	if detail == "" && len(candidates) == 0 {
-		detail = "plugin_rejection_reason_missing"
+		detail = missingKindRejectionDetail
 	}
 	return &kindDecisionError{
 		cause: core.ErrKindCandidatesRejected, reason: core.ErrKindCandidatesRejected.Error(),

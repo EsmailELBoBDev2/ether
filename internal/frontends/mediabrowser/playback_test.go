@@ -72,6 +72,22 @@ func TestStreamErrorPreparingQueuedDownloadNotMaskedAsNotFound(t *testing.T) {
 	}
 }
 
+type detailedPluginRejection struct{ detail string }
+
+func (e *detailedPluginRejection) Error() string                 { return core.ErrKindCandidatesRejected.Error() }
+func (e *detailedPluginRejection) Unwrap() error                 { return core.ErrKindCandidatesRejected }
+func (e *detailedPluginRejection) PlaybackProblemDetail() string { return e.detail }
+
+func TestJellyfinStreamErrorIncludesSafePluginRejectionDetail(t *testing.T) {
+	err := &detailedPluginRejection{detail: "No indexed release matched this scene's date (2026-11-28)."}
+	w := httptest.NewRecorder()
+	streamError("jellyfin", w, err)
+	if w.Code != http.StatusUnprocessableEntity ||
+		!strings.Contains(w.Body.String(), "No release matched this title: "+err.detail) {
+		t.Fatalf("Jellyfin rejection = %d %q", w.Code, w.Body.String())
+	}
+}
+
 func TestPlaybackInfoEstimatesAndOpens(t *testing.T) {
 	viewer := &frontend.Viewer{ID: 1}
 	var calls []string

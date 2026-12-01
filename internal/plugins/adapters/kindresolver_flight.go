@@ -150,6 +150,9 @@ func (r *KindResolver) resolveSourcesFlight(ctx context.Context, rec pluginitems
 		return r.takeResolveResult(key, fl)
 	case <-wait:
 		if r.keepResolveForRetry(key, fl) {
+			if fl.search.hasPending() {
+				return kindResolveResult{}, core.PreparingFromPending(250)
+			}
 			return kindResolveResult{}, fl.search.searchError(core.ErrPrepareSlow, "timed out")
 		}
 		return r.takeResolveResult(key, fl)

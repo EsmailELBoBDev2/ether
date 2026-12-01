@@ -73,7 +73,7 @@ func (s *Server) playbackMessageFor(pr *Request, err error) string {
 		if msg := frontend.VideoEncoderCapacityMessage(err, pr.Language); msg != "" {
 			return msg
 		}
-		if _, _, msg := frontend.PlaybackSourceProblem(err, pr.Language); msg != "" {
+		if msg := frontend.PlaybackSourceProblemText(err, pr.Language); msg != "" {
 			return msg
 		}
 	}
@@ -90,7 +90,7 @@ func playbackMessage(err error) string {
 	if msg := frontend.VideoEncoderCapacityMessage(err); msg != "" {
 		return msg
 	}
-	if _, _, msg := frontend.PlaybackSourceProblem(err); msg != "" {
+	if msg := frontend.PlaybackSourceProblemText(err); msg != "" {
 		return msg
 	}
 	var bedtime *frontend.ErrBedtime

@@ -8,6 +8,8 @@ import (
 	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"golang.org/x/text/language"
 )
 
@@ -72,26 +74,54 @@ func IndexersPausedMessage(err error, languages ...string) string {
 }
 
 var sourceProblemText = [...]struct{ budget, rejected string }{
-	{"Indexer daily limit reached", "Releases found, but none met the playback requirements"},
-	{"Tageslimit des Indexers erreicht", "Releases gefunden, aber keines erfüllte die Wiedergabeanforderungen"},
-	{"Se alcanzó el límite diario del indexador", "Se encontraron versiones, pero ninguna cumplió los requisitos de reproducción"},
-	{"Limite quotidienne de l’indexeur atteinte", "Des versions ont été trouvées, mais aucune ne répond aux critères de lecture"},
-	{"Limite giornaliero dell’indicizzatore raggiunto", "Sono state trovate versioni, ma nessuna soddisfa i requisiti di riproduzione"},
-	{"インデクサーの1日の上限に達しました", "リリースが見つかりましたが、再生条件を満たすものがありませんでした"},
-	{"인덱서의 일일 한도에 도달했습니다", "릴리스를 찾았지만 재생 요구 사항을 충족하는 항목이 없습니다"},
-	{"Daglimiet van indexer bereikt", "Releases gevonden, maar geen ervan voldoet aan de afspeelvereisten"},
-	{"Dagsgrensen for indeksereren er nådd", "Fant utgivelser, men ingen oppfylte avspillingskravene"},
-	{"Osiągnięto dzienny limit indeksatora", "Znaleziono wydania, ale żadne nie spełnia wymagań odtwarzania"},
-	{"Limite diário do indexador atingido", "Foram encontrados lançamentos, mas nenhum atendeu aos requisitos de reprodução"},
-	{"Достигнут дневной лимит индексатора", "Релизы найдены, но ни один не соответствует требованиям воспроизведения"},
-	{"Indexeraren har nått sin dagsgräns", "Utgåvor hittades, men ingen uppfyllde uppspelningskraven"},
-	{"Dizinleyicinin günlük sınırına ulaşıldı", "Sürümler bulundu ancak hiçbiri oynatma gereksinimlerini karşılamadı"},
-	{"Досягнуто денного ліміту індексатора", "Знайдено релізи, але жоден не відповідає вимогам відтворення"},
-	{"已达到索引器的每日限额", "找到了发布版本，但没有符合播放要求的版本"},
-	{"已達索引器的每日限額", "找到了發行版本，但沒有符合播放要求的版本"},
-	{"Indekserens daglige grænse er nået", "Der blev fundet udgivelser, men ingen opfyldte afspilningskravene"},
-	{"Indeksoijan päivittäinen raja on saavutettu", "Julkaisuja löytyi, mutta yksikään ei täyttänyt toistovaatimuksia"},
-	{"Byl dosažen denní limit indexeru", "Vydání byla nalezena, ale žádné nesplnilo požadavky na přehrávání"},
+	{"Indexer daily limit reached", "No release matched this title"},
+	{"Tageslimit des Indexers erreicht", "Kein Release passte zu diesem Titel"},
+	{"Se alcanzó el límite diario del indexador", "Ninguna versión coincidió con este título"},
+	{"Limite quotidienne de l’indexeur atteinte", "Aucune version ne correspondait à ce titre"},
+	{"Limite giornaliero dell’indicizzatore raggiunto", "Nessuna versione corrispondeva a questo titolo"},
+	{"インデクサーの1日の上限に達しました", "このタイトルに一致するリリースはありません"},
+	{"인덱서의 일일 한도에 도달했습니다", "이 제목과 일치하는 릴리스가 없습니다"},
+	{"Daglimiet van indexer bereikt", "Geen enkele release kwam overeen met deze titel"},
+	{"Dagsgrensen for indeksereren er nådd", "Ingen utgivelse samsvarte med denne tittelen"},
+	{"Osiągnięto dzienny limit indeksatora", "Żadne wydanie nie pasowało do tego tytułu"},
+	{"Limite diário do indexador atingido", "Nenhum lançamento correspondeu a este título"},
+	{"Достигнут дневной лимит индексатора", "Ни один релиз не соответствовал этому названию"},
+	{"Indexeraren har nått sin dagsgräns", "Ingen utgåva matchade den här titeln"},
+	{"Dizinleyicinin günlük sınırına ulaşıldı", "Bu başlıkla eşleşen bir sürüm bulunamadı"},
+	{"Досягнуто денного ліміту індексатора", "Жоден реліз не відповідав цій назві"},
+	{"已达到索引器的每日限额", "没有发行版本与此标题匹配"},
+	{"已達索引器的每日限額", "沒有發行版本與此標題相符"},
+	{"Indekserens daglige grænse er nået", "Ingen udgivelse matchede denne titel"},
+	{"Indeksoijan päivittäinen raja on saavutettu", "Yksikään julkaisu ei vastannut tätä nimikettä"},
+	{"Byl dosažen denní limit indexeru", "Žádné vydání neodpovídalo tomuto titulu"},
+}
+
+type playbackProblemDetailer interface {
+	PlaybackProblemDetail() string
+}
+
+// PlaybackProblemDetail returns a redacted, length-capped detail explicitly
+// approved by the source adapter for client display. It never derives detail
+// from an error string.
+func PlaybackProblemDetail(err error) string {
+	var detailed playbackProblemDetailer
+	if errors.As(err, &detailed) {
+		return textclip.Bytes(strings.Join(strings.Fields(logredact.Source(detailed.PlaybackProblemDetail())), " "), 512)
+	}
+	return ""
+}
+
+// PlaybackSourceProblemText adds safe structured detail for protocols whose
+// error field has room for more than the single localized summary line.
+func PlaybackSourceProblemText(err error, languages ...string) string {
+	_, _, message := PlaybackSourceProblem(err, languages...)
+	if message == "" {
+		return ""
+	}
+	if detail := PlaybackProblemDetail(err); detail != "" {
+		return message + ": " + detail
+	}
+	return message
 }
 
 var debridThrottledText = [...]string{

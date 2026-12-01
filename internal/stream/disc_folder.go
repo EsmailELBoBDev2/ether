@@ -40,13 +40,13 @@ func (b *builder) attachPostedDisc(ctx context.Context, p *plan) {
 	if len(p.vols) != 1 {
 		return
 	}
-	root, selected := discPath(p.vols[0].Name())
+	root, selected := discPath(p.vols[0].discMemberName())
 	if !strings.HasSuffix(selected, ".VOB") && !strings.HasSuffix(selected, ".M2TS") {
 		return
 	}
 	members := make(map[string]*postedFile)
 	for _, pf := range b.rel.files {
-		base, name := discPath(b.rel.stableFileName(pf))
+		base, name := discPath(pf.discMemberName())
 		if base != root || !fs.ValidPath(name) || name == "." {
 			continue
 		}
@@ -73,7 +73,7 @@ func (b *builder) attachPostedDisc(ctx context.Context, p *plan) {
 	}
 	for name, member := range members {
 		folder.names = append(folder.names, name)
-		folder.display[name] = discDisplayName(b.rel.stableFileName(member), name)
+		folder.display[name] = discDisplayName(member.discMemberName(), name)
 	}
 	b.attachDiscFolder(ctx, p, selected, folder)
 }
@@ -171,7 +171,7 @@ func (b *builder) inspectPostedBluRay(ctx context.Context, folder *discFolder) i
 // Confirm the movie candidate belongs to the same authored disc root before
 // exempting its numbered stream filename from movie-pack name matching.
 func (b *builder) isPostedDiscStream(pf *postedFile) bool {
-	root, member := discPath(pf.Name())
+	root, member := discPath(pf.discMemberName())
 	index := ""
 	switch {
 	case strings.HasPrefix(member, "BDMV/STREAM/") && strings.HasSuffix(member, ".M2TS"):
@@ -183,7 +183,7 @@ func (b *builder) isPostedDiscStream(pf *postedFile) bool {
 		return false
 	}
 	for _, f := range b.rel.files {
-		if base, path := discPath(b.rel.stableFileName(f)); base == root && path == index {
+		if base, path := discPath(f.discMemberName()); base == root && path == index {
 			return true
 		}
 	}

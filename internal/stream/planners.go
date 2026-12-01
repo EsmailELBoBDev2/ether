@@ -566,7 +566,9 @@ func (b *builder) planConcatRAROffsets(ctx context.Context, vols []*postedFile, 
 	p, err := makePlan(m)
 	if err == nil && !nv {
 		b.attachArchiveDisc(ctx, p, members, m, planMember)
-		b.keepSiblings(p, members, m, makePlan)
+		if p.disc == nil {
+			b.keepSiblings(p, members, m, makePlan)
+		}
 	}
 	if err == nil && !nv && isISOName(p.name) {
 		b.stashDiscs(members, m, makePlan)
@@ -1192,7 +1194,9 @@ func (b *builder) rarFromVolumesOffsets(ctx context.Context, vols []*postedFile,
 	p, err := plan(m)
 	if err == nil && !nv {
 		b.attachArchiveDisc(ctx, p, members, m, planMember)
-		b.keepSiblings(p, members, m, plan)
+		if p.disc == nil {
+			b.keepSiblings(p, members, m, plan)
+		}
 	}
 	if err == nil && !nv && isISOName(p.name) {
 		b.stashDiscs(members, m, plan)
@@ -2093,6 +2097,7 @@ func (b *builder) probeObfuscated(ctx context.Context, unknown []*postedFile, se
 			continue
 		}
 		if pr.seg.begin == 0 {
+			pf.rememberDiscName(pr.seg.name)
 			if yn := path.Base(strings.ReplaceAll(pr.seg.name, `\`, "/")); yn != "" && yn != "." {
 				if info := nzb.Classify(yn); info.Kind != nzb.KindUnknown && !nzb.IsObfuscated(yn) {
 					b.rel.setFileInfo(func() { pf.file.Name, pf.file.Info, pf.file.Obfuscated = yn, info, false })

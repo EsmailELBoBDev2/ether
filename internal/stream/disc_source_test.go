@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	discapi "github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/iso/isotest"
+	"github.com/braedonsaunders/ether/internal/par2/par2test"
 )
 
 func TestDiscSourceDVDCellAcrossVOBs(t *testing.T) {
@@ -157,7 +158,8 @@ func TestDiscSourceBackendISO(t *testing.T) {
 	}
 }
 
-func TestDiscSourceBDMVInStoredRAR(t *testing.T) {
+func discBDMVFixtureMembers(t *testing.T) []archivetest.RARFile {
+	t.Helper()
 	root := "../../testdata/disc/hdmv"
 	var members []archivetest.RARFile
 	err := filepath.WalkDir(filepath.Join(root, "BDMV"), func(path string, d fs.DirEntry, err error) error {
@@ -178,6 +180,11 @@ func TestDiscSourceBDMVInStoredRAR(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return members
+}
+
+func TestDiscSourceBDMVInStoredRAR(t *testing.T) {
+	members := discBDMVFixtureMembers(t)
 	volumes := buildRAR(t, members, archivetest.RAROptions{Version: 5, VolumeSize: 32 << 10})
 	f := newFakeFetcher()
 	doc := postVolumes(t, f, 8<<10, volumes, newStyle("hdmv"))
@@ -202,5 +209,22 @@ func TestDiscSourceBDMVInStoredRAR(t *testing.T) {
 	defer clip.Close()
 	if clip.Size() <= 0 || clip.Name() != "playlist-00001.m2ts" {
 		t.Fatalf("selected %s, %d bytes", clip.Name(), clip.Size())
+	}
+}
+
+func TestDiscSourceBDMVPathsFromPAR2(t *testing.T) {
+	members := discBDMVFixtureMembers(t)
+	var posted []postFile
+	var recovery []par2test.File
+	for i, m := range members {
+		posted = append(posted, postFile{name: obfName(i + 1), data: m.Data})
+		recovery = append(recovery, par2test.File{Name: m.Name, Data: m.Data})
+	}
+	f := newFakeFetcher()
+	doc := post(t, f, 8<<10, append(posted, postFile{name: "disc.par2", data: par2Index(4096, recovery...)})...)
+	e := newTestEngine(t, f, nil, Options{})
+	src := openSource(t, e, "par2-bdmv", doc)
+	if got := src.(*source).DiscMenus().Engine("topMenu"); got != discapi.HDMV {
+		t.Fatalf("recovered disc format = %s", got)
 	}
 }

@@ -264,7 +264,8 @@ from support bundles.
 | `ETHER_OUTBOUND_PROXY_ROUTES` | Comma-separated routes controlled by the operator: `indexers`, `stremio`, `livetv`, `debrid`, `usenet`, `metadata`, `extras`, and `plextv`. Unlisted routes stay direct. |
 
 | `ETHER_RELEASE_BLOCKLIST_URLS` | Up to eight Usenet release blocklist URLs separated by commas or newlines. Overrides and locks the console's URL field. |
-| `ETHER_RELEASE_HEALTH_HUB_URL` | Base URL for an optional Usenet release health hub. Overrides and locks the URL field. Lookup and reporting require separate owner opt-ins. |
+| `ETHER_RELEASE_HEALTH_HUB_URL` | Base URL for an optional Usenet release health hub. Overrides and locks the URL field. |
+| `ETHER_RELEASE_HEALTH_DEFAULTS` | Comma-separated release-health switches to enable before the owner sets a preference. Accepts `lookup`, `report`, and `playEvents`. |
 
 ### Default AI provider
 

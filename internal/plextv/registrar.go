@@ -72,8 +72,9 @@ type Status struct {
 	Reachability *remote.Reachability `json:"reachability,omitempty"`
 	UPnP         remote.MappingStatus `json:"upnp"`
 
-	Cert      CertInfo `json:"cert"`
-	CertError string   `json:"certError,omitempty"`
+	Cert                    CertInfo `json:"cert"`
+	CertError               string   `json:"certError,omitempty"`
+	PlexDirectCertNotNeeded bool     `json:"plexDirectCertNotNeeded,omitempty"`
 
 	// Presence is the plex.tv pubsub stream that marks the server online.
 	Presence PresenceStatus `json:"presence"`
@@ -518,6 +519,7 @@ func (r *Registrar) Status() Status {
 		st.OwnerUsername = cfg.Plex.OwnerUsername
 		st.MachineIdentifier = cfg.Server.MachineIdentifier
 		st.RemoteAccess = cfg.Plex.EffectiveRemoteAccess()
+		st.PlexDirectCertNotNeeded = cfg.Plex.SkipPlexDirectCert()
 	}
 	age := r.o.Now().Sub(st.RemoteClientLastSeen)
 	st.RemoteClientReachable = !st.RemoteClientLastSeen.IsZero() && age >= 0 && age < 5*time.Minute
@@ -527,7 +529,10 @@ func (r *Registrar) Status() Status {
 	st.ResourceConnections = slices.Clone(st.ResourceConnections)
 	st.OwnerFeatures = slices.Clone(st.OwnerFeatures)
 	st.UPnP = r.o.Mapper.Status()
-	if r.o.Certs != nil {
+	if st.PlexDirectCertNotNeeded {
+		st.Cert = CertInfo{}
+		st.CertError = ""
+	} else if r.o.Certs != nil {
 		st.Cert = r.o.Certs.Info()
 	}
 	st.Presence = r.presence.Status()

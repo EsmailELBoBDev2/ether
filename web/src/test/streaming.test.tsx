@@ -31,6 +31,33 @@ async function pick(scope: HTMLElement, label: string, ...options: string[]) {
 }
 
 describe("Sources", () => {
+  it("shows operator release-health defaults and saves only the switch the owner changes", async () => {
+    const { fake } = renderApp("/sources/usenet", { hostedHealth: true });
+    const lookup = await screen.findByRole(
+      "switch",
+      { name: "Look up releases before playback" },
+      WAIT,
+    );
+    const report = screen.getByRole("switch", { name: "Report confirmed outcomes to the hub" });
+    const events = screen.getByRole("switch", { name: "Publish release play outcomes to Flows" });
+    expect(lookup).toBeChecked();
+    expect(report).toBeChecked();
+    expect(events).not.toBeChecked();
+    expect(screen.getAllByText("Environment default: On")).toHaveLength(2);
+    expect(screen.getByText(/Environment default: Off/)).toBeInTheDocument();
+    fireEvent.click(lookup);
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(calls(fake, "PUT", "/config/usenet")[0]?.body).toEqual({
+        releaseHealth: { lookup: false },
+      });
+      expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    }, WAIT);
+    expect(lookup).not.toBeChecked();
+    expect(report).toBeChecked();
+    expect(fake.state.config.usenet.releaseHealth).toEqual({ lookup: false });
+  });
+
   it("enables bounded repair without changing provider credentials", async () => {
     const { fake } = renderApp("/sources/usenet", {}, (server) => {
       server.state.config.usenet.loadMode = "balanced";

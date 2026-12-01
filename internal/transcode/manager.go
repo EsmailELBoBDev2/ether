@@ -545,12 +545,13 @@ func (m *Manager) FFprobePath() string { return m.ffprobe }
 // Capability is the owner-visible transcoder health card: which colour and
 // tone-map paths were probed, plus the latest graph failure.
 type Capability struct {
-	Notice          string   `json:"notice,omitempty"`
-	PlaybackError   string   `json:"playbackError,omitempty"`
-	FiltersProbed   bool     `json:"filtersProbed"`
-	HardwareToneMap *bool    `json:"hardwareToneMap,omitempty"`
-	ToneMap         []string `json:"toneMap,omitempty"`
-	Colour          []string `json:"colour,omitempty"`
+	Notice              string   `json:"notice,omitempty"`
+	NoticeInformational bool     `json:"noticeInformational,omitempty"`
+	PlaybackError       string   `json:"playbackError,omitempty"`
+	FiltersProbed       bool     `json:"filtersProbed"`
+	HardwareToneMap     *bool    `json:"hardwareToneMap,omitempty"`
+	ToneMap             []string `json:"toneMap,omitempty"`
+	Colour              []string `json:"colour,omitempty"`
 }
 
 func (m *Manager) vaapiHardwareToneMap() bool {
@@ -589,12 +590,13 @@ func (m *Manager) Capability() Capability {
 		paths = append(paths, "vaapi")
 	}
 	return Capability{
-		Notice:          m.limitation(vaapiHDR),
-		PlaybackError:   playback,
-		FiltersProbed:   m.feat.filtersProbed,
-		HardwareToneMap: hwToneMap,
-		ToneMap:         paths,
-		Colour:          colourPaths(m.feat),
+		Notice:              m.limitation(vaapiHDR),
+		NoticeInformational: m.videoEncodeBlocked(),
+		PlaybackError:       playback,
+		FiltersProbed:       m.feat.filtersProbed,
+		HardwareToneMap:     hwToneMap,
+		ToneMap:             paths,
+		Colour:              colourPaths(m.feat),
 	}
 }
 

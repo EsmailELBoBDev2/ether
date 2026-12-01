@@ -291,3 +291,25 @@ func TestRegistrarEnvPublicURLInvalidPublishesNothing(t *testing.T) {
 		t.Fatalf("device publishes = %d, want 0", puts)
 	}
 }
+
+func TestRegistrarStatusSkipsPlexDirectCertificateForHTTPSPublicURL(t *testing.T) {
+	f := newFakePlexTV(t, testMachineID)
+	r, err := NewRegistrar(RegistrarOptions{
+		Config: &memConfig{cfg: testConfig()},
+		Client: newServerClient(t, f),
+		Mapper: &fakeMapper{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.st.Cert = CertInfo{Present: true, ReissueRequired: true}
+	r.st.CertError = "stale check error"
+	t.Setenv(config.PublicURLEnv, "https://alice.example.com")
+	if st := r.Status(); !st.PlexDirectCertNotNeeded || st.Cert.Present || st.CertError != "" {
+		t.Fatalf("HTTPS public URL exposes stale certificate status: %+v", st)
+	}
+	t.Setenv(config.PublicURLEnv, "http://alice.example.com")
+	if st := r.Status(); st.PlexDirectCertNotNeeded || !st.Cert.ReissueRequired || st.CertError == "" {
+		t.Fatalf("HTTP public URL lost certificate status: %+v", st)
+	}
+}

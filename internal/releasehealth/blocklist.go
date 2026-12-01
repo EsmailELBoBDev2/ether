@@ -216,7 +216,7 @@ func (s *Service) fetchList(ctx context.Context, url string, prev subscription) 
 	return next
 }
 
-func (lists subscriptions) hasContentKeys(cfg config.ReleaseHealth) bool {
+func (lists subscriptions) hasContentKeys(cfg config.EffectiveReleaseHealth) bool {
 	for _, url := range listURLs(cfg.BlocklistURLs) {
 		if lists[url].hasContentKeys {
 			return true

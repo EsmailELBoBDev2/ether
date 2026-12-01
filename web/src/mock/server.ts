@@ -197,6 +197,7 @@ export interface FakeOptions {
   clientsDir?: "ro" | "ro-missing";
   /** Simulates ETHER_AI_BASE_URL + ETHER_AI_MODEL applied once on an untouched instance. */
   envBuiltInAI?: boolean;
+  hostedHealth?: boolean;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -995,7 +996,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     watchlistChanges.get(`${viewerId}:${key}`) ?? Number(key.slice(-2)) % 4 === 0;
   const releaseConsole = createReleaseConsoleMock(catalog);
   const trash = createTrashMock();
-  const maintenance = createMaintenance();
+  const maintenance = createMaintenance(opts.hostedHealth);
   const experience = createExperienceMock();
   const sites = createSitesMock();
   const cacheMock = createCacheMock(opts.cacheRestart, (key) => byKey.get(String(key))?.title);
@@ -1982,10 +1983,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
           listed: true,
           presence: { connected: true },
           upnp: { active: true },
+          plexDirectCertNotNeeded: opts.hostedHealth,
           cert: {
             present: true,
             verified: true,
             subject: "*.abc.plex.direct",
+            reissueRequired: opts.hostedHealth,
             notBefore: new Date(Date.now() - 30 * 86400000).toISOString(),
             notAfter: new Date(Date.now() + 80 * 86400000).toISOString(),
           },
@@ -7652,6 +7655,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
       return json({
         section: key,
         value: (state.config as unknown as Record<string, unknown>)[key],
+        ...(key === "usenet" && opts.hostedHealth
+          ? {
+              environment: {
+                operatorReleaseHealthDefaults: { lookup: true, report: true, playEvents: false },
+              },
+            }
+          : {}),
         ...(key === "clientIdentity" ? { defaultUserAgent: DEFAULT_USER_AGENT } : {}),
       });
     }
@@ -7683,6 +7693,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
         (body as { claimed?: boolean }).claimed === false
       ) {
         value = { ...(value as Record<string, unknown>), token: "" };
+      }
+      if (key === "usenet") {
+        const releaseHealth = (body as EtherConfig["usenet"] | null)?.releaseHealth;
+        if (releaseHealth) {
+          (value as EtherConfig["usenet"]).releaseHealth = {
+            ...state.config.usenet.releaseHealth,
+            ...releaseHealth,
+          };
+        }
       }
       if (key === "catalog" && value && typeof value === "object") {
         const catalog = value as Record<string, unknown>;

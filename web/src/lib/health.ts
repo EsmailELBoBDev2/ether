@@ -760,6 +760,10 @@ export function plexDirectHealth(v: unknown, now = new Date()): HealthItem {
   };
   if (!isPlainObject(v))
     return { ...base, level: "unknown", summary: t("Not reported"), details: [] };
+  if (v.plexDirectCertNotNeeded === true) {
+    const label = t("Not needed");
+    return { ...base, level: "ok", summary: label, statusLabel: label, details: [] };
+  }
   const cert = isPlainObject(v.cert) ? v.cert : null;
   if (!cert || cert.present !== true) {
     return {
@@ -868,11 +872,12 @@ export function transcodeHealth(v: unknown): HealthItem | null {
   const text = playback || notice;
   if (!text) return null;
   const details = playback && notice && playback !== notice ? [notice] : [];
+  const informational = v.noticeInformational === true && !playback;
   return {
     id: "transcode",
     label: t("Transcoding"),
     href: "/playback/transcoding",
-    level: "warn",
+    level: informational ? "off" : "warn",
     summary: text,
     details,
   };

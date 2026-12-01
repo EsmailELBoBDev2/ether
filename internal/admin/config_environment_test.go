@@ -236,3 +236,55 @@ func TestReleaseHealthEnvironmentLocks(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseHealthOperatorDefaultsPreserveOwnerChoices(t *testing.T) {
+	t.Setenv(config.ReleaseHealthDefaultsEnv, " lookup, report, lookup, unrecognized ")
+	store := newStore(t, func(c *config.Config) {
+		seededConfig(c)
+		// Legacy configurations could persist true and omitted false.
+		c.Usenet.ReleaseHealth.PlayEvents = new(true)
+	})
+	h := admin.NewHandler(admin.Deps{Config: store, IsOwnerToken: storedOwner(store)})
+	const path = "/ether/api/config/usenet"
+	rec := serve(h, req(http.MethodGet, path, ""))
+	var got struct {
+		Value       config.Usenet
+		Environment struct {
+			Defaults *config.ReleaseHealthDefaults `json:"operatorReleaseHealthDefaults"`
+		}
+	}
+	decode(t, rec, &got)
+	if d := got.Environment.Defaults; d == nil || !d.Lookup || !d.Report || d.PlayEvents {
+		t.Fatalf("unexpected operator defaults: %s", rec.Body)
+	}
+	if got.Value.ReleaseHealth.Lookup != nil || got.Value.ReleaseHealth.Report != nil {
+		t.Fatalf("defaults should leave stored owner settings unset: %s", rec.Body)
+	}
+	effective, _ := store.UsenetReleaseHealth()
+	if !effective.Lookup || !effective.Report || !effective.PlayEvents {
+		t.Fatalf("expected operator defaults and legacy opt-in: %+v", effective)
+	}
+	for _, body := range []string{
+		`{"releaseHealth":{"lookup":false,"playEvents":false}}`,
+		`{"releaseHealth":{"blocklistUrls":["https://example.com/list"]}}`,
+	} {
+		rec = serve(h, req(http.MethodPatch, path, body))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("save failed: %d %s", rec.Code, rec.Body)
+		}
+	}
+	t.Setenv(config.ReleaseHealthDefaultsEnv, "lookup,report,playEvents")
+	reopened, err := config.Open(filepath.Dir(store.Path()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	effective, _ = reopened.UsenetReleaseHealth()
+	if effective.Lookup || !effective.Report || effective.PlayEvents {
+		t.Fatalf("owner choices did not survive reopening: %+v", effective)
+	}
+	t.Setenv(config.ReleaseHealthDefaultsEnv, "")
+	effective, _ = reopened.UsenetReleaseHealth()
+	if effective.Lookup || effective.Report || effective.PlayEvents {
+		t.Fatalf("unset report should follow the changed default: %+v", effective)
+	}
+}

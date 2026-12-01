@@ -1347,8 +1347,10 @@ describe the release itself. Search digests are matched before grabbing the
 NZB. The content digest is matched as soon as the NZB is available.
 
 Set **Release health hub URL** to the base address of a trusted service. The
-two hub switches are independent and off by default. Both send one-way digests
-and enabled Usenet provider hostnames. Reports also send the outcome and time.
+two hub switches are independent. They start off unless your operator sets
+different defaults. Your saved choices take precedence. Both switches send
+one-way digests and enabled Usenet provider hostnames. Reports also send the
+outcome and time.
 The hub receives no titles, credentials, indexer URLs, NZBs or message IDs.
 These stable digests can link attempts for the same release across instances.
 

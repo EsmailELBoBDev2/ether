@@ -41,8 +41,8 @@ func TestReleaseHealthSkipsBeforeGrabAndFallsBack(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"complete": true, "results": results})
 	}))
 	defer server.Close()
-	cfg := config.ReleaseHealth{Lookup: true, HubURL: server.URL}
-	rh := releasehealth.New(func() (config.ReleaseHealth, []config.UsenetProvider) {
+	cfg := config.EffectiveReleaseHealth{ReleaseHealthDefaults: config.ReleaseHealthDefaults{Lookup: true}, HubURL: server.URL}
+	rh := releasehealth.New(func() (config.EffectiveReleaseHealth, []config.UsenetProvider) {
 		return cfg, []config.UsenetProvider{{Host: "news.example.net", Enabled: true}}
 	}, server.Client(), nil)
 	defer rh.Close()

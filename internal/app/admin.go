@@ -214,6 +214,7 @@ func (a *App) buildAdmin() http.Handler {
 			cap := a.transcoder.Capability()
 			if cap.Notice != "" {
 				hw["notice"] = cap.Notice
+				hw["noticeInformational"] = cap.NoticeInformational
 			}
 			if cap.PlaybackError != "" {
 				hw["playbackError"] = cap.PlaybackError

@@ -71,7 +71,7 @@ type checkedProvider struct {
 }
 
 type Service struct {
-	config      func() (config.ReleaseHealth, []config.UsenetProvider)
+	config      func() (config.EffectiveReleaseHealth, []config.UsenetProvider)
 	client      *http.Client
 	lookupSlots chan struct{}
 	lists       atomic.Pointer[subscriptions]
@@ -86,7 +86,7 @@ type Service struct {
 	wg          sync.WaitGroup
 }
 
-func New(readConfig func() (config.ReleaseHealth, []config.UsenetProvider), client *http.Client, bus *events.Bus) *Service {
+func New(readConfig func() (config.EffectiveReleaseHealth, []config.UsenetProvider), client *http.Client, bus *events.Bus) *Service {
 	// A redirect must not send lookup or report bodies to another endpoint.
 	httpClient := *client
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -195,7 +195,7 @@ func configuredEvidence(hosts, configured []string) []string {
 	return slices.Compact(out)
 }
 
-func (s *Service) listed(cfg config.ReleaseHealth, providers []config.UsenetProvider, keys []string) bool {
+func (s *Service) listed(cfg config.EffectiveReleaseHealth, providers []config.UsenetProvider, keys []string) bool {
 	lists := *s.lists.Load()
 	for _, url := range listURLs(cfg.BlocklistURLs) {
 		for _, key := range keys {
@@ -257,12 +257,12 @@ func (s *Service) checkNZB(ctx context.Context, rel core.Release, data []byte, l
 	return nil
 }
 
-func lookupEnabled(ctx context.Context, cfg config.ReleaseHealth) bool {
+func lookupEnabled(ctx context.Context, cfg config.EffectiveReleaseHealth) bool {
 	return cfg.Lookup && config.ReleaseHealthURL(cfg.HubURL) && !core.IsSpeculative(ctx) &&
 		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
 }
 
-func (s *Service) lookup(ctx context.Context, cfg config.ReleaseHealth, providers []config.UsenetProvider, keys []string, content bool) error {
+func (s *Service) lookup(ctx context.Context, cfg config.EffectiveReleaseHealth, providers []config.UsenetProvider, keys []string, content bool) error {
 	// Each call looks up one release, with at most four search keys or one content key.
 	if !lookupEnabled(ctx, cfg) {
 		return nil

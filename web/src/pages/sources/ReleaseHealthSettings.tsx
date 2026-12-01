@@ -15,7 +15,8 @@ import type { EtherConfig } from "../../lib/types";
 import { toastError } from "./form";
 
 type HealthSettings = NonNullable<EtherConfig["usenet"]["releaseHealth"]>;
-type Draft = Pick<HealthSettings, "lookup" | "report" | "playEvents"> & {
+type HealthSwitches = Required<Pick<HealthSettings, "lookup" | "report" | "playEvents">>;
+type Draft = HealthSwitches & {
   listText: string;
   hubUrl: string;
 };
@@ -24,6 +25,7 @@ export function ReleaseHealthSettings({
   saved,
   operatorLists,
   operatorHub,
+  operatorDefaults,
   listsLocked,
   hubLocked,
   onSaved,
@@ -31,6 +33,7 @@ export function ReleaseHealthSettings({
   saved?: HealthSettings;
   operatorLists?: string[] | null;
   operatorHub?: string;
+  operatorDefaults?: HealthSwitches | null;
   listsLocked?: boolean;
   hubLocked?: boolean;
   onSaved: () => Promise<void>;
@@ -40,9 +43,9 @@ export function ReleaseHealthSettings({
   const current: Draft = {
     listText: saved?.blocklistUrls?.join("\n") ?? "",
     hubUrl: saved?.hubUrl ?? "",
-    lookup: saved?.lookup ?? false,
-    report: saved?.report ?? false,
-    playEvents: saved?.playEvents ?? false,
+    lookup: saved?.lookup ?? operatorDefaults?.lookup ?? false,
+    report: saved?.report ?? operatorDefaults?.report ?? false,
+    playEvents: saved?.playEvents ?? operatorDefaults?.playEvents ?? false,
     ...draft,
   };
   const dirty = Object.keys(draft).length > 0;
@@ -55,16 +58,17 @@ export function ReleaseHealthSettings({
     try {
       await api.putSection("usenet", {
         releaseHealth: {
-          blocklistUrls: listsLocked
-            ? undefined
-            : current.listText
-                .split("\n")
-                .map((line) => line.trim())
-                .filter(Boolean),
-          hubUrl: hubLocked ? undefined : current.hubUrl.trim(),
-          lookup: current.lookup,
-          report: current.report,
-          playEvents: current.playEvents,
+          blocklistUrls:
+            listsLocked || draft.listText === undefined
+              ? undefined
+              : current.listText
+                  .split("\n")
+                  .map((line) => line.trim())
+                  .filter(Boolean),
+          hubUrl: hubLocked ? undefined : draft.hubUrl?.trim(),
+          lookup: draft.lookup,
+          report: draft.report,
+          playEvents: draft.playEvents,
         },
       });
       await onSaved();
@@ -139,18 +143,21 @@ export function ReleaseHealthSettings({
           />
           <HealthSwitch
             label={t("Look up releases before playback")}
-            value={Boolean(current.lookup)}
+            value={current.lookup}
+            operatorDefault={operatorDefaults?.lookup}
             onChange={(lookup) => set({ lookup })}
           />
           <HealthSwitch
             label={t("Report confirmed outcomes to the hub")}
-            value={Boolean(current.report)}
+            value={current.report}
+            operatorDefault={operatorDefaults?.report}
             onChange={(report) => set({ report })}
           />
           <HealthSwitch
             label={t("Publish release play outcomes to Flows")}
             help={t("These events include Usenet message IDs. A Flow can store or forward them.")}
-            value={Boolean(current.playEvents)}
+            value={current.playEvents}
+            operatorDefault={operatorDefaults?.playEvents}
             onChange={(playEvents) => set({ playEvents })}
           />
         </fieldset>
@@ -169,17 +176,23 @@ function HealthSwitch({
   value,
   onChange,
   help,
+  operatorDefault,
 }: {
   label: string;
   value: boolean;
   onChange: (value: boolean) => void;
   help?: string;
+  operatorDefault?: boolean;
 }) {
+  const defaultHelp =
+    operatorDefault === undefined
+      ? undefined
+      : t("Environment default: {value}", { value: operatorDefault ? t("On") : t("Off") });
   return (
     <SwitchRow
       className="max-sm:gap-2 max-sm:py-2"
       title={label}
-      description={help}
+      description={[help, defaultHelp].filter(Boolean).join(" ")}
       control={
         <Switch
           aria-label={label}

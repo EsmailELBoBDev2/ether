@@ -84,6 +84,20 @@ export function installMockBackend(): void {
           },
         }
       : undefined,
+    ...(params.has("hostedHealth")
+      ? {
+          hostedHealth: true,
+          hwaccel: {
+            os: "linux",
+            hwaccel: { name: "none" },
+            ffmpeg: "8.0.1",
+            filtersProbed: false,
+            noticeInformational: true,
+            notice:
+              "Video encoding is disabled by operator policy. Hardware acceleration probing was skipped.",
+          },
+        }
+      : {}),
     envBuiltInAI: params.get("ai") === "builtin",
   });
   // `?outbound=plextv|locked` previews the selective Plex account route.

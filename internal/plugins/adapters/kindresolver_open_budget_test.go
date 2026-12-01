@@ -243,8 +243,8 @@ func TestOpenPreparedReleaseConsultsReleaseHealthBeforePluginGrab(t *testing.T) 
 		})
 	}))
 	defer srv.Close()
-	rh := releasehealth.New(func() (config.ReleaseHealth, []config.UsenetProvider) {
-		return config.ReleaseHealth{Lookup: true, HubURL: srv.URL}, []config.UsenetProvider{{Host: "news.example.net", Enabled: true}}
+	rh := releasehealth.New(func() (config.EffectiveReleaseHealth, []config.UsenetProvider) {
+		return config.EffectiveReleaseHealth{ReleaseHealthDefaults: config.ReleaseHealthDefaults{Lookup: true}, HubURL: srv.URL}, []config.UsenetProvider{{Host: "news.example.net", Enabled: true}}
 	}, srv.Client(), nil)
 	defer rh.Close()
 	ix := &blockingTestIndexer{fetchFn: func(context.Context, core.Release) ([]byte, error) {

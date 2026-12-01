@@ -250,6 +250,9 @@ func TestOperatorPolicyBlocksLiveAndSyntheticVideo(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := newTestManager(t, newFakeRunner(), store.Read().Transcode)
+	if got := m.Capability(); !got.NoticeInformational || got.Notice != hardwareProbingSkipped {
+		t.Fatalf("expected an informational policy notice, got %+v", got)
+	}
 	ctx := context.Background()
 	for _, proto := range []string{core.ProtocolHLS, core.ProtocolDASH, core.ProtocolHTTP} {
 		req := transcodeRequest(t, "live-policy")

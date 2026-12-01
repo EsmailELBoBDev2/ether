@@ -572,9 +572,16 @@ func mergeConfigSection(prev config.Config, field string, body []byte) (config.C
 		}
 		if len(edit.ReleaseHealth) > 0 && !bytes.Equal(edit.ReleaseHealth, []byte("null")) {
 			// Preserve omitted settings while allowing explicit false and empty values.
-			health := prev.Usenet.ReleaseHealth
-			health.BlocklistURLs = slices.Clone(health.BlocklistURLs)
-			if err := json.Unmarshal(edit.ReleaseHealth, &health); err != nil {
+			previous, err := json.Marshal(prev.Usenet.ReleaseHealth)
+			if err != nil {
+				return config.Config{}, nil, err
+			}
+			mergedHealth, err := mergeSection(previous, edit.ReleaseHealth)
+			if err != nil {
+				return config.Config{}, nil, &configSectionInputError{err}
+			}
+			var health config.ReleaseHealth
+			if err := json.Unmarshal(mergedHealth, &health); err != nil {
 				return config.Config{}, nil, &configSectionInputError{err}
 			}
 			next.Usenet.ReleaseHealth = health
@@ -801,9 +808,10 @@ func reconcileLLMWrite(prev, next config.LLM, llmSectionWrite bool) config.LLM {
 func (h *Handler) releaseHealthEnvironment() map[string]any {
 	_, hub := config.EnvReleaseHealthHubURL()
 	return map[string]any{
-		"operatorReleaseBlocklistUrls": config.OperatorReleaseBlocklistURLs(),
-		"releaseBlocklistUrls":         slices.Contains(h.deps.Config.LockedSettings(), "usenet.releaseHealth.blocklistUrls"),
-		"releaseHealthHubUrl":          hub,
-		"operatorReleaseHealthHubUrl":  config.ReleaseHealth{}.Effective().HubURL,
+		"operatorReleaseBlocklistUrls":  config.OperatorReleaseBlocklistURLs(),
+		"releaseBlocklistUrls":          slices.Contains(h.deps.Config.LockedSettings(), "usenet.releaseHealth.blocklistUrls"),
+		"releaseHealthHubUrl":           hub,
+		"operatorReleaseHealthHubUrl":   config.ReleaseHealth{}.Effective().HubURL,
+		"operatorReleaseHealthDefaults": config.OperatorReleaseHealthDefaults(),
 	}
 }

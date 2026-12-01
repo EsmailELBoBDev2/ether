@@ -92,10 +92,10 @@ func TestNativeGzipBlocksExactNZB(t *testing.T) {
 	if err := zip.Close(); err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.ReleaseHealth{BlocklistURLs: []string{"https://lists.example/api/v1/health/blocklist?format=native&gz=true"}}
+	cfg := config.EffectiveReleaseHealth{BlocklistURLs: []string{"https://lists.example/api/v1/health/blocklist?format=native&gz=true"}}
 	payload := zipped.Bytes()
 	s := &Service{
-		config: func() (config.ReleaseHealth, []config.UsenetProvider) { return cfg, nil },
+		config: func() (config.EffectiveReleaseHealth, []config.UsenetProvider) { return cfg, nil },
 		client: &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
 			if r.URL.Query().Get("format") != "native" || r.URL.Query().Get("gz") != "true" {
 				t.Errorf("feed query = %s", r.URL.RawQuery)
@@ -134,8 +134,8 @@ func TestBlocklistConditionalRefresh(t *testing.T) {
 		fmt.Fprintf(w, "{\"warden\":1}\n{\"fp\":%q}\n", wdVector)
 	}))
 	defer srv.Close()
-	cfg := config.ReleaseHealth{BlocklistURLs: []string{srv.URL}}
-	s := &Service{client: srv.Client(), config: func() (config.ReleaseHealth, []config.UsenetProvider) { return cfg, nil }}
+	cfg := config.EffectiveReleaseHealth{BlocklistURLs: []string{srv.URL}}
+	s := &Service{client: srv.Client(), config: func() (config.EffectiveReleaseHealth, []config.UsenetProvider) { return cfg, nil }}
 	s.lists.Store(&subscriptions{})
 	s.refresh(t.Context())
 	if err := s.CheckSearch(t.Context(), vectorRelease()); !errors.Is(err, ErrBlocked) {
@@ -183,9 +183,9 @@ func TestHubLookupPayloadAndSharedDeadline(t *testing.T) {
 				fmt.Fprintf(w, `{"complete":%t,"results":{%q:{"status":%q,"at":null,"dead_on":["example"]}}}`, verdict != "incomplete", wdVector, status)
 			}))
 			defer srv.Close()
-			cfg := config.ReleaseHealth{HubURL: srv.URL, Lookup: true}
+			cfg := config.EffectiveReleaseHealth{HubURL: srv.URL, ReleaseHealthDefaults: config.ReleaseHealthDefaults{Lookup: true}}
 			providers := []config.UsenetProvider{{Host: "NEWS.EXAMPLE.NET.", Enabled: true, Password: "secret"}, {Host: "disabled.invalid"}}
-			s := New(func() (config.ReleaseHealth, []config.UsenetProvider) { return cfg, providers }, srv.Client(), nil)
+			s := New(func() (config.EffectiveReleaseHealth, []config.UsenetProvider) { return cfg, providers }, srv.Client(), nil)
 			defer s.Close()
 			ctx := WithLookupBudget(t.Context())
 			start := time.Now()
@@ -225,8 +225,8 @@ func TestHubObservationAndPlayEvent(t *testing.T) {
 		received <- string(body)
 	}))
 	defer srv.Close()
-	cfg := config.ReleaseHealth{HubURL: srv.URL, Report: true, PlayEvents: true}
-	read := func() (config.ReleaseHealth, []config.UsenetProvider) {
+	cfg := config.EffectiveReleaseHealth{HubURL: srv.URL, ReleaseHealthDefaults: config.ReleaseHealthDefaults{Report: true, PlayEvents: true}}
+	read := func() (config.EffectiveReleaseHealth, []config.UsenetProvider) {
 		return cfg, []config.UsenetProvider{{Host: "news.example.net", Enabled: true}}
 	}
 	reg := events.NewBuiltinRegistry()
@@ -297,8 +297,8 @@ func TestHubObservationAndPlayEvent(t *testing.T) {
 func TestHubContentLookupAndLinkOnly(t *testing.T) {
 	var requests int
 	s := &Service{
-		config: func() (config.ReleaseHealth, []config.UsenetProvider) {
-			return config.ReleaseHealth{HubURL: "https://hub.example", Lookup: true, Report: true},
+		config: func() (config.EffectiveReleaseHealth, []config.UsenetProvider) {
+			return config.EffectiveReleaseHealth{HubURL: "https://hub.example", ReleaseHealthDefaults: config.ReleaseHealthDefaults{Lookup: true, Report: true}},
 				[]config.UsenetProvider{{Host: "news.example.net", Enabled: true}}
 		},
 		lookupSlots: make(chan struct{}, 1),

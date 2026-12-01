@@ -436,6 +436,11 @@ export const api = {
         operatorReleaseBlocklistUrls?: string[] | null;
         releaseHealthHubUrl?: boolean;
         operatorReleaseHealthHubUrl?: string;
+        operatorReleaseHealthDefaults?: {
+          lookup: boolean;
+          report: boolean;
+          playEvents: boolean;
+        } | null;
       };
     }>(`/config/${section}`),
   putSection: (section: string, value: unknown) =>

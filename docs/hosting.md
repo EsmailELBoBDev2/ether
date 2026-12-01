@@ -252,8 +252,12 @@ ones.
 
 Set `ETHER_RELEASE_HEALTH_HUB_URL` to the base URL of a trusted hub to show it
 as read-only. An explicitly empty value locks the hub URL to empty. Ether
-uses a single hub. Lookup, reporting, and the
-`playback.release.outcome` event each have a separate switch and start off.
+uses a single hub. Set `ETHER_RELEASE_HEALTH_DEFAULTS` to a comma-separated
+list of `lookup`, `report`, and `playEvents` to turn on the corresponding
+switches by default. `playEvents` publishes the `playback.release.outcome`
+event for Flows. Switches omitted from the list default to off. Owners
+can change each switch in **Sources › Usenet › Usenet release health**,
+and saved choices take precedence over the operator defaults.
 Hub requests send release digests and provider hostnames. Reports also send
 confirmed outcomes and timestamps. See [Usenet release health](user-guide.md#usenet-release-health)
 for the feed format, data sharing, and hub endpoints.

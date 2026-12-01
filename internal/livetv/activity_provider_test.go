@@ -126,6 +126,30 @@ func TestProviderForInputPrefersSourceNameOverHost(t *testing.T) {
 				want:  "panel.example",
 			},
 			{
+				name:  "source name leaking Xtream path password",
+				entry: authEntry{name: "Provider path-secret", playlistHost: "panel.example"},
+				src:   StreamSource{ID: "in1", URL: "https://cdn.example/live/path-user/path-secret/1.ts"},
+				want:  "panel.example",
+			},
+			{
+				name:  "source name leaking opaque M3U path token",
+				entry: authEntry{name: "Provider tok_123456789abcdef", playlistHost: "panel.example"},
+				src:   StreamSource{ID: "in1", URL: "https://cdn.example/hls/tok_123456789abcdef/channel.m3u8"},
+				want:  "panel.example",
+			},
+			{
+				name:  "source name leaking generic M3U path password",
+				entry: authEntry{name: "Provider pathpass", playlistHost: "panel.example"},
+				src:   StreamSource{ID: "in1", URL: "https://cdn.example/pathuser/pathpass/123.ts"},
+				want:  "panel.example",
+			},
+			{
+				name:  "exact short path credential label",
+				entry: authEntry{name: "pw", playlistHost: "panel.example"},
+				src:   StreamSource{ID: "in1", URL: "https://cdn.example/custom/pw/1.ts"},
+				want:  "panel.example",
+			},
+			{
 				name:  "exact match on short query credential scrubs name",
 				entry: authEntry{name: "ab", playlistHost: "panel.example"},
 				src:   StreamSource{ID: "in1", URL: "https://cdn.example/live/1.ts?sid=ab"},
@@ -162,8 +186,10 @@ func TestProviderSourceIDCoversMultiInputAndPluginSources(t *testing.T) {
 	addonIn0 := StreamSource{ID: AddonInputID(chID, 0), URL: "https://addon.example/0.m3u8", Enabled: true}
 	addonIn1 := StreamSource{ID: AddonInputID(chID, 1), URL: "https://addon.example/1.m3u8", Enabled: true}
 	eventExpandedIn := StreamSource{ID: AddonInputPrefix + stableID(chID, "evt1", "https://cdn.example/e.m3u8"), URL: "https://cdn.example/e.m3u8", Enabled: true}
-	pluginIn := StreamSource{ID: stableID(chID, "plugin://p/open/2"), URL: "plugin://p/open/2", Enabled: true}
+	pluginIn := StreamSource{ID: stableID(chID, "plugin://p/open/2"), AuthSourceID: "src-main", URL: "plugin://p/open/2", Enabled: true}
 	resolvedPluginIn := StreamSource{ID: pluginIn.ID, URL: "https://cdn.example/resolved.m3u8", Enabled: true}
+	resolvedPluginIn.AuthSourceID = pluginIn.AuthSourceID
+	manualPluginBackup := StreamSource{ID: "owner-plugin-backup", URL: "plugin://other/open/2", Enabled: true}
 	explicitOther := StreamSource{ID: "merged-1", AuthSourceID: "src-other", MergedFrom: "ch-donor", URL: "https://b.example/1.m3u8", Enabled: true}
 	addonAutoUnset := StreamSource{ID: AddonInputPrefix + "auto-xyz", AutoFrom: "ch-donor", URL: "https://b.example/auto.m3u8", Enabled: true}
 	anonBackup := StreamSource{ID: "owner-backup", URL: "https://other.example/backup.m3u8", Enabled: true}
@@ -177,6 +203,7 @@ func TestProviderSourceIDCoversMultiInputAndPluginSources(t *testing.T) {
 			addonIn0,
 			addonIn1,
 			pluginIn,
+			manualPluginBackup,
 			explicitOther,
 			addonAutoUnset,
 			anonBackup,
@@ -196,6 +223,7 @@ func TestProviderSourceIDCoversMultiInputAndPluginSources(t *testing.T) {
 		{"expanded event addon input", ch, eventExpandedIn, "src-main"},
 		{"plugin input raw", ch, pluginIn, "src-main"},
 		{"plugin input after URL resolution", ch, resolvedPluginIn, "src-main"},
+		{"manual plugin backup is not attributed by URL shape", ch, manualPluginBackup, ""},
 		{"explicit AuthSourceID wins", ch, explicitOther, "src-other"},
 		{"auto-backup without AuthSourceID does not inherit channel source", ch, addonAutoUnset, ""},
 		{"anonymous owner backup does not inherit channel source", ch, anonBackup, ""},
@@ -289,6 +317,13 @@ func TestActivityProviderShowsConfiguredSourceNameEndToEnd(t *testing.T) {
 
 	if info.Provider == nil || info.Provider.SourceName != "Sports & Live Events" {
 		t.Fatalf("SessionInfo.Provider = %+v, want SourceName %q", info.Provider, "Sports & Live Events")
+	}
+	viewerInfo, err := s.Session(ctx, info.ID, &core.User{ID: owner.ID})
+	if err != nil {
+		t.Fatalf("viewer Session: %v", err)
+	}
+	if viewerInfo.Provider != nil || viewerInfo.PreviousProvider != nil {
+		t.Fatalf("viewer received owner-only provider metadata: provider=%+v previous=%+v", viewerInfo.Provider, viewerInfo.PreviousProvider)
 	}
 	found := false
 	for _, vs := range s.ViewingSessions() {

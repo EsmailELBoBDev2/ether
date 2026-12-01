@@ -108,6 +108,42 @@ func matchesCredentialValue(label, secret string) bool {
 	return strings.Contains(label, secret)
 }
 
+func pathCredentialValues(u *url.URL) (all, likely []string) {
+	parts := strings.FieldsFunc(u.Path, func(r rune) bool { return r == '/' || r == '\\' })
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		all = append(all, part)
+		// Xtream stream URLs put the account name and password immediately
+		// after the media kind. Other providers commonly use one opaque path
+		// token; long values are much more likely to be credentials than
+		// display words such as "live" or "sports".
+		if i >= 1 {
+			switch strings.ToLower(parts[i-1]) {
+			case "live", "movie", "series", "timeshift":
+				likely = append(likely, part)
+			}
+		}
+		if i >= 2 {
+			switch strings.ToLower(parts[i-2]) {
+			case "live", "movie", "series", "timeshift":
+				likely = append(likely, part)
+			}
+		}
+		// Credentialized M3U stream paths commonly end in
+		// /<username>/<password>/<stream-id>. Treat only the two values before
+		// the terminal ID/file as candidates, not every descriptive path word.
+		if len(parts) >= 3 && i >= len(parts)-3 && i < len(parts)-1 {
+			likely = append(likely, part)
+		}
+		if len(part) >= 12 {
+			likely = append(likely, part)
+		}
+	}
+	return all, likely
+}
+
 func containsURLCredentials(label, raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -129,15 +165,14 @@ func containsURLCredentials(label, raw string) bool {
 			}
 		}
 	}
-	return false
-}
-
-func isPluginStreamInput(c Channel, src StreamSource) bool {
-	if livePluginID(src.URL) != "" {
-		return true
+	pathValues, likelyPathCredentials := pathCredentialValues(u)
+	for _, val := range pathValues {
+		if label == val {
+			return true
+		}
 	}
-	for _, orig := range c.StreamSources {
-		if orig.ID == src.ID && livePluginID(orig.URL) != "" {
+	for _, val := range likelyPathCredentials {
+		if matchesCredentialValue(label, val) {
 			return true
 		}
 	}
@@ -154,7 +189,7 @@ func providerSourceID(c Channel, src StreamSource) string {
 	if src.ID == stableID(c.ID, "playlist") || src.ID == stableID(c.ID, "primary") || len(c.StreamSources) <= 1 {
 		return c.SourceID
 	}
-	if src.MergedFrom == "" && src.AutoFrom == "" && (isAddonInput(src.ID) || isPluginStreamInput(c, src)) {
+	if src.MergedFrom == "" && src.AutoFrom == "" && isAddonInput(src.ID) {
 		return c.SourceID
 	}
 	return ""

@@ -555,6 +555,7 @@ func (x *Indexer) searchSeasonPacks(ctx context.Context, req core.SearchRequest)
 	} else {
 		results, err = x.inner.Search(ctx, packReq)
 	}
+	core.NotePrivate(ctx, results)
 	if err != nil || len(results) == 0 {
 		return nil, nil
 	}

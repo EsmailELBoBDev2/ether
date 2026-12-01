@@ -11,8 +11,16 @@ import (
 	"github.com/braedonsaunders/ether/internal/disc/dvd"
 	"github.com/braedonsaunders/ether/internal/disc/hdmv"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 )
+
+func (a *App) discSessionFactory() func(context.Context) frontend.DiscMenuSessions {
+	opts := disc.ServiceOptions{Factories: a.discFactories(), Enabled: a.discMenusEnabled}
+	return func(ctx context.Context) frontend.DiscMenuSessions {
+		return disc.NewService(ctx, opts)
+	}
+}
 
 func (a *App) discFactories() map[disc.DiscFormat]disc.Factory {
 	factories := map[disc.DiscFormat]disc.Factory{

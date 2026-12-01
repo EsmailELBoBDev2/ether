@@ -26,7 +26,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -36,7 +35,7 @@ import (
 type object = map[string]any
 
 type Frontend struct {
-	DiscEngines map[disc.DiscFormat]disc.Factory
+	NewDiscSessions func(context.Context) frontend.DiscMenuSessions
 	// DiscMenusEnabled is checked dynamically so a settings change does not
 	// require remounting the frontend.
 	DiscMenusEnabled func() bool
@@ -254,7 +253,9 @@ func (f Frontend) Mount(ctx context.Context, host frontend.Host) (frontend.Insta
 	}
 	i.discSources = f.DiscSources
 	i.discMenusEnabled = f.DiscMenusEnabled
-	i.discs = disc.NewService(ctx, disc.ServiceOptions{Factories: f.DiscEngines, Enabled: f.DiscMenusEnabled})
+	if f.NewDiscSessions != nil {
+		i.discs = f.NewDiscSessions(ctx)
+	}
 	i.routes()
 	return i, nil
 }
@@ -269,7 +270,7 @@ type replay struct {
 }
 type instance struct {
 	typeAhead        typeAheadState
-	discs            *disc.Service
+	discs            frontend.DiscMenuSessions
 	discMenusEnabled func() bool
 	discSources      DiscSourceBackend
 	appearanceMu     sync.Mutex
@@ -1078,11 +1079,13 @@ func (i *instance) routes() {
 	i.route("POST", "/multiview", i.createMultiviewGroup)
 	i.route("DELETE", "/multiview/{groupId}", i.deleteMultiviewGroup)
 	i.route("POST", "/playback", i.playback)
-	i.route("POST", "/disc-sessions", i.newDiscSession)
-	i.route("GET", "/disc-sessions/{id}/state", i.discState)
-	i.route("POST", "/disc-sessions/{id}/input", i.discInput)
-	i.route("DELETE", "/disc-sessions/{id}", i.deleteDisc)
-	i.route("GET", "/disc-sessions/{id}/assets/{asset}", i.discAsset)
+	if i.discs != nil {
+		i.route("POST", "/disc-sessions", i.newDiscSession)
+		i.route("GET", "/disc-sessions/{id}/state", i.discState)
+		i.route("POST", "/disc-sessions/{id}/input", i.discInput)
+		i.route("DELETE", "/disc-sessions/{id}", i.deleteDisc)
+		i.route("GET", "/disc-sessions/{id}/assets/{asset}", i.discAsset)
+	}
 	i.route("POST", "/titles/{id}/trailer-preview", i.trailerPreview)
 	i.route("GET", "/titles/{id}/trailer-preview", i.trailerPreviewStatus)
 	i.route("POST", "/sessions/{id}/audio-fallback", i.audioFallback)
@@ -1205,7 +1208,7 @@ func (i *instance) capabilitiesForLive(live bool) object {
 	}
 	preferencesAvailable := i.host.Experience != nil
 	adaptive := i.proactiveFallbackAvailable()
-	discFeature := disc.DiscMenusFeature{Version: 1, Formats: []disc.DiscFormat{}}
+	discFeature := frontend.DiscMenusFeature{Version: 1, Formats: []frontend.DiscFormat{}}
 	if i.discs != nil && i.discSources != nil && i.host.Capabilities != nil {
 		discFeature = i.discs.Feature()
 	}

@@ -86,6 +86,12 @@ func (discTestIdentity) GrantScope(_ context.Context, token string, _ frontend.D
 	return token, nil
 }
 
+func testDiscSessions(factories map[disc.DiscFormat]disc.Factory, enabled func() bool) func(context.Context) frontend.DiscMenuSessions {
+	return func(ctx context.Context) frontend.DiscMenuSessions {
+		return disc.NewService(ctx, disc.ServiceOptions{Factories: factories, Enabled: enabled})
+	}
+}
+
 func TestDiscSessionHTTP(t *testing.T) {
 	ctx := t.Context()
 	discMenusEnabled := true
@@ -104,7 +110,7 @@ func TestDiscSessionHTTP(t *testing.T) {
 	f := Frontend{
 		DB: db, ReplayKey: make([]byte, 32),
 		DiscMenusEnabled: func() bool { return discMenusEnabled },
-		DiscEngines:      map[disc.DiscFormat]disc.Factory{disc.DVD: func() disc.Engine { return &testDiscEngine{closed: closed} }},
+		NewDiscSessions:  testDiscSessions(map[disc.DiscFormat]disc.Factory{disc.DVD: func() disc.Engine { return &testDiscEngine{closed: closed} }}, func() bool { return discMenusEnabled }),
 		DiscSources: cachedTestDiscBackend{testDiscBackend{open: func(_ context.Context, _ context.Context, r frontend.PlanRequest) (frontend.DiscSource, error) {
 			if r.Viewer.ID != 1 {
 				return frontend.DiscSource{}, frontend.ErrUnauthorized
@@ -285,9 +291,9 @@ func TestDiscSessionInheritsNegotiatedCapabilitiesAndViewport(t *testing.T) {
 
 	f := Frontend{
 		DB: db, ReplayKey: make([]byte, 32),
-		DiscEngines: map[disc.DiscFormat]disc.Factory{
+		NewDiscSessions: testDiscSessions(map[disc.DiscFormat]disc.Factory{
 			disc.DVD: func() disc.Engine { return &testDiscEngine{closed: make(chan struct{})} },
-		},
+		}, nil),
 		DiscSources: testDiscBackend{open: func(_ context.Context, _ context.Context, r frontend.PlanRequest) (frontend.DiscSource, error) {
 			gotPlanReqs = append(gotPlanReqs, r)
 			return frontend.DiscSource{
@@ -496,9 +502,9 @@ func TestDiscMenuBackgroundClearsDeclaredCaps(t *testing.T) {
 	var gotIntent frontend.PlayIntent
 	f := Frontend{
 		DB: db, ReplayKey: make([]byte, 32),
-		DiscEngines: map[disc.DiscFormat]disc.Factory{
+		NewDiscSessions: testDiscSessions(map[disc.DiscFormat]disc.Factory{
 			disc.HDMV: func() disc.Engine { return &menuBackgroundDiscEngine{} },
-		},
+		}, nil),
 		DiscSources: testDiscBackend{open: func(_ context.Context, _ context.Context, _ frontend.PlanRequest) (frontend.DiscSource, error) {
 			return frontend.DiscSource{
 				Binding: disc.Binding{Format: disc.HDMV},
@@ -560,9 +566,9 @@ func TestDiscMenuStillFallbackAndAuthoredPlaybackErrors(t *testing.T) {
 
 	f := Frontend{
 		DB: db, ReplayKey: make([]byte, 32),
-		DiscEngines: map[disc.DiscFormat]disc.Factory{
+		NewDiscSessions: testDiscSessions(map[disc.DiscFormat]disc.Factory{
 			disc.HDMV: func() disc.Engine { return &menuBackgroundDiscEngine{} },
-		},
+		}, nil),
 		DiscSources: testDiscBackend{open: func(_ context.Context, _ context.Context, _ frontend.PlanRequest) (frontend.DiscSource, error) {
 			return frontend.DiscSource{
 				Binding: disc.Binding{
@@ -692,9 +698,9 @@ func TestDiscSessionSub1080pViewportCapAndPlaybackClientMemory(t *testing.T) {
 	var gotPlanReqs []frontend.PlanRequest
 	f := Frontend{
 		DB: db, ReplayKey: make([]byte, 32),
-		DiscEngines: map[disc.DiscFormat]disc.Factory{
+		NewDiscSessions: testDiscSessions(map[disc.DiscFormat]disc.Factory{
 			disc.DVD: func() disc.Engine { return &testDiscEngine{closed: make(chan struct{})} },
-		},
+		}, nil),
 		DiscSources: testDiscBackend{open: func(_ context.Context, _ context.Context, r frontend.PlanRequest) (frontend.DiscSource, error) {
 			gotPlanReqs = append(gotPlanReqs, r)
 			return frontend.DiscSource{
@@ -810,9 +816,9 @@ func TestDiscSessionEnforcesSub1080pTVDisplayAndInlineClientCaps(t *testing.T) {
 	var gotAuthoredIntents []frontend.PlayIntent
 	f := Frontend{
 		DB: db, ReplayKey: make([]byte, 32),
-		DiscEngines: map[disc.DiscFormat]disc.Factory{
+		NewDiscSessions: testDiscSessions(map[disc.DiscFormat]disc.Factory{
 			disc.DVD: func() disc.Engine { return &testDiscEngine{closed: make(chan struct{})} },
-		},
+		}, nil),
 		DiscSources: testDiscBackend{open: func(_ context.Context, _ context.Context, r frontend.PlanRequest) (frontend.DiscSource, error) {
 			gotPlanReqs = append(gotPlanReqs, r)
 			return frontend.DiscSource{

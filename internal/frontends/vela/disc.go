@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
@@ -25,7 +24,7 @@ type DiscSourceBackend interface {
 }
 
 type discSessionRequest struct {
-	disc.DiscSessionRequest
+	frontend.DiscSessionRequest
 	Client *client `json:"client,omitempty"`
 }
 
@@ -33,16 +32,16 @@ func (i *instance) discMenusOn() bool {
 	return i.discs != nil && (i.discMenusEnabled == nil || i.discMenusEnabled())
 }
 
-func (i *instance) discOwner(r *http.Request) (disc.Owner, *frontend.Viewer, error) {
+func (i *instance) discOwner(r *http.Request) (frontend.DiscOwner, *frontend.Viewer, error) {
 	v, token, err := i.viewer(r)
 	if err != nil {
-		return disc.Owner{}, nil, err
+		return frontend.DiscOwner{}, nil, err
 	}
 	scope, err := i.grantScope(r.Context(), token, requestDevice(r))
 	if err != nil {
-		return disc.Owner{}, nil, err
+		return frontend.DiscOwner{}, nil, err
 	}
-	return disc.Owner{Viewer: v.ID, Grant: scope}, v, nil
+	return frontend.DiscOwner{Viewer: v.ID, Grant: scope}, v, nil
 }
 
 func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +95,7 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 			declared.Client.MaxHeightSource = "disc viewport"
 		}
 	}
-	s, err := i.discs.Create(r.Context(), owner, req, func(ctx, lifetime context.Context) (disc.Binding, error) {
+	s, err := i.discs.Create(r.Context(), owner, req, func(ctx, lifetime context.Context) (frontend.DiscBinding, error) {
 		intent := frontend.PlayIntent{ExactVersion: req.VersionID != "", DeclaredCaps: true,
 			Options: frontend.DecideOptions{
 				MaxWidth:         max(c.MaxWidth, 0),
@@ -175,10 +174,10 @@ func (i *instance) bindDiscPlayback(r *http.Request, viewer *frontend.Viewer, sc
 			closeSource()
 		}
 	}
-	opened.Playback = func(ctx context.Context, target disc.PlaybackTarget) (disc.PlaybackPlan, error) {
+	opened.Playback = func(ctx context.Context, target frontend.DiscPlaybackTarget) (frontend.DiscPlaybackPlan, error) {
 		pos, ok := seconds(target.StartSeconds)
 		if !ok {
-			return nil, disc.ErrInvalid
+			return nil, frontend.ErrDiscInvalid
 		}
 		menu := target.Menu || (target.DVD != nil && target.DVD.Menu)
 		start := intent
@@ -195,7 +194,7 @@ func (i *instance) bindDiscPlayback(r *http.Request, viewer *frontend.Viewer, sc
 		plan, err := opened.Plan(ctx, target, start)
 		if err != nil {
 			if menu && !target.AudioOnly && isMenuBackgroundUnavailable(err) {
-				return nil, fmt.Errorf("%w: %w", disc.ErrBackgroundUnavailable, err)
+				return nil, fmt.Errorf("%w: %w", frontend.ErrDiscBackgroundUnavailable, err)
 			}
 			return nil, err
 		}
@@ -204,11 +203,11 @@ func (i *instance) bindDiscPlayback(r *http.Request, viewer *frontend.Viewer, sc
 		if out.Code != 200 {
 			err := discPlaybackError(out)
 			if menu && !target.AudioOnly && isMenuBackgroundUnavailable(err) {
-				return nil, fmt.Errorf("%w: %w", disc.ErrBackgroundUnavailable, err)
+				return nil, fmt.Errorf("%w: %w", frontend.ErrDiscBackgroundUnavailable, err)
 			}
 			return nil, err
 		}
-		var wire disc.PlaybackPlan
+		var wire frontend.DiscPlaybackPlan
 		if err := json.Unmarshal(out.Body.Bytes(), &wire); err != nil {
 			return nil, err
 		}
@@ -222,7 +221,7 @@ func (i *instance) bindDiscPlayback(r *http.Request, viewer *frontend.Viewer, sc
 	}
 }
 
-func (i *instance) discAccess(r *http.Request) (disc.Owner, *frontend.Viewer, error) {
+func (i *instance) discAccess(r *http.Request) (frontend.DiscOwner, *frontend.Viewer, error) {
 	owner, v, err := i.discOwner(r)
 	if err != nil {
 		return owner, nil, err
@@ -234,7 +233,7 @@ func (i *instance) discAccess(r *http.Request) (disc.Owner, *frontend.Viewer, er
 	}
 	item, err := ids.ParseRatingKeyGUID(title)
 	if err != nil {
-		return owner, v, disc.ErrNotFound
+		return owner, v, frontend.ErrDiscNotFound
 	}
 	c, _ := i.discClientFor(r)
 	caps, err := i.clientCapabilities(r, v, c)
@@ -286,7 +285,7 @@ func (i *instance) discInput(w http.ResponseWriter, r *http.Request) {
 		i.discProblem(w, r, v, err)
 		return
 	}
-	var input disc.DiscInput
+	var input frontend.DiscInput
 	if body(r, &input) != nil {
 		problem(w, 400, "request", "invalid_request")
 		return
@@ -321,18 +320,18 @@ func (i *instance) discAsset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, err error) {
-	var stale disc.StaleRevision
+	var stale frontend.DiscStaleRevision
 	var wireErr *discWireError
 	switch {
 	case errors.As(err, &stale):
 		send(w, 409, object{"error": object{"class": "conflict", "code": "stale_revision", "message": "stale disc revision", "detail": object{"session": stale.Session}}})
-	case errors.Is(err, disc.ErrNotFound):
+	case errors.Is(err, frontend.ErrDiscNotFound):
 		problem(w, 404, "not-found", "not_found")
-	case errors.Is(err, disc.ErrUnsupported):
+	case errors.Is(err, frontend.ErrDiscUnsupported):
 		i.unavailable(w, r)
-	case errors.Is(err, disc.ErrInvalid):
+	case errors.Is(err, frontend.ErrDiscInvalid):
 		problem(w, 400, "request", "invalid_request")
-	case errors.Is(err, disc.ErrCapacity):
+	case errors.Is(err, frontend.ErrDiscCapacity):
 		w.Header().Set("Retry-After", "5")
 		problem(w, 503, "capacity", "disc_session_capacity")
 	case errors.Is(err, context.Canceled):
@@ -401,7 +400,7 @@ func normalizeDiscClient(c client, dev frontend.Device) client {
 	return c
 }
 
-func applyDiscViewportCaps(c client, negotiated bool, vp disc.Viewport) (client, bool) {
+func applyDiscViewportCaps(c client, negotiated bool, vp frontend.DiscViewport) (client, bool) {
 	sub1080 := vp.Height > 0 && vp.Height < 1080
 	capped := false
 	switch {
@@ -469,7 +468,7 @@ func (i *instance) projectDisc(result object, viewer int64, item frontend.Rating
 		return
 	}
 	cache, ok := i.discSources.(interface {
-		CachedDisc(int64, frontend.RatingKey) (string, disc.DiscFormat)
+		CachedDisc(int64, frontend.RatingKey) (string, frontend.DiscFormat)
 	})
 	if !ok {
 		return
@@ -478,11 +477,11 @@ func (i *instance) projectDisc(result object, viewer int64, item frontend.Rating
 	if format == "" {
 		return
 	}
-	title := disc.TitleDisc{Format: format, Menus: "none"}
+	title := frontend.TitleDisc{Format: format, Menus: "none"}
 	for _, f := range i.discs.Feature().Formats {
 		if f == engine {
 			title.Menus = "scene"
-			if engine == disc.BDJ {
+			if engine == frontend.DiscBDJ {
 				title.Menus = "stream"
 			}
 			break
@@ -532,23 +531,23 @@ func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *fr
 	}
 }
 
-func (i *instance) discVersionMeta(viewer int64, item frontend.RatingKey, variant frontend.ReleaseVariant) (disc.TitleDisc, bool) {
+func (i *instance) discVersionMeta(viewer int64, item frontend.RatingKey, variant frontend.ReleaseVariant) (frontend.TitleDisc, bool) {
 	if i.discs == nil || variant.DiscFormat == "" {
-		return disc.TitleDisc{}, false
+		return frontend.TitleDisc{}, false
 	}
-	meta := disc.TitleDisc{Format: variant.DiscFormat, Menus: "scene"}
-	engine := disc.HDMV
+	meta := frontend.TitleDisc{Format: variant.DiscFormat, Menus: "scene"}
+	engine := frontend.DiscHDMV
 	if variant.DiscFormat == "dvd" {
-		engine = disc.DVD
+		engine = frontend.DiscDVD
 	}
 	if cache, ok := i.discSources.(interface {
-		CachedDiscRelease(int64, frontend.RatingKey, string) (string, disc.DiscFormat)
+		CachedDiscRelease(int64, frontend.RatingKey, string) (string, frontend.DiscFormat)
 	}); ok {
 		if format, confirmed := cache.CachedDiscRelease(viewer, item, variant.Release.ID); format != "" {
 			meta.Format, engine = format, confirmed
 		}
 	}
-	if engine == disc.BDJ {
+	if engine == frontend.DiscBDJ {
 		meta.Menus = "stream"
 	}
 	for _, f := range i.discs.Feature().Formats {
@@ -556,7 +555,7 @@ func (i *instance) discVersionMeta(viewer int64, item frontend.RatingKey, varian
 			return meta, true
 		}
 	}
-	return disc.TitleDisc{}, false
+	return frontend.TitleDisc{}, false
 }
 
 type discWireError struct {

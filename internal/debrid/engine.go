@@ -529,7 +529,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 	// right after, and on a fresh link each new request costs a CDN first
 	// byte (0.3–0.7 s on TorBox, measured on the lab). The rest of the run
 	// arrives on the same connection while the resolver finishes.
-	if _, err := f.block(ctx, 0, fetchDurable, max(1, pinnedHeadBytes/f.e.block), nil); err != nil {
+	if _, err := f.block(ctx, 0, fetchDurable, max(1, pinnedHeadBytes/f.e.block), nil, nil); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -1243,7 +1243,7 @@ func (f *remoteFile) diskPut(idx int64, data []byte) {
 // block returns one block, fetching a run of up to runBlocks starting at
 // it when it is neither in memory, on disk nor in flight. runCtx scopes a
 // read-ahead run (nil = the file's lifetime).
-func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBlocks int64, runCtx context.Context) ([]byte, error) {
+func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBlocks int64, runCtx context.Context, initial *blockFlight) ([]byte, error) {
 	if idx < 0 || idx >= f.nblocks {
 		return nil, io.EOF
 	}
@@ -1254,8 +1254,14 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 			f.e.stats.memHits.Add(1)
 			return d, nil
 		}
-		fl := f.flights[idx]
-		if fl != nil && mode == fetchUrgent && fl.mode == fetchPrefetch && fl.first < idx {
+		current := f.flights[idx]
+		fl := current
+		if initial != nil {
+			// A foreground flight can finish and retire before read-ahead
+			// returns. Observe its result instead of starting a second run.
+			fl, initial = initial, nil
+		}
+		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && fl.first < idx {
 			// Playback read-ahead is joined even at a later block: stealing
 			// its tail duplicates bytes and strands its warm connection.
 			// A prefetch run started earlier in the file has
@@ -1765,7 +1771,7 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 							continue
 						}
 					}
-					if _, err := f.block(ctx, i, fetchPrefetch, idx+n-i, ctx); err != nil {
+					if _, err := f.block(ctx, i, fetchPrefetch, idx+n-i, ctx, nil); err != nil {
 						select {
 						case errc <- err:
 						default:
@@ -2875,7 +2881,11 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		s.readAhead(ctx, lastBlock)
 	}
 	for idx := first; idx <= lastBlock; idx++ {
-		data, err := f.block(ctx, idx, mode, min(maxRun, max(runLen, lastBlock-idx+1)), liveRun)
+		var initial *blockFlight
+		if idx == first {
+			initial = firstFlight
+		}
+		data, err := f.block(ctx, idx, mode, min(maxRun, max(runLen, lastBlock-idx+1)), liveRun, initial)
 		if err != nil {
 			return n, err
 		}

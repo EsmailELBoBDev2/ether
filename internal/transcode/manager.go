@@ -257,15 +257,16 @@ func (m *Manager) stageExternalSubtitle(dir string, info core.MediaInfo, source 
 
 // Manager runs ffmpeg for Ether. It implements core.Transcoder.
 type Manager struct {
-	vaapiSpeed   *vaapiSpeedCache
-	textCues     textCueStore
-	slotChanged  chan struct{}
-	slotViewers  list.List
-	slotHolders  []*transcodeSlot
-	subtitleMu   sync.Mutex
-	continuousWG sync.WaitGroup
-	slateMu      sync.Mutex
-	subtitles    subtitleCache
+	videoEncoderUnavailable bool // established by startup capability checks
+	vaapiSpeed              *vaapiSpeedCache
+	textCues                textCueStore
+	slotChanged             chan struct{}
+	slotViewers             list.List
+	slotHolders             []*transcodeSlot
+	subtitleMu              sync.Mutex
+	continuousWG            sync.WaitGroup
+	slateMu                 sync.Mutex
+	subtitles               subtitleCache
 	// subtitleSlotsCh bounds concurrent StreamSubtitle readers.
 	subtitleSlotsCh   chan struct{}
 	subtitleSlotsOnce sync.Once
@@ -377,6 +378,19 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 	} else {
 		m.rtx.support = core.VideoEnhancementSupport{SetupState: "off", Backend: rtxBackend, Reason: hardwareProbingSkipped}
 	}
+	if !cfg.VideoEncodeBlocked() && len(m.hw.Encoders) == 0 {
+		m.videoEncoderUnavailable = !m.feat.hasEncoder("libx264")
+		if !m.videoEncoderUnavailable {
+			args := []string{"-hide_banner", "-nostdin", "-loglevel", "error",
+				"-f", "lavfi", "-i", "color=size=64x64:rate=1", "-frames:v", "1",
+				"-c:v", "libx264", "-threads", "1", "-f", "null", "-"}
+			if err := detector.testRun(ctx, args); err != nil {
+				m.videoEncoderUnavailable = true
+				m.log.Warn("CPU video encoder failed its startup check", "err", err)
+			}
+		}
+	}
+
 	if m.hw.Name == AccelNVENC {
 		m.feat.cudaP010ToneMap = probeCUDAP010(ctx, detector, m.hw, m.feat)
 		m.log.Info("CUDA P010 tone-map probe", "available", m.feat.cudaP010ToneMap)
@@ -753,14 +767,14 @@ func (m *Manager) Policy() Policy {
 }
 
 // VideoTranscodingOff reports whether video re-encoding is disabled for movies
-// and shows in the current configuration.
+// and shows, or there is no usable local video encoder.
 func (m *Manager) VideoTranscodingOff() bool {
 	if m == nil {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.cfg.VideoTranscodingOff()
+	return m.cfg.VideoTranscodingOff() || m.cfg.VideoEncodeBlocked() || m.videoEncoderUnavailable
 }
 
 // Probe implements core.Transcoder.

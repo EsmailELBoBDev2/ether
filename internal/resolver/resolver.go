@@ -156,17 +156,18 @@ type CandidateTrace struct {
 	CompatibilityReason string `json:"compatibilityReason,omitempty"`
 	// Route explains a move by source routing (routing.go), e.g. "faster
 	// source: cached on debrid".
-	Route          string        `json:"route,omitempty"`
-	Rejected       bool          `json:"rejected"`
-	Reason         string        `json:"reason,omitempty"`
-	Size           int64         `json:"size,omitempty"`
-	Height         int           `json:"height,omitempty"`    // parsed resolution, 0 unknown
-	Pinned         bool          `json:"pinned,omitempty"`    // the owner's pin for the title
-	Attempted      bool          `json:"attempted,omitempty"` // fetch or health validation actually ran
-	HealthChecked  bool          `json:"healthChecked"`
-	Healthy        bool          `json:"healthy"`
-	FetchDuration  time.Duration `json:"fetchDuration"`
-	HealthDuration time.Duration `json:"healthDuration"`
+	DevicePreference string        `json:"devicePreference,omitempty"`
+	Route            string        `json:"route,omitempty"`
+	Rejected         bool          `json:"rejected"`
+	Reason           string        `json:"reason,omitempty"`
+	Size             int64         `json:"size,omitempty"`
+	Height           int           `json:"height,omitempty"`    // parsed resolution, 0 unknown
+	Pinned           bool          `json:"pinned,omitempty"`    // the owner's pin for the title
+	Attempted        bool          `json:"attempted,omitempty"` // fetch or health validation actually ran
+	HealthChecked    bool          `json:"healthChecked"`
+	Healthy          bool          `json:"healthy"`
+	FetchDuration    time.Duration `json:"fetchDuration"`
+	HealthDuration   time.Duration `json:"healthDuration"`
 	// err is the validation error behind Reason (uncached.go).
 	err error
 }
@@ -330,6 +331,7 @@ type Service struct {
 	catalogLang          string // catalogue metadata language ("en-US"): the server's language
 	debridCachedOnly     bool
 	videoTranscodingOff  bool
+	videoUnavailable     func() bool
 	remoteMaxBitrateKbps int
 	probedMedia          func(core.Release) (core.MediaInfo, bool)
 	localCacheHas        func(releaseID string) bool
@@ -543,7 +545,7 @@ func (s *Service) UpdateConfig(cfg config.Config) {
 	s.quality = cfg.Quality
 	s.catalogLang = cfg.Catalog.Language
 	s.debridCachedOnly = cfg.Debrid.CachedOnly
-	s.videoTranscodingOff = cfg.Transcode.VideoTranscodingOff()
+	s.videoTranscodingOff = cfg.Transcode.VideoTranscodingOff() || cfg.Transcode.VideoEncodeBlocked()
 	s.remoteMaxBitrateKbps = cfg.Transcode.RemoteMaxBitrateKbps
 	s.scorer, s.scorerErr = NewFormatScorer(cfg.Resolver.CustomFormats)
 	s.indexerPriority = make(map[string]int, len(cfg.Indexers))
@@ -1263,7 +1265,7 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 			for {
 				if ready := early.readyResultsAfter(0); len(ready) > 0 {
 					candidates, _, rankErr := s.rankCandidatesLocal(ctx, req, sreq, profile, ready, &trace, "", false)
-					if rankErr == nil && len(candidates) > 0 && !candidates[0].fallback && !candidates[0].belowScore {
+					if rankErr == nil && len(candidates) > 0 && !candidates[0].fallback && !candidates[0].belowScore && candidates[0].videoPenalty == 0 {
 						early.attach(candidates)
 						candidates = groupRepostCandidates(candidates)
 						idx, payload, checkErr := s.validateCandidates(ctx, candidates, &trace, 0)
@@ -2382,7 +2384,10 @@ func (s *Service) rankRejected(env rankEnv, key core.RatingKey, rel core.Release
 func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string) ([]candidate, bool, releaseTitleRejections, error) {
 	var titleRej releaseTitleRejections
 	t := req.Title
+	videoOff, remoteCap := s.transcodeSettingsFor(req.Client)
+	menu, _ := ctx.Value(versionMenuKey{}).(bool)
 	policy, hot, exclude, rcfg, wanted, accepted := env.policy, env.hot, env.exclude, env.rcfg, env.wanted, env.accepted
+	deviceCaps, deviceRemoteCap := devicePlaybackCaps(req.Client, remoteCap, videoOff || rcfg.PreferDirectVersions == "only")
 	upscales := presumedUpscales(results, t.IsAnime())
 	ids := make([]string, len(results))
 	targeted := make([]core.Release, len(results))
@@ -2521,11 +2526,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			reason = identityAmbiguousReason("shared series title (name only)", sreq, identity.animeIdentifiesTarget(t, sreq), true)
 		} else if pinned {
 			reason = s.pinRejectReason(rel, sreq, req.Client, exclude)
-			if reason == "" {
-				if videoOff, remoteCap := s.transcodeSettingsFor(req.Client); videoOff && releaseNeedsVideoTranscode(rel, t, req.Client, remoteCap) {
-					reason = ReasonNeedsVideoTranscode
-				}
-			}
 		} else if rel.Info.Height <= 0 && aboveCeiling && !withinCeiling {
 			clientRejected = true
 			reason = "unknown source resolution under a resolution limit"
@@ -2536,6 +2536,13 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			if strings.HasPrefix(reason, "audio is not in the profile's language (") {
 				clientRejected = true
 				reason = audioAbsentProfileReason(reason, profile)
+			}
+		}
+		videoPenalty := 0
+		if (reason == "" || (videoOff && reason == ReasonAboveProfileMaxResolution)) && (videoOff || rcfg.PreferDirectVersions != "off" || menu) {
+			videoPenalty = releaseVideoPenalty(rel, t, deviceCaps, deviceRemoteCap, probe, probed)
+			if videoOff && videoPenalty > 0 && !menu {
+				reason = ReasonNeedsVideoTranscode
 			}
 		}
 		if reason != "" {
@@ -2741,7 +2748,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if addonOrdered {
 			cf = 0
 		}
-		cands = append(cands, candidate{localFirst: localFirst(rc, rel, policyResult.Fallback, langOK), identityWeak: !pinned && identity.ambiguous(rel, t, sreq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		cands = append(cands, candidate{videoPenalty: videoPenalty, localFirst: localFirst(rc, rel, policyResult.Fallback, langOK), identityWeak: !pinned && identity.ambiguous(rel, t, sreq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	if env.seaDex != nil && len(cands) > 0 {
 		s.addSeaDexScores(env.seaDex, cands, trace)
@@ -2754,6 +2761,17 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		markAutoDeliveryReasons(cands, t)
 	}
 	ordered := s.orderCandidates(cands, req.Title, trace)
+	if len(ordered) > 0 && core.IsAutoVersionSelector(req.Prefer) {
+		mode := rcfg.PreferDirectVersions
+		if videoOff {
+			mode = "only"
+		}
+		previous := ordered[0]
+		ordered = rankDevicePlayback(ordered, mode, pinID, menu, trace)
+		if trace != nil && ordered[0].rel.ID != previous.rel.ID && ordered[0].videoPenalty == 0 {
+			trace.Candidates[ordered[0].trace].DevicePreference = "device can play this version without a video encode"
+		}
+	}
 	capCtx := releasepolicy.Context{OriginalLanguage: titleOriginalLanguage(t)}
 	if hot != nil {
 		capCtx.ExternalMatch = func(r core.Release, c core.ReleaseCondition) (bool, bool) {
@@ -3033,8 +3051,7 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 	if reason := rejectIdentityMetadata(rel, t, sreq, s.catalogLanguage(), acceptYear, s.metadataTitleMatches(rel, sreq)); reason != "" {
 		return reason
 	}
-	videoOff, remoteCap := s.transcodeSettingsFor(caps)
-	return rejectPolicyWithTranscode(rel, t, profile, caps, preferred, preferred && s.resolverCfg().OfferHigherVersions, videoOff, remoteCap)
+	return rejectPolicy(rel, t, profile, caps, preferred, preferred && rcfg.OfferHigherVersions)
 }
 
 // rejectIdentity checks the result's reported identity without client policy.
@@ -3323,14 +3340,18 @@ func preferenceReason(result releasepolicy.Result) string {
 // transcodeSettingsFor is transcodeSettings for one client: video transcoding
 // is also off when the owner switched it off for this viewer.
 func (s *Service) transcodeSettingsFor(caps core.ClientCaps) (videoOff bool, remoteCap int) {
-	videoOff, remoteCap = s.transcodeSettings()
-	return videoOff || caps.NoVideoTranscode, remoteCap
+	s.cfgMu.RLock()
+	videoOff, remoteCap = s.videoTranscodingOff, s.remoteMaxBitrateKbps
+	unavailable := s.videoUnavailable
+	s.cfgMu.RUnlock()
+	return videoOff || caps.NoVideoTranscode || (unavailable != nil && unavailable()), remoteCap
 }
 
-func (s *Service) transcodeSettings() (videoOff bool, remoteCap int) {
-	s.cfgMu.RLock()
-	defer s.cfgMu.RUnlock()
-	return s.videoTranscodingOff, s.remoteMaxBitrateKbps
+// SetVideoUnavailable supplies node-local encoder availability to source selection.
+func (s *Service) SetVideoUnavailable(fn func() bool) {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	s.videoUnavailable = fn
 }
 
 func traceHasRejectionReason(trace *Trace, reason string) bool {

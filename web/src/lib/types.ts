@@ -528,6 +528,7 @@ export interface EtherConfig {
     alternativesPerResolution?: boolean;
     alternativesPerSource?: boolean;
     offerHigherVersions?: boolean;
+    preferDirectVersions?: "off" | "prefer" | "strong" | "only";
     blockedGroups: string[] | null;
     blockedTerms: string[] | null;
     hardSubtitles?: "" | "exclude" | "allow";

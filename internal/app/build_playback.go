@@ -131,6 +131,9 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 	a.initMediaEventBridges()
 	if a.resolver != nil {
 		a.resolver.SetProbedMedia(a.playback.CachedReleaseProbe)
+		if video, ok := tc.(interface{ VideoTranscodingOff() bool }); ok {
+			a.resolver.SetVideoUnavailable(video.VideoTranscodingOff)
+		}
 		if a.cache != nil {
 			a.resolver.SetLocalCacheLookup(func(releaseID string) bool {
 				return releaseID != "" && a.cache.ReleaseBytes(releaseID) > 0

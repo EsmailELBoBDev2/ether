@@ -928,9 +928,6 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 	}
 	if source, ok := s.svc().variants.(frontend.VersionSlots); ok && !sessionMedia {
 		caps := s.clientCapsForKey(pr, t.Key)
-		// Menu ranking describes the source, just like admission. Remote and
-		// requested bitrate ceilings belong to the output decision.
-		caps.MaxBitrateKbps, caps.DefaultRemoteBitrate = 0, false
 		req := frontend.ResolveRequest{Title: t, Client: caps, User: pr.User}
 		if ps != nil && ps.Resolution != nil {
 			req.PlayedRelease = ps.Resolution.Release.ID

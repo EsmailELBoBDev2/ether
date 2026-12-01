@@ -11,6 +11,9 @@ import (
 // preferVideoCopy holds the primary while verifying compatible alternatives
 // within the existing alternate preparation budget.
 func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.QualityProfile, primary *generation, tried []string) *generation {
+	if m.config().Resolver.PreferDirectVersions == "off" && !m.videoOff(s.caps) {
+		return nil
+	}
 	selection, explicit := core.PlaybackSourceDecision(ctx)
 	opts := selection.Options
 	if !explicit || (!opts.DirectPlay && !opts.DirectStream) {

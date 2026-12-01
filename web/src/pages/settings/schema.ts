@@ -385,6 +385,27 @@ export const CATALOG: FieldGroup[] = localized(() => [
   },
 ]);
 
+export const DEVICE_PLAYBACK: FieldGroup[] = localized(() => [
+  {
+    title: t("Automatic playback"),
+    fields: [
+      {
+        key: "preferDirectVersions",
+        defaultValue: "prefer",
+        label: t("Prefer versions this device can play directly"),
+        kind: "select",
+        help: t("Auto can choose a release that plays as-is or only needs audio or container conversion. When video encoding is unavailable, Auto requires a version that can copy video."),
+        options: [
+          { value: "off", label: t("Off") },
+          { value: "prefer", label: t("Prefer") },
+          { value: "strong", label: t("Strongly prefer") },
+          { value: "only", label: t("Only when possible") },
+        ],
+      },
+    ],
+  },
+]);
+
 /** How many same-quality copies apps list after Auto. Edited on Releases › Profiles. */
 export const PLAY_VERSIONS: FieldGroup[] = localized(() => [
   {

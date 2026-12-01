@@ -60,7 +60,7 @@ const (
 	msgDownloadRefused     = "Not cached. The download could not be started; check the Ether log for the reason."
 	msgDownloadPaused      = "Not cached. Ether temporarily paused downloads after debrid service refusals. Try again later."
 	msgDownloadLimit       = "Not cached. Your debrid account has reached its active download limit."
-	msgVideoTranscodingOff = "This title needs a video transcode to play on this device, and video transcoding is turned off."
+	msgVideoTranscodingOff = "No playable version for this device. This title needs a video transcode, and video transcoding is turned off."
 )
 
 // playbackMessageFor is playbackMessage with the wording for a viewer whose
@@ -639,8 +639,10 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 	}
 	// Save device/source limits before the quality slider sets output limits.
 	sourceLimits := caps
-	sourceLimits.MaxBitrateKbps = 0
-	sourceLimits.DefaultRemoteBitrate = false
+	if caps.DefaultRemoteBitrate {
+		sourceLimits.MaxBitrateKbps = 0
+		sourceLimits.DefaultRemoteBitrate = false
+	}
 	applyDecisionQuery(&caps, q)
 	// Remote bitrate ceilings apply only when the authenticated source address
 	// is remote. This ceiling constrains delivery, including direct play.
@@ -1013,6 +1015,9 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (*fro
 		return nil, nil, frontend.Decision{}, frontend.ErrUnauthorized
 	}
 	s.stampViewerTranscoding(pr.User, &p.caps)
+	if s.cfg().Transcode.VideoTranscodingOff() {
+		p.caps.NoVideoTranscode = true
+	}
 	if policy, ok := s.policy().(frontend.BitrateAccessPolicy); ok {
 		if limit := policy.BitrateLimit(pr.User); limit > 0 && (p.caps.MaxBitrateKbps == 0 || limit < p.caps.MaxBitrateKbps) {
 			p.caps.MaxBitrateKbps = limit
@@ -1435,6 +1440,9 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) 
 		return preparedCtx, t, err
 	}
 	s.stampViewerTranscoding(pr.User, &p.caps)
+	if s.cfg().Transcode.VideoTranscodingOff() {
+		p.caps.NoVideoTranscode = true
+	}
 	if policy, ok := s.policy().(frontend.BitrateAccessPolicy); ok {
 		if limit := policy.BitrateLimit(pr.User); limit > 0 && (p.caps.MaxBitrateKbps == 0 || limit < p.caps.MaxBitrateKbps) {
 			p.caps.MaxBitrateKbps = limit

@@ -655,6 +655,8 @@ type Resolver struct {
 	// Nil falls back to AlternativesPerSource (SourceVersionPlan). Auto is
 	// unchanged either way.
 	SourceVersions *SourceVersions `json:"sourceVersions,omitempty"`
+	// PreferDirectVersions controls how Auto weighs a device's ability to copy video.
+	PreferDirectVersions string `json:"preferDirectVersions,omitempty"` // off, prefer (default), strong, only
 	// OfferHigherVersions lets Play Version list releases taller than the
 	// profile ceiling (a 4K copy on a 1080p profile). Off, the default,
 	// keeps that ceiling: height, HDR policy and size limits.

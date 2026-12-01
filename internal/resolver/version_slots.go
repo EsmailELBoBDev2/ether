@@ -46,8 +46,8 @@ func parseVersionSlot(id string) (versionSlot, bool) {
 }
 
 // VersionSlots describes the owner's menu without searching or resolving media.
-// Cached labels are optional; count, order and selector identities never depend
-// on search results. Only the normal admission path opens a selected slot.
+// Cached release facts can label and order the choices for the requesting
+// device. Only the normal admission path opens a selected slot.
 func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, limit int, labels bool) ([]core.ReleaseVariant, error) {
 	req = s.withClientDeliveryBudget(req)
 	if labels && core.LocalResponse(ctx) {
@@ -240,7 +240,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 				results = withRelease(results, playedRel)
 			}
 			sreq := s.cachedSearchRequest(req.Title)
-			ranked, _, err := s.rankCandidatesLocal(ctx, req, sreq, profile, results, nil, pinID, true)
+			ranked, _, err := s.rankCandidatesLocal(forVersionMenu(ctx), req, sreq, profile, results, nil, pinID, true)
 			if err == nil {
 				clearCands := clearIdentityVariants(ranked)
 				discCandidates = rankDiscCandidates(clearCands, pinID)
@@ -249,7 +249,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 				matchPool := strictCands
 				if s.resolverCfg().OfferHigherVersions {
 					if relaxed, ok := relaxedVariantProfile(profile, req.Client); ok {
-						if pool, _, e := s.rankCandidatesLocal(ctx, req, sreq, relaxed, results, nil, pinID, false); e == nil {
+						if pool, _, e := s.rankCandidatesLocal(forVersionMenu(ctx), req, sreq, relaxed, results, nil, pinID, false); e == nil {
 							clearPool := clearIdentityVariants(pool)
 							discCandidates = append(discCandidates, rankDiscCandidates(clearPool, pinID)...)
 							candidates = pinFirst(acceptableVariantAudio(clearPool), pinID)
@@ -257,7 +257,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 						}
 					}
 				}
-				auto, autoRemembered = s.slotAutoWithSource(req, strictCands, matchPool, titleVC, showVC)
+				auto, autoRemembered = s.slotAutoWithSource(req, s.autoVersionCandidates(req.Client, strictCands), s.autoVersionCandidates(req.Client, matchPool), titleVC, showVC)
 				if hasOwnerPin && ownerPin.Fallback && auto.ID != ownerPin.Release.ID {
 					// The preference is not the eligible Auto winner, so it
 					// is labelled like any other release.
@@ -326,6 +326,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 		out[i] = v
 	}
 	out = dedupeVersionSlots(out)
+	out = s.includeVideoCopyVersion(ctx, req, candidates, out, wanted, limit)
 	if labels && req.Client.Protocol == "vela" && !req.Client.Download {
 		seen := map[string]bool{}
 		added := 0
@@ -520,7 +521,8 @@ func (s *Service) slotAutoWithSource(req core.ResolveRequest, strict, pool []can
 	}
 	autoReq := req
 	autoReq.Prefer = ""
-	if pin, _ := s.pinForResolve(autoReq); pin != nil && (!pin.Fallback || slotCandidate(strict, pool, pin.Release.ID)) {
+	videoOff, _ := s.transcodeSettingsFor(req.Client)
+	if pin, _ := s.pinForResolve(autoReq); pin != nil && ((!videoOff && !pin.Fallback) || slotCandidate(strict, pool, pin.Release.ID)) {
 		// A preferred pin wins Auto only when it is an eligible candidate.
 		return pin.Release, false
 	}

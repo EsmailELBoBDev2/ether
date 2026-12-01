@@ -189,3 +189,21 @@ func TestOperatorPolicyRejectsDebridKindWrites(t *testing.T) {
 		t.Fatalf("saved providers: %+v", got)
 	}
 }
+
+func TestPreferDirectVersionsEnvironmentLock(t *testing.T) {
+	t.Setenv("ETHER_PREFER_DIRECT_VERSIONS", "only")
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Read().Resolver.PreferDirectVersions; got != "only" {
+		t.Fatalf("preferDirectVersions = %q", got)
+	}
+	err = s.Update(func(c *Config) error {
+		c.Resolver.PreferDirectVersions = "off"
+		return nil
+	})
+	if !errors.As(err, new(*OperatorLockError)) {
+		t.Fatalf("changing environment-owned setting returned %v", err)
+	}
+}

@@ -182,6 +182,11 @@ func validatePlaybackConfig(c config.Config) []admin.FieldError {
 	if c.Plex.FileCheckTimeout < 0 {
 		errs = append(errs, admin.FieldError{Field: "plex.fileCheckTimeout", Message: "must be zero or positive"})
 	}
+	switch c.Resolver.PreferDirectVersions {
+	case "", "off", "prefer", "strong", "only":
+	default:
+		errs = append(errs, admin.FieldError{Field: "resolver.preferDirectVersions", Message: "must be off, prefer, strong or only"})
+	}
 	switch c.Resolver.HardSubtitles {
 	case "", "exclude", "allow":
 	default:

@@ -119,6 +119,13 @@ export default function Playback() {
         }
         label={t("Streams & transcoding")}
       />
+      <ConfigSection
+        hidden={tab !== "transcoding"}
+        configKey="resolver"
+        groups={S.DEVICE_PLAYBACK}
+        label={t("Automatic playback")}
+        fieldDisabled={() => !videoEncode}
+      />
       {liveTV && (
         <ConfigSection
           hidden={tab !== "transcoding"}

@@ -632,7 +632,10 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 			if len(plan) > 0 {
 				configured = true
 				pr.configuredSlots = true
-				s.playIDs.issueConfiguredSlots(s.playIdentityFor(pr, p.key), plan, s.now())
+				ik := s.playIdentityFor(pr, p.key)
+				if _, issued := s.playIDs.releases(ik, s.now()); !issued || p.key.IsPluginKey() {
+					s.playIDs.issueConfiguredSlots(ik, plan, s.now())
+				}
 			}
 		}
 	}

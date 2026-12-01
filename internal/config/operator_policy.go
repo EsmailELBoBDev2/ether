@@ -55,6 +55,13 @@ func loadOperatorPolicy(dataDir string) (operatorpolicy.Policy, []settingLock, e
 		raw, _ := json.Marshal(value)
 		declared[path] = raw
 	}
+	if value := strings.TrimSpace(os.Getenv("ETHER_PREFER_DIRECT_VERSIONS")); value != "" {
+		const path = "resolver.preferDirectVersions"
+		if _, locked := declared[path]; locked {
+			return policy, nil, fmt.Errorf("operator policy lock %q conflicts with ETHER_PREFER_DIRECT_VERSIONS", path)
+		}
+		declared[path], _ = json.Marshal(value)
+	}
 	for path, value := range declared {
 		if _, err := compileSettingLock(path, value); err != nil {
 			return policy, nil, fmt.Errorf("operator policy lock %q: %w", path, err)
@@ -185,6 +192,10 @@ func compileSettingLock(path string, raw json.RawMessage) (settingLock, error) {
 			if err := clientnet.ValidateProxyEntry(entry); err != nil {
 				return lock, fmt.Errorf("invalid trusted proxy entry")
 			}
+		}
+	case "resolver.preferDirectVersions":
+		if !slices.Contains([]string{"off", "prefer", "strong", "only"}, lock.value.(string)) {
+			return lock, fmt.Errorf("expected off, prefer, strong or only")
 		}
 	case "transcode.videoTranscoding":
 		if !slices.Contains([]string{"on", "off"}, lock.value.(string)) {

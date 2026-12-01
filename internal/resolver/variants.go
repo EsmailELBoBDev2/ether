@@ -90,7 +90,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 		results = withRelease(results, playedRel)
 	}
 	// Auto uses the same preferences and hard rules as normal resolution.
-	strict, _, err := s.rankCandidatesLocal(ctx, req, sreq, profile, results, nil, pinID, true)
+	strict, _, err := s.rankCandidatesLocal(forVersionMenu(ctx), req, sreq, profile, results, nil, pinID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +106,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	allowTaller := s.resolverCfg().OfferHigherVersions
 	if allowTaller {
 		if relaxed, ok := relaxedVariantProfile(profile, req.Client); ok {
-			pool, _, err = s.rankCandidatesLocal(ctx, req, sreq, relaxed, results, nil, pinID, false)
+			pool, _, err = s.rankCandidatesLocal(forVersionMenu(ctx), req, sreq, relaxed, results, nil, pinID, false)
 			if err != nil {
 				return nil, err
 			}
@@ -114,13 +114,22 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	}
 	strict = acceptableVariantAudio(clearIdentityVariants(strict))
 	pool = acceptableVariantAudio(clearIdentityVariants(pool))
+	if len(strict) == 0 {
+		return nil, nil
+	}
+	autoStrict := s.autoVersionCandidates(req.Client, strict)
 	autoRel := strict[0].rel
+	if len(autoStrict) > 0 {
+		autoRel = autoStrict[0].rel
+	}
 	autoRemembered := false
 	if titleVC != nil || showVC != nil {
-		if picked, remembered := s.slotAutoWithSource(req, strict, pool, titleVC, showVC); remembered && picked.ID != "" {
+		autoPool := s.autoVersionCandidates(req.Client, pool)
+		if picked, remembered := s.slotAutoWithSource(req, autoStrict, autoPool, titleVC, showVC); remembered && picked.ID != "" {
 			autoRel, autoRemembered = picked, true
 		}
 	}
+
 	var vs []core.ReleaseVariant
 	rcfg := s.resolverCfg()
 	wanted := wantedAudio(profile, req.User, s.catalogLanguage())
@@ -159,7 +168,10 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 			}
 		}
 	}
-	labelPlayedAuto(req.Title, vs, played, results, s.LookupRelease, wanted)
+	videoOff, _ := s.transcodeSettingsFor(req.Client)
+	if !videoOff || slotCandidate(autoStrict, nil, played) {
+		labelPlayedAuto(req.Title, vs, played, results, s.LookupRelease, wanted)
+	}
 	// Every client version picker gets the same honest preference shortfall.
 	for i := range vs {
 		if info, ok := s.probedMediaFor(vs[i].Release); ok {
@@ -181,7 +193,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 			break
 		}
 	}
-	return vs, nil
+	return s.includeVideoCopyVersion(ctx, req, pool, vs, wanted, max), nil
 }
 
 // acceptableVariantAudio keeps unwanted single-language dubs as a last resort,

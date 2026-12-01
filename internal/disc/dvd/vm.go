@@ -769,7 +769,8 @@ func (v *VM) State() Presentation {
 		Duration: c.Duration, Offset: v.offset, PGCPosition: v.position(p, v.cell), Still: still, WaitingStill: v.waitingStill,
 		Button: int(v.sprm[8] >> 10), Buttons: append([]Button(nil), v.buttons...),
 		Audio: v.sprm[1], Subpicture: v.sprm[2], Angle: v.sprm[3], Serial: v.serial,
-		TopMenu: v.topMenu().op != 0, RootMenu: v.menuPGC(VTSM, v.vts, RootMenu) != 0,
+		TopMenu:  v.topMenu().op != 0 && !v.prohibited(uopTitleMenu),
+		RootMenu: v.menuPGC(VTSM, v.vts, RootMenu) != 0 && !v.prohibited(uopTitleMenu<<uint(RootMenu-TitleMenu)),
 	}
 	if v.domain == TitleDomain {
 		s.Title, s.Chapter = int(v.sprm[4]), int(v.sprm[7])

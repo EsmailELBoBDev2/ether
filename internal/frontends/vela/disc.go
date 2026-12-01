@@ -140,15 +140,12 @@ func (i *instance) bindDiscPlayback(r *http.Request, viewer *frontend.Viewer, sc
 		menu := target.Menu || (target.DVD != nil && target.DVD.Menu)
 		start := intent
 		start.Position, start.ExactVersion, start.ViewerPlay, start.Queued = pos, false, !menu, menu
-		if menu {
-			stop(menuID)
-			menuID = ""
-		} else {
-			stop(playID)
-			playID = ""
-			stop(menuID)
-			menuID = ""
-		}
+		// Mounted popup graphics leave video running and do not request a
+		// background plan. A full scene replaces the previous title delivery.
+		stop(playID)
+		playID = ""
+		stop(menuID)
+		menuID = ""
 		plan, err := opened.Plan(ctx, target, start)
 		if err != nil {
 			return nil, err
@@ -156,7 +153,7 @@ func (i *instance) bindDiscPlayback(r *http.Request, viewer *frontend.Viewer, sc
 		out := httptest.NewRecorder()
 		i.finishPlayback(out, r.WithContext(ctx), viewer, scope, item, playbackRequest{TitleID: titleID, Client: c}, caps, plan, start.Options, false, pos, nil)
 		if out.Code != 200 {
-			return nil, frontend.ErrNotAvailable
+			return nil, discPlaybackError(out)
 		}
 		var wire disc.PlaybackPlan
 		if err := json.Unmarshal(out.Body.Bytes(), &wire); err != nil {
@@ -397,4 +394,22 @@ func (i *instance) discVersionMeta(viewer int64, item frontend.RatingKey, varian
 		}
 	}
 	return disc.TitleDisc{}, false
+}
+
+func discPlaybackError(out *httptest.ResponseRecorder) error {
+	var wire struct {
+		Error struct{ Code string }
+	}
+	_ = json.Unmarshal(out.Body.Bytes(), &wire)
+	switch wire.Error.Code {
+	case "playback_capacity", "stream_limit":
+		return frontend.ErrStreamLimit
+	case "source_unavailable", "source_unresolved":
+		return frontend.ErrSourceUnavailable
+	case "unauthorized":
+		return frontend.ErrUnauthorized
+	case "source_gone":
+		return frontend.ErrSourceGone
+	}
+	return frontend.ErrNotAvailable
 }

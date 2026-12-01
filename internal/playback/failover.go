@@ -848,6 +848,11 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 		Exclude:         slices.Clone(exclude),
 		ExcludeReleases: slices.Clone(audioRejected),
 		Prefer:          s.prefer,
+		// Disc admission already selected a concrete authored-disc offer.
+		// Let the broker retry another disc when this one cannot be validated;
+		// accepting the resolver's ordinary-video fallback would only fail the
+		// exact-release fence as a misleading ErrSourceChanged.
+		PreferredOnly: s.exact && core.DiscNavigation(ctx),
 	})
 	if err != nil {
 		if ctx.Err() == nil {

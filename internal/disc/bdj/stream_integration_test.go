@@ -91,8 +91,8 @@ func TestBundledSidecarStream(t *testing.T) {
 			if err != nil || len(image) != w*height*3 {
 				t.Fatalf("decode fixture frame (%d bytes): %v", len(image), err)
 			}
-			// Sample the solid part of the Xlet panel, clear of the text.
-			i := (height/20*w + w/16) * 3
+			// Sample the solid part of the Xlet panel above the scaled text glyphs.
+			i := (height/50*w + w/16) * 3
 			pixel := image[i : i+3]
 			if pixel[channel] > 180 && pixel[(channel+1)%3] < 65 && pixel[(channel+2)%3] < 65 {
 				return

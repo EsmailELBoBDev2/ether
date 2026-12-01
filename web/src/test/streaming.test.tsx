@@ -1034,6 +1034,55 @@ describe("Release traces", () => {
 });
 
 describe("Playback", () => {
+  it.each([
+    ["off", false],
+    ["downloading", true],
+    ["installed", true],
+    ["failed", true],
+    ["host", true],
+    ["unavailable", false],
+  ] as const)("shows the Blu-ray Java %s state", async (bdjState, checked) => {
+    renderApp("/playback/transcoding", { bdjState });
+    const toggle = await screen.findByRole("switch", { name: "Blu-ray Java menus" }, WAIT);
+    expect(toggle).toHaveProperty("checked", checked);
+    expect(screen.getByRole("status")).not.toHaveTextContent(/^$/);
+    if (bdjState === "downloading")
+      expect(
+        screen.getByRole("progressbar", { name: "Blu-ray Java menu download progress" }),
+      ).toBeInTheDocument();
+    if (bdjState === "downloading") expect(toggle).not.toBeDisabled();
+    if (bdjState === "failed")
+      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    if (bdjState === "installed")
+      expect(screen.getByRole("status")).toHaveTextContent("1.3.4-ether.1");
+    if (bdjState === "host" || bdjState === "unavailable") expect(toggle).toBeDisabled();
+  });
+
+  it("hides Blu-ray Java menus when operator policy disables them", async () => {
+    renderApp("/playback/transcoding", {
+      bootstrap: { capabilities: { "disc-menus.java": false } },
+    });
+    expect(await screen.findByRole("tab", { name: "Streams & transcoding" }, WAIT)).toBeVisible();
+    expect(screen.queryByRole("switch", { name: "Blu-ray Java menus" })).not.toBeInTheDocument();
+  });
+
+  it("keeps an installed runtime removable after the switch is turned off", async () => {
+    const { fake } = renderApp("/playback/transcoding", { bdjState: "installed" });
+    fireEvent.click(await screen.findByRole("switch", { name: "Blu-ray Java menus" }, WAIT));
+    await waitFor(
+      () =>
+        expect(calls(fake, "POST", "/playback/disc-menus/java")[0]?.body).toEqual({
+          enabled: false,
+        }),
+      WAIT,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Remove downloaded files" }, WAIT));
+    await waitFor(
+      () => expect(calls(fake, "DELETE", "/playback/disc-menus/java")).toHaveLength(1),
+      WAIT,
+    );
+  });
+
   it("edits cache policy from the cache page", async () => {
     const { fake } = renderApp("/cache");
     expect(await screen.findByRole("heading", { name: "Cache" }, WAIT)).toBeInTheDocument();

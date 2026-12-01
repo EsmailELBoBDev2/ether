@@ -2,6 +2,10 @@ package app
 
 import (
 	"encoding/json"
+	"net/http"
+	"strconv"
+	"time"
+
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
@@ -9,9 +13,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/retryafter"
-	"net/http"
-	"strconv"
-	"time"
 )
 
 func (a *App) playbackPolicyHandler() http.Handler {
@@ -28,7 +29,74 @@ func (a *App) playbackPolicyHandler() http.Handler {
 	m.HandleFunc("GET /prowlarr", a.handleProwlarrStatus)
 	m.HandleFunc("POST /prowlarr/tags", a.handleProwlarrTags)
 	m.HandleFunc("POST /prowlarr", a.handleProwlarrSync)
+	m.HandleFunc("GET /disc-menus/java", a.handleBDJStatus)
+	m.HandleFunc("POST /disc-menus/java", a.handleBDJEnable)
+	m.HandleFunc("POST /disc-menus/java/retry", a.handleBDJRetry)
+	m.HandleFunc("DELETE /disc-menus/java", a.handleBDJRemove)
 	return m
+}
+
+func (a *App) handleBDJStatus(w http.ResponseWriter, _ *http.Request) {
+	if a.bdjRuntime == nil {
+		http.Error(w, "BD-J runtime unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(a.bdjRuntime.Status())
+}
+
+func (a *App) handleBDJEnable(w http.ResponseWriter, r *http.Request) {
+	if a.bdjRuntime == nil {
+		http.Error(w, "BD-J runtime unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	if err := a.bdjRuntime.SetEnabled(body.Enabled); err != nil {
+		a.bdjError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(a.bdjRuntime.Status())
+}
+
+func (a *App) handleBDJRetry(w http.ResponseWriter, _ *http.Request) {
+	if a.bdjRuntime == nil {
+		http.Error(w, "BD-J runtime unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err := a.bdjRuntime.Retry(); err != nil {
+		a.bdjError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(a.bdjRuntime.Status())
+}
+
+func (a *App) handleBDJRemove(w http.ResponseWriter, _ *http.Request) {
+	if a.bdjRuntime == nil {
+		http.Error(w, "BD-J runtime unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err := a.bdjRuntime.Remove(); err != nil {
+		a.bdjError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(a.bdjRuntime.Status())
+}
+
+func (a *App) bdjError(w http.ResponseWriter, err error) {
+	status := http.StatusConflict
+	if a.bdjRuntime != nil && a.bdjRuntime.Status().LockReason == "operator-policy" {
+		status = http.StatusForbidden
+	}
+	http.Error(w, err.Error(), status)
 }
 
 // prowlarrRetryAfterHeader validates a Retry-After value before it is

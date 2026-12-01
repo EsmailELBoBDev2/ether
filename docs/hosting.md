@@ -259,6 +259,7 @@ unreadable or invalid policy file prevents startup.
     "external-commands",
     "video-encode",
     "plugins.code",
+    "disc-menus.java",
     "livetv"
   ],
   "setup": { "presets": [] },
@@ -283,6 +284,7 @@ setting, for example `database.driver` and `ETHER_DATABASE_URL` or
 | `frontend:<id>` | Stops the named app listener and prevents enabling it. Use `frontend:m3u`, `frontend:xtream` or `frontend:dlna` to disable those listeners independently. |
 | `video-encode` | Blocks video encoding in on-demand playback, Live TV, pre-roll conversion, On Air renders and video trims, and generated error slates. Ether can still direct play, remux, convert audio, or convert subtitles. Skips hardware-acceleration probing and GPU telemetry. Transcoder status reports that probing was skipped. Playback that needs a video encode reports why it cannot start. |
 | `plugins.code` | Blocks hosted JavaScript and WASM, native remote plugins and their host API, Plugin Studio execution, and plugin conformance checks. Installed code plugins remain installed and appear blocked. Plain Stremio add-on links still work. |
+| `disc-menus.java` | Keeps the optional Blu-ray Java menu runtime off, hides its console setting, and prevents runtime downloads. DVD and standard Blu-ray menus remain available. |
 | `livetv` | Disables IPTV and Xtream imports and refresh, Xtream VOD search and playback, channel creation, tuning (including plugin-library live tabs), catch-up, and Live TV listing APIs. Also disables both the M3U and Xtream listeners. Sets “Offer Live TV to apps” off and hides Live TV in the console. |
 | `plugins.marketplace` | Stops catalogue listing, refresh and installs from the signed catalogue. Existing cached revocations remain in force. |
 | `external-commands` | Stops trailer and import extraction through yt-dlp and blocks its installer. Clears and locks the owner-configurable resolver command and arguments. Ether uses its normal executable discovery for FFmpeg, FFprobe and NVEncC instead of owner-supplied paths. |

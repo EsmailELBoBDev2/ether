@@ -18,6 +18,12 @@ type Engine interface {
 
 type Factory func() Engine
 
+// FeatureAvailability lets a dynamic engine accept a session with a graceful
+// fallback while staying out of the advertised menu formats until it is ready.
+type FeatureAvailability interface {
+	DiscMenuAvailable() bool
+}
+
 // Advancer handles asynchronous events. The engine queues events internally
 // and calls Disc.Notify to arrange a serialized Advance call.
 type Advancer interface {

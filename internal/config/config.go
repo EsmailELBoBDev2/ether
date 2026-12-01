@@ -52,6 +52,7 @@ type Config struct {
 	Resolver      Resolver      `json:"resolver"`
 	Quality       Quality       `json:"quality"`
 	Transcode     Transcode     `json:"transcode"`
+	DiscMenus     DiscMenus     `json:"discMenus,omitempty"`
 	Trakt         Trakt         `json:"trakt"`
 	Simkl         Simkl         `json:"simkl"`
 	MDBList       MDBList       `json:"mdblist"`
@@ -81,6 +82,12 @@ type Config struct {
 	// Outbound is this computer's optional proxy for source traffic.
 	Outbound      Outbound `json:"outbound"`
 	SetupComplete bool     `json:"setupComplete"`
+}
+
+// DiscMenus contains optional menu runtimes. DVD and HDMV menus do not need
+// an extra runtime and remain available independently of these settings.
+type DiscMenus struct {
+	Java bool `json:"java,omitempty"`
 }
 
 // Frontend holds the enabled state of a protocol front end.

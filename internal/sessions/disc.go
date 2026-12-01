@@ -35,7 +35,12 @@ const (
 
 	discMenuStillCacheMaxEntries = 64
 	discMenuStillCacheMaxBytes   = 16 << 20
+	discPreparationTimeout       = 3 * time.Minute
 )
+
+func discPreparationContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, discPreparationTimeout)
+}
 
 type discOpenKey struct{}
 type discSelectionKey struct{}
@@ -162,7 +167,7 @@ func (b *Broker) openDiscCold(ctx, lifetime context.Context, req frontend.PlanRe
 		return errDiscSourceCaptured
 	}
 	attempt = &discOpenAttempt{capture: capture}
-	openCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	openCtx, cancel := discPreparationContext(ctx)
 	defer cancel()
 	operationCtx = openCtx
 	explicitDisc := req.Version != "" || req.ResolvedRelease != ""

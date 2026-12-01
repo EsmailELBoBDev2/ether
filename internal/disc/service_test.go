@@ -283,6 +283,7 @@ func TestDiscCreateReturnsPreparingWhileSlowSourceOpens(t *testing.T) {
 	req := DiscSessionRequest{TitleID: "slow-dvd", Start: "topMenu", Viewport: Viewport{Width: 1280, Height: 720}}
 	begin := time.Now()
 	initial, err := s.Create(t.Context(), owner, req, func(ctx, _ context.Context) (Binding, error) {
+		ReportPreparation(ctx, "indexing_disc", 0.25)
 		close(started)
 		select {
 		case <-release:
@@ -298,9 +299,13 @@ func TestDiscCreateReturnsPreparingWhileSlowSourceOpens(t *testing.T) {
 		t.Fatalf("preparing state = %+v", initial)
 	}
 	<-started
+	indexing, err := s.Poll(t.Context(), owner, initial.ID, &initial.Revision)
+	if err != nil || indexing.Revision != 2 || !indexing.State.Preparing || indexing.State.ProgressHint != "indexing_disc" || indexing.State.Progress == nil || *indexing.State.Progress != 0.25 {
+		t.Fatalf("indexing state = %+v, %v", indexing, err)
+	}
 	close(release)
-	ready, err := s.Poll(t.Context(), owner, initial.ID, &initial.Revision)
-	if err != nil || ready.Revision != 2 || ready.State.Preparing || ready.State.Scene == nil || ready.State.Scene.ID != "initial" {
+	ready, err := s.Poll(t.Context(), owner, initial.ID, &indexing.Revision)
+	if err != nil || ready.Revision != 3 || ready.State.Preparing || ready.State.Scene == nil || ready.State.Scene.ID != "initial" {
 		t.Fatalf("ready state = %+v, %v", ready, err)
 	}
 }

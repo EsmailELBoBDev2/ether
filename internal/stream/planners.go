@@ -13,9 +13,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/braedonsaunders/ether/internal/archive"
 	"github.com/braedonsaunders/ether/internal/core"
+	discapi "github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/par2"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -1061,7 +1063,23 @@ func (b *builder) holdsOnlyOtherEpisode(ctx context.Context, vols []*postedFile)
 
 // rarFullScan reads the headers of every volume and composes members.
 func (b *builder) rarFullScan(ctx context.Context, vols []*postedFile) (*plan, error) {
-	if err := b.heads(ctx, vols); err != nil {
+	if core.DiscNavigation(ctx) {
+		discapi.ReportPreparation(ctx, "indexing_disc", 0)
+		defer discapi.ReportPreparation(ctx, "opening_disc", -1)
+		var scanned atomic.Uint64
+		if err := b.parallel(ctx, len(vols), func(ctx context.Context, i int) error {
+			_, err := b.e.segment(ctx, b.rel, vols[i], 0, b.prio, b.fo)
+			if err == nil {
+				n := scanned.Add(1)
+				if n == uint64(len(vols)) || n*100/uint64(len(vols)) != (n-1)*100/uint64(len(vols)) {
+					discapi.ReportPreparation(ctx, "indexing_disc", float64(n)/float64(len(vols)))
+				}
+			}
+			return err
+		}); err != nil {
+			return nil, err
+		}
+	} else if err := b.heads(ctx, vols); err != nil {
 		return nil, err
 	}
 	parsed := make([]*archive.RARVolume, len(vols))

@@ -371,6 +371,19 @@ func TestOpenDiscExplicitHandleRejectsFormatMismatchWithoutFallback(t *testing.T
 	}
 }
 
+func TestDiscPreparationContextHasThreeMinuteHardCap(t *testing.T) {
+	started := time.Now()
+	ctx, cancel := discPreparationContext(t.Context())
+	defer cancel()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("disc preparation context has no deadline")
+	}
+	if got := deadline.Sub(started); got < discPreparationTimeout-time.Second || got > discPreparationTimeout+time.Second {
+		t.Fatalf("disc preparation deadline = %s, want %s", got, discPreparationTimeout)
+	}
+}
+
 func TestOpenDiscColdUsesProgressiveOfferBeforeOrdinarySnapshot(t *testing.T) {
 	active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
 	item := core.MovieKey(1)

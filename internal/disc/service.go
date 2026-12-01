@@ -328,6 +328,9 @@ func (s *Service) prepareInBackground(ss *session) error {
 func (s *Service) prepare(ss *session) error {
 	op, cancel := operation(ss.operation, ss.ctx)
 	defer cancel()
+	op = withPreparationProgress(op, func(hint string, progress *float64) {
+		ss.updatePreparation(hint, progress)
+	})
 	b, err := ss.bind(op, ss.ctx)
 	ss.cleanup = b.Close
 	ss.position = b.Position
@@ -370,6 +373,17 @@ func (s *Service) prepare(ss *session) error {
 	ss.stateMu.Unlock()
 	ss.setState(state)
 	return nil
+}
+
+func (ss *session) updatePreparation(hint string, progress *float64) {
+	value, _ := ss.snapshot()
+	if !value.State.Preparing {
+		return
+	}
+	state := value.State
+	state.ProgressHint = hint
+	state.Progress = progress
+	ss.setState(state)
 }
 
 func (s *Service) releaseResources(ss *session) {

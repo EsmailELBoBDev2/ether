@@ -81,6 +81,7 @@ type DiscState struct {
 	Message      string         `json:"message,omitempty"`
 	Preparing    bool           `json:"preparing,omitempty"`
 	ProgressHint string         `json:"progressHint,omitempty"`
+	Progress     *float64       `json:"progress,omitempty"`
 	Error        map[string]any `json:"error,omitempty"`
 	Title        *DiscTitle     `json:"-"`
 	// PreparationError is projected into Error by the protocol frontend. It is

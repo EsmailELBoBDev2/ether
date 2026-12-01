@@ -115,12 +115,12 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 			// selected slot is resolved, never by reranking this listing.
 			return scorecardVariants(core.WithLocalResponse(ctx), a, v, t, caps)
 		},
-		DiscVariants: func(ctx context.Context, v *core.Viewer, t *core.Title, caps core.ClientCaps) ([]core.ReleaseVariant, error) {
+		DiscVariants: func(ctx context.Context, v *core.Viewer, t *core.Title, caps core.ClientCaps, exact string) ([]core.ReleaseVariant, error) {
 			if a.resolver == nil {
 				return nil, core.ErrNotAvailable
 			}
 			ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
-			return a.resolver.DiscVariants(ctx, core.ResolveRequest{Title: t, User: a.withEffectiveLanguages(ctx, v), Client: caps})
+			return a.resolver.DiscVariants(ctx, core.ResolveRequest{Title: t, User: a.withEffectiveLanguages(ctx, v), Client: caps}, exact)
 		},
 		SelectScopedTracks: func(ctx context.Context, viewer *core.Viewer, device core.Device, title *core.Title, info core.MediaInfo, opts core.DecideOptions, audioSet, subtitleSet bool) (core.DecideOptions, error) {
 			if a.trackprefs == nil {

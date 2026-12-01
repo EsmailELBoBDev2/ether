@@ -50,7 +50,7 @@ type BrokerDeps struct {
 	DecisionTraces   core.DecisionTraceSource
 	Live             LiveBackend
 	Variants         func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error)
-	DiscVariants     func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error)
+	DiscVariants     func(context.Context, *core.Viewer, *core.Title, core.ClientCaps, string) ([]core.ReleaseVariant, error)
 	SelectTracks     func(context.Context, *core.Viewer, *core.Title, core.MediaInfo, core.DecideOptions, bool, bool) (core.DecideOptions, error)
 	// SelectScopedTracks receives the authenticated device as well. If present,
 	// it replaces SelectTracks and must preserve the unscoped behavior.
@@ -728,7 +728,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		chosen = firstDiscOffer(variants, "")
 		if chosen == nil && b.deps.DiscVariants != nil {
-			variants, err = b.deps.DiscVariants(ctx, v, title, req.Caps)
+			variants, err = b.deps.DiscVariants(ctx, v, title, req.Caps, "")
 			if err != nil {
 				return frontend.PlayPlan{}, err
 			}
@@ -764,7 +764,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			// The issued handle is opaque and scoped to this title. Revalidate
 			// its concrete disc release against policy-checked current offers.
 			if knownItem, knownRelease, lookupErr := h.lookupRow(ctx, scope, req.Version); lookupErr == nil && knownItem == req.Item {
-				if offers, offerErr := b.deps.DiscVariants(ctx, v, title, req.Caps); offerErr == nil {
+				if offers, offerErr := b.deps.DiscVariants(ctx, v, title, req.Caps, knownRelease); offerErr == nil {
 					if candidate := firstDiscOffer(offers, knownRelease); candidate != nil {
 						item, release, err, chosen = knownItem, knownRelease, nil, candidate
 					}

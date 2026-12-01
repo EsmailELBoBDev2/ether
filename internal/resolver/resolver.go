@@ -1294,7 +1294,20 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 
 	searchStart := time.Now()
 	sreq.Fresh = forceFresh
-	results, cached, searchErr := s.searchWithNumbering(ctx, &sreq, forceFresh)
+	var results []core.Release
+	var cached bool
+	var searchErr error
+	// Disc admission already resolved a concrete, title-scoped offer. Reuse
+	// that release as ranking input instead of waiting for the fleet again.
+	if core.DiscNavigation(ctx) && req.PreferredOnly && req.Prefer != "" {
+		if rel, key, ok := s.LookupReleaseMeta(req.Prefer); ok && key == t.Key && releaseparse.DiscBackupFormat(rel.Name) != "" {
+			results = []core.Release{rel}
+			cached = true
+		}
+	}
+	if !cached {
+		results, cached, searchErr = s.searchWithNumbering(ctx, &sreq, forceFresh)
+	}
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {
 		s.log.Info("playback trace: resolver.searchCached",
 			"key", t.Key,

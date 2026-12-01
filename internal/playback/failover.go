@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/iso"
 	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
@@ -961,6 +962,16 @@ func (m *Manager) probeGeneration(ctx context.Context, s *session, res *core.Res
 	// not the refcount wrapper. Close stays on the wrapper.
 	share := src
 	src = inner
+	knownDisc := false
+	if s.ident.discNavigation {
+		if layout, ok := src.(interface {
+			InspectDisc(context.Context) iso.Menus
+		}); ok {
+			knownDisc = layout.InspectDisc(ctx).Format != ""
+		} else if layout, ok := src.(interface{ DiscMenus() iso.Menus }); ok {
+			knownDisc = layout.DiscMenus().Format != ""
+		}
+	}
 	if isNonAVDocumentSource(src) {
 		if finish != nil {
 			finish(core.ErrNoUsableFile)
@@ -1038,7 +1049,7 @@ func (m *Manager) probeGeneration(ctx context.Context, s *session, res *core.Res
 	// Vela publishes stable source track identities in its initial plan. A
 	// failed/incomplete probe cannot supply those identities. Let the bounded
 	// candidate loop try another release, without blacklisting this one.
-	if s.caps.Protocol == "vela" && (mi.Estimated || mi.Duration <= 0 || !mi.HasPlayableMedia() || len(mi.Streams) == 0) {
+	if s.caps.Protocol == "vela" && !knownDisc && (mi.Estimated || mi.Duration <= 0 || !mi.HasPlayableMedia() || len(mi.Streams) == 0) {
 		m.log.Warn("source lacks verified playback facts", "session", s.id, "release", res.Release.Name, "sourceSize", src.Size(), "releaseSize", res.Release.Size, "duration", mi.Duration, "estimated", mi.Estimated, "probeError", perr)
 		m.dropGeneration(g)
 		return nil, fmt.Errorf("probe %s: %w", res.Release.Name, frontend.ErrTrackSourceUnavailable)
@@ -1052,7 +1063,7 @@ func (m *Manager) probeGeneration(ctx context.Context, s *session, res *core.Res
 	rt := runtimeTrackerFrom(ctx)
 	effTitle := m.titleWithEffectiveRuntime(s.title)
 	holdRuntimeFallback := false
-	if !mi.Estimated && effTitle != nil {
+	if !mi.Estimated && effTitle != nil && !knownDisc && !(s.ident.discNavigation && s.isKind()) {
 		mismatch := releaseRuntimeMismatch(effTitle, res.Release, mi.Duration) ||
 			(m.namesakeRequest(ctx, effTitle) && effTitle.Type != core.TypeEpisode &&
 				namesakeDurationMismatch(effTitle.Runtime, mi.Duration))

@@ -44,10 +44,11 @@ func (r planReader) ReadAt(buf []byte, off int64) (int, error) {
 
 // disc is one analysed disc image of a release.
 type disc struct {
-	p   *plan
-	an  *iso.Analysis
-	key string
-	num int
+	folder *discFolder
+	p      *plan
+	an     *iso.Analysis
+	key    string
+	num    int
 }
 
 // maxDiscSiblings bounds how many further candidates are planned in search of
@@ -154,13 +155,21 @@ func (b *builder) expandISO(ctx context.Context, first *plan, siblings func(cont
 	}
 	if len(group) > 1 {
 		b.e.log.Debug("multi-disc main feature", "key", d0.key, "discs", len(group))
-		return b.isoPlan(group, strings.ToLower(d0.key)+".m2ts", mainFeature(group))
+		return b.discFeaturePlan(d0, group, strings.ToLower(d0.key)+".m2ts", mainFeature(group))
 	}
 	files, name := isoFeature(d0.an, first.name)
 	if len(files) == 0 {
 		return nil, fmt.Errorf("%w: disc image %s holds no video (%d files)", ErrNoPlayableFile, first.name, len(d0.an.Files))
 	}
-	return b.isoPlan(group, name, discFiles(0, files, d0.an))
+	return b.discFeaturePlan(d0, group, name, discFiles(0, files, d0.an))
+}
+
+func (b *builder) discFeaturePlan(d *disc, group []*disc, name string, files []isoFile) (*plan, error) {
+	p, err := b.isoPlan(group, name, files)
+	if err == nil {
+		p.disc = d
+	}
+	return p, err
 }
 
 // minDiscFeaturePercent is how large, as a percentage of the first disc's

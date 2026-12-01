@@ -25,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
+	"github.com/braedonsaunders/ether/internal/disc/bdj"
 	"github.com/braedonsaunders/ether/internal/discovery"
 	"github.com/braedonsaunders/ether/internal/episodeorder"
 	"github.com/braedonsaunders/ether/internal/events"
@@ -169,6 +170,7 @@ type App struct {
 	adminRoutes      *admin.Handler
 	deployment       *deploymentRuntime
 	brokerPlayback   core.Playback
+	bdjRuntime       *bdj.BundleManager
 	brokerTranscoder core.Transcoder
 	perf             *perfObserver // per-request database cost, budgets and trace
 	availability     *availability.Service

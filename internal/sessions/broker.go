@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/handles/capability"
@@ -49,6 +50,7 @@ type BrokerDeps struct {
 	DecisionTraces   core.DecisionTraceSource
 	Live             LiveBackend
 	Variants         func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error)
+	DiscVariants     func(context.Context, *core.Viewer, *core.Title, core.ClientCaps, string) ([]core.ReleaseVariant, error)
 	SelectTracks     func(context.Context, *core.Viewer, *core.Title, core.MediaInfo, core.DecideOptions, bool, bool) (core.DecideOptions, error)
 	// SelectScopedTracks receives the authenticated device as well. If present,
 	// it replaces SelectTracks and must preserve the unscoped behavior.
@@ -252,6 +254,7 @@ type retiredSession struct {
 
 // Broker coordinates playback admission for every protocol, including Plex.
 type Broker struct {
+	discTitles       map[discTitleKey]discTitle
 	timelineReserved int
 	timelineEffects  []timelineEffect
 	timelineRunning  bool
@@ -304,6 +307,9 @@ type Broker struct {
 	historyDone         chan struct{}
 	holdMu              sync.Mutex
 	holds               map[string]*capabilityHold
+	discMenuStills      map[discMenuStillKey]discMenuStill
+	discMenuStillBytes  int
+	discMenuStillFlight map[discMenuStillKey]*discMenuStillCall
 }
 
 func NewBroker(d BrokerDeps) (*Broker, error) {
@@ -716,6 +722,26 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	versionHandle := ""
 	var chosen *core.ReleaseVariant
+	_, discStart := ctx.Value(discOpenKey{}).(func(*core.PlaySession) error)
+	autoDiscRelease := false
+	if discStart && req.Version == "" && b.deps.Variants != nil {
+		variants, err := b.deps.Variants(ctx, v, title, req.Caps)
+		if err != nil {
+			return frontend.PlayPlan{}, err
+		}
+		chosen = firstDiscOffer(variants, "")
+		if chosen == nil && b.deps.DiscVariants != nil {
+			variants, err = b.deps.DiscVariants(ctx, v, title, req.Caps, "")
+			if err != nil {
+				return frontend.PlayPlan{}, err
+			}
+			chosen = firstDiscOffer(variants, "")
+		}
+		autoDiscRelease = chosen != nil
+		if !autoDiscRelease {
+			return frontend.PlayPlan{}, disc.ErrUnsupported
+		}
+	}
 	if req.Intent.ExactVersion && req.ResolvedRelease != "" {
 		if req.Version == "" || b.deps.DB == nil || req.ResolvedRelease == "" || len(req.ResolvedRelease) > 512 {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
@@ -737,6 +763,17 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
 		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
 		item, release, err := h.resolveRecord(ctx, scope, req.Version)
+		if discStart && errors.Is(err, core.ErrNotFound) && b.deps.DiscVariants != nil {
+			// The issued handle is opaque and scoped to this title. Revalidate
+			// its concrete disc release against policy-checked current offers.
+			if knownItem, knownRelease, lookupErr := h.lookupRow(ctx, scope, req.Version); lookupErr == nil && knownItem == req.Item {
+				if offers, offerErr := b.deps.DiscVariants(ctx, v, title, req.Caps, knownRelease); offerErr == nil {
+					if candidate := firstDiscOffer(offers, knownRelease); candidate != nil {
+						item, release, err, chosen = knownItem, knownRelease, nil, candidate
+					}
+				}
+			}
+		}
 		if errors.Is(err, core.ErrNotFound) {
 			// An id names one release. When this viewer is no longer offered
 			// it (the release went away), Vela rejects with ErrVersionUnavailable
@@ -811,7 +848,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		return frontend.PlayPlan{}, core.ErrNotAvailable
 	}
 	release := ""
-	prepareExact := req.Intent.ExactVersion
+	prepareExact := req.Intent.ExactVersion || autoDiscRelease
 	slotSelector := false
 	if chosen != nil {
 		if req.Protocol == "vela" && chosen.Auto {
@@ -829,10 +866,11 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		slotSelector = true
 		prepareExact = false
 	}
+	discSelection, selectedDisc := ctx.Value(discSelectionKey{}).(core.KindInput)
 	rememberedFallback := false
 	if remembered, rememberErr := b.rememberedDeliveryRelease(ctx, v.ID, string(req.Protocol), req.Device.ID, req.Item, req.Intent.ClientSessionID); rememberErr != nil {
 		return frontend.PlayPlan{}, rememberErr
-	} else if remembered != "" && release == "" && !prepareExact {
+	} else if !selectedDisc && remembered != "" && release == "" && !prepareExact {
 		release, prepareExact, rememberedFallback = remembered, true, true
 	}
 	previous, existed := playback.SessionForSurface(string(req.Protocol), v.ID, req.Caps.ClientID, req.Item, release, prepareExact)
@@ -863,7 +901,15 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	autoRelease := ((chosen != nil && chosen.Auto) || req.Intent.AutoVersion) && !slotSelector && detail == nil
 	automatic := detail == nil && (release == "" || autoRelease || rememberedFallback)
 	prepStarted := time.Now()
-	if useCachedDetail {
+	if selectedDisc {
+		kind, ok := b.deps.Playback.(core.KindPlayback)
+		if !ok {
+			return frontend.PlayPlan{}, core.ErrNotAvailable
+		}
+		discSelection.Title = title
+		automatic = false
+		ps, err = kind.PrepareKind(ctx, v, discSelection, req.Caps)
+	} else if useCachedDetail {
 		if liveness, ok := b.deps.Playback.(interface{ SessionActive(string) bool }); ok && !liveness.SessionActive(previous.ID) {
 			ps, err = playback.PrepareSurface(ctx, v, req.Item, req.Caps, release, prepareExact)
 		} else {
@@ -958,6 +1004,25 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			b.releasePlanSource(ps.ID, pinned)
 		}
 	}()
+	if !selectedDisc {
+		b.rememberDiscTitle(v.ID, req.Item, ps.Source, ps.SourceReleaseID())
+	}
+	if capture, ok := ctx.Value(discOpenKey{}).(func(*core.PlaySession) error); ok {
+		return frontend.PlayPlan{}, capture(ps)
+	}
+	if selectedDisc {
+		if obs, ok := ctx.Value(discInfoObserverKey{}).(func(core.MediaInfo)); ok && obs != nil {
+			obs(core.CloneMediaInfo(ps.Info))
+		}
+		if audioOnly, _ := ctx.Value(discAudioOnlyKey{}).(bool); audioOnly {
+			ps.Info = audioOnlyMediaInfo(ps.Info)
+			if !ps.Info.HasPlayableMedia() {
+				return frontend.PlayPlan{}, &frontend.NoCompatiblePathError{
+					RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "audio", Reasons: []string{"no playable audio track"}}},
+				}
+			}
+		}
+	}
 	admission := versionAdmission{caps: req.Caps, opts: req.Intent.Options}
 	var pinErr error
 	ps, pinned, pinErr = b.pinRequestedTracks(ctx, &req, ps)
@@ -989,8 +1054,15 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		req.Intent.Options = selected
 	}
+	planClientCap := clientCap
+	if selectedDisc {
+		// Authored disc playback delivers virtual Blu-ray/DVD clips over HLS
+		// and never lifts the client's declared bitrate or resolution limits
+		// into an over-cap copy when conversion cannot be admitted.
+		planClientCap = clientCapPolicy{}
+	}
 	sourceChosenAt := b.deps.Now()
-	dec, originalChoice, err := b.admitWithClientCap(ps, &req, clientCap, b.admitPlanDecision)
+	dec, originalChoice, err := b.admitWithClientCap(ps, &req, planClientCap, b.admitPlanDecision)
 	decisionAt := b.deps.Now()
 	if err != nil {
 		return frontend.PlayPlan{}, err
@@ -1031,7 +1103,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if detail != nil {
 		exactRelease = detail.release
 	}
-	b.plans[id] = brokerPlan{versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), requested: requested, etag: etag, exactRelease: exactRelease, autoRelease: autoRelease, versionHandle: versionHandle, pinned: pinned, budgetCapKbps: budgetCapKbps, clientCap: clientCap}
+	b.plans[id] = brokerPlan{versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), requested: requested, etag: etag, exactRelease: exactRelease, autoRelease: autoRelease, versionHandle: versionHandle, pinned: pinned, budgetCapKbps: budgetCapKbps, clientCap: planClientCap}
 	if budgetCapKbps > 0 && b.deps.RecordUploadCap != nil && ps != nil && ps.ID != "" {
 		constrained := req.Caps.MaxBitrateKbps == budgetCapKbps && req.Intent.Options.MaxBitrateKbps == budgetCapKbps &&
 			(ps.Info.BitrateKbps <= 0 || ps.Info.BitrateKbps > budgetCapKbps)
@@ -2291,6 +2363,13 @@ func (b *Broker) admitPlanDecision(ps *core.PlaySession, req *frontend.PlanReque
 	}
 	if (dec.Kind == core.DecisionDirectPlay && !req.Intent.Options.DirectPlay) || (dec.Kind == core.DecisionRemux && !req.Intent.Options.DirectStream) {
 		return core.Decision{}, &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: string(dec.Kind), Reasons: []string{"delivery mode not allowed by client"}}}}
+	}
+	if admitter, ok := b.deps.Transcoder.(interface {
+		AdmitDecision(core.MediaInfo, core.Decision) error
+	}); ok && decisionEncodesVideo(dec, ps.Info) {
+		if err := admitter.AdmitDecision(ps.Info, dec); err != nil {
+			return core.Decision{}, capacityError(err)
+		}
 	}
 	if req.Protocol == "vela" && dec.Kind != core.DecisionDirectPlay {
 		hlsAllowed, _ := b.hlsPlanOutput(ps, *req, dec)

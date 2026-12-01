@@ -19,12 +19,13 @@ import (
 
 // identity is what makes two Prepare calls the same playback.
 type identity struct {
-	userID   int64
-	clientID string
-	key      core.RatingKey
-	surface  string
-	variant  string
-	exact    bool
+	userID         int64
+	clientID       string
+	key            core.RatingKey
+	surface        string
+	variant        string
+	exact          bool
+	discNavigation bool
 }
 
 // generation is one opened source of a session. A failover creates a new

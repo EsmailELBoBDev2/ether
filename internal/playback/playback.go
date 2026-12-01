@@ -993,6 +993,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		prefer = ""
 	}
 	id := m.prepareIdentity(user.ID, key, caps, prefer, exact, deferSupersession)
+	id.discNavigation = core.DiscNavigation(ctx)
 	picked := prefer
 	arrived, play := m.now(), !deferSupersession || playRequested
 	recordRefusal := play || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx)
@@ -1713,7 +1714,7 @@ func (m *Manager) SessionForSurface(surface string, userID int64, clientID strin
 	}
 	if s == nil && !exact {
 		for id, cand := range m.byIdent {
-			if cand == nil || cand.closed || id.userID != userID || id.clientID != clientID || id.key != key || id.surface != surf {
+			if cand == nil || cand.closed || id.discNavigation || id.userID != userID || id.clientID != clientID || id.key != key || id.surface != surf {
 				continue
 			}
 			if g := cand.current(); g != nil && (release == "" || g.releaseID() == release) {

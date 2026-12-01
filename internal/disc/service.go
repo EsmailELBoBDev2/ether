@@ -1,0 +1,533 @@
+package disc
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+var (
+	ErrNotFound              = errors.New("disc session not found")
+	ErrCapacity              = errors.New("disc session capacity reached")
+	ErrUnsupported           = errors.New("disc menus unavailable for this source")
+	ErrInvalid               = errors.New("invalid disc request")
+	ErrBackgroundUnavailable = errors.New("disc menu background video unavailable")
+)
+
+type StaleRevision struct{ Session DiscSession }
+
+func (StaleRevision) Error() string { return "stale disc revision" }
+
+type Owner struct {
+	Viewer int64
+	Grant  string
+}
+
+type ServiceOptions struct {
+	Factories                 map[DiscFormat]Factory
+	Enabled                   func() bool
+	MaxPerViewer, MaxSessions int
+	Idle, Poll                time.Duration
+}
+
+type Service struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	opts     ServiceOptions
+	key      [32]byte
+	mu       sync.Mutex
+	sessions map[string]*session
+	wg       sync.WaitGroup
+}
+
+type session struct {
+	stateMu     sync.Mutex
+	position    func() *float64
+	mediaAccess func(context.Context) error
+	stream      http.Handler
+	owner       Owner
+	id          string
+	ctx         context.Context
+	cancel      context.CancelFunc
+	notify      chan struct{}
+	touch       chan struct{}
+	mu          sync.Mutex
+	engine      Engine
+	cleanup     func()
+	value       DiscSession
+	changed     chan struct{}
+	assetsMu    sync.Mutex
+	assets      map[string]Asset
+	assetBytes  int
+}
+
+type Asset struct {
+	ContentType string
+	Data        []byte
+}
+
+// Binding is prepared after reserving capacity. Close releases resources
+// owned by the binding, including any playback workers it admitted.
+type Binding struct {
+	// MediaAccess revalidates access to signed assets and streams.
+	MediaAccess func(context.Context) error
+	// Position yields the latest observed position on the current play plan.
+	Position  func() *float64
+	Format    DiscFormat
+	Source    Source
+	Playback  func(context.Context, PlaybackTarget) (PlaybackPlan, error)
+	MenuStill func(context.Context, PlaybackTarget) (string, []byte, error)
+	Close     func()
+}
+
+type Bind func(operation, lifetime context.Context) (Binding, error)
+
+func NewService(ctx context.Context, opts ServiceOptions) *Service {
+	if opts.MaxPerViewer <= 0 {
+		opts.MaxPerViewer = 2
+	}
+	if opts.MaxSessions <= 0 {
+		opts.MaxSessions = 16
+	}
+	if opts.Idle <= 0 {
+		opts.Idle = 10 * time.Minute
+	}
+	if opts.Poll <= 0 {
+		opts.Poll = 15 * time.Second
+	}
+	factories := make(map[DiscFormat]Factory, len(opts.Factories))
+	for _, f := range []DiscFormat{DVD, HDMV, BDJ} {
+		if opts.Factories[f] != nil {
+			factories[f] = opts.Factories[f]
+		}
+	}
+	opts.Factories = factories
+	ctx, cancel := context.WithCancel(ctx)
+	s := &Service{ctx: ctx, cancel: cancel, opts: opts, sessions: make(map[string]*session)}
+	_, _ = rand.Read(s.key[:])
+	return s
+}
+
+func (s *Service) Feature() DiscMenusFeature {
+	if s.opts.Enabled != nil && !s.opts.Enabled() {
+		return DiscMenusFeature{Available: false, Reason: "disabled", Version: 1, Formats: []DiscFormat{}}
+	}
+	formats := make([]DiscFormat, 0, len(s.opts.Factories))
+	for f, factory := range s.opts.Factories {
+		// DVD and HDMV are built in; their factory presence is the capability.
+		// Only BD-J has an optional runtime whose availability can change.
+		if f != BDJ {
+			formats = append(formats, f)
+			continue
+		}
+		engine := factory()
+		if engine == nil {
+			continue
+		}
+		if available, ok := engine.(FeatureAvailability); ok && !available.DiscMenuAvailable() {
+			_ = engine.Close()
+			continue
+		}
+		_ = engine.Close()
+		formats = append(formats, f)
+	}
+	slices.Sort(formats)
+	return DiscMenusFeature{Available: len(formats) > 0, Version: 1, Formats: formats}
+}
+
+func (s *Service) Close() {
+	s.mu.Lock()
+	s.cancel()
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+func signal(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) Create(ctx context.Context, owner Owner, req DiscSessionRequest, bind Bind) (DiscSession, error) {
+	if s.opts.Enabled != nil && !s.opts.Enabled() {
+		return DiscSession{}, ErrUnsupported
+	}
+	if req.TitleID == "" || (req.Start != "firstPlay" && req.Start != "topMenu") ||
+		req.Viewport.Width <= 0 || req.Viewport.Height <= 0 || req.Viewport.Width > 8192 || req.Viewport.Height > 8192 {
+		return DiscSession{}, ErrInvalid
+	}
+	if bind == nil || len(s.opts.Factories) == 0 {
+		return DiscSession{}, ErrUnsupported
+	}
+	ss, err := s.reserve(owner)
+	if err != nil {
+		return DiscSession{}, err
+	}
+	defer ss.mu.Unlock()
+	started := false
+	defer func() {
+		if !started {
+			ss.cancel()
+		}
+	}()
+	op, cancel := operation(ctx, ss.ctx)
+	defer cancel()
+	b, err := bind(op, ss.ctx)
+	ss.cleanup = b.Close
+	ss.position = b.Position
+	ss.assetsMu.Lock()
+	ss.mediaAccess = b.MediaAccess
+	ss.assetsMu.Unlock()
+	if err != nil {
+		return DiscSession{}, err
+	}
+	factory := s.opts.Factories[b.Format]
+	if factory == nil {
+		return DiscSession{}, ErrUnsupported
+	}
+	ss.engine = factory()
+	state, err := ss.engine.Start(op, Disc{
+		Format: b.Format, Request: req, Source: b.Source, Context: ss.ctx,
+		Notify:    func() { signal(ss.notify) },
+		Asset:     func(contentType string, data []byte) (string, error) { return s.addAsset(ss, contentType, data) },
+		Stream:    func(h http.Handler) (string, error) { return s.mountStream(ss, h) },
+		Playback:  b.Playback,
+		MenuStill: b.MenuStill,
+	})
+	if err != nil {
+		return DiscSession{}, err
+	}
+	if err := op.Err(); err != nil {
+		return DiscSession{}, err
+	}
+	if state.Mode == "" {
+		return DiscSession{}, ErrInvalid
+	}
+	ss.stateMu.Lock()
+	ss.value = DiscSession{ID: ss.id, TitleID: req.TitleID, Format: b.Format}
+	ss.stateMu.Unlock()
+	ss.setState(state)
+	signal(ss.touch)
+	started = true
+	value, _ := ss.snapshot()
+	return value, nil
+}
+
+func (s *Service) reserve(owner Owner) (*session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		return nil, ErrUnsupported
+	}
+	count := 0
+	for _, ss := range s.sessions {
+		if ss.owner.Viewer == owner.Viewer {
+			count++
+		}
+	}
+	if count >= s.opts.MaxPerViewer || len(s.sessions) >= s.opts.MaxSessions {
+		return nil, ErrCapacity
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	ss := &session{owner: owner, id: rand.Text(), ctx: ctx, cancel: cancel, notify: make(chan struct{}, 1), touch: make(chan struct{}, 1), changed: make(chan struct{}), assets: make(map[string]Asset)}
+	ss.mu.Lock() // Create owns initialization before the worker can use the session.
+	s.sessions[ss.id] = ss
+	s.wg.Add(1)
+	go s.run(ss)
+	return ss, nil
+}
+
+func operation(ctx, lifetime context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(lifetime, cancel)
+	if lifetime.Err() != nil {
+		cancel()
+	}
+	return ctx, func() { stop(); cancel() }
+}
+
+func (s *Service) run(ss *session) {
+	defer s.wg.Done()
+	defer func() {
+		ss.cancel()
+		ss.mu.Lock()
+		if ss.engine != nil {
+			_ = ss.engine.Close()
+		}
+		ss.mu.Unlock()
+		if ss.cleanup != nil {
+			ss.cleanup()
+		}
+		s.mu.Lock()
+		delete(s.sessions, ss.id)
+		s.mu.Unlock()
+	}()
+	timer := time.NewTimer(s.opts.Idle)
+	defer timer.Stop()
+	for ss.ctx.Err() == nil {
+		select {
+		case <-ss.ctx.Done():
+			return
+		case <-timer.C:
+			select {
+			case <-ss.touch:
+				timer.Reset(s.opts.Idle)
+			default:
+				return
+			}
+		case <-ss.touch:
+			timer.Reset(s.opts.Idle)
+		case <-ss.notify:
+			ss.mu.Lock()
+			value, _ := ss.snapshot()
+			if e, ok := ss.engine.(Advancer); ok && ss.ctx.Err() == nil && value.State.Mode != Ended {
+				ctx, cancel := context.WithTimeout(ss.ctx, 90*time.Second)
+				state, err := e.Advance(ctx)
+				cancel()
+				if err != nil {
+					state = DiscState{Mode: Ended, Reason: "error"}
+				}
+				ss.setState(state)
+			}
+			ss.mu.Unlock()
+		}
+	}
+}
+
+func (ss *session) setState(state DiscState) {
+	ss.stateMu.Lock()
+	defer ss.stateMu.Unlock()
+	if state.Mode == "" || reflect.DeepEqual(ss.value.State, state) {
+		return
+	}
+	if scene := state.Scene; scene != nil && (scene.Layers == nil || scene.Buttons == nil) {
+		copy := *scene
+		if copy.Layers == nil {
+			copy.Layers = []MenuLayer{}
+		}
+		if copy.Buttons == nil {
+			copy.Buttons = []MenuButton{}
+		}
+		state.Scene = &copy
+		if reflect.DeepEqual(ss.value.State, state) {
+			return
+		}
+	}
+	ss.value.Revision++
+	ss.value.State = state
+	ss.value.Title = state.Title
+	close(ss.changed)
+	ss.changed = make(chan struct{})
+}
+
+func (ss *session) snapshot() (DiscSession, <-chan struct{}) {
+	ss.stateMu.Lock()
+	defer ss.stateMu.Unlock()
+	return ss.value, ss.changed
+}
+
+func (s *Service) lookup(owner Owner, id string) (*session, error) {
+	s.mu.Lock()
+	ss := s.sessions[id]
+	s.mu.Unlock()
+	if ss == nil || ss.owner != owner || ss.ctx.Err() != nil {
+		return nil, ErrNotFound
+	}
+	return ss, nil
+}
+
+func (s *Service) Title(owner Owner, id string) (string, error) {
+	ss, err := s.lookup(owner, id)
+	if err != nil {
+		return "", err
+	}
+	if ss.ctx.Err() != nil {
+		return "", ErrNotFound
+	}
+	value, _ := ss.snapshot()
+	return value.TitleID, nil
+}
+
+func (s *Service) Poll(ctx context.Context, owner Owner, id string, after *uint64) (DiscSession, error) {
+	ss, err := s.lookup(owner, id)
+	if err != nil {
+		return DiscSession{}, err
+	}
+	signal(ss.touch)
+	timer := time.NewTimer(s.opts.Poll)
+	defer timer.Stop()
+	for {
+		value, changed := ss.snapshot()
+		if ss.ctx.Err() != nil {
+			return DiscSession{}, ErrNotFound
+		}
+		if after == nil || value.Revision > *after {
+			return value, nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return DiscSession{}, ctx.Err()
+		case <-ss.ctx.Done():
+			return DiscSession{}, ErrNotFound
+		case <-timer.C:
+			value, _ = ss.snapshot()
+			return value, nil
+		}
+	}
+}
+
+func (s *Service) Input(ctx context.Context, owner Owner, id string, input DiscInput) (DiscSession, error) {
+	ss, err := s.lookup(owner, id)
+	if err != nil {
+		return DiscSession{}, err
+	}
+	signal(ss.touch)
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if ss.ctx.Err() != nil {
+		return DiscSession{}, ErrNotFound
+	}
+	value, _ := ss.snapshot()
+	if input.Revision < value.Revision {
+		return DiscSession{}, StaleRevision{value}
+	}
+	if input.Revision != value.Revision || !input.valid() {
+		return DiscSession{}, ErrInvalid
+	}
+	if value.State.Mode == Ended {
+		return value, nil
+	}
+	if input.Action == "key" {
+		input.PositionSeconds = nil
+		if ss.position != nil && value.State.Mode == Play {
+			input.PositionSeconds = ss.position()
+		}
+	}
+	op, cancel := operation(ctx, ss.ctx)
+	defer cancel()
+	if err := op.Err(); err != nil {
+		return DiscSession{}, err
+	}
+	state, err := ss.engine.Input(op, input)
+	if err != nil {
+		return DiscSession{}, err
+	}
+	ss.setState(state)
+	value, _ = ss.snapshot()
+	return value, nil
+}
+
+func (s *Service) Delete(owner Owner, id string) {
+	if ss, err := s.lookup(owner, id); err == nil {
+		ss.cancel()
+	}
+}
+
+func (in DiscInput) valid() bool {
+	switch in.Action {
+	case "select", "activate":
+		return in.Button != ""
+	case "key":
+		switch in.Key {
+		case "up", "down", "left", "right", "ok", "back", "topMenu", "popupMenu", "red", "green", "yellow", "blue", "play", "pause", "stop", "next", "previous":
+			return true
+		}
+		return len(in.Key) == 6 && strings.HasPrefix(string(in.Key), "digit") && in.Key[5] >= '0' && in.Key[5] <= '9'
+	case "pointer":
+		return (in.Kind == "move" || in.Kind == "press") && in.X != nil && in.Y != nil && *in.X >= 0 && *in.X <= 1 && *in.Y >= 0 && *in.Y <= 1
+	case "playback":
+		return (in.Event == "ended" || in.Event == "stopped") && in.PositionSeconds != nil && *in.PositionSeconds >= 0 && !math.IsInf(*in.PositionSeconds, 0)
+	}
+	return false
+}
+
+func (s *Service) signature(sessionID, name string) string {
+	h := hmac.New(sha256.New, s.key[:])
+	h.Write([]byte(sessionID + "/" + name))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Service) addAsset(ss *session, contentType string, data []byte) (string, error) {
+	// Restrict the session capability to passive image and sound formats.
+	switch contentType {
+	case "image/png", "image/jpeg", "image/webp", "audio/wav", "audio/x-wav", "audio/mpeg", "audio/aac", "audio/ogg", "audio/flac":
+	default:
+		return "", ErrInvalid
+	}
+	digest := sha256.New()
+	digest.Write([]byte(contentType + "\x00"))
+	digest.Write(data)
+	name := hex.EncodeToString(digest.Sum(nil))
+	ss.assetsMu.Lock()
+	defer ss.assetsMu.Unlock()
+	if _, exists := ss.assets[name]; !exists {
+		if len(ss.assets) >= 256 || len(data) == 0 || len(data) > 32<<20-ss.assetBytes {
+			return "", ErrCapacity
+		}
+		ss.assets[name] = Asset{ContentType: contentType, Data: slices.Clone(data)}
+		ss.assetBytes += len(data)
+	}
+	return fmt.Sprintf("/vela/v0/disc-sessions/%s/assets/%s?sig=%s", ss.id, name, s.signature(ss.id, name)), nil
+}
+
+func (s *Service) Asset(ctx context.Context, id, name, sig string) (Asset, error) {
+	if !hmac.Equal([]byte(sig), []byte(s.signature(id, name))) {
+		return Asset{}, ErrNotFound
+	}
+	s.mu.Lock()
+	ss := s.sessions[id]
+	s.mu.Unlock()
+	if ss == nil || ss.ctx.Err() != nil {
+		return Asset{}, ErrNotFound
+	}
+	ss.assetsMu.Lock()
+	a, ok := ss.assets[name]
+	check := ss.mediaAccess
+	ss.assetsMu.Unlock()
+	if !ok || (check != nil && check(ctx) != nil) || ss.ctx.Err() != nil {
+		return Asset{}, ErrNotFound
+	}
+	return a, nil
+}
+
+func (s *Service) mountStream(ss *session, h http.Handler) (string, error) {
+	ss.assetsMu.Lock()
+	defer ss.assetsMu.Unlock()
+	if h == nil || ss.stream != nil || ss.ctx.Err() != nil {
+		return "", ErrInvalid
+	}
+	ss.stream = h
+	return fmt.Sprintf("/sessions/media/%s/%s/disc/", ss.id, s.signature(ss.id, "stream")), nil
+}
+
+func (s *Service) Stream(ctx context.Context, id, sig string) (http.Handler, error) {
+	if !hmac.Equal([]byte(sig), []byte(s.signature(id, "stream"))) {
+		return nil, ErrNotFound
+	}
+	s.mu.Lock()
+	ss := s.sessions[id]
+	s.mu.Unlock()
+	if ss == nil || ss.ctx.Err() != nil {
+		return nil, ErrNotFound
+	}
+	ss.assetsMu.Lock()
+	h, check := ss.stream, ss.mediaAccess
+	ss.assetsMu.Unlock()
+	if h == nil || (check != nil && check(ctx) != nil) || ss.ctx.Err() != nil {
+		return nil, ErrNotFound
+	}
+	return h, nil
+}

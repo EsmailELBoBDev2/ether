@@ -30,6 +30,8 @@ const (
 	LiveTV                 = "livetv"
 	ConsoleRequireProxyKey = "console.require-proxy-key"
 	OwnerReleaseBlocklists = "release-health.owner-blocklists"
+	DiscMenus              = "disc-menus"
+	DiscMenusJava          = "disc-menus.java"
 )
 
 type document struct {
@@ -85,7 +87,7 @@ func Load() (Policy, map[string]json.RawMessage, error) {
 	fileDisable := slices.Clone(d.Disable)
 	for _, capability := range append(fileDisable, csvEnv(DisableEnv)...) {
 		switch capability {
-		case Updates, Downloads, PersistentCache, Marketplace, ExternalCommands, VideoEncode, PluginCode, LiveTV, OwnerReleaseBlocklists:
+		case Updates, Downloads, PersistentCache, Marketplace, ExternalCommands, VideoEncode, PluginCode, LiveTV, OwnerReleaseBlocklists, DiscMenus, DiscMenusJava:
 		default:
 			id, ok := strings.CutPrefix(capability, "frontend:")
 			if !ok || !identifier.MatchString(id) {

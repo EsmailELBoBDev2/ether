@@ -41,9 +41,10 @@ type release struct {
 	// checks and PAR2 lookups of the same release read them.
 	infoMu sync.RWMutex
 
-	planGate chan struct{}
-	plan     *plan
-	planErr  error // permanent rejection, cached
+	discRecovery atomic.Pointer[disc] // analysed layout recovered from a legacy vault plan
+	planGate     chan struct{}
+	plan         *plan
+	planErr      error // permanent rejection, cached
 
 	// namedMu serialises NameFiles; named is its result, kept so a later
 	// fetch of the same pack never probes its articles again.
@@ -158,7 +159,9 @@ type builder struct {
 	missingOpaqueHeadSet string
 	// memberISOs are the other disc images of the archive planFor just planned,
 	// the further discs of a multi-disc release.
-	memberISOs []*plan
+	memberISOs        []*plan
+	flatBluRay        *discFolder
+	flatBluRayStreams map[*postedFile]string
 }
 
 // candidate is something that may hold the main video (or non-video target).
@@ -179,9 +182,18 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 			return nil, err
 		}
 		cands = b.candidates(b.rel.files)
+		if len(cands) > 0 && cands[0].kind == nzb.KindVideo && len(cands[0].files) == 1 {
+			if err := b.recoverPostedDiscNames(ctx, cands[0].files[0]); err != nil {
+				return nil, err
+			}
+			cands = b.candidates(b.rel.files)
+		}
 	}
 	if len(cands) == 0 {
 		return nil, fmt.Errorf("%w: nothing recognisable among %d files", ErrNoPlayableFile, len(b.rel.files))
+	}
+	if !nonVideo {
+		b.recoverFlatBluRay(ctx, cands)
 	}
 	// A season held in archives (an nzb.MetaEpisode hint) may list the sets
 	// of other episodes too: one of them being broken or protected says
@@ -210,6 +222,13 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 			p, err = b.expandISO(ctx, p, b.isoSiblings(cands, i))
 		}
 		if err == nil {
+			if !nonVideo && p.disc == nil && p.kind == kindPlain && len(p.vols) == 1 {
+				if member := b.flatBluRayStreams[p.vols[0]]; member != "" {
+					b.attachDiscFolder(ctx, p, member, b.flatBluRay)
+				} else {
+					b.attachPostedDisc(ctx, p)
+				}
+			}
 			b.e.log.Debug("stream plan", "kind", p.kind, "name", p.name, "size", p.size, "volumes", len(p.vols))
 			// A PAR2 index already loaded (obfuscated post, or a health
 			// check reading it alongside) checks the first volume now; the
@@ -485,7 +504,7 @@ func (b *builder) planFor(ctx context.Context, c candidate) (*plan, error) {
 	}
 	switch c.kind {
 	case nzb.KindVideo, nzb.KindISO:
-		if movie, ok := b.rel.doc.MovieHint(); ok && len(movie.Titles) > 0 && b.hasMultipleMovieCandidates(b.candidates(b.rel.files)) && !releaseparse.MovieFileMatches(c.files[0].Name(), movie.Titles, movie.Year) {
+		if movie, ok := b.rel.doc.MovieHint(); ok && len(movie.Titles) > 0 && b.hasMultipleMovieCandidates(b.candidates(b.rel.files)) && !releaseparse.MovieFileMatches(c.files[0].Name(), movie.Titles, movie.Year) && b.flatBluRayStreams[c.files[0]] == "" && !b.isPostedDiscStream(c.files[0]) {
 			return nil, ErrNoPlayableFile
 		}
 		if h, ok := b.rel.doc.EpisodeHint(); ok && !memberMatchesHint(h, c.files[0].Name()) && len(b.candidates(b.rel.files)) > 1 {

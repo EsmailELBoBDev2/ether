@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -35,10 +36,15 @@ import (
 type object = map[string]any
 
 type Frontend struct {
-	AssetsDir string
-	DB        *sql.DB
-	ReplayKey []byte
-	Skins     *SkinStore
+	DiscEngines map[disc.DiscFormat]disc.Factory
+	// DiscMenusEnabled is checked dynamically so a settings change does not
+	// require remounting the frontend.
+	DiscMenusEnabled func() bool
+	DiscSources      DiscSourceBackend
+	AssetsDir        string
+	DB               *sql.DB
+	ReplayKey        []byte
+	Skins            *SkinStore
 }
 
 const DefaultPort = 8098
@@ -246,6 +252,9 @@ func (f Frontend) Mount(ctx context.Context, host frontend.Host) (frontend.Insta
 	if len(f.ReplayKey) > 0 {
 		i.nonceKey = append([]byte(nil), f.ReplayKey...)
 	}
+	i.discSources = f.DiscSources
+	i.discMenusEnabled = f.DiscMenusEnabled
+	i.discs = disc.NewService(ctx, disc.ServiceOptions{Factories: f.DiscEngines, Enabled: f.DiscMenusEnabled})
 	i.routes()
 	return i, nil
 }
@@ -259,22 +268,25 @@ type replay struct {
 	expires time.Time
 }
 type instance struct {
-	typeAhead       typeAheadState
-	appearanceMu    sync.Mutex
-	appearanceCache *appearanceEntry
-	skins           *SkinStore
-	brandingMu      sync.Mutex
-	brandingBlobs   map[string]brandingBlob
-	iconMu          sync.Mutex
-	iconBlobs       map[string]webclient.VelaIconAsset
-	bootstrapMu     sync.Mutex
-	bootstraps      map[string]*bootstrapEntry
-	db              *sql.DB
-	seal            cipher.AEAD
-	nonceMu         sync.Mutex
-	nonceKey        []byte
-	rowMu           sync.Mutex
-	rowMeta         map[string]frontend.RowView
+	typeAhead        typeAheadState
+	discs            *disc.Service
+	discMenusEnabled func() bool
+	discSources      DiscSourceBackend
+	appearanceMu     sync.Mutex
+	appearanceCache  *appearanceEntry
+	skins            *SkinStore
+	brandingMu       sync.Mutex
+	brandingBlobs    map[string]brandingBlob
+	iconMu           sync.Mutex
+	iconBlobs        map[string]webclient.VelaIconAsset
+	bootstrapMu      sync.Mutex
+	bootstraps       map[string]*bootstrapEntry
+	db               *sql.DB
+	seal             cipher.AEAD
+	nonceMu          sync.Mutex
+	nonceKey         []byte
+	rowMu            sync.Mutex
+	rowMeta          map[string]frontend.RowView
 
 	preferenceWrites [64]sync.Mutex
 
@@ -377,6 +389,9 @@ func (i *instance) Close(context.Context) error {
 		s.mu.Unlock()
 	}
 	i.mu.Unlock()
+	if i.discs != nil {
+		i.discs.Close()
+	}
 	i.closeReadTickets()
 	i.downloads.close()
 	return nil
@@ -760,7 +775,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Sign-out has no request payload or replay result that needs persistence.
-	if r.Pattern == "POST /vela/v0/auth/revoke" {
+	if r.Pattern == "POST /vela/v0/auth/revoke" || r.Pattern == "DELETE /vela/v0/disc-sessions/{id}" {
 		i.mux.ServeHTTP(w, r)
 		return
 	}
@@ -1063,6 +1078,11 @@ func (i *instance) routes() {
 	i.route("POST", "/multiview", i.createMultiviewGroup)
 	i.route("DELETE", "/multiview/{groupId}", i.deleteMultiviewGroup)
 	i.route("POST", "/playback", i.playback)
+	i.route("POST", "/disc-sessions", i.newDiscSession)
+	i.route("GET", "/disc-sessions/{id}/state", i.discState)
+	i.route("POST", "/disc-sessions/{id}/input", i.discInput)
+	i.route("DELETE", "/disc-sessions/{id}", i.deleteDisc)
+	i.route("GET", "/disc-sessions/{id}/assets/{asset}", i.discAsset)
 	i.route("POST", "/titles/{id}/trailer-preview", i.trailerPreview)
 	i.route("GET", "/titles/{id}/trailer-preview", i.trailerPreviewStatus)
 	i.route("POST", "/sessions/{id}/audio-fallback", i.audioFallback)
@@ -1185,6 +1205,11 @@ func (i *instance) capabilitiesForLive(live bool) object {
 	}
 	preferencesAvailable := i.host.Experience != nil
 	adaptive := i.proactiveFallbackAvailable()
+	discFeature := disc.DiscMenusFeature{Version: 1, Formats: []disc.DiscFormat{}}
+	if i.discs != nil && i.discSources != nil && i.host.Capabilities != nil {
+		discFeature = i.discs.Feature()
+	}
+	caps["features"].(object)["discMenus"] = discFeature
 	caps["features"].(object)["adaptiveHLS"] = object{"available": adaptive, "serverHandoff": adaptive}
 	caps["features"].(object)["notInterested"] = object{"available": preferencesAvailable, "thumbsUp": preferencesAvailable}
 	if plexAvail {
@@ -1298,7 +1323,11 @@ func (i *instance) requestCapabilitiesFor(r *http.Request, v *frontend.Viewer, p
 // and current title/source policy before accessing the shared byte engine.
 func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/sessions/media/")
-	id, _, ok := strings.Cut(rest, "/")
+	id, tail, ok := strings.Cut(rest, "/")
+	if grant, resource, found := strings.Cut(tail, "/"); found && strings.HasPrefix(resource, "disc/") {
+		i.serveDiscMedia(w, r, id, grant)
+		return
+	}
 	i.mu.Lock()
 	s := i.sessions[id]
 	i.mu.Unlock()
@@ -1320,7 +1349,7 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if _, tail, _ := strings.Cut(rest, "/"); strings.HasPrefix(tail, "archive/") {
+	if strings.HasPrefix(tail, "archive/") {
 		i.serveCatchUpMedia(w, r, viewer, s, strings.TrimPrefix(tail, "archive/"))
 		return
 	}

@@ -21,6 +21,7 @@ import { SkipButtons } from "./SkipButtons";
 import { HouseholdAudio } from "./HouseholdAudio";
 import { Prerolls } from "./Prerolls";
 import { SubtitleTiming } from "./SubtitleTiming";
+import { DiscMenus } from "./DiscMenus";
 
 /** Where subtitle providers are set up: their group of cards in Integrations. */
 const SUBTITLE_PROVIDERS_HREF = settingHref("/services/overview", "subtitle-providers");
@@ -127,6 +128,12 @@ export default function Playback() {
           label={t("Live TV")}
         />
       )}
+      {tab === "transcoding" ? (
+        <DiscMenus
+          policyLocked={boot.capabilities?.["disc-menus"] === false}
+          javaAllowed={boot.capabilities?.["disc-menus.java"] !== false}
+        />
+      ) : null}
       {tab === "devices" ? <DeviceCapabilities /> : null}
       {tab === "prerolls" ? (
         <SectionHeading

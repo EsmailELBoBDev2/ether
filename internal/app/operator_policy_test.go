@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,49 @@ import (
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plugins/remote"
 )
+
+func TestDiscMenusSettingDefaultsOnAndHonoursOperatorPolicy(t *testing.T) {
+	t.Run("owner setting", func(t *testing.T) {
+		cfg, err := config.Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cfg.Close)
+		a := &App{cfg: cfg}
+		get := httptest.NewRecorder()
+		a.playbackPolicyHandler().ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/disc-menus", nil))
+		var status discMenusStatus
+		if err := json.Unmarshal(get.Body.Bytes(), &status); err != nil || get.Code != http.StatusOK || !status.Enabled || status.Locked {
+			t.Fatalf("default status = %d %s (%v)", get.Code, get.Body, err)
+		}
+		post := httptest.NewRecorder()
+		a.playbackPolicyHandler().ServeHTTP(post, httptest.NewRequest(http.MethodPost, "/disc-menus", strings.NewReader(`{"enabled":false}`)))
+		if err := json.Unmarshal(post.Body.Bytes(), &status); err != nil || post.Code != http.StatusOK || status.Enabled || status.Locked || cfg.Read().DiscMenus.On() {
+			t.Fatalf("disabled status = %d %s (%v)", post.Code, post.Body, err)
+		}
+	})
+
+	t.Run("operator lock", func(t *testing.T) {
+		t.Setenv(operatorpolicy.DisableEnv, operatorpolicy.DiscMenus)
+		cfg, err := config.Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cfg.Close)
+		a := &App{cfg: cfg}
+		get := httptest.NewRecorder()
+		a.playbackPolicyHandler().ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/disc-menus", nil))
+		var status discMenusStatus
+		if err := json.Unmarshal(get.Body.Bytes(), &status); err != nil || status.Enabled || !status.Locked || status.LockReason != "operator-policy" {
+			t.Fatalf("policy status = %d %s (%v)", get.Code, get.Body, err)
+		}
+		post := httptest.NewRecorder()
+		a.playbackPolicyHandler().ServeHTTP(post, httptest.NewRequest(http.MethodPost, "/disc-menus", strings.NewReader(`{"enabled":true}`)))
+		if post.Code != http.StatusForbidden || !cfg.Read().DiscMenus.On() {
+			t.Fatalf("policy update = %d %s", post.Code, post.Body)
+		}
+	})
+}
 
 func TestOperatorPolicyDisablesUpdatesAndCacheWarming(t *testing.T) {
 	t.Setenv(operatorpolicy.DisableEnv, "updates,cache.persistent")

@@ -790,7 +790,17 @@ func (m *Manager) Decide(info core.MediaInfo, caps core.ClientCaps, opts core.De
 	if m.videoEncodeBlocked() {
 		caps.NoVideoTranscode = true
 	}
-	return m.enhanceDecision(info, caps, opts, Decide(info, caps, opts, m.Policy()))
+	pol := m.Policy()
+	d := Decide(info, caps, opts, pol)
+	for range 2 {
+		capH := m.vaapiToneMapCap(info, d)
+		if capH <= 0 || (opts.ToneMapMaxHeight > 0 && opts.ToneMapMaxHeight <= capH) {
+			break
+		}
+		opts.ToneMapMaxHeight = capH
+		d = Decide(info, caps, opts, pol)
+	}
+	return m.enhanceDecision(info, caps, opts, d)
 }
 
 var unsafeID = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
@@ -979,6 +989,13 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	// IPTPQc2 through the RPU, rather than delivering a green/purple encode.
 	if v != nil && v.DolbyVision && v.DolbyVisionProfile == 5 && !d.VideoCopy && !m.ToneMapsDolbyVisionProfile5() {
 		return nil, errors.New("transcode: DoVi (Profile 5) color space is not supported")
+	}
+	if err := m.AdmitDecision(req.Info, d); err != nil {
+		var graphErr *GraphError
+		if errors.As(err, &graphErr) {
+			m.noteGraphError(err)
+		}
+		return nil, err
 	}
 	if v == nil {
 		d.VideoCopy = false

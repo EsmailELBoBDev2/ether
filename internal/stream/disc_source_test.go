@@ -1,0 +1,278 @@
+package stream
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/braedonsaunders/ether/internal/archive/archivetest"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
+	discapi "github.com/braedonsaunders/ether/internal/disc"
+	"github.com/braedonsaunders/ether/internal/iso/isotest"
+	"github.com/braedonsaunders/ether/internal/par2/par2test"
+)
+
+func TestDiscSourceDVDCellAcrossVOBs(t *testing.T) {
+	first := randBytes(100, 128*2048)
+	second := randBytes(101, 128*2048)
+	ifo := []byte("DVDVIDEO-VMG")
+	image := isotest.Build("DVD", []isotest.File{
+		{Path: "VIDEO_TS/VIDEO_TS.IFO", Data: ifo},
+		{Path: "VIDEO_TS/VTS_01_1.VOB", Data: first},
+		{Path: "VIDEO_TS/VTS_01_2.VOB", Data: second},
+	})
+	for _, test := range []struct {
+		name  string
+		files []postFile
+		image bool
+	}{
+		{name: "disc image", files: []postFile{{name: "dvd.iso", data: image}}, image: true},
+		{name: "posted VIDEO_TS folder", files: []postFile{
+			{name: "VIDEO_TS.IFO", data: ifo},
+			{name: "VTS_01_1.VOB", data: first},
+			{name: "VTS_01_2.VOB", data: second},
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFakeFetcher()
+			doc := post(t, f, 60_000, test.files...)
+			e := newTestEngine(t, f, nil, Options{})
+			src := openSource(t, e, "dvd", doc)
+			mediaSource, ok := src.(core.DiscMediaSource)
+			if !ok {
+				t.Fatal("normal playback source did not retain its disc")
+			}
+			start, cancel := context.WithCancel(t.Context())
+			media, err := mediaSource.OpenDisc(start, t.Context())
+			cancel()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer media.Close()
+			raw, rawErr := media.OpenImage(t.Context())
+			if raw != nil {
+				_ = raw.Close()
+			}
+			if (rawErr == nil) != test.image {
+				t.Fatalf("raw image availability = %v, want %v", rawErr, test.image)
+			}
+			directory := media.(interface {
+				ReadDir(context.Context, string) ([]fs.DirEntry, error)
+			})
+			list, err := directory.ReadDir(t.Context(), "video_ts")
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := make([]string, 0, len(list))
+			for _, child := range list {
+				names = append(names, child.Name())
+			}
+			if !slices.Equal(names, []string{"VIDEO_TS.IFO", "VTS_01_1.VOB", "VTS_01_2.VOB"}) {
+				t.Fatalf("disc directory = %v", names)
+			}
+			if got := src.(*source).DiscMenus().Engine("topMenu"); got != discapi.DVD {
+				t.Fatalf("engine = %s", got)
+			}
+			if err := src.Close(); err != nil {
+				t.Fatal(err)
+			}
+			member, err := media.Open(t.Context(), "video_ts/video_ts.ifo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer member.Close()
+			read := make([]byte, len(ifo))
+			if _, err := member.ReadAt(read, 0); err != nil || !bytes.Equal(read, ifo) {
+				t.Fatalf("IFO bytes: %q, %v", read, err)
+			}
+			cell, err := media.Select(t.Context(), discapi.PlaybackTarget{
+				DVD: &discapi.DVDTarget{VTS: 1, FirstSector: 127, LastSector: 128},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cell.Close()
+			want := append(bytes.Clone(first[len(first)-2048:]), second[:2048]...)
+			if actual := readAll(t, cell, 2048); !bytes.Equal(actual, want) {
+				t.Fatal("cell consists of the wrong VOB sectors")
+			}
+		})
+	}
+}
+
+type discBackendSource struct {
+	*bytes.Reader
+	closed int
+}
+
+func (s *discBackendSource) Name() string      { return "backend.iso" }
+func (s *discBackendSource) ReleaseID() string { return "backend:release" }
+func (s *discBackendSource) Close() error      { s.closed++; return nil }
+
+func TestDiscSourceBackendISO(t *testing.T) {
+	first := randBytes(103, 32*2048)
+	second := randBytes(104, 32*2048)
+	source := &discBackendSource{Reader: bytes.NewReader(isotest.Build("DVD", []isotest.File{
+		{Path: "VIDEO_TS/VIDEO_TS.IFO", Data: []byte("DVDVIDEO-VMG")},
+		{Path: "VIDEO_TS/VTS_01_1.VOB", Data: first},
+		{Path: "VIDEO_TS/VTS_01_2.VOB", Data: second},
+	}))}
+	feature, err := ExpandDiscSource(t.Context(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if feature.Name() != "backend.vob" || !bytes.Equal(readAll(t, feature, 2048), append(bytes.Clone(first), second...)) {
+		t.Fatal("backend image did not open as its normal playback feature")
+	}
+	media, err := feature.(core.DiscMediaSource).OpenDisc(t.Context(), t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := feature.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cell, err := media.Select(t.Context(), discapi.PlaybackTarget{DVD: &discapi.DVDTarget{VTS: 1, FirstSector: 31, LastSector: 32}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := media.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if source.closed != 0 {
+		t.Fatal("selected cell lost its backing reader")
+	}
+	want := append(bytes.Clone(first[len(first)-2048:]), second[:2048]...)
+	if !bytes.Equal(readAll(t, cell, 2048), want) {
+		t.Fatal("incorrect range from backend image")
+	}
+	if err := cell.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if source.closed != 1 {
+		t.Fatalf("backend closed %d times", source.closed)
+	}
+}
+
+func discBDMVFixtureMembers(t *testing.T) []archivetest.RARFile {
+	t.Helper()
+	root := "../../testdata/disc/hdmv"
+	var members []archivetest.RARFile
+	err := filepath.WalkDir(filepath.Join(root, "BDMV"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		name, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		members = append(members, archivetest.RARFile{Name: "fixture/" + filepath.ToSlash(name), Data: data})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return members
+}
+
+func TestDiscSourceBDMVInStoredRAR(t *testing.T) {
+	members := discBDMVFixtureMembers(t)
+	volumes := buildRAR(t, members, archivetest.RAROptions{Version: 5, VolumeSize: 32 << 10})
+	f := newFakeFetcher()
+	doc := postVolumes(t, f, 8<<10, volumes, newStyle("hdmv"))
+	e := newTestEngine(t, f, nil, Options{})
+	src := openSource(t, e, "bdmv", doc)
+	if got := src.(*source).DiscMenus().Engine("topMenu"); got != discapi.HDMV {
+		t.Fatalf("engine = %s", got)
+	}
+	media, err := src.(core.DiscMediaSource).OpenDisc(t.Context(), t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer media.Close()
+	if _, err := media.OpenImage(t.Context()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("archive folder image = %v", err)
+	}
+	p := 1
+	clip, err := media.Select(t.Context(), discapi.PlaybackTarget{Playlist: &p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clip.Close()
+	if clip.Size() <= 0 || clip.Name() != "playlist-00001.m2ts" {
+		t.Fatalf("selected %s, %d bytes", clip.Name(), clip.Size())
+	}
+}
+
+func TestDiscSourceBDMVPathsFromPAR2(t *testing.T) {
+	members := discBDMVFixtureMembers(t)
+	var posted []postFile
+	var recovery []par2test.File
+	for i, m := range members {
+		posted = append(posted, postFile{name: obfName(i + 1), data: m.Data})
+		recovery = append(recovery, par2test.File{Name: m.Name, Data: m.Data})
+	}
+	f := newFakeFetcher()
+	doc := post(t, f, 8<<10, append(posted, postFile{name: "disc.par2", data: par2Index(4096, recovery...)})...)
+	e := newTestEngine(t, f, nil, Options{})
+	src := openSource(t, e, "par2-bdmv", doc)
+	if got := src.(*source).DiscMenus().Engine("topMenu"); got != discapi.HDMV {
+		t.Fatalf("recovered disc format = %s", got)
+	}
+}
+
+func TestDiscSourceBDMVFlatPostFromPAR2(t *testing.T) {
+	members := discBDMVFixtureMembers(t)
+	backup := []byte("a different backup index")
+	posted := []postFile{{name: "backup-index.bdmv", subject: `"index.bdmv" yEnc (1/1)`, yName: "index.bdmv", data: backup}}
+	recovery := []par2test.File{{Name: "fixture/BDMV/BACKUP/index.bdmv", Data: backup}}
+	var main []byte
+	for _, m := range members {
+		name := filepath.Base(m.Name)
+		if name == "index.bdmv" {
+			main = m.Data
+		}
+		posted = append(posted, postFile{name: name, data: m.Data})
+		recovery = append(recovery, par2test.File{Name: m.Name, Data: m.Data})
+	}
+	f := newFakeFetcher()
+	raw := post(t, f, 16<<10, append(posted, postFile{name: "disc.par2", data: par2Index(4096, recovery...)})...)
+	doc, err := debrid.EpisodeNZB(raw, &core.ReleaseTarget{MovieTitles: []string{"Example Movie"}, MovieYear: 2026})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newTestEngine(t, f, nil, Options{})
+	src := openSource(t, e, "flat-par2-bdmv", doc)
+	if got := src.(*source).DiscMenus().Engine("topMenu"); got != discapi.HDMV {
+		t.Fatalf("flat disc format = %s", got)
+	}
+	media, err := src.(core.DiscMediaSource).OpenDisc(t.Context(), t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer media.Close()
+	for name, want := range map[string][]byte{"BDMV/index.bdmv": main, "BDMV/BACKUP/index.bdmv": backup} {
+		if len(want) == 0 {
+			t.Fatalf("fixture member %s is empty", name)
+		}
+		file, err := media.Open(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := make([]byte, len(want))
+		_, err = file.ReadAt(data, 0)
+		file.Close()
+		if err != nil || !bytes.Equal(data, want) {
+			t.Fatalf("incorrect bytes for %s: %v", name, err)
+		}
+	}
+}

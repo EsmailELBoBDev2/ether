@@ -1034,6 +1034,91 @@ describe("Release traces", () => {
 });
 
 describe("Playback", () => {
+  it("defaults disc menus on and disables Java menus when turned off", async () => {
+    const { fake } = renderApp("/playback/transcoding");
+    const global = await screen.findByRole("switch", { name: "Disc menus" }, WAIT);
+    const java = screen.getByRole("switch", { name: "Blu-ray Java menus" });
+    expect(global).toBeChecked();
+    expect(java).not.toBeDisabled();
+    fireEvent.click(global);
+    await waitFor(
+      () =>
+        expect(calls(fake, "POST", "/playback/disc-menus")[0]?.body).toEqual({
+          enabled: false,
+        }),
+      WAIT,
+    );
+    expect(global).not.toBeChecked();
+    expect(java).toBeDisabled();
+  });
+
+  it("shows Java menus disabled beneath a globally disabled switch", async () => {
+    renderApp("/playback/transcoding", { discMenus: "off" });
+    expect(await screen.findByRole("switch", { name: "Disc menus" }, WAIT)).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Blu-ray Java menus" })).toBeDisabled();
+  });
+
+  it("locks disc menus off when operator policy disables them", async () => {
+    renderApp("/playback/transcoding", {
+      discMenus: "locked",
+      bootstrap: { capabilities: { "disc-menus": false } },
+    });
+    const global = await screen.findByRole("switch", { name: "Disc menus" }, WAIT);
+    expect(global).not.toBeChecked();
+    expect(global).toBeDisabled();
+    expect(screen.getByText("Disabled by operator policy")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Blu-ray Java menus" })).toBeDisabled();
+  });
+
+  it.each([
+    ["off", false],
+    ["downloading", true],
+    ["installed", true],
+    ["failed", true],
+    ["host", true],
+    ["unavailable", false],
+  ] as const)("shows the Blu-ray Java %s state", async (bdjState, checked) => {
+    renderApp("/playback/transcoding", { bdjState });
+    const toggle = await screen.findByRole("switch", { name: "Blu-ray Java menus" }, WAIT);
+    expect(toggle).toHaveProperty("checked", checked);
+    expect(screen.getByRole("status")).not.toHaveTextContent(/^$/);
+    if (bdjState === "downloading")
+      expect(
+        screen.getByRole("progressbar", { name: "Blu-ray Java menu download progress" }),
+      ).toBeInTheDocument();
+    if (bdjState === "downloading") expect(toggle).not.toBeDisabled();
+    if (bdjState === "failed")
+      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    if (bdjState === "installed")
+      expect(screen.getByRole("status")).toHaveTextContent("1.3.4-ether.1");
+    if (bdjState === "host" || bdjState === "unavailable") expect(toggle).toBeDisabled();
+  });
+
+  it("hides Blu-ray Java menus when operator policy disables them", async () => {
+    renderApp("/playback/transcoding", {
+      bootstrap: { capabilities: { "disc-menus.java": false } },
+    });
+    expect(await screen.findByRole("tab", { name: "Streams & transcoding" }, WAIT)).toBeVisible();
+    expect(screen.queryByRole("switch", { name: "Blu-ray Java menus" })).not.toBeInTheDocument();
+  });
+
+  it("keeps an installed runtime removable after the switch is turned off", async () => {
+    const { fake } = renderApp("/playback/transcoding", { bdjState: "installed" });
+    fireEvent.click(await screen.findByRole("switch", { name: "Blu-ray Java menus" }, WAIT));
+    await waitFor(
+      () =>
+        expect(calls(fake, "POST", "/playback/disc-menus/java")[0]?.body).toEqual({
+          enabled: false,
+        }),
+      WAIT,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Remove downloaded files" }, WAIT));
+    await waitFor(
+      () => expect(calls(fake, "DELETE", "/playback/disc-menus/java")).toHaveLength(1),
+      WAIT,
+    );
+  });
+
   it("edits cache policy from the cache page", async () => {
     const { fake } = renderApp("/cache");
     expect(await screen.findByRole("heading", { name: "Cache" }, WAIT)).toBeInTheDocument();

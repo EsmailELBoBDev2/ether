@@ -70,7 +70,13 @@ func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (sr
 		}
 	}
 	backend := playbackEngine(a)
-	fallback := func() (core.MediaSource, error) { return backend.Open(ctx, res.Release.ID, res.NZB) }
+	fallback := func() (core.MediaSource, error) {
+		src, err := backend.Open(ctx, res.Release.ID, res.NZB)
+		if err != nil {
+			return src, err
+		}
+		return stream.ExpandDiscSource(ctx, src)
+	}
 	if debrid.IsPayload(res.NZB) || a.vault == nil || a.engine == nil || backend != a.media || r.Protocol != core.ProtocolUsenet {
 		return fallback()
 	}

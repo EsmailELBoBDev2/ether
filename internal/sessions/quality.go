@@ -135,6 +135,9 @@ func (b *Broker) adaptiveVideoDecision(ps *core.PlaySession, s *brokerSession, d
 
 func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brokerSession, caps core.ClientCaps, kbps int, adaptive bool) ([]core.QualityVariant, []core.QualityLimitation) {
 	width, height := s.opts.MaxWidth, stricterLimit(s.opts.MaxHeight, caps.MaxHeight)
+	if adaptive && dec.ToneMap {
+		height = stricterLimit(height, stricterLimit(s.opts.ToneMapMaxHeight, dec.MaxHeight))
+	}
 	support := transcode.QualitySupport{}
 	if provider, ok := b.deps.Transcoder.(interface {
 		AdaptiveQualitySupport(core.MediaInfo, core.Decision) transcode.QualitySupport
@@ -150,15 +153,37 @@ func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brok
 		plan = transcode.AdaptiveQualityVariants
 	}
 	variants, limits := plan(info, dec, caps, width, height, kbps, support)
+	var admitter interface {
+		AdmitDecision(core.MediaInfo, core.Decision) error
+	}
+	if a, ok := b.deps.Transcoder.(interface {
+		AdmitDecision(core.MediaInfo, core.Decision) error
+	}); ok {
+		admitter = a
+	}
 	out := variants[:0]
 	for _, variant := range variants {
 		if variant.Rung.Height <= 0 {
+			continue
+		}
+		if variant.Decision.ToneMap && s.opts.ToneMapMaxHeight > 0 && variant.Rung.Height > s.opts.ToneMapMaxHeight {
+			limits = append(limits, core.QualityLimitation{Height: variant.Rung.Height, Reason: "resolution_limit"})
 			continue
 		}
 		d, ok := constrainedH264(variant.Decision, info, caps, b.h264EncoderVerified())
 		if !ok || !profileDeliveryAllowed(caps.Profiles, d, info, "hls") {
 			limits = append(limits, core.QualityLimitation{Height: variant.Rung.Height, Reason: "decoder_profile_limit"})
 			continue
+		}
+		if admitter != nil && decisionEncodesVideo(d, info) {
+			if err := admitter.AdmitDecision(info, d); err != nil {
+				reason := "encoder_unavailable"
+				if d.ToneMap {
+					reason = "encoder_tonemap_unavailable"
+				}
+				limits = append(limits, core.QualityLimitation{Height: variant.Rung.Height, Reason: reason})
+				continue
+			}
 		}
 		variant.Decision = d
 		out = append(out, variant)

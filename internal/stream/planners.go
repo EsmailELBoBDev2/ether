@@ -505,7 +505,7 @@ func (b *builder) planConcatRAROffsets(ctx context.Context, vols []*postedFile, 
 			return nil, fmt.Errorf("%w: rar %s holds no video (%d files)", ErrNoPlayableFile, vols[0].Name(), len(members))
 		}
 	}
-	makePlan := func(m *archive.Member) (*plan, error) {
+	planMember := func(ctx context.Context, m *archive.Member) (*plan, error) {
 		if m.Encrypted && b.rel.doc.Password() == "" {
 			return nil, archive.ErrPasswordRequired
 		}
@@ -562,9 +562,13 @@ func (b *builder) planConcatRAROffsets(ctx context.Context, vols []*postedFile, 
 		p.lay = lay
 		return p, nil
 	}
+	makePlan := func(m *archive.Member) (*plan, error) { return planMember(ctx, m) }
 	p, err := makePlan(m)
 	if err == nil && !nv {
-		b.keepSiblings(p, members, m, makePlan)
+		b.attachArchiveDisc(ctx, p, members, m, planMember)
+		if p.disc == nil {
+			b.keepSiblings(p, members, m, makePlan)
+		}
 	}
 	if err == nil && !nv && isISOName(p.name) {
 		b.stashDiscs(members, m, makePlan)
@@ -1116,7 +1120,7 @@ func (b *builder) rarFromVolumesOffsets(ctx context.Context, vols []*postedFile,
 			return nil, fmt.Errorf("%w: rar %s holds no video (%d files)", ErrNoPlayableFile, vols[0].Name(), len(members))
 		}
 	}
-	plan := func(m *archive.Member) (*plan, error) {
+	planMember := func(ctx context.Context, m *archive.Member) (*plan, error) {
 		if m.Encrypted && b.rel.doc.Password() == "" {
 			return nil, archive.ErrPasswordRequired
 		}
@@ -1186,9 +1190,13 @@ func (b *builder) rarFromVolumesOffsets(ctx context.Context, vols []*postedFile,
 		p.shiftedOffsets = baseOff != nil
 		return p, p.init()
 	}
+	plan := func(m *archive.Member) (*plan, error) { return planMember(ctx, m) }
 	p, err := plan(m)
 	if err == nil && !nv {
-		b.keepSiblings(p, members, m, plan)
+		b.attachArchiveDisc(ctx, p, members, m, planMember)
+		if p.disc == nil {
+			b.keepSiblings(p, members, m, plan)
+		}
 	}
 	if err == nil && !nv && isISOName(p.name) {
 		b.stashDiscs(members, m, plan)
@@ -2089,6 +2097,7 @@ func (b *builder) probeObfuscated(ctx context.Context, unknown []*postedFile, se
 			continue
 		}
 		if pr.seg.begin == 0 {
+			pf.rememberDiscName(pr.seg.name)
 			if yn := path.Base(strings.ReplaceAll(pr.seg.name, `\`, "/")); yn != "" && yn != "." {
 				if info := nzb.Classify(yn); info.Kind != nzb.KindUnknown && !nzb.IsObfuscated(yn) {
 					b.rel.setFileInfo(func() { pf.file.Name, pf.file.Info, pf.file.Obfuscated = yn, info, false })

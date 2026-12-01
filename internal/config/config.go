@@ -52,6 +52,7 @@ type Config struct {
 	Resolver      Resolver      `json:"resolver"`
 	Quality       Quality       `json:"quality"`
 	Transcode     Transcode     `json:"transcode"`
+	DiscMenus     DiscMenus     `json:"discMenus,omitempty"`
 	Trakt         Trakt         `json:"trakt"`
 	Simkl         Simkl         `json:"simkl"`
 	MDBList       MDBList       `json:"mdblist"`
@@ -82,6 +83,16 @@ type Config struct {
 	Outbound      Outbound `json:"outbound"`
 	SetupComplete bool     `json:"setupComplete"`
 }
+
+// DiscMenus contains the global disc-menu preference and optional runtimes.
+// Enabled is a pointer so existing configurations keep the default-on
+// behaviour when the field is absent.
+type DiscMenus struct {
+	Enabled *bool `json:"enabled,omitempty"`
+	Java    bool  `json:"java,omitempty"`
+}
+
+func (d DiscMenus) On() bool { return d.Enabled == nil || *d.Enabled }
 
 // Frontend holds the enabled state of a protocol front end.
 type Frontend struct {

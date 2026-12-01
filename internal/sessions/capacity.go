@@ -16,6 +16,13 @@ func capacityError(err error) error {
 	if errors.Is(err, transcode.ErrTooManyTranscodes) {
 		return &frontend.TranscodeCapacityError{RetryAfter: 5 * time.Second, Cause: err}
 	}
+	var graphErr *transcode.GraphError
+	if errors.As(err, &graphErr) {
+		return &frontend.NoCompatiblePathError{
+			RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "video", Reasons: []string{graphErr.Error()}}},
+			Cause:         err,
+		}
+	}
 	return err
 }
 

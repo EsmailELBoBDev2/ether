@@ -258,7 +258,33 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 		}
 		out[i] = v
 	}
-	return dedupeVersionSlots(out), nil
+	out = dedupeVersionSlots(out)
+	if labels && req.Client.Protocol == "vela" && !req.Client.Download {
+		seen := map[string]bool{}
+		added := 0
+		for _, candidate := range candidates {
+			r := candidate.rel
+			format := releaseparse.DiscBackupFormat(r.Name)
+			if format == "" || seen[r.ID] || r.ID == "" {
+				continue
+			}
+			seen[r.ID] = true
+			info, ok := s.probedMediaFor(r)
+			if !ok {
+				info = estimateVariantInfo(req.Title, r, wanted)
+			}
+			availability, note := s.classifyVariantAvailability(ctx, req.Title.Key, r, info, false, searchWarm)
+			if availability == core.VersionUnavailable {
+				continue
+			}
+			out = append(out, core.ReleaseVariant{ID: r.ID, Label: variantLabel(r, "alt"), Release: r, Info: info, DiscFormat: format, Availability: availability, AvailabilityNote: note})
+			added++
+			if added >= 6 {
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 // dedupeVersionSlots drops a filled slot whose release is already listed by
@@ -1175,4 +1201,30 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		return nil, fmt.Errorf("%q: %w", t.Title, langErr)
 	}
 	return nil, fmt.Errorf("%q: %w", t.Title, core.ErrNotAvailable)
+}
+
+// DiscVariants discovers full-backup offers on explicit disc playback when
+// the display cache is cold. Detail and version listings remain cache-only.
+func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest, exact string) ([]core.ReleaseVariant, error) {
+	if req.Title == nil || s.indexer == nil {
+		return nil, nil
+	}
+	req.Client.Protocol = "vela"
+	search := s.searchRequest(ctx, req.Title)
+	// The broker validates the selected source during open. Here an eligible
+	// offer is enough to proceed while slower indexers finish discovery.
+	prep := &searchPreparation{ctx: ctx, svc: s, search: search, seen: make(map[string]bool)}
+	prep.offerReady = func(results []core.Release) bool {
+		offers, err := s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
+		return err == nil && slices.ContainsFunc(offers, func(v core.ReleaseVariant) bool {
+			return v.DiscFormat != "" && (exact == "" || exact == v.Release.ID)
+		})
+	}
+	ctx = context.WithValue(ctx, searchPreparationKey{}, prep)
+	results, _, err := s.searchWithNumbering(ctx, &search, s.searchNeedsRefresh(ctx, req.Title, search))
+	if err != nil {
+		return nil, err
+	}
+	s.rememberReleases(req.Title, results)
+	return s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
 }

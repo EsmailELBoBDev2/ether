@@ -23,6 +23,7 @@ RUN pnpm install --frozen-lockfile
 # Style Studio/On Air and schema typechecks import shared data from internal/.
 COPY internal/onair/ /src/internal/onair/
 COPY internal/config/schema/testdata/ /src/internal/config/schema/testdata/
+COPY testdata/config/ /src/testdata/config/
 COPY web/ ./
 RUN pnpm build && test -f /src/internal/admin/dist/index.html
 

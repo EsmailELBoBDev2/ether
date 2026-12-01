@@ -175,3 +175,36 @@ func TestWindowsSandboxBundleProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWindowsSandboxPipeDeadlines(t *testing.T) {
+	t.Run("read", func(t *testing.T) {
+		parent, child, err := sandboxPipe(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer parent.Close()
+		defer windows.CloseHandle(child)
+		if err := parent.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := parent.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("blocked read returned %v", err)
+		}
+	})
+	t.Run("write", func(t *testing.T) {
+		parent, child, err := sandboxPipe(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer parent.Close()
+		defer windows.CloseHandle(child)
+		if err := parent.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		// The child endpoint stays open without reading. This write exceeds
+		// the pipe buffer, so the parent must cancel the pending operation.
+		if _, err := parent.Write(make([]byte, 1<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("blocked write returned %v", err)
+		}
+	})
+}

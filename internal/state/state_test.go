@@ -675,3 +675,46 @@ func TestInProgressBufferedTooEarlyUpdateDoesNotResurrectStaleRow(t *testing.T) 
 		}
 	}
 }
+
+// InProgress must stay within a small, fixed query budget no matter how
+// many stale or eligible rows and buffered updates it merges: the saved-row
+// filter runs in SQL before LIMIT and buffered positions merge in memory,
+// never one query per row.
+func TestInProgressQueryBudget(t *testing.T) {
+	s, now := newTestState(t)
+	s.pending = &pendingWrites{s: s, entries: map[progressKey]pendingWrite{}, wake: make(chan struct{}, 1)}
+	defer func() { s.pending = nil }()
+	hour := int64(time.Hour)
+	insert := func(key core.RatingKey, off, dur, at int64) {
+		t.Helper()
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO state_watch(user_id, rating_key, view_offset_ns, duration_ns, last_viewed_at, updated_at) VALUES(1, ?, ?, ?, ?, ?)`,
+			int64(key), off, dur, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Many stale rows newer than the one real resume point, plus buffered
+	// too-early updates on some of them.
+	for i := 0; i < 100; i++ {
+		insert(core.MovieKey(int64(100+i)), int64(20*time.Second), 2*hour, int64(100+i))
+	}
+	insert(core.MovieKey(1), int64(30*time.Minute), 2*hour, 1)
+	for i := 0; i < 20; i++ {
+		*now = now.Add(time.Minute)
+		if err := s.Progress(ctx, 1, core.MovieKey(int64(100+i)), 10*time.Second, 2*time.Hour, "progress"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	statsCtx, stats := store.WithQueryStats(ctx)
+	ip, err := s.InProgress(statsCtx, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ip) != 1 || ip[0].Key != core.MovieKey(1) {
+		t.Fatalf("one-item page = %+v, want the older real resume point", ip)
+	}
+	t.Logf("InProgress queries=%d rows=%d", stats.Queries(), stats.Rows())
+	if stats.Queries() > 5 {
+		t.Fatalf("InProgress used %d queries, want a small fixed budget (<=5)", stats.Queries())
+	}
+}

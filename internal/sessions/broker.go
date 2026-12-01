@@ -1054,8 +1054,15 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		req.Intent.Options = selected
 	}
+	planClientCap := clientCap
+	if selectedDisc {
+		// Authored disc playback delivers virtual Blu-ray/DVD clips over HLS
+		// and never lifts the client's declared bitrate or resolution limits
+		// into an over-cap copy when conversion cannot be admitted.
+		planClientCap = clientCapPolicy{}
+	}
 	sourceChosenAt := b.deps.Now()
-	dec, originalChoice, err := b.admitWithClientCap(ps, &req, clientCap, b.admitPlanDecision)
+	dec, originalChoice, err := b.admitWithClientCap(ps, &req, planClientCap, b.admitPlanDecision)
 	decisionAt := b.deps.Now()
 	if err != nil {
 		return frontend.PlayPlan{}, err
@@ -1096,7 +1103,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if detail != nil {
 		exactRelease = detail.release
 	}
-	b.plans[id] = brokerPlan{versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), requested: requested, etag: etag, exactRelease: exactRelease, autoRelease: autoRelease, versionHandle: versionHandle, pinned: pinned, budgetCapKbps: budgetCapKbps, clientCap: clientCap}
+	b.plans[id] = brokerPlan{versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), requested: requested, etag: etag, exactRelease: exactRelease, autoRelease: autoRelease, versionHandle: versionHandle, pinned: pinned, budgetCapKbps: budgetCapKbps, clientCap: planClientCap}
 	if budgetCapKbps > 0 && b.deps.RecordUploadCap != nil && ps != nil && ps.ID != "" {
 		constrained := req.Caps.MaxBitrateKbps == budgetCapKbps && req.Intent.Options.MaxBitrateKbps == budgetCapKbps &&
 			(ps.Info.BitrateKbps <= 0 || ps.Info.BitrateKbps > budgetCapKbps)

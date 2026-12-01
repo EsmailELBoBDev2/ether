@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/disc"
@@ -21,6 +22,11 @@ import (
 // playback admission and supplies target-specific playback through the broker.
 type DiscSourceBackend interface {
 	OpenDisc(context.Context, context.Context, frontend.PlanRequest, string) (frontend.DiscSource, error)
+}
+
+type discSessionRequest struct {
+	disc.DiscSessionRequest
+	Client *client `json:"client,omitempty"`
 }
 
 func (i *instance) discOwner(r *http.Request) (disc.Owner, *frontend.Viewer, error) {
@@ -41,11 +47,12 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, r)
 		return
 	}
-	var req disc.DiscSessionRequest
-	if body(r, &req) != nil {
+	var bodyReq discSessionRequest
+	if body(r, &bodyReq) != nil {
 		problem(w, 400, "request", "invalid_request")
 		return
 	}
+	req := bodyReq.DiscSessionRequest
 	item, err := ids.ParseRatingKeyGUID(req.TitleID)
 	if err != nil {
 		problem(w, 404, "not-found", "not_found")
@@ -56,29 +63,40 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dev := requestDevice(r)
-	// Reuse the device's negotiated Vela client profile when available so disc
+	// Reuse the inline or negotiated Vela client profile when available so disc
 	// playback inherits HEVC/HDR/resolution/bitrate capabilities and adaptive
 	// HLS support, falling back to the shared Vela HLS baseline when cold.
-	c, negotiated := i.discClientFor(r)
+	var c client
+	var negotiated bool
+	if bodyReq.Client != nil {
+		if bodyReq.Client.Device.ID != "" && dev.ID != "" && bodyReq.Client.Device.ID != dev.ID {
+			problem(w, 400, "request", "invalid_target")
+			return
+		}
+		c = normalizeDiscClient(*bodyReq.Client, dev)
+		i.rememberNegotiatedClient(r, c)
+		negotiated = true
+	} else {
+		c, negotiated = i.discClientFor(r)
+	}
+	c, viewportCapped := applyDiscViewportCaps(c, negotiated, req.Viewport)
 	declared, err := i.clientCapabilities(r, v, c)
 	if err != nil {
 		fail(w, err, r)
 		return
 	}
-	maxWidth, maxHeight := max(c.MaxWidth, 0), max(c.MaxHeight, 0)
-	if !negotiated || (maxWidth == 0 && maxHeight == 0 && req.Viewport.Height > 0 && req.Viewport.Height < 1080) {
-		if maxWidth == 0 && req.Viewport.Width > 0 {
-			maxWidth = req.Viewport.Width
-		}
-		if maxHeight == 0 && req.Viewport.Height > 0 {
-			maxHeight = req.Viewport.Height
+	if viewportCapped && c.MaxHeight > 0 && (declared.Client.MaxHeight == 0 || c.MaxHeight <= declared.Client.MaxHeight) {
+		declared.Client.MaxHeight = c.MaxHeight
+		declared.Client.ExplicitMaxHeight = true
+		if declared.Client.MaxHeightSource == "" {
+			declared.Client.MaxHeightSource = "disc viewport"
 		}
 	}
 	s, err := i.discs.Create(r.Context(), owner, req, func(ctx, lifetime context.Context) (disc.Binding, error) {
 		intent := frontend.PlayIntent{ExactVersion: req.VersionID != "", DeclaredCaps: true,
 			Options: frontend.DecideOptions{
-				MaxWidth:         maxWidth,
-				MaxHeight:        maxHeight,
+				MaxWidth:         max(c.MaxWidth, 0),
+				MaxHeight:        max(c.MaxHeight, 0),
 				MaxBitrateKbps:   clientBitrateKbps(c.MaxBitrate),
 				ToneMapMaxHeight: max(req.Viewport.Height, 0),
 				DirectPlay:       true,
@@ -329,7 +347,15 @@ func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, v *fronte
 
 func (i *instance) discClientFor(r *http.Request) (client, bool) {
 	dev := requestDevice(r)
-	base := client{
+	c, ok := i.negotiatedClient(r, dev)
+	if !ok {
+		return discBaselineClient(dev), false
+	}
+	return normalizeDiscClient(c, dev), true
+}
+
+func discBaselineClient(dev frontend.Device) client {
+	return client{
 		Device:          device{ID: dev.ID, Name: dev.DeviceName, Platform: dev.Platform, AppVersion: dev.Version},
 		HLS:             true,
 		Containers:      []string{"mp4"},
@@ -337,10 +363,10 @@ func (i *instance) discClientFor(r *http.Request) (client, bool) {
 		AudioCodecs:     []string{"aac"},
 		SubtitleFormats: []string{"webvtt"},
 	}
-	c, ok := i.negotiatedClient(r, dev)
-	if !ok {
-		return base, false
-	}
+}
+
+func normalizeDiscClient(c client, dev frontend.Device) client {
+	base := discBaselineClient(dev)
 	if c.Device.ID == "" {
 		c.Device.ID = dev.ID
 	}
@@ -368,7 +394,57 @@ func (i *instance) discClientFor(r *http.Request) (client, bool) {
 	if len(c.SubtitleFormats) == 0 {
 		c.SubtitleFormats = base.SubtitleFormats
 	}
-	return c, true
+	return c
+}
+
+func applyDiscViewportCaps(c client, negotiated bool, vp disc.Viewport) (client, bool) {
+	sub1080 := vp.Height > 0 && vp.Height < 1080
+	capped := false
+	switch {
+	case !negotiated:
+		if vp.Width > 0 && (c.MaxWidth <= 0 || vp.Width < c.MaxWidth) {
+			c.MaxWidth = vp.Width
+		}
+		if vp.Height > 0 && (c.MaxHeight <= 0 || vp.Height < c.MaxHeight) {
+			c.MaxHeight = vp.Height
+			capped = true
+		}
+	case sub1080 && isDiscTVPlatform(c.Device.Platform):
+		// TV platforms render full-screen to the display sink. A sub-1080p TV
+		// viewport (such as a 720p HDMI sink on an Android TV box whose
+		// MediaCodec advertises 4K/HDR10 decoder limits) cannot display 4K or
+		// HDR10, so bind both resolution and dynamic range to the display.
+		if vp.Width > 0 && (c.MaxWidth <= 0 || vp.Width < c.MaxWidth) {
+			c.MaxWidth = vp.Width
+		}
+		if c.MaxHeight <= 0 || vp.Height < c.MaxHeight {
+			c.MaxHeight = vp.Height
+			capped = true
+		}
+		c.HDR = nil
+		c.DolbyVisionProfiles = nil
+		c.DolbyVisionReshape = nil
+	case sub1080 && c.MaxWidth <= 0 && c.MaxHeight <= 0:
+		if vp.Width > 0 {
+			c.MaxWidth = vp.Width
+		}
+		c.MaxHeight = vp.Height
+		capped = true
+	}
+	return c, capped
+}
+
+func isDiscTVPlatform(platform string) bool {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "androidtv", "android-tv", "android tv",
+		"tvos", "appletv", "apple-tv", "apple tv",
+		"firetv", "fire-tv", "fire tv",
+		"googletv", "google-tv", "google tv",
+		"roku", "tizen", "webos":
+		return true
+	default:
+		return false
+	}
 }
 
 func (i *instance) serveDiscMedia(w http.ResponseWriter, r *http.Request, id, grant string) {

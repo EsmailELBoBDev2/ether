@@ -505,3 +505,183 @@ func TestOpenDiscAdmitRejectionStillCacheAndAudioOnly(t *testing.T) {
 		t.Fatalf("contended feature Plan err = %v, want core.ErrStreamLimit", err)
 	}
 }
+
+func TestOpenDiscAuthoredPlaybackHonorsClientLimitsAndNeverLiftsCaps(t *testing.T) {
+	t.Run("720p SDR 60Mbps client transcodes 4K HEVC HDR10 authored clips to 720p H264 SDR", func(t *testing.T) {
+		cases := []struct {
+			name string
+			info core.MediaInfo
+		}{
+			{
+				name: "short 8s authored clip",
+				info: core.MediaInfo{
+					Container:   "mpegts",
+					Duration:    8 * time.Second,
+					BitrateKbps: 4571,
+					Streams: []core.StreamInfo{
+						{
+							Index: 0, Type: "video", Codec: "hevc", Width: 3840, Height: 2160,
+							BitDepth: 10, ColorTransfer: "smpte2084", ColorPrimaries: "bt2020",
+							BitrateKbps: 4200,
+						},
+						{Index: 1, Type: "audio", Codec: "pcm_bluray", Channels: 2, BitrateKbps: 1536},
+					},
+				},
+			},
+			{
+				name: "77Mbps 4K HEVC HDR10 feature",
+				info: core.MediaInfo{
+					Container:   "mpegts",
+					Duration:    2 * time.Hour,
+					BitrateKbps: 77022,
+					Streams: []core.StreamInfo{
+						{
+							Index: 0, Type: "video", Codec: "hevc", Width: 3840, Height: 2160,
+							BitDepth: 10, ColorTransfer: "smpte2084", ColorPrimaries: "bt2020",
+							BitrateKbps: 70000,
+						},
+						{Index: 1, Type: "audio", Codec: "pcm_bluray", Channels: 6, BitrateKbps: 4608},
+					},
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				b, _ := newTestDiscBroker(t, tc.info, false)
+				caps := testDiscClientCaps()
+				caps.HDR10 = false
+				caps.HDRFormats = nil
+				caps.MaxHeight = 720
+				caps.MaxBitrateKbps = 60000
+				caps.ExplicitMaxHeight = true
+				caps.MaxHeightSource = "disc viewport"
+
+				intent := frontend.PlayIntent{
+					DeclaredCaps: true,
+					ViewerPlay:   true,
+					Options: frontend.DecideOptions{
+						MaxWidth:         1280,
+						MaxHeight:        720,
+						MaxBitrateKbps:   60000,
+						ToneMapMaxHeight: 720,
+						DirectPlay:       true,
+						DirectStream:     true,
+						AudioStream:      -1,
+						SubtitleStream:   -1,
+					},
+				}
+				opened, err := b.OpenDisc(t.Context(), t.Context(), frontend.PlanRequest{
+					Protocol: "vela", Viewer: &core.Viewer{ID: 1}, Device: core.Device{ID: "tx1-box", Platform: "androidtv"},
+					Item: core.MovieKey(1), Caps: caps, Intent: intent,
+				}, "topMenu")
+				if err != nil {
+					t.Fatalf("OpenDisc: %v", err)
+				}
+				t.Cleanup(opened.Close)
+
+				pl := 200
+				plan, err := opened.Plan(t.Context(), disc.PlaybackTarget{Playlist: &pl, Menu: false}, intent)
+				if err != nil {
+					t.Fatalf("authored Plan: %v", err)
+				}
+				d := plan.Decision
+				if d.Kind != core.DecisionTranscode || d.VideoCopy || d.VideoCodec != "h264" || !d.ToneMap || d.MaxHeight != 720 || d.BitrateKbps > 60000 {
+					t.Fatalf("authored decision = %+v, want transcode h264 SDR 720p <=60000 kbps", d)
+				}
+			})
+		}
+	})
+
+	t.Run("60Mbps client never lifts bitrate cap into 77Mbps 4K HEVC copy", func(t *testing.T) {
+		uhd77 := core.MediaInfo{
+			Container:   "mpegts",
+			Duration:    2 * time.Hour,
+			BitrateKbps: 77022,
+			Streams: []core.StreamInfo{
+				{
+					Index: 0, Type: "video", Codec: "hevc", Width: 3840, Height: 2160,
+					BitDepth: 10, ColorTransfer: "smpte2084", ColorPrimaries: "bt2020",
+					BitrateKbps: 76000,
+				},
+				{Index: 1, Type: "audio", Codec: "ac3", Channels: 6, BitrateKbps: 640},
+			},
+		}
+		caps := testDiscClientCaps()
+		caps.MaxHeight = 2160
+		caps.MaxBitrateKbps = 60000
+		intent := frontend.PlayIntent{
+			DeclaredCaps: true,
+			ViewerPlay:   true,
+			Options: frontend.DecideOptions{
+				MaxWidth:         3840,
+				MaxHeight:        2160,
+				MaxBitrateKbps:   60000,
+				ToneMapMaxHeight: 1080,
+				DirectPlay:       true,
+				DirectStream:     true,
+				AudioStream:      -1,
+				SubtitleStream:   -1,
+			},
+		}
+		pl := 200
+
+		t.Run("admitted transcode stays within 60Mbps cap", func(t *testing.T) {
+			b, _ := newTestDiscBroker(t, uhd77, false)
+			opened, err := b.OpenDisc(t.Context(), t.Context(), frontend.PlanRequest{
+				Protocol: "vela", Viewer: &core.Viewer{ID: 1}, Device: core.Device{ID: "box-60m", Platform: "androidtv"},
+				Item: core.MovieKey(1), Caps: caps, Intent: intent,
+			}, "topMenu")
+			if err != nil {
+				t.Fatalf("OpenDisc: %v", err)
+			}
+			t.Cleanup(opened.Close)
+
+			plan, err := opened.Plan(t.Context(), disc.PlaybackTarget{Playlist: &pl, Menu: false}, intent)
+			if err != nil {
+				t.Fatalf("authored Plan: %v", err)
+			}
+			d := plan.Decision
+			if d.Kind != core.DecisionTranscode || d.VideoCopy || d.BitrateKbps > 60000 {
+				t.Fatalf("decision = %+v, want transcode <=60000 kbps (never 77Mbps copy)", d)
+			}
+		})
+
+		t.Run("admit rejection returns NoCompatiblePathError instead of lifting to 77Mbps copy", func(t *testing.T) {
+			tx := &discAdmissionTranscoder{admitErr: &transcode.GraphError{Message: "over capacity"}}
+			b, _ := newTestDiscBrokerWithTranscoder(t, uhd77, false, tx, []byte("m2ts"))
+			opened, err := b.OpenDisc(t.Context(), t.Context(), frontend.PlanRequest{
+				Protocol: "vela", Viewer: &core.Viewer{ID: 1}, Device: core.Device{ID: "box-60m", Platform: "androidtv"},
+				Item: core.MovieKey(1), Caps: caps, Intent: intent,
+			}, "topMenu")
+			if err != nil {
+				t.Fatalf("OpenDisc: %v", err)
+			}
+			t.Cleanup(opened.Close)
+
+			plan, err := opened.Plan(t.Context(), disc.PlaybackTarget{Playlist: &pl, Menu: false}, intent)
+			var noPath *frontend.NoCompatiblePathError
+			if !errors.As(err, &noPath) {
+				t.Fatalf("Plan err = %v (decision=%+v), want *frontend.NoCompatiblePathError", err, plan.Decision)
+			}
+		})
+
+		t.Run("video transcoding off returns NoCompatiblePathError instead of lifting to 77Mbps copy", func(t *testing.T) {
+			b, _ := newTestDiscBroker(t, uhd77, true)
+			opened, err := b.OpenDisc(t.Context(), t.Context(), frontend.PlanRequest{
+				Protocol: "vela", Viewer: &core.Viewer{ID: 1}, Device: core.Device{ID: "box-60m", Platform: "androidtv"},
+				Item: core.MovieKey(1), Caps: caps, Intent: intent,
+			}, "topMenu")
+			if err != nil {
+				t.Fatalf("OpenDisc: %v", err)
+			}
+			t.Cleanup(opened.Close)
+
+			plan, err := opened.Plan(t.Context(), disc.PlaybackTarget{Playlist: &pl, Menu: false}, intent)
+			var noPath *frontend.NoCompatiblePathError
+			if !errors.As(err, &noPath) {
+				t.Fatalf("Plan err = %v (decision=%+v), want *frontend.NoCompatiblePathError", err, plan.Decision)
+			}
+		})
+	})
+}

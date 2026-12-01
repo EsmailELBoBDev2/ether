@@ -390,8 +390,8 @@ func TestDiscSessionInheritsNegotiatedCapabilitiesAndViewport(t *testing.T) {
 		t.Fatalf("expected 2 OpenDisc calls, got %d", len(gotPlanReqs))
 	}
 	coldReq := gotPlanReqs[1]
-	if !slices.Equal(coldReq.Caps.VideoCodecs, []string{"h264"}) || coldReq.Caps.HDR10 || coldReq.Caps.MaxHeight != 0 {
-		t.Fatalf("cold disc caps = %+v, want baseline h264 SDR with MaxHeight=0", coldReq.Caps)
+	if !slices.Equal(coldReq.Caps.VideoCodecs, []string{"h264"}) || coldReq.Caps.HDR10 || coldReq.Caps.MaxHeight != 1080 {
+		t.Fatalf("cold disc caps = %+v, want baseline h264 SDR with MaxHeight=1080", coldReq.Caps)
 	}
 	if got := coldReq.Intent.Options; got.MaxWidth != 1920 || got.MaxHeight != 1080 || got.ToneMapMaxHeight != 1080 || !got.DirectStream {
 		t.Fatalf("cold disc DecideOptions = %+v, want viewport 1920x1080 + ToneMapMaxHeight=1080", got)
@@ -764,6 +764,134 @@ func TestDiscSessionSub1080pViewportCapAndPlaybackClientMemory(t *testing.T) {
 	openAndClose("play-720", "open-after-play", 1920, 1080)
 	if got := gotPlanReqs[2]; !slices.Equal(got.Caps.VideoCodecs, []string{"h264"}) || got.Caps.HDR10 || got.Intent.Options.MaxWidth != 1280 || got.Intent.Options.MaxHeight != 720 {
 		t.Fatalf("disc session after POST /playback = caps:%+v opts:%+v, want h264 SDR 1280x720", got.Caps, got.Intent.Options)
+	}
+}
+
+func TestDiscSessionEnforcesSub1080pTVDisplayAndInlineClientCaps(t *testing.T) {
+	ctx := t.Context()
+	item := frontend.RatingKey(1)
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE vela_replays(key TEXT PRIMARY KEY,digest TEXT NOT NULL,response BLOB,expires INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotPlanReqs []frontend.PlanRequest
+	var gotAuthoredIntents []frontend.PlayIntent
+	f := Frontend{
+		DB: db, ReplayKey: make([]byte, 32),
+		DiscEngines: map[disc.DiscFormat]disc.Factory{
+			disc.DVD: func() disc.Engine { return &testDiscEngine{closed: make(chan struct{})} },
+		},
+		DiscSources: testDiscBackend{open: func(_ context.Context, _ context.Context, r frontend.PlanRequest) (frontend.DiscSource, error) {
+			gotPlanReqs = append(gotPlanReqs, r)
+			return frontend.DiscSource{
+				Binding: disc.Binding{Format: disc.DVD},
+				Plan: func(_ context.Context, target disc.PlaybackTarget, intent frontend.PlayIntent) (frontend.PlayPlan, error) {
+					if !target.Menu {
+						gotAuthoredIntents = append(gotAuthoredIntents, intent)
+					}
+					return frontend.PlayPlan{ID: "disc-plan", HLS: true, Decision: frontend.Decision{Kind: frontend.DecisionTranscode}}, nil
+				},
+			}, nil
+		}},
+	}
+	player := frontendtest.Sessions{
+		OpenFunc: func(_ context.Context, request frontend.OpenRequest) (frontend.Session, error) {
+			return frontend.Session{ID: "playback-" + request.Device.ID, Item: item}, nil
+		},
+		StartStreamFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, _ frontend.StreamRequest) (string, error) {
+			return "/sessions/media/playback/test/index.m3u8", nil
+		},
+		StopFunc: func(_ context.Context, _ frontend.SessionAccess, _ string) error { return nil },
+	}
+	capFake := frontendtest.Capabilities{
+		BuildFunc: func(_ context.Context, req frontend.CapabilityRequest) (frontend.CapabilityResult, error) {
+			return frontend.CapabilityResult{
+				Client: frontend.ClientCaps{
+					VideoCodecs:    slices.Clone(req.Device.VideoCodecs),
+					HDR10:          req.Device.HDR10,
+					MaxHeight:      req.Device.MaxHeight,
+					MaxBitrateKbps: req.Device.MaxBitrateKbps,
+				},
+			}, nil
+		},
+	}
+	inst, err := f.Mount(ctx, frontend.Host{
+		Identity: discTestIdentity{}, Experience: frontendtest.Experience{},
+		Sessions: player, Capabilities: capFake,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close(context.Background()) })
+	h := inst.Handler()
+	do := func(method, path, deviceID, payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer viewer")
+		req.Header.Set("X-Vela-Device-Id", deviceID)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	openPlayClose := func(deviceID, key, payload string) {
+		t.Helper()
+		w := do(http.MethodPost, "/vela/v0/disc-sessions", deviceID, payload)
+		if w.Code != http.StatusOK {
+			t.Fatalf("open %s: %d %s", deviceID, w.Code, w.Body)
+		}
+		var s disc.DiscSession
+		if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil {
+			t.Fatal(err)
+		}
+		if play := do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", deviceID, `{"idempotencyKey":"play-`+key+`","revision":1,"action":"activate","button":"2"}`); play.Code != http.StatusOK {
+			t.Fatalf("play %s: %d %s", deviceID, play.Code, play.Body)
+		}
+		if del := do(http.MethodDelete, "/vela/v0/disc-sessions/"+s.ID, deviceID, ""); del.Code != http.StatusNoContent {
+			t.Fatalf("delete %s: %d %s", deviceID, del.Code, del.Body)
+		}
+	}
+
+	// 1. Android TV box whose MediaCodec declared 4K HDR10 (3840x2160, 60 Mbps)
+	// on a 720p HDMI sink (viewport 1280x720) must clamp authored playback to
+	// 720p SDR while preserving its 60 Mbps bitrate cap.
+	negTX1 := `{"idempotencyKey":"neg-tx1","client":{"device":{"id":"tx1","name":"Android TV","platform":"androidtv","appVersion":"0.2.87"},"protocolVersions":[0],"containers":["mp4"],"videoCodecs":["h264","hevc"],"audioCodecs":["aac"],"hls":true,"maxWidth":3840,"maxHeight":2160,"maxBitrate":60000000,"hdr":["hdr10"]}}`
+	if w := do(http.MethodPost, "/vela/v0/negotiate", "tx1", negTX1); w.Code != http.StatusOK {
+		t.Fatalf("negotiate tx1: %d %s", w.Code, w.Body)
+	}
+	openPlayClose("tx1", "tx1", `{"idempotencyKey":"open-tx1","titleId":"`+ids.RatingKeyGUID(item)+`","start":"topMenu","viewport":{"width":1280,"height":720},"pointer":false}`)
+	if got := gotPlanReqs[0]; got.Caps.HDR10 || got.Caps.MaxHeight != 720 || !got.Caps.ExplicitMaxHeight || got.Caps.MaxBitrateKbps != 60000 {
+		t.Fatalf("tx1 OpenDisc caps = %+v, want SDR 720p explicit + 60000 kbps", got.Caps)
+	}
+	if got := gotAuthoredIntents[0].Options; got.MaxWidth != 1280 || got.MaxHeight != 720 || got.MaxBitrateKbps != 60000 || got.ToneMapMaxHeight != 720 {
+		t.Fatalf("tx1 authored options = %+v, want 1280x720 60000 kbps ToneMapMaxHeight=720", got)
+	}
+
+	// 2. Non-TV mobile client (iOS) with logical-point viewport (844x390) keeps
+	// its explicit 4K HDR10 declaration instead of being crushed to 390p SDR.
+	negIOS := `{"idempotencyKey":"neg-ios","client":{"device":{"id":"iphone","name":"iPhone","platform":"ios","appVersion":"0.2.87"},"protocolVersions":[0],"containers":["mp4"],"videoCodecs":["h264","hevc"],"audioCodecs":["aac"],"hls":true,"maxWidth":3840,"maxHeight":2160,"hdr":["hdr10"]}}`
+	if w := do(http.MethodPost, "/vela/v0/negotiate", "iphone", negIOS); w.Code != http.StatusOK {
+		t.Fatalf("negotiate iphone: %d %s", w.Code, w.Body)
+	}
+	openPlayClose("iphone", "iphone", `{"idempotencyKey":"open-ios","titleId":"`+ids.RatingKeyGUID(item)+`","start":"topMenu","viewport":{"width":844,"height":390},"pointer":true}`)
+	if got := gotPlanReqs[1]; !got.Caps.HDR10 || got.Caps.MaxHeight != 2160 || got.Intent.Options.MaxWidth != 3840 || got.Intent.Options.MaxHeight != 2160 {
+		t.Fatalf("ios OpenDisc caps/opts = %+v / %+v, want preserved 4K HDR10", got.Caps, got.Intent.Options)
+	}
+
+	// 3. Inline client declaration in POST /vela/v0/disc-sessions is honoured
+	// directly (even without prior /negotiate) and rejects mismatched device IDs.
+	inlineBad := `{"idempotencyKey":"inline-bad","titleId":"` + ids.RatingKeyGUID(item) + `","start":"topMenu","viewport":{"width":1920,"height":1080},"client":{"device":{"id":"other-dev"},"hls":true,"videoCodecs":["h264"]}}`
+	if w := do(http.MethodPost, "/vela/v0/disc-sessions", "inline-dev", inlineBad); w.Code != http.StatusBadRequest {
+		t.Fatalf("mismatched inline client device: %d %s", w.Code, w.Body)
+	}
+	inlineOK := `{"idempotencyKey":"inline-ok","titleId":"` + ids.RatingKeyGUID(item) + `","start":"topMenu","viewport":{"width":1920,"height":1080},"client":{"device":{"id":"inline-dev","name":"Box","platform":"androidtv","appVersion":"0.2.87"},"containers":["mp4"],"videoCodecs":["h264","hevc"],"audioCodecs":["aac"],"hls":true,"maxWidth":1280,"maxHeight":720,"maxBitrate":60000000}}`
+	openPlayClose("inline-dev", "inline", inlineOK)
+	if got := gotPlanReqs[2]; got.Caps.HDR10 || got.Caps.MaxHeight != 720 || got.Caps.MaxBitrateKbps != 60000 || got.Intent.Options.MaxWidth != 1280 || got.Intent.Options.MaxHeight != 720 || got.Intent.Options.MaxBitrateKbps != 60000 {
+		t.Fatalf("inline client OpenDisc caps/opts = %+v / %+v, want SDR 1280x720 60000 kbps", got.Caps, got.Intent.Options)
 	}
 }
 

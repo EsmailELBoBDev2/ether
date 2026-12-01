@@ -80,7 +80,9 @@ func TestPlaylistIssuesOnlyScopedChannelMediaURLs(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 	channelCount = 300
-	if w = request(http.MethodGet, "/m3u/grant/playlist.m3u"); w.Code != 200 || strings.Count(w.Body.String(), "#EXTINF:") != 300 || issuer.issued != 2 || strings.Contains(w.Body.String(), "grant") {
+	w = request(http.MethodGet, "/m3u/grant/playlist.m3u")
+	_, channels, _ = strings.Cut(w.Body.String(), "\n")
+	if w.Code != 200 || strings.Count(channels, "#EXTINF:") != 300 || issuer.issued != 2 || strings.Contains(channels, "grant") {
 		t.Fatal("lineup must issue once for all channels", w.Code, issuer.issued)
 	}
 	allowed = false

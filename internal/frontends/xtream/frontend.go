@@ -129,8 +129,7 @@ type login struct {
 	ids                map[frontend.RatingKey]int32
 	channels           map[string]int32
 	groups             map[string]int32
-	// base is the request's media origin once hasBase is set; listings sign
-	// artwork under it instead of asking for it again per page.
+	// Cache the media origin for the artwork signed across listing pages.
 	base    string
 	hasBase bool
 	// keep, when set, receives each listing page's signed artwork.
@@ -144,8 +143,7 @@ func (l login) detached() login {
 	return l
 }
 
-// forPage is l with artwork and id maps of its own, for one listing page
-// signed while another is written.
+// forPage isolates the artwork and ID maps for parallel listing pages.
 func (l login) forPage() login {
 	l.artwork, l.ids = make(map[frontend.RatingKey]string, pageSize), make(map[frontend.RatingKey]int32, pageSize)
 	return l

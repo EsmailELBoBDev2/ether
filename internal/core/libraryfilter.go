@@ -136,6 +136,16 @@ func DirectLookup(ctx context.Context) bool {
 	return v
 }
 
+// WithoutDirectLookup returns ctx with any direct-lookup mark removed, for
+// work a direct lookup triggers on behalf of other titles (a detail page's
+// related rows list other titles, so browsing rules apply to them again).
+func WithoutDirectLookup(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, directLookupKey{}, false)
+}
+
 // DiscoveryRulesWaived reports that rules scoped to discovery do not apply
 // to ctx: an explicit search or a direct lookup.
 func DiscoveryRulesWaived(ctx context.Context) bool {

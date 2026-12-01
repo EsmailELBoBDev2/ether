@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,5 +82,49 @@ func TestDiscoveryScopedRuleKeepsDirectLookup(t *testing.T) {
 		if rec.Code != tc.want {
 			t.Errorf("metadata %s: %d, want %d", tc.key, rec.Code, tc.want)
 		}
+	}
+}
+
+// Related rows on a detail page list other titles, so the opened title's
+// direct lookup must not waive browsing rules for them: a discovery-hidden
+// title stays out of another title's Related row.
+func TestDiscoveryScopedRuleStaysHiddenInDetailRelated(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	obscure := core.LibraryExclusion{Name: "Obscure", MediaType: "movie", Match: "all", Scope: core.VisibilityDiscovery,
+		Rules: []core.CollectionRule{{Field: "language", Op: "is", Value: json.RawMessage(`"fr"`)}}}
+	c, err := catalog.New(db, nil, config.Catalog{}, nil,
+		catalog.WithNow(func() time.Time { return fixedNow }),
+		catalog.WithLibraryPolicies(catalog.LibraryPolicies{MovieRules: []core.LibraryExclusion{obscure}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, browseHidden := core.MovieKey(9201), core.MovieKey(9202)
+	titles := []core.Title{
+		{Key: listed, Type: core.TypeMovie, Title: "Harbour Lights", Language: "en", Released: fixedNow.Add(-24 * time.Hour)},
+		{Key: browseHidden, Type: core.TypeMovie, Title: "Les Phares", Language: "fr", Released: fixedNow.Add(-48 * time.Hour)},
+	}
+	for i, tt := range titles {
+		tt.IDs.TMDB = int64(9201 + i)
+		if err := c.UpsertTitle(ctx, tt, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	policy, err := safety.New(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.SetCatalogPolicy(c.VisibleForViewer, c.DiscoveryVisibleForViewer)
+	f := newFixture(func(d *testServerDeps) { d.Catalog = c })
+	defer f.srv.Close()
+	f.srv.setTestPolicy(policy)
+	f.srv.recommender().(*fakeRecommender).related = []core.Hub{{ID: "movie.similar", Title: "More Like This", Type: core.TypeMovie, Context: "hub.movie.similar", Items: titles}}
+
+	rec := f.get(t, "/library/metadata/"+listed.String()+"?includeRelated=1", "Accept", "application/json", "X-Plex-Token", ownerToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metadata: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), browseHidden.String()) {
+		t.Errorf("discovery-hidden title %s appears in Related of a detail page", browseHidden)
 	}
 }

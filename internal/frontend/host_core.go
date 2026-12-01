@@ -223,6 +223,11 @@ func WithDirectLookup(ctx context.Context) context.Context {
 	return core.WithDirectLookup(ctx)
 }
 
+// WithoutDirectLookup removes the direct-lookup mark (see core.WithoutDirectLookup).
+func WithoutDirectLookup(ctx context.Context) context.Context {
+	return core.WithoutDirectLookup(ctx)
+}
+
 // ErrBedtime carries the next playback admission time.
 type ErrBedtime = core.ErrBedtime
 

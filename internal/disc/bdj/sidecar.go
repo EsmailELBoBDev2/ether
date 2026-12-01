@@ -242,6 +242,7 @@ func (s *Sidecar) Start(ctx context.Context, d disc.Disc, feed stream.Feed) erro
 func (p *process) start(run launcher, stderr io.Writer, feed stream.Feed, temp string) error {
 	cmd := exec.CommandContext(p.ctx, run.path, run.args...)
 	cmd.Env = append([]string{}, run.env...)
+	cmd.Dir = run.dir
 	cmd.Stderr = stderr
 	cmd.WaitDelay = time.Second
 	stdin, err := cmd.StdinPipe()

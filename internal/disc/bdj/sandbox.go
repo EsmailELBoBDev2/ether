@@ -14,6 +14,7 @@ type launcher struct {
 	path string
 	args []string
 	env  []string
+	dir  string
 }
 
 func sandbox(bundle, mode, local, temp string) (launcher, error) {
@@ -47,7 +48,7 @@ func sandbox(bundle, mode, local, temp string) (launcher, error) {
 			args = append(args, "--ro-bind", local, destination)
 			local = "/disc"
 		}
-		return launcher{bwrap, append(args, "--", "/runtime/ether-bdj-sidecar", mode, local), nil}, nil
+		return launcher{path: bwrap, args: append(args, "--", "/runtime/ether-bdj-sidecar", mode, local)}, nil
 	case "darwin":
 		const sandboxExec = "/usr/bin/sandbox-exec"
 		if _, err := os.Stat(sandboxExec); err != nil {
@@ -59,6 +60,7 @@ func sandbox(bundle, mode, local, temp string) (launcher, error) {
 (allow process-exec (literal ` + strconv.Quote(host) + `))
 (allow sysctl-read)
 (allow mach-lookup (global-name "com.apple.system.logger"))
+(allow file-read-data file-read-metadata (literal "/"))
 (allow file-read* (subpath "/System/Library") (subpath "/usr/lib") (subpath "/private/var/db/dyld")
   (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom")
   (subpath ` + strconv.Quote(bundle) + `)
@@ -66,6 +68,16 @@ func sandbox(bundle, mode, local, temp string) (launcher, error) {
 (allow file-write* (subpath ` + strconv.Quote(temp) + `) (literal "/dev/null"))
 (allow file-map-executable (subpath ` + strconv.Quote(bundle) + `) (subpath "/System/Library") (subpath "/usr/lib"))
 `
+		parents := make(map[string]bool)
+		for _, path := range []string{bundle, temp, local} {
+			if path == "" {
+				continue
+			}
+			for path = filepath.Dir(path); path != "/" && !parents[path]; path = filepath.Dir(path) {
+				parents[path] = true
+				profile += "(allow file-read-metadata (literal " + strconv.Quote(path) + "))\n"
+			}
+		}
 		if local != "" {
 			profile += "(allow file-read* (subpath " + strconv.Quote(local) + "))\n"
 			if filepath.Base(local) == "BDMV" {
@@ -77,7 +89,7 @@ func sandbox(bundle, mode, local, temp string) (launcher, error) {
 		for key, value := range environment(bundle, temp) {
 			env = append(env, key+"="+value)
 		}
-		return launcher{sandboxExec, []string{"-p", profile, host, mode, local}, env}, nil
+		return launcher{path: sandboxExec, args: []string{"-p", profile, host, mode, local}, env: env, dir: temp}, nil
 	default:
 		return launcher{}, errors.New("BD-J sandbox unavailable on this OS")
 	}

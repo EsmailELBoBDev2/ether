@@ -47,10 +47,20 @@ a development dependency until the packaged application has a supported
 sandboxed helper.
 
 Linux arm64 needs a native OpenJDK 17 build, arm64 artifact/staging entries, and
-the same tests under Bubblewrap and seccomp on arm64. Windows needs a native
-host and relocated DLLs, an AppContainer with no network capability, and a Job
-Object with CPU, memory and process limits. Both targets currently fail at
-build or staging selection.
+the same tests under Bubblewrap and seccomp on arm64.
+
+Cross-build the Windows amd64 bundle on Linux x86_64 with GNU make, curl,
+tar, unzip, Python 3 and sha256sum. The recipe provisions its pinned
+compiler and JDKs in the build scratch directory and requires no root access.
+
+```sh
+tools/bdj-sidecar/build-windows.sh /path/to/archives
+```
+
+`ether-bdj-windows-amd64.tar.gz` contains the native host and its
+`libbluray-2.dll` next to one another. FreeType is linked into libbluray.
+The host uses binary stdio frames and loads the JVM from the bundled
+`jre/bin/server`. Its process limits are set by the Windows launcher.
 
 ## Source access and supervision
 

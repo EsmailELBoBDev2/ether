@@ -1,19 +1,48 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #include <libbluray/bluray.h>
 #include <libbluray/filesystem.h>
 #include <libbluray/keys.h>
 #include <libbluray/overlay.h>
 
 #include <errno.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/resource.h>
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#include <psapi.h>
+#include <wchar.h>
+static SRWLOCK output = SRWLOCK_INIT, request = SRWLOCK_INIT, input = SRWLOCK_INIT;
+static CONDITION_VARIABLE changed = CONDITION_VARIABLE_INIT;
+#define lock AcquireSRWLockExclusive
+#define unlock ReleaseSRWLockExclusive
+#define wake WakeConditionVariable
+static void wait_input(void)
+{
+    if (!SleepConditionVariableSRW(&changed, &input, INFINITE, 0)) _Exit(1);
+}
+#else
+#include <pthread.h>
+#include <sys/resource.h>
 #include <unistd.h>
+static pthread_mutex_t output = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t request = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t input = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+#define lock pthread_mutex_lock
+#define unlock pthread_mutex_unlock
+#define wake pthread_cond_signal
+static void wait_input(void) { pthread_cond_wait(&changed, &input); }
+#endif
 
 #ifdef __linux__
 #include <linux/audit.h>
@@ -26,14 +55,10 @@
 #endif
 
 enum { START=1, KEY, POINTER, STOP, PING, BLOCK_REPLY, CLOCK, RATE,
-       READY=0x81, PONG, NAV, OVERLAY, ERROR, BLOCK, STATS, VFS_OPEN, VFS_READ, VFS_CLOSE, VFS_DIR };
+       READY=0x81, PONG, NAV, OVERLAY, ERROR_FRAME, BLOCK, STATS, VFS_OPEN, VFS_READ, VFS_CLOSE, VFS_DIR };
 enum { SECTOR=2048, MAX_BLOCKS=256, COMMAND_CAPACITY=32, MAX_WIDTH=1920, MAX_HEIGHT=1080 };
 
 static FILE *wire;
-static pthread_mutex_t output = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t request = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t input = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static struct command { unsigned type; size_t len; uint8_t data[8]; } commands[COMMAND_CAPACITY];
 static size_t head, count;
 static uint8_t blocks[SECTOR * MAX_BLOCKS];
@@ -63,14 +88,14 @@ static void begin(unsigned type, uint32_t len)
     uint8_t header[5];
     put32(header, len+1);
     header[4] = type;
-    pthread_mutex_lock(&output);
+    lock(&output);
     write_wire(header, sizeof(header));
 }
 
 static void finish(void)
 {
     if (fflush(wire)) _Exit(1);
-    pthread_mutex_unlock(&output);
+    unlock(&output);
 }
 
 static void send_frame(unsigned type, const void *buf, size_t len)
@@ -82,11 +107,15 @@ static void send_frame(unsigned type, const void *buf, size_t len)
 
 static void fail(const char *message)
 {
-    send_frame(ERROR, message, strlen(message));
+    send_frame(ERROR_FRAME, message, strlen(message));
     _Exit(1);
 }
 
+#ifdef _WIN32
+static unsigned __stdcall read_input(void *unused)
+#else
 static void *read_input(void *unused)
+#endif
 {
     (void)unused;
     for (;;) {
@@ -95,7 +124,7 @@ static void *read_input(void *unused)
         const uint32_t length = get32(hdr);
         if (!length) _Exit(1);
         const size_t len = length-1;
-        pthread_mutex_lock(&input);
+        lock(&input);
         if (hdr[4] == BLOCK_REPLY) {
             if (!block_pending || len > sizeof(blocks) ||
                 fread(blocks, 1, len, stdin) != len) _Exit(1);
@@ -109,28 +138,28 @@ static void *read_input(void *unused)
             if (fread(cmd->data, 1, len, stdin) != len) _Exit(1);
             count++;
         }
-        pthread_cond_signal(&changed);
-        pthread_mutex_unlock(&input);
+        wake(&changed);
+        unlock(&input);
     }
 }
 
 static int exchange(unsigned type, const void *query, size_t len, void *reply, size_t capacity)
 {
-    pthread_mutex_lock(&request);
-    pthread_mutex_lock(&input);
+    lock(&request);
+    lock(&input);
     block_pending = 1;
-    pthread_mutex_unlock(&input);
+    unlock(&input);
     send_frame(type, query, len);
-    pthread_mutex_lock(&input);
-    while (block_pending) pthread_cond_wait(&changed, &input);
+    lock(&input);
+    while (block_pending) wait_input();
     int result = block_result;
     if ((size_t)result > capacity) {
         result = -1;
     } else if (result) {
         memcpy(reply, blocks, result);
     }
-    pthread_mutex_unlock(&input);
-    pthread_mutex_unlock(&request);
+    unlock(&input);
+    unlock(&request);
     return result;
 }
 
@@ -292,11 +321,16 @@ static void overlay(void *unused, const BD_ARGB_OVERLAY *ev)
 
 static uint64_t monotonic90k(void)
 {
+#ifdef _WIN32
+    return GetTickCount64()*90;
+#else
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (uint64_t)now.tv_sec*90000 + now.tv_nsec*9/100000;
+#endif
 }
 
+#ifndef _WIN32
 static void limit(int resource, rlim_t ceiling)
 {
     struct rlimit lim;
@@ -305,6 +339,8 @@ static void limit(int resource, rlim_t ceiling)
     if (lim.rlim_cur > lim.rlim_max) lim.rlim_cur = lim.rlim_max;
     if (setrlimit(resource, &lim)) _Exit(1);
 }
+
+#endif
 
 #ifdef __linux__
 static void restrict_syscalls(void)
@@ -355,20 +391,42 @@ static void restrict_syscalls(void)
 static struct command next_command(int wait)
 {
     struct command cmd = {0};
-    pthread_mutex_lock(&input);
-    while (wait && !count) pthread_cond_wait(&changed, &input);
+    lock(&input);
+    while (wait && !count) wait_input();
     if (count) {
         cmd = commands[head];
         head = (head+1)%COMMAND_CAPACITY;
         count--;
     }
-    pthread_mutex_unlock(&input);
+    unlock(&input);
     return cmd;
 }
 
+#ifdef _WIN32
+int wmain(int argc, wchar_t **wide)
+{
+    if (argc == 2 && !wcscmp(wide[1], L"--probe")) return 0;
+    if (argc != 3) return 2;
+    const wchar_t *java_home = _wgetenv(L"JAVA_HOME");
+    wchar_t java_bin[32768];
+    if (!java_home ||
+        swprintf(java_bin, sizeof(java_bin) / sizeof(java_bin[0]), L"%ls\\bin", java_home) < 0 ||
+        !SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+                                  LOAD_LIBRARY_SEARCH_SYSTEM32 |
+                                  LOAD_LIBRARY_SEARCH_USER_DIRS) ||
+        !AddDllDirectory(java_bin)) return 1;
+    char *argv[3] = {0};
+    for (int i = 1; i < argc; i++) {
+        int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide[i], -1, NULL, 0, NULL, NULL);
+        if (!size || !(argv[i] = malloc(size)) ||
+            !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide[i], -1, argv[i], size, NULL, NULL)) return 1;
+    }
+#else
 int main(int argc, char **argv)
 {
+#endif
     if (argc != 3 || (strcmp(argv[1], "path") && strcmp(argv[1], "blocks") && strcmp(argv[1], "vfs"))) return 2;
+#ifndef _WIN32
     limit(RLIMIT_CORE, 0);
     limit(RLIMIT_CPU, 120);
     limit(RLIMIT_FSIZE, 32*1024*1024);
@@ -377,12 +435,24 @@ int main(int argc, char **argv)
     limit(RLIMIT_AS, (rlim_t)3*1024*1024*1024);
     restrict_syscalls();
 #endif
+#endif
 
     /* Xlets and the library may write diagnostics to either standard stream. */
+#ifdef _WIN32
+    const int fd = _dup(_fileno(stdout));
+    if (fd < 0 || _setmode(fd, _O_BINARY) < 0 || _setmode(_fileno(stdin), _O_BINARY) < 0 ||
+        _dup2(_fileno(stderr), _fileno(stdout)) < 0 ||
+        !SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE)) ||
+        !(wire = _fdopen(fd, "wb"))) return 1;
+    uintptr_t reader = _beginthreadex(NULL, 0, read_input, NULL, 0, NULL);
+    if (!reader) return 1;
+    CloseHandle((HANDLE)reader);
+#else
     const int fd = dup(STDOUT_FILENO);
     if (fd < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0 || !(wire = fdopen(fd, "wb"))) return 1;
     pthread_t reader;
     if (pthread_create(&reader, NULL, read_input, NULL)) return 1;
+#endif
 
     const struct command initial = next_command(1);
     if (initial.type != START || (initial.len != 4 && initial.len != 7)) fail("expected a start command");
@@ -523,9 +593,21 @@ int main(int argc, char **argv)
             }
         } while (bd_get_event(bd, &ev));
         if (read_error) fail("libbluray read failed");
+#ifdef _WIN32
+        Sleep(10);
+#else
         const struct timespec interval = {0, 10000000};
         nanosleep(&interval, NULL);
+#endif
     }
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS memory;
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory))) {
+        uint8_t peak[8];
+        put64(peak, memory.PeakWorkingSetSize);
+        send_frame(STATS, peak, sizeof(peak));
+    }
+#else
     struct rusage usage;
     if (!getrusage(RUSAGE_SELF, &usage)) {
         uint8_t peak[8];
@@ -536,6 +618,7 @@ int main(int argc, char **argv)
         put64(peak, rss);
         send_frame(STATS, peak, sizeof(peak));
     }
+#endif
     bd_close(bd);
     return 0;
 }

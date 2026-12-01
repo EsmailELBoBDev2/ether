@@ -404,18 +404,9 @@ func slotLabel(v versionSlot) string {
 	}
 }
 
-// slotAuto is shared by menu labels and admission. Precedence in the Auto
+// slotAutoWithSource is shared by menu labels and admission. Precedence in the Auto
 // slot: viewer remembered choice (title, then show profile), then owner pin,
 // then previously played release, then owner quality rules.
-func (s *Service) slotAuto(req core.ResolveRequest, ranked []candidate) core.Release {
-	autoReq := req
-	autoReq.Prefer = ""
-	titleVC := s.viewerTitleChoiceForResolve(autoReq, nil)
-	showVC := s.viewerShowChoiceForResolve(autoReq)
-	auto, _ := s.slotAutoWithSource(autoReq, ranked, ranked, titleVC, showVC)
-	return auto
-}
-
 func (s *Service) slotAutoWithSource(req core.ResolveRequest, strict, pool []candidate, titleVC, showVC *ViewerChoice) (core.Release, bool) {
 	if titleVC != nil {
 		for _, c := range pool {

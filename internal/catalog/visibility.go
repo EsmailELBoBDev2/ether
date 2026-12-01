@@ -400,10 +400,6 @@ func (c *Catalog) compileLibraryRules(rules []core.LibraryExclusion, fallback st
 	return c.compileLibraryRulesModeForViewer(rules, fallback, false, 0)
 }
 
-func (c *Catalog) compileLibraryRulesMode(rules []core.LibraryExclusion, fallback string, membershipOnly bool) (*libraryfilter.Filter, error) {
-	return c.compileLibraryRulesModeForViewer(rules, fallback, membershipOnly, 0)
-}
-
 func (c *Catalog) compileLibraryRulesModeForViewer(rules []core.LibraryExclusion, fallback string, membershipOnly bool, viewerID int64) (*libraryfilter.Filter, error) {
 	f, err := libraryfilter.CompilePolicy(rules, fallback)
 	if err != nil {
@@ -418,10 +414,6 @@ func (c *Catalog) compileLibraryRulesModeForViewer(rules []core.LibraryExclusion
 
 func (c *Catalog) bindLibraryRules(f *libraryfilter.Filter) (*libraryfilter.Filter, error) {
 	return c.bindLibraryRulesModeForViewer(f, false, 0)
-}
-
-func (c *Catalog) bindLibraryRulesMode(f *libraryfilter.Filter, membershipOnly bool) (*libraryfilter.Filter, error) {
-	return c.bindLibraryRulesModeForViewer(f, membershipOnly, 0)
 }
 
 func (c *Catalog) bindLibraryRulesModeForViewer(f *libraryfilter.Filter, membershipOnly bool, viewerID int64) (*libraryfilter.Filter, error) {

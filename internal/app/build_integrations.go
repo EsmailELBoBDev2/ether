@@ -176,14 +176,10 @@ func (a *App) consoleListenerStatus() admin.ConsoleListenerStatus {
 	}
 }
 
-// browserRootRedirect sends a person who types the server's address into a
+// browserRootRedirectWhen sends a person who types the server's address into a
 // browser to the console instead of Plex's 401. Only a bare GET or HEAD of
 // "/" that asks for HTML and carries nothing of Plex's (no X-Plex-* header,
 // no query) is redirected; every client request reaches Plex unchanged.
-func browserRootRedirect(next http.Handler) http.Handler {
-	return browserRootRedirectWhen(nil, next)
-}
-
 func browserRootRedirectWhen(allow func() bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (allow == nil || allow()) && isBrowserRootRequest(r) {

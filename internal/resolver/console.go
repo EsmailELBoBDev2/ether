@@ -796,15 +796,8 @@ type HealthResult struct {
 	Blocked bool `json:"blocked,omitempty"`
 }
 
-// lastHealth reports what is known about a release's health without
+// lastHealthRelease reports what is known about a release's health without
 // checking it.
-func (s *Service) lastHealth(ctx context.Context, id string) (HealthResult, bool) {
-	if rel, ok := s.LookupRelease(id); ok {
-		return s.lastHealthRelease(ctx, rel)
-	}
-	return s.lastHealthRelease(ctx, core.Release{ID: id})
-}
-
 func (s *Service) lastHealthRelease(ctx context.Context, rel core.Release) (HealthResult, bool) {
 	id := rel.ID
 	s.con.mu.Lock()

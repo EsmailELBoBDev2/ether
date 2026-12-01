@@ -859,12 +859,8 @@ func portalPublicAddress(ctx context.Context, connections []remote.Connection) (
 	return "", errors.New("public address unavailable")
 }
 
-// secureOrigins reads the same published snapshot as Plex resources. It does
+// secureOriginsFor reads the same published snapshot as Plex resources. It does
 // no reachability probes and never upgrades an untrusted request hostname.
-func (r *frontendRuntime) secureOrigins(ctx context.Context, req *http.Request) []string {
-	return r.secureOriginsFor(ctx, "", req)
-}
-
 func (r *frontendRuntime) secureOriginsFor(ctx context.Context, id frontend.Protocol, req *http.Request) []string {
 	if r.app == nil {
 		return nil

@@ -2970,22 +2970,6 @@ func (s *Server) sessionTranscodeMedia(t *frontend.Title, te *transcodeEntry, vi
 	return s.decisionMedia(t, ps, dec, p, viewer.User), true
 }
 
-func transcodeSessionModel(te *transcodeEntry) model.TranscodeSess {
-	live := liveTranscodeState{info: te.info, decision: te.decision, protocol: "hls"}
-	if te.started {
-		switch cmp.Or(te.opts.Protocol, te.requested.protocol) {
-		case frontend.ProtocolDASH:
-			live.protocol = frontend.ProtocolDASH
-		case frontend.ProtocolHTTP:
-			live.protocol = frontend.ProtocolHTTP
-		default:
-			live.protocol = frontend.ProtocolHLS
-		}
-		live.container = te.decision.Container
-	}
-	return buildTranscodeSessionModel(te, live)
-}
-
 func buildTranscodeSessionModel(te *transcodeEntry, live liveTranscodeState) model.TranscodeSess {
 	dec := live.decision
 	info := live.info

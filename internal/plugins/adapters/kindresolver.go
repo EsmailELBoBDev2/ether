@@ -1546,10 +1546,6 @@ func (r *KindResolver) KindParts(ctx context.Context, viewer *core.Viewer, key c
 	return out, nil
 }
 
-func (r *KindResolver) openPlayableItemMedia(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, item core.KindItem, accept []string) (*frontend.KindMedia, error) {
-	return r.openPlayableItemMediaExcluding(ctx, rec, lib, item, accept, nil)
-}
-
 func (r *KindResolver) openPlayableItemMediaExcluding(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, item core.KindItem, accept, exclude []string) (*frontend.KindMedia, error) {
 	bs, dur, rel, err := r.openPlayableItemByteSourceExcluding(ctx, rec, lib, item, accept, exclude)
 	if err != nil {

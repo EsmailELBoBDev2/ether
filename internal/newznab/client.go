@@ -438,10 +438,6 @@ func zileanTorznabBase(base string) string {
 	}
 }
 
-func (c *Client) apiURL(params url.Values) (string, error) {
-	return c.apiURLFor(params, c.clientIdentity())
-}
-
 // explicitEndpoint reports whether the owner's URL already names the API
 // endpoint: it ends in /api, or in /newznab (an /api/newznab/ endpoint, entered
 // the way Radarr's API Path field takes it).
@@ -450,13 +446,9 @@ func explicitEndpoint(path string) bool {
 	return strings.HasSuffix(lower, "/api") || strings.HasSuffix(lower, "/newznab")
 }
 
-// endpointPath turns the owner's URL path into the API endpoint: unchanged
+// endpointPathFor turns the owner's URL path into the API endpoint: unchanged
 // when it already names one, otherwise /api, or /api/newznab once that is
 // what this indexer answered on.
-func (c *Client) endpointPath(path string) string {
-	return endpointPathFor(path, c.newznabPath.Load())
-}
-
 func endpointPathFor(path string, useNewznab bool) string {
 	if explicitEndpoint(path) {
 		return path

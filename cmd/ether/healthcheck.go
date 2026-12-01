@@ -25,9 +25,6 @@ const defaultHealthcheckTimeout = 3 * time.Second
 // runHealthcheck probes the local Ether server's public /ether/api/health
 // endpoint and returns 0 when healthy (with no output), 1 otherwise.
 func runHealthcheck(args []string, defaultDataDir string, stdout, stderr io.Writer) int {
-	if stdout == nil {
-		stdout = io.Discard
-	}
 	if stderr == nil {
 		stderr = io.Discard
 	}
@@ -70,14 +67,6 @@ func runHealthcheck(args []string, defaultDataDir string, stdout, stderr io.Writ
 	}
 	fmt.Fprintln(stderr, "ether healthcheck:", lastErr)
 	return 1
-}
-
-func healthcheckBaseURL(dataDir string, getenv func(string) string) (string, error) {
-	urls, err := healthcheckBaseURLs(dataDir, getenv)
-	if err != nil {
-		return "", err
-	}
-	return urls[0], nil
 }
 
 func healthcheckBaseURLs(dataDir string, getenv func(string) string) ([]string, error) {

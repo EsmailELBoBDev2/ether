@@ -1082,10 +1082,6 @@ func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib 
 		ctx = core.WithCatalogViewer(ctx, v)
 	}
 	if query := strings.TrimSpace(q.Filter.Query); query != "" {
-		limit := q.Limit
-		if limit <= 0 {
-			limit = 200
-		}
 		// One fixed candidate window for every page: a window that grew with
 		// the offset ranked a different set per page, so pages repeated and
 		// skipped titles. Searches deeper than the window end with it.

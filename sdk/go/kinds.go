@@ -324,19 +324,7 @@ func (s IndexerSearchStatus) MarshalJSON() ([]byte, error) {
 		LastMS    *int64 `json:"lastMs,omitempty"`
 		LastError string `json:"lastError,omitempty"`
 	}
-	return json.Marshal(searchStatus{
-		IndexerID: s.IndexerID,
-		Indexer:   s.Indexer,
-		Status:    s.Status,
-		Results:   s.Results,
-		MS:        s.MS,
-		Reason:    s.Reason,
-		Error:     s.Error,
-		Kind:      s.Kind,
-		MedianMS:  s.MedianMS,
-		LastMS:    s.LastMS,
-		LastError: s.LastError,
-	})
+	return json.Marshal(searchStatus(s))
 }
 
 // SourceResolveResult is the full response envelope from sources.resolve (#733).

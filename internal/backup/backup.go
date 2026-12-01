@@ -406,11 +406,6 @@ func (s *Service) Create(ctx context.Context) (Snapshot, error) {
 	return snap, nil
 }
 
-func (s *Service) create(ctx context.Context, withMedia bool) (Snapshot, error) {
-	snap, _, _, err := s.createDetailed(ctx, withMedia)
-	return snap, err
-}
-
 func (s *Service) createDetailed(ctx context.Context, withMedia bool) (Snapshot, string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

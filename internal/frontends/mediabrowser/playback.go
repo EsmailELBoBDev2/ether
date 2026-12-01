@@ -1606,10 +1606,6 @@ func (i *instance) playbackInfoError(w http.ResponseWriter, v *frontend.Viewer, 
 	jsonReply(w, body)
 }
 
-func (i *instance) writeNoCompatibleStream(w http.ResponseWriter) {
-	jsonReply(w, map[string]any{"MediaSources": []any{}, "PlaySessionId": "", "ErrorCode": "NoCompatibleStream"})
-}
-
 func directFilePath(path string) bool {
 	return strings.HasPrefix(path, "/sessions/media/") && strings.HasSuffix(path, "/file") && !strings.ContainsAny(path, "\r\n?#")
 }

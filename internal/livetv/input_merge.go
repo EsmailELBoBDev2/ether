@@ -466,12 +466,6 @@ func syncMergedDonorInput(donor Channel, donorSrc StreamSource, prev map[string]
 	}
 }
 
-func sameChannelJSON(a, b Channel) bool {
-	ja, err1 := json.Marshal(a)
-	jb, err2 := json.Marshal(b)
-	return err1 == nil && err2 == nil && bytes.Equal(ja, jb)
-}
-
 func needsMergeReconcile(cs []Channel) bool {
 	for i := range cs {
 		if hasInputMergeRules(cs[i]) || cs[i].MergedInto != "" || hasMergedStreamSources(cs[i]) {

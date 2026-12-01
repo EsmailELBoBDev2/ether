@@ -226,11 +226,6 @@ func (a *App) onairBindings(ctx context.Context, channel, viewer string, at time
 
 var _ core.ChannelGraphics = (*onair.Service)(nil)
 
-func (a *App) onairArtwork(ctx context.Context, ref string) ([]byte, error) {
-	b, _, err := a.onairArtworkBytes(ctx, ref)
-	return b, err
-}
-
 // onairArtworkBytes loads an On Air artwork reference: a TMDB image path, a
 // console proxy URL wrapping one, or a title's poster/backdrop by key, which
 // resolves Plex-sourced art through the verified Plex metadata cache the Plex

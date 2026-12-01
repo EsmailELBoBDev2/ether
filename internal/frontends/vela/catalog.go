@@ -443,13 +443,6 @@ func hasPortrait(images []frontend.GrantedImage) bool {
 // Episode cards keep their still (or landscape fallback) first, followed by
 // an available portrait. Selection happens after batch signing, so every URL
 // retains its item scope.
-func titleArtwork(key frontend.RatingKey, images []frontend.GrantedImage) []frontend.GrantedImage {
-	if key.Kind() != frontend.KindEpisode {
-		return images
-	}
-	return selectEpisodeArtwork(images)
-}
-
 func titleCardArtwork(title frontend.Title, images []frontend.GrantedImage) []frontend.GrantedImage {
 	if title.LandscapeCard {
 		return selectLandscapeCardArtwork(images)

@@ -418,10 +418,6 @@ func (c *KindCatalog) purgeBlobNamespace(libKey string) {
 	c.blobs.Namespace(libKey, blobcache.Quota{}).Purge()
 }
 
-func (c *KindCatalog) resolvePluginText(ctx context.Context, pluginID, val string) string {
-	return c.resolvePluginTextFallback(ctx, pluginID, val, "")
-}
-
 func (c *KindCatalog) resolvePluginTextFallback(ctx context.Context, pluginID, val, fallback string) string {
 	var resolve func(string) (string, bool)
 	if c != nil && c.mgr != nil {

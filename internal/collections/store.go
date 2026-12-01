@@ -731,8 +731,6 @@ func specFromFilter(c core.Collection) core.CollectionSpec {
 		sp.Sort = "popularity"
 		sp.SortDesc = true
 	}
-	if c.OwnerUserID != 0 {
-	}
 	add := func(field, op string, v any) {
 		b, _ := json.Marshal(v)
 		sp.Rules = append(sp.Rules, core.CollectionRule{Field: field, Op: op, Value: b})

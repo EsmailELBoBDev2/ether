@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -36,6 +37,13 @@ type discOpenKey struct{}
 type discSelectionKey struct{}
 type discAudioOnlyKey struct{}
 type discInfoObserverKey struct{}
+
+type discOpenAttempt struct {
+	capture  func(*core.PlaySession) error
+	excluded []string
+	release  string
+	expected string
+}
 
 var errDiscSourceCaptured = errors.New("disc source captured")
 
@@ -95,21 +103,21 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 	var media core.DiscMedia
 	var format disc.DiscFormat
 	var discReleaseID string
+	var attempt *discOpenAttempt
+	var operationCtx context.Context
 	capture := func(ps *core.PlaySession) error {
 		src, ok := ps.Source.(core.DiscMediaSource)
 		if !ok {
 			return disc.ErrUnsupported
 		}
 		var err error
-		media, err = src.OpenDisc(ctx, lifetime)
+		media, err = src.OpenDisc(operationCtx, lifetime)
 		if err != nil {
 			return err
 		}
 		if m, ok := ps.Source.(interface{ DiscMenus() iso.Menus }); ok {
 			format = m.DiscMenus().Engine(start)
 		}
-		discReleaseID = ps.SourceReleaseID()
-		b.rememberDiscTitle(req.Viewer.ID, req.Item, ps.Source, discReleaseID)
 		if format == disc.BDJ && b.videoOff(req.Caps) {
 			_ = media.Close()
 			return frontend.ErrVideoTranscodingDisabled
@@ -118,12 +126,47 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 			_ = media.Close()
 			return disc.ErrUnsupported
 		}
+		if attempt != nil && attempt.expected != "" && !discFormatMatchesOffer(format, attempt.expected) {
+			_ = media.Close()
+			return fmt.Errorf("disc format %s does not match selected %s offer: %w", format, attempt.expected, disc.ErrUnsupported)
+		}
+		discReleaseID = ps.SourceReleaseID()
+		b.rememberDiscTitle(req.Viewer.ID, req.Item, ps.Source, discReleaseID)
 
 		return errDiscSourceCaptured
 	}
-	_, err := b.plan(context.WithValue(core.WithExplicitPlay(core.WithDiscNavigation(ctx)), discOpenKey{}, capture), req, false)
-	if !errors.Is(err, errDiscSourceCaptured) {
-		return frontend.DiscSource{}, err
+	attempt = &discOpenAttempt{capture: capture}
+	openCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	operationCtx = openCtx
+	explicitDisc := req.Version != "" || req.ResolvedRelease != ""
+	var lastErr error
+	attempted := 0
+	for tries := 0; tries < 3; tries++ {
+		media, format, discReleaseID = nil, "", ""
+		attempt.release, attempt.expected = "", ""
+		_, err := b.plan(context.WithValue(core.WithExplicitPlay(core.WithDiscNavigation(openCtx)), discOpenKey{}, attempt), req, false)
+		attempted = tries + 1
+		if errors.Is(err, errDiscSourceCaptured) {
+			lastErr = nil
+			break
+		}
+		lastErr = err
+		if explicitDisc || attempt.release == "" || openCtx.Err() != nil {
+			break
+		}
+		attempt.excluded = append(attempt.excluded, attempt.release)
+		// An opaque version handle is authoritative for the first attempt only.
+		// Once that concrete disc fails, continue with the next ranked authored
+		// disc instead of resolving the same handle again or falling back to video.
+		req.Version, req.ResolvedRelease = "", ""
+		req.Intent.ExactVersion = false
+	}
+	if lastErr != nil {
+		if openCtx.Err() != nil && !errors.Is(lastErr, context.Canceled) && !errors.Is(lastErr, context.DeadlineExceeded) {
+			lastErr = errors.Join(lastErr, openCtx.Err())
+		}
+		return frontend.DiscSource{}, fmt.Errorf("no disc candidate opened after %d attempt(s): %w", attempted, lastErr)
 	}
 	var probedMu sync.Mutex
 	probedInfo := make(map[discTargetKey]core.MediaInfo)
@@ -211,6 +254,17 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 			return b.Plan(context.WithValue(planCtx, discSelectionKey{}, selection), selected)
 		},
 	}, nil
+}
+
+func discFormatMatchesOffer(actual disc.DiscFormat, offered string) bool {
+	switch offered {
+	case "dvd":
+		return actual == disc.DVD
+	case "bluray":
+		return actual == disc.HDMV || actual == disc.BDJ
+	default:
+		return false
+	}
 }
 
 func audioOnlyMediaInfo(info core.MediaInfo) core.MediaInfo {

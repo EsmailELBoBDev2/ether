@@ -38,11 +38,15 @@ func TestDiscVariantsReturnsBeforeSlowIndexer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	req := core.ResolveRequest{Title: title, Client: appleTVCaps()}
+	started := time.Now()
 	got, err := svc.DiscVariants(ctx, req, disc.ID, nil)
 	if err != nil || !slices.ContainsFunc(got, func(v core.ReleaseVariant) bool {
 		return v.DiscFormat == "bluray" && v.Release.ID == disc.ID
 	}) {
 		t.Fatalf("eligible disc did not return while slow indexer was blocked: %v, %v", got, err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("progressive disc discovery took %v", elapsed)
 	}
 	if _, cached := svc.peekSearchCache(searchCacheKey(svc.searchRequest(ctx, title))); cached {
 		t.Fatal("partial discovery was cached as a full response")
@@ -54,7 +58,7 @@ func TestDiscVariantsReturnsBeforeSlowIndexer(t *testing.T) {
 	}
 }
 
-func TestDiscVariantsKeepsFirstEligibleArrivalAheadOfQualityRanking(t *testing.T) {
+func TestDiscVariantsUsesNormalRankingNotDiscoveryOrder(t *testing.T) {
 	dvd := withParsed(core.Release{
 		ID: "dvd", Indexer: "gated-stream", Name: "The.Signal.1999.WIDESCREEN.NTSC.USA.DVD9-FIRST",
 		Size: 7 << 30, PubDate: time.Now().Add(-time.Hour), NZBURL: "https://example.invalid/dvd",
@@ -68,7 +72,7 @@ func TestDiscVariantsKeepsFirstEligibleArrivalAheadOfQualityRanking(t *testing.T
 		in   []core.Release
 		want string
 	}{
-		{name: "dvd arrives first", in: []core.Release{dvd, bluray}, want: dvd.ID},
+		{name: "dvd arrives first", in: []core.Release{dvd, bluray}, want: bluray.ID},
 		{name: "bluray arrives first", in: []core.Release{bluray, dvd}, want: bluray.ID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,7 +83,8 @@ func TestDiscVariantsKeepsFirstEligibleArrivalAheadOfQualityRanking(t *testing.T
 			started := time.Now()
 			got, err := svc.DiscVariants(t.Context(), core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()}, "", nil)
 			elapsed := time.Since(started)
-			if err != nil || len(got) == 0 || got[0].DiscFormat == "" || got[0].Release.ID != tc.want {
+			first := firstDiscVariant(got)
+			if err != nil || first == nil || first.Release.ID != tc.want {
 				t.Fatalf("DiscVariants first = %+v, err=%v; want %s", got, err, tc.want)
 			}
 			if elapsed > 2*time.Second {
@@ -88,6 +93,43 @@ func TestDiscVariantsKeepsFirstEligibleArrivalAheadOfQualityRanking(t *testing.T
 			t.Logf("progressive first eligible offer in %v", elapsed)
 		})
 	}
+}
+
+func TestDiscVariantsRanksViewerLanguage(t *testing.T) {
+	german := withParsed(core.Release{ID: "german", Indexer: "gated-stream", Name: "The.Signal.1999.GERMAN.1080p.COMPLETE.BLURAY-GER", Size: 25 << 30})
+	english := withParsed(core.Release{ID: "english", Indexer: "gated-stream", Name: "The.Signal.1999.ENGLISH.1080p.COMPLETE.BLURAY-ENG", Size: 25 << 30})
+	idx := &gatedStreamIndexer{batch1: []core.Release{german, english}, batch1Sent: make(chan struct{}), releaseSlow: make(chan struct{})}
+	svc := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+	defer svc.Close()
+	defer close(idx.releaseSlow)
+	got, err := svc.DiscVariants(t.Context(), core.ResolveRequest{
+		Title: matrixTitle(), User: &core.Viewer{ID: 7, AudioLanguages: []string{"en"}}, Client: appleTVCaps(),
+	}, "", nil)
+	if first := firstDiscVariant(got); err != nil || first == nil || first.Release.ID != english.ID {
+		t.Fatalf("English viewer disc order = %+v, err=%v; want English first", got, err)
+	}
+}
+
+func TestDiscVariantsRanks3DBelow2D(t *testing.T) {
+	threeD := withParsed(core.Release{ID: "3d", Indexer: "gated-stream", Name: "The.Signal.1999.1080p.COMPLETE.BLURAY.3D-THREED", Size: 25 << 30})
+	twoD := withParsed(core.Release{ID: "2d", Indexer: "gated-stream", Name: "The.Signal.1999.1080p.COMPLETE.BLURAY-TWOD", Size: 25 << 30})
+	idx := &gatedStreamIndexer{batch1: []core.Release{threeD, twoD}, batch1Sent: make(chan struct{}), releaseSlow: make(chan struct{})}
+	svc := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+	defer svc.Close()
+	defer close(idx.releaseSlow)
+	got, err := svc.DiscVariants(t.Context(), core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()}, "", nil)
+	if first := firstDiscVariant(got); err != nil || first == nil || first.Release.ID != twoD.ID {
+		t.Fatalf("2D/3D disc order = %+v, err=%v; want 2D first", got, err)
+	}
+}
+
+func firstDiscVariant(vs []core.ReleaseVariant) *core.ReleaseVariant {
+	for i := range vs {
+		if vs[i].DiscFormat != "" {
+			return &vs[i]
+		}
+	}
+	return nil
 }
 
 func TestLocalVersionSlotsMergeDiscOfferFromLiveDiscovery(t *testing.T) {

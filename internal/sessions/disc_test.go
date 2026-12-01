@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/iso"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -217,7 +219,7 @@ func (p *staleThenDiscPlayback) PrepareSurface(_ context.Context, _ *core.User, 
 		return nil, errors.New("ordinary video fallback attempted")
 	}
 	if release == "stale-disc" {
-		return nil, core.ErrSourceChanged
+		return nil, errors.New("candidate open failed")
 	}
 	if release == "next-disc" {
 		return p.good, nil
@@ -225,7 +227,7 @@ func (p *staleThenDiscPlayback) PrepareSurface(_ context.Context, _ *core.User, 
 	return nil, core.ErrNotFound
 }
 
-func TestOpenDiscRetriesNextDiscWhenSourceRevisionChanges(t *testing.T) {
+func TestOpenDiscRetriesNextDiscAfterGenericOpenFailure(t *testing.T) {
 	active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
 	item := core.MovieKey(1)
 	good := &core.PlaySession{
@@ -274,6 +276,98 @@ func TestOpenDiscRetriesNextDiscWhenSourceRevisionChanges(t *testing.T) {
 	}
 	if !slices.Equal(retryExclude, []string{"stale-disc"}) {
 		t.Fatalf("retry exclusions = %v", retryExclude)
+	}
+}
+
+type formatMismatchDiscPlayback struct {
+	*fakePlayback
+	calls    []string
+	wrongDVD *core.PlaySession
+	fallback *core.PlaySession
+}
+
+func (p *formatMismatchDiscPlayback) PrepareSurface(_ context.Context, _ *core.User, _ core.RatingKey, _ core.ClientCaps, release string, exact bool) (*core.PlaySession, error) {
+	p.calls = append(p.calls, release)
+	if !exact {
+		return nil, errors.New("ordinary video fallback attempted")
+	}
+	switch release {
+	case "explicit-bluray":
+		return p.wrongDVD, nil
+	case "fallback-bluray":
+		return p.fallback, nil
+	default:
+		return nil, core.ErrNotFound
+	}
+}
+
+func TestOpenDiscExplicitHandleRejectsFormatMismatchWithoutFallback(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
+	item := core.MovieKey(1)
+	wrong := &core.PlaySession{
+		ID: "wrong-format", Key: item,
+		Source: fakeDiscMediaSource{
+			menus: iso.Menus{Format: "dvd", FirstPlay: disc.DVD, TopMenu: disc.DVD}, media: fakeDiscMedia{},
+		},
+		Resolution: &core.Resolution{Release: core.Release{ID: "explicit-bluray"}},
+	}
+	fallback := &core.PlaySession{
+		ID: "fallback", Key: item,
+		Source: fakeDiscMediaSource{
+			menus: iso.Menus{Format: "bluray", FirstPlay: disc.HDMV, TopMenu: disc.HDMV}, media: fakeDiscMedia{},
+		},
+		Resolution: &core.Resolution{Release: core.Release{ID: "fallback-bluray"}},
+	}
+	playback := &formatMismatchDiscPlayback{
+		fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4}, wrongDVD: wrong, fallback: fallback,
+	}
+	variants := []core.ReleaseVariant{
+		{ID: "explicit-bluray", Release: core.Release{ID: "explicit-bluray"}, DiscFormat: "bluray"},
+		{ID: "fallback-bluray", Release: core.Release{ID: "fallback-bluray"}, DiscFormat: "bluray"},
+	}
+	broker, err := NewBroker(BrokerDeps{
+		SurfacePolicy: testSessionPolicy, DB: db, Events: NewEventBus(nil, active), Playback: playback,
+		Transcoder: fakeBrokerTranscoder{}, Progress: &fakeProgress{}, ActiveViewer: active,
+		CanPlay: func(*core.Viewer, bool, time.Time) bool { return true }, BitrateLimit: func(*core.Viewer) int { return 0 },
+		OnTimeline: func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {},
+		Lookup: func(_ context.Context, _ *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
+			return &core.Title{Key: key, Type: core.TypeMovie}, nil
+		},
+		Variants: func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error) {
+			return variants, nil
+		},
+		DiscVariants: func(_ context.Context, _ *core.Viewer, _ *core.Title, _ core.ClientCaps, exact string, _ []string) ([]core.ReleaseVariant, error) {
+			if exact == "explicit-bluray" {
+				return variants[:1], nil
+			}
+			return variants, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { broker.Close(context.Background()) })
+	handles, err := NewVersionHandles(db, broker, "vela", testVersionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer := &core.Viewer{ID: 1}
+	device := core.Device{ID: "box"}
+	handle, err := handles.Issue(ctx, frontend.VersionScope{Viewer: viewer, Device: device, Protocol: "vela"}, item, "explicit-bluray")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = broker.OpenDisc(ctx, ctx, frontend.PlanRequest{
+		Protocol: "vela", Viewer: viewer, Device: device, Item: item, Version: handle,
+		Intent: frontend.PlayIntent{ExactVersion: true}, Caps: testDiscClientCaps(),
+	}, "firstPlay")
+	if !errors.Is(err, disc.ErrUnsupported) || !strings.Contains(err.Error(), "does not match selected bluray offer") {
+		t.Fatalf("explicit format mismatch error = %v", err)
+	}
+	if !slices.Equal(playback.calls, []string{"explicit-bluray"}) {
+		t.Fatalf("explicit handle opened releases %v; fallback must not run", playback.calls)
 	}
 }
 

@@ -722,7 +722,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	versionHandle := ""
 	var chosen *core.ReleaseVariant
-	_, discStart := ctx.Value(discOpenKey{}).(func(*core.PlaySession) error)
+	discAttempt, discStart := ctx.Value(discOpenKey{}).(*discOpenAttempt)
 	autoDiscRelease := false
 	if discStart && req.Version == "" && (b.deps.DiscVariants != nil || b.deps.Variants != nil) {
 		var variants []core.ReleaseVariant
@@ -731,14 +731,14 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		// an ordinary version snapshot choose a ranked disc backup and bypass
 		// the first eligible authored-disc offer arriving from discovery.
 		if b.deps.DiscVariants != nil {
-			variants, err = b.deps.DiscVariants(ctx, v, title, req.Caps, "", nil)
+			variants, err = b.deps.DiscVariants(ctx, v, title, req.Caps, "", discAttempt.excluded)
 		} else if b.deps.Variants != nil {
 			variants, err = b.deps.Variants(ctx, v, title, req.Caps)
 		}
 		if err != nil {
 			return frontend.PlayPlan{}, err
 		}
-		chosen = firstDiscOffer(variants, "")
+		chosen = firstDiscOfferExcluding(variants, "", discAttempt.excluded)
 		autoDiscRelease = chosen != nil
 		if !autoDiscRelease {
 			return frontend.PlayPlan{}, disc.ErrUnsupported
@@ -860,6 +860,12 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			release = chosen.ID
 		}
 	}
+	if discStart && release != "" {
+		discAttempt.release = release
+		if chosen != nil {
+			discAttempt.expected = chosen.DiscFormat
+		}
+	}
 	// A configured version slot (tier/alternative/distinct) is a logical
 	// selector, not a single concrete release: let playback fail over across
 	// matching copies and step down to lower tiers instead of failing closed
@@ -919,31 +925,6 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 	} else {
 		ps, err = playback.PrepareSurface(ctx, v, req.Item, req.Caps, release, prepareExact)
-		if err != nil && discStart && b.deps.DiscVariants != nil && (errors.Is(err, core.ErrSourceChanged) || errors.Is(err, core.ErrNotFound)) {
-			// A disc action is server-selected even when its opaque title handle
-			// names the last known concrete offer. Keep failover inside authored
-			// discs: exclude each stale source and progressively admit the next
-			// eligible offer, never an ordinary video release.
-			excluded := []string{release}
-			for len(excluded) < 6 {
-				offers, offerErr := b.deps.DiscVariants(ctx, v, title, req.Caps, "", excluded)
-				if offerErr != nil {
-					err = offerErr
-					break
-				}
-				next := firstDiscOfferExcluding(offers, "", excluded)
-				if next == nil {
-					break
-				}
-				chosen, release, req.Version = next, next.Release.ID, next.Release.ID
-				prepareExact = true
-				ps, err = playback.PrepareSurface(ctx, v, req.Item, req.Caps, release, true)
-				if !errors.Is(err, core.ErrSourceChanged) && !errors.Is(err, core.ErrNotFound) {
-					break
-				}
-				excluded = append(excluded, release)
-			}
-		}
 		// If the remembered release (or a non-detail MediaSourceId handle when
 		// no ExpectedSourceETag was pinned) is no longer available or changed,
 		// fall back cleanly to the next healthy candidate instead of failing
@@ -1037,8 +1018,11 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if !selectedDisc {
 		b.rememberDiscTitle(v.ID, req.Item, ps.Source, ps.SourceReleaseID())
 	}
-	if capture, ok := ctx.Value(discOpenKey{}).(func(*core.PlaySession) error); ok {
-		return frontend.PlayPlan{}, capture(ps)
+	if attempt, ok := ctx.Value(discOpenKey{}).(*discOpenAttempt); ok {
+		if err := attempt.capture(ps); err != nil {
+			return frontend.PlayPlan{}, err
+		}
+		return frontend.PlayPlan{}, disc.ErrUnsupported
 	}
 	if selectedDisc {
 		if obs, ok := ctx.Value(discInfoObserverKey{}).(func(core.MediaInfo)); ok && obs != nil {

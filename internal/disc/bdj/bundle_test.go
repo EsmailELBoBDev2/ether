@@ -48,11 +48,8 @@ func testArchive(t *testing.T) []byte {
 	var out bytes.Buffer
 	gz := gzip.NewWriter(&out)
 	tw := tar.NewWriter(gz)
-	for name, data := range map[string]string{
-		"ether-bdj-sidecar":             "sidecar",
-		"jre/bin/java":                  "java",
-		"jars/libbluray-j2se-1.3.4.jar": "jar",
-	} {
+	for _, name := range requiredBundleFiles(Platform()) {
+		data := "x"
 		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0755, Size: int64(len(data))}); err != nil {
 			t.Fatal(err)
 		}
@@ -71,12 +68,12 @@ func testArchive(t *testing.T) []byte {
 
 func writeTestBundle(t *testing.T, dir string) {
 	t.Helper()
-	for name, data := range map[string]string{"ether-bdj-sidecar": "x", "jre/bin/java": "x", "jars/libbluray-j2se-1.3.4.jar": "x"} {
+	for _, name := range requiredBundleFiles(Platform()) {
 		p := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte(data), 0755); err != nil {
+		if err := os.WriteFile(p, []byte("x"), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -86,7 +83,7 @@ func testManager(t *testing.T, payload []byte, edit func(*Artifact), enabled *bo
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(payload) }))
 	sum := sha256.Sum256(payload)
-	a := Artifact{URL: srv.URL, SHA256: fmt.Sprintf("%x", sum), Size: int64(len(payload)), UnpackedSize: 14}
+	a := Artifact{URL: srv.URL, SHA256: fmt.Sprintf("%x", sum), Size: int64(len(payload)), UnpackedSize: int64(len(requiredBundleFiles(Platform())))}
 	if edit != nil {
 		edit(&a)
 	}
@@ -131,8 +128,10 @@ func TestBundleInstallEnableDisableRemove(t *testing.T) {
 	if !enabled || s.Version != "test.1" || s.Size == 0 {
 		t.Fatalf("installed status = %+v", s)
 	}
-	if _, err := os.Stat(filepath.Join(m.versionDir(), "jre", "bin", "java")); err != nil {
-		t.Fatal(err)
+	for _, member := range requiredBundleFiles(Platform()) {
+		if _, err := os.Stat(filepath.Join(m.versionDir(), member)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	engine := &closeTrackingEngine{}
 	managed := m.Manage(engine)
@@ -172,7 +171,7 @@ func TestBundleInstallIsPublishedAtomically(t *testing.T) {
 	m, err := NewBundleManager(BundleOptions{
 		DataDir: t.TempDir(), Enabled: func() bool { return enabled }, SetEnabled: func(v bool) error { enabled = v; return nil },
 		PolicyAllowed: func() bool { return true }, HTTPClient: srv.Client(), Environment: func(string) (string, bool) { return "", false },
-		Manifest: Manifest{Version: "atomic.1", Artifacts: map[string]Artifact{Platform(): {URL: srv.URL, SHA256: fmt.Sprintf("%x", sum), Size: int64(len(payload)), UnpackedSize: 14}}},
+		Manifest: Manifest{Version: "atomic.1", Artifacts: map[string]Artifact{Platform(): {URL: srv.URL, SHA256: fmt.Sprintf("%x", sum), Size: int64(len(payload)), UnpackedSize: int64(len(requiredBundleFiles(Platform())))}}},
 	})
 	if err != nil {
 		t.Fatal(err)

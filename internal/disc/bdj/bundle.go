@@ -136,8 +136,22 @@ func (b *BundleManager) versionDir() string {
 	return filepath.Join(b.root(), "versions", b.manifest.Version)
 }
 
+func requiredBundleFiles(platform string) []string {
+	if platform == "windows-amd64" {
+		return []string{
+			"ether-bdj-sidecar.exe",
+			"libbluray-2.dll",
+			"jre/bin/java.exe",
+			"jre/bin/server/jvm.dll",
+			"jars/libbluray-j2se-1.3.4.jar",
+			"jars/libbluray-awt-j2se-1.3.4.jar",
+		}
+	}
+	return []string{"ether-bdj-sidecar", "jre/bin/java", "jars/libbluray-j2se-1.3.4.jar"}
+}
+
 func validBundle(path string) bool {
-	for _, member := range []string{"ether-bdj-sidecar", "jre/bin/java", "jars/libbluray-j2se-1.3.4.jar"} {
+	for _, member := range requiredBundleFiles(Platform()) {
 		info, err := os.Stat(filepath.Join(path, member))
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			return false
@@ -427,7 +441,7 @@ func (b *BundleManager) install(ctx context.Context, generation uint64, a Artifa
 		if name == "." {
 			continue
 		}
-		if filepath.IsAbs(name) || name == ".." || strings.HasPrefix(name, ".."+string(os.PathSeparator)) {
+		if !filepath.IsLocal(name) {
 			_ = gz.Close()
 			return errors.New("archive contains an unsafe path")
 		}

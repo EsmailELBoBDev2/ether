@@ -19,6 +19,7 @@ work=$(mktemp -d "${BDJ_SCRATCH:-$HOME/.scratch/tmp}/bdj-build.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 cd "$work"
+awk '$2 !~ /\/OpenJDK17U-jdk_/' "$here/build-inputs.sha256" > build-inputs.sha256
 while read -r sum url; do
   file=${url##*/}
   case "$file" in llvm-mingw-*|OpenJDK17U-*) continue ;; esac
@@ -28,7 +29,7 @@ while read -r sum url; do
     curl -fsSL --retry 3 "$url" -o "$file"
   fi
   printf '%s  %s\n' "$sum" "$file" | shasum -a 256 -c -
-done < "$here/build-inputs.sha256"
+done < build-inputs.sha256
 mkdir bin stage
 cat > bin/ant <<'ANT'
 #!/bin/sh
@@ -69,7 +70,7 @@ cp contrib/asm/LICENSE.txt "$stage/licenses/ASM-LICENSE.txt"
 cp contrib/asm/SOURCE "$stage/licenses/ASM-SOURCE.txt"
 cp "$here/NOTICE" "$stage/NOTICE"
 cp "$here/../../LICENSE" "$stage/licenses/Ether-GPL-3.0.txt"
-cp "$here/build-inputs.sha256" "$stage/"
+cp "$work/build-inputs.sha256" "$stage/"
 if [ "$platform" = darwin-arm64 ]; then
   install_name_tool -id "@rpath/$lib" "$stage/lib/$lib"
   codesign --force --sign - "$stage/lib/$lib"

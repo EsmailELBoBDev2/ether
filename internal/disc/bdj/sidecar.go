@@ -43,6 +43,9 @@ func (cfg Config) AvailabilityError() error {
 	if err != nil {
 		return err
 	}
+	if !validBundle(bundle) {
+		return errors.New("BD-J runtime bundle is incomplete")
+	}
 	return sandboxReady(bundle)
 }
 

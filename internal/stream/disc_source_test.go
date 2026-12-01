@@ -3,10 +3,14 @@ package stream
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/archive/archivetest"
 	"github.com/braedonsaunders/ether/internal/core"
 	discapi "github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/iso/isotest"
@@ -150,5 +154,53 @@ func TestDiscSourceBackendISO(t *testing.T) {
 	}
 	if source.closed != 1 {
 		t.Fatalf("backend closed %d times", source.closed)
+	}
+}
+
+func TestDiscSourceBDMVInStoredRAR(t *testing.T) {
+	root := "../../testdata/disc/hdmv"
+	var members []archivetest.RARFile
+	err := filepath.WalkDir(filepath.Join(root, "BDMV"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		name, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		members = append(members, archivetest.RARFile{Name: "fixture/" + filepath.ToSlash(name), Data: data})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	volumes := buildRAR(t, members, archivetest.RAROptions{Version: 5, VolumeSize: 32 << 10})
+	f := newFakeFetcher()
+	doc := postVolumes(t, f, 8<<10, volumes, newStyle("hdmv"))
+	e := newTestEngine(t, f, nil, Options{})
+	src := openSource(t, e, "bdmv", doc)
+	if got := src.(*source).DiscMenus().Engine("topMenu"); got != discapi.HDMV {
+		t.Fatalf("engine = %s", got)
+	}
+	media, err := src.(core.DiscMediaSource).OpenDisc(t.Context(), t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer media.Close()
+	if _, err := media.OpenImage(t.Context()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("archive folder image = %v", err)
+	}
+	p := 1
+	clip, err := media.Select(t.Context(), discapi.PlaybackTarget{Playlist: &p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clip.Close()
+	if clip.Size() <= 0 || clip.Name() != "playlist-00001.m2ts" {
+		t.Fatalf("selected %s, %d bytes", clip.Name(), clip.Size())
 	}
 }

@@ -180,7 +180,7 @@ func TestEncoderCapacityKeepsPlayingPreference(t *testing.T) {
 	}
 	video := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "hevc"}}}
 	ctx := core.WithSourceDecision(t.Context(), core.SourceDecision{
-		Options: core.DecideOptions{DirectPlay: true, AudioStream: -1, SubtitleStream: -1},
+		Options: core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1},
 		Decide: func(_ core.MediaInfo, res *core.Resolution) core.Decision {
 			return core.Decision{Kind: core.DecisionTranscode, VideoCopy: res != nil && res.Release.ID == "B"}
 		},
@@ -199,7 +199,7 @@ func TestEncoderCapacityKeepsPlayingPreference(t *testing.T) {
 	} {
 		fetched = 0
 		pins.set(tc.strict, tc.prefer, true)
-		h.m.copySourceAtCapacity(ctx, preferenceSession(h), core.QualityProfile{}, primary, nil)
+		h.m.preferVideoCopy(ctx, preferenceSession(h), core.QualityProfile{}, primary, nil)
 		if (fetched > 0) != tc.wantSubstitution {
 			t.Fatalf("%s: substitution attempts %d", tc.name, fetched)
 		}

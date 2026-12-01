@@ -1866,14 +1866,8 @@ func (s *Service) LiveProgrammes(ctx context.Context, c Channel, at time.Time) (
 	return out, rows.Err()
 }
 
-// programmesAtBatch bounds the channels one programmesAt statement covers
-// (two parameters each).
-const programmesAtBatch = 200
-
-// programmesAt is programmeAt for every channel in cs, keyed by index. Guide
-// channels are read in one statement per batch, each channel still an
-// indexed seek on the primary key, so a large lineup costs a handful of
-// statements instead of one per channel.
+// programmesAt reads the same latest airing as programmeAt for each channel
+// in one statement, with an indexed seek per distinct guide key.
 func (s *Service) programmesAt(ctx context.Context, cs []Channel, at time.Time) (map[int]Programme, error) {
 	out := make(map[int]Programme, len(cs))
 	if len(cs) > 0 {
@@ -1904,53 +1898,47 @@ func (s *Service) programmesAt(ctx context.Context, cs []Channel, at time.Time) 
 		}
 		want[k] = append(want[k], i)
 	}
-	ms := at.UnixMilli()
-	for start := 0; start < len(order); start += programmesAtBatch {
-		batch := order[start:min(start+programmesAtBatch, len(order))]
-		values := make([]string, len(batch))
-		args := make([]any, 0, 2*len(batch)+1)
-		for i, k := range batch {
-			values[i] = "(?,?)"
-			args = append(args, k.source, k.channel)
-		}
-		args = append(args, ms)
-		rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id, channel_id) AS (VALUES `+strings.Join(values, ",")+`)
-SELECT ch.source_id, ch.channel_id, (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id AND p.start_ms<=? ORDER BY p.start_ms DESC LIMIT 1) FROM ch`, args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var k pair
-			var b []byte
-			if err = rows.Scan(&k.source, &k.channel, &b); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if b == nil {
-				continue
-			}
-			var p Programme
-			if err = json.Unmarshal(b, &p); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if !p.End.After(at) {
-				continue
-			}
-			for _, i := range want[k] {
-				q := p
-				q.ChannelID = cs[i].ID
-				q.ID = fmt.Sprintf("%s-%d", cs[i].ID, q.Start.UnixMilli())
-				out[i] = q
-			}
-		}
-		if err = rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		rows.Close()
+	if len(order) == 0 {
+		return out, nil
 	}
-	return out, nil
+	keys := make([][2]string, len(order))
+	for i, k := range order {
+		keys[i] = [2]string{k.source, k.channel}
+	}
+	payload, err := json.Marshal(keys)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id, channel_id) AS (`+guideKeySet(s.o.DB)+`)
+SELECT ch.source_id, ch.channel_id, (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id AND p.start_ms<=? ORDER BY p.start_ms DESC LIMIT 1) FROM ch`, string(payload), at.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k pair
+		var b []byte
+		if err = rows.Scan(&k.source, &k.channel, &b); err != nil {
+			return nil, err
+		}
+		if b == nil {
+			continue
+		}
+		var p Programme
+		if err = json.Unmarshal(b, &p); err != nil {
+			return nil, err
+		}
+		if !p.End.After(at) {
+			continue
+		}
+		for _, i := range want[k] {
+			q := p
+			q.ChannelID = cs[i].ID
+			q.ID = fmt.Sprintf("%s-%d", cs[i].ID, q.Start.UnixMilli())
+			out[i] = q
+		}
+	}
+	return out, rows.Err()
 }
 
 // guideChannel is the one channel both the guide and the playout schedule:
@@ -2097,7 +2085,49 @@ func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time
 		}
 	}
 
-	ctx, err = s.withVirtualGuide(ctx, cs)
+	return s.guideProgrammes(ctx, u, from, until, cs, false)
+}
+
+// ExportGuide takes one lineup and policy snapshot for the full IPTV export.
+func (s *Service) ExportGuide(ctx context.Context, u *core.User, from, until time.Time) ([]Channel, []Programme, error) {
+	if !s.Enabled() {
+		return nil, nil, nil
+	}
+	if until.Sub(from) <= time.Second || until.Sub(from) > 7*24*time.Hour {
+		return nil, nil, fmt.Errorf("invalid export guide window")
+	}
+	ctx, pol, err := s.withPolicy(ctx, u)
+	if err != nil {
+		return nil, nil, err
+	}
+	all, err := s.Channels(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, err = s.withExportSources(ctx, all)
+	if err != nil {
+		return nil, nil, err
+	}
+	allowed, err := s.filterAllowedChannels(ctx, u, pol, all)
+	if err != nil {
+		return nil, nil, err
+	}
+	selected := make(map[string]bool, len(allowed))
+	for _, c := range allowed {
+		selected[c.ID] = true
+	}
+	raw := make([]Channel, 0, len(allowed))
+	for _, c := range all {
+		if selected[c.ID] {
+			raw = append(raw, c)
+		}
+	}
+	ps, err := s.guideProgrammes(ctx, u, from, until, raw, true)
+	return allowed, ps, err
+}
+
+func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until time.Time, cs []Channel, export bool) ([]Programme, error) {
+	ctx, err := s.withVirtualGuide(ctx, cs)
 	if err != nil {
 		return nil, err
 	}
@@ -2160,7 +2190,7 @@ func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time
 		orderIndex[c.ID] = len(orderIndex)
 		if c.Kind == "virtual" {
 			for _, p := range s.viewerGuide(ctx, s.personalChannel(ctx, c, u), from, until) {
-				if s.allowedProgramme(ctx, u, c, &p) {
+				if export || s.allowedProgramme(ctx, u, c, &p) {
 					out = append(out, p)
 				}
 			}
@@ -2172,7 +2202,7 @@ func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time
 		k := guideKey{guideSource(c), c.GuideID}
 		byKey[k] = append(byKey[k], c)
 	}
-	perKey, err := s.programmesForKeys(ctx, byKey, from, until)
+	perKey, err := s.programmesForKeys(ctx, byKey, from, until, export)
 	if err != nil {
 		return nil, err
 	}
@@ -2181,12 +2211,33 @@ func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time
 			for _, p := range ps {
 				p.ChannelID = c.ID
 				p.ID = fmt.Sprintf("%s-%d", c.ID, p.Start.UnixMilli())
-				if s.allowedProgramme(ctx, u, c, &p) {
+				if export || s.allowedProgramme(ctx, u, c, &p) {
 					out = append(out, p)
 				}
 			}
 		}
 	}
+	if export {
+		policy := newSearchPolicyCache(s)
+		var keys []core.RatingKey
+		for _, p := range out {
+			if p.policyTag == nil && p.Item.Key != 0 {
+				keys = append(keys, p.Item.Key)
+			}
+		}
+		if err := policy.preload(ctx, keys); err != nil {
+			return nil, err
+		}
+		channels := make(map[string]Channel, len(cs))
+		for _, c := range cs {
+			channels[c.ID] = c
+		}
+		out = slices.DeleteFunc(out, func(p Programme) bool {
+			c := channels[p.ChannelID]
+			return !s.allowedProgrammeWithLookup(ctx, u, c, &p, policy.lookup(c))
+		})
+	}
+
 	sort.SliceStable(out, func(i, j int) bool {
 		if !out[i].Start.Equal(out[j].Start) {
 			return out[i].Start.Before(out[j].Start)
@@ -2201,7 +2252,7 @@ func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time
 
 // programmesForKeys uses bounded channel-key batches for every lineup size.
 // The source/channel/end index skips expired rows and unrelated sources.
-func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]Channel, from, until time.Time) (map[guideKey][]Programme, error) {
+func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]Channel, from, until time.Time, export bool) (map[guideKey][]Programme, error) {
 	out := make(map[guideKey][]Programme, len(wanted))
 	if len(wanted) == 0 {
 		return out, nil
@@ -2212,9 +2263,9 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 	if store.DialectOf(s.o.DB) == store.SQLite {
 		aggregate = "json_group_array(json(data) ORDER BY start_ms)"
 	}
-	scan := func(args []any, marks []string) error {
+	scan := func(args []any, pairs string) error {
 		rows, err := s.o.DB.QueryContext(ctx, `SELECT source_id, channel_id, `+aggregate+`
-			FROM livetv_programmes WHERE (source_id,channel_id) IN (`+strings.Join(marks, ",")+`)
+			FROM livetv_programmes WHERE (source_id,channel_id) IN (`+pairs+`)
 			AND end_ms>? AND start_ms<? GROUP BY source_id, channel_id`, args...)
 		if err != nil {
 			return err
@@ -2234,6 +2285,19 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 		}
 		return rows.Err()
 	}
+	if export {
+		keys := make([][2]string, 0, len(wanted))
+		for k := range wanted {
+			keys = append(keys, [2]string{k.source, k.guide})
+		}
+		data, err := json.Marshal(keys)
+		if err != nil {
+			return nil, err
+		}
+		pairs := guideKeySet(s.o.DB)
+		return out, scan([]any{string(data), from.UnixMilli(), until.UnixMilli()}, pairs)
+	}
+
 	keys := make([]guideKey, 0, len(wanted))
 	for k := range wanted {
 		keys = append(keys, k)
@@ -2247,7 +2311,7 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 			args = append(args, k.source, k.guide)
 		}
 		args = append(args, from.UnixMilli(), until.UnixMilli())
-		if err := scan(args, marks); err != nil {
+		if err := scan(args, strings.Join(marks, ",")); err != nil {
 			return nil, err
 		}
 	}

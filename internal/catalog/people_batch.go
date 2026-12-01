@@ -294,12 +294,14 @@ func (c *Catalog) CachedPolicyRows(ctx context.Context, keys []core.RatingKey) (
 		}
 		missing = append(missing, key)
 	}
-	for part := range store.Chunks(missing, 200) {
+	if len(missing) > 0 {
+		part := missing
 		args := make([]any, len(part))
 		for i, k := range part {
 			args[i] = int64(k)
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE key IN (`+placeholders(len(part))+`)`, args...)
+		ph, bound := c.hydrationKeys(args)
+		rows, err := c.db.QueryContext(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE key IN (`+ph+`)`, bound...)
 		if err != nil {
 			return nil, err
 		}
@@ -322,14 +324,14 @@ func (c *Catalog) CachedPolicyRows(ctx context.Context, keys []core.RatingKey) (
 			return nil, err
 		}
 		if len(items) == 0 {
-			continue
+			return out, nil
 		}
 		if hasSeasons {
 			if err := c.airedCounts(ctx, items); err != nil {
 				return nil, err
 			}
 		}
-		if err := c.hydrateFacts(ctx, items, core.VisibilityFacts); err != nil {
+		if err := c.hydrateFactsSet(ctx, items, core.VisibilityFacts, len(items)); err != nil {
 			return nil, err
 		}
 		if err := c.hydrateShowPolicy(ctx, items); err != nil {
@@ -367,11 +369,12 @@ func (c *Catalog) hydrateShowPolicy(ctx context.Context, items []core.Title) err
 	if len(shows) == 0 {
 		return nil
 	}
-	for chunk := range store.Chunks(showArgs, 200) {
+	{
+		ph, bound := c.hydrationKeys(showArgs)
 		query := `SELECT t.key,t.title,t.content_rating,t.enforcement_rating,t.certifications,` +
 			textFactList(c.db, "catalog_keywords", "keyword", "t.key") +
-			` FROM catalog_titles t WHERE t.key IN (` + placeholders(len(chunk)) + `)`
-		rows, err := c.db.QueryContext(ctx, query, chunk...)
+			` FROM catalog_titles t WHERE t.key IN (` + ph + `)`
+		rows, err := c.db.QueryContext(ctx, query, bound...)
 		if err != nil {
 			return err
 		}

@@ -315,63 +315,116 @@ type programmeXMLIcon struct {
 }
 
 func (i *instance) xmltv(w http.ResponseWriter, r *http.Request, l login) {
-	cs, err := i.host.LiveTV.Channels(r.Context(), l.viewer)
+	now := i.liveNow()
+	from, until := now.Add(-6*time.Hour), now.Add(48*time.Hour)
+	var cs []frontend.LiveChannel
+	var ps []frontend.LiveProgramme
+	var err error
+	iconURL := func(p frontend.LiveProgramme) string { return i.programmeIcon(r, l, p) }
+	if exporter, ok := i.host.LiveTV.(frontend.LiveGuideExporter); ok {
+		cs, ps, err = exporter.ExportGuide(r.Context(), l.viewer, l.device, from, until)
+		iconURL = func(frontend.LiveProgramme) string { return "" }
+		if base := i.base(r); base != "" {
+			if signer, ok := i.host.ImageGrants.(frontend.GuideArtworkSigner); ok {
+				if sign, err := signer.PrepareGuideArtwork(r.Context(), l.credential, l.viewer.ID); err == nil {
+					iconURL = func(p frontend.LiveProgramme) string {
+						for _, image := range p.Images {
+							if image.Kind == frontend.ImageStill || image.Kind == frontend.ImagePoster {
+								if secret, err := sign(frontend.ProgrammeImageGrant(p, image, l.credential, l.device)); err == nil {
+									return base + "/image/" + secret
+								}
+							}
+						}
+						return ""
+					}
+				}
+			}
+		}
+	} else {
+		cs, ps, err = i.readXMLTV(r, l, from, until)
+	}
 	if err != nil {
-		http.Error(w, "Unavailable", 503)
+		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	_, _ = w.Write([]byte(xml.Header + "<tv>"))
-	e := xml.NewEncoder(w)
-	for _, c := range cs {
-		_ = e.Encode(struct {
-			XMLName xml.Name `xml:"channel"`
-			ID      string   `xml:"id,attr"`
-			Name    string   `xml:"display-name"`
-		}{ID: c.ID, Name: c.Name})
+	if _, err := io.WriteString(w, xml.Header); err != nil {
+		return
 	}
-	now := i.liveNow()
-	const batchSize = frontend.MaxLiveGuideExportChannels
-	for start := 0; start < len(cs); start += batchSize {
-		batch := cs[start:min(start+batchSize, len(cs))]
+	_ = writeXMLTV(w, cs, ps, iconURL)
+}
+
+func (i *instance) readXMLTV(r *http.Request, l login, from, until time.Time) ([]frontend.LiveChannel, []frontend.LiveProgramme, error) {
+	cs, err := i.host.LiveTV.Channels(r.Context(), l.viewer)
+	if err != nil {
+		return nil, nil, err
+	}
+	var ps []frontend.LiveProgramme
+	for start := 0; start < len(cs); start += frontend.MaxLiveGuideExportChannels {
+		batch := cs[start:min(start+frontend.MaxLiveGuideExportChannels, len(cs))]
 		ids := make([]string, len(batch))
 		for j, c := range batch {
 			ids[j] = c.ID
 		}
-		ps, err := i.host.LiveTV.Guide(r.Context(), l.viewer, frontend.LiveGuideQuery{
-			Device: l.device, Channels: ids, From: now.Add(-6 * time.Hour), Until: now.Add(48 * time.Hour),
-			Limit: 10000, PerChannelLimit: true,
+		rows, err := i.host.LiveTV.Guide(r.Context(), l.viewer, frontend.LiveGuideQuery{
+			Device: l.device, Channels: ids, From: from, Until: until, Limit: 10000, PerChannelLimit: true,
 		})
 		if err != nil {
-			return
+			return nil, nil, err
 		}
-		byChannel := make(map[string][]frontend.LiveProgramme, len(batch))
-		for _, p := range ps {
-			byChannel[p.ChannelID] = append(byChannel[p.ChannelID], p)
+		ps = append(ps, rows...)
+	}
+	return cs, ps, nil
+}
+
+func writeXMLTV(w io.Writer, channels []frontend.LiveChannel, programmes []frontend.LiveProgramme, iconURL func(frontend.LiveProgramme) string) error {
+	byChannel := make(map[string][]int, len(channels))
+	for j, p := range programmes {
+		if len(byChannel[p.ChannelID]) < 10000 {
+			byChannel[p.ChannelID] = append(byChannel[p.ChannelID], j)
 		}
-		for _, channel := range batch {
-			for _, p := range byChannel[channel.ID] {
-				if !p.End.After(p.Start) {
-					continue
-				}
-				var icon *programmeXMLIcon
-				if src := i.programmeIcon(r, l, p); src != "" {
-					icon = &programmeXMLIcon{Source: src}
-				}
-				_ = e.Encode(struct {
-					XMLName xml.Name          `xml:"programme"`
-					Channel string            `xml:"channel,attr"`
-					Start   string            `xml:"start,attr"`
-					Stop    string            `xml:"stop,attr"`
-					Title   string            `xml:"title"`
-					Desc    string            `xml:"desc"`
-					Icon    *programmeXMLIcon `xml:"icon,omitempty"`
-				}{Icon: icon, Channel: channel.ID, Start: p.Start.UTC().Format("20060102150405 -0700"), Stop: p.End.UTC().Format("20060102150405 -0700"), Title: p.Title, Desc: p.Summary})
+	}
+	e := xml.NewEncoder(w)
+	root := xml.StartElement{Name: xml.Name{Local: "tv"}}
+	if err := e.EncodeToken(root); err != nil {
+		return err
+	}
+	for _, c := range channels {
+		row := struct {
+			ID   string `xml:"id,attr"`
+			Name string `xml:"display-name"`
+		}{ID: c.ID, Name: c.Name}
+		if err := e.EncodeElement(row, xml.StartElement{Name: xml.Name{Local: "channel"}}); err != nil {
+			return err
+		}
+	}
+	for _, c := range channels {
+		for _, j := range byChannel[c.ID] {
+			p := programmes[j]
+			if !p.End.After(p.Start) {
+				continue
+			}
+			var icon *programmeXMLIcon
+			if src := iconURL(p); src != "" {
+				icon = &programmeXMLIcon{Source: src}
+			}
+			row := struct {
+				Channel string            `xml:"channel,attr"`
+				Start   string            `xml:"start,attr"`
+				Stop    string            `xml:"stop,attr"`
+				Title   string            `xml:"title"`
+				Desc    string            `xml:"desc"`
+				Icon    *programmeXMLIcon `xml:"icon,omitempty"`
+			}{Icon: icon, Channel: c.ID, Start: p.Start.UTC().Format("20060102150405 -0700"), Stop: p.End.UTC().Format("20060102150405 -0700"), Title: p.Title, Desc: p.Summary}
+			if err := e.EncodeElement(row, xml.StartElement{Name: xml.Name{Local: "programme"}}); err != nil {
+				return err
 			}
 		}
 	}
-	_ = e.Flush()
-	_, _ = w.Write([]byte("</tv>"))
+	if err := e.EncodeToken(root.End()); err != nil {
+		return err
+	}
+	return e.Flush()
 }
 
 func (i *instance) playlist(w http.ResponseWriter, r *http.Request, l login) {

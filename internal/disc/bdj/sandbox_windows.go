@@ -212,7 +212,14 @@ func (run launcher) createProcess(sid *windows.SID, job windows.Handle, handles 
 	if err != nil {
 		return 0, err
 	}
+	// CreateProcess needs the caller's Local AppData to resolve the
+	// AppContainer profile when it builds the child's environment.
+	localAppData, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
+	if err != nil {
+		return 0, fmt.Errorf("resolve Local AppData for BD-J profile: %w", err)
+	}
 	env := environment(run.bundle, run.temp)
+	env["LOCALAPPDATA"] = localAppData
 	env["SYSTEMROOT"], env["WINDIR"] = system, system
 	env["TEMP"], env["TMP"], env["USERPROFILE"] = run.temp, run.temp, run.temp
 	entries := make([]string, 0, len(env))

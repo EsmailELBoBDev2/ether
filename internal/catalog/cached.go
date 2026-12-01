@@ -67,10 +67,7 @@ func (c *Catalog) RecentEpisodesMany(ctx context.Context, shows []core.RatingKey
 	const batch = 200
 	// Artwork status asks about a page of shows. On SQLite, start with
 	// those shows rather than every recent episode in the catalogue.
-	titles := "catalog_titles"
-	if store.DialectOf(c.db) == store.SQLite {
-		titles += " INDEXED BY catalog_titles_episode_aired"
-	}
+	titles := "catalog_titles" + c.indexedBy("catalog_titles_episode_aired")
 	for chunk := range store.Chunks(args, batch) {
 		qArgs := make([]any, 0, 2+len(chunk))
 		qArgs = append(qArgs, sinceTS, nowTS)

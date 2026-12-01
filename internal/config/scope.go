@@ -37,6 +37,7 @@ var sectionScopes = map[string]Scope{
 	"catalog":        Shared,
 	"resolver":       Shared,
 	"quality":        Shared,
+	"discMenus":      Local, // optional runtime and installed files belong to this node
 	"trakt":          Shared,
 	"simkl":          Shared,
 	"mdblist":        Shared,

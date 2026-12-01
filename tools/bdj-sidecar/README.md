@@ -32,10 +32,12 @@ archive directory. Staging verifies the archive and extracts it to
 SHA-256 in `packaging/bdj.lock.json` after release engineering publishes the
 artifact. The publication lock starts empty.
 
-Copy the contents of the selected platform directory to a `bdj` directory
-beside the Ether executable, or set `ETHER_BDJ_BUNDLE` to the platform directory
-in the Ether process environment. Ether advertises BD-J when the staged bundle,
-sandbox launcher, and FFmpeg are available.
+Release builds publish the archive separately and bake its URL, size, and
+SHA-256 into Ether's BD-J manifest. The owner enables Blu-ray Java menus in the
+console; Ether then verifies and installs the runtime under its data directory.
+For a trusted development or operator-managed installation, set
+`ETHER_BDJ_BUNDLE` to the selected platform directory. Ether advertises BD-J
+when the selected bundle, sandbox launcher, and FFmpeg are available.
 On Linux the runtime requires glibc compatible with the native build, Bubblewrap
 with unprivileged namespace support and a sized tmpfs, and the OpenJDK
 `java.desktop` runtime's system libraries. A release bundle should be compiled

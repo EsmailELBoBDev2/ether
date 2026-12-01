@@ -173,6 +173,8 @@ export interface FakeOptions {
   restore?: string;
   /** Household audio and subtitle choices, for the Playback screen in the browser mock. */
   householdAudio?: boolean;
+  /** Preview the optional Blu-ray Java runtime row. */
+  bdjState?: "off" | "downloading" | "installed" | "failed" | "host" | "unavailable";
   /** Include a remote stream capped by the shared upload budget (browser mock preview). */
   remoteBudgetDemo?: boolean;
   pausedSessionDemo?: boolean;
@@ -698,6 +700,8 @@ function durationMs(w: string): number {
 }
 
 export function createFakeServer(opts: FakeOptions = {}) {
+  let bdjOverride: Record<string, unknown> | null = null;
+  let bdjFilesInstalled = opts.bdjState === "installed";
   const readOnlyClients = opts.clientsDir === "ro" || opts.clientsDir === "ro-missing";
   const preseededClients = opts.clientsDir === "ro";
   const velaStatus = {
@@ -5751,6 +5755,108 @@ export function createFakeServer(opts: FakeOptions = {}) {
           ],
         });
       }
+      case "GET /playback/disc-menus/java": {
+        if (bdjOverride) return json(bdjOverride);
+        const scenario =
+          opts.bdjState ?? new URL(window.location.href).searchParams.get("bdj") ?? "off";
+        const base = { platform: "darwin-arm64", downloadSize: 43_143_168 };
+        if (scenario === "downloading")
+          return json({
+            ...base,
+            state: "downloading",
+            enabled: true,
+            locked: false,
+            downloaded: 18_481_152,
+          });
+        if (scenario === "installed") {
+          bdjFilesInstalled = true;
+          return json({
+            ...base,
+            state: "installed",
+            enabled: true,
+            locked: false,
+            version: "1.3.4-ether.1",
+            size: 65_011_712,
+            canRemove: true,
+          });
+        }
+        if (scenario === "failed")
+          return json({
+            ...base,
+            state: "failed",
+            enabled: true,
+            locked: false,
+            error: "The download did not match its SHA-256 checksum.",
+          });
+        if (scenario === "host")
+          return json({
+            ...base,
+            state: "installed",
+            enabled: true,
+            locked: true,
+            lockReason: "host",
+            size: 65_011_712,
+          });
+        if (scenario === "unavailable")
+          return json({
+            ...base,
+            state: "unavailable",
+            enabled: false,
+            locked: true,
+            lockReason: "platform",
+          });
+        return json({ ...base, state: "off", enabled: false, locked: false });
+      }
+      case "POST /playback/disc-menus/java": {
+        const enabled = (body as { enabled?: boolean } | null)?.enabled === true;
+        bdjOverride = enabled
+          ? {
+              state: "downloading",
+              enabled: true,
+              locked: false,
+              platform: "darwin-arm64",
+              downloaded: 0,
+              downloadSize: 43_143_168,
+            }
+          : bdjFilesInstalled
+            ? {
+                state: "installed",
+                enabled: false,
+                locked: false,
+                platform: "darwin-arm64",
+                version: "1.3.4-ether.1",
+                size: 65_011_712,
+                canRemove: true,
+              }
+            : {
+                state: "off",
+                enabled: false,
+                locked: false,
+                platform: "darwin-arm64",
+                downloadSize: 43_143_168,
+              };
+        return json(bdjOverride);
+      }
+      case "POST /playback/disc-menus/java/retry":
+        bdjOverride = {
+          state: "downloading",
+          enabled: true,
+          locked: false,
+          platform: "darwin-arm64",
+          downloaded: 0,
+          downloadSize: 43_143_168,
+        };
+        return json(bdjOverride);
+      case "DELETE /playback/disc-menus/java":
+        bdjFilesInstalled = false;
+        bdjOverride = {
+          state: "off",
+          enabled: false,
+          locked: false,
+          platform: "darwin-arm64",
+          downloadSize: 43_143_168,
+        };
+        return json(bdjOverride);
       case "GET /playback/prowlarr":
         return json({ config: {}, status: "" });
       case "POST /playback/prowlarr/tags":

@@ -16,6 +16,32 @@ type sessionTestEngine struct {
 	advance      sync.Once
 }
 
+type featureTestEngine struct{ available bool }
+
+func (*featureTestEngine) Start(context.Context, Disc) (DiscState, error) { return DiscState{}, nil }
+func (*featureTestEngine) Input(context.Context, DiscInput) (DiscState, error) {
+	return DiscState{}, nil
+}
+func (*featureTestEngine) Close() error              { return nil }
+func (e *featureTestEngine) DiscMenuAvailable() bool { return e.available }
+
+func TestDiscFeatureKeepsBuiltInMenusWhenBDJIsUnavailable(t *testing.T) {
+	javaAvailable := false
+	s := NewService(t.Context(), ServiceOptions{Factories: map[DiscFormat]Factory{
+		DVD:  func() Engine { return &featureTestEngine{available: true} },
+		HDMV: func() Engine { return &featureTestEngine{available: true} },
+		BDJ:  func() Engine { return &featureTestEngine{available: javaAvailable} },
+	}})
+	t.Cleanup(s.Close)
+	if feature := s.Feature(); !feature.Available || len(feature.Formats) != 2 || feature.Formats[0] != DVD || feature.Formats[1] != HDMV {
+		t.Fatalf("feature without Java runtime = %+v", feature)
+	}
+	javaAvailable = true
+	if feature := s.Feature(); len(feature.Formats) != 3 || feature.Formats[0] != BDJ || feature.Formats[1] != DVD || feature.Formats[2] != HDMV {
+		t.Fatalf("feature with Java runtime = %+v", feature)
+	}
+}
+
 func (e *sessionTestEngine) Start(_ context.Context, d Disc) (DiscState, error) {
 	e.started <- d
 	return DiscState{Mode: Scene, Scene: &MenuScene{ID: "initial"}}, nil

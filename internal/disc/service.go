@@ -120,7 +120,16 @@ func NewService(ctx context.Context, opts ServiceOptions) *Service {
 
 func (s *Service) Feature() DiscMenusFeature {
 	formats := make([]DiscFormat, 0, len(s.opts.Factories))
-	for f := range s.opts.Factories {
+	for f, factory := range s.opts.Factories {
+		engine := factory()
+		if engine == nil {
+			continue
+		}
+		if available, ok := engine.(FeatureAvailability); ok && !available.DiscMenuAvailable() {
+			_ = engine.Close()
+			continue
+		}
+		_ = engine.Close()
 		formats = append(formats, f)
 	}
 	slices.Sort(formats)

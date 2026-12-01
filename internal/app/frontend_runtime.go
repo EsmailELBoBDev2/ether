@@ -1000,13 +1000,25 @@ func (a *App) browseFreshness() frontend.PageFreshness {
 
 // xtreamRootPath reports a standard Xtream Codes API or stream path at the
 // server root: player_api.php, xmltv.php, get.php, or
-// /{live,movie,series}/<username>/<password>/<file>.
+// /{live,movie,series}/<username>/<password>/<file>, catch-up, and the
+// credential-free media capabilities those routes issue.
 func xtreamRootPath(path string) bool {
 	switch path {
-	case "/player_api.php", "/xmltv.php", "/get.php":
+	case "/player_api.php", "/xmltv.php", "/get.php", "/streaming/timeshift.php":
 		return true
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	if len(parts) >= 2 && (parts[0] == "sessions" || parts[0] == "image") {
+		return true
+	}
+	if len(parts) == 6 && parts[0] == "timeshift" {
+		for _, part := range parts[1:] {
+			if part == "" {
+				return false
+			}
+		}
+		return true
+	}
 	if len(parts) != 4 || parts[1] == "" || parts[2] == "" || parts[3] == "" {
 		return false
 	}

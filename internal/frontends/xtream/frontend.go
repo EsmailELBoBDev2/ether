@@ -230,7 +230,8 @@ func (i *instance) base(r *http.Request) string {
 	// Shared-listener hosts can return the reachable origin instead of the
 	// frontend prefix. All media and artwork routes belong under /xtream.
 	u.Path = strings.TrimRight(u.Path, "/")
-	if !strings.HasSuffix(u.Path, "/xtream") {
+	_, mounted := frontend.MountPrefix(r.Context(), "xtream")
+	if !mounted && !strings.HasSuffix(u.Path, "/xtream") {
 		u.Path += "/xtream"
 	}
 	u.RawPath = ""
@@ -259,7 +260,7 @@ func (i *instance) api(w http.ResponseWriter, r *http.Request, l login) {
 	case "get_short_epg", "get_simple_data_table":
 		i.epg(w, r, l, action)
 	case "get_vod_categories", "get_series_categories", "get_vod_streams", "get_series", "get_vod_info", "get_series_info":
-		i.catalog(w, r, l, action)
+		jsonResponse(w, []any{})
 	default:
 		http.Error(w, "Unknown action", 400)
 	}

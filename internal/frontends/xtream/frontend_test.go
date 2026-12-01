@@ -169,6 +169,45 @@ func TestStartupSequenceAndRevocation(t *testing.T) {
 		t.Fatal("revocation ignored")
 	}
 }
+
+func TestUnsupportedCatalogueActionsReturnEmptyArrays(t *testing.T) {
+	host, _ := testHost(t)
+	host.Experience = frontendtest.Experience{ViewsFunc: func(context.Context, *frontend.Viewer) ([]frontend.View, error) {
+		panic("unsupported catalogue action reached the library")
+	}}
+	server := httptest.NewServer(mount(t, host))
+	t.Cleanup(server.Close)
+	client := server.Client()
+	client.Timeout = 2 * time.Second
+
+	for _, tc := range []struct {
+		action string
+		params string
+	}{
+		{action: "get_vod_categories"},
+		{action: "get_vod_streams"},
+		{action: "get_vod_info", params: "&vod_id=1"},
+		{action: "get_series_categories"},
+		{action: "get_series"},
+		{action: "get_series_info", params: "&series_id=1"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			response, err := client.Get(server.URL + "/xtream/player_api.php?" + authQuery() + "&action=" + tc.action + tc.params)
+			if err != nil {
+				t.Fatalf("request failed: %v", err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatalf("read response: %v", err)
+			}
+			if response.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != "[]" {
+				t.Fatalf("returned %d %q", response.StatusCode, body)
+			}
+		})
+	}
+}
+
 func TestCatalogueUsesNeutralPagesAndCompactIDs(t *testing.T) {
 	host, _ := testHost(t)
 	calls := 0
@@ -510,6 +549,77 @@ func TestXtreamSharedOriginPreservesFrontendPrefix(t *testing.T) {
 		if got != want {
 			t.Fatalf("base=%s got=%s want=%s", base, got, want)
 		}
+	}
+}
+
+func TestXtreamRootMountUsesRequestOrigin(t *testing.T) {
+	host, _ := testHost(t)
+	host.SurfaceURL = func(context.Context, *http.Request) (string, error) {
+		return "http://10.77.0.1:32550", nil
+	}
+	host.Capabilities = frontendtest.Capabilities{}
+	host.LazyStreams = &testLazy{t: t}
+	h := mount(t, host)
+
+	req := httptest.NewRequest("GET", "/player_api.php?"+authQuery(), nil)
+	req = req.WithContext(frontend.WithMountPrefix(req.Context(), "xtream", ""))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	var login struct {
+		Server struct {
+			URL          string `json:"url"`
+			Port         string `json:"port"`
+			HTTPSPort    string `json:"https_port"`
+			Protocol     string `json:"server_protocol"`
+			Timezone     string `json:"timezone"`
+			TimestampNow int64  `json:"timestamp_now"`
+		} `json:"server_info"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &login) != nil || login.Server.URL != "10.77.0.1" || login.Server.Port != "32550" || login.Server.HTTPSPort != "443" || login.Server.Protocol != "http" || login.Server.Timezone != "UTC" || login.Server.TimestampNow == 0 {
+		t.Fatalf("root login response: %d %s", w.Code, w.Body)
+	}
+
+	id, err := host.IDs.Compact(context.Background(), "xtream", "channel", "allowed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range []string{"m3u8", "ts"} {
+		req = httptest.NewRequest("GET", fmt.Sprintf("/live/%s/eg1_test/%d.%s", frontend.XtreamUsername("eg1_test"), id, ext), nil)
+		req = req.WithContext(frontend.WithMountPrefix(req.Context(), "xtream", ""))
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		want := "http://10.77.0.1:32550/sessions/lazy/opaque/live/"
+		if ext == "m3u8" {
+			want += "index.m3u8"
+		} else {
+			want += "stream.ts"
+		}
+		if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != want {
+			t.Fatalf("root %s playback: %d %q want %q", ext, w.Code, w.Header().Get("Location"), want)
+		}
+	}
+}
+
+func TestXtreamLiveEPGIdentifiersMatchXMLTV(t *testing.T) {
+	host, _ := testHost(t)
+	h := mount(t, host)
+	streams := request(h, "/player_api.php?"+authQuery()+"&action=get_live_streams")
+	var rows []map[string]any
+	if streams.Code != http.StatusOK || json.Unmarshal(streams.Body.Bytes(), &rows) != nil || len(rows) != 1 {
+		t.Fatalf("live streams: %d %s", streams.Code, streams.Body)
+	}
+	for _, field := range []string{"epg_channel_id", "stream_icon", "tv_archive", "tv_archive_duration"} {
+		if _, ok := rows[0][field]; !ok {
+			t.Fatalf("live stream omitted %s: %s", field, streams.Body)
+		}
+	}
+	epgChannelID, _ := rows[0]["epg_channel_id"].(string)
+	if epgChannelID == "" {
+		t.Fatalf("live stream has empty EPG identifier: %s", streams.Body)
+	}
+	guide := request(h, "/xmltv.php?"+authQuery())
+	if guide.Code != http.StatusOK || !strings.Contains(guide.Body.String(), `channel id="`+epgChannelID+`"`) || !strings.Contains(guide.Body.String(), `programme channel="`+epgChannelID+`"`) {
+		t.Fatalf("EPG identifier mismatch: stream=%q guide=%s", epgChannelID, guide.Body)
 	}
 }
 

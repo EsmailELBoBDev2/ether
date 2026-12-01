@@ -35,6 +35,11 @@ func (i *instance) playlist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	guide := *u
+	guide.Path = strings.TrimRight(u.Path, "/") + "/" + credential + "/guide.xml"
+	guide.RawPath = ""
+	guide.RawQuery = ""
+	guide.Fragment = ""
 	channels, err := i.host.LiveTV.Channels(r.Context(), viewer)
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
@@ -82,7 +87,7 @@ func (i *instance) playlist(w http.ResponseWriter, r *http.Request) {
 		entries = append(entries, playlistEntry{ID: channel.ID, Name: channel.Name, Group: group, StreamURL: channelURL.String(), LogoURL: i.imageURL(r, credential, device, 0, channel.ID, channel.Images)})
 	}
 	var output bytes.Buffer
-	if err := writePlaylist(&output, entries); err != nil {
+	if err := writePlaylist(&output, guide.String(), entries); err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}

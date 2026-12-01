@@ -234,11 +234,11 @@ func buildMPLS(clip string, inTime, outTime uint32, hasIG bool, stillMode byte, 
 	// AppInfoPlayList at offset 40: 4-byte length (14) + 14 bytes = 18 bytes (ends at offset 58)
 	var appInfo bytes.Buffer
 	writeU32(&appInfo, 14)
-	appInfo.WriteByte(0)       // reserved
-	appInfo.WriteByte(1)       // playback_type = 1 (standard sequential)
-	writeU16(&appInfo, 0)      // reserved
+	appInfo.WriteByte(0)           // reserved
+	appInfo.WriteByte(1)           // playback_type = 1 (standard sequential)
+	writeU16(&appInfo, 0)          // reserved
 	appInfo.Write(make([]byte, 8)) // UO_mask_table
-	writeU16(&appInfo, 0)      // flags
+	writeU16(&appInfo, 0)          // flags
 
 	// STN table
 	var stnBody bytes.Buffer
@@ -251,10 +251,10 @@ func buildMPLS(clip string, inTime, outTime uint32, hasIG bool, stillMode byte, 
 	} else {
 		stnBody.WriteByte(0)
 	}
-	stnBody.WriteByte(0) // num_secondary_audio
-	stnBody.WriteByte(0) // num_secondary_video
-	stnBody.WriteByte(0) // num_pip_pg
-	stnBody.WriteByte(0) // num_dv
+	stnBody.WriteByte(0)           // num_secondary_audio
+	stnBody.WriteByte(0)           // num_secondary_video
+	stnBody.WriteByte(0)           // num_pip_pg
+	stnBody.WriteByte(0)           // num_dv
 	stnBody.Write(make([]byte, 4)) // reserved
 
 	// Video stream entry: len=9, type=1 (PlayItem), pid=0x1011, pad 6 bytes
@@ -296,12 +296,12 @@ func buildMPLS(clip string, inTime, outTime uint32, hasIG bool, stillMode byte, 
 	var plm bytes.Buffer
 	writeU16(&plm, uint16(len(marks)))
 	for _, m := range marks {
-		plm.WriteByte(0)    // reserved
-		plm.WriteByte(1)    // mark_type = 1 (entry mark / chapter)
-		writeU16(&plm, 0)   // ref_to_PlayItem_id
-		writeU32(&plm, m)   // mark_time_stamp (45 kHz)
+		plm.WriteByte(0)       // reserved
+		plm.WriteByte(1)       // mark_type = 1 (entry mark / chapter)
+		writeU16(&plm, 0)      // ref_to_PlayItem_id
+		writeU32(&plm, m)      // mark_time_stamp (45 kHz)
 		writeU16(&plm, 0xFFFF) // entry_ES_PID
-		writeU32(&plm, 0)   // duration
+		writeU32(&plm, 0)      // duration
 	}
 
 	playListStart := uint32(40 + appInfo.Len())
@@ -326,12 +326,12 @@ func buildMPLS(clip string, inTime, outTime uint32, hasIG bool, stillMode byte, 
 func buildCLPI(inTime, outTime uint32, hasIG bool) []byte {
 	// ClipInfo block at offset 40
 	var clipInfo bytes.Buffer
-	writeU16(&clipInfo, 0) // reserved
-	clipInfo.WriteByte(1)  // clip_stream_type = 1 (AV stream)
-	clipInfo.WriteByte(1)  // application_type = 1 (Main TS for Movie)
-	writeU32(&clipInfo, 0) // is_ATC_delta=0
-	writeU32(&clipInfo, 1000000) // ts_recording_rate
-	writeU32(&clipInfo, 1) // num_source_packets
+	writeU16(&clipInfo, 0)            // reserved
+	clipInfo.WriteByte(1)             // clip_stream_type = 1 (AV stream)
+	clipInfo.WriteByte(1)             // application_type = 1 (Main TS for Movie)
+	writeU32(&clipInfo, 0)            // is_ATC_delta=0
+	writeU32(&clipInfo, 1000000)      // ts_recording_rate
+	writeU32(&clipInfo, 1)            // num_source_packets
 	clipInfo.Write(make([]byte, 128)) // reserved
 	// TS_type_info_block (32 bytes: length=30 + validity=0x80 + "HDMV" + 25 zero bytes)
 	writeU16(&clipInfo, 30)
@@ -341,13 +341,13 @@ func buildCLPI(inTime, outTime uint32, hasIG bool) []byte {
 
 	// SequenceInfo block (1 ATC sequence, 1 STC sequence)
 	var seqInfo bytes.Buffer
-	seqInfo.WriteByte(0)      // reserved
-	seqInfo.WriteByte(1)      // num_atc_seq
-	writeU32(&seqInfo, 0)     // spn_atc_start
-	seqInfo.WriteByte(1)      // num_stc_seq
-	seqInfo.WriteByte(0)      // offset_stc_id
+	seqInfo.WriteByte(0)       // reserved
+	seqInfo.WriteByte(1)       // num_atc_seq
+	writeU32(&seqInfo, 0)      // spn_atc_start
+	seqInfo.WriteByte(1)       // num_stc_seq
+	seqInfo.WriteByte(0)       // offset_stc_id
 	writeU16(&seqInfo, 0x1001) // pcr_pid
-	writeU32(&seqInfo, 0)     // spn_stc_start
+	writeU32(&seqInfo, 0)      // spn_stc_start
 	writeU32(&seqInfo, inTime)
 	writeU32(&seqInfo, outTime)
 
@@ -384,8 +384,8 @@ func buildCLPI(inTime, outTime uint32, hasIG bool) []byte {
 	writeU32(&buf, seqStart)
 	writeU32(&buf, progStart)
 	writeU32(&buf, cpiStart)
-	writeU32(&buf, 0) // clip_mark_start
-	writeU32(&buf, 0) // ext_data_start
+	writeU32(&buf, 0)           // clip_mark_start
+	writeU32(&buf, 0)           // ext_data_start
 	buf.Write(make([]byte, 12)) // reserved (header = 40 bytes)
 	writeU32(&buf, uint32(clipInfo.Len()))
 	buf.Write(clipInfo.Bytes())
@@ -406,18 +406,18 @@ type igSegment struct {
 }
 
 type igButtonSpec struct {
-	id         uint16
-	numSelect  uint16
-	autoAction bool
-	x, y       uint16
-	up, down   uint16
+	id          uint16
+	numSelect   uint16
+	autoAction  bool
+	x, y        uint16
+	up, down    uint16
 	left, right uint16
-	normObj    uint16
-	selSound   uint8
-	selObj     uint16
-	actSound   uint8
-	actObj     uint16
-	cmds       []mobjCmd
+	normObj     uint16
+	selSound    uint8
+	selObj      uint16
+	actSound    uint8
+	actObj      uint16
+	cmds        []mobjCmd
 }
 
 type igPageSpec struct {
@@ -440,7 +440,7 @@ func buildICS(uiModel uint8, pages []igPageSpec) igSegment {
 	ic.WriteByte(uint8(len(pages)))
 	for _, pg := range pages {
 		ic.WriteByte(pg.id)
-		ic.WriteByte(0) // version
+		ic.WriteByte(0)           // version
 		ic.Write(make([]byte, 8)) // uo_mask_table
 		// in_effects: num_windows=0, num_effects=0
 		ic.Write([]byte{0, 0})
@@ -792,10 +792,10 @@ func buildPATSection(pmtPID uint16) []byte {
 
 func buildPMTSection(pcrPID uint16, hasIG bool) []byte {
 	var body bytes.Buffer
-	writeU16(&body, 0x0001)              // program_number = 1
-	body.WriteByte(0xC1)                 // version=0, current_next=1
-	body.WriteByte(0x00)                 // section_number
-	body.WriteByte(0x00)                 // last_section_number
+	writeU16(&body, 0x0001) // program_number = 1
+	body.WriteByte(0xC1)    // version=0, current_next=1
+	body.WriteByte(0x00)    // section_number
+	body.WriteByte(0x00)    // last_section_number
 	writeU16(&body, 0xE000|(pcrPID&0x1FFF))
 	// program_info: registration descriptor "HDMV" (6 bytes)
 	progDesc := []byte{0x05, 0x04, 'H', 'D', 'M', 'V'}

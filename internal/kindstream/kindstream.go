@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -842,6 +843,20 @@ func cloneRangeHTTPClient(client *http.Client, connections int) (*http.Client, f
 	}
 	clone := transport.Clone()
 	clone.MaxIdleConnsPerHost = max(clone.MaxIdleConnsPerHost, connections)
+	clone.ForceAttemptHTTP2 = false
+	clone.TLSNextProto = make(map[string]func(authority string, c *tls.Conn) http.RoundTripper)
+	if clone.TLSClientConfig != nil && len(clone.TLSClientConfig.NextProtos) > 0 {
+		protos := make([]string, 0, len(clone.TLSClientConfig.NextProtos))
+		for _, proto := range clone.TLSClientConfig.NextProtos {
+			if proto != "h2" {
+				protos = append(protos, proto)
+			}
+		}
+		clone.TLSClientConfig.NextProtos = protos
+	}
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
+	clone.Protocols = &protocols
 	clonedClient := *client
 	clonedClient.Transport = clone
 	return &clonedClient, clone.CloseIdleConnections

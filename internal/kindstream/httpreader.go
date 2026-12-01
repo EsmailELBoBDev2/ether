@@ -764,7 +764,9 @@ func (b *seqBufferedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 			}
 			return total, err
 		}
-		b.startPrefetch()
+		if sequential {
+			b.startPrefetch()
+		}
 	}
 	if off >= b.size && total < len(p) {
 		return total, io.EOF

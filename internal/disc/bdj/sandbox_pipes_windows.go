@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"os"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -38,7 +39,10 @@ func sandboxPipe(parentWrites bool) (*os.File, windows.Handle, error) {
 	}
 	direction, access := uint32(windows.PIPE_ACCESS_INBOUND), uint32(windows.GENERIC_WRITE)
 	if parentWrites {
-		direction, access = windows.PIPE_ACCESS_OUTBOUND, windows.GENERIC_READ
+		// Go's os.NewFile queries the handle mode before enabling polling.
+		// A write-only server lacks FILE_READ_ATTRIBUTES for that query.
+		// The inherited client handle still has only GENERIC_READ.
+		direction, access = windows.PIPE_ACCESS_DUPLEX, windows.GENERIC_READ
 	}
 	server, err := windows.CreateNamedPipe(path, direction|windows.FILE_FLAG_OVERLAPPED|windows.FILE_FLAG_FIRST_PIPE_INSTANCE,
 		windows.PIPE_TYPE_BYTE|windows.PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, nil)
@@ -51,7 +55,13 @@ func sandboxPipe(parentWrites bool) (*os.File, windows.Handle, error) {
 		windows.CloseHandle(server)
 		return nil, 0, err
 	}
-	return os.NewFile(uintptr(server), name), child, nil
+	parent := os.NewFile(uintptr(server), name)
+	if err := parent.SetDeadline(time.Time{}); err != nil {
+		parent.Close()
+		windows.CloseHandle(child)
+		return nil, 0, fmt.Errorf("enable deadlines on BD-J parent pipe: %w", err)
+	}
+	return parent, child, nil
 }
 
 func (p *sandboxPipes) closeChild() {

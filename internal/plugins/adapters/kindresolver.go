@@ -2520,7 +2520,7 @@ func (r *KindResolver) ResolveSources(ctx context.Context, pluginID string, q co
 			if q.SkipProbe {
 				// A probe-less listing is its own flight: a full listing must
 				// not join it and inherit its approximate sizes.
-				workKey += ":noprobe"
+				workKey = "release_files_skip_probe:" + releaseKey
 			}
 			if files, skipped, ok := r.lookupUsenetReleaseFiles(releaseKey, q.SkipProbe); ok {
 				noteResolveSourceWork(ctx, workKey, true)

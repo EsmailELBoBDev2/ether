@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -183,6 +184,7 @@ func newGateResolver(t *testing.T, eng core.Engine) *KindResolver {
 	t.Helper()
 	nzbs := map[string][]byte{"https://idx.test/nzb/1": []byte(`<nzb><file poster="p" date="1" subject="&quot;Album.flac&quot; yEnc (1/1)"><groups><group>a.b</group></groups>` +
 		`<segments><segment bytes="1031" number="1">a@x</segment></segments></file></nzb>`)}
+	nzbs["https://idx.test/nzb/1:noprobe"] = nzbs["https://idx.test/nzb/1"]
 	kr := NewKindResolver(KindResolverDeps{Indexer: &lockedIndexer{releaseFilesIndexer: &releaseFilesIndexer{nzbs: nzbs}}, Engine: eng})
 	t.Cleanup(kr.closeSourceFlights)
 	return kr
@@ -217,18 +219,22 @@ func TestReleaseFilesFullListingDoesNotJoinSkipFlight(t *testing.T) {
 		res core.SourceResolveResult
 		err error
 	}
-	fullDone := make(chan outcome, 1)
-	go func() {
-		res, err := kr.ResolveSourcesWithResult(context.Background(), "p", skipProbeQuery(false))
-		fullDone <- outcome{res, err}
-	}()
-	select {
-	case o := <-fullDone:
-		if o.err != nil || o.res.ProbeSkipped || o.res.Candidates[0].Files[0].SizeApproximate || eng.probes.Load() != 1 {
-			t.Fatalf("full listing = %+v, %v, probes=%d; want its own exact listing", o.res, o.err, eng.probes.Load())
+	for i, locator := range []string{"https://idx.test/nzb/1", "https://idx.test/nzb/1:noprobe"} {
+		full := skipProbeQuery(false)
+		full.Candidate.NZBURL = locator
+		fullDone := make(chan outcome, 1)
+		go func() {
+			res, err := kr.ResolveSourcesWithResult(context.Background(), "p", full)
+			fullDone <- outcome{res, err}
+		}()
+		select {
+		case o := <-fullDone:
+			if o.err != nil || o.res.ProbeSkipped || o.res.Candidates[0].Files[0].SizeApproximate || eng.probes.Load() != int32(i+1) {
+				t.Fatalf("full listing %q = %+v, %v, probes=%d; want its own exact listing", locator, o.res, o.err, eng.probes.Load())
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("full listing %q waited on the probe-less flight", locator)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("full listing waited on the probe-less flight")
 	}
 	releaseGate()
 	if err := <-skipDone; err != nil {
@@ -271,5 +277,22 @@ func TestReleaseFilesSkipFlightDoesNotReplaceFullCache(t *testing.T) {
 	res, err := kr.ResolveSourcesWithResult(context.Background(), "p", skipProbeQuery(false))
 	if err != nil || res.ProbeSkipped || res.Candidates[0].Files[0].SizeApproximate || eng.probes.Load() != 1 {
 		t.Fatalf("full listing after skip = %+v, %v, probes=%d; want the cached full listing", res, err, eng.probes.Load())
+	}
+}
+
+func TestReleaseFilesSkipPreservesFullCacheAtCapacity(t *testing.T) {
+	kr := newSkipProbeResolver(t, oldListEngine{})
+	files := []core.ReleaseFile{{Path: "Album.flac", Size: 10}}
+	kr.storeUsenetReleaseFiles("full", files, false)
+	full := kr.releaseFilesCache["full"]
+	full.lastUsed = full.lastUsed.Add(-time.Minute)
+	kr.releaseFilesCache["full"] = full
+	for i := 1; i < maxReleaseFilesCacheEntries; i++ {
+		kr.storeUsenetReleaseFiles(strconv.Itoa(i), files, false)
+	}
+
+	kr.storeUsenetReleaseFiles("full", []core.ReleaseFile{{Path: "Album.flac", Size: 9, SizeApproximate: true}}, true)
+	if got, _, ok := kr.lookupUsenetReleaseFiles("full", false); !ok || got[0].Size != 10 {
+		t.Fatalf("full listing at capacity = %+v, found %v; want original exact size", got, ok)
 	}
 }

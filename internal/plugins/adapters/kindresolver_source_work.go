@@ -227,6 +227,9 @@ func (r *KindResolver) storeUsenetReleaseFiles(releaseKey string, files []core.R
 			delete(r.releaseFilesCache, k)
 		}
 	}
+	if old, ok := r.releaseFilesCache[releaseKey]; ok && probeSkipped && !old.probeSkipped && old.expiresAt.After(now) {
+		return // never replace a full listing with a probe-less one
+	}
 	for len(r.releaseFilesCache) >= maxReleaseFilesCacheEntries {
 		var oldestKey string
 		var oldestAt time.Time
@@ -240,9 +243,6 @@ func (r *KindResolver) storeUsenetReleaseFiles(releaseKey string, files []core.R
 			break
 		}
 		delete(r.releaseFilesCache, oldestKey)
-	}
-	if old, ok := r.releaseFilesCache[releaseKey]; ok && probeSkipped && !old.probeSkipped && old.expiresAt.After(now) {
-		return // never replace a full listing with a probe-less one
 	}
 	r.releaseFilesCache[releaseKey] = cachedReleaseFiles{
 		files:        cloneReleaseFiles(files),

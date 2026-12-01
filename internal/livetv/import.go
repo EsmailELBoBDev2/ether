@@ -198,7 +198,7 @@ func parseM3U(r io.Reader, sourceID string) ([]Channel, m3uStats, error) {
 				name = strings.TrimSpace(line[comma+1:])
 			}
 			pendingArchive = m3uArchiveAttrs(attrs, archiveDefaults)
-			pending = &Channel{Name: name, TvgName: attrs["tvg-name"], Number: attrs["tvg-chno"], Logo: attrs["tvg-logo"], GuideID: attrs["tvg-id"], ProviderGuideID: attrs["tvg-id"], Group: attrs["group-title"], SourceID: sourceID, Kind: "iptv", Enabled: true}
+			pending = &Channel{Name: name, TvgName: attrs["tvg-name"], Number: attrs["tvg-chno"], Logo: strings.TrimSpace(attrs["tvg-logo"]), GuideID: attrs["tvg-id"], ProviderGuideID: attrs["tvg-id"], Group: attrs["group-title"], SourceID: sourceID, Kind: "iptv", Enabled: true}
 			continue
 		}
 		if pending != nil && strings.HasPrefix(line, "#EXTVLCOPT:") {

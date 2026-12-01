@@ -26,7 +26,7 @@ type Fetched struct {
 	// then take the provider's number instead of keeping a generated one.
 	ProviderNumbers bool
 	// cachedLineup marks a fallback lineup loaded from stored channels so
-	// importSource preserves their stored ProviderGuideID baseline.
+	// importSource preserves their stored ProviderGuideID and ProviderLogo baselines.
 	cachedLineup bool
 }
 

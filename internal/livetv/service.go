@@ -1045,6 +1045,7 @@ func validateChannel(c *Channel) error {
 
 	c.Name = strings.TrimSpace(c.Name)
 	c.Number = strings.TrimSpace(c.Number)
+	c.Logo = strings.TrimSpace(c.Logo)
 	if c.Name == "" || c.Number == "" || len(c.Name) > 200 || len(c.Number) > 32 {
 		return fmt.Errorf("channel needs a name and number")
 	}
@@ -1065,6 +1066,8 @@ func validateChannel(c *Channel) error {
 		c.MergedInto = ""
 		c.SuppressedAutoBackups = nil
 		c.OwnerStreamSources = false
+		c.CustomLogo = false
+		c.ProviderLogo = ""
 	}
 	if c.Personal == nil && c.Kind == "virtual" && len(c.Items) == 0 && len(c.Blocks) == 0 && len(c.Pins) == 0 && !c.OffAir && len(c.Fallback) == 0 {
 		return fmt.Errorf("virtual channel needs base programming")
@@ -1179,6 +1182,7 @@ func (s *Service) SaveChannel(ctx context.Context, c Channel) (Channel, error) {
 	if c.ID == "" {
 		c.ID = randomID()
 	}
+	c.Logo = strings.TrimSpace(c.Logo)
 	var old Channel
 	var hasOld bool
 	if c.LogoMatched || c.Kind == "iptv" {
@@ -2787,6 +2791,15 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 			}
 			if guide, ok := g.Channels[c.GuideID]; ok && c.Logo == "" {
 				c.Logo = guide.Logo
+			}
+			c.Logo = strings.TrimSpace(c.Logo)
+			if !fetched.cachedLineup {
+				c.ProviderLogo = c.Logo
+			}
+			if previous, ok := oldByID[c.ID]; ok && previous.CustomLogo {
+				c.Logo = previous.Logo
+				c.CustomLogo = true
+				c.LogoMatched = false
 			}
 			stored = append(stored, c)
 		}

@@ -182,6 +182,7 @@ type Channel struct {
 	Favorite              bool               `json:"favorite"`
 	Logo                  string             `json:"logo,omitempty"`
 	LogoMatched           bool               `json:"logoMatched,omitempty"`
+	CustomLogo            bool               `json:"customLogo,omitempty"` // preserve owner logo across provider refresh
 	ProviderAdult         bool               `json:"providerAdult,omitempty"`
 	Rating                string             `json:"rating,omitempty"`
 	SourceID              string             `json:"sourceId,omitempty"`
@@ -236,6 +237,12 @@ type Channel struct {
 	// the provider's guide id changes; an owner mapping (or explicit clear)
 	// makes them differ and sticks.
 	ProviderGuideID string `json:"providerGuideId,omitempty"`
+
+	// ProviderLogo is the logo the source (or logo index / guide fallback) gave
+	// this channel at the last import. While CustomLogo is false the channel
+	// follows provider logo updates; an owner edit sets CustomLogo and sticks
+	// across refreshes.
+	ProviderLogo string `json:"providerLogo,omitempty"`
 
 	archiveTimezone string // provider timezone for archive URL construction
 

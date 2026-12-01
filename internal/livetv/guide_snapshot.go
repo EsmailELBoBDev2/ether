@@ -897,6 +897,7 @@ func refreshSnapshotMetadata(playback, current Channel) Channel {
 	playback.Number = current.Number
 	playback.Logo = current.Logo
 	playback.LogoMatched = current.LogoMatched
+	playback.CustomLogo = current.CustomLogo
 	playback.Favorite = current.Favorite
 	playback.Enabled = current.Enabled
 	playback.Private = current.Private

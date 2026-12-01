@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/archive"
 	discapi "github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/iso"
 )
@@ -72,17 +73,59 @@ func (b *builder) attachPostedDisc(ctx context.Context, p *plan) {
 	}
 	for name, member := range members {
 		folder.names = append(folder.names, name)
-		display := strings.Split(strings.ReplaceAll(b.rel.stableFileName(member), "\\", "/"), "/")
-		depth := strings.Count(name, "/") + 1
-		if len(display) >= depth {
-			folder.display[name] = strings.Join(display[len(display)-depth:], "/")
-		} else {
-			folder.display[name] = "VIDEO_TS/" + display[len(display)-1]
-		}
+		folder.display[name] = discDisplayName(b.rel.stableFileName(member), name)
 	}
-	if members["VIDEO_TS/VIDEO_TS.IFO"] != nil && strings.HasPrefix(selected, "VIDEO_TS/") {
+	b.attachDiscFolder(ctx, p, selected, folder)
+}
+
+// attachArchiveDisc reuses the already parsed archive member directory. The
+// planner maps only the requested member when navigation opens it.
+func (b *builder) attachArchiveDisc(ctx context.Context, p *plan, members []archive.Member, chosen *archive.Member, planMember func(context.Context, *archive.Member) (*plan, error)) {
+	root, selected := discPath(chosen.Name)
+	if !strings.HasSuffix(selected, ".VOB") && !strings.HasSuffix(selected, ".M2TS") {
+		return
+	}
+	files := make(map[string]*archive.Member)
+	folder := &discFolder{display: make(map[string]string)}
+	for i := range members {
+		m := &members[i]
+		base, name := discPath(m.Name)
+		if base != root || !fs.ValidPath(name) || name == "." || m.Dir || m.Size <= 0 || m.Streamable() != nil {
+			continue
+		}
+		if files[name] != nil || len(files) >= 8192 {
+			return
+		}
+		files[name] = m
+		folder.names = append(folder.names, name)
+		folder.display[name] = discDisplayName(m.Name, name)
+	}
+	folder.open = func(ctx context.Context, name string) (*plan, error) {
+		m := files[name]
+		if m == nil {
+			return nil, fs.ErrNotExist
+		}
+		if m == chosen {
+			return p, nil
+		}
+		return planMember(ctx, m)
+	}
+	b.attachDiscFolder(ctx, p, selected, folder)
+}
+
+func discDisplayName(source, logical string) string {
+	display := strings.Split(strings.ReplaceAll(source, "\\", "/"), "/")
+	depth := strings.Count(logical, "/") + 1
+	if len(display) >= depth {
+		return strings.Join(display[len(display)-depth:], "/")
+	}
+	return "VIDEO_TS/" + display[len(display)-1]
+}
+
+func (b *builder) attachDiscFolder(ctx context.Context, p *plan, selected string, folder *discFolder) {
+	if _, exists := folder.display["VIDEO_TS/VIDEO_TS.IFO"]; exists && strings.HasPrefix(selected, "VIDEO_TS/") {
 		p.disc = &disc{folder: folder, an: &iso.Analysis{Menus: iso.Menus{Format: "dvd", FirstPlay: discapi.DVD, TopMenu: discapi.DVD}}}
-	} else if members["BDMV/INDEX.BDMV"] != nil && strings.HasPrefix(selected, "BDMV/") {
+	} else if _, exists := folder.display["BDMV/INDEX.BDMV"]; exists && strings.HasPrefix(selected, "BDMV/") {
 		p.disc = &disc{folder: folder, an: &iso.Analysis{Menus: b.inspectPostedBluRay(ctx, folder)}}
 	}
 }

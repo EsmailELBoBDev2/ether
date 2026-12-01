@@ -505,7 +505,7 @@ func (b *builder) planConcatRAROffsets(ctx context.Context, vols []*postedFile, 
 			return nil, fmt.Errorf("%w: rar %s holds no video (%d files)", ErrNoPlayableFile, vols[0].Name(), len(members))
 		}
 	}
-	makePlan := func(m *archive.Member) (*plan, error) {
+	planMember := func(ctx context.Context, m *archive.Member) (*plan, error) {
 		if m.Encrypted && b.rel.doc.Password() == "" {
 			return nil, archive.ErrPasswordRequired
 		}
@@ -562,8 +562,10 @@ func (b *builder) planConcatRAROffsets(ctx context.Context, vols []*postedFile, 
 		p.lay = lay
 		return p, nil
 	}
+	makePlan := func(m *archive.Member) (*plan, error) { return planMember(ctx, m) }
 	p, err := makePlan(m)
 	if err == nil && !nv {
+		b.attachArchiveDisc(ctx, p, members, m, planMember)
 		b.keepSiblings(p, members, m, makePlan)
 	}
 	if err == nil && !nv && isISOName(p.name) {
@@ -1116,7 +1118,7 @@ func (b *builder) rarFromVolumesOffsets(ctx context.Context, vols []*postedFile,
 			return nil, fmt.Errorf("%w: rar %s holds no video (%d files)", ErrNoPlayableFile, vols[0].Name(), len(members))
 		}
 	}
-	plan := func(m *archive.Member) (*plan, error) {
+	planMember := func(ctx context.Context, m *archive.Member) (*plan, error) {
 		if m.Encrypted && b.rel.doc.Password() == "" {
 			return nil, archive.ErrPasswordRequired
 		}
@@ -1186,8 +1188,10 @@ func (b *builder) rarFromVolumesOffsets(ctx context.Context, vols []*postedFile,
 		p.shiftedOffsets = baseOff != nil
 		return p, p.init()
 	}
+	plan := func(m *archive.Member) (*plan, error) { return planMember(ctx, m) }
 	p, err := plan(m)
 	if err == nil && !nv {
+		b.attachArchiveDisc(ctx, p, members, m, planMember)
 		b.keepSiblings(p, members, m, plan)
 	}
 	if err == nil && !nv && isISOName(p.name) {

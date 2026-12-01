@@ -50,7 +50,7 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 
 		return errDiscSourceCaptured
 	}
-	_, err := b.plan(context.WithValue(ctx, discOpenKey{}, capture), req, false)
+	_, err := b.plan(context.WithValue(core.WithDiscNavigation(ctx), discOpenKey{}, capture), req, false)
 	if !errors.Is(err, errDiscSourceCaptured) {
 		return frontend.DiscSource{}, err
 	}
@@ -77,7 +77,7 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 			// A fresh identity keeps every authored cell/playlist out of the
 			// ordinary title's prepared-source and resume slots.
 			selection.PreferSourceID = identity
-			return b.Plan(context.WithValue(ctx, discSelectionKey{}, selection), selected)
+			return b.Plan(context.WithValue(core.WithDiscNavigation(ctx), discSelectionKey{}, selection), selected)
 		},
 	}, nil
 }

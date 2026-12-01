@@ -525,8 +525,12 @@ func (b *Broker) AuthorizeDisc(ctx context.Context, req frontend.PlanRequest) er
 }
 
 func firstDiscOffer(variants []core.ReleaseVariant, release string) *core.ReleaseVariant {
+	return firstDiscOfferExcluding(variants, release, nil)
+}
+
+func firstDiscOfferExcluding(variants []core.ReleaseVariant, release string, excluded []string) *core.ReleaseVariant {
 	for i := range variants {
-		if v := &variants[i]; v.DiscFormat != "" && (release == "" || v.Release.ID == release) {
+		if v := &variants[i]; v.DiscFormat != "" && (release == "" || v.Release.ID == release) && !slices.Contains(excluded, v.Release.ID) {
 			return v
 		}
 	}

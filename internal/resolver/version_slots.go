@@ -52,8 +52,20 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 	req = s.withClientDeliveryBudget(req)
 	if labels && core.LocalResponse(ctx) {
 		versions, err := s.detailVariantRead(req, limit, true)
-		if err != nil || (len(versions) > 0 && versions[0].Release.ID != versions[0].ID) {
+		if err != nil {
 			return versions, err
+		}
+		// Concrete detail snapshots deliberately outlive individual searches,
+		// but an authored-disc offer is an action capability, not just a label.
+		// Merge currently known disc offers so an older Auto snapshot cannot
+		// hide Title.disc after discovery has found a menu-capable version.
+		if req.Title != nil {
+			if current := s.currentDiscVariants(ctx, req, limit); len(current) > 0 {
+				versions = mergeDiscVariants(versions, current)
+			}
+		}
+		if len(versions) > 0 && versions[0].Release.ID != versions[0].ID {
+			return versions, nil
 		}
 		if req.Title != nil && core.ColdDetail(ctx, req.Title.Key) {
 			// The already-cached search can supply tracks before a background
@@ -79,6 +91,46 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		s.cacheDetailVariants(req, limit, true, versions)
 	}
 	return versions, err
+}
+
+func (s *Service) currentDiscVariants(ctx context.Context, req core.ResolveRequest, limit int) []core.ReleaseVariant {
+	key := searchCacheKey(searchRequestFor(req.Title))
+	results, _ := s.peekSearchCache(key)
+	seen := make(map[string]bool, len(results))
+	for _, r := range results {
+		seen[r.ID] = true
+	}
+	for _, r := range s.peekLiveSearch(key) {
+		if !seen[r.ID] {
+			results = append(results, r)
+		}
+	}
+	if len(results) == 0 {
+		return nil
+	}
+	// Ranking the already-local snapshots is safe here, while clearing the
+	// response marker preserves the normal play-intent eligibility rules.
+	versions, err := s.versionSlotsWithResults(core.WithoutLocalResponse(ctx), req, limit, true, results, true)
+	if err != nil {
+		return nil
+	}
+	return versions
+}
+
+func mergeDiscVariants(base, current []core.ReleaseVariant) []core.ReleaseVariant {
+	seen := make(map[string]bool, len(base))
+	for _, v := range base {
+		seen[v.Release.ID] = true
+	}
+	out := append([]core.ReleaseVariant(nil), base...)
+	for _, v := range current {
+		if v.DiscFormat == "" || v.Release.ID == "" || seen[v.Release.ID] {
+			continue
+		}
+		seen[v.Release.ID] = true
+		out = append(out, v)
+	}
+	return out
 }
 
 func (s *Service) playedReleaseForSlots(req core.ResolveRequest) (core.Release, bool) {
@@ -146,6 +198,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 	profile := dec.profile
 	slots := s.configuredSlots(profile, req.Client, limit)
 	var candidates []candidate
+	var discCandidates []candidate
 	var auto core.Release
 	var autoRemembered bool
 	var autoReason core.AutoSelectionReason
@@ -189,13 +242,17 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			sreq := s.cachedSearchRequest(req.Title)
 			ranked, _, err := s.rankCandidatesLocal(ctx, req, sreq, profile, results, nil, pinID, true)
 			if err == nil {
-				strictCands := pinFirst(acceptableVariantAudio(clearIdentityVariants(ranked)), pinID)
+				clearCands := clearIdentityVariants(ranked)
+				discCandidates = clearCands
+				strictCands := pinFirst(acceptableVariantAudio(clearCands), pinID)
 				candidates = strictCands
 				matchPool := strictCands
 				if s.resolverCfg().OfferHigherVersions {
 					if relaxed, ok := relaxedVariantProfile(profile, req.Client); ok {
 						if pool, _, e := s.rankCandidatesLocal(ctx, req, sreq, relaxed, results, nil, pinID, false); e == nil {
-							candidates = pinFirst(acceptableVariantAudio(clearIdentityVariants(pool)), pinID)
+							clearPool := clearIdentityVariants(pool)
+							discCandidates = append(discCandidates, clearPool...)
+							candidates = pinFirst(acceptableVariantAudio(clearPool), pinID)
 							matchPool = candidates
 						}
 					}
@@ -272,7 +329,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 	if labels && req.Client.Protocol == "vela" && !req.Client.Download {
 		seen := map[string]bool{}
 		added := 0
-		for _, candidate := range candidates {
+		for _, candidate := range discCandidates {
 			r := candidate.rel
 			format := releaseparse.DiscBackupFormat(r.Name)
 			if format == "" || seen[r.ID] || r.ID == "" {
@@ -1221,26 +1278,64 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 
 // DiscVariants discovers full-backup offers on explicit disc playback when
 // the display cache is cold. Detail and version listings remain cache-only.
-func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest, exact string) ([]core.ReleaseVariant, error) {
+func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest, exact string, exclude []string) ([]core.ReleaseVariant, error) {
 	if req.Title == nil || s.indexer == nil {
 		return nil, nil
 	}
 	req.Client.Protocol = "vela"
+	req.Exclude = append(slices.Clone(req.Exclude), exclude...)
 	search := s.searchRequest(ctx, req.Title)
 	// The broker validates the selected source during open. Here an eligible
 	// offer is enough to proceed while slower indexers finish discovery.
 	prep := &searchPreparation{ctx: ctx, svc: s, search: search, seen: make(map[string]bool)}
-	prep.offerReady = func(results []core.Release) bool {
+	firstOffer := ""
+	firstEligible := func(results []core.Release) string {
 		offers, err := s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
-		return err == nil && slices.ContainsFunc(offers, func(v core.ReleaseVariant) bool {
-			return v.DiscFormat != "" && (exact == "" || exact == v.Release.ID)
-		})
+		if err != nil {
+			return ""
+		}
+		eligible := make(map[string]bool, len(offers))
+		for _, v := range offers {
+			if v.DiscFormat != "" && (exact == "" || exact == v.Release.ID) {
+				eligible[v.Release.ID] = true
+			}
+		}
+		// Discovery order is the contract. Quality ranking determines whether
+		// an offer is eligible, but does not hold a DVD for a later Blu-ray (or
+		// vice versa) once either authored disc can open.
+		for _, r := range results {
+			if eligible[r.ID] {
+				return r.ID
+			}
+		}
+		return ""
+	}
+	prep.offerReady = func(results []core.Release) bool {
+		firstOffer = firstEligible(results)
+		return firstOffer != ""
 	}
 	ctx = context.WithValue(ctx, searchPreparationKey{}, prep)
-	results, _, err := s.searchWithNumbering(ctx, &search, s.searchNeedsRefresh(ctx, req.Title, search))
+	fresh := len(exclude) > 0 || s.searchNeedsRefresh(ctx, req.Title, search)
+	if !fresh {
+		cached, _ := s.peekSearchCache(searchCacheKey(search))
+		fresh = firstEligible(cached) == ""
+	}
+	results, _, err := s.searchWithNumbering(ctx, &search, fresh)
 	if err != nil {
 		return nil, err
 	}
 	s.rememberReleases(req.Title, results)
-	return s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
+	offers, err := s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
+	if firstOffer == "" {
+		firstOffer = firstEligible(results)
+	}
+	if err != nil || firstOffer == "" {
+		return offers, err
+	}
+	if i := slices.IndexFunc(offers, func(v core.ReleaseVariant) bool { return v.Release.ID == firstOffer && v.DiscFormat != "" }); i > 0 {
+		picked := offers[i]
+		copy(offers[1:i+1], offers[0:i])
+		offers[0] = picked
+	}
+	return offers, nil
 }

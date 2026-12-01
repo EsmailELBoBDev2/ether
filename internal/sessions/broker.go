@@ -50,7 +50,7 @@ type BrokerDeps struct {
 	DecisionTraces   core.DecisionTraceSource
 	Live             LiveBackend
 	Variants         func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error)
-	DiscVariants     func(context.Context, *core.Viewer, *core.Title, core.ClientCaps, string) ([]core.ReleaseVariant, error)
+	DiscVariants     func(context.Context, *core.Viewer, *core.Title, core.ClientCaps, string, []string) ([]core.ReleaseVariant, error)
 	SelectTracks     func(context.Context, *core.Viewer, *core.Title, core.MediaInfo, core.DecideOptions, bool, bool) (core.DecideOptions, error)
 	// SelectScopedTracks receives the authenticated device as well. If present,
 	// it replaces SelectTracks and must preserve the unscoped behavior.
@@ -724,19 +724,21 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	var chosen *core.ReleaseVariant
 	_, discStart := ctx.Value(discOpenKey{}).(func(*core.PlaySession) error)
 	autoDiscRelease := false
-	if discStart && req.Version == "" && b.deps.Variants != nil {
-		variants, err := b.deps.Variants(ctx, v, title, req.Caps)
+	if discStart && req.Version == "" && (b.deps.DiscVariants != nil || b.deps.Variants != nil) {
+		var variants []core.ReleaseVariant
+		var err error
+		// An automatic disc open is a distinct progressive lookup. Do not let
+		// an ordinary version snapshot choose a ranked disc backup and bypass
+		// the first eligible authored-disc offer arriving from discovery.
+		if b.deps.DiscVariants != nil {
+			variants, err = b.deps.DiscVariants(ctx, v, title, req.Caps, "", nil)
+		} else if b.deps.Variants != nil {
+			variants, err = b.deps.Variants(ctx, v, title, req.Caps)
+		}
 		if err != nil {
 			return frontend.PlayPlan{}, err
 		}
 		chosen = firstDiscOffer(variants, "")
-		if chosen == nil && b.deps.DiscVariants != nil {
-			variants, err = b.deps.DiscVariants(ctx, v, title, req.Caps, "")
-			if err != nil {
-				return frontend.PlayPlan{}, err
-			}
-			chosen = firstDiscOffer(variants, "")
-		}
 		autoDiscRelease = chosen != nil
 		if !autoDiscRelease {
 			return frontend.PlayPlan{}, disc.ErrUnsupported
@@ -767,7 +769,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			// The issued handle is opaque and scoped to this title. Revalidate
 			// its concrete disc release against policy-checked current offers.
 			if knownItem, knownRelease, lookupErr := h.lookupRow(ctx, scope, req.Version); lookupErr == nil && knownItem == req.Item {
-				if offers, offerErr := b.deps.DiscVariants(ctx, v, title, req.Caps, knownRelease); offerErr == nil {
+				if offers, offerErr := b.deps.DiscVariants(ctx, v, title, req.Caps, knownRelease, nil); offerErr == nil {
 					if candidate := firstDiscOffer(offers, knownRelease); candidate != nil {
 						item, release, err, chosen = knownItem, knownRelease, nil, candidate
 					}
@@ -917,6 +919,31 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 	} else {
 		ps, err = playback.PrepareSurface(ctx, v, req.Item, req.Caps, release, prepareExact)
+		if err != nil && discStart && b.deps.DiscVariants != nil && (errors.Is(err, core.ErrSourceChanged) || errors.Is(err, core.ErrNotFound)) {
+			// A disc action is server-selected even when its opaque title handle
+			// names the last known concrete offer. Keep failover inside authored
+			// discs: exclude each stale source and progressively admit the next
+			// eligible offer, never an ordinary video release.
+			excluded := []string{release}
+			for len(excluded) < 6 {
+				offers, offerErr := b.deps.DiscVariants(ctx, v, title, req.Caps, "", excluded)
+				if offerErr != nil {
+					err = offerErr
+					break
+				}
+				next := firstDiscOfferExcluding(offers, "", excluded)
+				if next == nil {
+					break
+				}
+				chosen, release, req.Version = next, next.Release.ID, next.Release.ID
+				prepareExact = true
+				ps, err = playback.PrepareSurface(ctx, v, req.Item, req.Caps, release, true)
+				if !errors.Is(err, core.ErrSourceChanged) && !errors.Is(err, core.ErrNotFound) {
+					break
+				}
+				excluded = append(excluded, release)
+			}
+		}
 		// If the remembered release (or a non-detail MediaSourceId handle when
 		// no ExpectedSourceETag was pinned) is no longer available or changed,
 		// fall back cleanly to the next healthy candidate instead of failing

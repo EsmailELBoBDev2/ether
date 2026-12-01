@@ -205,9 +205,38 @@ func newTestDiscBrokerWithTranscoder(t *testing.T, info core.MediaInfo, videoOff
 	return b, pb
 }
 
-func TestOpenDiscNeverFallsBackToNonDiscWhenSourceRevisionChanges(t *testing.T) {
+type staleThenDiscPlayback struct {
+	*fakePlayback
+	good  *core.PlaySession
+	calls []string
+}
+
+func (p *staleThenDiscPlayback) PrepareSurface(_ context.Context, _ *core.User, _ core.RatingKey, _ core.ClientCaps, release string, exact bool) (*core.PlaySession, error) {
+	p.calls = append(p.calls, release)
+	if !exact || release == "" {
+		return nil, errors.New("ordinary video fallback attempted")
+	}
+	if release == "stale-disc" {
+		return nil, core.ErrSourceChanged
+	}
+	if release == "next-disc" {
+		return p.good, nil
+	}
+	return nil, core.ErrNotFound
+}
+
+func TestOpenDiscRetriesNextDiscWhenSourceRevisionChanges(t *testing.T) {
 	active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
-	playback := &sourceChangedPlayback{fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4}}
+	item := core.MovieKey(1)
+	good := &core.PlaySession{
+		ID: "next-disc-session", Key: item,
+		Source: fakeDiscMediaSource{
+			menus: iso.Menus{Format: "bluray", FirstPlay: disc.HDMV, TopMenu: disc.HDMV}, media: fakeDiscMedia{},
+		},
+		Resolution: &core.Resolution{Release: core.Release{ID: "next-disc"}},
+	}
+	playback := &staleThenDiscPlayback{fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4}, good: good}
+	var retryExclude []string
 	broker, err := NewBroker(BrokerDeps{
 		SurfacePolicy: testSessionPolicy,
 		Events:        NewEventBus(nil, active),
@@ -221,24 +250,101 @@ func TestOpenDiscNeverFallsBackToNonDiscWhenSourceRevisionChanges(t *testing.T) 
 		Lookup: func(_ context.Context, _ *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
 			return &core.Title{Key: key, Type: core.TypeMovie}, nil
 		},
-		Variants: func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error) {
-			return []core.ReleaseVariant{{ID: "stale-disc", DiscFormat: "bluray"}}, nil
+		DiscVariants: func(_ context.Context, _ *core.Viewer, _ *core.Title, _ core.ClientCaps, _ string, exclude []string) ([]core.ReleaseVariant, error) {
+			retryExclude = slices.Clone(exclude)
+			return []core.ReleaseVariant{
+				{ID: "stale-disc", Release: core.Release{ID: "stale-disc"}, DiscFormat: "bluray"},
+				{ID: "next-disc", Release: core.Release{ID: "next-disc"}, DiscFormat: "bluray"},
+			}, nil
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { broker.Close(context.Background()) })
-	_, err = broker.OpenDisc(t.Context(), t.Context(), frontend.PlanRequest{
+	opened, err := broker.OpenDisc(t.Context(), t.Context(), frontend.PlanRequest{
 		Protocol: "vela", Viewer: &core.Viewer{ID: 1}, Device: core.Device{ID: "box"},
-		Item: core.MovieKey(1), Caps: testDiscClientCaps(),
+		Item: item, Caps: testDiscClientCaps(),
 	}, "firstPlay")
-	if !errors.Is(err, core.ErrSourceChanged) {
-		t.Fatalf("OpenDisc = %v, want source revision changed", err)
+	if err != nil || opened.Format != disc.HDMV {
+		t.Fatalf("OpenDisc = %+v, %v", opened, err)
 	}
-	if playback.exactCalls != 1 || playback.fallbackCalls != 0 {
-		t.Fatalf("disc open calls exact=%d fallback=%d, want 1/0", playback.exactCalls, playback.fallbackCalls)
+	if !slices.Equal(playback.calls, []string{"stale-disc", "next-disc"}) {
+		t.Fatalf("disc open calls = %v", playback.calls)
 	}
+	if !slices.Equal(retryExclude, []string{"stale-disc"}) {
+		t.Fatalf("retry exclusions = %v", retryExclude)
+	}
+}
+
+func TestOpenDiscColdUsesProgressiveOfferBeforeOrdinarySnapshot(t *testing.T) {
+	active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
+	item := core.MovieKey(1)
+	good := &core.PlaySession{
+		ID: "progressive-disc-session", Key: item,
+		Source: fakeDiscMediaSource{
+			menus: iso.Menus{Format: "dvd", FirstPlay: disc.DVD, TopMenu: disc.DVD}, media: fakeDiscMedia{},
+		},
+		Resolution: &core.Resolution{Release: core.Release{ID: "progressive-disc"}},
+	}
+	basePlayback := &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4}
+	ordinaryCalls := 0
+	ordinary := func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error) {
+		ordinaryCalls++
+		time.Sleep(80 * time.Millisecond)
+		return []core.ReleaseVariant{{ID: "ranked-disc", Release: core.Release{ID: "ranked-disc"}, DiscFormat: "bluray"}}, nil
+	}
+	baselineStarted := time.Now()
+	_, _ = ordinary(t.Context(), &core.Viewer{ID: 1}, &core.Title{Key: item}, testDiscClientCaps())
+	baseline := time.Since(baselineStarted)
+
+	// This playback accepts the progressive source used by the corrected path.
+	progressivePlayback := &progressiveDiscPlayback{fakePlayback: basePlayback, good: good}
+	broker, err := NewBroker(BrokerDeps{
+		SurfacePolicy: testSessionPolicy, Events: NewEventBus(nil, active), Playback: progressivePlayback,
+		Transcoder: fakeBrokerTranscoder{}, Progress: &fakeProgress{}, ActiveViewer: active,
+		CanPlay: func(*core.Viewer, bool, time.Time) bool { return true }, BitrateLimit: func(*core.Viewer) int { return 0 },
+		OnTimeline: func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {},
+		Lookup: func(_ context.Context, _ *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
+			return &core.Title{Key: key, Type: core.TypeMovie}, nil
+		},
+		Variants: ordinary,
+		DiscVariants: func(context.Context, *core.Viewer, *core.Title, core.ClientCaps, string, []string) ([]core.ReleaseVariant, error) {
+			time.Sleep(5 * time.Millisecond)
+			return []core.ReleaseVariant{{ID: "progressive-disc", Release: core.Release{ID: "progressive-disc"}, DiscFormat: "dvd"}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { broker.Close(context.Background()) })
+	started := time.Now()
+	opened, err := broker.OpenDisc(t.Context(), t.Context(), frontend.PlanRequest{
+		Protocol: "vela", Viewer: &core.Viewer{ID: 1}, Device: core.Device{ID: "box"}, Item: item, Caps: testDiscClientCaps(),
+	}, "firstPlay")
+	progressive := time.Since(started)
+	if err != nil || opened.Format != disc.DVD {
+		t.Fatalf("OpenDisc = %+v, %v", opened, err)
+	}
+	if ordinaryCalls != 1 {
+		t.Fatalf("ordinary snapshot used during progressive open: calls=%d", ordinaryCalls)
+	}
+	if progressive >= baseline/4 {
+		t.Fatalf("progressive=%v, cached-first baseline=%v", progressive, baseline)
+	}
+	t.Logf("cached-first baseline=%v progressive=%v", baseline, progressive)
+}
+
+type progressiveDiscPlayback struct {
+	*fakePlayback
+	good *core.PlaySession
+}
+
+func (p *progressiveDiscPlayback) PrepareSurface(_ context.Context, _ *core.User, _ core.RatingKey, _ core.ClientCaps, release string, exact bool) (*core.PlaySession, error) {
+	if release == "progressive-disc" && exact {
+		return p.good, nil
+	}
+	return nil, core.ErrNotAvailable
 }
 
 func TestOpenDiscMenuBackgroundUsesSafeH264SDRFormatAndPreservesFeatureCaps(t *testing.T) {

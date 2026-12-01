@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 func TestParallelRangeClientUsesOwnHTTP1Pool(t *testing.T) {
@@ -22,7 +24,7 @@ func TestParallelRangeClientUsesOwnHTTP1Pool(t *testing.T) {
 	defer origin.Close()
 
 	base := origin.Client()
-	rangeClient, closeIdle := cloneRangeHTTPClient(base, 3)
+	rangeClient, closeIdle := safefetch.CloneRangeHTTPClient(base, 3)
 	defer closeIdle()
 	for _, tc := range []struct {
 		client *http.Client

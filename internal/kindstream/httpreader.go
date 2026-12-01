@@ -297,7 +297,7 @@ func (r *HTTPReaderAt) probe(ctx context.Context) error {
 			if !exactRange(resp, 0, end, r.size) {
 				return errors.New("kindstream: incorrect probe range")
 			}
-			r.validatorHeader, r.validator = rangeValidator(resp.Header)
+			r.validatorHeader, r.validator = safefetch.RangeValidator(resp.Header)
 			if resp.Request != nil && resp.Request.URL != nil {
 				r.resourceURL = resp.Request.URL.String()
 				if r.validatorHeader == "ETag" {
@@ -518,20 +518,6 @@ func (r *HTTPReaderAt) readAtCtx(ctx context.Context, p []byte, off int64) (int,
 		return int(want), io.EOF
 	}
 	return int(want), nil
-}
-
-func rangeValidator(h http.Header) (string, string) {
-	etag := strings.TrimSpace(h.Get("ETag"))
-	if len(etag) >= 2 && etag[0] == '"' && etag[len(etag)-1] == '"' &&
-		strings.IndexFunc(etag[1:len(etag)-1], func(c rune) bool { return c <= ' ' || c == '"' || c == 0x7f }) == -1 {
-		return "ETag", etag
-	}
-	modified, merr := http.ParseTime(h.Get("Last-Modified"))
-	date, derr := http.ParseTime(h.Get("Date"))
-	if merr == nil && derr == nil && date.Sub(modified) >= time.Minute {
-		return "Last-Modified", h.Get("Last-Modified")
-	}
-	return "", ""
 }
 
 func exactRange(resp *http.Response, start, end, size int64) bool {

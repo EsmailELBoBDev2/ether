@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -29,6 +28,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/resolver"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 // Retrieval pattern constants (spec §4.1, §4.3).
@@ -784,7 +784,7 @@ func openRangeSource(ctx context.Context, src core.PlayableSource, deps Deps) (B
 	}
 	var closeIdleConnections func()
 	if src.Connections > 1 {
-		client, closeIdleConnections = cloneRangeHTTPClient(client, src.Connections)
+		client, closeIdleConnections = safefetch.CloneRangeHTTPClient(client, src.Connections)
 	}
 	if src.Connections > 1 && deps.LimitRangeTransport != nil {
 		limited := *client
@@ -826,40 +826,6 @@ func openRangeSource(ctx context.Context, src core.PlayableSource, deps Deps) (B
 		return downloadFromNoRangeResponse(ctx, src.URL, noRange, digestsOf(src), src.MIME, src.MaxBytes, deps)
 	}
 	return nil, err
-}
-
-// cloneRangeHTTPClient gives a parallel source enough idle capacity to retain
-// one HTTP/1 connection per worker between bounded read-ahead windows. The
-// cloned pool belongs to the source and is closed with it; custom transports
-// retain their existing pooling policy.
-func cloneRangeHTTPClient(client *http.Client, connections int) (*http.Client, func()) {
-	base := client.Transport
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	transport, ok := base.(*http.Transport)
-	if !ok || transport == nil {
-		return client, nil
-	}
-	clone := transport.Clone()
-	clone.MaxIdleConnsPerHost = max(clone.MaxIdleConnsPerHost, connections)
-	clone.ForceAttemptHTTP2 = false
-	clone.TLSNextProto = make(map[string]func(authority string, c *tls.Conn) http.RoundTripper)
-	if clone.TLSClientConfig != nil && len(clone.TLSClientConfig.NextProtos) > 0 {
-		protos := make([]string, 0, len(clone.TLSClientConfig.NextProtos))
-		for _, proto := range clone.TLSClientConfig.NextProtos {
-			if proto != "h2" {
-				protos = append(protos, proto)
-			}
-		}
-		clone.TLSClientConfig.NextProtos = protos
-	}
-	var protocols http.Protocols
-	protocols.SetHTTP1(true)
-	clone.Protocols = &protocols
-	clonedClient := *client
-	clonedClient.Transport = clone
-	return &clonedClient, clone.CloseIdleConnections
 }
 
 func downloadFromNoRangeResponse(

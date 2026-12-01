@@ -49,6 +49,14 @@ replace("src/libbluray/bluray.h", "int  bd_play(BLURAY *bd);",
         "int  bd_play(BLURAY *bd);\nint bd_play_from(BLURAY *bd, unsigned title);")
 
 java = "src/libbluray/bdj/java/org/videolan/"
+replace("src/libbluray/bdj/java/java/awt/BDGraphicsBase.java",
+        "        if ((sw == 0) || (sh == 0) || (dw == 0) || (dh == 0))",
+        """        // Match AWT's no-op for an absent image.
+        if (img == null) {
+            return true;
+        }
+
+        if ((sw == 0) || (sh == 0) || (dw == 0) || (dh == 0))""")
 replace(java + "Libbluray.java", 'System.setProperty("bluray.network.connected", "YES");',
         'System.setProperty("bluray.network.connected", "NO");')
 # The legacy SocketImplFactory uses a removed Java 17 no-arg constructor.

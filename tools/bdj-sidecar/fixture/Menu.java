@@ -69,6 +69,8 @@ public class Menu implements Xlet, UserEventListener {
 
     private class Card extends Component {
         public void paint(Graphics g) {
+            // Optional disc artwork can be absent when a menu is painted.
+            g.drawImage(null, 0, 0, 32, 32, 0, 0, 32, 32, this);
             g.setColor(color);
             g.fillRect(0, 0, 512, 160);
             g.setColor(Color.WHITE);

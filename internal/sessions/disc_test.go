@@ -2,7 +2,9 @@ package sessions
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -11,30 +13,48 @@ import (
 	"github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/iso"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 type fakeDiscMediaSource struct {
-	menus iso.Menus
-	media core.DiscMedia
+	menus   iso.Menus
+	media   core.DiscMedia
+	payload []byte
 }
 
-func (f fakeDiscMediaSource) ReadAt([]byte, int64) (int, error) { return 0, io.EOF }
-func (f fakeDiscMediaSource) Size() int64                       { return 1024 }
-func (f fakeDiscMediaSource) Name() string                      { return "disc.iso" }
-func (f fakeDiscMediaSource) ReleaseID() string                 { return "disc-release" }
-func (f fakeDiscMediaSource) Close() error                      { return nil }
-func (f fakeDiscMediaSource) DiscMenus() iso.Menus              { return f.menus }
+func (f fakeDiscMediaSource) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || int(off) >= len(f.payload) {
+		return 0, io.EOF
+	}
+	n := copy(p, f.payload[off:])
+	if int(off)+n >= len(f.payload) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+func (f fakeDiscMediaSource) Size() int64 {
+	if len(f.payload) > 0 {
+		return int64(len(f.payload))
+	}
+	return 1024
+}
+func (f fakeDiscMediaSource) Name() string         { return "disc.iso" }
+func (f fakeDiscMediaSource) ReleaseID() string    { return "disc-release" }
+func (f fakeDiscMediaSource) Close() error         { return nil }
+func (f fakeDiscMediaSource) DiscMenus() iso.Menus { return f.menus }
 func (f fakeDiscMediaSource) OpenDisc(context.Context, context.Context) (core.DiscMedia, error) {
 	return f.media, nil
 }
 
-type fakeDiscMedia struct{}
+type fakeDiscMedia struct {
+	payload []byte
+}
 
 func (fakeDiscMedia) Open(context.Context, string) (disc.File, error) { return nil, io.EOF }
 func (fakeDiscMedia) OpenImage(context.Context) (disc.File, error)    { return nil, io.EOF }
 func (fakeDiscMedia) Close() error                                    { return nil }
-func (fakeDiscMedia) Select(_ context.Context, _ disc.PlaybackTarget) (core.MediaSource, error) {
-	return fakeDiscMediaSource{}, nil
+func (f fakeDiscMedia) Select(_ context.Context, _ disc.PlaybackTarget) (core.MediaSource, error) {
+	return fakeDiscMediaSource{payload: f.payload}, nil
 }
 
 type fakeDiscPlayback struct {
@@ -66,6 +86,48 @@ func (f *fakeDiscPlayback) SessionForKind(int64, string, core.RatingKey) (*core.
 	return nil, false
 }
 
+type discAdmissionTranscoder struct {
+	profileTranscoder
+	admitErr     error
+	stillCalls   int
+	stillData    []byte
+	stillReadErr error
+	lastMaxW     int
+	lastMaxH     int
+}
+
+func (t *discAdmissionTranscoder) AdmitDecision(info core.MediaInfo, d core.Decision) error {
+	if !d.EncodesVideo(info) {
+		return nil
+	}
+	return t.admitErr
+}
+
+func (t *discAdmissionTranscoder) ExtractStill(ctx context.Context, inputURL string, info core.MediaInfo, _ time.Duration, maxWidth, maxHeight int) (string, []byte, error) {
+	t.stillCalls++
+	t.lastMaxW, t.lastMaxH = maxWidth, maxHeight
+	if info.Video() == nil {
+		return "", nil, errors.New("missing video info")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, inputURL, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.stillReadErr = err
+		return "", nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", nil, errors.New("unexpected loopback HTTP status")
+	}
+	if _, err := io.ReadAll(resp.Body); err != nil {
+		return "", nil, err
+	}
+	return "image/jpeg", slices.Clone(t.stillData), nil
+}
+
 func testDiscClientCaps() core.ClientCaps {
 	return core.ClientCaps{
 		Product:       "Vela",
@@ -82,17 +144,23 @@ func testDiscClientCaps() core.ClientCaps {
 			},
 			Transcoding: []core.ClientTranscodeProfile{
 				{MediaType: "Video", Delivery: "hls", Containers: []string{"mp4"}, VideoCodecs: []string{"h264", "hevc"}, AudioCodecs: []string{"aac", "ac3"}},
+				{MediaType: "Audio", Delivery: "http", Containers: []string{"mp4", "aac"}, AudioCodecs: []string{"aac", "ac3"}},
 			},
 		},
 	}
 }
 
 func newTestDiscBroker(t *testing.T, info core.MediaInfo, videoOff bool) (*Broker, *fakeDiscPlayback) {
+	return newTestDiscBrokerWithTranscoder(t, info, videoOff, profileTranscoder{}, nil)
+}
+
+func newTestDiscBrokerWithTranscoder(t *testing.T, info core.MediaInfo, videoOff bool, tx core.Transcoder, payload []byte) (*Broker, *fakeDiscPlayback) {
 	t.Helper()
 	item := core.MovieKey(1)
 	discSrc := fakeDiscMediaSource{
-		menus: iso.Menus{Format: "bluray", TopMenu: disc.HDMV},
-		media: fakeDiscMedia{},
+		menus:   iso.Menus{Format: "bluray", TopMenu: disc.HDMV},
+		media:   fakeDiscMedia{payload: payload},
+		payload: payload,
 	}
 	openSession := &core.PlaySession{
 		ID:         "disc-open",
@@ -118,7 +186,7 @@ func newTestDiscBroker(t *testing.T, info core.MediaInfo, videoOff bool) (*Broke
 		SurfacePolicy: testSessionPolicy,
 		Events:        NewEventBus(nil, active),
 		Playback:      pb,
-		Transcoder:    profileTranscoder{},
+		Transcoder:    tx,
 		Progress:      &fakeProgress{},
 		Now:           time.Now,
 		ActiveViewer:  active,
@@ -327,4 +395,113 @@ func TestOpenDiscMenuRemuxesNative1080pH264SDRAndRespectsVideoOff(t *testing.T) 
 			t.Fatalf("video-off menu decision = %+v, want HEVC remux copy", plan.Decision)
 		}
 	})
+}
+
+func TestOpenDiscAdmitRejectionStillCacheAndAudioOnly(t *testing.T) {
+	uhdInfo := core.MediaInfo{
+		Container:   "mpegts",
+		Duration:    2 * time.Hour,
+		BitrateKbps: 74910,
+		Streams: []core.StreamInfo{
+			{
+				Index: 0, Type: "video", Codec: "hevc", Width: 3840, Height: 2160,
+				BitDepth: 10, ColorTransfer: "smpte2084", ColorPrimaries: "bt2020",
+				BitrateKbps: 70000,
+			},
+			{Index: 1, Type: "audio", Codec: "truehd", Channels: 8, BitrateKbps: 4500},
+		},
+	}
+	tx := &discAdmissionTranscoder{
+		admitErr:  &transcode.GraphError{Message: "tone-map unavailable"},
+		stillData: []byte("\xff\xd8cached-menu-still\xff\xd9"),
+	}
+	b, _ := newTestDiscBrokerWithTranscoder(t, uhdInfo, false, tx, []byte("m2ts-menu-payload"))
+	viewer := &core.Viewer{ID: 1}
+	dev := core.Device{ID: "tx1-box", Platform: "android-tv"}
+	item := core.MovieKey(1)
+	sdr720Caps := testDiscClientCaps()
+	sdr720Caps.HDR10 = false
+	sdr720Caps.HDRFormats = nil
+	sdr720Caps.VideoCodecs = []string{"h264"}
+	sdr720Caps.MaxHeight = 720
+	baseIntent := frontend.PlayIntent{
+		DeclaredCaps: true,
+		Options: frontend.DecideOptions{
+			MaxWidth:         1280,
+			MaxHeight:        720,
+			ToneMapMaxHeight: 720,
+			DirectPlay:       true,
+			DirectStream:     true,
+			AudioStream:      -1,
+			SubtitleStream:   -1,
+		},
+	}
+	openReq := frontend.PlanRequest{
+		Protocol: "vela", Viewer: viewer, Device: dev, Item: item, Caps: sdr720Caps, Intent: baseIntent,
+	}
+
+	opened, err := b.OpenDisc(t.Context(), t.Context(), openReq, "topMenu")
+	if err != nil {
+		t.Fatalf("OpenDisc: %v", err)
+	}
+	t.Cleanup(opened.Close)
+
+	pl := 100
+	menuTarget := disc.PlaybackTarget{Playlist: &pl, StartSeconds: 126.208, Menu: true}
+	menuIntent := baseIntent
+	menuIntent.Position = 126208 * time.Millisecond
+	menuIntent.Queued = true
+	menuIntent.DeclaredCaps = false
+
+	// 1. Unadmittable menu video transcode fails with NoCompatiblePathError (not a doomed video plan).
+	_, err = opened.Plan(t.Context(), menuTarget, menuIntent)
+	var noPath *frontend.NoCompatiblePathError
+	if !errors.As(err, &noPath) {
+		t.Fatalf("unadmitted menu Plan err = %v, want *frontend.NoCompatiblePathError", err)
+	}
+
+	// 2. MenuStill extracts once using the probed info and caches across calls and sessions.
+	ct1, data1, err := opened.MenuStill(t.Context(), menuTarget)
+	if err != nil || ct1 != "image/jpeg" || string(data1) != "\xff\xd8cached-menu-still\xff\xd9" {
+		t.Fatalf("MenuStill #1 = (%q, %q, %v)", ct1, string(data1), err)
+	}
+	if tx.stillCalls != 1 || tx.lastMaxW != 1280 || tx.lastMaxH != 720 {
+		t.Fatalf("stillCalls=%d bounds=%dx%d, want 1 and 1280x720", tx.stillCalls, tx.lastMaxW, tx.lastMaxH)
+	}
+
+	// Second call on a newly opened disc session hits the broker-wide cache.
+	opened2, err := b.OpenDisc(t.Context(), t.Context(), openReq, "topMenu")
+	if err != nil {
+		t.Fatalf("OpenDisc #2: %v", err)
+	}
+	t.Cleanup(opened2.Close)
+	ct2, data2, err := opened2.MenuStill(t.Context(), menuTarget)
+	if err != nil || ct2 != "image/jpeg" || string(data2) != string(data1) {
+		t.Fatalf("MenuStill #2 = (%q, %q, %v)", ct2, string(data2), err)
+	}
+	if tx.stillCalls != 1 {
+		t.Fatalf("expected cache hit across sessions, got stillCalls=%d", tx.stillCalls)
+	}
+
+	// 3. AudioOnly menu target strips video and succeeds via HTTP audio even while video transcode is rejected.
+	audioTarget := menuTarget
+	audioTarget.AudioOnly = true
+	audioPlan, err := opened.Plan(t.Context(), audioTarget, menuIntent)
+	if err != nil {
+		t.Fatalf("AudioOnly menu Plan: %v", err)
+	}
+	if audioPlan.Media.Video() != nil || !audioPlan.Media.HasPlayableMedia() || !audioPlan.HTTP {
+		t.Fatalf("AudioOnly plan = %+v (media=%+v), want audio-only HTTP plan", audioPlan.Decision, audioPlan.Media)
+	}
+
+	// 4. Authored feature playback on the same 720p SDR client rejects with NoCompatiblePathError (or ErrStreamLimit on contention).
+	featureIntent := baseIntent
+	featureIntent.ViewerPlay = true
+	if _, err := opened.Plan(t.Context(), disc.PlaybackTarget{Playlist: &pl, StartSeconds: 0, Menu: false}, featureIntent); !errors.As(err, &noPath) {
+		t.Fatalf("unadmitted feature Plan err = %v, want *frontend.NoCompatiblePathError", err)
+	}
+	tx.admitErr = core.ErrStreamLimit
+	if _, err := opened.Plan(t.Context(), disc.PlaybackTarget{Playlist: &pl, StartSeconds: 0, Menu: false}, featureIntent); !errors.Is(err, core.ErrStreamLimit) {
+		t.Fatalf("contended feature Plan err = %v, want core.ErrStreamLimit", err)
+	}
 }

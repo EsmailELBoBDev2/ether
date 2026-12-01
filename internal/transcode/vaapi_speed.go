@@ -103,6 +103,31 @@ func (c *vaapiSpeedCache) measured(key vaapiSpeedKey) (vaapiSpeedResult, bool) {
 	}
 }
 
+// measuredLowerUnavailable reports whether this tone-map resolution class or
+// any smaller output class for the same input and encoder has already been
+// measured below real-time admission while idle. If scaling to 720p cannot keep
+// up idle on this host, 1080p and 2160p cannot either.
+func (c *vaapiSpeedCache) measuredLowerUnavailable(key vaapiSpeedKey, vulkanUnavailable bool) (vaapiSpeedResult, bool) {
+	for _, out := range []int{720, 1080, 2160} {
+		if out > key.output {
+			continue
+		}
+		candidate := key
+		candidate.output = out
+		result, ok := c.measured(candidate)
+		if !ok {
+			continue
+		}
+		if vulkanUnavailable && (result.method == "" || result.method.usesVulkan()) {
+			continue
+		}
+		if choice := result.choose(out, false, 0, 0); choice.Route == "unavailable" && !choice.contended {
+			return result, true
+		}
+	}
+	return vaapiSpeedResult{}, false
+}
+
 // A cache belongs to one FFmpeg build and selected render node for the life
 // of the manager, just like the capability probe. Serial measurements avoid
 // benchmarking routes against other calibration jobs.
@@ -227,43 +252,43 @@ func (r vaapiSpeedResult) choose(output int, cpuBusy bool, activeCPU, activeGPU 
 	return d
 }
 
-// vaapiToneMapCap returns a lower tone-map output height ceiling when the host
-// has already measured this VAAPI tone-map resolution class below real-time
-// admission even when idle, so Manager.Decide steps down instead of returning a
-// decision that admitVAAPITone will reject at encoder start.
-func (m *Manager) vaapiToneMapCap(info core.MediaInfo, d core.Decision) int {
-	cache := m.vaapiSpeed
-	if cache == nil || m.hw.Name != AccelVAAPI || m.hw.NoGPUTonemap || !d.EncodesVideo(info) {
-		return 0
+func (m *Manager) vaapiToneKeyFor(s runSpec) (vaapiSpeedKey, bool) {
+	if m.vaapiSpeed == nil || s.Accel.Name != AccelVAAPI || s.Accel.NoGPUTonemap || !s.Decision.EncodesVideo(s.Info) {
+		return vaapiSpeedKey{}, false
 	}
-	v := info.Video()
+	v := s.Info.Video()
 	if v == nil {
-		return 0
+		return vaapiSpeedKey{}, false
 	}
-	s := runSpec{Info: info, Decision: d, Accel: m.hw, Features: m.feat}
 	encoder, hw := s.videoEncoder()
 	if !hw {
-		return 0
+		return vaapiSpeedKey{}, false
 	}
 	pic := planPicture(s, v, strings.TrimSuffix(encoder, "_vaapi"))
 	source := encodedRange(v)
 	if !pic.tonemap || pic.convert != "" || (source != rangeHDR10 && source != rangeHLG) ||
 		vaapiCPUToneFilter(m.feat, pic.tenBit) == "" || pic.w <= 0 || pic.h <= 0 {
-		return 0
+		return vaapiSpeedKey{}, false
 	}
-	key := vaapiSpeedKey{
+	return vaapiSpeedKey{
 		vaapiToneKey: vaapiToneKey{source: source, encoder: encoder, tenBit: pic.tenBit, full: pictureOf(v).full},
 		input:        vaapiResolutionClass(v.Width, v.Height),
 		output:       vaapiResolutionClass(pic.w, pic.h),
-	}
-	result, ok := cache.measured(key)
+	}, true
+}
+
+// vaapiToneMapCap returns a lower tone-map output height ceiling when the host
+// has already measured this VAAPI tone-map resolution class (or a smaller one)
+// below real-time admission even when idle, so Manager.Decide steps down
+// instead of returning a decision that admitVAAPITone will reject at encoder
+// start.
+func (m *Manager) vaapiToneMapCap(info core.MediaInfo, d core.Decision) int {
+	s := runSpec{Info: info, Decision: d, Accel: m.hw, Features: m.feat}
+	key, ok := m.vaapiToneKeyFor(s)
 	if !ok {
 		return 0
 	}
-	if m.feat.vaapiVulkan.unavailable() && (result.method == "" || result.method.usesVulkan()) {
-		return 0
-	}
-	if choice := result.choose(key.output, false, 0, 0); choice.Route != "unavailable" || choice.contended {
+	if _, unavailable := m.vaapiSpeed.measuredLowerUnavailable(key, m.feat.vaapiVulkan.unavailable()); !unavailable {
 		return 0
 	}
 	var targetW, targetH int
@@ -275,11 +300,64 @@ func (m *Manager) vaapiToneMapCap(info core.MediaInfo, d core.Decision) int {
 	default:
 		return 0
 	}
-	dw, dh := displaySize(v)
+	dw, dh := displaySize(info.Video())
 	if dw > targetW && dh > 0 {
 		return min(targetH, even(dh*targetW/dw))
 	}
 	return targetH
+}
+
+// checkVAAPITone inspects cached VAAPI tone-map speed measurements and active
+// load without starting a calibration or reserving a slot. It rejects routes
+// already known to fall below real-time admission.
+func (m *Manager) checkVAAPITone(s runSpec) error {
+	key, ok := m.vaapiToneKeyFor(s)
+	if !ok {
+		return nil
+	}
+	vulkanOff := m.feat.vaapiVulkan.unavailable()
+	result, measured := m.vaapiSpeed.measured(key)
+	if measured && vulkanOff && (result.method == "" || result.method.usesVulkan()) {
+		measured = false
+	}
+	if !measured {
+		if _, lowerUnavailable := m.vaapiSpeed.measuredLowerUnavailable(key, vulkanOff); lowerUnavailable {
+			return &GraphError{Message: toneMapUnavailableMessage()}
+		}
+		return nil
+	}
+	hostBusy := m.opts.cpuLoad != nil && m.opts.cpuLoad() >= vaapiHighCPU
+	admission := &vaapiToneAdmission
+	device := vaapiDevice(s.Accel)
+	admission.Lock()
+	choice := result.choose(key.output, hostBusy || admission.cpu >= vaapiCPUStreams, admission.cpu, admission.gpu[device])
+	admission.Unlock()
+	if choice.Route != "unavailable" {
+		return nil
+	}
+	if choice.contended {
+		return core.ErrStreamLimit
+	}
+	return &GraphError{Message: toneMapUnavailableMessage()}
+}
+
+// AdmitDecision checks whether a planned delivery decision can be built and
+// admitted in real time by this transcoder without starting a process or
+// reserving a slot. Direct play, video copy/remux, and audio-only decisions
+// are always admitted here.
+func (m *Manager) AdmitDecision(info core.MediaInfo, d core.Decision) error {
+	if m == nil || !d.EncodesVideo(info) {
+		return nil
+	}
+	v := info.Video()
+	if v != nil && v.DolbyVision && v.DolbyVisionProfile == 5 && !d.VideoCopy && !m.ToneMapsDolbyVisionProfile5() {
+		return &GraphError{Message: toneMapUnavailableMessage()}
+	}
+	spec := runSpec{Info: info, Decision: d, Accel: m.hw, Features: m.feat}
+	if err := graphFailure(spec); err != nil {
+		return err
+	}
+	return m.checkVAAPITone(spec)
 }
 
 // The main and private transcoders share the same host resources.
@@ -290,27 +368,18 @@ var vaapiToneAdmission struct {
 }
 
 func (m *Manager) admitVAAPITone(s *runSpec) func(Process) {
-	cache := m.vaapiSpeed
-	if cache == nil || s.Accel.Name != AccelVAAPI || s.Accel.NoGPUTonemap || !s.Decision.EncodesVideo(s.Info) {
+	key, ok := m.vaapiToneKeyFor(*s)
+	if !ok {
 		return nil
 	}
-	v := s.Info.Video()
-	encoder, hw := s.videoEncoder()
-	if !hw {
+	vulkanOff := m.feat.vaapiVulkan.unavailable()
+	if lowerRes, lowerUnavailable := m.vaapiSpeed.measuredLowerUnavailable(key, vulkanOff); lowerUnavailable {
+		choice := VAAPIToneDecision{Route: "unavailable", Output: key.output, CPU: lowerRes.cpu, GPU: lowerRes.gpu, key: key}
+		s.vaapiToneDecision = &choice
 		return nil
 	}
-	pic := planPicture(*s, v, strings.TrimSuffix(encoder, "_vaapi"))
-	source := encodedRange(v)
-	if !pic.tonemap || pic.convert != "" || (source != rangeHDR10 && source != rangeHLG) ||
-		vaapiCPUToneFilter(m.feat, pic.tenBit) == "" || pic.w <= 0 || pic.h <= 0 {
-		return nil
-	}
-	key := vaapiSpeedKey{
-		vaapiToneKey: vaapiToneKey{source: source, encoder: encoder, tenBit: pic.tenBit, full: pictureOf(v).full},
-		input:        vaapiResolutionClass(v.Width, v.Height), output: vaapiResolutionClass(pic.w, pic.h),
-	}
-	result, ready := cache.demand(key)
-	if m.feat.vaapiVulkan.unavailable() && (result.method == "" || result.method.usesVulkan()) {
+	result, ready := m.vaapiSpeed.demand(key)
+	if vulkanOff && (result.method == "" || result.method.usesVulkan()) {
 		// An old measurement must not re-admit Vulkan or reject the CPU
 		// fallback based on the previously available GPU route.
 		result = vaapiSpeedResult{}

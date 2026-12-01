@@ -307,6 +307,9 @@ type Broker struct {
 	historyDone         chan struct{}
 	holdMu              sync.Mutex
 	holds               map[string]*capabilityHold
+	discMenuStills      map[discMenuStillKey]discMenuStill
+	discMenuStillBytes  int
+	discMenuStillFlight map[discMenuStillKey]*discMenuStillCall
 }
 
 func NewBroker(d BrokerDeps) (*Broker, error) {
@@ -1006,6 +1009,19 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	if capture, ok := ctx.Value(discOpenKey{}).(func(*core.PlaySession) error); ok {
 		return frontend.PlayPlan{}, capture(ps)
+	}
+	if selectedDisc {
+		if obs, ok := ctx.Value(discInfoObserverKey{}).(func(core.MediaInfo)); ok && obs != nil {
+			obs(core.CloneMediaInfo(ps.Info))
+		}
+		if audioOnly, _ := ctx.Value(discAudioOnlyKey{}).(bool); audioOnly {
+			ps.Info = audioOnlyMediaInfo(ps.Info)
+			if !ps.Info.HasPlayableMedia() {
+				return frontend.PlayPlan{}, &frontend.NoCompatiblePathError{
+					RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "audio", Reasons: []string{"no playable audio track"}}},
+				}
+			}
+		}
 	}
 	admission := versionAdmission{caps: req.Caps, opts: req.Intent.Options}
 	var pinErr error
@@ -2340,6 +2356,13 @@ func (b *Broker) admitPlanDecision(ps *core.PlaySession, req *frontend.PlanReque
 	}
 	if (dec.Kind == core.DecisionDirectPlay && !req.Intent.Options.DirectPlay) || (dec.Kind == core.DecisionRemux && !req.Intent.Options.DirectStream) {
 		return core.Decision{}, &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: string(dec.Kind), Reasons: []string{"delivery mode not allowed by client"}}}}
+	}
+	if admitter, ok := b.deps.Transcoder.(interface {
+		AdmitDecision(core.MediaInfo, core.Decision) error
+	}); ok && decisionEncodesVideo(dec, ps.Info) {
+		if err := admitter.AdmitDecision(ps.Info, dec); err != nil {
+			return core.Decision{}, capacityError(err)
+		}
 	}
 	if req.Protocol == "vela" && dec.Kind != core.DecisionDirectPlay {
 		hlsAllowed, _ := b.hlsPlanOutput(ps, *req, dec)

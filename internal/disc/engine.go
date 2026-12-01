@@ -54,6 +54,9 @@ type Disc struct {
 	Stream func(http.Handler) (string, error)
 	// Playback admits an authored selection through the ordinary broker.
 	Playback func(context.Context, PlaybackTarget) (PlaybackPlan, error)
+	// MenuStill extracts a cached SDR still image near target.StartSeconds when
+	// moving menu video cannot be admitted in real time. Optional.
+	MenuStill func(context.Context, PlaybackTarget) (contentType string, data []byte, err error)
 }
 
 // PlaybackTarget selects one authored segment of the current disc. StartSeconds
@@ -61,7 +64,10 @@ type Disc struct {
 // the playlist timeline, with play items summed in order.
 type PlaybackTarget struct {
 	// Menu requests a background plan without claiming the device playhead.
-	Menu         bool
+	Menu bool
+	// AudioOnly requests only the menu background audio stream (paired with a
+	// still background image when moving menu video cannot be admitted).
+	AudioOnly    bool
 	DVD          *DVDTarget
 	Playlist     *int
 	StartSeconds float64
@@ -73,4 +79,29 @@ type DVDTarget struct {
 	FirstSector, LastSector uint32
 	// Menu selects the VTS menu VOB (or VIDEO_TS.VOB when VTS is zero).
 	Menu bool
+}
+
+// PrimaryPlanURL returns the URL of the primary media path in a Vela wire
+// PlaybackPlan, or "" when absent.
+func PrimaryPlanURL(plan PlaybackPlan) string {
+	if plan == nil {
+		return ""
+	}
+	switch paths := plan["paths"].(type) {
+	case []any:
+		for _, entry := range paths {
+			if m, ok := entry.(map[string]any); ok {
+				if u, _ := m["url"].(string); u != "" {
+					return u
+				}
+			}
+		}
+	case []map[string]any:
+		for _, m := range paths {
+			if u, _ := m["url"].(string); u != "" {
+				return u
+			}
+		}
+	}
+	return ""
 }

@@ -990,6 +990,13 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if v != nil && v.DolbyVision && v.DolbyVisionProfile == 5 && !d.VideoCopy && !m.ToneMapsDolbyVisionProfile5() {
 		return nil, errors.New("transcode: DoVi (Profile 5) color space is not supported")
 	}
+	if err := m.AdmitDecision(req.Info, d); err != nil {
+		var graphErr *GraphError
+		if errors.As(err, &graphErr) {
+			m.noteGraphError(err)
+		}
+		return nil, err
+	}
 	if v == nil {
 		d.VideoCopy = false
 	}

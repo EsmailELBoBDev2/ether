@@ -18,10 +18,11 @@ import (
 )
 
 var (
-	ErrNotFound    = errors.New("disc session not found")
-	ErrCapacity    = errors.New("disc session capacity reached")
-	ErrUnsupported = errors.New("disc menus unavailable for this source")
-	ErrInvalid     = errors.New("invalid disc request")
+	ErrNotFound              = errors.New("disc session not found")
+	ErrCapacity              = errors.New("disc session capacity reached")
+	ErrUnsupported           = errors.New("disc menus unavailable for this source")
+	ErrInvalid               = errors.New("invalid disc request")
+	ErrBackgroundUnavailable = errors.New("disc menu background video unavailable")
 )
 
 type StaleRevision struct{ Session DiscSession }
@@ -81,11 +82,12 @@ type Binding struct {
 	// MediaAccess revalidates access to signed assets and streams.
 	MediaAccess func(context.Context) error
 	// Position yields the latest observed position on the current play plan.
-	Position func() *float64
-	Format   DiscFormat
-	Source   Source
-	Playback func(context.Context, PlaybackTarget) (PlaybackPlan, error)
-	Close    func()
+	Position  func() *float64
+	Format    DiscFormat
+	Source    Source
+	Playback  func(context.Context, PlaybackTarget) (PlaybackPlan, error)
+	MenuStill func(context.Context, PlaybackTarget) (string, []byte, error)
+	Close     func()
 }
 
 type Bind func(operation, lifetime context.Context) (Binding, error)
@@ -176,10 +178,11 @@ func (s *Service) Create(ctx context.Context, owner Owner, req DiscSessionReques
 	ss.engine = factory()
 	state, err := ss.engine.Start(op, Disc{
 		Format: b.Format, Request: req, Source: b.Source, Context: ss.ctx,
-		Notify:   func() { signal(ss.notify) },
-		Asset:    func(contentType string, data []byte) (string, error) { return s.addAsset(ss, contentType, data) },
-		Stream:   func(h http.Handler) (string, error) { return s.mountStream(ss, h) },
-		Playback: b.Playback,
+		Notify:    func() { signal(ss.notify) },
+		Asset:     func(contentType string, data []byte) (string, error) { return s.addAsset(ss, contentType, data) },
+		Stream:    func(h http.Handler) (string, error) { return s.mountStream(ss, h) },
+		Playback:  b.Playback,
+		MenuStill: b.MenuStill,
 	})
 	if err != nil {
 		return DiscSession{}, err

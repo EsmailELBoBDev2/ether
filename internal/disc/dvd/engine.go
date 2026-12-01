@@ -3,6 +3,7 @@ package dvd
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -313,8 +314,41 @@ func (e *engine) renderMenu(ctx context.Context, p Presentation) (menuTimeline, 
 			return menuTimeline{}, ctx.Err()
 		}
 	}
-	plan, err := e.session.Playback(ctx, playbackTarget(p, true))
+	target := playbackTarget(p, true)
+	plan, err := e.session.Playback(ctx, target)
 	if err != nil {
+		if errors.Is(err, disc.ErrBackgroundUnavailable) {
+			if stillURL == "" {
+				if e.session.MenuStill != nil {
+					if contentType, data, stillErr := e.session.MenuStill(ctx, target); stillErr == nil && len(data) > 0 {
+						stillURL, _ = e.session.Asset(contentType, data)
+					}
+				}
+				if stillURL == "" && ctx.Err() == nil {
+					home, _ := os.UserHomeDir()
+					scratch := filepath.Join(home, ".scratch", "tmp")
+					if st, statErr := os.Stat(scratch); statErr != nil || !st.IsDir() {
+						scratch = ""
+					}
+					if still, stillErr := render.ExtractStillPNG(ctx, source, start, end, scratch); stillErr == nil {
+						stillURL, _ = e.session.Asset("image/png", still)
+					}
+				}
+			}
+			if stillURL != "" {
+				menu.Scene.Background = render.StillBackground(stillURL)
+				audioTarget := target
+				audioTarget.AudioOnly = true
+				if audioPlan, audioErr := e.session.Playback(ctx, audioTarget); audioErr == nil {
+					if u := disc.PrimaryPlanURL(audioPlan); u != "" {
+						menu.Scene.Audio = &disc.MenuAudio{URL: u, Loop: p.Still == 0}
+					}
+				}
+				timeline.baseScene.Background = menu.Scene.Background
+				timeline.baseScene.Audio = menu.Scene.Audio
+				return timeline, nil
+			}
+		}
 		return menuTimeline{}, err
 	}
 	menu.Scene.Background = render.VideoBackground(plan, false, stillURL)

@@ -1,7 +1,11 @@
 package transcode
 
 import (
+	"context"
+	"errors"
+	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -176,6 +180,131 @@ func TestManagerDecideStepsDownSlowVAAPIToneMap(t *testing.T) {
 		d := m.Decide(hdrInfo(3840, 2160), sdrCaps, opts)
 		if !d.ToneMap || d.MaxHeight != 2160 {
 			t.Fatalf("got ToneMap=%v MaxHeight=%d, want true 2160", d.ToneMap, d.MaxHeight)
+		}
+	})
+}
+
+func TestManagerAdmitDecisionVAAPIToneMap(t *testing.T) {
+	newMgr := func(entries map[vaapiSpeedKey]vaapiSpeedResult) *Manager {
+		m := &Manager{
+			hw: core.HWAccel{
+				Name:     AccelVAAPI,
+				Device:   "/dev/dri/renderD128",
+				Encoders: []string{"h264_vaapi", "hevc_vaapi"},
+			},
+			feat: features{
+				encoders: map[string]bool{"h264_vaapi": true, "hevc_vaapi": true},
+				filters:  map[string]bool{"tonemapx": true, "scale_vaapi": true},
+			},
+			sessions: make(map[string]*Session),
+			tempDir:  t.TempDir(),
+			runner:   newFakeRunner(),
+			ffmpeg:   "ffmpeg",
+			log:      slog.New(slog.DiscardHandler),
+		}
+		m.vaapiSpeed = newVAAPISpeedCache(m)
+		t.Cleanup(m.vaapiSpeed.close)
+		for k, res := range entries {
+			done := make(chan struct{})
+			close(done)
+			m.vaapiSpeed.runs[k] = &vaapiSpeedEntry{done: done, result: res}
+		}
+		return m
+	}
+
+	info := core.MediaInfo{
+		Container: "mpegts",
+		Duration:  time.Hour,
+		Streams: []core.StreamInfo{
+			{
+				Index: 0, Type: "video", Codec: "hevc", Width: 3840, Height: 2160,
+				ColorTransfer: "smpte2084", ColorPrimaries: "bt2020", ColorSpace: "bt2020nc",
+			},
+			{Index: 1, Type: "audio", Codec: "aac", Channels: 2},
+		},
+	}
+	key720 := vaapiSpeedKey{
+		vaapiToneKey: vaapiToneKey{source: rangeHDR10, encoder: "h264_vaapi"},
+		input:        2160,
+		output:       720,
+	}
+	toneDec := func(maxH int) core.Decision {
+		return core.Decision{
+			Kind:       core.DecisionTranscode,
+			Container:  ContainerFMP4,
+			VideoCodec: "h264",
+			MaxHeight:  maxH,
+			ToneMap:    true,
+			AudioCodec: "aac",
+		}
+	}
+
+	t.Run("slow 720p rejects 720p, 1080p, and 2160p tone-map with GraphError while admitting copy", func(t *testing.T) {
+		m := newMgr(map[vaapiSpeedKey]vaapiSpeedResult{
+			key720: {method: vaapiToneOpenCL, cpu: 1.13, gpu: 1.03},
+		})
+		for _, h := range []int{720, 1080, 2160} {
+			err := m.AdmitDecision(info, toneDec(h))
+			var ge *GraphError
+			if !errors.As(err, &ge) {
+				t.Fatalf("AdmitDecision(%dp) = %v, want *GraphError", h, err)
+			}
+		}
+		copyDec := core.Decision{Kind: core.DecisionRemux, VideoCopy: true, AudioCopy: true, Container: ContainerFMP4}
+		if err := m.AdmitDecision(info, copyDec); err != nil {
+			t.Fatalf("AdmitDecision(copy) = %v, want nil", err)
+		}
+		// StartHLS with LazyStart=true must also reject synchronously before returning 200 OK.
+		if _, err := m.StartHLS(context.Background(), core.HLSRequest{
+			SessionID: "lazy-unadmitted",
+			InputURL:  "http://127.0.0.1/test.m2ts",
+			Info:      info,
+			Decision:  toneDec(720),
+			LazyStart: true,
+		}); !errors.As(err, new(*GraphError)) {
+			t.Fatalf("StartHLS(LazyStart=true) = %v, want *GraphError", err)
+		}
+	})
+
+	t.Run("cold or fast 720p is admitted", func(t *testing.T) {
+		cold := newMgr(nil)
+		if err := cold.AdmitDecision(info, toneDec(720)); err != nil {
+			t.Fatalf("cold AdmitDecision = %v, want nil", err)
+		}
+		fast := newMgr(map[vaapiSpeedKey]vaapiSpeedResult{
+			key720: {method: vaapiToneOpenCL, cpu: 2.1, gpu: 1.8},
+		})
+		if err := fast.AdmitDecision(info, toneDec(720)); err != nil {
+			t.Fatalf("fast AdmitDecision = %v, want nil", err)
+		}
+	})
+
+	t.Run("contended VAAPI tone-map returns ErrStreamLimit", func(t *testing.T) {
+		m := newMgr(map[vaapiSpeedKey]vaapiSpeedResult{
+			key720: {method: vaapiToneOpenCL, cpu: 1.46, gpu: 1.81},
+		})
+		device := vaapiDevice(m.hw)
+		vaapiToneAdmission.Lock()
+		prevCPU := vaapiToneAdmission.cpu
+		if vaapiToneAdmission.gpu == nil {
+			vaapiToneAdmission.gpu = make(map[string]int)
+		}
+		prevGPU := vaapiToneAdmission.gpu[device]
+		vaapiToneAdmission.gpu[device] = 2
+		vaapiToneAdmission.Unlock()
+		t.Cleanup(func() {
+			vaapiToneAdmission.Lock()
+			vaapiToneAdmission.cpu = prevCPU
+			if prevGPU == 0 {
+				delete(vaapiToneAdmission.gpu, device)
+			} else {
+				vaapiToneAdmission.gpu[device] = prevGPU
+			}
+			vaapiToneAdmission.Unlock()
+		})
+
+		if err := m.AdmitDecision(info, toneDec(720)); !errors.Is(err, core.ErrStreamLimit) {
+			t.Fatalf("contended AdmitDecision = %v, want core.ErrStreamLimit", err)
 		}
 	})
 }

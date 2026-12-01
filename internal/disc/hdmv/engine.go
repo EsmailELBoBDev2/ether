@@ -30,6 +30,8 @@ type Engine struct {
 	menu         *menuState
 	scene        *disc.MenuScene
 	plan         disc.PlaybackPlan
+	menuBg       *disc.MenuBackground
+	menuAudio    *disc.MenuAudio
 	item         int
 	startTicks   int64
 	startTime    time.Time
@@ -255,6 +257,11 @@ func (e *Engine) position() int64 {
 func (e *Engine) setStill(still bool) {
 	e.startTicks, e.startTime = e.position(), time.Now()
 	e.still = still
+	if e.menuAudio != nil {
+		audio := *e.menuAudio
+		audio.Loop = !still
+		e.menuAudio = &audio
+	}
 }
 
 func (e *Engine) updatePlayerStatus() {
@@ -269,7 +276,7 @@ func (e *Engine) publish(ctx context.Context) (disc.DiscState, error) {
 	defer e.schedule()
 	selection, playing := e.vm.Playback()
 	if !playing {
-		e.plan, e.menu, e.scene = nil, nil, nil
+		e.plan, e.menu, e.scene, e.menuBg, e.menuAudio = nil, nil, nil, nil, nil
 		return disc.DiscState{Mode: disc.Ended, Reason: "stopped"}, nil
 	}
 	newPlayback := e.sequence != e.vm.sequence
@@ -282,7 +289,7 @@ func (e *Engine) publish(ctx context.Context) (disc.DiscState, error) {
 		if err != nil {
 			return disc.DiscState{}, err
 		}
-		e.plan, e.timeline, e.item = nil, t, item
+		e.plan, e.menuBg, e.menuAudio, e.timeline, e.item = nil, nil, nil, t, item
 		e.startTicks = ticks
 		e.still, e.finished = false, false
 		e.vm.PSR[psrPlaylist] = selection.Playlist
@@ -311,21 +318,33 @@ func (e *Engine) publish(ctx context.Context) (disc.DiscState, error) {
 	if newPlayback {
 		playlist := int(selection.Playlist)
 		background := e.menu != nil && e.menu.visible && e.menu.page != nil && !e.menu.composition.popup
-		plan, err := e.disc.Playback(ctx, disc.PlaybackTarget{
+		target := disc.PlaybackTarget{
 			Playlist: &playlist, StartSeconds: float64(e.startTicks) / ticksPerSecond,
 			Menu: background,
-		})
+		}
+		plan, err := e.disc.Playback(ctx, target)
 		if err != nil {
-			return disc.DiscState{}, err
+			if background && errors.Is(err, disc.ErrBackgroundUnavailable) {
+				if bg, audio, ok := e.fallbackMenuBackground(ctx, target); ok {
+					e.plan, e.menuBg, e.menuAudio = nil, bg, audio
+					e.startTime, e.sequence = time.Now(), e.vm.sequence
+				} else {
+					return disc.DiscState{}, err
+				}
+			} else {
+				return disc.DiscState{}, err
+			}
+		} else {
+			if plan == nil {
+				return disc.DiscState{}, fmt.Errorf("hdmv: empty playback plan for playlist %d", playlist)
+			}
+			if len(e.timeline.chapters) > 0 {
+				plan = maps.Clone(plan)
+				plan["chapters"] = e.timeline.wireChapters()
+			}
+			e.plan, e.menuBg, e.menuAudio = plan, nil, nil
+			e.startTime, e.sequence = time.Now(), e.vm.sequence
 		}
-		if plan == nil {
-			return disc.DiscState{}, fmt.Errorf("hdmv: empty playback plan for playlist %d", playlist)
-		}
-		if len(e.timeline.chapters) > 0 {
-			plan = maps.Clone(plan)
-			plan["chapters"] = e.timeline.wireChapters()
-		}
-		e.plan, e.startTime, e.sequence = plan, time.Now(), e.vm.sequence
 	}
 	title := &disc.DiscTitle{Number: int(e.vm.PSR[psrTitle]), Chapters: len(e.timeline.chapters)}
 	if e.menu != nil && e.menu.visible && e.menu.page != nil {
@@ -337,11 +356,33 @@ func (e *Engine) publish(ctx context.Context) (disc.DiscState, error) {
 		scene.ID = fmt.Sprintf("%05d-%s-%04x-%d", selection.Playlist, ref.clip, ref.pid, e.menu.page.id)
 		scene.Overlay = e.menu.composition.popup
 		if !scene.Overlay {
-			loop := !e.still
-			scene.Background = &disc.MenuBackground{Kind: "video", Plan: e.plan, Loop: &loop}
+			if e.menuBg != nil {
+				scene.Background = e.menuBg
+				scene.Audio = e.menuAudio
+			} else {
+				loop := !e.still
+				scene.Background = &disc.MenuBackground{Kind: "video", Plan: e.plan, Loop: &loop}
+			}
 		}
 		e.scene = scene
 		return disc.DiscState{Mode: disc.Scene, Scene: scene, Title: title}, nil
+	}
+	if e.plan == nil {
+		playlist := int(selection.Playlist)
+		plan, err := e.disc.Playback(ctx, disc.PlaybackTarget{
+			Playlist: &playlist, StartSeconds: float64(e.position()) / ticksPerSecond,
+		})
+		if err != nil {
+			return disc.DiscState{}, err
+		}
+		if plan == nil {
+			return disc.DiscState{}, fmt.Errorf("hdmv: empty playback plan for playlist %d", playlist)
+		}
+		if len(e.timeline.chapters) > 0 {
+			plan = maps.Clone(plan)
+			plan["chapters"] = e.timeline.wireChapters()
+		}
+		e.plan, e.menuBg, e.menuAudio, e.startTime = plan, nil, nil, time.Now()
 	}
 	e.scene = nil
 	return disc.DiscState{
@@ -452,4 +493,30 @@ func languageCode(code string) uint32 {
 		return uint32(code[0])<<16 | uint32(code[1])<<8 | uint32(code[2])
 	}
 	return 0
+}
+
+func (e *Engine) fallbackMenuBackground(ctx context.Context, target disc.PlaybackTarget) (*disc.MenuBackground, *disc.MenuAudio, bool) {
+	if e.disc.MenuStill == nil || e.disc.Asset == nil {
+		return nil, nil, false
+	}
+	contentType, data, err := e.disc.MenuStill(ctx, target)
+	if err != nil || len(data) == 0 {
+		return nil, nil, false
+	}
+	stillURL, err := e.disc.Asset(contentType, data)
+	if err != nil {
+		return nil, nil, false
+	}
+	bg := &disc.MenuBackground{Kind: "still", URL: stillURL}
+	var audio *disc.MenuAudio
+	if e.disc.Playback != nil {
+		audioTarget := target
+		audioTarget.AudioOnly = true
+		if audioPlan, err := e.disc.Playback(ctx, audioTarget); err == nil {
+			if u := disc.PrimaryPlanURL(audioPlan); u != "" {
+				audio = &disc.MenuAudio{URL: u, Loop: !e.still}
+			}
+		}
+	}
+	return bg, audio, true
 }

@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"time"
 
@@ -64,7 +66,7 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	maxWidth, maxHeight := max(c.MaxWidth, 0), max(c.MaxHeight, 0)
-	if !negotiated {
+	if !negotiated || (maxWidth == 0 && maxHeight == 0 && req.Viewport.Height > 0 && req.Viewport.Height < 1080) {
 		if maxWidth == 0 && req.Viewport.Width > 0 {
 			maxWidth = req.Viewport.Width
 		}
@@ -111,7 +113,7 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 		return opened.Binding, nil
 	})
 	if err != nil {
-		i.discProblem(w, r, err)
+		i.discProblem(w, r, v, err)
 		return
 	}
 	send(w, http.StatusOK, s)
@@ -170,12 +172,19 @@ func (i *instance) bindDiscPlayback(r *http.Request, viewer *frontend.Viewer, sc
 		menuID = ""
 		plan, err := opened.Plan(ctx, target, start)
 		if err != nil {
+			if menu && !target.AudioOnly && isMenuBackgroundUnavailable(err) {
+				return nil, fmt.Errorf("%w: %w", disc.ErrBackgroundUnavailable, err)
+			}
 			return nil, err
 		}
 		out := httptest.NewRecorder()
 		i.finishPlayback(out, r.WithContext(ctx), viewer, scope, item, playbackRequest{TitleID: titleID, Client: c}, caps, plan, start.Options, false, pos, nil)
 		if out.Code != 200 {
-			return nil, discPlaybackError(out)
+			err := discPlaybackError(out)
+			if menu && !target.AudioOnly && isMenuBackgroundUnavailable(err) {
+				return nil, fmt.Errorf("%w: %w", disc.ErrBackgroundUnavailable, err)
+			}
+			return nil, err
 		}
 		var wire disc.PlaybackPlan
 		if err := json.Unmarshal(out.Body.Bytes(), &wire); err != nil {
@@ -191,30 +200,30 @@ func (i *instance) bindDiscPlayback(r *http.Request, viewer *frontend.Viewer, sc
 	}
 }
 
-func (i *instance) discAccess(r *http.Request) (disc.Owner, error) {
+func (i *instance) discAccess(r *http.Request) (disc.Owner, *frontend.Viewer, error) {
 	owner, v, err := i.discOwner(r)
 	if err != nil {
-		return owner, err
+		return owner, nil, err
 	}
 	id := r.PathValue("id")
 	title, err := i.discs.Title(owner, id)
 	if err != nil {
-		return owner, err
+		return owner, v, err
 	}
 	item, err := ids.ParseRatingKeyGUID(title)
 	if err != nil {
-		return owner, disc.ErrNotFound
+		return owner, v, disc.ErrNotFound
 	}
 	c, _ := i.discClientFor(r)
 	caps, err := i.clientCapabilities(r, v, c)
 	if err != nil {
-		return owner, err
+		return owner, v, err
 	}
 	err = i.authorizeDisc(r.Context(), v, requestDevice(r), item, caps.Client)
 	if err != nil {
 		i.discs.Delete(owner, id)
 	}
-	return owner, err
+	return owner, v, err
 }
 
 func (i *instance) authorizeDisc(ctx context.Context, viewer *frontend.Viewer, dev frontend.Device, item frontend.RatingKey, caps frontend.ClientCaps) error {
@@ -227,9 +236,9 @@ func (i *instance) authorizeDisc(ctx context.Context, viewer *frontend.Viewer, d
 }
 
 func (i *instance) discState(w http.ResponseWriter, r *http.Request) {
-	owner, err := i.discAccess(r)
+	owner, v, err := i.discAccess(r)
 	if err != nil {
-		i.discProblem(w, r, err)
+		i.discProblem(w, r, v, err)
 		return
 	}
 	var after *uint64
@@ -243,16 +252,16 @@ func (i *instance) discState(w http.ResponseWriter, r *http.Request) {
 	}
 	s, err := i.discs.Poll(r.Context(), owner, r.PathValue("id"), after)
 	if err != nil {
-		i.discProblem(w, r, err)
+		i.discProblem(w, r, v, err)
 		return
 	}
 	send(w, http.StatusOK, s)
 }
 
 func (i *instance) discInput(w http.ResponseWriter, r *http.Request) {
-	owner, err := i.discAccess(r)
+	owner, v, err := i.discAccess(r)
 	if err != nil {
-		i.discProblem(w, r, err)
+		i.discProblem(w, r, v, err)
 		return
 	}
 	var input disc.DiscInput
@@ -262,7 +271,7 @@ func (i *instance) discInput(w http.ResponseWriter, r *http.Request) {
 	}
 	s, err := i.discs.Input(r.Context(), owner, r.PathValue("id"), input)
 	if err != nil {
-		i.discProblem(w, r, err)
+		i.discProblem(w, r, v, err)
 		return
 	}
 	send(w, http.StatusOK, s)
@@ -281,7 +290,7 @@ func (i *instance) deleteDisc(w http.ResponseWriter, r *http.Request) {
 func (i *instance) discAsset(w http.ResponseWriter, r *http.Request) {
 	a, err := i.discs.Asset(r.Context(), r.PathValue("id"), r.PathValue("asset"), r.URL.Query().Get("sig"))
 	if err != nil {
-		i.discProblem(w, r, err)
+		i.discProblem(w, r, nil, err)
 		return
 	}
 	w.Header().Set("Content-Type", a.ContentType)
@@ -289,8 +298,9 @@ func (i *instance) discAsset(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(a.Data))
 }
 
-func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, err error) {
+func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, err error) {
 	var stale disc.StaleRevision
+	var wireErr *discWireError
 	switch {
 	case errors.As(err, &stale):
 		send(w, 409, object{"error": object{"class": "conflict", "code": "stale_revision", "message": "stale disc revision", "detail": object{"session": stale.Session}}})
@@ -305,8 +315,15 @@ func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, err error
 		problem(w, 503, "capacity", "disc_session_capacity")
 	case errors.Is(err, context.Canceled):
 		return
+	case errors.As(err, &wireErr) && wireErr.status >= 400 && len(wireErr.body) > 0:
+		if wireErr.retryAfter != "" {
+			w.Header().Set("Retry-After", wireErr.retryAfter)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(wireErr.status)
+		_, _ = w.Write(wireErr.body)
 	default:
-		fail(w, err, r)
+		i.failFor(w, v, err, r)
 	}
 }
 
@@ -459,20 +476,81 @@ func (i *instance) discVersionMeta(viewer int64, item frontend.RatingKey, varian
 	return disc.TitleDisc{}, false
 }
 
+type discWireError struct {
+	status     int
+	code       string
+	retryAfter string
+	body       []byte
+	cause      error
+}
+
+func (e *discWireError) Error() string {
+	if e.cause != nil {
+		return e.cause.Error()
+	}
+	if e.code != "" {
+		return e.code
+	}
+	return http.StatusText(e.status)
+}
+
+func (e *discWireError) Unwrap() error { return e.cause }
+
 func discPlaybackError(out *httptest.ResponseRecorder) error {
 	var wire struct {
-		Error struct{ Code string }
+		Error struct {
+			Code          string                          `json:"code"`
+			RejectedPaths []frontend.RejectedPlaybackPath `json:"rejectedPaths"`
+		} `json:"error"`
 	}
 	_ = json.Unmarshal(out.Body.Bytes(), &wire)
+	var cause error
 	switch wire.Error.Code {
 	case "playback_capacity", "stream_limit":
-		return frontend.ErrStreamLimit
+		cause = frontend.ErrStreamLimit
+	case "no_compatible_path":
+		cause = &frontend.NoCompatiblePathError{RejectedPaths: wire.Error.RejectedPaths}
+	case "unsupported_conversion", "unsupported_transport":
+		cause = frontend.ErrDownloadNeedsTranscode
 	case "source_unavailable", "source_unresolved":
-		return frontend.ErrSourceUnavailable
+		cause = frontend.ErrSourceUnavailable
 	case "unauthorized":
-		return frontend.ErrUnauthorized
+		cause = frontend.ErrUnauthorized
 	case "source_gone":
-		return frontend.ErrSourceGone
+		cause = frontend.ErrSourceGone
+	default:
+		cause = frontend.ErrNotAvailable
 	}
-	return frontend.ErrNotAvailable
+	return &discWireError{
+		status:     out.Code,
+		code:       wire.Error.Code,
+		retryAfter: out.Header().Get("Retry-After"),
+		body:       slices.Clone(out.Body.Bytes()),
+		cause:      cause,
+	}
+}
+
+func isMenuBackgroundUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var noPath *frontend.NoCompatiblePathError
+	if errors.As(err, &noPath) {
+		return true
+	}
+	if errors.Is(err, frontend.ErrVideoTranscodingDisabled) ||
+		errors.Is(err, frontend.ErrTooManyTranscodes) ||
+		errors.Is(err, frontend.ErrTranscodeCapacity) ||
+		errors.Is(err, frontend.ErrStreamLimit) ||
+		errors.Is(err, frontend.ErrSessionBusy) {
+		return true
+	}
+	var wireErr *discWireError
+	if errors.As(err, &wireErr) {
+		switch wireErr.code {
+		case "no_compatible_path", "playback_capacity", "stream_limit", "unsupported_conversion", "unsupported_transport":
+			return true
+		}
+	}
+	return false
 }

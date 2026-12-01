@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -410,8 +411,30 @@ type menuBackgroundDiscEngine struct {
 func (e *menuBackgroundDiscEngine) Start(ctx context.Context, d disc.Disc) (disc.DiscState, error) {
 	e.d = d
 	pl := 100
-	plan, err := d.Playback(ctx, disc.PlaybackTarget{Playlist: &pl, StartSeconds: 126.208, Menu: true})
+	target := disc.PlaybackTarget{Playlist: &pl, StartSeconds: 126.208, Menu: true}
+	plan, err := d.Playback(ctx, target)
 	if err != nil {
+		if errors.Is(err, disc.ErrBackgroundUnavailable) && d.MenuStill != nil {
+			ct, data, stillErr := d.MenuStill(ctx, target)
+			if stillErr == nil {
+				stillURL, assetErr := d.Asset(ct, data)
+				if assetErr == nil {
+					var audio *disc.MenuAudio
+					audioTarget := target
+					audioTarget.AudioOnly = true
+					if audioPlan, audioErr := d.Playback(ctx, audioTarget); audioErr == nil {
+						if u := disc.PrimaryPlanURL(audioPlan); u != "" {
+							audio = &disc.MenuAudio{URL: u, Loop: true}
+						}
+					}
+					return disc.DiscState{Mode: disc.Scene, Scene: &disc.MenuScene{
+						ID: "top", Width: 1920, Height: 1080, Aspect: "16:9",
+						Background: &disc.MenuBackground{Kind: "still", URL: stillURL},
+						Audio:      audio,
+					}}, nil
+				}
+			}
+		}
 		return disc.DiscState{}, err
 	}
 	return disc.DiscState{Mode: disc.Scene, Scene: &disc.MenuScene{
@@ -420,8 +443,13 @@ func (e *menuBackgroundDiscEngine) Start(ctx context.Context, d disc.Disc) (disc
 	}}, nil
 }
 
-func (e *menuBackgroundDiscEngine) Input(context.Context, disc.DiscInput) (disc.DiscState, error) {
-	return disc.DiscState{Mode: disc.Ended}, nil
+func (e *menuBackgroundDiscEngine) Input(ctx context.Context, _ disc.DiscInput) (disc.DiscState, error) {
+	pl := 200
+	plan, err := e.d.Playback(ctx, disc.PlaybackTarget{Playlist: &pl, StartSeconds: 0, Menu: false})
+	if err != nil {
+		return disc.DiscState{}, err
+	}
+	return disc.DiscState{Mode: disc.Play, Plan: plan}, nil
 }
 
 func (e *menuBackgroundDiscEngine) Close() error { return nil }
@@ -484,4 +512,262 @@ func TestDiscMenuBackgroundClearsDeclaredCaps(t *testing.T) {
 	if gotIntent.DeclaredCaps || gotIntent.ViewerPlay || !gotIntent.Queued || gotIntent.Options.ToneMapMaxHeight != 720 {
 		t.Fatalf("menu intent = %+v, want DeclaredCaps=false ViewerPlay=false Queued=true ToneMapMaxHeight=720", gotIntent)
 	}
+}
+
+func TestDiscMenuStillFallbackAndAuthoredPlaybackErrors(t *testing.T) {
+	ctx := t.Context()
+	item := frontend.RatingKey(1)
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE vela_replays(key TEXT PRIMARY KEY,digest TEXT NOT NULL,response BLOB,expires INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+
+	authoredPlanErr := error(&frontend.NoCompatiblePathError{
+		RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "transcode", Reasons: []string{"tone_map_unavailable"}}},
+	})
+	var authoredStreamErr error
+
+	f := Frontend{
+		DB: db, ReplayKey: make([]byte, 32),
+		DiscEngines: map[disc.DiscFormat]disc.Factory{
+			disc.HDMV: func() disc.Engine { return &menuBackgroundDiscEngine{} },
+		},
+		DiscSources: testDiscBackend{open: func(_ context.Context, _ context.Context, _ frontend.PlanRequest) (frontend.DiscSource, error) {
+			return frontend.DiscSource{
+				Binding: disc.Binding{
+					Format: disc.HDMV,
+					MenuStill: func(_ context.Context, _ disc.PlaybackTarget) (string, []byte, error) {
+						return "image/jpeg", []byte("\xff\xd8menu-still\xff\xd9"), nil
+					},
+				},
+				Plan: func(_ context.Context, target disc.PlaybackTarget, _ frontend.PlayIntent) (frontend.PlayPlan, error) {
+					if target.Menu && !target.AudioOnly {
+						return frontend.PlayPlan{}, &frontend.NoCompatiblePathError{
+							RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "transcode", Reasons: []string{"tone_map_unavailable"}}},
+						}
+					}
+					if target.Menu && target.AudioOnly {
+						return frontend.PlayPlan{
+							ID:            "menu-audio-plan",
+							HTTP:          true,
+							HTTPContainer: "mp4",
+							Media: frontend.MediaInfo{
+								Container: "mpegts",
+								Duration:  time.Minute,
+								Streams:   []frontend.StreamInfo{{Index: 1, Type: "audio", Codec: "aac", Channels: 2}},
+							},
+							Decision: frontend.Decision{Kind: frontend.DecisionTranscode, Container: "mp4", AudioCodec: "aac"},
+						}, nil
+					}
+					if authoredPlanErr != nil {
+						return frontend.PlayPlan{}, authoredPlanErr
+					}
+					return frontend.PlayPlan{ID: "feature-plan", HLS: true, Decision: frontend.Decision{Kind: frontend.DecisionTranscode}}, nil
+				},
+			}, nil
+		}},
+	}
+	player := frontendtest.Sessions{
+		OpenFunc: func(_ context.Context, req frontend.OpenRequest) (frontend.Session, error) {
+			return frontend.Session{ID: "sess-" + req.PlanID, Item: item}, nil
+		},
+		StartStreamFunc: func(_ context.Context, _ frontend.SessionAccess, id string, req frontend.StreamRequest) (string, error) {
+			if id == "sess-menu-audio-plan" {
+				if req.Format != frontend.StreamHTTP {
+					t.Errorf("menu audio stream format = %q, want http", req.Format)
+				}
+				return "/sessions/media/menu-audio/grant/stream.m4a", nil
+			}
+			if authoredStreamErr != nil {
+				return "", authoredStreamErr
+			}
+			return "/sessions/media/feature/grant/master.m3u8", nil
+		},
+		StopFunc: func(_ context.Context, _ frontend.SessionAccess, _ string) error { return nil },
+	}
+	inst, err := f.Mount(ctx, frontend.Host{
+		Identity: discTestIdentity{}, Experience: frontendtest.Experience{},
+		Sessions: player, Capabilities: frontendtest.Capabilities{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close(context.Background()) })
+	h := inst.Handler()
+	do := func(method, path, payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer viewer")
+		req.Header.Set("X-Vela-Device-Id", "tx1-box")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Menu background conversion failure falls back to still + looping audio (200 scene).
+	w := do(http.MethodPost, "/vela/v0/disc-sessions", `{"idempotencyKey":"still-menu","titleId":"`+ids.RatingKeyGUID(item)+`","start":"topMenu","viewport":{"width":1280,"height":720},"pointer":false}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create menu still fallback: %d %s", w.Code, w.Body)
+	}
+	var s disc.DiscSession
+	if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.State.Mode != disc.Scene || s.State.Scene == nil || s.State.Scene.Background == nil || s.State.Scene.Background.Kind != "still" || s.State.Scene.Background.URL == "" {
+		t.Fatalf("expected still scene background, got %+v", s.State)
+	}
+	if s.State.Scene.Audio == nil || s.State.Scene.Audio.URL != "/sessions/media/menu-audio/grant/stream.m4a" || !s.State.Scene.Audio.Loop {
+		t.Fatalf("expected looping menu audio, got %+v", s.State.Scene.Audio)
+	}
+	assetResp := do(http.MethodGet, s.State.Scene.Background.URL, "")
+	if assetResp.Code != http.StatusOK || assetResp.Header().Get("Content-Type") != "image/jpeg" || assetResp.Body.String() != "\xff\xd8menu-still\xff\xd9" {
+		t.Fatalf("still asset GET: %d %q %q", assetResp.Code, assetResp.Header().Get("Content-Type"), assetResp.Body.String())
+	}
+
+	// 2. Authored playback NoCompatiblePathError surfaces Vela's normal 422 no_compatible_path.
+	w = do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", `{"idempotencyKey":"play-fail-422","revision":1,"action":"activate","button":"b1"}`)
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), `"code":"no_compatible_path"`) {
+		t.Fatalf("authored 422: %d %s", w.Code, w.Body)
+	}
+
+	// 3. Authored playback stream limit during StartStream surfaces Vela's normal 503 playback_capacity.
+	authoredPlanErr = nil
+	authoredStreamErr = frontend.ErrStreamLimit
+	w = do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", `{"idempotencyKey":"play-fail-503","revision":1,"action":"activate","button":"b1"}`)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"playback_capacity"`) {
+		t.Fatalf("authored 503 playback_capacity: %d %s", w.Code, w.Body)
+	}
+
+	// 4. Authored playback transcode capacity error preserves Retry-After verbatim.
+	authoredStreamErr = &frontend.TranscodeCapacityError{RetryAfter: 5 * time.Second}
+	w = do(http.MethodPost, "/vela/v0/disc-sessions/"+s.ID+"/input", `{"idempotencyKey":"play-fail-cap","revision":1,"action":"activate","button":"b1"}`)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"playback_capacity"`) || w.Header().Get("Retry-After") != "5" {
+		t.Fatalf("authored 503 Retry-After: %d retry=%q %s", w.Code, w.Header().Get("Retry-After"), w.Body)
+	}
+}
+
+func TestDiscSessionSub1080pViewportCapAndPlaybackClientMemory(t *testing.T) {
+	ctx := t.Context()
+	item := frontend.RatingKey(1)
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE vela_replays(key TEXT PRIMARY KEY,digest TEXT NOT NULL,response BLOB,expires INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotPlanReqs []frontend.PlanRequest
+	f := Frontend{
+		DB: db, ReplayKey: make([]byte, 32),
+		DiscEngines: map[disc.DiscFormat]disc.Factory{
+			disc.DVD: func() disc.Engine { return &testDiscEngine{closed: make(chan struct{})} },
+		},
+		DiscSources: testDiscBackend{open: func(_ context.Context, _ context.Context, r frontend.PlanRequest) (frontend.DiscSource, error) {
+			gotPlanReqs = append(gotPlanReqs, r)
+			return frontend.DiscSource{
+				Binding: disc.Binding{Format: disc.DVD},
+				Plan: func(_ context.Context, _ disc.PlaybackTarget, _ frontend.PlayIntent) (frontend.PlayPlan, error) {
+					return frontend.PlayPlan{ID: "disc-plan", HLS: true, Decision: frontend.Decision{Kind: frontend.DecisionTranscode}}, nil
+				},
+			}, nil
+		}},
+	}
+	player := frontendtest.Sessions{
+		PlanFunc: func(_ context.Context, _ frontend.PlanRequest) (frontend.PlayPlan, error) {
+			return frontend.PlayPlan{ID: "normal-plan", HLS: true, Decision: frontend.Decision{Kind: frontend.DecisionTranscode}}, nil
+		},
+		OpenFunc: func(_ context.Context, _ frontend.OpenRequest) (frontend.Session, error) {
+			return frontend.Session{ID: "normal-sess", Item: item}, nil
+		},
+		StartStreamFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, _ frontend.StreamRequest) (string, error) {
+			return "/sessions/media/normal/grant/master.m3u8", nil
+		},
+		StopFunc: func(_ context.Context, _ frontend.SessionAccess, _ string) error { return nil },
+	}
+	capFake := frontendtest.Capabilities{
+		BuildFunc: func(_ context.Context, req frontend.CapabilityRequest) (frontend.CapabilityResult, error) {
+			return frontend.CapabilityResult{
+				Client: frontend.ClientCaps{
+					VideoCodecs: slices.Clone(req.Device.VideoCodecs),
+					HDR10:       req.Device.HDR10,
+					MaxHeight:   req.Device.MaxHeight,
+				},
+			}, nil
+		},
+	}
+	inst, err := f.Mount(ctx, frontend.Host{
+		Identity: discTestIdentity{}, Experience: frontendtest.Experience{},
+		Sessions: player, Capabilities: capFake,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close(context.Background()) })
+	h := inst.Handler()
+	do := func(method, path, deviceID, payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer viewer")
+		req.Header.Set("X-Vela-Device-Id", deviceID)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	openAndClose := func(deviceID, key string, vw, vh int) {
+		t.Helper()
+		body := `{"idempotencyKey":"` + key + `","titleId":"` + ids.RatingKeyGUID(item) + `","start":"topMenu","viewport":{"width":` + jsonNum(vw) + `,"height":` + jsonNum(vh) + `},"pointer":false}`
+		w := do(http.MethodPost, "/vela/v0/disc-sessions", deviceID, body)
+		if w.Code != http.StatusOK {
+			t.Fatalf("open %s: %d %s", deviceID, w.Code, w.Body)
+		}
+		var s disc.DiscSession
+		if err := json.Unmarshal(w.Body.Bytes(), &s); err != nil {
+			t.Fatal(err)
+		}
+		if del := do(http.MethodDelete, "/vela/v0/disc-sessions/"+s.ID, deviceID, ""); del.Code != http.StatusNoContent {
+			t.Fatalf("delete %s: %d %s", deviceID, del.Code, del.Body)
+		}
+	}
+
+	// 1. Negotiated device omitting maxWidth/maxHeight with a 720p viewport gets capped to 1280x720.
+	negUnlimited := func(id string) string {
+		return `{"idempotencyKey":"neg-` + id + `","client":{"device":{"id":"` + id + `","name":"Box","platform":"android-tv","appVersion":"0.2.0"},"protocolVersions":[0],"containers":["mp4"],"videoCodecs":["h264","hevc"],"audioCodecs":["aac"],"hls":true,"hdr":["hdr10"]}}`
+	}
+	if w := do(http.MethodPost, "/vela/v0/negotiate", "box-720", negUnlimited("box-720")); w.Code != http.StatusOK {
+		t.Fatalf("negotiate box-720: %d %s", w.Code, w.Body)
+	}
+	openAndClose("box-720", "open-720", 1280, 720)
+	if got := gotPlanReqs[0].Intent.Options; got.MaxWidth != 1280 || got.MaxHeight != 720 {
+		t.Fatalf("720p viewport device options = %+v, want MaxWidth=1280 MaxHeight=720", got)
+	}
+
+	// 2. Negotiated device omitting maxWidth/maxHeight with a 1080p UI viewport stays uncapped (4K TVs render 1080p UI).
+	if w := do(http.MethodPost, "/vela/v0/negotiate", "tv-4k-ui", negUnlimited("tv-4k-ui")); w.Code != http.StatusOK {
+		t.Fatalf("negotiate tv-4k-ui: %d %s", w.Code, w.Body)
+	}
+	openAndClose("tv-4k-ui", "open-1080ui", 1920, 1080)
+	if got := gotPlanReqs[1].Intent.Options; got.MaxWidth != 0 || got.MaxHeight != 0 {
+		t.Fatalf("1080p UI 4K TV options = %+v, want uncapped MaxWidth=0 MaxHeight=0", got)
+	}
+
+	// 3. Normal POST /vela/v0/playback remembers the client caps so subsequent disc sessions inherit them.
+	playBody := `{"idempotencyKey":"norm-play","titleId":"` + ids.RatingKeyGUID(item) + `","positionSeconds":0,"client":{"device":{"id":"play-720","name":"TX1","platform":"android-tv","appVersion":"0.2.0"},"containers":["mp4"],"videoCodecs":["h264"],"audioCodecs":["aac"],"hls":true,"maxWidth":1280,"maxHeight":720}}`
+	if w := do(http.MethodPost, "/vela/v0/playback", "play-720", playBody); w.Code != http.StatusOK {
+		t.Fatalf("normal playback: %d %s", w.Code, w.Body)
+	}
+	openAndClose("play-720", "open-after-play", 1920, 1080)
+	if got := gotPlanReqs[2]; !slices.Equal(got.Caps.VideoCodecs, []string{"h264"}) || got.Caps.HDR10 || got.Intent.Options.MaxWidth != 1280 || got.Intent.Options.MaxHeight != 720 {
+		t.Fatalf("disc session after POST /playback = caps:%+v opts:%+v, want h264 SDR 1280x720", got.Caps, got.Intent.Options)
+	}
+}
+
+func jsonNum(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
 }

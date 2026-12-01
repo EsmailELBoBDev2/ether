@@ -167,6 +167,7 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "request", "invalid_target")
 		return
 	}
+	i.rememberNegotiatedClient(r, b.Client)
 	if b.Context != nil && b.TitleID != "" {
 		i.recordPlayContext(r, v, *b.Context)
 	}

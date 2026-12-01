@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io/fs"
 	"testing"
@@ -216,6 +217,168 @@ func TestEngineAuthoredNavigation(t *testing.T) {
 	if err != nil || end.Mode != disc.Ended {
 		t.Fatalf("end: %+v, %v", end, err)
 	}
+}
+
+func TestEngineMenuBackgroundStillFallback(t *testing.T) {
+	newSrc := func() fixtureSource {
+		objects := fixtureObjects([]byte{0, 0, 0x80},
+			[][12]byte{rawCommand(jumpTitle, 0, 0)},
+			[][12]byte{rawCommand(playList, 0, 0)},
+			[][12]byte{rawCommand(playList, 1, 0)},
+		)
+		return fixtureSource{
+			"BDMV/index.bdmv":          {Data: fixtureIndex()},
+			"BDMV/MovieObject.bdmv":    {Data: objects},
+			"BDMV/PLAYLIST/00000.mpls": {Data: fixturePlaylist(1)},
+			"BDMV/PLAYLIST/00001.mpls": {Data: fixturePlaylist(2, 3)},
+			"BDMV/STREAM/00001.m2ts":   {Data: fixtureIG(false, rawCommand(jumpTitle, 1, 0))},
+			"BDMV/STREAM/01002.m2ts":   {Data: fixtureIG(true, rawCommand(linkMark, 1, 0))},
+		}
+	}
+
+	t.Run("falls back to cached still and looping menu audio while keeping IG", func(t *testing.T) {
+		e := New()
+		t.Cleanup(func() { _ = e.Close() })
+		ctx := t.Context()
+
+		var targets []disc.PlaybackTarget
+		stillCalls := 0
+		d := disc.Disc{
+			Source: newSrc(),
+			Asset: func(typ string, data []byte) (string, error) {
+				switch typ {
+				case "image/png":
+					return "/ig.png", nil
+				case "image/jpeg":
+					if !bytes.Equal(data, []byte("\xff\xd8still-jpeg\xff\xd9")) {
+						t.Fatalf("unexpected still payload: %x", data)
+					}
+					return "/still.jpg", nil
+				default:
+					t.Fatalf("unexpected asset content type %q", typ)
+					return "", nil
+				}
+			},
+			MenuStill: func(_ context.Context, target disc.PlaybackTarget) (string, []byte, error) {
+				stillCalls++
+				if !target.Menu || target.Playlist == nil || *target.Playlist != 0 {
+					t.Fatalf("unexpected MenuStill target: %+v", target)
+				}
+				return "image/jpeg", []byte("\xff\xd8still-jpeg\xff\xd9"), nil
+			},
+			Playback: func(_ context.Context, target disc.PlaybackTarget) (disc.PlaybackPlan, error) {
+				targets = append(targets, target)
+				if target.Menu && !target.AudioOnly {
+					return nil, fmt.Errorf("%w: vaapi tone-map below real-time", disc.ErrBackgroundUnavailable)
+				}
+				if target.Menu && target.AudioOnly {
+					return disc.PlaybackPlan{
+						"sessionId": "menu-audio-1",
+						"paths": []any{
+							map[string]any{"id": "primary", "url": "/sessions/media/menu-audio-1/grant/stream.m4a"},
+						},
+					}, nil
+				}
+				return disc.PlaybackPlan{"playlist": *target.Playlist}, nil
+			},
+		}
+
+		menu, err := e.Start(ctx, d)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if menu.Mode != disc.Scene || menu.Scene == nil || menu.Scene.Overlay {
+			t.Fatalf("expected full menu scene, got %+v", menu)
+		}
+		if menu.Scene.Background == nil || menu.Scene.Background.Kind != "still" || menu.Scene.Background.URL != "/still.jpg" || menu.Scene.Background.Plan != nil {
+			t.Fatalf("expected still background, got %+v", menu.Scene.Background)
+		}
+		if menu.Scene.Audio == nil || menu.Scene.Audio.URL != "/sessions/media/menu-audio-1/grant/stream.m4a" || !menu.Scene.Audio.Loop {
+			t.Fatalf("expected looping menu audio, got %+v", menu.Scene.Audio)
+		}
+		if menu.Scene.Focus != "b1" || len(menu.Scene.Buttons) != 1 || menu.Scene.Buttons[0].Selected.Atlas != "/ig.png" {
+			t.Fatalf("IG buttons lost during still fallback: %+v", menu.Scene)
+		}
+		if stillCalls != 1 || len(targets) != 2 || !targets[0].Menu || targets[0].AudioOnly || !targets[1].Menu || !targets[1].AudioOnly {
+			t.Fatalf("unexpected calls: stillCalls=%d targets=%+v", stillCalls, targets)
+		}
+
+		// Activating the IG button starts normal authored playback (not still).
+		play, err := e.Input(ctx, disc.DiscInput{Action: "activate", Button: "b1"})
+		if err != nil {
+			t.Fatalf("activate b1: %v", err)
+		}
+		if play.Mode != disc.Play || play.Plan["playlist"] != 1 || stillCalls != 1 {
+			t.Fatalf("authored play = %+v (stillCalls=%d)", play, stillCalls)
+		}
+	})
+
+	t.Run("still fallback succeeds silently when menu audio is unavailable", func(t *testing.T) {
+		e := New()
+		t.Cleanup(func() { _ = e.Close() })
+		d := disc.Disc{
+			Source: newSrc(),
+			Asset: func(typ string, _ []byte) (string, error) {
+				if typ == "image/jpeg" {
+					return "/still.jpg", nil
+				}
+				return "/ig.png", nil
+			},
+			MenuStill: func(_ context.Context, _ disc.PlaybackTarget) (string, []byte, error) {
+				return "image/jpeg", []byte("\xff\xd8silent\xff\xd9"), nil
+			},
+			Playback: func(_ context.Context, target disc.PlaybackTarget) (disc.PlaybackPlan, error) {
+				if target.Menu && !target.AudioOnly {
+					return nil, disc.ErrBackgroundUnavailable
+				}
+				return nil, errors.New("no playable audio track")
+			},
+		}
+
+		menu, err := e.Start(t.Context(), d)
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if menu.Mode != disc.Scene || menu.Scene.Background == nil || menu.Scene.Background.Kind != "still" || menu.Scene.Background.URL != "/still.jpg" {
+			t.Fatalf("expected still background, got %+v", menu)
+		}
+		if menu.Scene.Audio != nil {
+			t.Fatalf("expected nil audio on silent menu, got %+v", menu.Scene.Audio)
+		}
+	})
+
+	t.Run("authored playback errors never fall back to a still", func(t *testing.T) {
+		e := New()
+		t.Cleanup(func() { _ = e.Close() })
+		stillCalls := 0
+		authoredErr := errors.New("no_compatible_path")
+		d := disc.Disc{
+			Source: newSrc(),
+			Asset:  func(string, []byte) (string, error) { return "/ig.png", nil },
+			MenuStill: func(_ context.Context, _ disc.PlaybackTarget) (string, []byte, error) {
+				stillCalls++
+				return "image/jpeg", []byte("unused"), nil
+			},
+			Playback: func(_ context.Context, target disc.PlaybackTarget) (disc.PlaybackPlan, error) {
+				if target.Menu {
+					// Moving video is preferred whenever available.
+					return disc.PlaybackPlan{"playlist": *target.Playlist}, nil
+				}
+				return nil, authoredErr
+			},
+		}
+
+		menu, err := e.Start(t.Context(), d)
+		if err != nil || menu.Mode != disc.Scene || menu.Scene.Background == nil || menu.Scene.Background.Kind != "video" {
+			t.Fatalf("expected moving video menu when admitted, got %+v, %v", menu, err)
+		}
+		if _, err := e.Input(t.Context(), disc.DiscInput{Action: "activate", Button: "b1"}); !errors.Is(err, authoredErr) {
+			t.Fatalf("authored playback error = %v, want %v", err, authoredErr)
+		}
+		if stillCalls != 0 {
+			t.Fatalf("MenuStill called %d times on admitted video menu + failing authored title", stillCalls)
+		}
+	})
 }
 
 func TestVMCallResumeAndTimer(t *testing.T) {

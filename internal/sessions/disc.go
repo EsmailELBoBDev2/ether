@@ -4,7 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"path"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -20,12 +27,64 @@ const (
 	discMenuMaxWidth       = 1920
 	discMenuMaxHeight      = 1080
 	discMenuMaxBitrateKbps = 20000
+
+	discMenuStillCacheMaxEntries = 64
+	discMenuStillCacheMaxBytes   = 16 << 20
 )
 
 type discOpenKey struct{}
 type discSelectionKey struct{}
+type discAudioOnlyKey struct{}
+type discInfoObserverKey struct{}
 
 var errDiscSourceCaptured = errors.New("disc source captured")
+
+type discStillExtractor interface {
+	ExtractStill(ctx context.Context, inputURL string, info core.MediaInfo, start time.Duration, maxWidth, maxHeight int) (contentType string, data []byte, err error)
+}
+
+type discTargetKey struct {
+	playlist int
+	dvdVTS   int
+	dvdMenu  bool
+	dvdFirst uint32
+	dvdLast  uint32
+}
+
+func makeDiscTargetKey(target disc.PlaybackTarget) discTargetKey {
+	k := discTargetKey{playlist: -1}
+	if target.Playlist != nil {
+		k.playlist = *target.Playlist
+	}
+	if target.DVD != nil {
+		k.dvdVTS = target.DVD.VTS
+		k.dvdMenu = target.DVD.Menu
+		k.dvdFirst = target.DVD.FirstSector
+		k.dvdLast = target.DVD.LastSector
+	}
+	return k
+}
+
+type discMenuStillKey struct {
+	releaseID string
+	target    discTargetKey
+	startDeci int64
+	maxWidth  int
+	maxHeight int
+}
+
+type discMenuStill struct {
+	contentType string
+	data        []byte
+	at          time.Time
+}
+
+type discMenuStillCall struct {
+	done        chan struct{}
+	contentType string
+	data        []byte
+	err         error
+}
 
 // OpenDisc uses the ordinary catalogue playback authorization and release
 // selection, then retains the selected disc without opening a player.
@@ -35,6 +94,7 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 	}
 	var media core.DiscMedia
 	var format disc.DiscFormat
+	var discReleaseID string
 	capture := func(ps *core.PlaySession) error {
 		src, ok := ps.Source.(core.DiscMediaSource)
 		if !ok {
@@ -48,7 +108,8 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 		if m, ok := ps.Source.(interface{ DiscMenus() iso.Menus }); ok {
 			format = m.DiscMenus().Engine(start)
 		}
-		b.rememberDiscTitle(req.Viewer.ID, req.Item, ps.Source, ps.SourceReleaseID())
+		discReleaseID = ps.SourceReleaseID()
+		b.rememberDiscTitle(req.Viewer.ID, req.Item, ps.Source, discReleaseID)
 		if format == disc.BDJ && b.videoOff(req.Caps) {
 			_ = media.Close()
 			return frontend.ErrVideoTranscodingDisabled
@@ -64,17 +125,70 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 	if !errors.Is(err, errDiscSourceCaptured) {
 		return frontend.DiscSource{}, err
 	}
+	var probedMu sync.Mutex
+	probedInfo := make(map[discTargetKey]core.MediaInfo)
+	rememberProbed := func(target disc.PlaybackTarget, info core.MediaInfo) {
+		if info.Video() == nil {
+			return
+		}
+		probedMu.Lock()
+		if len(probedInfo) >= 32 {
+			clear(probedInfo)
+		}
+		probedInfo[makeDiscTargetKey(target)] = info
+		probedMu.Unlock()
+	}
+	lookupProbed := func(target disc.PlaybackTarget) (core.MediaInfo, bool) {
+		probedMu.Lock()
+		info, ok := probedInfo[makeDiscTargetKey(target)]
+		probedMu.Unlock()
+		return info, ok
+	}
+
 	return frontend.DiscSource{
-		Binding: disc.Binding{Format: format, Source: media, Close: func() { _ = media.Close() }},
+		Binding: disc.Binding{
+			Format: format,
+			Source: media,
+			MenuStill: func(ctx context.Context, target disc.PlaybackTarget) (string, []byte, error) {
+				maxW, maxH := discMenuStillBounds(req)
+				startSec := target.StartSeconds
+				if math.IsNaN(startSec) || math.IsInf(startSec, 0) || startSec < 0 {
+					startSec = 0
+				}
+				key := discMenuStillKey{
+					releaseID: discReleaseID,
+					target:    makeDiscTargetKey(target),
+					startDeci: int64(math.Round(startSec * 10)),
+					maxWidth:  maxW,
+					maxHeight: maxH,
+				}
+				return b.getOrExtractDiscMenuStill(ctx, key, func(ctx context.Context) (string, []byte, error) {
+					return b.extractDiscMenuStill(ctx, media, target, lookupProbed, time.Duration(startSec*float64(time.Second)), maxW, maxH)
+				})
+			},
+			Close: func() { _ = media.Close() },
+		},
 		Plan: func(ctx context.Context, target disc.PlaybackTarget, position frontend.PlayIntent) (frontend.PlayPlan, error) {
 			selected := req
 			selected.Version, selected.ResolvedRelease = "", ""
 			selected.Intent = position
-			if target.Menu || (target.DVD != nil && target.DVD.Menu) {
+			menu := target.Menu || (target.DVD != nil && target.DVD.Menu)
+			planCtx := core.WithDiscNavigation(ctx)
+			if menu {
 				selected.Intent.DeclaredCaps = false
 				b.stampViewerTranscoding(selected.Viewer, &selected.Caps)
-				if !b.videoOff(selected.Caps) {
-					constrainDiscMenuPlan(&selected)
+				if target.AudioOnly {
+					selected.Intent.OriginalPlayback = nil
+					selected.Intent.Options.DirectPlay = false
+					selected.Intent.Options.Protocol = core.ProtocolHTTP
+					planCtx = context.WithValue(planCtx, discAudioOnlyKey{}, true)
+				} else {
+					if !b.videoOff(selected.Caps) {
+						constrainDiscMenuPlan(&selected)
+					}
+					planCtx = context.WithValue(planCtx, discInfoObserverKey{}, func(info core.MediaInfo) {
+						rememberProbed(target, info)
+					})
 				}
 			}
 			identity := "disc:" + rand.Text()
@@ -94,9 +208,162 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 			// A fresh identity keeps every authored cell/playlist out of the
 			// ordinary title's prepared-source and resume slots.
 			selection.PreferSourceID = identity
-			return b.Plan(context.WithValue(core.WithDiscNavigation(ctx), discSelectionKey{}, selection), selected)
+			return b.Plan(context.WithValue(planCtx, discSelectionKey{}, selection), selected)
 		},
 	}, nil
+}
+
+func audioOnlyMediaInfo(info core.MediaInfo) core.MediaInfo {
+	cloned := core.CloneMediaInfo(info)
+	streams := make([]core.StreamInfo, 0, len(cloned.Streams))
+	for _, s := range cloned.Streams {
+		if s.Type == "audio" {
+			streams = append(streams, s)
+		}
+	}
+	cloned.Streams = streams
+	return cloned
+}
+
+func discMenuStillBounds(req frontend.PlanRequest) (int, int) {
+	maxH := stricterLimit(stricterLimit(req.Intent.Options.MaxHeight, req.Caps.MaxHeight), stricterLimit(discMenuMaxHeight, req.Intent.Options.ToneMapMaxHeight))
+	if maxH <= 0 {
+		maxH = discMenuMaxHeight
+	}
+	maxW := stricterLimit(req.Intent.Options.MaxWidth, discMenuMaxWidth)
+	if maxW <= 0 {
+		maxW = discMenuMaxWidth
+	}
+	if maxH < discMenuMaxHeight && maxW == discMenuMaxWidth {
+		maxW = maxH * 16 / 9
+	}
+	return maxW, maxH
+}
+
+func (b *Broker) getOrExtractDiscMenuStill(ctx context.Context, key discMenuStillKey, extract func(context.Context) (string, []byte, error)) (string, []byte, error) {
+	cacheable := key.releaseID != ""
+	for range 2 {
+		if cacheable {
+			b.mu.Lock()
+			if entry, ok := b.discMenuStills[key]; ok {
+				entry.at = b.deps.Now()
+				b.discMenuStills[key] = entry
+				data := slices.Clone(entry.data)
+				ct := entry.contentType
+				b.mu.Unlock()
+				return ct, data, nil
+			}
+			if flight := b.discMenuStillFlight[key]; flight != nil {
+				b.mu.Unlock()
+				select {
+				case <-flight.done:
+					if flight.err != nil {
+						if errors.Is(flight.err, context.Canceled) && ctx.Err() == nil {
+							continue
+						}
+						return "", nil, flight.err
+					}
+					return flight.contentType, slices.Clone(flight.data), nil
+				case <-ctx.Done():
+					return "", nil, ctx.Err()
+				}
+			}
+			flight := &discMenuStillCall{done: make(chan struct{})}
+			if b.discMenuStillFlight == nil {
+				b.discMenuStillFlight = make(map[discMenuStillKey]*discMenuStillCall)
+			}
+			b.discMenuStillFlight[key] = flight
+			b.mu.Unlock()
+
+			ct, data, err := extract(ctx)
+			b.mu.Lock()
+			delete(b.discMenuStillFlight, key)
+			if err == nil && len(data) > 0 && len(data) <= discMenuStillCacheMaxBytes {
+				b.putDiscMenuStillLocked(key, ct, data)
+			}
+			flight.contentType, flight.data, flight.err = ct, slices.Clone(data), err
+			close(flight.done)
+			b.mu.Unlock()
+			if err != nil {
+				return "", nil, err
+			}
+			return ct, data, nil
+		}
+		return extract(ctx)
+	}
+	return "", nil, context.Canceled
+}
+
+func (b *Broker) putDiscMenuStillLocked(key discMenuStillKey, contentType string, data []byte) {
+	if b.discMenuStills == nil {
+		b.discMenuStills = make(map[discMenuStillKey]discMenuStill)
+	}
+	if prev, ok := b.discMenuStills[key]; ok {
+		b.discMenuStillBytes -= len(prev.data)
+		delete(b.discMenuStills, key)
+	}
+	for len(b.discMenuStills) >= discMenuStillCacheMaxEntries || b.discMenuStillBytes+len(data) > discMenuStillCacheMaxBytes {
+		if len(b.discMenuStills) == 0 {
+			break
+		}
+		var oldestKey discMenuStillKey
+		var oldestAt time.Time
+		first := true
+		for k, entry := range b.discMenuStills {
+			if first || entry.at.Before(oldestAt) {
+				oldestKey, oldestAt, first = k, entry.at, false
+			}
+		}
+		b.discMenuStillBytes -= len(b.discMenuStills[oldestKey].data)
+		delete(b.discMenuStills, oldestKey)
+	}
+	b.discMenuStills[key] = discMenuStill{contentType: contentType, data: slices.Clone(data), at: b.deps.Now()}
+	b.discMenuStillBytes += len(data)
+}
+
+func (b *Broker) extractDiscMenuStill(ctx context.Context, media core.DiscMedia, target disc.PlaybackTarget, lookupProbed func(disc.PlaybackTarget) (core.MediaInfo, bool), start time.Duration, maxW, maxH int) (string, []byte, error) {
+	extractor, ok := b.deps.Transcoder.(discStillExtractor)
+	if !ok {
+		return "", nil, disc.ErrUnsupported
+	}
+	src, err := media.Select(ctx, target)
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = src.Close() }()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	token := "/" + rand.Text() + "/"
+	name := path.Base(src.Name())
+	if name == "" || name == "." || name == "/" {
+		name = "menu.m2ts"
+	}
+	wantPath := token + name
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != wantPath {
+				http.NotFound(w, r)
+				return
+			}
+			http.ServeContent(w, r, name, time.Time{}, io.NewSectionReader(src, 0, src.Size()))
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	inputURL := "http://" + ln.Addr().String() + wantPath
+	info, hasInfo := lookupProbed(target)
+	if !hasInfo || info.Video() == nil {
+		probed, err := b.deps.Transcoder.Probe(ctx, inputURL)
+		if err != nil {
+			return "", nil, err
+		}
+		info = *probed
+	}
+	return extractor.ExtractStill(ctx, inputURL, info, start, maxW, maxH)
 }
 
 // constrainDiscMenuPlan caps interactive disc menu background delivery to a

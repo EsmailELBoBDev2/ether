@@ -1072,7 +1072,6 @@ func (i *instance) routes() {
 	i.route("POST", "/disc-sessions/{id}/input", i.discInput)
 	i.route("DELETE", "/disc-sessions/{id}", i.deleteDisc)
 	i.route("GET", "/disc-sessions/{id}/assets/{asset}", i.discAsset)
-	i.route("GET", "/disc-sessions/{id}/stream/{sig}/{path...}", i.discStream)
 	i.route("POST", "/titles/{id}/trailer-preview", i.trailerPreview)
 	i.route("GET", "/titles/{id}/trailer-preview", i.trailerPreviewStatus)
 	i.route("POST", "/sessions/{id}/audio-fallback", i.audioFallback)
@@ -1310,7 +1309,11 @@ func (i *instance) requestCapabilitiesFor(r *http.Request, v *frontend.Viewer, p
 // and current title/source policy before accessing the shared byte engine.
 func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/sessions/media/")
-	id, _, ok := strings.Cut(rest, "/")
+	id, tail, ok := strings.Cut(rest, "/")
+	if grant, resource, found := strings.Cut(tail, "/"); found && strings.HasPrefix(resource, "disc/") {
+		i.serveDiscMedia(w, r, id, grant)
+		return
+	}
 	i.mu.Lock()
 	s := i.sessions[id]
 	i.mu.Unlock()
@@ -1332,7 +1335,7 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if _, tail, _ := strings.Cut(rest, "/"); strings.HasPrefix(tail, "archive/") {
+	if strings.HasPrefix(tail, "archive/") {
 		i.serveCatchUpMedia(w, r, viewer, s, strings.TrimPrefix(tail, "archive/"))
 		return
 	}

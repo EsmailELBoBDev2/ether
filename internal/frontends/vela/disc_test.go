@@ -36,11 +36,14 @@ func (e *testDiscEngine) Start(_ context.Context, d disc.Disc) (disc.DiscState, 
 		return disc.DiscState{}, err
 	}
 	stream, err := d.Stream(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/index.m3u8" {
+		switch r.URL.Path {
+		case "/index.m3u8":
+			_, _ = w.Write([]byte("#EXTM3U\nfragment.m4s\n"))
+		case "/fragment.m4s":
+			_, _ = w.Write([]byte("fragment"))
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		_, _ = w.Write([]byte("#EXTM3U"))
 	}))
 	return disc.DiscState{Mode: disc.Scene, Scene: &disc.MenuScene{
 		ID: "top", Width: 720, Height: 480, Aspect: "4:3",
@@ -167,8 +170,19 @@ func TestDiscSessionHTTP(t *testing.T) {
 	}
 	root += "/" + s.ID
 	asset := s.State.Scene.Background.URL
-	if w := request("GET", s.State.Scene.Sounds["stream"], "", ""); w.Code != 200 || w.Body.String() != "#EXTM3U" {
+	streamURL := s.State.Scene.Sounds["stream"]
+	if !strings.HasPrefix(streamURL, "/sessions/media/"+s.ID+"/") {
+		t.Fatalf("signed stream is outside the media broker: %s", streamURL)
+	}
+	if w := request("GET", streamURL, "", ""); w.Code != 200 || w.Body.String() != "#EXTM3U\nfragment.m4s\n" {
 		t.Fatalf("signed stream: %d %s", w.Code, w.Body)
+	}
+	fragmentURL := strings.TrimSuffix(streamURL, "index.m3u8") + "fragment.m4s"
+	if w := request("GET", fragmentURL, "", ""); w.Code != 200 || w.Body.String() != "fragment" {
+		t.Fatalf("signed fragment: %d %s", w.Code, w.Body)
+	}
+	if w := request("GET", "/sessions/media/"+s.ID+"/invalid/disc/fragment.m4s", "", ""); w.Code != 404 {
+		t.Fatalf("invalid media grant: %d %s", w.Code, w.Body)
 	}
 	if w := request("GET", asset, "", ""); w.Code != 200 || w.Body.String() != "test-atlas" {
 		t.Fatalf("signed asset: %d %s", w.Code, w.Body)
@@ -217,5 +231,8 @@ func TestDiscSessionHTTP(t *testing.T) {
 	<-playerClosed
 	if w := request("GET", asset, "", ""); w.Code != 404 {
 		t.Fatalf("deleted asset: %d", w.Code)
+	}
+	if w := request("GET", fragmentURL, "", ""); w.Code != 404 {
+		t.Fatalf("deleted fragment: %d", w.Code)
 	}
 }

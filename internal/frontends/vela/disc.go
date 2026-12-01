@@ -296,13 +296,17 @@ func discClient(r *http.Request) client {
 	}
 }
 
-func (i *instance) discStream(w http.ResponseWriter, r *http.Request) {
-	h, err := i.discs.Stream(r.Context(), r.PathValue("id"), r.PathValue("sig"))
-	if err != nil {
-		i.discProblem(w, r, err)
+func (i *instance) serveDiscMedia(w http.ResponseWriter, r *http.Request, id, grant string) {
+	if i.discs == nil || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+		http.NotFound(w, r)
 		return
 	}
-	http.StripPrefix("/vela/v0/disc-sessions/"+r.PathValue("id")+"/stream/"+r.PathValue("sig"), h).ServeHTTP(w, r)
+	h, err := i.discs.Stream(r.Context(), id, grant)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	http.StripPrefix("/sessions/media/"+id+"/"+grant+"/disc", h).ServeHTTP(w, r)
 }
 
 func (i *instance) projectDisc(result object, viewer int64, item frontend.RatingKey) {

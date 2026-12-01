@@ -485,7 +485,7 @@ func (s *Service) mountStream(ss *session, h http.Handler) (string, error) {
 		return "", ErrInvalid
 	}
 	ss.stream = h
-	return fmt.Sprintf("/vela/v0/disc-sessions/%s/stream/%s/", ss.id, s.signature(ss.id, "stream")), nil
+	return fmt.Sprintf("/sessions/media/%s/%s/disc/", ss.id, s.signature(ss.id, "stream")), nil
 }
 
 func (s *Service) Stream(ctx context.Context, id, sig string) (http.Handler, error) {

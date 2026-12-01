@@ -280,3 +280,101 @@ func TestProviderLoginInactiveOnlyWhenProviderSaysSo(t *testing.T) {
 		})
 	}
 }
+
+// A real Xtream refresh must carry explicit panel-reported inactive statuses
+// through to the login pool without misclassifying them as fetch failures,
+// while still treating unreachable panel checks as "busy".
+func TestProviderLoginInactiveThroughXtreamRefresh(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name          string
+		primaryStatus string // empty => HTTP 500
+		secondStatus  string // empty => HTTP 500
+		wantInactive  bool
+		wantSecondErr bool
+	}{
+		{"all explicitly disabled", "Disabled", "Disabled", true, false},
+		{"primary disabled secondary expired", "Disabled", "Expired", true, false},
+		{"secondary unreachable stays busy", "Disabled", "", false, true},
+		{"primary unreachable stays busy", "", "Disabled", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			statuses := map[string]string{"first": "Active", "second": "Active"}
+			panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/xmltv.php" {
+					_, _ = w.Write([]byte(`<?xml version="1.0"?><tv></tv>`))
+					return
+				}
+				if r.URL.Path != "/player_api.php" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				q := r.URL.Query()
+				switch q.Get("action") {
+				case "get_live_categories":
+					_, _ = w.Write([]byte(`[{"category_id":"1","category_name":"News"}]`))
+				case "get_live_streams":
+					_, _ = w.Write([]byte(`[{"num":1,"name":"News One","stream_type":"live","stream_id":101,"category_id":"1"}]`))
+				case "":
+					mu.Lock()
+					st := statuses[q.Get("username")]
+					mu.Unlock()
+					if st == "" {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"user_info":{"auth":1,"status":%q,"max_connections":"1","allowed_output_formats":["ts"]}}`, st)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer panel.Close()
+
+			s := testService(t, Options{HTTPClient: panel.Client()})
+			src := Source{
+				ID:   "xtream-pool",
+				Name: "Panel",
+				Auth: &SourceAuth{Type: "xtream", Server: panel.URL, Username: "first", Password: "secret"},
+				Logins: []ProviderLogin{
+					{ID: "second", Username: "second", Password: "other"},
+				},
+			}
+			if _, err := s.ImportSource(ctx, src); err != nil {
+				t.Fatalf("initial import: %v", err)
+			}
+
+			mu.Lock()
+			statuses["first"] = tc.primaryStatus
+			statuses["second"] = tc.secondStatus
+			mu.Unlock()
+
+			refreshed, err := s.RefreshSource(ctx, src.ID)
+			if err != nil {
+				t.Fatalf("refresh: %v", err)
+			}
+			if len(refreshed.Logins) != 1 {
+				t.Fatalf("refreshed logins: %+v", refreshed.Logins)
+			}
+			if gotErr := refreshed.Logins[0].Error != ""; gotErr != tc.wantSecondErr {
+				t.Fatalf("secondary login Error=%q, wantErr=%v", refreshed.Logins[0].Error, tc.wantSecondErr)
+			}
+			if tc.secondStatus != "" && (refreshed.Logins[0].Account == nil || refreshed.Logins[0].Account.Status != tc.secondStatus) {
+				t.Fatalf("secondary account after refresh: %+v, want status %q", refreshed.Logins[0].Account, tc.secondStatus)
+			}
+
+			raw := panel.URL + "/live/first/secret/101.ts"
+			_, err = s.leaseLogin(ctx, src.ID, raw, http.Header{})
+			if got := errors.Is(err, ErrProviderAccountInactive); got != tc.wantInactive {
+				t.Fatalf("lease error %v: inactive=%v, want %v", err, got, tc.wantInactive)
+			}
+			if !tc.wantInactive && !errors.Is(err, ErrProviderBusy) {
+				t.Fatalf("lease error %v, want busy", err)
+			}
+			if tc.wantInactive && Diagnose("tune", err).Code != "provider_account_inactive" {
+				t.Fatalf("diagnosis %q, want provider_account_inactive", Diagnose("tune", err).Code)
+			}
+		})
+	}
+}

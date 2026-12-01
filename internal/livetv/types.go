@@ -343,6 +343,10 @@ type ProviderAccount struct {
 	ActiveConnections int        `json:"activeConnections"`
 	Formats           []string   `json:"formats,omitempty"`
 	CheckedAt         time.Time  `json:"checkedAt"`
+	// Inferred is true when Ether synthesized Status locally (unreachable
+	// panel, failed playlist fetch, or stream-level auth refusal) rather than
+	// reading it from the provider's account info.
+	Inferred bool `json:"inferred,omitempty"`
 }
 
 // SourceGroup is one provider channel group.

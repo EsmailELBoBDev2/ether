@@ -167,3 +167,25 @@ func (b *builder) inspectPostedBluRay(ctx context.Context, folder *discFolder) i
 	}
 	return menus
 }
+
+// Confirm the movie candidate belongs to the same authored disc root before
+// exempting its numbered stream filename from movie-pack name matching.
+func (b *builder) isPostedDiscStream(pf *postedFile) bool {
+	root, member := discPath(pf.Name())
+	index := ""
+	switch {
+	case strings.HasPrefix(member, "BDMV/STREAM/") && strings.HasSuffix(member, ".M2TS"):
+		index = "BDMV/INDEX.BDMV"
+	case strings.HasPrefix(member, "VIDEO_TS/") && strings.HasSuffix(member, ".VOB"):
+		index = "VIDEO_TS/VIDEO_TS.IFO"
+	}
+	if index == "" {
+		return false
+	}
+	for _, f := range b.rel.files {
+		if base, path := discPath(b.rel.stableFileName(f)); base == root && path == index {
+			return true
+		}
+	}
+	return false
+}

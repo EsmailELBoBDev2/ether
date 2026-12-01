@@ -38,7 +38,7 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 		if m, ok := ps.Source.(interface{ DiscMenus() iso.Menus }); ok {
 			format = m.DiscMenus().Engine(start)
 		}
-		b.rememberDiscTitle(req.Viewer.ID, req.Item, ps.Source)
+		b.rememberDiscTitle(req.Viewer.ID, req.Item, ps.Source, ps.SourceReleaseID())
 		if format == disc.BDJ && b.videoOff(req.Caps) {
 			_ = media.Close()
 			return frontend.ErrVideoTranscodingDisabled
@@ -88,11 +88,12 @@ type discTitleKey struct {
 }
 
 type discTitle struct {
-	menus iso.Menus
-	until time.Time
+	menus   iso.Menus
+	release string
+	until   time.Time
 }
 
-func (b *Broker) rememberDiscTitle(viewer int64, item core.RatingKey, source core.MediaSource) {
+func (b *Broker) rememberDiscTitle(viewer int64, item core.RatingKey, source core.MediaSource, release string) {
 	key := discTitleKey{viewer, item}
 	var menus iso.Menus
 	if src, ok := source.(interface{ DiscMenus() iso.Menus }); ok {
@@ -101,13 +102,12 @@ func (b *Broker) rememberDiscTitle(viewer int64, item core.RatingKey, source cor
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if menus.Format == "" {
-		delete(b.discTitles, key)
 		return
 	}
 	if b.discTitles == nil || len(b.discTitles) >= 4096 {
 		b.discTitles = make(map[discTitleKey]discTitle)
 	}
-	b.discTitles[key] = discTitle{menus, b.deps.Now().Add(24 * time.Hour)}
+	b.discTitles[key] = discTitle{menus: menus, release: release, until: b.deps.Now().Add(24 * time.Hour)}
 }
 
 // CachedDisc is a projection of resolved playback facts and performs no I/O.
@@ -122,6 +122,16 @@ func (b *Broker) CachedDisc(viewer int64, item frontend.RatingKey) (string, disc
 		return entry.menus.Format, entry.menus.TopMenu
 	}
 	return entry.menus.Format, entry.menus.FirstPlay
+}
+
+func (b *Broker) CachedDiscRelease(viewer int64, item frontend.RatingKey, release string) (string, disc.DiscFormat) {
+	b.mu.Lock()
+	entry := b.discTitles[discTitleKey{viewer, item}]
+	b.mu.Unlock()
+	if entry.release != release || !entry.until.After(b.deps.Now()) {
+		return "", ""
+	}
+	return entry.menus.Format, entry.menus.Engine("topMenu")
 }
 
 func (b *Broker) AuthorizeDisc(ctx context.Context, req frontend.PlanRequest) error {

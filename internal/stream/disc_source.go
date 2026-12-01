@@ -38,7 +38,17 @@ func (s *source) DiscMenus() iso.Menus {
 	return d.an.Menus
 }
 
-func (s *source) OpenDisc(ctx, lifetime context.Context) (core.DiscMedia, error) {
+// InspectDisc verifies cached disc layout facts before playback tries to
+// interpret the default feature as the full catalogue title.
+func (s *source) InspectDisc(ctx context.Context) iso.Menus {
+	d, err := s.discLayout(ctx)
+	if err != nil || d == nil {
+		return iso.Menus{}
+	}
+	return d.an.Menus
+}
+
+func (s *source) discLayout(ctx context.Context) (*disc, error) {
 	d := s.plan.disc
 	if d == nil && s.plan.restored {
 		ext := strings.ToLower(path.Ext(s.plan.name))
@@ -49,6 +59,14 @@ func (s *source) OpenDisc(ctx, lifetime context.Context) (core.DiscMedia, error)
 				return nil, err
 			}
 		}
+	}
+	return d, nil
+}
+
+func (s *source) OpenDisc(ctx, lifetime context.Context) (core.DiscMedia, error) {
+	d, err := s.discLayout(ctx)
+	if err != nil {
+		return nil, err
 	}
 	if d == nil || d.an.Menus.Format == "" {
 		return nil, discapi.ErrUnsupported

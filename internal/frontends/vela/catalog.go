@@ -1125,6 +1125,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		ts[0]["themeMusic"] = theme
 	}
 	ts[0]["watch"] = watchWire(d.UserData)
+	i.projectDiscVersion(r, ts[0], v, d.Title)
 	cast, crew, e := i.credits(r, v, t, d)
 	if e != nil {
 		fail(w, e, r)

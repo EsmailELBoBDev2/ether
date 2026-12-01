@@ -964,7 +964,11 @@ func (m *Manager) probeGeneration(ctx context.Context, s *session, res *core.Res
 	src = inner
 	knownDisc := false
 	if s.ident.discNavigation {
-		if layout, ok := src.(interface{ DiscMenus() iso.Menus }); ok {
+		if layout, ok := src.(interface {
+			InspectDisc(context.Context) iso.Menus
+		}); ok {
+			knownDisc = layout.InspectDisc(ctx).Format != ""
+		} else if layout, ok := src.(interface{ DiscMenus() iso.Menus }); ok {
 			knownDisc = layout.DiscMenus().Format != ""
 		}
 	}

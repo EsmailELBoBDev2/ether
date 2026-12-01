@@ -717,6 +717,21 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	versionHandle := ""
 	var chosen *core.ReleaseVariant
+	_, discStart := ctx.Value(discOpenKey{}).(func(*core.PlaySession) error)
+	autoDiscRelease := false
+	if discStart && req.Version == "" && b.deps.Variants != nil {
+		variants, err := b.deps.Variants(ctx, v, title, req.Caps)
+		if err != nil {
+			return frontend.PlayPlan{}, err
+		}
+		for j := range variants {
+			if variants[j].DiscFormat != "" {
+				chosen = &variants[j]
+				autoDiscRelease = true
+				break
+			}
+		}
+	}
 	if req.Intent.ExactVersion && req.ResolvedRelease != "" {
 		if req.Version == "" || b.deps.DB == nil || req.ResolvedRelease == "" || len(req.ResolvedRelease) > 512 {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
@@ -812,7 +827,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		return frontend.PlayPlan{}, core.ErrNotAvailable
 	}
 	release := ""
-	prepareExact := req.Intent.ExactVersion
+	prepareExact := req.Intent.ExactVersion || autoDiscRelease
 	slotSelector := false
 	if chosen != nil {
 		if req.Protocol == "vela" && chosen.Auto {
@@ -969,7 +984,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 	}()
 	if !selectedDisc {
-		b.rememberDiscTitle(v.ID, req.Item, ps.Source)
+		b.rememberDiscTitle(v.ID, req.Item, ps.Source, ps.SourceReleaseID())
 	}
 	if capture, ok := ctx.Value(discOpenKey{}).(func(*core.PlaySession) error); ok {
 		return frontend.PlayPlan{}, capture(ps)

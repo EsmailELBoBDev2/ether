@@ -331,3 +331,70 @@ func (i *instance) projectDisc(result object, viewer int64, item frontend.Rating
 	}
 	result["disc"] = title
 }
+
+// projectDiscVersion consults the same cached offers as /versions. Selection
+// and validation of the actual disc layout happen when the client opens it.
+func (i *instance) projectDiscVersion(r *http.Request, result object, viewer *frontend.Viewer, title frontend.Title) {
+	if i.discSources == nil || !i.versionsAvailable() || title.Key.IsPluginKey() ||
+		(title.Type != frontend.TypeMovie && title.Type != frontend.TypeEpisode) {
+		return
+	}
+	slots, ok := i.host.Editions.(frontend.VersionSlots)
+	if !ok {
+		return
+	}
+	dev := requestDevice(r)
+	declared, err := i.clientCapabilities(r, viewer, discClient(r))
+	if err != nil {
+		return
+	}
+	caps := declared.Client
+	caps.Protocol = "vela"
+	caps.ClientID = frontend.PlaybackClientID("vela", dev.ID)
+	scope := frontend.VersionScope{Viewer: viewer, Device: dev, Protocol: "vela", Caps: caps}
+	variants, err := slots.VersionSlots(r.Context(), frontend.ResolveRequest{Title: &title, User: viewer, Client: caps}, frontend.MaxVariants, true)
+	if err != nil {
+		return
+	}
+	for _, variant := range variants {
+		meta, ok := i.discVersionMeta(viewer.ID, title.Key, variant)
+		if !ok {
+			continue
+		}
+		selector := variantSelectorID(variant)
+		id := i.issueVersionHandles(r.Context(), scope, title.Key, []frontend.ReleaseVariant{variant})[selector]
+		if id == "" {
+			continue
+		}
+		meta.VersionID = id
+		result["disc"] = meta
+		return
+	}
+}
+
+func (i *instance) discVersionMeta(viewer int64, item frontend.RatingKey, variant frontend.ReleaseVariant) (disc.TitleDisc, bool) {
+	if i.discs == nil || variant.DiscFormat == "" {
+		return disc.TitleDisc{}, false
+	}
+	meta := disc.TitleDisc{Format: variant.DiscFormat, Menus: "scene"}
+	engine := disc.HDMV
+	if variant.DiscFormat == "dvd" {
+		engine = disc.DVD
+	}
+	if cache, ok := i.discSources.(interface {
+		CachedDiscRelease(int64, frontend.RatingKey, string) (string, disc.DiscFormat)
+	}); ok {
+		if format, confirmed := cache.CachedDiscRelease(viewer, item, variant.Release.ID); format != "" {
+			meta.Format, engine = format, confirmed
+		}
+	}
+	if engine == disc.BDJ {
+		meta.Menus = "stream"
+	}
+	for _, f := range i.discs.Feature().Formats {
+		if engine == f {
+			return meta, true
+		}
+	}
+	return disc.TitleDisc{}, false
+}

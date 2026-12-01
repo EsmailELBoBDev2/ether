@@ -56,6 +56,11 @@ func (i *instance) play(w http.ResponseWriter, r *http.Request, l login) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
+	if kind == "live" && ext == "ts" {
+		// Continuous ".ts" live streams require MPEG-TS segments so HEVC
+		// channels stay copyable over stream.ts instead of selecting fMP4.
+		profile.Client.HLSContainers = []string{"mpegts"}
+	}
 	req := frontend.PlanRequest{Viewer: l.viewer, Device: l.device, Protocol: "xtream", Caps: profile.Client, Intent: frontend.PlayIntent{Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true, Protocol: frontend.ProtocolHTTP}}}
 	if kind == "live" {
 		c, ok := i.findChannel(r, l, id)

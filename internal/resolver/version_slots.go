@@ -243,7 +243,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			ranked, _, err := s.rankCandidatesLocal(ctx, req, sreq, profile, results, nil, pinID, true)
 			if err == nil {
 				clearCands := clearIdentityVariants(ranked)
-				discCandidates = clearCands
+				discCandidates = rankDiscCandidates(clearCands, pinID)
 				strictCands := pinFirst(acceptableVariantAudio(clearCands), pinID)
 				candidates = strictCands
 				matchPool := strictCands
@@ -251,7 +251,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 					if relaxed, ok := relaxedVariantProfile(profile, req.Client); ok {
 						if pool, _, e := s.rankCandidatesLocal(ctx, req, sreq, relaxed, results, nil, pinID, false); e == nil {
 							clearPool := clearIdentityVariants(pool)
-							discCandidates = append(discCandidates, clearPool...)
+							discCandidates = append(discCandidates, rankDiscCandidates(clearPool, pinID)...)
 							candidates = pinFirst(acceptableVariantAudio(clearPool), pinID)
 							matchPool = candidates
 						}
@@ -1288,54 +1288,74 @@ func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest, exa
 	// The broker validates the selected source during open. Here an eligible
 	// offer is enough to proceed while slower indexers finish discovery.
 	prep := &searchPreparation{ctx: ctx, svc: s, search: search, seen: make(map[string]bool)}
-	firstOffer := ""
-	firstEligible := func(results []core.Release) string {
+	hasEligible := func(results []core.Release) bool {
 		offers, err := s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
 		if err != nil {
-			return ""
+			return false
 		}
-		eligible := make(map[string]bool, len(offers))
-		for _, v := range offers {
-			if v.DiscFormat != "" && (exact == "" || exact == v.Release.ID) {
-				eligible[v.Release.ID] = true
-			}
-		}
-		// Discovery order is the contract. Quality ranking determines whether
-		// an offer is eligible, but does not hold a DVD for a later Blu-ray (or
-		// vice versa) once either authored disc can open.
-		for _, r := range results {
-			if eligible[r.ID] {
-				return r.ID
-			}
-		}
-		return ""
+		return slices.ContainsFunc(offers, func(v core.ReleaseVariant) bool {
+			return v.DiscFormat != "" && (exact == "" || exact == v.Release.ID)
+		})
 	}
 	prep.offerReady = func(results []core.Release) bool {
-		firstOffer = firstEligible(results)
-		return firstOffer != ""
+		return hasEligible(results)
 	}
 	ctx = context.WithValue(ctx, searchPreparationKey{}, prep)
 	fresh := len(exclude) > 0 || s.searchNeedsRefresh(ctx, req.Title, search)
 	if !fresh {
 		cached, _ := s.peekSearchCache(searchCacheKey(search))
-		fresh = firstEligible(cached) == ""
+		fresh = !hasEligible(cached)
 	}
 	results, _, err := s.searchWithNumbering(ctx, &search, fresh)
 	if err != nil {
 		return nil, err
 	}
 	s.rememberReleases(req.Title, results)
-	offers, err := s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
-	if firstOffer == "" {
-		firstOffer = firstEligible(results)
+	return s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
+}
+
+// rankDiscCandidates preserves the viewer's ordinary candidate ranking while
+// treating stereoscopic-only backups as a last resort when a 2D disc exists.
+// An owner pin remains authoritative. DVD and Blu-ray otherwise receive no
+// format preference here.
+func rankDiscCandidates(cands []candidate, pinID string) []candidate {
+	cands = pinFirst(cands, pinID)
+	start := 0
+	if len(cands) > 0 && pinID != "" && cands[0].rel.ID == pinID {
+		start = 1
 	}
-	if err != nil || firstOffer == "" {
-		return offers, err
+	out := append([]candidate(nil), cands[:start]...)
+	for _, c := range cands[start:] {
+		if !discRelease3DOnly(c.rel) {
+			out = append(out, c)
+		}
 	}
-	if i := slices.IndexFunc(offers, func(v core.ReleaseVariant) bool { return v.Release.ID == firstOffer && v.DiscFormat != "" }); i > 0 {
-		picked := offers[i]
-		copy(offers[1:i+1], offers[0:i])
-		offers[0] = picked
+	for _, c := range cands[start:] {
+		if discRelease3DOnly(c.rel) {
+			out = append(out, c)
+		}
 	}
-	return offers, nil
+	return out
+}
+
+func discRelease3DOnly(r core.Release) bool {
+	tokens := strings.FieldsFunc(strings.ToUpper(r.Name), func(ch rune) bool {
+		return ch == ' ' || ch == '.' || ch == '_' || ch == '-'
+	})
+	seenYear := r.Info.Year == 0
+	for _, token := range tokens {
+		if !seenYear && len(token) == 4 && token[0] >= '1' && token[0] <= '2' &&
+			token[1] >= '0' && token[1] <= '9' && token[2] >= '0' && token[2] <= '9' && token[3] >= '0' && token[3] <= '9' {
+			seenYear = true
+			continue
+		}
+		if !seenYear {
+			continue
+		}
+		switch token {
+		case "3D", "SBS", "HSBS", "FSBS", "OU", "HOU", "FOU":
+			return true
+		}
+	}
+	return false
 }

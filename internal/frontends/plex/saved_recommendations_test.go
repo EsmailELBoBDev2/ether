@@ -62,9 +62,13 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 	if err := engine.Rebuild(ctx, &friendUser); err != nil {
 		t.Fatal(err)
 	}
-	read := func(path string) []string {
+	readWith := func(path string, client ...string) []string {
 		t.Helper()
-		rec := f.get(t, path, "Accept", "application/json", "X-Plex-Token", friendToken, "X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome")
+		headers := []string{"Accept", "application/json", "X-Plex-Token", friendToken}
+		if len(client) == 0 {
+			client = []string{"X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome"}
+		}
+		rec := f.get(t, path, append(headers, client...)...)
 		var body struct{ MediaContainer model.MediaContainer }
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); rec.Code != 200 || err != nil {
 			t.Fatalf("%s: status %d, decode %v: %s", path, rec.Code, err, rec.Body.String())
@@ -75,6 +79,7 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 		}
 		return titles
 	}
+	read := func(path string) []string { return readWith(path) }
 	check := func(path string, want ...string) {
 		t.Helper()
 		if got := read(path); !slices.Equal(got, want) {
@@ -118,6 +123,29 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 		t.Fatalf("viewer preview rows %q, want %q", previewTitles, want)
 	}
 	check(home, want...)
+	check("/hubs?includeMeta=1&count=12", want...)
+	check("/hubs/promoted?includeMeta=1&count=12", want...)
+	for _, client := range []struct {
+		name    string
+		headers []string
+	}{
+		{"Plex Web", []string{"X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome"}},
+		{"desktop", []string{"X-Plex-Product", "Plex Desktop", "X-Plex-Platform", "Windows"}},
+		{"iOS", []string{"X-Plex-Product", "Plex for iOS", "X-Plex-Platform", "iOS", "X-Plex-Device", "iPhone"}},
+		{"Apple TV", []string{"X-Plex-Product", "Plex for Apple TV", "X-Plex-Platform", "tvOS"}},
+		{"Android", []string{"X-Plex-Product", "Plex for Android", "X-Plex-Platform", "Android"}},
+		{"Android TV", []string{"X-Plex-Product", "Plex for Android (TV)", "X-Plex-Platform", "Android", "X-Plex-Device", "SHIELD Android TV"}},
+		{"Roku", []string{"X-Plex-Product", "Plex for Roku", "X-Plex-Platform", "Roku"}},
+		{"Samsung", []string{"X-Plex-Product", "Plex for Samsung", "X-Plex-Platform", "Tizen"}},
+		{"LG", []string{"X-Plex-Product", "Plex for LG", "X-Plex-Platform", "webOS"}},
+		{"Kodi", []string{"X-Plex-Product", "PM4K", "X-Plex-Device", "Kodi"}},
+	} {
+		t.Run(client.name, func(t *testing.T) {
+			if got := readWith(home, client.headers...); !slices.Equal(got, want) {
+				t.Errorf("rows %q, want console preview order %q", got, want)
+			}
+		})
+	}
 	check("/hubs/promoted?contentDirectoryID=1&pinnedContentDirectoryID=1,2&includeMeta=1&count=12&excludeContinueWatching=1", want[1])
 	check("/hubs/promoted?contentDirectoryID=2&pinnedContentDirectoryID=1,2&includeMeta=1&count=12&excludeContinueWatching=1", want[2])
 	check("/hubs/promoted?contentDirectoryID=2,1&pinnedContentDirectoryID=2,1&includeMeta=1&count=12", want...)

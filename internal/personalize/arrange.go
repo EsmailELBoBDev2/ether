@@ -477,9 +477,9 @@ func applyRule(row *core.HomeRow, p *rule) {
 	if p.Look.Numbered != nil {
 		row.Hub.RankedTop10 = *p.Look.Numbered
 	}
-	if p.Name != "" && p.Derived {
-		// The rule of one library of a fan-out carries the name's
-		// template; fill it, or the row reads "Hot in {library}".
+	if p.Name != "" {
+		// A fan-out rule carries the name's template on each derived row;
+		// ordinary rows use the same owner-supplied name without expansion.
 		if name := fillLibraryName(p.Name, p.libraryName); name != "" {
 			row.Title = name
 			row.Hub.Title = name

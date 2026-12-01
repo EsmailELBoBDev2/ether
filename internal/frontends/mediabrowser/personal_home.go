@@ -474,7 +474,6 @@ func shelvesFromRows(cfg personalHomeConfig, v *frontend.Viewer, rows []frontend
 	optionalUsed := 0
 	out := make([]personalShelf, 0, min(len(rows), max(cfg.count, alwaysCount)))
 	seen := map[string]bool{}
-	var pinned []personalShelf
 	for _, row := range rows {
 		if row.ID == "" || seen[row.ID] {
 			continue
@@ -506,16 +505,12 @@ func shelvesFromRows(cfg personalHomeConfig, v *frontend.Viewer, rows []frontend
 				shelf.kind = "mixed"
 			}
 		}
-		if available {
-			pinned = append(pinned, shelf)
-			continue
-		}
-		if !always {
+		if !available && !always {
 			optionalUsed++
 		}
 		out = append(out, shelf)
 	}
-	return append(out, pinned...)
+	return out
 }
 
 // The available half of a split watchlist does not consume the personalized-row count.

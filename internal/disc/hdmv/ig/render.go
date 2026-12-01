@@ -50,11 +50,9 @@ func ParseButtonIDString(s string) (uint16, error) {
 
 type atlasBuilder struct {
 	placements []placedImage
-	width      int
 }
 type placedImage struct {
-	img  *image.NRGBA
-	rect image.Rectangle // assigned at build
+	img *image.NRGBA
 }
 
 func (a *atlasBuilder) add(img *image.NRGBA) int {

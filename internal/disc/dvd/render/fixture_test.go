@@ -31,11 +31,9 @@ func buildPCI() []byte {
 	off += 22
 	// Schemes: [group0 selected, activated, then groups 1,2 zero]
 	// selected: colours bg0 p1 e1=2 e2=3; contrasts bg0 p15 e1=15 e2=0
-	sel := uint32(3)<<28 | uint32(2)<<24 | uint32(1)<<20 | uint32(0)<<16 |
-		uint32(0)<<12 | uint32(15)<<8 | uint32(15)<<4 | 0
+	sel := uint32(3)<<28 | uint32(2)<<24 | uint32(1)<<20 | uint32(15)<<8 | uint32(15)<<4
 	// activated: colours all entry 3, pattern contrast 15
-	act := uint32(3)<<28 | uint32(3)<<24 | uint32(3)<<20 | uint32(3)<<16 |
-		uint32(0)<<12 | uint32(15)<<8 | uint32(15)<<4 | 0
+	act := uint32(3)<<28 | uint32(3)<<24 | uint32(3)<<20 | uint32(3)<<16 | uint32(15)<<8 | uint32(15)<<4
 	be.PutUint32(data[off:], sel)
 	be.PutUint32(data[off+4:], act)
 	off += 24

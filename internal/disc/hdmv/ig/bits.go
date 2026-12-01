@@ -48,8 +48,7 @@ func (r *bitReader) u16() uint16 { return uint16(r.bits(16)) }
 func (r *bitReader) flag() bool  { return r.bits(1) != 0 }
 func (r *bitReader) skip(n int)  { r.bits(n) }
 
-func (r *bitReader) aligned() bool { return r.pos%8 == 0 }
-func (r *bitReader) bytePos() int  { return r.pos / 8 }
+func (r *bitReader) bytePos() int { return r.pos / 8 }
 func (r *bitReader) remaining() int {
 	if r.pos%8 != 0 {
 		return len(r.b) - r.pos/8 - 1

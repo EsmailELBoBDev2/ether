@@ -614,7 +614,6 @@ func (b *liveHLSBuffer) renderPlaylist() (string, bool) {
 		}
 		if b.curInitVer != activeInit {
 			fmt.Fprintf(&sb, "#EXT-X-MAP:URI=\"init-%d.mp4\"\n", b.curInitVer)
-			activeInit = b.curInitVer
 		}
 		for _, p := range b.currentParts {
 			fmt.Fprintf(&sb, "#EXT-X-PART:DURATION=%.3f,URI=\"part-%06d-%d.m4s\",INDEPENDENT=YES\n",

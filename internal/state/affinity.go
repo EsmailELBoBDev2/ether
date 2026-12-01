@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -44,6 +45,7 @@ FROM wanted`
 	for chunk := range store.Chunks(keys, 100) {
 		values := make([]string, 0, len(chunk))
 		args := make([]any, 0, 4*len(chunk)+3)
+		var packed [][4]int64
 		for _, k := range chunk {
 			show := 0
 			var lo, hi core.RatingKey
@@ -59,6 +61,7 @@ FROM wanted`
 			}
 			values = append(values, "(CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS INTEGER))")
 			args = append(args, int64(k), int64(lo), int64(hi), show)
+			packed = append(packed, [4]int64{int64(k), int64(lo), int64(hi), int64(show)})
 		}
 		if len(values) == 0 {
 			continue
@@ -66,6 +69,22 @@ FROM wanted`
 		// Keep the probes in one query plan. Repeating the entire CASE and
 		// correlated subqueries per title made statement compilation dominate.
 		query := "WITH wanted(key, lo, hi, series) AS (VALUES " + strings.Join(values, ",") + ") " + affinitySQL
+		// SQLite can read the bounded key window from one JSON parameter.
+		// Keep one cached plan across window sizes instead of compiling a
+		// different VALUES statement for every candidate count. JSON integer
+		// values retain the full signed rating key precision. Materializing
+		// extracts each field once rather than inside every correlated probe.
+		if store.DialectOf(s.db) == store.SQLite {
+			raw, err := json.Marshal(packed)
+			if err != nil {
+				return nil, err
+			}
+			query = `WITH wanted(key, lo, hi, series) AS MATERIALIZED (
+                SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'),
+                       json_extract(value, '$[2]'), json_extract(value, '$[3]')
+                FROM json_each(?)) ` + affinitySQL
+			args = []any{string(raw)}
+		}
 		args = append(args, userID, userID, userID)
 		rows, err := s.db.QueryContext(ctx, query, args...)
 		if err != nil {

@@ -605,3 +605,73 @@ func TestInProgressFiltersTooEarlyRowsBeforeLimit(t *testing.T) {
 		t.Fatalf("threshold page = %+v, want the position past the threshold", ip)
 	}
 }
+
+// A buffered (not yet saved) Plex progress update of a few seconds must not
+// bring a stale saved row back into Continue Watching: the merged position
+// is judged by the same eligibility rule as a saved one, so it cannot take
+// the only slot on a one-item page. A buffered position past the rule still
+// shows.
+func TestInProgressBufferedTooEarlyUpdateDoesNotResurrectStaleRow(t *testing.T) {
+	s, now := newTestState(t)
+	s.pending = &pendingWrites{s: s, entries: map[progressKey]pendingWrite{}, wake: make(chan struct{}, 1)}
+	defer func() { s.pending = nil }()
+	hour := int64(time.Hour)
+	insert := func(key core.RatingKey, off, dur, at int64) {
+		t.Helper()
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO state_watch(user_id, rating_key, view_offset_ns, duration_ns, last_viewed_at, updated_at) VALUES(1, ?, ?, ?, ?, ?)`,
+			int64(key), off, dur, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(core.MovieKey(1), int64(30*time.Minute), 2*hour, 1) // older, real
+	insert(core.MovieKey(2), int64(20*time.Second), 2*hour, 2) // newer, stale
+
+	// Buffered 10-second Plex progress update on the stale row.
+	*now = now.Add(time.Hour)
+	if err := s.Progress(ctx, 1, core.MovieKey(2), 10*time.Second, 2*time.Hour, "progress"); err != nil {
+		t.Fatal(err)
+	}
+	// A buffered position past the rule, with no saved row, still shows.
+	*now = now.Add(time.Hour)
+	if err := s.Progress(ctx, 1, core.MovieKey(4), 40*time.Minute, 2*time.Hour, "playing"); err != nil {
+		t.Fatal(err)
+	}
+
+	ip, err := s.InProgress(ctx, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ip) != 1 || ip[0].Key != core.MovieKey(4) {
+		t.Fatalf("one-item page = %+v, want the newest eligible resume point", ip)
+	}
+	ip, err = s.InProgress(ctx, 1, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ws := range ip {
+		if ws.Key == core.MovieKey(2) {
+			t.Fatalf("buffered too-early update resurrected stale row: %+v", ip)
+		}
+	}
+	if len(ip) != 2 {
+		t.Fatalf("in progress = %+v, want the two eligible resume points", ip)
+	}
+
+	// With the owner's threshold, a buffered position under it is judged
+	// the same way.
+	s.SetResumeAfter(25 * 60)
+	insert(core.MovieKey(3), int64(10*time.Minute), 2*hour, 3) // under threshold
+	*now = now.Add(time.Hour)
+	if err := s.Progress(ctx, 1, core.MovieKey(3), 10*time.Minute, 2*time.Hour, "progress"); err != nil {
+		t.Fatal(err)
+	}
+	ip, err = s.InProgress(ctx, 1, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ws := range ip {
+		if ws.Key == core.MovieKey(3) {
+			t.Fatalf("buffered under-threshold update resurrected row: %+v", ip)
+		}
+	}
+}

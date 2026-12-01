@@ -1147,6 +1147,27 @@ func (s *State) PendingKeys(userID int64) []core.RatingKey {
 	return s.pending.userKeys(userID)
 }
 
+// resumableStatus reports whether a merged watch status may appear in
+// Continue Watching under the same eligibility rule InProgress applies to
+// saved rows in SQL: at or past the owner's threshold, or (without one)
+// past a minute or at the started point (5% of a known length). Reading
+// progress is judged by its own fraction. Buffered positions are merged
+// after the SQL filter, so they must pass this check before they can join
+// (or stay in) the list; otherwise a few-seconds buffered update would
+// resurrect a stale saved row the SQL already excluded.
+func resumableStatus(ws core.WatchStatus, resumeAfter time.Duration) bool {
+	if isReadingInProgress(ws.Reading) {
+		return true
+	}
+	if ws.ViewOffset <= 0 {
+		return false
+	}
+	if resumeAfter > 0 {
+		return ws.ViewOffset >= resumeAfter
+	}
+	return ws.ViewOffset > time.Minute || (ws.Duration > 0 && ws.ViewOffset*20 >= ws.Duration)
+}
+
 // InProgress returns items with a resume point, most recently viewed first.
 func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core.WatchStatus, error) {
 	if limit <= 0 {
@@ -1221,7 +1242,7 @@ func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core
 	}
 	for k, w := range pending {
 		ws := overlayPending(current[k], w, false, current[k].UpdatedAt, s.ResumeAfter())
-		if IsInProgress(ws) {
+		if resumableStatus(ws, s.ResumeAfter()) {
 			byKey[k] = ws
 		} else {
 			delete(byKey, k)

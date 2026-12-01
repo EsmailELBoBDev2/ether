@@ -60,6 +60,7 @@ type session struct {
 	id          string
 	ctx         context.Context
 	cancel      context.CancelFunc
+	done        chan struct{}
 	notify      chan struct{}
 	touch       chan struct{}
 	mu          sync.Mutex
@@ -241,7 +242,7 @@ func (s *Service) reserve(owner Owner) (*session, error) {
 		return nil, ErrCapacity
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	ss := &session{owner: owner, id: rand.Text(), ctx: ctx, cancel: cancel, notify: make(chan struct{}, 1), touch: make(chan struct{}, 1), changed: make(chan struct{}), assets: make(map[string]Asset)}
+	ss := &session{owner: owner, id: rand.Text(), ctx: ctx, cancel: cancel, done: make(chan struct{}), notify: make(chan struct{}, 1), touch: make(chan struct{}, 1), changed: make(chan struct{}), assets: make(map[string]Asset)}
 	ss.mu.Lock() // Create owns initialization before the worker can use the session.
 	s.sessions[ss.id] = ss
 	s.wg.Add(1)
@@ -260,6 +261,7 @@ func operation(ctx, lifetime context.Context) (context.Context, context.CancelFu
 
 func (s *Service) run(ss *session) {
 	defer s.wg.Done()
+	defer close(ss.done)
 	defer func() {
 		ss.cancel()
 		ss.mu.Lock()
@@ -430,9 +432,19 @@ func (s *Service) Input(ctx context.Context, owner Owner, id string, input DiscI
 	return value, nil
 }
 
-func (s *Service) Delete(owner Owner, id string) {
-	if ss, err := s.lookup(owner, id); err == nil {
-		ss.cancel()
+// Delete cancels an owned session and waits for its resources and capacity slot to be released.
+// A canceled caller stops waiting; the worker still completes teardown.
+func (s *Service) Delete(ctx context.Context, owner Owner, id string) {
+	s.mu.Lock()
+	ss := s.sessions[id]
+	s.mu.Unlock()
+	if ss == nil || ss.owner != owner {
+		return
+	}
+	ss.cancel()
+	select {
+	case <-ss.done:
+	case <-ctx.Done():
 	}
 }
 

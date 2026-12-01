@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -92,6 +93,46 @@ func (e *sessionTestEngine) Advance(context.Context) (DiscState, error) {
 	return state, nil
 }
 func (e *sessionTestEngine) Close() error { close(e.closed); return nil }
+
+func TestDiscDeleteWaitsForCapacityRelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewService(t.Context(), ServiceOptions{MaxPerViewer: 1, Factories: map[DiscFormat]Factory{
+			DVD: func() Engine {
+				return &sessionTestEngine{started: make(chan Disc, 1), closed: make(chan struct{})}
+			},
+		}})
+		t.Cleanup(s.Close)
+		owner := Owner{Viewer: 1, Grant: "grant"}
+		req := DiscSessionRequest{TitleID: "dvd", Start: "topMenu", Viewport: Viewport{Width: 720, Height: 480}}
+		release := make(chan struct{})
+		bind := func(context.Context, context.Context) (Binding, error) {
+			return Binding{Format: DVD, Close: func() { <-release }}, nil
+		}
+		first, err := s.Create(t.Context(), owner, req, bind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deleted := make(chan struct{})
+		go func() {
+			s.Delete(t.Context(), owner, first.ID)
+			close(deleted)
+		}()
+		synctest.Wait()
+		select {
+		case <-deleted:
+			t.Error("Delete returned before binding cleanup finished")
+		default:
+		}
+		if _, err := s.Create(t.Context(), owner, req, bind); !errors.Is(err, ErrCapacity) {
+			t.Errorf("create while binding is closing: got %v, want ErrCapacity", err)
+		}
+		close(release)
+		<-deleted
+		if _, err := s.Create(t.Context(), owner, req, bind); err != nil {
+			t.Fatalf("create after Delete returned: %v", err)
+		}
+	})
+}
 
 func TestDiscServiceIdleCapacityAndAsyncRevision(t *testing.T) {
 	var engines []*sessionTestEngine

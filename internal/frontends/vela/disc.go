@@ -242,7 +242,7 @@ func (i *instance) discAccess(r *http.Request) (frontend.DiscOwner, *frontend.Vi
 	}
 	err = i.authorizeDisc(r.Context(), v, requestDevice(r), item, caps.Client)
 	if err != nil {
-		i.discs.Delete(owner, id)
+		i.discs.Delete(r.Context(), owner, id)
 	}
 	return owner, v, err
 }
@@ -304,7 +304,7 @@ func (i *instance) deleteDisc(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, r)
 		return
 	}
-	i.discs.Delete(owner, r.PathValue("id"))
+	i.discs.Delete(r.Context(), owner, r.PathValue("id"))
 	w.WriteHeader(http.StatusNoContent)
 }
 

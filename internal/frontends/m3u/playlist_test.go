@@ -85,5 +85,13 @@ func TestPlaylistContainsOnlyViewerChannelsAndScopedMediaURLs(t *testing.T) {
 		if tc.status == 200 && (!strings.HasPrefix(w.Body.String(), `#EXTM3U url-tvg="https://ether.example/m3u/grant/guide.xml" x-tvg-url="https://ether.example/m3u/grant/guide.xml"`+"\n") || !strings.Contains(w.Body.String(), `tvg-id="allowed"`) || !strings.Contains(w.Body.String(), `group-title="World News"`) || strings.Contains(w.Body.String(), "Provider Raw") || !strings.Contains(w.Body.String(), "https://ether.example/m3u/sessions/lineup/opaque/YWxsb3dlZA/live/index.m3u8")) {
 			t.Fatalf("playlist %q", w.Body.String())
 		}
+		if tc.status == 200 {
+			want := "#EXTM3U url-tvg=\"https://ether.example/m3u/grant/guide.xml\" x-tvg-url=\"https://ether.example/m3u/grant/guide.xml\"\n" +
+				"#EXTINF:-1 tvg-id=\"allowed\" tvg-name=\"News\" tvg-logo=\"https://ether.example/m3u/image/image-capability\" group-title=\"World News\",News\n" +
+				"https://ether.example/m3u/sessions/lineup/opaque/YWxsb3dlZA/live/index.m3u8\n"
+			if w.Body.String() != want {
+				t.Fatalf("playlist bytes changed:\n got %q\nwant %q", w.Body.String(), want)
+			}
+		}
 	}
 }

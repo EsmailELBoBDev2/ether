@@ -8,12 +8,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/compactids"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontends/m3u"
 	"github.com/braedonsaunders/ether/internal/frontends/xtream"
 	"github.com/braedonsaunders/ether/internal/identity"
@@ -31,6 +34,16 @@ func (l guideTestLogin) AuthenticateAppPassword(ctx context.Context, _, password
 }
 
 type scalarGuideHost struct{ frontend.LiveTV }
+
+type exportLineupStreams struct{}
+
+func (exportLineupStreams) Issue(context.Context, string, frontend.PlanRequest) (string, error) {
+	return "", fmt.Errorf("scalar lineup issue forbidden")
+}
+func (exportLineupStreams) IssueLineup(context.Context, string, frontend.PlanRequest) (string, error) {
+	return "/sessions/lineup/export/", nil
+}
+func (exportLineupStreams) ServeHTTP(http.ResponseWriter, *http.Request) {}
 
 func TestGuideExportQueryBudget(t *testing.T) {
 	for _, count := range []int{3, 1500} {
@@ -92,12 +105,17 @@ func testGuideExportSurface(t *testing.T, a *App, id int64, count int, now time.
 	host := frontend.Host{
 		Identity: guideTestLogin{grants: grants, Identity: frontendtest.Identity{ResolveFunc: func(ctx context.Context, credential string) (*core.Viewer, error) {
 			return grants.Resolve(ctx, string(surface), credential)
-		}}}, LiveTV: live, Sessions: frontendtest.Sessions{}, Experience: exp, ImageGrants: images,
+		}}}, LiveTV: live, Sessions: frontendtest.Sessions{}, Experience: exp, ImageGrants: images, Capabilities: frontendtest.Capabilities{}, LazyStreams: exportLineupStreams{},
 		Now: func() time.Time { return now }, SurfaceURL: func(context.Context, *http.Request) (string, error) {
 			return "http://ether.test/" + string(surface), nil
 		},
 		ClientIP: func(*http.Request) (netip.Addr, bool) { return netip.MustParseAddr("127.0.0.1"), true },
 	}
+	compact, err := compactids.New(a.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.IDs = ids.Codecs{Allocator: compact}
 	request := func(label string, openHost frontend.Host) (*bytes.Buffer, int64, time.Duration) {
 		t.Helper()
 		var mount frontend.Frontend = xtream.Frontend{}
@@ -149,6 +167,46 @@ func testGuideExportSurface(t *testing.T, a *App, id int64, count int, now time.
 		want, _, _ := request("legacy", host)
 		if !bytes.Equal(got.Bytes(), want.Bytes()) {
 			t.Fatal("XMLTV differs from the legacy export")
+		}
+	}
+	paths := []string{"/player_api.php?username=" + frontend.XtreamUsername(token) + "&password=" + token + "&action=get_live_streams", "/player_api.php?username=" + frontend.XtreamUsername(token) + "&password=" + token + "&action=get_live_categories"}
+	if surface == "m3u" {
+		paths = []string{"/m3u/" + token + "/playlist.m3u"}
+	}
+	for _, path := range paths {
+		var mount frontend.Frontend = xtream.Frontend{}
+		if surface == "m3u" {
+			mount = m3u.Frontend{}
+		}
+		inst, err := mount.Mount(ctx, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reqCtx, stats := store.WithQueryStats(ctx)
+		rec := httptest.NewRecorder()
+		start := time.Now()
+		inst.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil).WithContext(reqCtx))
+		elapsed := time.Since(start)
+		_ = inst.Close(ctx)
+		t.Logf("lineup %s: %v, %d queries, %d rows, %v DB", path, elapsed, stats.Queries(), stats.Rows(), stats.DBTime())
+		if rec.Code != http.StatusOK {
+			t.Fatalf("lineup status %d: %s", rec.Code, rec.Body)
+		}
+		if surface == "m3u" {
+			if got := bytes.Count(rec.Body.Bytes(), []byte("#EXTINF:")); got != count {
+				t.Fatalf("playlist channels=%d, want %d", got, count)
+			}
+		} else if strings.Contains(path, "get_live_streams") {
+			if got := bytes.Count(rec.Body.Bytes(), []byte(`"stream_type":"live"`)); got != count {
+				t.Fatalf("Xtream streams=%d, want %d", got, count)
+			}
+		}
+		queryBudget := int64(30)
+		if surface == "m3u" {
+			queryBudget = 16
+		}
+		if count == 1500 && (stats.Queries() > queryBudget || elapsed > budget) {
+			t.Fatalf("lineup exceeded %d queries or %v: %d queries in %v", queryBudget, budget, stats.Queries(), elapsed)
 		}
 	}
 }

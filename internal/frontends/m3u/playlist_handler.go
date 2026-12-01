@@ -1,7 +1,7 @@
 package m3u
 
 import (
-	"bytes"
+	"bufio"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -71,7 +71,20 @@ func (i *instance) playlist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	var entries []playlistEntry
+	if batch, ok := i.host.ImageGrants.(frontend.ChannelArtworkGrantBatch); ok {
+		ids := make([]string, 0, len(channels))
+		for _, channel := range channels {
+			if channel.ID != "" && len(channel.Images) > 0 {
+				ids = append(ids, channel.ID)
+			}
+		}
+		if len(ids) > 0 {
+			if artCtx, prepareErr := batch.PrepareChannelArtwork(r.Context(), credential, ids); prepareErr == nil {
+				r = r.WithContext(artCtx)
+			}
+		}
+	}
+	entries := make([]playlistEntry, 0, len(channels))
 	for _, channel := range channels {
 		if channel.ID == "" {
 			continue
@@ -86,11 +99,11 @@ func (i *instance) playlist(w http.ResponseWriter, r *http.Request) {
 		}
 		entries = append(entries, playlistEntry{ID: channel.ID, Name: channel.Name, Group: group, StreamURL: channelURL.String(), LogoURL: i.imageURL(r, credential, device, 0, channel.ID, channel.Images)})
 	}
-	var output bytes.Buffer
-	if err := writePlaylist(&output, guide.String(), entries); err != nil {
+	output := bufio.NewWriterSize(w, 32*1024)
+	if err := writePlaylist(output, guide.String(), entries); err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
-	_, _ = w.Write(output.Bytes())
+	_ = output.Flush()
 }

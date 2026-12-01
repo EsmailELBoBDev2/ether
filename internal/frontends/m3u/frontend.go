@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/xmltv"
 )
@@ -68,8 +69,15 @@ func (i *instance) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		ctx := r.Context()
+		if !reqmemo.Active(ctx) {
+			ctx = reqmemo.With(ctx)
+		}
+		if frontend.RequestMemoFrom(ctx) == nil {
+			ctx = frontend.WithRequestMemo(ctx)
+		}
+		r = r.Clone(ctx)
 		if strings.HasPrefix(r.URL.Path, "/m3u/") {
-			r = r.Clone(r.Context())
 			u := *r.URL
 			u.Path = strings.TrimPrefix(u.Path, "/m3u")
 			r.URL = &u

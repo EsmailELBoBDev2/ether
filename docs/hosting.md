@@ -160,6 +160,27 @@ unless you set `ETHER_SETUP_TOKEN`. Generate a pinned code with
 character groups (letters, digits, or punctuation and symbols). Finishing setup
 closes code access and removes the file.
 
+## Plex account egress proxy
+
+Hosting-provider addresses can be refused by plex.tv account APIs even while
+Ether's public Plex and stream routes must remain on the host. Use Ether's one
+selective outbound proxy rather than process-wide `HTTPS_PROXY`:
+
+```yaml
+environment:
+  ETHER_OUTBOUND_PROXY: http://warp:40000
+  ETHER_OUTBOUND_PROXY_ROUTES: plextv
+```
+
+This ElfHosted-style layout sends claim, registration/publication, PIN sign-in,
+resources and presence, friends/shares and access-token sync, and plex.direct
+certificate issuance through the WARP proxy. Debrid, Usenet, stream relays,
+the Plex frontend, the published remote-access route itself, and all other
+unlisted traffic stay direct. Use `ETHER_OUTBOUND_PROXY_FILE` instead when the
+mounted value is a proxy URL with credentials. The environment-owned address,
+credentials, enable switch, and complete route list are read-only in the
+console; unset the variables to restore the saved owner settings.
+
 ## Pre-seeded clients
 
 `ETHER_CLIENTS_DIR` defaults to `<data dir>/clients`. For read-only hosting,

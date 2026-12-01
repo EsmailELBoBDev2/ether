@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/admin"
@@ -66,6 +69,116 @@ func TestEnvironmentLocksPreserveSavedSettings(t *testing.T) {
 		len(got.Server.TrustedProxyCIDRs) != 1 || got.Server.TrustedProxyCIDRs[0] != "192.168.0.1" ||
 		got.Catalog.MinVotes != 42 || !got.Catalog.TMDBDisabled {
 		t.Fatal("saved fallbacks or editable settings changed unexpectedly")
+	}
+}
+
+func TestOutboundEnvironmentLocksPreserveSavedSettings(t *testing.T) {
+	for _, name := range []string{config.OutboundProxyEnv, config.OutboundProxyFileEnv, config.OutboundProxyRoutesEnv} {
+		t.Setenv(name, "")
+	}
+	dir := t.TempDir()
+	store, err := config.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Update(func(c *config.Config) error {
+		seededConfig(c)
+		c.Outbound = config.Outbound{Enabled: false, URL: "http://owner.example:8080", Debrid: true, Usenet: true}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.OutboundProxyEnv, "http://operator:secret@proxy.example:3128")
+	t.Setenv(config.OutboundProxyRoutesEnv, "plextv")
+	store, err = config.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := admin.NewHandler(admin.Deps{Config: store, IsOwnerToken: storedOwner(store)})
+	effective := store.Get().Outbound
+	if !effective.Enabled || effective.URL != "http://proxy.example:3128" || effective.Username != "operator" ||
+		effective.Password != "secret" || !effective.PlexTV || effective.Debrid || effective.Usenet {
+		t.Fatalf("effective outbound = %+v", effective)
+	}
+	var boot struct {
+		Locked []string `json:"locked"`
+	}
+	decode(t, serve(h, req(http.MethodGet, "/ether/api/bootstrap", "")), &boot)
+	for _, path := range []string{"outbound.enabled", "outbound.url", "outbound.plextv", "outbound.debrid", "outbound.usenet"} {
+		if !slices.Contains(boot.Locked, path) {
+			t.Fatalf("bootstrap omitted environment lock %q: %v", path, boot.Locked)
+		}
+	}
+
+	for _, tc := range []struct{ body, variable string }{
+		{`{"url":"http://other.example:8080"}`, config.OutboundProxyEnv},
+		{`{"plextv":false}`, config.OutboundProxyRoutesEnv},
+		{`{"debrid":true}`, config.OutboundProxyRoutesEnv},
+	} {
+		rec := serve(h, req(http.MethodPatch, "/ether/api/config/outbound", tc.body))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "set by environment ("+tc.variable+")") {
+			t.Fatalf("environment edit accepted: %d %s", rec.Code, rec.Body)
+		}
+	}
+	rec := serve(h, req(http.MethodPatch, "/ether/api/config/outbound", `{"bypass":["cache.internal"]}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unlocked outbound edit rejected: %d %s", rec.Code, rec.Body)
+	}
+	got := store.Get().Outbound
+	if !slices.Equal(got.Bypass, []string{"cache.internal"}) || got.URL != effective.URL || !got.PlexTV || got.Debrid {
+		t.Fatalf("effective settings changed unexpectedly: %+v", got)
+	}
+
+	// Full section save from the console carries the redacted password while changing only bypass.
+	var current struct {
+		Config struct {
+			Outbound map[string]any `json:"outbound"`
+		} `json:"config"`
+	}
+	decode(t, serve(h, req(http.MethodGet, "/ether/api/config", "")), &current)
+	current.Config.Outbound["bypass"] = []string{"cache.internal", "warp.internal"}
+	payload, err := json.Marshal(current.Config.Outbound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = serve(h, req(http.MethodPatch, "/ether/api/config/outbound", string(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("full console outbound save rejected: %d %s", rec.Code, rec.Body)
+	}
+	got = store.Get().Outbound
+	if !slices.Equal(got.Bypass, []string{"cache.internal", "warp.internal"}) || got.Password != "secret" {
+		t.Fatalf("full console save broke effective outbound: %+v", got)
+	}
+
+	// File-backed proxy lock reports ETHER_OUTBOUND_PROXY_FILE on edit rejection.
+	secretFile := filepath.Join(t.TempDir(), "proxy")
+	if err := os.WriteFile(secretFile, []byte("http://file-op:file-secret@file-proxy.example:3128\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.OutboundProxyEnv, "")
+	t.Setenv(config.OutboundProxyFileEnv, secretFile)
+	store, err = config.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h = admin.NewHandler(admin.Deps{Config: store, IsOwnerToken: storedOwner(store)})
+	rec = serve(h, req(http.MethodPatch, "/ether/api/config/outbound", `{"url":"http://other.example:8080"}`))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "set by environment ("+config.OutboundProxyFileEnv+")") {
+		t.Fatalf("file-backed proxy lock error = %d %s", rec.Code, rec.Body)
+	}
+
+	// Unsetting the env variables restores the owner-saved settings while keeping unlocked edits.
+	for _, name := range []string{config.OutboundProxyEnv, config.OutboundProxyFileEnv, config.OutboundProxyRoutesEnv} {
+		t.Setenv(name, "")
+	}
+	store, err = config.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := store.Get().Outbound
+	if restored.Enabled || restored.URL != "http://owner.example:8080" || !restored.Debrid || !restored.Usenet || restored.PlexTV ||
+		!slices.Equal(restored.Bypass, []string{"cache.internal", "warp.internal"}) {
+		t.Fatalf("restored owner outbound = %+v", restored)
 	}
 }
 

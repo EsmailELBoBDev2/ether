@@ -1,5 +1,8 @@
 {
   "m_01d08a2073c058": "Tato knihovna zůstane v aplikacích skrytá, dokud nedokončíte nastavení pluginu.",
+  "m_0b6b381556eccb": "Pro vybraný provoz zdrojů a služby účtu Plex použijte jeden proxy server. Streamy Plex, aktualizace a směrovač zůstanou na běžném připojení.",
+  "m_0cd208d504ae29": "Služby účtu Plex použijí {ip}",
+  "m_10dff2217d2776": "Služby účtu Plex (plex.tv)",
   "m_170e261ae60c99": "Otevřít nastavení pluginu",
   "m_180f604d7d1ea5": "Čeká na nastavení pluginu",
   "m_0000010aa5251b": "Načítání tržiště…",
@@ -2772,7 +2775,6 @@
   "m_07a16e14ba39f1": "Pro celý server. 0 použije 2.",
   "m_07a1f0e175c7aa": "Vlevo nahoře",
   "m_07a25d4a11e244": "Naposledy přečteno: {when}",
-  "m_07a2c9f27e0e30": "Pro zdroje použijte proxy z kontejneru VPN. Plex, aktualizace i váš router zůstanou na běžném připojení.",
   "m_07a3f0296c4bdd": "Prohledává se první",
   "m_07a4da7d4b94ed": "Pokračování v paměti",
   "m_07a56a04669a94": "Filtrovat podle typu",

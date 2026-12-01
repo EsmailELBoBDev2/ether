@@ -44,6 +44,17 @@ func loadOperatorPolicy(dataDir string) (operatorpolicy.Policy, []settingLock, e
 	if declared == nil {
 		declared = make(map[string]json.RawMessage)
 	}
+	envOutbound, err := EnvOutboundLocks()
+	if err != nil {
+		return policy, nil, err
+	}
+	for path, value := range envOutbound {
+		if _, exists := declared[path]; exists {
+			return policy, nil, fmt.Errorf("operator policy lock %q conflicts with outbound environment", path)
+		}
+		raw, _ := json.Marshal(value)
+		declared[path] = raw
+	}
 	for path, value := range declared {
 		if _, err := compileSettingLock(path, value); err != nil {
 			return policy, nil, fmt.Errorf("operator policy lock %q: %w", path, err)

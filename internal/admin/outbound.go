@@ -54,6 +54,7 @@ func (h *Handler) handleOutboundCheck(w http.ResponseWriter, r *http.Request) {
 	if o.Password != "" {
 		res.SourceError = strings.ReplaceAll(res.SourceError, o.Password, "")
 		res.PublishedError = strings.ReplaceAll(res.PublishedError, o.Password, "")
+		res.PlexTVError = strings.ReplaceAll(res.PlexTVError, o.Password, "")
 	}
 	writeJSON(w, http.StatusOK, res)
 }

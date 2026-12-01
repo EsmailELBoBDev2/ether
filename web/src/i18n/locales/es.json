@@ -1,5 +1,8 @@
 {
   "m_01d08a2073c058": "Esta biblioteca seguirá oculta en las aplicaciones hasta que termines de configurar el complemento.",
+  "m_0b6b381556eccb": "Usa un solo proxy para el tráfico de fuentes seleccionado y los servicios de cuenta de Plex. Las transmisiones de Plex, las actualizaciones y tu router permanecen en la conexión normal.",
+  "m_0cd208d504ae29": "Los servicios de cuenta de Plex usarán {ip}",
+  "m_10dff2217d2776": "Servicios de cuenta de Plex (plex.tv)",
   "m_170e261ae60c99": "Abrir ajustes del complemento",
   "m_180f604d7d1ea5": "Pendiente de configurar el complemento",
   "m_0000010aa5251b": "Cargando Marketplace…",
@@ -2716,7 +2719,6 @@
   "m_07a16e14ba39f1": "En todo el servidor. 0 usa 2.",
   "m_07a1f0e175c7aa": "Arriba a la izquierda",
   "m_07a25d4a11e244": "Última lectura: {when}",
-  "m_07a2c9f27e0e30": "Usa un proxy de tu contenedor VPN para las fuentes. Plex, las actualizaciones y tu router siguen usando tu conexión normal.",
   "m_07a3f0296c4bdd": "Se busca primero",
   "m_07a4da7d4b94ed": "Reanudación precalentada",
   "m_07a56a04669a94": "Filtrar por tipo",

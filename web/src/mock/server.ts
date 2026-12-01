@@ -4847,7 +4847,16 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "GET /system/load":
         return json(mockSystemLoad(Date.now()));
       case "POST /outbound/check": {
-        const posted = body as { enabled?: boolean; url?: string };
+        const posted = body as {
+          enabled?: boolean;
+          url?: string;
+          indexers?: boolean;
+          stremio?: boolean;
+          liveTV?: boolean;
+          debrid?: boolean;
+          usenet?: boolean;
+          plextv?: boolean;
+        };
         if (posted?.enabled && posted.url === "http://down") {
           return json({
             sourceError: "proxy did not answer",
@@ -4857,8 +4866,16 @@ export function createFakeServer(opts: FakeOptions = {}) {
           });
         }
         if (posted?.enabled) {
+          const sourcesRouted = [
+            posted.indexers,
+            posted.stremio,
+            posted.liveTV,
+            posted.debrid,
+            posted.usenet,
+          ].some((v) => v !== false);
           return json({
-            sourceIp: "198.51.100.20",
+            sourceIp: sourcesRouted ? "198.51.100.20" : "203.0.113.7",
+            ...(posted.plextv ? { plexTvIp: "198.51.100.20" } : {}),
             publishedIp: "203.0.113.7",
             remoteAccess: true,
             proxyEnabled: true,

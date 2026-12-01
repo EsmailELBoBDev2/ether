@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -103,6 +104,22 @@ func TestRouteMatrix(t *testing.T) {
 	}
 	if hits != before+1 {
 		t.Fatalf("metadata opt-in hits %d", hits)
+	}
+	before = hits
+
+	// A Plex-account-only deployment must not carry any media/source route.
+	Set(Policy{Enabled: true, Proxy: u, PlexTV: true})
+	if err := get(CapPlexTV, "http://plex.tv/api/v2/resources"); err != nil {
+		t.Fatal(err)
+	}
+	for _, cap := range []Capability{CapDirect, CapIndexers, CapStremio, CapPlugins, CapDebrid, CapUsenet, CapLiveTV, CapMetadata, CapExtras} {
+		_ = get(cap, "http://stream.example/media")
+	}
+	if conn, err := Dial(context.Background(), "tcp", "news.example.invalid:563"); err == nil {
+		_ = conn.Close()
+	}
+	if hits != before+1 {
+		t.Fatalf("Plex account route carried debrid, Usenet or stream relay traffic: %d -> %d", before, hits)
 	}
 
 	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

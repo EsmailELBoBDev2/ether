@@ -1,5 +1,8 @@
 {
   "m_01d08a2073c058": "Cette bibliothèque reste masquée dans les applications tant que le module n’est pas configuré.",
+  "m_0b6b381556eccb": "Utilisez un seul proxy pour le trafic source sélectionné et les services de compte Plex. Les flux Plex, les mises à jour et votre routeur restent sur votre connexion normale.",
+  "m_0cd208d504ae29": "Les services de compte Plex utiliseront {ip}",
+  "m_10dff2217d2776": "Services de compte Plex (plex.tv)",
   "m_170e261ae60c99": "Ouvrir les paramètres du module",
   "m_180f604d7d1ea5": "En attente de configuration du module",
   "m_0000010aa5251b": "Chargement du Marketplace…",
@@ -2716,7 +2719,6 @@
   "m_07a16e14ba39f1": "Sur l’ensemble du serveur. 0 utilise 2.",
   "m_07a1f0e175c7aa": "En haut à gauche",
   "m_07a25d4a11e244": "Dernière lecture : {when}",
-  "m_07a2c9f27e0e30": "Utilisez un proxy de votre conteneur VPN pour les sources. Plex, les mises à jour et votre routeur gardent votre connexion habituelle.",
   "m_07a3f0296c4bdd": "Interrogé en premier",
   "m_07a4da7d4b94ed": "Reprise préchauffée",
   "m_07a56a04669a94": "Filtrer par type",

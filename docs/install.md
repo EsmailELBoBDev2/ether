@@ -252,6 +252,9 @@ from support bundles.
 | `ETHER_PROXY_AUTH_SECRET` | Shared header value for deployments that supply the secret directly as an environment variable. |
 | `ETHER_SETUP_TOKEN` | Optional pinned first-run setup code. Generate one with `openssl rand -hex 16`. Ether generates a random code when this is unset. |
 | `ETHER_PUBLIC_URL` | The one public address of this instance, for example `https://alice.example.com:443`. Ether publishes only this URL to plex.tv and uses it for its own public links. See below. |
+| `ETHER_OUTBOUND_PROXY` | HTTP, HTTPS, or SOCKS5 proxy address for Ether's selective outbound routes. May include credentials; use the file variable for mounted secrets. |
+| `ETHER_OUTBOUND_PROXY_FILE` | Path to a file containing one proxy URL, including optional credentials. A direct `ETHER_OUTBOUND_PROXY` value takes precedence. |
+| `ETHER_OUTBOUND_PROXY_ROUTES` | Comma-separated routes controlled by the operator: `indexers`, `stremio`, `livetv`, `debrid`, `usenet`, `metadata`, `extras`, and `plextv`. Unlisted routes stay direct. |
 
 | `ETHER_RELEASE_BLOCKLIST_URLS` | Up to eight Usenet release blocklist URLs separated by commas or newlines. Overrides and locks the console's URL field. |
 | `ETHER_RELEASE_HEALTH_HUB_URL` | Base URL for an optional Usenet release health hub. Overrides and locks the URL field. Lookup and reporting require separate owner opt-ins. |
@@ -534,9 +537,10 @@ Stremio apps require an **`https://`** addon URL unless you are connecting to
 
 ## How Ether reaches the internet
 
-Ether can send indexers, Stremio addons, plugins, Live TV/IPTV, debrid and
-Usenet through one proxy on this computer, and leave Plex, updates, UPnP
-and remote access on the normal connection. The setting is off until you turn it on, under
+Ether can send indexers, Stremio addons, plugins, Live TV/IPTV, debrid, Usenet,
+metadata, extras, and Plex account services through one proxy on this computer.
+Plex client/media traffic, updates, UPnP, and remote access stay on the normal
+connection. The setting is off until you turn it on, under
 **Server › General › How Ether reaches the internet**. Enter one proxy address,
 or pick a layout from **Common setups**, then choose **Test connection**. A
 username and password, under **More options**, are stored with Ether's other
@@ -567,6 +571,24 @@ names, point this computer's resolver at the VPN. `ALL_PROXY` is ignored.
 `HTTP_PROXY` and `HTTPS_PROXY` apply only while Ether's own proxy setting is
 off. While it is on, a routed call that cannot reach the proxy fails; Ether
 does not dial that call directly.
+
+Hosted deployments can set the same address and routes with
+`ETHER_OUTBOUND_PROXY` (or `ETHER_OUTBOUND_PROXY_FILE` for a URL containing
+credentials) and `ETHER_OUTBOUND_PROXY_ROUTES`. Those fields become read-only
+in the console. For example, a local Cloudflare WARP proxy used only for
+plex.tv account and server-control calls is:
+
+```yaml
+environment:
+  ETHER_OUTBOUND_PROXY: http://127.0.0.1:40000
+  ETHER_OUTBOUND_PROXY_ROUTES: plextv
+```
+
+The `plextv` route includes PIN sign-in, claim, registration and publication,
+resources, presence, friends/shares and access tokens, and plex.direct
+certificate issuance. It never includes debrid or Usenet traffic, stream
+relays, or requests served by Ether's Plex frontend. **Test connection** shows
+the public address plex.tv account calls use when this route is enabled.
 
 ```yaml
 services:

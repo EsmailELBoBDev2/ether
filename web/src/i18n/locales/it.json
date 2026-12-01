@@ -1,5 +1,8 @@
 {
   "m_01d08a2073c058": "Questa libreria rimane nascosta nelle app finché non completi la configurazione del plugin.",
+  "m_0b6b381556eccb": "Usa un solo proxy per il traffico delle fonti selezionato e i servizi dell'account Plex. Gli stream Plex, gli aggiornamenti e il router restano sulla connessione normale.",
+  "m_0cd208d504ae29": "I servizi dell'account Plex useranno {ip}",
+  "m_10dff2217d2776": "Servizi dell'account Plex (plex.tv)",
   "m_170e261ae60c99": "Apri le impostazioni del plugin",
   "m_180f604d7d1ea5": "In attesa della configurazione del plugin",
   "m_0000010aa5251b": "Caricamento del Marketplace…",
@@ -2716,7 +2719,6 @@
   "m_07a16e14ba39f1": "Su tutto il server. Con 0 si usa 2.",
   "m_07a1f0e175c7aa": "In alto a sinistra",
   "m_07a25d4a11e244": "Ultima lettura: {when}",
-  "m_07a2c9f27e0e30": "Usa un proxy dal tuo container VPN per le fonti. Plex, gli aggiornamenti e il tuo router restano sulla connessione normale.",
   "m_07a3f0296c4bdd": "Cercato per primo",
   "m_07a4da7d4b94ed": "Ripresa preriscaldata",
   "m_07a56a04669a94": "Filtra per tipo",

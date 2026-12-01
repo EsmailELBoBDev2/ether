@@ -68,9 +68,10 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 		if err != nil {
 			return err
 		}
-		errs = labelConfigItems(next, prepareErrs)
-		if len(errs) == 0 {
-			errs = h.validateEnvironmentLocks(next, prev)
+		if envErrs := h.validateEnvironmentLocks(next, prev); len(envErrs) > 0 {
+			errs = envErrs
+		} else {
+			errs = labelConfigItems(next, prepareErrs)
 		}
 		if len(errs) == 0 {
 			scope := sections
@@ -158,7 +159,11 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 	})
 	var lock *config.OperatorLockError
 	if errors.As(err, &lock) {
-		return []FieldError{{Field: lock.Path, Message: lock.Error()}}, nil
+		message := lock.Error()
+		if env := config.OutboundEnvForPath(lock.Path); env != "" {
+			message = "set by environment (" + env + ")"
+		}
+		return []FieldError{{Field: lock.Path, Message: message}}, nil
 	}
 	var debridPolicy *config.DebridKindPolicyError
 	if errors.As(err, &debridPolicy) {
@@ -227,6 +232,31 @@ func (h *Handler) validateEnvironmentLocks(next, prev config.Config) []FieldErro
 	}
 	if _, set := config.EnvReleaseHealthHubURL(); set && next.Usenet.ReleaseHealth.HubURL != prev.Usenet.ReleaseHealth.HubURL {
 		errs = append(errs, FieldError{Field: "usenet.releaseHealth.hubUrl", Message: "set by environment (" + config.ReleaseHealthHubURLEnv + ")"})
+	}
+	for _, item := range []struct {
+		path    string
+		changed bool
+	}{
+		{"outbound.enabled", next.Outbound.Enabled != prev.Outbound.Enabled},
+		{"outbound.preset", next.Outbound.Preset != prev.Outbound.Preset},
+		{"outbound.url", next.Outbound.URL != prev.Outbound.URL},
+		{"outbound.username", next.Outbound.Username != prev.Outbound.Username},
+		{"outbound.password", next.Outbound.Password != prev.Outbound.Password && strings.TrimSpace(next.Outbound.URL) == strings.TrimSpace(prev.Outbound.URL)},
+		{"outbound.indexers", next.Outbound.Indexers != prev.Outbound.Indexers},
+		{"outbound.stremio", next.Outbound.Stremio != prev.Outbound.Stremio},
+		{"outbound.liveTV", next.Outbound.LiveTV != prev.Outbound.LiveTV},
+		{"outbound.debrid", next.Outbound.Debrid != prev.Outbound.Debrid},
+		{"outbound.usenet", next.Outbound.Usenet != prev.Outbound.Usenet},
+		{"outbound.metadata", next.Outbound.Metadata != prev.Outbound.Metadata},
+		{"outbound.extras", next.Outbound.Extras != prev.Outbound.Extras},
+		{"outbound.plextv", next.Outbound.PlexTV != prev.Outbound.PlexTV},
+	} {
+		if !item.changed {
+			continue
+		}
+		if env := config.OutboundEnvForPath(item.path); env != "" {
+			errs = append(errs, FieldError{Field: item.path, Message: "set by environment (" + env + ")"})
+		}
 	}
 	return errs
 }

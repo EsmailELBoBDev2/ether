@@ -507,6 +507,8 @@ export const api = {
       publishedError?: string;
       remoteAccess?: boolean;
       proxyEnabled?: boolean;
+      plexTvIp?: string;
+      plexTvError?: string;
     }>("/outbound/check", cfg),
 
   // ---- Built-in indexer sites ------------------------------------------------------

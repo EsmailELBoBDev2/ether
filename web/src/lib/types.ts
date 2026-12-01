@@ -469,6 +469,7 @@ export interface EtherConfig {
     debrid: boolean;
     usenet: boolean;
     metadata: boolean;
+    plextv?: boolean;
     extras?: boolean;
     bypass?: string[] | null;
   };

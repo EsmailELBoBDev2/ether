@@ -751,6 +751,7 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 	}
 	cfg = a.cfg.Get()
 	cfg.Cache = cfg.EffectiveCache()
+	a.applyOutbound(cfg)
 	// Identity precedes model construction: background builders receive a fully
 	// initialized auth service. Scorer consumers are built inside the model's
 	// dependency phase before its workers start.

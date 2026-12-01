@@ -86,6 +86,42 @@ export function installMockBackend(): void {
       : undefined,
     envBuiltInAI: params.get("ai") === "builtin",
   });
+  // `?outbound=plextv|locked` previews the selective Plex account route.
+  if (params.get("outbound") === "plextv" || params.get("outbound") === "locked") {
+    fake.state.config.outbound = {
+      enabled: true,
+      preset: "custom",
+      url: "http://warp:40000",
+      username: "",
+      password: "",
+      indexers: false,
+      stremio: false,
+      liveTV: false,
+      debrid: false,
+      usenet: false,
+      metadata: false,
+      extras: false,
+      plextv: true,
+      bypass: [],
+    };
+    if (params.get("outbound") === "locked") {
+      fake.state.boot.locked = [
+        "outbound.enabled",
+        "outbound.preset",
+        "outbound.url",
+        "outbound.username",
+        "outbound.password",
+        "outbound.indexers",
+        "outbound.stremio",
+        "outbound.liveTV",
+        "outbound.debrid",
+        "outbound.usenet",
+        "outbound.metadata",
+        "outbound.extras",
+        "outbound.plextv",
+      ];
+    }
+  }
   // Configured through the API, but the owner has not closed setup yet.
   if (params.get("setup") === "resume") {
     fake.state.config.setupComplete = false;

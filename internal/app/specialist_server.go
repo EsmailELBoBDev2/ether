@@ -28,6 +28,7 @@ func (a *App) buildServerRole(ctx context.Context, _ config.Config) error {
 	}
 	// The quality migration may have rewritten the config: read it fresh.
 	cfg := a.cfg.Get()
+	a.applyOutbound(cfg)
 	a.libProfiles = newLibraryProfiles(a)
 	if err = a.buildCatalogue(ctx, cfg); err != nil {
 		return err

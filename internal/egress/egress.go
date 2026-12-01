@@ -3,7 +3,7 @@
 // environment the way they did before the setting existed, while still
 // honoring outbound.bypass in addition to standard environment proxy rules. While it is on,
 // source traffic uses that proxy and does not fall back to a direct route,
-// and Plex, updates, UPnP and remote access stay direct.
+// and unrouted traffic stays direct.
 package egress
 
 import (
@@ -27,7 +27,7 @@ import (
 type Capability int
 
 const (
-	// CapDirect is Plex, the update feed, UPnP, reachability and anything
+	// CapDirect is the update feed, UPnP, reachability, Plex frontend traffic and anything
 	// else that must stay on the normal route while a source proxy is on.
 	CapDirect Capability = iota
 	// CapIndexers is Newznab, Torznab, built-in sites and their definitions.
@@ -53,6 +53,10 @@ const (
 	// CapExtras is trailers, extras and theme music (yt-dlp, ffmpeg and
 	// direct trailer fetches). It stays direct unless the owner opts in.
 	CapExtras
+	// CapPlexTV is Plex account/control-plane traffic: PIN sign-in, claim,
+	// registration, publishing, access tokens, shares, resources, presence
+	// and plex.direct certificate issuance. It excludes PMS/client streams.
+	CapPlexTV
 )
 
 // Policy is the live routing decision. Proxy is nil when there is nothing
@@ -67,6 +71,7 @@ type Policy struct {
 	Usenet   bool
 	Metadata bool
 	Extras   bool
+	PlexTV   bool
 	Bypass   []string
 }
 
@@ -122,6 +127,7 @@ func PolicyFrom(o config.Outbound) Policy {
 		Usenet:   o.Usenet,
 		Metadata: o.Metadata,
 		Extras:   o.Extras,
+		PlexTV:   o.PlexTV,
 		Bypass:   append([]string(nil), o.Bypass...),
 	}
 	if !o.Enabled {
@@ -312,6 +318,8 @@ func (p Policy) routes(cap Capability) bool {
 		return p.Metadata
 	case CapExtras:
 		return p.Extras
+	case CapPlexTV:
+		return p.PlexTV
 	case CapProbe:
 		return p.Indexers || p.Stremio || p.LiveTV || p.Debrid || p.Usenet
 	default:

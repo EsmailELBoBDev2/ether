@@ -26,11 +26,13 @@ type release struct {
 	missingEpoch atomic.Uint64
 	feedbackMu   sync.Mutex // orders health writes from concurrent reads
 
-	saved  *vault.Layout
-	e      *Engine
-	digest string
-	doc    *nzb.NZB
-	files  []*postedFile
+	saved         *vault.Layout
+	e             *Engine
+	digest        string
+	doc           *nzb.NZB
+	files         []*postedFile
+	checkNames    map[string]*postedFile
+	checkArchives map[*postedFile]*articleCheckArchive
 
 	partSize atomic.Int64 // first learned uniform part size, shared default
 
@@ -65,6 +67,7 @@ func newRelease(e *Engine, digest string, doc *nzb.NZB) *release {
 		base += pf.numSlots() + 1
 		r.files = append(r.files, pf)
 	}
+	r.indexArticleCheckFiles()
 	return r
 }
 

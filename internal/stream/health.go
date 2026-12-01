@@ -365,6 +365,7 @@ type statStreamer interface {
 // sampleOutcome is the verdict of sampling one candidate's articles.
 type sampleOutcome struct {
 	absentID       string
+	missingFile    *postedFile
 	missing        int
 	checked        int
 	total          int
@@ -426,6 +427,9 @@ func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, 
 		spreadN = maxSamples
 	}
 	refs := healthSample(files, spreadN)
+	if maxSamples > 0 && len(refs) > maxSamples {
+		refs = refs[:maxSamples]
+	}
 	// BODY probes stay on the spread sample; the head is STAT-only.
 	var probes map[int]bool
 	fullSlot := -1
@@ -462,6 +466,7 @@ func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, 
 	events := make(chan event, len(refs)+1)
 
 	var statIDs []string
+	statRefs := make(map[string]slotRef, len(refs))
 	for i, ref := range refs {
 		id := ref.pf.msgID(ref.slot)
 		body := probes[i]
@@ -481,10 +486,13 @@ func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, 
 				} else {
 					err = e.probeSampleBody(ctx, ref, id)
 				}
-				events <- event{body: true, missing: isMissing(err), id: id, err: err, dur: time.Since(started)}
+				events <- event{body: true, ref: ref, missing: isMissing(err), id: id, err: err, dur: time.Since(started)}
 			}(ref, id, full)
 		default:
 			statIDs = append(statIDs, id)
+			if _, exists := statRefs[id]; !exists {
+				statRefs[id] = ref
+			}
 		}
 	}
 	if streamer, ok := e.fetcher.(statStreamer); ok && len(statIDs) > 0 {
@@ -559,12 +567,7 @@ func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, 
 			}
 			ref := ev.ref
 			if ref.pf == nil && (ev.missing || repairErasure(ev.err)) {
-				for _, r := range refs {
-					if r.pf.msgID(r.slot) == ev.id {
-						ref = r
-						break
-					}
-				}
+				ref = statRefs[ev.id]
 			}
 			// A repost of the part (Segment.Alternates) serves it before
 			// PAR2 repair is needed: the sample is present after all.
@@ -589,6 +592,7 @@ func (e *Engine) statSampleBounded(parent context.Context, files []*postedFile, 
 			if ev.missing {
 				out.err = nil // a confirmed miss takes precedence over another sample's timeout
 				out.missing = 1
+				out.missingFile = ref.pf
 				if ref.pf != nil && len(ref.pf.alternates(ref.slot)) == 0 {
 					out.absentID = ev.id
 				}

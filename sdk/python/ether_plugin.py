@@ -4283,12 +4283,21 @@ class ScreenMeta(TypedDict, total=False):
     frontends: List[str]
 
 
+class UsenetMissingFile(TypedDict):
+    """Posted file with confirmed missing articles, indexed in NZB document order."""
+
+    index: int
+    path: str
+    missing: int
+
+
 class UsenetCheckResult(TypedDict, total=False):
     """Sampled Usenet article availability verdict for one NZB (usenet_check)."""
 
     available: bool
     checked: int
     missing: int
+    missingFiles: List[UsenetMissingFile]
     cached: bool
     playbackFailed: bool
     reason: str
@@ -4328,6 +4337,7 @@ class SourceCandidate(TypedDict, total=False):
     nzbRef: str
     torrentRef: str
     fileIndex: int
+    file: str
     title: str
     size: int
     seeders: int

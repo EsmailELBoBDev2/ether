@@ -1154,6 +1154,16 @@ func (e *Engine) CheckArticles(ctx context.Context, releaseID string, nzbData []
 	return core.UsenetCheckResult{}, core.ErrNotAvailable
 }
 
+// CheckFileArticles forwards a targeted article check to the streaming engine.
+func (e *Engine) CheckFileArticles(ctx context.Context, releaseID string, nzbData []byte, target *core.ReleaseTarget) (core.UsenetCheckResult, error) {
+	if checker, ok := e.inner.(interface {
+		CheckFileArticles(context.Context, string, []byte, *core.ReleaseTarget) (core.UsenetCheckResult, error)
+	}); ok {
+		return checker.CheckFileArticles(ctx, releaseID, nzbData, target)
+	}
+	return core.UsenetCheckResult{}, core.ErrNotAvailable
+}
+
 // OpenForProbe forwards an NZB metadata-only open to the streaming engine.
 func (e *Engine) OpenForProbe(ctx context.Context, releaseID string, data []byte) (core.MediaSource, error) {
 	if opener, ok := e.inner.(core.NZBProbeOpener); ok {

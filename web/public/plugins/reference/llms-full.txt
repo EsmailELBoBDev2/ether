@@ -3733,6 +3733,26 @@ type ReleaseMember struct {
 }
 ``````
 
+## Source: internal/core/kinditem.go#UsenetMissingFile.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `index` | `int` | emitted (validation may require a value) |  |
+| `path` | `string` | emitted (validation may require a value) |  |
+| `missing` | `int` | emitted (validation may require a value) |  |
+
+
+## Source: internal/core/kinditem.go#UsenetMissingFile
+
+``````
+// UsenetMissingFile identifies a posted file with missing articles.
+type UsenetMissingFile struct {
+	Index   int    `json:"index"`
+	Path    string `json:"path"`
+	Missing int    `json:"missing"`
+}
+``````
+
 ## Source: internal/core/kinditem.go#UsenetCheckResult.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -3740,7 +3760,8 @@ type ReleaseMember struct {
 | `available` | `bool` | emitted (validation may require a value) |  |
 | `checked` | `int` | emitted (validation may require a value) |  |
 | `missing` | `int` | emitted (validation may require a value) |  |
-| `cached` | `bool` | may be omitted (see validation for conditions) | Cached is true when this verdict came from Ether's bounded per-NZB cache (including a recorded playback failure) rather than a fresh NNTP check on this call. |
+| `missingFiles` | `[]UsenetMissingFile` | may be omitted (see validation for conditions) | MissingFiles attributes confirmed article misses to NZB document indices. |
+| `cached` | `bool` | may be omitted (see validation for conditions) | Cached is true when this verdict came from Ether's bounded Usenet cache (including a recorded playback failure) rather than a fresh NNTP check on this call. |
 | `playbackFailed` | `bool` | may be omitted (see validation for conditions) | PlaybackFailed is true when a previous real playback attempt against this NZB failed with an article or release error (such as missing or corrupt articles), overriding or pre-empting any sampled check. |
 | `reason` | `string` | may be omitted (see validation for conditions) | Reason carries a short diagnostic code when Available is false (e.g. "articles_missing", "playback_article_missing", "playback_article_corrupt", "playback_release_rejected"). |
 | `checkedAt` | `int64` | may be omitted (see validation for conditions) | CheckedAt is the Unix timestamp (seconds) when this verdict or playback failure was recorded. |
@@ -3757,7 +3778,9 @@ type UsenetCheckResult struct {
 	Available bool `json:"available"`
 	Checked   int  `json:"checked"`
 	Missing   int  `json:"missing"`
-	// Cached is true when this verdict came from Ether's bounded per-NZB
+	// MissingFiles attributes confirmed article misses to NZB document indices.
+	MissingFiles []UsenetMissingFile `json:"missingFiles,omitempty"`
+	// Cached is true when this verdict came from Ether's bounded Usenet
 	// cache (including a recorded playback failure) rather than a fresh
 	// NNTP check on this call.
 	Cached bool `json:"cached,omitempty"`
@@ -3842,7 +3865,8 @@ type DebridServiceRef struct {
 | `torrentRef` | `string` | may be omitted (see validation for conditions) |  |
 | `nzbUrl` | `string` | may be omitted (see validation for conditions) |  |
 | `nzbRef` | `string` | may be omitted (see validation for conditions) |  |
-| `fileIndex` | `*int` | may be omitted (see validation for conditions) | FileIndex selects a zero-based entry in the torrent provider file list; nil uses video selection. |
+| `fileIndex` | `*int` | may be omitted (see validation for conditions) | FileIndex selects a zero-based torrent provider or NZB document entry. |
+| `file` | `string` | may be omitted (see validation for conditions) | File selects a posted Usenet file by name for a check or playback. |
 | `title` | `string` | may be omitted (see validation for conditions) |  |
 | `size` | `int64` | may be omitted (see validation for conditions) |  |
 | `seeders` | `int` | may be omitted (see validation for conditions) |  |
@@ -3878,12 +3902,14 @@ type SourceCandidate struct {
 	TorrentRef string `json:"torrentRef,omitempty"`
 	NZBURL     string `json:"nzbUrl,omitempty"`
 	NZBRef     string `json:"nzbRef,omitempty"`
-	// FileIndex selects a zero-based entry in the torrent provider file list; nil uses video selection.
-	FileIndex *int   `json:"fileIndex,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Size      int64  `json:"size,omitempty"`
-	Seeders   int    `json:"seeders,omitempty"`
-	Cached    bool   `json:"cached,omitempty"`
+	// FileIndex selects a zero-based torrent provider or NZB document entry.
+	FileIndex *int `json:"fileIndex,omitempty"`
+	// File selects a posted Usenet file by name for a check or playback.
+	File    string `json:"file,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Size    int64  `json:"size,omitempty"`
+	Seeders int    `json:"seeders,omitempty"`
+	Cached  bool   `json:"cached,omitempty"`
 	// CachedBy lists the owner-configured debrid services holding this
 	// torrent in the order Ether would acquire from them (or, on
 	// debrid_acquire, the service that served it). Omitted when uncached.
@@ -61201,6 +61227,26 @@ type ReleaseMember struct {
 }
 ``````
 
+## Source: sdk/go/kinds.go#UsenetMissingFile.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `index` | `int` | emitted (validation may require a value) |  |
+| `path` | `string` | emitted (validation may require a value) |  |
+| `missing` | `int` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/kinds.go#UsenetMissingFile
+
+``````
+// UsenetMissingFile identifies a posted file with missing articles.
+type UsenetMissingFile struct {
+	Index   int    `json:"index"`
+	Path    string `json:"path"`
+	Missing int    `json:"missing"`
+}
+``````
+
 ## Source: sdk/go/kinds.go#UsenetCheckResult.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -61208,7 +61254,8 @@ type ReleaseMember struct {
 | `available` | `bool` | emitted (validation may require a value) |  |
 | `checked` | `int` | emitted (validation may require a value) |  |
 | `missing` | `int` | emitted (validation may require a value) |  |
-| `cached` | `bool` | may be omitted (see validation for conditions) | Cached is true when this verdict came from Ether's bounded per-NZB cache (including a recorded playback failure) rather than a fresh NNTP check on this call. |
+| `missingFiles` | `[]UsenetMissingFile` | may be omitted (see validation for conditions) | MissingFiles attributes confirmed article misses to NZB document indices. |
+| `cached` | `bool` | may be omitted (see validation for conditions) | Cached is true when this verdict came from Ether's bounded Usenet cache (including a recorded playback failure) rather than a fresh NNTP check on this call. |
 | `playbackFailed` | `bool` | may be omitted (see validation for conditions) | PlaybackFailed is true when a prior real playback attempt against this NZB failed with an article or release error. |
 | `reason` | `string` | may be omitted (see validation for conditions) | Reason carries a short diagnostic code when Available is false. |
 | `checkedAt` | `int64` | may be omitted (see validation for conditions) | CheckedAt is the Unix timestamp (seconds) when this verdict or playback failure was recorded. |
@@ -61225,7 +61272,9 @@ type UsenetCheckResult struct {
 	Available bool `json:"available"`
 	Checked   int  `json:"checked"`
 	Missing   int  `json:"missing"`
-	// Cached is true when this verdict came from Ether's bounded per-NZB
+	// MissingFiles attributes confirmed article misses to NZB document indices.
+	MissingFiles []UsenetMissingFile `json:"missingFiles,omitempty"`
+	// Cached is true when this verdict came from Ether's bounded Usenet
 	// cache (including a recorded playback failure) rather than a fresh
 	// NNTP check on this call.
 	Cached bool `json:"cached,omitempty"`
@@ -61319,7 +61368,8 @@ type NZBIdentity struct {
 | `nzbUrl` | `string` | may be omitted (see validation for conditions) | Deprecated: NZBURL carries an opaque ether-nzb: reference. Use NZBRef. |
 | `nzbRef` | `string` | may be omitted (see validation for conditions) |  |
 | `torrentRef` | `string` | may be omitted (see validation for conditions) |  |
-| `fileIndex` | `*int` | may be omitted (see validation for conditions) | FileIndex selects a zero-based entry in the torrent provider file list; nil uses video selection. |
+| `fileIndex` | `*int` | may be omitted (see validation for conditions) | FileIndex selects a zero-based torrent provider or NZB document entry. |
+| `file` | `string` | may be omitted (see validation for conditions) | File selects a posted Usenet file by name for a check or playback. |
 | `title` | `string` | may be omitted (see validation for conditions) |  |
 | `size` | `int64` | may be omitted (see validation for conditions) |  |
 | `seeders` | `int` | may be omitted (see validation for conditions) |  |
@@ -61351,12 +61401,14 @@ type SourceCandidate struct {
 	NZBURL     string `json:"nzbUrl,omitempty"`
 	NZBRef     string `json:"nzbRef,omitempty"`
 	TorrentRef string `json:"torrentRef,omitempty"`
-	// FileIndex selects a zero-based entry in the torrent provider file list; nil uses video selection.
-	FileIndex *int   `json:"fileIndex,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Size      int64  `json:"size,omitempty"`
-	Seeders   int    `json:"seeders,omitempty"`
-	Cached    bool   `json:"cached,omitempty"`
+	// FileIndex selects a zero-based torrent provider or NZB document entry.
+	FileIndex *int `json:"fileIndex,omitempty"`
+	// File selects a posted Usenet file by name for a check or playback.
+	File    string `json:"file,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Size    int64  `json:"size,omitempty"`
+	Seeders int    `json:"seeders,omitempty"`
+	Cached  bool   `json:"cached,omitempty"`
 	// CachedBy lists the configured debrid services holding this torrent in
 	// acquisition order (or the service that served debrid_acquire); omitted when uncached.
 	CachedBy  []DebridServiceRef `json:"cachedBy,omitempty"`
@@ -75608,12 +75660,21 @@ class ScreenMeta(TypedDict, total=False):
     frontends: List[str]
 
 
+class UsenetMissingFile(TypedDict):
+    """Posted file with confirmed missing articles, indexed in NZB document order."""
+
+    index: int
+    path: str
+    missing: int
+
+
 class UsenetCheckResult(TypedDict, total=False):
     """Sampled Usenet article availability verdict for one NZB (usenet_check)."""
 
     available: bool
     checked: int
     missing: int
+    missingFiles: List[UsenetMissingFile]
     cached: bool
     playbackFailed: bool
     reason: str
@@ -75653,6 +75714,7 @@ class SourceCandidate(TypedDict, total=False):
     nzbRef: str
     torrentRef: str
     fileIndex: int
+    file: str
     title: str
     size: int
     seeders: int
@@ -83108,12 +83170,20 @@ export interface ReleaseMember {
   stored?: boolean;
 }
 
+/** Posted file with confirmed missing articles. Index follows NZB document order. */
+export interface UsenetMissingFile {
+  index: number;
+  path: string;
+  missing: number;
+}
+
 /** Sampled Usenet article availability verdict for one NZB release (usenet_check). */
 export interface UsenetCheckResult {
   available: boolean;
   checked: number;
   missing: number;
-  /** True when served from Ether's bounded per-NZB cache (including a recorded playback failure). */
+  missingFiles?: UsenetMissingFile[];
+  /** True when served from Ether's bounded Usenet cache (including a recorded playback failure). */
   cached?: boolean;
   /** True when a real playback attempt against this NZB failed with an article or release error. */
   playbackFailed?: boolean;
@@ -83161,8 +83231,10 @@ export interface SourceCandidate {
   nzbUrl?: string;
   nzbRef?: string;
   torrentRef?: string;
-  /** Zero-based index in the provider torrent file list. Omit for normal video selection. */
+  /** Zero-based torrent provider or NZB document index. */
   fileIndex?: number;
+  /** Posted Usenet file name for a check or playback. */
+  file?: string;
   title?: string;
   size?: number;
   seeders?: number;

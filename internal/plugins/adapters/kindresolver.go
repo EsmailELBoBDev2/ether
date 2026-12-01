@@ -2508,7 +2508,7 @@ func (r *KindResolver) ResolveSources(ctx context.Context, pluginID string, q co
 		cand = r.stripCandidateAuth(cand)
 		fileCount := max(q.FileCount, cand.FileCount, len(cand.Files))
 		listCand := cand
-		listCand.FileIndex = nil
+		listCand.FileIndex, listCand.File = nil, ""
 		listCand.Files = nil
 		rel, err := releaseFromHint(core.ReleaseHint{Candidate: &listCand, FileCount: fileCount}, "")
 		if err != nil {
@@ -3906,16 +3906,20 @@ func (r *KindResolver) validateNoRawSecretsInHeaders(ctx context.Context, plugin
 func releaseFromHint(hint core.ReleaseHint, defaultTitle string) (core.Release, error) {
 	var rel core.Release
 	fileIndex := hint.FileIndex
-	if fileIndex == nil && hint.Candidate != nil {
-		fileIndex = hint.Candidate.FileIndex
+	file := strings.TrimSpace(hint.File)
+	if hint.Candidate != nil {
+		if fileIndex == nil {
+			fileIndex = hint.Candidate.FileIndex
+		}
+		file = firstNonEmpty(file, strings.TrimSpace(hint.Candidate.File))
 	}
 	if fileIndex != nil && *fileIndex < 0 {
 		return core.Release{}, fmt.Errorf("release fileIndex must be non-negative")
 	}
-	if fileIndex != nil || strings.TrimSpace(hint.File) != "" {
+	if fileIndex != nil || file != "" {
 		rel.Target = &core.ReleaseTarget{
 			FileIndex:     fileIndex,
-			ExactFile:     strings.TrimSpace(hint.File),
+			ExactFile:     file,
 			AllowNonVideo: true,
 		}
 	}
@@ -4517,9 +4521,18 @@ func (r *KindResolver) openPreparedRelease(ctx context.Context, rel core.Release
 		}
 		originalNZB := nzbData
 		var nzbHash, contentID string
-		if rel.Target == nil {
+		switch {
+		case rel.Target == nil:
 			nzbHash = hashNZBBytes(nzbData)
 			contentID, _, _, _ = nzb.InspectContent(nzbData)
+		default:
+			selector := usenetFileSelector(rel.Target.FileIndex, rel.Target.ExactFile)
+			releaseKey = scopedUsenetKey(releaseKey, selector)
+			// The plugin NZB vault returns the full descriptor. A legacy
+			// indexer may already have narrowed an explicit target.
+			if selector != "" && (r.pluginNZBs != nil || !bytes.Contains(nzbData, []byte(nzb.MetaNonVideo))) {
+				nzbHash = scopedUsenetKey(hashNZBBytes(nzbData), selector)
+			}
 		}
 		if rel.Target != nil && rel.Target.AllowNonVideo {
 			prepared, perr := ensureNonVideoNZB(nzbData, rel.Target)

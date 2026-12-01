@@ -328,6 +328,7 @@ func cloneSourceCandidates(in []core.SourceCandidate) []core.SourceCandidate {
 		}
 		if c.UsenetCheck != nil {
 			v := *c.UsenetCheck
+			v.MissingFiles = slices.Clone(v.MissingFiles)
 			c.UsenetCheck = &v
 		}
 		out[i] = c

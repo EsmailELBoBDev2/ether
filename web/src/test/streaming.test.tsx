@@ -11,10 +11,11 @@ import {
 } from "../pages/releases/History";
 import { calls, renderApp } from "./harness";
 
-// Load the lazy route before DOM assertions start their timeout.
+// Load lazy routes before DOM assertions start their timeout.
 beforeAll(async () => {
   await import("../pages/playback/Playback");
   await import("../pages/releases/Releases");
+  await import("../pages/sources/Sources");
 });
 
 const WAIT = { timeout: 4000 };

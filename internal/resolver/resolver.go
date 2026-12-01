@@ -3103,7 +3103,8 @@ func rejectIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchReq
 			return "season/episode mismatch"
 		}
 	} else {
-		if len(rel.Info.Episodes) > 0 || rel.Info.FullSeason {
+		discBackup := len(rel.Info.Seasons) == 0 && len(rel.Info.AbsoluteEpisodes) == 0 && releaseparse.DiscBackupFormat(rel.Name) != ""
+		if len(rel.Info.Episodes) > 0 || (rel.Info.FullSeason && !discBackup) {
 			return "episode release for a movie request"
 		}
 		if !movieYearMatches(rel.Info.Year, sreq.Year, idMatch && titleOK) {

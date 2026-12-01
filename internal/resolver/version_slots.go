@@ -264,7 +264,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 		added := 0
 		for _, candidate := range candidates {
 			r := candidate.rel
-			format := discReleaseFormat(r.Name)
+			format := releaseparse.DiscBackupFormat(r.Name)
 			if format == "" || seen[r.ID] || r.ID == "" {
 				continue
 			}
@@ -1210,22 +1210,6 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		return nil, fmt.Errorf("%q: %w", t.Title, langErr)
 	}
 	return nil, fmt.Errorf("%q: %w", t.Title, core.ErrNotAvailable)
-}
-
-// Only full backup markers qualify. A transfer label such as BluRay or a
-// DVDRip describes the master and does not establish an authored disc.
-func discReleaseFormat(name string) string {
-	name = strings.ToLower(name)
-	tokens := releaseparse.Tokens(name)
-	if slices.Contains(tokens, "dvd5") || slices.Contains(tokens, "dvd9") || strings.Contains(name, "video_ts") ||
-		(slices.Contains(tokens, "dvd") && (slices.Contains(tokens, "complete") || slices.Contains(tokens, "iso"))) {
-		return "dvd"
-	}
-	if slices.Contains(tokens, "bdmv") || ((slices.Contains(tokens, "complete") || slices.Contains(tokens, "iso")) &&
-		(slices.Contains(tokens, "bluray") || slices.Contains(tokens, "blu-ray") || slices.Contains(tokens, "uhd"))) {
-		return "bluray"
-	}
-	return ""
 }
 
 // DiscVariants discovers full-backup offers on explicit disc playback when

@@ -22,38 +22,24 @@ type launcher struct {
 	dir  string
 }
 
+var (
+	findBwrap  = func() (string, error) { return exec.LookPath("bwrap") }
+	probeBwrap = func(path string) error {
+		// Exercise the operations used by the real sandbox, rather than merely
+		// finding the executable. Docker's default seccomp profile and host
+		// AppArmor policies commonly allow exec but reject the user/mount
+		// namespaces bwrap needs. The probe is deliberately self-contained.
+		return exec.Command(path,
+			"--unshare-all", "--unshare-user", "--disable-userns",
+			"--die-with-parent", "--new-session", "--cap-drop", "ALL",
+			"--ro-bind", "/", "/", "--", "/bin/true").Run()
+	}
+)
+
 func sandbox(bundle, mode, local, temp string) (launcher, error) {
 	switch runtime.GOOS {
 	case "linux":
-		bwrap, err := exec.LookPath("bwrap")
-		if err != nil {
-			return launcher{}, fmt.Errorf("BD-J requires Bubblewrap: %w", err)
-		}
-		args := []string{
-			"--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
-			"--clearenv", "--proc", "/proc", "--dev", "/dev",
-			"--size", "67108864", "--tmpfs", "/tmp", "--chdir", "/tmp",
-			"--ro-bind", "/usr/lib", "/usr/lib", "--ro-bind-try", "/usr/lib64", "/usr/lib64",
-			"--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
-			"--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache",
-			"--ro-bind-try", "/etc/fonts", "/etc/fonts",
-			"--ro-bind-try", "/usr/share/fontconfig", "/usr/share/fontconfig",
-			"--ro-bind-try", "/usr/share/fonts", "/usr/share/fonts",
-			"--ro-bind", bundle, "/runtime",
-		}
-		for key, value := range environment("/runtime", "/tmp") {
-			args = append(args, "--setenv", key, value)
-		}
-		if local != "" {
-			destination := "/disc"
-			if filepath.Base(local) == "BDMV" {
-				args = append(args, "--dir", destination)
-				destination += "/BDMV"
-			}
-			args = append(args, "--ro-bind", local, destination)
-			local = "/disc"
-		}
-		return launcher{path: bwrap, args: append(args, "--", "/runtime/ether-bdj-sidecar", mode, local)}, nil
+		return linuxSandbox(bundle, mode, local, temp)
 	case "darwin":
 		const sandboxExec = "/usr/bin/sandbox-exec"
 		if _, err := os.Stat(sandboxExec); err != nil {
@@ -98,6 +84,52 @@ func sandbox(bundle, mode, local, temp string) (launcher, error) {
 	default:
 		return launcher{}, errors.New("BD-J sandbox unavailable on this OS")
 	}
+}
+
+func linuxSandbox(bundle, mode, local, temp string) (launcher, error) {
+	if bwrap, err := findBwrap(); err == nil && probeBwrap(bwrap) == nil {
+		args := []string{
+			"--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+			"--clearenv", "--proc", "/proc", "--dev", "/dev",
+			"--size", "67108864", "--tmpfs", "/tmp", "--chdir", "/tmp",
+			"--ro-bind", "/usr/lib", "/usr/lib", "--ro-bind-try", "/usr/lib64", "/usr/lib64",
+			"--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
+			"--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache",
+			"--ro-bind-try", "/etc/fonts", "/etc/fonts",
+			"--ro-bind-try", "/usr/share/fontconfig", "/usr/share/fontconfig",
+			"--ro-bind-try", "/usr/share/fonts", "/usr/share/fonts",
+			"--ro-bind", bundle, "/runtime",
+		}
+		for key, value := range environment("/runtime", "/tmp") {
+			args = append(args, "--setenv", key, value)
+		}
+		if local != "" {
+			destination := "/disc"
+			if filepath.Base(local) == "BDMV" {
+				args = append(args, "--dir", destination)
+				destination += "/BDMV"
+			}
+			args = append(args, "--ro-bind", local, destination)
+			local = "/disc"
+		}
+		return launcher{path: bwrap, args: append(args, "--", "/runtime/ether-bdj-sidecar", mode, local)}, nil
+	}
+
+	// Landlock is enforced inside the sidecar before libbluray starts its JVM.
+	// This preserves the core filesystem boundary without namespaces: only the
+	// verified runtime and optional disc are readable, and only this session's
+	// private temp directory is writable. The native host also installs its
+	// seccomp/no_new_privs policy and rlimits. It exits rather than running if
+	// the kernel cannot provide Landlock.
+	host := filepath.Join(bundle, "ether-bdj-sidecar")
+	env := environment(bundle, temp)
+	env["ETHER_BDJ_LANDLOCK"] = "1"
+	env["ETHER_BDJ_SANDBOX_BUNDLE"] = bundle
+	flat := make([]string, 0, len(env))
+	for key, value := range env {
+		flat = append(flat, key+"="+value)
+	}
+	return launcher{path: host, args: []string{mode, local}, env: flat, dir: temp}, nil
 }
 
 func (run launcher) start(ctx context.Context, stderr io.Writer) (*os.File, *os.File, func() error, error) {

@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _POSIX_C_SOURCE 200809L
+#ifdef __linux__
+#define _GNU_SOURCE
+#endif
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE
 #endif
@@ -45,12 +48,17 @@ static void wait_input(void) { pthread_cond_wait(&changed, &input); }
 #endif
 
 #ifdef __linux__
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
+#include <linux/landlock.h>
 #include <linux/sched.h>
 #include <linux/seccomp.h>
 #include <stddef.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #endif
 
@@ -343,10 +351,109 @@ static void limit(int resource, rlim_t ceiling)
 #endif
 
 #ifdef __linux__
+static int preload_jvm(void)
+{
+    /* Resolve the trusted jlink runtime and its glibc dependencies before
+     * Landlock removes access to host /lib. dlopen does not create the JVM;
+     * libbluray calls JNI_CreateJavaVM only after all sandbox layers are on. */
+    const char *home = getenv("JAVA_HOME");
+    char path[PATH_MAX];
+    if (!home) return -1;
+    int length = snprintf(path, sizeof(path), "%s/lib/server/libjvm.so", home);
+    if (length < 0 || (size_t)length >= sizeof(path)) return -1;
+    if (!dlopen(path, RTLD_NOW | RTLD_GLOBAL)) {
+        fprintf(stderr, "BD-J JVM preload failed: %s\n", dlerror());
+        return -1;
+    }
+    length = snprintf(path, sizeof(path), "%s/lib/libawt_xawt.so", home);
+    if (length < 0 || (size_t)length >= sizeof(path) ||
+        !dlopen(path, RTLD_NOW | RTLD_GLOBAL)) {
+        fprintf(stderr, "BD-J AWT preload failed: %s\n", dlerror());
+        return -1;
+    }
+    return 0;
+}
+
+static int add_landlock_path(int ruleset, const char *path, uint64_t allowed)
+{
+    int parent = open(path, O_PATH | O_CLOEXEC);
+    if (parent < 0) return -1;
+    struct landlock_path_beneath_attr rule = {
+        .allowed_access = allowed,
+        .parent_fd = parent,
+    };
+    int result = syscall(__NR_landlock_add_rule, ruleset,
+                         LANDLOCK_RULE_PATH_BENEATH, &rule, 0);
+    int saved = errno;
+    close(parent);
+    errno = saved;
+    return result;
+}
+
+static int add_landlock_read(int ruleset, const char *path)
+{
+    struct stat info;
+    if (stat(path, &info)) return -1;
+    uint64_t access = LANDLOCK_ACCESS_FS_READ_FILE;
+    if (S_ISDIR(info.st_mode))
+        access |= LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_DIR;
+    return add_landlock_path(ruleset, path, access);
+}
+
+static int restrict_filesystem(const char *bundle, const char *disc, const char *temp)
+{
+    /* Unlike bubblewrap, Landlock does not need user or mount namespaces and
+     * works under Docker's default seccomp/AppArmor confinement. Fail closed:
+     * a kernel without Landlock must never run an untrusted Xlet directly.
+     * The verified bundle and disc are read-only; only the private session
+     * temp directory is writable. Three device files needed by HotSpot are
+     * narrow exceptions, while seccomp separately denies every new socket. */
+    int abi = syscall(__NR_landlock_create_ruleset, NULL, 0,
+                      LANDLOCK_CREATE_RULESET_VERSION);
+    if (abi < 1 || !bundle || !*bundle || !temp || !*temp) return -1;
+
+    uint64_t handled = LANDLOCK_ACCESS_FS_EXECUTE |
+        LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_READ_FILE |
+        LANDLOCK_ACCESS_FS_READ_DIR | LANDLOCK_ACCESS_FS_REMOVE_DIR |
+        LANDLOCK_ACCESS_FS_REMOVE_FILE | LANDLOCK_ACCESS_FS_MAKE_CHAR |
+        LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG |
+        LANDLOCK_ACCESS_FS_MAKE_SOCK | LANDLOCK_ACCESS_FS_MAKE_FIFO |
+        LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_SYM;
+#ifdef LANDLOCK_ACCESS_FS_REFER
+    if (abi >= 2) handled |= LANDLOCK_ACCESS_FS_REFER;
+#endif
+#ifdef LANDLOCK_ACCESS_FS_TRUNCATE
+    if (abi >= 3) handled |= LANDLOCK_ACCESS_FS_TRUNCATE;
+#endif
+#ifdef LANDLOCK_ACCESS_FS_IOCTL_DEV
+    if (abi >= 5) handled |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
+#endif
+    struct landlock_ruleset_attr ruleset_attr = {.handled_access_fs = handled};
+    int ruleset = syscall(__NR_landlock_create_ruleset, &ruleset_attr,
+                          sizeof(ruleset_attr), 0);
+    if (ruleset < 0) return -1;
+
+    const uint64_t read_file = LANDLOCK_ACCESS_FS_READ_FILE;
+    int failed = add_landlock_read(ruleset, bundle) ||
+        (disc && *disc && add_landlock_read(ruleset, disc)) ||
+        add_landlock_path(ruleset, temp, handled) ||
+        add_landlock_path(ruleset, "/dev/null", read_file | LANDLOCK_ACCESS_FS_WRITE_FILE) ||
+        add_landlock_path(ruleset, "/dev/random", read_file) ||
+        add_landlock_path(ruleset, "/dev/urandom", read_file);
+    if (!failed && (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) ||
+                    syscall(__NR_landlock_restrict_self, ruleset, 0))) failed = 1;
+    int saved = errno;
+    close(ruleset);
+    errno = saved;
+    return failed ? -1 : 0;
+}
+
 static void restrict_syscalls(void)
 {
-    /* Keep CPU/AS limits process-wide and deny sockets inside the network
-     * namespace too. HotSpot may still create threads and anonymous pipes. */
+    /* This is defense in depth for both bwrap and Landlock modes. No process
+     * may gain privileges, open a network or Unix socket, execute another
+     * binary, inspect another process, mount filesystems, or load kernel
+     * functionality. HotSpot may still create threads and anonymous pipes. */
 #define DENY_SYS(nr) BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, (nr), 0, 1), \
                      BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ERRNO|EPERM)
 #if defined(__x86_64__)
@@ -367,6 +474,42 @@ static void restrict_syscalls(void)
         DENY_SYS(__NR_execve),
         DENY_SYS(__NR_execveat),
         DENY_SYS(__NR_io_uring_setup),
+#ifdef __NR_ptrace
+        DENY_SYS(__NR_ptrace),
+#endif
+#ifdef __NR_process_vm_readv
+        DENY_SYS(__NR_process_vm_readv),
+        DENY_SYS(__NR_process_vm_writev),
+#endif
+#ifdef __NR_kcmp
+        DENY_SYS(__NR_kcmp),
+#endif
+#ifdef __NR_bpf
+        DENY_SYS(__NR_bpf),
+#endif
+#ifdef __NR_perf_event_open
+        DENY_SYS(__NR_perf_event_open),
+#endif
+#ifdef __NR_userfaultfd
+        DENY_SYS(__NR_userfaultfd),
+#endif
+#ifdef __NR_keyctl
+        DENY_SYS(__NR_keyctl),
+        DENY_SYS(__NR_add_key),
+        DENY_SYS(__NR_request_key),
+#endif
+#ifdef __NR_mount
+        DENY_SYS(__NR_mount),
+        DENY_SYS(__NR_umount2),
+        DENY_SYS(__NR_pivot_root),
+#endif
+#ifdef __NR_chroot
+        DENY_SYS(__NR_chroot),
+#endif
+#ifdef __NR_setns
+        DENY_SYS(__NR_setns),
+        DENY_SYS(__NR_unshare),
+#endif
 #ifdef __NR_fork
         DENY_SYS(__NR_fork),
         DENY_SYS(__NR_vfork),
@@ -433,6 +576,14 @@ int main(int argc, char **argv)
     limit(RLIMIT_NOFILE, 96);
 #ifdef __linux__
     limit(RLIMIT_AS, (rlim_t)3*1024*1024*1024);
+    if (getenv("ETHER_BDJ_LANDLOCK")) {
+        if (preload_jvm()) return 1;
+        if (restrict_filesystem(getenv("ETHER_BDJ_SANDBOX_BUNDLE"), argv[2],
+                                getenv("TMPDIR"))) {
+            fprintf(stderr, "BD-J Landlock sandbox unavailable: %s\n", strerror(errno));
+            return 1;
+        }
+    }
     restrict_syscalls();
 #endif
 #endif

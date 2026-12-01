@@ -187,7 +187,11 @@ func (s *Sidecar) Start(ctx context.Context, d disc.Disc, feed stream.Feed) erro
 			p.sourceSize = stat.Size()
 		}
 	}
-	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+	// Both macOS sandbox-exec and the Linux Landlock fallback grant writes
+	// only to this per-session directory. Bubblewrap uses its private /tmp,
+	// but creating the directory here keeps Linux selection fail-safe: the
+	// launcher can fall back without broadening filesystem access.
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" || runtime.GOOS == "windows" {
 		temp, err = os.MkdirTemp("", "ether-bdj-")
 		if err != nil {
 			return err

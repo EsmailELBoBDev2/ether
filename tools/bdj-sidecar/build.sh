@@ -9,6 +9,7 @@ case "$("$JAVA_HOME/bin/javac" -version 2>&1)" in
 esac
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) platform=linux-amd64; rpath='$ORIGIN/lib'; lib=libbluray.so.2 ;;
+  Linux-aarch64) platform=linux-arm64; rpath='$ORIGIN/lib'; lib=libbluray.so.2 ;;
   Darwin-arm64) platform=darwin-arm64; rpath='@loader_path/lib'; lib=libbluray.2.dylib ;;
   *) echo "Unsupported BD-J build platform" >&2; exit 1 ;;
 esac
@@ -20,6 +21,13 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 cd "$work"
 awk '$2 !~ /\/OpenJDK17U-jdk_/' "$here/build-inputs.sha256" > build-inputs.sha256
+check_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -c -
+  else
+    shasum -a 256 -c -
+  fi
+}
 while read -r sum url; do
   file=${url##*/}
   case "$file" in llvm-mingw-*|OpenJDK17U-*) continue ;; esac
@@ -28,7 +36,7 @@ while read -r sum url; do
   else
     curl -fsSL --retry 3 "$url" -o "$file"
   fi
-  printf '%s  %s\n' "$sum" "$file" | shasum -a 256 -c -
+  printf '%s  %s\n' "$sum" "$file" | check_sha256
 done < build-inputs.sha256
 mkdir bin stage
 cat > bin/ant <<'ANT'
@@ -87,4 +95,8 @@ mkdir -p "$stage/source"
 cp "$work/libbluray-1.3.4.tar.bz2" "$work/freetype-2.14.2.tar.xz" \
   "$here/prepare.py" "$here/host.c" "$stage/source/"
 tar -czf "$out/ether-bdj-$platform.tar.gz" -C "$stage" .
-(cd "$out" && shasum -a 256 "ether-bdj-$platform.tar.gz" > "ether-bdj-$platform.tar.gz.sha256")
+(cd "$out" && if command -v sha256sum >/dev/null 2>&1; then
+  sha256sum "ether-bdj-$platform.tar.gz" > "ether-bdj-$platform.tar.gz.sha256"
+else
+  shasum -a 256 "ether-bdj-$platform.tar.gz" > "ether-bdj-$platform.tar.gz.sha256"
+fi)

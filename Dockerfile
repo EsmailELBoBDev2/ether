@@ -53,6 +53,22 @@ RUN --mount=type=secret,id=ETHER_TMDB_BUNDLED_KEY \
         -X github.com/braedonsaunders/ether/internal/tmdb.BundledKey=${ETHER_TMDB_BUNDLED_KEY}" \
       -o /out/ether ./cmd/ether
 
+# ---- build the sandboxed BD-J runtime on the target architecture -----------
+# The recipe downloads only inputs pinned by tools/bdj-sidecar/build-inputs.sha256
+# and verifies every digest before compiling. Running this stage on
+# TARGETPLATFORM also gives jlink and the native libbluray host the right arch.
+FROM --platform=$TARGETPLATFORM eclipse-temurin:17-jdk-noble AS bdj
+ARG TARGETARCH
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential curl python3 pkg-config xz-utils bzip2 \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY LICENSE /src/LICENSE
+COPY tools/bdj-sidecar/ /src/tools/bdj-sidecar/
+RUN BDJ_SCRATCH=/tmp /src/tools/bdj-sidecar/build.sh /out \
+ && mkdir -p /bundle \
+ && tar -xzf "/out/ether-bdj-linux-${TARGETARCH}.tar.gz" -C /bundle
+
 # ---- runtime ----------------------------------------------------------------
 # Debian (not Alpine): the jellyfin-ffmpeg portable build and VAAPI/QSV
 # userspace drivers are glibc-based. Trixie ships libva 2.22, which
@@ -77,6 +93,7 @@ RUN sed -i 's/^Components: main$/Components: main contrib non-free non-free-firm
  && apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates tzdata fontconfig fonts-dejavu-core \
+      libx11-6 libxext6 libxi6 libxrender1 libxtst6 \
       libva2 libva-drm2 vainfo mesa-va-drivers \
       ocl-icd-libopencl1 \
  && if [ "$TARGETARCH" = amd64 ]; then \
@@ -94,6 +111,7 @@ RUN groupadd --system --gid 999 ether \
  && chown -R ether:ether /config /cache
 
 COPY --from=build /out/ether /usr/lib/ether/ether
+COPY --from=bdj /bundle/ /usr/lib/ether/bdj/
 # ffmpeg/ffprobe next to the binary, where internal/transcode looks first.
 # Requires scripts/fetch-ffmpeg.sh to have staged dist/ffmpeg/ (build fails
 # loudly otherwise — never ship an image that cannot transcode silently).
@@ -102,7 +120,8 @@ COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/ether/
 COPY packaging/docker/entrypoint.sh /usr/lib/ether/entrypoint
 
 ENV ETHER_DATA_DIR=/config \
-    XDG_CACHE_HOME=/cache
+    XDG_CACHE_HOME=/cache \
+    ETHER_BDJ_BUNDLE=/usr/lib/ether/bdj
 
 # Plex API + web UI (32400/tcp), optional dedicated Vela port (8098/tcp),
 # optional dedicated owner console port (e.g. 8099/tcp). GDM discovery

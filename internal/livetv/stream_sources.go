@@ -159,14 +159,21 @@ func mergeImportedStreams(imported, previous Channel) []StreamSource {
 	// Only the import-owned entry follows refreshed playlist URLs. Removing that
 	// entry is an explicit owner override; refresh must not recreate it.
 	for i := range out {
-		if out[i].ID == stableID(imported.ID, "playlist") {
+		playlist := out[i].ID == stableID(imported.ID, "playlist")
+		if playlist {
 			out[i].URL = imported.StreamURL
-			for _, src := range imported.StreamSources {
-				if src.ID == out[i].ID {
-					out[i].Headers = CleanInputHeaders(src.Headers)
-					break
-				}
+		}
+		for _, src := range imported.StreamSources {
+			if src.ID != out[i].ID {
+				continue
 			}
+			if out[i].AuthSourceID == "" && src.AuthSourceID != "" {
+				out[i].AuthSourceID = src.AuthSourceID
+			}
+			if playlist {
+				out[i].Headers = CleanInputHeaders(src.Headers)
+			}
+			break
 		}
 	}
 	return out

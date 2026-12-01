@@ -16,9 +16,24 @@ func providerHost(raw string) string {
 	return ""
 }
 
+func looksLikeProviderURL(label string) bool {
+	if strings.Contains(label, "://") || strings.HasPrefix(label, "//") {
+		return true
+	}
+	if strings.ContainsAny(label, " \t") {
+		return false
+	}
+	if at := strings.IndexByte(label, '@'); at > 0 {
+		if colon := strings.IndexByte(label[:at], ':'); colon > 0 {
+			return true
+		}
+	}
+	return strings.Contains(label, "?") && strings.Contains(label, "=")
+}
+
 func safeProviderLabel(label string) string {
 	label = strings.TrimSpace(label)
-	if len(label) > 200 || strings.ContainsAny(label, "/\\?&#=@%:") || strings.IndexFunc(label, unicode.IsControl) >= 0 {
+	if len(label) > 200 || strings.IndexFunc(label, unicode.IsControl) >= 0 || looksLikeProviderURL(label) {
 		return ""
 	}
 	return label
@@ -66,6 +81,33 @@ func containsProviderSecret(label string, secrets ...string) bool {
 	return false
 }
 
+func isCredentialQueryParam(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	if k == "" {
+		return false
+	}
+	switch k {
+	case "sid", "u", "p", "pw", "pwd", "uid":
+		return true
+	}
+	for _, marker := range []string{"token", "pass", "secret", "key", "auth", "sig", "user", "login", "session", "cookie", "hash", "mac", "cred"} {
+		if strings.Contains(k, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesCredentialValue(label, secret string) bool {
+	if secret == "" {
+		return false
+	}
+	if len(secret) < 4 {
+		return label == secret
+	}
+	return strings.Contains(label, secret)
+}
+
 func containsURLCredentials(label, raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -77,20 +119,45 @@ func containsURLCredentials(label, raw string) bool {
 	if user := u.User.Username(); user != "" && strings.Contains(label, user) {
 		return true
 	}
-	for _, values := range u.Query() {
-		if containsProviderSecret(label, values...) {
+	for key, values := range u.Query() {
+		if !isCredentialQueryParam(key) {
+			continue
+		}
+		for _, val := range values {
+			if matchesCredentialValue(label, val) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isPluginStreamInput(c Channel, src StreamSource) bool {
+	if livePluginID(src.URL) != "" {
+		return true
+	}
+	for _, orig := range c.StreamSources {
+		if orig.ID == src.ID && livePluginID(orig.URL) != "" {
 			return true
 		}
 	}
-	// Playlist URLs can put an account or token in a path segment.
-	return containsProviderSecret(label, strings.Split(u.Path, "/")...)
+	return false
 }
 
 func providerSourceID(c Channel, src StreamSource) string {
-	if src.AuthSourceID == "" && (src.ID == stableID(c.ID, "playlist") || len(c.StreamSources) <= 1) {
+	if src.AuthSourceID != "" {
+		return src.AuthSourceID
+	}
+	if c.SourceID == "" {
+		return ""
+	}
+	if src.ID == stableID(c.ID, "playlist") || src.ID == stableID(c.ID, "primary") || len(c.StreamSources) <= 1 {
 		return c.SourceID
 	}
-	return src.AuthSourceID
+	if src.MergedFrom == "" && src.AutoFrom == "" && (isAddonInput(src.ID) || isPluginStreamInput(c, src)) {
+		return c.SourceID
+	}
+	return ""
 }
 
 type providerLoginKey struct{ source, login string }
@@ -117,10 +184,13 @@ func providerForInput(entry authEntry, src StreamSource, lease *loginLease) serv
 			}
 		}
 	}
+	if name != "" && containsURLCredentials(name, src.URL) {
+		name = ""
+	}
 	if name == "" {
 		name = entry.playlistHost
 	}
-	if name == "" || containsURLCredentials(name, src.URL) {
+	if name == "" {
 		name = providerHost(src.URL)
 	}
 	out := servingProvider{sourceID: src.ID, provider: core.LiveProvider{

@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -35,20 +34,16 @@ type Config struct {
 // Available checks the installed runtime and sandbox launcher before Ether
 // advertises BD-J. Startup still validates and launches the sandbox per disc.
 func (cfg Config) Available() bool {
+	return cfg.AvailabilityError() == nil
+}
+
+// AvailabilityError reports why the runtime cannot be advertised.
+func (cfg Config) AvailabilityError() error {
 	bundle, err := bundlePath(cfg.Bundle)
 	if err != nil {
-		return false
+		return err
 	}
-	for _, member := range []string{
-		"ether-bdj-sidecar", "jre/bin/java", "jars/libbluray-j2se-1.3.4.jar",
-	} {
-		info, err := os.Stat(filepath.Join(bundle, member))
-		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-			return false
-		}
-	}
-	_, err = sandbox(bundle, "vfs", "", "")
-	return err == nil
+	return sandboxReady(bundle)
 }
 
 func Factory(cfg Config) stream.SidecarFactory {
@@ -189,7 +184,7 @@ func (s *Sidecar) Start(ctx context.Context, d disc.Disc, feed stream.Feed) erro
 			p.sourceSize = stat.Size()
 		}
 	}
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 		temp, err = os.MkdirTemp("", "ether-bdj-")
 		if err != nil {
 			return err
@@ -240,25 +235,11 @@ func (s *Sidecar) Start(ctx context.Context, d disc.Disc, feed stream.Feed) erro
 }
 
 func (p *process) start(run launcher, stderr io.Writer, feed stream.Feed, temp string) error {
-	cmd := exec.CommandContext(p.ctx, run.path, run.args...)
-	cmd.Env = append([]string{}, run.env...)
-	cmd.Stderr = stderr
-	cmd.WaitDelay = time.Second
-	stdin, err := cmd.StdinPipe()
+	stdin, stdout, wait, err := run.start(p.ctx, stderr)
 	if err != nil {
 		return err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdin.Close()
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		_ = stdout.Close()
-		return err
-	}
-	p.in = stdin.(*os.File)
+	p.in = stdin
 	go p.dispatch(feed)
 	go func() {
 		err := p.read(bufio.NewReader(stdout))
@@ -267,7 +248,7 @@ func (p *process) start(run launcher, stderr io.Writer, feed stream.Feed, temp s
 		if err != nil {
 			p.cancel()
 		}
-		waitErr := cmd.Wait()
+		waitErr := wait()
 		select {
 		case <-p.closing:
 			// EOF and signal termination also occur during requested shutdown.

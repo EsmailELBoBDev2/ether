@@ -322,14 +322,19 @@ func TestExactArtistSearchKeepsStoredDiscographyWhileExpansionRuns(t *testing.T)
 	}
 	h.rt.mu.Unlock()
 	search, cancel := context.WithTimeout(core.WithLocalResponse(ctx), time.Second)
-	defer cancel()
 	titles, err := h.kc.Search(search, h.lib, "Fixture Artist", frontend.ItemQuery{}, 20)
-	if err != nil || search.Err() != nil || len(titles) != 2 || titles[1].Title != "Stored Album" {
-		t.Fatalf("local artist search = %+v, %v, context %v", titles, err, search.Err())
+	searchErr := search.Err()
+	cancel()
+	if err != nil || searchErr != nil || len(titles) != 2 || titles[1].Title != "Stored Album" {
+		t.Fatalf("local artist search = %+v, %v, context %v", titles, err, searchErr)
 	}
+	// The expansion is detached from the request. Give its worker time to
+	// reach the plugin even when the local search used most of its budget.
+	background, cancelBackground := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelBackground()
 	select {
 	case <-started:
-	case <-search.Done():
+	case <-background.Done():
 		t.Fatal("artist expansion did not start in the background")
 	}
 }

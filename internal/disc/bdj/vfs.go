@@ -47,11 +47,15 @@ func (v *virtualDisc) close() {
 func (v *virtualDisc) handle(ctx context.Context, kind byte, data []byte) ([]byte, error) {
 	switch kind {
 	case vfsOpenFrame, vfsDirFrame:
-		name := string(data)
+		// libbluray on Windows joins member paths with backslashes
+		// (CERTIFICATE\id.bdmv). Disc member names never contain a
+		// backslash, so treat it as a separator; fs.ValidPath below still
+		// rejects "..", empty and rooted elements after the conversion.
+		name := strings.ReplaceAll(string(data), "\\", "/")
 		if kind == vfsDirFrame && name == "" {
 			name = "."
 		}
-		if !fs.ValidPath(name) || strings.ContainsAny(name, "\\\x00") {
+		if !fs.ValidPath(name) || strings.ContainsRune(name, 0) {
 			return nil, errors.New("invalid BD-J disc member path")
 		}
 		if kind == vfsDirFrame {

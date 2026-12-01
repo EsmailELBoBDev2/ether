@@ -789,14 +789,15 @@ func TestDownloadGrantRetryAfterLostResponse(t *testing.T) {
 // closed before their tickets were issued; blockErr fails the blocklist
 // lookup of a release.
 type raceOpener struct {
-	mu       sync.Mutex
-	picks    []string
-	blocked  map[string]bool
-	blockErr map[string]error
-	opens    []string
-	closed   int
-	arrived  chan struct{}
-	proceed  chan struct{}
+	mu              sync.Mutex
+	picks           []string
+	blocked         map[string]bool
+	blockErr        map[string]error
+	beforeExactOpen func(string) error
+	opens           []string
+	closed          int
+	arrived         chan struct{}
+	proceed         chan struct{}
 }
 
 func (o *raceOpener) OpenOfflineDownload(_ context.Context, _ *frontend.Viewer, _ *frontend.Title, _ frontend.ClientCaps, release string, _ *frontend.OriginalPlaybackCapabilities) (*frontend.OfflineDownloadSource, error) {
@@ -809,6 +810,11 @@ func (o *raceOpener) OpenOfflineDownload(_ context.Context, _ *frontend.Viewer, 
 		<-o.proceed
 	} else {
 		o.mu.Unlock()
+		if o.beforeExactOpen != nil {
+			if err := o.beforeExactOpen(release); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return &frontend.OfflineDownloadSource{ReaderAt: strings.NewReader("video"), Closer: closerFunc(func() error {
 		o.mu.Lock()
@@ -944,14 +950,16 @@ func TestDownloadGrantReplayRacingARebind(t *testing.T) {
 		version     string
 		issued      bool
 		blockWinner bool
+		openErr     error
 		status      int
 		code        string
 		opens       []string
 	}{
-		{"issued handle", "listed-r1", true, false, http.StatusOK, "", []string{"r1", "", "r2"}},
-		{"no version", "", false, false, http.StatusOK, "", []string{"r1", "", "r2"}},
-		{"handle never issued", "listed-r1", false, false, http.StatusConflict, "version_changed", []string{"r1", ""}},
-		{"winner blocked", "listed-r1", true, true, http.StatusConflict, "version_unavailable", []string{"r1", ""}},
+		{"issued handle", "listed-r1", true, false, nil, http.StatusOK, "", []string{"r1", "", "r2"}},
+		{"no version", "", false, false, nil, http.StatusOK, "", []string{"r1", "", "r2"}},
+		{"handle never issued", "listed-r1", false, false, nil, http.StatusConflict, "version_changed", []string{"r1", ""}},
+		{"winner blocked", "listed-r1", true, true, nil, http.StatusConflict, "version_unavailable", []string{"r1", ""}},
+		{"old release stops opening", "listed-r1", true, false, frontend.ErrSourceChanged, http.StatusOK, "", []string{"r1", "", "r2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Unix(1_700_000_000, 0)
@@ -963,10 +971,23 @@ func TestDownloadGrantReplayRacingARebind(t *testing.T) {
 			opener := &raceOpener{picks: []string{"r2"}, blocked: map[string]bool{}, arrived: make(chan struct{}, 1), proceed: proceed}
 			close(proceed)
 			paused, resume := make(chan struct{}), make(chan struct{})
-			quota.admitting = func(b frontend.OfflineDownloadBinding, expected string) {
-				if b.Release == "r1" && expected == "" {
+			wantClosed := 1
+			if tc.openErr != nil {
+				wantClosed = 0
+				opener.beforeExactOpen = func(release string) error {
+					if release != "r1" {
+						return nil
+					}
 					close(paused)
 					<-resume
+					return tc.openErr
+				}
+			} else {
+				quota.admitting = func(b frontend.OfflineDownloadBinding, expected string) {
+					if b.Release == "r1" && expected == "" {
+						close(paused)
+						<-resume
+					}
 				}
 			}
 			quota.rebound = func(b frontend.OfflineDownloadBinding) {
@@ -998,8 +1019,8 @@ func TestDownloadGrantReplayRacingARebind(t *testing.T) {
 			}
 			opener.mu.Lock()
 			defer opener.mu.Unlock()
-			if !reflect.DeepEqual(opener.opens, tc.opens) || opener.closed != 1 {
-				t.Fatalf("opened %q and closed %d before issuing, want %q and the replay's first file closed once", opener.opens, opener.closed, tc.opens)
+			if !reflect.DeepEqual(opener.opens, tc.opens) || opener.closed != wantClosed {
+				t.Fatalf("opened %q and closed %d before issuing, want %q and %d closes", opener.opens, opener.closed, tc.opens, wantClosed)
 			}
 		})
 	}

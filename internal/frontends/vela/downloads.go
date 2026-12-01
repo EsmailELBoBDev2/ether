@@ -347,58 +347,53 @@ func (i *instance) grantDownload(w http.ResponseWriter, r *http.Request) {
 	replaced := binding.Release
 	var decision frontend.DownloadLimitDecision
 	var versionID string
+	var openErr error
 	for retried := false; ; retried = true {
-		source, err = i.host.OfflineDownloads.OpenOfflineDownload(ctx, v, &detail.Title, caps, release, declared.OriginalPlayback)
-		if err != nil {
-			switch {
-			case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, frontend.ErrPreparing):
-				failed("source_open_failed", err)
-			case errors.Is(err, frontend.ErrUnreleased):
-				conflict("title_unavailable")
-			case errors.Is(err, frontend.ErrSourceChanged):
+		source, openErr = i.host.OfflineDownloads.OpenOfflineDownload(ctx, v, &detail.Title, caps, release, declared.OriginalPlayback)
+		if openErr == nil {
+			if source == nil || source.ReaderAt == nil || source.Size <= 0 || source.Release == "" || source.ETag == "" {
+				conflict("version_unavailable")
+				return
+			}
+			if expectedETag != "" {
+				// Only another file that is not blocked itself replaces the bad one.
+				if source.Release == binding.Release {
+					conflict("version_unavailable")
+					return
+				}
+				blocked, err := i.host.OfflineDownloads.ReleaseBlocked(ctx, source.Release)
+				if err != nil {
+					failed("blocklist_lookup_failed", err)
+					return
+				}
+				if blocked {
+					conflict("version_unavailable")
+					return
+				}
+			} else if binding.ETag != "" && (binding.ETag != source.ETag || binding.Release != source.Release) {
 				conflict("version_changed")
-			case errors.Is(err, frontend.ErrVersionUnavailable), errors.Is(err, frontend.ErrNotAvailable):
-				conflict("version_unavailable")
-			default:
-				failed("source_open_failed", err)
-			}
-			return
-		}
-		if source == nil || source.ReaderAt == nil || source.Size <= 0 || source.Release == "" || source.ETag == "" {
-			conflict("version_unavailable")
-			return
-		}
-		if expectedETag != "" {
-			// Only another file that is not blocked itself replaces the bad one.
-			if source.Release == binding.Release {
-				conflict("version_unavailable")
 				return
 			}
-			blocked, err := i.host.OfflineDownloads.ReleaseBlocked(ctx, source.Release)
-			if err != nil {
-				failed("blocklist_lookup_failed", err)
-				return
+			binding.Release, binding.ETag = source.Release, source.ETag
+			// The receipt records the release's own handle only when this
+			// response returns it.
+			versionID = binding.VersionID
+			if answerAuto {
+				versionID = autoHandle
+			} else if versionID == "" {
+				versionID = listed(source.Release)
 			}
-			if blocked {
-				conflict("version_unavailable")
-				return
-			}
-		} else if binding.ETag != "" && (binding.ETag != source.ETag || binding.Release != source.Release) {
-			conflict("version_changed")
-			return
+			binding.HandleIssued = binding.VersionID == "" && !answerAuto && versionID != ""
+			decision, err = quota.AdmitOfflineDownload(ctx, v, k, receipt, binding, expectedETag, source.Size)
 		}
-		binding.Release, binding.ETag = source.Release, source.ETag
-		// The receipt records the release's own handle only when this
-		// response returns it.
-		versionID = binding.VersionID
-		if answerAuto {
-			versionID = autoHandle
-		} else if versionID == "" {
-			versionID = listed(source.Release)
+		// An exact replay can lose the old source while opening it, before
+		// admission can detect that another node already rebound the receipt.
+		followRebind := errors.Is(err, frontend.ErrSourceChanged)
+		if openErr != nil {
+			followRebind = expectedETag == "" && binding.VersionID == "" && binding.Day != "" && binding.PreviousRelease == "" &&
+				(errors.Is(openErr, frontend.ErrSourceChanged) || errors.Is(openErr, frontend.ErrVersionUnavailable) || errors.Is(openErr, frontend.ErrNotAvailable))
 		}
-		binding.HandleIssued = binding.VersionID == "" && !answerAuto && versionID != ""
-		decision, err = quota.AdmitOfflineDownload(ctx, v, k, receipt, binding, expectedETag, source.Size)
-		if !errors.Is(err, frontend.ErrSourceChanged) || retried {
+		if retried || !followRebind {
 			break
 		}
 		// A competing retry rebound the receipt away from the same release
@@ -410,8 +405,12 @@ func (i *instance) grantDownload(w http.ResponseWriter, r *http.Request) {
 			failed("receipt_lookup_failed", lookupErr)
 			return
 		}
-		if replaced == "" || current.ETag == "" || current.VersionID != "" || current.PreviousRelease != replaced || !matches(current) {
+		if replaced == "" || current.ETag == "" || current.VersionID != "" || current.PreviousRelease != replaced {
 			break
+		}
+		if !matches(current) {
+			conflict("version_changed")
+			return
 		}
 		// The owner may have blocked the winner's file since.
 		blocked, err := i.host.OfflineDownloads.ReleaseBlocked(ctx, current.Release)
@@ -423,11 +422,26 @@ func (i *instance) grantDownload(w http.ResponseWriter, r *http.Request) {
 			conflict("version_unavailable")
 			return
 		}
-		if source.Closer != nil {
+		if source != nil && source.Closer != nil {
 			_ = source.Close()
 		}
 		source = nil
 		binding, release, expectedETag = current, current.Release, ""
+	}
+	if openErr != nil {
+		switch {
+		case errors.Is(openErr, context.Canceled), errors.Is(openErr, context.DeadlineExceeded), errors.Is(openErr, frontend.ErrPreparing):
+			failed("source_open_failed", openErr)
+		case errors.Is(openErr, frontend.ErrUnreleased):
+			conflict("title_unavailable")
+		case errors.Is(openErr, frontend.ErrSourceChanged):
+			conflict("version_changed")
+		case errors.Is(openErr, frontend.ErrVersionUnavailable), errors.Is(openErr, frontend.ErrNotAvailable):
+			conflict("version_unavailable")
+		default:
+			failed("source_open_failed", openErr)
+		}
+		return
 	}
 	if errors.Is(err, frontend.ErrSourceChanged) {
 		conflict("version_changed")

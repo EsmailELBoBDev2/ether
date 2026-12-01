@@ -145,12 +145,14 @@ export function ReleaseHealthSettings({
             label={t("Look up releases before playback")}
             value={current.lookup}
             operatorDefault={operatorDefaults?.lookup}
+            followsDefault={saved?.lookup == null && draft.lookup === undefined}
             onChange={(lookup) => set({ lookup })}
           />
           <HealthSwitch
             label={t("Report confirmed outcomes to the hub")}
             value={current.report}
             operatorDefault={operatorDefaults?.report}
+            followsDefault={saved?.report == null && draft.report === undefined}
             onChange={(report) => set({ report })}
           />
           <HealthSwitch
@@ -158,6 +160,7 @@ export function ReleaseHealthSettings({
             help={t("These events include Usenet message IDs. A Flow can store or forward them.")}
             value={current.playEvents}
             operatorDefault={operatorDefaults?.playEvents}
+            followsDefault={saved?.playEvents == null && draft.playEvents === undefined}
             onChange={(playEvents) => set({ playEvents })}
           />
         </fieldset>
@@ -177,17 +180,22 @@ function HealthSwitch({
   onChange,
   help,
   operatorDefault,
+  followsDefault,
 }: {
   label: string;
   value: boolean;
   onChange: (value: boolean) => void;
   help?: string;
   operatorDefault?: boolean;
+  followsDefault: boolean;
 }) {
+  const valueLabel = operatorDefault ? t("On") : t("Off");
   const defaultHelp =
     operatorDefault === undefined
       ? undefined
-      : t("Environment default: {value}", { value: operatorDefault ? t("On") : t("Off") });
+      : followsDefault
+        ? t("Using your host’s default ({value})", { value: valueLabel })
+        : t("Your host’s default is {value}", { value: valueLabel });
   return (
     <SwitchRow
       className="max-sm:gap-2 max-sm:py-2"

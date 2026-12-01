@@ -44,8 +44,8 @@ describe("Sources", () => {
     expect(lookup).toBeChecked();
     expect(report).toBeChecked();
     expect(events).not.toBeChecked();
-    expect(screen.getAllByText("Environment default: On")).toHaveLength(2);
-    expect(screen.getByText(/Environment default: Off/)).toBeInTheDocument();
+    expect(screen.getAllByText("Using your host’s default (On)")).toHaveLength(2);
+    expect(screen.getByText(/Using your host’s default \(Off\)/)).toBeInTheDocument();
     fireEvent.click(lookup);
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => {
@@ -56,6 +56,8 @@ describe("Sources", () => {
     }, WAIT);
     expect(lookup).not.toBeChecked();
     expect(report).toBeChecked();
+    expect(screen.getByText("Your host’s default is On")).toBeInTheDocument();
+    expect(screen.getByText("Using your host’s default (On)")).toBeInTheDocument();
     expect(fake.state.config.usenet.releaseHealth).toEqual({ lookup: false });
   });
 

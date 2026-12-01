@@ -180,6 +180,12 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 			return nil, err
 		}
 		cands = b.candidates(b.rel.files)
+		if len(cands) > 0 && cands[0].kind == nzb.KindVideo && len(cands[0].files) == 1 {
+			if err := b.recoverPostedDiscNames(ctx, cands[0].files[0]); err != nil {
+				return nil, err
+			}
+			cands = b.candidates(b.rel.files)
+		}
 	}
 	if len(cands) == 0 {
 		return nil, fmt.Errorf("%w: nothing recognisable among %d files", ErrNoPlayableFile, len(b.rel.files))

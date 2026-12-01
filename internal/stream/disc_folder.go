@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"cmp"
 	"context"
 	"io/fs"
 	"path"
@@ -11,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/archive"
 	discapi "github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/iso"
+	"github.com/braedonsaunders/ether/internal/nzb"
 )
 
 // discFolder indexes a release's members by logical disc path. Opening a
@@ -188,4 +190,34 @@ func (b *builder) isPostedDiscStream(pf *postedFile) bool {
 		}
 	}
 	return false
+}
+
+// The normal obfuscation probe stops as soon as it finds the largest video.
+// A verified disc path needs its small index, playlists and companion files
+// as well. Recover those names from the existing PAR2 index with bounded reads.
+func (b *builder) recoverPostedDiscNames(ctx context.Context, selected *postedFile) error {
+	_, name := discPath(selected.discMemberName())
+	if !strings.HasPrefix(name, "BDMV/STREAM/") && !strings.HasPrefix(name, "VIDEO_TS/") {
+		return nil
+	}
+	set := b.rel.par2Ready()
+	if set == nil {
+		return nil
+	}
+	var unknown []*postedFile
+	b.rel.infoMu.RLock()
+	for _, pf := range b.rel.files {
+		_, member := discPath(pf.discMemberName())
+		if pf.file.Info.Kind == nzb.KindUnknown && member == "" && len(pf.file.Segments) > 0 {
+			unknown = append(unknown, pf)
+		}
+	}
+	b.rel.infoMu.RUnlock()
+	if len(unknown) == 0 {
+		return nil
+	}
+	slices.SortStableFunc(unknown, func(a, b *postedFile) int { return cmp.Compare(a.file.Bytes(), b.file.Bytes()) })
+	unknown = unknown[:min(len(unknown), min(max(b.e.opts.MaxProbes, 32), 192))]
+	_, _, err := b.probeObfuscated(ctx, unknown, set, nil)
+	return err
 }

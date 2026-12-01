@@ -193,6 +193,9 @@ func testGuideExportSurface(t *testing.T, a *App, id int64, count int, now time.
 			t.Fatalf("lineup status %d: %s", rec.Code, rec.Body)
 		}
 		if surface == "m3u" {
+			if got := rec.Result().Header.Get("Content-Type"); got != "audio/x-mpegurl; charset=utf-8" {
+				t.Fatalf("playlist content type = %q", got)
+			}
 			if got := bytes.Count(rec.Body.Bytes(), []byte("#EXTINF:")); got != count {
 				t.Fatalf("playlist channels=%d, want %d", got, count)
 			}

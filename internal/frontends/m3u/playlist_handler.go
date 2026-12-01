@@ -99,11 +99,11 @@ func (i *instance) playlist(w http.ResponseWriter, r *http.Request) {
 		}
 		entries = append(entries, playlistEntry{ID: channel.ID, Name: channel.Name, Group: group, StreamURL: channelURL.String(), LogoURL: i.imageURL(r, credential, device, 0, channel.ID, channel.Images)})
 	}
+	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
 	output := bufio.NewWriterSize(w, 32*1024)
 	if err := writePlaylist(output, guide.String(), entries); err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
 	_ = output.Flush()
 }

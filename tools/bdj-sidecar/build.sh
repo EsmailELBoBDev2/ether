@@ -21,6 +21,7 @@ trap 'exit 1' HUP INT TERM
 cd "$work"
 while read -r sum url; do
   file=${url##*/}
+  case "$file" in llvm-mingw-*|OpenJDK17U-*) continue ;; esac
   if [ -n "${BDJ_INPUT_DIR:-}" ] && [ -f "$BDJ_INPUT_DIR/$file" ]; then
     cp "$BDJ_INPUT_DIR/$file" "$file"
   else

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/archive/archivetest"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -17,6 +18,79 @@ import (
 	"github.com/braedonsaunders/ether/internal/iso/isotest"
 	"github.com/braedonsaunders/ether/internal/par2/par2test"
 )
+
+func TestDiscNavigationDoesNotFetchDVDTitleVOB(t *testing.T) {
+	ifo := []byte("DVDVIDEO-VMG")
+	menu := randBytes(110, 96<<10)
+	title := randBytes(111, 4<<20)
+	image := isotest.Build("DVD", []isotest.File{
+		{Path: "VIDEO_TS/VIDEO_TS.IFO", Data: ifo},
+		{Path: "VIDEO_TS/VIDEO_TS.BUP", Data: ifo},
+		{Path: "VIDEO_TS/VIDEO_TS.VOB", Data: menu},
+		{Path: "VIDEO_TS/VTS_01_0.IFO", Data: ifo},
+		{Path: "VIDEO_TS/VTS_01_0.VOB", Data: menu},
+		{Path: "VIDEO_TS/VTS_01_1.VOB", Data: title},
+	})
+	f := newFakeFetcher()
+	doc := post(t, f, 64<<10, postFile{name: "dvd.iso", data: image})
+	last := postID("dvd.iso", (len(image)+(64<<10)-1)/(64<<10))
+	f.setMissing(last)
+	e := newTestEngine(t, f, nil, Options{})
+	ctx, cancel := context.WithTimeout(core.WithDiscNavigation(t.Context()), 5*time.Second)
+	defer cancel()
+	src, err := e.Open(ctx, "menu-first-dvd", doc)
+	if err != nil {
+		t.Fatalf("menu navigation opened title bytes: %v", err)
+	}
+	defer src.Close()
+	media, err := src.(core.DiscMediaSource).OpenDisc(ctx, t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer media.Close()
+	file, err := media.Open(ctx, "VIDEO_TS/VIDEO_TS.VOB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(menu))
+	_, err = file.ReadAt(got, 0)
+	_ = file.Close()
+	if err != nil || !bytes.Equal(got, menu) {
+		t.Fatalf("menu VOB read = %v", err)
+	}
+	if calls := f.calls(last); calls != 0 {
+		t.Fatalf("title-only tail article fetched %d times", calls)
+	}
+}
+
+func TestDiscNavigationLoadsPAR2AlongsideRARDirectory(t *testing.T) {
+	image := isotest.Build("DVD", []isotest.File{
+		{Path: "VIDEO_TS/VIDEO_TS.IFO", Data: []byte("DVDVIDEO-VMG")},
+		{Path: "VIDEO_TS/VIDEO_TS.VOB", Data: randBytes(112, 96<<10)},
+		{Path: "VIDEO_TS/VTS_01_1.VOB", Data: randBytes(113, 512<<10)},
+	})
+	volumes := buildRAR(t, []archivetest.RARFile{{Name: "dvd.iso", Data: image}}, archivetest.RAROptions{Version: 5, VolumeSize: int64(len(image) + 1<<20)})
+	if len(volumes) != 1 {
+		t.Fatalf("RAR volumes = %d, want 1", len(volumes))
+	}
+	f := newFakeFetcher()
+	f.latency = 25 * time.Millisecond
+	doc := post(t, f, 8<<20,
+		postFile{name: "disc.rar", data: volumes[0]},
+		postFile{name: "disc.par2", data: par2Index(4096, par2test.File{Name: "disc.rar", Data: volumes[0]})},
+	)
+	e := newTestEngine(t, f, nil, Options{})
+	ctx, cancel := context.WithTimeout(core.WithDiscNavigation(t.Context()), 5*time.Second)
+	defer cancel()
+	src, err := e.Open(ctx, "parallel-menu-index", doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	if got := f.maxInflight.Load(); got < 2 {
+		t.Fatalf("peak article reads = %d, PAR2 index and RAR directory were serial", got)
+	}
+}
 
 func TestDiscSourceDVDCellAcrossVOBs(t *testing.T) {
 	first := randBytes(100, 128*2048)

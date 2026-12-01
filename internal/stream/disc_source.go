@@ -135,7 +135,7 @@ func (d *discImage) reader(ctx context.Context, p *plan) io.ReaderAt {
 	if d.foreign != nil {
 		return contextualMediaReader{ctx: ctx, src: d.foreign.source}
 	}
-	return planReader{ctx: core.WithStreamKey(ctx, d.rel), e: d.e, rel: d.rel, p: p, prio: core.PriorityLive, fo: fetchOpts{cacheID: d.releaseID}}
+	return planReader{ctx: core.WithStreamKey(ctx, d.rel), e: d.e, rel: d.rel, p: p, prio: core.PriorityLive, fo: fetchOpts{cacheID: d.releaseID}, verifyOnFailure: true}
 }
 
 func (d *discImage) OpenImage(ctx context.Context) (discapi.File, error) {

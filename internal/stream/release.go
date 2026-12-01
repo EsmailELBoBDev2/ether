@@ -178,6 +178,23 @@ type candidate struct {
 }
 
 func (b *builder) build(ctx context.Context) (*plan, error) {
+	menuNavigation := core.DiscNavigation(ctx)
+	// A menu may need PAR2 descriptions to recover authored paths, while an
+	// archive planner independently reads the RAR directory. Start the small
+	// index immediately so named releases pay max(index, listing) rather than
+	// index+listing, and obfuscated releases simply join the same flight when
+	// identification needs it.
+	var menuIndex sync.WaitGroup
+	if menuNavigation {
+		if index := b.rel.par2IndexFile(); index != nil {
+			menuIndex.Add(1)
+			go func() {
+				defer menuIndex.Done()
+				b.rel.loadPar2(ctx, b.prio, b.fo, index)
+			}()
+		}
+	}
+	defer menuIndex.Wait()
 	hint, nonVideo := b.rel.doc.NonVideoHint()
 	cands := b.candidates(b.rel.files)
 	if !hint.ExplicitFile && b.shouldProbe(cands) {
@@ -236,8 +253,10 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 			// A PAR2 index already loaded (obfuscated post, or a health
 			// check reading it alongside) checks the first volume now; the
 			// head is in memory. Open never waits for PAR2.
-			if err := b.rel.verifyPar2(ctx, p, b.prio, b.fo, false); err != nil {
-				return nil, err
+			if !menuNavigation {
+				if err := b.rel.verifyPar2(ctx, p, b.prio, b.fo, false); err != nil {
+					return nil, err
+				}
 			}
 			return p, nil
 		}

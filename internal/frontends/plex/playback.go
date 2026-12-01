@@ -1536,6 +1536,17 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 		}
 	}
 	chosen := s.decisionMedia(t, ps, shown, p, pr.User)
+	// An Android client starting a different copy may still hold the track
+	// list it fetched before this source was probed. Advertise the resolved
+	// audio choice as the default on the admitted Part for direct play.
+	if shown.Kind == frontend.DecisionDirectPlay && plexAndroidClient(pr) && onDemandSession(ps) && !ps.Info.Estimated && ps.Info.Video() != nil {
+		for i := range chosen.Part[0].Stream {
+			st := &chosen.Part[0].Stream[i]
+			if st.StreamType == 2 {
+				st.Default = boolPtrIf(streamSelected(*st))
+			}
+		}
+	}
 	if pr.configuredSlots && len(md.Media) > 0 {
 		replaced := false
 		for i := range md.Media {

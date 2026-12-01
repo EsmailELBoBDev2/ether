@@ -47,8 +47,9 @@ func (r *fakeVariantResolver) Variants(_ context.Context, req core.ResolveReques
 // fakeVariantPlayback adds PrepareVariant to the shared fake playback.
 type fakeVariantPlayback struct {
 	*fakePlayback
-	variantCalls []string
-	resumed      map[resumedFactKey]resumedFact
+	variantCalls    []string
+	variantProtocol string
+	resumed         map[resumedFactKey]resumedFact
 }
 
 func (p *fakeVariantPlayback) PrepareVariant(_ context.Context, u *core.User, k core.RatingKey, caps core.ClientCaps, releaseID string) (*core.PlaySession, error) {
@@ -61,7 +62,7 @@ func (p *fakeVariantPlayback) PrepareVariant(_ context.Context, u *core.User, k 
 	}
 	ps := &core.PlaySession{
 		ID: id, UserID: u.ID, ClientID: caps.ClientID, Key: k, Info: p.info, StartedAt: fixedNow,
-		Resolution: &core.Resolution{Title: k, Release: core.Release{ID: releaseID}},
+		Resolution: &core.Resolution{Title: k, Release: core.Release{ID: releaseID, Protocol: p.variantProtocol}},
 	}
 	p.sessions[id] = ps
 	if u != nil && u.ID > 0 && releaseID != "" && !p.info.Estimated && len(p.info.Streams) > 0 {

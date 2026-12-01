@@ -113,6 +113,13 @@ docker run -d --name ether --restart unless-stopped \
   ghcr.io/braedonsaunders/ether:latest
 ```
 
+The official `amd64` and `arm64` images include Ether's pinned BD-J runtime.
+Enabling **Playback → Streams & transcoding → Disc menus → Blu-ray Java menus**
+therefore works without installing Java or Bubblewrap on the host and without
+adding capabilities, disabling seccomp, or running the container privileged.
+Ether uses a fail-closed Landlock + seccomp sandbox when container policy
+prevents Bubblewrap's user namespaces.
+
 **Host networking is recommended on Linux.** Plex apps discover servers on the
 LAN with GDM (UDP 32410–32414) and Ether's remote-access setup talks to
 your router over UPnP; both need the host network namespace. Docker Desktop

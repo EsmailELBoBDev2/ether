@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
@@ -496,7 +497,7 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 				body, err := json.Marshal(map[string]any{
 					"sources": []any{},
 					"reason": "No indexed release matched this scene's date (2026-11-28). Checked 27 candidates at Test indexer: " +
-						"https://user:password@example.invalid/path?token=secret " + strings.Repeat("x", 600),
+						"https://user:password@example.invalid/path?token=secret UnlistedIndexer bareCredential123 " + strings.Repeat("x", 600),
 				})
 				if err != nil {
 					return plugins.Response{}, err
@@ -703,8 +704,8 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 	}
 	_ = media4.Closer.Close()
 
-	// Plugin rejection prose is carried separately from the stable cause,
-	// after URL and indexer-name redaction, so protocols with room can show it.
+	// Recognized plugin rejections show server-authored text. The
+	// arbitrary diagnostic, including unrecognized names and bare tokens, stays private.
 	idx.pending.Store(false)
 	idx.found.Store(true)
 	mode.Store(5)
@@ -713,15 +714,7 @@ func TestKindResolverDeadlinePendingAndSpeculativeNotNegativeCached(t *testing.T
 	if !errors.Is(err, core.ErrKindCandidatesRejected) {
 		t.Fatalf("plugin rejection error = %v", err)
 	}
-	type playbackProblemDetail interface{ PlaybackProblemDetail() string }
-	var detailed playbackProblemDetail
-	if !errors.As(err, &detailed) {
-		t.Fatalf("plugin rejection has no typed client detail: %T", err)
-	}
-	detail := detailed.PlaybackProblemDetail()
-	if !strings.Contains(detail, "No indexed release matched this scene's date") ||
-		strings.Contains(detail, "Test indexer") || strings.Contains(detail, "example.invalid") ||
-		strings.Contains(detail, "password") || strings.Contains(detail, "secret") || len(detail) > 512 {
+	if detail := frontend.PlaybackProblemDetail(err); detail != "No indexed release matched this scene's date." {
 		t.Fatalf("unsafe or missing plugin rejection detail: %q", detail)
 	}
 

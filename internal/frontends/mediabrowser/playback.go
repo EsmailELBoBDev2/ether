@@ -1600,7 +1600,10 @@ func (i *instance) playbackInfoError(w http.ResponseWriter, v *frontend.Viewer, 
 	body := map[string]any{"MediaSources": []any{}, "PlaySessionId": "", "ErrorCode": code}
 	var bedtime *frontend.ErrBedtime
 	var reqLang *frontend.RequiredAudioLanguageError
-	if msg := frontend.PlaybackSourceProblemText(err, languages...); msg != "" {
+	if _, _, msg := frontend.PlaybackSourceProblem(err, languages...); msg != "" {
+		if i.protocol == "jellyfin" {
+			msg = frontend.PlaybackSourceProblemText(err, languages...)
+		}
 		body["Message"] = msg
 	} else if errors.As(err, &bedtime) {
 		body["Message"] = bedtime.Error()

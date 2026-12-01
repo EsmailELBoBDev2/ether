@@ -9,11 +9,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-type detailedRejection struct{ detail string }
+type detailedRejection struct{ reason core.PlaybackRejectionReason }
 
-func (e *detailedRejection) Error() string                 { return core.ErrKindCandidatesRejected.Error() }
-func (e *detailedRejection) Unwrap() error                 { return core.ErrKindCandidatesRejected }
-func (e *detailedRejection) PlaybackProblemDetail() string { return e.detail }
+func (e *detailedRejection) Error() string                                       { return core.ErrKindCandidatesRejected.Error() }
+func (e *detailedRejection) Unwrap() error                                       { return core.ErrKindCandidatesRejected }
+func (e *detailedRejection) PlaybackProblemReason() core.PlaybackRejectionReason { return e.reason }
 
 func TestRejectedReleaseGenericMessagesDescribeNoTitleMatch(t *testing.T) {
 	languages := []string{
@@ -54,18 +54,20 @@ func TestRejectedReleaseGenericMessagesDescribeNoTitleMatch(t *testing.T) {
 }
 
 func TestPlaybackSourceProblemTextUsesTypedDetailOnly(t *testing.T) {
-	err := &detailedRejection{detail: "No indexed release matched this scene's date (2026-11-28)."}
-	if got := PlaybackSourceProblemText(err, "en"); got != "No release matched this title: "+err.detail {
+	err := &detailedRejection{reason: core.PlaybackRejectionSceneDateMismatch}
+	if got := PlaybackSourceProblemText(err, "en"); got != "No release matched this title: No indexed release matched this scene's date." {
 		t.Fatalf("detailed rejection text = %q", got)
 	}
 	plain := errors.New("No indexed release matched this scene's date with token=secret")
 	if got := PlaybackProblemDetail(plain); got != "" {
 		t.Fatalf("untyped error text became client detail: %q", got)
 	}
-	unsafe := &detailedRejection{detail: "https://user:password@example.invalid/path?token=secret " + strings.Repeat("x", 600)}
-	if got := PlaybackProblemDetail(unsafe); strings.Contains(got, "example.invalid") ||
-		strings.Contains(got, "password") || strings.Contains(got, "secret") || len(got) > 512 {
-		t.Fatalf("typed detail was not defensively scrubbed and capped: %q", got)
+	unknown := &detailedRejection{reason: core.PlaybackRejectionReason(255)}
+	if got := PlaybackProblemDetail(unknown); got != "" {
+		t.Fatalf("unknown reason became client detail: %q", got)
+	}
+	if detail := PlaybackProblemDetail(err); len(detail) > 512 {
+		t.Fatalf("client detail exceeds 512 bytes: %q", detail)
 	}
 	w := httptest.NewRecorder()
 	if !WritePlaybackSourceProblem(w, err, "en") || strings.TrimSpace(w.Body.String()) != "No release matched this title" {

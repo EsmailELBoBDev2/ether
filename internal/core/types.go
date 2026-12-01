@@ -335,6 +335,11 @@ func (videoTranscodingDisabledError) Unwrap() error { return ErrNotAvailable }
 // no playable candidate.
 var ErrKindCandidatesRejected = fmt.Errorf("releases found but rejected: %w", ErrReleaseRejected)
 
+// PlaybackRejectionReason identifies server-approved details for client display.
+type PlaybackRejectionReason uint8
+
+const PlaybackRejectionSceneDateMismatch PlaybackRejectionReason = 1
+
 // RequiredAudioLanguageError reports that no release matched the quality
 // profile's required Audio language. It unwraps to ErrNotAvailable so existing
 // availability checks keep working while frontends surface the actionable hint.

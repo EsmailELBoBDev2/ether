@@ -72,18 +72,20 @@ func TestStreamErrorPreparingQueuedDownloadNotMaskedAsNotFound(t *testing.T) {
 	}
 }
 
-type detailedPluginRejection struct{ detail string }
+type detailedPluginRejection struct{ reason core.PlaybackRejectionReason }
 
-func (e *detailedPluginRejection) Error() string                 { return core.ErrKindCandidatesRejected.Error() }
-func (e *detailedPluginRejection) Unwrap() error                 { return core.ErrKindCandidatesRejected }
-func (e *detailedPluginRejection) PlaybackProblemDetail() string { return e.detail }
+func (e *detailedPluginRejection) Error() string { return core.ErrKindCandidatesRejected.Error() }
+func (e *detailedPluginRejection) Unwrap() error { return core.ErrKindCandidatesRejected }
+func (e *detailedPluginRejection) PlaybackProblemReason() core.PlaybackRejectionReason {
+	return e.reason
+}
 
 func TestJellyfinStreamErrorIncludesSafePluginRejectionDetail(t *testing.T) {
-	err := &detailedPluginRejection{detail: "No indexed release matched this scene's date (2026-11-28)."}
+	err := &detailedPluginRejection{reason: core.PlaybackRejectionSceneDateMismatch}
 	w := httptest.NewRecorder()
 	streamError("jellyfin", w, err)
 	if w.Code != http.StatusUnprocessableEntity ||
-		!strings.Contains(w.Body.String(), "No release matched this title: "+err.detail) {
+		!strings.Contains(w.Body.String(), "No release matched this title: No indexed release matched this scene's date.") {
 		t.Fatalf("Jellyfin rejection = %d %q", w.Code, w.Body.String())
 	}
 }

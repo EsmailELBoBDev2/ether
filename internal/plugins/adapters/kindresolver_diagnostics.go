@@ -37,25 +37,18 @@ func noteKindSourceFailure(ctx context.Context, err error) {
 
 // kindDecisionError keeps History details off the playback error shown to clients.
 type kindDecisionError struct {
-	cause      error
-	reason     string
-	detail     string
-	candidates []resolver.CandidateTrace
+	cause          error
+	reason         string
+	detail         string
+	candidates     []resolver.CandidateTrace
+	playbackReason core.PlaybackRejectionReason
 }
-
-const missingKindRejectionDetail = "plugin_rejection_reason_missing"
 
 func (e *kindDecisionError) Error() string { return e.cause.Error() }
 func (e *kindDecisionError) Unwrap() error { return e.cause }
 
-// PlaybackProblemDetail exposes the existing scrubbed rejection detail to
-// client protocols. History-only diagnostics such as indexer labels fail the
-// typed cause check and remain private.
-func (e *kindDecisionError) PlaybackProblemDetail() string {
-	if errors.Is(e.cause, core.ErrKindCandidatesRejected) && e.detail != missingKindRejectionDetail {
-		return e.detail
-	}
-	return ""
+func (e *kindDecisionError) PlaybackProblemReason() core.PlaybackRejectionReason {
+	return e.playbackReason
 }
 
 func (s *resolveSearchState) searchError(cause error, reason string) error {
@@ -240,11 +233,19 @@ func (r *KindResolver) kindRejection(ctx context.Context, pluginID string, reply
 		}
 	}
 	if detail == "" && len(candidates) == 0 {
-		detail = missingKindRejectionDetail
+		detail = "plugin_rejection_reason_missing"
+	}
+	// Recognize the existing resolver diagnostic without copying any of its
+	// text or substitutions into the client error.
+	var playbackReason core.PlaybackRejectionReason
+	const sceneDateMismatch = "No indexed release matched this scene's date"
+	if strings.HasPrefix(strings.TrimSpace(reported.Reason), sceneDateMismatch) ||
+		strings.HasPrefix(strings.TrimSpace(reported.Debug.Reason), sceneDateMismatch) {
+		playbackReason = core.PlaybackRejectionSceneDateMismatch
 	}
 	return &kindDecisionError{
 		cause: core.ErrKindCandidatesRejected, reason: core.ErrKindCandidatesRejected.Error(),
-		detail: detail, candidates: candidates,
+		detail: detail, candidates: candidates, playbackReason: playbackReason,
 	}
 }
 

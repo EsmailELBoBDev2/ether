@@ -8,8 +8,6 @@ import (
 	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/logredact"
-	"github.com/braedonsaunders/ether/internal/textclip"
 	"golang.org/x/text/language"
 )
 
@@ -96,17 +94,19 @@ var sourceProblemText = [...]struct{ budget, rejected string }{
 	{"Byl dosažen denní limit indexeru", "Žádné vydání neodpovídalo tomuto titulu"},
 }
 
-type playbackProblemDetailer interface {
-	PlaybackProblemDetail() string
+type playbackProblemReasoner interface {
+	PlaybackProblemReason() core.PlaybackRejectionReason
 }
 
-// PlaybackProblemDetail returns a redacted, length-capped detail explicitly
-// approved by the source adapter for client display. It never derives detail
-// from an error string.
+// PlaybackProblemDetail maps recognized rejection reasons to fixed client
+// text. Plugin-supplied strings belong in diagnostics, outside this response.
 func PlaybackProblemDetail(err error) string {
-	var detailed playbackProblemDetailer
-	if errors.As(err, &detailed) {
-		return textclip.Bytes(strings.Join(strings.Fields(logredact.Source(detailed.PlaybackProblemDetail())), " "), 512)
+	var reason playbackProblemReasoner
+	if errors.Is(err, core.ErrKindCandidatesRejected) && errors.As(err, &reason) {
+		switch reason.PlaybackProblemReason() {
+		case core.PlaybackRejectionSceneDateMismatch:
+			return "No indexed release matched this scene's date."
+		}
 	}
 	return ""
 }

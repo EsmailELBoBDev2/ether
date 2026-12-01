@@ -778,10 +778,14 @@ func openRangeSource(ctx context.Context, src core.PlayableSource, deps Deps) (B
 		return nil, fmt.Errorf("kindstream: range connections must be 1 to 6")
 	}
 	client := deps.HTTP
+	if client == nil {
+		client = defaultStreamingHTTPClient()
+	}
+	var closeIdleConnections func()
+	if src.Connections > 1 {
+		client, closeIdleConnections = cloneRangeHTTPClient(client, src.Connections)
+	}
 	if src.Connections > 1 && deps.LimitRangeTransport != nil {
-		if client == nil {
-			client = defaultStreamingHTTPClient()
-		}
 		limited := *client
 		limited.Transport = deps.LimitRangeTransport(client.Transport)
 		client = &limited
@@ -796,6 +800,7 @@ func openRangeSource(ctx context.Context, src core.PlayableSource, deps Deps) (B
 		KnownSize:             knownSize,
 		MIME:                  src.MIME,
 		Client:                client,
+		CloseIdleConnections:  closeIdleConnections,
 		AllowHost:             deps.AllowHost,
 		Backoff:               deps.Backoff,
 	})
@@ -820,6 +825,26 @@ func openRangeSource(ctx context.Context, src core.PlayableSource, deps Deps) (B
 		return downloadFromNoRangeResponse(ctx, src.URL, noRange, digestsOf(src), src.MIME, src.MaxBytes, deps)
 	}
 	return nil, err
+}
+
+// cloneRangeHTTPClient gives a parallel source enough idle capacity to retain
+// one HTTP/1 connection per worker between bounded read-ahead windows. The
+// cloned pool belongs to the source and is closed with it; custom transports
+// retain their existing pooling policy.
+func cloneRangeHTTPClient(client *http.Client, connections int) (*http.Client, func()) {
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	transport, ok := base.(*http.Transport)
+	if !ok || transport == nil {
+		return client, nil
+	}
+	clone := transport.Clone()
+	clone.MaxIdleConnsPerHost = max(clone.MaxIdleConnsPerHost, connections)
+	clonedClient := *client
+	clonedClient.Transport = clone
+	return &clonedClient, clone.CloseIdleConnections
 }
 
 func downloadFromNoRangeResponse(

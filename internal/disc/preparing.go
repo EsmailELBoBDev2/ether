@@ -7,11 +7,6 @@ import (
 	"image/draw"
 	"image/png"
 	"sync"
-
-	xdraw "golang.org/x/image/draw"
-	"golang.org/x/image/font"
-	"golang.org/x/image/font/basicfont"
-	"golang.org/x/image/math/fixed"
 )
 
 var preparingStills sync.Map
@@ -58,22 +53,8 @@ func preparingStill(viewport Viewport) ([]byte, error) {
 	}
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(img, img.Bounds(), image.NewUniform(color.RGBA{R: 12, G: 16, B: 24, A: 255}), image.Point{}, draw.Src)
-	face := basicfont.Face7x13
-	label := "Opening disc..."
-	width := font.MeasureString(face, label).Ceil()
-	text := image.NewRGBA(image.Rect(0, 0, width, 13))
-	d := font.Drawer{
-		Dst: text, Src: image.NewUniform(color.RGBA{R: 235, G: 238, B: 244, A: 255}), Face: face,
-		Dot: fixed.P(0, 11),
-	}
-	d.DrawString(label)
-	scale := 4
-	if h >= 540 {
-		scale = 5
-	}
-	tw, th := width*scale, 13*scale
-	target := image.Rect((w-tw)/2, (h-th)/2, (w+tw)/2, (h+th)/2)
-	xdraw.NearestNeighbor.Scale(img, target, text, text.Bounds(), draw.Over, nil)
+	// Leave the placeholder empty: clients draw their own opening view on top
+	// of it, and a bitmap font rendered server-side looks out of place.
 	var out bytes.Buffer
 	// A flat placeholder compresses well at the fastest level; the default level
 	// spent hundreds of milliseconds on slow hosts inside the create request.

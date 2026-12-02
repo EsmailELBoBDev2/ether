@@ -105,6 +105,9 @@ type playlistFeeder struct {
 	src  disc.Source
 	info *PlaylistInfo
 	loop bool
+	// hasAudio is true when the first clip's PMT declares an audio stream,
+	// so FFmpeg's 0:a:0 exists and the encoder maps it instead of silence.
+	hasAudio bool
 
 	ln     net.Listener
 	server *http.Server
@@ -117,11 +120,15 @@ func startPlaylistFeeder(ctx context.Context, src disc.Source, info *PlaylistInf
 	if src == nil || info == nil || len(info.ClipNames) == 0 {
 		return nil, errors.New("bdj/stream: playlist has no clips")
 	}
-	// Verify at least the first clip is readable before spawning FFmpeg against it.
+	// Verify at least the first clip is readable before spawning FFmpeg
+	// against it, and read its PMT (a few packets at the start of the clip)
+	// to learn whether it carries audio. Every encoder run must emit the same
+	// track set, so a clip without audio gets a silent track instead.
 	first, err := openClip(ctx, src, info.ClipNames[0])
 	if err != nil {
 		return nil, fmt.Errorf("bdj/stream: open first clip %s: %w", info.ClipNames[0], err)
 	}
+	hasAudio, _ := clipHasAudio(first, clipProbeLimit)
 	_ = first.Close()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -130,11 +137,12 @@ func startPlaylistFeeder(ctx context.Context, src disc.Source, info *PlaylistInf
 	}
 
 	pf := &playlistFeeder{
-		src:  src,
-		info: info,
-		loop: loop,
-		ln:   ln,
-		url:  fmt.Sprintf("http://%s/playlist-%05d.m2ts", ln.Addr().String(), info.Number),
+		src:      src,
+		info:     info,
+		loop:     loop,
+		hasAudio: hasAudio,
+		ln:       ln,
+		url:      fmt.Sprintf("http://%s/playlist-%05d.m2ts", ln.Addr().String(), info.Number),
 	}
 
 	mux := http.NewServeMux()
@@ -151,11 +159,9 @@ func startPlaylistFeeder(ctx context.Context, src disc.Source, info *PlaylistInf
 	return pf, nil
 }
 
-func (pf *playlistFeeder) URL() string {
-	if pf == nil {
-		return ""
-	}
-	return pf.url
+// Video returns the encoder source for this feeder.
+func (pf *playlistFeeder) Video() videoSpec {
+	return videoSpec{URL: pf.url, Loop: pf.loop, Audio: pf.hasAudio}
 }
 
 func (pf *playlistFeeder) Close() error {

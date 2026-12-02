@@ -691,8 +691,11 @@ func TestEndToEndFakeSidecarFFmpegStreamAndGlassToGlassLatency(t *testing.T) {
 	if err := json.Unmarshal(probeOut, &parsed); err != nil {
 		t.Fatalf("parse ffprobe json: %v\n%s", err, string(probeOut))
 	}
-	if len(parsed.Streams) != 1 || parsed.Streams[0].CodecName != "h264" || parsed.Streams[0].Width != 640 || parsed.Streams[0].Height != 360 {
-		t.Fatalf("unexpected probed stream: %+v", parsed.Streams)
+	// Overlay-only output still carries one (silent) AAC track, so its init
+	// matches runs that composite a clip with audio.
+	if len(parsed.Streams) != 2 || parsed.Streams[0].CodecName != "h264" || parsed.Streams[0].Width != 640 || parsed.Streams[0].Height != 360 ||
+		parsed.Streams[1].CodecName != "aac" {
+		t.Fatalf("unexpected probed streams: %+v", parsed.Streams)
 	}
 
 	// Pointer hover at (0.2, 0.5) landed on Button 1 (Chapters); verify focus and click Button 0 (Play Movie).

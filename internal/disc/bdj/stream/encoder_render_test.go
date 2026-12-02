@@ -3,11 +3,13 @@ package stream
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -107,4 +109,235 @@ func TestCompositeRendersVideoAtDeviceSizes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// initTrack describes one track of an fMP4 init segment.
+type initTrack struct {
+	ID         uint32
+	Handler    string
+	Codec      string
+	Timescale  uint32
+	Channels   uint16
+	SampleRate uint32
+}
+
+func parseInitTracks(t *testing.T, init []byte) []initTrack {
+	t.Helper()
+	moov, ok := findChildBox(init, "moov")
+	if !ok {
+		t.Fatal("init has no moov")
+	}
+	child := func(b []byte, path ...string) []byte {
+		for _, typ := range path {
+			bx, ok := findChildBox(b, typ)
+			if !ok {
+				t.Fatalf("init missing %s", typ)
+			}
+			b = b[bx.start+bx.hdr : bx.end]
+		}
+		return b
+	}
+	var tracks []initTrack
+	moovBody := init[moov.start+moov.hdr : moov.end]
+	for _, bx := range scanBoxes(moovBody) {
+		if bx.typ != "trak" {
+			continue
+		}
+		trak := moovBody[bx.start+bx.hdr : bx.end]
+		var tr initTrack
+		tkhd := child(trak, "tkhd")
+		if tkhd[0] == 1 {
+			tr.ID = binary.BigEndian.Uint32(tkhd[20:24])
+		} else {
+			tr.ID = binary.BigEndian.Uint32(tkhd[12:16])
+		}
+		mdhd := child(trak, "mdia", "mdhd")
+		if mdhd[0] == 1 {
+			tr.Timescale = binary.BigEndian.Uint32(mdhd[20:24])
+		} else {
+			tr.Timescale = binary.BigEndian.Uint32(mdhd[12:16])
+		}
+		tr.Handler = string(child(trak, "mdia", "hdlr")[8:12])
+		stsd := child(trak, "mdia", "minf", "stbl", "stsd")
+		if n := binary.BigEndian.Uint32(stsd[4:8]); n != 1 {
+			t.Fatalf("track %d has %d sample entries", tr.ID, n)
+		}
+		tr.Codec = string(stsd[12:16])
+		if tr.Handler == "soun" {
+			entry := stsd[16:]
+			tr.Channels = binary.BigEndian.Uint16(entry[16:18])
+			tr.SampleRate = binary.BigEndian.Uint32(entry[24:28]) >> 16
+		}
+		tracks = append(tracks, tr)
+	}
+	return tracks
+}
+
+// TestEveryEncoderRunHasOneVideoAndOneStereoAudioTrack encodes the three kinds
+// of BD-J menu run: overlay only, a clip with audio and a clip without audio.
+// Each run starts behind a discontinuity with a new init segment, and AVPlayer
+// rejects fMP4 whose track set changes across discontinuities, so every init
+// must hold the same single H.264 track and single AAC stereo track (Zootopia 2
+// opened on a video-only init, then switched to video + audio).
+func TestEveryEncoderRunHasOneVideoAndOneStereoAudioTrack(t *testing.T) {
+	ffmpeg, _ := requireFFmpeg(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+
+	gen := func(withAudio bool) []byte {
+		args := []string{"-hide_banner", "-loglevel", "error",
+			"-itsoffset", "0.18", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24000/1001:d=4"}
+		if withAudio {
+			args = append(args, "-f", "lavfi", "-i", "sine=f=440:d=4", "-c:a", "ac3")
+		}
+		args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "24",
+			"-f", "mpegts", "-mpegts_m2ts_mode", "1", "pipe:1")
+		out, err := exec.CommandContext(ctx, ffmpeg, args...).Output()
+		if err != nil {
+			t.Fatalf("generate clip (audio=%v): %v", withAudio, err)
+		}
+		return out
+	}
+	mpls := func(clip string) []byte {
+		return buildTestMPLS([]struct {
+			clip string
+			secs float64
+		}{{clip: clip, secs: 4}})
+	}
+	src := &memSource{files: map[string][]byte{
+		"BDMV/PLAYLIST/00001.mpls": mpls("00001"),
+		"BDMV/STREAM/00001.m2ts":   gen(true),
+		"BDMV/PLAYLIST/00002.mpls": mpls("00002"),
+		"BDMV/STREAM/00002.m2ts":   gen(false),
+	}}
+
+	var want []initTrack
+	for _, tc := range []struct {
+		name     string
+		playlist int // 0 = overlay only
+		audio    bool
+	}{
+		{name: "overlay only"},
+		{name: "clip with audio", playlist: 1, audio: true},
+		{name: "clip without audio", playlist: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var v videoSpec
+			if tc.playlist > 0 {
+				info, err := ProbePlaylist(ctx, src, tc.playlist)
+				if err != nil {
+					t.Fatal(err)
+				}
+				feeder, err := startPlaylistFeeder(ctx, src, info, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer feeder.Close()
+				v = feeder.Video()
+				if v.Audio != tc.audio {
+					t.Fatalf("feeder found audio = %v, want %v", v.Audio, tc.audio)
+				}
+			}
+
+			canvas := NewCanvas(defaultCanvasWidth, defaultCanvasHeight)
+			buf := newLiveHLSBuffer(250*time.Millisecond, 2, 12)
+			defer buf.Close()
+			enc := newEncoderPipeline(ctx, encoderConfig{
+				FFmpegPath: ffmpeg, HWAccel: "none", OutWidth: 640, OutHeight: 360,
+				FPS: 24, PartDuration: 250 * time.Millisecond,
+			}, canvas, buf, newLatencyTracker())
+			defer enc.Close()
+			if err := enc.SetVideo(v); err != nil {
+				t.Fatal(err)
+			}
+			if err := enc.Start(); err != nil {
+				t.Fatal(err)
+			}
+			readyCtx, readyCancel := context.WithTimeout(ctx, 20*time.Second)
+			defer readyCancel()
+			if err := buf.WaitReady(readyCtx); err != nil {
+				t.Fatalf("stream never became ready: %v (encoder error: %v)", err, enc.LastError())
+			}
+
+			buf.mu.Lock()
+			initVer := buf.segments[0].InitVersion
+			init := buf.inits[initVer]
+			var media []byte
+			for _, seg := range buf.segments {
+				if seg.InitVersion != initVer {
+					break
+				}
+				media = append(media, seg.Data...)
+				for _, p := range seg.Parts {
+					if p.Duration > buf.partTarget {
+						t.Errorf("part %d-%d is %v, over the %v PART-TARGET", p.MSN, p.Index, p.Duration, buf.partTarget)
+					}
+					// Audio must arrive with its video, not seconds later.
+					if n := fragmentTracks(p.Data); n != 2 {
+						t.Errorf("part %d-%d carries %d tracks, want video and audio", p.MSN, p.Index, n)
+					}
+				}
+			}
+			buf.mu.Unlock()
+			if initVer != 1 {
+				t.Fatalf("run restarted (init %d): the first encoder run failed", initVer)
+			}
+
+			tracks := parseInitTracks(t, init)
+			if len(tracks) != 2 || tracks[0].Handler != "vide" || tracks[0].Codec != "avc1" ||
+				tracks[1].Handler != "soun" || tracks[1].Codec != "mp4a" ||
+				tracks[1].Channels != 2 || tracks[1].SampleRate != 48000 {
+				t.Fatalf("init tracks = %+v, want one avc1 video track then one 2-channel 48 kHz mp4a track", tracks)
+			}
+			if want == nil {
+				want = tracks
+			} else if !slices.Equal(tracks, want) {
+				t.Fatalf("init tracks = %+v, want %+v as in the overlay-only run", tracks, want)
+			}
+
+			// The clip's own audio is mapped when it has some; otherwise the
+			// track is silence.
+			dec := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-loglevel", "error",
+				"-i", "pipe:0", "-map", "0:a", "-f", "s16le", "-ac", "1", "pipe:1")
+			dec.Stdin = bytes.NewReader(append(slices.Clone(init), media...))
+			var stderr bytes.Buffer
+			dec.Stderr = &stderr
+			pcm, err := dec.Output()
+			if err != nil {
+				t.Fatalf("decode audio: %v: %s", err, stderr.String())
+			}
+			if len(pcm) < 2*48000/2 {
+				t.Fatalf("decoded %d bytes of audio, want at least 0.5 s", len(pcm))
+			}
+			var peak int
+			for i := 0; i+1 < len(pcm); i += 2 {
+				peak = max(peak, abs(int(int16(binary.LittleEndian.Uint16(pcm[i:])))))
+			}
+			if heard := peak > 1000; heard != tc.audio {
+				t.Fatalf("audio peak %d: clip audio heard = %v, want %v", peak, heard, tc.audio)
+			}
+		})
+	}
+}
+
+// fragmentTracks counts the track fragments (traf) in a moof+mdat fragment.
+func fragmentTracks(frag []byte) int {
+	moof, ok := findChildBox(frag, "moof")
+	if !ok {
+		return 0
+	}
+	n := 0
+	for _, bx := range scanBoxes(frag[moof.start+moof.hdr : moof.end]) {
+		if bx.typ == "traf" {
+			n++
+		}
+	}
+	return n
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }

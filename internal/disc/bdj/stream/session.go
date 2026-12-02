@@ -519,7 +519,7 @@ func (s *Session) handlePlaylistEvent(ctx context.Context, ev MediaEvent) error 
 			feeder, err := startPlaylistFeeder(s.ctx, s.disc.Source, probed, loopMenu)
 			if err == nil {
 				s.replaceFeeder(feeder)
-				_ = s.encoder.SetVideo(videoSpec{URL: feeder.URL(), Loop: loopMenu})
+				_ = s.encoder.SetVideo(feeder.Video())
 			} else {
 				s.stopFeeder()
 				_ = s.encoder.SetVideo(videoSpec{})
@@ -632,7 +632,7 @@ func (s *Session) Advance(ctx context.Context) (disc.DiscState, error) {
 			if s.encoder != nil && info != nil && len(info.ClipNames) > 0 && s.cfg.CompositeMode != CompositeOverlayOnly {
 				if feeder, ferr := startPlaylistFeeder(s.ctx, s.disc.Source, info, false); ferr == nil {
 					s.replaceFeeder(feeder)
-					_ = s.encoder.SetVideo(videoSpec{URL: feeder.URL(), Loop: false})
+					_ = s.encoder.SetVideo(feeder.Video())
 				}
 			}
 			// Fall through to report any other dirty state change.

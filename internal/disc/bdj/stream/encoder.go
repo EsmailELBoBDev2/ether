@@ -41,7 +41,15 @@ type encoderConfig struct {
 type videoSpec struct {
 	URL  string
 	Loop bool
+	// Audio is true when the clip carries an audio stream (FFmpeg's 0:a:0).
+	// Without it the encoder substitutes silence.
+	Audio bool
 }
+
+// silentAudioSource is the lavfi source mapped whenever a run has no clip
+// audio. Its format matches the AAC output, so every run's init segment holds
+// the same audio track.
+const silentAudioSource = "anullsrc=r=48000:cl=stereo"
 
 type pendingInputMeta struct {
 	inputSeq    uint64
@@ -525,8 +533,13 @@ func buildFFmpegArgs(cfg encoderConfig, accel string, canvasW, canvasH int, v vi
 
 	hasVideo := v.URL != ""
 	if hasVideo {
+		// No +nobuffer: FFmpeg probes the feeder's unseekable stream before it
+		// starts, and nobuffer discards every packet read while probing. A
+		// looping clip then lost its opening and its audio reached the muxer
+		// over a second after its video; a short non-looping clip was consumed
+		// whole and the run never produced a fragment.
 		args = append(args,
-			"-fflags", "+nobuffer+genpts",
+			"-fflags", "+genpts",
 			"-flags", "low_delay",
 			"-re",
 		)
@@ -544,6 +557,22 @@ func buildFFmpegArgs(cfg encoderConfig, accel string, canvasW, canvasH int, v vi
 		"-r", fpsStr,
 		"-i", "pipe:0",
 	)
+
+	// Every run emits exactly one video and one AAC stereo track. Each run
+	// starts behind an EXT-X-DISCONTINUITY with a new init segment, and
+	// AVPlayer rejects fMP4 whose track set changes across discontinuities, so
+	// a run without clip audio carries silence rather than no audio track.
+	// The silence is paced in real time like the stdin overlay; unpaced, the
+	// muxer would pack seconds of audio into the first fragment.
+	clipAudio := hasVideo && v.Audio
+	audioMap := "0:a:0"
+	if !clipAudio {
+		audioMap = "1:a"
+		if hasVideo {
+			audioMap = "2:a"
+		}
+		args = append(args, "-re", "-f", "lavfi", "-i", silentAudioSource)
+	}
 
 	if hasVideo {
 		// fps start_time=0 starts the video at the same instant as the audio
@@ -568,14 +597,6 @@ func buildFFmpegArgs(cfg encoderConfig, accel string, canvasW, canvasH int, v vi
 		args = append(args,
 			"-filter_complex", filterGraph,
 			"-map", "[v]",
-			// One audio track only: a clip can carry several (languages,
-			// commentary), and AVPlayer rejects muxed fMP4 whose init
-			// segment gains extra audio tracks across a discontinuity.
-			"-map", "0:a:0?",
-			"-c:a", "aac",
-			"-ac", "2",
-			"-ar", "48000",
-			"-b:a", "128k",
 		)
 	} else {
 		var vf string
@@ -585,10 +606,31 @@ func buildFFmpegArgs(cfg encoderConfig, accel string, canvasW, canvasH int, v vi
 			vf = fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,setsar=1,format=yuv420p", cfg.OutWidth, cfg.OutHeight)
 		}
 		args = append(args,
+			"-map", "0:v",
 			"-vf", vf,
-			"-an",
 		)
 	}
+	// One audio track only: a clip can carry several (languages, commentary).
+	// The clip's first track is mapped without "?": if FFmpeg cannot find it
+	// after all, the run fails and falls back to overlay-only with silence
+	// rather than publish an init without audio.
+	//
+	// The audio never ends before the video. The overlay repeats a finished
+	// clip's last frame for as long as the menu runs, so video only stops with
+	// the run; clip audio is padded with silence past its end, because once
+	// it ended the muxer held video back for 10 s waiting for audio. That is
+	// also why the endless silent source needs no -shortest, which held the
+	// first fragment back for up to 10 s.
+	args = append(args, "-map", audioMap)
+	if clipAudio {
+		args = append(args, "-af", "apad")
+	}
+	args = append(args,
+		"-c:a", "aac",
+		"-ac", "2",
+		"-ar", "48000",
+		"-b:a", "128k",
+	)
 
 	// Low-latency H.264 encoder settings: zero B-frames, fixed short GOP, zero lookahead.
 	switch accel {

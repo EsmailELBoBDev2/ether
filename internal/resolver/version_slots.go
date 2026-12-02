@@ -49,6 +49,7 @@ func parseVersionSlot(id string) (versionSlot, bool) {
 // Cached release facts can label and order the choices for the requesting
 // device. Only the normal admission path opens a selected slot.
 func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, limit int, labels bool) ([]core.ReleaseVariant, error) {
+	ctx = withAlternateTVDBLookupBudget(ctx)
 	req = s.withClientDeliveryBudget(req)
 	if labels && core.LocalResponse(ctx) {
 		versions, err := s.detailVariantRead(req, limit, true)

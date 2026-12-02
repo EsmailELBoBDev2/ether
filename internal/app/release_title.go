@@ -2,16 +2,11 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/tmdb"
@@ -232,12 +227,11 @@ func (a *App) verifyTitleIDsWithTVmaze(ctx context.Context, kind core.MediaType,
 		case wm:
 			wrongMediaAny = true
 		case kind == core.TypeShow && liveShowIMDb != "" && !unverifiedConflict && !wrongMediaAny:
-			same, err := tvmazeMatchesIMDb(ctx, tvmazeURL, reported.TVDB, liveShowIMDb)
-			if err != nil {
+			if err := a.tvmaze.verify(ctx, tvmazeURL, reported.TVDB, liveShowIMDb); err != nil {
+				// The TVmaze cache owns the shorter retry window for negative verdicts.
 				return resolver.TitleIDConflict, err
 			}
-			verifiedAny = verifiedAny || same
-			unverifiedConflict = !same
+			verifiedAny = true
 		default:
 			unverifiedConflict = true
 		}
@@ -253,35 +247,6 @@ func (a *App) verifyTitleIDsWithTVmaze(ctx context.Context, kind core.MediaType,
 		return resolver.TitleIDVerified, nil
 	}
 	return resolver.TitleIDConflict, nil
-}
-
-func tvmazeMatchesIMDb(ctx context.Context, baseURL string, tvdb int64, imdb string) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/lookup/shows?thetvdb="+strconv.FormatInt(tvdb, 10), nil)
-	if err != nil {
-		return false, err
-	}
-	req.Header.Set("User-Agent", httpclient.UserAgent())
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return false, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("TVmaze title lookup: HTTP %d", resp.StatusCode)
-	}
-	var show struct {
-		Externals struct {
-			TVDB int64  `json:"thetvdb"`
-			IMDb string `json:"imdb"`
-		} `json:"externals"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&show); err != nil {
-		return false, err
-	}
-	return show.Externals.TVDB == tvdb && canonicalIMDB(show.Externals.IMDb) == imdb, nil
 }
 
 func canonicalIMDB(s string) string {

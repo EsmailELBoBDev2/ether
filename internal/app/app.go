@@ -229,6 +229,7 @@ type App struct {
 	draining atomic.Bool
 
 	tmdb              *tmdb.Client
+	tvmaze            tvmazeVerification
 	libraries         *libraries.Service
 	manualFileBrowser manualFileBrowser
 	libProfiles       *libraryProfiles

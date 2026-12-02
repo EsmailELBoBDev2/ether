@@ -40,6 +40,7 @@ func (s *Service) Variants(ctx context.Context, req core.ResolveRequest, max int
 }
 
 func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int) ([]core.ReleaseVariant, error) {
+	ctx = withAlternateTVDBLookupBudget(ctx)
 	if req.Title == nil {
 		return nil, fmt.Errorf("resolver: nil title")
 	}

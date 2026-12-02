@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -175,7 +176,7 @@ func TestVerifyTitleIDs(t *testing.T) {
 			defer srv.Close()
 			a := &App{tmdb: tmdb.New("test-key", quietLog(), tmdb.WithBaseURL(srv.URL), tmdb.WithMaxRetries(0))}
 			got, err := a.verifyTitleIDsWithTVmaze(t.Context(), tc.kind, tc.reported, tc.expected, srv.URL)
-			if err != nil {
+			if err != nil && !(tc.reported.TVDB == 555555 && errors.Is(err, errTVmazeUnverified)) {
 				t.Fatalf("verifyTitleIDs err = %v", err)
 			}
 			if got != tc.want {
@@ -229,8 +230,8 @@ func TestVerifyLegacyTVDBID(t *testing.T) {
 			reported := core.IDs{TVDB: 335985}
 			expected := core.IDs{TMDB: 93392, IMDB: "tt7826108", TVDB: 473968}
 			got, err := a.verifyTitleIDsWithTVmaze(t.Context(), core.TypeShow, reported, expected, srv.URL)
-			if err != nil || got != tc.want {
-				t.Fatalf("verification = %v, %v, want %v, nil", got, err, tc.want)
+			if got != tc.want || (err != nil && !errors.Is(err, errTVmazeUnverified)) {
+				t.Fatalf("verification = %v, %v, want %v", got, err, tc.want)
 			}
 		})
 	}

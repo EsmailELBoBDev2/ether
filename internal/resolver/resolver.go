@@ -1022,6 +1022,7 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	if s.releaseHealth != nil {
 		ctx = releasehealth.WithLookupBudget(ctx)
 	}
+	ctx = withAlternateTVDBLookupBudget(ctx)
 	var fp string
 	if s.vault != nil {
 		fp = ProfileFingerprint(profile, wantedAudio(profile, req.User, s.catalogLanguage()))

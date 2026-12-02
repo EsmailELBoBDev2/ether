@@ -521,6 +521,7 @@ func consoleSeasonTitleName(season *core.Title, episodes []core.Title) string {
 // season, plus any discovered season packs targeted per episode, and remembers
 // every candidate so the owner can pin the season in one action.
 func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episodes []core.Title, opts SearchOptions) (*ConsoleSeasonSearch, error) {
+	ctx = withAlternateTVDBLookupBudget(ctx)
 	if s.indexer == nil {
 		return nil, fmt.Errorf("resolver: no indexer configured")
 	}

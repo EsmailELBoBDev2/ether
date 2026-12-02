@@ -466,7 +466,11 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 				p.caps.TranscodeVideoCodecs = splitList(target.video)
 			}
 			applyExtraTranscodeTargetLimits(pr.ProfileExtra, p.protocol, target, ps.Info, p)
-			if p.protocol == frontend.ProtocolHTTP && strings.EqualFold(pr.Platform, "Roku") {
+			if strings.EqualFold(pr.Platform, "Roku") {
+				// MDE requests carry only profile deltas. The named Roku target is
+				// still the output contract for both progressive and HLS delivery:
+				// Roku-7.x HLS permits AAC/MP3, not E-AC-3. Leaving HLS unrestricted
+				// copied Atmos E-AC-3 into MPEG-TS that Roku fetched and then rejected.
 				applyMDEAudioTarget(extendDeviceProfile(rule, pr.ProfileExtra), target, p)
 			}
 			return nil

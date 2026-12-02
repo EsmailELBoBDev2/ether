@@ -103,15 +103,12 @@ func TestRokuHLSMDEAppendedAV1KeepsH264VideoCopy(t *testing.T) {
 
 	streams := []core.StreamInfo{
 		{Index: 0, Type: "video", Codec: "h264", Profile: "High", Level: 41, BitDepth: 8, Width: 1920, Height: 1080, FrameRate: 23.976, BitrateKbps: 25000},
-		{Index: 1, Type: "audio", Codec: "truehd", Profile: "TrueHD", Language: "eng", Channels: 8, ChannelLayout: "7.1", SampleRate: 48000, Default: true},
+		{Index: 1, Type: "audio", Codec: "eac3", Profile: "E-AC-3+Atmos / E-AC-3", Title: "DD+ Atmos 5.1", Language: "spa", Channels: 6, ChannelLayout: "5.1(side)", SampleRate: 48000, BitrateKbps: 640, Default: true},
 	}
-	for i := 2; i < 10; i++ {
-		streams = append(streams, core.StreamInfo{Index: i, Type: "audio", Codec: "ac3", Channels: 6, SampleRate: 48000})
-	}
-	for i := 10; i < 29; i++ {
+	for i := 2; i < 5; i++ {
 		streams = append(streams, core.StreamInfo{Index: i, Type: "subtitle", Codec: "hdmv_pgs_subtitle"})
 	}
-	f.playback.info = core.MediaInfo{Container: "mkv", Duration: sampleInfo.Duration, Size: 42_143_951_945, BitrateKbps: 43_000, Streams: streams}
+	f.playback.info = core.MediaInfo{Container: "mkv", Duration: sampleInfo.Duration, Size: 6_406_889_968, BitrateKbps: 5_360, Streams: streams}
 
 	extra := "add-limitation(scope=videoCodec&scopeName=hevc&type=notMatch&name=video.DOVIProfile&value=5)" +
 		"+add-limitation(scope=videoCodec&scopeName=av1&type=notMatch&name=video.DOVIProfile&value=5)" +
@@ -141,6 +138,9 @@ func TestRokuHLSMDEAppendedAV1KeepsH264VideoCopy(t *testing.T) {
 	if body := start.Body.String(); !strings.Contains(body, "/base/index.m3u8") || strings.Contains(body, "480p1500k") || strings.Contains(body, "360p800k") {
 		t.Fatalf("copy-capable Roku master exposed cold encoded variants:\n%s", body)
 	}
+	if body := start.Body.String(); !strings.Contains(body, "mp4a.40.2") || strings.Contains(body, "ec-3") {
+		t.Fatalf("Roku HLS master advertised audio outside its effective target:\n%s", body)
+	}
 	f.trans.mu.Lock()
 	h := f.trans.sessions["roku-3840x-hls"]
 	f.trans.mu.Unlock()
@@ -151,11 +151,14 @@ func TestRokuHLSMDEAppendedAV1KeepsH264VideoCopy(t *testing.T) {
 	if h.req.StartupSegments != 4 {
 		t.Fatalf("startup segments = %d, want 4 for Roku VOD", h.req.StartupSegments)
 	}
+	if !h.req.Continuous {
+		t.Fatal("copy-capable Roku HLS retained a cross-resolution fast-start handoff")
+	}
 	if !d.VideoCopy || d.VideoCodec != "h264" {
 		t.Fatalf("decision = %+v (reason %q), want H.264 video copy", d, d.Reason)
 	}
-	if d.AudioCopy || d.AudioCodec != "eac3" {
-		t.Fatalf("decision = %+v (reason %q), want existing Roku HLS TrueHD conversion retained", d, d.Reason)
+	if d.AudioCopy || d.AudioCodec != "aac" || d.AudioChannels > 2 {
+		t.Fatalf("decision = %+v (reason %q), want Atmos E-AC-3 converted to Roku HLS AAC", d, d.Reason)
 	}
 }
 
@@ -168,9 +171,18 @@ func TestRokuSingleRungOnlyForCopyCapableHLS(t *testing.T) {
 	if singleRungHLSClient(r, entry, core.Decision{VideoCopy: false}) {
 		t.Fatal("Roku full transcode session lost its adaptive variants")
 	}
+	if !rokuCopyNeedsContinuousHLS(&Request{Product: "Plex for Roku", Platform: "Roku"}, core.Decision{VideoCopy: true}) {
+		t.Fatal("Roku copy session retained its encoded fast-start handoff")
+	}
+	if rokuCopyNeedsContinuousHLS(&Request{Product: "Plex for Roku", Platform: "Roku"}, core.Decision{VideoCopy: false}) {
+		t.Fatal("Roku video transcode unnecessarily disabled fast start")
+	}
 	entry.caps = core.ClientCaps{Product: "Plex for iOS", Platform: "iOS"}
 	if singleRungHLSClient(r, entry, core.Decision{VideoCopy: true}) {
 		t.Fatal("non-Roku copy session was changed")
+	}
+	if rokuCopyNeedsContinuousHLS(&Request{Product: "Plex for iOS", Platform: "iOS"}, core.Decision{VideoCopy: true}) {
+		t.Fatal("non-Roku copy session lost fast start")
 	}
 }
 

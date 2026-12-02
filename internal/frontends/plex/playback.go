@@ -2336,6 +2336,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		StartOffset:         ps.SourcePosition(p.offset),
 		ResumeHint:          resumeHint,
 		StartupSegments:     rokuVODStartupSegments(startPR),
+		Continuous:          rokuCopyNeedsContinuousHLS(startPR, dec),
 	})
 	if err != nil {
 		s.writeStartErr(w, r, pr, err)
@@ -2356,6 +2357,11 @@ func rokuVODStartupSegments(pr *Request) int {
 		return 4
 	}
 	return 1
+}
+
+func rokuCopyNeedsContinuousHLS(pr *Request, dec frontend.Decision) bool {
+	return dec.VideoCopy && pr != nil &&
+		(strings.EqualFold(pr.Platform, "Roku") || strings.Contains(strings.ToLower(pr.Product), "roku"))
 }
 
 // singleRungHLSClient reports smart-TV HTML apps (Plex for LG / webOS and

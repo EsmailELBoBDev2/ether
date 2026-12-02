@@ -3,7 +3,6 @@ package state
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -27,6 +26,17 @@ CREATE TABLE state_watch_listing (
   base INTEGER NOT NULL DEFAULT 0,
   absorbed INTEGER NOT NULL DEFAULT 0
 );`)
+	// The row is derived from the viewer's own watch rows: a purged viewer
+	// loses it, and a merge drops both so the clock follows MAX(updated_at)
+	// of the merged rows.
+	store.RegisterViewerPurge("state_watch_listing", []string{"state_watch_listing"}, func(ctx context.Context, tx *sql.Tx, uid int64) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM state_watch_listing WHERE user_id=?`, uid)
+		return err
+	})
+	store.RegisterViewerMerge("state_watch_listing", []string{"state_watch_listing"}, func(ctx context.Context, tx *sql.Tx, from, into int64) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM state_watch_listing WHERE user_id IN (?,?)`, from, into)
+		return err
+	})
 }
 
 // playheadOnly reports whether the write from old to cur keeps every input of
@@ -60,6 +70,17 @@ func playheadOnly(old, cur row, resumeAfter time.Duration) bool {
 func (s *State) reviseListingTx(ctx context.Context, tx *sql.Tx, userID int64, old, cur row) error {
 	if !playheadOnly(old, cur, s.ResumeAfter()) {
 		return clearListingTx(ctx, tx, userID)
+	}
+	// Lock the viewer's listing row before proving the write is the newest.
+	// clearListingTx writes the same row, so on PostgreSQL a concurrent list
+	// change on another node either commits before these reads (and is seen
+	// by them) or waits and clears the mark after this commit.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO state_watch_listing(user_id) VALUES(?) ON CONFLICT(user_id) DO NOTHING`, userID); err != nil {
+		return err
+	}
+	var base, absorbed int64
+	if err := tx.QueryRowContext(ctx, `SELECT base, absorbed FROM state_watch_listing WHERE user_id=?`+store.ForUpdate(store.DialectOf(s.db)), userID).Scan(&base, &absorbed); err != nil {
+		return err
 	}
 	key := int64(cur.ws.Key)
 	oldUpdated, oldViewed := old.ws.UpdatedAt.UnixNano(), old.ws.LastViewedAt.UnixNano()
@@ -95,32 +116,19 @@ func (s *State) reviseListingTx(ctx context.Context, tx *sql.Tx, userID int64, o
 	}
 	// The row was the strict maximum, so the listing clock before this write
 	// was oldUpdated, or base when oldUpdated was itself absorbed.
-	var base, absorbed int64
-	prior := int64(-1)
-	err = tx.QueryRowContext(ctx, `SELECT base, absorbed FROM state_watch_listing WHERE user_id=?`, userID).Scan(&base, &absorbed)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	if absorbed != oldUpdated {
 		base = oldUpdated
-	case err != nil:
-		return err
-	default:
-		prior = absorbed
-		if absorbed != oldUpdated {
-			base = oldUpdated
-		}
 	}
-	// Compare-and-set: a concurrent writer that cleared the mark wins, which
-	// moves the listing clock rather than hiding its change.
-	_, err = tx.ExecContext(ctx, `INSERT INTO state_watch_listing(user_id, base, absorbed) VALUES(?,?,?)
-		ON CONFLICT(user_id) DO UPDATE SET base=excluded.base, absorbed=excluded.absorbed WHERE state_watch_listing.absorbed=?`,
-		userID, base, cur.ws.UpdatedAt.UnixNano(), prior)
+	_, err = tx.ExecContext(ctx, `UPDATE state_watch_listing SET base=?, absorbed=? WHERE user_id=?`, base, cur.ws.UpdatedAt.UnixNano(), userID)
 	return err
 }
 
 // clearListingTx makes the viewer's listing clock follow MAX(updated_at)
-// again. Writers that save a watch row outside updateTx call it so their
-// change is never hidden behind an earlier playhead write.
+// again. It always writes the row, creating it when missing, so it takes the
+// same row lock as reviseListingTx and serializes with a playhead write on
+// another node. Writers that save a watch row outside updateTx call it so
+// their change is never hidden behind an earlier playhead write.
 func clearListingTx(ctx context.Context, tx *sql.Tx, userID int64) error {
-	_, err := tx.ExecContext(ctx, `UPDATE state_watch_listing SET absorbed=0 WHERE user_id=? AND absorbed<>0`, userID)
+	_, err := tx.ExecContext(ctx, `INSERT INTO state_watch_listing(user_id, base, absorbed) VALUES(?,0,0) ON CONFLICT(user_id) DO UPDATE SET absorbed=0`, userID)
 	return err
 }

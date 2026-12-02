@@ -558,7 +558,10 @@ func buildFFmpegArgs(cfg encoderConfig, accel string, canvasW, canvasH int, v vi
 		args = append(args,
 			"-filter_complex", filterGraph,
 			"-map", "[v]",
-			"-map", "0:a?",
+			// One audio track only: a clip can carry several (languages,
+			// commentary), and AVPlayer rejects muxed fMP4 whose init
+			// segment gains extra audio tracks across a discontinuity.
+			"-map", "0:a:0?",
 			"-c:a", "aac",
 			"-ac", "2",
 			"-ar", "48000",

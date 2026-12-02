@@ -846,3 +846,40 @@ func TestMPEGTSCopySeeksBelowTheKeyframeDecodeTime(t *testing.T) {
 	args := buildArgs(s)
 	mustContain(t, args[:inputIndex(args)+1], "-noaccurate_seek -ss 39.796 -i")
 }
+
+// The lab's Blu-ray chapter run: HDR10 HEVC MPEG-TS through the VAAPI
+// decode, Vulkan tone map and VAAPI encode, cut into chunks with keyframes
+// forced at the plan's absolute boundaries. Seeking at Start opened the first
+// chunk a GOP late and the 0.5 s opening segments after it were served as
+// empty fragments. The chunked run must seek early and trim at Start before
+// the hardware chain, without moving its forced keyframes.
+func TestChunkedMPEGTSToneMapSeeksBeforeTheKeyframe(t *testing.T) {
+	info := mustParse(t, "mkv_hevc_hdr10.json")
+	info.Container = "mpegts"
+	d := core.Decision{Kind: core.DecisionTranscode, Container: ContainerFMP4, VideoCodec: "h264", MaxHeight: 720, ToneMap: true,
+		AudioCodec: "aac", AudioStream: 1, AudioChannels: 2, AudioSampleRate: 48000, SubtitleStream: -1}
+	s := baseSpec(info, d)
+	s.Protocol = core.ProtocolHLS
+	s.Accel = core.HWAccel{Name: AccelVAAPI, Encoders: []string{"h264_vaapi"}, Device: "/dev/dri/renderD128"}
+	s.Features.hwaccels = map[string]bool{"vaapi": true, "vulkan": true}
+	s.Features.filters = map[string]bool{"scale": true, "format": true, "hwdownload": true, "hwupload": true, "scale_vaapi": true, "libplacebo": true, "trim": true, "atrim": true}
+	s.Features.vaapiToneMap = func(vaapiToneKey) vaapiToneMethod { return vaapiToneVulkanVPP }
+	s.Start, s.StartSeg = 3225958333333*time.Nanosecond, 0
+	s.ChunkDir, s.ChunkCut = "/tmp/sess/c-1", 500*time.Millisecond
+	for _, k := range []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 6 * time.Second} {
+		s.KeyTimes = append(s.KeyTimes, s.Start+k)
+	}
+	args := buildArgs(s)
+	in := inputIndex(args)
+	mustContain(t, args[:in+1], "-hwaccel_output_format vaapi -start_at_zero -copyts -noaccurate_seek -ss 3223.958 -i")
+	if g := filterGraph(args); !strings.HasPrefix(g, "[0:0]trim=start=3225.958333333,scale_vaapi=") || !strings.Contains(g, "libplacebo=") {
+		t.Errorf("graph does not trim at Start ahead of the tone map: %s", g)
+	}
+	mustContain(t, args, "atrim=start=3225.958333333", "-force_key_frames 3226.458,3226.958,3227.958,3231.958 ", "-hls_time 0.500")
+
+	// A run that restarts inside a GOP (a rung switch at segment 4) too.
+	s.Start, s.StartSeg, s.KeyTimes = 3231958333333*time.Nanosecond, 4, []time.Duration{3235958333333 * time.Nanosecond}
+	args = buildArgs(s)
+	mustContain(t, args[:inputIndex(args)+1], "-noaccurate_seek -ss 3229.958 -i")
+	mustContain(t, args, "[0:0]trim=start=3231.958333333,", "atrim=start=3231.958333333", "-force_key_frames 3235.958 ")
+}

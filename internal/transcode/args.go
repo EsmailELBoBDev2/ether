@@ -1048,10 +1048,17 @@ const mpegtsSeekLeadDuration = 2 * time.Second
 // opening segments collapse into one longer segment that no longer matches
 // the published timeline. Runs that already seek early (encoded or copied
 // audio preroll, NVENC) and copies keep their own seeks.
+//
+// Chunked runs need it most: their first chunk then opens up to a GOP after
+// Start and spans the short opening segments, so the session serves it as
+// the first segment and the next ones as empty fragments whose decode time
+// runs backwards. AVPlayer refetches them, switches rungs and gives up (a
+// Blu-ray chapter through the VAAPI tone map). Their forced keyframes are
+// absolute -copyts times, which the earlier seek does not move.
 func mpegtsSeekLead(s runSpec) time.Duration {
 	d := s.Decision
 	if s.Start <= 0 || s.Info.Container != "mpegts" || !d.EncodesVideo(s.Info) || len(inputTimestampArgs(s)) == 0 ||
-		s.LiveInput || s.LoopInput || s.ArchiveInput || s.RTXTimeline || s.ChunkDir != "" || len(s.KeyTimes) > 0 ||
+		s.LiveInput || s.LoopInput || s.ArchiveInput || s.RTXTimeline ||
 		s.CopyOrigin || s.HasSeekFrom || pceOutputSeeks(s) || hlsNVENCPreroll(s) > 0 {
 		return 0
 	}

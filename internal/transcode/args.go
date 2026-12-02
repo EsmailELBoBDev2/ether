@@ -467,7 +467,7 @@ func buildCodecArgs(s runSpec) []string {
 	// the input past it leaves the AAC decoder without its channel layout.
 	// Prime the decoder with a short prefix, then seek the same source. When
 	// that is unavailable, only local/short seeks may decode from the start.
-	pceOutputSeek := !s.SilenceAudio && s.Protocol == core.ProtocolHLS && d.Container != ContainerMatroska && s.Start > 0 && s.Info.Container == "mpegts" && a != nil && a.AACProgramConfig && !d.AudioCopy
+	pceOutputSeek := pceOutputSeeks(s)
 	pceInput, pcePrelude, pceBounded := "", time.Duration(0), false
 	if !s.SilenceAudio {
 		pceInput, pcePrelude, pceBounded = pceSeekInput(s)
@@ -585,6 +585,12 @@ func buildCodecArgs(s runSpec) []string {
 			seek = strconv.FormatFloat(start, 'f', 0, 64)
 			noAccurateSeek = true
 		} else if fmp4CopyDelayedMoovAudio(s, d, v, a) {
+			noAccurateSeek = true
+		} else if lead := mpegtsSeekLead(s); lead > 0 {
+			// Land before the keyframe that opens Start's GOP; the video
+			// chain and encoded audio trim at Start, copied audio drops
+			// packets before it.
+			seek = secs(s.Start - lead)
 			noAccurateSeek = true
 		} else if s.Protocol == core.ProtocolHTTP && s.Info.Video() != nil && d.VideoCopy && !s.LiveInput {
 			// A progressive player starts at the first picture it gets:
@@ -863,7 +869,7 @@ func buildCodecArgs(s runSpec) []string {
 				args = append(args, "-b:a", fmt.Sprintf("%dk", kbps))
 			}
 			filters := append([]string(nil), d.AudioFilters...)
-			if s.CopyOrigin && d.VideoCopy {
+			if (s.CopyOrigin && d.VideoCopy) || mpegtsSeekLead(s) > 0 {
 				filters = append(filters, "atrim=start="+strconv.FormatFloat(s.Start.Seconds(), 'f', 9, 64))
 			}
 			if start, ok := hlsAudioPreroll(s); ok {
@@ -1015,6 +1021,43 @@ func hlsCopiedAudioPreroll(s runSpec) (float64, bool) {
 		return 0, false
 	}
 	return math.Max(0, math.Floor(cut)-1), true
+}
+
+// pceOutputSeeks reports a run that seeks on the output side because its
+// ADTS program config may appear only in the source's first audio packet.
+func pceOutputSeeks(s runSpec) bool {
+	d := s.Decision
+	a := findStream(s.Info, d.AudioStream, "audio")
+	return !s.SilenceAudio && s.Protocol == core.ProtocolHLS && d.Container != ContainerMatroska && s.Start > 0 && s.Info.Container == "mpegts" && a != nil && a.AACProgramConfig && !d.AudioCopy
+}
+
+// mpegtsSeekLeadDuration covers a Blu-ray or broadcast GOP plus its
+// reorder delay.
+const mpegtsSeekLeadDuration = 2 * time.Second
+
+// mpegtsSeekLead is how far before Start an encoded MPEG-TS run seeks its
+// input. MPEG-TS has no keyframe index: a timestamp seek lands on the last
+// packet whose DTS is at or before the target, which is usually just after
+// the keyframe opening Start's GOP. It always is for a Blu-ray chapter mark,
+// an I-frame whose DTS precedes its PTS. The decoder then drops everything to
+// the next keyframe, up to a GOP late, and the forced keyframes of the
+// opening segments collapse into one longer segment that no longer matches
+// the published timeline. Runs that already seek early (encoded or copied
+// audio preroll, NVENC) and copies keep their own seeks.
+func mpegtsSeekLead(s runSpec) time.Duration {
+	d := s.Decision
+	if s.Start <= 0 || s.Info.Container != "mpegts" || !d.EncodesVideo(s.Info) || len(inputTimestampArgs(s)) == 0 ||
+		s.LiveInput || s.LoopInput || s.ArchiveInput || s.RTXTimeline || s.ChunkDir != "" || len(s.KeyTimes) > 0 ||
+		s.CopyOrigin || s.HasSeekFrom || pceOutputSeeks(s) || hlsNVENCPreroll(s) > 0 {
+		return 0
+	}
+	if _, ok := hlsAudioPreroll(s); ok {
+		return 0
+	}
+	if _, ok := hlsCopiedAudioPreroll(s); ok {
+		return 0
+	}
+	return min(s.Start, mpegtsSeekLeadDuration)
 }
 
 // fmp4CopyDelayedMoovAudio reports whether an HLS fMP4 copy-video restart
@@ -2124,6 +2167,8 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 	_, copiedPreroll := hlsCopiedAudioPreroll(s)
 	if encodedPreroll || copiedPreroll || hlsNVENCPreroll(s) > 0 {
 		chain = append([]string{"trim=start=" + secs(s.Start)}, chain...)
+	} else if mpegtsSeekLead(s) > 0 {
+		chain = append([]string{"trim=start=" + strconv.FormatFloat(s.Start.Seconds(), 'f', 9, 64)}, chain...)
 	}
 	p.inputArgs = append(p.inputArgs, chainInput...)
 

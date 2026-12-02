@@ -777,3 +777,47 @@ func TestFMP4CopyDelayedMoovAudioSeekArgs(t *testing.T) {
 		})
 	}
 }
+
+// An MPEG-TS seek lands after the keyframe opening the target's GOP, so an
+// encoded run seeks a GOP early and trims both streams at Start. Copies and
+// runs that already seek early keep their own seeks.
+func TestMPEGTSEncodeSeeksBeforeTheKeyframe(t *testing.T) {
+	info := core.MediaInfo{Container: "mpegts", Duration: 2 * time.Hour, Streams: []core.StreamInfo{
+		{Index: 0, Type: "video", Codec: "hevc", Width: 3840, Height: 2160, FrameRate: 24000.0 / 1001.0},
+		{Index: 2, Type: "audio", Codec: "pcm_bluray", Channels: 6, SampleRate: 48000},
+	}}
+	d := core.Decision{Kind: core.DecisionTranscode, Container: ContainerFMP4, VideoCodec: "h264", MaxHeight: 720,
+		AudioCodec: "aac", AudioStream: 2, AudioChannels: 2, AudioSampleRate: 48000, SubtitleStream: -1}
+	vaapi := core.HWAccel{Name: AccelVAAPI, Encoders: []string{"h264_vaapi"}, Device: "/dev/dri/renderD128"}
+	for _, tc := range []struct {
+		name         string
+		change       func(*runSpec)
+		seek         string
+		trim, absent []string
+	}{
+		{"chapter", func(*runSpec) {}, "-start_at_zero -copyts -noaccurate_seek -ss 3223.958 -i",
+			[]string{"trim=start=3225.958333333,", "atrim=start=3225.958333333"}, nil},
+		{"near-zero", func(s *runSpec) { s.Start = 1500 * time.Millisecond }, "-noaccurate_seek -ss 0.000 -i",
+			[]string{"trim=start=1.500000000,"}, nil},
+		{"copied-audio", func(s *runSpec) { s.Decision.AudioCopy, s.Decision.AudioCodec = true, "" }, "-noaccurate_seek -ss 3223.958 -i",
+			[]string{"trim=start=3225.958333333,", "drop='lt(pts*tb,3225.958)'"}, []string{"atrim"}},
+		{"matroska", func(s *runSpec) { s.Info.Container = "mkv" }, "-copyts -ss 3225.958 -i", nil, []string{"-noaccurate_seek", "trim=start"}},
+		{"video-copy", func(s *runSpec) { s.Decision.VideoCopy = true }, "-ss 3225.958 -i", nil, []string{"-noaccurate_seek", "trim=start"}},
+		{"title-start", func(s *runSpec) { s.Start, s.StartSeg = 0, 0 }, "", nil, []string{"-noaccurate_seek", "trim=start", "-ss"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := baseSpec(info, d)
+			s.Protocol = core.ProtocolHLS
+			s.Accel = vaapi
+			s.Start = 3225958333333 * time.Nanosecond
+			tc.change(&s)
+			args := buildArgs(s)
+			in := inputIndex(args)
+			if tc.seek != "" {
+				mustContain(t, args[:in+1], tc.seek)
+			}
+			mustContain(t, args, tc.trim...)
+			mustNotContain(t, args, tc.absent...)
+		})
+	}
+}

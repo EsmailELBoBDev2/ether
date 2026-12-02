@@ -1343,6 +1343,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		owner := decisionOwner(pr)
 		owner.Generation = arm.sessionID
 		s.decisionArms.Arm(owner, arm.key)
+		s.clearAttemptTermination(owner.ID)
 		if isPlayableKey(arm.key) {
 			s.recentClients.recordTitle(r, pr, arm.key, s.now())
 		}

@@ -189,12 +189,15 @@ func (s *Service) Create(ctx context.Context, owner Owner, req DiscSessionReques
 	if bind == nil || len(s.opts.Factories) == 0 {
 		return DiscSession{}, ErrUnsupported
 	}
-	ss, err := s.reserve(owner)
+	ss, existing, err := s.reserve(ctx, owner, req)
 	if err != nil {
 		return DiscSession{}, err
 	}
+	if existing != nil {
+		value, _ := existing.snapshot()
+		return value, nil
+	}
 	ss.bind = bind
-	ss.request = req
 	// Keep request values (locale, device and authorization memoization) but do
 	// not let the POST lifetime cancel preparation after its response is sent.
 	ss.operation = context.WithoutCancel(ctx)
@@ -219,30 +222,66 @@ func (s *Service) Create(ctx context.Context, owner Owner, req DiscSessionReques
 	return value, nil
 }
 
-func (s *Service) reserve(owner Owner) (*session, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ctx.Err() != nil {
-		return nil, ErrUnsupported
-	}
-	count := 0
-	active := 0
-	for _, ss := range s.sessions {
-		if !ss.admitted {
-			continue
+// reserve admits a new session for owner. A device that opens a disc screen
+// again has left its previous one, even when it never sent DELETE (a crash,
+// backgrounding, a route bug), so its earlier sessions are torn down first and
+// only then do the per-viewer and server caps apply. Other devices of the same
+// viewer keep their sessions. A retry carrying the idempotency key of a live
+// session returns that session instead of replacing it.
+func (s *Service) reserve(ctx context.Context, owner Owner, req DiscSessionRequest) (*session, *session, error) {
+	for {
+		s.mu.Lock()
+		if s.ctx.Err() != nil {
+			s.mu.Unlock()
+			return nil, nil, ErrUnsupported
 		}
-		active++
-		if ss.owner.Viewer == owner.Viewer {
-			count++
+		var previous []*session
+		count := 0
+		active := 0
+		for _, ss := range s.sessions {
+			if ss.owner == owner {
+				if req.IdempotencyKey != "" && ss.request.IdempotencyKey == req.IdempotencyKey && ss.ctx.Err() == nil {
+					s.mu.Unlock()
+					return nil, ss, nil
+				}
+				previous = append(previous, ss)
+			}
+			if !ss.admitted {
+				continue
+			}
+			active++
+			if ss.owner.Viewer == owner.Viewer {
+				count++
+			}
+		}
+		if len(previous) == 0 {
+			if count >= s.opts.MaxPerViewer || active >= s.opts.MaxSessions {
+				s.mu.Unlock()
+				return nil, nil, ErrCapacity
+			}
+			sctx, cancel := context.WithCancel(s.ctx)
+			ss := &session{owner: owner, id: rand.Text(), ctx: sctx, cancel: cancel, done: make(chan struct{}), notify: make(chan struct{}, 1), touch: make(chan struct{}, 1), changed: make(chan struct{}), assets: make(map[string]Asset), request: req, admitted: true}
+			s.sessions[ss.id] = ss
+			s.mu.Unlock()
+			return ss, nil, nil
+		}
+		s.mu.Unlock()
+		for _, ss := range previous {
+			if ss.ctx.Err() == nil {
+				ss.setState(DiscState{Mode: Ended, Reason: "superseded", Message: "this disc was opened again on the same device"})
+			}
+			ss.cancel()
+		}
+		// Wait like DELETE does, so the engine, binding and playback workers
+		// are released before the replacement counts against the caps.
+		for _, ss := range previous {
+			select {
+			case <-ss.done:
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			}
 		}
 	}
-	if count >= s.opts.MaxPerViewer || active >= s.opts.MaxSessions {
-		return nil, ErrCapacity
-	}
-	ctx, cancel := context.WithCancel(s.ctx)
-	ss := &session{owner: owner, id: rand.Text(), ctx: ctx, cancel: cancel, done: make(chan struct{}), notify: make(chan struct{}, 1), touch: make(chan struct{}, 1), changed: make(chan struct{}), assets: make(map[string]Asset), admitted: true}
-	s.sessions[ss.id] = ss
-	return ss, nil
 }
 
 func (s *Service) abandon(ss *session) {
@@ -584,6 +623,11 @@ func (s *Service) Poll(ctx context.Context, owner Owner, id string, after *uint6
 	for {
 		value, changed := ss.snapshot()
 		if ss.ctx.Err() != nil {
+			// A superseded session publishes its terminal state before it is
+			// canceled; deliver that to a subscriber still waiting on it.
+			if after != nil && value.Revision > *after && value.State.Mode == Ended {
+				return value, nil
+			}
 			return DiscSession{}, ErrNotFound
 		}
 		if after == nil || value.Revision > *after {
@@ -594,7 +638,6 @@ func (s *Service) Poll(ctx context.Context, owner Owner, id string, after *uint6
 		case <-ctx.Done():
 			return DiscSession{}, ctx.Err()
 		case <-ss.ctx.Done():
-			return DiscSession{}, ErrNotFound
 		case <-timer.C:
 			value, _ = ss.snapshot()
 			return value, nil

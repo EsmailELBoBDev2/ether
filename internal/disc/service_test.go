@@ -302,7 +302,7 @@ func TestDiscDeleteWaitsForCapacityRelease(t *testing.T) {
 			t.Error("Delete returned before binding cleanup finished")
 		default:
 		}
-		if _, err := s.Create(t.Context(), owner, req, bind); !errors.Is(err, ErrCapacity) {
+		if _, err := s.Create(t.Context(), Owner{Viewer: 1, Grant: "other-device"}, req, bind); !errors.Is(err, ErrCapacity) {
 			t.Errorf("create while binding is closing: got %v, want ErrCapacity", err)
 		}
 		close(release)
@@ -565,5 +565,102 @@ func TestDisablingDiscMenusCancelsInFlightPreparation(t *testing.T) {
 			t.Fatal("disabled preparation remained registered")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestDiscCreateFromSameDeviceSupersedesItsEarlierSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		engines := make(chan *sessionTestEngine, 4)
+		s := NewService(t.Context(), ServiceOptions{MaxPerViewer: 2, Factories: map[DiscFormat]Factory{DVD: func() Engine {
+			e := &sessionTestEngine{started: make(chan Disc, 1), closed: make(chan struct{})}
+			engines <- e
+			return e
+		}}})
+		t.Cleanup(s.Close)
+		owner := Owner{Viewer: 1, Grant: "tv"}
+		req := DiscSessionRequest{IdempotencyKey: "first", TitleID: "dvd", Start: "topMenu", Viewport: Viewport{Width: 720, Height: 480}}
+		bindingClosed := make(chan struct{})
+		first, err := s.Create(t.Context(), owner, req, func(context.Context, context.Context) (Binding, error) {
+			return Binding{Format: DVD, Close: func() { close(bindingClosed) }}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ready, err := s.Poll(t.Context(), owner, first.ID, &first.Revision)
+		if err != nil || ready.State.Mode != Scene {
+			t.Fatalf("first ready = %+v, %v", ready, err)
+		}
+		firstEngine := <-engines
+		waiting := make(chan DiscSession, 1)
+		go func() {
+			got, _ := s.Poll(t.Context(), owner, first.ID, &ready.Revision)
+			waiting <- got
+		}()
+		synctest.Wait()
+
+		retry, err := s.Create(t.Context(), owner, req, func(context.Context, context.Context) (Binding, error) {
+			t.Error("idempotent retry bound a new session")
+			return Binding{}, ErrInvalid
+		})
+		if err != nil || retry.ID != first.ID {
+			t.Fatalf("idempotent retry = %+v, %v; want session %s", retry, err, first.ID)
+		}
+
+		req.IdempotencyKey = "second"
+		second, err := s.Create(t.Context(), owner, req, func(context.Context, context.Context) (Binding, error) {
+			return Binding{Format: DVD}, nil
+		})
+		if err != nil || second.ID == first.ID {
+			t.Fatalf("second create = %+v, %v", second, err)
+		}
+		select {
+		case <-firstEngine.closed:
+		default:
+			t.Fatal("superseded engine was not closed before the replacement was admitted")
+		}
+		select {
+		case <-bindingClosed:
+		default:
+			t.Fatal("superseded binding was not closed before the replacement was admitted")
+		}
+		select {
+		case got := <-waiting:
+			if got.State.Mode != Ended || got.State.Reason != "superseded" {
+				t.Fatalf("subscriber saw %+v, want ended/superseded", got.State)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("subscriber was not told the superseded session ended")
+		}
+		if _, err := s.Poll(t.Context(), owner, first.ID, nil); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("superseded session still visible: %v", err)
+		}
+		s.mu.Lock()
+		live := len(s.sessions)
+		s.mu.Unlock()
+		if live != 1 {
+			t.Fatalf("live sessions = %d, want 1", live)
+		}
+	})
+}
+
+func TestDiscCreateFromOtherDevicesKeepsViewerCap(t *testing.T) {
+	s := NewService(t.Context(), ServiceOptions{MaxPerViewer: 2, Factories: map[DiscFormat]Factory{DVD: func() Engine {
+		return &sessionTestEngine{started: make(chan Disc, 1), closed: make(chan struct{})}
+	}}})
+	t.Cleanup(s.Close)
+	req := DiscSessionRequest{TitleID: "dvd", Start: "topMenu", Viewport: Viewport{Width: 720, Height: 480}}
+	bind := func(context.Context, context.Context) (Binding, error) { return Binding{Format: DVD}, nil }
+	tv, err := s.Create(t.Context(), Owner{Viewer: 1, Grant: "tv"}, req, bind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Create(t.Context(), Owner{Viewer: 1, Grant: "phone"}, req, bind); err != nil {
+		t.Fatalf("second device: %v", err)
+	}
+	if _, err := s.Create(t.Context(), Owner{Viewer: 1, Grant: "tablet"}, req, bind); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("third device: got %v, want ErrCapacity", err)
+	}
+	if _, err := s.Poll(t.Context(), Owner{Viewer: 1, Grant: "tv"}, tv.ID, nil); err != nil {
+		t.Fatalf("another device's create closed the TV session: %v", err)
 	}
 }

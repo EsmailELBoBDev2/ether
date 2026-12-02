@@ -32,3 +32,5 @@ The script validates the archive paths and required runtime members, then writes
 When a later Ether build embeds a different runtime version, servers with Java menus enabled download and atomically install that version. Servers with the setting off do nothing. Downloads use Ether's normal outbound HTTP transport and are verified before the new immutable version directory becomes active.
 
 `ETHER_BDJ_BUNDLE` remains the operator escape hatch for a trusted, externally managed bundle. When set, Ether does not download or remove a runtime and shows the setting as **Provided by the host**.
+
+The Linux archives are built in the Docker `bdj` stage (`packaging/docker/Dockerfile.goreleaser.<arch>`), whose `eclipse-temurin:17-jdk-noble` base is pinned by image-index digest so the bundled JRE is reproducible (Temurin 17.0.21.1+2 at the pinned digest). Bump the digest deliberately, together with the runtime version in the manifest, when updating the JRE.

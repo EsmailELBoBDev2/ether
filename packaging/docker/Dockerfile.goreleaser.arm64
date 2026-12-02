@@ -3,7 +3,7 @@
 # root has the target binary as ./ether plus staged ffmpeg from
 # scripts/fetch-ffmpeg.sh). Used by the `dockers:` section of
 # .goreleaser.yaml. For from-source builds use the repo-root Dockerfile.
-FROM eclipse-temurin:17-jdk-noble AS bdj
+FROM eclipse-temurin:17-jdk-noble@sha256:8d221db369c64062a041ae21724057fcd59ddfecb74acf0d15302521816412cb AS bdj
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential curl python3 pkg-config xz-utils bzip2 \
  && rm -rf /var/lib/apt/lists/*

@@ -33,11 +33,15 @@ func (*transferTestEngine) Close() error { return nil }
 type startCaptureEngine struct {
 	available bool
 	started   chan Disc
+	startErr  error
 }
 
 func (e *startCaptureEngine) Start(_ context.Context, d Disc) (DiscState, error) {
 	if e.started != nil {
 		e.started <- d
+	}
+	if e.startErr != nil {
+		return DiscState{}, e.startErr
 	}
 	return DiscState{Mode: Stream, Stream: &DiscStream{}}, nil
 }
@@ -214,6 +218,36 @@ func TestHDMVTransferRetriesNextAutomaticDiscCandidate(t *testing.T) {
 	})
 	if err != nil || got.Format != DVD || got.State.Mode != Scene || !marked || !retried {
 		t.Fatalf("retry = %+v, marked=%v retried=%v err=%v", got, marked, retried, err)
+	}
+}
+
+func TestAutomaticMixedBDJStartFailureRetriesDVD(t *testing.T) {
+	retried := false
+	s := NewService(t.Context(), ServiceOptions{Factories: map[DiscFormat]Factory{
+		BDJ: func() Engine {
+			return &startCaptureEngine{available: true, startErr: errors.New("BD-J startup failed")}
+		},
+		DVD: func() Engine { return &featureTestEngine{available: true} },
+	}})
+	t.Cleanup(s.Close)
+	owner := Owner{Viewer: 1}
+	created, err := s.Create(t.Context(), owner, DiscSessionRequest{
+		TitleID: "movie", Start: "firstPlay", Viewport: Viewport{Width: 1920, Height: 1080},
+	}, func(context.Context, context.Context) (Binding, error) {
+		return Binding{
+			Format: BDJ,
+			Retry: func(context.Context, context.Context) (Binding, error) {
+				retried = true
+				return Binding{Format: DVD}, nil
+			},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, err := s.Poll(t.Context(), owner, created.ID, &created.Revision)
+	if err != nil || ready.Format != DVD || ready.State.Mode != Scene || !retried {
+		t.Fatalf("automatic retry = %+v, retried=%v err=%v", ready, retried, err)
 	}
 }
 

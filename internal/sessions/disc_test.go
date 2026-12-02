@@ -296,7 +296,7 @@ func (p *mappedDiscPlayback) PrepareSurface(_ context.Context, _ *core.User, _ c
 	return nil, core.ErrNotFound
 }
 
-func TestOpenDiscRetriesDVDWhenAutomaticBluRayNeedsUnavailableBDJ(t *testing.T) {
+func TestOpenDiscDoesNotUsePrewarmPolicyToRejectAutomaticPureBDJ(t *testing.T) {
 	active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
 	item := core.MovieKey(1)
 	playback := &mappedDiscPlayback{
@@ -341,11 +341,11 @@ func TestOpenDiscRetriesDVDWhenAutomaticBluRayNeedsUnavailableBDJ(t *testing.T) 
 	opened, err := broker.OpenDisc(t.Context(), t.Context(), frontend.PlanRequest{
 		Protocol: "vela", Viewer: &core.Viewer{ID: 1}, Device: core.Device{ID: "box"}, Item: item, Caps: testDiscClientCaps(),
 	}, "firstPlay")
-	if err != nil || opened.Format != disc.DVD {
+	if err != nil || opened.Format != disc.BDJ {
 		t.Fatalf("OpenDisc = %+v, %v", opened, err)
 	}
-	if !slices.Equal(playback.calls, []string{"java-bluray", "dvd9"}) {
-		t.Fatalf("disc-only retry calls = %v", playback.calls)
+	if !slices.Equal(playback.calls, []string{"java-bluray"}) {
+		t.Fatalf("disc open calls = %v", playback.calls)
 	}
 }
 

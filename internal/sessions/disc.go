@@ -134,9 +134,6 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 	if req.Protocol != "vela" || req.Item == 0 || req.Item.IsPluginKey() {
 		return frontend.DiscSource{}, disc.ErrUnsupported
 	}
-	if req.Viewer != nil && !b.discPrewarmAllowed(disc.BDJ) {
-		excluded = append(slices.Clone(excluded), b.knownBDJReleases(req.Viewer.ID, req.Item)...)
-	}
 	var media core.DiscMedia
 	var format disc.DiscFormat
 	var discReleaseID string
@@ -158,10 +155,6 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 		if format == disc.BDJ && b.videoOff(req.Caps) {
 			_ = media.Close()
 			return frontend.ErrVideoTranscodingDisabled
-		}
-		if format == disc.BDJ && !b.discPrewarmAllowed(disc.BDJ) {
-			_ = media.Close()
-			return disc.ErrNeedsBDJ
 		}
 		if format == "" {
 			_ = media.Close()

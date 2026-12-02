@@ -358,7 +358,12 @@ func (s *Service) prepare(ss *session) error {
 	}
 	state, err := s.startMounted(op, ss)
 	if err != nil {
-		state, err = s.handleBDJTransfer(op, ss, err)
+		var transfer *BDJTransferError
+		if errors.As(err, &transfer) {
+			state, err = s.handleBDJTransfer(op, ss, err)
+		} else {
+			state, err = s.retryMounted(op, ss, err)
+		}
 	}
 	if err != nil {
 		return err
@@ -370,7 +375,7 @@ func (s *Service) prepare(ss *session) error {
 		return ErrInvalid
 	}
 	ss.stateMu.Lock()
-	ss.value.Format = b.Format
+	ss.value.Format = ss.mounted.Format
 	ss.stateMu.Unlock()
 	ss.setState(state)
 	return nil
@@ -410,10 +415,12 @@ func (s *Service) handleBDJTransfer(ctx context.Context, ss *session, cause erro
 	if ss.binding.RequiresBDJ != nil {
 		ss.binding.RequiresBDJ()
 	}
+	bdjAvailable := false
 	if factory := s.opts.Factories[BDJ]; factory != nil {
 		engine := factory()
 		if engine != nil {
 			if available, ok := engine.(FeatureAvailability); !ok || available.DiscMenuAvailable() {
+				bdjAvailable = true
 				if ss.engine != nil {
 					_ = ss.engine.Close()
 				}
@@ -427,40 +434,61 @@ func (s *Service) handleBDJTransfer(ctx context.Context, ss *session, cause erro
 					ss.value.Format = BDJ
 					ss.stateMu.Unlock()
 				}
-				return state, err
+				if err == nil {
+					return state, nil
+				}
+				cause = err
+			} else {
+				_ = engine.Close()
 			}
-			_ = engine.Close()
 		}
 	}
-	if retry := ss.binding.Retry; retry != nil {
-		b, err := retry(ctx, ss.ctx)
-		if err == nil {
-			if ss.engine != nil {
-				_ = ss.engine.Close()
-				ss.engine = nil
-			}
-			if ss.cleanup != nil {
-				ss.cleanup()
-			}
-			s.installBinding(ss, b)
-			ss.mounted.Format = b.Format
-			ss.mounted.Request.StartTitle = nil
-			ss.mounted.Source = b.Source
-			ss.mounted.Playback = b.Playback
-			ss.mounted.MenuStill = b.MenuStill
-			state, startErr := s.startMounted(ctx, ss)
-			if startErr == nil {
-				ss.stateMu.Lock()
-				ss.value.Format = b.Format
-				ss.stateMu.Unlock()
-				return state, nil
-			}
-		}
+	if state, err := s.retryMounted(ctx, ss, cause); err == nil {
+		return state, nil
+	}
+	if bdjAvailable {
+		return DiscState{}, cause
 	}
 	return DiscState{
 		Mode: Ended, Reason: "error", Message: "this disc needs Blu-ray Java menus",
 		PreparationError: ErrNeedsBDJ,
 	}, nil
+}
+
+// retryMounted advances only through the bounded authored-disc chain supplied
+// for automatic selection. Explicit versions have no Retry callback, and the
+// broker caps the chain independently, so this can never fall back to ordinary
+// video or loop over an unbounded candidate set.
+func (s *Service) retryMounted(ctx context.Context, ss *session, cause error) (DiscState, error) {
+	for retry := ss.binding.Retry; retry != nil; retry = ss.binding.Retry {
+		b, err := retry(ctx, ss.ctx)
+		if err != nil {
+			return DiscState{}, errors.Join(cause, err)
+		}
+		if ss.engine != nil {
+			_ = ss.engine.Close()
+			ss.engine = nil
+		}
+		if ss.cleanup != nil {
+			ss.cleanup()
+		}
+		s.installBinding(ss, b)
+		ss.mounted.Format = b.Format
+		ss.mounted.Request.StartTitle = nil
+		ss.mounted.Source = b.Source
+		ss.mounted.Playback = b.Playback
+		ss.mounted.MenuStill = b.MenuStill
+		state, startErr := s.startMounted(ctx, ss)
+		if startErr != nil {
+			cause = startErr
+			continue
+		}
+		ss.stateMu.Lock()
+		ss.value.Format = b.Format
+		ss.stateMu.Unlock()
+		return state, nil
+	}
+	return DiscState{}, cause
 }
 
 func (ss *session) updatePreparation(hint string, progress *float64) {

@@ -64,24 +64,33 @@ func (s *Store) Get(release, kind, name string) ([]byte, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.path(release, kind, name)
+	b, ok := s.readBounded(p, s.entryLimit(kind))
+	if !ok {
+		// Close before removing: Windows refuses to delete an open file.
+		_ = os.Remove(p)
+		return nil, false
+	}
+	now := time.Now()
+	_ = os.Chtimes(p, now, now)
+	return b, true
+}
+
+// readBounded reads a regular, non-empty file of at most limit bytes and
+// closes it before returning, so the caller may remove a rejected entry.
+func (s *Store) readBounded(p string, limit int64) ([]byte, bool) {
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, false
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	limit := s.entryLimit(kind)
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
-		_ = os.Remove(p)
 		return nil, false
 	}
 	b, err := io.ReadAll(io.LimitReader(f, limit))
-	if err != nil || int64(len(b)) != info.Size() || int64(len(b)) > limit {
-		_ = os.Remove(p)
+	if err != nil || int64(len(b)) != info.Size() {
 		return nil, false
 	}
-	now := time.Now()
-	_ = os.Chtimes(p, now, now)
 	return b, true
 }
 

@@ -28,13 +28,29 @@ check_sha256() {
     shasum -a 256 -c -
   fi
 }
+# Upstream hosts (Maven Central, Savannah) rate-limit or time out on shared
+# CI runners: retry each location, then fall back to the pinned mirrors in
+# build-input-mirrors.txt. The checksum after each download decides.
+fetch_with_mirrors() {
+  urls="$2 $(awk -v name="$1" '$1 == name { print $2 }' "$here/build-input-mirrors.txt" 2>/dev/null)"
+  for _ in 1 2; do
+    for u in $urls; do
+      if curl -fsSL --retry 3 --retry-delay 10 --retry-all-errors --connect-timeout 20 --max-time 900 "$u" -o "$1"; then
+        return 0
+      fi
+      echo "BD-J input $1: download from $u failed, trying the next location" >&2
+    done
+  done
+  echo "BD-J input $1: every download location failed" >&2
+  return 1
+}
 while read -r sum url; do
   file=${url##*/}
   case "$file" in llvm-mingw-*|OpenJDK17U-*) continue ;; esac
   if [ -n "${BDJ_INPUT_DIR:-}" ] && [ -f "$BDJ_INPUT_DIR/$file" ]; then
     cp "$BDJ_INPUT_DIR/$file" "$file"
   else
-    curl -fsSL --retry 3 "$url" -o "$file"
+    fetch_with_mirrors "$file" "$url"
   fi
   printf '%s  %s\n' "$sum" "$file" | check_sha256
 done < build-inputs.sha256

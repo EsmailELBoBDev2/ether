@@ -2351,7 +2351,9 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 
 func rokuVODStartupSegments(pr *Request) int {
 	if pr != nil && (strings.EqualFold(pr.Platform, "Roku") || strings.Contains(strings.ToLower(pr.Product), "roku")) {
-		return 2
+		// Roku 9.22 requests the opening segments in a tight burst and cancels
+		// each request within milliseconds if it is not already complete.
+		return 4
 	}
 	return 1
 }
@@ -2360,7 +2362,7 @@ func rokuVODStartupSegments(pr *Request) int {
 // Plex for VIDAA) whose native HLS demuxer wedges in a seek loop if ABR
 // switches across shared-encoder TS resolutions mid-stream (#408). Explicit
 // Plex quality-menu changes still renegotiate start.m3u8.
-func singleRungHLSClient(r *http.Request, entry *transcodeEntry) bool {
+func singleRungHLSClient(r *http.Request, entry *transcodeEntry, dec frontend.Decision) bool {
 	product, platform := "", ""
 	if pr := FromContext(r.Context()); pr != nil {
 		product, platform = pr.Product, pr.Platform
@@ -2380,6 +2382,15 @@ func singleRungHLSClient(r *http.Request, entry *transcodeEntry) bool {
 	switch strings.ToLower(strings.TrimSpace(platform)) {
 	case "webos", "vidaa":
 		return true
+	case "roku":
+		// A copied primary is ready much sooner than any lazy encoded rung.
+		// Roku switches into those cold rungs before playback, then cancels
+		// their next segment almost immediately. Keep copy-capable sessions on
+		// the negotiated copy rendition; explicit quality changes still restart.
+		return dec.VideoCopy
+	}
+	if strings.Contains(strings.ToLower(product), "roku") {
+		return dec.VideoCopy
 	}
 	return false
 }
@@ -2398,7 +2409,7 @@ func (s *Server) writeMasterPlaylist(w http.ResponseWriter, r *http.Request, ses
 	baseBandwidth := 0
 	if ls, ok := hs.(frontend.HLSLadderSession); ok {
 		rungs := ls.Rungs()
-		if singleRungHLSClient(r, entry) && len(rungs) > 1 {
+		if singleRungHLSClient(r, entry, dec) && len(rungs) > 1 {
 			rungs = rungs[:1]
 		}
 		if len(rungs) == 1 {
@@ -3881,6 +3892,13 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, status)
 		return
 	}
+	if s.rokuSubtitleExplicitlyOff(pr, binding.Key) {
+		// Roku probes issued sidecars even when start.m3u8 explicitly selected
+		// no subtitle. Opening an on-demand sidecar can block on the remote
+		// source long enough for the app to restart otherwise.
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if binding.Info.Type == "lyrics" {
 		s.serveLyricStream(w, r, pr.User, binding.Key)
 		return
@@ -3948,6 +3966,20 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", ct)
 	_, _ = io.Copy(w, io.LimitReader(reader, 32<<20))
+}
+
+func (s *Server) rokuSubtitleExplicitlyOff(pr *Request, key frontend.RatingKey) bool {
+	if pr == nil || pr.User == nil ||
+		!(strings.EqualFold(pr.Platform, "Roku") || strings.Contains(strings.ToLower(pr.Product), "roku")) {
+		return false
+	}
+	for _, id := range s.transcodes.forClient(pr.User.ID, pr.ClientID, key) {
+		entry, ok := s.transcodes.get(id)
+		if ok && entry.started && entry.subtitle < 0 && entry.requested.subSet && entry.requested.subStream == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // logPlaybackStart records only parsed playback controls, never URL queries,

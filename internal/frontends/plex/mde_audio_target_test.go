@@ -1,6 +1,8 @@
 package plex
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -93,6 +95,11 @@ func TestRokuHLSMDEAppendedAV1KeepsH264VideoCopy(t *testing.T) {
 	f := newFixture()
 	f.srv.setTranscoder(&realDecider{f.trans})
 	defer f.srv.Close()
+	f.trans.rungs = []core.HLSRung{
+		{ID: "base", Bandwidth: 44_000_000},
+		{ID: "480p1500k", Bandwidth: 1_500_000},
+		{ID: "360p800k", Bandwidth: 800_000},
+	}
 
 	streams := []core.StreamInfo{
 		{Index: 0, Type: "video", Codec: "h264", Profile: "High", Level: 41, BitDepth: 8, Width: 1920, Height: 1080, FrameRate: 23.976, BitrateKbps: 25000},
@@ -127,8 +134,12 @@ func TestRokuHLSMDEAppendedAV1KeepsH264VideoCopy(t *testing.T) {
 	if rec := f.get(t, "/video/:/transcode/universal/decision?"+common+"&hasMDE=1", append(jsonAccept, hdr...)...); rec.Code != 200 {
 		t.Fatalf("decision: %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := f.get(t, "/video/:/transcode/universal/start.m3u8?"+common, hdr...); rec.Code != 200 {
-		t.Fatalf("start.m3u8: %d %s", rec.Code, rec.Body.String())
+	start := f.get(t, "/video/:/transcode/universal/start.m3u8?"+common, hdr...)
+	if start.Code != 200 {
+		t.Fatalf("start.m3u8: %d %s", start.Code, start.Body.String())
+	}
+	if body := start.Body.String(); !strings.Contains(body, "/base/index.m3u8") || strings.Contains(body, "480p1500k") || strings.Contains(body, "360p800k") {
+		t.Fatalf("copy-capable Roku master exposed cold encoded variants:\n%s", body)
 	}
 	f.trans.mu.Lock()
 	h := f.trans.sessions["roku-3840x-hls"]
@@ -137,14 +148,29 @@ func TestRokuHLSMDEAppendedAV1KeepsH264VideoCopy(t *testing.T) {
 		t.Fatal("start.m3u8 started no encoder session")
 	}
 	d := h.req.Decision
-	if h.req.StartupSegments != 2 {
-		t.Fatalf("startup segments = %d, want 2 for Roku VOD", h.req.StartupSegments)
+	if h.req.StartupSegments != 4 {
+		t.Fatalf("startup segments = %d, want 4 for Roku VOD", h.req.StartupSegments)
 	}
 	if !d.VideoCopy || d.VideoCodec != "h264" {
 		t.Fatalf("decision = %+v (reason %q), want H.264 video copy", d, d.Reason)
 	}
 	if d.AudioCopy || d.AudioCodec != "eac3" {
 		t.Fatalf("decision = %+v (reason %q), want existing Roku HLS TrueHD conversion retained", d, d.Reason)
+	}
+}
+
+func TestRokuSingleRungOnlyForCopyCapableHLS(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/video/:/transcode/universal/start.m3u8", nil)
+	entry := &transcodeEntry{caps: core.ClientCaps{Product: "Plex for Roku", Platform: "Roku"}}
+	if !singleRungHLSClient(r, entry, core.Decision{VideoCopy: true}) {
+		t.Fatal("Roku copy session exposed cold encoded variants")
+	}
+	if singleRungHLSClient(r, entry, core.Decision{VideoCopy: false}) {
+		t.Fatal("Roku full transcode session lost its adaptive variants")
+	}
+	entry.caps = core.ClientCaps{Product: "Plex for iOS", Platform: "iOS"}
+	if singleRungHLSClient(r, entry, core.Decision{VideoCopy: true}) {
+		t.Fatal("non-Roku copy session was changed")
 	}
 }
 

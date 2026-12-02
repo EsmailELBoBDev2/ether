@@ -13,7 +13,9 @@ CHECKSUM
   if [ -n "${BDJ_INPUT_DIR:-}" ] && [ -f "$BDJ_INPUT_DIR/$name" ]; then
     cp "$BDJ_INPUT_DIR/$name" "$dest"
   else
-    curl -fsSL --retry 3 "$url" -o "$dest"
+    # Upstream mirrors (Maven Central, Savannah) rate-limit shared CI
+    # runners with HTTP 429; back off long enough for the window to pass.
+    curl -fsSL --retry 8 --retry-delay 15 --retry-max-time 600 --retry-all-errors "$url" -o "$dest"
   fi
   printf '%s  %s\n' "$sum" "$dest" | sha256sum -c -
 )

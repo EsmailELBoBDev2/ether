@@ -559,8 +559,11 @@ func (b *liveHLSBuffer) renderPlaylist() (string, bool) {
 	if targetDur < 1 {
 		targetDur = 1
 	}
-	partHoldBack := math.Max(maxPartDur*2.1, 0.35)
-	holdBack := math.Max(maxSegDur*2.0, 1.0)
+	// RFC 8216bis 4.4.3.8 requires HOLD-BACK >= 3 x TARGETDURATION, and Apple's
+	// HLS authoring spec requires PART-HOLD-BACK >= 3 x PART-TARGET. AVPlayer
+	// rejects the playlist outright when either is smaller.
+	partHoldBack := 3 * maxPartDur
+	holdBack := math.Max(3*float64(targetDur), maxSegDur*3)
 
 	mediaSeq := b.nextMSN
 	if len(b.segments) > 0 {

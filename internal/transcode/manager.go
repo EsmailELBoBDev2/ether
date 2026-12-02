@@ -1169,9 +1169,18 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	}
 	if req.AdaptiveHLS {
 		for i := range rungs {
-			setAdaptiveRungCodecs(req.Info, &rungs[i], v)
+			encoder, _ := (runSpec{Info: req.Info, Decision: rungs[i].decision, Accel: m.hw, Features: m.feat}).videoEncoder()
+			setAdaptiveRungCodecs(req.Info, &rungs[i], v, encoder)
 		}
 		d = rungs[0].decision
+	} else if req.SDRFallbackRungID != "" && v != nil {
+		// The SDR alternative pins its level so its CODECS are the encoder's.
+		for i := 1; i < len(rungs); i++ {
+			if rungs[i].id == req.SDRFallbackRungID && !rungs[i].decision.VideoCopy {
+				encoder, _ := (runSpec{Info: req.Info, Decision: rungs[i].decision, Accel: m.hw, Features: m.feat}).videoEncoder()
+				setAdaptiveRungCodecs(req.Info, &rungs[i], v, encoder)
+			}
+		}
 	}
 	if proto == core.ProtocolHLS && d.Container == ContainerMatroska && len(rungs) > 1 {
 		// Plex's native player probes every rendition's initialization and
@@ -1502,6 +1511,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		serialRungs:             req.QualityRungs || req.AdaptiveHLS,
 		adaptiveHLS:             req.AdaptiveHLS,
 		adaptiveUnavailable:     req.AdaptiveUnavailable,
+		sdrFallback:             req.SDRFallbackRungID,
 		adaptiveCopyAligned:     adaptiveCopyAligned,
 		adaptiveCopyDecodeLead:  copyStart.decodeLead,
 		adaptiveMaxKbps:         req.AdaptiveMaxKbps,

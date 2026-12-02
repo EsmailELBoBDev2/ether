@@ -38,6 +38,7 @@ type Session struct {
 	serialRungs             bool
 	adaptiveHLS             bool
 	adaptiveUnavailable     string
+	sdrFallback             string // quality rung an HDR master lists as its SDR alternative
 	adaptiveCopyAligned     bool
 	adaptiveExcludeCopy     bool
 	adaptiveCopyDecodeLead  time.Duration

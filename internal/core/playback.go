@@ -58,6 +58,9 @@ type HLSRequest struct {
 	QualityRungs    bool
 	QualityRungIDs  []string
 	QualityVariants []QualityVariant `json:"-"`
+	// SDRFallbackRungID names the quality rung an HDR master also lists as
+	// its VIDEO-RANGE=SDR alternative, for players on an SDR output.
+	SDRFallbackRungID string
 
 	// LazyStart defers the first encoder until the client selects a rendition.
 	LazyStart bool

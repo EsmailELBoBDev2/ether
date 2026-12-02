@@ -1430,9 +1430,10 @@ func (c *Client) doSearch(ctx context.Context, params url.Values, id config.Iden
 	if fresh {
 		flight += "|fresh"
 	}
-	return c.queryFlights.run(ctx, flight, emit, func() ([]core.Release, error) {
+	return c.queryFlights.run(ctx, flight, emit, func(ctx context.Context) ([]core.Release, error) {
 		if !fresh {
 			if cached, ok := c.cacheGet(ctx, key); ok {
+				core.NotePrivate(ctx, cached)
 				if emit != nil && len(cached) > 0 {
 					emit(slices.Clone(cached))
 				}
@@ -1440,6 +1441,9 @@ func (c *Client) doSearch(ctx context.Context, params url.Values, id config.Iden
 			}
 		}
 		rs, err := c.requestSearch(ctx, params, id, media)
+		// Every copy a query returned, before any de-duplication, also
+		// from an answer that then failed.
+		core.NotePrivate(ctx, rs)
 		if err == nil {
 			c.cachePut(context.WithoutCancel(ctx), key, rs)
 		}
@@ -1529,6 +1533,7 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 	if err == nil {
 		stampMissingCategory(results, media)
 	}
+	core.NotePrivate(ctx, results)
 	out := c.feedReleases(results)
 	if admitted && !(err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, ErrIndexerPaused))) {
 		localBudget := !reserved && errors.Is(err, core.ErrBudgetExhausted)
@@ -1562,6 +1567,8 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 const primaryMissKey = "|primary-miss"
 
 func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
+	// Its own record of private copies, stored with its cached results.
+	ctx, _ = core.WithPrivateHashes(ctx)
 	cats, err := core.SearchCategories(req.Category)
 	if err != nil {
 		return nil, err
@@ -2034,6 +2041,7 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	if req.ManualQuery != "" {
 		return nil, nil
 	}
+	ctx, _ = core.WithPrivateHashes(ctx)
 	if cfg := c.Config(); !cfg.Enabled {
 		return nil, fmt.Errorf("indexer %q is disabled", c.Name())
 	}
@@ -2636,6 +2644,7 @@ func (c *Client) backendSearch(ctx context.Context, req core.SearchRequest) ([]c
 	rels, err := c.stampBackend(subCtx, "search", func(ctx context.Context, reserve func(context.Context, string) error) ([]core.Release, error) {
 		return b.Search(ctx, req, reserve)
 	})
+	core.NotePrivate(ctx, rels)
 	incomplete := subCov.Incomplete()
 	if incomplete {
 		core.NoteSearchIncomplete(ctx)

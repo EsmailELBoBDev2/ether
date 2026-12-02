@@ -98,6 +98,11 @@ type Service struct {
 	// hinter holds the plugins answering which torrents a provider holds
 	// (cache_hints.go); read without s.mu, before the hint deadline starts.
 	hinter atomic.Pointer[CacheHinter]
+	// hintJobs runs the search-time asks in the background.
+	hintJobs hintRunner
+	// hintsReadHook, when set by a test, runs once the hint ask's account
+	// reads are done.
+	hintsReadHook func()
 
 	cdnEdges knownCDNEdges
 
@@ -1275,6 +1280,10 @@ func (s *Service) storedPayload(ctx context.Context, key string) (Payload, bool)
 		return Payload{}, false
 	}
 	p, err := DecodePayload([]byte(raw))
+	if err == nil && p.Private && p.InfoHash != "" {
+		// A stored private descriptor counts after a restart.
+		core.NotePrivateHashes(ctx, []string{p.InfoHash})
+	}
 	return p, err == nil
 }
 

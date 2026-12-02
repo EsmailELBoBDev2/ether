@@ -23,11 +23,11 @@ import (
 func TestHealthCheckCatchesEarlyGapOverNNTP(t *testing.T) {
 	srv := nntptest.Start(t, nntptest.Options{})
 
-	// 2,000 segments so scaledHeadSlots(2000)=15 covers slot 14 (past the old
-	// 12-slot head) while the first spread sample sits much later (slot ~181).
+	// 4,096 segments so the scaled head covers slot 14 while the first
+	// spread sample sits much later.
 	const (
 		segSize = 8_000
-		numSegs = 2000
+		numSegs = 4096
 		gapSlot = 14 // 0-based; part 15
 	)
 	rel, err := srv.Post(
@@ -137,10 +137,10 @@ func TestSelectHealthSamplesSmallReleaseCostAndBoundedReservation(t *testing.T) 
 		t.Fatalf("100-article release samples = %d, want 22", len(smallRefs))
 	}
 
-	// Mid-size 2,700-article (~2 GB) release stays close to main's cost.
+	// Mid-size 2,700-article (~2 GB) release keeps main's probe count.
 	midRefs, _ := e.selectHealthSamples([]*postedFile{makePosted("mid.mkv", 2700)}, 0)
-	if len(midRefs) > 35 {
-		t.Fatalf("2700-article release samples = %d, want <= 35", len(midRefs))
+	if len(midRefs) != 23 {
+		t.Fatalf("2700-article release samples = %d, want 23", len(midRefs))
 	}
 
 	// Bounded 32-probe preflight on a 4,096-article release must stay within

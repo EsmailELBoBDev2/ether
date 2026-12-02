@@ -277,6 +277,7 @@ const (
 	healthHeadMinSlots     = 12
 	healthHeadMaxSlots     = 80
 	healthHeadStep         = 128
+	healthHeadScaleStart   = 3072
 	healthSpreadStep       = 256
 	healthMaxSpreadSamples = 256
 )
@@ -285,14 +286,8 @@ const (
 // small releases keep their fast 12-article startup cost while large releases
 // cover up to healthHeadMaxSlots leading articles.
 func scaledHeadSlots(totalSlots int) int {
-	scaled := totalSlots / healthHeadStep
-	if scaled < healthHeadMinSlots {
-		return healthHeadMinSlots
-	}
-	if scaled > healthHeadMaxSlots {
-		return healthHeadMaxSlots
-	}
-	return scaled
+	scaled := healthHeadMinSlots + max(0, totalSlots-healthHeadScaleStart)/healthHeadStep
+	return min(scaled, healthHeadMaxSlots)
 }
 
 // scaledSpreadSamples scales the spread sample count with total article count

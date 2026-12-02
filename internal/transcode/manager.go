@@ -94,8 +94,11 @@ type options struct {
 	copySamplePackets int
 	retryBackoffBase  time.Duration
 	retryBackoffMax   time.Duration
-	dashBacklogPause  int64
-	dashBacklogStop   int64
+	// headerRecoveryBase is the first delay before a copy-header fallback
+	// or a retry of its input; it doubles per restart, up to 8x.
+	headerRecoveryBase time.Duration
+	dashBacklogPause   int64
+	dashBacklogStop    int64
 }
 
 func defaultOptions() options {
@@ -121,6 +124,8 @@ func defaultOptions() options {
 		audioMatchBudget: defaultAudioMatchBudget,
 		retryBackoffBase: retryBackoffBase,
 		retryBackoffMax:  retryBackoffMax,
+
+		headerRecoveryBase: headerRecoveryBase,
 	}
 }
 
@@ -129,6 +134,10 @@ func withRetryBackoff(base, max time.Duration) Option {
 		o.retryBackoffBase = base
 		o.retryBackoffMax = max
 	}
+}
+
+func withHeaderRecovery(base time.Duration) Option {
+	return func(o *options) { o.headerRecoveryBase = base }
 }
 
 // WithRuntimeDir enables managed optional tool installation in this node-local

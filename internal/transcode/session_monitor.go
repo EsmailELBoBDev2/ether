@@ -1269,7 +1269,7 @@ func (s *Session) recoverHeaderLocked(r *run) bool {
 	// Prevent requests from racing the delayed fallback and starting copies.
 	s.headerRecovering = true
 	s.headerFallbackPending = s.input
-	timer := time.NewTimer(headerRecoveryDelay(len(s.headerRestarts)))
+	timer := time.NewTimer(s.headerRecoveryDelayLocked())
 	cancel := s.encoder.cancel
 	s.mu.Unlock()
 	select {
@@ -1293,6 +1293,13 @@ func (s *Session) recoverHeaderLocked(r *run) bool {
 	return true
 }
 
-func headerRecoveryDelay(attempts int) time.Duration {
-	return 500 * time.Millisecond * time.Duration(1<<min(max(0, attempts-1), 3))
+// headerRecoveryBase is the production headerRecoveryDelayLocked unit.
+const headerRecoveryBase = 500 * time.Millisecond
+
+func (s *Session) headerRecoveryDelayLocked() time.Duration {
+	base := headerRecoveryBase
+	if s.m != nil && s.m.opts.headerRecoveryBase > 0 {
+		base = s.m.opts.headerRecoveryBase
+	}
+	return base * time.Duration(1<<min(max(0, len(s.headerRestarts)-1), 3))
 }

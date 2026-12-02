@@ -73,7 +73,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 	}
 	retryAt := time.Time{}
 	if !s.headerLastFailure.IsZero() {
-		retryAt = s.headerLastFailure.Add(headerRecoveryDelay(len(s.headerRestarts)))
+		retryAt = s.headerLastFailure.Add(s.headerRecoveryDelayLocked())
 	}
 	if !s.liveInput && !s.lastFailureAt.IsZero() && s.totalFailures > 0 {
 		if cand := s.lastFailureAt.Add(s.retryBackoffLocked(s.totalFailures)); cand.After(retryAt) {

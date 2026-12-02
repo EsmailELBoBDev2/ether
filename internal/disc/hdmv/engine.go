@@ -68,10 +68,14 @@ func (e *Engine) Start(ctx context.Context, d disc.Disc) (disc.DiscState, error)
 		e.vm.PSR[16], e.vm.PSR[17], e.vm.PSR[18] = language, language, language
 	}
 	e.playlists = make(map[uint32]timeline)
-	title := uint32(FirstPlayTitle)
 	if d.Request.Start == "topMenu" {
-		title = TopMenuTitle
-	} else if !index.FirstPlay.Present() {
+		if err := e.startAtTopMenu(ctx, index, objects); err != nil {
+			return disc.DiscState{}, err
+		}
+		return e.publish(ctx)
+	}
+	title := uint32(FirstPlayTitle)
+	if !index.FirstPlay.Present() {
 		if index.TopMenu.Present() {
 			title = TopMenuTitle
 		} else {
@@ -82,6 +86,62 @@ func (e *Engine) Start(ctx context.Context, d disc.Disc) (disc.DiscState, error)
 		return disc.DiscState{}, err
 	}
 	return e.publish(ctx)
+}
+
+const (
+	// An insertion sequence that has not reached the top menu after this many
+	// playlists, or that starts a playlist longer than introTicks, is treated
+	// as content rather than intro material.
+	maxIntroPlaylists = 16
+	introTicks        = 5 * 60 * ticksPerSecond
+)
+
+// startAtTopMenu opens the disc at its top menu the way a player does when
+// the viewer skips the insertion sequence: First Play still runs, so the
+// disc's own register setup (for example "warning shown" and "play the menu
+// intro" flags) is in place, and its short intro playlists count as played.
+// Discs commonly gate titles on those registers; entering the top menu
+// without them sends a chapter selection back through the warning and menu.
+func (e *Engine) startAtTopMenu(ctx context.Context, index *Index, objects []MovieObject) error {
+	language := [3]uint32{e.vm.PSR[16], e.vm.PSR[17], e.vm.PSR[18]}
+	if index.FirstPlay.Type == ObjectHDMV && index.FirstPlay.Present() {
+		if err := e.vm.Start(ctx, FirstPlayTitle); err == nil {
+			for range maxIntroPlaylists {
+				if e.vm.ended || e.vm.PSR[psrTitle] == TopMenuTitle {
+					break
+				}
+				selection, playing := e.vm.Playback()
+				if !playing {
+					break
+				}
+				t, err := e.getTimeline(ctx, selection.Playlist)
+				if err != nil || t.length() > introTicks {
+					break
+				}
+				if err := e.vm.PlaybackFinished(ctx); err != nil {
+					break
+				}
+			}
+			if !e.vm.ended && e.vm.PSR[psrTitle] == TopMenuTitle {
+				return nil
+			}
+			// Content or an unbounded loop: keep First Play's registers and
+			// enter the top menu as the Top Menu key would.
+			e.vm.saved = nil
+			e.vm.resetBackup()
+			e.vm.deadline = time.Time{}
+			if err := e.vm.enterTitle(TopMenuTitle); err == nil {
+				if err := e.vm.run(ctx, nil, false); err == nil {
+					return nil
+				}
+			}
+		}
+		// A First Play that cannot run here (BD-J transfer, broken program)
+		// leaves the top menu with fresh registers, as before.
+		e.vm = NewVM(index, objects)
+		e.vm.PSR[16], e.vm.PSR[17], e.vm.PSR[18] = language[0], language[1], language[2]
+	}
+	return e.vm.Start(ctx, TopMenuTitle)
 }
 
 func (e *Engine) Input(ctx context.Context, input disc.DiscInput) (disc.DiscState, error) {

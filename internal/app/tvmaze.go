@@ -11,9 +11,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"golang.org/x/sync/singleflight"
 )
@@ -33,6 +35,23 @@ var (
 type tvmazeKey struct {
 	tvdb int64
 	imdb string
+	tmdb int64 // Used when the configured TVDB source can supply TMDB evidence.
+}
+
+type tvdbAliasSource interface {
+	Configured() bool
+	ShowExternalIDs(context.Context, int64) (core.IDs, error)
+}
+
+func (a *App) tvdbAliasSource() tvdbAliasSource {
+	if a.metadataSources == nil {
+		return nil
+	}
+	src, ok := a.metadataSources.Get(core.MetadataTVDB).(tvdbAliasSource)
+	if !ok || !src.Configured() {
+		return nil
+	}
+	return src
 }
 
 type tvmazeVerdict struct {
@@ -64,8 +83,11 @@ func (v *tvmazeVerification) store(key tvmazeKey, entry tvmazeVerdict) {
 	v.verdicts.Add(key, entry)
 }
 
-func (v *tvmazeVerification) verify(ctx context.Context, baseURL string, tvdb int64, imdb string) error {
+func (v *tvmazeVerification) verify(ctx context.Context, baseURL string, tvdb, tmdb int64, imdb string, official tvdbAliasSource) error {
 	key := tvmazeKey{tvdb: tvdb, imdb: imdb}
+	if official != nil {
+		key.tmdb = tmdb
+	}
 	if entry, ok := v.verdict(key); ok && time.Now().Before(entry.expires) {
 		return entry.err
 	}
@@ -75,7 +97,7 @@ func (v *tvmazeVerification) verify(ctx context.Context, baseURL string, tvdb in
 	if !resolver.ClaimAlternateTVDBLookup(ctx) {
 		return errTVmazeLookupBudget
 	}
-	done := v.flight.DoChan(strconv.FormatInt(tvdb, 10)+"/"+imdb, func() (any, error) {
+	done := v.flight.DoChan(strconv.FormatInt(tvdb, 10)+"/"+imdb+"/"+strconv.FormatInt(key.tmdb, 10), func() (any, error) {
 		if entry, ok := v.verdict(key); ok && time.Now().Before(entry.expires) {
 			return nil, entry.err
 		}
@@ -83,9 +105,12 @@ func (v *tvmazeVerification) verify(ctx context.Context, baseURL string, tvdb in
 		// a hard deadline and can populate the cache for the next search.
 		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tvmazeTimeout)
 		defer cancel()
-		same, err := tvmazeMatchesIMDb(lookupCtx, baseURL, tvdb, imdb)
-		if err == nil && !same {
+		err := verifyTVmazeIMDb(lookupCtx, baseURL, tvdb, imdb)
+		if errors.Is(err, core.ErrNotFound) {
 			err = errTVmazeUnverified
+			if official != nil {
+				err = verifyOfficialTVDB(lookupCtx, official, key)
+			}
 		}
 		ttl := tvmazeMatchTTL
 		if err != nil {
@@ -102,22 +127,22 @@ func (v *tvmazeVerification) verify(ctx context.Context, baseURL string, tvdb in
 	}
 }
 
-func tvmazeMatchesIMDb(ctx context.Context, baseURL string, tvdb int64, imdb string) (bool, error) {
+func verifyTVmazeIMDb(ctx context.Context, baseURL string, tvdb int64, imdb string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/lookup/shows?thetvdb="+strconv.FormatInt(tvdb, 10), nil)
 	if err != nil {
-		return false, err
+		return err
 	}
 	req.Header.Set("User-Agent", httpclient.UserAgent())
 	resp, err := tvmazeHTTP.Do(req)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return false, nil
+		return core.ErrNotFound
 	}
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("TVmaze title lookup: HTTP %d", resp.StatusCode)
+		return fmt.Errorf("TVmaze title lookup: HTTP %d", resp.StatusCode)
 	}
 	var show struct {
 		Externals struct {
@@ -126,7 +151,28 @@ func tvmazeMatchesIMDb(ctx context.Context, baseURL string, tvdb int64, imdb str
 		} `json:"externals"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&show); err != nil {
-		return false, err
+		return err
 	}
-	return show.Externals.TVDB == tvdb && canonicalIMDB(show.Externals.IMDb) == imdb, nil
+	if show.Externals.TVDB != tvdb {
+		return errTVmazeUnverified
+	}
+	if show.Externals.IMDb == "" {
+		return core.ErrNotFound
+	}
+	if canonicalIMDB(show.Externals.IMDb) != imdb {
+		return errTVmazeUnverified
+	}
+	return nil
+}
+
+func verifyOfficialTVDB(ctx context.Context, source tvdbAliasSource, key tvmazeKey) error {
+	ids, err := source.ShowExternalIDs(ctx, key.tvdb)
+	if err != nil {
+		return err
+	}
+	expected := core.IDs{TMDB: key.tmdb, IMDB: key.imdb}
+	if match, conflict := releaseparse.CompareTitleIDs(ids, expected); ids.TVDB == key.tvdb && match && !conflict {
+		return nil
+	}
+	return errTVmazeUnverified
 }

@@ -219,6 +219,10 @@ func (a *App) verifyTitleIDsWithTVmaze(ctx context.Context, kind core.MediaType,
 			return resolver.TitleIDConflict, err
 		}
 		v, wm, c := classifyFind(found)
+		var official tvdbAliasSource
+		if kind == core.TypeShow && !v && !wm && !c {
+			official = a.tvdbAliasSource()
+		}
 		switch {
 		case c:
 			return resolver.TitleIDConflict, nil
@@ -226,9 +230,9 @@ func (a *App) verifyTitleIDsWithTVmaze(ctx context.Context, kind core.MediaType,
 			verifiedAny = true
 		case wm:
 			wrongMediaAny = true
-		case kind == core.TypeShow && liveShowIMDb != "" && !unverifiedConflict && !wrongMediaAny:
-			if err := a.tvmaze.verify(ctx, tvmazeURL, reported.TVDB, liveShowIMDb); err != nil {
-				// The TVmaze cache owns the shorter retry window for negative verdicts.
+		case kind == core.TypeShow && (liveShowIMDb != "" || official != nil) && !unverifiedConflict && !wrongMediaAny:
+			if err := a.tvmaze.verify(ctx, tvmazeURL, reported.TVDB, liveExpected.TMDB, liveShowIMDb, official); err != nil {
+				// The alias cache owns the shorter retry window for negative verdicts.
 				return resolver.TitleIDConflict, err
 			}
 			verifiedAny = true

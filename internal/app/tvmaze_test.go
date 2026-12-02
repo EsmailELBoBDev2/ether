@@ -52,7 +52,7 @@ func TestTVmazeVerificationCache(t *testing.T) {
 			start := time.Now()
 			for range 24 {
 				callers.Go(func() {
-					err := v.verify(t.Context(), srv.URL, 335985, "tt7826108")
+					err := v.verify(t.Context(), srv.URL, 335985, 93392, "tt7826108", nil)
 					if (err == nil) != (tc.status == http.StatusOK) {
 						t.Errorf("verdict = %v for HTTP %d", err, tc.status)
 					}
@@ -69,7 +69,7 @@ func TestTVmazeVerificationCache(t *testing.T) {
 			}
 			entry.expires = time.Now().Add(-time.Second)
 			v.store(key, entry)
-			_ = v.verify(t.Context(), srv.URL, key.tvdb, key.imdb)
+			_ = v.verify(t.Context(), srv.URL, key.tvdb, 93392, key.imdb, nil)
 			if got := hits.Load(); got != 2 {
 				t.Fatalf("expired verdict: %d requests, want 2", got)
 			}
@@ -93,7 +93,7 @@ func TestTVmazeVerificationUsesMetadataProxy(t *testing.T) {
 	}
 	egress.Set(egress.Policy{Enabled: true, Proxy: proxyURL, Metadata: true})
 	var v tvmazeVerification
-	if err := v.verify(t.Context(), "http://tvmaze.invalid", 335985, "tt7826108"); err != nil {
+	if err := v.verify(t.Context(), "http://tvmaze.invalid", 335985, 93392, "tt7826108", nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -112,7 +112,7 @@ func TestTVmazeVerificationTimeoutStaysUnverified(t *testing.T) {
 	var v tvmazeVerification
 	ctx, cancel := context.WithCancel(t.Context())
 	caller := make(chan error, 1)
-	go func() { caller <- v.verify(ctx, srv.URL, 335985, "tt7826108") }()
+	go func() { caller <- v.verify(ctx, srv.URL, 335985, 93392, "tt7826108", nil) }()
 	select {
 	case <-entered:
 	case err := <-caller:
@@ -123,10 +123,10 @@ func TestTVmazeVerificationTimeoutStaysUnverified(t *testing.T) {
 	if err := <-caller; !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled caller = %v", err)
 	}
-	if err := v.verify(t.Context(), srv.URL, 335985, "tt7826108"); !errors.Is(err, context.DeadlineExceeded) {
+	if err := v.verify(t.Context(), srv.URL, 335985, 93392, "tt7826108", nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("upstream timeout = %v", err)
 	}
-	if err := v.verify(t.Context(), srv.URL, 335985, "tt7826108"); !errors.Is(err, context.DeadlineExceeded) {
+	if err := v.verify(t.Context(), srv.URL, 335985, 93392, "tt7826108", nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("cached upstream timeout = %v", err)
 	}
 	if got := hits.Load(); got != 1 {
@@ -197,6 +197,87 @@ func TestResolveRaisingDionWithLegacyTVDBAndIMDb(t *testing.T) {
 			}
 			if got := lookups.Load(); got != 1 {
 				t.Fatalf("TVmaze requests = %d, want 1", got)
+			}
+		})
+	}
+}
+
+type officialTVDBFixture struct {
+	core.MetadataSource
+	configured bool
+	lookups    int
+	ids        core.IDs
+	err        error
+}
+
+func (f *officialTVDBFixture) ID() core.MetadataSourceID { return core.MetadataTVDB }
+func (f *officialTVDBFixture) Configured() bool          { return f.configured }
+func (f *officialTVDBFixture) ShowExternalIDs(_ context.Context, _ int64) (core.IDs, error) {
+	f.lookups++
+	return f.ids, f.err
+}
+
+func TestVerifyTVDBAliasThroughConfiguredSource(t *testing.T) {
+	const unmapped = `{"externals":{"thetvdb":335985,"imdb":null}}`
+	const wrong = `{"externals":{"thetvdb":335985,"imdb":"tt99999"}}`
+	match := core.IDs{TVDB: 335985, TMDB: 93392, IMDB: "tt7826108"}
+	cases := []struct {
+		name         string
+		status       int
+		body         string
+		unconfigured bool
+		ids          core.IDs
+		sourceErr    error
+		lookups      int
+		verified     bool
+	}{
+		{name: "missing TVmaze show", status: 404, ids: match, lookups: 1, verified: true},
+		{name: "missing TVmaze IMDb link", status: 200, body: unmapped, ids: core.IDs{TVDB: 335985, TMDB: 93392}, lookups: 1, verified: true},
+		{name: "no TheTVDB key", status: 404, unconfigured: true, ids: match},
+		{name: "TVmaze matches", status: 200, body: raisingDionTVmaze, verified: true},
+		{name: "TVmaze identifies a different show", status: 200, body: wrong, ids: match},
+		{name: "TVmaze unavailable", status: 503, ids: match},
+		{name: "TheTVDB unavailable", status: 404, lookups: 1, sourceErr: errors.New("fixture unavailable")},
+		{name: "TheTVDB IDs disagree", status: 404, lookups: 1, ids: core.IDs{TVDB: 335985, TMDB: 93392, IMDB: "tt99999"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mazeLookups atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/tv/93392":
+					fmt.Fprint(w, `{"id":93392,"external_ids":{"imdb_id":"tt7826108","tvdb_id":473968}}`)
+				case "/find/335985":
+					fmt.Fprint(w, `{}`)
+				case "/lookup/shows":
+					mazeLookups.Add(1)
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, tc.body)
+				default:
+					t.Errorf("unexpected lookup %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			official := &officialTVDBFixture{configured: !tc.unconfigured, ids: tc.ids, err: tc.sourceErr}
+			a := &App{
+				tmdb:            tmdb.New("test-key", quietLog(), tmdb.WithBaseURL(srv.URL), tmdb.WithMaxRetries(0)),
+				metadataSources: core.NewMetadataSources(official),
+			}
+			reported := core.IDs{TVDB: 335985, IMDB: "tt7826108"}
+			expected := core.IDs{TVDB: 473968, TMDB: 93392, IMDB: "tt7826108"}
+			for range 2 {
+				verdict, err := a.verifyTitleIDsWithTVmaze(t.Context(), core.TypeShow, reported, expected, srv.URL)
+				if tc.verified {
+					if verdict != resolver.TitleIDVerified || err != nil {
+						t.Fatalf("verdict=%v err=%v, want verified", verdict, err)
+					}
+				} else if verdict != resolver.TitleIDConflict || err == nil {
+					t.Fatalf("verdict=%v err=%v, want unverified conflict", verdict, err)
+				}
+			}
+			if official.lookups != tc.lookups || mazeLookups.Load() != 1 {
+				t.Fatalf("TVDB lookups=%d want=%d, TVmaze lookups=%d want=1", official.lookups, tc.lookups, mazeLookups.Load())
 			}
 		})
 	}

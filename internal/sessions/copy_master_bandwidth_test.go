@@ -146,4 +146,15 @@ func TestSDRFallbackVariantSelection(t *testing.T) {
 	if q, ok := b.sdrFallbackVariant(info, dec, session("tvos", caps), 4000); !ok || q.Rung.Bandwidth > 4000000 || q.Rung.DynamicRange != "sdr" {
 		t.Fatalf("fallback under a 4 Mbps policy cap = %+v, %v", q.Rung, ok)
 	}
+	// A host whose measured tone-map speed rejects 2160->1080 (the lab's
+	// VAAPI route) falls back to the best admitted height, not below it.
+	b.deps.Transcoder = &toneMapQualityTranscoder{hevc: true, admit: func(_ core.MediaInfo, d core.Decision) error {
+		if d.ToneMap && d.MaxHeight > 720 {
+			return core.ErrStreamLimit
+		}
+		return nil
+	}}
+	if q, ok := b.sdrFallbackVariant(info, dec, session("tvos", caps), 0); !ok || q.Rung.ID != "720p6000k-h264-sdr" {
+		t.Fatalf("fallback on a 720p tone-map host = %+v, %v", q.Rung, ok)
+	}
 }

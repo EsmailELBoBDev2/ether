@@ -1340,6 +1340,19 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 		if (!dec.VideoCopy || !dec.AudioCopy || ps.Info.Video() == nil) && dec.BitrateKbps > 0 {
 			bw = dec.BitrateKbps
 		}
+		if dec.VideoCopy && ps.Info.Video() != nil {
+			// BANDWIDTH is the peak segment rate (RFC 8216 4.3.4.2): a copy's
+			// segments swing far above the decision's average, and AVPlayer
+			// fails a segment over it (-12318). The base rung carries the
+			// session's copy peak, as on the adaptive and Plex masters.
+			peak := transcode.HLSCopyPeakKbps(ps.Info, 0)
+			if ls, ok := hs.(core.HLSLadderSession); ok {
+				if rungs := ls.Rungs(); len(rungs) > 0 && rungs[0].ID == "base" && rungs[0].Bandwidth > 0 {
+					peak = (rungs[0].Bandwidth + 999) / 1000
+				}
+			}
+			bw = max(bw, peak)
+		}
 		if bw <= 0 {
 			if ps.Info.Video() == nil {
 				bw = 192

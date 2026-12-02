@@ -135,7 +135,15 @@ export function RatingSources({
   // The metadata page shares its workspace with Artwork and Episode order.
   // A bare spinner here unmounts that chrome and the tab switch flickers.
   const hold = (node: ReactNode) =>
-    accountOnIntegrations ? <MetadataWorkspace aside={node} main={null} /> : node;
+    accountOnIntegrations ? (
+      <MetadataWorkspace
+        fullWidth
+        aside={null}
+        main={<div className="mx-auto w-full max-w-(--breakpoint-2xl) p-4 sm:p-6">{node}</div>}
+      />
+    ) : (
+      node
+    );
   if (!controlled && doc.error)
     return hold(<ErrorPanel error={doc.error} onRetry={() => void doc.reload()} />);
   if (controlled && saved == null && doc.error)
@@ -341,8 +349,10 @@ export function RatingSources({
   return (
     <>
       <MetadataWorkspace
-        aside={
-          <>
+        fullWidth
+        aside={null}
+        main={
+          <div className="mx-auto w-full max-w-(--breakpoint-2xl) space-y-6 p-4 sm:p-6">
             <SettingsSection
               title={t("Rating sources")}
               description={t(
@@ -456,10 +466,6 @@ export function RatingSources({
                 }
               />
             </SettingsSection>
-          </>
-        }
-        main={
-          <div className="space-y-4">
             <BadgePreview
               enabled={Boolean((controlled ? saved : doc.data)?.enabled)}
               dirty={dirty}

@@ -41,17 +41,32 @@ type tvmazeVerdict struct {
 }
 
 type tvmazeVerification struct {
-	init     sync.Once
+	mu       sync.Mutex
 	verdicts *lru.Cache[tvmazeKey, tvmazeVerdict]
 	flight   singleflight.Group
 }
 
-func (v *tvmazeVerification) verify(ctx context.Context, baseURL string, tvdb int64, imdb string) error {
-	v.init.Do(func() {
+func (v *tvmazeVerification) verdict(key tvmazeKey) (tvmazeVerdict, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.verdicts == nil {
+		return tvmazeVerdict{}, false
+	}
+	return v.verdicts.Get(key)
+}
+
+func (v *tvmazeVerification) store(key tvmazeKey, entry tvmazeVerdict) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.verdicts == nil {
 		v.verdicts = lru.New(lru.Options[tvmazeKey, tvmazeVerdict]{MaxEntries: 4096})
-	})
+	}
+	v.verdicts.Add(key, entry)
+}
+
+func (v *tvmazeVerification) verify(ctx context.Context, baseURL string, tvdb int64, imdb string) error {
 	key := tvmazeKey{tvdb: tvdb, imdb: imdb}
-	if entry, ok := v.verdicts.Get(key); ok && time.Now().Before(entry.expires) {
+	if entry, ok := v.verdict(key); ok && time.Now().Before(entry.expires) {
 		return entry.err
 	}
 	if err := ctx.Err(); err != nil {
@@ -61,7 +76,7 @@ func (v *tvmazeVerification) verify(ctx context.Context, baseURL string, tvdb in
 		return errTVmazeLookupBudget
 	}
 	done := v.flight.DoChan(strconv.FormatInt(tvdb, 10)+"/"+imdb, func() (any, error) {
-		if entry, ok := v.verdicts.Get(key); ok && time.Now().Before(entry.expires) {
+		if entry, ok := v.verdict(key); ok && time.Now().Before(entry.expires) {
 			return nil, entry.err
 		}
 		// Each waiter may leave independently. The shared lookup still has
@@ -76,7 +91,7 @@ func (v *tvmazeVerification) verify(ctx context.Context, baseURL string, tvdb in
 		if err != nil {
 			ttl = tvmazeUnverifiedTTL
 		}
-		v.verdicts.Add(key, tvmazeVerdict{err: err, expires: time.Now().Add(ttl)})
+		v.store(key, tvmazeVerdict{err: err, expires: time.Now().Add(ttl)})
 		return nil, err
 	})
 	select {

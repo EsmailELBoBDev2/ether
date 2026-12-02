@@ -63,12 +63,12 @@ func TestTVmazeVerificationCache(t *testing.T) {
 				t.Fatalf("concurrent lookups made %d requests, want 1", got)
 			}
 			key := tvmazeKey{tvdb: 335985, imdb: "tt7826108"}
-			entry, ok := v.verdicts.Get(key)
+			entry, ok := v.verdict(key)
 			if !ok || entry.expires.Before(start.Add(tc.ttl)) || entry.expires.After(time.Now().Add(tc.ttl)) {
 				t.Fatalf("invalid expiration %v, want TTL %v", entry.expires, tc.ttl)
 			}
 			entry.expires = time.Now().Add(-time.Second)
-			v.verdicts.Add(key, entry)
+			v.store(key, entry)
 			_ = v.verify(t.Context(), srv.URL, key.tvdb, key.imdb)
 			if got := hits.Load(); got != 2 {
 				t.Fatalf("expired verdict: %d requests, want 2", got)

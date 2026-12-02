@@ -151,7 +151,7 @@ func TestNegotiateStreamSize(t *testing.T) {
 }
 
 func TestLiveHLSBufferBlockingReloadAndDiscontinuity(t *testing.T) {
-	buf := newLiveHLSBuffer(250*time.Millisecond, 2, 4)
+	buf := newLiveHLSBuffer(500*time.Millisecond, 2, 4)
 	defer buf.Close()
 
 	srv := httptest.NewServer(buf)
@@ -159,7 +159,7 @@ func TestLiveHLSBufferBlockingReloadAndDiscontinuity(t *testing.T) {
 
 	// Publish init-1 + part 0 of MSN 1.
 	buf.SetInit([]byte("ftyp-init-1"))
-	buf.PublishFragment([]byte("part-1-0"), 250*time.Millisecond, time.Now())
+	buf.PublishFragment([]byte("part-1-0"), 500*time.Millisecond, time.Now())
 
 	// Start an LL-HLS blocking playlist reload waiting for MSN 1, part 1.
 	type reloadRes struct {
@@ -192,7 +192,11 @@ func TestLiveHLSBufferBlockingReloadAndDiscontinuity(t *testing.T) {
 	}()
 
 	time.Sleep(30 * time.Millisecond)
-	buf.PublishFragment([]byte("part-1-1"), 250*time.Millisecond, time.Now())
+	buf.PublishFragment([]byte("part-1-1"), 500*time.Millisecond, time.Now())
+	buf.PublishFragment([]byte("part-2-0"), 500*time.Millisecond, time.Now())
+	buf.PublishFragment([]byte("part-2-1"), 500*time.Millisecond, time.Now())
+	buf.PublishFragment([]byte("part-3-0"), 500*time.Millisecond, time.Now())
+	buf.PublishFragment([]byte("part-3-1"), 500*time.Millisecond, time.Now())
 
 	select {
 	case res := <-reloadCh:
@@ -203,10 +207,10 @@ func TestLiveHLSBufferBlockingReloadAndDiscontinuity(t *testing.T) {
 			"#EXTM3U",
 			"#EXT-X-VERSION:7",
 			"#EXT-X-MAP:URI=\"init-1.mp4\"",
-			"part-000001-0.m4s",
-			"part-000001-1.m4s",
+			"part-000002-0.m4s",
+			"part-000003-1.m4s",
 			"seg-000001.m4s",
-			"#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"part-000002-0.m4s\"",
+			"#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"part-000004-0.m4s\"",
 		} {
 			if !strings.Contains(res.body, want) {
 				t.Fatalf("playlist missing %q:\n%s", want, res.body)
@@ -238,8 +242,8 @@ func TestLiveHLSBufferBlockingReloadAndDiscontinuity(t *testing.T) {
 
 	// Switch init (simulating encoder restart on playlist change) -> discontinuity.
 	buf.SetInit([]byte("ftyp-init-2"))
-	buf.PublishFragment([]byte("part-2-0"), 250*time.Millisecond, time.Now())
-	buf.PublishFragment([]byte("part-2-1"), 250*time.Millisecond, time.Now())
+	buf.PublishFragment([]byte("part-4-0"), 500*time.Millisecond, time.Now())
+	buf.PublishFragment([]byte("part-4-1"), 500*time.Millisecond, time.Now())
 
 	resp, err = http.Get(srv.URL + "/index.m3u8")
 	if err != nil {

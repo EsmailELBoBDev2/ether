@@ -15,9 +15,11 @@ import (
 )
 
 const (
-	maxMP4BoxBytes    = 32 << 20 // 32 MiB cap per ISO-BMFF box
-	defaultWindowSize = 12       // rolling HLS live window (segments)
-	blockReloadMax    = 8 * time.Second
+	maxMP4BoxBytes      = 32 << 20 // 32 MiB cap per ISO-BMFF box
+	defaultWindowSize   = 12       // rolling HLS live window (segments)
+	blockReloadMax      = 8 * time.Second
+	initialPlaylistMax  = 10 * time.Second
+	initialSegmentCount = 3
 )
 
 type mp4Box struct {
@@ -302,6 +304,7 @@ type liveHLSBuffer struct {
 	discontSeq    uint64
 	totalDuration float64
 	lastEdgeAt    time.Time
+	initialReady  bool
 	closed        bool
 
 	notifyCh chan struct{}
@@ -474,12 +477,41 @@ func (b *liveHLSBuffer) liveSnapshot() (msn uint64, windowStart, liveEdge float6
 	return msn, windowStart, liveEdge, edgeAt
 }
 
-// WaitReady blocks until at least one init segment and one media part/segment
-// have been published, or until ctx is cancelled / buffer is closed.
+func (b *liveHLSBuffer) targetDurationLocked() int {
+	maxSegDur := b.partTarget.Seconds() * float64(b.partsPerSegment)
+	for _, seg := range b.segments {
+		if d := seg.Duration.Seconds(); d > maxSegDur {
+			maxSegDur = d
+		}
+	}
+	targetDur := int(math.Ceil(maxSegDur))
+	if targetDur < 1 {
+		targetDur = 1
+	}
+	return targetDur
+}
+
+func (b *liveHLSBuffer) playlistReadyLocked() bool {
+	if b.initialReady {
+		return true
+	}
+	if b.curInitVer == 0 || len(b.segments) < initialSegmentCount {
+		return false
+	}
+	var mediaDuration time.Duration
+	for _, seg := range b.segments {
+		mediaDuration += seg.Duration
+	}
+	b.initialReady = mediaDuration.Seconds() >= float64(initialSegmentCount*b.targetDurationLocked())
+	return b.initialReady
+}
+
+// WaitReady blocks until the initial playlist contains enough completed media
+// for AVPlayer to attach without treating subsequent growth as a discontinuity.
 func (b *liveHLSBuffer) WaitReady(ctx context.Context) error {
 	for {
 		b.mu.Lock()
-		ready := b.curInitVer > 0 && (len(b.segments) > 0 || len(b.currentParts) > 0)
+		ready := b.playlistReadyLocked()
 		closed := b.closed
 		ch := b.notifyCh
 		b.mu.Unlock()
@@ -533,7 +565,7 @@ func (b *liveHLSBuffer) renderPlaylist() (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if b.curInitVer == 0 || (len(b.segments) == 0 && len(b.currentParts) == 0) {
+	if !b.playlistReadyLocked() {
 		return "", false
 	}
 
@@ -555,10 +587,7 @@ func (b *liveHLSBuffer) renderPlaylist() (string, bool) {
 		}
 	}
 
-	targetDur := int(math.Ceil(maxSegDur))
-	if targetDur < 1 {
-		targetDur = 1
-	}
+	targetDur := b.targetDurationLocked()
 	// RFC 8216bis 4.4.3.8 requires HOLD-BACK >= 3 x TARGETDURATION, and Apple's
 	// HLS authoring spec requires PART-HOLD-BACK >= 3 x PART-TARGET. AVPlayer
 	// rejects the playlist outright when either is smaller.
@@ -581,9 +610,7 @@ func (b *liveHLSBuffer) renderPlaylist() (string, bool) {
 		fmt.Fprintf(&sb, "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,HOLD-BACK=%.3f\n", holdBack)
 	}
 	fmt.Fprintf(&sb, "#EXT-X-MEDIA-SEQUENCE:%d\n", mediaSeq)
-	if b.discontSeq > 0 {
-		fmt.Fprintf(&sb, "#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", b.discontSeq)
-	}
+	fmt.Fprintf(&sb, "#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", b.discontSeq)
 	sb.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
 
 	// Emit completed segments (with partial tags on the tail 2 segments per LL-HLS spec).
@@ -593,7 +620,7 @@ func (b *liveHLSBuffer) renderPlaylist() (string, bool) {
 		tailStart = 0
 	}
 	for i, seg := range b.segments {
-		if seg.Discontinuity && i > 0 {
+		if seg.Discontinuity {
 			sb.WriteString("#EXT-X-DISCONTINUITY\n")
 		}
 		if seg.InitVersion != activeInit {
@@ -657,6 +684,14 @@ func (b *liveHLSBuffer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *liveHLSBuffer) servePlaylist(w http.ResponseWriter, r *http.Request) {
+	waitCtx, cancel := context.WithTimeout(r.Context(), initialPlaylistMax)
+	defer cancel()
+	if err := b.WaitReady(waitCtx); err != nil {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "stream warming up", http.StatusServiceUnavailable)
+		return
+	}
+
 	q := r.URL.Query()
 	if msnStr := q.Get("_HLS_msn"); msnStr != "" {
 		if wantMSN, err := strconv.ParseUint(msnStr, 10, 64); err == nil {
@@ -666,12 +701,8 @@ func (b *liveHLSBuffer) servePlaylist(w http.ResponseWriter, r *http.Request) {
 					wantPart = p
 				}
 			}
-			_ = b.waitForTarget(r.Context(), wantMSN, wantPart)
+			_ = b.waitForTarget(waitCtx, wantMSN, wantPart)
 		}
-	} else {
-		waitCtx, cancel := context.WithTimeout(r.Context(), blockReloadMax)
-		_ = b.WaitReady(waitCtx)
-		cancel()
 	}
 
 	body, ok := b.renderPlaylist()

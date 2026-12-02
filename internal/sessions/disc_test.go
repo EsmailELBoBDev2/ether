@@ -279,6 +279,76 @@ func TestOpenDiscRetriesNextDiscAfterGenericOpenFailure(t *testing.T) {
 	}
 }
 
+type mappedDiscPlayback struct {
+	*fakePlayback
+	sessions map[string]*core.PlaySession
+	calls    []string
+}
+
+func (p *mappedDiscPlayback) PrepareSurface(_ context.Context, _ *core.User, _ core.RatingKey, _ core.ClientCaps, release string, exact bool) (*core.PlaySession, error) {
+	p.calls = append(p.calls, release)
+	if !exact || release == "" {
+		return nil, errors.New("ordinary video fallback attempted")
+	}
+	if session := p.sessions[release]; session != nil {
+		return session, nil
+	}
+	return nil, core.ErrNotFound
+}
+
+func TestOpenDiscRetriesDVDWhenAutomaticBluRayNeedsUnavailableBDJ(t *testing.T) {
+	active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
+	item := core.MovieKey(1)
+	playback := &mappedDiscPlayback{
+		fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4},
+		sessions: map[string]*core.PlaySession{
+			"java-bluray": {
+				ID: "java-session", Key: item,
+				Source: fakeDiscMediaSource{
+					menus: iso.Menus{Format: "bluray", FirstPlay: disc.BDJ, TopMenu: disc.BDJ}, media: fakeDiscMedia{},
+				},
+				Resolution: &core.Resolution{Release: core.Release{ID: "java-bluray"}},
+			},
+			"dvd9": {
+				ID: "dvd-session", Key: item,
+				Source: fakeDiscMediaSource{
+					menus: iso.Menus{Format: "dvd", FirstPlay: disc.DVD, TopMenu: disc.DVD}, media: fakeDiscMedia{},
+				},
+				Resolution: &core.Resolution{Release: core.Release{ID: "dvd9"}},
+			},
+		},
+	}
+	broker, err := NewBroker(BrokerDeps{
+		SurfacePolicy: testSessionPolicy, Events: NewEventBus(nil, active), Playback: playback,
+		Transcoder: fakeBrokerTranscoder{}, Progress: &fakeProgress{}, ActiveViewer: active,
+		CanPlay: func(*core.Viewer, bool, time.Time) bool { return true }, BitrateLimit: func(*core.Viewer) int { return 0 },
+		OnTimeline:         func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {},
+		DiscPrewarmAllowed: func(format disc.DiscFormat) bool { return format != disc.BDJ },
+		Lookup: func(_ context.Context, _ *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
+			return &core.Title{Key: key, Type: core.TypeMovie}, nil
+		},
+		DiscVariants: func(_ context.Context, _ *core.Viewer, _ *core.Title, _ core.ClientCaps, _ string, _ []string) ([]core.ReleaseVariant, error) {
+			return []core.ReleaseVariant{
+				{ID: "java-bluray", Release: core.Release{ID: "java-bluray"}, DiscFormat: "bluray"},
+				{ID: "dvd9", Release: core.Release{ID: "dvd9"}, DiscFormat: "dvd"},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { broker.Close(context.Background()) })
+	opened, err := broker.OpenDisc(t.Context(), t.Context(), frontend.PlanRequest{
+		Protocol: "vela", Viewer: &core.Viewer{ID: 1}, Device: core.Device{ID: "box"}, Item: item, Caps: testDiscClientCaps(),
+	}, "firstPlay")
+	if err != nil || opened.Format != disc.DVD {
+		t.Fatalf("OpenDisc = %+v, %v", opened, err)
+	}
+	if !slices.Equal(playback.calls, []string{"java-bluray", "dvd9"}) {
+		t.Fatalf("disc-only retry calls = %v", playback.calls)
+	}
+}
+
 type formatMismatchDiscPlayback struct {
 	*fakePlayback
 	calls    []string

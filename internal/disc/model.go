@@ -1,6 +1,8 @@
 // Package disc hosts disc navigation engines and the Vela disc menu protocol.
 package disc
 
+import "fmt"
+
 // PlaybackPlan is the ordinary Vela wire plan provided by the playback broker.
 type PlaybackPlan = map[string]any
 
@@ -42,6 +44,20 @@ type DiscSessionRequest struct {
 	// revision. It is not accepted from the wire and the prepared binding
 	// replaces it with the detected engine format.
 	FormatHint DiscFormat `json:"-"`
+	// StartTitle is set only when an HDMV session transfers control to a
+	// numbered BD-J title. It is never accepted from the wire.
+	StartTitle *uint16 `json:"-"`
+}
+
+// BDJTransferError reports an authored HDMV title transfer that must continue
+// in the Blu-ray Java engine.
+type BDJTransferError struct {
+	Title  uint16
+	Object string
+}
+
+func (e *BDJTransferError) Error() string {
+	return fmt.Sprintf("hdmv: title %d transfers control to BD-J object %q", e.Title, e.Object)
 }
 
 type DiscSession struct {

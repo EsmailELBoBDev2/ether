@@ -115,23 +115,37 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return opened.Binding, err
 		}
-		opened.MediaAccess = func(ctx context.Context) error {
-			grants, ok := i.host.Identity.(frontend.GrantScopes)
-			if !ok {
-				return frontend.ErrUnauthorized
+		var configure func(*frontend.DiscSource)
+		configure = func(source *frontend.DiscSource) {
+			source.MediaAccess = func(ctx context.Context) error {
+				grants, ok := i.host.Identity.(frontend.GrantScopes)
+				if !ok {
+					return frontend.ErrUnauthorized
+				}
+				current, accessErr := grants.GrantScopeCurrent(ctx, owner.Grant, dev)
+				if accessErr != nil {
+					return accessErr
+				}
+				if current == nil || current.ID != owner.Viewer {
+					return frontend.ErrUnauthorized
+				}
+				return i.authorizeDisc(ctx, current, dev, item, declared.Client)
 			}
-			current, err := grants.GrantScopeCurrent(ctx, owner.Grant, dev)
-			if err != nil {
-				return err
+			if source.Plan != nil {
+				i.bindDiscPlayback(r, v, owner.Grant, item, req.TitleID, c, declared.Client, intent, source)
 			}
-			if current == nil || current.ID != owner.Viewer {
-				return frontend.ErrUnauthorized
+			if retry := source.Retry; retry != nil {
+				source.Binding.Retry = func(retryCtx, retryLifetime context.Context) (frontend.DiscBinding, error) {
+					next, retryErr := retry(retryCtx, retryLifetime)
+					if retryErr != nil {
+						return next.Binding, retryErr
+					}
+					configure(&next)
+					return next.Binding, nil
+				}
 			}
-			return i.authorizeDisc(ctx, current, dev, item, declared.Client)
 		}
-		if opened.Plan != nil {
-			i.bindDiscPlayback(r, v, owner.Grant, item, req.TitleID, c, declared.Client, intent, &opened)
-		}
+		configure(&opened)
 		return opened.Binding, nil
 	})
 	if err != nil {
@@ -396,6 +410,7 @@ func (i *instance) discInput(w http.ResponseWriter, r *http.Request) {
 		i.discProblem(w, r, v, err)
 		return
 	}
+	i.projectDiscPreparationError(r, v, &s)
 	send(w, http.StatusOK, s)
 }
 
@@ -428,6 +443,10 @@ func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, v *fronte
 		send(w, 409, object{"error": object{"class": "conflict", "code": "stale_revision", "message": "stale disc revision", "detail": object{"session": stale.Session}}})
 	case errors.Is(err, frontend.ErrDiscNotFound):
 		problem(w, 404, "not-found", "not_found")
+	case errors.Is(err, frontend.ErrDiscNeedsBDJ):
+		send(w, http.StatusForbidden, object{"error": object{
+			"class": "policy", "code": "feature_unavailable", "message": "this disc needs Blu-ray Java menus",
+		}})
 	case errors.Is(err, frontend.ErrDiscUnsupported):
 		i.unavailable(w, r)
 	case errors.Is(err, frontend.ErrDiscInvalid):

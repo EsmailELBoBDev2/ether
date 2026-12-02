@@ -20,6 +20,33 @@ type sessionTestEngine struct {
 
 type featureTestEngine struct{ available bool }
 
+type transferTestEngine struct{}
+
+func (*transferTestEngine) Start(context.Context, Disc) (DiscState, error) {
+	return DiscState{Mode: Scene, Scene: &MenuScene{ID: "hdmv-menu"}}, nil
+}
+func (*transferTestEngine) Input(context.Context, DiscInput) (DiscState, error) {
+	return DiscState{}, &BDJTransferError{Title: 21, Object: "00000"}
+}
+func (*transferTestEngine) Close() error { return nil }
+
+type startCaptureEngine struct {
+	available bool
+	started   chan Disc
+}
+
+func (e *startCaptureEngine) Start(_ context.Context, d Disc) (DiscState, error) {
+	if e.started != nil {
+		e.started <- d
+	}
+	return DiscState{Mode: Stream, Stream: &DiscStream{}}, nil
+}
+func (*startCaptureEngine) Input(context.Context, DiscInput) (DiscState, error) {
+	return DiscState{}, nil
+}
+func (*startCaptureEngine) Close() error              { return nil }
+func (e *startCaptureEngine) DiscMenuAvailable() bool { return e.available }
+
 func (*featureTestEngine) Start(context.Context, Disc) (DiscState, error) {
 	return DiscState{Mode: Scene, Scene: &MenuScene{ID: "menu"}}, nil
 }
@@ -101,6 +128,92 @@ func TestDiscFeatureAndCreateFollowGlobalSwitch(t *testing.T) {
 	})
 	if !errors.Is(err, ErrUnsupported) || bound {
 		t.Fatalf("disabled create = %v, bound = %v", err, bound)
+	}
+}
+
+func TestHDMVTransferHandsSessionToAvailableBDJEngine(t *testing.T) {
+	started := make(chan Disc, 1)
+	s := NewService(t.Context(), ServiceOptions{Factories: map[DiscFormat]Factory{
+		HDMV: func() Engine { return &transferTestEngine{} },
+		BDJ:  func() Engine { return &startCaptureEngine{available: true, started: started} },
+	}})
+	t.Cleanup(s.Close)
+	owner := Owner{Viewer: 1}
+	created, err := s.Create(t.Context(), owner, DiscSessionRequest{
+		TitleID: "movie", Start: "firstPlay", Viewport: Viewport{Width: 1920, Height: 1080},
+	}, func(context.Context, context.Context) (Binding, error) { return Binding{Format: HDMV}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, err := s.Poll(t.Context(), owner, created.ID, &created.Revision)
+	if err != nil || ready.State.Mode != Scene {
+		t.Fatalf("ready = %+v, %v", ready, err)
+	}
+	got, err := s.Input(t.Context(), owner, created.ID, DiscInput{
+		IdempotencyKey: "jump", Revision: ready.Revision, Action: "activate", Button: "play",
+	})
+	if err != nil || got.Format != BDJ || got.State.Mode != Stream {
+		t.Fatalf("handoff = %+v, %v", got, err)
+	}
+	d := <-started
+	if d.Request.StartTitle == nil || *d.Request.StartTitle != 21 || d.Format != BDJ {
+		t.Fatalf("BD-J start = %+v", d)
+	}
+}
+
+func TestHDMVTransferUnavailableEndsClearlyAndMarksCandidate(t *testing.T) {
+	marked := false
+	s := NewService(t.Context(), ServiceOptions{Factories: map[DiscFormat]Factory{
+		HDMV: func() Engine { return &transferTestEngine{} },
+		BDJ:  func() Engine { return &startCaptureEngine{available: false} },
+	}})
+	t.Cleanup(s.Close)
+	owner := Owner{Viewer: 1}
+	created, err := s.Create(t.Context(), owner, DiscSessionRequest{
+		TitleID: "movie", Start: "firstPlay", Viewport: Viewport{Width: 1920, Height: 1080},
+	}, func(context.Context, context.Context) (Binding, error) {
+		return Binding{Format: HDMV, RequiresBDJ: func() { marked = true }}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, _ := s.Poll(t.Context(), owner, created.ID, &created.Revision)
+	got, err := s.Input(t.Context(), owner, created.ID, DiscInput{
+		IdempotencyKey: "jump", Revision: ready.Revision, Action: "activate", Button: "play",
+	})
+	if err != nil || got.State.Mode != Ended || !errors.Is(got.State.PreparationError, ErrNeedsBDJ) || !marked {
+		t.Fatalf("unavailable transfer = %+v, marked=%v, err=%v", got, marked, err)
+	}
+}
+
+func TestHDMVTransferRetriesNextAutomaticDiscCandidate(t *testing.T) {
+	marked, retried := false, false
+	s := NewService(t.Context(), ServiceOptions{Factories: map[DiscFormat]Factory{
+		HDMV: func() Engine { return &transferTestEngine{} },
+		DVD:  func() Engine { return &featureTestEngine{available: true} },
+	}})
+	t.Cleanup(s.Close)
+	owner := Owner{Viewer: 1}
+	created, err := s.Create(t.Context(), owner, DiscSessionRequest{
+		TitleID: "movie", Start: "firstPlay", Viewport: Viewport{Width: 1920, Height: 1080},
+	}, func(context.Context, context.Context) (Binding, error) {
+		return Binding{
+			Format: HDMV, RequiresBDJ: func() { marked = true },
+			Retry: func(context.Context, context.Context) (Binding, error) {
+				retried = true
+				return Binding{Format: DVD}, nil
+			},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, _ := s.Poll(t.Context(), owner, created.ID, &created.Revision)
+	got, err := s.Input(t.Context(), owner, created.ID, DiscInput{
+		IdempotencyKey: "jump", Revision: ready.Revision, Action: "activate", Button: "play",
+	})
+	if err != nil || got.Format != DVD || got.State.Mode != Scene || !marked || !retried {
+		t.Fatalf("retry = %+v, marked=%v retried=%v err=%v", got, marked, retried, err)
 	}
 }
 

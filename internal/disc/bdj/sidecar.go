@@ -111,13 +111,17 @@ func (s *Sidecar) Start(ctx context.Context, d disc.Disc, feed stream.Feed) erro
 		return fmt.Errorf("unexpected BD-J disc format %q", d.Format)
 	}
 	var title uint32
-	switch d.Request.Start {
-	case "firstPlay":
-		title = 0xffff
-	case "topMenu":
-		title = 0
-	default:
-		return fmt.Errorf("unexpected BD-J start mode %q", d.Request.Start)
+	if d.Request.StartTitle != nil {
+		title = uint32(*d.Request.StartTitle)
+	} else {
+		switch d.Request.Start {
+		case "firstPlay":
+			title = 0xffff
+		case "topMenu":
+			title = 0
+		default:
+			return fmt.Errorf("unexpected BD-J start mode %q", d.Request.Start)
+		}
 	}
 	bundle, err := bundlePath(s.config.Bundle)
 	if err != nil {

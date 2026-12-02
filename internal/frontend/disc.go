@@ -10,7 +10,8 @@ import (
 // DiscSource binds authored playback to the release opened by the menu engine.
 type DiscSource struct {
 	disc.Binding
-	Plan func(context.Context, disc.PlaybackTarget, PlayIntent) (PlayPlan, error)
+	Plan  func(context.Context, disc.PlaybackTarget, PlayIntent) (PlayPlan, error)
+	Retry func(context.Context, context.Context) (DiscSource, error)
 }
 
 // DiscMenuSessions owns the live menu sessions of a mounted frontend.
@@ -52,6 +53,7 @@ const (
 var (
 	ErrDiscNotFound              = disc.ErrNotFound
 	ErrDiscUnsupported           = disc.ErrUnsupported
+	ErrDiscNeedsBDJ              = disc.ErrNeedsBDJ
 	ErrDiscInvalid               = disc.ErrInvalid
 	ErrDiscCapacity              = disc.ErrCapacity
 	ErrDiscBackgroundUnavailable = disc.ErrBackgroundUnavailable

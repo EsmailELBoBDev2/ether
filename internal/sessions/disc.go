@@ -127,8 +127,15 @@ func (b *Broker) OpenDisc(ctx, lifetime context.Context, req frontend.PlanReques
 }
 
 func (b *Broker) openDiscCold(ctx, lifetime context.Context, req frontend.PlanRequest, start string) (frontend.DiscSource, error) {
+	return b.openDiscColdExcluding(ctx, lifetime, req, start, nil)
+}
+
+func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req frontend.PlanRequest, start string, excluded []string) (frontend.DiscSource, error) {
 	if req.Protocol != "vela" || req.Item == 0 || req.Item.IsPluginKey() {
 		return frontend.DiscSource{}, disc.ErrUnsupported
+	}
+	if req.Viewer != nil && !b.discPrewarmAllowed(disc.BDJ) {
+		excluded = append(slices.Clone(excluded), b.knownBDJReleases(req.Viewer.ID, req.Item)...)
 	}
 	var media core.DiscMedia
 	var format disc.DiscFormat
@@ -152,6 +159,10 @@ func (b *Broker) openDiscCold(ctx, lifetime context.Context, req frontend.PlanRe
 			_ = media.Close()
 			return frontend.ErrVideoTranscodingDisabled
 		}
+		if format == disc.BDJ && !b.discPrewarmAllowed(disc.BDJ) {
+			_ = media.Close()
+			return disc.ErrNeedsBDJ
+		}
 		if format == "" {
 			_ = media.Close()
 			return disc.ErrUnsupported
@@ -166,7 +177,7 @@ func (b *Broker) openDiscCold(ctx, lifetime context.Context, req frontend.PlanRe
 
 		return errDiscSourceCaptured
 	}
-	attempt = &discOpenAttempt{capture: capture}
+	attempt = &discOpenAttempt{capture: capture, excluded: slices.Clone(excluded)}
 	openCtx, cancel := discPreparationContext(ctx)
 	defer cancel()
 	operationCtx = openCtx
@@ -219,7 +230,7 @@ func (b *Broker) openDiscCold(ctx, lifetime context.Context, req frontend.PlanRe
 		return info, ok
 	}
 
-	return frontend.DiscSource{
+	opened := frontend.DiscSource{
 		Binding: disc.Binding{
 			Format: format,
 			Source: media,
@@ -284,7 +295,20 @@ func (b *Broker) openDiscCold(ctx, lifetime context.Context, req frontend.PlanRe
 			selection.PreferSourceID = identity
 			return b.Plan(context.WithValue(planCtx, discSelectionKey{}, selection), selected)
 		},
-	}, nil
+	}
+	opened.RequiresBDJ = func() {
+		b.markDiscTitleBDJ(req.Viewer.ID, req.Item, discReleaseID)
+	}
+	if !explicitDisc && discReleaseID != "" {
+		nextExcluded := append(slices.Clone(attempt.excluded), discReleaseID)
+		nextReq := req
+		nextReq.Version, nextReq.ResolvedRelease = "", ""
+		nextReq.Intent.ExactVersion = false
+		opened.Retry = func(retryCtx, retryLifetime context.Context) (frontend.DiscSource, error) {
+			return b.openDiscColdExcluding(retryCtx, retryLifetime, nextReq, start, nextExcluded)
+		}
+	}
+	return opened, nil
 }
 
 // PrewarmDisc resolves and retains one exact disc per viewer, then reads and
@@ -756,6 +780,12 @@ type discTitleKey struct {
 	item   core.RatingKey
 }
 
+type discReleaseKey struct {
+	viewer  int64
+	item    core.RatingKey
+	release string
+}
+
 type discTitle struct {
 	menus   iso.Menus
 	release string
@@ -779,6 +809,40 @@ func (b *Broker) rememberDiscTitle(viewer int64, item core.RatingKey, source cor
 	b.discTitles[key] = discTitle{menus: menus, release: release, until: b.deps.Now().Add(24 * time.Hour)}
 }
 
+func (b *Broker) markDiscTitleBDJ(viewer int64, item core.RatingKey, release string) {
+	key := discTitleKey{viewer, item}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.discBDJ == nil || len(b.discBDJ) >= 4096 {
+		b.discBDJ = make(map[discReleaseKey]time.Time)
+	}
+	b.discBDJ[discReleaseKey{viewer: viewer, item: item, release: release}] = b.deps.Now().Add(24 * time.Hour)
+	entry, ok := b.discTitles[key]
+	if !ok || entry.release != release {
+		return
+	}
+	entry.menus.FirstPlay = disc.BDJ
+	entry.menus.TopMenu = disc.BDJ
+	b.discTitles[key] = entry
+}
+
+func (b *Broker) knownBDJReleases(viewer int64, item core.RatingKey) []string {
+	now := b.deps.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var releases []string
+	for key, until := range b.discBDJ {
+		if !until.After(now) {
+			delete(b.discBDJ, key)
+			continue
+		}
+		if key.viewer == viewer && key.item == item {
+			releases = append(releases, key.release)
+		}
+	}
+	return releases
+}
+
 // CachedDisc is a projection of resolved playback facts and performs no I/O.
 func (b *Broker) CachedDisc(viewer int64, item frontend.RatingKey) (string, disc.DiscFormat) {
 	b.mu.Lock()
@@ -795,8 +859,12 @@ func (b *Broker) CachedDisc(viewer int64, item frontend.RatingKey) (string, disc
 
 func (b *Broker) CachedDiscRelease(viewer int64, item frontend.RatingKey, release string) (string, disc.DiscFormat) {
 	b.mu.Lock()
+	bdjUntil := b.discBDJ[discReleaseKey{viewer: viewer, item: item, release: release}]
 	entry := b.discTitles[discTitleKey{viewer, item}]
 	b.mu.Unlock()
+	if bdjUntil.After(b.deps.Now()) {
+		return "bluray", disc.BDJ
+	}
 	if entry.release != release || !entry.until.After(b.deps.Now()) {
 		return "", ""
 	}

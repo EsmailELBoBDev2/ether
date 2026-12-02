@@ -141,7 +141,15 @@ func (b *builder) inspectPostedBluRay(ctx context.Context, folder *discFolder) i
 		return planReader{ctx: ctx, e: b.e, rel: b.rel, p: p, prio: b.prio, fo: b.fo}
 	}
 	indexReader := read(index)
-	menus := iso.DetectBluRayMenus(indexReader.ReadAt, false)
+	var movieRead func([]byte, int64) (int, error)
+	if movie, movieErr := folder.open(ctx, "BDMV/MOVIEOBJECT.BDMV"); movieErr == nil {
+		movieReader := read(movie)
+		movieRead = movieReader.ReadAt
+	}
+	detect := func(ig bool) iso.Menus {
+		return iso.DetectBluRayMenusWithNavigation(indexReader.ReadAt, movieRead, ig)
+	}
+	menus := detect(false)
 	if menus.TopMenu == discapi.BDJ && menus.FirstPlay == discapi.BDJ {
 		return menus
 	}
@@ -164,7 +172,7 @@ func (b *builder) inspectPostedBluRay(ctx context.Context, folder *discFolder) i
 			continue
 		}
 		if playlist, err := iso.ParseMPLS(data); err == nil && playlist.InteractiveGraphics {
-			return iso.DetectBluRayMenus(indexReader.ReadAt, true)
+			return detect(true)
 		}
 	}
 	return menus

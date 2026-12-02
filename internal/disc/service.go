@@ -21,6 +21,7 @@ var (
 	ErrNotFound              = errors.New("disc session not found")
 	ErrCapacity              = errors.New("disc session capacity reached")
 	ErrUnsupported           = errors.New("disc menus unavailable for this source")
+	ErrNeedsBDJ              = fmt.Errorf("%w: this disc needs Blu-ray Java menus", ErrUnsupported)
 	ErrInvalid               = errors.New("invalid disc request")
 	ErrBackgroundUnavailable = errors.New("disc menu background video unavailable")
 )
@@ -66,6 +67,8 @@ type session struct {
 	mu          sync.Mutex
 	engine      Engine
 	cleanup     func()
+	binding     Binding
+	mounted     Disc
 	value       DiscSession
 	changed     chan struct{}
 	assetsMu    sync.Mutex
@@ -94,7 +97,13 @@ type Binding struct {
 	Source    Source
 	Playback  func(context.Context, PlaybackTarget) (PlaybackPlan, error)
 	MenuStill func(context.Context, PlaybackTarget) (string, []byte, error)
-	Close     func()
+	// RequiresBDJ records a late HDMV-to-BD-J transfer against the retained
+	// release so it is no longer advertised as a standard Blu-ray menu.
+	RequiresBDJ func()
+	// Retry opens the next bounded authored-disc candidate. It is present only
+	// for automatic selection and never falls back to ordinary video.
+	Retry func(context.Context, context.Context) (Binding, error)
+	Close func()
 }
 
 type Bind func(operation, lifetime context.Context) (Binding, error)
@@ -291,9 +300,12 @@ func (s *Service) run(ss *session) {
 			if e, ok := ss.engine.(Advancer); ok && ss.ctx.Err() == nil && value.State.Mode != Ended {
 				ctx, cancel := context.WithTimeout(ss.ctx, 90*time.Second)
 				state, err := e.Advance(ctx)
+				if err != nil {
+					state, err = s.handleBDJTransfer(ctx, ss, err)
+				}
 				cancel()
 				if err != nil {
-					state = DiscState{Mode: Ended, Reason: "error"}
+					state = DiscState{Mode: Ended, Reason: "error", Message: err.Error()}
 				}
 				ss.setState(state)
 			}
@@ -332,33 +344,22 @@ func (s *Service) prepare(ss *session) error {
 		ss.updatePreparation(hint, progress)
 	})
 	b, err := ss.bind(op, ss.ctx)
-	ss.cleanup = b.Close
-	ss.position = b.Position
-	ss.assetsMu.Lock()
-	ss.mediaAccess = b.MediaAccess
-	ss.assetsMu.Unlock()
+	s.installBinding(ss, b)
 	if err != nil {
 		return err
 	}
-	factory := s.opts.Factories[b.Format]
-	if factory == nil {
-		return ErrUnsupported
-	}
-	ss.engine = factory()
-	if ss.engine == nil {
-		return ErrUnsupported
-	}
-	if available, ok := ss.engine.(FeatureAvailability); ok && !available.DiscMenuAvailable() {
-		return ErrUnsupported
-	}
-	state, err := ss.engine.Start(op, Disc{
+	ss.mounted = Disc{
 		Format: b.Format, Request: ss.request, Source: b.Source, Context: ss.ctx,
 		Notify:    func() { signal(ss.notify) },
 		Asset:     func(contentType string, data []byte) (string, error) { return s.addAsset(ss, contentType, data) },
 		Stream:    func(h http.Handler) (string, error) { return s.mountStream(ss, h) },
 		Playback:  b.Playback,
 		MenuStill: b.MenuStill,
-	})
+	}
+	state, err := s.startMounted(op, ss)
+	if err != nil {
+		state, err = s.handleBDJTransfer(op, ss, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -373,6 +374,93 @@ func (s *Service) prepare(ss *session) error {
 	ss.stateMu.Unlock()
 	ss.setState(state)
 	return nil
+}
+
+func (s *Service) installBinding(ss *session, b Binding) {
+	ss.binding = b
+	ss.cleanup = b.Close
+	ss.position = b.Position
+	ss.assetsMu.Lock()
+	ss.mediaAccess = b.MediaAccess
+	ss.assetsMu.Unlock()
+}
+
+func (s *Service) startMounted(ctx context.Context, ss *session) (DiscState, error) {
+	factory := s.opts.Factories[ss.mounted.Format]
+	if factory == nil {
+		return DiscState{}, ErrUnsupported
+	}
+	engine := factory()
+	if engine == nil {
+		return DiscState{}, ErrUnsupported
+	}
+	if available, ok := engine.(FeatureAvailability); ok && !available.DiscMenuAvailable() {
+		_ = engine.Close()
+		return DiscState{}, ErrUnsupported
+	}
+	ss.engine = engine
+	return engine.Start(ctx, ss.mounted)
+}
+
+func (s *Service) handleBDJTransfer(ctx context.Context, ss *session, cause error) (DiscState, error) {
+	var transfer *BDJTransferError
+	if !errors.As(cause, &transfer) {
+		return DiscState{}, cause
+	}
+	if ss.binding.RequiresBDJ != nil {
+		ss.binding.RequiresBDJ()
+	}
+	if factory := s.opts.Factories[BDJ]; factory != nil {
+		engine := factory()
+		if engine != nil {
+			if available, ok := engine.(FeatureAvailability); !ok || available.DiscMenuAvailable() {
+				if ss.engine != nil {
+					_ = ss.engine.Close()
+				}
+				ss.engine = engine
+				title := transfer.Title
+				ss.mounted.Format = BDJ
+				ss.mounted.Request.StartTitle = &title
+				state, err := engine.Start(ctx, ss.mounted)
+				if err == nil {
+					ss.stateMu.Lock()
+					ss.value.Format = BDJ
+					ss.stateMu.Unlock()
+				}
+				return state, err
+			}
+			_ = engine.Close()
+		}
+	}
+	if retry := ss.binding.Retry; retry != nil {
+		b, err := retry(ctx, ss.ctx)
+		if err == nil {
+			if ss.engine != nil {
+				_ = ss.engine.Close()
+				ss.engine = nil
+			}
+			if ss.cleanup != nil {
+				ss.cleanup()
+			}
+			s.installBinding(ss, b)
+			ss.mounted.Format = b.Format
+			ss.mounted.Request.StartTitle = nil
+			ss.mounted.Source = b.Source
+			ss.mounted.Playback = b.Playback
+			ss.mounted.MenuStill = b.MenuStill
+			state, startErr := s.startMounted(ctx, ss)
+			if startErr == nil {
+				ss.stateMu.Lock()
+				ss.value.Format = b.Format
+				ss.stateMu.Unlock()
+				return state, nil
+			}
+		}
+	}
+	return DiscState{
+		Mode: Ended, Reason: "error", Message: "this disc needs Blu-ray Java menus",
+		PreparationError: ErrNeedsBDJ,
+	}, nil
 }
 
 func (ss *session) updatePreparation(hint string, progress *float64) {
@@ -523,7 +611,10 @@ func (s *Service) Input(ctx context.Context, owner Owner, id string, input DiscI
 	}
 	state, err := ss.engine.Input(op, input)
 	if err != nil {
-		return DiscSession{}, err
+		state, err = s.handleBDJTransfer(op, ss, err)
+		if err != nil {
+			return DiscSession{}, err
+		}
 	}
 	ss.setState(state)
 	value, _ = ss.snapshot()

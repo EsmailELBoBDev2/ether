@@ -6,6 +6,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/disc"
 )
 
 const (
@@ -194,7 +196,7 @@ func (v *VM) enterTitle(title uint32) error {
 		object = v.index.Titles[title-1]
 	}
 	if object.Type == ObjectBDJ {
-		return fmt.Errorf("hdmv: title %d transfers control to BD-J object %q", title, object.BDJO)
+		return &disc.BDJTransferError{Title: uint16(title), Object: object.BDJO}
 	}
 	if !object.Present() {
 		return fmt.Errorf("hdmv: title %d is unavailable", title)

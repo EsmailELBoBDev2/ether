@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -167,6 +168,10 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 		discReleaseID = ps.SourceReleaseID()
 		media = b.discCache.Wrap(media, discReleaseID)
 		b.rememberDiscTitle(req.Viewer.ID, req.Item, ps.Source, discReleaseID)
+		if format == disc.BDJ && b.bdjImagesMissing(operationCtx, media, discReleaseID) {
+			_ = media.Close()
+			return disc.ErrMenuResourcesMissing
+		}
 
 		return errDiscSourceCaptured
 	}
@@ -175,7 +180,7 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 	defer cancel()
 	operationCtx = openCtx
 	explicitDisc := req.Version != "" || req.ResolvedRelease != ""
-	var lastErr error
+	var lastErr, resourcesErr error
 	attempted := 0
 	for tries := 0; tries < 3; tries++ {
 		media, format, discReleaseID = nil, "", ""
@@ -187,6 +192,9 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 			break
 		}
 		lastErr = err
+		if errors.Is(err, disc.ErrMenuResourcesMissing) {
+			resourcesErr = err
+		}
 		if explicitDisc || attempt.release == "" || openCtx.Err() != nil {
 			break
 		}
@@ -198,6 +206,11 @@ func (b *Broker) openDiscColdExcluding(ctx, lifetime context.Context, req fronte
 		req.Intent.ExactVersion = false
 	}
 	if lastErr != nil {
+		// A later candidate's failure must not hide why the menu disc was
+		// skipped: the client then offers the film instead of an empty menu.
+		if resourcesErr != nil && lastErr != resourcesErr && openCtx.Err() == nil {
+			lastErr = errors.Join(resourcesErr, lastErr)
+		}
 		if openCtx.Err() != nil && !errors.Is(lastErr, context.Canceled) && !errors.Is(lastErr, context.DeadlineExceeded) {
 			lastErr = errors.Join(lastErr, openCtx.Err())
 		}
@@ -783,6 +796,30 @@ type discTitle struct {
 	menus   iso.Menus
 	release string
 	until   time.Time
+}
+
+const bdjImagesCacheKind = "bdj-images-v1"
+
+// bdjImagesMissing reports a BD-J release with no drawable image resource.
+// The census reads directory listings and archive central directories once
+// per release; the persistent disc cache keeps the definitive answer. An
+// incomplete census keeps today's behaviour.
+func (b *Broker) bdjImagesMissing(ctx context.Context, media core.DiscMedia, release string) bool {
+	if cached, ok := b.discCache.Get(release, bdjImagesCacheKind, "BDMV/JAR"); ok && len(cached) == 1 {
+		return cached[0] == '0'
+	}
+	missing, err := disc.BDJImagesMissing(ctx, media)
+	if err != nil {
+		slog.DebugContext(ctx, "BD-J image census skipped", "release", release, "error", err)
+		return false
+	}
+	answer := []byte{'1'}
+	if missing {
+		answer[0] = '0'
+		slog.InfoContext(ctx, "BD-J menu has no image resources", "release", release, "reason", "menu_resources_missing")
+	}
+	_ = b.discCache.Put(release, bdjImagesCacheKind, "BDMV/JAR", answer)
+	return missing
 }
 
 func (b *Broker) rememberDiscTitle(viewer int64, item core.RatingKey, source core.MediaSource, release string) {

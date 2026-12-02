@@ -18,10 +18,13 @@ import (
 )
 
 var (
-	ErrNotFound              = errors.New("disc session not found")
-	ErrCapacity              = errors.New("disc session capacity reached")
-	ErrUnsupported           = errors.New("disc menus unavailable for this source")
-	ErrNeedsBDJ              = fmt.Errorf("%w: this disc needs Blu-ray Java menus", ErrUnsupported)
+	ErrNotFound    = errors.New("disc session not found")
+	ErrCapacity    = errors.New("disc session capacity reached")
+	ErrUnsupported = errors.New("disc menus unavailable for this source")
+	ErrNeedsBDJ    = fmt.Errorf("%w: this disc needs Blu-ray Java menus", ErrUnsupported)
+	// ErrMenuResourcesMissing marks a BD-J disc whose release carries no image
+	// the menu could draw, so opening it would show invisible buttons.
+	ErrMenuResourcesMissing  = fmt.Errorf("%w: this disc's menu graphics are missing", ErrUnsupported)
 	ErrInvalid               = errors.New("invalid disc request")
 	ErrBackgroundUnavailable = errors.New("disc menu background video unavailable")
 )

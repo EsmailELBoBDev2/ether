@@ -54,6 +54,7 @@ var (
 	ErrDiscNotFound              = disc.ErrNotFound
 	ErrDiscUnsupported           = disc.ErrUnsupported
 	ErrDiscNeedsBDJ              = disc.ErrNeedsBDJ
+	ErrDiscMenuResourcesMissing  = disc.ErrMenuResourcesMissing
 	ErrDiscInvalid               = disc.ErrInvalid
 	ErrDiscCapacity              = disc.ErrCapacity
 	ErrDiscBackgroundUnavailable = disc.ErrBackgroundUnavailable

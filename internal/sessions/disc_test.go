@@ -1,13 +1,17 @@
 package sessions
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -1003,4 +1007,123 @@ func TestOpenDiscAuthoredPlaybackHonorsClientLimitsAndNeverLiftsCaps(t *testing.
 			}
 		})
 	})
+}
+
+// treeDiscMedia is a folder-backed disc with a real directory tree, so the
+// BD-J image census runs against listings and archive directories.
+type treeDiscMedia struct {
+	fakeDiscMedia
+	fsys fstest.MapFS
+}
+
+func (m treeDiscMedia) Open(_ context.Context, name string) (disc.File, error) {
+	f, err := m.fsys.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return f.(disc.File), nil
+}
+
+func (m treeDiscMedia) ReadDir(_ context.Context, name string) ([]fs.DirEntry, error) {
+	return fs.ReadDir(m.fsys, name)
+}
+
+func testJar(t *testing.T, names ...string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	for _, name := range names {
+		if _, err := w.Create(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestOpenDiscSkipsBDJMenuWithoutImageResources(t *testing.T) {
+	stripped := func() fstest.MapFS {
+		return fstest.MapFS{
+			"BDMV/JAR/00000.jar":                 {Data: testJar(t, "com/studio/Xlet.class")},
+			"BDMV/JAR/03001/projectsettings.xml": {Data: []byte("<settings/>")},
+		}
+	}
+	withImage := stripped()
+	withImage["BDMV/JAR/03001/play.png"] = &fstest.MapFile{Data: []byte("png")}
+	for _, tc := range []struct {
+		name    string
+		tree    fstest.MapFS
+		offers  []string
+		format  disc.DiscFormat
+		calls   []string
+		missing bool
+	}{
+		{name: "falls back to the next disc", tree: stripped(), offers: []string{"java-bluray", "dvd9"}, format: disc.DVD, calls: []string{"java-bluray", "dvd9"}},
+		{name: "only disc reports missing resources", tree: stripped(), offers: []string{"java-bluray"}, calls: []string{"java-bluray"}, missing: true},
+		{name: "images keep the BD-J menu", tree: withImage, offers: []string{"java-bluray", "dvd9"}, format: disc.BDJ, calls: []string{"java-bluray"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
+			item := core.MovieKey(1)
+			playback := &mappedDiscPlayback{
+				fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4},
+				sessions: map[string]*core.PlaySession{
+					"java-bluray": {
+						ID: "java-session", Key: item,
+						Source: fakeDiscMediaSource{
+							menus: iso.Menus{Format: "bluray", FirstPlay: disc.BDJ, TopMenu: disc.BDJ}, media: treeDiscMedia{fsys: tc.tree},
+						},
+						Resolution: &core.Resolution{Release: core.Release{ID: "java-bluray"}},
+					},
+					"dvd9": {
+						ID: "dvd-session", Key: item,
+						Source: fakeDiscMediaSource{
+							menus: iso.Menus{Format: "dvd", FirstPlay: disc.DVD, TopMenu: disc.DVD}, media: fakeDiscMedia{},
+						},
+						Resolution: &core.Resolution{Release: core.Release{ID: "dvd9"}},
+					},
+				},
+			}
+			formats := map[string]string{"java-bluray": "bluray", "dvd9": "dvd"}
+			broker, err := NewBroker(BrokerDeps{
+				SurfacePolicy: testSessionPolicy, Events: NewEventBus(nil, active), Playback: playback,
+				Transcoder: fakeBrokerTranscoder{}, Progress: &fakeProgress{}, ActiveViewer: active,
+				CanPlay: func(*core.Viewer, bool, time.Time) bool { return true }, BitrateLimit: func(*core.Viewer) int { return 0 },
+				OnTimeline:   func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {},
+				DiscCacheDir: t.TempDir(),
+				Lookup: func(_ context.Context, _ *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
+					return &core.Title{Key: key, Type: core.TypeMovie}, nil
+				},
+				DiscVariants: func(_ context.Context, _ *core.Viewer, _ *core.Title, _ core.ClientCaps, _ string, _ []string) ([]core.ReleaseVariant, error) {
+					var offers []core.ReleaseVariant
+					for _, id := range tc.offers {
+						offers = append(offers, core.ReleaseVariant{ID: id, Release: core.Release{ID: id}, DiscFormat: formats[id]})
+					}
+					return offers, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { broker.Close(context.Background()) })
+			opened, err := broker.OpenDisc(t.Context(), t.Context(), frontend.PlanRequest{
+				Protocol: "vela", Viewer: &core.Viewer{ID: 1}, Device: core.Device{ID: "box"}, Item: item, Caps: testDiscClientCaps(),
+			}, "firstPlay")
+			if tc.missing {
+				if !errors.Is(err, disc.ErrMenuResourcesMissing) {
+					t.Fatalf("OpenDisc error = %v, want menu resources missing", err)
+				}
+			} else if err != nil || opened.Format != tc.format {
+				t.Fatalf("OpenDisc = %+v, %v; want %s", opened, err, tc.format)
+			}
+			if !slices.Equal(playback.calls, tc.calls) {
+				t.Fatalf("disc open calls = %v, want %v", playback.calls, tc.calls)
+			}
+			if opened.Close != nil {
+				opened.Close()
+			}
+		})
+	}
 }

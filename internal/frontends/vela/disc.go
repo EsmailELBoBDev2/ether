@@ -443,6 +443,11 @@ func (i *instance) discProblem(w http.ResponseWriter, r *http.Request, v *fronte
 		send(w, 409, object{"error": object{"class": "conflict", "code": "stale_revision", "message": "stale disc revision", "detail": object{"session": stale.Session}}})
 	case errors.Is(err, frontend.ErrDiscNotFound):
 		problem(w, 404, "not-found", "not_found")
+	case errors.Is(err, frontend.ErrDiscMenuResourcesMissing):
+		send(w, http.StatusForbidden, object{"error": object{
+			"class": "policy", "code": "feature_unavailable", "message": "this disc's menu graphics are missing",
+			"detail": object{"reason": "menu_resources_missing"}, "retry": object{"allowed": false},
+		}})
 	case errors.Is(err, frontend.ErrDiscNeedsBDJ):
 		send(w, http.StatusForbidden, object{"error": object{
 			"class": "policy", "code": "feature_unavailable", "message": "this disc needs Blu-ray Java menus",

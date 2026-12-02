@@ -1077,3 +1077,19 @@ func jsonNum(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+func TestDiscPreparationErrorReportsMissingMenuResources(t *testing.T) {
+	i := &instance{}
+	s := frontend.DiscSession{State: disc.DiscState{
+		Mode: disc.Ended, Reason: "error",
+		PreparationError: errors.Join(disc.ErrMenuResourcesMissing, disc.ErrUnsupported),
+	}}
+	i.projectDiscPreparationError(httptest.NewRequest("GET", "/vela/v0/disc-sessions/x/state", nil), nil, &s)
+	detail, _ := s.State.Error["detail"].(map[string]any)
+	if s.State.Error["class"] != "policy" || s.State.Error["code"] != "feature_unavailable" || detail["reason"] != "menu_resources_missing" {
+		t.Fatalf("projected error = %+v", s.State.Error)
+	}
+	if s.State.Message != "this disc's menu graphics are missing" {
+		t.Fatalf("projected message = %q", s.State.Message)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +21,14 @@ import (
 	"github.com/braedonsaunders/ether/internal/mediaproc"
 )
 
-func TestMeasuredArchiveHLSMidGOP(t *testing.T) {
+func TestIntegrationMeasuredArchiveHLSMidGOP(t *testing.T) {
+	// This portable real-FFmpeg matrix is exercised by the dedicated Linux
+	// integration shard and by Windows. The macOS package already took 579s
+	// before this matrix was added, leaving too little of Go's 10-minute package
+	// budget for four more end-to-end archive scenarios.
+	if runtime.GOOS == "darwin" {
+		t.Skip("real-FFmpeg archive matrix runs in the integration shard")
+	}
 	for _, tc := range []struct {
 		name     string
 		gop      string

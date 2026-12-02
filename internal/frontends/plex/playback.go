@@ -477,6 +477,17 @@ func (p playRequest) sameSettings(other playRequest) bool {
 	return reflect.DeepEqual(p, other)
 }
 
+// sameReboundSettings applies the stricter match needed when a start uses a
+// fresh transcode session id. Profile fields omitted by the loader have
+// already been filled from the prior entry by parsePlayRequest, so a remaining
+// difference is newly declared capability data and must re-run the decision.
+func (p playRequest) sameReboundSettings(other playRequest) bool {
+	return p.sameSettings(other) &&
+		reflect.DeepEqual(p.client, other.client) &&
+		reflect.DeepEqual(p.caps, other.caps) &&
+		reflect.DeepEqual(p.sourceLimits, other.sourceLimits)
+}
+
 // settingsDiff returns the playRequest field names that differ under
 // sameSettings, for diagnostics when start re-prepares after a decision.
 func (p playRequest) settingsDiff(other playRequest) []string {
@@ -508,6 +519,20 @@ func (p playRequest) settingsDiff(other playRequest) []string {
 	check("mde", p.mde == other.mde)
 	check("ownerBitrateCap", p.ownerBitrateCap == other.ownerBitrateCap)
 	check("subtitles", p.subtitles == other.subtitles)
+	return diff
+}
+
+func (p playRequest) reboundSettingsDiff(other playRequest) []string {
+	diff := p.settingsDiff(other)
+	if !reflect.DeepEqual(p.client, other.client) {
+		diff = append(diff, "client")
+	}
+	if !reflect.DeepEqual(p.caps, other.caps) {
+		diff = append(diff, "caps")
+	}
+	if !reflect.DeepEqual(p.sourceLimits, other.sourceLimits) {
+		diff = append(diff, "sourceLimits")
+	}
 	return diff
 }
 
@@ -2197,10 +2222,18 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	if reboundPrior {
 		expected.sessionID = p.sessionID
 	}
-	if !ok || ps == nil || !p.sameSettings(expected) {
+	settingsMatch := p.sameSettings(expected)
+	if reboundPrior {
+		settingsMatch = p.sameReboundSettings(expected)
+	}
+	if !ok || ps == nil || !settingsMatch {
 		var diff []string
 		if ok && entry != nil {
-			diff = p.settingsDiff(expected)
+			if reboundPrior {
+				diff = p.reboundSettingsDiff(expected)
+			} else {
+				diff = p.settingsDiff(expected)
+			}
 		}
 		s.log.Info("start re-preparing", "key", p.key, "session", p.sessionID, "hasEntry", ok, "hasSession", ps != nil, "reboundPrior", reboundPrior, "diff", diff)
 		// A client can change quality or tracks in start itself, without a

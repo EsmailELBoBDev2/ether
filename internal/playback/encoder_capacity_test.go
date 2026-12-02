@@ -147,3 +147,80 @@ func TestAutoPlaybackPrefersVideoCopy(t *testing.T) {
 		})
 	}
 }
+
+// A disc session opened at a phone or tablet viewport caps the height below
+// the disc's 1080p (an iPad sends 1366x1024). The disc would then need a video
+// encode, and the copy preference used to swap in a 720p file: a video with no
+// menus, so the Shrek 2 iPad session ended as feature_unavailable. Disc
+// navigation must keep the authored disc; ordinary playback still prefers the
+// copy.
+func TestDiscNavigationKeepsDiscAtDeviceViewport(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		discNavigation bool
+		width, height  int
+		want           string
+	}{
+		{name: "ordinary playback prefers the copy", width: 1366, height: 1024, want: "720p"},
+		{name: "iPad landscape disc open", discNavigation: true, width: 1366, height: 1024, want: "DISC"},
+		{name: "iPad portrait disc open", discNavigation: true, width: 1024, height: 1366, want: "DISC"},
+		{name: "phone landscape disc open", discNavigation: true, width: 844, height: 390, want: "DISC"},
+		{name: "phone portrait disc open", discNavigation: true, width: 390, height: 844, want: "DISC"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			if tc.discNavigation {
+				ctx = core.WithDiscNavigation(ctx)
+			}
+			discRel, file := mkv("DISC", 100_000, time.Minute), mkv("720p", 100_000, time.Minute)
+			discRel.Codec, discRel.Height, discRel.BitrateKbps = "h264", 1080, 18000
+			file.Codec, file.Height, file.BitrateKbps = "h264", 720, 3000
+			discRel.AudioLanguages, file.AudioLanguages = []string{"en"}, []string{"en"}
+			var transcoder copySelectionTranscoder
+			h := newHarness(t, []*fakeRelease{discRel, file}, []string{"DISC", "720p"}, func(h *harness, _ *Options) {
+				transcoder = copySelectionTranscoder{realDecideTranscoder: realDecideTranscoder{fakeTranscoder: h.tr}}
+				h.testTranscode = transcoder
+				h.resolver.candidates[0].Info = core.ReleaseInfo{Height: 1080, VideoCodec: "h264"}
+				h.resolver.candidates[1].Info = core.ReleaseInfo{Height: 720, VideoCodec: "h264"}
+			})
+			h.m.deps.Resolver = copySelectionResolver{h.resolver}
+			h.m.deps.FetchNZB = func(_ context.Context, rel core.Release) ([]byte, error) {
+				return fmt.Appendf(nil, "nzb-%s", rel.ID), nil
+			}
+			caps := core.ClientCaps{
+				Protocol: "vela", ClientID: "ipad", Product: "Vela", Platform: "iPadOS",
+				MaxHeight: tc.height, VideoCodecs: []string{"h264"},
+				AudioCodecs: []string{"aac"}, Containers: []string{"mp4"},
+			}
+			active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
+			events := sessions.NewEventBus(nil, active)
+			t.Cleanup(events.Close)
+			broker, err := sessions.NewBroker(sessions.BrokerDeps{
+				Playback: h.m, Transcoder: transcoder, Progress: copySelectionProgress{}, Events: events,
+				ActiveViewer: active, CanPlay: func(*core.Viewer, bool, time.Time) bool { return true },
+				BitrateLimit: func(*core.Viewer) int { return 0 },
+				OnTimeline:   func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {},
+				Lookup: func(ctx context.Context, _ *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
+					return h.catalog.Get(ctx, key)
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { broker.Close(ctx) })
+			plan, err := broker.Plan(ctx, frontend.PlanRequest{
+				Viewer: owner, Device: core.Device{ID: "ipad"}, Protocol: "vela", Item: movieKey, Caps: caps,
+				Intent: frontend.PlayIntent{Options: core.DecideOptions{
+					MaxWidth: tc.width, MaxHeight: tc.height,
+					DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1,
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if plan.ReleaseID != tc.want {
+				t.Fatalf("selected %q, want %q (decision %+v)", plan.ReleaseID, tc.want, plan.Decision)
+			}
+		})
+	}
+}

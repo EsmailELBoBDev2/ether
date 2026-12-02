@@ -14,6 +14,14 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 	if m.config().Resolver.PreferDirectVersions == "off" && !m.videoOff(s.caps) {
 		return nil
 	}
+	// A disc open keeps the authored disc it resolved. A video file that copies
+	// video has no menus: swapping one in fails the disc session as
+	// feature_unavailable. Phone and tablet viewports cap the height below the
+	// disc's 1080p (an iPad sends 1366x1024), so the disc always "needs" a video
+	// encode there; the BD-J and menu paths scale their own output instead.
+	if core.DiscNavigation(ctx) {
+		return nil
+	}
 	selection, explicit := core.PlaybackSourceDecision(ctx)
 	opts := selection.Options
 	if !explicit || (!opts.DirectPlay && !opts.DirectStream) {

@@ -329,6 +329,9 @@ func TestStreamToPlayHandoffPopupAndDebounce(t *testing.T) {
 	if st.Mode != disc.Stream || st.Stream == nil {
 		t.Fatalf("initial mode = %q, want stream", st.Mode)
 	}
+	if st.Stream.Pointer {
+		t.Fatal("BD-J stream advertises pointer input")
+	}
 	// Verify PlaybackPlan contract fields and JSON serialization.
 	raw, err := json.Marshal(st)
 	if err != nil {
@@ -382,13 +385,14 @@ func TestStreamToPlayHandoffPopupAndDebounce(t *testing.T) {
 	if fake.Focus() != 1 {
 		t.Fatalf("focus after down = %d, want 1", fake.Focus())
 	}
+	// BD-J menus are remote-driven: the stream advertises no pointer and a
+	// tap is refused instead of being acknowledged and silently ignored.
 	nx, ny := 0.5, 0.25
-	if _, err := eng.Input(ctx, disc.DiscInput{Action: "pointer", X: &nx, Y: &ny, Kind: "move"}); err != nil {
-		t.Fatalf("pointer move: %v", err)
+	if _, err := eng.Input(ctx, disc.DiscInput{Action: "pointer", X: &nx, Y: &ny, Kind: "press"}); !errors.Is(err, disc.ErrInvalid) {
+		t.Fatalf("pointer press err = %v, want disc.ErrInvalid", err)
 	}
-	_, ptrs, _ := fake.RecordedInputs()
-	if len(ptrs) != 1 || ptrs[0].X != 640 || ptrs[0].Y != 180 || ptrs[0].Kind != PointerMove {
-		t.Fatalf("unexpected pointer event: %+v", ptrs)
+	if _, ptrs, _ := fake.RecordedInputs(); len(ptrs) != 0 {
+		t.Fatalf("pointer reached the sidecar: %+v", ptrs)
 	}
 
 	// Move back to Play Movie button (0) and press OK -> clears overlay + starts playlist 800 -> play handoff!
@@ -625,7 +629,7 @@ func TestEndToEndFakeSidecarFFmpegStreamAndGlassToGlassLatency(t *testing.T) {
 		t.Fatalf("unexpected playlist:\n%s", string(playlistBody))
 	}
 
-	// 2. Measure glass-to-glass latency across 4 timed key presses + 1 pointer move.
+	// 2. Measure glass-to-glass latency across 5 timed key presses.
 	sess := eng.Session()
 	keys := []disc.DiscKey{"down", "down", "up", "up"}
 	for _, k := range keys {
@@ -642,15 +646,14 @@ func TestEndToEndFakeSidecarFFmpegStreamAndGlassToGlassLatency(t *testing.T) {
 		}
 	}
 
-	nx, ny := 0.2, 0.5
-	beforePtr := sess.Metrics().Samples
-	if _, err := eng.Input(ctx, disc.DiscInput{Action: "pointer", X: &nx, Y: &ny, Kind: "move"}); err != nil {
-		t.Fatalf("Input pointer: %v", err)
+	beforeDown := sess.Metrics().Samples
+	if _, err := eng.Input(ctx, disc.DiscInput{Action: "key", Key: "down"}); err != nil {
+		t.Fatalf("Input key down: %v", err)
 	}
 	deadline := time.Now().Add(3 * time.Second)
-	for sess.Metrics().Samples <= beforePtr {
+	for sess.Metrics().Samples <= beforeDown {
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for pointer segment")
+			t.Fatalf("timed out waiting for encoded segment carrying key down")
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -698,14 +701,15 @@ func TestEndToEndFakeSidecarFFmpegStreamAndGlassToGlassLatency(t *testing.T) {
 		t.Fatalf("unexpected probed streams: %+v", parsed.Streams)
 	}
 
-	// Pointer hover at (0.2, 0.5) landed on Button 1 (Chapters); verify focus and click Button 0 (Play Movie).
+	// The last down landed on Button 1 (Chapters); verify focus, then activate Button 0 (Play Movie).
 	if fake.Focus() != 1 {
-		t.Fatalf("focus after pointer hover = %d, want 1", fake.Focus())
+		t.Fatalf("focus after down = %d, want 1", fake.Focus())
 	}
-	// 4. Activate Play Movie via pointer press -> switch to play mode (stops encoder) -> popupMenu -> resume stream (init-2.mp4).
-	px0, py0 := 0.2, 0.38
-	if _, err := eng.Input(ctx, disc.DiscInput{Action: "pointer", X: &px0, Y: &py0, Kind: "press"}); err != nil {
-		t.Fatalf("Input pointer press: %v", err)
+	// 4. Activate Play Movie -> switch to play mode (stops encoder) -> popupMenu -> resume stream (init-2.mp4).
+	for _, k := range []disc.DiscKey{"up", "ok"} {
+		if _, err := eng.Input(ctx, disc.DiscInput{Action: "key", Key: k}); err != nil {
+			t.Fatalf("Input key %s: %v", k, err)
+		}
 	}
 	waitMode := func(want disc.Mode) {
 		t.Helper()

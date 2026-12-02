@@ -708,33 +708,10 @@ func (s *Session) HandleInput(ctx context.Context, in disc.DiscInput) (disc.Disc
 		}
 
 	case "pointer":
-		if in.X == nil || in.Y == nil {
-			return disc.DiscState{}, errors.New("bdj/stream: pointer input missing x/y")
-		}
-		nx := clamp01(*in.X)
-		ny := clamp01(*in.Y)
-		cw, ch := s.canvas.Dimensions()
-		px := int(math.Round(nx * float64(max(cw-1, 0))))
-		py := int(math.Round(ny * float64(max(ch-1, 0))))
-		kind := PointerKind(in.Kind)
-		if kind == "" {
-			kind = PointerPress
-		}
-		seq := s.inputSeq.Add(1)
-		if curMode == disc.Stream {
-			s.metrics.RecordInput(seq, now)
-		}
-		if s.sink != nil {
-			err = s.sink.SendPointer(ctx, PointerEvent{
-				Seq:    seq,
-				X:      px,
-				Y:      py,
-				NormX:  nx,
-				NormY:  ny,
-				Kind:   kind,
-				SentAt: now,
-			})
-		}
+		// libbluray tells Xlets there is no mouse (HMouseCapabilities), and
+		// disc frameworks drive focus from the remote only: a forwarded tap
+		// is acknowledged and changes nothing. Streams advertise no pointer.
+		return disc.DiscState{}, fmt.Errorf("bdj/stream: BD-J menus take no pointer input: %w", disc.ErrInvalid)
 
 	case "playback":
 		pos := 0.0
@@ -896,10 +873,9 @@ func (s *Session) buildStreamStateLocked() disc.DiscState {
 	return disc.DiscState{
 		Mode: disc.Stream,
 		Stream: &disc.DiscStream{
-			Plan:    plan,
-			Width:   s.outW,
-			Height:  s.outH,
-			Pointer: true,
+			Plan:   plan,
+			Width:  s.outW,
+			Height: s.outH,
 		},
 		Title: cloneTitle(s.title),
 	}
@@ -924,16 +900,6 @@ func negotiateStreamSize(vp disc.Viewport) (int, int) {
 		h = 180
 	}
 	return evenDim(w), evenDim(h)
-}
-
-func clamp01(v float64) float64 {
-	if math.IsNaN(v) || v < 0 {
-		return 0
-	}
-	if v > 1 {
-		return 1
-	}
-	return v
 }
 
 func cloneTitle(t *disc.DiscTitle) *disc.DiscTitle {

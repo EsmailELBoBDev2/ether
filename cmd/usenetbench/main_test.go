@@ -229,3 +229,61 @@ func TestPercentileNearestRank(t *testing.T) {
 		t.Fatalf("empty %v", got)
 	}
 }
+
+func TestServeCapsTotalFixtureSize(t *testing.T) {
+	err := run(context.Background(), []string{"serve", "-dir", t.TempDir(), "-size-mib", "1024", "-files", "3"}, io.Discard, io.Discard)
+	if err == nil {
+		t.Fatal("accepted total fixture size exceeding limit")
+	}
+}
+
+func TestDownloadRejectsInvalidPaceValues(t *testing.T) {
+	s := nntptest.Start(t, nntptest.Options{})
+	path := streamsFixture(t, s, 1, 256<<10, 64<<10)
+	for _, bad := range []string{"NaN", "+Inf", "-Inf", "-1"} {
+		t.Run(bad, func(t *testing.T) {
+			var out bytes.Buffer
+			err := run(context.Background(), []string{"download", "-manifest", path, "-streams", "1", "-stream-mbit", bad}, &out, io.Discard)
+			if err == nil {
+				t.Fatalf("accepted invalid -stream-mbit=%s", bad)
+			}
+			if out.Len() != 0 {
+				t.Fatalf("expected no report output on invalid pace, got %q", out.String())
+			}
+		})
+	}
+}
+
+func TestDownloadConcurrentStreamsOverlapWithPlaybackReadAhead(t *testing.T) {
+	// Three paced 512 KiB streams at 4 Mbit/s (0.5 MB/s) each take ~1s of media
+	// playback time; running them sequentially would take ~3s wall time, while
+	// concurrent overlapping readers finish in ~1s with playback read-ahead active.
+	s := nntptest.Start(t, nntptest.Options{Latency: 25 * time.Millisecond})
+	path := streamsFixture(t, s, 3, 512<<10, 64<<10)
+	r := runStreamsJSON(t,
+		"-manifest", path,
+		"-streams", "3",
+		"-stream-mbit", "4",
+		"-stream-buffer", "100ms",
+		"-playback-read-ahead", "5m",
+		"-connections", "6",
+		"-read-kib", "64",
+	)
+	st := r.Streams
+	if !r.Verified || st == nil || st.Count != 3 || len(st.PerStream) != 3 {
+		t.Fatalf("report %+v streams %+v", r, st)
+	}
+	var sumSeconds float64
+	for _, p := range st.PerStream {
+		if !p.Verified || p.Bytes != 512<<10 || p.Error != "" {
+			t.Fatalf("stream %+v", p)
+		}
+		sumSeconds += p.Seconds
+	}
+	if st.WallSeconds >= sumSeconds*0.75 {
+		t.Fatalf("expected streams to overlap concurrently: wall=%.3fs sum=%.3fs", st.WallSeconds, sumSeconds)
+	}
+	if r.Engine == nil || r.Engine.Fetches < 3*8 {
+		t.Fatalf("engine %+v", r.Engine)
+	}
+}

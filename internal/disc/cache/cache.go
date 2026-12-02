@@ -24,6 +24,8 @@ import (
 const (
 	defaultMaxBytes = 256 << 20
 	maxNavigation   = 32 << 20
+	maxStill        = 16<<20 + 64 // encoded image plus its content-type line
+	maxRARLayout    = 32 << 20
 )
 
 // Store is a process-safe, bounded on-disk cache. Entries are individually
@@ -59,14 +61,41 @@ func (s *Store) Get(release, kind, name string) ([]byte, bool) {
 	if s == nil || s.dir == "" || release == "" {
 		return nil, false
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	p := s.path(release, kind, name)
-	b, err := os.ReadFile(p)
+	f, err := os.Open(p)
 	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	limit := s.entryLimit(kind)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
+		_ = os.Remove(p)
+		return nil, false
+	}
+	b, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil || int64(len(b)) != info.Size() || int64(len(b)) > limit {
+		_ = os.Remove(p)
 		return nil, false
 	}
 	now := time.Now()
 	_ = os.Chtimes(p, now, now)
 	return b, true
+}
+
+func (s *Store) entryLimit(kind string) int64 {
+	limit := s.maxBytes
+	switch kind {
+	case "nav":
+		limit = min(limit, int64(maxNavigation))
+	case "still":
+		limit = min(limit, int64(maxStill))
+	case "rar-layout-v1":
+		limit = min(limit, int64(maxRARLayout))
+	}
+	return limit
 }
 
 // Delete removes one corrupt or stale blob. A miss is already the desired
@@ -83,7 +112,7 @@ func (s *Store) Delete(release, kind, name string) error {
 }
 
 func (s *Store) Put(release, kind, name string, data []byte) error {
-	if s == nil || s.dir == "" || release == "" || int64(len(data)) > s.maxBytes {
+	if s == nil || s.dir == "" || release == "" || len(data) == 0 || int64(len(data)) > s.entryLimit(kind) {
 		return nil
 	}
 	s.mu.Lock()

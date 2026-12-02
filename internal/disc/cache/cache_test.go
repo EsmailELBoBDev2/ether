@@ -2,8 +2,11 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -82,5 +85,43 @@ func TestStoreLRUEvictsToBudget(t *testing.T) {
 	}
 	if got, ok := s.Get("release-b", "nav", "two"); !ok || string(got) != "abcdefgh" {
 		t.Fatalf("newest entry missing: %q %v", got, ok)
+	}
+}
+
+func TestStoreGetRejectsAndDeletesOversizedOrEmptyEntries(t *testing.T) {
+	s := New(t.TempDir(), defaultMaxBytes)
+	for _, tc := range []struct {
+		name string
+		kind string
+		size int64
+	}{
+		{name: "oversized navigation", kind: "nav", size: maxNavigation + 1},
+		{name: "oversized still", kind: "still", size: maxStill + 1},
+		{name: "oversized RAR layout", kind: "rar-layout-v1", size: maxRARLayout + 1},
+		{name: "empty entry", kind: "nav", size: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := s.path("release", tc.kind, tc.name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = f.Truncate(tc.size); err != nil {
+				_ = f.Close()
+				t.Fatal(err)
+			}
+			if err = f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if data, ok := s.Get("release", tc.kind, tc.name); ok || data != nil {
+				t.Fatalf("Get returned corrupt entry: %d bytes, ok=%v", len(data), ok)
+			}
+			if _, err = os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("corrupt cache entry was not deleted: %v", err)
+			}
+		})
 	}
 }

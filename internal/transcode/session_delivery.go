@@ -162,6 +162,20 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.mu.Unlock()
 			continue
 		}
+		if availability == segmentReady && !s.startupBufferReadyLocked(t, n) {
+			ch := s.changed
+			s.mu.Unlock()
+			select {
+			case <-ch:
+				continue
+			case <-r.Context().Done():
+				return
+			case <-timeout.C:
+				s.log.Warn("timed out waiting for startup buffer", "segment", n)
+				http.Error(w, "timed out waiting for segment", http.StatusGatewayTimeout)
+				return
+			}
+		}
 		if availability == segmentReady {
 			s.log.Debug("segment ready to send", "segment", n, "track", t, "ready_after", time.Since(waitStart), "restarts", restarts)
 			// The segment is already on disk. A throttle stop still resumes
@@ -315,6 +329,27 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		}
 		stopTimer(dwell)
 	}
+}
+
+// startupBufferReadyLocked holds the first response until a client-specific
+// leading buffer is on disk. Some players accept a slow first segment but give
+// the immediately following request only a few milliseconds; serving segment
+// zero alone guarantees that otherwise-normal wait is canceled by the player.
+func (s *Session) startupBufferReadyLocked(t, n int) bool {
+	if s.startupBuffered || s.startupSegments <= 1 || n != 0 || s.liveInput {
+		return true
+	}
+	want := s.startupSegments
+	if s.total > 0 {
+		want = min(want, s.total)
+	}
+	for i := 0; i < want; i++ {
+		if !s.segmentPublishedLocked(t, i) {
+			return false
+		}
+	}
+	s.startupBuffered = true
+	return true
 }
 
 // emptyAliasSize reports whether an in-GOP placeholder segment is written

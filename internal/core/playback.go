@@ -61,6 +61,9 @@ type HLSRequest struct {
 
 	// LazyStart defers the first encoder until the client selects a rendition.
 	LazyStart bool
+	// StartupSegments delays the first media response until this many leading
+	// segments are ready. Zero and one preserve immediate first-segment delivery.
+	StartupSegments int
 	// LadderVideoCodecs restricts optional encoded rungs when non-nil.
 	// An empty list permits only the primary decision.
 	LadderVideoCodecs []string

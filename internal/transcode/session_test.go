@@ -120,6 +120,36 @@ func TestSessionServesPlaylistAndSegments(t *testing.T) {
 	}
 }
 
+func TestSessionStartupSegmentsWaitsForLeadingBuffer(t *testing.T) {
+	fr := newFakeRunner()
+	fr.segDelay = 80 * time.Millisecond
+	m := newTestManager(t, fr, config.Transcode{})
+	req := transcodeRequest(t, "startup-buffer")
+	req.StartupSegments = 2
+	s := startSession(t, m, req)
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- get(t, s, 0) }()
+	waitFor(t, "first segment", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.segmentPublishedLocked(0, 0)
+	})
+	select {
+	case <-done:
+		t.Fatal("first segment was served before the startup buffer was ready")
+	default:
+	}
+	select {
+	case rec := <-done:
+		if rec.Code != http.StatusOK || !strings.HasPrefix(segText(rec.Body.Bytes()), "segment 0") {
+			t.Fatalf("segment 0: %d %q", rec.Code, rec.Body.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first segment did not finish after segment 1 became ready")
+	}
+}
+
 func TestSpikeGovernorReplansUpcomingCopySegment(t *testing.T) {
 	segDur := 4 * time.Second
 	plan := buildTimeline(time.Minute, segDur, timelineOptions{steadyMode: ModeCopy})

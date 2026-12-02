@@ -72,6 +72,8 @@ type Session struct {
 	watchers                sync.WaitGroup // running watch goroutines; Close waits for them
 	removals                pendingRemovals
 	segDur                  time.Duration
+	startupSegments         int
+	startupBuffered         bool // guarded by mu; leading segments became ready together
 	base                    time.Duration
 	total                   int // segments in the playlist; 0 = unknown duration
 	container               string

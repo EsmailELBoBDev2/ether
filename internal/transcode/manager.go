@@ -1513,6 +1513,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		m:                       m,
 		dir:                     dir,
 		segDur:                  segDur,
+		startupSegments:         max(1, req.StartupSegments),
 		base:                    base,
 		total:                   total,
 		container:               d.Container,

@@ -85,6 +85,69 @@ func TestRokuMDEWithDolbyTargetKeepsSurround(t *testing.T) {
 	}
 }
 
+// Roku 9.22 on OS 16 appends AV1 to the named Roku profile's HLS target; it
+// does not replace the profile's baseline H.264 target. Losing that baseline
+// made Ether encode an already-compatible H.264 picture in real time. Roku
+// then canceled its request for segment 1 before the encoder produced it.
+func TestRokuHLSMDEAppendedAV1KeepsH264VideoCopy(t *testing.T) {
+	f := newFixture()
+	f.srv.setTranscoder(&realDecider{f.trans})
+	defer f.srv.Close()
+
+	streams := []core.StreamInfo{
+		{Index: 0, Type: "video", Codec: "h264", Profile: "High", Level: 41, BitDepth: 8, Width: 1920, Height: 1080, FrameRate: 23.976, BitrateKbps: 25000},
+		{Index: 1, Type: "audio", Codec: "truehd", Profile: "TrueHD", Language: "eng", Channels: 8, ChannelLayout: "7.1", SampleRate: 48000, Default: true},
+	}
+	for i := 2; i < 10; i++ {
+		streams = append(streams, core.StreamInfo{Index: i, Type: "audio", Codec: "ac3", Channels: 6, SampleRate: 48000})
+	}
+	for i := 10; i < 29; i++ {
+		streams = append(streams, core.StreamInfo{Index: i, Type: "subtitle", Codec: "hdmv_pgs_subtitle"})
+	}
+	f.playback.info = core.MediaInfo{Container: "mkv", Duration: sampleInfo.Duration, Size: 42_143_951_945, BitrateKbps: 43_000, Streams: streams}
+
+	extra := "add-limitation(scope=videoCodec&scopeName=hevc&type=notMatch&name=video.DOVIProfile&value=5)" +
+		"+add-limitation(scope=videoCodec&scopeName=av1&type=notMatch&name=video.DOVIProfile&value=5)" +
+		"+add-limitation(scope=videoTranscodeTarget&scopeName=hevc&scopeType=videoCodec&context=streaming&protocol=hls&type=match&name=video.colorTrc&list=bt709|bt470m|bt470bg|smpte170m|smpte240m|bt2020-10|bt2020-10&isRequired=false)" +
+		"+add-limitation(scope=videoTranscodeTarget&scopeName=av1&scopeType=videoCodec&context=streaming&protocol=hls&type=match&name=video.colorTrc&list=bt709|bt470m|bt470bg|smpte170m|smpte240m|bt2020-10|bt2020-10&isRequired=false)" +
+		"+append-transcode-target-codec(type=videoProfile&context=streaming&protocol=hls&videoCodec=av1)" +
+		"+add-limitation(scope=videoCodec&scopeName=av1&type=upperBound&name=video.bitDepth&value=10&isRequired=false)" +
+		"+add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.level&value=41)" +
+		"+add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.refFrames&value=8&replace=true)" +
+		"+add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.frameRate&value=30&isRequired=false)" +
+		"+add-limitation(scope=videoAudioCodec&scopeName=mp3&type=upperBound&name=audio.channels&replace=true&value=0)"
+	hdr := []string{
+		"X-Plex-Product", "Plex for Roku", "X-Plex-Platform", "Roku", "X-Plex-Platform-Version", "16.x",
+		"X-Plex-Device", "Streaming Stick", "X-Plex-Model", "3840X", "X-Plex-Version", "9.22.12.12224-75ec5824f-Plex",
+		"X-Plex-Client-Identifier", "roku-3840x", "X-Plex-Session-Identifier", "roku-3840x-playback",
+	}
+	common := "path=/library/metadata/" + fightClub.Key.String() +
+		"&mediaIndex=0&partIndex=0&protocol=hls&directPlay=0&directStream=1&videoQuality=100&videoResolution=1920x1080" +
+		"&audioStreamID=1&subtitleStreamID=-1&session=roku-3840x-hls&X-Plex-Client-Profile-Extra=" + url.QueryEscape(extra)
+	if rec := f.get(t, "/video/:/transcode/universal/decision?"+common+"&hasMDE=1", append(jsonAccept, hdr...)...); rec.Code != 200 {
+		t.Fatalf("decision: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.get(t, "/video/:/transcode/universal/start.m3u8?"+common, hdr...); rec.Code != 200 {
+		t.Fatalf("start.m3u8: %d %s", rec.Code, rec.Body.String())
+	}
+	f.trans.mu.Lock()
+	h := f.trans.sessions["roku-3840x-hls"]
+	f.trans.mu.Unlock()
+	if h == nil {
+		t.Fatal("start.m3u8 started no encoder session")
+	}
+	d := h.req.Decision
+	if h.req.StartupSegments != 2 {
+		t.Fatalf("startup segments = %d, want 2 for Roku VOD", h.req.StartupSegments)
+	}
+	if !d.VideoCopy || d.VideoCodec != "h264" {
+		t.Fatalf("decision = %+v (reason %q), want H.264 video copy", d, d.Reason)
+	}
+	if d.AudioCopy || d.AudioCodec != "eac3" {
+		t.Fatalf("decision = %+v (reason %q), want existing Roku HLS TrueHD conversion retained", d, d.Reason)
+	}
+}
+
 func TestAndroidMDEKeepsRegistryAudioCapabilities(t *testing.T) {
 	pr := &Request{Platform: "Android", Product: "Plex for Android (TV)", Device: "SHIELD Android TV"}
 	p := &playRequest{mde: true, protocol: core.ProtocolHLS}

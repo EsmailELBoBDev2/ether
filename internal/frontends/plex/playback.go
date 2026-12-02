@@ -2335,6 +2335,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		Decision:            dec,
 		StartOffset:         ps.SourcePosition(p.offset),
 		ResumeHint:          resumeHint,
+		StartupSegments:     rokuVODStartupSegments(startPR),
 	})
 	if err != nil {
 		s.writeStartErr(w, r, pr, err)
@@ -2346,6 +2347,13 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	unlockEncoder()
 	unlockOwner()
 	s.writeMasterPlaylist(w, r, p.sessionID, hs, ps.Info, dec)
+}
+
+func rokuVODStartupSegments(pr *Request) int {
+	if pr != nil && (strings.EqualFold(pr.Platform, "Roku") || strings.Contains(strings.ToLower(pr.Product), "roku")) {
+		return 2
+	}
+	return 1
 }
 
 // singleRungHLSClient reports smart-TV HTML apps (Plex for LG / webOS and

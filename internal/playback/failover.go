@@ -852,7 +852,7 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 		// Let the broker retry another disc when this one cannot be validated;
 		// accepting the resolver's ordinary-video fallback would only fail the
 		// exact-release fence as a misleading ErrSourceChanged.
-		PreferredOnly: s.exact && core.DiscNavigation(ctx),
+		PreferredOnly: s.exact,
 	})
 	if err != nil {
 		if ctx.Err() == nil {
@@ -1257,6 +1257,22 @@ func (m *Manager) startGenerationFills(g *generation) {
 // source, usually no network read: the first article is already cached.
 func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaSource) (*core.MediaInfo, string, error) {
 	ctx = core.WithPlaybackProbe(ctx)
+	authoredDuration := time.Duration(0)
+	if authored, ok := src.(interface{ AuthoredDuration() time.Duration }); ok {
+		authoredDuration = authored.AuthoredDuration()
+	}
+	applyAuthoredDuration := func(info *core.MediaInfo) *core.MediaInfo {
+		if info != nil && authoredDuration > 0 {
+			info.Duration = authoredDuration
+			if info.Size <= 0 {
+				info.Size = src.Size()
+			}
+			if info.BitrateKbps <= 0 && info.Size > 0 {
+				info.BitrateKbps = int(info.Size * 8 / authoredDuration.Milliseconds())
+			}
+		}
+		return info
+	}
 	if g.res != nil && g.res.Release.IsAddonHTTPStream() {
 		// The source is already open. Read its track table before optional
 		// Matroska statistics near the tail or a process-based probe.
@@ -1264,7 +1280,7 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 		info, err := transcode.ProbeHeader(core.WithReadOrigin(probeCtx, "playback.probe", "container headers"), src, src.Size(), transcode.DefaultHeaderProbeBudget)
 		cancel()
 		if err == nil || permanentSourceFailure(err) {
-			return info, "native", err
+			return applyAuthoredDuration(info), "native", err
 		}
 	}
 	if m.deps.NativeProbe != nil {
@@ -1274,7 +1290,7 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 			if m.opts.VerifyNativeProbe && g.res != nil {
 				m.startProbeVerify(g.sess.sources, g.res, *info)
 			}
-			return info, "native", nil
+			return applyAuthoredDuration(info), "native", nil
 		}
 		if ctx.Err() != nil || permanentSourceFailure(err) {
 			return nil, "native", err
@@ -1282,7 +1298,7 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 		m.log.Debug("native probe deferred to ffprobe", "release", g.releaseID(), "took", time.Since(started), "err", err)
 	}
 	info, err := m.deps.Transcoder.Probe(ctx, m.urlFor(g)+"?probe=1")
-	return info, "ffprobe", err
+	return applyAuthoredDuration(info), "ffprobe", err
 }
 
 // startTrailerFill reads Matroska facts kept after the media (tail

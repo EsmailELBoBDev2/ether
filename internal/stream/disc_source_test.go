@@ -15,9 +15,80 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
 	discapi "github.com/braedonsaunders/ether/internal/disc"
+	"github.com/braedonsaunders/ether/internal/disc/dvd"
 	"github.com/braedonsaunders/ether/internal/iso/isotest"
 	"github.com/braedonsaunders/ether/internal/par2/par2test"
 )
+
+func TestOrdinaryDVDPlaybackUsesAuthoredMainTitle(t *testing.T) {
+	image, err := os.ReadFile("../../testdata/disc/dvd/fixture.iso")
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc, err := dvd.OpenISO(t.Context(), bytes.NewReader(image), int64(len(image)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	feature, ok := dvd.ResolveMainFeature(disc)
+	if !ok {
+		t.Fatal("fixture main feature was not resolved")
+	}
+	fetcher := newFakeFetcher()
+	doc := post(t, fetcher, 64<<10, postFile{name: "movie.iso", data: image})
+	engine := newTestEngine(t, fetcher, nil, Options{})
+	src := openSource(t, engine, "dvd-main-feature", doc)
+	defer src.Close()
+	if src.Name() != "dvd-title-1.vob" {
+		t.Fatalf("ordinary DVD source name = %q", src.Name())
+	}
+	wantBytes := int64(0)
+	for _, target := range feature.Targets {
+		wantBytes += (int64(target.LastSector) - int64(target.FirstSector) + 1) * dvd.SectorSize
+	}
+	if src.Size() != wantBytes {
+		t.Fatalf("ordinary DVD bytes = %d, want authored cells %d", src.Size(), wantBytes)
+	}
+	authored, ok := src.(interface{ AuthoredDuration() time.Duration })
+	if !ok {
+		t.Fatal("ordinary DVD source does not expose its authored duration")
+	}
+	if authored.AuthoredDuration() != feature.Duration {
+		t.Fatalf("ordinary DVD duration = %v, want %v", authored.AuthoredDuration(), feature.Duration)
+	}
+}
+
+func TestOrdinaryBluRayFolderUsesMainPlaylist(t *testing.T) {
+	clip1 := randBytes(121, 180_000)
+	clip2 := randBytes(122, 140_000)
+	bonus := randBytes(123, 100_000)
+	mainPlaylist := isotest.MPLS([]isotest.PlayItem{{Clip: "00001", In: 0, Out: 90000}, {Clip: "00002", In: 45000, Out: 180000}})
+	bonusPlaylist := isotest.MPLS([]isotest.PlayItem{{Clip: "00003", In: 0, Out: 45000}})
+	fetcher := newFakeFetcher()
+	volumes := buildRAR(t, []archivetest.RARFile{
+		{Name: "BDMV/INDEX.BDMV", Data: []byte("INDX0200")},
+		{Name: "BDMV/PLAYLIST/00800.MPLS", Data: mainPlaylist},
+		{Name: "BDMV/PLAYLIST/00001.MPLS", Data: bonusPlaylist},
+		{Name: "BDMV/STREAM/00001.M2TS", Data: clip1},
+		{Name: "BDMV/STREAM/00002.M2TS", Data: clip2},
+		{Name: "BDMV/STREAM/00003.M2TS", Data: bonus},
+	}, archivetest.RAROptions{Version: 5, VolumeSize: 128 << 10})
+	doc := postVolumes(t, fetcher, 64<<10, volumes, newStyle("bluray"))
+	engine := newTestEngine(t, fetcher, nil, Options{})
+	src := openSource(t, engine, "bluray-main-feature", doc)
+	defer src.Close()
+	want := append(append([]byte(nil), clip1...), clip2...)
+	if src.Name() != "playlist-00800.m2ts" || src.Size() != int64(len(want)) {
+		t.Fatalf("ordinary Blu-ray source = %q (%d), want playlist-00800.m2ts (%d)", src.Name(), src.Size(), len(want))
+	}
+	if got := readAll(t, src, 64<<10); !bytes.Equal(got, want) {
+		t.Fatal("ordinary Blu-ray bytes do not follow the main playlist")
+	}
+	wantDuration := 5 * time.Second
+	authored := src.(interface{ AuthoredDuration() time.Duration }).AuthoredDuration()
+	if authored != wantDuration {
+		t.Fatalf("ordinary Blu-ray duration = %v, want %v", authored, wantDuration)
+	}
+}
 
 func TestDiscNavigationDoesNotFetchDVDTitleVOB(t *testing.T) {
 	ifo := []byte("DVDVIDEO-VMG")
@@ -117,7 +188,12 @@ func TestDiscSourceDVDCellAcrossVOBs(t *testing.T) {
 			f := newFakeFetcher()
 			doc := post(t, f, 60_000, test.files...)
 			e := newTestEngine(t, f, nil, Options{})
-			src := openSource(t, e, "dvd", doc)
+			openCtx := core.WithDiscNavigation(t.Context())
+			src, err := e.Open(openCtx, "dvd", doc)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer src.Close()
 			mediaSource, ok := src.(core.DiscMediaSource)
 			if !ok {
 				t.Fatal("normal playback source did not retain its disc")

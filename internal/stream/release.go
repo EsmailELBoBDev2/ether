@@ -255,6 +255,12 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 					b.attachPostedDisc(ctx, p)
 				}
 			}
+			if !nonVideo && !menuNavigation && p.disc != nil && p.disc.folder != nil {
+				p, err = b.expandDiscFolder(ctx, p.disc)
+				if err != nil {
+					return nil, err
+				}
+			}
 			b.e.log.Debug("stream plan", "kind", p.kind, "name", p.name, "size", p.size, "volumes", len(p.vols))
 			// A PAR2 index already loaded (obfuscated post, or a health
 			// check reading it alongside) checks the first volume now; the

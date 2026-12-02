@@ -3,11 +3,14 @@ package stream
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"io/fs"
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/archive"
 	discapi "github.com/braedonsaunders/ether/internal/disc"
@@ -130,6 +133,117 @@ func (b *builder) attachDiscFolder(ctx context.Context, p *plan, selected string
 	} else if _, exists := folder.display["BDMV/INDEX.BDMV"]; exists && strings.HasPrefix(selected, "BDMV/") {
 		p.disc = &disc{folder: folder, an: &iso.Analysis{Menus: b.inspectPostedBluRay(ctx, folder)}}
 	}
+}
+
+// expandDiscFolder turns an identified VIDEO_TS or BDMV folder into its
+// authored main feature. The selected cells/play items are subsequently
+// mapped by the same code used for interactive disc playback.
+func (b *builder) expandDiscFolder(ctx context.Context, d *disc) (*plan, error) {
+	switch d.an.Menus.Format {
+	case "dvd":
+		return b.expandDVD(ctx, d)
+	case "bluray":
+		return b.expandBluRayFolder(ctx, d)
+	default:
+		return nil, fmt.Errorf("%w: unrecognised disc folder", ErrNoPlayableFile)
+	}
+}
+
+func (b *builder) expandBluRayFolder(ctx context.Context, d *disc) (*plan, error) {
+	if d.folder == nil {
+		return nil, fmt.Errorf("%w: Blu-ray folder is unavailable", ErrNoPlayableFile)
+	}
+	type candidate struct {
+		playlist int
+		name     string
+		ticks    int64
+		bytes    int64
+		clips    int
+	}
+	var best candidate
+	var copied int64
+	names := slices.Clone(d.folder.names)
+	slices.Sort(names)
+	planCache := make(map[string]*plan)
+	open := func(name string) (*plan, error) {
+		if p := planCache[name]; p != nil {
+			return p, nil
+		}
+		p, err := d.folder.open(ctx, name)
+		if err == nil {
+			planCache[name] = p
+		}
+		return p, err
+	}
+	playlists := 0
+	for _, name := range names {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !strings.HasPrefix(name, "BDMV/PLAYLIST/") || !strings.HasSuffix(name, ".MPLS") || playlists >= 4096 {
+			continue
+		}
+		playlists++
+		p, err := open(name)
+		if err != nil || p.size <= 0 || p.size > 1<<20 || copied+p.size > 64<<20 {
+			continue
+		}
+		data := make([]byte, p.size)
+		reader := planReader{ctx: ctx, e: b.e, rel: b.rel, p: p, prio: b.prio, fo: b.fo}
+		if _, err := reader.ReadAt(data, 0); err != nil {
+			continue
+		}
+		copied += p.size
+		playlist, err := iso.ParseMPLS(data)
+		if err != nil || len(playlist.PlayItems) == 0 {
+			continue
+		}
+		seen := make(map[string]bool)
+		var uniqueBytes int64
+		resolved := true
+		for _, item := range playlist.PlayItems {
+			clip := "BDMV/STREAM/" + strings.ToUpper(item.ClipName) + ".M2TS"
+			if d.folder.display[clip] == "" {
+				resolved = false
+				break
+			}
+			if !seen[clip] {
+				cp, err := open(clip)
+				if err != nil || cp.size <= 0 {
+					resolved = false
+					break
+				}
+				seen[clip] = true
+				uniqueBytes += cp.size
+			}
+		}
+		base := strings.TrimSuffix(path.Base(name), path.Ext(name))
+		number, numberErr := strconv.Atoi(base)
+		cand := candidate{playlist: number, name: name, ticks: playlist.DurationTicks(), bytes: uniqueBytes, clips: len(seen)}
+		if !resolved || numberErr != nil || cand.ticks <= 0 {
+			continue
+		}
+		if best.name == "" || cand.bytes > best.bytes || cand.bytes == best.bytes && cand.clips > best.clips {
+			best = cand
+		}
+	}
+	if best.name == "" {
+		return nil, fmt.Errorf("%w: Blu-ray folder has no resolvable main feature playlist", ErrNoPlayableFile)
+	}
+	b.e.log.Info("Blu-ray main feature playlist resolved", "playlist", best.name, "source_kind", "m2ts", "unique_clips", best.clips, "unique_clip_bytes", best.bytes, "duration_seconds", best.ticks/45000)
+	media := &discImage{ctx: ctx, e: b.e, rel: b.rel, d: d}
+	name, files, err := media.playlistFiles(ctx, best.playlist)
+	if err != nil {
+		return nil, err
+	}
+	group, mapped := mapDiscSelection(files)
+	p, err := b.isoPlan(group, name, mapped)
+	if err != nil {
+		return nil, err
+	}
+	p.disc = d
+	p.authoredDuration = time.Duration(best.ticks) * time.Second / 45000
+	return p, nil
 }
 
 func (b *builder) inspectPostedBluRay(ctx context.Context, folder *discFolder) iso.Menus {

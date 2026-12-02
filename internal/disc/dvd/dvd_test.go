@@ -149,6 +149,24 @@ func fixturePGC(cells []Cell, pre, post []Command, still byte) []byte {
 	return b
 }
 
+func TestResolveMainFeatureUsesLongestAuthoredTitle(t *testing.T) {
+	disc, err := Load(t.Context(), fixtureFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	feature, ok := ResolveMainFeature(disc)
+	if !ok {
+		t.Fatal("main feature was not resolved")
+	}
+	if feature.Title != 1 || feature.Duration != 2*time.Second || len(feature.Targets) != 2 {
+		t.Fatalf("main feature = %+v, want title 1 with two seconds/two cells", feature)
+	}
+	if feature.Targets[0].FirstSector != 2 || feature.Targets[0].LastSector != 14 ||
+		feature.Targets[1].FirstSector != 15 || feature.Targets[1].LastSector != 28 {
+		t.Fatalf("main feature cells = %+v", feature.Targets)
+	}
+}
+
 func fixtureChains(id byte, pgc []byte) []byte {
 	b := make([]byte, 16+len(pgc))
 	be.PutUint16(b, 1)

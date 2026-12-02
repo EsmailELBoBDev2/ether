@@ -48,6 +48,24 @@ func TestExactDiscDoesNotResolveOrdinaryFallback(t *testing.T) {
 	}
 }
 
+func TestExactOrdinaryPlaybackDoesNotResolveDifferentRelease(t *testing.T) {
+	h := newHarness(t,
+		[]*fakeRelease{mkv("disc", 20000, time.Minute), mkv("ordinary", 10000, time.Minute)},
+		[]string{"disc", "ordinary"},
+	)
+	resolver := &discFallbackResolver{Resolver: h.m.deps.Resolver}
+	h.m.deps.Resolver = resolver
+	caps := defaultCaps("ordinary-exact")
+	caps.Protocol = "vela"
+	_, err := h.m.PrepareSurface(t.Context(), owner, movieKey, caps, "disc", true)
+	if !errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrSourceChanged) {
+		t.Fatalf("PrepareSurface error = %v, want candidate-local ErrNotAvailable", err)
+	}
+	if !resolver.preferredOnly {
+		t.Fatal("exact ordinary playback allowed resolver fallback")
+	}
+}
+
 func TestSelectedSourceServesAcrossSurfaces(t *testing.T) {
 	for _, tc := range []struct {
 		name, protocol string

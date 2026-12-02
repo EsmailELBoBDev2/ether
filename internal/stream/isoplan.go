@@ -3,6 +3,7 @@ package stream
 import (
 	"context"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"path"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/disc/dvd"
 	"github.com/braedonsaunders/ether/internal/iso"
 	"github.com/braedonsaunders/ether/internal/nzb"
 )
@@ -161,6 +163,9 @@ func (b *builder) expandISO(ctx context.Context, first *plan, siblings func(cont
 	if err != nil {
 		return nil, err
 	}
+	if d0.an.Menus.Format == "dvd" && !core.DiscNavigation(ctx) {
+		return b.expandDVD(ctx, d0)
+	}
 	group := []*disc{d0}
 	if len(d0.an.MainFeature) > 0 && siblings != nil {
 		// One budget for finding and reading every further disc: past it,
@@ -197,8 +202,45 @@ func (b *builder) discFeaturePlan(d *disc, group []*disc, name string, files []i
 	p, err := b.isoPlan(group, name, files)
 	if err == nil {
 		p.disc = d
+		if d.an.DurationTicks > 0 {
+			p.authoredDuration = time.Duration(d.an.DurationTicks) * time.Second / 45000
+		}
 	}
 	return p, err
+}
+
+// expandDVD resolves the longest authored title from the IFOs and maps its
+// cells through the same disc selection code used after a menu's Play Movie
+// action. This works for images and VIDEO_TS folders, including either form
+// nested in an archive.
+func (b *builder) expandDVD(ctx context.Context, d *disc) (*plan, error) {
+	media := &discImage{ctx: ctx, e: b.e, rel: b.rel, d: d, files: indexDiscFiles(d.an.Files)}
+	ifo, err := dvd.LoadFiles(ctx, func(ctx context.Context, name string) (io.ReadCloser, error) {
+		return media.Open(ctx, name)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("stream: reading DVD IFOs: %w", err)
+	}
+	feature, ok := dvd.ResolveMainFeature(ifo)
+	if !ok {
+		return nil, fmt.Errorf("%w: DVD has no authored main title", ErrNoPlayableFile)
+	}
+	var files []discSelectionFile
+	for i := range feature.Targets {
+		_, selected, err := media.dvdFiles(ctx, &feature.Targets[i])
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, selected...)
+	}
+	group, mapped := mapDiscSelection(files)
+	p, err := b.isoPlan(group, fmt.Sprintf("dvd-title-%d.vob", feature.Title), mapped)
+	if err != nil {
+		return nil, err
+	}
+	p.disc = d
+	p.authoredDuration = feature.Duration
+	return p, nil
 }
 
 // minDiscFeaturePercent is how large, as a percentage of the first disc's

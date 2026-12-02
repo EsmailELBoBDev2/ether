@@ -286,19 +286,7 @@ func (d *discImage) Select(ctx context.Context, target discapi.PlaybackTarget) (
 		return nil, err
 	}
 	b := builder{rel: d.rel, e: d.e}
-	group := make([]*disc, 0, len(files))
-	mapped := make([]isoFile, 0, len(files))
-	positions := make(map[*plan]int)
-	for _, f := range files {
-		slot, exists := positions[f.plan]
-		if !exists {
-			slot = len(group)
-			positions[f.plan] = slot
-			group = append(group, &disc{p: f.plan})
-		}
-		f.disc = slot
-		mapped = append(mapped, f.isoFile)
-	}
+	group, mapped := mapDiscSelection(files)
 	if d.foreign != nil {
 		feature, err := d.foreign.feature(d.d, name, mapped)
 		if err != nil {
@@ -317,6 +305,26 @@ func (d *discImage) Select(ctx context.Context, target discapi.PlaybackTarget) (
 	}
 	d.rel.refs++
 	return newSource(d.e, d.rel, p, d.releaseID+"#"+name), nil
+}
+
+// mapDiscSelection is shared by authored menu handoff and ordinary main-
+// feature planning. It preserves cell/play-item order while assigning each
+// separately planned folder member to an isoPlan input slot.
+func mapDiscSelection(files []discSelectionFile) ([]*disc, []isoFile) {
+	group := make([]*disc, 0, len(files))
+	mapped := make([]isoFile, 0, len(files))
+	positions := make(map[*plan]int)
+	for _, f := range files {
+		slot, exists := positions[f.plan]
+		if !exists {
+			slot = len(group)
+			positions[f.plan] = slot
+			group = append(group, &disc{p: f.plan})
+		}
+		f.disc = slot
+		mapped = append(mapped, f.isoFile)
+	}
+	return group, mapped
 }
 
 type discSelectionFile struct {

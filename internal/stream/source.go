@@ -108,10 +108,11 @@ func newSource(e *Engine, rel *release, p *plan, releaseID string) *source {
 	return s
 }
 
-func (s *source) Size() int64                 { return s.plan.size }
-func (s *source) Name() string                { return s.plan.name }
-func (s *source) ReleaseID() string           { return s.releaseID }
-func (s *source) ResolvedArchiveMember() bool { return s.plan.resolvedMember }
+func (s *source) Size() int64                     { return s.plan.size }
+func (s *source) Name() string                    { return s.plan.name }
+func (s *source) ReleaseID() string               { return s.releaseID }
+func (s *source) AuthoredDuration() time.Duration { return s.plan.authoredDuration }
+func (s *source) ResolvedArchiveMember() bool     { return s.plan.resolvedMember }
 
 // archiveVolumesSource wraps one or more raw archive volume *source streams
 // (e.g. a compressed or solid RAR/7z/ZIP set for a non-video release) so

@@ -6,6 +6,7 @@ import (
 	"math"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/archive"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -96,8 +97,12 @@ type plan struct {
 	kind     planKind
 	name     string
 	size     int64
-	vols     []*postedFile
-	rel      *release
+	// authoredDuration is the exact main-feature length from DVD IFO or
+	// Blu-ray MPLS metadata. MPEG program/transport streams frequently do not
+	// publish a container duration even though their track table is valid.
+	authoredDuration time.Duration
+	vols             []*postedFile
+	rel              *release
 
 	// RAR: the member name every continuation header must carry, and
 	// whether volumes use RAR5 headers.

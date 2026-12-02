@@ -360,7 +360,6 @@ export function RatingSources({
               )}
             >
               <SettingsRow
-                stacked
                 title={<label htmlFor="ratings-enabled">{t("External ratings")}</label>}
                 description={
                   draft.enabled
@@ -379,7 +378,6 @@ export function RatingSources({
               {accountOnIntegrations ? null : providerRow}
               {accountOnIntegrations ? (
                 <SettingsRow
-                  stacked
                   title={t("Account")}
                   description={
                     secretConfigured(draft.apiKey) ? (
@@ -409,48 +407,49 @@ export function RatingSources({
                 ] as const
               ).map(([key, label, hint]) => (
                 <SettingsRow
-                  stacked
                   key={key}
                   title={<label htmlFor={`ratings-${key}`}>{label}</label>}
                   description={hint}
                   control={
-                    <SearchSelect
-                      id={`ratings-${key}`}
-                      ariaLabel={label}
-                      value={draft[key]}
-                      options={[
-                        ...(key === "audience" ? [{ value: "none", label: t("None") }] : []),
-                        ...SCORE_CHOICES,
-                      ]}
-                      onChange={(value) => set({ [key]: value })}
-                      {...searchSelectLabels()}
-                    />
+                    <div className="w-full sm:w-72">
+                      <SearchSelect
+                        id={`ratings-${key}`}
+                        ariaLabel={label}
+                        value={draft[key]}
+                        options={[
+                          ...(key === "audience" ? [{ value: "none", label: t("None") }] : []),
+                          ...SCORE_CHOICES,
+                        ]}
+                        onChange={(value) => set({ [key]: value })}
+                        {...searchSelectLabels()}
+                      />
+                    </div>
                   }
                 />
               ))}
               <SettingsRow
-                stacked
                 title={<label htmlFor="ratings-missing">{t("When a rating is missing")}</label>}
                 control={
-                  <SearchSelect
-                    id="ratings-missing"
-                    ariaLabel={t("When a rating is missing")}
-                    value={draft.missing || "tmdb"}
-                    options={[
-                      { value: "tmdb", label: t("Use catalogue rating") },
-                      { value: "none", label: t("Show no rating") },
-                    ]}
-                    onChange={(missing) => set({ missing })}
-                    {...searchSelectLabels()}
-                  />
+                  <div className="w-full sm:w-72">
+                    <SearchSelect
+                      id="ratings-missing"
+                      ariaLabel={t("When a rating is missing")}
+                      value={draft.missing || "tmdb"}
+                      options={[
+                        { value: "tmdb", label: t("Use catalogue rating") },
+                        { value: "none", label: t("Show no rating") },
+                      ]}
+                      onChange={(missing) => set({ missing })}
+                      {...searchSelectLabels()}
+                    />
+                  </div>
                 }
               />
               <SettingsRow
-                stacked
                 title={<label htmlFor="ratings-cache">{t("Keep scores for")}</label>}
                 description={t("Hours before a title's scores are looked up again.")}
                 control={
-                  <span className="flex items-center gap-2">
+                  <span className="flex w-full items-center gap-2 sm:w-72">
                     <NumberInput
                       id="ratings-cache"
                       className="w-24"

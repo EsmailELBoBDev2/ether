@@ -32,6 +32,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	disccache "github.com/braedonsaunders/ether/internal/disc/cache"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
@@ -47,7 +48,10 @@ type Options struct {
 	OnLayout   func(releaseID string, l vault.Layout)
 	OnMissing  func(releaseID string)
 	OnHealthy  func(releaseID string)
-	Repair     config.Repair
+	// DiscLayoutCacheDir persists expensive full RAR member listings used by
+	// disc navigation. Empty disables it.
+	DiscLayoutCacheDir string
+	Repair             config.Repair
 	// HotBufferBytes bounds decoded segments kept in memory across all
 	// sources (default 256 MiB).
 	HotBufferBytes int64
@@ -240,6 +244,7 @@ type Engine struct {
 	archiveListMu      sync.Mutex
 	archiveList        map[string]*archiveListCacheEntry
 	archiveListFlights map[string]*archiveListFlight
+	discLayouts        *disccache.Store
 }
 
 // HealthTrace describes the most recent release validation phases.
@@ -296,6 +301,7 @@ func New(fetcher core.ArticleFetcher, cache core.SegmentCache, opts Options, log
 		releases:      map[string]*list.Element{},
 		relLRU:        list.New(),
 		flights:       map[flightKey]*flight{},
+		discLayouts:   disccache.New(opts.DiscLayoutCacheDir, 256<<20),
 	}
 	e.playAhead.Store(int64(max(opts.PlaybackReadAhead, 0)))
 	e.playMaxSpans = playMaxSpans

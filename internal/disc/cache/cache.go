@@ -69,6 +69,19 @@ func (s *Store) Get(release, kind, name string) ([]byte, bool) {
 	return b, true
 }
 
+// Delete removes one corrupt or stale blob. A miss is already the desired
+// state and is therefore not an error.
+func (s *Store) Delete(release, kind, name string) error {
+	if s == nil || s.dir == "" || release == "" {
+		return nil
+	}
+	err := os.Remove(s.path(release, kind, name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func (s *Store) Put(release, kind, name string, data []byte) error {
 	if s == nil || s.dir == "" || release == "" || int64(len(data)) > s.maxBytes {
 		return nil

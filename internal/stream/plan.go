@@ -136,6 +136,9 @@ type plan struct {
 	// PAR2 verification verdict of the first volume (see verifyPar2).
 	par2Done bool
 	par2Err  error
+	// invalidateLayout drops a persistent RAR listing if a demanded byte read
+	// proves its stored offsets stale. It is nil for freshly parsed layouts.
+	invalidateLayout func()
 }
 
 func newPlan(rel *release, kind planKind, name string, size int64, vols []*postedFile, info []volInfo, verified []bool) *plan {

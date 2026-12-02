@@ -1064,6 +1064,17 @@ func (b *builder) holdsOnlyOtherEpisode(ctx context.Context, vols []*postedFile)
 // rarFullScan reads the headers of every volume and composes members.
 func (b *builder) rarFullScan(ctx context.Context, vols []*postedFile) (*plan, error) {
 	if core.DiscNavigation(ctx) {
+		if ordered, parsed, invalidate, validate, ok := b.loadCachedRARLayout(ctx, vols); ok {
+			b.rarLayoutInvalid, b.rarLayoutValidate = invalidate, validate
+			p, err := b.rarFromVolumes(ctx, ordered, parsed)
+			if err == nil {
+				return p, nil
+			}
+			invalidate()
+			b.rarLayoutInvalid, b.rarLayoutValidate = nil, nil
+		}
+	}
+	if core.DiscNavigation(ctx) {
 		discapi.ReportPreparation(ctx, "indexing_disc", 0)
 		defer discapi.ReportPreparation(ctx, "opening_disc", -1)
 		var scanned atomic.Uint64
@@ -1100,6 +1111,12 @@ func (b *builder) rarFullScan(ctx context.Context, vols []*postedFile) (*plan, e
 	vols, parsed, err = reorderParsedRARVolumes(vols, parsed)
 	if err != nil {
 		return nil, err
+	}
+	if core.DiscNavigation(ctx) {
+		b.storeCachedRARLayout(ctx, vols, parsed)
+		// This full enumeration supersedes any invalidation raised by the
+		// cached attempt that led here.
+		b.rel.invalidatePlan.Store(false)
 	}
 	return b.rarFromVolumes(ctx, vols, parsed)
 }
@@ -1139,6 +1156,11 @@ func (b *builder) rarFromVolumesOffsets(ctx context.Context, vols []*postedFile,
 		}
 	}
 	planMember := func(ctx context.Context, m *archive.Member) (*plan, error) {
+		if b.rarLayoutValidate != nil {
+			if err := b.rarLayoutValidate(ctx, m); err != nil {
+				return nil, err
+			}
+		}
 		if m.Encrypted && b.rel.doc.Password() == "" {
 			return nil, archive.ErrPasswordRequired
 		}
@@ -1202,6 +1224,7 @@ func (b *builder) rarFromVolumesOffsets(ctx context.Context, vols []*postedFile,
 			}
 		}
 		p := newPlan(b.rel, kindRAR, path.Base(m.Name), m.Size, vols, info, verified)
+		p.invalidateLayout = b.rarLayoutInvalid
 		p.member = m.Name
 		p.rawNonVideo = nv
 		p.resolvedMember = nv

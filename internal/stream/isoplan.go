@@ -37,6 +37,9 @@ func (r planReader) ReadAt(buf []byte, off int64) (int, error) {
 		return 0, errEOF
 	}
 	n, err := readPlan(r.ctx, r.e, r.rel, r.p, buf, off, r.prio, r.fo)
+	if err != nil && r.p.invalidateLayout != nil {
+		r.p.invalidateLayout()
+	}
 	if err != nil && r.verifyOnFailure {
 		// The menu fast path intentionally avoids whole-image verification.
 		// Escalate to PAR2 only after a range actually needed by the menu fails.

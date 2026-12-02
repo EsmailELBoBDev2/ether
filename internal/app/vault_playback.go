@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,6 +22,11 @@ const vaultStreamPrefix = "vault-record:"
 
 func (a *App) vaultStreamOptions(cfg config.Config) stream.Options {
 	o := stream.OptionsFromConfig(cfg)
+	cacheDir := filepath.Join(a.opts.DataDir, "cache")
+	if a.cache != nil {
+		cacheDir = a.cache.Directory()
+	}
+	o.DiscLayoutCacheDir = filepath.Join(cacheDir, "disc-menus")
 	o.WantLayout = func(id string) bool { return strings.HasPrefix(id, vaultStreamPrefix) }
 	o.OnLayout = func(id string, l vault.Layout) {
 		if k, ok := strings.CutPrefix(id, vaultStreamPrefix); ok && a.vault != nil {

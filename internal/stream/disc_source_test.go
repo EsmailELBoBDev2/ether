@@ -287,6 +287,59 @@ func TestDiscSourceBDMVInStoredRAR(t *testing.T) {
 	}
 }
 
+func TestDiscRARLayoutPersistsAcrossRestart(t *testing.T) {
+	members := discBDMVFixtureMembers(t)
+	volumes := buildRAR(t, members, archivetest.RAROptions{Version: 5, VolumeSize: 8 << 10})
+	if len(volumes) < 3 {
+		t.Fatalf("RAR volumes = %d, want a split set", len(volumes))
+	}
+	f := newFakeFetcher()
+	doc := postVolumes(t, f, 4<<10, volumes, newStyle("cached-hdmv"))
+	dir := t.TempDir()
+	open := func(e *Engine) *source {
+		ctx, cancel := context.WithTimeout(core.WithDiscNavigation(t.Context()), 10*time.Second)
+		defer cancel()
+		media, err := e.Open(ctx, "cached-hdmv", doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := media.(*source)
+		t.Cleanup(func() { _ = src.Close() })
+		return src
+	}
+
+	firstEngine := New(f, nil, Options{DiscLayoutCacheDir: dir}, nil)
+	first := open(firstEngine)
+	if first.plan.invalidateLayout != nil {
+		t.Fatal("freshly scanned RAR unexpectedly marked as a cached layout")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := firstEngine.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	secondEngine := New(f, nil, Options{DiscLayoutCacheDir: dir}, nil)
+	t.Cleanup(func() { _ = secondEngine.Close() })
+	second := open(secondEngine)
+	if second.plan.invalidateLayout == nil {
+		t.Fatal("restart rescanned RAR instead of restoring its member layout")
+	}
+	release, identity := second.rel.digest, rarVolumeSetIdentity(second.plan.vols)
+	second.plan.invalidateLayout()
+	if _, ok := secondEngine.discLayouts.Get(release, rarLayoutCacheKind, identity); ok {
+		t.Fatal("invalidated persistent RAR layout remained readable")
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rescanned := open(secondEngine)
+	if rescanned.plan.invalidateLayout != nil {
+		t.Fatal("next open reused an invalidated RAR layout instead of rescanning")
+	}
+}
+
 func TestDiscSourceBDMVPathsFromPAR2(t *testing.T) {
 	members := discBDMVFixtureMembers(t)
 	var posted []postFile

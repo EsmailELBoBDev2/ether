@@ -43,10 +43,11 @@ type release struct {
 	// checks and PAR2 lookups of the same release read them.
 	infoMu sync.RWMutex
 
-	discRecovery atomic.Pointer[disc] // analysed layout recovered from a legacy vault plan
-	planGate     chan struct{}
-	plan         *plan
-	planErr      error // permanent rejection, cached
+	discRecovery   atomic.Pointer[disc] // analysed layout recovered from a legacy vault plan
+	planGate       chan struct{}
+	plan           *plan
+	planErr        error       // permanent rejection, cached
+	invalidatePlan atomic.Bool // a persistent layout failed; rebuild on the next open
 
 	// namedMu serialises NameFiles; named is its result, kept so a later
 	// fetch of the same pack never probes its articles again.
@@ -114,6 +115,9 @@ func (r *release) ensurePlanWithCandidate(ctx context.Context, prio core.Priorit
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if r.invalidatePlan.Swap(false) {
+		r.plan, r.planErr = nil, nil
+	}
 	if r.plan != nil {
 		if ready != nil {
 			ready(r.plan.vols)
@@ -165,6 +169,8 @@ type builder struct {
 	memberISOs        []*plan
 	flatBluRay        *discFolder
 	flatBluRayStreams map[*postedFile]string
+	rarLayoutInvalid  func()
+	rarLayoutValidate func(context.Context, *archive.Member) error
 }
 
 // candidate is something that may hold the main video (or non-video target).

@@ -372,6 +372,9 @@ func readPlan(ctx context.Context, e *Engine, rel *release, p *plan, buf []byte,
 			m, err := e.readFile(ctx, rel, p.vols[pc.vol], buf[pc.bufOff:pc.bufOff+pc.n], pc.off, prio, fo)
 			n += m
 			if err != nil {
+				if p.invalidateLayout != nil {
+					p.invalidateLayout()
+				}
 				if err == io.EOF {
 					err = fmt.Errorf("stream: volume %d of %s ended early: %w", pc.vol+1, p.name, ErrCorrupt)
 				}

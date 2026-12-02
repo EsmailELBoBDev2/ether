@@ -821,3 +821,28 @@ func TestMPEGTSEncodeSeeksBeforeTheKeyframe(t *testing.T) {
 		})
 	}
 }
+
+// A copy of an unindexed MPEG input starts on a keyframe only when the
+// timestamp seek lands before that keyframe's packet, i.e. below its decode
+// time, not just below its presentation time.
+func TestMPEGTSCopySeeksBelowTheKeyframeDecodeTime(t *testing.T) {
+	listing := []byte("packet,639.797000,639.588000,___\npacket,640.005333,639.797000,K__\npacket,639.880000,639.838000,___\npacket,640.297000,640.255000,___\nformat,600.000000\n")
+	if at, ok := lastKeyframeAtOrBefore(listing, 40300*time.Millisecond); !ok || at != 39796*time.Millisecond {
+		t.Fatalf("seek %v, %v", at, ok)
+	}
+	if lead := copyKeyframeDecodeLead(listing, copyKeyframeTimes(listing)[0]); lead < 208*time.Millisecond || lead > 209*time.Millisecond {
+		t.Fatalf("lead %v", lead)
+	}
+	// A listing without decode times keeps the presentation-time seek.
+	if at, ok := lastKeyframeAtOrBefore([]byte("packet,640.005333,K__\nformat,600.000000\n"), 41*time.Second); !ok || at != 40004*time.Millisecond {
+		t.Fatalf("seek without dts %v, %v", at, ok)
+	}
+	info := core.MediaInfo{Container: "mpegts", Duration: time.Hour, Streams: []core.StreamInfo{
+		{Index: 0, Type: "video", Codec: "hevc", Width: 3840, Height: 2160, FrameRate: 24000.0 / 1001.0},
+		{Index: 1, Type: "audio", Codec: "ac3", Channels: 6, SampleRate: 48000},
+	}}
+	s := baseSpec(info, core.Decision{Kind: core.DecisionRemux, Container: ContainerFMP4, VideoCopy: true, AudioCopy: true, AudioStream: 1, SubtitleStream: -1})
+	s.Protocol, s.CopyOrigin, s.Start, s.CopyOriginLead = core.ProtocolHLS, true, 40005333*time.Microsecond, 208333*time.Microsecond
+	args := buildArgs(s)
+	mustContain(t, args[:inputIndex(args)+1], "-noaccurate_seek -ss 39.796 -i")
+}

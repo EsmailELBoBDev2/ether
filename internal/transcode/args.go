@@ -25,6 +25,9 @@ type runSpec struct {
 	SoftwareDecode    bool // keep hardware encode after a decoder init failure
 	HealTimestamps    bool
 	CopyOrigin        bool // retain audio from the measured video presentation origin
+	// CopyOriginLead is how long before its presentation the measured origin
+	// keyframe is decoded (PTS minus DTS).
+	CopyOriginLead time.Duration
 	// RampClock keeps every run of a fast-start session on the steady clock.
 	RampClock bool
 	// AuthoredTimeline preserves adaptive sessions with a separate clock.
@@ -568,8 +571,9 @@ func buildCodecArgs(s runSpec) []string {
 		if s.CopyOrigin && d.VideoCopy {
 			seek = secs(copyOriginSeek(s.Start))
 			if s.Info.Container == "mpegts" || s.Info.Container == "mpeg" {
-				// Unindexed timestamp seeks must land before the keyframe packet.
-				seek = secs(max(0, s.Start.Truncate(time.Millisecond)-time.Millisecond))
+				// Unindexed timestamp seeks compare decode times and must
+				// land before the keyframe packet.
+				seek = secs(copyKeyframeSeek(s.Start, s.CopyOriginLead))
 			}
 			noAccurateSeek = true
 		} else if s.HasSeekFrom {

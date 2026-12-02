@@ -537,6 +537,7 @@ func (s *Session) startRunWithDemandLocked(seg int, bigProbe, demand bool) error
 		SoftwareDecode:       s.softwareDecode,
 		HealTimestamps:       s.healTimestamps,
 		CopyOrigin:           s.copyOrigin,
+		CopyOriginLead:       s.copyOriginLead,
 		AuthoredTimeline:     len(s.rungs) > 1 || (s.plan != nil && s.plan.rampSegs > 0),
 		RampClock:            rampClock,
 		SilenceAudio:         s.silenceAudio,

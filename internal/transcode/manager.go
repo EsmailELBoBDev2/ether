@@ -1506,6 +1506,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		adaptiveCopyDecodeLead:  copyStart.decodeLead,
 		adaptiveMaxKbps:         req.AdaptiveMaxKbps,
 		copyOrigin:              copyOrigin,
+		copyOriginLead:          copyStart.originLead,
 		androidMatroskaHLS:      d.AndroidMatroskaHLS,
 		healTimestamps:          healTimestamps,
 		encoder:                 life,

@@ -45,6 +45,7 @@ type Session struct {
 	adaptiveLastRequest     time.Time
 	adaptiveInitRequests    int
 	copyOrigin              bool // continuous copy uses a measured presentation origin
+	copyOriginLead          time.Duration
 	diagnosticsEnabled      bool
 	preparation             []core.HLSPreparationEvent
 	diagnosticRecords       []core.HLSDiagnosticRecord

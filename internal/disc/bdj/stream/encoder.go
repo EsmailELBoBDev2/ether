@@ -546,7 +546,11 @@ func buildFFmpegArgs(cfg encoderConfig, accel string, canvasW, canvasH int, v vi
 	)
 
 	if hasVideo {
-		bgChain := fmt.Sprintf("[0:v]fps=%d,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=yuv420p[bg]",
+		// fps start_time=0 starts the video at the same instant as the audio
+		// (repeating the first frame across any lead the clip's audio has), so
+		// the fragmented MP4 muxer has no start gap to fold into the first
+		// sample and the first part after a switch stays within PART-TARGET.
+		bgChain := fmt.Sprintf("[0:v]fps=%d:start_time=0,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=yuv420p[bg]",
 			cfg.FPS, cfg.OutWidth, cfg.OutHeight, cfg.OutWidth, cfg.OutHeight)
 		var filterGraph string
 		if canvasW == cfg.OutWidth && canvasH == cfg.OutHeight {

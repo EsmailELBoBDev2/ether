@@ -265,6 +265,117 @@ func parseMoofVideo(moofPayload []byte, meta initMeta) (frames int, dur time.Dur
 	return 0, 0
 }
 
+// trimLeadingVideoGap removes the start gap FFmpeg's fragmented MP4 muxer
+// folds into the first video sample of a new encoder run. With empty_moov
+// there is no edit list, so when video starts after time zero (AAC encoder
+// priming, or a disc clip whose audio leads its video) the muxer keeps tfdt at
+// zero and stretches sample one to cover the gap. That turns the first part
+// after every discontinuity into an oversize part (0.431s for a 0.250s part
+// target on Zootopia 2). Restoring the sample to the stream's frame cadence
+// and moving tfdt forward by the same amount presents the first frame at its
+// real time and keeps the part within PART-TARGET. It rewrites frag in place
+// and returns the fragment's new video duration.
+func trimLeadingVideoGap(frag []byte, meta initMeta) (time.Duration, bool) {
+	if meta.videoTimescale == 0 {
+		return 0, false
+	}
+	moofBox, ok := findChildBox(frag, "moof")
+	if !ok {
+		return 0, false
+	}
+	moof := frag[moofBox.start+moofBox.hdr : moofBox.end]
+	for _, bx := range scanBoxes(moof) {
+		if bx.typ != "traf" {
+			continue
+		}
+		traf := moof[bx.start+bx.hdr : bx.end]
+		tfhdBox, okH := findChildBox(traf, "tfhd")
+		tfdtBox, okD := findChildBox(traf, "tfdt")
+		trunBox, okR := findChildBox(traf, "trun")
+		if !okH || !okD || !okR {
+			continue
+		}
+		tfhd := traf[tfhdBox.start+tfhdBox.hdr : tfhdBox.end]
+		if len(tfhd) < 8 {
+			continue
+		}
+		if tid := binary.BigEndian.Uint32(tfhd[4:8]); meta.videoTrackID != 0 && tid != meta.videoTrackID {
+			continue
+		}
+		tfdt := traf[tfdtBox.start+tfdtBox.hdr : tfdtBox.end]
+		trun := traf[trunBox.start+trunBox.hdr : trunBox.end]
+		if len(trun) < 8 {
+			return 0, false
+		}
+		flags := uint32(trun[1])<<16 | uint32(trun[2])<<8 | uint32(trun[3])
+		count := int(binary.BigEndian.Uint32(trun[4:8]))
+		if flags&0x000100 == 0 || count < 1 {
+			return 0, false
+		}
+		pos := 8
+		if flags&0x000001 != 0 {
+			pos += 4
+		}
+		if flags&0x000004 != 0 {
+			pos += 4
+		}
+		entry := 0
+		for _, bit := range []uint32{0x000100, 0x000200, 0x000400, 0x000800} {
+			if flags&bit != 0 {
+				entry += 4
+			}
+		}
+		if pos+4 > len(trun) {
+			return 0, false
+		}
+		first := binary.BigEndian.Uint32(trun[pos : pos+4])
+		var cadence uint32
+		if count >= 2 && pos+entry+4 <= len(trun) {
+			cadence = binary.BigEndian.Uint32(trun[pos+entry : pos+entry+4])
+		} else {
+			cadence = tfhdDefaultSampleDuration(tfhd)
+		}
+		if cadence == 0 || first <= cadence {
+			return 0, false
+		}
+		gap := uint64(first - cadence)
+		switch {
+		case len(tfdt) >= 12 && tfdt[0] == 1:
+			binary.BigEndian.PutUint64(tfdt[4:12], binary.BigEndian.Uint64(tfdt[4:12])+gap)
+		case len(tfdt) >= 8 && tfdt[0] == 0:
+			base := uint64(binary.BigEndian.Uint32(tfdt[4:8])) + gap
+			if base > math.MaxUint32 {
+				return 0, false
+			}
+			binary.BigEndian.PutUint32(tfdt[4:8], uint32(base))
+		default:
+			return 0, false
+		}
+		binary.BigEndian.PutUint32(trun[pos:pos+4], cadence)
+		_, dur := parseMoofVideo(moof, meta)
+		return dur, dur > 0
+	}
+	return 0, false
+}
+
+func tfhdDefaultSampleDuration(tfhd []byte) uint32 {
+	flags := uint32(tfhd[1])<<16 | uint32(tfhd[2])<<8 | uint32(tfhd[3])
+	if flags&0x000008 == 0 {
+		return 0
+	}
+	off := 8
+	if flags&0x000001 != 0 {
+		off += 8
+	}
+	if flags&0x000002 != 0 {
+		off += 4
+	}
+	if off+4 > len(tfhd) {
+		return 0
+	}
+	return binary.BigEndian.Uint32(tfhd[off : off+4])
+}
+
 type hlsPart struct {
 	MSN         uint64
 	Index       int
@@ -294,8 +405,18 @@ type liveHLSBuffer struct {
 	partTarget      time.Duration
 	windowSize      int
 
+	// Playlist timing is fixed for the life of the stream. AVPlayer fails with
+	// CoreMedia -12642 when TARGETDURATION, PART-TARGET, PART-HOLD-BACK or
+	// HOLD-BACK change across reloads, so they derive from configuration only,
+	// never from the media that happens to be in the window.
+	targetDuration int
+	partHoldBack   float64
+	holdBack       float64
+
 	inits        map[int][]byte // initVersion -> ftyp+moov
 	curInitVer   int
+	initMeta     initMeta // video track of the current init
+	freshInit    bool     // no fragment published since the current init
 	pendingDisco bool
 
 	segments      []hlsSegment // completed segments in rolling window
@@ -320,10 +441,17 @@ func newLiveHLSBuffer(partTarget time.Duration, partsPerSegment, windowSize int)
 	if windowSize <= 0 {
 		windowSize = defaultWindowSize
 	}
+	// RFC 8216bis 4.4.3.8 requires HOLD-BACK >= 3 x TARGETDURATION, and Apple's
+	// HLS authoring spec requires PART-HOLD-BACK >= 3 x PART-TARGET. AVPlayer
+	// rejects the playlist outright when either is smaller.
+	targetDuration := max(int(math.Ceil(partTarget.Seconds()*float64(partsPerSegment))), 1)
 	return &liveHLSBuffer{
 		partsPerSegment: partsPerSegment,
 		partTarget:      partTarget,
 		windowSize:      windowSize,
+		targetDuration:  targetDuration,
+		partHoldBack:    3 * partTarget.Seconds(),
+		holdBack:        3 * float64(targetDuration),
 		inits:           make(map[int][]byte),
 		nextMSN:         1,
 		notifyCh:        make(chan struct{}),
@@ -351,6 +479,14 @@ func (b *liveHLSBuffer) SetInit(initData []byte) int {
 	cp := make([]byte, len(initData))
 	copy(cp, initData)
 	b.inits[b.curInitVer] = cp
+	b.initMeta = initMeta{}
+	for _, bx := range scanBoxes(cp) {
+		if bx.typ == "moov" {
+			b.initMeta = parseMoovMeta(cp[bx.start+bx.hdr : bx.end])
+			break
+		}
+	}
+	b.freshInit = true
 	if hadMedia {
 		b.pendingDisco = true
 	}
@@ -362,7 +498,8 @@ func (b *liveHLSBuffer) SetInit(initData []byte) int {
 
 // PublishFragment appends one independent fMP4 fragment (moof+mdat) as the
 // next LL-HLS partial segment, sealing a full HLS segment every
-// partsPerSegment fragments.
+// partsPerSegment fragments, or earlier when the next part would push the
+// segment past the fixed TARGETDURATION.
 func (b *liveHLSBuffer) PublishFragment(data []byte, dur time.Duration, now time.Time) (msn uint64, partIdx int, segSealed bool) {
 	if dur <= 0 {
 		dur = b.partTarget
@@ -374,10 +511,28 @@ func (b *liveHLSBuffer) PublishFragment(data []byte, dur time.Duration, now time
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	msn = b.nextMSN
-	partIdx = len(b.currentParts)
 	cp := make([]byte, len(data))
 	copy(cp, data)
+	if b.freshInit && dur > b.partTarget {
+		if trimmed, ok := trimLeadingVideoGap(cp, b.initMeta); ok {
+			dur = trimmed
+		}
+	}
+	b.freshInit = false
+
+	if len(b.currentParts) > 0 {
+		var segDur time.Duration
+		for _, p := range b.currentParts {
+			segDur += p.Duration
+		}
+		if (segDur + dur).Seconds() > float64(b.targetDuration) {
+			b.finalizeCurrentSegmentLocked(now)
+			segSealed = true
+		}
+	}
+
+	msn = b.nextMSN
+	partIdx = len(b.currentParts)
 
 	b.currentParts = append(b.currentParts, hlsPart{
 		MSN:         msn,
@@ -477,20 +632,6 @@ func (b *liveHLSBuffer) liveSnapshot() (msn uint64, windowStart, liveEdge float6
 	return msn, windowStart, liveEdge, edgeAt
 }
 
-func (b *liveHLSBuffer) targetDurationLocked() int {
-	maxSegDur := b.partTarget.Seconds() * float64(b.partsPerSegment)
-	for _, seg := range b.segments {
-		if d := seg.Duration.Seconds(); d > maxSegDur {
-			maxSegDur = d
-		}
-	}
-	targetDur := int(math.Ceil(maxSegDur))
-	if targetDur < 1 {
-		targetDur = 1
-	}
-	return targetDur
-}
-
 func (b *liveHLSBuffer) playlistReadyLocked() bool {
 	if b.initialReady {
 		return true
@@ -502,7 +643,7 @@ func (b *liveHLSBuffer) playlistReadyLocked() bool {
 	for _, seg := range b.segments {
 		mediaDuration += seg.Duration
 	}
-	b.initialReady = mediaDuration.Seconds() >= float64(initialSegmentCount*b.targetDurationLocked())
+	b.initialReady = mediaDuration.Seconds() >= float64(initialSegmentCount*b.targetDuration)
 	return b.initialReady
 }
 
@@ -569,31 +710,6 @@ func (b *liveHLSBuffer) renderPlaylist() (string, bool) {
 		return "", false
 	}
 
-	var maxSegDur float64 = b.partTarget.Seconds() * float64(b.partsPerSegment)
-	var maxPartDur float64 = b.partTarget.Seconds()
-	for _, seg := range b.segments {
-		if d := seg.Duration.Seconds(); d > maxSegDur {
-			maxSegDur = d
-		}
-		for _, p := range seg.Parts {
-			if d := p.Duration.Seconds(); d > maxPartDur {
-				maxPartDur = d
-			}
-		}
-	}
-	for _, p := range b.currentParts {
-		if d := p.Duration.Seconds(); d > maxPartDur {
-			maxPartDur = d
-		}
-	}
-
-	targetDur := b.targetDurationLocked()
-	// RFC 8216bis 4.4.3.8 requires HOLD-BACK >= 3 x TARGETDURATION, and Apple's
-	// HLS authoring spec requires PART-HOLD-BACK >= 3 x PART-TARGET. AVPlayer
-	// rejects the playlist outright when either is smaller.
-	partHoldBack := 3 * maxPartDur
-	holdBack := math.Max(3*float64(targetDur), maxSegDur*3)
-
 	mediaSeq := b.nextMSN
 	if len(b.segments) > 0 {
 		mediaSeq = b.segments[0].MSN
@@ -602,12 +718,12 @@ func (b *liveHLSBuffer) renderPlaylist() (string, bool) {
 	var sb strings.Builder
 	sb.WriteString("#EXTM3U\n")
 	sb.WriteString("#EXT-X-VERSION:7\n")
-	fmt.Fprintf(&sb, "#EXT-X-TARGETDURATION:%d\n", targetDur)
+	fmt.Fprintf(&sb, "#EXT-X-TARGETDURATION:%d\n", b.targetDuration)
 	if b.partsPerSegment > 1 {
-		fmt.Fprintf(&sb, "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=%.3f,HOLD-BACK=%.3f\n", partHoldBack, holdBack)
-		fmt.Fprintf(&sb, "#EXT-X-PART-INF:PART-TARGET=%.3f\n", maxPartDur)
+		fmt.Fprintf(&sb, "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=%.3f,HOLD-BACK=%.3f\n", b.partHoldBack, b.holdBack)
+		fmt.Fprintf(&sb, "#EXT-X-PART-INF:PART-TARGET=%.3f\n", b.partTarget.Seconds())
 	} else {
-		fmt.Fprintf(&sb, "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,HOLD-BACK=%.3f\n", holdBack)
+		fmt.Fprintf(&sb, "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,HOLD-BACK=%.3f\n", b.holdBack)
 	}
 	fmt.Fprintf(&sb, "#EXT-X-MEDIA-SEQUENCE:%d\n", mediaSeq)
 	fmt.Fprintf(&sb, "#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", b.discontSeq)

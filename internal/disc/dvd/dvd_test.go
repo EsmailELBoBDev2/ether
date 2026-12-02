@@ -28,15 +28,12 @@ func fixtureFiles() fstest.MapFS {
 	vmg[0x21], vts[0x21] = 0x12, 0x12
 	vmg[0x23] = 0xfd // region 2
 	be.PutUint16(vmg[0x3e:], 1)
-	be.PutUint32(vmg[0x84:], 0x400)
-	fp := fixturePGC(nil, []Command{
+	fixtureFirstPlay(vmg, fixturePGC(nil, []Command{
 		{0, 0xb1, 0, 0x94, 0, 2, 0, 4},  // If player region != 2, exit.
 		{0, 0xb1, 0, 0x8d, 0, 15, 0, 4}, // If parental level is restricted, exit.
 		jumpTop,
 		{0x30, 1},
-	}, nil, 0)
-	copy(vmg[0x400:], fp)
-	be.PutUint32(vmg[0x80:], uint32(0x400+len(fp)-1))
+	}, nil, 0))
 
 	titles := fixtureTable(vmg, 0xc4, 1, 20)
 	be.PutUint16(titles, 1)
@@ -79,6 +76,13 @@ func fixtureFiles() fstest.MapFS {
 		"VIDEO_TS/VIDEO_TS.VOB": {Data: fixtureNAV(jumpRoot)},
 		"VIDEO_TS/VTS_01_0.VOB": {Data: fixtureNAV(jumpSecondPart)},
 	}
+}
+
+func fixtureFirstPlay(vmg, pgc []byte) {
+	const offset = 0x400
+	copy(vmg[offset:], pgc)
+	be.PutUint32(vmg[0x84:], offset)
+	be.PutUint32(vmg[0x80:], uint32(offset+len(pgc)-1))
 }
 
 func fixtureSector(b []byte, pointer, sector int) []byte {
@@ -382,5 +386,141 @@ func TestCombinedSetCompareLink(t *testing.T) {
 				t.Fatalf("result=%+v register=%d error=%v", tr, v.register(test.dst), err)
 			}
 		})
+	}
+}
+
+func TestEngineTopMenuFallback(t *testing.T) {
+	jumpTitleOne := Command{0x30, 2, 0, 0, 0, 1}
+	for _, tc := range []struct {
+		name string
+		top  []byte
+	}{
+		{"empty", fixturePGC(nil, nil, nil, 0)},
+		{"pre-command starts trailer", fixturePGC(nil, []Command{jumpTitleOne}, nil, 0)},
+		{"buttonless video starts trailer", fixturePGC([]Cell{fixtureCell(0, 0, 0, 0)}, nil, []Command{jumpTitleOne}, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := fixtureFiles()
+			vmg := files["VIDEO_TS/VIDEO_TS.IFO"].Data
+			copy(fixtureSector(vmg, 0xc8, 2), fixtureMenus(0x82, tc.top))
+			files["VIDEO_TS/VIDEO_TS.VOB"].Data = fixtureNAV(Command{})
+			// Clear the highlight status on the first (buttonless) VOBU.
+			be.PutUint16(files["VIDEO_TS/VIDEO_TS.VOB"].Data[21+96:], 0)
+			fixtureFirstPlay(vmg, fixturePGC(nil, []Command{jumpTitleOne}, nil, 0))
+
+			be.PutUint16(vmg[0x3e:], 2)
+			titles := fixtureTable(vmg, 0xc4, 1, 32)
+			be.PutUint16(titles, 2)
+			copy(titles[20:], titles[8:20])
+			titles[26] = 2 // main feature in VTS 2, after the trailer in VTS 1.
+			feature := append([]byte(nil), files["VIDEO_TS/VTS_01_0.IFO"].Data...)
+			files["VIDEO_TS/VTS_02_0.IFO"] = &fstest.MapFile{Data: feature}
+			files["VIDEO_TS/VTS_02_0.VOB"] = files["VIDEO_TS/VTS_01_0.VOB"]
+			// Give both title sets menus but make the main feature longer.
+			feature[2*SectorSize+16+5] = 0x30
+			copy(fixtureSector(feature, 0xd0, 3), fixtureMenus(0x83, fixturePGC(
+				[]Cell{fixtureCell(0, 0, 0, 0)}, nil, nil, 0,
+			)))
+			// A masked DVD Title Menu call must not hide Vela's main-menu action.
+			trailer := files["VIDEO_TS/VTS_01_0.IFO"].Data
+			be.PutUint32(trailer[2*SectorSize+16+8:], uopTitleMenu)
+
+			for _, currentRoot := range []bool{false, true} {
+				if !currentRoot {
+					be.PutUint32(files["VIDEO_TS/VTS_01_0.IFO"].Data[0xd0:], 0)
+				} else {
+					copy(fixtureSector(files["VIDEO_TS/VTS_01_0.IFO"].Data, 0xd0, 3),
+						fixtureMenus(0x83, fixturePGC([]Cell{fixtureCell(0, 0, 0, 0)}, nil, nil, 0)))
+				}
+				var targets []disc.PlaybackTarget
+				ctx := t.Context()
+				session := disc.Disc{
+					Source: fsSource{files},
+					Playback: func(_ context.Context, target disc.PlaybackTarget) (disc.PlaybackPlan, error) {
+						targets = append(targets, target)
+						return disc.PlaybackPlan{"protocol": "http"}, nil
+					},
+					Asset: func(string, []byte) (string, error) { return "asset", nil },
+				}
+				assertFeatureMenu := func(state disc.DiscState, err error) {
+					t.Helper()
+					if err != nil || state.Mode != disc.Scene || len(state.Scene.Buttons) != 1 {
+						t.Fatalf("expected interactive main menu, got %+v, %v", state, err)
+					}
+					if target := targets[len(targets)-1].DVD; !target.Menu || target.VTS != 2 {
+						t.Fatalf("expected VTS 2 root menu, got %+v", target)
+					}
+				}
+				menuSession := NewEngine()
+				t.Cleanup(func() { menuSession.Close() })
+				session.Request.Start = "topMenu"
+				assertFeatureMenu(menuSession.Start(ctx, session))
+				if len(targets) != 1 {
+					t.Fatalf("startup requested skipped playback: %+v", targets)
+				}
+
+				playSession := NewEngine()
+				t.Cleanup(func() { playSession.Close() })
+				session.Request.Start = "firstPlay"
+				state, err := playSession.Start(ctx, session)
+				if err != nil || state.Mode != disc.Play || state.Menus == nil || !state.Menus.Top || state.Menus.Popup != currentRoot {
+					t.Fatalf("expected trailer playback with top=true and popup=%t, got %+v, %v", currentRoot, state, err)
+				}
+				assertFeatureMenu(playSession.Input(ctx, disc.DiscInput{Action: "key", Key: "topMenu"}))
+				if currentRoot {
+					popupSession := NewEngine()
+					t.Cleanup(func() { popupSession.Close() })
+					if _, err := popupSession.Start(ctx, session); err != nil {
+						t.Fatal(err)
+					}
+					state, err := popupSession.Input(ctx, disc.DiscInput{Action: "key", Key: "popupMenu"})
+					if err != nil || state.Mode != disc.Scene || targets[len(targets)-1].DVD.VTS != 1 {
+						t.Fatalf("expected current VTS root menu, got %+v, %v", state, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestEngineTopMenuFirstPlayScan(t *testing.T) {
+	for _, hasMenu := range []bool{true, false} {
+		files := fixtureFiles()
+		vmg, vts := files["VIDEO_TS/VIDEO_TS.IFO"].Data, files["VIDEO_TS/VTS_01_0.IFO"].Data
+		be.PutUint32(vts[0xd0:], 0) // no VTS root
+		if hasMenu {
+			// This first-play PGC has a warning cell followed by a button cell.
+			copy(fixtureSector(vmg, 0xc8, 2), fixtureMenus(0x82, fixturePGC(nil, nil, nil, 0)))
+			fixtureFirstPlay(vmg, fixturePGC([]Cell{fixtureCell(0, 0, 0, 0), fixtureCell(1, 1, 0, 0)}, nil, nil, 0))
+			blank := fixtureNAV(Command{})
+			be.PutUint16(blank[21+96:], 0)
+			files["VIDEO_TS/VIDEO_TS.VOB"].Data = append(blank, fixtureNAV(jumpRoot)...)
+		} else {
+			jump := Command{0x30, 2, 0, 0, 0, 1}
+			fixtureFirstPlay(vmg, fixturePGC(nil, []Command{jump}, nil, 0))
+			copy(fixtureSector(vmg, 0xc8, 2), fixtureMenus(0x82, fixturePGC(nil, []Command{jump}, nil, 0)))
+		}
+		var targets []disc.PlaybackTarget
+		e := NewEngine()
+		t.Cleanup(func() { e.Close() })
+		state, err := e.Start(t.Context(), disc.Disc{
+			Source:  fsSource{files},
+			Request: disc.DiscSessionRequest{Start: "topMenu"},
+			Playback: func(_ context.Context, target disc.PlaybackTarget) (disc.PlaybackPlan, error) {
+				targets = append(targets, target)
+				return disc.PlaybackPlan{"protocol": "http"}, nil
+			},
+			Asset: func(string, []byte) (string, error) { return "asset", nil },
+		})
+		if err != nil || len(targets) != 1 {
+			t.Fatalf("has menu %t: unexpected targets or error: %+v, %v", hasMenu, targets, err)
+		}
+		if hasMenu {
+			if state.Mode != disc.Scene || len(state.Scene.Buttons) != 1 || targets[0].DVD.FirstSector != 1 {
+				t.Fatalf("expected menu after first-play warning, got %+v, %+v", state, targets[0].DVD)
+			}
+		} else if state.Mode != disc.Play || state.Menus == nil || state.Menus.Top || state.Menus.Popup {
+			t.Fatalf("expected playback with no menu available, got %+v", state)
+		}
 	}
 }

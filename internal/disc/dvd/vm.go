@@ -68,7 +68,7 @@ type Presentation struct {
 	Buttons                                      []Button
 	Audio, Subpicture, Angle                     uint16
 	Serial                                       uint64 // increments each time a cell starts
-	TopMenu, RootMenu                            bool
+	RootMenu                                     bool
 	Ended                                        bool
 }
 
@@ -109,9 +109,28 @@ func NewVM(d *Disc, opts Options) *VM {
 }
 
 func (v *VM) Start(topMenu bool) error {
+	return v.start(topMenu, nil)
+}
+
+func (v *VM) start(topMenu bool, probe menuProbe) error {
 	if v.disc == nil {
 		return fmt.Errorf("dvd: no disc loaded")
 	}
+	v.reset()
+	if topMenu {
+		menu, err := v.findTopMenu(probe)
+		if err != nil {
+			return err
+		}
+		if menu != nil {
+			*v = *menu
+			return nil
+		}
+	}
+	return v.startFirstPlay()
+}
+
+func (v *VM) reset() {
 	*v = VM{disc: v.disc, opts: v.opts, now: v.now, rng: v.rng, started: true}
 	language := strings.ToLower(v.opts.Language)
 	if len(language) != 2 {
@@ -126,14 +145,14 @@ func (v *VM) Start(topMenu bool) error {
 			v.sprm[20] = 1
 		}
 	}
-	if topMenu {
-		if entry := v.topMenu(); entry.op != next {
-			return v.run(entry)
-		}
-	}
+}
+
+func (v *VM) startFirstPlay() error {
 	if v.disc.FirstPlay == nil && len(v.chains(VMGM, 0)) == 0 {
-		if entry := v.topMenu(); entry.op != next {
-			return v.run(entry)
+		for _, title := range v.disc.Titles {
+			if v.menuPGC(VTSM, title.VTS, RootMenu) != 0 {
+				return v.run(rootMenu(title))
+			}
 		}
 		return v.run(transition{op: jumpTitle, a: 1})
 	}
@@ -208,23 +227,6 @@ func (v *VM) menuPGC(domain Domain, vts int, id MenuID) int {
 		}
 	}
 	return 0
-}
-
-func (v *VM) topMenu() transition {
-	if n := v.menuPGC(VMGM, 0, TitleMenu); n != 0 {
-		return transition{op: jumpSystem, a: 3, b: n}
-	}
-	if n := v.menuPGC(VTSM, v.vts, RootMenu); n != 0 {
-		return transition{op: jumpSystem, a: 2, b: int(RootMenu), c: v.vts}
-	}
-	if v.vts == 0 {
-		for _, title := range v.disc.Titles {
-			if v.menuPGC(VTSM, title.VTS, RootMenu) != 0 {
-				return transition{op: jumpSystem, a: 2, b: int(RootMenu), c: title.VTS, button: title.Number}
-			}
-		}
-	}
-	return transition{}
 }
 
 func (v *VM) titleNo(vts, local int) int {
@@ -705,26 +707,25 @@ func (v *VM) SetPlaybackOffset(offset time.Duration) {
 }
 
 func (v *VM) OpenMenu(id MenuID) error {
-	if v.ended || !v.started || id < TitleMenu || id > ChapterMenu || v.prohibited(uopTitleMenu<<uint(id-TitleMenu)) {
+	if id == TitleMenu {
+		return v.openTopMenu(nil)
+	}
+	if v.ended || !v.started || id < RootMenu || id > ChapterMenu || v.prohibited(uopTitleMenu<<uint(id-TitleMenu)) {
 		return nil
 	}
-	var target transition
-	if id == TitleMenu {
-		target = v.topMenu()
-	} else {
-		vts := v.vts
-		if vts == 0 {
-			vts = index(v.disc.Titles, int(v.sprm[4])).VTS
-		}
-		if v.menuPGC(VTSM, vts, id) != 0 {
-			target = transition{op: jumpSystem, a: 2, b: int(id), c: vts}
-		}
-	}
-	if target.op == 0 {
+	vts := v.menuVTS()
+	if v.menuPGC(VTSM, vts, id) == 0 {
 		return nil
 	}
 	v.saveResume(0)
-	return v.run(target)
+	return v.run(transition{op: jumpSystem, a: 2, b: int(id), c: vts})
+}
+
+func (v *VM) menuVTS() int {
+	if v.vts != 0 {
+		return v.vts
+	}
+	return index(v.disc.Titles, int(v.sprm[4])).VTS
 }
 
 func (v *VM) position(p *PGC, cell int) time.Duration {
@@ -769,8 +770,7 @@ func (v *VM) State() Presentation {
 		Duration: c.Duration, Offset: v.offset, PGCPosition: v.position(p, v.cell), Still: still, WaitingStill: v.waitingStill,
 		Button: int(v.sprm[8] >> 10), Buttons: append([]Button(nil), v.buttons...),
 		Audio: v.sprm[1], Subpicture: v.sprm[2], Angle: v.sprm[3], Serial: v.serial,
-		TopMenu:  v.topMenu().op != 0 && !v.prohibited(uopTitleMenu),
-		RootMenu: v.menuPGC(VTSM, v.vts, RootMenu) != 0 && !v.prohibited(uopTitleMenu<<uint(RootMenu-TitleMenu)),
+		RootMenu: v.menuPGC(VTSM, v.menuVTS(), RootMenu) != 0 && !v.prohibited(uopTitleMenu<<uint(RootMenu-TitleMenu)),
 	}
 	if v.domain == TitleDomain {
 		s.Title, s.Chapter = int(v.sprm[4]), int(v.sprm[7])

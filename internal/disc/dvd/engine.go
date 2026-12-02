@@ -32,6 +32,7 @@ type engine struct {
 	holding   bool
 	menu      *disc.MenuScene
 	timeline  menuTimeline
+	menuCells map[menuCell]bool
 }
 
 func (e *engine) Start(ctx context.Context, session disc.Disc) (disc.DiscState, error) {
@@ -50,7 +51,8 @@ func (e *engine) Start(ctx context.Context, session disc.Disc) (disc.DiscState, 
 		return disc.DiscState{}, err
 	}
 	e.vm = NewVM(d, Options{Language: session.Request.Language})
-	if err := e.vm.Start(session.Request.Start == "topMenu"); err != nil {
+	e.menuCells = make(map[menuCell]bool)
+	if err := e.vm.start(session.Request.Start == "topMenu", e.probeMenu(ctx)); err != nil {
 		return disc.DiscState{}, err
 	}
 	return e.project(ctx)
@@ -76,7 +78,11 @@ func (e *engine) Input(ctx context.Context, input disc.DiscInput) (disc.DiscStat
 		if input.PositionSeconds != nil {
 			e.setPosition(*input.PositionSeconds)
 		}
-		err = e.vm.Key(string(input.Key))
+		if input.Key == "topMenu" {
+			err = e.vm.openTopMenu(e.probeMenu(ctx))
+		} else {
+			err = e.vm.Key(string(input.Key))
+		}
 	case "pointer":
 		if input.X != nil && input.Y != nil && e.menu != nil {
 			x, y := *input.X, *input.Y
@@ -135,7 +141,7 @@ func (e *engine) Close() error {
 		e.wake.Stop()
 		e.wake = nil
 	}
-	e.menu, e.vm = nil, nil
+	e.menu, e.vm, e.menuCells = nil, nil, nil
 	e.timeline = menuTimeline{}
 	return nil
 }
@@ -183,6 +189,7 @@ func (e *engine) project(ctx context.Context) (disc.DiscState, error) {
 			return e.publishMenu(p), nil
 		}
 		if p.Domain == TitleDomain {
+			menu, _ := e.vm.findTopMenu(e.probeMenu(ctx))
 			plan, err := e.session.Playback(ctx, playbackTarget(p, false))
 			if err != nil {
 				return disc.DiscState{}, err
@@ -190,7 +197,7 @@ func (e *engine) project(ctx context.Context) (disc.DiscState, error) {
 			e.published, e.menu = p.Serial, nil
 			e.timeline = menuTimeline{}
 			return disc.DiscState{Mode: disc.Play, Plan: plan,
-				Menus: &disc.DiscMenus{Top: p.TopMenu, Popup: p.RootMenu},
+				Menus: &disc.DiscMenus{Top: menu != nil, Popup: p.RootMenu},
 				Title: &disc.DiscTitle{Number: p.Title, Chapters: p.Chapters}}, nil
 		}
 		timeline, err := e.renderMenu(ctx, p)
@@ -240,40 +247,95 @@ func (e *engine) publishMenu(p Presentation) disc.DiscState {
 
 const maxMenuBytes = 64 << 20
 
-func (e *engine) renderMenu(ctx context.Context, p Presentation) (menuTimeline, error) {
+func (e *engine) openMenuCell(ctx context.Context, p Presentation) (disc.File, *rangeReader, error) {
 	name := "VIDEO_TS.VOB"
 	if p.Domain == VTSM {
 		name = fmt.Sprintf("VTS_%02d_0.VOB", p.VTS)
+	}
+	start, end := int64(p.Sectors.FirstSector)*SectorSize, (int64(p.Sectors.LastSector)+1)*SectorSize
+	if end <= start || end-start > maxMenuBytes {
+		return nil, nil, fmt.Errorf("dvd: unsupported menu cell byte range [%d,%d)", start, end)
 	}
 	file, err := e.session.Source.Open(ctx, "VIDEO_TS/"+name)
 	if isMissing(err) {
 		file, err = e.session.Source.Open(ctx, name)
 	}
 	if err != nil {
-		return menuTimeline{}, err
-	}
-	defer file.Close()
-	start, end := int64(p.Sectors.FirstSector)*SectorSize, (int64(p.Sectors.LastSector)+1)*SectorSize
-	if end <= start || end-start > maxMenuBytes {
-		return menuTimeline{}, fmt.Errorf("dvd: unsupported menu cell byte range [%d,%d)", start, end)
+		return nil, nil, err
 	}
 	meta, err := file.Stat()
 	if err != nil {
-		return menuTimeline{}, err
+		file.Close()
+		return nil, nil, err
 	}
 	if end > meta.Size() {
-		return menuTimeline{}, fmt.Errorf("dvd: menu cell extends beyond %s", name)
+		file.Close()
+		return nil, nil, fmt.Errorf("dvd: menu cell extends beyond %s", name)
 	}
-	source := &rangeReader{ctx: ctx, src: file, start: start, end: end}
+	return file, &rangeReader{ctx: ctx, src: file, start: start, end: end}, nil
+}
+
+type menuCell struct {
+	vts         int // VMGM and FirstPlay share VIDEO_TS.VOB.
+	first, last uint32
+}
+
+func (e *engine) probeMenu(ctx context.Context) menuProbe {
+	return func(p Presentation) (bool, error) {
+		key := menuCell{p.VTS, p.Sectors.FirstSector, p.Sectors.LastSector}
+		if hasButtons, ok := e.menuCells[key]; ok {
+			return hasButtons, nil
+		}
+		file, source, err := e.openMenuCell(ctx, p)
+		if err != nil {
+			return false, err
+		}
+		defer file.Close()
+
+		display := menuDisplay(p)
+		var sector [SectorSize]byte
+		for off := source.start; off < source.end; {
+			if _, err := source.ReadAt(sector[:], off); err != nil {
+				return false, err
+			}
+			step := int64(SectorSize)
+			if nav, err := render.ParseNAVPack(sector[:]); err == nil {
+				if h := nav.PCI.Highlight; h.Present() && len(h.ButtonsForDisplay(display)) > 0 {
+					e.menuCells[key] = true
+					return true, nil
+				}
+				size := (int64(nav.DSI.VOBUEndAddr) + 1) * SectorSize
+				if off+size <= source.end {
+					step = size
+				}
+			}
+			off += step
+		}
+		e.menuCells[key] = false
+		return false, nil
+	}
+}
+
+func menuDisplay(p Presentation) render.DisplayType {
+	if p.Video.Aspect() == "16:9" {
+		return render.DisplayWide
+	}
+	return render.Display43Only
+}
+
+func (e *engine) renderMenu(ctx context.Context, p Presentation) (menuTimeline, error) {
+	file, source, err := e.openMenuCell(ctx, p)
+	if err != nil {
+		return menuTimeline{}, err
+	}
+	defer file.Close()
+	start, end := source.start, source.end
 	var raw [64]byte
 	for i, yuv := range p.Palette {
 		binary.BigEndian.PutUint32(raw[i*4:], yuv)
 	}
 	palette, _ := render.ParsePalette(raw[:])
-	display := render.Display43Only
-	if p.Video.Aspect() == "16:9" {
-		display = render.DisplayWide
-	}
+	display := menuDisplay(p)
 	// The disc-authored menu is a separate VOB. Its background replaces the
 	// title; playback resumes only if the VM later executes RSM.
 	menu, err := render.RenderMenuCell(render.MenuCellInput{

@@ -28,6 +28,18 @@ type discFolder struct {
 
 var dvdFolderFile = regexp.MustCompile(`^(?:VIDEO_TS|VTS_[0-9]{2}_[0-9])\.(?:IFO|VOB|BUP)$`)
 
+func isRestoredDiscCandidate(p *plan) bool {
+	name := p.member
+	if name == "" {
+		name = p.name
+	}
+	if isISOName(name) {
+		return true
+	}
+	_, member := discPath(name)
+	return strings.HasSuffix(member, ".VOB") || strings.HasSuffix(member, ".M2TS")
+}
+
 func discPath(name string) (root, member string) {
 	normalized := "/" + strings.ToUpper(strings.ReplaceAll(name, "\\", "/"))
 	for _, dir := range []string{"/VIDEO_TS/", "/BDMV/"} {

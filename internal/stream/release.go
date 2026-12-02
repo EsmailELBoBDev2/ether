@@ -135,8 +135,17 @@ func (r *release) ensurePlanWithCandidate(ctx context.Context, prio core.Priorit
 			return nil, err
 		}
 		if p != nil {
-			r.plan = p
-			return p, nil
+			// Layouts learned before disc feature planning remember the one ISO,
+			// VOB or M2TS member that used to be exposed as ordinary playback.
+			// Restoring that member bypasses build, so neither the image nor its
+			// VIDEO_TS/BDMV companions can be expanded to the authored feature.
+			// Re-list only these legacy disc-shaped layouts; ordinary video vault
+			// records retain their fast restore path.
+			if !isRestoredDiscCandidate(p) {
+				r.plan = p
+				return p, nil
+			}
+			b.e.log.Debug("replanning legacy vault disc layout", "name", p.member, "kind", p.kind)
 		}
 		r.saved = nil
 	}

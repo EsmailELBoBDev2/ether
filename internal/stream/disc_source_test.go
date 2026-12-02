@@ -3,11 +3,14 @@ package stream
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,8 +19,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/debrid"
 	discapi "github.com/braedonsaunders/ether/internal/disc"
 	"github.com/braedonsaunders/ether/internal/disc/dvd"
+	"github.com/braedonsaunders/ether/internal/iso"
 	"github.com/braedonsaunders/ether/internal/iso/isotest"
+	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/par2/par2test"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 func TestOrdinaryDVDPlaybackUsesAuthoredMainTitle(t *testing.T) {
@@ -54,6 +60,142 @@ func TestOrdinaryDVDPlaybackUsesAuthoredMainTitle(t *testing.T) {
 	}
 	if authored.AuthoredDuration() != feature.Duration {
 		t.Fatalf("ordinary DVD duration = %v, want %v", authored.AuthoredDuration(), feature.Duration)
+	}
+}
+
+func TestOrdinaryDVDPlaybackReplansLegacyVaultDiscLayouts(t *testing.T) {
+	image, err := os.ReadFile("../../testdata/disc/dvd/fixture.iso")
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc, err := dvd.OpenISO(t.Context(), bytes.NewReader(image), int64(len(image)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	feature, ok := dvd.ResolveMainFeature(disc)
+	if !ok {
+		t.Fatal("fixture main feature was not resolved")
+	}
+	wantBytes := int64(0)
+	for _, target := range feature.Targets {
+		wantBytes += (int64(target.LastSector) - int64(target.FirstSector) + 1) * dvd.SectorSize
+	}
+
+	t.Run("ISO", func(t *testing.T) {
+		fetcher := newFakeFetcher()
+		xml := post(t, fetcher, 32<<10, postFile{name: "movie.iso", data: image})
+		doc, err := nzb.Parse(xml)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prefix := image[:min(len(image), 256)]
+		layout := vault.Layout{
+			Container: "raw",
+			Volumes:   []vault.VolumeLayout{{File: 0, Size: int64(len(image)), Verified: true}},
+			Members: []vault.Member{{
+				Name: "movie.iso", Size: int64(len(image)), Stored: true,
+				PrefixHash: fmt.Sprintf("%x", sha256.Sum256(prefix)),
+				Extents:    []vault.Extent{{File: 0, Size: int64(len(image))}},
+			}},
+		}
+		engine := newTestEngine(t, fetcher, nil, Options{})
+		src, err := engine.OpenRecord(t.Context(), "legacy-iso", &vault.Record{NZB: doc, Layout: &layout})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer src.Close()
+		assertAuthoredDVDSource(t, src, feature.Duration, wantBytes)
+	})
+
+	t.Run("multi-volume RAR VIDEO_TS", func(t *testing.T) {
+		analysis, err := iso.Analyze(t.Context(), bytes.NewReader(image), int64(len(image)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var files []archivetest.RARFile
+		for _, file := range analysis.Files {
+			if !strings.HasPrefix(strings.ToUpper(file.Path), "VIDEO_TS/") {
+				continue
+			}
+			data := make([]byte, file.Size)
+			at := 0
+			for _, extent := range file.Extents {
+				end := extent.Offset + extent.Length
+				if extent.Offset < 0 || end > int64(len(image)) {
+					t.Fatalf("bad fixture extent for %s", file.Path)
+				}
+				at += copy(data[at:], image[extent.Offset:end])
+			}
+			files = append(files, archivetest.RARFile{Name: "Shrek.2.DVD/" + file.Path, Data: data})
+		}
+		volumes := buildRAR(t, files, archivetest.RAROptions{Version: 5, VolumeSize: 48 << 10})
+		if len(volumes) < 2 {
+			t.Fatalf("RAR volumes = %d, want a multi-volume set", len(volumes))
+		}
+		fetcher := newFakeFetcher()
+		xml := postVolumes(t, fetcher, 24<<10, volumes, newStyle("Shrek.2.DVD"))
+		menuEngine := newTestEngine(t, fetcher, nil, Options{})
+		menuSource, err := menuEngine.Open(core.WithDiscNavigation(t.Context()), "legacy-rar-menu", xml)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy := legacyDiscVaultLayout(t, menuSource.(*source))
+		if menuSource.(*source).plan.disc == nil {
+			t.Fatal("fixture was not recognised as a VIDEO_TS folder")
+		}
+		if err := menuSource.Close(); err != nil {
+			t.Fatal(err)
+		}
+		doc, err := nzb.Parse(xml)
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine := newTestEngine(t, fetcher, nil, Options{})
+		src, err := engine.OpenRecord(t.Context(), "legacy-rar", &vault.Record{NZB: doc, Layout: legacy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer src.Close()
+		assertAuthoredDVDSource(t, src, feature.Duration, wantBytes)
+	})
+}
+
+func legacyDiscVaultLayout(t *testing.T, src *source) *vault.Layout {
+	t.Helper()
+	p := src.plan
+	p.mu.Lock()
+	layout := p.lay
+	infos := slices.Clone(p.info)
+	verified := slices.Clone(p.verified)
+	p.mu.Unlock()
+	out := &vault.Layout{Container: string(p.kind)}
+	for i, posted := range p.vols {
+		out.Volumes = append(out.Volumes, vault.VolumeLayout{File: posted.idx, Size: infos[i].size, Verified: verified[i]})
+	}
+	member := vault.Member{Name: p.member, Size: p.size, Stored: true}
+	for _, extent := range layout.ext {
+		member.Extents = append(member.Extents, vault.Extent{File: p.vols[extent.vol].idx, Offset: extent.off, Size: extent.size})
+	}
+	prefix := make([]byte, min(p.size, 256))
+	if _, err := src.ReadAt(prefix, 0); err != nil {
+		t.Fatal(err)
+	}
+	member.PrefixHash = fmt.Sprintf("%x", sha256.Sum256(prefix))
+	out.Members = []vault.Member{member}
+	return out
+}
+
+func assertAuthoredDVDSource(t *testing.T, src core.MediaSource, duration time.Duration, size int64) {
+	t.Helper()
+	stream := src.(*source)
+	if stream.plan.restored {
+		t.Fatal("legacy disc member was returned without replanning")
+	}
+	if src.Name() != "dvd-title-1.vob" || src.Size() != size {
+		t.Fatalf("ordinary DVD source = %q (%d), want dvd-title-1.vob (%d)", src.Name(), src.Size(), size)
+	}
+	if stream.AuthoredDuration() != duration {
+		t.Fatalf("ordinary DVD duration = %v, want %v", stream.AuthoredDuration(), duration)
 	}
 }
 

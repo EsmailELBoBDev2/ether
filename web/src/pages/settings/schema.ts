@@ -395,7 +395,7 @@ export const DEVICE_PLAYBACK: FieldGroup[] = localized(() => [
         label: t("Prefer versions this device can play directly"),
         kind: "select",
         help: t(
-          "Auto can choose a release that plays as-is or only needs audio or container conversion. When video encoding is unavailable, Auto requires a version that can copy video.",
+          "Auto favors releases whose video fits the device's codec, HDR, resolution, and container support. Quality rules and app bandwidth presets can still require video conversion. Strongly prefer gives device fit more weight; Only when possible excludes device-incompatible releases when a compatible one exists. When video encoding is unavailable, Auto always requires a version that can copy video.",
         ),
         options: [
           { value: "off", label: t("Off") },

@@ -96,9 +96,15 @@ release Ether picks for the device, followed by each ranked release named by
 its resolution, source, codec/HDR, audio and size, such as
 `2160p WEB-DL HEVC DV · TrueHD 7.1 · 18.4 GB`. Picking a version plays exactly
 that release. **Auto** avoids a video transcode when another release can play
-directly or remux for the device, trying up to three next-ranked releases
-before it accepts a video transcode; an audio-only conversion does not count
-as a reason to switch.
+directly or remux for the device. **Playback › Device › Automatic playback**
+controls how much weight that device fit receives: **Prefer** is the default,
+**Strongly prefer** gives it more weight, and **Only when possible** excludes
+device-incompatible releases when a compatible release exists. These modes
+judge codec, HDR, resolution and container support; they do not override an
+owner quality rule or app bandwidth preset, so Auto can keep the owner's
+preferred source and convert it to meet those limits. When video encoding is
+unavailable, Auto always requires a source whose video can be copied. An
+audio-only conversion does not count as a reason to switch.
 
 Jellyfin library rows list the same menu: **Auto**, then each version set under
 **Releases › Profiles › Version menu** (by default one same-quality version).

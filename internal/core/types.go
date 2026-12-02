@@ -613,7 +613,9 @@ type ClientCaps struct {
 	MaxHeight                 int    `json:"maxHeight"`                   // 2160, 1080, 720...
 	ExplicitMaxHeight         bool   `json:"explicitMaxHeight,omitempty"` // true when MaxHeight came from a request header/query limitation rather than a product default
 	MaxHeightSource           string `json:"-"`                           // declaration, preset or override that established MaxHeight
-	QualityRuleMaxHeight      int    `json:"-"`                           // current owner resolution limit, independent of device defaults
+	DeviceMaxHeight           int    `json:"-"`                           // device ceiling before owner quality rules lower MaxHeight
+	DeviceMaxHeightCaptured   bool   `json:"-"`
+	QualityRuleMaxHeight      int    `json:"-"` // current owner resolution limit, independent of device defaults
 	QualityRuleMaxBitrateKbps int    `json:"-"`
 	UploadBudgetCapKbps       int    `json:"-"`
 	// HDRFormats preserves explicit display range declarations for Vela.

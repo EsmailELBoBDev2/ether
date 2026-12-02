@@ -81,3 +81,55 @@ func TestAutoVideoPlaybackUsesProbedFacts(t *testing.T) {
 		t.Fatalf("Resolve = %v; want video transcoding disabled", err)
 	}
 }
+
+func TestDevicePlaybackPreferenceSeparatesDeviceLimitsFromQualityRules(t *testing.T) {
+	// The owner limits this device to 720p/4 Mbps, but the device itself can
+	// decode 1080p H.264. Compatibility ranking must reject the genuinely
+	// incompatible 4K HEVC HDR source without demoting the 1080p source merely
+	// because delivery will encode it to satisfy the owner's rule.
+	effective := core.ClientCaps{
+		MaxHeight:                 720,
+		DeviceMaxHeight:           1080,
+		DeviceMaxHeightCaptured:   true,
+		QualityRuleMaxHeight:      720,
+		MaxBitrateKbps:            4000,
+		QualityRuleMaxBitrateKbps: 4000,
+		VideoCodecs:               []string{"h264"},
+		Containers:                []string{"mkv"},
+	}
+	device, remoteCap := devicePlaybackCaps(effective, 4000, false)
+	info := func(codec string, height, bitrate int, hdr bool) core.MediaInfo {
+		transfer := ""
+		if hdr {
+			transfer = "smpte2084"
+		}
+		return core.MediaInfo{Container: "mkv", BitrateKbps: bitrate, Streams: []core.StreamInfo{
+			{Type: "video", Codec: codec, Width: height * 16 / 9, Height: height, ColorTransfer: transfer},
+		}}
+	}
+	releases := []core.Release{{ID: "4k"}, {ID: "1080p"}, {ID: "720p"}}
+	penalties := []int{
+		releaseVideoPenalty(releases[0], matrixTitle(), device, remoteCap, info("hevc", 2160, 22000, true), true),
+		releaseVideoPenalty(releases[1], matrixTitle(), device, remoteCap, info("h264", 1080, 9000, false), true),
+		releaseVideoPenalty(releases[2], matrixTitle(), device, remoteCap, info("h264", 720, 3500, false), true),
+	}
+	if penalties[0] == 0 || penalties[1] != 0 || penalties[2] != 0 {
+		t.Fatalf("device compatibility penalties = %v; want 4K penalized and 1080p/720p unchanged", penalties)
+	}
+
+	ordered := rankDevicePlayback([]candidate{
+		{rel: releases[0], videoPenalty: penalties[0]},
+		{rel: releases[1], videoPenalty: penalties[1]},
+		{rel: releases[2], videoPenalty: penalties[2]},
+	}, "prefer", "", false, nil)
+	if got := []string{ordered[0].rel.ID, ordered[1].rel.ID, ordered[2].rel.ID}; got[0] != "1080p" || got[1] != "720p" || got[2] != "4k" {
+		t.Fatalf("device-ranked releases = %v; want [1080p 720p 4k]", got)
+	}
+
+	// With encoding unavailable, the same 1080p source is correctly
+	// ineligible because all effective quality-rule limits must then apply.
+	requireCopy, copyRemoteCap := devicePlaybackCaps(effective, 4000, true)
+	if penalty := releaseVideoPenalty(releases[1], matrixTitle(), requireCopy, copyRemoteCap, info("h264", 1080, 9000, false), true); penalty == 0 {
+		t.Fatal("1080p source was eligible with encoding unavailable despite the 720p/4 Mbps rule")
+	}
+}

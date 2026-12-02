@@ -14,15 +14,20 @@ func forVersionMenu(ctx context.Context) context.Context {
 	return context.WithValue(ctx, versionMenuKey{}, true)
 }
 
-// Soft source ranking honors device limits and explicit bitrate caps. The
-// default remote bitrate is an output target, so it only rules out sources
-// when Auto requires video copy.
+// Soft source ranking considers decoder capabilities, not delivery policy.
+// Owner quality rules and app bitrate presets are output targets: choosing a
+// source that needs an encode for one of those targets is deliberate and must
+// not change the established source ranking. When video cannot be encoded (or
+// the caller explicitly requires copy), the complete effective caps apply.
 func devicePlaybackCaps(caps core.ClientCaps, remoteCap int, requireCopy bool) (core.ClientCaps, int) {
 	if requireCopy {
 		return caps, remoteCap
 	}
-	if caps.DefaultRemoteBitrate {
-		caps.MaxBitrateKbps = 0
+	caps.MaxBitrateKbps = 0
+	caps.QualityRuleMaxBitrateKbps = 0
+	caps.UploadBudgetCapKbps = 0
+	if caps.DeviceMaxHeightCaptured {
+		caps.MaxHeight = caps.DeviceMaxHeight
 	}
 	return caps, 0
 }

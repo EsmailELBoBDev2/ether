@@ -30,13 +30,15 @@ func preparingState(viewport Viewport, still string) DiscState {
 
 func preparingDimensions(viewport Viewport) (int, int) {
 	w, h := viewport.Width, viewport.Height
-	if w > 1920 {
-		h = max(1, h*1920/w)
-		w = 1920
+	// The placeholder is scaled to the viewport by the client, so half of 1080p
+	// is plenty and keeps the first render of each size cheap.
+	if w > 960 {
+		h = max(1, h*960/w)
+		w = 960
 	}
-	if h > 1080 {
-		w = max(1, w*1080/h)
-		h = 1080
+	if h > 540 {
+		w = max(1, w*540/h)
+		h = 540
 	}
 	return max(1, w), max(1, h)
 }
@@ -66,14 +68,17 @@ func preparingStill(viewport Viewport) ([]byte, error) {
 	}
 	d.DrawString(label)
 	scale := 4
-	if h >= 900 {
-		scale = 6
+	if h >= 540 {
+		scale = 5
 	}
 	tw, th := width*scale, 13*scale
 	target := image.Rect((w-tw)/2, (h-th)/2, (w+tw)/2, (h+th)/2)
 	xdraw.NearestNeighbor.Scale(img, target, text, text.Bounds(), draw.Over, nil)
 	var out bytes.Buffer
-	if err := png.Encode(&out, img); err != nil {
+	// A flat placeholder compresses well at the fastest level; the default level
+	// spent hundreds of milliseconds on slow hosts inside the create request.
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&out, img); err != nil {
 		return nil, err
 	}
 	data := out.Bytes()

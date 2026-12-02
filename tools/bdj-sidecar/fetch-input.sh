@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # Source this file after setting here to the recipe directory.
 fetch_bdj_input() (
   name=$1

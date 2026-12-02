@@ -619,7 +619,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		return b
 	}
 
-	layout, hasLayout := s.recommender().(interface{ HasSavedHomePage() bool })
+	layout, hasLayout := s.recommender().(frontend.SavedHomePageReporter)
 	composed := hasLayout && layout.HasSavedHomePage() && selected == nil
 	var onlySection int
 	if composed && perDirectory && len(allowedSecs) == 1 && !wantPlaylists {

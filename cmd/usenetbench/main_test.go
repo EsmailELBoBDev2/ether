@@ -124,3 +124,178 @@ func TestServeBackfillFixtureRoundTrip(t *testing.T) {
 		t.Fatalf("result %+v", result)
 	}
 }
+
+// streamsFixture posts n independent files, each with its own NZB, and
+// writes a manifest listing them as Streams.
+func streamsFixture(t *testing.T, s *nntptest.Server, n, size, part int) string {
+	t.Helper()
+	dir := t.TempDir()
+	var m manifest
+	for i := range n {
+		data := fixtureDataSeed(size, uint64(i))
+		name := filepath.Join(dir, "f"+string(rune('a'+i))+".nzb")
+		posting, err := s.Post(map[string][]byte{"f.mkv": data}, part, nntptest.PostOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, posting.NZB, 0600); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(data)
+		m.Streams = append(m.Streams, streamFile{File: "f.mkv", NZB: name, Size: int64(size), SHA256: hex.EncodeToString(sum[:])})
+		if i == 0 {
+			m = manifest{Version: 1, File: "f.mkv", Size: int64(size), SHA256: m.Streams[0].SHA256, NZB: name, Providers: []config.UsenetProvider{s.Provider("primary", 4)}, Streams: m.Streams}
+			for _, p := range posting.Files[0].Segments {
+				m.Segments = append(m.Segments, segment{p.MessageID, p.Begin - 1, p.End - p.Begin + 1})
+			}
+		}
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "manifest.json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func runStreamsJSON(t *testing.T, args ...string) result {
+	t.Helper()
+	var output bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := run(ctx, append([]string{"download"}, args...), &output, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var r result
+	if err := json.Unmarshal(output.Bytes(), &r); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestDownloadConcurrentStreamsVerified(t *testing.T) {
+	s := nntptest.Start(t, nntptest.Options{})
+	path := streamsFixture(t, s, 3, 1<<20, 64<<10)
+	r := runStreamsJSON(t, "-manifest", path, "-streams", "3", "-stream-mbit", "0", "-connections", "4", "-read-kib", "128")
+	st := r.Streams
+	if r.Mode != "streams" || !r.Verified || st == nil || st.Count != 3 || len(st.PerStream) != 3 || st.Bytes != 3<<20 || st.AggregateMBps <= 0 || st.SlowestMBps <= 0 || st.P95TTFBSeconds <= 0 || st.P95TTFBSeconds < st.P50TTFBSeconds {
+		t.Fatalf("report %+v streams %+v", r, st)
+	}
+	for _, p := range st.PerStream {
+		if !p.Verified || p.Bytes != 1<<20 || p.Error != "" {
+			t.Fatalf("stream %+v", p)
+		}
+	}
+	// The engine must fetch each file separately: no stream rides another's
+	// decoded segments.
+	if r.Engine == nil || r.Engine.Fetches < 3*16 {
+		t.Fatalf("engine %+v", r.Engine)
+	}
+}
+
+func TestDownloadStreamsCountsStallsWhenPaceExceedsSupply(t *testing.T) {
+	// Two connections at 250 ms per reply deliver about 0.5 MB/s of 64 KiB
+	// articles, far below a 40 Mbit/s (5 MB/s) pace, so the paced reader
+	// with no buffer must underrun.
+	s := nntptest.Start(t, nntptest.Options{Latency: 250 * time.Millisecond})
+	path := streamsFixture(t, s, 1, 1<<20, 64<<10)
+	r := runStreamsJSON(t, "-manifest", path, "-streams", "1", "-stream-mbit", "40", "-stream-buffer", "0s", "-connections", "2", "-read-kib", "64")
+	if !r.Verified || r.Streams.Stalls == 0 || r.Streams.StallSeconds <= 0 {
+		t.Fatalf("streams %+v", r.Streams)
+	}
+}
+
+func TestDownloadStreamsNeedsEnoughFiles(t *testing.T) {
+	s := nntptest.Start(t, nntptest.Options{})
+	path := streamsFixture(t, s, 1, 1<<20, 64<<10)
+	err := run(context.Background(), []string{"download", "-manifest", path, "-streams", "2"}, io.Discard, io.Discard)
+	if err == nil {
+		t.Fatal("accepted more streams than fixture files")
+	}
+}
+
+func TestPercentileNearestRank(t *testing.T) {
+	values := []float64{5, 1, 4, 2, 3}
+	if got := percentile(values, 0.95); got != 5 {
+		t.Fatalf("p95 %v", got)
+	}
+	if got := percentile(values, 0.5); got != 3 {
+		t.Fatalf("p50 %v", got)
+	}
+	if got := percentile(nil, 0.95); got != 0 {
+		t.Fatalf("empty %v", got)
+	}
+}
+
+func TestServeCapsTotalFixtureSize(t *testing.T) {
+	err := run(context.Background(), []string{"serve", "-dir", t.TempDir(), "-size-mib", "1024", "-files", "3"}, io.Discard, io.Discard)
+	if err == nil {
+		t.Fatal("accepted total fixture size exceeding limit")
+	}
+}
+
+func TestDownloadRejectsInvalidPaceValues(t *testing.T) {
+	s := nntptest.Start(t, nntptest.Options{})
+	path := streamsFixture(t, s, 1, 256<<10, 64<<10)
+	for _, bad := range []string{"NaN", "+Inf", "-Inf", "-1"} {
+		t.Run(bad, func(t *testing.T) {
+			var out bytes.Buffer
+			err := run(context.Background(), []string{"download", "-manifest", path, "-streams", "1", "-stream-mbit", bad}, &out, io.Discard)
+			if err == nil {
+				t.Fatalf("accepted invalid -stream-mbit=%s", bad)
+			}
+			if out.Len() != 0 {
+				t.Fatalf("expected no report output on invalid pace, got %q", out.String())
+			}
+		})
+	}
+}
+
+func TestDownloadConcurrentStreamsOverlapWithPlaybackReadAhead(t *testing.T) {
+	// Three paced 24 MiB streams at 160 Mbit/s (20 MB/s) each take ~1.2s of
+	// playback time. Once each reader passes playahead's 16 MiB trigger
+	// (playMinConsumed), playback read-ahead fills the remaining segments into
+	// the disk segcache, producing CacheHits > 0 (which fails if
+	// -playback-read-ahead is 0). Sequential execution would take ~3.6s, while
+	// concurrent overlapping readers finish in ~1.2s.
+	const (
+		clipSize = 24 << 20
+		partSize = 1 << 20
+	)
+	s := nntptest.Start(t, nntptest.Options{})
+	path := streamsFixture(t, s, 3, clipSize, partSize)
+	r := runStreamsJSON(t,
+		"-manifest", path,
+		"-streams", "3",
+		"-stream-mbit", "160",
+		"-stream-buffer", "100ms",
+		"-hot-mib", "4",
+		"-read-ahead-mib", "1",
+		"-playback-read-ahead", "5m",
+		"-connections", "6",
+		"-read-kib", "1024",
+	)
+	st := r.Streams
+	if !r.Verified || st == nil || st.Count != 3 || len(st.PerStream) != 3 {
+		t.Fatalf("report %+v streams %+v", r, st)
+	}
+	var sumSeconds float64
+	for _, p := range st.PerStream {
+		if !p.Verified || p.Bytes != clipSize || p.Error != "" {
+			t.Fatalf("stream %+v", p)
+		}
+		sumSeconds += p.Seconds
+	}
+	if st.WallSeconds >= sumSeconds*0.75 {
+		t.Fatalf("expected streams to overlap concurrently: wall=%.3fs sum=%.3fs", st.WallSeconds, sumSeconds)
+	}
+	if r.Engine == nil || r.Engine.Fetches < 3*(clipSize/partSize) {
+		t.Fatalf("engine %+v", r.Engine)
+	}
+	if r.Engine.CacheHits == 0 {
+		t.Fatalf("expected playback read-ahead to populate disk segment cache (CacheHits > 0), got engine %+v", r.Engine)
+	}
+}

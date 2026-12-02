@@ -191,11 +191,15 @@ func (i *instance) discSessionFormatHint(ctx context.Context, viewer *frontend.V
 		}
 	}
 	// A disc session can only be created while at least one engine is exposed.
-	// Prefer the first advertised engine when a cold offer has not yet produced
-	// cached layout facts, keeping the preparing revision contract valid.
+	// Without cached layout facts, guess the most common advertised engine
+	// (standard Blu-ray, then DVD, then BD-J) rather than the alphabetically
+	// first one; the bound engine replaces the guess in a later revision.
 	if i.discs != nil {
-		if formats := i.discs.Feature().Formats; len(formats) != 0 {
-			return formats[0]
+		formats := i.discs.Feature().Formats
+		for _, want := range []frontend.DiscFormat{frontend.DiscHDMV, frontend.DiscDVD, frontend.DiscBDJ} {
+			if slices.Contains(formats, want) {
+				return want
+			}
 		}
 	}
 	return frontend.DiscHDMV

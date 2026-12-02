@@ -65,8 +65,10 @@ func TestListFilesWithSkipProbeStillProbesObfuscatedNames(t *testing.T) {
 	if st.ProbeSkipped {
 		t.Fatalf("stats = %+v, probe must run for obfuscated names", st)
 	}
-	if st.ProbeDuration <= 0 {
-		t.Fatalf("stats = %+v, want the probe time reported", st)
+	// Probe time can round to zero on coarse clocks (Windows); the exact
+	// size below proves the probe ran.
+	if st.ProbeDuration < 0 {
+		t.Fatalf("stats = %+v, want a non-negative probe time", st)
 	}
 	if files[0].Path != "01 - Hidden.flac" || files[0].SizeApproximate || files[0].Size != int64(len(track)) {
 		t.Fatalf("obfuscated file = %+v, want identified with exact size", files[0])

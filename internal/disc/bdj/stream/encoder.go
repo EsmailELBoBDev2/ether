@@ -550,13 +550,19 @@ func buildFFmpegArgs(cfg encoderConfig, accel string, canvasW, canvasH int, v vi
 		// (repeating the first frame across any lead the clip's audio has), so
 		// the fragmented MP4 muxer has no start gap to fold into the first
 		// sample and the first part after a switch stays within PART-TARGET.
-		bgChain := fmt.Sprintf("[0:v]fps=%d:start_time=0,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=yuv420p[bg]",
+		//
+		// Both overlay inputs need square pixels. Scaling the 1920x1080 canvas
+		// to a size that is not exactly 16:9 (1366x768 for an iPad) gives it a
+		// 2048:2049 sample aspect, and the overlay filter then emits a 1367
+		// pixel wide frame that libx264 refuses; the run failed and fell back
+		// to overlay-only output, which is solid black.
+		bgChain := fmt.Sprintf("[0:v]fps=%d:start_time=0,scale=%d:%d:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[bg]",
 			cfg.FPS, cfg.OutWidth, cfg.OutHeight, cfg.OutWidth, cfg.OutHeight)
 		var filterGraph string
 		if canvasW == cfg.OutWidth && canvasH == cfg.OutHeight {
-			filterGraph = bgChain + ";[bg][1:v]overlay=0:0:eof_action=repeat:shortest=0,format=yuv420p[v]"
+			filterGraph = bgChain + ";[1:v]setsar=1[ov];[bg][ov]overlay=0:0:eof_action=repeat:shortest=0,format=yuv420p[v]"
 		} else {
-			filterGraph = fmt.Sprintf("%s;[1:v]scale=%d:%d:flags=fast_bilinear,format=rgba[ov];[bg][ov]overlay=0:0:eof_action=repeat:shortest=0,format=yuv420p[v]",
+			filterGraph = fmt.Sprintf("%s;[1:v]scale=%d:%d:flags=fast_bilinear,setsar=1,format=rgba[ov];[bg][ov]overlay=0:0:eof_action=repeat:shortest=0,format=yuv420p[v]",
 				bgChain, cfg.OutWidth, cfg.OutHeight)
 		}
 		args = append(args,
@@ -576,7 +582,7 @@ func buildFFmpegArgs(cfg encoderConfig, accel string, canvasW, canvasH int, v vi
 		if canvasW == cfg.OutWidth && canvasH == cfg.OutHeight {
 			vf = "format=yuv420p"
 		} else {
-			vf = fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=yuv420p", cfg.OutWidth, cfg.OutHeight)
+			vf = fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,setsar=1,format=yuv420p", cfg.OutWidth, cfg.OutHeight)
 		}
 		args = append(args,
 			"-vf", vf,

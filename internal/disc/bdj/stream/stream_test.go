@@ -138,6 +138,10 @@ func TestNegotiateStreamSize(t *testing.T) {
 		{disc.Viewport{Width: 1280, Height: 720}, 1280, 720},
 		{disc.Viewport{Width: 800, Height: 600}, 800, 450},
 		{disc.Viewport{Width: 200, Height: 100}, 320, 180},
+		{disc.Viewport{Width: 1366, Height: 1024}, 1366, 768}, // iPad landscape
+		{disc.Viewport{Width: 1024, Height: 1366}, 1024, 576}, // iPad portrait
+		{disc.Viewport{Width: 844, Height: 390}, 692, 390},    // phone landscape
+		{disc.Viewport{Width: 390, Height: 844}, 390, 218},    // phone portrait
 	}
 	for _, tc := range cases {
 		w, h := negotiateStreamSize(tc.vp)

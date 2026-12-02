@@ -36,8 +36,10 @@ func TestListFilesWithSkipProbeReadableNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.ProbeDuration <= 0 {
-		t.Fatalf("full listing stats = %+v, want the probe time reported", st)
+	// Probe time can round to zero on coarse clocks (Windows); the article
+	// fetch check below proves the probe ran.
+	if st.ProbeDuration < 0 {
+		t.Fatalf("full listing stats = %+v, want a non-negative probe time", st)
 	}
 	if st.ProbeSkipped || files[0].SizeApproximate || files[0].Size != int64(len(track)) {
 		t.Fatalf("full listing after skip = %+v stats %+v, want exact %d", files[0], st, len(track))

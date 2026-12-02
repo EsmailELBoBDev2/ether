@@ -819,23 +819,6 @@ func (b *Broker) markDiscTitleBDJ(viewer int64, item core.RatingKey, release str
 	b.discTitles[key] = entry
 }
 
-func (b *Broker) knownBDJReleases(viewer int64, item core.RatingKey) []string {
-	now := b.deps.Now()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	var releases []string
-	for key, until := range b.discBDJ {
-		if !until.After(now) {
-			delete(b.discBDJ, key)
-			continue
-		}
-		if key.viewer == viewer && key.item == item {
-			releases = append(releases, key.release)
-		}
-	}
-	return releases
-}
-
 // CachedDisc is a projection of resolved playback facts and performs no I/O.
 func (b *Broker) CachedDisc(viewer int64, item frontend.RatingKey) (string, disc.DiscFormat) {
 	b.mu.Lock()

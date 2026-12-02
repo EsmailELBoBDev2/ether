@@ -796,11 +796,15 @@ func (s *State) updateTx(ctx context.Context, userID int64, keys []core.RatingKe
 		if err != nil {
 			return nil, err
 		}
+		loaded := cur
 		logHistory, completed, evs := fn(&cur, now)
 		if cur.skipSave {
 			continue
 		}
 		if err := saveTx(ctx, tx, userID, cur); err != nil {
+			return nil, err
+		}
+		if err := s.reviseListingTx(ctx, tx, userID, loaded, cur); err != nil {
 			return nil, err
 		}
 		if events == nil {

@@ -294,10 +294,14 @@ func ViewerRestricted(policy AccessPolicy, u *core.User) bool {
 // Watching, watched badges, ratings), playlists, watchlist, favorites and
 // "not interested" exclusions. Policy is the shared viewer-policy epoch:
 // it also moves on catalogue and guide changes, so only restricted viewers
-// treat it as a hard input.
+// treat it as a hard input. Listing is Viewer without playhead-only watch
+// writes: it moves whenever Viewer moves for any other reason, so equal
+// Listings with different Viewers mean only resume positions changed.
+// Empty means the source does not separate the two.
 type HomeRevision struct {
-	Viewer string
-	Policy int64
+	Viewer  string
+	Listing string
+	Policy  int64
 }
 
 // ApplyMetadataDisplay applies a cached Plex metadata overlay's display

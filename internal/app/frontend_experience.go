@@ -795,6 +795,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			revision, err := experience.ReadHomeRevision(ctx, db, u)
 			if pending != 0 {
 				revision.Viewer += "." + strconv.FormatUint(pending, 36)
+				revision.Listing += "." + strconv.FormatUint(pending, 36)
 			}
 			return revision, err
 		}

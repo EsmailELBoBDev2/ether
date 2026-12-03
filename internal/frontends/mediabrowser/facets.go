@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -266,7 +265,7 @@ func (i *instance) facetByName(kind, typeName string) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
-		facet, err := i.host.Experience.ResolveFacet(r.Context(), v, device(r), "", kind, core.FacetID(kind, name))
+		facet, err := i.host.Experience.ResolveFacet(r.Context(), v, device(r), "", kind, frontend.FacetID(kind, name))
 		if err != nil || facet.Title == "" {
 			http.NotFound(w, r)
 			return

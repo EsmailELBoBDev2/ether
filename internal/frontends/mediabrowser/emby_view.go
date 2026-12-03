@@ -62,7 +62,9 @@ func embySubviews(collectionType string) []string {
 // audiobooks are AudioBook items, so inside an audiobooks library that type
 // means the audiobooks themselves.
 func (i *instance) embyAudiobookAlbums(r *http.Request, v *frontend.Viewer, viewNum int64, q frontend.ItemQuery) frontend.ItemQuery {
-	if i.protocol != "emby" || len(q.UnservedTypes) == 0 || i.host.Experience == nil {
+	// Only Emby Web opens an audiobooks library in its music view; the
+	// native apps ask for AudioBook and keep MusicAlbum meaning albums.
+	if i.protocol != "emby" || !embyWebClient(r) || len(q.UnservedTypes) == 0 || i.host.Experience == nil {
 		return q
 	}
 	asked := false

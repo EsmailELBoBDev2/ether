@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
@@ -21,6 +22,27 @@ import (
 // device fields in the query string.
 func embyWebHost(t *testing.T) (call func(method, path string, body []byte) *httptest.ResponseRecorder, uid string) {
 	t.Helper()
+	call, uid, _ = embyWebHostCounting(t)
+	return call, uid
+}
+
+// facetCalls counts how a genre or studio was looked up: listing every value
+// (Facets) or resolving the one id (ResolveFacet).
+type facetCalls struct {
+	mu              sync.Mutex
+	lists, resolves int
+}
+
+func (c *facetCalls) counts() (lists, resolves int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lists, c.resolves
+}
+
+func embyWebHostCounting(t *testing.T) (call func(method, path string, body []byte) *httptest.ResponseRecorder, uid string, calls *facetCalls) {
+	t.Helper()
+	calls = &facetCalls{}
+	action, syncopy := core.FacetID("genre", "Action"), core.FacetID("studio", "Syncopy")
 	viewer := &frontend.Viewer{ID: 1, Username: "sam"}
 	var mu sync.Mutex
 	store := map[string]json.RawMessage{}
@@ -34,16 +56,30 @@ func embyWebHost(t *testing.T) (call func(method, path string, body []byte) *htt
 		Experience: frontendtest.Experience{ViewsFunc: func(context.Context, *frontend.Viewer) ([]frontend.View, error) {
 			return []frontend.View{{ID: "1", Name: "Movies", Type: "movie"}, {ID: "2", Name: "TV", Type: "show"}}, nil
 		}, FacetsFunc: func(_ context.Context, _ *frontend.Viewer, _ frontend.Device, _, kind string) ([]frontend.FacetValue, error) {
+			calls.mu.Lock()
+			calls.lists++
+			calls.mu.Unlock()
 			if kind == "genre" {
-				return []frontend.FacetValue{{ID: "genre-action", Title: "Action"}}, nil
+				return []frontend.FacetValue{{ID: action, Title: "Action"}}, nil
 			}
 			if kind == "studio" {
-				return []frontend.FacetValue{{ID: "studio-syncopy", Title: "Syncopy"}}, nil
+				return []frontend.FacetValue{{ID: syncopy, Title: "Syncopy"}}, nil
 			}
 			return nil, nil
+		}, ResolveFacetFunc: func(_ context.Context, _ *frontend.Viewer, _ frontend.Device, _, kind, id string) (frontend.FacetValue, error) {
+			calls.mu.Lock()
+			calls.resolves++
+			calls.mu.Unlock()
+			switch {
+			case kind == "genre" && id == action:
+				return frontend.FacetValue{ID: action, Title: "Action"}, nil
+			case kind == "studio" && id == syncopy:
+				return frontend.FacetValue{ID: syncopy, Title: "Syncopy"}, nil
+			}
+			return frontend.FacetValue{}, core.ErrNotFound
 		}},
 		// Emby numbers genres and studios from one counter.
-		IDs: ids.Codecs{Allocator: &mapAllocator{ids: map[string]int32{"genre:genre-action": 4, "studio:studio-syncopy": 5}}},
+		IDs: ids.Codecs{Allocator: &mapAllocator{ids: map[string]int32{"genre:" + action: 4, "studio:" + syncopy: 5}}},
 		Preferences: frontendtest.Preferences{
 			GetFunc: func(_ context.Context, _ *frontend.Viewer, client, key string) (json.RawMessage, error) {
 				mu.Lock()
@@ -81,7 +117,7 @@ func embyWebHost(t *testing.T) (call func(method, path string, body []byte) *htt
 		inst.Handler().ServeHTTP(w, r)
 		return w
 	}
-	return call, uid
+	return call, uid, calls
 }
 
 func TestEmbyWebHomeSectionsAreNamedRows(t *testing.T) {
@@ -167,9 +203,9 @@ func TestEmbyWebLibraryTabsPrefixesAndGenrePages(t *testing.T) {
 	}
 	for _, tc := range []struct{ path, id, name, typ string }{
 		{"/emby/Users/" + uid + "/Items/4", "4", "Action", "Genre"},
-		{"/emby/Genres/action", "4", "Action", "Genre"},
+		{"/emby/Genres/Action", "4", "Action", "Genre"},
 		{"/emby/Users/" + uid + "/Items/5", "5", "Syncopy", "Studio"},
-		{"/emby/Studios/syncopy", "5", "Syncopy", "Studio"},
+		{"/emby/Studios/Syncopy", "5", "Syncopy", "Studio"},
 	} {
 		w = call(http.MethodGet, tc.path, nil)
 		var g struct{ Id, Name, Type string }
@@ -214,4 +250,34 @@ func (a *mapAllocator) Resolve(_ context.Context, surface, kind string, id int32
 		}
 	}
 	return "", errors.New("unknown")
+}
+
+// A genre or studio page costs the same whatever the size of the vocabulary:
+// each lookup resolves the one id (a genre, then a studio for an item id) and
+// never lists every genre or studio to find it.
+func TestEmbyFacetPagesResolveWithoutListing(t *testing.T) {
+	call, uid, calls := embyWebHostCounting(t)
+	for _, tc := range []struct {
+		path        string
+		code        int
+		maxResolves int
+	}{
+		{"/emby/Users/" + uid + "/Items/4", http.StatusOK, 1},
+		{"/emby/Users/" + uid + "/Items/5", http.StatusOK, 2},
+		{"/emby/Genres/Action", http.StatusOK, 1},
+		{"/emby/Studios/Syncopy", http.StatusOK, 1},
+		{"/emby/Genres/Unknown", http.StatusNotFound, 1},
+	} {
+		lists0, resolves0 := calls.counts()
+		if w := call(http.MethodGet, tc.path, nil); w.Code != tc.code {
+			t.Fatalf("%s: %d %s", tc.path, w.Code, w.Body)
+		}
+		lists, resolves := calls.counts()
+		if lists != lists0 {
+			t.Fatalf("%s listed every facet (%d lists)", tc.path, lists-lists0)
+		}
+		if n := resolves - resolves0; n < 1 || n > tc.maxResolves {
+			t.Fatalf("%s: %d resolves, want 1..%d", tc.path, n, tc.maxResolves)
+		}
+	}
 }

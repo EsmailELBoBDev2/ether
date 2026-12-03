@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -222,7 +223,9 @@ func (i *instance) resolveFilters(r *http.Request, v *frontend.Viewer, q *fronte
 // writeFacetItem answers an item request for a genre, music genre or studio
 // id, as listed by /Genres, /MusicGenres and /Studios. Emby Web opens such an
 // id as an item to title the page listing its titles; without it the genre
-// and studio pages 404. Only the name and type are known about a facet.
+// and studio pages 404. Only the name and type are known about a facet. The
+// id resolves through ResolveFacet (a studio by the vocabulary index, a genre
+// against the cached library-wide values), never by listing every facet.
 func (i *instance) writeFacetItem(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, id string) bool {
 	if i.host.Experience == nil || id == "" || len(id) > 64 {
 		return false
@@ -234,21 +237,19 @@ func (i *instance) writeFacetItem(w http.ResponseWriter, r *http.Request, v *fro
 		if err != nil || facetID == "" {
 			continue
 		}
-		facets, err := i.host.Experience.Facets(r.Context(), v, device(r), "", k.kind)
-		if err != nil {
+		facet, err := i.host.Experience.ResolveFacet(r.Context(), v, device(r), "", k.kind, facetID)
+		if err != nil || facet.Title == "" {
 			continue
 		}
-		for _, facet := range facets {
-			if facet.ID == facetID {
-				jsonReply(w, map[string]any{"Id": id, "Name": facet.Title, "Type": k.typeName, "ServerId": i.info.ID, "IsFolder": true, "UserData": map[string]any{"IsFavorite": false, "Played": false, "PlaybackPositionTicks": 0}})
-				return true
-			}
-		}
+		jsonReply(w, map[string]any{"Id": id, "Name": facet.Title, "Type": k.typeName, "ServerId": i.info.ID, "IsFolder": true, "UserData": map[string]any{"IsFavorite": false, "Played": false, "PlaybackPositionTicks": 0}})
+		return true
 	}
 	return false
 }
 
-// facetByName answers GET /Genres/{name} and /Studios/{name}.
+// facetByName answers GET /Genres/{name} and /Studios/{name}. The name's
+// facet id is computed and resolved like any other id, so the lookup costs
+// the same whatever the size of the vocabulary.
 func (i *instance) facetByName(kind, typeName string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, _, err := i.viewer(r)
@@ -260,21 +261,21 @@ func (i *instance) facetByName(kind, typeName string) http.HandlerFunc {
 			http.Error(w, "Unavailable", 503)
 			return
 		}
-		name := r.PathValue("name")
-		facets, err := i.host.Experience.Facets(r.Context(), v, device(r), "", kind)
-		if err == nil {
-			for _, facet := range facets {
-				if strings.EqualFold(facet.Title, name) {
-					id := facet.ID
-					if wireID, ok := i.namedFacetWireID(r.Context(), kind, facet.ID); ok {
-						id = fmt.Sprint(wireID)
-					}
-					jsonReply(w, map[string]any{"Id": id, "Name": facet.Title, "Type": typeName, "ServerId": i.info.ID, "IsFolder": true})
-					return
-				}
-			}
+		name := strings.TrimSpace(r.PathValue("name"))
+		if name == "" || len(name) > 256 {
+			http.NotFound(w, r)
+			return
 		}
-		http.NotFound(w, r)
+		facet, err := i.host.Experience.ResolveFacet(r.Context(), v, device(r), "", kind, core.FacetID(kind, name))
+		if err != nil || facet.Title == "" {
+			http.NotFound(w, r)
+			return
+		}
+		id := facet.ID
+		if wireID, ok := i.namedFacetWireID(r.Context(), kind, facet.ID); ok {
+			id = fmt.Sprint(wireID)
+		}
+		jsonReply(w, map[string]any{"Id": id, "Name": facet.Title, "Type": typeName, "ServerId": i.info.ID, "IsFolder": true})
 	}
 }
 

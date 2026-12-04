@@ -81,7 +81,7 @@ func (s *Service) RegisterEtherRow(info core.RowSourceInfo, load func(context.Co
 // Both inserts are idempotent across restarts and safe to retry after a
 // page save fails. IDs are disjoint from ordinary and shipped collections.
 func (s *Service) EnsureEtherRow(ctx context.Context, id, title string, src core.CollectionSource) error {
-	sp := core.CollectionSpec{Name: title, MediaType: MediaMixed, Sources: []core.CollectionSource{src}, Sort: "source", Refresh: RefreshLive, Enabled: true}
+	sp := core.CollectionSpec{Name: title, MediaType: MediaMixed, Sources: []core.CollectionSource{src}, Sort: "source", Refresh: RefreshLive}
 	Normalize(&sp)
 	raw, err := specJSON(sp)
 	if err != nil {
@@ -96,8 +96,8 @@ func (s *Service) EnsureEtherRow(ctx context.Context, id, title string, src core
 	defer func() { _ = tx.Rollback() }()
 	now := s.now().Unix()
 	args := append([]any{key, id, now, now}, specDocumentArgs(raw)...)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO collections_specs(id,slug,builtin,enabled,created_at,updated_at,spec_json,browse_group,browse_rank,browse_type,browse_mode)
-		VALUES(?,?,1,1,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, args...); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO collections_specs(id,slug,builtin,created_at,updated_at,spec_json,browse_group,browse_rank,browse_type,browse_mode)
+		VALUES(?,?,1,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, args...); err != nil {
 		return err
 	}
 	var slug string

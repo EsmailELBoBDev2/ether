@@ -141,7 +141,6 @@ func (s *Service) prepareUpdate(row *specRow, sp *core.CollectionSpec) error {
 		if !ok || next.Kind != src.Kind {
 			return &ValidationError{Fields: map[string]string{"sources": "Keep this collection’s Ether row source"}}
 		}
-		sp.Enabled = true
 	}
 	Normalize(sp)
 	// If the owner swapped away from the synced add-on catalogue source,

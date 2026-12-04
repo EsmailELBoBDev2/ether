@@ -1,7 +1,6 @@
 package releaseparse
 
 import (
-	"path"
 	"slices"
 	"strings"
 
@@ -23,7 +22,14 @@ func TorrentNeedsFileCacheConfirmation(rel core.Release) bool {
 	}
 	videos := 0
 	for _, file := range rel.TorrentFiles {
-		if nzb.IsVideoExt(strings.TrimPrefix(path.Ext(file.Path), ".")) {
+		info := nzb.Classify(file.Path)
+		if info.Sample || info.Extra {
+			continue
+		}
+		if info.Kind == nzb.KindISO {
+			return true
+		}
+		if info.Kind == nzb.KindVideo {
 			videos++
 			if videos > 1 {
 				return true

@@ -22,7 +22,7 @@ func TestVersionCacheLabelKeepsOrdinaryHashHits(t *testing.T) {
 	if got, _ := svc.classifyVariantAvailability(t.Context(), key, rel, false, true); got != core.VersionCached {
 		t.Fatalf("ordinary hash hit = %s, want cached", got)
 	}
-	rel.TorrentFiles = []core.ReleaseFile{{Path: "Matrix.mkv"}, {Path: "Matrix.srt"}}
+	rel.TorrentFiles = []core.ReleaseFile{{Path: "Matrix.mkv"}, {Path: "Matrix.srt"}, {Path: "Sample/clip.mkv"}}
 	if got, _ := svc.classifyVariantAvailability(t.Context(), key, rel, false, true); got != core.VersionCached {
 		t.Fatalf("video with a subtitle sidecar = %s, want cached", got)
 	}

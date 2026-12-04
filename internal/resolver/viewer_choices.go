@@ -606,7 +606,12 @@ func (s *Service) SetLocalCacheLookup(fn func(releaseID string) bool) {
 
 // VersionSourceUnavailable checks only recorded failures and rejections.
 func (s *Service) VersionSourceUnavailable(titleKey core.RatingKey, rel core.Release) bool {
-	return rel.ID != "" && (s.isBadRelease(rel) || s.recentlyFailedRelease(rel) || (titleKey.Valid() && s.rejectedFor(titleKey, rel)))
+	return rel.ID != "" && (s.isBadRelease(rel) || s.recentlyFailedRelease(rel) ||
+		(titleKey.Valid() && (s.rejectedFor(titleKey, rel) || s.recentlyFailedHealth(versionSourceKey(titleKey, rel.ID)))))
+}
+
+func versionSourceKey(titleKey core.RatingKey, releaseID string) string {
+	return fmt.Sprintf("version:%d:%s", titleKey, releaseID)
 }
 
 func (s *Service) classifyVariantAvailability(ctx context.Context, titleKey core.RatingKey, rel core.Release, placeholder, searchWarm bool) (core.VersionAvailability, string) {
@@ -619,13 +624,22 @@ func (s *Service) classifyVariantAvailability(ctx context.Context, titleKey core
 	if s.VersionSourceUnavailable(titleKey, rel) {
 		return core.VersionUnavailable, "Release is unavailable"
 	}
+	confirmFile := releaseparse.TorrentNeedsFileCacheConfirmation(rel)
+	if confirmFile {
+		s.route.mu.Lock()
+		signals, ok := s.route.signals.(interface{ KnownCachedRelease(core.Release) bool })
+		s.route.mu.Unlock()
+		if !ok || !signals.KnownCachedRelease(rel) {
+			return core.VersionFetch, "May need to fetch before playback"
+		}
+	}
 	s.cfgMu.RLock()
 	hasLocal := s.localCacheHas
 	s.cfgMu.RUnlock()
 	if hasLocal != nil && hasLocal(rel.ID) {
 		return core.VersionInstant, ""
 	}
-	if s.knownCached(rel) || s.recentlyVerified(ctx, rel.ID) {
+	if confirmFile || s.knownCached(rel) || s.recentlyVerified(ctx, rel.ID) {
 		return core.VersionCached, ""
 	}
 	if rel.Protocol == core.ProtocolTorrent {

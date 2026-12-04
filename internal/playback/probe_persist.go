@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -384,7 +385,8 @@ func (m *Manager) WithCachedVariantInfo(ctx context.Context, user *core.User, ti
 				out[i].Release.Size = out[i].Info.Size
 			}
 		}
-		if out[i].Availability != core.VersionUnavailable {
+		unconfirmedPack := out[i].Availability == core.VersionFetch && releaseparse.TorrentNeedsFileCacheConfirmation(out[i].Release)
+		if out[i].Availability != core.VersionUnavailable && !unconfirmedPack {
 			relID := out[i].Release.ID
 			var uid int64
 			if user != nil {

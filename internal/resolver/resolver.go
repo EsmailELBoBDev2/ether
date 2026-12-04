@@ -1121,6 +1121,9 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	// cache-hint ask also leaves out those of the primary search.
 	ctx, _ = core.WithPrivateHashes(ctx)
 	t := req.Title
+	if req.Client.Protocol == "vela" && req.PreferredOnly && !core.SpeculativeIndexerWork(ctx) {
+		ctx = context.WithValue(ctx, exactVersionCheckKey{}, t.Key)
+	}
 	hasExclude := len(req.Exclude) > 0 || len(req.ExcludeReleases) > 0
 	if !hasExclude {
 		// This resolve may answer without ranking the whole pool (a feed or

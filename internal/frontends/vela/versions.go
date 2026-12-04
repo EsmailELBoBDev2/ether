@@ -542,12 +542,16 @@ func (s *versionHealthRow) refresh(health frontend.VersionSourceHealth, item fro
 }
 
 func (i *instance) refreshVersionHealth(s *playSession) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i.refreshVersionHealthLocked(s)
+}
+
+func (i *instance) refreshVersionHealthLocked(s *playSession) {
 	health, ok := i.host.Editions.(frontend.VersionSourceHealth)
 	if !ok {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if !s.ended.IsZero() {
 		return
 	}

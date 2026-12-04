@@ -1312,13 +1312,14 @@ func (s *Service) storedPayload(ctx context.Context, key string) (Payload, bool)
 
 func (s *Service) savePayload(ctx context.Context, p Payload) {
 	s.rememberCDNEdge(ctx, p)
-	s.rememberPayloadMeta(p)
+	now := s.now()
+	s.rememberPayloadMeta(p, now)
 	if s.db == nil || p.Key == "" {
 		return
 	}
 	_, err := s.db.ExecContext(context.WithoutCancel(ctx), `INSERT INTO debrid_payloads (release_key, payload, updated_at) VALUES (?, ?, ?)
 ON CONFLICT (release_key) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
-		p.Key, string(p.Encode()), s.now().Unix())
+		p.Key, string(p.Encode()), now.Unix())
 	if err != nil {
 		s.log.Debug("debrid: save payload", "err", err)
 	}
@@ -1357,7 +1358,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	base := Payload{Key: key, ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, Private: rel.Private, Target: rel.Target, Release: rel.Name}
 	choose := func(files []File) (File, error) {
 		s.recordTorrentFiles(ctx, rel, files)
-		return ChooseFile(files, rel.Target)
+		return chooseReleaseFile(files, rel)
 	}
 	if b, err, ok := s.followQueued(ctx, rel, entries, base, choose); ok {
 		return b, err
@@ -2036,7 +2037,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 	base := Payload{Key: payloadKey(rel), ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, Target: rel.Target, Release: rel.Name}
 	choose := func(files []File) (File, error) {
 		s.recordTorrentFiles(ctx, rel, files)
-		return ChooseFile(files, rel.Target)
+		return chooseReleaseFile(files, rel)
 	}
 	var errs []error
 	addDeferred := false

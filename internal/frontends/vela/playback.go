@@ -1106,6 +1106,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
+			i.refreshVersionHealthLocked(s)
 			switch {
 			case errors.Is(err, frontend.ErrPreparing), errors.Is(err, frontend.ErrPrepareSlow):
 				versionPreparing(w, err, requestDevice(r).Language)

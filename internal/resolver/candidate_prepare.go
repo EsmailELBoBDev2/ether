@@ -14,6 +14,7 @@ import (
 )
 
 type observationTitleKey struct{}
+type exactVersionCheckKey struct{}
 type speculativeChecksKey struct{}
 type healthAttemptsKey struct{}
 type singleGroupHedgeKey struct{}
@@ -295,6 +296,10 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) validation 
 	at := time.Now()
 	v.nzb, v.err = s.fetchPlaybackCandidate(ctx, rel)
 	v.fetchDuration = time.Since(at)
+	if titleKey, ok := ctx.Value(exactVersionCheckKey{}).(core.RatingKey); ok && rel.Protocol == core.ProtocolTorrent && ctx.Err() == nil &&
+		(errors.Is(v.err, core.ErrWrongContent) || (errors.Is(v.err, core.ErrNotCached) && !errors.Is(v.err, core.ErrDownloadLimit))) {
+		s.noteFailedHealth(versionSourceKey(titleKey, rel.ID))
+	}
 	if v.err == nil {
 		if len(v.nzb) > 0 {
 			rel.SourceHash = fmt.Sprintf("%x", sha256.Sum256(v.nzb))

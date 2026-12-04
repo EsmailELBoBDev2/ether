@@ -128,14 +128,15 @@ func (b *Broker) addVelaQualityRungs(ctx context.Context, request *core.HLSReque
 
 // Media3's cold bandwidth estimate can select an SD encode even when the
 // copy leads the master. Keep the source video for uncapped local Android
-// TV playback, with separate fixed paths for step-down and manual quality.
+// TV playback (Android, Google and Fire TV all use Media3), with separate
+// fixed paths for step-down and manual quality.
 func prefersVelaLocalCopy(s *brokerSession, d core.Decision, maxKbps int) bool {
 	if s.public.Protocol != "vela" || s.live || s.caps.Remote || maxKbps > 0 || !d.VideoCopy {
 		return false
 	}
 	for _, platform := range []string{s.caps.Platform, s.public.Device.Platform} {
 		switch strings.ToLower(strings.TrimSpace(platform)) {
-		case "androidtv", "android-tv", "android tv":
+		case "androidtv", "android-tv", "android tv", "googletv", "google-tv", "google tv", "firetv", "fire-tv", "fire tv":
 			return true
 		}
 	}

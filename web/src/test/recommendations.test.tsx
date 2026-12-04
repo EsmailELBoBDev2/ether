@@ -40,7 +40,7 @@ describe("Recommendations designer", () => {
     expect(body.device).toBe("tv");
     // In rotation closes the page; this page still lets Ether add its own rows.
     expect(screen.getByRole("heading", { name: "In rotation" })).toBeInTheDocument();
-    expect(screen.getByText("Ether still adds rows of its own to this page")).toBeInTheDocument();
+    expect(screen.getByText("Viewers also see rows Ether picks for them")).toBeInTheDocument();
     expect(screen.queryByText("Ether's personal rows")).toBeNull();
     // No row list outside the page.
     expect(screen.queryByRole("tab", { name: "Overrides" })).toBeNull();
@@ -232,7 +232,7 @@ describe("Recommendations designer", () => {
       expect(page.picks).toBe(false);
       expect(page.rows.some((r) => r.placement.mode === "hide")).toBe(false);
     }, WAIT);
-    expect(screen.queryByText("Ether still adds rows of its own to this page")).toBeNull();
+    expect(screen.queryByText("Viewers also see rows Ether picks for them")).toBeNull();
   });
 
   it("switches a page over with the default rows it doesn't have yet", async () => {

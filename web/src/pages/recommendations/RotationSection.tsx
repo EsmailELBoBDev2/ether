@@ -59,11 +59,11 @@ export function RotationSection({
             <Sparkles size={15} className="mt-0.5 text-primary" />
             <div className="flex-1 space-y-1">
               <div className="font-medium text-fg">
-                {t("Ether still adds rows of its own to this page")}
+                {t("Viewers also see rows Ether picks for them")}
               </div>
               <p className="text-xs text-fg-muted">
                 {t(
-                  "Those rows aren't listed anywhere. Switch over so every row is on the page: showing, or waiting here.",
+                  "Those rows aren't in this list, so you can't edit them here. Keep only your rows, or add the default rows to this page so you can edit them.",
                 )}
               </p>
             </div>

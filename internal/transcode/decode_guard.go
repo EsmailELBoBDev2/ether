@@ -30,16 +30,17 @@ func (m *Manager) guardDecode(spec *runSpec, release string) {
 	if v == nil || (NormalizeCodec(v.Codec) != "hevc" && v.Codec != "h264") {
 		return
 	}
-	// FFmpeg's skip_frame=nokey discards inter frames for the entire run.
-	// Timestamp-based TS seeks can land inside a GOP even if we have sampled
-	// keyframe times. For other inputs, require an index we can rely on.
+	// A VAAPI restart inside a transport-stream GOP hands VCN frames with
+	// missing references, which hung an AMD APU. FFmpeg's skip_frame=nokey
+	// would discard inter frames for the whole run, so decode these restarts
+	// in software. Indexed containers and other accelerators rely on the
+	// corruption and stall watchdog instead, so resumes keep hardware decode.
+	if spec.Accel.Name != AccelVAAPI {
+		return
+	}
 	switch NormalizeContainer(strings.ToLower(spec.Info.Container)) {
 	case "mpegts", "m2ts", "ts", "mpeg", "hevc", "h264", "hls":
 		spec.SoftwareDecode = true
-	case "mp4":
-		// MP4 carries sample offsets and sync-sample information.
-	default:
-		spec.SoftwareDecode = spec.SoftwareDecode || len(spec.Info.Keyframes) == 0
 	}
 }
 

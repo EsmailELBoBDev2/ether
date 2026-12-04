@@ -1,4 +1,4 @@
-import { Badge, Button, Input, Switch, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Input, Select, Switch, toast } from "@braedonsaunders/appkit-ui";
 import { Plus } from "lucide-react";
 import { useId, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -25,9 +25,28 @@ interface Connection {
   name: string;
   url: string;
   apiKey: string;
+  mode?: "readonly" | "full";
+  webhookBaseUrl?: string;
+  arrPath?: string;
+  etherPath?: string;
+  arrMountPath?: string;
+  etherMountPath?: string;
+  realFiles?: {
+    reachable: number;
+    unreachable: number;
+    examplePath?: string;
+    symlinkTarget?: boolean;
+  };
+  rootFolder?: string;
+  qualityProfileId?: number;
+  tagIds?: number[];
+  monitor?: string;
+  seasonFolder?: boolean;
+  live?: boolean;
+  lastEvent?: number;
+  liveError?: string;
   readOnly?: boolean;
   disabled?: boolean;
-  mode?: "readonly" | "full";
   handleDownloads?: boolean;
   downloadClient?: Partial<DownloadClientSettings>;
   downloadStatus?: {
@@ -42,11 +61,36 @@ interface Connection {
   managedBy?: string;
 }
 
+type ArrDraft = Omit<
+  Connection,
+  | "live"
+  | "lastEvent"
+  | "liveError"
+  | "realFiles"
+  | "readOnly"
+  | "downloadStatus"
+  | "downloadClient"
+  | "managedBy"
+  | "defaultCompletedFolder"
+> & { downloadClient: DownloadClientSettings };
+
 const endpoint = "/arr-integrations";
 const brands = { radarr: "Radarr", sonarr: "Sonarr" } as const;
 
 export function useArrIntegrations() {
   const connections = useAsync((signal) => apiFetch<Connection[]>(endpoint, { signal }), []);
+  useInterval(
+    () => void connections.reload(),
+    connections.data?.some(
+      (row) =>
+        row.mode === "full" ||
+        row.arrPath ||
+        row.downloadStatus?.registered ||
+        row.downloadStatus?.lastError,
+    )
+      ? 30000
+      : null,
+  );
   return {
     connections,
     enabled: {
@@ -69,14 +113,6 @@ export function ArrIntegrations({
   const isLocked = (kind: ArrKind) => rowsOf(kind).some((row) => row.readOnly);
   const selected =
     tab === "overview" ? undefined : rowsOf(tab).find((row) => row.id === query.get("arr"));
-  useInterval(
-    () => void connections.reload(),
-    selected?.mode === "full" ||
-      selected?.downloadStatus?.registered ||
-      selected?.downloadStatus?.lastError
-      ? 15000
-      : null,
-  );
   const select = (id?: string) => {
     const next = new URLSearchParams(query);
     if (id) next.set("arr", id);
@@ -177,6 +213,35 @@ export function ArrIntegrations({
             <div className="min-w-0">
               <p className="font-medium [overflow-wrap:anywhere]">{row.name}</p>
               <p className="text-sm text-fg-muted [overflow-wrap:anywhere]">{row.url}</p>
+              {row.mode === "full" && !row.disabled ? (
+                <p className="text-sm text-fg-muted">
+                  {row.liveError || (row.live ? t("Live updates: on") : t("Live updates: off"))}
+                  {row.lastEvent
+                    ? ` · ${t("Last event {time}", { time: new Date(row.lastEvent * 1000).toLocaleString() })}`
+                    : ""}
+                </p>
+              ) : null}
+              {row.arrPath ? (
+                <p className="text-sm text-fg-muted [overflow-wrap:anywhere]">
+                  {row.realFiles
+                    ? t("Real files: {reachable} reachable / {unreachable} not reachable", {
+                        reachable: row.realFiles.reachable,
+                        unreachable: row.realFiles.unreachable,
+                      })
+                    : t("Real files: no files checked yet")}
+                  {row.realFiles?.examplePath ? (
+                    <>
+                      {" "}
+                      ·{" "}
+                      {row.realFiles.symlinkTarget
+                        ? t("Symlink target {path} is unreachable", {
+                            path: row.realFiles.examplePath,
+                          })
+                        : t("Could not open {path}", { path: row.realFiles.examplePath })}
+                    </>
+                  ) : null}
+                </p>
+              ) : null}
             </div>
             <Button
               size="sm"
@@ -214,7 +279,7 @@ function ArrConnectionEditor({
   onClose: () => void;
   onChanged: () => Promise<void>;
 }) {
-  const [draft, setDraft] = useState(() => ({
+  const [draft, setDraft] = useState<ArrDraft>(() => ({
     id: connection?.id ?? "",
     kind,
     name: connection?.name ?? brands[kind],
@@ -227,6 +292,16 @@ function ArrConnectionEditor({
       completedPath: connection?.downloadClient?.completedPath ?? "",
       remotePath: connection?.downloadClient?.remotePath ?? "",
     },
+    webhookBaseUrl: connection?.webhookBaseUrl,
+    arrPath: connection?.arrPath,
+    etherPath: connection?.etherPath,
+    arrMountPath: connection?.arrMountPath,
+    etherMountPath: connection?.etherMountPath,
+    rootFolder: connection?.rootFolder,
+    qualityProfileId: connection?.qualityProfileId,
+    tagIds: connection?.tagIds,
+    monitor: connection?.monitor,
+    seasonFolder: connection?.seasonFolder,
   }));
   const [test, setTest] = useState<TestState>({ status: "idle" });
   const [busy, setBusy] = useState(false);
@@ -236,6 +311,7 @@ function ArrConnectionEditor({
   const brand = brands[kind];
   const ready = Boolean(draft.name.trim() && draft.url.trim() && draft.apiKey.trim());
   const locked = busy || test.status === "running";
+  const update = (fields: Partial<ArrDraft>) => setDraft((prev) => ({ ...prev, ...fields }));
   const edit = (field: "name" | "url" | "apiKey", value: string) => {
     setDraft((prev) => ({ ...prev, [field]: value }));
     setTest({ status: "idle" });
@@ -302,41 +378,56 @@ function ArrConnectionEditor({
     />
   );
   const fields = (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {connection?.readOnly ? (
         <Badge variant="secondary">{t("From the server configuration")}</Badge>
       ) : null}
-      <Field label={t("Name")} htmlFor={`${fieldId}-name`}>
-        <Input
-          id={`${fieldId}-name`}
-          value={draft.name}
+      <Field label={t("Connection mode")} htmlFor={`${fieldId}-mode`}>
+        <ArrPicker
+          id={`${fieldId}-mode`}
+          value={draft.mode ?? "readonly"}
+          options={[
+            { value: "readonly", label: t("Read only") },
+            { value: "full", label: t("Full integration") },
+          ]}
           disabled={connection?.readOnly || locked}
-          onChange={(e) => edit("name", e.target.value)}
+          onChange={(mode) => update({ mode: mode === "full" ? "full" : "readonly" })}
         />
       </Field>
-      <Field label={t("Server URL")} htmlFor={`${fieldId}-url`}>
-        <Input
-          id={`${fieldId}-url`}
-          type="url"
-          value={draft.url}
-          disabled={connection?.readOnly || locked}
-          onChange={(e) => edit("url", e.target.value)}
-        />
-      </Field>
-      <Field label={t("API key")} htmlFor={`${fieldId}-key`}>
-        <Input
-          id={`${fieldId}-key`}
-          type="password"
-          autoComplete="new-password"
-          value={draft.apiKey}
-          disabled={connection?.readOnly || locked}
-          onChange={(e) => edit("apiKey", e.target.value)}
-        />
-      </Field>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label={t("Name")} htmlFor={`${fieldId}-name`}>
+          <Input
+            id={`${fieldId}-name`}
+            value={draft.name}
+            disabled={connection?.readOnly || locked}
+            onChange={(e) => edit("name", e.target.value)}
+          />
+        </Field>
+        <Field label={t("Server URL")} htmlFor={`${fieldId}-url`}>
+          <Input
+            id={`${fieldId}-url`}
+            type="url"
+            value={draft.url}
+            disabled={connection?.readOnly || locked}
+            onChange={(e) => edit("url", e.target.value)}
+          />
+        </Field>
+        <Field label={t("API key")} htmlFor={`${fieldId}-key`}>
+          <Input
+            id={`${fieldId}-key`}
+            type="password"
+            autoComplete="new-password"
+            value={draft.apiKey}
+            disabled={connection?.readOnly || locked}
+            onChange={(e) => edit("apiKey", e.target.value)}
+          />
+        </Field>
+      </div>
       {draft.mode === "full" ? (
         <DownloadClientFields
           id={fieldId}
-          enabled={draft.handleDownloads}
+          kind={kind}
+          enabled={draft.handleDownloads ?? true}
           settings={draft.downloadClient}
           connection={connection}
           disabled={locked || Boolean(connection?.readOnly)}
@@ -355,6 +446,12 @@ function ArrConnectionEditor({
         state={test}
         disabled={!ready || busy || removing}
         onTest={() => void runTest()}
+      />
+      <ArrSyncSettings
+        draft={draft}
+        update={update}
+        disabled={locked || !!connection?.readOnly}
+        ready={ready}
       />
       {error ? <MutationError error={error} /> : null}
       {connection && !connection.readOnly ? (
@@ -405,8 +502,255 @@ function ArrConnectionEditor({
   );
 }
 
+interface ArrOption {
+  id: number;
+  name?: string;
+  path?: string;
+  label?: string;
+}
+
+function ArrSyncSettings({
+  draft,
+  update,
+  disabled,
+  ready,
+}: {
+  draft: ArrDraft;
+  update: (fields: Partial<ArrDraft>) => void;
+  disabled: boolean;
+  ready: boolean;
+}) {
+  const fieldId = useId();
+  const [options, setOptions] = useState<{
+    roots: ArrOption[];
+    profiles: ArrOption[];
+    tags: ArrOption[];
+  }>();
+  const [optionsError, setOptionsError] = useState<unknown>();
+  const [loading, setLoading] = useState(false);
+  const optionKey = JSON.stringify([draft.url, draft.apiKey]);
+  const [loadedKey, setLoadedKey] = useState("");
+  const loaded = optionKey === loadedKey ? options : undefined;
+  async function load() {
+    setLoading(true);
+    setOptionsError(undefined);
+    try {
+      const data = await apiFetch<NonNullable<typeof options>>(`${endpoint}/options`, {
+        method: "POST",
+        body: JSON.stringify(draft),
+      });
+      setOptions(data);
+      setLoadedKey(optionKey);
+    } catch (error) {
+      setOptionsError(error);
+    } finally {
+      setLoading(false);
+    }
+  }
+  const monitors = [
+    { value: "all", label: t("All episodes") },
+    { value: "future", label: t("Future episodes") },
+    { value: "missing", label: t("Missing episodes") },
+    { value: "existing", label: t("Existing episodes") },
+    { value: "firstSeason", label: t("First season") },
+    { value: "latestSeason", label: t("Latest season") },
+    { value: "none", label: t("None") },
+  ];
+  return (
+    <>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label={t("Path in {app}", { app: brands[draft.kind] })} htmlFor={`${fieldId}-arr`}>
+          <Input
+            id={`${fieldId}-arr`}
+            value={draft.arrPath ?? ""}
+            disabled={disabled}
+            onChange={(e) => update({ arrPath: e.target.value })}
+          />
+        </Field>
+        <Field label={t("Path in Ether")} htmlFor={`${fieldId}-ether`}>
+          <Input
+            id={`${fieldId}-ether`}
+            value={draft.etherPath ?? ""}
+            disabled={disabled}
+            onChange={(e) => update({ etherPath: e.target.value })}
+          />
+        </Field>
+      </div>
+      {draft.arrPath || draft.etherPath || draft.arrMountPath || draft.etherMountPath ? (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field
+            label={t("Mount path in {app}", { app: brands[draft.kind] })}
+            htmlFor={`${fieldId}-arr-mount`}
+          >
+            <Input
+              id={`${fieldId}-arr-mount`}
+              value={draft.arrMountPath ?? ""}
+              disabled={disabled}
+              onChange={(e) => update({ arrMountPath: e.target.value })}
+              placeholder="/mnt/zurg"
+            />
+          </Field>
+          <Field label={t("Mount path in Ether")} htmlFor={`${fieldId}-ether-mount`}>
+            <Input
+              id={`${fieldId}-ether-mount`}
+              value={draft.etherMountPath ?? ""}
+              disabled={disabled}
+              onChange={(e) => update({ etherMountPath: e.target.value })}
+              placeholder="/mnt/zurg"
+            />
+          </Field>
+        </div>
+      ) : null}
+      {draft.mode === "full" ? (
+        <>
+          <Field label={t("Ether URL for live updates")} htmlFor={`${fieldId}-webhook`}>
+            <Input
+              id={`${fieldId}-webhook`}
+              type="url"
+              value={draft.webhookBaseUrl ?? ""}
+              disabled={disabled}
+              onChange={(e) => update({ webhookBaseUrl: e.target.value })}
+            />
+          </Field>
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-sm font-medium">{t("Defaults for new titles")}</h4>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!ready || loading}
+                onClick={() => void load()}
+              >
+                {loading ? t("Loading…") : t("Load options")}
+              </Button>
+            </div>
+            {optionsError ? <MutationError error={optionsError} /> : null}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label={t("Root folder")} htmlFor={`${fieldId}-root`}>
+                <ArrPicker
+                  id={`${fieldId}-root`}
+                  value={draft.rootFolder ?? ""}
+                  disabled={disabled || !loaded}
+                  options={[
+                    {
+                      value: draft.rootFolder ?? "",
+                      label: draft.rootFolder || t("Choose a folder"),
+                    },
+                    ...(loaded?.roots ?? [])
+                      .filter((option) => option.path && option.path !== draft.rootFolder)
+                      .map((option) => ({ value: option.path!, label: option.path! })),
+                  ]}
+                  onChange={(rootFolder) => update({ rootFolder })}
+                />
+              </Field>
+              <Field label={t("Quality profile")} htmlFor={`${fieldId}-quality`}>
+                <ArrPicker
+                  id={`${fieldId}-quality`}
+                  value={String(draft.qualityProfileId ?? 0)}
+                  disabled={disabled || !loaded}
+                  options={[
+                    { value: "0", label: t("Choose a profile") },
+                    ...(loaded?.profiles ?? []).map((option) => ({
+                      value: String(option.id),
+                      label: option.name ?? String(option.id),
+                    })),
+                    ...(!loaded && draft.qualityProfileId
+                      ? [
+                          {
+                            value: String(draft.qualityProfileId),
+                            label: String(draft.qualityProfileId),
+                          },
+                        ]
+                      : []),
+                  ]}
+                  onChange={(value) => update({ qualityProfileId: Number(value) })}
+                />
+              </Field>
+            </div>
+            {loaded?.tags?.length ? (
+              <fieldset className="flex flex-wrap gap-3" disabled={disabled}>
+                <legend className="mb-1 text-sm font-medium">{t("Tags")}</legend>
+                {loaded.tags
+                  .filter((tag) => tag.label !== "ether")
+                  .map((tag) => (
+                    <label className="flex items-center gap-1.5 text-sm" key={tag.id}>
+                      <input
+                        type="checkbox"
+                        checked={draft.tagIds?.includes(tag.id) ?? false}
+                        onChange={(event) =>
+                          update({
+                            tagIds: event.target.checked
+                              ? [...(draft.tagIds ?? []), tag.id]
+                              : draft.tagIds?.filter((id) => id !== tag.id),
+                          })
+                        }
+                      />
+                      {tag.label}
+                    </label>
+                  ))}
+              </fieldset>
+            ) : null}
+            {draft.kind === "sonarr" ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label={t("Monitor")} htmlFor={`${fieldId}-monitor`}>
+                  <ArrPicker
+                    id={`${fieldId}-monitor`}
+                    value={draft.monitor ?? "all"}
+                    disabled={disabled}
+                    options={monitors}
+                    onChange={(monitor) => update({ monitor })}
+                  />
+                </Field>
+                <label className="flex items-center gap-2 self-end py-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={!!draft.seasonFolder}
+                    disabled={disabled}
+                    onChange={(event) => update({ seasonFolder: event.target.checked })}
+                  />
+                  {t("Use season folders")}
+                </label>
+              </div>
+            ) : null}
+          </div>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function ArrPicker({
+  id,
+  value,
+  disabled,
+  options,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  disabled: boolean;
+  options: { value: string; label: string }[];
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Select
+      id={id}
+      value={value}
+      disabled={disabled}
+      onChange={(event) => onChange(event.currentTarget.value)}
+    >
+      {options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </Select>
+  );
+}
+
 function DownloadClientFields({
   id,
+  kind,
   enabled,
   settings,
   connection,
@@ -415,6 +759,7 @@ function DownloadClientFields({
   onChange,
 }: {
   id: string;
+  kind: ArrKind;
   enabled: boolean;
   settings: DownloadClientSettings;
   connection?: Connection;
@@ -424,7 +769,7 @@ function DownloadClientFields({
 }) {
   const status = connection?.downloadStatus;
   const [changingAddress, setChangingAddress] = useState(false);
-  const brand = brands[connection?.kind ?? "radarr"];
+  const brand = brands[kind];
   const address = settings.etherUrl || status?.etherUrl;
   return (
     <div className="space-y-3 border-t border-border pt-4">

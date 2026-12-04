@@ -195,6 +195,9 @@ type App struct {
 	pluginLiveTVMu sync.Mutex
 	arrMu          sync.Mutex
 	arrDownloads   *arrdownload.Service
+	arrRevision    map[string]uint64 // guarded by arrMu
+	arrEvents      chan queuedArrEvent
+	arrFileChecks  arrFileChecks
 	catalogueWake  chan struct{}
 	prowlarrMu     sync.Mutex
 	apiKeysMu      sync.Mutex

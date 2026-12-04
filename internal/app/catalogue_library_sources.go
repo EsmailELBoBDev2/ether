@@ -90,6 +90,7 @@ func (a *App) runCatalogueSync(ctx context.Context) {
 	defer tick.Stop()
 	a.reconcileArrWebhooks(ctx, true)
 	for ctx.Err() == nil {
+		a.refreshArrDownloadClients(ctx)
 		a.refreshDueCatalogueSources(ctx)
 		select {
 		case <-ctx.Done():

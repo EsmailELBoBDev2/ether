@@ -894,6 +894,7 @@
   },
   "m_0280693fea6e31": "Die letzten Wiedergaben, neueste zuerst.",
   "m_0280eb0fc2ec81": "IPTV-Quellen werden geschützt…",
+  "m_0281eefe9d93a9": "{app} wählt Veröffentlichungen aus und Ether liefert Streamlinks zum Importieren.",
   "m_0282a6f61ccd0d": "Wenn die übliche Suche beim Start der Wiedergabe keine Untertitel in der bevorzugten Sprache findet, wird eine vorhandene Textspur im Hintergrund übersetzt.",
   "m_028403180dba17": "Vorschau für {viewer}",
   "m_02843fe5467d7d": "Heartbeat angenommen",
@@ -970,6 +971,7 @@
   "m_02ba92088423d9": "QR-Code für {address}",
   "m_02bbfd11a6006c": "Actionfilme von 1980 bis 1989, gemischt",
   "m_02bc2102d07acf": "Aktivität · letzte 30 Tage",
+  "m_02bc91de0fef68": "Ordner für abgeschlossene Downloads in Ether",
   "m_02bd92138bd26a": "Zuschauer sehen diesen Film, und Ether hat bereits eine abspielbare Veröffentlichung bestätigt.",
   "m_02bdb75b0665ee": "Abgerufen, während fehlende Artikel repariert wurden.",
   "m_02bddd4029e48e": {
@@ -1101,6 +1103,7 @@
   "m_03178c4681e6da": "Jemand anderes hat diese Seite gespeichert, während Sie sie bearbeitet haben. Ihr Entwurf ist noch hier.",
   "m_0317a9912b4274": "„Beschreib es“-Sammlungen, thematische Startseitenreihen, Suche in natürlicher Sprache und Rückblicke.",
   "m_031897fbdd8293": "Flow-Variablen",
+  "m_031da9b361621a": "Ether-Adresse {address}",
   "m_031e2691482f3d": "Einige Dateien werden noch geschrieben und wurden behalten. Leere in einer Minute erneut.",
   "m_031e5b1c1a2e74": "Nach Titel oder Release filtern…",
   "m_0320d1c6a83c9a": "Zeit (Stunden)",
@@ -2930,6 +2933,7 @@
     "one": "{count} Wiedergabeziel",
     "other": "{count} Wiedergabeziele"
   },
+  "m_084aa02332d9e0": "{app} sieht diesen Ordner als {path}",
   "m_084b4ce87e2a05": "Das Trakt-Konto dieses Zuschauers verknüpfen.",
   "m_084bda3a0aaea9": "Filmabend",
   "m_084c46bd680913": "{missing} von {total} brauchen Programmdaten. Virtuelle Kanäle erstellen ihr eigenes Programm.",
@@ -2971,6 +2975,7 @@
   "m_0867352e4bc55a": "Wiedergabe hat die Quelle gewechselt",
   "m_0867a932dead62": "Größe, Farbe, Hintergrund und Position in Apps, die Untertitel gestalten können.",
   "m_08683fff1d1af4": "Die Wiedergabe hängt {rate} ohne andere klare Ursache. Die Verbindung ist eventuell zu langsam; versuche eine Mbit/s-Grenze in den {limits}.",
+  "m_08688720af0535": "Ether-Adresse für den Download-Client",
   "m_0868b4c1c10cb3": "Jedes Kapitel der John Wick-Actionsaga.",
   "m_0868c97e33d986": {
     "one": "{count} Sammlung in {name}",
@@ -3346,6 +3351,7 @@
   "m_0975da274a71be": "Aus diesen Mediatheken kommen die Titel.",
   "m_097667b6dd6a6b": "Überall abgemeldet",
   "m_0979157965c9ae": "{name} gelöscht",
+  "m_0979bcb3e9493a": "Letzte Übernahme {time}",
   "m_0979dfed1bb260": "Wann geschaut wird",
   "m_097c710bf915cb": {
     "one": "{count} Datei für schnelles Öffnen aufbewahrt",
@@ -3496,6 +3502,7 @@
     "other": "{count} nachfolgende Kanäle verschieben sich ({range})"
   },
   "m_09ea055ef69e07": "Nach Kontoname oder Plex-Benutzername suchen",
+  "m_09eba1b26f0679": "Ordner für abgeschlossene Downloads aus Sicht von {app}",
   "m_09ebdaa87b5ebe": "Gelöschte Sammlung",
   "m_09ec431beb4b1e": "Plex-Vorschau fehlgeschlagen",
   "m_09ecc2fce9c5a4": "Bewertung",
@@ -3671,6 +3678,7 @@
   "m_0a61ef2542c98c": "Regisseure",
   "m_0a6245265a6bcc": "In Ether geändert, aber Trakt konnte nicht aktualisiert werden. Trakt separat aktualisieren.",
   "m_0a626cea89697e": "{name} installiert",
+  "m_0a639a8d6d536d": "Download-Client registriert",
   "m_0a64c5b05d139f": "Protokolle filtern",
   "m_0a65097103ae1b": "Veröffentlicht",
   "m_0a6510a9b0f0b7": "{name} ist für Zuschauer bereit.",
@@ -3723,6 +3731,7 @@
   "m_0a7f1858f2ec46": "Aktionen",
   "m_0a7f411aa84f6e": "Lokale Dateien zuerst abspielen",
   "m_0a7fbf3b03875e": "Wiedergaben, Abschlüsse und Abbrüche erscheinen hier, sobald sie passieren.",
+  "m_0a802446997858": "Ether ermittelt seine Adresse beim Speichern.",
   "m_0a803516d3a252": "Mittwoch",
   "m_0a80ee3837b74b": "Nutze Browser-Mitteilungen oder einen Kanal für ntfy, Gotify, Telegram oder E-Mail.",
   "m_0a815ce0e3baca": "Auswählen",
@@ -8055,6 +8064,7 @@
   "m_16a13941bd360c": "Die Knoten des Clusters konnten nicht aus der Datenbank gelesen werden: {error}",
   "m_16a1c41f5084b6": "Leer beginnen",
   "m_16a2472f848958": "Die Anmeldung ist fehlgeschlagen. Versuchen Sie es erneut.",
+  "m_16a2998749bbe5": "Ether übernimmt Downloads",
   "m_16a33864c33717": {
     "one": "Du bearbeitest nur die Seite von {viewer}. Gegenüber „Alle“: {count} Änderung. Neue Zeilen gelten nur für {viewer}.",
     "other": "Du bearbeitest nur die Seite von {viewer}. Gegenüber „Alle“: {count} Änderungen. Neue Zeilen gelten nur für {viewer}."
@@ -9321,6 +9331,7 @@
   "m_1a11b4c96916aa": "Es wird von diesem Server entfernt, samt Einstellungen und Speicher. Der Entwurf in Studio wird ebenfalls gelöscht.",
   "m_1a13bd3413b35f": "Beitritts-Token",
   "m_1a143a79f9f54f": "In kbit/s. 0 verwendet den Server-Standard.",
+  "m_1a15f0d7056b38": "Gib Ethers Ordner für abgeschlossene Downloads für {app} frei und trage den dort sichtbaren Pfad ein.",
   "m_1a166bcd4dc588": "Beenden",
   "m_1a17cde9dd4908": "Erstelle unter „Apps verbinden“ in deinem Konto ein App-Passwort.",
   "m_1a198b70da70a8": "Über Regel {n}: {name}",
@@ -9350,6 +9361,7 @@
   },
   "m_1a2c8f09ee3357": "Filme aus Spanien und Lateinamerika.",
   "m_1a2ca860075e3b": "Eigene Limits legst du unter Weitere Optionen fest.",
+  "m_1a2d20c6d9aff7": "Download-Client nicht registriert",
   "m_1a2da71299ca67": "Plex-Freigabe öffnen",
   "m_1a2e24d3166d5a": "Wird als {base}-Bibliothek angezeigt",
   "m_1a2e8660066fb4": "Geheimes Token verlangen",

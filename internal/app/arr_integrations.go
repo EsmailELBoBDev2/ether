@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
+	"github.com/braedonsaunders/ether/internal/arrdownload"
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -43,23 +44,42 @@ func (a *App) arrConnection(source string) (config.ArrIntegration, bool) {
 type arrIntegrationDTO struct {
 	config.ArrIntegration
 	arrLiveStatus
-	RealFiles *arrFileStatus `json:"realFiles,omitempty"`
-	ReadOnly  bool           `json:"readOnly,omitempty"`
+	RealFiles              *arrFileStatus     `json:"realFiles,omitempty"`
+	ReadOnly               bool               `json:"readOnly,omitempty"`
+	DownloadStatus         arrdownload.Status `json:"downloadStatus"`
+	ManagedBy              string             `json:"managedBy,omitempty"`
+	DefaultCompletedFolder string             `json:"defaultCompletedFolder,omitempty"`
 }
 
 func maskedArr(cfg config.Config, row config.ArrIntegration) arrIntegrationDTO {
 	row.APIKey = admin.RedactedSecret
-	return arrIntegrationDTO{ArrIntegration: row, ReadOnly: slices.Contains(cfg.SourceFileLocks().ArrIntegrations, row.ID)}
+	locks := cfg.SourceFileLocks()
+	dto := arrIntegrationDTO{ArrIntegration: row, ReadOnly: slices.Contains(locks.ArrIntegrations, row.ID)}
+	if dto.ReadOnly {
+		dto.ManagedBy = config.SourcesFileEnv
+	}
+	if slices.Contains(locks.ArrEnvironment, row.ID) {
+		dto.ManagedBy = config.ArrIntegrationsEnv
+	}
+	return dto
+}
+
+func (a *App) arrDTO(ctx context.Context, cfg config.Config, row config.ArrIntegration) arrIntegrationDTO {
+	dto := maskedArr(cfg, row)
+	dto.arrLiveStatus = a.arrLiveStatus(ctx, row)
+	dto.RealFiles = a.arrFileChecks.status(row)
+	if a.arrDownloads != nil {
+		dto.DownloadStatus = a.arrDownloads.Status(ctx, row.ID)
+		dto.DefaultCompletedFolder = a.defaultArrCompletedFolder()
+	}
+	return dto
 }
 
 func (c *librariesConsole) listArrIntegrations(w http.ResponseWriter, r *http.Request) {
 	cfg := c.app.cfg.Read()
 	out := make([]arrIntegrationDTO, 0, len(cfg.ArrIntegrations))
 	for _, row := range cfg.ArrIntegrations {
-		dto := maskedArr(cfg, row)
-		dto.arrLiveStatus = c.app.arrLiveStatus(r.Context(), row)
-		dto.RealFiles = c.app.arrFileChecks.status(row)
-		out = append(out, dto)
+		out = append(out, c.app.arrDTO(r.Context(), cfg, row))
 	}
 	libJSON(w, http.StatusOK, out)
 }
@@ -70,6 +90,13 @@ func arrDraft(cfg config.Config, id string, row config.ArrIntegration) (config.A
 	for _, saved := range cfg.ArrIntegrations {
 		if saved.ID != id {
 			continue
+		}
+		if row.Mode == "" {
+			// Older console clients do not include the integration settings.
+			row.Mode = saved.Mode
+			row.ArrSyncSettings = saved.ArrSyncSettings
+			row.HandleDownloads = saved.HandleDownloads
+			row.DownloadClient = saved.DownloadClient
 		}
 		if row.Kind != saved.Kind {
 			return row, errors.New("The connection type cannot be changed")
@@ -137,6 +164,14 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 				libError(w, http.StatusBadRequest, err.Error())
 				return
 			}
+			if a.arrDownloads != nil && old.URL != next.URL {
+				var target string
+				_ = a.db.QueryRowContext(r.Context(), `SELECT target FROM arr_download_connections WHERE connection_id=?`, id).Scan(&target)
+				if target != "" {
+					libError(w, http.StatusBadRequest, "Turn off Ether downloads and wait for the download clients to be removed before changing this URL")
+					return
+				}
+			}
 			remove = old.Mode == "full" && (next.Mode != "full" || old.URL != next.URL || (arrCallback(old) != "" && arrCallback(next) == ""))
 		}
 		if remove {
@@ -145,6 +180,15 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 				return
 			}
 			unregistered = old
+		}
+		if r.Method == http.MethodDelete && a.arrDownloads != nil {
+			if err := a.syncArrDownloadClient(r.Context(), old, false, true); err != nil {
+				if unregistered.ID != "" {
+					a.registerArrWebhook(r.Context(), unregistered)
+				}
+				libError(w, http.StatusBadGateway, err.Error())
+				return
+			}
 		}
 		break
 	}
@@ -187,18 +231,22 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		libError(w, http.StatusInternalServerError, "Could not save the connection")
 	case r.Method == http.MethodDelete:
 		a.arrFileChecks.clear(id)
+		a.wakeCatalogueSync()
 		w.WriteHeader(http.StatusNoContent)
 	default:
+		if a.arrDownloads != nil && saved.HandlesDownloads() && !saved.Disabled {
+			if _, err := a.db.ExecContext(r.Context(), `UPDATE arr_download_connections SET registration_at=0 WHERE connection_id=?`, id); err != nil {
+				a.log.Warn("could not schedule Arr download setup", "err", err)
+			}
+		}
+		a.wakeCatalogueSync()
 		if !saved.Disabled {
 			if err := a.queueCatalogueSync(r.Context(), core.ArrCatalogueSourcePrefix+id); err != nil {
 				a.log.Warn("could not schedule Arr connection refresh", "err", err)
 			}
 		}
 		a.registerArrWebhook(r.Context(), saved)
-		dto := maskedArr(a.cfg.Read(), saved)
-		dto.arrLiveStatus = a.arrLiveStatus(r.Context(), saved)
-		dto.RealFiles = a.arrFileChecks.status(saved)
-		libJSON(w, http.StatusOK, dto)
+		libJSON(w, http.StatusOK, a.arrDTO(r.Context(), a.cfg.Read(), saved))
 	}
 }
 
@@ -254,6 +302,7 @@ func (c *librariesConsole) setArrKindEnabled(w http.ResponseWriter, r *http.Requ
 	case err != nil:
 		libError(w, http.StatusInternalServerError, "Could not save the connection")
 	default:
+		a.wakeCatalogueSync()
 		for _, id := range resumed {
 			if err := a.queueCatalogueSync(r.Context(), core.ArrCatalogueSourcePrefix+id); err != nil {
 				a.log.Warn("could not schedule Arr connection refresh", "err", err)

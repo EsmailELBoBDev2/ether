@@ -11,14 +11,14 @@ import (
 func TestArrIntegrationProvisioning(t *testing.T) {
 	dir := t.TempDir()
 	sources := filepath.Join(dir, "sources.json")
-	if err := os.WriteFile(sources, []byte(`{"arrIntegrations":[{"id":"file","kind":"sonarr","name":"File shows","url":"http://sonarr:8989/","apiKeyFile":"sonarr.key","mode":"full","arrPath":"/shows","etherPath":"/srv/shows","arrMountPath":"/debrid","etherMountPath":"/mnt/zurg"}]}`), 0600); err != nil {
+	if err := os.WriteFile(sources, []byte(`{"arrIntegrations":[{"id":"file","kind":"sonarr","name":"File shows","url":"http://sonarr:8989/","apiKeyFile":"sonarr.key","mode":"full","downloadClient":{"etherUrl":"http://ether:32450","remotePath":"/downloads"},"arrPath":"/shows","etherPath":"/srv/shows","arrMountPath":"/debrid","etherMountPath":"/mnt/zurg"}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "sonarr.key"), []byte("sonarr-key\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(SourcesFileEnv, sources)
-	t.Setenv(ArrIntegrationsEnv, `[{"id":"env","kind":"radarr","name":"Env movies","url":"http://radarr:7878","apiKey":"env-key"}]`)
+	t.Setenv(ArrIntegrationsEnv, `[{"id":"env","kind":"radarr","name":"Env movies","url":"http://radarr:7878","apiKey":"env-key","handleDownloads":false}]`)
 	s, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -29,7 +29,9 @@ func TestArrIntegrationProvisioning(t *testing.T) {
 		t.Fatal("file and environment connections were not normalized and locked")
 	}
 	if file, env := cfg.ArrIntegrations[0], cfg.ArrIntegrations[1]; file.Mode != "full" ||
-		file.ArrMountPath != "/debrid" || file.EtherMountPath != "/mnt/zurg" || env.Mode != "readonly" {
+		file.ArrMountPath != "/debrid" || file.EtherMountPath != "/mnt/zurg" || env.Mode != "readonly" ||
+		!file.HandlesDownloads() || file.DownloadClient.RemotePath != "/downloads" || env.HandleDownloads == nil || *env.HandleDownloads ||
+		!slices.Equal(cfg.SourceFileLocks().ArrEnvironment, []string{"env"}) {
 		t.Fatalf("mount mapping or default mode was not normalized: %s, %s", file.Mode, env.Mode)
 	}
 	if err := s.Update(func(c *Config) error {

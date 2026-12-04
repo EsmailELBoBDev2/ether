@@ -1,4 +1,4 @@
-import { Badge, Button, Input, Select, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Input, Select, Switch, toast } from "@braedonsaunders/appkit-ui";
 import { Plus } from "lucide-react";
 import { useId, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -14,6 +14,11 @@ import { apiFetch, errorMessage } from "../../lib/api";
 import { useAsync, useInterval } from "../../lib/hooks";
 
 type ArrKind = "radarr" | "sonarr";
+interface DownloadClientSettings {
+  etherUrl: string;
+  completedPath: string;
+  remotePath: string;
+}
 interface Connection {
   id: string;
   kind: ArrKind;
@@ -42,9 +47,32 @@ interface Connection {
   liveError?: string;
   readOnly?: boolean;
   disabled?: boolean;
+  handleDownloads?: boolean;
+  downloadClient?: Partial<DownloadClientSettings>;
+  downloadStatus?: {
+    registered: boolean;
+    lastGrab?: number;
+    lastError?: string;
+    etherUrl?: string;
+    folderPath?: string;
+    folderState?: "visible" | "missing";
+  };
+  defaultCompletedFolder?: string;
+  managedBy?: string;
 }
 
-type ArrDraft = Omit<Connection, "live" | "lastEvent" | "liveError" | "realFiles" | "readOnly">;
+type ArrDraft = Omit<
+  Connection,
+  | "live"
+  | "lastEvent"
+  | "liveError"
+  | "realFiles"
+  | "readOnly"
+  | "downloadStatus"
+  | "downloadClient"
+  | "managedBy"
+  | "defaultCompletedFolder"
+> & { downloadClient: DownloadClientSettings };
 
 const endpoint = "/arr-integrations";
 const brands = { radarr: "Radarr", sonarr: "Sonarr" } as const;
@@ -53,7 +81,15 @@ export function useArrIntegrations() {
   const connections = useAsync((signal) => apiFetch<Connection[]>(endpoint, { signal }), []);
   useInterval(
     () => void connections.reload(),
-    connections.data?.some((row) => row.mode === "full" || row.arrPath) ? 30000 : null,
+    connections.data?.some(
+      (row) =>
+        row.mode === "full" ||
+        row.arrPath ||
+        row.downloadStatus?.registered ||
+        row.downloadStatus?.lastError,
+    )
+      ? 30000
+      : null,
   );
   return {
     connections,
@@ -250,6 +286,12 @@ function ArrConnectionEditor({
     url: connection?.url ?? "",
     apiKey: connection?.apiKey ?? "",
     mode: connection?.mode ?? "readonly",
+    handleDownloads: connection?.handleDownloads ?? true,
+    downloadClient: {
+      etherUrl: connection?.downloadClient?.etherUrl ?? "",
+      completedPath: connection?.downloadClient?.completedPath ?? "",
+      remotePath: connection?.downloadClient?.remotePath ?? "",
+    },
     webhookBaseUrl: connection?.webhookBaseUrl,
     arrPath: connection?.arrPath,
     etherPath: connection?.etherPath,
@@ -381,6 +423,25 @@ function ArrConnectionEditor({
           />
         </Field>
       </div>
+      {draft.mode === "full" ? (
+        <DownloadClientFields
+          id={fieldId}
+          kind={kind}
+          enabled={draft.handleDownloads ?? true}
+          settings={draft.downloadClient}
+          connection={connection}
+          disabled={locked || Boolean(connection?.readOnly)}
+          onToggle={(handleDownloads) => setDraft((prev) => ({ ...prev, handleDownloads }))}
+          onChange={(key, value) =>
+            setDraft((prev) => ({
+              ...prev,
+              downloadClient: { ...prev.downloadClient, [key]: value },
+            }))
+          }
+        />
+      ) : connection?.downloadStatus?.registered || connection?.downloadStatus?.lastError ? (
+        <DownloadClientStatus status={connection.downloadStatus} />
+      ) : null}
       <TestButton
         state={test}
         disabled={!ready || busy || removing}
@@ -684,5 +745,163 @@ function ArrPicker({
         </option>
       ))}
     </Select>
+  );
+}
+
+function DownloadClientFields({
+  id,
+  kind,
+  enabled,
+  settings,
+  connection,
+  disabled,
+  onToggle,
+  onChange,
+}: {
+  id: string;
+  kind: ArrKind;
+  enabled: boolean;
+  settings: DownloadClientSettings;
+  connection?: Connection;
+  disabled: boolean;
+  onToggle: (enabled: boolean) => void;
+  onChange: (key: keyof DownloadClientSettings, value: string) => void;
+}) {
+  const status = connection?.downloadStatus;
+  const [changingAddress, setChangingAddress] = useState(false);
+  const brand = brands[kind];
+  const address = settings.etherUrl || status?.etherUrl;
+  return (
+    <div className="space-y-3 border-t border-border pt-4">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <label htmlFor={`${id}-download-client`} className="font-medium">
+            {t("Ether handles downloads")}
+          </label>
+          <p className="text-sm text-fg-muted">
+            {t("{app} chooses releases and Ether supplies stream links for it to import.", {
+              app: brand,
+            })}
+          </p>
+          {connection?.readOnly ? (
+            <p className="text-sm text-fg-muted">
+              {connection.managedBy === "ETHER_ARR_INTEGRATIONS"
+                ? t("Set by the {variable} environment variable.", {
+                    variable: connection.managedBy,
+                  })
+                : t("Set by the sources file")}
+            </p>
+          ) : null}
+        </div>
+        <Switch
+          id={`${id}-download-client`}
+          checked={enabled}
+          disabled={disabled}
+          onChange={(e) => onToggle(e.currentTarget.checked)}
+        />
+      </div>
+      {connection ? <DownloadClientStatus status={status} /> : null}
+      {enabled ? (
+        <>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+            <p className="break-all text-fg-muted">
+              {address
+                ? t("Ether address {address}", { address })
+                : t("Ether will find its address when you save.")}
+            </p>
+            {!connection?.readOnly ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={disabled}
+                onClick={() => setChangingAddress((open) => !open)}
+              >
+                {changingAddress ? t("Done") : t("Change")}
+              </Button>
+            ) : null}
+          </div>
+          {changingAddress ? (
+            <Field label={t("Ether address for the download client")} htmlFor={`${id}-etherUrl`}>
+              <Input
+                id={`${id}-etherUrl`}
+                type="url"
+                value={settings.etherUrl}
+                placeholder={status?.etherUrl}
+                disabled={disabled}
+                onChange={(e) => onChange("etherUrl", e.currentTarget.value)}
+              />
+            </Field>
+          ) : null}
+          {status?.folderState === "visible" && status.folderPath ? (
+            <p className="break-all text-sm text-fg-muted">
+              {t("{app} sees this folder as {path}", { app: brand, path: status.folderPath })}{" "}
+              <span className="text-success" aria-hidden="true">
+                ✓
+              </span>
+            </p>
+          ) : null}
+          {status?.folderState === "missing" ? (
+            <div className="space-y-2">
+              <p className="text-sm text-fg-muted">
+                {t(
+                  "Share Ether’s completed folder with {app}, then enter the folder path it sees.",
+                  { app: brand },
+                )}
+              </p>
+              <Field
+                label={t("Completed folder as {app} sees it", { app: brand })}
+                htmlFor={`${id}-remotePath`}
+              >
+                <Input
+                  id={`${id}-remotePath`}
+                  value={settings.remotePath}
+                  disabled={disabled}
+                  onChange={(e) => onChange("remotePath", e.currentTarget.value)}
+                />
+              </Field>
+            </div>
+          ) : null}
+          <details className="text-sm">
+            <summary className="cursor-pointer text-fg-muted">{t("Advanced")}</summary>
+            <div className="mt-3 space-y-3">
+              <Field label={t("Completed folder in Ether")} htmlFor={`${id}-completedPath`}>
+                <Input
+                  id={`${id}-completedPath`}
+                  value={settings.completedPath}
+                  placeholder={connection?.defaultCompletedFolder}
+                  disabled={disabled}
+                  onChange={(e) => onChange("completedPath", e.currentTarget.value)}
+                />
+              </Field>
+              {status?.folderState !== "missing" && settings.remotePath ? (
+                <Field
+                  label={t("Completed folder as {app} sees it", { app: brand })}
+                  htmlFor={`${id}-remotePath`}
+                >
+                  <Input
+                    id={`${id}-remotePath`}
+                    value={settings.remotePath}
+                    disabled={disabled}
+                    onChange={(e) => onChange("remotePath", e.currentTarget.value)}
+                  />
+                </Field>
+              ) : null}
+            </div>
+          </details>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function DownloadClientStatus({ status }: { status: Connection["downloadStatus"] }) {
+  return (
+    <p className="text-sm text-fg-muted" role="status">
+      {status?.registered ? t("Download client registered") : t("Download client not registered")}
+      {status?.lastGrab
+        ? ` · ${t("Last grab {time}", { time: new Date(status.lastGrab * 1000).toLocaleString() })}`
+        : null}
+      {status?.lastError ? ` · ${t("Last error")} — ${status.lastError}` : null}
+    </p>
   );
 }

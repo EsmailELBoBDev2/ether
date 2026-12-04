@@ -894,6 +894,7 @@
   },
   "m_0280693fea6e31": "Son oynatmalar, en yenisi önce.",
   "m_0280eb0fc2ec81": "IPTV kaynakları korunuyor…",
+  "m_0281eefe9d93a9": "{app} sürümleri seçer, Ether ise içe aktarılacak yayın bağlantılarını sağlar.",
   "m_0282a6f61ccd0d": "Oynatma başladığında normal arama izleyicinin tercih ettiği dilde altyazı bulamazsa mevcut bir metin parçasını arka planda çevirir.",
   "m_028403180dba17": "{viewer} için önizleme",
   "m_02843fe5467d7d": "Kalp atışı kabul edildi",
@@ -970,6 +971,7 @@
   "m_02ba92088423d9": "{address} için QR kodu",
   "m_02bbfd11a6006c": "Aksiyon filmleri, 1980–1989, karışık sırayla",
   "m_02bc2102d07acf": "Etkinlik · son 30 gün",
+  "m_02bc91de0fef68": "Ether’de tamamlanan indirmeler klasörü",
   "m_02bd92138bd26a": "İzleyiciler bu filmi görüyor ve Ether oynatılabilir bir sürümü zaten doğruladı.",
   "m_02bdb75b0665ee": "Eksik makaleler onarılırken getirildi.",
   "m_02bddd4029e48e": {
@@ -1101,6 +1103,7 @@
   "m_03178c4681e6da": "Sen düzenlerken başka biri bu sayfayı kaydetti. Taslağın hâlâ burada.",
   "m_0317a9912b4274": "Tarif et koleksiyonları, temalı Ana Sayfa satırları, doğal dil araması ve özetler.",
   "m_031897fbdd8293": "Flow değişkenleri",
+  "m_031da9b361621a": "Ether adresi {address}",
   "m_031e2691482f3d": "Birkaç dosya hâlâ yazılıyor ve korundu. Bir dakika sonra yeniden temizleyin.",
   "m_031e5b1c1a2e74": "Başlığa veya sürüme göre filtrele…",
   "m_0320d1c6a83c9a": "Süre (saat)",
@@ -2930,6 +2933,7 @@
     "one": "{count} izleme hedefi",
     "other": "{count} izleme hedefi"
   },
+  "m_084aa02332d9e0": "{app} bu klasörü {path} olarak görüyor",
   "m_084b4ce87e2a05": "Bu izleyicinin Trakt hesabını bağlayın.",
   "m_084bda3a0aaea9": "Film gecesi",
   "m_084c46bd680913": "{total} kanaldan {missing} tanesi için rehber gerekiyor. Sanal kanallar kendi rehberini oluşturur.",
@@ -2971,6 +2975,7 @@
   "m_0867352e4bc55a": "Oynatma kaynak değiştirdi",
   "m_0867a932dead62": "Boyut, renk, arka plan ve konum; altyazıyı biçimlendirebilen uygulamalarda.",
   "m_08683fff1d1af4": "Oynatma başka belirgin bir neden olmadan {rate} takılıyor. Bağlantı çok yavaş olabilir; {limits} bölümünde bir Mbps sınırı deneyin.",
+  "m_08688720af0535": "İndirme istemcisi için Ether adresi",
   "m_0868b4c1c10cb3": "John Wick aksiyon destanındaki her bölüm.",
   "m_0868c97e33d986": {
     "one": "{name} içinde {count} koleksiyon",
@@ -3346,6 +3351,7 @@
   "m_0975da274a71be": "Başlıkların kaynağı.",
   "m_097667b6dd6a6b": "Her yerde oturum kapatıldı",
   "m_0979157965c9ae": "{name} silindi",
+  "m_0979bcb3e9493a": "Son alma {time}",
   "m_0979dfed1bb260": "Ne zaman izlerler",
   "m_097c710bf915cb": {
     "one": "{count} dosya hızlı açılış için saklanıyor",
@@ -3496,6 +3502,7 @@
     "other": "Sonraki {count} kanal kayar ({range})"
   },
   "m_09ea055ef69e07": "Hesap adına veya Plex kullanıcı adına göre ara",
+  "m_09eba1b26f0679": "{app} uygulamasında görünen tamamlanan indirmeler klasörü",
   "m_09ebdaa87b5ebe": "Silinmiş koleksiyon",
   "m_09ec431beb4b1e": "Plex önizlemesi başarısız oldu",
   "m_09ecc2fce9c5a4": "Puan",
@@ -3671,6 +3678,7 @@
   "m_0a61ef2542c98c": "Yönetmenler",
   "m_0a6245265a6bcc": "Ether’da değiştirildi ancak Trakt güncellenemedi. Trakt’ı ayrıca güncelleyin.",
   "m_0a626cea89697e": "{name} yüklendi",
+  "m_0a639a8d6d536d": "İndirme istemcisi kaydedildi",
   "m_0a64c5b05d139f": "Günlükleri filtrele",
   "m_0a65097103ae1b": "Yayımlandı",
   "m_0a6510a9b0f0b7": "{name} izleyiciler için hazır.",
@@ -3723,6 +3731,7 @@
   "m_0a7f1858f2ec46": "Eylemler",
   "m_0a7f411aa84f6e": "Önce yerel dosyaları oynat",
   "m_0a7fbf3b03875e": "Oynatmalar, bitirmeler ve yarıda bırakmalar olduğu anda burada görünür.",
+  "m_0a802446997858": "Kaydettiğinizde Ether kendi adresini bulur.",
   "m_0a803516d3a252": "çarşamba",
   "m_0a80ee3837b74b": "Tarayıcı bildirimini ya da bir ntfy, Gotify, Telegram veya e-posta kanalını kullanın.",
   "m_0a815ce0e3baca": "Seç",
@@ -8046,6 +8055,7 @@
   "m_16a13941bd360c": "Kümenin düğümleri veritabanından okunamadı: {error}",
   "m_16a1c41f5084b6": "Sıfırdan başla",
   "m_16a2472f848958": "Oturum açma başarısız oldu. Tekrar deneyin.",
+  "m_16a2998749bbe5": "İndirmeleri Ether yönetir",
   "m_16a33864c33717": {
     "one": "Yalnızca {viewer} için sayfayı düzenliyorsun. Herkes sürümünden {count} farkı var. Buraya eklediğin satırlar yalnızca {viewer} için görünür.",
     "other": "Yalnızca {viewer} için sayfayı düzenliyorsun. Herkes sürümünden {count} farkı var. Buraya eklediğin satırlar yalnızca {viewer} için görünür."
@@ -9309,6 +9319,7 @@
   "m_1a11b4c96916aa": "Ayarları ve depolamasıyla birlikte bu sunucudan kaldırılır. Studio’daki taslağı da silinir.",
   "m_1a13bd3413b35f": "Katılım belirteçleri",
   "m_1a143a79f9f54f": "kbps cinsinden. 0, sunucu varsayılanını kullanır.",
+  "m_1a15f0d7056b38": "Ether’in tamamlanan indirmeler klasörünü {app} ile paylaşın, ardından uygulamanın gördüğü yolu girin.",
   "m_1a166bcd4dc588": "Bitir",
   "m_1a17cde9dd4908": "Hesabınızdaki Uygulamaları bağla bölümünden bir uygulama parolası oluşturun.",
   "m_1a198b70da70a8": "Kural {n} üstüne: {name}",
@@ -9338,6 +9349,7 @@
   },
   "m_1a2c8f09ee3357": "İspanya ve Latin Amerika'dan filmler.",
   "m_1a2ca860075e3b": "Özel sınırlar Diğer seçenekler altında ayarlanır.",
+  "m_1a2d20c6d9aff7": "İndirme istemcisi kayıtlı değil",
   "m_1a2da71299ca67": "Plex paylaşımını aç",
   "m_1a2e24d3166d5a": "{base} kitaplığı olarak gösterilir",
   "m_1a2e8660066fb4": "Gizli belirteci iste",

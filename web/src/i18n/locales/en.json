@@ -894,6 +894,7 @@
   },
   "m_0280693fea6e31": "The latest plays, newest first.",
   "m_0280eb0fc2ec81": "Securing IPTV sources…",
+  "m_0281eefe9d93a9": "{app} chooses releases and Ether supplies stream links for it to import.",
   "m_0282a6f61ccd0d": "When playback starts and the usual lookup finds no subtitle in the viewer’s preferred language, translate an existing text track in the background.",
   "m_028403180dba17": "Previewing {viewer}",
   "m_02843fe5467d7d": "Heartbeat accepted",
@@ -970,6 +971,7 @@
   "m_02ba92088423d9": "QR code for {address}",
   "m_02bbfd11a6006c": "Action movies, 1980–1989, shuffled",
   "m_02bc2102d07acf": "Activity · last 30 days",
+  "m_02bc91de0fef68": "Completed folder in Ether",
   "m_02bd92138bd26a": "Viewers see this movie, and Ether has already confirmed a playable release.",
   "m_02bdb75b0665ee": "Fetched while repairing missing articles.",
   "m_02bddd4029e48e": {
@@ -1101,6 +1103,7 @@
   "m_03178c4681e6da": "Someone else saved this page while you were editing. Your draft is still here.",
   "m_0317a9912b4274": "Describe-it collections, themed Home rows, natural-language search and recaps.",
   "m_031897fbdd8293": "Flow variables",
+  "m_031da9b361621a": "Ether address {address}",
   "m_031e2691482f3d": "A few files are still being written and were kept. Clear again in a minute.",
   "m_031e5b1c1a2e74": "Filter by title or release…",
   "m_0320d1c6a83c9a": "Time (hours)",
@@ -2933,6 +2936,7 @@
     "one": "{count} watch target",
     "other": "{count} watch targets"
   },
+  "m_084aa02332d9e0": "{app} sees this folder as {path}",
   "m_084b4ce87e2a05": "Link this viewer's Trakt account.",
   "m_084bda3a0aaea9": "Movie night",
   "m_084c46bd680913": "{missing} of {total} need a guide. Virtual channels build their own.",
@@ -2974,6 +2978,7 @@
   "m_0867352e4bc55a": "Playback switched source",
   "m_0867a932dead62": "Size, colour, background and position, in apps that can style subtitles.",
   "m_08683fff1d1af4": "Playback stalls {rate} with no other clear cause. Their connection may be too slow; try a Mbps cap in their {limits}.",
+  "m_08688720af0535": "Ether address for the download client",
   "m_0868b4c1c10cb3": "Every chapter in the John Wick action saga.",
   "m_0868c97e33d986": {
     "one": "{count} collection in {name}",
@@ -3349,6 +3354,7 @@
   "m_0975da274a71be": "Where the titles come from.",
   "m_097667b6dd6a6b": "Signed out everywhere",
   "m_0979157965c9ae": "Deleted {name}",
+  "m_0979bcb3e9493a": "Last grab {time}",
   "m_0979dfed1bb260": "When they watch",
   "m_097c710bf915cb": {
     "one": "{count} file kept for quick opening",
@@ -3498,6 +3504,7 @@
     "other": "{count} following channels shift ({range})"
   },
   "m_09ea055ef69e07": "Search by account name or Plex username",
+  "m_09eba1b26f0679": "Completed folder as {app} sees it",
   "m_09ebdaa87b5ebe": "Deleted collection",
   "m_09ec431beb4b1e": "Plex preview failed",
   "m_09ecc2fce9c5a4": "Rating",
@@ -3673,6 +3680,7 @@
   "m_0a61ef2542c98c": "Directors",
   "m_0a6245265a6bcc": "Changed in Ether, but Trakt could not be updated. Update Trakt separately.",
   "m_0a626cea89697e": "Installed {name}",
+  "m_0a639a8d6d536d": "Download client registered",
   "m_0a64c5b05d139f": "Filter logs",
   "m_0a65097103ae1b": "Published",
   "m_0a6510a9b0f0b7": "{name} is ready for viewers.",
@@ -3724,6 +3732,7 @@
   "m_0a7f1858f2ec46": "Actions",
   "m_0a7f411aa84f6e": "Play local files first",
   "m_0a7fbf3b03875e": "Plays, finishes and abandons appear here as they happen.",
+  "m_0a802446997858": "Ether will find its address when you save.",
   "m_0a803516d3a252": "Wednesday",
   "m_0a80ee3837b74b": "Use browser push, or an ntfy, Gotify, Telegram or email channel.",
   "m_0a815ce0e3baca": "Choose",
@@ -8062,6 +8071,7 @@
   "m_16a13941bd360c": "Couldn't read the cluster's nodes from the database: {error}",
   "m_16a1c41f5084b6": "Start from blank",
   "m_16a2472f848958": "Sign-in failed. Try again.",
+  "m_16a2998749bbe5": "Ether handles downloads",
   "m_16a33864c33717": {
     "one": "Editing {viewer}'s page only: {count} change from Everyone. Rows you add here are for {viewer} only.",
     "other": "Editing {viewer}'s page only: {count} changes from Everyone. Rows you add here are for {viewer} only."
@@ -9336,6 +9346,7 @@
   "m_1a11b4c96916aa": "It is removed from this server, with its settings and storage. Its draft in Studio goes too.",
   "m_1a13bd3413b35f": "Join tokens",
   "m_1a143a79f9f54f": "In kbps. 0 uses the server default.",
+  "m_1a15f0d7056b38": "Share Ether’s completed folder with {app}, then enter the folder path it sees.",
   "m_1a166bcd4dc588": "Finish",
   "m_1a17cde9dd4908": "Create an app password under Connect apps in your account.",
   "m_1a198b70da70a8": "Above rule {n}: {name}",
@@ -9365,6 +9376,7 @@
   },
   "m_1a2c8f09ee3357": "Films from Spain and Latin America.",
   "m_1a2ca860075e3b": "Custom limits are set under More options.",
+  "m_1a2d20c6d9aff7": "Download client not registered",
   "m_1a2da71299ca67": "Open Plex sharing",
   "m_1a2e24d3166d5a": "Shows as a {base} library",
   "m_1a2e8660066fb4": "Require the secret token",

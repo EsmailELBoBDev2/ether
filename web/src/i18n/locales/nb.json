@@ -894,6 +894,7 @@
   },
   "m_0280693fea6e31": "De siste avspillingene, nyeste først.",
   "m_0280eb0fc2ec81": "Sikrer IPTV-kilder…",
+  "m_0281eefe9d93a9": "{app} velger utgivelser, og Ether leverer strømmelenker for import.",
   "m_0282a6f61ccd0d": "Hvis det vanlige søket ved avspillingsstart ikke finner undertekster på seerens foretrukne språk, oversettes et eksisterende tekstspor i bakgrunnen.",
   "m_028403180dba17": "Forhåndsvisning for {viewer}",
   "m_02843fe5467d7d": "Hjerteslag godtatt",
@@ -970,6 +971,7 @@
   "m_02ba92088423d9": "QR-kode for {address}",
   "m_02bbfd11a6006c": "Actionfilmer, 1980–1989, i tilfeldig rekkefølge",
   "m_02bc2102d07acf": "Aktivitet · siste 30 dager",
+  "m_02bc91de0fef68": "Mappe for fullførte nedlastinger i Ether",
   "m_02bd92138bd26a": "Seerne ser denne filmen, og Ether har allerede bekreftet en avspillbar utgivelse.",
   "m_02bdb75b0665ee": "Hentet under reparasjon av manglende artikler.",
   "m_02bddd4029e48e": {
@@ -1101,6 +1103,7 @@
   "m_03178c4681e6da": "Noen andre lagret denne siden mens du redigerte. Utkastet ditt er fortsatt her.",
   "m_0317a9912b4274": "Beskriv-det-samlinger, tematiske Hjem-rader, søk med naturlig språk og oppsummeringer.",
   "m_031897fbdd8293": "Flow-variabler",
+  "m_031da9b361621a": "Ether-adresse {address}",
   "m_031e2691482f3d": "Noen få filer skrives fortsatt og ble beholdt. Tøm igjen om et minutt.",
   "m_031e5b1c1a2e74": "Filtrer etter tittel eller utgivelse …",
   "m_0320d1c6a83c9a": "Tid (timer)",
@@ -2930,6 +2933,7 @@
     "one": "{count} avspillingsmål",
     "other": "{count} avspillingsmål"
   },
+  "m_084aa02332d9e0": "{app} ser denne mappen som {path}",
   "m_084b4ce87e2a05": "Koble til denne seerens Trakt-konto.",
   "m_084bda3a0aaea9": "Filmkveld",
   "m_084c46bd680913": "{missing} av {total} trenger en guide. Virtuelle kanaler bygger sin egen.",
@@ -2971,6 +2975,7 @@
   "m_0867352e4bc55a": "Avspilling byttet kilde",
   "m_0867a932dead62": "Størrelse, farge, bakgrunn og plassering, i apper som kan style undertekster.",
   "m_08683fff1d1af4": "Avspillingen stopper {rate} uten annen tydelig årsak. Tilkoblingen kan være for treg; prøv en Mbps-grense i {limits}.",
+  "m_08688720af0535": "Ether-adresse for nedlastingsklienten",
   "m_0868b4c1c10cb3": "Hvert kapittel i John Wick action-sagaen.",
   "m_0868c97e33d986": {
     "one": "{count} samling i {name}",
@@ -3346,6 +3351,7 @@
   "m_0975da274a71be": "Hvor titlene hentes fra.",
   "m_097667b6dd6a6b": "Logget ut overalt",
   "m_0979157965c9ae": "{name} er slettet",
+  "m_0979bcb3e9493a": "Siste henting {time}",
   "m_0979dfed1bb260": "Når de ser på",
   "m_097c710bf915cb": {
     "one": "{count} fil beholdt for rask åpning",
@@ -3496,6 +3502,7 @@
     "other": "{count} påfølgende kanaler forskyves ({range})"
   },
   "m_09ea055ef69e07": "Søk etter kontonavn eller Plex-brukernavn",
+  "m_09eba1b26f0679": "Mappe for fullførte nedlastinger slik {app} ser den",
   "m_09ebdaa87b5ebe": "Slettet samling",
   "m_09ec431beb4b1e": "Plex-forhåndsvisning mislyktes",
   "m_09ecc2fce9c5a4": "Vurdering",
@@ -3671,6 +3678,7 @@
   "m_0a61ef2542c98c": "Regissører",
   "m_0a6245265a6bcc": "Endret i Ether, men Trakt kunne ikke oppdateres. Oppdater Trakt separat.",
   "m_0a626cea89697e": "Installerte {name}",
+  "m_0a639a8d6d536d": "Nedlastingsklienten er registrert",
   "m_0a64c5b05d139f": "Filtrer logger",
   "m_0a65097103ae1b": "Publisert",
   "m_0a6510a9b0f0b7": "{name} er klar for seere.",
@@ -3723,6 +3731,7 @@
   "m_0a7f1858f2ec46": "Handlinger",
   "m_0a7f411aa84f6e": "Spill av lokale filer først",
   "m_0a7fbf3b03875e": "Avspillinger, fullføringer og avbrudd vises her etter hvert som de skjer.",
+  "m_0a802446997858": "Ether finner adressen sin når du lagrer.",
   "m_0a803516d3a252": "onsdag",
   "m_0a80ee3837b74b": "Bruk nettleservarsler, eller en ntfy-, Gotify-, Telegram- eller e-postkanal.",
   "m_0a815ce0e3baca": "Velg",
@@ -8055,6 +8064,7 @@
   "m_16a13941bd360c": "Kunne ikke lese klyngens noder fra databasen: {error}",
   "m_16a1c41f5084b6": "Start fra bunnen",
   "m_16a2472f848958": "Pålogging mislyktes. Prøv igjen.",
+  "m_16a2998749bbe5": "Ether håndterer nedlastinger",
   "m_16a33864c33717": {
     "one": "Du redigerer bare siden til {viewer}. Forskjell fra «Alle»: {count} endring. Nye rader vises bare for {viewer}.",
     "other": "Du redigerer bare siden til {viewer}. Forskjell fra «Alle»: {count} endringer. Nye rader vises bare for {viewer}."
@@ -9321,6 +9331,7 @@
   "m_1a11b4c96916aa": "Det fjernes fra denne serveren, sammen med innstillinger og lagring. Utkastet i Studio slettes også.",
   "m_1a13bd3413b35f": "Bli-med-tokener",
   "m_1a143a79f9f54f": "I kbps. 0 bruker serverstandarden.",
+  "m_1a15f0d7056b38": "Del Ethers mappe for fullførte nedlastinger med {app}, og angi stien appen ser.",
   "m_1a166bcd4dc588": "Fullfør",
   "m_1a17cde9dd4908": "Lag et app-passord under Koble til apper i kontoen din.",
   "m_1a198b70da70a8": "Over regel {n}: {name}",
@@ -9350,6 +9361,7 @@
   },
   "m_1a2c8f09ee3357": "Filmer fra Spania og Latin-Amerika.",
   "m_1a2ca860075e3b": "Egendefinerte grenser angis under Flere valg.",
+  "m_1a2d20c6d9aff7": "Nedlastingsklienten er ikke registrert",
   "m_1a2da71299ca67": "Åpne Plex-deling",
   "m_1a2e24d3166d5a": "Vises som et {base}-bibliotek",
   "m_1a2e8660066fb4": "Krev hemmelig token",

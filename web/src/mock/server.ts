@@ -2514,6 +2514,16 @@ export function createFakeServer(opts: FakeOptions = {}) {
     apiKey: string;
     disabled?: boolean;
     mode?: "readonly" | "full";
+    handleDownloads?: boolean;
+    downloadClient?: Record<string, unknown>;
+    downloadStatus?: {
+      registered: boolean;
+      lastGrab?: number;
+      etherUrl?: string;
+      folderPath?: string;
+      folderState?: "visible" | "missing";
+    };
+    defaultCompletedFolder?: string;
     live?: boolean;
     lastEvent?: number;
     webhookBaseUrl?: string;
@@ -2540,6 +2550,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
       url: "http://radarr.example:7878",
       apiKey: "••••",
       mode: "full",
+      handleDownloads: true,
+      defaultCompletedFolder: "/data/arr-completed",
+      downloadStatus: {
+        registered: true,
+        lastGrab: 1796317200,
+        etherUrl: "http://ether.example:32400",
+        folderPath: "/downloads/ether",
+        folderState: "visible",
+      },
       live: true,
       lastEvent: Math.floor(Date.now() / 1000),
       webhookBaseUrl: "https://ether.example",
@@ -2565,6 +2584,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
       url: "http://sonarr.example:8989",
       apiKey: "••••",
       mode: "full",
+      defaultCompletedFolder: "/data/arr-completed",
+      downloadStatus: {
+        registered: false,
+        etherUrl: "http://ether.example:32400",
+        folderState: "missing",
+      },
       live: true,
       lastEvent: Math.floor(Date.now() / 1000),
       webhookBaseUrl: "https://ether.example",
@@ -3277,6 +3302,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
           name: String(b.name),
           url: String(b.url),
           apiKey: "••••",
+          handleDownloads: b.handleDownloads !== false,
+          downloadClient: b.downloadClient as Record<string, unknown> | undefined,
+          downloadStatus: {
+            ...stored?.downloadStatus,
+            registered:
+              b.mode === "full" &&
+              b.handleDownloads !== false &&
+              stored?.downloadStatus?.folderState !== "missing",
+          },
         };
         if (stored) Object.assign(stored, row);
         else mockArr.push(row);

@@ -2519,6 +2519,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
     webhookBaseUrl?: string;
     arrPath?: string;
     etherPath?: string;
+    arrMountPath?: string;
+    etherMountPath?: string;
+    realFiles?: {
+      reachable: number;
+      unreachable: number;
+      examplePath?: string;
+      symlinkTarget?: boolean;
+    };
     rootFolder?: string;
     qualityProfileId?: number;
     tagIds?: number[];
@@ -2537,6 +2545,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
       webhookBaseUrl: "https://ether.example",
       arrPath: "/media",
       etherPath: "/mnt/media",
+      arrMountPath: "/debrid",
+      etherMountPath: "/mnt/zurg",
+      realFiles: {
+        reachable: 4,
+        unreachable: 1,
+        examplePath: "/mnt/zurg/movies/Arrival.mkv",
+        symlinkTarget: true,
+      },
       rootFolder: "/media",
       qualityProfileId: 1,
     },
@@ -2554,6 +2570,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
       webhookBaseUrl: "https://ether.example",
       arrPath: "/media",
       etherPath: "/mnt/media",
+      arrMountPath: "/debrid",
+      etherMountPath: "/mnt/zurg",
+      realFiles: { reachable: 6, unreachable: 0 },
       rootFolder: "/media",
       qualityProfileId: 1,
     },
@@ -3247,6 +3266,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
           webhookBaseUrl: String(b.webhookBaseUrl ?? ""),
           arrPath: String(b.arrPath ?? ""),
           etherPath: String(b.etherPath ?? ""),
+          arrMountPath: String(b.arrMountPath ?? ""),
+          etherMountPath: String(b.etherMountPath ?? ""),
           rootFolder: String(b.rootFolder ?? ""),
           qualityProfileId: Number(b.qualityProfileId ?? 0),
           tagIds: Array.isArray(b.tagIds) ? b.tagIds.map(Number) : [],

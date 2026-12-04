@@ -131,6 +131,7 @@ type StreamSources struct {
 	identity     func() config.ClientIdentity
 	arrFiles     func(context.Context, core.SearchRequest) []core.Release
 	arrOpen      func(context.Context, string) (*os.File, error)
+	arrPrepare   func(context.Context, core.Release) ([]byte, error)
 	manualSource func(context.Context, core.RatingKey) (core.ManualTitleSource, error)
 }
 
@@ -393,13 +394,8 @@ func (s *StreamSources) SearchRescueWith(ctx context.Context, req core.SearchReq
 // streams are opened here at play time (their GUID names the plugin and
 // the stream); everything else is the inner indexer's.
 func (s *StreamSources) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
-	if strings.HasPrefix(r.GUID, "arr-file:") && s.arrOpen != nil {
-		f, err := s.arrOpen(ctx, r.GUID)
-		if err != nil {
-			return nil, err
-		}
-		_ = f.Close()
-		return (LocalPayload{ArrRef: r.GUID, ReleaseID: r.ID}).Encode(), nil
+	if strings.HasPrefix(r.GUID, "arr-file:") && s.arrPrepare != nil {
+		return s.arrPrepare(ctx, r)
 	}
 	plugin, kind, ref, direct := directStream(r.GUID)
 	if !direct {

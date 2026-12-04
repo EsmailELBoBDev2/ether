@@ -24,6 +24,14 @@ interface Connection {
   webhookBaseUrl?: string;
   arrPath?: string;
   etherPath?: string;
+  arrMountPath?: string;
+  etherMountPath?: string;
+  realFiles?: {
+    reachable: number;
+    unreachable: number;
+    examplePath?: string;
+    symlinkTarget?: boolean;
+  };
   rootFolder?: string;
   qualityProfileId?: number;
   tagIds?: number[];
@@ -36,7 +44,7 @@ interface Connection {
   disabled?: boolean;
 }
 
-type ArrDraft = Omit<Connection, "live" | "lastEvent" | "liveError" | "readOnly">;
+type ArrDraft = Omit<Connection, "live" | "lastEvent" | "liveError" | "realFiles" | "readOnly">;
 
 const endpoint = "/arr-integrations";
 const brands = { radarr: "Radarr", sonarr: "Sonarr" } as const;
@@ -45,7 +53,7 @@ export function useArrIntegrations() {
   const connections = useAsync((signal) => apiFetch<Connection[]>(endpoint, { signal }), []);
   useInterval(
     () => void connections.reload(),
-    connections.data?.some((row) => row.live) ? 30000 : null,
+    connections.data?.some((row) => row.mode === "full" || row.arrPath) ? 30000 : null,
   );
   return {
     connections,
@@ -177,6 +185,27 @@ export function ArrIntegrations({
                     : ""}
                 </p>
               ) : null}
+              {row.arrPath ? (
+                <p className="text-sm text-fg-muted [overflow-wrap:anywhere]">
+                  {row.realFiles
+                    ? t("Real files: {reachable} reachable / {unreachable} not reachable", {
+                        reachable: row.realFiles.reachable,
+                        unreachable: row.realFiles.unreachable,
+                      })
+                    : t("Real files: no files checked yet")}
+                  {row.realFiles?.examplePath ? (
+                    <>
+                      {" "}
+                      ·{" "}
+                      {row.realFiles.symlinkTarget
+                        ? t("Symlink target {path} is unreachable", {
+                            path: row.realFiles.examplePath,
+                          })
+                        : t("Could not open {path}", { path: row.realFiles.examplePath })}
+                    </>
+                  ) : null}
+                </p>
+              ) : null}
             </div>
             <Button
               size="sm"
@@ -224,6 +253,8 @@ function ArrConnectionEditor({
     webhookBaseUrl: connection?.webhookBaseUrl,
     arrPath: connection?.arrPath,
     etherPath: connection?.etherPath,
+    arrMountPath: connection?.arrMountPath,
+    etherMountPath: connection?.etherMountPath,
     rootFolder: connection?.rootFolder,
     qualityProfileId: connection?.qualityProfileId,
     tagIds: connection?.tagIds,
@@ -484,6 +515,31 @@ function ArrSyncSettings({
           />
         </Field>
       </div>
+      {draft.arrPath || draft.etherPath || draft.arrMountPath || draft.etherMountPath ? (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field
+            label={t("Mount path in {app}", { app: brands[draft.kind] })}
+            htmlFor={`${fieldId}-arr-mount`}
+          >
+            <Input
+              id={`${fieldId}-arr-mount`}
+              value={draft.arrMountPath ?? ""}
+              disabled={disabled}
+              onChange={(e) => update({ arrMountPath: e.target.value })}
+              placeholder="/mnt/zurg"
+            />
+          </Field>
+          <Field label={t("Mount path in Ether")} htmlFor={`${fieldId}-ether-mount`}>
+            <Input
+              id={`${fieldId}-ether-mount`}
+              value={draft.etherMountPath ?? ""}
+              disabled={disabled}
+              onChange={(e) => update({ etherMountPath: e.target.value })}
+              placeholder="/mnt/zurg"
+            />
+          </Field>
+        </div>
+      ) : null}
       {draft.mode === "full" ? (
         <>
           <Field label={t("Ether URL for live updates")} htmlFor={`${fieldId}-webhook`}>

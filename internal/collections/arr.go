@@ -49,7 +49,10 @@ type ArrItem struct {
 }
 
 // arrRequest addresses fixed API resources on the configured connection.
-func arrRequest(ctx context.Context, a config.ArrIntegration, method, resource string, body any, limit int64) ([]byte, error) {
+func arrRequest(ctx context.Context, a config.ArrIntegration, method, endpoint string, body any, limit int64) ([]byte, error) {
+	if !strings.HasPrefix(endpoint, a.URL+"/api/v3/") {
+		return nil, errors.New("Arr API request is outside the configured connection")
+	}
 	var payload []byte
 	if body != nil {
 		var err error
@@ -58,7 +61,7 @@ func arrRequest(ctx context.Context, a config.ArrIntegration, method, resource s
 			return nil, err
 		}
 	}
-	req, err := http.NewRequestWithContext(egress.WithOperatorCredential(ctx), method, a.URL+"/api/v3/"+resource, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(egress.WithOperatorCredential(ctx), method, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, fmt.Errorf("Couldn't reach %s at that address", a.Brand())
 	}
@@ -87,7 +90,7 @@ func arrRequest(ctx context.Context, a config.ArrIntegration, method, resource s
 }
 
 func readArr(ctx context.Context, a config.ArrIntegration) ([]ArrItem, error) {
-	data, err := arrRequest(ctx, a, http.MethodGet, a.Resource(), nil, maxArrBodyBytes)
+	data, err := arrRequest(ctx, a, http.MethodGet, a.ListURL(), nil, maxArrBodyBytes)
 	if err != nil {
 		var status ArrHTTPError
 		if errors.As(err, &status) {

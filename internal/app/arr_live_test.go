@@ -186,7 +186,7 @@ func TestArrLiveModeWebhookAndLocalFile(t *testing.T) {
 		t.Fatalf("local releases: %+v", rels)
 	}
 	sources := adapters.NewStreamSources(nil)
-	sources.SetArrFiles(a.arrLocalReleases, a.openArrFile)
+	sources.SetArrFiles(a.arrLocalReleases, a.prepareArrFile, a.openArrFile)
 	payload, err := sources.FetchNZB(ctx, rels[0])
 	if err != nil {
 		t.Fatal(err)
@@ -200,6 +200,26 @@ func TestArrLiveModeWebhookAndLocalFile(t *testing.T) {
 		t.Errorf("mapped data: %q, %v", sample, err)
 	}
 	_ = media.Close()
+	// Replace the mapped movie with a library link to an unmounted target.
+	moviePath := filepath.Join(root, "Sample Movie", "movie.mkv")
+	if err := os.Remove(moviePath); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "unmounted", "movie.mkv")
+	if err := os.Symlink(missing, moviePath); err != nil {
+		t.Fatal(err)
+	}
+	sources = adapters.NewStreamSources(arrFallbackIndexer{})
+	sources.SetArrFiles(a.arrLocalReleases, a.prepareArrFile, a.openArrFile)
+	found, err := sources.Search(ctx, core.SearchRequest{Type: core.TypeMovie, ArrTitleKey: title.Key, Title: title.Title, IDs: title.IDs})
+	if err != nil || len(found) != 1 || found[0].ID != "remote" {
+		t.Fatalf("broken link blocked remote fallback: %+v, %v", found, err)
+	}
+	files := a.arrFileChecks.status(saved.ArrIntegration)
+	if files == nil || files.Reachable != 0 || files.Unreachable != 1 || files.ExamplePath != missing || !files.SymlinkTarget {
+		t.Fatalf("broken symlink status: %+v", files)
+	}
+
 	a.arrEvents = make(chan queuedArrEvent, 1)
 	func() {
 		a.arrMu.Lock()
@@ -229,7 +249,7 @@ func TestArrLiveModeWebhookAndLocalFile(t *testing.T) {
 	}
 }
 
-func TestArrMappedFileExcludesStrmAndEscapes(t *testing.T) {
+func TestArrMappedFileExcludesEscapes(t *testing.T) {
 	root := t.TempDir()
 	row := config.ArrIntegration{ArrSyncSettings: config.ArrSyncSettings{ArrPath: `D:\Movies`, EtherPath: root}}
 	for _, name := range []string{"test.MKV", "test.STRM"} {
@@ -242,7 +262,7 @@ func TestArrMappedFileExcludesStrmAndEscapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.Close()
-	for _, raw := range []string{`D:\Movies\test.STRM`, `D:\Movies\..\test.MKV`, `D:\MoviesElsewhere\test.MKV`} {
+	for _, raw := range []string{`D:\Movies\..\test.MKV`, `D:\MoviesElsewhere\test.MKV`} {
 		if f, err := openMappedArrFile(row, raw); err == nil {
 			_ = f.Close()
 			t.Errorf("allowed %s", raw)
@@ -264,5 +284,77 @@ func TestArrSonarrFileUsesTVDBEpisodeIdentity(t *testing.T) {
 	season, episode = arrPlaybackCoordinates(item, req)
 	if p := arrPlaybackPath(item, season, episode); p != "" {
 		t.Fatalf("different TVDB episode claimed the file %q", p)
+	}
+}
+
+type arrFallbackIndexer struct{}
+
+func (arrFallbackIndexer) Name() string { return "remote" }
+func (arrFallbackIndexer) Search(context.Context, core.SearchRequest) ([]core.Release, error) {
+	return []core.Release{{ID: "remote"}}, nil
+}
+func (arrFallbackIndexer) FetchNZB(context.Context, core.Release) ([]byte, error) {
+	return []byte("remote"), nil
+}
+
+func TestArrSymlinkPathMappings(t *testing.T) {
+	library, mount := t.TempDir(), t.TempDir()
+	for _, p := range []string{filepath.Join(library, "inside.mkv"), filepath.Join(mount, "target.mkv"), filepath.Join(mount, "link.strm")} {
+		if err := os.WriteFile(p, []byte("sample"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, target := range map[string]string{
+		"relative.mkv":       "inside.mkv",
+		"library.mkv":        "/arr/movies/inside.mkv",
+		"mounted.mkv":        "/debrid/target.mkv",
+		"mount-relative.mkv": "../../debrid/target.mkv",
+		"same-path.mkv":      filepath.Join(mount, "target.mkv"),
+		"mount-directory":    "/debrid",
+		"stream-link.mkv":    "/debrid/link.strm",
+		"cycle.mkv":          "cycle.mkv",
+	} {
+		if err := os.Symlink(target, filepath.Join(library, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := config.ArrIntegration{ID: "movies", Mode: "readonly", ArrSyncSettings: config.ArrSyncSettings{
+		ArrPath: "/arr/movies", EtherPath: library, ArrMountPath: "/debrid", EtherMountPath: mount,
+	}}
+	a := &App{}
+	for _, name := range []string{"relative.mkv", "library.mkv", "mounted.mkv", "mount-relative.mkv", "mount-directory/target.mkv", "same-path.mkv"} {
+		f, err := a.checkArrFile(row, "/arr/movies/"+name)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		_ = f.Close()
+	}
+	streamLink, err := a.checkArrFile(row, "/arr/movies/stream-link.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !arrStreamLink(streamLink.Name()) {
+		t.Fatal("a .strm symlink lost its target type")
+	}
+	_ = streamLink.Close()
+	if f, err := a.checkArrFile(row, "/arr/movies/cycle.mkv"); err == nil {
+		_ = f.Close()
+		t.Fatal("a cyclic link was offered as media")
+	}
+	status := a.arrFileChecks.status(row)
+	if status == nil || status.Reachable != 6 || status.Unreachable != 1 || !status.SymlinkTarget {
+		t.Fatalf("checks: %+v", status)
+	}
+	samePath := row
+	samePath.ArrMountPath, samePath.EtherMountPath = "", ""
+	f, err := openMappedArrFile(samePath, "/arr/movies/same-path.mkv")
+	if err != nil {
+		t.Fatalf("same-path mount: %v", err)
+	}
+	_ = f.Close()
+
+	row.EtherMountPath = t.TempDir()
+	if status := a.arrFileChecks.status(row); status != nil {
+		t.Fatalf("mapping change reused stale checks: %+v", status)
 	}
 }

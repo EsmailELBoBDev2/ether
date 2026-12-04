@@ -195,6 +195,7 @@ type App struct {
 	arrMu          sync.Mutex
 	arrRevision    map[string]uint64 // guarded by arrMu
 	arrEvents      chan queuedArrEvent
+	arrFileChecks  arrFileChecks
 	catalogueWake  chan struct{}
 	prowlarrMu     sync.Mutex
 	apiKeysMu      sync.Mutex

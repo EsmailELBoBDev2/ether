@@ -1334,9 +1334,7 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	}
 	hdrAuto := velaHDRSourcePreference(req.Client, profile) && core.IsAutoVersionSelector(req.Prefer)
 	var localFiles []core.Release
-	if provider, ok := s.indexer.(interface {
-		ArrFileReleases(context.Context, core.SearchRequest) []core.Release
-	}); ok {
+	if provider, ok := s.indexer.(core.ArrFileIndexer); ok {
 		localFiles = provider.ArrFileReleases(ctx, sreq)
 	}
 	preferLocal := len(localFiles) > 0 && s.resolverCfg().PreferLocalFiles

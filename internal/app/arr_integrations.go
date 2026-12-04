@@ -43,7 +43,8 @@ func (a *App) arrConnection(source string) (config.ArrIntegration, bool) {
 type arrIntegrationDTO struct {
 	config.ArrIntegration
 	arrLiveStatus
-	ReadOnly bool `json:"readOnly,omitempty"`
+	RealFiles *arrFileStatus `json:"realFiles,omitempty"`
+	ReadOnly  bool           `json:"readOnly,omitempty"`
 }
 
 func maskedArr(cfg config.Config, row config.ArrIntegration) arrIntegrationDTO {
@@ -57,6 +58,7 @@ func (c *librariesConsole) listArrIntegrations(w http.ResponseWriter, r *http.Re
 	for _, row := range cfg.ArrIntegrations {
 		dto := maskedArr(cfg, row)
 		dto.arrLiveStatus = c.app.arrLiveStatus(r.Context(), row)
+		dto.RealFiles = c.app.arrFileChecks.status(row)
 		out = append(out, dto)
 	}
 	libJSON(w, http.StatusOK, out)
@@ -184,6 +186,7 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 	case err != nil:
 		libError(w, http.StatusInternalServerError, "Could not save the connection")
 	case r.Method == http.MethodDelete:
+		a.arrFileChecks.clear(id)
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		if !saved.Disabled {
@@ -194,6 +197,7 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		a.registerArrWebhook(r.Context(), saved)
 		dto := maskedArr(a.cfg.Read(), saved)
 		dto.arrLiveStatus = a.arrLiveStatus(r.Context(), saved)
+		dto.RealFiles = a.arrFileChecks.status(saved)
 		libJSON(w, http.StatusOK, dto)
 	}
 }

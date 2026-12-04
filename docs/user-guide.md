@@ -499,8 +499,14 @@ title. Ether can still find other playable sources for it.
 **Read only** is the default. Ether polls for changes hourly and when you
 request a refresh. To play files from either mode, enter the path to the
 shared folder as seen by the Arr and by Ether. For example, map `/movies` to
-`/mnt/media/movies`. Ether skips `.strm` files and ranks readable media files
-with its other local sources.
+`/mnt/media/movies`. Ether follows library symlinks, including links made by
+Decypharr or RDTClient that point into a debrid mount such as zurg with rclone.
+If their mount path and Ether's mount path differ, fill in both mount fields.
+Ether checks each file as it looks for playback sources. For `.strm`
+files from other tools it opens the HTTP or HTTPS link with byte ranges.
+Links Ether created point directly back to the grabbed release. The subtab shows how many recently checked files it could open and
+an example of any unreachable path. If a target is unavailable, Ether can
+use its usual remote sources.
 
 Choose **Full integration** to turn on live updates and allow changes from
 Ether. Use an Ether URL that the Arr can reach and check the live update status

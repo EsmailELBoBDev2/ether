@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,51 +15,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
-
-func openMappedArrFile(row config.ArrIntegration, raw string) (*os.File, error) {
-	if row.ArrPath == "" || row.EtherPath == "" || raw == "" {
-		return nil, core.ErrNotAvailable
-	}
-	normalize := func(p string) string { return strings.ReplaceAll(p, "\\", "/") }
-	root := strings.TrimRight(normalize(row.ArrPath), "/")
-	raw = normalize(raw)
-	compareRoot, compareRaw := root, raw
-	if len(root) > 1 && root[1] == ':' || strings.HasPrefix(root, "//") {
-		compareRoot, compareRaw = strings.ToLower(root), strings.ToLower(raw)
-	}
-	if !strings.HasPrefix(compareRaw, compareRoot+"/") {
-		return nil, core.ErrNotAvailable
-	}
-	relative := raw[len(root)+1:]
-	if !filepath.IsLocal(filepath.FromSlash(relative)) || path.Clean(relative) != relative ||
-		strings.EqualFold(path.Ext(relative), ".strm") {
-		return nil, core.ErrNotAvailable
-	}
-	r, err := os.OpenRoot(row.EtherPath)
-	if err != nil {
-		return nil, core.ErrNotAvailable
-	}
-	defer r.Close()
-	relative = filepath.FromSlash(relative)
-	fi, err := r.Stat(relative)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 {
-		return nil, core.ErrNotAvailable
-	}
-	resolved, err := filepath.EvalSymlinks(filepath.Join(row.EtherPath, relative))
-	if err != nil || strings.EqualFold(filepath.Ext(resolved), ".strm") {
-		return nil, core.ErrNotAvailable
-	}
-	f, err := r.Open(relative)
-	if err != nil {
-		return nil, core.ErrNotAvailable
-	}
-	current, err := f.Stat()
-	if err != nil || !os.SameFile(fi, current) {
-		_ = f.Close()
-		return nil, core.ErrNotAvailable
-	}
-	return f, nil
-}
 
 func arrPlaybackPath(item collections.ArrItem, season, episode int) string {
 	if episode == 0 && item.HasFile {
@@ -94,34 +48,50 @@ func arrPlaybackCoordinates(item collections.ArrItem, req core.SearchRequest) (s
 
 func arrFileGUID(row config.ArrIntegration, key core.RatingKey, season, episode int, raw string) string {
 	return fmt.Sprintf("arr-file:%s:%s:%d:%d:%x", row.ID, key, season, episode,
-		sha256.Sum256([]byte(row.URL+"\x00"+row.ArrPath+"\x00"+row.EtherPath+"\x00"+raw)))
+		sha256.Sum256([]byte(arrMappingKey(row)+"\x00"+raw)))
 }
 
-func (a *App) openArrFile(ctx context.Context, guid string) (*os.File, error) {
+func (a *App) arrFileByGUID(ctx context.Context, guid string) (config.ArrIntegration, string, error) {
 	fields := strings.Split(guid, ":")
 	if len(fields) != 6 || fields[0] != "arr-file" {
-		return nil, core.ErrNotAvailable
+		return config.ArrIntegration{}, "", core.ErrNotAvailable
 	}
 	row, ok := a.arrConnection(fields[1])
 	key, err := core.ParseRatingKey(fields[2])
 	season, seasonErr := strconv.Atoi(fields[3])
 	episode, episodeErr := strconv.Atoi(fields[4])
 	if !ok || err != nil || seasonErr != nil || episodeErr != nil {
-		return nil, core.ErrNotAvailable
+		return config.ArrIntegration{}, "", core.ErrNotAvailable
 	}
 	item, err := a.storedArrItem(ctx, row, key)
 	if err != nil {
-		return nil, core.ErrNotAvailable
+		return config.ArrIntegration{}, "", core.ErrNotAvailable
 	}
 	raw := arrPlaybackPath(item, season, episode)
 	if arrFileGUID(row, key, season, episode, raw) != guid {
+		return config.ArrIntegration{}, "", core.ErrNotAvailable
+	}
+	return row, raw, nil
+}
+
+func (a *App) openArrFile(ctx context.Context, guid string) (*os.File, error) {
+	row, raw, err := a.arrFileByGUID(ctx, guid)
+	if err != nil {
+		return nil, err
+	}
+	f, err := a.checkArrFile(row, raw)
+	if err != nil {
 		return nil, core.ErrNotAvailable
 	}
-	return openMappedArrFile(row, raw)
+	if arrStreamLink(raw) || arrStreamLink(f.Name()) {
+		_ = f.Close()
+		return nil, core.ErrNotAvailable
+	}
+	return f, nil
 }
 
 func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []core.Release {
-	if req.ArrTitleKey == 0 || req.ReleaseAliasesOnly {
+	if req.ArrTitleKey == 0 || req.ReleaseAliasesOnly || core.IsBackgroundCheck(ctx) || core.SpeculativeIndexerWork(ctx) {
 		return nil
 	}
 	var out []core.Release
@@ -135,7 +105,7 @@ func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []co
 		}
 		season, episode := arrPlaybackCoordinates(item, req)
 		raw := arrPlaybackPath(item, season, episode)
-		f, err := openMappedArrFile(row, raw)
+		f, err := a.checkArrFile(row, raw)
 		if err != nil {
 			continue
 		}
@@ -144,7 +114,15 @@ func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []co
 		if err != nil {
 			continue
 		}
-		name := filepath.Base(f.Name())
+		name, size := filepath.Base(f.Name()), fi.Size()
+		if arrStreamLink(raw) || arrStreamLink(name) {
+			if size > maxArrSTRMBytes {
+				a.arrFileChecks.record(row, raw, unreachableArrFile{path: f.Name()})
+				continue
+			}
+			name = strings.TrimSuffix(name, filepath.Ext(name))
+			size = 0
+		}
 		info := releaseparse.Parse(name)
 		info.Title, info.Year = req.Title, req.Year
 		if info.Height == 0 {
@@ -161,7 +139,7 @@ func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []co
 		}
 		guid := arrFileGUID(row, req.ArrTitleKey, season, episode, raw)
 		out = append(out, core.Release{ID: fmt.Sprintf("arr:%x", sha256.Sum256([]byte(guid))), GUID: guid,
-			Name: name, Indexer: row.Name, Protocol: "direct", Size: fi.Size(), Info: info, Category: category,
+			Name: name, Indexer: row.Name, Protocol: "direct", Size: size, Info: info, Category: category,
 			TitleIDs: req.IDs, TitleIDsEchoed: true, PubDate: time.Now(), Grabs: 1_000_000,
 		})
 	}

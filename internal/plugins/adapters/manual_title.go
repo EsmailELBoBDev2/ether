@@ -62,8 +62,9 @@ func (s *StreamSources) ArrFileReleases(ctx context.Context, req core.SearchRequ
 	return s.arrFiles(ctx, req)
 }
 
-func (s *StreamSources) SetArrFiles(search func(context.Context, core.SearchRequest) []core.Release, open func(context.Context, string) (*os.File, error)) {
-	s.arrFiles, s.arrOpen = search, open
+func (s *StreamSources) SetArrFiles(search func(context.Context, core.SearchRequest) []core.Release,
+	prepare func(context.Context, core.Release) ([]byte, error), open func(context.Context, string) (*os.File, error)) {
+	s.arrFiles, s.arrPrepare, s.arrOpen = search, prepare, open
 }
 
 func (s *StreamSources) openArrFile(ctx context.Context, ref string) (*os.File, error) {

@@ -750,6 +750,11 @@ type Indexer interface {
 	FetchNZB(ctx context.Context, r Release) ([]byte, error)
 }
 
+// ArrFileIndexer lists matching configured Arr files without querying remote indexers.
+type ArrFileIndexer interface {
+	ArrFileReleases(context.Context, SearchRequest) []Release
+}
+
 type ResolveRequest struct {
 	// RecoveryMaxHeight constrains fresh source discovery after repeated
 	// playback stalls, including when the original quality floor was higher.

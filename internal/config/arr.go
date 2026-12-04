@@ -29,6 +29,8 @@ type ArrSyncSettings struct {
 	WebhookBaseURL   string `json:"webhookBaseUrl,omitempty"`
 	ArrPath          string `json:"arrPath,omitempty"`
 	EtherPath        string `json:"etherPath,omitempty"`
+	ArrMountPath     string `json:"arrMountPath,omitempty"`
+	EtherMountPath   string `json:"etherMountPath,omitempty"`
 	RootFolder       string `json:"rootFolder,omitempty"`
 	QualityProfileID int    `json:"qualityProfileId,omitempty"`
 	TagIDs           []int  `json:"tagIds,omitempty"`
@@ -47,6 +49,10 @@ func (a *ArrSyncSettings) normalize() error {
 	}
 	if (a.ArrPath == "") != (a.EtherPath == "") || (a.EtherPath != "" && !filepath.IsAbs(a.EtherPath)) {
 		return errors.New("Enter both path mapping folders and use an absolute Ether path")
+	}
+	if (a.ArrMountPath == "") != (a.EtherMountPath == "") ||
+		(a.EtherMountPath != "" && (a.EtherPath == "" || !filepath.IsAbs(a.EtherMountPath))) {
+		return errors.New("Enter both mount mapping folders, with an absolute Ether mount path")
 	}
 	if a.Monitor != "" && !slices.Contains([]string{"all", "future", "missing", "existing", "firstSeason", "latestSeason", "none"}, a.Monitor) {
 		return errors.New("Choose a supported Sonarr monitoring option")
@@ -107,6 +113,10 @@ func (a ArrIntegration) Resource() string {
 		resource = "series"
 	}
 	return resource
+}
+
+func (a ArrIntegration) ListURL() string {
+	return a.URL + "/api/v3/" + a.Resource()
 }
 
 func normalizeArrIntegrations(rows []ArrIntegration) error {

@@ -32,7 +32,7 @@ func ArrNotFound(err error) bool {
 }
 
 func arrJSON(ctx context.Context, a config.ArrIntegration, method, resource string, body, target any) error {
-	data, err := arrRequest(ctx, a, method, resource, body, arrDetailLimit)
+	data, err := arrRequest(ctx, a, method, a.URL+"/api/v3/"+resource, body, arrDetailLimit)
 	if err != nil || target == nil {
 		return err
 	}

@@ -1809,7 +1809,6 @@ export default function Recommendations() {
           ariaLabel={t("Page")}
           value={pageKey}
           onChange={(v) => {
-            if (v === "mode-and-tuning") return openSettings();
             setPending(null);
             setDrawer(null);
             setQuery({ page: v, row: null, add: null });
@@ -1830,11 +1829,6 @@ export default function Recommendations() {
             ...(pageOptions.length
               ? pageOptions
               : [{ value: pageKey, label: pageName, group: "", icon: null, hint: "" }]),
-            {
-              value: "mode-and-tuning",
-              label: t("Mode and tuning"),
-              icon: <Settings2 size={14} />,
-            },
           ]}
         />
         <div className="app-scroll order-3 -mx-3 flex w-[calc(100%+1.5rem)] flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-3 [&_button]:shrink-0 [&>*]:shrink-0 sm:order-2 sm:mx-0 sm:w-auto sm:flex-wrap sm:overflow-visible sm:px-0">
@@ -1911,8 +1905,12 @@ export default function Recommendations() {
             ) : null}
           </label>
         </div>
-        <span className="order-2 ml-auto flex items-center sm:order-3">
+        <span className="order-2 ml-auto flex items-center gap-2 sm:order-3">
           {previewing ? <Spinner size={12} label={t("Building the page")} /> : null}
+          <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={openSettings}>
+            <Settings2 size={14} />
+            {t("Mode and tuning")}
+          </Button>
         </span>
       </div>
     </div>

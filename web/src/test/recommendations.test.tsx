@@ -257,8 +257,7 @@ describe("Recommendations designer", () => {
       () => expect(screen.getByRole("button", { name: "Page" })).toHaveTextContent("Music"),
       WAIT,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Page" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Mode and tuning" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mode and tuning" }));
     const drawer = await screen.findByRole("dialog", {}, WAIT);
     expect(within(drawer).getByRole("radio", { name: /Curated/ })).toHaveAttribute(
       "aria-checked",
@@ -520,8 +519,7 @@ describe("default rows that load slowly", () => {
   it("drops a Reset that was cancelled while they loaded", async () => {
     const { fake, release } = slowTemplate();
     await screen.findByRole("button", { name: "Add the default rows" }, WAIT);
-    fireEvent.click(screen.getByRole("button", { name: "Page" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Mode and tuning" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mode and tuning" }));
     const settings = await screen.findByRole("dialog", {}, WAIT);
     fireEvent.click(within(settings).getByRole("button", { name: /Reset to default/ }));
     fireEvent.click(within(settings).getByRole("button", { name: "Reset page" }));

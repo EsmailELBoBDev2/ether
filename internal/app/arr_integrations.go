@@ -1,10 +1,12 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/collections"
@@ -19,6 +21,9 @@ func (c *librariesConsole) arrIntegrationsHandler() http.Handler {
 	mux.HandleFunc("GET /{$}", c.listArrIntegrations)
 	mux.HandleFunc("POST /{$}", c.saveArrIntegration)
 	mux.HandleFunc("POST /test", c.testArrIntegration)
+	mux.HandleFunc("POST /options", c.arrOptions)
+	mux.HandleFunc("POST /title", c.arrTitleAction)
+	mux.HandleFunc("POST /title/state", c.arrTitleFacts)
 	mux.HandleFunc("PUT /kind/{kind}", c.setArrKindEnabled)
 	mux.HandleFunc("PUT /{connection}", c.saveArrIntegration)
 	mux.HandleFunc("DELETE /{connection}", c.saveArrIntegration)
@@ -37,7 +42,9 @@ func (a *App) arrConnection(source string) (config.ArrIntegration, bool) {
 
 type arrIntegrationDTO struct {
 	config.ArrIntegration
-	ReadOnly bool `json:"readOnly,omitempty"`
+	arrLiveStatus
+	RealFiles *arrFileStatus `json:"realFiles,omitempty"`
+	ReadOnly  bool           `json:"readOnly,omitempty"`
 }
 
 func maskedArr(cfg config.Config, row config.ArrIntegration) arrIntegrationDTO {
@@ -45,11 +52,14 @@ func maskedArr(cfg config.Config, row config.ArrIntegration) arrIntegrationDTO {
 	return arrIntegrationDTO{ArrIntegration: row, ReadOnly: slices.Contains(cfg.SourceFileLocks().ArrIntegrations, row.ID)}
 }
 
-func (c *librariesConsole) listArrIntegrations(w http.ResponseWriter, _ *http.Request) {
+func (c *librariesConsole) listArrIntegrations(w http.ResponseWriter, r *http.Request) {
 	cfg := c.app.cfg.Read()
 	out := make([]arrIntegrationDTO, 0, len(cfg.ArrIntegrations))
 	for _, row := range cfg.ArrIntegrations {
-		out = append(out, maskedArr(cfg, row))
+		dto := maskedArr(cfg, row)
+		dto.arrLiveStatus = c.app.arrLiveStatus(r.Context(), row)
+		dto.RealFiles = c.app.arrFileChecks.status(row)
+		out = append(out, dto)
 	}
 	libJSON(w, http.StatusOK, out)
 }
@@ -114,7 +124,30 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 	}
 	a.arrMu.Lock()
 	defer a.arrMu.Unlock()
-	var saved config.ArrIntegration
+	var saved, unregistered config.ArrIntegration
+	cfg := a.cfg.Read()
+	for _, old := range cfg.ArrIntegrations {
+		if old.ID != id || slices.Contains(cfg.SourceFileLocks().ArrIntegrations, id) {
+			continue
+		}
+		remove := r.Method == http.MethodDelete && old.Mode == "full"
+		if r.Method != http.MethodDelete {
+			next, err := arrDraft(cfg, id, draft)
+			if err != nil {
+				libError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			remove = old.Mode == "full" && (next.Mode != "full" || old.URL != next.URL || (arrCallback(old) != "" && arrCallback(next) == ""))
+		}
+		if remove {
+			if err := a.removeArrWebhook(r.Context(), old); err != nil {
+				libError(w, http.StatusBadGateway, err.Error())
+				return
+			}
+			unregistered = old
+		}
+		break
+	}
 	err := a.cfg.Update(func(cfg *config.Config) error {
 		if slices.Contains(cfg.SourceFileLocks().ArrIntegrations, id) {
 			return arrEditError{"This connection is managed by the server configuration"}
@@ -141,6 +174,11 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		}
 		return nil
 	})
+	if err != nil && unregistered.ID != "" {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
+		a.registerArrWebhook(ctx, unregistered)
+		cancel()
+	}
 	var invalid arrEditError
 	switch {
 	case errors.As(err, &invalid):
@@ -148,6 +186,7 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 	case err != nil:
 		libError(w, http.StatusInternalServerError, "Could not save the connection")
 	case r.Method == http.MethodDelete:
+		a.arrFileChecks.clear(id)
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		if !saved.Disabled {
@@ -155,7 +194,11 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 				a.log.Warn("could not schedule Arr connection refresh", "err", err)
 			}
 		}
-		libJSON(w, http.StatusOK, maskedArr(a.cfg.Read(), saved))
+		a.registerArrWebhook(r.Context(), saved)
+		dto := maskedArr(a.cfg.Read(), saved)
+		dto.arrLiveStatus = a.arrLiveStatus(r.Context(), saved)
+		dto.RealFiles = a.arrFileChecks.status(saved)
+		libJSON(w, http.StatusOK, dto)
 	}
 }
 

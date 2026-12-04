@@ -273,3 +273,33 @@ it("opens a catalogue plugin and PosterFlow as integration tabs", async () => {
     fireEvent.click(screen.getAllByRole("tab", { name: "Overview" })[0]!);
   }
 });
+
+it("defaults a new Arr connection to read only and saves only the editable settings", async () => {
+  const { fake } = renderApp("/services");
+  fireEvent.click(await screen.findByRole("link", { name: "Manage Radarr" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Add Radarr" }));
+  expect(screen.getByRole("button", { name: "Connection mode" })).toHaveTextContent("Read only");
+  expect(screen.queryByLabelText("Ether URL for live updates")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Read-only library" } });
+  fireEvent.change(screen.getByLabelText("Server URL"), {
+    target: { value: "http://archive:7878" },
+  });
+  fireEvent.change(screen.getByLabelText("API key"), { target: { value: "arr-key" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Manage Read-only library" }));
+  fireEvent.click(screen.getByRole("button", { name: "Connection mode" }));
+  fireEvent.click(await screen.findByRole("option", { name: "Full integration" }));
+  fireEvent.change(screen.getByLabelText("Ether URL for live updates"), {
+    target: { value: "http://ether:32400" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Load options" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Quality profile" })).toBeEnabled(),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls(fake, "PUT", "/arr-integrations/")).toHaveLength(1));
+  const payload = calls(fake, "PUT", "/arr-integrations/")[0]?.body;
+  expect(payload).toMatchObject({ mode: "full", webhookBaseUrl: "http://ether:32400" });
+  expect(payload).not.toHaveProperty("live");
+  expect(payload).not.toHaveProperty("readOnly");
+});

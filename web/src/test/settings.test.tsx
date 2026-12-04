@@ -689,10 +689,8 @@ describe("Settings", () => {
     expect(live().personalize.postPlay).toBe(!upNext);
   });
 
-  it("keeps personal touches on Recommendations › Tuning for everyone, not for one viewer", async () => {
-    renderApp("/recommendations");
-    fireEvent.click(await screen.findByRole("button", { name: "Mode and tuning" }, WAIT));
-    fireEvent.click(await screen.findByRole("tab", { name: "Tuning" }, WAIT));
+  it("keeps personal touches on Viewers › Watchlists for everyone, not for one viewer", async () => {
+    renderApp("/viewers/watchlists");
     expect(
       await screen.findByLabelText("Match and finish time on details", {}, WAIT),
     ).toBeVisible();

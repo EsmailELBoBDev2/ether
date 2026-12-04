@@ -41,7 +41,7 @@ func (k etherRowKind) ID() string { return EtherRowSource(k.info.Kind) }
 func (k etherRowKind) Describe() KindDescribe {
 	desc := KindDescribe{
 		Label: extend.Text{Source: k.info.Title},
-		Hint:  extend.T(k.info.Description), Editor: "etherRow", Order: 90, Defaults: "{}",
+		Hint:  extend.Text{Source: k.info.Description}, Editor: "etherRow", Order: 90, Defaults: "{}",
 	}
 	for _, p := range k.info.Params {
 		kind := p.Type

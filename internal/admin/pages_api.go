@@ -585,10 +585,3 @@ func previewRows(rows []core.HomeRow) []previewRow {
 	}
 	return out
 }
-
-func nonNil[T any](s []T) []T {
-	if s == nil {
-		return []T{}
-	}
-	return s
-}

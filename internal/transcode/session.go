@@ -143,7 +143,8 @@ type sessionInput struct {
 	sourceLimitPicture  *videoContract
 	copyFallback        bool // copied video failed its packet conversion; encode this session
 	copyDiscontinuities map[int]bool
-	noPause             bool            // platform cannot suspend ffmpeg
+	noPause             bool // platform cannot suspend ffmpeg
+	startupFailed       bool
 	inputFailed         bool            // exhausted this input; HTTP retries cannot restart it
 	failedInputs        map[string]bool // inputs that exhausted encoder failure; never swap back
 	lastFailStderr      string

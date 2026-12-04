@@ -456,7 +456,29 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 		}
 	}
 	for vpos < vend {
-		n, rerr, werr := m.copyRange(ctx, w, g, srcpos, vend-vpos, count, false, grant)
+		readCtx := ctx
+		endRead := func() {}
+		if g.ctx != nil && s.mediaBytes.Load() == 0 {
+			// A startup handoff or terminal failure must wake the old range.
+			var cancel context.CancelFunc
+			readCtx, cancel = context.WithCancel(ctx)
+			stop := context.AfterFunc(g.ctx, cancel)
+			endRead = func() {
+				stop()
+				cancel()
+			}
+		}
+		n, rerr, werr := m.copyRange(readCtx, w, g, srcpos, vend-vpos, count, false, grant)
+		endRead()
+		if errors.Is(rerr, context.Canceled) && ctx.Err() == nil && g.ctx != nil && g.ctx.Err() != nil {
+			s.mu.Lock()
+			failed := s.startupFailed
+			s.mu.Unlock()
+			if failed {
+				return errStartupSourceUnavailable
+			}
+			rerr = errRetired
+		}
 		vpos += n
 		srcpos += n
 		if werr != nil {

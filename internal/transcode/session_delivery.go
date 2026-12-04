@@ -135,6 +135,11 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			return
 		}
 		s.mu.Lock()
+		if s.startupFailed {
+			s.mu.Unlock()
+			s.writeMediaStartError(w, "segment", t, n, errPlaybackStart)
+			return
+		}
 		if s.closed {
 			s.mu.Unlock()
 			if waitingRun != 0 || superseded {
@@ -820,6 +825,11 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			return
 		}
 		s.mu.Lock()
+		if s.startupFailed {
+			s.mu.Unlock()
+			s.writeMediaStartError(w, "init", t, InitSegment, errPlaybackStart)
+			return
+		}
 		if s.closed {
 			s.mu.Unlock()
 			if waitingRun != 0 || superseded {

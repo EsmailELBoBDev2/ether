@@ -127,7 +127,7 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 		candidates = append(candidates, alt)
 	}
 
-	verify := func(g *generation) error {
+	verify := func(_ context.Context, g *generation) error {
 		info := g.infoSnapshot()
 		switch {
 		case ctx.Err() != nil:

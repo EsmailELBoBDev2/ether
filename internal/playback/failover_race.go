@@ -33,11 +33,11 @@ type raceResult struct {
 // dropped in the background. Add-on stream links that open on demand
 // (core.Release.OpensOnDemand) never race: each open makes the add-on fetch
 // a release, so the sequential failover tries them one after another.
-func (m *Manager) raceAlternates(ctx context.Context, s *session, tried []string, alternates []core.Release, fallback func(int64) core.MediaInfo, width int, accept func(*generation) error, prefer func(*generation) bool) (*generation, []string, error) {
+func (m *Manager) raceAlternates(ctx context.Context, s *session, tried []string, alternates []core.Release, fallback func(int64) core.MediaInfo, width int, accept func(context.Context, *generation) error, prefer func(*generation) bool) (*generation, []string, error) {
 	return m.raceGenerations(ctx, s, tried, alternates, fallback, width, accept, prefer, true)
 }
 
-func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []string, alternates []core.Release, fallback func(int64) core.MediaInfo, width int, accept func(*generation) error, prefer func(*generation) bool, swap bool) (*generation, []string, error) {
+func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []string, alternates []core.Release, fallback func(int64) core.MediaInfo, width int, accept func(context.Context, *generation) error, prefer func(*generation) bool, swap bool) (*generation, []string, error) {
 	var cands []core.Release
 	gate := m.preferenceGate(s, tried)
 	if !swap {
@@ -84,7 +84,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 				}
 			}
 			if err == nil && accept != nil {
-				if e := accept(g); e != nil {
+				if e := accept(rctx, g); e != nil {
 					m.dropGeneration(g)
 					g = nil
 					err = e
@@ -201,7 +201,7 @@ func (m *Manager) drainRace(s *session, results chan raceResult, n int) {
 			switch {
 			case r.err == nil && r.g != nil:
 				m.dropGeneration(r.g)
-			case r.err != nil && !errors.Is(r.err, context.Canceled):
+			case r.err != nil && !errors.Is(r.err, context.Canceled) && !errors.Is(r.err, errStandbyNeedsEncoding):
 				s.mu.Lock()
 				if !slices.Contains(s.tried, r.alt.ID) {
 					s.tried = append(s.tried, r.alt.ID)

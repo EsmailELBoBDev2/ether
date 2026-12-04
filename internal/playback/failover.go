@@ -1942,7 +1942,9 @@ type failoverOpts struct {
 	reason         string
 	down           bool
 	repeatedStalls bool
-	sourceBps      float64 // measured sustainable source throughput for a speed-triggered downshift
+	sourceBps      float64 // sustainable throughput of the current source
+	sourceMeasured bool
+	startup        bool
 	stopOnFailure  bool
 	strictDirect   bool // a different release needs a new direct-play decision
 	// stallRecovery: the trigger is a stalled media host, not bad data.
@@ -2021,14 +2023,17 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		sourceErr = cur.sourceFailure()
 	}
 	unreadable := !fo.encoder && permanentSourceFailure(sourceErr)
-	replaceable := s.replaceableLocked(unreadable || fo.repeatedStalls)
+	replaceable := s.replaceableLocked(unreadable || fo.repeatedStalls || fo.startup)
 	direct := fo.strictDirect || (s.decision == core.DecisionDirectPlay && !spliceable(s.container, s.name))
 	s.mu.Unlock()
 	if closed {
 		return nil, fmt.Errorf("playback: session %s ended: %w", s.id, core.ErrNotFound)
 	}
-	if cur != observed {
+	if cur != observed && !fo.startup {
 		return cur, nil // someone else already swapped
+	}
+	if fo.startup && m.startupHasOutput(s) {
+		return cur, nil
 	}
 	if fo.stillNeeded != nil && !fo.stillNeeded() {
 		return cur, nil
@@ -2036,12 +2041,16 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	if fo.stopOnFailure {
 		defer func() {
 			if retErr != nil && !errors.Is(retErr, errRequireRemux) {
-				m.Stop(s.id)
+				if fo.startup {
+					m.failStarvedStartup(s, cur)
+				} else {
+					m.Stop(s.id)
+				}
 			}
 		}()
 	}
 	if !replaceable {
-		if fo.stopOnFailure && m.trySkipDamagedSegment(ctx, s, cur, at) {
+		if fo.stopOnFailure && !fo.startup && m.trySkipDamagedSegment(ctx, s, cur, at) {
 			return cur, nil
 		}
 		if unreadable {
@@ -2061,7 +2070,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		return nil, fmt.Errorf("%w: selected release cannot be replaced", core.ErrNotAvailable)
 	}
 	if failovers >= m.opts.MaxFailovers {
-		if fo.stopOnFailure && m.trySkipDamagedSegment(ctx, s, cur, at) {
+		if fo.stopOnFailure && !fo.startup && m.trySkipDamagedSegment(ctx, s, cur, at) {
 			return cur, nil
 		}
 		return nil, fmt.Errorf("%w: session %s gave up after %d failovers", core.ErrNotAvailable, s.id, failovers)
@@ -2114,7 +2123,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	if !fo.encoder {
 		s.tried = slices.Clone(tried)
 	}
-	if fo.down && !fo.repeatedStalls {
+	if fo.down && !fo.repeatedStalls && !fo.startup {
 		tried = append(tried, s.downTried...)
 	}
 	alternates := s.alternates
@@ -2152,27 +2161,23 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		return info
 	}
 	curBps := replacementBps(cur, 0)
-	// Compare file consumption, independently of the codecs the muxer can
-	// copy. Allow a margin for variable-rate media and short fetch stalls.
-	maxSourceBps := fo.sourceBps * 0.8
-	maxOutputBps := maxSourceBps
-	if fo.down {
-		// Stall-backed last-mile evidence can cap the encoder without constraining
-		// which replacement file the server can read.
-		if budget := float64(m.clientDeliveryBudget(s)) * (1000.0 / 8); budget > 0 && (maxOutputBps == 0 || budget < maxOutputBps) {
-			maxOutputBps = budget
+	// Keep input consumption and client output budgets independent.
+	currentMeasured := fo.sourceMeasured
+	clientBudget := float64(m.clientDeliveryBudget(s)) * (1000.0 / 8)
+	outputBudget := func(sourceBudget float64) float64 {
+		if clientBudget > 0 && (sourceBudget == 0 || clientBudget < sourceBudget) {
+			return clientBudget
 		}
+		return sourceBudget
 	}
-	admitDown := func(next *generation) error {
-		if !fo.down {
-			return nil
-		}
-		bps := replacementBps(next, oldInfo.Duration)
-		if bps <= 0 || bps >= curBps || (maxSourceBps > 0 && bps > maxSourceBps) ||
-			(cur.src.Size() > 0 && next.src.Size() >= cur.src.Size()) {
-			return fmt.Errorf("down-failover candidate exceeds bitrate budget (candidate %.0f B/s, current %.0f B/s, budget %.0f B/s): %w", bps, curBps, maxSourceBps, core.ErrNotAvailable)
-		}
-		return nil
+	maxSourceBps := fo.sourceBps * 0.8
+	maxOutputBps := 0.0
+	if fo.down {
+		maxOutputBps = outputBudget(maxSourceBps)
+	}
+	budgetSource := "unmeasured"
+	if currentMeasured {
+		budgetSource = "current"
 	}
 	var (
 		g           *generation
@@ -2192,22 +2197,35 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		p, ok := hls.(interface{ SwapWouldCopyVideo(core.MediaInfo) bool })
 		return ok && p.SwapWouldCopyVideo(next.infoSnapshot())
 	}
-	// Without a throughput estimate, avoid adding video encoding to an
-	// already slow path. A measured budget permits a fitting, convertible
-	// input when no copy-compatible release is available.
-	acceptDown := func(next *generation) error {
-		if err := admitDown(next); err != nil {
-			return err
+	trialAt := at
+	acceptDown := func(ctx context.Context, next *generation) error {
+		if !fo.down {
+			return nil
 		}
-		if fo.down && !fo.repeatedStalls && !direct && maxSourceBps <= 0 && !copyCandidate(next) {
-			return fmt.Errorf("replacement needs video encoding without a measured source budget: %w", core.ErrNotAvailable)
+		bps := replacementBps(next, oldInfo.Duration)
+		if bps <= 0 || bps >= curBps || (cur.src.Size() > 0 && next.src.Size() >= cur.src.Size()) {
+			return fmt.Errorf("down-failover candidate is not a lower-bitrate smaller source (candidate %.0f B/s, current %.0f B/s): %w", bps, curBps, core.ErrNotAvailable)
+		}
+		budget, origin, release := maxSourceBps, budgetSource, cur.releaseID()
+		if !currentMeasured && !fo.repeatedStalls {
+			rate, err := m.trialReplacementRead(ctx, next, AlignTime(trialAt, oldInfo.Duration, next.infoSnapshot().Duration), bps)
+			if err != nil {
+				return err
+			}
+			next.trialSourceBps = rate
+			budget, origin, release = rate*0.8, "candidate", next.releaseID()
+		}
+		log.Debug("down-failover source budget", "budgetSource", origin, "budgetRelease", release,
+			"candidateRelease", next.releaseID(), "candidateBps", int64(bps), "sourceBudgetBps", int64(budget))
+		if origin != "unmeasured" && bps > budget {
+			return fmt.Errorf("down-failover candidate exceeds %s source budget (candidate %.0f B/s, budget %.0f B/s): %w", origin, bps, budget, core.ErrNotAvailable)
 		}
 		return nil
 	}
 	if fo.down && !fo.repeatedStalls {
 		g = m.joinSpeedAlternate(ctx, cur, tried)
 		if g != nil {
-			err := acceptDown(g)
+			err := acceptDown(ctx, g)
 			if err == nil {
 				err = m.preflightSwap(ctx, s, g)
 			}
@@ -2227,25 +2245,31 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			}
 		}
 	}
+	const maxStartupCandidates = 6
 	if g == nil && !direct && prepared == nil && !s.isKind() {
 		// Any healthy alternate continues an encoder session, so open
 		// several at once instead of stalling through each broken one.
 		var failed []string
 		width := failoverRaceWidth
-		var accept func(*generation) error
+		var accept func(context.Context, *generation) error
 		if fo.down {
 			width = 2
 			accept = acceptDown
 		}
 		if fo.encoder {
-			accept = func(next *generation) error {
+			accept = func(_ context.Context, next *generation) error {
 				if !copyCandidate(next) {
 					return fmt.Errorf("replacement needs video encoding: %w", core.ErrNotAvailable)
 				}
 				return nil
 			}
 		}
-		g, failed, lastErr = m.raceAlternates(ctx, s, tried, alternates, fallback, width, accept, preferCopy)
+		raceAlternates := alternates
+		if fo.startup {
+			raceAlternates = withoutTried(alternates, tried)
+			raceAlternates = raceAlternates[:min(len(raceAlternates), maxStartupCandidates)]
+		}
+		g, failed, lastErr = m.raceAlternates(ctx, s, tried, raceAlternates, fallback, width, accept, preferCopy)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -2264,7 +2288,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		var copySearchCtx context.Context
 		var copySearchCancel context.CancelFunc
 		morePasses := 0
-		for attempt := 0; g == nil && m.attemptAllowed(attempt); attempt++ {
+		for attempt := 0; g == nil && m.attemptAllowed(attempt) && (!fo.startup || attempt < maxStartupCandidates); attempt++ {
 			attemptCtx := ctx
 			if copySearchCtx != nil {
 				attemptCtx = copySearchCtx
@@ -2319,7 +2343,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				g, err = nil, fmt.Errorf("replacement needs video encoding: %w", core.ErrNotAvailable)
 			}
 			if err == nil {
-				err = acceptDown(g)
+				err = acceptDown(attemptCtx, g)
 				if err != nil {
 					m.dropGeneration(g)
 					g = nil
@@ -2421,14 +2445,14 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			if fo.stillNeeded != nil && !fo.stillNeeded() {
 				return cur, nil
 			}
-			if maxOutputBps > 0 && !direct && ctx.Err() == nil {
+			if !fo.startup && maxOutputBps > 0 && !direct && ctx.Err() == nil {
 				if err := m.reduceOutputBitrate(ctx, s, cur, int(maxOutputBps*8/1000)); err == nil {
 					return cur, nil
 				} else if !errors.Is(err, core.ErrNotAvailable) {
 					lastErr = err
 				}
 			}
-			if fo.stopOnFailure && m.trySkipDamagedSegment(ctx, s, cur, at) {
+			if fo.stopOnFailure && !fo.startup && m.trySkipDamagedSegment(ctx, s, cur, at) {
 				return cur, nil
 			}
 			if s.offer.Release.ID != "" {
@@ -2438,7 +2462,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			}
 			if fo.quietFailure {
 				log.Debug("failover found no working release", "err", lastErr)
-			} else {
+			} else if !fo.startup {
 				log.Error("failover found no working release", "err", lastErr)
 				m.recordTimeline(s, TimelineEvent{
 					Kind:    "failover",
@@ -2449,7 +2473,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				})
 				m.emitEvent("error", s, lastErr)
 			}
-			if fo.down && !fo.repeatedStalls {
+			if fo.down && !fo.repeatedStalls && !fo.startup {
 				m.noteFailedDownFailover(s, tried)
 			}
 			return nil, fmt.Errorf("playback: failover: %w", lastErr)
@@ -2499,7 +2523,13 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				}
 			}
 		}
-		swapCtx, cancelSwap := context.WithCancel(ctx)
+		var swapCtx context.Context
+		var cancelSwap context.CancelFunc
+		if fo.startup {
+			swapCtx, cancelSwap = context.WithTimeout(ctx, 10*time.Second)
+		} else {
+			swapCtx, cancelSwap = context.WithCancel(ctx)
+		}
 		stopCancel := context.AfterFunc(s.stopCtx, cancelSwap)
 		err := swap(swapCtx, m.urlFor(g), newInfo, target)
 		if err == nil {
@@ -2510,17 +2540,19 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					elapsed := time.Since(started)
 					m.swapLatency.observe(elapsed)
 					log.Info("replacement output contiguous", "release", g.releaseID(), "elapsed", elapsed, "sourceReserveTarget", m.swapLatency.target())
-					// One old source stays available briefly after the first
-					// contiguous replacement output, without a second encoder.
-					timer := time.NewTimer(time.Second)
-					select {
-					case <-timer.C:
-					case <-readyCtx.Done():
-						err = readyCtx.Err()
-					}
-					timer.Stop()
-					if err == nil {
-						err = ready.WaitForReplacementOutput(readyCtx, m.urlFor(g))
+					if !fo.startup {
+						// One old source stays available briefly after the first
+						// contiguous replacement output, without a second encoder.
+						timer := time.NewTimer(time.Second)
+						select {
+						case <-timer.C:
+						case <-readyCtx.Done():
+							err = readyCtx.Err()
+						}
+						timer.Stop()
+						if err == nil {
+							err = ready.WaitForReplacementOutput(readyCtx, m.urlFor(g))
+						}
 					}
 				}
 				cancelReady()
@@ -2543,8 +2575,12 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		if err == nil {
 			if fo.down {
-				if adaptive, ok := hls.(core.AdaptiveBitrateCapper); ok && maxOutputBps > 0 {
-					if _, capErr := adaptive.CapAdaptiveBitrate(m.urlFor(g), int(maxOutputBps*8/1000)); capErr != nil {
+				budget := maxOutputBps
+				if g.trialSourceBps > 0 {
+					budget = outputBudget(g.trialSourceBps * 0.8)
+				}
+				if adaptive, ok := hls.(core.AdaptiveBitrateCapper); ok && budget > 0 {
+					if _, capErr := adaptive.CapAdaptiveBitrate(m.urlFor(g), int(budget*8/1000)); capErr != nil {
 						log.Debug("adaptive bitrate cap could not be applied after source replacement", "err", capErr)
 					}
 				}
@@ -2563,7 +2599,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		m.dropGeneration(g)
 		m.unpinLive(failedID)
 		tried = append(tried, failedID)
-		if fo.down && !fo.repeatedStalls {
+		if fo.down && !fo.repeatedStalls && !fo.startup {
 			m.noteFailedDownFailover(s, tried)
 		} else if fo.encoder {
 			m.noteTriedReleases(s, []string{failedID})
@@ -2582,7 +2618,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				remuxSwitch = false
 				continue
 			}
-			if m.trySkipDamagedSegment(ctx, s, cur, at) {
+			if !fo.startup && m.trySkipDamagedSegment(ctx, s, cur, at) {
 				return cur, nil
 			}
 			log.Error("hls input swap failed", "err", err)
@@ -2668,9 +2704,14 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		m.emitSourceFailover(s, cur, g, false, fo.reason)
 		m.emitEvent("failover", s, nil)
 	}
+	finalBudgetSource, budgetRelease, measured := budgetSource, cur.releaseID(), fo.sourceBps
+	if g.trialSourceBps > 0 {
+		finalBudgetSource, budgetRelease, measured = "candidate", g.releaseID(), g.trialSourceBps
+	}
 	log.Info("failed over", "release", g.res.Release.Name, "size", g.src.Size(), "duration", newInfo.Duration, "remuxSwitch", remuxSwitch,
 		"reason", fo.reason, "chosen_score", g.res.Release.Score, "previous_score", cur.res.Release.Score,
-		"candidateBps", int64(replacementBps(g, oldInfo.Duration)), "measuredSourceBps", int64(fo.sourceBps), "sourceBudgetBps", int64(maxSourceBps))
+		"candidateBps", int64(replacementBps(g, oldInfo.Duration)), "budgetSource", finalBudgetSource, "budgetRelease", budgetRelease,
+		"measuredSourceBps", int64(measured), "sourceBudgetBps", int64(measured*0.8))
 	if remuxSwitch {
 		return g, errRequireRemux
 	}

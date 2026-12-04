@@ -596,6 +596,24 @@ func TestProbeSourceDefersToFFprobe(t *testing.T) {
 	}
 }
 
+type coldMKVTail struct {
+	*bytes.Reader
+	t       *testing.T
+	coldOff int64
+	timeout bool
+}
+
+func (r *coldMKVTail) ReadMetadataAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if off >= r.coldOff && core.IsPlaybackProbe(ctx) {
+		if _, ok := ctx.Deadline(); !ok {
+			r.t.Error("optional tail read has no deadline")
+		}
+		r.timeout = true
+		return 0, context.DeadlineExceeded
+	}
+	return r.ReadAt(p, off)
+}
+
 func TestProbeTrailerFillsTailChaptersAndTrackBitrates(t *testing.T) {
 	avcc := fixturePrivate(t, "h264_aac_srt_chapters.mkv", "V_MPEG4/ISO/AVC")
 	tracks := el(mkvTracks,
@@ -638,6 +656,19 @@ func TestProbeTrailerFillsTailChaptersAndTrackBitrates(t *testing.T) {
 	}
 	if m.Streams[0].BitrateKbps != 4800 || m.Streams[1].BitrateKbps != 640 {
 		t.Errorf("bitrates = %d/%d", m.Streams[0].BitrateKbps, m.Streams[1].BitrateKbps)
+	}
+
+	cold := &coldMKVTail{Reader: bytes.NewReader(data), t: t, coldOff: int64(len(data) - len(tags))}
+	startup, err := ProbeSource(core.WithPlaybackProbe(t.Context()), cold, int64(len(data)))
+	if err != nil || startup == nil || startup.Video() == nil || !cold.timeout {
+		t.Fatalf("cold tail prevented usable startup headers: info=%+v err=%v", startup, err)
+	}
+	if startup.Streams[0].BitrateKbps != 0 || startup.ChaptersProbed {
+		t.Fatalf("startup published unmeasured trailer facts: %+v", startup)
+	}
+	if !ProbeTrailer(t.Context(), cold, int64(len(data)), startup) ||
+		startup.Streams[0].BitrateKbps != 4800 || startup.Streams[1].BitrateKbps != 640 || !startup.ChaptersProbed {
+		t.Fatalf("trailer did not finish deferred facts: %+v", startup)
 	}
 }
 

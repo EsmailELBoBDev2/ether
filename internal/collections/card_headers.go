@@ -85,6 +85,18 @@ func (s *Service) collectionCardHeaders(ctx context.Context, user *core.User, ke
 		if !visible(row, user) || (!extended && (row.owner != 0 || !row.spec.BrowseInApps)) {
 			continue
 		}
+		if _, dynamic := etherSource(row.spec); dynamic {
+			for _, key := range byBase[row.key()] {
+				card, _, err := s.etherRowCard(ctx, row, user, key)
+				if err != nil {
+					return nil, err
+				}
+				if card.ChildCount > 0 {
+					out[key] = &card
+				}
+			}
+			continue
+		}
 		facet, value, local := cardFacet(row.spec)
 		if !local && (row.itemCount == 0 || row.buildHash == "") {
 			continue
@@ -189,6 +201,27 @@ func (s *Service) collectionCardPage(ctx context.Context, user *core.User, key c
 	if !visible(row, user) || (!extended && (row.owner != 0 || !row.spec.BrowseInApps)) || (section != "" && row.spec.MediaType != MediaMixed) {
 		return nil, "", core.ErrNotFound
 	}
+	if _, dynamic := etherSource(row.spec); dynamic {
+		card, keys, err := s.etherRowCard(ctx, row, user, key)
+		if err != nil {
+			return nil, "", err
+		}
+		if layout != nil {
+			*layout = card
+			limit = maxMembers
+		}
+		members := make([]core.CollectionCardMember, 0, min(len(keys), max(0, limit)))
+		for i, key := range keys {
+			if int64(i) <= after || i < offset {
+				continue
+			}
+			if len(members) >= limit {
+				break
+			}
+			members = append(members, core.CollectionCardMember{Position: int64(i), Key: key})
+		}
+		return members, card.MembershipRevision, nil
+	}
 	facet, value, local := cardFacet(row.spec)
 	if !local && (row.itemCount == 0 || row.buildHash == "") {
 		return nil, "", core.ErrNotFound
@@ -247,6 +280,36 @@ func (s *Service) collectionCardPage(ctx context.Context, user *core.User, key c
 	}
 	slices.SortFunc(members, func(a, b core.CollectionCardMember) int { return cmp.Compare(a.Position, b.Position) })
 	return members[:min(len(members), limit)], revision, nil
+}
+
+// etherRowCard uses the viewer's generated row members. These built-ins
+// have no materialized membership for the indexed card queries to read.
+func (s *Service) etherRowCard(ctx context.Context, row *specRow, user *core.User, key core.RatingKey) (core.Collection, []core.RatingKey, error) {
+	titles, err := s.etherRowTitles(ctx, row.view(), user)
+	if err != nil {
+		return core.Collection{}, nil, err
+	}
+	_, section := key.CollectionSection()
+	limit := collectionReadLimit(row.spec)
+	var keys []core.RatingKey
+	art := make(map[core.RatingKey]core.Title)
+	for _, title := range titles {
+		if section != "" && title.Type != section && !(section == core.TypeShow && (title.Type == core.TypeEpisode || title.Type == core.TypeSeason)) {
+			continue
+		}
+		if len(keys) >= limit {
+			break
+		}
+		keys = append(keys, title.Key)
+		art[title.Key] = title
+	}
+	card := s.collectionWithArt(ctx, row, "", keys, art)
+	card.Key = key
+	if section != "" {
+		card.Type = section
+	}
+	card.MembershipRevision = buildHash(row.spec, keys, nil)
+	return card, keys, nil
 }
 
 type collectionLayoutMemberSource interface {

@@ -78,12 +78,12 @@ func (e *Engine) PageSources(ctx context.Context, key core.PageKey) (core.PageSo
 	var cardRefs []core.ParamOption
 	etherNames := map[string]string{}
 	for _, sp := range e.collectionSpecs(ctx) {
+		if sp.OwnerUserID == 0 && sp.BrowseInApps && sp.RatingKey != "" {
+			cardRefs = append(cardRefs, core.ParamOption{Value: sp.RatingKey, Label: sp.Name})
+		}
 		if sp.BuiltIn && strings.HasPrefix(sp.ID, etherCollectionPrefix) {
 			etherNames[sp.ID] = sp.Name
 			continue
-		}
-		if sp.OwnerUserID == 0 && sp.BrowseInApps && sp.RatingKey != "" {
-			cardRefs = append(cardRefs, core.ParamOption{Value: sp.RatingKey, Label: sp.Name})
 		}
 		out.Collections = append(out.Collections, core.CollectionRef{ID: sp.ID, Name: sp.Name, Count: sp.ItemCount})
 	}
@@ -172,12 +172,25 @@ func hasCaps(have, need []string) bool {
 // Collection Studio). pageName names a page for the owner.
 func (e *Engine) CollectionUsage(ctx context.Context, collectionID string, pageName func(core.PageKey) string) []core.PageUsage {
 	usesCollection := func(src core.RowSource) bool {
-		return src.CollectionID == collectionID ||
-			src.Kind == SourceCollection && src.Param("collection", "") == collectionID ||
-			editableEtherSource(src.Kind) && src.CollectionID == "" && etherRowCollectionID(src.Kind) == collectionID
+		return src.Kind == SourceCollection && src.Param("collection", "") == collectionID ||
+			editableEtherSource(src.Kind) && etherCollectionForSource(src) == collectionID
+	}
+	pages := e.Pages(ctx)
+	if strings.HasPrefix(collectionID, etherCollectionPrefix) {
+		addDefault := func(key core.PageKey) {
+			if page, saved := e.Page(ctx, key); !saved {
+				pages = append(pages, e.editableDefaultPage(ctx, page))
+			}
+		}
+		addDefault(core.PageHome)
+		for _, lib := range e.pageLibraries(ctx) {
+			for _, tab := range lib.RowsTabs {
+				addDefault(core.LibraryPage(lib.ID, tab.Key))
+			}
+		}
 	}
 	out := []core.PageUsage{}
-	for _, p := range e.Pages(ctx) {
+	for _, p := range pages {
 		for _, r := range p.Rows {
 			usage := core.PageUsage{Page: p.Key, RowID: r.ID, RowName: r.Name, Placement: r.Placement.Mode, Position: r.Placement.Position,
 				Schedule: ScheduleSummary(r.Placement.When, r.Placement.Devices)}

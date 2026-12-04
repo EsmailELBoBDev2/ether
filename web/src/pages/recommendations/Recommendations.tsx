@@ -92,7 +92,6 @@ import {
   type PagePreview,
   type PreviewRow,
   type RowPage,
-  type RowSource,
 } from "../../lib/pages";
 import { collectionIdsFromAddParam } from "../../lib/recommendations";
 import { RowDrawer, type DrawerState } from "./RowDrawer";
@@ -623,80 +622,57 @@ export default function Recommendations() {
     const sig = `${draft.key}|${rowParam}|${addParam}`;
     if (handledLink.current === sig) return;
     handledLink.current = sig;
-    if (rowParam && draft.rows.some((r) => r.id === rowParam)) {
-      setDrawer({ kind: "edit", rowId: rowParam });
-    } else if (addParam?.startsWith("collections:")) {
-      const source = sources.data.sources.find((s) => s.kind === "collection");
-      const ref = source?.params?.find((p) => p.type === "ref");
-      if (source && ref) {
-        const alreadyOnPage = new Set(
-          draft.rows
-            .filter((row) => row.source.kind === source.kind)
-            .map((row) => row.source.params?.[ref.key]),
-        );
-        const rows = collectionIdsFromAddParam(addParam).filter((id) => !alreadyOnPage.has(id));
-        setDraft({
-          ...draft,
-          rows: [
-            ...draft.rows,
-            ...rows.map((id) => {
-              const row = rowForSource(
-                source,
-                { [ref.key]: id },
-                {
-                  page: draft,
-                  editingFor,
-                },
-              );
-              return { ...row, placement: withMode(row.placement, "auto") };
-            }),
-          ],
-        });
-      } else {
-        toast.error(t("That didn't work"));
-      }
-      setQuery({ add: null });
-    } else if (addParam) {
-      const separator = addParam.indexOf(":");
-      const kind = separator < 0 ? addParam : addParam.slice(0, separator);
-      const ref = separator < 0 ? "" : addParam.slice(separator + 1);
-      const listed: (PageSource & {
-        collectionId?: string;
-        collectionNames?: Record<string, string>;
-        collectionIds?: Record<string, string>;
-      })[] = sources.data.sources;
+    const listed = sources.data.sources;
+    const linkedRow = (kind: string, ref: string) => {
       const builtIn =
         kind === "collection" && ref
           ? listed.find(
-              (s) => s.collectionId === ref || Object.hasOwn(s.collectionNames ?? {}, ref),
+              (source) =>
+                source.collectionId === ref ||
+                Object.hasOwn(source.collectionNames ?? {}, ref) ||
+                Object.values(source.collectionIds ?? {}).includes(ref),
             )
           : undefined;
-      const source = builtIn ?? listed.find((s) => s.kind === kind);
-      const refParam = source?.params?.find((p) => p.type === "ref");
+      const source = builtIn ?? listed.find((source) => source.kind === kind);
+      if (!source) return undefined;
+      const refParam = source.params?.find((param) => param.type === "ref");
+      const shelf = Object.entries(builtIn?.collectionIds ?? {}).find(([, id]) => id === ref)?.[0];
+      const sourceParams = shelf
+        ? { shelf }
+        : !builtIn && ref && refParam
+          ? { [refParam.key]: ref }
+          : {};
+      const row = rowForSource(source, sourceParams, { page: draft, editingFor });
+      if (builtIn) row.source = { ...row.source, params: sourceParams, collectionId: ref };
+      return row;
+    };
+    if (rowParam && draft.rows.some((r) => r.id === rowParam)) {
+      setDrawer({ kind: "edit", rowId: rowParam });
+    } else if (addParam?.startsWith("collections:")) {
+      const alreadyOnPage = new Set(
+        draft.rows.map((row) =>
+          row.source.kind === "collection"
+            ? row.source.params?.collection
+            : row.source.collectionId,
+        ),
+      );
+      const rows = collectionIdsFromAddParam(addParam).flatMap((id) => {
+        if (alreadyOnPage.has(id)) return [];
+        const row = linkedRow("collection", id);
+        return row ? [{ ...row, placement: withMode(row.placement, "auto") }] : [];
+      });
+      if (rows.length) setDraft({ ...draft, rows: [...draft.rows, ...rows] });
+      setQuery({ add: null });
+    } else if (addParam) {
+      const separator = listed.some((source) => source.kind === addParam)
+        ? -1
+        : addParam.indexOf(":");
+      const kind = separator < 0 ? addParam : addParam.slice(0, separator);
+      const ref = separator < 0 ? "" : addParam.slice(separator + 1);
       const at = draft.rows.length + 1;
-      if (source) {
-        const shelf = Object.entries(builtIn?.collectionIds ?? {}).find(
-          ([, id]) => id === ref,
-        )?.[0];
-        const params = shelf
-          ? { shelf }
-          : !builtIn && ref && refParam
-            ? { [refParam.key]: ref }
-            : {};
-        const row = rowForSource(source, params, { page: draft, editingFor });
-        if (builtIn) {
-          const collectionSource: RowSource & { collectionId: string } = {
-            ...row.source,
-            params,
-            collectionId: ref,
-          };
-          row.source = collectionSource;
-        }
-        setPending({ row, beforeId: null, at });
-        setDrawer({ kind: "add", at, picking: false });
-      } else {
-        setDrawer({ kind: "add", at, picking: true });
-      }
+      const row = linkedRow(kind, ref);
+      if (row) setPending({ row, beforeId: null, at });
+      setDrawer({ kind: "add", at, picking: !row });
     }
   }, [draft, sources.data, params, addParam, editingFor, setQuery]);
 
@@ -707,7 +683,10 @@ export default function Recommendations() {
   const pendingComplete = Boolean(
     pending &&
     hasCollectionCardSelection(pending.row) &&
-    !(pendingSource?.params ?? []).some((p) => p.required && !pending.row.source.params?.[p.key]),
+    (pending.row.source.collectionId ||
+      !(pendingSource?.params ?? []).some(
+        (p) => p.required && !pending.row.source.params?.[p.key],
+      )),
   );
   const pendingShown = pending && pendingComplete ? pending : null;
   const previewPage = useMemo(

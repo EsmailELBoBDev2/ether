@@ -10,17 +10,15 @@ import { useAsync, type AsyncState } from "../../lib/hooks";
 import { addToPageHref, designerHref } from "../../lib/recommendations";
 
 const PLACEMENT: Record<RowPlacementMode, () => string> = {
-  pinned: () => t("Pinned"),
-  show: () => t("Show"),
-  auto: () => t("Auto"),
+  pinned: () => t("Same for everyone"),
+  auto: () => t("Picked for each viewer"),
   hide: () => t("Hide"),
 };
 
-/** "#3, Fri–Sat evenings" or "Auto": how the row sits on its page. */
 export function describeUse(u: CollectionUse): string {
   const where =
     u.placement === "pinned" && u.position
-      ? t("Pinned at #{n}", { n: u.position })
+      ? t("Same for everyone · #{position}", { position: u.position })
       : (PLACEMENT[u.placement]?.() ?? u.placement);
   return u.schedule ? `${where} · ${u.schedule}` : where;
 }
@@ -47,13 +45,19 @@ export function UsedOn({
     setRemoving(true);
     try {
       const { page } = await api.page(use.page);
-      const matches = (row: {
-        id: string;
-        source: { kind: string; params?: Record<string, string> };
-      }) =>
-        row.id === use.rowId &&
-        row.source.kind === "collection" &&
-        row.source.params?.collection === collectionId;
+      // Confirm the row still uses this collection, including suggestions
+      // whose built-in collection ID is implicit in the source.
+      const latest = collectionId ? await api.collectionUsage(collectionId) : [];
+      if (
+        !latest.some(
+          (row) =>
+            row.page === use.page && row.rowId === use.rowId && row.parentRowId === use.parentRowId,
+        )
+      ) {
+        await usage.reload();
+        return;
+      }
+      const matches = (row: { id: string }) => row.id === use.rowId;
       if (use.parentRowId) {
         const row = page.rows.find((r) => r.id === use.parentRowId);
         if (row?.collectionPage?.rows.some(matches)) {

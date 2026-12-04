@@ -124,6 +124,16 @@ func etherVariantID(kind string, params map[string]string) string {
 	return fmt.Sprintf("%s--%x", etherRowCollectionID(kind), sum[:12])
 }
 
+func etherCollectionForSource(src core.RowSource) string {
+	if src.CollectionID != "" {
+		return src.CollectionID
+	}
+	if src.Kind == SourceShelf && src.Param("shelf", "") != "" {
+		return etherVariantID(src.Kind, map[string]string{"shelf": src.Params["shelf"]})
+	}
+	return etherRowCollectionID(src.Kind)
+}
+
 func (e *Engine) shelfCollections(ctx context.Context, shelves []core.ParamOption) (map[string]string, error) {
 	cs, ok := e.opts.Collections.(etherCollections)
 	if !ok || len(shelves) == 0 {
@@ -217,11 +227,7 @@ func (e *Engine) resolveEtherOptions(ctx context.Context, p core.RowPage) core.R
 		if !editableEtherSource(src.Kind) {
 			continue
 		}
-		id := src.CollectionID
-		if id == "" {
-			id = etherRowCollectionID(src.Kind)
-		}
-		sp := cs.EtherRowSpec(ctx, id)
+		sp := cs.EtherRowSpec(ctx, etherCollectionForSource(*src))
 		if sp == nil || len(sp.Sources) != 1 || sp.Sources[0].Kind != etherSourcePrefix+src.Kind {
 			continue
 		}
@@ -263,8 +269,11 @@ func (e *Engine) rawEtherTitles(ctx context.Context, viewer *core.User, src core
 			}
 		}
 	}
-	row := core.Row{ID: stableRowID(key, src.Kind), Source: src}
-	draft := core.RowPage{Key: key, Mode: core.PageCurated, Rows: []core.Row{row}}
+	row := core.Row{
+		ID: stableRowID(key, src.Kind), Source: src,
+		Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 1},
+	}
+	draft := core.RowPage{Key: key, Rows: []core.Row{row}}
 	hc := core.HubContext{Device: core.DeviceWeb, Now: e.now().In(e.loc)}
 	hc.Daypart, hc.Weekend = core.DaypartAt(hc.Now), core.IsWeekend(hc.Now)
 	rows, err := e.previewRows(withDraftPage(ctx, draft), viewer, hc, key, 200)
@@ -283,21 +292,17 @@ func (e *Engine) rawEtherTitles(ctx context.Context, viewer *core.User, src core
 // editedEtherSpec finds the configured collection for a specific generated
 // shelf. A plain built-in has the same pipeline as Ether's original row.
 func editedEtherSpec(ctx context.Context, cs etherCollections, pl *pagePlan, row core.HomeRow) *core.CollectionSpec {
-	src, param := sourceOf(row.HubID, row.Kind)
-	var id string
+	kind, shelf := sourceOf(row.HubID, row.Kind)
+	src := core.RowSource{Kind: kind}
 	if p := pl.match(row); p != nil && p.row != nil {
-		src = p.row.Source.Kind
-		id = p.row.Source.CollectionID
-		param = p.row.Source.Param("shelf", param)
+		src = p.row.Source
 	}
-	if !editableEtherSource(src) {
+	if !editableEtherSource(src.Kind) {
 		return nil
 	}
-	if id == "" {
-		id = etherRowCollectionID(src)
-		if src == SourceShelf && param != "" {
-			id = etherVariantID(src, map[string]string{"shelf": param})
-		}
+	id := etherCollectionForSource(src)
+	if src.Kind == SourceShelf && src.CollectionID == "" && src.Param("shelf", "") == "" && shelf != "" {
+		id = etherVariantID(src.Kind, map[string]string{"shelf": shelf})
 	}
 	sp := cs.EtherRowSpec(ctx, id)
 	if sp == nil || len(sp.Rules)+len(sp.Exclude) == 0 && sp.Sort == "source" && sp.Limit == 0 &&

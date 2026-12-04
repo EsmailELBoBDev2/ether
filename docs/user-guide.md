@@ -628,8 +628,9 @@ their own rows in Vela. Their row settings show what those rows contain.
 ### Choose Home rows
 
 1. Open **Recommendations** and choose **Home**.
-2. Use **+** to add a row or **Add suggested rows** to bring back suggestions
-   missing from the list. Use **Remove** to take a row off the page.
+2. Use **+**, choose what fills the row, then select **Add to Home**. Use
+   **Add suggested rows** to bring back missing suggestions and **Remove**
+   to take a row off the page.
 3. Choose **Same for everyone** to pin a row at a position or leave it
    **Picked for each viewer** to give Ether a selection of rows to fill the
    remaining spaces. Dragging reorders the list. A dragged pin also moves
@@ -2067,7 +2068,8 @@ fails. Collections imported from an add-on may return after a later sync.
 - **New & Noteworthy** uses recent release dates for movies and shows.
   **Recently Added** uses the dates titles were added to your libraries.
 - **Newly available movies** and **Newly available episodes** show titles
-  that became playable on this server, newest first. In **What fills it**,
+  that became playable on this server, newest first. In the built-in
+  collection’s **What’s in it** tab,
   set **Became playable in the last** to 2 weeks, 1 month, 2 months or
   3 months. Existing and new rows default to 2 months. An older release
   can appear if it only recently became playable here, and a title drops

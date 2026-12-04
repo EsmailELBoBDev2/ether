@@ -356,7 +356,7 @@ export interface AddonCatalogImportResult {
 }
 
 /** How a row shows on its page: Pinned to a position, Show, Auto or Hide. */
-export type RowPlacementMode = "pinned" | "show" | "auto" | "hide";
+export type RowPlacementMode = "pinned" | "auto" | "hide";
 
 /** One row on a Recommendations page that draws from a collection. */
 export interface CollectionUse {

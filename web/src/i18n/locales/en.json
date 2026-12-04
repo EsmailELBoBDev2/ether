@@ -403,7 +403,6 @@
   "m_0125f0c3c71145": "Already matches the add-on manifest.",
   "m_012745aea3c6a6": "Movies coming to cinemas or streaming in the next few months, if any match your filters.",
   "m_012766c1fe1851": "Disc",
-  "m_0129557da1fb86": "Pinned at #{n}",
   "m_0129b52ce3e985": "sky",
   "m_012b425631d7d4": "Downloading {progress}%",
   "m_012c7df016f785": "{node} weight",
@@ -765,7 +764,6 @@
   "m_022e1fe7d764a0": "Movie genres",
   "m_022ec112c6322d": "In the search-only index",
   "m_022ef12312773e": "Everyone except",
-  "m_02311216505643": "Add to page",
   "m_0231e3c13cea6a": {
     "one": "{count} title in this library",
     "other": "{count} titles in this library"

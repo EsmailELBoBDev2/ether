@@ -527,8 +527,27 @@ func TestVelaPlaybackWithVersionAndInSessionVersionSwitch(t *testing.T) {
 		t.Fatalf("snapshot disturbed after 503: %d %s", wSnap.Code, wSnap.Body.String())
 	}
 
-	// 4. Retrying with the SAME idempotencyKey once ready succeeds (because 503 was NOT cached in vela_replays)!
+	// 4. Once the source prepares, a busy delivery encoder returns a bounded
+	// capacity retry instead of queuing inside the command deadline.
 	preparing = false
+	busy := true
+	sess.StartStreamFunc = func(_ context.Context, _ frontend.SessionAccess, id string, req frontend.StreamRequest) (string, error) {
+		if !req.NoEncoderWait {
+			t.Error("version switch allows the encoder to queue")
+		}
+		if busy {
+			return "", &frontend.TranscodeCapacityError{RetryAfter: 5 * time.Second}
+		}
+		return "/sessions/media/" + id + "/file", nil
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, velaReq("POST", "/vela/v0/sessions/"+playResp.SessionID+"/commands", cmdBody))
+	if w.Code != 503 || w.Header().Get("Retry-After") != "5" || !strings.Contains(w.Body.String(), `"playback_capacity"`) {
+		t.Fatalf("busy switch = %d Retry-After=%q body=%s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
+	}
+
+	// The same command can succeed once capacity is available.
+	busy = false
 	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, velaReq("POST", "/vela/v0/sessions/"+playResp.SessionID+"/commands", cmdBody))
 	if w.Code != 200 {

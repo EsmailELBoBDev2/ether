@@ -1326,6 +1326,9 @@ type StreamRequest struct {
 	MaxHeight *int
 	// LazyStart leaves the encoder idle until a rendition is requested.
 	LazyStart bool
+	// NoEncoderWait returns a retryable capacity error instead of queuing
+	// inside an interactive version switch's command deadline.
+	NoEncoderWait bool
 	// PrimeOpening starts a single-rendition HLS opening after admission,
 	// without waiting for a media request or blocking publication of the plan.
 	PrimeOpening bool

@@ -1125,7 +1125,10 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		}
 		var url string
 		if !s.port(w, func() {
-			url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{Format: format, Position: pos, LazyStart: true, Continuous: true, AdaptiveHLS: s.client.Features.AdaptiveHLS})
+			url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{
+				Format: format, Position: pos, LazyStart: true, Continuous: true,
+				AdaptiveHLS: s.client.Features.AdaptiveHLS, NoEncoderWait: true,
+			})
 		}) {
 			return
 		}

@@ -566,7 +566,9 @@ func (c bootstrapCardCatalog) CachedGetMany(context.Context, []core.RatingKey) (
 
 func TestBootstrapCollectionCardsThroughArtworkPolicy(t *testing.T) {
 	db := store.OpenTest(t)
-	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	// The served collection page windows "days" against the real clock, so the
+	// fixture dates follow today rather than a fixed day.
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
 	cat, err := catalog.New(db, nil, config.Catalog{}, nil)
 	if err != nil {
 		t.Fatal(err)

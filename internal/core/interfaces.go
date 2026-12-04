@@ -682,8 +682,10 @@ type Auth interface {
 // Indexers and resolver (internal/newznab, internal/resolver)
 
 type SearchRequest struct {
-	AttachedKey  RatingKey `json:"-"`
-	AttachedOnly bool      `json:"-"`
+	ArrTitleKey    RatingKey `json:"-"`
+	ArrEpisodeTVDB int64     `json:"-"`
+	AttachedKey    RatingKey `json:"-"`
+	AttachedOnly   bool      `json:"-"`
 	// Fresh bypasses completed indexer search results while retaining the
 	// same cache key for the new answer.
 	Fresh bool `json:"-"`

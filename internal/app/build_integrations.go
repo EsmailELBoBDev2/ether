@@ -118,6 +118,7 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	a.closers = append(a.closers, a.frontends.close)
 	a.cfg.Subscribe(a.frontends.reconcile)
 	consoleMux := http.NewServeMux()
+	consoleMux.HandleFunc("POST "+arrWebhookRoute+"{connection}", a.receiveArrEvent)
 	consoleMux.Handle("/ether/", a.perf.wrap("console", a.buildAdmin()))
 	a.mountExtensibility(consoleMux)
 	consoleRedirect := a.consoleRedirect()

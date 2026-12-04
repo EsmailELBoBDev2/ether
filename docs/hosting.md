@@ -399,7 +399,14 @@ file. Each connection can back a library created in the console.
       "kind": "radarr",
       "name": "4K movies",
       "url": "http://radarr-4k:7878",
-      "apiKeyFile": "secrets/radarr-4k.key"
+      "apiKeyFile": "secrets/radarr-4k.key",
+      "mode": "full",
+      "webhookBaseUrl": "http://ether:32400",
+      "arrPath": "/movies",
+      "etherPath": "/mnt/media/movies",
+      "rootFolder": "/movies",
+      "qualityProfileId": 4,
+      "tagIds": [2]
     }
   ]
 }
@@ -411,6 +418,21 @@ absolute `apiKeyFile` for the credential. Give each connection a unique,
 stable ID using letters, digits, dashes or underscores. The console shows
 these connections as read-only under **Integrations › Library sources**.
 On a cluster, supply the same declarations on each eligible leader.
+
+- `mode` defaults to `readonly`. Use `full` to enable the webhook and title
+  changes. Read-only connections poll and can offer mapped media files.
+- `webhookBaseUrl` is the Ether base address as seen from the Arr. If omitted,
+  Ether uses `ETHER_PUBLIC_URL` when set. Route `POST /ether/arr/webhook/<connection-id>`
+  to Ether's console listener and forward the Authorization header. Ether
+  creates a separate Basic authentication secret for each connection.
+- `arrPath` and `etherPath` map one shared folder per connection. Use an absolute
+  path for the Ether folder and mount it on the nodes that serve playback.
+- `rootFolder`, `qualityProfileId`, and `tagIds` supply the Add title defaults.
+  Ether always includes the `ether` tag.
+- Sonarr also accepts `seasonFolder` and `monitor`. Use `all` (the default),
+  `future`, `missing`, `existing`, `firstSeason`, `latestSeason`, or `none`.
+
+[Radarr and Sonarr libraries in the user guide](user-guide.md#radarr-and-sonarr-libraries)
 
 ## Usenet streaming speed
 

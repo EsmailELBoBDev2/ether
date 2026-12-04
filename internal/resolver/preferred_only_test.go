@@ -16,7 +16,7 @@ func (*wrongContentIndexer) FetchNZB(context.Context, core.Release) ([]byte, err
 }
 
 func TestExactTorrentFailureUpdatesVersionHealth(t *testing.T) {
-	rel := movieReleases()[0]
+	rel := movieReleases()[1]
 	rel.Protocol = core.ProtocolTorrent
 	idx := &wrongContentIndexer{fakeIndexer: fakeIndexer{releases: []core.Release{rel}}}
 	svc := New(idx, fakeHealth{}, nil, testCfg(), Options{})

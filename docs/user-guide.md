@@ -613,7 +613,8 @@ Changes apply wherever that collection is used. For rows such as **Because You
 Watched**, the same rules, sort and limit apply to each shelf Ether makes for
 the viewer. Existing rows with custom options get their own collections, so
 their options stay intact. Use **Reset to Ether’s default** to restore the
-original settings, or **Duplicate** to make an independent collection.
+original settings, or **Duplicate** to make an independent collection. Built-in
+collections start with **Show in Collections** off.
 
 Live rows list channels, playlist rows list playlists, and some plugins draw
 their own rows in Vela. Their row settings show what those rows contain.

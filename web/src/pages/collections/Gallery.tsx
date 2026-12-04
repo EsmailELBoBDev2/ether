@@ -141,7 +141,11 @@ export default function CollectionsGallery({
     (c) => match(c) && (filter === "all" || c.browseInApps === (filter === "shown")),
   );
   const collectionGroups = [
-    { key: "shared", label: t("Your library"), collections: items.filter((c) => !c.builtIn && !c.ownerUserId) },
+    {
+      key: "shared",
+      label: t("Your library"),
+      collections: items.filter((c) => !c.builtIn && !c.ownerUserId),
+    },
     {
       key: "viewers",
       label: t("Viewers’ own collections"),
@@ -167,6 +171,7 @@ export default function CollectionsGallery({
     group.collections.flatMap((c) => (c.id ? [c.id] : [])),
   );
   const selectedItems = items.filter((c) => c.id && checked.has(c.id));
+  const deletableItems = selectedItems.filter((c) => !c.builtIn);
   const clearSelection = () => {
     setSelecting(false);
     setChecked(new Set());
@@ -204,11 +209,12 @@ export default function CollectionsGallery({
       }
     : undefined;
   const bulkAct = async (action: CollectionBulkAction) => {
-    if (busy || !selectedItems.length) return;
+    const targets = action === "delete" ? deletableItems : selectedItems;
+    if (busy || !targets.length) return;
     setBusy(true);
     try {
-      if (action === "delete" && !(await confirmCollectionDeletion(selectedItems))) return;
-      const failed = await runCollectionBulkAction(selectedItems, action);
+      if (action === "delete" && !(await confirmCollectionDeletion(targets))) return;
+      const failed = await runCollectionBulkAction(targets, action);
       setChecked(failed);
       selectionAnchor.current = null;
       if (action !== "rebuild") await collections.reload();
@@ -394,7 +400,7 @@ export default function CollectionsGallery({
                 <Button
                   size="sm"
                   variant="destructive"
-                  disabled={busy || !selectedItems.length}
+                  disabled={busy || !deletableItems.length}
                   onClick={() => void bulkAct("delete")}
                 >
                   <Trash2 size={14} /> {t("Delete")}

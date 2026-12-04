@@ -107,7 +107,10 @@ func followArrLibraryPath(media mappedArrPath) (*os.File, arrFileMapping, error)
 		if err != nil {
 			return nil, arrFileMapping{}, err
 		}
-		if fi.Mode()&os.ModeSymlink == 0 {
+		mode := fi.Mode()
+		// Go exposes Windows directory junctions as irregular reparse
+		// points. Readlink handles both junctions and symbolic links.
+		if mode&os.ModeSymlink == 0 && (filepath.Separator != '\\' || mode&os.ModeIrregular == 0) {
 			continue
 		}
 		target, err := root.Readlink(name)

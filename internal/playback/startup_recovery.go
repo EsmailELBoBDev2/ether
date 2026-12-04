@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -143,7 +144,7 @@ func (m *Manager) trialReplacementRead(ctx context.Context, g *generation, at ti
 			} else {
 				n, err = g.src.ReadAt(chunk, pos)
 			}
-			if n != len(chunk) || err != nil {
+			if n != len(chunk) || (err != nil && !errors.Is(err, io.EOF)) {
 				done <- result{err: errors.Join(core.ErrSourceUnavailable, err)}
 				return
 			}

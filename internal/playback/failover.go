@@ -2573,6 +2573,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				}
 			}
 		}
+		if err == nil && fo.startup {
+			err = ctx.Err()
+		}
 		if err == nil {
 			if fo.down {
 				budget := maxOutputBps

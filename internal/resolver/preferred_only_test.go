@@ -30,6 +30,9 @@ func TestExactTorrentFailureUpdatesVersionHealth(t *testing.T) {
 	if !svc.VersionSourceUnavailable(req.Title.Key, rel) || svc.VersionSourceUnavailable(core.MovieKey(1), rel) {
 		t.Fatal("wrong file did not mark only the exact title's version unavailable")
 	}
+	if !svc.recentlyFailedGrabKey(versionSourceKey(req.Title.Key, rel.ID)) {
+		t.Fatal("wrong-file refusal did not enter durable version health memory")
+	}
 }
 
 // A remembered healthy source belongs to playback. The resolver checks the

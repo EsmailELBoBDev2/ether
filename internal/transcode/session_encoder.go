@@ -905,7 +905,7 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	}
 	var finishTone func(Process)
 	if err == nil {
-		finishTone = s.m.admitVAAPITone(&spec)
+		finishTone = s.m.admitVAAPITone(&spec, s.id)
 		if spec.vaapiToneDecision != nil && spec.vaapiToneDecision.Route == "unavailable" {
 			s.m.recordVAAPITone(spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
 			if spec.vaapiToneDecision.contended {

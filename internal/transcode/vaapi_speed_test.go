@@ -341,4 +341,25 @@ func TestManagerAdmitDecisionVAAPIToneMap(t *testing.T) {
 			t.Fatalf("contended AdmitDecision = %v, want core.ErrStreamLimit", err)
 		}
 	})
+
+	t.Run("replacement preflight discounts only its own retiring encoder", func(t *testing.T) {
+		m := newMgr(map[vaapiSpeedKey]vaapiSpeedResult{
+			key720: {method: vaapiToneOpenCL, cpu: 1.05, gpu: 1.45},
+		})
+		spec := runSpec{Info: info, Decision: toneDec(720), Accel: m.hw, Features: m.feat}
+		release := m.admitVAAPITone(&spec, "outgoing")
+		if release == nil {
+			t.Fatal("could not admit the outgoing encoder on an idle host")
+		}
+		defer release(nil)
+		if err := m.AdmitDecision(info, toneDec(720)); !errors.Is(err, ErrVAAPIToneCapacity) {
+			t.Fatalf("unrelated admission = %v, want tone-map capacity refusal", err)
+		}
+		if err := m.AdmitReplacementDecision(info, toneDec(720), "other-session"); !errors.Is(err, ErrVAAPIToneCapacity) {
+			t.Fatalf("different session replacement = %v, want tone-map capacity refusal", err)
+		}
+		if err := m.AdmitReplacementDecision(info, toneDec(720), "outgoing"); err != nil {
+			t.Fatalf("same session replacement = %v", err)
+		}
+	})
 }

@@ -290,7 +290,9 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	// A carried rule choice can still be dropped by normal admission.
 	planReq.Intent.SubtitleSet = manualSubtitle
 	sourceChosenAt := b.deps.Now()
-	dec, originalChoice, err := b.admitWithClientCap(ps, &planReq, s.clientCap, b.admitPlanDecision)
+	dec, originalChoice, err := b.admitWithClientCap(ps, &planReq, s.clientCap, func(source *core.PlaySession, req *frontend.PlanRequest) (core.Decision, error) {
+		return b.admitPlanReplacement(source, req, sessionID)
+	})
 	decisionAt := b.deps.Now()
 	if err != nil {
 		if planReq.Protocol == "vela" && !isAuto {

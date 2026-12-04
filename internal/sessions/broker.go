@@ -2513,6 +2513,10 @@ func (b *Broker) Close(ctx context.Context) {
 // request's admission rules (transcoding policy, delivery modes, and Vela's
 // HLS/HTTP output check).
 func (b *Broker) admitPlanDecision(ps *core.PlaySession, req *frontend.PlanRequest) (core.Decision, error) {
+	return b.admitPlanReplacement(ps, req, "")
+}
+
+func (b *Broker) admitPlanReplacement(ps *core.PlaySession, req *frontend.PlanRequest, replacing string) (core.Decision, error) {
 	dec, err := b.decideTracks(ps, req)
 	if err != nil {
 		return dec, err
@@ -2529,10 +2533,8 @@ func (b *Broker) admitPlanDecision(ps *core.PlaySession, req *frontend.PlanReque
 	if (dec.Kind == core.DecisionDirectPlay && !req.Intent.Options.DirectPlay) || (dec.Kind == core.DecisionRemux && !req.Intent.Options.DirectStream) {
 		return core.Decision{}, &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: string(dec.Kind), Reasons: []string{"delivery mode not allowed by client"}}}}
 	}
-	if admitter, ok := b.deps.Transcoder.(interface {
-		AdmitDecision(core.MediaInfo, core.Decision) error
-	}); ok && decisionEncodesVideo(dec, ps.Info) {
-		if err := admitter.AdmitDecision(ps.Info, dec); err != nil {
+	if decisionEncodesVideo(dec, ps.Info) {
+		if err := b.admitPlannedEncoder(ps.Info, dec, replacing); err != nil {
 			return core.Decision{}, capacityError(err)
 		}
 	}
@@ -2554,6 +2556,20 @@ func (b *Broker) admitPlanDecision(ps *core.PlaySession, req *frontend.PlanReque
 		}
 	}
 	return dec, nil
+}
+
+func (b *Broker) admitPlannedEncoder(info core.MediaInfo, dec core.Decision, replacing string) error {
+	if admitter, ok := b.deps.Transcoder.(interface {
+		AdmitReplacementDecision(core.MediaInfo, core.Decision, string) error
+	}); ok && replacing != "" {
+		return admitter.AdmitReplacementDecision(info, dec, replacing)
+	}
+	if admitter, ok := b.deps.Transcoder.(interface {
+		AdmitDecision(core.MediaInfo, core.Decision) error
+	}); ok {
+		return admitter.AdmitDecision(info, dec)
+	}
+	return nil
 }
 
 // admitWithClientCap runs admit under the request's caps. When Vela supplied a

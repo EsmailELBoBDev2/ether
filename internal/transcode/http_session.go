@@ -656,7 +656,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if probe.HasSeekFrom && spec.Input == probe.Input && spec.Start == probe.Start {
 			spec.SeekFrom, spec.HasSeekFrom = probe.SeekFrom, true
 		}
-		finishTone := s.m.admitVAAPITone(&spec)
+		finishTone := s.m.admitVAAPITone(&spec, s.id)
 		if spec.vaapiToneDecision != nil && spec.vaapiToneDecision.Route == "unavailable" {
 			s.mu.Unlock()
 			s.m.recordVAAPITone(spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)

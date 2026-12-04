@@ -450,7 +450,7 @@ var ErrVAAPIToneCapacity = fmt.Errorf("VAAPI tone-mapping capacity in use: %w", 
 // checkVAAPITone inspects cached VAAPI tone-map speed measurements and active
 // load without starting a calibration or reserving a slot. It rejects routes
 // already known to fall below real-time admission.
-func (m *Manager) checkVAAPITone(s runSpec) error {
+func (m *Manager) checkVAAPITone(s runSpec, replacing string) error {
 	key, ok := m.vaapiToneKeyFor(s)
 	if !ok {
 		return nil
@@ -470,7 +470,18 @@ func (m *Manager) checkVAAPITone(s runSpec) error {
 	admission := &vaapiToneAdmission
 	device := vaapiDevice(s.Accel)
 	admission.Lock()
-	choice := result.choose(key.output, hostBusy, admission.cpu, admission.gpu[device])
+	cpu, gpu := admission.cpu, admission.gpu[device]
+	if replacing != "" {
+		for use, n := range admission.sessions[vaapiToneOwner{m, replacing}] {
+			switch {
+			case use.route == "cpu":
+				cpu -= n
+			case use.device == device:
+				gpu -= n
+			}
+		}
+	}
+	choice := result.choose(key.output, hostBusy, cpu, gpu)
 	admission.Unlock()
 	if choice.Route != "unavailable" {
 		return nil
@@ -490,6 +501,12 @@ func slowVAAPIToneMapMessage() string {
 // reserving a slot. Direct play, video copy/remux, and audio-only decisions
 // are always admitted here.
 func (m *Manager) AdmitDecision(info core.MediaInfo, d core.Decision) error {
+	return m.AdmitReplacementDecision(info, d, "")
+}
+
+// AdmitReplacementDecision checks the delivery that will run after the broker
+// retires its own prior encoder. StartHLS still checks actual capacity.
+func (m *Manager) AdmitReplacementDecision(info core.MediaInfo, d core.Decision, sessionID string) error {
 	if m == nil || !d.EncodesVideo(info) {
 		return nil
 	}
@@ -507,17 +524,28 @@ func (m *Manager) AdmitDecision(info core.MediaInfo, d core.Decision) error {
 	if m.hw.Name == AccelVAAPI && m.vaapiToneMapCap(info, d) > 0 {
 		return &GraphError{Message: slowVAAPIToneMapMessage(), Code: ReasonEncoderToneMapCapacity}
 	}
-	return m.checkVAAPITone(spec)
+	return m.checkVAAPITone(spec, sessionID)
+}
+
+type vaapiToneOwner struct {
+	manager *Manager
+	session string
+}
+
+type vaapiToneUse struct {
+	route  string
+	device string
 }
 
 // The main and private transcoders share the same host resources.
 var vaapiToneAdmission struct {
 	sync.Mutex
-	cpu int
-	gpu map[string]int
+	cpu      int
+	gpu      map[string]int
+	sessions map[vaapiToneOwner]map[vaapiToneUse]int
 }
 
-func (m *Manager) admitVAAPITone(s *runSpec) func(Process) {
+func (m *Manager) admitVAAPITone(s *runSpec, sessionID string) func(Process) {
 	key, ok := m.vaapiToneKeyFor(*s)
 	if !ok {
 		return nil
@@ -554,6 +582,15 @@ func (m *Manager) admitVAAPITone(s *runSpec) func(Process) {
 		admission.Unlock()
 		return nil
 	}
+	owner := vaapiToneOwner{m, sessionID}
+	use := vaapiToneUse{choice.Route, device}
+	if admission.sessions == nil {
+		admission.sessions = make(map[vaapiToneOwner]map[vaapiToneUse]int)
+	}
+	if admission.sessions[owner] == nil {
+		admission.sessions[owner] = make(map[vaapiToneUse]int)
+	}
+	admission.sessions[owner][use]++
 	admission.Unlock()
 	release := func() {
 		admission.Lock()
@@ -563,6 +600,13 @@ func (m *Manager) admitVAAPITone(s *runSpec) func(Process) {
 			admission.gpu[device]--
 			if admission.gpu[device] == 0 {
 				delete(admission.gpu, device)
+			}
+		}
+		admission.sessions[owner][use]--
+		if admission.sessions[owner][use] == 0 {
+			delete(admission.sessions[owner], use)
+			if len(admission.sessions[owner]) == 0 {
+				delete(admission.sessions, owner)
 			}
 		}
 		admission.Unlock()

@@ -40,7 +40,8 @@ it("switches template copy in place and searches translated names and descriptio
   fireEvent.click(screen.getByRole("button", { name: "French" }));
   await waitFor(() => expect(t(template.name)).not.toBe(template.name));
   const name = t(template.name);
-  fireEvent.change(screen.getByRole("searchbox", { name: t("Search collections") }), {
+  // The translation catalogue can load before the page re-renders in French.
+  fireEvent.change(await screen.findByRole("searchbox", { name: t("Search collections") }), {
     target: { value: name },
   });
   expect(

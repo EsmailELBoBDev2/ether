@@ -580,15 +580,21 @@ Sync keeps existing history and skips anime episodes without a verified mapping.
 
 ## Organise your Home
 
-Home and each library’s Recommended page start with editable rows. The starter
-rows include Continue Watching and discovery rows such as Trending and Top 10.
-In the preview, rows waiting to show stay in place and appear dimmed, with an
-explanation such as “No next episodes in progress for this viewer.”
+Home and each library’s Recommended page start with suggested rows you can
+edit. These include Continue Watching and discovery rows such as Trending.
+A page only shows rows on its list. The console keeps the list in your order
+and dims rows that are empty, unavailable for the preview viewer, or cut by
+the page length.
 
-Open **Recommendations** and select **Home** to edit the shared layout. Use the
-preview to see what a specific viewer gets. To show movies and TV together in
-a collection row, choose **Both** under **Contains** in the collection editor.
-Viewer access and age limits still apply.
+Open **Recommendations** and choose **Home** to edit what apps show first.
+This also controls the rows Plex shows on its main screen for each library.
+Choose a library page to edit the rows inside that library. Use **Preview**
+to see how the page looks for a viewer, device, or time. To make a personal
+exception, choose **Change this page just for** the selected viewer.
+
+A collection that contains movies and TV shows can appear as a single Home
+row. Add the collection in Recommendations. Each title opens its own movie
+or show page, subject to the viewer’s library access and age limits.
 
 To follow a public TMDB user list, add the **TMDB user list** source and paste
 its list URL or numeric ID. Choose **Source** sort to keep the list order. Ether
@@ -621,19 +627,19 @@ their own rows in Vela. Their row settings show what those rows contain.
 
 ### Choose Home rows
 
-1. In **Recommendations**, choose **Home**. Use **+** where you want a row.
-2. Choose what fills it, then select **Add to a page…**. Drag to reorder rows or
-   choose **Remove** to take a row off the page.
-3. In **Page settings**, choose **Automatic for each viewer** to let Ether pick
-   and order rows from the page, with pinned rows holding their place. Choose
-   **Same for everyone** to use the listed rows in order for everyone.
-4. Select **Save page** and reload Home in your app.
-
-A personalized row can change as its eligible titles, viewing history or
-scheduled conditions change. If it repeatedly disappears and returns without
-those changes, record the row name, Ether version, Plex app/device and whether
-the preview does the same. A screenshot of a gap alone cannot identify the
-cause.
+1. Open **Recommendations** and choose **Home**.
+2. Use **+** to add a row or **Add suggested rows** to bring back suggestions
+   missing from the list. Use **Remove** to take a row off the page.
+3. Choose **Same for everyone** to pin a row at a position or leave it
+   **Picked for each viewer** to give Ether a selection of rows to fill the
+   remaining spaces. Dragging reorders the list. A dragged pin also moves
+   to its new position. **Page settings** can pin or unpin every row at once.
+4. Edit the page length at the bottom of the list or set different lengths
+   by device in **Page settings**. Pinned rows with content stay visible
+   even when the length is shorter. The row’s audience, schedule, and device
+   settings still apply.
+5. Choose **Save page** and reload your app. Find the server-wide
+   **Personal touches** under **Viewers › Watchlists**.
 
 ### Put your watchlist on Home
 

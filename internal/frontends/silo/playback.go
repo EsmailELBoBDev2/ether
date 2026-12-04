@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
@@ -125,7 +124,7 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 	d := device(r)
 	height, _ := strconv.Atoi(strings.TrimSuffix(b.Capabilities.Resolution, "p"))
 	qualityHeight, _ := strconv.Atoi(strings.TrimSuffix(b.Quality, "p"))
-	mobile := clientreg.Mobile(frontend.ClientCaps{Product: d.Client, Platform: d.Platform, DeviceName: d.DeviceName})
+	mobile := caps.Mobile(frontend.ClientCaps{Product: d.Client, Platform: d.Platform, DeviceName: d.DeviceName})
 	if (!mobile || frontend.IsCatchUpGUID(b.FileID)) && qualityHeight > 0 && (height == 0 || qualityHeight < height) {
 		height = qualityHeight
 	}

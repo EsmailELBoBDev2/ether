@@ -21,8 +21,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
@@ -1001,7 +1001,7 @@ func (p *playRequest) sourceSelectionCaps() frontend.ClientCaps {
 	}
 	// Mobile quality presets shape delivery from the preferred source within
 	// its device ceiling. Keep owner bitrate policy and copy-only playback.
-	if clientreg.Mobile(caps) {
+	if clientcaps.Mobile(caps) {
 		if caps.NoVideoTranscode && p.caps.MaxHeight > 0 && (caps.MaxHeight == 0 || p.caps.MaxHeight < caps.MaxHeight) {
 			caps.MaxHeight = p.caps.MaxHeight
 		}

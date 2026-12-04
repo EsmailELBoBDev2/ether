@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -508,7 +508,7 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 			return nil
 		}
 	}
-	if resolvedPlayerProfile(pr) == "Android" && clientreg.AndroidMobile(p.caps) && p.caps.MaxHeight > 1080 {
+	if resolvedPlayerProfile(pr) == "Android" && clientcaps.AndroidMobile(p.caps) && p.caps.MaxHeight > 1080 {
 		// The legacy named profile supplies fallback dimensions. Keep all
 		// request-local limits when extending it with the modern decoder profile.
 		rule.limits = slices.DeleteFunc(slices.Clone(rule.limits), func(l deviceLimit) bool {
@@ -516,7 +516,7 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 		})
 	}
 	rule = extendDeviceProfile(rule, pr.ProfileExtra)
-	if clientreg.AndroidMobile(p.caps) {
+	if clientcaps.AndroidMobile(p.caps) {
 		for i, limit := range rule.limits {
 			if limit.field == "video.level" && normalizeCodec(limit.codec) == "hevc" {
 				if level, err := strconv.Atoi(limit.value); err == nil {

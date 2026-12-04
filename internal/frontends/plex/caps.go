@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 )
 
 // baseCaps is what a product/platform can play when the client sends no
@@ -428,7 +428,7 @@ func widthBoundHeight(w int) int {
 }
 
 func applyProfileExtra(c *frontend.ClientCaps, extra string, decoders []string) profileExtraEvidence {
-	android := clientreg.AndroidMobile(*c)
+	android := clientcaps.AndroidMobile(*c)
 	var ev profileExtraEvidence
 	wildcardBitDepth := 0
 	codecBitDepth := map[string]int{}
@@ -661,7 +661,7 @@ func applyAndroidDecoderCeiling(c *frontend.ClientCaps, decoders []string, wild 
 			b = heightBound{height: h, source: "Plex decoder resolution or level"}
 		}
 		if level := c.VideoLevels[codec]; level > 0 {
-			h := clientreg.DecoderLevelHeight(codec, level)
+			h := clientcaps.DecoderLevelHeight(codec, level)
 			if h > 0 && (b.height == 0 || h < b.height) {
 				b = heightBound{height: h, source: "Plex decoder level"}
 			}
@@ -671,7 +671,7 @@ func applyAndroidDecoderCeiling(c *frontend.ClientCaps, decoders []string, wild 
 		} else {
 			allBounded = false
 			b = heightBound{height: 1080, source: c.MaxHeightSource}
-			if clientreg.UHDDecoder(codec) && slices.Contains(decoders, codec) {
+			if clientcaps.UHDDecoder(codec) && slices.Contains(decoders, codec) {
 				b = heightBound{height: 2160, source: "Plex direct-play decoder declaration"}
 			}
 		}
@@ -920,7 +920,7 @@ func applyLimitation(c *frontend.ClientCaps, a map[string]string) string {
 	case scope == "videoCodec" && name == "video.level" && typ == "upperBound" && numErr == nil && n > 0:
 		sn := normalizeCodec(a["scopeName"])
 		if sn != "" && sn != "*" {
-			if clientreg.AndroidMobile(*c) {
+			if clientcaps.AndroidMobile(*c) {
 				n = androidDecoderLevel(sn, n)
 			}
 			if c.VideoLevels == nil {
@@ -968,7 +968,7 @@ func applyLimitation(c *frontend.ClientCaps, a map[string]string) string {
 // e.g. "protocols=http-live-streaming,http-mp4-streaming;videoDecoders=h264{profile:high&resolution:1080&level:51},h265;audioDecoders=mp3,aac{bitrate:160000},ac3".
 func applyLegacyCapabilities(c *frontend.ClientCaps, s string) []string {
 	var decoders []string
-	android := clientreg.AndroidMobile(*c)
+	android := clientcaps.AndroidMobile(*c)
 	for _, part := range strings.Split(s, ";") {
 		k, v, ok := strings.Cut(part, "=")
 		if !ok {

@@ -434,12 +434,21 @@ On a cluster, supply the same declarations on each eligible leader.
   covers `.strm` links. Ether opens third-party HTTP or HTTPS links using byte
   ranges and resolves its own links internally. The HTTP path blocks loopback,
   link-local and cloud metadata targets, including redirect targets.
+- On Windows, Ether needs access to the symlink or junction target as the
+  account running the Ether service. A drive letter created in an interactive
+  sign-in session, including an rclone mount or a `subst` drive, may be
+  invisible to a service running as `LocalSystem`. Use a mount available to
+  the service account or a UNC share that the account can read. Set
+  `arrMountPath` to the target prefix in the link and `etherMountPath` to the
+  path the service can open. If the console reports an unreachable symlink
+  target, check access from the service account on the playback host.
 - `rootFolder`, `qualityProfileId`, and `tagIds` supply the Add title defaults.
   Ether always includes the `ether` tag.
 - Sonarr also accepts `seasonFolder` and `monitor`. Use `all` (the default),
   `future`, `missing`, `existing`, `firstSeason`, `latestSeason`, or `none`.
 
 [Radarr and Sonarr libraries in the user guide](user-guide.md#radarr-and-sonarr-libraries)
+
 ### Let Ether handle downloads
 
 Connections start in **Read only** mode. In **Full integration**, **Ether

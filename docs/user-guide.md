@@ -871,6 +871,22 @@ removing one of the pair changes only that kind: a rule for both kinds that
 named it becomes one rule for each kind, so the other kind keeps its
 profile.
 
+
+### Let Ether handle Radarr and Sonarr downloads
+
+Open **Integrations › Radarr** or **Sonarr** and manage the connection. Existing
+connections start in **Read only** and continue syncing the library. In
+**Full integration**, **Ether handles downloads** lets the arr keep choosing
+releases while Ether supplies stream links it can import. Turn the option off
+if you prefer your own download client.
+
+Give the arr an Ether address it can reach and a completed folder it can read.
+The connection shows registration status, the last grab, and any error. After
+the arr imports the streams, request managers such as Overseerr and Jellyseerr
+see the titles as available. Watch them through Ether with your Plex client, or
+open the imported links in a player that supports `.strm`.
+[Connection and Docker settings](hosting.md#let-ether-handle-downloads)
+
 ## Import a quality profile
 
 Coming from Radarr, Sonarr, or another guide? Open **Releases › Profiles** and

@@ -1,4 +1,4 @@
-import { Badge, Button, Input, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Input, Switch, toast } from "@braedonsaunders/appkit-ui";
 import { Plus } from "lucide-react";
 import { useId, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -11,9 +11,14 @@ import { IntegrationAppCard } from "../../components/IntegrationAppCard";
 import { IntegrationSetupFooter } from "../../components/IntegrationSetupFooter";
 import { t, tn } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useInterval } from "../../lib/hooks";
 
 type ArrKind = "radarr" | "sonarr";
+interface DownloadClientSettings {
+  etherUrl: string;
+  completedPath: string;
+  remotePath: string;
+}
 interface Connection {
   id: string;
   kind: ArrKind;
@@ -22,6 +27,11 @@ interface Connection {
   apiKey: string;
   readOnly?: boolean;
   disabled?: boolean;
+  mode?: "readonly" | "full";
+  handleDownloads?: boolean;
+  downloadClient?: Partial<DownloadClientSettings>;
+  downloadStatus?: { registered: boolean; lastGrab?: number; lastError?: string };
+  managedBy?: string;
 }
 
 const endpoint = "/arr-integrations";
@@ -51,6 +61,14 @@ export function ArrIntegrations({
   const isLocked = (kind: ArrKind) => rowsOf(kind).some((row) => row.readOnly);
   const selected =
     tab === "overview" ? undefined : rowsOf(tab).find((row) => row.id === query.get("arr"));
+  useInterval(
+    () => void connections.reload(),
+    selected?.mode === "full" ||
+      selected?.downloadStatus?.registered ||
+      selected?.downloadStatus?.lastError
+      ? 15000
+      : null,
+  );
   const select = (id?: string) => {
     const next = new URLSearchParams(query);
     if (id) next.set("arr", id);
@@ -194,6 +212,13 @@ function ArrConnectionEditor({
     name: connection?.name ?? brands[kind],
     url: connection?.url ?? "",
     apiKey: connection?.apiKey ?? "",
+    mode: connection?.mode ?? "readonly",
+    handleDownloads: connection?.handleDownloads ?? true,
+    downloadClient: {
+      etherUrl: connection?.downloadClient?.etherUrl ?? "",
+      completedPath: connection?.downloadClient?.completedPath ?? "",
+      remotePath: connection?.downloadClient?.remotePath ?? "",
+    },
   }));
   const [test, setTest] = useState<TestState>({ status: "idle" });
   const [busy, setBusy] = useState(false);
@@ -300,6 +325,24 @@ function ArrConnectionEditor({
           onChange={(e) => edit("apiKey", e.target.value)}
         />
       </Field>
+      {draft.mode === "full" ? (
+        <DownloadClientFields
+          id={fieldId}
+          enabled={draft.handleDownloads}
+          settings={draft.downloadClient}
+          connection={connection}
+          disabled={locked || Boolean(connection?.readOnly)}
+          onToggle={(handleDownloads) => setDraft((prev) => ({ ...prev, handleDownloads }))}
+          onChange={(key, value) =>
+            setDraft((prev) => ({
+              ...prev,
+              downloadClient: { ...prev.downloadClient, [key]: value },
+            }))
+          }
+        />
+      ) : connection?.downloadStatus?.registered || connection?.downloadStatus?.lastError ? (
+        <DownloadClientStatus status={connection.downloadStatus} />
+      ) : null}
       <TestButton
         state={test}
         disabled={!ready || busy || removing}
@@ -351,5 +394,92 @@ function ArrConnectionEditor({
       {fields}
       {footer}
     </div>
+  );
+}
+
+function DownloadClientFields({
+  id,
+  enabled,
+  settings,
+  connection,
+  disabled,
+  onToggle,
+  onChange,
+}: {
+  id: string;
+  enabled: boolean;
+  settings: DownloadClientSettings;
+  connection?: Connection;
+  disabled: boolean;
+  onToggle: (enabled: boolean) => void;
+  onChange: (key: keyof DownloadClientSettings, value: string) => void;
+}) {
+  const status = connection?.downloadStatus;
+  const fields = [
+    ["etherUrl", t("Ether address for the download client")],
+    ["completedPath", t("Completed folder in Ether")],
+    [
+      "remotePath",
+      t("Completed folder as {app} sees it", { app: brands[connection?.kind ?? "radarr"] }),
+    ],
+  ] as const;
+  return (
+    <div className="space-y-3 border-t border-border pt-4">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <label htmlFor={`${id}-download-client`} className="font-medium">
+            {t("Ether handles downloads")}
+          </label>
+          <p className="text-sm text-fg-muted">
+            {t("{app} chooses releases and Ether supplies stream links for it to import.", {
+              app: brands[connection?.kind ?? "radarr"],
+            })}
+          </p>
+          {connection?.readOnly ? (
+            <p className="text-sm text-fg-muted">
+              {connection.managedBy === "ETHER_ARR_INTEGRATIONS"
+                ? t("Set by the {variable} environment variable.", {
+                    variable: connection.managedBy,
+                  })
+                : t("Set by the sources file")}
+            </p>
+          ) : null}
+        </div>
+        <Switch
+          id={`${id}-download-client`}
+          checked={enabled}
+          disabled={disabled}
+          onChange={(e) => onToggle(e.currentTarget.checked)}
+        />
+      </div>
+      {connection ? <DownloadClientStatus status={status} /> : null}
+      {enabled ? (
+        <div className="grid gap-3 lg:grid-cols-3">
+          {fields.map(([key, label]) => (
+            <Field key={key} label={label} htmlFor={`${id}-${key}`}>
+              <Input
+                id={`${id}-${key}`}
+                type={key === "etherUrl" ? "url" : "text"}
+                value={settings[key]}
+                disabled={disabled}
+                onChange={(e) => onChange(key, e.currentTarget.value)}
+              />
+            </Field>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function DownloadClientStatus({ status }: { status: Connection["downloadStatus"] }) {
+  return (
+    <p className="text-sm text-fg-muted" role="status">
+      {status?.registered ? t("Download client registered") : t("Download client not registered")}
+      {status?.lastGrab
+        ? ` · ${t("Last grab {time}", { time: new Date(status.lastGrab * 1000).toLocaleString() })}`
+        : null}
+      {status?.lastError ? ` · ${t("Last error")} — ${status.lastError}` : null}
+    </p>
   );
 }

@@ -907,6 +907,7 @@
   },
   "m_0280693fea6e31": "Las últimas reproducciones, de la más reciente a la más antigua.",
   "m_0280eb0fc2ec81": "Protegiendo fuentes IPTV…",
+  "m_0281eefe9d93a9": "{app} elige las versiones y Ether proporciona enlaces de streaming para importarlas.",
   "m_0282a6f61ccd0d": "Si al iniciar la reproducción la búsqueda habitual no encuentra subtítulos en el idioma preferido del espectador, traduce en segundo plano una pista de texto existente.",
   "m_028403180dba17": "Vista previa para {viewer}",
   "m_02843fe5467d7d": "Latido aceptado",
@@ -985,6 +986,7 @@
   "m_02ba92088423d9": "Código QR de {address}",
   "m_02bbfd11a6006c": "Películas de acción, 1980–1989, en orden aleatorio",
   "m_02bc2102d07acf": "Actividad · últimos 30 días",
+  "m_02bc91de0fef68": "Carpeta de descargas completadas en Ether",
   "m_02bd92138bd26a": "Los espectadores ven esta película y Ether ya ha confirmado una versión reproducible.",
   "m_02bdb75b0665ee": "Obtenido mientras se reparaban artículos faltantes.",
   "m_02bddd4029e48e": {
@@ -3020,6 +3022,7 @@
   "m_0867352e4bc55a": "La reproducción cambió de fuente",
   "m_0867a932dead62": "Tamaño, color, fondo y posición, en las aplicaciones que pueden dar estilo a los subtítulos.",
   "m_08683fff1d1af4": "La reproducción se corta {rate} sin otra causa clara. Su conexión puede ser demasiado lenta; prueba un límite de Mbps en sus {limits}.",
+  "m_08688720af0535": "Dirección de Ether para el cliente de descargas",
   "m_0868b4c1c10cb3": "Cada capítulo de la saga de acción de John Wick.",
   "m_0868c97e33d986": {
     "one": "{count} colección en {name}",
@@ -3407,6 +3410,7 @@
   "m_0975da274a71be": "De dónde salen los títulos.",
   "m_097667b6dd6a6b": "Sesión cerrada en todas partes",
   "m_0979157965c9ae": "{name} eliminado",
+  "m_0979bcb3e9493a": "Última descarga solicitada {time}",
   "m_0979dfed1bb260": "Cuándo ve",
   "m_097c710bf915cb": {
     "one": "{count} archivo guardado para abrirlo rápido",
@@ -3561,6 +3565,7 @@
     "other": "{count} canales siguientes se desplazan ({range})"
   },
   "m_09ea055ef69e07": "Buscar por nombre de cuenta o usuario de Plex",
+  "m_09eba1b26f0679": "Carpeta de descargas completadas tal como la ve {app}",
   "m_09ebdaa87b5ebe": "Colección eliminada",
   "m_09ec431beb4b1e": "La vista previa de Plex falló",
   "m_09ecc2fce9c5a4": "Valoración",
@@ -3743,6 +3748,7 @@
   "m_0a61ef2542c98c": "Directores",
   "m_0a6245265a6bcc": "Cambio guardado en Ether, pero no en Trakt. Actualiza Trakt por separado.",
   "m_0a626cea89697e": "{name} instalado",
+  "m_0a639a8d6d536d": "Cliente de descargas registrado",
   "m_0a64c5b05d139f": "Filtrar registros",
   "m_0a65097103ae1b": "Publicada",
   "m_0a6510a9b0f0b7": "{name} está listo para los espectadores.",
@@ -8221,6 +8227,7 @@
   "m_16a13941bd360c": "No se pudieron leer los nodos del clúster desde la base de datos: {error}",
   "m_16a1c41f5084b6": "Empezar de cero",
   "m_16a2472f848958": "Error al iniciar sesión. Intentar otra vez.",
+  "m_16a2998749bbe5": "Ether gestiona las descargas",
   "m_16a33864c33717": {
     "one": "Solo editas la página de {viewer}. Respecto a «Todos»: {count} cambio. Las filas nuevas solo aparecen para {viewer}.",
     "many": "Solo editas la página de {viewer}. Respecto a «Todos»: {count} cambios. Las filas nuevas solo aparecen para {viewer}.",
@@ -9542,6 +9549,7 @@
   },
   "m_1a2c8f09ee3357": "Películas de España y Latinoamérica.",
   "m_1a2ca860075e3b": "Los límites personalizados se configuran en Más opciones.",
+  "m_1a2d20c6d9aff7": "Cliente de descargas sin registrar",
   "m_1a2da71299ca67": "Abrir el uso compartido de Plex",
   "m_1a2e24d3166d5a": "Se muestra como una biblioteca {base}",
   "m_1a2e8660066fb4": "Exigir el token secreto",

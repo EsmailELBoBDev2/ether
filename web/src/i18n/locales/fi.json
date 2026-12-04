@@ -892,6 +892,7 @@
   },
   "m_0280693fea6e31": "Viimeisimmät toistot, uusimmat ensin.",
   "m_0280eb0fc2ec81": "Suojataan IPTV-lähteitä…",
+  "m_0281eefe9d93a9": "{app} valitsee julkaisut, ja Ether tarjoaa suoratoistolinkit tuontia varten.",
   "m_0282a6f61ccd0d": "Jos tavallinen haku ei toiston alkaessa löydä tekstitystä katsojan ensisijaisella kielellä, olemassa oleva tekstiraita käännetään taustalla.",
   "m_028403180dba17": "Esikatselu käyttäjälle {viewer}",
   "m_02843fe5467d7d": "Sykesignaali hyväksytty",
@@ -968,6 +969,7 @@
   "m_02ba92088423d9": "QR-koodi osoitteelle {address}",
   "m_02bbfd11a6006c": "Toimintaelokuvia 1980–1989, sekoitettuna",
   "m_02bc2102d07acf": "Toiminta · viimeiset 30 päivää",
+  "m_02bc91de0fef68": "Valmiiden latausten kansio Etherissä",
   "m_02bd92138bd26a": "Katsojat näkevät tämän elokuvan, ja Ether on jo vahvistanut toistettavan julkaisun.",
   "m_02bdb75b0665ee": "Haettu puuttuvien artikkelien korjauksen aikana.",
   "m_02bddd4029e48e": {
@@ -2960,6 +2962,7 @@
   "m_0867352e4bc55a": "Toisto vaihtoi lähdettä",
   "m_0867a932dead62": "Koko, väri, tausta ja sijainti sovelluksissa, jotka osaavat tyylitellä tekstityksiä.",
   "m_08683fff1d1af4": "Toisto pysähtyy {rate} ilman muuta selvää syytä. Yhteys voi olla liian hidas; kokeile Mbps-rajaa heidän {limits}.",
+  "m_08688720af0535": "Etherin osoite latausohjelmalle",
   "m_0868b4c1c10cb3": "Jokainen luku John Wick -toimintasaagassa.",
   "m_0868c97e33d986": {
     "one": "{count} kokoelma kirjastossa {name}",
@@ -3334,6 +3337,7 @@
   "m_0975da274a71be": "Mistä nimikkeet tulevat.",
   "m_097667b6dd6a6b": "Kirjauduttu ulos kaikkialta",
   "m_0979157965c9ae": "{name} poistettu",
+  "m_0979bcb3e9493a": "Viimeisin nouto {time}",
   "m_0979dfed1bb260": "Milloin he katsovat",
   "m_097c710bf915cb": {
     "one": "{count} tiedosto säilytetty nopeaa avausta varten",
@@ -3483,6 +3487,7 @@
     "other": "{count} seuraavaa kanavaa siirtyy ({range})"
   },
   "m_09ea055ef69e07": "Hae tilin nimellä tai Plex-käyttäjänimellä",
+  "m_09eba1b26f0679": "Valmiiden latausten kansio sovelluksessa {app}",
   "m_09ebdaa87b5ebe": "Poistettu kokoelma",
   "m_09ec431beb4b1e": "Plex-esikatselu epäonnistui",
   "m_09ecc2fce9c5a4": "Arvosana",
@@ -3658,6 +3663,7 @@
   "m_0a61ef2542c98c": "Ohjaajat",
   "m_0a6245265a6bcc": "Muutos tehtiin Etherissä, mutta Traktia ei voitu päivittää. Päivitä Trakt erikseen.",
   "m_0a626cea89697e": "Asennettu: {name}",
+  "m_0a639a8d6d536d": "Latausohjelma rekisteröity",
   "m_0a64c5b05d139f": "Suodata lokeja",
   "m_0a65097103ae1b": "Julkaistu",
   "m_0a6510a9b0f0b7": "{name} on valmis katsojille.",
@@ -8031,6 +8037,7 @@
   "m_16a13941bd360c": "Klusterin solmuja ei voitu lukea tietokannasta: {error}",
   "m_16a1c41f5084b6": "Aloita tyhjästä",
   "m_16a2472f848958": "Kirjautuminen epäonnistui. Yritä uudelleen.",
+  "m_16a2998749bbe5": "Ether hoitaa lataukset",
   "m_16a33864c33717": {
     "one": "Muokkaat vain katselijan {viewer} sivua. Ero Kaikki-asetukseen: {count} muutos. Uudet rivit näkyvät vain katselijalle {viewer}.",
     "other": "Muokkaat vain katselijan {viewer} sivua. Ero Kaikki-asetukseen: {count} muutosta. Uudet rivit näkyvät vain katselijalle {viewer}."
@@ -9323,6 +9330,7 @@
   },
   "m_1a2c8f09ee3357": "Elokuvia Espanjasta ja Latinalaisesta Amerikasta.",
   "m_1a2ca860075e3b": "Omat rajat asetetaan kohdassa Lisäasetukset.",
+  "m_1a2d20c6d9aff7": "Latausohjelmaa ei ole rekisteröity",
   "m_1a2da71299ca67": "Avaa Plex-jakaminen",
   "m_1a2e24d3166d5a": "Näkyy {base}-kirjastona",
   "m_1a2e8660066fb4": "Vaadi salainen tunnus",

@@ -1,6 +1,7 @@
 package collections
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -36,11 +37,26 @@ type arrItem struct {
 // arrGET performs a single authenticated list request. Errors leave the
 // URL and credentials out of the message shown to the owner.
 func arrGET(ctx context.Context, a config.ArrIntegration) ([]byte, error) {
-	req, err := http.NewRequestWithContext(egress.WithOperatorCredential(ctx), http.MethodGet, a.ListURL(), nil)
+	return arrRequest(ctx, a, http.MethodGet, a.ListURL(), nil, maxArrBodyBytes)
+}
+
+func arrRequest(ctx context.Context, a config.ArrIntegration, method, endpoint string, payload any, limit int64) ([]byte, error) {
+	var body io.Reader
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(egress.WithOperatorCredential(ctx), method, endpoint, body)
 	if err != nil {
 		return nil, fmt.Errorf("Couldn't reach %s at that address", a.Brand())
 	}
 	req.Header.Set("X-Api-Key", a.APIKey)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", httpclient.UserAgent())
 	resp, err := arrClient.Do(req)
@@ -48,18 +64,21 @@ func arrGET(ctx context.Context, a config.ArrIntegration) ([]byte, error) {
 		return nil, fmt.Errorf("Couldn't reach %s at that address", a.Brand())
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden:
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return nil, fmt.Errorf("%s didn't accept that API key", a.Brand())
-	case http.StatusOK:
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
 	default:
+		if endpoint != a.ListURL() {
+			return nil, fmt.Errorf("%s rejected download client %s (HTTP %d)", a.Brand(), method, resp.StatusCode)
+		}
 		return nil, fmt.Errorf("%s didn't return its library. Check the server address", a.Brand())
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxArrBodyBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("%s didn't return a valid library", a.Brand())
 	}
-	if len(data) > maxArrBodyBytes {
+	if int64(len(data)) > limit {
 		return nil, fmt.Errorf("%s sent a library response that was too large", a.Brand())
 	}
 	return data, nil

@@ -273,3 +273,47 @@ it("opens a catalogue plugin and PosterFlow as integration tabs", async () => {
     fireEvent.click(screen.getAllByRole("tab", { name: "Overview" })[0]!);
   }
 });
+
+it("defaults Ether downloads on in full mode and saves the switch off", async () => {
+  const { fake } = renderApp("/services/radarr?arr=demo-radarr");
+  const toggle = await screen.findByRole("switch", { name: "Ether handles downloads" });
+  expect(toggle).toBeChecked();
+  expect(screen.getByText("Download client registered", { exact: false })).toBeVisible();
+  fireEvent.click(toggle);
+  expect(toggle).not.toBeChecked();
+  expect(screen.queryByLabelText("Completed folder in Ether")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(calls(fake, "PUT", "/arr-integrations/demo-radarr").at(-1)?.body).toMatchObject({
+      mode: "full",
+      handleDownloads: false,
+    }),
+  );
+});
+
+it("locks Ether downloads on a connection provisioned by the environment", async () => {
+  renderApp("/services/sonarr?arr=locked", {}, (fake) => {
+    const fetch = fake.fetch;
+    fake.fetch = (input, init) =>
+      String(input).endsWith("/arr-integrations") && (!init?.method || init.method === "GET")
+        ? Promise.resolve(
+            Response.json([
+              {
+                id: "locked",
+                kind: "sonarr",
+                name: "Provisioned TV",
+                url: "http://sonarr:8989",
+                apiKey: "••••",
+                mode: "full",
+                readOnly: true,
+                managedBy: "ETHER_ARR_INTEGRATIONS",
+              },
+            ]),
+          )
+        : fetch(input, init);
+  });
+  const toggle = await screen.findByRole("switch", { name: "Ether handles downloads" });
+  expect(toggle).toBeChecked();
+  expect(toggle).toBeDisabled();
+  expect(screen.getByText("Set by the ETHER_ARR_INTEGRATIONS environment variable.")).toBeVisible();
+});

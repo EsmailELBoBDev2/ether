@@ -892,6 +892,7 @@
   },
   "m_0280693fea6e31": "De seneste afspilninger, nyeste først.",
   "m_0280eb0fc2ec81": "Sikrer IPTV-kilder…",
+  "m_0281eefe9d93a9": "{app} vælger udgivelser, og Ether leverer streaminglinks til import.",
   "m_0282a6f61ccd0d": "Hvis den sædvanlige søgning ved afspilningsstart ikke finder undertekster på seerens foretrukne sprog, oversættes et eksisterende tekstspor i baggrunden.",
   "m_028403180dba17": "Forhåndsvisning for {viewer}",
   "m_02843fe5467d7d": "Heartbeat accepteret",
@@ -968,6 +969,7 @@
   "m_02ba92088423d9": "QR-kode til {address}",
   "m_02bbfd11a6006c": "Actionfilm, 1980–1989, blandet",
   "m_02bc2102d07acf": "Aktivitet · seneste 30 dage",
+  "m_02bc91de0fef68": "Mappe til fuldførte downloads i Ether",
   "m_02bd92138bd26a": "Seerne kan se denne film, og Ether har allerede bekræftet en afspilbar udgivelse.",
   "m_02bdb75b0665ee": "Hentet under reparation af manglende artikler.",
   "m_02bddd4029e48e": {
@@ -2960,6 +2962,7 @@
   "m_0867352e4bc55a": "Afspilningen skiftede kilde",
   "m_0867a932dead62": "Størrelse, farve, baggrund og placering i apps, der kan style undertekster.",
   "m_08683fff1d1af4": "Afspilningen hakker {rate} uden anden tydelig årsag. Forbindelsen kan være for langsom; prøv en Mbps-grænse i deres {limits}.",
+  "m_08688720af0535": "Ether-adresse til downloadklienten",
   "m_0868b4c1c10cb3": "Hvert kapitel i John Wick action-sagaen.",
   "m_0868c97e33d986": {
     "one": "{count} samling i {name}",
@@ -3334,6 +3337,7 @@
   "m_0975da274a71be": "Hvor titlerne hentes fra.",
   "m_097667b6dd6a6b": "Logget ud overalt",
   "m_0979157965c9ae": "{name} er slettet",
+  "m_0979bcb3e9493a": "Seneste hentning {time}",
   "m_0979dfed1bb260": "Hvornår de ser",
   "m_097c710bf915cb": {
     "one": "{count} fil gemt til hurtig åbning",
@@ -3483,6 +3487,7 @@
     "other": "{count} efterfølgende kanaler forskydes ({range})"
   },
   "m_09ea055ef69e07": "Søg efter kontonavn eller Plex-brugernavn",
+  "m_09eba1b26f0679": "Mappe til fuldførte downloads set fra {app}",
   "m_09ebdaa87b5ebe": "Slettet samling",
   "m_09ec431beb4b1e": "Plex-forhåndsvisning mislykkedes",
   "m_09ecc2fce9c5a4": "Vurdering",
@@ -3658,6 +3663,7 @@
   "m_0a61ef2542c98c": "Instruktører",
   "m_0a6245265a6bcc": "Ændret i Ether, men Trakt kunne ikke opdateres. Opdater Trakt separat.",
   "m_0a626cea89697e": "Installerede {name}",
+  "m_0a639a8d6d536d": "Downloadklient registreret",
   "m_0a64c5b05d139f": "Filtrer logs",
   "m_0a65097103ae1b": "Offentliggjort",
   "m_0a6510a9b0f0b7": "{name} er klar til seere.",
@@ -8031,6 +8037,7 @@
   "m_16a13941bd360c": "Kunne ikke læse clusterens noder fra databasen: {error}",
   "m_16a1c41f5084b6": "Start fra bunden",
   "m_16a2472f848958": "Login mislykkedes. Prøv igen.",
+  "m_16a2998749bbe5": "Ether håndterer downloads",
   "m_16a33864c33717": {
     "one": "Redigerer kun siden for {viewer}. Forskel fra Alle: {count} ændring. Nye rækker vises kun for {viewer}.",
     "other": "Redigerer kun siden for {viewer}. Forskel fra Alle: {count} ændringer. Nye rækker vises kun for {viewer}."
@@ -9323,6 +9330,7 @@
   },
   "m_1a2c8f09ee3357": "Film fra Spanien og Latinamerika.",
   "m_1a2ca860075e3b": "Brugerdefinerede grænser indstilles under Flere valg.",
+  "m_1a2d20c6d9aff7": "Downloadklient ikke registreret",
   "m_1a2da71299ca67": "Åbn Plex-deling",
   "m_1a2e24d3166d5a": "Vises som et {base}-bibliotek",
   "m_1a2e8660066fb4": "Kræv det hemmelige token",

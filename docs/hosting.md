@@ -412,6 +412,55 @@ stable ID using letters, digits, dashes or underscores. The console shows
 these connections as read-only under **Integrations › Library sources**.
 On a cluster, supply the same declarations on each eligible leader.
 
+### Let Ether handle downloads
+
+Connections start in **Read only** mode. In **Full integration**, **Ether
+handles downloads** is enabled by default. Radarr or Sonarr still chooses
+releases with its own monitoring, quality profiles, and custom formats. Ether
+registers and tests a qBittorrent client and, when Usenet is configured, a
+SABnzbd client. Turn the option off to keep using your own download clients.
+Returning to **Read only** removes the download clients Ether registered.
+
+To provision the equivalent settings, add these properties to the connection
+in the mounted file or the `ETHER_ARR_INTEGRATIONS` array.
+
+```json
+{
+  "mode": "full",
+  "handleDownloads": true,
+  "downloadClient": {
+    "etherUrl": "http://ether:32450",
+    "completedPath": "/data/arr-completed",
+    "remotePath": "/downloads/ether"
+  }
+}
+```
+
+- **Ether address** is the URL the arr and any player opening the stream links
+  can reach. If omitted, Ether uses its first published Plex address.
+- **Completed folder in Ether** defaults to `arr-completed` under Ether's data
+  directory. Mount the folder in both containers and give Ether write access
+  and the arr permission to read the files. Keep it separate from imported
+  media. On a cluster, use a shared mount with identical paths on eligible nodes.
+- **Completed folder as the arr sees it** defaults to the same path. Set it when
+  the arr mounts the same files at a different path. Ether appends the
+  connection ID on both sides.
+
+Cached torrent grabs and playable NZBs produce one `.strm` file per video.
+The arr imports those files and can then report the title as available to
+Overseerr or Jellyseerr. Ether records matching releases as preferred for its
+clients and serves the titles directly to Plex clients. A separate Plex Media
+Server cannot play these `.strm` files reliably. Jellyfin, Kodi, and Infuse can
+use the authenticated links if they can reach the configured Ether address.
+Imported links remain playable when the download entry is removed. Treat the
+links as credentials and keep them private.
+
+For a submitted download URL, configure its Newznab or Torznab origin in
+Ether. Magnet, torrent file, and NZB file submissions do not need that origin
+to be configured. Ether rejects a torrent it cannot resolve during the grab.
+For unavailable NZBs, it reports a failed entry to the arr.
+
+
 ## Usenet streaming speed
 
 Open **Sources › Usenet › Streaming speed** to choose a profile or tune

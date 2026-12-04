@@ -922,6 +922,7 @@
   },
   "m_0280693fea6e31": "Poslední přehrání, od nejnovějších.",
   "m_0280eb0fc2ec81": "Zabezpečování zdrojů IPTV…",
+  "m_0281eefe9d93a9": "{app} vybírá vydání a Ether poskytuje odkazy na streamy k importu.",
   "m_0282a6f61ccd0d": "Pokud při zahájení přehrávání běžné vyhledávání nenajde titulky v preferovaném jazyce diváka, přeloží se na pozadí existující textová stopa.",
   "m_028403180dba17": "Náhled pro {viewer}",
   "m_02843fe5467d7d": "Heartbeat přijat",
@@ -1002,6 +1003,7 @@
   "m_02ba92088423d9": "QR kód pro {address}",
   "m_02bbfd11a6006c": "Akční filmy z let 1980–1989 v náhodném pořadí",
   "m_02bc2102d07acf": "Aktivita · posledních 30 dní",
+  "m_02bc91de0fef68": "Složka dokončených stahování v Etheru",
   "m_02bd92138bd26a": "Diváci tento film vidí a Ether už potvrdil přehratelné vydání.",
   "m_02bdb75b0665ee": "Načteno během opravy chybějících článků.",
   "m_02bddd4029e48e": {
@@ -3080,6 +3082,7 @@
   "m_0867352e4bc55a": "Přehrávání přepnulo zdroj",
   "m_0867a932dead62": "Velikost, barva, pozadí a poloha v aplikacích, které umí titulky stylovat.",
   "m_08683fff1d1af4": "Přehrávání se zasekává {rate} bez jiné zřejmé příčiny. Připojení může být příliš pomalé; zkuste omezení Mb/s v jejich {limits}.",
+  "m_08688720af0535": "Adresa Etheru pro klienta stahování",
   "m_0868b4c1c10cb3": "Každá kapitola akční ságy John Wick.",
   "m_0868c97e33d986": {
     "one": "{count} kolekce v {name}",
@@ -3480,6 +3483,7 @@
   "m_0975da274a71be": "Knihovny, ze kterých se berou tituly.",
   "m_097667b6dd6a6b": "Odhlášeno všude",
   "m_0979157965c9ae": "Smazáno: {name}",
+  "m_0979bcb3e9493a": "Poslední převzetí {time}",
   "m_0979dfed1bb260": "Kdy se dívají",
   "m_097c710bf915cb": {
     "one": "{count} soubor uchován pro rychlé otevření",
@@ -3640,6 +3644,7 @@
     "other": "{count} následujících kanálů se posune ({range})"
   },
   "m_09ea055ef69e07": "Hledat podle názvu účtu nebo uživatelského jména Plex",
+  "m_09eba1b26f0679": "Složka dokončených stahování v aplikaci {app}",
   "m_09ebdaa87b5ebe": "Smazaná kolekce",
   "m_09ec431beb4b1e": "Náhled z Plexu se nezdařil",
   "m_09ecc2fce9c5a4": "Hodnocení",
@@ -3829,6 +3834,7 @@
   "m_0a61ef2542c98c": "Režiséři",
   "m_0a6245265a6bcc": "Změněno v Etheru, ale Trakt se nepodařilo aktualizovat. Aktualizujte Trakt zvlášť.",
   "m_0a626cea89697e": "Nainstalováno: {name}",
+  "m_0a639a8d6d536d": "Klient stahování je zaregistrován",
   "m_0a64c5b05d139f": "Filtrovat protokoly",
   "m_0a65097103ae1b": "Publikováno",
   "m_0a6510a9b0f0b7": "{name} je připraven pro diváky.",
@@ -8413,6 +8419,7 @@
   "m_16a13941bd360c": "Uzly clusteru se nepodařilo načíst z databáze: {error}",
   "m_16a1c41f5084b6": "Začít od nuly",
   "m_16a2472f848958": "Přihlášení se nezdařilo. Zkuste to znovu.",
+  "m_16a2998749bbe5": "Stahování zajišťuje Ether",
   "m_16a33864c33717": {
     "one": "Upravit pouze pro {viewer}. Oproti nastavení „Všichni“: {count} změna. Nové řádky se zobrazí jen pro {viewer}.",
     "few": "Upravit pouze pro {viewer}. Oproti nastavení „Všichni“: {count} změny. Nové řádky se zobrazí jen pro {viewer}.",
@@ -9772,6 +9779,7 @@
   },
   "m_1a2c8f09ee3357": "Filmy ze Španělska a Latinské Ameriky.",
   "m_1a2ca860075e3b": "Vlastní limity se nastavují v části Další možnosti.",
+  "m_1a2d20c6d9aff7": "Klient stahování není zaregistrován",
   "m_1a2da71299ca67": "Otevřít sdílení Plexu",
   "m_1a2e24d3166d5a": "Zobrazuje se jako knihovna {base}",
   "m_1a2e8660066fb4": "Vyžadovat tajný token",

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -18,6 +19,39 @@ type ArrIntegration struct {
 	URL      string `json:"url"`
 	APIKey   string `json:"apiKey"`
 	Disabled bool   `json:"disabled,omitempty"`
+	Mode     string `json:"mode,omitempty"`
+
+	HandleDownloads *bool             `json:"handleDownloads,omitempty"`
+	DownloadClient  ArrDownloadClient `json:"downloadClient,omitzero"`
+}
+
+// ArrDownloadClient configures the import folder and how Servarr reaches Ether.
+type ArrDownloadClient struct {
+	EtherURL      string `json:"etherUrl"`
+	CompletedPath string `json:"completedPath"`
+	RemotePath    string `json:"remotePath,omitempty"`
+}
+
+func (a ArrIntegration) HandlesDownloads() bool {
+	return a.Mode == "full" && (a.HandleDownloads == nil || *a.HandleDownloads)
+}
+
+func (d *ArrDownloadClient) normalize(enabled bool) error {
+	d.EtherURL = strings.TrimRight(strings.TrimSpace(d.EtherURL), "/")
+	d.CompletedPath = strings.TrimSpace(d.CompletedPath)
+	d.RemotePath = strings.TrimSpace(d.RemotePath)
+	if !enabled {
+		return nil
+	}
+	u, err := url.Parse(d.EtherURL)
+	if d.EtherURL != "" && (err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(d.EtherURL, "#")) {
+		return errors.New("Enter the HTTP or HTTPS address the download client uses to reach Ether")
+	}
+	if d.CompletedPath != "" && (!filepath.IsAbs(d.CompletedPath) || filepath.Dir(filepath.Clean(d.CompletedPath)) == filepath.Clean(d.CompletedPath)) {
+		return errors.New("Use an absolute, dedicated completed folder for Ether")
+	}
+	return nil
 }
 
 func (a ArrIntegration) Brand() string {
@@ -58,7 +92,7 @@ func (a *ArrIntegration) Normalize() error {
 	if a.APIKey == "" || strings.IndexFunc(a.APIKey, func(c rune) bool { return c < 33 || c > 126 }) >= 0 || a.APIKey == "••••" {
 		return fmt.Errorf("Enter a valid %s API key", a.Brand())
 	}
-	return nil
+	return a.DownloadClient.normalize(a.HandlesDownloads())
 }
 
 func (a ArrIntegration) ListURL() string {

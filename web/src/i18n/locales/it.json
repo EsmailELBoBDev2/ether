@@ -907,6 +907,7 @@
   },
   "m_0280693fea6e31": "Le ultime riproduzioni, dalla più recente.",
   "m_0280eb0fc2ec81": "Protezione delle sorgenti IPTV…",
+  "m_0281eefe9d93a9": "{app} sceglie le versioni ed Ether fornisce i link di streaming da importare.",
   "m_0282a6f61ccd0d": "Se all’avvio della riproduzione la ricerca abituale non trova sottotitoli nella lingua preferita dello spettatore, traduce in background una traccia di testo esistente.",
   "m_028403180dba17": "Anteprima per {viewer}",
   "m_02843fe5467d7d": "Heartbeat accettato",
@@ -985,6 +986,7 @@
   "m_02ba92088423d9": "Codice QR per {address}",
   "m_02bbfd11a6006c": "Film d'azione, 1980–1989, in ordine casuale",
   "m_02bc2102d07acf": "Attività · ultimi 30 giorni",
+  "m_02bc91de0fef68": "Cartella dei download completati in Ether",
   "m_02bd92138bd26a": "Gli spettatori vedono questo film ed Ether ha già confermato una release riproducibile.",
   "m_02bdb75b0665ee": "Scaricato durante la riparazione di articoli mancanti.",
   "m_02bddd4029e48e": {
@@ -3020,6 +3022,7 @@
   "m_0867352e4bc55a": "La riproduzione ha cambiato fonte",
   "m_0867a932dead62": "Dimensione, colore, sfondo e posizione, nelle app che possono personalizzare lo stile dei sottotitoli.",
   "m_08683fff1d1af4": "La riproduzione si interrompe {rate} senza altra causa evidente. La connessione potrebbe essere troppo lenta; prova un limite in Mbps nei loro {limits}.",
+  "m_08688720af0535": "Indirizzo di Ether per il client di download",
   "m_0868b4c1c10cb3": "Ogni capitolo della saga d'azione di John Wick.",
   "m_0868c97e33d986": {
     "one": "{count} collezione in {name}",
@@ -3407,6 +3410,7 @@
   "m_0975da274a71be": "Da dove provengono i titoli.",
   "m_097667b6dd6a6b": "Disconnesso ovunque",
   "m_0979157965c9ae": "{name} eliminato",
+  "m_0979bcb3e9493a": "Ultimo recupero {time}",
   "m_0979dfed1bb260": "Quando guarda",
   "m_097c710bf915cb": {
     "one": "{count} file tenuto per un'apertura rapida",
@@ -3561,6 +3565,7 @@
     "other": "{count} canali successivi slittano ({range})"
   },
   "m_09ea055ef69e07": "Cerca per nome account o nome utente Plex",
+  "m_09eba1b26f0679": "Cartella dei download completati vista da {app}",
   "m_09ebdaa87b5ebe": "Raccolta eliminata",
   "m_09ec431beb4b1e": "Anteprima di Plex non riuscita",
   "m_09ecc2fce9c5a4": "Voto",
@@ -3743,6 +3748,7 @@
   "m_0a61ef2542c98c": "Registi",
   "m_0a6245265a6bcc": "Modificato in Ether, ma non su Trakt. Aggiorna Trakt separatamente.",
   "m_0a626cea89697e": "{name} installato",
+  "m_0a639a8d6d536d": "Client di download registrato",
   "m_0a64c5b05d139f": "Filtra i log",
   "m_0a65097103ae1b": "Pubblicata",
   "m_0a6510a9b0f0b7": "{name} è pronto per gli spettatori.",
@@ -8221,6 +8227,7 @@
   "m_16a13941bd360c": "Impossibile leggere i nodi del cluster dal database: {error}",
   "m_16a1c41f5084b6": "Inizia da zero",
   "m_16a2472f848958": "Accesso non riuscito. Riprova.",
+  "m_16a2998749bbe5": "Ether gestisce i download",
   "m_16a33864c33717": {
     "one": "Modifichi solo la pagina di {viewer}. Rispetto a «Tutti»: {count} cambio. Le nuove righe sono visibili solo a {viewer}.",
     "many": "Modifichi solo la pagina di {viewer}. Rispetto a «Tutti»: {count} modifiche. Le nuove righe sono visibili solo a {viewer}.",
@@ -9546,6 +9553,7 @@
   },
   "m_1a2c8f09ee3357": "Film dalla Spagna e dall'America Latina.",
   "m_1a2ca860075e3b": "I limiti personalizzati si impostano in Altre opzioni.",
+  "m_1a2d20c6d9aff7": "Client di download non registrato",
   "m_1a2da71299ca67": "Apri la condivisione Plex",
   "m_1a2e24d3166d5a": "Viene mostrata come libreria {base}",
   "m_1a2e8660066fb4": "Richiedi il token segreto",

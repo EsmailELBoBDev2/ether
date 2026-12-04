@@ -2512,6 +2512,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
     url: string;
     apiKey: string;
     disabled?: boolean;
+    mode?: "readonly" | "full";
+    handleDownloads?: boolean;
+    downloadClient?: Record<string, unknown>;
+    downloadStatus?: { registered: boolean; lastGrab?: number };
   }[] = [
     {
       id: "demo-radarr",
@@ -2519,6 +2523,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
       name: "Home server",
       url: "http://radarr.example:7878",
       apiKey: "••••",
+      mode: "full",
+      handleDownloads: true,
+      downloadClient: {
+        etherUrl: "http://ether.example:32400",
+        completedPath: "/data/arr-completed",
+        remotePath: "/downloads/ether",
+      },
+      downloadStatus: { registered: true, lastGrab: 1796317200 },
     },
     {
       id: "demo-sonarr",
@@ -3173,6 +3185,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
           name: String(b.name),
           url: String(b.url),
           apiKey: "••••",
+          mode: b.mode === "full" ? ("full" as const) : ("readonly" as const),
+          handleDownloads: b.handleDownloads !== false,
+          downloadClient: b.downloadClient as Record<string, unknown> | undefined,
+          downloadStatus: { registered: b.mode === "full" && b.handleDownloads !== false },
         };
         if (stored) Object.assign(stored, row);
         else mockArr.push(row);

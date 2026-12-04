@@ -922,6 +922,7 @@
   },
   "m_0280693fea6e31": "Ostatnie odtworzenia, od najnowszych.",
   "m_0280eb0fc2ec81": "Zabezpieczanie źródeł IPTV…",
+  "m_0281eefe9d93a9": "{app} wybiera wydania, a Ether udostępnia linki do transmisji do zaimportowania.",
   "m_0282a6f61ccd0d": "Jeśli standardowe wyszukiwanie po rozpoczęciu odtwarzania nie znajdzie napisów w preferowanym języku widza, istniejąca ścieżka tekstowa zostanie przetłumaczona w tle.",
   "m_028403180dba17": "Podgląd dla {viewer}",
   "m_02843fe5467d7d": "Sygnał życia zaakceptowany",
@@ -1002,6 +1003,7 @@
   "m_02ba92088423d9": "Kod QR dla {address}",
   "m_02bbfd11a6006c": "Filmy akcji z lat 1980–1989, w losowej kolejności",
   "m_02bc2102d07acf": "Aktywność · ostatnie 30 dni",
+  "m_02bc91de0fef68": "Folder ukończonych pobrań w Etherze",
   "m_02bd92138bd26a": "Widzowie widzą ten film, a Ether potwierdził już wydanie możliwe do odtworzenia.",
   "m_02bdb75b0665ee": "Pobrano podczas naprawy brakujących artykułów.",
   "m_02bddd4029e48e": {
@@ -3080,6 +3082,7 @@
   "m_0867352e4bc55a": "Odtwarzanie zmieniło źródło",
   "m_0867a932dead62": "Rozmiar, kolor, tło i położenie, w aplikacjach, które potrafią stylizować napisy.",
   "m_08683fff1d1af4": "Odtwarzanie zacina się {rate} bez innej wyraźnej przyczyny. Połączenie może być zbyt wolne; spróbuj limitu Mb/s w ich {limits}.",
+  "m_08688720af0535": "Adres Ethera dla klienta pobierania",
   "m_0868b4c1c10cb3": "Każdy rozdział sagi akcji John Wick.",
   "m_0868c97e33d986": {
     "one": "{count} kolekcja w {name}",
@@ -3480,6 +3483,7 @@
   "m_0975da274a71be": "Skąd pochodzą tytuły.",
   "m_097667b6dd6a6b": "Wylogowano wszędzie",
   "m_0979157965c9ae": "Usunięto {name}",
+  "m_0979bcb3e9493a": "Ostatnie pobranie {time}",
   "m_0979dfed1bb260": "Kiedy oglądają",
   "m_097c710bf915cb": {
     "one": "{count} plik trzymany do szybkiego otwierania",
@@ -3640,6 +3644,7 @@
     "other": "{count} kolejnych kanałów zostanie przesuniętych ({range})"
   },
   "m_09ea055ef69e07": "Szukaj po nazwie konta lub nazwie użytkownika Plex",
+  "m_09eba1b26f0679": "Folder ukończonych pobrań widoczny dla {app}",
   "m_09ebdaa87b5ebe": "Usunięta kolekcja",
   "m_09ec431beb4b1e": "Podgląd Plex nie powiódł się",
   "m_09ecc2fce9c5a4": "Ocena",
@@ -3829,6 +3834,7 @@
   "m_0a61ef2542c98c": "Reżyserzy",
   "m_0a6245265a6bcc": "Zmieniono w Etherze, ale nie udało się zaktualizować Trakta. Zaktualizuj Trakt osobno.",
   "m_0a626cea89697e": "Zainstalowano {name}",
+  "m_0a639a8d6d536d": "Klient pobierania zarejestrowany",
   "m_0a64c5b05d139f": "Filtruj logi",
   "m_0a65097103ae1b": "Opublikowana",
   "m_0a6510a9b0f0b7": "{name} jest gotowy dla widzów.",
@@ -8413,6 +8419,7 @@
   "m_16a13941bd360c": "Nie udało się odczytać węzłów klastra z bazy danych: {error}",
   "m_16a1c41f5084b6": "Zacznij od zera",
   "m_16a2472f848958": "Logowanie nie powiodło się. Spróbuj ponownie.",
+  "m_16a2998749bbe5": "Ether obsługuje pobieranie",
   "m_16a33864c33717": {
     "one": "Edytujesz stronę tylko dla widza {viewer}. Różni się od wersji dla wszystkich o {count} zmianę. Dodane tu wiersze zobaczy tylko {viewer}.",
     "few": "Edytujesz stronę tylko dla widza {viewer}. Różni się od wersji dla wszystkich o {count} zmiany. Dodane tu wiersze zobaczy tylko {viewer}.",
@@ -9772,6 +9779,7 @@
   },
   "m_1a2c8f09ee3357": "Filmy z Hiszpanii i Ameryki Łacińskiej.",
   "m_1a2ca860075e3b": "Własne limity ustawisz w sekcji Więcej opcji.",
+  "m_1a2d20c6d9aff7": "Klient pobierania niezarejestrowany",
   "m_1a2da71299ca67": "Otwórz udostępnianie w Plex",
   "m_1a2e24d3166d5a": "Wyświetla się jako biblioteka {base}",
   "m_1a2e8660066fb4": "Wymagaj tajnego tokenu",

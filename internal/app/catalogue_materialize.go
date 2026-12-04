@@ -298,7 +298,7 @@ func (a *App) wireCatalogueSources() {
 			res, err = a.collections.GatherArrCatalogueSource(itemCtx, ref.arr)
 			a.arrMu.Lock()
 			defer a.arrMu.Unlock()
-			if current, ok := a.arrConnection(id); !ok || current != ref.arr {
+			if current, ok := a.arrConnection(id); !ok || current.Kind != ref.arr.Kind || current.URL != ref.arr.URL || current.APIKey != ref.arr.APIKey || current.Name != ref.arr.Name {
 				return nil // This result belongs to a superseded connection.
 			}
 		} else if ref.parameters != nil && a.collections != nil {

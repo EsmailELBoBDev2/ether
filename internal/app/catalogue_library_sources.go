@@ -89,6 +89,7 @@ func (a *App) runCatalogueSync(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
 	for ctx.Err() == nil {
+		a.refreshArrDownloadClients(ctx)
 		a.refreshDueCatalogueSources(ctx)
 		select {
 		case <-ctx.Done():

@@ -176,7 +176,16 @@ func TestArrDownloadRegistration(t *testing.T) {
 func TestArrDownloadAddressFallback(t *testing.T) {
 	var tried []string
 	var mu sync.Mutex
+	row := config.ArrIntegration{ID: "home", Kind: "radarr", APIKey: "test-arr-key"}
+	registered := arrDownloadDefinitions(row, "test-download-key")
+	for i := range registered {
+		registered[i].ID = i + 10
+	}
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v3/downloadclient" {
+			_ = json.NewEncoder(w).Encode(registered)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v3/downloadclient/test" || r.Header.Get("X-Api-Key") != "test-arr-key" {
 			t.Errorf("unexpected test call %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
@@ -187,6 +196,13 @@ func TestArrDownloadAddressFallback(t *testing.T) {
 			t.Error(err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		for _, saved := range registered {
+			if want.Name == saved.Name && want.ID != saved.ID {
+				t.Errorf("retesting %s with ID %d, want %d", want.Implementation, want.ID, saved.ID)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 		}
 		for _, f := range want.Fields {
 			if f.Name == "host" {
@@ -203,7 +219,7 @@ func TestArrDownloadAddressFallback(t *testing.T) {
 		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer fake.Close()
-	row := config.ArrIntegration{ID: "home", Kind: "radarr", URL: fake.URL, APIKey: "test-arr-key"}
+	row.URL = fake.URL
 	got, err := verifyArrDownloadAddress(context.Background(), row, "test-download-key", []string{"https://ether-public.example", "http://ether-lan.example:32450"}, true)
 	mu.Lock()
 	defer mu.Unlock()

@@ -35,23 +35,15 @@ func SyncArrDownloadClients(ctx context.Context, row config.ArrIntegration, mana
 	defer cancel()
 	const maxResponse = arrDownloadResponseLimit
 	endpoint := row.URL + "/api/v3/downloadclient"
-	data, err := arrRequest(ctx, row, http.MethodGet, endpoint, nil, maxResponse)
+	existing, err := listArrDownloadClients(ctx, row)
 	if err != nil {
 		return err
 	}
-	var existing []ArrDownloadClient
-	if err := json.Unmarshal(data, &existing); err != nil || existing == nil {
-		return errors.New("Invalid download client list")
-	}
 	var errs []error
 	for i, want := range managed {
-		for _, found := range existing {
-			if ownsArrDownloadClient(found, want, ids[i]) {
-				if want.ID != 0 || found.ID <= 0 {
-					return errors.New("The download client name is ambiguous")
-				}
-				want.ID = found.ID
-			}
+		want.ID, err = arrDownloadClientID(existing, want, ids[i])
+		if err != nil {
+			return err
 		}
 		ids[i] = want.ID
 		foundURL := endpoint + "/" + strconv.Itoa(want.ID)
@@ -85,16 +77,52 @@ func SyncArrDownloadClients(ctx context.Context, row config.ArrIntegration, mana
 }
 
 // TestArrDownloadClients makes the arr connect back to Ether before registration.
+// Servarr validates name uniqueness even for tests. Include the existing ID
+// when testing an update to a client we already registered.
 func TestArrDownloadClients(ctx context.Context, row config.ArrIntegration, clients []ArrDownloadClient, useUsenet bool) error {
+	existing, err := listArrDownloadClients(ctx, row)
+	if err != nil {
+		return err
+	}
 	for _, client := range clients {
 		if client.Implementation == "Sabnzbd" && !useUsenet {
 			continue
+		}
+		client.ID, err = arrDownloadClientID(existing, client, 0)
+		if err != nil {
+			return err
 		}
 		if _, err := arrRequest(ctx, row, http.MethodPost, row.URL+"/api/v3/downloadclient/test", client, arrDownloadResponseLimit); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func listArrDownloadClients(ctx context.Context, row config.ArrIntegration) ([]ArrDownloadClient, error) {
+	data, err := arrRequest(ctx, row, http.MethodGet, row.URL+"/api/v3/downloadclient", nil, arrDownloadResponseLimit)
+	if err != nil {
+		return nil, err
+	}
+	var existing []ArrDownloadClient
+	if err := json.Unmarshal(data, &existing); err != nil || existing == nil {
+		return nil, errors.New("Invalid download client list")
+	}
+	return existing, nil
+}
+
+func arrDownloadClientID(existing []ArrDownloadClient, want ArrDownloadClient, trackedID int) (int, error) {
+	var id int
+	for _, found := range existing {
+		if !ownsArrDownloadClient(found, want, trackedID) {
+			continue
+		}
+		if id != 0 || found.ID <= 0 {
+			return 0, errors.New("The download client name is ambiguous")
+		}
+		id = found.ID
+	}
+	return id, nil
 }
 
 func ownsArrDownloadClient(found, want ArrDownloadClient, id int) bool {

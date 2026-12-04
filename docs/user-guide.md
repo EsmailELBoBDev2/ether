@@ -601,6 +601,23 @@ appear from their air dates. Items with no known release date stay hidden.
 Under **Upcoming content** in Catalog settings, **Show upcoming movies** and
 **Show upcoming episodes** list unreleased titles early; both are off by default.
 
+### Built-in collections: every row is editable
+
+In **Recommendations**, open a row and choose **Edit collection** under
+**What fills it**. You can also open these collections from **Collections →
+Built in**. In **What’s in it**, change the source options, add rules or
+exclusions, choose a sort, and set a limit. **Ether’s order** keeps the order
+Ether gives the row, and a limit of **0** uses the row’s usual size.
+
+Changes apply wherever that collection is used. For rows such as **Because You
+Watched**, the same rules, sort and limit apply to each shelf Ether makes for
+the viewer. Existing rows with custom options get their own collections, so
+their options stay intact. Use **Reset to Ether’s default** to restore the
+original settings, or **Duplicate** to make an independent collection.
+
+Live rows list channels, playlist rows list playlists, and some plugins draw
+their own rows in Vela. Their row settings show what those rows contain.
+
 ### Choose Home rows
 
 1. In **Recommendations**, choose **Home**. Use **+** where you want a row.

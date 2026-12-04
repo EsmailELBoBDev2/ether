@@ -141,11 +141,16 @@ export default function CollectionsGallery({
     (c) => match(c) && (filter === "all" || c.browseInApps === (filter === "shown")),
   );
   const collectionGroups = [
-    { key: "shared", label: t("Your library"), collections: items.filter((c) => !c.ownerUserId) },
+    { key: "shared", label: t("Your library"), collections: items.filter((c) => !c.builtIn && !c.ownerUserId) },
     {
       key: "viewers",
       label: t("Viewers’ own collections"),
-      collections: items.filter((c) => c.ownerUserId),
+      collections: items.filter((c) => !c.builtIn && c.ownerUserId),
+    },
+    {
+      key: "built-in",
+      label: t("Built in"),
+      collections: items.filter((c) => c.builtIn).sort((a, b) => a.name.localeCompare(b.name)),
     },
   ];
   const selected = items.find((c) => c.id === params.get("collection")) ?? items[0];
@@ -238,12 +243,28 @@ export default function CollectionsGallery({
         spec: {
           ...c,
           id: undefined,
+          builtIn: false,
           addonSync: undefined,
           name: t("{name} (copy)", { name: c.name }),
           browseInApps: true,
         },
       },
     });
+  const resetBuiltIn = async (c: CollectionSpec) => {
+    if (!c.id || busy) return;
+    setBusy(true);
+    try {
+      const reset = await api.resetEtherCollection(c.id);
+      collections.setData((list) =>
+        (list ?? []).map((item) => (item.id === reset.id ? reset : item)),
+      );
+      toast.success(t("Ether’s default restored"));
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  };
   const act = async (c: CollectionSpec, action: "rebuild" | "delete") => {
     if (!c.id || busy) return;
     setBusy(true);
@@ -667,14 +688,26 @@ export default function CollectionsGallery({
                           onSelect: () => void act(selected, "rebuild"),
                         },
                         { key: "sep", separator: true as const },
-                        {
-                          key: "delete",
-                          label: t("Delete"),
-                          icon: Trash2,
-                          danger: true,
-                          disabled: busy,
-                          onSelect: () => void act(selected, "delete"),
-                        },
+                        ...(selected.builtIn && selected.id?.startsWith("ether-row-")
+                          ? [
+                              {
+                                key: "reset-built-in",
+                                label: t("Reset to Ether’s default"),
+                                icon: Undo2,
+                                disabled: busy,
+                                onSelect: () => void resetBuiltIn(selected),
+                              },
+                            ]
+                          : [
+                              {
+                                key: "delete",
+                                label: t("Delete"),
+                                icon: Trash2,
+                                danger: true,
+                                disabled: busy || selected.builtIn,
+                                onSelect: () => void act(selected, "delete"),
+                              },
+                            ]),
                       ]}
                     />
                   </>

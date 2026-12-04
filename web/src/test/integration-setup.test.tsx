@@ -317,3 +317,28 @@ it("locks Ether downloads on a connection provisioned by the environment", async
   expect(toggle).toBeDisabled();
   expect(screen.getByText("Set by the ETHER_ARR_INTEGRATIONS environment variable.")).toBeVisible();
 });
+
+it("shows the detected ARR address and folder with optional overrides", async () => {
+  renderApp("/services/radarr?arr=demo-radarr");
+  expect(await screen.findByText("Ether address http://ether.example:32400")).toBeVisible();
+  expect(
+    screen.getByText("Radarr sees this folder as /downloads/ether", { exact: false }),
+  ).toBeVisible();
+  expect(screen.queryByLabelText("Ether address for the download client")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Change" }));
+  expect(screen.getByLabelText("Ether address for the download client")).toHaveValue("");
+  expect(screen.getByLabelText("Completed folder in Ether")).not.toBeVisible();
+  fireEvent.click(screen.getByText("Advanced", { selector: "summary" }));
+  expect(screen.getByLabelText("Completed folder in Ether")).toBeVisible();
+});
+
+it("shows one manual folder field when Sonarr cannot see the mount", async () => {
+  renderApp("/services/sonarr?arr=demo-sonarr");
+  expect(
+    await screen.findByText(
+      "Share Ether’s completed folder with Sonarr, then enter the folder path it sees.",
+    ),
+  ).toBeVisible();
+  expect(screen.getByLabelText("Completed folder as Sonarr sees it")).toBeVisible();
+  expect(screen.getByLabelText("Completed folder in Ether")).not.toBeVisible();
+});

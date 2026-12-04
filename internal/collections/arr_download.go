@@ -33,7 +33,7 @@ type ArrDownloadClient struct {
 func SyncArrDownloadClients(ctx context.Context, row config.ArrIntegration, managed []ArrDownloadClient, ids *[2]int, enabled bool, useUsenet bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	const maxResponse = 2 << 20
+	const maxResponse = arrDownloadResponseLimit
 	endpoint := row.URL + "/api/v3/downloadclient"
 	data, err := arrRequest(ctx, row, http.MethodGet, endpoint, nil, maxResponse)
 	if err != nil {
@@ -66,10 +66,6 @@ func SyncArrDownloadClients(ctx context.Context, row config.ArrIntegration, mana
 			continue
 		}
 
-		if _, err := arrRequest(ctx, row, http.MethodPost, endpoint+"/test", want, maxResponse); err != nil {
-			errs = append(errs, err)
-			continue
-		}
 		method, target := http.MethodPost, endpoint
 		if want.ID != 0 {
 			method, target = http.MethodPut, foundURL
@@ -86,6 +82,19 @@ func SyncArrDownloadClients(ctx context.Context, row config.ArrIntegration, mana
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// TestArrDownloadClients makes the arr connect back to Ether before registration.
+func TestArrDownloadClients(ctx context.Context, row config.ArrIntegration, clients []ArrDownloadClient, useUsenet bool) error {
+	for _, client := range clients {
+		if client.Implementation == "Sabnzbd" && !useUsenet {
+			continue
+		}
+		if _, err := arrRequest(ctx, row, http.MethodPost, row.URL+"/api/v3/downloadclient/test", client, arrDownloadResponseLimit); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ownsArrDownloadClient(found, want ArrDownloadClient, id int) bool {

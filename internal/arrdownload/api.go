@@ -24,8 +24,8 @@ const Category = "ether"
 const maxUpload = 16 << 20
 
 type Connection struct {
-	ID, Secret, Path string
-	Enabled          bool
+	ID, Secret, Path, EtherURL           string
+	Enabled, FolderMissing, SetupPending bool
 }
 
 type Grab struct {

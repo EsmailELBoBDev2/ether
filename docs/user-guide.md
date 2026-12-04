@@ -880,7 +880,9 @@ connections start in **Read only** and continue syncing the library. In
 releases while Ether supplies stream links it can import. Turn the option off
 if you prefer your own download client.
 
-Give the arr an Ether address it can reach and a completed folder it can read.
+Ether tests which address the arr can reach and looks for the shared
+completed folder automatically. If the arr cannot see the folder, the
+connection shows where to enter its path.
 The connection shows registration status, the last grab, and any error. After
 the arr imports the streams, request managers such as Overseerr and Jellyseerr
 see the titles as available. Watch them through Ether with your Plex client, or

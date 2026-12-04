@@ -30,7 +30,15 @@ interface Connection {
   mode?: "readonly" | "full";
   handleDownloads?: boolean;
   downloadClient?: Partial<DownloadClientSettings>;
-  downloadStatus?: { registered: boolean; lastGrab?: number; lastError?: string };
+  downloadStatus?: {
+    registered: boolean;
+    lastGrab?: number;
+    lastError?: string;
+    etherUrl?: string;
+    folderPath?: string;
+    folderState?: "visible" | "missing";
+  };
+  defaultCompletedFolder?: string;
   managedBy?: string;
 }
 
@@ -415,14 +423,9 @@ function DownloadClientFields({
   onChange: (key: keyof DownloadClientSettings, value: string) => void;
 }) {
   const status = connection?.downloadStatus;
-  const fields = [
-    ["etherUrl", t("Ether address for the download client")],
-    ["completedPath", t("Completed folder in Ether")],
-    [
-      "remotePath",
-      t("Completed folder as {app} sees it", { app: brands[connection?.kind ?? "radarr"] }),
-    ],
-  ] as const;
+  const [changingAddress, setChangingAddress] = useState(false);
+  const brand = brands[connection?.kind ?? "radarr"];
+  const address = settings.etherUrl || status?.etherUrl;
   return (
     <div className="space-y-3 border-t border-border pt-4">
       <div className="flex items-start justify-between gap-4">
@@ -432,7 +435,7 @@ function DownloadClientFields({
           </label>
           <p className="text-sm text-fg-muted">
             {t("{app} chooses releases and Ether supplies stream links for it to import.", {
-              app: brands[connection?.kind ?? "radarr"],
+              app: brand,
             })}
           </p>
           {connection?.readOnly ? (
@@ -454,19 +457,93 @@ function DownloadClientFields({
       </div>
       {connection ? <DownloadClientStatus status={status} /> : null}
       {enabled ? (
-        <div className="grid gap-3 lg:grid-cols-3">
-          {fields.map(([key, label]) => (
-            <Field key={key} label={label} htmlFor={`${id}-${key}`}>
-              <Input
-                id={`${id}-${key}`}
-                type={key === "etherUrl" ? "url" : "text"}
-                value={settings[key]}
+        <>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+            <p className="break-all text-fg-muted">
+              {address
+                ? t("Ether address {address}", { address })
+                : t("Ether will find its address when you save.")}
+            </p>
+            {!connection?.readOnly ? (
+              <Button
+                size="sm"
+                variant="ghost"
                 disabled={disabled}
-                onChange={(e) => onChange(key, e.currentTarget.value)}
+                onClick={() => setChangingAddress((open) => !open)}
+              >
+                {changingAddress ? t("Done") : t("Change")}
+              </Button>
+            ) : null}
+          </div>
+          {changingAddress ? (
+            <Field label={t("Ether address for the download client")} htmlFor={`${id}-etherUrl`}>
+              <Input
+                id={`${id}-etherUrl`}
+                type="url"
+                value={settings.etherUrl}
+                placeholder={status?.etherUrl}
+                disabled={disabled}
+                onChange={(e) => onChange("etherUrl", e.currentTarget.value)}
               />
             </Field>
-          ))}
-        </div>
+          ) : null}
+          {status?.folderState === "visible" && status.folderPath ? (
+            <p className="break-all text-sm text-fg-muted">
+              {t("{app} sees this folder as {path}", { app: brand, path: status.folderPath })}{" "}
+              <span className="text-success" aria-hidden="true">
+                ✓
+              </span>
+            </p>
+          ) : null}
+          {status?.folderState === "missing" ? (
+            <div className="space-y-2">
+              <p className="text-sm text-fg-muted">
+                {t(
+                  "Share Ether’s completed folder with {app}, then enter the folder path it sees.",
+                  { app: brand },
+                )}
+              </p>
+              <Field
+                label={t("Completed folder as {app} sees it", { app: brand })}
+                htmlFor={`${id}-remotePath`}
+              >
+                <Input
+                  id={`${id}-remotePath`}
+                  value={settings.remotePath}
+                  disabled={disabled}
+                  onChange={(e) => onChange("remotePath", e.currentTarget.value)}
+                />
+              </Field>
+            </div>
+          ) : null}
+          <details className="text-sm">
+            <summary className="cursor-pointer text-fg-muted">{t("Advanced")}</summary>
+            <div className="mt-3 space-y-3">
+              <Field label={t("Completed folder in Ether")} htmlFor={`${id}-completedPath`}>
+                <Input
+                  id={`${id}-completedPath`}
+                  value={settings.completedPath}
+                  placeholder={connection?.defaultCompletedFolder}
+                  disabled={disabled}
+                  onChange={(e) => onChange("completedPath", e.currentTarget.value)}
+                />
+              </Field>
+              {status?.folderState !== "missing" && settings.remotePath ? (
+                <Field
+                  label={t("Completed folder as {app} sees it", { app: brand })}
+                  htmlFor={`${id}-remotePath`}
+                >
+                  <Input
+                    id={`${id}-remotePath`}
+                    value={settings.remotePath}
+                    disabled={disabled}
+                    onChange={(e) => onChange("remotePath", e.currentTarget.value)}
+                  />
+                </Field>
+              ) : null}
+            </div>
+          </details>
+        </>
       ) : null}
     </div>
   );

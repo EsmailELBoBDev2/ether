@@ -2515,7 +2515,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
     mode?: "readonly" | "full";
     handleDownloads?: boolean;
     downloadClient?: Record<string, unknown>;
-    downloadStatus?: { registered: boolean; lastGrab?: number };
+    downloadStatus?: {
+      registered: boolean;
+      lastGrab?: number;
+      etherUrl?: string;
+      folderPath?: string;
+      folderState?: "visible" | "missing";
+    };
+    defaultCompletedFolder?: string;
   }[] = [
     {
       id: "demo-radarr",
@@ -2525,12 +2532,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
       apiKey: "••••",
       mode: "full",
       handleDownloads: true,
-      downloadClient: {
+      defaultCompletedFolder: "/data/arr-completed",
+      downloadStatus: {
+        registered: true,
+        lastGrab: 1796317200,
         etherUrl: "http://ether.example:32400",
-        completedPath: "/data/arr-completed",
-        remotePath: "/downloads/ether",
+        folderPath: "/downloads/ether",
+        folderState: "visible",
       },
-      downloadStatus: { registered: true, lastGrab: 1796317200 },
     },
     {
       id: "demo-sonarr",
@@ -2538,6 +2547,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
       name: "Home server",
       url: "http://sonarr.example:8989",
       apiKey: "••••",
+      mode: "full",
+      defaultCompletedFolder: "/data/arr-completed",
+      downloadStatus: {
+        registered: false,
+        etherUrl: "http://ether.example:32400",
+        folderState: "missing",
+      },
     },
   ];
   const mockListSources = collectionSourceDescriptors
@@ -3188,7 +3204,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
           mode: b.mode === "full" ? ("full" as const) : ("readonly" as const),
           handleDownloads: b.handleDownloads !== false,
           downloadClient: b.downloadClient as Record<string, unknown> | undefined,
-          downloadStatus: { registered: b.mode === "full" && b.handleDownloads !== false },
+          downloadStatus: {
+            ...stored?.downloadStatus,
+            registered:
+              b.mode === "full" &&
+              b.handleDownloads !== false &&
+              stored?.downloadStatus?.folderState !== "missing",
+          },
         };
         if (stored) Object.assign(stored, row);
         else mockArr.push(row);

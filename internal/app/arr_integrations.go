@@ -38,9 +38,10 @@ func (a *App) arrConnection(source string) (config.ArrIntegration, bool) {
 
 type arrIntegrationDTO struct {
 	config.ArrIntegration
-	ReadOnly       bool               `json:"readOnly,omitempty"`
-	DownloadStatus arrdownload.Status `json:"downloadStatus"`
-	ManagedBy      string             `json:"managedBy,omitempty"`
+	ReadOnly               bool               `json:"readOnly,omitempty"`
+	DownloadStatus         arrdownload.Status `json:"downloadStatus"`
+	ManagedBy              string             `json:"managedBy,omitempty"`
+	DefaultCompletedFolder string             `json:"defaultCompletedFolder,omitempty"`
 }
 
 func maskedArr(cfg config.Config, row config.ArrIntegration) arrIntegrationDTO {
@@ -63,6 +64,7 @@ func (c *librariesConsole) listArrIntegrations(w http.ResponseWriter, r *http.Re
 		dto := maskedArr(cfg, row)
 		if c.app.arrDownloads != nil {
 			dto.DownloadStatus = c.app.arrDownloads.Status(r.Context(), row.ID)
+			dto.DefaultCompletedFolder = c.app.defaultArrCompletedFolder()
 		}
 		out = append(out, dto)
 	}
@@ -192,6 +194,11 @@ func (c *librariesConsole) saveArrIntegration(w http.ResponseWriter, r *http.Req
 		a.wakeCatalogueSync()
 		w.WriteHeader(http.StatusNoContent)
 	default:
+		if a.arrDownloads != nil && saved.HandlesDownloads() && !saved.Disabled {
+			if _, err := a.db.ExecContext(r.Context(), `UPDATE arr_download_connections SET registration_at=0 WHERE connection_id=?`, id); err != nil {
+				a.log.Warn("could not schedule Arr download setup", "err", err)
+			}
+		}
 		a.wakeCatalogueSync()
 		if !saved.Disabled {
 			if err := a.queueCatalogueSync(r.Context(), core.ArrCatalogueSourcePrefix+id); err != nil {

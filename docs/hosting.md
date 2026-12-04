@@ -437,14 +437,17 @@ in the mounted file or the `ETHER_ARR_INTEGRATIONS` array.
 ```
 
 - **Ether address** is the URL the arr and any player opening the stream links
-  can reach. If omitted, Ether uses its first published Plex address.
+  can reach. If omitted, Ether tries its published and LAN addresses and uses the
+  first one the arr can reach through its download-client test.
 - **Completed folder in Ether** defaults to `arr-completed` under Ether's data
   directory. Mount the folder in both containers and give Ether write access
   and the arr permission to read the files. Keep it separate from imported
   media. On a cluster, use a shared mount with identical paths on eligible nodes.
 - **Completed folder as the arr sees it** defaults to the same path. Set it when
-  the arr mounts the same files at a different path. Ether appends the
-  connection ID on both sides.
+  the arr mounts the same files at a different path and auto-detection cannot
+  find the shared folder. Ether verifies the path with a temporary probe file
+  before registering a client. You can set either the shared mount or the
+  exact per-connection path the arr sees.
 
 Cached torrent grabs and playable NZBs produce one `.strm` file per video.
 The arr imports those files and can then report the title as available to

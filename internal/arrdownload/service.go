@@ -43,6 +43,11 @@ CREATE TABLE arr_download_jobs (
 );
 CREATE INDEX arr_download_history ON arr_download_jobs(connection_id, protocol, removed, created);
 `)
+	store.Register("arr_download", 2, `
+ALTER TABLE arr_download_connections ADD COLUMN setup_address TEXT NOT NULL DEFAULT '';
+ALTER TABLE arr_download_connections ADD COLUMN setup_path TEXT NOT NULL DEFAULT '';
+ALTER TABLE arr_download_connections ADD COLUMN folder_state TEXT NOT NULL DEFAULT '';
+`)
 }
 
 type Source interface {
@@ -66,16 +71,19 @@ type Service struct {
 }
 
 type Status struct {
-	Registered bool   `json:"registered"`
-	LastGrab   int64  `json:"lastGrab,omitempty"`
-	LastError  string `json:"lastError,omitempty"`
+	Registered  bool   `json:"registered"`
+	LastGrab    int64  `json:"lastGrab,omitempty"`
+	LastError   string `json:"lastError,omitempty"`
+	EtherURL    string `json:"etherUrl,omitempty"`
+	FolderPath  string `json:"folderPath,omitempty"`
+	FolderState string `json:"folderState,omitempty"`
 }
 
 func (s *Service) Status(ctx context.Context, id string) Status {
 	var status Status
 	_ = s.DB.QueryRowContext(ctx, `SELECT registered,last_grab,
- CASE WHEN registration_error<>'' THEN registration_error ELSE grab_error END
- FROM arr_download_connections WHERE connection_id=?`, id).Scan(&status.Registered, &status.LastGrab, &status.LastError)
+ CASE WHEN registration_error<>'' THEN registration_error ELSE grab_error END, setup_address, setup_path, folder_state
+ FROM arr_download_connections WHERE connection_id=?`, id).Scan(&status.Registered, &status.LastGrab, &status.LastError, &status.EtherURL, &status.FolderPath, &status.FolderState)
 	return status
 }
 
@@ -96,9 +104,19 @@ func (s *Service) Connection(ctx context.Context, id string) (Connection, bool) 
 	if !ok {
 		return Connection{}, false
 	}
-	var secret string
-	err := s.DB.QueryRowContext(ctx, `SELECT secret FROM arr_download_connections WHERE connection_id=?`, id).Scan(&secret)
-	return Connection{ID: id, Secret: secret, Path: mappedRoot(row), Enabled: row.HandlesDownloads() && !row.Disabled}, err == nil
+	c := Connection{ID: id, Enabled: row.HandlesDownloads() && !row.Disabled}
+	var folderState string
+	var registered bool
+	err := s.DB.QueryRowContext(ctx, `SELECT secret,setup_address,setup_path,folder_state,registered FROM arr_download_connections WHERE connection_id=?`, id).Scan(&c.Secret, &c.EtherURL, &c.Path, &folderState, &registered)
+	c.FolderMissing = folderState == "missing"
+	c.SetupPending = folderState != "" && !registered
+	if c.Path == "" {
+		c.Path = mappedRoot(row)
+	}
+	if c.EtherURL == "" {
+		c.EtherURL = row.DownloadClient.EtherURL
+	}
+	return c, err == nil
 }
 
 func mappedRoot(row config.ArrIntegration) string {
@@ -161,6 +179,12 @@ func (s *Service) Add(ctx context.Context, c Connection, g Grab) (Job, error) {
 	row, ok := s.Lookup(c.ID)
 	if !ok || row.Disabled || !row.HandlesDownloads() {
 		return Job{}, errors.New("Ether's download client is disabled")
+	}
+	if c.FolderMissing {
+		return Job{}, errors.New("The completed folder is not visible to Radarr or Sonarr")
+	}
+	if c.EtherURL == "" || c.SetupPending {
+		return Job{}, errors.New("Ether is still checking the download client address")
 	}
 	// Servarr submits one descriptor at a time.
 	if g.Category == "" {
@@ -232,9 +256,7 @@ func (s *Service) complete(ctx context.Context, row config.ArrIntegration, c Con
 		return nil
 	}
 	root := filepath.Join(row.DownloadClient.CompletedPath, row.ID)
-	if row.DownloadClient.EtherURL == "" {
-		return errors.New("Enter the address Radarr or Sonarr uses to reach Ether")
-	}
+
 	if err := os.MkdirAll(root, 0o750); err != nil {
 		return errors.New("Ether could not create the completed folder")
 	}
@@ -255,7 +277,7 @@ func (s *Service) complete(ctx context.Context, row config.ArrIntegration, c Con
 	}()
 	for i, file := range job.Files {
 		index := strconv.Itoa(i)
-		uri := row.DownloadClient.EtherURL + Prefix + c.ID + "/stream/" + job.ID + "/" + index + "?token=" + url.QueryEscape(StreamToken(c.Secret, job.ID, index))
+		uri := c.EtherURL + Prefix + c.ID + "/stream/" + job.ID + "/" + index + "?token=" + url.QueryEscape(StreamToken(c.Secret, job.ID, index))
 		name := filepath.Join(folder, streamFilename(file.Name))
 		out, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
 		if err != nil {
@@ -398,13 +420,42 @@ func (s *Service) CreateCategory(ctx context.Context, c Connection, name string)
 }
 
 func (s *Service) Open(ctx context.Context, c Connection, id string, index int) (core.MediaSource, error) {
+	rel, err := s.release(ctx, c.ID, id, index)
+	if err != nil {
+		return nil, err
+	}
+	return s.Source.Open(ctx, rel)
+}
+
+// ResolveSTRM validates the address and the download token and resolves the
+// exact recorded release without sending a request to the URL.
+func (s *Service) ResolveSTRM(ctx context.Context, connectionID string, u *url.URL) (core.Release, error) {
+	c, ok := s.Connection(ctx, connectionID)
+	if !ok || c.EtherURL == "" || u == nil || u.User != nil || u.Fragment != "" {
+		return core.Release{}, core.ErrNotFound
+	}
+	base, err := url.Parse(c.EtherURL)
+	if err != nil || !strings.EqualFold(base.Scheme, u.Scheme) || !strings.EqualFold(base.Host, u.Host) {
+		return core.Release{}, core.ErrNotFound
+	}
+	prefix := strings.TrimRight(base.EscapedPath(), "/") + Prefix + connectionID + "/stream/"
+	rest, ok := strings.CutPrefix(u.EscapedPath(), prefix)
+	id, index, found := strings.Cut(rest, "/")
+	n, err := strconv.Atoi(index)
+	if !ok || !found || err != nil || !validID(id) || n < 0 || !equal(u.Query().Get("token"), StreamToken(c.Secret, id, index)) {
+		return core.Release{}, core.ErrNotFound
+	}
+	return s.release(ctx, c.ID, id, n)
+}
+
+func (s *Service) release(ctx context.Context, conn, id string, index int) (core.Release, error) {
 	protocol := core.ProtocolTorrent
 	if strings.HasPrefix(id, "SABnzbd_nzo_") {
 		protocol = core.ProtocolUsenet
 	}
-	job, err := s.find(ctx, c.ID, protocol, id, true)
+	job, err := s.find(ctx, conn, protocol, id, true)
 	if err != nil || index < 0 || index >= len(job.Files) || job.Failure != "" {
-		return nil, errors.New("Grabbed release not found")
+		return core.Release{}, errors.New("Grabbed release not found")
 	}
-	return s.Source.Open(ctx, job.Files[index].Release)
+	return job.Files[index].Release, nil
 }

@@ -136,6 +136,24 @@ func TestArrDownloadGrab(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	uri, err := url.Parse(strings.TrimSpace(string(link)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact, err := svc.ResolveSTRM(ctx, row.ID, uri)
+	if err != nil || exact.Name != "Example.S01.1080p" {
+		t.Fatalf("internal STRM: %+v, %v", exact, err)
+	}
+	tampered := *uri
+	tampered.Host = "elsewhere.example"
+	if _, err := svc.ResolveSTRM(ctx, row.ID, &tampered); err == nil {
+		t.Fatal("accepted a URL on another origin")
+	}
+	tampered = *uri
+	tampered.RawQuery = "token=bad"
+	if _, err := svc.ResolveSTRM(ctx, row.ID, &tampered); err == nil {
+		t.Fatal("accepted an invalid token")
+	}
 	imported := filepath.Join(t.TempDir(), "imported.strm")
 	if err := os.WriteFile(imported, link, 0o600); err != nil {
 		t.Fatal(err)

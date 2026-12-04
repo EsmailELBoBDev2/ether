@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +27,12 @@ func TestArrDownloadRegistration(t *testing.T) {
 			var mu sync.Mutex
 			clients := []collections.ArrDownloadClient{{ID: 1, Name: "Owner qBittorrent", Implementation: "QBittorrent"}}
 			var writes, tests int
+			root := t.TempDir()
+			visible := true
+			mounted := filepath.Join(root, "home")
+			if kind == "sonarr" {
+				mounted = "/downloads/ether/home"
+			}
 			const api = "/arr/api/v3/downloadclient"
 			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
@@ -33,6 +41,28 @@ func TestArrDownloadRegistration(t *testing.T) {
 					t.Error("missing Arr API key")
 					w.WriteHeader(http.StatusUnauthorized)
 					return
+				}
+				if r.Method == http.MethodGet {
+					switch r.URL.Path {
+					case "/arr/api/v3/filesystem":
+						var files []map[string]string
+						if visible && r.URL.Query().Get("path") == mounted && r.URL.Query().Get("includeFiles") == "true" {
+							entries, err := os.ReadDir(filepath.Join(root, "home"))
+							if err != nil {
+								t.Error(err)
+							}
+							for _, entry := range entries {
+								if strings.HasPrefix(entry.Name(), "ether-folder-check-") {
+									files = append(files, map[string]string{"name": entry.Name()})
+								}
+							}
+						}
+						_ = json.NewEncoder(w).Encode(map[string]any{"files": files})
+						return
+					case "/arr/api/v3/rootfolder", "/arr/api/v3/remotepathmapping":
+						_, _ = w.Write([]byte("[]"))
+						return
+					}
 				}
 				if r.Method == http.MethodGet && r.URL.Path == api {
 					_ = json.NewEncoder(w).Encode(clients)
@@ -92,7 +122,7 @@ func TestArrDownloadRegistration(t *testing.T) {
 			defer fake.Close()
 
 			row := config.ArrIntegration{ID: "home", Kind: kind, URL: fake.URL + "/arr", Name: "Home", APIKey: "owner-arr-key",
-				DownloadClient: config.ArrDownloadClient{EtherURL: "http://ether:32450", CompletedPath: t.TempDir()},
+				DownloadClient: config.ArrDownloadClient{EtherURL: "http://ether:32450", CompletedPath: root},
 			}
 			syncClient := func() {
 				t.Helper()
@@ -108,8 +138,13 @@ func TestArrDownloadRegistration(t *testing.T) {
 			mu.Unlock()
 			row.Mode = "full"
 			syncClient()
-			if !a.arrDownloads.Status(ctx, row.ID).Registered {
-				t.Fatal("Ether did not record successful registration")
+			status := a.arrDownloads.Status(ctx, row.ID)
+			if !status.Registered || status.EtherURL != row.DownloadClient.EtherURL || status.FolderPath != mounted || status.FolderState != "visible" {
+				t.Fatalf("registration status: %+v", status)
+			}
+			entries, err := os.ReadDir(filepath.Join(root, "home"))
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("probe was left behind: %v (%v)", entries, err)
 			}
 			mu.Lock()
 			if len(clients) != 3 || writes != 2 || tests != 2 {
@@ -124,7 +159,55 @@ func TestArrDownloadRegistration(t *testing.T) {
 			if len(clients) != 1 || clients[0].ID != 1 || writes != 4 {
 				t.Errorf("unregister changed the wrong clients: %+v", clients)
 			}
+			visible = false
+			mu.Unlock()
+			row.Mode = "full"
+			syncClient()
+			status = a.arrDownloads.Status(ctx, row.ID)
+			mu.Lock()
+			if status.Registered || status.FolderState != "missing" || writes != 4 {
+				t.Errorf("invisible mount enabled a client: %+v, writes %d", status, writes)
+			}
 			mu.Unlock()
 		})
+	}
+}
+
+func TestArrDownloadAddressFallback(t *testing.T) {
+	var tried []string
+	var mu sync.Mutex
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v3/downloadclient/test" || r.Header.Get("X-Api-Key") != "test-arr-key" {
+			t.Errorf("unexpected test call %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var want collections.ArrDownloadClient
+		if err := json.NewDecoder(r.Body).Decode(&want); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		for _, f := range want.Fields {
+			if f.Name == "host" {
+				host, _ := f.Value.(string)
+				mu.Lock()
+				tried = append(tried, host)
+				mu.Unlock()
+				if host != "ether-lan.example" {
+					w.WriteHeader(http.StatusBadRequest)
+				}
+				return
+			}
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer fake.Close()
+	row := config.ArrIntegration{ID: "home", Kind: "radarr", URL: fake.URL, APIKey: "test-arr-key"}
+	got, err := verifyArrDownloadAddress(context.Background(), row, "test-download-key", []string{"https://ether-public.example", "http://ether-lan.example:32450"}, true)
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil || got != "http://ether-lan.example:32450" || strings.Join(tried, ",") != "ether-public.example,ether-lan.example,ether-lan.example" {
+		t.Fatalf("address verification selected %q (%v), tried %v", got, err, tried)
 	}
 }

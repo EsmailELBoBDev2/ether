@@ -440,6 +440,9 @@ func (s *Service) viewerTitleChoiceForResolve(req core.ResolveRequest, exclude m
 	if !ok || vc.Scope != "title" || vc.Release.ID == "" || s.stereoRelease(vc.Release) {
 		return nil
 	}
+	if !rememberedVersionEligible(req.Client.Protocol, vc.Release) {
+		return nil
+	}
 	if exclude[vc.Release.ID] || excludedByRelease(req.ExcludeReleases, vc.Release) || s.isBadRelease(vc.Release) || s.recentlyFailedRelease(vc.Release) || s.rejectedFor(req.Title.Key, vc.Release) {
 		return nil
 	}
@@ -492,13 +495,17 @@ func (s *Service) viewerChoiceFlightKey(req core.ResolveRequest) string {
 	return ""
 }
 
-func (s *Service) matchShowChoiceCandidates(vc *ViewerChoice, cands []candidate) []candidate {
+func rememberedVersionEligible(protocol core.Protocol, r core.Release) bool {
+	return protocol != "vela" || releaseparse.DiscBackupFormat(r.Name) == ""
+}
+
+func (s *Service) matchShowChoiceCandidates(vc *ViewerChoice, cands []candidate, protocol core.Protocol) []candidate {
 	if vc == nil || len(cands) == 0 {
 		return nil
 	}
 	var out []candidate
 	for _, c := range cands {
-		if s.isBadRelease(c.rel) || s.recentlyFailedRelease(c.rel) {
+		if !rememberedVersionEligible(protocol, c.rel) || s.isBadRelease(c.rel) || s.recentlyFailedRelease(c.rel) {
 			continue
 		}
 		if s.profileMatchesRelease(vc.Profile, c.rel) {

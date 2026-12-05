@@ -335,6 +335,8 @@ function PageRowView({
   const [over, setOver] = useState(false);
   const banner = row.kind === FEATURED_BANNER;
   const mode = row.mode ?? pageRow?.placement.mode ?? "auto";
+  const pinnedPosition = position ?? pageRow?.placement.position;
+  const personal = row.personal || row.kind === "continue" || row.kind === "up-next";
   const draggable = Boolean(pageRow && !banner);
   const pinLabel =
     pageRow?.placement.mode === "pinned" ? t("Picked for each viewer") : t("Same for everyone");
@@ -499,9 +501,14 @@ function PageRowView({
             {justFor
               ? t("Just for {viewer}", { viewer: justFor })
               : pageRow?.placement.audience?.mode === "only" ||
-                  pageRow?.placement.audience?.mode === "except"
+                  pageRow?.placement.audience?.mode === "except" ||
+                  pinnedPosition == null
                 ? t("Fixed spot")
-                : t("Same for everyone")}
+                : personal
+                  ? t("Always #{position} for everyone · each viewer sees their own", {
+                      position: pinnedPosition,
+                    })
+                  : t("Always #{position} for everyone", { position: pinnedPosition })}
           </span>
         ) : mode === "auto" ? (
           <span>
@@ -742,11 +749,7 @@ function PageEditor({
   }, [scopeRequest]);
   const positionParam = Number(params.get("position"));
   useEffect(() => {
-    if (pageKey)
-      rememberRecommendationContext(
-        pageKey,
-        editingFor ?? (shownViewerId && !scopes[shownViewerId] ? shownViewerId : null),
-      );
+    if (pageKey) rememberRecommendationContext(pageKey, editingFor);
     if (pageKey && asParam) {
       try {
         localStorage.setItem(`ether.recommendations.screen:${pageKey}`, asParam);
@@ -754,7 +757,7 @@ function PageEditor({
         /* Storage can be unavailable. */
       }
     }
-  }, [pageKey, editingFor, shownViewerId, scopes, asParam]);
+  }, [pageKey, editingFor, asParam]);
   const setQuery = useCallback(
     (patch: Record<string, string | null>) => {
       setParams(
@@ -2912,6 +2915,9 @@ function PageEditor({
                 },
               )}
         </p>
+        <p className="mt-1 text-xs text-fg-muted">
+          {appsLine(summary?.apps, pageKey === PAGE_HOME, locale)}
+        </p>
       </header>
       {launcher ? (
         <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface p-2.5">
@@ -2924,7 +2930,15 @@ function PageEditor({
           >
             <Plus size={15} /> {t("Add a row")}
           </Button>
-          <Button variant="outline" size="sm" onClick={startOrder}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={startOrder}
+            disabled={
+              visibleRows.filter(({ row }) => row.kind !== FEATURED_BANNER && rowOf(row.rowId))
+                .length < 2
+            }
+          >
             {t("Change the order")}
           </Button>
           <Button variant="outline" size="sm" onClick={() => startViewerTask("hide")}>
@@ -3195,8 +3209,19 @@ function PageEditor({
           {!visibleRows.length ? (
             <EmptyState
               icon={<Sparkles />}
-              title={t("Nothing on this page yet")}
-              description={t("Use + to add the first row.")}
+              title={t("No rows to show right now")}
+              description={
+                unavailableRows.length
+                  ? t("See the available rows below or choose Add a row.")
+                  : undefined
+              }
+              action={
+                !launcher ? (
+                  <Button size="sm" onClick={() => withScope(() => openAdd(1))}>
+                    <Plus size={15} /> {t("Add a row")}
+                  </Button>
+                ) : undefined
+              }
             />
           ) : null}
           {unavailableRows.length ? (
@@ -3217,9 +3242,6 @@ function PageEditor({
           ) : null}
           <details className="rounded-xl border border-border px-3 py-2.5 text-sm text-fg-muted">
             <summary className="cursor-pointer font-medium">{t("Page details")}</summary>
-            <p className="my-2">
-              {appsLine(summary?.apps, pageName, pageKey === PAGE_HOME, pageLibrary?.name, locale)}
-            </p>
             <p className="my-2">
               {t(
                 "Ether picks up to {count} rows per viewer using their watch history and your Tuning. Most suggested rows need {minimum} matching titles. Ether skips titles already shown above.",
@@ -3436,28 +3458,17 @@ function PageEditor({
   );
 }
 
-function appsLine(
-  apps: string[] | undefined,
-  page: string,
-  home: boolean,
-  library: string | undefined,
-  locale: string,
-): string {
-  if (home) {
-    return t(
-      "What every app shows first: Vela, Silo, Jellyfin and Emby Home, and the rows Plex shows on its main screen for each of your libraries.",
-    );
-  }
-  if (!apps?.length) return t("Inside {library} in each app.", { library: library ?? page });
-  const names: Record<string, string[]> = {
-    vela: ["Vela"],
-    plex: ["Plex"],
-    mediaBrowser: ["Jellyfin", "Emby"],
-    silo: ["Silo"],
-  };
-  return t("Applies to {library} in {apps}. Home stays the same.", {
-    library: library ?? page,
-    apps: new Intl.ListFormat(locale).format(apps.flatMap((app) => names[app] ?? [app])),
+function appsLine(apps: string[] | undefined, home: boolean, locale: string): string | null {
+  if (!apps?.length && !home) return null;
+  const labels = [
+    { id: "vela", names: ["Vela"] },
+    { id: "silo", names: ["Silo"] },
+    { id: "mediaBrowser", names: ["Jellyfin", "Emby"] },
+    { id: "plex", names: ["Plex"] },
+  ];
+  const names = labels.filter(({ id }) => home || apps?.includes(id)).flatMap((app) => app.names);
+  return t("Applies to: {apps}", {
+    apps: new Intl.ListFormat(locale, { type: "unit" }).format(names),
   });
 }
 

@@ -506,7 +506,17 @@ export function LookupPicker({
   };
 
   return (
-    <div ref={box} className="relative space-y-2">
+    <div
+      ref={box}
+      className="relative space-y-2"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (list.current?.contains(event.target as Node)) lookupInput.current?.focus();
+        setOpen(false);
+      }}
+    >
       {value.length ? (
         <div className="flex flex-wrap gap-1.5">
           {value.map((v) => (
@@ -561,7 +571,7 @@ export function LookupPicker({
               } else if (e.key === "Enter" && results[active]) {
                 e.preventDefault();
                 choose(results[active]!);
-              } else if (e.key === "Escape") setOpen(false);
+              }
             }}
           />
         </div>
@@ -596,7 +606,11 @@ export function LookupPicker({
                     <button
                       type="button"
                       onMouseEnter={() => setActive(i)}
-                      onClick={() => choose(r)}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        lookupInput.current?.focus();
+                        choose(r);
+                      }}
                       className={cn(
                         "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-sm",
                         i === active ? "bg-surface-hover" : "",

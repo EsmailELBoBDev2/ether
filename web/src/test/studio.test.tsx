@@ -99,6 +99,26 @@ describe("Collection Studio editor", () => {
     expect(await screen.findByRole("heading", { name: "Collections" }, WAIT)).toBeInTheDocument();
   });
 
+  it("keeps the new collection open when Escape follows a keyword selection", async () => {
+    const user = userEvent.setup();
+    renderApp("/collections/new?draft=keyword-escape");
+    const drawer = await screen.findByRole("dialog", { name: "New collection" }, WAIT);
+    const studio = within(drawer);
+    fireEvent.click(await studio.findByRole("button", { name: "Build with rules" }, WAIT));
+    fireEvent.click(studio.getByRole("button", { name: "Include everything" }));
+    fireEvent.click(studio.getByRole("button", { name: /Add rule/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Keyword" }, WAIT));
+    const search = await studio.findByRole("combobox", { name: "Rule 1 search" }, WAIT);
+    await user.type(search, "heist");
+    const match = await screen.findByRole("option", { name: "heist" }, WAIT);
+    await user.click(within(match).getByRole("button", { name: "heist" }));
+    expect(search).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(drawer).toBeVisible();
+    expect(studio.getByText("heist")).toBeVisible();
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
   it("edits rules with live, debounced previews, undo, and saves", async () => {
     const { fake } = renderApp("/collections/new?draft=test-1");
     const name = await screen.findByLabelText("Collection name", {}, WAIT);

@@ -98,6 +98,10 @@ func (e *entry) card() core.Title {
 // the catalogue, or titles loaded from the mirror).
 func entryFromTitle(t core.Title, in *interner) *entry {
 	enf := contentrating.EffectiveEnforcement(t.EnforcementRating, t.ContentRating, t.Adult, t.Keywords)
+	// An adult flag overrides an inconsistent family certification.
+	if t.Adult && contentrating.EnforceLevelOf(enf) <= contentrating.Parental {
+		enf = contentrating.UncertifiedAdult
+	}
 	e := &entry{
 		key: t.Key, typ: t.Type, title: t.Title, sortTitle: t.SortTitle, year: t.Year,
 		runtime: int(t.Runtime / time.Minute), rating: t.Rating, votes: t.VoteCount, pop: t.Popularity,

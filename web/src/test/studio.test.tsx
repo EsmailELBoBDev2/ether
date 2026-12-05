@@ -118,6 +118,8 @@ describe("Collection Studio editor", () => {
 
     // Add a rating rule from the field menu.
     fireEvent.click(screen.getByRole("button", { name: /Add rule/ }));
+    expect(screen.getByRole("menuitem", { name: "Votes" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Popularity" })).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rating" }));
     const value = await screen.findByLabelText("Rule 1 value");
     await waitFor(

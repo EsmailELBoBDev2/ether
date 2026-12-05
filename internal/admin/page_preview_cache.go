@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"net/http"
@@ -18,21 +19,25 @@ type pagePreviewCache struct {
 
 // Only live previews share a minute. Explicit past and future moments
 // retain their exact schedule and availability behavior.
-func pagePreviewKey(e RecommendationPages, viewer *core.User, key core.PageKey, req core.PagePreviewRequest, now time.Time) ([32]byte, bool) {
+func pagePreviewKey(ctx context.Context, e RecommendationPages, viewer *core.User, key core.PageKey, req core.PagePreviewRequest, now time.Time) ([32]byte, bool) {
 	source, ok := e.(interface {
-		PreviewRevision(*core.User, time.Time) string
+		PreviewRevision(context.Context, *core.User, time.Time) (string, error)
 	})
 	minute := req.At.Truncate(time.Minute)
 	if !ok || !minute.Equal(now.Truncate(time.Minute)) {
 		return [32]byte{}, false
 	}
 	req.At = minute.UTC()
+	revision, err := source.PreviewRevision(ctx, viewer, req.At)
+	if err != nil {
+		return [32]byte{}, false
+	}
 	encoded, err := json.Marshal(struct {
 		Page     core.PageKey
 		Request  core.PagePreviewRequest
 		Viewer   *core.User
 		Revision string
-	}{key, req, viewer, source.PreviewRevision(viewer, req.At)})
+	}{key, req, viewer, revision})
 	return sha256.Sum256(encoded), err == nil
 }
 

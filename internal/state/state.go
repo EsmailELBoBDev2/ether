@@ -90,13 +90,19 @@ CREATE UNIQUE INDEX state_history_imported ON state_history(user_id, rating_key,
 // WatchedThreshold and StartedThreshold are the fractions of duration at
 // which an item counts as watched / meaningfully started.
 const (
-	WatchedThreshold = 0.90
+	WatchedThreshold = core.WatchedThreshold
 	StartedThreshold = 0.05
 )
 
 // ReachedWatchedThreshold reports whether a playhead completed the item.
 func ReachedWatchedThreshold(offset, duration time.Duration) bool {
 	return duration > 0 && float64(offset) >= WatchedThreshold*float64(duration)
+}
+
+// ContinueFinished also catches imported or legacy resume positions that
+// reached the watched threshold without clearing their saved offset.
+func ContinueFinished(ws core.WatchStatus) bool {
+	return IsWatched(ws) || ReachedWatchedThreshold(ws.ViewOffset, ws.Duration)
 }
 
 // NotStarted reports whether a play position is too early to keep as a resume

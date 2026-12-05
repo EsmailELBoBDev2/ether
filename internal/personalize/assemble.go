@@ -917,6 +917,9 @@ func (a *assembly) contextItemWindows(c *candRow) ([]candItem, []candItem) {
 		}
 		out = append(out, it)
 	}
+	if c.kind == KindContinue {
+		out = oneResumePerShow(out)
+	}
 	if c.keepOrder {
 		// Ordered engine rows hold the Home's titles back too (a stalled
 		// series the Home's Up Next already offers), but never reorder:

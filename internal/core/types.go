@@ -264,6 +264,21 @@ type ShowTrajectory struct {
 }
 
 // IsAnime uses catalogue keywords or Japanese animation metadata.
+// WatchedThreshold is the fraction of a video or audio item that counts as finished.
+const WatchedThreshold = 0.90
+
+// EpisodeShowKey identifies the series of an episode, including episodes
+// with allocated keys whose ancestry is stored on the title.
+func (t Title) EpisodeShowKey() RatingKey {
+	if t.Type != TypeEpisode {
+		return 0
+	}
+	if t.ShowKey != 0 {
+		return t.ShowKey
+	}
+	return t.Key.Parent().Parent()
+}
+
 func (t *Title) IsAnime() bool {
 	for _, k := range t.Keywords {
 		if strings.EqualFold(k, "anime") {

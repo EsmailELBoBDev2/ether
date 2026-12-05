@@ -1169,7 +1169,13 @@ func progressSig(sts []core.WatchStatus) string {
 	for _, ws := range sts {
 		b.WriteString(ws.Key.String())
 		b.WriteByte(':')
-		b.WriteString(strconv.FormatInt(ws.LastViewedAt.Unix(), 36))
+		b.WriteString(strconv.FormatInt(ws.LastViewedAt.UnixNano(), 36))
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(int64(ws.ViewOffset), 36))
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(int64(ws.Duration), 36))
+		b.WriteByte(':')
+		b.WriteString(strconv.Itoa(ws.ViewCount))
 		b.WriteByte(',')
 	}
 	return b.String()

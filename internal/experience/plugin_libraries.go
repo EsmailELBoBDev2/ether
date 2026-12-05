@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/state"
 )
 
 // PluginBrowsePage is one keyset-paged window of projected plugin items.
@@ -2427,7 +2428,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		if len(sts) > 0 {
 			var keys []core.RatingKey
 			for _, st := range sts {
-				if (st.ViewOffset > 0 || (st.Reading != nil && st.Reading.Locator != "" && st.Reading.Fraction > 0 && st.Reading.Fraction < 0.98)) && st.Key.IsPluginKey() {
+				if st.Key.IsPluginKey() && !state.ContinueFinished(st) && state.IsInProgress(st) {
 					keys = append(keys, st.Key)
 				}
 			}
@@ -2437,6 +2438,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 					return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf resume items: %w", err)
 				}
 				var cont []core.Title
+				seenShows := map[core.RatingKey]bool{}
 				for _, k := range keys {
 					piv, ok := pivs[k]
 					if !ok || piv.Library.ID != lib.ID || piv.SkipContinue || !s.pluginItemAllowed(ctx, v, piv) {
@@ -2447,6 +2449,12 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 					}
 					if len(contScope.allowedMedia) > 0 && piv.Title.MediaClass != "" && !contScope.allowedMedia[piv.Title.MediaClass] {
 						continue
+					}
+					if show := piv.Title.EpisodeShowKey(); show != 0 {
+						if seenShows[show] {
+							continue
+						}
+						seenShows[show] = true
 					}
 					cont = append(cont, piv.Title)
 					if len(cont) >= rowLimit {

@@ -311,10 +311,7 @@ func continuePreviewShow(item core.Title) core.RatingKey {
 	if item.Type != core.TypeEpisode || (item.MediaClass != "" && item.MediaClass != core.MediaClassVideo) {
 		return 0
 	}
-	if item.ShowKey != 0 {
-		return item.ShowKey
-	}
-	return item.Key.Parent().Parent()
+	return item.EpisodeShowKey()
 }
 
 // previewContext prepares a preview: the draft page (validated), the page
@@ -779,11 +776,21 @@ func firstNonEmptyString(vals ...string) string {
 }
 
 // PreviewRevision allows the admin endpoint to reuse a preview within a
-// minute while invalidating it on page, model, or catalogue policy changes.
-func (e *Engine) PreviewRevision(viewer *core.User, at time.Time) string {
-	var policy int64
+// minute while invalidating it on page, model, watch or catalogue policy changes.
+func (e *Engine) PreviewRevision(ctx context.Context, viewer *core.User, at time.Time) (string, error) {
+	var policy, watch int64
+	var pending uint64
+	if id := userID(viewer); id > 0 && e.state != nil {
+		if source, ok := e.state.(interface{ PendingWatchRevision(int64) uint64 }); ok {
+			pending = source.PendingWatchRevision(id)
+		}
+		// The (user_id, updated_at) index serves this without walking watch rows.
+		if err := e.store.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(updated_at),0) FROM state_watch WHERE user_id=?`, id).Scan(&watch); err != nil {
+			return "", err
+		}
+	}
 	if e.opts.CatalogRulesRevision != nil && viewer != nil {
 		policy = e.opts.CatalogRulesRevision(viewer)
 	}
-	return fmt.Sprintf("%d/%s/%d", e.LayoutVersion(), e.VelaListingRevision(userID(viewer), at), policy)
+	return fmt.Sprintf("%d/%s/%d/%d/%d", e.LayoutVersion(), e.VelaListingRevision(userID(viewer), at), policy, watch, pending), nil
 }

@@ -390,6 +390,34 @@ func TestFavoriteHistoryPriorityStableAndEmptyParity(t *testing.T) {
 	}
 }
 
+func TestLibraryContinueWatchingKeepsNewestUnfinishedEpisode(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := t.Context()
+	viewer := &core.User{ID: 1}
+	show := showKey(0, 0)
+	older := core.EpisodeKey(show.TMDB(), 1, 1)
+	newer := core.EpisodeKey(show.TMDB(), 1, 2)
+	watched := core.EpisodeKey(show.TMDB(), 1, 3)
+	full := core.EpisodeKey(show.TMDB(), 1, 4)
+	h.start(viewer.ID, older, 0.5, testNow.Add(-2*time.Hour))
+	h.start(viewer.ID, newer, 0.5, testNow.Add(-time.Hour))
+	for _, record := range []struct {
+		key    core.RatingKey
+		offset time.Duration
+		views  int
+	}{{watched, 20 * time.Minute, 1}, {full, 40 * time.Minute, 0}} {
+		if _, err := h.e.store.db.ExecContext(ctx, `INSERT INTO state_watch
+			(user_id,rating_key,view_offset_ns,duration_ns,view_count,last_viewed_at) VALUES(?,?,?,?,?,?)`,
+			viewer.ID, record.key, int64(record.offset), int64(40*time.Minute), record.views, testNow.UnixNano()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := h.e.libraryUtilityRows(ctx, viewer, core.TypeShow, 2, 12, nil)
+	if len(rows) == 0 || rows[0].Kind != KindContinue || len(rows[0].Items) != 1 || rows[0].Items[0].Key != newer {
+		t.Fatalf("library rows = %+v, want Continue Watching episode %v", rows, newer)
+	}
+}
+
 func TestUpNextFavoritesPreserveHistoryOrderWithinGroups(t *testing.T) {
 	h := newHarness(t, nil)
 	waitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

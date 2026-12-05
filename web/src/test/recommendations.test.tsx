@@ -53,10 +53,12 @@ describe("Recommendations designer", () => {
   it("shows the page as the one list of rows, with placement, kind and fan-out", async () => {
     const { fake } = await home();
     const cw = screen.getByRole("region", { name: "#1: Continue Watching" });
-    expect(cw).toHaveTextContent("Same for everyone · #1");
+    expect(within(cw).getByText("#1")).toBeInTheDocument();
+    expect(within(cw).getByText("Same for everyone")).toBeInTheDocument();
     expect(within(cw).getAllByRole("img").length).toBeGreaterThan(0);
     const tonight = screen.getByRole("region", { name: "#2: Tonight" });
     expect(within(tonight).getByText("Only in Vela")).toBeInTheDocument();
+    expect(tonight).toHaveTextContent("Shows tonight’s sports in Vela");
     expect(screen.getByRole("region", { name: "#4: Trending Movies" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "#5: Trending TV Shows" })).toBeInTheDocument();
     // The saved page is previewed (no draft), for the first viewer with history.
@@ -290,6 +292,8 @@ describe("Recommendations designer", () => {
     const row = await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
     fireEvent.click(within(row).getByRole("button", { name: "Move down" }));
     await screen.findByRole("region", { name: "#2: Continue Watching" }, WAIT);
+    fireEvent.click(screen.getByRole("button", { name: "2 changes" }));
+    expect(screen.getByText("Moved Continue Watching to #2 for The Kids")).toBeInTheDocument();
     const page = peekDraft("home")!;
     expect(page.rows.find((entry) => entry.source.kind === "continue")?.placement.position).toBe(1);
     expect(
@@ -318,6 +322,9 @@ describe("Recommendations designer", () => {
     expect(strip).toHaveTextContent("The Kids · age limit PG");
     expect(strip).toHaveTextContent(/Sees \d+ of \d+ libraries \(not Anime Shows\)/);
     expect(lastPreview(fake).viewer).toBe(3);
+    const banner = within(screen.getByRole("region", { name: "Featured banner" }));
+    expect(banner.getByRole("img")).toBeInTheDocument();
+    expect(banner.getByText(/^(G|PG|TV-Y7|TV-PG)$/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Edit Continue Watching" }));
     const scope = within(
       await screen.findByRole("group", { name: "Who should see this change?" }, WAIT),

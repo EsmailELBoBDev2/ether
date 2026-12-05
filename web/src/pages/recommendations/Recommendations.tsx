@@ -387,8 +387,7 @@ function PageRowView({
             <GripVertical size={16} />
           </span>
         ) : null}
-        {position &&
-        (mode !== "pinned" || justFor || pageRow?.placement.audience.mode !== "everyone") ? (
+        {position ? (
           <span className="rounded bg-bg-subtle px-1.5 py-0.5 text-xs font-semibold tabular-nums text-fg-muted">
             #{position}
           </span>
@@ -485,18 +484,18 @@ function PageRowView({
         </div>
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
-        {!banner && mode === "pinned" ? (
+        {banner ? (
+          <span>{t("Featured titles at the top of Home")}</span>
+        ) : mode === "pinned" ? (
           <span>
             {justFor
               ? t("Just for {viewer}", { viewer: justFor })
               : pageRow?.placement.audience?.mode === "only" ||
                   pageRow?.placement.audience?.mode === "except"
                 ? t("Fixed spot")
-                : t("Same for everyone · #{position}", {
-                    position: position ?? pageRow?.placement.position ?? 1,
-                  })}
+                : t("Same for everyone")}
           </span>
-        ) : !banner && mode === "auto" ? (
+        ) : mode === "auto" ? (
           <span>
             {pickedFor && !unavailable
               ? t("Picked for {viewer}", { viewer: pickedFor })
@@ -528,7 +527,7 @@ function PageRowView({
                   {poster.title}
                 </div>
               ) : null}
-              {showRating && !banner ? (
+              {showRating ? (
                 <span className="absolute left-0.5 top-0.5">
                   <RatingBadge rating={poster.contentRating} />
                 </span>
@@ -537,11 +536,19 @@ function PageRowView({
           ))}
         </div>
       ) : null}
-      {unavailable ? (
+      {unavailable || (!banner && !posters.length) ? (
         <p className="mt-1 text-xs text-fg-muted">
           {emptyHint ??
             (row.pageFull ? t("May not show: the page is full") : previewHiddenReason(row)) ??
-            t("Not in this preview")}
+            (row.present.surface?.surface === "sports.tonight"
+              ? t("Shows tonight’s sports in Vela")
+              : row.present.surface
+                ? t("Drawn by {plugin} in Vela", {
+                    plugin: row.present.surface.pluginName || row.present.surface.plugin,
+                  })
+                : unavailable
+                  ? t("Not in this preview")
+                  : t("No matching titles"))}
         </p>
       ) : null}
       {onPreviewAs ||
@@ -1165,14 +1172,16 @@ function PageEditor({
     if (!row) return t("Row");
     const source = sourceByKind.get(row.source.kind);
     const collection = row.source.collectionId ?? row.source.params?.collection;
+    const previewRow = preview?.rows?.find((entry) => entry.rowId === row.id);
     return (
       row.name ||
       (collection &&
         (collectionById.get(collection)?.name ??
           source?.collectionNames?.[collection] ??
           source?.refs?.find((ref) => ref.value === collection)?.label)) ||
-      source?.title ||
-      row.source.kind
+      (previewRow && previewRowName(previewRow, source?.title)) ||
+      (row.source.kind === "continue" ? t("Continue Watching") : source?.title) ||
+      t("Row")
     );
   };
   const display: DisplayRow[] = useMemo(() => {
@@ -1905,11 +1914,23 @@ function PageEditor({
       const viewer = viewerById.get(edit.viewer);
       const name = viewer ? viewerName(viewer) : String(edit.viewer);
       for (const item of edit.rows) {
-        const row = nameOf(draft.rows.find((row) => row.id === item.id));
+        const draftRow = draft.rows.find((row) => row.id === item.id);
+        const savedRow = saved.rows.find((row) => row.id === item.id);
+        const row = nameOf(draftRow ?? savedRow);
+        const before = savedRow ? effectiveRow(saved, savedRow, edit.viewer).placement : undefined;
+        const after = draftRow ? effectiveRow(draft, draftRow, edit.viewer).placement : undefined;
         changeList.push(
-          item.row?.placement?.mode === "hide"
+          after?.mode === "hide" && before?.mode !== "hide"
             ? t("Hid {row} for {viewer}", { row, viewer: name })
-            : t("Changed {row} for {viewer}", { row, viewer: name }),
+            : before?.mode === "hide" && after?.mode !== "hide"
+              ? t("Showed {row} again for {viewer}", { row, viewer: name })
+              : after?.mode === "pinned" && after.position && before?.position !== after.position
+                ? t("Moved {row} to #{position} for {viewer}", {
+                    row,
+                    position: after.position,
+                    viewer: name,
+                  })
+                : t("Changed {row} for {viewer}", { row, viewer: name }),
         );
       }
       if (edit.length) changeList.push(t("Changed page length for {viewer}", { viewer: name }));
@@ -2667,7 +2688,7 @@ function PageEditor({
             <Plus size={15} /> {t("Add a row")}
           </Button>
           <Button variant="outline" size="sm" onClick={() => startViewerTask("child")}>
-            {t("Make a kid’s Home")}
+            {pageKey === PAGE_HOME ? t("Make a kid’s Home") : t("Set up a kid’s viewing")}
           </Button>
           <Button variant="outline" size="sm" onClick={startOrder}>
             {t("Change the order")}
@@ -2725,12 +2746,14 @@ function PageEditor({
         </p>
       ) : null}
       {shownName && (explicitEditor || scopes[shownViewerId!]) ? (
-        <div className="mb-3 flex items-center gap-2 text-xs text-fg-muted">
-          {editingViewer
-            ? t("Changing {page} just for {viewer}", { page: pageName, viewer: shownName })
-            : t("Changing {page} for everyone", { page: pageName })}
-          <Button variant="ghost" size="sm" onClick={() => setScopeRequest({ run: () => {} })}>
-            {t("Change scope")}
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/35 bg-primary-subtle px-3 py-2 text-sm font-medium text-fg">
+          <span>
+            {editingViewer
+              ? t("Changing {page} just for {viewer}", { page: pageName, viewer: shownName })
+              : t("Changing {page} for everyone", { page: pageName })}
+          </span>
+          <Button variant="outline" size="sm" onClick={() => setScopeRequest({ run: () => {} })}>
+            {t("Change who this is for")}
           </Button>
         </div>
       ) : null}

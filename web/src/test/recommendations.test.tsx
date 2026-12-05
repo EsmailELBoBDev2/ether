@@ -23,8 +23,8 @@ function lastPreview(fake: Parameters<typeof calls>[0]): PreviewBody {
   return calls(fake, "POST", "/pages/home/preview").at(-1)!.body as PreviewBody;
 }
 
-async function home() {
-  const r = renderApp("/recommendations");
+async function home(as?: number) {
+  const r = renderApp(as ? `/recommendations?as=${as}` : "/recommendations");
   await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
   return r;
 }
@@ -56,7 +56,7 @@ afterEach(() => {
 
 describe("Recommendations designer", () => {
   it("shows the page as the one list of rows, with placement, kind and fan-out", async () => {
-    const { fake } = await home();
+    const { fake } = await home(1);
     const cw = screen.getByRole("region", { name: "#1: Continue Watching" });
     expect(within(cw).getByText("#1")).toBeInTheDocument();
     expect(
@@ -68,7 +68,7 @@ describe("Recommendations designer", () => {
     expect(tonight).toHaveTextContent("Shows tonight’s sports in Vela");
     expect(screen.getByRole("region", { name: "#4: Trending Movies" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "#5: Trending TV Shows" })).toBeInTheDocument();
-    // The saved page is previewed (no draft), for the first viewer with history.
+    // The saved page is previewed for the selected viewer.
     const body = lastPreview(fake);
     expect(body.page).toBeUndefined();
     expect(body.viewer).toBe(1);
@@ -76,6 +76,14 @@ describe("Recommendations designer", () => {
     // No row list outside the page.
     expect(screen.queryByRole("tab", { name: "Overrides" })).toBeNull();
     expect(screen.getByRole("heading", { name: "Recommendations" })).toBeInTheDocument();
+  });
+
+  it("previews Everyone without selecting a viewer or showing their watch history", async () => {
+    const { fake } = renderApp("/recommendations?as=everyone");
+    const row = await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
+    expect(within(row).getByText("Each viewer’s own")).toBeInTheDocument();
+    expect(within(row).queryAllByRole("img")).toHaveLength(0);
+    expect(lastPreview(fake).viewer).toBeUndefined();
   });
 
   it("remembers Typical viewer on the page after leaving", async () => {
@@ -176,16 +184,18 @@ describe("Recommendations designer", () => {
     const key = "library:2/recommended";
     const endpoint = pagePath(key);
     const { fake } = renderApp(`/recommendations?page=${encodeURIComponent(key)}`);
-    const row = await screen.findByRole("region", { name: "#1: Up Next" }, WAIT);
-    expect(within(row).getAllByRole("img").length).toBeGreaterThan(0);
-    expect(row).toHaveTextContent("Always #1 for everyone · each viewer sees their own");
+    const row = await screen.findByRole("region", { name: "#2: Up Next" }, WAIT);
+    expect(within(row).getByText("Each viewer’s own")).toBeInTheDocument();
+    expect(row).toHaveTextContent("Always #2 for everyone");
     expect(screen.getByText("Applies to: Vela, Silo, Jellyfin, Emby, Plex")).toBeVisible();
     const request = calls(fake, "POST", `${endpoint}/preview`).at(-1)?.body as PreviewBody;
     expect(request.page).toBeUndefined();
     expect(calls(fake, "PUT", "/pages")).toHaveLength(0);
     expect(peekDraft(key)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Change the order" }));
-    expect(row).toContainElement(document.activeElement as HTMLElement);
+    expect(screen.getByRole("region", { name: "#1: Continue Watching" })).toContainElement(
+      document.activeElement as HTMLElement,
+    );
   });
 
   it("shares a page with Collections without passing along a preview-only viewer", async () => {
@@ -263,7 +273,8 @@ describe("Recommendations designer", () => {
     }, WAIT);
     await waitFor(() => {
       const content = calls(fake, "POST", "/pages/home/rows/preview").at(-1)?.body as PreviewBody;
-      expect(content).toMatchObject({ viewer: 1, device: "tv", at: lastPreview(fake).at });
+      expect(content).toMatchObject({ device: "tv", at: lastPreview(fake).at });
+      expect(content.viewer).toBeUndefined();
       expect(
         content.page?.rows.find((row) => row.source.kind === "continue")?.look.hideWatched,
       ).toBe(true);
@@ -400,7 +411,7 @@ describe("Recommendations designer", () => {
   });
 
   it("numbers each emitted rotating shelf even when both use the same settings", async () => {
-    renderApp("/recommendations", {}, (fake) => {
+    renderApp("/recommendations?as=1", {}, (fake) => {
       const fetch = fake.fetch;
       fake.fetch = async (input, init) => {
         const response = await fetch(input, init);

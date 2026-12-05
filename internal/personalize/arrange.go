@@ -944,13 +944,14 @@ func (e *Engine) SectionCandidatesWithPolicy(ctx context.Context, u *core.User, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return toHubs(p.Rows), nil
+	return append(toHubs(p.Rows), e.tvDiscoveryHubs(ctx, u, section, p.Context, limit)...), nil
 }
 
 var _ core.PolicyHomeCandidateSource = (*Engine)(nil)
 
 func (e *Engine) SectionCandidatesFor(ctx context.Context, u *core.User, t core.MediaType, hc core.HubContext, limit int) ([]core.Hub, error) {
-	return toHubs(e.home(ctx, u, hc, t, limit, false).Rows), nil
+	p := e.home(ctx, u, hc, t, limit, false)
+	return append(toHubs(p.Rows), e.tvDiscoveryHubs(ctx, u, t, p.Context, limit)...), nil
 }
 
 // LibraryUtilityHubs supplies library rows to apps that do not build their own
@@ -1139,4 +1140,27 @@ func (e *Engine) hubHiddenTitles(ctx context.Context, viewer *core.User, row *ca
 		}
 	}
 	return hidden
+}
+
+// tvDiscoveryHubs loads only the rows configured on this exact TV library tab.
+func (e *Engine) tvDiscoveryHubs(ctx context.Context, user *core.User, media core.MediaType, hc core.HubContext, limit int) []core.Hub {
+	if e.opts.TVDiscoveryRows == nil || media != core.TypeShow || hc.HomeScoped || hc.SectionID <= 0 {
+		return nil
+	}
+	pl := e.planFor(ctx, userID(user), e.sectionFor(media, hc))
+	var rows []core.Row
+	for _, rule := range pl.rules {
+		if tvLibrarySource(rule.Source) && rule.row != nil {
+			if _, reason := rule.hiddenReason(userID(user), hc); reason == "" {
+				rows = append(rows, *rule.row)
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	if limit <= 0 {
+		limit = libraryCardWindow
+	}
+	return e.opts.TVDiscoveryRows(ctx, user, hc, limit, rows)
 }

@@ -354,6 +354,11 @@ func (s *Service) homeKeys(ctx context.Context, input discoverySnapshot, window 
 }
 
 func (s *Service) Hubs(ctx context.Context, limit int, windows []HomeWindow) []core.Hub {
+	return s.ScopedHubs(ctx, limit, windows, nil)
+}
+
+// ScopedHubs applies library membership before taking the requested prefix.
+func (s *Service) ScopedHubs(ctx context.Context, limit int, windows []HomeWindow, scope func([]core.Title) []core.Title) []core.Hub {
 	// Coalesce discovery requests until the next leader cycle. Feed polling
 	// and queued watchlist checks keep their own schedules.
 	s.noteDiscoveryDemand()
@@ -373,6 +378,9 @@ func (s *Service) Hubs(ctx context.Context, limit int, windows []HomeWindow) []c
 			continue
 		}
 		items = s.filterDiscoverySnapshot(ctx, items, input)
+		if scope != nil {
+			items = scope(items)
+		}
 		hub := core.Hub{ID: "availability.movies", Title: "Newly available movies", Type: window.Media}
 		if window.Media == core.TypeEpisode {
 			hub.ID, hub.Title = "availability.episodes", "Newly available episodes"

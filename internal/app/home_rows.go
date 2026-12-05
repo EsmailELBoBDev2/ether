@@ -82,3 +82,62 @@ func (a *App) homeAvailabilityWindows(ctx context.Context, viewer *core.User) []
 	}
 	return windows
 }
+
+// tvDiscoveryRows scopes native Watchlist and playable-episode rows to the
+// library before any row limit is applied.
+func (a *App) tvDiscoveryRows(ctx context.Context, viewer *core.User, hc core.HubContext, limit int, rows []core.Row) []core.Hub {
+	ctx = core.WithCatalogViewer(ctx, viewer)
+	library := core.LibraryID(hc.SectionID)
+	if viewer != nil && !viewer.AllowsLibrary(library) {
+		return nil
+	}
+	scope := func(items []core.Title, media core.MediaType) []core.Title {
+		keys := make([]core.RatingKey, 0, len(items))
+		for _, title := range items {
+			if title.Type == media {
+				keys = append(keys, libraryProfileKey(&title))
+			}
+		}
+		if len(keys) == 0 {
+			return nil
+		}
+		members, _, scoped, err := a.libraryRecommendationMembers(ctx, library, keys)
+		if err != nil {
+			return nil
+		}
+		out := make([]core.Title, 0, len(keys))
+		for _, title := range items {
+			if title.Type == media && (!scoped || members[libraryProfileKey(&title)]) {
+				out = append(out, title)
+			}
+		}
+		return out
+	}
+	var windows []availability.HomeWindow
+	var watchlist []core.Row
+	for _, row := range rows {
+		switch row.Source.Kind {
+		case personalize.KindNewlyAvailEpisodes:
+			windows = append(windows, availability.HomeWindow{
+				Media: core.TypeEpisode, Window: row.Source.Param("window", "2-months"), RowID: row.ID,
+			})
+		case personalize.KindWatchlist:
+			watchlist = append(watchlist, row)
+		}
+	}
+	var hubs []core.Hub
+	if a.availability != nil && len(windows) != 0 {
+		hubs = experience.SelectAvailabilityRows(ctx, viewer, limit, func(ctx context.Context, fetch int) []core.Hub {
+			return a.availability.ScopedHubs(ctx, fetch, windows, func(items []core.Title) []core.Title {
+				return scope(items, core.TypeEpisode)
+			})
+		}, a.personalize.FilterRecommendations)
+	}
+	if a.watchlist != nil && len(watchlist) != 0 {
+		saved, _ := a.watchlist.ScopedHubs(ctx, viewer, limit, hc.Language, watchlist, func(items []core.Title) []core.Title {
+			return scope(items, core.TypeShow)
+		})
+		hubs = append(hubs, saved...)
+	}
+	return hubs
+}

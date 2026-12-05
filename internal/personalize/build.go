@@ -1041,6 +1041,9 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		if wait {
 			delay = e.opts.SourceTimeout
 		}
+		if _, preview := previewKey(ctx); preview {
+			delay = min(delay, 100*time.Millisecond)
+		}
 		t := time.NewTimer(delay)
 		select {
 		case <-done:

@@ -113,12 +113,12 @@ func builtinSources() []core.RowSourceInfo {
 		{Kind: KindLive, Title: "Live Now", Description: "What's on your Live TV channels right now.",
 			Group: groupLive, HomeOnly: true, Needs: []string{core.CapLive}, Purpose: core.PurposeLive},
 		{Kind: KindWatchlist, Title: "Watchlist", Description: "Titles on the viewer’s watchlist.",
-			Group: groupKeep, Personal: true, HomeOnly: true,
+			Group: groupKeep, Personal: true,
 			Params: []core.RowParam{{Key: core.WatchlistSplitParam, Label: "Split by availability", Type: core.ParamBool, Default: "false"}}},
 		{Kind: KindNewlyAvailMovies, Title: extend.T("Newly available movies").Source, Description: extend.T("Movies that became playable on this server in the time you choose, newest first, if any are still available.").Source,
 			Group: groupNew, HomeOnly: true, Params: []core.RowParam{paramAvailability}},
 		{Kind: KindNewlyAvailEpisodes, Title: extend.T("Newly available episodes").Source, Description: extend.T("Episodes that became playable on this server in the time you choose, newest first, if any are still available.").Source,
-			Group: groupNew, HomeOnly: true, Params: []core.RowParam{paramAvailability}},
+			Group: groupNew, Params: []core.RowParam{paramAvailability}},
 		{Kind: KindRediscover, Title: "Rediscover", Description: "Favourites the viewer hasn't returned to in a long while.",
 			Group: groupForYou, Personal: true, HomeOnly: true},
 		{Kind: KindYearReview, Title: "Year in Review", Description: "The viewer's year in titles.",
@@ -299,4 +299,9 @@ func isAvailabilityKind(kind string) bool {
 func isAvailabilityHub(id string) bool {
 	kind, _ := sourceOf(id, "")
 	return isAvailabilityKind(kind)
+}
+
+// tvLibrarySource names discovery rows shared by Home and catalogue TV pages.
+func tvLibrarySource(kind string) bool {
+	return kind == KindWatchlist || kind == KindNewlyAvailEpisodes
 }

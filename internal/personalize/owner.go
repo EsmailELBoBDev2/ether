@@ -52,7 +52,8 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 	}
 	wctx, cancel := context.WithTimeout(ctx, previewWait)
 	defer cancel()
-	p := e.home(wctx, user, hc, section, limit, true)
+	_, pagePreview := previewKey(ctx)
+	p := e.home(wctx, user, hc, section, limit, !pagePreview)
 	if limit <= 0 {
 		limit = 12
 	}
@@ -78,6 +79,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 		}
 	} else {
 		p.Rows = append(e.libraryUtilityRows(ctx, user, section, hc.SectionID, limit, nil), p.Rows...)
+		p.Rows = append(p.Rows, rowsFromHubs(e.tvDiscoveryHubs(ctx, user, section, hc, limit))...)
 
 	}
 	if e.extraHomeRows != nil {
@@ -275,7 +277,14 @@ func (e *Engine) appendAbsentPageRows(ctx context.Context, rows []core.HomeRow, 
 	modelLoaded := false
 	getModel := func() *userModel {
 		if !modelLoaded {
-			model = e.modelFor(ctx, user, false)
+			if hc.Product == "Vela" && user.ID > 0 {
+				_, signature, err := e.exclusions(ctx, user)
+				if err == nil {
+					model = e.velaModelFor(user, hc.Now, signature)
+				}
+			} else {
+				model = e.modelFor(ctx, user, false)
+			}
 			modelLoaded = true
 		}
 		return model

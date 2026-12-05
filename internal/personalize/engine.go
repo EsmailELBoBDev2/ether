@@ -98,6 +98,8 @@ type Options struct {
 	// Surfaces lists the plugin Home-row surfaces that can be placed as rows
 	// (published for at least one app); the apps gate each viewer and app.
 	Surfaces func(ctx context.Context) []core.SurfaceInfo
+	// TVDiscoveryRows reads configured availability and Watchlist rows for a TV library.
+	TVDiscoveryRows func(context.Context, *core.User, core.HubContext, int, []core.Row) []core.Hub
 	// AppPageRows reads the same assembled page used by native app visits.
 	AppPageRows func(context.Context, *core.User, core.PageKey, core.HubContext, int) ([]core.HomeRow, bool, error)
 	// PageCandidates returns a plugin library's candidate shelves (before
@@ -693,6 +695,7 @@ func (e *Engine) SectionHubsFor(ctx context.Context, user *core.User, t core.Med
 		def = e.opts.MaxHomeRows
 	}
 	pl := e.planFor(ctx, userID(user), e.sectionFor(t, hc))
+	p.Rows = append(p.Rows, rowsFromHubs(e.tvDiscoveryHubs(ctx, user, t, p.Context, limit))...)
 	p.Rows = arrangePage(e.applyEtherCollections(ctx, pl, user, hc, slices.Clone(p.Rows)), pl, userID(user), hc, def)
 	return toHubs(p.Rows), nil
 }

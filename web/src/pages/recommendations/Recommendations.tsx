@@ -532,7 +532,7 @@ function PageRowView({
                   pageRow?.placement.audience?.mode === "except" ||
                   pinnedPosition == null
                 ? t("Fixed spot")
-                : personal
+                : personal && row.emptyReason !== "personal"
                   ? t("Always #{position} for everyone · each viewer sees their own", {
                       position: pinnedPosition,
                     })
@@ -587,7 +587,7 @@ function PageRowView({
           ))}
         </div>
       ) : null}
-      {unavailable || (!banner && !posters.length) ? (
+      {unavailable || row.emptyReason === "personal" || (!banner && !posters.length) ? (
         <p className="mt-1 text-xs text-fg-muted">
           {emptyHint ??
             (row.pageFull ? t("May not show: the page is full") : previewHiddenReason(row)) ??
@@ -804,28 +804,7 @@ function PageEditor({
   );
 
   const { viewers, error: viewersError } = useViewers();
-  const explicitPreview = shown === "typical" || Boolean(shownViewerId);
-  const needDefault = !explicitPreview;
-  const firstWithHistory = useAsync(
-    async (signal) => {
-      if (!viewers) return;
-      for (const viewer of viewers) {
-        if (
-          viewer.plays30d > 0 ||
-          viewer.hoursWatched30d > 0 ||
-          (viewer.lastActive &&
-            (await api.viewer(viewer.id, signal).catch(() => null))?.recent?.length)
-        )
-          return { viewers, viewer: viewer.id };
-        if (signal.aborted) return;
-      }
-      return { viewers, viewer: null };
-    },
-    [viewers],
-  );
-  const previewAs =
-    shown === "typical" ? null : (shownViewerId ?? firstWithHistory.data?.viewer ?? null);
-  const previewReady = !needDefault || firstWithHistory.data?.viewers === viewers;
+  const previewAs = shownViewerId;
   const pages = useAsync(async () => {
     const r = await api.pages();
     return (Array.isArray(r) ? r : ((r as { pages?: PageSummary[] }).pages ?? [])) as PageSummary[];
@@ -987,22 +966,21 @@ function PageEditor({
   );
   const [previewing, setPreviewing] = useState(false);
   const atIso = (at ?? null)?.toISOString() ?? null;
-  const previewSig =
-    previewReady && previewPage
-      ? JSON.stringify({
-          p: dirty || pendingShown ? previewPage : null,
-          k: previewPage.key,
-          r: previewPage.revision,
-          v: previewAs,
-          editingFor,
-          refresh: previewRefresh,
-          device,
-          atIso,
-        })
-      : null;
+  const previewSig = previewPage
+    ? JSON.stringify({
+        p: dirty || pendingShown ? previewPage : null,
+        k: previewPage.key,
+        r: previewPage.revision,
+        v: previewAs,
+        editingFor,
+        refresh: previewRefresh,
+        device,
+        atIso,
+      })
+    : null;
   const contextKey = JSON.stringify([pageKey, editingFor, previewAs, device, atIso]);
   const dedupeContext = JSON.stringify([pageKey, previewAs, device, atIso]);
-  const preview = previewReady && previewResult?.context === contextKey ? previewResult.data : null;
+  const preview = previewResult?.context === contextKey ? previewResult.data : null;
   const previewError = previewFailure?.sig === previewSig ? previewFailure?.error : null;
   const previewContext = useMemo(
     () => ({
@@ -1137,16 +1115,31 @@ function PageEditor({
         items: [],
       });
     }
-    rows.sort(
+    // A shared preview keeps fixed personal rows in their configured spots.
+    const fixedPersonal = rows.filter(
+      (row) =>
+        row.emptyReason === "personal" && row.mode === "pinned" && row.kind !== FEATURED_BANNER,
+    );
+    const positionOf = (row: PreviewRow) =>
+      stored.find((entry) => entry.id === row.rowId)?.placement.position ?? 1;
+    fixedPersonal.sort((a, b) => positionOf(a) - positionOf(b));
+    const ordered = rows.filter((row) => !fixedPersonal.includes(row));
+    ordered.sort(
       (a, b) =>
         Number(b.kind === FEATURED_BANNER) - Number(a.kind === FEATURED_BANNER) ||
-        Number(isShown(b)) - Number(isShown(a)),
+        Number(isOnPreviewPage(b)) - Number(isOnPreviewPage(a)),
     );
+    const bannerOffset = ordered[0]?.kind === FEATURED_BANNER ? 1 : 0;
+    for (const row of fixedPersonal) {
+      const firstUnavailable = ordered.findIndex((candidate) => !isOnPreviewPage(candidate));
+      const end = firstUnavailable < 0 ? ordered.length : firstUnavailable;
+      ordered.splice(Math.min(positionOf(row) - 1 + bannerOffset, end), 0, row);
+    }
     let position = 0;
-    return rows.map((row, index) => ({
+    return ordered.map((row, index) => ({
       row,
       index,
-      position: row.kind !== FEATURED_BANNER && isShown(row) ? ++position : undefined,
+      position: row.kind !== FEATURED_BANNER && isOnPreviewPage(row) ? ++position : undefined,
     }));
   }, [preview, previewPage, sourceByKind, collectionById, editingFor]);
 
@@ -2174,8 +2167,8 @@ function PageEditor({
         : previewViewer.ageLimit));
   const hasNoRatingLimit =
     previewViewer && !configuredRating && !dismissedLimits.includes(previewViewer.id);
-  const visibleRows = display.filter(({ row }) => isShown(row));
-  const unavailableRows = display.filter(({ row }) => !isShown(row));
+  const visibleRows = display.filter(({ row }) => isOnPreviewPage(row));
+  const unavailableRows = display.filter(({ row }) => !isOnPreviewPage(row));
   const rotatingInstances = new Map<string, number>();
   for (const { row } of visibleRows) {
     if (row.rowId && rotatingSources.has(row.kind))
@@ -3695,6 +3688,13 @@ function viewerSortPriority(viewer: Viewer): number {
     /(kids?|child|children|family)/i.test(viewer.title)
     ? 1
     : 0;
+}
+
+function isOnPreviewPage(row: PreviewRow): boolean {
+  return (
+    isShown(row) ||
+    (row.emptyReason === "personal" && (row.mode === "pinned" || row.kind === FEATURED_BANNER))
+  );
 }
 
 function isShown(row: PreviewRow): boolean {

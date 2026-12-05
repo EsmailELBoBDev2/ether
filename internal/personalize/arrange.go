@@ -682,11 +682,13 @@ func (e *Engine) finalizeHomeRowsWithDefault(ctx context.Context, user *core.Use
 // pluginDefaultPlan is a plugin library page the owner never saved: its
 // declared shelves (and Continue) in declared order.
 func (e *Engine) pluginDefaultPlan(pl *pagePlan, rows []core.HomeRow) *pagePlan {
-	if pl == nil || pl.saved || pl.key == core.PageHome {
+	if pl == nil || pl.saved {
 		return pl
 	}
-	// Only plugin libraries declare shelves, so their rows tell the page
-	// apart from a catalogue library's.
+	id, _, isLibrary := pl.key.Library()
+	if !isLibrary || pl.libraries[id].Plugin == "" {
+		return pl
+	}
 	page := core.RowPage{Key: pl.key, Rows: []core.Row{}}
 	for _, r := range rows {
 		src, param := sourceOf(r.HubID, r.Kind)

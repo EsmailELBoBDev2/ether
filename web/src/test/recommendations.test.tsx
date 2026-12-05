@@ -3,11 +3,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   FEATURED_BANNER,
   loadDraft,
+  pagePath,
   peekDraft,
   type PageDoc,
   type PageRow,
   type RowPage,
 } from "../lib/pages";
+import { recommendationContext } from "../lib/recommendations";
 import { calls, renderApp } from "./harness";
 
 const WAIT = { timeout: 4000 };
@@ -54,7 +56,9 @@ describe("Recommendations designer", () => {
     const { fake } = await home();
     const cw = screen.getByRole("region", { name: "#1: Continue Watching" });
     expect(within(cw).getByText("#1")).toBeInTheDocument();
-    expect(within(cw).getByText("Same for everyone")).toBeInTheDocument();
+    expect(
+      within(cw).getByText("Always #1 for everyone · each viewer sees their own"),
+    ).toBeInTheDocument();
     expect(within(cw).getAllByRole("img").length).toBeGreaterThan(0);
     const tonight = screen.getByRole("region", { name: "#2: Tonight" });
     expect(within(tonight).getByText("Only in Vela")).toBeInTheDocument();
@@ -165,6 +169,33 @@ describe("Recommendations designer", () => {
     );
   });
 
+  it("shows and can reorder the seeded TV rows before the library page has ever been saved", async () => {
+    const key = "library:2/recommended";
+    const endpoint = pagePath(key);
+    const { fake } = renderApp(`/recommendations?page=${encodeURIComponent(key)}`);
+    const row = await screen.findByRole("region", { name: "#1: Up Next" }, WAIT);
+    expect(within(row).getAllByRole("img").length).toBeGreaterThan(0);
+    expect(row).toHaveTextContent("Always #1 for everyone · each viewer sees their own");
+    expect(screen.getByText("Applies to: Vela, Silo, Jellyfin, Emby, Plex")).toBeVisible();
+    const request = calls(fake, "POST", `${endpoint}/preview`).at(-1)?.body as PreviewBody;
+    expect(request.page).toBeUndefined();
+    expect(calls(fake, "PUT", "/pages")).toHaveLength(0);
+    expect(peekDraft(key)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Change the order" }));
+    expect(row).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it("shares a page with Collections without passing along a preview-only viewer", async () => {
+    await home();
+    fireEvent.click(screen.getByRole("button", { name: "Whose screen" }));
+    fireEvent.click(await screen.findByRole("option", { name: /The Kids/ }, WAIT));
+    await waitFor(() => expect(recommendationContext()).toEqual({ page: "home", viewer: null }));
+    fireEvent.click(screen.getByRole("button", { name: "Page settings" }));
+    const prompt = await screen.findByRole("group", { name: "Who should see this change?" }, WAIT);
+    fireEvent.click(within(prompt).getByRole("button", { name: "Just for The Kids" }));
+    await waitFor(() => expect(recommendationContext()).toEqual({ page: "home", viewer: 3 }));
+  });
+
   it("keeps the TV progress pins when a new collection is set to Ether places it", async () => {
     const key = "library:2/recommended";
     renderApp(`/recommendations?page=${encodeURIComponent(key)}`);
@@ -172,7 +203,9 @@ describe("Recommendations designer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add a row" }));
     const picker = within(await screen.findByRole("dialog", {}, WAIT));
     fireEvent.click(await picker.findByRole("button", { name: "Edge of Your Seat" }, WAIT));
+    expect(picker.getByRole("spinbutton", { name: "Position" })).toHaveValue("1");
     fireEvent.click(picker.getByRole("radio", { name: "Ether places it" }));
+    expect(peekDraft(key)).toBeNull();
     fireEvent.click(picker.getByRole("button", { name: /^Add to TV Shows/ }));
     const draft = await waitFor(() => {
       const page = peekDraft(key);

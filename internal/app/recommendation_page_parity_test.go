@@ -15,11 +15,15 @@ import (
 
 func TestLibraryPreviewMatchesVelaRowSnapshot(t *testing.T) {
 	for _, media := range []core.MediaType{core.TypeMovie, core.TypeShow} {
-		t.Run(string(media), func(t *testing.T) { checkLibraryPreviewMatchesVela(t, media) })
+		t.Run(string(media), func(t *testing.T) { checkLibraryPreviewMatchesVela(t, media, false) })
 	}
 }
 
-func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType) {
+func TestUnsavedTVLibraryPreviewMatchesVela(t *testing.T) {
+	checkLibraryPreviewMatchesVela(t, core.TypeShow, true)
+}
+
+func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType, useDefault bool) {
 	a := setupTestApp(t, true)
 	ctx := t.Context()
 	if err := a.users.SetOwner(ctx, plextv.Account{ID: 42, Username: "owner"}, "owner-token"); err != nil {
@@ -45,7 +49,9 @@ func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType) {
 			title := core.Title{Key: core.EpisodeKey(30, 1, i), Type: core.TypeEpisode, Title: "In progress"}
 			episodes = append(episodes, frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: &title})
 		}
-		source.home = []frontend.Row{{ID: "home.continue", Kind: "continue-watching", Title: "Continue Watching", Purpose: frontend.RowContinue, Entries: episodes}}
+		if !useDefault {
+			source.home = []frontend.Row{{ID: "home.continue", Kind: "continue-watching", Title: "Continue Watching", Purpose: frontend.RowContinue, Entries: episodes}}
+		}
 		upNext := []frontend.RowEntry{}
 		for i := 1; i <= 3; i++ {
 			title := core.Title{Key: core.EpisodeKey(31, 1, i), Type: core.TypeEpisode, Title: "Next up"}
@@ -102,7 +108,14 @@ func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType) {
 		page.Rows[1].Source.Kind = "up-next"
 		page.Rows = append(page.Rows, core.Row{ID: "rcccccccc", Source: core.RowSource{Kind: "trending"}, Placement: core.RowPlacement{Mode: core.PlacementAuto}})
 	}
-	if _, err := a.personalize.SavePage(ctx, page); err != nil {
+	var defaultRows []core.Row
+	if useDefault {
+		doc, err := a.personalize.PageDocument(ctx, key)
+		if err != nil || doc.Saved || len(doc.Page.Rows) != 20 {
+			t.Fatalf("expected the unsaved 20-row TV template: %+v, %v", doc, err)
+		}
+		defaultRows = doc.Page.Rows
+	} else if _, err := a.personalize.SavePage(ctx, page); err != nil {
 		t.Fatal(err)
 	}
 	exp := a.frontends.velaExperience
@@ -118,7 +131,7 @@ func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if media == core.TypeShow {
+	if media == core.TypeShow && !useDefault {
 		ghost := slices.IndexFunc(preview.Rows, func(r core.HomeRow) bool { return r.RowID == page.Rows[0].ID })
 		if ghost == -1 || !preview.Rows[ghost].Ghost || preview.Rows[ghost].EmptyReason != "home-overlap" || preview.Rows[ghost].EmptyCount != 5 {
 			t.Fatalf("expected Home overlap for all five Continue Watching titles: %+v", preview.Rows)
@@ -134,8 +147,26 @@ func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType) {
 		}
 	}
 	shown := slices.DeleteFunc(preview.Rows, func(row core.HomeRow) bool { return row.Ghost || row.PageFull })
-	if len(rows) != 2 || len(shown) != len(rows) {
-		t.Fatalf("visible preview rows = %d, Vela rows = %d, expected both fixture rows", len(shown), len(rows))
+	if useDefault {
+		if len(rows) < 2 || rows[0].Purpose != frontend.RowContinue || len(rows[0].Entries) != 5 {
+			t.Fatalf("expected Continue Watching with five titles and additional rows on the default TV page: %+v", rows)
+		}
+		for _, row := range shown {
+			if !slices.ContainsFunc(defaultRows, func(base core.Row) bool { return base.ID == row.RowID }) {
+				t.Errorf("visible row %s (%s) is missing from the default TV editor", row.HubID, row.RowID)
+			}
+		}
+	} else if len(rows) != 2 {
+		t.Fatalf("Vela rows = %d, expected both fixture rows", len(rows))
+	}
+	if len(shown) != len(rows) {
+		for _, row := range shown {
+			t.Logf("Visible preview: %s (%s) with %d titles", row.HubID, row.RowID, len(row.Items))
+		}
+		for _, row := range rows {
+			t.Logf("Vela: %s (%s) with %d titles", row.ID, row.Layout.Present.RowID, len(row.Entries))
+		}
+		t.Fatalf("visible preview rows = %d, Vela rows = %d", len(shown), len(rows))
 	}
 	for i, row := range rows {
 		want := make([]core.RatingKey, 0, len(row.Entries))

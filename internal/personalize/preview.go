@@ -170,7 +170,10 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 			}
 			r.DisplayName = firstNonEmptyString(name, e.sourceTitle(kind))
 			if !r.Hidden {
-				label := firstNonEmptyString(variants[r.HubID], r.Title)
+				label := r.Title
+				if r.Source != core.RowSourcePrecomposed {
+					label = firstNonEmptyString(variants[r.HubID], label)
+				}
 				if label != r.DisplayName {
 					r.VariantLabel = label
 				}

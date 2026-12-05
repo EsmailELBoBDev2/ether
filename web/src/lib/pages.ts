@@ -43,6 +43,7 @@ export interface RowLook {
   numbered?: boolean | null;
   trailer?: boolean | null;
   keepWhole?: boolean;
+  bannerSource?: "visible-rows" | "first-row";
 }
 export interface DateRange {
   from: string;

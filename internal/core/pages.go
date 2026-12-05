@@ -192,6 +192,8 @@ type RowLook struct {
 	Trailer  *bool `json:"trailer,omitempty"`
 	// KeepWhole keeps titles other rows on the page already show.
 	KeepWhole bool `json:"keepWhole,omitempty"`
+	// BannerSource applies to the featured banner. Empty follows the default.
+	BannerSource string `json:"bannerSource,omitempty"`
 }
 
 // ValidRowStyle reports whether s is a row style an owner may choose.
@@ -386,6 +388,11 @@ func (t *PageTuning) validate() error {
 }
 
 func (l RowLook) validate() error {
+	switch l.BannerSource {
+	case "", BannerVisibleRows, BannerFirstRow:
+	default:
+		return fmt.Errorf("look: bannerSource must be visible-rows or first-row")
+	}
 	if !ValidRowStyle(l.Style) {
 		return fmt.Errorf("look: style must be standard, hero, wide, tiles or tracks")
 	}
@@ -584,6 +591,11 @@ func (p *RowPage) NormalizePins() {
 }
 
 const RowSourceFeaturedBanner = "featured-banner"
+
+const (
+	BannerVisibleRows = "visible-rows"
+	BannerFirstRow    = "first-row"
+)
 
 func bannerPlacement(place RowPlacement) RowPlacement {
 	if place.Mode == PlacementPinned {

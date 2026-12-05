@@ -528,7 +528,9 @@ function PageRowView({
               ? t("The first big poster is from {row}, chosen for each viewer.", {
                   row: t(row.bannerSource),
                 })
-              : t("Vela picks featured titles from the rows this viewer can see.")}
+              : row.look?.bannerSource === "first-row"
+                ? t("The first row on this page")
+                : t("Vela picks featured titles from the rows this viewer can see.")}
           </span>
         ) : mode === "pinned" ? (
           <>
@@ -2898,13 +2900,7 @@ function PageEditor({
           item={item}
           title={title}
           rotatingDetail={
-            rotatingSources.has(row.kind)
-              ? row.variantLabel && row.variantLabel !== title
-                ? row.variantLabel
-                : title !== row.title
-                  ? row.title
-                  : undefined
-              : undefined
+            rotatingSources.has(row.kind) && row.displayName !== title ? row.displayName : undefined
           }
           rotating={rotatingSources.has(row.kind)}
           position={item.position}
@@ -3580,9 +3576,10 @@ function PageEditor({
             if (!rebased) throw new Error(t("Someone else saved this page"));
             const previouslyFixed =
               variantFor(rebased, viewer)?.onlyFixed ?? rebased.onlyFixed ?? false;
+            const configured = withChildBannerDefault(rebased, viewer);
             const next =
-              commitViewerDraft || onlyFixed !== previouslyFixed
-                ? await api.putPage(withOnlyFixed(rebased, viewer, onlyFixed), viewer)
+              commitViewerDraft || onlyFixed !== previouslyFixed || configured !== rebased
+                ? await api.putPage(withOnlyFixed(configured, viewer, onlyFixed), viewer)
                 : latest;
             if (commitViewerDraft || !current || !hasPageChanges(saved, current)) {
               clearSubmittedDrafts(saved.key, next.page.revision);
@@ -3591,7 +3588,7 @@ function PageEditor({
               // A Home setup saves this viewer's rows. Keep edits for anyone else in the editor.
               const remaining = rebasePage(
                 saved,
-                withOnlyFixed(current, viewer, onlyFixed),
+                withOnlyFixed(withChildBannerDefault(current, viewer), viewer, onlyFixed),
                 next.page,
               );
               if (remaining) storeDraft(remaining, next.page.key, next.page.revision);
@@ -3829,8 +3826,8 @@ const rotatingSources = new Set([
 ]);
 
 function previewRowName(row: PreviewRow, sourceTitle?: string): string {
-  if (row.kind === "because-you-watched") return row.title;
-  if (rotatingSources.has(row.kind)) return row.displayName || sourceTitle || row.title;
+  if (row.ghost && rotatingSources.has(row.kind))
+    return row.displayName || sourceTitle || row.title;
   return row.title;
 }
 
@@ -3889,6 +3886,22 @@ function collectionPosition(
         .map((entry) => entry.position ?? 0),
     ) + 1,
   );
+}
+
+function withChildBannerDefault(page: RowPage, viewer: number): RowPage {
+  if (page.key !== "home") return page;
+  let next = page;
+  for (const row of page.rows) {
+    if (row.source.kind !== FEATURED_BANNER) continue;
+    const override = variantFor(page, viewer)?.rows.find((entry) => entry.row === row.id);
+    if (override?.look?.bannerSource) continue;
+    const effective = effectiveRow(page, row, viewer);
+    if (!editorAudienceAllows(effective, viewer)) continue;
+    next = setOverride(next, viewer, row.id, {
+      look: { ...effective.look, bannerSource: "first-row" },
+    });
+  }
+  return next;
 }
 
 function withOnlyFixed(page: RowPage, viewer: number, value: boolean): RowPage {

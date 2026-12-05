@@ -282,25 +282,6 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 	assembled = slices.DeleteFunc(slices.Clone(assembled), func(row frontend.Row) bool {
 		return !vela.RowOffered(settings, row.Kind, row.Purpose)
 	})
-	if key == core.PageHome && a.personalize != nil {
-		id, _, filter := a.personalize.FeaturedBannerAt(ctx, viewer, hc)
-		if id != "" {
-			sit := situationFor(req)
-			sit.Device, sit.Now, sit.Daypart, sit.Weekend = hc.Device, hc.Now, hc.Daypart, hc.Weekend
-			heroes, err := svc.recommendationBanner(rowSnapshotContext(ctx, sit), req, assembled, filter)
-			if err != nil {
-				return nil, true, err
-			}
-			banner := core.HomeRow{RowID: id, Kind: core.RowSourceFeaturedBanner}
-			for i, hero := range heroes {
-				if i == 0 {
-					banner.BannerSource = hero.RowTitle
-				}
-				banner.Items = append(banner.Items, hero.Title)
-			}
-			rows = append(rows, banner)
-		}
-	}
 	for _, row := range assembled {
 		present := row.Layout.Present
 		present.Trailer = row.PreviewOnFocus
@@ -334,10 +315,39 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 		home.Hub.Items = home.Items
 		rows = append(rows, home)
 	}
+	if key == core.PageHome && a.personalize != nil {
+		id, _, filter, firstRow := a.personalize.FeaturedBannerAt(ctx, viewer, hc)
+		if id != "" {
+			sit := situationFor(req)
+			sit.Device, sit.Now, sit.Daypart, sit.Weekend = hc.Device, hc.Now, hc.Daypart, hc.Weekend
+			candidates := assembled
+			if firstRow {
+				candidates = nil
+				for i, row := range rows {
+					if !row.Hidden {
+						candidates = assembled[i : i+1]
+						break
+					}
+				}
+			}
+			heroes, err := svc.recommendationBanner(rowSnapshotContext(ctx, sit), req, candidates, filter, firstRow)
+			if err != nil {
+				return nil, true, err
+			}
+			banner := core.HomeRow{RowID: id, Kind: core.RowSourceFeaturedBanner}
+			for i, hero := range heroes {
+				if i == 0 {
+					banner.BannerSource = hero.RowTitle
+				}
+				banner.Items = append(banner.Items, hero.Title)
+			}
+			rows = append([]core.HomeRow{banner}, rows...)
+		}
+	}
 	return rows, true, nil
 }
 
-func (s *surfaceExperience) recommendationBanner(ctx context.Context, req frontend.RowRequest, rows []frontend.Row, filter func([]core.RatingKey) []core.RatingKey) ([]vela.PreviewHero, error) {
+func (s *surfaceExperience) recommendationBanner(ctx context.Context, req frontend.RowRequest, rows []frontend.Row, filter func([]core.RatingKey) []core.RatingKey, firstRow bool) ([]vela.PreviewHero, error) {
 	if s.artwork == nil {
 		return nil, nil
 	}
@@ -367,7 +377,7 @@ func (s *surfaceExperience) recommendationBanner(ctx context.Context, req fronte
 		return vela.PreviewHeroTitles(rows, states, images, filter), nil
 	}
 	heroes, err := pick(rows)
-	if err != nil || len(heroes) == 6 {
+	if err != nil || firstRow || len(heroes) == 6 {
 		return heroes, err
 	}
 	req.HomeFallbackOnly, req.Limit = true, 6-len(heroes)

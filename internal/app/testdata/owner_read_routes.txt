@@ -130,6 +130,7 @@ admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/catalog-rules |
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/plex-watch | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/taste | read
 admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/trakt/unmatched | read
+admin/viewers_api.go personalizationRoutes GET /api/viewers/{id}/recommendation-languages | read
 admin/viewers_api.go personalizationRoutes POST /api/viewers/{id}/trakt | action
 admin/viewers_api.go personalizationRoutes POST /api/viewers/{id}/trakt/check | action
 admin/viewers_api.go personalizationRoutes POST /api/viewers/{id}/trakt/device | action

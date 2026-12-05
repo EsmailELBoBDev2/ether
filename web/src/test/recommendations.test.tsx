@@ -199,6 +199,25 @@ describe("Recommendations designer", () => {
     await waitFor(() => expect(recommendationContext()).toEqual({ page: "home", viewer: 3 }));
   });
 
+  it("offers to replace an existing source without adding another row", async () => {
+    const key = "library:1/recommended";
+    renderApp(`/recommendations?page=${encodeURIComponent(key)}`);
+    const trending = await screen.findByRole("region", { name: /^#\d+: Trending$/ }, WAIT);
+    fireEvent.click(within(trending).getByRole("button", { name: "Edit Trending" }));
+    const drawer = within(await screen.findByRole("dialog", {}, WAIT));
+    fireEvent.click(drawer.getByRole("button", { name: /^Change$/ }));
+    expect(screen.getByRole("dialog", { name: "Change what this row shows" })).toBeInTheDocument();
+    fireEvent.click(await drawer.findByRole("button", { name: "Edge of Your Seat" }, WAIT));
+    expect(drawer.queryByText(/Adds one row/)).toBeNull();
+    fireEvent.click(drawer.getByRole("button", { name: "Replace" }));
+    expect(
+      await screen.findByRole("region", { name: /^#\d+: Edge of Your Seat$/ }, WAIT),
+    ).toBeVisible();
+    const rows = peekDraft(key)?.rows;
+    expect(rows?.filter((row) => row.source.kind === "collection")).toHaveLength(1);
+    expect(rows?.find((row) => row.source.kind === "trending")).toBeUndefined();
+  });
+
   it("keeps the TV progress pins when a new collection is set to Ether places it", async () => {
     const key = "library:2/recommended";
     renderApp(`/recommendations?page=${encodeURIComponent(key)}`);

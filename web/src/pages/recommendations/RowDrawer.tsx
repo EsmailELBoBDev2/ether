@@ -78,6 +78,7 @@ export type DrawerState =
       kind: "add";
       at: number;
       picking: boolean;
+      replacing?: boolean;
       beforeIndex?: number;
       tab?: "settings" | "content";
       preset?: { source: string; params: Record<string, string> };
@@ -2289,6 +2290,7 @@ export function RowDrawer({
   const adding = state?.kind === "add" && isNew;
   const location = useLocation();
   const picking = adding && (state.picking || !row);
+  const replacing = adding && state.replacing;
   const viewerOnly = Boolean(ctx.editingFor) && !isNew;
   const experience: Experience =
     ctx.library?.experience ??
@@ -2341,19 +2343,22 @@ export function RowDrawer({
   const missing = builtIn
     ? []
     : (source?.params ?? []).filter((p) => p.required && !row?.source.params?.[p.key]);
-  const title = adding
-    ? source && !picking
-      ? pinnedAt
-        ? t("New row at #{at} · {source}", { at: pinnedAt, source: sourceTitle })
-        : t("New row · {source}", { source: sourceTitle })
-      : t("New row at #{at}", { at: state.at })
-    : row?.name
-      ? fillLibrary(row.name, libraryNames[0] ?? "")
-      : sourceTitle;
-  /** The add button names its effect. */
-  const addLabel = movingExisting
-    ? t("Move the existing row here")
-    : t("Add to {page}", { page: ctx.pageName });
+  const title = replacing
+    ? t("Change what this row shows")
+    : adding
+      ? source && !picking
+        ? pinnedAt
+          ? t("New row at #{at} · {source}", { at: pinnedAt, source: sourceTitle })
+          : t("New row · {source}", { source: sourceTitle })
+        : t("New row at #{at}", { at: state.at })
+      : row?.name
+        ? fillLibrary(row.name, libraryNames[0] ?? "")
+        : sourceTitle;
+  const addLabel = replacing
+    ? t("Replace")
+    : movingExisting
+      ? t("Move the existing row here")
+      : t("Add to {page}", { page: ctx.pageName });
   const needsCollection = row != null && !hasCollectionCardSelection(row);
   const incompleteAudience = audienceNeedsViewer(row?.placement);
   const addNote = incompleteAudience
@@ -2362,7 +2367,7 @@ export function RowDrawer({
       ? t("Add a collection")
       : missing.length
         ? t("Choose {param} first", { param: missing[0]!.label.toLowerCase() })
-        : isBanner || row?.placement.mode === "pinned"
+        : replacing || isBanner || row?.placement.mode === "pinned"
           ? undefined
           : t("Adds one row; Ether decides whether and where");
   const facetLibrary =
@@ -2406,17 +2411,19 @@ export function RowDrawer({
       onClose={onClose}
       title={title}
       description={
-        adding
-          ? pinnedAt
-            ? t("It goes into the draft at this position and shows in the page as you set it up.")
-            : t("It goes into the draft and shows in the page as you set it up.")
-          : viewerOnly
-            ? t("Changes here are just for {viewer}: only the look and placement change.", {
-                viewer: viewerName(ctx.editingFor!),
-              })
-            : t(
-                "Edits go straight into the draft and show in the page. Save the page when you're done.",
-              )
+        replacing
+          ? t("Replace this row in the draft, then save the page.")
+          : adding
+            ? pinnedAt
+              ? t("It goes into the draft at this position and shows in the page as you set it up.")
+              : t("It goes into the draft and shows in the page as you set it up.")
+            : viewerOnly
+              ? t("Changes here are just for {viewer}: only the look and placement change.", {
+                  viewer: viewerName(ctx.editingFor!),
+                })
+              : t(
+                  "Edits go straight into the draft and show in the page. Save the page when you're done.",
+                )
       }
       size="md"
       footer={
@@ -2425,11 +2432,13 @@ export function RowDrawer({
             <span className="text-sm text-fg-muted">
               {row && source
                 ? (addNote ??
-                  (fanOut.length > 1
-                    ? addSummary
-                    : isBanner
-                      ? sourceTitle
-                      : t("Adds one row at #{at}", { at: pinnedAt ?? state.at })))
+                  (replacing
+                    ? sourceTitle
+                    : fanOut.length > 1
+                      ? addSummary
+                      : isBanner
+                        ? sourceTitle
+                        : t("Adds one row at #{at}", { at: pinnedAt ?? state.at })))
                 : addSummary}
             </span>
             <div className="flex flex-wrap gap-2">

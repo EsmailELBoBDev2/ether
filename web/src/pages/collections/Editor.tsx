@@ -608,6 +608,7 @@ export default function CollectionEditor() {
   const discardLocal = () => {
     if (!baseline) return;
     clearDraft(dKey);
+    setProblems([]);
     setRestored(null);
     setSavedLocallyAt(null);
     setUserEdited(false);

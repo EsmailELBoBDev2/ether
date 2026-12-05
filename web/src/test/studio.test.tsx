@@ -520,6 +520,22 @@ describe("Collection Studio gallery", () => {
     }
   });
 
+  it("clears the validation warning when an empty hand-picked draft is discarded", async () => {
+    renderApp("/collections/new?draft=test-discard-handpick");
+    fireEvent.change(await screen.findByLabelText("Collection name", {}, WAIT), {
+      target: { value: "Empty picks" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Build with rules" }));
+    fireEvent.click(screen.getByRole("button", { name: /Add source/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Hand-picked/ }, WAIT));
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+    expect(await screen.findByText("Before you save", {}, WAIT)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Collection actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Discard unsaved changes" }, WAIT));
+    expect(screen.queryByText("Before you save")).toBeNull();
+    expect(screen.getByLabelText("Collection name")).toHaveValue("");
+  });
+
   it("replaces Whole catalogue with hand-picked titles, removes the 50-item cap, and describes hand-picked collections accurately", async () => {
     const { fake } = renderApp("/collections/new?draft=test-handpick-2");
     await screen.findByLabelText("Collection name", {}, WAIT);

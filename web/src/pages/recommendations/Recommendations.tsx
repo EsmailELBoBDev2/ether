@@ -1439,7 +1439,7 @@ function PageEditor({
     const at = (display.find((d) => d.row.rowId === row.id)?.position ?? draft.rows.length) || 1;
     const beforeId = draft.rows[draft.rows.findIndex((r) => r.id === row.id) + 1]?.id ?? null;
     setPending({ row, beforeId, at });
-    setDrawer({ kind: "add", at, picking: true });
+    setDrawer({ kind: "add", at, picking: true, replacing: true });
   };
   const closeDrawer = () => {
     setPending(null);

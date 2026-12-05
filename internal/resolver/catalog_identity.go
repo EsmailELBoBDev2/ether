@@ -12,10 +12,10 @@ import (
 	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/vault"
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 // AnimeReleaseStyleIdentityReason is recorded when anime-specific release

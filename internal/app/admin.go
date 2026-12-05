@@ -966,7 +966,6 @@ func pluginItemArtwork(piv experience.PluginItemView) (poster, backdrop string) 
 	return poster, backdrop
 }
 
-
 func toAdminTestReport(rep newznab.TestReport) admin.IndexerTestReport {
 	return admin.IndexerTestReport{
 		Profile:     rep.Profile,

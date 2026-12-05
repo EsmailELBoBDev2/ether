@@ -231,8 +231,8 @@ type Deps struct {
 	Sessions Sessions
 
 	// Provider/integration testers used by the wizard and settings pages.
-	TestProviderSpeed func(context.Context, string, string) speedtest.Result
-	TestUsenet        func(ctx context.Context, p config.UsenetProvider) error
+	TestProviderSpeed   func(context.Context, string, string) speedtest.Result
+	TestUsenet          func(ctx context.Context, p config.UsenetProvider) error
 	TestIndexer         func(ctx context.Context, ix config.Indexer) error
 	TestIndexerDetailed func(ctx context.Context, ix config.Indexer) (IndexerTestReport, error)
 	// TestIndexerIdentity runs a single caps request through the resolved

@@ -2301,6 +2301,8 @@ export function RowDrawer({
     const back = new URLSearchParams(location.search);
     back.delete("add");
     back.set("page", ctx.pageKey);
+    if (ctx.editingFor) back.set("editing", String(ctx.editingFor.id));
+    else back.delete("editing");
     back.set("row", row.id);
     return editCollectionHref(collectionId, `/recommendations?${back}`);
   })();

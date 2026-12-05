@@ -5,7 +5,6 @@
 // One drawer adds and edits rows. Every edit goes into one page draft, kept
 // in local storage until Save or Discard.
 import {
-  Badge,
   Button,
   EmptyState,
   Input,
@@ -20,26 +19,22 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import {
   AlertTriangle,
-  CalendarClock,
+  ArrowDown,
+  ArrowUp,
+  Ellipsis,
   ChevronDown,
   ChevronRight,
   Eye,
-  EyeOff,
   X,
   GripVertical,
   Library,
-  Pin,
   Plus,
   RotateCcw,
   Save,
   Settings2,
   ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
-  Trash2,
   Undo2,
-  User,
-  Users,
 } from "lucide-react";
 import {
   useCallback,
@@ -51,6 +46,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Artwork } from "../../components/Artwork";
 import { RatingLimitRow } from "../../components/UserLimits";
 import {
   equalValue,
@@ -88,13 +84,11 @@ import {
   pinRowsInListOrder,
   newRowId,
   loadDraft,
-  moveRow,
   hasCollectionCardSelection,
   peekDraft,
   removeRow,
   replaceRow,
   rowForSource,
-  scheduleSummary,
   setOverride,
   storeDraft,
   toLocalInput,
@@ -117,11 +111,10 @@ import {
 } from "../../lib/recommendations";
 import { RowDrawer, type DrawerState } from "./RowDrawer";
 import {
-  KindChip,
-  PlacementChip,
+  RatingBadge,
+  RowBody,
   previewCountReason,
   previewHiddenReason,
-  RowBody,
   VelaOnlyChip,
 } from "./RowVisuals";
 import { ChildSetup } from "./ChildSetup";
@@ -218,7 +211,7 @@ function InsertGap({
   );
   return (
     <div
-      className="group/gap flex h-10 items-center gap-2 px-2"
+      className="group/gap flex h-7 items-center gap-2 px-2"
       data-drop-index={dropIndex}
       onDragOver={(e) => {
         if (!onDrop) return;
@@ -270,395 +263,396 @@ interface DisplayRow {
 function PageRowView({
   item,
   title,
-  emptySurface,
+  position,
+  pickedFor,
+  justFor,
+  previewLabels,
   onSkippedSetting,
-  previewNames,
   pageRow,
-
-  showRating,
-  compact,
+  unavailable,
   emptyHint,
-  collection,
   selected,
   fresh,
-  justViewer,
-  sourceTitle,
-  pluginName,
-  libraryName,
-  viewers,
+  showRating,
   onEdit,
-  onPreviewAs,
-  onPreviewAt,
   onPin,
   onHide,
+  onRemove,
   hideFor,
   onReset,
+  onPreviewAs,
+  onPreviewAt,
+  onMove,
+  canMoveUp,
+  canMoveDown,
   onDragStart,
   onDragEnd,
   onDropBefore,
   onTouchDrag,
   dropTarget,
-  continued,
+  showWhy,
+  menuOpen,
+  onMenuChange,
 }: {
   item: DisplayRow;
   title: string;
-  emptySurface: boolean;
-  previewNames: ReadonlyMap<string, string>;
+  position?: number;
+  pickedFor?: string;
+  justFor?: string;
+  previewLabels: ReadonlyMap<string, string>;
   onSkippedSetting: (reason: NonNullable<PreviewRow["skippedTitles"]>[number]["reason"]) => void;
-  pageRow: PageRow | undefined;
-
-  showRating: boolean;
-  compact: boolean;
+  pageRow?: PageRow;
+  unavailable: boolean;
   emptyHint?: string;
-  collection: boolean;
   selected: boolean;
   fresh: boolean;
-  justViewer: string | null;
-  sourceTitle: string;
-  pluginName?: string;
-  libraryName?: string;
-  viewers: Viewer[];
+  showRating: boolean;
+  hideFor?: string;
   onEdit: () => void;
-  onPreviewAs: (viewer: number) => void;
-  onPreviewAt: (at: string) => void;
   onPin: () => void;
   onHide: () => void;
-  /** Editing for one viewer: the row is hidden just for them, not removed. */
-  hideFor?: string;
-  onReset: () => void;
+  onRemove: () => void;
+  onReset?: () => void;
+  onPreviewAs?: () => void;
+  onPreviewAt?: () => void;
+  onMove: (direction: -1 | 1) => void;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
   onDragStart: () => void;
   onDragEnd: () => void;
   onDropBefore: () => void;
-  /** Touch screens have no HTML drag: the handle drags with the finger. */
-  onTouchDrag: (e: ReactPointerEvent) => void;
-  /** A finger dragging a row is over this one. */
+  onTouchDrag: (event: ReactPointerEvent) => void;
   dropTarget: boolean;
-  /** The next library of a one-row-per-library row: its pin is the block's. */
-  continued?: boolean;
+  showWhy: boolean;
+  menuOpen: boolean;
+  onMenuChange: (open: boolean) => void;
 }) {
-  const r = item.row;
+  const { row } = item;
   const [over, setOver] = useState(false);
-  const mode = pageRow?.placement.mode ?? r.mode ?? "auto";
-  const audience = pageRow?.placement.audience;
-  const names = (ids: number[] | undefined) =>
-    (ids ?? [])
-      .map((id) => viewers.find((v) => v.id === id))
-      .filter(Boolean)
-      .map((v) => viewerName(v!))
-      .join(", ");
-  const audienceText =
-    audience?.mode === "only"
-      ? t("Only {viewers}", { viewers: names(audience.viewers) })
-      : audience?.mode === "except"
-        ? t("Everyone except {viewers}", { viewers: names(audience.viewers) })
-        : "";
-  const when = pageRow ? scheduleSummary(pageRow.placement.when, pageRow.placement.devices) : "";
-  const isBanner = r.kind === FEATURED_BANNER;
-  const draggable = Boolean(pageRow && !isBanner);
-  const fixedPosition =
-    mode === "pinned" ? (pageRow?.placement.position ?? item.position) : undefined;
-  const editButton = (
-    <Button
-      variant="ghost"
-      size="sm"
-      className="h-7 gap-1 px-2 text-xs"
-      onClick={onEdit}
-      aria-label={t("Edit {row}", { row: title })}
-    >
-      <SlidersHorizontal size={13} /> {t("Edit")}
-    </Button>
-  );
-  const hintViewer = viewers.find((v) => v.id === r.previewAs);
-  const hiddenAt = r.previewAt;
+  const banner = row.kind === FEATURED_BANNER;
+  const mode = row.mode ?? pageRow?.placement.mode ?? "auto";
+  const draggable = Boolean(pageRow && !banner);
+  const pinLabel =
+    pageRow?.placement.mode === "pinned" ? t("Picked for each viewer") : t("Same for everyone");
+  const hideLabel =
+    mode === "hide" ? t("Show again") : t("Hide for {viewer}", { viewer: hideFor ?? "" });
+  const posters = (row.items ?? []).slice(0, banner ? 1 : 10);
   return (
     <section
-      aria-label={fixedPosition ? t("#{n}: {title}", { n: fixedPosition, title }) : title}
+      aria-label={position ? t("#{n}: {title}", { n: position, title }) : title}
       draggable={draggable}
-      data-drop-index={isBanner ? undefined : item.index}
-      onDragStart={(e) => {
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", r.hubId);
+      onClick={(event) => {
+        if (
+          pageRow &&
+          !(event.target as Element).closest("button, a, summary, details, [data-ui-overlay]")
+        )
+          onEdit();
+      }}
+      data-drop-index={banner ? undefined : item.index}
+      onDragStart={(event) => {
+        if (!draggable) return;
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", row.hubId);
         onDragStart();
       }}
       onDragEnd={onDragEnd}
-      onDragOver={(e) => {
-        if (isBanner) return;
-        e.preventDefault();
+      onDragOver={(event) => {
+        if (banner) return;
+        event.preventDefault();
         setOver(true);
       }}
       onDragLeave={() => setOver(false)}
-      onDrop={(e) => {
-        if (isBanner) return;
-        e.preventDefault();
+      onDrop={(event) => {
+        if (banner) return;
+        event.preventDefault();
         setOver(false);
         onDropBefore();
       }}
       className={cn(
-        "group/row rounded-xl px-2 py-3 transition-colors hover:bg-surface/60",
-        selected && "bg-surface/70 ring-2 ring-primary/70",
-        fresh && "border border-dashed border-primary/70 bg-primary-subtle/20",
-        (r.ghost || r.pageFull) && !emptyHint && "opacity-55",
-        (over || dropTarget) && "border-t-2 border-primary",
+        "relative rounded-xl border border-border bg-surface px-3 py-3 sm:px-4",
+        selected && "ring-2 ring-primary",
+        fresh && "border-dashed border-primary/70",
+        (over || dropTarget) && "ring-2 ring-primary",
+        unavailable && "bg-surface/40",
       )}
     >
-      {/* The whole header opens the row's drawer; its own buttons keep their job. */}
-      <div
-        className="mb-1.5 flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1"
-        onClick={(e) => {
-          if (!(e.target as HTMLElement).closest("button, a, input")) onEdit();
-        }}
-      >
+      <div className="flex flex-wrap items-center gap-2">
         {draggable ? (
           <span
-            className="-m-1.5 cursor-grab touch-none p-1.5 text-fg-subtle"
+            className="cursor-grab touch-none p-1 text-fg-subtle"
             onPointerDown={onTouchDrag}
             title={t("Drag to move")}
             aria-hidden
           >
-            <GripVertical size={14} />
+            <GripVertical size={16} />
           </span>
-        ) : (
-          <span className="w-3.5" />
-        )}
-        {fixedPosition ? (
-          <span
-            className={cn(
-              "grid size-6 place-items-center rounded-md text-xs font-semibold tabular-nums",
-              mode === "pinned" ? "bg-success-subtle text-success" : "bg-bg-subtle text-fg-muted",
-            )}
-          >
-            {fixedPosition}
+        ) : null}
+        {position ? (
+          <span className="rounded bg-bg-subtle px-1.5 py-0.5 text-xs font-semibold tabular-nums text-fg-muted">
+            #{position}
           </span>
+        ) : null}
+        {banner ? (
+          <span className="text-xs font-medium text-primary">{t("Top banner")}</span>
         ) : null}
         <button
           type="button"
+          disabled={!pageRow}
           onClick={onEdit}
-          title={t("Edit this row")}
-          className="text-left text-base font-semibold text-fg hover:underline"
+          aria-label={t("Edit {row}", { row: title })}
+          className="text-left text-sm font-semibold text-fg enabled:hover:underline sm:text-base"
         >
           {title}
         </button>
-        {isBanner ? <Badge variant="outline">{t("Top banner")}</Badge> : null}
-        {fresh ? <Badge variant="info">{t("New · in the draft")}</Badge> : null}
-        {emptySurface ? <Badge variant="outline">{t("Hidden when empty")}</Badge> : null}
-        {r.ghost && !emptyHint && !emptySurface ? (
-          <Badge variant="outline" className="gap-1 font-normal">
-            {r.emptyReason === "not-now" ? <CalendarClock size={11} /> : null}
-            {r.emptyReason === "not-now" ? t("Not right now") : t("Not in this preview")}
-          </Badge>
-        ) : null}
-        {continued || isBanner ? null : (
-          <PlacementChip mode={mode} position={pageRow?.placement.position} />
-        )}
-        <KindChip collection={collection} />
-        {r.present.surface ? <VelaOnlyChip /> : null}
-        {audienceText ? (
-          <Badge variant="outline" className="gap-1 font-normal">
-            <Users size={11} /> {audienceText}
-          </Badge>
-        ) : null}
-        {when ? (
-          <Badge variant="outline" className="gap-1 font-normal">
-            <CalendarClock size={11} /> {when}
-          </Badge>
-        ) : null}
-        {justViewer ? (
-          <Badge variant="info" className="gap-1">
-            <User size={11} /> {t("Just {viewer}", { viewer: justViewer })}
-            <button
-              type="button"
-              className="ml-1 underline"
-              onClick={onReset}
-              aria-label={t("Reset {row} to Everyone", { row: title })}
-            >
-              {t("Reset to Everyone")}
-            </button>
-          </Badge>
-        ) : null}
-        <div className="ml-auto flex gap-0.5">
-          {!pageRow || isBanner || mode === "hide" ? null : (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 gap-1 px-2 text-xs"
-              onClick={onPin}
-              aria-label={
-                mode === "pinned"
-                  ? t("Unpin {row}", { row: title })
-                  : t("Pin {row} here", { row: title })
+        <div className="ml-auto flex items-center gap-0.5">
+          {draggable && !unavailable ? (
+            <>
+              <Button
+                data-row-move=""
+                variant="ghost"
+                size="sm"
+                className="size-8 px-0"
+                disabled={!canMoveUp}
+                aria-label={t("Move up")}
+                title={t("Move up")}
+                onClick={() => onMove(-1)}
+              >
+                <ArrowUp size={15} />
+              </Button>
+              <Button
+                data-row-move=""
+                variant="ghost"
+                size="sm"
+                className="size-8 px-0"
+                disabled={!canMoveDown}
+                aria-label={t("Move down")}
+                title={t("Move down")}
+                onClick={() => onMove(1)}
+              >
+                <ArrowDown size={15} />
+              </Button>
+            </>
+          ) : null}
+          {pageRow ? (
+            <Popover
+              open={menuOpen}
+              onOpenChange={onMenuChange}
+              align="end"
+              className="min-w-48 p-1.5"
+              trigger={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="size-8 px-0"
+                  aria-label={t("Actions for {row}", { row: title })}
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  onClick={() => onMenuChange(!menuOpen)}
+                >
+                  <Ellipsis size={19} />
+                </Button>
               }
             >
-              <Pin size={13} /> {mode === "pinned" ? t("Unpin") : t("Pin here")}
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 gap-1 px-2 text-xs"
-            onClick={onHide}
-            aria-label={
-              hideFor != null && mode === "hide"
-                ? t("Show {row} again", { row: title })
-                : hideFor != null
-                  ? t("Hide {row} for {viewer}", { row: title, viewer: hideFor })
-                  : t("Remove {row}", { row: title })
-            }
-            title={
-              hideFor != null
-                ? r.kind === "genre-showcase"
-                  ? t("Hides this row whichever genre it shows.")
-                  : undefined
-                : t("Takes it off the page. Add it again with +.")
-            }
-          >
-            {hideFor != null ? (
-              <>
-                {mode === "hide" ? (
-                  <>
-                    <Eye size={13} /> {t("Show again")}
-                  </>
-                ) : (
-                  <>
-                    <EyeOff size={13} /> {t("Hide for {viewer}", { viewer: hideFor })}
-                  </>
-                )}
-              </>
-            ) : (
-              <>
-                <Trash2 size={13} /> {t("Remove")}
-              </>
-            )}
-          </Button>
-          {editButton}
+              <div
+                role="menu"
+                aria-label={t("Actions for {row}", { row: title })}
+                className="grid gap-0.5"
+              >
+                <RowAction label={t("Edit")} onClick={onEdit} close={() => onMenuChange(false)} />
+                {!banner && mode !== "hide" ? (
+                  <RowAction label={pinLabel} onClick={onPin} close={() => onMenuChange(false)} />
+                ) : null}
+                {hideFor ? (
+                  <RowAction label={hideLabel} onClick={onHide} close={() => onMenuChange(false)} />
+                ) : null}
+                {onReset ? (
+                  <RowAction
+                    label={t("Reset to Everyone")}
+                    onClick={onReset}
+                    close={() => onMenuChange(false)}
+                  />
+                ) : null}
+                <RowAction
+                  label={t("Remove")}
+                  onClick={onRemove}
+                  close={() => onMenuChange(false)}
+                  danger
+                />
+              </div>
+            </Popover>
+          ) : null}
         </div>
       </div>
-      {hideFor != null && mode !== "hide" && r.kind === "genre-showcase" ? (
-        <p className="mb-1 text-xs text-fg-muted">
-          {t("Hides this row whichever genre it shows.")}
+      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
+        {banner ? (
+          <span>{t("Featured titles at the top of Home")}</span>
+        ) : mode === "pinned" ? (
+          <span>
+            {justFor
+              ? t("Just for {viewer}", { viewer: justFor })
+              : pageRow?.placement.audience?.mode === "only" ||
+                  pageRow?.placement.audience?.mode === "except"
+                ? t("Fixed spot")
+                : t("Same for everyone")}
+          </span>
+        ) : mode === "auto" ? (
+          <span>
+            {pickedFor && !unavailable
+              ? t("Picked for {viewer}", { viewer: pickedFor })
+              : t("Picked for each viewer")}
+          </span>
+        ) : null}
+        {fresh ? <span>{t("New · in the draft")}</span> : null}
+        {row.present.surface ? <VelaOnlyChip /> : null}
+      </div>
+      {!unavailable && posters.length ? (
+        <div className={cn("mt-2 flex gap-2 overflow-x-auto pb-0.5", banner && "overflow-hidden")}>
+          {posters.map((poster) => (
+            <div
+              key={poster.key}
+              title={poster.title}
+              className={cn(
+                "relative shrink-0 overflow-hidden rounded-md bg-bg-subtle",
+                banner ? "h-28 w-full sm:h-32" : "aspect-[2/3] w-14 sm:w-[4.25rem]",
+              )}
+            >
+              <Artwork
+                src={banner ? poster.backdrop || poster.poster : poster.poster}
+                alt={poster.title}
+                title={poster.title}
+                className="size-full"
+              />
+              {banner ? (
+                <div className="absolute inset-0 flex items-end bg-gradient-to-r from-black/80 via-black/30 to-transparent p-4 text-xl font-semibold text-white sm:text-2xl">
+                  {poster.title}
+                </div>
+              ) : null}
+              {showRating ? (
+                <span className="absolute left-0.5 top-0.5">
+                  <RatingBadge rating={poster.contentRating} />
+                </span>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {unavailable || (!banner && !posters.length) ? (
+        <p className="mt-1 text-xs text-fg-muted">
+          {emptyHint ??
+            (row.pageFull ? t("May not show: the page is full") : previewHiddenReason(row)) ??
+            (row.present.surface?.surface === "sports.tonight"
+              ? t("Shows tonight’s sports in Vela")
+              : row.present.surface
+                ? t("Drawn by {plugin} in Vela", {
+                    plugin: row.present.surface.pluginName || row.present.surface.plugin,
+                  })
+                : unavailable
+                  ? t("Not in this preview")
+                  : t("No matching titles"))}
         </p>
       ) : null}
-      {r.keptRepeats ? (
-        <p className="text-xs text-fg-muted">
-          {tn(
-            r.keptRepeats,
-            "Kept {count} title also shown above so this row stays full",
-            "Kept {count} titles also shown above so this row stays full",
-          )}
-        </p>
-      ) : null}
-      {r.skippedTitles?.length ? (
-        <details className="my-2 text-xs text-fg-muted">
-          <summary className="cursor-pointer">
-            {tn(r.skippedTitles.length, "{count} title skipped", "{count} titles skipped")}
-          </summary>
-          <ul className="mt-2 list-disc space-y-1 ps-5">
-            {r.skippedTitles.map((item) => (
-              <li key={`${item.ratingKey}:${item.reason}`}>
-                <span className="font-medium text-fg">{item.title}</span> ·{" "}
-                {
-                  {
-                    earlier_row:
-                      item.earlierRowHubId && previewNames.has(item.earlierRowHubId)
-                        ? t("Already shows in {row}", {
-                            row: previewNames.get(item.earlierRowHubId)!,
-                          })
-                        : t("Already shows in an earlier row"),
-                    home_overlap: t("Already shows on Home"),
-                    watched: t("Already watched"),
-                    restriction: t("Hidden by this viewer’s limits"),
-                  }[item.reason]
-                }{" "}
-                <button
-                  type="button"
-                  className="text-primary underline"
-                  onClick={() => onSkippedSetting(item.reason)}
-                >
-                  {
+      {onPreviewAs ||
+      onPreviewAt ||
+      (showWhy && (row.why || row.reason || row.note || row.flags?.length || row.keptRepeats)) ? (
+        <details className="mt-2 text-xs text-fg-muted">
+          <summary className="cursor-pointer">{t("Row details")}</summary>
+          {showWhy && !unavailable && !posters.length ? (
+            <RowBody row={row} showRating={showRating} />
+          ) : null}
+          {row.skippedTitles?.length ? (
+            <ul className="my-2 list-disc space-y-1 ps-5">
+              {row.skippedTitles.map((item) => {
+                const earlier = item.earlierRowHubId
+                  ? previewLabels.get(item.earlierRowHubId)
+                  : undefined;
+                return (
+                  <li key={`${item.ratingKey}:${item.reason}`}>
+                    <span className="font-medium">{item.title}</span> ·{" "}
                     {
-                      earlier_row: t("Keep this row whole"),
-                      home_overlap: t("Skip titles Home already shows"),
-                      watched: t("Hide watched"),
-                      restriction: t("Content rating limit"),
-                    }[item.reason]
-                  }
-                </button>
-              </li>
-            ))}
-          </ul>
+                      {
+                        earlier_row: earlier
+                          ? t("Already shows in {row}", { row: earlier })
+                          : t("Already shows in an earlier row"),
+                        home_overlap: t("Already shows on Home"),
+                        watched: t("Already watched"),
+                        restriction: t("Hidden by this viewer’s limits"),
+                      }[item.reason]
+                    }{" "}
+                    <button
+                      type="button"
+                      className="text-primary underline"
+                      onClick={() => onSkippedSetting(item.reason)}
+                    >
+                      {
+                        {
+                          earlier_row: t("Keep this row whole"),
+                          home_overlap: t("Skip titles Home already shows"),
+                          watched: t("Hide watched"),
+                          restriction: t("Content rating limit"),
+                        }[item.reason]
+                      }
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+          {row.why === "Picked for this page" ? t("Picked for this page") : row.why || row.reason}
+          {row.note ? <p>{row.note}</p> : null}
+          {row.flags?.map((flag) => (
+            <p key={flag}>{flag}</p>
+          ))}
+          {row.keptRepeats ? (
+            <p>
+              {tn(
+                row.keptRepeats,
+                "Kept {count} title also shown above so this row stays full",
+                "Kept {count} titles also shown above so this row stays full",
+              )}
+            </p>
+          ) : null}
+          {onPreviewAs ? (
+            <Button size="sm" variant="ghost" onClick={onPreviewAs}>
+              {t("Preview as")}
+            </Button>
+          ) : null}
+          {onPreviewAt ? (
+            <Button size="sm" variant="ghost" onClick={onPreviewAt}>
+              {t("Preview at {when} ›", { when: formatPreviewAt(new Date(row.previewAt!)) })}
+            </Button>
+          ) : null}
         </details>
       ) : null}
-      {emptyHint ? <p className="text-xs text-fg-muted">{emptyHint}</p> : null}
-      {r.pageFull ? (
-        <p className="mb-2 text-xs text-fg-muted">{t("May not show: the page is full")}</p>
-      ) : null}
-      {emptyHint ? null : r.ghost ? (
-        <div className="flex flex-wrap items-center gap-x-2 text-xs text-fg-muted">
-          <span className="break-words">{previewHiddenReason(r)}</span>
-          {hintViewer ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-xs"
-              onClick={() => onPreviewAs(hintViewer.id)}
-            >
-              {t("Preview as {viewer} ›", { viewer: viewerName(hintViewer) })}
-            </Button>
-          ) : null}
-          {hiddenAt ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-xs"
-              onClick={() => onPreviewAt(hiddenAt)}
-            >
-              {t("Preview at {when} ›", { when: formatPreviewAt(new Date(hiddenAt)) })}
-            </Button>
-          ) : null}
-        </div>
-      ) : compact ? null : (
-        <>
-          <p className="mb-2 max-w-3xl text-xs text-fg-muted">
-            <span className="font-medium text-fg">{t("Why here:")} </span>
-            {r.why === "Picked for this page" ? t("Picked for this page") : r.why || r.reason}
-            {sourceTitle ? <span className="ml-1 text-fg-subtle">· {sourceTitle}</span> : null}
-            {libraryName ? <span className="ml-1 text-fg-subtle">· {libraryName}</span> : null}
-            {r.note ? <span className="ml-1 text-fg-subtle">· {r.note}</span> : null}
-          </p>
-          {(r.flags ?? []).map((f) => (
-            <p
-              key={f}
-              className="mb-2 mr-2 inline-flex items-center gap-1.5 rounded-md bg-warning-subtle px-2 py-1 text-xs text-warning"
-            >
-              <AlertTriangle size={12} /> {f}
-            </p>
-          ))}
-          <RowBody
-            row={r}
-            showRating={showRating}
-            style={pageRow?.look.style}
-            card={pageRow?.look.card}
-            numbered={pageRow?.look.numbered ?? undefined}
-            pluginName={pluginName}
-          />
-        </>
-      )}
     </section>
   );
 }
 
-/** Fan-out rows stay one block: a bracket names the row the owner made. */
-function Block({ label, children }: { label: string; children: ReactNode }) {
+function RowAction({
+  label,
+  onClick,
+  close,
+  danger,
+}: {
+  label: string;
+  onClick: () => void;
+  close: () => void;
+  danger?: boolean;
+}) {
   return (
-    <div
-      className="relative mt-2.5 rounded-2xl border border-border-subtle pl-1"
-      role="group"
-      aria-label={label}
+    <button
+      type="button"
+      role="menuitem"
+      className={cn(
+        "rounded-md px-3 py-2 text-left text-sm hover:bg-bg-muted focus-visible:ring-2 focus-visible:ring-primary",
+        danger && "text-danger",
+      )}
+      onClick={() => {
+        close();
+        onClick();
+      }}
     >
-      <span className="absolute -top-2.5 left-4 bg-bg px-1.5 text-[11px] font-medium text-fg-subtle">
-        {label}
-      </span>
-      {children}
-    </div>
+      {label}
+    </button>
   );
 }
 
@@ -689,15 +683,62 @@ function PageEditor({
   params: URLSearchParams;
   setParams: ReturnType<typeof useSearchParams>[1];
 }) {
-  const navigate = useNavigate();
   const { locale } = useLocale();
+  const navigate = useNavigate();
   const addParam = params.get("add");
-  const editingFor = params.get("editing") ? Number(params.get("editing")) : null;
   const asParam = params.get("as");
+  const explicitEditor = params.get("editing");
+  const shown = asParam ?? explicitEditor ?? (pageKey ? rememberedScreen(pageKey) : "everyone");
+  const shownViewerId = Number(shown) || null;
+  const [scopes, setScopes] = useState<Record<number, "viewer" | "everyone">>(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem("ether.recommendations.scopes") ?? "{}");
+    } catch {
+      return {};
+    }
+  });
+  const editingFor = explicitEditor
+    ? Number(explicitEditor)
+    : shownViewerId && scopes[shownViewerId] === "viewer"
+      ? shownViewerId
+      : null;
+  const [scopeRequest, setScopeRequest] = useState<{ run: (viewer: number | null) => void } | null>(
+    null,
+  );
+  const [launcher, setLauncher] = useState(() => {
+    try {
+      return localStorage.getItem("ether.recommendations.hide-tasks") !== "1";
+    } catch {
+      return true;
+    }
+  });
+  const [guidedTask, setGuidedTask] = useState<"child" | "hide" | "order" | null>(null);
+  const [availableOpen, setAvailableOpen] = useState(false);
+  const [rowMenu, setRowMenu] = useState<string | null>(null);
+  const [rowDetails, setRowDetails] = useState(false);
+  const screenPicker = useRef<HTMLDivElement>(null);
+  const rowList = useRef<HTMLDivElement>(null);
+  const scopePromptRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!scopeRequest) return;
+    scopePromptRef.current?.scrollIntoView?.({ block: "nearest" });
+    scopePromptRef.current?.querySelector("button")?.focus({ preventScroll: true });
+  }, [scopeRequest]);
   const positionParam = Number(params.get("position"));
   useEffect(() => {
-    if (pageKey) rememberRecommendationContext(pageKey, editingFor);
-  }, [pageKey, editingFor]);
+    if (pageKey)
+      rememberRecommendationContext(
+        pageKey,
+        editingFor ?? (shownViewerId && !scopes[shownViewerId] ? shownViewerId : null),
+      );
+    if (pageKey && asParam) {
+      try {
+        localStorage.setItem(`ether.recommendations.screen:${pageKey}`, asParam);
+      } catch {
+        /* Storage can be unavailable. */
+      }
+    }
+  }, [pageKey, editingFor, shownViewerId, scopes, asParam]);
   const setQuery = useCallback(
     (patch: Record<string, string | null>) => {
       setParams(
@@ -716,17 +757,8 @@ function PageEditor({
   );
 
   const { viewers, error: viewersError } = useViewers();
-  const keptPreview = useMemo(() => {
-    try {
-      return pageKey ? localStorage.getItem(previewStorageKey(pageKey)) : null;
-    } catch {
-      return null;
-    }
-  }, [pageKey, asParam, editingFor]);
-  const requestedPreview = asParam ?? keptPreview;
-  const explicitPreview =
-    requestedPreview === "typical" || viewers?.some((v) => v.id === Number(requestedPreview));
-  const needDefault = editingFor == null && !explicitPreview;
+  const explicitPreview = shown === "typical" || Boolean(shownViewerId);
+  const needDefault = !explicitPreview;
   const firstWithHistory = useAsync(
     async (signal) => {
       if (!viewers) return;
@@ -745,21 +777,8 @@ function PageEditor({
     [viewers],
   );
   const previewAs =
-    editingFor ??
-    (explicitPreview
-      ? requestedPreview === "typical"
-        ? null
-        : Number(requestedPreview)
-      : (firstWithHistory.data?.viewer ?? null));
+    shown === "typical" ? null : (shownViewerId ?? firstWithHistory.data?.viewer ?? null);
   const previewReady = !needDefault || firstWithHistory.data?.viewers === viewers;
-  useEffect(() => {
-    if (editingFor != null || !pageKey || !asParam || !explicitPreview) return;
-    try {
-      localStorage.setItem(previewStorageKey(pageKey), asParam);
-    } catch {
-      /* storage unavailable */
-    }
-  }, [editingFor, pageKey, asParam, explicitPreview]);
   const pages = useAsync(async () => {
     const r = await api.pages();
     return (Array.isArray(r) ? r : ((r as { pages?: PageSummary[] }).pages ?? [])) as PageSummary[];
@@ -841,25 +860,10 @@ function PageEditor({
   // what "kept if you leave" promises.
 
   const [dismissedLimits, setDismissedLimits] = useState<number[]>([]);
-  const [compact, setCompact] = useState(() => {
-    try {
-      return localStorage.getItem("ether.recommendations.compact") === "true";
-    } catch {
-      return false;
-    }
-  });
-  const [posterPreviewOpen, setPosterPreviewOpen] = useState(true);
   const [saveSummary, setSaveSummary] = useState<{
     message: string;
     shared: { viewer: number; row: string }[];
   } | null>(null);
-  useEffect(() => {
-    try {
-      localStorage.setItem("ether.recommendations.compact", String(compact));
-    } catch {
-      // Compact mode still works without browser storage.
-    }
-  }, [compact]);
   useEffect(() => {
     if (!saveSummary || saveSummary.shared.length) return;
     const timer = window.setTimeout(() => setSaveSummary(null), 5000);
@@ -869,7 +873,7 @@ function PageEditor({
   const [drawer, setDrawer] = useState<DrawerState | null>(null);
   const [device, setDevice] = useState<Device>("tv");
   const [at, setAt] = useState<Date | null>(null);
-  const [childSetup, setChildSetup] = useState(false);
+  const [childSetup, setChildSetup] = useState(() => params.get("task") === "child");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"settings" | "tuning">("settings");
   const [saving, setSaving] = useState(false);
@@ -1163,29 +1167,26 @@ function PageEditor({
     [pageSources],
   );
   const savedIds = useMemo(() => new Set(saved?.rows.map((r) => r.id) ?? []), [saved]);
-  const libraryName = (id?: number) => libraries.find((l) => l.id === id)?.name;
 
   const nameOf = (row?: PageRow) => {
     if (!row) return t("Row");
     const source = sourceByKind.get(row.source.kind);
     const collection = row.source.collectionId ?? row.source.params?.collection;
+    const previewRow = preview?.rows?.find((entry) => entry.rowId === row.id);
     return (
       row.name ||
       (collection &&
         (collectionById.get(collection)?.name ??
           source?.collectionNames?.[collection] ??
           source?.refs?.find((ref) => ref.value === collection)?.label)) ||
-      source?.title ||
-      row.source.kind
+      (previewRow && previewRowName(previewRow, source?.title)) ||
+      (row.source.kind === "continue" ? t("Continue Watching") : source?.title) ||
+      t("Row")
     );
   };
   const display: DisplayRow[] = useMemo(() => {
-    const rank = new Map(
-      (previewPage?.rows ?? [])
-        .filter((row) => row.source.kind !== FEATURED_BANNER)
-        .map((row, i) => [row.id, i]),
-    );
-    const stored = (previewPage?.rows ?? []).filter((row) => row.source.kind !== FEATURED_BANNER);
+    const stored = previewPage?.rows ?? [];
+    const storedIds = new Set(stored.map((row) => row.id));
     const byKind = new Map<string, (typeof stored)[number][]>();
     for (const row of stored)
       byKind.set(row.source.kind, [...(byKind.get(row.source.kind) ?? []), row]);
@@ -1196,10 +1197,10 @@ function PageEditor({
     );
     const rows = (preview?.rows ?? []).flatMap((row) => {
       if (row.ghost && visibleKeys.has(`${row.rowId}:${row.library ?? ""}`)) return [];
-      if (row.rowId && rank.has(row.rowId)) return [row];
+      if (row.rowId && storedIds.has(row.rowId)) return [row];
       const matches = byKind.get(row.kind);
       if (!row.rowId && matches?.length === 1) return [{ ...row, rowId: matches[0]!.id }];
-      return [];
+      return !row.rowId && isShown(row) ? [row] : [];
     });
     // The editor owns the list. A viewer's preview can omit even a fixed row.
     for (const row of stored) {
@@ -1217,15 +1218,17 @@ function PageEditor({
         items: [],
       });
     }
-    rows.sort((a, b) => rank.get(a.rowId!)! - rank.get(b.rowId!)!);
-    return rows.map((row, index) => {
-      const storedRow = stored.find((entry) => entry.id === row.rowId);
-      const placement =
-        storedRow && previewPage
-          ? effectiveRow(previewPage, storedRow, editingFor).placement
-          : undefined;
-      return { row, index, position: placement?.position ?? rank.get(row.rowId!)! + 1 };
-    });
+    rows.sort(
+      (a, b) =>
+        Number(b.kind === FEATURED_BANNER) - Number(a.kind === FEATURED_BANNER) ||
+        Number(isShown(b)) - Number(isShown(a)),
+    );
+    let position = 0;
+    return rows.map((row, index) => ({
+      row,
+      index,
+      position: row.kind !== FEATURED_BANNER && isShown(row) ? ++position : undefined,
+    }));
   }, [preview, previewPage, sourceByKind, collectionById, editingFor]);
 
   // ---- edits --------------------------------------------------------------------------
@@ -1236,15 +1239,15 @@ function PageEditor({
   const update = (fn: (p: RowPage) => RowPage, prefer?: string) =>
     setDraft((d) => (d ? normalizePins(fn(d), prefer) : d));
   /** Applies a Look/Placement change for whoever is being edited for. */
-  const updateRow = (row: PageRow) => {
+  const updateRow = (row: PageRow, scope = editingFor) => {
     if (!draft) return;
     if (pending && pending.row.id === row.id) {
       setPending({ ...pending, row });
       return;
     }
-    if (editingFor != null) {
+    if (scope != null) {
       update(
-        (p) => setOverride(p, editingFor, row.id, { look: row.look, placement: row.placement }),
+        (p) => setOverride(p, scope, row.id, { look: row.look, placement: row.placement }),
         row.id,
       );
     } else {
@@ -1405,26 +1408,26 @@ function PageEditor({
     update((p) => insertPending(p, pending), pending.row.id);
     closeDrawer();
   };
-  const removeStoredRow = (rowId: string) => {
-    const row = effective(rowId);
+  const removeStoredRow = (rowId: string, scope = editingFor) => {
+    const row = rowOf(rowId);
     if (!row) return;
-    if (editingFor == null) update((p) => pinRowsInListOrder(removeRow(p, rowId)));
+    if (scope == null) update((p) => pinRowsInListOrder(removeRow(p, rowId)));
     else
       update((p) => {
         const base = p.rows.find((candidate) => candidate.id === rowId);
         if (!base) return p;
-        const current = effectiveRow(p, base, editingFor);
-        if (row.placement.mode !== "hide")
-          return setOverride(p, editingFor, rowId, {
+        const current = effectiveRow(p, base, scope);
+        if (current.placement.mode !== "hide")
+          return setOverride(p, scope, rowId, {
             placement: withMode(current.placement, "hide"),
           });
         if (base.placement.mode === "hide")
-          return setOverride(p, editingFor, rowId, {
+          return setOverride(p, scope, rowId, {
             placement: withMode(current.placement, "auto"),
           });
         return equalValue(current.look, base.look)
-          ? clearOverride(p, editingFor, rowId)
-          : setOverride(p, editingFor, rowId, { placement: undefined });
+          ? clearOverride(p, scope, rowId)
+          : setOverride(p, scope, rowId, { placement: undefined });
       });
   };
   const removeOpen = () => {
@@ -1444,14 +1447,22 @@ function PageEditor({
     while (positions.has(position)) position++;
     return position;
   };
-  const pinRow = (d: DisplayRow) => {
-    const row = effective(d.row.rowId);
-    if (!row) return;
+  const pinRow = (d: DisplayRow, scope: number | null) => {
+    const base = rowOf(d.row.rowId);
+    if (!base || !draft) return;
+    const row = effectiveRow(draft, base, scope);
     const pinned = row.placement.mode === "pinned";
-    updateRow({
-      ...row,
-      placement: withMode(row.placement, pinned ? "auto" : "pinned", firstFreePin(row.id)),
-    });
+    updateRow(
+      {
+        ...row,
+        placement: withMode(
+          row.placement,
+          pinned ? "auto" : "pinned",
+          d.position ?? firstFreePin(row.id),
+        ),
+      },
+      scope,
+    );
   };
 
   const rowKey = (row: PageRow) => {
@@ -1489,47 +1500,74 @@ function PageEditor({
   const dropBefore = (targetIndex: number | null) => {
     const hub = dragging.current;
     dragging.current = null;
-    if (!hub || !draft) return;
-    const dragged = display.find((d) => d.row.hubId === hub)?.row;
+    const dragged = display.find((d) => d.row.hubId === hub);
     if (!dragged) return;
-    const rowId = dragged.rowId;
-    if (!rowId) return;
-    const block = display.filter((d) => d.row.rowId === rowId).map((d) => d.row.hubId);
-    const targetHub = targetIndex == null ? null : display[targetIndex]?.row.hubId;
-    if (targetHub && block.includes(targetHub)) {
-      // Inside a one-row-per-library block: the drop reorders its libraries.
-      const pr = rowOf(rowId);
-      const from = dragged?.library;
-      const to = display[targetIndex!]?.row.library;
-      if (!pr || !from || !to || from === to || editingFor != null) return;
-      const supported = sourceByKind.get(pr.source.kind)?.libraries;
-      const base = pr.scope.libraries?.length
-        ? [...pr.scope.libraries]
-        : (supported ?? display.filter((d) => d.row.rowId === rowId).map((d) => d.row.library!));
-      const order = base.filter((id) => id !== from);
-      const at = order.indexOf(to);
-      order.splice(at < 0 ? order.length : at, 0, from);
-      update((p) => replaceRow(p, { ...pr, scope: { ...pr.scope, libraries: order } }));
-      return;
-    }
-    const row = effective(rowId);
-    if (!row) return;
-    const beforeId = targetIndex == null ? null : rowIdAtOrAfter(targetIndex, rowId);
-    const pinned = row.placement.mode === "pinned";
-    if (editingFor != null && !pinned) return;
-    if (editingFor != null) {
-      updateRow({
-        ...row,
-        placement: withMode(
-          row.placement,
-          "pinned",
-          (targetIndex == null ? undefined : display[targetIndex]?.position) ?? draft.rows.length,
-        ),
-      });
-      return;
-    }
-    update((p) => pinRowsInListOrder(moveRow(p, rowId, beforeId)));
+    const target = targetIndex == null ? undefined : display[targetIndex];
+    if (target?.row.hubId === hub) return;
+    withScope((scope) => {
+      if (target && target.row.rowId === dragged.row.rowId) {
+        const base = rowOf(dragged.row.rowId);
+        const from = dragged.row.library;
+        const to = target.row.library;
+        if (!base || !from || !to || from === to || scope != null) return;
+        const supported = sourceByKind.get(base.source.kind)?.libraries;
+        const order = [
+          ...(base.scope.libraries?.length
+            ? base.scope.libraries
+            : (supported ??
+              display.filter((d) => d.row.rowId === base.id).flatMap((d) => d.row.library ?? []))),
+        ].filter((id) => id !== from);
+        const at = order.indexOf(to);
+        order.splice(at < 0 ? order.length : at, 0, from);
+        update((p) => replaceRow(p, { ...base, scope: { ...base.scope, libraries: order } }));
+        return;
+      }
+      const last = display.filter((entry) => entry.position != null).at(-1)?.position ?? 1;
+      const position = target?.position
+        ? Math.max(
+            1,
+            target.position -
+              Number(dragged.position != null && dragged.position < target.position),
+          )
+        : last;
+      moveTo(dragged, position, scope);
+    });
   };
+
+  function moveTo(item: DisplayRow, position: number, scope: number | null) {
+    const base = rowOf(item.row.rowId);
+    if (!base || !draft || base.source.kind === FEATURED_BANNER) return;
+    const row = effectiveRow(draft, base, scope);
+    const moved = { ...row, placement: withMode(row.placement, "pinned", position) };
+    const from = item.position;
+    if (scope == null || from == null || from === position) {
+      updateRow(moved, scope);
+      return;
+    }
+    // A viewer's move shifts the intervening fixed shelves without touching
+    // everyone's layout or fixing an automatic shelf in place.
+    update((page) => {
+      let next = page;
+      const shifted = new Set([row.id]);
+      const direction = from < position ? -1 : 1;
+      for (const candidate of visibleRows) {
+        const slot = candidate.position;
+        const id = candidate.row.rowId;
+        if (slot == null || !id || shifted.has(id)) continue;
+        if (direction < 0 ? slot <= from || slot > position : slot >= from || slot < position)
+          continue;
+        const shelf = page.rows.find((entry) => entry.id === id);
+        if (!shelf) continue;
+        const placement = effectiveRow(page, shelf, scope).placement;
+        if (placement.mode !== "pinned") continue;
+        shifted.add(id);
+        next = setOverride(next, scope, id, {
+          placement: withMode(placement, "pinned", slot + direction),
+        });
+      }
+      return setOverride(next, scope, row.id, { placement: moved.placement });
+    }, row.id);
+  }
 
   // Touch screens have no HTML drag and drop: the row's handle follows the
   // finger, the row or gap under it lights up, and lifting drops there.
@@ -1567,16 +1605,16 @@ function PageEditor({
 
   // ---- page settings (Everyone, or the viewer's variant) ----------------------------
   const length: PageLength = draft ? effectiveLength(draft, editingFor) : {};
-  const setLength = (l: PageLength) => {
+  const setLength = (l: PageLength, scope = editingFor) => {
     const clean: PageLength = {};
     if (l.rows) clean.rows = l.rows;
     const byDevice = Object.fromEntries(Object.entries(l.byDevice ?? {}).filter(([, v]) => v));
     if (Object.keys(byDevice).length) clean.byDevice = byDevice;
-    if (editingFor != null) {
+    if (scope != null) {
       update((p) => {
         const variants = [...(p.variants ?? [])];
-        const i = variants.findIndex((v) => v.viewer === editingFor);
-        const base = i >= 0 ? variants[i]! : { viewer: editingFor, rows: [] };
+        const i = variants.findIndex((v) => v.viewer === scope);
+        const base = i >= 0 ? variants[i]! : { viewer: scope, rows: [] };
         const next = { ...base, length: clean };
         if (i >= 0) variants[i] = next;
         else variants.push(next);
@@ -1658,11 +1696,11 @@ function PageEditor({
           : [];
       setSaveSummary({
         message: editingViewer
-          ? t("Saved · {viewer}’s {page} updated", {
+          ? t("Saved. {viewer}’s {page} updated.", {
               viewer: viewerName(editingViewer),
               page: pageName,
             })
-          : t("Saved · {page} updated", { page: pageName }),
+          : t("Saved. {page} updated.", { page: pageName }),
         shared: inherited
           ? Object.entries(inherited).flatMap(([row, people]) =>
               people.map((person) => ({ viewer: person.id, row })),
@@ -1853,10 +1891,6 @@ function PageEditor({
     [pages.data, locale, pageKey, draft, dirty],
   );
   /** A viewer's name, with their age limit when they have one ("Luca · up to PG"). */
-  const viewerLabel = (v: Viewer) =>
-    v.ageLimit
-      ? t("{viewer} · up to {limit}", { viewer: viewerName(v), limit: v.ageLimit })
-      : viewerName(v);
   // ---- layout ------------------------------------------------------------------------
   const pageName = summary?.name ?? (pageKey === PAGE_HOME ? t("Home") : t("This page"));
 
@@ -1880,11 +1914,23 @@ function PageEditor({
       const viewer = viewerById.get(edit.viewer);
       const name = viewer ? viewerName(viewer) : String(edit.viewer);
       for (const item of edit.rows) {
-        const row = nameOf(draft.rows.find((row) => row.id === item.id));
+        const draftRow = draft.rows.find((row) => row.id === item.id);
+        const savedRow = saved.rows.find((row) => row.id === item.id);
+        const row = nameOf(draftRow ?? savedRow);
+        const before = savedRow ? effectiveRow(saved, savedRow, edit.viewer).placement : undefined;
+        const after = draftRow ? effectiveRow(draft, draftRow, edit.viewer).placement : undefined;
         changeList.push(
-          item.row?.placement?.mode === "hide"
+          after?.mode === "hide" && before?.mode !== "hide"
             ? t("Hid {row} for {viewer}", { row, viewer: name })
-            : t("Changed {row} for {viewer}", { row, viewer: name }),
+            : before?.mode === "hide" && after?.mode !== "hide"
+              ? t("Showed {row} again for {viewer}", { row, viewer: name })
+              : after?.mode === "pinned" && after.position && before?.position !== after.position
+                ? t("Moved {row} to #{position} for {viewer}", {
+                    row,
+                    position: after.position,
+                    viewer: name,
+                  })
+                : t("Changed {row} for {viewer}", { row, viewer: name }),
         );
       }
       if (edit.length) changeList.push(t("Changed page length for {viewer}", { viewer: name }));
@@ -1921,9 +1967,6 @@ function PageEditor({
       : affected.length > 0
         ? t("Affects {viewers} viewers", { viewers: affected.length })
         : null;
-  const audienceHint = t(
-    "“Who sees it” controls one row on the shared page. Edit just for a viewer to change their own version of the page.",
-  );
   const onlyFixed = draft
     ? (variantFor(draft, editingFor)?.onlyFixed ?? draft.onlyFixed ?? false)
     : false;
@@ -1939,41 +1982,62 @@ function PageEditor({
         : previewViewer.ageLimit));
   const hasNoRatingLimit =
     previewViewer && !configuredRating && !dismissedLimits.includes(previewViewer.id);
-  const visiblePreview = (preview?.rows ?? []).filter(
-    (row) => !row.ghost && row.mode !== "hide" && !row.pageFull && !row.emptyReason,
+  const visibleRows = display.filter(({ row }) => isShown(row));
+  const unavailableRows = display.filter(({ row }) => !isShown(row));
+  const previewLabels = new Map(visibleRows.map(({ row }) => [row.hubId, row.title]));
+  const previewPositions = new Map(
+    visibleRows.flatMap(({ row, position }) =>
+      position == null ? [] : [[row.hubId, position] as const],
+    ),
   );
-  const previewPositions = new Map<string, number>();
-  let shelf = 0;
-  for (const row of visiblePreview) {
-    if (row.kind === FEATURED_BANNER) continue;
-    shelf++;
-    const stored = previewPage?.rows.find((entry) => entry.id === row.rowId);
-    const placement =
-      stored && previewPage ? effectiveRow(previewPage, stored, previewAs).placement : undefined;
-    previewPositions.set(
-      row.hubId,
-      placement?.mode === "pinned" ? (placement.position ?? shelf) : (row.slot ?? shelf),
-    );
+  const shownViewer = shownViewerId == null ? undefined : viewerById.get(shownViewerId);
+  const shownName = shownViewer ? viewerName(shownViewer) : undefined;
+
+  function withScope(run: (viewer: number | null) => void) {
+    if (shownViewerId && !explicitEditor && !scopes[shownViewerId]) {
+      setScopeRequest({ run });
+    } else {
+      run(editingFor);
+    }
   }
-  const pageRows =
-    draft?.rows
-      .filter((row) => row.source.kind !== FEATURED_BANNER)
-      .map((row) => effectiveRow(draft, row, previewAs)) ?? [];
-  const pinned = pageRows.filter((row) => row.placement.mode === "pinned").length;
-  const unpinned = pageRows.filter((row) => row.placement.mode === "auto").length;
-  const previewLength = draft ? effectiveLength(draft, previewAs) : {};
-  const previewLimit =
-    previewLength.byDevice?.[device] ?? previewLength.rows ?? doc.data?.defaultLength ?? 20;
-  const previewOnlyFixed =
-    previewPage && (variantFor(previewPage, previewAs)?.onlyFixed ?? previewPage.onlyFixed);
-  const maxSuggested = previewOnlyFixed ? 0 : Math.max(0, previewLimit - pinned);
-  const picked = Math.min(unpinned, maxSuggested);
+  function chooseScope(scope: "everyone" | "viewer", action = scopeRequest) {
+    if (!shownViewerId) return;
+    const next = { ...scopes, [shownViewerId]: scope };
+    setScopes(next);
+    try {
+      sessionStorage.setItem("ether.recommendations.scopes", JSON.stringify(next));
+    } catch {
+      /* Storage can be unavailable. */
+    }
+    setScopeRequest(null);
+    setQuery({ editing: null, as: String(shownViewerId) });
+    action?.run(scope === "viewer" ? shownViewerId : null);
+  }
+
+  function chooseScreen(value: string) {
+    closeDrawer();
+    setRowMenu(null);
+    setScopeRequest(null);
+    setQuery({ editing: null, as: value, row: null, add: null });
+    if (guidedTask === "child" && Number(value)) {
+      const viewer = viewerById.get(Number(value));
+      if (viewer && !viewer.isOwner) {
+        launchChild(viewer.id);
+        setGuidedTask(null);
+      }
+    }
+    if (guidedTask === "hide" && Number(value)) {
+      const row = visibleRows.find(
+        (entry) => entry.row.kind !== FEATURED_BANNER && entry.row.rowId,
+      );
+      if (row) setRowMenu(row.row.hubId);
+    }
+  }
 
   const actions = (
     <div className="flex flex-wrap items-center gap-2">
       {dirty ? (
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="warning">{t("Unsaved changes · kept if you leave")}</Badge>
           <Button
             variant="ghost"
             size="sm"
@@ -2005,7 +2069,7 @@ function PageEditor({
         onClick={() => void save()}
         disabled={!dirty || saving || Boolean(incompleteAudience)}
       >
-        <Save size={14} /> {saving ? t("Saving…") : t("Save page")}
+        <Save size={14} /> {saving ? t("Saving…") : t("Save")}
       </Button>
     </div>
   );
@@ -2105,6 +2169,13 @@ function PageEditor({
       />
     </div>
   ) : null;
+  const pageRows = draft?.rows.filter((row) => row.source.kind !== FEATURED_BANNER) ?? [];
+  const pageLength = draft ? effectiveLength(draft, previewAs) : {};
+  const rowLimit =
+    pageLength.byDevice?.[device] ?? pageLength.rows ?? doc.data?.defaultLength ?? 20;
+  const fixedCount = visibleRows.filter(
+    ({ row }) => row.kind !== FEATURED_BANNER && row.mode === "pinned",
+  ).length;
   const settingsBody = draft ? (
     <div className="space-y-5">
       {editingFor == null ? (
@@ -2266,7 +2337,7 @@ function PageEditor({
           onChange={(v) => {
             setPending(null);
             setDrawer(null);
-            setQuery({ page: v, as: null, row: null, add: null });
+            setQuery({ page: v, row: null, add: null });
           }}
           searchable
           className="order-1 min-w-0 max-w-[60vw] justify-start text-left font-semibold sm:max-w-xs"
@@ -2286,34 +2357,39 @@ function PageEditor({
               : [{ value: pageKey, label: pageName, group: "", icon: null, hint: "" }]),
           ]}
         />
-        <label className="order-1 inline-flex items-center gap-2 whitespace-nowrap text-xs font-medium text-fg-muted">
-          {t("Edit for")}
+        <div
+          ref={screenPicker}
+          className="order-1 inline-flex min-w-0 items-center gap-2 text-xs font-medium text-fg-muted"
+        >
+          {t("Showing")}
           <SearchSelect
-            ariaLabel={t("Edit for")}
-            className="h-8 max-w-56"
-            value={String(editingFor ?? "everyone")}
+            ariaLabel={t("Whose screen")}
+            className="max-w-64"
+            value={shown}
             searchPlaceholder={t("Search viewers by name")}
             searchable
-            onChange={(viewer) => {
-              closeDrawer();
-              setQuery({
-                editing: viewer === "everyone" ? null : viewer,
-                as: null,
-                row: null,
-                add: null,
-              });
-            }}
+            onChange={chooseScreen}
             options={[
-              { value: "everyone", label: t("Everyone") },
+              {
+                value: "everyone",
+                label:
+                  pageKey === PAGE_HOME
+                    ? t("Everyone’s {page}", { page: pageName })
+                    : t("Everyone"),
+              },
               ...[...(viewers ?? [])]
                 .sort((a, b) => viewerSortPriority(b) - viewerSortPriority(a))
                 .map((viewer) => ({
                   value: String(viewer.id),
-                  label: t("Just for {viewer}", { viewer: viewerName(viewer) }),
+                  label:
+                    pageKey === PAGE_HOME
+                      ? t("{viewer}’s {page}", { viewer: viewerName(viewer), page: pageName })
+                      : viewerName(viewer),
                 })),
+              { value: "typical", label: t("Typical viewer") },
             ]}
           />
-        </label>
+        </div>
         <Popover
           open={previewOpen}
           onOpenChange={setPreviewOpen}
@@ -2328,28 +2404,15 @@ function PageEditor({
               aria-haspopup="dialog"
               aria-expanded={previewOpen}
             >
-              <Eye size={13} /> {t("Preview as…")} ·{" "}
-              {previewViewer ? viewerName(previewViewer) : t("Typical viewer")} ·{" "}
-              {deviceLabel(device)} · {at ? formatPreviewAt(at) : t("Now")}{" "}
+              <Eye size={13} />{" "}
+              {t("As seen on {device} · {when}", {
+                device: deviceLabel(device),
+                when: at ? formatPreviewAt(at) : t("Now"),
+              })}
               <ChevronDown size={13} />
             </Button>
           }
         >
-          <Line label={t("Preview as")}>
-            <Select
-              aria-label={t("Preview as")}
-              value={previewAs ?? "typical"}
-              disabled={editingFor != null}
-              onChange={(e) => setQuery({ as: e.currentTarget.value })}
-            >
-              <option value="typical">{t("Typical viewer")}</option>
-              {(viewers ?? []).map((v) => (
-                <option key={v.id} value={v.id}>
-                  {viewerLabel(v)}
-                </option>
-              ))}
-            </Select>
-          </Line>
           <Line label={t("Device")}>
             <Select
               aria-label={t("Device")}
@@ -2387,242 +2450,311 @@ function PageEditor({
             ) : null}
           </label>
         </Popover>
-        {editingFor == null && previewAs != null ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="order-2"
-            onClick={() => setQuery({ as: "typical" })}
-          >
-            {t("Typical viewer")}
-          </Button>
-        ) : null}
         <span className="order-2 ml-auto flex items-center gap-2 sm:order-3">
           {previewing ? <Spinner size={12} label={t("Building the page")} /> : null}
-          <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={openSettings}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1.5"
+            onClick={() => withScope(openSettings)}
+          >
             <Settings2 size={14} />
             {t("Page settings")}
           </Button>
-          {dirty ? null : actions}
         </span>
       </div>
-      <p className="mt-2 text-xs text-fg-muted">
-        {appsLine(summary?.apps, pageName, pageKey === PAGE_HOME, pageLibrary?.name, locale)}
-      </p>
-      {saveSummary && !dirty ? (
-        <div className="mt-2 rounded-lg border border-success/40 bg-success-subtle px-3 py-2 text-sm">
-          <p role="status" className="font-medium">
-            {saveSummary.message}
-          </p>
-          {saveSummary.shared.map(({ viewer, row }) => {
-            const person = viewerById.get(viewer);
-            const name = person ? viewerName(person) : String(viewer);
-            return (
-              <div key={`${viewer}:${row}`} className="flex flex-wrap items-center gap-2">
-                <span>
-                  {t("{row} also appears for {viewer}", { row: nameOf(rowOf(row)), viewer: name })}
-                </span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={saving}
-                  onClick={() => void hideShared(viewer, row)}
-                >
-                  {t("Hide for {viewer}", { viewer: name })}
-                </Button>
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
-      {dirty ? (
-        <div className="mt-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-sm">
-          {actions}
-          {changeDetails && (
-            <ul className="max-h-40 list-disc overflow-auto ps-5 text-xs">
-              {changeList.map((change, index) => (
-                <li key={index}>{change}</li>
-              ))}
-            </ul>
-          )}
-        </div>
-      ) : null}
     </div>
   );
 
-  const groups: { rowId?: string; label?: string; fan: boolean; items: DisplayRow[] }[] = [];
-  for (const d of display) {
-    const last = groups.at(-1);
-    const pr =
-      rowOf(d.row.rowId) ?? (pending && pending.row.id === d.row.rowId ? pending.row : undefined);
-    const fan = Boolean(pr?.scope.perLibrary);
-    const grouped = fan || (pr && rotatingSources.has(pr.source.kind));
-    if (grouped && last && last.rowId === d.row.rowId) last.items.push(d);
-    else
-      groups.push({
-        rowId: grouped ? d.row.rowId : undefined,
-        fan,
-        label:
-          grouped && pr ? (sourceByKind.get(pr.source.kind)?.title ?? pr.source.kind) : undefined,
-        items: [d],
-      });
-  }
-  // The bracket names the row and its libraries in their order.
-  for (const g of groups) {
-    if (!g.fan || !g.label) continue;
-    g.label = t("{source} · one row per library: {libraries}", {
-      source: g.label,
-      libraries: g.items
-        .map((d) => libraryName(d.row.library))
-        .filter(Boolean)
-        .join(" → "),
-    });
-  }
+  const saveBar =
+    dirty || saveSummary ? (
+      <div className="sticky bottom-0 z-20 mt-auto border-t border-border bg-surface/95 px-4 py-2.5 shadow-lg backdrop-blur sm:px-6">
+        {saveSummary && !dirty ? (
+          <div className="mt-2 rounded-lg border border-success/40 bg-success-subtle px-3 py-2 text-sm">
+            <p role="status" className="font-medium">
+              {saveSummary.message}
+            </p>
+            {saveSummary.shared.map(({ viewer, row }) => {
+              const person = viewerById.get(viewer);
+              const name = person ? viewerName(person) : String(viewer);
+              return (
+                <div key={`${viewer}:${row}`} className="flex flex-wrap items-center gap-2">
+                  <span>
+                    {t("{row} also appears for {viewer}", {
+                      row: nameOf(rowOf(row)),
+                      viewer: name,
+                    })}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={saving}
+                    onClick={() => void hideShared(viewer, row)}
+                  >
+                    {t("Hide for {viewer}", { viewer: name })}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+        {dirty ? (
+          <div className="text-sm">
+            {actions}
+            {changeDetails && (
+              <ul className="max-h-40 list-disc overflow-auto ps-5 text-xs">
+                {changeList.map((change, index) => (
+                  <li key={index}>{change}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
+      </div>
+    ) : null;
 
-  const fixedGroup = (group: (typeof groups)[number]) => {
-    const id = group.items[0]?.row.rowId;
-    return (
-      (effective(id) ?? (pending?.row.id === id ? pending?.row : undefined))?.placement.mode ===
-      "pinned"
-    );
+  const scopePrompt =
+    scopeRequest && shownName ? (
+      <div
+        role="group"
+        aria-label={t("Who should see this change?")}
+        className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-primary/45 bg-primary-subtle px-3 py-2 text-sm"
+      >
+        <p className="mr-auto font-medium">
+          {t("Change this for everyone, or just for {viewer}?", { viewer: shownName })}
+        </p>
+        <Button variant="outline" size="sm" onClick={() => chooseScope("everyone")}>
+          {t("Everyone")}
+        </Button>
+        <Button size="sm" onClick={() => chooseScope("viewer")}>
+          {t("Just for {viewer}", { viewer: shownName })}
+        </Button>
+        <Button variant="ghost" size="sm" onClick={() => setScopeRequest(null)}>
+          {t("Cancel")}
+        </Button>
+      </div>
+    ) : null;
+
+  const startOrder = () => {
+    setGuidedTask("order");
+    rowList.current?.scrollIntoView?.({ block: "nearest" });
+    rowList.current
+      ?.querySelector<HTMLButtonElement>("button[data-row-move]:enabled")
+      ?.focus({ preventScroll: true });
   };
-  const fixedGroups = groups
-    .filter(fixedGroup)
-    .sort((a, b) => (a.items[0]?.position ?? 0) - (b.items[0]?.position ?? 0));
-  const poolGroups = groups.filter((group) => !fixedGroup(group));
-  const sections = [
-    { groups: fixedGroups, title: t("Fixed rows") },
-    { groups: poolGroups, title: t("Rows Ether can show") },
-  ];
+  function launchChild(viewer: number) {
+    if (pageKey !== PAGE_HOME) {
+      setQuery({
+        page: PAGE_HOME,
+        editing: String(viewer),
+        as: null,
+        row: null,
+        add: null,
+        task: "child",
+      });
+      return;
+    }
+    setQuery({ editing: String(viewer), as: null, row: null, add: null });
+    setChildSetup(true);
+  }
 
-  const previewNames = new Map(preview?.rows?.map((row) => [row.hubId, row.title]));
-  const renderRow = (d: DisplayRow, j: number) => {
-    const pr =
-      rowOf(d.row.rowId) ?? (pending && pending.row.id === d.row.rowId ? pending.row : undefined);
-    const previewRow = previewPage?.rows.find((row) => row.id === d.row.rowId) ?? pr;
-    const eff =
-      previewRow && previewPage ? effectiveRow(previewPage, previewRow, editingFor) : previewRow;
-    const source = pr ? sourceByKind.get(pr.source.kind) : sourceByKind.get(d.row.kind);
-    const fresh = Boolean(d.row.rowId && !savedIds.has(d.row.rowId));
-    const duplicate = d.row.duplicateOf
-      ? (previewPage?.rows
-          .filter((row) => row.source.kind !== FEATURED_BANNER)
-          .findIndex((row) => row.id === d.row.duplicateOf) ?? -1)
-      : -1;
-    const emptyHint =
-      previewCountReason(d.row) ??
-      (["only_fixed", "watched", "restricted", "no_in_progress"].includes(d.row.hiddenCode ?? "") ||
-      (d.row.hiddenCode === "duplicate" && d.row.kind === "up-next")
-        ? previewHiddenReason(d.row)
-        : undefined) ??
-      (d.row.emptyReason === "no-history" && previewAs == null
-        ? t("Typical viewer has no watch history. Pick a real viewer in Preview to see theirs.")
-        : d.row.emptyReason === "duplicate"
-          ? duplicate >= 0
-            ? t(
-                "The titles in this row already show elsewhere on the page, starting at row #{n}. Ether shows each title only once.",
-                { n: duplicate + 1 },
-              )
-            : t(
-                "The titles in this row already show elsewhere on the page. Ether shows each title only once.",
-              )
-          : undefined);
+  const startViewerTask = (task: "child" | "hide") => {
+    if (shownViewer && task === "child" && !shownViewer.isOwner) {
+      launchChild(shownViewer.id);
+    } else if (shownViewer && task === "hide") {
+      setGuidedTask("hide");
+      rowList.current?.scrollIntoView?.({ block: "nearest" });
+      rowList.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.focus();
+    } else {
+      setGuidedTask(task);
+      screenPicker.current?.querySelector("button")?.click();
+    }
+  };
+
+  const renderRow = (item: DisplayRow, index: number, unavailable = false) => {
+    const row = item.row;
+    const stored = previewPage?.rows.find((entry) => entry.id === row.rowId);
+    const placement =
+      stored && previewPage ? effectiveRow(previewPage, stored, shownViewerId) : stored;
+    const editPlacement =
+      stored && previewPage ? effectiveRow(previewPage, stored, editingFor) : stored;
+    const source = sourceByKind.get(row.kind);
+    const title = previewRowName(row, stored?.name ? undefined : source?.title);
+    const scopedMode = shownViewerId ? placement?.placement.mode : editPlacement?.placement.mode;
+    const justFor =
+      shownName &&
+      stored &&
+      previewPage &&
+      (placement?.placement.audience.mode === "only" ||
+        variantFor(previewPage, shownViewerId)?.rows.some(
+          (override) => override.row === stored.id && override.placement,
+        ));
     return (
       <PageRowView
-        key={d.row.hubId}
-        item={d}
-        title={previewRowName(d.row, eff?.name ? undefined : source?.title)}
-        emptySurface={
-          (d.row.present.surface != null || d.row.kind.startsWith("surface:")) &&
-          d.row.emptyReason === "no-titles"
+        item={item}
+        title={title}
+        position={item.position}
+        pageRow={rowOf(row.rowId) ? (scopedMode === "hide" ? placement : editPlacement) : undefined}
+        unavailable={unavailable}
+        emptyHint={
+          previewCountReason(row) ??
+          (row.present.surface && row.emptyReason === "no-titles"
+            ? t("Hidden when empty")
+            : undefined)
         }
-        previewNames={previewNames}
+        showRating={Boolean(shownViewer && preview?.access)}
+        pickedFor={shownName}
+        justFor={justFor ? shownName : undefined}
+        previewLabels={previewLabels}
         onSkippedSetting={(reason) => {
-          if (reason === "restriction" && previewViewer) {
-            navigate(`/viewers/${previewViewer.id}/limits`);
-          } else if (reason === "home_overlap") openSettings();
-          else if (d.row.rowId && rowOf(d.row.rowId)) {
-            setPending(null);
-            setDrawer({ kind: "edit", rowId: d.row.rowId, focusLook: true });
+          if (reason === "restriction" && shownViewerId)
+            navigate(`/viewers/${shownViewerId}/limits`);
+          else if (reason === "home_overlap") withScope(openSettings);
+          else if (row.rowId && rowOf(row.rowId))
+            withScope(() => {
+              setPending(null);
+              setDrawer({ kind: "edit", rowId: row.rowId!, focusLook: true });
+            });
+        }}
+        selected={Boolean(editingRowId && row.rowId === editingRowId)}
+        fresh={Boolean(row.rowId && !savedIds.has(row.rowId))}
+        showWhy={rowDetails}
+        menuOpen={row.hubId === rowMenu}
+        onMenuChange={(open) => setRowMenu(open ? row.hubId : null)}
+        onEdit={() => withScope(() => openRow(item))}
+        onPin={() => withScope((scope) => pinRow(item, scope))}
+        onHide={() => {
+          if (!shownViewerId || !row.rowId) return;
+          chooseScope("viewer", { run: (scope) => removeStoredRow(row.rowId!, scope) });
+        }}
+        onRemove={() => {
+          if (!row.rowId) return;
+          withScope((scope) => removeStoredRow(row.rowId!, scope));
+        }}
+        hideFor={shownName}
+        onReset={
+          shownViewerId && row.rowId && draft && hasOverride(draft, shownViewerId, row.rowId)
+            ? () => update((p) => clearOverride(p, shownViewerId, row.rowId!))
+            : undefined
+        }
+        onPreviewAs={row.previewAs ? () => chooseScreen(String(row.previewAs)) : undefined}
+        onPreviewAt={row.previewAt ? () => setAt(new Date(row.previewAt!)) : undefined}
+        canMoveUp={index > 0 && visibleRows[index - 1]?.row.kind !== FEATURED_BANNER}
+        canMoveDown={index < visibleRows.length - 1}
+        onMove={(direction) => {
+          const target = visibleRows[index + direction];
+          if (!target?.position) return;
+          if (target.row.rowId === row.rowId) {
+            dragging.current = row.hubId;
+            dropBefore(target.index);
+          } else {
+            withScope((scope) => moveTo(item, target.position!, scope));
           }
         }}
-        pageRow={eff}
-
-        compact={compact}
-        emptyHint={emptyHint}
-        showRating={Boolean(preview?.access)}
-        collection={(source?.kind ?? d.row.kind) === "collection"}
-        selected={Boolean(editingRowId && d.row.rowId === editingRowId)}
-        fresh={fresh}
-        justViewer={
-          editingFor != null && d.row.rowId && draft && hasOverride(draft, editingFor, d.row.rowId)
-            ? editingViewer
-              ? viewerName(editingViewer)
-              : ""
-            : null
-        }
-        sourceTitle={source?.title ?? ""}
-        pluginName={source?.plugin}
-        libraryName={d.row.library ? libraryName(d.row.library) : undefined}
-        viewers={viewers ?? []}
-        onEdit={() => openRow(d)}
-        onPreviewAs={(v) => setQuery({ editing: null, as: String(v) })}
-        onPreviewAt={(value) => setAt(new Date(value))}
-        onPin={() => pinRow(d)}
-        onHide={() => d.row.rowId && removeStoredRow(d.row.rowId)}
-        hideFor={editingFor != null ? (editingViewer ? viewerName(editingViewer) : "") : undefined}
-        onReset={() =>
-          d.row.rowId &&
-          editingFor != null &&
-          update((p) => clearOverride(p, editingFor, d.row.rowId!))
-        }
-        onDragStart={() => (dragging.current = d.row.hubId)}
+        onDragStart={() => (dragging.current = row.hubId)}
         onDragEnd={() => (dragging.current = null)}
-        onDropBefore={() => dropBefore(d.index)}
-        onTouchDrag={(e) => touchDrag(e, d.row.hubId)}
-        dropTarget={touchOver === d.index}
-        continued={j > 0}
+        onDropBefore={() => dropBefore(item.index)}
+        onTouchDrag={(event) => touchDrag(event, row.hubId)}
+        dropTarget={touchOver === item.index}
       />
     );
   };
 
   const pageView = (
-    <div>
-      <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-        <div className="space-y-1 text-sm text-fg-muted">
-          <p>{t("Choose where a row goes, or let Ether choose what fits each viewer.")}</p>
+    <div className="mx-auto max-w-6xl">
+      <header className="mb-4">
+        <h2 className="text-2xl font-semibold tracking-tight text-fg sm:text-3xl">
+          {pageKey === PAGE_HOME ? t("TV Home") : pageName}
+        </h2>
+        <p className="mt-1 text-sm text-fg-muted">
+          {t(
+            "This is what {viewer} sees first on {page}. Drag to reorder or click a row to change it.",
+            {
+              viewer: shownName ?? (shown === "typical" ? t("a typical viewer") : t("everyone")),
+              page: pageName,
+            },
+          )}
+        </p>
+      </header>
+      {launcher ? (
+        <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface p-2.5">
+          <Button
+            size="sm"
+
+            onClick={() =>
+              withScope(() => openAdd(1, display.find((item) => item.position === 1)?.index))
+            }
+          >
+            <Plus size={15} /> {t("Add a row")}
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => startViewerTask("child")}>
+            {pageKey === PAGE_HOME ? t("Make a kid’s Home") : t("Set up a kid’s viewing")}
+          </Button>
+          <Button variant="outline" size="sm" onClick={startOrder}>
+            {t("Change the order")}
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => startViewerTask("hide")}>
+            {t("Hide a row for someone")}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ml-auto size-8 px-0"
+            aria-label={t("Dismiss")}
+            onClick={() => {
+              setLauncher(false);
+              try {
+                localStorage.setItem("ether.recommendations.hide-tasks", "1");
+              } catch {
+                /* Storage may be disabled. */
+              }
+            }}
+          >
+            <X size={14} />
+          </Button>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          aria-pressed={compact}
-          onClick={() => setCompact(!compact)}
-        >
-          {t("Compact view")}
-        </Button>
-      </div>
-      {editingViewer ? (
-        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-primary-subtle/40 px-3 py-1 text-sm text-primary">
-          {t("Changing {page} just for {viewer}", {
-            page: pageName,
-            viewer: viewerName(editingViewer),
-          })}
-          <span aria-hidden>·</span>
+      ) : (
+        <div className="mb-3 flex gap-2">
+          <Button size="sm" onClick={() => withScope(() => openAdd(1))}>
+            <Plus size={15} /> {t("Add a row")}
+          </Button>
           <Button
             variant="ghost"
             size="sm"
             onClick={() => {
-              closeDrawer();
-              setQuery({ editing: null, as: null, row: null, add: null });
+              setLauncher(true);
+              try {
+                localStorage.removeItem("ether.recommendations.hide-tasks");
+              } catch {
+                /* Storage may be disabled. */
+              }
             }}
           >
-            {t("Back to everyone")}
+            {t("Show setup shortcuts")}
           </Button>
-          {!editingViewer.isOwner ? (
-            <Button variant="outline" size="sm" onClick={() => setChildSetup(true)}>
-              {t("Set up {viewer} as a child", { viewer: viewerName(editingViewer) })}
-            </Button>
-          ) : null}
+        </div>
+      )}
+      {scopePrompt}
+      {guidedTask === "child" ? (
+        <p className="mb-3 text-sm text-fg-muted">
+          {t("Choose the viewer you want to set up as a child.")}
+        </p>
+      ) : null}
+      {guidedTask === "hide" ? (
+        <p className="mb-3 text-sm text-fg-muted">
+          {t("Choose a viewer, then use the row’s menu to hide it.")}
+        </p>
+      ) : null}
+      {shownName && (explicitEditor || scopes[shownViewerId!]) ? (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/35 bg-primary-subtle px-3 py-2 text-sm font-medium text-fg">
+          <span>
+            {editingViewer
+              ? t("Changing {page} just for {viewer}", { page: pageName, viewer: shownName })
+              : t("Changing {page} for everyone", { page: pageName })}
+          </span>
+          <Button variant="outline" size="sm" onClick={() => setScopeRequest({ run: () => {} })}>
+            {t("Change who this is for")}
+          </Button>
         </div>
       ) : null}
       {conflict ? (
@@ -2641,321 +2773,262 @@ function PageEditor({
           {t("Recover draft")}
         </Button>
       ) : null}
-      <p className="mb-3 text-xs text-fg-muted">{audienceHint}</p>
-      {editingViewer ? (
-        <div className="mb-3 rounded-lg border border-border px-3 py-2 text-sm">
-          <div className="flex items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-2">
-              <Switch
-                id="recommendations-allow-suggestions"
-                checked={!onlyFixed}
-                onChange={(event) => setOnlyFixed(!event.currentTarget.checked)}
-              />
-              <label htmlFor="recommendations-allow-suggestions">{t("Let Ether add rows")}</label>
-            </div>
-            <span>
-              {t("Content rating limit")} · {configuredRating || t("Unrestricted")}
-            </span>
-          </div>
-          {onlyFixed && preview ? (
-            <p className="mt-2 text-fg-muted">
-              {t("{viewer} will only see: {rows}", {
-                viewer: viewerName(editingViewer),
-                rows:
-                  new Intl.ListFormat(locale).format(
-                    visiblePreview
-                      .filter((row) => row.kind !== FEATURED_BANNER)
-                      .map((row) => row.title),
-                  ) || t("No rows"),
-              })}
-            </p>
+      {shownViewer ? (
+        <details className="mb-3 rounded-lg border border-border px-3 py-2 text-sm">
+          <summary className="cursor-pointer font-medium">{t("Viewer access")}</summary>
+          {!editingViewer && shownName ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="mt-2"
+              onClick={() => chooseScope("viewer")}
+            >
+              {t("Just for {viewer}", { viewer: shownName })}
+            </Button>
           ) : null}
-        </div>
-      ) : null}
-      {(hasNoRatingLimit || (editingViewer && !configuredRating && !editingViewer.isOwner)) &&
-      previewViewer ? (
-        <div
-          className={cn(
-            "mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-3 py-2 text-xs text-fg-muted",
-            editingViewer ? "border-warning/40 bg-warning-subtle" : "border-border",
-          )}
-        >
-          <span>
-            {editingViewer && !editingViewer.isOwner
-              ? t("{viewer} can still browse everything, including R-rated titles.", {
-                  viewer: viewerName(editingViewer),
-                })
-              : t("Rows on {page} don’t limit what {viewer} can browse.", {
-                  page: pageName,
-                  viewer: viewerName(previewViewer),
-                })}
-          </span>
-          <Link
-            to={`/viewers/${previewViewer.id}/limits`}
-            className="font-medium text-primary hover:underline"
-          >
-            {t("Set Parental controls →")}
-          </Link>
-          {editingViewer && !editingViewer.isOwner ? (
-            <div className="w-full">
-              <RatingLimitRow
-                value={ratingDraft?.viewer === editingViewer.id ? ratingDraft.value : ""}
-                onChange={(value) => setRatingDraft({ viewer: editingViewer.id, value })}
-              />
-              <Button
-                size="sm"
-                disabled={
-                  savingRating || !ratingDraft?.value || ratingDraft.viewer !== editingViewer.id
-                }
-                onClick={async () => {
-                  if (!ratingDraft || ratingDraft.viewer !== editingViewer.id) return;
-                  setSavingRating(true);
-                  try {
-                    const updated = await api.updateUser(editingViewer.id, {
-                      maxContentRating: ratingDraft.value,
-                    });
-                    setLimits((current) => ({
-                      ...current,
-                      [editingViewer.id]: updated?.maxContentRating ?? ratingDraft.value,
-                    }));
-                    setPreviewRefresh((revision) => revision + 1);
-                    toast.success(t("Rating limit saved"));
-                  } catch (error) {
-                    toast.error(errorMessage(error));
-                  } finally {
-                    setSavingRating(false);
-                  }
-                }}
+          {editingViewer ? (
+            <div className="mb-3 rounded-lg border border-border px-3 py-2 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-2">
+                  <Switch
+                    id="recommendations-allow-suggestions"
+                    checked={!onlyFixed}
+                    onChange={(event) => setOnlyFixed(!event.currentTarget.checked)}
+                  />
+                  <label htmlFor="recommendations-allow-suggestions">
+                    {t("Let Ether add rows")}
+                  </label>
+                </div>
+                <span>
+                  {t("Content rating limit")} · {configuredRating || t("Unrestricted")}
+                </span>
+              </div>
+              {onlyFixed && preview ? (
+                <p className="mt-2 text-fg-muted">
+                  {t("{viewer} will only see: {rows}", {
+                    viewer: viewerName(editingViewer),
+                    rows:
+                      new Intl.ListFormat(locale).format(
+                        visibleRows
+                          .filter(({ row }) => row.kind !== FEATURED_BANNER)
+                          .map(({ row }) => row.title),
+                      ) || t("No rows"),
+                  })}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {shownViewer && !shownViewer.isOwner ? (
+            <Button variant="ghost" size="sm" onClick={() => startViewerTask("child")}>
+              {t("Set up {viewer} as a child", { viewer: viewerName(shownViewer) })}
+            </Button>
+          ) : null}
+          {(hasNoRatingLimit || (editingViewer && !configuredRating && !editingViewer.isOwner)) &&
+          previewViewer ? (
+            <div
+              className={cn(
+                "mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-3 py-2 text-xs text-fg-muted",
+                editingViewer ? "border-warning/40 bg-warning-subtle" : "border-border",
+              )}
+            >
+              <span>
+                {editingViewer && !editingViewer.isOwner
+                  ? t("{viewer} can still browse everything, including R-rated titles.", {
+                      viewer: viewerName(editingViewer),
+                    })
+                  : t("Rows on {page} don’t limit what {viewer} can browse.", {
+                      page: pageName,
+                      viewer: viewerName(previewViewer),
+                    })}
+              </span>
+              <Link
+                to={`/viewers/${previewViewer.id}/limits`}
+                className="font-medium text-primary hover:underline"
               >
-                {t("Set a content rating limit")}
+                {t("Set Parental controls →")}
+              </Link>
+              {editingViewer && !editingViewer.isOwner ? (
+                <div className="w-full">
+                  <RatingLimitRow
+                    value={ratingDraft?.viewer === editingViewer.id ? ratingDraft.value : ""}
+                    onChange={(value) => setRatingDraft({ viewer: editingViewer.id, value })}
+                  />
+                  <Button
+                    size="sm"
+                    disabled={
+                      savingRating || !ratingDraft?.value || ratingDraft.viewer !== editingViewer.id
+                    }
+                    onClick={async () => {
+                      if (!ratingDraft || ratingDraft.viewer !== editingViewer.id) return;
+                      setSavingRating(true);
+                      try {
+                        const updated = await api.updateUser(editingViewer.id, {
+                          maxContentRating: ratingDraft.value,
+                        });
+                        setLimits((current) => ({
+                          ...current,
+                          [editingViewer.id]: updated?.maxContentRating ?? ratingDraft.value,
+                        }));
+                        setPreviewRefresh((revision) => revision + 1);
+                        toast.success(t("Rating limit saved"));
+                      } catch (error) {
+                        toast.error(errorMessage(error));
+                      } finally {
+                        setSavingRating(false);
+                      }
+                    }}
+                  >
+                    {t("Set a content rating limit")}
+                  </Button>
+                </div>
+              ) : null}
+              <Button
+                variant="ghost"
+                size="sm"
+                className="ml-auto h-6 px-1"
+                aria-label={t("Dismiss")}
+                onClick={() => setDismissedLimits([...dismissedLimits, previewViewer.id])}
+              >
+                <X size={13} />
               </Button>
             </div>
           ) : null}
-          <Button
-            variant="ghost"
-            size="sm"
-            className="ml-auto h-6 px-1"
-            aria-label={t("Dismiss")}
-            onClick={() => setDismissedLimits([...dismissedLimits, previewViewer.id])}
-          >
-            <X size={13} />
-          </Button>
-        </div>
-      ) : null}
-      {preview?.access ? (
-        <div
-          className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-primary/30 bg-primary-subtle/40 px-4 py-3 text-sm"
-          aria-label={t("Viewer access")}
-        >
-          <span className="inline-flex items-center gap-1.5 font-semibold text-fg">
-            <ShieldCheck size={16} className="text-primary" />
-            {preview.access.ageLimit
-              ? t("{viewer} · age limit {limit}", {
-                  viewer: preview.access.name,
-                  limit: preview.access.ageLimit,
-                })
-              : preview.access.name}
-          </span>
-          <span className="text-fg-muted">
-            {preview.access.unrated === "hidden"
-              ? t("Unrated titles hidden")
-              : t("Unrated titles shown")}
-          </span>
-          <span className="text-fg-muted">
-            {preview.access.hiddenLibraries?.length
-              ? t("Sees {seen} of {total} libraries (not {hidden})", {
-                  seen: preview.access.librariesSeen,
-                  total: preview.access.librariesTotal,
-                  hidden: preview.access.hiddenLibraries.join(", "),
-                })
-              : t("Sees all {total} libraries", { total: preview.access.librariesTotal })}
-          </span>
-          <Link
-            to={`/viewers/${preview.access.viewer}`}
-            className="ml-auto text-sm font-medium text-primary hover:underline"
-          >
-            {t("Change in Viewers ›")}
-          </Link>
-        </div>
-      ) : null}
-      <div className={cn(compact && "lg:grid lg:grid-cols-[minmax(0,1fr)_18rem] lg:gap-4")}>
-        {preview && !previewError ? (
-          <details
-            open={posterPreviewOpen}
-            onToggle={(e) => setPosterPreviewOpen(e.currentTarget.open)}
-            className={cn(
-              "mb-4 self-start rounded-lg border border-border bg-surface px-4 py-3",
-              compact && "lg:col-start-2 lg:row-start-1",
-            )}
-          >
-            <summary className="cursor-pointer text-sm font-medium">
-              {t("What {viewer} sees", {
-                viewer: previewViewer ? viewerName(previewViewer) : t("Typical viewer"),
-              })}
-            </summary>
+          {preview?.access ? (
             <div
-              className={cn(
-                "mt-3 rounded-xl bg-bg p-3",
-                compact ? "space-y-1" : "space-y-4 border-4 border-border",
-              )}
+              className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-primary/30 bg-primary-subtle/40 px-4 py-3 text-sm"
+              aria-label={t("Viewer access")}
             >
-              <p className="text-xs font-medium text-fg-muted">
-                {deviceLabel(device)} · {pageName}
-              </p>
-              <p className="text-xs text-fg-muted">
-                {previewing
-                  ? t("Building the page")
-                  : dirty || pendingShown
-                    ? t("Page draft")
-                    : t("Saved page")}
-              </p>
-              {visiblePreview.map((row) => (
-                <section key={row.hubId} className="min-w-0">
-                  <h3 className="mb-1 text-sm font-semibold">
-                    <span className="me-2 text-fg-muted">
-                      {row.kind === FEATURED_BANNER
-                        ? t("Top banner")
-                        : `#${previewPositions.get(row.hubId)}`}
-                    </span>
-                    {previewRowName(row, sourceByKind.get(row.kind)?.title)}
-                  </h3>
-                  {!compact ? <RowBody row={row} showRating={Boolean(preview.access)} /> : null}
-                </section>
-              ))}
+              <span className="inline-flex items-center gap-1.5 font-semibold text-fg">
+                <ShieldCheck size={16} className="text-primary" />
+                {preview.access.ageLimit
+                  ? t("{viewer} · age limit {limit}", {
+                      viewer: preview.access.name,
+                      limit: preview.access.ageLimit,
+                    })
+                  : preview.access.name}
+              </span>
+              <span className="text-fg-muted">
+                {preview.access.unrated === "hidden"
+                  ? t("Unrated titles hidden")
+                  : t("Unrated titles shown")}
+              </span>
+              <span className="text-fg-muted">
+                {preview.access.hiddenLibraries?.length
+                  ? t("Sees {seen} of {total} libraries (not {hidden})", {
+                      seen: preview.access.librariesSeen,
+                      total: preview.access.librariesTotal,
+                      hidden: preview.access.hiddenLibraries.join(", "),
+                    })
+                  : t("Sees all {total} libraries", { total: preview.access.librariesTotal })}
+              </span>
+              <Link
+                to={`/viewers/${preview.access.viewer}`}
+                className="ml-auto text-sm font-medium text-primary hover:underline"
+              >
+                {t("Change in Viewers ›")}
+              </Link>
             </div>
-          </details>
-        ) : null}
-        {previewError ? (
-          <ErrorPanel error={previewError} />
-        ) : !preview ? (
-          <div className="grid place-items-center p-10">
-            <Spinner size={22} label={t("Building the page")} />
-          </div>
-        ) : (
-          <div className="min-w-0 lg:col-start-1 lg:row-start-1">
-            {(preview.rows ?? [])
-              .filter(
-                (row) =>
-                  row.kind === FEATURED_BANNER &&
-                  row.rowId &&
-                  previewPage?.rows.some((stored) => stored.id === row.rowId),
-              )
-              .map((row) => renderRow({ row, index: -1 }, 0))}
-            <InsertGap
-              at={1}
-              onAdd={(at) => openAdd(at, 0)}
-              active={
-                drawer?.kind === "add" &&
-                drawer.at === 1 &&
-                drawer.picking &&
-                drawer.beforeIndex === 0
-              }
-              onDrop={() => dropBefore(0)}
-              dropIndex={0}
-              dropTarget={touchOver === 0}
+          ) : null}
+        </details>
+      ) : null}
+      {previewError ? (
+        <ErrorPanel error={previewError} />
+      ) : !preview ? (
+        <div className="grid place-items-center p-10">
+          <Spinner size={22} label={t("Building the page")} />
+        </div>
+      ) : (
+        <div ref={rowList} className="space-y-2">
+          {visibleRows.map((item, index) => (
+            <div key={item.row.hubId}>
+              {renderRow(item, index)}
+              {item.row.kind !== FEATURED_BANNER ? (
+                <InsertGap
+                  at={item.position! + 1}
+                  onAdd={(position) => withScope(() => openAdd(position, item.index + 1))}
+                  active={drawer?.kind === "add" && drawer.beforeIndex === item.index + 1}
+                  onDrop={() => dropBefore(visibleRows[index + 1]?.index ?? null)}
+                  dropIndex={visibleRows[index + 1]?.index ?? -1}
+                  dropTarget={touchOver === (visibleRows[index + 1]?.index ?? -1)}
+                />
+              ) : null}
+            </div>
+          ))}
+          {!visibleRows.length ? (
+            <EmptyState
+              icon={<Sparkles />}
+              title={t("Nothing on this page yet")}
+              description={t("Use + to add the first row.")}
             />
-            {display.length === 0 ? (
-              <EmptyState
-                icon={<Sparkles />}
-                title={t("Nothing on this page yet")}
-                description={t("Use + to add the first row.")}
-              />
-            ) : null}
-            {sections
-              .filter((section) => section.groups.length)
-              .map((section) => (
-                <section
-                  key={section.title}
-                  aria-label={section.title}
-                  className="border-t border-border pt-3"
-                >
-                  <h2 className="px-2 pb-1 text-sm font-semibold text-fg">{section.title}</h2>
-                  {section.title === t("Rows Ether can show") ? (
-                    <p className="px-2 pb-2 text-xs text-fg-muted">
-                      {t(
-                        "Ether picks up to {count} rows per viewer using their watch history and your Tuning. Most suggested rows need {minimum} matching titles. Ether skips titles already shown above.",
-                        { count: maxSuggested, minimum: 12 },
-                      )}
-                    </p>
-                  ) : null}
-                  {section.groups.map((g) => {
-                    const body = g.items.map(renderRow);
-                    const last = g.items[g.items.length - 1]!;
-                    const gapIndex = last.index + 1;
-                    const gapAt =
-                      (last.position ??
-                        display.slice(0, gapIndex).filter((d) => !d.row.ghost).length) + 1;
-                    return (
-                      <div key={g.rowId ?? g.items[0]!.row.hubId}>
-                        {g.label && g.items.length > 1 ? (
-                          <Block label={g.label}>{body}</Block>
-                        ) : (
-                          body
-                        )}
-                        <InsertGap
-                          at={gapAt}
-                          onAdd={(at) => openAdd(at, gapIndex)}
-                          active={
-                            drawer?.kind === "add" &&
-                            drawer.picking &&
-                            drawer.beforeIndex === gapIndex
-                          }
-                          onDrop={() =>
-                            dropBefore(last.index + 1 < display.length ? last.index + 1 : null)
-                          }
-                          dropIndex={last.index + 1 < display.length ? last.index + 1 : -1}
-                          dropTarget={
-                            touchOver === (last.index + 1 < display.length ? last.index + 1 : -1)
-                          }
-                        />
-                      </div>
-                    );
-                  })}
-                </section>
-              ))}
-            <p className="mt-3 text-sm font-medium text-fg">
-              {t("Viewers get {fixed}, plus up to {suggested} that Ether picks from {available}.", {
-                fixed: tn(
-                  pinned,
-                  "{count} fixed row with titles",
-                  "{count} fixed rows with titles",
-                ),
-                suggested: tn(picked, "{count} row", "{count} rows"),
-                available: tn(unpinned, "{count} other row", "{count} other rows"),
-              })}
+          ) : null}
+          {unavailableRows.length ? (
+            <details
+              open={availableOpen}
+              onToggle={(event) => setAvailableOpen(event.currentTarget.open)}
+              className="rounded-xl border border-border bg-surface px-3 py-2.5"
+            >
+              <summary className="cursor-pointer font-medium">
+                {t("Also available to Ether ({count})", { count: unavailableRows.length })}
+              </summary>
+              <div className="mt-3 space-y-2">
+                {unavailableRows.map((item, index) => (
+                  <div key={item.row.hubId}>{renderRow(item, index, true)}</div>
+                ))}
+              </div>
+            </details>
+          ) : null}
+          <details className="rounded-xl border border-border px-3 py-2.5 text-sm text-fg-muted">
+            <summary className="cursor-pointer font-medium">{t("Page details")}</summary>
+            <p className="my-2">
+              {appsLine(summary?.apps, pageName, pageKey === PAGE_HOME, pageLibrary?.name, locale)}
             </p>
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-              <label className="flex flex-wrap items-center gap-2 text-sm text-fg-muted">
+            <p className="my-2">
+              {t(
+                "Ether picks up to {count} rows per viewer using their watch history and your Tuning. Most suggested rows need {minimum} matching titles. Ether skips titles already shown above.",
+                { count: Math.max(0, rowLimit - fixedCount), minimum: 12 },
+              )}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-2">
                 {t("Viewers see up to")}
                 <LengthInput
                   label={t("Up to how many rows")}
                   value={length.rows}
                   placeholder={doc.data?.defaultLength}
-                  onChange={(n) => setLength({ ...length, rows: n })}
+                  onChange={(rows) => withScope((scope) => setLength({ ...length, rows }, scope))}
                 />
-                {t(
-                  "rows. Ether fills the slots between your pinned rows with the best fits for each viewer.",
-                )}
+                {t("rows")}
               </label>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-pressed={rowDetails}
+                onClick={() => setRowDetails(!rowDetails)}
+              >
+                {t("Row details")}
+              </Button>
               {editingFor == null ? (
                 <Button
                   variant="outline"
                   size="sm"
                   disabled={loadingTemplate}
                   onClick={() =>
-                    void withTemplate((p, template) => ({
-                      ...p,
-                      rows: [...p.rows, ...missingDefaults(p, template)],
-                    }))
+                    withScope((scope) => {
+                      if (scope == null)
+                        void withTemplate((p, template) => ({
+                          ...p,
+                          rows: [...p.rows, ...missingDefaults(p, template)],
+                        }));
+                    })
                   }
                 >
                   {t("Add suggested rows")}
                 </Button>
               ) : null}
             </div>
-          </div>
-        )}
-      </div>
+          </details>
+        </div>
+      )}
     </div>
   );
 
@@ -2971,17 +3044,17 @@ function PageEditor({
 
   return (
     <>
-      <Workspace
-        title={t("Recommendations")}
-        subtitle={t("What viewers see first on Home and each library")}
-      >
+      <Workspace title={t("Recommendations")}>
         {state ?? (
           <div
             data-workspace-scroll=""
-            className="app-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-bg"
+            className="app-scroll flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden bg-bg"
           >
             {toolbar}
-            <main aria-label={t("The page: edit rows right here")} className="p-3 sm:px-6 sm:py-4">
+            <main
+              aria-label={t("The page: edit rows right here")}
+              className="flex-1 p-3 sm:px-6 sm:py-4"
+            >
               {draft ? (
                 pageView
               ) : (
@@ -2990,6 +3063,7 @@ function PageEditor({
                 </div>
               )}
             </main>
+            {saveBar}
           </div>
         )}
       </Workspace>
@@ -3026,7 +3100,10 @@ function PageEditor({
           key={`child-${editingViewer.id}`}
           viewer={editingViewer}
           pageName={pageName}
-          onClose={() => setChildSetup(false)}
+          onClose={() => {
+            setChildSetup(false);
+            if (params.has("task")) setQuery({ task: null });
+          }}
           onSavePage={async (rating) => {
             setLimits((current) => ({ ...current, [editingViewer.id]: rating }));
             setPreviewRefresh((revision) => revision + 1);
@@ -3046,7 +3123,7 @@ function PageEditor({
             }
             doc.setData(next);
             setSaveSummary({
-              message: t("Saved · {viewer}’s {page} updated", {
+              message: t("Saved. {viewer}’s {page} updated.", {
                 viewer: viewerName(editingViewer),
                 page: pageName,
               }),
@@ -3202,10 +3279,6 @@ function pageForViewer(page: RowPage, viewer: number): RowPage {
   };
 }
 
-function previewStorageKey(page: string): string {
-  return `ether.recommendations.preview:${page}`;
-}
-
 function editorAudienceAllows(row: PageRow, viewer: number | null): boolean {
   const audience = row.placement.audience;
   if (audience?.mode === "only")
@@ -3244,4 +3317,16 @@ function viewerSortPriority(viewer: Viewer): number {
     /(kids?|child|children|family)/i.test(viewer.title)
     ? 1
     : 0;
+}
+
+function isShown(row: PreviewRow): boolean {
+  return !row.ghost && row.mode !== "hide" && !row.pageFull && !row.emptyReason;
+}
+
+function rememberedScreen(page: string): string {
+  try {
+    return localStorage.getItem(`ether.recommendations.screen:${page}`) ?? "everyone";
+  } catch {
+    return "everyone";
+  }
 }

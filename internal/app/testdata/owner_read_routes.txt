@@ -282,6 +282,7 @@ livetv/handler.go ownerHandler GET /channels/page | read
 livetv/handler.go ownerHandler GET /channels/summary | read
 livetv/handler.go ownerHandler GET /channels/{id} | read
 livetv/handler.go ownerHandler GET /channels/{id}/logo | derived
+livetv/handler.go ownerHandler GET /channels/{id}/programme-art/{programme} | derived
 livetv/handler.go ownerHandler GET /channels/{id}/sources/status | read
 livetv/handler.go ownerHandler GET /diagnostics | read
 livetv/handler.go ownerHandler GET /groups | read

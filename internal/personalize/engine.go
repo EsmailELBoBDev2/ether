@@ -269,7 +269,7 @@ type Engine struct {
 	closed       bool
 	coldDeadline time.Time // non-zero after the first cold-model wait starts
 	models       map[int64]*userModel
-	velaCold     map[int64]velaColdModel
+	velaModels   map[int64]velaPageModel
 	users        map[int64]core.User
 	lastCtx      map[int64]core.HubContext
 	flights      map[int64]*flight
@@ -754,7 +754,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	}
 	var m *userModel
 	if strings.EqualFold(hc.Product, "Vela") && u.ID > 0 {
-		m = e.velaModelFor(&u, hc.Now, exclusionSig)
+		m = e.velaModelForPage(ctx, &u, hc, exclusionSig)
 		wait = false
 	} else {
 		m = e.modelFor(ctx, &u, wait)
@@ -806,7 +806,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	} else {
 		observe = nil
 	}
-	owner, ownerVer := e.ownerRows(ctx, &u, hc, section, pl, wait)
+	owner, ownerVer := e.ownerRows(ctx, &u, hc, section, pl, wait, m)
 	// Rows the page builds for itself (another window, chosen libraries,
 	// one row per library) join the owner rows: the same gates, dedupe and
 	// ranking apply to them.
@@ -1076,9 +1076,9 @@ const memoMaxBytes = 32 << 20
 
 func (e *Engine) pruneMemos(now time.Time) {
 	e.mu.Lock()
-	for viewer, cold := range e.velaCold {
-		if cold.minute < now.Unix()/60 {
-			delete(e.velaCold, viewer)
+	for viewer, selected := range e.velaModels {
+		if selected.minute < now.Unix()/60-1 {
+			delete(e.velaModels, viewer)
 		}
 	}
 	e.mu.Unlock()

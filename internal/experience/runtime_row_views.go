@@ -21,7 +21,7 @@ type RuntimeRowViews struct {
 	DB                  *sql.DB
 	PendingWatch        func(int64) uint64
 	CurrentAvailable    func(context.Context, []core.Title) []core.Title
-	ListingRevision     func(int64) string
+	ListingRevision     func(context.Context, *core.User, time.Time) (string, error)
 	HomeRowsRevision    func(context.Context, *core.User) string
 	Protocol            core.Protocol
 	Receipts            *Receipts
@@ -104,7 +104,13 @@ func (d RuntimeRowViews) readRowViewRevision(ctx context.Context, user *core.Use
 	return hex.EncodeToString(sum[:]), nil
 }
 
+type rowListingSituationKey struct{}
 type rowRevisionKey struct{}
+
+func snapshotRequest(req frontend.RowViewRequest) frontend.RowRequest {
+	return frontend.RowRequest{Viewer: req.Viewer, Device: req.Device, Placement: req.Placement, ViewID: req.ViewID, Item: req.Item, Limit: 50}
+}
+
 type rowRevisionProof struct {
 	viewer   *core.User
 	revision string
@@ -161,7 +167,7 @@ func NewRuntimeRowViews(d RuntimeRowViews) (*RowViewService, error) {
 		return title, err
 	}
 	options := RowViewOptions{
-		DB: d.DB, TTL: 15 * time.Minute, Active: d.Active, Receipts: receipts, ListingRevision: d.ListingRevision,
+		DB: d.DB, TTL: 15 * time.Minute, Active: d.Active, Receipts: receipts,
 		PreparePolicy: func(ctx context.Context, u *core.User) (context.Context, error) {
 			revision, err := d.rowViewRevision(ctx, u)
 			return context.WithValue(ctx, rowRevisionKey{}, rowRevisionProof{u, revision}), err
@@ -215,8 +221,11 @@ func NewRuntimeRowViews(d RuntimeRowViews) (*RowViewService, error) {
 				return nil, ErrRowViewStale
 			}
 			request.Viewer = fresh
-			r := frontend.RowRequest{Viewer: request.Viewer, Device: request.Device, Placement: request.Placement, ViewID: request.ViewID, Item: request.Item, Limit: 50}
-			situation := d.Situation(r)
+			r := snapshotRequest(request)
+			situation, ok := ctx.Value(rowListingSituationKey{}).(core.HomeSituation)
+			if !ok {
+				situation = d.Situation(r)
+			}
 			result, err := d.Snapshot(ctx, r, situation)
 			if err != nil {
 				return nil, err
@@ -483,6 +492,13 @@ func NewRuntimeRowViews(d RuntimeRowViews) (*RowViewService, error) {
 			}
 		}
 		return entries, nil
+	}
+	if d.ListingRevision != nil {
+		options.PrepareListing = func(ctx context.Context, req frontend.RowViewRequest) (context.Context, string, error) {
+			situation := d.Situation(snapshotRequest(req))
+			revision, err := d.ListingRevision(ctx, req.Viewer, situation.Now)
+			return context.WithValue(ctx, rowListingSituationKey{}, situation), revision, err
+		}
 	}
 	return NewRowViewService(options)
 }

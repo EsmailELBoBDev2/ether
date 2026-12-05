@@ -282,6 +282,7 @@ export interface PreviewSummary {
 }
 export interface PagePreview {
   summary: PreviewSummary;
+  personalPicksPendingFor?: string;
   rows: PreviewRow[] | null;
   access?: ViewerAccess | null;
 }

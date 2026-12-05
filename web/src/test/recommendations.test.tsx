@@ -399,6 +399,20 @@ describe("Recommendations designer", () => {
     expect(peekDraft("home")).toBeNull();
   });
 
+  it("shows when the viewer’s personal picks are still being prepared", async () => {
+    renderApp("/recommendations?as=3", {}, (fake) => {
+      const fetch = fake.fetch;
+      fake.fetch = async (input, init) => {
+        const response = await fetch(input, init);
+        if (!String(input).endsWith("/pages/home/preview")) return response;
+        return Response.json({ ...(await response.json()), personalPicksPendingFor: "Marcus" });
+      };
+    });
+    expect(
+      await screen.findByText("Personal picks are still being prepared for Marcus", {}, WAIT),
+    ).toHaveAttribute("role", "status");
+  });
+
   it("numbers each emitted rotating shelf even when both use the same settings", async () => {
     renderApp("/recommendations", {}, (fake) => {
       const fetch = fake.fetch;

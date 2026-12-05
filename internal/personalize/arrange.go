@@ -989,7 +989,7 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 		user = *u
 	}
 	ctx = core.WithCatalogViewer(ctx, &user)
-	excluded, _, err := e.exclusions(ctx, &user)
+	excluded, exclusionSig, err := e.exclusions(ctx, &user)
 	if err != nil {
 		return core.Hub{}, false
 	}
@@ -1004,7 +1004,11 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 		hc.SectionID = e.firstSectionID(ctx, section)
 	}
 	pl := e.planFor(ctx, user.ID, e.sectionFor(section, hc))
-	owner, _ := e.ownerRows(ctx, &user, hc, section, pl, false)
+	var selected *userModel
+	if strings.EqualFold(hc.Product, "Vela") && user.ID > 0 {
+		selected = e.velaModelFor(&user, hc.Now, exclusionSig)
+	}
+	owner, _ := e.ownerRows(ctx, &user, hc, section, pl, false, selected)
 	e.mu.Lock()
 	m := e.models[user.ID]
 	gm := e.models[genericID]

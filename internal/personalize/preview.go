@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -53,6 +54,8 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 			skipped[hub] = append(skipped[hub], core.SkippedRowTitle{RatingKey: title.Key, Title: title.Title, Reason: reason, EarlierRowHubID: earlier})
 		}
 	})
+	var personalPicksPending atomic.Bool
+	ctx = context.WithValue(ctx, velaFallbackObserverKey{}, &personalPicksPending)
 	rows, err := e.previewRows(ctx, user, hc, key, count)
 	if err != nil {
 		return nil, err
@@ -61,6 +64,9 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 	library, _, _ := key.Library()
 	libs := e.presentationLibraries(ctx)
 	out := &core.PagePreview{Rows: []core.HomeRow{}, GeneratedAt: e.now(), Context: hc}
+	if personalPicksPending.Load() {
+		out.PersonalPicksPendingFor = firstNonEmptyString(user.Title, user.Username)
+	}
 	skippedByRow := make(map[string][]core.SkippedRowTitle)
 	for _, hub := range slices.Sorted(maps.Keys(skipped)) {
 		titles := skipped[hub]
@@ -368,6 +374,7 @@ func (e *Engine) previewRows(ctx context.Context, user *core.User, hc core.HubCo
 	}
 	if available {
 		ctx = core.WithRowPreviewObserver(ctx, nil)
+		ctx = context.WithValue(ctx, velaFallbackObserverKey{}, (*atomic.Bool)(nil))
 		hc.Product = "Vela"
 	}
 	p, err := e.PreviewHome(ctx, user, hc, sectionOfKey(key), count)

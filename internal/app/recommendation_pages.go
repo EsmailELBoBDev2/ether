@@ -322,7 +322,7 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 			case entry.LiveChannel != nil && entry.LiveChannel.Current != nil:
 				programme := entry.LiveChannel.Current
 				art := livetv.PreviewProgrammeArtPath(viewer, entry.LiveChannel.ID, programme.ID)
-				home.Items = append(home.Items, core.Title{Key: livetv.PreviewChannelKey(entry.LiveChannel.ID), Title: programme.Title, Type: "live", PosterPath: art})
+				home.Items = append(home.Items, core.Title{Key: livetv.PreviewChannelKey(entry.LiveChannel.ID), Title: programme.Title, Type: "live", ContentRating: programme.Rating, PosterPath: art})
 			}
 		}
 		if surface := present.Surface; surface != nil && a.pluginsRT != nil && a.pluginsRT.screens != nil &&

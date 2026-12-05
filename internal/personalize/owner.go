@@ -638,6 +638,7 @@ func (e *Engine) Refresh(ctx context.Context, user *core.User) error {
 	if err := e.Rebuild(ctx, user); err != nil {
 		return err
 	}
+	e.clearVelaPageModel(user.ID)
 	e.clearPresentation(user.ID)
 	return nil
 }
@@ -726,6 +727,7 @@ func (e *Engine) SetTasteOverrides(ctx context.Context, user *core.User, os []co
 	if err := e.Rebuild(ctx, user); err != nil {
 		return nil, err
 	}
+	e.clearVelaPageModel(user.ID)
 	return e.Taste(ctx, user)
 }
 

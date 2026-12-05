@@ -173,9 +173,10 @@ type PagePreviewRequest struct {
 
 // PagePreview lists served rows in viewer order and includes diagnostics for hidden rows.
 type PagePreview struct {
-	Summary PreviewCounts `json:"summary"`
-	Rows    []HomeRow     `json:"rows"`
-	Access  *ViewerAccess `json:"access,omitempty"`
+	Summary                 PreviewCounts `json:"summary"`
+	Rows                    []HomeRow     `json:"rows"`
+	Access                  *ViewerAccess `json:"access,omitempty"`
+	PersonalPicksPendingFor string        `json:"personalPicksPendingFor,omitempty"`
 	// GeneratedAt and Context echo the request.
 	GeneratedAt time.Time  `json:"generatedAt"`
 	Context     HubContext `json:"context"`

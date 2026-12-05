@@ -27,7 +27,11 @@ import (
 type experienceSituationKey struct{}
 
 func situationFor(req frontend.RowRequest) core.HomeSituation {
-	h := core.NewHubContext(time.Now().Local(), req.Device.Product, req.Device.Platform, req.Device.DeviceName)
+	return situationAt(req, time.Now())
+}
+
+func situationAt(req frontend.RowRequest, at time.Time) core.HomeSituation {
+	h := core.NewHubContext(at.Local(), req.Device.Product, req.Device.Platform, req.Device.DeviceName)
 	h.ClientID = req.Device.ID
 	h.SectionID, _ = strconv.Atoi(req.ViewID)
 	return core.HomeSituation{Device: h.Device, Daypart: h.Daypart, Weekend: h.Weekend, Now: h.Now, LibraryID: h.SectionID, Product: h.Product, Platform: h.Platform, ClientID: h.ClientID, SessionID: h.SessionID}

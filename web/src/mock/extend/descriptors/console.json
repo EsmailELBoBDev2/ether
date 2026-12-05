@@ -139,7 +139,10 @@
     "meta": {
       "keywords": {},
       "agentSuggestion": true,
-      "routePatterns": ["/releases", "/releases/*"]
+      "routePatterns": [
+        "/releases",
+        "/releases/*"
+      ]
     }
   },
   {
@@ -154,7 +157,10 @@
     "meta": {
       "keywords": {},
       "agentSuggestion": true,
-      "routePatterns": ["/livetv", "/livetv/*"]
+      "routePatterns": [
+        "/livetv",
+        "/livetv/*"
+      ]
     }
   },
   {
@@ -169,7 +175,10 @@
     "meta": {
       "keywords": {},
       "agentSuggestion": true,
-      "routePatterns": ["/sources", "/sources/*"]
+      "routePatterns": [
+        "/sources",
+        "/sources/*"
+      ]
     }
   },
   {
@@ -184,7 +193,10 @@
     "meta": {
       "keywords": {},
       "agentSuggestion": true,
-      "routePatterns": ["/activity", "/activity/*"]
+      "routePatterns": [
+        "/activity",
+        "/activity/*"
+      ]
     }
   },
   {

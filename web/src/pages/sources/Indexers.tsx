@@ -48,7 +48,12 @@ import { librariesApi } from "../libraries/api";
 import { useResolver } from "../releases/resolverDraft";
 import { LANGUAGE_TAGS } from "../libraries/browser/CatalogPickers";
 import { REGIONAL_TRACK_TAGS } from "../setup/language";
-import { IdentityRulesCard, IdentityRulesDrawer, IndexerIdentityRow } from "./IdentityRules";
+import {
+  formatIndexerTestDiagnostic,
+  IdentityRulesCard,
+  IdentityRulesDrawer,
+  IndexerIdentityRow,
+} from "./IdentityRules";
 import { hasUsableDebrid } from "./Debrid";
 import {
   DailyLimitField,
@@ -957,13 +962,14 @@ export function IndexerList({
               <TestButton
                 state={tests[draft.id] ?? { status: "idle" }}
                 onTest={() =>
-                  runTest(draft.id, () =>
-                    api.testIndexer(
+                  runTest(draft.id, async () => {
+                    const res = await api.testIndexer(
                       stremio
                         ? { ...draft, url: normalizeAddonUrl(draft.url), protocol: "torrent" }
                         : draft,
-                    ),
-                  )
+                    );
+                    return { ...res, detail: formatIndexerTestDiagnostic(res) };
+                  })
                 }
                 disabled={!draft.url}
               />

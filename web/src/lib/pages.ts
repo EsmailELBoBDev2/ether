@@ -355,7 +355,7 @@ export function setOverride(
 export function clearOverride(page: RowPage, viewer: number, rowId: string): RowPage {
   const variants = (page.variants ?? [])
     .map((v) => (v.viewer === viewer ? { ...v, rows: v.rows.filter((r) => r.row !== rowId) } : v))
-    .filter((v) => v.rows.length > 0 || v.length);
+    .filter((v) => v.viewer !== viewer || v.rows.length > 0 || v.length);
   return { ...page, variants };
 }
 

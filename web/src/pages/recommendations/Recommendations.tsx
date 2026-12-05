@@ -244,6 +244,8 @@ function PageRowView({
   pageRow,
 
   showRating,
+  compact,
+  emptyHint,
   collection,
   selected,
   fresh,
@@ -270,6 +272,8 @@ function PageRowView({
   pageRow: PageRow | undefined;
 
   showRating: boolean;
+  compact: boolean;
+  emptyHint?: string;
   collection: boolean;
   selected: boolean;
   fresh: boolean;
@@ -354,7 +358,7 @@ function PageRowView({
         "group/row rounded-xl px-2 py-3 transition-colors hover:bg-surface/60",
         selected && "bg-surface/70 ring-2 ring-primary/70",
         fresh && "border border-dashed border-primary/70 bg-primary-subtle/20",
-        (r.ghost || r.pageFull) && "opacity-55",
+        (r.ghost || r.pageFull) && !emptyHint && "opacity-55",
         (over || dropTarget) && "border-t-2 border-primary",
       )}
     >
@@ -394,7 +398,7 @@ function PageRowView({
           {r.title}
         </button>
         {fresh ? <Badge variant="info">{t("New · in the draft")}</Badge> : null}
-        {r.ghost ? (
+        {r.ghost && !emptyHint ? (
           <Badge variant="outline" className="gap-1 font-normal">
             <CalendarClock size={11} /> {t("Not right now")}
           </Badge>
@@ -466,10 +470,11 @@ function PageRowView({
           {editButton}
         </div>
       </div>
-      {r.pageFull ? (
+      {emptyHint ? <p className="text-xs text-fg-muted">{emptyHint}</p> : null}
+      {r.pageFull && !compact ? (
         <p className="mb-2 text-xs text-fg-muted">{t("May not show: the page is full")}</p>
       ) : null}
-      {r.ghost ? (
+      {compact || emptyHint ? null : r.ghost ? (
         <div className="flex flex-wrap items-center gap-x-2 text-xs text-fg-muted">
           <span>{r.hiddenReason}</span>
           {hintViewer ? (
@@ -606,6 +611,7 @@ export default function Recommendations() {
   // No "Leave site?" prompt: the draft is kept in local storage, which is
   // what "kept if you leave" promises.
 
+  const [compact, setCompact] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
   const [drawer, setDrawer] = useState<DrawerState | null>(null);
   const [device, setDevice] = useState<Device>("tv");
@@ -672,7 +678,12 @@ export default function Recommendations() {
       const ref = separator < 0 ? "" : addParam.slice(separator + 1);
       const at = draft.rows.length + 1;
       const row = linkedRow(kind, ref);
-      if (row) setPending({ row, beforeId: null, at });
+      if (row)
+        setPending({
+          row: { ...row, placement: withMode(row.placement, "pinned", at) },
+          beforeId: null,
+          at,
+        });
       setDrawer({ kind: "add", at, picking: !row });
     }
   }, [draft, sources.data, params, addParam, editingFor, setQuery]);
@@ -827,7 +838,14 @@ export default function Recommendations() {
         (p) => setOverride(p, editingFor, row.id, { look: row.look, placement: row.placement }),
         row.id,
       );
-    } else update((p) => replaceRow(p, row), row.id);
+    } else {
+      update((p) => {
+        if (row.placement.mode !== "pinned") return replaceRow(p, row);
+        const others = p.rows.filter((other) => other.id !== row.id);
+        const beforeId = others[(row.placement.position ?? 1) - 1]?.id ?? null;
+        return pinRowsInListOrder(insertRow(p, row, beforeId));
+      });
+    }
   };
   const rowOf = (id: string | undefined) =>
     id && draft ? draft.rows.find((r) => r.id === id) : undefined;
@@ -878,7 +896,7 @@ export default function Recommendations() {
             look: collectionCards && keep.source.kind !== source.kind ? {} : keep.look,
             placement: keep.placement,
           }
-        : row,
+        : { ...row, placement: withMode(row.placement, "pinned", drawer.at) },
       beforeId,
       at: drawer.at,
     });
@@ -901,8 +919,11 @@ export default function Recommendations() {
     if (params.get("row") || params.get("add")) setQuery({ row: null, add: null });
   };
   function insertPending(page: RowPage, entry: Pending) {
-    const next = insertRow(page, entry.row, entry.beforeId);
-    return entry.row.placement.mode === "pinned" ? next : pinRowsInListOrder(next);
+    const beforeId =
+      entry.row.placement.mode === "pinned"
+        ? (page.rows[(entry.row.placement.position ?? entry.at) - 1]?.id ?? null)
+        : entry.beforeId;
+    return pinRowsInListOrder(insertRow(page, entry.row, beforeId));
   }
   const commitAdd = () => {
     if (!pending || !pendingComplete) return;
@@ -1185,9 +1206,23 @@ export default function Recommendations() {
   // ---- layout ------------------------------------------------------------------------
   const pageName = summary?.name ?? (pageKey === PAGE_HOME ? t("Home") : t("This page"));
 
+  const changes = draft && saved ? countPageChanges(saved, draft) : 0;
+  const pageRows = draft?.rows.map((row) => effectiveRow(draft, row, previewAs)) ?? [];
+  const pinned = pageRows.filter((row) => row.placement.mode === "pinned").length;
+  const unpinned = pageRows.filter((row) => row.placement.mode === "auto").length;
+  const previewLength = draft ? effectiveLength(draft, previewAs) : {};
+  const previewLimit =
+    previewLength.byDevice?.[device] ?? previewLength.rows ?? doc.data?.defaultLength ?? 20;
+  const picked = Math.min(unpinned, Math.max(0, previewLimit - pinned));
+
   const actions = (
     <div className="flex flex-wrap items-center gap-2">
-      {dirty ? <Badge variant="warning">{t("Unsaved changes · kept if you leave")}</Badge> : null}
+      {dirty ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="warning">{t("Unsaved changes · kept if you leave")}</Badge>
+          <span role="status">{tn(changes, "{count} change", "{count} changes")}</span>
+        </div>
+      ) : null}
       {dirty && editingFor != null ? (
         <span className="text-xs text-fg-muted">
           {t("Affects only {viewer}", {
@@ -1264,31 +1299,38 @@ export default function Recommendations() {
   const settingsBody = draft ? (
     <div className="space-y-5">
       {editingFor == null ? (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={!draft.rows.length}
-          onClick={() => {
-            const allPinned = draft.rows.every((r) => r.placement.mode === "pinned");
-            update((p) => ({
-              ...p,
-              rows: p.rows.map((r, i) => ({
-                ...r,
-                placement: withMode(r.placement, allPinned ? "auto" : "pinned", i + 1),
-              })),
-            }));
-          }}
-        >
-          {draft.rows.length && draft.rows.every((r) => r.placement.mode === "pinned")
-            ? t("Unpin every row")
-            : t("Pin every row in its current order")}
-        </Button>
+        <div className="space-y-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!draft.rows.length}
+            onClick={() => {
+              const allPinned = draft.rows.every((r) => r.placement.mode === "pinned");
+              update((p) => ({
+                ...p,
+                rows: p.rows.map((r, i) => ({
+                  ...r,
+                  placement: withMode(r.placement, allPinned ? "auto" : "pinned", i + 1),
+                })),
+              }));
+            }}
+          >
+            {draft.rows.length && draft.rows.every((r) => r.placement.mode === "pinned")
+              ? t("Unpin every row")
+              : t("Pin every row in its current order")}
+          </Button>
+          <p className="text-xs text-fg-muted">
+            {t(
+              "Use pins to give everyone the order you see here. Rows still need titles and follow the limits you set for when and for whom they show.",
+            )}
+          </p>
+        </div>
       ) : null}
       <Section title={t("Length")}>
         <Line
           label={t("Up to")}
           hint={t(
-            "Pinned rows with titles always appear. Ether fills the remaining spaces up to this length.",
+            "This is the total for pinned and picked rows. Pinned rows with titles get their spots first, then Ether picks rows to fill the gaps.",
           )}
         >
           <span className="flex items-center gap-2">
@@ -1519,9 +1561,14 @@ export default function Recommendations() {
             <Settings2 size={14} />
             {t("Page settings")}
           </Button>
-          {actions}
+          {dirty ? null : actions}
         </span>
       </div>
+      {dirty ? (
+        <div className="mt-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-sm">
+          {actions}
+        </div>
+      ) : null}
     </div>
   );
 
@@ -1553,9 +1600,24 @@ export default function Recommendations() {
 
   const pageView = (
     <div>
-      <p className="mb-3 text-sm text-fg-muted">
-        {appsLine(summary?.apps, pageName, pageKey === PAGE_HOME, pageLibrary?.name)}
-      </p>
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1 text-sm text-fg-muted">
+          <p>{appsLine(summary?.apps, pageName, pageKey === PAGE_HOME, pageLibrary?.name)}</p>
+          <p>
+            {t(
+              "Pinned rows have a set spot. Ether can still show unpinned rows in the gaps, based on who is watching.",
+            )}
+          </p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          aria-pressed={compact}
+          onClick={() => setCompact(!compact)}
+        >
+          {t("Compact view")}
+        </Button>
+      </div>
       {editingViewer ? (
         <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-primary-subtle/40 px-3 py-1 text-sm text-primary">
           {t("Changing {page} just for {viewer}", {
@@ -1672,12 +1734,32 @@ export default function Recommendations() {
               const eff = pr && draft ? effectiveRow(draft, pr, editingFor) : pr;
               const source = pr ? sourceByKind.get(pr.source.kind) : sourceByKind.get(d.row.kind);
               const fresh = Boolean(d.row.rowId && !savedIds.has(d.row.rowId));
+              const duplicate = d.row.duplicateOf
+                ? (previewPage?.rows.findIndex((row) => row.id === d.row.duplicateOf) ?? -1)
+                : -1;
+              const emptyHint =
+                d.row.emptyReason === "no-history" && previewAs == null
+                  ? t(
+                      "Typical viewer has no watch history. Pick a real viewer in Preview to see theirs.",
+                    )
+                  : d.row.emptyReason === "duplicate"
+                    ? duplicate >= 0
+                      ? t(
+                          "The titles in this row already show elsewhere on the page, starting at row #{n}. Ether shows each title only once.",
+                          { n: duplicate + 1 },
+                        )
+                      : t(
+                          "The titles in this row already show elsewhere on the page. Ether shows each title only once.",
+                        )
+                    : undefined;
               return (
                 <PageRowView
                   key={d.row.hubId}
                   item={d}
                   pageRow={eff}
 
+                  compact={compact}
+                  emptyHint={emptyHint}
                   showRating={Boolean(preview.access)}
                   collection={(source?.kind ?? d.row.kind) === "collection"}
                   selected={Boolean(editingRowId && d.row.rowId === editingRowId)}
@@ -1742,6 +1824,12 @@ export default function Recommendations() {
               </div>
             );
           })}
+          <p className="mt-3 text-sm font-medium text-fg">
+            {t(
+              "Each viewer can see {pinned} pinned rows with titles, plus up to {picked} rows Ether picks for them from {unpinned} unpinned rows.",
+              { pinned, picked, unpinned },
+            )}
+          </p>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
             <label className="flex flex-wrap items-center gap-2 text-sm text-fg-muted">
               {t("Viewers see up to")}
@@ -1853,6 +1941,10 @@ export default function Recommendations() {
           viewers: viewers ?? [],
           editingFor: editingViewer,
           rows: draft?.rows,
+          position:
+            drawer?.kind === "add"
+              ? drawer.at
+              : (draft?.rows.findIndex((row) => row.id === editingRowId) ?? -1) + 1,
           preview: {
             viewer: previewAs ?? undefined,
             device,
@@ -1886,4 +1978,31 @@ function appsLine(
     return t("Inside {library} in Vela.", { library: library ?? page });
   }
   return t("Inside {library} in each app.", { library: library ?? page });
+}
+
+/** Count affected rows and settings relative to the saved page. */
+function countPageChanges(saved: RowPage, draft: RowPage): number {
+  const { rows: before, variants: beforeVariants, ...beforeSettings } = saved;
+  const { rows: after, variants: afterVariants, ...afterSettings } = draft;
+  const countDifferences = <K, V>(a: Map<K, V>, b: Map<K, V>) =>
+    [...new Set([...a.keys(), ...b.keys()])].filter(
+      (key) => JSON.stringify(a.get(key) ?? null) !== JSON.stringify(b.get(key) ?? null),
+    ).length;
+  const rows = (entries: PageRow[]) => new Map(entries.map((row, index) => [row.id, [row, index]]));
+  const variants = (entries: RowPage["variants"]) =>
+    new Map<string, unknown>(
+      entries?.flatMap(({ viewer, rows, length }) => [
+        [`${viewer}:length`, length] as const,
+        ...rows.map((row) => [`${viewer}:row:${row.row}`, row] as const),
+      ]),
+    );
+  return Math.max(
+    1,
+    countDifferences(rows(before), rows(after)) +
+      countDifferences(variants(beforeVariants), variants(afterVariants)) +
+      countDifferences(
+        new Map(Object.entries(beforeSettings)),
+        new Map(Object.entries(afterSettings)),
+      ),
+  );
 }

@@ -713,7 +713,10 @@ export function createPagesMock(deps: Deps) {
       };
       const pl = r.placement;
       const info = sourceInfo(r.source.kind);
-      const ghost = (hiddenReason: string, hints?: Pick<PreviewRow, "previewAs" | "previewAt">) => {
+      const ghost = (
+        hiddenReason: string,
+        hints?: Pick<PreviewRow, "previewAs" | "previewAt" | "emptyReason">,
+      ) => {
         ghosts.push({
           hubId: `${r.id}~ghost`,
           rowId: r.id,
@@ -771,6 +774,10 @@ export function createPagesMock(deps: Deps) {
           pl.when?.holidays?.length ? "Shows in its holiday season" : "Scheduled for another time",
           { previewAt: when?.toISOString() },
         );
+        continue;
+      }
+      if (viewer === 0 && ["continue", "up-next", "because-you-watched"].includes(r.source.kind)) {
+        ghost("Hidden for Typical viewer: personal row", { emptyReason: "no-history" });
         continue;
       }
       const built: PreviewRow[] = fan.map((l) => {
@@ -842,6 +849,28 @@ export function createPagesMock(deps: Deps) {
     pinned.sort((a, b) => a.pos - b.pos);
     for (const pin of pinned) rows.splice(pin.pos - 1, 0, ...pin.rows);
     rows.push(...ghosts, ...overflow);
+    // Collection copies in the mock stand in for identical title lists.
+    const collectionRows = new Map(
+      page.rows.map((row) => [
+        row.id,
+        row.source.collectionId ??
+          (row.source.kind === "collection" ? row.source.params?.collection : undefined),
+      ]),
+    );
+    const seenCollections = new Map<string, string>();
+    for (const row of rows) {
+      if (!row.rowId || row.ghost || row.pageFull || !row.items?.length) continue;
+      const collection = collectionRows.get(row.rowId);
+      if (!collection) continue;
+      const key = JSON.stringify([collection, row.library]);
+      const duplicateOf = seenCollections.get(key);
+      if (duplicateOf) {
+        row.items = [];
+        row.ghost = true;
+        row.emptyReason = "duplicate";
+        row.duplicateOf = duplicateOf;
+      } else seenCollections.set(key, row.rowId);
+    }
     const counted = rows.filter((r) => !r.ghost && !r.pageFull && !r.present.surface);
     const kidViewer = kid ? deps.viewers().find((v) => v.id === KID) : undefined;
     return {

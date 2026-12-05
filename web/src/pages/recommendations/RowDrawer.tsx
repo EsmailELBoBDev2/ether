@@ -90,6 +90,7 @@ export interface DrawerContext {
   preview: { viewer?: number; device: Device; at: string };
   /** The draft's rows, so the picker says what's already on the page. */
   rows?: PageRow[];
+  position: number;
 }
 
 /** "New collection…": Collection Studio, which comes back here with it as a new row. */
@@ -190,6 +191,7 @@ interface PickEntry {
   params: Record<string, string>;
   /** Rows of exactly this entry (this collection, this shelf) in the draft. */
   used: number;
+  existingPosition?: number;
 }
 
 function entriesFor(
@@ -235,6 +237,12 @@ function entriesFor(
                 : [s.plugin, lib].filter(Boolean).join(" · ") || s.title,
           params: { [ref.key]: r.value },
           used: rows ? usedBy(s.kind, ref.key, r.value) : s.used,
+          existingPosition:
+            s.kind === "collection"
+              ? (rows?.findIndex(
+                  (row) => row.source.kind === s.kind && row.source.params?.[ref.key] === r.value,
+                ) ?? -1) + 1
+              : undefined,
         });
       }
       continue;
@@ -259,6 +267,7 @@ function entriesFor(
         terms,
         params: {},
         used: rows?.filter((row) => row.source.collectionId === id).length ?? 0,
+        existingPosition: (rows?.findIndex((row) => row.source.collectionId === id) ?? -1) + 1,
       });
     }
   }
@@ -266,7 +275,7 @@ function entriesFor(
 }
 
 function isBuiltInRow(source: PageSource): boolean {
-  return Boolean(source.collectionId || source.collectionIds);
+  return source.kind !== "collection" && !source.plugin && source.group !== "plugins";
 }
 
 function PickButton({
@@ -295,11 +304,19 @@ function PickButton({
       >
         <span className="flex flex-wrap items-center gap-1.5">
           <span className="text-sm font-medium text-fg">{e.title}</span>
-          {isBuiltInRow(e.source) ? <Badge variant="outline">{t("Built in")}</Badge> : null}
+          <span className="inline-flex items-center gap-1.5">
+            {isBuiltInRow(e.source) ? <Badge variant="outline">{t("Built in")}</Badge> : null}
+            {e.used > 0 ? (
+              <span className="text-[11px] text-fg-subtle">
+                {e.existingPosition
+                  ? t("Already row #{n} on this page", { n: e.existingPosition })
+                  : t("used here")}
+              </span>
+            ) : null}
+          </span>
           {e.source.kind === "surface" || e.source.kind.startsWith("surface:") ? (
             <VelaOnlyChip />
           ) : null}
-          {e.used > 0 ? <span className="text-[11px] text-fg-subtle">{t("used here")}</span> : null}
         </span>
         <span className="block text-xs text-fg-muted">
           {pluginGroup && e.source.plugin && !e.description.includes(e.source.plugin)
@@ -746,7 +763,7 @@ function LibrariesSection({
       },
     });
   return (
-    <Section title={t("Libraries")} hint={t("Where the titles come from.")}>
+    <Section title={t("Libraries")} hint={t("Choose which libraries this row uses.")}>
       <Line label={t("Draw from")}>
         <Segmented
           ariaLabel={t("Draw from")}
@@ -1089,7 +1106,7 @@ function LookSection({
     onChange(next);
   };
   return (
-    <Section title={t("Look")} hint={t("Changes show in the page as you make them.")}>
+    <Section title={t("Look of this row")} hint={t("Changes show in the page as you make them.")}>
       <div className="space-y-2">
         <div
           role="radiogroup"
@@ -1147,7 +1164,9 @@ function LookSection({
         <>
           <Line
             label={hideWatchedLabel(experience)}
-            hint={t("Leave out titles the viewer has finished. Every app honours it.")}
+            hint={t(
+              "Leave out titles the viewer has finished from this row. Every app honours it.",
+            )}
           >
             <Switch
               aria-label={hideWatchedLabel(experience)}
@@ -1416,53 +1435,134 @@ function yearlyRange(r: { from: string; to: string; yearly?: boolean }) {
     : { from: r.from, to: r.to };
 }
 
+function PositionField({
+  value,
+  max,
+  onChange,
+}: {
+  value: number;
+  max: number;
+  onChange: (value: number) => void;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  const commit = (raw: string) => {
+    setText(null);
+    if (!raw.trim()) return;
+    const next = Math.min(max, Math.max(1, Math.round(Number(raw))));
+    if (Number.isFinite(next) && next !== value) onChange(next);
+  };
+  return (
+    <div className="flex items-center gap-1">
+      <Button
+        variant="outline"
+        size="sm"
+        aria-label={t("Move up")}
+        disabled={value <= 1}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => commit(String(value - 1))}
+      >
+        <ArrowUp size={14} />
+      </Button>
+      <Input
+        aria-label={t("Position")}
+        role="spinbutton"
+        aria-valuemin={1}
+        aria-valuemax={max}
+        aria-valuenow={value}
+        inputMode="numeric"
+        className="h-8 w-20"
+        value={text ?? value}
+        onChange={(event) => setText(event.currentTarget.value)}
+        onBlur={() => text !== null && commit(text)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            event.currentTarget.blur();
+          } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+            event.preventDefault();
+            commit(String(value + (event.key === "ArrowUp" ? 1 : -1)));
+          }
+        }}
+      />
+      <Button
+        variant="outline"
+        size="sm"
+        aria-label={t("Move down")}
+        disabled={value >= max}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => commit(String(value + 1))}
+      >
+        <ArrowDown size={14} />
+      </Button>
+    </div>
+  );
+}
+
 function PlacementSection({
+  placement,
+  position,
+  max,
+  onChange,
+}: {
+  placement: RowPlacement;
+  position: number;
+  max: number;
+  onChange: (placement: RowPlacement) => void;
+}) {
+  return (
+    <Section title={t("Who sees it and where")}>
+      <Segmented
+        ariaLabel={t("Who sees it and where")}
+        size="sm"
+        value={placement.mode}
+        onChange={(mode) => onChange(withMode(placement, mode, position))}
+        options={[
+          { value: "pinned", label: t("Same for everyone") },
+          { value: "auto", label: t("Picked for each viewer") },
+        ]}
+      />
+      <p className="text-xs text-fg-muted">
+        {placement.mode === "pinned"
+          ? t("Always shows in this spot for everyone (when it has titles)")
+          : t(
+              "Ether decides, per viewer, whether it shows and where, in the slots between your pinned rows",
+            )}
+      </p>
+      {placement.mode === "pinned" ? (
+        <Line label={t("Position")}>
+          <PositionField
+            value={placement.position ?? position}
+            max={max}
+            onChange={(next) => onChange({ ...placement, position: next })}
+          />
+        </Line>
+      ) : null}
+    </Section>
+  );
+}
+
+function VisibilitySection({
   placement,
 
   viewers,
   onChange,
   lockAudience,
-  rowCount,
 }: {
   placement: RowPlacement;
 
   viewers: Viewer[];
   onChange: (p: RowPlacement) => void;
   lockAudience?: boolean;
-  rowCount: number;
 }) {
   const [more, setMore] = useState(
     Boolean(
       placement.notAbove || placement.notBelow || placement.daysPerWeek || placement.priority,
     ),
   );
-  const modes: { value: "pinned" | "auto"; label: string }[] = [
-    { value: "pinned", label: t("Same for everyone") },
-    { value: "auto", label: t("Picked for each viewer") },
-  ];
   const audience = placement.audience?.mode ?? "everyone";
   const set = (p: Partial<RowPlacement>) => onChange({ ...placement, ...p });
   return (
-    <Section title={t("Placement")} hint={t("Where, when and for whom.")}>
-      <Line label={t("On this page")}>
-        <Segmented
-          ariaLabel={t("Placement")}
-          size="sm"
-          value={placement.mode}
-          onChange={(mode) => onChange(withMode(placement, mode === "pinned" ? "pinned" : "auto"))}
-          options={modes}
-        />
-      </Line>
-      {placement.mode === "pinned" ? (
-        <Line label={t("Position")}>
-          <NumberField
-            label={t("Position")}
-            max={Math.max(50, rowCount)}
-            value={placement.position}
-            onChange={(n) => set({ position: n ?? 1 })}
-          />
-        </Line>
-      ) : null}
+    <Section title={t("When and for whom")}>
       {placement.mode !== "hide" ? (
         <>
           <ScheduleEditor when={placement.when} onChange={(when) => set({ when })} />
@@ -2166,6 +2266,17 @@ export function RowDrawer({
             <ContentTab ctx={ctx} row={row} source={source} />
           ) : (
             <div className="space-y-5">
+              <PlacementSection
+                key={`placement-${row.id}`}
+                placement={row.placement}
+                position={ctx.position}
+                max={
+                  ctx.editingFor && !isNew
+                    ? Math.max(50, ctx.rows?.length ?? 0)
+                    : (ctx.rows?.length ?? 0) + Number(isNew)
+                }
+                onChange={(placement) => onChange({ ...row, placement })}
+              />
               <Section title={t("What fills it")}>
                 <Line
                   label={
@@ -2202,6 +2313,13 @@ export function RowDrawer({
                     ) : null}
                   </span>
                 </Line>
+                {builtIn && editCollection ? (
+                  <p className="text-xs text-fg-muted">
+                    {t(
+                      "Shared by Home, Movies and TV Shows — editing the collection changes all of them",
+                    )}
+                  </p>
+                ) : null}
                 {surface ? (
                   <p className="text-xs text-fg-muted">
                     {t("Drawn by {plugin} in Vela", {
@@ -2275,7 +2393,7 @@ export function RowDrawer({
                   </details>
                 ) : null}
                 <Line
-                  label={t("Name")}
+                  label={t("Name for this row")}
                   hint={
                     row.scope.perLibrary
                       ? t("{library} becomes each library's name.")
@@ -2283,7 +2401,7 @@ export function RowDrawer({
                   }
                 >
                   <Input
-                    aria-label={t("Name")}
+                    aria-label={t("Name for this row")}
                     className="h-8 w-56"
                     maxLength={80}
                     disabled={viewerOnly}
@@ -2319,10 +2437,9 @@ export function RowDrawer({
                   onChange={(look) => onChange({ ...row, look })}
                 />
               ) : null}
-              <PlacementSection
+              <VisibilitySection
+                key={`visibility-${row.id}`}
                 placement={row.placement}
-                rowCount={ctx.rows?.length ?? 0}
-
                 viewers={ctx.viewers}
                 lockAudience={Boolean(ctx.editingFor) && isNew}
                 onChange={(placement) => onChange({ ...row, placement })}

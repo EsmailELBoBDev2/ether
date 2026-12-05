@@ -718,11 +718,8 @@ function RowsPanel({
       className={className}
       bodyClassName="flex flex-col"
       actions={
-        <Link
-          to="/activity/recommendations"
-          className="text-xs font-medium text-primary hover:underline"
-        >
-          {t("Recommendations")}
+        <Link to="/recommendations" className="text-xs font-medium text-primary hover:underline">
+          {t("Open Recommendations")}
         </Link>
       }
     >

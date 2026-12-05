@@ -27,7 +27,7 @@ export function PlacementChip({ mode, position }: { mode: PlacementMode; positio
 export function KindChip({ collection }: { collection: boolean }) {
   return (
     <Badge variant="outline" className="font-normal">
-      {collection ? t("Your collection") : t("Ready-made")}
+      {collection ? t("Your collection") : t("Built in")}
     </Badge>
   );
 }

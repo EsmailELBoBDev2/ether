@@ -229,6 +229,8 @@ export interface PreviewRow {
   ghost?: boolean;
   pageFull?: boolean;
   hiddenReason?: string;
+  duplicateOf?: string;
+  emptyReason?: "no-history" | "duplicate" | "no-titles" | "not-now";
   previewAs?: number;
   previewAt?: string;
   present: RowPresentation;

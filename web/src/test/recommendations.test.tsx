@@ -24,7 +24,7 @@ describe("Recommendations designer", () => {
     const { fake } = await home();
     const cw = screen.getByRole("region", { name: "#1: Continue Watching" });
     expect(cw).toHaveTextContent("Same for everyone · #1");
-    expect(within(cw).getByText("Ready-made")).toBeInTheDocument();
+    expect(within(cw).getByText("Built in")).toBeInTheDocument();
     const tonight = screen.getByRole("region", { name: "#2: Tonight" });
     expect(within(tonight).getByText("Only in Vela")).toBeInTheDocument();
     // Both library shelves share the same slot of the pinned row.
@@ -61,7 +61,7 @@ describe("Recommendations designer", () => {
     fireEvent.click(drawer.getByRole("button", { name: "Add a collection" }));
     fireEvent.click(screen.getByRole("menuitemradio", { name: "Edge of Your Seat" }));
     fireEvent.click(opening.getByRole("radio", { name: "Open as a page of rows" }));
-    const days = opening.getByRole("spinbutton", { name: "Days" });
+    const days = await opening.findByRole("spinbutton", { name: "Days" }, WAIT);
     expect(days).toHaveAttribute("min", "1");
     expect(days).toHaveAttribute("max", "365");
     fireEvent.click(opening.getByRole("button", { name: "Preview collection page" }));
@@ -102,7 +102,7 @@ describe("Recommendations designer", () => {
     ).toBeInTheDocument();
     const previewed = lastPreview(fake).page!;
     const added = previewed.rows.find((r) => r.source.kind === "top-rated" && !r.name)!;
-    expect(added.placement).toMatchObject({ mode: "auto" });
+    expect(added.placement).toMatchObject({ mode: "pinned", position: 3 });
     expect(added.scope.perLibrary).toBe(true);
     expect(added.id).toMatch(/^r[a-z0-9]{8}$/);
 
@@ -117,6 +117,24 @@ describe("Recommendations designer", () => {
       () => expect(screen.queryByText("Unsaved changes · kept if you leave")).toBeNull(),
       WAIT,
     );
+  });
+
+  it("pins in the current slot and moves only when the typed position is committed", async () => {
+    await home();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Edge of Your Seat" }));
+    const drawer = within(await screen.findByRole("dialog", {}, WAIT));
+    fireEvent.click(drawer.getByRole("radio", { name: "Same for everyone" }));
+    const position = drawer.getByRole("spinbutton", { name: "Position" });
+    expect(position).toHaveValue("7");
+    const before = peekDraft("home")!.rows;
+    fireEvent.change(position, { target: { value: "2" } });
+    expect(peekDraft("home")!.rows).toEqual(before);
+    fireEvent.blur(position);
+    const after = peekDraft("home")!.rows;
+    expect(after[1]?.id).toBe(before[6]?.id);
+    expect(
+      after.filter((row) => row.id !== before[6]?.id).map((row) => [row.id, row.placement.mode]),
+    ).toEqual(before.slice(0, 6).map((row) => [row.id, row.placement.mode]));
   });
 
   it("edits a row in the one drawer: look changes go to the draft and preview; remove takes it off", async () => {

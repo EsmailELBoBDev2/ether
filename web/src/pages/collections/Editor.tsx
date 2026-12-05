@@ -36,7 +36,7 @@ import { Artwork } from "../../components/Artwork";
 import { ErrorPanel, PosterSkeletons } from "../../components/feedback";
 import { useViewers } from "../../components/pickers";
 import { Segmented } from "../../components/fields";
-import { PosterGrid } from "../../components/Poster";
+import { PosterGrid, Shelf } from "../../components/Poster";
 import {
   addToPageHref,
   recommendationContext,
@@ -61,6 +61,8 @@ import {
 import { useAsync, useDebouncedValue, useMediaQuery } from "../../lib/hooks";
 import {
   blankSpec,
+  describeRule,
+  excludesUnrated,
   isRuleComplete,
   isSourceComplete,
   normalizeSpec,
@@ -115,6 +117,7 @@ export default function CollectionEditor() {
   const pluginSource = search.get("pluginSource");
   const pluginName = search.get("name") ?? "";
   const incoming = (location.state as { spec?: CollectionSpec; name?: string } | null)?.spec;
+  const [summary, setSummary] = useState(location.state?.described === true);
   const fromTemplates = location.state?.fromTemplates === true;
   const returnParams = new URLSearchParams(search.get("returnTo")?.split("?")[1]);
   const originPage = returnParams.get("page");
@@ -386,7 +389,10 @@ export default function CollectionEditor() {
   const [viewerOverride, setViewerOverride] = useState<string | null>(null);
   const viewerId = viewerOverride ?? placementViewer;
   const { viewers } = useViewers();
-  const placementPages = useAsync(() => (savedId ? api.pages() : Promise.resolve([])), [savedId]);
+  const placementPages = useAsync(
+    () => (savedId || (summary && placementPage !== "home") ? api.pages() : Promise.resolve([])),
+    [savedId, summary, placementPage],
+  );
   const destination = placementPages.data?.find(
     (page) => page.key === placementPage && pageFitsCollection(page, spec),
   );
@@ -435,11 +441,13 @@ export default function CollectionEditor() {
         toast.success(t("Collection saved"));
         if (addToPage && saved.id)
           navigate(
-            addToPageHref(saved.id, {
-              viewer: viewerId,
-              page: placementPage,
-              position: placementPosition,
-            }),
+            summary
+              ? placementHref(saved.id)
+              : addToPageHref(saved.id, {
+                  viewer: viewerId,
+                  page: placementPage,
+                  position: placementPosition,
+                }),
             { replace: true },
           );
         else if (fromTemplates)
@@ -458,6 +466,7 @@ export default function CollectionEditor() {
             replace: true,
             state: {
               savedCollection: saved.id,
+              described: summary,
               placementPage,
               placementViewer: viewerId,
               placementPosition,
@@ -471,6 +480,7 @@ export default function CollectionEditor() {
             replace: true,
             state: {
               savedCollection: saved.id,
+              described: summary,
               placementPage,
               placementViewer: viewerId,
               placementPosition,
@@ -483,6 +493,7 @@ export default function CollectionEditor() {
       }
     },
     [
+      summary,
       spec,
       id,
       dKey,
@@ -492,6 +503,7 @@ export default function CollectionEditor() {
       saving,
       needsRule,
       placementPage,
+      placementKey,
       viewerId,
       placementPosition,
       location.pathname,
@@ -616,6 +628,7 @@ export default function CollectionEditor() {
 
   const applyRules = (draft: CollectionSpec) => {
     setBuildChosen(true);
+    setSummary(true);
     update({
       sources: draft.sources,
       rules: draft.rules,
@@ -636,7 +649,7 @@ export default function CollectionEditor() {
       description: spec.description || draft.description,
     });
   };
-  const showEdit = wide || pane === "edit";
+  const showEdit = !summary && (wide || pane === "edit");
   const showPreview = wide || pane === "preview";
 
   return (
@@ -672,93 +685,118 @@ export default function CollectionEditor() {
             />
           </label>
           <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-9"
-              onClick={() => {
-                setUserEdited(true);
-                history.undo();
-              }}
-              disabled={!history.canUndo}
-              aria-label={t("Undo")}
-              title={t("Undo (⌘Z)")}
-            >
-              <Undo2 size={16} />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-9"
-              onClick={() => {
-                setUserEdited(true);
-                history.redo();
-              }}
-              disabled={!history.canRedo}
-              aria-label={t("Redo")}
-              title={t("Redo (⇧⌘Z)")}
-            >
-              <Redo2 size={16} />
-            </Button>
-            {!choosingStart && (
-              <Button variant="ghost" size="sm" onClick={() => setDescribeOpen(true)}>
-                <Sparkles size={15} /> {t("Describe it")}
-              </Button>
-            )}
-            <ActionMenu
-              label={t("Collection actions")}
-              variant="outline"
-              size="icon"
-              className="size-9"
-              items={[
-                { key: "dup", label: t("Duplicate"), icon: Copy, onSelect: duplicate },
-                {
-                  key: "rebuild",
-                  label: t("Rebuild now"),
-                  icon: RefreshCw,
-                  onSelect: () => void rebuild(),
-                  disabled: isNew || dirty || rebuilding,
-                },
-                {
-                  key: "discard",
-                  label: t("Discard unsaved changes"),
-                  icon: Undo2,
-                  onSelect: discardLocal,
-                  disabled: !dirty,
-                },
-                { key: "sep", separator: true },
-                ...(spec.builtIn && id?.startsWith("ether-row-")
-                  ? [
-                      {
-                        key: "reset-built-in",
-                        icon: Undo2,
-                        label: t("Reset to Ether’s default"),
-                        onSelect: () => void resetBuiltIn(),
-                      },
-                    ]
-                  : [
-                      {
-                        key: "delete",
-                        label: t("Delete"),
-                        icon: Trash2,
-                        onSelect: () => void remove(),
-                        danger: true,
-                        disabled: isNew || spec.builtIn,
-                      },
-                    ]),
-              ]}
-            />
-            <>
+            {summary ? (
               <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setPane("edit");
+                  setTab("build");
+                  setSummary(false);
+                }}
+              >
+                {t("Fine-tune")}
+              </Button>
+            ) : (
+              <>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-9"
+                  onClick={() => {
+                    setUserEdited(true);
+                    history.undo();
+                  }}
+                  disabled={!history.canUndo}
+                  aria-label={t("Undo")}
+                  title={t("Undo (⌘Z)")}
+                >
+                  <Undo2 size={16} />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-9"
+                  onClick={() => {
+                    setUserEdited(true);
+                    history.redo();
+                  }}
+                  disabled={!history.canRedo}
+                  aria-label={t("Redo")}
+                  title={t("Redo (⇧⌘Z)")}
+                >
+                  <Redo2 size={16} />
+                </Button>
+                {!choosingStart && (
+                  <Button variant="ghost" size="sm" onClick={() => setDescribeOpen(true)}>
+                    <Sparkles size={15} /> {t("Describe it")}
+                  </Button>
+                )}
+                <ActionMenu
+                  label={t("Collection actions")}
+                  variant="outline"
+                  size="icon"
+                  className="size-9"
+                  items={[
+                    { key: "dup", label: t("Duplicate"), icon: Copy, onSelect: duplicate },
+                    {
+                      key: "rebuild",
+                      label: t("Rebuild now"),
+                      icon: RefreshCw,
+                      onSelect: () => void rebuild(),
+                      disabled: isNew || dirty || rebuilding,
+                    },
+                    {
+                      key: "discard",
+                      label: t("Discard unsaved changes"),
+                      icon: Undo2,
+                      onSelect: discardLocal,
+                      disabled: !dirty,
+                    },
+                    { key: "sep", separator: true },
+                    ...(spec.builtIn && id?.startsWith("ether-row-")
+                      ? [
+                          {
+                            key: "reset-built-in",
+                            icon: Undo2,
+                            label: t("Reset to Ether’s default"),
+                            onSelect: () => void resetBuiltIn(),
+                          },
+                        ]
+                      : [
+                          {
+                            key: "delete",
+                            label: t("Delete"),
+                            icon: Trash2,
+                            onSelect: () => void remove(),
+                            danger: true,
+                            disabled: isNew || spec.builtIn,
+                          },
+                        ]),
+                  ]}
+                />
+              </>
+            )}
+            <Button
+              size="sm"
+              className="h-9"
+              onClick={() => void save()}
+              disabled={saving || (!dirty && !isNew)}
+            >
+              <Save size={15} />{" "}
+              {saving ? t("Saving…") : fromTemplates ? t("Save & back to Templates") : t("Save")}
+            </Button>
+            {summary && (!savedId || dirty) && (
+              <Button
+                variant="outline"
                 size="sm"
                 className="h-9"
-                onClick={() => void save()}
-                disabled={saving || (!dirty && !isNew)}
+                disabled={saving}
+                onClick={() => void save(true)}
               >
-                <Save size={15} />{" "}
-                {saving ? t("Saving…") : fromTemplates ? t("Save & back to Templates") : t("Save")}
+                <Plus size={15} /> {t("Put on {page}", { page: placementName })}
               </Button>
-            </>
+            )}
           </div>
         </div>
         {usagePages.length > 1 && (
@@ -929,7 +967,7 @@ export default function CollectionEditor() {
         </div>
       ) : null}
 
-      {!wide && !choosingStart ? (
+      {!summary && !wide && !choosingStart ? (
         <div className="shrink-0 border-b border-border bg-surface px-3 py-2">
           <Segmented
             ariaLabel={t("Show")}
@@ -1043,7 +1081,32 @@ export default function CollectionEditor() {
           </aside>
         ) : null}
 
-        {showPreview && (!choosingStart || tab !== "build") ? (
+        {summary ? (
+          <section
+            className="app-scroll min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg-subtle"
+            aria-label={t("Preview")}
+          >
+            <div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6">
+              <DescribeSummary spec={spec} locale={locale} />
+              {previewCurrent && previewError ? (
+                <ErrorPanel error={previewError} onRetry={() => setPreviewNonce((n) => n + 1)} />
+              ) : previewLoading ? (
+                <PosterSkeletons count={6} />
+              ) : preview?.items.length ? (
+                <Shelf items={preview.items} ariaLabel={t("Collection posters")} />
+              ) : (
+                <EmptyState icon={<SearchX />} title={t("No titles match")} />
+              )}
+              {previewCurrent &&
+                !previewError &&
+                preview?.warnings?.map((warning) => (
+                  <Alert key={warning} variant="warning">
+                    <AlertDescription>{warning}</AlertDescription>
+                  </Alert>
+                ))}
+            </div>
+          </section>
+        ) : showPreview && (!choosingStart || tab !== "build") ? (
           <section
             className="app-scroll min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg-subtle"
             aria-label={t("Live preview")}
@@ -1176,12 +1239,47 @@ export default function CollectionEditor() {
         onClose={() => setDescribeOpen(false)}
         applyLabel={isNew ? t("Use this list") : t("Create a new collection")}
         onApply={
-          isNew ? applyRules : (draft) => navigate(newCollectionHref(), { state: { spec: draft } })
+          isNew
+            ? applyRules
+            : (draft) => navigate(newCollectionHref(), { state: { spec: draft, described: true } })
         }
         secondary={
           isNew ? undefined : { label: t("Replace rules in this collection"), onApply: applyRules }
         }
       />
     </section>
+  );
+}
+
+function DescribeSummary({ spec, locale }: { spec: CollectionSpec; locale: string }) {
+  const list = (rules: CollectionSpec["rules"], type: "conjunction" | "disjunction") =>
+    new Intl.ListFormat(locale, { type }).format(rules.map((rule) => describeRule(rule, true)));
+  const rules = spec.rules.filter(isRuleComplete);
+  const exclusions = spec.exclude.filter(isRuleComplete);
+  const required = exclusions
+    .filter((rule) => rule.op === "notIn" || rule.op === "isNot")
+    .map((rule) => ({ ...rule, op: rule.op === "notIn" ? ("in" as const) : ("is" as const) }));
+  const blocked = exclusions.filter((rule) => rule.op !== "notIn" && rule.op !== "isNot");
+  const any = spec.match === "any";
+  return (
+    <div className="space-y-2 rounded-xl border border-border bg-surface p-4 text-sm text-fg">
+      {!rules.length && !exclusions.length && spec.description ? <p>{spec.description}</p> : null}
+      {rules.length ? (
+        <p>
+          {t("Keep titles when {rules}.", {
+            rules: list(rules, any ? "disjunction" : "conjunction"),
+          })}
+        </p>
+      ) : null}
+      {required.length ? (
+        <p>{t("Keep titles when {rules}.", { rules: list(required, "conjunction") })}</p>
+      ) : null}
+      {blocked.length ? (
+        <p>{t("Leave titles out when {rules}.", { rules: list(blocked, "disjunction") })}</p>
+      ) : null}
+      {excludesUnrated(spec) ? (
+        <p className="text-fg-muted">{t("Unrated titles are left out")}</p>
+      ) : null}
+    </div>
   );
 }

@@ -760,10 +760,12 @@ export default function CollectionsGallery({
       <DescribeDialog
         open={describe}
         onClose={() => setDescribe(false)}
-        onApply={(spec) => navigate(newCollectionHref(collectionContext), { state: { spec } })}
+        onApply={(spec) =>
+          navigate(newCollectionHref(collectionContext), { state: { spec, described: true } })
+        }
         onSaved={(saved) =>
           navigate(`/collections/${encodeURIComponent(saved.id!)}`, {
-            state: { savedCollection: saved.id },
+            state: { savedCollection: saved.id, described: true },
           })
         }
       />

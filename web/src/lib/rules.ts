@@ -9,7 +9,7 @@ import type {
   Source,
 } from "./contract";
 import { localized, t, tn } from "../i18n";
-import { NOT_RATED, ratingLevelLabel } from "./contentRatings";
+import { canonicalRating, NOT_RATED, ratingLevelLabel } from "./contentRatings";
 import type { Descriptor, ExtendText } from "./extend";
 import { textOf } from "./extend";
 
@@ -525,6 +525,35 @@ function listText(rule: Rule, values: unknown[], all: boolean): string {
   return tn(shown.length - 2, "{names} and {count} more", "{names} and {count} more", {
     names: shown.slice(0, 2).join(", "),
   });
+}
+
+/** Whether an unrated title matches this content-rating rule. */
+export function matchesUnrated(rule: Rule): boolean {
+  const values = Array.isArray(rule.value) ? rule.value : [rule.value];
+  const unrated = (value: unknown) => canonicalRating(String(value)) === NOT_RATED;
+  switch (rule.op) {
+    case "in":
+      return values.some(unrated);
+    case "is":
+      return values.every(unrated);
+    case "notIn":
+    case "isNot":
+      return !values.some(unrated);
+    default:
+      return false;
+  }
+}
+
+export function excludesUnrated(spec: CollectionSpec): boolean {
+  if (
+    spec.exclude.some(
+      (rule) => rule.field === "contentRating" && isRuleComplete(rule) && matchesUnrated(rule),
+    )
+  )
+    return true;
+  const rules = spec.rules.filter(isRuleComplete);
+  const excludes = (rule: Rule) => rule.field === "contentRating" && !matchesUnrated(rule);
+  return spec.match === "any" ? rules.length > 0 && rules.every(excludes) : rules.some(excludes);
 }
 
 /** One-line human description, e.g. "Genre is any of Horror, Thriller". */

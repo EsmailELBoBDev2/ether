@@ -17,6 +17,7 @@ import {
   FIELDS,
   WITHIN_UNITS,
   describeRule,
+  matchesUnrated,
   fieldMeta,
   isRuleComplete,
   opLabel,
@@ -184,6 +185,13 @@ export function RuleRow({
             <RawValue rule={rule} onChange={onChange} label={label} />
           )}
         </OpenOnMount>
+      ) : null}
+      {rule.field === "contentRating" && complete ? (
+        <p className="mt-2 text-xs text-fg-muted">
+          {matchesUnrated(rule) === (kind === "exclude")
+            ? t("This rule leaves out unrated titles.")
+            : t("This rule allows unrated titles.")}
+        </p>
       ) : null}
       {inline && complete ? null : (
         <p

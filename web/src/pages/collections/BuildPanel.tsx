@@ -42,24 +42,36 @@ import { SourceEditor } from "./SourceEditor";
 export type SpecUpdate = (patch: Partial<CollectionSpec>, coalesceKey?: string) => void;
 
 function FieldMenu({ onPick }: { onPick: (field: RuleField) => void }) {
+  const [query, setQuery] = useState("");
+  const priority = ["rating", "votes", "popularity"];
+  const fields = [
+    ...priority.flatMap((key) => FIELDS.filter((field) => field.field === key)),
+    ...FIELDS.filter((field) => !priority.includes(field.field)),
+  ].filter((field) => field.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   return (
-    <div
-      role="menu"
-      className="mb-3 grid max-h-64 grid-cols-1 gap-1 overflow-y-auto rounded-lg border border-border p-2 sm:grid-cols-2"
-    >
-      {FIELDS.map((field) => (
-        <Button
-          key={field.field}
-          type="button"
-          variant="ghost"
-          size="sm"
-          role="menuitem"
-          className="h-auto min-h-8 min-w-0 justify-start py-1.5 text-start whitespace-normal [overflow-wrap:anywhere]"
-          onClick={() => onPick(field.field)}
-        >
-          {field.label}
-        </Button>
-      ))}
+    <div className="mb-3 rounded-lg border border-border p-2">
+      <Input
+        className="mb-2 h-8"
+        aria-label={t("Search fields")}
+        placeholder={t("Search fields…")}
+        value={query}
+        onChange={(event) => setQuery(event.currentTarget.value)}
+      />
+      <div role="menu" className="grid max-h-64 grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2">
+        {fields.map((field) => (
+          <Button
+            key={field.field}
+            type="button"
+            variant="ghost"
+            size="sm"
+            role="menuitem"
+            className="h-auto min-h-8 min-w-0 justify-start py-1.5 text-start whitespace-normal [overflow-wrap:anywhere]"
+            onClick={() => onPick(field.field)}
+          >
+            {field.label}
+          </Button>
+        ))}
+      </div>
     </div>
   );
 }

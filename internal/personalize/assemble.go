@@ -172,7 +172,7 @@ func (a *assembly) run() []core.HomeRow {
 			headlines = append(headlines, core.HomeRow{HubID: r.hubID, Kind: r.c.kind, Hub: core.Hub{ItemCount: len(r.items)}})
 		}
 	}
-	_, defaults := leadDefaults(headlines, nil, a.maxRows)
+	defaults := leadDefaults(headlines, nil, a.maxRows)
 	priority := func(r *rankedRow) int {
 		if p := defaults[r.hubID]; p != nil && p.Slot > 0 {
 			return p.Slot

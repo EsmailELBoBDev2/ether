@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { peekDraft, type PageDoc, type PageRow, type RowPage } from "../lib/pages";
+import { FEATURED_BANNER, peekDraft, type PageDoc, type PageRow, type RowPage } from "../lib/pages";
 import { calls, renderApp } from "./harness";
 
 const WAIT = { timeout: 4000 };
@@ -118,20 +118,27 @@ describe("Recommendations designer", () => {
 
   it("pins in the current slot and moves only when the typed position is committed", async () => {
     await home();
-    fireEvent.click(screen.getByRole("button", { name: "Edit Edge of Your Seat" }));
+    const banner = screen.getByRole("region", { name: "Featured banner" });
+    const shelf = screen.getByRole("region", { name: "#8: Edge of Your Seat" });
+    expect(banner.compareDocumentPosition(shelf) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(within(shelf).getByRole("button", { name: "Edit Edge of Your Seat" }));
     const drawer = within(await screen.findByRole("dialog", {}, WAIT));
     fireEvent.click(drawer.getByRole("radio", { name: "Fixed spot" }));
     const position = drawer.getByRole("spinbutton", { name: "Position" });
-    expect(position).toHaveValue("7");
+    expect(position).toHaveValue("8");
     const before = peekDraft("home")!.rows;
     fireEvent.change(position, { target: { value: "2" } });
     expect(peekDraft("home")!.rows).toEqual(before);
     fireEvent.blur(position);
     const after = peekDraft("home")!.rows;
-    expect(after[1]?.id).toBe(before[6]?.id);
-    expect(
-      after.filter((row) => row.id !== before[6]?.id).map((row) => [row.id, row.placement.mode]),
-    ).toEqual(before.slice(0, 6).map((row) => [row.id, row.placement.mode]));
+    expect(before[0]?.source.kind).toBe(FEATURED_BANNER);
+    expect(after[0]).toEqual(before[0]);
+    const shelves = before.filter((row) => row.source.kind !== FEATURED_BANNER);
+    const moved = shelves[7]!;
+    expect(after[2]).toMatchObject({ id: moved.id, placement: { mode: "pinned", position: 2 } });
+    const orderAndMode = (rows: PageRow[]) =>
+      rows.filter((row) => row.id !== moved.id).map((row) => [row.id, row.placement.mode]);
+    expect(orderAndMode(after)).toEqual(orderAndMode(before));
   });
 
   it("edits a row in the one drawer: look changes go to the draft and preview; remove takes it off", async () => {
@@ -213,7 +220,8 @@ describe("Recommendations designer", () => {
     const drawer = within(await screen.findByRole("dialog", {}, WAIT));
     fireEvent.click(drawer.getByRole("radio", { name: "Only…" }));
     await waitFor(() => {
-      expect(lastPreview(fake).page?.rows[0]?.placement.audience).toEqual({
+      const row = lastPreview(fake).page?.rows.find((row) => row.source.kind === "continue");
+      expect(row?.placement.audience).toEqual({
         mode: "only",
         viewers: [3],
       });

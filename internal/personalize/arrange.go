@@ -29,60 +29,11 @@ func arrangePage(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubConte
 	return arrangePageWithSkips(rows, pl, user, hc, def, nil)
 }
 
-func arrangePageWithSkips(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int, observe core.RowPreviewObserver) []core.HomeRow {
-	out := arrangePageRows(rows, pl, user, hc, def)
-	var continuing map[core.RatingKey]string
-	for _, row := range out {
-		if row.Hidden || row.Kind != KindContinue || len(row.Items) == 0 {
-			continue
-		}
-		if continuing == nil {
-			continuing = make(map[core.RatingKey]string, len(row.Items))
-		}
-		for _, item := range row.Items {
-			continuing[progressShowKey(item)] = row.HubID
-		}
-	}
-	if len(continuing) == 0 {
-		return out
-	}
-	var filtered []core.HomeRow
-	for i, row := range rows {
-		if row.Kind != KindUpNext || len(row.Items) == 0 {
-			continue
-		}
-		items := slices.DeleteFunc(slices.Clone(row.Items), func(item core.Title) bool {
-			hub := continuing[progressShowKey(item)]
-			if hub != "" && observe != nil {
-				observe(row.HubID, item, "earlier_row", hub)
-			}
-			return hub != ""
-		})
-		if len(items) == len(row.Items) {
-			continue
-		}
-		if len(items) == 0 {
-			row.EmptyReason, row.HiddenCode = "duplicate", "duplicate"
-			row.HiddenReason = "These shows are already in Continue Watching"
-		}
-		row.Items, row.Hub.Items, row.Hub.ItemCount = items, items, len(items)
-		row.Hub.CollectionEdited = true
-		if filtered == nil {
-			filtered = slices.Clone(rows)
-		}
-		filtered[i] = row
-	}
-	if filtered == nil {
-		return out
-	}
-	return arrangePageRows(filtered, pl, user, hc, def)
-}
-
-func progressShowKey(item core.Title) core.RatingKey {
-	if item.ShowKey != 0 {
-		return item.ShowKey
-	}
-	return tasteKey(item.Key)
+// arrangePageWithSkips arranges rows like arrangePage. Up Next keeps shows
+// that Continue Watching also lists: Vela reads the continuation from the
+// Next Up row, so the two rows overlap by design.
+func arrangePageWithSkips(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int, _ core.RowPreviewObserver) []core.HomeRow {
+	return arrangePageRows(rows, pl, user, hc, def)
 }
 
 func arrangePageRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int) []core.HomeRow {

@@ -270,44 +270,29 @@ func compactMissingPins(pl *pagePlan, pool []arrangeCandidate) {
 		return
 	}
 	present := map[int]bool{}
-	var pins []int
-	last := 0
+	for _, c := range pool {
+		if c.explicitAlways && c.p.Slot > 0 {
+			present[c.p.Slot] = true
+		}
+	}
+	missing := unavailablePinSlots(pl, present)
 	for i, c := range pool {
 		if c.explicitAlways && c.p.Slot > 0 {
-			pins = append(pins, i)
-			present[c.p.Slot] = true
-			last = max(last, c.p.Slot)
+			shift := sort.SearchInts(missing, c.p.Slot)
+			if shift == 0 {
+				continue
+			}
+			p := *c.p
+			p.Slot -= shift
+			pool[i].p = &p
 		}
-	}
-	if !missingPinBefore(pl, present, last) {
-		return
-	}
-	slices.SortStableFunc(pins, func(a, b int) int {
-		left, right := pool[a].p, pool[b].p
-		if left.Slot != right.Slot {
-			return left.Slot - right.Slot
-		}
-		if left.Layer == right.Layer || left.Layer != core.RowLayerViewer && right.Layer != core.RowLayerViewer {
-			return 0
-		}
-		if left.Layer == core.RowLayerViewer {
-			return -1
-		}
-		return 1
-	})
-	slots := make(map[string]int, len(pins))
-	for _, i := range pins {
-		p := *pool[i].p
-		if slots[p.Row] == 0 {
-			slots[p.Row] = len(slots) + 1
-		}
-		p.Slot = slots[p.Row]
-		pool[i].p = &p
 	}
 }
 
-// A configured fixed spot only takes space when its row can show.
-func missingPinBefore(pl *pagePlan, present map[int]bool, last int) bool {
+// A configured fixed spot takes space only when its row can show. Count
+// those missing positions, without collapsing gaps left for automatic rows.
+func unavailablePinSlots(pl *pagePlan, present map[int]bool) []int {
+	missing := map[int]bool{}
 	for _, p := range pl.rules {
 		slot := p.Slot
 		switch {
@@ -317,14 +302,18 @@ func missingPinBefore(pl *pagePlan, present map[int]bool, last int) bool {
 		default:
 			continue
 		}
-		if slot > 0 && slot < last && !present[slot] {
-			return true
+		if slot > 0 && !present[slot] {
+			missing[slot] = true
 		}
 	}
-	return false
+	slots := make([]int, 0, len(missing))
+	for slot := range missing {
+		slots = append(slots, slot)
+	}
+	sort.Ints(slots)
+	return slots
 }
 
-// A split watchlist occupies two slots only when both shelves have titles.
 func visibleWatchlistCompanions(rows []core.HomeRow) map[string]struct{} {
 	available := make(map[string]struct{})
 	for _, row := range rows {
@@ -381,13 +370,10 @@ func pinToPositions(rows []core.HomeRow, pl *pagePlan) []core.HomeRow {
 	for _, p := range pins {
 		present[p.at] = true
 	}
-	compact := missingPinBefore(pl, present, pins[len(pins)-1].at)
+	missing := unavailablePinSlots(pl, present)
 	next := 0
-	for i, p := range pins {
-		slot := p.at - 1
-		if compact {
-			slot = i
-		}
+	for _, p := range pins {
+		slot := p.at - 1 - sort.SearchInts(missing, p.at)
 		at := min(max(slot, next), len(rest))
 		rest = append(rest[:at], append([]core.HomeRow{p.row}, rest[at:]...)...)
 		next = at + 1

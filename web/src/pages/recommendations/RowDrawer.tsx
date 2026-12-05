@@ -2394,7 +2394,8 @@ export function RowDrawer({
     return editCollectionHref(collectionId, `/recommendations?${back}`);
   })();
   const isBanner = row?.source.kind === FEATURED_BANNER;
-  const pinnedAt = row?.placement.mode === "pinned" ? row.placement.position : undefined;
+  const pinnedAt =
+    row?.placement.mode === "pinned" ? (ctx.visiblePosition ?? row.placement.position) : undefined;
   const missing = builtIn
     ? []
     : (source?.params ?? []).filter((p) => p.required && !row?.source.params?.[p.key]);
@@ -2408,7 +2409,9 @@ export function RowDrawer({
         : t("New row at #{at}", { at: state.at })
       : row?.name
         ? fillLibrary(row.name, libraryNames[0] ?? "")
-        : sourceTitle;
+        : row?.source.kind === "continue"
+          ? t("Continue Watching")
+          : sourceTitle;
   const addLabel = replacing
     ? t("Replace")
     : movingExisting

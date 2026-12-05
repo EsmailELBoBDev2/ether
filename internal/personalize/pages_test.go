@@ -31,6 +31,24 @@ func pageVisibleIDs(rows []core.HomeRow) []string {
 	return out
 }
 
+func TestMissingPinKeepsRoomForAutomaticRows(t *testing.T) {
+	first := &rule{Slot: 1, Mode: core.PlacementPinned}
+	missing := &rule{Slot: 2, Mode: core.PlacementPinned}
+	later := &rule{Slot: 6, Mode: core.PlacementPinned}
+	plan := &pagePlan{rules: []*rule{first, missing, later}}
+	pool := []arrangeCandidate{
+		{p: first, explicitAlways: true},
+		{p: later, explicitAlways: true},
+	}
+	compactMissingPins(plan, pool)
+	if got := pool[1].p.Slot; got != 5 {
+		t.Fatalf("later pin = %d, want 5 after removing the one unavailable pin", got)
+	}
+	if later.Slot != 6 {
+		t.Fatal("preview compaction mutated the saved page plan")
+	}
+}
+
 func pageHiddenReason(rows []core.HomeRow, id string) string {
 	for _, r := range rows {
 		if r.HubID == id && r.Hidden {

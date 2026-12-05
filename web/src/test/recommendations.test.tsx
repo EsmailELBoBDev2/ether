@@ -92,13 +92,7 @@ describe("Recommendations designer", () => {
   it("previews Everyone without borrowing watch history and remembers the choice", async () => {
     const { fake } = await home();
     fireEvent.click(screen.getByRole("button", { name: "Whose screen" }));
-    fireEvent.click(
-      await screen.findByRole(
-        "option",
-        { name: "Everyone (typical viewer, no watch history)" },
-        WAIT,
-      ),
-    );
+    fireEvent.click(await screen.findByRole("option", { name: /^Everyone/ }, WAIT));
     await waitFor(() => expect(lastPreview(fake).viewer).toBeUndefined(), WAIT);
     cleanup();
     const next = renderApp("/recommendations");
@@ -107,12 +101,44 @@ describe("Recommendations designer", () => {
       WAIT,
     );
     expect(lastPreview(next.fake).viewer).toBeUndefined();
-    expect(screen.getByRole("button", { name: "Whose screen" })).toHaveTextContent(
-      "Everyone (typical viewer, no watch history)",
-    );
+    expect(screen.getByRole("button", { name: "Whose screen" })).toHaveTextContent("Everyone");
     const row = await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
     expect(within(row).getByText("Each viewer’s own — fills in per person")).toBeVisible();
     expect(within(row).queryAllByRole("img")).toHaveLength(0);
+  });
+
+  it("opens Edit on a named Web preview and pins for that viewer from the same toolbar", async () => {
+    const { fake } = renderApp("/recommendations?page=home&as=2");
+    await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
+    fireEvent.click(screen.getByRole("button", { name: /Preview on:/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Device" }));
+    fireEvent.click(screen.getByRole("option", { name: "Web" }));
+    await waitFor(
+      () => expect(lastPreview(fake)).toMatchObject({ device: "web", viewer: 2 }),
+      WAIT,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Preview on:/ }));
+    const title = await screen.findByRole("button", { name: "Edit Continue Watching" }, WAIT);
+    fireEvent.click(title);
+    const scope = await screen.findByRole("group", { name: "Who should see this change?" }, WAIT);
+    expect(scope.closest("[data-workspace-scroll]")?.firstElementChild).toContainElement(scope);
+    fireEvent.click(within(scope).getByRole("button", { name: "Just for Sam Rivera" }));
+    const drawer = await screen.findByRole("dialog", { name: "Continue Watching" }, WAIT);
+    fireEvent.click(within(drawer).getAllByRole("button", { name: "Close" }).at(-1)!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
+    const keep = await screen.findAllByRole("button", { name: "Keep in this spot" }, WAIT);
+    fireEvent.click(keep[0]!);
+    await waitFor(() => {
+      const preview = lastPreview(fake);
+      expect(preview.viewer).toBe(2);
+      expect(preview.page?.variants?.find((variant) => variant.viewer === 2)?.rows).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            placement: expect.objectContaining({ mode: "pinned" }),
+          }),
+        ]),
+      );
+    }, WAIT);
   });
 
   it("offers the four collection placements and keeps the progress row first by default", async () => {
@@ -791,6 +817,28 @@ it("keeps a viewer and a picked slot when adding from Collections", async () => 
   expect(draft.rows.find((entry) => entry.source.kind === "continue")?.placement.position).toBe(1);
 });
 
+it("closes the released slots without leaving Continue Watching behind automatic rows", async () => {
+  const fixed = [
+    {
+      ...row("rxabcdef0", "top-rated", { mode: "pinned", position: 1, audience: everyone }),
+      name: "First collection",
+    },
+    {
+      ...row("rxabcdef1", "top-rated", { mode: "pinned", position: 2, audience: everyone }),
+      name: "Second collection",
+    },
+    row("rcontinue", "continue", { mode: "pinned", position: 3, audience: everyone }),
+  ];
+  const { fake } = homeWith(fixed);
+  await screen.findByRole("region", { name: "#3: Continue Watching" }, WAIT);
+  await rowAction("First collection", "Ether picks");
+  await rowAction("Second collection", "Ether picks");
+  expect(await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT)).toBeVisible();
+  expect(
+    lastPreview(fake).page?.rows.find(({ id }) => id === "rcontinue")?.placement.position,
+  ).toBe(1);
+});
+
 it("keeps a three-row page intact when pinning all rows", async () => {
   const original = ["continue", "top-10", "hidden-gems"].map((kind, i) =>
     row(`rrowabcd${i}`, kind, { mode: "auto", audience: everyone }),
@@ -800,13 +848,13 @@ it("keeps a three-row page intact when pinning all rows", async () => {
   expect(screen.getByRole("button", { name: "Add suggested rows" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Page settings" }));
   const drawer = await screen.findByRole("dialog", {}, WAIT);
-  fireEvent.click(within(drawer).getByRole("button", { name: "Every row · Always #N" }));
+  fireEvent.click(within(drawer).getByRole("button", { name: "Keep all rows in this order" }));
   await waitFor(
     () => expect(lastPreview(fake).page?.rows.map((r) => r.placement.position)).toEqual([1, 2, 3]),
     WAIT,
   );
   expect(lastPreview(fake).page!.rows.map((r) => r.id)).toEqual(original.map((r) => r.id));
-  fireEvent.click(within(drawer).getByRole("button", { name: "Every row · Ether picks" }));
+  fireEvent.click(within(drawer).getByRole("button", { name: "Let Ether place all rows" }));
   await waitFor(() => expect(screen.queryByRole("button", { name: "Save" })).toBeNull(), WAIT);
 });
 

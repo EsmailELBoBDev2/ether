@@ -6,7 +6,6 @@ import {
   Input,
   Spinner,
   Skeleton,
-  confirmDialog,
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { Check, ChevronLeft, LayoutTemplate, Plus, Search } from "lucide-react";
@@ -311,59 +310,43 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
     }
   };
 
-  const bundleAction = async (id: string, apply: boolean, selection?: string[]) => {
+  const browseBundle = async (id: string) => {
     if (busy) return;
-    if (!apply && bundlePreview?.bundle.id === id) {
-      setBundlePreview(null);
-      return;
-    }
     setBusy(true);
     try {
       const preview = scopedBundle(await api.previewTemplateBundle(id));
-      if (!apply) {
-        setBundlePreview(preview);
-        setSelectedTemplates(
-          preview.items.filter((item) => item.action === "create").map((item) => item.templateId),
-        );
-        return;
-      }
-      const items = preview.items.filter(
-        (item) => !selection || selection.includes(item.templateId),
+      setBundlePreview(preview);
+      setSelectedTemplates(
+        preview.items.filter((item) => item.action === "create").map((item) => item.templateId),
       );
-      const ids = items.map((item) => item.templateId);
-      if (!ids.length) return;
-      const willCreate = items.filter((item) => item.action === "create").length;
-      if (
-        !(await confirmDialog({
-          title: t("Apply bundle"),
-          message: `${t(preview.bundle.name)}\n${bundleSummary({ ...preview, willCreate, willSkip: items.length - willCreate })}`,
-          confirmLabel: t("Apply bundle"),
-        }))
-      )
-        return;
-      setSuccess([]);
+    } catch (error) {
+      toast.error(t("That didn't work"), { description: errorMessage(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const selectable =
+    bundlePreview?.items
+      .filter(({ action }) => action === "create")
+      .map(({ templateId }) => templateId) ?? [];
+  const selectedIds = selectable.filter((id) => selectedTemplates.includes(id));
+  const allSelected = selectable.length > 0 && selectedIds.length === selectable.length;
+
+  const applyBundle = async () => {
+    if (busy || !bundlePreview || !selectedIds.length) return;
+    setBusy(true);
+    setSuccess([]);
+    try {
       if (viewerContext) {
-        const result = await addTemplates(ids);
+        const result = await addTemplates(selectedIds);
         notifyCreated(result.created, result.skipped);
       } else {
-        const result = await api.applyTemplateBundle(
-          id,
-          mediaFilter === "all" && !selection ? undefined : ids,
-        );
+        const result = await api.applyTemplateBundle(bundlePreview.bundle.id, selectedIds);
         recordCreated(result.created);
         notifyCreated(result.createdCount, result.skippedCount);
       }
-      if (bundlePreview?.bundle.id === id) {
-        const updated = scopedBundle(await api.previewTemplateBundle(id));
-        setBundlePreview(updated);
-        setSelectedTemplates((previous) =>
-          previous.filter((templateId) =>
-            updated.items.some(
-              (item) => item.templateId === templateId && item.action === "create",
-            ),
-          ),
-        );
-      }
+      setChecked((previous) => previous.filter((id) => !selectedIds.includes(id)));
+      setBundlePreview(null);
     } catch (error) {
       toast.error(t("That didn't work"), { description: errorMessage(error) });
     } finally {
@@ -562,13 +545,6 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
                 </section>
               )}
               {visibleBundles.map(({ bundle, cards }) => {
-                const preview = bundlePreview?.bundle.id === bundle.id ? bundlePreview : null;
-                const selectable =
-                  preview?.items
-                    .filter((item) => item.action === "create")
-                    .map((item) => item.templateId) ?? [];
-                const allSelected =
-                  selectable.length > 0 && selectable.every((id) => selectedTemplates.includes(id));
                 return (
                   <section
                     key={bundle.id}
@@ -596,91 +572,15 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
                               )}
                         </p>
                       </div>
-                      <div className="flex flex-wrap gap-2">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={busy}
-                          aria-expanded={Boolean(preview)}
-                          onClick={() => void bundleAction(bundle.id, false)}
-                        >
-                          {preview ? t("Hide preview") : t("Preview bundle")}
-                        </Button>
-                        <Button
-                          size="sm"
-                          disabled={busy || (Boolean(preview) && selectedTemplates.length === 0)}
-                          onClick={() =>
-                            void bundleAction(
-                              bundle.id,
-                              true,
-                              preview ? selectedTemplates : undefined,
-                            )
-                          }
-                        >
-                          <Plus size={14} />{" "}
-                          {preview ? t("Add selected templates") : t("Apply bundle")}
-                        </Button>
-                      </div>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void browseBundle(bundle.id)}
+                      >
+                        {t("Preview bundle")}
+                      </Button>
                     </div>
-                    {preview && (
-                      <div className="space-y-2 rounded-lg border border-border bg-surface p-3 text-xs">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <p className="font-medium text-fg">{bundleSummary(preview)}</p>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={busy || !selectable.length}
-                            onClick={() => setSelectedTemplates(allSelected ? [] : selectable)}
-                          >
-                            {allSelected ? t("Deselect all") : t("Select all")}
-                          </Button>
-                        </div>
-                        {mediaFilter !== "all" && (
-                          <p className="text-fg-muted">
-                            {mediaFilter === "show"
-                              ? t("Showing TV templates in this bundle")
-                              : t("Showing movie templates in this bundle")}
-                          </p>
-                        )}
-                        <ul className="max-h-36 space-y-1 overflow-y-auto">
-                          {preview.items.map((item) => (
-                            <li
-                              key={item.templateId}
-                              className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 text-fg-muted"
-                            >
-                              <label className="flex min-w-40 flex-1 items-center gap-2">
-                                <input
-                                  type="checkbox"
-                                  className="accent-primary"
-                                  disabled={busy || item.action === "skip_existing"}
-                                  checked={selectedTemplates.includes(item.templateId)}
-                                  onChange={(event) => {
-                                    const checked = event.currentTarget.checked;
-                                    setSelectedTemplates((previous) =>
-                                      checked
-                                        ? [...previous, item.templateId]
-                                        : previous.filter((id) => id !== item.templateId),
-                                    );
-                                  }}
-                                />
-                                {t(item.name)}
-                              </label>
-                              {item.existingId &&
-                              item.existingId ===
-                                templateStatus.get(item.templateId)?.builtIn
-                                  ?.id ? null : item.action === "skip_existing" ? (
-                                <span className="inline-flex shrink-0 items-center gap-1 text-success">
-                                  <Check size={11} /> {t("Added")}
-                                </span>
-                              ) : (
-                                <span className="shrink-0">{t("Will create")}</span>
-                              )}
-                              {builtInOffer(item.templateId)}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
                     <TemplateGrid
                       templates={cards}
                       onSelect={setSelectedId}
@@ -693,6 +593,85 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
           )}
         </main>
       </div>
+      {active && (
+        <Drawer
+          open={Boolean(bundlePreview)}
+          title={bundlePreview ? t(bundlePreview.bundle.name) : t("Preview bundle")}
+          onClose={() => {
+            if (!busy) setBundlePreview(null);
+          }}
+          size="md"
+          footer={
+            <div className="flex w-full flex-wrap items-center justify-between gap-2">
+              <Button variant="ghost" disabled={busy} onClick={() => setBundlePreview(null)}>
+                {t("Cancel")}
+              </Button>
+              <Button disabled={busy || !selectedIds.length} onClick={() => void applyBundle()}>
+                {busy ? t("Adding…") : t("Add selected templates")}
+              </Button>
+            </div>
+          }
+        >
+          {bundlePreview ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p role="status" className="text-sm font-medium">
+                  {bundleSummary({ ...bundlePreview, willCreate: selectedIds.length })}
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || !selectable.length}
+                  onClick={() => setSelectedTemplates(allSelected ? [] : selectable)}
+                >
+                  {allSelected ? t("Deselect all") : t("Select all")}
+                </Button>
+              </div>
+              {mediaFilter !== "all" ? (
+                <p className="text-sm text-fg-muted">
+                  {mediaFilter === "show"
+                    ? t("Showing TV templates in this bundle")
+                    : t("Showing movie templates in this bundle")}
+                </p>
+              ) : null}
+              <ul className="space-y-1.5">
+                {bundlePreview.items.map((item) => {
+                  const existing = item.action === "skip_existing";
+                  const selected = selectedIds.includes(item.templateId);
+                  return (
+                    <li
+                      key={item.templateId}
+                      className="rounded-lg border border-border px-3 py-2 text-sm"
+                    >
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="accent-primary"
+                          disabled={busy || existing}
+                          checked={selected}
+                          onChange={(event) => {
+                            const checked = event.currentTarget.checked;
+                            setSelectedTemplates((previous) =>
+                              checked
+                                ? [...previous, item.templateId]
+                                : previous.filter((id) => id !== item.templateId),
+                            );
+                          }}
+                        />
+                        <span className="min-w-0 flex-1">{t(item.name)}</span>
+                        <span className="shrink-0 text-xs text-fg-muted" aria-hidden>
+                          {existing ? t("Added") : selected ? t("Will create") : t("Skipped")}
+                        </span>
+                      </label>
+                      {builtInOffer(item.templateId)}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
+        </Drawer>
+      )}
       {active && (
         <Drawer
           open={Boolean(selected)}

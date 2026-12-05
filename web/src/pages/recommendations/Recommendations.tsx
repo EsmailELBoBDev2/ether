@@ -424,6 +424,13 @@ function PageRowView({
           disabled={!pageRow}
           onClick={onEdit}
           aria-label={t("Edit {row}", { row: title })}
+          title={
+            pageRow
+              ? undefined
+              : provisional
+                ? t("Not added yet")
+                : t("Ether adds this row. It can’t be edited here.")
+          }
           className="text-left text-sm font-semibold text-fg enabled:hover:underline sm:text-base"
         >
           {title}
@@ -562,6 +569,9 @@ function PageRowView({
               </span>
             ) : null}
           </>
+        ) : null}
+        {!pageRow && !provisional && !unavailable ? (
+          <span>{t("Ether adds this row. It can’t be edited here.")}</span>
         ) : null}
         {banner ? (
           <span>{t("Only on Vela Home, on devices and styles that show a banner.")}</span>
@@ -818,7 +828,6 @@ function PageEditor({
   const scopePromptRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!scopeRequest) return;
-    scopePromptRef.current?.scrollIntoView?.({ block: "nearest" });
     scopePromptRef.current?.querySelector("button")?.focus({ preventScroll: true });
   }, [scopeRequest]);
   const positionParam = Number(params.get("position"));
@@ -1180,7 +1189,11 @@ function PageEditor({
         .filter((row) => row.rowId && !row.ghost && !row.pageFull && !row.emptyReason)
         .map((row) => `${row.rowId}:${row.library ?? ""}`),
     );
-    const rows = (preview?.rows ?? []).flatMap((row) => {
+    const rows = (preview?.rows ?? []).flatMap((entry) => {
+      const row =
+        !entry.rowId && entry.present.rowId && storedIds.has(entry.present.rowId)
+          ? { ...entry, rowId: entry.present.rowId }
+          : entry;
       if (row.ghost && visibleKeys.has(`${row.rowId}:${row.library ?? ""}`)) return [];
       if (row.rowId && storedIds.has(row.rowId)) return [row];
       const matches = byKind.get(row.kind);
@@ -1432,6 +1445,36 @@ function PageEditor({
     if (before?.placement.position !== row.placement.position) {
       explicitMoves.add(moveKey(scope, row.id));
       shiftedRows.delete(moveKey(scope, row.id));
+    }
+    if (before?.placement.mode === "pinned" && row.placement.mode === "auto") {
+      update((p) => {
+        let next =
+          scope == null
+            ? replaceRow(p, row)
+            : setOverride(p, scope, row.id, { look: row.look, placement: row.placement });
+        const released = before.placement;
+        for (const savedRow of p.rows) {
+          if (savedRow.id === row.id || savedRow.source.kind === FEATURED_BANNER) continue;
+          const candidate = effectiveRow(p, savedRow, scope);
+          const placement = candidate.placement;
+          if (
+            placement.mode !== "pinned" ||
+            (placement.position ?? 0) <= (released.position ?? 0) ||
+            !equalValue(placement.audience, released.audience) ||
+            !equalValue(placement.when, released.when) ||
+            !equalValue(placement.devices, released.devices)
+          )
+            continue;
+          const shifted = withMode(placement, "pinned", placement.position! - 1);
+          shiftedRows.add(moveKey(scope, candidate.id));
+          next =
+            scope == null
+              ? replaceRow(next, { ...candidate, placement: shifted })
+              : setOverride(next, scope, candidate.id, { placement: shifted });
+        }
+        return next;
+      }, row.id);
+      return;
     }
     if (scope != null) {
       update(
@@ -2104,27 +2147,18 @@ function PageEditor({
   };
 
   // ---- pickers -----------------------------------------------------------------------
-  // The picker counts the draft where there is one: this page's from the
-  // designer, other pages' from their kept drafts. This page also shows
-  // what its preview shows, so the two never disagree.
   const pageOptions = useMemo(
     () =>
       (pages.data ?? []).map((p) => {
         const current = p.key === pageKey;
         const kept = current ? draft : peekDraft(p.key);
         const edited = current ? dirty : Boolean(kept);
-        const count = kept?.rows.length ?? p.rowCount;
         return {
           value: p.key,
           label: edited ? `${p.name} •` : p.name,
           group: p.key === PAGE_HOME ? t("Everywhere") : experienceLabel(p.experience),
           icon: p.key === PAGE_HOME ? <Sparkles size={14} /> : <Library size={14} />,
-          hint: [
-            tn(count, "{count} row on the page", "{count} rows on the page"),
-            edited ? t("unsaved changes") : null,
-          ]
-            .filter(Boolean)
-            .join(" · "),
+          hint: edited ? t("Unsaved changes") : "",
         };
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2552,25 +2586,15 @@ function PageEditor({
             draft.rows.every(
               (r) => r.source.kind === FEATURED_BANNER || r.placement.mode === "pinned",
             )
-              ? t("{row} · {placement}", { row: t("Every row"), placement: placementLabel("auto") })
-              : t("{row} · {placement}", {
-                  row: t("Every row"),
-                  placement: t("Always #{position}", { position: "N" }),
-                })}
+              ? t("Let Ether place all rows")
+              : t("Keep all rows in this order")}
           </Button>
-          <p className="text-xs text-fg-muted">
-            {t(
-              "Always #N rows with titles get their spots first. Ether picks rows to fill the gaps.",
-            )}
-          </p>
         </div>
       ) : null}
       <Section title={t("Length")}>
         <Line
           label={t("Up to")}
-          hint={t(
-            "Always #N rows with titles get their spots first. Ether picks rows to fill the gaps.",
-          )}
+          hint={t("Rows with a set position keep it when they have titles. Ether fills the gaps.")}
         >
           <span className="flex items-center gap-2">
             <LengthInput
@@ -2676,6 +2700,29 @@ function PageEditor({
   };
 
   // ---- the toolbar ---------------------------------------------------------------------
+  const scopePrompt =
+    scopeRequest && shownName ? (
+      <div
+        ref={scopePromptRef}
+        role="group"
+        aria-label={t("Who should see this change?")}
+        className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-primary/45 bg-primary-subtle px-3 py-2 text-sm"
+      >
+        <p className="mr-auto font-medium">
+          {t("Change this for everyone, or just for {viewer}?", { viewer: shownName })}
+        </p>
+        <Button variant="outline" size="sm" onClick={() => chooseScope("everyone")}>
+          {t("Everyone")}
+        </Button>
+        <Button size="sm" onClick={() => chooseScope("viewer")}>
+          {t("Just for {viewer}", { viewer: shownName })}
+        </Button>
+        <Button variant="ghost" size="sm" onClick={() => setScopeRequest(null)}>
+          {t("Cancel")}
+        </Button>
+      </div>
+    ) : null;
+
   const toolbar = (
     <div className="sticky top-0 z-20 border-b border-border bg-bg/95 px-3 py-2 backdrop-blur sm:px-6">
       {guidedTask === "hide" ? (
@@ -2728,7 +2775,8 @@ function PageEditor({
             options={[
               {
                 value: "everyone",
-                label: t("Everyone (typical viewer, no watch history)"),
+                label: t("Everyone"),
+                hint: t("Typical viewer, no watch history"),
               },
               ...[...(viewers ?? [])]
                 .sort((a, b) => viewerSortPriority(b) - viewerSortPriority(a))
@@ -2815,6 +2863,7 @@ function PageEditor({
           </Button>
         </span>
       </div>
+      {scopePrompt}
       {guidedTask === "child" ? (
         <p className="mt-2 max-w-full whitespace-normal break-words text-sm text-fg-muted">
           {t("Choose the viewer you want to set up as a child.")}
@@ -2904,29 +2953,6 @@ function PageEditor({
             )}
           </div>
         ) : null}
-      </div>
-    ) : null;
-
-  const scopePrompt =
-    scopeRequest && shownName ? (
-      <div
-        ref={scopePromptRef}
-        role="group"
-        aria-label={t("Who should see this change?")}
-        className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-primary/45 bg-primary-subtle px-3 py-2 text-sm"
-      >
-        <p className="mr-auto font-medium">
-          {t("Change this for everyone, or just for {viewer}?", { viewer: shownName })}
-        </p>
-        <Button variant="outline" size="sm" onClick={() => chooseScope("everyone")}>
-          {t("Everyone")}
-        </Button>
-        <Button size="sm" onClick={() => chooseScope("viewer")}>
-          {t("Just for {viewer}", { viewer: shownName })}
-        </Button>
-        <Button variant="ghost" size="sm" onClick={() => setScopeRequest(null)}>
-          {t("Cancel")}
-        </Button>
       </div>
     ) : null;
 
@@ -3201,6 +3227,12 @@ function PageEditor({
                     position != null && (!provisionalRowId || row.rowId !== provisionalRowId),
                 ).length,
               })}
+              {visibleRows.some(({ row }) => row.kind === FEATURED_BANNER) ? (
+                <>
+                  {" · "}
+                  {t("Top banner")}
+                </>
+              ) : null}
             </span>
           ) : null}
         </p>
@@ -3274,7 +3306,6 @@ function PageEditor({
           </Button>
         </div>
       )}
-      {scopePrompt}
 
       {shownViewerId &&
       (unfinishedChild === shownViewerId || unfinishedSetup(shownViewerId)) &&
@@ -3498,7 +3529,7 @@ function PageEditor({
               className="rounded-lg border border-primary/35 bg-primary-subtle p-2.5 text-sm"
             >
               {t(
-                "Use the arrows on rows marked Always #N. For other rows, choose Keep in this spot first.",
+                "Use the arrows on rows with a set position. For other rows, choose Keep in this spot first.",
               )}
             </p>
           ) : null}
@@ -4109,7 +4140,16 @@ function preferredProgressRow(page: RowPage, viewer: number | null, display: Dis
       row.mode === "pinned" &&
       rows.some((entry) => entry.id === row.rowId),
   );
-  return fallback?.position ? { position: fallback.position, name: fallback.row.title } : undefined;
+  if (fallback?.position) return { position: fallback.position, name: fallback.row.title };
+  const progress = rows.find(
+    (row) => row.source.kind === "continue" || row.source.kind === "up-next",
+  );
+  return progress
+    ? {
+        position: 1,
+        name: progress.source.kind === "continue" ? t("Continue Watching") : t("Up Next"),
+      }
+    : undefined;
 }
 
 function withChildHomeRows(page: RowPage, viewer: number, onlyFixed: boolean, selected: string[]) {

@@ -2420,6 +2420,8 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	// 1. Continue shelf (scoped to this tab's shelf levels and media class;
 	// music-only tabs and track-role items are excluded).
 	contScope := resolvePluginContinueScope(p, activeShelves)
+	watching := contScope.titleMedia != core.MediaClassBook &&
+		contScope.titleMedia != core.MediaClassAudiobook && contScope.titleMedia != core.MediaClassPodcast
 	if s.d.State != nil && contScope.allow {
 		sts, err := s.d.State.InProgress(ctx, v.ID, 200)
 		if err != nil {
@@ -2428,7 +2430,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		if len(sts) > 0 {
 			var keys []core.RatingKey
 			for _, st := range sts {
-				if st.Key.IsPluginKey() && !state.ContinueFinished(st) && state.IsInProgress(st) {
+				if st.Key.IsPluginKey() && state.IsInProgress(st) && (!watching || !state.ContinueFinished(st)) {
 					keys = append(keys, st.Key)
 				}
 			}
@@ -2450,7 +2452,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 					if len(contScope.allowedMedia) > 0 && piv.Title.MediaClass != "" && !contScope.allowedMedia[piv.Title.MediaClass] {
 						continue
 					}
-					if show := piv.Title.EpisodeShowKey(); show != 0 {
+					if show := piv.Title.EpisodeShowKey(); watching && show != 0 {
 						if seenShows[show] {
 							continue
 						}

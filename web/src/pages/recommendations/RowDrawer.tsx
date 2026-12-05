@@ -63,6 +63,7 @@ import {
   type RowStyle,
   type Schedule,
   type SchedulePreset,
+  type SourcesDoc,
 } from "../../lib/pages";
 import { KindChip, previewCountReason, RowGrid, VelaOnlyChip } from "./RowVisuals";
 
@@ -86,6 +87,7 @@ export interface DrawerContext {
   /** Every library a Home row can draw from. */
   libraries: PageLibrary[];
   sources: PageSource[] | null;
+  collections?: SourcesDoc["collections"];
   sourcesError: unknown;
   viewers: Viewer[];
   /** Editing for one viewer: only Look and Placement change, just for them. */
@@ -195,12 +197,14 @@ interface PickEntry {
   /** Rows of exactly this entry (this collection, this shelf) in the draft. */
   used: number;
   existingPosition?: number;
+  mediaType?: string;
 }
 
 function entriesFor(
   sources: PageSource[],
   rows: PageRow[] | undefined,
   libraryNames: Map<number, string>,
+  collectionMediaTypes?: Map<string, string>,
 ): PickEntry[] {
   const out: PickEntry[] = [];
   const usedBy = (kind: string, key?: string, value?: string) =>
@@ -224,15 +228,23 @@ function entriesFor(
           ? (r.label.split(" › ", 2) as [string, string])
           : ["", r.label];
         const sub = s.group === "plugins" ? lib || s.plugin || undefined : undefined;
+        const mediaType = s.kind === "collection" ? collectionMediaTypes?.get(r.value) : undefined;
         out.push({
           key: `${s.kind}:${r.value}`,
           source: s,
           sub,
+          mediaType,
           terms: `${terms} ${lib}`,
           title: humanize(shelf),
           description:
             s.kind === "collection"
-              ? t("Your collection")
+              ? mediaType === "show"
+                ? t("TV shows")
+                : mediaType === "mixed"
+                  ? t("Movies & TV shows")
+                  : mediaType === "movie"
+                    ? t("Movies")
+                    : t("Your collection")
               : s.kind === "surface"
                 ? t("Drawn by {plugin} in Vela", {
                     plugin: s.plugin ?? r.label.split(" · ")[0] ?? t("a plugin"),
@@ -333,6 +345,7 @@ function PickButton({
 
 function SourcePicker({
   sources,
+  collections,
   error,
   onPick,
   rows,
@@ -340,6 +353,7 @@ function SourcePicker({
   libraries,
 }: {
   sources: PageSource[] | null;
+  collections?: SourcesDoc["collections"];
   error: unknown;
   onPick: (s: PageSource, params: Record<string, string>) => void;
   rows?: PageRow[];
@@ -347,11 +361,16 @@ function SourcePicker({
   libraries: PageLibrary[];
 }) {
   const [q, setQ] = useState("");
+  const [collectionMedia, setCollectionMedia] = useState<"all" | "movie" | "show">("all");
   const { locale } = useLocale();
+  const collectionMediaTypes = useMemo(
+    () => new Map((collections ?? []).map((c) => [c.id, c.mediaType ?? ""])),
+    [collections],
+  );
   const groups = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const names = new Map(libraries.map((l) => [l.id, l.name]));
-    const entries = entriesFor(sources ?? [], rows, names).filter(
+    const entries = entriesFor(sources ?? [], rows, names, collectionMediaTypes).filter(
       (e) => !needle || `${e.title} ${e.description} ${e.terms}`.toLowerCase().includes(needle),
     );
     const byGroup = new Map<string, PickEntry[]>();
@@ -372,9 +391,15 @@ function SourcePicker({
         items:
           g === "plugins"
             ? [...items].sort((a, b) => (a.sub ?? "").localeCompare(b.sub ?? ""))
-            : items,
+            : g === "collections" && collectionMedia !== "all"
+              ? items.filter((item) =>
+                  collectionMedia === "movie"
+                    ? !item.mediaType || item.mediaType === "movie" || item.mediaType === "mixed"
+                    : item.mediaType === "show" || item.mediaType === "mixed",
+                )
+              : items,
       }));
-  }, [sources, q, locale, rows, libraries]);
+  }, [sources, q, locale, rows, libraries, collectionMediaTypes, collectionMedia]);
   const canCollect = (sources ?? []).some((s) => s.kind === "collection" && s.available);
   if (error) return <p className="text-sm text-danger">{errorMessage(error)}</p>;
   if (!sources) return <Spinner size={18} label={t("Loading what can fill a row")} />;
@@ -408,9 +433,24 @@ function SourcePicker({
       <div className="space-y-4">
         {groups.map((g) => (
           <div key={g.group} role="group" aria-label={g.label}>
-            <h4 className="mb-1 text-xs font-semibold uppercase tracking-wider text-fg-subtle">
-              {g.label}
-            </h4>
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+                {g.label}
+              </h4>
+              {g.group === "collections" && collectionMediaTypes.size > 0 ? (
+                <Segmented
+                  size="sm"
+                  ariaLabel={t("Filter collections by media type")}
+                  value={collectionMedia}
+                  onChange={setCollectionMedia}
+                  options={[
+                    { value: "all", label: t("All") },
+                    { value: "movie", label: t("Movies") },
+                    { value: "show", label: t("TV shows") },
+                  ]}
+                />
+              ) : null}
+            </div>
             {g.group === "collections" ? (
               <p className="mb-1 text-xs text-fg-muted">
                 {t("These are your collections. Edit them in Collections.")}
@@ -427,6 +467,11 @@ function SourcePicker({
                     {t("Opens Collection Studio, then comes back here")}
                   </span>
                 </Link>
+              ) : null}
+              {g.group === "collections" && g.items.length === 0 ? (
+                <p className="col-span-full px-2.5 py-2 text-xs text-fg-muted">
+                  {t("No collections match this filter.")}
+                </p>
               ) : null}
               {g.items.map((e, i) => (
                 <PickButton
@@ -2281,6 +2326,7 @@ export function RowDrawer({
       {picking ? (
         <SourcePicker
           sources={ctx.sources}
+          collections={ctx.collections}
           error={ctx.sourcesError}
           onPick={onPick}
           rows={ctx.rows}

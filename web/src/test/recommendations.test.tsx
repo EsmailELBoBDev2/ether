@@ -23,14 +23,14 @@ describe("Recommendations designer", () => {
   it("shows the page as the one list of rows, with placement, kind and fan-out", async () => {
     const { fake } = await home();
     const cw = screen.getByRole("region", { name: "#1: Continue Watching" });
-    expect(cw).toHaveTextContent("Same for everyone · #1");
+    expect(cw).toHaveTextContent("Fixed at #1");
     expect(within(cw).getByText("Built in")).toBeInTheDocument();
     const tonight = screen.getByRole("region", { name: "#2: Tonight" });
     expect(within(tonight).getByText("Only in Vela")).toBeInTheDocument();
     // Both library shelves share the same slot of the pinned row.
     const block = screen.getByRole("group", { name: /^Trending · one row per library/ });
     expect(within(block).getByRole("region", { name: "#4: Trending Movies" })).toHaveTextContent(
-      "Same for everyone · #4",
+      "Fixed at #4",
     );
     expect(
       within(block).getByRole("region", { name: "#4: Trending TV Shows" }),
@@ -91,19 +91,16 @@ describe("Recommendations designer", () => {
     ).toBeInTheDocument();
     // The new rows preview in place, outlined as new, before anything is added.
     await waitFor(
-      () =>
-        expect(screen.getByRole("region", { name: "#3: Top rated Movies" })).toBeInTheDocument(),
+      () => expect(screen.getByRole("region", { name: "#3: Top rated" })).toBeInTheDocument(),
       WAIT,
     );
     expect(
-      within(screen.getByRole("region", { name: "#3: Top rated Movies" })).getByText(
-        "New · in the draft",
-      ),
+      within(screen.getByRole("region", { name: "#3: Top rated" })).getByText("New · in the draft"),
     ).toBeInTheDocument();
     const previewed = lastPreview(fake).page!;
     const added = previewed.rows.find((r) => r.source.kind === "top-rated" && !r.name)!;
     expect(added.placement).toMatchObject({ mode: "pinned", position: 3 });
-    expect(added.scope.perLibrary).toBe(true);
+    expect(added.scope.perLibrary).toBeFalsy();
     expect(added.id).toMatch(/^r[a-z0-9]{8}$/);
 
     fireEvent.click(within(drawer).getByRole("button", { name: "Add to Home" }));
@@ -123,7 +120,7 @@ describe("Recommendations designer", () => {
     await home();
     fireEvent.click(screen.getByRole("button", { name: "Edit Edge of Your Seat" }));
     const drawer = within(await screen.findByRole("dialog", {}, WAIT));
-    fireEvent.click(drawer.getByRole("radio", { name: "Same for everyone" }));
+    fireEvent.click(drawer.getByRole("radio", { name: "Fixed spot" }));
     const position = drawer.getByRole("spinbutton", { name: "Position" });
     expect(position).toHaveValue("7");
     const before = peekDraft("home")!.rows;
@@ -174,6 +171,11 @@ describe("Recommendations designer", () => {
       await screen.findByText("Unsaved changes · kept if you leave", {}, WAIT),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Discard/ }));
+    const confirm = within(
+      await screen.findByRole("dialog", { name: "Discard page changes?" }, WAIT),
+    );
+    expect(confirm.getByText(/unsaved changes?\./)).toBeInTheDocument();
+    fireEvent.click(confirm.getByRole("button", { name: "Discard" }));
     await waitFor(() =>
       expect(screen.queryByText("Unsaved changes · kept if you leave")).toBeNull(),
     );
@@ -207,12 +209,34 @@ describe("Recommendations designer", () => {
     expect(strip).toHaveTextContent("The Kids · age limit PG");
     expect(strip).toHaveTextContent(/Sees \d+ of \d+ libraries \(not Anime Shows\)/);
     expect(lastPreview(fake).viewer).toBe(3);
+    fireEvent.click(screen.getByRole("button", { name: "Edit Continue Watching" }));
+    const drawer = within(await screen.findByRole("dialog", {}, WAIT));
+    fireEvent.click(drawer.getByRole("radio", { name: "Only…" }));
+    await waitFor(() => {
+      expect(lastPreview(fake).page?.rows[0]?.placement.audience).toEqual({
+        mode: "only",
+        viewers: [3],
+      });
+    }, WAIT);
+    fireEvent.click(drawer.getByRole("button", { name: "The Kids" }));
+    expect(drawer.getByText("Choose at least one viewer for this row.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save page" })).toBeDisabled();
   });
 
   it("edits for one viewer: changes become theirs, and Reset to Everyone drops them", async () => {
     const { fake } = renderApp("/recommendations?editing=2");
     await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
     expect(screen.getByText(/Changing Home just for Sam Rivera/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Set Parental controls →" })).toHaveAttribute(
+      "href",
+      "/viewers/2/limits",
+    );
+    expect(
+      within(screen.getByRole("region", { name: "#2: Tonight" })).getByText("Hidden when empty"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("What Sam Rivera sees").closest("details")).not.toHaveTextContent(
+      "Tonight",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Hide Continue Watching for Sam Rivera" }));
     await waitFor(() => {
       const page = lastPreview(fake).page!;
@@ -221,6 +245,8 @@ describe("Recommendations designer", () => {
       const v = page.variants?.find((x) => x.viewer === 2);
       expect(v?.rows.find((o) => o.row === cw.id)?.placement?.mode).toBe("hide");
     }, WAIT);
+    fireEvent.click(screen.getByRole("button", { name: "Show Continue Watching again" }));
+    expect(peekDraft("home")).toBeNull();
   });
 
   it("Remove takes a page row off the page; no hidden row is left behind", async () => {

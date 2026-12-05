@@ -755,6 +755,10 @@ export function createPagesMock(deps: Deps) {
         continue;
       }
       const surface = r.source.kind.startsWith("surface:");
+      if (surface && viewer === 2) {
+        ghost("Vela hides this row when empty", { emptyReason: "no-titles" });
+        continue;
+      }
       const scopeLibs = pageLib
         ? [pageLib]
         : ((r.scope.libraries?.length

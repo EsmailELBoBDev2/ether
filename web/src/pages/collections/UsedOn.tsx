@@ -10,15 +10,15 @@ import { useAsync, type AsyncState } from "../../lib/hooks";
 import { addToPageHref, designerHref } from "../../lib/recommendations";
 
 const PLACEMENT: Record<RowPlacementMode, () => string> = {
-  pinned: () => t("Same for everyone"),
-  auto: () => t("Picked for each viewer"),
+  pinned: () => t("Fixed spot"),
+  auto: () => t("Ether places it"),
   hide: () => t("Hide"),
 };
 
 export function describeUse(u: CollectionUse): string {
   const where =
     u.placement === "pinned" && u.position
-      ? t("Same for everyone · #{position}", { position: u.position })
+      ? t("Fixed at #{position}", { position: u.position })
       : (PLACEMENT[u.placement]?.() ?? u.placement);
   return u.schedule ? `${where} · ${u.schedule}` : where;
 }

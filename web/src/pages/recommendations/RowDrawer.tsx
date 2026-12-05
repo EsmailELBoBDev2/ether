@@ -30,7 +30,9 @@ import { api, errorMessage, isAbort } from "../../lib/api";
 import type { Device, Viewer } from "../../lib/contract";
 import {
   MAX_ROWS_PER_LIBRARY_ROW,
+  FEATURED_BANNER,
   SOURCE_GROUP_ORDER,
+  audienceNeedsViewer,
   daypartLabel,
   deviceLabel,
   fillLibrary,
@@ -1517,13 +1519,13 @@ function PlacementSection({
         value={placement.mode}
         onChange={(mode) => onChange(withMode(placement, mode, position))}
         options={[
-          { value: "pinned", label: t("Same for everyone") },
-          { value: "auto", label: t("Picked for each viewer") },
+          { value: "pinned", label: t("Fixed spot") },
+          { value: "auto", label: t("Ether places it") },
         ]}
       />
       <p className="text-xs text-fg-muted">
         {placement.mode === "pinned"
-          ? t("Always shows in this spot for everyone (when it has titles)")
+          ? t("Shows in this spot when it has titles and the viewer can see it.")
           : t(
               "Ether decides, per viewer, whether it shows and where, in the slots between your pinned rows",
             )}
@@ -1547,12 +1549,14 @@ function VisibilitySection({
   viewers,
   onChange,
   lockAudience,
+  previewViewer,
 }: {
   placement: RowPlacement;
 
   viewers: Viewer[];
   onChange: (p: RowPlacement) => void;
   lockAudience?: boolean;
+  previewViewer?: number;
 }) {
   const [more, setMore] = useState(
     Boolean(
@@ -1608,7 +1612,14 @@ function VisibilitySection({
                   audience:
                     m === "everyone"
                       ? { mode: "everyone" }
-                      : { mode: m, viewers: placement.audience?.viewers ?? [] },
+                      : {
+                          mode: m,
+                          viewers: placement.audience?.viewers?.length
+                            ? placement.audience.viewers
+                            : previewViewer === undefined
+                              ? []
+                              : [previewViewer],
+                        },
                 })
               }
               options={[
@@ -1618,6 +1629,11 @@ function VisibilitySection({
               ]}
             />
           </Line>
+          {audienceNeedsViewer(placement) ? (
+            <p role="status" className="text-xs text-fg-muted">
+              {t("Choose at least one viewer for this row.")}
+            </p>
+          ) : null}
           {audience !== "everyone" ? (
             <ChipGroup
               ariaLabel={t("Viewers")}
@@ -1755,6 +1771,7 @@ function CollectionPagePreview({ row, ctx }: { row: PageRow; ctx: DrawerContext 
     preview: { viewer, device, at },
   } = ctx;
   useEffect(() => {
+    if (audienceNeedsViewer(row.placement)) return;
     const ctl = new AbortController();
     api
       .previewPageRow(
@@ -2126,6 +2143,7 @@ export function RowDrawer({
     back.set("row", row.id);
     return editCollectionHref(collectionId, `/recommendations?${back}`);
   })();
+  const isBanner = row?.source.kind === FEATURED_BANNER;
   const pinnedAt = row?.placement.mode === "pinned" ? row.placement.position : undefined;
   const missing = builtIn
     ? []
@@ -2142,13 +2160,16 @@ export function RowDrawer({
   /** The add button names its effect. */
   const addLabel = t("Add to {page}", { page: ctx.pageName });
   const needsCollection = row != null && !hasCollectionCardSelection(row);
-  const addNote = needsCollection
-    ? t("Add a collection")
-    : missing.length
-      ? t("Choose {param} first", { param: missing[0]!.label.toLowerCase() })
-      : row?.placement.mode === "pinned"
-        ? undefined
-        : t("Adds one row; Ether decides whether and where");
+  const incompleteAudience = audienceNeedsViewer(row?.placement);
+  const addNote = incompleteAudience
+    ? t("Choose at least one viewer for this row.")
+    : needsCollection
+      ? t("Add a collection")
+      : missing.length
+        ? t("Choose {param} first", { param: missing[0]!.label.toLowerCase() })
+        : isBanner || row?.placement.mode === "pinned"
+          ? undefined
+          : t("Adds one row; Ether decides whether and where");
   const facetLibrary =
     ctx.library?.id ?? row?.scope.libraries?.[0] ?? source?.libraries?.[0] ?? null;
   const tab = (state && !picking ? state.tab : undefined) ?? "settings";
@@ -2211,7 +2232,9 @@ export function RowDrawer({
                 ? (addNote ??
                   (fanOut.length > 1
                     ? addSummary
-                    : t("Adds one row at #{at}", { at: pinnedAt ?? state.at })))
+                    : isBanner
+                      ? sourceTitle
+                      : t("Adds one row at #{at}", { at: pinnedAt ?? state.at })))
                 : addSummary}
             </span>
             <div className="flex gap-2">
@@ -2219,7 +2242,9 @@ export function RowDrawer({
                 {t("Cancel")}
               </Button>
               <Button
-                disabled={!row || picking || needsCollection || missing.length > 0}
+                disabled={
+                  !row || picking || needsCollection || incompleteAudience || missing.length > 0
+                }
                 onClick={onAdd}
               >
                 {addLabel}
@@ -2231,7 +2256,9 @@ export function RowDrawer({
             {onRemove ? (
               <Button variant="ghost" className="text-destructive" onClick={onRemove}>
                 {ctx.editingFor
-                  ? t("Hide for {viewer}", { viewer: viewerName(ctx.editingFor) })
+                  ? row?.placement.mode === "hide"
+                    ? t("Show again")
+                    : t("Hide for {viewer}", { viewer: viewerName(ctx.editingFor) })
                   : t("Remove")}
               </Button>
             ) : (
@@ -2263,20 +2290,32 @@ export function RowDrawer({
             ]}
           />
           {tab === "content" ? (
-            <ContentTab ctx={ctx} row={row} source={source} />
+            incompleteAudience ? (
+              <p className="text-sm text-fg-muted">
+                {t("Choose at least one viewer for this row.")}
+              </p>
+            ) : (
+              <ContentTab ctx={ctx} row={row} source={source} />
+            )
           ) : (
             <div className="space-y-5">
-              <PlacementSection
-                key={`placement-${row.id}`}
-                placement={row.placement}
-                position={ctx.position}
-                max={
-                  ctx.editingFor && !isNew
-                    ? Math.max(50, ctx.rows?.length ?? 0)
-                    : (ctx.rows?.length ?? 0) + Number(isNew)
-                }
-                onChange={(placement) => onChange({ ...row, placement })}
-              />
+              {!isBanner ? (
+                <PlacementSection
+                  key={`placement-${row.id}`}
+                  placement={row.placement}
+                  position={ctx.position}
+                  max={
+                    ctx.editingFor && !isNew
+                      ? Math.max(
+                          50,
+                          ctx.rows?.filter((r) => r.source.kind !== FEATURED_BANNER).length ?? 0,
+                        )
+                      : (ctx.rows?.filter((r) => r.source.kind !== FEATURED_BANNER).length ?? 0) +
+                        Number(isNew)
+                  }
+                  onChange={(placement) => onChange({ ...row, placement })}
+                />
+              ) : null}
               <Section title={t("What fills it")}>
                 <Line
                   label={
@@ -2442,6 +2481,7 @@ export function RowDrawer({
                 placement={row.placement}
                 viewers={ctx.viewers}
                 lockAudience={Boolean(ctx.editingFor) && isNew}
+                previewViewer={ctx.preview.viewer}
                 onChange={(placement) => onChange({ ...row, placement })}
               />
             </div>

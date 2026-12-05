@@ -11,6 +11,7 @@ export type RowStyle = "" | "standard" | "hero" | "wide" | "tiles" | "tracks";
 export type RowCard = "" | "poster" | "landscape" | "square" | "round";
 export type Daypart = "morning" | "afternoon" | "evening" | "late";
 
+export const FEATURED_BANNER = "featured-banner";
 export const PAGE_HOME: PageKey = "home";
 /** At most this many rows come from one "one row per library" row. */
 export const MAX_ROWS_PER_LIBRARY_ROW = 6;
@@ -451,17 +452,31 @@ export function insertRow(page: RowPage, row: PageRow, beforeId: string | null):
 
 /** Put shared pins in list slots and keep viewer-only overrides separate. */
 export function pinRowsInListOrder(page: RowPage): RowPage {
+  let position = 0;
   return {
     ...page,
-    rows: page.rows.map((row, i) =>
-      row.placement.mode === "pinned" && row.placement.position !== i + 1
-        ? { ...row, placement: withMode(row.placement, "pinned", i + 1) }
-        : row,
-    ),
+    rows: page.rows.map((row) => {
+      if (row.source.kind === FEATURED_BANNER) return row;
+      position++;
+      return row.placement.mode === "pinned" && row.placement.position !== position
+        ? { ...row, placement: withMode(row.placement, "pinned", position) }
+        : row;
+    }),
   };
 }
 
 export function normalizePins(page: RowPage, prefer?: string): RowPage {
+  const banners = page.rows.filter((row) => row.source.kind === FEATURED_BANNER);
+  if (banners.length) {
+    const shelves = normalizePins(
+      {
+        ...page,
+        rows: page.rows.filter((row) => row.source.kind !== FEATURED_BANNER),
+      },
+      prefer,
+    );
+    return { ...shelves, rows: [...banners, ...shelves.rows] };
+  }
   const order = new Map(page.rows.map((r, i) => [r.id, i]));
   const settle = (pins: { id: string; pl: RowPlacement }[]): Map<string, RowPlacement> => {
     const groups = new Map<string, { id: string; pl: RowPlacement }[]>();
@@ -593,6 +608,11 @@ export function rowForSource(
           : { mode: "everyone" },
     },
   };
+}
+
+export function audienceNeedsViewer(placement?: RowPlacement): boolean {
+  const audience = placement?.audience;
+  return (audience?.mode === "only" || audience?.mode === "except") && !audience.viewers?.length;
 }
 
 /** Placement with a mode change applied (positions only on pinned rows). */

@@ -478,7 +478,7 @@ function TheirHome({ viewer }: { viewer: Viewer }) {
     <div className="space-y-4">
       <div className="flex justify-end">
         <Link
-          to={`/recommendations?page=home&as=${viewer.id}`}
+          to={`/recommendations?page=home&editing=${viewer.id}`}
           className="text-sm font-medium text-primary hover:underline"
         >
           {t("Shape it in Recommendations →")}

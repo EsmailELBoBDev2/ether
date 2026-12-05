@@ -14,12 +14,12 @@ export function PlacementChip({ mode, position }: { mode: PlacementMode; positio
   return mode === "pinned" ? (
     <Badge variant="success" className="gap-1">
       <Pin size={11} />
-      {t("Same for everyone · #{position}", { position: position ?? 1 })}
+      {t("Fixed at #{position}", { position: position ?? 1 })}
     </Badge>
   ) : (
     <Badge variant="secondary" className="gap-1">
       <Sparkles size={11} />
-      {t("Picked for each viewer")}
+      {t("Ether places it")}
     </Badge>
   );
 }

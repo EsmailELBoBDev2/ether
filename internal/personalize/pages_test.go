@@ -696,13 +696,12 @@ func TestPageCuratedViewerKeepsNewSharedRowsHidden(t *testing.T) {
 		len(impact.SharedRowViewers[added.ID]) != 1 || impact.SharedRowViewers[added.ID][0].ID != automatic {
 		t.Fatalf("new shared row impact = %+v, %v", impact, err)
 	}
-	saved, err := h.e.SavePageVariant(ctx, draft, 0)
-	if err != nil {
+	if _, err := h.e.SavePageVariant(ctx, draft, 0); err != nil {
 		t.Fatal(err)
 	}
 	stale := clonePage(base)
 	stale.VariantFor(curated).Length = &core.PageLength{Rows: 9}
-	saved, err = h.e.SavePageVariant(ctx, stale, curated)
+	saved, err := h.e.SavePageVariant(ctx, stale, curated)
 	if err != nil {
 		t.Fatal(err)
 	}

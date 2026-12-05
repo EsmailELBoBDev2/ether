@@ -710,7 +710,11 @@ func TestPageCuratedViewerKeepsNewSharedRowsHidden(t *testing.T) {
 		t.Fatalf("curated viewer placement after concurrent save = %q", got)
 	}
 	v := saved.VariantFor(curated)
-	v.Rows[0].Placement = &core.RowPlacement{Mode: core.PlacementPinned, Position: 2}
+	for i := range v.Rows {
+		if v.Rows[i].Row == added.ID {
+			v.Rows[i].Placement = &core.RowPlacement{Mode: core.PlacementPinned, Position: 2}
+		}
+	}
 	saved, err = h.e.SavePageVariant(ctx, saved, curated)
 	if err != nil || compilePage(saved, true, curated, nil).byRow[added.ID].Mode != core.PlacementPinned {
 		t.Fatalf("explicitly adding the shared row = %+v, %v", saved, err)

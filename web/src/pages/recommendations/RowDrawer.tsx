@@ -59,7 +59,6 @@ import {
   type RowLook,
   type RowParam,
   type RowPlacement,
-  type PreviewRequest,
   type RowPreview,
   type RowStyle,
   type Schedule,

@@ -330,9 +330,13 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
           {!isOwner ? (
             <SettingsSection
               title={t("Parental controls")}
-              description={t(
-                "Adult titles are always excluded. Unrated titles are blocked when a rating limit applies.",
-              )}
+              description={
+                user?.maxContentRating
+                  ? t(
+                      "The rating limit hides titles above the limit and titles without a rating. Choose library access separately below.",
+                    )
+                  : t("No rating limit is set. Choose library access separately below.")
+              }
             >
               <SettingsRow
                 title={t("Start from a preset")}

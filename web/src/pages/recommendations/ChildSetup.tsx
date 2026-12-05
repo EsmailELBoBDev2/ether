@@ -1,4 +1,4 @@
-import { Button, Input, Spinner, toast } from "@braedonsaunders/appkit-ui";
+import { Button, Input, Spinner, Switch, toast } from "@braedonsaunders/appkit-ui";
 import { useState } from "react";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
@@ -25,14 +25,16 @@ function presetDescription(preset: Preset) {
 
 export function ChildSetup({
   viewer,
-  pageName,
+  chosenRows,
   onClose,
   onSavePage,
+  onComplete,
 }: {
   viewer: Viewer;
-  pageName: string;
+  chosenRows: number;
   onClose: () => void;
-  onSavePage: (rating: string) => Promise<void>;
+  onComplete: () => void;
+  onSavePage: (rating: string, onlyFixed: boolean) => Promise<void>;
 }) {
   const setup = useAsync(
     async (signal) => {
@@ -42,34 +44,59 @@ export function ChildSetup({
       const allowed = user.allowedLibraries ?? [];
       return {
         libraries,
-        allowed: libraries
-          .filter(
-            (library) =>
-              (!allowed.length || allowed.includes(library.id)) &&
-              !/\b(adult|xxx|nsfw)\b/i.test(library.name),
-          )
-          .map((library) => library.id),
+        unrestricted: allowed.length === 0,
+        allowed: allowed.length
+          ? libraries.filter((library) => allowed.includes(library.id)).map((library) => library.id)
+          : libraries.map((library) => library.id),
       };
     },
     [viewer.id],
   );
-  const [preset, setPreset] = useState<Preset>("family");
+  const [preset, setPreset] = useState<Preset | "none">("family");
   const [allowed, setAllowed] = useState<number[]>();
+  const [step, setStep] = useState(0);
+  const [onlyFixed, setOnlyFixed] = useState(true);
   const [saving, setSaving] = useState(false);
   const selected = allowed ?? setup.data?.allowed ?? [];
+  const libraryNames =
+    setup.data?.libraries
+      .filter((library) => selected.includes(library.id))
+      .map((library) => library.name) ?? [];
+  const allLibraries = Boolean(setup.data && selected.length === setup.data.libraries.length);
+  const rating =
+    preset === "preschool"
+      ? "TV-Y"
+      : preset === "family"
+        ? "PG"
+        : preset === "teens"
+          ? "PG-13"
+          : "";
+  const steps = [
+    t("Content rating limit"),
+    t("Libraries this viewer can open"),
+    t("Home rows"),
+    t("Check what they’ll see"),
+  ];
   const save = async () => {
     setSaving(true);
     try {
-      const { maxContentRating, ...policy } = await apiFetch<
-        Partial<SafetyPolicy> & { maxContentRating: string }
-      >(`/safety/policies/presets/kids?age=${preset}`);
-      await api.updateUser(viewer.id, { maxContentRating, allowedLibraries: selected });
-      await apiFetch(`/safety/policies/${viewer.id}`, {
-        method: "PUT",
-        body: JSON.stringify(normalizePolicy(policy)),
+      const { maxContentRating, ...policy } =
+        preset === "none"
+          ? { maxContentRating: "" }
+          : await apiFetch<Partial<SafetyPolicy> & { maxContentRating: string }>(
+              `/safety/policies/presets/kids?age=${preset}`,
+            );
+      await api.updateUser(viewer.id, {
+        maxContentRating,
+        allowedLibraries: allLibraries && setup.data?.unrestricted ? [] : selected,
       });
-      await onSavePage(maxContentRating);
-      onClose();
+      if (preset !== "none")
+        await apiFetch(`/safety/policies/${viewer.id}`, {
+          method: "PUT",
+          body: JSON.stringify(normalizePolicy(policy)),
+        });
+      await onSavePage(maxContentRating, onlyFixed);
+      onComplete();
     } catch (error) {
       toast.error(t("Couldn’t finish setup. You can try again."), {
         description: errorMessage(error),
@@ -91,9 +118,26 @@ export function ChildSetup({
           <Button variant="ghost" disabled={saving} onClick={onClose}>
             {t("Cancel")}
           </Button>
-          <Button disabled={saving || !setup.data || !selected.length} onClick={() => void save()}>
-            {saving ? t("Saving…") : t("Save")}
-          </Button>
+          {step > 0 ? (
+            <Button variant="outline" disabled={saving} onClick={() => setStep(step - 1)}>
+              {t("Back")}
+            </Button>
+          ) : null}
+          {step < steps.length - 1 ? (
+            <Button
+              disabled={!setup.data || (step === 1 && !selected.length && !allLibraries)}
+              onClick={() => setStep(step + 1)}
+            >
+              {t("Next")}
+            </Button>
+          ) : (
+            <Button
+              disabled={saving || (!selected.length && !allLibraries)}
+              onClick={() => void save()}
+            >
+              {saving ? t("Saving…") : t("Save")}
+            </Button>
+          )}
         </>
       }
     >
@@ -103,65 +147,122 @@ export function ChildSetup({
         <Spinner size={20} label={t("Loading…")} />
       ) : (
         <div className="space-y-5">
-          <fieldset disabled={saving} className="space-y-2">
-            <legend className="mb-2 font-semibold">{t("Parental controls")}</legend>
-            <p className="text-sm text-fg-muted">
-              {t("The preset replaces this viewer’s current limits and allowed times.")}
-            </p>
-            {KID_PRESETS.map((option) => (
-              <label
-                key={option.value}
-                className="flex items-start gap-3 rounded-lg border border-border p-3 text-sm"
-              >
+          <p className="text-sm text-warning">{t("Suggested, not applied yet")}</p>
+          <h3 className="text-lg font-semibold">
+            {step + 1} / {steps.length} · {steps[step]}
+          </h3>
+          {step === 0 ? (
+            <fieldset disabled={saving} className="space-y-2">
+              <p className="text-sm text-fg-muted">
+                {t("The preset replaces this viewer’s current limits and allowed times.")}
+              </p>
+              {KID_PRESETS.map((option) => (
+                <label
+                  key={option.value}
+                  className="flex items-start gap-3 rounded-lg border border-border p-3 text-sm"
+                >
+                  <Input
+                    type="radio"
+                    name="child-preset"
+                    className="mt-0.5 size-4"
+                    checked={preset === option.value}
+                    onChange={() => setPreset(option.value)}
+                  />
+                  <span>
+                    <span className="block font-medium">{option.label}</span>
+                    <span className="text-fg-muted">{presetDescription(option.value)}</span>
+                  </span>
+                </label>
+              ))}
+              <label className="flex items-center gap-3 rounded-lg border border-border p-3 text-sm">
                 <Input
                   type="radio"
                   name="child-preset"
-                  className="mt-0.5 size-4"
-                  checked={preset === option.value}
-                  onChange={() => setPreset(option.value)}
+                  className="size-4"
+                  checked={preset === "none"}
+                  onChange={() => setPreset("none")}
                 />
-                <span>
-                  <span className="block font-medium">{option.label}</span>
-                  <span className="text-fg-muted">{presetDescription(option.value)}</span>
-                </span>
+                {t("No rating limit")}
               </label>
-            ))}
-          </fieldset>
-          <fieldset disabled={saving} className="space-y-2">
-            <legend className="mb-2 font-semibold">{t("Libraries this viewer can open")}</legend>
-            <p className="text-sm text-fg-muted">
-              {t("Check the libraries this viewer should be allowed to open.")}
-            </p>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {setup.data.libraries.map((library) => (
-                <label key={library.id} className="flex items-center gap-2 text-sm">
-                  <Input
-                    type="checkbox"
-                    className="size-4"
-                    checked={selected.includes(library.id)}
-                    onChange={(event) =>
-                      setAllowed(
-                        event.currentTarget.checked
-                          ? [...selected, library.id]
-                          : selected.filter((id) => id !== library.id),
-                      )
-                    }
-                  />
-                  {library.name}
-                </label>
-              ))}
-            </div>
-            {!selected.length ? (
-              <p className="text-sm text-warning">
-                {t("Choose at least one library to keep open.")}
+            </fieldset>
+          ) : null}
+          {step === 1 ? (
+            <fieldset disabled={saving} className="space-y-2">
+              <p className="text-sm text-fg-muted">
+                {t("Check the libraries this viewer should be allowed to open.")}
               </p>
-            ) : null}
-          </fieldset>
-          <p className="rounded-lg bg-primary-subtle p-3 text-sm">
-            {t("On {page}, this viewer will only see fixed rows they can access.", {
-              page: pageName,
-            })}
-          </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {setup.data.libraries.map((library) => (
+                  <label key={library.id} className="flex items-center gap-2 text-sm">
+                    <Input
+                      type="checkbox"
+                      className="size-4"
+                      checked={selected.includes(library.id)}
+                      onChange={(event) =>
+                        setAllowed(
+                          event.currentTarget.checked
+                            ? [...selected, library.id]
+                            : selected.filter((id) => id !== library.id),
+                        )
+                      }
+                    />
+                    {library.name}
+                  </label>
+                ))}
+              </div>
+              {!selected.length && !allLibraries ? (
+                <p className="text-sm text-warning">
+                  {t("Choose at least one library to keep open.")}
+                </p>
+              ) : null}
+              {allLibraries ? (
+                <p className="rounded-lg bg-warning-subtle p-3 text-sm text-warning">
+                  {t("Can still open every library")}
+                </p>
+              ) : null}
+            </fieldset>
+          ) : null}
+          {step === 2 ? (
+            <div className="space-y-3">
+              <label className="flex items-center gap-3">
+                <Switch
+                  checked={onlyFixed}
+                  onChange={(event) => setOnlyFixed(event.currentTarget.checked)}
+                />
+                {t("Only rows I choose")}
+              </label>
+              <p className="text-sm text-fg-muted">
+                {t(
+                  "Rows you choose still follow this viewer’s limits. Review shared rows before adding them to this Home.",
+                )}
+              </p>
+            </div>
+          ) : null}
+          {step === 3 ? (
+            <dl className="space-y-3 rounded-xl border border-border p-4 text-sm">
+              <div>
+                <dt className="font-medium">
+                  {t("{viewer} can open", { viewer: viewerName(viewer) })}
+                </dt>
+                <dd>{libraryNames.join(", ") || t("No libraries")}</dd>
+                {allLibraries ? (
+                  <dd className="text-warning">{t("Can still open every library")}</dd>
+                ) : null}
+              </div>
+              <div>
+                <dt className="font-medium">{t("Content rating limit")}</dt>
+                <dd className={rating ? "" : "text-warning"}>{rating || t("No rating limit")}</dd>
+              </div>
+              <div>
+                <dt className="font-medium">{t("Home")}</dt>
+                <dd>
+                  {onlyFixed
+                    ? t("Rows you chose: {count}", { count: chosenRows })
+                    : t("Let Ether add rows")}
+                </dd>
+              </div>
+            </dl>
+          ) : null}
         </div>
       )}
     </Drawer>

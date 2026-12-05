@@ -221,6 +221,8 @@ export interface RowPresentation {
 
 /** A served row in a preview. */
 export interface PreviewRow {
+  displayName?: string;
+  variantLabel?: string;
   hubId: string;
   slot?: number;
   keptRepeats?: number;
@@ -257,6 +259,7 @@ export interface PreviewRow {
     title: string;
     reason: "earlier_row" | "home_overlap" | "watched" | "restriction";
     earlierRowHubId?: string;
+    earlierRowTitle?: string;
   }[];
 }
 export interface ViewerAccess {
@@ -296,6 +299,7 @@ export interface RowPreview {
 export interface PageImpact {
   viewers: number;
   withChanges: number;
+  notAddedRowViewers?: PageImpact["sharedRowViewers"];
   sharedRowViewers?: Record<string, { id: number; name: string; changes: number }[]>;
 }
 export interface FacetValueOption {

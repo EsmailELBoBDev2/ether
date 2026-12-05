@@ -466,7 +466,7 @@ export function resolveRouteTitle(
 
   if (options.registryLoading) {
     if (descriptors.length === 0 && path === "/recommendations") {
-      return { matched: true, parts: [t("Recommendations")] };
+      return { matched: true, parts: [t("Home screens")] };
     }
     return { matched: false, parts: [] };
   }

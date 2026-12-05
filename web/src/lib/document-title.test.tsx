@@ -48,7 +48,7 @@ describe("resolveRouteTitle", () => {
     expect(titleFor("/collections/templates")).toBe("Collections · Templates — Home");
     expect(titleFor("/collections/new")).toBe("Collections · New collection — Home");
     expect(titleFor("/collections/42")).toBe("Collections · Edit collection — Home");
-    expect(titleFor("/recommendations")).toBe("Recommendations — Home");
+    expect(titleFor("/recommendations")).toBe("Home screens — Home");
     expect(titleFor("/livetv")).toBe("Live TV · Channels — Home");
     expect(titleFor("/livetv/looks")).toBe("Live TV · Styles — Home");
     expect(titleFor("/calendar/week")).toBe("Calendar · Week — Home");
@@ -109,9 +109,9 @@ describe("document.title integration", () => {
       expect(document.title).toBe("Overview — Living Room Ether");
     });
 
-    fireEvent.click(screen.getAllByRole("link", { name: "Recommendations" })[0]!);
+    fireEvent.click(screen.getAllByRole("link", { name: "Home screens" })[0]!);
     await waitFor(() => {
-      expect(document.title).toBe("Recommendations — Living Room Ether");
+      expect(document.title).toBe("Home screens — Living Room Ether");
     });
   });
 

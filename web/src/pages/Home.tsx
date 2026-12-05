@@ -719,7 +719,7 @@ function RowsPanel({
       bodyClassName="flex flex-col"
       actions={
         <Link to="/recommendations" className="text-xs font-medium text-primary hover:underline">
-          {t("Open Recommendations")}
+          {t("Open Home screens")}
         </Link>
       }
     >

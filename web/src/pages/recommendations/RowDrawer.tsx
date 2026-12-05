@@ -19,6 +19,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
+import { checkLivePreview } from "./previewRatings";
 import { editCollectionHref, newCollectionHref } from "../collections/links";
 import { ChipGroup, Segmented } from "../../components/fields";
 import { SubtabNav } from "../../components/layout";
@@ -71,6 +72,7 @@ import {
   previewHiddenReason,
   RowGrid,
   VelaOnlyChip,
+  placementLabel,
 } from "./RowVisuals";
 
 export type DrawerState =
@@ -78,6 +80,7 @@ export type DrawerState =
       kind: "add";
       at: number;
       picking: boolean;
+      replacing?: boolean;
       beforeIndex?: number;
       tab?: "settings" | "content";
       preset?: { source: string; params: Record<string, string> };
@@ -97,12 +100,14 @@ export interface DrawerContext {
   collectionSpecs?: ReadonlyMap<string | undefined, CollectionSpec>;
   rowPreviews?: PreviewRow[];
   previewPositions?: ReadonlyMap<string, number>;
+  firstProgressTitle?: string;
   rowPositions?: ReadonlyMap<string, number>;
   sourcesError: unknown;
   viewers: Viewer[];
   /** Editing for one viewer: only Look and Placement change, just for them. */
   editingFor: Viewer | null;
   preview: PreviewRequest;
+  previewRating?: string;
   /** The draft's rows, so the picker says what's already on the page. */
   rows?: PageRow[];
   position: number;
@@ -658,7 +663,7 @@ function FacetPicker({
             if (v === "ether") onChange("");
           }}
           options={[
-            { value: "ether", label: t("Ether picks for each viewer"), disabled },
+            { value: "ether", label: t("Ether picks"), disabled },
             { value: "pin", label: t("Pick one…"), disabled },
           ]}
         />
@@ -667,7 +672,7 @@ function FacetPicker({
         <div className="space-y-2">
           {value ? (
             <p className="text-sm">
-              {t("Pinned to:")}{" "}
+              {t("Selected:")}{" "}
               <Badge variant="info">{values?.find((v) => v.value === value)?.label ?? value}</Badge>
             </p>
           ) : null}
@@ -1627,6 +1632,7 @@ function PlacementSection({
   max,
   visiblePosition,
   visiblePositions,
+  firstProgressTitle,
   onChange,
   onMove,
 }: {
@@ -1635,6 +1641,7 @@ function PlacementSection({
   max: number;
   visiblePosition?: number;
   visiblePositions?: number;
+  firstProgressTitle?: string;
   onChange: (placement: RowPlacement) => void;
   onMove?: (position: number) => void;
 }) {
@@ -1647,9 +1654,7 @@ function PlacementSection({
       <p className="text-xs text-fg-muted">
         {placement.mode === "pinned"
           ? t("Shows in this spot when it has titles and the viewer can see it.")
-          : t(
-              "Ether decides, per viewer, whether it shows and where, in the slots between your pinned rows",
-            )}
+          : t("Ether decides whether and where to show this row for each viewer.")}
       </p>
       <Segmented
         ariaLabel={t("Who sees it and where")}
@@ -1657,15 +1662,17 @@ function PlacementSection({
         value={placement.mode}
         onChange={(mode) => onChange(withMode(placement, mode, position))}
         options={[
-          { value: "pinned", label: t("Fixed spot") },
-          { value: "auto", label: t("Ether places it") },
+          { value: "pinned", label: placementLabel("pinned", current) },
+          { value: "auto", label: placementLabel("auto") },
         ]}
       />
       {visiblePosition !== undefined || placement.mode === "pinned" ? (
         <p className="text-sm font-medium">
           {visiblePosition === undefined
             ? t("Not in this preview")
-            : t("Currently #{position}", { position: visiblePosition })}
+            : placement.mode === "pinned"
+              ? t("Currently #{position}", { position: visiblePosition })
+              : t("Now #{position}", { position: visiblePosition })}
         </p>
       ) : null}
       {placement.mode === "pinned" ? (
@@ -1688,7 +1695,9 @@ function PlacementSection({
               {t("Move down")}
             </Button>
             <Button variant="outline" size="sm" disabled={current <= 1} onClick={() => move(1)}>
-              {t("Move to top")}
+              {firstProgressTitle
+                ? t("Move to the very top (above {row})", { row: firstProgressTitle })
+                : t("Move to the very top")}
             </Button>
           </div>
           <details className="text-sm text-fg-muted">
@@ -2184,40 +2193,46 @@ function ContentTab({
       </div>
     );
   }
-  const fanOut = result.rows.length > 1;
-  const capped = result.rows.some((r) => (r.items?.length ?? 0) >= CONTENT_LIMIT);
-  const shown = result.rows.reduce((n, r) => n + (r.items?.length ?? 0), 0);
+  const rows = result.rows.map((entry) => checkLivePreview(entry, ctx.previewRating));
+  const filteredCount = result.rows.reduce(
+    (count, row, i) => count + (row.items?.length ?? 0) - (rows[i]?.items?.length ?? 0),
+    0,
+  );
+  const total = Math.max(0, result.total - filteredCount);
+  const fanOut = rows.length > 1;
+  const capped = rows.some((r) => (r.items?.length ?? 0) >= CONTENT_LIMIT);
+  const shown = rows.reduce((n, r) => n + (r.items?.length ?? 0), 0);
   return (
     <div className="space-y-5">
       <p className="text-sm text-fg-muted">
-        {result.total > 0 && source?.kind === "collection-cards"
-          ? tn(result.total, "{count} collection", "{count} collections")
-          : result.total === 0
+        {total > 0 && source?.kind === "collection-cards"
+          ? tn(total, "{count} collection", "{count} collections")
+          : total === 0
             ? t("Nothing for this viewer right now.")
             : fanOut
               ? capped
                 ? tn(
-                    result.total,
+                    total,
                     "{count} title across {rows} rows · showing the first {limit} of each",
                     "{count} titles across {rows} rows · showing the first {limit} of each",
-                    { rows: result.rows.length, limit: CONTENT_LIMIT },
+                    { rows: rows.length, limit: CONTENT_LIMIT },
                   )
                 : tn(
-                    result.total,
+                    total,
                     "{count} title across {rows} rows",
                     "{count} titles across {rows} rows",
-                    { rows: result.rows.length },
+                    { rows: rows.length },
                   )
               : capped
                 ? tn(
-                    result.total,
+                    total,
                     "{count} title · showing the first {shown}",
                     "{count} titles · showing the first {shown}",
                     { shown },
                   )
-                : tn(result.total, "{count} title", "{count} titles")}
+                : tn(total, "{count} title", "{count} titles")}
       </p>
-      {result.rows.map((r) => (
+      {rows.map((r) => (
         <section key={r.hubId} className="space-y-2.5" aria-label={r.title}>
           {fanOut ? (
             <h4 className="sticky -top-5 z-10 -mx-1 flex items-baseline justify-between gap-2 bg-bg/95 px-1 py-1.5 text-sm font-semibold text-fg backdrop-blur">
@@ -2289,6 +2304,7 @@ export function RowDrawer({
   const adding = state?.kind === "add" && isNew;
   const location = useLocation();
   const picking = adding && (state.picking || !row);
+  const replacing = adding && state.replacing;
   const viewerOnly = Boolean(ctx.editingFor) && !isNew;
   const experience: Experience =
     ctx.library?.experience ??
@@ -2341,19 +2357,22 @@ export function RowDrawer({
   const missing = builtIn
     ? []
     : (source?.params ?? []).filter((p) => p.required && !row?.source.params?.[p.key]);
-  const title = adding
-    ? source && !picking
-      ? pinnedAt
-        ? t("New row at #{at} · {source}", { at: pinnedAt, source: sourceTitle })
-        : t("New row · {source}", { source: sourceTitle })
-      : t("New row at #{at}", { at: state.at })
-    : row?.name
-      ? fillLibrary(row.name, libraryNames[0] ?? "")
-      : sourceTitle;
-  /** The add button names its effect. */
-  const addLabel = movingExisting
-    ? t("Move the existing row here")
-    : t("Add to {page}", { page: ctx.pageName });
+  const title = replacing
+    ? t("Change what this row shows")
+    : adding
+      ? source && !picking
+        ? pinnedAt
+          ? t("New row at #{at} · {source}", { at: pinnedAt, source: sourceTitle })
+          : t("New row · {source}", { source: sourceTitle })
+        : t("New row at #{at}", { at: state.at })
+      : row?.name
+        ? fillLibrary(row.name, libraryNames[0] ?? "")
+        : sourceTitle;
+  const addLabel = replacing
+    ? t("Replace")
+    : movingExisting
+      ? t("Move the existing row here")
+      : t("Add to {page}", { page: ctx.pageName });
   const needsCollection = row != null && !hasCollectionCardSelection(row);
   const incompleteAudience = audienceNeedsViewer(row?.placement);
   const addNote = incompleteAudience
@@ -2362,7 +2381,7 @@ export function RowDrawer({
       ? t("Add a collection")
       : missing.length
         ? t("Choose {param} first", { param: missing[0]!.label.toLowerCase() })
-        : isBanner || row?.placement.mode === "pinned"
+        : replacing || isBanner || row?.placement.mode === "pinned"
           ? undefined
           : t("Adds one row; Ether decides whether and where");
   const facetLibrary =
@@ -2406,17 +2425,19 @@ export function RowDrawer({
       onClose={onClose}
       title={title}
       description={
-        adding
-          ? pinnedAt
-            ? t("It goes into the draft at this position and shows in the page as you set it up.")
-            : t("It goes into the draft and shows in the page as you set it up.")
-          : viewerOnly
-            ? t("Changes here are just for {viewer}: only the look and placement change.", {
-                viewer: viewerName(ctx.editingFor!),
-              })
-            : t(
-                "Edits go straight into the draft and show in the page. Save the page when you're done.",
-              )
+        replacing
+          ? t("Replace this row in the draft, then save the page.")
+          : adding
+            ? pinnedAt
+              ? t("It goes into the draft at this position and shows in the page as you set it up.")
+              : t("It goes into the draft and shows in the page as you set it up.")
+            : viewerOnly
+              ? t("Changes here are just for {viewer}: only the look and placement change.", {
+                  viewer: viewerName(ctx.editingFor!),
+                })
+              : t(
+                  "Edits go straight into the draft and show in the page. Save the page when you're done.",
+                )
       }
       size="md"
       footer={
@@ -2425,11 +2446,13 @@ export function RowDrawer({
             <span className="text-sm text-fg-muted">
               {row && source
                 ? (addNote ??
-                  (fanOut.length > 1
-                    ? addSummary
-                    : isBanner
-                      ? sourceTitle
-                      : t("Adds one row at #{at}", { at: pinnedAt ?? state.at })))
+                  (replacing
+                    ? sourceTitle
+                    : fanOut.length > 1
+                      ? addSummary
+                      : isBanner
+                        ? sourceTitle
+                        : t("Adds one row at #{at}", { at: pinnedAt ?? state.at })))
                 : addSummary}
             </span>
             <div className="flex flex-wrap gap-2">
@@ -2612,6 +2635,7 @@ export function RowDrawer({
                   position={ctx.position}
                   visiblePosition={ctx.visiblePosition}
                   visiblePositions={ctx.visiblePositions}
+                  firstProgressTitle={ctx.firstProgressTitle}
                   onMove={onMove}
                   max={
                     ctx.editingFor && !isNew

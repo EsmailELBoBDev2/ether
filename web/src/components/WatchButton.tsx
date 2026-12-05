@@ -157,7 +157,7 @@ export function WatchButton({
                 onClick={() => setOpen(false)}
                 className="block rounded-md border-t border-border px-3 py-2 text-sm text-primary hover:bg-surface-hover"
               >
-                {t("Change what viewers see first → Recommendations")}
+                {t("Change what viewers see first → Home screens")}
               </Link>
             ) : null}
           </div>

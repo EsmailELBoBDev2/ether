@@ -930,7 +930,7 @@ export function AppAddressCard({
                 to="/recommendations"
                 className="text-sm font-medium text-primary hover:underline"
               >
-                {t("Change what viewers see first → Recommendations")}
+                {t("Change what viewers see first → Home screens")}
               </Link>
             </>
           ) : null}

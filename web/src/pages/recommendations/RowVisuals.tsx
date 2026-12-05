@@ -26,17 +26,29 @@ export function previewCountReason(row: PreviewRow): string | undefined {
   }
 }
 
+export function placementLabel(mode: PlacementMode, position?: number): string {
+  return mode === "pinned"
+    ? t("Always #{position}", { position: position ?? 1 })
+    : t("Ether picks");
+}
+
+export function episodeCaption(item: TitleCard): string | undefined {
+  if (item.type !== "episode" || item.season == null || item.episode == null) return item.showTitle;
+  const episode = t("S{season} E{episode}", { season: item.season, episode: item.episode });
+  return [item.showTitle, episode].filter(Boolean).join(" · ");
+}
+
 export function PlacementChip({ mode, position }: { mode: PlacementMode; position?: number }) {
   if (mode === "hide") return null;
   return mode === "pinned" ? (
     <Badge variant="success" className="gap-1">
       <Pin size={11} />
-      {t("Fixed at #{position}", { position: position ?? 1 })}
+      {placementLabel(mode, position)}
     </Badge>
   ) : (
     <Badge variant="secondary" className="gap-1">
       <Sparkles size={11} />
-      {t("Ether places it")}
+      {placementLabel(mode)}
     </Badge>
   );
 }
@@ -324,7 +336,12 @@ export function RowGrid({
       </div>
     );
   }
-  if (layout === "hero" || layout === "wide" || shape === "landscape") {
+  if (
+    layout === "hero" ||
+    layout === "wide" ||
+    shape === "landscape" ||
+    (!shape && items.every((item) => item.type === "episode"))
+  ) {
     return (
       <ul className="grid grid-cols-2 gap-x-2 gap-y-4 sm:grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] sm:gap-x-3">
         {items.map((it, i) => (
@@ -348,6 +365,9 @@ export function RowGrid({
               ) : null}
             </div>
             <p className="mt-1.5 truncate text-xs font-medium text-fg">{it.title}</p>
+            {episodeCaption(it) ? (
+              <p className="truncate text-xs text-fg-muted">{episodeCaption(it)}</p>
+            ) : null}
           </li>
         ))}
       </ul>

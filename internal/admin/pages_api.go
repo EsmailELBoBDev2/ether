@@ -606,6 +606,9 @@ func previewRows(rows []core.HomeRow) []previewRow {
 			DisplayName: row.DisplayName, VariantLabel: row.VariantLabel,
 			Kind: row.Kind, Source: row.Source, Items: make([]homeTitleCard, 0, len(row.Items))}
 		for _, t := range row.Items {
+			if t.Type == core.TypeEpisode && t.StillPath != "" {
+				t.BackdropPath = t.StillPath
+			}
 			pr.Items = append(pr.Items, homeCard(t))
 		}
 		for _, c := range row.Hub.Collections {

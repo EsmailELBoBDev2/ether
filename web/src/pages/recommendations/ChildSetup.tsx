@@ -9,16 +9,67 @@ import { t } from "../../i18n";
 import { api, apiFetch, errorMessage } from "../../lib/api";
 import type { Viewer } from "../../lib/contract";
 import { useAsync } from "../../lib/hooks";
+import { equalValue } from "./draftChanges";
 import { librariesApi } from "../libraries/api";
 import { KID_PRESETS, ListText, normalizePolicy, type SafetyPolicy } from "../viewers/shared";
 
 type Limits = { rating: string; policy: SafetyPolicy };
-type Preset = (typeof KID_PRESETS)[number]["value"] | "none";
+type Preset = (typeof KID_PRESETS)[number]["value"] | "saved";
+type LibraryRowChoice = { keys: string[]; onlyFixed: boolean };
+
+function difference(first: string[], second: string[]) {
+  const known = new Set(second.map((value) => value.trim().toLocaleLowerCase()));
+  return first.filter((value) => !known.has(value.trim().toLocaleLowerCase()));
+}
+
+function union(first: string[], second: string[]) {
+  return [...first, ...difference(second, first)];
+}
+
+function blockedListChanges(before: string[], after: string[]) {
+  return {
+    kept: before.filter((value) => difference([value], after).length === 0),
+    added: difference(after, before),
+    removed: difference(before, after),
+  };
+}
+
+function BlockedListReview({
+  before,
+  after,
+  label,
+}: {
+  before: string[];
+  after: string[];
+  label: string;
+}) {
+  const { kept, added, removed } = blockedListChanges(before, after);
+  return (
+    <div>
+      <dt className="font-medium">{label}</dt>
+      {kept.length ? <dd>{t("Keeps: {items}", { items: kept.join(", ") })}</dd> : null}
+      {added.length ? <dd>{t("Adds: {items}", { items: added.join(", ") })}</dd> : null}
+      {removed.length ? (
+        <dd className="text-warning">{t("Removes: {items}", { items: removed.join(", ") })}</dd>
+      ) : null}
+      {!after.length && !removed.length ? <dd>{t("None")}</dd> : null}
+    </div>
+  );
+}
+
+function bedtimeLabel(bedtime: SafetyPolicy["bedtime"]) {
+  return bedtime ? t("{start} to {end}", { start: bedtime.time, end: bedtime.wakeTime }) : t("Off");
+}
 
 type ChosenRow = { id: string; title: string; poster?: string };
 
 function ChosenRows({ rows }: { rows: ChosenRow[] }) {
-  if (!rows.length) return <p className="text-fg-muted">{t("No rows chosen yet")}</p>;
+  if (!rows.length)
+    return (
+      <p className="text-fg-muted">
+        {t("None yet. You can choose rows on their Home after setup.")}
+      </p>
+    );
   return (
     <ul className="space-y-1.5">
       {rows.map((row) => (
@@ -36,47 +87,69 @@ function ChosenRows({ rows }: { rows: ChosenRow[] }) {
 export function ChildSetup({
   viewer,
   chosenRows,
+  currentOnlyFixed,
   onClose,
   onSavePage,
   onComplete,
 }: {
   viewer: Viewer;
   chosenRows: ChosenRow[];
+  currentOnlyFixed: boolean;
   onClose: () => void;
   onComplete: () => void;
-  onSavePage: (rating: string, onlyFixed: boolean, libraryPages: string[]) => Promise<void>;
+  onSavePage: (rating: string, onlyFixed: boolean, libraryRows?: LibraryRowChoice) => Promise<void>;
 }) {
   const setup = useAsync(
     async (signal) => {
-      const [users, libraries, pages] = await Promise.all([
+      const [users, libraries, pages, policy] = await Promise.all([
         api.users(),
         librariesApi.list(signal),
         api.pages(),
+        apiFetch<Partial<SafetyPolicy>>(`/safety/policies/${viewer.id}`, { signal }),
       ]);
       const user = users.find((entry) => entry.id === viewer.id);
       if (!user || user.isOwner) throw new Error(t("This viewer’s limits aren’t available."));
-      return { libraries, pages, allowed: user.allowedLibraries ?? [] };
+      return {
+        libraries,
+        pages,
+        allowed: user.allowedLibraries ?? [],
+        current: { rating: user.maxContentRating ?? "", policy: normalizePolicy(policy) },
+      };
     },
     [viewer.id],
   );
-  const [preset, setPreset] = useState<Preset>("family");
-  const [edited, setEdited] = useState<Limits>();
+  const [preset, setPreset] = useState<Preset>("saved");
+  const [editedRating, setEditedRating] = useState<string>();
+  const [policyEdits, setPolicyEdits] = useState<
+    Pick<Partial<SafetyPolicy>, "bedtime" | "blockedGenres" | "blockedKeywords">
+  >({});
   const defaults = useAsync(
     async (signal) => {
+      const age = preset === "saved" ? "family" : preset;
       const { maxContentRating, ...policy } = await apiFetch<
-        Partial<SafetyPolicy> & { maxContentRating?: string }
-      >(
-        preset === "none"
-          ? `/safety/policies/${viewer.id}`
-          : `/safety/policies/presets/kids?age=${preset}`,
-        { signal },
-      );
-      return { preset, rating: maxContentRating ?? "", policy: normalizePolicy(policy) };
+        Partial<SafetyPolicy> & { maxContentRating: string }
+      >(`/safety/policies/presets/kids?age=${age}`, { signal });
+      return { age, rating: maxContentRating, policy: normalizePolicy(policy) };
     },
-    [preset, viewer.id],
+    [preset],
   );
-  const limits = edited ?? (defaults.data?.preset === preset ? defaults.data : undefined);
+  const suggestion =
+    defaults.data?.age === (preset === "saved" ? "family" : preset) ? defaults.data : undefined;
+  const current = setup.data?.current;
+  const limits: Limits | undefined = current
+    ? {
+        rating:
+          editedRating ??
+          (preset === "saved" ? current.rating : (suggestion?.rating ?? current.rating)),
+        policy: { ...current.policy, ...policyEdits },
+      }
+    : undefined;
   const rating = limits?.rating;
+  const bedtime = limits?.policy.bedtime;
+  const bedtimeTimes = bedtime ??
+    suggestion?.policy.bedtime ?? { time: "20:00", wakeTime: "06:00", timezone: "" };
+  const [bedtimeDraft, setBedtimeDraft] = useState<NonNullable<SafetyPolicy["bedtime"]>>();
+  const times = bedtimeDraft ?? bedtimeTimes;
   const eligibility = useAsync(
     async (signal) => {
       if (rating === undefined) return;
@@ -87,8 +160,8 @@ export function ChildSetup({
   const choices = eligibility.data?.rating === rating ? eligibility.data?.choices : undefined;
   const [decisions, setDecisions] = useState<Record<number, boolean>>({});
   const [step, setStep] = useState(0);
-  const [onlyFixed, setOnlyFixed] = useState(true);
-  const [libraryOnlyFixed, setLibraryOnlyFixed] = useState(false);
+  const [onlyFixed, setOnlyFixed] = useState(currentOnlyFixed);
+  const [libraryOnlyFixed, setLibraryOnlyFixed] = useState<boolean>();
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
   const [accessSaved, setAccessSaved] = useState(false);
@@ -96,18 +169,50 @@ export function ChildSetup({
     setup.data?.libraries.filter(
       (library) =>
         decisions[library.id] ??
-        (choices?.[library.id] === "fits" &&
-          !library.hidden &&
-          (!setup.data?.allowed.length || setup.data.allowed.includes(library.id))),
+        (setup.data?.allowed.length
+          ? setup.data.allowed.includes(library.id)
+          : choices?.[library.id] === "fits" && !library.hidden),
     ) ?? [];
   const allLibraries = Boolean(setup.data && selected.length === setup.data.libraries.length);
   const libraryPages =
     setup.data?.pages.filter(
       (page) => page.catalogue && selected.some((library) => library.id === page.library),
     ) ?? [];
-  const patchPolicy = (policy: Partial<SafetyPolicy>) => {
-    if (limits) setEdited({ ...limits, policy: { ...limits.policy, ...policy } });
-  };
+  const patchPolicy = (policy: typeof policyEdits) =>
+    setPolicyEdits((edits) => ({ ...edits, ...policy }));
+  const selectedIds = selected.map(({ id }) => id);
+  const previousIds = setup.data?.allowed.length
+    ? setup.data.allowed
+    : (setup.data?.libraries.map(({ id }) => id) ?? []);
+  const libraryChanges =
+    setup.data?.libraries.filter(
+      (library) => selectedIds.includes(library.id) !== previousIds.includes(library.id),
+    ) ?? [];
+  const libraryKeys = libraryPages.map(({ key }) => key);
+  const libraryKey = libraryKeys.join(",");
+  const pageSettings = useAsync(
+    async () => ({
+      key: libraryKey,
+      pages: step === 3 ? await Promise.all(libraryKeys.map((key) => api.page(key))) : [],
+    }),
+    [step, libraryKey],
+  );
+  const savedLibraryModes =
+    pageSettings.data?.key === libraryKey
+      ? pageSettings.data.pages.map(
+          ({ page }) =>
+            page.variants?.find((variant) => variant.viewer === viewer.id)?.onlyFixed ??
+            page.onlyFixed ??
+            false,
+        )
+      : [];
+  const savedLibraryChoice =
+    savedLibraryModes.length === libraryPages.length &&
+    savedLibraryModes.every((mode) => mode === savedLibraryModes[0])
+      ? savedLibraryModes[0]
+      : undefined;
+  const activeLibraryChoice = libraryOnlyFixed ?? savedLibraryChoice;
+  const ready = Boolean(limits && (preset === "saved" || suggestion));
   const steps = [
     t("Content rating limit"),
     t("Libraries this viewer can open"),
@@ -119,22 +224,37 @@ export function ChildSetup({
     inFlight.current = true;
     setSaving(true);
     try {
-      if (!accessSaved) {
-        await api.updateUser(viewer.id, {
-          maxContentRating: limits.rating,
-          allowedLibraries:
-            allLibraries && !setup.data.allowed.length ? [] : selected.map((l) => l.id),
-        });
-        await apiFetch(`/safety/policies/${viewer.id}`, {
-          method: "PUT",
-          body: JSON.stringify(limits.policy),
-        });
+      if (!accessSaved && current) {
+        const userChanges = {
+          ...(limits.rating !== current.rating ? { maxContentRating: limits.rating } : {}),
+          ...(libraryChanges.length ? { allowedLibraries: allLibraries ? [] : selectedIds } : {}),
+        };
+        if (Object.keys(userChanges).length) await api.updateUser(viewer.id, userChanges);
+        if (!equalValue(limits.policy, current.policy)) {
+          const url = `/safety/policies/${viewer.id}`;
+          const latest = normalizePolicy(await apiFetch<Partial<SafetyPolicy>>(url));
+          const next = { ...latest };
+          // Apply explicit edits relative to the reviewed values, preserving newer limits.
+          for (const field of ["blockedGenres", "blockedKeywords"] as const) {
+            const { added, removed } = blockedListChanges(
+              current.policy[field],
+              limits.policy[field],
+            );
+            next[field] = union(difference(latest[field], removed), added);
+          }
+          if (!equalValue(current.policy.bedtime, limits.policy.bedtime))
+            next.bedtime = limits.policy.bedtime ?? null;
+          if (!equalValue(latest, next))
+            await apiFetch(url, { method: "PUT", body: JSON.stringify(next) });
+        }
         setAccessSaved(true);
       }
       await onSavePage(
         limits.rating,
         onlyFixed,
-        libraryOnlyFixed ? libraryPages.map((page) => page.key) : [],
+        libraryOnlyFixed === undefined
+          ? undefined
+          : { keys: libraryKeys, onlyFixed: libraryOnlyFixed },
       );
       onComplete();
     } catch (error) {
@@ -170,7 +290,12 @@ export function ChildSetup({
           ) : null}
           {step < steps.length - 1 ? (
             <Button
-              disabled={!setup.data || !limits || (step === 1 && (!choices || !selected.length))}
+              disabled={
+                !setup.data ||
+                !ready ||
+                Boolean(bedtime && (!times.time || !times.wakeTime)) ||
+                (step === 1 && (!choices || !selected.length))
+              }
               onClick={() => setStep(step + 1)}
             >
               {t("Next")}
@@ -203,7 +328,7 @@ export function ChildSetup({
                 <legend className="mb-2 text-sm text-fg-muted">
                   {t("Choose a starting point, then review the settings below.")}
                 </legend>
-                {[...KID_PRESETS, { value: "none" as const, label: t("No rating limit") }].map(
+                {[{ value: "saved" as const, label: t("Current settings") }, ...KID_PRESETS].map(
                   (option) => (
                     <label
                       key={option.value}
@@ -215,8 +340,7 @@ export function ChildSetup({
                         className="size-4"
                         checked={preset === option.value}
                         onChange={() => {
-                          setEdited(undefined);
-                          setDecisions({});
+                          setEditedRating(undefined);
                           setPreset(option.value);
                         }}
                       />
@@ -225,59 +349,90 @@ export function ChildSetup({
                   ),
                 )}
               </fieldset>
-              {defaults.error && !limits ? (
+              {defaults.error && !ready ? (
                 <ErrorPanel error={defaults.error} onRetry={() => void defaults.reload()} />
-              ) : !limits ? (
+              ) : !limits || !ready ? (
                 <Spinner size={18} label={t("Loading…")} />
               ) : (
                 <div className="space-y-3 rounded-xl border border-border p-3">
-                  <RatingLimitRow
-                    value={limits.rating}
-                    onChange={(rating) => {
-                      setEdited({ ...limits, rating });
-                      setDecisions({});
-                    }}
-                  />
+                  <RatingLimitRow value={limits.rating} onChange={setEditedRating} />
                   <label className="flex items-center gap-2 text-sm font-medium">
                     <Switch
-                      checked={Boolean(limits.policy.bedtime)}
-                      onChange={(event) =>
-                        patchPolicy({
-                          bedtime: event.currentTarget.checked
-                            ? { time: "20:00", wakeTime: "06:00", timezone: "" }
-                            : null,
-                        })
-                      }
+                      checked={Boolean(bedtime)}
+                      onChange={(event) => {
+                        if (!event.currentTarget.checked) setBedtimeDraft(times);
+                        patchPolicy({ bedtime: event.currentTarget.checked ? times : null });
+                      }}
                     />
                     {t("Bedtime")}
                   </label>
-                  {limits.policy.bedtime ? (
-                    <div className="flex flex-wrap gap-3">
-                      {(
-                        [
-                          ["time", t("Bedtime starts")],
-                          ["wakeTime", t("Wake time")],
-                        ] as const
-                      ).map(([field, label]) => (
-                        <label key={field} className="space-y-1 text-sm">
-                          <span className="block">{label}</span>
-                          <Input
-                            type="time"
-                            required
-                            value={limits.policy.bedtime?.[field] ?? ""}
-                            onChange={(event) => {
-                              if (limits.policy.bedtime)
-                                patchPolicy({
-                                  bedtime: {
-                                    ...limits.policy.bedtime,
-                                    [field]: event.currentTarget.value,
-                                  },
-                                });
-                            }}
-                          />
-                        </label>
-                      ))}
-                    </div>
+                  <div className="flex flex-wrap gap-3">
+                    {(
+                      [
+                        ["time", t("Bedtime starts")],
+                        ["wakeTime", t("Wake time")],
+                      ] as const
+                    ).map(([field, label]) => (
+                      <label key={field} className="space-y-1 text-sm">
+                        <span className="block">{label}</span>
+                        <Input
+                          type="time"
+                          value={times[field]}
+                          onChange={(event) => {
+                            const next = { ...times, [field]: event.currentTarget.value };
+                            setBedtimeDraft(next);
+                            if (bedtime) patchPolicy({ bedtime: next });
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  {preset !== "saved" && suggestion ? (
+                    <label className="flex items-start gap-2 text-sm">
+                      <Input
+                        type="checkbox"
+                        className="mt-0.5 size-4"
+                        checked={
+                          difference(
+                            suggestion.policy.blockedKeywords,
+                            limits.policy.blockedKeywords,
+                          ).length === 0 &&
+                          difference(suggestion.policy.blockedGenres, limits.policy.blockedGenres)
+                            .length === 0
+                        }
+                        onChange={(event) => {
+                          const merge = event.currentTarget.checked
+                            ? union
+                            : (values: string[], suggested: string[]) =>
+                                difference(values, suggested);
+                          patchPolicy({
+                            blockedGenres: merge(
+                              limits.policy.blockedGenres,
+                              difference(
+                                suggestion.policy.blockedGenres,
+                                current?.policy.blockedGenres ?? [],
+                              ),
+                            ),
+                            blockedKeywords: merge(
+                              limits.policy.blockedKeywords,
+                              difference(
+                                suggestion.policy.blockedKeywords,
+                                current?.policy.blockedKeywords ?? [],
+                              ),
+                            ),
+                          });
+                        }}
+                      />
+                      <span>
+                        {t("Add the preset’s blocked terms")}
+                        <span className="block text-fg-muted">
+                          {[
+                            ...suggestion.policy.blockedGenres,
+                            ...suggestion.policy.blockedKeywords,
+                          ].join(", ")}
+                        </span>
+                      </span>
+                    </label>
                   ) : null}
                   <div className="space-y-1 text-sm">
                     <p>{t("Blocked keywords")}</p>
@@ -287,16 +442,14 @@ export function ChildSetup({
                       onChange={(blockedKeywords) => patchPolicy({ blockedKeywords })}
                     />
                   </div>
-                  {limits.policy.blockedGenres.length ? (
-                    <div className="space-y-1 text-sm">
-                      <p>{t("Blocked genres")}</p>
-                      <ListText
-                        ariaLabel={t("Blocked genres")}
-                        value={limits.policy.blockedGenres}
-                        onChange={(blockedGenres) => patchPolicy({ blockedGenres })}
-                      />
-                    </div>
-                  ) : null}
+                  <div className="space-y-1 text-sm">
+                    <p>{t("Blocked genres")}</p>
+                    <ListText
+                      ariaLabel={t("Blocked genres")}
+                      value={limits.policy.blockedGenres}
+                      onChange={(blockedGenres) => patchPolicy({ blockedGenres })}
+                    />
+                  </div>
                 </div>
               )}
             </div>
@@ -361,25 +514,26 @@ export function ChildSetup({
                 />
                 {t("Only rows I choose")}
               </label>
+              <p className="text-fg-muted">
+                {t("Rows you picked for everyone can still appear here.")}
+              </p>
               <ChosenRows rows={chosenRows} />
-              {libraryPages.length ? (
-                <label className="flex items-center gap-3">
-                  <Switch
-                    checked={libraryOnlyFixed}
-                    onChange={(event) => setLibraryOnlyFixed(event.currentTarget.checked)}
-                  />
-                  {t("Also use only your chosen rows on library pages")}
-                </label>
-              ) : null}
             </div>
           ) : null}
-          {step === 3 && limits ? (
+          {step === 3 && limits && current ? (
             <dl className="space-y-3 rounded-xl border border-border p-4 text-sm">
               <div>
                 <dt className="font-medium">
                   {t("{viewer} can open", { viewer: viewerName(viewer) })}
                 </dt>
                 <dd>{selected.map((library) => library.name).join(", ")}</dd>
+                {libraryChanges.map((library) => (
+                  <dd key={library.id}>
+                    {selectedIds.includes(library.id)
+                      ? t("Adds access to {library}", { library: library.name })
+                      : t("Removes access to {library}", { library: library.name })}
+                  </dd>
+                ))}
                 {allLibraries ? (
                   <dd className="text-warning">{t("Can still open every library")}</dd>
                 ) : null}
@@ -391,46 +545,104 @@ export function ChildSetup({
                     ? t("Every page, search and library only shows {rating} and below.", { rating })
                     : t("No rating limit")}
                 </dd>
+                {current.rating !== rating ? (
+                  <dd>
+                    {t("Changes from {before} to {after}", {
+                      before: current.rating || t("No rating limit"),
+                      after: rating || t("No rating limit"),
+                    })}
+                  </dd>
+                ) : null}
               </div>
               <div>
                 <dt className="font-medium">{t("Bedtime")}</dt>
-                <dd>
-                  {limits.policy.bedtime
-                    ? t("{start} to {end}", {
-                        start: limits.policy.bedtime.time,
-                        end: limits.policy.bedtime.wakeTime,
-                      })
-                    : t("Off")}
-                </dd>
+                <dd>{bedtimeLabel(limits.policy.bedtime)}</dd>
+                {!equalValue(current.policy.bedtime, limits.policy.bedtime) ? (
+                  <dd>
+                    {t("Changes from {before} to {after}", {
+                      before: bedtimeLabel(current.policy.bedtime),
+                      after: bedtimeLabel(limits.policy.bedtime),
+                    })}
+                  </dd>
+                ) : null}
               </div>
-              <div>
-                <dt className="font-medium">{t("Blocked keywords")}</dt>
-                <dd>{limits.policy.blockedKeywords.join(", ") || t("None")}</dd>
-              </div>
-              {limits.policy.blockedGenres.length ? (
-                <div>
-                  <dt className="font-medium">{t("Blocked genres")}</dt>
-                  <dd>{limits.policy.blockedGenres.join(", ")}</dd>
-                </div>
-              ) : null}
+              <BlockedListReview
+                before={current.policy.blockedGenres}
+                after={limits.policy.blockedGenres}
+                label={t("Blocked genres")}
+              />
+              <BlockedListReview
+                before={current.policy.blockedKeywords}
+                after={limits.policy.blockedKeywords}
+                label={t("Blocked keywords")}
+              />
               <div>
                 <dt className="mb-1 font-medium">{t("Home")}</dt>
                 <dd>
-                  {onlyFixed
-                    ? t("Rows you chose: {count}", { count: chosenRows.length })
-                    : t("Let Ether add rows")}
+                  {onlyFixed ? t("Only rows I choose") : t("Let Ether add rows")}
                   <ChosenRows rows={chosenRows} />
+                  {onlyFixed !== currentOnlyFixed ? (
+                    <p>
+                      {t("Changes from {before} to {after}", {
+                        before: currentOnlyFixed
+                          ? t("Only rows I choose")
+                          : t("Let Ether add rows"),
+                        after: onlyFixed ? t("Only rows I choose") : t("Let Ether add rows"),
+                      })}
+                    </p>
+                  ) : null}
                 </dd>
               </div>
               {libraryPages.length ? (
                 <div>
-                  <dt className="font-medium">{t("Library pages")}</dt>
+                  <dt className="mb-1 font-medium">{t("Library pages")}</dt>
                   <dd>
-                    {libraryOnlyFixed
-                      ? t("Only rows you chose on {pages}", {
-                          pages: libraryPages.map((page) => page.name).join(", "),
-                        })
-                      : t("Library pages still have their own rows within this viewer’s limits.")}
+                    <fieldset className="space-y-2">
+                      <legend className="mb-1 text-fg-muted">
+                        {libraryPages.map((page) => page.name).join(", ")}
+                      </legend>
+                      <label className="flex items-start gap-2 rounded-lg border border-border p-2">
+                        <Input
+                          type="radio"
+                          name="library-rows"
+                          className="mt-0.5 size-4 shrink-0"
+                          checked={activeLibraryChoice === false}
+                          disabled={saving}
+                          onChange={() => setLibraryOnlyFixed(false)}
+                        />
+                        <span>
+                          {rating
+                            ? t("Same row suggestions as everyone ({rating} and below only)", {
+                                rating,
+                              })
+                            : t("Same row suggestions as everyone")}
+                        </span>
+                      </label>
+                      <label className="flex items-start gap-2 rounded-lg border border-border p-2">
+                        <Input
+                          type="radio"
+                          name="library-rows"
+                          className="mt-0.5 size-4 shrink-0"
+                          checked={activeLibraryChoice === true}
+                          disabled={saving}
+                          onChange={() => setLibraryOnlyFixed(true)}
+                        />
+                        <span>
+                          {t("Only rows you choose")}
+                          <span className="block text-fg-muted">
+                            {t("Rows you picked for everyone can still appear here.")}
+                          </span>
+                        </span>
+                      </label>
+                      {activeLibraryChoice === undefined &&
+                      savedLibraryModes.length === libraryPages.length ? (
+                        <p className="text-fg-muted">
+                          {t(
+                            "Your library pages have different settings. Choose an option to use it on all these pages.",
+                          )}
+                        </p>
+                      ) : null}
+                    </fieldset>
                   </dd>
                 </div>
               ) : null}

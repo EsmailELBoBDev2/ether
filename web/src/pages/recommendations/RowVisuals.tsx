@@ -10,7 +10,7 @@ import type { TitleCard } from "../../lib/contract";
 import type { PlacementMode, PreviewRow, RowCard, RowStyle } from "../../lib/pages";
 
 export function previewCountReason(row: PreviewRow): string | undefined {
-  if (row.emptyReason === "personal") return t("Each viewer’s own");
+  if (row.emptyReason === "personal") return t("Each viewer’s own — fills in per person");
   if (row.emptyReason === "home-overlap" && row.emptyCount != null) {
     return t("Home already shows every title in this row ({count}).", { count: row.emptyCount });
   }

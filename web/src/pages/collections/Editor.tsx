@@ -1252,7 +1252,7 @@ export default function CollectionEditor() {
                   className={cn("relative transition-opacity", previewLoading && "opacity-35")}
                   aria-hidden={previewLoading || undefined}
                 >
-                  <PosterGrid items={preview.items} caption={previewScores} />
+                  <PosterGrid items={preview.items} caption={(item) => previewScores(item, spec)} />
                 </div>
               )}
             </div>

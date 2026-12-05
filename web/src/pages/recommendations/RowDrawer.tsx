@@ -21,6 +21,7 @@ import { Link, useLocation } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { checkLivePreview } from "./previewRatings";
 import { editCollectionHref, newCollectionHref } from "../collections/links";
+import { useCollectionUsage } from "../collections/UsedOn";
 import { ChipGroup, Segmented } from "../../components/fields";
 import { SubtabNav } from "../../components/layout";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
@@ -2204,7 +2205,7 @@ function ContentTab({
     rows.length > 0 &&
     rows.every((entry) => entry.emptyReason === "personal");
   if (personalPlaceholder) {
-    return <p className="text-sm text-fg-muted">{t("Each viewer’s own")}</p>;
+    return <p className="text-sm text-fg-muted">{previewCountReason(rows[0]!)}</p>;
   }
   const fanOut = rows.length > 1;
   const capped = rows.some((r) => (r.items?.length ?? 0) >= CONTENT_LIMIT);
@@ -2284,6 +2285,8 @@ export function RowDrawer({
   onChange,
   onAdd,
   movingExisting,
+  previewingCopy,
+  onCollectionCreated,
   onAddCopy,
   onRemove,
   onChangeSource,
@@ -2302,6 +2305,8 @@ export function RowDrawer({
   onChange: (r: PageRow) => void;
   onAdd: () => void;
   movingExisting?: boolean;
+  previewingCopy?: boolean;
+  onCollectionCreated: () => void;
   onAddCopy?: () => void;
   onRemove?: () => void;
   onChangeSource: () => void;
@@ -2339,6 +2344,35 @@ export function RowDrawer({
   const collectionId =
     builtIn ??
     (source?.kind === "collection" && refParam ? row?.source.params?.[refParam.key] : undefined);
+  const usage = useCollectionUsage(state ? collectionId : undefined);
+  const page = ctx.library?.name ?? ctx.pageName;
+  const [copying, setCopying] = useState(false);
+  const copyLock = useRef(false);
+  const copyCollection = async () => {
+    if (!collectionId || !row || viewerOnly || copyLock.current) return;
+    copyLock.current = true;
+    setCopying(true);
+    try {
+      const spec = await api.collection(collectionId);
+      const copy = await api.createCollection({
+        ...spec,
+        id: undefined,
+        name: t("{collection} ({page} only)", { collection: spec.name, page }),
+        builtIn: undefined,
+        ownerUserId: undefined,
+        templateId: undefined,
+        browseInApps: false,
+      });
+      if (!copy.id) return;
+      onChange({ ...row, source: { kind: "collection", params: { collection: copy.id } } });
+      onCollectionCreated();
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      copyLock.current = false;
+      setCopying(false);
+    }
+  };
   const surface = source?.kind === "surface" || source?.kind.startsWith("surface:");
   const resetBuiltIn = async () => {
     if (!builtIn) return;
@@ -2451,16 +2485,18 @@ export function RowDrawer({
         adding ? (
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <span className="text-sm text-fg-muted">
-              {row && source
-                ? (addNote ??
-                  (replacing
-                    ? sourceTitle
-                    : fanOut.length > 1
-                      ? addSummary
-                      : isBanner
-                        ? sourceTitle
-                        : t("Adds one row at #{at}", { at: pinnedAt ?? state.at })))
-                : addSummary}
+              {previewingCopy && !picking
+                ? t("Not added yet. Titles can differ because each title appears once per page.")
+                : row && source
+                  ? (addNote ??
+                    (replacing
+                      ? sourceTitle
+                      : fanOut.length > 1
+                        ? addSummary
+                        : isBanner
+                          ? sourceTitle
+                          : t("Adds one row at #{at}", { at: pinnedAt ?? state.at })))
+                  : addSummary}
             </span>
             <div className="flex flex-wrap gap-2">
               <Button variant="ghost" onClick={onClose}>
@@ -2489,7 +2525,7 @@ export function RowDrawer({
                   ? row?.placement.mode === "hide"
                     ? t("Show again")
                     : t("Hide for {viewer}", { viewer: viewerName(ctx.editingFor) })
-                  : t("Remove")}
+                  : t("Remove from {page}", { page: ctx.pageName })}
               </Button>
             ) : (
               <span />
@@ -2700,16 +2736,28 @@ export function RowDrawer({
                   </span>
                 </Line>
                 {editCollection ? (
-                  <p className="text-xs text-fg-muted">
-                    {t("Changes the collection on every page")}
-                  </p>
-                ) : null}
-                {builtIn && editCollection ? (
-                  <p className="text-xs text-fg-muted">
-                    {t(
-                      "Shared by Home, Movies and TV Shows — editing the collection changes all of them",
-                    )}
-                  </p>
+                  <div className="space-y-2 text-xs text-fg-muted">
+                    <p>{t("This row on {page} only", { page })}</p>
+                    <p>
+                      {usage.data?.length
+                        ? t("The collection everywhere it’s used ({pages})", {
+                            pages: [
+                              ...new Set(usage.data.map((entry) => entry.pageName.split(" › ")[0])),
+                            ].join(", "),
+                          })
+                        : t("Changes the collection on every page")}
+                    </p>
+                    {!viewerOnly && !isNew && !isBanner ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={copying}
+                        onClick={() => void copyCollection()}
+                      >
+                        {t("Make a {page}-only copy", { page })}
+                      </Button>
+                    ) : null}
+                  </div>
                 ) : null}
                 {surface ? (
                   <p className="text-xs text-fg-muted">

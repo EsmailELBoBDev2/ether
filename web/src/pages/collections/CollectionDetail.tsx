@@ -376,7 +376,7 @@ export function CollectionDetail({
             <PosterSkeletons count={12} />
           ) : items.length ? (
             <>
-              <PosterGrid items={items} caption={previewScores} />
+              <PosterGrid items={items} caption={(item) => previewScores(item, spec)} />
               <p className="mt-4 text-[11px] text-fg-subtle">
                 {t("Preview of current catalogue matches.")}
               </p>

@@ -503,7 +503,10 @@ func (bootstrapCardHeaders) CollectionCardPage(_ context.Context, _ *core.User, 
 }
 
 func (bootstrapCardHeaders) CollectionLayoutMembers(_ context.Context, _ *core.User, key core.RatingKey) (core.Collection, []core.CollectionCardMember, error) {
-	members := []core.CollectionCardMember{{Key: core.MovieKey(1), CatalogAddedAt: time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)}, {Key: core.ShowKey(1), CatalogAddedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}}
+	// The served page windows "days" against the real clock, so the added
+	// dates follow today: the movie is outside a four-day window, the show inside.
+	today := time.Now().UTC()
+	members := []core.CollectionCardMember{{Key: core.MovieKey(1), CatalogAddedAt: today.AddDate(0, 0, -14)}, {Key: core.ShowKey(1), CatalogAddedAt: today.AddDate(0, 0, -1)}}
 	if key == core.SmartKey(1) {
 		members = members[:1]
 	}

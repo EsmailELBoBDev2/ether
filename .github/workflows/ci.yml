@@ -152,6 +152,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-migrations
           - os: ubuntu-latest
+            shard: app-migrations-2
+          - os: ubuntu-latest
             shard: app-3
           - os: ubuntu-latest
             shard: transcode-matroska
@@ -359,9 +361,12 @@ jobs:
               go test -race -timeout 20m ./internal/app -run '^TestP' -skip '^TestPrismUpgradeCandidateMigrationFailures$'
               ;;
             app-migrations)
-              # The failure-injection matrix takes about ten minutes alone.
-              # Give it its own budget without dropping cases or raising timeouts.
-              go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$'
+              # The failure-injection matrix outgrew one 20-minute race shard.
+              # Split it by component, without dropping cases or raising timeouts.
+              go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[a-m]'
+              ;;
+            app-migrations-2)
+              go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[n-z]'
               ;;
             app-3)
               go test -race -timeout 20m ./internal/app -run '^Test[^A-P]'

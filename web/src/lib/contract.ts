@@ -17,6 +17,8 @@ export interface TitleCard {
   poster?: string;
   backdrop?: string;
   rating?: number;
+  voteCount?: number;
+  popularity?: number;
   contentRating?: string;
   /** Where contentRating came from: "tmdb:US:6", "tmdb:CA", "omdb", "mdblist". */
   contentRatingSource?: string;

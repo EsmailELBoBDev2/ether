@@ -393,10 +393,12 @@ func (h *Handler) bulkCollectionReason(err error) string {
 
 // previewResponse is the contract shape: TitleCards, not titles.
 type previewResponse struct {
-	Total    int         `json:"total"`
-	Items    []TitleCard `json:"items"`
-	Warnings []string    `json:"warnings"`
-	TookMs   int64       `json:"tookMs"`
+	Total           int                             `json:"total"`
+	MatchedTotal    int                             `json:"matchedTotal,omitempty"`
+	PopularityRange *core.CollectionPopularityRange `json:"popularityRange,omitempty"`
+	Items           []TitleCard                     `json:"items"`
+	Warnings        []string                        `json:"warnings"`
+	TookMs          int64                           `json:"tookMs"`
 }
 
 func (h *Handler) handlePreviewCollection(w http.ResponseWriter, r *http.Request) {
@@ -425,7 +427,7 @@ func (h *Handler) handlePreviewCollection(w http.ResponseWriter, r *http.Request
 	if took == 0 {
 		took = time.Since(started).Milliseconds()
 	}
-	writeJSON(w, http.StatusOK, previewResponse{Total: p.Total, Items: cardsFor(p.Items), Warnings: warnings, TookMs: took})
+	writeJSON(w, http.StatusOK, previewResponse{Total: p.Total, MatchedTotal: p.MatchedTotal, PopularityRange: p.PopularityRange, Items: cardsFor(p.Items), Warnings: warnings, TookMs: took})
 }
 
 func (h *Handler) handleCollectionTemplates(w http.ResponseWriter, r *http.Request) {

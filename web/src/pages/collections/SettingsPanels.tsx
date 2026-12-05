@@ -14,7 +14,7 @@ import { Field, NumberInput } from "../../components/fields";
 import { TitleSearch } from "../../components/pickers";
 import type { ArtworkMode, CollectionSpec, CollectionUse, TitleCard } from "../../lib/contract";
 import type { AsyncState } from "../../lib/hooks";
-import { localized, t, tn } from "../../i18n";
+import { localized, t } from "../../i18n";
 import { REFRESH_OPTIONS } from "../../lib/rules";
 import type { SpecUpdate } from "./BuildPanel";
 import { artworkPreviewURL, artworkSource } from "./artwork";
@@ -522,21 +522,17 @@ export function UsedOnPanel({
   update,
   usage,
   action,
-  titleCount,
 }: {
   spec: CollectionSpec;
   update: SpecUpdate;
   usage: AsyncState<CollectionUse[]>;
   action?: React.ReactNode;
-  titleCount?: number;
 }) {
   return (
     <div className="space-y-6">
       <ToggleRow
-        title={t("Show in the Collections tab for everyone who can see these titles")}
-        description={
-          titleCount == null ? undefined : tn(titleCount, "{count} title", "{count} titles")
-        }
+        title={t("Show in the Collections tab for everyone")}
+        description={t("Everyone who can see these titles will also find it under Collections.")}
         checked={spec.browseInApps}
         onChange={(browseInApps) => update({ browseInApps })}
       />

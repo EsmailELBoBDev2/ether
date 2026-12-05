@@ -1,4 +1,4 @@
-import { collectionStatus } from "./collectionStatus";
+import { collectionStatus, previewCount, previewScores } from "./collectionStatus";
 import { SubtabNav } from "../../components/layout";
 import {
   Alert,
@@ -29,7 +29,7 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Artwork } from "../../components/Artwork";
@@ -48,7 +48,7 @@ import { t, tn } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import type { CollectionPreview, CollectionSpec, Source } from "../../lib/contract";
 import { canonicalRating } from "../../lib/contentRatings";
-import { formatNumber, relativeTime } from "../../lib/format";
+import { relativeTime } from "../../lib/format";
 import {
   clearDraft,
   draftKey,
@@ -114,6 +114,11 @@ export default function CollectionEditor() {
   const pluginSource = search.get("pluginSource");
   const pluginName = search.get("name") ?? "";
   const incoming = (location.state as { spec?: CollectionSpec; name?: string } | null)?.spec;
+  const fromTemplates = location.state?.fromTemplates === true;
+  const returnParams = new URLSearchParams(search.get("returnTo")?.split("?")[1]);
+  const originPage = returnParams.get("page");
+  const originLibrary = search.get("fromLibrary");
+  const browseByDefault = !returnParams.get("editing");
   const templateName = (location.state as { name?: string } | null)?.name;
   const [buildChosen, setBuildChosen] = useState(false);
   const includeEverything = search.has("allTitles");
@@ -137,7 +142,8 @@ export default function CollectionEditor() {
 
   const source = useAsync(async () => {
     if (id) return normalizeSpec(await api.collection(id));
-    if (incoming) return normalizeSpec({ ...incoming, id: undefined, browseInApps: true });
+    if (incoming)
+      return normalizeSpec({ ...incoming, id: undefined, browseInApps: browseByDefault });
     if (templateId) {
       const tpl = (await api.templates()).find((x) => x.id === templateId);
       if (!tpl) throw new ApiError(404, "not_found", t("That template no longer exists."));
@@ -146,15 +152,37 @@ export default function CollectionEditor() {
         name: templateName?.trim() || t(tpl.spec.name),
         description: t(tpl.spec.description ?? tpl.description),
         id: undefined,
-        browseInApps: true,
+        browseInApps: browseByDefault,
         templateId: tpl.id,
       });
     }
+    const page =
+      originPage || originLibrary
+        ? (await api.pages().catch(() => [])).find((page) =>
+            originPage ? page.key === originPage : String(page.library) === originLibrary,
+          )
+        : undefined;
+    const initialMedia = page?.mediaType ?? (originPage === "tv" ? "show" : "movie");
     if (pluginSource?.startsWith("plugin:")) {
-      return { ...blankSpec(), name: pluginName, sources: [{ kind: pluginSource } as Source] };
+      return {
+        ...blankSpec(initialMedia),
+        browseInApps: browseByDefault,
+        name: pluginName,
+        sources: [{ kind: pluginSource } as Source],
+      };
     }
-    return blankSpec();
-  }, [id, templateId, pluginSource, pluginName, incoming, templateName]);
+    return { ...blankSpec(initialMedia), browseInApps: browseByDefault };
+  }, [
+    id,
+    templateId,
+    pluginSource,
+    pluginName,
+    incoming,
+    templateName,
+    originPage,
+    originLibrary,
+    browseByDefault,
+  ]);
 
   const config = useAsync(() => api.getConfig(), []);
   const region = config.data?.catalog.region || "US";
@@ -254,7 +282,18 @@ export default function CollectionEditor() {
     !pluginSource &&
     !buildChosen &&
     !includeEverything &&
-    isBlankCollectionSpec({ ...spec, name: "" });
+    isBlankCollectionSpec({ ...spec, name: "", browseInApps: true });
+  const focusWork = useRef<"rules" | "titles" | null>(null);
+  useEffect(() => {
+    if (choosingStart || !focusWork.current) return;
+    const picking = focusWork.current === "titles";
+    const section = document.getElementById(picking ? "sources-section" : "rules-section");
+    section?.scrollIntoView?.({ block: "start" });
+    section
+      ?.querySelector<HTMLElement>(picking ? "input[aria-label]" : "button[aria-expanded]")
+      ?.focus({ preventScroll: true });
+    focusWork.current = null;
+  }, [choosingStart]);
   const incompleteSource = !spec.sources.some(isSourceComplete);
   const emptyPicked = incompleteSource && spec.sources.some((s) => s.kind === "titles");
   const missingPerson = spec.sources.some((s) => s.kind === "tmdbPerson" && !isSourceComplete(s));
@@ -288,17 +327,19 @@ export default function CollectionEditor() {
     : hydration.key;
   const [preview, setPreview] = useState<CollectionPreview | null>(null);
   const [previewError, setPreviewError] = useState<unknown>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
+  const [resolvedRequest, setResolvedRequest] = useState("");
   const [previewNonce, setPreviewNonce] = useState(0);
+  const activeRequest = JSON.stringify([previewPrefix, activePreviewKey, previewNonce]);
+  const previewCurrent = activePreviewKey === previewKey && resolvedRequest === activeRequest;
+  const previewLoading = !hidePreview && !previewCurrent;
   useEffect(() => {
     if (!ready || !activePreviewKey || hidePreview) {
       setPreview(null);
       setPreviewError(null);
-      setPreviewLoading(false);
+      setResolvedRequest("");
       return;
     }
     const ctl = new AbortController();
-    setPreviewLoading(true);
     api
       .previewCollection(JSON.parse(activePreviewKey) as CollectionSpec, ctl.signal)
       .then((p) => {
@@ -310,10 +351,10 @@ export default function CollectionEditor() {
         if (!isAbort(e) && !ctl.signal.aborted) setPreviewError(e);
       })
       .finally(() => {
-        if (!ctl.signal.aborted) setPreviewLoading(false);
+        if (!ctl.signal.aborted) setResolvedRequest(activeRequest);
       });
     return () => ctl.abort();
-  }, [activePreviewKey, ready, previewNonce, hidePreview]);
+  }, [activePreviewKey, activeRequest, ready, hidePreview]);
 
   // ---- Persistence ------------------------------------------------------------
   const [saving, setSaving] = useState(false);
@@ -379,6 +420,11 @@ export default function CollectionEditor() {
         }));
         toast.success(t("Collection saved"));
         if (addToPage && saved.id) navigate(addToPageHref(saved.id), { replace: true });
+        else if (fromTemplates)
+          navigate("/collections/templates", {
+            replace: true,
+            state: location.state?.templateStart,
+          });
         else if (!id && saved.id) {
           const returnTo = search.get("returnTo");
           const backParams = new URLSearchParams(returnTo?.split("?")[1]);
@@ -417,6 +463,8 @@ export default function CollectionEditor() {
       placementViewer,
       location.pathname,
       location.search,
+      location.state,
+      fromTemplates,
     ],
   );
 
@@ -674,7 +722,8 @@ export default function CollectionEditor() {
                 onClick={() => void save()}
                 disabled={saving || (!dirty && !isNew)}
               >
-                <Save size={15} /> {saving ? t("Saving…") : t("Save")}
+                <Save size={15} />{" "}
+                {saving ? t("Saving…") : fromTemplates ? t("Save & back to Templates") : t("Save")}
               </Button>
             </>
           </div>
@@ -736,33 +785,79 @@ export default function CollectionEditor() {
             ]}
           />
           <div className="grid gap-3 sm:grid-cols-2">
-            <Button variant="default" className="h-16" onClick={() => setDescribeOpen(true)}>
-              <Sparkles size={17} /> {t("Describe it")}
+            <Button
+              variant="default"
+              aria-labelledby="start-describe-label"
+              aria-describedby="start-describe-description"
+              className="h-auto min-h-16 flex-col gap-1 py-3 whitespace-normal"
+              onClick={() => setDescribeOpen(true)}
+            >
+              <span id="start-describe-label" className="flex items-center gap-2">
+                <Sparkles size={17} /> {t("Describe it")}
+              </span>
+              <span id="start-describe-description" className="text-xs font-normal">
+                {t("Tell Ether what you want to watch.")}
+              </span>
             </Button>
             <Button
               variant="outline"
-              className="h-16"
+              aria-labelledby="start-template-label"
+              aria-describedby="start-template-description"
+              className="h-auto min-h-16 flex-col gap-1 py-3 whitespace-normal"
               onClick={() => {
                 if (dirty) saveDraft(dKey, spec, baseline?.updatedAt);
                 navigate("/collections/templates", {
-                  state: { name: spec.name, draftKey: dKey, returnTo: search.get("returnTo") },
+                  state: {
+                    name: spec.name,
+                    draftKey: dKey,
+                    returnTo: search.get("returnTo"),
+                    fromLibrary: originLibrary,
+                    mediaType: spec.mediaType,
+                  },
                 });
               }}
             >
-              <LayoutTemplate size={17} /> {t("Start from a template")}
+              <span id="start-template-label" className="flex items-center gap-2">
+                <LayoutTemplate size={17} /> {t("Start from a template")}
+              </span>
+              <span id="start-template-description" className="text-xs font-normal">
+                {t("Pick a ready-made list and make it your own.")}
+              </span>
             </Button>
             <Button
               variant="outline"
-              className="h-16"
+              aria-labelledby="start-titles-label"
+              aria-describedby="start-titles-description"
+              className="h-auto min-h-16 flex-col gap-1 py-3 whitespace-normal"
               onClick={() => {
+                focusWork.current = "titles";
                 setBuildChosen(true);
                 update({ sources: [{ kind: "titles", keys: [] }], sort: "source", limit: 0 });
               }}
             >
-              <ListPlus size={17} /> {t("Hand-pick titles")}
+              <span id="start-titles-label" className="flex items-center gap-2">
+                <ListPlus size={17} /> {t("Hand-pick titles")}
+              </span>
+              <span id="start-titles-description" className="text-xs font-normal">
+                {t("Search for and add each title yourself.")}
+              </span>
             </Button>
-            <Button variant="outline" className="h-16" onClick={() => setBuildChosen(true)}>
-              <PencilRuler size={17} /> {t("Build with rules")}
+            <Button
+              variant="outline"
+              aria-labelledby="start-rules-label"
+              aria-describedby="start-rules-description"
+              className="h-auto min-h-16 flex-col gap-1 py-3 whitespace-normal"
+              onClick={() => {
+                focusWork.current = "rules";
+                setBuildChosen(true);
+              }}
+            >
+              <span id="start-rules-label" className="flex items-center gap-2">
+                <PencilRuler size={17} /> {t("Build with rules")}
+              </span>
+              <span id="start-rules-description" className="text-xs font-normal">
+                {t("Choose which titles to include or leave out.")}
+              </span>
             </Button>
           </div>
         </div>
@@ -810,7 +905,7 @@ export default function CollectionEditor() {
               { value: "edit", label: t("Edit"), icon: <PencilRuler size={14} /> },
               {
                 value: "preview",
-                label: preview ? t("Preview · {count}", { count: preview.total }) : t("Preview"),
+                label: t("Preview"),
                 icon: <Eye size={14} />,
               },
             ]}
@@ -884,12 +979,10 @@ export default function CollectionEditor() {
                       !incoming
                     }
                     onChooseSort={() => setSortChosen(true)}
-                    popularityRange={preview?.popularityRange}
+                    popularityRange={previewCurrent ? preview?.popularityRange : undefined}
                     previewTotal={preview?.matchedTotal ?? preview?.total}
                     onIncludeEverything={needsRule ? includeAllTitles : undefined}
-                    previewCurrent={
-                      activePreviewKey === previewKey && !previewLoading && !previewError
-                    }
+                    previewCurrent={previewCurrent && !previewError}
                   />
                   <SchedulePanel spec={spec} update={update} />
                 </div>
@@ -902,7 +995,6 @@ export default function CollectionEditor() {
                   spec={spec}
                   update={update}
                   usage={usage}
-                  titleCount={hidePreview ? 0 : (preview?.total ?? spec.itemCount)}
                   action={
                     !spec.id ? (
                       <Button disabled={saving} onClick={() => void save(true)}>
@@ -976,22 +1068,13 @@ export default function CollectionEditor() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="flex items-center gap-2 text-sm font-semibold text-fg">
                   {t("Preview")}
-                  <span className="font-normal text-fg-muted" aria-live="polite">
-                    {preview && !hidePreview && !spec.updates
-                      ? collectionStatus(spec, preview.matchedTotal ?? preview.total)
-                      : ""}
-                  </span>
-                  {previewLoading && !hidePreview ? (
-                    <Spinner size={14} label={t("Updating preview")} />
-                  ) : null}
                 </h2>
-                {preview && !hidePreview ? (
-                  <span className="text-xs text-fg-subtle">
-                    {preview.items.length < (preview.matchedTotal ?? preview.total)
-                      ? t("Showing {count}", { count: formatNumber(preview.items.length) })
-                      : null}
-                  </span>
-                ) : null}
+                <span className="text-xs text-fg-muted" role="status">
+                  {!hidePreview &&
+                    (previewLoading
+                      ? t("Updating preview")
+                      : previewCurrent && preview && !previewError && previewCount(preview))}
+                </span>
               </div>
               {missingPerson && !incompleteSource && (
                 <Alert variant="info">
@@ -999,6 +1082,8 @@ export default function CollectionEditor() {
                 </Alert>
               )}
               {!hidePreview &&
+                previewCurrent &&
+                !previewError &&
                 preview?.warnings?.map((w) => (
                   <Alert key={w} variant="warning">
                     <AlertDescription>{w}</AlertDescription>
@@ -1027,19 +1112,22 @@ export default function CollectionEditor() {
                       : t("Finish or remove the incomplete source.")
                   }
                 />
-              ) : previewError ? (
+              ) : previewCurrent && previewError ? (
                 <ErrorPanel error={previewError} onRetry={() => setPreviewNonce((n) => n + 1)} />
               ) : !preview ? (
                 <PosterSkeletons count={18} />
-              ) : preview.items.length === 0 ? (
+              ) : preview.items.length === 0 && !previewLoading ? (
                 <EmptyState
                   icon={<SearchX />}
                   title={t("No titles match")}
                   description={t("Loosen a rule, switch “all” to “any”, or add another source.")}
                 />
               ) : (
-                <div className={cn("transition-opacity", previewLoading && "opacity-60")}>
-                  <PosterGrid items={preview.items} />
+                <div
+                  className={cn("relative transition-opacity", previewLoading && "opacity-35")}
+                  aria-hidden={previewLoading || undefined}
+                >
+                  <PosterGrid items={preview.items} caption={previewScores} />
                 </div>
               )}
             </div>
@@ -1051,7 +1139,7 @@ export default function CollectionEditor() {
         open={describeOpen}
         initialMedia={spec.mediaType}
         onClose={() => setDescribeOpen(false)}
-        applyLabel={isNew ? t("Use these rules") : t("Create a new collection")}
+        applyLabel={isNew ? t("Use this list") : t("Create a new collection")}
         onApply={
           isNew ? applyRules : (draft) => navigate(newCollectionHref(), { state: { spec: draft } })
         }

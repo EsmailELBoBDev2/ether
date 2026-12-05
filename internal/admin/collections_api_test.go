@@ -86,9 +86,9 @@ func (f *fakeStudio) DeleteSpec(ctx context.Context, id string) error {
 
 func (f *fakeStudio) Preview(ctx context.Context, s core.CollectionSpec, n int) (*core.CollectionPreview, error) {
 	f.lastPrev = s
-	return &core.CollectionPreview{Total: 42, TookMs: 7, Warnings: []string{"heads up"}, Items: []core.Title{
+	return &core.CollectionPreview{Total: 42, MatchedTotal: 168, TookMs: 7, Warnings: []string{"heads up"}, Items: []core.Title{
 		{Key: core.MovieKey(5), Type: core.TypeMovie, Title: "Five", Year: 1999, PosterPath: "/five.jpg", BackdropPath: "/bd.jpg",
-			Runtime: 95 * time.Minute, Rating: 7.86, Genres: []string{"Drama"}},
+			Runtime: 95 * time.Minute, Rating: 7.86, VoteCount: 512, Popularity: 12.25, Genres: []string{"Drama"}},
 	}}, nil
 }
 
@@ -213,23 +213,26 @@ func TestCollectionsAPI(t *testing.T) {
 	// Preview returns TitleCards with proxied images.
 	rec = serve(h, authed(req(http.MethodPost, "/ether/api/collections/preview", `{"name":"P","sources":[{"kind":"catalog"}],"rules":[{"field":"genre","op":"is","value":"Drama"}]}`)))
 	var prev struct {
-		Total int `json:"total"`
-		Items []struct {
+		Total        int `json:"total"`
+		MatchedTotal int `json:"matchedTotal"`
+		Items        []struct {
 			Key            string  `json:"key"`
 			Poster         string  `json:"poster"`
 			Backdrop       string  `json:"backdrop"`
 			RuntimeMinutes int     `json:"runtimeMinutes"`
 			Rating         float64 `json:"rating"`
+			VoteCount      int     `json:"voteCount"`
+			Popularity     float64 `json:"popularity"`
 		} `json:"items"`
 		Warnings []string `json:"warnings"`
 		TookMs   int64    `json:"tookMs"`
 	}
 	decode(t, rec, &prev)
-	if rec.Code != 200 || prev.Total != 42 || len(prev.Items) != 1 || prev.TookMs != 7 || prev.Warnings[0] != "heads up" {
+	if rec.Code != 200 || prev.Total != 42 || prev.MatchedTotal != 168 || len(prev.Items) != 1 || prev.TookMs != 7 || prev.Warnings[0] != "heads up" {
 		t.Fatalf("preview: %d %s", rec.Code, rec.Body)
 	}
 	it := prev.Items[0]
-	if it.Key != core.MovieKey(5).String() || it.Poster != "/ether/api/image?path=%2Ffive.jpg&w=342" || it.RuntimeMinutes != 95 || it.Rating != 7.9 {
+	if it.Key != core.MovieKey(5).String() || it.Poster != "/ether/api/image?path=%2Ffive.jpg&w=342" || it.RuntimeMinutes != 95 || it.Rating != 7.9 || it.VoteCount != 512 || it.Popularity != 12.25 {
 		t.Fatalf("title card: %+v", it)
 	}
 	if string(st.lastPrev.Rules[0].Value) != `"Drama"` {

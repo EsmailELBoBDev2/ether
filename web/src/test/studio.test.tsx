@@ -22,6 +22,7 @@ describe("Collection Studio editor", () => {
     fireEvent.change(name, { target: { value: "Look Ahead" } });
     fireEvent.click(screen.getByRole("button", { name: "Build with rules" }));
     expect(screen.queryByLabelText("Look ahead (days)")).toBeNull();
+    fireEvent.click(screen.getByText("More options"));
     fireEvent.click(screen.getByRole("radio", { name: "Upcoming" }));
     fireEvent.change(screen.getByLabelText("Look ahead (days)"), { target: { value: "45" } });
     await waitFor(
@@ -109,7 +110,7 @@ describe("Collection Studio editor", () => {
     await waitFor(() => expect(previewBodies(fake).length).toBeGreaterThan(0), WAIT);
     expect(
       await within(await screen.findByRole("region", { name: "Live preview" }, WAIT)).findByText(
-        /\d+ titles/,
+        /\d+ shown.*\d+ match/,
         {},
         WAIT,
       ),
@@ -132,6 +133,9 @@ describe("Collection Studio editor", () => {
     // Typing a new value re-runs the preview once the edits settle.
     const before = previewBodies(fake).length;
     fireEvent.change(value, { target: { value: "8.5" } });
+    expect(
+      within(screen.getByRole("region", { name: "Live preview" })).getByRole("status"),
+    ).toHaveTextContent("Updating preview");
     await waitFor(
       () =>
         expect(
@@ -167,7 +171,10 @@ describe("Collection Studio editor", () => {
       () => expect(calls(fake, "GET", "/collections/c").length).toBeGreaterThan(0),
       WAIT,
     );
-    expect(await screen.findByRole("tab", { name: "Where it shows" }, WAIT)).toBeInTheDocument();
+    await waitFor(
+      () => expect(screen.getByRole("tab", { name: "Where it shows" })).toBeInTheDocument(),
+      WAIT,
+    );
   });
 
   it("adds TV air-date rules and previews matching returning shows", async () => {
@@ -398,6 +405,9 @@ describe("Collection Studio gallery", () => {
       await screen.findByRole("heading", { name: "Edge of Your Seat" }, WAIT),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("link", { name: "Templates" }));
+    fireEvent.change(await screen.findByRole("searchbox", { name: "Find a template…" }, WAIT), {
+      target: { value: "Hidden Gems" },
+    });
     fireEvent.click(
       await screen.findByRole("button", { name: "Preview template Hidden Gems" }, WAIT),
     );
@@ -409,6 +419,10 @@ describe("Collection Studio gallery", () => {
         "Rating is at least 7.3",
       ),
     ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save & back to Templates" }));
+    expect(await screen.findByRole("searchbox", { name: "Find a template…" }, WAIT)).toHaveValue(
+      "Hidden Gems",
+    );
   });
 
   it("builds a collection live from a description and saves it in one click", async () => {

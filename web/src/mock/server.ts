@@ -1619,7 +1619,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
       total,
       matchedTotal: items.length,
       popularityRange,
-      items: shown.slice(0, 60).map(card),
+      items: shown
+        .slice(0, 60)
+        .map((title) => ({ ...card(title), voteCount: title.votes, popularity: title.popularity })),
       warnings,
       tookMs: Math.max(1, Math.round(performance.now() - started)) + 9,
     };

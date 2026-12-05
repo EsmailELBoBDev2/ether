@@ -105,8 +105,9 @@ export interface DrawerContext {
 }
 
 /** "New collection…": Collection Studio, which comes back here with it as a new row. */
-function newCollectionLink(pageKey: string): string {
+function newCollectionLink(pageKey: string, viewer?: Viewer | null): string {
   const back = new URLSearchParams({ page: pageKey });
+  if (viewer) back.set("editing", String(viewer.id));
   return newCollectionHref({ returnTo: `/recommendations?${back}&add=collection:` });
 }
 
@@ -356,6 +357,7 @@ function SourcePicker({
   onPick,
   rows,
   pageKey,
+  editingFor,
   libraries,
 }: {
   sources: PageSource[] | null;
@@ -364,6 +366,7 @@ function SourcePicker({
   onPick: (s: PageSource, params: Record<string, string>) => void;
   rows?: PageRow[];
   pageKey: string;
+  editingFor: Viewer | null;
   libraries: PageLibrary[];
 }) {
   const [q, setQ] = useState("");
@@ -465,7 +468,7 @@ function SourcePicker({
             <div className="grid items-start gap-x-4 gap-y-0.5 sm:grid-cols-2">
               {g.group === "collections" && canCollect ? (
                 <Link
-                  to={newCollectionLink(pageKey)}
+                  to={newCollectionLink(pageKey, editingFor)}
                   className="col-span-full flex w-full flex-wrap items-baseline gap-x-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-sm font-medium text-primary hover:border-border hover:bg-surface"
                 >
                   <Plus size={13} /> {t("New collection…")}
@@ -2355,6 +2358,7 @@ export function RowDrawer({
           onPick={onPick}
           rows={ctx.rows}
           pageKey={ctx.pageKey}
+          editingFor={ctx.editingFor}
           libraries={ctx.library ? [ctx.library] : ctx.libraries}
         />
       ) : row ? (
@@ -2479,7 +2483,7 @@ export function RowDrawer({
                   : null}
                 {source?.kind === "collection" && !viewerOnly ? (
                   <Link
-                    to={newCollectionLink(ctx.pageKey)}
+                    to={newCollectionLink(ctx.pageKey, ctx.editingFor)}
                     className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
                   >
                     <Plus size={12} /> {t("New collection…")}

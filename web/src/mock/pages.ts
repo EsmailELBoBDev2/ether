@@ -5,7 +5,7 @@
 // limit, so every designer screen renders without a server.
 import { normalizePins, pinRowsInListOrder } from "../lib/pages";
 import { t } from "../i18n";
-import type { TitleCard } from "../lib/contract";
+import type { CollectionSpec, TitleCard } from "../lib/contract";
 import type {
   PageDoc,
   PageLibrary,
@@ -26,7 +26,7 @@ interface Deps {
   card: (t: FakeTitle) => TitleCard;
   libraries: () => PageLibrary[];
   viewers: () => { id: number; title: string }[];
-  collections: () => { id?: string; name: string; mediaType?: string }[];
+  collections: () => Pick<CollectionSpec, "id" | "name" | "mediaType" | "builtIn" | "sources">[];
   collectionMembers: (index: number) => FakeTitle[];
 }
 
@@ -670,8 +670,15 @@ export function createPagesMock(deps: Deps) {
                   { value: "top-songs", label: "Top songs this week" },
                 ]
               : undefined;
+      const builtIn = deps
+        .collections()
+        .find(
+          (collection) =>
+            collection.builtIn && collection.sources?.[0]?.kind === `ether-row:${s.kind}`,
+        );
       return {
         ...s,
+        collectionId: builtIn?.id,
         available,
         unavailable: missingMetadata
           ? "metadata_source_unavailable"

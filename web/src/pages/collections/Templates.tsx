@@ -5,6 +5,7 @@ import {
   EmptyState,
   Input,
   Spinner,
+  Skeleton,
   confirmDialog,
   toast,
 } from "@braedonsaunders/appkit-ui";
@@ -17,12 +18,15 @@ import { Segmented } from "../../components/fields";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { Workspace } from "../../components/workspace";
 import { t, tn } from "../../i18n";
+import { useLocale } from "../../i18n/react";
 import { api, errorMessage } from "../../lib/api";
 import type {
   CollectionTemplate,
   CollectionTemplateBundlePreview,
+  CollectionSpec,
   TitleCard,
 } from "../../lib/contract";
+import { addCollectionsToPageHref, addToPageHref } from "../../lib/recommendations";
 import { useAsync } from "../../lib/hooks";
 import { normalizeSpec, previewableSpec } from "../../lib/rules";
 import { CollectionDetail } from "./CollectionDetail";
@@ -32,6 +36,10 @@ import { DescribeDialog } from "./DescribeDialog";
 import { clearDraft } from "../../lib/history";
 
 type MediaFilter = "all" | "movie" | "show";
+
+function nameKey(name: string) {
+  return name.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+}
 
 function matchesTemplateMedia(mediaType: string | undefined, filter: MediaFilter): boolean {
   if (filter === "all") return true;
@@ -49,6 +57,7 @@ function bundleSummary({ willCreate, willSkip }: CollectionTemplateBundlePreview
 }
 
 export default function CollectionTemplates({ active = true }: { active?: boolean }) {
+  const { locale } = useLocale();
   const navigate = useNavigate();
   const location = useLocation();
   const start = (active ? location.state : location.state?.templateStart) as {
@@ -57,12 +66,23 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
     returnTo?: string;
     fromLibrary?: string;
     mediaType?: string;
+    addedCollection?: CollectionSpec;
   } | null;
   const templateContext: Record<string, string> = {};
   if (start?.returnTo) templateContext.returnTo = start.returnTo;
   if (start?.fromLibrary) templateContext.fromLibrary = start.fromLibrary;
   const origin = new URLSearchParams(start?.returnTo?.split("?")[1]);
-  const viewerContext = Boolean(origin.get("editing"));
+  const originPage = origin.get("page");
+  const viewer = origin.get("editing");
+  const viewerContext = Boolean(viewer && viewer !== "everyone");
+  const placement = viewer ? { viewer } : undefined;
+  const pages = useAsync(
+    () => (originPage || start?.fromLibrary ? api.pages() : Promise.resolve([])),
+    [originPage, start?.fromLibrary],
+  );
+  const contextualMedia = pages.data?.find((page) =>
+    originPage ? page.key === originPage : String(page.library) === start?.fromLibrary,
+  )?.mediaType;
   const galleryParams = new URLSearchParams(origin);
   if (start?.fromLibrary) galleryParams.set("fromLibrary", start.fromLibrary);
   const [describePrompt, setDescribePrompt] = useState<string | null>(null);
@@ -72,9 +92,34 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
   const catalogue = useAsync(() => Promise.all([api.templates(), api.templateBundles()]), []);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
-  const [mediaFilter, setMediaFilter] = useState<MediaFilter>(
-    start?.mediaType === "show" || start?.mediaType === "movie" ? start.mediaType : "all",
-  );
+  const [filterOverride, setMediaFilter] = useState<MediaFilter | null>(null);
+  const mediaFilter =
+    filterOverride ??
+    (start?.mediaType === "show" || start?.mediaType === "movie"
+      ? start.mediaType
+      : (contextualMedia ??
+        (originPage === "tv" ? "show" : originPage === "movies" ? "movie" : "all")));
+  const resolvingContext =
+    !filterOverride &&
+    !start?.mediaType &&
+    Boolean(originPage || start?.fromLibrary) &&
+    pages.loading;
+  const collections = useAsync(() => api.collections(), []);
+  const [recentlyAdded, setRecentlyAdded] = useState<CollectionSpec[]>([]);
+  const [success, setSuccess] = useState<CollectionSpec[]>([]);
+  const savedFromEditor = active ? start?.addedCollection : undefined;
+  useEffect(() => {
+    if (!savedFromEditor) return;
+    setRecentlyAdded((previous) => [...previous, savedFromEditor]);
+    setSuccess([savedFromEditor]);
+  }, [savedFromEditor]);
+  const recordCreated = (created: CollectionSpec[] | null) => {
+    if (!created?.length) return;
+    setRecentlyAdded((previous) => [...previous, ...created]);
+    setSuccess((previous) => [...previous, ...created]);
+  };
+  const existingCollections = [...(collections.data ?? []), ...recentlyAdded];
+  const successIds = success.flatMap((collection) => collection.id ?? []);
   const [checked, setChecked] = useState<string[]>([]);
   const scroller = useRef<HTMLDivElement>(null);
   const scrollTop = useRef<number | null>(null);
@@ -95,7 +140,7 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
   const bundledIds = new Set(bundles.flatMap((bundle) => bundle.templateIds));
   const needle = query.trim().toLocaleLowerCase();
 
-  // Editorial sections and bundles come before the genre, network and studio bundles.
+  // Keep the category picker in the same order as the template sections.
   const allById = new Map(templates.map((template) => [template.id, template]));
   const orderedCategories = [
     ...new Set([
@@ -137,6 +182,53 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
     more.set(template.category, group);
   }
   const selected = selectedId ? byId.get(selectedId) : undefined;
+  const visibleBundles = bundles.flatMap((bundle) => {
+    const cards = bundle.templateIds.flatMap((id) => byId.get(id) ?? []);
+    return cards.length ? [{ bundle, cards }] : [];
+  });
+  const templateStatus = new Map(
+    matching.map((template) => {
+      const names = [
+        template.name,
+        template.spec.name,
+        t(template.name),
+        t(template.spec.name),
+      ].map(nameKey);
+      const media = template.spec.mediaType === "mixed" ? mediaFilter : template.spec.mediaType;
+      const builtIn = existingCollections.find(
+        (item) =>
+          item.builtIn &&
+          item.id &&
+          names.some((name) => [nameKey(item.name), nameKey(t(item.name))].includes(name)) &&
+          ((media !== "movie" && media !== "show") || matchesTemplateMedia(item.mediaType, media)),
+      );
+      return [
+        template.id,
+        {
+          added: existingCollections.some(
+            (item) =>
+              !item.builtIn &&
+              (item.templateId === template.id || names.includes(nameKey(item.name))),
+          ),
+          builtIn,
+        },
+      ] as const;
+    }),
+  );
+  const builtInOffer = (templateId: string) => {
+    const builtIn = templateStatus.get(templateId)?.builtIn;
+    return builtIn?.id ? (
+      <div className="space-y-1 text-xs text-fg-muted">
+        <p>{t("Similar to the built-in row {name}", { name: t(builtIn.name) })}</p>
+        <Link
+          className="inline-flex min-h-6 items-center font-medium text-primary underline"
+          to={addToPageHref(builtIn.id, placement)}
+        >
+          {t("Use built-in row")}
+        </Link>
+      </div>
+    ) : null;
+  };
 
   const scopedBundle = (preview: CollectionTemplateBundlePreview) => {
     const items = preview.items.filter((item) =>
@@ -155,6 +247,7 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
         const selection = bundle.templateIds.filter((id) => pending.has(id));
         if (!selection.length) continue;
         const result = await api.applyTemplateBundle(bundle.id, selection);
+        recordCreated(result.created);
         created += result.createdCount;
         skipped += result.skippedCount;
         selection.forEach((id) => pending.delete(id));
@@ -166,24 +259,23 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
         const template = allById.get(id);
         if (!template) continue;
         const name = t(template.spec.name || template.name);
-        const matches = (name: string) => name.trim().toLocaleLowerCase();
         if (
-          existing.some((item) => item.templateId === id || matches(item.name) === matches(name))
+          existing.some((item) => item.templateId === id || nameKey(item.name) === nameKey(name))
         ) {
           skipped++;
           continue;
         }
-        existing.push(
-          await api.createCollection(
-            normalizeSpec({
-              ...template.spec,
-              name,
-              description: t(template.spec.description ?? template.description),
-              templateId: id,
-              browseInApps: viewerContext ? false : template.spec.browseInApps,
-            }),
-          ),
+        const saved = await api.createCollection(
+          normalizeSpec({
+            ...template.spec,
+            name,
+            description: t(template.spec.description ?? template.description),
+            templateId: id,
+            browseInApps: viewerContext ? false : template.spec.browseInApps,
+          }),
         );
+        existing.push(saved);
+        recordCreated([saved]);
         created++;
       }
     }
@@ -206,6 +298,7 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
     const selection = checked.filter((id) => byId.has(id));
     if (!selection.length) return;
     setBusy(true);
+    setSuccess([]);
     try {
       const result = await addTemplates(selection);
       notifyCreated(result.created, result.skipped);
@@ -248,6 +341,7 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
         }))
       )
         return;
+      setSuccess([]);
       if (viewerContext) {
         const result = await addTemplates(ids);
         notifyCreated(result.created, result.skipped);
@@ -256,6 +350,7 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
           id,
           mediaFilter === "all" && !selection ? undefined : ids,
         );
+        recordCreated(result.created);
         notifyCreated(result.createdCount, result.skippedCount);
       }
       if (bundlePreview?.bundle.id === id) {
@@ -279,6 +374,8 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
   const selection = {
     checked,
     busy,
+    added: (id: string) => templateStatus.get(id)?.added ?? false,
+    builtInOffer,
     toggle: (id: string) =>
       setChecked((previous) =>
         previous.includes(id) ? previous.filter((value) => value !== id) : [...previous, id],
@@ -372,11 +469,32 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
               ]}
             />
           </div>
+          {successIds.length > 0 && (
+            <div
+              role="status"
+              className="mx-auto mt-3 flex max-w-7xl flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-success/30 bg-success/10 px-3 py-2 text-sm"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Check size={16} className="text-success" aria-hidden />
+                {tn(successIds.length, "{count} collection added", "{count} collections added")}
+              </span>
+              <Link
+                className="font-medium text-primary underline"
+                to={
+                  successIds.length === 1
+                    ? addToPageHref(successIds[0]!, placement)
+                    : addCollectionsToPageHref(successIds, placement)
+                }
+              >
+                {t("Put on a page…")}
+              </Link>
+            </div>
+          )}
         </div>
         <main className="mx-auto max-w-7xl space-y-8 p-4 sm:p-6">
           {catalogue.error ? (
             <ErrorPanel error={catalogue.error} onRetry={() => void catalogue.reload()} />
-          ) : !catalogue.data ? (
+          ) : !catalogue.data || resolvingContext ? (
             <div className="grid place-items-center py-16">
               <Spinner label={t("Loading")} />
             </div>
@@ -395,6 +513,40 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
             />
           ) : (
             <>
+              {visibleBundles.length > 0 && (
+                <section aria-labelledby="template-bundles" className="space-y-3">
+                  <h2 id="template-bundles" className="text-lg font-semibold text-fg">
+                    {t("Bundles")}
+                  </h2>
+                  <ul className="flex gap-3 overflow-x-auto p-1 pb-3">
+                    {visibleBundles.map(({ bundle, cards }) => (
+                      <li key={bundle.id} className="w-52 shrink-0">
+                        <button
+                          type="button"
+                          className="flex h-full w-full items-center gap-3 rounded-lg border border-border bg-surface p-2 text-start hover:border-primary focus-visible:outline-2 focus-visible:outline-ring"
+                          onClick={() => {
+                            const section = document.getElementById(`template-bundle-${bundle.id}`);
+                            section?.focus({ preventScroll: true });
+                            section?.scrollIntoView({ block: "start" });
+                          }}
+                        >
+                          <div className="w-16 shrink-0" aria-hidden>
+                            <TemplateArtwork template={cards[0]!} className="aspect-square" />
+                          </div>
+                          <span className="min-w-0">
+                            <span className="block text-sm font-medium text-fg">
+                              {t(bundle.name)}
+                            </span>
+                            <span className="text-xs text-fg-muted">
+                              {tn(cards.length, "{count} template", "{count} templates")}
+                            </span>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
               {more.size > 0 && (
                 <section className="space-y-5">
                   {[...more].map(([group, cards]) => (
@@ -409,12 +561,22 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
                   ))}
                 </section>
               )}
-              {bundles.map((bundle) => {
-                const cards = bundle.templateIds.flatMap((id) => byId.get(id) ?? []);
-                if (!cards.length) return null;
+              {visibleBundles.map(({ bundle, cards }) => {
                 const preview = bundlePreview?.bundle.id === bundle.id ? bundlePreview : null;
+                const selectable =
+                  preview?.items
+                    .filter((item) => item.action === "create")
+                    .map((item) => item.templateId) ?? [];
+                const allSelected =
+                  selectable.length > 0 && selectable.every((id) => selectedTemplates.includes(id));
                 return (
-                  <section key={bundle.id} className="space-y-4 border-b border-border pb-6">
+                  <section
+                    key={bundle.id}
+                    id={`template-bundle-${bundle.id}`}
+                    tabIndex={-1}
+                    aria-label={t(bundle.name)}
+                    className="scroll-mt-44 space-y-4 border-b border-border pb-6 focus-visible:outline-2 focus-visible:outline-ring"
+                  >
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
@@ -423,7 +585,16 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
                             {tn(cards.length, "{count} template", "{count} templates")}
                           </Badge>
                         </div>
-                        <p className="text-sm text-fg-muted">{t(bundle.description)}</p>
+                        <p
+                          className="max-w-2xl text-sm text-fg-muted"
+                          title={t(bundle.description)}
+                        >
+                          {mediaFilter === "all"
+                            ? t(bundle.description)
+                            : new Intl.ListFormat(locale).format(
+                                cards.slice(0, 3).map((template) => t(template.name)),
+                              )}
+                        </p>
                       </div>
                       <div className="flex flex-wrap gap-2">
                         <Button
@@ -453,7 +624,17 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
                     </div>
                     {preview && (
                       <div className="space-y-2 rounded-lg border border-border bg-surface p-3 text-xs">
-                        <p className="font-medium text-fg">{bundleSummary(preview)}</p>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="font-medium text-fg">{bundleSummary(preview)}</p>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy || !selectable.length}
+                            onClick={() => setSelectedTemplates(allSelected ? [] : selectable)}
+                          >
+                            {allSelected ? t("Deselect all") : t("Select all")}
+                          </Button>
+                        </div>
                         {mediaFilter !== "all" && (
                           <p className="text-fg-muted">
                             {mediaFilter === "show"
@@ -465,9 +646,9 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
                           {preview.items.map((item) => (
                             <li
                               key={item.templateId}
-                              className="flex justify-between gap-2 text-fg-muted"
+                              className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 text-fg-muted"
                             >
-                              <label className="flex items-center gap-2">
+                              <label className="flex min-w-40 flex-1 items-center gap-2">
                                 <input
                                   type="checkbox"
                                   className="accent-primary"
@@ -484,13 +665,17 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
                                 />
                                 {t(item.name)}
                               </label>
-                              {item.action === "skip_existing" ? (
+                              {item.existingId &&
+                              item.existingId ===
+                                templateStatus.get(item.templateId)?.builtIn
+                                  ?.id ? null : item.action === "skip_existing" ? (
                                 <span className="inline-flex shrink-0 items-center gap-1 text-success">
                                   <Check size={11} /> {t("Added")}
                                 </span>
                               ) : (
                                 <span className="shrink-0">{t("Will create")}</span>
                               )}
+                              {builtInOffer(item.templateId)}
                             </li>
                           ))}
                         </ul>
@@ -526,26 +711,34 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
               })}
               template={selected}
               actions={
-                <Button
-                  size="sm"
-                  aria-label={t("Use template {name}", { name: t(selected.name) })}
-                  onClick={() => {
-                    setSelectedId(null);
-                    scrollTop.current = scroller.current?.scrollTop ?? 0;
-                    abandonStart();
-                    navigate(newCollectionHref({ ...templateContext, template: selected.id }), {
-                      state: {
-                        fromTemplates: true,
-                        name: start?.name,
-                        templateStart: start
-                          ? { ...start, name: undefined, draftKey: undefined }
-                          : null,
-                      },
-                    });
-                  }}
-                >
-                  <Plus size={14} /> {t("Use template")}
-                </Button>
+                <div className="flex flex-wrap items-center gap-3">
+                  {builtInOffer(selected.id)}
+                  <Button
+                    size="sm"
+                    aria-label={t("Use template {name}", { name: t(selected.name) })}
+                    onClick={() => {
+                      setSelectedId(null);
+                      scrollTop.current = scroller.current?.scrollTop ?? 0;
+                      abandonStart();
+                      navigate(newCollectionHref({ ...templateContext, template: selected.id }), {
+                        state: {
+                          fromTemplates: true,
+                          name: start?.name,
+                          templateStart: start
+                            ? {
+                                ...start,
+                                name: undefined,
+                                draftKey: undefined,
+                                addedCollection: undefined,
+                              }
+                            : null,
+                        },
+                      });
+                    }}
+                  >
+                    <Plus size={14} /> {t("Use template")}
+                  </Button>
+                </div>
               }
             />
           )}
@@ -561,7 +754,9 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
             state: {
               spec: { ...spec, name: start?.name?.trim() || spec.name },
               fromTemplates: true,
-              templateStart: start ? { ...start, name: undefined, draftKey: undefined } : null,
+              templateStart: start
+                ? { ...start, name: undefined, draftKey: undefined, addedCollection: undefined }
+                : null,
             },
           });
         }}
@@ -577,20 +772,35 @@ function TemplateGrid({
 }: {
   templates: CollectionTemplate[];
   onSelect: (id: string) => void;
-  selection: { checked: string[]; busy: boolean; toggle: (id: string) => void };
+  selection: {
+    checked: string[];
+    busy: boolean;
+    toggle: (id: string) => void;
+    added: (id: string) => boolean;
+    builtInOffer: (id: string) => React.ReactNode;
+  };
 }) {
   return (
     <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
       {templates.map((template) => (
         <li key={template.id} className="relative min-w-0">
           <Checkbox
-            className="absolute end-2 top-2 z-10 bg-surface"
+            className="absolute end-2 top-2 z-10 border-fg-muted bg-surface ring-2 ring-surface"
             aria-label={t("Select {name}", { name: t(template.name) })}
             checked={selection.checked.includes(template.id)}
             disabled={selection.busy}
             onChange={() => selection.toggle(template.id)}
           />
+          {selection.added(template.id) && (
+            <Badge
+              variant="secondary"
+              className="absolute start-2 top-2 z-10 gap-1 bg-surface text-success"
+            >
+              <Check size={12} aria-hidden /> {t("Added")}
+            </Badge>
+          )}
           <TemplateCard template={template} onSelect={onSelect} />
+          <div className="mt-1 empty:hidden">{selection.builtInOffer(template.id)}</div>
         </li>
       ))}
     </ul>
@@ -604,50 +814,17 @@ function TemplateCard({
   template: CollectionTemplate;
   onSelect: (id: string) => void;
 }) {
-  const card = useRef<HTMLButtonElement>(null);
-  const [items, setItems] = useState<TitleCard[]>([]);
-  useEffect(() => {
-    const node = card.current;
-    if (!node) return;
-    const controller = new AbortController();
-    const load = () => {
-      void api
-        .previewCollection(previewableSpec(normalizeSpec(template.spec)), controller.signal, 6)
-        .then((preview) => setItems(preview.items ?? []))
-        .catch(() => {}); // The artwork preview already handles empty results.
-    };
-    if (typeof IntersectionObserver === "undefined") {
-      load();
-      return () => controller.abort();
-    }
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry?.isIntersecting) {
-        observer.disconnect();
-        load();
-      }
-    });
-    observer.observe(node);
-    return () => {
-      observer.disconnect();
-      controller.abort();
-    };
-  }, [template]);
-
   const name = t(template.name);
   return (
     <button
-      ref={card}
       type="button"
       aria-label={t("Preview template {name}", { name })}
       onClick={() => onSelect(template.id)}
       className="group block w-full rounded-lg text-start focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
       <div aria-hidden="true">
-        <ArtworkPreview
-          spec={normalizeSpec({ ...template.spec, name })}
-          items={items}
-          size="sm"
-          showTitle={false}
+        <TemplateArtwork
+          template={template}
           className="aspect-[4/3] transition group-hover:ring-primary/60"
         />
       </div>
@@ -658,5 +835,70 @@ function TemplateCard({
         {t(template.description)}
       </span>
     </button>
+  );
+}
+
+function TemplateArtwork({
+  template,
+  className,
+}: {
+  template: CollectionTemplate;
+  className: string;
+}) {
+  const card = useRef<HTMLDivElement>(null);
+  const [items, setItems] = useState<TitleCard[] | null>(null);
+  useEffect(() => {
+    const node = card.current;
+    if (!node) return;
+    const controller = new AbortController();
+    const load = () => {
+      void api
+        .previewCollection(previewableSpec(normalizeSpec(template.spec)), controller.signal, 6)
+        .then((preview) => setItems(preview.items ?? []))
+        .catch(() => {
+          if (!controller.signal.aborted) setItems([]);
+        });
+    };
+    if (typeof IntersectionObserver === "undefined") {
+      load();
+      return () => controller.abort();
+    }
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) {
+          observer.disconnect();
+          load();
+        }
+      },
+      { rootMargin: "250px" },
+    );
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      controller.abort();
+    };
+  }, [template]);
+
+  const name = t(template.name);
+  return (
+    <div ref={card}>
+      {items === null ? (
+        <div
+          className={`grid grid-cols-3 grid-rows-2 gap-px overflow-hidden rounded-md bg-border ${className}`}
+        >
+          {Array.from({ length: 6 }, (_, index) => (
+            <Skeleton key={index} className="h-full w-full rounded-none" />
+          ))}
+        </div>
+      ) : (
+        <ArtworkPreview
+          spec={normalizeSpec({ ...template.spec, name })}
+          items={items}
+          size="sm"
+          showTitle={false}
+          className={className}
+        />
+      )}
+    </div>
   );
 }

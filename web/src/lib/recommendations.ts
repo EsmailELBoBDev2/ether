@@ -37,8 +37,11 @@ export function addToPageHref(
 }
 
 /** Choose a page before staging one row for each selected collection. */
-export function addCollectionsToPageHref(ids: string[]): string {
-  return choosePageHref(`collections:${ids.map(encodeURIComponent).join(",")}`);
+export function addCollectionsToPageHref(
+  ids: string[],
+  context?: { viewer: string; page?: string; position?: string },
+): string {
+  return choosePageHref(`collections:${ids.map(encodeURIComponent).join(",")}`, context);
 }
 
 function choosePageHref(

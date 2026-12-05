@@ -1256,6 +1256,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   if (opts.collectionRowsDemo) {
     for (const [kind, name, description, updates] of [
       ["trending", "Trending", "Titles trending on TMDB in the time you choose.", "live"],
+      ["recently-added", "Recently Added", "Newest additions to a library", "live"],
       [
         "newly-available-episodes",
         "Newly available episodes",

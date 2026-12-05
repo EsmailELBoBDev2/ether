@@ -483,7 +483,7 @@ export default function CollectionEditor() {
         else if (fromTemplates)
           navigate("/collections/templates", {
             replace: true,
-            state: location.state?.templateStart,
+            state: { ...location.state?.templateStart, addedCollection: saved },
           });
         else if (!id && saved.id) {
           const returnTo = search.get("returnTo");

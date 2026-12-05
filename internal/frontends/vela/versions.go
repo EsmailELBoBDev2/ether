@@ -227,7 +227,7 @@ func (i *instance) attachActivePlaybackVersion(ctx context.Context, v *frontend.
 		return
 	}
 	variant := active.variant()
-	plan["playingLabel"] = formatVersionItem("", variant)["label"]
+	plan["playingLabel"] = formatVersionItem("", variant, dev.Language)["label"]
 	if i.host.VersionHandles == nil {
 		return
 	}

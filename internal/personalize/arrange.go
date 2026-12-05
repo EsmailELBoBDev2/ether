@@ -70,7 +70,7 @@ func arrangePageRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubC
 			continue
 		}
 		if pl.onlyFixed() && p.Mode != core.PlacementPinned {
-			row.Hidden, row.HiddenCode, row.HiddenReason = true, "only_fixed", "This page only shows fixed rows"
+			row.Hidden, row.HiddenCode, row.HiddenReason = true, "only_fixed", "This page only shows rows you chose"
 			hidden = append(hidden, row)
 			continue
 		}

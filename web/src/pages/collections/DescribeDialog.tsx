@@ -109,6 +109,7 @@ export function DescribeDialog({
   initialPrompt,
   initialMedia = "movie",
   onSaved,
+  prepareSave,
   secondary,
 }: {
   open: boolean;
@@ -119,6 +120,7 @@ export function DescribeDialog({
   initialMedia?: Media;
   /** Offers one-click save; called with the stored collection. */
   onSaved?: (saved: CollectionSpec) => void;
+  prepareSave?: (spec: CollectionSpec) => CollectionSpec;
   /** A second way to use the draft, beside applyLabel. */
   secondary?: { label: string; onApply: (spec: CollectionSpec) => void };
 }) {
@@ -287,10 +289,14 @@ export function DescribeDialog({
   const [openTitle, setOpenTitle] = useState<string | null>(null);
   const [browsing, setBrowsing] = useState(false);
   const [browseParams, setBrowseParams] = useState(() => new URLSearchParams());
-  const chat = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (open && initialPrompt) fillComposer(chat.current, initialPrompt);
-  }, [open, initialPrompt]);
+  const prefillComposer = useCallback(
+    (root: HTMLDivElement | null) => {
+      if (!root || !open || !initialPrompt) return;
+      const frame = requestAnimationFrame(() => fillComposer(root, initialPrompt));
+      return () => cancelAnimationFrame(frame);
+    },
+    [open, initialPrompt],
+  );
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
 
   /** Ends the conversation: the collection (or nothing) is the outcome. */
@@ -311,10 +317,10 @@ export function DescribeDialog({
     setSaving(true);
     setError("");
     try {
-      const saved = await api.createCollection(spec);
+      const saved = await api.createCollection(prepareSave?.(spec) ?? spec);
       toast.success(t("Saved “{name}”", { name: saved.name }));
-      onSaved(saved);
       finish(false);
+      onSaved(saved);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -434,7 +440,7 @@ export function DescribeDialog({
       error={error}
       roomyChat
     >
-      <div ref={chat} className="describe-collection-chat contents">
+      <div ref={prefillComposer} className="describe-collection-chat contents">
         <AgentPanel
           enabled={enabled !== false}
           initialMessages={messages}

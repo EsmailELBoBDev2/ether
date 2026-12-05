@@ -100,6 +100,7 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 			for i := range banners {
 				if banners[i].RowID == row.RowID {
 					banners[i].Items = row.Items
+					banners[i].BannerSource = row.BannerSource
 				}
 			}
 			return true

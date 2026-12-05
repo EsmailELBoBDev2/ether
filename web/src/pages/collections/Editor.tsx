@@ -123,6 +123,7 @@ export default function CollectionEditor() {
   const originPage = returnParams.get("page");
   const originLibrary = search.get("fromLibrary");
   const browseByDefault = !returnParams.get("editing");
+  const [browseChoice, setBrowseChoice] = useState(false);
   const templateName = (location.state as { name?: string } | null)?.name;
   const [buildChosen, setBuildChosen] = useState(false);
   const includeEverything = search.has("allTitles");
@@ -274,6 +275,7 @@ export default function CollectionEditor() {
   const update = useCallback(
     (patch: Partial<CollectionSpec>, key?: string) => {
       setUserEdited(true);
+      if ("browseInApps" in patch) setBrowseChoice(true);
       history.set({ ...history.value, ...patch }, key);
     },
     [history],
@@ -364,7 +366,8 @@ export default function CollectionEditor() {
   const [saving, setSaving] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
   const [rebuilding, setRebuilding] = useState(false);
-  const [describeOpen, setDescribeOpen] = useState(false);
+  const describePrompt = search.get("describe");
+  const [describeOpen, setDescribeOpen] = useState(Boolean(describePrompt));
   const [tab, setTab] = useState<Tab>(() => {
     const section = search.get("section");
     return section === "artwork" || section === "used" ? section : "build";
@@ -406,12 +409,39 @@ export default function CollectionEditor() {
       context.set("position", placementPosition);
     return context.size ? `${href}&${context}` : href;
   };
+  const privatePlacement = Boolean(
+    viewerId && location.state?.defaultPublished && spec.browseInApps && !browseChoice,
+  );
+  const placeSaved = async (collectionId: string, choosePage = false) => {
+    if (saving) return;
+    if (privatePlacement) {
+      setSaving(true);
+      try {
+        await api.updateCollection(collectionId, { ...spec, browseInApps: false });
+      } catch (error) {
+        toast.error(t("Couldn't save"), { description: errorMessage(error) });
+        return;
+      } finally {
+        setSaving(false);
+      }
+    }
+    navigate(
+      choosePage
+        ? addToPageHref(collectionId, {
+            viewer: viewerId,
+            page: placementPage,
+            position: placementPosition,
+          })
+        : placementHref(collectionId),
+    );
+  };
   const [pane, setPane] = useState<"edit" | "preview">("edit");
 
   const save = useCallback(
     async (addToPage = false) => {
       if (saving) return;
-      const next = spec;
+      const next =
+        addToPage && viewerId && !id && !browseChoice ? { ...spec, browseInApps: false } : spec;
       const found = specProblems(next);
       if (!found.length && needsRule) {
         setTab("build");
@@ -467,6 +497,7 @@ export default function CollectionEditor() {
             state: {
               savedCollection: saved.id,
               described: summary,
+              defaultPublished: saved.browseInApps && !browseChoice,
               placementPage,
               placementViewer: viewerId,
               placementPosition,
@@ -501,6 +532,7 @@ export default function CollectionEditor() {
       navigate,
       search,
       saving,
+      browseChoice,
       needsRule,
       placementPage,
       placementKey,
@@ -809,8 +841,8 @@ export default function CollectionEditor() {
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface px-3 py-3 sm:px-6">
           <div className="flex flex-wrap items-center gap-2">
             <Button
-              onClick={() => navigate(placementHref(savedId))}
-              disabled={placementPage !== "home" && placementPages.loading}
+              onClick={() => void placeSaved(savedId)}
+              disabled={saving || (placementPage !== "home" && placementPages.loading)}
             >
               <Plus size={15} /> {t("Put on {page}", { page: placementName })}
             </Button>
@@ -829,20 +861,14 @@ export default function CollectionEditor() {
               />
             </div>
           </div>
-          <Button
-            variant="ghost"
-            onClick={() =>
-              navigate(
-                addToPageHref(savedId, {
-                  viewer: viewerId,
-                  page: placementPage,
-                  position: placementPosition,
-                }),
-              )
-            }
-          >
+          <Button variant="ghost" disabled={saving} onClick={() => void placeSaved(savedId, true)}>
             {t("Choose another page")}
           </Button>
+          {privatePlacement ? (
+            <p className="w-full text-sm text-fg-muted">
+              {t("This also turns off showing the collection in everyone’s Collections tab.")}
+            </p>
+          ) : null}
         </div>
       )}
       {choosingStart && tab === "build" && (
@@ -1236,7 +1262,27 @@ export default function CollectionEditor() {
       <DescribeDialog
         open={describeOpen}
         initialMedia={spec.mediaType}
-        onClose={() => setDescribeOpen(false)}
+        initialPrompt={describePrompt ?? undefined}
+        onClose={() => {
+          setDescribeOpen(false);
+          if (describePrompt) {
+            const next = new URLSearchParams(search);
+            next.delete("describe");
+            setSearch(next, { replace: true, state: location.state });
+          }
+        }}
+        prepareSave={
+          describePrompt ? (draft) => ({ ...draft, browseInApps: browseByDefault }) : undefined
+        }
+        onSaved={
+          describePrompt && origin?.startsWith("/recommendations?")
+            ? (saved) => {
+                const query = new URLSearchParams(origin.split("?")[1]);
+                query.set("add", `collection:${saved.id}`);
+                navigate(`/recommendations?${query}`, { replace: true });
+              }
+            : undefined
+        }
         applyLabel={isNew ? t("Use this list") : t("Create a new collection")}
         onApply={
           isNew

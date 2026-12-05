@@ -127,6 +127,7 @@ type HomeRow struct {
 	Items         []Title              `json:"items"`
 	DisplayName   string               `json:"displayName,omitempty"`
 	VariantLabel  string               `json:"variantLabel,omitempty"`
+	BannerSource  string               `json:"bannerSource,omitempty"`
 	SkippedTitles []SkippedRowTitle    `json:"skippedTitles,omitempty"`
 	ItemReasons   map[RatingKey]string `json:"itemReasons,omitempty"`
 	// Hub is the row as handed to the front ends.

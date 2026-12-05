@@ -285,11 +285,18 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 		if id != "" {
 			sit := situationFor(req)
 			sit.Device, sit.Now, sit.Daypart, sit.Weekend = hc.Device, hc.Now, hc.Daypart, hc.Weekend
-			items, err := svc.recommendationBanner(rowSnapshotContext(ctx, sit), req, assembled, filter)
+			heroes, err := svc.recommendationBanner(rowSnapshotContext(ctx, sit), req, assembled, filter)
 			if err != nil {
 				return nil, true, err
 			}
-			rows = append(rows, core.HomeRow{RowID: id, Kind: core.RowSourceFeaturedBanner, Items: items})
+			banner := core.HomeRow{RowID: id, Kind: core.RowSourceFeaturedBanner}
+			for i, hero := range heroes {
+				if i == 0 {
+					banner.BannerSource = hero.RowTitle
+				}
+				banner.Items = append(banner.Items, hero.Title)
+			}
+			rows = append(rows, banner)
 		}
 	}
 	for _, row := range assembled {
@@ -328,12 +335,12 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 	return rows, true, nil
 }
 
-func (s *surfaceExperience) recommendationBanner(ctx context.Context, req frontend.RowRequest, rows []frontend.Row, filter func([]core.RatingKey) []core.RatingKey) ([]core.Title, error) {
+func (s *surfaceExperience) recommendationBanner(ctx context.Context, req frontend.RowRequest, rows []frontend.Row, filter func([]core.RatingKey) []core.RatingKey) ([]vela.PreviewHero, error) {
 	if s.artwork == nil {
 		return nil, nil
 	}
 	ctx = frontend.WithArtworkKinds(frontend.WithoutArtworkMetadata(ctx), map[string]bool{frontend.ImageBackdrop: true})
-	pick := func(rows []frontend.Row) ([]core.Title, error) {
+	pick := func(rows []frontend.Row) ([]vela.PreviewHero, error) {
 		var keys []core.RatingKey
 		seen := map[core.RatingKey]bool{}
 		for _, row := range rows {
@@ -362,10 +369,10 @@ func (s *surfaceExperience) recommendationBanner(ctx context.Context, req fronte
 		return heroes, err
 	}
 	req.HomeFallbackOnly, req.Limit = true, 6-len(heroes)
-	for _, title := range heroes {
-		family := title.ShowKey
+	for _, hero := range heroes {
+		family := hero.Title.ShowKey
 		if family == 0 {
-			family = title.Key
+			family = hero.Title.Key
 		}
 		req.ExcludeItems = append(req.ExcludeItems, family)
 	}

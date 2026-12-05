@@ -160,7 +160,8 @@ func TestMCPBuiltinToolsAndEndToEndWorkflow(t *testing.T) {
 	if err := a.catalog.UpsertTitle(ctx, title, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.state.Scrobble(ctx, ownerID, movieKey); err != nil {
+	// Commit the fixture before the MCP history reader queries the database.
+	if err := a.state.ScrobbleMany(ctx, ownerID, []core.RatingKey{movieKey}); err != nil {
 		t.Fatal(err)
 	}
 

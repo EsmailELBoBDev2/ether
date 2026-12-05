@@ -1950,8 +1950,10 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 			o.state = s.stateFor(ctx, pr, ts)
 		}
 	}
-	s.preloadUltraBlur(ctx, ts)
-	ctx = s.preloadPageStreams(ctx, pr, ts, o)
+	if !batched {
+		s.preloadUltraBlur(ctx, ts)
+		ctx = s.preloadPageStreams(ctx, pr, ts, o)
+	}
 	var guids map[frontend.RatingKey]string
 	var missingGUIDs []frontend.RatingKey
 	var missingSearchGUIDs []frontend.RatingKey

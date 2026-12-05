@@ -398,7 +398,7 @@ func (s *RowsService) permitted(ctx context.Context, viewer *core.User, entry fr
 	}
 	switch entry.Kind {
 	case frontend.RowEntryTitle:
-		return s.d.Visibility.RowTitle(ctx, viewer, entry.Title, entry.Watchlist)
+		return rowTitleAllowed(ctx, s.d.Visibility, viewer, entry)
 	case frontend.RowEntryCollection:
 		return s.d.Visibility.CollectionAllowed(viewer, entry.Collection)
 	case frontend.RowEntryPlaylist:

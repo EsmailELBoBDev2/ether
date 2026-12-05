@@ -789,6 +789,15 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 		}
 		pageStart := len(pages)
+		if loader, ok := s.catalog().(frontend.RowFactsLoader); ok {
+			var candidates []frontend.Title
+			for _, spec := range specs {
+				candidates = append(candidates, spec.Items...)
+			}
+			// Subsequent shelf selection reuses these facts through the
+			// request memo while retaining its own membership and ranking.
+			loader.LoadRowFacts(ctx, candidates)
+		}
 		for _, spec := range progress {
 			pages = append(pages, s.prepareHub(ctx, pr, spec, hubCtx{}, s.visibility()))
 		}

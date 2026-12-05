@@ -315,6 +315,15 @@ describe("Viewers", () => {
     const days = within(screen.getByRole("group", { name: "Days" }));
     fireEvent.click(days.getByRole("button", { name: "Monday" }));
     fireEvent.click(days.getByRole("button", { name: "Tuesday" }));
+    expect(screen.getByText("Rating limit: PG-13, not saved yet")).toBeVisible();
+    const allLibraries = screen.getByRole("switch", { name: "All libraries" });
+    expect(allLibraries).toBeChecked();
+    fireEvent.click(screen.getByText("All libraries", { exact: true }));
+    expect(allLibraries).not.toBeChecked();
+    const movies = screen.getByRole("switch", { name: "Movies" });
+    fireEvent.click(document.querySelector(`label[for="${movies.id}"]`)!);
+    expect(movies).not.toBeChecked();
+    expect(screen.getAllByRole("button", { name: /Save changes/ })).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: /Save changes/ }));
     await waitFor(() => expect(calls(fake, "PUT", "/safety/policies/3")).toHaveLength(1), WAIT);
     const saved = calls(fake, "PUT", "/safety/policies/3")[0]!.body as Record<string, unknown>;
@@ -332,7 +341,15 @@ describe("Viewers", () => {
     expect(calls(fake, "PATCH", "/users/3")[0]!.body).toMatchObject({
       maxContentRating: "PG-13",
       streamLimit: 2,
+      allowedLibraries: expect.any(Array),
     });
+    expect(
+      (calls(fake, "PATCH", "/users/3")[0]!.body as { allowedLibraries: number[] })
+        .allowedLibraries,
+    ).not.toContain(1);
+    expect(
+      await screen.findByRole("link", { name: "See what The Kids sees" }, WAIT),
+    ).toHaveAttribute("href", "/recommendations?page=home&as=3");
     await waitFor(() => expect(screen.queryByText("You have unsaved changes")).toBeNull());
   });
 

@@ -7,7 +7,8 @@ import { viewerName } from "../../components/pickers";
 import { RatingLimitRow } from "../../components/UserLimits";
 import { t } from "../../i18n";
 import { api, apiFetch, errorMessage } from "../../lib/api";
-import type { Viewer } from "../../lib/contract";
+import type { TitleCard, Viewer } from "../../lib/contract";
+import { canonicalRating, RATING_LEVELS } from "../../lib/contentRatings";
 import { useAsync } from "../../lib/hooks";
 import { equalValue } from "./draftChanges";
 import { librariesApi } from "../libraries/api";
@@ -62,14 +63,23 @@ function bedtimeLabel(bedtime: SafetyPolicy["bedtime"]) {
 }
 
 type ChosenRow = { id: string; title: string; poster?: string };
+type HomeRowChoice = ChosenRow & {
+  chosen: boolean;
+  family: boolean;
+  suggestible: boolean;
+  items: TitleCard[];
+};
+
+function fitsChildRating(item: TitleCard, rating: string) {
+  if (!rating) return true;
+  const index = (value: string) =>
+    RATING_LEVELS.findIndex(({ value: standard }) => standard === canonicalRating(value));
+  const level = index(item.contentRating ?? "");
+  return level >= 0 && level <= index(rating);
+}
 
 function ChosenRows({ rows }: { rows: ChosenRow[] }) {
-  if (!rows.length)
-    return (
-      <p className="text-fg-muted">
-        {t("None yet. You can choose rows on their Home after setup.")}
-      </p>
-    );
+  if (!rows.length) return <p className="text-fg-muted">{t("No rows selected")}</p>;
   return (
     <ul className="space-y-1.5">
       {rows.map((row) => (
@@ -86,18 +96,23 @@ function ChosenRows({ rows }: { rows: ChosenRow[] }) {
 
 export function ChildSetup({
   viewer,
-  chosenRows,
+  homeRows,
   currentOnlyFixed,
   onClose,
   onSavePage,
   onComplete,
 }: {
   viewer: Viewer;
-  chosenRows: ChosenRow[];
+  homeRows: HomeRowChoice[];
   currentOnlyFixed: boolean;
   onClose: () => void;
   onComplete: () => void;
-  onSavePage: (rating: string, onlyFixed: boolean, libraryRows?: LibraryRowChoice) => Promise<void>;
+  onSavePage: (
+    rating: string,
+    onlyFixed: boolean,
+    selectedRows: string[],
+    libraryRows?: LibraryRowChoice,
+  ) => Promise<void>;
 }) {
   const setup = useAsync(
     async (signal) => {
@@ -161,6 +176,17 @@ export function ChildSetup({
   const [decisions, setDecisions] = useState<Record<number, boolean>>({});
   const [step, setStep] = useState(0);
   const [onlyFixed, setOnlyFixed] = useState(currentOnlyFixed);
+  const [rowChoices, setRowChoices] = useState<Record<string, boolean>>({});
+  const suggested = (row: HomeRowChoice) =>
+    !currentOnlyFixed &&
+    Boolean(rating) &&
+    row.suggestible &&
+    row.items.some(
+      (item) =>
+        fitsChildRating(item, rating ?? "") &&
+        (row.family || item.genres?.some((genre) => /^(family|animation)$/i.test(genre))),
+    );
+  const chosenRows = homeRows.filter((row) => rowChoices[row.id] ?? (row.chosen || suggested(row)));
   const [libraryOnlyFixed, setLibraryOnlyFixed] = useState<boolean>();
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
@@ -193,7 +219,7 @@ export function ChildSetup({
   const pageSettings = useAsync(
     async () => ({
       key: libraryKey,
-      pages: step === 3 ? await Promise.all(libraryKeys.map((key) => api.page(key))) : [],
+      pages: step >= 2 ? await Promise.all(libraryKeys.map((key) => api.page(key))) : [],
     }),
     [step, libraryKey],
   );
@@ -252,6 +278,7 @@ export function ChildSetup({
       await onSavePage(
         limits.rating,
         onlyFixed,
+        chosenRows.map(({ id }) => id),
         libraryOnlyFixed === undefined
           ? undefined
           : { keys: libraryKeys, onlyFixed: libraryOnlyFixed },
@@ -482,7 +509,7 @@ export function ChildSetup({
                       {choices[library.id] === "above" ? (
                         <span className="block text-warning">
                           {rating
-                            ? t("Above the {rating} limit", { rating })
+                            ? t("This library has titles the {rating} limit will hide", { rating })
                             : t("No titles available")}
                         </span>
                       ) : choices[library.id] === "unknown" ? (
@@ -514,10 +541,92 @@ export function ChildSetup({
                 />
                 {t("Only rows I choose")}
               </label>
-              <p className="text-fg-muted">
-                {t("Rows you picked for everyone can still appear here.")}
-              </p>
-              <ChosenRows rows={chosenRows} />
+              {onlyFixed ? (
+                <fieldset className="space-y-2">
+                  <legend className="mb-2 text-fg-muted">
+                    {t("Their Home will only show the rows you tick.")}
+                  </legend>
+                  {homeRows.map((row) => (
+                    <label
+                      key={row.id}
+                      className="flex items-start gap-2 rounded-lg border border-border p-2"
+                    >
+                      <Input
+                        type="checkbox"
+                        className="mt-0.5 size-4 shrink-0"
+                        checked={chosenRows.some(({ id }) => id === row.id)}
+                        onChange={(event) =>
+                          setRowChoices({ ...rowChoices, [row.id]: event.currentTarget.checked })
+                        }
+                      />
+                      <span>
+                        {row.title}
+                        {suggested(row) && !row.chosen ? (
+                          <span className="ms-2 text-fg-muted">{t("Suggested")}</span>
+                        ) : null}
+                      </span>
+                    </label>
+                  ))}
+                  {!chosenRows.length ? (
+                    <p className="text-warning">
+                      {t("With no rows ticked, their Home will be empty.")}
+                    </p>
+                  ) : null}
+                </fieldset>
+              ) : null}
+              {libraryPages.length ? (
+                <div>
+                  <h4 className="mb-1 font-medium">{t("Library pages")}</h4>
+                  <div>
+                    <fieldset className="space-y-2">
+                      <legend className="mb-1 text-fg-muted">
+                        {libraryPages.map((page) => page.name).join(", ")}
+                      </legend>
+                      <label className="flex items-start gap-2 rounded-lg border border-border p-2">
+                        <Input
+                          type="radio"
+                          name="library-rows"
+                          className="mt-0.5 size-4 shrink-0"
+                          checked={activeLibraryChoice === false}
+                          disabled={saving}
+                          onChange={() => setLibraryOnlyFixed(false)}
+                        />
+                        <span>
+                          {rating
+                            ? t("Same row suggestions as everyone ({rating} and below only)", {
+                                rating,
+                              })
+                            : t("Same row suggestions as everyone")}
+                        </span>
+                      </label>
+                      <label className="flex items-start gap-2 rounded-lg border border-border p-2">
+                        <Input
+                          type="radio"
+                          name="library-rows"
+                          className="mt-0.5 size-4 shrink-0"
+                          checked={activeLibraryChoice === true}
+                          disabled={saving}
+                          onChange={() => setLibraryOnlyFixed(true)}
+                        />
+                        <span>
+                          {t("Only rows you choose")}
+                          <span className="block text-fg-muted">
+                            {t("Rows you picked for everyone can still appear here.")}
+                          </span>
+                        </span>
+                      </label>
+                      {activeLibraryChoice === undefined &&
+                      savedLibraryModes.length === libraryPages.length ? (
+                        <p className="text-fg-muted">
+                          {t(
+                            "Your library pages have different settings. Choose an option to use it on all these pages.",
+                          )}
+                        </p>
+                      ) : null}
+                    </fieldset>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : null}
           {step === 3 && limits && current ? (
@@ -580,7 +689,7 @@ export function ChildSetup({
                 <dt className="mb-1 font-medium">{t("Home")}</dt>
                 <dd>
                   {onlyFixed ? t("Only rows I choose") : t("Let Ether add rows")}
-                  <ChosenRows rows={chosenRows} />
+                  {onlyFixed ? <ChosenRows rows={chosenRows} /> : null}
                   {onlyFixed !== currentOnlyFixed ? (
                     <p>
                       {t("Changes from {before} to {after}", {
@@ -596,54 +705,18 @@ export function ChildSetup({
               {libraryPages.length ? (
                 <div>
                   <dt className="mb-1 font-medium">{t("Library pages")}</dt>
-                  <dd>
-                    <fieldset className="space-y-2">
-                      <legend className="mb-1 text-fg-muted">
-                        {libraryPages.map((page) => page.name).join(", ")}
-                      </legend>
-                      <label className="flex items-start gap-2 rounded-lg border border-border p-2">
-                        <Input
-                          type="radio"
-                          name="library-rows"
-                          className="mt-0.5 size-4 shrink-0"
-                          checked={activeLibraryChoice === false}
-                          disabled={saving}
-                          onChange={() => setLibraryOnlyFixed(false)}
-                        />
-                        <span>
-                          {rating
-                            ? t("Same row suggestions as everyone ({rating} and below only)", {
-                                rating,
-                              })
-                            : t("Same row suggestions as everyone")}
-                        </span>
-                      </label>
-                      <label className="flex items-start gap-2 rounded-lg border border-border p-2">
-                        <Input
-                          type="radio"
-                          name="library-rows"
-                          className="mt-0.5 size-4 shrink-0"
-                          checked={activeLibraryChoice === true}
-                          disabled={saving}
-                          onChange={() => setLibraryOnlyFixed(true)}
-                        />
-                        <span>
-                          {t("Only rows you choose")}
-                          <span className="block text-fg-muted">
-                            {t("Rows you picked for everyone can still appear here.")}
-                          </span>
-                        </span>
-                      </label>
-                      {activeLibraryChoice === undefined &&
-                      savedLibraryModes.length === libraryPages.length ? (
-                        <p className="text-fg-muted">
-                          {t(
-                            "Your library pages have different settings. Choose an option to use it on all these pages.",
-                          )}
-                        </p>
-                      ) : null}
-                    </fieldset>
-                  </dd>
+                  <dd>{libraryPages.map((page) => page.name).join(", ")}</dd>
+                  {activeLibraryChoice !== undefined ? (
+                    <dd>
+                      {activeLibraryChoice
+                        ? t("Only rows you choose")
+                        : rating
+                          ? t("Same row suggestions as everyone ({rating} and below only)", {
+                              rating,
+                            })
+                          : t("Same row suggestions as everyone")}
+                    </dd>
+                  ) : null}
                 </div>
               ) : null}
             </dl>

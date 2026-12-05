@@ -107,11 +107,11 @@
     {
       "id": "marvel-cinematic-universe",
       "name": "Marvel Cinematic Universe",
-      "description": "Every MCU film, from Iron Man on, in release order.",
+      "description": "Marvel Cinematic Universe films with at least 300 votes, in release order.",
       "category": "Franchises \u0026 universes",
       "spec": {
         "name": "Marvel Cinematic Universe",
-        "description": "Every MCU film, from Iron Man on, in release order.",
+        "description": "Marvel Cinematic Universe films with at least 300 votes, in release order.",
         "mediaType": "movie",
         "sources": [
           {
@@ -559,11 +559,11 @@
     {
       "id": "pixar",
       "name": "Pixar",
-      "description": "Every Pixar feature.",
+      "description": "Pixar animated films of at least 60 minutes with at least 200 votes.",
       "category": "Franchises \u0026 universes",
       "spec": {
         "name": "Pixar",
-        "description": "Every Pixar feature.",
+        "description": "Pixar animated films of at least 60 minutes with at least 200 votes.",
         "mediaType": "movie",
         "sources": [
           {
@@ -710,13 +710,7 @@
           }
         ],
         "match": "all",
-        "rules": [
-          {
-            "field": "votes",
-            "op": "gte",
-            "value": 150
-          }
-        ],
+        "rules": [],
         "exclude": [],
         "sort": "released",
         "sortDesc": true,
@@ -748,13 +742,7 @@
           }
         ],
         "match": "all",
-        "rules": [
-          {
-            "field": "votes",
-            "op": "gte",
-            "value": 150
-          }
-        ],
+        "rules": [],
         "exclude": [],
         "sort": "released",
         "sortDesc": true,
@@ -786,13 +774,7 @@
           }
         ],
         "match": "all",
-        "rules": [
-          {
-            "field": "votes",
-            "op": "gte",
-            "value": 150
-          }
-        ],
+        "rules": [],
         "exclude": [],
         "sort": "released",
         "sortDesc": true,
@@ -862,13 +844,7 @@
           }
         ],
         "match": "all",
-        "rules": [
-          {
-            "field": "votes",
-            "op": "gte",
-            "value": 150
-          }
-        ],
+        "rules": [],
         "exclude": [],
         "sort": "released",
         "sortDesc": true,
@@ -900,13 +876,7 @@
           }
         ],
         "match": "all",
-        "rules": [
-          {
-            "field": "votes",
-            "op": "gte",
-            "value": 150
-          }
-        ],
+        "rules": [],
         "exclude": [],
         "sort": "released",
         "sortDesc": true,
@@ -923,11 +893,11 @@
     {
       "id": "director-hayao-miyazaki",
       "name": "Hayao Miyazaki",
-      "description": "Every feature by Hayao Miyazaki.",
+      "description": "Animated films directed by Hayao Miyazaki with at least 150 votes.",
       "category": "Directors",
       "spec": {
         "name": "Directed by Hayao Miyazaki",
-        "description": "Every feature by Hayao Miyazaki.",
+        "description": "Animated films directed by Hayao Miyazaki with at least 150 votes.",
         "mediaType": "movie",
         "sources": [
           {
@@ -1581,11 +1551,11 @@
     {
       "id": "top-100-series",
       "name": "Top 100 Series",
-      "description": "The highest-rated series with a broad audience.",
+      "description": "Up to 100 highly rated series with a broad audience.",
       "category": "Critically acclaimed",
       "spec": {
         "name": "Top 100 Series",
-        "description": "The highest-rated series with a broad audience.",
+        "description": "Up to 100 highly rated series with a broad audience.",
         "mediaType": "show",
         "sources": [
           {
@@ -2704,11 +2674,11 @@
     {
       "id": "mood-epic-weekend",
       "name": "Epic Weekend Watches",
-      "description": "Acclaimed films over two and a half hours, for when you have the time.",
+      "description": "Acclaimed films at least two and a half hours long.",
       "category": "Moods",
       "spec": {
         "name": "Epic Weekend Watches",
-        "description": "Acclaimed films over two and a half hours, for when you have the time.",
+        "description": "Acclaimed films at least two and a half hours long.",
         "mediaType": "movie",
         "sources": [
           {
@@ -2790,11 +2760,11 @@
     {
       "id": "short-under-90",
       "name": "Short on Time",
-      "description": "Well-reviewed films under 90 minutes.",
+      "description": "Well-reviewed films up to 90 minutes long.",
       "category": "Moods",
       "spec": {
         "name": "Short on Time",
-        "description": "Well-reviewed films under 90 minutes.",
+        "description": "Well-reviewed films up to 90 minutes long.",
         "mediaType": "movie",
         "sources": [
           {

@@ -406,6 +406,9 @@ func libraryQuery(r *http.Request, view frontend.View, library object) (frontend
 		defDir = activeTab.Direction
 	}
 
+	if !isPlugin && values.Get("collectionId") != "" && values.Get("direction") != "desc" {
+		defSort, defDir = "server", "asc"
+	}
 	sort, direction := values.Get("sort"), values.Get("direction")
 	if sort == "" {
 		sort = defSort
@@ -1067,11 +1070,12 @@ func (i *instance) collectionsWire(r *http.Request, v *frontend.Viewer, token st
 			images = []object{}
 		}
 		out = append(out, object{
-			"id":        colID,
-			"name":      col.Title,
-			"summary":   col.Summary,
-			"itemCount": col.ChildCount,
-			"artwork":   images,
+			"id":          colID,
+			"name":        col.Title,
+			"summary":     col.Summary,
+			"itemCount":   col.ChildCount,
+			"defaultSort": "server",
+			"artwork":     images,
 		})
 	}
 	return out, nil

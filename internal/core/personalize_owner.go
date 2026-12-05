@@ -94,8 +94,9 @@ type HomeRow struct {
 	Pinned bool `json:"pinned,omitempty"`
 	// Why is the plain-English "Why here"; Note a second line ("3 skipped:
 	// shown above").
-	Why  string `json:"why,omitempty"`
-	Note string `json:"note,omitempty"`
+	Why         string `json:"why,omitempty"`
+	Note        string `json:"note,omitempty"`
+	KeptRepeats int    `json:"keptRepeats,omitempty"`
 	// HiddenCode and HiddenReason explain a row that isn't on the page.
 	DuplicateOf  string `json:"duplicateOf,omitempty"`
 	EmptyReason  string `json:"emptyReason,omitempty"`

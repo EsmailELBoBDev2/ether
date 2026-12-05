@@ -448,3 +448,23 @@ func TestKeepWholeStillClaimsTitlesForLaterRows(t *testing.T) {
 		t.Fatalf("pinned generic row repeated a title from the keep-whole row: %+v", row)
 	}
 }
+
+func TestPinnedCollectionsKeepTheirMinimumAfterDeduplication(t *testing.T) {
+	cat := newFakeCatalog(testNow)
+	firstKind, secondKind := KindCollectionPrefix+"first", KindCollectionPrefix+"second"
+	keys := []core.RatingKey{movieKey(0, 1), movieKey(0, 2), movieKey(0, 3)}
+	makeCollection := func(kind string, keys []core.RatingKey) *candRow {
+		row := testRow(kind, kind, items(cat, keys...))
+		row.source, row.keepOrder, row.minItems = core.RowSourceOwner, true, collectionMinItems
+		return row
+	}
+	first, second := makeCollection(firstKind, keys), makeCollection(secondKind, append(slices.Clone(keys), movieKey(0, 4)))
+	page := rpage(core.PageHome, prow(firstKind, core.PlacementPinned, 1), prow(secondKind, core.PlacementPinned, 2))
+	rows := run(emptyModel(first, second), func(a *assembly) {
+		a.plan = compilePage(page, true, 1, nil)
+	})
+	row := rowByKind(rows, secondKind)
+	if row == nil || row.Hidden || len(row.Items) != collectionMinItems || row.KeptRepeats != 2 {
+		t.Fatalf("second collection: %+v", row)
+	}
+}

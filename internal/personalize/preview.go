@@ -92,6 +92,9 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 		rows = append(e.featuredBannerRows(pl, user.ID, hc), rows...)
 	}
 	for _, r := range rows {
+		if (r.Why == whyFitLeads || strings.HasSuffix(r.Why, whyFitAfter) || r.Why == "Fits what this viewer plays") && !hasHistory() {
+			r.Why = "Picked for this page"
+		}
 		observed := skipped[r.HubID]
 		if len(observed) == 0 && r.Hidden && r.Library == 0 {
 			observed = skippedByRow[r.RowID]
@@ -607,11 +610,37 @@ func (e *Engine) PageImpact(ctx context.Context, key core.PageKey, draft core.Ro
 		return string(b)
 	}
 	out := core.PageImpact{}
+	previousRows := make(map[string]bool, len(saved.Rows))
+	for _, row := range saved.Rows {
+		previousRows[row.ID] = true
+	}
+	var added []core.Row
+	for _, row := range draft.Rows {
+		if row.ID != "" && !previousRows[row.ID] && (row.Placement.Audience.Mode == "" || row.Placement.Audience.Mode == core.AudienceEveryone) {
+			added = append(added, row)
+		}
+	}
+	if len(added) > 0 {
+		out.SharedRowViewers = make(map[string][]core.ViewerChanges, len(added))
+	}
 	for i := range users {
 		id := users[i].ID
 		mine := variant(draft, id)
 		if mine != "" {
 			out.WithChanges++
+			if len(added) > 0 {
+				plan := compilePage(draft, true, id, nil)
+				for _, row := range added {
+					rule := plan.byRow[row.ID]
+					if rule == nil || rule.Gate != "" || rule.Status == "off" || (plan.onlyFixed() && rule.Mode != core.PlacementPinned && rule.Source != KindFeaturedBanner) {
+						continue
+					}
+					viewer := users[i]
+					out.SharedRowViewers[row.ID] = append(out.SharedRowViewers[row.ID], core.ViewerChanges{
+						ID: id, Name: firstNonEmptyString(viewer.Title, viewer.Username), Changes: len(draft.VariantFor(id).Rows),
+					})
+				}
+			}
 		}
 		if baseChanged || mine != variant(saved, id) {
 			out.Viewers++

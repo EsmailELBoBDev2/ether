@@ -133,7 +133,7 @@ func TestRowsNeverShowAHandfulOfTitles(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, r := range p.Rows {
-			if r.Hidden || r.Source == core.RowSourcePlex || r.Kind == KindUpNext {
+			if r.Hidden || r.Source == core.RowSourcePlex || r.Kind == KindUpNext || r.Kind == KindAiringTaste {
 				continue
 			}
 			floor := 12

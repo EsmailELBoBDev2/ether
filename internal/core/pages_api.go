@@ -223,6 +223,8 @@ type CollectionPagePreview struct {
 type PageImpact struct {
 	Viewers     int `json:"viewers"`
 	WithChanges int `json:"withChanges"`
+	// SharedRowViewers lists variant viewers eligible to inherit each newly added shared row.
+	SharedRowViewers map[string][]ViewerChanges `json:"sharedRowViewers,omitempty"`
 }
 
 // RowPreviewRequest is POST /pages/{key}/rows/preview: one draft row's

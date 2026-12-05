@@ -462,6 +462,8 @@ type Collection struct {
 	// UpdatedAt changes when the collection's members or artwork change, so
 	// Plex clients refetch artwork (additive).
 	UpdatedAt time.Time `json:"updatedAt,omitempty"`
+	// MemberLimit is the authored cap, applied after selecting eligible members.
+	MemberLimit int `json:"-"`
 	// MembershipRevision identifies ordered source membership, including changes
 	// within one timestamp tick. Internal only; wire protocols choose their token.
 	MembershipRevision string    `json:"-"`

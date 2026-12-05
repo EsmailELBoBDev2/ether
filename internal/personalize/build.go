@@ -1032,8 +1032,9 @@ func (e *Engine) fetchOwnerRows(key string, user *core.User, hc core.HubContext,
 	e.mu.Unlock()
 }
 
+const collectionMinItems = 3
+
 func (e *Engine) ownerCandidate(cr core.CollectionRow, section core.MediaType, user *core.User) *candRow {
-	const collectionMinItems = 3
 	if len(cr.Hub.Items) == 0 {
 		return nil
 	}

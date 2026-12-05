@@ -184,7 +184,7 @@ func (s *Service) CollectionViewerCount(ctx context.Context, viewer *core.User, 
 		return 0, err
 	}
 	c := core.Collection{Key: key, Title: spec.Name, Type: core.MediaType(spec.MediaType),
-		Kind: "smart", ChildCount: spec.ItemCount, OwnerUserID: spec.OwnerUserID, Upcoming: spec.ReleaseMode == "upcoming"}
+		Kind: "smart", ChildCount: spec.ItemCount, MemberLimit: spec.Limit, OwnerUserID: spec.OwnerUserID, Upcoming: spec.ReleaseMode == "upcoming"}
 	var stored *core.Library
 	if s.d.PluginLibraries != nil {
 		stored = &lib
@@ -199,7 +199,7 @@ func (s *Service) CollectionViewerCount(ctx context.Context, viewer *core.User, 
 	if id := ownedCountID(c); counter != nil && id != 0 {
 		counts, err := counter([]core.Collection{c})
 		if count := counts[id]; err != nil || count > 0 || stored != nil && filterHasLibraryScope(s.libraryBrowseFilter(ctx, v, *stored, core.Filter{})) {
-			return count, err
+			return cappedCollectionCount(c, count), err
 		}
 	}
 	// The cheaper listing probe can use a source-reported total after
@@ -651,7 +651,7 @@ func (s *Service) visibleOwnedBatch(ctx context.Context, v *core.User, typ core.
 		}
 		if n := counts[ownedCountID(c)]; n > 0 {
 			seenColKey[c.Key] = true
-			c.ChildCount = n
+			c.ChildCount = cappedCollectionCount(c, n)
 			candidates = append(candidates, candidate{col: c, counted: true})
 			continue
 		}
@@ -718,6 +718,16 @@ func (s *Service) visibleOwnedBatch(ctx context.Context, v *core.User, typ core.
 		}
 	}
 	return ownedVisible, nil
+}
+
+func cappedCollectionCount(c core.Collection, count int) int {
+	if c.MemberLimit > 0 {
+		count = min(count, c.MemberLimit)
+	}
+	if c.RankedTop10 {
+		count = min(count, 10)
+	}
+	return count
 }
 
 func ownedCountID(c core.Collection) int64 {
@@ -1536,15 +1546,12 @@ func (s *Service) OpenCollectionCard(ctx context.Context, viewer *core.Viewer, k
 	return page, err
 }
 
-func (s *Service) libraryCollectionItems(ctx context.Context, v *core.User, device core.Device, library *Library, stored *core.Library, q frontend.ItemQuery) (core.Page, error) {
-	detail, err := s.Item(ctx, frontend.ItemRequest{Viewer: v, Device: device, Key: q.CollectionKey})
-	if err != nil || detail.Collection == nil {
-		if err != nil {
-			return core.Page{}, err
-		}
-		return core.Page{}, core.ErrNotFound
+func (s *Service) libraryCollectionItems(ctx context.Context, v *core.User, library *Library, stored *core.Library, q frontend.ItemQuery) (core.Page, error) {
+	collection, err := s.visibleCollection(ctx, v, q.CollectionKey)
+	if err != nil {
+		return core.Page{}, err
 	}
-	items, err := s.collectionItems(ctx, v, q.CollectionKey)
+	items, err := s.collectionItemsFor(ctx, v, collection.Key, collection.Upcoming)
 	if err != nil {
 		return core.Page{}, err
 	}

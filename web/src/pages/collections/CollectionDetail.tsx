@@ -1,4 +1,4 @@
-import { collectionStatus } from "./collectionStatus";
+import { collectionStatus, previewCount, previewScores } from "./collectionStatus";
 import {
   Alert,
   AlertDescription,
@@ -72,7 +72,6 @@ export function CollectionDetail({
   );
   const items = preview.data?.items ?? [];
   const usage = useCollectionUsage(template ? undefined : spec.id);
-  const total = preview.data?.total;
   const refresh = REFRESH_OPTIONS.find((r) => r.value === spec.refresh)?.label ?? spec.refresh;
   const sort = SORT_PHRASE[spec.sort] ?? spec.sort;
   // Source order, shuffle and personal fit have no direction to show.
@@ -352,7 +351,7 @@ export function CollectionDetail({
                 {template ? t("A taste of this template") : t("In this collection")}
               </h3>
               <span aria-live="polite" className="text-xs tabular-nums text-fg-muted">
-                {spec.updates || total === undefined ? "" : collectionStatus(spec, total)}
+                {preview.data ? previewCount(preview.data) : ""}
               </span>
               {preview.loading ? <Spinner size={12} label={t("Loading title preview")} /> : null}
             </div>
@@ -377,15 +376,9 @@ export function CollectionDetail({
             <PosterSkeletons count={12} />
           ) : items.length ? (
             <>
-              <PosterGrid items={items} />
+              <PosterGrid items={items} caption={previewScores} />
               <p className="mt-4 text-[11px] text-fg-subtle">
-                {items.length < (total ?? 0)
-                  ? tn(
-                      items.length,
-                      "Showing the first {count} matching title. Preview of current catalogue matches.",
-                      "Showing the first {count} matching titles. Preview of current catalogue matches.",
-                    )
-                  : t("Preview of current catalogue matches.")}
+                {t("Preview of current catalogue matches.")}
               </p>
             </>
           ) : (

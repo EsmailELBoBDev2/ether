@@ -370,7 +370,9 @@ function CollectionsLayout() {
       const savedId = (location.state as { savedCollection?: string } | null)?.savedCollection;
       const params = new URLSearchParams(browseSearch.current);
       if (savedId) params.set("collection", savedId);
-      navigate(templates ? "/collections/templates" : `/collections?${params}`);
+      navigate(templates ? "/collections/templates" : `/collections?${params}`, {
+        state: templates ? location.state?.templateStart : undefined,
+      });
     },
   });
   return (
@@ -545,7 +547,20 @@ function Shell() {
         groups={hideSetupNav ? [] : buildNavigation(navDescriptors)}
         pathname={location.pathname}
         navigationMode="sidebar"
-        linkRender={linkRender}
+        linkRender={(props) => {
+          if (props.href !== "/collections") return linkRender(props);
+          const context = new URLSearchParams();
+          if (location.pathname === "/recommendations") {
+            const query = new URLSearchParams(location.search);
+            for (const key of ["page", "editing"]) {
+              const value = query.get(key);
+              if (value) context.set(key, value);
+            }
+          }
+          const library = /^\/libraries\/(\d+)/.exec(location.pathname)?.[1];
+          if (library) context.set("fromLibrary", library);
+          return linkRender(context.size ? { ...props, href: `/collections?${context}` } : props);
+        }}
         brand={
           <Link
             to="/"

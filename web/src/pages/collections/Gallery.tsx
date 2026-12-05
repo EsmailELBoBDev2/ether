@@ -256,10 +256,19 @@ export default function CollectionsGallery({
         .querySelector(`[aria-label="${previewLabel.replace(/"/g, '\\"')}"]`)
         ?.scrollIntoView({ block: "start", behavior: "smooth" });
   };
+  const collectionContext: Record<string, string> = {};
+  const fromLibrary = params.get("fromLibrary");
+  if (fromLibrary) collectionContext.fromLibrary = fromLibrary;
+  const returnParams = new URLSearchParams();
+  for (const key of ["page", "editing"]) {
+    const value = params.get(key);
+    if (value) returnParams.set(key, value);
+  }
+  if (returnParams.size) collectionContext.returnTo = `/recommendations?${returnParams}`;
   const edit = (c: CollectionSpec, section?: "artwork") =>
     navigate(`/collections/${encodeURIComponent(c.id!)}${section ? `?section=${section}` : ""}`);
   const duplicate = (c: CollectionSpec) =>
-    navigate(newCollectionHref(), {
+    navigate(newCollectionHref(collectionContext), {
       state: {
         spec: {
           ...c,
@@ -361,7 +370,7 @@ export default function CollectionsGallery({
             {!selectMode && (
               <>
                 <Button variant="outline" size="sm" asChild>
-                  <Link to="/collections/templates">
+                  <Link to="/collections/templates" state={collectionContext}>
                     <LayoutTemplate size={14} /> {t("Templates")}
                   </Link>
                 </Button>
@@ -371,7 +380,7 @@ export default function CollectionsGallery({
                 <Button variant="outline" size="sm" onClick={() => setDescribe(true)}>
                   <Sparkles size={14} /> {t("Describe it")}
                 </Button>
-                <Button size="sm" onClick={() => navigate(newCollectionHref())}>
+                <Button size="sm" onClick={() => navigate(newCollectionHref(collectionContext))}>
                   <Plus size={14} /> {t("New collection")}
                 </Button>
               </>
@@ -739,7 +748,7 @@ export default function CollectionsGallery({
               className="px-6 py-20"
               action={
                 <Button variant="outline" asChild>
-                  <Link to="/collections/templates">
+                  <Link to="/collections/templates" state={collectionContext}>
                     <LayoutTemplate size={14} /> {t("Browse templates")}
                   </Link>
                 </Button>
@@ -751,7 +760,7 @@ export default function CollectionsGallery({
       <DescribeDialog
         open={describe}
         onClose={() => setDescribe(false)}
-        onApply={(spec) => navigate(newCollectionHref(), { state: { spec } })}
+        onApply={(spec) => navigate(newCollectionHref(collectionContext), { state: { spec } })}
         onSaved={(saved) =>
           navigate(`/collections/${encodeURIComponent(saved.id!)}`, {
             state: { savedCollection: saved.id },

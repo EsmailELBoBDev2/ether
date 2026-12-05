@@ -54,7 +54,7 @@ function FieldMenu({ onPick }: { onPick: (field: RuleField) => void }) {
           variant="ghost"
           size="sm"
           role="menuitem"
-          className="justify-start text-start"
+          className="h-auto min-h-8 min-w-0 justify-start py-1.5 text-start whitespace-normal [overflow-wrap:anywhere]"
           onClick={() => onPick(field.field)}
         >
           {field.label}
@@ -236,87 +236,18 @@ export function BuildPanel({
 
   return (
     <div className="space-y-7">
-      <section className="space-y-4">
-        <Field
-          label={t("Description")}
-          hint={t("Shown under the collection title.")}
-          htmlFor="collection-description"
-        >
-          <Textarea
-            id="collection-description"
-            rows={2}
-            value={spec.description ?? ""}
-            placeholder={t("What makes this collection special?")}
-            onChange={(e) => update({ description: e.currentTarget.value }, "description")}
-          />
-        </Field>
-        <Field
-          label={t("Folder")}
-          hint={t("Optional folder for grouping related collections together.")}
-          htmlFor="collection-folder"
-        >
-          <Input
-            id="collection-folder"
-            maxLength={80}
-            value={spec.folder ?? ""}
-            placeholder={t("e.g. AIOMetadata, Seasonal…")}
-            onChange={(e) => update({ folder: e.currentTarget.value }, "folder")}
-          />
-        </Field>
-        <Field label={t("Contains")}>
-          <Segmented
-            ariaLabel={t("Media type")}
-            value={spec.mediaType}
-            onChange={(m) => update({ mediaType: m })}
-            options={[
-              { value: "movie", label: t("Movies") },
-              { value: "show", label: t("TV shows") },
-              { value: "mixed", label: t("Both") },
-            ]}
-          />
-        </Field>
-        <Field
-          label={t("Release dates")}
-          hint={t(
-            "Upcoming shows are new series by first air date; future episodes of existing shows are not included. Dates can change.",
-          )}
-        >
-          <Segmented
-            ariaLabel={t("Release dates")}
-            value={spec.releaseMode ?? "released"}
-            onChange={(releaseMode) =>
-              update({
-                releaseMode,
-                lookaheadDays: spec.lookaheadDays || 90,
-                ...(releaseMode !== "released"
-                  ? { sources: [{ kind: "catalog" }], localOnly: false }
-                  : {}),
-              })
-            }
-            options={[
-              { value: "released", label: t("Released") },
-              { value: "upcoming", label: t("Upcoming") },
-              { value: "mixed", label: t("Both") },
-            ]}
-          />
-        </Field>
-        {spec.releaseMode && spec.releaseMode !== "released" && (
-          <Field
-            label={t("Look ahead (days)")}
-            htmlFor="lookahead-days"
-            hint={t("1–366 days. Playback starts on the scheduled release date.")}
-          >
-            <NumberInput
-              id="lookahead-days"
-              value={spec.lookaheadDays ?? 90}
-              min={1}
-              max={366}
-              onChange={(lookaheadDays) => update({ lookaheadDays }, "lookaheadDays")}
-            />
-          </Field>
-        )}
-      </section>
-
+      <Field label={t("Contains")}>
+        <Segmented
+          ariaLabel={t("Media type")}
+          value={spec.mediaType}
+          onChange={(m) => update({ mediaType: m })}
+          options={[
+            { value: "movie", label: t("Movies") },
+            { value: "show", label: t("TV shows") },
+            { value: "mixed", label: t("Both") },
+          ]}
+        />
+      </Field>
       <section id="sources-section" className="scroll-mt-28" aria-labelledby="sources-h">
         <SectionHeading
           id="sources-h"
@@ -639,6 +570,76 @@ export function BuildPanel({
           </div>
         </Field>
       </section>
+      <details className="rounded-lg border border-border p-3">
+        <summary className="cursor-pointer text-sm font-medium">{t("More options")}</summary>
+        <div className="mt-4 space-y-4">
+          <Field
+            label={t("Description")}
+            hint={t("Shown under the collection title.")}
+            htmlFor="collection-description"
+          >
+            <Textarea
+              id="collection-description"
+              rows={2}
+              value={spec.description ?? ""}
+              placeholder={t("What makes this collection special?")}
+              onChange={(e) => update({ description: e.currentTarget.value }, "description")}
+            />
+          </Field>
+          <Field
+            label={t("Collection folder")}
+            hint={t("Group related collections under a folder name, such as Holiday favorites.")}
+            htmlFor="collection-folder"
+          >
+            <Input
+              id="collection-folder"
+              maxLength={80}
+              value={spec.folder ?? ""}
+              onChange={(e) => update({ folder: e.currentTarget.value }, "folder")}
+            />
+          </Field>
+          <Field
+            label={t("Release dates")}
+            hint={t(
+              "Upcoming shows are new series by first air date; future episodes of existing shows are not included. Dates can change.",
+            )}
+          >
+            <Segmented
+              ariaLabel={t("Release dates")}
+              value={spec.releaseMode ?? "released"}
+              onChange={(releaseMode) =>
+                update({
+                  releaseMode,
+                  lookaheadDays: spec.lookaheadDays || 90,
+                  ...(releaseMode !== "released"
+                    ? { sources: [{ kind: "catalog" }], localOnly: false }
+                    : {}),
+                })
+              }
+              options={[
+                { value: "released", label: t("Released") },
+                { value: "upcoming", label: t("Upcoming") },
+                { value: "mixed", label: t("Both") },
+              ]}
+            />
+          </Field>
+          {spec.releaseMode && spec.releaseMode !== "released" && (
+            <Field
+              label={t("Look ahead (days)")}
+              htmlFor="lookahead-days"
+              hint={t("1–366 days. Playback starts on the scheduled release date.")}
+            >
+              <NumberInput
+                id="lookahead-days"
+                value={spec.lookaheadDays ?? 90}
+                min={1}
+                max={366}
+                onChange={(lookaheadDays) => update({ lookaheadDays }, "lookaheadDays")}
+              />
+            </Field>
+          )}
+        </div>
+      </details>
     </div>
   );
 }

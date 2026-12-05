@@ -152,7 +152,7 @@ func liveChannelEntries(channels []livetv.Channel, programmes []livetv.Programme
 		ps := byChannel[c.ID]
 		sort.SliceStable(ps, func(i, j int) bool { return ps[i].Start.Before(ps[j].Start) })
 		for _, p := range ps {
-			item := &frontend.RowProgramme{ID: p.ID, Title: p.Item.Title, Start: p.Start, End: p.End, Item: p.Item.Key}
+			item := &frontend.RowProgramme{ID: p.ID, Title: p.Item.Title, Rating: p.Item.Rating, Start: p.Start, End: p.End, Item: p.Item.Key}
 			if !p.Start.After(now) && p.End.After(now) && channel.Current == nil {
 				if art != nil {
 					item.Images = art.ProgrammeImages(viewer, p)

@@ -2976,6 +2976,13 @@ function PageEditor({
             </span>
           ) : null}
         </p>
+        {preview?.personalPicksPendingFor ? (
+          <p className="mt-2 text-sm text-fg-muted" role="status">
+            {t("Personal picks are still being prepared for {viewer}", {
+              viewer: preview.personalPicksPendingFor,
+            })}
+          </p>
+        ) : null}
       </header>
       {launcher ? (
         <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface p-2.5">

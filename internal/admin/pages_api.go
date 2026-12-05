@@ -368,11 +368,15 @@ func (h *Handler) handlePagePreview(w http.ResponseWriter, r *http.Request) {
 		writePageError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	response := map[string]any{
 		"summary": out.Summary, "rows": previewRows(out.Rows),
 		"access": out.Access, "generatedAt": out.GeneratedAt.UTC(),
 		"context": map[string]any{"device": out.Context.Device, "daypart": out.Context.Daypart, "weekend": out.Context.Weekend},
-	})
+	}
+	if out.PersonalPicksPendingFor != "" {
+		response["personalPicksPendingFor"] = out.PersonalPicksPendingFor
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (h *Handler) handlePageRowPreview(w http.ResponseWriter, r *http.Request) {

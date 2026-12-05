@@ -577,6 +577,11 @@ func (s *Service) allowedOnNow(ctx context.Context, u *core.User, c Channel, p *
 		}
 		return s.allowedWithLookup(ctx, u, c, p, lookup, false)
 	}
+	if cached, ok := s.o.Catalog.(interface {
+		CachedGet(context.Context, core.RatingKey) (*core.Title, error)
+	}); ok {
+		return s.allowedWithLookup(ctx, u, c, p, cached.CachedGet, false)
+	}
 	return s.allowedWithCatalog(ctx, u, c, p)
 }
 

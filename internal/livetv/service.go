@@ -2417,7 +2417,7 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 	if ids != nil && core.LiveApp(ctx) == "vela" {
 		ctx = context.WithValue(ctx, homeOwnerGroupsKey{}, true)
 	}
-	ctx, _, err := s.withPolicy(ctx, u)
+	ctx, policy, err := s.withPolicy(ctx, u)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2483,7 +2483,7 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 				}
 			}
 			var current *Programme
-			if len(ps) > 0 {
+			if len(ps) > 0 && !ps[0].Start.After(now) {
 				current = &ps[0]
 			}
 			if !s.allowedOnNow(ctx, u, c, current) {
@@ -2493,7 +2493,19 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 			c.redactArchiveSource()
 			c.StreamSources = nil
 			channels = append(channels, s.personalChannel(ctx, c, u))
-			programmes = append(programmes, ps...)
+			for n := range ps {
+				p := &ps[n]
+				if p != current && !s.allowedOnNow(ctx, u, c, p) {
+					continue
+				}
+				card := *p
+				if card.Item.Rating == "" && (u.MaxContentRating != "" || policy.MaxRating != "") {
+					// A channel or group default is a rating the owner
+					// assigned. Show the same rating used for admission.
+					card.Item.Rating = s.channelContentRating(ctx, c, p)
+				}
+				programmes = append(programmes, card)
+			}
 			if limit > 0 && len(channels) >= limit {
 				return channels, programmes, nil
 			}

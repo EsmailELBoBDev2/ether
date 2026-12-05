@@ -305,6 +305,7 @@ type RowLiveChannel struct {
 // RowProgramme describes one guide entry without an upstream stream URL.
 type RowProgramme struct {
 	ID, Title, EpisodeTitle string
+	Rating                  string
 	Start, End              time.Time
 	Season, Episode         int
 	Item                    core.RatingKey

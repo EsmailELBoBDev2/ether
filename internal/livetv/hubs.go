@@ -21,20 +21,21 @@ func (s *Service) HomeHub(ctx context.Context, u *core.User, limit int) (core.Hu
 // HomeHubAt previews programme cards for the chosen moment.
 func (s *Service) HomeHubAt(ctx context.Context, u *core.User, at time.Time, limit int) (core.Hub, error) {
 	hub := core.Hub{ID: "live", Title: "On Now", Context: "hub.livetv.onnow", Style: "shelf", Promoted: true, Items: []core.Title{}}
-	cs, err := s.AllowedChannels(ctx, u)
-	if err != nil {
-		return hub, err
+	if !s.enabled(ctx) {
+		return hub, nil
 	}
-	ps, err := s.Guide(ctx, u, at, at.Add(time.Second))
+	if limit <= 0 {
+		limit = 24
+	}
+	cs, ps, err := s.OnNowN(ctx, u, at, at.Add(time.Second), limit+1)
 	if err != nil {
 		return hub, err
 	}
 	byChannel := map[string]Programme{}
 	for _, p := range ps {
-		byChannel[p.ChannelID] = p
-	}
-	if limit <= 0 {
-		limit = 24
+		if !p.Start.After(at) && p.End.After(at) {
+			byChannel[p.ChannelID] = p
+		}
 	}
 	for _, c := range cs {
 		t := core.Title{Key: PreviewChannelKey(c.ID), Type: "clip", Title: c.Name, Summary: "Live channel: " + c.Name, ContentRating: c.Rating}
@@ -46,6 +47,8 @@ func (s *Service) HomeHubAt(ctx context.Context, u *core.User, at time.Time, lim
 			t.Runtime = p.End.Sub(p.Start)
 			t.Type = "live"
 			t.PosterPath = PreviewProgrammeArtPath(u, c.ID, p.ID)
+		} else if t.ContentRating == "" && u.MaxContentRating != "" {
+			t.ContentRating = s.channelContentRating(ctx, c, nil)
 		}
 		hub.Items = append(hub.Items, t)
 		if len(hub.Items) >= limit {

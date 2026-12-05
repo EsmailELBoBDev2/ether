@@ -2,14 +2,22 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
+	"github.com/braedonsaunders/ether/internal/frontends/vela"
+	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/plextv"
 )
 
@@ -195,4 +203,113 @@ func (rows parityRowCandidates) Rows(_ context.Context, req frontend.RowRequest)
 		return cloneHomeRows(rows.home), nil
 	}
 	return cloneHomeRows(rows.library), nil
+}
+
+func TestVelaFirstLibraryVisitMatchesPreviewAcrossModelPublication(t *testing.T) {
+	ctx := t.Context()
+	at := time.Date(2026, time.December, 5, 20, 0, 10, 0, time.Local)
+	a := setupTestAppConfigured(t, true, Options{fixtureNow: func() time.Time { return at }}, func(cfg *config.Config) {
+		cfg.Catalog.TMDBDisabled = true
+	})
+	if err := a.users.SetOwner(ctx, plextv.Account{ID: 42, Username: "owner"}, "test-owner"); err != nil {
+		t.Fatal(err)
+	}
+	viewer, err := a.users.Owner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.catalog.FreezeCacheMinute()
+	seed := func(start int64, votes int) {
+		t.Helper()
+		for n := start; n < start+24; n++ {
+			runtime := 90 * time.Minute
+			if (n-start)%2 == 1 {
+				runtime = 120 * time.Minute
+			}
+			title := core.Title{Key: core.MovieKey(n), Type: core.TypeMovie, IDs: core.IDs{TMDB: n},
+				Title: fmt.Sprintf("Test movie %d", n), Year: 2000, Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC),
+				Runtime: runtime, Genres: []string{"Comedy"}, Rating: 9.5, VoteCount: votes, Popularity: float64(votes), PosterPath: "/poster.jpg"}
+			if err := a.catalog.UpsertTitle(ctx, title, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	seed(1, 5000)
+	if err := a.personalize.Rebuild(ctx, viewer); err != nil {
+		t.Fatal(err)
+	}
+	key := core.LibraryPage(core.LibraryMovies, "recommended")
+	if _, err := a.personalize.SavePage(ctx, core.RowPage{Key: key, Length: core.PageLength{Rows: 2}, Rows: []core.Row{
+		{ID: "raaaaaaaa", Name: "Top rated movies", Source: core.RowSource{Kind: "top-rated"}, Look: core.RowLook{KeepWhole: true}, Placement: core.RowPlacement{Mode: core.PlacementAuto}},
+		{ID: "rbbbbbbbb", Name: "Quick movies", Source: core.RowSource{Kind: "short-on-time"}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 1}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := a.personalize.PreviewPage(ctx, viewer, key, core.PagePreviewRequest{Device: core.DeviceWeb, At: at, Count: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := slices.DeleteFunc(preview.Rows, func(row core.HomeRow) bool { return row.Hidden || row.Ghost || row.PageFull })
+	if len(shown) != 2 || len(shown[0].Items) == 0 || len(shown[1].Items) == 0 || preview.PersonalPicksPendingFor != "" {
+		for _, row := range preview.Rows {
+			t.Logf("%s (%s): %d items, %s", row.Title, row.RowID, len(row.Items), row.HiddenReason)
+		}
+		t.Fatalf("warm preview: %d populated rows, pending for %q", len(shown), preview.PersonalPicksPendingFor)
+	}
+	previewRevision := a.personalize.VelaListingRevision(viewer.ID, at)
+	seed(101, 50000)
+	if err := a.personalize.Rebuild(ctx, viewer); err != nil {
+		t.Fatal(err)
+	}
+
+	grants, err := identity.NewGrants(a.db, a.users, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device := core.Device{ID: "fresh-vela-web", Product: "Vela", Platform: "Web"}
+	credential, err := grants.Issue(ctx, viewer.ID, nil, "vela", device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := (vela.Frontend{DB: a.db, ReplayKey: make([]byte, 32)}).Mount(ctx, frontend.Host{
+		Experience: a.frontends.velaExperience, Identity: surfaceIdentity{surface: "vela", grants: grants}, Sessions: frontendtest.Sessions{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Close(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/vela/v0/libraries/1/rows", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+credential)
+	req.Header.Set("X-Vela-Device-Id", device.ID)
+	req.Header.Set("X-Vela-Platform", device.Platform)
+	rec := httptest.NewRecorder()
+	inst.Handler().ServeHTTP(rec, req)
+	var body struct {
+		Items []struct {
+			Key, Name string
+			Items     []struct{ Title struct{ Name string } }
+		}
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+		t.Fatalf("first Vela visit: %d %s", rec.Code, rec.Body)
+	}
+	if len(body.Items) != len(shown) {
+		t.Fatalf("first visit returned %d rows, preview showed %d", len(body.Items), len(shown))
+	}
+	for n, got := range body.Items {
+		want := shown[n]
+		var titles, wantTitles []string
+		for _, item := range got.Items[:min(len(got.Items), len(want.Items))] {
+			titles = append(titles, item.Title.Name)
+		}
+		for _, item := range want.Items {
+			wantTitles = append(wantTitles, item.Title)
+		}
+		if got.Key != want.RowID || got.Name != want.Title || !slices.Equal(titles, wantTitles) {
+			t.Errorf("row %d: first visit %s %q %v, preview %s %q %v", n, got.Key, got.Name, titles, want.RowID, want.Title, wantTitles)
+		}
+	}
+	if got := a.personalize.VelaListingRevision(viewer.ID, at); got != previewRevision {
+		t.Errorf("first visit model revision = %s, preview = %s", got, previewRevision)
+	}
 }

@@ -35,8 +35,11 @@ func (a *App) newRowViews(protocol core.Protocol, rows *experience.RowsService, 
 	}
 	if protocol == "vela" {
 		d.HomeRowsRevision = a.velaHomeRowsRevision
-		d.ListingRevision = func(viewer int64) string {
-			return a.personalize.VelaListingRevision(viewer, time.Now())
+		d.ListingRevision = a.personalize.PrepareVelaListing
+		if now := a.fixtureClock(); now != nil {
+			d.Situation = func(req frontend.RowRequest) core.HomeSituation {
+				return situationAt(req, now())
+			}
 		}
 	}
 	return experience.NewRuntimeRowViews(d)

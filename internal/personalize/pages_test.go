@@ -749,10 +749,11 @@ func TestVelaColdPageKeepsFallbackForCurrentMinute(t *testing.T) {
 	e := &Engine{
 		opts:  Options{Now: func() time.Time { return now }, ModelTTL: time.Hour},
 		users: map[int64]core.User{}, models: map[int64]*userModel{genericID: generic},
-		flights: map[int64]*flight{viewer.ID: {}},
+		flights: map[int64]*flight{viewer.ID: {fresh: true}},
 	}
 	first := e.velaModelFor(viewer, at, "")
 	e.models[viewer.ID] = personal
+	delete(e.flights, viewer.ID)
 	if preview := e.velaModelFor(viewer, at.Add(time.Second), ""); first != generic || preview != first {
 		t.Fatal("the first Vela visit and preview selected different models")
 	}

@@ -403,6 +403,7 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 	batch := hubTitlePage{slots: &slotMediaPage{}}
 	if len(all) > 0 {
 		ctx = s.withSeriesRows(ctx, pr.User, all)
+		s.preloadUltraBlur(ctx, all)
 		batch.state = s.stateFor(ctx, pr, all)
 		if pr.User != nil {
 			if pre, ok := s.playback().(resumePagePreloader); ok {
@@ -440,6 +441,11 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 		}
 	}
 	ctx = context.WithValue(ctx, hubTitlePageKey{}, batch)
+	if len(all) > 0 {
+		// Shelf pages share track memory and show-language lookups. Preload
+		// the rendered cards together, including any that request streams.
+		ctx = s.preloadPageStreams(ctx, pr, all, renderOpts{media: true, detailEpisodes: true})
+	}
 	out := make([]model.Hub, 0, len(pages))
 	for _, page := range pages {
 		out = append(out, page.paint(ctx))

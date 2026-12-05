@@ -1033,7 +1033,7 @@ function PageEditor({
         auto: Math.max(0, response.summary.auto - (counted.length - pinned)),
       },
     };
-  }, [response, previewRating]);
+  }, [response, previewRating, locale]);
   const previewError = previewFailure?.sig === previewSig ? previewFailure?.error : null;
   const previewContext = useMemo(
     () => ({

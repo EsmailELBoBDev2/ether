@@ -102,7 +102,7 @@ import {
 } from "../../lib/pages";
 import { collectionIdsFromAddParam } from "../../lib/recommendations";
 import { RowDrawer, type DrawerState } from "./RowDrawer";
-import { KindChip, PlacementChip, RowBody, VelaOnlyChip } from "./RowVisuals";
+import { KindChip, PlacementChip, previewCountReason, RowBody, VelaOnlyChip } from "./RowVisuals";
 import { TuningPanel } from "./TuningPanel";
 
 const DEVICES: Device[] = ["tv", "mobile", "desktop", "web"];
@@ -1844,7 +1844,8 @@ export default function Recommendations() {
           .findIndex((row) => row.id === d.row.duplicateOf) ?? -1)
       : -1;
     const emptyHint =
-      d.row.emptyReason === "no-history" && previewAs == null
+      previewCountReason(d.row) ??
+      (d.row.emptyReason === "no-history" && previewAs == null
         ? t("Typical viewer has no watch history. Pick a real viewer in Preview to see theirs.")
         : d.row.emptyReason === "duplicate"
           ? duplicate >= 0
@@ -1855,7 +1856,7 @@ export default function Recommendations() {
             : t(
                 "The titles in this row already show elsewhere on the page. Ether shows each title only once.",
               )
-          : undefined;
+          : undefined);
     return (
       <PageRowView
         key={d.row.hubId}

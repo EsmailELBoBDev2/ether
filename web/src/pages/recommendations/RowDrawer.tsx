@@ -53,6 +53,7 @@ import {
   type PageLibrary,
   type PageRow,
   type PageSource,
+  type PreviewRequest,
   type PreviewRow,
   type RowCard,
   type RowLook,
@@ -64,7 +65,7 @@ import {
   type Schedule,
   type SchedulePreset,
 } from "../../lib/pages";
-import { KindChip, RowGrid, VelaOnlyChip } from "./RowVisuals";
+import { KindChip, previewCountReason, RowGrid, VelaOnlyChip } from "./RowVisuals";
 
 export type DrawerState =
   | {
@@ -2051,8 +2052,10 @@ function ContentTab({
               </span>
             </h4>
           ) : null}
-          {r.hiddenReason ? (
-            <p className="break-words text-sm text-fg-muted">{r.hiddenReason}</p>
+          {(previewCountReason(r) ?? r.hiddenReason) ? (
+            <p className="break-words text-sm text-fg-muted">
+              {previewCountReason(r) ?? r.hiddenReason}
+            </p>
           ) : null}
           {!r.ghost ? (
             <RowGrid

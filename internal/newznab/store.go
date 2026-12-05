@@ -70,12 +70,12 @@ type Remaining struct {
 	HitsLimit           int    `json:"hitsLimit"`
 	HitsRemaining       int    `json:"hitsRemaining"`
 	UnlimitedDailyLimit bool   `json:"unlimitedDailyLimit,omitempty"`
-	GrabsUsed         int    `json:"grabsUsed"`
-	GrabsLimit        int    `json:"grabsLimit"`
-	GrabsRemaining    int    `json:"grabsRemaining"`
-	RetryAt           int64  `json:"retryAt,omitempty"`     // service-reported throttling; automatic retry (Unix seconds)
-	PausedUntil       int64  `json:"pausedUntil,omitempty"` // circuit-breaker pause after repeated failures (Unix seconds)
-	MissingDefinition bool   `json:"missingDefinition,omitempty"`
+	GrabsUsed           int    `json:"grabsUsed"`
+	GrabsLimit          int    `json:"grabsLimit"`
+	GrabsRemaining      int    `json:"grabsRemaining"`
+	RetryAt             int64  `json:"retryAt,omitempty"`     // service-reported throttling; automatic retry (Unix seconds)
+	PausedUntil         int64  `json:"pausedUntil,omitempty"` // circuit-breaker pause after repeated failures (Unix seconds)
+	MissingDefinition   bool   `json:"missingDefinition,omitempty"`
 	// Enabled and Torrent let the dashboard warn when nothing can be
 	// searched, or when debrid has no torrent indexer to search.
 	Enabled bool `json:"enabled"`

@@ -147,16 +147,16 @@ type IndexerUsage struct {
 	DailyLimit          int          `json:"dailyLimit"`
 	UnlimitedDailyLimit bool         `json:"unlimitedDailyLimit,omitempty"`
 	TotalCap            int          `json:"totalCap"`
-	ResetAt           int64        `json:"resetAt"`
-	Last24Hours       RequestUsage `json:"last24Hours"`
-	DailyGrabs        int          `json:"dailyGrabs"`
-	RetryAt           int64        `json:"retryAt,omitempty"`
-	PausedUntil       int64        `json:"pausedUntil,omitempty"`
-	MissingDefinition bool         `json:"missingDefinition,omitempty"`
-	Today             UsageWindow  `json:"today"`
-	Week              UsageWindow  `json:"week"`
-	Month             UsageWindow  `json:"month"`
-	Days              []UsageDay   `json:"days"`
+	ResetAt             int64        `json:"resetAt"`
+	Last24Hours         RequestUsage `json:"last24Hours"`
+	DailyGrabs          int          `json:"dailyGrabs"`
+	RetryAt             int64        `json:"retryAt,omitempty"`
+	PausedUntil         int64        `json:"pausedUntil,omitempty"`
+	MissingDefinition   bool         `json:"missingDefinition,omitempty"`
+	Today               UsageWindow  `json:"today"`
+	Week                UsageWindow  `json:"week"`
+	Month               UsageWindow  `json:"month"`
+	Days                []UsageDay   `json:"days"`
 }
 
 // UsageReport is every configured indexer's usage. Days are UTC.

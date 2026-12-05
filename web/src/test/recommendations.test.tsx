@@ -165,6 +165,25 @@ describe("Recommendations designer", () => {
     );
   });
 
+  it("keeps the TV progress pins when a new collection is set to Ether places it", async () => {
+    const key = "library:2/recommended";
+    renderApp(`/recommendations?page=${encodeURIComponent(key)}`);
+    await screen.findByRole("region", { name: /^#1:/ }, WAIT);
+    fireEvent.click(screen.getByRole("button", { name: "Add a row" }));
+    const picker = within(await screen.findByRole("dialog", {}, WAIT));
+    fireEvent.click(await picker.findByRole("button", { name: "Edge of Your Seat" }, WAIT));
+    fireEvent.click(picker.getByRole("radio", { name: "Ether places it" }));
+    fireEvent.click(picker.getByRole("button", { name: /^Add to TV Shows/ }));
+    const draft = await waitFor(() => {
+      const page = peekDraft(key);
+      expect(page).not.toBeNull();
+      return page!;
+    }, WAIT);
+    expect(draft.rows.find((row) => row.source.kind === "collection")?.placement.mode).toBe("auto");
+    expect(draft.rows.find((row) => row.source.kind === "continue")?.placement.position).toBe(1);
+    expect(draft.rows.find((row) => row.source.kind === "up-next")?.placement.position).toBe(2);
+  });
+
   it("uses the next free fixed slot and moves only when the typed position is committed", async () => {
     await home();
     const banner = screen.getByRole("region", { name: "Featured banner" });

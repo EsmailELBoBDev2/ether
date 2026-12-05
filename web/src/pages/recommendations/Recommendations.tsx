@@ -1478,12 +1478,11 @@ function PageEditor({
         look: entry.row.look,
       });
     }
-    const beforeId =
-      entry.row.placement.mode === "pinned"
-        ? (page.rows.filter(
-            (row) => row.source.kind !== FEATURED_BANNER && row.id !== entry.row.id,
-          )[(entry.row.placement.position ?? entry.at) - 1]?.id ?? null)
-        : entry.beforeId;
+    if (entry.row.placement.mode !== "pinned") return insertRow(page, entry.row, entry.beforeId);
+    const shelves = page.rows.filter(
+      (row) => row.source.kind !== FEATURED_BANNER && row.id !== entry.row.id,
+    );
+    const beforeId = shelves[(entry.row.placement.position ?? entry.at) - 1]?.id ?? null;
     return pinRowsInListOrder(insertRow(page, entry.row, beforeId));
   }
   const commitAdd = () => {

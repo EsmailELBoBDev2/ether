@@ -1237,7 +1237,7 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
  OR (a.episode_key IS NULL AND (?=0 OR e.air_date>?)))`
 				bind := []any{w.from, anchor.ShowKey, choice.order.Source, choice.order.Kind, now.UTC().Format(time.DateOnly), now.Unix(), anchor.Season, anchor.Released.UTC().Format(time.DateOnly)}
 				if uid != nil {
-					cond += ` AND NOT EXISTS(SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=t.key AND w.view_count>0 AND w.view_offset_ns<=0)`
+					cond += ` AND NOT EXISTS(SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=t.key AND ` + continueFinishedSQL("w") + `)`
 					bind = append(bind, *uid)
 				}
 				w.query = `FROM catalog_order_episodes e JOIN catalog_titles t ON t.key=e.episode_key
@@ -1261,7 +1261,7 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 				cond, wargs = `season>0 AND key<5000000000000000`, []any{show}
 			}
 			if uid != nil {
-				cond += ` AND NOT EXISTS(SELECT 1 FROM state_watch watched WHERE watched.user_id=? AND watched.rating_key=catalog_titles.key AND watched.view_count>0 AND watched.view_offset_ns<=0 LIMIT 1 OFFSET 0)`
+				cond += ` AND NOT EXISTS(SELECT 1 FROM state_watch watched WHERE watched.user_id=? AND watched.rating_key=catalog_titles.key AND ` + continueFinishedSQL("watched") + ` LIMIT 1 OFFSET 0)`
 				wargs = append(wargs, *uid)
 			}
 			w.query = `FROM (SELECT key,season,episode,adult,released_ts FROM catalog_titles` +

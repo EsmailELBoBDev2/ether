@@ -364,7 +364,7 @@ func (h *Handler) handlePagePreview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cacheKey, cacheable := pagePreviewKey(e, viewer, key, body, time.Now())
+	cacheKey, cacheable := pagePreviewKey(r.Context(), e, viewer, key, body, time.Now())
 	if cacheable {
 		if data := h.pagePreviews.get(cacheKey); data != nil {
 			writePagePreview(w, data)

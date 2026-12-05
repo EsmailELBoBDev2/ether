@@ -72,7 +72,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 		if !hasCW {
 			items := e.continueItems(ctx, user, limit)
 			p.Rows = append([]core.HomeRow{legacyRow("home.continue", "Continue Watching", KindContinue,
-				"Titles you're part-way through (Plex's own row).", items)}, p.Rows...)
+				"Titles you're part-way through (Plex's own row).", oneResumePerShow(items))}, p.Rows...)
 		}
 		if row, ok := e.playlistsRow(ctx, user); ok {
 			p.Rows = insertBeforeHidden(p.Rows, row)
@@ -550,7 +550,7 @@ func (e *Engine) libraryUtilityRows(ctx context.Context, user *core.User, sectio
 			progress = append(progress, it)
 		}
 	}
-	progress = e.filterLibraryCandItems(ctx, id, progress)
+	progress = oneResumePerShow(e.filterLibraryCandItems(ctx, id, progress))
 	var rows []core.HomeRow
 	if len(progress) > 0 {
 		rows = append(rows, legacyRow(prefix+".inprogress."+suffix, "Continue Watching", KindContinue,

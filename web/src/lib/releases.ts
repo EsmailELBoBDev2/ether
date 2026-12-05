@@ -50,6 +50,12 @@ export interface Release {
   score: number;
 }
 
+export interface AddedNZB {
+  vaultKey: string;
+  duplicate: boolean;
+  release: Release;
+}
+
 interface FormatMatch {
   id: string;
   name: string;
@@ -426,6 +432,13 @@ export const releaseConsole = {
         { method: "POST", signal },
       )
     ).items ?? [],
+  addNzb: (key: string, file: File, name?: string) => {
+    const form = new FormData();
+    form.set("key", key);
+    form.set("file", file);
+    if (name?.trim()) form.set("name", name.trim());
+    return apiFetch<AddedNZB>(`${base}/nzb`, { method: "POST", body: form });
+  },
   checkHealth: (releaseId: string, key?: string) =>
     post<HealthResult>("/health", { releaseId, key: key ?? "" }),
   forget: (key: string) => post<{ ok: boolean }>("/forget", { key }),

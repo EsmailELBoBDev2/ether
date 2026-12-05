@@ -81,7 +81,7 @@ func pinnableKey(k core.RatingKey) bool {
 // URL, magnet or tracker is ever read from caller input; Ether constructs a
 // bare magnet from the hash alone.
 func (s *Service) infoHashRelease(ctx context.Context, key core.RatingKey, t *core.Title, rawHash, rawName string) (core.Release, bool) {
-	hash := newznab.NormalizeInfoHash(rawHash)
+	hash := pinInfoHash(rawHash)
 	if hash == "" {
 		return core.Release{}, false
 	}
@@ -714,4 +714,20 @@ func (s *Service) TitlePinsRebound(ctx context.Context, keys []core.RatingKey) {
 		s.reloadPin(ctx, key)
 		s.notifyPin(key)
 	}
+}
+
+// pinInfoHash accepts what owners paste: a hex or base32 info hash, a
+// urn:btih: reference, or a whole magnet link.
+func pinInfoHash(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if h := newznab.NormalizeInfoHash(raw); h != "" {
+		return h
+	}
+	if h := newznab.InfoHashFromMagnet(raw); h != "" {
+		return newznab.NormalizeInfoHash(h)
+	}
+	if len(raw) > len("urn:btih:") && strings.EqualFold(raw[:len("urn:btih:")], "urn:btih:") {
+		return newznab.NormalizeInfoHash(raw[len("urn:btih:"):])
+	}
+	return ""
 }

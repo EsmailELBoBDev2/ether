@@ -526,11 +526,14 @@ export const releaseConsole = {
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 /**
- * Normalize a 40-char hex or 32-char base32 BitTorrent v1 info hash to
- * lower-case 40-char hex; returns "" for anything else (including URLs/magnets).
+ * Normalize a 40-char hex or 32-char base32 BitTorrent v1 info hash, a
+ * urn:btih: reference or a magnet link to lower-case 40-char hex; returns ""
+ * for anything else.
  */
 export function normalizeInfoHash(raw: string): string {
-  const s = raw.trim();
+  const trimmed = raw.trim();
+  const btih = /urn:btih:([^&\s]+)/i.exec(trimmed);
+  const s = btih ? btih[1]! : trimmed;
   if (/^[0-9a-fA-F]{40}$/.test(s)) return s.toLowerCase();
   if (!/^[A-Za-z2-7]{32}$/.test(s)) return "";
   const upper = s.toUpperCase();

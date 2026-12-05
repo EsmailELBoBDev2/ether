@@ -564,6 +564,26 @@ describe("Collection Studio gallery", () => {
     expect(screen.queryByText("Up to 50 titles")).toBeNull();
   });
 
+  it("keeps the TV context and offers to place collections after batch creation", async () => {
+    renderApp("/collections?page=library%3A2%2Frecommended");
+    const templates = await screen.findByRole("link", { name: "Templates" }, WAIT);
+    fireEvent.click(templates);
+    const media = await screen.findByRole("radio", { name: "TV shows" }, WAIT);
+    await waitFor(() => expect(media).toHaveAttribute("aria-checked", "true"));
+    const card = await screen.findByRole("checkbox", { name: "Select Prestige Drama" }, WAIT);
+    const kDramas = screen.getByRole("checkbox", { name: "Select K-Dramas" });
+    fireEvent.click(card);
+    fireEvent.click(kDramas);
+    fireEvent.click(screen.getByRole("button", { name: /Add selected templates/ }));
+    expect(await screen.findByRole("link", { name: "Put on a page…" }, WAIT)).toHaveAttribute(
+      "href",
+      expect.stringContaining("add=collections%3A"),
+    );
+    expect(screen.getByText("2 collections added")).toBeInTheDocument();
+    expect(within(card.closest("li")!).getByText("Added")).toBeInTheDocument();
+    expect(within(kDramas.closest("li")!).getByText("Added")).toBeInTheDocument();
+  });
+
   it("orders template categories to match section headings, includes TV genres, and filters by Movies / TV", async () => {
     renderApp("/collections/templates");
     expect(await screen.findByRole("heading", { name: "Movie genres" }, WAIT)).toBeInTheDocument();

@@ -314,6 +314,7 @@ func unavailablePinSlots(pl *pagePlan, present map[int]bool) []int {
 	return slots
 }
 
+// A split watchlist occupies two slots only when both shelves have titles.
 func visibleWatchlistCompanions(rows []core.HomeRow) map[string]struct{} {
 	available := make(map[string]struct{})
 	for _, row := range rows {

@@ -250,10 +250,6 @@ func (e *Engine) skipHomeUtilityTitles(ctx context.Context, user *core.User, hc 
 		if len(kept) == len(row.Items) {
 			continue
 		}
-		if len(kept) == 0 && row.Kind == KindContinue && row.Items[0].Type == core.TypeEpisode {
-			// Even a single in-progress episode is useful on the TV page.
-			kept = row.Items[:1]
-		}
 		removed := len(row.Items) - len(kept)
 		row.Items, row.Hub.Items = kept, kept
 		row.Hub.ItemCount = max(0, row.Hub.ItemCount-removed)

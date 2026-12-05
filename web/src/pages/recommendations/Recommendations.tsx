@@ -2663,9 +2663,7 @@ function PageEditor({
   const pageView = (
     <div className="mx-auto max-w-6xl">
       <header className="mb-4">
-        <h2 className="text-2xl font-semibold tracking-tight text-fg sm:text-3xl">
-          {pageName}
-        </h2>
+        <h2 className="text-2xl font-semibold tracking-tight text-fg sm:text-3xl">{pageName}</h2>
         <p className="mt-1 text-sm text-fg-muted">
           {t(
             "This is what {viewer} sees first on {page}. Drag to reorder or click a row to change it.",

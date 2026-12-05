@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -176,7 +177,10 @@ func (a *assembly) run() []core.HomeRow {
 		if p := defaults[r.hubID]; p != nil && p.Slot > 0 {
 			return p.Slot
 		}
-		return a.maxRows + 1
+		if a.section == core.TypeShow && (r.c.kind == KindUpNext || r.c.kind == KindAiringTaste) {
+			return a.maxRows + 1
+		}
+		return a.maxRows + 2
 	}
 	sort.SliceStable(visible, func(i, j int) bool { return priority(visible[i]) < priority(visible[j]) })
 	var tooSmall []core.HomeRow
@@ -260,7 +264,7 @@ const minRowItems = 12
 // Progress rows remain useful with a single title.
 func smallPersonalRow(kind string) bool {
 	switch kind {
-	case KindContinue, KindUpNext, KindNewSeasons, KindFinishShow, KindFavorites:
+	case KindContinue, KindUpNext, KindNewSeasons, KindFinishShow, KindFavorites, KindAiringTaste:
 		return true
 	default:
 		return false
@@ -268,32 +272,38 @@ func smallPersonalRow(kind string) bool {
 }
 
 func (a *assembly) minItemsFor(r *rankedRow) int {
-	min := r.c.minItems
+	minimum := r.c.minItems
 	if smallPersonalRow(r.c.kind) {
-		min = 1
+		minimum = 1
 	} else if a.etherSpecs[r.hubID] == nil && r.c.source != core.RowSourceOwner && !a.ownerPlaced(r.c, r.hubID) {
 		floor := a.minRow
 		if cap := a.rowCap(r.c); floor > cap {
 			floor = cap
 		}
-		min = max(min, floor)
+		minimum = max(minimum, floor)
 	}
-	if r.d.pinned && min > 1 {
-		min = 1
+	if pinnedCollection(r) {
+		minimum = min(minimum, len(r.items))
+	} else if r.d.pinned && minimum > 1 {
+		minimum = 1
 	}
 	// A client's card window can be smaller than the candidate's
 	// editorial minimum. A full window is still a useful shelf.
-	if cap := a.rowCap(r.c); min > cap {
-		min = cap
+	if cap := a.rowCap(r.c); minimum > cap {
+		minimum = cap
 	}
 	// A shelf already shown in the active browsing presentation
 	// with a smaller card window (e.g. /hubs/promoted followed by
 	// /hubs/items with count=50) must not be dropped when higher
 	// rows expand to a wider window.
-	if prev := a.previousCount(r.hubID); prev > 0 && min > prev {
-		min = prev
+	if prev := a.previousCount(r.hubID); prev > 0 && minimum > prev {
+		minimum = prev
 	}
-	return min
+	return minimum
+}
+
+func pinnedCollection(r *rankedRow) bool {
+	return r.d.pinned && strings.HasPrefix(r.c.kind, KindCollectionPrefix)
 }
 
 func anchored(c *candRow) bool { return c.keepOrder && c.kind != KindContinue }
@@ -324,8 +334,8 @@ func draftsFirst(c *candRow) bool {
 //
 // Surviving rows left with fewer than their minimum are dropped and the
 // draft is rerun without them, so their titles go back to the others and
-// the next row moves up. Pinned ("always") rows lower their minimum to one
-// title and reclaim a title if cross-row dedupe would otherwise starve them.
+// the next row moves up. Pinned collections can repeat titles to reach their
+// minimum. Other pinned rows can reclaim one title to avoid going empty.
 // maxRows counts engine and owner rows.
 func (a *assembly) fill(visible, pinned []*rankedRow, maxRows int) []core.HomeRow {
 	excluded := map[*rankedRow]bool{}
@@ -491,7 +501,7 @@ func (a *assembly) fill(visible, pinned []*rankedRow, maxRows int) []core.HomeRo
 			}
 			rescued := false
 			for _, r := range sel {
-				if !r.d.pinned || len(picked[r]) > 0 || len(r.items) == 0 || (head != nil && head[r] == 0) {
+				if !r.d.pinned || pinnedCollection(r) || len(picked[r]) > 0 || len(r.items) == 0 || (head != nil && head[r] == 0) {
 					continue
 				}
 				if _, already := reserved[r]; already {
@@ -523,6 +533,17 @@ func (a *assembly) fill(visible, pinned []*rankedRow, maxRows int) []core.HomeRo
 			}
 			if rescued {
 				continue
+			}
+		}
+		keptRepeats := make(map[*rankedRow]int)
+		for _, r := range sel {
+			if head != nil && head[r] == 0 {
+				continue
+			}
+			if pinnedCollection(r) || (a.section == core.TypeShow && smallPersonalRow(r.c.kind)) {
+				if n := restoreDraftMinimum(r, picked, a.minItemsFor(r)); n > 0 && pinnedCollection(r) {
+					keptRepeats[r] = n
+				}
 			}
 		}
 		for _, r := range sel {
@@ -573,10 +594,37 @@ func (a *assembly) fill(visible, pinned []*rankedRow, maxRows int) []core.HomeRo
 		out := make([]core.HomeRow, 0, len(kept))
 		for _, r := range kept {
 			items := picked[r]
-			out = append(out, a.homeRow(r, items, max(len(r.items), len(r.tail)) > len(items)))
+			row := a.homeRow(r, items, max(len(r.items), len(r.tail)) > len(items))
+			row.KeptRepeats = keptRepeats[r]
+			out = append(out, row)
 		}
 		return append(a.describeDuplicates(out, duplicates), tooSmall...)
 	}
+}
+
+// restoreDraftMinimum fills a deduped row back to its floor in source order.
+func restoreDraftMinimum(row *rankedRow, picked map[*rankedRow][]candItem, minimum int) int {
+	need := minimum - len(picked[row])
+	if need <= 0 {
+		return 0
+	}
+	kept := make(map[core.RatingKey]bool, minimum)
+	for _, item := range picked[row] {
+		kept[item.t.Key] = true
+	}
+	restored := 0
+	items := make([]candItem, 0, minimum)
+	for _, item := range row.items {
+		if kept[item.t.Key] {
+			items = append(items, item)
+		} else if restored < need {
+			items = append(items, item)
+			kept[item.t.Key] = true
+			restored++
+		}
+	}
+	picked[row] = items
+	return restored
 }
 
 func (a *assembly) minimumDiagnostic(r *rankedRow, count, minimum int) core.HomeRow {

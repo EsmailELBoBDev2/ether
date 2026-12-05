@@ -674,7 +674,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		}
 	}
 	if q.CollectionKey != 0 {
-		return s.libraryCollectionItems(ctx, v, device, library, stored, q)
+		return s.libraryCollectionItems(ctx, v, library, stored, q)
 	}
 	// The viewer may have a plugin that serves this kind, but the
 	// catalogue libraries cannot match a plugin-only IncludeItemTypes.
@@ -1226,14 +1226,11 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 		return d, nil
 	}
 	if req.Key.Kind() == core.KindCollection || req.Key.Kind() == core.KindSmart {
-		if s.d.Collections == nil {
-			return frontend.ItemDetail{}, core.ErrNotFound
+		c, err := s.visibleCollection(ctx, v, req.Key)
+		if err != nil {
+			return frontend.ItemDetail{}, err
 		}
-		c, err := s.d.Collections.Get(ctx, v, req.Key)
-		if err != nil || c == nil || c.Key != req.Key || !s.d.Visibility.CollectionAllowed(v, c) {
-			return frontend.ItemDetail{}, core.ErrNotFound
-		}
-		items, err := s.collectionItems(ctx, v, req.Key)
+		items, err := s.collectionItemsFor(ctx, v, c.Key, c.Upcoming)
 		if err != nil {
 			return frontend.ItemDetail{}, err
 		}
@@ -1894,23 +1891,26 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		return s.pluginChildren(ctx, v, key, q)
 	}
 	if key.Kind() == core.KindCollection || key.Kind() == core.KindSmart || key.Kind() == core.KindPlaylist {
-		detail, err := s.Item(ctx, frontend.ItemRequest{Viewer: v, Device: device, Key: key})
-		if err != nil {
-			return core.Page{}, err
-		}
 		var items []core.Title
-		if detail.Collection != nil {
-			items, err = s.collectionItems(ctx, v, key)
-		} else if detail.Playlist != nil {
-			visibleMap, loadErr := s.loadVisiblePlaylistTitles(ctx, v, detail.Playlist.Items)
-			if loadErr != nil {
-				err = loadErr
-			} else {
-				for _, k := range detail.Playlist.Items {
-					if t, ok := visibleMap[k]; ok {
-						items = append(items, t)
-					}
+		if key.Kind() == core.KindPlaylist {
+			detail, err := s.Item(ctx, frontend.ItemRequest{Viewer: v, Device: device, Key: key})
+			if err != nil {
+				return core.Page{}, err
+			}
+			visibleMap, err := s.loadVisiblePlaylistTitles(ctx, v, detail.Playlist.Items)
+			if err != nil {
+				return core.Page{}, err
+			}
+			for _, k := range detail.Playlist.Items {
+				if t, ok := visibleMap[k]; ok {
+					items = append(items, t)
 				}
+			}
+		} else {
+			var collection *core.Collection
+			collection, err = s.visibleCollection(ctx, v, key)
+			if err == nil {
+				items, err = s.collectionItemsFor(ctx, v, key, collection.Upcoming)
 			}
 		}
 		if err != nil {
@@ -3360,6 +3360,17 @@ func (s *Service) FacetsAtLevel(ctx context.Context, viewer *core.Viewer, device
 		out = append(out, core.FacetValue{ID: id, Key: k, Title: title, Count: counts[k]})
 	}
 	return out, nil
+}
+
+func (s *Service) visibleCollection(ctx context.Context, viewer *core.User, key core.RatingKey) (*core.Collection, error) {
+	if s.d.Collections == nil {
+		return nil, core.ErrNotFound
+	}
+	collection, err := s.d.Collections.Get(ctx, viewer, key)
+	if err != nil || collection == nil || collection.Key != key || !s.d.Visibility.CollectionAllowed(viewer, collection) {
+		return nil, core.ErrNotFound
+	}
+	return collection, nil
 }
 
 func (s *Service) collectionItems(ctx context.Context, v *core.User, key core.RatingKey) ([]core.Title, error) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -861,6 +862,13 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 			}
 			logDroppedHomeRow(r, cmp.Or(row.Key, row.ID), "render", e)
 			continue
+		}
+		if row.Collection != 0 && (row.Collection.Kind() == frontend.KindSmart || row.Collection.Kind() == frontend.KindCollection) {
+			id := ids.RatingKeyGUID(row.Collection)
+			wire["collectionId"] = id
+			if view != nil && view.PluginID == "" && view.KindKey == "" {
+				wire["seeAll"] = object{"href": "/vela/v0/libraries/" + url.PathEscape(view.ID) + "/items?collectionId=" + url.QueryEscape(id)}
+			}
 		}
 		libraryDefaults(wire, view)
 		out = append(out, wire)

@@ -882,6 +882,10 @@ func presentationFor(row core.HomeRow, libs map[core.LibraryID]core.PageLibrary,
 	}
 	p := core.RowPresentation{RowID: row.RowID, Layout: row.Look.Style, Card: row.Look.Card, Personal: row.Personal,
 		Library: row.Library, Numbered: row.Hub.RankedTop10, Trailer: row.Hub.PreviewOnFocus, HideWatched: row.Look.HideWatched}
+	if p.Card == "" && (row.Kind == KindContinue || row.Kind == KindUpNext) &&
+		slices.ContainsFunc(row.Items, func(item core.Title) bool { return item.Type == core.TypeEpisode }) {
+		p.Card = "landscape"
+	}
 	lib := row.Library
 	if lib == 0 {
 		lib = core.LibraryID(pageLibrary)

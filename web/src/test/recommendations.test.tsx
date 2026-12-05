@@ -292,7 +292,7 @@ describe("Recommendations designer", () => {
     const row = await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
     fireEvent.click(within(row).getByRole("button", { name: "Move down" }));
     await screen.findByRole("region", { name: "#2: Continue Watching" }, WAIT);
-    fireEvent.click(screen.getByRole("button", { name: "2 changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "1 change" }));
     expect(screen.getByText("Moved Continue Watching to #2 for The Kids")).toBeInTheDocument();
     const page = peekDraft("home")!;
     expect(page.rows.find((entry) => entry.source.kind === "continue")?.placement.position).toBe(1);
@@ -307,6 +307,11 @@ describe("Recommendations designer", () => {
     const { fake } = renderApp("/recommendations?editing=3");
     fireEvent.click(await screen.findByRole("button", { name: "Make a kid’s Home" }, WAIT));
     const setup = await screen.findByRole("dialog", { name: "Set up The Kids as a child" }, WAIT);
+    for (let step = 0; step < 3; step++) {
+      const next = within(setup).getByRole("button", { name: "Next" });
+      await waitFor(() => expect(next).toBeEnabled(), WAIT);
+      fireEvent.click(next);
+    }
     const save = within(setup).getByRole("button", { name: "Save" });
     await waitFor(() => expect(save).toBeEnabled(), WAIT);
     fireEvent.click(save);
@@ -323,8 +328,9 @@ describe("Recommendations designer", () => {
     expect(strip).toHaveTextContent(/Sees \d+ of \d+ libraries \(not Anime Shows\)/);
     expect(lastPreview(fake).viewer).toBe(3);
     const banner = within(screen.getByRole("region", { name: "Featured banner" }));
-    expect(banner.getByRole("img")).toBeInTheDocument();
-    expect(banner.getByText(/^(G|PG|TV-Y7|TV-PG)$/)).toBeInTheDocument();
+    const heroCards = banner.getAllByRole("img");
+    expect(heroCards.length).toBeGreaterThan(0);
+    expect(banner.getAllByText(/^(G|PG|TV-Y7|TV-PG)$/)).toHaveLength(heroCards.length);
     fireEvent.click(screen.getByRole("button", { name: "Edit Continue Watching" }));
     const scope = within(
       await screen.findByRole("group", { name: "Who should see this change?" }, WAIT),

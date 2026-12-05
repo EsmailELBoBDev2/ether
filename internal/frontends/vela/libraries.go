@@ -937,7 +937,7 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 			effectiveView.Card = activeTab.Card
 		}
 		markLandscapeRows(pageRows, effectiveView)
-		rows, err := i.rowsToWire(r, v, token, pageRows, &effectiveView, nil, false, defaultRowItemLimit)
+		rows, err := i.rowsToWire(r, v, token, pageRows, &effectiveView, nil, false, DefaultRowItemLimit)
 		if err != nil {
 			fail(w, err, r)
 			return

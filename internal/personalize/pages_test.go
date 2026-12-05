@@ -677,3 +677,64 @@ func TestEmptyFixedRowCollapsesBeforeAutomaticRows(t *testing.T) {
 		t.Fatalf("page order = %v", got)
 	}
 }
+
+func TestPageCuratedViewerKeepsNewSharedRowsHidden(t *testing.T) {
+	const curated, automatic = 7, 8
+	h := newHarness(t, func(opts *Options) {
+		opts.Users = &fakeUsers{users: []core.User{{ID: curated, Username: "kid"}, {ID: automatic, Username: "adult"}}}
+	})
+	ctx := t.Context()
+	fixed, auto := true, false
+	page := rpage(core.PageHome, prow(KindContinue, core.PlacementPinned, 1))
+	page.Variants = []core.PageVariant{{Viewer: curated, OnlyFixed: &fixed}, {Viewer: automatic, OnlyFixed: &auto}}
+	base := mustSavePage(t, h.e, page)
+	draft := clonePage(base)
+	added := prow(KindTrending, core.PlacementPinned, 2)
+	draft.Rows = append(draft.Rows, added)
+	impact, err := h.e.PageImpact(ctx, core.PageHome, draft, core.DeviceWeb, testNow)
+	if err != nil || len(impact.NotAddedRowViewers[added.ID]) != 1 || impact.NotAddedRowViewers[added.ID][0].ID != curated ||
+		len(impact.SharedRowViewers[added.ID]) != 1 || impact.SharedRowViewers[added.ID][0].ID != automatic {
+		t.Fatalf("new shared row impact = %+v, %v", impact, err)
+	}
+	saved, err := h.e.SavePageVariant(ctx, draft, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := clonePage(base)
+	stale.VariantFor(curated).Length = &core.PageLength{Rows: 9}
+	saved, err = h.e.SavePageVariant(ctx, stale, curated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := compilePage(saved, true, curated, nil).byRow[added.ID].Mode; got != core.PlacementHide {
+		t.Fatalf("curated viewer placement after concurrent save = %q", got)
+	}
+	v := saved.VariantFor(curated)
+	v.Rows[0].Placement = &core.RowPlacement{Mode: core.PlacementPinned, Position: 2}
+	saved, err = h.e.SavePageVariant(ctx, saved, curated)
+	if err != nil || compilePage(saved, true, curated, nil).byRow[added.ID].Mode != core.PlacementPinned {
+		t.Fatalf("explicitly adding the shared row = %+v, %v", saved, err)
+	}
+}
+
+func TestVelaColdPageKeepsFallbackForCurrentMinute(t *testing.T) {
+	at := testNow.Truncate(time.Minute)
+	now := at
+	viewer := &core.User{ID: 42}
+	generic := &userModel{generic: true, version: 1, builtAt: at}
+	personal := &userModel{version: 2, builtAt: at}
+	e := &Engine{
+		opts:  Options{Now: func() time.Time { return now }, ModelTTL: time.Hour},
+		users: map[int64]core.User{}, models: map[int64]*userModel{genericID: generic},
+		flights: map[int64]*flight{viewer.ID: {}},
+	}
+	first := e.velaModelFor(viewer, at, "")
+	e.models[viewer.ID] = personal
+	if preview := e.velaModelFor(viewer, at.Add(time.Second), ""); first != generic || preview != first {
+		t.Fatal("the first Vela visit and preview selected different models")
+	}
+	now = at.Add(time.Minute)
+	if next := e.velaModelFor(viewer, now, ""); next != personal {
+		t.Fatal("the personalized model did not take over in the next minute")
+	}
+}

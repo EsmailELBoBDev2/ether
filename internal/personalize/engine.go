@@ -269,6 +269,7 @@ type Engine struct {
 	closed       bool
 	coldDeadline time.Time // non-zero after the first cold-model wait starts
 	models       map[int64]*userModel
+	velaCold     map[int64]velaColdModel
 	users        map[int64]core.User
 	lastCtx      map[int64]core.HubContext
 	flights      map[int64]*flight
@@ -751,7 +752,13 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		e.log.Warn("personalize: recommendation exclusions unavailable", "user", u.ID, "err", exclusionErr)
 		return p
 	}
-	m := e.modelFor(ctx, &u, wait)
+	var m *userModel
+	if strings.EqualFold(hc.Product, "Vela") && u.ID > 0 {
+		m = e.velaModelFor(&u, hc.Now, exclusionSig)
+		wait = false
+	} else {
+		m = e.modelFor(ctx, &u, wait)
+	}
 	if m == nil {
 		return p
 	}
@@ -793,7 +800,10 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	layoutVer := e.layoutVersion()
 	pl := e.planFor(ctx, u.ID, e.sectionFor(section, hc))
 	observe := core.ObserveSkippedRowTitles(ctx)
-	if preview, ok := previewKey(ctx); !ok || preview != pl.key {
+	var variants map[string]string
+	if preview, ok := previewKey(ctx); ok && preview == pl.key {
+		variants, _ = ctx.Value(previewVariantsKey{}).(map[string]string)
+	} else {
 		observe = nil
 	}
 	owner, ownerVer := e.ownerRows(ctx, &u, hc, section, pl, wait)
@@ -979,6 +989,9 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	a.rk.publishRows(p.Rows) // feature snapshots for the serve log (ranker.go)
 	for _, r := range p.Rows {
 		e.registerHub(r.HubID, r.Kind)
+		if variants != nil && (r.Kind == KindShowcase || r.Kind == KindBecause) {
+			variants[r.HubID] = r.Title
+		}
 	}
 	if !draft && observe == nil && len(etherSpecs) == 0 {
 		e.memoPut(key, memoEntry{rows: p.Rows, deduped: p.HomeDeduped})
@@ -1062,6 +1075,13 @@ const memoMaxEntries = 1024
 const memoMaxBytes = 32 << 20
 
 func (e *Engine) pruneMemos(now time.Time) {
+	e.mu.Lock()
+	for viewer, cold := range e.velaCold {
+		if cold.minute < now.Unix()/60 {
+			delete(e.velaCold, viewer)
+		}
+	}
+	e.mu.Unlock()
 	e.memoMu.Lock()
 	for k, ent := range e.memo {
 		if now.Sub(ent.at) >= memoTTL {

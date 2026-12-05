@@ -206,6 +206,7 @@ func (e *Engine) savePage(ctx context.Context, p core.RowPage, scope *int64) (co
 			return p, err
 		}
 	}
+	hideNewSharedRows(cur, &p)
 	p, err := e.NormalizePage(ctx, p)
 	if err != nil {
 		return p, err
@@ -246,6 +247,48 @@ func (e *Engine) savePage(ctx context.Context, p core.RowPage, scope *int64) (co
 	e.mu.Unlock()
 	e.notify("layout")
 	return clonePage(p), nil
+}
+
+// hideNewSharedRows records an ordinary viewer override so the owner can
+// explicitly add the row later, including after turning automatic rows back on.
+func hideNewSharedRows(previous core.RowPage, next *core.RowPage) {
+	if next.Key != core.PageHome {
+		return
+	}
+	next.Rows = slices.Clone(next.Rows)
+	next.Variants = slices.Clone(next.Variants)
+	for i := range next.Variants {
+		v := &next.Variants[i]
+		if v.OnlyFixed == nil || !*v.OnlyFixed {
+			continue
+		}
+		v.Rows = slices.Clone(v.Rows)
+		for j := range next.Rows {
+			row := &next.Rows[j]
+			if !newSharedRow(previous, *row) || row.Placement.Mode == core.PlacementHide {
+				continue
+			}
+			if row.ID == "" {
+				row.ID = NewRowID()
+			}
+			i := slices.IndexFunc(v.Rows, func(o core.RowOverride) bool { return o.Row == row.ID })
+			if i < 0 {
+				v.Rows = append(v.Rows, core.RowOverride{Row: row.ID})
+				i = len(v.Rows) - 1
+			}
+			if v.Rows[i].Placement == nil {
+				v.Rows[i].Placement = &core.RowPlacement{Mode: core.PlacementHide}
+			}
+		}
+	}
+}
+
+func newSharedRow(previous core.RowPage, row core.Row) bool {
+	if mode := row.Placement.Audience.Mode; mode != "" && mode != core.AudienceEveryone {
+		return false
+	}
+	old := previous.RowByID(row.ID)
+	return old == nil || (old.Placement.Audience.Mode != "" && old.Placement.Audience.Mode != core.AudienceEveryone)
 }
 
 // Rows added in the viewer editor carry an audience of exactly that viewer.
@@ -330,7 +373,17 @@ func mergePageVariant(cur, draft core.RowPage, viewer int64) (core.RowPage, erro
 	}
 	p.Variants = slices.DeleteFunc(slices.Clone(cur.Variants), func(v core.PageVariant) bool { return viewer > 0 && v.Viewer == viewer })
 	if v := draft.VariantFor(viewer); v != nil {
-		p.Variants = append(p.Variants, *v)
+		merged := *v
+		if prior := cur.VariantFor(viewer); prior != nil {
+			merged.Rows = slices.Clone(v.Rows)
+			for _, o := range prior.Rows {
+				_, inDraft := incoming[o.Row]
+				if o.Row != "" && !inDraft && current[o.Row].ID != "" {
+					merged.Rows = append(merged.Rows, o)
+				}
+			}
+		}
+		p.Variants = append(p.Variants, merged)
 	}
 	// A concurrent shared edit can remove a row referenced by a viewer draft.
 	// Preserve every override that still has a row (or binds to a runtime hub).

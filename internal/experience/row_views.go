@@ -72,11 +72,12 @@ type RowViewSnapshot struct {
 }
 
 type RowViewOptions struct {
-	DB     *sql.DB
-	TTL    time.Duration
-	Now    func() time.Time
-	Active func(context.Context, int64) (*core.User, error)
-	Build  func(context.Context, frontend.RowViewRequest) ([]RowViewSnapshot, error)
+	DB              *sql.DB
+	TTL             time.Duration
+	Now             func() time.Time
+	Active          func(context.Context, int64) (*core.User, error)
+	Build           func(context.Context, frontend.RowViewRequest) ([]RowViewSnapshot, error)
+	ListingRevision func(int64) string
 	// ValidRow checks current placement, collection and viewer preference scope,
 	// including the snapshot revision; it must fail closed on uncertainty.
 	// PreparePolicy batches shared proofs for one policy pass only. It must
@@ -190,6 +191,9 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 	scopeBytes, err := json.Marshal([]any{u.ID, req.Device.ID, req.Device.Language, req.Device.Platform, req.Device.Product, req.Device.DeviceName, req.Protocol, req.Placement, req.ViewID, req.Item})
 	if err != nil {
 		return nil, err
+	}
+	if s.o.ListingRevision != nil {
+		scopeBytes = append(scopeBytes, s.o.ListingRevision(u.ID)...)
 	}
 	scopeHash := sha256.Sum256(scopeBytes)
 	manifestScope := hex.EncodeToString(scopeHash[:])

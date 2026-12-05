@@ -21,6 +21,7 @@ import (
 
 type previewPageKey struct{}
 type pageDiagnosticsKey struct{}
+type previewVariantsKey struct{}
 
 // previewKey returns the page a preview asks for, when it is a rows tab of
 // the section's library (a library's second rows tab is not its default).
@@ -43,6 +44,8 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 	if count <= 0 {
 		count = 12
 	}
+	variants := make(map[string]string)
+	ctx = context.WithValue(ctx, previewVariantsKey{}, variants)
 	skipped := make(map[string][]core.SkippedRowTitle)
 	ctx = core.WithRowPreviewObserver(ctx, func(hub string, title core.Title, reason, earlier string) {
 		const maxSkippedPerRow = 100
@@ -89,7 +92,25 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 	})
 	rows = e.withAbsentSurfacePreviews(ctx, rows, pl, user.ID, hc)
 	if key == core.PageHome {
-		rows = append(e.featuredBannerRows(pl, user.ID, hc), rows...)
+		banners := e.featuredBannerRows(pl, user.ID, hc)
+		rows = slices.DeleteFunc(rows, func(row core.HomeRow) bool {
+			if row.Kind != KindFeaturedBanner {
+				return false
+			}
+			for i := range banners {
+				if banners[i].RowID == row.RowID {
+					banners[i].Items = row.Items
+				}
+			}
+			return true
+		})
+		rows = append(banners, rows...)
+	}
+	visibleNames := make(map[string]string, len(rows))
+	for _, row := range rows {
+		if !row.Hidden {
+			visibleNames[row.HubID] = row.Title
+		}
 	}
 	for _, r := range rows {
 		if (r.Why == whyFitLeads || strings.HasSuffix(r.Why, whyFitAfter) || r.Why == "Fits what this viewer plays") && !hasHistory() {
@@ -100,6 +121,25 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 			observed = skippedByRow[r.RowID]
 		}
 		r.SkippedTitles = mergeSkippedTitles(r, observed)
+		for i := range r.SkippedTitles {
+			skip := &r.SkippedTitles[i]
+			skip.EarlierRowTitle = visibleNames[skip.EarlierRowHubID]
+		}
+		kind := e.previewSourceKind(r.HubID, r.Kind)
+		switch kind {
+		case KindShowcase, KindBecause:
+			var name string
+			if rule := pl.byRow[r.RowID]; rule != nil {
+				name = rule.Name
+			}
+			r.DisplayName = firstNonEmptyString(name, e.sourceTitle(kind))
+			if !r.Hidden {
+				label := firstNonEmptyString(variants[r.HubID], r.Title)
+				if label != r.DisplayName {
+					r.VariantLabel = label
+				}
+			}
+		}
 		switch {
 		case !r.Hidden || r.HiddenCode == "page_full":
 			r.PageFull = r.Hidden
@@ -249,6 +289,8 @@ func (e *Engine) previewContext(ctx context.Context, viewer *core.User, key core
 		if p.Key != key {
 			return ctx, nil, core.HubContext{}, &ValidationError{Problems: []Problem{{"page.key", "doesn't match the page"}}}
 		}
+		saved, _ := e.pageForContext(ctx, key)
+		hideNewSharedRows(saved, &p)
 		norm, err := e.NormalizePage(ctx, p)
 		if err != nil {
 			return ctx, nil, core.HubContext{}, err
@@ -322,6 +364,10 @@ func (e *Engine) previewRows(ctx context.Context, user *core.User, hc core.HubCo
 			}
 			return diagnostics, nil
 		}
+	}
+	if available {
+		ctx = core.WithRowPreviewObserver(ctx, nil)
+		hc.Product = "Vela"
 	}
 	p, err := e.PreviewHome(ctx, user, hc, sectionOfKey(key), count)
 	if err != nil {
@@ -541,6 +587,9 @@ func (e *Engine) PreviewPageRow(ctx context.Context, viewer *core.User, key core
 	// The row alone, pinned first on a copy of the page.
 	probe := core.RowPage{Key: key, Length: core.PageLength{Rows: core.MaxRowsPerLibraryRow + 1}, SkipHome: base.SkipHome}
 	row.Placement = core.RowPlacement{Mode: core.PlacementPinned, Position: 1, Audience: core.Audience{Mode: core.AudienceEveryone}}
+	if viewer != nil && viewer.ID > 0 {
+		row.Placement.Audience = core.Audience{Mode: core.AudienceOnly, Viewers: []int64{viewer.ID}}
+	}
 	probe.Rows = []core.Row{row}
 	page := probe
 	if req.Page != nil && !req.CollectionPage {
@@ -610,35 +659,39 @@ func (e *Engine) PageImpact(ctx context.Context, key core.PageKey, draft core.Ro
 		return string(b)
 	}
 	out := core.PageImpact{}
-	previousRows := make(map[string]bool, len(saved.Rows))
-	for _, row := range saved.Rows {
-		previousRows[row.ID] = true
-	}
 	var added []core.Row
 	for _, row := range draft.Rows {
-		if row.ID != "" && !previousRows[row.ID] && (row.Placement.Audience.Mode == "" || row.Placement.Audience.Mode == core.AudienceEveryone) {
+		if row.ID != "" && newSharedRow(saved, row) {
 			added = append(added, row)
 		}
 	}
-	if len(added) > 0 {
-		out.SharedRowViewers = make(map[string][]core.ViewerChanges, len(added))
-	}
+	effective := draft
+	hideNewSharedRows(saved, &effective)
 	for i := range users {
 		id := users[i].ID
 		mine := variant(draft, id)
 		if mine != "" {
 			out.WithChanges++
 			if len(added) > 0 {
-				plan := compilePage(draft, true, id, nil)
+				plan := compilePage(effective, true, id, nil)
+				viewer, v := users[i], draft.VariantFor(id)
+				curatedHome := key == core.PageHome && v.OnlyFixed != nil && *v.OnlyFixed
+				change := core.ViewerChanges{ID: id, Name: firstNonEmptyString(viewer.Title, viewer.Username), Changes: len(v.Rows)}
 				for _, row := range added {
 					rule := plan.byRow[row.ID]
+					if curatedHome && row.Placement.Mode != core.PlacementHide && rule != nil && rule.Status == "off" {
+						if out.NotAddedRowViewers == nil {
+							out.NotAddedRowViewers = make(map[string][]core.ViewerChanges)
+						}
+						out.NotAddedRowViewers[row.ID] = append(out.NotAddedRowViewers[row.ID], change)
+					}
 					if rule == nil || rule.Gate != "" || rule.Status == "off" || (plan.onlyFixed() && rule.Mode != core.PlacementPinned && rule.Source != KindFeaturedBanner) {
 						continue
 					}
-					viewer := users[i]
-					out.SharedRowViewers[row.ID] = append(out.SharedRowViewers[row.ID], core.ViewerChanges{
-						ID: id, Name: firstNonEmptyString(viewer.Title, viewer.Username), Changes: len(draft.VariantFor(id).Rows),
-					})
+					if out.SharedRowViewers == nil {
+						out.SharedRowViewers = make(map[string][]core.ViewerChanges)
+					}
+					out.SharedRowViewers[row.ID] = append(out.SharedRowViewers[row.ID], change)
 				}
 			}
 		}

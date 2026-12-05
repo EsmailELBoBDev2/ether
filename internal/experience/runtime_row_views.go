@@ -21,6 +21,7 @@ type RuntimeRowViews struct {
 	DB                  *sql.DB
 	PendingWatch        func(int64) uint64
 	CurrentAvailable    func(context.Context, []core.Title) []core.Title
+	ListingRevision     func(int64) string
 	HomeRowsRevision    func(context.Context, *core.User) string
 	Protocol            core.Protocol
 	Receipts            *Receipts
@@ -160,7 +161,7 @@ func NewRuntimeRowViews(d RuntimeRowViews) (*RowViewService, error) {
 		return title, err
 	}
 	options := RowViewOptions{
-		DB: d.DB, TTL: 15 * time.Minute, Active: d.Active, Receipts: receipts,
+		DB: d.DB, TTL: 15 * time.Minute, Active: d.Active, Receipts: receipts, ListingRevision: d.ListingRevision,
 		PreparePolicy: func(ctx context.Context, u *core.User) (context.Context, error) {
 			revision, err := d.rowViewRevision(ctx, u)
 			return context.WithValue(ctx, rowRevisionKey{}, rowRevisionProof{u, revision}), err

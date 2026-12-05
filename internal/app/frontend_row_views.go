@@ -35,6 +35,9 @@ func (a *App) newRowViews(protocol core.Protocol, rows *experience.RowsService, 
 	}
 	if protocol == "vela" {
 		d.HomeRowsRevision = a.velaHomeRowsRevision
+		d.ListingRevision = func(viewer int64) string {
+			return a.personalize.VelaListingRevision(viewer, time.Now())
+		}
 	}
 	return experience.NewRuntimeRowViews(d)
 }

@@ -125,6 +125,8 @@ type HomeRow struct {
 	Score         float64              `json:"score"` // predicted engagement used for ordering
 	Source        string               `json:"source"`
 	Items         []Title              `json:"items"`
+	DisplayName   string               `json:"displayName,omitempty"`
+	VariantLabel  string               `json:"variantLabel,omitempty"`
 	SkippedTitles []SkippedRowTitle    `json:"skippedTitles,omitempty"`
 	ItemReasons   map[RatingKey]string `json:"itemReasons,omitempty"`
 	// Hub is the row as handed to the front ends.

@@ -78,7 +78,7 @@ export function RatingLimitRow({
       description={
         isOwner
           ? t("The owner is never limited by content rating.")
-          : t("Hides titles above this age level, and unrated titles.")
+          : t("Home, libraries and search hide titles above this age level and unrated titles.")
       }
       control={
         <div className="w-56">

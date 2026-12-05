@@ -497,6 +497,11 @@ export const librariesApi = {
     apiFetch<{ libraries: Library[] }>("/libraries/list", { method: "POST", signal }).then(
       (r) => r.libraries,
     ),
+  childChoices: (rating: string, signal?: AbortSignal) =>
+    apiFetch<Record<number, "fits" | "above" | "unknown">>(
+      `/libraries/child-setup?${new URLSearchParams({ rating })}`,
+      { signal },
+    ),
   get: (id: number, signal?: AbortSignal, locale?: string) =>
     apiFetch<Library>(`/libraries/${id}`, {
       method: "POST",

@@ -223,6 +223,7 @@ export interface RowPresentation {
 export interface PreviewRow {
   displayName?: string;
   variantLabel?: string;
+  bannerSource?: string;
   hubId: string;
   slot?: number;
   keptRepeats?: number;
@@ -456,6 +457,20 @@ export function storeDraft(page: RowPage | null, key: PageKey, revision: number)
     else localStorage.removeItem(draftKey(key, revision));
   } catch {
     // Private mode or a full quota: the draft lives only in memory.
+  }
+}
+
+/** An accepted save supersedes drafts made against earlier revisions of this page. */
+export function clearSubmittedDrafts(key: PageKey, through: number): void {
+  try {
+    const prefix = `${DRAFT_PREFIX}${key}@`;
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const storedKey = localStorage.key(i);
+      if (storedKey?.startsWith(prefix) && Number(storedKey.slice(prefix.length)) <= through)
+        localStorage.removeItem(storedKey);
+    }
+  } catch {
+    // Draft storage can be unavailable.
   }
 }
 

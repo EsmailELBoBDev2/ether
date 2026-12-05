@@ -1,7 +1,7 @@
 import {
   FEATURED_BANNER,
   variantFor,
-  pinRowsInListOrder,
+  normalizePins,
   type PageRow,
   type RowPage,
 } from "../../lib/pages";
@@ -82,8 +82,20 @@ export function variantEdits(base: RowPage, draft: RowPage) {
   });
 }
 
+export function hasPageChanges(base: RowPage, draft: RowPage): boolean {
+  return Boolean(
+    rowEdits(base, draft).length ||
+    variantEdits(base, draft).length ||
+    pageSettingKeys.some((key) => !equalValue(base[key], draft[key])),
+  );
+}
+
 /** Reapply edits onto the latest page, or retain the original if a changed field collides. */
 export function rebasePage(base: RowPage, draft: RowPage, latest: RowPage): RowPage | null {
+  base = normalizePins(base);
+  draft = normalizePins(draft);
+  latest = normalizePins(latest);
+  if (!hasPageChanges(base, draft) || !hasPageChanges(latest, draft)) return latest;
   const merged = { ...latest, rows: [...latest.rows], variants: [...(latest.variants ?? [])] };
   for (const key of pageSettingKeys) {
     if (equalValue(base[key], draft[key])) continue;
@@ -100,7 +112,12 @@ export function rebasePage(base: RowPage, draft: RowPage, latest: RowPage): RowP
   for (const { id, old, row, moved } of edits) {
     const index = merged.rows.findIndex((r) => r.id === id);
     const theirs = merged.rows[index];
-    if (moved && theirMoves.has(id)) return null;
+    if (moved && theirMoves.has(id)) {
+      const anchors = new Set(base.rows.map((entry) => entry.id));
+      const commonOrder = (page: RowPage) =>
+        page.rows.filter((entry) => anchors.has(entry.id)).map((entry) => entry.id);
+      if (!equalValue(commonOrder(latest), commonOrder(draft))) return null;
+    }
     if (row && old && !theirs) return null;
     if (!row && !theirs) continue;
     if (
@@ -156,7 +173,7 @@ export function rebasePage(base: RowPage, draft: RowPage, latest: RowPage): RowP
     merged.variants = merged.variants.filter((v) => v.viewer !== edit.viewer);
     if (next.rows.length || next.length || next.onlyFixed !== undefined) merged.variants.push(next);
   }
-  return pinRowsInListOrder(merged);
+  return normalizePins(merged);
 }
 
 export function saveScope(base: RowPage, draft: RowPage): number | undefined {

@@ -311,9 +311,15 @@ func (i *instance) heroFallback(r *http.Request, viewer *frontend.Viewer, token 
 	return out, nil
 }
 
+// PreviewHero carries the title and the row that supplied it for the console.
+type PreviewHero struct {
+	Title    frontend.Title
+	RowTitle string
+}
+
 // PreviewHeroTitles applies Vela's hero picker to an authorized row snapshot.
 // The owner preview needs display titles and source artwork, without receipts.
-func PreviewHeroTitles(rows []frontend.Row, states map[frontend.RatingKey]frontend.WatchStatus, images map[frontend.RatingKey][]frontend.Image, filter func([]frontend.RatingKey) []frontend.RatingKey) []frontend.Title {
+func PreviewHeroTitles(rows []frontend.Row, states map[frontend.RatingKey]frontend.WatchStatus, images map[frontend.RatingKey][]frontend.Image, filter func([]frontend.RatingKey) []frontend.RatingKey) []PreviewHero {
 	var allowed map[frontend.RatingKey]bool
 	if filter != nil {
 		var keys []frontend.RatingKey
@@ -348,15 +354,19 @@ func PreviewHeroTitles(rows []frontend.Row, states map[frontend.RatingKey]fronte
 				if candidate, ok := heroFromTitle(head, wire, "", source); ok {
 					t.BackdropPath = art.Path
 					byID[wire["id"].(string)] = t
+					candidate.hero["previewRowTitle"] = row.Title
 					candidates = append(candidates, candidate)
 				}
 				break
 			}
 		}
 	}
-	var out []frontend.Title
+	var out []PreviewHero
 	for _, hero := range pickHeroes(candidates) {
-		out = append(out, byID[hero["title"].(object)["id"].(string)])
+		out = append(out, PreviewHero{
+			Title:    byID[hero["title"].(object)["id"].(string)],
+			RowTitle: hero["previewRowTitle"].(string),
+		})
 	}
 	return out
 }

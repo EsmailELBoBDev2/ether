@@ -82,7 +82,7 @@ export type DrawerState =
       tab?: "settings" | "content";
       preset?: { source: string; params: Record<string, string> };
     }
-  | { kind: "edit"; rowId: string; tab?: "settings" | "content"; focusLook?: boolean };
+  | { kind: "edit"; rowId: string; hubId?: string; tab?: "settings" | "content" };
 
 export interface DrawerContext {
   pageKey: string;
@@ -97,6 +97,7 @@ export interface DrawerContext {
   collectionSpecs?: ReadonlyMap<string | undefined, CollectionSpec>;
   rowPreviews?: PreviewRow[];
   previewPositions?: ReadonlyMap<string, number>;
+  rowPositions?: ReadonlyMap<string, number>;
   sourcesError: unknown;
   viewers: Viewer[];
   /** Editing for one viewer: only Look and Placement change, just for them. */
@@ -105,14 +106,24 @@ export interface DrawerContext {
   /** The draft's rows, so the picker says what's already on the page. */
   rows?: PageRow[];
   position: number;
+  visiblePosition?: number;
+  visiblePositions?: number;
 }
 
 /** "New collection…": Collection Studio, which comes back here with it as a new row. */
-function newCollectionLink(pageKey: string, viewer?: Viewer | null, position?: number): string {
+function newCollectionLink(
+  pageKey: string,
+  viewer?: Viewer | null,
+  position?: number,
+  prompt?: string,
+): string {
   const back = new URLSearchParams({ page: pageKey });
   if (viewer) back.set("editing", String(viewer.id));
   if (position) back.set("position", String(position));
-  return newCollectionHref({ returnTo: `/recommendations?${back}&add=collection:` });
+  return newCollectionHref({
+    returnTo: `/recommendations?${back}&add=collection:`,
+    ...(prompt ? { describe: prompt } : {}),
+  });
 }
 
 // ---------------------------------------------------------------- layout bits
@@ -217,8 +228,10 @@ function entriesFor(
   libraryNames: Map<number, string>,
   collectionMediaTypes?: Map<string, string>,
   specs?: ReadonlyMap<string | undefined, CollectionSpec>,
+  rowPositions?: ReadonlyMap<string, number>,
 ): PickEntry[] {
   const out: PickEntry[] = [];
+  const positionOf = (row: PageRow | undefined) => row && rowPositions?.get(row.id);
   const usedBy = (kind: string, key?: string, value?: string) =>
     rows
       ? rows.filter((r) => r.source.kind === kind && (!key || r.source.params?.[key] === value))
@@ -266,12 +279,14 @@ function entriesFor(
           used: rows ? usedBy(s.kind, ref.key, r.value) : s.used,
           existingPosition:
             s.kind === "collection"
-              ? rows?.find(
-                  (row) =>
-                    row.placement.mode === "pinned" &&
-                    row.source.kind === s.kind &&
-                    row.source.params?.[ref.key] === r.value,
-                )?.placement.position
+              ? positionOf(
+                  rows?.find(
+                    (row) =>
+                      row.placement.mode === "pinned" &&
+                      row.source.kind === s.kind &&
+                      row.source.params?.[ref.key] === r.value,
+                  ),
+                )
               : undefined,
         });
       }
@@ -297,9 +312,9 @@ function entriesFor(
         terms: `${terms} ${collectionSearchTerms(specs?.get(id))}`,
         params: {},
         used: rows?.filter((row) => row.source.collectionId === id).length ?? 0,
-        existingPosition: rows?.find(
-          (row) => row.placement.mode === "pinned" && row.source.collectionId === id,
-        )?.placement.position,
+        existingPosition: positionOf(
+          rows?.find((row) => row.placement.mode === "pinned" && row.source.collectionId === id),
+        ),
       });
     }
   }
@@ -395,6 +410,7 @@ function SourcePicker({
   error,
   onPick,
   rows,
+  rowPositions,
   pageKey,
   editingFor,
   libraries,
@@ -406,6 +422,7 @@ function SourcePicker({
   error: unknown;
   onPick: (s: PageSource, params: Record<string, string>) => void;
   rows?: PageRow[];
+  rowPositions?: ReadonlyMap<string, number>;
   pageKey: string;
   editingFor: Viewer | null;
   libraries: PageLibrary[];
@@ -420,16 +437,21 @@ function SourcePicker({
   const groups = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const names = new Map(libraries.map((l) => [l.id, l.name]));
-    const entries = entriesFor(sources ?? [], rows, names, collectionMediaTypes, specs).filter(
-      (e) => {
-        const haystack = `${e.title} ${e.description} ${e.terms}`.toLowerCase();
-        return (
-          !needle ||
-          haystack.includes(needle) ||
-          (familySearchTerms.test(needle) && familySearchTerms.test(haystack))
-        );
-      },
-    );
+    const entries = entriesFor(
+      sources ?? [],
+      rows,
+      names,
+      collectionMediaTypes,
+      specs,
+      rowPositions,
+    ).filter((e) => {
+      const haystack = `${e.title} ${e.description} ${e.terms}`.toLowerCase();
+      return (
+        !needle ||
+        haystack.includes(needle) ||
+        (familySearchTerms.test(needle) && familySearchTerms.test(haystack))
+      );
+    });
     const byGroup = new Map<string, PickEntry[]>();
     for (const e of entries) {
       const g = e.source.kind === "collection" ? "collections" : e.source.group || "more";
@@ -469,8 +491,19 @@ function SourcePicker({
             }
           : group,
       );
-  }, [sources, q, locale, rows, libraries, collectionMediaTypes, collectionMedia, specs]);
+  }, [
+    sources,
+    q,
+    locale,
+    rows,
+    libraries,
+    collectionMediaTypes,
+    collectionMedia,
+    specs,
+    rowPositions,
+  ]);
   const canCollect = (sources ?? []).some((s) => s.kind === "collection" && s.available);
+  const emptySearch = Boolean(q.trim() && groups.every((group) => !group.items.length));
   if (error) return <p className="text-sm text-danger">{errorMessage(error)}</p>;
   if (!sources) return <Spinner size={18} label={t("Loading what can fill a row")} />;
   return (
@@ -497,8 +530,18 @@ function SourcePicker({
           onChange={(e) => setQ(e.currentTarget.value)}
         />
       </div>
-      {groups.length === 0 ? (
-        <p className="text-sm text-fg-muted">{t("Nothing matches that search.")}</p>
+      {emptySearch ? (
+        <div className="space-y-2 rounded-lg border border-border p-3 text-sm">
+          <p>{t("No rows match “{query}”.", { query: q.trim() })}</p>
+          {canCollect ? (
+            <Link
+              to={newCollectionLink(pageKey, editingFor, position, q.trim())}
+              className="font-medium text-primary hover:underline"
+            >
+              {t("Make one: Describe it →")}
+            </Link>
+          ) : null}
+        </div>
       ) : null}
       {canCollect && !groups.some((group) => group.group === "collections") ? (
         <Link
@@ -1289,18 +1332,6 @@ function LookSection({
       {!collectionCards ? (
         <>
           <Line
-            label={hideWatchedLabel(experience)}
-            hint={t(
-              "Leave out titles the viewer has finished from this row. Every app honours it.",
-            )}
-          >
-            <Switch
-              aria-label={hideWatchedLabel(experience)}
-              checked={Boolean(look.hideWatched)}
-              onChange={(e) => patch({ hideWatched: e.currentTarget.checked })}
-            />
-          </Line>
-          <Line
             label={t("Numbered")}
             hint={t(
               "Number the first ten, Top 10 style. Plex, Vela, Silo, Jellyfin and Emby show it.",
@@ -1339,18 +1370,6 @@ function LookSection({
               />
             </Line>
           ) : null}
-          <Line label={t("Titles other rows show")}>
-            <Segmented
-              ariaLabel={t("Titles other rows show")}
-              size="sm"
-              value={look.keepWhole ? "keep" : "skip"}
-              onChange={(v) => patch({ keepWhole: v === "keep" })}
-              options={[
-                { value: "skip", label: t("Skip them") },
-                { value: "keep", label: t("Keep this row whole") },
-              ]}
-            />
-          </Line>
         </>
       ) : null}
     </Section>
@@ -1578,49 +1597,27 @@ function PositionField({
     if (Number.isFinite(next) && next !== value) onChange(next);
   };
   return (
-    <div className="flex items-center gap-1">
-      <Button
-        variant="outline"
-        size="sm"
-        aria-label={t("Move up")}
-        disabled={value <= 1}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => commit(String(value - 1))}
-      >
-        <ArrowUp size={14} />
-      </Button>
-      <Input
-        aria-label={t("Position")}
-        role="spinbutton"
-        aria-valuemin={1}
-        aria-valuemax={max}
-        aria-valuenow={value}
-        inputMode="numeric"
-        className="h-8 w-20"
-        value={text ?? value}
-        onChange={(event) => setText(event.currentTarget.value)}
-        onBlur={() => text !== null && commit(text)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            event.currentTarget.blur();
-          } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-            event.preventDefault();
-            commit(String(value + (event.key === "ArrowUp" ? 1 : -1)));
-          }
-        }}
-      />
-      <Button
-        variant="outline"
-        size="sm"
-        aria-label={t("Move down")}
-        disabled={value >= max}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => commit(String(value + 1))}
-      >
-        <ArrowDown size={14} />
-      </Button>
-    </div>
+    <Input
+      aria-label={t("Position")}
+      role="spinbutton"
+      aria-valuemin={1}
+      aria-valuemax={max}
+      aria-valuenow={value}
+      inputMode="numeric"
+      className="h-8 w-20"
+      value={text ?? value}
+      onChange={(event) => setText(event.currentTarget.value)}
+      onBlur={() => text !== null && commit(text)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.currentTarget.blur();
+        } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+          event.preventDefault();
+          commit(String(value + (event.key === "ArrowUp" ? 1 : -1)));
+        }
+      }}
+    />
   );
 }
 
@@ -1628,13 +1625,23 @@ function PlacementSection({
   placement,
   position,
   max,
+  visiblePosition,
+  visiblePositions,
   onChange,
+  onMove,
 }: {
   placement: RowPlacement;
   position: number;
   max: number;
+  visiblePosition?: number;
+  visiblePositions?: number;
   onChange: (placement: RowPlacement) => void;
+  onMove?: (position: number) => void;
 }) {
+  const current = visiblePosition ?? placement.position ?? position;
+  const bound = Math.max(max, visiblePositions ?? 0);
+  const last = visiblePosition !== undefined && visiblePositions ? visiblePositions : bound;
+  const move = onMove ?? ((next: number) => onChange({ ...placement, position: next }));
   return (
     <Section title={t("Where it goes")} hint={t("Changes this page only")}>
       <p className="text-xs text-fg-muted">
@@ -1654,14 +1661,43 @@ function PlacementSection({
           { value: "auto", label: t("Ether places it") },
         ]}
       />
+      {visiblePosition !== undefined || placement.mode === "pinned" ? (
+        <p className="text-sm font-medium">
+          {visiblePosition === undefined
+            ? t("Not in this preview")
+            : t("Currently #{position}", { position: visiblePosition })}
+        </p>
+      ) : null}
       {placement.mode === "pinned" ? (
-        <Line label={t("Position")}>
-          <PositionField
-            value={placement.position ?? position}
-            max={max}
-            onChange={(next) => onChange({ ...placement, position: next })}
-          />
-        </Line>
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={current <= 1}
+              onClick={() => move(current - 1)}
+            >
+              {t("Move up")}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={current >= last}
+              onClick={() => move(current + 1)}
+            >
+              {t("Move down")}
+            </Button>
+            <Button variant="outline" size="sm" disabled={current <= 1} onClick={() => move(1)}>
+              {t("Move to top")}
+            </Button>
+          </div>
+          <details className="text-sm text-fg-muted">
+            <summary className="cursor-pointer">{t("Exact position")}</summary>
+            <div className="mt-2">
+              <PositionField value={current} max={bound} onChange={move} />
+            </div>
+          </details>
+        </div>
       ) : null}
     </Section>
   );
@@ -2229,6 +2265,7 @@ export function RowDrawer({
   onAddCopy,
   onRemove,
   onChangeSource,
+  onMove,
   onTab,
 }: {
   state: DrawerState | null;
@@ -2246,16 +2283,9 @@ export function RowDrawer({
   onAddCopy?: () => void;
   onRemove?: () => void;
   onChangeSource: () => void;
+  onMove?: (position: number) => void;
   onTab: (tab: "settings" | "content") => void;
 }) {
-  // A row already on the page (stored or not yet) edits like any other row.
-  const lookRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (state?.kind === "edit" && state.focusLook && state.tab !== "content") {
-      lookRef.current?.scrollIntoView({ block: "start" });
-      lookRef.current?.focus({ preventScroll: true });
-    }
-  }, [state]);
   const adding = state?.kind === "add" && isNew;
   const location = useLocation();
   const picking = adding && (state.picking || !row);
@@ -2448,6 +2478,7 @@ export function RowDrawer({
           error={ctx.sourcesError}
           onPick={onPick}
           rows={ctx.rows}
+          rowPositions={ctx.rowPositions}
           pageKey={ctx.pageKey}
           editingFor={ctx.editingFor}
           libraries={ctx.library ? [ctx.library] : ctx.libraries}
@@ -2469,12 +2500,101 @@ export function RowDrawer({
                 {t("Choose at least one viewer for this row.")}
               </p>
             ) : (
-              <ContentTab
-                key={`${ctx.pageKey}:${ctx.preview.viewer}:${row.id}`}
-                ctx={ctx}
-                row={row}
-                source={source}
-              />
+              <div className="space-y-5">
+                {source && source.kind !== "collection-cards" ? (
+                  <Section title={t("Title filters")} hint={t("Changes this page only")}>
+                    <Line
+                      label={hideWatchedLabel(experience)}
+                      hint={t(
+                        "Leave out titles the viewer has finished from this row. Every app honours it.",
+                      )}
+                    >
+                      <Switch
+                        aria-label={hideWatchedLabel(experience)}
+                        checked={Boolean(row.look.hideWatched)}
+                        onChange={(event) =>
+                          onChange({
+                            ...row,
+                            look: {
+                              ...row.look,
+                              hideWatched: event.currentTarget.checked || undefined,
+                            },
+                          })
+                        }
+                      />
+                    </Line>
+                    <Line
+                      label={t("Titles other rows show")}
+                      hint={t(
+                        "Skip titles already shown in a row above, or let them appear here again.",
+                      )}
+                    >
+                      <Segmented
+                        ariaLabel={t("Titles other rows show")}
+                        size="sm"
+                        value={row.look.keepWhole ? "keep" : "skip"}
+                        onChange={(value) =>
+                          onChange({
+                            ...row,
+                            look: { ...row.look, keepWhole: value === "keep" || undefined },
+                          })
+                        }
+                        options={[
+                          { value: "skip", label: t("Skip them") },
+                          { value: "keep", label: t("Keep this row whole") },
+                        ]}
+                      />
+                    </Line>
+                  </Section>
+                ) : null}
+                {ctx.rowPreviews?.some((entry) =>
+                  entry.skippedTitles?.some((item) => item.reason === "earlier_row"),
+                ) ? (
+                  <div className="space-y-1 rounded-lg bg-bg-subtle p-3 text-xs text-fg-muted">
+                    {ctx.rowPreviews.flatMap((entry) =>
+                      (entry.skippedTitles ?? [])
+                        .filter((item) => item.reason === "earlier_row")
+                        .map((item) => {
+                          const position = item.earlierRowHubId
+                            ? ctx.previewPositions?.get(item.earlierRowHubId)
+                            : undefined;
+                          return (
+                            <p key={`${entry.hubId}:${item.ratingKey}`}>
+                              {item.earlierRowTitle
+                                ? t("{title} skipped, already in {row}", {
+                                    title: item.title,
+                                    row: item.earlierRowTitle,
+                                  })
+                                : position
+                                  ? t("{title} skipped, already in row #{position}", {
+                                      title: item.title,
+                                      position,
+                                    })
+                                  : t("{title} skipped, already in an earlier row", {
+                                      title: item.title,
+                                    })}
+                            </p>
+                          );
+                        }),
+                    )}
+                    <button
+                      type="button"
+                      className="font-medium text-primary underline"
+                      onClick={() => {
+                        onChange({ ...row, look: { ...row.look, keepWhole: true } });
+                      }}
+                    >
+                      {t("Keep this row whole")}
+                    </button>
+                  </div>
+                ) : null}
+                <ContentTab
+                  key={`${ctx.pageKey}:${ctx.preview.viewer}:${row.id}`}
+                  ctx={ctx}
+                  row={row}
+                  source={source}
+                />
+              </div>
             )
           ) : (
             <div className="space-y-5">
@@ -2490,6 +2610,9 @@ export function RowDrawer({
                   key={`placement-${row.id}`}
                   placement={row.placement}
                   position={ctx.position}
+                  visiblePosition={ctx.visiblePosition}
+                  visiblePositions={ctx.visiblePositions}
+                  onMove={onMove}
                   max={
                     ctx.editingFor && !isNew
                       ? Math.max(
@@ -2502,45 +2625,14 @@ export function RowDrawer({
                   onChange={(placement) => onChange({ ...row, placement })}
                 />
               ) : null}
-              {ctx.rowPreviews?.some((entry) =>
-                entry.skippedTitles?.some((item) => item.reason === "earlier_row"),
-              ) ? (
-                <div className="space-y-1 rounded-lg bg-bg-subtle p-3 text-xs text-fg-muted">
-                  {ctx.rowPreviews.flatMap((entry) =>
-                    (entry.skippedTitles ?? [])
-                      .filter((item) => item.reason === "earlier_row")
-                      .map((item) => {
-                        const position = item.earlierRowHubId
-                          ? ctx.previewPositions?.get(item.earlierRowHubId)
-                          : undefined;
-                        return (
-                          <p key={`${entry.hubId}:${item.ratingKey}`}>
-                            {position
-                              ? t("{title} skipped, already in row #{position}", {
-                                  title: item.title,
-                                  position,
-                                })
-                              : t("{title} skipped, already in an earlier row", {
-                                  title: item.title,
-                                })}
-                          </p>
-                        );
-                      }),
-                  )}
-                  <button
-                    type="button"
-                    className="font-medium text-primary underline"
-                    onClick={() => {
-                      onChange({ ...row, look: { ...row.look, keepWhole: true } });
-                      lookRef.current?.scrollIntoView({ block: "start" });
-                      lookRef.current?.focus({ preventScroll: true });
-                    }}
-                  >
-                    {t("Keep this row whole")}
-                  </button>
-                </div>
-              ) : null}
               <Section title={t("What fills it")} hint={t("Changes this page only")}>
+                {isBanner ? (
+                  <p className="text-xs text-fg-muted">
+                    {t(
+                      "Continue Watching can appear here when a title has wide artwork. Moving that row does not choose the banner.",
+                    )}
+                  </p>
+                ) : null}
                 <Line
                   label={
                     <span className="inline-flex items-center gap-2">
@@ -2698,14 +2790,12 @@ export function RowDrawer({
                 />
               ) : null}
               {source ? (
-                <div ref={lookRef} tabIndex={-1}>
-                  <LookSection
-                    look={row.look}
-                    source={source}
-                    experience={experience}
-                    onChange={(look) => onChange({ ...row, look })}
-                  />
-                </div>
+                <LookSection
+                  look={row.look}
+                  source={source}
+                  experience={experience}
+                  onChange={(look) => onChange({ ...row, look })}
+                />
               ) : null}
               <VisibilitySection
                 key={`visibility-${row.id}`}

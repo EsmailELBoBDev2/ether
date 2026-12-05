@@ -3252,6 +3252,21 @@ export function createFakeServer(opts: FakeOptions = {}) {
       if (seg[2] === "settings") return json({ fieldErrors: null });
       return json({ ok: true });
     }
+    if (seg[1] === "child-setup" && method === "GET") {
+      const rating = url.searchParams.get("rating");
+      return json(
+        Object.fromEntries(
+          mockLibs.map((library) => [
+            library.id,
+            !rating || library.source === "builtin"
+              ? "fits"
+              : library.source === "plugin"
+                ? "unknown"
+                : "above",
+          ]),
+        ),
+      );
+    }
     if (seg[1] === "collection-sources" && method === "POST") {
       // The "From a collection" picker: the owner's collections, never their
       // members.

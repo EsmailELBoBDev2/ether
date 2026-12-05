@@ -405,7 +405,7 @@ export function RowGrid({
 export function previewHiddenReason(row: PreviewRow): string | undefined {
   switch (row.hiddenCode) {
     case "only_fixed":
-      return t("Only fixed rows are shown");
+      return t("This page only shows rows you chose");
     case "watched":
       return t("Already watched");
     case "restricted":

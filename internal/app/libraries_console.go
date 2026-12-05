@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
@@ -513,8 +514,59 @@ func (c *librariesConsole) library(w http.ResponseWriter, r *http.Request) (core
 	return lib, true
 }
 
+// childLibraryChoices tests the same stored rating and membership filters used
+// for browsing. An unavailable library stays unselected until the owner checks it.
+func (c *librariesConsole) childLibraryChoices(w http.ResponseWriter, r *http.Request) {
+	rating := strings.TrimSpace(r.URL.Query().Get("rating"))
+	if rating != "" && contentrating.EnforceLevelOf(rating) == contentrating.Unrated {
+		libError(w, http.StatusBadRequest, "Invalid rating limit")
+		return
+	}
+	ctx := core.WithLocalResponse(r.Context())
+	libs, err := c.app.libraries.List(ctx)
+	if err != nil {
+		libError(w, http.StatusInternalServerError, "Could not list libraries")
+		return
+	}
+	choices := make(map[core.LibraryID]string, len(libs))
+	for _, lib := range libs {
+		status := "above"
+		fits, err := c.libraryHasTitleWithinRating(ctx, lib, rating)
+		switch {
+		case err != nil:
+			status = "unknown"
+		case fits:
+			status = "fits"
+		}
+		choices[lib.ID] = status
+	}
+	libJSON(w, http.StatusOK, choices)
+}
+
+func (c *librariesConsole) libraryHasTitleWithinRating(ctx context.Context, lib core.Library, rating string) (bool, error) {
+	if lib.Source == core.LibraryPlugin {
+		items, _, err := c.services()
+		if err != nil {
+			return false, err
+		}
+		policy, err := items.LibraryPolicy(ctx, lib)
+		if err != nil {
+			return false, err
+		}
+		page, err := items.Browse(ctx, pluginitems.BrowseQuery{
+			LibraryID: lib.ID, Policy: policy, AnyLevel: true, MaxContentRating: rating, Limit: 1, NoTotal: true,
+		})
+		return len(page.Items) > 0, err
+	}
+	page, err := c.browseTitles(ctx, lib, core.Filter{MaxContentRating: rating}, core.BrowseQuery{
+		Sort: core.SortKey, Limit: 1, NoTotal: true, CursorPage: true,
+	})
+	return len(page.Items) > 0, err
+}
+
 func (c *librariesConsole) handler() http.Handler {
 	mux := &route.Mux{}
+	mux.HandleFunc("GET /child-setup", c.childLibraryChoices)
 	mux.HandleFunc("POST /list", func(w http.ResponseWriter, r *http.Request) {
 		libs, err := c.app.libraries.List(r.Context())
 		if err != nil {

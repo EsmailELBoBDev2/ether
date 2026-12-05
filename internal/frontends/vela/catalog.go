@@ -1067,17 +1067,21 @@ func (i *instance) buildBootstrap(r *http.Request, v *frontend.Viewer, t string,
 		return nil, e
 	}
 	var heroes []object
-	bannerTitle, bannerEnabled := "", true
+	bannerTitle, bannerEnabled, firstRow := "", true, false
 	var bannerFilter func([]frontend.RatingKey) []frontend.RatingKey
 	if page, ok := i.host.ProfileRowPages.(interface {
-		FeaturedBanner(context.Context, *frontend.Viewer, frontend.Device) (string, func([]frontend.RatingKey) []frontend.RatingKey, bool)
+		FeaturedBanner(context.Context, *frontend.Viewer, frontend.Device) (string, func([]frontend.RatingKey) []frontend.RatingKey, bool, bool)
 	}); ok {
-		bannerTitle, bannerFilter, bannerEnabled = page.FeaturedBanner(r.Context(), v, requestDevice(r))
+		bannerTitle, bannerFilter, bannerEnabled, firstRow = page.FeaturedBanner(r.Context(), v, requestDevice(r))
 	}
 	if bannerEnabled {
-		heroes = heroesFromRows(filterHeroRows(rows, bannerFilter), sources)
+		candidates := rows
+		if firstRow {
+			candidates = rows[:min(1, len(rows))]
+		}
+		heroes = heroesFromRows(filterHeroRows(candidates, bannerFilter), sources)
 	}
-	if bannerEnabled && len(heroes) < 6 {
+	if bannerEnabled && !firstRow && len(heroes) < 6 {
 		fill, err := i.heroFallback(r, v, t, heroes, sources)
 		if err != nil {
 			return nil, err

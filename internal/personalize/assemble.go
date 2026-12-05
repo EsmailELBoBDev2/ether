@@ -889,6 +889,12 @@ func (a *assembly) contextItemWindows(c *candRow) ([]candItem, []candItem) {
 		// pool before context filtering and the page's deduplication draft.
 		src = append(append([]candItem(nil), c.typed[core.TypeMovie]...), c.typed[core.TypeShow]...)
 	}
+	preferFamily := false
+	switch c.kind {
+	case KindShortOnTime, KindAcclaimed, KindShowcase:
+		level := contentrating.LevelOf(a.user.MaxContentRating)
+		preferFamily = level >= contentrating.AllAges && level <= contentrating.Parental
+	}
 	out := make([]candItem, 0, len(src))
 	for _, it := range src {
 		if a.hidden[it.t.Key] || !a.typeOK(&it.t) {
@@ -904,6 +910,9 @@ func (a *assembly) contextItemWindows(c *candRow) ([]candItem, []candItem) {
 			continue // the context target orders the row (adjust), isShort bounds it
 		}
 		if !c.keepOrder {
+			if preferFamily && anyShared(normGenres(it.t.Genres), []string{"Family", "Animation", "Kids"}) {
+				it.base += 0.3
+			}
 			it.base += a.adjust(c, &it, target)
 		}
 		out = append(out, it)

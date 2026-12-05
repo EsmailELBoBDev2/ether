@@ -2658,11 +2658,20 @@ export function RowDrawer({
               ) : null}
               <Section title={t("What fills it")} hint={t("Changes this page only")}>
                 {isBanner ? (
-                  <p className="text-xs text-fg-muted">
-                    {t(
-                      "Continue Watching can appear here when a title has wide artwork. Moving that row does not choose the banner.",
-                    )}
-                  </p>
+                  <Line label={t("Feature titles from")}>
+                    <Segmented
+                      ariaLabel={t("Feature titles from")}
+                      size="sm"
+                      value={row.look.bannerSource ?? "visible-rows"}
+                      options={[
+                        { value: "visible-rows", label: t("Rows this viewer can see") },
+                        { value: "first-row", label: t("The first row on this page") },
+                      ]}
+                      onChange={(bannerSource) =>
+                        onChange({ ...row, look: { ...row.look, bannerSource } })
+                      }
+                    />
+                  </Line>
                 ) : null}
                 <Line
                   label={

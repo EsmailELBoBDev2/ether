@@ -1053,12 +1053,14 @@ export function createPagesMock(deps: Deps) {
     const counted = rows.filter(
       (r) => !r.ghost && !r.pageFull && !r.present.surface && r.kind !== "featured-banner",
     );
-    const featured = counted.find((row) => row.kind === "trending" && row.items?.length);
-    if (featured) {
-      for (const banner of banners) {
-        banner.bannerSource = featured.title;
-        banner.items = featured.items?.slice(0, 6) ?? [];
-      }
+    for (const banner of banners) {
+      const featured =
+        banner.look?.bannerSource === "first-row"
+          ? rows.find((row) => !row.ghost && !row.pageFull && row.kind !== "featured-banner")
+          : counted.find((row) => row.kind === "trending" && row.items?.length);
+      if (!featured?.items?.length) continue;
+      banner.bannerSource = featured.title;
+      banner.items = featured.items.slice(0, 6);
     }
     const kidViewer = kid ? deps.viewers().find((v) => v.id === KID) : undefined;
     return {

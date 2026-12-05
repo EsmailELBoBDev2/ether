@@ -504,7 +504,14 @@ describe("Recommendations designer", () => {
         rows.splice(
           index,
           1,
-          { ...row, kind: "more-from-person", title: "More from North", hubId: "north" },
+          {
+            ...row,
+            kind: "more-from-person",
+            title: "More from North",
+            displayName: "More from people",
+            variantLabel: "More from West",
+            hubId: "north",
+          },
           { ...row, kind: "more-from-person", title: "More from South", hubId: "south" },
         );
         preview.summary.rows++;
@@ -576,7 +583,20 @@ describe("Recommendations designer", () => {
     });
     expect(writes.at(-1)?.body).not.toHaveProperty("bedtime");
     expect(calls(fake, "PUT", "/pages/library:")).toHaveLength(2);
-    expect(calls(fake, "PUT", "/pages/home")).toHaveLength(1);
+    const homeWrites = calls(fake, "PUT", "/pages/home");
+    expect(homeWrites).toHaveLength(1);
+    expect(homeWrites[0]?.body).toMatchObject({
+      variants: expect.arrayContaining([
+        expect.objectContaining({
+          viewer: 3,
+          rows: expect.arrayContaining([
+            expect.objectContaining({
+              look: expect.objectContaining({ bannerSource: "first-row" }),
+            }),
+          ]),
+        }),
+      ]),
+    });
     expect(peekDraft("home")).toBeNull();
   });
 

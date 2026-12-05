@@ -45,21 +45,21 @@ func migrateFeaturedBanner(ctx context.Context, tx *sql.Tx) error {
 
 // FeaturedBanner checks the effective Home page before Vela composes heroes.
 // The banner sits above numbered shelves and uses none of their row budget.
-func (e *Engine) FeaturedBanner(ctx context.Context, user *core.User, dev core.Device) (string, func([]core.RatingKey) []core.RatingKey, bool) {
+func (e *Engine) FeaturedBanner(ctx context.Context, user *core.User, dev core.Device) (string, func([]core.RatingKey) []core.RatingKey, bool, bool) {
 	hc := core.NewHubContext(e.now().In(e.loc), dev.Product, dev.Platform, dev.DeviceName)
-	id, title, filter := e.FeaturedBannerAt(ctx, user, hc)
-	return title, filter, id != ""
+	id, title, filter, firstRow := e.FeaturedBannerAt(ctx, user, hc)
+	return title, filter, id != "", firstRow
 }
 
 // FeaturedBannerAt resolves the active banner for the same situation as the rows.
-func (e *Engine) FeaturedBannerAt(ctx context.Context, user *core.User, hc core.HubContext) (id, title string, filter func([]core.RatingKey) []core.RatingKey) {
+func (e *Engine) FeaturedBannerAt(ctx context.Context, user *core.User, hc core.HubContext) (id, title string, filter func([]core.RatingKey) []core.RatingKey, firstRow bool) {
 	pl := e.planFor(ctx, user.ID, surfHome)
 	for _, r := range pl.rules {
 		if r.Source == KindFeaturedBanner && r.active(user.ID, hc) {
-			return r.RowID, r.Name, e.featuredBannerFilter(ctx, user, hc, pl, r)
+			return r.RowID, r.Name, e.featuredBannerFilter(ctx, user, hc, pl, r), r.Look.BannerSource == core.BannerFirstRow
 		}
 	}
-	return "", "", nil
+	return "", "", nil, false
 }
 
 func (e *Engine) featuredBannerFilter(ctx context.Context, user *core.User, hc core.HubContext, pl *pagePlan, r *rule) func([]core.RatingKey) []core.RatingKey {

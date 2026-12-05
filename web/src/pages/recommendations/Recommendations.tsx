@@ -2664,7 +2664,7 @@ function PageEditor({
     <div className="mx-auto max-w-6xl">
       <header className="mb-4">
         <h2 className="text-2xl font-semibold tracking-tight text-fg sm:text-3xl">
-          {pageKey === PAGE_HOME ? t("TV Home") : pageName}
+          {pageName}
         </h2>
         <p className="mt-1 text-sm text-fg-muted">
           {t(

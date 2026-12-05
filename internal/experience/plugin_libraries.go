@@ -2240,9 +2240,14 @@ func (s *Service) LibraryFacetPeople(ctx context.Context, viewer *core.Viewer, _
 // plugin library's Recommended tab before per-library layout policies run.
 func (s *Service) PluginLibraryCandidateRows(ctx context.Context, viewer *core.Viewer, viewID, tab string) ([]frontend.Row, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
-	v, err := s.viewer(ctx, viewer)
-	if err != nil {
-		return nil, err
+	v := viewer
+	// The owner Designer's shared preview has no account or watch state.
+	if viewer == nil || viewer.ID != 0 {
+		var err error
+		v, err = s.viewer(ctx, viewer)
+		if err != nil {
+			return nil, err
+		}
 	}
 	result, _, _, err := s.pluginLibraryCandidateRowsForTab(ctx, v, core.Device{}, viewID, tab)
 	return result.Rows, err

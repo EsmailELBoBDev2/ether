@@ -414,6 +414,7 @@ type Handler struct {
 	proxyHintNames proxyHintCache
 	imports        providerImports
 	rebuilds       collectionRebuilds
+	pagePreviews   pagePreviewCache
 }
 
 // NewHandler builds the admin handler. It panics when Deps.Config is nil.

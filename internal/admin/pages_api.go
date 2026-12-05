@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -363,6 +364,13 @@ func (h *Handler) handlePagePreview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	cacheKey, cacheable := pagePreviewKey(e, viewer, key, body, time.Now())
+	if cacheable {
+		if data := h.pagePreviews.get(cacheKey); data != nil {
+			writePagePreview(w, data)
+			return
+		}
+	}
 	out, err := e.PreviewPage(r.Context(), viewer, key, body)
 	if err != nil {
 		writePageError(w, err)
@@ -374,9 +382,19 @@ func (h *Handler) handlePagePreview(w http.ResponseWriter, r *http.Request) {
 		"context": map[string]any{"device": out.Context.Device, "daypart": out.Context.Daypart, "weekend": out.Context.Weekend},
 	}
 	if out.PersonalPicksPendingFor != "" {
+		// Picks are still being built; a cached copy would keep saying so.
 		response["personalPicksPendingFor"] = out.PersonalPicksPendingFor
+		cacheable = false
 	}
-	writeJSON(w, http.StatusOK, response)
+	data, err := json.Marshal(response)
+	if err != nil {
+		writePageError(w, err)
+		return
+	}
+	if cacheable {
+		h.pagePreviews.put(cacheKey, data)
+	}
+	writePagePreview(w, data)
 }
 
 func (h *Handler) handlePageRowPreview(w http.ResponseWriter, r *http.Request) {

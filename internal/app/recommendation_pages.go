@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -211,12 +212,8 @@ func (a *App) pluginPageCandidates(ctx context.Context, viewer *core.User, id co
 		return nil
 	}
 	v := viewer
-	if v == nil || v.ID <= 0 {
-		if owner, err := a.users.Owner(ctx); err == nil && owner != nil {
-			v = owner
-		} else {
-			v = &core.User{ID: 1, IsOwner: true}
-		}
+	if v == nil {
+		v = &core.User{}
 	}
 	cands, err := svc.Service.PluginLibraryCandidateRows(ctx, v, strconv.FormatInt(int64(id), 10), tab)
 	if err != nil {
@@ -261,7 +258,10 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 			}
 		}
 	}
-	ctx = svc.NoProviderWait(reqmemo.With(ctx))
+	if !reqmemo.Active(ctx) {
+		ctx = reqmemo.With(ctx)
+	}
+	ctx = svc.NoProviderWait(ctx)
 	var assembled []frontend.Row
 	if pluginTab != "" {
 		var result frontend.PluginShelfRows
@@ -270,14 +270,16 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 	} else {
 		sit := situationFor(req)
 		sit.Device, sit.Now, sit.Daypart, sit.Weekend = hc.Device, hc.Now, hc.Daypart, hc.Weekend
-		assembled, err = svc.Service.SnapshotRows(rowSnapshotContext(ctx, sit), req)
+		assembled, err = reqmemo.Do(ctx, fmt.Sprintf("preview:vela:%d:%s:%s:%d", viewer.ID, key, hc.Device, hc.Now.UnixNano()), func() ([]frontend.Row, error) {
+			return svc.Service.SnapshotRows(rowSnapshotContext(ctx, sit), req)
+		})
 	}
 	if err != nil {
 		return nil, true, err
 	}
 	rows := make([]core.HomeRow, 0, len(assembled))
 	settings := a.cfg.Read().Frontends["vela"].Settings
-	assembled = slices.DeleteFunc(assembled, func(row frontend.Row) bool {
+	assembled = slices.DeleteFunc(slices.Clone(assembled), func(row frontend.Row) bool {
 		return !vela.RowOffered(settings, row.Kind, row.Purpose)
 	})
 	if key == core.PageHome && a.personalize != nil {

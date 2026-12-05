@@ -514,6 +514,15 @@ func (e *Engine) NormalizePage(ctx context.Context, p core.RowPage) (core.RowPag
 		if r.Scope.PerLibrary && !src.Split {
 			return p, &ValidationError{Problems: []Problem{{fmt.Sprintf("rows[%d].scope", i), "this row can't be shown as one row per library"}}}
 		}
+		if id, _, library := p.Key.Library(); library && tvLibrarySource(src.Kind) {
+			lib, found := e.pageLibraryFor(ctx, id)
+			if !found {
+				lib.MediaType, _ = e.sectionMediaType(ctx, int(id))
+			}
+			if lib.Plugin != "" || lib.MediaType != core.TypeShow {
+				return p, &ValidationError{Problems: []Problem{{fmt.Sprintf("rows[%d].source", i), "this row fits Home and TV libraries"}}}
+			}
+		}
 		if src.HomeOnly && p.Key != core.PageHome {
 			return p, &ValidationError{Problems: []Problem{{fmt.Sprintf("rows[%d].source", i), "this row only fits Home"}}}
 		}

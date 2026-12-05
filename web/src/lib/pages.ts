@@ -244,7 +244,13 @@ export interface PreviewRow {
   hiddenCode?: string;
   duplicateOf?: string;
   emptyReason?:
-    "no-history" | "duplicate" | "no-titles" | "not-now" | "home-overlap" | "minimum-size";
+    | "no-history"
+    | "personal"
+    | "duplicate"
+    | "no-titles"
+    | "not-now"
+    | "home-overlap"
+    | "minimum-size";
   emptyCount?: number;
   minimumCount?: number;
   previewAs?: number;

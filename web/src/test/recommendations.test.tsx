@@ -27,9 +27,9 @@ function showAlex() {
   sessionStorage.setItem("ether.recommendations.scopes", JSON.stringify({ 1: "everyone" }));
 }
 
-async function home() {
+async function home(as = 1) {
   showAlex();
-  const r = renderApp("/recommendations?as=1");
+  const r = renderApp(`/recommendations?as=${as}`);
   await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
   return r;
 }
@@ -61,7 +61,7 @@ afterEach(() => {
 
 describe("Recommendations designer", () => {
   it("shows the page as the one list of rows, with placement, kind and fan-out", async () => {
-    const { fake } = await home();
+    const { fake } = await home(1);
     const cw = screen.getByRole("region", { name: "#1: Continue Watching" });
     expect(within(cw).getByText("Always #1")).toBeInTheDocument();
     expect(within(cw).getByText("Each viewer sees their own titles")).toBeVisible();
@@ -79,6 +79,14 @@ describe("Recommendations designer", () => {
     // No row list outside the page.
     expect(screen.queryByRole("tab", { name: "Overrides" })).toBeNull();
     expect(screen.getByRole("heading", { name: "Home screens" })).toBeInTheDocument();
+  });
+
+  it("previews Everyone without selecting a viewer or showing their watch history", async () => {
+    const { fake } = renderApp("/recommendations?as=everyone");
+    const row = await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
+    expect(within(row).getByText("Each viewer’s own")).toBeInTheDocument();
+    expect(within(row).queryAllByRole("img")).toHaveLength(0);
+    expect(lastPreview(fake).viewer).toBeUndefined();
   });
 
   it("previews Everyone without borrowing watch history and remembers the choice", async () => {
@@ -223,7 +231,9 @@ describe("Recommendations designer", () => {
     expect(calls(fake, "PUT", "/pages")).toHaveLength(0);
     expect(peekDraft(key)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Change the order" }));
-    expect(row).toContainElement(document.activeElement as HTMLElement);
+    expect(screen.getByRole("region", { name: "#1: Continue Watching" })).toContainElement(
+      document.activeElement as HTMLElement,
+    );
   });
 
   it("shares a page with Collections without passing along a preview-only viewer", async () => {
@@ -320,7 +330,8 @@ describe("Recommendations designer", () => {
     }, WAIT);
     await waitFor(() => {
       const content = calls(fake, "POST", "/pages/home/rows/preview").at(-1)?.body as PreviewBody;
-      expect(content).toMatchObject({ viewer: 1, device: "tv", at: lastPreview(fake).at });
+      expect(content).toMatchObject({ device: "tv", at: lastPreview(fake).at });
+      expect(content.viewer).toBeUndefined();
       expect(
         content.page?.rows.find((row) => row.source.kind === "continue")?.look.hideWatched,
       ).toBe(true);

@@ -340,12 +340,35 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
       look: {},
     },
     {
+      kind: "newly-available-episodes",
+      title: t("Newly available episodes"),
+      description: t(
+        "Episodes that became playable on this server in the time you choose, newest first, if any are still available.",
+      ),
+      group: "new",
+      personal: false,
+      params: [
+        {
+          key: "window",
+          label: t("Became playable in the last"),
+          type: "choice",
+          default: "2-months",
+          choices: [
+            { value: "2-weeks", label: t("2 weeks") },
+            { value: "1-month", label: t("1 month") },
+            { value: "2-months", label: t("2 months") },
+            { value: "3-months", label: t("3 months") },
+          ],
+        },
+      ],
+      look: {},
+    },
+    {
       kind: "watchlist",
       title: t("Watchlist"),
       description: t("Titles on the viewer’s watchlist."),
       group: "keep",
       personal: true,
-      homeOnly: true,
       params: [
         {
           key: "splitByAvailability",
@@ -648,7 +671,13 @@ export function createPagesMock(deps: Deps) {
     const { page } = current(key);
     const used = new Map<string, number>();
     for (const r of page.rows) used.set(r.source.kind, (used.get(r.source.kind) ?? 0) + 1);
-    const sources: PageSource[] = builtinSources().map((s) => {
+    const candidates = builtinSources().filter(
+      (s) =>
+        !lib ||
+        !["watchlist", "newly-available-episodes"].includes(s.kind) ||
+        (!lib.plugin && lib.mediaType === "show"),
+    );
+    const sources: PageSource[] = candidates.map((s) => {
       const fits = pageLibs.filter((l) => (s.needs ?? []).every((n) => capsOf(l).includes(n)));
       const missingMetadata =
         ["trending", "popular", "airing-today", "upcoming"].includes(s.kind) &&
@@ -885,8 +914,8 @@ export function createPagesMock(deps: Deps) {
         );
         continue;
       }
-      if (viewer === 0 && ["continue", "up-next", "because-you-watched"].includes(r.source.kind)) {
-        ghost("Hidden for Typical viewer: personal row", { emptyReason: "no-history" });
+      if (viewer === 0 && info?.personal && !surface) {
+        ghost("", { emptyReason: "personal" });
         continue;
       }
       if (

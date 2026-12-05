@@ -13,12 +13,13 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
 // Owner previews of Recommendations pages: the same assembly and
 // arrangement the apps get, for a viewer (or the typical viewer), a device
 // and a moment, under the saved page or an unsaved draft. Nothing is
-// stored, memoized or recorded as an impression.
+// persisted or recorded as an impression.
 
 type previewPageKey struct{}
 type pageDiagnosticsKey struct{}
@@ -37,6 +38,7 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 	if !key.Valid() {
 		return nil, &ValidationError{Problems: []Problem{{"page", "must be home or library:<id>/<tab>"}}}
 	}
+	ctx = reqmemo.With(core.WithLocalResponse(ctx))
 	ctx, user, hc, err := e.previewContext(ctx, viewer, key, req.Page, req.Device, req.At)
 	if err != nil {
 		return nil, err
@@ -49,6 +51,9 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 	ctx = context.WithValue(ctx, previewVariantsKey{}, variants)
 	skipped := make(map[string][]core.SkippedRowTitle)
 	ctx = core.WithRowPreviewObserver(ctx, func(hub string, title core.Title, reason, earlier string) {
+		if user.ID == 0 && reason == "restriction" {
+			return
+		}
 		const maxSkippedPerRow = 100
 		if len(skipped[hub]) < maxSkippedPerRow {
 			skipped[hub] = append(skipped[hub], core.SkippedRowTitle{RatingKey: title.Key, Title: title.Title, Reason: reason, EarlierRowHubID: earlier})
@@ -119,7 +124,32 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 			visibleNames[row.HubID] = row.Title
 		}
 	}
+	personalRows := make(map[string]bool)
 	for _, r := range rows {
+		kind := e.previewSourceKind(r.HubID, r.Kind)
+		info, _ := e.sourceInfo(kind)
+		if user.ID == 0 && (r.Personal || info.Personal) {
+			rule := pl.byRow[r.RowID]
+			if rule == nil || personalRows[r.RowID] {
+				continue
+			}
+			personalRows[r.RowID] = true
+			if gate, _ := rule.hiddenReason(0, hc); gate == "" {
+				out.Rows = append(out.Rows, core.HomeRow{
+					HubID: "preview-personal:" + r.RowID, RowID: r.RowID,
+					Title: firstNonEmptyString(rule.Name, info.Title, r.Title),
+					Mode:  r.Mode, Look: r.Look, Kind: kind, Source: r.Source,
+					Personal: true, Ghost: true, EmptyReason: "personal",
+				})
+				continue
+			}
+		}
+		if user.ID == 0 {
+			switch r.HiddenCode {
+			case "restricted", "filtered_by_restrictions", "collection_not_shared", "filtered_by_language":
+				r.HiddenCode, r.HiddenReason = "", ""
+			}
+		}
 		if (r.Why == whyFitLeads || strings.HasSuffix(r.Why, whyFitAfter) || r.Why == "Fits what this viewer plays") && !hasHistory() {
 			r.Why = "Picked for this page"
 		}
@@ -132,7 +162,6 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 			skip := &r.SkippedTitles[i]
 			skip.EarlierRowTitle = visibleNames[skip.EarlierRowHubID]
 		}
-		kind := e.previewSourceKind(r.HubID, r.Kind)
 		switch kind {
 		case KindShowcase, KindBecause:
 			var name string
@@ -289,7 +318,7 @@ func continuePreviewShow(item core.Title) core.RatingKey {
 // key, the viewer (nil is the typical viewer) and the request context.
 func (e *Engine) previewContext(ctx context.Context, viewer *core.User, key core.PageKey, draft *core.RowPage, device string, at time.Time) (context.Context, *core.User, core.HubContext, error) {
 	if draft != nil {
-		p := *draft
+		p := clonePage(*draft)
 		if p.Key == "" {
 			p.Key = key
 		}
@@ -375,8 +404,8 @@ func (e *Engine) previewRows(ctx context.Context, user *core.User, hc core.HubCo
 	if available {
 		ctx = core.WithRowPreviewObserver(ctx, nil)
 		ctx = context.WithValue(ctx, velaFallbackObserverKey{}, (*atomic.Bool)(nil))
-		hc.Product = "Vela"
 	}
+	hc.Product = "Vela"
 	p, err := e.PreviewHome(ctx, user, hc, sectionOfKey(key), count)
 	if err != nil {
 		return nil, err
@@ -744,4 +773,14 @@ func firstNonEmptyString(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// PreviewRevision allows the admin endpoint to reuse a preview within a
+// minute while invalidating it on page, model, or catalogue policy changes.
+func (e *Engine) PreviewRevision(viewer *core.User, at time.Time) string {
+	var policy int64
+	if e.opts.CatalogRulesRevision != nil && viewer != nil {
+		policy = e.opts.CatalogRulesRevision(viewer)
+	}
+	return fmt.Sprintf("%d/%s/%d", e.LayoutVersion(), e.VelaListingRevision(userID(viewer), at), policy)
 }

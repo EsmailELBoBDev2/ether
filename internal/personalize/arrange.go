@@ -52,8 +52,6 @@ func arrangePageRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubC
 		}
 		activeRows = append(activeRows, row)
 	}
-	// Starter rows use the engine's usual lead order.
-	_, defaults := leadDefaults(activeRows, pl, maxRows)
 	availableWatchlists := visibleWatchlistCompanions(activeRows)
 	var pool []arrangeCandidate
 	hidden := []core.HomeRow{}
@@ -91,18 +89,28 @@ func arrangePageRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubC
 			hidden = append(hidden, row)
 			continue
 		}
-		explicitAlways := p.Status == "always"
-		cp := p
-		if pl.starterAuto(cp) {
-			if fallback := defaults[row.HubID]; fallback != nil {
-				cp = fallback
-				// Worded from its real neighbour once placed (etherPlacedWhy).
-				row.Why = whyFitLeads
-			}
-		}
-		pool = append(pool, arrangeCandidate{row, cp, 0, explicitAlways})
+		pool = append(pool, arrangeCandidate{row, p, 0, p.Status == "always"})
 	}
 	compactMissingPins(pl, pool)
+	// Give starter rows their usual order within the slots left by the
+	// eligible fixed rows, after those rows have moved to close any gaps.
+	eligible := make([]core.HomeRow, 0, len(pool))
+	placements := make(map[string]*rule, len(pool))
+	for _, c := range pool {
+		eligible = append(eligible, c.r)
+		if !pl.starterAuto(c.p) {
+			placements[c.r.HubID] = c.p
+		}
+	}
+	defaults := leadDefaults(eligible, placements, maxRows)
+	for i := range pool {
+		c := &pool[i]
+		if fallback := defaults[c.r.HubID]; fallback != nil && pl.starterAuto(c.p) {
+			c.p = fallback
+			// Worded from its real neighbour once placed (etherPlacedWhy).
+			c.r.Why = whyFitLeads
+		}
+	}
 	// Explanation-only hidden rows are absent from the apps' candidate list.
 	// Compute ranking from the eligible pool so their presence in a preview
 	// cannot change the relative effect of owner priority weights.

@@ -666,15 +666,35 @@ func TestScopedPageSavesPreserveOtherEdits(t *testing.T) {
 }
 
 func TestEmptyFixedRowCollapsesBeforeAutomaticRows(t *testing.T) {
-	page := rpage(libPage(2), prow(KindContinue, core.PlacementPinned, 1),
-		prow(KindTrending, core.PlacementAuto, 0), prow(KindUpNext, core.PlacementPinned, 3))
-	rows := []core.HomeRow{
-		pageServedRow("tv.trending@2", KindTrending, 12),
-		pageServedRow("tv.ondeck@2", KindUpNext, 1),
-	}
-	got := pageVisibleIDs(arrangePage(rows, compilePage(page, true, 1, nil), 1, hubContext(testNow, core.DeviceTV), 8))
-	if !slices.Equal(got, []string{"tv.ondeck@2", "tv.trending@2"}) {
-		t.Fatalf("page order = %v", got)
+	for _, tc := range []struct {
+		key                          core.PageKey
+		continueID, upNext, trending string
+	}{
+		{core.PageHome, "home.continue", "home.ondeck", "home.trending"},
+		{libPage(2), "tv.inprogress.2", "tv.ondeck@2", "tv.trending@2"},
+	} {
+		t.Run(string(tc.key), func(t *testing.T) {
+			trending := prow(KindTrending, core.PlacementAuto, 0)
+			trending.ID = starterRowID(tc.key, KindTrending)
+			page := rpage(tc.key, prow(KindContinue, core.PlacementPinned, 1),
+				trending, prow(KindUpNext, core.PlacementPinned, 2))
+			rows := []core.HomeRow{
+				pageServedRow(tc.trending, KindTrending, 12),
+				pageServedRow(tc.continueID, KindContinue, 0),
+				pageServedRow(tc.upNext, KindUpNext, 1),
+			}
+			pl := compilePage(page, true, 1, nil)
+			hc := hubContext(testNow, core.DeviceTV)
+			got := pageVisibleIDs(arrangePage(rows, pl, 1, hc, 8))
+			if !slices.Equal(got, []string{tc.upNext, tc.trending}) {
+				t.Fatalf("order with empty Continue Watching = %v", got)
+			}
+			rows[1] = pageServedRow(tc.continueID, KindContinue, 1)
+			got = pageVisibleIDs(arrangePage(rows, pl, 1, hc, 8))
+			if !slices.Equal(got, []string{tc.continueID, tc.upNext, tc.trending}) {
+				t.Fatalf("order with populated Continue Watching = %v", got)
+			}
+		})
 	}
 }
 

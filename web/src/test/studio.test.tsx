@@ -415,8 +415,10 @@ describe("Collection Studio gallery", () => {
     fireEvent.click(card);
     expect(await screen.findByDisplayValue("Hidden Gems", {}, WAIT)).toBeInTheDocument();
     expect(
-      within(await screen.findByRole("dialog", { name: "New collection" }, WAIT)).getByText(
+      await within(await screen.findByRole("dialog", { name: "New collection" }, WAIT)).findByText(
         "Rating is at least 7.3",
+        {},
+        WAIT,
       ),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save & back to Templates" }));

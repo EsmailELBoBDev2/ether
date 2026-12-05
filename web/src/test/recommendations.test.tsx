@@ -24,7 +24,10 @@ async function home() {
   return r;
 }
 
-afterEach(() => localStorage.clear());
+afterEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+});
 
 describe("Recommendations designer", () => {
   it("shows the page as the one list of rows, with placement, kind and fan-out", async () => {
@@ -272,6 +275,20 @@ describe("Recommendations designer", () => {
     );
   });
 
+  it("saves the child preset and turns off suggested rows together", async () => {
+    const { fake } = renderApp("/recommendations?editing=3");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Set up The Kids as a child" }, WAIT),
+    );
+    const setup = await screen.findByRole("dialog", { name: "Set up The Kids as a child" }, WAIT);
+    const save = within(setup).getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toBeEnabled(), WAIT);
+    fireEvent.click(save);
+    await waitFor(() => expect(setup).not.toBeInTheDocument(), WAIT);
+    expect(screen.getByRole("switch", { name: "Let Ether add rows" })).not.toBeChecked();
+    expect(calls(fake, "PUT", "/safety/policies/3")).toHaveLength(1);
+  });
+
   it("previews as a child: the access strip and rows hidden for them", async () => {
     const { fake } = renderApp("/recommendations?as=3");
     const strip = await screen.findByLabelText("Viewer access", {}, WAIT);
@@ -407,6 +424,38 @@ it("keeps a not-showing row in place in the list order", async () => {
   expect(await screen.findByRole("tab", { name: "Content" }, WAIT)).toBeInTheDocument();
 });
 
+it("does not save a phantom draft when the server returns the banner after the shelves", async () => {
+  homeWith([
+    row("rcontinue", "continue", { mode: "pinned", position: 1, audience: everyone }),
+    row("rbannerxx", FEATURED_BANNER, { mode: "auto", audience: everyone }),
+  ]);
+  await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
+  expect(screen.getByRole("button", { name: "Save page" })).toBeDisabled();
+  expect(screen.queryByText("Unsaved changes · kept if you leave")).toBeNull();
+  expect(peekDraft("home")).toBeNull();
+});
+
+it("keeps a viewer and a picked slot when adding from Collections", async () => {
+  renderApp("/recommendations?add=collection:c1&editing=3&fromPage=home&position=2");
+  const audience = await screen.findByRole("button", { name: "Who sees this row?" }, WAIT);
+  expect(audience).toHaveTextContent("Just for The Kids");
+  fireEvent.click(await screen.findByRole("button", { name: "Home" }, WAIT));
+  const drawer = await screen.findByRole("dialog", {}, WAIT);
+  expect(within(drawer).getByRole("spinbutton", { name: "Position" })).toHaveValue("2");
+  await waitFor(() => expect(peekDraft("home")).not.toBeNull(), WAIT);
+  const draft = peekDraft("home")!;
+  const added = draft.rows.find(
+    (entry) =>
+      entry.source.params?.collection === "c1" &&
+      entry.placement.audience.viewers?.includes(3) &&
+      draft.variants
+        ?.find((variant) => variant.viewer === 3)
+        ?.rows.some((override) => override.row === entry.id && override.placement?.position === 2),
+  );
+  expect(added).toBeDefined();
+  expect(draft.rows.find((entry) => entry.source.kind === "continue")?.placement.position).toBe(1);
+});
+
 it("keeps a three-row page intact when pinning all rows", async () => {
   const original = ["continue", "top-10", "hidden-gems"].map((kind, i) =>
     row(`rrowabcd${i}`, kind, { mode: "auto", audience: everyone }),
@@ -534,7 +583,8 @@ describe("default rows that load slowly", () => {
     ).toBe(true);
     added.unmount();
 
-    await home();
+    renderApp("/recommendations?page=home");
+    await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
     fireEvent.click(screen.getByRole("button", { name: "Add a row at position 1" }));
     const picker = await screen.findByRole("dialog", {}, WAIT);
     const collectionsGroup = await within(picker).findByRole(

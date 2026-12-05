@@ -924,7 +924,15 @@ export function AppAddressCard({
         </div>
         <div className="flex flex-wrap items-center gap-3">
           {id === "vela" && info.status.webPlayerReady ? (
-            <WatchButton app="vela" variant="outline" />
+            <>
+              <WatchButton app="vela" variant="outline" />
+              <Link
+                to="/recommendations"
+                className="text-sm font-medium text-primary hover:underline"
+              >
+                {t("Change what viewers see first → Recommendations")}
+              </Link>
+            </>
           ) : null}
           {onToggle ? (
             <Switch

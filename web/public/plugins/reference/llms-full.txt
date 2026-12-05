@@ -1707,8 +1707,15 @@ A candidate with `pluginRelease: {plugin, id}` came from a source plugin's
 category search (below). It has no `infoHash` or `nzbUrl`: hand the candidate
 back to `release_files` (Ether asks the plugin for its files) and return it in
 a `release` source with `release.file` or `release.fileIndex`; Ether opens it
-through that plugin. It is never cached on debrid, so skip `debrid_check` and
-`usenet_check` for it.
+through that plugin. A candidate whose `pluginRelease.id` starts with
+`ether-file:` is the same idea for one file the plugin keeps in a folder the
+owner granted it: the id is an opaque Ether reference (the file's path never
+leaves Ether — hand the candidate back unchanged), `release_files` lists
+that one file by name, and Ether opens it directly, checking the plugin's
+folder grants again each time, so a revoked grant or an unmounted folder
+makes the candidate unavailable and your other candidates take over.
+Neither is ever cached on debrid, so skip `debrid_check` and
+`usenet_check` for them.
 
 ### Source plugins that answer category searches
 
@@ -1739,9 +1746,30 @@ every other add-on keeps refusing scoped searches:
   `{streams: [...]}`: a lazy stream (`ether: {lazy: true, id, releaseName,
   size?, languages?}`) becomes a candidate with `pluginRelease`; a torrent
   (`infoHash`) or NZB stream becomes an ordinary torrent or Usenet candidate.
-  Plain `url` streams and owner-folder `file` streams are skipped there. The
-  answer goes through Ether's search cache, the plugin's search limits and
-  the caller's quality profile like any indexer result.
+  Plain `url` streams are skipped there. The answer goes through Ether's
+  search cache, the plugin's search limits and the caller's quality profile
+  like any indexer result.
+- A file you already keep on disk can be a candidate too: with
+  `permissions.folders: "read"`, answer `ether: {file: "<path inside a
+  granted folder>", releaseName, size?, languages?}`. The release name,
+  size and languages you give are what ranking and the caller see; when
+  `size` is missing Ether reads the file's own size for hosted files.
+  Ether checks the file is inside a folder the owner granted you (links
+  included) before it becomes a candidate, and checks again when the file
+  is listed and when it is opened. A file outside your grants, a missing
+  file or a grant the owner has since revoked is skipped or reported
+  unavailable — never an error for the caller, who falls back to their
+  other candidates; nothing is remembered against the file, so it simply
+  works again when the folder is back. You do not need `/ether/files/{id}`
+  or `/ether/open/{id}` for it: the candidate carries
+  `pluginRelease: {plugin, id: "ether-file:..."}` — an opaque reference
+  Ether maps back to the file itself, so the path never appears in a
+  candidate, a payload or an event that other plugins (or apps) can read —
+  `release_files` lists the one file by name, and Ether opens it the same
+  way it opens a Radarr or Sonarr file already on disk. There is no scanning
+  and no library: you answer one search at a time, and matching titles to
+  files stays your job (the `sdk/examples/local-folders` example does this
+  for films and episodes).
 - `GET /ether/files/{id}` answers `release_files` for a lazy release:
   `{files: [{path, size?}]}` in the order `fileIndex` counts (at most 2,000).
 - `GET /ether/open/{id}?file=&fileIndex=` opens the chosen file, answering
@@ -4651,7 +4679,7 @@ type DebridServiceRef struct {
 | `files` | `[]ReleaseFile` | may be omitted (see validation for conditions) | Files is populated by release_files and nzb_request: the files inside this candidate release. |
 | `fileCount` | `int` | may be omitted (see validation for conditions) | FileCount is the torrent's known file count when reported by an indexer or release_files query, allowing zip-only debrid caches to be probed by cached-only add even when Files is omitted. |
 | `usenetCheck` | `*UsenetCheckResult` | may be omitted (see validation for conditions) | UsenetCheck is populated only by a usenet_check query: the sampled article availability verdict and any recorded playback failure for this NZB release. |
-| `pluginRelease` | `*PluginReleaseRef` | may be omitted (see validation for conditions) | PluginRelease names a release a stream_source plugin answered for a category search it declared (ether.contributes.source.search). It has no info hash, magnet or NZB: release_files asks that plugin for the files and a release source opens it through the plugin's open route. |
+| `pluginRelease` | `*PluginReleaseRef` | may be omitted (see validation for conditions) | PluginRelease names a release a stream_source plugin answered for a category search it declared (ether.contributes.source.search). It has no info hash, magnet or NZB: release_files asks that plugin for the files and a release source opens it through the plugin's open route, or, for an opaque owner-folder reference (PluginFileRefPrefix), Ether lists and opens the one file itself. |
 
 
 ## Source: internal/core/kinditem.go#SourceCandidate
@@ -4713,7 +4741,9 @@ type SourceCandidate struct {
 	// PluginRelease names a release a stream_source plugin answered for a
 	// category search it declared (ether.contributes.source.search). It has
 	// no info hash, magnet or NZB: release_files asks that plugin for the
-	// files and a release source opens it through the plugin's open route.
+	// files and a release source opens it through the plugin's open route,
+	// or, for an opaque owner-folder reference (PluginFileRefPrefix),
+	// Ether lists and opens the one file itself.
 	PluginRelease *PluginReleaseRef `json:"pluginRelease,omitempty"`
 }
 ``````
@@ -4725,6 +4755,10 @@ type SourceCandidate struct {
 const (
 	PluginNZBRefPrefix     = "ether-nzb:"
 	PluginTorrentRefPrefix = "ether-torrent:"
+	// PluginFileRefPrefix marks a PluginReleaseRef ID as an opaque Ether
+	// reference to a file in a folder the owner granted the named plugin,
+	// never a filesystem path.
+	PluginFileRefPrefix = "ether-file:"
 )
 ``````
 
@@ -4758,7 +4792,11 @@ type NZBIdentity struct {
 
 ``````
 // PluginReleaseRef identifies one release of a stream_source plugin: the
-// plugin's id and the lazy stream id it answered the search with.
+// plugin's id and the lazy stream id it answered the search with. For a
+// file inside a folder the owner granted that plugin, ID is instead an
+// opaque Ether reference (PluginFileRefPrefix) that Ether maps back to
+// the file server-side: the path never leaves Ether, and the plugin's
+// grants are rechecked every time the file is listed or opened.
 type PluginReleaseRef struct {
 	Plugin string `json:"plugin"`
 	ID     string `json:"id"`
@@ -44357,10 +44395,11 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
             },
             "id": {
               "type": "string",
-              "maxLength": 512
+              "maxLength": 512,
+              "description": "The lazy stream id the plugin answered with, or an opaque ether-file: reference Ether minted for a file in a folder the owner granted that plugin. Hand it back unchanged; the file's path never appears here."
             }
           },
-          "description": "A release a stream_source plugin answered for a category it declared (ether.contributes.source.search): the plugin id and its lazy stream id. It has no infoHash, magnet or nzbUrl; release_files asks the plugin for the files and a release source opens it through the plugin's open route with the chosen file."
+          "description": "A release a stream_source plugin answered for a category it declared (ether.contributes.source.search): the plugin id and either its lazy stream id or an opaque ether-file: reference to an owner-folder file. It has no infoHash, magnet or nzbUrl; release_files lists its files (asking the plugin for a lazy release, or the one file itself) and a release source opens it, a lazy release through the plugin's open route and a folder file directly under the owner's folder grants, which Ether rechecks on list and open."
         },
         "nzbRef": {
           "type": "string",
@@ -45112,6 +45151,22 @@ To serve Music or Books searches too, declare
 `{files: [{path, size}]}`) and `openStream` with `file` / `fileIndex`. Declare
 the host the opened URL lives on in `permissions.network`. See
 "Source plugins that answer category searches" in docs/plugin-kinds.md.
+
+If the file is already on disk in a folder the owner granted you, skip the
+lazy round trip: with `folders:read`, answer the same searches with
+`ether: {file: "<path inside a granted folder>", releaseName, size?,
+languages?}`. Ether checks the grant and containment (links included)
+before the file becomes a candidate and again on list and open, lists the
+one file itself, and opens it like a Radarr/Sonarr file already on disk —
+no `releaseFiles` / `openStream` handlers needed. A file outside your
+grants or in a folder that is temporarily unmounted is skipped or
+unavailable and the caller's other sources take over; nothing is
+remembered against it. The candidate other plugins receive carries only
+an opaque Ether reference (`pluginRelease.id` starting `ether-file:`) that
+Ether maps back to the file server-side — the path itself never leaves
+Ether towards other plugins, apps or events, and callers hand the
+reference back unchanged. See the `sourceSearch` route in
+`sdk/examples/local-folders`.
 
 If your upstream answers a whole season in one request, set
 `contributes.source.season: true`: "Pin a release for every episode" then
@@ -52425,7 +52480,7 @@ export function handle(req: Request) {
 
 # Local folders
 
-This hosted source scans the folders you grant to the plugin, matches movies and shows against Ether's catalogue, and returns local files as direct releases. Movie folders use `Title (Year)`; shows use `Show/Season 1/S01E02` filenames. Files remain in their original folders.
+This hosted source scans the folders you grant to the plugin, matches movies and shows against Ether's catalogue, and returns local files as direct releases. Movie folders use `Title (Year)`; shows use `Show/Season 1/S01E02` filenames. Files remain in their original folders. It also declares movie and TV category searches (`contributes.source.search`), so a kind plugin searching by text gets the same folder files as candidates (`ether.file` streams): Ether checks each file is inside a granted folder before it becomes a candidate and again when it is opened, and the caller's other sources take over whenever a folder is unavailable.
 
 ## Setup
 
@@ -52442,11 +52497,11 @@ Only files under the granted roots are indexed. The scanner recognizes MKV, MP4,
 
 ``````
 {
- "id":"tv.ether.examples.local-folders", "version":"1.3.1", "name":"Local folders", "description":"Match local video files to catalogue titles.", "types":["movie","series"], "idPrefixes":["tmdb"], "resources":["stream"],
+ "id":"tv.ether.examples.local-folders", "version":"1.4.0", "name":"Local folders", "description":"Match local video files to catalogue titles.", "types":["movie","series"], "idPrefixes":["tmdb"], "resources":["stream"],
  "ether":{"protocol":1,"kind":"source","capabilities":["stream_source","ui"],"summary":"$t:summary","icon":"assets/icon.svg", "runtime":{"kind":"hosted","entry":"plugin.ts"}, "permissions":{"folders":"read","catalog":"read"},
  "strings":{"en":"i18n/en.json","fr":"i18n/fr.json"},
  "schedule":[{"every":"1h","call":"/ether/job/scan"}],
- "contributes":{"source":{"class":"direct","abilities":["file"],"fileCoverage":true},"pages":[{"key":"matches","label":"$t:page","route":"/ether/view/matches"}]}}
+ "contributes":{"source":{"class":"direct","abilities":["file"],"fileCoverage":true,"search":{"categories":[2000,5000]}},"pages":[{"key":"matches","label":"$t:page","route":"/ether/view/matches"}]}}
 }
 
 ``````
@@ -52687,6 +52742,53 @@ export function createPlugin(host?: EtherHost) {
               },
             })),
         };
+      },
+      // Category searches (manifest contributes.source.search): a kind
+      // plugin looking for a film or episode by text gets the same folder
+      // files as candidates. Ether checks each path is still inside a
+      // granted folder before it becomes a candidate and again when it is
+      // opened, so there is nothing to list or open here (no releaseFiles
+      // or openStream routes). A folder that is briefly unmounted simply
+      // drops out and the caller's other sources take over.
+      sourceSearch(req, ctx) {
+        const wanted = normTitle(req.query);
+        if (!wanted) return { streams: [] };
+        const movies = req.categories.includes(2000);
+        const series = req.categories.includes(5000);
+        const found = read<{ titles: CatalogTitleSummary[] }>(
+          ctx.ether.catalog.search(req.query, 20, 0),
+        ).titles || [];
+        const streams: any[] = [];
+        for (const t of found) {
+          if (!t.tmdbId || normTitle(t.title) !== wanted) continue;
+          if (!["movie", "show", "series"].includes(t.type)) continue;
+          const type = t.type === "movie" ? "movie" : "series";
+          if ((type === "movie" && !movies) || (type === "series" && !series))
+            continue;
+          const items = parse(
+            read<string | null>(ctx.ether.kv.get(`index:${type}:${t.tmdbId}`)),
+            [],
+          ) as Item[];
+          for (const i of items) {
+            let size: number | undefined;
+            try {
+              size = read<{ size?: number }>(
+                ctx.ether.folders.stat(i.root, i.path),
+              ).size;
+            } catch {
+              // Ether reads a hosted file's size itself when size is omitted.
+            }
+            streams.push({
+              name: ctx.t("release"),
+              ether: {
+                file: rootedPath(i.root, i.path),
+                releaseName: i.path.split(/[\\/]/).pop(),
+                ...(size ? { size } : {}),
+              },
+            });
+          }
+        }
+        return { streams };
       },
       view(_req, ctx) {
         const scanned = read<string | null>(ctx.ether.kv.get("scanned"));
@@ -62838,8 +62940,13 @@ func (c SourceCandidate) CandidateRef() string {
 ## Source: sdk/go/kinds.go#PluginReleaseRef
 
 ``````
-// PluginReleaseRef identifies a source plugin's release: the plugin and the
-// lazy stream id it answered the search with.
+// PluginReleaseRef identifies a source plugin's release: the plugin and
+// the lazy stream id it answered the search with. For a file inside a
+// folder the owner granted that plugin, ID is instead an opaque Ether
+// reference ("ether-file:...") that Ether maps back to the file
+// server-side: hand it back unchanged, never parse it. The path never
+// leaves Ether, and the plugin's grants are rechecked every time the
+// file is listed or opened.
 type PluginReleaseRef struct {
 	Plugin string `json:"plugin"`
 	ID     string `json:"id"`
@@ -71671,8 +71778,10 @@ type SourceSearchRequest struct {
 ``````
 // SourceSearchResponse answers a category search in the stream route's
 // shape. Return releases as lazy streams (Ether.Lazy with Ether.ID and
-// Ether.ReleaseName) that ReleaseFiles lists and OpenStream opens, or as
-// torrents (InfoHash) Ether opens through debrid.
+// Ether.ReleaseName) that ReleaseFiles lists and OpenStream opens, as a
+// file inside an owner-granted folder (Ether.File, needs folders: read)
+// that Ether lists and opens itself, or as torrents (InfoHash) Ether opens
+// through debrid.
 type SourceSearchResponse = StreamResponse
 ``````
 
@@ -77169,6 +77278,18 @@ class DebridServiceRef(TypedDict):
     name: str
 
 
+class PluginReleaseRef(TypedDict, total=False):
+    """A source plugin's release: the plugin and its lazy stream id.
+    For a file inside a folder the owner granted that plugin, ``id``
+    is instead an opaque Ether reference (``ether-file:...``) that
+    Ether maps back to the file server-side: hand it back unchanged,
+    never parse it. The path never leaves Ether, and the plugin's
+    grants are rechecked every time the file is listed or opened."""
+
+    plugin: str
+    id: str
+
+
 class SourceCandidate(TypedDict, total=False):
     """One Ether-found release candidate returned by sources.resolve.
 
@@ -77199,6 +77320,7 @@ class SourceCandidate(TypedDict, total=False):
     files: List[ReleaseFile]
     fileCount: int
     usenetCheck: UsenetCheckResult
+    pluginRelease: PluginReleaseRef
 
 
 class IndexerRef(TypedDict, total=False):
@@ -84781,7 +84903,7 @@ export interface SourceCandidate {
   pluginRelease?: PluginReleaseRef;
 }
 
-/** A source plugin's release: the plugin id and the lazy stream id it answered the search with. */
+/** A source plugin's release: the plugin id and the lazy stream id it answered the search with. For a file inside a folder the owner granted that plugin, `id` is instead an opaque Ether reference (`ether-file:...`) that Ether maps back to the file server-side: hand it back unchanged, never parse it. The path never leaves Ether, and the plugin's grants are rechecked every time the file is listed or opened. */
 export interface PluginReleaseRef {
   plugin: string;
   id: string;
@@ -85143,7 +85265,7 @@ export interface SourceSearchRequest {
   purpose?: string;
 }
 
-/** Answers in the stream route's shape: lazy streams (`ether.lazy`, `ether.id`, `ether.releaseName`) or torrents (`infoHash`). */
+/** Answers in the stream route's shape: lazy streams (`ether.lazy`, `ether.id`, `ether.releaseName`), a file inside an owner-granted folder (`ether.file`, needs `folders: read`), or torrents (`infoHash`). */
 export type SourceSearchResponse = StreamResponse;
 
 /** GET /ether/files/{id} for a lazy release a search answered. */

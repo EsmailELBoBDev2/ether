@@ -222,6 +222,8 @@ export interface RowPresentation {
 /** A served row in a preview. */
 export interface PreviewRow {
   hubId: string;
+  slot?: number;
+  keptRepeats?: number;
   /** The page row it comes from. */
   rowId?: string;
   library?: number;
@@ -294,6 +296,7 @@ export interface RowPreview {
 export interface PageImpact {
   viewers: number;
   withChanges: number;
+  sharedRowViewers?: Record<string, { id: number; name: string; changes: number }[]>;
 }
 export interface FacetValueOption {
   value: string;

@@ -27,7 +27,7 @@ import { viewerName } from "../../components/pickers";
 import { t, tn } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { api, errorMessage, isAbort } from "../../lib/api";
-import type { Device, Viewer } from "../../lib/contract";
+import type { CollectionSpec, Device, Viewer } from "../../lib/contract";
 import {
   MAX_ROWS_PER_LIBRARY_ROW,
   FEATURED_BANNER,
@@ -94,6 +94,9 @@ export interface DrawerContext {
   libraries: PageLibrary[];
   sources: PageSource[] | null;
   collections?: SourcesDoc["collections"];
+  collectionSpecs?: ReadonlyMap<string | undefined, CollectionSpec>;
+  rowPreviews?: PreviewRow[];
+  previewPositions?: ReadonlyMap<string, number>;
   sourcesError: unknown;
   viewers: Viewer[];
   /** Editing for one viewer: only Look and Placement change, just for them. */
@@ -105,9 +108,10 @@ export interface DrawerContext {
 }
 
 /** "New collection…": Collection Studio, which comes back here with it as a new row. */
-function newCollectionLink(pageKey: string, viewer?: Viewer | null): string {
+function newCollectionLink(pageKey: string, viewer?: Viewer | null, position?: number): string {
   const back = new URLSearchParams({ page: pageKey });
   if (viewer) back.set("editing", String(viewer.id));
+  if (position) back.set("position", String(position));
   return newCollectionHref({ returnTo: `/recommendations?${back}&add=collection:` });
 }
 
@@ -212,6 +216,7 @@ function entriesFor(
   rows: PageRow[] | undefined,
   libraryNames: Map<number, string>,
   collectionMediaTypes?: Map<string, string>,
+  specs?: ReadonlyMap<string | undefined, CollectionSpec>,
 ): PickEntry[] {
   const out: PickEntry[] = [];
   const usedBy = (kind: string, key?: string, value?: string) =>
@@ -241,7 +246,7 @@ function entriesFor(
           source: s,
           sub,
           mediaType,
-          terms: `${terms} ${lib}`,
+          terms: `${terms} ${lib} ${collectionSearchTerms(specs?.get(r.value))}`,
           title: humanize(shelf),
           description:
             s.kind === "collection"
@@ -261,9 +266,12 @@ function entriesFor(
           used: rows ? usedBy(s.kind, ref.key, r.value) : s.used,
           existingPosition:
             s.kind === "collection"
-              ? (rows?.findIndex(
-                  (row) => row.source.kind === s.kind && row.source.params?.[ref.key] === r.value,
-                ) ?? -1) + 1
+              ? rows?.find(
+                  (row) =>
+                    row.placement.mode === "pinned" &&
+                    row.source.kind === s.kind &&
+                    row.source.params?.[ref.key] === r.value,
+                )?.placement.position
               : undefined,
         });
       }
@@ -274,7 +282,7 @@ function entriesFor(
       key: s.kind,
       source: s,
       sub: s.group === "plugins" ? s.plugin || undefined : undefined,
-      terms,
+      terms: `${terms} ${collectionSearchTerms(specs?.get(s.collectionId))}`,
       title: s.collectionName ?? humanize(s.title),
       description: s.description,
       params: {},
@@ -286,10 +294,12 @@ function entriesFor(
         source: { ...s, collectionId: id, collectionName: name },
         title: name,
         description: s.description,
-        terms,
+        terms: `${terms} ${collectionSearchTerms(specs?.get(id))}`,
         params: {},
         used: rows?.filter((row) => row.source.collectionId === id).length ?? 0,
-        existingPosition: (rows?.findIndex((row) => row.source.collectionId === id) ?? -1) + 1,
+        existingPosition: rows?.find(
+          (row) => row.placement.mode === "pinned" && row.source.collectionId === id,
+        )?.placement.position,
       });
     }
   }
@@ -350,9 +360,38 @@ function PickButton({
   );
 }
 
+function collectionSearchTerms(spec?: CollectionSpec): string {
+  if (!spec) return "";
+  const rules = spec.rules.filter((rule) =>
+    ["genre", "contentRating", "group"].includes(rule.field),
+  );
+  return [
+    spec.description,
+    ...rules.map((rule) => {
+      const text = [rule.label, ...(rule.labels ?? []), JSON.stringify(rule.value)].join(" ");
+      if (
+        rule.field === "genre" &&
+        /(?:16|10751)/.test(text) &&
+        !["isNot", "notIn"].includes(rule.op)
+      )
+        return `${text} animated family`;
+      return rule.field === "contentRating" &&
+        /\b(?:G|PG|TV-Y7?|TV-G|TV-PG)\b/i.test(text.replaceAll("PG-13", "")) &&
+        !["isNot", "notIn", "gte"].includes(rule.op)
+        ? `${text} family children`
+        : text;
+    }),
+  ].join(" ");
+}
+
+const familySearchTerms =
+  /\b(kids?|grandkids?|animated|animation|children|child|cartoons?|family)\b/i;
+
 function SourcePicker({
   sources,
   collections,
+  specs,
+  position,
   error,
   onPick,
   rows,
@@ -362,6 +401,8 @@ function SourcePicker({
 }: {
   sources: PageSource[] | null;
   collections?: SourcesDoc["collections"];
+  specs?: DrawerContext["collectionSpecs"];
+  position: number;
   error: unknown;
   onPick: (s: PageSource, params: Record<string, string>) => void;
   rows?: PageRow[];
@@ -379,20 +420,29 @@ function SourcePicker({
   const groups = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const names = new Map(libraries.map((l) => [l.id, l.name]));
-    const entries = entriesFor(sources ?? [], rows, names, collectionMediaTypes).filter(
-      (e) => !needle || `${e.title} ${e.description} ${e.terms}`.toLowerCase().includes(needle),
+    const entries = entriesFor(sources ?? [], rows, names, collectionMediaTypes, specs).filter(
+      (e) => {
+        const haystack = `${e.title} ${e.description} ${e.terms}`.toLowerCase();
+        return (
+          !needle ||
+          haystack.includes(needle) ||
+          (familySearchTerms.test(needle) && familySearchTerms.test(haystack))
+        );
+      },
     );
     const byGroup = new Map<string, PickEntry[]>();
     for (const e of entries) {
-      const g = e.source.group || "more";
-      byGroup.set(g, [...(byGroup.get(g) ?? []), e]);
+      const g = e.source.kind === "collection" ? "collections" : e.source.group || "more";
+      const group = byGroup.get(g) ?? [];
+      group.push(e);
+      byGroup.set(g, group);
     }
     return [...byGroup.entries()]
-      .sort(
-        ([a], [b]) =>
-          ((SOURCE_GROUP_ORDER.indexOf(a) + 100) % 100) -
-          ((SOURCE_GROUP_ORDER.indexOf(b) + 100) % 100),
-      )
+      .sort(([a], [b]) => {
+        const rank = (group: string) =>
+          group === "collections" ? -1 : (SOURCE_GROUP_ORDER.indexOf(group) + 100) % 100;
+        return rank(a) - rank(b);
+      })
       .map(([g, items]) => ({
         group: g,
         label: sourceGroupLabel(g),
@@ -407,8 +457,19 @@ function SourcePicker({
                     : item.mediaType === "show" || item.mediaType === "mixed",
                 )
               : items,
-      }));
-  }, [sources, q, locale, rows, libraries, collectionMediaTypes, collectionMedia]);
+      }))
+      .map((group) =>
+        group.group === "collections"
+          ? {
+              ...group,
+              items: group.items.sort(
+                (a, b) =>
+                  Number(b.source.kind === "collection") - Number(a.source.kind === "collection"),
+              ),
+            }
+          : group,
+      );
+  }, [sources, q, locale, rows, libraries, collectionMediaTypes, collectionMedia, specs]);
   const canCollect = (sources ?? []).some((s) => s.kind === "collection" && s.available);
   if (error) return <p className="text-sm text-danger">{errorMessage(error)}</p>;
   if (!sources) return <Spinner size={18} label={t("Loading what can fill a row")} />;
@@ -439,6 +500,14 @@ function SourcePicker({
       {groups.length === 0 ? (
         <p className="text-sm text-fg-muted">{t("Nothing matches that search.")}</p>
       ) : null}
+      {canCollect && !groups.some((group) => group.group === "collections") ? (
+        <Link
+          to={newCollectionLink(pageKey, editingFor, position)}
+          className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+        >
+          <Plus size={13} /> {t("New collection…")}
+        </Link>
+      ) : null}
       <div className="space-y-4">
         {groups.map((g) => (
           <div key={g.group} role="group" aria-label={g.label}>
@@ -468,7 +537,7 @@ function SourcePicker({
             <div className="grid items-start gap-x-4 gap-y-0.5 sm:grid-cols-2">
               {g.group === "collections" && canCollect ? (
                 <Link
-                  to={newCollectionLink(pageKey, editingFor)}
+                  to={newCollectionLink(pageKey, editingFor, position)}
                   className="col-span-full flex w-full flex-wrap items-baseline gap-x-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-sm font-medium text-primary hover:border-border hover:bg-surface"
                 >
                   <Plus size={13} /> {t("New collection…")}
@@ -1163,7 +1232,7 @@ function LookSection({
     onChange(next);
   };
   return (
-    <Section title={t("Look of this row")} hint={t("Changes show in the page as you make them.")}>
+    <Section title={t("Look of this row")} hint={t("Changes this page only")}>
       <div className="space-y-2">
         <div
           role="radiogroup"
@@ -1567,7 +1636,7 @@ function PlacementSection({
   onChange: (placement: RowPlacement) => void;
 }) {
   return (
-    <Section title={t("Who sees it and where")}>
+    <Section title={t("Where it goes")} hint={t("Changes this page only")}>
       <p className="text-xs text-fg-muted">
         {placement.mode === "pinned"
           ? t("Shows in this spot when it has titles and the viewer can see it.")
@@ -1598,7 +1667,7 @@ function PlacementSection({
   );
 }
 
-function VisibilitySection({
+function AudienceSection({
   placement,
 
   viewers,
@@ -1613,15 +1682,80 @@ function VisibilitySection({
   lockAudience?: boolean;
   previewViewer?: number;
 }) {
+  if (placement.mode === "hide") return null;
+  const audience = placement.audience?.mode ?? "everyone";
+  const set = (patch: Partial<RowPlacement>) => onChange({ ...placement, ...patch });
+  return (
+    <Section title={t("Who sees it")} hint={t("Changes this page only")}>
+      <Line
+        label={t("Viewers")}
+        hint={
+          lockAudience
+            ? t("A row you add while editing for one viewer is just for them.")
+            : undefined
+        }
+      >
+        <Segmented
+          ariaLabel={t("Who sees it")}
+          size="sm"
+          value={audience}
+          onChange={(m) =>
+            set({
+              audience:
+                m === "everyone"
+                  ? { mode: "everyone" }
+                  : {
+                      mode: m,
+                      viewers: placement.audience?.viewers?.length
+                        ? placement.audience.viewers
+                        : previewViewer === undefined
+                          ? []
+                          : [previewViewer],
+                    },
+            })
+          }
+          options={[
+            { value: "everyone", label: t("Everyone"), disabled: lockAudience },
+            { value: "only", label: t("Only…"), disabled: lockAudience },
+            { value: "except", label: t("Everyone except…"), disabled: lockAudience },
+          ]}
+        />
+      </Line>
+      {audienceNeedsViewer(placement) ? (
+        <p role="status" className="text-xs text-fg-muted">
+          {t("Choose at least one viewer for this row.")}
+        </p>
+      ) : null}
+      {audience !== "everyone" ? (
+        <ChipGroup
+          ariaLabel={t("Viewers")}
+          size="sm"
+          value={placement.audience?.viewers ?? []}
+          onChange={(v) => !lockAudience && set({ audience: { mode: audience, viewers: v } })}
+          options={viewers.map((v) => ({ value: v.id, label: viewerName(v) }))}
+        />
+      ) : null}
+    </Section>
+  );
+}
+
+function VisibilitySection({
+  placement,
+
+  onChange,
+}: {
+  placement: RowPlacement;
+
+  onChange: (p: RowPlacement) => void;
+}) {
   const [more, setMore] = useState(
     Boolean(
       placement.notAbove || placement.notBelow || placement.daysPerWeek || placement.priority,
     ),
   );
-  const audience = placement.audience?.mode ?? "everyone";
   const set = (p: Partial<RowPlacement>) => onChange({ ...placement, ...p });
   return (
-    <Section title={t("When and for whom")}>
+    <Section title={t("When it shows")} hint={t("Changes this page only")}>
       {placement.mode !== "hide" ? (
         <>
           <ScheduleEditor when={placement.when} onChange={(when) => set({ when })} />
@@ -1650,54 +1784,6 @@ function VisibilitySection({
               />
             </div>
           </div>
-          <Line
-            label={t("Who sees it")}
-            hint={
-              lockAudience
-                ? t("A row you add while editing for one viewer is just for them.")
-                : undefined
-            }
-          >
-            <Segmented
-              ariaLabel={t("Who sees it")}
-              size="sm"
-              value={audience}
-              onChange={(m) =>
-                set({
-                  audience:
-                    m === "everyone"
-                      ? { mode: "everyone" }
-                      : {
-                          mode: m,
-                          viewers: placement.audience?.viewers?.length
-                            ? placement.audience.viewers
-                            : previewViewer === undefined
-                              ? []
-                              : [previewViewer],
-                        },
-                })
-              }
-              options={[
-                { value: "everyone", label: t("Everyone"), disabled: lockAudience },
-                { value: "only", label: t("Only…"), disabled: lockAudience },
-                { value: "except", label: t("Everyone except…"), disabled: lockAudience },
-              ]}
-            />
-          </Line>
-          {audienceNeedsViewer(placement) ? (
-            <p role="status" className="text-xs text-fg-muted">
-              {t("Choose at least one viewer for this row.")}
-            </p>
-          ) : null}
-          {audience !== "everyone" ? (
-            <ChipGroup
-              ariaLabel={t("Viewers")}
-              size="sm"
-              value={placement.audience?.viewers ?? []}
-              onChange={(v) => !lockAudience && set({ audience: { mode: audience, viewers: v } })}
-              options={viewers.map((v) => ({ value: v.id, label: viewerName(v) }))}
-            />
-          ) : null}
         </>
       ) : null}
       {placement.mode === "auto" ? (
@@ -2214,6 +2300,7 @@ export function RowDrawer({
     if (!collectionId || !row) return null;
     const back = new URLSearchParams(location.search);
     back.delete("add");
+    back.set("page", ctx.pageKey);
     back.set("row", row.id);
     return editCollectionHref(collectionId, `/recommendations?${back}`);
   })();
@@ -2354,6 +2441,8 @@ export function RowDrawer({
         <SourcePicker
           sources={ctx.sources}
           collections={ctx.collections}
+          specs={ctx.collectionSpecs}
+          position={state.at}
           error={ctx.sourcesError}
           onPick={onPick}
           rows={ctx.rows}
@@ -2378,10 +2467,22 @@ export function RowDrawer({
                 {t("Choose at least one viewer for this row.")}
               </p>
             ) : (
-              <ContentTab ctx={ctx} row={row} source={source} />
+              <ContentTab
+                key={`${ctx.pageKey}:${ctx.preview.viewer}:${row.id}`}
+                ctx={ctx}
+                row={row}
+                source={source}
+              />
             )
           ) : (
             <div className="space-y-5">
+              <AudienceSection
+                placement={row.placement}
+                viewers={ctx.viewers}
+                lockAudience={Boolean(ctx.editingFor) && isNew}
+                previewViewer={ctx.preview.viewer}
+                onChange={(placement) => onChange({ ...row, placement })}
+              />
               {!isBanner ? (
                 <PlacementSection
                   key={`placement-${row.id}`}
@@ -2399,7 +2500,45 @@ export function RowDrawer({
                   onChange={(placement) => onChange({ ...row, placement })}
                 />
               ) : null}
-              <Section title={t("What fills it")}>
+              {ctx.rowPreviews?.some((entry) =>
+                entry.skippedTitles?.some((item) => item.reason === "earlier_row"),
+              ) ? (
+                <div className="space-y-1 rounded-lg bg-bg-subtle p-3 text-xs text-fg-muted">
+                  {ctx.rowPreviews.flatMap((entry) =>
+                    (entry.skippedTitles ?? [])
+                      .filter((item) => item.reason === "earlier_row")
+                      .map((item) => {
+                        const position = item.earlierRowHubId
+                          ? ctx.previewPositions?.get(item.earlierRowHubId)
+                          : undefined;
+                        return (
+                          <p key={`${entry.hubId}:${item.ratingKey}`}>
+                            {position
+                              ? t("{title} skipped, already in row #{position}", {
+                                  title: item.title,
+                                  position,
+                                })
+                              : t("{title} skipped, already in an earlier row", {
+                                  title: item.title,
+                                })}
+                          </p>
+                        );
+                      }),
+                  )}
+                  <button
+                    type="button"
+                    className="font-medium text-primary underline"
+                    onClick={() => {
+                      onChange({ ...row, look: { ...row.look, keepWhole: true } });
+                      lookRef.current?.scrollIntoView({ block: "start" });
+                      lookRef.current?.focus({ preventScroll: true });
+                    }}
+                  >
+                    {t("Keep this row whole")}
+                  </button>
+                </div>
+              ) : null}
+              <Section title={t("What fills it")} hint={t("Changes this page only")}>
                 <Line
                   label={
                     <span className="inline-flex items-center gap-2">
@@ -2435,6 +2574,11 @@ export function RowDrawer({
                     ) : null}
                   </span>
                 </Line>
+                {editCollection ? (
+                  <p className="text-xs text-fg-muted">
+                    {t("Changes the collection on every page")}
+                  </p>
+                ) : null}
                 {builtIn && editCollection ? (
                   <p className="text-xs text-fg-muted">
                     {t(
@@ -2564,9 +2708,6 @@ export function RowDrawer({
               <VisibilitySection
                 key={`visibility-${row.id}`}
                 placement={row.placement}
-                viewers={ctx.viewers}
-                lockAudience={Boolean(ctx.editingFor) && isNew}
-                previewViewer={ctx.preview.viewer}
                 onChange={(placement) => onChange({ ...row, placement })}
               />
             </div>

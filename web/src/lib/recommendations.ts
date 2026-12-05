@@ -29,13 +29,30 @@ export function libraryRowsHref(libraryId: number, tabKey: string): string {
 }
 
 /** The designer's New row drawer with this collection as the source; it asks which page. */
-export function addToPageHref(collectionId: string): string {
-  return `/recommendations?${new URLSearchParams({ add: `collection:${collectionId}` })}`;
+export function addToPageHref(
+  collectionId: string,
+  context?: { viewer: string; page?: string; position?: string },
+): string {
+  return choosePageHref(`collection:${collectionId}`, context);
 }
 
 /** Choose a page before staging one row for each selected collection. */
 export function addCollectionsToPageHref(ids: string[]): string {
-  return `/recommendations?${new URLSearchParams({ add: `collections:${ids.map(encodeURIComponent).join(",")}` })}`;
+  return choosePageHref(`collections:${ids.map(encodeURIComponent).join(",")}`);
+}
+
+function choosePageHref(
+  add: string,
+  context?: { viewer: string; page?: string; position?: string },
+): string {
+  const params = new URLSearchParams({ add });
+  const viewer = context?.viewer ?? recommendationContext()?.viewer;
+  if (viewer) params.set("editing", String(viewer));
+  if (context?.page && context.position) {
+    params.set("fromPage", context.page);
+    params.set("position", context.position);
+  }
+  return `/recommendations?${params}`;
 }
 
 export function collectionIdsFromAddParam(add: string): string[] {
@@ -52,7 +69,7 @@ export function collectionIdsFromAddParam(add: string): string[] {
 
 /** The designer's New row drawer with a row source preselected (a plugin list); it asks which page. */
 export function addRowHref(sourceKind: string): string {
-  return `/recommendations?${new URLSearchParams({ add: sourceKind })}`;
+  return choosePageHref(sourceKind);
 }
 
 const HOME_ONLY_ETHER_ROWS = new Set([
@@ -108,4 +125,22 @@ export function pageFitsCollection(
     !page.mediaType ||
     page.mediaType === spec.mediaType
   );
+}
+
+const contextKey = "ether.recommendations.last-editor";
+
+export function recommendationContext(): { page: string; viewer: number | null } | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(contextKey) ?? "null");
+  } catch {
+    return null;
+  }
+}
+
+export function rememberRecommendationContext(page: string, viewer: number | null) {
+  try {
+    sessionStorage.setItem(contextKey, JSON.stringify({ page, viewer }));
+  } catch {
+    // The editor still works when browser storage is unavailable.
+  }
 }

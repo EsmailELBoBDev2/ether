@@ -1,7 +1,16 @@
-import { Badge, Button, Popover, Skeleton, Spinner, toast } from "@braedonsaunders/appkit-ui";
+import {
+  Badge,
+  Button,
+  Popover,
+  Select,
+  Skeleton,
+  Spinner,
+  toast,
+} from "@braedonsaunders/appkit-ui";
 import { ArrowRight, ChevronRight, Plus, X } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { useViewers, viewerName } from "../../components/pickers";
 import { ErrorPanel } from "../../components/feedback";
 import { t } from "../../i18n";
 import { api, errorMessage } from "../../lib/api";
@@ -12,6 +21,7 @@ import {
   designerAddCollectionHref,
   designerHref,
   pageFitsCollection,
+  recommendationContext,
 } from "../../lib/recommendations";
 
 const PLACEMENT: Record<RowPlacementMode, () => string> = {
@@ -46,6 +56,11 @@ export function AddToPageButton({
   variant?: "link" | "button";
 }) {
   const [open, setOpen] = useState(false);
+  const origin = recommendationContext()?.viewer;
+  const [scope, setScope] = useState<string | null>(null);
+  const { viewers } = useViewers();
+  const viewer = viewers?.find((entry) => entry.id === origin);
+  const editing = scope ?? (origin ? String(origin) : "everyone");
   const collectionId = spec.id;
   const target = useAsync(
     async (signal) => {
@@ -103,6 +118,21 @@ export function AddToPageButton({
         <p className="px-2.5 pb-1 pt-1.5 text-xs font-medium text-fg-muted">
           {t("Which page should the row go on?")}
         </p>
+        {origin ? (
+          <label className="flex items-center justify-between gap-2 px-2.5 py-1 text-xs">
+            {t("Who sees this row?")}
+            <Select
+              aria-label={t("Who sees this row?")}
+              value={editing}
+              onChange={(event) => setScope(event.currentTarget.value)}
+            >
+              <option value={origin}>
+                {t("Just for {viewer}", { viewer: viewer ? viewerName(viewer) : String(origin) })}
+              </option>
+              <option value="everyone">{t("Everyone")}</option>
+            </Select>
+          </label>
+        ) : null}
         {target.error ? (
           <p className="px-2.5 py-2 text-xs text-danger">{errorMessage(target.error)}</p>
         ) : !target.data ? (
@@ -117,7 +147,11 @@ export function AddToPageButton({
                 <Link
                   key={p.key}
                   role="menuitem"
-                  to={designerAddCollectionHref(p.key, collectionId)}
+                  to={
+                    editing === "everyone"
+                      ? designerAddCollectionHref(p.key, collectionId)
+                      : `${designerAddCollectionHref(p.key, collectionId)}&${new URLSearchParams({ editing })}`
+                  }
                   onClick={() => setOpen(false)}
                   className="flex items-center justify-between gap-2 rounded-md px-2.5 py-2 text-sm text-fg transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 >

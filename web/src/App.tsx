@@ -145,7 +145,15 @@ const RouterAnchor = forwardRef<
 });
 
 const linkRender: LinkRender = ({ href, children, className, title, ariaCurrent, role }) => (
-  <Link to={href} className={className} title={title} aria-current={ariaCurrent} role={role}>
+  <Link
+    to={href}
+    className={className}
+    title={
+      href === "/recommendations" ? t("What viewers see first on Home and each library") : title
+    }
+    aria-current={ariaCurrent}
+    role={role}
+  >
     {children}
   </Link>
 );
@@ -589,7 +597,7 @@ function Shell() {
               </span>
               <HealthIndicator />
               <UpdateIndicator />
-              <WatchButton />
+              <WatchButton showSetupLink />
               <AskEther />
               <ThemeToggle collapsed labels={themeLabels} />
               <Link
@@ -637,7 +645,7 @@ function Shell() {
                   <HealthIndicator mobile />
                   <UpdateIndicator mobile />
                 </div>
-                <WatchButton popoverSide="top" />
+                <WatchButton popoverSide="top" showSetupLink />
               </div>
               <div className="-mx-2 flex flex-wrap items-center justify-between gap-1 border-t border-border-subtle pt-2">
                 <Link

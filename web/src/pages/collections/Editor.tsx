@@ -39,6 +39,7 @@ import { Segmented } from "../../components/fields";
 import { PosterGrid } from "../../components/Poster";
 import {
   addToPageHref,
+  recommendationContext,
   designerAddCollectionHref,
   pageFitsCollection,
 } from "../../lib/recommendations";
@@ -329,9 +330,18 @@ export default function CollectionEditor() {
   const origin = studioBackLink(search) ?? search.get("returnTo");
   const originParams = new URLSearchParams(origin?.split("?")[1]);
   const placementPage =
-    (location.state?.placementPage as string | undefined) ?? originParams.get("page") ?? "home";
+    (location.state?.placementPage as string | undefined) ??
+    originParams.get("page") ??
+    recommendationContext()?.page ??
+    "home";
   const placementViewer =
-    (location.state?.placementViewer as string | undefined) ?? originParams.get("editing") ?? "";
+    (location.state?.placementViewer as string | undefined) ??
+    originParams.get("editing") ??
+    (origin ? "" : String(recommendationContext()?.viewer ?? ""));
+  const placementPosition =
+    (location.state?.placementPosition as string | undefined) ??
+    originParams.get("position") ??
+    undefined;
   const [viewerOverride, setViewerOverride] = useState<string | null>(null);
   const viewerId = viewerOverride ?? placementViewer;
   const { viewers } = useViewers();
@@ -343,7 +353,11 @@ export default function CollectionEditor() {
   const placementName = destination?.name ?? t("Home");
   const placementHref = (collectionId: string) => {
     const href = designerAddCollectionHref(placementKey, collectionId);
-    return viewerId ? `${href}&${new URLSearchParams({ editing: viewerId })}` : href;
+    const context = new URLSearchParams();
+    if (viewerId) context.set("editing", viewerId);
+    if (placementPosition && placementKey === placementPage)
+      context.set("position", placementPosition);
+    return context.size ? `${href}&${context}` : href;
   };
   const [pane, setPane] = useState<"edit" | "preview">("edit");
 
@@ -378,7 +392,15 @@ export default function CollectionEditor() {
           key: JSON.stringify(previewableSpec(saved)),
         }));
         toast.success(t("Collection saved"));
-        if (addToPage && saved.id) navigate(addToPageHref(saved.id), { replace: true });
+        if (addToPage && saved.id)
+          navigate(
+            addToPageHref(saved.id, {
+              viewer: viewerId,
+              page: placementPage,
+              position: placementPosition,
+            }),
+            { replace: true },
+          );
         else if (!id && saved.id) {
           const returnTo = search.get("returnTo");
           const backParams = new URLSearchParams(returnTo?.split("?")[1]);
@@ -388,7 +410,12 @@ export default function CollectionEditor() {
             : "";
           navigate(`/collections/${encodeURIComponent(saved.id)}${back}`, {
             replace: true,
-            state: { savedCollection: saved.id, placementPage, placementViewer },
+            state: {
+              savedCollection: saved.id,
+              placementPage,
+              placementViewer: viewerId,
+              placementPosition,
+            },
           });
         }
         // "Edit collection" from a Recommendations row: back to that row.
@@ -396,7 +423,12 @@ export default function CollectionEditor() {
         else if (saved.id)
           navigate(location.pathname + location.search, {
             replace: true,
-            state: { savedCollection: saved.id, placementPage, placementViewer },
+            state: {
+              savedCollection: saved.id,
+              placementPage,
+              placementViewer: viewerId,
+              placementPosition,
+            },
           });
       } catch (e) {
         toast.error(t("Couldn't save"), { description: errorMessage(e) });
@@ -414,7 +446,8 @@ export default function CollectionEditor() {
       saving,
       needsRule,
       placementPage,
-      placementViewer,
+      viewerId,
+      placementPosition,
       location.pathname,
       location.search,
     ],
@@ -713,9 +746,11 @@ export default function CollectionEditor() {
             variant="ghost"
             onClick={() =>
               navigate(
-                viewerId
-                  ? `${addToPageHref(savedId)}&${new URLSearchParams({ editing: viewerId })}`
-                  : addToPageHref(savedId),
+                addToPageHref(savedId, {
+                  viewer: viewerId,
+                  page: placementPage,
+                  position: placementPosition,
+                }),
               )
             }
           >

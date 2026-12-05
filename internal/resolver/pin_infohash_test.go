@@ -85,11 +85,11 @@ func TestPinByInfoHashValidationAndLifecycle(t *testing.T) {
 	t.Cleanup(srv.Close)
 	f := &consoleFixture{svc: svc, srv: srv}
 
-	// Reject URLs, magnets, unknown URL fields, missing release specifier, or both releaseId and infoHash.
+	// Reject URLs, unknown URL fields (trackers included), missing release specifier, or both releaseId and infoHash.
+	// A pasted magnet in infoHash is accepted: only its btih survives (#1129).
 	badBodies := []string{
 		`{"key":"` + movie.Key.String() + `"}`,
 		`{"key":"` + movie.Key.String() + `","releaseId":"hd","infoHash":"` + hexHash + `"}`,
-		`{"key":"` + movie.Key.String() + `","infoHash":"magnet:?xt=urn:btih:` + hexHash + `"}`,
 		`{"key":"` + movie.Key.String() + `","infoHash":"https://example.com/file.torrent"}`,
 		`{"key":"` + movie.Key.String() + `","infoHash":"` + hexHash + `","magnetUrl":"magnet:?xt=urn:btih:` + hexHash + `&tr=https://evil.example/announce"}`,
 		`{"key":"` + movie.Key.String() + `","infoHash":"` + hexHash + `","url":"https://evil.example/payload"}`,

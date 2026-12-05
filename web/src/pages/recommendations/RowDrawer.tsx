@@ -2199,6 +2199,13 @@ function ContentTab({
     0,
   );
   const total = Math.max(0, result.total - filteredCount);
+  const personalPlaceholder =
+    !ctx.preview.viewer &&
+    rows.length > 0 &&
+    rows.every((entry) => entry.emptyReason === "personal");
+  if (personalPlaceholder) {
+    return <p className="text-sm text-fg-muted">{t("Each viewer’s own")}</p>;
+  }
   const fanOut = rows.length > 1;
   const capped = rows.some((r) => (r.items?.length ?? 0) >= CONTENT_LIMIT);
   const shown = rows.reduce((n, r) => n + (r.items?.length ?? 0), 0);

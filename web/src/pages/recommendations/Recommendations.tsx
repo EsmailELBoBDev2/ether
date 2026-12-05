@@ -353,7 +353,8 @@ function PageRowView({
       : rotating
         ? t("Hide the whole row for {viewer}", { viewer: hideFor ?? "" })
         : t("Hide for {viewer}", { viewer: hideFor ?? "" });
-  const posters = (row.items ?? []).slice(0, banner ? 6 : 10);
+  const placeholder = row.emptyReason === "personal";
+  const posters = placeholder ? [] : (row.items ?? []).slice(0, banner ? 6 : 10);
   return (
     <section
       aria-label={position ? t("#{n}: {title}", { n: position, title }) : title}
@@ -532,7 +533,7 @@ function PageRowView({
         ) : mode === "pinned" ? (
           <>
             {justFor ? <span>{t("Just for {viewer}", { viewer: justFor })}</span> : null}
-            {personal && row.emptyReason !== "personal" ? (
+            {personal && !placeholder ? (
               <span>{t("Each viewer sees their own titles")}</span>
             ) : null}
           </>
@@ -611,7 +612,7 @@ function PageRowView({
           })}
         </div>
       ) : null}
-      {unavailable || row.emptyReason === "personal" || (!banner && !posters.length) ? (
+      {unavailable || placeholder || (!banner && !posters.length) ? (
         <p className="mt-1 text-xs text-fg-muted">
           {emptyHint ??
             (row.pageFull ? t("May not show: the page is full") : previewHiddenReason(row)) ??
@@ -631,7 +632,7 @@ function PageRowView({
       (showWhy && (row.why || row.reason || row.note || row.flags?.length || row.keptRepeats)) ? (
         <details className="mt-2 text-xs text-fg-muted">
           <summary className="cursor-pointer">{t("Row details")}</summary>
-          {showWhy && !unavailable && !posters.length ? (
+          {showWhy && !unavailable && !placeholder && !posters.length ? (
             <RowBody row={row} showRating={showRating} />
           ) : null}
           {row.skippedTitles?.length ? (
@@ -1039,7 +1040,7 @@ function PageEditor({
   const previewError = previewFailure?.sig === previewSig ? previewFailure?.error : null;
   const previewContext = useMemo(
     () => ({
-      viewer: previewAs ?? undefined,
+      ...(previewAs !== null ? { viewer: previewAs } : {}),
       device,
       at: atIso ?? new Date().toISOString(),
       // Use the same instant for the page and the Content tab, including when set to Now.
@@ -1170,26 +1171,25 @@ function PageEditor({
         items: [],
       });
     }
-    // A shared preview keeps fixed personal rows in their configured spots.
-    const fixedPersonal = rows.filter(
-      (row) =>
-        row.emptyReason === "personal" && row.mode === "pinned" && row.kind !== FEATURED_BANNER,
-    );
+    // The server puts personal placeholders among its diagnostics. On the shared screen,
+    // give fixed placeholders their configured slots without disturbing the served row order.
+    const banners: PreviewRow[] = [];
+    const visible: PreviewRow[] = [];
+    const unavailable: PreviewRow[] = [];
+    const fixedPersonal: PreviewRow[] = [];
+    for (const row of rows) {
+      if (!isOnPreviewPage(row)) unavailable.push(row);
+      else if (row.kind === FEATURED_BANNER) banners.push(row);
+      else if (row.emptyReason === "personal") fixedPersonal.push(row);
+      else visible.push(row);
+    }
     const positionOf = (row: PreviewRow) =>
       stored.find((entry) => entry.id === row.rowId)?.placement.position ?? 1;
     fixedPersonal.sort((a, b) => positionOf(a) - positionOf(b));
-    const ordered = rows.filter((row) => !fixedPersonal.includes(row));
-    ordered.sort(
-      (a, b) =>
-        Number(b.kind === FEATURED_BANNER) - Number(a.kind === FEATURED_BANNER) ||
-        Number(isOnPreviewPage(b)) - Number(isOnPreviewPage(a)),
-    );
-    const bannerOffset = ordered[0]?.kind === FEATURED_BANNER ? 1 : 0;
     for (const row of fixedPersonal) {
-      const firstUnavailable = ordered.findIndex((candidate) => !isOnPreviewPage(candidate));
-      const end = firstUnavailable < 0 ? ordered.length : firstUnavailable;
-      ordered.splice(Math.min(positionOf(row) - 1 + bannerOffset, end), 0, row);
+      visible.splice(Math.min(positionOf(row) - 1, visible.length), 0, row);
     }
+    const ordered = [...banners, ...visible, ...unavailable];
     let position = 0;
     return ordered.map((row, index) => ({
       row,
@@ -3910,7 +3910,10 @@ function viewerSortPriority(viewer: Viewer): number {
 function isOnPreviewPage(row: PreviewRow): boolean {
   return (
     isShown(row) ||
-    (row.emptyReason === "personal" && (row.mode === "pinned" || row.kind === FEATURED_BANNER))
+    (row.emptyReason === "personal" &&
+      row.mode !== "hide" &&
+      !row.pageFull &&
+      (row.mode === "pinned" || row.kind === FEATURED_BANNER))
   );
 }
 

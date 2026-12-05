@@ -7,6 +7,7 @@ type SkippedRowTitle struct {
 	RatingKey       RatingKey `json:"ratingKey"`
 	Title           string    `json:"title"`
 	Reason          string    `json:"reason"`
+	EarlierRowTitle string    `json:"earlierRowTitle,omitempty"`
 	EarlierRowHubID string    `json:"earlierRowHubId,omitempty"`
 }
 

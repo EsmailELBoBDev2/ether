@@ -555,31 +555,42 @@ func (h *Handler) handleRowSourceFacets(w http.ResponseWriter, r *http.Request) 
 // previewRow is a served row as the console draws it: titles as
 // TitleCards with browser-loadable images.
 type previewRow struct {
-	HubID        string               `json:"hubId"`
-	RowID        string               `json:"rowId,omitempty"`
-	Library      core.LibraryID       `json:"library,omitempty"`
-	Mode         string               `json:"mode,omitempty"`
-	Why          string               `json:"why,omitempty"`
-	KeptRepeats  int                  `json:"keptRepeats,omitempty"`
-	Note         string               `json:"note,omitempty"`
-	Look         core.RowLook         `json:"look"`
-	Personal     bool                 `json:"personal"`
-	Flags        []string             `json:"flags,omitempty"`
-	PageFull     bool                 `json:"pageFull,omitempty"`
-	Ghost        bool                 `json:"ghost,omitempty"`
-	HiddenReason string               `json:"hiddenReason,omitempty"`
-	PreviewAs    int64                `json:"previewAs,omitempty"`
-	PreviewAt    *time.Time           `json:"previewAt,omitempty"`
-	Present      core.RowPresentation `json:"present"`
-	Title        string               `json:"title"`
-	Kind         string               `json:"kind"`
-	Source       string               `json:"source"`
-	Items        []homeTitleCard      `json:"items"`
-	DuplicateOf  string               `json:"duplicateOf,omitempty"`
-	EmptyReason  string               `json:"emptyReason,omitempty"`
-	EmptyCount   int                  `json:"emptyCount,omitempty"`
-	MinimumCount int                  `json:"minimumCount,omitempty"`
-	ItemReasons  map[string]string    `json:"itemReasons,omitempty"`
+	HubID         string                `json:"hubId"`
+	RowID         string                `json:"rowId,omitempty"`
+	Library       core.LibraryID        `json:"library,omitempty"`
+	Mode          string                `json:"mode,omitempty"`
+	Why           string                `json:"why,omitempty"`
+	KeptRepeats   int                   `json:"keptRepeats,omitempty"`
+	Note          string                `json:"note,omitempty"`
+	Look          core.RowLook          `json:"look"`
+	Personal      bool                  `json:"personal"`
+	Flags         []string              `json:"flags,omitempty"`
+	PageFull      bool                  `json:"pageFull,omitempty"`
+	Ghost         bool                  `json:"ghost,omitempty"`
+	HiddenReason  string                `json:"hiddenReason,omitempty"`
+	PreviewAs     int64                 `json:"previewAs,omitempty"`
+	PreviewAt     *time.Time            `json:"previewAt,omitempty"`
+	Present       core.RowPresentation  `json:"present"`
+	Title         string                `json:"title"`
+	Kind          string                `json:"kind"`
+	Source        string                `json:"source"`
+	Items         []homeTitleCard       `json:"items"`
+	DuplicateOf   string                `json:"duplicateOf,omitempty"`
+	EmptyReason   string                `json:"emptyReason,omitempty"`
+	EmptyCount    int                   `json:"emptyCount,omitempty"`
+	MinimumCount  int                   `json:"minimumCount,omitempty"`
+	DisplayName   string                `json:"displayName,omitempty"`
+	VariantLabel  string                `json:"variantLabel,omitempty"`
+	SkippedTitles []previewSkippedTitle `json:"skippedTitles,omitempty"`
+	ItemReasons   map[string]string     `json:"itemReasons,omitempty"`
+}
+
+type previewSkippedTitle struct {
+	RatingKey       string `json:"ratingKey"`
+	Title           string `json:"title"`
+	Reason          string `json:"reason"`
+	EarlierRowTitle string `json:"earlierRowTitle,omitempty"`
+	EarlierRowHubID string `json:"earlierRowHubId,omitempty"`
 }
 
 func previewRows(rows []core.HomeRow) []previewRow {
@@ -588,6 +599,7 @@ func previewRows(rows []core.HomeRow) []previewRow {
 		pr := previewRow{HubID: row.HubID, RowID: row.RowID, Library: row.Library, Mode: row.Mode, Why: row.Why, Note: row.Note, KeptRepeats: row.KeptRepeats,
 			Look: row.Look, Personal: row.Personal, Flags: row.Flags, Ghost: row.Ghost, PageFull: row.PageFull, Present: row.Present, Title: row.Title,
 			HiddenReason: row.HiddenReason, DuplicateOf: row.DuplicateOf, EmptyReason: row.EmptyReason, EmptyCount: row.EmptyCount, MinimumCount: row.MinimumCount, PreviewAs: row.PreviewAs, PreviewAt: row.PreviewAt,
+			DisplayName: row.DisplayName, VariantLabel: row.VariantLabel,
 			Kind: row.Kind, Source: row.Source, Items: make([]homeTitleCard, 0, len(row.Items))}
 		for _, t := range row.Items {
 			pr.Items = append(pr.Items, homeCard(t))
@@ -603,6 +615,12 @@ func previewRows(rows []core.HomeRow) []previewRow {
 			}
 			pr.Items = append(pr.Items, homeTitleCard{Key: c.Key.String(), Type: "collection", Title: c.Title,
 				Summary: c.Summary, Poster: poster, Backdrop: backdrop})
+		}
+		for _, skipped := range row.SkippedTitles {
+			pr.SkippedTitles = append(pr.SkippedTitles, previewSkippedTitle{
+				RatingKey: skipped.RatingKey.String(), Title: skipped.Title, Reason: skipped.Reason,
+				EarlierRowTitle: skipped.EarlierRowTitle, EarlierRowHubID: skipped.EarlierRowHubID,
+			})
 		}
 		if len(row.ItemReasons) > 0 {
 			pr.ItemReasons = make(map[string]string, len(row.ItemReasons))

@@ -189,6 +189,84 @@ func (e *Engine) RecommendationRevision(viewerID int64) uint64 {
 	return 0
 }
 
+type velaColdModel struct {
+	minute     int64
+	rules      int64
+	exclusions string
+	model      *userModel
+}
+
+// velaModelFor keeps a cold visit on one already-built fallback for the
+// current minute. Publishing a personalized model midway through that minute
+// cannot change the first visit or its owner preview. A policy or preference
+// change can always replace the selection immediately.
+func (e *Engine) velaModelFor(user *core.User, at time.Time, exclusions string) *userModel {
+	var rules int64
+	if e.opts.CatalogRulesRevision != nil {
+		rules = e.opts.CatalogRulesRevision(user)
+	}
+	minute := at.Unix() / 60
+	current := minute == e.now().Unix()/60
+	e.mu.Lock()
+	e.users[user.ID] = *user
+	pending := e.flights[user.ID]
+	correction := pending != nil && pending.fresh
+	if cold, ok := e.velaCold[user.ID]; ok && current && !correction &&
+		cold.minute == minute && cold.rules == rules && cold.exclusions == exclusions {
+		e.mu.Unlock()
+		return cold.model
+	}
+	m := e.models[user.ID]
+	if correction || m == nil || m.catalogRulesRevision != rules || (e.opts.NotInterestedSnapshot != nil && m.preferenceSignature != exclusions) {
+		m = e.models[genericID]
+		if correction {
+			delete(e.velaCold, user.ID)
+		} else if current {
+			if e.velaCold == nil {
+				e.velaCold = make(map[int64]velaColdModel)
+			}
+			e.velaCold[user.ID] = velaColdModel{minute, rules, exclusions, m}
+		}
+		e.mu.Unlock()
+		if pending == nil {
+			e.request(user.ID)
+		}
+		if m == nil {
+			e.request(genericID)
+		}
+		return m
+	}
+	if current {
+		delete(e.velaCold, user.ID)
+	}
+	stale := e.now().Sub(m.builtAt) > e.opts.ModelTTL
+	e.mu.Unlock()
+	if stale && pending == nil {
+		e.request(user.ID)
+	}
+	return m
+}
+
+// VelaListingRevision identifies the model and the hourly ranking window
+// for new visits. Existing row cursors keep their original snapshots.
+func (e *Engine) VelaListingRevision(viewer int64, at time.Time) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	m := e.models[viewer]
+	if pending := e.flights[viewer]; pending != nil && pending.fresh {
+		m = e.models[genericID]
+	} else if cold, ok := e.velaCold[viewer]; ok && cold.minute == at.Unix()/60 {
+		m = cold.model
+	} else if m == nil {
+		m = e.models[genericID]
+	}
+	var version uint64
+	if m != nil {
+		version = m.version
+	}
+	return at.In(e.loc).Format("2006010215-0700") + "." + strconv.FormatUint(version, 36)
+}
+
 // ModelReady reports whether a request can rank without waiting for a build.
 // A fresh viewer model or the generic model is enough. Plex still waits in
 // modelFor when neither exists; Jellyfin and Emby Next Up use this so a cold

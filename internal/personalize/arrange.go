@@ -626,8 +626,16 @@ func (e *Engine) finalizeHomeRowsWithDefault(ctx context.Context, user *core.Use
 	// only titles this viewer could plausibly want (toppicks.go), unless the
 	// page pins it and so wants any available additions.
 	var taste *Taste
-	if m := e.modelFor(ctx, user, false); m != nil {
-		taste = m.taste
+	var model *userModel
+	if strings.EqualFold(hc.Product, "Vela") && user.ID > 0 {
+		if _, exclusions, err := e.exclusions(ctx, user); err == nil {
+			model = e.velaModelFor(user, hc.Now, exclusions)
+		}
+	} else {
+		model = e.modelFor(ctx, user, false)
+	}
+	if model != nil {
+		taste = model.taste
 	}
 	kept := rows[:0]
 	for _, r := range rows {

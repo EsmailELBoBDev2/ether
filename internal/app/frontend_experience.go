@@ -800,7 +800,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			}
 			if err == nil && protocol == "vela" {
 				rows := a.velaHomeRowsRevision(ctx, u)
-				revision.Viewer += "." + rows
+				revision.Viewer += "." + rows + "." + a.personalize.VelaListingRevision(u.ID, time.Now())
 				revision.Listing += "." + rows
 			}
 			return revision, err

@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/vela"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/personalize"
@@ -237,11 +238,13 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 		return nil, false, nil
 	}
 	svc := a.frontends.velaExperience
-	if _, err := svc.active(ctx, viewer.ID); err != nil {
+	active, err := svc.active(ctx, viewer.ID)
+	if err != nil || active == nil {
 		// The typical-viewer simulation and synthetic diagnostic callers need
 		// no app session. The owner HTTP API already resolves active viewers.
 		return nil, false, nil
 	}
+	viewer = active
 	req := frontend.RowRequest{
 		Viewer: viewer, Device: frontend.Device{ID: "ether-page-preview", Product: "Vela", Platform: previewPlatform(hc.Device)},
 		Placement: frontend.PlacementHome, Limit: 50,
@@ -258,9 +261,8 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 			}
 		}
 	}
-	ctx = svc.NoProviderWait(ctx)
+	ctx = svc.NoProviderWait(reqmemo.With(ctx))
 	var assembled []frontend.Row
-	var err error
 	if pluginTab != "" {
 		var result frontend.PluginShelfRows
 		result, err = svc.Service.PluginLibraryRowsAt(ctx, viewer, req.Device, req.ViewID, pluginTab, hc.Now)
@@ -275,10 +277,22 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 	}
 	rows := make([]core.HomeRow, 0, len(assembled))
 	settings := a.cfg.Read().Frontends["vela"].Settings
-	for _, row := range assembled {
-		if !vela.RowOffered(settings, row.Kind, row.Purpose) {
-			continue
+	assembled = slices.DeleteFunc(assembled, func(row frontend.Row) bool {
+		return !vela.RowOffered(settings, row.Kind, row.Purpose)
+	})
+	if key == core.PageHome && a.personalize != nil {
+		id, _, filter := a.personalize.FeaturedBannerAt(ctx, viewer, hc)
+		if id != "" {
+			sit := situationFor(req)
+			sit.Device, sit.Now, sit.Daypart, sit.Weekend = hc.Device, hc.Now, hc.Daypart, hc.Weekend
+			items, err := svc.recommendationBanner(rowSnapshotContext(ctx, sit), req, assembled, filter)
+			if err != nil {
+				return nil, true, err
+			}
+			rows = append(rows, core.HomeRow{RowID: id, Kind: core.RowSourceFeaturedBanner, Items: items})
 		}
+	}
+	for _, row := range assembled {
 		present := row.Layout.Present
 		present.Trailer = row.PreviewOnFocus
 		home := core.HomeRow{
@@ -312,6 +326,54 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 		rows = append(rows, home)
 	}
 	return rows, true, nil
+}
+
+func (s *surfaceExperience) recommendationBanner(ctx context.Context, req frontend.RowRequest, rows []frontend.Row, filter func([]core.RatingKey) []core.RatingKey) ([]core.Title, error) {
+	if s.artwork == nil {
+		return nil, nil
+	}
+	ctx = frontend.WithArtworkKinds(frontend.WithoutArtworkMetadata(ctx), map[string]bool{frontend.ImageBackdrop: true})
+	pick := func(rows []frontend.Row) ([]core.Title, error) {
+		var keys []core.RatingKey
+		seen := map[core.RatingKey]bool{}
+		for _, row := range rows {
+			for _, entry := range row.Entries[:min(len(row.Entries), vela.DefaultRowItemLimit)] {
+				if t := entry.Title; t != nil && !seen[t.Key] {
+					seen[t.Key] = true
+					keys = append(keys, t.Key)
+				}
+			}
+		}
+		if len(keys) == 0 {
+			return nil, nil
+		}
+		images, err := s.ItemArtworkPage(ctx, req.Viewer, req.Device, keys)
+		if err != nil {
+			return nil, err
+		}
+		states, err := s.Service.UserData(ctx, req.Viewer, keys)
+		if err != nil {
+			return nil, err
+		}
+		return vela.PreviewHeroTitles(rows, states, images, filter), nil
+	}
+	heroes, err := pick(rows)
+	if err != nil || len(heroes) == 6 {
+		return heroes, err
+	}
+	req.HomeFallbackOnly, req.Limit = true, 6-len(heroes)
+	for _, title := range heroes {
+		family := title.ShowKey
+		if family == 0 {
+			family = title.Key
+		}
+		req.ExcludeItems = append(req.ExcludeItems, family)
+	}
+	extra, err := s.Service.SnapshotRows(ctx, req)
+	if err != nil || len(extra) == 0 {
+		return heroes, err
+	}
+	return pick(append(slices.Clone(rows), extra...))
 }
 
 func previewPlatform(device string) string {

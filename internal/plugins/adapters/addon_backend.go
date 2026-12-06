@@ -771,12 +771,6 @@ func (s *StreamSources) directRelease(ctx context.Context, rec plugins.Record, r
 				rel.Info.Episodes = []int{req.Episode}
 			}
 		}
-		if rel.Info.Height == 0 {
-			rel.Info.Height = 2160
-		}
-		if rel.Info.Source == core.SourceUnknown {
-			rel.Info.Source = core.SourceRemux
-		}
 		rel.PubDate = s.now()
 		rel.Grabs = 1_000_000
 		rel.GUID = fmt.Sprintf("plugin:%s:file:%s", rec.ID, resolved)

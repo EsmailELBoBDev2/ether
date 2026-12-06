@@ -1,4 +1,7 @@
 {
+  "showing": "Dossiers {first} à {last} sur {total}",
+  "previousPage": "Page précédente",
+  "nextPage": "Page suivante",
   "summary": "Associez les vidéos locales aux titres du catalogue.",
   "page": "Dossiers locaux",
   "description": "Associez les dossiers non identifiés automatiquement.",

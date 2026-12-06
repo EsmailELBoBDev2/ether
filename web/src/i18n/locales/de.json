@@ -5051,7 +5051,6 @@
   "m_0dbb50a9b27e1a": "Streamingdienst",
   "m_0dbc4d9be5bcf1": "Wohin das umgewandelte Video während der Wiedergabe geschrieben wird. Leer nutzt den normalen temporären Ordner.",
   "m_0dbcfd78dd776c": "Gilt für Newznab- und Torznab-Such- und Funktionsanfragen.",
-  "m_0dbd8b6b2ccf0f": "Standardmäßig aus. Wenn aktiviert, wird eine Datei, die ein Quell-Plugin aus einem von dir freigegebenen Ordner bereitstellt, vor jedem gestreamten oder heruntergeladenen Release abgespielt, auch in geringerer Qualität. Gerätegrenzen, „Nie abspielen“-Regeln und die Audiosprache des Zuschauers gelten weiterhin.",
   "m_0dbdefec306063": "öffnen",
   "m_0dc04e2a6cdd55": "Kann weiterhin alle Bibliotheken öffnen",
   "m_0dc0554eb70340": "Definitions-YAML",
@@ -5901,6 +5900,7 @@
     "other": "{count} Failover"
   },
   "m_1007ef37fb2888": "Wird wiederhergestellt",
+  "m_1009485dd7d75e": "Ist die Einstellung aktiv, versucht Ether zuerst Dateien aus verbundenen Bibliotheken und freigegebenen Ordnern abzuspielen, auch unterhalb der Mindestauflösung des Profils. Gerätegrenzen, Regeln für „Nie abspielen“ und erforderliche Tonspuren gelten weiterhin.",
   "m_10095f9ae66019": "Nach einem Neustart wird dein neuer Cache-Speicher verwendet.",
   "m_1009be1ae479c6": "{duration} warten",
   "m_1009e6a09a254b": "Aus Datei aktualisieren…",

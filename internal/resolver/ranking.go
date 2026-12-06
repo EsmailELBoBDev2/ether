@@ -56,6 +56,11 @@ func compareCandidates(a, b candidate) bool {
 	if a.identityWeak != b.identityWeak {
 		return !a.identityWeak
 	}
+	// A file the owner already has plays before any release Ether would
+	// fetch, whatever their qualities (Resolver.PreferLocalFiles).
+	if a.localFirst != b.localFirst {
+		return a.localFirst
+	}
 	// Releases with confirmed required audio languages always precede releases
 	// whose audio tracks still require media-probe verification.
 	if a.audioUnverified != b.audioUnverified {
@@ -63,11 +68,6 @@ func compareCandidates(a, b candidate) bool {
 	}
 	if a.trackPreference != b.trackPreference {
 		return a.trackPreference > b.trackPreference
-	}
-	// A file the owner already has plays before any release Ether would
-	// fetch, whatever their qualities (Resolver.PreferLocalFiles).
-	if a.localFirst != b.localFirst {
-		return a.localFirst
 	}
 	// Soft profile preferences precede the ordinary quality comparer.
 	if a.belowScore != b.belowScore {
@@ -169,7 +169,6 @@ type rankContext struct {
 	now               time.Time
 	preferSource      string // the owner's source preference: PreferUsenet, PreferDebrid or "" for none
 	preferRevision    bool
-	preferLocal       bool            // the owner plays granted local files first (Resolver.PreferLocalFiles)
 	priority          map[string]int  // indexer id → priority
 	addonOrder        map[string]bool // indexer id → keep add-on result order
 	sourceBand        map[string]int  // indexer id → priority band (nil when no source uses add-on order)
@@ -359,7 +358,7 @@ func preferredSource(mode string) string {
 // delivery promotions, keeping identity and required-audio checks first.
 func prioritizeOwnerTracks(cands []candidate) {
 	if len(cands) < 2 || !slices.ContainsFunc(cands[1:], func(c candidate) bool {
-		return c.trackPreference != cands[0].trackPreference
+		return c.localFirst != cands[0].localFirst || c.trackPreference != cands[0].trackPreference
 	}) {
 		return
 	}
@@ -369,6 +368,12 @@ func prioritizeOwnerTracks(cands []candidate) {
 				return 1
 			}
 			return -1
+		}
+		if a.localFirst != b.localFirst {
+			if a.localFirst {
+				return -1
+			}
+			return 1
 		}
 		if a.audioUnverified != b.audioUnverified {
 			if a.audioUnverified {
@@ -384,9 +389,12 @@ func samePreferenceTier(a, b candidate) bool {
 	return sameProfilePreferenceTier(a, b) && a.subtitlePriority == b.subtitlePriority
 }
 
-// weakerTrackPreference reports when playback history would undo a current
-// track preference. Subtitle priority applies within the same quality group.
-func weakerTrackPreference(played, lead candidate) bool {
+// weakerPlaybackPreference reports when playback history would undo a local
+// file or track preference. Subtitle priority applies within the same quality group.
+func weakerPlaybackPreference(played, lead candidate) bool {
+	if lead.localFirst && !played.localFirst {
+		return true
+	}
 	if played.trackPreference != lead.trackPreference {
 		return played.trackPreference < lead.trackPreference
 	}
@@ -408,10 +416,4 @@ func grantedLocalFile(rel core.Release) bool {
 	}
 	rest, ok := strings.CutPrefix(rel.GUID, "plugin:")
 	return ok && rel.Protocol == "direct" && strings.Contains(rest, ":file:")
-}
-
-// localFirst reports a candidate PreferLocalFiles plays first: a granted local
-// file outside every Never-play fallback tier, in an accepted audio language.
-func localFirst(rc rankContext, rel core.Release, policyFallback int, langOK bool) bool {
-	return rc.preferLocal && grantedLocalFile(rel) && policyFallback == 0 && langOK
 }

@@ -2025,7 +2025,7 @@ export interface ActionResponse {
   label?: string;
   toast?: string;
   refresh?: boolean;
-  open?: string;
+  open?: string | { page?: string; drawer?: string; route?: string; params?: Record<string, string> };
   proposal?: ActionProposal;
 }
 

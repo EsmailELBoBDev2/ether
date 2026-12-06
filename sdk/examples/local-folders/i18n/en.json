@@ -1,4 +1,7 @@
 {
+  "showing": "Showing {first}–{last} of {total}",
+  "previousPage": "Previous page",
+  "nextPage": "Next page",
   "summary": "Match local video files to catalogue titles.",
   "page": "Local folders",
   "description": "Match folders that could not be identified automatically.",

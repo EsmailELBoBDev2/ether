@@ -5058,7 +5058,6 @@
   "m_0dbb50a9b27e1a": "Streaming service",
   "m_0dbc4d9be5bcf1": "Where converted video is written while it plays. Empty uses the normal temporary folder.",
   "m_0dbcfd78dd776c": "Applies to Newznab and Torznab search and capability requests.",
-  "m_0dbd8b6b2ccf0f": "Off by default. When on, a file a source plugin serves from a folder you granted plays before any streamed or downloaded release, even at a lower quality. Device limits, Never-play rules and the viewer's audio language still apply.",
   "m_0dbdefec306063": "open",
   "m_0dc04e2a6cdd55": "Can still open every library",
   "m_0dc0554eb70340": "Definition YAML",
@@ -5908,6 +5907,7 @@
     "other": "{count} failovers"
   },
   "m_1007ef37fb2888": "Restoring",
+  "m_1009485dd7d75e": "When on, Ether tries files from your connected libraries and shared folders first, even below the profile’s minimum resolution. Device limits, Never play rules and required audio still apply.",
   "m_10095f9ae66019": "Restarting puts your new cache storage to work.",
   "m_1009be1ae479c6": "Wait {duration}",
   "m_1009e6a09a254b": "Update from file…",

@@ -5281,7 +5281,6 @@
   "m_0dbb50a9b27e1a": "Streamovací služba",
   "m_0dbc4d9be5bcf1": "Kam se během přehrávání zapisuje převedené video. Prázdné použije obvyklou dočasnou složku.",
   "m_0dbcfd78dd776c": "Platí pro požadavky vyhledávání a funkcí Newznab a Torznab.",
-  "m_0dbd8b6b2ccf0f": "Ve výchozím stavu vypnuto. Když je zapnuto, soubor, který zdrojový plugin poskytuje ze složky, ke které jste udělili přístup, se přehraje před jakýmkoli streamovaným nebo staženým vydáním, i v nižší kvalitě. Limity zařízení, pravidla „Nikdy nepřehrávat“ a jazyk zvuku diváka platí dál.",
   "m_0dbdefec306063": "otevřít",
   "m_0dc04e2a6cdd55": "Stále může otevřít všechny knihovny",
   "m_0dc0554eb70340": "YAML definice",
@@ -6175,6 +6174,7 @@
     "other": "{count} přepnutí na záložní zdroj"
   },
   "m_1007ef37fb2888": "Obnovování",
+  "m_1009485dd7d75e": "Po zapnutí Ether nejdřív zkusí soubory z připojených knihoven a sdílených složek, i když mají nižší rozlišení, než profil vyžaduje. Omezení zařízení, pravidla „Nikdy nepřehrávat“ a požadavky na zvuk stále platí.",
   "m_10095f9ae66019": "Po restartu se začne používat nové úložiště mezipaměti.",
   "m_1009be1ae479c6": "Čekat {duration}",
   "m_1009e6a09a254b": "Aktualizovat ze souboru…",

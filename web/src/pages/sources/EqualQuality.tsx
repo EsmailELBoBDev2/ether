@@ -172,7 +172,7 @@ export function LocalFilesFirstSection() {
         label={t("Play local files first")}
         value={draft}
         help={t(
-          "Off by default. When on, a file a source plugin serves from a folder you granted plays before any streamed or downloaded release, even at a lower quality. Device limits, Never-play rules and the viewer's audio language still apply.",
+          "When on, Ether tries files from your connected libraries and shared folders first, even below the profile’s minimum resolution. Device limits, Never play rules and required audio still apply.",
         )}
         onChange={setDraft}
       />

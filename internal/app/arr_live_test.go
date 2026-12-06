@@ -185,6 +185,9 @@ func TestArrLiveModeWebhookAndLocalFile(t *testing.T) {
 	if len(rels) != 1 {
 		t.Fatalf("local releases: %+v", rels)
 	}
+	if info := rels[0].Info; info.Height != 0 || info.Source != core.SourceUnknown {
+		t.Fatalf("plain local filename gained quality metadata: %+v", info)
+	}
 	sources := adapters.NewStreamSources(nil)
 	sources.SetArrFiles(a.arrLocalReleases, a.prepareArrFile, a.openArrFile)
 	payload, err := sources.FetchNZB(ctx, rels[0])

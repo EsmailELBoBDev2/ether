@@ -859,18 +859,22 @@ func (s *Service) ProfileFor(caps core.ClientCaps, user *core.User) core.Quality
 
 func searchRequestFor(t *core.Title) core.SearchRequest {
 	if t.ManualType != "" && t.Type != core.TypeEpisode {
-		req := core.SearchRequest{Type: t.Type, Title: t.Title, Year: t.Year, AttachedKey: t.Key, AttachedOnly: t.ManualSearch == ""}
+		req := core.SearchRequest{Type: t.Type, Title: t.Title, Year: t.Year, ArrTitleKey: t.Key, AttachedKey: t.Key, AttachedOnly: t.ManualSearch == ""}
 		return withManualSearch(req, t.ManualSearch)
 	}
 	if t.AttachedSource && t.Type == core.TypeMovie {
-		return core.SearchRequest{Type: t.Type, IDs: t.IDs, Title: t.Title, Year: t.Year, AttachedKey: t.Key, Released: t.Released}
+		return core.SearchRequest{Type: t.Type, IDs: t.IDs, Title: t.Title, Year: t.Year, ArrTitleKey: t.Key, AttachedKey: t.Key, Released: t.Released}
 	}
 	if t.Type == core.TypeEpisode || t.Key.Kind() == core.KindEpisode {
 		title := t.ShowTitle
 		if title == "" {
 			title = t.Title
 		}
-		req := core.SearchRequest{Type: core.TypeEpisode, IDs: t.ShowIDs, EpisodeSource: t.EpisodeOrder.Source, Title: title, OriginalTitle: t.ShowOriginalTitle, EnglishTitle: t.ShowEnglishTitle, Year: t.ShowYear, Season: t.Season, Episode: t.Episode, EpisodeTitle: t.Title,
+		showKey := t.EpisodeShowKey()
+		if showKey == 0 && t.Key.Kind() == core.KindEpisode {
+			showKey = t.Key.Parent().Parent()
+		}
+		req := core.SearchRequest{Type: core.TypeEpisode, ArrTitleKey: showKey, ArrEpisodeTVDB: t.IDs.TVDB, IDs: t.ShowIDs, EpisodeSource: t.EpisodeOrder.Source, Title: title, OriginalTitle: t.ShowOriginalTitle, EnglishTitle: t.ShowEnglishTitle, Year: t.ShowYear, Season: t.Season, Episode: t.Episode, EpisodeTitle: t.Title,
 			AbsoluteEpisode: t.AbsoluteEpisode, Anime: t.IsAnime(), AlternativeTitles: t.ShowAlternativeTitles, Released: cmp.Or(t.EpisodeAirDate, t.Released)}
 		// Some MY5 releases of Surgeons omit "or Death" from the series title (#961).
 		if req.Season > 0 && req.Episode > 0 && (req.IDs.TVDB == 437453 || (req.IDs.TVDB == 0 && req.IDs.TMDB == 231082)) {
@@ -885,7 +889,7 @@ func searchRequestFor(t *core.Title) core.SearchRequest {
 		}
 		return req
 	}
-	return core.SearchRequest{Type: core.TypeMovie, IDs: t.IDs, Title: t.Title, OriginalTitle: t.OriginalTitle, EnglishTitle: t.EnglishTitle, Year: t.Year, Anime: t.IsAnime(), AlternativeTitles: t.AlternativeTitles, Released: t.Released}
+	return core.SearchRequest{Type: core.TypeMovie, ArrTitleKey: t.Key, IDs: t.IDs, Title: t.Title, OriginalTitle: t.OriginalTitle, EnglishTitle: t.EnglishTitle, Year: t.Year, Anime: t.IsAnime(), AlternativeTitles: t.AlternativeTitles, Released: t.Released}
 }
 
 func withManualSearch(req core.SearchRequest, terms string) core.SearchRequest {
@@ -906,13 +910,6 @@ func withManualSearch(req core.SearchRequest, terms string) core.SearchRequest {
 
 func (s *Service) searchRequest(ctx context.Context, t *core.Title) core.SearchRequest {
 	req := searchRequestFor(t)
-	switch t.Type {
-	case core.TypeMovie:
-		req.ArrTitleKey = t.Key
-	case core.TypeEpisode:
-		req.ArrTitleKey = t.ShowKey
-		req.ArrEpisodeTVDB = t.IDs.TVDB
-	}
 	if s != nil && s.specialTitles != nil && req.Type == core.TypeEpisode && req.Season == 0 && req.EpisodeSource != core.MetadataTVDB && req.IDs.TMDB > 0 {
 		req.SpecialTitles = s.specialTitles(ctx, req.IDs.TMDB)
 	}
@@ -1373,7 +1370,7 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	if provider, ok := s.indexer.(core.ArrFileIndexer); ok {
 		localFiles = provider.ArrFileReleases(ctx, sreq)
 	}
-	preferLocal := len(localFiles) > 0 && s.resolverCfg().PreferLocalFiles
+	preferLocal := s.resolverCfg().PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer)
 	library, hit, retry, libErr := s.libraryCandidates(ctx, req, sreq, profile, fp, &trace, forgotten || hdrAuto || preferLocal || playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer))
 	library = append(library, localFiles...)
 	if libErr != nil {
@@ -2311,13 +2308,6 @@ func withSearchEnrichment(req, from core.SearchRequest) core.SearchRequest {
 // episode-group numbering judge the cached results as Play did.
 func (s *Service) cachedSearchRequest(t *core.Title) core.SearchRequest {
 	req := searchRequestFor(t)
-	switch t.Type {
-	case core.TypeMovie:
-		req.ArrTitleKey = t.Key
-	case core.TypeEpisode:
-		req.ArrTitleKey = t.ShowKey
-		req.ArrEpisodeTVDB = t.IDs.TVDB
-	}
 	s.mu.RLock()
 	e, ok := s.searchCache[searchCacheKey(req)]
 	s.mu.RUnlock()
@@ -3029,6 +3019,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 		}
 		preferred := req.Prefer != "" && rel.ID == req.Prefer
+		preferLocal := rcfg.PreferLocalFiles && grantedLocalFile(rel)
 		probe, probed := s.probedMediaFor(rel)
 		if prepared.releaseID != "" && rel.ID == prepared.releaseID {
 			probe, probed = prepared.info, true
@@ -3047,13 +3038,14 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		probedLangs := releasepolicy.ProbedAudioLanguages(probe.Streams)
 		langRel := withProbedAudioLanguages(rel, probedLangs)
 		policyResult := policy.Evaluate(langRel, policyContext)
-		var unverifiedLangs []string
-		audioUnverified := false
-		unverifiedLangs, audioUnverified = classifyAudioVerification(policy, policyContext, &policyResult, profile, t, langRel)
 		hardSubbed := subtitles[rel.ID] || releaseparse.HardSubbed(rel.Name)
 		if rcfg.HardSubtitles != "allow" && hardSubbed {
 			policyResult.Fallback += 100
 		}
+		// Audio verification adds a ranking penalty of its own. Keep it
+		// separate from the owner's policy fallback when granting local priority.
+		policyFallback := policyResult.Fallback
+		unverifiedLangs, audioUnverified := classifyAudioVerification(policy, policyContext, &policyResult, profile, t, langRel)
 		if len(profile.ReleaseRules) > 0 {
 			ct.Preferences = &policyResult
 		}
@@ -3143,6 +3135,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			continue
 		}
 		langOK := audioAcceptable(langRel.Info, rel.SourceLanguage, accepted, t)
+		localFirst := preferLocal && policyFallback == 0 && (langOK || audioUnverified)
 		var langMatch viewerLanguageMatch
 		if langOK {
 			langMatch = matchViewerLanguageFor(langRel.Info, rel.SourceLanguage, wanted, profile, t)
@@ -3221,7 +3214,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 		}
 		belowScore := !addonOrdered && profile.MinCustomFormatScore != nil && sc.counted < *profile.MinCustomFormatScore
-		belowQuality := !addonOrdered && belowPreferredQuality(rel.Info, profile)
+		belowQuality := !preferLocal && !addonOrdered && belowPreferredQuality(rel.Info, profile)
 		if belowScore {
 			ct.MinimumFormatScore = profile.MinCustomFormatScore
 			ct.Reason = fmt.Sprintf("Best available — below this profile's minimum (score %d of %d)", sc.counted, *profile.MinCustomFormatScore)
@@ -3289,7 +3282,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			if !addonOrdered && yearGuessed {
 				note("series year differs but names no other show: ranked after correctly-labelled releases")
 			}
-			if prefLang != "" && !addonOrdered {
+			if localFirst {
+				note("local file preferred")
+			} else if prefLang != "" && !addonOrdered {
 				switch {
 				case langMatch.Matched && langMatch.Rank == 0:
 					note(fmt.Sprintf("preferred language (%s)", releaseparse.LanguageDisplayName(prefLang)))
@@ -3313,7 +3308,11 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				note(identityAmbiguousReason("shared series title (ranked after corroborated releases)", sreq, identity.animeIdentifiesTarget(t, sreq), true))
 			}
 			if audioUnverified {
-				note(audioUnverifiedCompatNote(unverifiedLangs))
+				if localFirst {
+					note(fmt.Sprintf("audio language unverified: %s audio will be checked before playback", formatRequiredLanguages(unverifiedLangs)))
+				} else {
+					note(audioUnverifiedCompatNote(unverifiedLangs))
+				}
 			}
 		}
 		keys := keysFor(rel, starved, rc)
@@ -3324,7 +3323,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if addonOrdered {
 			cf = 0
 		}
-		cands = append(cands, candidate{media: probe, rangeFit: ct.rangeFit, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst(rc, rel, policyResult.Fallback, langOK), identityWeak: identity.ambiguous(rel, t, sreq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, subtitlePriority: subtitlePriority, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		cands = append(cands, candidate{media: probe, rangeFit: ct.rangeFit, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, identityWeak: identity.ambiguous(rel, t, sreq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, subtitlePriority: subtitlePriority, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	if env.seaDex != nil && len(cands) > 0 {
 		s.addSeaDexScores(env.seaDex, cands, trace)
@@ -3383,13 +3382,13 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 }
 
 func (s *Service) orderCandidates(cands []candidate, title *core.Title, trace *Trace) []candidate {
-	// Rank strict matches in isolation so additional closest matches cannot
-	// affect their existing sort or source routing, and keep unverified-audio
-	// candidates strictly behind candidates with confirmed required audio.
+	// Rank strict matches separately from closest matches. Keep unverified
+	// audio behind confirmed audio among fetched releases. A preferred local
+	// file can still be checked first when its audio is unknown.
 	confirmed := make([]candidate, 0, len(cands))
 	unverified := make([]candidate, 0)
 	for _, c := range cands {
-		if c.audioUnverified {
+		if c.audioUnverified && !c.localFirst {
 			unverified = append(unverified, c)
 		} else {
 			confirmed = append(confirmed, c)
@@ -3448,7 +3447,6 @@ func (s *Service) rankContext(profile core.QualityProfile, t *core.Title, rcfg c
 		now:               now,
 		preferSource:      preferredSource(rcfg.SourcePreference),
 		preferRevision:    !scorer.scoresRevision(profile.CustomFormatScores),
-		preferLocal:       rcfg.PreferLocalFiles,
 		priority:          priority,
 		addonOrder:        addonOrder,
 		sourceBand:        sourceBand,
@@ -3634,7 +3632,13 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 		viewerLangs = user.AudioLanguages
 	}
 	if reason := sourceSuitabilityWithLanguages(rel, t, profile, preferred, probedLangs, viewerLangs); reason != "" {
-		return reason
+		// The catalogue's original language is not evidence of the audio in
+		// an untagged local file. Required audio is still checked at playback.
+		unknownLocalAudio := rcfg.PreferLocalFiles && grantedLocalFile(rel) &&
+			len(rel.Info.Languages) == 0 && len(probedLangs) == 0
+		if !unknownLocalAudio || !strings.HasPrefix(reason, "audio is not in the profile's language (") {
+			return reason
+		}
 	}
 	// Samples ("...Sample.mkv", "-sample" parts).
 	for _, tok := range strings.FieldsFunc(lowerName, func(r rune) bool {
@@ -3648,7 +3652,7 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 	if reason := rejectIdentityMetadata(rel, t, sreq, s.catalogLanguage(), acceptYear, s.metadataTitleMatches(rel, sreq)); reason != "" {
 		return reason
 	}
-	return rejectPolicy(rel, t, profile, caps, preferred, preferred && rcfg.OfferHigherVersions)
+	return rejectPolicy(rel, t, profile, caps, preferred || rcfg.PreferLocalFiles && grantedLocalFile(rel), preferred && rcfg.OfferHigherVersions)
 }
 
 // rejectIdentity checks the result's reported identity without client policy.

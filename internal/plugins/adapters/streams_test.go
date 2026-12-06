@@ -446,6 +446,11 @@ func TestLazyStreamTimeoutFallsBackToNextCandidate(t *testing.T) {
 func TestFoldersPluginLocalFilePlaysAsTopReleaseAndEnforcesContainment(t *testing.T) {
 	env := newStreamTestEnv(t)
 	ctx := context.Background()
+	profile := env.res.ProfileFor(core.ClientCaps{MaxHeight: 2160}, nil)
+	env.res.UpdateConfig(config.Config{
+		Quality:  config.Quality{Default: profile.Name, Profiles: []core.QualityProfile{profile}},
+		Resolver: config.Resolver{PreferLocalFiles: true},
+	})
 
 	grantedDir := t.TempDir()
 	outsideDir := t.TempDir()
@@ -546,10 +551,14 @@ func TestFoldersPluginLocalFilePlaysAsTopReleaseAndEnforcesContainment(t *testin
 		},
 	})
 	if err != nil {
-		t.Fatalf("Resolve failed: %v", err)
+		t.Fatalf("Resolve failed: %v, trace: %+v", err, env.res.Traces())
 	}
 	if res.Release.Indexer != "Local Folders" {
 		t.Fatalf("expected folders plugin local file to play as top release, got indexer=%q name=%q", res.Release.Indexer, res.Release.Name)
+	}
+
+	if info := res.Release.Info; info.Height != 0 || info.Source != core.SourceUnknown {
+		t.Fatalf("plain local filename gained quality metadata: %+v", info)
 	}
 
 	src, err := env.media.Open(ctx, res.Release.ID, res.NZB)

@@ -5051,7 +5051,6 @@
   "m_0dbb50a9b27e1a": "Streamingtjeneste",
   "m_0dbc4d9be5bcf1": "Hvor den konverterede video skrives, mens den afspilles. Tomt bruger den almindelige midlertidige mappe.",
   "m_0dbcfd78dd776c": "Gælder for Newznab- og Torznab-søge- og kapacitetsforespørgsler.",
-  "m_0dbd8b6b2ccf0f": "Slået fra som standard. Når den er slået til, afspilles en fil, som et kildeplugin leverer fra en mappe, du har givet adgang til, før enhver streamet eller downloadet udgivelse, også i lavere kvalitet. Enhedsgrænser, regler for \"Afspil aldrig\" og seerens lydsprog gælder stadig.",
   "m_0dbdefec306063": "åbn",
   "m_0dc04e2a6cdd55": "Kan stadig åbne alle biblioteker",
   "m_0dc0554eb70340": "Definition-YAML",
@@ -5901,6 +5900,7 @@
     "other": "{count} failovers"
   },
   "m_1007ef37fb2888": "Gendanner",
+  "m_1009485dd7d75e": "Når funktionen er slået til, prøver Ether først filer fra dine tilsluttede biblioteker og delte mapper, også under profilens minimumsopløsning. Enhedens grænser, reglerne for »Afspil aldrig« og lydkrav gælder stadig.",
   "m_10095f9ae66019": "En genstart tager dit nye cachelager i brug.",
   "m_1009be1ae479c6": "Vent {duration}",
   "m_1009e6a09a254b": "Opdater fra fil…",

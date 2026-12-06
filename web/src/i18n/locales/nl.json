@@ -5051,7 +5051,6 @@
   "m_0dbb50a9b27e1a": "Streamingdienst",
   "m_0dbc4d9be5bcf1": "Waar de omgezette video wordt geschreven tijdens het afspelen. Leeg gebruikt de gewone tijdelijke map.",
   "m_0dbcfd78dd776c": "Geldt voor Newznab- en Torznab-zoek- en capabiliteitsverzoeken.",
-  "m_0dbd8b6b2ccf0f": "Standaard uit. Als dit aan staat, wordt een bestand dat een bronplug-in levert uit een map waartoe je toegang hebt gegeven, afgespeeld vóór elke gestreamde of gedownloade release, ook bij een lagere kwaliteit. Apparaatlimieten, 'Nooit afspelen'-regels en de audiotaal van de kijker blijven gelden.",
   "m_0dbdefec306063": "openen",
   "m_0dc04e2a6cdd55": "Kan alle bibliotheken nog openen",
   "m_0dc0554eb70340": "Definitie-YAML",
@@ -5901,6 +5900,7 @@
     "other": "{count} failovers"
   },
   "m_1007ef37fb2888": "Herstellen",
+  "m_1009485dd7d75e": "Als dit aanstaat, probeert Ether eerst bestanden uit je gekoppelde bibliotheken en gedeelde mappen, ook onder de minimale resolutie van het profiel. Apparaatlimieten, regels voor ‘Nooit afspelen’ en audiovereisten blijven gelden.",
   "m_10095f9ae66019": "Na een herstart wordt je nieuwe cacheopslag in gebruik genomen.",
   "m_1009be1ae479c6": "Wacht {duration}",
   "m_1009e6a09a254b": "Bijwerken vanaf bestand…",

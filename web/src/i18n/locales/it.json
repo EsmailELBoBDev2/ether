@@ -5165,7 +5165,6 @@
   "m_0dbb50a9b27e1a": "Servizio di streaming",
   "m_0dbc4d9be5bcf1": "Dove viene scritto il video convertito durante la riproduzione. Vuoto usa la cartella temporanea normale.",
   "m_0dbcfd78dd776c": "Si applica alle richieste di ricerca e funzionalità Newznab e Torznab.",
-  "m_0dbd8b6b2ccf0f": "Disattivato per impostazione predefinita. Quando è attivo, un file che un plugin sorgente fornisce da una cartella a cui hai dato accesso viene riprodotto prima di qualsiasi release in streaming o scaricata, anche se di qualità inferiore. I limiti del dispositivo, le regole «Non riprodurre mai» e la lingua audio dello spettatore restano validi.",
   "m_0dbdefec306063": "apri",
   "m_0dc04e2a6cdd55": "Può ancora aprire tutte le librerie",
   "m_0dc0554eb70340": "YAML della definizione",
@@ -6037,6 +6036,7 @@
     "other": "{count} failover"
   },
   "m_1007ef37fb2888": "Ripristino",
+  "m_1009485dd7d75e": "Se l’opzione è attiva, Ether prova prima i file delle librerie collegate e delle cartelle condivise, anche sotto la risoluzione minima del profilo. Restano validi i limiti del dispositivo, le regole «Non riprodurre mai» e i requisiti audio.",
   "m_10095f9ae66019": "Il riavvio mette in funzione la tua nuova archiviazione della cache.",
   "m_1009be1ae479c6": "Attendi {duration}",
   "m_1009e6a09a254b": "Aggiorna da file…",

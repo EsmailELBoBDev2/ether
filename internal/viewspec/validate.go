@@ -11,8 +11,9 @@ import (
 // strict-object zod schemas in the TypeScript package: unknown properties
 // are rejections, and every kind has a fixed field set.
 type validator struct {
-	plugin bool
-	errors []string
+	plugin                bool
+	errors                []string
+	bodyItemLimitExceeded bool
 }
 
 func (v *validator) err(path, format string, args ...any) {
@@ -288,7 +289,8 @@ func (v *validator) page(root obj, path string) {
 		}
 	}
 	if raw, present := root["body"]; present {
-		if arr, ok := v.array(raw, join(path, "body"), "body", 0, 40); ok {
+		if arr, ok := v.array(raw, join(path, "body"), "body", 0, MaxBodyItems); ok {
+			v.bodyItemLimitExceeded = len(arr) > MaxBodyItems
 			v.blocks(arr, join(path, "body"))
 		}
 	}

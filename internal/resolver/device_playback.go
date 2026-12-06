@@ -193,7 +193,7 @@ func rankDevicePlayback(cands []candidate, mode, preferred string, menu bool, tr
 		if hasVideoCopy && !menu {
 			kept := cands[:0]
 			for _, c := range cands {
-				if c.rel.ID == preferred || c.videoPenalty == 0 {
+				if c.rel.ID == preferred || c.localFirst || c.videoPenalty == 0 {
 					kept = append(kept, c)
 				} else if trace != nil {
 					trace.Candidates[c.trace].Reason = "video encode skipped because a video-copy version exists"
@@ -246,7 +246,7 @@ func rankDevicePlayback(cands []candidate, mode, preferred string, menu bool, tr
 }
 
 func sameDevicePreferenceBand(a, b candidate, only bool) bool {
-	return a.identityWeak == b.identityWeak && a.audioUnverified == b.audioUnverified && a.trackPreference == b.trackPreference &&
+	return a.localFirst == b.localFirst && a.identityWeak == b.identityWeak && a.audioUnverified == b.audioUnverified && a.trackPreference == b.trackPreference &&
 		(only || a.policy.Fallback == b.policy.Fallback && a.langOK == b.langOK && a.bandwidth == b.bandwidth)
 }
 

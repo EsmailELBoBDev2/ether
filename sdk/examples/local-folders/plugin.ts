@@ -279,19 +279,53 @@ export function createPlugin(host?: EtherHost) {
         }
         return { streams };
       },
-      view(_req, ctx) {
+      view(req, ctx) {
         const scanned = read<string | null>(ctx.ether.kv.get("scanned"));
         const unmatched = parse(
           read<string | null>(ctx.ether.kv.get("unmatched")),
           [],
         ) as Unmatched[];
+        // A path appears twice (heading and match parameters). Allow six
+        // JSON bytes per code unit for escaping and leave room for controls.
+        const longestPath = unmatched.reduce(
+          (length, { root, name }) => Math.max(length, root.length + name.length + 1),
+          0,
+        );
+        const maxFolderBytes = 512 + 12 * longestPath;
+        const pageSize = Math.max(1, Math.min(18, Math.floor((512 * 1024) / maxFolderBytes)));
+        const lastPage = Math.max(1, Math.ceil(unmatched.length / pageSize));
+        const requested = Number(req.query.page);
+        const page = Number.isSafeInteger(requested)
+          ? Math.min(lastPage, Math.max(1, requested))
+          : 1;
+        const start = (page - 1) * pageSize;
+        const folders = unmatched.slice(start, start + pageSize);
+        const pageButton = (page: number, label: string) => ({
+          kind: "widget",
+          widget: "ether.actionButton",
+          props: { action: "page", label, params: { page }, variant: "outline" },
+        });
+        const controls: any[] = [];
+        if (unmatched.length > 0) {
+          controls.push({
+            kind: "text",
+            content: ctx.t("showing", {
+              first: start + 1,
+              last: start + folders.length,
+              total: unmatched.length,
+            }),
+          });
+          if (page > 1) controls.push(pageButton(page - 1, "$t:previousPage"));
+          if (page < lastPage) controls.push(pageButton(page + 1, "$t:nextPage"));
+        }
         const body: any[] = [
           {
             kind: "widget",
             widget: "ether.actionButton",
             props: { action: "scan", label: "$t:scan" },
           },
-          ...unmatched.map(({ root, name }, i) => ({
+          ...controls,
+          ...folders.map(({ root, name }, i) => ({
             kind: "panel",
             title: { $: `folder${i}` },
             blocks: [
@@ -330,7 +364,7 @@ export function createPlugin(host?: EtherHost) {
             body,
           },
           data: Object.fromEntries(
-            unmatched.map(({ root, name }, i) => [
+            folders.map(({ root, name }, i) => [
               `folder${i}`,
               rootedPath(root, name),
             ]),
@@ -342,12 +376,18 @@ export function createPlugin(host?: EtherHost) {
           if (!scan(ctx)) throw new Error(ctx.t("noFolder"));
           return { toast: ctx.t("scanned"), refresh: true };
         }
-        const input = req.input as {
+        type Input = {
           root?: string;
           folder?: string;
           tmdbId?: number;
           mediaType?: string;
+          page?: number;
         };
+        const request = req.input as Input & { params?: Input };
+        const input = request.params ?? request;
+        if (req.action === "page") {
+          return { open: { page: "matches", params: { page: String(input.page ?? 1) } } };
+        }
         const unmatched = parse(
           read<string | null>(ctx.ether.kv.get("unmatched")),
           [],

@@ -5165,7 +5165,6 @@
   "m_0dbb50a9b27e1a": "Service de streaming",
   "m_0dbc4d9be5bcf1": "Où la vidéo convertie est écrite pendant la lecture. Vide utilise le dossier temporaire habituel.",
   "m_0dbcfd78dd776c": "S’applique aux requêtes de recherche et de capacités Newznab et Torznab.",
-  "m_0dbd8b6b2ccf0f": "Désactivé par défaut. Lorsqu'il est activé, un fichier qu'un plugin source fournit depuis un dossier auquel vous avez donné accès est lu avant toute version diffusée ou téléchargée, même de qualité inférieure. Les limites de l'appareil, les règles « Ne jamais lire » et la langue audio du spectateur s'appliquent toujours.",
   "m_0dbdefec306063": "ouvrir",
   "m_0dc04e2a6cdd55": "Toutes les bibliothèques restent accessibles",
   "m_0dc0554eb70340": "YAML de la définition",
@@ -6037,6 +6036,7 @@
     "other": "{count} basculements"
   },
   "m_1007ef37fb2888": "Restauration",
+  "m_1009485dd7d75e": "Lorsque cette option est activée, Ether essaie d’abord les fichiers de vos bibliothèques connectées et dossiers partagés, même si leur résolution est inférieure au minimum du profil. Les limites de l’appareil, les règles « Ne jamais lire » et les exigences audio s’appliquent toujours.",
   "m_10095f9ae66019": "Le redémarrage met en service votre nouveau stockage du cache.",
   "m_1009be1ae479c6": "Attendre {duration}",
   "m_1009e6a09a254b": "Mettre à jour depuis un fichier…",

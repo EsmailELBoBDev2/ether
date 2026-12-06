@@ -5165,7 +5165,6 @@
   "m_0dbb50a9b27e1a": "Serviço de streaming",
   "m_0dbc4d9be5bcf1": "Onde o vídeo convertido é gravado enquanto é reproduzido. Vazio usa a pasta temporária normal.",
   "m_0dbcfd78dd776c": "Aplica-se a solicitações de pesquisa e recursos Newznab e Torznab.",
-  "m_0dbd8b6b2ccf0f": "Desativado por padrão. Quando ativado, um arquivo que um plugin de origem fornece de uma pasta à qual você deu acesso é reproduzido antes de qualquer lançamento transmitido ou baixado, mesmo com qualidade inferior. Os limites do dispositivo, as regras de \"Nunca reproduzir\" e o idioma de áudio do espectador continuam valendo.",
   "m_0dbdefec306063": "abrir",
   "m_0dc04e2a6cdd55": "Ainda pode abrir todas as bibliotecas",
   "m_0dc0554eb70340": "YAML da definição",
@@ -6037,6 +6036,7 @@
     "other": "{count} failovers"
   },
   "m_1007ef37fb2888": "Restaurando",
+  "m_1009485dd7d75e": "Quando ativada, a opção faz o Ether tentar primeiro os arquivos das bibliotecas conectadas e das pastas compartilhadas, mesmo abaixo da resolução mínima do perfil. Os limites do dispositivo, as regras de «Nunca reproduzir» e os requisitos de áudio continuam valendo.",
   "m_10095f9ae66019": "Reiniciar coloca seu novo armazenamento de cache para funcionar.",
   "m_1009be1ae479c6": "Aguardar {duration}",
   "m_1009e6a09a254b": "Atualizar de arquivo…",

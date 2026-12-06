@@ -5281,7 +5281,6 @@
   "m_0dbb50a9b27e1a": "Serwis streamingowy",
   "m_0dbc4d9be5bcf1": "Gdzie zapisywane jest przekonwertowane wideo podczas odtwarzania. Puste używa zwykłego folderu tymczasowego.",
   "m_0dbcfd78dd776c": "Dotyczy zapytań wyszukiwania i możliwości Newznab oraz Torznab.",
-  "m_0dbd8b6b2ccf0f": "Domyślnie wyłączone. Po włączeniu plik udostępniany przez wtyczkę źródła z folderu, do którego przyznano dostęp, jest odtwarzany przed każdym wydaniem strumieniowanym lub pobieranym, nawet w niższej jakości. Limity urządzenia, reguły „Nigdy nie odtwarzaj” i język dźwięku widza nadal obowiązują.",
   "m_0dbdefec306063": "otwórz",
   "m_0dc04e2a6cdd55": "Nadal może otworzyć wszystkie biblioteki",
   "m_0dc0554eb70340": "YAML definicji",
@@ -6175,6 +6174,7 @@
     "other": "{count} przełączenia awaryjnego"
   },
   "m_1007ef37fb2888": "Przywracanie",
+  "m_1009485dd7d75e": "Po włączeniu Ether najpierw próbuje odtworzyć pliki z połączonych bibliotek i udostępnionych folderów, nawet poniżej minimalnej rozdzielczości profilu. Nadal obowiązują ograniczenia urządzenia, reguły „Nigdy nie odtwarzaj” i wymagania dotyczące dźwięku.",
   "m_10095f9ae66019": "Ponowne uruchomienie włączy nową pamięć podręczną.",
   "m_1009be1ae479c6": "Czekaj {duration}",
   "m_1009e6a09a254b": "Zaktualizuj z pliku…",

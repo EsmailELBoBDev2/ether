@@ -131,3 +131,39 @@ test("scheduled scan succeeds when no folder grant is available", async () => {
   const page = await p.dispatch({ path: "/ether/view/matches" });
   assert.equal((page.body as any).spec.body.at(-1).content, "$t:noFolder");
 });
+
+test("matches page bounds long lists and can reach the last folder", async () => {
+  const host = createMockHostClient({});
+  const unmatched = Array.from({ length: 41 }, (_, i) => ({
+    root: "/media",
+    name: `Folder ${i + 1}`,
+  }));
+  host.kv.put("unmatched", JSON.stringify(unmatched));
+  const p = createPlugin(host);
+  const path = "/ether/view/matches";
+  const first = (await p.dispatch({ path })).body as any;
+  assert.ok(first.spec.body.length <= 40);
+  assert.equal(first.data.folder0, "/media/Folder 1");
+  assert.equal(first.spec.body[1].content, "Showing 1–18 of 41");
+  assert.ok(Buffer.byteLength(JSON.stringify(first)) < 1 << 20);
+  const next = first.spec.body.find((block: any) => block.props?.label === "$t:nextPage");
+  const nav = (await p.dispatch({
+    method: "POST",
+    path: "/ether/action/page",
+    body: { params: next.props.params },
+  })).body as any;
+  assert.deepEqual(nav.open, { page: "matches", params: { page: "2" } });
+  const second = (await p.dispatch({ path, query: nav.open.params })).body as any;
+  assert.equal(second.data.folder0, "/media/Folder 19");
+  const last = (await p.dispatch({ path, query: { page: "999" } })).body as any;
+  assert.equal(last.data.folder4, "/media/Folder 41");
+  assert.equal(last.spec.body[2].props.label, "$t:previousPage");
+
+  host.kv.put("unmatched", JSON.stringify(unmatched.map((folder) => ({
+    ...folder,
+    root: "/media/" + "長".repeat(30_000),
+  }))));
+  const longPaths = (await p.dispatch({ path })).body as any;
+  assert.equal(Object.keys(longPaths.data).length, 1);
+  assert.ok(Buffer.byteLength(JSON.stringify(longPaths)) < 512 * 1024);
+});

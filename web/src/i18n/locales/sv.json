@@ -5051,7 +5051,6 @@
   "m_0dbb50a9b27e1a": "Streamingtjänst",
   "m_0dbc4d9be5bcf1": "Där den omvandlade videon skrivs medan den spelas. Tomt använder den vanliga tillfälliga mappen.",
   "m_0dbcfd78dd776c": "Gäller sök- och kapacitetsbegäranden för Newznab och Torznab.",
-  "m_0dbd8b6b2ccf0f": "Av som standard. När det är på spelas en fil som ett källtillägg levererar från en mapp du har gett åtkomst till upp före alla strömmade eller nedladdade utgåvor, även med lägre kvalitet. Enhetsgränser, ”Spela aldrig”-regler och tittarens ljudspråk gäller fortfarande.",
   "m_0dbdefec306063": "öppna",
   "m_0dc04e2a6cdd55": "Kan fortfarande öppna alla bibliotek",
   "m_0dc0554eb70340": "Definitions-YAML",
@@ -5901,6 +5900,7 @@
     "other": "{count} redundansbyten"
   },
   "m_1007ef37fb2888": "Återställer",
+  "m_1009485dd7d75e": "När funktionen är på provar Ether först filer från dina anslutna bibliotek och delade mappar, även under profilens lägsta upplösning. Enhetens gränser, reglerna för ”Spela aldrig” och ljudkrav gäller fortfarande.",
   "m_10095f9ae66019": "En omstart tar din nya cachelagring i bruk.",
   "m_1009be1ae479c6": "Vänta {duration}",
   "m_1009e6a09a254b": "Uppdatera från fil…",

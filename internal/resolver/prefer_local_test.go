@@ -16,7 +16,7 @@ func TestPreferLocalFilesRanksGrantedFileFirst(t *testing.T) {
 	lazy := rel("lazy", "The.Signal.1999.480p.WEB-DL.AAC2.0.H264-GRP.mkv", 900)
 	lazy.Protocol = "direct"
 	lazy.GUID = "plugin:tv.ether.examples.local-folders:lazy:abc"
-	remote := rel("remote", "The.Signal.1999.1080p.WEB-DL.AAC2.0.H264-GRP", 6000)
+	remote := rel("remote", "The.Signal.1999.1080p.WEB-DL.FRENCH.AAC2.0.H264-GRP", 6000)
 
 	for _, prefer := range []bool{false, true} {
 		cfg := testCfg()
@@ -24,6 +24,9 @@ func TestPreferLocalFilesRanksGrantedFileFirst(t *testing.T) {
 		s := New(&fakeIndexer{}, fakeHealth{}, nil, cfg, Options{})
 		req := core.ResolveRequest{Title: matrixTitle(), Client: webCaps()}
 		profile := s.ProfileFor(webCaps(), nil)
+		profile.MinHeight = 720
+		profile.Language = "fr"
+		profile.AudioLanguageMode = core.AudioLanguageModeRequired
 		releases := []core.Release{withParsed(remote), withParsed(lazy), withParsed(local)}
 		cands, _, err := s.rankCandidates(t.Context(), req, searchRequestFor(req.Title), profile, releases, nil, "")
 		s.Close()
@@ -37,9 +40,67 @@ func TestPreferLocalFilesRanksGrantedFileFirst(t *testing.T) {
 		if got := cands[0].rel.ID; got != want {
 			t.Fatalf("prefer=%t: first=%s, want %s", prefer, got, want)
 		}
+		if prefer && (cands[0].fallback || !cands[0].audioUnverified) {
+			t.Fatalf("local file should bypass the quality floor while retaining audio verification: %+v", cands[0])
+		}
+		if primary, _ := splitDowngrades(cands, 1080); prefer && primary[0].rel.ID != "local" {
+			t.Fatal("resolution fallback delayed the preferred local file")
+		}
+		if prefer && acceptableVariantAudio(cands)[0].rel.ID != "local" {
+			t.Fatal("the Auto version slot dropped the local file")
+		}
 		if prefer && cands[1].rel.ID != "remote" {
 			t.Fatalf("a lazy plugin stream is not a local file: second=%s", cands[1].rel.ID)
 		}
+	}
+}
+
+func TestPreferLocalFilesRespectsPolicyAndConfirmedAudio(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		policyFallback bool
+	}{
+		{name: "untagged policy fallback", policyFallback: true},
+		{name: "confirmed wrong audio"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testCfg()
+			cfg.Resolver.PreferLocalFiles = true
+			s := New(&fakeIndexer{}, fakeHealth{}, nil, cfg, Options{})
+			t.Cleanup(func() { _ = s.Close() })
+			local := signalRelease("local", "FALLBACK", "french")
+			local.Protocol = "direct"
+			local.GUID = "plugin:tv.ether.examples.local-folders:file:/media/movie.mkv"
+			local.Info.Height = 480
+			remote := signalRelease("remote", "PRIMARY", "french")
+			req := core.ResolveRequest{Title: matrixTitle(), Client: webCaps()}
+			profile := s.ProfileFor(webCaps(), nil)
+			profile.MinHeight = 720
+			profile.Language = "fr"
+			if tc.policyFallback {
+				local.Info.Languages = nil
+				profile.AudioLanguageMode = core.AudioLanguageModeRequired
+				profile.ReleaseRules = groupPolicy()
+			} else {
+				profile.AudioLanguageMode = core.AudioLanguageModePreferred
+				s.SetProbedMedia(func(r core.Release) (core.MediaInfo, bool) {
+					return core.MediaInfo{Streams: []core.StreamInfo{{Type: "audio", Language: "ja"}}}, r.ID == local.ID
+				})
+			}
+			cands, _, err := s.rankCandidates(t.Context(), req, searchRequestFor(req.Title), profile, []core.Release{local, remote}, nil, "")
+			if err != nil || len(cands) != 2 {
+				t.Fatalf("want both candidates, got %d and %v", len(cands), err)
+			}
+			if cands[0].rel.ID != remote.ID || cands[1].localFirst || cands[1].fallback {
+				t.Fatalf("want remote first with local still eligible below minimum resolution, got %+v", cands)
+			}
+			if tc.policyFallback && (!cands[1].audioUnverified || cands[1].policy.Fallback == 0) {
+				t.Fatal("local candidate did not exercise unverified audio and a policy fallback")
+			}
+			if !tc.policyFallback && (cands[1].langOK || cands[1].audioUnverified) {
+				t.Fatal("local candidate did not exercise confirmed wrong audio")
+			}
+		})
 	}
 }
 

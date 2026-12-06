@@ -8,6 +8,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	_ "github.com/braedonsaunders/ether/internal/libraries"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
+
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -93,4 +95,51 @@ func TestEpisodeIdentityIncludesGenresAndAnimeKeywords(t *testing.T) {
 	if !slices.Equal(others[0].Genres, []string{"Action & Adventure", "Sci-Fi & Fantasy"}) || len(others[0].Keywords) != 0 {
 		t.Fatalf("namesake genres=%v keywords=%v", others[0].Genres, others[0].Keywords)
 	}
+}
+
+func BenchmarkEpisodeIdentityPlayback(b *testing.B) {
+	db, err := store.OpenMemory(b.Context())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer db.Close()
+	c, err := New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	show := core.ShowKey(1)
+	for i, name := range []string{"Tomb Raider King", "Tomb Raider", "King of Tombs", "Tomb-Raider King"} {
+		if err := c.UpsertTitle(b.Context(), core.Title{Key: core.ShowKey(int64(i + 1)), Type: core.TypeShow, Title: name}, true); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for _, scenario := range []struct {
+		name            string
+		unrelatedTitles int
+	}{{"small", 0}, {"10k-unrelated", 10_000}} {
+		if scenario.unrelatedTitles > 0 {
+			if _, err := db.ExecContext(b.Context(), `WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<?)
+				INSERT INTO catalog_titles(key,type,title) SELECT n+100,'show','Unrelated '||n FROM ids`, scenario.unrelatedTitles); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.Run(scenario.name, func(b *testing.B) {
+			benchmarkEpisodeIdentityReads(b, c, show)
+		})
+	}
+}
+
+func benchmarkEpisodeIdentityReads(b *testing.B, c *Catalog, show core.RatingKey) {
+	var queries int64
+	b.ResetTimer()
+	for b.Loop() {
+		ctx, stats := store.WithQueryStats(reqmemo.With(b.Context()))
+		for range 11 {
+			if _, err := c.EpisodeIdentity(ctx, show, 1, 12, []string{"Tomb Raider King", "Tomb Raider", "King of Tombs"}); err != nil {
+				b.Fatal(err)
+			}
+		}
+		queries += stats.Queries()
+	}
+	b.ReportMetric(float64(queries)/float64(b.N), "queries/op")
 }

@@ -484,12 +484,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// The ranked release variants are listed (and Auto may switch to one) only
 	// when the client did not pick a version and this is a single playable
 	// item, never a live channel or a plugin kind.
-	var variants []frontend.ReleaseVariant
 	titleLanguage, titleName := playbackItem.Language, playbackItem.Title
-	if i.host.Editions != nil && !versionRequested && channel == "" && !key.IsPluginKey() && playbackItem.Title != "" {
-		variants = i.releaseVariants(r, scope, playbackItem)
-	}
-	listVersions := len(variants) > 1
 	// Jellyfin Web posts its hidden subtitle menu's "-1" (a quoted body
 	// value) when the detail page it showed had no subtitle list (the release
 	// was not probed yet). Nobody chose "off" from a list never sent: the
@@ -506,7 +501,18 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	if playback && channel == "" {
 		planCtx = frontend.WithPlaybackDelivery(planCtx)
 	}
+	var menu <-chan []frontend.ReleaseVariant
+	if i.host.Editions != nil && !versionRequested && channel == "" && !key.IsPluginKey() && playbackItem.Title != "" {
+		result := make(chan []frontend.ReleaseVariant, 1)
+		menu = result
+		go func() { result <- i.releaseVariants(r, scope, playbackItem) }()
+	}
 	plan, err := i.host.Sessions.Plan(planCtx, planBase)
+	var variants []frontend.ReleaseVariant
+	if menu != nil {
+		variants = <-menu
+	}
+	listVersions := len(variants) > 1
 	if err != nil && errors.Is(err, frontend.ErrVideoTranscodingDisabled) && detailSource != "" && version == "" {
 		detailSource = ""
 		planBase.DetailSource, planBase.ExpectedSourceETag = "", ""
@@ -568,6 +574,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	media := plan.Media
 	media.Estimated = media.Estimated || plan.Estimated
 	source := i.mediaSourceDTO(sourceID, media)
+	if len(variants) == 1 && variants[0].Auto {
+		i.applyVersionMediaFacts(source, wireID, variants[0].Info)
+	}
 	if versionRequested || autoSwitchedRelease != "" {
 		source["Name"] = plannedMediaSourceName(plan)
 	}
@@ -1165,7 +1174,12 @@ func (i *instance) mediaStreams(streams []frontend.StreamInfo) []any {
 		if i.protocol == "emby" {
 			i.embyMediaStreamDTO(out[n].(map[string]any), stream)
 		} else if i.protocol == "jellyfin" {
-			i.jellyfinStreamDTO(out[n].(map[string]any), stream)
+			dto := out[n].(map[string]any)
+			if stream.Type == "audio" && (strings.TrimSpace(stream.Language) == "" || strings.EqualFold(stream.Language, "undetermined")) {
+				stream.Language = "und"
+				dto["Language"] = stream.Language
+			}
+			i.jellyfinStreamDTO(dto, stream)
 		}
 		n++
 	}

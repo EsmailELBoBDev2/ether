@@ -342,12 +342,20 @@ func TestColdDetailSlotsReadProbeFromCachedSearch(t *testing.T) {
 	title := matrixTitle()
 	req := core.ResolveRequest{Title: title, Client: appleTVCaps()}
 	primeSearchCache(t, svc, req.Client)
+	if _, err := svc.VersionSlots(ctx, req, core.MaxVariants, true); err != nil {
+		t.Fatal(err)
+	}
 	svc.SetProbedMedia(func(core.Release) (core.MediaInfo, bool) {
 		return core.MediaInfo{Streams: []core.StreamInfo{
 			{Index: 0, Type: "video", Codec: "h264"},
 			{Index: 4, Type: "subtitle", Codec: "ass"},
 		}}, true
 	})
+	list, err := svc.VersionSlots(ctx, req, core.MaxVariants, false)
+	if err != nil || len(list) == 0 || list[0].Info.Estimated {
+		t.Fatalf("list did not refresh the cached menu with the available probe: %v", err)
+	}
+	svc.InvalidateDetailVariants()
 	cached, err := svc.VersionSlots(core.WithColdDetail(core.WithLocalResponse(ctx), title.Key), req, core.MaxVariants, true)
 	if err != nil || len(cached) == 0 || cached[0].Info.Estimated || len(cached[0].Info.Streams) != 2 {
 		t.Fatalf("first detail did not use the cached probe: %v", err)

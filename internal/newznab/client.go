@@ -187,6 +187,7 @@ type Client struct {
 	memIdentity     map[identityDayKey]int64
 	identityMu      sync.Mutex
 	identityPending map[identityDayKey]int64
+	usagePending    map[requestUsageKey]int64
 	identityDone    chan struct{}
 	rate            rateLimitState
 	apiLimit        apiLimitState

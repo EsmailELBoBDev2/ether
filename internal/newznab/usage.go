@@ -268,18 +268,24 @@ func (c *Client) recordIdentityRequest(ctx context.Context, id config.Identity, 
 		c.identityPending = map[identityDayKey]int64{}
 	}
 	c.identityPending[key]++
+	c.startUsageWriterLocked()
+}
+
+func (c *Client) startUsageWriterLocked() {
 	if c.identityDone == nil {
 		c.identityDone = make(chan struct{})
-		go c.drainIdentityUsage()
+		go c.drainUsage()
 	}
 }
 
-func (c *Client) drainIdentityUsage() {
+func (c *Client) drainUsage() {
 	for {
 		c.identityMu.Lock()
 		batch := c.identityPending
 		c.identityPending = nil
-		if len(batch) == 0 {
+		usage := c.usagePending
+		c.usagePending = nil
+		if len(batch) == 0 && len(usage) == 0 {
 			close(c.identityDone)
 			c.identityDone = nil
 			c.identityMu.Unlock()
@@ -288,6 +294,11 @@ func (c *Client) drainIdentityUsage() {
 		c.identityMu.Unlock()
 		for key, count := range batch {
 			c.writeIdentityUsage(key, count)
+		}
+		for key, count := range usage {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			c.writeUsage(ctx, key, count)
+			cancel()
 		}
 	}
 }
@@ -324,41 +335,61 @@ func capsPurpose(ctx context.Context) context.Context {
 // recordUsage adds one reserved request to the purpose breakdown. It runs
 // after the budget accepted the request and never fails it: the breakdown
 // is observability only.
+type requestUsageKey struct {
+	at         int64
+	day        string
+	purpose    string
+	kind       string
+	background bool
+	grab       bool
+}
+
 func (c *Client) recordUsage(ctx context.Context, kind string) {
-	db := c.db
-	if db == nil {
+	if c.db == nil {
 		return
 	}
+	key := requestUsageKey{
+		at: c.now().Unix(), day: c.today(), purpose: usagePurpose(ctx),
+		kind: "search", background: backgroundSearch(ctx), grab: kind == "grab",
+	}
+	if wasBackground, caps := ctx.Value(capsRequestKey{}).(bool); caps {
+		key.kind, key.background = "caps", wasBackground
+	} else if key.grab {
+		key.kind = "grab"
+	}
+	if !core.IsPlaybackDelivery(ctx) {
+		c.writeUsage(context.WithoutCancel(ctx), key, 1)
+		return
+	}
+	// The quota reservation is already durable. Only the reporting
+	// counters can follow later, without holding up the outbound request.
+	c.identityMu.Lock()
+	defer c.identityMu.Unlock()
+	if c.usagePending == nil {
+		c.usagePending = make(map[requestUsageKey]int64)
+	}
+	c.usagePending[key]++
+	c.startUsageWriterLocked()
+}
+
+func (c *Client) writeUsage(ctx context.Context, key requestUsageKey, count int64) {
 	col := "hits"
-	if kind == "grab" {
+	if key.grab {
 		col = "grabs"
 	}
-	reqKind := "search"
-	bg := backgroundSearch(ctx)
-	if wasBackground, caps := ctx.Value(capsRequestKey{}).(bool); caps {
-		reqKind, bg = "caps", wasBackground
-	} else if kind == "grab" {
-		reqKind = "grab"
+	_, err := c.db.ExecContext(ctx,
+		`INSERT INTO newznab_request_usage(at,indexer_id,kind,background,count) VALUES(?,?,?,?,?)
+ON CONFLICT(at,indexer_id,kind,background) DO UPDATE SET count=newznab_request_usage.count+excluded.count`,
+		key.at, c.indexerID(), key.kind, store.BoolInt(key.background), count)
+	if err != nil && debuggate.Enabled(ctx, c.log) {
+		c.log.Debug("newznab: record rolling usage", "outcome", logredact.ErrorKind(err))
 	}
-	// Persist both the calendar-day purpose counters and rolling request
-	// figures, including attempts that return a service refusal.
-	_, err := db.ExecContext(context.WithoutCancel(ctx),
-		`INSERT INTO newznab_request_usage(at,indexer_id,kind,background,count) VALUES(?,?,?,?,1)
-ON CONFLICT(at,indexer_id,kind,background) DO UPDATE SET count=newznab_request_usage.count+1`,
-		c.now().Unix(), c.indexerID(), reqKind, store.BoolInt(bg))
-	if err != nil {
-		if debuggate.Enabled(context.Background(), c.log) {
-			c.log.Debug("newznab: record rolling usage", "outcome", logredact.ErrorKind(err))
-		}
-	}
-	_, err = db.ExecContext(context.WithoutCancel(ctx),
-		`INSERT INTO newznab_usage(indexer_id, day, purpose, `+col+`) VALUES (?,?,?,1)
-ON CONFLICT(indexer_id, day, purpose) DO UPDATE SET `+col+`=newznab_usage.`+col+`+1`,
-		c.indexerID(), c.today(), usagePurpose(ctx))
-	if err != nil {
-		if debuggate.Enabled(context.Background(), c.log) {
-			c.log.Debug("newznab: record usage", "outcome", logredact.ErrorKind(err))
-		}
+	_, err = c.db.ExecContext(ctx,
+		`INSERT INTO newznab_usage(indexer_id, day, purpose, `+col+`) VALUES (?,?,?,?)
+ON CONFLICT(indexer_id, day, purpose) DO UPDATE SET `+col+`=newznab_usage.`+col+`+excluded.`+col,
+		c.indexerID(), key.day, key.purpose, count)
+	if err != nil && debuggate.Enabled(ctx, c.log) {
+		c.log.Debug("newznab: record usage", "outcome", logredact.ErrorKind(err))
 	}
 }
 

@@ -52,9 +52,8 @@ func (i *instance) defaultMediaSource(r *http.Request, viewer *frontend.Viewer, 
 	return source
 }
 
-// warmDetail starts the broker's detail-page warm-up for a playable item. The
-// broker warms only with the caps this device last declared for playback;
-// the generic caps built here supply network locality only.
+// warmDetail starts the broker's detail-page warm-up for a playable item.
+// The broker prefers this device's most recent playback declaration.
 func (i *instance) warmDetail(r *http.Request, viewer *frontend.Viewer, key frontend.RatingKey) {
 	warmer, ok := i.host.Sessions.(frontend.DetailWarmer)
 	if !ok || i.host.Capabilities == nil || viewer == nil {
@@ -65,5 +64,8 @@ func (i *instance) warmDetail(r *http.Request, viewer *frontend.Viewer, key fron
 	if err != nil {
 		return
 	}
-	warmer.WarmDetail(i.identityContext(r), frontend.PlanRequest{Viewer: viewer, Device: dev, Protocol: i.protocol, Item: key, Caps: capability.Client})
+	warmer.WarmDetail(i.identityContext(r), frontend.PlanRequest{
+		Viewer: viewer, Device: dev, Protocol: i.protocol, Item: key, Caps: capability.Client,
+		Intent: frontend.PlayIntent{ReadTracks: r.Method == http.MethodGet && fieldSet(r)["mediasources"]},
+	})
 }

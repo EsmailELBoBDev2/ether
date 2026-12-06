@@ -123,13 +123,13 @@ func (i *instance) routeMiddleware(rt route.Route, next http.Handler) http.Handl
 			if !anonymousStreamRoutes[rt] && !strings.HasPrefix(rt.Pattern, "/sessions/") {
 				ctx = frontend.WithQuietIdentity(ctx)
 			}
-			if !reqmemo.Active(ctx) {
-				ctx = reqmemo.With(ctx)
-			}
 			if frontend.RequestMemoFrom(ctx) == nil {
 				ctx = frontend.WithRequestMemo(ctx)
 			}
 			r = r.WithContext(ctx)
+		}
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead || rt.Pattern == "/Items/{id}/PlaybackInfo") && !reqmemo.Active(r.Context()) {
+			r = r.WithContext(reqmemo.With(r.Context()))
 		}
 		inner.ServeHTTP(w, r)
 	}))

@@ -1215,6 +1215,9 @@ type PlayIntent struct {
 	Options  core.DecideOptions
 	// ReadChapters resolves deferred container chapters for an explicit detail request.
 	ReadChapters bool
+	// ReadTracks allows DetailWarmer to use inferred caps when a client
+	// explicitly requests media sources on a detail page.
+	ReadTracks bool `json:",omitempty"`
 	// ExactVersion treats PlanRequest.Version as a scoped opaque handle and
 	// refuses any substitute release, including during later source failover.
 	ExactVersion bool

@@ -611,6 +611,9 @@ func (s *Service) EstimateReleaseMedia(t *core.Title, rel core.Release, wanted [
 // release size over the title runtime (typical bitrates when unknown).
 func estimateVariantInfo(t *core.Title, rel core.Release, wanted []string) core.MediaInfo {
 	info := rel.Info
+	if len(info.Languages) == 0 && !strings.HasPrefix(rel.ID, core.VersionSelectorPrefix) {
+		info.Languages = releaseparse.Parse(rel.Name).Languages
+	}
 	// Bitrate guesses need a height. The picture shown on a detail page must
 	// not: an unparsed name is not 1080p, and inventing E-AC-3 5.1 is how a
 	// detail promised 1080p EAC3 for a file that played as SD.
@@ -672,7 +675,7 @@ func estimateVariantInfo(t *core.Title, rel core.Release, wanted []string) core.
 		original = t.Language
 	}
 	var audioStreams []core.StreamInfo
-	if audioCodec != "" || len(info.Languages) > 0 {
+	if audioCodec != "" || len(info.Languages) > 0 || rel.SourceLanguage != "" {
 		audioStreams = estimateAudioStreams(info, original, rel.SourceLanguage, wanted)
 		for i := range audioStreams {
 			if channels.count > 0 {
@@ -783,8 +786,8 @@ func estimateAudioStreams(info core.ReleaseInfo, original, sourceLang string, wa
 // none. That dub is the indexer's source language (sourceLang) when it is
 // set and differs from the title's original language, otherwise unlabelled:
 // a bare DUAL from a pt-BR tracker, on an English film, shows the dub as
-// pt-BR rather than guessed from the viewer. The original is the sole entry
-// when the release says nothing.
+// pt-BR rather than guessed from the viewer. An untagged release uses the
+// declared source language when available, then the catalogue original.
 func estimateAudioLanguages(info core.ReleaseInfo, original, sourceLang string) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -840,7 +843,7 @@ func estimateAudioLanguages(info core.ReleaseInfo, original, sourceLang string) 
 			}
 		}
 	}
-	if len(out) == 0 {
+	if len(out) == 0 && (wide || !add(sourceLang)) {
 		add(original)
 	}
 	return out

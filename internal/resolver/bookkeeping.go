@@ -3,6 +3,8 @@ package resolver
 import (
 	"context"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type requestBookkeepingKey struct{}
@@ -30,15 +32,16 @@ func (s *Service) enqueueBookkeeping(ctx context.Context, write func(context.Con
 		return
 	}
 	parent := context.WithValue(context.WithoutCancel(ctx), requestBookkeepingKey{}, false)
-	job := func(_ context.Context) {
-		wctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	job := func(ctx context.Context) {
+		wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		stop := context.AfterFunc(s.bgCtx, cancel)
 		defer stop()
 		defer cancel()
 		write(wctx)
 	}
-	if s.queueBookkeeping(bookkeepingJob{write: job}) && required {
-		job(ctx)
+	queued := func(context.Context) { job(store.DetachQueryStats(parent)) }
+	if s.queueBookkeeping(bookkeepingJob{write: queued}) && required {
+		job(parent)
 	}
 }
 

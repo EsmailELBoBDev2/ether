@@ -130,10 +130,9 @@ func (b *Broker) rememberedPlayCaps(viewer int64, protocol frontend.Protocol, de
 	return copyRequest(frontend.PlanRequest{Caps: e.caps}).Caps, true
 }
 
-// WarmDetail implements frontend.DetailWarmer. A device that has not yet
-// declared its playback caps on this surface (at Play or negotiation) is not
-// warmed, nor is one whose network locality changed since. Remote and LAN
-// plays select differently, so a warm pick could be lower than Play's.
+// WarmDetail implements frontend.DetailWarmer. Jellyfin can warm from
+// inferred caps when a detail request explicitly asks for media sources.
+// A declaration is preferred when the device's network locality still matches.
 func (b *Broker) WarmDetail(ctx context.Context, req frontend.PlanRequest) bool {
 	if req.Protocol == "" || b.policy(req.Protocol).ExternalAdmission || req.Device.ID == "" || req.Viewer == nil || req.Item == 0 || req.Channel != "" || req.Version != "" || req.Intent.Hints != nil {
 		return false
@@ -147,7 +146,7 @@ func (b *Broker) WarmDetail(ctx context.Context, req frontend.PlanRequest) bool 
 		return false
 	}
 	declared, ok := b.rememberedPlayCaps(v.ID, req.Protocol, req.Device.ID)
-	if req.Intent.DeclaredCaps {
+	if req.Intent.DeclaredCaps || (!ok && req.Protocol == "jellyfin" && req.Intent.ReadTracks) {
 		declared, ok = req.Caps, true
 	}
 	if !ok || declared.Remote != req.Caps.Remote {

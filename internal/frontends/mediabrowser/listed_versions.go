@@ -77,7 +77,7 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 	caps.MaxBitrateKbps, caps.DefaultRemoteBitrate = 0, false
 	t := title
 	versions, err := slots.VersionSlots(i.identityContext(r), frontend.ResolveRequest{Title: &t, Client: caps, User: viewer}, frontend.MaxVariants, false)
-	if err != nil || len(versions) < 2 {
+	if err != nil || len(versions) == 0 {
 		return nil
 	}
 	out := make([]any, 0, len(versions)-1)
@@ -100,14 +100,14 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 		i.completeFileSource(r, source, title, "")
 		out = append(out, source)
 	}
-	if len(out) == 0 {
-		return nil
-	}
 	if primary := versions[0]; primary.Auto {
 		i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(title.Key), primary.Info)
-		if primary.Label != "" {
+		if len(out) > 0 && primary.Label != "" {
 			auto["Name"] = primary.Label
 		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

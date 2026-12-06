@@ -53,7 +53,8 @@ func (k PageKey) Valid() bool {
 
 // RowPage is one page's rows and settings, as the owner saves it.
 type RowPage struct {
-	Key PageKey `json:"key"`
+	Key       PageKey `json:"key"`
+	ListOrder bool    `json:"listOrder,omitempty"`
 
 	// Length is how many rows the page grows to.
 	Length PageLength `json:"length"`

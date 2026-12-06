@@ -94,6 +94,9 @@ func (e *Engine) PageSources(ctx context.Context, key core.PageKey) (core.PageSo
 		})
 	}
 	for _, s := range e.SourceInfos() {
+		if s.Kind == KindFeaturedBanner {
+			continue
+		}
 		if key != core.PageHome && (s.HomeOnly || (tvLibrarySource(s.Kind) &&
 			!slices.ContainsFunc(pageLibs, func(l core.PageLibrary) bool { return l.Plugin == "" && l.MediaType == core.TypeShow }))) {
 			continue

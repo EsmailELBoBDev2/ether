@@ -45,6 +45,8 @@ DROP TABLE personalize_home_layout;`)
 	store.RegisterApply("personalize", 12, migratePagePinOrder)
 	store.Register("personalize", 13, `SELECT 1;`)
 	store.RegisterApply("personalize", 13, migrateFeaturedBanner)
+	store.Register("personalize", 14, `SELECT 1;`)
+	store.RegisterApply("personalize", 14, migratePageSlots)
 }
 
 // MigrationState reads a one-time migration's state ("" not run).
@@ -137,10 +139,9 @@ func NewRowID() string {
 
 // DefaultPage starts unsaved pages with suggested rows.
 func DefaultPage(key core.PageKey) core.RowPage {
-	p := core.RowPage{Key: key, Rows: []core.Row{}}
+	p := core.RowPage{Key: key, ListOrder: true, Rows: []core.Row{}}
 	if key == core.PageHome {
-		p.Rows = starterRows(key, homeTemplate)
-		addFeaturedBanner(&p)
+		p.Rows = defaultListRows(key, homeTemplate)
 	}
 	return p
 }
@@ -190,6 +191,9 @@ func (e *Engine) SavePageVariant(ctx context.Context, p core.RowPage, viewer int
 
 func (e *Engine) savePage(ctx context.Context, p core.RowPage, scope *int64) (core.RowPage, error) {
 	cur, saved := e.Page(ctx, p.Key)
+	if cur.ListOrder && !p.ListOrder && p.Revision == cur.Revision {
+		convertPageSlots(&p)
+	}
 	if scope == nil {
 		if cur.Revision != p.Revision {
 			return p, ErrPageConflict
@@ -334,7 +338,30 @@ func mergePageVariant(cur, draft core.RowPage, viewer int64) (core.RowPage, erro
 	for _, row := range cur.Rows {
 		current[row.ID] = row
 	}
-	if viewer > 0 {
+	if viewer > 0 && p.ListOrder {
+		// Insert viewer-only rows relative to their shared neighbours. If a
+		// concurrent shared edit moved an anchor, retain its current position.
+		for _, row := range cur.Rows {
+			if pageRowScope(row) != viewer {
+				p.Rows = append(p.Rows, row)
+			}
+		}
+		for i := len(draft.Rows) - 1; i >= 0; i-- {
+			row := draft.Rows[i]
+			old, exists := current[row.ID]
+			if pageRowScope(row) != viewer || exists && pageRowScope(old) != viewer {
+				continue
+			}
+			at := len(p.Rows)
+			for _, following := range draft.Rows[i+1:] {
+				if j := slices.IndexFunc(p.Rows, func(r core.Row) bool { return r.ID == following.ID }); j >= 0 {
+					at = j
+					break
+				}
+			}
+			p.Rows = slices.Insert(p.Rows, at, row)
+		}
+	} else if viewer > 0 {
 		for _, row := range draft.Rows {
 			if pageRowScope(row) != viewer {
 				continue
@@ -490,7 +517,20 @@ func (e *Engine) NormalizePage(ctx context.Context, p core.RowPage) (core.RowPag
 	// No two rows that show together share a pinned position, however the
 	// page arrived (a stale draft, an import, an app over MCP).
 	p, _ = splitAvailabilityRows(p)
-	p.NormalizePins()
+	if p.ListOrder {
+		for i := range p.Rows {
+			clearPosition(&p.Rows[i].Placement)
+		}
+		for i := range p.Variants {
+			for j := range p.Variants[i].Rows {
+				if placement := p.Variants[i].Rows[j].Placement; placement != nil {
+					clearPosition(placement)
+				}
+			}
+		}
+	} else {
+		p.NormalizePins()
+	}
 	if err := p.ValidateStructure(); err != nil {
 		return p, &ValidationError{Problems: []Problem{{"page", err.Error()}}}
 	}

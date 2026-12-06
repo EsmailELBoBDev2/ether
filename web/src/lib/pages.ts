@@ -104,6 +104,7 @@ export interface PageVariant {
   rows: RowOverride[];
 }
 export interface RowPage {
+  listOrder?: boolean;
   onlyFixed?: boolean;
   key: PageKey;
   length: PageLength;

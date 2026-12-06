@@ -64,3 +64,28 @@ func (a *App) migrateRowsPages(ctx context.Context) error {
 	a.log.Info("recommendations: moved Home layout and collection rows onto Recommendations pages", "pages", n, "collections", len(placements))
 	return nil
 }
+
+func (a *App) migrateFeaturedBannerSetting(ctx context.Context) error {
+	state, err := a.personalize.MigrationState(ctx, personalize.FeaturedBannerMigration)
+	if err != nil || state != "off" {
+		return err
+	}
+	if err := a.cfg.Update(func(c *config.Config) error {
+		if c.Frontends == nil {
+			c.Frontends = map[string]config.Frontend{"plex": {Enabled: true}}
+		}
+		fe := c.Frontends["vela"]
+		if fe.Settings == nil {
+			fe.Settings = map[string]any{}
+		}
+		if _, set := fe.Settings["featuredBanner"]; !set {
+			fe.Settings["featuredBanner"] = false
+			fe.CapabilitiesRevision++
+			c.Frontends["vela"] = fe
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return a.personalize.SetMigrationState(ctx, personalize.FeaturedBannerMigration, "done")
+}

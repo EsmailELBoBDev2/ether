@@ -216,6 +216,9 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 		default:
 			r.Status = "eligible"
 		}
+		if p.ListOrder && r.Status != "off" && r.Source != KindPickedByEther {
+			r.Status, r.Slot = "always", i+1
+		}
 		switch place.Priority {
 		case 1:
 			r.Priority = 2
@@ -234,6 +237,9 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 			continue
 		}
 		pl.listed[row.Source.Kind] = true
+		if row.Source.Kind == KindPickedByEther {
+			continue
+		}
 		if row.Source.Kind == KindWatchlist {
 			continue // produced from the watchlist membership, keyed by row ID
 		}
@@ -315,6 +321,9 @@ func (pl *pagePlan) match(row core.HomeRow) *rule {
 func (pl *pagePlan) matchBase(row core.HomeRow) *rule {
 	if pl == nil {
 		return nil
+	}
+	if row.Present.RowID != "" && row.Present.Surface != nil {
+		return pl.byRow[row.Present.RowID]
 	}
 	if stem, ok := strings.CutPrefix(row.HubID, "watchlist."); ok {
 		id, _, _ := strings.Cut(stem, ".")

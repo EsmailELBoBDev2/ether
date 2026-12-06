@@ -133,7 +133,7 @@ func TestNeutralPrecomposedHomeMatchesLegacyConfiguredLayout(t *testing.T) {
 	for _, r := range got {
 		newIDs = append(newIDs, r.ID)
 	}
-	if !reflect.DeepEqual(oldIDs, newIDs) || len(newIDs) != 3 || newIDs[0] != "home.continue" {
+	if !reflect.DeepEqual(oldIDs, newIDs) || len(newIDs) != 2 || newIDs[0] != "home.continue" {
 		t.Fatalf("legacy=%v neutral=%v", oldIDs, newIDs)
 	}
 }

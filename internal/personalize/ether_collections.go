@@ -29,7 +29,7 @@ type rawEtherRowsKey struct{}
 
 func editableEtherSource(kind string) bool {
 	switch kind {
-	case SourceSurface, SourceCollection, SourceCollectionCards, KindLive, KindPlaylists, KindLibraryPlaylists:
+	case SourceSurface, SourceCollection, SourceCollectionCards, KindPickedByEther, KindLive, KindPlaylists, KindLibraryPlaylists:
 		return false
 	}
 	return !strings.HasPrefix(kind, "surface:")

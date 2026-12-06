@@ -41,6 +41,9 @@ func arrangePageRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubC
 	if maxRows <= 0 {
 		maxRows = 14
 	}
+	if pl != nil && pl.page.ListOrder {
+		return arrangeListRows(rows, pl, user, hc, maxRows)
+	}
 	var activeRows []core.HomeRow
 	for _, row := range rows {
 		p := pl.match(row)
@@ -684,7 +687,7 @@ func (e *Engine) pluginDefaultPlan(pl *pagePlan, rows []core.HomeRow) *pagePlan 
 	if !isLibrary || pl.libraries[id].Plugin == "" {
 		return pl
 	}
-	page := core.RowPage{Key: pl.key, Rows: []core.Row{}}
+	page := core.RowPage{Key: pl.key, ListOrder: true, Rows: []core.Row{}}
 	for _, r := range rows {
 		src, param := sourceOf(r.HubID, r.Kind)
 		switch src {
@@ -869,6 +872,16 @@ func (e *Engine) withSurfaceRows(ctx context.Context, rows []core.HomeRow, pl *p
 		rows = append(rows[:at], append([]core.HomeRow{row}, rows[at:]...)...)
 	}
 	// Pinned positions count the surface rows too.
+	if pl.page.ListOrder {
+		slices.SortStableFunc(rows, func(a, b core.HomeRow) int {
+			return pl.byRow[a.RowID].Order - pl.byRow[b.RowID].Order
+		})
+		limit := pl.maxRows(hc.Device, e.opts.MaxHomeRows)
+		if limit <= 0 {
+			limit = 14
+		}
+		return rows[:min(len(rows), limit)]
+	}
 	return pinToPositions(rows, pl)
 }
 
@@ -1028,7 +1041,7 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 				continue
 			}
 			rule := pl.match(core.HomeRow{HubID: id, Kind: c.kind})
-			if rule == nil || !rule.active(user.ID, hc) {
+			if rule == nil && !pl.canFillSuggestion(core.HomeRow{HubID: id, Kind: c.kind}, user.ID, hc) || rule != nil && !rule.active(user.ID, hc) {
 				continue
 			}
 			a.hidden = e.hubHiddenTitles(ctx, &user, c)

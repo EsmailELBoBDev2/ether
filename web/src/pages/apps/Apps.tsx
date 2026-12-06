@@ -69,6 +69,7 @@ type Settings = {
   livePreview?: VelaLivePreviewMode;
   trailerPlayback?: "server" | "clientWhenPossible";
   appIcon?: VelaAppIcon | null;
+  featuredBanner?: boolean;
   offerPlaylists?: boolean;
   offerFavorites?: boolean;
   offerCalendar?: boolean;
@@ -946,6 +947,19 @@ function ProtocolSettings({
               onQuickConnectChange={(quickConnect) => setDraft({ ...draft, quickConnect })}
             />
             <SettingsSection title={t("Viewer features")}>
+              <SettingsRow
+                title={t("Featured banner")}
+                description={t("Show featured titles from the viewer’s Home rows.")}
+                control={
+                  <Switch
+                    aria-label={t("Featured banner")}
+                    checked={draft.featuredBanner !== false}
+                    onChange={(e) =>
+                      setDraft({ ...draft, featuredBanner: e.currentTarget.checked })
+                    }
+                  />
+                }
+              />
               <SettingsRow
                 title={t("Offer Playlists")}
                 description={t(

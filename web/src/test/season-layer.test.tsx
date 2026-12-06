@@ -118,9 +118,9 @@ describe("plugin setting kinds", () => {
       {},
       null,
     );
-    const kinds = groups[0].fields.map((f) => f.kind);
+    const kinds = groups[0]!.fields.map((f) => f.kind);
     expect(kinds).toEqual(["textarea", "color", "rows"]);
-    const rows = groups[0].fields[2] as Extract<FieldDef, { kind: "rows" }>;
+    const rows = groups[0]!.fields[2] as Extract<FieldDef, { kind: "rows" }>;
     expect(rows.columns.map((c) => c.key)).toEqual(["name", "date"]);
     expect(rows.addLabel).toBe("Add a birthday");
   });

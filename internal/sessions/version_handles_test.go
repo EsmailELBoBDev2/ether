@@ -136,10 +136,10 @@ func TestVersionHandlesBindParentViewerDeviceAndSurface(t *testing.T) {
 	if _, err = jelly.Resolve(ctx, scope, handle); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("withdrawn version resolved: %v", err)
 	}
-	slot := core.VersionSelectorPrefix + "example"
+	slot := core.VersionSelectorPrefix + "eyJrIjoicmVzb2x1dGlvbiIsImgiOjcyMH0"
 	listed := jelly.(frontend.ListedVersionHandles)
 	projected := listed.ListedHandle(scope, item, slot)
-	jelly.(frontend.VersionOfferRecorder).RememberVersionOffer(scope, projected, core.ReleaseVariant{ID: slot})
+	jelly.(frontend.VersionOfferRecorder).RememberVersionOffer(scope, projected, core.ReleaseVariant{ID: slot, Release: core.Release{ID: slot}})
 	if _, err := listed.ResolveListed(ctx, scope, core.MovieKey(2), projected); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("projected handle crossed titles: %v", err)
 	}

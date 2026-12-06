@@ -18,9 +18,13 @@ type versionOfferScope struct {
 }
 
 func (v *versionHandles) RememberVersionOffer(scope frontend.VersionScope, handle string, variant core.ReleaseVariant) {
-	if scope.Viewer == nil || scope.Device.ID == "" || scope.Protocol != v.protocol || handle == "" ||
-		(variant.Release.ID == "" && !core.IsExplicitVersionSlotSelector(variant.ID)) ||
-		core.IsAutoVersionSelector(variant.Release.ID) || core.IsExplicitVersionSlotSelector(variant.Release.ID) {
+	if scope.Viewer == nil || scope.Device.ID == "" || scope.Protocol != v.protocol || handle == "" {
+		return
+	}
+	if core.IsExplicitVersionSlotSelector(variant.ID) && (variant.Release.ID == "" || variant.Release.ID == variant.ID) {
+		// Cold menu slots carry no concrete release.
+		variant.Release = core.Release{}
+	} else if core.IsAutoVersionSelector(variant.Release.ID) || core.IsExplicitVersionSlotSelector(variant.Release.ID) {
 		return
 	}
 	key := versionOfferScope{scope.Protocol, scope.Viewer.ID, scope.Device.ID, normalizeVersionHandle(handle)}

@@ -954,10 +954,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if core.IsExplicitVersionSlotSelector(release) {
 		facts := versionDeliveryFacts(chosen, offered)
 		release = core.ExactVersionRelease(release, facts)
-		if release == "" || facts.Availability == core.VersionUnavailable {
-			if !allowVersionFallback {
-				return frontend.PlayPlan{}, core.ErrVersionUnavailable
-			}
+		if !allowVersionFallback && (release == "" || facts.Availability == core.VersionUnavailable) {
+			return frontend.PlayPlan{}, core.ErrVersionUnavailable
+		}
+		if release == "" {
 			release = selector
 			prepareExact = false
 		}

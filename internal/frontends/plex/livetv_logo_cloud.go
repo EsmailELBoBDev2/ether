@@ -44,18 +44,17 @@ func cloudGuideLogoClient(pr *Request) bool {
 	return cloud && (pr.Product == "" || strings.HasPrefix(strings.ToLower(pr.Product), "plex"))
 }
 
-// applyGuideChannelThumb rewrites an airing's channelThumb to the same
-// cloud-fetchable logo URL as the lineup when the client's guide fetches
-// channel logos through Plex's cloud.
-func (s *Server) applyGuideChannelThumb(r *http.Request, md *model.Metadata, c frontend.LiveTVChannel) {
-	if c.ID == "" || !cloudGuideLogoClient(FromContext(r.Context())) || len(md.Media) == 0 {
-		return
+func liveChannelImages(c frontend.LiveTVChannel, logo string) []model.Image {
+	return []model.Image{{Alt: c.Name, Type: "logo", URL: logo}}
+}
+
+// Airings with no programme artwork can use their own channel's logo as a tile.
+func applyLiveArtworkFallback(md *model.Metadata, logo string) {
+	if md.Thumb == "" && md.GrandparentThumb == "" {
+		md.Thumb = logo
 	}
-	logo := s.liveGuideLogo(r, c)
-	for i, a := range md.Media[0].Extra {
-		if a.Name == "channelThumb" {
-			md.Media[0].Extra[i].Value = logo
-		}
+	if md.Art == "" && md.GrandparentArt == "" {
+		md.Art = logo
 	}
 }
 

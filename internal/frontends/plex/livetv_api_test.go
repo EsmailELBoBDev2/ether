@@ -555,6 +555,9 @@ func TestNativeTuneReturnsRollingSubscription(t *testing.T) {
 				if sub["type"] != float64(4) || sub["channelIdentifier"] != c.ID || op["status"] != "inprogress" || video["genuineMediaAnalysis"] != true {
 					t.Fatal(body)
 				}
+				if logo, _ := media["channelThumb"].(string); !strings.Contains(logo, signedLogoPrefix+c.ID+"/") || media["channelArt"] != logo {
+					t.Fatalf("native playback missing channel artwork: %v", media)
+				}
 				subID, ok := op["mediaSubscriptionID"].(float64)
 				if !ok || subID <= 0 || sub["key"] != fmt.Sprintf("%.0f", subID) || op["Video"] != nil || mc["Metadata"] != nil || op["provider"] != f.srv.identity().MachineIdentifier {
 					t.Fatal(body)

@@ -171,11 +171,8 @@ type frontendArtworkEntry struct {
 	discovery                     bool
 	remotePath                    string
 	immutable                     bool
-	channel                       bool
+	channel                       *livetv.Channel
 	programmePath, programmeTitle string
-	channelLogo                   string
-	channelSourceID               string
-	channelNumber, channelName    string
 	ultra                         *Palette
 	virtualSeason                 *core.Title
 	generated                     *artwork.TitlePoster
@@ -287,7 +284,7 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 		if err != nil {
 			return nil, false, err
 		}
-		return []frontendArtworkEntry{{image: a.ChannelImage(req.Viewer, channel), channel: true, channelLogo: channel.Logo, channelSourceID: channel.SourceID, channelNumber: channel.Number, channelName: channel.Name}}, true, nil
+		return []frontendArtworkEntry{{image: a.ChannelImage(req.Viewer, channel), channel: &channel}}, true, nil
 	}
 	if req.Item.IsPluginKey() {
 		return s.pluginEntries(ctx, req)

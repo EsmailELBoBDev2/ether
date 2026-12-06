@@ -24,8 +24,7 @@ func liveProgrammeOnAir(p frontend.LiveTVProgramme, now time.Time) bool {
 
 func (s *Server) liveSearchProgrammeMetadata(r *http.Request, c frontend.LiveTVChannel, p frontend.LiveTVProgramme, now time.Time, source string) (model.Metadata, bool) {
 	onAir := liveProgrammeOnAir(p, now)
-	md := s.liveProgrammeMetadata(c, p, onAir)
-	s.applyGuideChannelThumb(r, &md, c)
+	md := s.liveProgrammeMetadata(c, p, onAir, s.liveGuideLogo(r, c))
 	if source != "" {
 		md.Extra = append(md.Extra, model.A("source", source))
 	}

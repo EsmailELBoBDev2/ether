@@ -75,8 +75,8 @@ func TestTelemetryBodySpanRecordsProviderAndOutcome(t *testing.T) {
 	}
 	s := spans[0]
 	attrs := spanAttrs(s)
-	if got := attrs["usenet.provider"].AsString(); got != "tel-provider" {
-		t.Errorf("usenet.provider = %q, want tel-provider", got)
+	if got := attrs["usenet.provider"].AsString(); got != telemetryProvider(f.pools[0]) {
+		t.Errorf("usenet.provider = %q, want opaque provider label", got)
 	}
 	if got := attrs["usenet.outcome"].AsString(); got != "ok" {
 		t.Errorf("usenet.outcome = %q, want ok", got)

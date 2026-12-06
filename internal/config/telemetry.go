@@ -24,8 +24,9 @@ type Telemetry struct {
 }
 
 // TelemetryEndpointValid reports whether s is an http(s) URL with a host and
-// no user info. Collector credentials belong in OTEL_EXPORTER_OTLP_HEADERS.
+// no user info, query or fragment. Collector credentials belong in
+// OTEL_EXPORTER_OTLP_HEADERS.
 func TelemetryEndpointValid(s string) bool {
 	u, err := url.Parse(strings.TrimSpace(s))
-	return err == nil && u.Host != "" && u.User == nil && (u.Scheme == "http" || u.Scheme == "https")
+	return err == nil && u.Hostname() != "" && u.User == nil && !u.ForceQuery && !strings.ContainsAny(s, "?#") && (u.Scheme == "http" || u.Scheme == "https")
 }

@@ -1,7 +1,10 @@
 package usenet
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,7 +24,8 @@ import (
 // bodySpan is one provider attempt of a body fetch. It is nil when telemetry
 // is off, and its methods accept a nil receiver.
 type bodySpan struct {
-	span trace.Span
+	span     trace.Span
+	provider string
 }
 
 // beginBodySpan opens a usenet.body span for one provider attempt and returns
@@ -34,11 +38,12 @@ func beginBodySpan(ctx context.Context, p *pool, prio core.Priority) (context.Co
 	if prio == core.PriorityPrefetch || core.IsBackgroundCheck(ctx) {
 		class = telemetry.Background
 	}
+	provider := telemetryProvider(p)
 	ctx, span := telemetry.Start(ctx, class, "usenet.body",
-		attribute.String("usenet.provider", providerLabel(p.cfg)),
+		attribute.String("usenet.provider", provider),
 		attribute.Int("usenet.prio", int(prio)),
 	)
-	return ctx, &bodySpan{span: span}
+	return ctx, &bodySpan{span: span, provider: provider}
 }
 
 // end sets the outcome attributes, ends the span and records the body metrics.
@@ -46,7 +51,7 @@ func (b *bodySpan) end(p *pool, prio core.Priority, part *yenc.Part, wire int64,
 	if b == nil {
 		return
 	}
-	provider := providerLabel(p.cfg)
+	provider := b.provider
 	outcome := bodyOutcome(err)
 	decoded := 0
 	if part != nil {
@@ -139,6 +144,12 @@ func noteHedgeStarted(ctx context.Context, race *hedgeRace) {
 		return
 	}
 	trace.SpanFromContext(ctx).AddEvent("hedge.started", trace.WithAttributes(
-		attribute.String("usenet.provider", providerLabel(target.cfg)),
+		attribute.String("usenet.provider", telemetryProvider(target)),
 	))
+}
+
+// Derive a stable label without exporting operator-provided names or hosts.
+func telemetryProvider(p *pool) string {
+	sum := sha256.Sum256([]byte(cmp.Or(p.cfg.ID, p.cfg.Host)))
+	return hex.EncodeToString(sum[:8])
 }

@@ -24,7 +24,7 @@ func (p *pool) wireEvents() {
 			errText = err.Error()
 		}
 		if telemetry.Enabled() {
-			recordBreakerTransition(provName, curState)
+			recordBreakerTransition(telemetryProvider(p), curState)
 		}
 		connectFailures := p.brk.connectFailCount()
 		if curState == StateOK {

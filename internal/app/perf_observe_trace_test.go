@@ -33,7 +33,7 @@ func TestPerfObserveTraceServerSpan(t *testing.T) {
 	var inner trace.SpanContext
 	h := p.wrap("webdav", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		inner = trace.SpanContextFromContext(r.Context())
-		if r.URL.Path == "/dav/fail/777" {
+		if r.URL.Path == "/dav/fail/hunter2" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -42,21 +42,21 @@ func TestPerfObserveTraceServerSpan(t *testing.T) {
 
 	const incomingTrace = "4bf92f3577b34da6a3ce929d0e0e4736"
 	const incomingParent = "00f067aa0ba902b7"
-	ok := httptest.NewRequest(http.MethodGet, "/dav/movies/12345", nil)
+	ok := httptest.NewRequest(http.MethodGet, "/dav/movies/alice", nil)
 	ok.Header.Set("traceparent", "00-"+incomingTrace+"-"+incomingParent+"-01")
 	h.ServeHTTP(httptest.NewRecorder(), ok)
 	if !inner.IsValid() || inner.TraceID().String() != incomingTrace {
 		t.Fatalf("handler context span = %v, want trace %s", inner, incomingTrace)
 	}
 
-	fail := httptest.NewRequest(http.MethodGet, "/dav/fail/777", nil)
+	fail := httptest.NewRequest(http.MethodGet, "/dav/fail/hunter2", nil)
 	h.ServeHTTP(httptest.NewRecorder(), fail)
 
 	ended := sr.Ended()
 	if len(ended) != 2 {
 		t.Fatalf("recorded %d spans, want 2", len(ended))
 	}
-	byRoute := map[string]int{}
+	byStatus := map[int]int{}
 	for i, s := range ended {
 		if s.Name() != "http GET webdav" {
 			t.Errorf("span name = %q, want %q", s.Name(), "http GET webdav")
@@ -69,8 +69,8 @@ func TestPerfObserveTraceServerSpan(t *testing.T) {
 			attrs[string(kv.Key)] = kv.Value
 		}
 		route := attrs["http.route"].AsString()
-		byRoute[route] = i
-		if route == "/dav/movies/12345" || route == "/dav/fail/777" {
+		byStatus[int(attrs["http.response.status_code"].AsInt64())] = i
+		if route != "/:path" {
 			t.Errorf("http.route = %q carries the raw path", route)
 		}
 		if attrs["ether.surface"].AsString() != "webdav" {
@@ -81,9 +81,9 @@ func TestPerfObserveTraceServerSpan(t *testing.T) {
 		}
 	}
 
-	i, ok2 := byRoute["/dav/movies/:id"]
+	i, ok2 := byStatus[http.StatusOK]
 	if !ok2 {
-		t.Fatalf("no span with route /dav/movies/:id; routes = %v", byRoute)
+		t.Fatalf("no span with status 200; statuses = %v", byStatus)
 	}
 	okSpan := ended[i]
 	if got := okSpan.SpanContext().TraceID().String(); got != incomingTrace {
@@ -99,9 +99,9 @@ func TestPerfObserveTraceServerSpan(t *testing.T) {
 		t.Errorf("200 response set Error status")
 	}
 
-	j, ok3 := byRoute["/dav/fail/:id"]
+	j, ok3 := byStatus[http.StatusServiceUnavailable]
 	if !ok3 {
-		t.Fatalf("no span with route /dav/fail/:id; routes = %v", byRoute)
+		t.Fatalf("no span with status 503; statuses = %v", byStatus)
 	}
 	failSpan := ended[j]
 	if got := attrInt(failSpan.Attributes(), "http.response.status_code"); got != http.StatusServiceUnavailable {

@@ -13,10 +13,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
+
+	"github.com/braedonsaunders/ether/internal/config"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -84,20 +87,26 @@ func Init(ctx context.Context, log *slog.Logger, version string, s Settings) (fu
 	if err != nil {
 		return noop, err
 	}
-	res, err := resource.Merge(resource.Environment(), resource.NewSchemaless(
+	spans := newSpanExporter(s.Endpoint)
+	metrics := newMetricExporter(s.Endpoint)
+	for _, exporter := range []*otlpClient{spans.otlpClient, metrics.otlpClient} {
+		if !config.TelemetryEndpointValid(exporter.endpoint) {
+			return noop, fmt.Errorf("invalid OpenTelemetry %s endpoint", exporter.signal)
+		}
+	}
+	lifetime, cancel := context.WithCancel(context.Background())
+	spans.lifetime, metrics.lifetime = lifetime, lifetime
+	res := resource.NewSchemaless(
 		attribute.String("service.name", instrumentationName),
 		attribute.String("service.version", version),
-	))
-	if err != nil {
-		return noop, fmt.Errorf("telemetry resource: %w", err)
-	}
+	)
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(ratio))),
-		sdktrace.WithBatcher(newSpanExporter(s.Endpoint), sdktrace.WithMaxQueueSize(maxQueueSize)),
+		sdktrace.WithBatcher(spans, sdktrace.WithMaxQueueSize(maxQueueSize)),
 	)
-	reader := sdkmetric.NewPeriodicReader(newMetricExporter(s.Endpoint), sdkmetric.WithInterval(metricInterval()))
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithResource(res), sdkmetric.WithReader(reader))
+	reader := sdkmetric.NewPeriodicReader(metrics, sdkmetric.WithInterval(metricInterval()))
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithResource(res), sdkmetric.WithReader(reader), sdkmetric.WithCardinalityLimit(2000))
 	otel.SetTracerProvider(tp)
 	otel.SetMeterProvider(mp)
 	enabledOn.Store(true)
@@ -106,7 +115,15 @@ func Init(ctx context.Context, log *slog.Logger, version string, s Settings) (fu
 	}
 	return func(ctx context.Context) error {
 		enabledOn.Store(false)
-		return errors.Join(tp.Shutdown(ctx), mp.Shutdown(ctx))
+		// Let the SDK join its workers after the caller's deadline cancels
+		// any in-flight exports, including the batch processor's final drain.
+		defer cancel()
+		defer context.AfterFunc(ctx, cancel)()
+		if ctx.Err() != nil {
+			cancel()
+		}
+		drain := context.WithoutCancel(ctx)
+		return errors.Join(tp.Shutdown(drain), mp.Shutdown(drain), ctx.Err())
 	}, nil
 }
 
@@ -117,8 +134,8 @@ func samplerRatio(arg string) (float64, error) {
 		return 1.0, nil
 	}
 	r, err := strconv.ParseFloat(arg, 64)
-	if err != nil {
-		return 0, fmt.Errorf("%s=%q: %w", envSamplerArg, arg, err)
+	if err != nil || math.IsNaN(r) || r < 0 || r > 1 {
+		return 0, fmt.Errorf("%s: expected a ratio from 0 to 1", envSamplerArg)
 	}
 	return r, nil
 }

@@ -49,6 +49,7 @@ type otlpClient struct {
 	headers  map[string]string
 	timeout  time.Duration
 	client   *http.Client
+	lifetime context.Context
 }
 
 // newOTLPClient reads one signal's settings. The signal-specific endpointVar
@@ -56,15 +57,15 @@ type otlpClient struct {
 // OTEL_EXPORTER_OTLP_ENDPOINT) and OTEL_EXPORTER_OTLP_HEADERS; a shared base
 // gets path appended. TIMEOUT is shared and in milliseconds.
 func newOTLPClient(signal, base, endpointVar, headersVar, path string) *otlpClient {
-	endpoint := os.Getenv(endpointVar)
+	endpoint := strings.TrimSpace(os.Getenv(endpointVar))
 	if endpoint == "" {
 		if base == "" {
-			base = os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+			base = strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"))
 		}
 		if base == "" {
 			base = defaultOTLPEndpoint
 		}
-		endpoint = strings.TrimSuffix(base, "/") + path
+		endpoint = strings.TrimRight(strings.TrimSpace(base), "/") + path
 	}
 	headers := os.Getenv(headersVar)
 	if headers == "" {
@@ -79,7 +80,10 @@ func newOTLPClient(signal, base, endpointVar, headersVar, path string) *otlpClie
 		endpoint: endpoint,
 		headers:  parseHeaders(headers),
 		timeout:  timeout,
-		client:   &http.Client{Timeout: timeout},
+		client: &http.Client{
+			Timeout:       timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}
 }
 
@@ -131,9 +135,15 @@ func (e *spanExporter) Shutdown(context.Context) error {
 func (c *otlpClient) post(ctx context.Context, body []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
+	if c.lifetime != nil {
+		if err := c.lifetime.Err(); err != nil {
+			return err
+		}
+		defer context.AfterFunc(c.lifetime, cancel)()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("otlp %s request: %w", c.signal, err)
+		return fmt.Errorf("otlp %s request could not be created", c.signal)
 	}
 	req.Header.Set("Content-Type", "application/x-protobuf")
 	for k, v := range c.headers {
@@ -141,12 +151,16 @@ func (c *otlpClient) post(ctx context.Context, body []byte) error {
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("otlp %s export: %w", c.signal, err)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// net/http wraps transport errors with the full request URL.
+		return fmt.Errorf("otlp %s transport failed", c.signal)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("otlp %s export: HTTP %s", c.signal, resp.Status)
+		return fmt.Errorf("otlp %s export: HTTP %d", c.signal, resp.StatusCode)
 	}
 	return nil
 }
@@ -218,7 +232,6 @@ func toSpan(s sdktrace.ReadOnlySpan) *tracepb.Span {
 	sp := &tracepb.Span{
 		TraceId:                tid[:],
 		SpanId:                 sid[:],
-		TraceState:             sc.TraceState().String(),
 		Flags:                  flags,
 		Name:                   s.Name(),
 		Kind:                   tracepb.Span_SpanKind(s.SpanKind()),
@@ -248,7 +261,6 @@ func toSpan(s sdktrace.ReadOnlySpan) *tracepb.Span {
 		sp.Links = append(sp.Links, &tracepb.Span_Link{
 			TraceId:                ltid[:],
 			SpanId:                 lsid[:],
-			TraceState:             l.SpanContext.TraceState().String(),
 			Attributes:             toKeyValues(l.Attributes),
 			DroppedAttributesCount: uint32(l.DroppedAttributeCount),
 		})

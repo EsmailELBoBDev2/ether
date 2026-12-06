@@ -143,12 +143,16 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// With telemetry off there is no span: skip the trace setup entirely.
-		spanCtx, span := r.Context(), trace.SpanFromContext(context.Background())
+		spanCtx := r.Context()
+		var span trace.Span
+		var method string
 		observed := telemetry.Enabled()
 		if observed {
 			// Continue the caller's trace when it sent a W3C traceparent header.
 			parent := propagation.TraceContext{}.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
-			spanCtx, span = telemetry.Tracer("ether").Start(parent, "http "+r.Method+" "+surface, trace.WithSpanKind(trace.SpanKindServer))
+			method = traceMethod(r.Method)
+			spanCtx, span = telemetry.Tracer("ether").Start(parent, "http "+method+" "+surface, trace.WithSpanKind(trace.SpanKindServer))
+			defer span.End()
 		}
 		ctx, stats := store.WithQueryStats(spanCtx)
 		if tag := r.Header.Get(PerfTagHeader); tag != "" {
@@ -191,7 +195,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		next.ServeHTTP(w, r.WithContext(ctx))
 		elapsed := time.Since(start)
 		if observed {
-			finishServerSpan(ctx, span, surface, r, responseStatus(recorder), stats, elapsed)
+			finishServerSpan(ctx, span, surface, method, r, responseStatus(recorder), stats, elapsed)
 		}
 		contentType := w.Header().Get("Content-Type")
 		finish := func() {
@@ -240,14 +244,14 @@ var (
 	perfServerDuration     metric.Float64Histogram
 )
 
-// finishServerSpan ends the request's server span with its attributes and
+// finishServerSpan adds the request's server span attributes and
 // records the duration histogram. Only called when the request is observed.
-func finishServerSpan(ctx context.Context, span trace.Span, surface string, r *http.Request, status int, stats *store.QueryStats, elapsed time.Duration) {
-	route := routeShape(r.URL.Path)
+func finishServerSpan(ctx context.Context, span trace.Span, surface, method string, r *http.Request, status int, stats *store.QueryStats, elapsed time.Duration) {
+	route := traceRoute(surface, r.URL.Path)
 	if span.IsRecording() {
 		span.SetAttributes(
 			attribute.String("ether.surface", surface),
-			attribute.String("http.request.method", r.Method),
+			attribute.String("http.request.method", method),
 			attribute.String("http.route", route),
 			attribute.Int("http.response.status_code", status),
 			attribute.Int64("ether.db.queries", stats.Queries()),
@@ -257,7 +261,6 @@ func finishServerSpan(ctx context.Context, span trace.Span, surface string, r *h
 			span.SetStatus(codes.Error, http.StatusText(status))
 		}
 	}
-	span.End()
 	if !telemetry.Enabled() {
 		return
 	}
@@ -274,6 +277,40 @@ func finishServerSpan(ctx context.Context, span trace.Span, surface string, r *h
 			attribute.String("http.route", route),
 			attribute.String("http.response.status_class", statusClass(status)),
 		))
+	}
+}
+
+// Only export fixed labels. Paths and even extension methods can contain
+// arbitrary text, including on requests rejected by the router.
+func traceMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+		http.MethodPatch, http.MethodDelete, http.MethodOptions, http.MethodConnect,
+		http.MethodTrace, "PROPFIND", "PROPPATCH", "MKCOL", "COPY", "MOVE", "LOCK", "UNLOCK":
+		return method
+	default:
+		return "_OTHER"
+	}
+}
+
+func traceRoute(surface, path string) string {
+	if surface == "webdav" {
+		return "/:path"
+	}
+	switch path {
+	case "/", "/identity", "/player_api.php", "/xmltv.php", "/get.php", "/manifest.json",
+		"/xtream/player_api.php", "/xtream/xmltv.php", "/xtream/get.php", "/ether/mcp":
+		return path
+	}
+	switch {
+	case strings.HasPrefix(path, "/ether/api/"):
+		return "/ether/api/:path"
+	case strings.HasPrefix(path, "/library/metadata/"):
+		return "/library/metadata/:path"
+	case strings.HasPrefix(path, "/video/:/transcode/"):
+		return "/video/:/transcode/:path"
+	default:
+		return "/:path"
 	}
 }
 

@@ -82,6 +82,9 @@ func TestTelemetryEnvironmentValues(t *testing.T) {
 		{"", "ftp://collector.example", false, false},
 		{"", "http://user:pass@collector.example", false, false},
 		{"", "https://collector.example/otlp", true, false},
+		{"", "https://collector.example/otlp?token=secret", false, false},
+		{"", "https://collector.example/otlp#secret", false, false},
+		{"", "http://:4318", false, false},
 	} {
 		t.Setenv(TelemetryEnabledEnv, c.enabled)
 		t.Setenv(TelemetryEndpointEnv, c.endpoint)

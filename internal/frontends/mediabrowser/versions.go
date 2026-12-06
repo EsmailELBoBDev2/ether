@@ -61,3 +61,15 @@ func (i *instance) resolveStaleSource(r *http.Request, scope frontend.VersionSco
 func sameVersionHandle(a, b string) bool {
 	return strings.EqualFold(strings.ReplaceAll(a, "-", ""), strings.ReplaceAll(b, "-", ""))
 }
+
+// resolvePlaybackSource can recover a previously issued version after it drops
+// out of the menu. The broker checks the stored parent and current policy
+// again before opening a source.
+func (i *instance) resolvePlaybackSource(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, handle string) (frontend.RatingKey, string, string, error) {
+	if stored, ok := i.host.VersionHandles.(frontend.StoredVersionLookup); ok {
+		if prior, lookupErr := stored.LookupStoredVersion(i.identityContext(r), scope, handle); lookupErr == nil && prior.Item != 0 && !prior.Item.IsPluginKey() && (key == 0 || prior.Item == key) {
+			return prior.Item, "version", prior.Release, nil
+		}
+	}
+	return i.resolveSourceFor(r, scope, key, handle)
+}

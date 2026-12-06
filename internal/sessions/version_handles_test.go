@@ -136,6 +136,17 @@ func TestVersionHandlesBindParentViewerDeviceAndSurface(t *testing.T) {
 	if _, err = jelly.Resolve(ctx, scope, handle); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("withdrawn version resolved: %v", err)
 	}
+	slot := core.VersionSelectorPrefix + "eyJrIjoicmVzb2x1dGlvbiIsImgiOjcyMH0"
+	listed := jelly.(frontend.ListedVersionHandles)
+	projected := listed.ListedHandle(scope, item, slot)
+	jelly.(frontend.VersionOfferRecorder).RememberVersionOffer(scope, projected, core.ReleaseVariant{ID: slot, Release: core.Release{ID: slot}})
+	if _, err := listed.ResolveListed(ctx, scope, core.MovieKey(2), projected); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("projected handle crossed titles: %v", err)
+	}
+	if got, err := listed.ResolveListed(ctx, scope, item, projected); err != nil || got.Release != slot {
+		t.Fatalf("projected slot did not resolve after leaving offers: %+v %v", got, err)
+	}
+
 }
 
 type exactVersionPlayback struct {
@@ -402,6 +413,19 @@ func TestExplicitReplayRefusesWhenReleaseRevisionChanges(t *testing.T) {
 	if _, err := service.Resolve(ctx, scope, handle); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("withdrawn handle resolved after failed open: %v", err)
 	}
+	req.Intent.AllowVersionFallback = true
+	plan, err := broker.Plan(ctx, req)
+	if err != nil || plan.ReleaseID != "fallback-release" || plan.VersionHandle != handle {
+		t.Fatalf("listed start did not fall back to Auto: plan=%+v err=%v", plan, err)
+	}
+	session, err := broker.Open(ctx, frontend.OpenRequest{Viewer: viewer, Device: device, Protocol: scope.Protocol, PlanID: plan.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.MatchSession(ctx, scope, handle, session.ID); err != nil {
+		t.Fatalf("fallback session lost the listed handle: %v", err)
+	}
+
 }
 
 var testVersionKey = []byte("test-version-id-key-0123456789ab")

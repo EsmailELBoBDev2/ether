@@ -99,7 +99,7 @@ func (s *sourceOffers) headerScope(scope frontend.VersionScope) capability.Heade
 	return capability.HeaderScope{Namespace: sourceOfferNamespace, ViewerID: scope.Viewer.ID, Surface: string(s.protocol), DeviceID: scope.Device.ID}
 }
 
-func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.VersionScope, target frontend.SourceOfferTarget, allowed map[string]bool) (offerSelector, int64, error) {
+func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.VersionScope, target frontend.SourceOfferTarget, allowed map[string]bool, validateOffer bool) (offerSelector, int64, error) {
 	until := s.broker.deps.Now().Add(sourceOfferTTL).UnixMilli()
 	now := s.broker.deps.Now().UnixMilli()
 	if (target.VersionHandle == "") == (target.DetailSource == "") {
@@ -131,7 +131,7 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 		}
 		// Version ids do not expire; the offer's own TTL bounds it.
 		expires = until
-		if !allowed[release] {
+		if validateOffer && !allowed[release] {
 			return offerSelector{}, 0, core.ErrNotFound
 		}
 	}
@@ -202,7 +202,7 @@ func (s *sourceOffers) IssueBatch(ctx context.Context, scope frontend.VersionSco
 	limits.LiveAfterMillis = now
 	result := make([]frontend.SourceOffer, 0, len(targets))
 	for _, target := range targets {
-		selector, expires, err := s.selector(ctx, tx, scope, target, allowed)
+		selector, expires, err := s.selector(ctx, tx, scope, target, allowed, true)
 		if err != nil {
 			return nil, err
 		}
@@ -314,8 +314,11 @@ func (s *sourceOffers) Resolve(ctx context.Context, scope frontend.VersionScope,
 	if err != nil {
 		return frontend.SourceOffer{}, err
 	}
+	// Catalogue playback can recover a stale version through source admission.
+	// Plugin sources still require their current /resolve offer.
+	validateOffer := out.Target.VersionHandle != "" && out.Target.Item.IsPluginKey()
 	var allowed map[string]bool
-	if out.Target.VersionHandle != "" {
+	if validateOffer {
 		h := &versionHandles{db: s.db, broker: s.broker, protocol: s.protocol}
 		_, allowed, err = h.allowedOffers(ctx, scope, out.Target.Item)
 		if err != nil {
@@ -327,7 +330,7 @@ func (s *sourceOffers) Resolve(ctx context.Context, scope frontend.VersionScope,
 		return frontend.SourceOffer{}, err
 	}
 	defer tx.Rollback()
-	if _, _, err = s.selector(ctx, tx, scope, out.Target, allowed); err != nil {
+	if _, _, err = s.selector(ctx, tx, scope, out.Target, allowed, validateOffer); err != nil {
 		return frontend.SourceOffer{}, err
 	}
 	// Recheck header revocation after policy/selector lookup before publishing.

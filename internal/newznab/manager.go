@@ -457,7 +457,7 @@ func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 			var err error
 			ctx, partial := core.WithSourcePartial(ctx)
 			slotArrived, flush := arrived, func() {}
-			if arrived != nil && cfg.IsAddon() {
+			if arrived != nil && cfg.IsAddon() && core.HasIndexerStatusObserver(ctx) {
 				// An add-on answers in one piece. Its rows follow its status,
 				// so a caller that stops on the first rows already knows
 				// whether the source called its answer partial.

@@ -95,6 +95,29 @@ func TestStreamingAddonRowsFollowTheirPartialStatus(t *testing.T) {
 	}
 }
 
+func TestStreamingAddonWithoutStatusObserverDeliversBeforeFallbackCheck(t *testing.T) {
+	addon := config.Indexer{ID: "addon", Name: "Addon", Kind: config.IndexerKindAddon, Enabled: true}
+	m := NewManager(nil, []config.Indexer{addon}, Options{Backend: func(config.Indexer) (Backend, error) {
+		return partialAddonBackend{}, nil
+	}})
+	defer m.Close()
+
+	var rows int
+	ctx, stop, found := UntilConsoleMatch(t.Context(), func([]core.Release) bool {
+		if rows != 1 {
+			t.Errorf("fallback check saw %d delivered rows, want 1", rows)
+		}
+		return true
+	})
+	defer stop()
+	_, err := m.SearchWith(ctx, core.SearchRequest{Type: core.TypeMovie, Title: "Film", Year: 2024}, func(batch []core.Release) {
+		rows += len(batch)
+	})
+	if err != nil || !found() || rows != 1 {
+		t.Fatalf("search error %v, fallback match %v, delivered %d rows", err, found(), rows)
+	}
+}
+
 // A search that joins another's request for the same indexer answer also
 // gets the source's partial mark, as it gets the leader's coverage.
 func TestSearchFlightFollowerSharesSourcePartial(t *testing.T) {

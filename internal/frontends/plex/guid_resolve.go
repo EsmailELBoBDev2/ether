@@ -20,6 +20,11 @@ type guidResolution struct {
 func (s *Server) resolveGUID(ctx context.Context, guid string) (frontend.RatingKey, error) {
 	resolution := s.resolveGUIDsLater([]string{guid})
 	if resolution == nil {
+		// The background queue is full: this request still gets its own
+		// bounded lookup rather than failing outright.
+		if guidSrc := s.libraryGUIDs(); guidSrc != nil {
+			return guidSrc.Lookup(ctx, guid)
+		}
 		return 0, frontend.ErrNotAvailable
 	}
 	select {

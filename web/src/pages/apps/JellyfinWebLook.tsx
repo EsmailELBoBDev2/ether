@@ -4,7 +4,7 @@ import { t } from "../../i18n";
 
 // The Vela skins Jellyfin Web can wear, in Vela's order. The server keeps
 // the colours (internal/frontends/mediabrowser/web_theme.go).
-export const JELLYFIN_WEB_THEMES = [
+const JELLYFIN_WEB_THEMES = [
   "cinematic-doc",
   "mochi",
   "marquee",
@@ -16,7 +16,9 @@ export const JELLYFIN_WEB_THEMES = [
   "broadcast",
 ] as const;
 
-export const MAX_CUSTOM_CSS = 64 * 1024;
+export function customCssTooLong(css: string) {
+  return new TextEncoder().encode(css).length > 64 * 1024;
+}
 
 function themeLabel(id: string): string {
   switch (id) {
@@ -46,27 +48,30 @@ function themeLabel(id: string): string {
 export function JellyfinWebLook({
   theme,
   customCss,
+  themeLock,
+  cssLock,
   onThemeChange,
   onCustomCssChange,
 }: {
   theme: string;
   customCss: string;
+  themeLock?: string;
+  cssLock?: string;
   onThemeChange: (next: string) => void;
   onCustomCssChange: (next: string) => void;
 }) {
-  const tooLong = new TextEncoder().encode(customCss).length > MAX_CUSTOM_CSS;
+  const tooLong = customCssTooLong(customCss);
   return (
     <SettingsSection title={t("Jellyfin Web look")}>
       <SettingsRow
         title={t("Theme")}
-        description={t(
-          "Gives Jellyfin Web the colours of a Vela skin for every viewer. Native Jellyfin apps keep their own look.",
-        )}
+        description={themeLock ?? t("Choose the colours people see in Jellyfin Web.")}
         control={
           <SearchSelect
             ariaLabel={t("Theme")}
             className="w-full sm:w-80"
             searchable={false}
+            disabled={!!themeLock}
             value={theme}
             onChange={onThemeChange}
             options={[
@@ -79,18 +84,19 @@ export function JellyfinWebLook({
       <SettingsRow
         stacked
         title={t("Custom CSS")}
-        description={t(
-          "Added after the theme, so your rules win. Every viewer's browser loads it; up to 64 KB.",
-        )}
+        description={
+          cssLock ??
+          t("Optional. Anyone can read these styles. Use only CSS you trust, up to 64 KB.")
+        }
         control={
           <div className="w-full space-y-1">
             <Textarea
               className="w-full font-mono text-xs"
-              rows={6}
+              rows={4}
               spellCheck={false}
               aria-label={t("Custom CSS")}
               aria-invalid={tooLong || undefined}
-              placeholder=".skinHeader { backdrop-filter: blur(8px); }"
+              readOnly={!!cssLock}
               value={customCss}
               onChange={(e) => onCustomCssChange(e.currentTarget.value)}
             />

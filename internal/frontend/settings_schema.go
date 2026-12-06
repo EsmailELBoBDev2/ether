@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/braedonsaunders/ether/internal/frontend/kit/jellyfinweb"
 )
 
 // SettingsSchema describes a frontend's owner-console settings so the Apps
@@ -69,7 +71,7 @@ func MediaBrowserSchema(quickConnect bool) SettingsSchema {
 		// through Branding. The frontend checks the theme id.
 		sections = append(sections, SettingsSection{Key: "look", Fields: []SettingsField{
 			{Key: "webTheme", Kind: "string", Max: intp(40)},
-			{Key: "customCss", Kind: "string", Max: intp(65536)},
+			{Key: "customCss", Kind: "string", Max: intp(jellyfinweb.MaxCustomCSS)},
 		}})
 	}
 	return SettingsSchema{SignInHelp: true, Sections: sections}

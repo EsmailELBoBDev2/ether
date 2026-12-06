@@ -7,11 +7,12 @@ import (
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/jellyfinweb"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
 func TestJellyfinThemeCSSSetsThePalette(t *testing.T) {
-	for _, name := range WebThemes {
+	for name := range webThemeSwatches {
 		css := jellyfinThemeCSS(name)
 		for _, v := range []string{"--jf-palette-background-default:", "--jf-palette-primary-main:", "--jf-palette-text-primary:", "--jf-palette-primary-contrastText:"} {
 			if !strings.Contains(css, v) {
@@ -22,9 +23,7 @@ func TestJellyfinThemeCSSSetsThePalette(t *testing.T) {
 			t.Fatalf("%s: selector does not outrank Jellyfin's color schemes:\n%s", name, css)
 		}
 	}
-	if len(WebThemes) != len(webThemeSwatches) {
-		t.Fatalf("WebThemes lists %d themes, swatches %d", len(WebThemes), len(webThemeSwatches))
-	}
+
 	if css := jellyfinThemeCSS("nope"); css != "" {
 		t.Fatalf("unknown theme gave CSS: %q", css)
 	}
@@ -34,7 +33,7 @@ func TestJellyfinThemeCSSSetsThePalette(t *testing.T) {
 }
 
 func TestJellyfinThemeTextIsReadableOnTheAccent(t *testing.T) {
-	for _, name := range WebThemes {
+	for name := range webThemeSwatches {
 		sw := webThemeSwatches[name]
 		bg, accent := parseHex(sw[0]), parseHex(sw[2])
 		on := rgb{255, 255, 255}
@@ -103,9 +102,9 @@ func TestValidateLookSettings(t *testing.T) {
 		"unknown theme": {frontend.Settings{"webTheme": "neon"}, false},
 		"theme type":    {frontend.Settings{"webTheme": 1.0}, false},
 		"css":           {frontend.Settings{"customCss": "body{}"}, true},
-		"css too big":   {frontend.Settings{"customCss": strings.Repeat("a", maxCustomCSS+1)}, false},
+		"css too big":   {frontend.Settings{"customCss": strings.Repeat("a", jellyfinweb.MaxCustomCSS+1)}, false},
 	} {
-		err := validatePersonalSettings(tc.in)
+		err := validatePersonalSettings(tc.in, true)
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: err=%v, want ok=%v", name, err, tc.ok)
 		}

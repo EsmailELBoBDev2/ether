@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/jellyfinweb"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 )
 
@@ -169,6 +170,37 @@ func compileSettingLock(path string, raw json.RawMessage) (settingLock, error) {
 		}
 		return lock, nil
 	}
+	if field, ok := strings.CutPrefix(path, "frontends.jellyfin.settings."); ok && (field == "webTheme" || field == "customCss") {
+		var value *string
+		if json.Unmarshal(raw, &value) != nil || value == nil {
+			return lock, fmt.Errorf("expected a string")
+		}
+		if field == "webTheme" && !jellyfinweb.ValidTheme(*value) {
+			return lock, fmt.Errorf("unknown Jellyfin Web theme")
+		}
+		if field == "customCss" && len(*value) > jellyfinweb.MaxCustomCSS {
+			return lock, fmt.Errorf("custom CSS exceeds 64 KiB")
+		}
+		lock.value = *value
+		lock.get = func(c Config) any { return c.Frontends["jellyfin"].Settings[field] }
+		lock.set = func(c *Config, value any) {
+			if c.Frontends == nil {
+				c.Frontends = map[string]Frontend{"plex": {Enabled: true}}
+			}
+			jellyfin := c.Frontends["jellyfin"]
+			if value == nil {
+				delete(jellyfin.Settings, field)
+			} else {
+				if jellyfin.Settings == nil {
+					jellyfin.Settings = make(map[string]any)
+				}
+				jellyfin.Settings[field] = value
+			}
+			c.Frontends["jellyfin"] = jellyfin
+		}
+		return lock, nil
+	}
+
 	// These fields record internal state or are computed from other settings.
 	switch path {
 	case "catalog.releaseMode", "catalog.homeReleaseOffsetDays", "server.machineIdentifier",

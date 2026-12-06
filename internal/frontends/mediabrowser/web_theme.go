@@ -5,6 +5,8 @@ import (
 	"math"
 	"net/http"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/frontend/kit/jellyfinweb"
 )
 
 // webThemeSwatches are the looks the owner can give the Jellyfin Web app
@@ -22,18 +24,6 @@ var webThemeSwatches = map[string][3]string{
 	"kids":          {"#132038", "#ffffff", "#fbbf24"},
 	"broadcast":     {"#0c141d", "#e8f0f8", "#38bdf8"},
 }
-
-// WebThemes lists the theme ids in display order.
-var WebThemes = []string{"cinematic-doc", "mochi", "marquee", "jellytwin", "index", "lounge", "latenight", "kids", "broadcast"}
-
-// validWebTheme reports whether name is a theme id or "" (Jellyfin's own look).
-func validWebTheme(name string) bool {
-	_, ok := webThemeSwatches[name]
-	return name == "" || ok
-}
-
-// maxCustomCSS bounds the owner's own CSS: it is sent to every viewer.
-const maxCustomCSS = 64 << 10
 
 type rgb [3]float64
 
@@ -75,10 +65,9 @@ func contrast(a, b rgb) float64 {
 }
 
 // jellyfinThemeCSS sets Jellyfin Web's palette variables. Jellyfin Web draws
-// both its MUI pages and its legacy theme stylesheets from these
-// (--jf-palette-*), so a theme changes colours only and never depends on
-// the app's markup. The selector outranks the app's [data-theme="…"] color
-// schemes, so it applies whichever theme a viewer picked in the app.
+// its newer MUI pages from these variables. Jellyfin Web 10.10 hard-codes
+// colors in its legacy theme stylesheets, so it also needs the fallback
+// rules below. Newer pages carry a data-theme attribute on the root.
 func jellyfinThemeCSS(name string) string {
 	sw, ok := webThemeSwatches[name]
 	if !ok {
@@ -116,7 +105,25 @@ func jellyfinThemeCSS(name string) string {
 	for _, v := range vars {
 		fmt.Fprintf(&b, "  %s: %s;\n", v[0], v[1])
 	}
-	b.WriteString("}\n")
+	b.WriteString(`}
+/* Jellyfin Web 10.10 has no palette variables or data-theme on the root. */
+html:root:not([data-theme]),
+html:not([data-theme]) :is(.backgroundContainer:not(.withBackdrop), .dialog) {
+  background-color: var(--jf-palette-background-default);
+  color: var(--jf-palette-text-primary);
+}
+html:not([data-theme]) :is(.skinHeader-withBackground, .paperList, .visualCardBox) {
+  background-color: var(--jf-palette-background-paper);
+  color: var(--jf-palette-text-primary);
+}
+html:not([data-theme]) .button-submit {
+  background-color: var(--jf-palette-primary-main);
+  color: var(--jf-palette-primary-contrastText);
+}
+html:not([data-theme]) .button-submit:focus {
+  background-color: var(--jf-palette-primary-light);
+}
+`)
 	return b.String()
 }
 
@@ -134,7 +141,7 @@ func (i *instance) brandingCSS() string {
 			parts = append(parts, css)
 		}
 	}
-	if css, _ := cfg["customCss"].(string); strings.TrimSpace(css) != "" {
+	if css, _ := cfg["customCss"].(string); len(css) <= jellyfinweb.MaxCustomCSS && strings.TrimSpace(css) != "" {
 		parts = append(parts, css)
 	}
 	return strings.Join(parts, "\n")
@@ -143,6 +150,7 @@ func (i *instance) brandingCSS() string {
 func writeBrandingCSS(w http.ResponseWriter, css string) {
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(css))
 }

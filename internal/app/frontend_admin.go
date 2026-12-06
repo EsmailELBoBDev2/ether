@@ -358,7 +358,15 @@ func (f *frontendControl) PutSettings(ctx context.Context, id frontend.Protocol,
 			}
 		}
 		_, hasPort := s["port"].(float64)
+		previousSettings := v.Settings
 		v.Settings = make(map[string]any, len(s))
+		if id == "jellyfin" {
+			for _, key := range []string{"webTheme", "customCss"} {
+				if value, ok := previousSettings[key]; ok {
+					v.Settings[key] = value
+				}
+			}
+		}
 		for k, val := range s {
 			if k == "port" {
 				continue

@@ -22,7 +22,7 @@ type Jellyfin struct{ MachineID string }
 func (Jellyfin) Describe() frontend.Descriptor {
 	return frontend.Descriptor{ID: "jellyfin", Name: "Jellyfin", Version: "12.4.0", DefaultPort: 8096, SettingsSchema: frontend.MediaBrowserSchema(true)}
 }
-func (Jellyfin) ValidateSettings(s frontend.Settings) error { return validatePersonalSettings(s) }
+func (Jellyfin) ValidateSettings(s frontend.Settings) error { return validatePersonalSettings(s, true) }
 func (f Jellyfin) Mount(ctx context.Context, host frontend.Host) (frontend.Instance, error) {
 	return mount(ctx, host, f.MachineID, "jellyfin")
 }
@@ -33,7 +33,7 @@ type Emby struct{ MachineID string }
 func (Emby) Describe() frontend.Descriptor {
 	return frontend.Descriptor{ID: "emby", Name: "Emby", Version: "4.10.2.0", DefaultPort: 8097, SettingsSchema: frontend.MediaBrowserSchema(false)}
 }
-func (Emby) ValidateSettings(s frontend.Settings) error { return validatePersonalSettings(s) }
+func (Emby) ValidateSettings(s frontend.Settings) error { return validatePersonalSettings(s, false) }
 func (f Emby) Mount(ctx context.Context, host frontend.Host) (frontend.Instance, error) {
 	return mount(ctx, host, f.MachineID, "emby")
 }
@@ -83,7 +83,9 @@ func mount(ctx context.Context, host frontend.Host, machineID string, protocol f
 			current.ServerName = frontend.AdvertisedName(host.Config())
 		}
 		current.LoginHint = inst.loginHint
-		current.BrandingCSS = inst.brandingCSS
+		if protocol == "jellyfin" {
+			current.BrandingCSS = inst.brandingCSS
+		}
 		return current
 	}, inst.publicViewers, host.ClientIP, host.Origin, host.SurfaceURL, inst.webClient, inst.playbackLAN); err != nil {
 		return nil, err

@@ -1,5 +1,5 @@
 import { JellyfinWebClient } from "./JellyfinWebClient";
-import { JellyfinWebLook } from "./JellyfinWebLook";
+import { JellyfinWebLook, customCssTooLong } from "./JellyfinWebLook";
 import { VelaDistribution } from "./VelaDistribution";
 import { VelaSkins } from "./VelaSkins";
 import { Button, Input, SettingsSection, SearchSelect, Switch } from "@braedonsaunders/appkit-ui";
@@ -719,8 +719,13 @@ function ProtocolSettings({
   const [publishedDrawerOpen, setPublishedDrawerOpen] = useState(false);
   const [velaPortDrawerOpen, setVelaPortDrawerOpen] = useState(false);
   const editablePort = DEDICATED_PORT_APPS.has(id);
-  const publishedAddressLock =
-    useApp().boot?.environmentLocks?.[`frontends.${id}.publishedAddresses`];
+  const { boot } = useApp();
+  const publishedAddressLock = boot?.environmentLocks?.[`frontends.${id}.publishedAddresses`];
+  function appearanceLock(field: "webTheme" | "customCss") {
+    const path = `frontends.jellyfin.settings.${field}`;
+    if (boot?.environmentLocks?.[path]) return t("Set by the environment");
+    if (boot?.locked?.includes(path)) return t("Fixed by operator policy");
+  }
   const canPublishAddresses =
     id !== "plex" && id !== "dlna" && info?.descriptor.auth !== "none_lan";
   const publishedAddresses = draft?.publishedAddresses ?? info?.status.publishedAddresses ?? [];
@@ -780,6 +785,10 @@ function ProtocolSettings({
       else delete body.appName;
       if (!body.wordmark) delete body.wordmark;
       if (!body.appIcon) delete body.appIcon;
+    }
+    if (id === "jellyfin" && customCssTooLong(body.customCss ?? "")) {
+      setError(new Error(t("Custom CSS is over 64 KB.")));
+      return;
     }
     setSaving(true);
     setError(undefined);
@@ -1068,6 +1077,8 @@ function ProtocolSettings({
           <JellyfinWebLook
             theme={draft.webTheme ?? ""}
             customCss={draft.customCss ?? ""}
+            themeLock={appearanceLock("webTheme")}
+            cssLock={appearanceLock("customCss")}
             onThemeChange={(webTheme) => setDraft({ ...draft, webTheme })}
             onCustomCssChange={(customCss) => setDraft({ ...draft, customCss })}
           />

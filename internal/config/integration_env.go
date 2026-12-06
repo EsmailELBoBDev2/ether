@@ -147,6 +147,17 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 		}
 	}
 
+	for field, variable := range map[string]string{
+		"webTheme":  "ETHER_JELLYFIN_WEB_THEME",
+		"customCss": "ETHER_JELLYFIN_CUSTOM_CSS",
+	} {
+		if value, ok := os.LookupEnv(variable); ok {
+			if err := add("frontends.jellyfin.settings."+field, variable, value); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	raw := strings.TrimSpace(os.Getenv(PublishedAddressesEnv))
 	if raw == "" {
 		return locks, nil

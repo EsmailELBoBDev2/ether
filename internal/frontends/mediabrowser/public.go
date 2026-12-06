@@ -85,8 +85,11 @@ func publicRoutes(r *route.Router, getInfo func() PublicInfo, picker http.Handle
 		{"GET", "/Branding/Configuration", func(w http.ResponseWriter, r *http.Request) {
 			out := map[string]any{}
 			info := getInfo()
-			if css := info.brandingCSS(); css != "" {
-				out["CustomCss"] = css
+			if info.BrandingCSS != nil {
+				w.Header().Set("Cache-Control", "no-cache")
+				if css := info.brandingCSS(); css != "" {
+					out["CustomCss"] = css
+				}
 			}
 			if hint := info.LoginHint; hint != nil {
 				w.Header().Add("Vary", "Accept-Language")

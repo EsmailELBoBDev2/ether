@@ -308,6 +308,7 @@
   "m_00e9cdfefbf383": {
     "other": "上一輪為本機架選擇的標題 · 已考慮 {count} 位活躍觀眾"
   },
+  "m_00ea2ad531db34": "同步中… 已新增 {count} 項，共 {total} 項",
   "m_00eab1013d53c4": "llm ollama openai 摘要 搜尋",
   "m_00ebab4b069ffa": "焚燒霍利卡儀式及灑紅節",
   "m_00ece539f246da": "新增格式",
@@ -11513,6 +11514,7 @@
   "m_1fd9fdd6d5caf5": "已登入。",
   "m_1fdaa6a12d5d28": "設定 {app}",
   "m_1fdad0b15cb157": "自訂格式定義",
+  "m_1fdbafbf2ad304": "同步完成。已新增 {count} 項，共 {total} 項",
   "m_1fdc064b963229": "會保持私密。保持 [configured] 不變即可沿用已儲存的 URL。",
   "m_1fdc62d4ba7181": "尚未在任何應用程式中顯示",
   "m_1fdceccf03ea0f": "隨選 · {count} 項輸入",

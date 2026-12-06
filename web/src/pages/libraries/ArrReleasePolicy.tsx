@@ -1,6 +1,6 @@
 import { t } from "../../i18n";
 
-export function ArrReleasePolicy({ kind }: { kind: "radarr" | "sonarr" }) {
+export function ArrReleasePolicy({ kind, status }: { kind: "radarr" | "sonarr"; status?: string }) {
   return (
     <p className="text-sm text-fg-muted">
       {kind === "radarr"
@@ -10,6 +10,7 @@ export function ArrReleasePolicy({ kind }: { kind: "radarr" | "sonarr" }) {
         : t(
             "Follows Sonarr: shows what Sonarr has downloaded. Sonarr decides when new episodes arrive.",
           )}
+      {status ? ` · ${status}` : null}
     </p>
   );
 }

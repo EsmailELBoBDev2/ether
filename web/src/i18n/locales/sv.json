@@ -313,6 +313,7 @@
     "one": "Titlar valda för den lokala hyllan i senaste omgången · {count} aktiv tittare beaktad",
     "other": "Titlar valda för den lokala hyllan i senaste omgången · {count} aktiva tittare beaktade"
   },
+  "m_00ea2ad531db34": "Synkroniserar… {count} av {total} tillagda",
   "m_00eab1013d53c4": "llm ollama openai sammanfattningar sök",
   "m_00ebab4b069ffa": "Holika Dahan och Holi",
   "m_00ece539f246da": "Lägg till format",
@@ -11777,6 +11778,7 @@
   "m_1fd9fdd6d5caf5": "Inloggad.",
   "m_1fdaa6a12d5d28": "Konfigurera {app}",
   "m_1fdad0b15cb157": "Definitioner av egna format",
+  "m_1fdbafbf2ad304": "Synkronisering klar. {count} av {total} tillagda",
   "m_1fdc064b963229": "Hålls privat. Lämna [configured] oförändrat för att behålla den sparade URL:en.",
   "m_1fdc62d4ba7181": "Visas inte i någon app ännu",
   "m_1fdceccf03ea0f": "På begäran · {count} indata",

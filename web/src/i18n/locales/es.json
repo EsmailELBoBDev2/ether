@@ -318,6 +318,7 @@
     "one": "Títulos elegidos para el estante local en la última pasada · {count} espectador activo considerado",
     "other": "Títulos elegidos para el estante local en la última pasada · {count} espectadores activos considerados"
   },
+  "m_00ea2ad531db34": "Sincronizando… Se añadieron {count} de {total}",
   "m_00eab1013d53c4": "llm ollama openai resúmenes búsqueda",
   "m_00ebab4b069ffa": "Holika Dahan y Holi",
   "m_00ece539f246da": "Añadir formato",
@@ -12042,6 +12043,7 @@
   "m_1fd9fdd6d5caf5": "Sesión iniciada.",
   "m_1fdaa6a12d5d28": "Configurar {app}",
   "m_1fdad0b15cb157": "Definiciones de formatos personalizados",
+  "m_1fdbafbf2ad304": "Sincronización completada. Se añadieron {count} de {total}",
   "m_1fdc064b963229": "Se mantiene privada. Deja [configured] sin cambios para conservar la URL guardada.",
   "m_1fdc62d4ba7181": "Aún no se muestra en ninguna aplicación",
   "m_1fdceccf03ea0f": "Bajo demanda · {count} entradas",

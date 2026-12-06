@@ -323,6 +323,7 @@
     "one": "Tytuły wybrane do lokalnej półki w ostatnim przebiegu · uwzględniono {count} aktywnego widza",
     "other": "Tytuły wybrane do lokalnej półki w ostatnim przebiegu · uwzględniono {count} aktywnych widzów"
   },
+  "m_00ea2ad531db34": "Synchronizowanie… Dodano {count} z {total}",
   "m_00eab1013d53c4": "llm ollama openai recaps search model językowy podsumowania wyszukiwanie",
   "m_00ebab4b069ffa": "Holika Dahan i Holi",
   "m_00ece539f246da": "Dodaj format",
@@ -12321,6 +12322,7 @@
   "m_1fd9fdd6d5caf5": "Zalogowano.",
   "m_1fdaa6a12d5d28": "Skonfiguruj {app}",
   "m_1fdad0b15cb157": "Definicje formatów niestandardowych",
+  "m_1fdbafbf2ad304": "Synchronizacja zakończona. Dodano {count} z {total}",
   "m_1fdc064b963229": "Przechowywany prywatnie. Pozostaw [configured] bez zmian, aby zachować zapisany adres URL.",
   "m_1fdc62d4ba7181": "Jeszcze nie jest widoczna w żadnej aplikacji",
   "m_1fdceccf03ea0f": "Na żądanie · wejścia: {count}",

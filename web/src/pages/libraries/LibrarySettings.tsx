@@ -635,7 +635,9 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
     registry.data?.filter((source) => draft.sources.includes(source.id)) ?? [];
   const sourceNames = attachedSources.map(sourceLabel);
   const hierarchy = formatCatalogueHierarchy(library);
-  const loadInProgress = attachedSources.some(({ health }) => health === "loading");
+  const loadInProgress = attachedSources.some(
+    ({ group, health }) => group !== "arr" && health === "loading",
+  );
   const catalogueHealth = attachedSources.some(
     ({ health }) => health === "error" || health === "attention",
   )

@@ -313,6 +313,7 @@
     "one": "Son geçişte yerel raf için seçilen başlıklar · {count} etkin izleyici dikkate alındı",
     "other": "Son geçişte yerel raf için seçilen başlıklar · {count} etkin izleyici dikkate alındı"
   },
+  "m_00ea2ad531db34": "Eşitleniyor… {total} öğeden {count} tanesi eklendi",
   "m_00eab1013d53c4": "llm ollama openai özetler arama",
   "m_00ebab4b069ffa": "Holika Dahan ve Holi",
   "m_00ece539f246da": "Biçim ekle",
@@ -11765,6 +11766,7 @@
   "m_1fd9fdd6d5caf5": "Oturum açıldı.",
   "m_1fdaa6a12d5d28": "{app} kur",
   "m_1fdad0b15cb157": "Özel biçim tanımları",
+  "m_1fdbafbf2ad304": "Eşitleme tamamlandı. {total} öğeden {count} tanesi eklendi",
   "m_1fdc064b963229": "Gizli tutulur. Kayıtlı URL'yi korumak için [configured] değerini değiştirmeyin.",
   "m_1fdc62d4ba7181": "Henüz hiçbir uygulamada gösterilmiyor",
   "m_1fdceccf03ea0f": "İstendiğinde · {count} girdi",

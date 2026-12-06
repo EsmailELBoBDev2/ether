@@ -1481,6 +1481,14 @@ func (h *devHost) CallHost(ctx context.Context, name string, raw json.RawMessage
 		h.s.mu.Unlock()
 		return json.RawMessage("null"), nil
 
+	case "calendar.active":
+		h.s.mu.Unlock()
+		ok, err := plugins.CalendarActive(raw, time.Now())
+		if err != nil {
+			return nil, &wasm.Fault{Code: "bad_arguments", Message: err.Error()}
+		}
+		return json.Marshal(ok)
+
 	case "notify.owner":
 		text := str(0)
 		recordJournal("notify.owner", text, map[string]any{"text": text})

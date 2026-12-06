@@ -145,8 +145,6 @@ func (h *consoleAPI) fail(w http.ResponseWriter, err error) {
 		consoleError(w, http.StatusNotFound, "unknown_release", err.Error())
 	case errors.Is(err, ErrUnknownProfile), errors.Is(err, ErrNotPinnable):
 		consoleError(w, http.StatusBadRequest, "invalid", err.Error())
-	case errors.Is(err, ErrPinBlocked):
-		consoleError(w, http.StatusConflict, "blocked", err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
 		consoleError(w, http.StatusGatewayTimeout, "timeout", "the indexers or providers did not answer in time")
 	default:
@@ -595,10 +593,6 @@ func (h *consoleAPI) pinBatch(w http.ResponseWriter, r *http.Request) {
 				consoleError(w, http.StatusBadRequest, "invalid", "infoHash must be a 40-character hex or 32-character base32 info hash")
 				return
 			}
-		}
-		if h.s.isBadRelease(rel) {
-			h.fail(w, ErrPinBlocked)
-			return
 		}
 		ready = append(ready, prepared{key: key, name: name, rel: rel})
 	}

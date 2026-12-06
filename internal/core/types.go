@@ -308,6 +308,26 @@ func (t *Title) IsFutureRelease(now time.Time) bool {
 	return !t.Released.IsZero() && t.Released.After(now) && !t.IsReleased(now)
 }
 
+// PinnedReleaseError describes a failure of the owner's chosen source.
+type PinnedReleaseError struct {
+	Release string
+	Reason  string
+	Cause   error
+}
+
+func (e *PinnedReleaseError) Error() string {
+	return fmt.Sprintf("The pinned release %q couldn't be opened: %s", e.Release, e.Reason)
+}
+
+// Unwrap preserves specific failures while keeping ordinary availability
+// classification out of pin errors.
+func (e *PinnedReleaseError) Unwrap() error {
+	if errors.Is(e.Cause, ErrNotAvailable) {
+		return nil
+	}
+	return e.Cause
+}
+
 var (
 	ErrNotFound           = errors.New("not found")
 	ErrNotAvailable       = errors.New("not available yet")      // no acceptable release exists

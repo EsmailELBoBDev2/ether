@@ -80,7 +80,6 @@ const (
 var (
 	ErrUnknownRelease = errors.New("release is not among recent search results; search again")
 	ErrUnknownProfile = errors.New("no such quality profile")
-	ErrPinBlocked     = errors.New("release is blocklisted; unblock it before pinning")
 	ErrNotPinnable    = errors.New("only movies and episodes can be pinned")
 )
 
@@ -104,8 +103,9 @@ type rememberedRelease struct {
 // from the database; remembered releases fill blocklist metadata and let
 // the owner act on a search result by id.
 type consoleState struct {
-	mu   sync.Mutex
-	pins map[core.RatingKey]Pin
+	pinActions sync.Mutex // serializes conflicting owner pin and block actions
+	mu         sync.Mutex
+	pins       map[core.RatingKey]Pin
 	// pinsByRelease lists the titles pinned to each release. It changes
 	// with pins, under mu, through setPinLocked and deletePinLocked.
 	pinsByRelease map[string][]core.RatingKey
@@ -390,9 +390,7 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	pin, note := s.pinForResolve(req)
 	out.PinNote = note
 	if pin != nil {
-		if !pin.Fallback || s.preferenceEligible(t.Key, pin.Release) {
-			pinID = pin.Release.ID
-		}
+		pinID = pin.Release.ID
 		results = withRelease(results, pin.Release)
 	}
 	var trace Trace
@@ -759,9 +757,7 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 		}
 		pinID := ""
 		if pin, _ := s.pinForResolve(req); pin != nil {
-			if !pin.Fallback || s.preferenceEligible(ep.Key, pin.Release) {
-				pinID = pin.Release.ID
-			}
+			pinID = pin.Release.ID
 			results = withRelease(results, pin.Release)
 		}
 		var trace Trace
@@ -933,7 +929,8 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	pin, hasPin := s.con.pins[titleKey]
 	s.con.mu.Unlock()
 	rel, ok := s.LookupRelease(releaseID)
-	if hasPin && pin.Release.ID == releaseID {
+	hasPinnedRelease := hasPin && pin.Release.ID == releaseID
+	if hasPinnedRelease {
 		rel, ok = pin.Release, true
 	}
 	if !ok {
@@ -1021,7 +1018,7 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 			_ = s.vault.MarkHealth(ctx, vkey, vault.HealthDead)
 		}
 	}
-	if definitive {
+	if definitive && !hasPinnedRelease {
 		s.rememberTitleFor(rel, titleKey)
 		if err := s.MarkBad(ctx, releaseID, "owner health check: "+res.Reason); err != nil {
 			return HealthResult{}, err

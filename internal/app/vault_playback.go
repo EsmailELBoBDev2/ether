@@ -50,7 +50,7 @@ func (a *App) vaultStreamOptions(cfg config.Config) stream.Options {
 
 func (a *App) checkReleaseResolution(ctx context.Context, res *core.Resolution) error {
 	r := res.Release
-	if a.releaseHealth == nil || (r.Protocol != "" && r.Protocol != core.ProtocolUsenet) || debrid.IsPayload(res.NZB) {
+	if core.IsOwnerPinnedRelease(ctx, r.ID) || a.releaseHealth == nil || (r.Protocol != "" && r.Protocol != core.ProtocolUsenet) || debrid.IsPayload(res.NZB) {
 		return nil
 	}
 	if releasehealth.PlaybackContext(ctx) {
@@ -117,7 +117,7 @@ func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (sr
 	}
 	if len(res.NZB) == 0 {
 		observationData = rec.XML
-		if a.releaseHealth != nil {
+		if a.releaseHealth != nil && !core.IsOwnerPinnedRelease(ctx, r.ID) {
 			if err := a.releaseHealth.CheckBlocklist(r, rec.XML); err != nil {
 				return nil, err
 			}

@@ -344,8 +344,10 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
     setPinSaving(true);
     setPinError(null);
     try {
-      await releaseConsole.pin(key, pinning.release.id, note, fallback);
-      toast.success(t("Release pinned"));
+      const pin = await releaseConsole.pin(key, pinning.release.id, note, fallback);
+      toast.success(t("Release pinned"), {
+        description: pin.blocklistRemoved ? t("Removed from the blocklist") : undefined,
+      });
       setPinning(null);
       await result.reload();
       onPinsChanged?.();
@@ -361,8 +363,14 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
     setPinSaving(true);
     setPinError(null);
     try {
-      await releaseConsole.pinByHash(key, hashValue, { name: hashName, note, fallback });
-      toast.success(t("Release pinned"));
+      const pin = await releaseConsole.pinByHash(key, hashValue, {
+        name: hashName,
+        note,
+        fallback,
+      });
+      toast.success(t("Release pinned"), {
+        description: pin.blocklistRemoved ? t("Removed from the blocklist") : undefined,
+      });
       setPinningByHash(false);
       await result.reload();
       onPinsChanged?.();
@@ -470,6 +478,14 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
                   <Badge variant="secondary">{pinModeLabel(data.pin.fallback)}</Badge>
                 </p>
                 <p className="break-all font-mono text-xs text-fg-muted">{data.pin.release.name}</p>
+                <p className="text-xs text-fg-muted">
+                  {t(
+                    "A pinned release plays first in Auto, even before the release date or when your release rules would skip it.",
+                  )}
+                </p>
+                {data.pin.lastReason ? (
+                  <p className="text-xs text-warning">{releaseReasonLabel(data.pin.lastReason)}</p>
+                ) : null}
                 {data.pinNote ? (
                   <p className="text-xs text-warning">{releaseReasonLabel(data.pinNote)}</p>
                 ) : null}
@@ -487,8 +503,15 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
           ) : (
             <>
               <p className="text-sm text-fg-muted">
-                {data.winner
-                  ? tx(
+                {data.pin && data.winner === data.pin.release.id ? (
+                  <>
+                    {data.pin.fallback
+                      ? t("If this file can't play, Ether tries the next release.")
+                      : t("If this file can't play, Auto stops and keeps the pin.")}{" "}
+                  </>
+                ) : data.winner ? (
+                  <>
+                    {tx(
                       "Ether would try {release} first, then fall back in rank order if its health check fails.",
                       {
                         release: (
@@ -497,8 +520,11 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
                           </span>
                         ),
                       },
-                    )
-                  : t("No release is acceptable for this profile.")}{" "}
+                    )}{" "}
+                  </>
+                ) : (
+                  <>{t("No release is acceptable for this profile.")} </>
+                )}
                 <Link
                   className="text-primary underline"
                   to={`/releases/history?key=${encodeURIComponent(key)}&title=${encodeURIComponent(name)}`}
@@ -662,7 +688,7 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
                                   setPinError(null);
                                   setPinning(r);
                                 },
-                                disabled: busy || r.blocked,
+                                disabled: busy,
                               },
                           {
                             key: "health",

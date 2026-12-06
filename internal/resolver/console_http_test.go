@@ -180,10 +180,17 @@ func TestConsoleHTTPBlocklistHealthForgetHistory(t *testing.T) {
 	if got := f.takeInvalidated(); len(got) != 1 || got[0] != matrixTitle().Key {
 		t.Fatalf("block invalidated %v", got)
 	}
-	var e apiError
-	if code := f.do(t, "POST", "/pins", `{"key":"`+key+`","releaseId":"hd"}`, &e); code != 409 || e.Error.Code != "blocked" {
-		t.Fatalf("pin blocked status %d %+v", code, e)
+	var pin Pin
+	if code := f.do(t, "POST", "/pins", `{"key":"`+key+`","releaseId":"hd"}`, &pin); code != 200 || !pin.BlocklistRemoved {
+		t.Fatalf("pin should remove the owner block: status %d, pin %+v", code, pin)
 	}
+	if code := f.do(t, "POST", "/blocklist", `{"releaseId":"hd","key":"`+key+`","reason":"bad subs"}`, &entry); code != 200 {
+		t.Fatalf("blocking after pinning: status %d", code)
+	}
+	if _, ok := f.svc.PinFor(matrixTitle().Key); ok {
+		t.Fatal("later block should remove the pin")
+	}
+	f.takeInvalidated()
 
 	var health HealthResult
 	if code := f.do(t, "POST", "/health", `{"key":"`+key+`","releaseId":"sd720"}`, &health); code != 200 {

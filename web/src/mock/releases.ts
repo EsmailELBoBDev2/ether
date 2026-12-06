@@ -463,7 +463,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
     if (![...PROFILES, "none", "download"].includes(name))
       return fail(400, "invalid", `no such quality profile: "${name}"`);
     const pin = pins.get(key) ?? null;
-    const pinUsable = pin && !blocks.has(pin.release.id) ? pin.release.id : "";
+    const pinUsable = pin?.release.id ?? "";
     const candidates = releasesFor(p);
     if (pin && !candidates.some((r) => r.id === pin.release.id)) {
       candidates.push(pin.release);
@@ -471,7 +471,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
     const rows: ConsoleRelease[] = candidates.map((rel) => {
       const j = judge(rel, name === "download" ? "1080p" : name);
       const pinned = rel.id === pin?.release.id;
-      const rejected = pinned ? blocks.has(rel.id) : Boolean(j.reason);
+      const rejected = !pinned && Boolean(j.reason);
       const check = checks.get(rel.id);
       return {
         release: { ...rel, score: j.score },
@@ -479,7 +479,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
         formatScore: rel.info.atmos ? 25 : 0,
         customFormats: rel.info.atmos ? [{ id: "atmos", name: "Atmos", score: 25 }] : [],
         rejected,
-        reason: rejected ? (pinned ? "marked bad" : j.reason) : undefined,
+        reason: rejected ? j.reason : undefined,
         pinned,
         blocked: blocks.has(rel.id),
         blockReason: blocks.get(rel.id)?.reason,
@@ -508,7 +508,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
       duration: 1.2e9,
       winner: accepted[0]?.release.id,
       pin,
-      pinNote: pin && !pinUsable ? "skipped: pinned release is blocklisted" : undefined,
+
       releases: rows.sort((a, b) => (a.rank || 99) - (b.rank || 99) || b.score - a.score),
     });
   }
@@ -560,7 +560,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
       releases.set(packEpId, { rel: packRel, key: epKey, title: p.name });
 
       const pin = pins.get(epKey) ?? null;
-      const pinUsable = pin && !blocks.has(pin.release.id) ? pin.release.id : "";
+      const pinUsable = pin?.release.id ?? "";
       const allRels = [...releasesFor(p), packRel];
       if (pin && !allRels.some((r) => r.id === pin.release.id)) {
         allRels.push(pin.release);
@@ -569,7 +569,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
       for (const rel of allRels) {
         const j = judge(rel, name === "download" ? "1080p" : name);
         const pinned = rel.id === pin?.release.id;
-        const rejected = pinned ? blocks.has(rel.id) : Boolean(j.reason);
+        const rejected = !pinned && Boolean(j.reason);
         if (rejected && !pinned) continue;
         rows.push({
           release: { ...rel, score: j.score },
@@ -737,6 +737,9 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
       createdAt: prev?.createdAt ?? now,
       updatedAt: now,
     };
+    if (manual && pins.get(e.titleKey)?.release.id === releaseId) {
+      pins.delete(e.titleKey);
+    }
     blocks.set(releaseId, e);
     return e;
   }
@@ -961,8 +964,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
           targetTitle = p.name;
           rel = built;
         }
-        if (blocks.has(rel.id))
-          return fail(409, "blocked", "release is blocklisted; unblock it before pinning");
+
         const pin: Pin = {
           titleKey: targetKey,
           titleName: targetTitle,
@@ -972,8 +974,11 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
           pinnedAt: new Date().toISOString(),
           lastCheckedAt: "0001-01-01T00:00:00Z",
         };
+        const blocklistRemoved = blocks.get(rel.id)?.manual;
+        blocks.delete(rel.id);
+        checks.delete(rel.id);
         pins.set(pin.titleKey, pin);
-        return ok(pin);
+        return ok({ ...pin, blocklistRemoved });
       }
       case "POST /pins/batch": {
         const batch = (body ?? {}) as {
@@ -996,8 +1001,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
                 "unknown_release",
                 "release is not among recent search results; search again",
               );
-            if (blocks.has(known.rel.id))
-              return fail(409, "blocked", "release is blocklisted; unblock it before pinning");
+
             prepared.push({ key: item.key ?? known.key, title: known.title, rel: known.rel });
           } else {
             const k = item.key ?? "";
@@ -1010,8 +1014,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
                 "invalid",
                 "infoHash must be a 40-character hex or 32-character base32 info hash",
               );
-            if (blocks.has(built.id))
-              return fail(409, "blocked", "release is blocklisted; unblock it before pinning");
+
             prepared.push({ key: k, title: p.name, rel: built });
           }
         }
@@ -1026,8 +1029,11 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
             pinnedAt: now,
             lastCheckedAt: "0001-01-01T00:00:00Z",
           };
+          const blocklistRemoved = blocks.get(item.rel.id)?.manual;
+          blocks.delete(item.rel.id);
+          checks.delete(item.rel.id);
           pins.set(pin.titleKey, pin);
-          return pin;
+          return { ...pin, blocklistRemoved };
         });
         return ok({ pins: saved });
       }

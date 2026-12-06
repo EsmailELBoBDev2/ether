@@ -286,7 +286,7 @@ func (c *Catalog) searchGateConds(ctx context.Context, alias string) (string, []
 	if len(parts) == 0 {
 		return "", nil
 	}
-	return strings.Join(parts, " AND "), args
+	return c.orPlaybackPin(alias, "("+strings.Join(parts, " AND ")+")"), args
 }
 
 // ScheduledGateCandidates returns recent and near-horizon movies and episodes

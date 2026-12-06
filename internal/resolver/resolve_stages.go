@@ -91,6 +91,10 @@ func (s *Service) resolvePreferred(ctx context.Context, req core.ResolveRequest,
 	out.attempted = true
 	var inconclusive *unverifiedPool
 	strictPin := pin != nil && !pin.Fallback
+	if pin != nil {
+		ctx = core.WithOwnerPinnedRelease(ctx, pinID)
+		ctx, _ = core.WithAudioSearch(ctx, nil)
+	}
 	if strictPin {
 		// The owner has already selected this source. Keep an NZB whose
 		// sampling merely timed out, without relaxing confirmed failures or

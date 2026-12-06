@@ -106,6 +106,7 @@ export interface Pin {
   // Preferred, with fallback: normal ranking takes over when it cannot play.
   fallback?: boolean;
   pinnedAt: string;
+  blocklistRemoved?: boolean;
   lastStatus?: PinStatus;
   lastReason?: string;
   lastCheckedAt?: string;

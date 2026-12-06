@@ -60,9 +60,6 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	if req.Client.Download {
 		hasOwnerPin = false
 	}
-	if hasOwnerPin && ownerPin.Fallback && !s.preferenceEligible(req.Title.Key, ownerPin.Release) {
-		hasOwnerPin = false // inside its failure memory: Auto is the normal pick
-	}
 	if !ok || len(results) == 0 {
 		playedRel, hasPlayed := s.playedReleaseForSlots(req)
 		if titleVC == nil && !hasPlayed && !hasOwnerPin {
@@ -71,7 +68,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 		if titleVC != nil {
 			results = withRelease(results, titleVC.Release)
 		}
-		if hasOwnerPin && !s.isBadRelease(ownerPin.Release) {
+		if hasOwnerPin {
 			results = withRelease(results, ownerPin.Release)
 		}
 		if hasPlayed {
@@ -81,7 +78,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	// An owner pin that applies to this client is kept in the candidate pool,
 	// while an active viewer remembered choice takes precedence in Auto.
 	pinID := ""
-	if hasOwnerPin && !s.isBadRelease(ownerPin.Release) {
+	if hasOwnerPin {
 		pinID = ownerPin.Release.ID
 		results = withRelease(results, ownerPin.Release)
 	}
@@ -159,7 +156,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	if autoRemembered || velaHDRSourcePreference(req.Client, profile) || !core.IsAutoVersionSelector(req.PlayedSelector) {
 		played = ""
 	}
-	if hasOwnerPin && ownerPin.Fallback && len(vs) > 0 && vs[0].Release.ID == ownerPin.Release.ID {
+	if hasOwnerPin && len(vs) > 0 && vs[0].Release.ID == ownerPin.Release.ID {
 		played = "" // an eligible preference won Auto; a past play does not relabel it
 	}
 	lead := strict[0]

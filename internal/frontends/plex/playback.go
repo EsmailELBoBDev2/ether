@@ -1142,7 +1142,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (*fro
 		return nil, nil, frontend.Decision{}, errors.New("playback not configured")
 	}
 	t, err := s.metadataTitle(ctx, pr, p.key)
-	if err != nil || (t != nil && t.IsFutureRelease(s.now())) {
+	if err != nil || (t != nil && s.futurePlaybackTitle(t)) {
 		if title, _, e := s.lookupPlaceholder(ctx, pr, p.key, p.collection); e == nil {
 			return title, nil, frontend.Decision{}, frontend.ErrUnreleased
 		}
@@ -1604,7 +1604,7 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) 
 		return ctx, nil, nil
 	}
 	t, err := s.metadataTitle(ctx, pr, p.key)
-	if err != nil || t == nil || t.IsFutureRelease(s.now()) || !s.pluginAwarePlayable(ctx, pr.User, t) {
+	if err != nil || t == nil || s.futurePlaybackTitle(t) || !s.pluginAwarePlayable(ctx, pr.User, t) {
 		return ctx, nil, nil
 	}
 	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok && !policy.CanPlay(pr.User, p.caps.Remote, s.now()) {

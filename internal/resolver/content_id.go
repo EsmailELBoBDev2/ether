@@ -576,7 +576,7 @@ func (s *Service) recentlyFailedRelease(rel core.Release, extraKeys ...string) b
 // the short in-memory health skip map and durable cross-indexer failed-grab
 // memory. Callers pass a non-speculative Resolve context.
 func (s *Service) recordFailedValidation(ctx context.Context, rel core.Release, v validation) {
-	if s == nil || ctx.Value(speculativeHealthKey{}) != nil {
+	if s == nil || ctx.Value(speculativeHealthKey{}) != nil || core.IsOwnerPinnedRelease(ctx, rel.ID) {
 		return
 	}
 	if v.rel.ID != "" {

@@ -213,13 +213,13 @@ func TestPinHonouredAndGated(t *testing.T) {
 	if res, err = svc.Resolve(ctx, core.ResolveRequest{Title: matrixTitle(), Client: dl}); err != nil || res.Release.ID == "uhd" {
 		t.Fatalf("download res=%+v err=%v", res, err)
 	}
-	// Blocked releases cannot be pinned.
+	// A pin clears an old automatic block.
 	if err := svc.MarkBad(ctx, "hd", "broken"); err != nil {
 		t.Fatal(err)
 	}
 	hd, _ := svc.LookupRelease("hd")
-	if _, err := svc.Pin(ctx, matrixTitle().Key, "", hd, ""); !errors.Is(err, ErrPinBlocked) {
-		t.Fatalf("pin blocked err=%v", err)
+	if _, err := svc.Pin(ctx, matrixTitle().Key, "", hd, ""); err != nil || svc.isBad(hd.ID) {
+		t.Fatalf("pin should clear the automatic block: %v", err)
 	}
 	if _, err := svc.Pin(ctx, core.ShowKey(1), "", hd, ""); !errors.Is(err, ErrNotPinnable) {
 		t.Fatalf("pin show err=%v", err)
@@ -239,7 +239,8 @@ func TestPinUnhealthyFailsAndKeepsPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := svc.Resolve(ctx, core.ResolveRequest{Title: matrixTitle(), Client: webCaps()})
-	if !errors.Is(err, core.ErrNotAvailable) || res != nil {
+	var pinErr *core.PinnedReleaseError
+	if !errors.As(err, &pinErr) || res != nil {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
 	if tr := svc.Traces()[0]; tr.PinStatus != "unhealthy: health: unhealthy" {
@@ -277,11 +278,11 @@ func TestPinExcludedOnFailoverAndSurvivesSearchLoss(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := svc.Resolve(ctx, core.ResolveRequest{Title: matrixTitle(), Client: webCaps(), Exclude: []string{"sd720"}})
-	if !errors.Is(err, core.ErrNotAvailable) || res != nil {
+	if err != nil || res == nil || res.Release.ID != "sd720" {
 		t.Fatalf("failover res=%+v err=%v", res, err)
 	}
 	tr := svc.Traces()[0]
-	if !tr.Failover || tr.PinStatus != "rejected: excluded (already tried)" {
+	if !tr.Failover || tr.PinStatus != "used" {
 		t.Fatalf("failover trace %+v", tr)
 	}
 	// The release drops out of the indexers: the stored pin still plays.
@@ -575,11 +576,11 @@ func TestCheckReleaseOnDemand(t *testing.T) {
 		t.Fatalf("checks=%d err=%v", checks.Load(), err)
 	}
 	bad, err := svc.CheckRelease(ctx, "sd720", matrixTitle().Key)
-	if err != nil || bad.Healthy || !bad.Blocked {
+	if err != nil || bad.Healthy || bad.Blocked {
 		t.Fatalf("sd720 %+v err=%v", bad, err)
 	}
 	list, _, _ := svc.Blocklist(ctx, BlockFilter{})
-	if len(list) != 1 || list[0].ReleaseID != "sd720" || list[0].Source != BlockAuto || list[0].TitleKey != matrixTitle().Key {
+	if len(list) != 0 {
 		t.Fatalf("blocklist %+v", list)
 	}
 	if p, _ := svc.PinFor(matrixTitle().Key); p.LastStatus != PinUnhealthy {
@@ -589,7 +590,7 @@ func TestCheckReleaseOnDemand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := findRelease(t, search, "sd720"); !r.Blocked || r.Health == nil || r.Health.Healthy || r.Reason != "marked bad" {
+	if r := findRelease(t, search, "sd720"); r.Blocked || !r.Pinned || r.Health == nil || r.Health.Healthy {
 		t.Fatalf("listed sd720 %+v", r)
 	}
 	if search.Pin == nil || search.Pin.Release.ID != "sd720" {
@@ -597,30 +598,40 @@ func TestCheckReleaseOnDemand(t *testing.T) {
 	}
 }
 
-func TestBlockingAPinnedReleaseSurfacesOnThePin(t *testing.T) {
+func TestPinAndBlockUseTheLastOwnerAction(t *testing.T) {
 	ctx := context.Background()
+	db := openTestDB(t)
 	idx := &fakeIndexer{releases: movieReleases()}
-	svc := New(idx, fakeHealth{}, nil, testCfg(), Options{})
-	if _, err := svc.SearchReleases(ctx, matrixTitle(), SearchOptions{}); err != nil {
+	svc := New(idx, fakeHealth{}, db, testCfg(), Options{})
+	defer svc.Close()
+	key := matrixTitle().Key
+	rel := movieReleases()[0]
+	if err := svc.RejectRelease(ctx, key, rel); err != nil {
 		t.Fatal(err)
 	}
-	r720, _ := svc.LookupRelease("sd720")
-	if _, err := svc.Pin(ctx, matrixTitle().Key, "", r720, ""); err != nil {
+	if _, err := svc.Block(ctx, BlockRequest{ReleaseID: rel.ID, TitleKey: key}, "wrong audio"); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.MarkBad(ctx, "sd720", "playback failed"); err != nil {
-		t.Fatal(err)
+	svc.noteFailedHealth(rel.ID)
+	pin, err := svc.Pin(ctx, key, "", rel, "")
+	if err != nil || !pin.BlocklistRemoved {
+		t.Fatalf("pin = %+v, err = %v", pin, err)
 	}
-	p, _ := svc.PinFor(matrixTitle().Key)
-	if p.LastStatus != PinUnhealthy || p.LastReason != "blocklisted: playback failed" {
-		t.Fatalf("pin %+v", p)
+	if svc.rejectedFor(key, rel) || svc.isBadRelease(rel) || svc.recentlyFailedRelease(rel) {
+		t.Fatal("pin left stale rejection state")
+	}
+	if err := svc.MarkBad(ctx, rel.ID, "automatic playback failure"); err != nil {
+		t.Fatal(err)
 	}
 	res, err := svc.Resolve(ctx, core.ResolveRequest{Title: matrixTitle(), Client: webCaps()})
-	if !errors.Is(err, core.ErrNotAvailable) || res != nil {
+	if err != nil || res == nil || res.Release.ID != rel.ID {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	if tr := svc.Traces()[0]; tr.PinStatus != "rejected: marked bad" || tr.TitleName != "The Signal (1999)" {
-		t.Fatalf("trace %q %q", tr.PinStatus, tr.TitleName)
+	if _, err := svc.Block(ctx, BlockRequest{ReleaseID: rel.ID, TitleKey: key}, "wrong audio"); err != nil {
+		t.Fatal(err)
+	}
+	if svc.HasPlaybackPin(key) {
+		t.Fatal("later manual block left the pin in effect")
 	}
 }
 

@@ -305,6 +305,19 @@ func (e *DebridThrottleError) Unwrap() error { return ErrDebridThrottled }
 
 type debridPlaybackDeadlineKey struct{}
 
+type ownerPinnedReleaseKey struct{}
+
+// WithOwnerPinnedRelease carries authority for this source's playback
+// selection. Viewer access and delivery admission remain separate.
+func WithOwnerPinnedRelease(ctx context.Context, releaseID string) context.Context {
+	return context.WithValue(ctx, ownerPinnedReleaseKey{}, releaseID)
+}
+
+func IsOwnerPinnedRelease(ctx context.Context, releaseID string) bool {
+	id, _ := ctx.Value(ownerPinnedReleaseKey{}).(string)
+	return id != "" && releaseID == id
+}
+
 // WithDebridPlaybackDeadline sets the point beyond which a Play cannot wait for API admission.
 func WithDebridPlaybackDeadline(ctx context.Context, deadline time.Time) context.Context {
 	if current, ok := ctx.Value(debridPlaybackDeadlineKey{}).(time.Time); ok && current.Before(deadline) {

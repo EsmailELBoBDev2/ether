@@ -816,7 +816,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		} else {
 			title, err = m.deps.Catalog.Get(ctx, key)
 		}
-		if err != nil || title == nil || title.IsFutureRelease(m.now()) || title.Type == core.TypeShow || title.Type == core.TypeSeason {
+		if err != nil || title == nil || (title.IsFutureRelease(m.now()) && !m.HasPlaybackPin(key)) || title.Type == core.TypeShow || title.Type == core.TypeSeason {
 			return
 		}
 		if reason == core.PrewarmDetail && !opts.DuringPlayback {
@@ -937,7 +937,8 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if len(res.NZB) > 0 {
 				res.Release.SourceHash = fmt.Sprintf("%x", sha256.Sum256(res.NZB))
 			}
-			if !cachedMetadata && !detailOnly {
+			pinned := m.ownerChoiceCovers(session, res.Release.ID)
+			if !pinned && !cachedMetadata && !detailOnly {
 				if m.titleReleaseRejected(ctx, key, res.Release) || audioExcluded(audioRejected, res.Release) {
 					tried = append(tried, res.Release.ID)
 					if len(res.Alternates) > 0 {
@@ -957,7 +958,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				}
 			}
 			needsAudioProbe := false
-			if !cachedMetadata && !detailOnly && !m.ownerChoiceCovers(session, res.Release.ID) {
+			if !cachedMetadata && !detailOnly && !pinned {
 				if langs, unverified := candidateNeedsAudioVerification(profile, title, res.Release); unverified {
 					if unknownAudioProbes >= maxUnknownAudioProbes {
 						lastRel, lastErr = res.Release, fmt.Errorf("audio is not in the profile's language (%s)", langs[0])
@@ -972,12 +973,20 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					needsAudioProbe = true
 				}
 			}
-			src, finish, err := m.openSource(ctx, session.sources, res)
+			openCtx := ctx
+			if pinned {
+				openCtx = core.WithOwnerPinnedRelease(ctx, res.Release.ID)
+			}
+			src, finish, err := m.openSource(openCtx, session.sources, res)
 			if err != nil {
 				if ctx.Err() != nil {
 					return
 				}
 				lastRel, lastErr = res.Release, err
+				if pinned && res.PreferenceUsed == "" {
+					lastErr = pinnedOpenError(res.Release, err)
+					break
+				}
 				if fromResume && reason == core.PrewarmNextEpisode && permanentSourceFailure(err) {
 					_ = m.ReplaceWarmSource(ctx, &u, key, caps, res.Release, opts.StartOffset, title.Runtime, err)
 					return
@@ -1003,6 +1012,10 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					return
 				}
 				lastRel, lastErr = res.Release, err
+				if pinned && res.PreferenceUsed == "" {
+					lastErr = pinnedOpenError(res.Release, err)
+					break
+				}
 				if fromResume && reason == core.PrewarmNextEpisode && permanentSourceFailure(err) {
 					_ = m.ReplaceWarmSource(ctx, &u, key, caps, res.Release, opts.StartOffset, title.Runtime, err)
 					return
@@ -1019,7 +1032,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			}
 			res = generation.res
 			m.RecordReleaseProbe(ctx, res.Release, res.NZB, generation.infoSnapshot())
-			burned := !cachedMetadata && !detailOnly && m.knownHardSubbed(ctx, generation)
+			burned := !pinned && !cachedMetadata && !detailOnly && m.knownHardSubbed(ctx, generation)
 			if burned && m.hardSubtitleBlocked(ctx, res.Release) {
 				m.dropGeneration(generation)
 				tried = append(tried, res.Release.ID)
@@ -1030,7 +1043,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				continue
 			}
 			info := generation.infoSnapshot()
-			if reqReason := probedRequiredAudioRejection(profile, title, res.Release, info, fromResume); reqReason != "" {
+			if reqReason := probedRequiredAudioRejection(profile, title, res.Release, info, fromResume); !pinned && reqReason != "" {
 				m.noteSelectionProbe(key, res, info)
 				m.log.Debug("prewarm skipped: required audio absent", "key", key, "release", res.Release.Name, "reason", reqReason)
 				if (e.nextEpisode || playProbe) && !info.Estimated {
@@ -1053,7 +1066,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				res = nil
 				continue
 			}
-			if !cachedMetadata && !detailOnly && !fromResume {
+			if !pinned && !cachedMetadata && !detailOnly && !fromResume {
 				audioOK := m.probedAudioAcceptable(session, profile, info)
 				if burned || !audioOK {
 					skipReason := "probed release lacks viewer audio language"
@@ -1085,7 +1098,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					continue
 				}
 			}
-			if caps.BroadcastBitrateKbps > 0 {
+			if !pinned && caps.BroadcastBitrateKbps > 0 {
 				file := res.Release
 				file.Size, file.Info.FullSeason = generation.src.Size(), false
 				if video := generation.infoSnapshot().Video(); video != nil && video.Height > file.Info.Height {
@@ -1194,6 +1207,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				}
 				m.mu.Unlock()
 				m.rememberOpenFailure(session, res.Release, err)
+				if m.ownerChoiceCovers(session, res.Release.ID) {
+					return
+				}
 				if reason == core.PrewarmNextEpisode {
 					_ = m.ReplaceWarmSource(ctx, &u, key, caps, res.Release, resumeOffset, title.Runtime, err)
 				} else {

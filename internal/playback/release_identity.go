@@ -333,6 +333,30 @@ func (m *Manager) ownerPinAllowsRequest(req core.ResolveRequest, releaseID strin
 	return true
 }
 
+// HasPlaybackPin reports the owner's release selection for title visibility.
+func (m *Manager) HasPlaybackPin(key core.RatingKey) bool {
+	pins, ok := m.deps.Resolver.(interface{ HasPlaybackPin(core.RatingKey) bool })
+	return ok && pins.HasPlaybackPin(key)
+}
+
+func pinnedOpenError(rel core.Release, err error) error {
+	reason := OwnerError(err)
+	if errors.Is(err, core.ErrNotAvailable) && reason == core.ErrNotAvailable.Error() {
+		reason = "the media file could not be opened"
+	}
+	return &core.PinnedReleaseError{Release: OwnerError(errors.New(rel.Name)), Reason: reason}
+}
+
+func (m *Manager) notePinnedFailure(ctx context.Context, s *session, rel core.Release, err error) bool {
+	pins, ok := m.deps.Resolver.(interface {
+		NotePinnedOpenFailure(context.Context, core.ResolveRequest, string, string)
+	})
+	if ok && ctx.Err() == nil && !core.IsBackgroundAnalysis(ctx) && core.IndexerPurpose(ctx) != core.IndexerPurposeDetail {
+		pins.NotePinnedOpenFailure(ctx, core.ResolveRequest{Title: s.title, Client: s.caps}, rel.ID, OwnerError(err))
+	}
+	return ok
+}
+
 // preferredRelease is the owner's preferred release (a pin with fallback)
 // that applies to this session, and whether it may be tried now. Unlike a
 // strict pin it never forbids another release; it only orders the first try.
@@ -455,12 +479,10 @@ func (m *Manager) preferenceAllows(s *session, releaseID string, tried []string)
 	return !m.preferenceGate(s, tried).blocks(releaseID)
 }
 
-// ownerChoiceCovers reports whether releaseID plays under an owner pin's
-// exemptions: any release while a strict pin applies (nothing else can open),
-// or the preferred release itself when it is the one being used.
+// ownerChoiceCovers reports whether this release plays under an owner pin.
 func (m *Manager) ownerChoiceCovers(s *session, releaseID string) bool {
 	if !m.ownerPinAllows(s, "") {
-		return true
+		return m.ownerPinAllows(s, releaseID)
 	}
 	id, _ := m.preferredRelease(s)
 	return id != "" && id == releaseID

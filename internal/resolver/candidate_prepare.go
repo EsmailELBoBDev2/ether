@@ -295,15 +295,16 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 }
 
 func (s *Service) validateOne(ctx context.Context, rel core.Release) validation {
+	pinned := core.IsOwnerPinnedRelease(ctx, rel.ID)
 	if !reserveSpeculativeCheck(ctx) {
 		return validation{err: errHealthBudget, budgetExhausted: true}
 	}
-	if key := vault.KeyOf(rel); key != "" && s.vault != nil {
+	if key := vault.KeyOf(rel); !pinned && key != "" && s.vault != nil {
 		if err := s.verifyVault(ctx, key); err != nil {
 			return validation{err: err}
 		}
 	}
-	if protocolOf(rel) == core.ProtocolUsenet && s.usenetVerdicts != nil {
+	if !pinned && protocolOf(rel) == core.ProtocolUsenet && s.usenetVerdicts != nil {
 		if urlKey := s.usenetVerdictURLKey(rel); urlKey != "" {
 			if verdict, ok := s.usenetVerdicts.Lookup(s.now(), urlKey, "", ""); ok && !verdict.Available {
 				return validation{rel: rel, err: core.ErrArticleMissing}
@@ -337,11 +338,11 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) validation 
 		rel, extraKeys = s.learnReleaseContent(ctx, key, rel, v.nzb)
 		v.rel = rel
 		v.extraContentKeys = extraKeys
-		if title != nil && s.rejectedFor(key, rel) {
+		if !pinned && title != nil && s.rejectedFor(key, rel) {
 			v.err = core.ErrReleaseRejected
 			return v
 		}
-		if s.isBadRelease(rel, extraKeys...) {
+		if !pinned && s.isBadRelease(rel, extraKeys...) {
 			v.err = core.ErrReleaseRejected
 			return v
 		}
@@ -355,7 +356,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) validation 
 		}
 		s.con.mu.Unlock()
 		verifyKeys := s.allVerificationKeys(rel, extraKeys...)
-		if !s.recentlyVerifiedKeys(ctx, verifyKeys) && s.recentlyFailedRelease(rel, extraKeys...) {
+		if !pinned && !s.recentlyVerifiedKeys(ctx, verifyKeys) && s.recentlyFailedRelease(rel, extraKeys...) {
 			v.err = core.ErrArticleMissing
 			return v
 		}
@@ -364,7 +365,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) validation 
 			v.healthChecked = true
 			at = time.Now()
 			reusedVerdict := false
-			if protocolOf(rel) == core.ProtocolUsenet && s.usenetVerdicts != nil {
+			if !pinned && protocolOf(rel) == core.ProtocolUsenet && s.usenetVerdicts != nil {
 				urlKey, nzbHash, contentID := s.usenetVerdictKeys(rel, v.nzb)
 				if verdict, ok := s.usenetVerdicts.Lookup(s.now(), urlKey, nzbHash, contentID); ok {
 					if !verdict.Available {
@@ -398,7 +399,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) validation 
 					s.releaseHealth.Observe(healthCtx, rel, append(healthKeys, searchHealthKeys...), v.nzb, evidence, v.err, v.healthy, false, true)
 				}
 				cancelHealth()
-				if !v.healthCached && ctx.Value(speculativeHealthKey{}) == nil {
+				if !v.healthCached && !pinned && ctx.Value(speculativeHealthKey{}) == nil {
 					if v.healthy && v.err == nil {
 						s.recordUsenetVerdict(rel, v.nzb, true, "")
 					} else if (!v.healthy && v.err == nil) || permanentFailure(v.err) {

@@ -785,13 +785,13 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		if tier != browseMirrored && cfg.ShowUpcomingMovies && f.RuleVisibility == "" && (f.Type == "" || f.Type == core.TypeMovie) {
 			upcoming := "t.type='movie' AND t.release_known=1 AND t.released_ts>? AND ((?<=0 AND ?<=0) OR (?>0 AND t.popularity>=?) OR (?>0 AND t.vote_count>=?))"
 			if tier == browseUpcomingOutsideMirror {
-				conds = append(conds, "t.browsable=0", upcoming)
+				conds = append(conds, "NOT "+c.orPlaybackPin("t", "t.browsable=1"), upcoming)
 			} else {
-				conds = append(conds, "(t.browsable=1 OR ("+upcoming+"))")
+				conds = append(conds, c.orPlaybackPin("t", "(t.browsable=1 OR ("+upcoming+"))"))
 			}
 			args = append(args, nowTS, cfg.MinPopularity, cfg.MinVotes, cfg.MinPopularity, cfg.MinPopularity, cfg.MinVotes, cfg.MinVotes)
 		} else {
-			conds = append(conds, "t.browsable=1")
+			conds = append(conds, c.orPlaybackPin("t", "t.browsable=1"))
 		}
 		conds = append(conds, "t.adult=0")
 		// queryTitles keeps released titles, plus explicitly enabled upcoming
@@ -799,10 +799,10 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		// The Postgres driver binds Go bools as 0/1 for the BIGINT flag
 		// columns; a bare `AND ?` would make Postgres infer boolean and reject
 		// the int. Compare the flag numerically with an int argument instead.
-		conds = append(conds, "t.release_known=1 AND (t.released_ts<=? OR (t.type='movie' AND ?<>0))")
+		conds = append(conds, c.orPlaybackPin("t", "(t.release_known=1 AND (t.released_ts<=? OR (t.type='movie' AND ?<>0)))"))
 		args = append(args, nowTS, flagInt(cfg.ShowUpcomingMovies))
 		if gc, ga := browseGateConds(f, nowTS); len(gc) > 0 {
-			conds = append(conds, gc...)
+			conds = append(conds, c.orPlaybackPin("t", "("+strings.Join(gc, " AND ")+")"))
 			args = append(args, ga...)
 		}
 	}
@@ -814,14 +814,14 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 			{"movie", f.HiddenMovieSeq}, {"show", f.HiddenShowSeq},
 		} {
 			if hidden.seq != 0 {
-				conds = append(conds, "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind=? AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.key)")
+				conds = append(conds, c.orPlaybackPin("t", "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind=? AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.key)"))
 				args = append(args, hidden.kind, hidden.seq, hidden.seq)
 			}
 		}
 		// Facets query children directly rather than through storedEpisodesWhere.
 		// They inherit their show's decision and episodes apply their own too.
 		if (f.Type == core.TypeEpisode || f.Type == core.TypeSeason) && f.HiddenShowSeq != 0 {
-			conds = append(conds, "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind='show' AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.show_key)")
+			conds = append(conds, c.orPlaybackPin("t", "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind='show' AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.show_key)"))
 			args = append(args, f.HiddenShowSeq, f.HiddenShowSeq)
 		}
 		if f.Type == core.TypeEpisode && f.HiddenEpisodeSeq != 0 {
@@ -833,7 +833,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 					args = append(args, key)
 				}
 			}
-			conds = append(conds, clause)
+			conds = append(conds, c.orPlaybackPin("t", clause))
 		}
 	}
 	if f.KnownAddedDate {
@@ -900,7 +900,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 			gateSQL = "(t.type='movie' AND t.release_known=1 AND t.released_ts>? OR (" + gateSQL + "))"
 			args = append(args, nowTS)
 		}
-		conds = append(conds, gateSQL)
+		conds = append(conds, c.orPlaybackPin("t", gateSQL))
 		args = append(args, homeReleaseCutoff(c.now()), homeReleaseDeadline(c.now(), cfg.HomeReleaseOffsetDays))
 	}
 	if arrSource == "" && f.DigitalDiscovery && f.HiddenMovieSeq == 0 {
@@ -914,7 +914,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		if len(f.AvailabilityKeepKeys) > 0 {
 			digital += " OR t.key IN (" + placeholders(len(f.AvailabilityKeepKeys)) + ")"
 		}
-		conds = append(conds, "(t.type<>'movie' OR t.manual_type<>'' OR (t.key>=? AND t.key<?) OR (t.release_known=1 AND t.released_ts>? AND ?<>0) OR ("+digital+"))")
+		conds = append(conds, c.orPlaybackPin("t", "(t.type<>'movie' OR t.manual_type<>'' OR (t.key>=? AND t.key<?) OR (t.release_known=1 AND t.released_ts>? AND ?<>0) OR ("+digital+"))"))
 		args = append(args, int64(core.LocalKey(0)), int64(core.LocalKey(0))+1000000000000000, nowTS, flagInt(c.config().ShowUpcomingMovies))
 		if f.DigitalDateEvidence {
 			args = append(args, homeReleaseDeadline(c.now(), f.HomeReleaseOffsetDays))

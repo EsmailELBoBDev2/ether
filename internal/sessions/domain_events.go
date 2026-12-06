@@ -91,9 +91,12 @@ func (b *Broker) reportPlaybackFailure(ctx context.Context, stage string, req fr
 	caps.DeviceName = cmp.Or(caps.DeviceName, req.Device.DeviceName)
 	caps.Product = cmp.Or(caps.Product, req.Device.Product, req.Device.Client)
 	caps.Platform = cmp.Or(caps.Platform, req.Device.Platform)
-	if title == nil && req.Item != 0 && b.deps.StoredTitle != nil {
-		title, _ = b.deps.StoredTitle(ctx, req.Item)
-		if title != nil && errors.Is(err, core.ErrNotFound) {
+	if (title == nil || title.Key == 0) && req.Item != 0 && b.deps.StoredTitle != nil {
+		stored, _ := b.deps.StoredTitle(ctx, req.Item)
+		if stored != nil {
+			title = stored
+		}
+		if stored != nil && errors.Is(err, core.ErrNotFound) {
 			err = core.ErrPlaybackContentPolicy
 			if frontend.PlaybackRatingBlocked(ctx, req.Viewer, title, b.deps.StoredTitle) {
 				err = core.ErrContentRating

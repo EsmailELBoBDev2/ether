@@ -1271,11 +1271,12 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 		return frontend.Session{}, core.ErrUnauthorized
 	}
 	var failureTitle *core.Title
+	var failureReason error
 	if p.source != nil {
 		failureTitle = &core.Title{Title: p.source.TitleName}
 	}
 	defer func() {
-		b.reportPlaybackFailure(ctx, "open", p.request, failureTitle, openErr)
+		b.reportPlaybackFailure(ctx, "open", p.request, failureTitle, cmp.Or(failureReason, openErr))
 	}()
 	gateKey := ownerGateKey(v.ID, p.request.Caps.ClientID)
 	if p.live && p.request.Multiview != nil && p.request.Multiview.GroupID != "" {
@@ -1362,7 +1363,11 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 			return frontend.Session{}, lerr
 		}
 	}
-	if title == nil || title.Key != p.request.Item || (!title.Released.IsZero() && title.Released.After(b.deps.Now())) {
+	if title == nil || title.Key != p.request.Item {
+		return frontend.Session{}, core.ErrNotFound
+	}
+	if !title.Released.IsZero() && title.Released.After(b.deps.Now()) {
+		failureReason = core.ErrUnreleased
 		return frontend.Session{}, core.ErrNotFound
 	}
 	if remote, ok := b.deps.Playback.(interface {

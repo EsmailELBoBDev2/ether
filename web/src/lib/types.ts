@@ -691,6 +691,10 @@ export interface EtherConfig {
     enabled: boolean;
     baseUrl?: string;
   };
+  telemetry?: {
+    enabled: boolean;
+    endpoint?: string;
+  };
   markers?: {
     theIntroDb: boolean;
     apiKey: string;

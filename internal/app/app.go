@@ -436,26 +436,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	// Unwrap any outer redaction handler on base so we scrub once before teeing.
 	a.log = newLogStack(base, a.logs, a.playLogs)
 	a.baseLog = base
-	if telemetry.Enabled() {
-		// Outermost, so records logged under a span carry trace_id and span_id.
-		a.log = slog.New(telemetry.WrapHandler(a.log.Handler()))
-	}
 	slog.SetDefault(a.log)
-	// Telemetry is off unless ETHER_OTEL=1. Closers run in reverse order of
-	// registration (see Close), so the one appended here is the first
-	// registered and runs LAST, after the components that may still emit
-	// spans have closed. It is appended before anything else in a.closers.
-	if shutdown, err := telemetry.Init(ctx, a.log, opts.Version); err != nil {
-		a.log.Warn("telemetry disabled: init failed", "error", err)
-	} else {
-		a.closers = append(a.closers, func() {
-			sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := shutdown(sctx); err != nil {
-				a.log.Warn("telemetry shutdown", "error", err)
-			}
-		})
-	}
 	// The log buffer always enables Debug, so the default logger can't tell
 	// the store whether anyone wants debug output; the configured sink can.
 	debuggate.Set(func(ctx context.Context) bool { return base.Handler().Enabled(ctx, slog.LevelDebug) })
@@ -538,6 +519,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		}
 	}
 	config.SetDebridKindAllowedFunc(a.cfg.OperatorPolicy().AllowsDebridKind)
+	a.startTelemetry(ctx)
 	// Subscribe independently of playback/source wiring: specialist roles also
 	// serve the console. Keep a startup --log-level override until an edit.
 	if a.opts.LogLevel != nil {
@@ -1354,4 +1336,31 @@ func hasPlaybackSource(cfg config.Config) bool {
 		}
 	}
 	return false
+}
+
+// startTelemetry turns on OpenTelemetry export when the Telemetry settings
+// (or ETHER_OTEL, which locks them) enable it. It reads the settings once:
+// a change in the console takes effect after a restart. Closers run in
+// reverse order of registration (see Close), and this one is registered
+// before every component that may emit spans, so it runs after they close.
+func (a *App) startTelemetry(ctx context.Context) {
+	cfg := a.cfg.Read().Telemetry
+	shutdown, err := telemetry.Init(ctx, a.log, a.opts.Version, telemetry.Settings{Enabled: cfg.Enabled, Endpoint: cfg.Endpoint})
+	if err != nil {
+		a.log.Warn("telemetry disabled: init failed", "error", err)
+		return
+	}
+	if !telemetry.Enabled() {
+		return
+	}
+	// Outermost, so records logged under a span carry trace_id and span_id.
+	a.log = slog.New(telemetry.WrapHandler(a.log.Handler()))
+	slog.SetDefault(a.log)
+	a.closers = append(a.closers, func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdown(sctx); err != nil {
+			a.log.Warn("telemetry shutdown", "error", err)
+		}
+	})
 }

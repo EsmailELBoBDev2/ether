@@ -16,7 +16,7 @@ import (
 )
 
 // This file holds the body-fetch span and metrics. Every entry point is gated
-// on telemetry.Enabled, so with ETHER_OTEL unset a body fetch pays one check.
+// on telemetry.Enabled, so with telemetry off a body fetch pays one check.
 
 // bodySpan is one provider attempt of a body fetch. It is nil when telemetry
 // is off, and its methods accept a nil receiver.

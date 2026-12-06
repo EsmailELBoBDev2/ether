@@ -50,6 +50,7 @@ var sectionScopes = map[string]Scope{
 	"updates":        Shared, // incl. maxDrain: every node drains the same way
 	"markers":        Shared,
 	"remuxdb":        Shared,
+	"telemetry":      Shared, // one collector for the cluster
 	"personalize":    Shared,
 	"clients":        Shared,
 	"setupComplete":  Shared,

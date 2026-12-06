@@ -35,8 +35,8 @@ type metricExporter struct {
 
 // newMetricExporter reads OTEL_EXPORTER_OTLP_METRICS_ENDPOINT (plus /v1/metrics
 // when derived from the shared endpoint) and OTEL_EXPORTER_OTLP_METRICS_HEADERS.
-func newMetricExporter() *metricExporter {
-	return &metricExporter{otlpClient: newOTLPClient("metrics",
+func newMetricExporter(base string) *metricExporter {
+	return &metricExporter{otlpClient: newOTLPClient("metrics", base,
 		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_HEADERS", metricsPath)}
 }
 

@@ -530,6 +530,7 @@ function defaultConfig(remoteBudgetDemo = false): EtherConfig {
     },
     markers: { theIntroDb: true, apiKey: "" },
     remuxdb: { enabled: false, baseUrl: "" },
+    telemetry: { enabled: false, endpoint: "" },
     setupComplete: true,
   };
 }

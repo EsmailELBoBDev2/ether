@@ -1,9 +1,11 @@
 // Package telemetry wires OpenTelemetry traces and metrics into Ether.
 //
-// It is off by default. Set ETHER_OTEL=1 to enable it; the OTLP/HTTP endpoint
-// and headers come from the standard OTEL_EXPORTER_OTLP_* variables, and the
-// trace sampling ratio from OTEL_TRACES_SAMPLER_ARG (default 1.0). When it is
-// off, Init installs nothing and every span is a no-op.
+// It is off by default. The console's Telemetry settings (or ETHER_OTEL and
+// OTEL_EXPORTER_OTLP_ENDPOINT, which lock them) turn it on and pick the
+// OTLP/HTTP endpoint. Headers, timeouts and per-signal endpoints come from the
+// standard OTEL_EXPORTER_OTLP_* variables, and the trace sampling ratio from
+// OTEL_TRACES_SAMPLER_ARG (default 1.0). When it is off, Init installs nothing
+// and every span is a no-op.
 package telemetry
 
 import (
@@ -14,7 +16,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"go.opentelemetry.io/otel"
@@ -28,7 +29,6 @@ import (
 
 const (
 	instrumentationName = "ether"
-	envEnable           = "ETHER_OTEL"
 	envSamplerArg       = "OTEL_TRACES_SAMPLER_ARG"
 	maxQueueSize        = 2048
 )
@@ -48,31 +48,36 @@ const (
 
 func noop(context.Context) error { return nil }
 
-var (
-	enabledOnce sync.Once
-	enabledOn   atomic.Bool
-)
+// Settings are the telemetry choices from the config. Init reads them once at
+// startup; a change takes effect when Ether restarts.
+type Settings struct {
+	// Enabled turns on span and metric export.
+	Enabled bool
+	// Endpoint is the OTLP/HTTP base URL; /v1/traces and /v1/metrics are
+	// appended. Empty means OTEL_EXPORTER_OTLP_ENDPOINT, else
+	// http://localhost:4318.
+	Endpoint string
+}
 
-// Enabled reports whether ETHER_OTEL=1 was set when the process started. It
-// reads the variable once, so callers on hot paths pay one check. Guard any
-// attribute or metric work with it so nothing is computed when telemetry is off.
+var enabledOn atomic.Bool
+
+// Enabled reports whether Init turned telemetry on. It is one atomic load, so
+// hot paths can call it freely. Guard any attribute or metric work with it so
+// nothing is computed when telemetry is off.
 func Enabled() bool {
-	enabledOnce.Do(func() { enabledOn.Store(os.Getenv(envEnable) == "1") })
 	return enabledOn.Load()
 }
 
-// SetEnabledForTest overrides Enabled until the returned func runs. Tests in
-// other packages need it because the environment is read only once.
+// SetEnabledForTest overrides Enabled until the returned func runs.
 func SetEnabledForTest(on bool) (restore func()) {
-	enabledOnce.Do(func() { enabledOn.Store(os.Getenv(envEnable) == "1") })
 	prev := enabledOn.Swap(on)
 	return func() { enabledOn.Store(prev) }
 }
 
-// Init turns telemetry on when ETHER_OTEL=1 and returns the shutdown func to
-// call at exit. With telemetry off it returns a no-op shutdown and no error.
-func Init(ctx context.Context, log *slog.Logger, version string) (func(context.Context) error, error) {
-	if os.Getenv(envEnable) != "1" {
+// Init turns telemetry on when s.Enabled and returns the shutdown func to call
+// at exit. With telemetry off it returns a no-op shutdown and no error.
+func Init(ctx context.Context, log *slog.Logger, version string, s Settings) (func(context.Context) error, error) {
+	if !s.Enabled {
 		return noop, nil
 	}
 	ratio, err := samplerRatio(os.Getenv(envSamplerArg))
@@ -89,16 +94,18 @@ func Init(ctx context.Context, log *slog.Logger, version string) (func(context.C
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(ratio))),
-		sdktrace.WithBatcher(newSpanExporter(), sdktrace.WithMaxQueueSize(maxQueueSize)),
+		sdktrace.WithBatcher(newSpanExporter(s.Endpoint), sdktrace.WithMaxQueueSize(maxQueueSize)),
 	)
-	reader := sdkmetric.NewPeriodicReader(newMetricExporter(), sdkmetric.WithInterval(metricInterval()))
+	reader := sdkmetric.NewPeriodicReader(newMetricExporter(s.Endpoint), sdkmetric.WithInterval(metricInterval()))
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithResource(res), sdkmetric.WithReader(reader))
 	otel.SetTracerProvider(tp)
 	otel.SetMeterProvider(mp)
+	enabledOn.Store(true)
 	if log != nil {
 		log.Info("telemetry enabled", "sampler_ratio", ratio)
 	}
 	return func(ctx context.Context) error {
+		enabledOn.Store(false)
 		return errors.Join(tp.Shutdown(ctx), mp.Shutdown(ctx))
 	}, nil
 }

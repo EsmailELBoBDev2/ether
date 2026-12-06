@@ -33,6 +33,7 @@ var configSections = map[string]string{
 	"subtitles": "subtitles", "openSubtitles": "openSubtitles", "subdl": "subdl", "subsource": "subsource", "llm": "llm", "updates": "updates", "spike": "spike",
 	"debrid": "debrid", "indexerSites": "indexerSites", "outbound": "outbound", "clients": "clients",
 	"clientIdentity": "clientIdentity", "livetv": "liveTV", "mdblist": "mdblist", "remuxdb": "remuxdb",
+	"telemetry": "telemetry",
 }
 
 func (h *Handler) handleGetConfig(w http.ResponseWriter, r *http.Request) {

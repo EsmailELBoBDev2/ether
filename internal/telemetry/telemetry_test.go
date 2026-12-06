@@ -34,10 +34,12 @@ func useRecorder(t *testing.T) *tracetest.SpanRecorder {
 }
 
 func TestInitDisabledIsNoop(t *testing.T) {
-	t.Setenv(envEnable, "")
-	shutdown, err := Init(context.Background(), nil, "test")
+	shutdown, err := Init(context.Background(), nil, "test", Settings{})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
+	}
+	if Enabled() {
+		t.Fatal("Enabled after Init with telemetry off")
 	}
 	if err := shutdown(context.Background()); err != nil {
 		t.Fatalf("shutdown: %v", err)
@@ -45,10 +47,49 @@ func TestInitDisabledIsNoop(t *testing.T) {
 }
 
 func TestInitBadSamplerArgErrors(t *testing.T) {
-	t.Setenv(envEnable, "1")
 	t.Setenv(envSamplerArg, "not-a-number")
-	if _, err := Init(context.Background(), nil, "test"); err == nil {
+	if _, err := Init(context.Background(), nil, "test", Settings{Enabled: true}); err == nil {
 		t.Fatal("Init with a bad OTEL_TRACES_SAMPLER_ARG returned no error")
+	}
+	if Enabled() {
+		t.Fatal("Enabled after a failed Init")
+	}
+}
+
+func TestInitEnabledUsesConfiguredEndpointUntilShutdown(t *testing.T) {
+	clearOTLPEnv(t)
+	t.Setenv(envSamplerArg, "")
+	prevTP, prevMP := otel.GetTracerProvider(), otel.GetMeterProvider()
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevTP)
+		otel.SetMeterProvider(prevMP)
+	})
+	got := make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.URL.Path
+	}))
+	defer srv.Close()
+	shutdown, err := Init(context.Background(), nil, "test", Settings{Enabled: true, Endpoint: srv.URL + "/"})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if !Enabled() {
+		t.Fatal("Enabled() = false after Init with telemetry on")
+	}
+	_, span := Start(context.Background(), Interactive, "configured")
+	span.End()
+	if err := shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if Enabled() {
+		t.Fatal("Enabled() = true after shutdown")
+	}
+	paths := map[string]bool{}
+	for len(got) > 0 {
+		paths[<-got] = true
+	}
+	if !paths[tracesPath] {
+		t.Fatalf("no trace export to the configured endpoint; saw %v", paths)
 	}
 }
 
@@ -202,7 +243,7 @@ func TestSpanExporterPostsProtobuf(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
 	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "")
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "")
-	exp := newSpanExporter()
+	exp := newSpanExporter("")
 	if err := exp.ExportSpans(context.Background(), sr.Ended()); err != nil {
 		t.Fatalf("ExportSpans: %v", err)
 	}

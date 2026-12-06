@@ -52,13 +52,15 @@ type otlpClient struct {
 }
 
 // newOTLPClient reads one signal's settings. The signal-specific endpointVar
-// and headersVar win over the shared OTEL_EXPORTER_OTLP_ENDPOINT and
-// OTEL_EXPORTER_OTLP_HEADERS; a shared endpoint gets path appended. TIMEOUT
-// is shared and in milliseconds.
-func newOTLPClient(signal, endpointVar, headersVar, path string) *otlpClient {
+// and headersVar win over the shared base (the configured endpoint, else
+// OTEL_EXPORTER_OTLP_ENDPOINT) and OTEL_EXPORTER_OTLP_HEADERS; a shared base
+// gets path appended. TIMEOUT is shared and in milliseconds.
+func newOTLPClient(signal, base, endpointVar, headersVar, path string) *otlpClient {
 	endpoint := os.Getenv(endpointVar)
 	if endpoint == "" {
-		base := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+		if base == "" {
+			base = os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+		}
 		if base == "" {
 			base = defaultOTLPEndpoint
 		}
@@ -88,8 +90,8 @@ type spanExporter struct {
 
 // newSpanExporter reads OTEL_EXPORTER_OTLP_TRACES_ENDPOINT (plus /v1/traces
 // when derived from the shared endpoint) and OTEL_EXPORTER_OTLP_TRACES_HEADERS.
-func newSpanExporter() *spanExporter {
-	return &spanExporter{newOTLPClient("traces",
+func newSpanExporter(base string) *spanExporter {
+	return &spanExporter{newOTLPClient("traces", base,
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_HEADERS", tracesPath)}
 }
 

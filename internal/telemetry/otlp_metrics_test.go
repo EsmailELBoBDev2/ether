@@ -81,7 +81,7 @@ func TestMetricExporterPostsCounterAndHistogram(t *testing.T) {
 
 	res := resource.NewSchemaless(attribute.String("service.name", "ether"))
 	// A PeriodicReader with a one-hour interval exports only when ForceFlush runs.
-	exp := newMetricExporter()
+	exp := newMetricExporter("")
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithResource(res),
 		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exp, sdkmetric.WithInterval(time.Hour))))
 	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
@@ -235,8 +235,17 @@ func TestMetricEndpointResolution(t *testing.T) {
 			for k, v := range c.env {
 				t.Setenv(k, v)
 			}
-			if got := newMetricExporter().endpoint; got != c.want {
+			if got := newMetricExporter("").endpoint; got != c.want {
 				t.Fatalf("endpoint = %q, want %q", got, c.want)
+			}
+			// A configured base wins over the shared variable but not over
+			// the metrics-specific one.
+			want := "http://configured:4318/v1/metrics"
+			if c.env["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] != "" {
+				want = c.want
+			}
+			if got := newMetricExporter("http://configured:4318").endpoint; got != want {
+				t.Fatalf("configured endpoint = %q, want %q", got, want)
 			}
 		})
 	}
@@ -247,7 +256,7 @@ func TestMetricHeadersAndTimeoutResolution(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "X-Shared=1,X-Auth=shared")
 	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "X-Auth=metrics%20token")
 	t.Setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "2500")
-	exp := newMetricExporter()
+	exp := newMetricExporter("")
 	if len(exp.headers) != 1 || exp.headers["X-Auth"] != "metrics token" {
 		t.Fatalf("headers = %v, want only the metrics header (it replaces the shared set)", exp.headers)
 	}
@@ -276,7 +285,7 @@ func TestMetricInterval(t *testing.T) {
 
 func TestMetricExporterAfterShutdown(t *testing.T) {
 	clearOTLPEnv(t)
-	exp := newMetricExporter()
+	exp := newMetricExporter("")
 	if err := exp.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}

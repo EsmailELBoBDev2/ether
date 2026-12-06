@@ -786,7 +786,7 @@ function PageEditor({
   setParams: ReturnType<typeof useSearchParams>[1];
 }) {
   const { locale } = useLocale();
-  const workspaceTitle = t("Home screens");
+  const workspaceTitle = t("Home Screens");
   const navigate = useNavigate();
   const addParam = params.get("add");
   const asParam = params.get("as");

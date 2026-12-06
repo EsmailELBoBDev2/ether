@@ -483,7 +483,7 @@ function TheirHome({ viewer }: { viewer: Viewer }) {
           to={`/recommendations?page=home&editing=${viewer.id}`}
           className="text-sm font-medium text-primary hover:underline"
         >
-          {t("Shape it in Home screens →")}
+          {t("Shape it in Home Screens →")}
         </Link>
       </div>
       {home.error ? (

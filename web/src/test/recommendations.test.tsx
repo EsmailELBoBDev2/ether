@@ -78,7 +78,7 @@ describe("Recommendations designer", () => {
     expect(body.device).toBe("tv");
     // No row list outside the page.
     expect(screen.queryByRole("tab", { name: "Overrides" })).toBeNull();
-    expect(screen.getByRole("heading", { name: "Home screens" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Home Screens" })).toBeInTheDocument();
   });
 
   it("previews Everyone without selecting a viewer or showing their watch history", async () => {

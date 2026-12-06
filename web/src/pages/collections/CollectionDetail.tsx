@@ -367,7 +367,7 @@ export function CollectionDetail({
             detail={
               template
                 ? t("Add it to a page once it's saved")
-                : t("Rows are placed in Home screens")
+                : t("Rows are placed in Home Screens")
             }
           />
           <Readout

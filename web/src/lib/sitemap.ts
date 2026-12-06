@@ -92,7 +92,7 @@ const PAGES = localized<PageDef[]>(() => [
   },
   {
     href: "/recommendations",
-    title: t("Home screens"),
+    title: t("Home Screens"),
     sections: [],
     keywords: searchTerms(
       msg("home rows pages designer layout personalized curated library recommended plex"),

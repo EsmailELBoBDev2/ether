@@ -583,7 +583,7 @@ export default function CollectionsGallery({
                   to="/recommendations"
                   className="flex items-center justify-between gap-2 text-xs font-medium text-fg-muted hover:text-primary"
                 >
-                  <span>{t("Place rows on Home screens")}</span>
+                  <span>{t("Place rows on Home Screens")}</span>
                   <ArrowRight size={13} />
                 </Link>
               </div>

@@ -5399,7 +5399,6 @@
   "m_0e70fb2b432760": "{count} épisodes sortent d'un coup",
   "m_0e724d159fd564": "Langue non préférée",
   "m_0e72d5204f1c89": "Ce plugin a envoyé une page qu’Ether ne peut pas afficher.",
-  "m_0e72e1efa04a9b": "Lorsque cette option est activée, Ether essaie d’abord les fichiers de vos bibliothèques connectées et dossiers partagés, même si leur résolution est inférieure au minimum du profil. Les limites de l’appareil, les règles de blocage et les exigences audio s’appliquent toujours.",
   "m_0e73d4e919016f": "Utiliser {name}",
   "m_0e745e289c4268": "{added} ajoutés · {skipped} ignorés",
   "m_0e7530723a46f9": "mardi",
@@ -6036,6 +6035,7 @@
     "other": "{count} basculements"
   },
   "m_1007ef37fb2888": "Restauration",
+  "m_1009485dd7d75e": "Lorsque cette option est activée, Ether essaie d’abord les fichiers de vos bibliothèques connectées et dossiers partagés, même si leur résolution est inférieure au minimum du profil. Les limites de l’appareil, les règles « Ne jamais lire » et les exigences audio s’appliquent toujours.",
   "m_10095f9ae66019": "Le redémarrage met en service votre nouveau stockage du cache.",
   "m_1009be1ae479c6": "Attendre {duration}",
   "m_1009e6a09a254b": "Mettre à jour depuis un fichier…",

@@ -5283,7 +5283,6 @@
   "m_0e70fb2b432760": "{count} afsnit udkommer på én gang",
   "m_0e724d159fd564": "Ikke et foretrukket sprog",
   "m_0e72d5204f1c89": "Dette plugin sendte en side, som Ether ikke kan vise.",
-  "m_0e72e1efa04a9b": "Når funktionen er slået til, prøver Ether først filer fra dine tilsluttede biblioteker og delte mapper, også under profilens minimumsopløsning. Enhedens grænser, blokeringsregler og lydkrav gælder stadig.",
   "m_0e73d4e919016f": "Brug {name}",
   "m_0e745e289c4268": "{added} tilføjet · {skipped} sprunget over",
   "m_0e7530723a46f9": "tirsdag",
@@ -5900,6 +5899,7 @@
     "other": "{count} failovers"
   },
   "m_1007ef37fb2888": "Gendanner",
+  "m_1009485dd7d75e": "Når funktionen er slået til, prøver Ether først filer fra dine tilsluttede biblioteker og delte mapper, også under profilens minimumsopløsning. Enhedens grænser, reglerne for »Afspil aldrig« og lydkrav gælder stadig.",
   "m_10095f9ae66019": "En genstart tager dit nye cachelager i brug.",
   "m_1009be1ae479c6": "Vent {duration}",
   "m_1009e6a09a254b": "Opdater fra fil…",

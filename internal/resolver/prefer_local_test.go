@@ -55,6 +55,55 @@ func TestPreferLocalFilesRanksGrantedFileFirst(t *testing.T) {
 	}
 }
 
+func TestPreferLocalFilesRespectsPolicyAndConfirmedAudio(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		policyFallback bool
+	}{
+		{name: "untagged policy fallback", policyFallback: true},
+		{name: "confirmed wrong audio"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testCfg()
+			cfg.Resolver.PreferLocalFiles = true
+			s := New(&fakeIndexer{}, fakeHealth{}, nil, cfg, Options{})
+			t.Cleanup(func() { _ = s.Close() })
+			local := signalRelease("local", "FALLBACK", "french")
+			local.Protocol = "direct"
+			local.GUID = "plugin:tv.ether.examples.local-folders:file:/media/movie.mkv"
+			local.Info.Height = 480
+			remote := signalRelease("remote", "PRIMARY", "french")
+			req := core.ResolveRequest{Title: matrixTitle(), Client: webCaps()}
+			profile := s.ProfileFor(webCaps(), nil)
+			profile.MinHeight = 720
+			profile.Language = "fr"
+			if tc.policyFallback {
+				local.Info.Languages = nil
+				profile.AudioLanguageMode = core.AudioLanguageModeRequired
+				profile.ReleaseRules = groupPolicy()
+			} else {
+				profile.AudioLanguageMode = core.AudioLanguageModePreferred
+				s.SetProbedMedia(func(r core.Release) (core.MediaInfo, bool) {
+					return core.MediaInfo{Streams: []core.StreamInfo{{Type: "audio", Language: "ja"}}}, r.ID == local.ID
+				})
+			}
+			cands, _, err := s.rankCandidates(t.Context(), req, searchRequestFor(req.Title), profile, []core.Release{local, remote}, nil, "")
+			if err != nil || len(cands) != 2 {
+				t.Fatalf("want both candidates, got %d and %v", len(cands), err)
+			}
+			if cands[0].rel.ID != remote.ID || cands[1].localFirst || cands[1].fallback {
+				t.Fatalf("want remote first with local still eligible below minimum resolution, got %+v", cands)
+			}
+			if tc.policyFallback && (!cands[1].audioUnverified || cands[1].policy.Fallback == 0) {
+				t.Fatal("local candidate did not exercise unverified audio and a policy fallback")
+			}
+			if !tc.policyFallback && (cands[1].langOK || cands[1].audioUnverified) {
+				t.Fatal("local candidate did not exercise confirmed wrong audio")
+			}
+		})
+	}
+}
+
 func TestGrantedLocalFile(t *testing.T) {
 	for guid, want := range map[string]bool{
 		"plugin:tv.ether.examples.local-folders:file:/media/a.mkv": true,

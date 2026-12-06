@@ -3038,13 +3038,14 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		probedLangs := releasepolicy.ProbedAudioLanguages(probe.Streams)
 		langRel := withProbedAudioLanguages(rel, probedLangs)
 		policyResult := policy.Evaluate(langRel, policyContext)
-		var unverifiedLangs []string
-		audioUnverified := false
-		unverifiedLangs, audioUnverified = classifyAudioVerification(policy, policyContext, &policyResult, profile, t, langRel)
 		hardSubbed := subtitles[rel.ID] || releaseparse.HardSubbed(rel.Name)
 		if rcfg.HardSubtitles != "allow" && hardSubbed {
 			policyResult.Fallback += 100
 		}
+		// Audio verification adds a ranking penalty of its own. Keep it
+		// separate from the owner's policy fallback when granting local priority.
+		policyFallback := policyResult.Fallback
+		unverifiedLangs, audioUnverified := classifyAudioVerification(policy, policyContext, &policyResult, profile, t, langRel)
 		if len(profile.ReleaseRules) > 0 {
 			ct.Preferences = &policyResult
 		}
@@ -3134,6 +3135,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			continue
 		}
 		langOK := audioAcceptable(langRel.Info, rel.SourceLanguage, accepted, t)
+		localFirst := preferLocal && policyFallback == 0 && (langOK || audioUnverified)
 		var langMatch viewerLanguageMatch
 		if langOK {
 			langMatch = matchViewerLanguageFor(langRel.Info, rel.SourceLanguage, wanted, profile, t)
@@ -3280,7 +3282,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			if !addonOrdered && yearGuessed {
 				note("series year differs but names no other show: ranked after correctly-labelled releases")
 			}
-			if preferLocal {
+			if localFirst {
 				note("local file preferred")
 			} else if prefLang != "" && !addonOrdered {
 				switch {
@@ -3306,7 +3308,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				note(identityAmbiguousReason("shared series title (ranked after corroborated releases)", sreq, identity.animeIdentifiesTarget(t, sreq), true))
 			}
 			if audioUnverified {
-				if preferLocal {
+				if localFirst {
 					note(fmt.Sprintf("audio language unverified: %s audio will be checked before playback", formatRequiredLanguages(unverifiedLangs)))
 				} else {
 					note(audioUnverifiedCompatNote(unverifiedLangs))
@@ -3321,7 +3323,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if addonOrdered {
 			cf = 0
 		}
-		cands = append(cands, candidate{media: probe, rangeFit: ct.rangeFit, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: preferLocal, identityWeak: identity.ambiguous(rel, t, sreq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, subtitlePriority: subtitlePriority, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		cands = append(cands, candidate{media: probe, rangeFit: ct.rangeFit, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, identityWeak: identity.ambiguous(rel, t, sreq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, subtitlePriority: subtitlePriority, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	if env.seaDex != nil && len(cands) > 0 {
 		s.addSeaDexScores(env.seaDex, cands, trace)

@@ -5290,7 +5290,6 @@
   "m_0e70fb2b432760": "{count} episodes drop at once",
   "m_0e724d159fd564": "Not a preferred language",
   "m_0e72d5204f1c89": "This plugin sent a page Ether cannot show.",
-  "m_0e72e1efa04a9b": "When on, Ether tries files from your connected libraries and shared folders first, even below the profile’s minimum resolution. Device limits, rules that block a release and required audio still apply.",
   "m_0e73d4e919016f": "Use {name}",
   "m_0e745e289c4268": "{added} added · {skipped} skipped",
   "m_0e7530723a46f9": "Tuesday",
@@ -5907,6 +5906,7 @@
     "other": "{count} failovers"
   },
   "m_1007ef37fb2888": "Restoring",
+  "m_1009485dd7d75e": "When on, Ether tries files from your connected libraries and shared folders first, even below the profile’s minimum resolution. Device limits, Never play rules and required audio still apply.",
   "m_10095f9ae66019": "Restarting puts your new cache storage to work.",
   "m_1009be1ae479c6": "Wait {duration}",
   "m_1009e6a09a254b": "Update from file…",

@@ -5283,7 +5283,6 @@
   "m_0e70fb2b432760": "{count} avsnitt släpps på en gång",
   "m_0e724d159fd564": "Inte ett önskat språk",
   "m_0e72d5204f1c89": "Detta plugin skickade en sida som Ether inte kan visa.",
-  "m_0e72e1efa04a9b": "När funktionen är på provar Ether först filer från dina anslutna bibliotek och delade mappar, även under profilens lägsta upplösning. Enhetens gränser, blockeringsregler och ljudkrav gäller fortfarande.",
   "m_0e73d4e919016f": "Använd {name}",
   "m_0e745e289c4268": "{added} tillagda · {skipped} överhoppade",
   "m_0e7530723a46f9": "tisdag",
@@ -5900,6 +5899,7 @@
     "other": "{count} redundansbyten"
   },
   "m_1007ef37fb2888": "Återställer",
+  "m_1009485dd7d75e": "När funktionen är på provar Ether först filer från dina anslutna bibliotek och delade mappar, även under profilens lägsta upplösning. Enhetens gränser, reglerna för ”Spela aldrig” och ljudkrav gäller fortfarande.",
   "m_10095f9ae66019": "En omstart tar din nya cachelagring i bruk.",
   "m_1009be1ae479c6": "Vänta {duration}",
   "m_1009e6a09a254b": "Uppdatera från fil…",

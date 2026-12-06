@@ -5283,7 +5283,6 @@
   "m_0e70fb2b432760": "{count} episoder slippes samtidig",
   "m_0e724d159fd564": "Ikke et foretrukket språk",
   "m_0e72d5204f1c89": "Denne utvidelsen sendte en side Ether ikke kan vise.",
-  "m_0e72e1efa04a9b": "Når funksjonen er på, prøver Ether først filer fra tilkoblede biblioteker og delte mapper, også under profilens minste oppløsning. Enhetens grenser, blokkeringsregler og lydkrav gjelder fortsatt.",
   "m_0e73d4e919016f": "Bruk {name}",
   "m_0e745e289c4268": "{added} lagt til · {skipped} hoppet over",
   "m_0e7530723a46f9": "tirsdag",
@@ -5900,6 +5899,7 @@
     "other": "{count} failovers"
   },
   "m_1007ef37fb2888": "Gjenoppretter",
+  "m_1009485dd7d75e": "Når funksjonen er på, prøver Ether først filer fra tilkoblede biblioteker og delte mapper, også under profilens minste oppløsning. Enhetens grenser, reglene for «Spill aldri» og lydkrav gjelder fortsatt.",
   "m_10095f9ae66019": "En omstart tar den nye hurtigbufferlagringen din i bruk.",
   "m_1009be1ae479c6": "Vent {duration}",
   "m_1009e6a09a254b": "Oppdater fra fil…",

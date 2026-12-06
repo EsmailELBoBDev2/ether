@@ -5399,7 +5399,6 @@
   "m_0e70fb2b432760": "{count} episodi escono insieme",
   "m_0e724d159fd564": "Lingua non preferita",
   "m_0e72d5204f1c89": "Questo plugin ha inviato una pagina che Ether non può mostrare.",
-  "m_0e72e1efa04a9b": "Se l’opzione è attiva, Ether prova prima i file delle librerie collegate e delle cartelle condivise, anche sotto la risoluzione minima del profilo. Restano validi i limiti del dispositivo, le regole di blocco e i requisiti audio.",
   "m_0e73d4e919016f": "Usa {name}",
   "m_0e745e289c4268": "{added} aggiunti · {skipped} ignorati",
   "m_0e7530723a46f9": "martedì",
@@ -6036,6 +6035,7 @@
     "other": "{count} failover"
   },
   "m_1007ef37fb2888": "Ripristino",
+  "m_1009485dd7d75e": "Se l’opzione è attiva, Ether prova prima i file delle librerie collegate e delle cartelle condivise, anche sotto la risoluzione minima del profilo. Restano validi i limiti del dispositivo, le regole «Non riprodurre mai» e i requisiti audio.",
   "m_10095f9ae66019": "Il riavvio mette in funzione la tua nuova archiviazione della cache.",
   "m_1009be1ae479c6": "Attendi {duration}",
   "m_1009e6a09a254b": "Aggiorna da file…",

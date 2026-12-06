@@ -713,7 +713,7 @@ type Resolver struct {
 	OptimisticStart bool   `json:"optimisticStart"` // return top NZB before background health check
 	// PreferLocalFiles tries files from owner-granted folders and Arr
 	// before fetched releases, even below the profile quality floor.
-	// Hard filters, required audio and device limits still apply.
+	// Never-play rules, required audio and device limits still apply.
 	PreferLocalFiles bool `json:"preferLocalFiles,omitempty"`
 	// CustomFormats are the custom format definitions profiles score
 	// (QualityProfile.CustomFormatScores).

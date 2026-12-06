@@ -172,7 +172,7 @@ export function LocalFilesFirstSection() {
         label={t("Play local files first")}
         value={draft}
         help={t(
-          "When on, Ether tries files from your connected libraries and shared folders first, even below the profile’s minimum resolution. Device limits, rules that block a release and required audio still apply.",
+          "When on, Ether tries files from your connected libraries and shared folders first, even below the profile’s minimum resolution. Device limits, Never play rules and required audio still apply.",
         )}
         onChange={setDraft}
       />

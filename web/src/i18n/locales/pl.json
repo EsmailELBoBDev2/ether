@@ -5517,7 +5517,6 @@
   "m_0e70fb2b432760": "Odcinki wychodzące naraz: {count}",
   "m_0e724d159fd564": "Niepreferowany język",
   "m_0e72d5204f1c89": "Ta wtyczka przesłała stronę, której Ether nie może wyświetlić.",
-  "m_0e72e1efa04a9b": "Po włączeniu Ether najpierw próbuje odtworzyć pliki z połączonych bibliotek i udostępnionych folderów, nawet poniżej minimalnej rozdzielczości profilu. Nadal obowiązują ograniczenia urządzenia, reguły blokowania i wymagania dotyczące dźwięku.",
   "m_0e73d4e919016f": "Użyj: {name}",
   "m_0e745e289c4268": "Dodano: {added} · pominięto: {skipped}",
   "m_0e7530723a46f9": "wtorek",
@@ -6174,6 +6173,7 @@
     "other": "{count} przełączenia awaryjnego"
   },
   "m_1007ef37fb2888": "Przywracanie",
+  "m_1009485dd7d75e": "Po włączeniu Ether najpierw próbuje odtworzyć pliki z połączonych bibliotek i udostępnionych folderów, nawet poniżej minimalnej rozdzielczości profilu. Nadal obowiązują ograniczenia urządzenia, reguły „Nigdy nie odtwarzaj” i wymagania dotyczące dźwięku.",
   "m_10095f9ae66019": "Ponowne uruchomienie włączy nową pamięć podręczną.",
   "m_1009be1ae479c6": "Czekaj {duration}",
   "m_1009e6a09a254b": "Zaktualizuj z pliku…",

@@ -5399,7 +5399,6 @@
   "m_0e70fb2b432760": "{count} episodios salen a la vez",
   "m_0e724d159fd564": "Idioma no preferido",
   "m_0e72d5204f1c89": "Este plugin ha enviado una página que Ether no puede mostrar.",
-  "m_0e72e1efa04a9b": "Al activarlo, Ether prueba primero los archivos de tus bibliotecas conectadas y carpetas compartidas, aunque estén por debajo de la resolución mínima del perfil. Se siguen aplicando los límites del dispositivo, las reglas de bloqueo y los requisitos de audio.",
   "m_0e73d4e919016f": "Usar {name}",
   "m_0e745e289c4268": "{added} añadidos · {skipped} omitidos",
   "m_0e7530723a46f9": "martes",
@@ -6036,6 +6035,7 @@
     "other": "{count} conmutaciones por error"
   },
   "m_1007ef37fb2888": "Restaurando",
+  "m_1009485dd7d75e": "Al activarlo, Ether prueba primero los archivos de tus bibliotecas conectadas y carpetas compartidas, aunque estén por debajo de la resolución mínima del perfil. Se siguen aplicando los límites del dispositivo, las reglas de «Nunca reproducir» y los requisitos de audio.",
   "m_10095f9ae66019": "Al reiniciar, se empieza a usar tu nuevo almacenamiento de caché.",
   "m_1009be1ae479c6": "Esperar {duration}",
   "m_1009e6a09a254b": "Actualizar desde archivo…",

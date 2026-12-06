@@ -5517,7 +5517,6 @@
   "m_0e70fb2b432760": "Najednou vychází dílů: {count}",
   "m_0e724d159fd564": "Nepreferovaný jazyk",
   "m_0e72d5204f1c89": "Tento plugin odeslal stránku, kterou Ether nemůže zobrazit.",
-  "m_0e72e1efa04a9b": "Po zapnutí Ether nejdřív zkusí soubory z připojených knihoven a sdílených složek, i když mají nižší rozlišení, než profil vyžaduje. Omezení zařízení, pravidla blokování a požadavky na zvuk stále platí.",
   "m_0e73d4e919016f": "Použít {name}",
   "m_0e745e289c4268": "Přidáno: {added} · přeskočeno: {skipped}",
   "m_0e7530723a46f9": "úterý",
@@ -6174,6 +6173,7 @@
     "other": "{count} přepnutí na záložní zdroj"
   },
   "m_1007ef37fb2888": "Obnovování",
+  "m_1009485dd7d75e": "Po zapnutí Ether nejdřív zkusí soubory z připojených knihoven a sdílených složek, i když mají nižší rozlišení, než profil vyžaduje. Omezení zařízení, pravidla „Nikdy nepřehrávat“ a požadavky na zvuk stále platí.",
   "m_10095f9ae66019": "Po restartu se začne používat nové úložiště mezipaměti.",
   "m_1009be1ae479c6": "Čekat {duration}",
   "m_1009e6a09a254b": "Aktualizovat ze souboru…",

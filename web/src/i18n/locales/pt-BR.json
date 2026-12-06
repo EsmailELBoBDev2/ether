@@ -5399,7 +5399,6 @@
   "m_0e70fb2b432760": "{count} episódios saem de uma vez",
   "m_0e724d159fd564": "Idioma não preferido",
   "m_0e72d5204f1c89": "Este plugin enviou uma página que o Ether não pode exibir.",
-  "m_0e72e1efa04a9b": "Quando ativada, a opção faz o Ether tentar primeiro os arquivos das bibliotecas conectadas e das pastas compartilhadas, mesmo abaixo da resolução mínima do perfil. Os limites do dispositivo, as regras de bloqueio e os requisitos de áudio continuam valendo.",
   "m_0e73d4e919016f": "Usar {name}",
   "m_0e745e289c4268": "{added} adicionados · {skipped} ignorados",
   "m_0e7530723a46f9": "terça-feira",
@@ -6036,6 +6035,7 @@
     "other": "{count} failovers"
   },
   "m_1007ef37fb2888": "Restaurando",
+  "m_1009485dd7d75e": "Quando ativada, a opção faz o Ether tentar primeiro os arquivos das bibliotecas conectadas e das pastas compartilhadas, mesmo abaixo da resolução mínima do perfil. Os limites do dispositivo, as regras de «Nunca reproduzir» e os requisitos de áudio continuam valendo.",
   "m_10095f9ae66019": "Reiniciar coloca seu novo armazenamento de cache para funcionar.",
   "m_1009be1ae479c6": "Aguardar {duration}",
   "m_1009e6a09a254b": "Atualizar de arquivo…",

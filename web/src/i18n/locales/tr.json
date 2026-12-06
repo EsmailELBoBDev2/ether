@@ -5274,7 +5274,6 @@
   "m_0e70fb2b432760": "{count} bölüm aynı anda çıkıyor",
   "m_0e724d159fd564": "Tercih edilen dil değil",
   "m_0e72d5204f1c89": "Bu eklenti Ether’in gösteremediği bir sayfa gönderdi.",
-  "m_0e72e1efa04a9b": "Açıkken Ether, profilin en düşük çözünürlüğünün altında olsalar bile önce bağlı kitaplıklarındaki ve paylaşılan klasörlerindeki dosyaları dener. Cihaz sınırları, engelleme kuralları ve ses gereksinimleri geçerliliğini korur.",
   "m_0e73d4e919016f": "{name} kullan",
   "m_0e745e289c4268": "{added} eklendi · {skipped} atlandı",
   "m_0e7530723a46f9": "salı",
@@ -5891,6 +5890,7 @@
     "other": "{count} yük devretme"
   },
   "m_1007ef37fb2888": "Geri yükleniyor",
+  "m_1009485dd7d75e": "Açıkken Ether, profilin en düşük çözünürlüğünün altında olsalar bile önce bağlı kitaplıklarındaki ve paylaşılan klasörlerindeki dosyaları dener. Cihaz sınırları, “Asla oynatma” kuralları ve ses gereksinimleri geçerliliğini korur.",
   "m_10095f9ae66019": "Yeniden başlatınca yeni önbellek depolamanız kullanılmaya başlar.",
   "m_1009be1ae479c6": "{duration} bekle",
   "m_1009e6a09a254b": "Dosyadan güncelle…",

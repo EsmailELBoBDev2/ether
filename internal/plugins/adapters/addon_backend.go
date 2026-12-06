@@ -233,9 +233,7 @@ func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reser
 			slog.Default().Warn("add-on stream lookup failed", "addon", b.plugin, "kind", look.Type, "id", look.ID, "err", he)
 			continue
 		}
-		var answer struct {
-			Streams []stremio.Stream `json:"streams"`
-		}
+		var answer streamAnswer
 		if err := json.Unmarshal(resp.Body, &answer); err != nil {
 			jerr := errors.New("the add-on answered with invalid stream JSON")
 			incomplete = true
@@ -247,6 +245,9 @@ func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reser
 			continue
 		}
 		succeeded++
+		if answer.incomplete() {
+			incomplete = true
+		}
 		rels, noHash, ambiguous := b.convert(ctx, rec, req, look, answer.Streams)
 		totalNoHash += noHash
 		totalAmbiguous += ambiguous
@@ -337,13 +338,13 @@ func (b *addonBackend) seasonSearch(ctx context.Context, mgr *plugins.Manager, r
 			return nil, err
 		}
 		defer done()
-		var streams []stremio.Stream
+		var answer streamAnswer
 		err = newznab.GuardSeasonRequest(ctx, func(ctx context.Context) (int, error) {
 			var err error
-			streams, err = b.seasonStreams(ctx, mgr, rec, seasonReq, look, reserve)
-			return len(streams), err
+			answer, err = b.seasonStreams(ctx, mgr, rec, seasonReq, look, reserve)
+			return len(answer.Streams), err
 		})
-		return streams, err
+		return answer, err
 	})
 	if err != nil {
 		if asked || ctx.Err() != nil {
@@ -352,7 +353,8 @@ func (b *addonBackend) seasonSearch(ctx context.Context, mgr *plugins.Manager, r
 		core.NoteSearchIncomplete(ctx)
 		return nil, newznab.SharedFailure(err)
 	}
-	streams, _ := answer.([]stremio.Stream)
+	got, _ := answer.(streamAnswer)
+	streams := got.Streams
 	var out []core.Release
 	seen := map[string]bool{}
 	keep := func(rel core.Release) {
@@ -370,6 +372,9 @@ func (b *addonBackend) seasonSearch(ctx context.Context, mgr *plugins.Manager, r
 			}
 		}
 		b.logSkipped(noHash, ambiguous)
+		if got.incomplete() {
+			core.NoteSearchIncomplete(ctx)
+		}
 		return out, nil
 	}
 	look.Episode, look.Packs = req.Episode, false
@@ -466,12 +471,12 @@ func seasonTitleMatches(info core.ReleaseInfo, req core.SearchRequest) bool {
 }
 
 // seasonStreams asks the plugin for a season once.
-func (b *addonBackend) seasonStreams(ctx context.Context, mgr *plugins.Manager, rec plugins.Record, req core.SearchRequest, look stremio.Lookup, reserve func(context.Context, string) error) ([]stremio.Stream, error) {
+func (b *addonBackend) seasonStreams(ctx context.Context, mgr *plugins.Manager, rec plugins.Record, req core.SearchRequest, look stremio.Lookup, reserve func(context.Context, string) error) (streamAnswer, error) {
 	if err := reserve(ctx, "hit"); err != nil {
-		return nil, err
+		return streamAnswer{}, err
 	}
 	if err := b.s.spendSearch(ctx, rec); err != nil {
-		return nil, err
+		return streamAnswer{}, err
 	}
 	resp, err := mgr.Call(ctx, rec.ID, plugins.Request{Method: http.MethodGet, Path: look.Route(), Query: searchHintsForLookup(req, look), SearchPurpose: hostedSearchPurpose(ctx, rec)})
 	if err == nil && (resp.Status < 200 || resp.Status > 299) {
@@ -482,9 +487,7 @@ func (b *addonBackend) seasonStreams(ctx context.Context, mgr *plugins.Manager, 
 			err = he
 		}
 	}
-	var answer struct {
-		Streams []stremio.Stream `json:"streams"`
-	}
+	var answer streamAnswer
 	if err == nil && json.Unmarshal(resp.Body, &answer) != nil {
 		err = errors.New("the add-on answered with invalid stream JSON")
 	}
@@ -493,10 +496,22 @@ func (b *addonBackend) seasonStreams(ctx context.Context, mgr *plugins.Manager, 
 		if ctx.Err() == nil {
 			slog.Default().Warn("add-on season lookup failed", "addon", b.plugin, "kind", look.Type, "id", look.ID, "err", err)
 		}
-		return nil, err
+		return streamAnswer{}, err
 	}
-	return answer.Streams, nil
+	return answer, nil
 }
+
+// streamAnswer is a stream route's answer. A source that answered with only
+// part of what it holds says so with a top-level "incomplete": true. It is
+// not a failure (nothing counts toward the source's pause): the rows are
+// shown, and the search is only noted incomplete, so its answer is not kept
+// as final and the next search asks again. Any other value is ignored.
+type streamAnswer struct {
+	Streams    []stremio.Stream `json:"streams"`
+	Incomplete json.RawMessage  `json:"incomplete"`
+}
+
+func (a streamAnswer) incomplete() bool { return string(a.Incomplete) == "true" }
 
 // etherStream is the optional `ether` block of a stream an Ether source
 // plugin answers (SPEC §5.1.4).

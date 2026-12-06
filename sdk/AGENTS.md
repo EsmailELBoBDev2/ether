@@ -481,6 +481,13 @@ Fill `/stream/{type}/{id}.json` with `{streams:[{url:"https://YOUR_HOST/video.mp
 using an owner-configured source, not hard-coded credentials. Declare YOUR_HOST
 in network permissions if the plugin fetches it. Return lazy stream descriptors
 for work that should happen only on a viewer pick. See `sdk/examples/easydebrid`.
+If your upstream answered only part of what it holds (a provider timed out,
+a page limit was hit), add a top-level `"incomplete": true` beside `streams`.
+Ether marks the search incomplete: the rows are shown, the answer is not kept
+as final, and your source is asked again next time. It does not count as a
+failure. A kind's own resolve can still keep "not available yet" for 60
+seconds after an empty result, or reuse candidates from a partial one. Older
+Ether ignores the field.
 
 To serve Music or Books searches too, declare
 `contributes.source.search: {categories: [3000, 7000]}` and add the

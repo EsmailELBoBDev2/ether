@@ -1014,6 +1014,10 @@ type StreamRequest struct {
 // StreamResponse is returned by a Stream route handler.
 type StreamResponse struct {
 	Streams []StreamItem `json:"streams"`
+	// Incomplete says the upstream answered only part of what it holds: Ether
+	// shows the streams but does not keep the answer as final and asks again
+	// next time. Older Ether ignores it.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 // OpenStreamRequest is passed to an OpenStream route handler

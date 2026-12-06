@@ -983,6 +983,14 @@ still asked per episode. A filename in `description` can affect placement
 through release-name selection. For explicit file-based placement, supply
 `ether.file` or a video `behaviorHints.filename` on a non-lazy stream.
 
+A search answer (title, season or category) may carry a top-level
+`"incomplete": true` beside `streams` when your upstream answered only part of
+what it holds. Ether marks the search incomplete: the rows are shown, the
+answer is not kept as final, and your source is asked again next time. It
+does not count as a failure. A kind's own resolve can still keep "not
+available yet" for 60 seconds after an empty result, or reuse candidates from
+a partial one. Older Ether ignores the field.
+
 `ResolveSources({kind: "usenet_check", candidate})` (or `nzbRef`) checks an
 NZB's article availability before your resolver offers it, returning a single
 candidate with `usenetCheck: {available, checked, missing, cached?,

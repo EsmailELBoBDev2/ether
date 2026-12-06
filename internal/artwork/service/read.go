@@ -123,25 +123,18 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 		if entry.ultra != nil {
 			return RenderUltraBlur(*entry.ultra, transform)
 		}
-		opts := artwork.RasterOptions{Width: transform.Width, Height: transform.Height, Format: transform.Format, Blur: transform.Blur}
-		if entry.channel && entry.channelLogo == "" && (transform.Format != "" || transform.Blur) {
-			return a.Raster.ChannelLogo(ctx, img.Path, entry.channelNumber, entry.channelName, opts)
-		}
-		if entry.channel && entry.channelLogo != "" {
-			if a.URLImages == nil {
-				return nil, "", core.ErrNotAvailable
-			}
-			fetchCtx := ctx
-			if trust, ok := a.LiveTV.(interface {
-				ChannelLogoContext(context.Context, livetv.Channel, string, bool) context.Context
-			}); ok {
-				fetchCtx = trust.ChannelLogoContext(ctx, livetv.Channel{SourceID: entry.channelSourceID}, entry.channelLogo, false)
-			}
-			data, ct, err := a.URLImages.GetUntrustedURL(fetchCtx, entry.channelLogo)
+		if channel := entry.channel; channel != nil {
+			data, ct, err := a.readChannelLogo(ctx, *channel)
 			if err != nil {
 				return nil, "", err
 			}
-			return a.transform(ctx, img.Path, data, ct, transform)
+			if len(data) > 0 {
+				return a.transform(ctx, img.Path, data, ct, transform)
+			}
+			if transform.Format != "" || transform.Blur {
+				opts := artwork.RasterOptions{Width: transform.Width, Height: transform.Height, Format: transform.Format, Blur: transform.Blur}
+				return a.Raster.ChannelLogo(ctx, img.Path, channel.Number, channel.Name, opts)
+			}
 		}
 		if entry.virtualSeason != nil {
 			ctx = context.WithValue(ctx, artworkVirtualSeasonKey{}, entry.virtualSeason)
@@ -176,6 +169,43 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 		}
 	}
 	return nil, "", core.ErrUnauthorized
+}
+
+// Resolve the guide icon on image reads so listing channel cards stays cheap.
+func (a Source) readChannelLogo(ctx context.Context, channel livetv.Channel) ([]byte, string, error) {
+	if a.URLImages == nil {
+		if channel.Logo != "" {
+			return nil, "", core.ErrNotAvailable
+		}
+		return nil, "", nil
+	}
+	trust, _ := a.LiveTV.(interface {
+		ChannelLogoContext(context.Context, livetv.Channel, string, bool) context.Context
+	})
+	fetch := func(raw string, guide bool) ([]byte, string, error) {
+		fetchCtx := ctx
+		if trust != nil {
+			fetchCtx = trust.ChannelLogoContext(ctx, channel, raw, guide)
+		}
+		return a.URLImages.GetUntrustedURL(fetchCtx, raw)
+	}
+	var err error
+	if channel.Logo != "" {
+		var data []byte
+		var ct string
+		data, ct, err = fetch(channel.Logo, false)
+		if err == nil && len(data) > 0 {
+			return data, ct, nil
+		}
+	}
+	if guide, ok := a.LiveTV.(interface {
+		GuideChannelLogo(context.Context, livetv.Channel) string
+	}); ok && channel.GuideID != "" {
+		if logo := guide.GuideChannelLogo(ctx, channel); logo != "" && logo != channel.Logo {
+			return fetch(logo, true)
+		}
+	}
+	return nil, "", err
 }
 
 // readFreshPortrait loads the stored title again when the minute cache does
@@ -263,7 +293,7 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 		return a.remote(ctx, entry.programmePath, width)
 	case entry.ownerKind != "":
 		return a.OwnerArtwork(ctx, req, entry.ownerKind)
-	case entry.channel:
+	case entry.channel != nil:
 		// Recheck this channel only. Listing every channel here made a home
 		// row reread the whole guide once per logo.
 		c, err := a.oneChannel(ctx, req.Viewer, req.Channel)

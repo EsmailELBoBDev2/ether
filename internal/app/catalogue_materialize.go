@@ -321,7 +321,7 @@ func (a *App) wireCatalogueSources() {
 			}
 		}
 		timeout := catalogueSyncTimeout(ref.limit)
-		if ref.arr.Kind == "sonarr" && ref.arr.ArrPath != "" {
+		if ref.arr.Kind == "sonarr" {
 			timeout = max(timeout, 5*time.Minute)
 		}
 		itemCtx, cancel := context.WithTimeout(ctx, timeout)

@@ -304,13 +304,19 @@ export function TitleInspector({
       ) : active === "releases" ? (
         <TitleReleases releases={releases} />
       ) : active === "availability" ? (
-        <TitleAvailability
-          title={title}
-          schedule={schedule.data ?? null}
-          episodeKey={availabilityKey}
-          onEpisodeKey={setAvailabilityKey}
-          revision={availabilityRevision}
-        />
+        <>
+          <div className="mx-5 mt-4 space-y-2">
+            <ArrTitleFacts arr={arr} />
+          </div>
+          <TitleAvailability
+            title={title}
+            schedule={schedule.data ?? null}
+            episodeKey={availabilityKey}
+            onEpisodeKey={setAvailabilityKey}
+            arrDownloaded={arr.facts.some((fact) => fact.downloaded && fact.libraries?.length)}
+            revision={availabilityRevision}
+          />
+        </>
       ) : (
         <Overview
           arr={arr}

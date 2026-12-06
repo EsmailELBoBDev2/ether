@@ -358,14 +358,22 @@ type ArrEpisodePath struct {
 // ReadArrFiles joins the Sonarr file IDs to their episodes on refresh.
 func ReadArrFiles(ctx context.Context, a config.ArrIntegration, item *ArrItem) error {
 	item.EpisodePaths = nil
-	if a.ArrPath == "" || a.Kind != "sonarr" || item.ID <= 0 || item.Statistics.EpisodeFileCount == 0 {
+	if a.Kind != "sonarr" || item.ID <= 0 || item.Statistics.EpisodeFileCount == 0 {
 		return nil
 	}
-	files, err := ReadArrEpisodeFiles(ctx, a, item.ID)
+	episodes, err := ReadArrEpisodes(ctx, a, item.ID)
 	if err != nil {
 		return err
 	}
-	episodes, err := ReadArrEpisodes(ctx, a, item.ID)
+	for _, episode := range episodes {
+		if episode.FileID > 0 {
+			item.EpisodePaths = append(item.EpisodePaths, ArrEpisodePath{TVDB: episode.TVDB, Season: episode.Season, Episode: episode.Number})
+		}
+	}
+	if a.ArrPath == "" {
+		return nil
+	}
+	files, err := ReadArrEpisodeFiles(ctx, a, item.ID)
 	if err != nil {
 		return err
 	}
@@ -373,9 +381,11 @@ func ReadArrFiles(ctx context.Context, a config.ArrIntegration, item *ArrItem) e
 	for _, file := range files {
 		paths[file.ID] = ArrFilePath(item.Path, file)
 	}
+	i := 0
 	for _, episode := range episodes {
-		if p := paths[episode.FileID]; episode.FileID > 0 && p != "" {
-			item.EpisodePaths = append(item.EpisodePaths, ArrEpisodePath{TVDB: episode.TVDB, Season: episode.Season, Episode: episode.Number, Path: p})
+		if episode.FileID > 0 {
+			item.EpisodePaths[i].Path = paths[episode.FileID]
+			i++
 		}
 	}
 	return nil

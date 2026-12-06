@@ -617,7 +617,11 @@ func (s *Service) sectionOrFilterAllowed(ctx context.Context, v *core.User, titl
 			continue
 		}
 		// Membership includes sources and the visible policy in one indexed read.
-		member, err := s.d.PluginLibraries.MemberOf(ctx, lib, target.Key)
+		membershipKey := target.Key
+		if lib.ArrBacked() {
+			membershipKey = title.Key
+		}
+		member, err := s.d.PluginLibraries.MemberOf(ctx, lib, membershipKey)
 		if err == nil && member {
 			return true
 		}

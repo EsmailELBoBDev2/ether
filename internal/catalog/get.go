@@ -107,7 +107,7 @@ func (c *Catalog) Get(ctx context.Context, key core.RatingKey) (*core.Title, err
 	if err == nil {
 		err = c.projectSingle(ctx, t)
 	}
-	if err == nil && !c.visibleTitle(t) {
+	if err == nil && !c.visibleTitle(t) && (t == nil || !c.ArrLibraryDownloaded(ctx, t.Key)) {
 		return nil, core.ErrNotFound
 	}
 	// A season none of whose episodes has aired is not listed (seasonsOfShow)
@@ -142,7 +142,7 @@ func (c *Catalog) CachedGet(ctx context.Context, key core.RatingKey) (*core.Titl
 	if err := c.projectSingle(ctx, &stored.t); err != nil {
 		return nil, err
 	}
-	if !c.visibleTitle(&stored.t) {
+	if !c.visibleTitle(&stored.t) && !c.ArrLibraryDownloaded(ctx, stored.t.Key) {
 		return nil, core.ErrNotFound
 	}
 	c.kickMovieYears([]core.Title{stored.t})

@@ -98,9 +98,10 @@ describe("New release modes", () => {
 
   it("lives on the TMDB integration with separate movie and TV controls", async () => {
     renderApp("/services/tmdb");
-    await settleUi(() => {
-      expect(screen.getAllByRole("radio", { name: /When they can play/ })[0]!).toBeVisible();
-    });
+    const modes = await screen.findAllByRole("radio", { name: /When they can play/ });
+    expect(modes).toHaveLength(2);
+    expect(await screen.findByText(/^Follows Radarr:/)).toBeVisible();
+    expect(await screen.findByText(/^Follows Sonarr:/)).toBeVisible();
     expect(screen.getAllByText("Recommended")[0]).toBeVisible();
     expect(screen.getAllByRole("radio", { name: /When they can play/ })[0]).toHaveTextContent(
       "Ether watches for new releases that match your settings.",

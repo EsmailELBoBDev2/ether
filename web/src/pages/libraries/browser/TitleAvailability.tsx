@@ -38,12 +38,14 @@ export function TitleAvailability({
   episodeKey,
   onEpisodeKey,
   revision = 0,
+  arrDownloaded = false,
 }: {
   title: TitleDetail;
   schedule: ShowSchedule | null;
   episodeKey: string | null;
   onEpisodeKey: (key: string) => void;
   revision?: number;
+  arrDownloaded?: boolean;
 }) {
   const today = localToday();
   const isShow = title.type === "show";
@@ -70,13 +72,14 @@ export function TitleAvailability({
   const evidence = useReleaseEvidence(title.key, title.type);
   const movieUnreleased =
     !isShow &&
+    !arrDownloaded &&
     !revision &&
     (!title.releaseDate || title.releaseDate > today) &&
     !title.homeReleaseDate;
 
   return (
     <div className="catalog-tab">
-      {!isShow ? <MovieVerdict code={evidence.data?.code} title={title} /> : null}
+      {!isShow && !arrDownloaded ? <MovieVerdict code={evidence.data?.code} title={title} /> : null}
       {isShow ? (
         <div className="catalog-avail-pick">
           <label htmlFor="catalog-avail-episode">{t("Episode")}</label>

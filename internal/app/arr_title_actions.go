@@ -52,6 +52,8 @@ type arrTitleFact struct {
 	CanAdd     bool                     `json:"canAdd"`
 	Member     bool                     `json:"member"`
 	Monitored  bool                     `json:"monitored"`
+	FileIssue  string                   `json:"fileIssue,omitempty"`
+	Libraries  []string                 `json:"libraries,omitempty"`
 	Downloaded bool                     `json:"downloaded"`
 	Profile    string                   `json:"profile,omitempty"`
 	Tags       []string                 `json:"tags,omitempty"`
@@ -65,6 +67,9 @@ func (a *App) arrTitle(ctx context.Context, key string) (*core.Title, error) {
 		return nil, core.ErrNotFound
 	}
 	title, err := a.catalog.Get(ctx, parsed)
+	if errors.Is(err, core.ErrNotFound) {
+		title, err = a.catalog.StoredTitle(ctx, parsed)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -93,12 +98,25 @@ func (a *App) getArrTitleFacts(ctx context.Context, key string) ([]arrTitleFact,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
+	libraryNames := map[string][]string{}
+	if a.libraries != nil {
+		libraries, err := a.libraries.ListCurrent(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, library := range libraries {
+			if library.ArrBacked() {
+				source := library.Sources[0]
+				libraryNames[source] = append(libraryNames[source], library.Name)
+			}
+		}
+	}
 	out := []arrTitleFact{}
 	for _, row := range a.cfg.Read().ArrIntegrations {
 		if row.Disabled || row.MediaType() != string(title.Type) {
 			continue
 		}
-		fact := arrTitleFact{Connection: row.ID, Name: row.Name, Kind: row.Kind, Writable: row.Mode == "full"}
+		fact := arrTitleFact{Connection: row.ID, Name: row.Name, Kind: row.Kind, Writable: row.Mode == "full", Libraries: libraryNames[core.ArrCatalogueSourcePrefix+row.ID]}
 		item, err := a.storedArrItem(ctx, row, title.Key)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -110,6 +128,9 @@ func (a *App) getArrTitleFacts(ctx context.Context, key string) ([]arrTitleFact,
 			fact.Member = true
 			fact.Monitored = item.Monitored
 			fact.Downloaded = item.HasFile || item.Statistics.EpisodeFileCount > 0
+			if fact.Downloaded {
+				fact.FileIssue = a.arrTitleFileIssue(ctx, row, item)
+			}
 			fact.Seasons = item.Seasons
 			if row.Kind == "sonarr" && fact.Writable {
 				fact.Episodes, _ = collections.ReadArrEpisodes(ctx, row, item.ID)

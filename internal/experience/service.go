@@ -65,6 +65,7 @@ type ServiceDeps struct {
 	PluginLibraries   PluginLibraries
 	PluginProbedMedia func(ctx context.Context, v *core.User, title core.Title) (core.MediaInfo, bool)
 	Visibility        Visibility
+	ArrChildren       func(context.Context, core.Title, bool, []string) ([]core.Title, error)
 	Get               func(context.Context, *core.User, core.RatingKey) (*core.Title, error)
 	// CachedGet applies catalogue visibility without a network refresh.
 	CachedGet func(context.Context, core.RatingKey) (*core.Title, error)
@@ -458,10 +459,25 @@ func (s *Service) item(ctx context.Context, v *core.User, key core.RatingKey) (*
 		return &piv.Title, nil
 	}
 	t, err := s.d.Get(ctx, v, key)
-	if err != nil || t == nil || t.Key != key || !s.visible(ctx, v, t) {
+	if err != nil || t == nil || t.Key != key {
 		return nil, core.ErrNotFound
 	}
-	return t, nil
+	if s.visible(ctx, v, t) {
+		return t, nil
+	}
+	// Direct detail requests often carry only the title key. A downloaded
+	// title remains openable from an allowed Arr library when the general
+	// discovery gate would have hidden it.
+	if s.d.PluginLibraries != nil && withoutSectionCheck(s.d.Visibility).Playable(ctx, v, t) {
+		for _, lib := range s.allowedFilterLibraries(ctx, v) {
+			if lib.ArrBacked() {
+				if member, err := s.d.PluginLibraries.MemberOf(ctx, lib, key); err == nil && member {
+					return t, nil
+				}
+			}
+		}
+	}
+	return nil, core.ErrNotFound
 }
 func (s *Service) Views(ctx context.Context, viewer *core.Viewer) ([]frontend.View, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
@@ -1977,12 +1993,20 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 	if q.FilterByProviderIDs {
 		return s.providerIDChildren(ctx, v, key, q)
 	}
-	if page, handled, err := s.pagedSeason(ctx, v, key, q); handled || err != nil {
-		return page, err
-	}
-
+	arrSources := s.arrChildSources(ctx, v, parent, q.Filter.CatalogueSources)
 	var items []core.Title
-	if q.Recursive && key.Kind() == core.KindShow {
+	if len(arrSources) > 0 {
+		// Give the ordinary metadata reader a chance to populate the mirror.
+		// Its release-gated result is replaced by the Arr membership query.
+		if q.Recursive && parent.Type == core.TypeShow && s.d.Grandchildren != nil {
+			_, _ = s.d.Grandchildren(ctx, v, key)
+		} else if s.d.Children != nil {
+			_, _ = s.d.Children(ctx, v, key)
+		}
+		items, err = s.d.ArrChildren(ctx, *parent, q.Recursive, arrSources)
+	} else if page, handled, err := s.pagedSeason(ctx, v, key, q); handled || err != nil {
+		return page, err
+	} else if q.Recursive && key.Kind() == core.KindShow {
 		if page, ok, err := s.favoriteEpisodePage(ctx, v, &Library{Type: core.TypeShow}, key, q); err != nil {
 			return core.Page{}, err
 		} else if ok {
@@ -2015,9 +2039,13 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 	if err != nil {
 		return core.Page{}, err
 	}
+	visible := s.visible
+	if len(arrSources) > 0 {
+		visible = withoutSectionCheck(s.d.Visibility).Playable
+	}
 	out := make([]core.Title, 0, len(items))
 	for i := range items {
-		if s.visible(ctx, v, &items[i]) {
+		if visible(ctx, v, &items[i]) {
 			ok, e := s.matchesUserQuery(ctx, v, items[i], q)
 			if e != nil {
 				return core.Page{}, e
@@ -2027,9 +2055,11 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 			}
 		}
 	}
-	out, err = s.appendScheduled(ctx, v, parent, out, q)
-	if err != nil {
-		return core.Page{}, err
+	if len(arrSources) == 0 {
+		out, err = s.appendScheduled(ctx, v, parent, out, q)
+		if err != nil {
+			return core.Page{}, err
+		}
 	}
 	if err := s.sortTitles(ctx, out, q); err != nil {
 		return core.Page{}, err

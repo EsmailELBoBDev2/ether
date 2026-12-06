@@ -185,7 +185,7 @@ func (a *App) privateSourcePolicy(ctx context.Context, v *core.Viewer, s *core.P
 		ctx = core.WithLiveApp(ctx, string(s.Client.Protocol))
 	}
 	title, err := a.librarySessionTitle(ctx, fresh, s.Key, visibility, true, true)
-	if err != nil || title == nil || (!title.Released.IsZero() && title.Released.After(time.Now())) {
+	if err != nil || title == nil || (title.IsFutureRelease(time.Now()) && !a.catalog.ArrLibraryDownloaded(ctx, title.Key)) {
 		return core.ErrUnauthorized
 	}
 	return nil

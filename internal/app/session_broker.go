@@ -376,7 +376,11 @@ func (a *App) librarySessionTitle(ctx context.Context, v *core.Viewer, key core.
 		if !published {
 			continue
 		}
-		ok, err := a.catalog.TitleInFilter(core.WithCatalogViewer(ctx, v), libraryAccessFilter(lib), libraryProfileKey(title))
+		membershipKey := libraryProfileKey(title)
+		if lib.ArrBacked() {
+			membershipKey = title.Key
+		}
+		ok, err := a.catalog.TitleInFilter(core.WithCatalogViewer(ctx, v), libraryTitleAccessFilter(lib, membershipKey), membershipKey)
 		if err != nil {
 			return nil, err
 		}

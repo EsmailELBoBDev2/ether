@@ -1,3 +1,4 @@
+import { ArrReleasePolicy } from "../libraries/ArrReleasePolicy";
 import { Plug, Plus } from "lucide-react";
 import { librariesApi } from "../libraries/api";
 import { AddStremioCatalogue, SourceIcon, catalogueGroups } from "../libraries/CatalogueSources";
@@ -1206,6 +1207,7 @@ export function ConnectedServices({
                 }
                 mediaType="movie"
               />
+              {arr.enabled.radarr && <ArrReleasePolicy kind="radarr" />}
             </div>
             <div className="space-y-3">
               <h3 className="font-semibold">{t("TV shows")}</h3>
@@ -1216,6 +1218,7 @@ export function ConnectedServices({
                 }
                 mediaType="show"
               />
+              {arr.enabled.sonarr && <ArrReleasePolicy kind="sonarr" />}
             </div>
           </IntegrationTab>
         </div>

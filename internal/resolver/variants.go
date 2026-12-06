@@ -161,7 +161,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	}
 	lead := strict[0]
 	if played != "" && (lead.trackPreference > 0 || lead.subtitlePriority) && !slices.ContainsFunc(pool, func(c candidate) bool {
-		return c.rel.ID == played && !weakerTrackPreference(c, lead)
+		return c.rel.ID == played && !weakerPlaybackPreference(c, lead)
 	}) {
 		played = ""
 	}
@@ -222,7 +222,7 @@ func acceptableVariantAudio(ranked []candidate) []candidate {
 		if c.langOK {
 			out := make([]candidate, 0, len(ranked))
 			for _, candidate := range ranked {
-				if candidate.langOK {
+				if candidate.langOK || candidate.localFirst {
 					out = append(out, candidate)
 				}
 			}

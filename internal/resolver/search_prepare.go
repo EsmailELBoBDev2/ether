@@ -66,9 +66,12 @@ func newSearchPreparation(ctx context.Context, s *Service, req core.ResolveReque
 	progressiveSlot := unboundSlot && validSlot && playbackSearch(ctx)
 	// The progressive search detaches from the caller's admission context.
 	// Keep cache-only preparation on that context so it cannot search live.
+	// An early remote result cannot answer Auto while a local source
+	// may still be responding to the same search.
+	waitForLocal := s.resolverCfg().PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer)
 	p := &searchPreparation{ctx: ctx, svc: s, req: req, search: search, profile: profile,
 		preferredID:     preferredID,
-		disabled:        core.CachedIndexerSearch(ctx) || pin != "" || req.PreferredOnly || (unboundSlot && !progressiveSlot) || usesPluginRanking(profile),
+		disabled:        core.CachedIndexerSearch(ctx) || pin != "" || req.PreferredOnly || (unboundSlot && !progressiveSlot) || usesPluginRanking(profile) || waitForLocal,
 		deferValidation: s.resolverCfg().OptimisticStart,
 		byID:            map[string]*candidateCheck{},
 		byIdentity:      map[string]*candidateCheck{},

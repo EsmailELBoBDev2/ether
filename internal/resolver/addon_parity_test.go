@@ -93,6 +93,9 @@ func TestSearchRequestCarriesAbsoluteEpisodeAndAnime(t *testing.T) {
 	ep := &core.Title{Key: core.EpisodeKey(37854, 21, 180), Type: core.TypeEpisode, ShowTitle: "One Piece", Title: "x",
 		Season: 21, Episode: 180, AbsoluteEpisode: 1071, Language: "ja", Genres: []string{"Animation", "Action"}}
 	sreq := searchRequestFor(ep)
+	if sreq.ArrTitleKey != ep.Key.Parent().Parent() {
+		t.Fatalf("episode search lost Arr series key: %s", sreq.ArrTitleKey)
+	}
 	if sreq.AbsoluteEpisode != 1071 || !sreq.Anime {
 		t.Fatalf("got absolute %d anime %v", sreq.AbsoluteEpisode, sreq.Anime)
 	}

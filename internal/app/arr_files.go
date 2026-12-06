@@ -125,12 +125,6 @@ func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []co
 		}
 		info := releaseparse.Parse(name)
 		info.Title, info.Year = req.Title, req.Year
-		if info.Height == 0 {
-			info.Height = 2160
-		}
-		if info.Source == core.SourceUnknown {
-			info.Source = core.SourceRemux
-		}
 		category := 2000
 		if req.Type == core.TypeEpisode {
 			info.Seasons, info.Episodes = []int{req.Season}, []int{req.Episode}

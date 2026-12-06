@@ -1000,6 +1000,13 @@ class Adapter:
 ```
 
 
+## Keep plugin views small
+
+A ViewSpec page body can contain up to 40 blocks, including controls and
+pagination buttons. A block container can hold up to 40 child blocks. The
+entire view response (spec and data together) must fit within 1 MiB. Page
+through larger lists and send only the data used by the current page.
+
 ## Report route failures to the owner
 
 Return a non-2xx status and a JSON body in this shape:

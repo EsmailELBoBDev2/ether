@@ -194,6 +194,27 @@ func TestPluginViewsAndActionsDoNotExposeSavedSecrets(t *testing.T) {
 	}
 }
 
+func TestPluginViewReportsExceededLimits(t *testing.T) {
+	env := newTestEnv(t)
+	rec := env.installHello(t, "1.0.0")
+	for _, tc := range []struct {
+		body    string
+		message string
+	}{
+		{`{"spec":{"specVersion":1,"layout":"list","body":[` + strings.Repeat(`{"kind":"text","content":"folder"},`, 40) + `{"kind":"text","content":"folder"}]}}`, "This page has more than 40 items."},
+		{`{"data":"` + strings.Repeat("x", 1<<20) + `"}`, "The plugin page is larger than 1 MiB."},
+	} {
+		env.fake.routes["/ether/view/home"] = func(Request) (Response, error) {
+			return Response{Status: 200, Body: json.RawMessage(tc.body)}, nil
+		}
+		w := httptest.NewRecorder()
+		env.m.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/"+rec.ID+"/views/home", nil))
+		if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), tc.message) {
+			t.Errorf("want 502 with %q, got %d %s", tc.message, w.Code, w.Body)
+		}
+	}
+}
+
 func TestKVRejectsUnboundedKeys(t *testing.T) {
 	env := newTestEnv(t)
 	rec := env.installHello(t, "1.0.0")

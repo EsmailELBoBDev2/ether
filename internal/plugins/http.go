@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -1203,8 +1204,22 @@ func (m *Manager) handleView(w http.ResponseWriter, r *http.Request) {
 			Spec json.RawMessage `json:"spec"`
 			Data json.RawMessage `json:"data"`
 		}
-		if len(resp.Body) > 1<<20 || json.Unmarshal(resp.Body, &doc) != nil || !viewspec.ValidatePlugin(doc.Spec).OK {
-			writeErr(w, http.StatusBadGateway, "invalid_view", "Plugin returned an invalid view.", nil)
+		message := ""
+		switch {
+		case len(resp.Body) > 1<<20:
+			message = "The plugin page is larger than 1 MiB."
+		case json.Unmarshal(resp.Body, &doc) != nil:
+			message = "Plugin returned an invalid view."
+		default:
+			view := viewspec.ValidatePlugin(doc.Spec)
+			if view.BodyItemLimitExceeded {
+				message = fmt.Sprintf("This page has more than %d items.", viewspec.MaxBodyItems)
+			} else if !view.OK {
+				message = "Plugin returned an invalid view."
+			}
+		}
+		if message != "" {
+			writeErr(w, http.StatusBadGateway, "invalid_view", message, nil)
 			return
 		}
 	}

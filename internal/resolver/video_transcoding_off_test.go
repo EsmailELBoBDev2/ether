@@ -117,7 +117,7 @@ func TestVideoTranscodingOffFailsClearlyWhenNoReleaseCanPlay(t *testing.T) {
 	}
 }
 
-func TestVideoTranscodingOffRejectsBitrateAndPinnedIncompatible(t *testing.T) {
+func TestVideoTranscodingOffRejectsBitrateAndLetsPinReachDelivery(t *testing.T) {
 	cfg := config.Defaults(t.TempDir())
 	cfg.Transcode.VideoTranscoding = "off"
 	cfg.Transcode.RemoteMaxBitrateKbps = 6000
@@ -150,17 +150,17 @@ func TestVideoTranscodingOffRejectsBitrateAndPinnedIncompatible(t *testing.T) {
 		t.Fatalf("Resolve() = %v, %v; want light", res, err)
 	}
 
-	// Pinned release needing a video transcode is also rejected cleanly with ErrVideoTranscodingDisabled.
+	// A pin reaches delivery planning, where any actual conversion requirement is assessed.
 	hevcPin := withParsed(rel("pin-hevc", "The.Signal.1999.1080p.WEB-DL.HEVC-GRP", 3000))
 	if _, err := s.Pin(context.Background(), title.Key, "", hevcPin, ""); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.Resolve(context.Background(), core.ResolveRequest{
+	res, err = s.Resolve(context.Background(), core.ResolveRequest{
 		Title:  title,
 		Client: caps,
 	})
-	if !errors.Is(err, core.ErrVideoTranscodingDisabled) {
-		t.Fatalf("with incompatible pin: Resolve() err = %v, want ErrVideoTranscodingDisabled", err)
+	if err != nil || res == nil || res.Release.ID != hevcPin.ID {
+		t.Fatalf("incompatible pin did not reach delivery planning: %+v %v", res, err)
 	}
 }
 
@@ -252,7 +252,7 @@ func TestPerViewerNoVideoTranscodeMirrorsServerSwitch(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects remote bitrate and incompatible pin per viewer", func(t *testing.T) {
+	t.Run("rejects remote bitrate and leaves pinned conversion to delivery", func(t *testing.T) {
 		cfg := config.Defaults(t.TempDir())
 		cfg.Transcode.VideoTranscoding = "on"
 		cfg.Transcode.RemoteMaxBitrateKbps = 6000
@@ -288,12 +288,12 @@ func TestPerViewerNoVideoTranscodeMirrorsServerSwitch(t *testing.T) {
 		if _, err := s.Pin(context.Background(), title.Key, "", hevcPin, ""); err != nil {
 			t.Fatal(err)
 		}
-		_, err = s.Resolve(context.Background(), core.ResolveRequest{
+		res, err = s.Resolve(context.Background(), core.ResolveRequest{
 			Title:  title,
 			Client: caps,
 		})
-		if !errors.Is(err, core.ErrVideoTranscodingDisabled) {
-			t.Fatalf("with incompatible pin: Resolve() err = %v, want ErrVideoTranscodingDisabled", err)
+		if err != nil || res == nil || res.Release.ID != hevcPin.ID {
+			t.Fatalf("incompatible pin did not reach delivery planning: %+v %v", res, err)
 		}
 	})
 }

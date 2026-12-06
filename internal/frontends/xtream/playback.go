@@ -102,7 +102,7 @@ func (i *instance) play(w http.ResponseWriter, r *http.Request, l login) {
 		}
 		if err == nil && base != "" && strings.HasPrefix(path, "/sessions/lazy/") {
 			http.Redirect(w, r, base+path, http.StatusTemporaryRedirect)
-		} else {
+		} else if !frontend.WritePlaybackSourceProblem(w, err, r.Header.Get("Accept-Language")) {
 			http.Error(w, "Unavailable", 503)
 		}
 		return

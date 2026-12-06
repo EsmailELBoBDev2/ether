@@ -22,7 +22,7 @@ func (s *Service) checkReleaseChoice(ctx context.Context, rel core.Release, data
 // bypasses resolver ranking and validation.
 func (s *Service) FetchPlaybackNZB(ctx context.Context, rel core.Release, fetch func(context.Context, core.Release) ([]byte, error)) ([]byte, error) {
 	ctx = releasehealth.WithLookupBudget(ctx)
-	enabled := s.releaseHealth != nil && protocolOf(rel) == core.ProtocolUsenet
+	enabled := !core.IsOwnerPinnedRelease(ctx, rel.ID) && s.releaseHealth != nil && protocolOf(rel) == core.ProtocolUsenet
 	if enabled {
 		if err := s.releaseHealth.CheckSearch(ctx, rel); err != nil {
 			return nil, err

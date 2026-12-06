@@ -22,6 +22,9 @@ func (a *App) buildAvailability() error {
 			}
 		}
 	}
+	if a.resolver != nil {
+		a.catalog.SetPlaybackPins(a.resolver.HasPlaybackPin)
+	}
 	s, err := availability.New(availability.Deps{Clustered: a.clustered(), DB: a.db, Config: a.cfg.Read, ConfigGeneration: a.cfg.Generation, Feeds: a.indexers, Catalog: a.catalog, Validator: a.resolver,
 		CacheCheck: a.debrid.CheckCached, PackFiles: a.debrid.CachedPackMatcher, Search: func(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
 			if a.indexers == nil {
@@ -89,6 +92,15 @@ func (a *App) discoveredReleases(ctx context.Context, t *core.Title) []core.Rele
 func (a *App) observeRelease(ctx context.Context, t *core.Title, r core.Release) {
 	if a.availability != nil {
 		a.availability.Observe(ctx, t, r)
+	}
+}
+
+func (a *App) invalidatePinVisibility() {
+	if a.catalog != nil {
+		a.catalog.InvalidatePlaybackPinVisibility()
+	}
+	if a.availability != nil {
+		a.availability.InvalidateTitleMatches()
 	}
 }
 

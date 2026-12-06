@@ -187,7 +187,7 @@ func (c *Catalog) childFilterConds(alias string, f core.Filter, childExclude []c
 	}
 	if alias == "e" {
 		if ec, ea := episodeGateSQL(alias, f, c.now().Unix()); ec != "" {
-			conds = append(conds, ec)
+			conds = append(conds, c.orPlaybackPin(alias, ec))
 			args = append(args, ea...)
 		}
 	}
@@ -200,7 +200,7 @@ func (c *Catalog) childFilterConds(alias string, f core.Filter, childExclude []c
 				args = append(args, key)
 			}
 		}
-		conds = append(conds, clause)
+		conds = append(conds, c.orPlaybackPin(alias, clause))
 	}
 	if len(childExclude) > 0 {
 		conds = append(conds, alias+".key NOT IN ("+placeholders(len(childExclude))+")")
@@ -356,8 +356,7 @@ func (c *Catalog) storedEpisodesWhere(f core.Filter) (string, []any, error) {
 	conds := []string{
 		"e.type='episode'",
 		"e.adult=0",
-		"e.release_known=1",
-		"e.released_ts<=?",
+		c.orPlaybackPin("e", "(e.release_known=1 AND e.released_ts<=?)"),
 	}
 	outArgs := []any{c.now().Unix()}
 	cConds, cArgs := c.childFilterConds("e", f, childExclude)
@@ -392,8 +391,7 @@ func (c *Catalog) storedEpisodesProbeWhere(f core.Filter) (string, []any, error)
 	conds := []string{
 		"e.type='episode'",
 		"e.adult=0",
-		"e.release_known=1",
-		"e.released_ts<=?",
+		c.orPlaybackPin("e", "(e.release_known=1 AND e.released_ts<=?)"),
 		"e.show_key<>0",
 	}
 	outArgs := []any{c.now().Unix()}

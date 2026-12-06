@@ -722,7 +722,7 @@ func (x *Indexer) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 		if err != nil || r.Target == nil {
 			return data, err
 		}
-		if x.checkUsenetDescriptor != nil {
+		if x.checkUsenetDescriptor != nil && !core.IsOwnerPinnedRelease(ctx, r.ID) {
 			if err := x.checkUsenetDescriptor(r, data); err != nil {
 				return nil, err
 			}

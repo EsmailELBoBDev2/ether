@@ -43,7 +43,7 @@ func (s *Service) filterDiscoverySnapshot(ctx context.Context, items []core.Titl
 	s.visibilityMu.Lock()
 	revision := s.visibilityRevision
 	for _, t := range items {
-		if input.upcomingMovie(t) || !evidenceWindow(t, now, input.availability) {
+		if (!t.Adult && s.hasPlaybackPin(t.Key)) || input.upcomingMovie(t) || !evidenceWindow(t, now, input.availability) {
 			allowed[t.Key] = true
 			continue
 		}

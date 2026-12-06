@@ -133,7 +133,7 @@ func (s *Server) serveGeneratedPoster(w http.ResponseWriter, r *http.Request, ke
 	}
 	ctx := r.Context()
 	t, err := catalog.StoredTitle(ctx, key)
-	if err != nil || t == nil || t.Key != key || t.Adult || t.IsFutureRelease(s.now()) || !s.visibleTitle(ctx, FromContext(ctx).User, t) {
+	if err != nil || t == nil || t.Key != key || t.Adult || s.futurePlaybackTitle(t) || !s.visibleTitle(ctx, FromContext(ctx).User, t) {
 		return false
 	}
 	if width == 0 {

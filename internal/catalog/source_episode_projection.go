@@ -391,6 +391,8 @@ func (c *Catalog) orderedEpisodePage(ctx context.Context, show *core.Title, orde
 	dateFilter := scopedAired
 	if scheduled {
 		dateFilter = scopedAirAfter
+	} else {
+		dateFilter = c.orPlaybackPin("t", dateFilter)
 	}
 	q := scopedEpisodeTitles + ` WHERE t.key=e.key AND t.adult=0` + filter + ` AND ` + dateFilter
 	args = append(args, now.Unix(), date)

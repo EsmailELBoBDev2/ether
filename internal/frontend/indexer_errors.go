@@ -147,12 +147,39 @@ var debridThrottledText = [...]string{
 	"%s požádal Ether o snížení počtu požadavků",
 }
 
+var pinnedReleaseErrorText = [...]string{
+	"The pinned release %q couldn't be opened: %s",
+	"Die angeheftete Version %q konnte nicht geöffnet werden: %s",
+	"No se pudo abrir la versión fijada %q: %s",
+	"Impossible d’ouvrir la version épinglée %q : %s",
+	"Impossibile aprire la versione fissata %q: %s",
+	"固定したリリース %q を開けませんでした：%s",
+	"고정한 릴리스 %q을(를) 열 수 없습니다: %s",
+	"De vastgezette versie %q kon niet worden geopend: %s",
+	"Kunne ikke åpne den festede utgivelsen %q: %s",
+	"Nie udało się otworzyć przypiętego wydania %q: %s",
+	"Não foi possível abrir a versão fixada %q: %s",
+	"Не удалось открыть закреплённую версию %q: %s",
+	"Det gick inte att öppna den fästa utgåvan %q: %s",
+	"Sabitlenen %q sürümü açılamadı: %s",
+	"Не вдалося відкрити закріплену версію %q: %s",
+	"无法打开固定的版本 %q：%s",
+	"無法開啟固定的版本 %q：%s",
+	"Den fastgjorte udgivelse %q kunne ikke åbnes: %s",
+	"Kiinnitettyä versiota %q ei voitu avata: %s",
+	"Připnutou verzi %q se nepodařilo otevřít: %s",
+}
+
 // PlaybackSourceProblem exposes only localised, credential-free diagnostics.
 func PlaybackSourceProblem(err error, languages ...string) (code string, status int, message string) {
+	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
+	var pin *core.PinnedReleaseError
+	if errors.As(err, &pin) {
+		return "pinned_release_failed", http.StatusUnprocessableEntity, fmt.Sprintf(pinnedReleaseErrorText[locale], pin.Release, pin.Reason)
+	}
 	if msg := IndexersPausedMessage(err, languages...); msg != "" {
 		return IndexersPausedCode, http.StatusServiceUnavailable, msg
 	}
-	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
 	var throttled *core.DebridThrottleError
 	var picked *core.PickedVersionError
 	switch {

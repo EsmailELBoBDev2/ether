@@ -1703,7 +1703,7 @@ func (c *Catalog) queryTitlesRows(ctx context.Context, sqlGated, rowsOnly bool, 
 		// Let hydration establish an undated season premiere from aired
 		// children; the final release gate still excludes unknown dates.
 		undatedSeason := st.t.Type == core.TypeSeason && st.t.Released.IsZero()
-		if sqlGated || (!st.t.Adult && (st.t.IsReleased(c.now()) || c.upcomingMovie(&st.t) || undatedSeason)) {
+		if sqlGated || (!st.t.Adult && (st.t.IsReleased(c.now()) || c.HasPlaybackPin(st.t.Key) || c.upcomingMovie(&st.t) || undatedSeason)) {
 			out = append(out, st.t)
 		}
 	}
@@ -1769,7 +1769,7 @@ func (c *Catalog) queryTitlesRows(ctx context.Context, sqlGated, rowsOnly bool, 
 		visible = out[:0]
 		for _, t := range out {
 			// A row's release gate is the caller's, once its facts are read.
-			if asRow(&t) || c.upcomingMovie(&t) || (t.IsReleased(c.now()) && (!(c.config().ReleaseMode == config.ModeDigital) || c.homeVisible(&t))) {
+			if asRow(&t) || c.HasPlaybackPin(t.Key) || c.upcomingMovie(&t) || (t.IsReleased(c.now()) && (!(c.config().ReleaseMode == config.ModeDigital) || c.homeVisible(&t))) {
 				visible = append(visible, t)
 			}
 		}

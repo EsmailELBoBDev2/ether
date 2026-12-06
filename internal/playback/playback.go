@@ -1017,11 +1017,11 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		return nil, nil, core.ErrUnauthorized
 	}
 	if lookup, ok := m.deps.Catalog.(core.StoredTitleLookup); ok {
-		if title, err := lookup.StoredTitle(ctx, key); err == nil && title != nil && title.IsFutureRelease(m.now()) {
+		if title, err := lookup.StoredTitle(ctx, key); err == nil && title != nil && title.IsFutureRelease(m.now()) && !m.HasPlaybackPin(key) {
 			return nil, nil, fmt.Errorf("playback: title releases on %s: %w", title.Released.Format("2006-01-02"), core.ErrUnreleased)
 		}
 	}
-	if prefer != "" && !exact && m.titleReleaseRejected(ctx, key, core.Release{ID: prefer}) {
+	if prefer != "" && !exact && !m.HasPlaybackPin(key) && m.titleReleaseRejected(ctx, key, core.Release{ID: prefer}) {
 		prefer = ""
 	}
 	id := m.prepareIdentity(user.ID, key, caps, prefer, exact, deferSupersession)
@@ -1464,7 +1464,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 			return nil, fmt.Errorf("playback: title %s: %w", id.key, err)
 		}
 	}
-	if title == nil || title.IsFutureRelease(m.now()) {
+	if title == nil || (title.IsFutureRelease(m.now()) && !m.HasPlaybackPin(id.key)) {
 		return nil, fmt.Errorf("playback: title is not released: %w", core.ErrUnreleased)
 	}
 	if title.Type == core.TypeShow || title.Type == core.TypeSeason {

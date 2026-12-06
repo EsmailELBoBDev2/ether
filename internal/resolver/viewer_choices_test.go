@@ -123,8 +123,8 @@ func TestViewerChoicePrecedenceSafetyAndClear(t *testing.T) {
 		t.Fatalf("record viewer choice: %v", err)
 	}
 	res1, err := svc.Resolve(ctx, req1)
-	if err != nil || res1.Release.ID != "rel-1080p-remux" {
-		t.Fatalf("viewer 1 resolve = %+v, err=%v; want rel-1080p-remux", res1, err)
+	if err != nil || res1.Release.ID != "rel-1080p-webdl" {
+		t.Fatalf("viewer 1 resolve = %+v, err=%v; want rel-1080p-webdl", res1, err)
 	}
 	// Viewer 2 still sees the owner pin.
 	req2 := core.ResolveRequest{Title: title, User: viewer2, Client: appleTVCaps()}
@@ -133,15 +133,15 @@ func TestViewerChoicePrecedenceSafetyAndClear(t *testing.T) {
 		t.Fatalf("viewer 2 resolve = %+v, err=%v; want rel-1080p-webdl", res2, err)
 	}
 
-	// VersionSlots projects Remembered on Auto and Pinned on the owner pin's slot,
+	// VersionSlots shows the owner pin in Auto,
 	// plus Availability classification (local cache -> instant).
-	svc.SetLocalCacheLookup(func(id string) bool { return id == "rel-1080p-remux" })
+	svc.SetLocalCacheLookup(func(id string) bool { return id == "rel-1080p-webdl" })
 	slots, err := svc.VersionSlots(ctx, req1, core.MaxVariants, true)
 	if err != nil || len(slots) == 0 {
 		t.Fatalf("VersionSlots: %v (len=%d)", err, len(slots))
 	}
-	if !slots[0].Auto || !slots[0].Remembered || slots[0].Release.ID != "rel-1080p-remux" {
-		t.Fatalf("Auto slot = %+v; want Remembered=true, Release=rel-1080p-remux", slots[0])
+	if !slots[0].Auto || slots[0].Remembered || slots[0].Release.ID != "rel-1080p-webdl" {
+		t.Fatalf("Auto slot = %+v; want Remembered=false, Release=rel-1080p-webdl", slots[0])
 	}
 	if slots[0].Availability != core.VersionInstant {
 		t.Fatalf("Auto slot availability = %q, want instant", slots[0].Availability)

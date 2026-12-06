@@ -237,11 +237,6 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 	if req.Client.Download {
 		hasOwnerPin = false
 	}
-	if hasOwnerPin && ownerPin.Fallback && !s.preferenceEligible(req.Title.Key, ownerPin.Release) {
-		// A preference inside its failure memory is not tried; Auto is
-		// whatever normal ranking picks.
-		hasOwnerPin = false
-	}
 	if labels {
 		titleVC = s.viewerTitleChoiceForResolve(req, nil)
 		showVC := s.viewerShowChoiceForResolve(req)
@@ -250,7 +245,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			if titleVC != nil {
 				results = withRelease(results, titleVC.Release)
 			}
-			if hasOwnerPin && !s.isBadRelease(ownerPin.Release) {
+			if hasOwnerPin {
 				results = withRelease(results, ownerPin.Release)
 			}
 			if hasPlayed {
@@ -259,7 +254,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 		}
 		if len(results) > 0 {
 			pinID := ""
-			if hasOwnerPin && !s.isBadRelease(ownerPin.Release) {
+			if hasOwnerPin {
 				pinID = ownerPin.Release.ID
 				results = withRelease(results, ownerPin.Release)
 			}
@@ -558,7 +553,7 @@ func (s *Service) slotAutoWithSource(req core.ResolveRequest, strict, pool []can
 	autoReq := req
 	autoReq.Prefer = ""
 	pin, _ := s.pinForResolve(autoReq)
-	if pin != nil && pin.Fallback && s.preferenceEligible(req.Title.Key, pin.Release) && slotCandidate(strict, pool, pin.Release.ID) {
+	if pin != nil {
 		return pin.Release, false
 	}
 	if titleVC != nil {
@@ -577,10 +572,6 @@ func (s *Service) slotAutoWithSource(req core.ResolveRequest, strict, pool []can
 		if matched := s.matchShowChoiceCandidates(showVC, pool, req.Client.Protocol); len(matched) > 0 {
 			return matched[0].rel, true
 		}
-	}
-	videoOff, _ := s.transcodeSettingsFor(req.Client)
-	if pin != nil && !pin.Fallback && (!videoOff || slotCandidate(strict, pool, pin.Release.ID)) {
-		return pin.Release, false
 	}
 	if req.PlayedRelease != "" && !core.IsExplicitVersionSlotSelector(req.PlayedSelector) &&
 		!(req.Client.Protocol == "vela" && (req.Client.HDR10 || req.Client.DolbyVision)) {

@@ -281,7 +281,8 @@ func (c *Catalog) evaluateBrowsability(ctx context.Context, st *storedTitle, t c
 		add(BrowsabilityReason{Code: "adult", Message: "Adult titles are off"})
 	}
 
-	released := t.IsReleased(now)
+	pinned := c.HasPlaybackPin(t.Key)
+	released := pinned || t.IsReleased(now)
 	upcomingAllowed := cfg.ShowUpcomingMovies && t.Type == core.TypeMovie && !t.Released.IsZero() && t.Released.After(now)
 	if !released {
 		// Owner rule: never ungate unreleased titles via Add to library.
@@ -292,7 +293,7 @@ func (c *Catalog) evaluateBrowsability(ctx context.Context, st *storedTitle, t c
 		}
 	}
 
-	if released {
+	if released && !pinned {
 		digitalGated := cfg.ReleaseMode == config.ModeDigital && !homeReleaseVisible(&t, now, cfg.HomeReleaseOffsetDays)
 		availGated := false
 		if gate := c.releaseGate.Load(); gate != nil && *gate != nil {

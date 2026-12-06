@@ -290,7 +290,7 @@ func (s *Server) reseedQueueAtKey(ctx context.Context, pr *Request, uri string, 
 		return nil, false
 	}
 	startTitle, err := s.metadataTitle(ctx, pr, start)
-	if err != nil || startTitle == nil || startTitle.IsFutureRelease(s.now()) {
+	if err != nil || startTitle == nil || s.futurePlaybackTitle(startTitle) {
 		return nil, false
 	}
 	if show := titleShow(seedTitle); show == 0 || show != titleShow(startTitle) {

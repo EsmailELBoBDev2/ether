@@ -81,6 +81,7 @@ type BrokerDeps struct {
 	CurrentMediaLookup func(context.Context, *core.Viewer, core.Device, core.RatingKey) (*core.Title, error)
 	MediaLookup        func(context.Context, *core.Viewer, core.Device, core.RatingKey) (*core.Title, error)
 	Playback           core.Playback
+	HasPlaybackPin     func(core.RatingKey) bool
 	Transcoder         core.Transcoder
 	Progress           ProgressWriter
 	SourceHistory      SourceHistoryWriter
@@ -584,6 +585,10 @@ func (b *Broker) prepareSurface(ctx context.Context, playback core.SurfaceScoped
 // Plan plans a frontend's request. Its source preparation is a viewer's
 // explicit Play only when the frontend set PlayIntent.ViewerPlay and the
 // plan is not a queued next item.
+func (b *Broker) hasPlaybackPin(key core.RatingKey) bool {
+	return b.deps.HasPlaybackPin != nil && b.deps.HasPlaybackPin(key)
+}
+
 func (b *Broker) Plan(ctx context.Context, req frontend.PlanRequest) (frontend.PlayPlan, error) {
 	return b.plan(ctx, req, true)
 }
@@ -730,7 +735,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if title == nil || title.Key != req.Item {
 		return frontend.PlayPlan{}, core.ErrNotFound
 	}
-	if !title.Released.IsZero() && title.Released.After(b.deps.Now()) {
+	if title.IsFutureRelease(b.deps.Now()) && !b.hasPlaybackPin(title.Key) {
 		b.emitAdmissionDenied(v, req.Item, title.Title, req.Caps, req.Device, string(req.Protocol), false, core.ErrUnreleased)
 		return frontend.PlayPlan{}, core.ErrUnreleased
 	}

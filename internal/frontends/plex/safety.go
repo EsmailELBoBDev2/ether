@@ -272,9 +272,14 @@ func (s *Server) visibleTitleWith(ctx context.Context, vis frontend.Visibility, 
 	return vis.Visible(ctx, u, t) && s.plexMetaRatingAllowed(u, t)
 }
 
+func (s *Server) futurePlaybackTitle(t *frontend.Title) bool {
+	pins, ok := s.catalog().(interface{ HasPlaybackPin(frontend.RatingKey) bool })
+	return t != nil && t.IsFutureRelease(s.now()) && (!ok || !pins.HasPlaybackPin(t.Key))
+}
+
 // admittedTitle shares a cheap predicate over facts the source already loaded.
 func (s *Server) admittedTitle(t *frontend.Title) bool {
-	if t == nil || t.IsFutureRelease(s.now()) {
+	if t == nil || s.futurePlaybackTitle(t) {
 		return false
 	}
 	if catalog, ok := s.catalog().(frontend.TitleOpenabilityCatalog); ok {

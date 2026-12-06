@@ -104,7 +104,10 @@ export function PinnedTab() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-2xl text-sm text-fg-muted">
           {t(
-            "A pinned release plays first for its title, ahead of the automatic ranking. When a strict pin can't play, Auto playback stops; a pin with fallback lets Ether play the next best release and tries the pin again later. Either way the pin stays so you can see why.",
+            "A pinned release plays first in Auto, even before the release date or when your release rules would skip it.",
+          )}{" "}
+          {t(
+            "If the pinned file can't play, Ether keeps the pin. Turning on fallback lets Ether try another release.",
           )}
         </p>
         <Button variant="outline" size="sm" onClick={() => void state.reload()}>

@@ -59,7 +59,7 @@ function classifyDecisionClause(line: string): { text: string; generic?: boolean
   if (/context deadline exceeded|timed out|no answer within/i.test(line)) {
     return { text: t("Timed out waiting for sources") };
   }
-  if (/pinned release .* cannot be played/i.test(line)) {
+  if (/pinned release .*(cannot be played|couldn.t be opened)/i.test(line)) {
     return { text: t("Pinned release couldn't be played") };
   }
   const queuedBehind = /\b(queued at [^:]+? behind \d+ active downloads?)\b/i.exec(line);

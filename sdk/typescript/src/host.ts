@@ -506,6 +506,18 @@ export interface KVUsage {
   quotaKeys: number;
 }
 
+/** A "when": every set field must match; within a field any value does. */
+export interface CalendarWhen {
+  /** 0 = Sunday … 6 = Saturday. */
+  days?: number[];
+  /** 1 = January … 12. */
+  months?: number[];
+  /** Inclusive ranges: "YYYY-MM-DD", or "MM-DD" with yearly. */
+  dates?: { from: string; to: string; yearly?: boolean }[];
+  /** Holiday ids such as "christmas", "ramadan" or "diwali". */
+  holidays?: string[];
+}
+
 export interface EtherHost {
   runtime?: { limits(): MaybePromise<RuntimeLimits> };
   settings?: { get(): MaybePromise<Record<string, unknown>> };
@@ -614,6 +626,14 @@ export interface EtherHost {
   };
   notify: {
     owner(text: string): MaybePromise<void>;
+  };
+  /**
+   * Calendar checks in the server's local time. `active` reports whether a
+   * schedule (days, months, dates, holidays; the same "when" rows use)
+   * allows now. Hosted plugins only.
+   */
+  calendar?: {
+    active(when: CalendarWhen): MaybePromise<boolean>;
   };
   /** Content-kind host services (hosted, remote, and mock clients provide them). */
   kinds?: {
@@ -730,6 +750,9 @@ interface GlobalEtherBindings {
     };
     notify: {
       owner: (text: string) => void;
+    };
+    calendar?: {
+      active: (when: CalendarWhen) => boolean;
     };
     ai?: {
       complete: <T = unknown>(req: AICompleteRequest) => AICompleteResponse<T>;
@@ -1061,6 +1084,12 @@ export function createHostedClient(): EtherHost {
           return;
         }
         callHost("notify.owner", [text]);
+      },
+    },
+    calendar: {
+      active(when: CalendarWhen): boolean {
+        if (g.ether?.calendar) return g.ether.calendar.active(when);
+        return callHost<boolean>("calendar.active", [when ?? {}]);
       },
     },
     kinds: {

@@ -248,7 +248,10 @@ export type SettingFieldKind =
   | "collection"
   | "folder"
   | "url"
-  | "title";
+  | "title"
+  | "textarea"
+  | "color"
+  | "rows";
 
 export interface FieldOption {
   value: string;
@@ -270,6 +273,14 @@ export interface SettingField {
   placeholder?: string;
   /** Search /ether/options/{key}?q=...; selected value persists verbatim. */
   search?: boolean;
+  /** textarea: visible lines (default 6). */
+  lines?: number;
+  /** textarea: monospaced, no spell check (CSS, code). */
+  code?: boolean;
+  /** rows: the fields of each row; the value is an array of objects keyed by column. */
+  columns?: SettingField[];
+  /** rows: the add button's label. */
+  addLabel?: string;
 }
 
 export interface SettingsSchema {
@@ -464,6 +475,8 @@ export interface Contributes {
   rankingSteps?: RankingStepMeta[];
   ruleConditions?: RuleConditionMeta[];
   posterBadges?: PosterBadgeSetMeta[];
+  /** Route Ether reads seasonal occasions from (GET, `installedAt` query). */
+  seasons?: { route: string };
   tools?: ToolMeta[];
   pages?: PageMeta[];
   slots?: SlotMeta[];

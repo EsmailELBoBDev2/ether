@@ -259,6 +259,8 @@ type Manager struct {
 	// liveFeeds caches active live event feeds per plugin (guarded by mu).
 	liveFeedsLoaded bool
 	liveFeeds       map[string][]ActiveLiveFeed
+	// seasons caches each plugin's seasonal occasions (seasons.go).
+	seasons seasonsState
 }
 
 func (m *Manager) notificationLock(id string) *sync.Mutex {
@@ -540,6 +542,7 @@ func (m *Manager) SetGrants(ctx context.Context, id string, g Grants) error {
 	m.pruneBlockedOperatorHosts(id, g.OperatorHosts)
 	m.syncPosterBadgeSets(ctx, r)
 	m.syncLiveFeeds(ctx, r)
+	m.forgetSeasons(id)
 	m.syncFlowsPlugin(ctx, r)
 	m.clearAISearchCache(id)
 	m.closeRuntime(id)
@@ -1660,6 +1663,7 @@ func (m *Manager) SetShadow(ctx context.Context, id string, shadow bool) error {
 	m.mu.Unlock()
 	m.syncPosterBadgeSets(ctx, r)
 	m.syncLiveFeeds(ctx, r)
+	m.forgetSeasons(id)
 	m.broadcast(ctx)
 	return nil
 }

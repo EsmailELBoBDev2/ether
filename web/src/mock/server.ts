@@ -4705,6 +4705,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
             { key: "publicViewerPicker", kind: "bool", more: true },
           ],
         },
+        ...(quickConnect
+          ? [
+              {
+                key: "look",
+                fields: [
+                  { key: "webTheme", kind: "string", max: 40 },
+                  { key: "customCss", kind: "string", max: 65536 },
+                ],
+              },
+            ]
+          : []),
       ],
     });
     const accountSchema = (note: string) => ({
@@ -5136,6 +5147,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "GET /bootstrap":
       case "GET /health":
         return json(state.boot);
+      case "GET /season":
+        return json({ season: null });
       case "GET /server/proxy-hint": {
         const trusted = state.config.server.trustedProxyCIDRs ?? [];
         const proxies =

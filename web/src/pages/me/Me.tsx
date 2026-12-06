@@ -1,4 +1,5 @@
 import { t } from "../../i18n";
+import { SeasonLayer } from "../../components/SeasonLayer";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Alert, AlertDescription, Button, Card, Input, Label } from "@braedonsaunders/appkit-ui";
 import { PasswordInput, Segmented } from "../../components/fields";
@@ -342,6 +343,7 @@ export default function Me() {
 
   return (
     <main className="grid min-h-screen place-items-center bg-bg-subtle p-4">
+      {signedIn ? <SeasonLayer portalToken={token} /> : null}
       <div className="w-full max-w-2xl space-y-6">
         <Card className="mx-auto w-full max-w-md space-y-6 p-7 shadow-lg">
           <EtherLogo className="mx-auto w-40" />

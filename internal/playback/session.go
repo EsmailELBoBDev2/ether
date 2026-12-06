@@ -14,21 +14,30 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/releasepolicy"
 )
 
 // identity is what makes two Prepare calls the same playback.
 type identity struct {
-	userID   int64
-	clientID string
-	key      core.RatingKey
-	surface  string
-	variant  string
-	exact    bool
+	userID           int64
+	clientID         string
+	key              core.RatingKey
+	surface          string
+	variant          string
+	exact            bool
+	staticRead       bool
+	discNavigation   bool
+	automaticVersion bool
+	replacement      bool // staged Auto source while the current delivery is still open
 }
 
 // generation is one opened source of a session. A failover creates a new
 // generation; the old one is retired and closed once in-flight reads end.
 type generation struct {
+	historyRecorded      atomic.Bool
+	historyReason        string
+	historyFailover      bool
 	warmReads            *core.WarmReadWindow
 	prewarmReads         *core.WarmReadWindow
 	backgroundReadBytes  atomic.Int64
@@ -38,6 +47,8 @@ type generation struct {
 	indexedHeader        []byte
 	observation          core.PlaybackSourceObservation
 	reads                pendingSourceReads
+	trialSourceBps       float64      // recorded by candidate admission before selection
+	stallTimes           [3]time.Time // guarded by sess.mu
 	standby              standbyState
 	recovery             recoveryState
 	damage               damageState
@@ -50,6 +61,7 @@ type generation struct {
 	finishSource         func(error)
 	res                  *core.Resolution
 	info                 core.MediaInfo
+	audioFallback        *core.AudioFallbackTracks
 	tmap                 TimeMap
 
 	// indexReady is closed once the container keyframe index has been
@@ -61,9 +73,11 @@ type generation struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 
+	downloadFailure sync.Once // marks the release unhealthy once per generation
 	// articleMissing records that a read hit core.ErrArticleMissing.
 	articleMissing     atomic.Bool
 	backgroundFailover atomic.Bool // at most one recovery worker for this source
+	badReadMarked      atomic.Bool // record permanent read failure once per source
 	originalRejected   bool        // guarded by the failover semaphore
 	readFailure        error       // protected by mu; distinguishes transient failover from bad data
 	retryEpoch         uint64
@@ -155,6 +169,13 @@ func (g *generation) setIndex(points []IndexPoint) {
 	g.mu.Unlock()
 }
 
+// videoAbsent distinguishes an audio-only probe from missing probe data.
+func (g *generation) videoAbsent() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.info.Streams) > 0 && g.info.Video() == nil
+}
+
 // infoSnapshot copies the generation's info under its lock (the background
 // index fill may still be updating Keyframes).
 func (g *generation) infoSnapshot() core.MediaInfo {
@@ -189,6 +210,23 @@ func (g *generation) timeMapSnapshot() TimeMap {
 	return tm
 }
 
+// resetTriedForNewPlayLocked starts a new play's recovery chain after a pause
+// or stop. A preferred release the session tried, or fell back from, stays
+// tried, so the running session never returns to it. Callers hold s.mu.
+func (s *session) resetTriedForNewPlayLocked() {
+	if s.preference != "" && slices.Contains(s.tried, s.preference) {
+		s.preferenceFailed = true
+	}
+	s.tried, s.downTried = nil, nil
+	s.downMisses, s.stallDownAttempts = 0, 0
+	if s.cur != nil {
+		s.cur.stallTimes = [3]time.Time{}
+	}
+	if s.preferenceFailed && s.preference != "" {
+		s.tried = []string{s.preference}
+	}
+}
+
 func (g *generation) releaseID() string {
 	if g.res == nil {
 		return ""
@@ -198,6 +236,8 @@ func (g *generation) releaseID() string {
 
 // session is the internal, mutable form of a core.PlaySession.
 type session struct {
+	offer           core.VersionOffer // concrete release originally offered for this session's logical slot
+	versionFallback releasepolicy.VersionFallback
 	offlineOriginal func(core.MediaInfo) bool
 	// alias is the identity a promoted preparation also answers for in
 	// byIdent (guarded by Manager.mu); ident itself never changes.
@@ -208,6 +248,7 @@ type session struct {
 	viewerPosition        time.Duration // guarded by mu, from authenticated Plex timeline
 	viewerAt              time.Time
 	viewerState           string
+	viewing               viewingClock    // guarded by mu
 	choiceStartSet        bool            // guarded by mu; tracks real-play duration on an explicit version
 	choiceLastPos         time.Duration   // guarded by mu
 	choicePlayed          time.Duration   // guarded by mu
@@ -232,9 +273,14 @@ type session struct {
 	noVideoTranscode      atomic.Int32 // 0=from caps, 1=off, 2=on
 	title                 *core.Title
 	titleName             string
+	qualityOrder          []core.QualityItem
 	profileKey            string // profileKey of the resolving profile
 	originalLanguage      string // catalogue language when this session was selected
 	startedAt             time.Time
+	startupDeadline       time.Time // guarded by mu, survives generation and encoder changes
+	startupReady          bool
+	startupRecovering     bool
+	startupFailed         bool
 	// kindOpen opens a non-catalogue plugin item's bytes (spec §15.1). When
 	// set, the session bypasses resolution/failover and opens this source
 	// directly, then runs the normal probe/decision pipeline.
@@ -254,6 +300,7 @@ type session struct {
 
 	// stopCtx cancels background recovery when playback ends. Unlike a
 	// generation context, it survives retiring an input during a healthy swap.
+	addonPlay      *core.OnDemandPlay // guarded by mu when the session is reused
 	stopCtx        context.Context
 	stopCancel     context.CancelFunc
 	failSem        chan struct{} // serialises failovers
@@ -282,6 +329,8 @@ type session struct {
 	virtualGen         *generation // generation whose layout virtual mirrors
 	gens               int
 	tried              []string
+	preference         string // owner's preferred release when the session opened
+	preferenceFailed   bool   // the session tried the preference and fell back; survives unpause
 	alternates         []core.Release
 	altVersionSelector string // slot selector carried by alternates when a slot pick fails over
 	altQualityFallback string // fallback note carried by alternates when a stepped-down pick fails over
@@ -290,7 +339,9 @@ type session struct {
 	// downMisses counts speed-driven down-failovers that found no
 	// lower-bitrate release. They count toward MaxDownFailovers so a
 	// source that stays too slow cannot retry forever.
-	downMisses int
+	downMisses        int
+	downTried         []string // misses under a measured throughput budget
+	stallDownAttempts int      // bounded separately so telemetry can recover from speed-only misses
 	// stallContinues counts times a stall-triggered failover continued
 	// this release because every alternate failed fast — the shape of a
 	// stalled CDN edge rather than an unhealthy release (bounded by
@@ -315,6 +366,10 @@ type session struct {
 	decision         core.DecisionKind
 	decisionReason   string
 	deliveryDecision *core.Decision
+
+	// Encoded responses are metered at the client-facing writer.
+	encodedOutput bool
+
 	// Whether the current decision copies each stream; a remux with
 	// decisionAudioCopy false is transcoding only the audio.
 	decisionVideoCopy bool
@@ -335,6 +390,7 @@ type session struct {
 
 	// Speed-coupled down-failover state (guarded by speedMu).
 	speedMu           sync.Mutex
+	speedSeekAt       time.Time
 	speed             speedTracker
 	delivery          deliveryTracker
 	genSince          time.Time     // when the current generation started serving
@@ -357,6 +413,7 @@ func newSession(id string, ident identity, user *core.User, caps core.ClientCaps
 		id:               id,
 		sources:          newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID),
 		stopCtx:          stopCtx,
+		addonPlay:        &core.OnDemandPlay{},
 		stopCancel:       stopCancel,
 		ident:            ident,
 		user:             *user,
@@ -506,6 +563,7 @@ func (s *session) recordMediaBytes(n int, now time.Time) {
 		return
 	}
 	s.mediaBytes.Add(int64(n))
+	s.rate.add(int64(n), now)
 	s.touchMedia(now)
 }
 
@@ -524,7 +582,7 @@ func (s *session) markDirectPlay() bool {
 	s.mu.Lock()
 	first := false
 	if !s.explicit {
-		hasVideo := s.cur == nil || len(s.cur.info.Streams) == 0 || s.cur.info.Video() != nil
+		hasVideo := s.cur == nil || !s.cur.videoAbsent()
 		s.decision = core.DecisionDirectPlay
 		s.decisionVideoCopy, s.decisionAudioCopy = hasVideo, true
 		if !s.timelineDecided {
@@ -535,14 +593,6 @@ func (s *session) markDirectPlay() bool {
 	}
 	s.mu.Unlock()
 	return first
-}
-
-func (s *session) addBytes(n int, now time.Time) {
-	if n <= 0 {
-		return
-	}
-	s.bytes.Add(int64(n))
-	s.rate.add(int64(n), now)
 }
 
 // toSource maps a virtual (client-facing) offset into generation g.
@@ -578,7 +628,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		DecisionReason:    s.decisionReason,
 		DecisionVideoCopy: s.decisionVideoCopy,
 		DecisionAudioCopy: s.decisionAudioCopy,
-		BytesServed:       s.bytes.Load(),
+		BytesServed:       s.mediaBytes.Load(),
 		SpeedBps:          s.rate.rate(now),
 		LastActive:        s.lastActive,
 		ViewerState:       s.viewerState,
@@ -590,6 +640,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		offset := s.viewerPosition.Milliseconds()
 		ps.ViewOffset = &offset
 	}
+	ps.Watched, ps.PlayedTo = s.viewing.watched, s.viewing.reached
 	if !s.caps.NoPlaybackTelemetry {
 		ps.Experience = s.exp.snapshot(now)
 	}
@@ -602,24 +653,22 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		ps.QualityFallback = res.QualityFallback
 		ps.Source = g.src
 		ps.Info = g.infoSnapshot()
-		ps.SegmentStart = segmentStart(s.title, res.Release, ps.Info.Duration)
-		ps.Origin = sourceOrigin(g.src, res.Release.Protocol)
+		ps.AudioFallback = g.audioFallback
+		ps.SegmentStart = segmentStart(s.title, res.Release, g.src, ps.Info.Duration)
+		ps.Origin = sourceOrigin(g.src, res.Release)
+		ps.SourceIndexer = res.Release.Indexer
 	}
 	return ps
 }
 
 // sourceOrigin names the service a generation streams from.
-func sourceOrigin(src core.MediaSource, protocol string) string {
-	if o, ok := src.(core.OriginSource); ok {
-		return o.Origin()
+func sourceOrigin(src core.MediaSource, release core.Release) string {
+	if o, ok := sharedInner(src).(core.OriginSource); ok {
+		if name := strings.TrimSpace(o.Origin()); name != "" {
+			return name
+		}
 	}
-	if protocol == core.ProtocolTorrent {
-		return "Debrid"
-	}
-	if protocol == core.ProtocolHTTP {
-		return "HTTP"
-	}
-	return "Usenet"
+	return release.DeliveryOrigin()
 }
 
 func displayTitle(t *core.Title) string {
@@ -731,12 +780,20 @@ func (r *rateMeter) rate(now time.Time) int64 {
 	return sum / rateWindow
 }
 
-func (g *generation) noteReadFailure(err error) {
+// noteReadFailure reports whether this is the first permanent read failure.
+func (g *generation) noteReadFailure(err error) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.readFailure == nil || errors.Is(err, core.ErrOriginalLost) {
+	wasPermanent := permanentSourceFailure(g.readFailure)
+	// Keep the strongest evidence for recovery and slot cooldown decisions.
+	if g.readFailure == nil || errors.Is(err, core.ErrOriginalLost) ||
+		(!wasPermanent &&
+			(permanentSourceFailure(err) ||
+				(truncatedSourceFailure(err) && !truncatedSourceFailure(g.readFailure)) ||
+				(errors.Is(err, debrid.ErrRateLimited) && !truncatedSourceFailure(g.readFailure)))) {
 		g.readFailure = err
 	}
+	return !wasPermanent && permanentSourceFailure(err)
 }
 
 func (s *session) setAlternateMeta(versionSelector, qualityFallback string) {

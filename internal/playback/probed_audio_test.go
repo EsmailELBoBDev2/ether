@@ -2,12 +2,40 @@ package playback
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
+
+// A per-language version slot leads the session's audio preference
+// order, so a dual-audio file defaults to the picked language (#1148).
+func TestWantedAudioLanguagesLanguageSlotFirst(t *testing.T) {
+	m := &Manager{ctx: context.Background()}
+	slot := struct {
+		Kind     string `json:"k"`
+		Language string `json:"l,omitempty"`
+	}{Kind: "language", Language: "italian"}
+	raw, _ := json.Marshal(slot)
+	s := &session{
+		title:  &core.Title{Language: "ja"},
+		user:   core.User{AudioLanguages: []string{"en", "it"}},
+		prefer: core.VersionSelectorPrefix + base64.RawURLEncoding.EncodeToString(raw),
+	}
+	wanted, original := m.wantedAudioLanguages(s, core.QualityProfile{})
+	if original || len(wanted) == 0 || wanted[0] != "italian" {
+		t.Fatalf("wanted = %v original=%v, want italian first", wanted, original)
+	}
+	// Auto keeps the viewer's general order.
+	s.prefer = ""
+	wanted, _ = m.wantedAudioLanguages(s, core.QualityProfile{})
+	if len(wanted) == 0 || wanted[0] != "en" {
+		t.Fatalf("auto wanted = %v, want en first", wanted)
+	}
+}
 
 func TestAudioProbedAcceptable(t *testing.T) {
 	m := &Manager{}
@@ -45,15 +73,12 @@ func TestAudioProbedAcceptable(t *testing.T) {
 func TestAudioProbedAcceptablePreferOriginal(t *testing.T) {
 	cfg := config.Config{Catalog: config.Catalog{Language: "en-US"}}
 	m := &Manager{ctx: context.Background(), cfg: cfg}
-	m.deps.ViewerAudioPreferences = func(_ context.Context, userID int64) ([]string, bool) {
-		switch userID {
-		case 1:
-			return nil, true
-		case 2:
-			return []string{"en"}, true
-		default:
-			return nil, false
+	m.deps.ResolveViewerLanguages = func(_ context.Context, user *core.User) *core.User {
+		user.PreferOriginal = true
+		if user.ID == 2 {
+			user.AudioLanguages = []string{"en"}
 		}
+		return user
 	}
 
 	// Empty AudioLanguages + preferOriginal=true on a Basque title (ISO 639-1 "eu",
@@ -74,7 +99,7 @@ func TestAudioProbedAcceptablePreferOriginal(t *testing.T) {
 	}
 
 	// preferOriginal=true with fallback AudioLanguages=["en"] on a Japanese title:
-	// accept Japanese original and English fallback, reject unrelated dub.
+	// accept Japanese original and leave dubs for the last-resort open path.
 	anime := &session{
 		title: &core.Title{Language: "ja"},
 		user:  core.User{ID: 2},

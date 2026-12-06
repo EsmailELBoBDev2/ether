@@ -88,6 +88,10 @@ func PruneVersionIDs(ctx context.Context, db *sql.DB, now time.Time) (int64, err
 }
 
 func (v *versionHandles) allowedOffers(ctx context.Context, scope frontend.VersionScope, item core.RatingKey) (*core.Viewer, map[string]bool, error) {
+	return v.versionOffers(ctx, scope, item, false)
+}
+
+func (v *versionHandles) versionOffers(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, preview bool) (*core.Viewer, map[string]bool, error) {
 	if scope.Protocol != v.protocol || scope.Device.ID == "" || len(scope.Device.ID) > 512 || item == 0 {
 		return nil, nil, core.ErrNotFound
 	}
@@ -98,7 +102,13 @@ func (v *versionHandles) allowedOffers(ctx context.Context, scope frontend.Versi
 	caps := scope.Caps
 	caps.Protocol = v.protocol
 	caps.ClientID = clientKey(v.protocol, scope.Device)
-	viewer, err = v.broker.confirm(ctx, viewer, caps)
+	confirm := v.broker.confirm
+	if preview {
+		confirm = func(ctx context.Context, viewer *core.Viewer, caps core.ClientCaps) (*core.Viewer, error) {
+			return v.broker.confirmPreview(ctx, viewer, caps, true)
+		}
+	}
+	viewer, err = confirm(ctx, viewer, caps)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -129,27 +139,7 @@ func (v *versionHandles) allowedOffers(ctx context.Context, scope frontend.Versi
 				allowed[candidate.Release.ID] = true
 			}
 		}
-		if len(allowed) > 0 {
-			v.broker.mu.Lock()
-			for _, p := range v.broker.plans {
-				if p.request.Viewer != nil && p.request.Viewer.ID == viewer.ID && p.request.Protocol == v.protocol && p.request.Device.ID == scope.Device.ID && p.request.Item == item {
-					if p.exactRelease != "" {
-						allowed[p.exactRelease] = true
-					}
-					if p.source != nil && p.source.Resolution != nil && p.source.Resolution.Release.ID != "" {
-						allowed[p.source.Resolution.Release.ID] = true
-					}
-				}
-			}
-			for _, s := range v.broker.sessions {
-				if s != nil && s.public.ViewerID == viewer.ID && s.public.Protocol == v.protocol && s.public.Device.ID == scope.Device.ID && s.public.Item == item {
-					if s.exactRelease != "" {
-						allowed[s.exactRelease] = true
-					}
-				}
-			}
-			v.broker.mu.Unlock()
-		}
+		v.addActiveOffers(viewer.ID, scope.Device.ID, item, allowed)
 		return viewer, allowed, nil
 	}
 	if v.broker.deps.Variants == nil {
@@ -163,42 +153,80 @@ func (v *versionHandles) allowedOffers(ctx context.Context, scope frontend.Versi
 		return nil, nil, core.ErrNotFound
 	}
 	offered, err := v.broker.deps.Variants(ctx, viewer, title, caps)
-	if err != nil {
+	allowed := make(map[string]bool, len(offered))
+	v.addActiveOffers(viewer.ID, scope.Device.ID, item, allowed)
+	if err != nil && len(allowed) == 0 {
 		return nil, nil, err
 	}
-	allowed := make(map[string]bool, len(offered))
 	for _, candidate := range offered {
 		allowed[candidate.ID] = true
-	}
-	if len(allowed) > 0 {
-		v.broker.mu.Lock()
-		for _, p := range v.broker.plans {
-			if p.request.Viewer != nil && p.request.Viewer.ID == viewer.ID && p.request.Protocol == v.protocol && p.request.Device.ID == scope.Device.ID && p.request.Item == item {
-				if p.exactRelease != "" {
-					allowed[p.exactRelease] = true
-				}
-				if p.source != nil && p.source.Resolution != nil && p.source.Resolution.Release.ID != "" {
-					allowed[p.source.Resolution.Release.ID] = true
-				}
-			}
+		if id := candidate.Release.ID; id != "" && !core.IsAutoVersionSelector(id) && !core.IsExplicitVersionSlotSelector(id) {
+			allowed[id] = true
 		}
-		for _, s := range v.broker.sessions {
-			if s != nil && s.public.ViewerID == viewer.ID && s.public.Protocol == v.protocol && s.public.Device.ID == scope.Device.ID && s.public.Item == item {
-				if s.exactRelease != "" {
-					allowed[s.exactRelease] = true
-				}
-			}
-		}
-		v.broker.mu.Unlock()
 	}
 	return viewer, allowed, nil
 }
 
+func (v *versionHandles) addActiveOffers(viewer int64, device string, item core.RatingKey, allowed map[string]bool) {
+	b := v.broker
+	b.mu.Lock()
+	for _, p := range b.plans {
+		if p.request.Viewer != nil && p.request.Viewer.ID == viewer && p.request.Protocol == v.protocol && p.request.Device.ID == device && p.request.Item == item &&
+			p.source != nil && p.source.Resolution != nil {
+			allowed[p.source.Resolution.Release.ID] = true
+		}
+	}
+	var playIDs []string
+	for _, s := range b.sessions {
+		if s != nil && s.public.ViewerID == viewer && s.public.Protocol == v.protocol && s.public.Device.ID == device && s.public.Item == item {
+			playIDs = append(playIDs, s.playID)
+		}
+	}
+	b.mu.Unlock()
+	for _, id := range playIDs {
+		if ps, ok := b.deps.Playback.Session(id); ok && ps != nil && ps.Resolution != nil {
+			allowed[ps.Resolution.Release.ID] = true
+		}
+	}
+}
+
+func (v *versionHandles) IssueProjectedVersions(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, releases []string) (map[string]string, error) {
+	if scope.Protocol != v.protocol || scope.Viewer == nil || scope.Device.ID == "" || item == 0 || len(releases) == 0 || len(releases) > 128 {
+		return nil, core.ErrNotFound
+	}
+	out := make(map[string]string, len(releases))
+	for _, release := range releases {
+		if release == "" || len(release) > 512 {
+			return nil, core.ErrNotFound
+		}
+		out[release] = versionID(v.key, v.protocol, item, release)
+	}
+	if err := v.remember(ctx, item, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (v *versionHandles) IssueBatch(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, releases []string) (map[string]string, error) {
+	out, err := v.versionHandles(ctx, scope, item, releases, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := v.remember(ctx, item, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (v *versionHandles) PreviewVersionHandles(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, releases []string) (map[string]string, error) {
+	return v.versionHandles(ctx, scope, item, releases, true)
+}
+
+func (v *versionHandles) versionHandles(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, releases []string, preview bool) (map[string]string, error) {
 	if len(releases) == 0 || len(releases) > 128 {
 		return nil, core.ErrNotAvailable
 	}
-	_, offered, err := v.allowedOffers(ctx, scope, item)
+	_, offered, err := v.versionOffers(ctx, scope, item, preview)
 	if err != nil {
 		return nil, err
 	}
@@ -210,9 +238,6 @@ func (v *versionHandles) IssueBatch(ctx context.Context, scope frontend.VersionS
 	out := make(map[string]string, len(releases))
 	for _, release := range releases {
 		out[release] = versionID(v.key, v.protocol, item, release)
-	}
-	if err := v.remember(ctx, item, out); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
@@ -252,17 +277,15 @@ func (v *versionHandles) remember(ctx context.Context, item core.RatingKey, ids 
 		return nil
 	}
 	slices.Sort(releases)
-	tx, err := v.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	values := make([]string, 0, len(releases))
+	args := make([]any, 0, len(releases)*5)
 	for _, release := range releases {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions_version_ids(handle,surface,item_id,release_id,seen_at) VALUES(?,?,?,?,?) ON CONFLICT(handle) DO UPDATE SET seen_at=excluded.seen_at`, ids[release], string(v.protocol), int64(item), release, now.Unix()); err != nil {
-			return err
-		}
+		values = append(values, "(?,?,?,?,?)")
+		args = append(args, ids[release], string(v.protocol), int64(item), release, now.Unix())
 	}
-	return tx.Commit()
+	_, err = v.db.ExecContext(ctx, `INSERT INTO sessions_version_ids(handle,surface,item_id,release_id,seen_at) VALUES `+strings.Join(values, ",")+
+		` ON CONFLICT(handle) DO UPDATE SET seen_at=excluded.seen_at`, args...)
+	return err
 }
 
 func (v *versionHandles) Issue(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, release string) (string, error) {
@@ -311,6 +334,11 @@ func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.Versi
 
 func (v *versionHandles) Resolve(ctx context.Context, scope frontend.VersionScope, handle string) (frontend.VersionTarget, error) {
 	item, release, err := v.resolveRecord(ctx, scope, handle)
+	return frontend.VersionTarget{Item: item, Release: release}, err
+}
+
+func (v *versionHandles) LookupStoredVersion(ctx context.Context, scope frontend.VersionScope, handle string) (frontend.VersionTarget, error) {
+	item, release, err := v.lookupRow(frontend.WithQuietIdentity(ctx), scope, handle)
 	return frontend.VersionTarget{Item: item, Release: release}, err
 }
 
@@ -365,19 +393,17 @@ func (v *versionHandles) resolveRecord(ctx context.Context, scope frontend.Versi
 	if err != nil {
 		return 0, "", err
 	}
-	viewer, offered, err := v.allowedOffers(ctx, scope, item)
+	_, offered, err := v.versionOffers(ctx, scope, item, frontend.QuietIdentity(ctx))
 	if err != nil {
 		return 0, "", err
 	}
-	// A session this viewer and device planned with the id plays the
-	// release it actually opened (a fallback when the named one failed);
-	// the id names that release for as long as the session lives.
-	if playing := v.sessionRelease(viewer.ID, scope.Device.ID, item, normalizeVersionHandle(handle)); playing != "" && offered[playing] {
-		return item, playing, nil
-	}
-	if release == "" || len(release) > 512 || !offered[release] {
+	// A previously issued concrete Vela handle can be reopened on the issuing
+	// device after its session stops. Source admission still checks policy.
+	knownExact := v.protocol == "vela" && v.broker.shownVersionOffer(v.protocol, scope.Viewer.ID, scope.Device.ID, normalizeVersionHandle(handle)).Release.ID == release
+	if release == "" || len(release) > 512 || (!offered[release] && !knownExact) {
 		return 0, "", core.ErrNotFound
 	}
+
 	return item, release, nil
 }
 
@@ -394,7 +420,7 @@ func (v *versionHandles) lookupRow(ctx context.Context, scope frontend.VersionSc
 	var item, seen int64
 	var release string
 	err := v.db.QueryRowContext(ctx, `SELECT item_id,release_id,seen_at FROM sessions_version_ids WHERE handle=? AND surface=?`, handle, string(v.protocol)).Scan(&item, &release, &seen)
-	if err == nil && v.broker.deps.Now().Sub(time.Unix(seen, 0)) >= versionIDSeen {
+	if err == nil && !frontend.QuietIdentity(ctx) && v.broker.deps.Now().Sub(time.Unix(seen, 0)) >= versionIDSeen {
 		// A client resolving a cached id keeps it alive without a listing.
 		_, _ = v.db.ExecContext(ctx, `UPDATE sessions_version_ids SET seen_at=? WHERE handle=? AND seen_at<?`, v.broker.deps.Now().Unix(), handle, v.broker.deps.Now().Add(-versionIDSeen).Unix())
 	}
@@ -407,19 +433,6 @@ func (v *versionHandles) lookupRow(ctx context.Context, scope frontend.VersionSc
 	return core.RatingKey(item), release, nil
 }
 
-// sessionRelease is the release a live session of this viewer and device
-// opened for item through handle, or "".
-func (v *versionHandles) sessionRelease(viewer int64, device string, item core.RatingKey, handle string) string {
-	v.broker.mu.Lock()
-	defer v.broker.mu.Unlock()
-	for _, s := range v.broker.sessions {
-		if s != nil && s.public.ViewerID == viewer && s.public.Protocol == v.protocol && s.public.Device.ID == device && s.public.Item == item && s.versionHandle == handle && s.exactRelease != "" {
-			return s.exactRelease
-		}
-	}
-	return ""
-}
-
 func (v *versionHandles) MatchSession(ctx context.Context, scope frontend.VersionScope, handle, sessionID string) error {
 	handle = normalizeVersionHandle(handle)
 	item, release, err := v.resolveRecord(ctx, scope, handle)
@@ -430,12 +443,15 @@ func (v *versionHandles) MatchSession(ctx context.Context, scope frontend.Versio
 	if err != nil {
 		return err
 	}
-	if s.public.Item != item || s.versionHandle != handle || (s.exactRelease != release && !s.autoRelease) {
+	// A version slot binds to the concrete release selected when the plan
+	// was opened. Verify that release below, including for Silo Auto offers.
+	slot := core.IsAutoVersionSelector(release) || core.IsExplicitVersionSlotSelector(release)
+	if s.public.Item != item || s.versionHandle != handle || (s.exactRelease != release && !slot && !s.autoRelease) {
 		return core.ErrNotFound
 	}
 	ps, ok := v.broker.deps.Playback.Session(s.playID)
 	// An Auto entry may already have failed over to another release.
-	if !ok || ps == nil || ps.Resolution == nil || (ps.Resolution.Release.ID != release && !s.autoRelease) {
+	if !ok || ps == nil || ps.Resolution == nil || (ps.Resolution.Release.ID != s.exactRelease && !s.autoRelease) {
 		return core.ErrNotAvailable
 	}
 	return nil

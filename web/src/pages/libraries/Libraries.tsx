@@ -1,4 +1,5 @@
-import { sourceLabel } from "./CatalogueSources";
+import { PluginFailureDetails, pluginFailureSentence } from "../../components/PluginFailure";
+import { LibrarySourceIcon, sourceLabel } from "./CatalogueSources";
 import {
   Badge,
   Button,
@@ -13,14 +14,10 @@ import {
   ArrowRight,
   Clapperboard,
   EyeOff,
-  Film,
-  ListFilter,
   Pencil,
-  Plug,
   Plus,
   RefreshCw,
   Trash2,
-  Tv,
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, Route, Routes, useNavigate } from "react-router-dom";
@@ -38,7 +35,9 @@ import { useAsync } from "../../lib/hooks";
 import { librariesApi, publishedTo, type Library, type LibrarySync } from "./api";
 import { NewLibraryDrawer } from "./LibraryEditor";
 import { LibraryPage } from "./LibraryPage";
+import { LibraryVisibilityWarning } from "./LibraryVisibilityWarning";
 import {
+  formatCatalogueHierarchy,
   formatDeleteGuardSummary,
   formatItemStorageSummary,
   resolveDeleteGuard,
@@ -62,31 +61,6 @@ function sourceBadge(lib: Library): string {
   return lib.pluginName || lib.pluginId || t("Plugin");
 }
 
-function SourceIcon({ lib }: { lib: Library }) {
-  if (lib.source === "catalogue") return <ListFilter size={18} aria-hidden />;
-  if (lib.source === "plugin") return <Plug size={18} aria-hidden />;
-  return lib.mediaType === "show" ? <Tv size={18} aria-hidden /> : <Film size={18} aria-hidden />;
-}
-
-function protocolLabel(key: string): string {
-  switch (key) {
-    case "vela":
-      return "Vela";
-    case "plex":
-      return "Plex";
-    case "mediaBrowser":
-      return t("Jellyfin & Emby");
-    case "stremio":
-      return "Stremio";
-    case "xtream":
-      return "Xtream";
-    case "silo":
-      return "Silo";
-    default:
-      return t("Its own app");
-  }
-}
-
 export function isDisabledPluginError(raw?: string): boolean {
   if (!raw) return false;
   return raw.toLowerCase().includes("plugin is disabled");
@@ -97,6 +71,7 @@ export function formatLibrarySyncError(raw: string, sync?: LibrarySync | null): 
   if (guard) {
     return formatDeleteGuardSummary(guard);
   }
+  if (sync?.failure) return pluginFailureSentence(sync.failure);
   const lower = raw.trim().toLowerCase();
   if (lower.includes("plugin is disabled")) {
     return tx("Its plugin is turned off. Turn it on in {link}.", {
@@ -145,24 +120,24 @@ function LibrariesList() {
   const [busy, setBusy] = useState(false);
   const catalogHealth = health.find((h) => h.id === "catalog");
   const libs = list.data ?? [];
-  const anyPluginSyncing = libs.some((l) => l.source === "plugin" && l.sync?.running);
+  const needsRefresh = libs.some((l) => l.sync?.running || l.visibilityPending);
 
   useEffect(() => {
-    if (!anyPluginSyncing) return;
+    if (!needsRefresh) return;
     const timer = window.setInterval(() => {
       void list.reload();
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [anyPluginSyncing, list.reload]);
+  }, [needsRefresh, list.reload]);
 
-  const act = async (run: () => Promise<unknown>, done?: string) => {
+  const act = async (run: () => Promise<unknown>, done?: string, failure?: string) => {
     setBusy(true);
     try {
       await run();
       await list.reload();
       if (done) toast.success(done);
     } catch (e) {
-      toast.error(errorMessage(e));
+      toast.error(failure ?? errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -292,7 +267,7 @@ function LibrariesList() {
               <section className="library-card" aria-label={lib.name}>
                 <div className="library-card-head">
                   <span className="library-card-icon">
-                    <SourceIcon lib={lib} />
+                    <LibrarySourceIcon library={lib} />
                   </span>
                   <div className="min-w-0 flex-1">
                     <Link to={`/libraries/${lib.id}`} className="library-card-name">
@@ -305,7 +280,7 @@ function LibrariesList() {
                         : ""}
                       {lib.source === "plugin" &&
                       typeof (lib.storedItems ?? lib.itemCount) === "number"
-                        ? ` · ${formatItemStorageSummary(lib)}`
+                        ? ` · ${formatCatalogueHierarchy(lib) ?? formatItemStorageSummary(lib)}`
                         : typeof lib.itemCount === "number"
                           ? ` · ${tn(lib.itemCount, "{count} item", "{count} items", {
                               count: formatNumber(lib.itemCount, 0),
@@ -340,11 +315,22 @@ function LibrariesList() {
                       <EyeOff size={13} aria-hidden /> {t("Hidden from apps")}
                     </>
                   ) : shown.length ? (
-                    t("In apps: {apps}", { apps: shown.map(protocolLabel).join(", ") })
+                    t("In apps: {apps}", { apps: shown.join(", ") })
                   ) : (
                     t("Not shown in any app yet")
                   )}
                 </p>
+                <LibraryVisibilityWarning
+                  library={lib}
+                  disabled={busy}
+                  onShowUnmatched={() =>
+                    void act(
+                      () => librariesApi.patch(lib.id, { visibilityDefault: "show" }),
+                      t("Settings saved"),
+                      t("Could not save visibility rules"),
+                    )
+                  }
+                />
                 {syncBad ||
                 syncGuard ||
                 (lib.source === "builtin" && catalogHealth && catalogHealth.level !== "ok") ? (
@@ -353,6 +339,9 @@ function LibrariesList() {
                       ? formatLibrarySyncError(syncBad ?? "", lib.sync)
                       : catalogHealth?.summary}
                   </p>
+                ) : null}
+                {lib.sync?.failure && !syncGuard ? (
+                  <PluginFailureDetails failure={lib.sync.failure} />
                 ) : null}
                 <div className="library-card-actions">
                   <Button size="sm" onClick={() => navigate(`/libraries/${lib.id}`)}>

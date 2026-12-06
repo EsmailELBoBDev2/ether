@@ -93,11 +93,11 @@ func TestIssue191ShieldDVHybridMultiVersionSubtitlesAndTautulli(t *testing.T) {
 	f.playback.info = probed
 	f.srv.setVariants(&fakeVariantResolver{byKey: map[core.RatingKey][]core.ReleaseVariant{
 		fightClub.Key: {
-			mkDVHybridVariant("rel-auto", "Auto · 2160p WEB-DL · DD+ 5.1 · GRP", true, 15800),
+			mkDVHybridVariant("rel-auto", "Auto · 2160p WEB-DL · DD+ 5.1", true, 15800),
 			mkDVHybridVariant("rel-alt1", "2160p WEB-DL · DD+ 5.1 · 5.2 GB · ALT1", false, 15200),
 			mkDVHybridVariant("rel-alt2", "2160p WEB-DL · DD+ 5.1 · 4.9 GB · ALT2", false, 14500),
-			mkDVHybridVariant("rel-4k", "2160p WEB-DL · GRP", false, 15800),
-			mkVariant("rel-1080", "1080p WEB-DL · GRP (High Compatibility)", "", false, 1080, "h264", "eac3", false, 6200),
+			mkDVHybridVariant("rel-4k", "2160p WEB-DL", false, 15800),
+			mkVariant("rel-1080", "1080p WEB-DL (High Compatibility)", "", false, 1080, "h264", "eac3", false, 6200),
 		},
 	}})
 	pb := &shieldMetadataPlayback{Playback: f.playback, facts: probed, ready: false}
@@ -145,6 +145,7 @@ func TestIssue191ShieldDVHybridMultiVersionSubtitlesAndTautulli(t *testing.T) {
 	}
 
 	// Verify 2017 Shield (darcy) across Play #1 and back-out + Play #2.
+	pb.ready = true
 	profile := "add-transcode-target(type=videoProfile&context=all&protocol=hls&container=mkv&videoCodec=h264,hevc&audioCodec=aac,eac3&subtitleCodec=ass,ssa,pgs,srt)"
 	for attempt := 1; attempt <= 2; attempt++ {
 		detailResp := f.request(t, "GET", path, darcyHeaders)
@@ -260,9 +261,8 @@ func TestIssue191ShieldDVHybridMultiVersionSubtitlesAndTautulli(t *testing.T) {
 }
 
 // Regression for #191 Comment #28 (tjukkie, iPhone / Plex for iOS):
-// First detail open and direct PlayQueue creation on Plex for iOS must run
-// bounded synchronous MetadataProber.ProbeMetadata so embedded subtitles are
-// present and selected on first play without backing out and re-entering.
+// Cached tracks are available to iOS detail reads. Direct PlayQueue creation
+// can probe a cold title so the selected subtitle is ready for first play.
 func TestIssue191PlexIOSFirstOpenProbesEmbeddedSubtitles(t *testing.T) {
 	newIOSFixture := func(t *testing.T) (*fixture, *shieldMetadataPlayback, map[string]string) {
 		t.Helper()
@@ -299,13 +299,14 @@ func TestIssue191PlexIOSFirstOpenProbesEmbeddedSubtitles(t *testing.T) {
 
 	t.Run("detail-open", func(t *testing.T) {
 		f, pb, h := newIOSFixture(t)
+		pb.ready = true
 		path := "/library/metadata/" + fightClub.Key.String()
 		r := f.request(t, "GET", path, h)
 		if r.Code != 200 {
 			t.Fatalf("detail: %d %s", r.Code, r.Body.String())
 		}
 		subs := subtitleTags(r.Body.String())
-		if pb.probes != 1 || len(subs) != 1 || streamAttr(selectedTag(subs), "codec") != "srt" {
+		if pb.probes != 0 || len(subs) != 1 || streamAttr(selectedTag(subs), "codec") != "srt" {
 			t.Fatalf("iOS first detail open missed embedded subtitle: probes=%d subs=%v", pb.probes, subs)
 		}
 	})

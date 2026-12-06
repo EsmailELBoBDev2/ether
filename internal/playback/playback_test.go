@@ -359,6 +359,52 @@ func TestServeRange(t *testing.T) {
 	}
 }
 
+func TestDownloadRangeCountsDeliveredBytes(t *testing.T) {
+	const size = 100_000
+	h := newHarness(t, []*fakeRelease{mkv("A", size, 100*time.Second)}, []string{"A"})
+	ps := h.prepare(owner, movieKey, "plexamp")
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req = req.WithContext(core.WithDownloadRange(req.Context()))
+
+	h.m.ServeRange(rec, req, ps.ID)
+
+	if rec.Code != http.StatusOK || rec.Body.Len() != size {
+		t.Fatalf("download response: status=%d bytes=%d, want status=200 bytes=%d", rec.Code, rec.Body.Len(), size)
+	}
+	got, ok := h.m.Session(ps.ID)
+	if !ok {
+		t.Fatal("playback session ended during download")
+	}
+	if got.BytesServed != size {
+		t.Fatalf("download delivered %d bytes but session recorded %d", size, got.BytesServed)
+	}
+}
+
+func TestEncodedDeliveryCountsClientWrites(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("A", 100_000, time.Minute)}, []string{"A"})
+	ps := h.prepare(owner, movieKey, "viewer")
+	resp, body, err := get(t, h.m.InputURL(ps.ID), map[string]string{"Range": "bytes=0-9999"})
+	if err != nil || resp.StatusCode != http.StatusPartialContent || len(body) != 10_000 {
+		t.Fatalf("encoder input response: %v, %d bytes, error %v", resp, len(body), err)
+	}
+
+	for _, status := range []int{http.StatusBadGateway, http.StatusPartialContent, http.StatusOK} {
+		r := httptest.NewRequest(http.MethodGet, "/segment.ts", nil)
+		w, finish := frontend.TrackEncodedResponse(httptest.NewRecorder(), r, h.m, ps.ID)
+		w.WriteHeader(status)
+		if _, err := w.Write(make([]byte, 1_000)); err != nil {
+			t.Fatal(err)
+		}
+		finish()
+	}
+	h.clock.Advance(time.Second)
+	snap, _ := h.m.Session(ps.ID)
+	if snap.BytesServed != 2_000 || snap.SpeedBps != 2_000/rateWindow {
+		t.Fatalf("delivery = %d bytes at %d B/s, want %d bytes at %d B/s", snap.BytesServed, snap.SpeedBps, 2_000, 2_000/rateWindow)
+	}
+}
+
 func TestRateMeter(t *testing.T) {
 	var r rateMeter
 	base := time.Unix(1000, 0)

@@ -73,7 +73,7 @@ func (s *Service) writeUpsertChunk(ctx context.Context, kind KindRecord, pluginI
 		if err != nil {
 			return upsertChunkResult{}, err
 		}
-		if err := s.planUpsertFTS(ctx, kind.LibraryID, chunk, plan); err != nil {
+		if err := planUpsertFTS(ctx, s.db, kind.LibraryID, chunk, plan); err != nil {
 			return upsertChunkResult{}, err
 		}
 		if err := prepareTallyRepairs(ctx, s.db, kind.LibraryID, kind.Decl, plan.fieldTally, plan.personTally); err != nil {
@@ -88,6 +88,9 @@ func (s *Service) writeUpsertChunk(ctx context.Context, kind KindRecord, pluginI
 		maxItems = s.MaxItemsFor(pluginID)
 	}
 	held, err := s.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if err := lockFieldPresence(ctx, tx, store.DialectOf(s.db) == store.Postgres, kind.LibraryID); err != nil {
+			return err
+		}
 		if plan == nil {
 			var err error
 			plan, err = prepareUpsertChunk(ctx, tx, kind, chunk, nowUnix, captureUndo, snapshotPrevious)
@@ -207,19 +210,32 @@ func prepareUpsertChunk(ctx context.Context, q queryer, kind KindRecord, chunk [
 
 		refStr := string(it.Ref)
 		newRank := tallyItemRank{ref: refStr, released: it.Released, addedAt: addedAt, year: int64(it.Year)}
+		newTextSet := make(map[fieldTallyKey]struct{}, len(v.IndexedFields))
+		newPersonMap := map[personTallyKey]string{}
+		for _, fv := range v.IndexedFields {
+			if fv.Text == "" {
+				continue
+			}
+			newTextSet[fieldTallyKey{level: it.Level, field: fv.Field, text: fv.Text}] = struct{}{}
+			if core.IsPluginPersonID(fv.Int) {
+				k := personTallyKey{level: it.Level, field: fv.Field, vInt: fv.Int}
+				if prev := newPersonMap[k]; prev == "" || fv.Text < prev {
+					newPersonMap[k] = fv.Text
+				}
+			}
+		}
 		if !isExisting {
 			for _, fv := range v.IndexedFields {
-				if fv.Text == "" {
-					continue
+				if fv.Text != "" {
+					addFieldTallyChange(fieldTallyDelta, it.Level, fv.Field, fv.Text, 1, newRank, "")
 				}
-				addFieldTallyChange(fieldTallyDelta, it.Level, fv.Field, fv.Text, 1, newRank, "")
-				if core.IsPluginPersonID(fv.Int) {
-					var th tallyItemRank
-					if itemPersonHasThumb[fv.Int] {
-						th = newRank
-					}
-					addPersonTallyChange(personTallyDelta, it.Level, fv.Field, fv.Int, 1, fv.Text, "", newRank, "", th, "", refStr)
+			}
+			for k, label := range newPersonMap {
+				var thumb tallyItemRank
+				if itemPersonHasThumb[k.vInt] {
+					thumb = newRank
 				}
+				addPersonTallyChange(personTallyDelta, k.level, k.field, k.vInt, 1, label, "", newRank, "", thumb, "", refStr)
 			}
 		} else {
 			oldRank := tallyItemRank{ref: refStr, released: ex.released, addedAt: ex.addedAt, year: ex.year}
@@ -234,25 +250,9 @@ func prepareUpsertChunk(ctx context.Context, q queryer, kind KindRecord, chunk [
 				}
 				oldTextSet[fieldTallyKey{level: ex.level, field: of.key.field, text: of.key.text}] = struct{}{}
 				if core.IsPluginPersonID(of.key.intV) {
-					oldPersonMap[personTallyKey{level: ex.level, field: of.key.field, vInt: of.key.intV}] = of.key.text
-				}
-			}
-
-			type newPersonVal struct {
-				text     string
-				hasThumb bool
-			}
-			newTextSet := make(map[fieldTallyKey]struct{}, len(v.IndexedFields))
-			newPersonMap := map[personTallyKey]newPersonVal{}
-			for _, fv := range v.IndexedFields {
-				if fv.Text == "" {
-					continue
-				}
-				newTextSet[fieldTallyKey{level: it.Level, field: fv.Field, text: fv.Text}] = struct{}{}
-				if core.IsPluginPersonID(fv.Int) {
-					newPersonMap[personTallyKey{level: it.Level, field: fv.Field, vInt: fv.Int}] = newPersonVal{
-						text:     fv.Text,
-						hasThumb: itemPersonHasThumb[fv.Int],
+					k := personTallyKey{level: ex.level, field: of.key.field, vInt: of.key.intV}
+					if prev := oldPersonMap[k]; prev == "" || of.key.text < prev {
+						oldPersonMap[k] = of.key.text
 					}
 				}
 			}
@@ -277,19 +277,19 @@ func prepareUpsertChunk(ctx context.Context, q queryer, kind KindRecord, chunk [
 					addPersonTallyChange(personTallyDelta, k.level, k.field, k.vInt, -1, "", oldText, tallyItemRank{}, refStr, tallyItemRank{}, refStr, refStr)
 				}
 			}
-			for k, nv := range newPersonMap {
+			for k, label := range newPersonMap {
 				oldText, existed := oldPersonMap[k]
 				if !existed {
 					var th tallyItemRank
-					if nv.hasThumb {
+					if itemPersonHasThumb[k.vInt] {
 						th = newRank
 					}
-					addPersonTallyChange(personTallyDelta, k.level, k.field, k.vInt, 1, nv.text, "", newRank, "", th, "", refStr)
+					addPersonTallyChange(personTallyDelta, k.level, k.field, k.vInt, 1, label, "", newRank, "", th, "", refStr)
 					continue
 				}
 				var addTxt, remTxt string
-				if oldText != nv.text {
-					addTxt = nv.text
+				if oldText != label {
+					addTxt = label
 					remTxt = oldText
 				}
 				var addRep tallyItemRank
@@ -302,7 +302,7 @@ func prepareUpsertChunk(ctx context.Context, q queryer, kind KindRecord, chunk [
 				}
 				var addTh tallyItemRank
 				var remTh string
-				if nv.hasThumb {
+				if itemPersonHasThumb[k.vInt] {
 					addTh = newRank
 					if rankDown {
 						remTh = refStr
@@ -395,7 +395,7 @@ func (s *Service) runWriteChunk(ctx context.Context, write func(context.Context,
 		defer timer.Stop()
 	}
 	if err = write(workCtx, tx); err == nil {
-		err = tx.Commit()
+		err = s.commitCatalogueWrite(workCtx, tx)
 	}
 	if err != nil && ctx.Err() == nil && errors.Is(context.Cause(workCtx), errWriteChunkBudget) {
 		return 0, errWriteChunkBudget
@@ -443,14 +443,14 @@ func (s *Service) writeChunks(ctx context.Context, count int, write func(start, 
 
 // planUpsertFTS reads stored search documents in one rowid lookup and
 // keeps token writes out of updates whose indexed text is unchanged.
-func (s *Service) planUpsertFTS(ctx context.Context, libraryID core.LibraryID, chunk []preparedItem, plan *upsertChunkPlan) error {
+func planUpsertFTS(ctx context.Context, q queryer, libraryID core.LibraryID, chunk []preparedItem, plan *upsertChunkPlan) error {
 	var seqs []any
 	for i, p := range chunk {
 		if ex, ok := plan.existing[p.validated.Item.Ref]; ok && plan.changed[i] {
 			seqs = append(seqs, ex.seq)
 		}
 	}
-	old, err := s.lookupExistingSQLiteFTS(ctx, seqs)
+	old, err := lookupExistingSQLiteFTS(ctx, q, seqs)
 	if err != nil {
 		return err
 	}
@@ -484,6 +484,24 @@ type upsertFTSChange struct {
 
 func (s *Service) applyUpsertChunk(ctx context.Context, tx *sql.Tx, kind KindRecord, pluginID, kindKey string, chunk []preparedItem, plan *upsertChunkPlan, maxItems int, seenAt, nowUnix int64, bumpGen, markOK, pin bool) (int64, error) {
 	existing, changed, unchangedRefs := plan.existing, plan.changed, plan.unchanged
+	isPG := store.DialectOf(s.db) == store.Postgres
+	var presenceBefore, presenceAfter []core.ItemRef
+	for i, item := range chunk {
+		ref := item.validated.Item.Ref
+		old := existing[ref]
+		if old.presenceCounted {
+			if !changed[i] || (len(plan.fields[i].removed) == 0 && len(plan.fields[i].written) == 0 &&
+				old.level == item.validated.Item.Level && (old.parentRef == "") == (item.parentRef == "")) {
+				continue
+			}
+			presenceBefore = append(presenceBefore, ref)
+		}
+		presenceAfter = append(presenceAfter, ref)
+	}
+	presence := fieldPresenceDelta{isPG: isPG}
+	if err := presence.collect(ctx, tx, presenceBefore, -1); err != nil {
+		return 0, err
+	}
 
 	if plan.result.added > 0 {
 		// The tally is maintained in the same transactions as the items,
@@ -539,7 +557,6 @@ func (s *Service) applyUpsertChunk(ctx context.Context, tx *sql.Tx, kind KindRec
 		pinInt = 1
 	}
 
-	isPG := store.DialectOf(s.db) == store.Postgres
 	tallyDelta := map[string]int64{}
 	recordingDelta := map[string]int64{}
 
@@ -704,6 +721,9 @@ INSERT INTO plugin_items(
 		}
 	}
 
+	if err := presence.finish(ctx, tx, presenceAfter); err != nil {
+		return 0, err
+	}
 	if err := applyRecordingTallyDeltaTx(ctx, tx, kind.LibraryID, recordingDelta); err != nil {
 		return 0, err
 	}

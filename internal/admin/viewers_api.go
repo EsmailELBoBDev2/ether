@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
@@ -31,6 +32,8 @@ type Personalization interface {
 	SetTasteOverrides(ctx context.Context, user *core.User, overrides []core.TasteOverride) (*core.TasteProfile, error)
 	Refresh(ctx context.Context, user *core.User) error
 	RowInsights(ctx context.Context, days int) ([]core.RowInsight, error)
+	RecommendationReport(context.Context, int, int64) (core.RecommendationReport, error)
+	RecommendationDetail(context.Context, int, string, int64) (core.RecommendationDetail, error)
 	// RankerInsight describes the learned ranking model.
 	RankerInsight(ctx context.Context) (core.RankerInsight, error)
 	Activity(ctx context.Context, days int) ([]core.ActivityDay, error)
@@ -48,15 +51,22 @@ func (h *Handler) personalizationRoutes(api func(pattern string, fn http.Handler
 	api("GET /api/viewers/{id}/catalog-rules", h.handleViewerCatalogRules)
 	api("PUT /api/viewers/{id}/catalog-rules", h.handleViewerCatalogRules)
 	api("GET /api/viewers/{id}", h.handleViewer)
+	api("GET /api/viewers/{id}/recommendation-languages", h.handleViewerRecommendationLanguages)
+	api("PUT /api/viewers/{id}/recommendation-languages", h.handleViewerRecommendationLanguages)
 	api("GET /api/viewers/{id}/taste", h.handleViewerTaste)
 	api("PUT /api/viewers/{id}/taste/overrides", h.handleViewerOverrides)
 	api("POST /api/viewers/{id}/refresh", h.handleViewerRefresh)
-	api("GET /api/viewers/{id}/trakt", h.handleTraktStatus)
+	api("POST /api/viewers/{id}/trakt", h.handleTraktStatus)
+	api("PUT /api/viewers/{id}/trakt/direction", h.handleTraktDirection)
+	api("POST /api/viewers/{id}/trakt/check", h.handleTraktCheck)
+	api("GET /api/viewers/{id}/trakt/unmatched", h.handleTraktUnmatched)
 	api("POST /api/viewers/{id}/trakt/device", h.handleTraktStart)
 	api("POST /api/viewers/{id}/trakt/poll", h.handleTraktPoll)
 	api("POST /api/viewers/{id}/trakt/disconnect", h.handleTraktDisconnect)
 	h.pageRoutes(api)
 	api("GET /api/insights/rows", h.handleInsightRows)
+	api("GET /api/insights/recommendations", h.handleRecommendationReport)
+	api("GET /api/insights/recommendations/row", h.handleRecommendationDetail)
 	api("GET /api/insights/ranker", h.handleInsightRanker)
 	api("GET /api/insights/activity", h.handleInsightActivity)
 
@@ -228,6 +238,41 @@ func (h *Handler) handleViewer(w http.ResponseWriter, r *http.Request) {
 	}{toViewer(*u, stats[u.ID]), rv})
 }
 
+type viewerRecommendationLanguages interface {
+	PreferredLanguages(context.Context, int64) ([]string, error)
+	SetPreferredLanguages(context.Context, *core.User, []string) ([]string, error)
+}
+
+func (h *Handler) handleViewerRecommendationLanguages(w http.ResponseWriter, r *http.Request) {
+	u, ok := h.viewerByID(w, r)
+	if !ok {
+		return
+	}
+	service, ok := h.deps.Personalization.(viewerRecommendationLanguages)
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "Recommendation preferences are unavailable")
+		return
+	}
+	var body struct {
+		Languages []string `json:"languages"`
+	}
+	var err error
+	if r.Method == http.MethodPut {
+		if err := decodeJSON(r, &body); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_json", err.Error())
+			return
+		}
+		body.Languages, err = service.SetPreferredLanguages(r.Context(), &u.User, body.Languages)
+	} else {
+		body.Languages, err = service.PreferredLanguages(r.Context(), u.ID)
+	}
+	if err != nil {
+		writeEngineError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
 func (h *Handler) handleViewerTaste(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.viewerByID(w, r)
 	if !ok {
@@ -315,6 +360,9 @@ func homeCard(t core.Title) homeTitleCard {
 		Poster: adminImageURL(t.PosterPath, 342), Backdrop: adminImageURL(t.BackdropPath, 780),
 		Rating: t.Rating, ContentRating: t.ContentRating, RuntimeMinutes: int(t.Runtime.Minutes()),
 		Genres: t.Genres, ShowTitle: t.ShowTitle, Season: t.Season, Episode: t.Episode,
+	}
+	if t.Type == "live" && strings.HasPrefix(t.PosterPath, "/ether/api/livetv/channels/") {
+		c.Poster, c.Backdrop = t.PosterPath, t.PosterPath
 	}
 	if c.Backdrop == "" && t.StillPath != "" {
 		c.Backdrop = adminImageURL(t.StillPath, 780)

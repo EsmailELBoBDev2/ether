@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -39,6 +40,12 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 		writeHTTPError(w, 404)
 		return
 	}
+	if width == 0 {
+		width = photoCanvasWidth(r, false)
+		if width == 0 {
+			width = unsizedImageWidth(r, "poster", 500)
+		}
+	}
 	rank, err := strconv.Atoi(r.URL.Query().Get("ranked"))
 	shape := r.URL.Query().Get("rankshape")
 	if err != nil || rank < 1 || rank > 10 || (shape != "" && shape != "wide") || (key.Kind() != frontend.KindMovie && key.Kind() != frontend.KindShow) {
@@ -50,6 +57,7 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 		writeHTTPError(w, 404)
 		return
 	}
+	r = r.WithContext(kitimages.TrackCachePolicy(r.Context()))
 	pr := FromContext(r.Context())
 	req := frontend.ArtworkRequest{Viewer: pr.User, Item: key, Device: frontend.Device{Language: pr.Language, Product: pr.Product, Platform: pr.Platform}}
 	images, complete, err := art.List(r.Context(), req)
@@ -70,12 +78,12 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 				if img.Kind != frontend.ImageBackdrop {
 					continue
 				}
-				data, _, err := art.Read(r.Context(), req, img, frontend.ArtworkTransform{Width: 960})
+				data, _, err := art.Read(r.Context(), req, img, frontend.ArtworkTransform{Width: max(960, photoCanvasWidth(r, true))})
 				if err != nil || !rankedBackdrop(data) {
 					continue
 				}
-				data, ct, err := discovery.Overlays.Ranked(r.Context(), data, rank, true)
-				if err == nil && s.writeRankedImage(w, r, data, ct, width) {
+				data, ct, err := discovery.Overlays.Ranked(r.Context(), data, rank, true, photoCanvasWidth(r, true))
+				if err == nil && s.writeRankedImage(w, r, data, ct) {
 					return
 				}
 			}
@@ -86,7 +94,7 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 			continue
 		}
 		data, ct, err := art.Read(r.Context(), req, frontend.RankedArtwork(img, rank, false), frontend.ArtworkTransform{Width: width})
-		if err == nil && len(data) > 0 && s.writeRankedImage(w, r, data, ct, 0) {
+		if err == nil && len(data) > 0 && s.writeRankedImage(w, r, data, ct) {
 			return
 		}
 	}
@@ -149,33 +157,33 @@ func (s *Server) serveRankedPlaceholder(w http.ResponseWriter, r *http.Request, 
 		return false
 	}
 	if wide && title.BackdropPath != "" && s.svc().images != nil {
-		img, err := s.svc().images.Get(r.Context(), s.svc().imageURL(title.BackdropPath, "w1280"), s.now())
+		img, err := s.svc().images.Get(r.Context(), s.svc().imageURL(title.BackdropPath, tmdbSize(max(1280, photoCanvasWidth(r, true)))), s.now())
 		if err == nil && rankedBackdrop(img.Data) {
-			data, ct, err := discovery.Overlays.Ranked(r.Context(), img.Data, rank, true)
-			if err == nil && s.writeRankedImage(w, r, data, ct, width) {
+			data, ct, err := discovery.Overlays.Ranked(r.Context(), img.Data, rank, true, photoCanvasWidth(r, true))
+			if err == nil && s.writeRankedImage(w, r, data, ct) {
 				return true
 			}
 		}
 	}
 	var data []byte
 	if title.PosterPath != "" && s.svc().images != nil {
-		image, err := s.svc().images.Get(r.Context(), s.svc().imageURL(title.PosterPath, "w500"), s.now())
+		image, err := s.svc().images.Get(r.Context(), s.svc().imageURL(title.PosterPath, tmdbSize(kitimages.PosterWidthBucket(width))), s.now())
 		if err != nil {
 			return false
 		}
 		data = image.Data
 	} else {
-		generated, _, ok, err := frontend.RenderTitlePoster(r.Context(), s.svc().generatedPosters, title, 500)
+		generated, _, ok, err := frontend.RenderTitlePoster(r.Context(), s.svc().generatedPosters, title, kitimages.PosterWidthBucket(width))
 		if err != nil || !ok {
 			return false
 		}
 		data = generated
 	}
-	data, ct, err := discovery.Overlays.Ranked(r.Context(), data, rank, false)
+	data, ct, err := discovery.Overlays.Ranked(r.Context(), data, rank, false, width)
 	if err != nil {
 		return false
 	}
-	return s.writeRankedImage(w, r, data, ct, width)
+	return s.writeRankedImage(w, r, data, ct)
 }
 
 func rankedBackdrop(data []byte) bool {
@@ -183,24 +191,13 @@ func rankedBackdrop(data []byte) bool {
 	return err == nil && cfg.Width > cfg.Height && cfg.Height > 0
 }
 
-func (s *Server) writeRankedImage(w http.ResponseWriter, r *http.Request, data []byte, ct string, width int) bool {
-	var err error
-	// The standard transform respects this request's output bound.
-	if width < 0 || width > 4000 {
+func (s *Server) writeRankedImage(w http.ResponseWriter, r *http.Request, data []byte, ct string) bool {
+	data, ct, err := s.transformPhoto(r, data, ct)
+	if err != nil {
 		return false
 	}
-	if width > 0 {
-		data, err = frontend.ResizePoster(data, width)
-		if err != nil {
-			return false
-		}
-	}
-	setArtworkHeaders(w.Header(), ct)
-	w.Header().Set("Cache-Control", "private, max-age=3600")
 	w.Header().Add("Vary", "X-Plex-Token")
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(data)
-	}
+	w.Header().Add("Vary", "X-Plex-Product")
+	writeArtworkBytes(w, r, data, ct, kitimages.Revalidate)
 	return true
 }

@@ -3,7 +3,7 @@ package app
 import (
 	"context"
 	"errors"
-	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
@@ -12,11 +12,15 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/markers"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/plexguide"
 )
 
 func (a *App) buildLiveTV() error {
+	if !a.cfg.OperatorPolicy().Allows(operatorpolicy.LiveTV) {
+		return nil
+	}
 	if err := a.buildOnAir(); err != nil {
 		return err
 	}
@@ -32,16 +36,20 @@ func (a *App) buildLiveTV() error {
 	if a.transcoder != nil {
 		ffmpeg = a.transcoder.FFmpegPath()
 	}
-	svc, err := livetv.New(livetv.Options{ActivityChanged: a.onair.SetEnabled, SessionsChanged: a.notifySessionsChanged, SessionExpired: func(playID string) {
+	var imageURL core.ImageURLFunc
+	if a.tmdb != nil {
+		imageURL = a.tmdb.ImageURL
+	}
+	svc, err := livetv.New(livetv.Options{OperatorPolicy: a.cfg.OperatorPolicy(), ActivityChanged: a.onair.SetEnabled, SessionsChanged: a.notifySessionsChanged, SessionExpired: func(playID string) {
 		if playID == "" || a.frontends == nil || a.frontends.broker == nil {
 			return
 		}
 		broker := a.frontends.broker
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		a.background.start(func(parent context.Context) {
+			ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 			defer cancel()
 			broker.CleanupStoppedLive(ctx, playID)
-		}()
+		})
 	}, ObserveSession: func(p *core.PlaySession, ended bool, problem string) {
 		if a.stats == nil || p == nil {
 			return
@@ -51,7 +59,14 @@ func (a *App) buildLiveTV() error {
 		if err := a.stats.Record(ctx, p, ended, problem); err != nil {
 			a.log.Warn("record live tv stats", "err", err)
 		}
-	}, RemoteUploadCap: a.remoteUploadCap, SourcesChanged: a.publishDashboard, VODChanged: func() {
+	}, RemoteUploadCap: a.remoteUploadCap, SourcesChanged: func() {
+		a.publishDashboard()
+		if a.streamRT != nil {
+			if err := a.streamRT.Publish(context.Background(), admin.StreamLiveTVChanged, nil); err != nil {
+				a.log.Warn("publish live TV source change", "error", err)
+			}
+		}
+	}, VODChanged: func() {
 		if a.resolver != nil {
 			a.resolver.VODCatalogChanged(context.Background())
 		}
@@ -65,7 +80,7 @@ func (a *App) buildLiveTV() error {
 		return markers.BreakScanPolicy{DailyBytes: c.BreakScanDailyBytes, ReleaseBytes: c.BreakScanReleaseBytes, LargeReleaseBytes: c.BreakScanLargeReleaseBytes, AllowLarge: c.BreakScanAllowLarge}
 	}}, GuideAI: a.llm, Reels: a.onairReelSnapshot, Graphics: a.onair, InputUser: a.liveTVInputUser, StyleScreens: a.onair.StyleScreens, AudioTrack: a.liveTVAudioTrack, PersonalChanged: func(viewer int64) {
 		a.frontends.notifyLiveLineup(viewer)
-	}, Picker: a.personalize, Watchlist: a.watchlist, State: a.state, Users: a.users, Logger: a.log.With("component", "livetv"), Events: a.eventBus, GuideProvider: &guide.Client{DB: a.db, HTTPClient: egress.Client(egress.CapDirect, 20*time.Second), Token: func() string { return a.cfg.Read().Plex.Token }}, Now: parityClock(), Showcase: parityShowcase(), DB: a.db, Sealer: a.cfg, Catalog: a.catalog, Collections: a.collections, Playback: a.playback, Transcoder: tc, Availability: avail, CheckAvailability: func(ctx context.Context, key core.RatingKey) (bool, bool) {
+	}, Picker: a.personalize, Watchlist: a.watchlist, State: a.state, Users: a.users, Logger: a.log.With("component", "livetv"), Events: a.eventBus, GuideProvider: &guide.Client{DB: a.db, HTTPClient: egress.Client(egress.CapDirect, 20*time.Second), Token: func() string { return a.cfg.Read().Plex.Token }}, Now: parityClock(), Showcase: parityShowcase(), DB: a.db, Sealer: a.cfg, Catalog: a.catalog, ImageURL: imageURL, Collections: a.collections, Playback: a.playback, Transcoder: tc, Availability: avail, CheckAvailability: func(ctx context.Context, key core.RatingKey) (bool, bool) {
 		if a.resolver == nil {
 			return false, false
 		}
@@ -90,7 +105,6 @@ func (a *App) buildLiveTV() error {
 	}, TimeshiftMinutes: func() int { return a.cfg.Read().LiveTV.EffectiveTimeshiftMinutes() },
 		TimeshiftBudgetBytes: func() int64 { return a.cfg.Read().EffectiveCache().BudgetBytes },
 		TimeshiftDir:         a.cfg.Read().Transcode.TempDir,
-		DVR:                  a.liveTVDVRSettings,
 	})
 	if err != nil {
 		return err
@@ -99,42 +113,21 @@ func (a *App) buildLiveTV() error {
 	svc.SetOnChange(func() {
 		a.frontends.notifyLiveLineup(0)
 	})
-	a.cfg.Subscribe(func(config.Config) {
-		if err := svc.RefreshGuide(context.Background()); err != nil {
-			a.log.Warn("live guide configuration refresh failed", "error", err)
-		}
-	})
+	a.subscribeLiveTVConfig(svc)
 	a.onair.SetEnabled(svc.Enabled())
 	a.closers = append(a.closers, func() { svc.Close() })
 	return nil
 }
 
-// liveTVDVRSettings maps the owner's recording settings onto the Live TV
-// service. Recordings default to a folder in the data directory.
-func (a *App) liveTVDVRSettings() livetv.DVRSettings {
-	c := a.cfg.Read().LiveTV.DVR
-	dir := c.Path
-	if dir == "" {
-		dir = filepath.Join(a.opts.DataDir, "recordings")
-	}
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	}
-	const gb = int64(1) << 30
-	minFree := int64(10) * gb
-	switch {
-	case c.MinFreeGB < 0:
-		minFree = 0
-	case c.MinFreeGB > 0:
-		minFree = int64(c.MinFreeGB) * gb
-	}
-	return livetv.DVRSettings{
-		Dir:          dir,
-		PrePad:       time.Duration(c.PrePadSeconds) * time.Second,
-		PostPad:      time.Duration(c.PostPadSeconds) * time.Second,
-		MaxBytes:     int64(c.MaxGB) * gb,
-		MinFreeBytes: minFree,
-	}
+func (a *App) subscribeLiveTVConfig(svc *livetv.Service) {
+	var offered atomic.Bool
+	offered.Store(a.cfg.Read().LiveTV.AppsOffered())
+	a.cfg.Subscribe(func(cfg config.Config) {
+		if next := cfg.LiveTV.AppsOffered(); offered.Swap(next) != next {
+			a.frontends.notifyLiveLineup(0)
+		}
+		svc.RequestGuideRefresh()
+	})
 }
 
 // liveTVInputUser supplies source identity only after admin auth has admitted

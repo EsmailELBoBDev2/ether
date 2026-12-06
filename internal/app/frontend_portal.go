@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
+	"github.com/braedonsaunders/ether/internal/frontends/stremio"
 	"github.com/braedonsaunders/ether/internal/frontends/vela"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/remote"
@@ -63,7 +64,7 @@ func (r *frontendRuntime) appAddress(ctx context.Context, id frontend.Protocol, 
 	var cfg config.Config
 	var trusted []netip.Prefix
 	if r.app != nil && r.app.cfg != nil {
-		cfg = r.app.cfg.Get()
+		cfg = r.app.cfg.Read()
 		trusted = r.app.trustedProxyPrefixes()
 	}
 
@@ -107,6 +108,15 @@ func (r *frontendRuntime) appAddress(ctx context.Context, id frontend.Protocol, 
 
 	// 2. App's configured published address(es) / migrated publicUrl.
 	if base, ok := frontendPublishedOrigin(cfg, string(id), requireHTTPS); ok {
+		if id == "stremio" {
+			u, err := url.Parse(base)
+			if err != nil {
+				return "", errors.New("app address unavailable")
+			}
+			u.Path = stremio.AddonBasePath(u.Path)
+			u.RawPath = ""
+			return u.String(), nil
+		}
 		return strings.TrimRight(base, "/"), nil
 	}
 
@@ -467,7 +477,7 @@ func (r *frontendRuntime) portalURLForAddr(ctx context.Context, req *http.Reques
 	var cfg config.Config
 	var trusted []netip.Prefix
 	if r.app != nil && r.app.cfg != nil {
-		cfg = r.app.cfg.Get()
+		cfg = r.app.cfg.Read()
 		trusted = r.app.trustedProxyPrefixes()
 	}
 	var interfaces []remote.InterfaceAddr
@@ -475,7 +485,7 @@ func (r *frontendRuntime) portalURLForAddr(ctx context.Context, req *http.Reques
 		interfaces, _ = remote.LANAddresses(remote.LANOptions{IncludeIPv6: true})
 	}
 	var connections []remote.Connection
-	for _, raw := range cfg.Plex.CustomURLs {
+	for _, raw := range cfg.Plex.EffectiveCustomURLs() {
 		connections = append(connections, remote.Connection{URI: raw, Custom: true})
 	}
 	if r.app != nil && r.app.registrar != nil {
@@ -489,11 +499,6 @@ func portalAddress(ctx context.Context, req *http.Request, ip netip.Addr, host, 
 }
 
 func portalAddressWithProxyPolicy(ctx context.Context, req *http.Request, ip netip.Addr, host, port string, cfg config.Config, trusted []netip.Prefix, interfaces []remote.InterfaceAddr, connections []remote.Connection, allowProxy bool) (string, error) {
-	// The owner said where the viewer page lives: a guess from this request
-	// can name a host that does not serve it (an app's own domain).
-	if page := cfg.Server.ViewerPortalPage(); page != "" {
-		return page, nil
-	}
 	if base, ok := requestOriginWithPortPolicy(req, host, port, trusted, allowProxy); ok {
 		return strings.TrimRight(base, "/") + "/ether/me", nil
 	}
@@ -549,11 +554,8 @@ func (r *frontendRuntime) portalSecureURLForAddr(ctx context.Context, req *http.
 	var cfg config.Config
 	var trusted []netip.Prefix
 	if r.app != nil && r.app.cfg != nil {
-		cfg = r.app.cfg.Get()
+		cfg = r.app.cfg.Read()
 		trusted = r.app.trustedProxyPrefixes()
-	}
-	if page := cfg.Server.ViewerPortalPage(); strings.HasPrefix(page, "https://") {
-		return page, nil
 	}
 	if base, ok := requestOriginWithPortPolicy(req, host, port, trusted, allowProxy); ok && strings.HasPrefix(base, "https://") {
 		return strings.TrimRight(base, "/") + "/ether/me", nil
@@ -569,7 +571,7 @@ func (r *frontendRuntime) portalSecureURLForAddr(ctx context.Context, req *http.
 	if r.app != nil && r.app.registrar != nil {
 		connections = append(connections, r.app.registrar.Status().Connections...)
 	}
-	for _, raw := range cfg.Plex.CustomURLs {
+	for _, raw := range cfg.Plex.EffectiveCustomURLs() {
 		connections = append(connections, remote.Connection{URI: raw, Custom: true})
 	}
 	return portalSecureAddress(ctx, ip, host, port, interfaces, connections)
@@ -580,7 +582,7 @@ func (r *frontendRuntime) portalSecureURLForAddr(ctx context.Context, req *http.
 func frontendPublishedOrigin(cfg config.Config, id string, requireHTTPS bool) (string, bool) {
 	var rawList []string
 	if id == "plex" {
-		rawList = cfg.Plex.CustomURLs
+		rawList = cfg.Plex.EffectiveCustomURLs()
 	} else {
 		rawList = cfg.Frontends[id].EffectivePublishedAddresses()
 	}
@@ -596,10 +598,13 @@ func frontendPublishedOrigin(cfg config.Config, id string, requireHTTPS bool) (s
 }
 
 func configuredOrigin(cfg config.Config, defaultPort string) (string, bool) {
-	for _, raw := range cfg.Plex.CustomURLs {
+	for _, raw := range cfg.Plex.EffectiveCustomURLs() {
 		if base, ok := parseConfiguredURL(raw); ok {
 			return base, true
 		}
+	}
+	if config.EnvPublicURLSet() {
+		return "", false
 	}
 	if host := strings.TrimSpace(cfg.Plex.PublicHost); host != "" {
 		if strings.HasPrefix(host, "http://") || strings.HasPrefix(host, "https://") {
@@ -854,12 +859,8 @@ func portalPublicAddress(ctx context.Context, connections []remote.Connection) (
 	return "", errors.New("public address unavailable")
 }
 
-// secureOrigins reads the same published snapshot as Plex resources. It does
+// secureOriginsFor reads the same published snapshot as Plex resources. It does
 // no reachability probes and never upgrades an untrusted request hostname.
-func (r *frontendRuntime) secureOrigins(ctx context.Context, req *http.Request) []string {
-	return r.secureOriginsFor(ctx, "", req)
-}
-
 func (r *frontendRuntime) secureOriginsFor(ctx context.Context, id frontend.Protocol, req *http.Request) []string {
 	if r.app == nil {
 		return nil

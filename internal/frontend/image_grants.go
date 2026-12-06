@@ -36,6 +36,12 @@ type ImageGrants interface {
 	Serve(http.ResponseWriter, *http.Request, string)
 }
 
+// ChannelArtworkGrantBatch prepares channel authorization for a page of
+// subsequent channel logo Issue calls on the returned context.
+type ChannelArtworkGrantBatch interface {
+	PrepareChannelArtwork(context.Context, string, []string) (context.Context, error)
+}
+
 // ImageBatchRequest requests primary artwork for a page of items. At most 50
 // distinct keys and 256 input keys are accepted; duplicates are removed in
 // first-occurrence order. Empty Kinds selects poster. Person and channel
@@ -93,10 +99,13 @@ type PublicImageServer interface {
 type ImagePageRequest struct {
 	Ranked     map[core.RatingKey]int
 	RankedWide bool
-	Credential string
-	Device     core.Device
-	Titles     []core.Title
-	Kinds      []string
+	// IncludeVariants preserves each authorized image of the requested kinds.
+	// The default signs only the primary image of each kind.
+	IncludeVariants bool
+	Credential      string
+	Device          core.Device
+	Titles          []core.Title
+	Kinds           []string
 }
 
 // ImagePageSigner is the list path for image URLs. Serve still rechecks the
@@ -240,6 +249,9 @@ func ArtworkRowsFrom(ctx context.Context) *ArtworkRows {
 	return r
 }
 
+// ImmutableArtworkPrefix marks grants whose descriptor pins a TMDB image path.
+const ImmutableArtworkPrefix = "immutable-artwork/"
+
 // LibraryCollagePrefix marks a generated library-view collage. The remainder
 // is the hex identity of the view and the child posters it was built from.
 const LibraryCollagePrefix = "library-collage/"
@@ -380,4 +392,32 @@ func ViewerAvatarImage(v *Viewer) (Image, bool) {
 		Tag:     digest,
 		Subject: "viewer:" + strconv.FormatInt(v.ID, 10),
 	}, true
+}
+
+// ProgrammeImageGrant scopes an airing image to its channel and time. Images
+// attached by the title artwork service keep their existing title scope.
+func ProgrammeImageGrant(p LiveProgramme, image Image, credential string, device Device) ImageGrantRequest {
+	req := ImageGrantRequest{Credential: credential, Device: device, Item: p.Item, Image: image}
+	if image.Subject == p.ID {
+		req.Item, req.Channel = 0, p.ChannelID
+	}
+	return req
+}
+
+// ProgrammeIconURL signs the first available still or poster for an airing
+// on a surface that serves grants at /image/{grant}.
+func ProgrammeIconURL(ctx context.Context, grants ImageGrants, base string, p LiveProgramme, credential string, device Device) string {
+	if base == "" || grants == nil {
+		return ""
+	}
+	for _, image := range p.Images {
+		if image.Kind != ImageStill && image.Kind != ImagePoster {
+			continue
+		}
+		grant, err := grants.Issue(ctx, ProgrammeImageGrant(p, image, credential, device))
+		if err == nil && grant != "" {
+			return base + "/image/" + grant
+		}
+	}
+	return ""
 }

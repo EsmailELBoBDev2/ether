@@ -60,6 +60,29 @@ const withPlexDefaults = (server: FakeServer) => {
 };
 
 describe("Viewers", () => {
+  it("shows a viewer's Home without a device switch", async () => {
+    const { fake } = renderApp(
+      "/viewers/2/home",
+      {},
+      extraRoutes((method, path) => {
+        if (method !== "POST" || path !== "/pages/home/preview") return;
+        return {
+          rows: [
+            {
+              hubId: "common",
+              title: "Common row",
+              present: {},
+              items: [{ key: "A", title: "A", type: "movie" }],
+            },
+          ],
+        };
+      }),
+    );
+    await screen.findByRole("region", { name: "Common row" }, WAIT);
+    expect(calls(fake, "POST", "/pages/home/preview")).toHaveLength(1);
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+  });
+
   it("lists viewers with activity and opens a profile", async () => {
     renderApp("/viewers");
     const row = await screen.findByText("Sam Rivera", {}, WAIT);
@@ -77,6 +100,20 @@ describe("Viewers", () => {
     expect(await screen.findByText("Up next", {}, WAIT)).toBeInTheDocument();
     expect(await screen.findByText("Pick 1", {}, WAIT)).toBeInTheDocument();
     expect(await screen.findByText("Pick 2", {}, WAIT)).toBeInTheDocument();
+  });
+
+  it("saves recommendation languages separately from taste corrections", async () => {
+    const { fake } = renderApp("/viewers/2/taste");
+    fireEvent.click(await screen.findByRole("button", { name: "Languages I'd like more of" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Korean" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(calls(fake, "PUT", "/viewers/2/recommendation-languages")[0]?.body).toEqual({
+        languages: ["ko"],
+      });
+    });
+    expect(screen.getByRole("button", { name: "Remove Korean" })).toBeInTheDocument();
+    expect(calls(fake, "PUT", "/viewers/2/taste/overrides")).toHaveLength(0);
   });
 
   it("corrects taste from the genre chart and saves overrides", async () => {
@@ -162,7 +199,8 @@ describe("Viewers", () => {
     fireEvent.focus(search);
     fireEvent.change(search, { target: { value: "Ada" } });
     fireEvent.click(await screen.findByRole("button", { name: /Ada Moreau/ }, WAIT));
-    fireEvent.click(await screen.findByRole("button", { name: /Save changes/ }));
+    const saveBar = await screen.findByRole("region", { name: "Unsaved changes" });
+    fireEvent.click(within(saveBar).getByRole("button", { name: "Save changes" }));
     await waitFor(
       () => expect(calls(fake, "PUT", "/viewers/1/taste/overrides")).toHaveLength(1),
       WAIT,
@@ -277,6 +315,15 @@ describe("Viewers", () => {
     const days = within(screen.getByRole("group", { name: "Days" }));
     fireEvent.click(days.getByRole("button", { name: "Monday" }));
     fireEvent.click(days.getByRole("button", { name: "Tuesday" }));
+    expect(screen.getByText("Rating limit: PG-13, not saved yet")).toBeVisible();
+    const allLibraries = screen.getByRole("switch", { name: "All libraries" });
+    expect(allLibraries).toBeChecked();
+    fireEvent.click(screen.getByText("All libraries", { exact: true }));
+    expect(allLibraries).not.toBeChecked();
+    const movies = screen.getByRole("switch", { name: "Movies" });
+    fireEvent.click(document.querySelector(`label[for="${movies.id}"]`)!);
+    expect(movies).not.toBeChecked();
+    expect(screen.getAllByRole("button", { name: /Save changes/ })).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: /Save changes/ }));
     await waitFor(() => expect(calls(fake, "PUT", "/safety/policies/3")).toHaveLength(1), WAIT);
     const saved = calls(fake, "PUT", "/safety/policies/3")[0]!.body as Record<string, unknown>;
@@ -294,7 +341,15 @@ describe("Viewers", () => {
     expect(calls(fake, "PATCH", "/users/3")[0]!.body).toMatchObject({
       maxContentRating: "PG-13",
       streamLimit: 2,
+      allowedLibraries: expect.any(Array),
     });
+    expect(
+      (calls(fake, "PATCH", "/users/3")[0]!.body as { allowedLibraries: number[] })
+        .allowedLibraries,
+    ).not.toContain(1);
+    expect(
+      await screen.findByRole("link", { name: "See what The Kids sees" }, WAIT),
+    ).toHaveAttribute("href", "/recommendations?page=home&as=3");
     await waitFor(() => expect(screen.queryByText("You have unsaved changes")).toBeNull());
   });
 
@@ -607,7 +662,7 @@ it("shows an unbounded responsive dashboard and ordered viewer sections", async 
   ]);
   const dashboard = screen.getByLabelText("Viewer dashboard");
   expect(dashboard).not.toHaveClass("overflow-hidden");
-  expect(dashboard.firstElementChild).toHaveClass("grid-cols-1", "sm:grid-cols-3");
+  expect(dashboard.querySelector(".grid")).toHaveClass("grid-cols-1", "sm:grid-cols-3");
   expect(screen.getByText("Plays in 30 days")).toBeInTheDocument();
   expect(screen.queryByText("How they sign in")).toBeNull();
   fireEvent.click(within(tabs).getByRole("tab", { name: "Recent activity" }));
@@ -894,11 +949,7 @@ it("splits Plex import drawer by Plex.tv relationship and history", async () => 
   expect(
     await within(drawer).findByText("Plex.tv matched: 5 (65 in directory)", {}, WAIT),
   ).toBeInTheDocument();
-  expect(
-    within(drawer).getByText(
-      "Showing active Plex accounts with an email (47 inactive or without email hidden)",
-    ),
-  ).toBeInTheDocument();
+  expect(within(drawer).getByText("47 Plex accounts hidden")).toBeInTheDocument();
   expect(within(drawer).getByText("PMS history only: 1")).toBeInTheDocument();
 
   const filterGroup = within(drawer).getByRole("group", { name: "Account category" });
@@ -985,13 +1036,7 @@ it("keeps filtered-out notice visible when all accounts on a connected Plex serv
     { name: /Import users from connected Plex servers/i },
     WAIT,
   );
-  expect(
-    await within(drawer).findByText(
-      "Showing active Plex accounts with an email (12 inactive or without email hidden)",
-      {},
-      WAIT,
-    ),
-  ).toBeInTheDocument();
+  expect(await within(drawer).findByText("12 Plex accounts hidden", {}, WAIT)).toBeInTheDocument();
   expect(within(drawer).queryByText(/No connected Plex Media Servers found/i)).toBeNull();
 });
 
@@ -1071,7 +1116,7 @@ it("omits the per-viewer Downloads control on the owner's Limits tab", async () 
 });
 
 it("lists active sign-in lockouts and supports Clear and Clear all", async () => {
-  const { fake } = renderApp("/viewers");
+  const { fake } = renderApp("/viewers/security");
   const heading = await screen.findByText("Sign-in lockouts", {}, WAIT);
   const section = heading.closest("section")!;
   expect(await within(section).findByText("jordan", {}, WAIT)).toBeInTheDocument();
@@ -1096,11 +1141,13 @@ it("lists active sign-in lockouts and supports Clear and Clear all", async () =>
 });
 
 it("hides Sign-in lockouts when the server rejects non-owner access", async () => {
-  renderApp("/viewers", {}, (fake) => {
+  let forbiddenResponseSent = false;
+  renderApp("/viewers/security", {}, (fake) => {
     const base = fake.fetch;
     fake.fetch = async (input, init) => {
       const url = new URL(String(input), "http://localhost");
       if (url.pathname === "/ether/api/auth/lockouts") {
+        forbiddenResponseSent = true;
         return new Response(
           JSON.stringify({ error: { code: "forbidden", message: "owner required" } }),
           { status: 403, headers: { "Content-Type": "application/json" } },
@@ -1109,8 +1156,9 @@ it("hides Sign-in lockouts when the server rejects non-owner access", async () =
       return base(input, init);
     };
   });
-  await screen.findByText("Sam Rivera", {}, WAIT);
+  await screen.findByRole("tab", { name: "Security", selected: true }, WAIT);
   await waitFor(() => {
+    expect(forbiddenResponseSent).toBe(true);
     expect(screen.queryByText("Sign-in lockouts")).toBeNull();
   }, WAIT);
 });

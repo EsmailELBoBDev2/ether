@@ -28,13 +28,14 @@ const uncachedKey = "owner-debrid-key"
 // and then inspected) and TorBox (/tb: a bulk instant check, and adds that
 // can be restricted to cached torrents).
 type uncachedDebrid struct {
-	mu       sync.Mutex
-	cached   map[string]bool   // hashes the service already holds
-	torrents map[string]string // torrent id -> hash
-	selected map[string]bool   // RD torrent id -> files selected
-	refuse   string            // "", "infringing", "slots": how RD answers an add
-	adds     []string          // hashes added to the account, in order
-	next     int
+	mu        sync.Mutex
+	cached    map[string]bool   // hashes the service already holds
+	torrents  map[string]string // torrent id -> hash
+	selected  map[string]bool   // RD torrent id -> files selected
+	refuse    string            // "", "infringing", "slots": how RD answers an add
+	adds      []string          // hashes added to the account, in order
+	next      int
+	listTotal int // override the reported size for the read-budget test
 }
 
 func newUncachedDebrid() *uncachedDebrid {
@@ -98,7 +99,8 @@ func (d *uncachedDebrid) handler() http.Handler {
 	mux.HandleFunc("GET /rd/torrents", auth(func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		var items []map[string]string
+		items := make([]map[string]string, 0, len(d.torrents))
+		w.Header().Set("X-Total-Count", fmt.Sprint(max(len(d.torrents), d.listTotal)))
 		for id, h := range d.torrents {
 			st := "downloading"
 			if d.cached[h] && d.selected[id] {
@@ -262,7 +264,7 @@ func (e *uncachedEnv) setCachedOnly(on bool) {
 	e.mgr.SetConfig(e.cfg)
 }
 
-func newUncachedEnv(t *testing.T, kind string, cachedOnly, usenet bool) *uncachedEnv {
+func newUncachedEnv(t *testing.T, kind string, cachedOnly, usenet bool, addSpacing time.Duration) *uncachedEnv {
 	t.Helper()
 	remote := newUncachedDebrid()
 	srv := httptest.NewServer(remote.handler())
@@ -272,7 +274,7 @@ func newUncachedEnv(t *testing.T, kind string, cachedOnly, usenet bool) *uncache
 	cfg.Debrid.Providers = []config.DebridProvider{{ID: kind, Name: kind, Kind: kind, APIKey: uncachedKey, Enabled: true}}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	dbr := debrid.NewService(cfg.Debrid, debrid.Options{Logger: quiet,
-		ProviderOptions: debrid.ProviderOptions{HTTPClient: srv.Client(), PollInterval: time.Millisecond, ReadyPolls: 2},
+		ProviderOptions: debrid.ProviderOptions{HTTPClient: srv.Client(), PollInterval: time.Millisecond, ReadyPolls: 2, RealDebridAddSpacing: addSpacing},
 		NewProvider: func(pc config.DebridProvider, po debrid.ProviderOptions) (debrid.Provider, error) {
 			po.BaseURL = srv.URL + map[string]string{config.DebridRealDebrid: "/rd", config.DebridTorBox: "/tb"}[pc.Kind]
 			return debrid.NewProvider(pc, po)
@@ -334,7 +336,17 @@ func uncachedStart(session, ext string) string {
 // and the text the player shows.
 func (e *uncachedEnv) decide(t *testing.T, session string) (float64, string) {
 	t.Helper()
-	mc := decodeJSON(t, e.f.get(t, uncachedDecision(session, true), append(jsonAccept, "X-Plex-Product", "Plex Web", "X-Plex-Client-Identifier", session)...))
+	rec := e.f.get(t, uncachedDecision(session, true), append(jsonAccept, "X-Plex-Product", "Plex Web", "X-Plex-Client-Identifier", session)...)
+	if rec.Code == http.StatusServiceUnavailable {
+		var body struct {
+			Error struct{ Message string } `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return float64(rec.Code), body.Error.Message
+	}
+	mc := decodeJSON(t, rec)
 	if mc["mdeDecisionText"] != nil && mc["mdeDecisionText"] != mc["generalDecisionText"] {
 		t.Fatalf("Plex Web decision texts disagree: %v", mc)
 	}
@@ -349,51 +361,47 @@ func (e *uncachedEnv) onAccount() int {
 	return len(e.remote.torrents)
 }
 
-// Every release of the title is a torrent no debrid account holds. Whatever
-// the provider (Real-Debrid adds and inspects; TorBox answers a bulk instant
-// check) and the owner's Cached torrents only switch, each Plex path ends
-// with the reason instead of a spinner: the decision for Plex Web (JSON,
-// mdeDecisionText) and Android TV (XML), the remembered failure for the
-// start.m3u8 that follows it, and for start.mpd and part requests a terminal status plus
-// the reason as terminationText on the client's next timeline. With the
-// switch on nothing is left on the account. With it off exactly one release
-// is sent to download, retries follow it rather than adding it again, and it
-// plays once the download finishes. The switch takes effect without a
-// restart.
+// Cached-only failures finish the attempt. Queued downloads are retryable
+// across decision, start and part routes. Replays follow the same download
+// until it finishes, and changing the cached-only setting applies immediately.
 func TestEveryCandidateUncachedMatrix(t *testing.T) {
 	for _, kind := range []string{config.DebridRealDebrid, config.DebridTorBox} {
 		for _, cachedOnly := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/cachedOnly=%v", kind, cachedOnly), func(t *testing.T) {
-				e := newUncachedEnv(t, kind, cachedOnly, false)
+				// Exercise every endpoint through a completed download without
+				// spending a real account spacing interval between requests.
+				e := newUncachedEnv(t, kind, cachedOnly, false, time.Nanosecond)
 				want := msgNotCachedOnly
+				webStatus, decisionStatus, startStatus, retryAfter := float64(codeGeneralError), http.StatusOK, http.StatusNotFound, ""
 				if !cachedOnly {
-					want = msgDownloadQueued
+					want = "Waiting for the download service…"
+					webStatus, decisionStatus, startStatus, retryAfter = http.StatusServiceUnavailable, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "5"
 				}
-				if code, text := e.decide(t, "web"); code != codeGeneralError || text != want {
+				if code, text := e.decide(t, "web"); code != webStatus || text != want {
 					t.Fatalf("Plex Web decision: %v %q, want %q", code, text, want)
 				}
 				android := map[string]string{"X-Plex-Product": "Plex for Android (TV)", "X-Plex-Client-Identifier": "atv", "X-Plex-Session-Identifier": "atv-play"}
 				rec := e.f.request(t, http.MethodGet, uncachedDecision("atv", false), android)
-				if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `generalDecisionText="`+want+`"`) {
+				if rec.Code != decisionStatus || rec.Header().Get("Retry-After") != retryAfter || !strings.Contains(rec.Body.String(), want) {
 					t.Fatalf("Android TV decision: %d %s", rec.Code, rec.Body.String())
 				}
-				if rec := e.f.request(t, http.MethodGet, uncachedStart("atv", "m3u8"), android); rec.Code != http.StatusNotFound || rec.Header().Get("Retry-After") != "" {
-					t.Fatalf("start.m3u8 after the failed decision: %d", rec.Code)
+				if rec := e.f.request(t, http.MethodGet, uncachedStart("atv", "m3u8"), android); rec.Code != startStatus || rec.Header().Get("Retry-After") != retryAfter {
+					t.Fatalf("start.m3u8 after decision: %d", rec.Code)
 				}
 				for _, path := range []string{uncachedStart("dash", "mpd"), "/library/parts/1000000000000550/1759276800/file.mkv"} {
 					client := map[string]string{"X-Plex-Client-Identifier": "c-" + path[len(path)-3:], "X-Plex-Session-Identifier": "play-" + path[len(path)-3:]}
 					if strings.Contains(path, "/start.") {
-						if rec := e.f.request(t, http.MethodGet, decisionPath(path), client); rec.Code != http.StatusOK {
+						if rec := e.f.request(t, http.MethodGet, decisionPath(path), client); rec.Code != decisionStatus {
 							t.Fatalf("decision before %s: %d %s", path, rec.Code, rec.Body.String())
 						}
 					}
-					if rec := e.f.request(t, http.MethodGet, path, client); rec.Code != http.StatusNotFound {
+					if rec := e.f.request(t, http.MethodGet, path, client); rec.Code != startStatus || rec.Header().Get("Retry-After") != retryAfter {
 						t.Fatalf("%s: %d", path, rec.Code)
 					}
 					client["Accept"] = "application/json"
 					tl := decodeJSON(t, e.f.request(t, http.MethodGet, "/:/timeline?ratingKey=1000000000000550&key=%2Flibrary%2Fmetadata%2F1000000000000550&state=buffering&time=0&duration=8340000", client))
-					if tl["terminationText"] != want {
-						t.Fatalf("timeline after %s: %v, want terminationText %q", path, tl, want)
+					if cachedOnly && tl["terminationText"] != want || !cachedOnly && tl["terminationText"] != nil {
+						t.Fatalf("timeline after %s: %v", path, tl)
 					}
 				}
 				// Retries answer the same, without new adds.
@@ -407,7 +415,7 @@ func TestEveryCandidateUncachedMatrix(t *testing.T) {
 					}
 					// Turned off in the console: the next Play downloads.
 					e.setCachedOnly(false)
-					if _, text := e.decide(t, "toggled"); text != msgDownloadQueued {
+					if _, text := e.decide(t, "toggled"); text != "Waiting for the download service…" {
 						t.Fatalf("after turning cached-only off: %q", text)
 					}
 				}
@@ -425,26 +433,59 @@ func TestEveryCandidateUncachedMatrix(t *testing.T) {
 	}
 }
 
+func TestRealDebridPacingPreservesUncachedPlaybackReason(t *testing.T) {
+	for _, cachedOnly := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cachedOnly=%v", cachedOnly), func(t *testing.T) {
+			e := newUncachedEnv(t, config.DebridRealDebrid, cachedOnly, false, 0)
+			wantCode, wantText := float64(codeGeneralError), msgNotCachedOnly
+			if !cachedOnly {
+				wantCode, wantText = http.StatusServiceUnavailable, "Waiting for the download service…"
+			}
+			for _, session := range []string{"first", "retry"} {
+				if code, message := e.decide(t, session); code != wantCode || message != wantText {
+					t.Fatalf("%s: got %v %q, want %v %q", session, code, message, wantCode, wantText)
+				}
+			}
+			if adds, remaining := len(e.remote.added()), e.onAccount(); adds != 1 || remaining != 0 {
+				t.Fatalf("expected one cache probe and no queued download, got %d adds and %d on account", adds, remaining)
+			}
+		})
+	}
+}
+
+func TestRealDebridListOverBudgetDefersPlayback(t *testing.T) {
+	e := newUncachedEnv(t, config.DebridRealDebrid, false, false, time.Nanosecond)
+	e.remote.mu.Lock()
+	e.remote.listTotal = 16_001
+	e.remote.mu.Unlock()
+	if code, message := e.decide(t, "list-over-budget"); code != http.StatusServiceUnavailable || message != "Waiting for the download service…" {
+		t.Fatalf("got %v %q, want the download-service retry", code, message)
+	}
+	if adds := e.remote.added(); len(adds) != 0 {
+		t.Fatalf("added torrents after an incomplete list: %v", adds)
+	}
+}
+
 // A refused download and an account at its download limit say so, and a
 // Usenet provider that found nothing is named.
 func TestUncachedReasonsAreNamed(t *testing.T) {
-	e := newUncachedEnv(t, config.DebridRealDebrid, false, false)
+	e := newUncachedEnv(t, config.DebridRealDebrid, false, false, 0)
 	e.remote.refuse = "slots"
 	if _, text := e.decide(t, "slots"); text != msgDownloadLimit {
 		t.Fatalf("download limit: %q", text)
 	}
-	e = newUncachedEnv(t, config.DebridRealDebrid, false, false)
+	e = newUncachedEnv(t, config.DebridRealDebrid, false, false, 0)
 	e.remote.refuse = "infringing"
 	// Every blocked release is independent; none pauses the account.
 	e.ix.torrents = e.ix.torrents[1:2]
 	if _, text := e.decide(t, "refused"); text != msgDownloadRefused {
 		t.Fatalf("refused: %q", text)
 	}
-	e = newUncachedEnv(t, config.DebridTorBox, true, true)
+	e = newUncachedEnv(t, config.DebridTorBox, true, true, 0)
 	if _, text := e.decide(t, "usenet"); text != msgNotCachedOnlyNoNZB {
 		t.Fatalf("Usenet found nothing: %q", text)
 	}
-	e = newUncachedEnv(t, config.DebridTorBox, true, true)
+	e = newUncachedEnv(t, config.DebridTorBox, true, true, 0)
 	e.ix.usenet = []core.Release{{ID: "u1", GUID: "u1", Indexer: "offline", Name: "Fjord.Harbor.1999.1080p.WEB-DL.H264-NZB", Size: 6 << 30, PubDate: time.Now().Add(-24 * time.Hour), NZBURL: "x"}}
 	e.ix.nzbErr = fmt.Errorf("nzb: %w", core.ErrArticleMissing)
 	if _, text := e.decide(t, "usenet2"); text != msgNotCachedOnlyBadNZB {

@@ -33,6 +33,12 @@ type VersionHandles interface {
 	MatchSession(context.Context, VersionScope, string, string) error
 }
 
+// StoredVersionLookup maps an issued handle without listing offers or preparing
+// a source. The caller must authorize the item before returning metadata.
+type StoredVersionLookup interface {
+	LookupStoredVersion(context.Context, VersionScope, string) (VersionTarget, error)
+}
+
 // StaleVersionResolver identifies a previously issued version handle on this
 // surface whose release is no longer offered, while still verifying the viewer
 // can access its parent item.
@@ -53,10 +59,28 @@ type EditionBatch interface {
 	EditionsMany(context.Context, *core.Viewer, core.Device, []core.RatingKey) (map[core.RatingKey][]Version, error)
 }
 
+// ProjectedVersionHandles stores handles from an authoritative server-side
+// version projection. Playback still verifies authorization and eligibility.
+type ProjectedVersionHandles interface {
+	IssueProjectedVersions(context.Context, VersionScope, RatingKey, []string) (map[string]string, error)
+}
+
 // VersionHandleBatch is an optional bounded batch capability. It validates the
 // whole requested offer set once and issues all handles atomically.
 type VersionHandleBatch interface {
 	IssueBatch(context.Context, VersionScope, core.RatingKey, []string) (map[string]string, error)
+}
+
+// VersionOfferRecorder associates rendered release facts with the handles
+// issued to this device, so admission can honour the source and track menu.
+type VersionOfferRecorder interface {
+	RememberVersionOffer(VersionScope, string, core.ReleaseVariant)
+}
+
+// VersionHandlePreview authorizes version names for item-scoped detail.
+// Playback registers a selected name through ListedVersionHandles.
+type VersionHandlePreview interface {
+	PreviewVersionHandles(context.Context, VersionScope, core.RatingKey, []string) (map[string]string, error)
 }
 
 // VersionSlots is the cache-independent, configured version menu capability.
@@ -64,6 +88,11 @@ type VersionHandleBatch interface {
 // browse projection and must never search or resolve a title.
 type VersionSlots interface {
 	VersionSlots(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error)
+}
+
+// VersionSourceHealth exposes already-recorded source failures without probing.
+type VersionSourceHealth interface {
+	VersionSourceUnavailable(core.RatingKey, core.Release) bool
 }
 
 // VersionChoices inspects and clears a viewer's remembered version choice
@@ -94,4 +123,10 @@ type ListedVersionHandles interface {
 // live playback session's replacement release.
 type OfflineVersionHandles interface {
 	ResolveOfflineVersion(context.Context, VersionScope, core.RatingKey, string) (VersionTarget, error)
+}
+
+// VersionDeliveryChecker tests a version's cached facts against the surface's
+// playback negotiation. False with no error means delivery is unverified.
+type VersionDeliveryChecker interface {
+	CheckVersionDelivery(PlanRequest, ReleaseVariant) (bool, *core.VersionIneligibleError)
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/egress"
 )
 
 // anthropicVersion is the Messages API version header.
@@ -73,8 +74,12 @@ func (c *Client) anthropicChatBudget(ctx context.Context, base string, cfg confi
 		req.Messages = append(req.Messages, anthropicMessage(m))
 	}
 	req.System = strings.Join(system, "\n\n")
+	var retries *int
+	if _, bounded := ctx.Value(chatBudgetKey{}).(int); !bounded {
+		retries = new(int)
+	}
 	var out anthropicResponse
-	if _, err := c.postJSON(ctx, base+"/messages", anthropicHeaders(cfg.APIKey), req, &out); err != nil {
+	if _, err := c.postJSON(ctx, base+"/messages", anthropicHeaders(cfg.APIKey), req, &out, retries); err != nil {
 		return "", fmt.Errorf("llm chat: %w", err)
 	}
 	if out.StopReason == "refusal" {
@@ -85,6 +90,9 @@ func (c *Client) anthropicChatBudget(ctx context.Context, base string, cfg confi
 		if b.Type == "text" {
 			text.WriteString(b.Text)
 		}
+	}
+	if out.StopReason == "max_tokens" {
+		return text.String(), errTruncated
 	}
 	if text.Len() == 0 {
 		return "", fmt.Errorf("llm chat: empty reply")
@@ -107,6 +115,9 @@ type Model struct {
 // speech and image models.
 func (c *Client) Models(ctx context.Context) ([]Model, error) {
 	cfg := c.config()
+	if cfg.BuiltIn {
+		ctx = egress.WithOperatorCredential(ctx)
+	}
 	p, base := cfg.Endpoint()
 	if base == "" {
 		return nil, fmt.Errorf("an endpoint URL is required")
@@ -149,7 +160,7 @@ func (c *Client) getJSON(ctx context.Context, url string, h http.Header, out any
 		return err
 	}
 	req.Header = h
-	_, err = c.do(req, out)
+	_, _, err = c.do(req, out)
 	return err
 }
 

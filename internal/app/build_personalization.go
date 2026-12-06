@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"github.com/braedonsaunders/ether/internal/admin"
 	"path/filepath"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 )
 
 func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error {
+	cfg = admin.RuntimeSourceConfig(cfg)
 	log := a.log
 	dataDir := a.opts.DataDir
 	var err error
@@ -33,7 +35,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	// closed until buildPlexWatch installs per-viewer consent checks, so a
 	// server without Plex never accumulates undeliverable journal rows.
 	a.state = state.New(a.db, state.Options{
-		Now:                parityClock(),
+		Now:                a.fixtureClock(),
 		Logger:             log.With("component", "state"),
 		Availability:       a.dbAvail,
 		PendingSQLite:      store.DialectOf(a.db) == store.SQLite,
@@ -95,12 +97,15 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		}
 	})
 	a.trakt = trakt.New(trakt.Options{
-		Config:  cfg.Trakt,
-		DB:      a.db,
-		Sealer:  a.cfg,
-		Catalog: a.catalog,
-		NodeID:  a.clusterNodeID(),
-		Logger:  log.With("component", "trakt"),
+		Config:           cfg.Trakt,
+		State:            a.state,
+		ProgressCatalog:  a.catalog,
+		PlaybackActivity: a.traktPlaybackActivity,
+		DB:               a.db,
+		Sealer:           a.cfg,
+		Catalog:          a.catalog,
+		NodeID:           a.clusterNodeID(),
+		Logger:           log.With("component", "trakt"),
 		OnTokenExpired: func(userID int64, username, errMsg string) {
 			a.emitTokenExpired("trakt", "watch_sync", username, userID, errMsg)
 		},
@@ -154,8 +159,9 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		return out
 	}
 	a.built = make(chan struct{})
-	if a.personalize, err = personalize.New(personalize.Options{
-		Ready: a.built,
+	personalizeOptions := personalize.Options{
+		ScheduleMaintenanceExternally: true,
+		Ready:                         a.built,
 		PersonalWatchlist: func(ctx context.Context, u *core.User) ([]core.Title, error) {
 			if a.watchlist == nil {
 				return nil, nil
@@ -174,7 +180,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 			page, err := a.collections.Items(ctx, u, key, 0, 500)
 			return page.Items, err
 		},
-		Now:          parityClock(),
+		Now:          a.fixtureClock(),
 		RefreshEvery: parityRefreshEvery(),
 		Ranker:       parityRankerOptions(),
 		DB:           a.db, Catalog: a.catalog, State: a.state, Events: a.state, Users: a.users,
@@ -194,6 +200,8 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		PageLibraries:   a.pageLibraries,
 		Surfaces:        a.recommendationSurfaces,
 		PageCandidates:  a.pluginPageCandidates,
+		AppPageRows:     a.recommendationAppRows,
+		TVDiscoveryRows: a.tvDiscoveryRows,
 		UserPolicy:      a.safety.UserPolicy, Allowed: a.safety.Allowed,
 		LLM: a.llm, Trakt: a.trakt, Playlists: a.playlists, Favorites: a.favoriteSignals, FavoriteShowsFor: a.favorites.HasTitles, NotInterested: a.notInterestedSignals, NotInterestedSnapshot: a.notInterestedSnapshot,
 		ExtraHomeRows: a.extraHomeRows,
@@ -243,13 +251,27 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 			}
 			return c.Catalog.Language
 		},
-	}); err != nil {
+	}
+	if a.opts.fixtureNow != nil {
+		personalizeOptions.Location = a.opts.fixtureNow().Location()
+	}
+	if err := personalizeOptions.UpgradeRecommendationHistory(ctx); err != nil {
+		return fmt.Errorf("personalization history: %w", err)
+	}
+	if a.personalize, err = personalize.New(personalizeOptions); err != nil {
 		return fmt.Errorf("personalization: %w", err)
+	}
+	if a.collections != nil {
+		a.collections.SetCollectionPageCleanup(a.personalize.WithCollectionPageCleanup)
 	}
 	// One-time: the Home layout and collection rows become Recommendations
 	// pages (rows-pages-v1).
 	if err := a.migrateRowsPages(ctx); err != nil {
 		a.log.Warn("recommendations: could not move the Home layout onto Recommendations pages; retrying next start", "err", err)
+	}
+	if err := a.personalize.InitializeEtherCollections(ctx); err != nil {
+		a.personalize.Close()
+		return fmt.Errorf("built-in row collections: %w", err)
 	}
 	if err := parityWarmPersonalization(ctx, a); err != nil {
 		a.personalize.Close()
@@ -264,6 +286,8 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		CacheDir:  filepath.Join(dataDir, "subtitles"),
 		Logger:    log.With("component", "subtitles"),
 		UserAgent: "Ether v" + a.opts.Version,
+
+		AddonSubtitleSealer: a.cfg,
 	})
 
 	return nil

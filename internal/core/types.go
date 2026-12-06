@@ -21,11 +21,25 @@ const SetupOwnerID int64 = 1<<63 - 1
 type MediaType string
 
 const (
+	ManualPoster = 1 << iota
+	ManualBackdrop
+	ManualLogo
+	ManualStill
+)
+
+const (
 	TypeMovie   MediaType = "movie"
 	TypeShow    MediaType = "show"
 	TypeSeason  MediaType = "season"
 	TypeEpisode MediaType = "episode"
 )
+
+// ManualTitleSource is an explicitly attached stream or granted file.
+type ManualTitleSource struct {
+	Plugin string `json:"plugin"`
+	Kind   string `json:"kind"`
+	Ref    string `json:"ref"`
+}
 
 // IDs are the external identifiers of a title. Episodes carry their show's
 // IMDb/TVDB ids in ShowIDs on Title, and their own TMDB episode id here.
@@ -84,20 +98,28 @@ type TitleFact struct {
 // Title is a catalogue item: movie, show, season or episode. Image paths are
 // TMDB paths ("/abc.jpg"); the front end turns them into URLs.
 type Title struct {
-	Key  RatingKey `json:"key"`
-	Type MediaType `json:"type"`
-	IDs  IDs       `json:"ids"`
+	Key          RatingKey `json:"key"`
+	Type         MediaType `json:"type"`
+	IDs          IDs       `json:"ids"`
+	ManualType   string    `json:"manualType,omitempty"`
+	ManualSearch string    `json:"-"`
+
+	AttachedSource bool `json:"-"`
+	ManualArtwork  int  `json:"-"`
 
 	// Plugin kind projections (spec §6.3, additive). KindLevel is the
 	// declared MediaKindMeta level key a projected plugin item came from
 	// (empty for catalogue titles); LibraryID is the owning library, set so
 	// protocols can type and section a plugin item without a re-lookup.
-	KindLevel     string    `json:"kindLevel,omitempty"`
-	LibraryID     LibraryID `json:"-"`
-	ItemIndex     int       `json:"-"`
-	PluginAddedAt int64     `json:"-"`
-	LandscapeCard bool      `json:"-"`
-	DateDisplay   string    `json:"-"`
+	KindLevel        string                 `json:"kindLevel,omitempty"`
+	LibraryID        LibraryID              `json:"-"`
+	ItemIndex        int                    `json:"-"`
+	OrderedList      bool                   `json:"-"` // plugin level with explicit ordered membership
+	PluginAddedAt    int64                  `json:"-"`
+	KindLaunchable   bool                   `json:"-"` // a client runtime opens this item instead of a media stream
+	KindPresentation *KindTitlePresentation `json:"-"`
+	LandscapeCard    bool                   `json:"-"`
+	DateDisplay      string                 `json:"-"`
 	// MBItemType is the MediaBrowser (Jellyfin/Emby) item type the owning
 	// kind's presentation declares for KindLevel (MusicAlbum, Audio, Book,
 	// AudioBook, …); empty for catalogue titles and for levels the kind
@@ -241,10 +263,43 @@ type ShowTrajectory struct {
 	SticksLanding bool      `json:"sticksLanding,omitempty"`
 }
 
+// IsAnime uses catalogue keywords or Japanese animation metadata.
+// WatchedThreshold is the fraction of a video or audio item that counts as finished.
+const WatchedThreshold = 0.90
+
+// EpisodeShowKey identifies the series of an episode, including episodes
+// with allocated keys whose ancestry is stored on the title.
+func (t Title) EpisodeShowKey() RatingKey {
+	if t.Type != TypeEpisode {
+		return 0
+	}
+	if t.ShowKey != 0 {
+		return t.ShowKey
+	}
+	return t.Key.Parent().Parent()
+}
+
+func (t *Title) IsAnime() bool {
+	for _, k := range t.Keywords {
+		if strings.EqualFold(k, "anime") {
+			return true
+		}
+	}
+	if !strings.EqualFold(t.Language, "ja") {
+		return false
+	}
+	for _, g := range t.Genres {
+		if strings.EqualFold(g, "Animation") {
+			return true
+		}
+	}
+	return false
+}
+
 // IsReleased reports a passed release/air date or a verified movie home release.
 // Home evidence does not change the theatrical date used for date added.
 func (t *Title) IsReleased(now time.Time) bool {
-	return (!t.Released.IsZero() && !t.Released.After(now)) || (t.Type == TypeMovie && t.HomeReleaseChecked && !t.HomeReleased.IsZero() && !t.HomeReleased.After(now))
+	return (t.ManualType != "" && t.Released.IsZero()) || (!t.Released.IsZero() && !t.Released.After(now)) || (t.Type == TypeMovie && t.HomeReleaseChecked && !t.HomeReleased.IsZero() && !t.HomeReleased.After(now))
 }
 
 // IsFutureRelease distinguishes a future cinema date from a movie already
@@ -271,6 +326,7 @@ var (
 	ErrArchiveUnstreamable = errors.New("this archive format or compression method cannot be streamed")
 	ErrSourceUnavailable   = errors.New("media source temporarily unavailable")
 	ErrBudgetExhausted     = errors.New("indexer daily budget exhausted")
+	ErrIndexerHostBusy     = errors.New("indexer host busy")
 	ErrStreamLimit         = errors.New("stream limit reached")
 	ErrUnauthorized        = errors.New("unauthorized")
 	// ErrPolicyUnconfirmed means the durable policy store could not be read.
@@ -291,6 +347,15 @@ func (videoTranscodingDisabledError) Error() string {
 }
 
 func (videoTranscodingDisabledError) Unwrap() error { return ErrNotAvailable }
+
+// ErrKindCandidatesRejected means the plugin received releases but returned
+// no playable candidate.
+var ErrKindCandidatesRejected = fmt.Errorf("releases found but rejected: %w", ErrReleaseRejected)
+
+// PlaybackRejectionReason identifies server-approved details for client display.
+type PlaybackRejectionReason uint8
+
+const PlaybackRejectionSceneDateMismatch PlaybackRejectionReason = 1
 
 // RequiredAudioLanguageError reports that no release matched the quality
 // profile's required Audio language. It unwraps to ErrNotAvailable so existing
@@ -405,28 +470,6 @@ func PreparingRetrySeconds(err error, fallback int) int {
 	return fallback
 }
 
-const defaultPreparingMessage = "The item is still being prepared. Try again shortly."
-
-// PreparingMessage returns the viewer-facing message for an ErrPreparing
-// response, including a provider queue reason when one is attached.
-func PreparingMessage(err error) string {
-	if detail := DownloadQueuedDetail(err); detail != "" {
-		return fmt.Sprintf("The item is still being prepared (%s). Try again shortly.", detail)
-	}
-	return defaultPreparingMessage
-}
-
-// PreparingErrorBody encodes the standard JSON media error envelope for preparing.
-func PreparingErrorBody(err error) []byte {
-	b, _ := json.Marshal(map[string]any{
-		"error": map[string]string{
-			"code":    "preparing",
-			"message": PreparingMessage(err),
-		},
-	})
-	return b
-}
-
 // JobsBusyError wraps ErrJobsBusy with an honest refusal message and retry delay (#590).
 type JobsBusyError struct {
 	Message    string
@@ -528,13 +571,16 @@ type User struct {
 // ClientCaps is what a Plex client can play, derived from X-Plex-* headers,
 // the client profile and its declared limits.
 type ClientCaps struct {
+	// StaticRead scopes a MediaBrowser file fallback to its own playback slot.
+	StaticRead         bool `json:"-"`
 	DVProfilesExplicit bool `json:"dvProfilesExplicit,omitempty"` // preserves an explicit empty profile set
 	// DVProfileVariants restricts client-declared profiles to the exact input variants.
 	DVProfileVariants []string `json:"dvProfileVariants,omitempty"`
 	// DVProfilesForced records an owner-forced non-empty Dolby Vision profile list.
 	DVProfilesForced bool `json:"-"`
 	// ForcedOverrideApplied records a runtime declaration replaced by an owner edit.
-	ForcedOverrideApplied bool `json:"-"`
+	ForcedOverrideApplied bool              `json:"-"`
+	OwnerPlayback         OwnerPlaybackCaps `json:"-"`
 	// Broadcast inputs are selected for the channel rendition, independently
 	// of viewer quality preferences. Exclusions last only for this airing.
 	BroadcastBitrateKbps  int      `json:"-"`
@@ -547,6 +593,8 @@ type ClientCaps struct {
 
 	// BestEffortLiveStart bounds startup waits; playlist requests finish admission.
 	BestEffortLiveStart bool `json:"bestEffortLiveStart,omitempty"`
+	// NativeBrowserLiveHLS requires the browser's minimum startup window.
+	NativeBrowserLiveHLS bool `json:"-"`
 	// ProbeLiveWithoutCodecs requires codec analysis even without declared codecs.
 	ProbeLiveWithoutCodecs bool `json:"probeLiveWithoutCodecs,omitempty"`
 	// ProbeLiveInput requests source facts before live delivery selection.
@@ -575,17 +623,23 @@ type ClientCaps struct {
 	PlatformVersion string                    `json:"platformVersion"`
 	Device          string                    `json:"device"`
 	DeviceName      string                    `json:"deviceName"`
-	ClientID        string                    `json:"clientId"` // X-Plex-Client-Identifier
+	Model           string                    `json:"model,omitempty"` // X-Plex-Model, e.g. "AppleTV5,3"; recorded for display
+	ClientID        string                    `json:"clientId"`        // X-Plex-Client-Identifier
 	Version         string                    `json:"version"`
 	MultiviewGroup  string                    `json:"multiviewGroup,omitempty"`
 	MultiviewTile   int                       `json:"multiviewTile,omitempty"`
 
 	// PreferredSourceHeight softly favors a known HD source for a new quality
 	// request. It never constrains eligibility or replaces an active source.
-	PreferredSourceHeight int    `json:"preferredSourceHeight,omitempty"`
-	MaxHeight             int    `json:"maxHeight"`                   // 2160, 1080, 720...
-	ExplicitMaxHeight     bool   `json:"explicitMaxHeight,omitempty"` // true when MaxHeight came from a request header/query limitation rather than a product default
-	MaxHeightSource       string `json:"-"`                           // declaration, preset or override that established MaxHeight
+	PreferredSourceHeight     int    `json:"preferredSourceHeight,omitempty"`
+	MaxHeight                 int    `json:"maxHeight"`                   // 2160, 1080, 720...
+	ExplicitMaxHeight         bool   `json:"explicitMaxHeight,omitempty"` // true when MaxHeight came from a request header/query limitation rather than a product default
+	MaxHeightSource           string `json:"-"`                           // declaration, preset or override that established MaxHeight
+	DeviceMaxHeight           int    `json:"-"`                           // device ceiling before owner quality rules lower MaxHeight
+	DeviceMaxHeightCaptured   bool   `json:"-"`
+	QualityRuleMaxHeight      int    `json:"-"` // current owner resolution limit, independent of device defaults
+	QualityRuleMaxBitrateKbps int    `json:"-"`
+	UploadBudgetCapKbps       int    `json:"-"`
 	// HDRFormats preserves explicit display range declarations for Vela.
 	HDRFormats     []string `json:"hdrFormats,omitempty"`
 	HDR10          bool     `json:"hdr10"`
@@ -608,6 +662,9 @@ type ClientCaps struct {
 
 	// AudioLimits are request-declared limits on source audio and encoded output.
 	AudioLimits []AudioLimit `json:"audioLimits,omitempty"`
+	// TranscodeAACMaxChannels applies only when encoding AAC. A client can
+	// use a different channel layout for copied tracks or other codecs.
+	TranscodeAACMaxChannels int `json:"transcodeAacMaxChannels,omitempty"`
 
 	// TranscodeVideoCodecs and TranscodeAudioCodecs describe ordered output
 	// preferences for the current streaming protocol. Source selection and
@@ -619,6 +676,8 @@ type ClientCaps struct {
 	// Sync) rather than live playback: the resolver prefers compact,
 	// mobile-native releases and the whole file is remuxed (additive).
 	Download bool `json:"download,omitempty"`
+	// OriginalDownload delivers native bytes using the selected source profile.
+	OriginalDownload bool `json:"originalDownload,omitempty"`
 
 	// DownloadSourceMaxHeight permits a higher source on a download retry;
 	// MaxHeight remains the output constraint at the download remuxer.
@@ -653,6 +712,17 @@ type ClientCaps struct {
 	AlwaysEncodeVideo bool `json:"alwaysEncodeVideo,omitempty"`
 }
 
+// SourceCompatibilityCaps keeps device capabilities and removes delivery caps.
+func (c ClientCaps) SourceCompatibilityCaps() ClientCaps {
+	c.MaxBitrateKbps = 0
+	c.QualityRuleMaxBitrateKbps = 0
+	c.UploadBudgetCapKbps = 0
+	if c.DeviceMaxHeightCaptured {
+		c.MaxHeight = c.DeviceMaxHeight
+	}
+	return c
+}
+
 // AudioLimit applies to one audio codec, or all codecs when Codec is "*".
 type AudioLimit struct {
 	Codec, Name, Type string
@@ -680,7 +750,20 @@ func FilterOutSurroundAudio(codecs []string) []string {
 	return kept
 }
 
-func (c ClientCaps) SupportsVideo(codec string) bool { return contains(c.VideoCodecs, codec) }
+// DeliveryVideoCodecs returns the containerized output decoder set.
+func (c ClientCaps) DeliveryVideoCodecs() []string {
+	if len(c.TranscodeVideoCodecs) > 0 {
+		return c.TranscodeVideoCodecs
+	}
+	return c.VideoCodecs
+}
+
+func (c ClientCaps) SupportsVideo(codec string) bool {
+	if codec == "av1" || codec == "av01" {
+		return contains(c.VideoCodecs, "av1") || contains(c.VideoCodecs, "av01")
+	}
+	return contains(c.VideoCodecs, codec)
+}
 
 // EffectiveAlwaysEncodeVideo reports whether the app compatibility override
 // forcing video encoding applies to this request. "No video transcoding" takes
@@ -760,3 +843,34 @@ func contains(xs []string, x string) bool {
 	}
 	return false
 }
+
+// ManualFolder is an owner-granted plugin root available for file attachment.
+type ManualFolder struct {
+	Plugin string `json:"plugin"`
+	Name   string `json:"name"`
+	Root   string `json:"root"`
+}
+
+type ManualFile struct {
+	Name      string             `json:"name"`
+	Path      string             `json:"path"`
+	Directory bool               `json:"directory"`
+	Source    *ManualTitleSource `json:"source,omitempty"`
+}
+
+type ManualFilePage struct {
+	Items []ManualFile `json:"items"`
+	Next  string       `json:"next,omitempty"`
+}
+
+// ServerStreamLimitError identifies a refusal by the server's concurrent
+// stream cap. It also matches ErrStreamLimit for generic admission handling.
+type ServerStreamLimitError struct {
+	Limit int
+}
+
+func (e *ServerStreamLimitError) Error() string {
+	return fmt.Sprintf("%s: server is at its limit of %d streams", ErrStreamLimit, e.Limit)
+}
+
+func (e *ServerStreamLimitError) Unwrap() error { return ErrStreamLimit }

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"net/http"
 	"strconv"
 	"strings"
@@ -61,6 +60,8 @@ func titleDTO(t frontend.Title, state frontend.WatchStatus) map[string]any {
 
 const liveChannelFileBit int64 = 1 << 30
 
+const liveCardCap = 4096
+
 type liveChannelCardMeta struct {
 	title    string
 	overview string
@@ -92,8 +93,16 @@ func (i *instance) rememberLiveCard(channelGUID string, meta liveChannelCardMeta
 	}
 	i.liveMu.Lock()
 	defer i.liveMu.Unlock()
-	if i.liveCards == nil || len(i.liveCards) > 4096 {
+	if i.liveCards == nil {
 		i.liveCards = map[string]liveChannelCardMeta{}
+	}
+	// At the cap, drop one entry rather than the whole map: wiping it made every
+	// card already on screen lose its metadata at once.
+	if _, ok := i.liveCards[channelGUID]; !ok && len(i.liveCards) >= liveCardCap {
+		for k := range i.liveCards {
+			delete(i.liveCards, k)
+			break
+		}
 	}
 	i.liveCards[channelGUID] = meta
 }
@@ -111,9 +120,30 @@ func (i *instance) rememberedLiveCard(channelGUID string) (liveChannelCardMeta, 
 // paintLiveCardArtwork gives On Now cards their channel's artwork, the same
 // grant the channel's detail page issues. Without it every live card was a
 // blank tile with a TV glyph.
-func (i *instance) paintLiveCardArtwork(r *http.Request, v *frontend.Viewer, credential string, items []any) {
-	if i.host.ImageGrants == nil || i.host.LiveTV == nil {
+func (i *instance) paintLiveCardArtwork(r *http.Request, credential string, row frontend.Row, items []any) {
+	if i.host.ImageGrants == nil {
 		return
+	}
+	channels := make(map[string]*frontend.RowLiveChannel, len(items))
+	var channelIDs []string
+	for _, entry := range row.Entries {
+		ch := entry.LiveChannel
+		if entry.Kind != frontend.RowEntryLiveChannel || ch == nil || len(ch.Images) == 0 {
+			continue
+		}
+		guid, err := ids.StringGUID(ids.Channel, ch.ID)
+		if err == nil {
+			channels[guid] = ch
+			channelIDs = append(channelIDs, ch.ID)
+		}
+	}
+	ctx := r.Context()
+	if batch, ok := i.host.ImageGrants.(frontend.ChannelArtworkGrantBatch); ok {
+		var err error
+		ctx, err = batch.PrepareChannelArtwork(ctx, credential, channelIDs)
+		if err != nil {
+			return
+		}
 	}
 	prefix := i.pathPrefix(r)
 	for _, raw := range items {
@@ -122,15 +152,15 @@ func (i *instance) paintLiveCardArtwork(r *http.Request, v *frontend.Viewer, cre
 			continue
 		}
 		guid, _ := card["content_id"].(string)
-		ch, err := i.host.LiveTV.ResolveChannelGUID(r.Context(), v, guid)
-		if err != nil || ch.ID == "" {
+		ch := channels[guid]
+		if ch == nil {
 			continue
 		}
 		for _, img := range ch.Images {
 			if img.Path == "" {
 				continue
 			}
-			grant, err := i.host.ImageGrants.Issue(r.Context(), frontend.ImageGrantRequest{Credential: credential, Device: device(r), Channel: ch.ID, Image: img})
+			grant, err := i.host.ImageGrants.Issue(ctx, frontend.ImageGrantRequest{Credential: credential, Device: device(r), Channel: ch.ID, Image: img})
 			if err != nil || grant == "" {
 				continue
 			}
@@ -248,7 +278,7 @@ func (i *instance) views(w http.ResponseWriter, r *http.Request) {
 	items := make([]any, 0, len(views)+1)
 	published := false
 	for n, view := range views {
-		if view.ID == nowAvailableLibraryID || view.Name == nowAvailableTitle {
+		if view.ID == nowAvailableLibraryID {
 			published = true
 		}
 		kind := "movies"
@@ -264,12 +294,12 @@ func (i *instance) views(w http.ResponseWriter, r *http.Request) {
 	}
 	if lib, ok := i.host.LiveTV.(frontend.CatchUpLibrary); ok {
 		if visible, err := lib.CatchUpLibraryVisible(r.Context(), v); err == nil && visible {
-			items = append(items, map[string]any{"id": frontend.CatchUpLibraryID, "name": frontend.CatchUpLibraryName, "type": "series", "sort_order": len(items) + 1})
+			items = append(items, map[string]any{"id": catchUpLibraryWireID, "name": frontend.CatchUpPresentationFor(r.Header.Get("Accept-Language")).Library, "type": "series", "sort_order": len(items) + 1})
 		}
 	}
 	if !published {
-		if _, ok := i.nowAvailableTitles(r, v); ok {
-			items = append([]any{map[string]any{"id": nowAvailableLibraryID, "name": nowAvailableTitle, "type": "mixed", "sort_order": 0}}, items...)
+		if _, name := i.nowAvailableTitles(r, v); name != "" {
+			items = append([]any{map[string]any{"id": nowAvailableLibraryID, "name": name, "type": "mixed", "sort_order": 0}}, items...)
 		}
 	}
 	reply(w, 200, map[string]any{"items": items})
@@ -279,17 +309,17 @@ func (i *instance) views(w http.ResponseWriter, r *http.Request) {
 // page does). The shared library placement does not know plugin views, so
 // without this a plugin library's tab answered 503 and the app showed it as
 // empty. ok is false for ordinary libraries.
-func (i *instance) pluginLibraryRows(r *http.Request, v *frontend.Viewer, placement frontend.Placement, view string, limit int) ([]frontend.Row, bool, error) {
+func (i *instance) pluginLibraryRows(r *http.Request, v *frontend.Viewer, placement frontend.Placement, view string, limit int) (frontend.PluginShelfRows, bool, error) {
 	if placement != frontend.PlacementLibrary || view == "" {
-		return nil, false, nil
+		return frontend.PluginShelfRows{}, false, nil
 	}
 	reader, ok := i.host.Experience.(frontend.PluginLibraryRowsReader)
 	if !ok {
-		return nil, false, nil
+		return frontend.PluginShelfRows{}, false, nil
 	}
 	views, err := i.host.Experience.Views(r.Context(), v)
 	if err != nil {
-		return nil, false, nil
+		return frontend.PluginShelfRows{}, false, nil
 	}
 	plugin := false
 	for _, candidate := range views {
@@ -299,13 +329,14 @@ func (i *instance) pluginLibraryRows(r *http.Request, v *frontend.Viewer, placem
 		}
 	}
 	if !plugin {
-		return nil, false, nil
+		return frontend.PluginShelfRows{}, false, nil
 	}
-	rows, err := reader.PluginLibraryRows(r.Context(), v, device(r), view, "")
+	result, err := reader.PluginLibraryRows(r.Context(), v, device(r), view, "")
 	if err != nil {
-		return nil, true, err
+		return frontend.PluginShelfRows{}, true, err
 	}
 	if limit > 0 {
+		rows := result.Rows
 		for n := range rows {
 			if len(rows[n].Items) > limit {
 				rows[n].Items = rows[n].Items[:limit]
@@ -317,7 +348,7 @@ func (i *instance) pluginLibraryRows(r *http.Request, v *frontend.Viewer, placem
 			}
 		}
 	}
-	return rows, true, nil
+	return result, true, nil
 }
 
 func (i *instance) logSectionError(stage string, placement frontend.Placement, view, row string, err error) {
@@ -336,60 +367,83 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	r = r.WithContext(frontend.WithRequestMemo(r.Context()))
-	if r.PathValue("library") == frontend.CatchUpLibraryID {
-		i.catchUpSections(w, r, v, credential)
+	layout := strings.HasSuffix(r.URL.Path, "/layout")
+	rowID := r.PathValue("id")
+	view := r.PathValue("library")
+	limit, include, err := sectionLimits(r, layout, view == "")
+	if err != nil {
+		problem(w, 422, "https://siloserver.org/docs/api/v2/problems/validation_failed", "Unprocessable Entity", err.Error())
 		return
 	}
-	var configGen uint64
+	if isCatchUpLibrary(view) {
+		i.catchUpSections(w, r, v, credential, layout, rowID, limit)
+		return
+	}
+	var configGen, layoutGen uint64
 	if i.host.PageFreshness != nil {
-		configGen = i.host.PageFreshness().Config
+		freshness := i.host.PageFreshness()
+		configGen, layoutGen = freshness.Config, freshness.Layout
 	}
-	cacheKey := siloSectionKey(v, configGen, device(r), r.URL.RequestURI())
-	if cached, ok := i.cachedSections(cacheKey); ok {
-		reply(w, 200, map[string]any{"sections": cached})
+	var policyGen int64
+	if source, ok := i.host.Experience.(interface {
+		PolicyGeneration(context.Context) (int64, error)
+	}); ok {
+		policyGen, err = source.PolicyGeneration(r.Context())
+		if err != nil {
+			i.logSectionError("policy", frontend.PlacementHome, "", "", err)
+			http.Error(w, "Unavailable", 503)
+			return
+		}
+	}
+	placement, native, err := i.sectionPlacement(r, v, view)
+	if err != nil {
+		sectionReadError(w, err)
 		return
+	}
+	cacheKey := siloSectionKey(v, configGen, layoutGen, policyGen, device(r), i.pathPrefix(r), r.URL.RequestURI())
+	if !layout && rowID == "" {
+		if cached, ok := i.cachedSections(cacheKey); ok {
+			reply(w, 200, map[string]any{"sections": cached.sections})
+			i.recordDeliveredRows(v, cached.impressions)
+			return
+		}
 	}
 	gen := i.sectionsGeneration(v.ID)
-	placement := frontend.PlacementHome
-	view := r.PathValue("library")
-	if view != "" && view != nowAvailableLibraryID {
-		view, err = i.nativeID(r.Context(), "library", view)
-		if err != nil {
+	fetchLimit := 0
+	if !layout && rowID == "" {
+		fetchLimit = limit
+	}
+	rows, partial, err := i.sectionRows(r, v, placement, native, fetchLimit)
+	if err != nil {
+		i.logSectionError("rows", placement, native, "", err)
+		sectionReadError(w, err)
+		return
+	}
+	projected := projectSections(rows, native != "")
+	if rowID != "" {
+		projected = selectSection(projected, rowID)
+		if len(projected) == 0 {
 			notFound(w)
 			return
 		}
 	}
-	if view != "" && view != nowAvailableLibraryID {
-		placement = frontend.PlacementLibrary
+	var entries []any
+	if layout {
+		entries = make([]any, 0, len(projected))
+		for _, section := range projected {
+			entries = append(entries, section.metadata)
+		}
+		projected = projected[:min(include, len(projected))]
 	}
-	limit := 0
-	if text := r.URL.Query().Get("item_limit"); text != "" {
-		limit, err = paging.ParseLimit(text, 0, 100)
-		if err != nil {
-			http.Error(w, "Bad Request", 400)
-			return
+	for n := range projected {
+		section := &projected[n]
+		if limit > 0 && !section.collection {
+			section.trim(limit)
 		}
 	}
-	var rows []frontend.Row
-	if view == nowAvailableLibraryID {
-		rows, err = i.snapshotHome(r, v, limit)
-	} else if pluginRows, ok, e := i.pluginLibraryRows(r, v, placement, view, limit); ok {
-		rows, err = pluginRows, e
-	} else {
-		rows, err = i.host.Experience.Rows(r.Context(), frontend.RowRequest{Viewer: v, Device: device(r), Placement: placement, ViewID: view, Limit: limit})
-	}
-	if err != nil {
-		i.logSectionError("rows", placement, view, "", err)
-		http.Error(w, "Unavailable", 503)
-		return
-	}
-	if view == nowAvailableLibraryID {
-		rows = onlyNowAvailable(rows)
-	}
 	var pageTitles []frontend.Title
-	for _, row := range rows {
-		pageTitles = append(pageTitles, rowTitles(row)...)
+	for _, section := range projected {
+		pageTitles = append(pageTitles, rowTitles(section.row)...)
 	}
 	pageKeys := make([]frontend.RatingKey, 0, len(pageTitles))
 	seenKey := map[frontend.RatingKey]bool{}
@@ -399,37 +453,39 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 			pageKeys = append(pageKeys, title.Key)
 		}
 	}
-	if states, e := i.host.Experience.UserData(r.Context(), v, pageKeys); e != nil {
-		i.logSectionError("user-data", placement, view, "", e)
-	} else {
-		overlays, batched := i.editionOverlays(r, v, pageKeys)
-		artwork := i.sectionArtwork(r, v, credential, pageTitles)
-		r = r.WithContext(context.WithValue(r.Context(), sectionPrepKey{}, sectionPrep{states: states, artwork: artwork, overlays: overlays, batched: batched}))
-	}
-	sections := make([]any, 0, len(rows))
-	seen := map[string]int{}
-	used := map[string]bool{}
-	partial := false
-	for _, row := range rows {
-		// Plugin surface rows are drawn by Vela from the plugin's document;
-		// Silo has no documents and the rows carry no titles.
-		if row.Layout.Present.Surface != nil {
-			continue
+	if len(pageKeys) > 0 {
+		if states, e := i.host.Experience.UserData(r.Context(), v, pageKeys); e != nil {
+			i.logSectionError("user-data", placement, view, "", e)
+		} else {
+			overlays, batched := i.editionOverlays(r, v, pageKeys)
+			artwork := i.sectionArtwork(r, v, credential, pageTitles)
+			r = r.WithContext(context.WithValue(r.Context(), sectionPrepKey{}, sectionPrep{states: states, artwork: artwork, overlays: overlays, batched: batched}))
 		}
-		if len(row.Entries) > 0 && row.Entries[0].Kind == frontend.RowEntryCollection {
-			views, err := i.host.Experience.Views(r.Context(), v)
-			if err != nil {
+	}
+	sections := make([]any, 0, len(projected))
+	var impressions []frontend.NeutralImpression
+	for _, projectedSection := range projected {
+		row := projectedSection.row
+		if projectedSection.collection {
+			views, e := i.host.Experience.Views(r.Context(), v)
+			if e != nil {
 				partial = true
 			} else if section := i.collectionSection(r, v, credential, row, views); section != nil {
+				for key, value := range projectedSection.metadata {
+					if key != "item_limit" {
+						section[key] = value
+					}
+				}
 				sections = append(sections, section)
 			}
 			continue
 		}
+
 		var items []any
 		var e error
 		if row.Purpose == frontend.RowLive {
 			items = i.buildLiveChannelCards(row)
-			i.paintLiveCardArtwork(r, v, credential, items)
+			i.paintLiveCardArtwork(r, credential, row, items)
 			if len(items) == 0 {
 				continue
 			}
@@ -443,78 +499,86 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 			}
 			// One row that cannot be built must not take the whole page
 			// down: the home still opens with the rows that did build.
-			i.logSectionError("row", placement, view, row.ID, e)
+			i.logSectionError("row", placement, native, row.ID, e)
 			partial = true
 			continue
 		}
-		kind := siloSectionType(row, strings.Contains(r.URL.Path, "/library/"))
-		id := row.ID
-		if id == "" {
-			id = "row"
+		section := make(map[string]any, len(projectedSection.metadata)+4)
+		for key, value := range projectedSection.metadata {
+			section[key] = value
 		}
-		base := id
-		for used[id] {
-			seen[base]++
-			id = base + ":" + strconv.Itoa(seen[base])
+		section["items"] = items
+		section["item_limit"] = len(items)
+		if layout || rowID != "" || !row.ScanTruncated && (!row.More || row.RankedTop10) {
+			section["total_count"] = max(len(items), projectedSection.count)
 		}
-		used[id] = true
-		// The app shows a library tab's featured sections only in its hero,
-		// so a library whose rows were all promoted rendered as "Movies is
-		// empty". Featured is a Home distinction.
-		featured := row.Promoted && placement != frontend.PlacementLibrary
-		// The row's Look: a Hero row is featured (drawn in the hero). Every
-		// other layout (Standard, Wide, Tiles, Track list) is a plain
-		// section; "" leaves the app's own choice.
-		switch row.Layout.Present.Layout {
-		case "":
-		case "hero":
-			featured = true
-		default:
-			featured = false
+		if limit > 0 && (layout || rowID != "") && projectedSection.more {
+			section["has_more"] = true
 		}
-		section := map[string]any{"id": id, "title": row.Title, "section_type": kind, "customized": false, "featured": featured, "is_custom": kind == "custom", "item_limit": len(items), "items": items}
-		if !row.More || row.RankedTop10 {
-			section["total_count"] = len(items)
+
+		if row.Purpose != frontend.RowLive && len(items) > 0 {
+			impressions = append(impressions, deliveredSection(row, placement, len(sections), len(items)))
 		}
 		sections = append(sections, section)
 	}
-	if !partial {
-		i.storeSections(cacheKey, v.ID, gen, sections)
+	switch {
+	case layout:
+		body := map[string]any{"sections": entries}
+		if view == "" {
+			body["included_sections"] = sections
+		}
+		reply(w, 200, body)
+	case rowID != "":
+		if len(sections) == 0 {
+			if partial {
+				http.Error(w, "Unavailable", 503)
+			} else {
+				notFound(w)
+			}
+			return
+		}
+		reply(w, 200, sections[0])
+	default:
+		if !partial {
+			i.storeSections(cacheKey, v.ID, gen, sections, impressions)
+		}
+		reply(w, 200, map[string]any{"sections": sections})
 	}
-	reply(w, 200, map[string]any{"sections": sections})
+	i.recordDeliveredRows(v, impressions)
 }
 
 const siloSectionTTL = 15 * time.Second
 
 type siloSectionPage struct {
-	at       time.Time
-	sections []any
+	at          time.Time
+	sections    []any
+	impressions []frontend.NeutralImpression
 }
 
-func siloSectionKey(v *frontend.Viewer, configGen uint64, dev frontend.Device, uri string) string {
+func siloSectionKey(v *frontend.Viewer, configGen, layoutGen uint64, policyGen int64, dev frontend.Device, prefix, uri string) string {
 	id := int64(0)
 	if v != nil {
 		id = v.ID
 	}
-	return strconv.FormatInt(id, 10) + "\n" + strconv.FormatUint(configGen, 10) + "\n" + dev.ID + "\n" + uri
+	return strconv.FormatInt(id, 10) + "\n" + strconv.FormatUint(configGen, 10) + "\n" + strconv.FormatUint(layoutGen, 10) + "\n" + strconv.FormatInt(policyGen, 10) + "\n" + dev.ID + "\n" + prefix + "\n" + uri
 }
 
-func (i *instance) cachedSections(key string) ([]any, bool) {
+func (i *instance) cachedSections(key string) (siloSectionPage, bool) {
 	if i == nil {
-		return nil, false
+		return siloSectionPage{}, false
 	}
 	i.sectionsMu.Lock()
 	defer i.sectionsMu.Unlock()
 	page, ok := i.sectionsCache[key]
 	if !ok || time.Since(page.at) >= siloSectionTTL {
-		return nil, false
+		return siloSectionPage{}, false
 	}
-	return page.sections, true
+	return page, true
 }
 
 // storeSections keeps a page built from the viewer's state at generation
 // gen; a page built across one of the viewer's own changes is not kept.
-func (i *instance) storeSections(key string, viewerID int64, gen uint64, sections []any) {
+func (i *instance) storeSections(key string, viewerID int64, gen uint64, sections []any, impressions []frontend.NeutralImpression) {
 	if i == nil {
 		return
 	}
@@ -541,7 +605,7 @@ func (i *instance) storeSections(key string, viewerID int64, gen uint64, section
 			delete(i.sectionsCache, oldest)
 		}
 	}
-	i.sectionsCache[key] = siloSectionPage{at: time.Now(), sections: sections}
+	i.sectionsCache[key] = siloSectionPage{at: time.Now(), sections: sections, impressions: impressions}
 }
 
 func (i *instance) sectionsGeneration(viewerID int64) uint64 {
@@ -910,7 +974,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		if e == nil {
 			versions, offers, e := i.sourceVersions(r, frontend.VersionScope{Viewer: v, Device: dev, Protocol: "silo", Caps: capability.Client}, d)
 			if e != nil {
-				if writeIndexersPaused(w, e, r.Header.Get("Accept-Language")) {
+				if writePlaybackSourceProblem(w, e, r.Header.Get("Accept-Language")) {
 					return
 				}
 				http.Error(w, "Unavailable", 503)
@@ -939,6 +1003,14 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 				wantedAudio := -1
 				if ordered && i.host.PickAudio != nil {
 					wantedAudio = i.host.PickAudio(frontend.MediaInfo{Streams: streams}, langs)
+				}
+				// A per-language version's effective track is its own
+				// language's, ahead of the viewer's general preference.
+				slotAudio := -1
+				if lang := frontend.VersionSlotLanguage(version.ID); lang != "" {
+					if pos := frontend.AudioPositionForLanguage(frontend.MediaInfo{Streams: streams}, lang); pos >= 0 {
+						wantedAudio, slotAudio, ordered = pos, pos, true
+					}
 				}
 				for si, stream := range streams {
 					if stream.Type == "video" {
@@ -1056,7 +1128,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 						audio = stream.Codec
 					}
 					if stream.Type == "audio" {
-						if ordered && i.host.PickAudio != nil {
+						if ordered && (i.host.PickAudio != nil || slotAudio >= 0) {
 							if si == wantedAudio {
 								chosenAudio = audioOrdinal
 								chosenLanguage = siloAudioLanguage(stream.Language)
@@ -1068,6 +1140,9 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 						}
 						audioOrdinal++
 						track := map[string]any{"default": stream.Default}
+						if slotAudio >= 0 {
+							track["default"] = si == slotAudio
+						}
 						if stream.Codec != "" {
 							track["codec"] = stream.Codec
 						}
@@ -1277,13 +1352,13 @@ func (i *instance) homeCapabilities(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", 401)
 		return
 	}
-	reply(w, 200, map[string]any{"state": "available", "allowed": true, "section_item_limit_max": 100, "collection_rows": true})
+	reply(w, 200, map[string]any{"state": "available", "allowed": true, "section_item_limit_max": maxSectionItemLimit, "row_item_limit_max": maxSectionItemLimit, "include_items_max": maxLayoutIncludedSections, "collection_rows": true})
 }
 func (i *instance) browseRoutes() error {
 	for _, entry := range []struct {
 		path string
 		h    http.HandlerFunc
-	}{{"/api/v2/home/capabilities", i.homeCapabilities}, {"/api/v2/user/libraries", i.views}, {"/api/v2/home/sections", i.sections}, {"/api/v2/home/sections/{id}/items", i.homeSectionItems}, {"/api/v2/library/{library}/sections", i.sections}, {"/api/v2/recommendations/discover", i.discover}, {"/api/v2/recommendations/similar/{id}", i.similar}, {"/api/v2/watch/{id}", i.detail}, {"/api/v2/catalog/items/{id}/versions", i.detail}, {"/api/v2/catalog/items/{id}", i.detail}} {
+	}{{"/api/v2/home/capabilities", i.homeCapabilities}, {"/api/v2/user/libraries", i.views}, {"/api/v2/home/sections", i.sections}, {"/api/v2/home/layout", i.sections}, {"/api/v2/home/sections/{id}/items", i.sections}, {"/api/v2/library/{library}/sections", i.sections}, {"/api/v2/library/{library}/layout", i.sections}, {"/api/v2/library/{library}/sections/{id}/items", i.sections}, {"/api/v2/recommendations/discover", i.discover}, {"/api/v2/recommendations/similar/{id}", i.similar}, {"/api/v2/watch/{id}", i.detail}, {"/api/v2/catalog/items/{id}/versions", i.detail}, {"/api/v2/catalog/items/{id}", i.detail}} {
 		if err := i.router.Handle("GET", entry.path, entry.h); err != nil {
 			return err
 		}

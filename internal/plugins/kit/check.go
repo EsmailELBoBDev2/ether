@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
+	"github.com/braedonsaunders/ether/internal/stremio"
 	"github.com/braedonsaunders/ether/internal/viewspec"
 	"github.com/srwiley/oksvg"
 	"github.com/srwiley/rasterx"
@@ -842,11 +843,13 @@ func (h *recordingHost) CallHost(ctx context.Context, name string, raw json.RawM
 			return nil, wasm.Forbidden("collections: write permission not declared")
 		}
 		return json.RawMessage("null"), nil
+	case "folders.roots":
+		return json.RawMessage(`[]`), nil
 	case "folders.list":
 		if h.man.Ether.Permissions.Folders != "read" {
 			return nil, wasm.Forbidden("folders: read permission not declared")
 		}
-		return json.RawMessage(`[]`), nil
+		return json.RawMessage(`{"entries":[],"nextCursor":"","truncated":false}`), nil
 	case "folders.hashStart", "folders.hashPoll", "folders.hashCancel":
 		if h.man.Ether.Permissions.Folders != "read" {
 			return nil, wasm.Forbidden("folders: read permission not declared")
@@ -857,6 +860,14 @@ func (h *recordingHost) CallHost(ctx context.Context, name string, raw json.RawM
 			return nil, wasm.Forbidden("folders: read permission not declared")
 		}
 		return json.RawMessage(`{"size":1024,"modTime":0,"crc32":"00000000","md5":"00000000000000000000000000000000","sha1":"0000000000000000000000000000000000000000"}`), nil
+	case "folders.frame":
+		if h.man.Ether.Permissions.Folders != "read" {
+			return nil, wasm.Forbidden("folders: read permission not declared")
+		}
+		if callPath := wasm.CallPath(ctx); !plugins.MediaProbeAllowedPath(h.man, callPath, wasm.IsBackgroundCall(ctx)) {
+			return nil, wasm.Forbidden("folders.frame requires a background route")
+		}
+		return json.RawMessage(`{"ref":"blob:sdk-frame","libraryKey":"pk-sdk-check-media"}`), nil
 	case "folders.stat":
 		if h.man.Ether.Permissions.Folders != "read" {
 			return nil, wasm.Forbidden("folders: read permission not declared")
@@ -864,6 +875,12 @@ func (h *recordingHost) CallHost(ctx context.Context, name string, raw json.RawM
 		return json.RawMessage(`{"name":"movie.mkv","path":"movie.mkv","dir":false,"size":1024}`), nil
 	case "notify.owner":
 		return json.RawMessage("null"), nil
+	case "calendar.active":
+		ok, err := plugins.CalendarActive(raw, time.Now())
+		if err != nil {
+			return nil, &wasm.Fault{Code: "bad_arguments", Message: err.Error()}
+		}
+		return json.Marshal(ok)
 	case "ai.complete":
 		if h.man.Ether == nil || !plugins.AIPermissionAllowsComplete(h.man.Ether.Permissions.AI) {
 			return nil, wasm.Forbidden("ai: complete permission not declared")
@@ -1019,6 +1036,9 @@ type routeFixture struct {
 	headers  map[string]string
 	body     json.RawMessage
 	validate func(resp wasm.Response) string
+	// search runs the fixture as a search-time cache-hint ask with this
+	// deadline (wasm.Request.CacheHintSearch).
+	search time.Duration
 }
 
 func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *wasm.Plugin, stringsByLocale map[string]map[string]string, host *recordingHost) {
@@ -1030,6 +1050,8 @@ func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *w
 		len(man.Ether.Schedule) > 0 ||
 		man.HasCapability(plugins.CapStreamSource) ||
 		man.HasCapability(plugins.CapDebridProvider) ||
+		man.HasCapability(plugins.CapDebridCacheHints) ||
+		man.HasCapability(plugins.CapDebridCacheHintsSearch) ||
 		man.HasCapability(plugins.CapLiveTV) ||
 		man.HasCapability(plugins.CapSubtitles) ||
 		man.HasCapability(plugins.CapMarkers) ||
@@ -1133,6 +1155,26 @@ func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *w
 				return ""
 			},
 		})
+		if man.AnswersSeason() {
+			// The season lookup as Ether asks it: the season's first episode
+			// by the id the plugin's stream route takes, the season hint and
+			// no episode hint.
+			sm := man.Stremio()
+			if !sm.HasResource(stremio.ResourceStream) {
+				// A source plugin without a stream resource is asked as one
+				// that inherits the manifest's types and prefixes.
+				sm.Resources = append(append(stremio.Resources(nil), sm.Resources...), stremio.Resource{Name: stremio.ResourceStream, Short: true})
+				if len(sm.Types) == 0 {
+					sm.Types = []string{stremio.TypeMovie, stremio.TypeSeries}
+				}
+			}
+			req := core.SearchRequest{Type: core.TypeEpisode, Season: 1, IDs: core.IDs{IMDB: "tt0012349", TMDB: 12349, TVDB: 12349}}
+			if look, ok := stremio.LookupStreams(ctx, sm, req, nil, nil); ok {
+				season := fixtures[len(fixtures)-1]
+				season.path, season.query = look.Route(), map[string][]string{"season": {"1"}, "imdbId": {"tt0012349"}, "tmdbId": {"12349"}}
+				fixtures = append(fixtures, season)
+			}
+		}
 	}
 
 	// List sources.
@@ -1236,6 +1278,33 @@ func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *w
 				}
 				if doc.Markers == nil {
 					return "markers response must contain a markers array"
+				}
+				return ""
+			},
+		})
+	}
+
+	// Debrid cache hints.
+	if man.HasCapability(plugins.CapDebridCacheHints) || man.HasCapability(plugins.CapDebridCacheHintsSearch) {
+		var search time.Duration
+		if man.HasCapability(plugins.CapDebridCacheHintsSearch) {
+			// Asked at search time, with that deadline instead of Play's.
+			search = min(wasm.CacheHintSearchDeadline, plugins.RuntimeLimitsFor(man).Deadline)
+		}
+		fixtures = append(fixtures, routeFixture{
+			method: "POST",
+			path:   "/ether/debrid/hints",
+			search: search,
+			body:   json.RawMessage(`{"candidates":[{"infoHash":"0123456789abcdef0123456789abcdef01234567","private":false,"providerKinds":["realdebrid"]}]}`),
+			validate: func(resp wasm.Response) string {
+				var doc struct {
+					Cached map[string][]string `json:"cached"`
+				}
+				if err := decodeResponseBody(resp.Body, &doc); err != nil {
+					return "debrid hints response must be a JSON object with a cached map: " + err.Error()
+				}
+				if doc.Cached == nil {
+					return "debrid hints response must contain a cached object"
 				}
 				return ""
 			},
@@ -1480,12 +1549,22 @@ func runRouteFixture(ctx context.Context, rep *Report, plug *wasm.Plugin, fx rou
 	before := host.deferred
 	host.mu.Unlock()
 	deadline := plugins.DeadlineFor(fx.path)
+	if fx.search > 0 {
+		deadline = fx.search
+	}
 	cctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
+	advertised := time.Now().Add(deadline).UTC().Format(time.RFC3339)
+	if fx.search > 0 {
+		// As in production: the search-time ask is told its context
+		// deadline in the search layout, with milliseconds.
+		dl, _ := cctx.Deadline()
+		advertised = dl.UTC().Format(plugins.DeadlineLayout(plugins.Request{Path: fx.path, CacheHintSearch: true}))
+	}
 	headers := map[string]string{
 		"X-Ether-Request-Id": "kit-check",
 		"X-Ether-Locale":     "en",
-		"X-Ether-Deadline":   time.Now().Add(deadline).UTC().Format(time.RFC3339),
+		"X-Ether-Deadline":   advertised,
 	}
 	for k, v := range fx.headers {
 		headers[k] = v
@@ -1497,6 +1576,9 @@ func runRouteFixture(ctx context.Context, rep *Report, plug *wasm.Plugin, fx rou
 		Query:   fx.query,
 		Headers: headers,
 		Body:    fx.body,
+		// Zero outside the search mode: the route's own deadline.
+		Deadline:        fx.search,
+		CacheHintSearch: fx.search > 0,
 	})
 	dur := time.Since(t0)
 	rt := RouteTiming{

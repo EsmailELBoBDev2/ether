@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -45,4 +46,49 @@ func (s *State) FollowedShows(ctx context.Context, since time.Time) ([]ShowActiv
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// CalendarFollowed checks watch activity for the dated candidates of one
+// viewer. The range lookup uses state_watch's (user_id, rating_key) key.
+func (s *State) CalendarFollowed(ctx context.Context, userID int64, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
+	out := make(map[core.RatingKey]bool)
+	for start := 0; start < len(keys); start += 100 {
+		batch := keys[start:min(start+100, len(keys))]
+		values := make([]string, len(batch))
+		args := make([]any, 0, 3*len(batch)+1)
+		for i, key := range batch {
+			first, last := key, key
+			if key.Kind() == core.KindShow {
+				first = core.EpisodeKey(key.TMDB(), 1, 1) - 10_001
+				last = first + 9_999_999
+			}
+			values[i] = "(CAST(? AS BIGINT),CAST(? AS BIGINT),CAST(? AS BIGINT))"
+			args = append(args, int64(key), int64(first), int64(last))
+		}
+		args = append(args, userID)
+		// Use one indexed existence check per candidate without compiling a
+		// separate SELECT and state_watch subquery for each range.
+		rows, err := s.db.QueryContext(ctx, `WITH candidate_ranges(key, first_key, last_key) AS (VALUES `+strings.Join(values, ",")+`)
+			SELECT c.key FROM candidate_ranges c WHERE EXISTS (
+				SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key BETWEEN c.first_key AND c.last_key
+				  AND (w.view_count>0 OR w.view_offset_ns>0) LIMIT 1 OFFSET 0
+			)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var key core.RatingKey
+			if err := rows.Scan(&key); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[key] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

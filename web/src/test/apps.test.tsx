@@ -14,19 +14,22 @@ import { usableAddresses } from "../pages/apps/reachability";
 
 const apiFetch = vi.fn();
 const apiBlob = vi.fn();
+let environmentLocks: Record<string, string> | undefined;
 vi.mock("../lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/api")>();
   return {
     ...actual,
     apiFetch: (...args: unknown[]) => apiFetch(...args),
     apiBlob: (...args: unknown[]) => apiBlob(...args),
+    api: { ...actual.api, viewers: async () => (await apiFetch("/viewers")).viewers },
   };
 });
-vi.mock("../app-context", () => ({
+vi.mock("../app-context", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../app-context")>()),
   useApp: () => ({
     dashboard: { sections: { remote: {} } },
     reloadBoot: vi.fn(),
-    boot: { serverName: "Living Room Ether" },
+    boot: { serverName: "Living Room Ether", environmentLocks },
   }),
 }));
 
@@ -156,6 +159,7 @@ function renderApps(entry: string) {
 describe("Apps connection hub", () => {
   beforeEach(() => {
     setToken("");
+    environmentLocks = undefined;
     apiFetch.mockReset();
     apiBlob.mockReset();
     apiBlob.mockRejectedValue(new Error("QR unavailable"));
@@ -164,6 +168,46 @@ describe("Apps connection hub", () => {
   afterEach(() => {
     setToken("");
     vi.restoreAllMocks();
+  });
+
+  function mockPlexLANSettings(viewerId?: number) {
+    apiFetch.mockImplementation(async (path: string) => {
+      if (path === "/frontends") return [row("plex", "Plex", true)];
+      if (path === "/frontends/plex/settings") return { port: 32400, viewerId };
+      if (path === "/config") return defaultConfig();
+      if (path === "/viewers")
+        return {
+          viewers: [
+            { id: 1, title: "Owner account", isOwner: true },
+            { id: 2, title: "Living room viewer", accessStatus: "active" },
+            { id: 3, title: "Inactive viewer", accessStatus: "inactive" },
+          ],
+        };
+      throw new Error(`Unexpected request: ${path}`);
+    });
+  }
+
+  it("offers only active non-owner viewers for tokenless Plex sign-in", async () => {
+    mockPlexLANSettings();
+    renderApps("/apps/plex");
+    const picker = await screen.findByLabelText("Browse as");
+    expect(picker).toHaveTextContent("No viewer selected");
+    fireEvent.click(picker);
+    expect(await screen.findByRole("option", { name: "Living room viewer" })).toBeVisible();
+    expect(screen.queryByRole("option", { name: "Owner account" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Inactive viewer" })).not.toBeInTheDocument();
+  });
+
+  it("shows the effective Plex viewer and disables the picker under an environment lock", async () => {
+    environmentLocks = { "plex.lanViewerId": "ETHER_PLEX_LAN_VIEWER_ID" };
+    mockPlexLANSettings(2);
+    renderApps("/apps/plex");
+    const picker = await screen.findByLabelText("Browse as");
+    expect(picker).toBeDisabled();
+    expect(await screen.findByText("Living room viewer")).toBeVisible();
+    expect(
+      screen.getByText("Set by the ETHER_PLEX_LAN_VIEWER_ID environment variable."),
+    ).toBeVisible();
   });
 
   it("draws a plugin adapter's served icon like Silo and Vela, and the plug without one", () => {
@@ -711,6 +755,9 @@ describe("Apps connection hub", () => {
       }),
     );
 
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument(),
+    );
     fireEvent.click(screen.getByLabelText("Remove dark wordmark"));
     expect(within(darkPreview).getByRole("img", { name: "Rialto House" })).toHaveAttribute(
       "src",
@@ -811,6 +858,13 @@ describe("Apps connection hub", () => {
         livePreview: "off",
       }),
     );
+
+    const calendar = screen.getByRole("switch", { name: "Offer Calendar" });
+    expect(calendar).toBeChecked();
+    fireEvent.click(calendar);
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(savedSettings?.offerCalendar).toBe(false));
+    expect(screen.getByRole("switch", { name: "Offer Calendar" })).not.toBeChecked();
     vi.restoreAllMocks();
   });
 
@@ -1162,5 +1216,37 @@ describe("Apps connection hub", () => {
     await waitFor(() => expect(revokedId).toBe(7));
     await waitFor(() => expect(screen.queryByText("Wizarr")).not.toBeInTheDocument());
     expect(screen.getByText("Jellyseerr")).toBeInTheDocument();
+  });
+
+  it("saves a Jellyfin Web theme and custom CSS on Apps › Jellyfin", async () => {
+    let savedSettings: Record<string, unknown> | undefined;
+    vi.mocked(apiFetch).mockImplementation(async (path, options) => {
+      if (path === "/frontends") return [row("jellyfin", "Jellyfin", true)];
+      if (path === "/config") return { server: { port: 32400 } };
+      if (path === "/frontends/jellyfin/settings" && options?.method === "PUT") {
+        savedSettings = JSON.parse(String(options.body)) as Record<string, unknown>;
+        return { ok: true };
+      }
+      if (path === "/frontends/jellyfin/settings") return { port: 8096 };
+      if (path === "/frontends/jellyfin/api-keys") return [];
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    renderApps("/apps/jellyfin");
+    expect(await screen.findByRole("heading", { name: "Jellyfin Web look" })).toBeInTheDocument();
+    const trigger = screen.getByRole("button", { name: "Theme" });
+    expect(trigger).toHaveTextContent("Jellyfin default");
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("option", { name: "Mochi" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Custom CSS" }), {
+      target: { value: ".skinHeader { opacity: .9 }" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(savedSettings).toMatchObject({
+        webTheme: "mochi",
+        customCss: ".skinHeader { opacity: .9 }",
+      }),
+    );
   });
 });

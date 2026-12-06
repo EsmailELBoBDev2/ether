@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debuggate"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -42,10 +45,8 @@ type Manager struct {
 	bgCancels     map[int]context.CancelFunc
 	detachedCount int
 	bgWG          sync.WaitGroup
-
-	flightMu   sync.Mutex
-	flights    map[string]*searchFlight
-	pluginRefs sync.Map // standalone managers without a database
+	flights       searchFlights
+	pluginRefs    sync.Map // standalone managers without a database
 }
 
 // Close cancels any detached background cache-fill searches started by
@@ -121,11 +122,21 @@ func NewManager(db *sql.DB, cfgs []config.Indexer, opts Options) *Manager {
 	return m
 }
 
+func (m *Manager) prowlarrURL() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.opts.ProwlarrURL
+}
+
 // Reload replaces the indexer set (call on config change). Existing
 // clients with an unchanged ID keep their in-memory caches.
 func (m *Manager) Reload(cfgs []config.Indexer) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.reloadLocked(cfgs)
+}
+
+func (m *Manager) reloadLocked(cfgs []config.Indexer) {
 	old := map[string]*Client{}
 	for _, cl := range m.clients {
 		old[cl.indexerID()] = cl
@@ -140,7 +151,7 @@ func (m *Manager) Reload(cfgs []config.Indexer) {
 			id = cfg.Name
 		}
 		if cl, ok := old[id]; ok {
-			cl.hosts = m.hosts
+			cl.setProwlarrURL(m.opts.ProwlarrURL)
 			cl.UpdateConfig(cfg)
 			cl.SetClientIdentity(m.opts.ClientIdentity)
 			cl.setOnEvent(m.emitEvent)
@@ -169,13 +180,6 @@ func (m *Manager) Reload(cfgs []config.Indexer) {
 // ApplyConfig reloads indexers and the search-cache TTL from a full
 // config snapshot; subscribe it to config.Store changes.
 func (m *Manager) ApplyConfig(cfg config.Config) {
-	m.opts.ClientIdentity = cfg.ClientIdentity
-	if d := cfg.Resolver.SearchCacheTTL.D(); d > 0 {
-		m.opts.SearchCacheTTL = d
-		for _, cl := range m.Clients() {
-			cl.SetCacheTTL(d)
-		}
-	}
 	indexers := append([]config.Indexer(nil), cfg.Indexers...)
 	if cfg.Prowlarr.Disabled {
 		for i := range indexers {
@@ -184,7 +188,17 @@ func (m *Manager) ApplyConfig(cfg config.Config) {
 			}
 		}
 	}
-	m.Reload(indexers)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.opts.ClientIdentity = cfg.ClientIdentity
+	m.opts.ProwlarrURL = cfg.Prowlarr.URL
+	if d := cfg.Resolver.SearchCacheTTL.D(); d > 0 {
+		m.opts.SearchCacheTTL = d
+		for _, cl := range m.clients {
+			cl.SetCacheTTL(d)
+		}
+	}
+	m.reloadLocked(indexers)
 }
 
 // Clients returns the enabled and disabled clients in priority order.
@@ -302,20 +316,85 @@ func (m *Manager) SearchRescueWith(ctx context.Context, req core.SearchRequest, 
 	seen := map[string]int{}
 	var merged []core.Release
 	for _, s := range slots {
-		if missingAnswer(s.err) {
+		if s.err != nil {
 			core.NoteSearchIncomplete(ctx)
 		}
 		for _, r := range s.results {
 			key := mergeDedupeKey(r)
 			if idx, ok := seen[key]; ok {
-				dup := r
-				dup.Fallbacks = nil
-				merged[idx].Fallbacks = append(merged[idx].Fallbacks, dup)
+				foldDuplicate(&merged[idx], r)
 				continue
 			}
 			seen[key] = len(merged)
 			merged = append(merged, r)
 		}
+	}
+	return merged, nil
+}
+
+type searchOutcome struct {
+	results []core.Release
+	err     error
+	skipped bool
+}
+
+// fleetSearchFailures classifies empty results from a completed fan-out.
+type fleetSearchFailures struct {
+	eligible, budgetErrors int
+	firstNonBudgetErr      error
+}
+
+func (f *fleetSearchFailures) add(err error) {
+	// Category capability skips are ineligible for the fleet's budget and
+	// error totals. The raw outcome still feeds coverage tracking.
+	if errors.Is(err, ErrCategoryUnsupported) {
+		return
+	}
+	f.eligible++
+	if errors.Is(err, core.ErrBudgetExhausted) {
+		f.budgetErrors++
+	} else if err != nil && f.firstNonBudgetErr == nil {
+		f.firstNonBudgetErr = err
+	}
+}
+
+func (f fleetSearchFailures) err() error {
+	switch {
+	case f.eligible > 0 && f.budgetErrors == f.eligible:
+		return fmt.Errorf("all indexers: %w", core.ErrBudgetExhausted)
+	case f.firstNonBudgetErr != nil:
+		return f.firstNonBudgetErr
+	case f.budgetErrors > 0:
+		return fmt.Errorf("indexer coverage incomplete: %w", core.ErrSourceUnavailable)
+	default:
+		return nil
+	}
+}
+
+func classifySearchOutcomes(ctx context.Context, outcomes []searchOutcome) ([]core.Release, error) {
+	var failures fleetSearchFailures
+	seen := map[string]int{}
+	var merged []core.Release
+	for _, s := range outcomes {
+		if s.skipped {
+			continue
+		}
+		failures.add(s.err)
+		if s.err != nil {
+			core.NoteSearchIncomplete(ctx)
+		}
+		for _, r := range s.results {
+			key := mergeDedupeKey(r)
+			if idx, ok := seen[key]; ok {
+				foldDuplicate(&merged[idx], r)
+				continue
+			}
+			seen[key] = len(merged)
+			merged = append(merged, r)
+		}
+	}
+	if len(merged) == 0 {
+		return nil, failures.err()
 	}
 	return merged, nil
 }
@@ -326,6 +405,7 @@ func (m *Manager) SearchRescueWith(ctx context.Context, req core.SearchRequest, 
 // the slowest indexer is done.
 func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
 	clients := m.Clients()
+	ctx = m.reuseWarmSearch(ctx, req, clients)
 	type slot struct {
 		results  []core.Release
 		err      error
@@ -384,9 +464,6 @@ func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 	wg.Wait()
 	timings := make([]SearchTiming, 0, len(clients))
 	for i, s := range slots {
-		if missingAnswer(s.err) {
-			core.NoteSearchIncomplete(ctx)
-		}
 		if !s.skipped {
 			label := clients[i].Name()
 			e := ""
@@ -399,60 +476,44 @@ func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 	m.searchTimingMu.Lock()
 	m.searchTimings = timings
 	m.searchTimingMu.Unlock()
-	seen := map[string]int{}
-	var merged []core.Release
-	var errs []error
-	anySearched := false
+	outcomes := make([]searchOutcome, len(slots))
 	purpose := usagePurpose(ctx)
 	day := time.Now().UTC().Format("2006-01-02")
 	for i, s := range slots {
 		shareKey := clients[i].Name() + "|" + purpose
+		outcomes[i] = searchOutcome{results: s.results, err: s.err, skipped: s.skipped}
 		if s.err != nil {
-			errs = append(errs, s.err)
-			if errors.Is(s.err, errSpeculativeShare) {
-				if m.shouldLogSpeculativeShare(shareKey, day) {
-					m.log.Debug("indexer search failed", "indexer", clients[i].Name(), "err", s.err)
-				}
-			} else {
-				m.log.Debug("indexer search failed", "indexer", clients[i].Name(), "err", s.err)
+			if !errors.Is(s.err, errSpeculativeShare) || m.shouldLogSpeculativeShare(shareKey, day) {
+				m.logSearchFailure(ctx, clients[i], req, s.err)
 			}
 		} else if !s.skipped {
 			m.clearSpeculativeShareLog(shareKey)
 		}
-		if !s.skipped {
-			anySearched = true
-		}
-		for _, r := range s.results {
-			key := mergeDedupeKey(r)
-			if idx, ok := seen[key]; ok {
-				dup := r
-				dup.Fallbacks = nil
-				merged[idx].Fallbacks = append(merged[idx].Fallbacks, dup)
-				continue
-			}
-			seen[key] = len(merged)
-			merged = append(merged, r)
+	}
+	out, err := classifySearchOutcomes(ctx, outcomes)
+	if m.log != nil {
+		if debuggate.Enabled(ctx, m.log) {
+			m.log.Debug("newznab manager search", append([]any{"indexers", len(clients), "results", len(out), "duration_ms", time.Since(searchStart).Milliseconds(), "outcome", logredact.ErrorKind(err)}, safeRequestLogAttrs(req)...)...)
 		}
 	}
-	if len(merged) == 0 && len(errs) > 0 {
-		allBudget := true
-		for _, e := range errs {
-			if !errors.Is(e, core.ErrBudgetExhausted) {
-				allBudget = false
+	return out, err
+}
+
+// foldDuplicate adds r, a duplicate of winner, to winner's Fallbacks. When
+// both carry the same info hash they are one torrent, so r's cached markers
+// join winner's; a name-and-size match proves no such thing.
+func foldDuplicate(winner *core.Release, r core.Release) {
+	if winner.InfoHash != "" && winner.InfoHash == r.InfoHash {
+		for _, kind := range r.DebridCached {
+			if !slices.Contains(winner.DebridCached, kind) {
+				// Clipped, so append copies: the slice may be shared with a cached result.
+				winner.DebridCached = append(slices.Clip(winner.DebridCached), kind)
 			}
 		}
-		if allBudget {
-			return nil, fmt.Errorf("all indexers: %w", core.ErrBudgetExhausted)
-		}
-		if !anySearched && len(clients) > 0 {
-			return nil, errs[0]
-		}
-		if anySearched {
-			// Some indexers errored and none returned results.
-			return nil, errs[0]
-		}
 	}
-	return merged, nil
+	dup := r
+	dup.Fallbacks = nil
+	winner.Fallbacks = append(winner.Fallbacks, dup)
 }
 
 func mergeDedupeKey(r core.Release) string {
@@ -503,10 +564,4 @@ func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 	}
 	b, _, err := cl.fetchNZBReporting(ctx, r)
 	return b, err
-}
-
-// missingAnswer reports an indexer whose answer a fleet search lacks because
-// it was paused or did not answer, rather than because it found nothing.
-func missingAnswer(err error) bool {
-	return errors.Is(err, ErrIndexerPaused) || transientFailure(err)
 }

@@ -1,9 +1,9 @@
 import { WarmingControls } from "../../cache/WarmingControls";
 import { PanelSlots, PluginActionMenu } from "../../../viewspec/slots/Slots";
-import { Badge, Button, Spinner, SubtabNav } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Popover, Spinner, SubtabNav } from "@braedonsaunders/appkit-ui";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { ArrowUpRight, Film, Star } from "lucide-react";
+import { ArrowUpRight, Ellipsis, Film, Pencil, Star, Upload } from "lucide-react";
 import { Artwork } from "../../../components/Artwork";
 import { Drawer } from "../../../components/Drawer";
 import { ErrorPanel } from "../../../components/feedback";
@@ -14,9 +14,13 @@ import { formatRating, ratingSource } from "../../../lib/contentRatings";
 import { fixed } from "../../../lib/format";
 import { useAsync } from "../../../lib/hooks";
 import { localToday } from "../../calendar/model";
+import { AddNzbDrawer, type AddNzbTarget } from "./AddNzbDrawer";
 import { CatalogTags } from "./CatalogTags";
 import { TitleAvailability } from "./TitleAvailability";
 import { TitleEpisodeOrder } from "./TitleEpisodeOrder";
+import { EditTitleDetails } from "./EditTitleDetails";
+import type { ManualTitleSeed } from "./CreateTitleDrawer";
+import { ArrTitleFacts, useArrTitle, type ArrTitle } from "./arrTitle";
 import { TitleMetadataActions } from "./TitleMetadataActions";
 import { TitleCalendar } from "./TitleCalendar";
 import { NextEpisodeCard, TitleEpisodes } from "./TitleEpisodes";
@@ -24,6 +28,7 @@ import { TitleReleases, milestone } from "./TitleReleases";
 import {
   countryName,
   longDate,
+  shortCode,
   shortDate,
   titleScheduleApi,
   type MovieReleases,
@@ -46,10 +51,12 @@ export function TitleInspector({
   watchlistViewers,
   onLibraryChange,
   onMatch,
+  manualSeed,
   openEpisodeOrder = false,
   onEpisodeOrderSaved,
 }: {
   titleKey: string;
+  manualSeed?: ManualTitleSeed;
   onClose: () => void;
   watchlistAction?: ReactNode;
   watchlistViewers?: ReactNode;
@@ -61,6 +68,7 @@ export function TitleInspector({
   const state = useAsync(() => api.title(titleKey), [titleKey]);
   const title = state.data;
   const isShow = title?.type === "show";
+  const arr = useArrTitle(isShow || title?.type === "movie" ? title?.key : undefined);
   // Loaded after title details settle so the server reads the cached row and
   // performs one primary-key lookup against catalog_owner_includes.
   const library = useAsync(
@@ -79,7 +87,12 @@ export function TitleInspector({
     (signal) => (isMovie ? titleScheduleApi.releases(titleKey, signal) : Promise.resolve(null)),
     [titleKey, isMovie],
   );
+  const [editing, setEditing] = useState<{ key: string; title: string }>();
+  const [addingNzb, setAddingNzb] = useState<{ target?: AddNzbTarget } | null>(null);
+  const [episodeMenuOpen, setEpisodeMenuOpen] = useState(false);
+  const [episodeRevision, setEpisodeRevision] = useState(0);
   const [artworkRevision, setArtworkRevision] = useState(0);
+  const [availabilityRevision, setAvailabilityRevision] = useState(0);
   const [orderOpen, setOrderOpen] = useState(openEpisodeOrder);
   const [tab, setTab] = useState<InspectorTab>("overview");
   const [focus, setFocus] = useState<EpisodeFocus | null>(null);
@@ -114,16 +127,33 @@ export function TitleInspector({
     <Drawer
       open
       onClose={onClose}
-      title={title?.title ?? t("Title details")}
+      title={editing?.title ?? title?.title ?? t("Title details")}
       documentTitle={(title?.key === titleKey ? title.title : null) ?? t("Title details")}
       size="lg"
       bodyClassName="overflow-y-auto p-0"
       headerActions={
-        title && (isShow || isMovie) ? (
+        title && !editing && (isShow || isMovie) ? (
           <TitleMetadataActions
             key={title.key}
             title={title}
-            onEpisodeOrder={title.episodeOrder ? () => setOrderOpen(true) : undefined}
+            arr={arr}
+            manualSeed={manualSeed}
+            onEdit={() => setEditing({ key: title.key, title: title.title })}
+            onAddNzb={() =>
+              setAddingNzb(
+                isMovie
+                  ? {
+                      target: {
+                        key: title.key,
+                        label: title.year ? `${title.title} (${title.year})` : title.title,
+                      },
+                    }
+                  : {},
+              )
+            }
+            onEpisodeOrder={
+              title.episodeOrder && !title.manualType ? () => setOrderOpen(true) : undefined
+            }
             onRefresh={async () => {
               await Promise.all([
                 state.reload(),
@@ -143,10 +173,54 @@ export function TitleInspector({
               onLibraryChange?.();
             }}
           />
+        ) : title?.type === "episode" && !editing ? (
+          <Popover
+            open={episodeMenuOpen}
+            onOpenChange={setEpisodeMenuOpen}
+            align="end"
+            trigger={
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-expanded={episodeMenuOpen}
+                aria-label={t("Metadata")}
+                onClick={() => setEpisodeMenuOpen(!episodeMenuOpen)}
+              >
+                <Ellipsis size={16} />
+              </Button>
+            }
+          >
+            <div className="grid min-w-44 gap-0.5 p-1">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="justify-start"
+                onClick={() => {
+                  setEpisodeMenuOpen(false);
+                  setEditing({ key: title.key, title: title.title });
+                }}
+              >
+                <Pencil size={15} />
+                {t("Edit details")}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="justify-start"
+                onClick={() => {
+                  setEpisodeMenuOpen(false);
+                  setAddingNzb({ target: { key: title.key, label: title.title } });
+                }}
+              >
+                <Upload size={15} />
+                {t("Add NZB")}
+              </Button>
+            </div>
+          </Popover>
         ) : null
       }
       subtabs={
-        tabs.length ? (
+        tabs.length && !editing ? (
           <SubtabNav
             ariaLabel={t("Title sections")}
             tabs={tabs}
@@ -156,7 +230,23 @@ export function TitleInspector({
         ) : undefined
       }
     >
-      {title?.episodeOrder && !state.error ? (
+      {title && addingNzb ? (
+        <AddNzbDrawer
+          title={title}
+          schedule={schedule.data ?? null}
+          target={addingNzb.target}
+          defaultEpisodeKey={availabilityKey ?? focus?.key ?? null}
+          onClose={() => setAddingNzb(null)}
+          onAdded={(addedKey) => {
+            setAvailabilityRevision((n) => n + 1);
+            if (isShow) setAvailabilityKey(addedKey);
+            void state.reload();
+            void library.reload();
+            onLibraryChange?.();
+          }}
+        />
+      ) : null}
+      {title?.episodeOrder && !title.manualType && !state.error ? (
         <TitleEpisodeOrder
           key={titleKey}
           details={title.episodeOrder}
@@ -177,8 +267,38 @@ export function TitleInspector({
         <div className="grid min-h-64 place-items-center">
           <Spinner label={t("Loading title details")} />
         </div>
+      ) : editing ? (
+        <EditTitleDetails
+          key={editing.key}
+          titleKey={editing.key}
+          onClose={() => setEditing(undefined)}
+          onSaved={() => {
+            void state.reload();
+            if (editing.key !== title.key) {
+              void schedule.reload();
+              setEpisodeRevision((rev) => rev + 1);
+            }
+            onLibraryChange?.();
+          }}
+        />
       ) : active === "episodes" ? (
-        <TitleEpisodes title={title} schedule={schedule} focus={focus} onCheck={checkEpisode} />
+        <TitleEpisodes
+          key={episodeRevision}
+          arr={arr}
+          title={title}
+          schedule={schedule}
+          focus={focus}
+          onCheck={checkEpisode}
+          onAddNzb={(e) =>
+            setAddingNzb({
+              target: { key: e.key, label: `${title.title} ${shortCode(e)} · ${e.title}` },
+            })
+          }
+          onEdit={(e) => {
+            setFocus({ season: e.season, key: e.key });
+            setEditing({ key: e.key, title: e.title });
+          }}
+        />
       ) : active === "calendar" ? (
         <TitleCalendar title={title} schedule={schedule} onOpen={openEpisode} />
       ) : active === "releases" ? (
@@ -189,9 +309,11 @@ export function TitleInspector({
           schedule={schedule.data ?? null}
           episodeKey={availabilityKey}
           onEpisodeKey={setAvailabilityKey}
+          revision={availabilityRevision}
         />
       ) : (
         <Overview
+          arr={arr}
           watchlistAction={watchlistAction}
           watchlistViewers={watchlistViewers}
           title={
@@ -345,6 +467,7 @@ function LibraryStatusSection({
 }
 
 function Overview({
+  arr,
   watchlistAction,
   watchlistViewers,
   title,
@@ -359,6 +482,7 @@ function Overview({
   onReload,
   onClose,
 }: {
+  arr: ArrTitle;
   watchlistAction?: ReactNode;
   watchlistViewers?: ReactNode;
   title: TitleDetail;
@@ -423,6 +547,7 @@ function Overview({
           </div>
         ) : null}
         <LibraryStatusSection titleKey={title.key} status={library} onChanged={onLibraryReload} />
+        <ArrTitleFacts arr={arr} />
         {isShow ? (
           <NextEpisodeCard
             status={title.status}
@@ -635,7 +760,7 @@ function evidenceLine(code: string) {
   if (code === "playable" || code === "digital") return t("Ready to play");
   if (code === "theatrical") return t("In theatres only");
   if (code === "quality") return t("Hidden by your quality profile");
-  if (code === "searching") return t("Waiting for a release");
+  if (code === "searching") return t("Watching for new releases");
   return "";
 }
 

@@ -31,13 +31,14 @@ var sectionScopes = map[string]Scope{
 	"posters":        Shared,
 	"sharedCache":    Shared,
 	"availability":   Shared,
-	"usenet":         Shared,
 	"indexers":       Shared,
+	"pluginIndexers": Shared, // one search order for the cluster
 	"clientIdentity": Shared, // one wire identity for every node
 	"prowlarr":       Shared, // one connection, and the indexers it syncs, for the cluster
 	"catalog":        Shared,
 	"resolver":       Shared,
 	"quality":        Shared,
+	"discMenus":      Local, // optional runtime and installed files belong to this node
 	"trakt":          Shared,
 	"simkl":          Shared,
 	"mdblist":        Shared,
@@ -48,12 +49,15 @@ var sectionScopes = map[string]Scope{
 	"llm":            Shared,
 	"updates":        Shared, // incl. maxDrain: every node drains the same way
 	"markers":        Shared,
+	"remuxdb":        Shared,
 	"personalize":    Shared,
 	"clients":        Shared,
 	"setupComplete":  Shared,
 	"subtitles":      Shared,
 	"liveTV":         Shared,
 	"plugins":        Shared,
+	// Radarr and Sonarr connections provide library membership on all nodes.
+	"arrIntegrations": Shared,
 	// Spike serves files from this node's disk.
 	"spike": Local,
 	// Each node holds its own connection settings; the URL is sealed.
@@ -67,7 +71,7 @@ var sectionScopes = map[string]Scope{
 var mixedSections = map[string]map[string]Scope{
 	"server": {
 		"trustedProxyCIDRs":        Local,
-		"viewerPortalURL":          Shared,
+		"homeNetworks":             Local,
 		"port":                     Local,
 		"consolePort":              Local,
 		"disableConsoleOnMainPort": Local,
@@ -89,6 +93,7 @@ var mixedSections = map[string]map[string]Scope{
 		"internalAddress": Local,
 	},
 	"plex": {
+		"lanViewerId":                Shared,
 		"fileCheckTimeout":           Shared,
 		"compatibilityVersion":       Shared,
 		"latestCompatibilityVersion": Shared,
@@ -98,11 +103,13 @@ var mixedSections = map[string]map[string]Scope{
 		"ownerPlexId":                Shared,
 		"ownerUsername":              Shared,
 		"claimed":                    Shared,
+		"claimedFromEnvironment":     Shared,
 		"remoteAccess":               Shared,
 		"customUrls":                 Shared,
 		"certHash":                   Shared,
 		"secureConnections":          Shared,
 		"usePlexMetadata":            Shared,
+		"disableWebhooks":            Shared,
 		"delivery":                   Shared,
 		// Each node is reached through its own port forward.
 		"useUpnp":    Local,
@@ -148,12 +155,14 @@ var mixedSections = map[string]map[string]Scope{
 	},
 	"transcode": {
 		"rtxVideo":               Local, // executable, GPU and enhancement resource limits are node-specific
+		"seekPreviews":           Local,
 		"videoTranscoding":       Local, // node-local transcode policy like maxTranscodes
 		"ffmpegPath":             Local,
 		"ffprobePath":            Local,
 		"hwAccel":                Local,
 		"vaapiDevice":            Local,
 		"tempDir":                Local,
+		"pauseReleaseMinutes":    Local,
 		"maxTranscodes":          Local, // sized to this node's hardware
 		"remoteMaxBitrateKbps":   Shared,
 		"remoteUploadBudgetKbps": Shared,
@@ -201,12 +210,31 @@ var mixedSections = map[string]map[string]Scope{
 		"resolverArgs":    Local,
 		"resolverTimeout": Local,
 	},
+	"usenet": {
+		// The accounts, their routing and repair are one decision for the
+		// cluster (each node gets its share of the connections).
+		"providers":     Shared,
+		"repair":        Shared,
+		"minIdle":       Shared,
+		"loadMode":      Shared,
+		"releaseHealth": Shared,
+		// Whether unchecked article bytes may leave early is the owner's
+		// delivery policy, not a property of the node.
+		"serveArticlePrefix": Shared,
+		// How many articles a stream fetches at once follows this node's
+		// network.
+		"readAheadParallel":    Local,
+		"readParallel":         Local,
+		"prefetchParallel":     Local,
+		"prefetchSharePercent": Local,
+	},
 	"debrid": {
 		// The owner's accounts and acceptance policy are one decision for
 		// the cluster.
-		"providers":      Shared,
-		"cachedOnly":     Shared,
-		"removeUncached": Shared,
+		"providers":                   Shared,
+		"cachedOnly":                  Shared,
+		"removeUncached":              Shared,
+		"realDebridAddSpacingSeconds": Shared,
 		// Range-request tuning follows this node's network.
 		"chunkBytes":      Local,
 		"readAheadChunks": Local,
@@ -317,6 +345,10 @@ func syncDerived(c *Config) {
 	}
 	c.Catalog.ReleaseMode = c.Availability.ModeFor("movie")
 	c.Catalog.HomeReleaseOffsetDays = c.Availability.HomeReleaseOffsetDays
+	c.LLM.BuiltIn = false
+	if c.LLM.HasOwnerChatSettings() {
+		c.LLM.OwnerConfigured = true
+	}
 }
 
 func fromDoc(doc map[string]any) (Config, error) {

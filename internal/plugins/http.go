@@ -4,25 +4,28 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"github.com/braedonsaunders/ether/internal/httpjson"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
+	"github.com/braedonsaunders/ether/internal/blobcache"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/httpjson"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
-	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/viewspec"
 )
 
 // Handler serves the owner API. It is mounted at /api/plugins by the app,
 // behind owner auth; paths here are relative to that mount.
 func (m *Manager) Handler() http.Handler {
-	mux := http.NewServeMux()
+	mux := new(route.Mux)
 	mux.HandleFunc("GET /", m.handleList)
 	mux.HandleFunc("GET /catalogue", m.handleCatalogue)
 	mux.HandleFunc("POST /catalogue/refresh", m.handleCatalogue)
@@ -34,11 +37,14 @@ func (m *Manager) Handler() http.Handler {
 	mux.HandleFunc("PUT /runtime-limits", m.handleRuntimeLimits)
 	mux.HandleFunc("GET /{id}/jobs", m.handleActionJobs)
 	mux.HandleFunc("POST /{id}/jobs/cancel", m.handleCancelActionJob)
-	mux.HandleFunc("GET /{id}/resources/{resource}", m.handleStremioResource)
-	mux.HandleFunc("GET /{id}/directories/{key}", m.handleDirectory)
+	mux.HandleFunc("POST /{id}/resources/{resource}", m.handleStremioResource)
+	mux.HandleFunc("POST /{id}/directories/{key}", m.handleDirectory)
 	mux.HandleFunc("GET /{id}/settings", m.handleGetSettings)
 	mux.HandleFunc("PUT /{id}/settings", m.handlePutSettings)
-	mux.HandleFunc("GET /{id}/options/{field}", m.handleOptions)
+	mux.HandleFunc("PUT /{id}/content-integrations/{integration}", m.handleContentIntegration)
+	mux.HandleFunc("POST /{id}/content-integrations/{integration}/test", m.handleContentIntegration)
+	mux.HandleFunc("DELETE /{id}/content-integrations/{integration}", m.handleContentIntegration)
+	mux.HandleFunc("POST /{id}/options/{field}", m.handleOptions)
 	mux.HandleFunc("POST /{id}/test", m.handleTest)
 	mux.HandleFunc("POST /{id}/enable", m.handleEnable)
 	mux.HandleFunc("POST /{id}/disable", m.handleDisable)
@@ -63,13 +69,16 @@ func (m *Manager) Handler() http.Handler {
 	mux.HandleFunc("POST /{id}/update", m.handleUpdate)
 	mux.HandleFunc("POST /{id}/rollback", m.handleRollback)
 	mux.HandleFunc("DELETE /{id}", m.handleRemove)
-	mux.HandleFunc("GET /{id}/views/{page}", m.handleView)
+	mux.HandleFunc("POST /{id}/views/{page}", m.handleView)
 	mux.HandleFunc("POST /{id}/actions/{action}", m.handleAction)
 	mux.HandleFunc("POST /{id}/proposals/{pid}", m.handleProposalDecision)
 	return mux
 }
 
 func (m *Manager) handleCatalogue(w http.ResponseWriter, r *http.Request) {
+	if !m.deps.OperatorPolicy.AdmitHTTP(w, operatorpolicy.Marketplace) {
+		return
+	}
 	cat := m.getCatalogue()
 	if cat == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"entries": []any{}, "configured": false})
@@ -155,16 +164,24 @@ func isHTTPURL(raw string) bool {
 	return strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://")
 }
 
-func (m *Manager) resolveIconURL(ctx context.Context, r Record) string {
+func (m *Manager) declaredPluginIconURL(ctx context.Context, r Record) string {
 	if r.Manifest.Ether != nil {
 		icon := strings.TrimSpace(r.Manifest.Ether.Icon)
 		if isHTTPURL(icon) {
 			return icon
 		}
 		if icon != "" && !unsafePath(icon) && m.store.hasFile(ctx, r.ID, r.Version, icon) {
-			return pluginIconURL(r, "")
+			return pluginIconURL(r, "", "")
 		}
-	} else if logo := strings.TrimSpace(r.Manifest.Logo); isHTTPURL(logo) {
+	}
+	return ""
+}
+
+func (m *Manager) resolveIconURL(ctx context.Context, r Record) string {
+	if icon := m.declaredPluginIconURL(ctx, r); icon != "" {
+		return icon
+	}
+	if logo := strings.TrimSpace(r.Manifest.Logo); r.Manifest.Ether == nil && isHTTPURL(logo) {
 		return logo
 	}
 	if cat, ok := m.getCatalogue().(interface{ EntryIcon(string) string }); ok {
@@ -176,15 +193,15 @@ func (m *Manager) resolveIconURL(ctx context.Context, r Record) string {
 }
 
 // pluginIconURL is the cache-busted icon route for a plugin, or for one of
-// its frontend adapters when adapter is set.
-func pluginIconURL(r Record, adapter string) string {
+// its contributions when a selector is set.
+func pluginIconURL(r Record, selector, key string) string {
 	rev := r.Version
 	if !r.UpdatedAt.IsZero() {
 		rev += "-" + strconv.FormatInt(r.UpdatedAt.Unix(), 10)
 	}
 	q := url.Values{}
-	if adapter != "" {
-		q.Set("adapter", adapter)
+	if selector != "" {
+		q.Set(selector, key)
 	}
 	q.Set("v", rev)
 	return "/ether/api/plugins/" + url.PathEscape(r.ID) + "/icon?" + q.Encode()
@@ -207,7 +224,7 @@ func adapterIconPath(r Record, key string) (string, bool) {
 // frontend adapters: the adapter's declared icon, else the plugin's own.
 func (m *Manager) AdapterIconURL(ctx context.Context, r Record, key string) string {
 	if p, ok := adapterIconPath(r, key); ok && m.store.hasFile(ctx, r.ID, r.Version, p) {
-		return pluginIconURL(r, key)
+		return pluginIconURL(r, "adapter", key)
 	}
 	if u := m.resolveIconURL(ctx, r); u != "" {
 		return u
@@ -218,6 +235,24 @@ func (m *Manager) AdapterIconURL(ctx context.Context, r Record, key string) stri
 	return ""
 }
 
+func kindIconPath(r Record, key string) string {
+	if kind, ok := r.Manifest.MediaKindByKey(key); ok && ValidAdapterIconPath(kind.Library.Icon) {
+		return kind.Library.Icon
+	}
+	return ""
+}
+
+// CatalogueIconURL resolves the mark for a plugin catalogue or library.
+func (m *Manager) CatalogueIconURL(ctx context.Context, r Record, kindKey string) string {
+	if p := kindIconPath(r, kindKey); p != "" && m.store.hasFile(ctx, r.ID, r.Version, p) {
+		return pluginIconURL(r, "kind", kindKey)
+	}
+	if icon := m.declaredPluginIconURL(ctx, r); icon != "" {
+		return icon
+	}
+	return r.Manifest.Logo
+}
+
 func (m *Manager) handleIcon(w http.ResponseWriter, r *http.Request) {
 	rec, err := m.store.record(r.Context(), r.PathValue("id"))
 	if err != nil || rec.Manifest.Ether == nil {
@@ -226,7 +261,28 @@ func (m *Manager) handleIcon(w http.ResponseWriter, r *http.Request) {
 	}
 	iconPath := strings.TrimSpace(rec.Manifest.Ether.Icon)
 	ref := "plugin-icon:" + rec.ID
-	if key := r.URL.Query().Get("adapter"); key != "" {
+	query := r.URL.Query()
+	if key := query.Get("integration"); key != "" {
+		if query.Get("kind") != "" || query.Get("adapter") != "" {
+			http.NotFound(w, r)
+			return
+		}
+		l := contentIntegrations(rec.Manifest)
+		i := slices.IndexFunc(l, func(d ContentIntegration) bool { return d.Key == key && d.Logo != "" })
+		if i < 0 {
+			http.NotFound(w, r)
+			return
+		}
+		iconPath = l[i].Logo
+		ref += ":integration:" + key
+	}
+	if key := query.Get("kind"); key != "" {
+		if query.Get("adapter") != "" {
+			http.NotFound(w, r)
+			return
+		}
+		iconPath, ref = kindIconPath(rec, key), "plugin-kind-icon:"+rec.ID+":"+key
+	} else if key := query.Get("adapter"); key != "" {
 		p, ok := adapterIconPath(rec, key)
 		if !ok {
 			http.NotFound(w, r)
@@ -256,7 +312,8 @@ func (m *Manager) handleIcon(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	// A browser must recheck owner access even after an authenticated load.
+	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(data)
 }
 
@@ -264,8 +321,10 @@ func (m *Manager) handleIcon(w http.ResponseWriter, r *http.Request) {
 // privacy label and impact.
 type Detail struct {
 	Summary
-	Manifest      Manifest       `json:"manifest"`
-	RuntimeLimits *RuntimeLimits `json:"runtimeLimits,omitempty"`
+	ConnectionEndpoint string                  `json:"connectionEndpoint,omitempty"`
+	DurableQuota       *blobcache.DurableQuota `json:"durableQuota,omitempty"`
+	Manifest           Manifest                `json:"manifest"`
+	RuntimeLimits      *RuntimeLimits          `json:"runtimeLimits,omitempty"`
 	// ListItems is how many titles one sync of each of its lists reads.
 	ListItems   *ListItemsGrant `json:"listItems,omitempty"`
 	Permissions struct {
@@ -323,6 +382,8 @@ func (m *Manager) fail(w http.ResponseWriter, err error) {
 	var runtimeError *wasm.Error
 	var input *CollectionInputError
 	switch {
+	case errors.Is(err, operatorpolicy.ErrDisabled):
+		operatorpolicy.DenyHTTP(w, err.Error())
 	case errors.As(err, &input):
 		writeErr(w, http.StatusBadRequest, "validation", input.Message, nil)
 	case errors.As(err, &runtimeError) && runtimeError.Status == wasm.StatusInvalidInput:
@@ -393,6 +454,13 @@ func (m *Manager) handleGet(w http.ResponseWriter, r *http.Request) {
 	h = m.liveHealth(rec, h)
 	g, _ := m.store.grants(r.Context(), id)
 	d := Detail{Summary: m.summary(rec, h), Manifest: m.localizedKindLibraries(r.Context(), id, rec.Manifest), RuntimeLimits: m.grantedRuntimeLimits(rec.Manifest), HealthDetail: h}
+	m.mu.Lock()
+	endpoint := m.connectionEndpoint
+	m.mu.Unlock()
+	if endpoint != nil {
+		d.ConnectionEndpoint = endpoint(rec)
+	}
+	d.DurableQuota = m.grantedDurableQuota(rec.Manifest)
 	d.Permissions.Lines, d.Permissions.NeedsViewers, d.Permissions.NeedsFolders = PermissionSheet(rec.Manifest)
 	if rec.Manifest.Ether != nil {
 		d.Permissions.Declared = rec.Manifest.Ether.Permissions
@@ -743,6 +811,9 @@ func (m *Manager) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		m.fail(w, err)
 		return
 	}
+	if rec, e := m.store.record(r.Context(), r.PathValue("id")); e == nil {
+		settings, schema = publicPluginSettings(rec.Manifest, settings, schema)
+	}
 	if len(schema) == 0 {
 		schema = json.RawMessage("{}")
 	}
@@ -946,14 +1017,49 @@ func (m *Manager) handleCalls(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Manager) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
-	p, available, err := m.CheckUpdate(r.Context(), r.PathValue("id"))
+	ctx := r.Context()
+	rec, err := m.store.record(ctx, r.PathValue("id"))
 	if err != nil {
+		m.fail(w, err)
+		return
+	}
+	var cachedCatalogueAt *time.Time
+	if rec.SourceKind != "studio" && (rec.SourceKind == "catalogue" || rec.SourceURL == "") {
+		if err := m.deps.OperatorPolicy.Require(operatorpolicy.Marketplace); err != nil {
+			m.fail(w, err)
+			return
+		}
+		if cat, ok := m.getCatalogue().(interface {
+			RefreshForUpdateCheck(context.Context) (*time.Time, error)
+		}); ok {
+			cachedCatalogueAt, err = cat.RefreshForUpdateCheck(ctx)
+			if err != nil {
+				m.log.Warn("plugin update check catalogue refresh failed", "err", err, "using_cache", cachedCatalogueAt != nil)
+				if cachedCatalogueAt == nil {
+					writeErr(w, http.StatusBadGateway, "refresh_failed", "Could not refresh the plugin marketplace to check for updates.", nil)
+					return
+				}
+			}
+			rec, err = m.store.record(ctx, rec.ID)
+			if err != nil {
+				m.fail(w, err)
+				return
+			}
+		}
+	}
+	p, available, err := m.checkUpdate(ctx, rec)
+	if err != nil {
+		if cachedCatalogueAt != nil && (errors.Is(err, ErrNoUpdateSource) || errors.Is(err, ErrNotFound)) {
+			writeErr(w, http.StatusConflict, "no_update_source", "Could not refresh the plugin marketplace. The cached index does not list an update source for this plugin.", nil)
+			return
+		}
 		m.fail(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"updateAvailable": available, "version": p.Manifest.Version,
-		"addedPermissions": p.AddedPermissions,
+		"addedPermissions":  p.AddedPermissions,
+		"cachedCatalogueAt": cachedCatalogueAt,
 	})
 }
 
@@ -1002,10 +1108,12 @@ func (m *Manager) handleView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	route := ""
+	managementPage := false
 	if rec.Manifest.Ether != nil {
 		for _, p := range rec.Manifest.Ether.Contributes.Pages {
 			if p.Key == page {
 				route = p.Route
+				managementPage = true
 			}
 		}
 		if route == "" {
@@ -1041,6 +1149,9 @@ func (m *Manager) handleView(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if resp.Status >= 200 && resp.Status < 300 {
+		if managementPage {
+			m.QueueViewJob(id, resp.Body)
+		}
 		resp.Body = m.localizeView(r.Context(), id, query["locale"], resp.Body)
 	}
 	clean := m.store.redactKnown(r.Context(), id, string(resp.Body))
@@ -1063,9 +1174,7 @@ func (m *Manager) ResolveTextFunc(ctx context.Context, id, locale string) func(s
 	if m == nil {
 		return nil
 	}
-	row, err := reqmemo.Do(ctx, fmt.Sprintf("plugins:settings:%p:%s", m, id), func() (settingsRow, error) {
-		return m.store.settings(ctx, id)
-	})
+	row, err := m.store.requestSettings(ctx, id)
 	if err != nil || len(row.Strings) == 0 {
 		return nil
 	}
@@ -1223,7 +1332,7 @@ func (m *Manager) handleAction(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(resp.Body)
 		return
 	}
-	if err := m.startActionJob(id, resp.Body); err != nil {
+	if _, err := m.startJob(id, resp.Body, nil, "", true, false); err != nil {
 		m.fail(w, err)
 		return
 	}

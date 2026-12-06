@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql/driver"
+	"encoding/hex"
 	"io"
+	"log/slog"
 	"reflect"
 	"runtime"
 	"sort"
@@ -12,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/debuggate"
 )
 
 // QueryStats accumulates the database work done on behalf of one unit of
@@ -28,6 +33,7 @@ type QueryStats struct {
 	queries      atomic.Int64
 	writes       atomic.Int64
 	rows         atomic.Int64
+	maxRows      atomic.Int64
 	dbNanos      atomic.Int64
 	lockWait     atomic.Int64
 
@@ -57,6 +63,63 @@ func WithQueryStats(ctx context.Context) (context.Context, *QueryStats) {
 		return context.WithValue(ctx, queryStatsKey{}, &chainedStats{inner: s, outer: outer}), s
 	}
 	return context.WithValue(ctx, queryStatsKey{}, s), s
+}
+
+const slowQueryThreshold = 100 * time.Millisecond
+
+func storeLog() *slog.Logger {
+	return slog.Default().With("component", "store")
+}
+
+// DebugTimingEnabled reports whether the store times statements for debug
+// logs: only when a sink at the configured level wants Debug (see debuggate).
+func DebugTimingEnabled(ctx context.Context) bool { return storeDebugEnabled(ctx) }
+
+func storeDebugEnabled(ctx context.Context) bool {
+	return debuggate.Enabled(ctx, slog.Default())
+}
+
+// sqlVerbs is the set of statement verbs sql_op may report. Anything else is
+// "OTHER", so a malformed or hostile statement can't put its own text in a log.
+var sqlVerbs = map[string]bool{
+	"SELECT": true, "INSERT": true, "UPDATE": true, "DELETE": true, "WITH": true,
+	"BEGIN": true, "COMMIT": true, "ROLLBACK": true, "SAVEPOINT": true, "RELEASE": true,
+	"CREATE": true, "ALTER": true, "DROP": true, "TRUNCATE": true, "REINDEX": true,
+	"VACUUM": true, "ANALYZE": true, "EXPLAIN": true, "PRAGMA": true, "COPY": true,
+	"SET": true, "SHOW": true, "REPLACE": true, "VALUES": true,
+}
+
+func sqlFingerprint(query string) (verb, hash string) {
+	fields := strings.Fields(query)
+	verb = "OTHER"
+	if len(fields) > 0 {
+		first := strings.ToUpper(strings.TrimLeft(fields[0], "("))
+		if sqlVerbs[first] {
+			verb = first
+		}
+	}
+	normalized := strings.Join(fields, " ")
+	sum := sha256.Sum256([]byte(normalized))
+	return verb, hex.EncodeToString(sum[:6])
+}
+
+func logSlowQuery(ctx context.Context, op, query string, d time.Duration) {
+	if d < slowQueryThreshold {
+		return
+	}
+	if log := storeLog(); debuggate.Enabled(ctx, log) {
+		verb, hash := sqlFingerprint(query)
+		log.Debug("store: slow query", "op", op, "duration", d, "sql_op", verb, "sql_hash", hash)
+	}
+}
+
+func logSlowTxBegin(ctx context.Context, d time.Duration) {
+	if d < slowQueryThreshold {
+		return
+	}
+	if log := storeLog(); debuggate.Enabled(ctx, log) {
+		log.Debug("store: slow tx begin", "duration", d)
+	}
 }
 
 // DetachQueryStats returns ctx without its QueryStats: work a request starts
@@ -174,6 +237,8 @@ const maxTrackedStatements = 256
 func (s *QueryStats) record(query string, rows int64, d time.Duration) {
 	s.queries.Add(1)
 	s.rows.Add(rows)
+	for max := s.maxRows.Load(); rows > max && !s.maxRows.CompareAndSwap(max, rows); max = s.maxRows.Load() {
+	}
 	s.dbNanos.Add(int64(d))
 	s.mu.Lock()
 	st := s.stmts[query]
@@ -214,6 +279,9 @@ func (s *QueryStats) Queries() int64 { return s.queries.Load() }
 
 // Rows is the number of result rows read back from the database.
 func (s *QueryStats) Rows() int64 { return s.rows.Load() }
+
+// MaxRows is the largest result set returned by one statement.
+func (s *QueryStats) MaxRows() int64 { return s.maxRows.Load() }
 
 // DBTime is the time spent inside the driver (executing, stepping rows).
 func (s *QueryStats) DBTime() time.Duration { return time.Duration(s.dbNanos.Load()) }

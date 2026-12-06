@@ -17,7 +17,7 @@ import (
 // A viewer-blocking BODY whose provider stalls would otherwise hold the
 // player until the idle read deadline (seconds) fails it over. Once a live
 // fetch has gone unanswered for max(500ms, 2×p50) of its provider's recent
-// live fetches, or max(250ms, p50) once a later live fetch of the same
+// live fetches, or max(250ms, 1.5×p50) once a later live fetch of the same
 // playback stream (core.StreamKey) has already completed, one duplicate goes out on a separate, never-coalesced
 // connection: to another provider with spare capacity first, else to a fresh
 // connection of the same provider while it has spare slots, else nowhere.
@@ -126,10 +126,11 @@ func (h *liveHedger) threshold(p *pool, overtaken bool) time.Duration {
 	}
 	pol := h.policy
 	if overtaken {
-		if n < pol.minSamples {
-			p50 = 0
-		}
-		return max(pol.overtakenFloor, p50)
+		// Leave headroom above p50 so siblings finishing within normal jitter
+		// in a parallel batch do not launch doomed hedges right as the primary
+		// is completing. Any observed sample on this pool reflects its latency
+		// better than zero even before minSamples is reached.
+		return max(pol.overtakenFloor, p50+p50/2)
 	}
 	if n < pol.minSamples {
 		return max(pol.floor, pol.cold)
@@ -209,10 +210,10 @@ type hedgeResult struct {
 // bodyLive is BodyPart's live path: the ordinary provider chain, raced by at
 // most one hedge once the fetch looks stalled. Healthy fetches pay one timer
 // and goroutine; nothing waits on the hedge machinery.
-func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string) (*yenc.Part, error) {
+func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, progress *core.ArticleProgress) (*yenc.Part, error) {
 	h := f.live
 	if h.policy.off {
-		return f.bodyChain(ctx, id, groups, core.PriorityLive, nil)
+		return f.bodyChain(ctx, id, groups, core.PriorityLive, nil, progress)
 	}
 	lf := h.begin(core.StreamKey(ctx))
 	ok := false
@@ -220,13 +221,18 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string) (*ye
 
 	race := &hedgeRace{}
 	var serving atomic.Pointer[pool]
-	pctx, pcancel := context.WithCancel(ctx)
-	defer pcancel()
+	// Ending the fetch passes on why the caller cancelled, if it did: the
+	// provider fetch may drain a reply already sent for an article another
+	// fetch delivered. ctx.Done can close before its cause reaches pctx.
+	pctx, pcancelCause := context.WithCancelCause(ctx)
+	defer func() { pcancelCause(context.Cause(ctx)) }()
 	primary := make(chan hedgeResult, 1)
 	go func() {
-		part, err := f.bodyChain(pctx, id, groups, core.PriorityLive, &serving)
+		part, err := f.bodyChain(pctx, id, groups, core.PriorityLive, &serving, progress)
 		if err == nil && !race.claim() {
-			race.wasted(int64(len(part.Data)))
+			if !superseded(pctx, ctx) {
+				race.wasted(int64(len(part.Data)))
+			}
 			return
 		}
 		primary <- hedgeResult{part, err}
@@ -309,7 +315,8 @@ func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, pr
 	}
 	race.setTarget(target)
 	target.hedges.Add(1)
-	hctx, hcancel := context.WithCancel(ctx)
+	hctx, hcancelCause := context.WithCancelCause(ctx)
+	hcancel := func() { hcancelCause(context.Cause(ctx)) }
 	// A provider reload or shutdown abandons the hedge rather than waiting.
 	stop := context.AfterFunc(target.ctx, hcancel)
 	out := make(chan hedgeResult, 1)
@@ -318,6 +325,10 @@ func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, pr
 		defer stop()
 		defer h.release(id)
 		part, wire, err := target.hedgeBody(hctx, id, groups)
+		if superseded(hctx, ctx) {
+			out <- hedgeResult{err: context.Canceled}
+			return
+		}
 		if err == nil {
 			err = validateArticleSlot(hctx, part)
 		}
@@ -325,16 +336,22 @@ func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, pr
 			if hint != nil {
 				hint.Hit(target.key)
 			}
+			core.ReleaseEvidenceFrom(hctx).NoteHost(target.cfg.Host)
 			target.hedgeWins.Add(1)
 			out <- hedgeResult{part: part}
 			return
 		}
+		// A fetch cancelled because the article arrived by another one did
+		// not race and lose.
 		target.hedgeLosses.Add(1)
 		target.hedgeWaste.Add(wire)
 		if errors.Is(err, ErrNoSuchArticle) {
-			f.misses.add(id, target.key)
+			same := f.noteMissing(id, target)
 			if hint != nil {
 				hint.Miss(target.key)
+				for _, k := range same {
+					hint.Miss(k)
+				}
 			}
 		}
 		if err != nil {
@@ -365,15 +382,16 @@ func (f *Fetcher) hedgeTarget(id string, primary *pool, hint *core.ProviderMissH
 	known := f.misses.get(id)
 	backfill := primary != nil && primary.cfg.Backfill
 	pools, balanced := f.orderSnapshot()
+	minSamples := f.live.policy.minSamples
 	for _, p := range demoteMissed(hint, pools, balanced) {
 		if p == primary || (p.cfg.Backfill && !backfill) || slices.Contains(known, p.key) {
 			continue
 		}
-		if p.reserveHedge() {
+		if p.reserveHedge(minSamples) {
 			return p
 		}
 	}
-	if primary != nil && !slices.Contains(known, primary.key) && primary.reserveHedge() {
+	if primary != nil && !slices.Contains(known, primary.key) && primary.reserveHedge(minSamples) {
 		return primary
 	}
 	return nil
@@ -381,30 +399,46 @@ func (f *Fetcher) hedgeTarget(id string, primary *pool, hint *core.ProviderMissH
 
 // reserveHedge takes a spare live slot and registers the hedge with the
 // pool's body work so an aborting close joins it. Recovery probes are never
-// spent on hedges.
-func (p *pool) reserveHedge() bool {
+// spent on hedges. Hedges never dial past the pool's effective connection
+// limit (counting sockets still in server teardown grace) or while dials are
+// paused, and a cold pool runs at most one hedge at a time until its latency
+// is measured.
+func (p *pool) reserveHedge(minSamples int) bool {
 	if p.brk.allow() != nil {
 		return false
 	}
+	p.latMu.Lock()
+	samples := p.liveLat.n
+	p.latMu.Unlock()
 	p.bodyMu.Lock()
 	queued := len(p.bodyQueue[core.PriorityLive])
 	p.bodyMu.Unlock()
 	if queued > 0 || !p.sem.tryAcquireSpare() {
 		return false
 	}
-	if probe, err := p.brk.admit(); err != nil || probe {
-		if probe {
-			p.brk.releaseProbe()
-		}
+	if probe, err := p.brk.admit(); err != nil || probe != 0 {
+		p.brk.releaseProbe(probe)
 		p.sem.Release(core.PriorityLive)
 		return false
 	}
+	now := time.Now()
 	p.mu.Lock()
-	if p.closed {
+	if p.closed || (samples < minSamples && p.limit.activeHedges >= 1) {
 		p.mu.Unlock()
 		p.sem.Release(core.PriorityLive)
 		return false
 	}
+	neededDials := max(0, p.limit.hedgeReserved+1-len(p.idle))
+	if neededDials > 0 {
+		if now.Before(p.limit.dialAfter) || now.Before(p.limit.hedgeDialAfter) ||
+			p.live+p.closingLocked(now)+neededDials > p.effectiveLocked() {
+			p.mu.Unlock()
+			p.sem.Release(core.PriorityLive)
+			return false
+		}
+	}
+	p.limit.hedgeReserved++
+	p.limit.activeHedges++
 	p.bodyWG.Add(1) // under mu: closeMode sets closed under mu before it Waits
 	p.mu.Unlock()
 	return true
@@ -414,9 +448,18 @@ func (p *pool) reserveHedge() bool {
 // reserveHedge took. It never joins or feeds the coalesced body flights. It
 // also reports the bytes read off the wire, for waste accounting.
 func (p *pool) hedgeBody(ctx context.Context, id string, groups []string) (*yenc.Part, int64, error) {
+	defer func() {
+		p.mu.Lock()
+		p.limit.activeHedges--
+		p.mu.Unlock()
+	}()
 	c, err := p.takeIdle()
-	if err == nil && c == nil {
-		c, err = p.dialNew(ctx, false)
+	if err != nil || c != nil {
+		p.mu.Lock()
+		p.limit.hedgeReserved--
+		p.mu.Unlock()
+	} else {
+		c, err = p.dialHedge(ctx)
 	}
 	if err != nil {
 		p.sem.Release(core.PriorityLive)
@@ -434,7 +477,7 @@ func (p *pool) hedgeBody(ctx context.Context, id string, groups []string) (*yenc
 	}
 	var part *yenc.Part
 	if err == nil {
-		part, err = c.BodyDecode(ctx, id, &yenc.DecodeOptions{MaxSize: p.o.MaxArticleSize})
+		part, err = p.decodeHedge(ctx, c, id)
 	}
 	bodyStarted := c.bodyStarted
 	wire := c.wireBytes() - before
@@ -465,4 +508,41 @@ func (p *pool) hedgeBody(ctx context.Context, id string, groups []string) (*yenc
 	p.liveLat.add(took)
 	p.latMu.Unlock()
 	return part, wire, nil
+}
+
+// decodeHedge lets an in-flight BODY finish after supersession.
+// Ordinary cancellation, provider shutdown and connection timeouts still
+// interrupt it.
+func (p *pool) decodeHedge(ctx context.Context, c *Conn, id string) (*yenc.Part, error) {
+	readCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	if deadline, ok := ctx.Deadline(); ok {
+		var stopDeadline context.CancelFunc
+		readCtx, stopDeadline = context.WithDeadline(readCtx, deadline)
+		defer stopDeadline()
+	}
+	stop := context.AfterFunc(ctx, func() {
+		if !errors.Is(context.Cause(ctx), core.ErrArticleSuperseded) {
+			cancel()
+		}
+	})
+	defer stop()
+	stopPool := context.AfterFunc(p.ctx, cancel)
+	defer stopPool()
+	if err := p.ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Commit to BODY before entering the command. The server can receive it
+	// before the socket write returns, so a post-write check is too late.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.BodyDecode(readCtx, id, &yenc.DecodeOptions{MaxSize: p.o.MaxArticleSize})
+}
+
+// superseded reports whether a fetch or its parent was cancelled because the
+// article arrived by another fetch. The parent is asked too: its cause may
+// not have reached the fetch's own context yet.
+func superseded(ctx, parent context.Context) bool {
+	return errors.Is(context.Cause(ctx), core.ErrArticleSuperseded) || errors.Is(context.Cause(parent), core.ErrArticleSuperseded)
 }

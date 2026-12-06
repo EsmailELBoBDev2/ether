@@ -69,6 +69,11 @@ func TestFranchiseTallyTriggersRebuildCursorAndFilters(t *testing.T) {
 		t.Fatalf("total=%d err=%v, want 3", tot, err)
 	}
 
+	art, err := c.FranchiseFallbackArt(ctx, core.Filter{Countries: []string{"US"}}, []int{10, 20})
+	if want := [2]string{"/p.jpg", "/b.jpg"}; err != nil || len(art) != 1 || art[10] != want {
+		t.Fatalf("franchise fallback art = %v, %v, want collection 10 with %v", art, err, want)
+	}
+
 	// Cursor paging across tied counts (20 and 30 both have member_count=2) must
 	// return every franchise exactly once in (member_count DESC, collection_id ASC) order.
 	var seen []int64
@@ -121,13 +126,26 @@ func TestFranchiseTallyTriggersRebuildCursorAndFilters(t *testing.T) {
 	}
 
 	// Small-filter direct grouping returns the exact same set and counts.
-	direct, hasMore, usedDirect, err := c.FranchisesInSmallFilter(ctx, core.Filter{
+	filtered := core.Filter{
 		Type:       core.TypeMovie,
 		LocalOnly:  true,
 		ExtraRules: []core.LibraryExclusion{countryRule},
-	}, "", 0, 10)
+	}
+	direct, hasMore, usedDirect, err := c.FranchisesInSmallFilter(ctx, filtered, "", 0, 10)
 	if err != nil || !usedDirect || hasMore || len(direct) != 2 || direct[0].Key.TMDB() != 10 || direct[0].ChildCount != 2 || direct[1].Key.TMDB() != 30 || direct[1].ChildCount != 2 {
 		t.Fatalf("FranchisesInSmallFilter = %+v hasMore=%v used=%v err=%v", direct, hasMore, usedDirect, err)
+	}
+
+	// Seek on raw franchise size, which can differ from its visible size.
+	next, hasMore, usedDirect, err := c.FranchisesInSmallFilterAfter(ctx, filtered, "", 0, 10, 3, 10)
+	if err != nil || !usedDirect || hasMore || len(next) != 1 || next[0].Key.TMDB() != 30 {
+		t.Fatalf("FranchisesInSmallFilterAfter = %+v hasMore=%v used=%v err=%v", next, hasMore, usedDirect, err)
+	}
+
+	// The rank-ordered page counts the whole scope and opens only the requested bucket.
+	page, total, err := c.FranchiseFilteredPage(ctx, filtered, 1, 1, 0, 0, true)
+	if err != nil || total != 2 || len(page) != 1 || page[0].Key.TMDB() != 30 || page[0].ChildCount != 2 {
+		t.Fatalf("filtered franchise page=%+v total=%d err=%v", page, total, err)
 	}
 
 	// Transition back down below threshold: marking movie 202 adult removes Franchise 20.

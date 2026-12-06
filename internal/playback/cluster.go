@@ -62,9 +62,10 @@ CREATE INDEX playback_live_sessions_updated ON playback_live_sessions(updated_at
 
 // Registry row kinds.
 const (
-	unitSession = "session"
-	unitPending = "pending"
-	unitGroup   = "group"
+	unitSession     = "session"
+	unitPending     = "pending"
+	unitUsenetClaim = "usenet-claim"
+	unitGroup       = "group"
 )
 
 // admitLockKey serialises admission across the cluster. One key (not one
@@ -83,12 +84,13 @@ const admitTimeout = 3 * time.Second
 const liveNodesTTL = 2 * time.Second
 
 type registry struct {
-	m    *Manager
-	db   *sql.DB
-	d    store.Dialect
-	node clusterbus.Node
-	self string
-	log  *slog.Logger
+	usenetMu sync.Mutex // serializes Usenet claims with registry snapshots
+	m        *Manager
+	db       *sql.DB
+	d        store.Dialect
+	node     clusterbus.Node
+	self     string
+	log      *slog.Logger
 
 	kick chan struct{}
 	stop chan struct{}
@@ -195,6 +197,12 @@ func (r *registry) warn(what string, err error) {
 
 func pendingID(node string, id identity) string {
 	base := fmt.Sprintf("pending/%s/%d/%s/%d", node, id.userID, clusterClientID(id), id.key)
+	if id.staticRead {
+		base += "/static-read"
+	}
+	if id.replacement {
+		base += "/replacement"
+	}
 	if id.variant != "" || id.exact {
 		hash := sha256.Sum256([]byte(fmt.Sprintf("%t:%s", id.exact, id.variant)))
 		return fmt.Sprintf("%s/%x", base, hash)
@@ -211,6 +219,7 @@ func (m *Manager) playbackSurface(surface string) string {
 	}
 	return surface
 }
+
 func clusterClientID(id identity) string {
 	if id.surface != "" {
 		return "\x1fsurface:" + id.surface + ":" + id.clientID
@@ -229,7 +238,7 @@ func sharedSnapshot(ps *core.PlaySession) string {
 	cp := *ps
 	cp.Source = nil
 	if cp.Resolution != nil {
-		res := core.Resolution{Title: cp.Resolution.Title, Release: cp.Resolution.Release, ResolvedAt: cp.Resolution.ResolvedAt}
+		res := core.Resolution{Title: cp.Resolution.Title, Release: cp.Resolution.Release, ResolvedAt: cp.Resolution.ResolvedAt, AutoSelectionReason: cp.Resolution.AutoSelectionReason}
 		cp.Resolution = &res
 	}
 	b, err := json.Marshal(&cp)
@@ -252,6 +261,9 @@ func (r *registry) desired() []unitRow {
 		sessions = append(sessions, s)
 	}
 	var rows []unitRow
+	for s := range m.usenetClaims {
+		rows = append(rows, usenetClaim(s))
+	}
 	for id := range m.reservations {
 		rows = append(rows, unitRow{id: pendingID(r.self, id), user: id.userID, client: clusterClientID(id),
 			grp: m.channelGroups[id], kind: unitPending})
@@ -264,7 +276,7 @@ func (r *registry) desired() []unitRow {
 	now := m.now()
 	for _, s := range sessions {
 		l := m.sessionLiveness(s, now)
-		if !l.CountsForLimit() {
+		if !countsSourceForLimit(s.ident, l) {
 			continue
 		}
 		ps := s.snapshot(now)
@@ -297,6 +309,8 @@ func (r *registry) desired() []unitRow {
 
 // sync makes this node's rows match its state and refreshes them.
 func (r *registry) sync(ctx context.Context) error {
+	r.usenetMu.Lock()
+	defer r.usenetMu.Unlock()
 	rows := r.desired()
 	now := r.m.now().UnixMilli()
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -400,7 +414,12 @@ func remoteCounts(rows []unitRow, id identity) (user, total int) {
 	broadcastUnits := map[string]bool{}
 	viewers := map[string]bool{}
 	for _, u := range rows {
-		if u.kind == unitSession && u.user == id.userID && u.client == clusterClientID(id) {
+		if u.kind == unitUsenetClaim {
+			continue
+		}
+		// A raw read keeps the other node’s sessions serving.
+		if id.surface != "webdav" && !id.staticRead && u.kind == unitSession && u.user == id.userID &&
+			u.client == clusterClientID(id) {
 			continue
 		}
 		if strings.HasPrefix(u.grp, "broadcast-") {
@@ -431,6 +450,25 @@ func remoteCounts(rows []unitRow, id identity) (user, total int) {
 	return
 }
 
+func remoteUsenetCount(rows []unitRow, id identity) int {
+	units := make(map[string]struct{})
+	for _, u := range rows {
+		switch u.kind {
+		case unitUsenetClaim:
+			units[strings.TrimPrefix(u.id, "usenet/")] = struct{}{}
+		case unitSession:
+			if id.surface != "webdav" && !id.staticRead && u.user == id.userID && u.client == clusterClientID(id) {
+				continue
+			}
+			var source struct{ Origin string }
+			if json.Unmarshal([]byte(u.data), &source) == nil && strings.EqualFold(source.Origin, "usenet") {
+				units[u.id] = struct{}{}
+			}
+		}
+	}
+	return len(units)
+}
+
 // admit applies the limits to the whole cluster and records this node's
 // claim (row) atomically. localUser/localTotal are this node's counts
 // (excluding the claim itself), already checked against the limits.
@@ -458,16 +496,22 @@ func (r *registry) admit(ctx context.Context, user *core.User, id identity, clai
 		if err := store.LockKey(ctx, r.d, tx, admitLockKey); err != nil {
 			return err
 		}
-		rows, err := r.remoteRows(ctx, tx, live, false)
+		usenetOnly := claim.kind == unitUsenetClaim
+		rows, err := r.remoteRows(ctx, tx, live, usenetOnly)
 		if err != nil {
 			return err
 		}
-		ru, rt := remoteCounts(rows, id)
+		var ru, rt int
+		if usenetOnly {
+			rt = remoteUsenetCount(rows, id)
+		} else {
+			ru, rt = remoteCounts(rows, id)
+		}
 		if userLimit > 0 && localUser+ru >= userLimit {
 			return fmt.Errorf("%w: %s is using %d of %d streams across the cluster", core.ErrStreamLimit, userLabel(user), localUser+ru, userLimit)
 		}
 		if serverLimit > 0 && localTotal+rt >= serverLimit {
-			return fmt.Errorf("%w: server is at its limit of %d streams", core.ErrStreamLimit, serverLimit)
+			return &core.ServerStreamLimitError{Limit: serverLimit}
 		}
 		if err := upsertUnit(ctx, tx, r.self, claim, r.m.now().UnixMilli()); err != nil {
 			return err
@@ -529,4 +573,33 @@ func (m *Manager) RemoteSessions(ctx context.Context) []*core.PlaySession {
 		return nil
 	}
 	return m.reg.remoteSessions(ctx)
+}
+
+// admitted reports whether another live node holds an admitted viewing unit
+// of any kind (a session, a Prepare still resolving or a live TV channel).
+func (r *registry) admitted(ctx context.Context) (bool, error) {
+	rows, err := r.remoteRows(ctx, r.db, r.liveNodes(ctx), false)
+	return len(rows) > 0, err
+}
+
+// Admitted reports whether playback holds an admission on this node or, in
+// a cluster, on another live node, as the stream limits count it: sessions,
+// Prepares still resolving and live TV channels reserved through
+// BeginChannel or JoinChannel. It errs when the other nodes' units could not
+// be read.
+func (m *Manager) Admitted(ctx context.Context) (bool, error) {
+	m.mu.Lock()
+	local := len(m.reservations) > 0 || len(m.externalGroups) > 0
+	now := m.now()
+	for _, s := range m.sessions {
+		if local {
+			break
+		}
+		local = m.sessionCountsForLimit(s, now)
+	}
+	m.mu.Unlock()
+	if local || m.reg == nil {
+		return local, nil
+	}
+	return m.reg.admitted(ctx)
 }

@@ -93,6 +93,16 @@ func (c *Catalog) fresh(st *storedTitle) bool {
 
 // Get returns a title from the mirror, fetching on demand when missing/stale.
 func (c *Catalog) Get(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	if season, ok := c.preparedExportSeason(ctx, key); ok {
+		return season, nil
+	}
+	if key.Allocated() && !key.IsTitleKey() {
+		canonical, err := c.canonicalSourceKey(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		key = canonical
+	}
 	t, err := c.get(ctx, key)
 	if err == nil {
 		err = c.projectSingle(ctx, t)
@@ -180,7 +190,7 @@ func (c *Catalog) get(ctx context.Context, key core.RatingKey) (*core.Title, err
 	if key.IsTitleKey() && (key.Allocated() || c.metadataSourceDefault.Load() != nil || !c.MetadataSources().Get(core.MetadataTMDB).Configured()) {
 		t, err := c.storedTitle(ctx, key)
 		if err == nil {
-			if len(c.metadataSources.Configured()) == 0 || (noReadWait(ctx) && !core.ColdDetail(ctx, t.Key)) {
+			if t.ManualType != "" || len(c.metadataSources.Configured()) == 0 || (noReadWait(ctx) && !core.ColdDetail(ctx, t.Key)) {
 				return t, nil
 			}
 			source, err := c.titleDetailsSource(ctx, t)
@@ -700,6 +710,9 @@ func (c *Catalog) seasonsOfShow(ctx context.Context, showID int64) ([]core.Title
 }
 
 func (c *Catalog) readSeasonsOfShow(ctx context.Context, showID int64) ([]core.Title, error) {
+	if items, ok := c.exportChildrenFor(ctx, core.ShowKey(showID)); ok {
+		return items, nil
+	}
 	// show_key, not show_tmdb: only show_key is indexed, and a show's
 	// pages read its seasons and episodes many times.
 	all, err := c.queryTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='season' AND show_key=? ORDER BY season ASC`, int64(core.ShowKey(showID)))
@@ -718,6 +731,9 @@ func (c *Catalog) readSeasonsOfShow(ctx context.Context, showID int64) ([]core.T
 // episodesOfSeason lists a season's aired episodes; queryTitles drops those
 // with unknown or future air dates.
 func (c *Catalog) episodesOfSeason(ctx context.Context, showID int64, season int) ([]core.Title, error) {
+	if items, ok := c.exportChildrenFor(ctx, core.SeasonKey(showID, season)); ok {
+		return items, nil
+	}
 	return c.queryTitles(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND key<5000000000000000 AND show_key=? AND season=? ORDER BY episode ASC`, int64(core.ShowKey(showID)), season)
 }
 
@@ -759,10 +775,8 @@ func (c *Catalog) SeasonEpisodePage(ctx context.Context, show core.RatingKey, se
 	if noReadWait(ctx) {
 		key := core.SeasonKey(show.TMDB(), season)
 		defer c.reportDetailPending(ctx, key)
-		if core.ColdDetail(ctx, key) {
-			_, _ = c.localDetail(ctx, key)
-		} else {
-			c.loadSeasonsLater(ctx, show.TMDB(), nil)
+		if err := c.ensureSeasonPage(ctx, key); err != nil {
+			return core.Page{}, err
 		}
 		return c.seasonEpisodeQuery(ctx, show.TMDB(), season, offset, limit)
 	}
@@ -817,9 +831,21 @@ func (c *Catalog) seasonMirrored(ctx context.Context, showID int64, season, coun
 
 // Children: seasons of a show, episodes of a season.
 func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
-	if _, err := c.Get(ctx, key); err != nil {
+	if items, ok := c.exportChildrenFor(ctx, key); ok {
+		if key.Kind() == core.KindSeason {
+			if _, exists := c.preparedExportSeason(ctx, key); !exists {
+				return nil, core.ErrNotFound
+			}
+		} else if _, err := c.Get(ctx, key); err != nil {
+			return nil, err
+		}
+		return items, nil
+	}
+	resolved, err := c.Get(ctx, key)
+	if err != nil {
 		return nil, err
 	}
+	key = resolved.Key
 	parent, show, order, err := c.orderForParent(ctx, key)
 	if err != nil {
 		return nil, err
@@ -834,7 +860,10 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 			out := make([]core.Title, 0, len(seasons))
 			for _, season := range seasons {
 				t := orderedSeasonTitle(show, order, season)
-				if (t.Released.IsZero() || t.IsReleased(c.now())) && season.EpisodeCount != 0 {
+				if (t.Released.IsZero() || t.IsReleased(c.now())) && (season.EpisodeCount != 0 || show.ManualType == "show") {
+					if show.ManualType == "show" {
+						t.ManualType = "season"
+					}
 					out = append(out, t)
 				}
 			}
@@ -886,7 +915,11 @@ func (c *Catalog) Children(ctx context.Context, key core.RatingKey) ([]core.Titl
 		}
 		return out, err
 	case core.KindSeason:
-		if !noReadWait(ctx) {
+		if core.ColdDetail(ctx, key) {
+			if err := c.ensureSeasonPage(ctx, key); err != nil {
+				return nil, err
+			}
+		} else if !noReadWait(ctx) {
 			if _, err := c.fetchSeason(ctx, key.TMDB(), key.Season()); err != nil {
 				return nil, err
 			}
@@ -932,10 +965,11 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 		return page.Items, err
 	}
 
+	complete := core.CompleteEpisodeList(ctx, key)
 	gen := c.writeGen.Load()
 	minute := c.minuteBucket()
 	c.cacheMu.RLock()
-	if ent, ok := c.grandCache[key]; ok && ent.gen == gen && ent.minute == minute {
+	if ent, ok := c.grandCache[key]; ok && !complete && ent.gen == gen && ent.minute == minute {
 		items := make([]core.Title, len(ent.page.Items))
 		for i := range ent.page.Items {
 			items[i] = cloneTitle(ent.page.Items[i])
@@ -944,7 +978,18 @@ func (c *Catalog) Grandchildren(ctx context.Context, key core.RatingKey) ([]core
 		return items, nil
 	}
 	c.cacheMu.RUnlock()
-	seasons, err := c.Children(ctx, key)
+	var seasons []core.Title
+	if complete && c.TMDBConfigured() {
+		if _, err := c.Get(ctx, key); err != nil {
+			return nil, err
+		}
+		// Unknown season premieres can be established by their first dated
+		// episode. Future seasons are outside the aired episode listing.
+		seasons, err = c.scanTitleKeys(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+
+			` WHERE type='season' AND show_key=? AND released_ts<=? ORDER BY season`, int64(key), c.now().Unix())
+	} else {
+		seasons, err = c.Children(ctx, key)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1007,7 +1052,13 @@ const seasonLoads = 6
 // long-running show does not refetch every past season once its details go
 // stale. Fetches run concurrently.
 func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.Title) error {
-	if noReadWait(ctx) {
+	complete := core.CompleteEpisodeList(ctx, core.ShowKey(showID))
+	if complete {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, coldDetailWait)
+		defer cancel()
+	}
+	if noReadWait(ctx) && !complete {
 		// One bounded, deduplicated job owns cold season discovery. A detail
 		// response must not re-read show/count metadata once per season, or
 		// wait for the writes made by those refreshes.
@@ -1077,6 +1128,8 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		m, ok := have[s.Season]
 		r := records[s.Season]
 		switch {
+		case complete && r.detailed && m.episodes >= r.episodes:
+			continue
 		case m.episodes < r.episodes:
 		case r.detailed && ctx.Value(deferAiredCountsKey{}) == true:
 			continue
@@ -1092,8 +1145,10 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		return nil
 	}
 	// Each fetch loads the show; make sure it is mirrored once, first.
-	if _, err := c.ensureShow(ctx, showID); err != nil {
-		return err
+	if !complete {
+		if _, err := c.ensureShow(ctx, showID); err != nil {
+			return err
+		}
 	}
 	errs := make([]error, len(load))
 	sem := make(chan struct{}, seasonLoads)
@@ -1109,7 +1164,11 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			_, errs[i] = c.fetchSeason(ctx, showID, season)
+			if complete {
+				errs[i] = c.ensureSeasonPage(ctx, core.SeasonKey(showID, season))
+			} else {
+				_, errs[i] = c.fetchSeason(ctx, showID, season)
+			}
 		}()
 	}
 	wg.Wait()
@@ -1154,13 +1213,15 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 		return out, nil
 	}
 	type window struct {
-		from  core.RatingKey
-		cands []core.Title
+		from      core.RatingKey
+		query     string
+		args      []any
+		candidate core.RatingKey
 	}
 	now := c.now()
-	// Every show's window (its next eight episodes, so an undated or future
-	// one can give way to the next aired) is read in one statement of
-	// per-show index seeks, chunked so a statement stays small.
+	// Keep the original eight-successor window. Return one eligible key per
+	// show and hydrate those keys together. Only a rejected candidate needs
+	// another indexed read of its window.
 	var order []*window
 	for _, episode := range episodes {
 		if episode.Kind() != core.KindEpisode {
@@ -1195,27 +1256,23 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 			}
 		}
 
-		branches := make([]string, 0, len(part))
-		var args []any
-		for i, w := range part {
+		for _, w := range part {
 			anchor := byKey[w.from]
 			choice, known := choices[anchor.ShowKey]
-			index := ` AS n` + strconv.Itoa(i)
-			tag := `,` + strconv.Itoa(start+i) + ` AS w`
 			if known && providerLayout(&choice.title, choice.order) {
-				cond := ` WHERE e.show_key=? AND e.provider=? AND e.order_kind=? AND e.season>0 AND e.air_date<>'' AND e.air_date<=? AND t.adult=0
+				cond := ` WHERE e.show_key=? AND e.provider=? AND e.order_kind=? AND e.season>0 AND ((e.provider<>'manual' AND d.key IS NULL AND e.air_date<>'' AND e.air_date<=?) OR ((e.provider='manual' OR d.key IS NOT NULL) AND t.released_ts<>0 AND t.released_ts<=?)) AND t.adult=0
  AND (a.episode_key IS NOT NULL AND (e.season>a.season OR (e.season=a.season AND e.episode>a.episode))
  OR (a.episode_key IS NULL AND (?=0 OR e.air_date>?)))`
-				bind := []any{w.from, anchor.ShowKey, choice.order.Source, choice.order.Kind, now.UTC().Format(time.DateOnly), anchor.Season, anchor.Released.UTC().Format(time.DateOnly)}
+				bind := []any{w.from, anchor.ShowKey, choice.order.Source, choice.order.Kind, now.UTC().Format(time.DateOnly), now.Unix(), anchor.Season, anchor.Released.UTC().Format(time.DateOnly)}
 				if uid != nil {
-					cond += ` AND NOT EXISTS(SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=t.key AND w.view_count>0 AND w.view_offset_ns<=0)`
+					cond += ` AND NOT EXISTS(SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=t.key AND ` + continueFinishedSQL("w") + `)`
 					bind = append(bind, *uid)
 				}
-				branches = append(branches, `SELECT * FROM (SELECT `+prefixedCols("t")+tag+`,1 AS projected
- FROM catalog_order_episodes e JOIN catalog_titles t ON t.key=e.episode_key
- LEFT JOIN catalog_order_episodes a ON a.show_key=e.show_key AND a.provider=e.provider AND a.order_kind=e.order_kind AND a.episode_key=?`+
-					cond+` ORDER BY e.season,e.episode LIMIT 8)`+index)
-				args = append(args, bind...)
+				w.query = `FROM catalog_order_episodes e JOIN catalog_titles t ON t.key=e.episode_key
+ LEFT JOIN catalog_title_overrides d ON d.key=e.episode_key AND d.field='releaseDate'
+ LEFT JOIN catalog_order_episodes a ON a.show_key=e.show_key AND a.provider=e.provider AND a.order_kind=e.order_kind AND a.episode_key=?` +
+					cond + ` ORDER BY e.season,e.episode LIMIT 1 OFFSET ?`
+				w.args = bind
 				continue
 			}
 			show := anchor.ShowKey
@@ -1226,57 +1283,59 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 			if show == 0 {
 				continue
 			}
-			cond := `season>0 AND key<5000000000000000 AND (season>? OR (season=? AND episode>?))`
-			wargs := []any{show, season, season, episode}
+			cond := `season>0 AND key<5000000000000000 AND (season,episode)>(?,?)`
+			wargs := []any{show, season, episode}
 			if season <= 0 {
 				cond, wargs = `season>0 AND key<5000000000000000`, []any{show}
 			}
 			if uid != nil {
-				cond += ` AND NOT EXISTS(SELECT 1 FROM state_watch watched WHERE watched.user_id=? AND watched.rating_key=catalog_titles.key AND watched.view_count>0 AND watched.view_offset_ns<=0 LIMIT 1 OFFSET 0)`
+				cond += ` AND NOT EXISTS(SELECT 1 FROM state_watch watched WHERE watched.user_id=? AND watched.rating_key=catalog_titles.key AND ` + continueFinishedSQL("watched") + ` LIMIT 1 OFFSET 0)`
 				wargs = append(wargs, *uid)
 			}
-			branches = append(branches, `SELECT * FROM (SELECT `+titleCols+tag+`,0 AS projected FROM catalog_titles`+
-				c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND show_key=? AND `+cond+` ORDER BY season,episode LIMIT 8)`+index)
-			args = append(args, wargs...)
-		}
-		if len(branches) == 0 {
-			continue
-		}
-
-		rows, err := c.db.QueryContext(ctx, strings.Join(branches, ` UNION ALL `), args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var at, projected int
-			st, err := scanTitle(extraScan{rows, []any{&at, &projected}})
-			if err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if at >= 0 && at < len(order) && !st.t.Adult && (projected != 0 || st.t.IsReleased(now)) {
-				order[at].cands = append(order[at].cands, st.t)
-			}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, err
+			w.query = `FROM (SELECT key,season,episode,adult,released_ts FROM catalog_titles` +
+				c.indexedBy("catalog_titles_show") + ` WHERE type='episode' AND show_key=? AND ` + cond +
+				` ORDER BY season,episode LIMIT 8) AS t
+ WHERE t.adult=0 AND t.released_ts<>0 AND t.released_ts<=? ORDER BY t.season,t.episode LIMIT 1 OFFSET ?`
+			w.args = append(wargs, now.Unix())
 		}
 	}
-	var open []*window
+	open := order[:0]
 	for _, w := range order {
-
-		if len(w.cands) > 0 {
+		if w.query != "" {
 			open = append(open, w)
 		}
 	}
-	// Hydrate each window's first candidate together; a window whose
-	// candidate the hydrated filter drops tries its next one.
-	for len(open) > 0 {
+	for offset := 0; len(open) > 0 && offset < 8; offset++ {
 		keys := make([]any, 0, len(open))
-		for _, w := range open {
-			keys = append(keys, int64(w.cands[0].Key))
+		for start := 0; start < len(open); start += showsPerStatement {
+			part := open[start:min(start+showsPerStatement, len(open))]
+			branches := make([]string, 0, len(part))
+			var args []any
+			for i, w := range part {
+				w.candidate = 0
+				branches = append(branches, `SELECT * FROM (SELECT t.key,`+strconv.Itoa(i)+` AS w `+w.query+`) AS candidate`)
+				args = append(args, w.args...)
+				args = append(args, offset)
+			}
+			rows, err := c.db.QueryContext(ctx, strings.Join(branches, ` UNION ALL `), args...)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				var key core.RatingKey
+				var i int
+				if err := rows.Scan(&key, &i); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				part[i].candidate = key
+				keys = append(keys, int64(key))
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
 		}
 		got := map[core.RatingKey]core.Title{}
 		const batch = 200
@@ -1290,16 +1349,17 @@ func (c *Catalog) nextStoredEpisodes(ctx context.Context, episodes []core.Rating
 				got[t.Key] = t
 			}
 		}
-		var retry []*window
+		retry := open[:0]
 		for _, w := range open {
-			if t, ok := got[w.cands[0].Key]; ok && c.visibleTitle(&t) {
+			if w.candidate == 0 {
+				continue
+			}
+			if t, ok := got[w.candidate]; ok && c.visibleTitle(&t) {
 				t := t
 				out[w.from] = &t
 				continue
 			}
-			if w.cands = w.cands[1:]; len(w.cands) > 0 {
-				retry = append(retry, w)
-			}
+			retry = append(retry, w)
 		}
 		open = retry
 	}
@@ -1456,6 +1516,9 @@ func (c *Catalog) refreshTitle(ctx context.Context, key core.RatingKey, persist,
 		t, err := c.storedTitle(ctx, key)
 		if err != nil {
 			return nil, err
+		}
+		if t.ManualType != "" {
+			return t, nil
 		}
 		source, err := c.titleDetailsSource(ctx, t)
 		if err != nil {

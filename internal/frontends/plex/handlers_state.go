@@ -41,7 +41,7 @@ func durationParam(v string, unit time.Duration) time.Duration {
 // handleTimeline is /:/timeline: playback progress from the client.
 func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	received := s.now()
-	if s.handleLiveTimeline(w, r) {
+	if s.handleLiveTimeline(w, r) || s.catchUpTimeline(w, r) {
 		return
 	}
 	ctx := r.Context()
@@ -51,12 +51,24 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	ctx = frontend.WithWatchOrigin(ctx, origin)
 	q := r.URL.Query()
 	offline := r.Method == http.MethodPost && q.Get("offline") == "1" && q.Has("updated")
+	state := q.Get("state")
+	var ownerLocked bool
 	if !offline {
-		unlockOwner, locked := s.lockPlaybackRequest(w, r)
-		if !locked {
+		if pr.User == nil {
+			writeHTTPError(w, http.StatusUnauthorized)
 			return
 		}
-		defer unlockOwner()
+		// Only stopped timelines serialize against decision/start via the
+		// per-user/client owner lock; ordinary progress updates (playing,
+		// paused, buffering) must not block behind a slow prepare/resolve.
+		if state == "stopped" {
+			unlockOwner, locked := s.lockPlaybackRequest(w, r)
+			if !locked {
+				return
+			}
+			ownerLocked = true
+			defer unlockOwner()
+		}
 	}
 	key := stateKey(r)
 	if pr.User == nil {
@@ -67,7 +79,6 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		s.write(w, r, &model.MediaContainer{Extra: []model.Attr{model.A("playbackState", "ignore"), model.A("viewOffset", -1)}})
 		return
 	}
-	state := q.Get("state")
 	switch state {
 	case "playing", "paused", "stopped", "buffering":
 	default:
@@ -156,7 +167,9 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	// replacement source or overwrite its progress. Unknown/omitted IDs keep
 	// the historical behavior for clients with different request identities.
 	if s.playbackOwners.Stale(pr.User.ID, pr.ClientID, key, pr.SessionID) {
-		s.cleanSupersededEncoders(ctx, pr.User.ID, pr.ClientID, key, pr.SessionID)
+		if ownerLocked {
+			s.cleanSupersededEncoders(ctx, pr.User.ID, pr.ClientID, key, pr.SessionID)
+		}
 		s.sessions.remove(trackID(pr.User.ID, pr.ClientID, pr.SessionID))
 		s.writeEmpty(w, r)
 		return
@@ -166,9 +179,13 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	user := pr.User
 	s.log.Debug("playback timeline", "user", user.ID, "client", pr.ClientID, "key", key, "state", state, "position", offset, "duration", duration)
 	var ps *frontend.PlaySession
+	nativeClient := ""
 	if pb := s.playback(); pb != nil {
 		if p, ok := pb.SessionFor(user.ID, pr.ClientID, key); ok {
 			ps = p
+		} else if id := s.nativePlayerClient(pr, key); id != "" {
+			ps, _ = pb.SessionFor(user.ID, id, key)
+			nativeClient = id
 		}
 	}
 	tids := s.transcodes.forClient(user.ID, pr.ClientID, key)
@@ -268,6 +285,13 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	if !foreign && !s.reportBrokerTimeline(ctx, pr, key, offset, duration, state, sanitizeSessionID(q.Get("session"))) {
 		s.log.Warn("timeline report", "key", key, "state", state)
 	}
+	if nativeClient != "" {
+		// The app's timeline is the only viewer report its native player's
+		// session gets: its liveness, stop and viewing time follow it.
+		if progress, ok := s.playback().(frontend.PlaybackTimeline); ok {
+			progress.PlaybackProgress(user.ID, nativeClient, key, offset, state)
+		}
+	}
 	if reason := stalled; reason != "" {
 		// The player took the media and never started. End this attempt
 		// with the reason; the stop below closes its encoder and source.
@@ -280,7 +304,11 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	for _, id := range tids {
 		if e, ok := s.transcodes.get(id); ok {
 			if s.playbackOwners.Stale(user.ID, pr.ClientID, key, e.playbackID) {
-				s.cleanSupersededEncoders(ctx, user.ID, pr.ClientID, key, e.playbackID)
+				if ownerLocked {
+					s.cleanSupersededEncoders(ctx, user.ID, pr.ClientID, key, e.playbackID)
+				}
+				// Unowned progress must not wait for an encoder transition.
+				// Stop or the expiry sweep will retire this stale binding.
 				continue
 			}
 			// An HLS encoder can be restarted under the same binding. Retain
@@ -304,6 +332,13 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		state = "stopped"
 	}
 	if state == "stopped" {
+		if !ownerLocked {
+			unlockOwner, locked := s.lockPlaybackRequest(w, r)
+			if !locked {
+				return
+			}
+			defer unlockOwner()
+		}
 		if q.Get("state") == "stopped" {
 			s.decisionArms.Disarm(owner, key)
 		}
@@ -478,6 +513,9 @@ func (s *Server) handleUnscrobble(w http.ResponseWriter, r *http.Request) { s.sc
 func (s *Server) scrobble(w http.ResponseWriter, r *http.Request, watched bool) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
+	if s.catchUpScrobble(w, r, watched) {
+		return
+	}
 	ctx = frontend.WithWatchOrigin(ctx, frontend.WatchOrigin{SuppressMetadataRefresh: true, Surface: "plex", SessionID: pr.SessionID, ClientID: pr.ClientID})
 	key, ok := s.mutationKey(w, r, false)
 	if !ok {
@@ -830,6 +868,19 @@ func (s *Server) setTermination(tid, reason string) {
 		return
 	}
 	s.terms[tid] = termination{reason: reason, at: s.now()}
+}
+
+// clearAttemptTermination drops a failed attempt's undelivered reason when
+// the same player starts a new playback. Plex for Roku keeps one session
+// identifier for the whole app run and sends no timeline after a failed
+// decision, so the stale reason would otherwise end the next title on its
+// first timeline. An owner kill outlives new attempts until its TTL.
+func (s *Server) clearAttemptTermination(tid string) {
+	s.termMu.Lock()
+	defer s.termMu.Unlock()
+	if t, ok := s.terms[tid]; ok && !t.ownerKill {
+		delete(s.terms, tid)
+	}
 }
 
 func (s *Server) takeTermination(tid string) (string, bool) {

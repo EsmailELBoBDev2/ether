@@ -3,26 +3,17 @@ package mediabrowser
 import (
 	"context"
 	"errors"
-	"fmt"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-func facetView(r *http.Request) string {
-	values := route.Query(r.URL.Query(), "ParentId")
-	if len(values) == 1 {
-		if n, e := ids.ParseGUID(ids.View, values[0]); e == nil {
-			return ids.Decimal(n)
-		}
-	}
-	return ""
-}
 func (i *instance) facets(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, _, err := i.viewer(r)
@@ -34,22 +25,18 @@ func (i *instance) facets(kind string) http.HandlerFunc {
 			http.Error(w, "Unavailable", 503)
 			return
 		}
-		if kind == "person" {
-			// Without a term this is the most credited visible people: the
-			// person facet walked every credited title in the library.
-			term := ""
-			if terms := route.Query(r.URL.Query(), "SearchTerm"); len(terms) == 1 {
-				term = strings.TrimSpace(terms[0])
-			}
-			if _, ok := i.host.Experience.(frontend.PeopleReader); ok {
-				i.searchPersons(w, r, v, term)
-				return
-			}
-		}
 		// Ether keeps no favorites for people, genres or studios.
 		if favoritesRequested(r) {
 			jsonReply(w, i.queryResult([]any{}, 0, queryInt(r, "StartIndex", 0)))
 			return
+		}
+		term := strings.TrimSpace(firstQuery(r, "SearchTerm"))
+		if kind == "person" {
+			// Read indexed credits even when the client supplies no name.
+			if _, ok := i.host.Experience.(frontend.PeopleReader); ok {
+				i.searchPersons(w, r, v, term)
+				return
+			}
 		}
 		queryKind := kind
 		if kind == "musicgenre" {
@@ -68,7 +55,19 @@ func (i *instance) facets(kind string) http.HandlerFunc {
 				}
 			}
 		}
-		if levelHint != "" {
+		if shelf, personal := i.personalFacetShelf(r, v); personal {
+			var values []frontend.FacetValue
+			values, err = i.personalFacetValues(r.Context(), v, shelf, queryKind)
+			if term != "" {
+				folded := strings.ToLower(term)
+				values = slices.DeleteFunc(values, func(f frontend.FacetValue) bool {
+					return !strings.Contains(strings.ToLower(f.Title), folded)
+				})
+			}
+			page, total = paging.Slice(values, offset, limit), len(values)
+		} else if term != "" {
+			page, total, err = i.searchFacetValues(r, v, viewID, levelHint, queryKind, term, offset, limit)
+		} else if levelHint != "" {
 			if lp, ok := i.host.Experience.(frontend.LevelFacetPager); ok {
 				page, total, err = lp.FacetPageAtLevel(r.Context(), v, device(r), viewID, levelHint, queryKind, offset, limit)
 			} else if lr, ok := i.host.Experience.(frontend.LevelFacetReader); ok {
@@ -97,12 +96,59 @@ func (i *instance) facets(kind string) http.HandlerFunc {
 			return
 		}
 		items := make([]any, 0, len(page))
-		typeName := map[string]string{"genre": "Genre", "musicgenre": "MusicGenre", "studio": "Studio", "person": "Person"}[kind]
+		typeName := map[string]string{"genre": "Genre", "musicgenre": "MusicGenre", "studio": "Studio", "person": "Person", "tag": "Tag"}[kind]
 		for _, facet := range page {
-			items = append(items, map[string]any{"Id": facet.ID, "Name": facet.Title, "Type": typeName, "ServerId": i.info.ID})
+			id := facet.ID
+			if kind != "person" && i.protocol == "emby" {
+				if compact, err := i.embyFacetNumber(r.Context(), kind, facet.Key); err == nil && compact > 0 {
+					id = ids.Decimal(int64(compact))
+				}
+			}
+			items = append(items, map[string]any{"Id": id, "Name": facet.Title, "Type": typeName, "ServerId": i.info.ID})
 		}
 		jsonReply(w, i.queryResult(items, total, offset))
 	}
+}
+
+// searchFacetValues searches the scoped facet vocabulary before pagination.
+func (i *instance) searchFacetValues(r *http.Request, v *frontend.Viewer, viewID, level, kind, term string, offset, limit int) ([]frontend.FacetValue, int, error) {
+	ctx := r.Context()
+	if reader, ok := i.host.Experience.(frontend.LibraryFacetCollections); ok && viewID != "" && (kind == "studio" || kind == "genre") {
+		page, err := reader.LibraryFacetCollections(ctx, v, device(r), viewID, kind, "name", frontend.PageQuery{
+			NamesOnly: true, Query: term, Level: level, Offset: offset, Limit: limit,
+		})
+		if err == nil {
+			values := make([]frontend.FacetValue, 0, len(page.Items))
+			for _, item := range page.Items {
+				values = append(values, frontend.FacetValue{ID: frontend.FacetID(kind, item.ID), Key: item.ID, Title: item.Name})
+			}
+			total := len(values)
+			if total > 0 {
+				total += max(offset, 0)
+			}
+			if page.More {
+				total++
+			}
+			return values, total, nil
+		}
+		if !errors.Is(err, frontend.ErrNotFound) {
+			return nil, 0, err
+		}
+	}
+	var values []frontend.FacetValue
+	var err error
+	if pager, ok := i.host.Experience.(frontend.FacetPager); ok {
+		// Keep global and optional-provider fallback vocabulary reads
+		// bounded. The scoped catalogue search above handles deep pages.
+		values, _, err = pager.FacetPage(ctx, v, device(r), viewID, kind, 0, 200)
+	} else {
+		values, err = i.host.Experience.Facets(ctx, v, device(r), viewID, kind)
+	}
+	term = strings.ToLower(term)
+	values = slices.DeleteFunc(slices.Clone(values), func(f frontend.FacetValue) bool {
+		return !strings.Contains(strings.ToLower(f.Title), term)
+	})
+	return paging.Slice(values, offset, limit), len(values), err
 }
 
 // searchPersons answers /Persons?searchTerm= from the people-name index:
@@ -111,14 +157,14 @@ func (i *instance) facets(kind string) http.HandlerFunc {
 func (i *instance) searchPersons(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, term string) {
 	reader, ok := i.host.Experience.(frontend.PeopleReader)
 	if !ok || utf8.RuneCountInString(term) > 200 {
-		http.Error(w, "Unavailable", 503)
+		jsonReply(w, i.queryResult([]any{}, 0, queryInt(r, "StartIndex", 0)))
 		return
 	}
 	offset, limit := max(queryInt(r, "StartIndex", 0), 0), queryInt(r, "Limit", 50)
 	if limit <= 0 {
 		limit = 50
 	}
-	people, err := reader.People(r.Context(), v, device(r), frontend.PeopleQuery{Query: term, Limit: min(offset+limit, 100)})
+	people, err := reader.People(r.Context(), v, device(r), i.peopleQuery(r, v, term, min(offset+limit, 100)))
 	if err != nil {
 		// A browse list answers empty, never an error the app shows (#421).
 		i.logFacetFailure("person", err)
@@ -144,6 +190,12 @@ func (i *instance) logFacetFailure(kind string, err error) {
 
 func (i *instance) resolveFilters(r *http.Request, v *frontend.Viewer, q *frontend.ItemQuery) error {
 	view := facetView(r)
+	return i.resolveItemFacetFilters(r, q, func(kind, id string) (frontend.FacetValue, error) {
+		return i.resolveFacetFilter(r, v, view, kind, id)
+	})
+}
+
+func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuery, resolve func(string, string) (frontend.FacetValue, error)) error {
 	for _, field := range []struct {
 		name, kind string
 		allowKey   bool
@@ -169,11 +221,10 @@ func (i *instance) resolveFilters(r *http.Request, v *frontend.Viewer, q *fronte
 						continue
 					}
 				}
-				id, err := i.resolveNamedFacetWireID(r.Context(), field.kind, id)
-				if err != nil {
-					return err
+				if folded := strings.ToLower(id); guidLike(folded) {
+					id = strings.ReplaceAll(folded, "-", "")
 				}
-				facet, e := i.host.Experience.ResolveFacet(r.Context(), v, device(r), view, field.kind, id)
+				facet, e := resolve(field.kind, id)
 				if e != nil {
 					return e
 				}
@@ -204,7 +255,7 @@ func (i *instance) resolveFilters(r *http.Request, v *frontend.Viewer, q *fronte
 				}
 				pid := frontend.PluginPersonID(name)
 				fid := frontend.FacetID("person", strconv.FormatInt(pid, 10))
-				facet, e := i.host.Experience.ResolveFacet(r.Context(), v, device(r), view, "person", fid)
+				facet, e := resolve("person", fid)
 				if e != nil {
 					return e
 				}
@@ -219,81 +270,138 @@ func (i *instance) resolveFilters(r *http.Request, v *frontend.Viewer, q *fronte
 	return nil
 }
 
-// writeFacetItem answers an item request for a genre, music genre or studio
-// id, as listed by /Genres, /MusicGenres and /Studios. Emby Web opens such an
-// id as an item to title the page listing its titles; without it the genre
-// and studio pages 404. Only the name and type are known about a facet.
-func (i *instance) writeFacetItem(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, id string) bool {
-	if i.host.Experience == nil || id == "" || len(id) > 64 {
-		return false
+func (i *instance) personalFacetShelf(r *http.Request, v *frontend.Viewer) (personalShelf, bool) {
+	number, err := ids.ParseGUID(ids.View, firstLibraryParent(r))
+	if err != nil || !ids.PersonalView(number) {
+		return personalShelf{}, false
 	}
-	for _, k := range []struct{ kind, typeName string }{{"genre", "Genre"}, {"studio", "Studio"}} {
-		// Emby item fields name a genre or studio by its compact number
-		// (GenreItems, Studios); Emby Web opens that number as an item.
-		facetID, err := i.resolveNamedFacetWireID(r.Context(), k.kind, id)
-		if err != nil || facetID == "" {
-			continue
-		}
-		facets, err := i.host.Experience.Facets(r.Context(), v, device(r), "", k.kind)
-		if err != nil {
-			continue
-		}
-		for _, facet := range facets {
-			if facet.ID == facetID {
-				jsonReply(w, map[string]any{"Id": id, "Name": facet.Title, "Type": k.typeName, "ServerId": i.info.ID, "IsFolder": true, "UserData": map[string]any{"IsFavorite": false, "Played": false, "PlaybackPositionTicks": 0}})
-				return true
-			}
-		}
-	}
-	return false
+	shelf, _ := i.personalByNumber(r, v, number)
+	return shelf, true
 }
 
-// facetByName answers GET /Genres/{name} and /Studios/{name}.
-func (i *instance) facetByName(kind, typeName string) http.HandlerFunc {
+func (i *instance) personalFacetValues(ctx context.Context, v *frontend.Viewer, shelf personalShelf, kind string) ([]frontend.FacetValue, error) {
+	reader, ok := i.host.Experience.(frontend.TitleSetFilterReader)
+	if !ok {
+		return nil, nil
+	}
+	return reader.TitleSetFacets(ctx, v, personalShelfKeys(shelf), kind)
+}
+
+func (i *instance) resolvePersonalFacet(r *http.Request, v *frontend.Viewer, shelf personalShelf, kind, id string) (frontend.FacetValue, error) {
+	ctx := r.Context()
+	if kind == "person" {
+		if reader, ok := i.host.Experience.(frontend.TitleSetFilterReader); ok {
+			key, err := reader.TitleSetPersonKey(ctx, id)
+			return frontend.FacetValue{Key: strconv.FormatInt(key, 10)}, err
+		}
+		return frontend.FacetValue{}, frontend.ErrNotFound
+	}
+	if _, err := strconv.ParseInt(id, 10, 32); err == nil && i.protocol == "emby" {
+		refKind, name, err := i.embyFacetRef(ctx, id)
+		if err != nil || (refKind != kind && !(kind == "genre" && refKind == "musicgenre")) {
+			return frontend.FacetValue{}, frontend.ErrNotFound
+		}
+		id = frontend.FacetID(kind, name)
+	}
+	values, err := i.personalFacetValues(ctx, v, shelf, kind)
+	if err != nil {
+		return frontend.FacetValue{}, err
+	}
+	for _, facet := range values {
+		if facet.ID == id {
+			return facet, nil
+		}
+	}
+	return frontend.FacetValue{}, frontend.ErrNotFound
+}
+
+func (i *instance) resolveFacetFilter(r *http.Request, viewer *frontend.Viewer, view, kind, id string) (frontend.FacetValue, error) {
+	ctx := r.Context()
+	if _, err := strconv.ParseInt(id, 10, 32); err != nil || i.protocol != "emby" || kind == "person" {
+		return i.host.Experience.ResolveFacet(ctx, viewer, device(r), view, kind, id)
+	}
+	refKind, name, err := i.embyFacetRef(ctx, id)
+	if err != nil || (refKind != kind && !(kind == "genre" && refKind == "musicgenre")) {
+		return frontend.FacetValue{}, strconv.ErrSyntax
+	}
+	reader, ok := i.host.Experience.(frontend.NamedFacetLookup)
+	if !ok {
+		return frontend.FacetValue{}, frontend.ErrNotFound
+	}
+	return reader.LookupNamedFacet(ctx, viewer, view, refKind, name)
+}
+
+// writeFacetItem answers detail requests for Emby's compact named facet IDs.
+func (i *instance) writeFacetItem(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, id string) {
+	kind, name, err := i.embyFacetRef(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	title, ok := i.lookupFacetName(r, v, kind, name)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	i.writeFacetDetail(w, id, title, kind)
+}
+
+func (i *instance) lookupFacetName(r *http.Request, viewer *frontend.Viewer, kind, name string) (string, bool) {
+	reader, ok := i.host.Experience.(frontend.NamedFacetLookup)
+	if !ok || name == "" || len(name) > 1024 {
+		return "", false
+	}
+	facet, err := reader.LookupNamedFacet(r.Context(), viewer, facetView(r), kind, name)
+	return facet.Title, err == nil && facet.Title != ""
+}
+
+func (i *instance) facetByName(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, _, err := i.viewer(r)
 		if err != nil || v == nil {
 			http.Error(w, "Unauthorized", 401)
 			return
 		}
-		if i.host.Experience == nil {
+		title, ok := i.lookupFacetName(r, v, kind, r.PathValue("name"))
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		id, err := i.embyFacetNumber(r.Context(), kind, title)
+		if err != nil || id <= 0 {
 			http.Error(w, "Unavailable", 503)
 			return
 		}
-		name := r.PathValue("name")
-		facets, err := i.host.Experience.Facets(r.Context(), v, device(r), "", kind)
-		if err == nil {
-			for _, facet := range facets {
-				if strings.EqualFold(facet.Title, name) {
-					id := facet.ID
-					if wireID, ok := i.namedFacetWireID(r.Context(), kind, facet.ID); ok {
-						id = fmt.Sprint(wireID)
-					}
-					jsonReply(w, map[string]any{"Id": id, "Name": facet.Title, "Type": typeName, "ServerId": i.info.ID, "IsFolder": true})
-					return
-				}
-			}
-		}
-		http.NotFound(w, r)
+		i.writeFacetDetail(w, ids.Decimal(int64(id)), title, kind)
 	}
 }
 
-// favoritesRequested reports a "favorites only" list: IsFavorite=true or
-// Filters=IsFavorite. Lists that cannot honour it must answer empty, not the
-// whole library (Emby Web's Favorites tab showed every person, artist,
-// channel and collection).
-func favoritesRequested(r *http.Request) bool {
-	for _, raw := range route.Query(r.URL.Query(), "IsFavorite") {
-		if b, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil && b {
-			return true
-		}
-	}
-	for _, raw := range route.Query(r.URL.Query(), "Filters") {
-		for _, f := range strings.Split(raw, ",") {
-			if strings.EqualFold(strings.TrimSpace(f), "IsFavorite") {
-				return true
+func (i *instance) writeFacetDetail(w http.ResponseWriter, id, title, kind string) {
+	typeName := map[string]string{"genre": "Genre", "musicgenre": "MusicGenre", "studio": "Studio"}[kind]
+	jsonReply(w, map[string]any{"Id": id, "Name": title, "Type": typeName, "ServerId": i.info.ID, "IsFolder": true,
+		"UserData": i.userDataDTO(id, frontend.WatchStatus{})})
+}
+
+// favoriteFilter reads both MediaBrowser forms of the favorite filter.
+func favoriteFilter(r *http.Request) *bool {
+	query := r.URL.Query()
+	for _, raw := range route.Query(query, "Filters") {
+		for _, filter := range strings.Split(raw, ",") {
+			if strings.EqualFold(strings.TrimSpace(filter), "IsFavorite") {
+				value := true
+				return &value
 			}
 		}
 	}
-	return false
+	for _, raw := range route.Query(query, "IsFavorite") {
+		if value, err := strconv.ParseBool(strings.TrimSpace(raw)); err == nil {
+			return &value
+		}
+	}
+	return nil
+}
+
+func favoritesRequested(r *http.Request) bool {
+	filter := favoriteFilter(r)
+	return filter != nil && *filter
 }

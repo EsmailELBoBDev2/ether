@@ -59,7 +59,7 @@ type Options struct {
 	// Watchlisted lists every viewer's watchlisted movies and shows.
 	Watchlisted func(context.Context) (map[int64][]core.RatingKey, error)
 	// LookAheads lists the server-wide Look Ahead collections.
-	LookAheads func(context.Context) ([]LookAhead, error)
+	LookAheads func(context.Context, time.Time, time.Time, int) ([]LookAhead, error)
 	// Allowed applies the owner's content policy for a viewer (rating caps,
 	// library restrictions, a show's inherited policy).
 	Allowed func(context.Context, *core.User, *core.Title) bool
@@ -79,6 +79,8 @@ const (
 	maxSpan = 100 * 24 * time.Hour
 	// maxEntries bounds one response.
 	maxEntries = 2500
+	// tasteSeedLimit bounds the number of titles informing recommendations.
+	tasteSeedLimit = 400
 	// cacheTTL is how long an assembled calendar is reused.
 	cacheTTL = 2 * time.Minute
 	// cacheSize bounds the number of cached calendars.
@@ -214,6 +216,9 @@ type Entry struct {
 	// Viewers are who it is on the calendar for; Watched who has seen it.
 	Viewers []int64 `json:"viewers"`
 	Watched []int64 `json:"watched,omitempty"`
+
+	// AirAt is set for episodes with a precise air time.
+	AirAt *time.Time `json:"airAt,omitempty"`
 
 	released time.Time
 	pop      float64
@@ -425,7 +430,7 @@ func (s *Service) build(ctx context.Context, q Query, now time.Time) (*Response,
 				keys = append(keys, k)
 			}
 			if q.Movies == "foryou" && s.o.LookAheads != nil {
-				las, err := s.o.LookAheads(ctx)
+				las, err := s.o.LookAheads(ctx, from, until, tasteSeedLimit)
 				if err != nil {
 					return nil, err
 				}
@@ -589,8 +594,8 @@ func (s *Service) taste(ctx context.Context, shows, movies map[core.RatingKey]*i
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
-	if len(keys) > 400 {
-		keys = keys[:400]
+	if len(keys) > tasteSeedLimit {
+		keys = keys[:tasteSeedLimit]
 	}
 	counts := map[string]float64{}
 	if gr, ok := s.o.Catalog.(interface {
@@ -661,7 +666,8 @@ func (s *Service) entry(ctx context.Context, e catalog.ScheduleEntry, in *intere
 		return Entry{}, false
 	}
 	sort.Slice(viewers, func(i, j int) bool { return viewers[i] < viewers[j] })
-	date := t.Released.UTC().Format(time.DateOnly)
+	air := t.Released.UTC()
+	date := air.Format(time.DateOnly)
 	today := dateOf(now.In(q.Location)).Format(time.DateOnly)
 	en := Entry{
 		ID: t.Key.String(), Key: t.Key.String(), Open: t.Key.String(), Date: date, Year: t.Year,
@@ -673,6 +679,10 @@ func (s *Service) entry(ctx context.Context, e catalog.ScheduleEntry, in *intere
 	switch t.Type {
 	case core.TypeEpisode:
 		en.Kind = KindEpisode
+		// The mirror stores date-only episode metadata at UTC midnight.
+		if air.Hour() != 0 || air.Minute() != 0 || air.Second() != 0 {
+			en.AirAt = &air
+		}
 		en.Open = t.ShowKey.String()
 		en.Title = t.ShowTitle
 		en.EpisodeTitle = t.Title

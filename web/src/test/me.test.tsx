@@ -50,6 +50,21 @@ it("offers only the sign-in methods this server configured", async () => {
   expect(screen.queryByLabelText("Username")).not.toBeInTheDocument();
 });
 
+it("keeps owner-only Plex sign-in out of the viewer portal", async () => {
+  vi.stubGlobal(
+    "fetch",
+    portalFetch((url) => {
+      if (url.endsWith("/bootstrap"))
+        return new Response(
+          JSON.stringify({ signInMethods: ["local", "plex"], viewerSignInMethods: ["local"] }),
+        );
+    }),
+  );
+  render(<Me />);
+  expect(await screen.findByLabelText("Username")).toBeInTheDocument();
+  expect(screen.queryByText("Sign in with Plex")).not.toBeInTheDocument();
+});
+
 it("uses a separate portal credential to approve a device", async () => {
   const fetchMock = portalFetch((url, init) => {
     if (url.endsWith("/quickconnect")) {
@@ -176,7 +191,7 @@ it("explains an expired code and lets the viewer approve another device", async 
   ).toBeInTheDocument();
 });
 
-it("shows only the invite on an invite link, then asks for a password before anything else", async () => {
+it("keeps invite onboarding ahead of TV approval across a reload", async () => {
   window.history.replaceState(null, "", "/ether/me#invite=secret-invite");
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/bootstrap"))
@@ -187,10 +202,6 @@ it("shows only the invite on an invite link, then asks for a password before any
       expect(JSON.parse(String(init?.body))).toEqual({ secret: "secret-invite" });
       return new Response(JSON.stringify({ token: "viewer-grant" }));
     }
-    if (url.endsWith("/me/identities"))
-      return new Response(
-        JSON.stringify({ identities: [{ id: 9, provider: "invite", display: "Invite" }] }),
-      );
     if (url.endsWith("/me/password")) {
       expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer viewer-grant");
       expect(JSON.parse(String(init?.body))).toEqual({
@@ -199,13 +210,17 @@ it("shows only the invite on an invite link, then asks for a password before any
       });
       return new Response(JSON.stringify({ ok: true }));
     }
-    return new Response(JSON.stringify({ id: 1, username: "", title: "Sam Rivera" }));
+    return new Response(
+      JSON.stringify({ id: 1, username: "", title: "Sam Rivera", needsSignInSetup: true }),
+    );
   });
   vi.stubGlobal("fetch", fetchMock);
-  render(<Me />);
+  const first = render(<Me />);
   expect(window.location.hash).toBe("");
   expect(
-    await screen.findByText("Verse invited you to watch with them. Accept to create your account."),
+    await screen.findByText(
+      "You were invited to watch on this server. Accept to create your account.",
+    ),
   ).toBeInTheDocument();
   // An invite link is only an invite: no sign-in choices until the viewer asks.
   expect(screen.queryByRole("radio")).not.toBeInTheDocument();
@@ -216,7 +231,9 @@ it("shows only the invite on an invite link, then asks for a password before any
   expect(await screen.findByRole("heading", { name: "Choose your password" })).toBeInTheDocument();
   expect(sessionStorage.getItem("ether.viewerPortal")).toBe("viewer-grant");
   expect(screen.queryByLabelText("Enter the code shown on your TV")).not.toBeInTheDocument();
-  // The form shows once Ether confirms the viewer has no password yet.
+  first.unmount();
+  render(<Me />);
+  expect(screen.queryByLabelText("Enter the code shown on your TV")).not.toBeInTheDocument();
   expect(await screen.findByLabelText("Username")).toHaveValue("samrivera");
   fireEvent.change(screen.getByLabelText("New password"), {
     target: { value: "a-long-enough-password" },
@@ -232,41 +249,5 @@ it("shows only the invite on an invite link, then asks for a password before any
   expect(await screen.findByLabelText("Enter the code shown on your TV")).toBeInTheDocument();
   // The accepted invite is not listed as a way to sign in.
   expect(screen.queryByText("Joined with an invite link")).not.toBeInTheDocument();
-  window.history.replaceState(null, "", "/");
-});
-
-it("lets someone with an account leave an invite link and sign in instead", async () => {
-  window.history.replaceState(null, "", "/ether/me#invite=old-invite");
-  vi.stubGlobal(
-    "fetch",
-    portalFetch((url) =>
-      url.endsWith("/invite/redeem")
-        ? new Response(JSON.stringify({ error: { code: "invalid" } }), { status: 401 })
-        : undefined,
-    ),
-  );
-  render(<Me />);
-  fireEvent.click(await screen.findByRole("button", { name: "Accept invite" }));
-  expect(
-    await screen.findByText(
-      "This invite link has already been used or has expired. Ask the person who sent it for a new one.",
-    ),
-  ).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Already have an account? Sign in" }));
-  expect(await screen.findByRole("radio", { name: "Sign in with Plex" })).toBeInTheDocument();
-  window.history.replaceState(null, "", "/");
-});
-
-it("fills a TV code from the sign-in link but waits for the viewer to approve it", async () => {
-  sessionStorage.setItem("ether.viewerPortal", "viewer-grant");
-  window.history.replaceState(null, "", "/ether/me?code=abc123");
-  const fetchMock = portalFetch();
-  vi.stubGlobal("fetch", fetchMock);
-  render(<Me />);
-  expect(await screen.findByLabelText("Enter the code shown on your TV")).toHaveValue("ABC123");
-  expect(window.location.search).toBe("");
-  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/quickconnect"))).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "Approve device" }));
-  expect(await screen.findByRole("heading", { name: "Device approved" })).toBeInTheDocument();
   window.history.replaceState(null, "", "/");
 });

@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -66,8 +67,10 @@ func TestConfiguredVersionSlots(t *testing.T) {
 			found := false
 			for _, v := range warm {
 				if strings.Contains(v.Label, "GRP") {
-					found = true
+					t.Fatalf("label exposed a release group: %q", v.Label)
 				}
+				found = found || (v.Auto && strings.HasPrefix(v.Label, "Auto · "))
+
 			}
 			if !found {
 				t.Fatal("known releases lost their labels")
@@ -119,7 +122,7 @@ func TestConfiguredVersionSlots(t *testing.T) {
 			}
 		})
 	}
-	t.Run("higher slot and device ceiling", func(t *testing.T) {
+	t.Run("higher slot with a delivery ceiling", func(t *testing.T) {
 		cfg := testCfg()
 		cfg.Quality.Rules = nil
 		cfg.Resolver.AlternativesPerResolution = true
@@ -148,8 +151,8 @@ func TestConfiguredVersionSlots(t *testing.T) {
 		}
 		req.Client.MaxHeight = 1080
 		res, err = svc.Resolve(context.Background(), req)
-		if err != nil || res.Release.ID != "hd" || res.VersionSelector != "" {
-			t.Fatalf("device ceiling: %+v %v", res, err)
+		if err != nil || !res.MatchesVersion(req.Prefer) || res.Release.ID != "high" {
+			t.Fatalf("delivery ceiling displaced selected source: %+v %v", res, err)
 		}
 	})
 
@@ -332,6 +335,25 @@ func TestVersionSlotsExplicitNonAutoPlayStaysInOwnSlot(t *testing.T) {
 	}
 }
 
+func TestColdDetailSlotsReadProbeFromCachedSearch(t *testing.T) {
+	ctx := context.Background()
+	svc := New(&fakeIndexer{releases: variantReleases()}, fakeHealth{}, nil, testCfg(), Options{})
+	defer svc.Close()
+	title := matrixTitle()
+	req := core.ResolveRequest{Title: title, Client: appleTVCaps()}
+	primeSearchCache(t, svc, req.Client)
+	svc.SetProbedMedia(func(core.Release) (core.MediaInfo, bool) {
+		return core.MediaInfo{Streams: []core.StreamInfo{
+			{Index: 0, Type: "video", Codec: "h264"},
+			{Index: 4, Type: "subtitle", Codec: "ass"},
+		}}, true
+	})
+	cached, err := svc.VersionSlots(core.WithColdDetail(core.WithLocalResponse(ctx), title.Key), req, core.MaxVariants, true)
+	if err != nil || len(cached) == 0 || cached[0].Info.Estimated || len(cached[0].Info.Streams) != 2 {
+		t.Fatalf("first detail did not use the cached probe: %v", err)
+	}
+}
+
 func TestDetailVariantCacheIgnoresVolatileTitleFieldsAndRefreshKeepsConcrete(t *testing.T) {
 	ctx := context.Background()
 	cfg := testCfg()
@@ -448,6 +470,19 @@ func TestPickedTierSlotFailsOverWithinTierAndStepsDownNeverUp(t *testing.T) {
 		}
 	})
 
+	t.Run("Vela gets a localization code after stepping down from 4K", func(t *testing.T) {
+		svc := New(&fakeIndexer{releases: rels}, fakeHealth{unhealthy: map[string]bool{"uhd1": true}}, nil, newCfg(), Options{})
+		defer svc.Close()
+
+		caps := appleTVCaps()
+		caps.Protocol = "vela"
+		slot4K := versionSlot{Kind: "tier", Height: 2160}.id()
+		res, err := svc.Resolve(ctx, core.ResolveRequest{Title: matrixTitle(), Client: caps, Prefer: slot4K})
+		if err != nil || res == nil || res.Release.Info.Height != 1080 || res.AutoSelectionReason != core.AutoSourceBelow4K {
+			t.Fatalf("Resolve(Vela 4K step-down) = %+v, %v", res, err)
+		}
+	})
+
 	t.Run("exhausted tier with no lower tier never climbs up to 4K", func(t *testing.T) {
 		noLower := []core.Release{
 			rel("uhd1", "The.Signal.1999.2160p.WEB-DL.DV.DDP5.1.HEVC-UHD", 20000),
@@ -462,4 +497,99 @@ func TestPickedTierSlotFailsOverWithinTierAndStepsDownNeverUp(t *testing.T) {
 			t.Fatalf("exhausted tier with only 4K left = %+v, %v; want ErrNotAvailable (never 4K)", res, err)
 		}
 	})
+}
+
+func TestCappedVersionSlotUsesEarlierTimeoutNZB(t *testing.T) {
+	cfg := testCfg()
+	cfg.Quality.Rules = nil
+	cfg.Quality.Default, cfg.Quality.DefaultAway = "4K", "4K"
+	cfg.Resolver.AlternativesPerResolution = true
+	cfg.Resolver.SameQualityAlternatives = 1
+	releases := []core.Release{
+		rel("uhd", "The.Signal.1999.2160p.WEB-DL.DV.DDP5.1.HEVC-UHD", 20000),
+		rel("hd", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-HD", 8000),
+	}
+	health := timeoutHealth(map[string]error{"hd": context.DeadlineExceeded})
+	for i := range maxHealthAttempts + 1 {
+		id := fmt.Sprintf("sd%d", i)
+		releases = append(releases, rel(id, "The.Signal.1999.720p.BluRay.x264-"+id, 4000))
+		health.failure[id] = errHealthBudget
+	}
+	indexer := fetchFailIndexer{fakeIndexer: &fakeIndexer{releases: releases}, fail: map[string]error{}}
+	s := New(indexer, health, nil, cfg, Options{})
+	defer s.Close()
+	slot := versionSlot{Kind: "tier", Height: 1080}.id()
+	req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps(), Prefer: slot}
+	_, err := s.Resolve(t.Context(), req)
+	var prior *core.ValidationContinuation
+	if !errors.As(err, &prior) || string(prior.NZBs["hd"]) != "nzb:hd" {
+		t.Fatalf("first capped slot pass = %v, want the earlier timeout NZB", err)
+	}
+
+	// The next pass hits its validation cap before it can fetch the HD NZB.
+	indexer.fail["hd"] = errHealthBudget
+	if res, err := s.Resolve(core.WithValidationPass(t.Context(), prior, false), req); res != nil || !errors.Is(err, core.ErrMoreCandidates) {
+		t.Fatalf("intermediate pass = %+v, %v, want the cap error", res, err)
+	}
+	res, err := s.Resolve(core.WithValidationPass(t.Context(), prior, true), req)
+	if err != nil || res == nil || res.Release.ID != "hd" || !res.MatchesVersion(slot) {
+		t.Fatalf("final pass = %+v, %v, want the carried HD slot pick", res, err)
+	}
+	assertUnverifiedPlay(t, s, res, "hd")
+}
+
+func TestVersionSlotHonorsIssuedReleaseAfterRerank(t *testing.T) {
+	shown := rel("issued", "The.Signal.1999.1080p.BDRemux.DV.HEVC.Eng.Jpn.DDP-GRP", 17000)
+	equivalent := rel("equivalent", "The.Signal.1999.1080p.WEB-DL.DV.HEVC.Jpn.DDP-PEER", 5000)
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"issued release opens first", shown.ID},
+		{"equivalent release preserves selected audio", equivalent.ID},
+		{"no equivalent release", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testCfg()
+			cfg.Quality.Rules = nil
+			cfg.Quality.Default, cfg.Quality.DefaultAway = "4K", "4K"
+			cfg.Resolver.AlternativesPerResolution = true
+			cfg.Resolver.OfferHigherVersions = true
+			releases := []core.Release{
+				rel("lower", "The.Signal.1999.720p.WEB-DL.DV.HEVC.Jpn.DDP-LOW", 3000),
+				rel("higher", "The.Signal.1999.2160p.WEB-DL.DV.HEVC.Jpn.DDP-HIGH", 21000),
+				rel("hdr10", "The.Signal.1999.1080p.WEB-DL.HDR10.HEVC.Jpn.DDP-HDR", 7000),
+				rel("english", "The.Signal.1999.1080p.WEB-DL.DV.HEVC.Eng.DDP-ENG", 6000),
+				rel("multi", "The.Signal.1999.1080p.WEB-DL.DV.HEVC.MULTi.DDP-MULTI", 5500),
+			}
+			if tc.want != "" {
+				releases = append(releases, equivalent)
+			}
+			health := fakeHealth{}
+			if tc.want != shown.ID {
+				health.unhealthy = map[string]bool{shown.ID: true}
+			}
+			svc := New(&fakeIndexer{releases: releases}, health, nil, cfg, Options{})
+			defer svc.Close()
+			req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps(), Prefer: versionSlot{Kind: "tier", Height: 1080}.id()}
+			offer := core.ReleaseVariant{Release: shown, Label: "1080p Dolby Vision Remux"}
+			ctx := core.WithVersionVariantOffer(t.Context(), req.Prefer, offer, "ja")
+			result, err := svc.Resolve(ctx, req)
+			if tc.want == "" {
+				var unavailable *core.PickedVersionError
+				if result != nil || !errors.As(err, &unavailable) || unavailable.Label != offer.Label {
+					t.Fatalf("admitted %+v, want unavailable error naming %q, got %v", result, offer.Label, err)
+				}
+				return
+			}
+			if err != nil || result == nil || result.Release.ID != tc.want || !result.MatchesVersion(req.Prefer) {
+				t.Fatalf("admitted %+v, want %s behind the issued slot, err %v, traces %+v", result, tc.want, err, svc.Traces())
+			}
+			for _, alt := range result.Alternates {
+				if alt.ID != equivalent.ID {
+					t.Fatalf("non-equivalent alternate returned for playback: %s", alt.ID)
+				}
+			}
+		})
+	}
 }

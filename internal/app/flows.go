@@ -73,7 +73,7 @@ func (a *App) buildFlows() {
 		}
 	}
 	triggers := flows.NewTriggerRegistry()
-	st := flows.NewSQLStore(a.db)
+	st := flows.NewSQLStore(a.db, flows.WithStoreActions(actionReg))
 
 	var cbus clusterbus.Bus
 	if a.cluster != nil {
@@ -85,16 +85,17 @@ func (a *App) buildFlows() {
 	}
 
 	eng := flows.NewEngine(flows.EngineOptions{
-		Store:      st,
-		DB:         a.db,
-		Bus:        a.eventBus,
-		Events:     a.eventRegistry,
-		Actions:    actionReg,
-		Triggers:   triggers,
-		Cluster:    a.cluster,
-		ClusterBus: cbus,
-		NodeID:     a.clusterNodeID(),
-		Logger:     logger,
+		ScheduleRetentionExternally: true,
+		Store:                       st,
+		DB:                          a.db,
+		Bus:                         a.eventBus,
+		Events:                      a.eventRegistry,
+		Actions:                     actionReg,
+		Triggers:                    triggers,
+		Cluster:                     a.cluster,
+		ClusterBus:                  cbus,
+		NodeID:                      a.clusterNodeID(),
+		Logger:                      logger,
 		OnRunUpdated: func(run flows.Run) {
 			if a.streamRT == nil {
 				return
@@ -240,7 +241,12 @@ func (s *appFlowsService) GetFlow(ctx context.Context, id string) (*flows.Flow, 
 	if err != nil {
 		return nil, err
 	}
-	return rt.store.GetFlow(ctx, id)
+	f, err := rt.store.GetFlow(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	f.Graph = flows.RedactGraphActions(f.Graph, rt.actions)
+	return f, nil
 }
 
 func (s *appFlowsService) ListTemplates() []flows.Template {

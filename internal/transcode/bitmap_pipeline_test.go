@@ -14,9 +14,9 @@ func TestBitmapHDRHardwareRoutes(t *testing.T) {
 	}{
 		{"videotoolbox", AccelVideoToolbox, "tonemap_videotoolbox", "scale_vt", "videotoolbox_vld", "overlay=eof_action=pass,format=yuv420p", ""},
 		{"cuda-download", AccelNVENC, "tonemap_cuda", "scale_cuda", "cuda", "overlay=eof_action=pass,format=yuv420p", ""},
-		{"cuda-overlay", AccelNVENC, "tonemap_cuda", "scale_cuda", "cuda", "overlay_cuda=eof_action=pass", ",format=yuva420p,hwupload_cuda"},
+		{"cuda-overlay", AccelNVENC, "tonemap_cuda", "scale_cuda", "cuda", "overlay_cuda=eof_action=pass:repeatlast=0", ",format=yuva420p,hwupload_cuda"},
 		{"vaapi-download", AccelVAAPI, "tonemap_vaapi", "scale_vaapi", "vaapi", "overlay=eof_action=pass,format=nv12,hwupload", ""},
-		{"vaapi-overlay", AccelVAAPI, "tonemap_vaapi", "scale_vaapi", "vaapi", "overlay_vaapi=eof_action=pass", ",format=bgra,hwupload"},
+		{"vaapi-vulkan", AccelVAAPI, "libplacebo", "scale_vaapi", "vaapi", "overlay=eof_action=pass,format=nv12,hwupload=derive_device=vaapi", ""},
 		{"qsv-opencl", AccelQSV, "tonemap_opencl", "scale", "", "overlay=eof_action=pass,format=nv12", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -31,6 +31,17 @@ func TestBitmapHDRHardwareRoutes(t *testing.T) {
 			s.Accel = core.HWAccel{Name: tc.accel, Encoders: []string{"h264_" + tc.accel}}
 			s.Features.hwaccels = map[string]bool{"videotoolbox": true, "cuda": true, "qsv": true, "vaapi": true}
 			s.Features.filters = map[string]bool{"scale": true, "format": true, "overlay": true, "hwdownload": true, "hwupload": true, "hwupload_cuda": true, "tonemapx": true, tc.mapper: true, tc.scaler: true}
+			if tc.accel == AccelVAAPI {
+				s.Features.vaapiToneMap = func(vaapiToneKey) vaapiToneMethod {
+					if !s.Features.filters[tc.mapper] {
+						return ""
+					}
+					if tc.mapper == "libplacebo" {
+						return vaapiToneVulkanVPP
+					}
+					return vaapiToneVPP
+				}
+			}
 			if tc.accel == AccelQSV {
 				s.Features.hwaccels["opencl"] = true
 			}
@@ -39,7 +50,12 @@ func TestBitmapHDRHardwareRoutes(t *testing.T) {
 			}
 			args := buildArgs(s)
 			graph := filterGraph(args)
-			mustContain(t, args, tc.mapper+"=", "t=bt709:m=bt709:p=bt709", "[0:4]scale=1280:720"+tc.upload+"[sub]", "[base][sub]"+tc.overlay+"[vout]", "-c:v h264_"+tc.accel)
+			if tc.mapper == "libplacebo" {
+				mustContain(t, args, "-init_hw_device vulkan=vk@va -filter_hw_device vk", "color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv")
+			} else {
+				mustContain(t, args, "t=bt709:m=bt709:p=bt709")
+			}
+			mustContain(t, args, tc.mapper+"=", "[0:4]scale=1280:720"+tc.upload+"[sub]", "[base][sub]"+tc.overlay+"[vout]", "-c:v h264_"+tc.accel)
 			mustNotContain(t, args, "tonemapx=", "scale=3840:2160")
 			if tc.frame != "" {
 				mustContain(t, args, "-hwaccel_output_format "+tc.frame, tc.scaler+"=w=1280:h=720")
@@ -83,4 +99,46 @@ func TestBitmapBurnCroppedCanvas(t *testing.T) {
 	args := buildArgs(s)
 	mustContain(t, args, "crop=1600:800:160:0,scale=1728:720", "[0:2]setpts=PTS-STARTPTS,crop=iw*1600/1920:ih*800/800:iw*160/1920:ih*0/800:exact=1,scale=1728:720[sub]")
 	mustNotContain(t, args, "scale=1920:800")
+}
+
+func TestNonNVIDIABitmapHardwareOverlays(t *testing.T) {
+	for _, tc := range []struct {
+		name, accel, overlay, upload string
+		vulkan                       bool
+	}{
+		{"vaapi", AccelVAAPI, "overlay_vaapi=eof_action=pass:repeatlast=0", "format=bgra,hwupload=derive_device=vaapi", false},
+		{"vaapi-vulkan", AccelVAAPI, "overlay_vulkan=eof_action=pass:repeatlast=0", "format=bgra,hwupload=derive_device=vulkan", true},
+		{"qsv", AccelQSV, "overlay_qsv=eof_action=pass:repeatlast=0", "format=bgra,hwupload=derive_device=qsv:extra_hw_frames=64", false},
+		{"amf", AccelAMF, "overlay_d3d11=eof_action=pass:repeatlast=0", "format=bgra,hwupload=derive_device=d3d11va:extra_hw_frames=16", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := mustParse(t, "mkv_pgs.json")
+			d := core.Decision{Kind: core.DecisionTranscode, Container: ContainerMatroska, VideoCodec: "h264", MaxHeight: 720, AudioStream: 1, AudioCopy: true, SubtitleStream: 2, BurnSubtitles: true}
+			s := baseSpec(info, d)
+			s.Accel = core.HWAccel{Name: tc.accel, Encoders: []string{"h264_" + tc.accel}, AMFScale: "scale_d3d11", AMFOverlay: "overlay_d3d11"}
+			if tc.accel == AccelVAAPI || tc.accel == AccelQSV {
+				s.Accel.BitmapOverlay = strings.Split(tc.overlay, "=")[0]
+			}
+			s.Features.hwaccels = map[string]bool{"vaapi": true, "qsv": true, "d3d11va": true, "vulkan": tc.vulkan}
+			s.Features.filters = map[string]bool{"scale": true, "format": true, "overlay": true, "scale_vaapi": true, "vpp_qsv": true, "scale_d3d11": true, "hwmap": tc.vulkan}
+			s.Features.overlayEOF = map[string]bool{"overlay_vaapi": !tc.vulkan, "overlay_qsv": true, "overlay_d3d11": true, "overlay_vulkan": tc.vulkan}
+			args := buildArgs(s)
+			mustContain(t, args, tc.overlay, tc.upload, "[0:2]setpts=PTS-STARTPTS,scale=1728:720")
+			mustNotContain(t, args, "[base][sub]overlay=eof_action=pass")
+			if tc.vulkan {
+				mustContain(t, args, "-init_hw_device vulkan=vk@va", "hwmap=derive_device=vulkan", "hwmap=derive_device=vaapi")
+				mustNotContain(t, args, "-filter_hw_device va")
+			}
+
+			// Missing EOF controls deny the hardware overlay but retain the cue.
+			s.Features.overlayEOF = map[string]bool{}
+			s.Accel.BitmapOverlay = ""
+			if tc.accel == AccelAMF {
+				s.Accel.AMFOverlay = ""
+			}
+			fallback := buildArgs(s)
+			mustContain(t, fallback, "[base][sub]overlay=eof_action=pass")
+			mustNotContain(t, fallback, tc.overlay)
+		})
+	}
 }

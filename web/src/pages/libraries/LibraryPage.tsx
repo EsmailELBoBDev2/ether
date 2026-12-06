@@ -9,13 +9,16 @@ import { SaveBar, useDraft } from "../../components/SaveBar";
 import { LevelBadge } from "../../components/status";
 import { Workspace } from "../../components/workspace";
 import { t } from "../../i18n";
+import { useLocale } from "../../i18n/react";
 import { api, ApiError, errorMessage } from "../../lib/api";
 import { usePageTitle } from "../../lib/document-title";
 import { useAsync } from "../../lib/hooks";
 import { isRuleComplete } from "../../lib/rules";
 import { asObj } from "../settings/SchemaForm";
 import { librariesApi, type Library, type LibrarySyncRequest } from "./api";
+import { LibrarySourceIcon } from "./CatalogueSources";
 import { CatalogBrowser } from "./browser/Catalog";
+import { LibraryVisibilityWarning } from "./LibraryVisibilityWarning";
 import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
 import { LibraryEditor } from "./LibraryEditor";
 import { LibrarySettings } from "./LibrarySettings";
@@ -41,7 +44,7 @@ function LibraryRulesTab({
 }: {
   library: Library;
   mediaType: "movie" | "show";
-  onSaved: () => void;
+  onSaved: () => Promise<void>;
 }) {
   const stored = useMemo<RulesDraft>(
     () => ({
@@ -70,7 +73,7 @@ function LibraryRulesTab({
         visibilityDefault: draft.visibilityDefault,
       });
       toast.success(t("Settings saved"));
-      onSaved();
+      await onSaved();
     } catch (e) {
       setError(e);
       if (!(e instanceof ApiError)) toast.error(errorMessage(e));
@@ -78,6 +81,19 @@ function LibraryRulesTab({
       setSaving(false);
     }
   }, [draft, library.id, onSaved]);
+
+  const showUnmatched = async () => {
+    setSaving(true);
+    try {
+      await librariesApi.patch(library.id, { visibilityDefault: "show" });
+      toast.success(t("Settings saved"));
+      await onSaved();
+    } catch {
+      toast.error(t("Could not save visibility rules"));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <div className="catalog-scroll app-scroll">
@@ -89,6 +105,11 @@ function LibraryRulesTab({
             )}
           </p>
         ) : null}
+        <LibraryVisibilityWarning
+          library={library}
+          disabled={saving || dirty}
+          onShowUnmatched={() => void showUnmatched()}
+        />
         <RulesPanel
           pluginLibrary={library.source === "plugin" ? library : undefined}
           libraryId={library.id}
@@ -126,28 +147,29 @@ export function LibraryPage() {
   const [savingAsLibrary, setSavingAsLibrary] = useState(false);
   const [syncBusy, setSyncBusy] = useState<"keep" | "force" | "sync" | "full" | null>(null);
   const id = Number(rawId);
-  const library = useAsync((signal) => librariesApi.get(id, signal), [id]);
-  const lib = library.data;
-  const activeLib = lib && lib.id === id ? lib : null;
+  const { locale } = useLocale();
+  const library = useAsync((signal) => librariesApi.get(id, signal, locale), [id, locale]);
+  const lib = library.data?.id === id ? library.data : null;
   const activeTabLabel =
     rawTab === "rules"
       ? t("Rules")
-      : rawTab === "tabs"
+      : rawTab === "tabs" && !lib?.presentations.adapterOnly
         ? t("Tabs")
         : rawTab === "settings"
           ? t("Settings")
           : null;
-  usePageTitle(activeLib ? [t("Libraries"), activeLib.name, activeTabLabel] : null);
+  usePageTitle(lib ? [t("Libraries"), lib.name, activeTabLabel] : null);
   const catalogHealth = health.find((h) => h.id === "catalog");
   const pluginRunning = Boolean(lib?.source === "plugin" && lib.sync?.running);
 
+  const visibilityPending = lib?.visibilityPending && rawTab === "rules";
   useEffect(() => {
-    if (!pluginRunning) return;
+    if (!pluginRunning && !visibilityPending) return;
     const timer = window.setInterval(() => {
       void library.reload();
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [pluginRunning, library.reload]);
+  }, [pluginRunning, visibilityPending, library.reload]);
 
   const runPluginSync = useCallback(
     async (action: "keep" | "force" | "sync" | "full", opts: LibrarySyncRequest) => {
@@ -188,7 +210,7 @@ export function LibraryPage() {
   const tabs = [
     { key: "browse", label: t("Browse") },
     { key: "rules", label: t("Rules") },
-    { key: "tabs", label: t("Tabs") },
+    ...(!lib.presentations.adapterOnly ? [{ key: "tabs", label: t("Tabs") }] : []),
     { key: "settings", label: t("Settings") },
   ];
   const tab = tabs.some((x) => x.key === rawTab) ? rawTab! : "browse";
@@ -205,6 +227,7 @@ export function LibraryPage() {
           </Button>
         }
         title={lib.name}
+        titleIcon={lib.logo ? <LibrarySourceIcon library={lib} size={24} /> : undefined}
         actions={
           <>
             {lib.source === "builtin" && catalogHealth ? (
@@ -233,6 +256,7 @@ export function LibraryPage() {
         <div className={tab === "settings" || tab === "tabs" ? "[&>div]:!mb-0" : undefined}>
           <SubtabNav
             ariaLabel={t("Library sections")}
+            className="library-section-tabs"
             active={tab}
             onSelect={(key) =>
               navigate(key === "browse" ? `/libraries/${id}` : `/libraries/${id}/${key}`)
@@ -242,12 +266,14 @@ export function LibraryPage() {
         </div>
         {tab === "browse" ? (
           lib.source === "plugin" ? (
-            <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
-              <div className="space-y-5 px-5 py-5 lg:px-7">
-                {lib.sync?.running ? (
+            <PluginBrowse
+              key={lib.id}
+              library={lib}
+              notice={
+                lib.sync?.running ? (
                   <div
                     role="status"
-                    className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3.5 py-2.5 text-xs text-fg-muted"
+                    className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3.5 py-2.5 text-xs text-fg-muted"
                   >
                     <RefreshCw size={13} className="animate-spin text-fg" aria-hidden />
                     <span>
@@ -255,21 +281,22 @@ export function LibraryPage() {
                     </span>
                   </div>
                 ) : syncGuard ? (
-                  <DeleteGuardChoice
-                    guard={syncGuard}
-                    busyAction={syncBusy}
-                    onKeep={() => void runPluginSync("keep", { keepExisting: true })}
-                    onRemoveMissing={() =>
-                      void runPluginSync("force", {
-                        force: true,
-                        fullWalk: syncGuard.source === "walk",
-                      })
-                    }
-                  />
-                ) : null}
-                <PluginBrowse library={lib} />
-              </div>
-            </div>
+                  <div className="mb-3">
+                    <DeleteGuardChoice
+                      guard={syncGuard}
+                      busyAction={syncBusy}
+                      onKeep={() => void runPluginSync("keep", { keepExisting: true })}
+                      onRemoveMissing={() =>
+                        void runPluginSync("force", {
+                          force: true,
+                          fullWalk: syncGuard.source === "walk",
+                        })
+                      }
+                    />
+                  </div>
+                ) : null
+              }
+            />
           ) : (
             <CatalogBrowser
               params={params}
@@ -285,8 +312,8 @@ export function LibraryPage() {
           <LibraryRulesTab
             library={lib}
             mediaType={catalogType === "show" ? "show" : "movie"}
-            onSaved={() => {
-              void library.reload();
+            onSaved={async () => {
+              await library.reload();
               void refreshDashboard();
             }}
           />

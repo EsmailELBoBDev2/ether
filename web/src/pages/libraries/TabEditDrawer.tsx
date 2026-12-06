@@ -240,7 +240,9 @@ export function facetOptionLabel(facet: LibraryFacetOption): string {
 }
 
 function defaultDirectionForSort(sort: string): "asc" | "desc" {
-  return sort === "title" || sort === "index" || sort === "server" ? "asc" : "desc";
+  return sort === "title" || sort === "index" || sort === "server" || sort.startsWith("field:")
+    ? "asc"
+    : "desc";
 }
 
 function directionOptions(sort: string): { value: "asc" | "desc"; label: string }[] {
@@ -506,7 +508,7 @@ export function AddTabPickerDrawer({
       {
         kind: "recommended" as const,
         title: t("Recommendations"),
-        description: t("Rows for this library, arranged in Recommendations."),
+        description: t("Rows for this library, arranged in Home screens."),
         badge: hasRecommended ? t("Already in tabs") : undefined,
         disabled: false,
       },
@@ -1051,8 +1053,8 @@ function TabEditDrawerInner({
               <h3 className="text-sm font-medium text-fg">{t("Rows on this tab")}</h3>
               <p className="text-xs text-fg-muted">
                 {isNew
-                  ? t("Add the tab first, then choose its rows in Recommendations.")
-                  : t("Choose, order and schedule this tab's rows in Recommendations.")}
+                  ? t("Add the tab first, then choose its rows in Home screens.")
+                  : t("Choose, order and schedule this tab's rows in Home screens.")}
               </p>
             </div>
             {!isNew ? (
@@ -1455,7 +1457,8 @@ function TabEditDrawerInner({
                 >
                   {availableSorts.map((s) => (
                     <option key={s} value={s}>
-                      {sortFieldLabel(s)}
+                      {library.kind?.fields?.find((f) => `field:${f.key}` === s)?.label ??
+                        sortFieldLabel(s)}
                     </option>
                   ))}
                 </Select>

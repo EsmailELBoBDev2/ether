@@ -2,79 +2,109 @@ package plex
 
 import (
 	"bytes"
-	"context"
+	"errors"
 	"image"
 	"image/jpeg"
-	"sync"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 
-	"golang.org/x/image/draw"
-
-	"github.com/braedonsaunders/ether/internal/frontend/kit/lru"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 )
 
-// PMS's photo transcoder returns the size a client asks for. Ether serves
-// TMDB's fixed widths, rounded up: Plezy in TV mode asks for ~520-640 px
-// posters and received w780 originals of 135-450 KB, so a 6-at-a-time grid
-// on a tablet's Wi-Fi filled at about one poster per second. A source more
-// than 15% wider than the request is scaled to the requested width and
-// re-encoded once, then served from a bounded cache.
-
-type photoFitKey struct {
-	url   string
-	width int
+func photoDimensions(r *http.Request) (int, int) {
+	q := r.URL.Query()
+	width, _ := strconv.Atoi(photoQueryValue(q, "width"))
+	height, _ := strconv.Atoi(photoQueryValue(q, "height"))
+	return max(0, width), max(0, height)
 }
 
-type photoFitEntry struct {
-	data []byte
+type posterPhotoKey struct{}
+
+func (s *Server) transformPhoto(r *http.Request, data []byte, contentType string) ([]byte, string, error) {
+	width, height := photoDimensions(r)
+	q := r.URL.Query()
+	cover, upscale := photoQueryValue(q, "minSize") == "1", photoQueryValue(q, "upscale") == "1"
+	poster, _ := r.Context().Value(posterPhotoKey{}).(bool)
+	if poster && contentType == "image/jpeg" && width > 0 && !q.Has("minSize") && !upscale {
+		// A catalogue poster with no explicit fit mode uses the historical
+		// width-led resize. Keep nearby CDN widths to avoid re-encoding.
+		// The shared raster transform still bounds both output axes.
+		height = 0
+		if cfg, err := jpeg.DecodeConfig(bytes.NewReader(data)); err == nil && cfg.Width <= min(width, 4000)*115/100 {
+			width = max(width, cfg.Width)
+		}
+	}
+	quality, _ := strconv.Atoi(photoQueryValue(q, "quality"))
+	if quality < 1 || quality > 100 {
+		quality = 0
+	}
+	format := androidPhotoOutputFormat(r)
+	cache, _ := s.svc().images.(kitimages.VariantCache)
+	out, ct, err := kitimages.RasterVariant(r.Context(), cache, data, contentType, kitimages.RasterTransform{
+		Width: width, Height: height, Format: format, Fit: true, Cover: cover, Upscale: upscale, Quality: quality,
+	})
+	// Opaque provider responses can be proxied as-is when no conversion was requested.
+	if format == "" && errors.Is(err, image.ErrFormat) {
+		return data, contentType, nil
+	}
+	return out, ct, err
 }
 
-var photoFit = struct {
-	mu    sync.Mutex
-	cache *lru.Cache[photoFitKey, photoFitEntry]
-}{cache: lru.New(lru.Options[photoFitKey, photoFitEntry]{MaxEntries: 4096, MaxCost: 192 << 20, Cost: func(_ photoFitKey, v photoFitEntry) int64 { return int64(len(v.data)) }})}
-
-type photoFitWidthKey struct{}
-
-func withPhotoFitWidth(ctx context.Context, width int) context.Context {
-	if width <= 0 {
-		return ctx
+// photoSourceWidth picks a CDN bucket for the final box. For cover requests
+// the height can require a larger source than the width alone implies.
+func photoSourceWidth(r *http.Request, wide bool) int {
+	width, height := photoDimensions(r)
+	if width == 0 || height == 0 || photoQueryValue(r.URL.Query(), "minSize") != "1" {
+		return width
 	}
-	return context.WithValue(ctx, photoFitWidthKey{}, width)
+	height = min(height, 4000)
+	if wide {
+		return max(width, (height*16+8)/9)
+	}
+	return max(width, (height*2+2)/3)
 }
 
-// fitPhoto returns data scaled to the request's photo-transcode width, or
-// data unchanged when no width was asked, the source is not a JPEG, or it is
-// already within 15% of the request.
-func fitPhoto(ctx context.Context, u string, data []byte, contentType string) []byte {
-	width, _ := ctx.Value(photoFitWidthKey{}).(int)
-	if width <= 0 || width > 4096 || contentType != "image/jpeg" {
-		return data
+// Retry at original size only if TMDB appears to have resized the source.
+// A file smaller than its width bucket already exposes all available pixels.
+func largerPhotoSource(r *http.Request, rawURL string, data []byte) string {
+	width, height := photoDimensions(r)
+	if width == 0 || height == 0 || photoQueryValue(r.URL.Query(), "minSize") != "1" {
+		return ""
 	}
-	key := photoFitKey{url: u, width: width}
-	photoFit.mu.Lock()
-	if hit, ok := photoFit.cache.Get(key); ok {
-		photoFit.mu.Unlock()
-		return hit.data
-	}
-	photoFit.mu.Unlock()
-	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*100 <= width*115 {
-		return data
-	}
-	src, err := jpeg.Decode(bytes.NewReader(data))
+	u, err := url.Parse(rawURL)
 	if err != nil {
-		return data
+		return ""
 	}
-	height := max(1, cfg.Height*width/cfg.Width)
-	dst := image.NewRGBA(image.Rect(0, 0, width, height))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
-	var out bytes.Buffer
-	if jpeg.Encode(&out, dst, &jpeg.Options{Quality: 85}) != nil || out.Len() >= len(data) {
-		return data
+	segment, ok := strings.CutPrefix(tmdbSizeRe.FindString(u.Path), "/t/p/w")
+	if !ok {
+		return ""
 	}
-	fitted := out.Bytes()
-	photoFit.mu.Lock()
-	photoFit.cache.Add(key, photoFitEntry{data: fitted})
-	photoFit.mu.Unlock()
-	return fitted
+	bucket, err := strconv.Atoi(strings.TrimSuffix(segment, "/"))
+	if err != nil {
+		return ""
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width < bucket || cfg.Width >= min(width, 4000) && cfg.Height >= min(height, 4000) {
+		return ""
+	}
+	u.Path = tmdbSizeRe.ReplaceAllString(u.Path, "/t/p/original/")
+	u.RawPath = ""
+	return u.String()
+}
+
+// Generated canvases have a known aspect ratio even when the client sizes
+// only their height.
+func photoCanvasWidth(r *http.Request, wide bool) int {
+	width := photoSourceWidth(r, wide)
+	if width != 0 {
+		return width
+	}
+	_, height := photoDimensions(r)
+	height = min(height, 4000)
+	if wide {
+		return min(4000, (height*16+8)/9)
+	}
+	return (height*2 + 2) / 3
 }

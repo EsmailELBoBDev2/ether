@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type previewRowArtworkKey struct{}
@@ -597,6 +598,20 @@ func (i *instance) serveTaglessImage(w http.ResponseWriter, r *http.Request) {
 		i.host.ImageGrants.Serve(w, r, secret)
 		return
 	}
+	if _, err := ids.ParseGUID(ids.Programme, wireID); err == nil && i.host.LiveTV != nil {
+		p, err := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), v, wireID, programmeLookupQuery(time.Now().UTC()))
+		if err == nil {
+			if image, ok := taglessImage(p.Images, imageType, index); ok {
+				grant, err := i.host.ImageGrants.Issue(r.Context(), frontend.ProgrammeImageGrant(p, image, token, device(r)))
+				if err == nil && grant != "" {
+					i.host.ImageGrants.Serve(w, r, grant)
+					return
+				}
+			}
+		}
+		mediaBrowserError(w, r, http.StatusNotFound)
+		return
+	}
 	item, images, portrait, err := i.imageTarget(r, v, wireID)
 	if err != nil {
 		mediaBrowserError(w, r, http.StatusNotFound)
@@ -699,6 +714,10 @@ func (i *instance) servePublicImage(w http.ResponseWriter, r *http.Request, wire
 // is Primary, an episode still stands in when there is no poster, and a
 // still is also the Thumb fallback.
 func taglessImage(images []frontend.Image, imageType string, index int) (frontend.Image, bool) {
+	// Every chapter shares the item's primary artwork.
+	if strings.EqualFold(imageType, "Chapter") {
+		imageType, index = "Primary", 0
+	}
 	var kinds []string
 	switch strings.ToLower(imageType) {
 	case "primary":
@@ -711,12 +730,6 @@ func taglessImage(images []frontend.Image, imageType string, index int) (fronten
 		kinds = []string{frontend.ImageThumb, frontend.ImageStill}
 	case "banner":
 		kinds = []string{frontend.ImageBanner}
-	case "chapter":
-		// Ether has no per-chapter stills. Every chapter of an item shows the
-		// item's own cover, so apps that only list chapters with an image
-		// (Jellyfin Web) still list them.
-		kinds = []string{frontend.ImagePoster, "primary", frontend.ImageStill, frontend.ImageThumb}
-		index = 0
 	default:
 		return frontend.Image{}, false
 	}

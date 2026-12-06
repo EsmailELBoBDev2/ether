@@ -12,7 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
 // The Collection Studio API.
@@ -31,6 +34,7 @@ type CollectionStudio interface {
 	CreateSpec(ctx context.Context, spec core.CollectionSpec) (*core.CollectionSpec, error)
 	UpdateSpec(ctx context.Context, id string, spec core.CollectionSpec) (*core.CollectionSpec, error)
 	DeleteSpec(ctx context.Context, id string) error
+	BulkAction(ctx context.Context, ids []string, action string) []error
 	Preview(ctx context.Context, spec core.CollectionSpec, n int) (*core.CollectionPreview, error)
 	Rebuild(ctx context.Context, id string) (*core.CollectionSpec, error)
 	Templates() []core.CollectionTemplate
@@ -52,9 +56,10 @@ type AddonCatalogImporter interface {
 // collectionRoutes registers the Collection Studio and catalogue helper
 // endpoints. Artwork and the image proxy are public: browsers load them
 // with <img> tags, which cannot send the owner token.
-func (h *Handler) collectionRoutes(mux *http.ServeMux, api func(string, http.HandlerFunc)) {
-	api("GET /api/collections", h.handleListCollections)
+func (h *Handler) collectionRoutes(mux *route.Mux, api func(string, http.HandlerFunc)) {
+	api("POST /api/collections/list", h.handleListCollections)
 	api("POST /api/collections", h.handleCreateCollection)
+	api("POST /api/collections/bulk", h.handleBulkCollections)
 	api("POST /api/collections/preview", h.handlePreviewCollection)
 	api("GET /api/collections/templates", h.handleCollectionTemplates)
 	api("GET /api/collections/template-bundles", h.handleCollectionTemplateBundles)
@@ -68,19 +73,24 @@ func (h *Handler) collectionRoutes(mux *http.ServeMux, api func(string, http.Han
 	api("GET /api/collections/{id}", h.handleGetCollection)
 	api("PUT /api/collections/{id}", h.handleUpdateCollection)
 	api("DELETE /api/collections/{id}", h.handleDeleteCollection)
+	api("POST /api/collections/{id}/reset", h.handleResetEtherCollection)
 	api("POST /api/collections/{id}/rebuild", h.handleRebuildCollection)
+	api("GET /api/collections/{id}/rebuild", h.handleCollectionRebuildStatus)
 	mux.HandleFunc("GET /api/collections/{id}/artwork", h.handleCollectionArtwork)
 
 	api("POST /api/catalog/visibility/preview", h.handleVisibilityPreview)
 	api("POST /api/catalog/tier-migration", h.handleTierMigration)
-	api("GET /api/catalog/browse", h.handleCatalogBrowse)
+	api("POST /api/catalog/retier", h.handleResumeCatalogRetier)
+	api("POST /api/catalog/sync", h.handleStartCatalogSync)
+	api("POST /api/catalog/browse", h.handleCatalogBrowse)
 	api("GET /api/catalog/interpret", h.handleCatalogInterpretCapability)
 	api("POST /api/catalog/interpret", h.handleCatalogInterpret)
-	api("GET /api/catalog/search", h.handleCatalogSearch)
-	api("GET /api/catalog/facets", h.handleCatalogFacets)
+	api("POST /api/catalog/search", h.handleCatalogSearch)
+	api("POST /api/catalog/facets", h.handleCatalogFacets)
 	api("GET /api/catalog/lookup", h.handleCatalogLookup)
-	api("GET /api/catalog/external", h.handleCatalogExternal)
-	api("GET /api/catalog/title/{key}", h.handleCatalogTitle)
+	api("POST /api/catalog/external", h.handleCatalogExternal)
+	h.manualTitleRoutes(api)
+	api("POST /api/catalog/title/{key}", h.handleCatalogTitle)
 	api("POST /api/catalog/title/{key}/refresh", h.handleCatalogTitleManagement)
 	api("GET /api/catalog/title/{key}/matches", h.handleCatalogTitleManagement)
 	api("PUT /api/catalog/title/{key}/match", h.handleCatalogTitleManagement)
@@ -90,8 +100,8 @@ func (h *Handler) collectionRoutes(mux *http.ServeMux, api func(string, http.Han
 	api("GET /api/catalog/title/{key}/library", h.handleCatalogTitleLibrary)
 	api("PUT /api/catalog/title/{key}/library", h.handleCatalogTitleLibrary)
 	api("DELETE /api/catalog/title/{key}/library", h.handleCatalogTitleLibrary)
-	api("GET /api/catalog/title/{key}/schedule", h.handleCatalogTitleSchedule)
-	api("GET /api/catalog/title/{key}/season/{season}", h.handleCatalogTitleSeason)
+	api("POST /api/catalog/title/{key}/schedule", h.handleCatalogTitleSchedule)
+	api("POST /api/catalog/title/{key}/season/{season}", h.handleCatalogTitleSeason)
 	api("GET /api/catalog/title/{key}/releases", h.handleCatalogTitleReleases)
 	mux.HandleFunc("GET /api/image", h.handleImage)
 	mux.HandleFunc("GET /api/image/generated", h.handleGeneratedImage)
@@ -100,7 +110,15 @@ func (h *Handler) collectionRoutes(mux *http.ServeMux, api func(string, http.Han
 // collectionView is a spec plus browser-loadable artwork.
 type collectionView struct {
 	core.CollectionSpec
-	ArtworkURL string `json:"artworkUrl,omitempty"`
+	ArtworkURL   string                  `json:"artworkUrl,omitempty"`
+	VisibleCount *collectionVisibleCount `json:"visibleCount,omitempty"`
+}
+
+type collectionVisibleCount struct {
+	Viewer  int64          `json:"viewer"`
+	Name    string         `json:"name"`
+	Library core.LibraryID `json:"library"`
+	Count   int            `json:"count"`
 }
 
 func viewOf(s core.CollectionSpec) collectionView {
@@ -159,7 +177,7 @@ func encodableRules(rules []core.CollectionRule, warnings []string) ([]core.Coll
 // decodeSpec reads a CollectionSpec, tolerating fields the server owns
 // (id, itemCount, artworkUrl…) that the UI sends back unchanged.
 func decodeSpec(r *http.Request) (core.CollectionSpec, error) {
-	var s core.CollectionSpec
+	s := core.CollectionSpec{BrowseInApps: true}
 	if r.Body == nil {
 		return s, errBadJSON
 	}
@@ -203,7 +221,42 @@ func (h *Handler) handleGetCollection(w http.ResponseWriter, r *http.Request) {
 		h.writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, viewOf(*s))
+	view := viewOf(*s)
+	if raw := r.URL.Query().Get("viewer"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			writeValidationError(w, []FieldError{{Field: "viewer", Message: "Choose a viewer"}})
+			return
+		}
+		viewer, ok := h.previewViewer(w, r, id)
+		if !ok {
+			return
+		}
+		library := core.CanonicalLibraryForTitle(core.MediaType(s.MediaType))
+		if raw := r.URL.Query().Get("library"); raw != "" {
+			id, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || id <= 0 {
+				writeValidationError(w, []FieldError{{Field: "library", Message: "Choose a library"}})
+				return
+			}
+			library = core.LibraryID(id)
+		}
+		if h.deps.CollectionViewerCount == nil || library == 0 {
+			h.writeServiceError(w, core.ErrNotAvailable)
+			return
+		}
+		count, err := h.deps.CollectionViewerCount(r.Context(), viewer, library, *s)
+		if err != nil {
+			h.writeServiceError(w, err)
+			return
+		}
+		name := viewer.Title
+		if name == "" {
+			name = viewer.Username
+		}
+		view.VisibleCount = &collectionVisibleCount{Viewer: viewer.ID, Name: name, Library: library, Count: count}
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (h *Handler) invalidateOwnerRows() {
@@ -243,6 +296,23 @@ func (h *Handler) handleUpdateCollection(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, viewOf(*s))
 }
 
+func (h *Handler) handleResetEtherCollection(w http.ResponseWriter, r *http.Request) {
+	resetter, ok := h.deps.Collections.(interface {
+		ResetEtherRow(context.Context, string) (*core.CollectionSpec, error)
+	})
+	if !ok {
+		h.writeServiceError(w, core.ErrNotFound)
+		return
+	}
+	spec, err := resetter.ResetEtherRow(r.Context(), r.PathValue("id"))
+	if err != nil {
+		h.writeServiceError(w, err)
+		return
+	}
+	h.invalidateOwnerRows()
+	writeJSON(w, http.StatusOK, viewOf(*spec))
+}
+
 func (h *Handler) handleDeleteCollection(w http.ResponseWriter, r *http.Request) {
 	if err := h.deps.Collections.DeleteSpec(r.Context(), r.PathValue("id")); err != nil {
 		h.writeServiceError(w, err)
@@ -252,12 +322,83 @@ func (h *Handler) handleDeleteCollection(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNoContent)
 }
 
+const maxBulkCollections = 500
+
+type bulkCollectionResult struct {
+	ID     string `json:"id"`
+	OK     bool   `json:"ok"`
+	Reason string `json:"reason,omitempty"`
+}
+
+func (h *Handler) handleBulkCollections(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs    []string `json:"ids"`
+		Action string   `json:"action"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_json", err.Error())
+		return
+	}
+	switch req.Action {
+	case "delete", "rebuild":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_action", "unknown collection action")
+		return
+	}
+	if len(req.IDs) < 1 || len(req.IDs) > maxBulkCollections {
+		writeError(w, http.StatusBadRequest, "invalid_ids", "supply between 1 and 500 collection IDs")
+		return
+	}
+	for _, id := range req.IDs {
+		if strings.TrimSpace(id) == "" {
+			writeError(w, http.StatusBadRequest, "invalid_ids", "collection IDs must not be blank")
+			return
+		}
+	}
+
+	errs := h.deps.Collections.BulkAction(r.Context(), req.IDs, req.Action)
+	results := make([]bulkCollectionResult, len(req.IDs))
+	invalidate := false
+	for i, id := range req.IDs {
+		err := errs[i]
+		results[i] = bulkCollectionResult{ID: id, OK: err == nil, Reason: h.bulkCollectionReason(err)}
+		invalidate = invalidate || (err == nil && req.Action != "rebuild")
+	}
+	if invalidate {
+		h.invalidateOwnerRows()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+func (h *Handler) bulkCollectionReason(err error) string {
+	var invalid interface{ InvalidFields() map[string]string }
+	var conflict interface{ Conflict() bool }
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, core.ErrNotFound):
+		return "not_found"
+	case errors.As(err, &invalid):
+		return "validation"
+	case errors.As(err, &conflict) && conflict.Conflict():
+		return "conflict"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return "timeout"
+	default:
+		h.log.Warn("admin: bulk collection action failed", "err", err)
+		return "internal"
+	}
+}
+
 // previewResponse is the contract shape: TitleCards, not titles.
 type previewResponse struct {
-	Total    int         `json:"total"`
-	Items    []TitleCard `json:"items"`
-	Warnings []string    `json:"warnings"`
-	TookMs   int64       `json:"tookMs"`
+	Total           int                             `json:"total"`
+	MatchedTotal    int                             `json:"matchedTotal,omitempty"`
+	PopularityRange *core.CollectionPopularityRange `json:"popularityRange,omitempty"`
+	Items           []TitleCard                     `json:"items"`
+	Warnings        []string                        `json:"warnings"`
+	TookMs          int64                           `json:"tookMs"`
 }
 
 func (h *Handler) handlePreviewCollection(w http.ResponseWriter, r *http.Request) {
@@ -286,17 +427,7 @@ func (h *Handler) handlePreviewCollection(w http.ResponseWriter, r *http.Request
 	if took == 0 {
 		took = time.Since(started).Milliseconds()
 	}
-	writeJSON(w, http.StatusOK, previewResponse{Total: p.Total, Items: cardsFor(p.Items), Warnings: warnings, TookMs: took})
-}
-
-func (h *Handler) handleRebuildCollection(w http.ResponseWriter, r *http.Request) {
-	s, err := h.deps.Collections.Rebuild(r.Context(), r.PathValue("id"))
-	if err != nil {
-		h.writeServiceError(w, err)
-		return
-	}
-	h.invalidateOwnerRows()
-	writeJSON(w, http.StatusOK, map[string]any{"itemCount": s.ItemCount, "lastBuiltAt": s.LastBuiltAt, "warnings": s.Warnings})
+	writeJSON(w, http.StatusOK, previewResponse{Total: p.Total, MatchedTotal: p.MatchedTotal, PopularityRange: p.PopularityRange, Items: cardsFor(p.Items), Warnings: warnings, TookMs: took})
 }
 
 func (h *Handler) handleCollectionTemplates(w http.ResponseWriter, r *http.Request) {
@@ -468,6 +599,33 @@ func (h *Handler) handleDeleteAddonImport(w http.ResponseWriter, r *http.Request
 		h.invalidateOwnerRows()
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) handleStartCatalogSync(w http.ResponseWriter, r *http.Request) {
+	if h.deps.StartCatalogSync == nil {
+		writeError(w, http.StatusServiceUnavailable, "catalog_unavailable", "catalogue unavailable")
+		return
+	}
+	switch err := h.deps.StartCatalogSync(r.Context()); {
+	case err == nil:
+		w.WriteHeader(http.StatusAccepted)
+	case errors.Is(err, catalog.ErrSyncInProgress):
+		writeError(w, http.StatusConflict, "catalog_sync_running", "catalogue sync already running")
+	case errors.Is(err, tmdb.ErrNoKey):
+		writeError(w, http.StatusConflict, "catalog_unavailable", "TMDB is not configured")
+	default:
+		h.log.Warn("admin: start catalogue sync", "err", err)
+		writeError(w, http.StatusServiceUnavailable, "catalog_sync_failed", "could not start catalogue sync")
+	}
+}
+
+func (h *Handler) handleResumeCatalogRetier(w http.ResponseWriter, _ *http.Request) {
+	if h.deps.ResumeCatalogRetier == nil {
+		writeError(w, http.StatusServiceUnavailable, "catalog_unavailable", "catalogue unavailable")
+		return
+	}
+	h.deps.ResumeCatalogRetier()
+	w.WriteHeader(http.StatusAccepted)
 }
 
 // handleTierMigration pauses or resumes the library-tier migration:

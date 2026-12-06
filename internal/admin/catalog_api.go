@@ -239,6 +239,7 @@ type ImageProxy interface {
 
 // TitleCard is the shared title shape of the owner API.
 type TitleCard struct {
+	ManualType    string  `json:"manualType,omitempty"`
 	Key           string  `json:"key"`
 	Type          string  `json:"type"`
 	Title         string  `json:"title"`
@@ -247,6 +248,8 @@ type TitleCard struct {
 	Poster        string  `json:"poster,omitempty"`
 	Backdrop      string  `json:"backdrop,omitempty"`
 	Rating        float64 `json:"rating,omitempty"`
+	VoteCount     int     `json:"voteCount,omitempty"`
+	Popularity    float64 `json:"popularity,omitempty"`
 	ContentRating string  `json:"contentRating,omitempty"`
 	// ContentRatingSource is where ContentRating came from ("tmdb:US:6",
 	// "omdb"); see core.Title.
@@ -280,8 +283,8 @@ func pluginImageURL(path string) string {
 // CardFor converts a catalogue title to a TitleCard.
 func CardFor(t core.Title) TitleCard {
 	c := TitleCard{
-		Key: t.Key.String(), Type: string(t.Type), Title: t.Title, Year: t.Year, Summary: t.Summary,
-		Rating: roundRating(t.Rating), ContentRating: t.ContentRating, ContentRatingSource: t.ContentRatingSource, RuntimeMinutes: int(t.Runtime / time.Minute),
+		Key: t.Key.String(), Type: string(t.Type), ManualType: t.ManualType, Title: t.Title, Year: t.Year, Summary: t.Summary,
+		Rating: roundRating(t.Rating), VoteCount: t.VoteCount, Popularity: t.Popularity, ContentRating: t.ContentRating, ContentRatingSource: t.ContentRatingSource, RuntimeMinutes: int(t.Runtime / time.Minute),
 		Genres: t.Genres, ShowTitle: t.ShowTitle, Season: t.Season, Episode: t.Episode,
 	}
 	poster := t.PosterPath
@@ -300,6 +303,15 @@ func CardFor(t core.Title) TitleCard {
 		c.Poster = GeneratedPosterURL(&t, 342)
 	}
 	c.Backdrop = ImageURL(t.BackdropPath, 780)
+	if t.ManualArtwork&core.ManualStill != 0 {
+		c.Poster = "/ether/api/catalog/title/" + c.Key + "/manual-artwork/still"
+	}
+	if t.ManualArtwork&core.ManualPoster != 0 {
+		c.Poster = "/ether/api/catalog/title/" + c.Key + "/manual-artwork/poster"
+	}
+	if t.ManualArtwork&core.ManualBackdrop != 0 {
+		c.Backdrop = "/ether/api/catalog/title/" + c.Key + "/manual-artwork/backdrop"
+	}
 	return c
 }
 
@@ -380,7 +392,7 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 	if withOrder {
 		limit = min(limit, 15)
 	}
-	ctx := core.WithExplicitSearch(r.Context())
+	ctx := core.WithLocalResponse(core.WithExplicitSearch(r.Context()))
 	var (
 		items []core.Title
 		err   error

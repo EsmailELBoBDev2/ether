@@ -1,9 +1,10 @@
 package mediabrowser
 
 import (
-	"time"
+	"net/http"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
 
 // jellyfinItemDetailDTO reports only the host's policy-backed estimate.
@@ -33,29 +34,19 @@ func (i *instance) jellyfinItemDetailDTO(detail frontend.ItemDetail, dto map[str
 	}
 	dto["LocalTrailerCount"] = trailers
 	dto["SpecialFeatureCount"] = features
-	// Chapters the item itself declares, or that Ether derived from its
-	// ordered parts (a multi-part audiobook), are known before any source is
-	// probed. A probed version's own chapter list still replaces them.
-	if _, ok := dto["Chapters"]; !ok && len(detail.Chapters) > 0 {
-		// Jellyfin Web lists chapters only when they carry an image tag. The
-		// item's cover stands in (served as the Chapter image type).
-		cover := ""
-		if tags, ok := dto["ImageTags"].(map[string]any); ok {
-			cover, _ = tags["Primary"].(string)
-		}
-		chapters := make([]any, 0, len(detail.Chapters))
-		for _, chapter := range detail.Chapters {
-			// ImageDateModified is non-null in the Jellyfin SDK (#614).
-			entry := map[string]any{"StartPositionTicks": chapter.Start.Nanoseconds() / 100, "ImageDateModified": wireTime(time.Time{})}
-			if chapter.Title != "" {
-				entry["Name"] = chapter.Title
-			}
-			if cover != "" {
-				entry["ImageTag"] = cover
-			}
-			chapters = append(chapters, entry)
-		}
+	// The chapter timeline belongs to the default (or explicitly requested)
+	// source. Looking through alternate sources can return another cut's times.
+	if chapters := defaultSourceChapters(dto); chapters != nil {
 		dto["Chapters"] = chapters
+	} else if _, ok := dto["Chapters"]; !ok {
+		addChapters(dto, frontend.MediaInfo{Chapters: detail.Chapters})
+	}
+	tags, _ := dto["ImageTags"].(map[string]any)
+	if cover, _ := tags["Primary"].(string); cover != "" {
+		chapters, _ := dto["Chapters"].([]any)
+		for _, chapter := range chapters {
+			chapter.(map[string]any)["ImageTag"] = cover
+		}
 	}
 	if detail.Title.Type != "movie" && detail.Title.Type != "episode" {
 		return
@@ -71,20 +62,6 @@ func (i *instance) jellyfinItemDetailDTO(detail frontend.ItemDetail, dto map[str
 			for _, entry := range sources {
 				if source, ok := entry.(map[string]any); ok {
 					setMissing(source, "VideoType", "VideoFile")
-				}
-			}
-		}
-	}
-	if _, ok := dto["Chapters"]; !ok {
-		if sources, ok := dto["MediaSources"].([]any); ok {
-			for _, entry := range sources {
-				source, ok := entry.(map[string]any)
-				if !ok {
-					continue
-				}
-				if chapters, ok := source["Chapters"]; ok {
-					dto["Chapters"] = chapters
-					break
 				}
 			}
 		}
@@ -125,7 +102,24 @@ func (i *instance) jellyfinItemDetailDTO(detail frontend.ItemDetail, dto map[str
 	}
 }
 
+func defaultSourceChapters(dto map[string]any) []any {
+	sources, _ := dto["MediaSources"].([]any)
+	if len(sources) == 0 {
+		return nil
+	}
+	source, _ := sources[0].(map[string]any)
+	chapters, _ := source["Chapters"].([]any)
+	return chapters
+}
+
 func jellyfinVideoSize(dto map[string]any, detail frontend.ItemDetail) (int, int, bool) {
+	sources, _ := dto["MediaSources"].([]any)
+	if len(sources) > 0 {
+		first, _ := sources[0].(map[string]any)
+		if first["SupportsProbing"] == false && (detail.TracksEstimated || len(detail.Tracks) == 0) {
+			return 0, 0, false
+		}
+	}
 	if streams, ok := dto["MediaStreams"].([]any); ok {
 		for _, entry := range streams {
 			stream, ok := entry.(map[string]any)
@@ -155,5 +149,54 @@ func jellyfinInt(value any) (int, bool) {
 		return int(n), true
 	default:
 		return 0, false
+	}
+}
+
+// Roku 3.2.x snapshots item chapters before PlaybackInfo. An estimate cannot
+// discover chapter boundaries, so resolve only this explicitly requested item
+// using the broker's bounded detail flight.
+func (i *instance) probeRokuChapters(r *http.Request, viewer *frontend.Viewer, detail frontend.ItemDetail, key frontend.RatingKey, version string, dto map[string]any) {
+	sources, _ := dto["MediaSources"].([]any)
+	if len(sources) > 0 {
+		first, _ := sources[0].(map[string]any)
+		if _, known := first["Chapters"]; known {
+			return
+		}
+		if version == "" {
+			// Named sources retain their exact version on the detail request
+			// and on PlaybackInfo. Auto retains the canonical item ID.
+			if id, _ := first["Id"].(string); id != ids.RatingKeyGUID(key) {
+				version = id
+			}
+		}
+	}
+	planner, ok := i.host.Sessions.(frontend.DetailPlanner)
+	if !ok {
+		return
+	}
+	scope, err := i.versionScope(r, viewer)
+	if err != nil {
+		return
+	}
+	ctx := frontend.WithIndexerPurpose(i.identityContext(r), frontend.IndexerPurposeDetail)
+	plan, err := planner.DetailPlan(ctx, frontend.PlanRequest{
+		Viewer: viewer, Device: scope.Device, Protocol: scope.Protocol, Item: key, Caps: scope.Caps, Version: version,
+		Intent: frontend.PlayIntent{ExactVersion: version != "", ReadChapters: true, Options: frontend.DecideOptions{
+			DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1,
+		}},
+	})
+	if err != nil || plan.Estimated || plan.Media.Estimated {
+		return
+	}
+	dto["Chapters"] = chapterDTOs(plan.Media.Chapters)
+	if len(sources) == 0 && version != "" {
+		// A ranked variant can be requested directly without a configured
+		// edition. Supply that item's probed source to the version picker.
+		source := i.mediaSourceDTO(version, plan.Media)
+		source["Name"] = plannedMediaSourceName(plan)
+		i.jellyfinMediaSourceDTO(source, plan.Media, false)
+		sources = []any{source}
+		i.completeDetailSources(r, dto, detail, sources)
+		dto["MediaSources"] = sources
 	}
 }

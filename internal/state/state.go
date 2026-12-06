@@ -25,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func init() {
@@ -89,9 +90,27 @@ CREATE UNIQUE INDEX state_history_imported ON state_history(user_id, rating_key,
 // WatchedThreshold and StartedThreshold are the fractions of duration at
 // which an item counts as watched / meaningfully started.
 const (
-	WatchedThreshold = 0.90
+	WatchedThreshold = core.WatchedThreshold
 	StartedThreshold = 0.05
 )
+
+// ReachedWatchedThreshold reports whether a playhead completed the item.
+func ReachedWatchedThreshold(offset, duration time.Duration) bool {
+	return duration > 0 && float64(offset) >= WatchedThreshold*float64(duration)
+}
+
+// ContinueFinished also catches imported or legacy resume positions that
+// reached the watched threshold without clearing their saved offset.
+func ContinueFinished(ws core.WatchStatus) bool {
+	return IsWatched(ws) || ReachedWatchedThreshold(ws.ViewOffset, ws.Duration)
+}
+
+// NotStarted reports whether a play position is too early to keep as a resume
+// point: before resumeAfter when it is set, otherwise before StartedThreshold of
+// the duration. Watch state kept outside this package uses the same rule.
+func NotStarted(offset, dur, resumeAfter time.Duration) bool {
+	return notStartedWith(offset, dur, resumeAfter)
+}
 
 // notStartedWith reports whether offset is too early in a title of length dur
 // to keep as a resume point. When resumeAfter > 0, it replaces StartedThreshold.
@@ -133,8 +152,8 @@ type Event struct {
 	Imported  bool // reviewed history import; never an active playback timeline
 	Offline   bool // playback observed on a downloaded copy
 	Origin    Origin
-	// Account is a manual Plex-account import. Local clients refresh from it.
-	// It is not journaled and is not a Trakt or Simkl export.
+	// Account identifies imported watch state from a connected account.
+	// Local clients refresh from it without uploading it to watch services.
 	Account bool
 	// ResumeSet is true on an EventProgress that changed the stored resume
 	// point; Resume is the point now stored (0 when it was cleared). A
@@ -244,27 +263,6 @@ func (s *State) notStarted(offset, dur time.Duration) bool {
 	return notStartedWith(offset, dur, s.ResumeAfter())
 }
 
-// tooEarlyToResume reports a stored video position no save path would keep
-// today: under the owner's threshold, or (without one) at most a minute in
-// and before the started point. Rows saved before that rule, or by an older client path,
-// still hold such tiny offsets; listing them filled Continue Watching with
-// titles opened for a few seconds. Reading progress is judged by its own
-// fraction and is never dropped here.
-func (s *State) tooEarlyToResume(ws core.WatchStatus) bool {
-	if ws.Reading != nil && ws.Reading.Fraction > 0 {
-		return false
-	}
-	if after := s.ResumeAfter(); after > 0 {
-		return ws.ViewOffset < after
-	}
-	// Both save paths keep some short positions on purpose: 5% of a short
-	// title, or past a minute (Infuse direct play). Only a position that
-	// meets neither is the "opened for a few seconds" kind.
-	// A row saved without the title's length cannot show it is past 5%, so a
-	// position of a minute or less there is the same few-seconds open.
-	return ws.ViewOffset <= time.Minute && (ws.Duration <= 0 || notStartedWith(ws.ViewOffset, ws.Duration, 0))
-}
-
 // Generation changes when watch progress, played state, or a rating is saved.
 func (s *State) Generation() uint64 {
 	if s == nil {
@@ -367,15 +365,20 @@ type progressWrite struct {
 	before           *progressWrite
 	origin           Origin
 	skipResume       bool
+	discAuthored     bool
 	offline          *frontend.OfflineProgress
 	offlineResult    *frontend.TimelinePersistenceResult
+}
+
+func (w progressWrite) keepsEarlyResume(offset, duration, resumeAfter time.Duration) bool {
+	return w.discAuthored && (offset == 0 || notStartedWith(offset, duration, resumeAfter))
 }
 
 func (w progressWrite) completes() bool {
 	if strings.HasPrefix(w.state, "explicit-") {
 		return w.state == "explicit-complete"
 	}
-	return w.state != "progress" && w.duration > 0 && float64(w.offset) >= WatchedThreshold*float64(w.duration)
+	return w.state != "progress" && ReachedWatchedThreshold(w.offset, w.duration)
 }
 
 func mergeProgress(old, w progressWrite) progressWrite {
@@ -733,10 +736,10 @@ func (s *State) PageUserData(ctx context.Context, userID int64, keys []core.Rati
 // update runs one read-modify-write of watch rows: fn mutates the loaded
 // row and reports whether to log history (and whether that history entry is
 // a completion). The rows and history are written in one transaction. When
-// another node changed a row in between, the transaction is discarded and
-// re-run from fresh reads, so fn must be safe to call again. Events are
-// returned so the caller emits them after the lock is released (subscribers
-// may call back into State).
+// another node changes a row or PostgreSQL aborts a conflicting transaction,
+// the transaction is re-run from fresh reads, so fn must be safe to call again.
+// The caller emits events after the lock is released (subscribers may call
+// back into State).
 func (s *State) update(ctx context.Context, userID int64, keys []core.RatingKey, fn func(cur *row, now time.Time) (logHistory, completed bool, evs []Event)) error {
 	return s.updateAt(ctx, userID, keys, time.Time{}, fn)
 }
@@ -755,7 +758,7 @@ func (s *State) updateAt(ctx context.Context, userID int64, keys []core.RatingKe
 	var err error
 	for attempt := 0; attempt < maxUpdateAttempts; attempt++ {
 		events, err = s.updateTx(ctx, userID, keys, now, fn)
-		if !errors.Is(err, errConflict) {
+		if !retryWatchUpdate(err) {
 			break
 		}
 	}
@@ -775,6 +778,14 @@ func (s *State) updateAt(ctx context.Context, userID int64, keys []core.RatingKe
 		}
 	}
 	return nil
+}
+
+func retryWatchUpdate(err error) bool {
+	if errors.Is(err, errConflict) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "40P01" || pgErr.Code == "40001")
 }
 
 func (s *State) lockWrites(ctx context.Context) error {
@@ -805,11 +816,15 @@ func (s *State) updateTx(ctx context.Context, userID int64, keys []core.RatingKe
 		if err != nil {
 			return nil, err
 		}
+		loaded := cur
 		logHistory, completed, evs := fn(&cur, now)
 		if cur.skipSave {
 			continue
 		}
 		if err := saveTx(ctx, tx, userID, cur); err != nil {
+			return nil, err
+		}
+		if err := s.reviseListingTx(ctx, tx, userID, loaded, cur); err != nil {
 			return nil, err
 		}
 		if events == nil {
@@ -896,7 +911,7 @@ func (s *State) Progress(ctx context.Context, userID int64, key core.RatingKey, 
 	if offset < 0 {
 		offset = 0
 	}
-	w := progressWrite{offset: offset, duration: duration, state: state, origin: originFrom(ctx), skipResume: s.shouldSkipResume(ctx, key)}
+	w := progressWrite{offset: offset, duration: duration, state: state, origin: originFrom(ctx), skipResume: s.shouldSkipResume(ctx, key), discAuthored: core.DiscNavigation(ctx)}
 	w.timelineState = frontend.TimelineStatus(ctx)
 	if s.pending != nil {
 		w.at = s.now().UTC()
@@ -932,8 +947,7 @@ func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey
 			*w.offlineResult = frontend.TimelinePersistenceResult{
 				PlaybackState: "ignore", ViewOffset: cur.ws.ViewOffset, ViewCount: cur.ws.ViewCount,
 			}
-			if !now.After(cur.ws.LastViewedAt) || !now.After(cur.watchAt) ||
-				(s.pending != nil && !now.After(s.pending.latestAt(progressKey{userID, key}))) {
+			if s.staleOfflineProgress(cur, now, userID, key) {
 				cur.skipSave = true
 				return false, false, nil
 			}
@@ -971,7 +985,7 @@ func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey
 		}
 		completed, started := false, false
 		switch {
-		case (w.offline != nil && w.offline.Played) || (cur.ws.Duration > 0 && frac >= WatchedThreshold):
+		case (w.offline != nil && w.offline.Played) || ReachedWatchedThreshold(offset, cur.ws.Duration):
 			if (w.offline != nil && cur.ws.ViewCount == 0) || (w.offline == nil && !cur.counted) {
 				cur.ws.ViewCount++
 				completed = true
@@ -980,6 +994,9 @@ func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey
 			cur.ws.ViewOffset = 0
 		case w.offline != nil && cur.ws.ViewCount > 0:
 			// A delayed partial viewing cannot undo a completed viewing.
+		case !skipResume && w.keepsEarlyResume(offset, cur.ws.Duration, s.ResumeAfter()):
+			// Disc navigation can move the playhead into an early chapter
+			// without the viewer choosing to restart their library playback.
 		case s.notStarted(offset, cur.ws.Duration):
 			// Not really started (or rewound to the beginning): no resume
 			// point. `counted` is left alone so scrubbing back and forth
@@ -1157,6 +1174,27 @@ func (s *State) PendingKeys(userID int64) []core.RatingKey {
 	return s.pending.userKeys(userID)
 }
 
+// resumableStatus reports whether a merged watch status may appear in
+// Continue Watching under the same eligibility rule InProgress applies to
+// saved rows in SQL: at or past the owner's threshold, or (without one)
+// past a minute or at the started point (5% of a known length). Reading
+// progress is judged by its own fraction. Buffered positions are merged
+// after the SQL filter, so they must pass this check before they can join
+// (or stay in) the list; otherwise a few-seconds buffered update would
+// resurrect a stale saved row the SQL already excluded.
+func resumableStatus(ws core.WatchStatus, resumeAfter time.Duration) bool {
+	if isReadingInProgress(ws.Reading) {
+		return true
+	}
+	if ws.ViewOffset <= 0 {
+		return false
+	}
+	if resumeAfter > 0 {
+		return ws.ViewOffset >= resumeAfter
+	}
+	return ws.ViewOffset > time.Minute || (ws.Duration > 0 && ws.ViewOffset*20 >= ws.Duration)
+}
+
 // InProgress returns items with a resume point, most recently viewed first.
 func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core.WatchStatus, error) {
 	if limit <= 0 {
@@ -1168,11 +1206,25 @@ func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core
 		pendingKeys = s.pending.userKeys(userID)
 		pending = s.pending.snapshot(userID, pendingKeys)
 	}
+	// resumable keeps a stored video position only when today's save rules
+	// would keep it: at or past the owner's threshold, or (without one) past
+	// a minute or at the started point (5% of a known length). Rows saved
+	// before those rules still hold offsets of a few seconds; they are
+	// filtered here, before LIMIT, so they never push a real resume point
+	// off the page. A row with reading progress is judged by its fraction.
+	resumable := `(view_offset_ns>60000000000 OR (duration_ns>0 AND view_offset_ns*20>=duration_ns))`
+	args := []any{userID}
+	if after := s.ResumeAfter(); after > 0 {
+		resumable = `view_offset_ns>=?`
+		args = append(args, int64(after))
+	}
+	args = append(args, limit+len(pending))
 	rows, err := s.db.QueryContext(ctx, `SELECT rating_key, view_offset_ns, duration_ns, view_count, last_viewed_at, user_rating, updated_at,
 		reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at
 		FROM state_watch
-		WHERE user_id=? AND (view_offset_ns>0 OR (reading_locator<>'' AND reading_fraction>0 AND reading_fraction<0.98))
-		ORDER BY last_viewed_at DESC, updated_at DESC LIMIT ?`, userID, limit+len(pending))
+		WHERE user_id=? AND ((view_offset_ns>0 AND (`+resumable+` OR (reading_locator<>'' AND reading_fraction>0)))
+			OR (reading_locator<>'' AND reading_fraction>0 AND reading_fraction<0.98))
+		ORDER BY last_viewed_at DESC, updated_at DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1198,9 +1250,6 @@ func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core
 		if upd > 0 {
 			ws.UpdatedAt = time.Unix(0, upd).UTC()
 		}
-		if s.tooEarlyToResume(ws) {
-			continue
-		}
 		out = append(out, ws)
 	}
 	if err := rows.Err(); err != nil {
@@ -1220,7 +1269,7 @@ func (s *State) InProgress(ctx context.Context, userID int64, limit int) ([]core
 	}
 	for k, w := range pending {
 		ws := overlayPending(current[k], w, false, current[k].UpdatedAt, s.ResumeAfter())
-		if IsInProgress(ws) {
+		if resumableStatus(ws, s.ResumeAfter()) {
 			byKey[k] = ws
 		} else {
 			delete(byKey, k)

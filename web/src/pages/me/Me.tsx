@@ -1,8 +1,11 @@
 import { t } from "../../i18n";
+import { SeasonLayer } from "../../components/SeasonLayer";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Alert, AlertDescription, Button, Card, Input, Label } from "@braedonsaunders/appkit-ui";
 import { PasswordInput, Segmented } from "../../components/fields";
 import { EtherLogo } from "../../components/brand";
+import type { Bootstrap } from "../../lib/types";
+import { useVelaSkinTheme } from "../../lib/vela-skin-theme";
 import { ConnectApps } from "./ConnectApps";
 import { PortalTrakt } from "./PortalTrakt";
 import SignInMethods, { MIN_LOCAL_PASSWORD } from "./SignInMethods";
@@ -10,7 +13,7 @@ import SignInMethods, { MIN_LOCAL_PASSWORD } from "./SignInMethods";
 const SESSION_KEY = "ether.viewerPortal";
 const CODE_LENGTH = 6;
 type Method = "plex" | "local";
-type Viewer = { id: number; username?: string; title?: string };
+type Viewer = { id: number; username?: string; title?: string; needsSignInSetup: boolean };
 type Approval = { ok: boolean; device?: string; app?: string };
 
 const APP_NAMES: Record<string, string> = {
@@ -52,6 +55,10 @@ async function request<T>(
 }
 
 function failureMessage(status: number, code: string | undefined): string {
+  if (code === "invite_unavailable")
+    return t(
+      "This invite link has already been used or has expired. Ask the person who sent it for a new one.",
+    );
   if (code === "used")
     return t(
       "This code has already been used to sign in a device. If the TV still isn't signed in, start again on the TV to get a new code.",
@@ -123,36 +130,18 @@ export default function Me() {
   const [busy, setBusy] = useState(false);
   const [pinURL, setPinURL] = useState("");
   const [inviteSecret, setInviteSecret] = useState("");
-  const [serverName, setServerName] = useState("");
-  // Right after an invite is accepted the viewer has no way to sign in again
-  // (the session ends with the tab), so choosing a password comes first.
-  const [setup, setSetup] = useState(false);
+  const [inviteUnavailable, setInviteUnavailable] = useState(false);
   const cancelled = useRef(false);
   const codeRef = useRef<HTMLInputElement>(null);
   const submitted = useRef("");
+  // The portal wears the viewer's Vela skin, so the two look the same.
+  useVelaSkinTheme(viewer?.id);
 
   useEffect(() => {
     cancelled.current = false;
     return () => {
       cancelled.current = true;
     };
-  }, []);
-
-  // A TV's sign-in link can carry its code (?code=…). It only fills the box:
-  // approving still takes a press, so a link from someone else cannot sign
-  // their TV into this account.
-  useEffect(() => {
-    const query = new URLSearchParams(window.location.search);
-    const fromLink = normalizeCode(query.get("code") ?? "");
-    if (!fromLink) return;
-    setCode(fromLink);
-    query.delete("code");
-    const rest = query.toString();
-    window.history.replaceState(
-      window.history.state,
-      "",
-      window.location.pathname + (rest ? `?${rest}` : "") + window.location.hash,
-    );
   }, []);
 
   useEffect(() => {
@@ -171,23 +160,18 @@ export default function Me() {
   useEffect(() => {
     let stop = false;
     fetch("/ether/api/bootstrap")
-      .then((res) =>
-        res.ok ? (res.json() as Promise<{ signInMethods?: string[]; serverName?: string }>) : null,
-      )
+      .then((res) => (res.ok ? (res.json() as Promise<Bootstrap>) : null))
       .then((boot) => {
         if (stop) return;
-        setServerName(boot?.serverName ?? "");
-        const offered = (boot?.signInMethods ?? []).filter(
+        const offered = (boot?.viewerSignInMethods ?? boot?.signInMethods ?? []).filter(
           (item): item is Method => item === "local" || item === "plex",
         );
-        const next = offered.length ? offered : (["local", "plex"] as Method[]);
-        setMethods(next);
-        setMethod(next.includes("plex") ? "plex" : "local");
+        setMethods(offered);
+        setMethod(offered.includes("plex") ? "plex" : "local");
       })
       .catch(() => {
         if (!stop) {
-          setMethods(["local", "plex"]);
-          setMethod("plex");
+          setMethods([]);
         }
       });
     return () => {
@@ -205,12 +189,15 @@ export default function Me() {
       .then((v) => {
         if (!stop) setViewer(v);
       })
-      .catch(() => {
-        if (!stop) {
+      .catch((err) => {
+        if (stop) return;
+        if (err instanceof PortalError && err.code === "unauthorized") {
           sessionStorage.removeItem(SESSION_KEY);
           setToken("");
           setError(t("Your session has expired. Sign in again."));
+          return;
         }
+        setError(t("The request could not be completed. Try again."));
       });
     return () => {
       stop = true;
@@ -233,12 +220,16 @@ export default function Me() {
       setApproved(null);
       setToken(result.token);
       setInviteSecret("");
-      setSetup(true);
-    } catch {
+      setMessage("");
+      setCode("");
+      submitted.current = "";
+    } catch (err) {
+      if (err instanceof PortalError && err.code === "invite_unavailable")
+        setInviteUnavailable(true);
       setError(
-        t(
-          "This invite link has already been used or has expired. Ask the person who sent it for a new one.",
-        ),
+        err instanceof PortalError && err.code === "invite_unavailable"
+          ? err.message
+          : t("The request could not be completed. Try again."),
       );
     } finally {
       setBusy(false);
@@ -267,8 +258,12 @@ export default function Me() {
     const popup = window.open("", "plex-viewer-sign-in", "width=560,height=720");
     try {
       const pin = await request<{ handle: string; authUrl: string }>("/pin", "", {});
+      if (cancelled.current) return;
       setPinURL(pin.authUrl);
-      if (popup) popup.location.href = pin.authUrl;
+      if (popup) {
+        popup.opener = null;
+        popup.location.href = pin.authUrl;
+      }
       const deadline = Date.now() + 10 * 60 * 1000;
       while (!cancelled.current && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -276,6 +271,7 @@ export default function Me() {
         const result = await request<{ done: boolean; token?: string }>(
           `/pin/${encodeURIComponent(pin.handle)}`,
           "",
+          {},
         );
         if (result.done && result.token) {
           sessionStorage.setItem(SESSION_KEY, result.token);
@@ -323,19 +319,19 @@ export default function Me() {
   const localOn = methods?.includes("local") ?? false;
   const plexOn = methods?.includes("plex") ?? false;
   const inviting = Boolean(inviteSecret);
-  const settingUp = !inviting && setup && Boolean(token && viewer);
+  const settingUp = !inviting && Boolean(token && viewer?.needsSignInSetup);
   const signedIn = !inviting && !settingUp && Boolean(token && viewer);
   const detail = approved ? approvalDetail(approved.device ?? "", approved.app ?? "") : "";
   const heading = inviting
-    ? t("You're invited")
+    ? inviteUnavailable
+      ? t("Invite link")
+      : t("You're invited")
     : settingUp
       ? t("Choose your password")
       : t("Approve a TV");
   const subheading = inviting
-    ? serverName
-      ? t("{server} invited you to watch with them. Accept to create your account.", {
-          server: serverName,
-        })
+    ? inviteUnavailable
+      ? ""
       : t("You were invited to watch on this server. Accept to create your account.")
     : settingUp
       ? t("You'll use it to sign in here and in the Jellyfin and Emby apps.")
@@ -347,6 +343,7 @@ export default function Me() {
 
   return (
     <main className="grid min-h-screen place-items-center bg-bg-subtle p-4">
+      {signedIn ? <SeasonLayer portalToken={token} /> : null}
       <div className="w-full max-w-2xl space-y-6">
         <Card className="mx-auto w-full max-w-md space-y-6 p-7 shadow-lg">
           <EtherLogo className="mx-auto w-40" />
@@ -366,18 +363,21 @@ export default function Me() {
           ) : null}
           {inviting ? (
             <div className="space-y-4">
-              <Button
-                type="button"
-                className="w-full"
-                disabled={busy}
-                onClick={() => void redeemInvite()}
-              >
-                {busy ? t("Accepting…") : t("Accept invite")}
-              </Button>
+              {!inviteUnavailable ? (
+                <Button
+                  type="button"
+                  className="w-full"
+                  disabled={busy}
+                  onClick={() => void redeemInvite()}
+                >
+                  {busy ? t("Accepting…") : t("Accept invite")}
+                </Button>
+              ) : null}
               <p className="text-center text-sm text-fg-muted">
                 <button
                   type="button"
                   className="underline underline-offset-2 hover:text-fg"
+                  disabled={busy}
                   onClick={() => {
                     setInviteSecret("");
                     setError("");
@@ -388,16 +388,24 @@ export default function Me() {
               </p>
             </div>
           ) : settingUp && viewer ? (
-            <FirstPassword
-              token={token}
-              viewer={viewer}
-              localOn={localOn}
-              plexOn={plexOn}
-              onDone={(text) => {
-                setSetup(false);
-                setMessage(text);
-              }}
-            />
+            methods === null ? (
+              <p role="status">{t("Loading…")}</p>
+            ) : !localOn && !plexOn ? (
+              <p className="text-sm text-fg-muted">
+                {t("No sign-in method is available. Contact the server owner.")}
+              </p>
+            ) : (
+              <FirstPassword
+                token={token}
+                viewer={viewer}
+                localOn={localOn}
+                plexOn={plexOn}
+                onDone={(text) => {
+                  setViewer({ ...viewer, needsSignInSetup: false });
+                  setMessage(text);
+                }}
+              />
+            )
           ) : !token ? (
             methods == null ? (
               <p role="status" className="text-center text-sm text-fg-muted">
@@ -547,11 +555,15 @@ export default function Me() {
                 </Button>
                 <p className="text-center text-xs text-fg-muted">
                   {t(
-                    "On the TV, choose Quick Connect (Jellyfin or Emby) or sign in with a code, then type the 6-character code here.",
+                    "On the TV, choose Quick Connect in Jellyfin or use your app’s Ether code sign-in.",
                   )}
                 </p>
               </form>
             )
+          ) : error ? (
+            <Button type="button" variant="outline" onClick={() => window.location.reload()}>
+              {t("Try again")}
+            </Button>
           ) : (
             <p role="status">{t("Loading…")}</p>
           )}
@@ -566,8 +578,9 @@ export default function Me() {
                 setViewer(null);
                 setApproved(null);
                 setMessage("");
+                setError("");
                 setCode("");
-                setSetup(false);
+                submitted.current = "";
               }}
             >
               {t("Sign out")}
@@ -585,8 +598,6 @@ export default function Me() {
     </main>
   );
 }
-
-type Identity = { provider: string; display: string };
 
 /**
  * The first step after an invite is accepted: choose a username and password
@@ -606,7 +617,6 @@ function FirstPassword({
   plexOn: boolean;
   onDone: (message: string) => void;
 }) {
-  const [checked, setChecked] = useState(false);
   const [username, setUsername] = useState(() => suggestUsername(viewer));
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -614,31 +624,12 @@ function FirstPassword({
   const [busy, setBusy] = useState(false);
   const [pinURL, setPinURL] = useState("");
   const cancelled = useRef(false);
-  const done = useRef(onDone);
-  done.current = onDone;
-
   useEffect(() => {
     cancelled.current = false;
-    let stop = false;
-    request<{ identities?: Identity[] }>("/identities", token)
-      .then((res) => {
-        if (stop) return;
-        const ids = res?.identities ?? [];
-        const local = ids.find((i) => i.provider === "local");
-        if (local || (!localOn && !plexOn)) {
-          done.current(t("Invite accepted. You can approve a TV now."));
-          return;
-        }
-        setChecked(true);
-      })
-      .catch(() => {
-        if (!stop) setChecked(true);
-      });
     return () => {
-      stop = true;
       cancelled.current = true;
     };
-  }, [token, localOn, plexOn]);
+  }, []);
 
   const tooShort = password !== "" && password.length < MIN_LOCAL_PASSWORD;
   const mismatch = confirm !== "" && confirm !== password;
@@ -657,7 +648,7 @@ function FirstPassword({
     setError("");
     try {
       await request("/password", token, { username: username.trim(), password });
-      done.current(
+      onDone(
         t("All set. Next time, sign in with {username} and your password.", {
           username: username.trim(),
         }),
@@ -672,11 +663,15 @@ function FirstPassword({
   async function linkPlex() {
     setBusy(true);
     setError("");
-    const popup = window.open("", "plex-link", "width=560,height=720");
+    const popup = window.open("", "_blank", "width=560,height=720");
     try {
       const pin = await request<{ handle: string; authUrl: string }>("/link/plex", token, {});
+      if (cancelled.current) return;
       setPinURL(pin.authUrl);
-      if (popup) popup.location.href = pin.authUrl;
+      if (popup) {
+        popup.opener = null;
+        popup.location.href = pin.authUrl;
+      }
       const deadline = Date.now() + 10 * 60 * 1000;
       while (!cancelled.current && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -684,9 +679,10 @@ function FirstPassword({
         const result = await request<{ done: boolean }>(
           `/link/plex/${encodeURIComponent(pin.handle)}`,
           token,
+          {},
         );
         if (result.done) {
-          done.current(t("All set. Next time, choose Sign in with Plex."));
+          onDone(t("All set. Next time, choose Sign in with Plex."));
           return;
         }
       }
@@ -702,13 +698,6 @@ function FirstPassword({
     }
   }
 
-  if (!checked) {
-    return (
-      <p role="status" className="text-center text-sm text-fg-muted">
-        {t("Loading…")}
-      </p>
-    );
-  }
   return (
     <div className="space-y-5">
       {error ? (
@@ -724,6 +713,7 @@ function FirstPassword({
               id="setup-username"
               autoComplete="username"
               value={username}
+              readOnly={Boolean(viewer.username)}
               onChange={(e) => setUsername(e.currentTarget.value)}
               required
             />

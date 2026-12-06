@@ -36,12 +36,12 @@ func fakeProxyDNS(t *testing.T, table map[string][]netip.Addr) *sync.Mutex {
 func TestValidateProxyEntryAcceptsAddressesRangesAndNames(t *testing.T) {
 	for _, ok := range []string{"192.168.1.5", "10.0.0.0/8", "fd00::/8", "nginx-proxy-manager", "npm", "proxy.lan", "caddy_1", "NPM.",
 		// Written the way a reverse proxy's own config names an upstream.
-		"http://nginx-proxy-manager:81", "https://npm", "npm:81", "http://172.18.0.2:81", "[fd00::5]:443"} {
+		"http://nginx-proxy-manager:81/health?ready=1#ok", "https://npm", "npm:81", "http://172.18.0.2:81", "[fd00::5]:443"} {
 		if err := ValidateProxyEntry(ok); err != nil {
 			t.Errorf("ValidateProxyEntry(%q) = %v, want ok", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "0.0.0.0/0", "::/0", "1.2.3", "-proxy", "prox y", "proxy..lan", "http://", "http://prox y:81", "10.0.0.0/33"} {
+	for _, bad := range []string{"", "0.0.0.0/0", "::/0", "1.2.3", "-proxy", "prox y", "proxy..lan", "http://", "http://prox y:81", "[fd00::/8]:443", "npm:broken", "10.0.0.0/33"} {
 		if err := ValidateProxyEntry(bad); err == nil {
 			t.Errorf("ValidateProxyEntry(%q) = nil, want an error", bad)
 		}
@@ -93,22 +93,30 @@ func TestProxyNameFollowsTheContainerToANewAddress(t *testing.T) {
 		t.Fatalf("first lookup = %v", got)
 	}
 
-	refresh := func() {
+	refresh := func(expired bool) {
 		t.Helper()
 		proxyHosts.mu.Lock()
-		proxyHosts.entries["npm"].expires = time.Unix(1, 0)
+		entry := proxyHosts.entries["npm"]
+		entry.expires = time.Unix(1, 0)
+		if expired {
+			entry.staleUntil = time.Time{}
+		}
 		proxyHosts.mu.Unlock()
-		_ = ProxyPrefixes(entries)
-		proxyHosts.mu.Lock()
-		ready := proxyHosts.entries["npm"].ready
-		proxyHosts.mu.Unlock()
-		<-ready
+
+		mu.Lock()
+		_, wait := proxyHosts.start("npm", false)
+		_, sharedWait := proxyHosts.start("npm", false)
+		mu.Unlock()
+		<-entry.ready
+		if (wait != nil) != expired || sharedWait != wait {
+			t.Fatal("callers must share the lookup wait only when the cached answer is unusable")
+		}
 	}
 
 	mu.Lock()
 	table["npm"] = []netip.Addr{netip.MustParseAddr("172.18.0.9")}
 	mu.Unlock()
-	refresh()
+	refresh(true)
 	if got := ProxyPrefixes(entries); len(got) != 1 || got[0].Addr() != netip.MustParseAddr("172.18.0.9") {
 		t.Fatalf("after the container moved, prefixes = %v", got)
 	}
@@ -116,7 +124,7 @@ func TestProxyNameFollowsTheContainerToANewAddress(t *testing.T) {
 	mu.Lock()
 	delete(table, "npm")
 	mu.Unlock()
-	refresh()
+	refresh(false)
 	if got := ProxyPrefixes(entries); len(got) != 0 {
 		t.Fatalf("a removed container is still trusted: %v", got)
 	}
@@ -133,9 +141,9 @@ func TestProxyNameTimeoutCannotExtendLastGoodAnswer(t *testing.T) {
 	refresh := func() {
 		t.Helper()
 		entry.ready = make(chan struct{})
-		resolveProxyHost("npm", entry, func(context.Context, string) ([]netip.Addr, error) {
+		proxyHosts.resolve("npm", entry, func(context.Context, string) ([]netip.Addr, error) {
 			return nil, &net.DNSError{IsTimeout: true}
-		})
+		}, false)
 	}
 	lastGoodDeadline := entry.staleUntil
 	refresh()
@@ -165,8 +173,8 @@ func TestUntrustedForwarderIsReportedNotBelieved(t *testing.T) {
 		return ClientNet(r)
 	}
 	ip, local := send("172.18.0.2", "203.0.113.10")
-	if ip != netip.MustParseAddr("172.18.0.2") || !local {
-		t.Fatalf("untrusted proxy header must not be believed: got %v local=%v", ip, local)
+	if ip.IsValid() || local {
+		t.Fatalf("untrusted forwarder must have unknown client locality: got %v local=%v", ip, local)
 	}
 	send("172.18.0.2", "203.0.113.11")
 	send("192.168.1.7", "")              // no header: not a proxy

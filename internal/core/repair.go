@@ -49,6 +49,18 @@ type BufferedInputSwapper interface {
 	SwapInputBuffered(context.Context, string, MediaInfo, time.Duration) error
 }
 
+type replacementReleaseKey struct{}
+
+// WithReplacementRelease identifies the media release for an input swap or retry.
+func WithReplacementRelease(ctx context.Context, releaseID string) context.Context {
+	return context.WithValue(ctx, replacementReleaseKey{}, releaseID)
+}
+
+func ReplacementRelease(ctx context.Context) string {
+	releaseID, _ := ctx.Value(replacementReleaseKey{}).(string)
+	return releaseID
+}
+
 // ReplacementOutputWaiter waits for the replacement to extend the contiguous
 // published output. A successful return does not claim client delivery or decode.
 type ReplacementOutputWaiter interface {
@@ -78,4 +90,15 @@ type DamagedSegmentSkipper interface {
 // PlaybackTimeline carries actual client position without changing history.
 type PlaybackTimeline interface {
 	PlaybackProgress(userID int64, clientID string, key RatingKey, position time.Duration, state string)
+}
+
+// OutputBitrateReducer switches segmented output to an encode under a total
+// bitrate budget while retaining the current input and the delivered format.
+type OutputBitrateReducer interface {
+	ReduceOutputBitrate(ctx context.Context, input string, limitKbps int) (Decision, error)
+}
+
+// AdaptiveBitrateCapper caps the active master after a source down-failover.
+type AdaptiveBitrateCapper interface {
+	CapAdaptiveBitrate(input string, kbps int) (Decision, error)
 }

@@ -75,7 +75,7 @@ export function settingsIndex(): SettingHit[] {
   const releases = t("Releases");
   const playback = t("Playback");
   const cachePreloading = `${t("Cache")} › ${t("Preloading")}`;
-  const moviesSettings = t("Movies · Settings");
+  const tmdbSettings = "TMDB";
   const viewers = t("Viewers");
   const plex = "Plex";
   const away = t("Away from home");
@@ -210,19 +210,17 @@ export function settingsIndex(): SettingHit[] {
     ),
     ...groupHits(S.DOWNLOADS, "/apps/plex/downloads", plex),
     // Libraries (TMDB source & per-library new releases)
-    ...groupHits(S.CATALOG, "/libraries/1/settings", moviesSettings),
-    ...groupHits([UpcomingEpisodeSettings], "/libraries/1/settings", moviesSettings),
-    ...rows("/libraries/1/settings", moviesSettings, [
-      ["hide-obscure-titles", t("Hide obscure titles")],
-    ]),
-    ...rows("/libraries/1/settings", `${moviesSettings} › ${t("New releases")}`, [
+    ...groupHits(S.CATALOG, "/services/tmdb", tmdbSettings),
+    ...groupHits([UpcomingEpisodeSettings], "/services/tmdb", tmdbSettings),
+    ...rows("/services/tmdb", tmdbSettings, [["hide-obscure-titles", t("Hide obscure titles")]]),
+    ...rows("/services/tmdb", `${tmdbSettings} › ${t("New releases")}`, [
       ["when-they-can-play", t("When they can play")],
       ["on-digital-release", t("On digital release")],
       ["home-release-offset", t("Home-release offset (days)")],
       ["right-away", t("Right away")],
     ]),
     // Viewers (Watchlist monitoring)
-    ...rows("/viewers", viewers, [
+    ...rows("/viewers/watchlists", `${viewers} › ${t("Watchlists")}`, [
       ["watchlist-monitoring", t("Watchlist monitoring")],
       ["plex-watchlists", t("Plex watchlists")],
       ["trakt-watchlists", t("Trakt watchlists")],
@@ -242,6 +240,9 @@ export function settingsIndex(): SettingHit[] {
       ],
       "daily-budgets",
     ),
+    ...rows("/sources/indexers", t("Indexers"), [
+      ["check-preferred-pins", t("Check preferred pins")],
+    ]),
     ...rows(
       "/sources/indexers",
       t("Site definitions"),
@@ -299,6 +300,7 @@ export function settingsIndex(): SettingHit[] {
     ),
     ...groupHits(S.STREAM_LIMITS, "/playback/transcoding", playback),
     ...groupHits(S.TRANSCODE, "/playback/transcoding", playback),
+    ...groupHits(S.DEVICE_PLAYBACK, "/playback/transcoding", playback),
     ...groupHits(S.EXTRAS, "/playback/prerolls", playback),
     ...rows("/playback/extras", `${playback} › ${t("Skip buttons")}`, [
       ["skip-intro", t("Skip intro")],
@@ -306,7 +308,7 @@ export function settingsIndex(): SettingHit[] {
     ]),
     ...groupHits(S.UP_NEXT, "/playback/extras", playback),
     // Home
-    ...groupHits(S.PERSONAL_TOUCHES, "/recommendations", t("Recommendations")),
+    ...groupHits(S.PERSONAL_TOUCHES, "/viewers/watchlists", `${viewers} › ${t("Watchlists")}`),
     // Notifications
     ...rows("/notifications/report", t("Weekly report"), [
       ["email-the-weekly-report", t("Email the weekly report")],
@@ -315,6 +317,7 @@ export function settingsIndex(): SettingHit[] {
       ["report-viewer", t("Report viewer")],
     ]),
     // Maintenance
+    ...groupHits(S.MAINTENANCE_WINDOW, "/maintenance/schedule", t("Schedule")),
     ...groupHits(S.UPDATES, "/maintenance/updates", t("Updates")),
     ...rows("/maintenance/health", t("Health"), [
       ["send-uptime-heartbeat", t("Send uptime heartbeat")],

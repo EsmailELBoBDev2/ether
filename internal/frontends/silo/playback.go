@@ -75,6 +75,7 @@ type startRequest struct {
 	Attempt          string   `json:"playback_attempt_id"`
 	Protocol         int      `json:"protocol_version"`
 	Quality          string   `json:"quality_preference"`
+	BandwidthKbps    int      `json:"bandwidth_estimate_kbps"`
 	Position         float64  `json:"start_position"`
 	Audio            *int     `json:"audio_track_index"`
 	Subtitle         *int     `json:"subtitle_track_index"`
@@ -122,8 +123,10 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 	}
 	d := device(r)
 	height, _ := strconv.Atoi(strings.TrimSuffix(b.Capabilities.Resolution, "p"))
-	if h, e := strconv.Atoi(strings.TrimSuffix(b.Quality, "p")); e == nil && h > 0 && (height == 0 || h < height) {
-		height = h
+	qualityHeight, _ := strconv.Atoi(strings.TrimSuffix(b.Quality, "p"))
+	mobile := caps.Mobile(frontend.ClientCaps{Product: d.Client, Platform: d.Platform, DeviceName: d.DeviceName})
+	if (!mobile || frontend.IsCatchUpGUID(b.FileID)) && qualityHeight > 0 && (height == 0 || qualityHeight < height) {
+		height = qualityHeight
 	}
 	// The original file plays any codec the device decodes (including player
 	// software decoders listed under original_http.audio_decode_codecs on
@@ -168,7 +171,11 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		containers = appendUnique(containers, original.Containers...)
 		mergeHDR(original.HDRDetails)
 	}
-	cap, err := i.host.Capabilities.Build(i.identityContext(r), frontend.CapabilityRequest{Viewer: v, Device: caps.DeviceInfo{Protocol: "silo", ClientID: d.ID, Product: d.Client, Platform: d.Platform, Version: d.Version, DeviceName: d.DeviceName, VideoCodecs: videoCodecs, AudioCodecs: audioCodecs, Containers: containers, MaxHeight: height, HDR10: hdr10, DolbyVision: len(dvProfiles) > 0, DVProfiles: dvProfiles}, UserAgent: r.UserAgent()})
+	budget := 0
+	if (b.Quality == "" || b.Quality == "auto") && b.BandwidthKbps >= 100 && b.BandwidthKbps <= 1_000_000 {
+		budget = probeBudget(b.BandwidthKbps)
+	}
+	cap, err := i.host.Capabilities.Build(i.identityContext(r), frontend.CapabilityRequest{Viewer: v, Device: caps.DeviceInfo{Protocol: "silo", ClientID: d.ID, Product: d.Client, Platform: d.Platform, Version: d.Version, DeviceName: d.DeviceName, VideoCodecs: videoCodecs, AudioCodecs: audioCodecs, Containers: containers, MaxHeight: height, MaxBitrateKbps: budget, HDR10: hdr10, DolbyVision: len(dvProfiles) > 0, DVProfiles: dvProfiles}, UserAgent: r.UserAgent()})
 	if err != nil {
 		http.Error(w, "Unavailable", 503)
 		return
@@ -227,6 +234,9 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	options := frontend.DecideOptions{DirectPlay: direct, DirectStream: hls, AudioStream: -1, SubtitleStream: -1}
+	if mobile && qualityHeight > 0 {
+		options.MaxHeight = qualityHeight
+	}
 	if (b.Audio != nil && *b.Audio < 0) || (b.Subtitle != nil && *b.Subtitle < -1) {
 		http.Error(w, "Bad Request", 400)
 		return
@@ -239,9 +249,10 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		pos = i.skipIntroAtStart(r, v, scope, key, versionHandle, pos)
 		b.Position = float64(pos) / float64(time.Second)
 	}
-	plan, err := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Viewer: v, Device: d, Protocol: "silo", Item: key, Channel: channel, Version: versionHandle, DetailSource: offer.Target.DetailSource, ExpectedSourceETag: offer.Target.ETag, Caps: cap.Client, Intent: frontend.PlayIntent{ExactVersion: versionHandle != "", Options: options, AllowTranscoding: &hls, AudioOrdinal: b.Audio, SubtitleOrdinal: b.Subtitle, Position: pos, PlaybackID: b.Attempt, ClientSessionID: b.InstallationID, DeclaredCaps: channel == "" && len(videoCodecs) > 0}})
+	// The playback start is the viewer pressing Play.
+	plan, err := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Viewer: v, Device: d, Protocol: "silo", Item: key, Channel: channel, Version: versionHandle, DetailSource: offer.Target.DetailSource, ExpectedSourceETag: offer.Target.ETag, Caps: cap.Client, Intent: frontend.PlayIntent{ExactVersion: versionHandle != "", Options: options, AllowTranscoding: &hls, AudioOrdinal: b.Audio, SubtitleOrdinal: b.Subtitle, Position: pos, PlaybackID: b.Attempt, ClientSessionID: b.InstallationID, DeclaredCaps: channel == "" && len(videoCodecs) > 0, ViewerPlay: true}})
 	if err != nil {
-		if writeIndexersPaused(w, err, r.Header.Get("Accept-Language")) {
+		if writePlaybackSourceProblem(w, err, r.Header.Get("Accept-Language")) {
 			return
 		}
 		if !errors.Is(err, frontend.ErrSessionBusy) && !errors.Is(err, frontend.ErrTranscodeCapacity) && !errors.Is(err, frontend.ErrTrackNotFound) && !errors.Is(err, frontend.ErrTrackSourceUnavailable) && !errors.Is(err, frontend.ErrVideoTranscodingDisabled) && !errors.As(err, new(*frontend.RequiredAudioLanguageError)) {
@@ -253,7 +264,7 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 	}
 	session, err := i.host.Sessions.Open(r.Context(), frontend.OpenRequest{Protocol: "silo", PlanID: plan.ID, Viewer: v, Device: d})
 	if err != nil {
-		if writeIndexersPaused(w, err, r.Header.Get("Accept-Language")) {
+		if writePlaybackSourceProblem(w, err, r.Header.Get("Accept-Language")) {
 			return
 		}
 		if !errors.Is(err, frontend.ErrSessionBusy) && !errors.Is(err, frontend.ErrTranscodeCapacity) && !errors.Is(err, frontend.ErrTrackNotFound) && !errors.Is(err, frontend.ErrTrackSourceUnavailable) && !errors.Is(err, frontend.ErrVideoTranscodingDisabled) && !errors.As(err, new(*frontend.RequiredAudioLanguageError)) {
@@ -321,6 +332,9 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	media = siloMediaURL(session.ID, format)
+	if !liveFile {
+		frontend.AddStartupSubtitle(r.Context(), i.host.Sessions, access, session.ID, &plan)
+	}
 	source := map[string]any{"media_file_id": b.FileID, "hdr10_plus": false, "dv_enhancement_layer": "unknown"}
 	if !plan.Media.Estimated {
 		if plan.Media.Duration > 0 {
@@ -742,9 +756,12 @@ func (i *instance) progress(w http.ResponseWriter, r *http.Request) {
 	}
 	access := frontend.SessionAccess{Viewer: v, Device: device(r), Protocol: "silo"}
 	sessionID := r.PathValue("session")
-	if _, ok := i.catchUpSession(r, v, sessionID); ok {
+	if info, ok := i.catchUpSession(r, v, sessionID); ok {
+		// The airing's watch state is saved after the tune is released or
+		// kept alive; it does not need the session.
 		if stop {
 			_ = i.host.LiveTV.Stop(r.Context(), sessionID, v)
+			i.catchUpProgress(r, v, info, b.Position, b.Paused, true)
 			reply(w, 200, map[string]any{"outcome": "stopped", "stop_id": b.StopID})
 		} else if b.Sequence == 0 || b.Position == nil || b.Paused == nil || *b.Position < 0 {
 			http.Error(w, "Bad Request", 400)
@@ -753,6 +770,7 @@ func (i *instance) progress(w http.ResponseWriter, r *http.Request) {
 				i.playbackError(w, v, err, r.Header.Get("Accept-Language"))
 				return
 			}
+			i.catchUpProgress(r, v, info, b.Position, b.Paused, false)
 			reply(w, 200, map[string]any{"outcome": "applied", "accepted": map[string]any{"position": *b.Position, "sequence": b.Sequence, "is_paused": *b.Paused}})
 		}
 		return
@@ -809,21 +827,21 @@ func (i *instance) playbackError(w http.ResponseWriter, v *frontend.Viewer, err 
 	playbackErrorFor(w, policy, v, err, languages...)
 }
 
-func writeIndexersPaused(w http.ResponseWriter, err error, languages ...string) bool {
-	msg := frontend.IndexersPausedMessage(err, languages...)
+func writePlaybackSourceProblem(w http.ResponseWriter, err error, languages ...string) bool {
+	code, status, msg := frontend.PlaybackSourceProblem(err, languages...)
 	if msg == "" {
 		return false
 	}
-	w.Header().Set("X-Ether-Media-Error", frontend.IndexersPausedCode)
+	w.Header().Set("X-Ether-Media-Error", code)
 	w.Header().Set("Cache-Control", "no-store")
-	problemReply(w, http.StatusServiceUnavailable, map[string]any{
-		"type": "about:blank", "title": msg, "status": http.StatusServiceUnavailable, "detail": msg,
+	problemReply(w, status, map[string]any{
+		"type": "about:blank", "title": msg, "status": status,
 	})
 	return true
 }
 
 func playbackErrorFor(w http.ResponseWriter, policy any, viewer *frontend.Viewer, err error, languages ...string) {
-	if writeIndexersPaused(w, err, languages...) {
+	if writePlaybackSourceProblem(w, err, languages...) {
 		return
 	}
 	if errors.Is(err, frontend.ErrVideoTranscodingDisabled) {
@@ -851,17 +869,15 @@ func playbackErrorFor(w http.ResponseWriter, policy any, viewer *frontend.Viewer
 		http.Error(w, "Track source unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if errors.Is(err, frontend.ErrPreparing) {
-		msg := frontend.PreparingMessage(err)
-		w.Header().Set("Retry-After", strconv.Itoa(frontend.PreparingRetrySeconds(err, 5)))
-		w.Header().Set("X-Ether-Media-Error", "preparing")
+	if code, msg, seconds := frontend.PlaybackPending(err, languages...); seconds > 0 {
+		frontend.SetPlaybackRetry(w, code, seconds)
 		requestID, idErr := controlCommandID()
 		if idErr != nil {
 			http.Error(w, msg, http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("X-Request-ID", requestID)
-		problemReply(w, http.StatusServiceUnavailable, map[string]any{"type": "about:blank", "title": "Item is still being prepared", "status": http.StatusServiceUnavailable, "detail": msg, "instance": "urn:silo:request:" + requestID})
+		problemReply(w, http.StatusServiceUnavailable, map[string]any{"type": "about:blank", "title": msg, "status": http.StatusServiceUnavailable, "detail": msg, "instance": "urn:silo:request:" + requestID})
 		return
 	}
 	if errors.Is(err, frontend.ErrSessionBusy) {
@@ -916,7 +932,21 @@ func (i *instance) playbackCapabilities(w http.ResponseWriter, r *http.Request) 
 	if i.host.WatchParty != nil {
 		features = append(features, "watch_party_coordinator_v1", "fixed_media_file_v1")
 	}
-	reply(w, 200, map[string]any{"revision": "ether-playback-v3", "state": state, "allowed": allowed, "installation_id": i.installationID(), "protocol_versions": []int{3}, "features": features, "deliveries": []string{"original_http", "server_transcode_hls", "server_remux_hls"}})
+	body := map[string]any{"revision": "ether-playback-v3", "state": state, "allowed": allowed, "installation_id": i.installationID(), "protocol_versions": []int{3}, "features": features, "deliveries": []string{"original_http", "server_transcode_hls", "server_remux_hls"}}
+	_, connectionKey := i.probePath(r)
+	if allowed && i.host.Preferences != nil && connectionKey != "" {
+		if origin, ok := i.host.Origin(r); ok {
+			body["features"] = append(features, "connection_speed_v1")
+			mount := ""
+			if r.Context().Value(sharedPrefix{}) != nil {
+				mount = "/silo"
+			}
+			body["bandwidth_probe_url"] = origin.BaseURL(mount) + playbackProbePath + "?media_path=true"
+			body["bandwidth_probe_automatic"] = true
+			body["bandwidth_probe_max_age_seconds"] = int(probeMaxAge / time.Second)
+		}
+	}
+	reply(w, http.StatusOK, body)
 }
 
 func (i *instance) playbackControlCapabilities(w http.ResponseWriter, r *http.Request) {

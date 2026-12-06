@@ -54,7 +54,7 @@ func (k *channelSourceKind) stremioAddon(ctx context.Context) bool {
 	if k.mode == modeUnknown && k.mgr != nil {
 		if rec, err := k.mgr.Get(ctx, k.pluginID); err == nil {
 			k.mode = modeNative
-			if rec.Manifest.SpeaksStremio() {
+			if rec.Manifest.IsStremioOnly() && rec.SourceKind == "url" && rec.SourceURL != "" {
 				k.mode = modeAddon
 				if rec.Manifest.ServesLiveEvents() {
 					k.onDemandInterval = eventAddonRefreshInterval
@@ -151,7 +151,7 @@ func (k *channelSourceKind) Fetch(ctx context.Context, s *livetv.Service, src *l
 	}
 	if resp.Status >= 400 {
 		reason := fmt.Sprintf("/ether/channels.json returned HTTP %d", resp.Status)
-		k.mgr.RecordFailure(ctx, k.pluginID, reason)
+		k.mgr.RecordResponseFailure(ctx, k.pluginID, resp, reason)
 		return livetv.Fetched{}, fmt.Errorf("plugin %s: %s", k.pluginID, reason)
 	}
 	rawChannels, err := decodeChannelsPayload(resp.Body)
@@ -196,7 +196,7 @@ func (k *channelSourceKind) Fetch(ctx context.Context, s *livetv.Service, src *l
 		group := strings.TrimSpace(firstNonEmpty(raw.Group, raw.Category))
 		rating := strings.TrimSpace(firstNonEmpty(raw.Rating, raw.ContentRating))
 
-		streams := k.buildStreamSources(chID, rawID, raw)
+		streams := k.buildStreamSources(src.ID, chID, rawID, raw)
 		if len(streams) == 0 {
 			continue
 		}
@@ -247,7 +247,7 @@ func (k *channelSourceKind) Fetch(ctx context.Context, s *livetv.Service, src *l
 	}, nil
 }
 
-func (k *channelSourceKind) buildStreamSources(chID, rawChID string, raw pluginChannel) []livetv.StreamSource {
+func (k *channelSourceKind) buildStreamSources(authSourceID, chID, rawChID string, raw pluginChannel) []livetv.StreamSource {
 	inputs := raw.Streams
 	if len(inputs) == 0 {
 		inputs = raw.StreamSources
@@ -275,11 +275,12 @@ func (k *channelSourceKind) buildStreamSources(chID, rawChID string, raw pluginC
 			}
 		}
 		out = append(out, livetv.StreamSource{
-			ID:       id,
-			Name:     name,
-			URL:      streamURL,
-			Enabled:  true,
-			Priority: priority,
+			ID:           id,
+			Name:         name,
+			URL:          streamURL,
+			Enabled:      true,
+			Priority:     priority,
+			AuthSourceID: authSourceID,
 		})
 	}
 
@@ -341,7 +342,7 @@ func (k *channelSourceKind) fetchChannelGuide(ctx context.Context, rawChID strin
 	}
 	if resp.Status >= 400 {
 		reason := fmt.Sprintf("%s returned HTTP %d", path, resp.Status)
-		k.mgr.RecordFailure(ctx, k.pluginID, reason)
+		k.mgr.RecordResponseFailure(ctx, k.pluginID, resp, reason)
 		return nil, fmt.Errorf("plugin %s: %s", k.pluginID, reason)
 	}
 	progs, err := decodeGuidePayload(resp.Body)
@@ -397,7 +398,7 @@ func (b *Bridge) openPluginStream(ctx context.Context, c livetv.Channel, src liv
 		}
 		if resp.Status >= 400 {
 			reason := fmt.Sprintf("%s returned HTTP %d", p, resp.Status)
-			b.mgr.RecordFailure(openCtx, pluginID, reason)
+			b.mgr.RecordResponseFailure(openCtx, pluginID, resp, reason)
 			return "", nil, core.ErrNotAvailable
 		}
 		resolvedURL, hdr, ok := decodeOpenedStream(resp.Body)

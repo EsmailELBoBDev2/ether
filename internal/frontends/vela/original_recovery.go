@@ -59,9 +59,13 @@ func (i *instance) pollOriginalRecovery(ctx context.Context, v *frontend.Viewer,
 	}
 	audio, subtitles, selectedAudio, selectedSub := i.playbackTracks(ctx, access, id, state.Media, state.Decision, state.Decision.SubtitleStream, original, formats, false)
 	markers := i.skipMarkers(ctx, item, state.Media)
+	if active.autoReason != "" && active.release.ID != state.ReleaseID {
+		active.autoReason = frontend.AutoSourceSelection
+	}
 	active.release, active.media = frontend.Release{ID: state.ReleaseID}, state.Media
+	active.releaseName = state.ReleaseName
 	versionPlan := object{}
-	cold := i.attachPlaybackVersions(ctx, v, device, item, caps, active, versionPlan)
+	cold, sources := i.attachPlaybackVersions(ctx, v, device, item, caps, active, versionPlan)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -70,8 +74,9 @@ func (i *instance) pollOriginalRecovery(ctx context.Context, v *frontend.Viewer,
 	}
 	s.media, s.active, s.position = state.Media, active, state.Position
 	s.canBurn, s.qualityRungs = false, nil
-	s.versionsCold = cold
+	s.versionsCold, s.versionSources = cold, sources
 	applyVersionPlan(s.plan, versionPlan)
+	delete(s.plan, "serverHandoff")
 	s.plan["paths"], s.plan["selectedPathId"] = []object{path}, "primary"
 	s.plan["audioTracks"], s.plan["subtitleTracks"] = audio, subtitles
 	delete(s.plan, "selectedAudioTrackId")

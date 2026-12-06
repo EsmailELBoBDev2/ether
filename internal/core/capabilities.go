@@ -104,8 +104,19 @@ type DownloadLimitPolicy interface {
 }
 
 // OfflineDownloadBinding identifies bytes already admitted for an offline grant.
+// VersionID is the version the viewer asked for, empty for Auto. Day is the
+// UTC day of the usage row the receipt was charged on, set by the store and
+// empty for receipts admitted before it was recorded. PreviousRelease is the
+// release the receipt's one rebind replaced, set by the store and empty
+// until it rebinds. HandleIssued records that a grant before the rebind
+// answered an unpinned receipt with its release's own handle, not the Auto
+// slot's, so after the rebind it is about PreviousRelease. A grant sets it on
+// the binding it admits; the store keeps it, false on receipts stored before
+// it was recorded.
 type OfflineDownloadBinding struct {
-	Release, VersionID, ETag string
+	Release, VersionID, ETag, Day string
+	PreviousRelease               string
+	HandleIssued                  bool
 }
 
 // DownloadAccessPolicy exposes the optional AllowDownloads capability.
@@ -134,6 +145,12 @@ type HubItemSource interface {
 	HubItemsFor(context.Context, *User, HubContext, string, int) (Hub, bool)
 }
 
+// HomeCollectionSource edits a bounded Home or library hub before an adapter
+// records its paging snapshot.
+type HomeCollectionSource interface {
+	ApplyEtherHubCollection(context.Context, *User, HubContext, Hub) Hub
+}
+
 // HomeLayoutSource exposes the optional FinalizeHome capability.
 type HomeLayoutSource interface {
 	FinalizeHome(context.Context, *User, HubContext, string, []Hub) ([]Hub, error)
@@ -153,6 +170,10 @@ type PlaybackAccessPolicy interface {
 // playback reports a probed title's running time so the source can read ahead
 // of the viewer by time (minutes of media) rather than by bytes.
 type PlaybackDurationSetter interface{ SetPlaybackDuration(time.Duration) }
+
+// PlaybackRateSetter accepts the peak source bytes per second estimated from
+// media facts. Sources can use it to size playback read-ahead.
+type PlaybackRateSetter interface{ SetPlaybackRate(bytesPerSecond int64) }
 
 // PlaybackPosition exposes the optional RequestedPosition capability.
 type PlaybackPosition interface{ RequestedPosition() time.Duration }
@@ -267,6 +288,11 @@ type IndexerSearchOptions struct {
 	// running after an early return or WaitTimeout. Zero uses the indexer
 	// manager's default ceiling (30 s).
 	BackgroundTimeout time.Duration
+	// ContinueSearch receives a snapshot function when pending indexers are
+	// left running. Snapshots include results from the same fan-out as they
+	// arrive. ContinuationContext, when set, bounds that work's lifetime.
+	ContinueSearch      func(snapshot func(context.Context) IndexerSearchResult)
+	ContinuationContext context.Context
 }
 
 // IndexerSearchResult carries merged, deduplicated releases alongside
@@ -316,6 +342,18 @@ type SourceDeliveryObserver interface {
 // unrelated seeks must only cancel speculative read-ahead.
 type ConcurrentRangeReaderAt interface {
 	ReadAtConcurrentContext(context.Context, []byte, int64) (int, error)
+}
+
+// ProvisionalReaderAt serves the first read of a response early. It may
+// return fewer bytes than asked, and with them a confirm function: those
+// bytes were not checked yet, so confirm must succeed before any later byte
+// of the same response is written and before the response ends. If it
+// fails, the response must be ended, never patched. On success it returns
+// the checked bytes that follow them up to the end of the article they came
+// from; the response serves those before reading on, so it never continues
+// from another copy. A nil confirm means the bytes were already checked.
+type ProvisionalReaderAt interface {
+	ReadAtProvisional(ctx context.Context, p []byte, off int64) (n int, confirm func(context.Context) (rest []byte, err error), err error)
 }
 
 // AnalysisReaderAt is an explicitly admitted background analysis read. It keeps

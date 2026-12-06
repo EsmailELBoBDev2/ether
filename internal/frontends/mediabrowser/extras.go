@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -28,6 +29,9 @@ func (i *instance) specialFeatures(w http.ResponseWriter, r *http.Request) {
 }
 
 func (i *instance) writeExtras(w http.ResponseWriter, r *http.Request, trailers bool) {
+	if i.catchUpNoRelatedItems(w, r, r.PathValue("id"), []any{}) {
+		return
+	}
 	detail, ok := i.authorizedItem(w, r)
 	if !ok {
 		return
@@ -37,7 +41,7 @@ func (i *instance) writeExtras(w http.ResponseWriter, r *http.Request, trailers 
 		if extra.Key == 0 || isTrailerExtra(extra) != trailers {
 			continue
 		}
-		items = append(items, i.extraItem(detail, extra))
+		items = append(items, i.extraItem(r, detail, extra))
 	}
 	jsonReply(w, items)
 }
@@ -46,7 +50,7 @@ func isTrailerExtra(extra frontend.Extra) bool {
 	return extra.Kind == "trailer" || extra.Kind == "teaser"
 }
 
-func (i *instance) extraItem(parent frontend.ItemDetail, clip frontend.Extra) map[string]any {
+func (i *instance) extraItem(r *http.Request, parent frontend.ItemDetail, clip frontend.Extra) map[string]any {
 	id := ids.RatingKeyGUID(clip.Key)
 	parentKey := clip.ParentKey
 	if parentKey == 0 {
@@ -56,8 +60,12 @@ func (i *instance) extraItem(parent frontend.ItemDetail, clip frontend.Extra) ma
 	if name == "" {
 		name = "Trailer"
 	}
+	kind := "Video"
+	if isTrailerExtra(clip) {
+		kind = "Trailer"
+	}
 	item := map[string]any{
-		"Id": id, "Name": name, "Type": "Trailer", "MediaType": "Video", "IsFolder": false,
+		"Id": id, "Name": name, "Type": kind, "MediaType": "Video", "IsFolder": false,
 		"ServerId": i.info.ID, "ParentId": ids.RatingKeyGUID(parentKey),
 		"UserData":          i.userDataDTO(id, frontend.WatchStatus{}),
 		"ImageTags":         map[string]string{},
@@ -88,12 +96,28 @@ func (i *instance) extraItem(parent frontend.ItemDetail, clip frontend.Extra) ma
 		delete(source, "ETag")
 	} else {
 		item["LocationType"] = "FileSystem"
+		switch strings.ToLower(clip.Kind) {
+		case "trailer", "teaser":
+			item["ExtraType"] = "Trailer"
+		case "behindthescenes":
+			item["ExtraType"] = "BehindTheScenes"
+		case "featurette":
+			item["ExtraType"] = "Featurette"
+		case "clip":
+			item["ExtraType"] = "Clip"
+		}
 		item["Etag"] = itemEtag(id)
 	}
 	if i.protocol == "emby" {
 		item["Etag"] = embyETag(id)
 	}
+	i.completeFileSource(r, source, frontend.Title{Key: clip.Key}, "")
 	i.mediaSourceDialect(source)
+	if i.protocol == "jellyfin" {
+		jellyfinMediaSourceShape(source, name)
+	}
+	item["MediaStreams"] = source["MediaStreams"]
+	item["Path"] = source["Path"]
 	item["MediaSources"] = []any{source}
 	return item
 }
@@ -154,7 +178,7 @@ func (i *instance) intros(w http.ResponseWriter, r *http.Request) {
 		if clip.Key == 0 {
 			continue
 		}
-		items = append(items, i.extraItem(detail, clip))
+		items = append(items, i.extraItem(r, detail, clip))
 	}
 	jsonReply(w, i.queryResult(items, len(items), 0))
 }
@@ -196,9 +220,9 @@ func (i *instance) authorizedItem(w http.ResponseWriter, r *http.Request) (front
 	return detail, true
 }
 
-func (i *instance) extraPlayback(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer, key frontend.RatingKey, playback bool) bool {
+func (i *instance) extraPlayback(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer, key frontend.RatingKey, credential string, playback bool) bool {
 	if key.IsPreroll() && i.host.Prerolls != nil {
-		i.prerollPlayback(w, r, key, playback)
+		i.prerollPlayback(w, r, key)
 		return true
 	}
 	if key.Kind() != frontend.KindExtra || i.host.ExtraStreams == nil {
@@ -213,8 +237,7 @@ func (i *instance) extraPlayback(w http.ResponseWriter, r *http.Request, viewer 
 		http.NotFound(w, r)
 		return true
 	}
-	id := ids.RatingKeyGUID(key)
-	item := i.extraItem(frontend.ItemDetail{Title: frontend.Title{Key: clip.ParentKey}}, clip)
+	item := i.extraItem(r, frontend.ItemDetail{Title: frontend.Title{Key: clip.ParentKey}}, clip)
 	sources, _ := item["MediaSources"].([]any)
 	if len(sources) != 1 {
 		http.Error(w, "Playback unavailable", http.StatusServiceUnavailable)
@@ -222,19 +245,15 @@ func (i *instance) extraPlayback(w http.ResponseWriter, r *http.Request, viewer 
 	}
 	source := sources[0].(map[string]any)
 	if playback {
-		container, rawURL, _, err := i.host.ExtraStreams.Open(r.Context(), key)
-		if err != nil || !publicExtraURL(rawURL) {
-			http.Error(w, "Playback unavailable", http.StatusServiceUnavailable)
-			return true
-		}
-		if container != "" {
-			source["Container"] = container
-		}
-		path := "/Videos/" + id + "/stream.mp4?Static=true"
-		if prefix, ok := r.Context().Value(prefixKey{}).(string); ok && prefix != "" {
-			path = prefix + path
-		}
+		sourceID := i.extraGrants.issue(key, credential, device(r))
+		path := staticSourcePath(r, key, sourceID, false)
+		source["Id"] = sourceID
 		source["Path"] = path
+		source["DirectStreamUrl"] = path
+		if i.protocol == "emby" {
+			source["AddApiKeyToDirectStreamUrl"] = false
+		}
+		source["Protocol"] = "Http"
 	}
 	jsonReply(w, map[string]any{"MediaSources": []any{source}, "PlaySessionId": ""})
 	return true
@@ -259,6 +278,16 @@ func (i *instance) serveExtra(w http.ResponseWriter, r *http.Request, viewer *fr
 		return
 	}
 
+	if streams, ok := i.host.ExtraStreams.(frontend.ProgressiveExtraStreams); ok {
+		err := rangefile.ServeExtra(w, r, streams, key, "extra:"+key.String()+":")
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, frontend.ErrNotAvailable) {
+			http.Error(w, "Playback unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	if cached, ok := i.host.ExtraStreams.(frontend.CachedExtraStreams); ok {
 		file, mime, err := cached.OpenCachedExtra(r.Context(), key)
 		if err == nil {
@@ -374,31 +403,30 @@ func (i *instance) away(r *http.Request) bool {
 	if !ok {
 		return true
 	}
-	return !clientnet.LAN(ip)
+	return !i.playbackLAN(ip)
+}
+
+func (i *instance) playbackLAN(ip netip.Addr) bool {
+	if i.host.HostConfig == nil {
+		return clientnet.LAN(ip)
+	}
+	return clientnet.PlaybackLAN(ip, i.host.HostConfig().Server.HomeNetworks)
 }
 
 // prerollPlayback answers PlaybackInfo for a pre-roll: a direct-play MP4.
-func (i *instance) prerollPlayback(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, playback bool) {
+func (i *instance) prerollPlayback(w http.ResponseWriter, r *http.Request, key frontend.RatingKey) {
 	clip, ok := i.host.Prerolls.Lookup(r.Context(), key)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	id := ids.RatingKeyGUID(key)
-	item := i.extraItem(frontend.ItemDetail{Title: frontend.Title{Key: clip.ParentKey}}, clip)
+	item := i.extraItem(r, frontend.ItemDetail{Title: frontend.Title{Key: clip.ParentKey}}, clip)
 	sources, _ := item["MediaSources"].([]any)
 	if len(sources) != 1 {
 		http.Error(w, "Playback unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	source := sources[0].(map[string]any)
-	if playback {
-		path := "/Videos/" + id + "/stream.mp4?Static=true"
-		if prefix, ok := r.Context().Value(prefixKey{}).(string); ok && prefix != "" {
-			path = prefix + path
-		}
-		source["Path"] = path
-	}
 	jsonReply(w, map[string]any{"MediaSources": []any{source}, "PlaySessionId": ""})
 }
 
@@ -443,6 +471,6 @@ func (i *instance) writeExtraDetail(w http.ResponseWriter, r *http.Request, view
 			return true
 		}
 	}
-	jsonReply(w, i.extraItem(frontend.ItemDetail{Title: frontend.Title{Key: clip.ParentKey}}, clip))
+	jsonReply(w, i.extraItem(r, frontend.ItemDetail{Title: frontend.Title{Key: clip.ParentKey}}, clip))
 	return true
 }

@@ -18,6 +18,7 @@ type HomeSituation struct {
 // NeutralHomeRow carries a stable producer identity and semantic row type.
 // Kind is the owner-layout identity (for example a collection rule), not a wire context.
 type NeutralHomeRow struct {
+	CollectionEdited     bool
 	ID, Title, Kind      string
 	Purpose              RowPurpose
 	Type                 MediaType
@@ -44,6 +45,8 @@ type NeutralHomeLayoutSource interface {
 
 // NeutralImpression is a server-issued snapshot of a delivered row.
 type NeutralImpression struct {
+	Surface            Protocol
+	ObservedAt         time.Time // When the client reported the impression.
 	Situation          HomeSituation
 	RowID, Kind, Title string
 	Purpose            RowPurpose
@@ -56,7 +59,11 @@ type NeutralImpression struct {
 }
 
 // NeutralEntryRef identifies one delivered entry in a stable namespace.
-type NeutralEntryRef struct{ Kind, ID string }
+type NeutralEntryRef struct {
+	Kind, ID  string
+	Badge     string `json:"badge,omitempty"`
+	Watchlist bool   `json:"watchlist,omitempty"`
+}
 
 // NeutralImpressionSink records a validated server-issued row snapshot.
 type NeutralImpressionSink interface {

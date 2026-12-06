@@ -83,6 +83,8 @@ type Options struct {
 	Interval time.Duration
 	// History is how many readings to keep (default 150: five minutes).
 	History int
+	// DisableGPU skips hardware telemetry on nodes without video encoding.
+	DisableGPU bool
 	// GPUInterval spaces GPU readings (default 5s).
 	GPUInterval time.Duration
 	// GPUIdle stops GPU readings this long after the last Snapshot
@@ -198,7 +200,7 @@ func (s *Sampler) derive(a, b Counters, dt float64, now time.Time) Sample {
 // recently and the last reading is stale. Readings may spawn a helper
 // (nvidia-smi, ioreg), so they never block sampling.
 func (s *Sampler) maybeGPULocked(ctx context.Context, now time.Time) {
-	if s.gpuBusy || now.Sub(s.viewedAt) > s.opts.GPUIdle || now.Sub(s.gpuAt) < s.opts.GPUInterval {
+	if s.opts.DisableGPU || s.gpuBusy || now.Sub(s.viewedAt) > s.opts.GPUIdle || now.Sub(s.gpuAt) < s.opts.GPUInterval {
 		return
 	}
 	s.gpuBusy = true
@@ -214,6 +216,20 @@ func (s *Sampler) maybeGPULocked(ctx context.Context, now time.Time) {
 			s.gpus = gpus
 		}
 	}()
+}
+
+// CPUPercent returns the latest recent host CPU reading without collecting GPU
+// counters or copying history. Zero also represents an unavailable reading.
+func (s *Sampler) CPUPercent() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n := len(s.history); n > 0 {
+		last := s.history[n-1]
+		if s.opts.Now().Sub(last.At) <= 3*s.opts.Interval {
+			return last.CPU
+		}
+	}
+	return 0
 }
 
 // Snapshot returns the current state and history, and keeps GPU readings

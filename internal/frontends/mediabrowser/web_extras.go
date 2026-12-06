@@ -2,40 +2,33 @@ package mediabrowser
 
 import (
 	"bytes"
-	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
-	"math"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
-// webExtrasJS sends the served Emby Web's server-admin routes to the Ether
-// console and adds Ether's screensaver (see the file's header).
+// webExtrasJS sends the served Jellyfin Web's server-admin routes to the
+// Ether console (see the file's header).
 //
 //go:embed web_extras.js
 var webExtrasJS []byte
 
-// webExtrasScriptTag names the script with a hash of its content: a proxy
-// in front of Ether (Nginx Proxy Manager's asset caching) or the app's
-// service worker can keep a script for hours, and a new Ether build must
-// not run an old one.
-var webExtrasScriptTag = func() string {
-	sum := sha256.Sum256(webExtrasJS)
-	return `<script src="ether-extras.js?v=` + hex.EncodeToString(sum[:6]) + `" defer></script>`
-}()
+const webExtrasScriptTag = `<script src="ether-extras.js" defer></script>`
 
-// withWebExtras loads Ether's extras script in the served Emby Web or
-// Jellyfin Web page.
+// withWebExtras loads Ether's extras script in the served Jellyfin Web
+// page. A page that does not look like the Jellyfin Web index Ether
+// expects (its main bundle and exactly one </head>) is left as it is.
 func withWebExtras(page []byte) []byte {
-	if bytes.Contains(page, []byte("ether-extras.js")) {
+	if bytes.Contains(page, []byte("ether-extras.js")) || !bytes.Contains(page, []byte("main.jellyfin.bundle.js")) {
 		return page
 	}
-	i := bytes.Index(bytes.ToLower(page), []byte("</head>"))
-	if i < 0 {
+	lower := bytes.ToLower(page)
+	if bytes.Count(lower, []byte("</head>")) != 1 {
 		return page
 	}
+	i := bytes.Index(lower, []byte("</head>"))
 	out := make([]byte, 0, len(page)+len(webExtrasScriptTag))
 	out = append(out, page[:i]...)
 	out = append(out, webExtrasScriptTag...)
@@ -45,26 +38,18 @@ func withWebExtras(page []byte) []byte {
 func serveWebExtrasJS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(webExtrasJS)
-	}
+	http.ServeContent(w, r, "ether-extras.js", time.Time{}, bytes.NewReader(webExtrasJS))
 }
 
-// webExtras answers GET /Ether/WebExtras for the extras script: the Ether
-// console address (owner only; the admin pages it opens are the owner's) and
-// the screensaver idle time the owner set (0: off).
+// webExtras answers GET /Ether/WebExtras for the extras script. Only the
+// owner gets the console address: the admin pages it opens are theirs.
 func (i *instance) webExtras(w http.ResponseWriter, r *http.Request) {
 	v, _, err := i.viewer(r)
 	if err != nil || v == nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	out := map[string]any{"screensaverMinutes": 0, "app": i.protocol}
-	if i.host.Config != nil {
-		if n, ok := i.host.Config()["screensaverMinutes"].(float64); ok && n > 0 && n <= maxScreensaverMinutes && n == math.Trunc(n) {
-			out["screensaverMinutes"] = n
-		}
-	}
+	out := map[string]any{}
 	if v.IsOwner && !v.Delegated && i.host.ViewerPortalURL != nil {
 		if portal, err := i.host.ViewerPortalURL(r.Context(), r); err == nil {
 			if console := consoleBase(portal); console != "" {
@@ -72,10 +57,9 @@ func (i *instance) webExtras(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	jsonReply(w, out)
 }
-
-const maxScreensaverMinutes = 240
 
 // consoleBase turns the viewer page address (…/ether/me) into the owner
 // console's (…/ether).

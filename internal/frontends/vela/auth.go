@@ -16,7 +16,7 @@ import (
 func viewerWire(v *frontend.Viewer) object {
 	id, _ := ids.GUID(ids.User, v.ID)
 	// The viewer value includes current policy; revisions change when those facts do.
-	return object{"id": id, "name": v.Username, "policyRevision": hashJSON(v)}
+	return object{"id": id, "name": frontend.ViewerDisplayName(v), "policyRevision": hashJSON(v)}
 }
 
 func (i *instance) viewerAvatar(r *http.Request, v *frontend.Viewer, token string, d frontend.Device) object {
@@ -80,6 +80,24 @@ func (i *instance) tokens(w http.ResponseWriter, r *http.Request, access, refres
 	}
 	i.tokenResult(w, r, access, refresh, d, v, expires)
 }
+
+// Revocation authenticates the device's access grant directly. It can also
+// close a session whose refresh family is missing or can no longer rotate.
+func (i *instance) revoke(w http.ResponseWriter, r *http.Request) {
+	_, token, err := i.viewer(r)
+	if err != nil {
+		fail(w, err, r)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), authMutationBound)
+	defer cancel()
+	if err := i.host.Identity.Revoke(ctx, token); err != nil {
+		fail(w, err, r)
+		return
+	}
+	send(w, 200, object{"accepted": true})
+}
+
 func (i *instance) auth(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		Username, Password, RefreshToken, Code, Browser, ExistingToken, UserCode, DeviceCode, Secret, TargetOrigin string
@@ -149,8 +167,19 @@ func (i *instance) auth(w http.ResponseWriter, r *http.Request) {
 		}
 		i.tokens(w, r, a, "", d)
 	case "plex/profile":
-		i.plexProfileComplete(w, r, b.SelectionToken, b.ProfileID, b.PIN, d)
-	case "plex/profiles/challenge":
+		i.plexProfileComplete(w, r, b.SelectionToken, b.ProfileID, b.PIN, d, "")
+	case plexProfileEnrollRoute:
+		_, access, err := i.viewer(r)
+		if err != nil {
+			fail(w, err, r)
+			return
+		}
+		if d.ID != requestDevice(r).ID {
+			problem(w, http.StatusBadRequest, "request", "invalid_device")
+			return
+		}
+		i.plexProfileComplete(w, r, b.SelectionToken, b.ProfileID, b.PIN, d, access)
+	case plexProfileChallengeRoute:
 		i.plexProfileChallenge(w, r, d)
 	case "refresh":
 		a, f, e := i.host.Identity.Refresh(ctx, b.RefreshToken, d)
@@ -159,17 +188,6 @@ func (i *instance) auth(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		i.tokens(w, r, a, f, d)
-	case "revoke":
-		_, token, e := i.viewer(r)
-		if e != nil {
-			fail(w, e, r)
-			return
-		}
-		if e = i.host.Identity.Revoke(ctx, token); e != nil {
-			fail(w, e, r)
-			return
-		}
-		send(w, 200, object{"accepted": true})
 	case "web-code/redeem":
 		service, ok := i.host.Identity.(interface {
 			RedeemDeviceWebCode(context.Context, string, frontend.Device) (string, error)

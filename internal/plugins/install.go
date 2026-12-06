@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
+	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
@@ -44,8 +46,9 @@ type Source struct {
 
 // Preview is what the install sheet shows before the owner confirms.
 type Preview struct {
-	Manifest      Manifest       `json:"manifest"`
-	RuntimeLimits *RuntimeLimits `json:"runtimeLimits,omitempty"`
+	DurableQuota  *blobcache.DurableQuota `json:"durableQuota,omitempty"`
+	Manifest      Manifest                `json:"manifest"`
+	RuntimeLimits *RuntimeLimits          `json:"runtimeLimits,omitempty"`
 	// ListItems is how many titles one sync of each of its lists reads.
 	ListItems *ListItemsGrant `json:"listItems,omitempty"`
 	// Summary is the manifest summary with any "$t:" reference resolved
@@ -133,6 +136,9 @@ func verifyArtifactDigest(data []byte, wantHex string) error {
 func (m *Manager) resolveCatalogueSource(ctx context.Context, src Source) (Source, error) {
 	if src.Kind != "catalogue" {
 		return src, nil
+	}
+	if err := m.deps.OperatorPolicy.Require(operatorpolicy.Marketplace); err != nil {
+		return src, err
 	}
 	if cat := m.getCatalogue(); cat != nil {
 		key := src.ID
@@ -235,7 +241,10 @@ func (m *Manager) fetchSiblings(ctx context.Context, manURL string, manRaw []byt
 	if err != nil || man.Ether == nil {
 		return files
 	}
-	base := strings.TrimSuffix(manURL, "manifest.json")
+	base, err := url.Parse(manURL)
+	if err != nil || !strings.HasSuffix(base.Path, "/manifest.json") {
+		return files
+	}
 	var paths []string
 	if icon := man.Ether.Icon; icon != "" && !strings.HasPrefix(icon, "http://") && !strings.HasPrefix(icon, "https://") {
 		paths = append(paths, icon)
@@ -243,6 +252,11 @@ func (m *Manager) fetchSiblings(ctx context.Context, manURL string, manRaw []byt
 	for _, a := range man.Ether.Contributes.FrontendAdapters {
 		if ValidAdapterIconPath(a.Icon) {
 			paths = append(paths, a.Icon)
+		}
+	}
+	for _, kind := range man.Ether.Contributes.MediaKinds {
+		if ValidAdapterIconPath(kind.Library.Icon) {
+			paths = append(paths, kind.Library.Icon)
 		}
 	}
 	if man.Ether.Runtime.Entry != "" {
@@ -261,10 +275,13 @@ func (m *Manager) fetchSiblings(ctx context.Context, manURL string, manRaw []byt
 		paths = append(paths, ref)
 	}
 	for _, p := range paths {
-		if unsafePath(p) {
+		if _, exists := files[p]; exists || unsafePath(p) {
 			continue
 		}
-		if b, err := m.fetch(ctx, base+p, lan, 32<<20); err == nil {
+		sibling := *base
+		sibling.Path = strings.TrimSuffix(base.Path, "manifest.json") + p
+		sibling.RawPath = strings.TrimSuffix(base.EscapedPath(), "manifest.json") + (&url.URL{Path: p}).EscapedPath()
+		if b, err := m.fetch(ctx, sibling.String(), lan, 32<<20); err == nil {
 			files[p] = b
 		}
 	}
@@ -325,7 +342,10 @@ func readPkg(pkg []byte) (json.RawMessage, map[string][]byte, error) {
 	var total int64
 	for _, f := range zr.File {
 		name := strings.TrimPrefix(f.Name, "./")
-		if f.FileInfo().IsDir() || unsafePath(name) || strings.HasPrefix(name, "__MACOSX") {
+		if unsafePath(name) {
+			return nil, nil, fmt.Errorf("plugins: unsafe package path %q", name)
+		}
+		if f.FileInfo().IsDir() || strings.HasPrefix(name, "__MACOSX/") {
 			continue
 		}
 		if _, exists := files[name]; exists {
@@ -399,6 +419,12 @@ func (p *Preview) resolve() error {
 		p.resolvedSettings = b
 	}
 	if err := LintSettingsSchema(p.resolvedSettings); err != nil {
+		return err
+	}
+	if err := validateGlobalSearchSetting(man, p.resolvedSettings); err != nil {
+		return &ValidationError{[]FieldError{{"ether.search.globalSetting", err.Error()}}}
+	}
+	if err := validateIntegrationFiles(man, p.resolvedSettings, p.files); err != nil {
 		return err
 	}
 	p.resolvedStrings = map[string]map[string]string{}
@@ -577,6 +603,9 @@ func (m *Manager) PreviewInstall(ctx context.Context, src Source) (*Preview, err
 	if err := man.Validate(); err != nil {
 		return nil, err
 	}
+	if err := m.requireRuntimeAllowed(man); err != nil {
+		return nil, err
+	}
 	if src.reviewed != nil {
 		reviewed := src.reviewed
 		if man.Ether == nil || man.Ether.Kind != reviewed.Kind {
@@ -594,6 +623,7 @@ func (m *Manager) PreviewInstall(ctx context.Context, src Source) (*Preview, err
 	}
 	p := &Preview{Manifest: man, RuntimeLimits: m.grantedRuntimeLimits(man), source: src, files: files, manifestRaw: raw, Verified: src.Verified, StremioOnly: man.IsStremioOnly()}
 	p.ListItems = m.ListItemsGrant(man.ID, man)
+	p.DurableQuota = m.grantedDurableQuota(man)
 	p.PermissionLines, p.NeedsViewers, p.NeedsFolders = PermissionSheet(man)
 	p.LocalHosts = DeclaredLocalHosts(man)
 	if err := p.resolve(); err != nil {
@@ -622,7 +652,7 @@ func (m *Manager) PreviewInstall(ctx context.Context, src Source) (*Preview, err
 	if cur, err := m.store.record(ctx, man.ID); err == nil {
 		p.AlreadyInstalled = true
 		p.InstalledVersion = cur.Version
-		p.AddedPermissions = PermissionDiff(cur.Manifest, man)
+		p.AddedPermissions = m.permissionDiff(cur.Manifest, man)
 	}
 	return p, nil
 }
@@ -710,12 +740,20 @@ func mediaKindsOf(m Manifest) []MediaKindMeta {
 
 // Install installs (or updates to) a previewed source.
 func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) (Record, error) {
+	if p.source.Kind == "catalogue" {
+		if err := m.deps.OperatorPolicy.Require(operatorpolicy.Marketplace); err != nil {
+			return Record{}, err
+		}
+	}
 	if key := previewSourceCacheKey(p.source); key != "" {
 		m.previewMu.Lock()
 		delete(m.sourceCache, key)
 		m.previewMu.Unlock()
 	}
 	man := p.Manifest
+	if err := m.requireRuntimeAllowed(man); err != nil {
+		return Record{}, err
+	}
 	if cat := m.getCatalogue(); cat != nil {
 		if p.source.Kind == "catalogue" {
 			current, err := cat.Resolve(ctx, man.ID, man.Version)
@@ -747,7 +785,7 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 				return Record{}, fmt.Errorf("plugins: version %s is older than the installed %s; use rollback", man.Version, cur.Version)
 			}
 		}
-		added := PermissionDiff(cur.Manifest, man)
+		added := m.permissionDiff(cur.Manifest, man)
 		if len(added) > 0 && !opts.AcceptAddedPermissions {
 			return Record{}, &PermissionIncreaseError{Added: added}
 		}
@@ -823,32 +861,34 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	if p.source.LAN {
 		g.LAN = true
 	}
-	if err := m.store.putGrants(ctx, man.ID, g); err != nil {
+	row, err := m.store.settings(ctx, man.ID)
+	if err != nil {
 		return Record{}, err
 	}
-	m.pruneBlockedOperatorHosts(man.ID, g.OperatorHosts)
-	row, _ := m.store.settings(ctx, man.ID)
-	if opts.Settings != nil {
-		row.Settings = opts.Settings
-	}
-	if !existing && len(g.Folders) > 0 {
-		if fields := folderFieldNames(p.resolvedSettings); len(fields) == 1 {
-			if row.Settings == nil {
-				row.Settings = map[string]any{}
-			}
-			if cur, _ := row.Settings[fields[0]].(string); strings.TrimSpace(cur) == "" {
-				row.Settings[fields[0]] = g.Folders[0]
-			}
+	if existing {
+		if _, err := m.store.sealSettings(cur, row); err != nil {
+			return Record{}, err
 		}
 	}
 	row.Strings = p.resolvedStrings
 	row.Schema = p.resolvedSettings
+	if _, err := m.store.sealSettings(r, row); err != nil {
+		return Record{}, err
+	}
+	if opts.Settings != nil {
+		if err := m.store.applySettings(r, &row, opts.Settings); err != nil {
+			return Record{}, err
+		}
+	}
 	if err := m.store.putSettings(ctx, man.ID, row); err != nil {
 		return Record{}, err
 	}
-	if err := m.store.upsert(ctx, r); err != nil {
+	dropped, err := m.store.saveGrants(ctx, r, g, cur.Manifest, true)
+	if err != nil {
 		return Record{}, err
 	}
+	m.pruneBlockedOperatorHosts(man.ID, g.OperatorHosts)
+	m.noteOutboxDrops(ctx, r, dropped)
 	if existing {
 		// Only the current and previous bundles are ever read again
 		// (runtime, rollback); older ones are dead blobs.
@@ -924,11 +964,21 @@ func (m *Manager) CheckUpdate(ctx context.Context, id string) (*Preview, bool, e
 	if err != nil {
 		return nil, false, err
 	}
+	return m.checkUpdate(ctx, r)
+}
+
+func (m *Manager) checkUpdate(ctx context.Context, r Record) (*Preview, bool, error) {
+	id := r.ID
 	if r.SourceKind == "studio" {
 		// A Studio build's link (an edited add-on's) is not an update source.
 		return nil, false, fmt.Errorf("plugins: %s: %w", id, ErrNoUpdateSource)
 	}
 	sourceKind := r.SourceKind
+	if sourceKind == "catalogue" || r.SourceURL == "" {
+		if err := m.deps.OperatorPolicy.Require(operatorpolicy.Marketplace); err != nil {
+			return nil, false, err
+		}
+	}
 	if r.SourceURL == "" && sourceKind != "catalogue" {
 		// Installed from a package file: the signed marketplace is the update
 		// source when it lists this plugin. The catalogue review still gates
@@ -966,7 +1016,7 @@ func (m *Manager) CheckUpdate(ctx context.Context, id string) (*Preview, bool, e
 	if CompareSemVer(p.Manifest.Version, r.Version) <= 0 {
 		return p, false, nil
 	}
-	added := PermissionDiff(r.Manifest, p.Manifest)
+	added := m.permissionDiff(r.Manifest, p.Manifest)
 	if r.AutoUpdate && r.Verified && len(added) == 0 {
 		if _, err := m.Install(ctx, p, InstallOptions{AutoUpdate: r.AutoUpdate, Shadow: r.Shadow}); err == nil {
 			return p, true, nil
@@ -1057,9 +1107,6 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 	}
 	r.PrevVersion = ""
 	r.UpdateVersion, r.updateManifest, r.updateFiles = "", "", ""
-	if err := m.store.upsert(ctx, r); err != nil {
-		return Record{}, err
-	}
 	// Strings and schema come from the rolled-back package files.
 	p := &Preview{Manifest: man, RuntimeLimits: m.grantedRuntimeLimits(man), files: map[string][]byte{}, source: Source{Kind: r.SourceKind}}
 	// Reload known files for the target version so resolution works.
@@ -1069,9 +1116,20 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 		}
 	}
 	if err := p.resolve(); err == nil {
-		row, _ := m.store.settings(ctx, id)
+		row, err := m.store.settings(ctx, id)
+		if err != nil {
+			return Record{}, err
+		}
 		row.Strings, row.Schema = p.resolvedStrings, p.resolvedSettings
-		_ = m.store.putSettings(ctx, id, row)
+		if _, err := m.store.sealSettings(r, row); err != nil {
+			return Record{}, err
+		}
+		if err := m.store.putSettings(ctx, id, row); err != nil {
+			return Record{}, err
+		}
+	}
+	if err := m.store.upsert(ctx, r); err != nil {
+		return Record{}, err
 	}
 	m.closeRuntime(id)
 	// Rollback is one step: the version rolled back from is no longer
@@ -1117,10 +1175,11 @@ const savedSecret = "Saved"
 
 // SettingsSchema returns the resolved settings schema for a plugin.
 func (m *Manager) SettingsSchema(ctx context.Context, id string) (json.RawMessage, error) {
-	if _, err := m.store.record(ctx, id); err != nil {
+	rec, err := m.store.record(ctx, id)
+	if err != nil {
 		return nil, err
 	}
-	row, err := m.store.settings(ctx, id)
+	row, err := m.ownerSettings(ctx, rec)
 	if err != nil {
 		return nil, err
 	}
@@ -1128,64 +1187,6 @@ func (m *Manager) SettingsSchema(ctx context.Context, id string) (json.RawMessag
 		return json.RawMessage("{}"), nil
 	}
 	return row.Schema, nil
-}
-
-// folderFieldNames walks a settings schema for folder-kind field names.
-func folderFieldNames(schema json.RawMessage) []string {
-	var out []string
-	seen := map[string]bool{}
-	var walk func(any)
-	walk = func(n any) {
-		switch t := n.(type) {
-		case map[string]any:
-			if t["kind"] == "folder" {
-				if name, ok := firstString(t, "key", "name", "id", "field"); ok && !seen[name] {
-					seen[name] = true
-					out = append(out, name)
-				}
-			}
-			for _, v := range t {
-				walk(v)
-			}
-		case []any:
-			for _, v := range t {
-				walk(v)
-			}
-		}
-	}
-	var doc any
-	if json.Unmarshal(schema, &doc) == nil {
-		walk(doc)
-	}
-	return out
-}
-
-// secretFieldNames walks a settings schema for secret-kind field names.
-func secretFieldNames(schema json.RawMessage) map[string]bool {
-	out := map[string]bool{}
-	var walk func(any)
-	walk = func(n any) {
-		switch t := n.(type) {
-		case map[string]any:
-			if t["kind"] == "secret" {
-				if name, ok := firstString(t, "key", "name", "id", "field"); ok {
-					out[name] = true
-				}
-			}
-			for _, v := range t {
-				walk(v)
-			}
-		case []any:
-			for _, v := range t {
-				walk(v)
-			}
-		}
-	}
-	var doc any
-	if json.Unmarshal(schema, &doc) == nil {
-		walk(doc)
-	}
-	return out
 }
 
 func firstString(m map[string]any, keys ...string) (string, bool) {
@@ -1203,7 +1204,7 @@ func (m *Manager) GetSettings(ctx context.Context, id string) (map[string]any, j
 	if err != nil {
 		return nil, nil, err
 	}
-	row, err := m.store.settings(ctx, id)
+	row, err := m.ownerSettings(ctx, rec)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1219,6 +1220,9 @@ func (m *Manager) GetSettings(ctx context.Context, id string) (map[string]any, j
 // mergedSettings returns the full settings document (secrets opened) for
 // delivery to the plugin through /ether/configure. Never logged.
 func (m *Manager) mergedSettings(ctx context.Context, id string) (map[string]any, error) {
+	if m.settingsQuarantined(id) {
+		return nil, ErrDisabled
+	}
 	rec, err := m.store.record(ctx, id)
 	if err != nil {
 		return nil, err
@@ -1227,7 +1231,7 @@ func (m *Manager) mergedSettings(ctx context.Context, id string) (map[string]any
 	if err != nil {
 		return nil, err
 	}
-	out := NonSecretSettings(row.Settings, row.Schema, settingsSecrets(rec))
+	out := runtimeContentSettings(rec, row)
 	for name, stored := range row.Secrets {
 		plain, err := m.store.openSecret(id, name, stored)
 		if err != nil {
@@ -1235,13 +1239,48 @@ func (m *Manager) mergedSettings(ctx context.Context, id string) (map[string]any
 		}
 		out[name] = plain
 	}
+	for field := range secretFieldNames(row.Schema, settingsSecrets(rec)) {
+		if _, env := contentEnvironment(rec.Manifest, field); env != "" {
+			out[field] = env
+		}
+	}
 	return out, nil
+}
+
+// applySettings replaces the public document and updates explicitly supplied credentials.
+func (s *storage) applySettings(rec Record, row *settingsRow, incoming map[string]any) error {
+	secretNames := secretFieldNames(row.Schema, settingsSecrets(rec))
+	row.Settings = make(map[string]any, len(incoming))
+	for name, value := range incoming {
+		if !secretNames[name] {
+			row.Settings[name] = value
+			continue
+		}
+		plain, _ := value.(string)
+		switch plain {
+		case savedSecret:
+			continue
+		case "":
+			delete(row.Secrets, name)
+		default:
+			sealed, err := s.sealSecret(rec.ID, name, plain)
+			if err != nil {
+				return err
+			}
+			row.Secrets[name] = sealed
+		}
+	}
+	return nil
 }
 
 // Configure validates incoming settings against the schema, stores them
 // (secrets sealed per plugin; a "Saved" value keeps the stored secret),
 // then calls the plugin's /ether/configure and surfaces its field errors.
 func (m *Manager) Configure(ctx context.Context, id string, incoming map[string]any) (map[string]string, error) {
+	return m.configure(ctx, id, incoming, false)
+}
+
+func (m *Manager) configure(ctx context.Context, id string, incoming map[string]any, integrationPatch bool) (map[string]string, error) {
 	lock := m.notificationLock(id)
 	lock.Lock()
 	defer lock.Unlock()
@@ -1249,54 +1288,53 @@ func (m *Manager) Configure(ctx context.Context, id string, incoming map[string]
 	if err != nil {
 		return nil, err
 	}
-	row, err := m.store.settings(ctx, id)
+	row, err := m.ownerSettings(ctx, r)
 	if err != nil {
 		return nil, err
 	}
+	owned := integrationFields(r.Manifest)
+	if integrationPatch {
+		for key, value := range row.Settings {
+			if _, supplied := incoming[key]; !supplied {
+				incoming[key] = value
+			}
+		}
+	} else {
+		for key := range owned {
+			delete(incoming, key)
+			if value, exists := row.Settings[key]; exists {
+				incoming[key] = value
+			}
+		}
+	}
 	withDefaults := NonSecretSettings(nil, row.Schema, settingsSecrets(r))
+	secrets := secretFieldNames(row.Schema, settingsSecrets(r))
 	for key, value := range incoming {
+		if integrationPatch && value == nil && !secrets[key] {
+			continue
+		}
 		withDefaults[key] = value
 	}
 	incoming = withDefaults
 	if err := validateSettingsValues(row.Schema, incoming); err != nil {
 		return nil, err
 	}
-	secretNames := secretFieldNames(row.Schema)
-	if r.Manifest.Ether != nil {
-		for _, s := range r.Manifest.Ether.Permissions.Secrets {
-			secretNames[s] = true
-		}
+	if _, err := m.store.sealSettings(r, row); err != nil {
+		return nil, err
 	}
-	settings := map[string]any{}
-	secrets := map[string]string{}
-	for k, v := range row.Secrets {
-		secrets[k] = v
+	if err := m.store.applySettings(r, &row, incoming); err != nil {
+		return nil, err
 	}
-	for k, v := range incoming {
-		if secretNames[k] {
-			s, _ := v.(string)
-			if s == savedSecret {
-				continue
-			}
-			sealed, err := m.store.sealSecret(id, k, s)
-			if err != nil {
-				return nil, err
-			}
-			if s == "" {
-				delete(secrets, k)
-			} else {
-				secrets[k] = sealed
-			}
-			continue
-		}
-		settings[k] = v
-	}
-	row.Settings, row.Secrets = settings, secrets
 	if err := m.store.putSettings(ctx, id, row); err != nil {
 		return nil, err
 	}
-	for k := range secrets {
+	for k := range row.Secrets {
 		_ = m.store.deleteDerivedSecret(ctx, id, k)
+	}
+	if m.settingsQuarantined(id) {
+		m.settingsQuarantine.Delete(id)
+		m.syncDescriptors(ctx, r)
+		m.broadcast(ctx)
 	}
 	// Deliver to the plugin. No runtime yet (WS8) is not an error: the
 	// settings are stored and will be delivered on first start.
@@ -1349,8 +1387,18 @@ func validateSettingsValues(schema json.RawMessage, values map[string]any) error
 						f = append(f, FieldError{"/" + name, "is required"})
 					}
 				}
+				if v, ok := values[name]; ok && v != nil {
+					if msg := settingValueProblem(kind, v); msg != "" {
+						f = append(f, FieldError{"/" + name, msg})
+					}
+				}
 			}
-			for _, v := range t {
+			for k, v := range t {
+				// A rows field's columns describe each row, not top-level
+				// settings.
+				if k == "columns" {
+					continue
+				}
 				walk(v)
 			}
 		case []any:
@@ -1367,6 +1415,58 @@ func validateSettingsValues(schema json.RawMessage, values map[string]any) error
 		return &ValidationError{f}
 	}
 	return nil
+}
+
+// maxTextareaBytes bounds one textarea value; maxRows bounds a rows field.
+const (
+	maxTextareaBytes = 64 << 10
+	maxRows          = 200
+)
+
+// settingValueProblem checks the shape of the value kinds whose structure
+// the console does not already enforce.
+func settingValueProblem(kind string, v any) string {
+	switch kind {
+	case "textarea":
+		s, ok := v.(string)
+		if !ok {
+			return "must be text"
+		}
+		if len(s) > maxTextareaBytes {
+			return "is longer than 64 KB"
+		}
+	case "color":
+		s, ok := v.(string)
+		if !ok || (s != "" && !validHexColor(s)) {
+			return "must be a colour like #e3424f"
+		}
+	case "rows":
+		rows, ok := v.([]any)
+		if !ok {
+			return "must be a list of rows"
+		}
+		if len(rows) > maxRows {
+			return "has too many rows"
+		}
+		for _, r := range rows {
+			if _, ok := r.(map[string]any); !ok {
+				return "must be a list of rows"
+			}
+		}
+	}
+	return ""
+}
+
+func validHexColor(s string) bool {
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for _, c := range s[1:] {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 // TestResult is the plugin's /ether/test answer.
@@ -1445,6 +1545,12 @@ func (m *Manager) Options(ctx context.Context, id, field string, query ...map[st
 // A failing call feeds the failure policy through Call already; a plugin
 // reporting attention or error is recorded without counting as a crash.
 func (m *Manager) CheckHealth(ctx context.Context, id string) (Health, error) {
+	if rec, err := m.store.record(ctx, id); err == nil && m.requireRuntimeAllowed(rec.Manifest) != nil {
+		return m.HealthOf(ctx, id)
+	}
+	if m.settingsQuarantined(id) {
+		return m.HealthOf(ctx, id)
+	}
 	if m.stremioOnly(ctx, id) {
 		if err := m.stremioProbe(ctx, id); err == nil {
 			m.recordOK(ctx, id)
@@ -1459,7 +1565,7 @@ func (m *Manager) CheckHealth(ctx context.Context, id string) (Health, error) {
 		return m.liveHealth(rec, h), nil
 	}
 	resp, err := m.Call(ctx, id, Request{Method: "GET", Path: "/ether/health"})
-	if err != nil {
+	if err != nil || resp.Failure.IsRetryable() {
 		h, herr := m.store.health(ctx, id)
 		if herr != nil {
 			return Health{}, herr
@@ -1513,6 +1619,7 @@ func catalogueReviewDiff(reviewed CatalogueArtifact, man Manifest) []string {
 	approved := Manifest{Ether: &EtherBlock{Permissions: reviewed.Permissions, Capabilities: reviewed.Capabilities}}
 	if man.Ether != nil {
 		approved.Ether.Contributes = man.Ether.Contributes
+		approved.Ether.Runtime = man.Ether.Runtime
 	}
 	return PermissionDiff(approved, man)
 }

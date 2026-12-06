@@ -20,18 +20,25 @@ func (s *Server) plexMetaOn() bool {
 		return false
 	}
 	cfg := s.cfg()
-	return cfg.Plex.Claimed && cfg.Plex.UsePlexMetadata
+	return cfg.Plex.Claimed && cfg.Plex.PlexMetadataOn()
 }
 
 // withPlexMeta preloads cached Plex overlays for keys. schedule=false
 // (stored-only list pages) only reads what is cached: a section walk
 // must not mint refresh work — and its writes — for every page it passes.
-func (s *Server) withPlexMeta(ctx context.Context, keys []frontend.RatingKey, guids map[frontend.RatingKey]string, schedule ...bool) context.Context {
+func (s *Server) withPlexMeta(ctx context.Context, keys []frontend.RatingKey, guids map[frontend.RatingKey]string, schedule, searchIdentity bool) context.Context {
 	if !s.plexMetaOn() {
 		return ctx
 	}
 	metaSrc := s.libraryMetadata()
-	cached := metaSrc.CachedMany(ctx, keys)
+	batch, _ := ctx.Value(hubTitlePageKey{}).(hubTitlePage)
+	cached := batch.plexMeta
+	if !batch.hasPlexMeta || searchIdentity {
+		cached = metaSrc.CachedMany(ctx, keys)
+	}
+	if !schedule {
+		return context.WithValue(ctx, plexMetaCtxKey{}, plexMetaBatch{rows: cached, guids: guids})
+	}
 	now := s.now()
 	refresh := make([]frontend.RatingKey, 0, len(keys))
 	seen := map[frontend.RatingKey]bool{}
@@ -49,10 +56,22 @@ func (s *Server) withPlexMeta(ctx context.Context, keys []frontend.RatingKey, gu
 			refresh = append(refresh, k)
 		}
 	}
-	if len(schedule) == 0 || schedule[0] {
-		metaSrc.Schedule(refresh...)
-	}
+	metaSrc.Schedule(refresh...)
 	return context.WithValue(ctx, plexMetaCtxKey{}, plexMetaBatch{rows: cached, guids: guids})
+}
+
+// withCachedPlexMeta batches the overlays and their identity proofs for
+// queue and playlist rows, which render their own item IDs.
+func (s *Server) withCachedPlexMeta(ctx context.Context, titles []frontend.Title) context.Context {
+	if !s.plexMetaOn() || len(titles) == 0 {
+		return ctx
+	}
+	keys := titleKeys(titles)
+	var guids map[frontend.RatingKey]string
+	if source := s.libraryGUIDs(); source != nil {
+		guids = source.CachedMany(ctx, keys)
+	}
+	return s.withPlexMeta(ctx, keys, guids, false, false)
 }
 
 func (s *Server) plexMetaCached(ctx context.Context, k frontend.RatingKey) (frontend.CachedMetadataOverlay, bool) {

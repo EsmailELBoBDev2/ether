@@ -18,17 +18,18 @@ import (
 var errNotAFile = errors.New("not a regular file")
 
 // serveWeb answers Jellyfin Web asset requests from the verified install.
-// Emby keeps today's behaviour (a connection page, or 404 for asset paths).
+// Emby serves Ether's connection page and explains why other assets are absent.
 // While the first download runs it shows a short self-refreshing page, and
 // after a failure it shows the connection page with a single explanatory line.
 func serveWeb(w http.ResponseWriter, r *http.Request, emby bool, originFn originResolver, client *webclient.Installer) {
 	rel := r.PathValue("path")
 	if emby {
-		if rel != "" {
-			http.NotFound(w, r)
+		if rel != "" && !strings.EqualFold(rel, "index.html") {
+			w.Header().Set("Vary", "Accept-Language")
+			http.Error(w, embyWebMessages[webLanguage(r)], http.StatusNotFound)
 			return
 		}
-		webPage(w, r, originFn)
+		renderWebPage(w, r, originFn, "", true)
 		return
 	}
 	// Relative asset URLs in index.html need the trailing slash, so a bare
@@ -36,6 +37,10 @@ func serveWeb(w http.ResponseWriter, r *http.Request, emby bool, originFn origin
 	if rel == "" && !strings.HasSuffix(r.URL.Path, "/") {
 		target := clientnet.RedirectPath(requestRedirectPrefix(r, originFn), "", "/web/")
 		http.Redirect(w, r, target, http.StatusFound)
+		return
+	}
+	if rel == "ether-extras.js" {
+		serveWebExtrasJS(w, r)
 		return
 	}
 	if client == nil {
@@ -89,17 +94,6 @@ func serveWeb(w http.ResponseWriter, r *http.Request, emby bool, originFn origin
 		// Revalidate across Ether upgrades even though upstream filenames are hashed.
 		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeContent(w, r, rel, time.Time{}, bytes.NewReader(raw))
-		return
-	}
-	if rel == "index.html" {
-		raw, err := os.ReadFile(info)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		// Ether's extras script: the dashboard opens the Ether console.
-		w.Header().Set("Cache-Control", "no-cache")
-		http.ServeContent(w, r, rel, time.Time{}, bytes.NewReader(withWebExtras(raw)))
 		return
 	}
 	http.ServeFile(w, r, info)
@@ -189,7 +183,12 @@ func webPreparing(w http.ResponseWriter) {
 
 // webFailed keeps the connection page (native apps still work) and adds one
 // line explaining the web client could not be downloaded.
-func webFailed(w http.ResponseWriter, r *http.Request, originFn originResolver, _ error) {
+func webFailed(w http.ResponseWriter, r *http.Request, originFn originResolver, err error) {
+	if errors.Is(err, webclient.ErrManagedMissing) {
+		w.Header().Set("X-Web-Client-Error", "missing-from-environment")
+		renderWebPage(w, r, originFn, "The Jellyfin web client is missing from the read-only clients directory (ETHER_CLIENTS_DIR). Native Jellyfin apps still work.", false)
+		return
+	}
 	w.Header().Set("X-Web-Client-Error", "download-failed")
-	webPageWithNote(w, r, originFn, "The Jellyfin web client could not be downloaded. Native Jellyfin apps still work.")
+	renderWebPage(w, r, originFn, "The Jellyfin web client could not be downloaded. Native Jellyfin apps still work.", false)
 }

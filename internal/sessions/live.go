@@ -21,10 +21,27 @@ func tileGateKey(viewerID int64, clientID, groupID string, tile int) string {
 
 // Caller holds b.mu.
 func (b *Broker) bumpNonGroupEpochLocked(viewerID int64, clientID string) {
+	b.pruneExpiredMultiviewLocked(b.deps.Now())
+	if len(b.multiviewGroups) == 0 {
+		b.nonGroupEpoch = nil
+		return
+	}
+	key := ownerGateKey(viewerID, clientID)
+	active := false
+	for _, g := range b.multiviewGroups {
+		if g.viewerID == viewerID && g.clientID == clientID {
+			active = true
+			break
+		}
+	}
+	if !active {
+		delete(b.nonGroupEpoch, key)
+		return
+	}
 	if b.nonGroupEpoch == nil {
 		b.nonGroupEpoch = make(map[string]uint64)
 	}
-	b.nonGroupEpoch[ownerGateKey(viewerID, clientID)]++
+	b.nonGroupEpoch[key]++
 }
 
 func livePlanContainer(caps core.ClientCaps) string {
@@ -76,6 +93,13 @@ type DirectLiveBackend interface {
 	TuneDirect(context.Context, *core.Viewer, *frontend.DirectLiveTarget, core.ClientCaps, string) (string, *core.MediaInfo, error)
 }
 
+func liveAttemptTitle(req frontend.PlanRequest) *core.Title {
+	if req.DirectLive != nil {
+		return &core.Title{Title: req.DirectLive.Title}
+	}
+	return &core.Title{Title: "Live channel " + req.Channel}
+}
+
 func (b *Broker) planLive(ctx context.Context, req frontend.PlanRequest, viewer *core.Viewer) (frontend.PlayPlan, error) {
 	// Live TV is unaffected by the per-viewer "no video transcoding" switch,
 	// matching the server-wide switch.
@@ -125,6 +149,7 @@ func (b *Broker) planLive(ctx context.Context, req frontend.PlanRequest, viewer 
 		return frontend.PlayPlan{Estimated: true, Media: info, Decision: decision, Transcoding: true, HLS: true, HLSContainer: container}, nil
 	}
 	if !b.reservePlan(viewer.ID) {
+		b.recordPlanLimit(viewer, liveAttemptTitle(req), req.Caps, b.deps.Now())
 		return frontend.PlayPlan{}, core.ErrStreamLimit
 	}
 	defer b.releasePlanReservation(viewer.ID)
@@ -139,6 +164,7 @@ func (b *Broker) planLive(ctx context.Context, req frontend.PlanRequest, viewer 
 }
 
 func (b *Broker) openLive(ctx context.Context, req frontend.OpenRequest, p brokerPlan, viewer *core.Viewer, openEpoch uint64) (frontend.Session, error) {
+	started := b.deps.Now()
 	if b.deps.Live == nil {
 		return frontend.Session{}, core.ErrNotAvailable
 	}
@@ -181,6 +207,7 @@ func (b *Broker) openLive(ctx context.Context, req frontend.OpenRequest, p broke
 		}
 		liveID, tunedMedia, err = db.TuneDirect(ctx, viewer, p.request.DirectLive, p.request.Caps, p.request.Intent.ClientSessionID)
 		if err != nil {
+			b.recordAdmissionAttempt(viewer, liveAttemptTitle(p.request), p.request.Caps, started, err)
 			return frontend.Session{}, capacityError(err)
 		}
 		// Retain only non-secret identity fields for ongoing policy re-checks.
@@ -200,6 +227,7 @@ func (b *Broker) openLive(ctx context.Context, req frontend.OpenRequest, p broke
 			liveID, err = b.deps.Live.Tune(ctx, viewer, p.request.Channel, p.request.Caps, p.request.Intent.ClientSessionID)
 		}
 		if err != nil {
+			b.recordAdmissionAttempt(viewer, liveAttemptTitle(p.request), p.request.Caps, started, err)
 			return frontend.Session{}, capacityError(err)
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,18 @@ const currentFTSVersion int64 = 1
 var pluginItemsRestoreGen atomic.Uint64
 
 func init() {
+	store.Register("pluginitems", 26, `ALTER TABLE plugin_sync_state ADD COLUMN failure_json TEXT NOT NULL DEFAULT '';`)
+	store.Register("pluginitems", 27, `SELECT 1;`)
+	store.Register("pluginitems", 31, `
+CREATE TABLE IF NOT EXISTS plugin_catalogue_revision (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision BIGINT NOT NULL
+);
+INSERT INTO plugin_catalogue_revision (id, revision) VALUES (1, 0) ON CONFLICT(id) DO NOTHING;
+`)
+	// Checkpoint revisions are local cache identities. The restore hook
+	// publishes a fresh one for both current and older dumps.
+	store.RegisterLocalTable("plugin_catalogue_revision")
 	// search_tsv exists only on PostgreSQL (SQLite searches plugin_item_fts),
 	// so a cluster's dump restored on a standalone server skips it.
 	store.RegisterLocalColumn("plugin_items", "search_tsv")
@@ -39,6 +52,9 @@ func init() {
 	store.RegisterRestore("pluginitems_search", func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			pluginItemsRestoreGen.Add(1)
+			if err := advanceCatalogueRevision(ctx, tx); err != nil {
+				return err
+			}
 			if store.RestoreDialect(ctx) == store.Postgres {
 				_, err := tx.ExecContext(ctx, `
 UPDATE plugin_kinds
@@ -472,7 +488,7 @@ type HealthReporter interface {
 // SyncJobHandle receives progress and completion updates for one tracked sync run.
 type SyncJobHandle interface {
 	SetProgress(progress string)
-	Finish(state, code, outcome, errMsg string)
+	Finish(state, code, outcome, errMsg string, failure *plugins.RouteFailure)
 }
 
 // SyncJobTracker mirrors active and completed library syncs into the plugin's
@@ -544,8 +560,9 @@ type Service struct {
 
 	partsState atomic.Int32 // 0 = unknown, 1 = empty, 2 = non-empty
 
-	countCacheMu sync.RWMutex
-	countCache   map[string]cachedBrowseCount
+	countCacheMu  sync.RWMutex
+	countCache    map[string]cachedBrowseCount
+	visibleChecks map[string]struct{}
 
 	locksMu   sync.Mutex
 	kindLocks map[string]*sync.Mutex
@@ -556,6 +573,9 @@ type Service struct {
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
 
+	personRepairGate chan struct{}
+	personRepairs    map[core.LibraryID]*syncWorker
+
 	workersMu    sync.Mutex
 	workers      map[string]*syncWorker
 	manualSyncs  map[string]*syncWorker
@@ -564,10 +584,11 @@ type Service struct {
 	syncProgress map[string]syncProgress
 	lastOutcome  map[string]SyncOutcome
 
-	pinMu   sync.Mutex
-	pinSeen map[core.ItemRef]struct{}
-	pinCh   chan core.ItemRef
-	pinDone chan struct{}
+	pinMu      sync.Mutex
+	pinSeen    map[core.ItemRef]struct{}
+	pinPending map[core.ItemRef]struct{}
+	pinCh      chan core.ItemRef
+	pinDone    chan struct{}
 
 	stats *statsRefresher
 }
@@ -607,6 +628,7 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 		syncLocks:         map[string]*sync.Mutex{},
 		bgCtx:             bgCtx,
 		bgCancel:          bgCancel,
+		personRepairGate:  make(chan struct{}, 1),
 		workers:           map[string]*syncWorker{},
 		manualSyncs:       map[string]*syncWorker{},
 		draining:          map[string]chan struct{}{},
@@ -614,6 +636,7 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 		syncProgress:      map[string]syncProgress{},
 		lastOutcome:       map[string]SyncOutcome{},
 		pinSeen:           map[core.ItemRef]struct{}{},
+		pinPending:        map[core.ItemRef]struct{}{},
 		pinCh:             make(chan core.ItemRef, 256),
 		pinDone:           make(chan struct{}),
 	}
@@ -723,20 +746,17 @@ func (s *Service) PinItemAsync(ref core.ItemRef) {
 		s.pinMu.Unlock()
 		return
 	}
-	if len(s.pinSeen) >= maxPinCacheEntries {
-		s.pinSeen = map[core.ItemRef]struct{}{}
+	if _, ok := s.pinPending[ref]; ok {
+		s.pinMu.Unlock()
+		return
 	}
-	s.pinSeen[ref] = struct{}{}
-	s.pinMu.Unlock()
-
 	select {
 	case s.pinCh <- ref:
+		s.pinPending[ref] = struct{}{}
 	default:
-		// Queue full; drop cache entry so a later open retries.
-		s.pinMu.Lock()
-		delete(s.pinSeen, ref)
-		s.pinMu.Unlock()
+		// Queue full. A later open can retry.
 	}
+	s.pinMu.Unlock()
 }
 
 func (s *Service) rememberPinned(ref core.ItemRef) {
@@ -778,19 +798,29 @@ func (s *Service) runPinWorker() {
 		case <-s.bgCtx.Done():
 			return
 		case ref := <-s.pinCh:
-			if ref == "" || !s.leader() {
-				continue
-			}
+			// PG followers share the writable database with the leader.
+			// Avoid a persistent cache there: another node can recreate a ref.
 			ctx, cancel := context.WithTimeout(s.bgCtx, 5*time.Second)
-			_, err := s.db.ExecContext(ctx,
-				`UPDATE plugin_items SET pinned = 1 WHERE item_ref = ? AND pinned = 0`,
-				string(ref))
-			cancel()
-			if err != nil {
-				s.pinMu.Lock()
-				delete(s.pinSeen, ref)
-				s.pinMu.Unlock()
+			mu := s.kindLock(ref.Plugin(), ref.Kind())
+			mu.Lock()
+			var pinned int
+			err := s.db.QueryRowContext(ctx,
+				`UPDATE plugin_items SET pinned = 1 WHERE item_ref = ? AND pinned = 0 RETURNING pinned`,
+				string(ref)).Scan(&pinned)
+			if store.DialectOf(s.db) == store.SQLite {
+				if errors.Is(err, sql.ErrNoRows) {
+					// An item missing at open time must remain eligible for a later pin.
+					err = s.db.QueryRowContext(ctx, `SELECT pinned FROM plugin_items WHERE item_ref = ?`, string(ref)).Scan(&pinned)
+				}
+				if err == nil && pinned == 1 {
+					s.rememberPinned(ref)
+				}
 			}
+			cancel()
+			s.pinMu.Lock()
+			delete(s.pinPending, ref)
+			s.pinMu.Unlock()
+			mu.Unlock()
 		}
 	}
 }
@@ -893,6 +923,29 @@ func (s *Service) WriteGen() uint64 {
 		return 0
 	}
 	return s.writeGen.Load()
+}
+
+// CommittedCatalogueRevision reads the same committed database state as the
+// surrounding page queries, including writes by other service instances.
+func (s *Service) CommittedCatalogueRevision(ctx context.Context) (uint64, bool) {
+	var revision uint64
+	err := s.db.QueryRowContext(ctx, "SELECT revision FROM plugin_catalogue_revision WHERE id = 1").Scan(&revision)
+	return revision, err == nil
+}
+
+func advanceCatalogueRevision(ctx context.Context, tx *sql.Tx) error {
+	// A restore can replace the revision row with an earlier database
+	// image. Publish a fresh value so no previously cached scope is reused.
+	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_catalogue_revision (id, revision) VALUES (1, ?)
+ON CONFLICT(id) DO UPDATE SET revision = excluded.revision`, rand.Int64())
+	return err
+}
+
+func (s *Service) commitCatalogueWrite(ctx context.Context, tx *sql.Tx) error {
+	if err := advanceCatalogueRevision(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Service) noteWrite() {

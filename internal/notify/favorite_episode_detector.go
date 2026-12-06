@@ -34,9 +34,10 @@ type DetectedEpisode struct {
 type FavoriteEpisodeDetector struct {
 	Preferences *ViewerAlerts
 	// Episodes must return only visible, currently favorited shows and episodes.
-	Episodes   func(context.Context, *core.User) ([]core.Title, error)
-	Now        func() time.Time
-	OnDetected func([]DetectedEpisode)
+	Episodes      func(context.Context, *core.User) ([]core.Title, error)
+	Now           func() time.Time
+	OnDetected    func([]DetectedEpisode)
+	OnViewerAlert func(context.Context, int64, core.RatingKey)
 }
 
 func (d *FavoriteEpisodeDetector) Scan(ctx context.Context) error {
@@ -68,17 +69,22 @@ func (d *FavoriteEpisodeDetector) Scan(ctx context.Context) error {
 	}
 	detectedByKey := map[core.RatingKey]*DetectedEpisode{}
 	var detectedOrder []core.RatingKey
+	var candidateErrors []error
 	for _, p := range prefs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		viewer, err := d.Preferences.Active(ctx, p.id)
 		if err != nil && !errors.Is(err, core.ErrUnauthorized) && !errors.Is(err, core.ErrNotFound) {
-			return err
+			candidateErrors = append(candidateErrors, fmt.Errorf("viewer %d: %w", p.id, err))
 		}
 		if err != nil || viewer == nil || viewer.ID != p.id {
 			continue
 		}
 		episodes, err := d.Episodes(ctx, viewer)
 		if err != nil {
-			return err
+			candidateErrors = append(candidateErrors, fmt.Errorf("viewer %d: %w", p.id, err))
+			continue
 		}
 		tx, err := d.Preferences.DB.BeginTx(ctx, nil)
 		if err != nil {
@@ -136,6 +142,9 @@ func (d *FavoriteEpisodeDetector) Scan(ctx context.Context) error {
 			return err
 		}
 		for _, ep := range viewerDetected {
+			if d.OnViewerAlert != nil {
+				d.OnViewerAlert(ctx, p.id, ep.Key)
+			}
 			cur, ok := detectedByKey[ep.Key]
 			if !ok {
 				showKey := ep.ShowKey
@@ -161,6 +170,9 @@ func (d *FavoriteEpisodeDetector) Scan(ctx context.Context) error {
 			cur.FollowerCount++
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if d.OnDetected != nil && len(detectedOrder) > 0 {
 		out := make([]DetectedEpisode, 0, len(detectedOrder))
 		for _, k := range detectedOrder {
@@ -168,5 +180,5 @@ func (d *FavoriteEpisodeDetector) Scan(ctx context.Context) error {
 		}
 		d.OnDetected(out)
 	}
-	return nil
+	return errors.Join(candidateErrors...)
 }

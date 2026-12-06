@@ -2,22 +2,120 @@ import { conditionsFromBrowse } from "./browser/RuleCondition";
 import { compileQuery, readQuery } from "./browser/catalogQuery";
 import { isRuleComplete } from "../../lib/rules";
 import { sourceName, sourceLabel } from "./CatalogueSources";
-import { Button, Checkbox, toast } from "@braedonsaunders/appkit-ui";
-import { ArrowLeft, Check, Layers, Plus, ListFilter, LibraryBig } from "lucide-react";
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Button, Input, toast } from "@braedonsaunders/appkit-ui";
+import {
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  Layers,
+  Link2,
+  ListFilter,
+  LibraryBig,
+  Film,
+  Tv,
+} from "lucide-react";
+import { useId, useState, type ReactNode } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Segmented } from "../../components/fields";
 import { t, tn } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
-import { librariesApi, type CollectionSource, type Library } from "./api";
+import { librariesApi, type CatalogueSource, type CollectionSource, type Library } from "./api";
 import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
-import { AddCatalogueSource, SourceIcon, sourceOwner } from "./CatalogueSources";
+import { AddStremioCatalogue, SourceIcon, sourceOwner } from "./CatalogueSources";
 import { useStreamEvent } from "../../lib/stream";
 import { LibraryMetadataSource } from "./LibraryMetadataSource";
-import { SetupWizard } from "./SetupWizard";
+import { TitlesComeFrom } from "./TitlesComeFrom";
+import { libraryListSourceID, LibraryListSourceFields } from "./LibraryListSource";
+import { isSourceComplete, newSourceFromDescriptor } from "../../lib/rules";
+import type { Source } from "../../lib/contract";
+import { textOf } from "../../lib/extend";
+
+function LibrarySourceRow({
+  icon,
+  title,
+  description,
+  singleLine,
+  ...control
+}: {
+  icon: ReactNode;
+  title: string;
+  description: string;
+  singleLine?: boolean;
+} & (
+  | { to: string; onClick: () => void }
+  | { onClick: () => void; disabled?: boolean; current?: boolean }
+)) {
+  const titleId = useId();
+  const descriptionId = useId();
+  const disabled = "disabled" in control && control.disabled;
+  const current = "current" in control && control.current;
+  const props = {
+    className: `flex w-full items-center gap-3 rounded-xl border p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${
+      disabled ? "opacity-50" : "cursor-pointer hover:bg-surface-hover"
+    } ${current ? "border-primary bg-surface-hover" : "border-border"}`,
+    "aria-labelledby": titleId,
+    "aria-describedby": descriptionId,
+    onClick: control.onClick,
+  };
+  const content = (
+    <>
+      <span className="grid size-5 shrink-0 place-items-center" aria-hidden>
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span id={titleId} className={`block font-medium ${singleLine ? "truncate" : ""}`}>
+          {title}
+        </span>
+        <span
+          id={descriptionId}
+          className={`block text-sm text-fg-muted ${singleLine ? "truncate" : ""}`}
+        >
+          {description}
+        </span>
+      </span>
+      {current ? (
+        <Check size={16} className="shrink-0 text-primary" aria-hidden />
+      ) : (
+        <ChevronRight size={16} className="shrink-0 text-fg-muted" aria-hidden />
+      )}
+    </>
+  );
+
+  return "to" in control ? (
+    <Link {...props} to={control.to}>
+      {content}
+    </Link>
+  ) : (
+    <button
+      {...props}
+      type="button"
+      disabled={disabled}
+      aria-current={current ? "true" : undefined}
+    >
+      {content}
+    </button>
+  );
+}
+
+function pickerDescription(source: CatalogueSource) {
+  switch (source.id) {
+    case "tmdb-movies":
+      return t("Every movie on TMDB");
+    case "tmdb-tv":
+      return t("Every show on TMDB");
+    case "manual":
+      return t("Titles you add yourself");
+    case "stevenlu":
+      return t("A public list of movies people are talking about");
+  }
+  if (source.group === "builtin" && source.enabled === false) return t("Manage in Integrations");
+  if (source.group === "collection") return t("Choose a collection");
+  if (source.group === "arr") return source.mediaTypes[0] === "show" ? t("TV shows") : t("Movies");
+  return textOf(source.descriptor?.hint) || sourceOwner(source);
+}
 
 /**
  * Create a library from the Libraries page: first choose where titles come
@@ -33,29 +131,88 @@ export function NewLibraryDrawer({
   onCreated: (lib: Library) => void;
   onPluginOpened: (libId?: number) => void;
 }) {
-  const [step, setStep] = useState<
-    "source" | "narrow" | "tmdb" | "all" | "collection" | { pluginId: string; libId?: number }
-  >("source");
-  const [selected, setSelected] = useState<string[]>([]);
+  const [step, setStep] = useState<"source" | "narrow" | "tmdb" | "all" | "collection">("source");
+  const navigate = useNavigate();
+  const [search, setSearch] = useState("");
+  const [listSource, setListSource] = useState<CatalogueSource | null>(null);
+  const [selected, setSelected] = useState<CatalogueSource | null>(null);
   const [adding, setAdding] = useState(false);
+  const [pluginChoice, setPluginChoice] = useState<{ library: Library; sources: string[] } | null>(
+    null,
+  );
   const [busy, setBusy] = useState(false);
-  const registry = useAsync((signal) => librariesApi.catalogueSources(signal), []);
+  const registry = useAsync(
+    (signal) => librariesApi.catalogueSources(signal, { picker: true }),
+    [],
+  );
   useStreamEvent("plugins.changed", () => {
     void registry.reload();
   });
-  const chosen = registry.data?.filter((source) => selected.includes(source.id)) ?? [];
+  const query = search.trim().toLocaleLowerCase();
+  const sources = registry.data ?? [];
+  if (pluginChoice) {
+    const save = async () => {
+      setBusy(true);
+      try {
+        await librariesApi.patch(pluginChoice.library.id, { sources: pluginChoice.sources });
+        onPluginOpened(pluginChoice.library.id);
+      } catch (error) {
+        toast.error(errorMessage(error));
+      } finally {
+        setBusy(false);
+      }
+    };
+    return (
+      <Drawer
+        open
+        title={pluginChoice.library.name}
+        onClose={onClose}
+        footer={
+          <div className="flex justify-between gap-2">
+            <Button variant="ghost" onClick={() => setPluginChoice(null)}>
+              {t("Back")}
+            </Button>
+            <Button disabled={busy} onClick={() => void save()}>
+              {t("Save")}
+            </Button>
+          </div>
+        }
+      >
+        <TitlesComeFrom
+          library={pluginChoice.library}
+          sources={pluginChoice.sources}
+          onChange={(next) => setPluginChoice({ ...pluginChoice, sources: next })}
+        />
+      </Drawer>
+    );
+  }
   if (adding)
     return (
-      <AddCatalogueSource onClose={() => setAdding(false)} onAdded={() => void registry.reload()} />
+      <AddStremioCatalogue
+        onClose={() => setAdding(false)}
+        onAdded={() => void registry.reload()}
+      />
     );
-  if (step === "tmdb" || step === "all")
+  if (listSource)
     return (
       <LibraryEditor
-        sources={selected}
-        sourceNames={chosen.map(sourceLabel)}
+        listSource={listSource}
+        allTitles
+        seed={new URLSearchParams({ type: listSource.mediaTypes[0] ?? "movie" })}
+        onBack={() => setListSource(null)}
+        onClose={onClose}
+        onCreated={onCreated}
+      />
+    );
+  if (selected && (step === "tmdb" || step === "all"))
+    return (
+      <LibraryEditor
+        sources={[selected.id]}
+        sourceNames={[sourceLabel(selected)]}
         allTitles={step === "all"}
-        seed={new URLSearchParams({ type: chosen[0]?.mediaTypes[0] ?? "movie" })}
-        onBack={() => setStep("narrow")}
+        initialName={selected.group === "arr" ? sourceName(selected) : undefined}
+        seed={new URLSearchParams({ type: selected.mediaTypes[0] ?? "movie" })}
+        onBack={() => setStep(selected.group === "arr" ? "source" : "narrow")}
         onClose={onClose}
         onCreated={onCreated}
       />
@@ -68,13 +225,19 @@ export function NewLibraryDrawer({
         onCreated={onCreated}
       />
     );
-  if (typeof step === "object")
-    return <SetupWizard pluginId={step.pluginId} onClose={() => onPluginOpened(step.libId)} />;
-  const next = async () => {
-    const source = chosen[0];
-    if (!source) return;
+
+  const pick = async (source: CatalogueSource) => {
+    if (source.group === "collection") {
+      setStep("collection");
+      return;
+    }
+    if (source.descriptor) {
+      setListSource(source);
+      return;
+    }
     if (source.group !== "plugin" || !source.pluginId) {
-      setStep("narrow");
+      setSelected(source);
+      setStep(source.group === "arr" ? "all" : "narrow");
       return;
     }
     setBusy(true);
@@ -82,10 +245,16 @@ export function NewLibraryDrawer({
       const setup = await librariesApi.ensurePluginSetup(source.pluginId, source.kindKey);
       const libId = setup.libraries.find((lib) => lib.kindKey === source.kindKey)?.id;
       if (!setup.steps.length) {
+        if (libId && source.selectable) {
+          const library = await librariesApi.get(libId);
+          setPluginChoice({ library, sources: [source.id] });
+          return;
+        }
         onPluginOpened(libId);
         return;
       }
-      setStep({ pluginId: source.pluginId, libId });
+      onClose();
+      navigate(`/plugins/installed?plugin=${encodeURIComponent(source.pluginId)}&tab=setup`);
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
@@ -114,32 +283,19 @@ export function NewLibraryDrawer({
             <Button variant="ghost" onClick={onClose}>
               {t("Cancel")}
             </Button>
-            {step === "source" ? (
-              <Button disabled={busy || !chosen.length} onClick={() => void next()}>
-                {t("Continue")}
-              </Button>
-            ) : null}
           </div>
         </div>
       }
     >
-      {step === "narrow" ? (
+      {step === "narrow" && selected ? (
         <div className="space-y-3">
           <p className="font-medium">{t("What goes in it")}</p>
-          <p className="text-sm text-fg-muted">{chosen.map(sourceLabel).join(", ")}</p>
+          <p className="text-sm text-fg-muted">{sourceLabel(selected)}</p>
           {[
             {
               key: "all" as const,
-              label: tn(
-                chosen.length,
-                "Everything from this source",
-                "Everything from these sources",
-              ),
-              description: tn(
-                chosen.length,
-                "Include every title this source provides.",
-                "Include every title these sources provide.",
-              ),
+              label: t("Everything from this source"),
+              description: t("Include every title this source provides."),
               icon: <LibraryBig size={20} />,
             },
             {
@@ -166,79 +322,92 @@ export function NewLibraryDrawer({
       ) : (
         <div className="space-y-4">
           <p className="font-medium">{t("Where do titles come from?")}</p>
-          <Button variant="outline" onClick={() => setStep("collection")}>
-            <Layers size={20} />
-            {t("From a collection")}
-          </Button>
+          <Input
+            aria-label={t("Search sources")}
+            placeholder={t("Search sources")}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
           {registry.loading && !registry.data ? <LoadingRows rows={2} /> : null}
           {registry.error ? (
             <ErrorPanel error={registry.error} onRetry={() => void registry.reload()} />
           ) : null}
           {[
-            ...new Set(
-              (registry.data ?? []).map((source) =>
-                source.group === "stremio" ? source.pluginId! : source.group,
-              ),
-            ),
-          ].map((group) => (
-            <div key={group} className="space-y-2">
-              <h3 className="text-sm text-fg-muted">
-                {group === "builtin"
-                  ? t("Included with Ether")
-                  : group === "plugin"
-                    ? t("Plugins")
-                    : registry.data?.find((source) => source.pluginId === group)?.owner}
-              </h3>
-              {registry.data
-                ?.filter(
-                  (source) =>
-                    source.group === group ||
-                    (source.group === "stremio" && source.pluginId === group),
+            { label: t("Included with Ether"), groups: ["builtin", "collection"] },
+            { label: t("Lists and discovery"), groups: ["list"] },
+            { label: t("Integrations"), groups: ["arr"] },
+            { label: t("Plugins"), groups: ["plugin", "stremio"] },
+          ].map(({ label, groups }) => {
+            if (!registry.data) return null;
+            const rows = sources.filter(
+              (source) =>
+                groups.includes(source.group) &&
+                !source.parameters &&
+                `${sourceName(source)} ${source.owner} ${pickerDescription(source)}`
+                  .toLocaleLowerCase()
+                  .includes(query),
+            );
+            const connectHint = t("Connect in Integrations");
+            const missing = groups.includes("arr")
+              ? [
+                  { title: "Radarr", mediaType: "movie", icon: <Film size={18} /> },
+                  { title: "Sonarr", mediaType: "show", icon: <Tv size={18} /> },
+                ].filter(
+                  ({ title, mediaType }) =>
+                    `${title} ${connectHint}`.toLocaleLowerCase().includes(query) &&
+                    !sources.some(
+                      (source) => source.group === "arr" && source.mediaTypes.includes(mediaType),
+                    ),
                 )
-                .map((source) => {
-                  const incompatible =
-                    chosen.length > 0 &&
-                    !selected.includes(source.id) &&
-                    (chosen[0]?.group === "plugin" ||
-                      source.group === "plugin" ||
-                      chosen[0]?.mediaTypes[0] !== source.mediaTypes[0]);
-                  return (
-                    <label
+              : [];
+            if (!rows.length && !missing.length) return null;
+            return (
+              <section key={label} aria-label={label} className="space-y-2">
+                <h3 className="text-sm font-medium text-fg-muted">{label}</h3>
+                {rows.map((source) => {
+                  const row = {
+                    icon: <SourceIcon source={source} />,
+                    title: sourceName(source),
+                    description: pickerDescription(source),
+                    singleLine: true,
+                  };
+                  return source.group === "builtin" && source.enabled === false ? (
+                    <LibrarySourceRow
                       key={source.id}
-                      className={`${card} ${incompatible ? "opacity-50" : "cursor-pointer"}`}
-                    >
-                      <SourceIcon source={source} />
-                      <Checkbox
-                        className={source.group === "plugin" ? "rounded-full" : ""}
-                        checked={selected.includes(source.id)}
-                        disabled={busy || incompatible}
-                        onChange={(event) =>
-                          setSelected(
-                            event.target.checked
-                              ? [...selected, source.id]
-                              : selected.filter((id) => id !== source.id),
-                          )
-                        }
-                      />
-                      <span className="flex-1">
-                        <span className="block font-medium">{sourceName(source)}</span>
-                        <span className="block text-sm text-fg-muted">
-                          {incompatible
-                            ? source.group === "plugin" || chosen[0]?.group === "plugin"
-                              ? t("Plugin sources are used on their own.")
-                              : t("Can't mix movies and TV shows.")
-                            : sourceOwner(source)}
-                        </span>
-                      </span>
-                    </label>
+                      {...row}
+                      to={source.id === "tvdb" ? "/services/overview" : "/services/tmdb"}
+                      onClick={onClose}
+                    />
+                  ) : (
+                    <LibrarySourceRow
+                      key={source.id}
+                      {...row}
+                      disabled={busy}
+                      onClick={() => void pick(source)}
+                    />
                   );
                 })}
-            </div>
-          ))}
-          <Button variant="secondary" onClick={() => setAdding(true)}>
-            <Plus size={14} />
-            {t("Add catalogue source")}
-          </Button>
+                {missing.map(({ title, icon }) => (
+                  <LibrarySourceRow
+                    key={title}
+                    icon={icon}
+                    title={title}
+                    description={connectHint}
+                    singleLine
+                    to="/services/overview"
+                    onClick={onClose}
+                  />
+                ))}
+              </section>
+            );
+          })}
+          <LibrarySourceRow
+            icon={<Link2 size={18} />}
+            title={t("Stremio add-on")}
+            description={t("Paste an add-on's manifest link")}
+            singleLine
+            onClick={() => setAdding(true)}
+          />
         </div>
       )}
     </Drawer>
@@ -248,6 +417,8 @@ export function NewLibraryDrawer({
 /** Create a source library with the same visible rules editor used on its Rules tab. */
 export function LibraryEditor({
   allTitles,
+  listSource,
+  initialName,
   sourceNames,
   sources,
   seed,
@@ -257,6 +428,8 @@ export function LibraryEditor({
 }: {
   sourceNames?: string[];
   allTitles?: boolean;
+  initialName?: string;
+  listSource?: CatalogueSource;
   sources?: string[];
   seed?: URLSearchParams;
   onBack?: () => void;
@@ -288,8 +461,13 @@ export function LibraryEditor({
   });
   const [rules, setRules] = useState(seededRules);
   const [fallback, setFallback] = useState(seededRules.length ? "hide" : "show");
-  const [name, setName] = useState("");
-  const [type, setType] = useState(seed?.get("type") === "show" ? "show" : "movie");
+  const [name, setName] = useState(initialName ?? "");
+  const [type, setType] = useState<"movie" | "show">(
+    seed?.get("type") === "show" ? "show" : "movie",
+  );
+  const [list, setList] = useState<Source | null>(() =>
+    listSource?.descriptor ? newSourceFromDescriptor(listSource.descriptor, type) : null,
+  );
   const [saving, setSaving] = useState(false);
   const [metadataSource, setMetadataSource] = useState("");
   const save = async () => {
@@ -301,7 +479,7 @@ export function LibraryEditor({
         rules,
         fallback,
         undefined,
-        sources,
+        list ? [libraryListSourceID(type, list)] : sources,
         metadataSource || undefined,
       );
       toast.success(t("Library created"));
@@ -336,7 +514,10 @@ export function LibraryEditor({
             </Button>
             <Button
               disabled={
-                saving || !name.trim() || !rules.every((r) => r.rules.every(isRuleComplete))
+                saving ||
+                !name.trim() ||
+                (list != null && !isSourceComplete(list)) ||
+                !rules.every((r) => r.rules.every(isRuleComplete))
               }
               onClick={() => void save()}
             >
@@ -347,6 +528,18 @@ export function LibraryEditor({
       }
     >
       <div className="flex flex-col gap-4">
+        {listSource && list ? (
+          <LibraryListSourceFields
+            choice={listSource}
+            source={list}
+            onChange={setList}
+            type={type}
+            onType={(next) => {
+              setType(next);
+              setMetadataSource("");
+            }}
+          />
+        ) : null}
         <label className="library-field">
           <span>{t("Library name")}</span>
           <input
@@ -388,7 +581,7 @@ export function LibraryEditor({
                       sources?.length
                         ? () => {}
                         : (next) => {
-                            setType(next);
+                            setType(next === "show" ? "show" : "movie");
                             setMetadataSource("");
                             setRules(rules.map((rule) => ({ ...rule, mediaType: next })));
                           }
@@ -539,35 +732,14 @@ export function CollectionLibraryEditor({
             <span>{t("Collection")}</span>
             <div className="flex flex-col gap-1">
               {collections.map((c) => (
-                <div
+                <LibrarySourceRow
                   key={c.id}
-                  role="button"
-                  tabIndex={0}
+                  icon={<Layers size={18} />}
+                  title={c.name}
+                  description={tn(c.itemCount, "{count} title", "{count} titles")}
+                  current={c.id === collectionId}
                   onClick={() => chooseCollection(c)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      chooseCollection(c);
-                    }
-                  }}
-                  aria-current={c.id === collectionId ? "true" : undefined}
-                  className={`flex cursor-pointer items-center gap-3 rounded-lg border p-3 text-left transition-colors ${
-                    c.id === collectionId
-                      ? "border-primary bg-surface-hover"
-                      : "border-border hover:border-border-strong"
-                  }`}
-                >
-                  <Layers size={16} className="shrink-0 text-fg-muted" aria-hidden />
-                  <span className="min-w-0 flex-1">
-                    <span className="block font-medium text-fg">{c.name}</span>
-                    <span className="block text-sm text-fg-muted">
-                      {tn(c.itemCount, "{count} title", "{count} titles")}
-                    </span>
-                  </span>
-                  {c.id === collectionId ? (
-                    <Check size={16} className="shrink-0 text-primary" aria-hidden />
-                  ) : null}
-                </div>
+                />
               ))}
             </div>
           </div>

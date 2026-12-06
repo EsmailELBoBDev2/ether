@@ -98,7 +98,7 @@ type specRow struct {
 	owner     int64
 	spec      core.CollectionSpec
 	rawSpec   string
-	enabled   bool
+	createdAt time.Time
 	updatedAt time.Time
 	lastBuilt time.Time
 	itemCount int
@@ -133,7 +133,6 @@ func (r *specRow) view() core.CollectionSpec {
 	s.ID = r.publicID()
 	s.BuiltIn = r.builtin
 	s.OwnerUserID = r.owner
-	s.Enabled = r.enabled
 	s.RatingKey = r.key().String()
 	s.ItemCount = r.itemCount
 	s.Warnings = append([]string(nil), r.warnings...)
@@ -150,31 +149,38 @@ func (r *specRow) view() core.CollectionSpec {
 	return s
 }
 
-const specCols = `id,slug,builtin,owner_user_id,spec_json,enabled,created_at,updated_at,last_built_at,item_count,warnings_json,build_hash,changed_at`
+const specCols = `id,slug,builtin,owner_user_id,spec_json,created_at,updated_at,last_built_at,item_count,warnings_json,build_hash,changed_at`
 
-func scanSpecRow(sc interface{ Scan(...any) error }) (*specRow, error) {
+func scanSpecRow(sc interface{ Scan(...any) error }, extra ...any) (*specRow, error) {
 	var r specRow
-	var builtin, enabled int
+	var builtin int
 	var specJSON, warnJSON string
 	var created, updated, built, changed int64
-	if err := sc.Scan(&r.id, &r.slug, &builtin, &r.owner, &specJSON, &enabled, &created, &updated, &built,
-		&r.itemCount, &warnJSON, &r.buildHash, &changed); err != nil {
+	dest := []any{&r.id, &r.slug, &builtin, &r.owner, &specJSON, &created, &updated, &built,
+		&r.itemCount, &warnJSON, &r.buildHash, &changed}
+	if err := sc.Scan(append(dest, extra...)...); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(specJSON), &r.spec); err != nil {
-		return nil, fmt.Errorf("collections: spec %d: %w", r.id, err)
+		return &r, fmt.Errorf("collections: spec %d: %w", r.id, err)
 	}
 	r.rawSpec = specJSON
-	Normalize(&r.spec)
 	r.builtin = builtin != 0
-	r.enabled = enabled != 0
+	r.createdAt = unixStamp(created)
 	r.updatedAt = unixStamp(updated)
 	r.lastBuilt = unixStamp(built)
 	r.changedAt = unixStamp(changed)
 	_ = json.Unmarshal([]byte(warnJSON), &r.warnings)
-	r.spec.Rules, r.warnings = sanitizeStoredRules(r.spec.Rules, r.warnings)
-	r.spec.Exclude, r.warnings = sanitizeStoredRules(r.spec.Exclude, r.warnings)
+	r.warnings = normalizeStoredSpec(&r.spec, r.warnings)
 	return &r, nil
+}
+
+// normalizeStoredSpec is shared by readers and the browse projection.
+func normalizeStoredSpec(spec *core.CollectionSpec, warnings []string) []string {
+	Normalize(spec)
+	spec.Rules, warnings = sanitizeStoredRules(spec.Rules, warnings)
+	spec.Exclude, warnings = sanitizeStoredRules(spec.Exclude, warnings)
+	return warnings
 }
 
 // maxUnixStamp is 9999-12-31T23:59:59Z, the last second JSON can encode.
@@ -224,12 +230,45 @@ func (s *Service) loadRows(ctx context.Context) ([]*specRow, error) {
 }
 
 func (s *Service) forgetRowMemo(ctx context.Context) {
+	reqmemo.Forget(ctx, fmt.Sprintf("ether-row-specs:%p", s))
 	reqmemo.Forget(ctx, fmt.Sprintf("collections-rows:%p", s))
+	reqmemo.ForgetPrefix(ctx, fmt.Sprintf("collections-name-candidates:%p:", s))
 	reqmemo.ForgetPrefix(ctx, fmt.Sprintf("collections-lastchance:%p:", s))
 }
 
+// A folded ASCII query can match an ASCII title only if it contains the
+// query's letters and digits in order. Unicode titles pass through for the
+// searcher's own folding and scoring.
+func (s *Service) loadNameCandidates(ctx context.Context, foldedName string) ([]*specRow, error) {
+	if foldedName == "" || strings.ContainsFunc(foldedName, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	}) {
+		return s.loadRows(ctx)
+	}
+	var pattern strings.Builder
+	for _, r := range foldedName {
+		pattern.WriteByte('%')
+		pattern.WriteRune(r)
+	}
+	pattern.WriteByte('%')
+	name := "CASE WHEN json_valid(spec_json) THEN COALESCE(json_extract(spec_json, '$.name'),'') ELSE '' END"
+	unicodeName := "(" + name + ") GLOB '*[^ -~]*'"
+	if store.DialectOf(s.db) == store.Postgres {
+		name = "COALESCE(spec_json::jsonb->>'name','') COLLATE \"C\""
+		unicodeName = "(" + name + ") ~ '[^ -~]'"
+	}
+	rows, err := reqmemo.Do(ctx, fmt.Sprintf("collections-name-candidates:%p:%s", s, foldedName), func() ([]*specRow, error) {
+		return s.readSpecRows(ctx, " WHERE ("+unicodeName+" OR LOWER("+name+") LIKE ?)", pattern.String())
+	})
+	return append([]*specRow(nil), rows...), err
+}
+
 func (s *Service) readRows(ctx context.Context) ([]*specRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+specCols+` FROM collections_specs ORDER BY builtin ASC, id ASC`)
+	return s.readSpecRows(ctx, "")
+}
+
+func (s *Service) readSpecRows(ctx context.Context, filter string, args ...any) ([]*specRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+specCols+` FROM collections_specs`+filter+` ORDER BY builtin ASC, id ASC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -258,18 +297,7 @@ func orderRowsForDisplay(rows []*specRow) {
 	if len(rows) < 2 {
 		return
 	}
-	groupOf := func(r *specRow) string {
-		if r.builtin {
-			return ""
-		}
-		if r.spec.AddonSync != nil && r.spec.AddonSync.AddonID != "" {
-			return "addon:" + r.spec.AddonSync.AddonID
-		}
-		if r.spec.Folder != "" {
-			return "folder:" + strings.ToLower(r.spec.Folder)
-		}
-		return ""
-	}
+	groupOf := func(r *specRow) string { return browseGroup(r.builtin, r.spec) }
 	hasGrouped := false
 	anchors := map[string]int64{}
 	for _, r := range rows {
@@ -406,6 +434,7 @@ func specJSON(sp core.CollectionSpec) (string, error) {
 	// Server-maintained fields are columns, not part of the document.
 	sp.ID, sp.UpdatedAt, sp.LastBuiltAt, sp.ItemCount = "", nil, nil, 0
 	sp.BuiltIn, sp.RatingKey, sp.Warnings, sp.OwnerUserID = false, "", nil, 0
+	sp.RowPluginID, sp.RowPluginName, sp.Updates = "", "", ""
 	b, err := json.Marshal(sp)
 	return string(b), err
 }
@@ -438,8 +467,9 @@ func (s *Service) insertSpecTx(ctx context.Context, tx *sql.Tx, sp core.Collecti
 		return 0, err
 	}
 	now := s.now().Unix()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO collections_specs(id,slug,builtin,owner_user_id,spec_json,enabled,created_at,updated_at)
-		VALUES(?, '', 0, ?, ?, ?, ?, ?)`, id, owner, js, store.BoolInt(sp.Enabled), now, now); err != nil {
+	args := append([]any{id, owner, now, now}, specDocumentArgs(js)...)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO collections_specs(id,slug,builtin,owner_user_id,created_at,updated_at,spec_json,browse_group,browse_rank,browse_type,browse_mode)
+		VALUES(?, '', 0, ?, ?, ?, ?, ?, ?, ?, ?)`, args...); err != nil {
 		return 0, err
 	}
 	return id, nil
@@ -450,39 +480,63 @@ func (s *Service) updateRow(ctx context.Context, id int64, sp core.CollectionSpe
 }
 
 func (s *Service) updateRowWarnings(ctx context.Context, id int64, sp core.CollectionSpec, keepBuild bool, warnings []string, setWarnings bool) error {
-	js, err := specJSON(sp)
-	if err != nil {
+	if err := s.writeSpecUpdate(ctx, id, sp, keepBuild, warnings, setWarnings, nil); err != nil {
 		return err
-	}
-	var res sql.Result
-	if setWarnings {
-		wj, _ := json.Marshal(warnings)
-		if warnings == nil {
-			wj = []byte("[]")
-		}
-		q := `UPDATE collections_specs SET spec_json=?, enabled=?, updated_at=?, warnings_json=?, build_hash='' WHERE id=?`
-		if keepBuild {
-			q = `UPDATE collections_specs SET spec_json=?, enabled=?, updated_at=?, warnings_json=? WHERE id=?`
-		}
-		res, err = s.db.ExecContext(ctx, q, js, store.BoolInt(sp.Enabled), s.now().Unix(), string(wj), id)
-	} else {
-		q := `UPDATE collections_specs SET spec_json=?, enabled=?, updated_at=?, build_hash='' WHERE id=?`
-		if keepBuild {
-			q = `UPDATE collections_specs SET spec_json=?, enabled=?, updated_at=? WHERE id=?`
-		}
-		res, err = s.db.ExecContext(ctx, q, js, store.BoolInt(sp.Enabled), s.now().Unix(), id)
-	}
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return core.ErrNotFound
 	}
 	s.forgetRowMemo(ctx)
 	return nil
 }
 
+func (s *Service) writeSpecUpdate(ctx context.Context, id int64, sp core.CollectionSpec, keepBuild bool, warnings []string, setWarnings bool, expected *specRow) error {
+	js, err := specJSON(sp)
+	if err != nil {
+		return err
+	}
+	q := `UPDATE collections_specs SET ` + specDocumentColumns + `,updated_at=?`
+	args := append(specDocumentArgs(js), s.now().Unix())
+	if setWarnings {
+		wj, _ := json.Marshal(warnings)
+		if warnings == nil {
+			wj = []byte("[]")
+		}
+		q += `,warnings_json=?`
+		args = append(args, string(wj))
+	}
+	if !keepBuild {
+		q += `,build_hash=''`
+	}
+	q += ` WHERE id=?`
+	args = append(args, id)
+	if expected != nil {
+		q += ` AND spec_json=?`
+		args = append(args, expected.rawSpec)
+	}
+	res, err := s.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		if expected != nil {
+			return conflictError{errors.New("the collection changed during the update")}
+		}
+		return core.ErrNotFound
+	}
+	return nil
+}
+
+// SetCollectionPageCleanup wires the page engine before the collection service is served.
+func (s *Service) SetCollectionPageCleanup(run func(context.Context, func() error) error) {
+	s.withCollectionPageCleanup = run
+}
+
 func (s *Service) deleteRow(ctx context.Context, id int64) error {
+	if s.withCollectionPageCleanup != nil {
+		return s.withCollectionPageCleanup(ctx, func() error { return s.deleteRowTx(ctx, id, true) })
+	}
+	return s.deleteRowTx(ctx, id, false)
+}
+
+func (s *Service) deleteRowTx(ctx context.Context, id int64, prunePages bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -498,56 +552,73 @@ func (s *Service) deleteRow(ctx context.Context, id int64) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=?`, id); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
+	if prunePages {
+		if err := pruneCollectionPageRows(ctx, tx, func(src core.RowSource) bool {
+			return src.ReferencesCollection(func(ref string) bool {
+				n, err := strconv.ParseInt(strings.TrimSpace(ref), 10, 64)
+				return err == nil && n == id
+			})
+		}); err != nil {
+			return err
+		}
 	}
-	s.forgetRowMemo(ctx)
-	return nil
+	return tx.Commit()
 }
 
 // saveBuild persists a build's members and report.
-func (s *Service) saveBuild(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time) error {
+func (s *Service) saveBuild(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time) (time.Time, error) {
 	wj, _ := json.Marshal(warnings)
 	if warnings == nil {
 		wj = []byte("[]")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE collections_specs SET spec_json=? WHERE id=? AND spec_json=?`, resolved, id, expected)
+	q := `UPDATE collections_specs SET build_hash=build_hash`
+	var args []any
+	if resolved != expected {
+		q = `UPDATE collections_specs SET ` + specDocumentColumns
+		args = specDocumentArgs(resolved)
+	}
+	result, err := tx.ExecContext(ctx, q+` WHERE id=? AND spec_json=?`, append(args, id, expected)...)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if n, err := result.RowsAffected(); err != nil {
-		return err
+		return time.Time{}, err
 	} else if n != 1 {
-		return errBuildSuperseded
+		return time.Time{}, errBuildSuperseded
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=?`, id); err != nil {
-		return err
+	if _, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=? AND (pos<0 OR pos>=?)`, id, len(keys)); err != nil {
+		return time.Time{}, err
 	}
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO collections_members(spec_id,pos,key,shared) VALUES(?,?,?,?)`)
+	// Keep identical positions intact. Deleting and reinserting them would
+	// invalidate every policy snapshot on each scheduled refresh.
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO collections_members(spec_id,pos,key,shared) VALUES(?,?,?,?)
+		ON CONFLICT(spec_id,pos) DO UPDATE SET key=excluded.key,shared=excluded.shared
+		WHERE collections_members.key<>excluded.key OR collections_members.shared<>excluded.shared`)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	defer stmt.Close()
 	for i, k := range keys {
 		if _, err := stmt.ExecContext(ctx, id, i, int64(k), store.BoolInt(!unshared[k])); err != nil {
-			return err
+			return time.Time{}, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE collections_specs SET changed_at=CASE WHEN build_hash<>? THEN ? ELSE changed_at END,
-		last_built_at=?, item_count=?, warnings_json=?, build_hash=? WHERE id=?`,
-		hash, at.Unix(), at.Unix(), itemCount, string(wj), hash, id); err != nil {
-		return err
+	var changedAt int64
+	if err := tx.QueryRowContext(ctx, `UPDATE collections_specs SET changed_at=CASE WHEN build_hash<>? THEN ? ELSE changed_at END,
+		last_built_at=?, item_count=?, warnings_json=?, build_hash=? WHERE id=? RETURNING changed_at`,
+		hash, at.Unix(), at.Unix(), itemCount, string(wj), hash, id).Scan(&changedAt); err != nil {
+		return time.Time{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	s.forgetRowMemo(ctx)
-	return nil
+	return unixStamp(changedAt), nil
 }
 
 func (s *Service) loadMembers(ctx context.Context, id int64) ([]core.RatingKey, map[core.RatingKey]bool, error) {
@@ -590,38 +661,50 @@ func (s *Service) loadMembersMany(ctx context.Context, ids []int64) (map[int64][
 		seen[id] = struct{}{}
 		uniq = append(uniq, id)
 	}
+	values := "json_group_array(json_array(key,shared))"
+	ordered := "SELECT spec_id,key,shared FROM collections_members WHERE spec_id IN (%s) ORDER BY spec_id,pos"
+	if store.DialectOf(s.db) == store.Postgres {
+		values = "CAST(json_agg(json_build_array(key,shared) ORDER BY pos) AS TEXT)"
+		ordered = "SELECT spec_id,key,shared,pos FROM collections_members WHERE spec_id IN (%s)"
+	}
 	for chunk := range store.Chunks(uniq, 500) {
-		var q strings.Builder
-		q.WriteString(`SELECT spec_id,key,shared FROM collections_members WHERE spec_id IN (`)
 		args := make([]any, len(chunk))
 		for i, id := range chunk {
-			if i > 0 {
-				q.WriteByte(',')
-			}
-			q.WriteByte('?')
 			args[i] = id
 		}
-		q.WriteString(`) ORDER BY spec_id,pos`)
-		rows, err := s.db.QueryContext(ctx, q.String(), args...)
+		query := "SELECT spec_id," + values + " FROM (" +
+			fmt.Sprintf(ordered, store.Placeholders(len(chunk))) + ") AS members GROUP BY spec_id"
+		rows, err := s.db.QueryContext(ctx, query, args...)
 		if err != nil {
 			return nil, nil, err
 		}
 		for rows.Next() {
-			var specID, k int64
-			var shared int
-			if err := rows.Scan(&specID, &k, &shared); err != nil {
+			var specID int64
+			var payload string
+			if err := rows.Scan(&specID, &payload); err != nil {
 				rows.Close()
 				return nil, nil, err
 			}
-			rk := core.RatingKey(k)
-			keysByID[specID] = append(keysByID[specID], rk)
-			if shared == 0 {
-				m := unsharedByID[specID]
-				if m == nil {
-					m = map[core.RatingKey]bool{}
-					unsharedByID[specID] = m
+			var members [][2]int64
+			if err := json.Unmarshal([]byte(payload), &members); err != nil {
+				rows.Close()
+				return nil, nil, err
+			}
+			keys := make([]core.RatingKey, 0, len(members))
+			var unshared map[core.RatingKey]bool
+			for _, member := range members {
+				key := core.RatingKey(member[0])
+				keys = append(keys, key)
+				if member[1] == 0 {
+					if unshared == nil {
+						unshared = make(map[core.RatingKey]bool)
+					}
+					unshared[key] = true
 				}
-				m[rk] = true
+			}
+			keysByID[specID] = keys
+			if unshared != nil {
+				unsharedByID[specID] = unshared
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -652,7 +735,7 @@ func specFromFilter(c core.Collection) core.CollectionSpec {
 	sp := core.CollectionSpec{
 		Name: c.Title, Description: c.Summary, MediaType: MediaMixed,
 		Sources: []core.CollectionSource{{Kind: "catalog"}}, Match: MatchAll,
-		Refresh: RefreshLive, Enabled: true, Sort: string(c.Sort), SortDesc: c.Sort != core.SortTitle,
+		Refresh: RefreshLive, Sort: string(c.Sort), SortDesc: c.Sort != core.SortTitle,
 		Artwork:      core.CollectionArtwork{Mode: "auto"},
 		BrowseInApps: true,
 	}
@@ -668,8 +751,6 @@ func specFromFilter(c core.Collection) core.CollectionSpec {
 	if sp.Sort == "" {
 		sp.Sort = "popularity"
 		sp.SortDesc = true
-	}
-	if c.OwnerUserID != 0 {
 	}
 	add := func(field, op string, v any) {
 		b, _ := json.Marshal(v)

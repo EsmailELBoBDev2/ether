@@ -25,8 +25,8 @@ type rule struct {
 	RowID   string
 	Library core.LibraryID
 	Source  string // the source kind
-	Mode    string // pinned | show | auto | hide
-	// Status is always (pinned, show), eligible (auto) or off (hide).
+	Mode    string // pinned | auto | hide
+	// Status is always (pinned), eligible (auto) or off (hide).
 	Status         string
 	Slot           int
 	MinSlot        int
@@ -41,12 +41,15 @@ type rule struct {
 	Layer string
 	// Gate is a reason the viewer never sees the row ("audience").
 	Gate string
-	// Order is the row's place in the page's own order (Curated pages).
+	// Order is the row's place in the page's own order.
 	Order int
 	// audience is who the row is for (the "Why here" wording).
 	audience core.Audience
 	// Name is the owner's row title ("" = the source's own).
 	Name string
+	// libraryName is the library of one row of a per-library fan-out,
+	// filled into Name's "{library}".
+	libraryName string
 	// Derived rows are built for the page (parameters or libraries the
 	// engine's own row doesn't have); bound by row id only.
 	Derived bool
@@ -54,16 +57,16 @@ type rule struct {
 }
 
 type pagePlan struct {
-	key     core.PageKey
-	page    core.RowPage // effective page (variant mode/length applied)
-	saved   bool
-	viewer  int64
-	curated bool
-	picks   bool
+	key    core.PageKey
+	page   core.RowPage // effective page (variant length applied)
+	saved  bool
+	viewer int64
+
 	rules   []*rule
 	byRow   map[string]*rule // "<rowID>" and "<rowID>@<lib>"
+	byHub   map[string]core.RowPlacement
 	bySrc   map[string]*rule // plain binding: sourceKey → rule
-	listed  map[string]bool  // source kinds listed on the page
+	listed  map[string]bool  // source kinds listed for this viewer
 	derived []*rule          // rules built as page rows
 	// libraries are the page library's (or Home's) libraries, by id.
 	libraries map[core.LibraryID]core.PageLibrary
@@ -110,6 +113,13 @@ func (e *Engine) pageForContext(ctx context.Context, key core.PageKey) (core.Row
 	return e.Page(ctx, key)
 }
 
+// starterAuto keeps the engine's usual ranking and catalogue thresholds for
+// a starter row while its placement is left on Auto.
+func (pl *pagePlan) starterAuto(r *rule) bool {
+	return r != nil && r.Status == "eligible" && r.Priority == 0 && !r.Derived &&
+		r.MinSlot == 0 && r.MaxSlot == 0 && r.RowID == starterRowID(pl.key, r.Source)
+}
+
 // planRowKind maps a page row's source to the engine kind its served rows
 // carry (for the bandit's priors and kind caps).
 func planRowKind(src core.RowSource) string {
@@ -123,6 +133,10 @@ func planRowKind(src core.RowSource) string {
 // plainParams reports whether a row's parameters are ones the engine's own
 // row already serves (so the row binds to it instead of being built).
 func plainParams(src core.RowSource) bool {
+	// The country source always uses the country selected in its collection.
+	if src.Kind == KindCountry {
+		return false
+	}
 	for k, v := range src.Params {
 		if v == "" {
 			continue
@@ -131,6 +145,7 @@ func plainParams(src core.RowSource) bool {
 		case k == "count", k == "collection", k == "shelf":
 		case k == "window" && src.Kind == KindTrending && v == "week":
 		case k == "window" && src.Kind == KindAiringToday && v == "day":
+		case k == "window" && isAvailabilityKind(src.Kind):
 		default:
 			return false
 		}
@@ -143,28 +158,38 @@ func (e *Engine) compilePlan(ctx context.Context, p core.RowPage, saved bool, vi
 	for _, l := range e.pageLibraries(ctx) {
 		libs[l.ID] = l
 	}
-	return compilePage(p, saved, viewer, libs)
+	return compilePage(e.resolveEtherOptions(ctx, p), saved, viewer, libs)
 }
 
 // compilePage compiles a page for a viewer (pure).
 func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.LibraryID]core.PageLibrary) *pagePlan {
+	p, _ = splitAvailabilityRows(p)
 	pl := &pagePlan{key: p.Key, saved: saved, viewer: viewer, byRow: map[string]*rule{}, bySrc: map[string]*rule{}, listed: map[string]bool{},
 		libraries: libs}
 	v := p.VariantFor(viewer)
 	if v != nil {
-		if v.Mode != "" {
-			p.Mode = v.Mode
+		if v.OnlyFixed != nil {
+			p.OnlyFixed = v.OnlyFixed
 		}
 		if v.Length != nil {
 			p.Length = *v.Length
 		}
 	}
+	if v != nil {
+		pl.byHub = make(map[string]core.RowPlacement)
+		for _, override := range v.Rows {
+			if override.Hub != "" && override.Placement != nil {
+				pl.byHub[override.Hub] = *override.Placement
+			}
+		}
+	}
 	pl.page = p
-	pl.curated = p.Mode == core.PageCurated
-	pl.picks = !pl.curated && p.Picks
 	for i := range p.Rows {
 		row := p.Rows[i]
 		look, place, layer := row.Look, row.Placement, core.RowLayerEveryone
+		if viewer > 0 && pageRowScope(row) == viewer {
+			layer = core.RowLayerViewer
+		}
 		if v != nil {
 			for _, o := range v.Rows {
 				if o.Row != row.ID {
@@ -183,20 +208,13 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 			MinSlot: place.NotAbove, MaxSlot: place.NotBelow, MaxDaysPerWeek: place.DaysPerWeek, When: place.When,
 			Devices: place.Devices, Look: look, Layer: layer, Order: i, Name: row.Name, row: &p.Rows[i], audience: place.Audience}
 		switch place.Mode {
-		case core.PlacementPinned, core.PlacementShow:
+		case core.PlacementPinned:
 			r.Status = "always"
+			r.MinSlot, r.MaxSlot, r.MaxDaysPerWeek = 0, 0, 0
 		case core.PlacementHide:
 			r.Status = "off"
 		default:
 			r.Status = "eligible"
-		}
-		if pl.curated && r.Status != "off" {
-			// A Curated page shows its rows in its order; a pinned row
-			// keeps its position.
-			r.Status = "always"
-			if place.Mode != core.PlacementPinned {
-				r.Slot = 0
-			}
 		}
 		switch place.Priority {
 		case 1:
@@ -207,11 +225,18 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 		if n, err := fmtAtoi(row.Source.Param("count", "")); err == nil && n > 0 {
 			r.MaxPerPage = n
 		}
+		// Keep the row addressable by ID for previews. Only rows in the
+		// viewer's audience can bind or suppress an engine row by source.
+		pl.rules = append(pl.rules, r)
+		pl.byRow[row.ID] = r
 		if !place.Audience.Includes(viewer) {
 			r.Gate = "audience"
+			continue
 		}
-		pl.rules = append(pl.rules, r)
 		pl.listed[row.Source.Kind] = true
+		if row.Source.Kind == KindWatchlist {
+			continue // produced from the watchlist membership, keyed by row ID
+		}
 		_, param := sourceParam(row.Source)
 		skey := sourceKey(row.Source.Kind, param)
 		plain := plainParams(row.Source) && len(row.Scope.Libraries) == 0 && !row.Scope.PerLibrary
@@ -223,11 +248,10 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 		}
 		if plain && pl.bySrc[skey] == nil {
 			pl.bySrc[skey] = r
-		} else {
+		} else if !isAvailabilityKind(row.Source.Kind) {
 			r.Derived = true
 			pl.derived = append(pl.derived, r)
 		}
-		pl.byRow[row.ID] = r
 	}
 	return pl
 }
@@ -253,6 +277,9 @@ func fmtAtoi(s string) (int, error) {
 // for, from its hub id ("home.rabcdefgh@2" → "rabcdefgh", 2).
 func pageRowID(hubID string) (string, core.LibraryID, bool) {
 	stem := hubStem(hubID)
+	if isAvailabilityHub(hubID) {
+		stem = hubID[strings.LastIndexByte(hubID, '.')+1:]
+	}
 	id, lib, _ := strings.Cut(stem, "@")
 	if !core.ValidRowID(id) {
 		return "", 0, false
@@ -269,11 +296,37 @@ func pageRowID(hubID string) (string, core.LibraryID, bool) {
 }
 
 // match returns the rule a served row binds to, or nil for one of Ether's
-// picks. A row built for the page binds by its row id (a fan-out row gets
+// candidates. A row built for the page binds by its row id (a fan-out row gets
 // its own rule, positioned after the row's first library).
 func (pl *pagePlan) match(row core.HomeRow) *rule {
+	base := pl.matchBase(row)
+	// Explicit Recommendations page rows are edited by their design ID.
+	if base == nil || pl.byHub == nil || base.Layer == core.RowLayerViewer {
+		return base
+	}
+	if place, ok := pl.byHub[core.RowPlacementHub(row.HubID)]; ok && place.Mode == core.PlacementHide && place.Audience.Includes(pl.viewer) {
+		hidden := *base
+		hidden.Mode, hidden.Status, hidden.Layer = core.PlacementHide, "off", core.RowLayerViewer
+		return &hidden
+	}
+	return base
+}
+
+func (pl *pagePlan) matchBase(row core.HomeRow) *rule {
 	if pl == nil {
 		return nil
+	}
+	if stem, ok := strings.CutPrefix(row.HubID, "watchlist."); ok {
+		id, _, _ := strings.Cut(stem, ".")
+		if base := pl.byRow[id]; base != nil && base.Source == KindWatchlist {
+			// Give the second half an independent placement within the same rule.
+			if core.WatchlistHubComing(row.HubID) && base.row.Source.Param(core.WatchlistSplitParam, "false") == "true" {
+				r := *base
+				r.Row = row.HubID
+				return &r
+			}
+			return base
+		}
 	}
 	if id, lib, ok := pageRowID(row.HubID); ok {
 		base := pl.byRow[id]
@@ -289,6 +342,7 @@ func (pl *pagePlan) match(row core.HomeRow) *rule {
 		}
 		r := *base
 		r.Row, r.Library = key, lib
+		r.libraryName = pl.libraries[lib].Name
 		if r.Slot > 0 {
 			// The libraries of a pinned fan-out sit together from its slot.
 			r.Slot += pl.libraryIndex(base.row, lib)
@@ -301,20 +355,6 @@ func (pl *pagePlan) match(row core.HomeRow) *rule {
 		return r
 	}
 	return nil
-}
-
-// suppressed reports whether the engine's own row of a source stays off
-// the page: the page lists the source only as rows built for it (another
-// window, other libraries), so Ether doesn't add the plain row as a pick.
-func (pl *pagePlan) suppressed(row core.HomeRow) bool {
-	if pl == nil {
-		return false
-	}
-	if _, _, ok := pageRowID(row.HubID); ok {
-		return false
-	}
-	src, param := sourceOf(row.HubID, row.Kind)
-	return pl.listed[src] && pl.bySrc[sourceKey(src, param)] == nil
 }
 
 // libraryIndex is a library's position in a one-row-per-library row.
@@ -337,6 +377,10 @@ func (pl *pagePlan) maxRows(device string, def int) int {
 		return n
 	}
 	return def
+}
+
+func (pl *pagePlan) onlyFixed() bool {
+	return pl != nil && pl.page.OnlyFixed != nil && *pl.page.OnlyFixed
 }
 
 // skipHome reports whether a library page keeps Home's titles off it.
@@ -417,10 +461,8 @@ func (r *rule) why(slot int) string {
 			return "Pinned " + who
 		}
 		return fmt.Sprintf("Pinned to #%d %s", r.Slot, who)
-	case core.PlacementShow:
-		return "Always shown " + who + "; its place follows what this viewer plays"
 	case core.PlacementAuto:
-		return "Auto: shown when it fits what this viewer plays"
+		return "Fits what this viewer plays"
 	}
 	return "Fits what this viewer plays"
 }

@@ -255,8 +255,16 @@ export function RulesPanel({
     );
     if (key) pluginFields[field] = key;
   }
+  const hiddenPluginFields = new Set(
+    pluginLibrary?.kind?.fields?.filter((field) => field.rules === false).map((field) => field.key),
+  );
   const allowedFields = pluginLibrary
-    ? FIELDS.filter((f) => f === "year" || f === "rating" || !!pluginFields[f])
+    ? FIELDS.filter(
+        (f) =>
+          f === "year" ||
+          f === "rating" ||
+          (pluginFields[f] && !hiddenPluginFields.has(pluginFields[f])),
+      )
     : FIELDS;
   const newCondition = (): Rule =>
     pluginLibrary ? newBrowseCondition("year", pluginLibrary.kind) : blank();
@@ -308,12 +316,8 @@ export function RulesPanel({
       ),
     [draft],
   );
-  const commitRules = (next: VisibilityRule[]) => {
-    if (!showOnly && isShowOnlyRules(next) && fallback !== "hide") {
-      onRules(next, "hide");
-      return;
-    }
-    onRules(next);
+  const commitRules = (next: VisibilityRule[], before = rules, beforeFallback = fallback) => {
+    onRules(next, !isShowOnlyRules(before) && isShowOnlyRules(next) ? "hide" : beforeFallback);
   };
   const openExistingRule = (i: number) => {
     const target = rules[i];
@@ -339,7 +343,13 @@ export function RulesPanel({
     );
   };
   const update = (i: number, patch: Partial<VisibilityRule>) =>
-    commitRules(rules.map((g, n) => (n === i ? { ...g, ...patch } : g)));
+    // Base the fallback on the drawer's starting state so a temporary Show-only
+    // edit doesn't leave unmatched titles hidden when the rule returns to Hide.
+    commitRules(
+      rules.map((g, n) => (n === i ? { ...g, ...patch } : g)),
+      openState?.before,
+      openState?.beforeFallback,
+    );
   const editing = open != null ? rules[open] : undefined;
   const closeRuleDrawer = () => {
     if (
@@ -362,6 +372,10 @@ export function RulesPanel({
   const visible =
     preview.data?.visible ?? Math.max(0, (preview.data?.total ?? 0) - (preview.data?.hidden ?? 0));
 
+  const kind = pluginLibrary?.kind;
+  const conditionLevel = kind?.library.catalogueField
+    ? (kind.levels.find((level) => level.launchable)?.key ?? kind.levels.at(-1)?.key)
+    : undefined;
   const renderCondition = (
     rule: Rule,
     j: number,
@@ -375,8 +389,9 @@ export function RulesPanel({
         onChange={change}
         onRemove={remove}
         renderChild={renderCondition}
-        kind={pluginLibrary?.kind}
+        kind={kind}
         libraryId={pluginLibrary?.id}
+        level={conditionLevel}
       />
     ) : (
       <RuleRow
@@ -386,7 +401,11 @@ export function RulesPanel({
         kind="include"
         mediaType={mediaType ?? editing?.mediaType ?? "mixed"}
         region={region}
-        allowedFields={allowedFields}
+        allowedFields={
+          hiddenPluginFields.has(pluginFields[rule.field] ?? "")
+            ? [...allowedFields, rule.field]
+            : allowedFields
+        }
         facetLibraryId={pluginLibrary?.id}
         facetFields={pluginFields}
         metaFor={metaFor}
@@ -605,10 +624,12 @@ export function RulesPanel({
             role="status"
           >
             <Eye className="shrink-0 text-success" size={24} aria-hidden />
-            {t("{shown} shown · {hidden} hidden", {
-              shown: formatNumber(visible),
-              hidden: formatNumber(preview.data?.hidden ?? 0),
-            })}
+            {preview.data
+              ? t("{shown} shown · {hidden} hidden", {
+                  shown: formatNumber(visible),
+                  hidden: formatNumber(preview.data.hidden),
+                })
+              : null}
           </div>
         </div>
         <aside
@@ -688,9 +709,7 @@ export function RulesPanel({
           // The browser is its own height-bounded scroller (.catalog-scroll);
           // a scrolling drawer body would let it grow to all its pages and
           // make its infinite scroll load the whole library.
-          bodyClassName={
-            browse && !pluginLibrary ? "flex min-h-0 flex-col overflow-hidden" : undefined
-          }
+          bodyClassName={"flex min-h-0 flex-col overflow-hidden"}
         >
           {browse && pluginLibrary ? (
             <PluginBrowse

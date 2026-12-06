@@ -145,7 +145,7 @@ function metadataRoutes() {
 
 describe("Watchlists (Viewers)", () => {
   it("starts monitoring and notifications off and saves opt-in settings in place", async () => {
-    const { fake } = renderAppWith("/viewers", discoveryRoutes());
+    const { fake } = renderAppWith("/viewers/watchlists", discoveryRoutes());
     const enabled = await screen.findByLabelText("Watchlist monitoring", {}, WAIT);
     expect(enabled).not.toBeChecked();
     expect(screen.getByLabelText("Tell me too")).not.toBeChecked();
@@ -170,7 +170,7 @@ describe("Watchlists (Viewers)", () => {
   });
 
   it("saves Plex Friends' Watchlist RSS URLs, redacts them on reload, and shows shared-row status", async () => {
-    const { fake } = renderAppWith("/viewers", discoveryRoutes({ enabled: true }));
+    const { fake } = renderAppWith("/viewers/watchlists", discoveryRoutes({ enabled: true }));
     const friendsRss = await screen.findByLabelText("Friends' Watchlist RSS", {}, WAIT);
     expect(
       screen.getByText(
@@ -210,7 +210,7 @@ describe("Watchlists (Viewers)", () => {
 
   it("summarizes Plex friends' watchlists in a collapsible panel and filters rate-limited friends", async () => {
     const { fake } = renderAppWith(
-      "/viewers",
+      "/viewers/watchlists",
       discoveryRoutes({
         enabled: true,
         extra: {
@@ -331,6 +331,12 @@ describe("Metadata › Ratings", () => {
   it("edits rating sources in place and checks a title's badges", async () => {
     const { fake } = renderAppWith("/metadata/ratings", metadataRoutes());
     const toggle = await screen.findByLabelText("External ratings", {}, WAIT);
+    expect(screen.queryByRole("complementary", { name: "Metadata controls" })).toBeNull();
+    const sources = screen.getByRole("heading", { name: "Rating sources" }).closest("section")!;
+    const badges = screen.getByRole("region", { name: "Title badges" });
+    const scores = screen.getByRole("region", { name: "Available scores" });
+    expect(sources.compareDocumentPosition(badges) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(badges.compareDocumentPosition(scores) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Edit rating sources/ })).toBeNull();
     expect(screen.queryByLabelText("Viewer")).toBeNull();
     expect(screen.queryByRole("region", { name: "Plex rating fields" })).toBeNull();
@@ -361,7 +367,6 @@ describe("Metadata › Ratings", () => {
     );
 
     const name = fake.catalog[0]!.title;
-    const badges = screen.getByRole("region", { name: "Title badges" });
     fireEvent.change(within(badges).getByLabelText("Search titles"), {
       target: { value: name },
     });

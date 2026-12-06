@@ -7,6 +7,10 @@ import (
 	"path"
 )
 
+// MaxPlaybackExtents bounds the total extent count of an expanded feature,
+// including each occurrence of a repeated clip.
+const MaxPlaybackExtents = maxTotalExtents
+
 // Extent is one contiguous run of ISO image bytes.
 type Extent struct {
 	Offset, Length int64
@@ -32,6 +36,7 @@ type Clip struct {
 
 // Analysis is what an ISO image holds.
 type Analysis struct {
+	Menus Menus
 	// Label is the volume identifier, which groups the discs of one title.
 	Label string
 	// Files is every non-empty file.
@@ -71,7 +76,13 @@ func Analyze(ctx context.Context, r io.ReaderAt, size int64, progress func(done,
 		}
 		out.Files = append(out.Files, fileOf(e))
 	}
-	if mf := ResolveMainFeature(ctx, rs, entries, progress); mf != nil {
+	var ig bool
+	mf := resolveMainFeature(ctx, rs, entries, progress, &ig)
+	out.Menus = detectMenus(rs, out.Files, ig)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if mf != nil {
 		out.DurationTicks = mf.DurationTicks
 		for i, e := range mf.Streams {
 			c := Clip{File: fileOf(e)}

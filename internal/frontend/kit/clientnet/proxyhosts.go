@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -13,9 +14,8 @@ import (
 
 // A trusted proxy may be named instead of numbered, for example a Docker
 // container ("nginx-proxy-manager") whose address changes when it is
-// recreated. Names are resolved through the system resolver, which inside a
-// Docker network is Docker's own DNS, and re-resolved in the background so a
-// request never waits on DNS after the first lookup.
+// recreated. Lookups start on use and refresh asynchronously while the last
+// answer is still usable.
 const (
 	proxyHostTTL      = 30 * time.Second
 	proxyHostRetry    = 5 * time.Second
@@ -23,23 +23,22 @@ const (
 )
 
 // lookupProxyHost resolves a proxy name. Tests replace it.
-var lookupProxyHost = func(ctx context.Context, host string) ([]netip.Addr, error) {
-	return LookupProxyHost(ctx, host)
-}
+var lookupProxyHost = LookupProxyHost
 
 type proxyHostEntry struct {
-	prefixes     []netip.Prefix
-	expires      time.Time
-	staleUntil   time.Time
-	initialUntil time.Time
-	refreshing   bool
-	ready        chan struct{}
+	prefixes   []netip.Prefix
+	expires    time.Time
+	staleUntil time.Time
+	refreshing bool
+	ready      chan struct{}
 }
 
-var proxyHosts struct {
+type hostCache struct {
 	mu      sync.Mutex
 	entries map[string]*proxyHostEntry
 }
+
+var proxyHosts, homeHosts hostCache
 
 var errProxyEntry = errors.New("enter an IP address, a CIDR range or a host or container name (for example 192.168.1.5, 10.0.0.0/8 or nginx-proxy-manager)")
 
@@ -102,26 +101,26 @@ func HasProxyHostNames(entries []string) bool {
 	return false
 }
 
-// startProxyHost starts a lookup on first use or refreshes an expired entry.
-// Only callers sharing the initial lookup may wait for it.
-func startProxyHost(name string) (*proxyHostEntry, <-chan struct{}) {
-	proxyHosts.mu.Lock()
-	defer proxyHosts.mu.Unlock()
-	if proxyHosts.entries == nil {
-		proxyHosts.entries = make(map[string]*proxyHostEntry)
+// start begins a lookup on first use or refreshes an expired entry. Home
+// lookups wait only on first use. Proxy lookups may also wait after expiry.
+func (cache *hostCache) start(name string, home bool) (*proxyHostEntry, <-chan struct{}) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.entries == nil {
+		cache.entries = make(map[string]*proxyHostEntry)
 	}
-	e := proxyHosts.entries[name]
+	e := cache.entries[name]
 	now := time.Now()
 	if e == nil {
-		e = &proxyHostEntry{initialUntil: now.Add(proxyLookupBudget)}
-		proxyHosts.entries[name] = e
+		e = &proxyHostEntry{}
+		cache.entries[name] = e
 	}
 	if !e.refreshing && !now.Before(e.expires) {
 		e.refreshing = true
 		e.ready = make(chan struct{})
-		go resolveProxyHost(name, e, lookupProxyHost)
+		go cache.resolve(name, e, lookupProxyHost, home)
 	}
-	if e.expires.IsZero() && now.Before(e.initialUntil) {
+	if e.refreshing && !now.Before(e.staleUntil) && (!home || e.expires.IsZero()) {
 		return e, e.ready
 	}
 	return e, nil
@@ -134,7 +133,15 @@ func localProxyIP(ip netip.Addr) bool {
 	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()
 }
 
-func resolveProxyHost(name string, e *proxyHostEntry, lookup func(context.Context, string) ([]netip.Addr, error)) {
+func proxyDNSTimedOut(err error) bool {
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+		return false
+	}
+	return errors.Is(err, context.DeadlineExceeded) || (dnsErr != nil && dnsErr.IsTimeout)
+}
+
+func (cache *hostCache) resolve(name string, e *proxyHostEntry, lookup func(context.Context, string) ([]netip.Addr, error), home bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), proxyLookupBudget)
 	defer cancel()
 	addrs, err := lookup(ctx, name)
@@ -143,7 +150,7 @@ func resolveProxyHost(name string, e *proxyHostEntry, lookup func(context.Contex
 		seen := make(map[netip.Addr]struct{})
 		for _, a := range addrs {
 			a = a.Unmap().WithZone("")
-			if !localProxyIP(a) {
+			if !a.IsValid() || (!home && !localProxyIP(a)) {
 				continue
 			}
 			if _, dup := seen[a]; dup {
@@ -153,13 +160,10 @@ func resolveProxyHost(name string, e *proxyHostEntry, lookup func(context.Contex
 			prefixes = append(prefixes, netip.PrefixFrom(a, a.BitLen()))
 		}
 	}
-	var dnsErr *net.DNSError
-	notFound := errors.As(err, &dnsErr) && dnsErr.IsNotFound
-	timedOut := !notFound && (errors.Is(err, context.DeadlineExceeded) ||
-		(dnsErr != nil && dnsErr.IsTimeout))
+	timedOut := proxyDNSTimedOut(err)
 
-	proxyHosts.mu.Lock()
-	defer proxyHosts.mu.Unlock()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
 	now := time.Now()
 	e.expires = now.Add(proxyHostRetry)
 	switch {
@@ -192,18 +196,16 @@ func resetProxyHosts() {
 func proxyEntryHost(raw string) string {
 	s := strings.TrimSpace(raw)
 	if i := strings.Index(s, "://"); i > 0 {
-		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
-			return u.Hostname()
+		if u, err := url.Parse(s); err == nil {
+			host := u.Hostname()
+			if host != "" && !strings.Contains(host, "/") && (!strings.Contains(host, ":") || strings.HasPrefix(u.Host, "[")) {
+				return host
+			}
 		}
 		return s
 	}
-	if strings.Count(s, ":") == 1 && !strings.Contains(s, "/") {
-		if host, _, err := net.SplitHostPort(s); err == nil && host != "" {
-			return host
-		}
-	}
-	if strings.HasPrefix(s, "[") {
-		if host, _, err := net.SplitHostPort(s); err == nil {
+	if host, port, err := net.SplitHostPort(s); err == nil && host != "" && !strings.Contains(host, "/") {
+		if _, err := strconv.ParseUint(port, 10, 16); err == nil {
 			return host
 		}
 	}

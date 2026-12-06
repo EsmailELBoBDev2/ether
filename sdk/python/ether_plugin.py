@@ -31,6 +31,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, TypedDict, Union
 
@@ -69,14 +70,89 @@ _BANNED_COPY_RE = re.compile(r"\b(simply|easily|just)\b", re.IGNORECASE)
 _INTERP_RE = re.compile(r"\{([A-Za-z0-9_]+)\}")
 
 
-class PluginHttpError(Exception):
-    """Structured HTTP error raised by a plugin route handler."""
+# Wire types for hosted folder results. Python sidecars cannot invoke these
+# host operations, but can consume their results in plugin data or fixtures.
+class _FolderEntryRequired(TypedDict):
+    name: str
+    path: str
+    dir: bool
 
-    def __init__(self, status: int, code: str, message: str) -> None:
+
+class FolderEntry(_FolderEntryRequired, total=False):
+    size: int
+    mtime: int
+
+
+class FolderListOptions(TypedDict, total=False):
+    cursor: str
+    limit: int
+
+
+class FolderPage(TypedDict):
+    entries: List[FolderEntry]
+    nextCursor: str
+    truncated: bool
+
+
+class FolderHashOptions(TypedDict, total=False):
+    algorithms: List[Literal["crc32", "md5", "sha1", "oshash", "phash"]]
+
+
+class _FolderHashMetadata(TypedDict):
+    size: int
+    modTime: int
+
+
+class FolderHash(_FolderHashMetadata, total=False):
+    crc32: str
+    md5: str
+    sha1: str
+    oshash: str
+    phash: str
+
+
+class _FolderHashJobStatus(TypedDict):
+    id: str
+    state: Literal["running", "done", "canceled", "error"]
+    bytes: int
+
+
+class FolderHashJob(_FolderHashJobStatus, total=False):
+    result: FolderHash
+    error: str
+
+
+class _FolderFrameRequest(TypedDict):
+    atSec: float
+    width: int
+
+
+class FolderFrameOptions(_FolderFrameRequest, total=False):
+    libraryKey: str
+
+
+class FolderFrame(TypedDict):
+    ref: str
+    libraryKey: str
+
+
+class PluginHttpError(Exception):
+    """Owner-facing route error.
+
+    Ether recognizes auth, rate_limited, upstream_unavailable, not_found and
+    invalid_settings. Use a message that contains no credentials.
+    HTTP 429 and 503, rate_limited and upstream_unavailable apply backoff
+    without counting toward auto-disable. retry_after_seconds is optional.
+    """
+
+    def __init__(
+        self, status: int, code: str, message: str, retry_after_seconds: Optional[int] = None
+    ) -> None:
         super().__init__(message)
         self.status = int(status)
         self.code = str(code)
         self.message = str(message)
+        self.retry_after_seconds = retry_after_seconds
 
 
 PluginRouteError = PluginHttpError
@@ -752,7 +828,7 @@ class _HttpClient:
         return self._call("POST", "/ether/plugin-host/data/http.hash", [req])
 
     def fetch_to_cache(self, req: Dict[str, Any]) -> Dict[str, Any]:
-        """Stream a remote GET into the plugin's library cache (`{url, headers?, keepHeadersOnRedirect?, libraryKey, name, timeoutMs?, resume?}`). Defaults to a 10 min timeout (also the ceiling on viewer/request paths; jobs, schedules, and background contexts may raise `timeoutMs` up to the calling job's remaining deadline). Set `resume: True` to continue a partial download with `Range: bytes=<cached>-` when validators match."""
+        """Stream a remote GET into the plugin's library cache (`{url, headers?, keepHeadersOnRedirect?, libraryKey, name, timeoutMs?, resume?, connections?}`). Defaults to a 10 min timeout (also the ceiling on viewer/request paths; jobs, schedules, and background contexts may raise `timeoutMs` up to the calling job's remaining deadline). Set `resume: True` to continue a partial download when validators match, preserving progress per range. `connections` defaults to 1. Jobs, schedules, and background calls can request up to 6 concurrent ranges, sharing the host's limit of 6 per origin."""
         return self._call("POST", "/ether/plugin-host/data/http.fetchToCache", [req])
 
     fetchToCache = fetch_to_cache
@@ -1152,9 +1228,12 @@ class _FrontendClient:
         source: Optional[str] = None,
         absolute: bool = False,
         viewer_token: Optional[str] = None,
+        fallback: bool = False,
     ) -> str:
         checked = _check_part_index(part_index)
         checked_source = _check_stream_source(source)
+        if not isinstance(fallback, bool) or (fallback and not checked_source):
+            raise ValueError("stream url: fallback requires a named source")
         if not isinstance(absolute, bool):
             raise ValueError("stream url: absolute must be a bool")
         payload: Dict[str, Any] = {"viewerId": int(viewer_id), "itemRef": str(item_ref)}
@@ -1162,6 +1241,8 @@ class _FrontendClient:
             payload["partIndex"] = checked
         if checked_source is not None:
             payload["source"] = checked_source
+            if fallback:
+                payload["fallback"] = True
         if absolute:
             payload["absolute"] = True
         tok = (
@@ -1230,7 +1311,16 @@ class RemoteHostClient:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 return resp.read()
 
-        def put(self, library_key: str, name: str, data: bytes) -> str:
+        def put(
+            self, library_key: str, name: str, data: Optional[bytes],
+            options: Optional["CachePutOptions"] = None,
+        ) -> str:
+            if options is not None or data is None:
+                payload = None if data is None else {"bodyBase64": base64.b64encode(data).decode("ascii")}
+                result = self._p._call_json(
+                    "POST", "/ether/plugin-host/data/cache.put", [library_key, name, payload, options]
+                )
+                return str((result or {}).get("blob") or "")
             q = urllib.parse.urlencode({"name": name})
             raw = self._request("POST", f"/ether/plugin-host/cache/{urllib.parse.quote(library_key)}?{q}", data)
             return str(json.loads(raw or b"{}").get("blob") or "")
@@ -1242,6 +1332,14 @@ class RemoteHostClient:
             norm = _check_data_range(data_range)
             res = self._p._call_json("POST", "/ether/plugin-host/data/cache.read", [str(blob_ref), norm])
             return base64.b64decode((res or {}).get("bodyBase64") or "")
+
+        def stat(self, blob_ref: str) -> "CacheStatResult":
+            """Return size and digests for an owned blob."""
+            token = self._p.viewer_token
+            return self._p._call_json(
+                "POST", "/ether/plugin-host/data/cache.stat", [str(blob_ref)],
+                extra_headers={HEADER_VIEWER_TOKEN: token} if token else None,
+            )
 
         def rasterize(
             self,
@@ -1364,6 +1462,7 @@ class PluginContext:
     query: Dict[str, str]
     ether: Any
     i18n: I18nHelper
+    upload: Optional["FrontendUpload"] = None
 
     @property
     def pickToken(self) -> Optional[str]:
@@ -1382,6 +1481,7 @@ class PluginContext:
         part_index: Optional[int] = None,
         source: Optional[str] = None,
         absolute: bool = False,
+        fallback: bool = False,
     ) -> str:
         """Mint a scoped Ether stream URL for one of this plugin's own kind
         items (spec §6.5), optionally scoped to a zero-based part (#576), a
@@ -1393,6 +1493,8 @@ class PluginContext:
             raise RuntimeError("stream url: no host service available")
         checked = _check_part_index(part_index)
         checked_source = _check_stream_source(source)
+        if not isinstance(fallback, bool) or (fallback and not checked_source):
+            raise ValueError("stream url: fallback requires a named source")
         if not isinstance(absolute, bool):
             raise ValueError("stream url: absolute must be a bool")
         raw = _get_header(self.headers, "X-Ether-Viewer")
@@ -1405,6 +1507,8 @@ class PluginContext:
         kwargs: Dict[str, Any] = {}
         if checked_source is not None:
             kwargs["source"] = checked_source
+            if fallback:
+                kwargs["fallback"] = True
         if absolute:
             kwargs["absolute"] = True
         if kwargs:
@@ -1514,11 +1618,16 @@ def _ok_response(
     return {"status": status, "headers": merged, "body": body}
 
 
-def _error_response(status: int, code: str, message: str) -> Dict[str, Any]:
+def _error_response(
+    status: int, code: str, message: str, retry_after_seconds: Optional[int] = None
+) -> Dict[str, Any]:
+    error: Dict[str, Any] = {"code": code, "message": message}
+    if retry_after_seconds is not None:
+        error["retryAfterSeconds"] = retry_after_seconds
     return {
         "status": status,
         "headers": {"Content-Type": "application/json"},
-        "body": {"error": {"code": code, "message": message}},
+        "body": {"error": error},
     }
 
 
@@ -1696,7 +1805,7 @@ class PluginInstance:
             ctx = self._build_context(req)
             return self._dispatch_core(req, ctx)
         except PluginHttpError as exc:
-            return _error_response(exc.status, exc.code, exc.message)
+            return _error_response(exc.status, exc.code, exc.message, exc.retry_after_seconds)
         except Exception as exc:
             return _error_response(500, "internal_error", str(exc) or "Internal plugin error.")
 
@@ -1813,6 +1922,16 @@ class PluginInstance:
                 open_req["fileIndex"] = int(raw_index)
             return _ok_response(fn(open_req, ctx))
 
+        if method == "POST" and path == "/ether/source/file-coverage":
+            fn = self.routes.get("file_coverage") or self.routes.get("fileCoverage")
+            if not fn:
+                return _error_response(404, "not_found", "File coverage handler is not registered.")
+            body = _parse_json_body(req.get("body"))
+            root, paths = body.get("root"), body.get("paths")
+            if not isinstance(root, str) or not root or not isinstance(paths, list) or len(paths) > 32 or not all(isinstance(path, str) for path in paths):
+                return _error_response(400, "invalid_request", "File coverage requires a root and up to 32 paths.")
+            return _ok_response(fn({"root": root, "paths": paths}, ctx))
+
         if method == "GET" and path == "/ether/search":
             fn = self.routes.get("source_search") or self.routes.get("sourceSearch")
             if not fn:
@@ -1848,6 +1967,14 @@ class PluginInstance:
                     ctx,
                 )
             )
+
+        if method == "POST" and path == "/ether/debrid/hints":
+            fn = self.routes.get("debrid_cache_hints") or self.routes.get("debridCacheHints")
+            if not fn:
+                return _error_response(404, "not_found", "Debrid cache hints handler is not registered.")
+            body_obj = _parse_json_body(req.get("body"))
+            candidates = body_obj.get("candidates")
+            return _ok_response(fn({"candidates": candidates if isinstance(candidates, list) else []}, ctx))
 
         if method == "GET" and path == "/ether/channels.json":
             fn = self.routes.get("channels")
@@ -2230,10 +2357,23 @@ class PluginInstance:
             req_body = req.get("body")
             if req_body is None and isinstance(req.get("bodyBase64"), str):
                 req_body = base64.b64decode(req["bodyBase64"])
+            headers = dict(req.get("headers") or {})
+            upload = req.get("upload")
+            if _get_header(headers, "X-Ether-Frontend-Upload") == "1":
+                try:
+                    upload = _parse_json_body(req_body)
+                except (ValueError, UnicodeError):
+                    return _error_response(400, "invalid_upload", "Invalid frontend upload metadata.")
+            if upload is not None:
+                ctx.upload = upload
+                req_body = b""
+                headers = {k: v for k, v in headers.items() if k.lower() not in ("content-type", "x-ether-frontend-upload")}
+                if upload.get("contentType"):
+                    headers["Content-Type"] = upload["contentType"]
             if accepts_ctx:
-                status, headers, resp_body = handle_fn(method, sub_path, dict(req.get("headers") or {}), req_body or b"", ctx)
+                status, headers, resp_body = handle_fn(method, sub_path, headers, req_body or b"", ctx)
             else:
-                status, headers, resp_body = handle_fn(method, sub_path, dict(req.get("headers") or {}), req_body or b"")
+                status, headers, resp_body = handle_fn(method, sub_path, headers, req_body or b"")
             # A HEAD reply carries headers only, exactly as a real server would.
             if method == "HEAD":
                 resp_body = b""
@@ -2969,6 +3109,7 @@ class MockHostClient:
         self.last_stream_url: Optional[Tuple[int, str]] = None
         self.last_stream_url_part: Optional[int] = None
         self.last_stream_url_source: Optional[str] = None
+        self.last_stream_url_fallback: bool = False
         self.last_stream_url_absolute: bool = False
         self.stream_origin: str = "http://ether.test"
         self.http_handler: Callable[[Dict[str, Any]], Dict[str, Any]] = lambda req: {
@@ -3032,14 +3173,18 @@ class MockHostClient:
             part_index: Optional[int] = None,
             source: Optional[str] = None,
             absolute: bool = False,
+            fallback: bool = False,
         ) -> str:
             checked = _check_part_index(part_index)
             checked_source = _check_stream_source(source)
+            if not isinstance(fallback, bool) or (fallback and not checked_source):
+                raise ValueError("stream url: fallback requires a named source")
             if not isinstance(absolute, bool):
                 raise ValueError("stream url: absolute must be a bool")
             self._p.last_stream_url = (int(viewer_id), str(item_ref))
             self._p.last_stream_url_part = checked
             self._p.last_stream_url_source = checked_source
+            self._p.last_stream_url_fallback = fallback
             self._p.last_stream_url_absolute = absolute
             base = f"/ether/v1/kind-media/mock-{int(viewer_id)}"
             rel = base if checked is None else f"{base}?part={checked}"
@@ -3252,8 +3397,8 @@ class MockHostClient:
 
         def resolve_sources_with_result(self, query: Union[SourceQuery, Dict[str, Any]]) -> SourceResolveResult:
             if self._p.source_handler is not None:
-                res = self._p.source_handler(dict(query))
-                out: Dict[str, Any] = {"candidates": list((res or {}).get("candidates") or [])}
+                res = self._p.source_handler(dict(query)) or {}
+                out: Dict[str, Any] = {"candidates": list(res.get("candidates") or [])}
                 if res and "indexers" in res and res["indexers"] is not None:
                     out["indexers"] = list(res["indexers"])
                 if res and "pending" in res and res["pending"] is not None:
@@ -3262,6 +3407,9 @@ class MockHostClient:
                     out["searchId"] = str(res["searchId"])
                 if res and "done" in res and res["done"] is not None:
                     out["done"] = bool(res["done"])
+                for key in ("enabled", "cachedOnly"):
+                    if isinstance(res.get(key), bool):
+                        out[key] = res[key]
                 return out  # type: ignore[return-value]
             out = {"candidates": list(self._p.sources)}
             if self._p.source_indexers is not None:
@@ -3288,6 +3436,16 @@ class MockHostClient:
             norm = _check_data_range(data_range, max_bytes=cap)
             raw = self._p.blobs[blob_ref]
             return raw[norm["offset"] : norm["offset"] + norm["length"]]
+
+        def stat(self, blob_ref: str) -> "CacheStatResult":
+            raw = self.open(blob_ref)
+            return {
+                "size": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "sha1": hashlib.sha1(raw).hexdigest(),
+                "md5": hashlib.md5(raw).hexdigest(),
+                "crc32": f"{zlib.crc32(raw):08x}",
+            }
 
         def rasterize(
             self,
@@ -3380,7 +3538,6 @@ class MockHostClient:
         ) -> ArchiveExtractResult:
             import io
             import zipfile
-            import zlib
 
             with zipfile.ZipFile(io.BytesIO(self._p.blobs[blob_ref])) as zf:
                 infos = zf.infolist()
@@ -3921,14 +4078,27 @@ def create_test_harness(
 MAX_KIND_LIBRARY_SHELVES = 40
 
 
+class KindDetailFactDecl(TypedDict):
+    field: str
+    label: str
+
+
+class KindLevelPresentation(TypedDict, total=False):
+    cardShape: Literal["poster", "landscape", "square"]
+    viewerActions: list[Literal["watched", "favorite", "watchlist", "rating", "resume", "playlist", "download"]]
+    detailFacts: list[KindDetailFactDecl]
+
+
 class KindLevel(TypedDict, total=False):
     """One hierarchy level of a contributed media kind."""
 
+    presentation: KindLevelPresentation
     key: str
     label: str
     parent: str
     media: Literal["video", "music", "audiobook", "book", "podcast", "photo"]
     role: str
+    launchable: bool
     playable: bool
     container: bool
     members: bool
@@ -3955,7 +4125,10 @@ class KindLibraryShelf(TypedDict, total=False):
 
 
 class KindLibraryTab(TypedDict, total=False):
-    """One sub-tab declared on a kind library (up to 50)."""
+    """One sub-tab declared on a kind library (up to 50).
+
+    A view or collections tab can use a sort declared in browse.sorts.
+    """
 
     key: str
     label: str
@@ -3967,7 +4140,7 @@ class KindLibraryTab(TypedDict, total=False):
     layout: Literal["grid", "list", "timeline"]
     search: bool
     searchPlaceholder: str
-    sort: Literal["title", "added", "released", "year", "rating", "index", "lastViewed"]
+    sort: str
     direction: Literal["asc", "desc"]
     filters: Dict[str, Any]
     shelves: List[KindLibraryShelf]
@@ -3982,7 +4155,10 @@ class KindBrowseExpand(TypedDict, total=False):
 
 
 class KindBrowseDecl(TypedDict, total=False):
-    """Browse configuration on a contributed content kind."""
+    """Browse configuration on a contributed content kind.
+
+    Sort IDs include field:<key> for indexed int, float, date and duration fields.
+    """
 
     sorts: List[str]
     facets: List[str]
@@ -4012,7 +4188,10 @@ class KindBrowseFacetGroup(TypedDict, total=False):
 
 
 class KindBrowseQuery(TypedDict, total=False):
-    """Query passed to kinds.browse from a frontend adapter (#615, #767, #807)."""
+    """Query passed to kinds.browse from a frontend adapter.
+
+    Sort IDs include field:<key> and accept :asc or :desc.
+    """
 
     parentId: str
     level: str
@@ -4119,16 +4298,27 @@ class ScreenMeta(TypedDict, total=False):
     frontends: List[str]
 
 
+class UsenetMissingFile(TypedDict):
+    """Posted file with confirmed missing articles, indexed in NZB document order."""
+
+    index: int
+    path: str
+    missing: int
+
+
 class UsenetCheckResult(TypedDict, total=False):
     """Sampled Usenet article availability verdict for one NZB (usenet_check)."""
 
     available: bool
     checked: int
     missing: int
+    missingFiles: List[UsenetMissingFile]
     cached: bool
     playbackFailed: bool
     reason: str
     checkedAt: int
+    probe: MediaProbeResult
+    probeError: Literal["budget_exhausted", "timeout", "unavailable"]
 
 
 class ReleaseFile(TypedDict, total=False):
@@ -4147,6 +4337,18 @@ class DebridServiceRef(TypedDict):
     name: str
 
 
+class PluginReleaseRef(TypedDict, total=False):
+    """A source plugin's release: the plugin and its lazy stream id.
+    For a file inside a folder the owner granted that plugin, ``id``
+    is instead an opaque Ether reference (``ether-file:...``) that
+    Ether maps back to the file server-side: hand it back unchanged,
+    never parse it. The path never leaves Ether, and the plugin's
+    grants are rechecked every time the file is listed or opened."""
+
+    plugin: str
+    id: str
+
+
 class SourceCandidate(TypedDict, total=False):
     """One Ether-found release candidate returned by sources.resolve.
 
@@ -4162,6 +4364,7 @@ class SourceCandidate(TypedDict, total=False):
     nzbRef: str
     torrentRef: str
     fileIndex: int
+    file: str
     title: str
     size: int
     seeders: int
@@ -4176,6 +4379,7 @@ class SourceCandidate(TypedDict, total=False):
     files: List[ReleaseFile]
     fileCount: int
     usenetCheck: UsenetCheckResult
+    pluginRelease: PluginReleaseRef
 
 
 class IndexerRef(TypedDict, total=False):
@@ -4202,13 +4406,16 @@ class IndexerSearchStatus(TypedDict, total=False):
 
 
 class SourceResolveResult(TypedDict, total=False):
-    """Full response envelope from sources.resolve."""
+    """Full sources.resolve result. Debrid policy uses enabled and cachedOnly."""
 
     candidates: List[SourceCandidate]
+    enabled: bool
+    cachedOnly: bool
     indexers: List[IndexerSearchStatus]
     pending: List[IndexerRef]
     searchId: str
     done: bool
+    probeSkipped: bool  # release_files ran without the content probe; files without a known size are approximate (see sizeApproximate)
 
 
 class NZBIdentity(TypedDict):
@@ -4224,6 +4431,7 @@ class SourceQuery(TypedDict, total=False):
         "indexer_search_results",
         "indexer_search_cancel",
         "indexers",
+        "debrid",
         "debrid_check",
         "debrid_acquire",
         "release_files",
@@ -4251,7 +4459,9 @@ class SourceQuery(TypedDict, total=False):
     torrentRef: str
     nzbIdentity: NZBIdentity
     candidate: SourceCandidate
+    probe: bool
     fileCount: int
+    skipProbe: bool  # release_files, Usenet only: skip the PAR2/yEnc probe when file names are readable
 
 
 class TrackHint(TypedDict, total=False):
@@ -4310,6 +4520,7 @@ class PlayableSource(TypedDict, total=False):
     the plugin's order across tiers. Omit ``tier`` to keep exact plugin order.
     """
 
+    connections: int
     path: str
     id: str
     label: str
@@ -4334,6 +4545,33 @@ class PlayableSource(TypedDict, total=False):
     parts: List[Dict[str, Any]]
 
 
+class KindResolveClient(TypedDict, total=False):
+    """Source constraints. host_refused is the host-refused subset of exclude."""
+
+    accept: List[str]
+    exclude: List[str]
+    host_refused: List[str]
+
+
+class KindResolveRequest(TypedDict, total=False):
+    libraryKey: str
+    item: Dict[str, Any]
+    partIndex: int
+    source: str
+    client: KindResolveClient
+
+
+class KindResolveResponse(TypedDict, total=False):
+    """Ordered sources with optional pending preparation if cache policy blocks them all."""
+
+    sources: List[PlayableSource]
+    pending: bool
+    retryInMs: int
+    job: str
+    parts: List[Dict[str, Any]]
+    ttlSec: int
+
+
 class CatalogProvider:
     """Serve browse/detail for one declared kind. Items are plain dicts in
     the KindItem wire shape; requests are dicts with an extra ``kind`` key."""
@@ -4352,7 +4590,7 @@ class CatalogProvider:
 class KindResolver:
     """Turn a playable item into ordered playable sources."""
 
-    def resolve(self, ctx: PluginContext, req: Dict[str, Any]) -> Dict[str, Any]:
+    def resolve(self, ctx: PluginContext, req: KindResolveRequest) -> KindResolveResponse:
         raise NotImplementedError
 
 
@@ -4374,6 +4612,38 @@ class KindLiveProvider:
         raise NotImplementedError
 
 
+class FrontendUploadPath(TypedDict):
+    path: str
+    maxBytes: int
+
+
+class CacheStatResult(TypedDict):
+    size: int
+    sha256: str
+    sha1: str
+    md5: str
+    crc32: str
+
+
+class FrontendUploadBlob(CacheStatResult, total=False):
+    ref: str
+    contentType: str
+    field: str
+    filename: str
+
+
+class FrontendUpload(TypedDict, total=False):
+    contentType: str
+    blob: FrontendUploadBlob
+    files: List[FrontendUploadBlob]
+    fields: Dict[str, List[str]]
+
+
+class CachePutOptions(TypedDict, total=False):
+    durable: bool
+    fromBlob: str
+
+
 class FrontendAdapterMeta(TypedDict, total=False):
     """One ``contributes.frontendAdapters[]`` manifest entry."""
 
@@ -4386,6 +4656,7 @@ class FrontendAdapterMeta(TypedDict, total=False):
     auth: Literal["ether_token", "basic", "none_lan", "query_credentials"]
     libraries: List[str]
     searchPaths: List[str]
+    uploadPaths: List[FrontendUploadPath]
     # Path to an SVG or PNG inside the package, shown as the adapter's mark
     # on the Apps page. Without one the plugin's icon stands in.
     icon: str
@@ -4431,12 +4702,13 @@ def stream_url(
     part_index: Optional[int] = None,
     source: Optional[str] = None,
     absolute: bool = False,
+    fallback: bool = False,
 ) -> str:
     """Mint an Ether stream URL for one of this plugin's own kind items
     (spec §6.5), optionally pinned to a zero-based part (#576), a resolver
     PlayableSource.id (#661), and/or resolved to an absolute URL (#772). Kept
     as a thin wrapper over PluginContext.stream_url."""
-    return ctx.stream_url(item_ref, part_index=part_index, source=source, absolute=absolute)
+    return ctx.stream_url(item_ref, part_index=part_index, source=source, absolute=absolute, fallback=fallback)
 
 
 def kinds_visible(
@@ -4535,6 +4807,8 @@ class _KindsClient:
         - ``nzb_request``: return a file list and a vault reference using
           ``nzbRef`` or ``nzbIdentity``.
         - ``debrid_check`` / ``debrid_acquire``: check or acquire torrents.
+          Use ``resolve_sources_with_result`` to read owner policy from
+          ``debrid`` or ``debrid_check``.
         - ``release_files``: list files inside a torrent or NZB candidate.
         - ``usenet_check``: sampled NNTP article check for a Usenet
           ``candidate`` (or ``nzbUrl``). Returns one candidate with
@@ -4564,7 +4838,7 @@ class _KindsClient:
         return result[0]
 
     def resolve_sources_with_result(self, query: Union[SourceQuery, Dict[str, Any]]) -> SourceResolveResult:
-        """Run ``sources.resolve`` and return the full envelope (``candidates``, ``indexers``, ``pending``, ``searchId``, ``done``) (#733)."""
+        """Run ``sources.resolve`` and return candidates, search progress, or debrid policy."""
         result = self._call("POST", "/ether/plugin-host/sources/resolve", dict(query)) or {}
         out: Dict[str, Any] = {"candidates": list(result.get("candidates") or [])}
         if "indexers" in result and result["indexers"] is not None:
@@ -4575,6 +4849,9 @@ class _KindsClient:
             out["searchId"] = str(result["searchId"])
         if "done" in result and result["done"] is not None:
             out["done"] = bool(result["done"])
+        for key in ("enabled", "cachedOnly"):
+            if isinstance(result.get(key), bool):
+                out[key] = result[key]
         return out  # type: ignore[return-value]
 
 

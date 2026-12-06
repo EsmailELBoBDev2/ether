@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 )
 
 // baseCaps is what a product/platform can play when the client sends no
@@ -38,8 +39,8 @@ func (pr *Request) ClientCapsWith(remoteMaxKbps int, overrides []frontend.Client
 		return frontend.ClientCaps{}
 	}
 	// Plex Web's browser split, desktop mpv clients, Plezy's platform split
-	// and the Fire TV 4K Max model patch all live in the registry. An owner
-	// override sits under the headers this request actually sent.
+	// and the Fire TV 4K Max model patch all live in the registry. Device
+	// edits are reapplied after the client profile is parsed.
 	b := playbackCaps(pr, overrides)
 	c := frontend.ClientCaps{
 		Protocol:                   "plex",
@@ -51,6 +52,7 @@ func (pr *Request) ClientCapsWith(remoteMaxKbps int, overrides []frontend.Client
 		PlatformVersion:            pr.PlatformVersion,
 		Device:                     pr.Device,
 		DeviceName:                 pr.DeviceName,
+		Model:                      pr.Model,
 		ClientID:                   pr.ClientID,
 		Version:                    pr.Version,
 		MaxHeight:                  b.maxHeight,
@@ -81,11 +83,12 @@ func (pr *Request) ClientCapsWith(remoteMaxKbps int, overrides []frontend.Client
 	if subsChanged {
 		c.SubtitleCodecs = subs
 	}
+	var decoders []string
 	if pr.ClientCapabilities != "" {
-		applyLegacyCapabilities(&c, pr.ClientCapabilities)
+		decoders = applyLegacyCapabilities(&c, pr.ClientCapabilities)
 	}
-	if pr.ProfileExtra != "" {
-		ev := applyProfileExtra(&c, pr.ProfileExtra)
+	if pr.ProfileExtra != "" || len(decoders) > 0 {
+		ev := applyProfileExtra(&c, pr.ProfileExtra, decoders)
 		promoteWebHDRFromProfile(&c, pr.Product, ev)
 	}
 	c = frontend.ApplyForcedOverrides(c, pr.Model, overrides)
@@ -100,7 +103,10 @@ func (pr *Request) ClientCapsWith(remoteMaxKbps int, overrides []frontend.Client
 }
 
 func playbackCaps(pr *Request, overrides []frontend.ClientCapabilityOverride) baseCaps {
-	got := frontend.PlaybackDefaultsFor(pr.Product, pr.Platform, pr.Device, pr.DeviceName, pr.Model, pr.Version, overrides)
+	got := frontend.PlaybackDefaultsForClient(frontend.ClientCaps{
+		Product: pr.Product, Platform: pr.Platform, PlatformVersion: pr.PlatformVersion,
+		Device: pr.Device, DeviceName: pr.DeviceName, Model: pr.Model, Version: pr.Version,
+	}, overrides)
 	return baseCaps{id: got.ID, video: got.Video, audio: got.Audio, containers: got.Containers, maxHeight: got.MaxHeight, hdr10: got.HDR10, dv: got.DolbyVision, dvOff: got.DolbyVisionOff, alwaysEncodeVideo: got.AlwaysEncodeVideo, heightLocked: got.HeightLocked}
 }
 
@@ -177,28 +183,6 @@ func promoteWebHDRFromProfile(c *frontend.ClientCaps, product string, ev profile
 	if ev.affirmativeHEVC && ev.affirmativeBitDepth10 && ev.affirmativeColorTrcHDR && !ev.hdrDenied {
 		c.HDR10 = true
 	}
-}
-
-// limitationDeniesHDR reports profile-extra limits that mean this client
-// cannot take HEVC HDR10 (8-bit cap or explicit PQ rejection).
-func limitationDeniesHDR(a map[string]string) bool {
-	sn := normalizeCodec(a["scopeName"])
-	if sn != "hevc" && sn != "av1" && sn != "*" && sn != "" {
-		return false
-	}
-	name, typ := a["name"], a["type"]
-	val := limitationValue(a)
-	switch a["scope"] {
-	case "videoCodec":
-		if name == "video.bitDepth" && typ == "upperBound" {
-			n, err := strconv.Atoi(val)
-			return err == nil && n < 10
-		}
-		if name == "video.colorTrc" && typ == "notMatch" {
-			return strings.Contains(val, "smpte2084")
-		}
-	}
-	return false
 }
 
 // limitationScopesHDRCodec and the helpers below read profile-extra limits
@@ -348,6 +332,9 @@ func splitList(s string) []string {
 // normalizeCodec maps Plex/legacy codec names to Ether's core names.
 func normalizeCodec(c string) string {
 	c = strings.ToLower(c)
+	if c == "av01" || strings.HasPrefix(c, "av01.") {
+		return "av1"
+	}
 	switch c {
 	case "h265", "hev1", "hvc1", "x265":
 		return "hevc"
@@ -440,7 +427,8 @@ func widthBoundHeight(w int) int {
 	}
 }
 
-func applyProfileExtra(c *frontend.ClientCaps, extra string) profileExtraEvidence {
+func applyProfileExtra(c *frontend.ClientCaps, extra string, decoders []string) profileExtraEvidence {
+	android := clientcaps.AndroidMobile(*c)
 	var ev profileExtraEvidence
 	wildcardBitDepth := 0
 	codecBitDepth := map[string]int{}
@@ -449,6 +437,7 @@ func applyProfileExtra(c *frontend.ClientCaps, extra string) profileExtraEvidenc
 	codecW := map[string]heightBound{}
 	levelSource := ""
 	colorTrcDenied := false
+	androidHDR := false
 	for _, d := range ParseProfileExtra(extra) {
 		a := d.Args
 		switch d.Verb {
@@ -487,6 +476,7 @@ func applyProfileExtra(c *frontend.ClientCaps, extra string) profileExtraEvidenc
 				continue
 			}
 			codecs := splitList(a["videoCodec"])
+			decoders = addUnique(decoders, codecs...)
 			if slices.Contains(codecs, "hevc") {
 				ev.affirmativeHEVC = true
 			}
@@ -505,6 +495,7 @@ func applyProfileExtra(c *frontend.ClientCaps, extra string) profileExtraEvidenc
 			if isTranscodeTargetLimitation(a) {
 				continue
 			}
+			androidHDR = androidHDR || (android && limitationAffirmsColorTrcHDR(a))
 			if (strings.EqualFold(c.Product, "PM4K") || strings.EqualFold(c.Product, "Plex for Kodi")) && a["scope"] == "videoAudioCodec" {
 				n, err := strconv.Atoi(limitationValue(a))
 				if err == nil && n > 0 && ((a["name"] == "audio.channels" && n <= 32) || (a["name"] == "audio.bitrate" && n <= 100000) || (a["name"] == "audio.samplingRate" && n <= 192000)) && (a["type"] == "upperBound" || a["type"] == "lowerBound") && (a["name"] == "audio.channels" || a["name"] == "audio.bitrate" || a["name"] == "audio.samplingRate") {
@@ -616,12 +607,14 @@ func applyProfileExtra(c *frontend.ClientCaps, extra string) profileExtraEvidenc
 			}
 		}
 	}
-	if chosen.height > 0 && (c.MaxHeight == 0 || chosen.height < c.MaxHeight) {
+	if android {
+		applyAndroidDecoderCeiling(c, decoders, effectiveAxisBound(wildH, wildW), codecBound)
+	} else if chosen.height > 0 && (c.MaxHeight == 0 || chosen.height < c.MaxHeight) {
 		c.MaxHeight = chosen.height
 		c.ExplicitMaxHeight = true
 		c.MaxHeightSource = chosen.source
 	}
-	if levelSource != "" {
+	if !android && levelSource != "" {
 		if ceiling := decoderCeiling(*c); ceiling > 0 && (c.MaxHeight == 0 || ceiling < c.MaxHeight) {
 			c.MaxHeight = ceiling
 			c.ExplicitMaxHeight = true
@@ -643,7 +636,53 @@ func applyProfileExtra(c *frontend.ClientCaps, extra string) profileExtraEvidenc
 			c.DolbyVision = false
 		}
 	}
+	if androidHDR && !ev.hdrDenied && (c.SupportsVideo("hevc") || c.SupportsVideo("av1")) {
+		c.HDR10 = true
+	}
 	return ev
+}
+
+// applyAndroidDecoderCeiling uses request declarations before owner overrides.
+// The display dimensions and the legacy named Android profile say nothing about
+// the current decoder. A transcode target alone also supplies no UHD evidence.
+func applyAndroidDecoderCeiling(c *frontend.ClientCaps, decoders []string, wild heightBound, bounds map[string]heightBound) {
+	if c.ExplicitMaxHeight {
+		return
+	}
+	var best heightBound
+	allBounded, anyBounded := true, false
+	codecs := c.VideoCodecs
+	if len(decoders) > 0 {
+		codecs = decoders
+	}
+	for _, codec := range codecs {
+		b := effectiveAxisBound(wild, bounds[codec])
+		if h := c.VideoMaxHeights[codec]; h > 0 && (b.height == 0 || h < b.height) {
+			b = heightBound{height: h, source: "Plex decoder resolution or level"}
+		}
+		if level := c.VideoLevels[codec]; level > 0 {
+			h := clientcaps.DecoderLevelHeight(codec, level)
+			if h > 0 && (b.height == 0 || h < b.height) {
+				b = heightBound{height: h, source: "Plex decoder level"}
+			}
+		}
+		if b.height > 0 {
+			anyBounded = true
+		} else {
+			allBounded = false
+			b = heightBound{height: 1080, source: c.MaxHeightSource}
+			if clientcaps.UHDDecoder(codec) && slices.Contains(decoders, codec) {
+				b = heightBound{height: 2160, source: "Plex direct-play decoder declaration"}
+			}
+		}
+		if b.height > best.height {
+			best = b
+		}
+	}
+	if best.height > 0 {
+		c.MaxHeight, c.MaxHeightSource = best.height, best.source
+		c.ExplicitMaxHeight = allBounded || (anyBounded && best.height <= 1080)
+	}
 }
 
 // streamingVideoTarget keeps segmented video output separate from direct-play
@@ -696,6 +735,43 @@ func streamingAudioTarget(extra, protocol string) []string {
 		codecs = addUnique(codecs, splitList(a["audioCodec"])...)
 	}
 	return codecs
+}
+
+// applyDASHAACChannelLimit preserves the stereo AAC output contract of the
+// captured Plex Web and Samsung DASH profiles when they leave channels
+// unspecified. Their codec lists alone do not advertise multichannel AAC.
+func applyDASHAACChannelLimit(pr *Request, c *frontend.ClientCaps) {
+	channels := 0
+	for _, d := range ParseProfileExtra(pr.ProfileExtra) {
+		a := d.Args
+		if d.Verb != "add-limitation" || a["scope"] != "videoAudioCodec" ||
+			!strings.EqualFold(a["type"], "upperBound") || a["name"] != "audio.channels" {
+			continue
+		}
+		if protocol := a["protocol"]; protocol != "" && protocol != "*" && !strings.EqualFold(protocol, frontend.ProtocolDASH) {
+			continue
+		}
+		if context := a["context"]; context != "" && context != "all" && context != "streaming" {
+			continue
+		}
+		if name := a["scopeName"]; name != "" && name != "*" && !slices.Contains(splitList(name), "aac") {
+			continue
+		}
+		if n, err := strconv.Atoi(limitationValue(a)); err == nil && n > 0 && n <= 32 &&
+			(channels == 0 || n < channels || strings.EqualFold(a["replace"], "true")) {
+			channels = n
+		}
+	}
+	if channels > 0 {
+		c.TranscodeAACMaxChannels = channels
+		return
+	}
+	if !browserClient(pr) && !strings.EqualFold(strings.TrimSpace(pr.Product), "Plex for Samsung") {
+		return
+	}
+	// A general decoder channel ceiling (for example, Web's six-channel
+	// product profile) is separate from its negotiated AAC output layout.
+	c.TranscodeAACMaxChannels = 2
 }
 
 // subtitleProfileTargetFormat returns the HTTP subtitle transcode format
@@ -820,6 +896,16 @@ func h264LevelMaxHeight(level int) int {
 	}
 }
 
+func androidDecoderLevel(codec string, n int) int {
+	if normalizeCodec(codec) == "hevc" {
+		switch n {
+		case 40, 41, 50, 51, 52, 61, 62:
+			return n * 3
+		}
+	}
+	return n
+}
+
 func applyLimitation(c *frontend.ClientCaps, a map[string]string) string {
 	scope := a["scope"]
 	if scope != "videoCodec" && scope != "videoAudioCodec" && scope != "videoContainer" {
@@ -834,6 +920,9 @@ func applyLimitation(c *frontend.ClientCaps, a map[string]string) string {
 	case scope == "videoCodec" && name == "video.level" && typ == "upperBound" && numErr == nil && n > 0:
 		sn := normalizeCodec(a["scopeName"])
 		if sn != "" && sn != "*" {
+			if clientcaps.AndroidMobile(*c) {
+				n = androidDecoderLevel(sn, n)
+			}
 			if c.VideoLevels == nil {
 				c.VideoLevels = map[string]int{}
 			}
@@ -877,7 +966,9 @@ func applyLimitation(c *frontend.ClientCaps, a map[string]string) string {
 
 // applyLegacyCapabilities parses the old X-Plex-Client-Capabilities header,
 // e.g. "protocols=http-live-streaming,http-mp4-streaming;videoDecoders=h264{profile:high&resolution:1080&level:51},h265;audioDecoders=mp3,aac{bitrate:160000},ac3".
-func applyLegacyCapabilities(c *frontend.ClientCaps, s string) {
+func applyLegacyCapabilities(c *frontend.ClientCaps, s string) []string {
+	var decoders []string
+	android := clientcaps.AndroidMobile(*c)
 	for _, part := range strings.Split(s, ";") {
 		k, v, ok := strings.Cut(part, "=")
 		if !ok {
@@ -892,6 +983,10 @@ func applyLegacyCapabilities(c *frontend.ClientCaps, s string) {
 			for _, dec := range splitDecoders(v) {
 				codec := normalizeCodec(dec.name)
 				c.VideoCodecs = addUnique(c.VideoCodecs, codec)
+				decoders = addUnique(decoders, codec)
+				if android {
+					applyLimitation(c, map[string]string{"scope": "videoCodec", "scopeName": codec, "name": "video.level", "type": "upperBound", "value": dec.params["level"]})
+				}
 				if r, err := strconv.Atoi(dec.params["resolution"]); err == nil && r > 0 {
 					if c.VideoMaxHeights == nil {
 						c.VideoMaxHeights = map[string]int{}
@@ -901,7 +996,7 @@ func applyLegacyCapabilities(c *frontend.ClientCaps, s string) {
 					}
 				}
 			}
-			if ceiling := decoderCeiling(*c); ceiling > 0 && ceiling < c.MaxHeight {
+			if ceiling := decoderCeiling(*c); !android && ceiling > 0 && ceiling < c.MaxHeight {
 				c.MaxHeight = ceiling
 				c.ExplicitMaxHeight = true
 				c.MaxHeightSource = "X-Plex-Client-Capabilities (videoDecoders resolution=" + strconv.Itoa(ceiling) + ")"
@@ -912,6 +1007,7 @@ func applyLegacyCapabilities(c *frontend.ClientCaps, s string) {
 			}
 		}
 	}
+	return decoders
 }
 
 // decoderCeiling is the tallest per-decoder bound across the client's video

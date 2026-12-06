@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 // The release console is the owner's view into release selection: an
@@ -101,8 +102,11 @@ type rememberedRelease struct {
 // from the database; remembered releases fill blocklist metadata and let
 // the owner act on a search result by id.
 type consoleState struct {
-	mu            sync.Mutex
-	pins          map[core.RatingKey]Pin
+	mu   sync.Mutex
+	pins map[core.RatingKey]Pin
+	// pinsByRelease lists the titles pinned to each release. It changes
+	// with pins, under mu, through setPinLocked and deletePinLocked.
+	pinsByRelease map[string][]core.RatingKey
 	viewerChoices map[viewerChoiceKey]ViewerChoice
 	recent        map[string]rememberedRelease
 	order         []string
@@ -116,6 +120,7 @@ type consoleState struct {
 
 func (c *consoleState) init(opts Options) {
 	c.pins = map[core.RatingKey]Pin{}
+	c.pinsByRelease = map[string][]core.RatingKey{}
 	c.viewerChoices = map[viewerChoiceKey]ViewerChoice{}
 	c.recent = map[string]rememberedRelease{}
 	c.checks = map[string]HealthResult{}
@@ -177,10 +182,9 @@ func (s *Service) LookupReleaseMeta(id string) (core.Release, core.RatingKey, bo
 	if r, ok := c.recent[id]; ok {
 		return r.rel, r.titleKey, true
 	}
-	for _, p := range c.pins {
-		if p.Release.ID == id {
-			return p.Release, p.TitleKey, true
-		}
+	if keys := c.pinsByRelease[id]; len(keys) > 0 {
+		p := c.pins[keys[0]]
+		return p.Release, p.TitleKey, true
 	}
 	return core.Release{}, 0, false
 }
@@ -287,6 +291,7 @@ type SearchOptions struct {
 func browserRelease(rel core.Release) core.Release {
 	rel.NZBURL, rel.MagnetURL = "", ""
 	rel.StreamURL, rel.StreamHeaders = "", nil
+	rel.AddonSubtitles = nil
 	if rel.Protocol == core.ProtocolUnstated {
 		rel.Protocol = ""
 	}
@@ -338,15 +343,15 @@ type ConsoleSearch struct {
 	Releases   []ConsoleRelease `json:"releases"`
 }
 
-// SearchReleases runs the indexer search for a title (through the search
-// cache unless opts.Fresh) and returns every result with the score,
+// SearchReleases runs the indexer search for a title (reusing candidates
+// unless opts.Fresh or the previous search missed) and returns every result with the score,
 // custom formats and rejection reason Resolve would give it, plus its
 // blocklist, pin and last known health. It never health-checks.
 func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts SearchOptions) (*ConsoleSearch, error) {
 	if t == nil {
 		return nil, fmt.Errorf("resolver: nil title")
 	}
-	if s.indexer == nil {
+	if s.indexer == nil && s.vault == nil {
 		return nil, fmt.Errorf("resolver: no indexer configured")
 	}
 	profile, caps, err := s.consoleProfile(ctx, opts.Profile, t)
@@ -354,19 +359,27 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 		return nil, err
 	}
 	sreq := s.searchRequest(ctx, t)
+	req := core.ResolveRequest{Title: t, Client: caps}
+	library, _, _, _ := s.libraryCandidates(ctx, req, sreq, profile, "", nil, true)
 	start := time.Now()
-	results, cached, err := s.searchWithNumbering(ctx, &sreq, opts.Fresh)
-	if err != nil {
-		return nil, err
+	var results []core.Release
+	var cached bool
+	if s.indexer != nil {
+		fresh := opts.Fresh || s.searchNeedsRefresh(ctx, t, sreq)
+		results, cached, err = s.searchWithNumbering(withSeasonSplit(ctx, wantedAudio(profile, nil, s.catalogLanguage()), t), &sreq, fresh)
+		if err != nil && len(library) == 0 {
+			return nil, err
+		}
 	}
 	out := &ConsoleSearch{TitleKey: t.Key, TitleName: consoleTitleName(t), Profile: profile.Name,
 		Cached: cached, SearchedAt: s.now(), Duration: time.Since(start), Releases: []ConsoleRelease{}}
-	s.rememberReleases(t, results)
-	if s.searchObserved != nil {
+	if err == nil && s.searchObserved != nil && len(results) > 0 {
 		s.searchObserved(ctx, t, results)
 	}
-
-	req := core.ResolveRequest{Title: t, Client: caps}
+	for _, r := range library {
+		results = withRelease(results, r)
+	}
+	s.rememberReleases(t, results)
 	pinID := ""
 	if p, ok := s.PinFor(t.Key); ok {
 		out.Pin = &p
@@ -374,7 +387,9 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	pin, note := s.pinForResolve(req)
 	out.PinNote = note
 	if pin != nil {
-		pinID = pin.Release.ID
+		if !pin.Fallback || s.preferenceEligible(t.Key, pin.Release) {
+			pinID = pin.Release.ID
+		}
 		results = withRelease(results, pin.Release)
 	}
 	var trace Trace
@@ -514,6 +529,7 @@ func consoleSeasonTitleName(season *core.Title, episodes []core.Title) string {
 // season, plus any discovered season packs targeted per episode, and remembers
 // every candidate so the owner can pin the season in one action.
 func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episodes []core.Title, opts SearchOptions) (*ConsoleSeasonSearch, error) {
+	ctx = withAlternateTVDBLookupBudget(ctx)
 	if s.indexer == nil {
 		return nil, fmt.Errorf("resolver: no indexer configured")
 	}
@@ -528,6 +544,8 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 		showKey = season.ShowKey
 		seasonNum = season.Season
 	}
+	// A source that answers whole seasons is asked once for this view.
+	ctx = core.WithSeasonLookup(ctx)
 	start := time.Now()
 	cutoff := s.now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
 	eps := make([]core.Title, 0, len(episodes))
@@ -613,10 +631,8 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 	}
 	wg.Wait()
 
-	for _, f := range fetched {
-		if f.err != nil {
-			return nil, f.err
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	var rawPacks []core.Release
@@ -641,6 +657,17 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 		}
 	}
 
+	// A failed episode lookup can still be covered by a pack or coexist
+	// with results for other episodes. Report an error only if no lookup
+	// supplied anything the drawer can show.
+	if len(rawPacks) == 0 && !slices.ContainsFunc(fetched, func(f epFetch) bool { return len(f.results) > 0 }) {
+		for _, f := range fetched {
+			if f.err != nil {
+				return nil, f.err
+			}
+		}
+	}
+
 	packMap := map[string]*ConsoleSeasonPack{}
 	var packOrder []string
 
@@ -652,7 +679,10 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 		}
 		s.rememberReleases(ep, results)
 		if s.searchObserved != nil {
-			s.searchObserved(ctx, ep, results)
+			// A release placed from a season answer is not what this
+			// episode's own lookup returned, so it is not recorded for Play.
+			lookup := core.SeasonLookupFrom(ctx)
+			s.searchObserved(ctx, ep, slices.DeleteFunc(slices.Clone(results), func(r core.Release) bool { return lookup.Derived(r.GUID) }))
 		}
 		req := core.ResolveRequest{Title: ep, Client: caps}
 		epOut := ConsoleSeasonEpisode{
@@ -671,7 +701,9 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 		}
 		pinID := ""
 		if pin, _ := s.pinForResolve(req); pin != nil {
-			pinID = pin.Release.ID
+			if !pin.Fallback || s.preferenceEligible(ep.Key, pin.Release) {
+				pinID = pin.Release.ID
+			}
 			results = withRelease(results, pin.Release)
 		}
 		var trace Trace
@@ -794,15 +826,8 @@ type HealthResult struct {
 	Blocked bool `json:"blocked,omitempty"`
 }
 
-// lastHealth reports what is known about a release's health without
+// lastHealthRelease reports what is known about a release's health without
 // checking it.
-func (s *Service) lastHealth(ctx context.Context, id string) (HealthResult, bool) {
-	if rel, ok := s.LookupRelease(id); ok {
-		return s.lastHealthRelease(ctx, rel)
-	}
-	return s.lastHealthRelease(ctx, core.Release{ID: id})
-}
-
 func (s *Service) lastHealthRelease(ctx context.Context, rel core.Release) (HealthResult, bool) {
 	id := rel.ID
 	s.con.mu.Lock()
@@ -841,25 +866,63 @@ func (s *Service) verifiedAt(ctx context.Context, id string) (time.Time, bool) {
 // failures are reported but change nothing. titleKey, when known, names
 // the title for the blocklist.
 func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey core.RatingKey) (HealthResult, error) {
+	// A release ID can be shared by pins targeting different files.
+	// Without a title, only a single matching pin is unambiguous.
+	s.con.mu.Lock()
+	if keys := s.con.pinsByRelease[releaseID]; titleKey == 0 && len(keys) == 1 {
+		titleKey = keys[0]
+	}
+	pin, hasPin := s.con.pins[titleKey]
+	s.con.mu.Unlock()
 	rel, ok := s.LookupRelease(releaseID)
+	if hasPin && pin.Release.ID == releaseID {
+		rel, ok = pin.Release, true
+	}
 	if !ok {
 		return HealthResult{}, ErrUnknownRelease
 	}
-	if s.indexer == nil {
+	vkey := vault.KeyOf(rel)
+	if s.indexer == nil && (vkey == "" || s.vault == nil || rel.Protocol == core.ProtocolTorrent) {
 		return HealthResult{}, fmt.Errorf("resolver: no indexer configured")
 	}
 	start := time.Now()
 	res := HealthResult{ReleaseID: releaseID, Source: "check"}
 	definitive := false
-	nzb, err := s.indexer.FetchNZB(ctx, rel)
+	var nzb []byte
+	var vaultRec *vault.Record
+	var err error
+	if vkey != "" && s.vault != nil && rel.Protocol != core.ProtocolTorrent {
+		vaultRec, err = s.vault.Get(ctx, vkey)
+		if err == nil && vaultRec != nil && vaultRec.Kind == vault.KindUsenet && len(vaultRec.XML) > 0 {
+			nzb = vaultRec.XML
+		} else if s.indexer != nil {
+			vaultRec = nil
+			nzb, err = s.indexer.FetchNZB(ctx, rel)
+		} else if err == nil {
+			err = vault.ErrPayloadMissing
+		}
+	} else {
+		nzb, err = s.indexer.FetchNZB(ctx, rel)
+	}
 	var extraKeys []string
 	if err == nil {
-		rel, extraKeys = s.learnReleaseContent(ctx, rel, nzb)
+		rel, extraKeys = s.learnReleaseContent(ctx, titleKey, rel, nzb)
 	}
 	switch {
 	case err != nil:
 		res.Reason = "nzb fetch: " + err.Error()
 		definitive = permanentGrabFailure(err)
+	case s.health == nil && vkey != "" && vaultRec != nil && s.verifier != nil:
+		healthy, verr := vault.VerifyRecord(ctx, vaultRec, s.verifier)
+		switch {
+		case healthy && verr == nil:
+			res.Healthy = true
+			s.markVerifiedKeys(ctx, s.allVerificationKeys(rel, extraKeys...))
+		case verr == nil:
+			res.Reason, definitive = "health: missing articles", true
+		default:
+			res.Reason, definitive = verr.Error(), permanentFailure(verr)
+		}
 	case s.health == nil:
 		res.Healthy = true
 		res.Reason = "no health checker configured"
@@ -868,7 +931,15 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		switch {
 		case healthy && herr == nil:
 			res.Healthy = true
-			s.markVerifiedKeys(ctx, s.allVerificationKeys(rel, extraKeys...))
+			keys := s.allVerificationKeys(rel, extraKeys...)
+			s.markVerifiedKeys(ctx, keys)
+			if pin, ok := s.PinFor(titleKey); ok && pin.Fallback && pin.Release.ID == releaseID {
+				// Let the next Auto try the checked preference, even after a restart.
+				s.forgetFailedGrabs(ctx, keys)
+				if urlKey, nzbHash, contentID := s.usenetVerdictKeys(rel, nzb); urlKey != "" || nzbHash != "" || contentID != "" {
+					s.usenetVerdicts.Delete(urlKey, nzbHash, contentID)
+				}
+			}
 		case herr == nil:
 			res.Reason, definitive = "health: unhealthy", true
 		default:
@@ -881,6 +952,13 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	res.CheckedAt, res.Duration = s.now(), time.Since(start)
 	if res.Healthy || definitive {
 		s.recordReputation(ctx, rel.Indexer, res.Healthy)
+	}
+	if vkey != "" && s.vault != nil {
+		if res.Healthy {
+			_ = s.vault.MarkHealth(ctx, vkey, vault.HealthOK)
+		} else if definitive {
+			_ = s.vault.MarkHealth(ctx, vkey, vault.HealthDead)
+		}
 	}
 	if definitive {
 		s.rememberTitleFor(rel, titleKey)
@@ -946,6 +1024,11 @@ func (s *Service) Forget(ctx context.Context, t *core.Title) error {
 	}
 	key := searchCacheKey(searchRequestFor(t))
 	s.mu.Lock()
+	for k := range s.recentWarmPicks {
+		if k.title == t.Key {
+			delete(s.recentWarmPicks, k)
+		}
+	}
 	if s.vault != nil {
 		boundMap(s.searchCache, maxSearchCache, func(e searchCacheEntry) bool { return !s.now().Before(e.expires) })
 		s.searchCache[key] = searchCacheEntry{forgotten: true}

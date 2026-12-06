@@ -109,6 +109,11 @@ func (s *Service) RunDue(ctx context.Context) int {
 		s.log.Warn("collections: scheduler", "err", err)
 		return 0
 	}
+	queued, err := s.queuedRebuilds(ctx)
+	if err != nil {
+		s.log.Warn("collections: read rebuild queue", "err", err)
+	}
+	indexInvalidated := false
 	perAddonLimit := s.maxPluginBuildsPerTick
 	if perAddonLimit <= 0 {
 		perAddonLimit = defaultMaxPluginBuildsPerTick
@@ -123,14 +128,22 @@ func (s *Service) RunDue(ctx context.Context) int {
 			_, _ = s.db.ExecContext(ctx, `DELETE FROM collections_specs WHERE id=? AND builtin=0`, row.id)
 			continue
 		}
-		if !s.due(row) {
+		forced := queued[row.id]
+		if !forced && !s.due(row) {
 			continue
 		}
 		addonID := pluginAddonID(row.spec)
 		if addonID != "" && addonBuilds[addonID] >= perAddonLimit {
 			continue
 		}
+		if forced && !indexInvalidated {
+			s.invalidateBuildIndex()
+			indexInvalidated = true
+		}
 		bctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		if forced {
+			bctx = context.WithValue(bctx, freshListContextKey{}, true)
+		}
 		_, err := s.build(bctx, row)
 		cancel()
 		if addonID != "" {
@@ -142,16 +155,21 @@ func (s *Service) RunDue(ctx context.Context) int {
 			}
 			continue
 		}
+		if forced {
+			if _, err := s.db.ExecContext(ctx, `UPDATE collections_specs SET rebuild_queued=0 WHERE id=?`, row.id); err != nil {
+				s.log.Warn("collections: clear queued rebuild", "id", row.publicID(), "err", err)
+			}
+		}
 		built++
 	}
 	return built
 }
 
 func (s *Service) due(row *specRow) bool {
-	if _, ok := localFacetSpec(row.spec); ok {
+	if _, dynamic := etherSource(row.spec); dynamic {
 		return false
 	}
-	if !row.enabled {
+	if _, ok := localFacetSpec(row.spec); ok {
 		return false
 	}
 	if row.spec.AddonSync != nil && row.spec.AddonSync.Removed {

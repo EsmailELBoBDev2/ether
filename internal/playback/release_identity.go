@@ -5,11 +5,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"path"
 	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -22,11 +24,15 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 		return true
 	}
 	var p struct {
-		Path   string              `json:"path"`
-		Target *core.ReleaseTarget `json:"target"`
+		OnDemand bool                `json:"onDemand"`
+		Path     string              `json:"path"`
+		Target   *core.ReleaseTarget `json:"target"`
 	}
 	if err := json.Unmarshal(nzb[len(debridPayloadPrefix):], &p); err != nil || p.Path == "" {
 		return true
+	}
+	if p.Target != nil && p.Target.SeasonSplit && title.EpisodeOrder.Source == core.MetadataTVDB {
+		return false
 	}
 	season, episode := title.Season, title.Episode
 	if episode <= 0 {
@@ -56,6 +62,10 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 	normPath := strings.ReplaceAll(p.Path, "\\", "/")
 	baseInfo := releaseparse.Parse(path.Base(normPath))
 	fullInfo := releaseparse.Parse(strings.ReplaceAll(normPath, "/", " "))
+	if p.OnDemand && !title.IsAnime() && len(baseInfo.Seasons) > 0 && len(baseInfo.Episodes) > 0 &&
+		addonEpisodeSeriesConflict(baseInfo.Title, title) {
+		return false
+	}
 	// The file's own season, else the one its nearest season folder
 	// names: in a range pack "Show.S01-S05/S02/..." the whole path reads
 	// as seasons 1 to 5 and would accept another season's file.
@@ -68,7 +78,8 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 		if releaseparse.AbsoluteConflict(info, absolute) {
 			return false
 		}
-		if releaseparse.EpisodeMatchesNumbering(info, season, episode, absolute) {
+		anime := p.Target != nil && p.Target.Anime
+		if releaseparse.EpisodeMatchesReleaseNumbering(info, season, episode, absolute, anime) {
 			return true
 		}
 		if p.Target != nil && p.Target.CanonicalSeason == origSeason && p.Target.CanonicalEpisode == origEpisode {
@@ -124,6 +135,9 @@ func releaseMatchesTitle(rel core.Release, title *core.Title) bool {
 	if title.Type != core.TypeEpisode {
 		return true
 	}
+	if rel.Target != nil && rel.Target.SeasonSplit && title.EpisodeOrder.Source == core.MetadataTVDB {
+		return false
+	}
 	season, episode := title.Season, title.Episode
 	origSeason, origEpisode := season, episode
 	absolute := playbackAbsoluteEpisode(title, season, episode)
@@ -167,7 +181,7 @@ func releaseMatchesTitle(rel core.Release, title *core.Title) bool {
 				}
 			}
 		} else {
-			matched := releaseparse.EpisodeMatchesNumbering(info, season, episode, absolute)
+			matched := releaseparse.EpisodeMatchesReleaseNumbering(info, season, episode, absolute, rel.Target != nil && rel.Target.Anime)
 			if !matched && !releaseparse.AbsoluteConflict(info, absolute) && rel.Target != nil && rel.Target.CanonicalSeason == origSeason && rel.Target.CanonicalEpisode == origEpisode {
 				for _, alias := range rel.Target.Aliases {
 					if releaseparse.EpisodeMatches(info, alias.Season, alias.Episode) {
@@ -192,6 +206,14 @@ func releaseMatchesTitle(rel core.Release, title *core.Title) bool {
 		(rel.Target.Episode != episode || rel.Target.Season != season) {
 		return false
 	}
+	addonEpisode, lookupConflict := releaseparse.CompareTitleIDs(core.IDs{IMDB: rel.StremioEpisodeIMDb}, title.ShowIDs)
+	if lookupConflict {
+		return false
+	}
+	addonEpisode = addonEpisode && season > 0
+	if (rel.OpensOnDemand() || addonEpisode) && season > 0 && !title.IsAnime() && addonEpisodeSeriesConflict(info.Title, title) {
+		return false
+	}
 	year := releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year)
 	// A dated TVDB release can identify itself with a series name and
 	// broadcast date even when its filename omits an episode title.
@@ -201,13 +223,18 @@ func releaseMatchesTitle(rel core.Release, title *core.Title) bool {
 		(releaseparse.TitleMatchesAny(info, title.ShowTitle, title.ShowAlternativeTitles) ||
 			releaseparse.TitleMatchesAny(info, title.ShowOriginalTitle, []string{title.ShowEnglishTitle}))
 	if (daily && !idMatch && !dailyMatch) || !releaseparse.SeriesYearMatches(year, title.ShowYear) ||
-		((season != 0 || episode <= 0) && year == 0 && !idMatch && !dailyMatch && !releaseparse.EpisodeTitleMatches(rel.Name, title.Title)) {
+		((season != 0 || episode <= 0) && year == 0 && !idMatch && !dailyMatch && !addonEpisode && !releaseparse.EpisodeTitleMatches(rel.Name, title.Title)) {
 		return false
 	}
 	// A torrent descriptor embeds the expected identity for file selection.
 	// Older cached descriptors must be resolved again to acquire that target.
 	return rel.Protocol != core.ProtocolTorrent || title.ShowYear <= 0 ||
 		(rel.Target != nil && rel.Target.ShowYear == title.ShowYear && rel.Target.EpisodeTitle == title.Title)
+}
+
+func addonEpisodeSeriesConflict(name string, title *core.Title) bool {
+	aliases := append([]string{title.ShowOriginalTitle, title.ShowEnglishTitle}, title.ShowAlternativeTitles...)
+	return releaseparse.SeriesTitleConflicts(name, title.ShowTitle, title.Countries, aliases)
 }
 
 // rememberedReleaseMatchesTitle delegates to current resolver identity rules
@@ -236,18 +263,159 @@ func playbackAbsoluteEpisode(title *core.Title, season, episode int) int {
 // An owner pin is checked at use time so warm entries, persisted resume picks
 // and old alternates cannot bypass a pin installed after they were created.
 func (m *Manager) ownerPinAllows(s *session, releaseID string) bool {
+	return m.ownerPinAllowsRequest(core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user, Prefer: s.prefer}, releaseID)
+}
+
+func (m *Manager) ownerPinAllowsRequest(req core.ResolveRequest, releaseID string) bool {
 	if pins, ok := m.deps.Resolver.(interface {
 		PinnedReleaseID(core.ResolveRequest) string
 	}); ok {
-		id := pins.PinnedReleaseID(core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user, Prefer: s.prefer})
+		id := pins.PinnedReleaseID(req)
 		return id == "" || id == releaseID
 	}
 	return true
 }
 
+// preferredRelease is the owner's preferred release (a pin with fallback)
+// that applies to this session, and whether it may be tried now. Unlike a
+// strict pin it never forbids another release; it only orders the first try.
+func (m *Manager) preferredRelease(s *session) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	return m.preferredReleaseRequest(core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user, Prefer: s.preferenceSelector()})
+}
+
+func (m *Manager) preferredReleaseRequest(req core.ResolveRequest) (string, bool) {
+	if pins, ok := m.deps.Resolver.(interface {
+		PreferredRelease(core.ResolveRequest) (string, bool)
+	}); ok && req.Title != nil {
+		return pins.PreferredRelease(req)
+	}
+	return "", false
+}
+
+// notePreferredOpenFailure reports to the resolver that releaseID, the
+// preferred release (preferred) that this Play's resolution selected, failed
+// to open, so the pin no longer reads as playing. A cancelled open, a closing
+// session, an exact pick, an offline download, a provisional probe outcome,
+// a detail-page probe and a background analysis report nothing. A failure markBad handled already shows on the pin
+// through the blocklist. A rejection for this title, or content that is not
+// this title, is a rejection; anything else is unavailable.
+func (m *Manager) notePreferredOpenFailure(ctx context.Context, s *session, preferred, releaseID string, err error) {
+	if preferred == "" || releaseID != preferred || s.exact || s.offlineOriginal != nil || ctx.Err() != nil || m.ctx.Err() != nil ||
+		core.IndexerPurpose(ctx) == core.IndexerPurposeDetail || core.IsBackgroundAnalysis(ctx) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, errRuntimeMismatchDeferred) || errors.Is(err, frontend.ErrTrackSourceUnavailable) {
+		return
+	}
+	rejected := errors.Is(err, core.ErrWrongContent)
+	if permanentSourceFailure(err) {
+		if !errors.Is(err, core.ErrReleaseRejected) || m.releaseBlockedLocally(releaseID) {
+			return
+		}
+		rejected = true
+	}
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if id, _ := m.preferredRelease(s); !closed && id == releaseID {
+		reason := OwnerError(err)
+		m.log.Info("preferred pin failed to open", "session", s.id, "release", releaseID, "reason", reason)
+		m.recordTimeline(s, TimelineEvent{Kind: "source_selection", Level: "warn", Message: "Preferred pin could not open", Detail: reason})
+	}
+	if pins, ok := m.deps.Resolver.(interface {
+		NotePreferredOpenFailure(context.Context, core.ResolveRequest, string, string, bool)
+	}); ok && !closed {
+		pins.NotePreferredOpenFailure(ctx, core.ResolveRequest{Title: s.title, Client: s.caps}, releaseID, OwnerError(err), rejected)
+	}
+}
+
+// preferenceSelector is the selector the owner's preference is looked up with:
+// an Auto start that opened its release by id (bound as Auto) is still Auto,
+// not an explicit pick of that release.
+func (s *session) preferenceSelector() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.binding == core.SourceBindingAuto {
+		return ""
+	}
+	return s.prefer
+}
+
+// notePreferenceLocked records the session's preference and, when the
+// session plays another release, that it fell back from it for good.
+// Callers hold s.mu.
+func (s *session) notePreferenceLocked(pref, playing string) {
+	if s.preference != pref {
+		s.preference, s.preferenceFailed = pref, false
+	}
+	if s.preference != "" && playing != "" && playing != s.preference {
+		s.preferenceFailed = true
+		if !slices.Contains(s.tried, s.preference) {
+			s.tried = append(s.tried, s.preference)
+		}
+	}
+}
+
+// untriedPreference is the eligible preferred release this session has not
+// tried yet, or "". While it is set, warm and remembered sources and cached
+// alternates give way so a Resolve tries the preference first. A preference
+// the session tried, or fell back from, stays tried for the whole session.
+func (m *Manager) untriedPreference(s *session, tried []string) string {
+	id, eligible := m.preferredRelease(s)
+	if id == "" || !eligible || slices.Contains(tried, id) {
+		return ""
+	}
+	s.mu.Lock()
+	done := slices.Contains(s.tried, id) || (s.preferenceFailed && s.preference == id)
+	s.mu.Unlock()
+	if done {
+		return ""
+	}
+	return id
+}
+
+// preferenceGate orders stored sources around the preferred release: while it
+// is untried only it may be used, and while it is inside its failure window it
+// is not reused from warm, resume or cached alternates.
+type preferenceGate struct{ untried, failed string }
+
+func (g preferenceGate) blocks(releaseID string) bool {
+	return (g.untried != "" && releaseID != g.untried) || (g.failed != "" && releaseID == g.failed)
+}
+
+func (m *Manager) preferenceGate(s *session, tried []string) preferenceGate {
+	if id, eligible := m.preferredRelease(s); id != "" && !eligible {
+		return preferenceGate{failed: id}
+	}
+	return preferenceGate{untried: m.untriedPreference(s, tried)}
+}
+
+// preferenceAllows reports whether releaseID may be used without first
+// trying an eligible, untried preferred release, and is not a preference
+// inside its failure window.
+func (m *Manager) preferenceAllows(s *session, releaseID string, tried []string) bool {
+	return !m.preferenceGate(s, tried).blocks(releaseID)
+}
+
+// ownerChoiceCovers reports whether releaseID plays under an owner pin's
+// exemptions: any release while a strict pin applies (nothing else can open),
+// or the preferred release itself when it is the one being used.
+func (m *Manager) ownerChoiceCovers(s *session, releaseID string) bool {
+	if !m.ownerPinAllows(s, "") {
+		return true
+	}
+	id, _ := m.preferredRelease(s)
+	return id != "" && id == releaseID
+}
+
 // Alternate file numbers are valid only for the canonical episode the resolver
 // explicitly attached them to. Plain targets retain the existing checks.
 func targetEpisodeNumbers(target *core.ReleaseTarget, season, episode int) (int, int, bool) {
+	if target != nil && target.SeasonSplit &&
+		(target.CanonicalSeason != 1 || target.CanonicalEpisode <= 1 || target.Season <= 1) {
+		return season, episode, false
+	}
 	if target == nil || target.CanonicalEpisode <= 0 {
 		return season, episode, true
 	}

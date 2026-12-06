@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/onair/fonts"
 	"github.com/braedonsaunders/ether/internal/onair/raster"
 	"github.com/braedonsaunders/ether/internal/onair/scene"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"golang.org/x/image/font/opentype"
 	"image"
 	"log/slog"
@@ -32,7 +33,8 @@ import (
 )
 
 type Options struct {
-	Enabled func() bool
+	OperatorPolicy operatorpolicy.Policy
+	Enabled        func() bool
 
 	// Showcase adds the decade looks and commercial reels used by the shipped showcase channels.
 	Showcase bool
@@ -192,8 +194,9 @@ func New(o Options) (*Service, error) {
 	}
 	if o.Downloader == nil {
 		o.Downloader = extras.NewDownloader(extras.DownloaderOptions{
-			ToolsDir: filepath.Join(o.Dir, "tools"),
-			FFmpeg:   o.FFmpeg,
+			OperatorPolicy: o.OperatorPolicy,
+			ToolsDir:       filepath.Join(o.Dir, "tools"),
+			FFmpeg:         o.FFmpeg,
 		})
 	}
 	linkFail := faillog.New(o.Logger, "onair: link clip resolution")
@@ -1071,6 +1074,18 @@ func (s *Service) watchUpcoming() {
 			return
 		case <-timerCh:
 		case <-s.upcomingWake:
+			// A burst of Ensure calls also queues specific clips. Fold its
+			// wakes into one full upcoming scan without delaying those clips.
+			arm(100 * time.Millisecond)
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-timerCh:
+			}
+			select {
+			case <-s.upcomingWake:
+			default:
+			}
 		}
 	}
 }
@@ -1234,6 +1249,9 @@ type failure struct {
 func (s *Service) execute(parent context.Context, j renderJob) (err error) {
 	if j.prepare != nil {
 		return j.prepare(parent)
+	}
+	if err := s.o.OperatorPolicy.Require(operatorpolicy.VideoEncode); err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(parent, 15*time.Minute)
 	defer cancel()

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,9 +16,100 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
+
+type lazyRelayTranscoder struct {
+	*transcode.Manager
+	onStarted func()
+}
+
+func (m lazyRelayTranscoder) StartHLS(ctx context.Context, req core.HLSRequest) (core.HLSSession, error) {
+	// Register the encode without running FFmpeg or opening an input.
+	req.LazyStart = true
+	hls, err := m.Manager.StartHLS(ctx, req)
+	if err == nil && m.onStarted != nil {
+		m.onStarted()
+	}
+	return hls, err
+}
+
+func TestOwnedRelayRecoveryAtTranscodeLimit(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe not available")
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tm, err := transcode.New(config.Transcode{
+		FFmpegPath: ffmpeg, FFprobePath: ffprobe, TempDir: t.TempDir(), MaxTranscodes: 1,
+	}, log, transcode.WithoutHWDetection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tm.Close()
+	tc := &lazyRelayTranscoder{Manager: tm}
+	ctx := t.Context()
+	ss := &session{info: SessionInfo{ID: "slot-recovery"}, ctx: ctx}
+	s := &Service{o: Options{Transcoder: tc}}
+	s.inputRelay.bySess = map[*session]*inputGrant{
+		ss: {ctx: ctx, resources: map[string]*relayResource{"0": {name: "input.ts"}}},
+	}
+	info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: 640, Height: 360}}}
+	dec := core.Decision{Kind: core.DecisionTranscode, Container: transcode.ContainerMPEGTS, VideoCodec: "h264"}
+	cut := 2 * time.Second
+	tl := newSyntheticRelayTimeline(time.Now, cut)
+	p := &relayProducer{s: s, tl: tl, log: log, ingest: newHLSIngest(tl, nil, log, 0, 2)}
+	p.bind(ss)
+	defer p.close()
+
+	copyDec := core.Decision{Kind: core.DecisionRemux, Container: transcode.ContainerMPEGTS, VideoCopy: true}
+	if err := p.start(ctx, info, copyDec, cut, false, true); err != nil {
+		t.Fatalf("start initial producer: %v", err)
+	}
+	copyID := p.hls.ID()
+	tc.onStarted = func() {
+		if _, ok := tm.Session(copyID); !ok || p.hls == nil || p.hls.ID() != copyID {
+			t.Error("outgoing copy was retired before adopting the replacement")
+		}
+	}
+	if err := p.start(ctx, info, dec, cut, false, true); err != nil {
+		t.Fatalf("replace copy producer with capacity available: %v", err)
+	}
+	tc.onStarted = nil
+	if _, ok := tm.Session(copyID); ok {
+		t.Fatal("outgoing copy was still registered after adoption")
+	}
+	p.ingest.gapNext = false
+	old := p.hls.ID()
+	assertFull := func() {
+		t.Helper()
+		if other, err := tc.StartHLS(ctx, core.HLSRequest{
+			SessionID: "other-viewer", InputURL: "input.ts", LiveInput: true, Info: info, Decision: dec,
+		}); !errors.Is(err, transcode.ErrTooManyTranscodes) {
+			if other != nil {
+				other.Close()
+			}
+			t.Fatalf("unrelated encoder at the cap: got %v, want ErrTooManyTranscodes", err)
+		}
+	}
+	assertFull()
+	if err := p.start(ctx, info, dec, cut, false, true); err != nil {
+		t.Fatalf("replace stalled producer at the cap: %v", err)
+	}
+	if _, ok := tm.Session(old); ok {
+		t.Fatal("stalled producer still registered after replacement")
+	}
+	if !p.ingest.gapNext {
+		t.Fatal("replacement lost its timeline discontinuity")
+	}
+	assertFull()
+}
 
 func renderOwnedPlaylist(tl *ownedTimeline) string {
 	return string(tl.render(
@@ -498,29 +590,27 @@ func TestOwnedRelayTuneReadyAndPlaylistTiming(t *testing.T) {
 		})
 	})
 
-	t.Run("muxed passthrough best-effort start keeps 700ms cap", func(t *testing.T) {
+	t.Run("muxed passthrough tune waits for a playable playlist", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			origin := time.Now()
-			s := &Service{o: Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-
-			tl := newOwnedTimeline("pt", slog.New(slog.NewTextHandler(io.Discard, nil)), time.Now, 0, nil)
-			tl.expectStart(2, 2*time.Second)
-			go tl.run(ctx)
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			s := &Service{o: Options{Logger: log}}
+			tl := newOwnedTimeline("pt", log, time.Now, 0, nil)
+			tl.expectStart(1, 2*time.Second)
 			ss := &session{
-				info:          SessionInfo{ID: "passthrough", UserID: 1},
-				caps:          core.ClientCaps{BestEffortLiveStart: true},
-				ctx:           ctx,
-				startDeadline: origin.Add(8 * time.Second),
-				owned:         &ownedLease{tl: tl}, // relay == nil
+				caps:  core.ClientCaps{BestEffortLiveStart: true},
+				owned: &ownedLease{tl: tl},
 			}
-
-			if err := s.awaitOwnedStart(ctx, ss); err != nil {
-				t.Fatalf("passthrough best-effort returned err=%v", err)
+			done := make(chan error, 1)
+			go func() { done <- s.awaitOwnedStart(t.Context(), ss) }()
+			synctest.Wait()
+			select {
+			case err := <-done:
+				t.Fatalf("tune returned before the playlist was playable: %v", err)
+			default:
 			}
-			if elapsed := time.Since(origin); elapsed != 700*time.Millisecond {
-				t.Fatalf("passthrough best-effort waited %v, want 700ms", elapsed)
+			tl.ingest(&ownedSegment{dur: 2 * time.Second})
+			if err := <-done; err != nil {
+				t.Fatal(err)
 			}
 		})
 	})

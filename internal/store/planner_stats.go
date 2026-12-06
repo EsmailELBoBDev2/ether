@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +49,10 @@ func init() {
 // PostgreSQL's autovacuum analyses tables itself (and Maintain runs ANALYZE);
 // there it does nothing.
 func RefreshStatistics(ctx context.Context, db *sql.DB) ([]string, error) {
+	return refreshStatistics(ctx, db, false)
+}
+
+func refreshStatistics(ctx context.Context, db *sql.DB, startup bool) ([]string, error) {
 	if DialectOf(db) == Postgres {
 		return nil, nil
 	}
@@ -62,19 +65,35 @@ func RefreshStatistics(ctx context.Context, db *sql.DB) ([]string, error) {
 	if err != nil || len(stale) == 0 {
 		return nil, err
 	}
+	if startup {
+		stale, err = missingStatistics(ctx, conn, stale)
+		if err != nil || len(stale) == 0 {
+			return nil, err
+		}
+	}
 	started := time.Now()
 	var analysed []string
 	var ran int
 	var longest time.Duration
+	analyze := analyzeTable
+	if startup {
+		// There are no live requests at startup. Scan the existing indexes
+		// instead of copying every row and rebuilding the indexes first.
+		analyze = analyzeFull
+		WorkProgress(ctx, "optimizing", 0, len(stale))
+	}
 	err = withFullAnalysis(ctx, conn, func() error {
 		for _, t := range stale {
-			took, n, err := analyzeTable(ctx, conn, t)
+			took, n, err := analyze(ctx, conn, t)
 			ran += n
 			if err != nil {
 				return err
 			}
 			longest = max(longest, took)
 			analysed = append(analysed, t)
+			if startup {
+				WorkProgress(ctx, "optimizing", len(analysed), len(stale))
+			}
 		}
 		return nil
 	})
@@ -84,7 +103,7 @@ func RefreshStatistics(ctx context.Context, db *sql.DB) ([]string, error) {
 		}
 	}
 	if len(analysed) > 0 {
-		slog.Info("store: planner statistics refreshed", "tables", strings.Join(analysed, ","),
+		storeLog().Info("store: planner statistics refreshed", "tables", strings.Join(analysed, ","),
 			"took", time.Since(started).Round(time.Millisecond), "longest_statement", longest.Round(time.Millisecond))
 	}
 	return analysed, err
@@ -260,6 +279,31 @@ func staleTables(ctx context.Context, conn *sql.Conn) ([]string, error) {
 	return out, nil
 }
 
+// missingStatistics keeps startup analysis limited to indexes with no
+// statistics. Existing estimates remain usable until the scheduled refresh.
+func missingStatistics(ctx context.Context, conn *sql.Conn, tables []string) ([]string, error) {
+	var stat1 int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE name='sqlite_stat1'`).Scan(&stat1); err != nil || stat1 == 0 {
+		return tables, err
+	}
+	missing := tables[:0]
+	for _, table := range tables {
+		var needed bool
+		err := conn.QueryRowContext(ctx, `SELECT
+			NOT EXISTS (SELECT 1 FROM sqlite_stat1 WHERE tbl=?) OR
+			EXISTS (SELECT 1 FROM pragma_index_list(?) i WHERE
+				NOT EXISTS (SELECT 1 FROM sqlite_stat1 s WHERE s.tbl=? AND
+					(s.idx=i.name OR (i.origin='pk' AND s.idx=s.tbl))))`, table, table, table).Scan(&needed)
+		if err != nil {
+			return nil, err
+		}
+		if needed {
+			missing = append(missing, table)
+		}
+	}
+	return missing, nil
+}
+
 // optimizeTarget parses one line of PRAGMA optimize's debugging output,
 // `ANALYZE "main"."table"`, into the table name.
 func optimizeTarget(line string) (string, bool) {
@@ -350,7 +394,7 @@ func analyzeFull(ctx context.Context, conn *sql.Conn, name string) (time.Duratio
 // one reload the schema, statistics included, before its next statement. An
 // empty view created and dropped in one transaction changes nothing else.
 func reloadStatistics(ctx context.Context, conn *sql.Conn) error {
-	tx, err := conn.BeginTx(context.WithoutCancel(ctx), nil)
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

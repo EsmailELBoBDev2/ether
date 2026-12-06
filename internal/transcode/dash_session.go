@@ -104,6 +104,11 @@ func dashDecision(info core.MediaInfo, d core.Decision) core.Decision {
 	}
 	if d.EncodesVideo(info) {
 		d.Kind = core.DecisionTranscode
+		// A decision made for Matroska may have kept the track embedded.
+		if sub := pickSubtitle(info, d.SubtitleStream); !d.BurnSubtitles && sub != nil && IsImageSubtitle(sub.Codec) {
+			d.BurnSubtitles = true
+			d.Reason += fmt.Sprintf("; burning in %s subtitles", sub.Codec)
+		}
 	}
 	return d
 }
@@ -118,6 +123,7 @@ func (s *Session) ServeManifest(w http.ResponseWriter, r *http.Request) {
 	}
 	delay := s.m.opts.manifestWait
 	s.mu.Lock() // SwapInput replaces s.info
+	s.touchPlaylistLocked()
 	if s.info.Duration <= 0 {
 		delay = s.m.opts.segmentTimeout
 	}
@@ -269,6 +275,15 @@ const (
 // into numbered segments and publishes those. exited is true for the final
 // pass after ffmpeg exited.
 func (s *Session) collectDASH(r *run, exited bool) {
+	var retiring <-chan struct{}
+	if s.encoder != nil {
+		retiring = s.encoder.cancel
+	}
+	select {
+	case <-retiring:
+		return
+	default:
+	}
 	s.mu.Lock()
 	skip := s.closed || (r.stopped && s.cur != r)
 	stopped := r.stopped
@@ -327,6 +342,11 @@ func (s *Session) collectDASH(r *run, exited bool) {
 		}
 		tr.drained = false
 		for consumed := 0; ; consumed++ {
+			select {
+			case <-retiring:
+				return
+			default:
+			}
 			if !exited {
 				if consumed >= dashCollectMaxChunks {
 					break
@@ -410,6 +430,11 @@ func (s *Session) collectDASH(r *run, exited bool) {
 	}
 	// Assemble segment files outside the lock.
 	for i := range segs {
+		select {
+		case <-retiring:
+			return
+		default:
+		}
 		sp := &segs[i]
 		if sp.out.alias >= 0 {
 			continue

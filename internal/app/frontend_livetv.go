@@ -26,6 +26,7 @@ type surfaceLiveTV struct {
 	channelArtwork   func(*core.Viewer, livetv.Channel) frontend.Image
 	programmeArtwork func(*core.Viewer, livetv.Programme) []frontend.Image
 	artwork          frontend.Artwork
+	guideArtwork     frontend.ItemArtworkPage
 }
 
 func (s surfaceLiveTV) withApp(ctx context.Context) context.Context {
@@ -35,22 +36,29 @@ func (s surfaceLiveTV) withApp(ctx context.Context) context.Context {
 	return core.WithLiveApp(ctx, s.surface)
 }
 
+func (s surfaceLiveTV) appsOffered() bool {
+	return s.app != nil && s.app.livetv != nil && s.app.cfg.Read().LiveTV.AppsOffered()
+}
+
 func (s surfaceLiveTV) Enabled() bool {
-	return s.app != nil && s.app.livetv != nil && s.app.livetv.Enabled()
+	return s.appsOffered() && s.app.livetv.Enabled()
 }
 
 func (s surfaceLiveTV) LiveGuideWindowAvailable() bool {
-	return s.app != nil && s.app.livetv != nil
+	return s.appsOffered()
 }
 
 func (s surfaceLiveTV) host() frontend.LiveTV {
-	if s.app == nil || s.app.livetv == nil {
+	if !s.appsOffered() {
 		return nil
 	}
 	return s.app.livetv.Frontend()
 }
 
 func (s surfaceLiveTV) viewer(ctx context.Context, v *core.Viewer) (*core.User, error) {
+	if !s.appsOffered() {
+		return nil, core.ErrNotAvailable
+	}
 	if v == nil || v.ID <= 0 {
 		return nil, core.ErrUnauthorized
 	}
@@ -76,16 +84,51 @@ func (s surfaceLiveTV) liveChannel(ctx context.Context, viewer *core.Viewer, c l
 }
 
 func (s surfaceLiveTV) Channels(ctx context.Context, v *core.Viewer) ([]frontend.LiveChannel, error) {
-	ctx = s.withApp(ctx)
+	if !s.appsOffered() {
+		return nil, nil
+	}
 	viewer, err := s.viewer(ctx, v)
 	if err != nil {
 		return nil, err
 	}
+	return s.channels(ctx, viewer, nil)
+}
+
+func (s surfaceLiveTV) ReadChannelSelection(ctx context.Context, v *core.Viewer, ids []string) ([]frontend.LiveChannel, error) {
+	if !s.appsOffered() {
+		return nil, nil
+	}
+	if v == nil || v.ID <= 0 {
+		return nil, core.ErrUnauthorized
+	}
+	viewer, err := s.app.users.PolicyUser(ctx, v.ID)
+	if err != nil {
+		return nil, err
+	}
+	return s.channels(ctx, s.app.safety.UserPolicy(viewer), ids)
+}
+
+func (s surfaceLiveTV) ChannelSelectionRevision(ctx context.Context) (frontend.LiveChannelRevision, error) {
+	var rev frontend.LiveChannelRevision
+	err := s.app.db.QueryRowContext(ctx, `SELECT v.generation, c.generation
+		FROM viewer_policy_epoch v CROSS JOIN livetv_channel_epoch c WHERE v.id=1 AND c.id=1`).Scan(&rev.Policy, &rev.Lineup)
+	rev.Hidden = !s.appsOffered()
+	return rev, err
+}
+
+func (s surfaceLiveTV) channels(ctx context.Context, viewer *core.Viewer, ids []string) ([]frontend.LiveChannel, error) {
+	ctx = s.withApp(ctx)
 	if s.app.livetv == nil {
 		return nil, core.ErrNotAvailable
 	}
 	ctx = s.app.livetv.WithOwnerGroupIndex(ctx)
-	channels, err := s.app.livetv.AllowedChannels(ctx, viewer)
+	var channels []livetv.Channel
+	var err error
+	if ids == nil {
+		channels, err = s.app.livetv.AllowedChannels(ctx, viewer)
+	} else {
+		channels, err = s.app.livetv.AllowedChannelsForIDs(ctx, viewer, ids)
+	}
 	if err == nil {
 		s.app.livetv.NoteClientActivity()
 	}
@@ -104,15 +147,16 @@ func (s surfaceLiveTV) Channels(ctx context.Context, v *core.Viewer) ([]frontend
 }
 
 func (s surfaceLiveTV) Groups(ctx context.Context, u *frontend.User) ([]frontend.LiveGroup, error) {
+	h, ok := s.host().(frontend.LiveTVGroups)
+	if !ok {
+		return []frontend.LiveGroup{}, nil
+	}
 	ctx = s.withApp(ctx)
 	viewer, err := s.viewer(ctx, u)
 	if err != nil {
 		return nil, err
 	}
-	if h, ok := s.host().(frontend.LiveTVGroups); ok {
-		return h.Groups(ctx, viewer)
-	}
-	return []frontend.LiveGroup{}, nil
+	return h.Groups(ctx, viewer)
 }
 
 func (s surfaceLiveTV) GroupChannels(ctx context.Context, u *frontend.User, id string) ([]frontend.LiveTVChannel, error) {
@@ -155,7 +199,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	if s.surface == "xtream" && len(q.Channels) == 1 {
 		maxSpan = 32 * 24 * time.Hour
 	}
-	if !q.Until.After(q.From) || q.Until.Sub(q.From) > maxSpan || q.Limit < 0 || q.Limit > maxLiveProgrammes || pageQuery.Offset < 0 {
+	if !q.Until.After(q.From) || q.Until.Sub(q.From) > maxSpan || q.Limit < 0 || q.Limit > maxLiveProgrammes || pageQuery.Offset < 0 || (q.PerChannelLimit && (paged || len(q.Channels) == 0 || len(q.Channels) > frontend.MaxLiveGuideExportChannels || q.Limit == 0)) {
 		return frontend.LiveGuidePage{}, errLiveQuery
 	}
 	viewer, err := s.viewer(ctx, v)
@@ -166,6 +210,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		return frontend.LiveGuidePage{}, core.ErrNotAvailable
 	}
 	s.app.livetv.NoteClientActivity()
+	finishEPG := frontend.MeasureSearch(ctx, "epg")
 	var permitted []livetv.Channel
 	if len(q.Channels) > 0 {
 		permitted, err = s.app.livetv.AllowedChannelsForIDs(ctx, viewer, q.Channels)
@@ -193,6 +238,7 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	} else {
 		programmes, err = s.app.livetv.Guide(ctx, viewer, q.From, q.Until)
 	}
+	finishEPG()
 	if err != nil {
 		return frontend.LiveGuidePage{}, err
 	}
@@ -212,8 +258,19 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	}
 	selectedPage := make([]livetv.Programme, 0, min(len(programmes), limit+1))
 	index := 0
+	var channelCounts map[string]int
+	if q.PerChannelLimit {
+		channelCounts = make(map[string]int, len(q.Channels))
+	}
 	for _, p := range programmes {
 		if _, ok := allowed[p.ChannelID]; !ok {
+			continue
+		}
+		if q.PerChannelLimit {
+			if channelCounts[p.ChannelID] < limit {
+				selectedPage = append(selectedPage, p)
+				channelCounts[p.ChannelID]++
+			}
 			continue
 		}
 		if paged {
@@ -233,8 +290,10 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 	if pageQuery.Snapshot != "" && pageQuery.Snapshot != snapshot {
 		return frontend.LiveGuidePage{}, frontend.ErrLiveGuideStale
 	}
-	more := len(selectedPage) > limit
-	selectedPage = selectedPage[:min(len(selectedPage), limit)]
+	more := !q.PerChannelLimit && len(selectedPage) > limit
+	if more {
+		selectedPage = selectedPage[:limit]
+	}
 	out := make([]frontend.LiveProgramme, 0, len(selectedPage))
 	imageCache := make(map[core.RatingKey][]frontend.Image)
 	for _, p := range selectedPage {
@@ -292,7 +351,9 @@ func (s surfaceLiveTV) GuideWindowBatch(ctx context.Context, v *core.Viewer, q f
 		return frontend.LiveGuideWindow{}, core.ErrNotAvailable
 	}
 	s.app.livetv.NoteClientActivity()
+	finishEPG := frontend.MeasureSearch(ctx, "epg")
 	window, err := s.app.livetv.GuideWindowForChannels(ctx, viewer, q.From, q.Until, q.Channels)
+	finishEPG()
 	if err != nil {
 		return frontend.LiveGuideWindow{}, err
 	}
@@ -331,6 +392,7 @@ func (s surfaceLiveTV) GuideWindowBatch(ctx context.Context, v *core.Viewer, q f
 	}
 
 	imageCache := make(map[core.RatingKey][]frontend.Image)
+	var imageKeys []core.RatingKey
 	rows := make([]frontend.LiveGuideWindowChannel, len(window.Channels))
 	for i, ch := range window.Channels {
 		if err := encoder.Encode([]any{ch.ChannelID, ch.State}); err != nil {
@@ -375,7 +437,12 @@ func (s surfaceLiveTV) GuideWindowBatch(ctx context.Context, v *core.Viewer, q f
 						item.Genres = title.Genres
 					}
 				}
-				if s.artwork != nil && len(item.Images) == 0 {
+				if s.guideArtwork != nil && len(item.Images) == 0 {
+					if _, seen := imageCache[item.Item]; !seen {
+						imageCache[item.Item] = nil
+						imageKeys = append(imageKeys, item.Item)
+					}
+				} else if s.artwork != nil && len(item.Images) == 0 {
 					images, found := imageCache[p.Item.Key]
 					if !found {
 						artCtx := ctx
@@ -404,6 +471,28 @@ func (s surfaceLiveTV) GuideWindowBatch(ctx context.Context, v *core.Viewer, q f
 		}
 	}
 
+	if len(imageKeys) > 0 {
+		artCtx := frontend.WithArtworkRows(ctx)
+		memo := frontend.ArtworkRowsFrom(artCtx)
+		for _, key := range imageKeys {
+			if title, ok := cachedTitles[key]; ok {
+				memo.Put(title)
+			}
+		}
+		// Artwork is optional. An unavailable artwork page must not delay or
+		// fail the guide, and does not trigger individual title lookups.
+		finishArtwork := frontend.MeasureSearch(ctx, "artwork")
+		images, _ := s.guideArtwork.ItemArtworkPage(artCtx, viewer, q.Device, imageKeys)
+		finishArtwork()
+		for _, ch := range rows {
+			for j := range ch.Programmes {
+				item := &ch.Programmes[j]
+				if len(item.Images) == 0 {
+					item.Images = images[item.Item]
+				}
+			}
+		}
+	}
 	return frontend.LiveGuideWindow{
 		From:       window.From,
 		Until:      window.Until,
@@ -503,8 +592,11 @@ func (s surfaceLiveTV) ResolveProgrammeGUID(ctx context.Context, v *core.Viewer,
 }
 
 func (s surfaceLiveTV) VisibleTo(ctx context.Context, u *frontend.User) bool {
-	h := s.host()
-	return h != nil && h.VisibleTo(s.withApp(ctx), u)
+	if !s.appsOffered() {
+		return false
+	}
+	visible, _ := s.app.livetv.AppAvailability(s.withApp(ctx), u)
+	return visible
 }
 func (s surfaceLiveTV) ServeXMLTV(w http.ResponseWriter, r *http.Request, u *frontend.User) {
 	if h := s.host(); h != nil {
@@ -576,6 +668,14 @@ func (s surfaceLiveTV) AllChannels(ctx context.Context) ([]frontend.LiveTVChanne
 	}
 	return h.AllChannels(ctx)
 }
+func (s surfaceLiveTV) PermittedChannels(ctx context.Context, u *frontend.User, ids []string) (map[string]frontend.LiveTVChannel, error) {
+	h := s.host()
+	if h == nil {
+		return nil, core.ErrNotAvailable
+	}
+	return h.PermittedChannels(s.withApp(ctx), u, ids)
+}
+
 func (s surfaceLiveTV) ChannelPermitted(ctx context.Context, u *frontend.User, id string) (bool, error) {
 	h := s.host()
 	if h == nil {
@@ -603,11 +703,25 @@ func (s surfaceLiveTV) GuideWindow(ctx context.Context, u *frontend.User, from, 
 	}
 	return h.GuideWindow(s.withApp(ctx), u, from, until)
 }
+func (s surfaceLiveTV) GuideChannelLogos(ctx context.Context, channels []frontend.LiveTVChannel) map[string]string {
+	if h := s.host(); h != nil {
+		return h.GuideChannelLogos(ctx, channels)
+	}
+	return nil
+}
+
 func (s surfaceLiveTV) GuideChannelLogo(ctx context.Context, c frontend.LiveTVChannel) string {
 	if h := s.host(); h != nil {
 		return h.GuideChannelLogo(ctx, c)
 	}
 	return ""
+}
+
+func (s surfaceLiveTV) ChannelLogoContext(ctx context.Context, c frontend.LiveTVChannel, rawURL string, guide bool) context.Context {
+	if h, ok := s.host().(frontend.LiveTVLogoContext); ok {
+		return h.ChannelLogoContext(ctx, c, rawURL, guide)
+	}
+	return ctx
 }
 func (s surfaceLiveTV) TuneWithSession(ctx context.Context, u *frontend.User, id string, caps frontend.ClientCaps, sessionID string) (frontend.LiveTVSessionInfo, error) {
 	h := s.host()
@@ -745,21 +859,10 @@ func (s surfaceLiveTV) ServeCatchUpTS(w http.ResponseWriter, r *http.Request, id
 var _ frontend.LiveCatchUp = surfaceLiveTV{}
 
 func (s surfaceLiveTV) LiveCatchUpMaxDays(ctx context.Context, v *frontend.Viewer) (int, error) {
-	if !s.Enabled() {
+	if !s.appsOffered() {
 		return 0, nil
 	}
-	viewer, err := s.viewer(ctx, v)
-	if err != nil {
-		return 0, err
-	}
-	channels, err := s.app.livetv.AllowedChannels(s.withApp(ctx), viewer)
-	if err != nil {
-		return 0, err
-	}
-	days := 0
-	for _, ch := range channels {
-		days = max(days, ch.ArchiveDays())
-	}
+	_, days := s.app.livetv.AppAvailability(s.withApp(ctx), v)
 	return days, nil
 }
 
@@ -826,6 +929,63 @@ func (s surfaceLiveTV) CatchUpItem(ctx context.Context, v *frontend.Viewer, id s
 		s.catchUpArtwork(viewer, &item)
 	}
 	return item, err
+}
+
+// catchUpWatchHost is the Live TV host's catch-up watch state. Progress takes
+// the server's resume threshold so catch-up follows the same rule as titles.
+type catchUpWatchHost interface {
+	CatchUpProgress(ctx context.Context, viewer *frontend.Viewer, id string, offset, duration time.Duration, state string, resumeAfter time.Duration) error
+	CatchUpSetWatched(ctx context.Context, viewer *frontend.Viewer, id string, watched bool) error
+	CatchUpGroupWatch(ctx context.Context, viewer *frontend.Viewer, id string) (frontend.CatchUpWatch, error)
+}
+
+func (s surfaceLiveTV) catchUpWatch(ctx context.Context, v *frontend.Viewer) (catchUpWatchHost, *core.User, error) {
+	h, ok := s.host().(catchUpWatchHost)
+	if !ok {
+		return nil, nil, core.ErrNotFound
+	}
+	viewer, err := s.viewer(ctx, v)
+	return h, viewer, err
+}
+
+func (s surfaceLiveTV) CatchUpProgress(ctx context.Context, v *frontend.Viewer, id string, offset, duration time.Duration, state string) error {
+	h, viewer, err := s.catchUpWatch(ctx, v)
+	if err != nil {
+		return err
+	}
+	var resumeAfter time.Duration
+	if s.app.state != nil {
+		resumeAfter = s.app.state.ResumeAfter()
+	}
+	return h.CatchUpProgress(s.withApp(ctx), viewer, id, offset, duration, state, resumeAfter)
+}
+
+func (s surfaceLiveTV) CatchUpGroupWatch(ctx context.Context, v *frontend.Viewer, id string) (frontend.CatchUpWatch, error) {
+	h, viewer, err := s.catchUpWatch(ctx, v)
+	if err != nil {
+		return frontend.CatchUpWatch{}, err
+	}
+	return h.CatchUpGroupWatch(s.withApp(ctx), viewer, id)
+}
+
+func (s surfaceLiveTV) CatchUpSetWatched(ctx context.Context, v *frontend.Viewer, id string, watched bool) error {
+	h, viewer, err := s.catchUpWatch(ctx, v)
+	if err != nil {
+		return err
+	}
+	return h.CatchUpSetWatched(s.withApp(ctx), viewer, id, watched)
+}
+
+func (s surfaceLiveTV) CatchUpPatchUserData(ctx context.Context, v *frontend.Viewer, id string, patch frontend.CatchUpUserDataPatch) error {
+	h, ok := s.host().(frontend.CatchUpUserDataWriter)
+	if !ok {
+		return core.ErrNotFound
+	}
+	viewer, err := s.viewer(ctx, v)
+	if err != nil {
+		return err
+	}
+	return h.CatchUpPatchUserData(s.withApp(ctx), viewer, id, patch)
 }
 
 func (s surfaceLiveTV) catchUpArtwork(viewer *core.Viewer, item *frontend.CatchUpItem) {

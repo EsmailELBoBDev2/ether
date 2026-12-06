@@ -485,9 +485,12 @@ type Images interface {
 	ServeHTTP(http.ResponseWriter, *http.Request)
 }
 type Host struct {
+	ClientLaunch ClientLaunch
 	// Support is an owner-initiated, bounded capture; nil disables recording.
 	Support            *diagnostics.Recorder
 	Experience         Experience
+	ReleaseCalendar    ReleaseCalendar
+	EpisodeAlerts      EpisodeAlerts
 	ViewerCapabilities ViewerCapabilitiesFunc
 	ViewerPolicy       ViewerPolicy
 	ViewerAdmin        ViewerAdmin
@@ -531,14 +534,17 @@ type Host struct {
 	// HomeInvalidation subscribes a mounted frontend to committed state changes
 	// that invalidate a viewer's home screen.
 	HomeInvalidation HomeInvalidationSubscriber
-	Tickets          Tickets
+	// ConnectionKey is the host secret for scoping saved measurements to a
+	// network path without storing the client address.
+	ConnectionKey []byte
+	Tickets       Tickets
 	// WatchParty is the shared Silo and Jellyfin room. Nil leaves both off.
 	WatchParty WatchParty
 	Images     Images
 	// RemoteUploadCap computes the dynamic remote upload budget bitrate cap
 	// (kbps) for a newly starting stream. LAN streams (remote == false) pass
 	// through untouched; nil disables the shared upload budget.
-	RemoteUploadCap func(ctx context.Context, sessionID string, remote bool, allowTranscoding bool, existingCapKbps int, demandKbps int) (capKbps int, fromBudget bool)
+	RemoteUploadCap func(ctx context.Context, sessionID string, caps core.ClientCaps, allowTranscoding bool, existingCapKbps int, demandKbps int) (capKbps int, fromBudget bool)
 	ImageGrants     ImageGrants
 	// Artwork serves the same composited poster bytes the other frontends
 	// grant. DLNA has no credential, so it reads this after LANViewer.
@@ -588,8 +594,14 @@ type Host struct {
 	// stream exists. Nil keeps the caller's own fallback.
 	PickAudio func(MediaInfo, []string) int
 	Log       *slog.Logger
+	// LogEnabled reports whether the configured sink accepts this level.
+	// Diagnostic buffers can accept DEBUG independently of that sink.
+	LogEnabled func(context.Context, slog.Level) bool
 	// ViewerPortalURL returns a reachable owner-selected viewer portal URL for this client.
 	ViewerPortalURL func(context.Context, *http.Request) (string, error)
+	// Season returns the seasonal occasion a surface shows for a viewer (0
+	// for server-wide output such as Jellyfin Web branding), or nil.
+	Season func(ctx context.Context, viewerID int64, surface string) *Season
 	// SecureOrigins returns trusted published HTTPS base origins, preferred first.
 	// It never probes the network or derives hosts from request headers.
 	SecureOrigins func(context.Context, *http.Request) []string
@@ -601,10 +613,8 @@ type Host struct {
 	PublicOrigin func() string
 	// RepoFileURL returns an immutable public URL for a committed repository file, or "".
 	RepoFileURL func(path string) string
-	// LANViewer resolves the owner-selected active viewer only after
-	// trusted-proxy-aware network classification. DLNA and credential-free
-	// plugin surfaces browse as it; Plex signs a local request without a
-	// token in as it. Other surfaces receive nil.
+	// LANViewer resolves the selected viewer under the surface's LAN policy.
+	// Plex uses it for direct, credential-free requests only.
 	LANViewer func(context.Context, *http.Request) (*Viewer, error)
 	// ClientSeen reports an authenticated client's protocol-specific device ID.
 	ClientSeen func(deviceID string)
@@ -616,7 +626,13 @@ type Host struct {
 	// X-Forwarded-Prefix from r, honouring forwarding headers only from trusted proxies.
 	RequestOrigin func(*http.Request) (clientnet.RequestOrigin, bool)
 	// PageFreshness invalidates cached browse bodies. Nil disables the cache.
-	PageFreshness func() PageFreshness
+	// LineupPolicy returns the viewer's cached rules revision and whether
+	// catalogue changes can alter the policy's admission decisions.
+	LineupPolicy       func(viewerID int64) (revision int64, judged bool)
+	LineupBoundary     func(context.Context, time.Time) (time.Time, error)
+	ObserveLineupBuild func(context.Context, func(context.Context) error) error
+	PageFreshness      func() PageFreshness
+	ProfileRowPages    ProfileRowPages
 	// CacheDir is a node-local directory this frontend alone may fill with
 	// files it can regenerate. It may be emptied between mounts. Empty
 	// disables on-disk caches.
@@ -626,6 +642,10 @@ type Host struct {
 	// mounts: a completed download must survive restarts. Empty disables
 	// runtime client downloads.
 	ClientsDir string
+	// ClientsDirReadOnly is true when ClientsDir comes from a read-only
+	// environment directory (ETHER_CLIENTS_DIR) and runtime downloads must be
+	// disabled.
+	ClientsDirReadOnly bool
 	// PersonalHomes keeps the last personalized library list so the first
 	// UserViews after a restart can include it. Nil keeps that list in memory.
 	PersonalHomes PersonalHomeStore
@@ -653,6 +673,7 @@ type PersonalHomeStore interface {
 // the cached body.
 type PageFreshness struct {
 	Catalog, Config, Layout, Watch, Favorite, Hidden, Listed, Images, Grants, Accounts, Safety, Libraries, KindSync, Screens uint64
+	Availability, EpisodeOrder                                                                                               uint64
 }
 
 var ErrNotRegistered = errors.New("frontend not registered")

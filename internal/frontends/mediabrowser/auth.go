@@ -11,7 +11,6 @@ import (
 	"mime"
 	"net/http"
 	"net/netip"
-	"strconv"
 	"strings"
 	"time"
 
@@ -84,6 +83,10 @@ func device(r *http.Request) frontend.Device {
 
 }
 
+func isJellyfinRoku(dev frontend.Device) bool {
+	return strings.EqualFold(dev.Client, "Jellyfin Roku") || strings.EqualFold(dev.Client, "Jellyfin for Roku")
+}
+
 type principalKey struct{}
 type principal struct {
 	viewer *frontend.Viewer
@@ -136,6 +139,16 @@ func (i *instance) authenticate(r *http.Request) (*frontend.Viewer, string, erro
 					boundViewer, stored, bindingErr, claim.ID = bv, st, nil, base
 				}
 			}
+			// Roku appends the sanitized User.Name from the sign-in response
+			// to its channel ID on authenticated calls. Validate the exact
+			// underlying grant and keep its ID for downstream session scope.
+			if bindingErr != nil && i.protocol == "jellyfin" && (claim.Client == "" || isJellyfinRoku(claim)) {
+				if base, ok := rokuBaseDeviceID(claim.ID, frontend.ViewerDisplayName(v)); ok {
+					if bv, st, _, e := grants.ResolveGrantDevice(r.Context(), token, base); e == nil && isJellyfinRoku(st) {
+						boundViewer, stored, bindingErr, claim.ID = bv, st, nil, base
+					}
+				}
+			}
 			// Android TV hashes installation+username for sign-in, then
 			// installation+user UUID for authenticated calls (and a random
 			// UUID for Quick Connect). These hashes cannot be correlated.
@@ -178,6 +191,22 @@ func userScopedDeviceID(claim string, viewerID int64) (string, bool) {
 		return "", false
 	}
 	return claim[:len(claim)-len(dashed)], true
+}
+
+func rokuBaseDeviceID(claim, viewerName string) (string, bool) {
+	// Match Jellyfin Roku's SetServerDeviceName and its ASCII-only
+	// friendlyName. An empty suffix must never change the claim.
+	suffix := strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			return r
+		}
+		return -1
+	}, viewerName)
+	if suffix == "" {
+		return "", false
+	}
+	base, ok := strings.CutSuffix(claim, suffix)
+	return base, ok && base != ""
 }
 
 func (i *instance) viewer(r *http.Request) (*frontend.Viewer, string, error) {
@@ -234,6 +263,8 @@ func (i *instance) userDTO(r *http.Request, v *frontend.Viewer) map[string]any {
 		}
 	}
 	i.applyOrderedViews(r, v, configuration)
+	liveAccess := i.liveTVEnabled(r.Context(), v)
+	policy["EnableLiveTvAccess"] = liveAccess
 	if i.protocol == "emby" && !v.CreatedAt.IsZero() {
 		result["DateCreated"] = wireTime(v.CreatedAt)
 	}
@@ -258,7 +289,7 @@ func (i *instance) userDTO(r *http.Request, v *frontend.Viewer) map[string]any {
 		policy["EnableMediaPlayback"] = *caps.CanPlay
 	}
 	if caps.CanUseLiveTV != nil {
-		policy["EnableLiveTvAccess"] = *caps.CanUseLiveTV
+		policy["EnableLiveTvAccess"] = *caps.CanUseLiveTV && (i.host.LiveTV == nil || liveAccess)
 	}
 	if caps.CanTranscode != nil {
 		policy["EnableVideoPlaybackTranscoding"] = *caps.CanTranscode
@@ -416,20 +447,13 @@ func (i *instance) fastResult(w http.ResponseWriter, r *http.Request, token stri
 	if flusher, ok := w.(http.Flusher); ok {
 		flusher.Flush()
 	}
-	ctx := context.WithoutCancel(r.Context())
-	viewer := *v
-	dev := device(r)
-	go i.finishSignIn(ctx, &viewer, dev)
-}
-
-func (i *instance) finishSignIn(ctx context.Context, v *frontend.Viewer, dev frontend.Device) {
-	if v == nil {
-		return
-	}
 	if note, ok := i.host.Identity.(interface {
 		NoteSignIn(context.Context, int64) error
 	}); ok {
-		_ = note.NoteSignIn(ctx, v.ID)
+		viewerID := v.ID
+		i.startBackground(func(ctx context.Context) {
+			_ = note.NoteSignIn(ctx, viewerID)
+		})
 	}
 }
 
@@ -490,7 +514,7 @@ func (i *instance) baseUserDTO(v *frontend.Viewer) (user, policy, configuration 
 	}
 	// Presentation defaults mirror Jellyfin's UserConfiguration constructor.
 	configuration = map[string]any{"PlayDefaultAudioTrack": true, "DisplayMissingEpisodes": false, "GroupedFolders": []string{}, "SubtitleMode": "Default", "DisplayCollectionsView": false, "EnableLocalPassword": false, "OrderedViews": []string{}, "LatestItemsExcludes": []string{}, "MyMediaExcludes": []string{}, "HidePlayedInLatest": true, "RememberAudioSelections": true, "RememberSubtitleSelections": true, "EnableNextEpisodeAutoPlay": true}
-	user = map[string]any{"Id": id, "Name": userName(v), "ServerId": i.info.ID, "HasPassword": true, "Policy": policy, "Configuration": configuration}
+	user = map[string]any{"Id": id, "Name": frontend.ViewerDisplayName(v), "ServerId": i.info.ID, "HasPassword": true, "Policy": policy, "Configuration": configuration}
 	switch i.protocol {
 	case "emby":
 		for _, key := range []string{"AllowedTags", "EnableCollectionManagement", "EnableLyricManagement", "ForceRemoteSourceTranscoding", "LoginAttemptsBeforeLockout", "MaxActiveSessions", "PasswordResetProviderId", "SyncPlayAccess"} {
@@ -523,7 +547,7 @@ func (i *instance) authSessionDTO(r *http.Request, v *frontend.Viewer) map[strin
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%s", i.protocol, v.ID, d.ID)))
 	now := time.Now().UTC()
 	state := map[string]any{"CanSeek": false, "IsPaused": false, "IsMuted": false, "RepeatMode": "RepeatNone"}
-	session := map[string]any{"Id": hex.EncodeToString(sum[:16]), "UserId": userID, "UserName": userName(v), "ServerId": i.info.ID, "Client": d.Client, "DeviceId": d.ID, "DeviceName": d.DeviceName, "ApplicationVersion": d.Version, "LastActivityDate": wireTime(now), "RemoteEndPoint": "", "AdditionalUsers": []any{}, "PlayableMediaTypes": []any{}, "SupportedCommands": []any{}, "SupportsRemoteControl": false, "PlayState": state}
+	session := map[string]any{"Id": hex.EncodeToString(sum[:16]), "UserId": userID, "UserName": frontend.ViewerDisplayName(v), "ServerId": i.info.ID, "Client": d.Client, "DeviceId": d.ID, "DeviceName": d.DeviceName, "ApplicationVersion": d.Version, "LastActivityDate": wireTime(now), "RemoteEndPoint": "", "AdditionalUsers": []any{}, "PlayableMediaTypes": []any{}, "SupportedCommands": []any{}, "SupportsRemoteControl": false, "PlayState": state}
 	if i.protocol == "jellyfin" {
 		session["LastPlaybackCheckIn"] = wireTime(time.Time{})
 		state["PlaybackOrder"] = "Default"
@@ -818,47 +842,4 @@ func (i *instance) publicViewers(w http.ResponseWriter, r *http.Request) {
 		items = append(items, item)
 	}
 	jsonReply(w, items)
-}
-
-// userName is the name Jellyfin and Emby show for a viewer. A viewer made from
-// an invite link has no username until they choose one, and Jellyfin Web
-// refuses to open its profile page for a user without a name, so the display
-// name (or a stable "Viewer N") stands in.
-func userName(v *frontend.Viewer) string {
-	if v == nil {
-		return ""
-	}
-	if name := strings.TrimSpace(v.Username); name != "" {
-		return name
-	}
-	if name := strings.TrimSpace(v.Title); name != "" {
-		return name
-	}
-	return "Viewer " + strconv.FormatInt(v.ID, 10)
-}
-
-// loginHint is the text under the login form (Branding LoginDisclaimer).
-// Jellyfin: Quick Connect codes are approved on Ether's viewer page, which the
-// apps never mention. Emby: its apps' code sign-in goes through Emby's own
-// cloud accounts, which Ether cannot take part in, so viewers sign in with the
-// username and password they chose there. The page address is named only when
-// the owner set it (server.viewerPortalURL): a guess from this request often
-// names the app's own domain, which does not serve the page.
-func (i *instance) loginHint(_ *http.Request) string {
-	if i.host.ViewerPortalURL == nil {
-		return ""
-	}
-	page := "your Ether viewer page (the link from your invite)"
-	if i.host.HostConfig != nil {
-		if addr := i.host.HostConfig().Server.ViewerPortalPage(); addr != "" {
-			page = "your Ether viewer page at " + addr
-		}
-	}
-	if i.protocol == "emby" {
-		return "Sign in with the username and password you chose on " + page + "."
-	}
-	if !i.quickEnabled() {
-		return ""
-	}
-	return "Using Quick Connect? Open " + page + " on your phone or computer, sign in, and type the code shown here."
 }

@@ -57,6 +57,9 @@ func (m *Manager) AddonFetch(ctx context.Context, id, route string) (Response, e
 
 // addonRuntime is the add-on transport for a plugin that wraps one.
 func (m *Manager) addonRuntime(r Record) (Runtime, error) {
+	if m.settingsQuarantined(r.ID) {
+		return nil, ErrDisabled
+	}
 	key := r.ID + addonRuntimeSuffix
 	m.mu.Lock()
 	rt, ok := m.runtimes[key]
@@ -126,4 +129,13 @@ func (m *Manager) PackageFiles(ctx context.Context, id string) (map[string][]byt
 		return nil, err
 	}
 	return m.store.files(ctx, id, rec.Version)
+}
+
+// PackageFile reads one artifact from the plugin's enabled installation.
+func (m *Manager) PackageFile(ctx context.Context, id, filename string) ([]byte, bool) {
+	rec, err := m.Get(ctx, id)
+	if err != nil || !rec.Enabled {
+		return nil, false
+	}
+	return m.store.file(ctx, id, rec.Version, filename)
 }

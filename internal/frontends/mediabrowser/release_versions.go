@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 )
 
 // Jellyfin and Emby version picker ("Choose a version"). The Plex frontend
@@ -77,43 +78,62 @@ const autoVersionName = "Auto"
 // the release group or a file path.
 func mediaSourceName(v frontend.ReleaseVariant) string {
 	info := v.Release.Info
-	quality := []string{}
+	video := []string{}
+	disc := quality.DiscSourceLabel(v.Release, v.DiscFormat)
 	switch {
-	case info.Height >= 1800:
-		quality = append(quality, "2160p")
+	case disc == "DVD" && info.Height <= 576:
+		video = append(video, "SD")
+	case disc == "UHD Blu-ray" || info.Height >= 1800:
+		video = append(video, "2160p")
 	case info.Height >= 1000:
-		quality = append(quality, "1080p")
+		video = append(video, "1080p")
 	case info.Height >= 700:
-		quality = append(quality, "720p")
+		video = append(video, "720p")
 	case info.Height > 0:
-		quality = append(quality, strconv.Itoa(info.Height)+"p")
+		video = append(video, strconv.Itoa(info.Height)+"p")
 	}
-	if source := frontend.SourceLabel(info.Source); source != "" {
-		quality = append(quality, source)
+	if source := frontend.SourceLabel(info.Source); source != "" && disc == "" {
+		video = append(video, source)
 	}
 	if codec := videoCodecLabel(info.VideoCodec); codec != "" {
-		quality = append(quality, codec)
+		video = append(video, codec)
 	}
 	if info.DolbyVision {
-		quality = append(quality, "DV")
+		video = append(video, "DV")
 	} else if info.HDR10 {
-		quality = append(quality, "HDR")
+		video = append(video, "HDR")
 	}
-	parts := []string{strings.Join(quality, " ")}
-	if audio := audioLabel(info); audio != "" {
+	var parts []string
+	if disc != "" {
+		parts = append(parts, disc)
+	}
+	if len(video) > 0 {
+		parts = append(parts, strings.Join(video, " "))
+	}
+	if edition := quality.VersionEditionLabel(v.Edition); edition != "" {
+		parts = append(parts, edition)
+	} else if edition := quality.VersionEditionLabel(info.Edition); edition != "" {
+		parts = append(parts, edition)
+	}
+	if audio := quality.VersionAudioLabel(info); audio != "" {
 		parts = append(parts, audio)
 	}
-	if size := mediaSizeLabel(v.Release.Size); size != "" {
+	if langs := quality.VersionLanguageLabel(info); langs != "" {
+		parts = append(parts, langs)
+	}
+	if size := quality.VersionSizeLabel(v.Release.Size); size != "" {
 		parts = append(parts, size)
 	}
 	name := strings.Join(parts, " · ")
 	if name == "" {
-		name = v.Label
+		name = "Standard"
 	}
-	if name == "" {
-		name = autoVersionName
-	}
-	return name
+	return quality.WithStereoLabel(name, quality.StereoLayout(v.Release, v.Info))
+}
+
+func plannedMediaSourceName(plan frontend.PlayPlan) string {
+	release := frontend.Release{Name: plan.ReleaseName, Info: quality.VersionReleaseInfo(plan.ReleaseName)}
+	return quality.VersionLabelFromMedia(release, plan.Media)
 }
 
 func videoCodecLabel(codec string) string {
@@ -132,42 +152,8 @@ func videoCodecLabel(codec string) string {
 	return ""
 }
 
-func audioLabel(info frontend.ReleaseInfo) string {
-	codec := map[string]string{
-		"aac": "AAC", "ac3": "DD", "eac3": "DD+", "truehd": "TrueHD",
-		"dts": "DTS", "dtshd": "DTS-HD", "flac": "FLAC", "opus": "Opus", "mp3": "MP3",
-	}[strings.ToLower(strings.TrimSpace(info.AudioCodec))]
-	if codec == "" {
-		codec = strings.ToUpper(strings.TrimSpace(info.AudioCodec))
-	}
-	parts := []string{}
-	if codec != "" {
-		parts = append(parts, codec)
-	}
-	if info.Atmos {
-		parts = append(parts, "Atmos")
-	}
-	if channels := strings.TrimSpace(info.Channels); channels != "" {
-		parts = append(parts, channels)
-	}
-	return strings.Join(parts, " ")
-}
-
-func mediaSizeLabel(size int64) string {
-	const gb = 1 << 30
-	if size >= gb {
-		return strconv.FormatFloat(float64(size)/gb, 'f', 1, 64) + " GB"
-	}
-	if size >= 1<<20 {
-		return strconv.FormatInt((size+(1<<20)/2)>>20, 10) + " MB"
-	}
-	return ""
-}
-
-// releaseVariants lists this client's ranked releases for one title, or nil
-// when no variants service is wired or fewer than two (Auto alone) exist.
-// It never returns an error to the caller: a missing list falls back to the
-// single Auto source exactly as before.
+// releaseVariants reads the ranked releases for one title, including a
+// standalone Auto whose probe facts can still describe the default source.
 func (i *instance) releaseVariants(r *http.Request, scope frontend.VersionScope, title frontend.Title) []frontend.ReleaseVariant {
 	if i.host.Editions == nil || r == nil || scope.Viewer == nil {
 		return nil
@@ -178,7 +164,7 @@ func (i *instance) releaseVariants(r *http.Request, scope frontend.VersionScope,
 		ctx = frontend.WithLocalResponse(ctx)
 	}
 	variants, err := i.host.Editions.Variants(ctx, frontend.ResolveRequest{Title: &t, Client: scope.Caps, User: scope.Viewer}, frontend.MaxVariants)
-	if err != nil || len(variants) < 2 {
+	if err != nil {
 		return nil
 	}
 	return variants
@@ -193,7 +179,10 @@ func (i *instance) releaseVersionSourceWithHandle(r *http.Request, scope fronten
 	if handle == "" {
 		return nil, false
 	}
-	source := i.detailMediaSourceDTO(handle, v.Info)
+	if offers, ok := i.host.VersionHandles.(frontend.VersionOfferRecorder); ok {
+		offers.RememberVersionOffer(scope, handle, v)
+	}
+	source := i.mediaSourceDTO(handle, v.Info)
 	source["Name"] = mediaSourceName(v)
 	i.mediaSourceDialect(source)
 	if i.protocol == "emby" {
@@ -203,15 +192,29 @@ func (i *instance) releaseVersionSourceWithHandle(r *http.Request, scope fronten
 		i.jellyfinMediaSourceDTO(source, v.Info, false)
 		i.jellyfinViewerStreamDefaults(r, scope.Viewer, key, original, source, v.Info)
 	}
+	applyLanguageVersionAudioDefault(source, v.Info, v.ID)
 	return source, true
+}
+
+func (i *instance) detailVersionHandle(r *http.Request, scope frontend.VersionScope, item frontend.RatingKey, release string) string {
+	if i.host.VersionHandles == nil {
+		return ""
+	}
+	ctx := i.identityContext(r)
+	if preview, ok := i.host.VersionHandles.(frontend.VersionHandlePreview); ok && frontend.QuietIdentity(ctx) {
+		handles, _ := preview.PreviewVersionHandles(ctx, scope, item, []string{release})
+		return handles[release]
+	}
+	handle, _ := i.host.VersionHandles.Issue(ctx, scope, item, release)
+	return handle
 }
 
 func (i *instance) releaseVersionSource(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, original string, v frontend.ReleaseVariant) (map[string]any, bool) {
 	if i.host.VersionHandles == nil || v.Release.ID == "" {
 		return nil, false
 	}
-	handle, err := i.host.VersionHandles.Issue(i.identityContext(r), scope, key, v.Release.ID)
-	if err != nil || handle == "" {
+	handle := i.detailVersionHandle(r, scope, key, v.Release.ID)
+	if handle == "" {
 		return nil, false
 	}
 	return i.releaseVersionSourceWithHandle(r, scope, key, original, v, handle)
@@ -222,23 +225,35 @@ func (i *instance) releaseVersionSource(r *http.Request, scope frontend.VersionS
 // nil when there is no usable version list, so the caller keeps today's
 // single-source shape.
 func (i *instance) releaseVersionSources(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, title frontend.Title, auto map[string]any) []any {
-	return i.releaseVersionSourcesFor(r, scope, key, title.Language, i.releaseVariants(r, scope, title), auto)
+	variants := i.releaseVariants(r, scope, title)
+	if len(variants) == 1 && variants[0].Auto && auto != nil {
+		info := variants[0].Info
+		if size := mediaSourceSize(info); size > 0 && auto["Size"] == nil {
+			auto["Size"] = size
+		}
+		if _, hasChapters := auto["Chapters"]; !hasChapters && !info.Estimated {
+			addChapters(auto, info)
+		}
+	}
+	return i.releaseVersionSourcesFor(r, scope, key, title.Language, variants, auto)
 }
 
-// applyProbedMediaFacts enriches an already-built Auto MediaSource with real
-// probed container streams and media attributes without overwriting live
-// PlaybackInfo streams or exposing estimated facts.
-func (i *instance) applyProbedMediaFacts(source map[string]any, itemID string, info frontend.MediaInfo) {
-	if source == nil || info.Estimated || len(info.Streams) == 0 {
+// applyVersionMediaFacts fills an Auto source from its version, preferring
+// probed facts over estimates. Keep probed facts from an existing plan.
+func (i *instance) applyVersionMediaFacts(source map[string]any, itemID string, info frontend.MediaInfo) {
+	if source == nil || source["SupportsProbing"] == true {
 		return
 	}
-	if hasMediaStreams(source) {
+	if size := mediaSourceSize(info); size > 0 {
+		source["Size"] = size
+	}
+	if !info.HasPlayableMedia() {
 		return
 	}
 	id, _ := source["Id"].(string)
-	probed := i.detailMediaSourceDTO(id, info)
-	for _, field := range []string{"MediaStreams", "Container", "Size", "RunTimeTicks", "Bitrate", "Chapters"} {
-		if val, ok := probed[field]; ok {
+	dto := i.mediaSourceDTO(id, info)
+	for _, field := range []string{"MediaStreams", "Container", "RunTimeTicks", "Bitrate", "Chapters", "SupportsProbing"} {
+		if val, ok := dto[field]; ok {
 			source[field] = val
 		}
 	}
@@ -270,11 +285,11 @@ func (i *instance) releaseVersionSourcesFor(r *http.Request, scope frontend.Vers
 	out := make([]any, 0, len(variants))
 	if auto != nil {
 		auto["Name"] = autoVersionName
-		hadStreams := hasMediaStreams(auto)
+		hadProbedStreams := auto["SupportsProbing"] == true
 		for _, v := range variants {
 			if v.Auto {
-				i.applyProbedMediaFacts(auto, ids.RatingKeyGUID(key), v.Info)
-				if !hadStreams {
+				i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(key), v.Info)
+				if !hadProbedStreams && auto["SupportsProbing"] == true {
 					i.jellyfinViewerStreamDefaults(r, scope.Viewer, key, original, auto, v.Info)
 				}
 				break
@@ -294,12 +309,16 @@ func (i *instance) releaseVersionSourcesFor(r *http.Request, scope frontend.Vers
 			releases = append(releases, v.Release.ID)
 		}
 		if len(releases) > 0 {
-			if issued, err := batch.IssueBatch(i.identityContext(r), scope, key, releases); err == nil {
-				batched = issued
+			ctx := i.identityContext(r)
+			if preview, ok := i.host.VersionHandles.(frontend.VersionHandlePreview); ok && frontend.QuietIdentity(ctx) {
+				batched, _ = preview.PreviewVersionHandles(ctx, scope, key, releases)
+			} else {
+				batched, _ = batch.IssueBatch(ctx, scope, key, releases)
 			}
 		}
 	}
 	offered := 0
+	usedLabels := map[string]bool{autoVersionName: true}
 	for _, v := range variants {
 		if v.Auto {
 			continue
@@ -316,6 +335,7 @@ func (i *instance) releaseVersionSourcesFor(r *http.Request, scope frontend.Vers
 		if !ok {
 			continue
 		}
+		source["Name"] = quality.DistinctVersionLabel(source["Name"].(string), usedLabels)
 		out = append(out, source)
 		offered++
 	}
@@ -331,7 +351,7 @@ func (i *instance) releaseVersionSourcesFor(r *http.Request, scope frontend.Vers
 // that version is planned: through its scoped handle and exact release. The
 // session is then bound to the handle returned as the MediaSource Id, so the
 // stream the client opens with it matches the session.
-func (i *instance) autoSwitchPlan(r *http.Request, scope frontend.VersionScope, base frontend.PlanRequest, release string) (frontend.PlanRequest, frontend.PlayPlan, string, bool) {
+func (i *instance) autoSwitchPlan(ctx context.Context, r *http.Request, scope frontend.VersionScope, base frontend.PlanRequest, release string) (frontend.PlanRequest, frontend.PlayPlan, string, bool) {
 	handle := i.issueReleaseHandle(r, scope, base.Item, release)
 	if handle == "" {
 		return base, frontend.PlayPlan{}, "", false
@@ -339,11 +359,29 @@ func (i *instance) autoSwitchPlan(r *http.Request, scope frontend.VersionScope, 
 	alt := base
 	alt.Version, alt.ResolvedRelease = handle, release
 	alt.Intent.ExactVersion, alt.Intent.AutoVersion = true, true
-	plan, err := i.host.Sessions.Plan(r.Context(), alt)
-	if err != nil || plan.Estimated {
+	plan, err := i.host.Sessions.Plan(ctx, alt)
+	if err != nil || plan.Estimated || plan.Media.Estimated {
 		return base, frontend.PlayPlan{}, "", false
 	}
 	return alt, plan, handle, true
+}
+
+// tryCompatibleRelease probes other ranked releases after Auto's actual
+// source failed negotiation. Estimates can omit the tracks that decide
+// compatibility, so only a successful foreground plan can replace Auto.
+func (i *instance) tryCompatibleRelease(ctx context.Context, r *http.Request, scope frontend.VersionScope, base frontend.PlanRequest, variants []frontend.ReleaseVariant) (frontend.PlanRequest, frontend.PlayPlan, string, string) {
+	for _, variant := range variants[1:] {
+		if ctx.Err() != nil {
+			break
+		}
+		if variant.Release.ID == "" || variant.Release.ID == variants[0].Release.ID {
+			continue
+		}
+		if alt, plan, handle, ok := i.autoSwitchPlan(ctx, r, scope, base, variant.Release.ID); ok {
+			return alt, plan, variant.Release.ID, handle
+		}
+	}
+	return base, frontend.PlayPlan{}, "", ""
 }
 
 func (i *instance) issueReleaseHandle(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, release string) string {
@@ -399,16 +437,19 @@ func (i *instance) playbackTitle(r *http.Request, v *frontend.Viewer, key fronte
 // explicit release or existing editions it keeps the historical shape; with
 // neither, and when the ranked release variants are available, it lists Auto
 // followed by the variants. Returns nil when no source applies.
-func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token string, d frontend.ItemDetail, dto map[string]any, key frontend.RatingKey, releaseID string) []any {
+func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token string, d frontend.ItemDetail, key frontend.RatingKey, releaseID string) []any {
 	sources := make([]any, 0, len(d.Versions))
+	var defaultSource map[string]any
 	scope, scopeErr := i.versionScope(r, v)
 	if releaseID == "" && len(d.Versions) == 0 && scopeErr == nil {
 		i.refillDetailSearch(r, d.Title)
-		if versionSources := i.releaseVersionSources(r, scope, key, d.Title, i.defaultMediaSource(r, v, token, key)); versionSources != nil {
+		defaultSource = i.defaultMediaSource(r, v, token, key)
+		if versionSources := i.releaseVersionSources(r, scope, key, d.Title, defaultSource); versionSources != nil {
 			return versionSources
 		}
 	}
 	needDefault := scopeErr != nil || len(d.Versions) == 0
+	usedLabels := map[string]bool{autoVersionName: true}
 	for n, version := range d.Versions {
 		if releaseID != "" && version.ID != releaseID {
 			continue
@@ -417,9 +458,9 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		// item identity for it; explicit alternatives still use scoped handles.
 		if n == 0 && releaseID == "" && scopeErr == nil && strings.HasPrefix(version.ID, frontend.VersionSelectorPrefix) {
 			auto := i.defaultMediaSource(r, v, token, key)
-			hadStreams := hasMediaStreams(auto)
-			i.applyProbedMediaFacts(auto, ids.RatingKeyGUID(d.Title.Key), version.Media)
-			if !hadStreams {
+			hadProbedStreams := auto["SupportsProbing"] == true
+			i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(d.Title.Key), version.Media)
+			if !hadProbedStreams && auto["SupportsProbing"] == true {
 				// The Auto slot is what the web client plays by default, so it
 				// needs the viewer's track choice as much as a named version.
 				i.jellyfinViewerStreamDefaults(r, v, key, d.Title.Language, auto, version.Media)
@@ -430,13 +471,17 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		if scopeErr != nil {
 			break
 		}
-		handle, e := i.host.VersionHandles.Issue(i.identityContext(r), scope, key, version.ID)
-		if e != nil || handle == "" {
+		handle := i.detailVersionHandle(r, scope, key, version.ID)
+		if handle == "" {
 			needDefault = true
 			continue
 		}
-		source := i.detailMediaSourceDTO(handle, version.Media)
-		source["Name"] = version.Name
+		source := i.mediaSourceDTO(handle, version.Media)
+		name := version.Name
+		if name == "" {
+			name = quality.VersionLabelFromMedia(frontend.Release{}, version.Media)
+		}
+		source["Name"] = quality.DistinctVersionLabel(name, usedLabels)
 		i.versionSourceFacts(source, version)
 		plan := frontend.PlanRequest{Viewer: v, Device: scope.Device, Protocol: i.protocol, Item: key, Version: handle, Caps: scope.Caps, Intent: frontend.PlayIntent{Estimate: true, ExactVersion: true, Options: frontend.DecideOptions{DirectPlay: true}}}
 		if path := i.lazySourceURL(r, token, plan); path != "" {
@@ -452,61 +497,26 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		if i.protocol == "jellyfin" {
 			i.jellyfinMediaSourceDTO(source, version.Media, false)
 			i.jellyfinViewerStreamDefaults(r, v, key, d.Title.Language, source, version.Media)
-			if name, _ := source["Name"].(string); name == "" {
-				if itemName, ok := dto["Name"].(string); ok && itemName != "" {
-					source["Name"] = itemName
-				}
-			}
 		}
+		applyLanguageVersionAudioDefault(source, version.Media, version.ID)
 		sources = append(sources, source)
 	}
-	if needDefault {
-		sources = append(sources, i.defaultMediaSource(r, v, token, key))
+	if needDefault && releaseID == "" {
+		if defaultSource == nil {
+			defaultSource = i.defaultMediaSource(r, v, token, key)
+		}
+		if len(d.Versions) == 1 {
+			info := d.Versions[0].Media
+			hadProbedStreams := defaultSource["SupportsProbing"] == true
+			i.applyVersionMediaFacts(defaultSource, ids.RatingKeyGUID(key), info)
+			if !hadProbedStreams && defaultSource["SupportsProbing"] == true {
+				i.jellyfinViewerStreamDefaults(r, v, key, d.Title.Language, defaultSource, info)
+			}
+		}
+		sources = append(sources, defaultSource)
 	}
 	if len(sources) == 0 {
 		return nil
 	}
 	return sources
-}
-
-// videoTranscode reports that a plan would re-encode video for this client.
-// A remux or audio-only conversion leaves VideoCopy true and does not count.
-func videoTranscode(plan frontend.PlayPlan) bool {
-	return !plan.Decision.VideoCopy && plan.Media.Video() != nil
-}
-
-// maxAutoTranscodeTrials bounds the extra candidates Auto tries before it
-// accepts a video transcode, per the owner's spec.
-const maxAutoTranscodeTrials = 3
-
-// avoidVideoTranscode returns the release id Auto should play instead of its
-// own pick when the automatic choice would force a video transcode and a
-// ranked alternative would not. It plans at most maxAutoTranscodeTrials next
-// variants in rank order with an estimate (no probe, no session), and returns
-// "" when none avoids a video transcode (keep Auto).
-func (i *instance) avoidVideoTranscode(ctx context.Context, req frontend.PlanRequest, variants []frontend.ReleaseVariant) string {
-	if i.host.Sessions == nil || len(variants) < 2 {
-		return ""
-	}
-	trials := 0
-	for idx := 1; idx < len(variants) && trials < maxAutoTranscodeTrials; idx++ {
-		v := variants[idx]
-		if v.Release.ID == "" {
-			continue
-		}
-		trials++
-		candidate := req
-		candidate.Version = v.Release.ID
-		candidate.ResolvedRelease = ""
-		candidate.Intent.ExactVersion = false
-		candidate.Intent.Estimate = true
-		plan, err := i.host.Sessions.Plan(ctx, candidate)
-		if err != nil {
-			continue
-		}
-		if !videoTranscode(plan) {
-			return v.Release.ID
-		}
-	}
-	return ""
 }

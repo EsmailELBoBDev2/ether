@@ -49,7 +49,8 @@ type Section struct {
 	UUID     string // stable; derived from the machine identifier when empty
 	Language string
 	// LibraryID is the stable integer identity in the libraries store.
-	LibraryID frontend.LibraryID
+	LibraryID          frontend.LibraryID
+	GeneratedCatalogue bool
 	// PluginID and KindKey are set for plugin-provided libraries (empty for
 	// built-in and filter libraries).
 	PluginID     string
@@ -57,6 +58,10 @@ type Section struct {
 	Subset       bool
 	PluginSorts  []string
 	PluginFacets []frontend.ViewFacet
+	ListLevels   []string
+	// TabKinds lists visible owner-configured Plex equivalents in display order.
+	// Nil uses Plex’s default navigation.
+	TabKinds []string
 }
 
 // SessionToucher is optionally implemented by frontend.Playback to keep a play
@@ -125,6 +130,11 @@ type Server struct {
 	titlesPtr     atomic.Pointer[titleCache]
 	homePtr       atomic.Pointer[homeCache]
 
+	pluginShelfReadsMu  sync.Mutex
+	pluginShelfReads    map[string]*pluginShelfRead
+	pluginShelvesClosed bool
+	pluginShelfLastGood pluginShelfSnapshots
+
 	activityMu       sync.Mutex
 	activities       map[string]recordedActivity
 	emittedHubMu     sync.Mutex
@@ -147,6 +157,7 @@ type Server struct {
 	guidResolveMu    sync.Mutex
 	liveLogoKeyOnce  sync.Once
 	liveLogoKey      []byte
+	publishedLogos   publishedLiveLogoIndex
 	guidResolving    map[string]bool
 	home             *homeCache
 
@@ -187,6 +198,7 @@ type Server struct {
 	versionFlows      *versionFlowStore
 	variantWatch      variantWatches
 	plezyReasks       plezyReaskStore
+	queueProbeWaits   queueProbeWaits
 	downloads         frontend.DownloadQueueStore
 	queues            frontend.PlayQueues
 	sessions          *sessionActivities
@@ -198,6 +210,8 @@ type Server struct {
 	readCaps          *readCapabilityStore
 	deliveryGrants    *deliveryGrantStore
 	recentClients     recentPartClients
+	sourceEnded       sourceEnded
+	companion         *companionRelay
 	liveManifests     liveManifestRefetches
 	extraPlay         *extraPlayStore
 	subtitleOffers    subtitleOffers
@@ -206,6 +220,10 @@ type Server struct {
 	notifier          *notifier
 	facets            *facetCache
 	cl                *clusterState // nil on a standalone server
+
+	// Serializes scheduling, mount transitions, and worker quota changes.
+	downloadMu      sync.Mutex
+	downloadsPaused bool
 
 	// Background enrichment (nil when disabled).
 	titles    *titleCache
@@ -283,6 +301,7 @@ func NewServer(d Deps) *Server {
 		selections:        newSelectionStore(),
 		notifier:          newNotifier(),
 		facets:            newFacetCache(),
+		companion:         newCompanionRelay(),
 		ctx:               ctx,
 		cancel:            cancel,
 	}
@@ -848,11 +867,11 @@ func (s *Server) Done() <-chan struct{} { return s.ctx.Done() }
 // Close stops background goroutines and disconnects notification clients.
 func (s *Server) Close() error {
 	s.once.Do(func() {
-		if s.runtimeDB() != nil {
-			s.stopDownloadsForRestart()
-		} else {
-			s.releaseAllDownloads()
-		}
+		s.pluginShelfReadsMu.Lock()
+		s.pluginShelvesClosed = true
+		s.pluginShelfReadsMu.Unlock()
+		s.companion.stop()
+		s.pauseDownloads(true)
 		s.liveDiscovery.mu.Lock()
 		s.liveDiscovery.closed = true
 		if s.liveDiscovery.idleTimer != nil {
@@ -861,7 +880,6 @@ func (s *Server) Close() error {
 		s.liveDiscovery.entries = nil
 		s.liveDiscovery.mu.Unlock()
 		s.liveGuideDay.close()
-		s.cancel()
 
 		s.notifier.close()
 		s.wg.Wait()
@@ -980,9 +998,9 @@ func (s *Server) buildSections() []Section {
 	}
 	secs := s.d.Sections
 	if len(secs) == 0 {
-		secs = []Section{{ID: 1, Type: frontend.TypeMovie}}
+		secs = []Section{{ID: 1, Type: frontend.TypeMovie, GeneratedCatalogue: true}}
 		if !s.cfg().Spike.Enabled {
-			secs = append(secs, Section{ID: 2, Type: frontend.TypeShow})
+			secs = append(secs, Section{ID: 2, Type: frontend.TypeShow, GeneratedCatalogue: true})
 		}
 	}
 	out := make([]Section, len(secs))
@@ -1149,6 +1167,7 @@ func (s *Server) janitor() {
 			now := s.now()
 
 			s.expireDownloads(now)
+			s.expirePeerActivities(now)
 			s.queues.Expire(now, 6*time.Hour)
 			s.playIDs.expire(now, s.playIdentityAlive)
 			s.trackRestarts.expire(now)
@@ -1180,6 +1199,7 @@ func (s *Server) releaseMountedPlayback() {
 	if s == nil {
 		return
 	}
+	s.pauseDownloads(false)
 	s.usePlaybackBroker(nil)
 	var ids []string
 	if s.transcodes != nil {
@@ -1190,13 +1210,6 @@ func (s *Server) releaseMountedPlayback() {
 			s.stopPlexHLS(id)
 		}
 		s.dropTranscode(id)
-	}
-
-	if s.runtimeDB() != nil {
-		s.stopDownloadsForRestart()
-		s.stageDownloads()
-	} else {
-		s.releaseAllDownloads()
 	}
 }
 

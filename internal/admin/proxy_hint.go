@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/identity"
 )
 
@@ -58,7 +59,24 @@ func (h *Handler) handleProxyHint(w http.ResponseWriter, r *http.Request) {
 			LastSeen: s.LastSeen.UTC(),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"proxies": out})
+	body := map[string]any{"proxies": out}
+	// ETHER_TRUSTED_PROXIES replaces the saved list, so the console shows its
+	// entries and locks the field instead of offering to edit it.
+	if env, _ := config.EnvTrustedProxies(); env != nil {
+		body["environment"] = map[string]any{"variable": config.TrustedProxiesEnv, "entries": env}
+	}
+	// ETHER_PUBLIC_URL replaces the saved Plex address settings, so the
+	// console shows it and locks those fields instead of offering edits.
+	if config.EnvPublicURLSet() {
+		public := map[string]any{"variable": config.PublicURLEnv}
+		if raw := config.EnvPublicURL(); raw != "" {
+			public["url"] = raw
+		} else {
+			public["invalid"] = true
+		}
+		body["publicUrl"] = public
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // Cache even negative hints so opening or refreshing the console doesn't
@@ -130,7 +148,7 @@ func proxyName(ctx context.Context, addr netip.Addr) string {
 	}
 	for _, full := range names {
 		label, _, _ := strings.Cut(strings.TrimSuffix(full, "."), ".")
-		if label == "" || identity.ValidateProxyEntry(label) != nil || !identity.HasProxyHostNames([]string{label}) {
+		if strings.ContainsAny(label, ":/") || !identity.HasProxyHostNames([]string{label}) {
 			continue
 		}
 		addrs, err := proxyHintLookups.host(ctx, label)

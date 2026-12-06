@@ -1,11 +1,13 @@
 package plex
 
 import (
-	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
-	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -75,6 +77,10 @@ func (s *Server) routeExists(r *http.Request) bool {
 }
 
 func (s *Server) routes() chi.Router {
+	return s.routesWithWildcardObserver(nil)
+}
+
+func (s *Server) routesWithWildcardObserver(observe func(string)) chi.Router {
 	r := chi.NewRouter()
 	r.Use(s.recoverer, s.commonHeaders, s.parse, s.requestLog)
 	r.NotFound(s.handleUnknown)
@@ -93,17 +99,21 @@ func (s *Server) routes() chi.Router {
 				}
 			}
 			r.Get(pattern, handler)
-			r.Head(pattern, handler)
+			r.Head(pattern, func(w http.ResponseWriter, r *http.Request) {
+				handler(w, r.WithContext(frontend.WithPlaybackProbe(r.Context())))
+			})
 		}
-		any := func(pattern string, h http.HandlerFunc) { r.HandleFunc(pattern, h) }
+		any := func(pattern string, h http.HandlerFunc) {
+			if observe != nil {
+				observe(pattern)
+			}
+			r.HandleFunc(pattern, h)
+		}
 		return get, any
 	}
 
 	pubGet, _ := bind(r)
 	pubGet("/identity", s.handleIdentity)
-	// A private build can carry the official Plex Web files (see web_bundle.go).
-	pubGet("/web", servePlexWeb)
-	pubGet("/web/*", servePlexWeb)
 	pubGet("/:/resources/*", func(w http.ResponseWriter, r *http.Request) { writeHTTPError(w, http.StatusNotFound) })
 
 	r.Group(func(r chi.Router) {
@@ -119,12 +129,15 @@ func (s *Server) routes() chi.Router {
 		get("/clients/profiles", s.handleClientProfiles)
 		get("/clients/profiles/", s.handleClientProfiles)
 		any("/sync", func(w http.ResponseWriter, r *http.Request) {
+			if !s.cfg().OperatorPolicy().AdmitHTTP(w, frontend.OperatorDownloads) {
+				return
+			}
 			s.write(w, r, &struct {
 				Size    int    `plex:"size"`
 				Content string `plex:"content"`
 			}{0, "plugins"})
 		})
-		get("/clients", func(w http.ResponseWriter, r *http.Request) { s.writeEmpty(w, r) })
+		get("/clients", s.handleCompanionClients)
 		get("/devices", s.ownerOnly(s.handleDevices))
 		get("/devices/{id}", s.ownerOnly(s.handleDevice))
 		get("/accounts", s.ownerOnly(s.handleAccounts))
@@ -143,7 +156,12 @@ func (s *Server) routes() chi.Router {
 		get("/security/token", s.handleSecurityToken)
 		get("/updater/status", s.handleUpdaterStatus)
 		r.Put("/updater/check", s.ownerOnly(s.handleUpdaterCheck))
-		r.Put("/updater/apply", s.ownerOnly(func(w http.ResponseWriter, r *http.Request) { writeHTTPError(w, http.StatusBadRequest) }))
+		r.Put("/updater/apply", s.ownerOnly(func(w http.ResponseWriter, r *http.Request) {
+			if !s.cfg().OperatorPolicy().AdmitHTTP(w, frontend.OperatorUpdates) {
+				return
+			}
+			writeHTTPError(w, http.StatusBadRequest)
+		}))
 		get("/:/eventsource/notifications", s.handleEventSource)
 		get("/:/websockets/notifications", s.handleWebsocket)
 		get("/:/websocket/notifications", s.handleWebsocket)
@@ -161,14 +179,21 @@ func (s *Server) routes() chi.Router {
 		get("/library/sections/{section}", s.handleSection)
 		get("/library/sections/{section}/{sub}", s.handleSectionSub)
 		get("/library/sections/{section}/{sub}/{key}", s.handleSectionSubKey)
-		any("/library/sections/{section}/refresh", s.ownerOnly(s.handleUnsupportedManagement))
+		any("/library/sections/{section}/refresh", func(w http.ResponseWriter, r *http.Request) {
+			if monitoringOnlyClient(FromContext(r.Context())) {
+				if _, ok := s.sectionParam(w, r); !ok {
+					return
+				}
+			}
+			s.ownerOnly(s.handleUnsupportedManagement)(w, r)
+		})
 		get("/library/onDeck", s.handleOnDeck)
 		get("/library/recentlyAdded", s.handleRecentlyAdded)
 		get("/library/all", s.handleLibraryAll)
 		get("/library/search", s.handleLibrarySearch)
 		get("/search", s.handleSearch)
-		get("/library/metadata/{key}", s.handleMetadata)
-		get("/library/metadata/plex:/*", s.handleMetadataGUIDPath)
+		get("/library/metadata/{key}", directLookup(s.handleMetadata))
+		get("/library/metadata/plex:/*", directLookup(s.handleMetadataGUIDPath))
 		r.Delete("/library/metadata/{key}", s.handlePlaylistMetadataRefusal)
 		r.Put("/library/metadata/{key}/prefs", s.handlePlaylistMetadataRefusal)
 		r.Put("/library/metadata/{key}/analyze", s.handlePlaylistMetadataRefusal)
@@ -177,21 +202,21 @@ func (s *Server) routes() chi.Router {
 		r.Put("/library/metadata/{key}/matches", s.ownerOnly(s.handleMetadataMatch))
 		get("/library/metadata/{key}/matches", s.ownerOnly(s.handleMetadataMatch))
 		get("/library/metadata/{key}/match", s.handlePlaylistMetadataRefusal)
-		get("/library/metadata/{key}/tree", s.handleMetadataTree)
-		get("/library/metadata/{key}/children", s.handleChildren)
-		get("/library/metadata/{key}/allLeaves", s.handleAllLeaves)
-		get("/library/metadata/{key}/grandchildren", s.handleAllLeaves)
+		get("/library/metadata/{key}/tree", directLookup(s.handleMetadataTree))
+		get("/library/metadata/{key}/children", directLookup(s.handleChildren))
+		get("/library/metadata/{key}/allLeaves", directLookup(s.handleAllLeaves))
+		get("/library/metadata/{key}/grandchildren", directLookup(s.handleAllLeaves))
 		get("/library/metadata/{key}/related", s.handleMetadataHubs)
 		get("/library/metadata/{key}/similar", s.handleSimilar)
-		get("/library/metadata/{key}/onDeck", s.handleItemOnDeck)
-		get("/library/metadata/{key}/subscription/modes", s.handleSubscriptionModes)
-		get("/library/metadata/{key}/parent", s.handleParent)
-		get("/library/metadata/{key}/grandparent", s.handleParent)
-		get("/library/metadata/{key}/theme/{version}", s.handleTheme)
+		get("/library/metadata/{key}/onDeck", directLookup(s.handleItemOnDeck))
+		get("/library/metadata/{key}/subscription/modes", directLookup(s.handleSubscriptionModes))
+		get("/library/metadata/{key}/parent", directLookup(s.handleParent))
+		get("/library/metadata/{key}/grandparent", directLookup(s.handleParent))
+		get("/library/metadata/{key}/theme/{version}", directLookup(s.handleTheme))
 		get("/library/metadata/{key}/extras", s.handlePlaylistExtras)
 		r.Post("/library/metadata/{key}/extras", func(w http.ResponseWriter, r *http.Request) { writeHTTPError(w, http.StatusBadRequest) })
 		get("/library/metadata/{key}/extras/all", s.handlePlaylistExtras)
-		get("/library/metadata/{key}/subtitles", s.handleSubtitleSearch)
+		get("/library/metadata/{key}/subtitles", directLookup(s.handleSubtitleSearch))
 		r.Put("/library/metadata/{key}/subtitles", s.handleSubtitlePick)
 		r.Post("/library/metadata/{key}/subtitles", s.handleSubtitleUpload)
 		for _, leaf := range []string{"posters", "arts", "clearLogos", "themes"} {
@@ -206,9 +231,9 @@ func (s *Server) routes() chi.Router {
 		}
 		r.Put("/library/metadata/{key}/poster", s.ownerOnly(s.handleOwnerArtwork))
 		r.Put("/library/metadata/{key}/art", s.ownerOnly(s.handleOwnerArtwork))
-		get("/library/metadata/{key}/person/{kind}/{identity}", s.handlePersonImage)
-		get("/library/metadata/{key}/{element}", s.handleImage)
-		get("/library/metadata/{key}/{element}/{ts}", s.handleImage)
+		get("/library/metadata/{key}/person/{kind}/{identity}", directLookup(s.handlePersonImage))
+		get("/library/metadata/{key}/{element}", directLookup(s.handleImage))
+		get("/library/metadata/{key}/{element}/{ts}", directLookup(s.handleImage))
 		get("/library/people/{id}", s.handleLibraryPerson)
 		get("/library/people/{id}/media", s.handleLibraryPersonMedia)
 		get("/library/collections", s.handleCollections)
@@ -219,7 +244,7 @@ func (s *Server) routes() chi.Router {
 		get("/photo/:/transcode", s.handlePhotoTranscode)
 
 		// Hubs and search
-		any("/player/*", func(w http.ResponseWriter, r *http.Request) { writeHTTPError(w, http.StatusBadRequest) })
+		any("/player/*", s.handleCompanion)
 		get("/hubs", s.handleHubs)
 		get("/hubs/promoted", s.handlePromotedHubs)
 		get("/hubs/continueWatching", s.handleContinueWatching)
@@ -322,7 +347,7 @@ func (s *Server) routes() chi.Router {
 		r.Post("/library/parts/{part}", s.handlePartSelect)
 		get("/library/streams/{stream}", s.handleStream)
 		r.Put("/library/streams/{stream}", s.handleStream)
-		r.Delete("/library/streams/{stream}", s.handleStream)
+		r.Delete("/library/streams/{stream}", s.ownerOnly(s.handleStream))
 
 		// Downloads (Download Queue API)
 		r.Post("/downloadQueue", s.handleDownloadQueueCreate)
@@ -335,8 +360,17 @@ func (s *Server) routes() chi.Router {
 		get("/downloadQueue/{queue}/item/{item}/decision", s.handleDownloadItemDecision)
 		get("/downloadQueue/{queue}/item/{item}/media", s.handleDownloadItemMedia)
 
-		get("/library/metadata/{id}/discoveryPoster/{version}", s.handleDiscoveryPoster)
+		get("/library/metadata/{id}/discoveryPoster/{version}", directLookup(s.handleDiscoveryPoster))
 		s.registerLiveTVRoutes(r)
 	})
 	return r
+}
+
+// directLookup marks a route that opens one known title by key. Rules the
+// owner scoped to discovery hide a title from browsing only; search already
+// reaches it, so the page it links to must open too (not 404).
+func directLookup(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		h(w, r.WithContext(frontend.WithDirectLookup(r.Context())))
+	}
 }

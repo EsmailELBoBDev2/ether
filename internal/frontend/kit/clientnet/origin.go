@@ -253,7 +253,7 @@ func JoinPrefix(forwardedPrefix, mountPrefix string) string {
 		return fp
 	}
 	lf, lm := strings.ToLower(fp), strings.ToLower(mp)
-	if lf == lm || strings.HasSuffix(lf, lm) && (len(lf) == len(lm) || lf[len(lf)-len(lm)-1] == '/') {
+	if strings.HasSuffix(lf, lm) {
 		return fp
 	}
 	return fp + mp
@@ -271,4 +271,22 @@ func RedirectPath(forwardedPrefix, mountPrefix, targetPath string) string {
 		return "/" + strings.TrimLeft(out, "/")
 	}
 	return out
+}
+
+// ValidOrigin accepts an exact HTTP origin for use in a CSP source list.
+func ValidOrigin(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") &&
+		u.Hostname() != "" && u.User == nil && raw == u.Scheme+"://"+u.Host &&
+		!strings.ContainsAny(raw, "'\";*\\ \r\n\t")
+}
+
+// ValidClientLaunchParent accepts normal web origins and Vela Desktop's exact
+// privileged origin. A custom origin is permitted only as a frame parent,
+// never as the HTTP origin used to issue or redeem a ticket.
+func ValidClientLaunchParent(raw string) bool {
+	return raw == "vela-app://app" || ValidOrigin(raw)
 }

@@ -1,6 +1,6 @@
-import { Badge } from "@braedonsaunders/appkit-ui";
+import { Badge, Button } from "@braedonsaunders/appkit-ui";
 import { Cpu } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import apple from "../../assets/brands/apple.svg?no-inline";
 import amd from "../../assets/brands/amd.svg?no-inline";
 import intel from "../../assets/brands/intel.svg?no-inline";
@@ -21,10 +21,26 @@ export type Hardware = {
   ffmpeg?: unknown;
   error?: string;
   notice?: string;
+  noticeInformational?: boolean;
   playbackError?: string;
   filtersProbed?: boolean;
   videoEncoderLimit?: number;
   hardwareToneMap?: boolean;
+  hardwareVerdicts?: {
+    operation: string;
+    codec: string;
+    profile?: string;
+    pixelFormat?: string;
+    supported: boolean;
+    testing: boolean;
+    reason?: string;
+  }[];
+  toneMapDecision?: {
+    route: "cpu" | "gpu" | "unavailable";
+    output: number;
+    cpu?: number;
+    gpu?: number;
+  };
   toneMap?: string[];
   colour?: string[];
   enhancement?: {
@@ -193,6 +209,20 @@ export function HardwareStatus({ state }: { state?: AsyncState<Hardware | null> 
   const own = useHardwareStatus(!state);
   const hw = state ?? own;
   const data = hw.data;
+  const [retesting, setRetesting] = useState(false);
+  const [retestFailed, setRetestFailed] = useState(false);
+  const retest = async () => {
+    setRetesting(true);
+    setRetestFailed(false);
+    try {
+      await apiFetch("/status/hwaccel/retest", { method: "POST" });
+      await hw.reload();
+    } catch {
+      setRetestFailed(true);
+    } finally {
+      setRetesting(false);
+    }
+  };
   const accel = data?.hwaccel;
   const encoders = accel?.encoders ?? [];
   const none = !accel?.name || accel.name === "none";
@@ -200,6 +230,16 @@ export function HardwareStatus({ state }: { state?: AsyncState<Hardware | null> 
   const codecs = encodeCodecs(encoders);
   const toneMap = data?.toneMap ?? [];
   const toneMapLabels = Array.from(new Set(toneMap.map(toneMapName)));
+  const toneDecision = data?.toneMapDecision;
+  const toneRoute =
+    toneDecision?.route === "cpu"
+      ? t("Software")
+      : toneDecision?.route === "gpu"
+        ? t("Hardware tone mapping")
+        : t("Unavailable");
+  const formatSpeed = (speed: number) =>
+    `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(speed)}×`;
+
   const colour = data?.colour ?? [];
   const vendor = typeof data?.vendor === "string" ? data.vendor : undefined;
   const copy = vendorCopy(none ? "none" : accel?.name, vendor);
@@ -280,12 +320,29 @@ export function HardwareStatus({ state }: { state?: AsyncState<Hardware | null> 
                   </span>
                 )}
               </div>
-              {toneMapLabels.length ? (
+              {toneDecision || toneMapLabels.length ? (
                 <p className="mt-2 text-xs text-fg-muted">
                   {t("HDR to SDR uses {paths}.", {
-                    paths: toneMapLabels.join(", "),
+                    paths: toneDecision ? toneRoute : toneMapLabels.join(", "),
                   })}
                 </p>
+              ) : null}
+              {toneDecision && (toneDecision.cpu || toneDecision.gpu) ? (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <Badge variant="secondary">
+                    {t("{height}p", { height: toneDecision.output })}
+                  </Badge>
+                  {toneDecision.cpu ? (
+                    <Badge variant="secondary">
+                      {t("Software")} {formatSpeed(toneDecision.cpu)}
+                    </Badge>
+                  ) : null}
+                  {toneDecision.gpu ? (
+                    <Badge variant="secondary">
+                      {t("Hardware tone mapping")} {formatSpeed(toneDecision.gpu)}
+                    </Badge>
+                  ) : null}
+                </div>
               ) : null}
               {data.hardwareToneMap === false && !none ? (
                 <p className="mt-1 text-xs text-fg-muted">
@@ -297,13 +354,64 @@ export function HardwareStatus({ state }: { state?: AsyncState<Hardware | null> 
               ) : null}
             </div>
           </div>
+          {data.hardwareVerdicts?.length ? (
+            <div className="space-y-2 rounded-lg border border-border bg-bg-subtle p-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-medium">{t("Hardware capability tests")}</p>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={retesting || data.hardwareVerdicts.some((verdict) => verdict.testing)}
+                  onClick={() => void retest()}
+                >
+                  {t("Re-test")}
+                </Button>
+              </div>
+              {retestFailed ? (
+                <p role="alert" className="text-sm text-danger">
+                  {t("Hardware test could not start.")}
+                </p>
+              ) : null}
+              <ul className="space-y-2 text-xs">
+                {data.hardwareVerdicts.map((verdict, i) => (
+                  <li key={i}>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>
+                        {verdict.operation === "decode"
+                          ? t("Hardware decoding")
+                          : t("Hardware tone mapping")}
+                        {" · "}
+                        {[verdict.codec, verdict.profile, verdict.pixelFormat]
+                          .filter(Boolean)
+                          .join(" ")}
+                      </span>
+                      <Badge variant="secondary">
+                        {verdict.testing
+                          ? t("Checking…")
+                          : verdict.supported
+                            ? t("Available")
+                            : t("Unavailable")}
+                      </Badge>
+                    </div>
+                    {verdict.reason ? (
+                      <p className="mt-1 break-words text-fg-muted">{verdict.reason}</p>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {data.filtersProbed === false && !data.notice && !data.playbackError ? (
             <p className="text-sm text-fg-muted">{t("Optional filters were not read.")}</p>
           ) : null}
           {data.playbackError || data.notice ? (
-            <p role="alert" className="text-sm text-danger">
-              {data.playbackError || data.notice}
-            </p>
+            data.noticeInformational && !data.playbackError ? (
+              <p className="text-sm text-fg-muted">{data.notice}</p>
+            ) : (
+              <p role="alert" className="text-sm text-danger">
+                {data.playbackError || data.notice}
+              </p>
+            )
           ) : null}
           {data.enhancement && canUseRtxVideo(data) ? (
             <div

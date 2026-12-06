@@ -76,16 +76,23 @@ const PAGES = localized<PageDef[]>(() => [
   {
     href: "/viewers",
     title: t("Viewers"),
-    sections: [],
-    keywords: searchTerms(
-      msg(
-        "users friends accounts people overview home taste recent activity audio subtitles limits sign-in lockouts devices lists alerts watchlist monitoring",
-      ),
-    ),
+    sections: [
+      {
+        key: "watchlists",
+        title: t("Watchlists"),
+        keywords: searchTerms(msg("Watchlist monitoring")),
+      },
+      {
+        key: "security",
+        title: t("Security"),
+        keywords: searchTerms(msg("Sign-in lockouts")),
+      },
+    ],
+    keywords: searchTerms(msg("users friends accounts people")),
   },
   {
     href: "/recommendations",
-    title: t("Recommendations"),
+    title: t("Home screens"),
     sections: [],
     keywords: searchTerms(
       msg("home rows pages designer layout personalized curated library recommended plex"),
@@ -168,6 +175,7 @@ const PAGES = localized<PageDef[]>(() => [
         title: t("Episode order"),
         keywords: searchTerms(msg("dvd absolute aired ordering")),
       },
+      { key: "manual-titles", title: t("Manual titles") },
     ],
   },
   {
@@ -179,7 +187,7 @@ const PAGES = localized<PageDef[]>(() => [
         title: t("Debrid"),
         keywords: searchTerms(
           msg(
-            "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud torrent cached",
+            "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge torrent cached",
           ),
         ),
       },
@@ -435,6 +443,12 @@ const PAGES = localized<PageDef[]>(() => [
         title: "TheIntroDB",
         keywords: searchTerms(msg("introdb intro credits markers skip")),
       },
+      {
+        key: "remuxdb",
+        href: "/services/overview#remuxdb",
+        title: "RemuxDB",
+        keywords: searchTerms(msg("remuxdb tracks audio subtitles versions")),
+      },
     ],
     keywords: searchTerms(msg("settings integrations")),
   },
@@ -451,6 +465,11 @@ const PAGES = localized<PageDef[]>(() => [
     title: t("Maintenance"),
     sections: [],
     keywords: searchTerms(msg("server maintenance")),
+  },
+  {
+    href: "/maintenance/schedule",
+    title: t("Schedule"),
+    sections: [],
   },
   {
     href: "/maintenance/backups",

@@ -61,7 +61,7 @@ func (m *Manager) copyKeyframeBefore(ctx context.Context, s runSpec) (time.Durat
 		// -start_at_zero gives the run.
 		args = append(args, "-select_streams", strconv.Itoa(v.Index),
 			"-read_intervals", "+"+secs(from)+"%+"+secs(s.Start-from+time.Millisecond),
-			"-show_entries", "packet=pts_time,flags:format=start_time", "-of", "csv", "-i", s.Input)
+			"-show_entries", "packet=pts_time,dts_time,flags:format=start_time", "-of", "csv", "-i", s.Input)
 		var out cappedProbeBuffer
 		if m.runner.Run(ctx, Command{Path: m.ffprobe, Args: args, Stdout: &out}) != nil {
 			return 0, false
@@ -77,22 +77,44 @@ func (m *Manager) copyKeyframeBefore(ctx context.Context, s runSpec) (time.Durat
 }
 
 // lastKeyframeAtOrBefore reads ffprobe's CSV packet listing (absolute
-// times: "packet,<pts>,<flags>" lines and one "format,<start>") into title
-// time.
+// times: "packet,<pts>[,<dts>],<flags>" lines and one "format,<start>") into
+// the title-time input seek for the last keyframe at or before at. An MPEG
+// timestamp seek lands on the last packet whose DTS is at or before the
+// target, and a keyframe followed by reordered pictures decodes before it is
+// presented: seeking just below its presentation time lands after it, and
+// the copy then starts a GOP late. Seek just below its decode time instead.
 func lastKeyframeAtOrBefore(listing []byte, at time.Duration) (time.Duration, bool) {
 	best, found := copyKeyframePresentation(listing, at)
-	return max(0, best.Truncate(time.Millisecond)-time.Millisecond), found
+	if !found {
+		return 0, false
+	}
+	return copyKeyframeSeek(best, copyKeyframeDecodeLead(listing, best)), true
 }
 
-func copyKeyframeTimes(listing []byte) []time.Duration {
-	var keys []float64
+// copyKeyframeSeek is the input seek that lands before the keyframe packet
+// presented at pts and decoded lead earlier.
+func copyKeyframeSeek(pts, lead time.Duration) time.Duration {
+	return max(0, (pts-lead).Truncate(time.Millisecond)-time.Millisecond)
+}
+
+type copyKey struct{ pts, dts time.Duration }
+
+func copyKeyframes(listing []byte) []copyKey {
+	type raw struct{ pts, dts float64 }
+	var keys []raw
 	origin, haveOrigin := 0.0, false
 	for line := range strings.Lines(string(listing)) {
 		f := strings.Split(strings.TrimSpace(line), ",")
 		switch {
-		case len(f) >= 3 && f[0] == "packet" && strings.HasPrefix(f[2], "K"):
+		case len(f) >= 3 && f[0] == "packet" && copyProbeKey(f):
 			if pts, err := strconv.ParseFloat(f[1], 64); err == nil {
-				keys = append(keys, pts)
+				dts := pts
+				if len(f) >= 4 {
+					if d, err := strconv.ParseFloat(f[2], 64); err == nil && d <= pts && pts-d <= 1 {
+						dts = d
+					}
+				}
+				keys = append(keys, raw{pts, dts})
 			}
 		case len(f) >= 2 && f[0] == "format":
 			if start, err := strconv.ParseFloat(f[1], 64); err == nil {
@@ -103,11 +125,34 @@ func copyKeyframeTimes(listing []byte) []time.Duration {
 	if !haveOrigin {
 		return nil
 	}
-	times := make([]time.Duration, 0, len(keys))
-	for _, pts := range keys {
-		times = append(times, time.Duration((pts-origin)*float64(time.Second)))
+	out := make([]copyKey, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, copyKey{time.Duration((k.pts - origin) * float64(time.Second)), time.Duration((k.dts - origin) * float64(time.Second))})
+	}
+	return out
+}
+
+func copyKeyframeTimes(listing []byte) []time.Duration {
+	keys := copyKeyframes(listing)
+	if keys == nil {
+		return nil
+	}
+	times := make([]time.Duration, len(keys))
+	for i, k := range keys {
+		times[i] = k.pts
 	}
 	return times
+}
+
+// copyKeyframeDecodeLead is how long before its presentation the keyframe
+// presented at pts is decoded, from a listing that carries dts_time.
+func copyKeyframeDecodeLead(listing []byte, pts time.Duration) time.Duration {
+	for _, k := range copyKeyframes(listing) {
+		if k.pts == pts {
+			return k.pts - k.dts
+		}
+	}
+	return 0
 }
 
 func copyKeyframePresentation(listing []byte, at time.Duration) (time.Duration, bool) {
@@ -136,11 +181,12 @@ func stopContext(stop <-chan struct{}) (context.Context, context.CancelFunc) {
 // continuousCopyOrigin measures presentation time, not decode time or the
 // requested seek. Bounded packet headers are enough; no frame decoding or
 // whole-title index is needed. A failed proof must not publish a false origin.
-func (m *Manager) continuousCopyOrigin(ctx context.Context, s runSpec) (time.Duration, time.Duration, error) {
+func (m *Manager) continuousCopyOrigin(ctx context.Context, s runSpec) (copyOpening, error) {
 	ctx, cancel := context.WithTimeout(ctx, copyKeyframeProbeTimeout)
 	defer cancel()
-	var measured time.Duration
+	var sample copyOpening
 	haveMeasured := false
+	entries := "packet=pts_time,dts_time,flags:format=start_time"
 	for _, window := range copyKeyframeWindows {
 		from := max(0, s.Start-window)
 		args := []string{"-hide_banner", "-v", "error"}
@@ -151,13 +197,13 @@ func (m *Manager) continuousCopyOrigin(ctx context.Context, s runSpec) (time.Dur
 		// later keyframe before the target is not accidentally omitted.
 		args = append(args, "-select_streams", strconv.Itoa(s.Info.Video().Index),
 			"-read_intervals", "+"+secs(from)+"%+"+secs(s.Start-from+window),
-			"-show_entries", "packet=pts_time,flags:format=start_time", "-of", "csv", "-i", s.Input)
+			"-show_entries", entries, "-of", "csv", "-i", s.Input)
 		var out cappedProbeBuffer
 		if err := m.runner.Run(ctx, Command{Path: m.ffprobe, Args: args, Stdout: &out}); err != nil {
 			if haveMeasured {
-				return measured, 0, nil
+				return sample, nil
 			}
-			return 0, 0, errors.New("transcode: cannot prove copy presentation origin")
+			return copyOpening{}, errors.New("transcode: cannot prove copy presentation origin")
 		}
 		if origin, ok := copyKeyframePresentation(out.buf.Bytes(), s.Start); ok {
 			next := time.Duration(0)
@@ -166,20 +212,66 @@ func (m *Manager) continuousCopyOrigin(ctx context.Context, s runSpec) (time.Dur
 					next = k
 				}
 			}
-			measured, haveMeasured = origin, true
+			if s.AdaptiveHLS {
+				sample = inspectCopyOpening(out.buf.Bytes())
+			}
+			sample.origin, sample.next, haveMeasured = origin, next, true
+			sample.originLead = copyKeyframeDecodeLead(out.buf.Bytes(), origin)
 			if next > 0 {
-				return origin, next, nil
+				return sample, nil
 			}
 		}
 	}
 	if haveMeasured {
-		next := time.Duration(0)
-		if s.Info.Duration > measured && s.Info.Duration-measured <= 20*time.Second {
-			next = s.Info.Duration
+		if s.Info.Duration > sample.origin && s.Info.Duration-sample.origin <= 20*time.Second {
+			sample.next = s.Info.Duration
 		}
-		return measured, next, nil
+		return sample, nil
 	}
-	return 0, 0, errors.New("transcode: no keyframe in bounded copy seek window")
+	return copyOpening{}, errors.New("transcode: no keyframe in bounded copy seek window")
+}
+
+type copyOpening struct {
+	origin, next time.Duration
+	closed       bool
+	decodeLead   time.Duration
+	// originLead is how long before its presentation the origin keyframe
+	// is decoded; an unindexed input seeks below that decode time.
+	originLead time.Duration
+}
+
+func copyProbeKey(fields []string) bool {
+	return len(fields) >= 3 && (strings.HasPrefix(fields[2], "K") ||
+		(len(fields) >= 4 && strings.HasPrefix(fields[3], "K")))
+}
+
+// inspectCopyOpening checks sampled decode order for leading pictures and
+// measures the reorder delay at a random access point.
+func inspectCopyOpening(listing []byte) copyOpening {
+	var key, lead float64
+	keys := 0
+	for line := range strings.Lines(string(listing)) {
+		f := strings.Split(strings.TrimSpace(line), ",")
+		if len(f) < 3 || f[0] != "packet" {
+			continue
+		}
+		pts, err := strconv.ParseFloat(f[1], 64)
+		if err != nil {
+			return copyOpening{}
+		}
+		if copyProbeKey(f) {
+			key = pts
+			keys++
+			if len(f) >= 4 {
+				if dts, err := strconv.ParseFloat(f[2], 64); err == nil && pts-dts <= 1 {
+					lead = max(lead, pts-dts)
+				}
+			}
+		} else if keys > 0 && pts < key {
+			return copyOpening{}
+		}
+	}
+	return copyOpening{closed: keys >= 2, decodeLead: time.Duration(lead * float64(time.Second))}
 }
 
 // Millisecond command precision must not round the keyframe seek backwards

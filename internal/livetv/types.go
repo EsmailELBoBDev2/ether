@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/livetv/guideprovider"
 	"github.com/braedonsaunders/ether/internal/markers"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 )
 
 const Provider = "tv.plex.providers.epg.xmltv:1"
@@ -181,6 +182,7 @@ type Channel struct {
 	Favorite              bool               `json:"favorite"`
 	Logo                  string             `json:"logo,omitempty"`
 	LogoMatched           bool               `json:"logoMatched,omitempty"`
+	CustomLogo            bool               `json:"customLogo,omitempty"` // preserve owner logo across provider refresh
 	ProviderAdult         bool               `json:"providerAdult,omitempty"`
 	Rating                string             `json:"rating,omitempty"`
 	SourceID              string             `json:"sourceId,omitempty"`
@@ -236,6 +238,12 @@ type Channel struct {
 	// makes them differ and sticks.
 	ProviderGuideID string `json:"providerGuideId,omitempty"`
 
+	// ProviderLogo is the logo the source (or logo index / guide fallback) gave
+	// this channel at the last import. While CustomLogo is false the channel
+	// follows provider logo updates; an owner edit sets CustomLogo and sticks
+	// across refreshes.
+	ProviderLogo string `json:"providerLogo,omitempty"`
+
 	archiveTimezone string // provider timezone for archive URL construction
 
 	// adult is the provider's own adult flag (Xtream is_adult); import only.
@@ -268,6 +276,8 @@ type Source struct {
 	// the playlist's #EXTM3U header (x-tvg-url / url-tvg) because the owner
 	// set no guide of their own.
 	PlaylistGuide bool `json:"playlistGuide,omitempty"`
+	// PlaybackCDNDomains are owner-approved HTTPS hosts for this plugin source.
+	PlaybackCDNDomains []string `json:"playbackCdnDomains,omitempty"`
 	// Inline uploads are supplied on import and are not returned by GET.
 	Playlist  string    `json:"playlist,omitempty"`
 	Guide     string    `json:"guide,omitempty"`
@@ -307,7 +317,8 @@ type Source struct {
 	Account *ProviderAccount `json:"account,omitempty"`
 	// Groups are the provider's channel groups from the last refresh, in
 	// provider order, including the ones the owner excludes. Read-only.
-	Groups []SourceGroup `json:"groups,omitempty"`
+	Groups           []SourceGroup `json:"groups,omitempty"`
+	AutoAddGuideTabs bool          `json:"autoAddGuideTabs,omitempty"`
 	// ExcludeGroups are group names the owner leaves out; their channels
 	// are not imported at all. NewGroups "exclude" adds each group that
 	// first appears on a refresh to ExcludeGroups; "" includes it.
@@ -325,10 +336,12 @@ type Source struct {
 	// the panel's limit; it can never raise it). TuneGapSeconds is the least
 	// time between two new provider streams: 0 is the default (2 s on a
 	// connection-limited account, none otherwise), negative turns it off.
+	// SlotWaitSeconds is the viewer's capacity wait, from 0 to 10 seconds.
 	// TunesPerHour caps new provider streams per hour; 0 is no cap.
-	MaxConnections int `json:"maxConnections,omitempty"`
-	TuneGapSeconds int `json:"tuneGapSeconds,omitempty"`
-	TunesPerHour   int `json:"tunesPerHour,omitempty"`
+	MaxConnections  int `json:"maxConnections,omitempty"`
+	TuneGapSeconds  int `json:"tuneGapSeconds,omitempty"`
+	SlotWaitSeconds int `json:"slotWaitSeconds,omitempty"`
+	TunesPerHour    int `json:"tunesPerHour,omitempty"`
 }
 
 // ProviderAccount is what an IPTV panel reports about the owner's login.
@@ -340,6 +353,10 @@ type ProviderAccount struct {
 	ActiveConnections int        `json:"activeConnections"`
 	Formats           []string   `json:"formats,omitempty"`
 	CheckedAt         time.Time  `json:"checkedAt"`
+	// Inferred is true when Ether synthesized Status locally (unreachable
+	// panel, failed playlist fetch, or stream-level auth refusal) rather than
+	// reading it from the provider's account info.
+	Inferred bool `json:"inferred,omitempty"`
 }
 
 // SourceGroup is one provider channel group.
@@ -349,6 +366,10 @@ type SourceGroup struct {
 	Adult    bool   `json:"adult,omitempty"`
 	// Excluded reports whether the owner's rules leave this group out.
 	Excluded bool `json:"excluded,omitempty"`
+	// NewGuideTab marks a group discovered after the initial lineup and awaiting review.
+	NewGuideTab bool `json:"newGuideTab,omitempty"`
+	// ProviderNames records raw labels that differ from the displayed name.
+	ProviderNames []string `json:"providerNames,omitempty"`
 }
 
 // EventStreamRef identifies a Stremio stream lookup target for an event-based
@@ -359,6 +380,7 @@ type EventStreamRef struct {
 }
 
 type Programme struct {
+	xmltvFacts       *xmlProgrammeFacts
 	BlockID          string `json:"blockId,omitempty"`
 	SourceID         string `json:"sourceId,omitempty"`
 	Pinned           bool   `json:"pinned,omitempty"`
@@ -412,6 +434,7 @@ type Policy struct {
 	channelSet map[string]struct{} // Channels as a set for long lists; see indexChannels
 }
 type Options struct {
+	OperatorPolicy  operatorpolicy.Policy
 	ActivityChanged func(bool) // worker lifetime transition after channels appear or disappear
 	NewTimer        func(time.Duration) *time.Timer
 	NewTicker       func(time.Duration) *time.Ticker
@@ -443,11 +466,12 @@ type Options struct {
 	PersonalChanged func(int64)
 	Graphics        core.ChannelGraphics
 	GuideProvider   guideprovider.Provider
+	ImageURL        core.ImageURLFunc
 
 	ConfirmAdmission     func(context.Context, *core.User, bool, time.Time) (*core.User, error)
 	CanPlay              func(*core.User, bool, time.Time) bool
 	StreamLimit          func(*core.User) int
-	RemoteUploadCap      func(ctx context.Context, sessionID string, remote bool, allowTranscoding bool, existingCapKbps int, demandKbps int) (capKbps int, fromBudget bool)
+	RemoteUploadCap      func(ctx context.Context, sessionID string, caps core.ClientCaps, allowTranscoding bool, existingCapKbps int, demandKbps int) (capKbps int, fromBudget bool)
 	DB                   *sql.DB
 	Catalog              core.Catalog
 	Collections          core.Collections
@@ -482,11 +506,11 @@ type Options struct {
 	Kinds *KindRegistry
 	// Showcase adds and refreshes the shipped decade channels.
 	Showcase bool
-	// DVR supplies the recording settings. Nil turns scheduled recording off.
-	DVR func() DVRSettings
 }
 type SessionInfo struct {
-	ActiveSourceID string `json:"activeSourceId,omitempty"`
+	ActiveSourceID   string                     `json:"activeSourceId,omitempty"`
+	Provider         *core.LiveProvider         `json:"provider,omitempty"`
+	PreviousProvider *core.LiveProviderIdentity `json:"previousProvider,omitempty"`
 	// Plex's rolling subscription identity is numeric; the stream UUID remains
 	// separate. These are ephemeral identities, scoped to this service lifetime.
 	SubscriptionID  int64           `json:"-"`
@@ -502,6 +526,7 @@ type SessionInfo struct {
 
 // ProviderLogin adds an account without importing another lineup.
 type ProviderLogin struct {
+	Label       string           `json:"label,omitempty"`
 	ID          string           `json:"id"`
 	Username    string           `json:"username,omitempty"`
 	Password    string           `json:"password,omitempty"`

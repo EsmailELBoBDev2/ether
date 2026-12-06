@@ -30,15 +30,11 @@ func (i *instance) profileData(r *http.Request, v *frontend.Viewer) (map[string]
 	}
 	p := defaults()
 	raw, err := i.host.Preferences.Get(r.Context(), v, "profile", profileKey)
-	if errors.Is(err, frontend.ErrPreferencesNotFound) {
-		p["_updated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
-		raw, _ = json.Marshal(p)
-		if err = i.host.Preferences.Put(r.Context(), v, "profile", profileKey, raw); err != nil {
+	if err == nil {
+		if err = json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-	} else if err != nil {
-		return nil, err
-	} else if err = json.Unmarshal(raw, &p); err != nil {
+	} else if !errors.Is(err, frontend.ErrPreferencesNotFound) {
 		return nil, err
 	}
 	if _, ok := i.host.Preferences.(frontend.VersionedPreferences); ok {
@@ -108,7 +104,7 @@ func (i *instance) profileData(r *http.Request, v *frontend.Viewer) (map[string]
 	}
 	delete(p, "_updated_at")
 	p["id"] = i.viewerWireID(r.Context(), v.ID)
-	p["name"] = v.Username
+	p["name"] = frontend.ViewerDisplayName(v)
 	p["has_pin"] = false
 	p["is_child"] = false
 	p["is_primary"] = true
@@ -142,7 +138,7 @@ func (i *instance) profiles(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	reply(w, 200, map[string]any{"items": []any{p}, "avatar_upload_enabled": false, "max_advisory_age_supported": false, "require_advisory_age_supported": false})
+	reply(w, 200, map[string]any{"items": []any{p}, "max_profiles": 1, "requests_allowed_supported": false, "avatar_upload_enabled": false, "max_advisory_age_supported": false, "require_advisory_age_supported": false})
 }
 func (i *instance) patchProfile(w http.ResponseWriter, r *http.Request) {
 	v, credential, err := i.viewer(r)
@@ -151,12 +147,7 @@ func (i *instance) patchProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.PathValue("id") != i.viewerWireID(r.Context(), v.ID) {
-		http.NotFound(w, r)
-		return
-	}
-	_, err = i.profileData(r, v)
-	if err != nil {
-		http.Error(w, "Unavailable", 503)
+		notFound(w)
 		return
 	}
 	var patch map[string]json.RawMessage
@@ -164,9 +155,21 @@ func (i *instance) patchProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Bad Request", 400)
 		return
 	}
+	if _, changesPIN := patch["pin"]; changesPIN {
+		unsupported(w, "Ether profile PINs are unavailable. Sign in with the profile’s Ether account.")
+		return
+	}
+	_, err = i.profileData(r, v)
+	if err != nil {
+		http.Error(w, "Unavailable", 503)
+		return
+	}
 	preferences := defaults()
 	raw, err := i.host.Preferences.Get(r.Context(), v, "profile", profileKey)
-	if err != nil || json.Unmarshal(raw, &preferences) != nil {
+	if err == nil {
+		err = json.Unmarshal(raw, &preferences)
+	}
+	if err != nil && !errors.Is(err, frontend.ErrPreferencesNotFound) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
@@ -341,4 +344,26 @@ func (i *instance) patchProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, 200, p)
+}
+
+func (i *instance) createProfile(w http.ResponseWriter, r *http.Request) {
+	v, _, err := i.viewer(r)
+	if err != nil || v == nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	problem(w, http.StatusConflict, siloProblemPrefix+"conflict", "Conflict", "Each Ether account has one profile. Additional accounts are managed by the server owner.")
+}
+
+func (i *instance) verifyProfilePIN(w http.ResponseWriter, r *http.Request) {
+	v, _, err := i.viewer(r)
+	if err != nil || v == nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.PathValue("id") != i.viewerWireID(r.Context(), v.ID) {
+		notFound(w)
+		return
+	}
+	unsupported(w, "Ether profile PINs are unavailable. Sign in with the profile’s Ether account.")
 }

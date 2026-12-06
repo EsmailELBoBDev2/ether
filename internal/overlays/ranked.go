@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
@@ -25,14 +26,22 @@ var rankDisplayFont []byte
 
 // Ranked shares the existing bounded, coalescing durable overlay cache. It is
 // invoked only on an authorized image request, never during row construction.
-func (s *Service) Ranked(ctx context.Context, source []byte, rank int, wide bool) ([]byte, string, error) {
+func (s *Service) Ranked(ctx context.Context, source []byte, rank int, wide bool, widths ...int) ([]byte, string, error) {
 	if rank < 1 || rank > 10 {
 		return nil, "", errors.New("invalid rank")
 	}
-	hash := sha256.New()
-	_, _ = hash.Write(source)
-	_, _ = fmt.Fprintf(hash, "ranked-v4:anton:%d:%t:jpeg88", rank, wide)
-	data, err := s.generated.get(ctx, hex.EncodeToString(hash.Sum(nil)), func(ctx context.Context) ([]byte, error) {
+	baseWidth := 500
+	if wide {
+		baseWidth = 960
+	}
+	width := baseWidth
+	if len(widths) > 0 && widths[0] > baseWidth {
+		width = kitimages.PosterWidthBucket(widths[0])
+		if !wide {
+			width = min(width, 2666)
+		}
+	}
+	render := func(ctx context.Context) ([]byte, error) {
 		cfg, _, err := image.DecodeConfig(bytes.NewReader(source))
 		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 20_000_000 {
 			return nil, errors.New("invalid ranked poster dimensions")
@@ -44,21 +53,33 @@ func (s *Service) Ranked(ctx context.Context, source []byte, rank int, wide bool
 		if err != nil {
 			return nil, err
 		}
-		dst := rankedComposite(img, rank, wide)
+		dst := rankedComposite(img, rank, wide, width)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		var out bytes.Buffer
 		err = jpeg.Encode(&out, dst, &jpeg.Options{Quality: 88})
 		return out.Bytes(), err
-	})
+	}
+	if kitimages.NoStore(ctx) {
+		data, err := render(ctx)
+		return data, "image/jpeg", err
+	}
+	hash := sha256.New()
+	_, _ = hash.Write(source)
+	_, _ = fmt.Fprintf(hash, "ranked-v5:anton:%d:%t:%d:jpeg88", rank, wide, width)
+	data, err := s.generated.get(ctx, hex.EncodeToString(hash.Sum(nil)), render)
 	return data, "image/jpeg", err
 }
 
-func rankedComposite(poster image.Image, rank int, wide bool) *image.RGBA {
-	w, h := 500, 750
+func rankedComposite(poster image.Image, rank int, wide bool, w int) *image.RGBA {
+	baseWidth, h := 500, w*3/2
 	if wide {
-		w, h = 960, 540
+		baseWidth, h = 960, w*9/16
+	}
+	scale := func(x int) int { return x * w / baseWidth }
+	area := func(x0, y0, x1, y1 int) image.Rectangle {
+		return image.Rect(scale(x0), scale(y0), scale(x1), scale(y1))
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(dst, dst.Bounds(), image.NewUniform(color.RGBA{14, 15, 19, 255}), image.Point{}, draw.Src)
@@ -80,12 +101,12 @@ func rankedComposite(poster image.Image, rank int, wide bool) *image.RGBA {
 			alpha := uint8(190 * (1 - float64(x)/float64(w)))
 			draw.Draw(dst, image.Rect(x, 0, x+1, h), image.NewUniform(color.NRGBA{A: alpha}), image.Point{}, draw.Over)
 		}
-		rankedNumber(dst, rank, image.Rect(20, 20, 330, 520))
+		rankedNumber(dst, rank, area(20, 20, 330, 520))
 		return dst
 	} else if wide {
-		rect = image.Rect(600, 0, 960, 540)
+		rect = area(600, 0, 960, 540)
 	} else {
-		rect = image.Rect(180, 270, 500, 750)
+		rect = area(180, 270, 500, 750)
 		// Downsample before enlargement for a bounded soft background. Darkening
 		// and a radial vignette preserve contrast without an empty top band.
 		soft := image.NewRGBA(image.Rect(0, 0, 20, 30))
@@ -104,13 +125,14 @@ func rankedComposite(poster image.Image, rank int, wide bool) *image.RGBA {
 		}
 	}
 	if wide {
-		rankedNumber(dst, rank, image.Rect(20, 20, 650, 540))
+		rankedNumber(dst, rank, area(20, 20, 650, 540))
 	} else {
-		rankedNumber(dst, rank, image.Rect(8, 270, 210, 750))
+		rankedNumber(dst, rank, area(8, 270, 210, 750))
 	}
 	// Soft shadow belongs behind the poster, not on its title treatment.
-	for x := max(0, rect.Min.X-24); x < rect.Min.X; x++ {
-		alpha := uint8(85 * float64(x-(rect.Min.X-24)) / 24)
+	shadow := scale(24)
+	for x := max(0, rect.Min.X-shadow); x < rect.Min.X; x++ {
+		alpha := uint8(85 * float64(x-(rect.Min.X-shadow)) / float64(shadow))
 		draw.Draw(dst, image.Rect(x, rect.Min.Y, rect.Min.X, rect.Max.Y), image.NewUniform(color.NRGBA{A: alpha}), image.Point{}, draw.Over)
 	}
 	xdraw.CatmullRom.Scale(dst, rect, poster, poster.Bounds(), draw.Over, nil)

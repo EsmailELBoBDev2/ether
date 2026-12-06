@@ -1,38 +1,113 @@
 package mediabrowser
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
-func TestBrandingCSSCarriesEtherThemeAndOwnerCSS(t *testing.T) {
-	cfg := frontend.Settings{"webTheme": "nord", "customCss": ".card { border-radius: 0 }"}
-	emby := &instance{protocol: "emby", host: frontend.Host{Config: func() frontend.Settings { return cfg }}}
-	css := emby.brandingCSS()
-	theme := strings.Index(css, "--background-lightness: 22%")
-	own := strings.Index(css, ".card { border-radius: 0 }")
-	if theme < 0 || own < theme {
-		t.Fatalf("Emby CSS lacks the theme, or the owner's CSS comes before it:\n%s", css)
-	}
-	// Jellyfin Web does not use Emby's variables: only the owner's CSS.
-	jf := &instance{protocol: "jellyfin", host: frontend.Host{Config: func() frontend.Settings { return cfg }}}
-	if got := jf.brandingCSS(); got != ".card { border-radius: 0 }" {
-		t.Fatalf("Jellyfin CSS = %q", got)
-	}
-	rec := httptest.NewRecorder()
-	writeBrandingCSS(rec, css)
-	if rec.Header().Get("Content-Type") != "text/css; charset=utf-8" || rec.Body.String() != css {
-		t.Fatalf("served %q %q", rec.Header().Get("Content-Type"), rec.Body.String())
-	}
-	for _, s := range []frontend.Settings{{"webTheme": "neon"}, {"webTheme": 3.0}, {"customCss": strings.Repeat("a", maxCustomCSS+1)}} {
-		if validatePersonalSettings(s) == nil {
-			t.Errorf("accepted %v", s)
+func TestJellyfinThemeCSSSetsThePalette(t *testing.T) {
+	for _, name := range WebThemes {
+		css := jellyfinThemeCSS(name)
+		for _, v := range []string{"--jf-palette-background-default:", "--jf-palette-primary-main:", "--jf-palette-text-primary:", "--jf-palette-primary-contrastText:"} {
+			if !strings.Contains(css, v) {
+				t.Fatalf("%s: missing %s in\n%s", name, v, css)
+			}
+		}
+		if !strings.Contains(css, "html:root, html[data-theme]") {
+			t.Fatalf("%s: selector does not outrank Jellyfin's color schemes:\n%s", name, css)
 		}
 	}
-	if err := validatePersonalSettings(frontend.Settings{"webTheme": "", "customCss": ""}); err != nil {
+	if len(WebThemes) != len(webThemeSwatches) {
+		t.Fatalf("WebThemes lists %d themes, swatches %d", len(WebThemes), len(webThemeSwatches))
+	}
+	if css := jellyfinThemeCSS("nope"); css != "" {
+		t.Fatalf("unknown theme gave CSS: %q", css)
+	}
+	if !strings.Contains(jellyfinThemeCSS("cinematic-doc"), "--jf-palette-primary-main: #6ee7df;") {
+		t.Fatal("cinematic accent changed")
+	}
+}
+
+func TestJellyfinThemeTextIsReadableOnTheAccent(t *testing.T) {
+	for _, name := range WebThemes {
+		sw := webThemeSwatches[name]
+		bg, accent := parseHex(sw[0]), parseHex(sw[2])
+		on := rgb{255, 255, 255}
+		if contrast(accent, bg) >= contrast(accent, on) {
+			on = bg
+		}
+		if contrast(accent, on) < 4.5 {
+			t.Errorf("%s: button text contrast %.2f", name, contrast(accent, on))
+		}
+	}
+}
+
+func TestBrandingCSSServesThemeThenOwnerCSS(t *testing.T) {
+	cfg := frontend.Settings{"webTheme": "mochi", "customCss": ".skinHeader{opacity:.9}"}
+	jf := &instance{protocol: "jellyfin", host: frontend.Host{Config: func() frontend.Settings { return cfg }}}
+	css := jf.brandingCSS()
+	theme := strings.Index(css, "Ether theme: mochi")
+	own := strings.Index(css, ".skinHeader{opacity:.9}")
+	if theme < 0 || own < theme {
+		t.Fatalf("want theme then owner CSS, got\n%s", css)
+	}
+	emby := &instance{protocol: "emby", host: frontend.Host{Config: func() frontend.Settings { return cfg }}}
+	if css := emby.brandingCSS(); css != "" {
+		t.Fatalf("Emby got Jellyfin CSS: %q", css)
+	}
+	if css := (&instance{protocol: "jellyfin"}).brandingCSS(); css != "" {
+		t.Fatalf("no config gave CSS: %q", css)
+	}
+
+	r := &route.Router{}
+	if err := PublicRoutes(r, PublicInfo{ID: "1", ServerName: "Ether", Version: "12.4.0", ProductName: "Jellyfin Server", BrandingCSS: jf.brandingCSS}); err != nil {
 		t.Fatal(err)
+	}
+	for _, path := range []string{"/Branding/Css", "/Branding/Css.css"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/css") || w.Body.String() != css {
+			t.Fatalf("%s: %d %q", path, w.Code, w.Body.String())
+		}
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/Branding/Configuration", nil))
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got["CustomCss"] != css {
+		t.Fatalf("configuration: %v %s", err, w.Body.String())
+	}
+
+	r = &route.Router{}
+	if err := PublicRoutes(r, PublicInfo{ID: "1", ProductName: "Jellyfin Server"}); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/Branding/Configuration", nil))
+	if strings.Contains(w.Body.String(), "CustomCss") {
+		t.Fatalf("no theme still sent CustomCss: %s", w.Body.String())
+	}
+}
+
+func TestValidateLookSettings(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in frontend.Settings
+		ok bool
+	}{
+		"theme":         {frontend.Settings{"webTheme": "broadcast"}, true},
+		"default look":  {frontend.Settings{"webTheme": ""}, true},
+		"unknown theme": {frontend.Settings{"webTheme": "neon"}, false},
+		"theme type":    {frontend.Settings{"webTheme": 1.0}, false},
+		"css":           {frontend.Settings{"customCss": "body{}"}, true},
+		"css too big":   {frontend.Settings{"customCss": strings.Repeat("a", maxCustomCSS+1)}, false},
+	} {
+		err := validatePersonalSettings(tc.in)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: err=%v, want ok=%v", name, err, tc.ok)
+		}
 	}
 }

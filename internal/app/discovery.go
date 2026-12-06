@@ -6,6 +6,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/discovery"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/langfeat"
 	"github.com/braedonsaunders/ether/internal/overlays"
 	"github.com/braedonsaunders/ether/internal/personalize"
@@ -36,14 +37,21 @@ func (a *App) buildDiscovery() {
 		sourceCache = a.cache
 	}
 	a.watchlist = watchlist.New(a.db, watchlist.Options{
-		Logger:     a.log.With("component", "watchlist"),
-		Sealer:     a.cfg,
-		Catalog:    a.catalog,
-		Resolver:   sourceResolver,
-		Engine:     sourceEngine,
-		Cache:      sourceCache,
-		Trakt:      a.trakt,
-		Users:      a.users.Users,
+		Logger:   a.log.With("component", "watchlist"),
+		Sealer:   a.cfg,
+		Catalog:  a.catalog,
+		Resolver: sourceResolver,
+		Engine:   sourceEngine,
+		Cache:    sourceCache,
+		Trakt:    a.trakt,
+		Users:    a.users.Users,
+		User:     a.users.User,
+		Rows: func(ctx context.Context, viewer *core.User) []core.Row {
+			if a.personalize == nil {
+				return nil
+			}
+			return a.personalize.WatchlistRows(ctx, viewer)
+		},
 		Allowed:    a.safety.Allowed,
 		Notifier:   a.notifications,
 		Tokens:     a.discoveryToken,
@@ -57,8 +65,14 @@ func (a *App) buildDiscovery() {
 		ClientIdentifier: plexguid.ClientIdentifier(a.cfg.Get().Plex.ClientIdentifier, a.cfg.Get().Server.MachineIdentifier),
 		PrewarmBytes:     a.cfg.Get().Cache.PrefetchBytes,
 		ManagedWarming:   true,
-		OnAdded:          a.cachefill.Wake,
-		ResumeSchedule:   a.clustered(), // a new leader continues the schedule
+		Availability: func(ctx context.Context, title *core.Title) (bool, bool, error) {
+			if a.availability == nil {
+				return false, false, nil
+			}
+			return a.availability.WatchlistEvidence(ctx, title)
+		},
+		OnAdded:        a.cachefill.Wake,
+		ResumeSchedule: a.clustered(), // a new leader continues the schedule
 		OnAvailable: func(ctx context.Context, userID int64, key core.RatingKey) {
 			warmKey := key
 			if warmKey.Kind() == core.KindEpisode {
@@ -70,15 +84,13 @@ func (a *App) buildDiscovery() {
 			}
 			a.cachefill.Wake()
 			a.onWatchlistAvailable(ctx, userID, key)
-			if a.sessionEvents == nil {
-				return
-			}
-			if err := a.sessionEvents.Publish(ctx, frontend.Event{Type: "LibraryChanged", ViewerID: userID, Item: key}); err != nil && a.log != nil {
-				a.log.Warn("watchlist available event", "err", err)
-			}
+			a.publishWatchlistChange(ctx, userID, key)
 		},
-		OnUnavailable: a.onWatchlistUnavailable,
-		OnSynced:      a.onWatchlistSynced,
+		OnUnavailable: func(ctx context.Context, userID int64, title core.Title, reason string) {
+			a.onWatchlistUnavailable(ctx, userID, title, reason)
+			a.publishWatchlistChange(ctx, userID, title.Key)
+		},
+		OnSynced: a.onWatchlistSynced,
 		OnFriendsRSSChanged: func(ctx context.Context) {
 			if a.collections != nil {
 				if err := a.collections.SyncFriendsWatchlist(ctx); err != nil && a.log != nil {
@@ -90,9 +102,20 @@ func (a *App) buildDiscovery() {
 			}
 		},
 	})
+	repairCtx, cancelRepair := context.WithTimeout(context.Background(), 10*time.Second)
+	repaired, err := a.watchlist.RepairTitleSnapshots(repairCtx, a.catalog.StoredTitle)
+	if err != nil && a.log != nil {
+		a.log.Warn("repair watchlist title snapshots", "err", err)
+	}
+	cancelRepair()
 	if a.collections != nil {
 		ensureCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if err := a.collections.EnsureFriendsWatchlist(ensureCtx); err != nil && a.log != nil {
+		if repaired {
+			err = a.collections.SyncFriendsWatchlist(ensureCtx)
+		} else {
+			err = a.collections.EnsureFriendsWatchlist(ensureCtx)
+		}
+		if err != nil && a.log != nil {
 			a.log.Warn("watchlist friends collection startup check failed", "err", err)
 		}
 		cancel()
@@ -133,7 +156,23 @@ func (a *App) buildDiscovery() {
 		Audio:      a.languageAudio,
 		SourceText: a.languageSourceText,
 	})
+	a.closers = append(a.closers, a.lang.Close)
 	a.discoveryFeatures.OverviewTranslate = a.lang.Overview
+}
+
+func (a *App) publishWatchlistChange(ctx context.Context, userID int64, key core.RatingKey) {
+	if a.sessionEvents == nil {
+		return
+	}
+	event := frontend.Event{Type: "LibraryChanged", ViewerID: userID, Item: key}
+	if userID > 0 {
+		if viewer, err := a.users.User(ctx, userID); err == nil && viewer != nil {
+			event.RowIDs = a.watchlist.HomeHubIDs(ctx, viewer)
+		}
+	}
+	if err := a.sessionEvents.Publish(ctx, event); err != nil && a.log != nil {
+		a.log.Warn("watchlist change publication failed")
+	}
 }
 
 type overlayPageFactsKey struct {
@@ -333,14 +372,9 @@ func (a *App) overlayFacts(ctx context.Context, u *core.User, t *core.Title, sta
 	return f
 }
 func (a *App) discoveryHandlers(m map[string]http.Handler) {
-	base := a.watchlist.Router()
-	m["discovery"] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/translate" {
-			a.translateOverview(w, r)
-			return
-		}
-		base.ServeHTTP(w, r)
-	})
+	discovery := route.NewSwitch(route.Segments, route.Opaque(a.watchlist.Router()))
+	discovery.HandleFunc(http.MethodPost, "/translate", a.translateOverview)
+	m["discovery"] = discovery
 	m["discovery/ratings"] = a.ratings.Router(a.catalog)
 	m["discovery/overlays"] = a.overlays.Router(a.catalog, func(r *http.Request, id int64) (*core.User, error) {
 		u, err := a.users.User(r.Context(), id)

@@ -35,13 +35,16 @@ import (
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/speedtest"
 	"github.com/braedonsaunders/ether/internal/veladist"
+	"github.com/go-chi/chi/v5/middleware"
 )
 
 //go:embed all:dist
@@ -127,7 +130,19 @@ type ConsoleListenerStatus struct {
 // collections, catalogue helper, image proxy) are required. Only the
 // tuning knobs, Logger/Logs, the dashboard status providers, Extensions,
 // ValidateExtra, DiskUsage and UI have defaults or may be left empty.
+// IndexerTestReport carries credential-free identity and route diagnostics for
+// an indexer or identity test.
+type IndexerTestReport struct {
+	Profile     string `json:"profile,omitempty"`
+	RuleID      string `json:"ruleId,omitempty"`
+	UserAgent   string `json:"userAgent,omitempty"`
+	RequestType string `json:"requestType,omitempty"`
+	Route       string `json:"route,omitempty"`
+}
+
 type Deps struct {
+	ProxyAuth          *ProxyAuth
+	SetupCode          *SetupCode
 	ViewerCatalogRules ViewerCatalogRules
 	Vela               *veladist.Manager
 	VelaSkins          VelaSkinAdmin
@@ -151,6 +166,8 @@ type Deps struct {
 	// any local password change (the app refreshes the owner's recovery
 	// sign-in from it). Nil does nothing.
 	OwnerCredentialChanged func(context.Context)
+	OwnerResetAvailable    func(*http.Request) bool
+	OwnerReset             http.HandlerFunc
 	PollLimiter            *identity.LoginLimiter
 	QuickConnect           *identity.QuickConnect
 	Invites                *identity.Invite
@@ -163,12 +180,18 @@ type Deps struct {
 	AuthenticatePlex func(context.Context, string) (*core.User, error)
 	LinkPlex         func(context.Context, int64, string) error
 
+	// Season returns the seasonal occasion a surface shows for a viewer
+	// (plugins.ActiveSeason), or nil. Optional.
+	Season func(ctx context.Context, viewerID int64, surface string) any
+
 	// Extensions are owner-authenticated API subtrees keyed by relative path.
 	Extensions map[string]http.Handler
 	// PublicExtensions are API subtrees that authorise each request
 	// themselves (the add-on settings relay takes a short-lived token).
 	PublicExtensions map[string]http.Handler
-	ValidateExtra    func(config.Config) []FieldError
+	ValidateExtra    func(config.Config, []string) []FieldError
+	// ValidateSaved reports supplemental persisted problems without external I/O.
+	ValidateSaved func(config.Config, []string) []FieldError
 	// Config is the owner settings store. Required.
 	Config *config.Store
 	// Logger defaults to slog.Default().
@@ -194,8 +217,13 @@ type Deps struct {
 	// PlexAuth drives wizard step 1 (plex.tv PIN sign-in and claim).
 	PlexAuth PlexAuth
 
+	PlexWebhookStatus func() string
+
 	// SignIn powers "Sign in with Plex" on the admin login screen.
 	SignIn SignIn
+	// PlexOwnerConfigured reports whether the active owner has a Plex identity
+	// even when Ether is no longer claimed.
+	PlexOwnerConfigured func() bool
 
 	// IsOwnerToken reports whether a bearer token (an owner credential or
 	// a console session) belongs to the owner.
@@ -207,12 +235,14 @@ type Deps struct {
 	Sessions Sessions
 
 	// Provider/integration testers used by the wizard and settings pages.
-	TestProviderSpeed func(context.Context, string, string) speedtest.Result
-	TestUsenet        func(ctx context.Context, p config.UsenetProvider) error
-	TestIndexer       func(ctx context.Context, ix config.Indexer) error
+	TestProviderSpeed   func(context.Context, string, string) speedtest.Result
+	TestUsenet          func(ctx context.Context, p config.UsenetProvider) error
+	TestIndexer         func(ctx context.Context, ix config.Indexer) error
+	TestIndexerDetailed func(ctx context.Context, ix config.Indexer) (IndexerTestReport, error)
 	// TestIndexerIdentity runs a single caps request through the resolved
 	// identity for ix under policy.
-	TestIndexerIdentity func(ctx context.Context, ix config.Indexer, policy config.ClientIdentity) (config.Identity, error)
+	TestIndexerIdentity         func(ctx context.Context, ix config.Indexer, policy config.ClientIdentity) (config.Identity, error)
+	TestIndexerIdentityDetailed func(ctx context.Context, ix config.Indexer, policy config.ClientIdentity) (IndexerTestReport, error)
 	// IndexerPreview renders the masked sample requests for a rule or indexer draft.
 	IndexerPreview    func(req IndexerPreviewRequest) (any, error)
 	TestDebrid        func(ctx context.Context, p config.DebridProvider) error
@@ -241,9 +271,13 @@ type Deps struct {
 	CatalogStatus   StatusFunc // "catalog" — catalogue sync/stats
 	// PauseTierMigration pauses (true) or resumes the one-off library-tier
 	// migration shown in the catalogue status.
-	PauseTierMigration func(ctx context.Context, paused bool) error
-	RemoteStatus       StatusFunc // "remote" — remote access
-	HWAccelStatus      StatusFunc // "hwaccel" — transcoding hardware
+	PauseTierMigration  func(ctx context.Context, paused bool) error
+	StartCatalogSync    func(ctx context.Context) error
+	ResumeCatalogRetier func()
+	CatalogBarsChanged  func(prev, next config.Catalog)
+	RemoteStatus        StatusFunc // "remote" — remote access
+	HWAccelStatus       StatusFunc // "hwaccel" — transcoding hardware
+	RetestHardware      func()
 
 	// CacheRestartRequired reports whether the saved folder/storage differs
 	// from the running cache, including changes made during initial setup.
@@ -252,7 +286,7 @@ type Deps struct {
 	// load, served on its own route because only the Overview polls it.
 	SystemLoad StatusFunc
 	// ExtraStatus adds/overrides named status providers generically. The
-	// "widget" entry is required: it backs GET /ether/api/status.
+	// "widget" entry, when provided, backs GET /ether/api/status.
 	ExtraStatus map[string]StatusFunc
 
 	// DatabaseCheck runs an owner-requested integrity check. Optional for offline consoles.
@@ -260,6 +294,8 @@ type Deps struct {
 	// DatabaseCompactStatus reports what compacting the database would take
 	// and any compaction running; DatabaseCompact starts one. Both optional.
 	DatabaseCompactStatus StatusFuncE
+	MaintenanceStatus     StatusFuncE
+	RunMaintenance        func(context.Context, string, bool) (any, error)
 	DatabaseCompact       StatusFuncE
 
 	// ResolverTraces backs GET /ether/api/traces.
@@ -293,7 +329,8 @@ type Deps struct {
 	ActivityStats ActivityStats
 
 	// Collections backs /api/collections* (Collection Studio).
-	Collections CollectionStudio
+	Collections           CollectionStudio
+	CollectionViewerCount func(context.Context, *core.User, core.LibraryID, core.CollectionSpec) (int, error)
 	// AddonCatalogImports backs /api/collections/addon-imports*.
 	AddonCatalogImports AddonCatalogImporter
 	// CatalogHelper backs /api/catalog/*.
@@ -369,7 +406,7 @@ type Handler struct {
 	deps           Deps
 	log            *slog.Logger
 	logs           *LogBuffer
-	mux            *http.ServeMux
+	mux            *route.Mux
 	version        string
 	ui             fs.FS
 	scriptCSP      string
@@ -379,6 +416,9 @@ type Handler struct {
 	authLimit      *authLimiter
 	loginBodySlots chan struct{}
 	proxyHintNames proxyHintCache
+	imports        providerImports
+	rebuilds       collectionRebuilds
+	pagePreviews   pagePreviewCache
 }
 
 // NewHandler builds the admin handler. It panics when Deps.Config is nil.
@@ -412,6 +452,25 @@ func NewHandler(deps Deps) *Handler {
 	return h
 }
 
+// Routes returns the owner API and any enumerable mounted extension routes.
+func (h *Handler) Routes() []route.Route {
+	routes := h.mux.Routes()
+	for _, extensions := range []map[string]http.Handler{h.deps.Extensions, h.deps.PublicExtensions} {
+		for name, handler := range extensions {
+			registered, ok := route.Registered(handler)
+			if !ok {
+				continue
+			}
+			prefix := "/api/" + name
+			for _, r := range registered {
+				r.Pattern = prefix + r.Pattern
+				routes = append(routes, r)
+			}
+		}
+	}
+	return routes
+}
+
 // Logs returns the log ring served by this handler.
 func (h *Handler) Logs() *LogBuffer { return h.logs }
 
@@ -433,8 +492,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		r = r2
 	}
+	var admitted bool
+	r, admitted = h.admitProxyConsole(w, r)
+	if !admitted {
+		return
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "same-origin")
+	if r.URL.Query().Has("setup") {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	h.frameHeaders(w.Header())
 	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 	if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -443,8 +511,49 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mux.ServeHTTP(w, r)
 }
 
-func (h *Handler) routes() *http.ServeMux {
-	mux := http.NewServeMux()
+type requestLogKey struct{}
+
+// serveOwnerAPI runs after the normal authorization check. Only registered
+// route patterns and response metadata reach the debug record.
+func (h *Handler) serveOwnerAPI(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
+	path := r.URL.Path
+	if !debuggate.Enabled(r.Context(), h.log) || !strings.HasPrefix(path, "/api/") ||
+		path == "/api/logs" || strings.HasPrefix(path, "/api/logs/") ||
+		r.Context().Value(requestLogKey{}) != nil {
+		next.ServeHTTP(w, r)
+		return
+	}
+	pattern := r.Pattern
+	if _, route, ok := strings.Cut(pattern, " "); ok {
+		pattern = route
+	}
+	if pattern == "" || pattern == "/api/" {
+		pattern = "unmatched"
+	}
+	start := time.Now()
+	recorder := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+	next.ServeHTTP(recorder, r.WithContext(context.WithValue(r.Context(), requestLogKey{}, true)))
+	status := recorder.Status()
+	if status == 0 {
+		status = http.StatusOK
+	}
+	h.log.DebugContext(r.Context(), "admin: request",
+		"method", safeHTTPMethod(r.Method), "route", pattern,
+		"status", status, "duration", time.Since(start),
+	)
+}
+
+func safeHTTPMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodOptions, http.MethodPatch:
+		return method
+	default:
+		return "OTHER"
+	}
+}
+
+func (h *Handler) routes() *route.Mux {
+	mux := &route.Mux{}
 	mux.HandleFunc("GET /api/web-player", h.webPlayer)
 	mux.HandleFunc("POST /api/web-player", h.webPlayer)
 	api := func(pattern string, fn http.HandlerFunc) {
@@ -454,21 +563,27 @@ func (h *Handler) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/bootstrap", h.handleBootstrap)
 	mux.HandleFunc("GET /api/health", h.handleBootstrap)
 	mux.HandleFunc("POST /api/auth/local", h.handleLocalOwnerLogin)
+	if h.deps.OwnerReset != nil {
+		mux.HandleFunc("POST /api/auth/owner-reset/{action}", h.handleOwnerReset)
+	}
+	mux.HandleFunc("POST "+setupCodePath, h.handleSetupCode)
 	mux.HandleFunc("POST /api/setup/local", h.handleLocalSetup)
 	mux.HandleFunc("POST /api/me/login", h.handleLocalViewerLogin)
 	mux.HandleFunc("GET /api/me", h.handleMe)
+	mux.HandleFunc("GET /api/me/season", h.handleMeSeason)
+	api("GET /api/season", h.handleSeason)
 	mux.HandleFunc("GET /api/me/favorite-episode-alert", h.portalFavoriteEpisodeAlert)
 	mux.HandleFunc("POST /api/me/favorite-episode-alert", h.portalFavoriteEpisodeAlert)
 	mux.HandleFunc("GET /api/me/favorites-mirror", h.portalFavoritesMirror)
 	mux.HandleFunc("POST /api/me/favorites-mirror", h.portalFavoritesMirror)
 	mux.HandleFunc("GET /api/me/apps", h.portalConnectApps)
 	mux.HandleFunc("POST /api/me/apps/{surface}", h.portalConnectApps)
-	mux.HandleFunc("GET /api/me/trakt", h.portalTraktStatus)
+	mux.HandleFunc("POST /api/me/trakt", h.portalTraktStatus)
 	mux.HandleFunc("POST /api/me/trakt/device", h.portalTraktStart)
 	mux.HandleFunc("POST /api/me/trakt/poll", h.portalTraktPoll)
 	mux.HandleFunc("POST /api/me/trakt/disconnect", h.portalTraktDisconnect)
 	mux.HandleFunc("POST /api/me/link/plex", h.limitIdentityAuth(h.handlePlexLinkStart))
-	mux.HandleFunc("GET /api/me/link/plex/{handle}", h.limitIdentityPoll(h.handlePlexLinkPoll))
+	mux.HandleFunc("POST /api/me/link/plex/{handle}", requireCSRF(h.limitIdentityPoll(h.handlePlexLinkPoll)))
 	mux.HandleFunc("POST /api/me/invite", h.handleInviteCreate)
 	mux.HandleFunc("POST /api/me/invite/redeem", h.handleInviteRedeem)
 	mux.HandleFunc("GET /api/me/identities", h.handleMeIdentities)
@@ -476,12 +591,12 @@ func (h *Handler) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/me/devices", h.handleMeDevices)
 	mux.HandleFunc("POST /api/me/devices/revoke", h.handleMeRevoke)
 	mux.HandleFunc("POST /api/me/pin", h.limitIdentityAuth(h.handlePortalPIN))
-	mux.HandleFunc("GET /api/me/pin/{handle}", h.limitIdentityPoll(h.handlePortalPINPoll))
+	mux.HandleFunc("POST /api/me/pin/{handle}", requireCSRF(h.limitIdentityPoll(h.handlePortalPINPoll)))
 	mux.HandleFunc("POST /api/me/quickconnect", h.handleApproveQuickConnect)
 	// Public sign-in: yields a console session only to the browser that
 	// started the PIN, and only if the account owns the server.
 	mux.HandleFunc("POST /api/auth/pin", h.limitAuth(h.handleSignInStart))
-	mux.HandleFunc("GET /api/auth/pin/{handle}", h.limitAuth(h.handleSignInPoll))
+	mux.HandleFunc("POST /api/auth/pin/{handle}", requireCSRF(h.limitAuth(h.handleSignInPoll)))
 	api("GET /api/auth/lockouts", h.handleListLockouts)
 	api("DELETE /api/auth/lockouts", h.handleClearAllLockouts)
 	api("DELETE /api/auth/lockouts/{key}", h.handleClearLockout)
@@ -509,6 +624,9 @@ func (h *Handler) routes() *http.ServeMux {
 	api("GET /api/poster-folders", h.posterFolders)
 	api("GET /api/posters/status", h.posterStatus)
 	api("POST /api/posters/clear", h.clearPosters)
+	api("POST /api/provider-import/preview", h.handleProviderImportPreview)
+	api("POST /api/provider-import/apply", h.handleProviderImportApply)
+
 	api("GET /api/config", h.handleGetConfig)
 	api("PUT /api/config", h.handlePutConfig)
 	api("GET /api/config/{section}", h.handleGetSection)
@@ -518,11 +636,12 @@ func (h *Handler) routes() *http.ServeMux {
 	api("GET /api/server/proxy-hint", h.handleProxyHint)
 
 	api("GET /api/setup/status", h.handleSetupStatus)
+	api("GET /api/setup/presets/{id}", h.handleSetupPreset)
 	api("POST /api/setup/complete", h.handleSetupComplete)
 	api("POST /api/setup/reopen", h.handleSetupReopen)
 
 	api("POST /api/plex/pin", h.handlePINStart)
-	api("GET /api/plex/pin/{id}", h.handlePINPoll)
+	api("POST /api/plex/pin/{id}", h.handlePINPoll)
 	api("POST /api/plex/claim", h.handleClaim)
 	api("POST /api/plex/friends/sync", h.handleSyncPlexFriends)
 	api("GET /api/plex/status", h.handlePlexStatus)
@@ -546,12 +665,17 @@ func (h *Handler) routes() *http.ServeMux {
 	api("POST /api/test/introdb", h.handleTestIntroDB)
 	api("POST /api/test/skipdb", h.handleTestSkipDB)
 	api("POST /api/outbound/check", h.handleOutboundCheck)
+	api("GET /api/outbound/connection", h.handleOutboundConnection)
+	api("PUT /api/outbound/rules", h.handleOutboundRule)
 
 	api("GET /api/dashboard", h.handleDashboard)
 	api("GET /api/system/load", h.handleSystemLoad)
 	api("GET /api/status", h.handleWidget)
 	api("GET /api/status/{name}", h.handleStatus)
+	api("POST /api/status/hwaccel/retest", h.handleHardwareRetest)
 	api("POST /api/status/database/check", h.handleDatabaseCheck)
+	api("GET /api/maintenance", h.handleMaintenance)
+	api("POST /api/maintenance/{task}", h.handleMaintenance)
 	api("GET /api/status/database/compact", h.handleDatabaseCompact)
 	api("POST /api/status/database/compact", h.handleDatabaseCompact)
 	api("GET /api/traces", h.handleTraces)
@@ -591,8 +715,19 @@ func (h *Handler) routes() *http.ServeMux {
 
 	for path, handler := range h.deps.Extensions {
 		prefix := "/api/" + path
-		serve := h.requireAuth(http.StripPrefix(prefix, handler).ServeHTTP)
+		serve := h.requireAuth(route.StripPrefix(prefix, route.OpaqueChi(handler)).ServeHTTP)
 		mux.Handle(prefix+"/", serve)
+		if path == "arr-integrations" {
+			mux.Handle("POST "+prefix+"/title", requireCSRF(func(w http.ResponseWriter, r *http.Request) {
+				if core.IsGrantCredential(tokenFromRequest(r)) {
+					if viewer, err := h.portalViewer(r); err == nil && viewer != nil && !viewer.IsOwner {
+						writeError(w, http.StatusForbidden, "forbidden", "Owner access required")
+						return
+					}
+				}
+				serve(w, r)
+			}))
+		}
 		// Serve the subtree root directly. ServeMux's slash redirect otherwise
 		// loses the outer /ether prefix after the console strips it.
 		mux.Handle(prefix, h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
@@ -605,7 +740,7 @@ func (h *Handler) routes() *http.ServeMux {
 	}
 	for path, handler := range h.deps.PublicExtensions {
 		prefix := "/api/" + path
-		mux.Handle(prefix+"/", http.StripPrefix(prefix, handler))
+		mux.Handle(prefix+"/", route.StripPrefix(prefix, route.OpaqueChi(handler)))
 	}
 	h.velaRoutes(api)
 	h.velaSkinRoutes(api)
@@ -630,7 +765,7 @@ func (h *Handler) handleConsoleListener(w http.ResponseWriter, r *http.Request) 
 	}
 	var cfg config.Config
 	if h.deps.Config != nil {
-		cfg = h.deps.Config.Get()
+		cfg = h.deps.Config.Read()
 	}
 	writeJSON(w, http.StatusOK, ConsoleListenerStatus{
 		ConfiguredPort: cfg.Server.ConsolePort,

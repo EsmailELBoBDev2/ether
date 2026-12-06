@@ -47,6 +47,11 @@ type ArtworkImageCache interface {
 	IsNotFound(err error) bool
 }
 
+// ArtworkImmutableURLCache recognizes immutable source URLs in the image store.
+type ArtworkImmutableURLCache interface {
+	IsImmutableURL(string) bool
+}
+
 // ArtworkPalette holds four-corner hex colors (without leading '#').
 type ArtworkPalette struct {
 	TopLeft, TopRight, BottomLeft, BottomRight string
@@ -160,11 +165,6 @@ func NewArtworkSource(cfg ArtworkSourceConfig) ArtworkSource {
 		return newArtworkSourceFunc(cfg)
 	}
 	return nil
-}
-
-// ResizePoster scales a poster JPEG to width.
-func ResizePoster(data []byte, width int) ([]byte, error) {
-	return artwork.ResizePoster(data, width)
 }
 
 // TitlePosterStamp returns the deterministic stamp for a title's generated poster.

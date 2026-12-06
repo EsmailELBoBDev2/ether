@@ -7,6 +7,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
 // surfaceEditions exposes probed local copies and release variants.
@@ -16,7 +17,7 @@ type surfaceEditions struct {
 }
 
 func (s surfaceEditions) Editions(ctx context.Context, _ *core.Viewer, _ core.Device, key core.RatingKey) ([]frontend.Version, error) {
-	if s.app == nil {
+	if !localEditionsEnabled || s.app == nil {
 		return nil, nil
 	}
 	title, err := s.app.catalog.CachedGet(ctx, key)
@@ -54,7 +55,7 @@ func probedFileName(label string) string {
 
 func (s surfaceEditions) EditionsMany(ctx context.Context, _ *core.Viewer, _ core.Device, keys []core.RatingKey) (map[core.RatingKey][]frontend.Version, error) {
 	out := map[core.RatingKey][]frontend.Version{}
-	if s.app == nil || s.app.catalog == nil || len(keys) == 0 {
+	if !localEditionsEnabled || s.app == nil || s.app.catalog == nil || len(keys) == 0 {
 		return out, nil
 	}
 	titles, err := s.app.catalog.CachedGetMany(ctx, keys)
@@ -114,7 +115,7 @@ func (s surfaceEditions) Variants(ctx context.Context, req core.ResolveRequest, 
 	if s.app.resolver == nil {
 		return nil, nil
 	}
-	req.User = s.app.withEffectiveAudioLanguages(ctx, req.User)
+	req.User = s.app.withEffectiveLanguages(ctx, req.User)
 	if req.PlayedRelease == "" && s.app.playback != nil && req.User != nil && req.User.ID > 0 && req.Title != nil {
 		if _, played, sel, ok := s.app.playback.ResumedVersion(ctx, req.User, req.Title.Key, req.Client); ok {
 			req.PlayedRelease = played.ID
@@ -142,6 +143,10 @@ func (s surfaceEditions) Available(ctx context.Context, key core.RatingKey) (boo
 		return false, false
 	}
 	return s.app.resolver.Available(ctx, key)
+}
+
+func (s surfaceEditions) VersionSourceUnavailable(item core.RatingKey, release core.Release) bool {
+	return s.app != nil && s.app.resolver != nil && s.app.resolver.VersionSourceUnavailable(item, release)
 }
 
 func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveRequest, max int, labels bool) ([]core.ReleaseVariant, error) {
@@ -179,6 +184,7 @@ func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveReque
 		if vs, ok := labMediaVariants(s.app.opts.DataDir, req.Title); ok {
 			for i := range vs {
 				vs[i].Availability = core.VersionInstant
+				vs[i].Label = releaseparse.VersionLabelFromMedia(vs[i].Release, vs[i].Info)
 			}
 			return vs, nil
 		}
@@ -187,7 +193,7 @@ func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveReque
 		return nil, nil
 	}
 	if labels {
-		req.User = s.app.withEffectiveAudioLanguages(ctx, req.User)
+		req.User = s.app.withEffectiveLanguages(ctx, req.User)
 		if req.PlayedRelease == "" && s.app.playback != nil && req.User != nil && req.User.ID > 0 && req.Title != nil {
 			if _, played, sel, ok := s.app.playback.ResumedVersion(ctx, req.User, req.Title.Key, req.Client); ok {
 				req.PlayedRelease = played.ID

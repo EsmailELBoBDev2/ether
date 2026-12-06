@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -50,24 +51,40 @@ type shelfGeneration struct {
 }
 
 func (s *Server) shelfScope(ctx context.Context, pr *Request) (string, string, bool) {
+	type scope struct {
+		hash, revision string
+		ok             bool
+	}
+	got, _ := reqmemo.Do(ctx, fmt.Sprintf("plex:shelf-scope:%p:%p", s, pr), func() (scope, error) {
+		hash, revision, ok := s.readShelfScope(ctx, pr)
+		if !ok {
+			return scope{}, frontend.ErrNotAvailable
+		}
+		return scope{hash, revision, ok}, nil
+	})
+	return got.hash, got.revision, got.ok
+}
+
+func (s *Server) readShelfScope(ctx context.Context, pr *Request) (string, string, bool) {
+	rev, _, err := s.homeRevision(ctx, pr.User)
+	if err != nil {
+		return "", "", false
+	}
+	return s.shelfScopeHash(pr, rev), rev.Viewer, true
+}
+
+func (s *Server) shelfScopeHash(pr *Request, rev frontend.HomeRevision) string {
 	user, _ := json.Marshal(pr.User)
-	viewerRevision := ""
 	var policy int64
-	if rev, hasRev, err := s.exp().HomeRevision(ctx, pr.User); hasRev {
-		if err != nil {
-			return "", "", false
-		}
-		viewerRevision = rev.Viewer
-		if s.viewerRestricted(pr.User) {
-			policy = rev.Policy
-		}
+	if s.viewerRestricted(pr.User) {
+		policy = rev.Policy
 	}
 	// Local config/layout counters and timestamp formatting are not cluster
 	// identities. Authorization is the shared policy epoch and stable user data.
 	data, _ := json.Marshal([]any{json.RawMessage(user), pr.User != nil && pr.User.Delegated, policy,
-		pr.ClientID, pr.Language, pr.Product, pr.Version, pr.Platform, pr.PlatformVersion,
-		pr.Device, pr.DeviceName, pr.Model, pr.ProfileExtra, pr.ClientCapabilities, pr.Remote})
-	return fmt.Sprintf("%x", sha256.Sum256(data)), viewerRevision, true
+		pr.Language, pr.Product, pr.Version, pr.Platform, pr.PlatformVersion,
+		pr.Device, pr.Model, pr.ProfileExtra, pr.ClientCapabilities, pr.Remote})
+	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 func (s *Server) shelfSnapshot(ctx context.Context, pr *Request, h frontend.Hub, hc hubCtx, build func() ([]frontend.Title, []model.Metadata)) ([]frontend.Title, string) {
@@ -142,6 +159,10 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 		generation = fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 	}
 	s.shelfMu.Lock()
+	if err := ctx.Err(); err != nil {
+		s.shelfMu.Unlock()
+		return nil, "", err
+	}
 	// Concurrent screen builds must publish the same winning generation.
 	if cut, ok := s.shelfCuts[identity]; ok && cut.revision == viewerRevision && now.Sub(cut.at) < 5*time.Minute && !now.Before(cut.at) {
 		if gen, ok := s.shelfGenerations[cut.generation]; ok {
@@ -184,7 +205,7 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 		s.shelfGenerations[generation] = g
 	}
 	s.shelfMu.Unlock()
-	if persist {
+	if persist && ctx.Err() == nil {
 		s.stageShelf(ctx, shelfWrite{generation: generation, scope: g.scope, path: g.path, keys: g.keys, expires: now.Add(shelfRetention).Unix()})
 	}
 
@@ -315,6 +336,11 @@ func (s *Server) serveShelfGeneration(w http.ResponseWriter, r *http.Request) bo
 		return false
 	}
 	pr := FromContext(r.Context())
+	if monitoringOnlyClient(pr) && strings.HasPrefix(r.URL.Path, "/library/sections/") {
+		if _, ok := s.sectionParam(w, r); !ok {
+			return true
+		}
+	}
 	scope, _, valid := s.shelfScope(r.Context(), pr)
 	if !valid || g.scope != scope {
 		writeHTTPError(w, http.StatusNotFound)

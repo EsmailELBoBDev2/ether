@@ -58,6 +58,9 @@ type WatchStatus = core.WatchStatus
 type ReadingProgress = core.ReadingProgress
 type StreamInfo = core.StreamInfo
 type MediaInfo = core.MediaInfo
+
+// Chapter is a probed or declared chapter marker.
+type Chapter = core.Chapter
 type DecideOptions = core.DecideOptions
 type ClientCaps = core.ClientCaps
 type PlaybackSourceHistory = core.PlaybackSourceHistory
@@ -83,6 +86,20 @@ type HomeSituation = core.HomeSituation
 // Playback session and decision values stay owned by core. Adapters
 // observe and render them through these aliases.
 type PlaySession = core.PlaySession
+
+// PlaybackSourceRevision identifies the active source file for reuse of
+// derived media after the host admits another play.
+func PlaybackSourceRevision(s *PlaySession) string {
+	if s != nil {
+		if source, ok := s.Source.(interface{ SourceRevision() string }); ok {
+			return source.SourceRevision()
+		}
+	}
+	return core.SourceRevision(s)
+}
+
+// PlaybackTimeline applies a viewer's timeline report to its playback sessions.
+type PlaybackTimeline = core.PlaybackTimeline
 type DecisionKind = core.DecisionKind
 type DecisionCandidate = core.DecisionCandidate
 type DecisionTrace = core.DecisionTrace
@@ -201,6 +218,33 @@ var IsAPIKeyCredential = core.IsAPIKeyCredential
 
 // HLS output evidence is shared with adapters without exposing the encoder.
 type HLSRung = core.HLSRung
+
+// AdaptiveRungsAtOrBelow filters an eligible ladder by a client estimate.
+// When the estimate is below the ladder, retain its lowest eligible encode.
+func AdaptiveRungsAtOrBelow(rungs []HLSRung, cap int) []HLSRung {
+	filtered := make([]HLSRung, 0, len(rungs))
+	var lowest HLSRung
+	for _, rung := range rungs {
+		if rung.Bandwidth <= 0 {
+			continue
+		}
+		if rung.Bandwidth <= cap {
+			filtered = append(filtered, rung)
+		}
+		if !rung.VideoCopy && (lowest.Bandwidth == 0 || rung.Bandwidth < lowest.Bandwidth) {
+			lowest = rung
+		}
+	}
+	if len(filtered) == 0 && lowest.Bandwidth > 0 {
+		filtered = append(filtered, lowest)
+	}
+	return filtered
+}
+
+type AdaptiveHLSSession = core.AdaptiveHLSSession
 type QualityLimitation = core.QualityLimitation
 type HLSDiagnosticSession = core.HLSDiagnosticSession
 type HLSPreparationEvent = core.HLSPreparationEvent
+
+// VersionIneligibleError reports a terminal client delivery refusal for a version.
+type VersionIneligibleError = core.VersionIneligibleError

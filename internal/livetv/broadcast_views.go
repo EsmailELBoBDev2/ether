@@ -17,17 +17,17 @@ import (
 
 // awaitBroadcastCushion prefers three target durations for virtual
 // channels (and live handovers such as multiview tile replans) and one target
-// duration for cold providers. Only tune waits, with a bounded budget; the
-// first playlist never waits for this cushion. Returns an error if no segment
+// playable segment for cold providers. Only tune waits, with a bounded
+// budget; the first playlist never waits for this cushion. Returns an error if no segment
 // is published before the budget expires or the broadcast stops, so callers
 // never report ready before a manifest can be served.
-func awaitBroadcastCushion(ctx context.Context, lease *broadcastLease, provider bool) error {
-	index, err := lease.output()
+func awaitBroadcastCushion(ctx context.Context, lease *broadcastLease, provider bool, minSegments int) error {
+	index, err := lease.renditionOutput(false)
 	if err != nil {
 		return err
 	}
 	segment := broadcastSegment(lease)
-	targets := 1
+	targets := 0
 	if !provider || core.LiveHandover(ctx) {
 		// Prefer AVPlayer's three-target startup buffer at tune time, and
 		// gather a full cushion during a live handover while the previous
@@ -59,11 +59,8 @@ func awaitBroadcastCushion(ctx context.Context, lease *broadcastLease, provider 
 			return core.ErrNotAvailable
 		}
 	}
-	if cushionLimit > 0 {
+	if targets > 0 && cushionLimit > 0 {
 		wait, cancel := context.WithTimeout(ctx, cushionLimit)
-		// Return the first playable cold provider segment immediately. The
-		// frame clock continues building the cushion while the client fetches
-		// its playlist.
 		first := index.Since(-1, 1)
 		for len(first) > 0 && latest.Start.Add(latest.Duration).Sub(first[0].Start) < segment*time.Duration(targets) {
 			if latest, err = index.Wait(wait, latest.Seq); err != nil {
@@ -72,13 +69,21 @@ func awaitBroadcastCushion(ctx context.Context, lease *broadcastLease, provider 
 		}
 		cancel()
 	}
-	originWait, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	lease.broadcast.awaitRenditionOrigin(originWait, lease.rendition)
-	cancel()
-	if lease.broadcast.ctx.Err() != nil {
-		return core.ErrNotAvailable
+	// The browser must see a complete startup window in the first response.
+	for minSegments > 1 && len(index.Since(-1, minSegments)) < minSegments {
+		latest, err = index.Wait(ctx, latest.Seq)
+		if err != nil {
+			return err
+		}
 	}
-	return nil
+	originWait, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	lease.mu.Lock()
+	id := lease.rendition
+	lease.mu.Unlock()
+	lease.broadcast.awaitRenditionOrigin(originWait, id)
+	cancel()
+	_, err = lease.renditionOutput(false)
+	return err
 }
 
 // broadcastSegment is the target duration of the output a lease reads.
@@ -233,7 +238,6 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 	// for more than half a target duration. The tune already waited for the
 	// output's first segment (awaitBroadcastCushion).
 	ss.mu.Lock()
-	provider := ss.info.Channel.Kind == "iptv"
 	lease := ss.broadcast
 	segment := broadcastSegment(lease)
 	ss.mu.Unlock()
@@ -248,17 +252,6 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 			return nil, nil, core.ErrNotAvailable
 		}
 	}
-	if provider {
-		if first := index.Since(-1, 1); len(first) > 0 {
-			for latest.Start.Add(latest.Duration).Sub(first[0].Start) < segment {
-				next, err := index.Wait(wait, latest.Seq)
-				if err != nil {
-					break
-				}
-				latest = next
-			}
-		}
-	}
 	end := latest.Start.Add(latest.Duration)
 	from := s.broadcastWindowStart(lease, end)
 	if raw := r.URL.Query().Get("offset"); raw != "" {
@@ -269,24 +262,28 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 		end = end.Add(-time.Duration(seconds * float64(time.Second)))
 		from = end.Add(-s.latencyPolicy().PlaylistWindow())
 	}
+	segments, err := s.broadcastPlaylistWindow(ctx, ss, index, from, end)
+	return index, segments, err
+}
+
+func (s *Service) broadcastPlaylistWindow(ctx context.Context, ss *session, index transcode.SegmentIndex, from, end time.Time) ([]transcode.Segment, error) {
 	ss.mu.Lock()
 	user := ss.user
 	ss.mu.Unlock()
-	ctx, err = s.broadcastPolicyContext(ctx, ss, &user)
+	ctx, err := s.broadcastPolicyContext(ctx, ss, &user)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	segments := index.Window(from, end)
 	if len(segments) == 0 {
-		return nil, nil, core.ErrNotAvailable
+		return nil, core.ErrNotAvailable
 	}
-
 	for _, seg := range segments {
 		if !s.broadcastSegmentAllowed(ctx, ss, seg) {
-			return nil, nil, core.ErrUnauthorized
+			return nil, core.ErrUnauthorized
 		}
 	}
-	return index, segments, nil
+	return segments, nil
 }
 
 // broadcastUsesFMP4 reports whether a client requests fMP4 HLS segments and
@@ -327,15 +324,15 @@ func (s *Service) serveBroadcastPlaylist(w http.ResponseWriter, r *http.Request,
 			writeLiveAnchor(w, window)
 		}
 	}
-	// TARGETDURATION is a property of the rendition, including its short
-	// startup segments, and must not change as the window advances. Adding 1 s
-	// of RFC 8216 ceiling headroom (3 s for 2 s segments) gives Apple HLS
-	// clients 2.5 s of stale-playlist margin instead of 1.0 s.
 	ss.mu.Lock()
-	target := int(math.Ceil(broadcastSegment(ss.broadcast).Seconds())) + 1
+	provider := ss.info.Channel.Kind == "iptv"
 	ss.mu.Unlock()
-	for _, seg := range segments {
-		target = max(target, int(math.Ceil(seg.Duration.Seconds())))
+	target := int(math.Ceil(broadcastSegment(lease).Seconds()))
+	if !provider {
+		target++
+		for _, seg := range segments {
+			target = max(target, int(math.Ceil(seg.Duration.Seconds())))
+		}
 	}
 	fmp4 := broadcastUsesFMP4(caps)
 	version := 3
@@ -346,7 +343,14 @@ func (s *Service) serveBroadcastPlaylist(w http.ResponseWriter, r *http.Request,
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:%d\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:%d\n", version, target, segments[0].Seq)
-	fmt.Fprintf(&b, "#EXT-X-START:TIME-OFFSET=-%.3f,PRECISE=NO\n", s.latencyPolicy().TargetLatencySeconds)
+	offset := s.latencyPolicy().TargetLatencySeconds
+	if provider {
+		last := segments[len(segments)-1]
+		offset = min(offset, last.Start.Add(last.Duration).Sub(segments[0].Start).Seconds())
+	}
+	if offset > 0 {
+		fmt.Fprintf(&b, "#EXT-X-START:TIME-OFFSET=-%.3f,PRECISE=NO\n", offset)
+	}
 	if fmp4 {
 		initURI := "resource/" + transcode.InitSegmentName
 		if !strings.Contains(r.URL.Path, "/livetv/sessions/") {

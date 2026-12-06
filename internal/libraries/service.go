@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 )
 
@@ -101,9 +103,11 @@ func (s *Service) listDB(ctx context.Context) ([]core.Library, error) {
 const snapshotTTL = 30 * time.Second
 
 type snapshot struct {
-	gen  uint64
-	at   time.Time
-	libs []core.Library
+	gen        uint64
+	at         time.Time
+	libs       []core.Library
+	tmdbMovies bool
+	tmdbShows  bool
 }
 
 // List returns every library in display order. Clients list libraries on
@@ -137,16 +141,33 @@ func (s *Service) Get(ctx context.Context, id core.LibraryID) (core.Library, err
 }
 
 func (s *Service) cached(ctx context.Context) ([]core.Library, error) {
+	snap, err := s.loadSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return snap.libs, nil
+}
+
+func (s *Service) loadSnapshot(ctx context.Context) (*snapshot, error) {
 	gen := s.gen.Load()
 	if snap := s.snap.Load(); snap != nil && snap.gen == gen && s.now().Sub(snap.at) < snapshotTTL {
-		return snap.libs, nil
+		return snap, nil
 	}
 	libs, err := s.listDB(ctx)
 	if err != nil {
 		return nil, err
 	}
-	s.snap.Store(&snapshot{gen: gen, at: s.now(), libs: libs})
-	return libs, nil
+	snap := &snapshot{gen: gen, at: s.now(), libs: libs}
+	for _, lib := range libs {
+		movies, shows := drawsOnTMDB(lib)
+		snap.tmdbMovies = snap.tmdbMovies || movies
+		snap.tmdbShows = snap.tmdbShows || shows
+		if snap.tmdbMovies && snap.tmdbShows {
+			break
+		}
+	}
+	s.snap.Store(snap)
+	return snap, nil
 }
 
 func cloneRule(r core.LibraryExclusion) core.LibraryExclusion {
@@ -169,6 +190,7 @@ func cloneRule(r core.LibraryExclusion) core.LibraryExclusion {
 }
 
 func cloneLibrary(lib core.Library) core.Library {
+	lib.PresentOverrides.Adapters = maps.Clone(lib.PresentOverrides.Adapters)
 	lib.Sources = append([]string(nil), lib.Sources...)
 	if len(lib.Rules) > 0 {
 		rules := make([]core.LibraryExclusion, len(lib.Rules))
@@ -383,6 +405,12 @@ func (s *Service) UpsertPluginLibrary(ctx context.Context, pluginID, kindKey str
 	return lib, nil
 }
 
+// ByPluginKind looks up a plugin-owned library by its exact (plugin_id, kind_key)
+// identity rather than its slugified key.
+func (s *Service) ByPluginKind(ctx context.Context, pluginID, kindKey string) (core.Library, error) {
+	return s.libraryForPluginKind(ctx, pluginID, kindKey)
+}
+
 func (s *Service) libraryForPluginKind(ctx context.Context, pluginID, kindKey string) (core.Library, error) {
 	var deleted int
 	if err := s.db.QueryRowContext(ctx, "SELECT deleted FROM libraries WHERE source='plugin' AND plugin_id=? AND kind_key=?", pluginID, kindKey).Scan(&deleted); err == nil && deleted != 0 {
@@ -460,6 +488,9 @@ func (s *Service) SetPresentAndOverrides(ctx context.Context, id core.LibraryID,
 		return core.ErrNotFound
 	}
 	s.gen.Add(1)
+	if debuggate.Enabled(ctx, s.log) {
+		s.log.DebugContext(ctx, "libraries: updated presentation", "library_id", id)
+	}
 	return nil
 }
 
@@ -543,6 +574,9 @@ func (s *Service) SetRules(ctx context.Context, id core.LibraryID, rules []core.
 		return core.ErrNotFound
 	}
 	s.gen.Add(1)
+	if debuggate.Enabled(ctx, s.log) {
+		s.log.DebugContext(ctx, "libraries: updated rules", "library_id", id, "rules", len(normalized), "visibility_default", vis)
+	}
 	return nil
 }
 
@@ -570,6 +604,9 @@ func (s *Service) Delete(ctx context.Context, id core.LibraryID) error {
 		return err
 	}
 	s.gen.Add(1)
+	if debuggate.Enabled(ctx, s.log) {
+		s.log.DebugContext(ctx, "libraries: deleted library", "library_id", id)
+	}
 	return nil
 }
 

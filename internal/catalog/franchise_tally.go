@@ -510,6 +510,12 @@ const smallFilterFranchiseCap = 5000
 // matching movies with collection_id>0. usedDirect is false when the filter is
 // broad and the caller should walk catalog_franchises in cursor batches.
 func (c *Catalog) FranchisesInSmallFilter(ctx context.Context, f core.Filter, query string, offset, limit int) (items []core.Collection, hasMore, usedDirect bool, err error) {
+	return c.FranchisesInSmallFilterAfter(ctx, f, query, offset, limit, 0, 0)
+}
+
+// FranchisesInSmallFilterAfter seeks in the same raw tally order used by
+// FranchisesCursor while counting members in the requested library.
+func (c *Catalog) FranchisesInSmallFilterAfter(ctx context.Context, f core.Filter, query string, offset, limit, afterCount, afterID int) (items []core.Collection, hasMore, usedDirect bool, err error) {
 	if limit <= 0 {
 		return nil, false, true, nil
 	}
@@ -546,6 +552,11 @@ func (c *Catalog) FranchisesInSmallFilter(ctx context.Context, f core.Filter, qu
 		extra = ` AND LOWER(COALESCE(NULLIF(f.name,''), cc.name, '')) LIKE ? ESCAPE '\'`
 		args = append(args, "%"+escapeLike(q)+"%")
 	}
+	if afterID != 0 {
+		extra += ` AND (f.member_count < ? OR (f.member_count = ? AND f.collection_id > ?))`
+		args = append(args, afterCount, afterCount, afterID)
+	}
+
 	args = append(args, limit+1, offset)
 	rows, err := c.db.QueryContext(ctx, `SELECT f.collection_id,
 		COALESCE(NULLIF(f.name,''), MAX(cc.name), ''),
@@ -624,10 +635,10 @@ func (c *Catalog) FranchiseFallbackArt(ctx context.Context, f core.Filter, colle
 			args = append(args, id)
 		}
 		args = append(args, baseArgs...)
-		rows, err := c.db.QueryContext(ctx, `SELECT t.collection_id, t.poster_path, t.backdrop_path
+		rows, err := c.db.QueryContext(ctx, `SELECT t.collection_id, t.poster, t.backdrop
 			FROM catalog_titles AS t
 			WHERE t.collection_id IN (`+placeholders(len(part))+`)
-			  AND (t.poster_path<>'' OR t.backdrop_path<>'')
+			  AND (t.poster<>'' OR t.backdrop<>'')
 			  AND `+where+`
 			ORDER BY t.collection_id ASC, t.released_ts ASC, t.key ASC`, args...)
 		if err != nil {
@@ -758,4 +769,94 @@ func (c *Catalog) libraryFacetFranchises(
 		out = out[:limit]
 	}
 	return out, more, true, nil
+}
+
+// FranchiseFilteredPage uses the tally's order index to seek across franchises,
+// proving each qualifying bucket with an indexed member EXISTS. It counts
+// members only for the rows it returns.
+func (c *Catalog) FranchiseFilteredPage(ctx context.Context, f core.Filter, offset, limit, afterCount, afterID int, exactTotal bool) ([]core.Collection, int, error) {
+	memberWhere, args, err := c.franchiseMemberWhere(f)
+	if err != nil {
+		return nil, 0, err
+	}
+	if f.CollectionMembers != 0 {
+		items, _, _, err := c.FranchisesInSmallFilterAfter(ctx, f, "", offset, limit, afterCount, afterID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !exactTotal {
+			return items, offset + len(items), nil
+		}
+		var total int
+		err = c.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT t.collection_id)
+			FROM catalog_titles t
+			JOIN catalog_franchises f ON f.collection_id=t.collection_id AND f.member_count>=2
+			WHERE t.collection_id>0 AND `+memberWhere, args...).Scan(&total)
+		return items, total, err
+	}
+	where := ` WHERE f.member_count>=2 AND EXISTS (
+		SELECT 1 FROM catalog_titles t WHERE t.collection_id=f.collection_id AND (` + memberWhere + `)
+		LIMIT 1 OFFSET 0
+	)`
+	var total int
+	if exactTotal {
+		if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_franchises f`+where, args...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+	}
+	if limit <= 0 || exactTotal && offset >= total {
+		return nil, total, nil
+	}
+	if afterID > 0 {
+		where += ` AND (f.member_count < ? OR (f.member_count = ? AND f.collection_id > ?))`
+		args = append(args, afterCount, afterCount, afterID)
+	}
+	rows, err := c.db.QueryContext(ctx, `SELECT f.collection_id,COALESCE(NULLIF(f.name,''),cc.name,''),
+		f.member_count,COALESCE(cc.poster,''),COALESCE(cc.backdrop,''),COALESCE(cc.summary,'')
+		FROM catalog_franchises f LEFT JOIN catalog_collections cc ON cc.tmdb_id=f.collection_id`+where+
+		` ORDER BY f.member_count DESC,f.collection_id ASC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	page, err := scanFranchiseRows(rows)
+	rows.Close()
+	if err != nil {
+		return nil, 0, err
+	}
+	ids := make([]int, 0, len(page))
+	for _, col := range page {
+		ids = append(ids, int(col.Key.TMDB()))
+	}
+	counts, err := c.FranchiseVisibleCounts(ctx, f, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range page {
+		page[i].ChildCount = counts[ids[i]]
+	}
+	if !exactTotal {
+		total = offset + len(page)
+	}
+	return page, total, nil
+}
+
+// FranchiseItemWindow uses the same viewer predicates as franchise counts and
+// hydrates only one page of indexed movie members.
+func (c *Catalog) FranchiseItemWindow(ctx context.Context, id int64, filters []core.Filter, offset, limit int) ([]core.Title, error) {
+	if id <= 0 || len(filters) == 0 || limit <= 0 {
+		return nil, nil
+	}
+	clauses := make([]string, 0, len(filters))
+	args := []any{id}
+	for _, filter := range filters {
+		where, binds, err := c.franchiseMemberWhere(filter)
+		if err != nil {
+			return nil, err
+		}
+		clauses = append(clauses, "("+where+")")
+		args = append(args, binds...)
+	}
+	return c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t
+		WHERE t.collection_id=? AND (`+strings.Join(clauses, " OR ")+`)
+		ORDER BY t.released_ts ASC, t.key ASC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 }

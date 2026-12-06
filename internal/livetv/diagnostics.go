@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -22,17 +23,19 @@ type TuneInputFailure struct {
 	Code           string `json:"code"`
 	Stage          string `json:"stage"`
 	UpstreamStatus int    `json:"upstream_status,omitempty"`
+	BlockedHost    string `json:"blocked_host,omitempty"`
 }
 
 func inputFailure(id string, err error) TuneInputFailure {
 	d := Diagnose("source_start", err)
-	return TuneInputFailure{Input: id, Code: d.Code, Stage: d.Stage, UpstreamStatus: d.UpstreamStatus}
+	return TuneInputFailure{Input: id, Code: d.Code, Stage: d.Stage, UpstreamStatus: d.UpstreamStatus, BlockedHost: d.BlockedHost}
 }
 
 // TuneError retains machine-readable evidence without provider URLs, bodies or
 // headers. Unwrap preserves cancellation, availability and stream-limit handling.
 type TuneError struct {
 	Inputs         []TuneInputFailure
+	BlockedHost    string
 	Code           string
 	Stage          string
 	UpstreamStatus int
@@ -46,6 +49,8 @@ func (e *TuneError) Error() string {
 		return fmt.Sprintf("The channel source isn't responding (HTTP %d from the provider).", e.UpstreamStatus)
 	}
 	switch e.Code {
+	case "plugin_network_denied":
+		return frontend.LiveTVNetworkDeniedMessage(e.BlockedHost)
 	case "provider_busy":
 		return "All connections allowed by this Live TV provider are in use."
 	case "provider_account_inactive":
@@ -72,6 +77,8 @@ func (e *TuneError) Error() string {
 		return "The connection to the Live TV provider failed."
 	case "stream_limit":
 		return "The viewer has reached their simultaneous stream limit."
+	case "video_transcoding_off":
+		return frontend.MsgVideoTranscodingOff
 	case "playback_capacity":
 		return "The server has reached its concurrent transcode capacity."
 	case "forbidden":
@@ -104,6 +111,8 @@ func Diagnose(stage string, err error) *TuneError {
 		e.Code = "cancelled"
 	case errors.Is(err, context.DeadlineExceeded):
 		e.Code, e.RetryAfter = "timeout", time.Second
+	case errors.Is(err, errStreamDestination):
+		e.Code = "plugin_network_denied"
 	case errors.Is(err, ErrProviderAccountInactive):
 		e.Code = "provider_account_inactive"
 	case errors.Is(err, ErrProviderBusy):
@@ -112,6 +121,8 @@ func Diagnose(stage string, err error) *TuneError {
 		e.Code = "provider_paced"
 	case errors.Is(err, core.ErrStreamLimit):
 		e.Code, e.RetryAfter = "stream_limit", 5*time.Second
+	case errors.Is(err, core.ErrVideoTranscodingDisabled):
+		e.Code = "video_transcoding_off"
 	case errors.Is(err, transcode.ErrTooManyTranscodes):
 		e.Code, e.RetryAfter = "playback_capacity", 5*time.Second
 	case errors.Is(err, core.ErrUnauthorized):
@@ -162,7 +173,7 @@ func providerResponseError(status int) *TuneError {
 }
 
 func (e *TuneError) LogAttrs() []any {
-	return []any{"failure_code", e.Code, "stage", e.Stage, "upstream_status", e.UpstreamStatus, "retry_after", e.RetryAfter, "inputs", e.Inputs}
+	return []any{"failure_code", e.Code, "stage", e.Stage, "upstream_status", e.UpstreamStatus, "retry_after", e.RetryAfter, "inputs", e.Inputs, "blocked_host", e.BlockedHost}
 }
 
 func (s *Service) logger() *slog.Logger {

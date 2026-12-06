@@ -56,6 +56,7 @@ type Request struct {
 	// the refill was not admitted (or the search cache was already warm).
 	detailRefillRequested bool
 	detailRefill          <-chan struct{}
+	detailTracksKnown     bool
 	detailWaitUntil       time.Time // shared Android TV detail probe/version wait budget
 	// Set on play-intent metadata/playQueue reads (Plezy and Bedrock) so
 	// VersionSlots for that title reads concrete search/probe state instead of
@@ -157,6 +158,10 @@ func pagingParam(r *http.Request, name string) (string, bool) {
 // ParseRequest builds the request context from an HTTP request. Forwarded
 // headers are considered only for loopback peers and configured trusted proxies.
 func ParseRequest(r *http.Request, trusted ...netip.Prefix) *Request {
+	return parseRequest(r, trusted, nil)
+}
+
+func parseRequest(r *http.Request, trusted []netip.Prefix, home []string) *Request {
 	pr := &Request{
 		Token:           plexParam(r, "X-Plex-Token"),
 		ClientID:        plexParam(r, "X-Plex-Client-Identifier"),
@@ -206,9 +211,8 @@ func ParseRequest(r *http.Request, trusted ...netip.Prefix) *Request {
 	if wantsJSON(r) {
 		pr.Format = model.JSON
 	}
-	var local bool
-	pr.RemoteIP, local = clientnet.ClientNet(r, trusted...)
-	pr.Remote = !local
+	pr.RemoteIP, _ = clientnet.ClientNet(r, trusted...)
+	pr.Remote = !clientnet.PlaybackLAN(pr.RemoteIP, home)
 	pr.Secure = requestIsSecure(r, trusted...)
 	return pr
 }

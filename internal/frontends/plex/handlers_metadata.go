@@ -251,6 +251,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				s.writeErr(w, r, err)
 				return
 			}
+			var warmDetail bool
 			if isPlayable(t.Type) {
 				s.recentClients.recordTitle(r, pr, t.Key, s.now())
 				// Android TV and smart-TV HTML apps build their subtitle picker
@@ -297,7 +298,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 							pr.detailRefill = variants.RefillSearchCache(t)
 						}
 					}
-					s.scheduleDetailWarm(ctx, pr, t)
+					warmDetail = true
 				}
 			}
 			// Live session intent (#32): a single-item detail open.
@@ -310,6 +311,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				pr.versionFlowKey = t.Key
 			}
 			md = s.detail(ctx, pr, t, metadataOptionOn(q.Get("includeChildren")), metadataOptionOn(q.Get("includeOnDeck")), metadataOptionOn(q.Get("includeRelated")), metadataOptionOn(q.Get("includeExtras")), q.Get("extraTypes"))
+			if warmDetail && !pr.detailTracksKnown {
+				s.scheduleSingleDetailWarm(ctx, pr, t)
+			}
 			if url := s.themeURL(*t, true); url != "" {
 				switch t.Type {
 				case frontend.TypeShow:
@@ -705,8 +709,11 @@ func (s *Server) projectDetailBlocks(ctx context.Context, pr *Request, t *fronte
 		}
 	}
 	if related && s.recommender() != nil {
-		if hubs, err := s.detailRelated(ctx, pr).Rows(ctx, pr.User, t.Key, 12); err == nil {
-			md.Related = &model.Related{Hub: s.renderHubs(ctx, pr, hubs, hubCtx{related: t.Key})}
+		// Related rows list other titles: the opened title's direct lookup
+		// must not waive browsing rules for them.
+		browseCtx := frontend.WithoutDirectLookup(ctx)
+		if hubs, err := s.detailRelated(browseCtx, pr).Rows(browseCtx, pr.User, t.Key, 12); err == nil {
+			md.Related = &model.Related{Hub: s.renderHubs(browseCtx, pr, hubs, hubCtx{related: t.Key})}
 		} else {
 			s.log.Debug("related hubs", "key", t.Key, "err", err)
 		}
@@ -771,7 +778,19 @@ func (s *Server) sameDayUnavailableFunc(ctx context.Context, pr *Request, items 
 // showOnDeck picks the episode to resume or start next.
 func (s *Server) showOnDeck(ctx context.Context, pr *Request, show frontend.RatingKey, memo showEpisodes) (*frontend.Title, map[frontend.RatingKey]frontend.WatchStatus) {
 	eps, err := s.episodesOfShow(ctx, pr, memo, show)
-	if err != nil || len(eps) == 0 {
+	if err != nil {
+		return nil, nil
+	}
+	if len(eps) == 0 && frontend.ColdDetail(ctx, show) {
+		seasons, _ := s.metadataChildren(ctx, pr, show)
+		for _, season := range seasons {
+			if season.Season > 0 && season.ChildCount > 0 && s.visibleTitle(ctx, pr.User, &season) {
+				eps, _ = s.metadataChildren(frontend.WithColdDetail(ctx, season.Key), pr, season.Key)
+				break
+			}
+		}
+	}
+	if len(eps) == 0 {
 		return nil, nil
 	}
 	st := s.stateFor(ctx, pr, eps)
@@ -904,6 +923,10 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.writeErr(w, r, err)
+		return
+	}
+	if s.plexTypeFor(parent) == "playlist" {
+		s.writePluginPlaylistItems(w, r, parent)
 		return
 	}
 	if parent.Type == frontend.TypeMovie || parent.Type == frontend.TypeEpisode {
@@ -1112,6 +1135,9 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx = frontend.WithColdDetail(ctx, k)
+	if k.Kind() == frontend.KindShow {
+		ctx = frontend.WithCompleteEpisodeList(ctx, k)
+	}
 	parent, err := s.metadataTitle(frontend.WithNoContainerExpand(ctx), pr, k)
 	if err == nil && !k.IsPluginKey() && !s.visibleTitle(ctx, pr.User, parent) {
 		err = frontend.ErrNotFound
@@ -1329,6 +1355,7 @@ func (s *Server) handleItemOnDeck(w http.ResponseWriter, r *http.Request) {
 	}
 	mc := libraryContainer()
 	if k.Kind() == frontend.KindShow {
+		ctx = frontend.WithColdDetail(s.exp().NoProviderWait(ctx), k)
 		show, err := s.metadataTitle(ctx, pr, k)
 		if err == nil && !s.visibleTitle(ctx, pr.User, show) {
 			err = frontend.ErrNotFound
@@ -1488,6 +1515,29 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 		} else {
 			size = defaultUnpagedLimit
 		}
+	}
+	if s.sectionHasLibraryScope(ctx, sec, pr.User) {
+		cq := frontend.CollectionQuery{ViewID: sec.IDString(), Limit: size, Offset: offset, IndexedOnly: true}
+		if hasFilter {
+			// Only the scoped source may provide candidates for title filters.
+			cq.Query, cq.Offset, cq.Limit = q.Get("title"), 0, defaultUnpagedLimit
+		}
+		page, err := s.exp().Collections(ctx, pr.User, plexDevice(pr), cq)
+		if err != nil && !errors.Is(err, frontend.ErrNotFound) && !errors.Is(err, frontend.ErrNotAvailable) {
+			s.writeErr(w, r, err)
+			return
+		}
+		if hasFilter {
+			page.Items = filterCollectionTitles(page.Items, q)
+			page.Total = len(page.Items)
+			lo, hi := pr.window(page.Total)
+			page.Items = page.Items[lo:hi]
+		}
+		mc.Metadata = s.collectionRows(ctx, page.Items)
+		mc.Size = len(mc.Metadata)
+		mc.SetPage(offset, page.Total)
+		s.write(w, r, mc)
+		return
 	}
 	// Catalogue collections are typed by movie or show and belong to the
 	// built-in libraries. A plugin library has none of them.
@@ -1845,6 +1895,19 @@ func (s *Server) detailSearchAllowed(pr *Request) bool {
 // searches or warm-ups; see playback.Manager.DetailBurst.
 func (s *Server) detailBurst(pr *Request, key frontend.RatingKey) bool {
 	return pr.User != nil && frontend.DetailBurst(pr.User.ID, pr.ClientID, key)
+}
+
+// An ordinary single-item read can schedule background preparation. Play
+// intent and queue reads have their own probe path.
+func (s *Server) scheduleSingleDetailWarm(ctx context.Context, pr *Request, t *frontend.Title) {
+	if pr.User == nil || libraryToolClient(pr) || !s.playableTitle(ctx, pr.User, t) {
+		return
+	}
+	if warm, ok := s.playback().(frontend.Prewarmer); ok {
+		warm.Prewarm(ctx, pr.User, t.Key, s.clientCapsForKey(pr, t.Key), frontend.PrewarmOptions{
+			Reason: frontend.PrewarmDetail, PlayIntent: true, MetadataOnly: true,
+		})
+	}
 }
 
 // Detail-family GETs schedule preparation. Flagged Plex clients retain their

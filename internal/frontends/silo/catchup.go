@@ -1,6 +1,7 @@
 package silo
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -8,15 +9,26 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 )
 
+func siloCatchUpSort(r *http.Request) frontend.CatchUpSort {
+	switch order := frontend.CatchUpSort(r.URL.Query().Get("sort")); order {
+	case frontend.CatchUpSortOldest, frontend.CatchUpSortTitle, frontend.CatchUpSortTitleDesc:
+		return order
+	default:
+		return frontend.CatchUpSortRecent
+	}
+}
+
 func (i *instance) catchUpPage(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer, token string, q frontend.CatchUpQuery) ([]any, frontend.CatchUpPage, bool) {
+	q.Sort = siloCatchUpSort(r)
+	q.Search = strings.TrimSpace(r.URL.Query().Get("q"))
 	lib, ok := i.host.LiveTV.(frontend.CatchUpLibrary)
 	if !ok {
 		notFound(w)
 		return nil, frontend.CatchUpPage{}, false
 	}
+	_, q.Rollup = i.catchUpWatchState()
 	page, err := lib.CatchUpItems(r.Context(), viewer, q)
 	if err != nil {
 		http.Error(w, "Unavailable", 503)
@@ -33,11 +45,11 @@ func (i *instance) catchUpCard(r *http.Request, token string, item frontend.Catc
 	p := item.Programme
 	id := frontend.CatchUpGUID(item)
 	name := p.Item.Title
-	if item.Type == frontend.TypeEpisode && p.Item.EpisodeTitle != "" {
-		name = p.Item.EpisodeTitle
+	if item.Type == frontend.TypeEpisode {
+		name = frontend.CatchUpPresentationFor(r.Header.Get("Accept-Language")).EpisodeTitle(p)
 	}
 	if item.Type == frontend.TypeSeason {
-		name = frontend.CatchUpLibraryName
+		name = frontend.CatchUpPresentationFor(r.Header.Get("Accept-Language")).Library
 	}
 	card := titleDTO(frontend.Title{
 		Type: item.Type, Title: name, Summary: p.Item.Summary, ShowTitle: p.Item.Title,
@@ -48,9 +60,11 @@ func (i *instance) catchUpCard(r *http.Request, token string, item frontend.Catc
 		card["series_id"] = frontend.CatchUpGroupGUID(item.ShowID)
 		card["series_title"] = p.Item.Title
 	}
+	if data := catchUpUserData(item); data != nil {
+		card["user_data"] = data
+	}
 	if item.Type == frontend.TypeEpisode {
 		card["play_content_id"] = id
-		card["user_data"] = map[string]any{"played": false, "is_in_progress": false, "watched_count": 0, "unplayed_count": 1, "in_progress_count": 0, "duration_seconds": p.End.Sub(p.Start).Seconds()}
 	}
 	if i.host.ImageGrants != nil {
 		var grants []frontend.GrantedImage
@@ -68,6 +82,85 @@ func (i *instance) catchUpCard(r *http.Request, token string, item frontend.Catc
 	return card
 }
 
+// catchUpUserData is a catch-up card's user_data: an airing's own state, or
+// a show's or season's roll-up (none when it has no counts, as in a search).
+func catchUpUserData(item frontend.CatchUpItem) map[string]any {
+	w := item.Watch
+	if item.Type != frontend.TypeEpisode {
+		if w.Episodes == 0 {
+			return nil
+		}
+		return map[string]any{"played": w.FullyWatched(), "is_in_progress": w.InProgress > 0, "watched_count": w.Watched,
+			"unplayed_count": max(w.Episodes-w.Watched, 0), "in_progress_count": w.InProgress}
+	}
+	p := item.Programme
+	played, inProgress := w.ViewCount > 0, w.ViewOffset > 0 && w.ViewCount == 0
+	watched, unplayed, progressing := 0, 1, 0
+	if played {
+		watched, unplayed = 1, 0
+	}
+	if inProgress {
+		progressing = 1
+	}
+	data := map[string]any{"played": played, "is_in_progress": inProgress, "watched_count": watched, "unplayed_count": unplayed,
+		"in_progress_count": progressing, "duration_seconds": p.End.Sub(p.Start).Seconds()}
+	if w.ViewOffset > 0 {
+		data["position_seconds"] = w.ViewOffset.Seconds()
+	}
+	return data
+}
+
+// catchUpWatchState is the Live TV host's catch-up watch state, when Live TV
+// is on and keeps it.
+func (i *instance) catchUpWatchState() (frontend.CatchUpWatchState, bool) {
+	live := i.host.LiveTV
+	if live == nil || !live.Enabled() {
+		return nil, false
+	}
+	w, ok := live.(frontend.CatchUpWatchState)
+	return w, ok
+}
+
+// catchUpWatched marks a catch-up airing, or every airing of a catch-up show
+// or season, watched (POST) or unwatched (DELETE).
+func (i *instance) catchUpWatched(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, id string) {
+	watch, ok := i.catchUpWatchState()
+	if !ok {
+		notFound(w)
+		return
+	}
+	if err := watch.CatchUpSetWatched(r.Context(), v, id, r.Method == "POST"); err != nil {
+		if errors.Is(err, frontend.ErrNotFound) {
+			notFound(w)
+			return
+		}
+		http.Error(w, "Unavailable", 503)
+		return
+	}
+	i.dropViewerSections(v.ID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// catchUpProgress records a progress sample of a catch-up session as the
+// airing's watch state. Positions are seconds into the airing.
+func (i *instance) catchUpProgress(r *http.Request, v *frontend.Viewer, info frontend.CatchUpInfo, position *float64, paused *bool, stop bool) {
+	watch, ok := i.catchUpWatchState()
+	if !ok || info.ProgrammeID == "" || info.StartOver || position == nil || !(*position >= 0) || *position > float64((1<<63-1)/int64(time.Second)) {
+		return
+	}
+	state := "playing"
+	switch {
+	case stop:
+		state = "stopped"
+	case paused != nil && *paused:
+		state = "paused"
+	}
+	err := watch.CatchUpProgress(r.Context(), v, frontend.CatchUpEpisodeID(info.ProgrammeID), time.Duration(*position*float64(time.Second)), 0, state)
+	if err != nil && !errors.Is(err, frontend.ErrNotFound) && i.host.Log != nil {
+		i.host.Log.Warn("catch-up progress not saved", "frontend", "silo", "err", err)
+	}
+}
+
 func (i *instance) catchUpDetail(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer, token, id string) {
 	lib, ok := i.host.LiveTV.(frontend.CatchUpLibrary)
 	if !ok {
@@ -75,6 +168,9 @@ func (i *instance) catchUpDetail(w http.ResponseWriter, r *http.Request, viewer 
 		return
 	}
 	item, err := lib.CatchUpItem(r.Context(), viewer, id)
+	if watch, ok := i.catchUpWatchState(); ok && err == nil {
+		item, err = frontend.CatchUpWithRollup(r.Context(), watch, viewer, item)
+	}
 	if err != nil {
 		notFound(w)
 		return
@@ -214,28 +310,63 @@ func catchUpNext(page frontend.CatchUpPage, offset int, cursor func(int) string)
 }
 
 func (i *instance) catchUpCatalog(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, token string, offset, limit int) {
+	lib, ok := i.host.LiveTV.(frontend.CatchUpLibrary)
+	if !ok {
+		notFound(w)
+		return
+	}
+	visible, err := lib.CatchUpLibraryVisible(r.Context(), v)
+	if err != nil {
+		sectionReadError(w, err)
+		return
+	}
+	if !visible {
+		notFound(w)
+		return
+	}
 	items, page, ok := i.catchUpPage(w, r, v, token, frontend.CatchUpQuery{Parent: frontend.CatchUpLibraryID, Offset: offset, Limit: limit})
 	if !ok {
 		return
 	}
 	next := catchUpNext(page, offset, strconv.Itoa)
-	reply(w, 200, map[string]any{"items": items, "total": page.Total, "total_exact": !next["has_more"].(bool), "window_cursor": "", "page": next})
+	reply(w, 200, map[string]any{"items": items, "total": page.Total, "total_exact": siloCatchUpSort(r) != frontend.CatchUpSortRecent || !next["has_more"].(bool), "window_cursor": "", "page": next})
 }
 
-func (i *instance) catchUpSections(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, token string) {
-	limit, err := paging.ParseLimit(r.URL.Query().Get("item_limit"), 24, 100)
-	if err != nil {
-		http.Error(w, "Bad Request", 400)
+func (i *instance) catchUpSections(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, token string, layout bool, rowID string, limit int) {
+	if rowID != "" && rowID != frontend.CatchUpLibraryID {
+		notFound(w)
 		return
 	}
-	items, page, ok := i.catchUpPage(w, r, v, token, frontend.CatchUpQuery{Parent: frontend.CatchUpLibraryID, Limit: limit})
+	if limit == 0 {
+		limit = 24
+	}
+	section := map[string]any{"id": frontend.CatchUpLibraryID, "title": frontend.CatchUpPresentationFor(r.Header.Get("Accept-Language")).Library, "section_type": "custom",
+		"customized": false, "featured": false, "is_custom": false, "item_limit": limit}
+	lib, ok := i.host.LiveTV.(frontend.CatchUpLibrary)
 	if !ok {
+		notFound(w)
 		return
 	}
-	section := map[string]any{"id": frontend.CatchUpLibraryID, "title": frontend.CatchUpLibraryName, "section_type": "custom",
-		"customized": false, "featured": false, "is_custom": false, "item_limit": len(items), "items": items}
-	if len(items) >= page.Total {
-		section["total_count"] = page.Total
+	visible, err := lib.CatchUpLibraryVisible(r.Context(), v)
+	if err != nil {
+		sectionReadError(w, err)
+		return
+	}
+	if !visible {
+		notFound(w)
+		return
+	}
+	if !layout {
+		items, page, ok := i.catchUpPage(w, r, v, token, frontend.CatchUpQuery{Parent: frontend.CatchUpLibraryID, Limit: limit})
+		if !ok {
+			return
+		}
+		section["items"], section["total_count"] = items, page.Total
+	}
+
+	if rowID != "" {
+		reply(w, 200, section)
+		return
 	}
 	reply(w, 200, map[string]any{"sections": []any{section}})
 }

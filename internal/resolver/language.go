@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -60,8 +61,9 @@ func profilePreferredLanguage(profile core.QualityProfile) string {
 // required Audio language, or "" when it passes, the profile sets none, or
 // AudioLanguageMode is Preferred (which ranks rather than filters). A release
 // declaring no audio is in the title's original language as far as anyone
-// knows, so it passes when that is the profile's language or unknown; MULTI
-// and DUAL carry more than one track and pass, as in audioAcceptable.
+// knows, so it passes when that is the profile's language or unknown. Bare
+// MULTI and DUAL can pass for probing. When MULTI names audio languages, the
+// required language must match one of them.
 func profileLanguageRejection(info core.ReleaseInfo, profile core.QualityProfile, t *core.Title) string {
 	lang := profileRequiredLanguage(profile)
 	if lang == "" {
@@ -73,13 +75,25 @@ func profileLanguageRejection(info core.ReleaseInfo, profile core.QualityProfile
 		}
 		return fmt.Sprintf("audio is not in the profile's language (%s)", lang)
 	}
+	var multi, dual, named bool
 	for _, l := range info.Languages {
-		if l == releaseparse.LanguageMulti || l == releaseparse.LanguageDual {
-			return ""
+		switch l {
+		case releaseparse.LanguageMulti:
+			multi = true
+			continue
+		case releaseparse.LanguageDual:
+			dual = true
+			continue
+		case "":
+			continue
 		}
+		named = true
 		if releaseparse.LanguageMatch(l, lang) != releaseparse.LanguageNoMatch {
 			return ""
 		}
+	}
+	if dual || (multi && !named) {
+		return ""
 	}
 	return fmt.Sprintf("audio is not in the profile's language (%s)", lang)
 }
@@ -342,25 +356,10 @@ func viewerLanguageActiveFor(wanted []string, profile core.QualityProfile, t *co
 	return viewerLanguageActive(wanted, t)
 }
 
-// matchViewerLanguage matches a release against the viewer's ordered wanted
-// audio languages. With a single wanted language (such as an owner with []
-// falling back to the catalogue language), it grants a rank-0 match only on a
-// foreign-language title whose release explicitly declares that language,
-// bare MULTI, or a DUAL/MULTI from an indexer declaring that language. With
-// multiple ordered languages (e.g. ["de","en"] on an English title), earlier
-// languages earn a better rank than later fallbacks, untagged releases match
-// at the title's original language's rank when present in wanted, and bare
-// DUAL ("original + one unknown") earns no bonus unless the indexer declares
-// a non-original wanted source language.
-func matchViewerLanguage(info core.ReleaseInfo, sourceLang string, wanted []string, t *core.Title) viewerLanguageMatch {
-	return matchAudioPreference(info, sourceLang, wanted, "", t)
-}
-
 // matchViewerLanguageFor matches a release against the profile's Preferred
 // audio language (if set) composed with the viewer's ordered audio languages
-// (#743). When the profile is not in Preferred mode, it delegates directly to
-// matchViewerLanguage so existing single- and multi-language behaviour is
-// preserved verbatim.
+// (#743). When the profile is not in Preferred mode, it evaluates single- and
+// multi-language viewer preferences directly.
 func matchViewerLanguageFor(info core.ReleaseInfo, sourceLang string, wanted []string, profile core.QualityProfile, t *core.Title) viewerLanguageMatch {
 	return matchAudioPreference(info, sourceLang, wanted, profilePreferredLanguage(profile), t)
 }
@@ -581,6 +580,39 @@ func isCanonicalLanguageName(s string) bool {
 		}
 	}
 	return true
+}
+
+const (
+	assumedOriginalPreference   = 2
+	confirmedOriginalPreference = 4
+)
+
+func originalAudioPreference(rel core.Release, t *core.Title, original string) int {
+	if !audioAcceptable(rel.Info, rel.SourceLanguage, []string{original}, t) {
+		return 0
+	}
+	if len(rel.Info.Languages) > 0 && declaresConcreteLanguage(rel.Info, original, t) {
+		return confirmedOriginalPreference
+	}
+	return assumedOriginalPreference
+}
+
+// prefersViewerSubtitles enables source priority only for a positively scored
+// format and an explicit subtitle language list.
+func prefersViewerSubtitles(profile core.QualityProfile, user *core.User) bool {
+	return user != nil && len(user.SubtitleLanguages) > 0 && profile.CustomFormatScores[core.FormatViewerSubtitles] > 0
+}
+
+// releaseHasWantedSubtitles uses container evidence before listing hints.
+func releaseHasWantedSubtitles(rel core.Release, info core.MediaInfo, probed bool, wanted []string) bool {
+	if !probed {
+		return indexerListsSubtitles(rel, wanted)
+	}
+	return slices.ContainsFunc(info.Streams, func(stream core.StreamInfo) bool {
+		return stream.Type == "subtitle" && slices.ContainsFunc(wanted, func(lang string) bool {
+			return langtag.BestStreamMatchRank(lang, stream.Language, stream.Title) > 0
+		})
+	})
 }
 
 // indexerListsSubtitles reports whether the indexer lists a subtitle track in

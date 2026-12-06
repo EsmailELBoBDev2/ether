@@ -28,6 +28,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/resolver"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 // Retrieval pattern constants (spec §4.1, §4.3).
@@ -90,10 +91,12 @@ const DefaultMaxNonVideoReleaseGrabs = 3
 // Deps supplies the runtime dependencies needed by Open and OpenSources
 // (spec §5.1).
 type Deps struct {
-	OpenFile    func(context.Context, core.PlayableSource) (ByteSource, error)
-	HTTP        *http.Client
-	Cache       *blobcache.Namespace
-	OpenRelease func(ctx context.Context, r core.ReleaseHint) (core.MediaSource, error)
+	// LimitRangeTransport applies the plugin manager’s shared per-origin connection limit.
+	LimitRangeTransport func(http.RoundTripper) http.RoundTripper
+	OpenFile            func(context.Context, core.PlayableSource) (ByteSource, error)
+	HTTP                *http.Client
+	Cache               *blobcache.Namespace
+	OpenRelease         func(ctx context.Context, r core.ReleaseHint) (core.MediaSource, error)
 	// OpenReleaseSource, when set, is preferred over OpenRelease so release
 	// opening receives the full PlayableSource (MIME, Container, Release).
 	OpenReleaseSource func(ctx context.Context, src core.PlayableSource) (core.MediaSource, error)
@@ -110,8 +113,10 @@ type Deps struct {
 	Secret               func(ctx context.Context, name string) (string, error)
 	AllowHost            func(host string) bool
 	MaxDownloadBytes     int64
-	ItemIndex            int
-	Backoff              *HostBackoff
+	// CacheWriteLimits obtains plugin download and member grants only when caching bytes.
+	CacheWriteLimits func() (download, member int64)
+	ItemIndex        int
+	Backoff          *HostBackoff
 	// OnSourceFailed, when set, is called each time a candidate fails to open,
 	// regardless of whether a later candidate succeeds.
 	OnSourceFailed func(attempt, total int, src core.PlayableSource, took time.Duration, err error)
@@ -244,13 +249,15 @@ func openSource(ctx context.Context, src core.PlayableSource, deps Deps) (ByteSo
 		if src.Container == nil {
 			return nil, errors.New("kindstream: container pattern requires core.ContainerRef")
 		}
-		bs, err := OpenContainer(ctx, *src.Container, src.MIME, src.MaxBytes, deps)
+		var memberKey string
+		bs, err := openContainer(ctx, *src.Container, src.MIME, src.MaxBytes, deps, &memberKey)
 		if err != nil {
 			return nil, err
 		}
-		keySum := sha256.Sum256([]byte(containerExtractCacheKey(*src.Container, bs.Name(), 0, deps.ItemIndex)))
+		d := digestsOf(src)
+		keySum := sha256.Sum256(fmt.Appendf(nil, "%q|%q|%q|%q|%d|%t", memberKey, d.sha256, d.sha1, d.crc32, d.size, d.sizeApproximate))
 		cacheKey := "container-" + hex.EncodeToString(keySum[:12]) + "-" + bs.Name()
-		return applyDigests(ctx, bs, digestsOf(src), src.MaxBytes, cacheKey, deps)
+		return applyDigests(ctx, bs, d, src.MaxBytes, cacheKey, deps)
 	case PatternRelease:
 		return openReleaseSource(ctx, src, deps)
 	default:
@@ -691,20 +698,25 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 	if allGrabRefused && nextGrab != nil {
 		return nil, core.PlayableSource{}, nextGrab
 	}
-	if allUnstreamable && len(errs) > 0 {
-		return nil, core.PlayableSource{}, errors.Join(errs...)
+	joined := errors.Join(errs...)
+	if errors.Is(joined, core.ErrBudgetExhausted) {
+		// Individual attempts already report diagnostic details. Keep the
+		// typed quota failure when all alternatives have failed.
+		return nil, core.PlayableSource{}, core.ErrBudgetExhausted
 	}
-	if allRejected && len(errs) > 0 {
-		joined := errors.Join(errs...)
+	if allUnstreamable && joined != nil {
+		return nil, core.PlayableSource{}, joined
+	}
+	if allRejected && joined != nil {
 		if errors.Is(joined, core.ErrReleaseRejected) {
 			return nil, core.PlayableSource{}, joined
 		}
 		return nil, core.PlayableSource{}, fmt.Errorf("%w: %w", core.ErrReleaseRejected, joined)
 	}
-	if allWrongContent && len(errs) > 0 {
-		return nil, core.PlayableSource{}, errors.Join(errs...)
+	if allWrongContent && joined != nil {
+		return nil, core.PlayableSource{}, joined
 	}
-	return nil, core.PlayableSource{}, fmt.Errorf("%w: %v", core.ErrSourceUnavailable, errors.Join(errs...))
+	return nil, core.PlayableSource{}, fmt.Errorf("%w: %v", core.ErrSourceUnavailable, joined)
 }
 
 // isConfirmedSourceFailure reports whether a candidate open failure is a
@@ -763,7 +775,24 @@ func openRangeSource(ctx context.Context, src core.PlayableSource, deps Deps) (B
 	if src.SizeApproximate {
 		knownSize = 0
 	}
+	if src.Connections < 0 || src.Connections > 6 {
+		return nil, fmt.Errorf("kindstream: range connections must be 1 to 6")
+	}
+	client := deps.HTTP
+	if client == nil {
+		client = defaultStreamingHTTPClient()
+	}
+	var closeIdleConnections func()
+	if src.Connections > 1 {
+		client, closeIdleConnections = safefetch.CloneRangeHTTPClient(client, src.Connections)
+	}
+	if src.Connections > 1 && deps.LimitRangeTransport != nil {
+		limited := *client
+		limited.Transport = deps.LimitRangeTransport(client.Transport)
+		client = &limited
+	}
 	hr, err := newHTTPReaderAt(ctx, httpReaderConfig{
+		Connections:           src.Connections,
 		Template:              tmpl,
 		Headers:               hdrs,
 		SecretHeaderKeys:      secretHeaderNames(src.Headers),
@@ -771,7 +800,8 @@ func openRangeSource(ctx context.Context, src core.PlayableSource, deps Deps) (B
 		ItemIndex:             deps.ItemIndex,
 		KnownSize:             knownSize,
 		MIME:                  src.MIME,
-		Client:                deps.HTTP,
+		Client:                client,
+		CloseIdleConnections:  closeIdleConnections,
 		AllowHost:             deps.AllowHost,
 		Backoff:               deps.Backoff,
 	})
@@ -818,7 +848,7 @@ func downloadFromNoRangeResponse(
 
 	combined := io.MultiReader(bytes.NewReader(noRange.head), noRange.resp.Body)
 	if limit > 0 {
-		combined = io.LimitReader(combined, limit+1)
+		combined = &limitEnforcingReader{r: combined, max: limit}
 	}
 
 	cacheKey := downloadCacheKey(rawURL, deps.ItemIndex)
@@ -1759,16 +1789,34 @@ func UnwrapMediaSource(bs ByteSource) core.MediaSource {
 // Internal helpers
 
 func effectiveDownloadMaxBytes(srcMax int64, deps Deps) int64 {
-	if srcMax > 0 {
-		return srcMax
+	var grant int64
+	if deps.CacheWriteLimits != nil {
+		grant, _ = deps.CacheWriteLimits()
 	}
-	if deps.MaxDownloadBytes > 0 {
-		return deps.MaxDownloadBytes
+	return effectiveCacheWriteLimit(srcMax, grant, deps)
+}
+
+func effectiveMemberMaxBytes(srcMax int64, deps Deps) int64 {
+	var grant int64
+	if deps.CacheWriteLimits != nil {
+		_, grant = deps.CacheWriteLimits()
 	}
+	return effectiveCacheWriteLimit(srcMax, grant, deps)
+}
+
+func effectiveCacheWriteLimit(srcMax, grant int64, deps Deps) int64 {
+	// Bound the in-memory fallback when no disk namespace is available.
+	const maxInMemoryBytes int64 = 2 << 30
+	limit := maxInMemoryBytes
 	if deps.Cache != nil {
-		return deps.Cache.Quota().EffectiveMaxBytes()
+		limit = deps.Cache.Quota().EffectiveMaxBytes()
 	}
-	return blobcache.DefaultMaxBytes
+	for _, cap := range []int64{grant, deps.MaxDownloadBytes, srcMax} {
+		if cap > 0 {
+			limit = min(limit, cap)
+		}
+	}
+	return limit
 }
 
 func downloadCacheKey(rawURL string, itemIdx int) string {

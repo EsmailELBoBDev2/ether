@@ -3,27 +3,22 @@ package clientnet
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
 	"net/netip"
 	"strings"
 	"testing"
-	"time"
 )
 
 // fakeDockerDNS answers A queries for names in table and nothing else, like
 // Docker's embedded DNS answering a container name.
-func fakeDockerDNS(t *testing.T, table map[string]netip.Addr) {
+func fakeDockerDNS(t *testing.T, table map[string]netip.Addr) *net.Resolver {
 	t.Helper()
 	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	prev := dockerDNS
-	dockerDNS = conn.LocalAddr().String()
-	t.Cleanup(func() {
-		dockerDNS = prev
-		_ = conn.Close()
-	})
+	t.Cleanup(func() { _ = conn.Close() })
 	go func() {
 		buf := make([]byte, 512)
 		for {
@@ -40,11 +35,14 @@ func fakeDockerDNS(t *testing.T, table map[string]netip.Addr) {
 			i := 12
 			for i < len(q) && q[i] != 0 {
 				l := int(q[i])
+				if l > 63 || i+1+l > len(q) {
+					break
+				}
 				labels = append(labels, string(q[i+1:i+1+l]))
 				i += 1 + l
 			}
 			qend := i + 5
-			if qend > len(q) {
+			if qend > len(q) || q[i] != 0 {
 				continue
 			}
 			qtype := binary.BigEndian.Uint16(q[i+1 : i+3])
@@ -67,18 +65,31 @@ func fakeDockerDNS(t *testing.T, table map[string]netip.Addr) {
 			_, _ = conn.WriteTo(resp, from)
 		}
 	}()
+	return embeddedDNSResolver(conn.LocalAddr().String())
 }
 
 func TestLookupProxyHostFallsBackToDockerDNS(t *testing.T) {
-	fakeDockerDNS(t, map[string]netip.Addr{"npm-proxy-test.invalid": netip.MustParseAddr("172.18.0.2")})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	// The system resolver cannot know this name; Docker's server can.
-	addrs, err := LookupProxyHost(ctx, "npm-proxy-test.invalid")
-	if err != nil || len(addrs) != 1 || addrs[0] != netip.MustParseAddr("172.18.0.2") {
-		t.Fatalf("LookupProxyHost = %v, %v; want 172.18.0.2 from Docker DNS", addrs, err)
+	addr := netip.MustParseAddr("172.18.0.2")
+	resolver := fakeDockerDNS(t, map[string]netip.Addr{"npm-proxy-test.invalid": addr})
+	system := func(context.Context) ([]netip.Addr, error) {
+		return nil, context.DeadlineExceeded
 	}
-	if _, err := LookupProxyHost(ctx, "nobody-proxy-test.invalid"); err == nil {
-		t.Fatal("a name neither resolver knows must fail")
+	docker := func(ctx context.Context) ([]netip.Addr, error) {
+		return resolver.LookupNetIP(ctx, "ip", "npm-proxy-test.invalid.")
+	}
+	ctx := context.Background()
+	if _, err := lookupProxyDNS(ctx, false, system, docker); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("lookup outside Docker = %v, want the system error", err)
+	}
+	addrs, err := lookupProxyDNS(ctx, true, system, docker)
+	if err != nil || len(addrs) != 1 || addrs[0] != addr {
+		t.Fatalf("Docker lookup = %v, %v; want %s", addrs, err, addr)
+	}
+	_, err = lookupProxyDNS(ctx, true, system, func(ctx context.Context) ([]netip.Addr, error) {
+		return resolver.LookupNetIP(ctx, "ip", "nobody-proxy-test.invalid.")
+	})
+	var dnsErr *net.DNSError
+	if !errors.As(err, &dnsErr) || !dnsErr.IsNotFound {
+		t.Fatalf("Docker lookup = %v, want NXDOMAIN despite the system timeout", err)
 	}
 }

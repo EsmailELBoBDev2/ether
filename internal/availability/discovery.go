@@ -18,7 +18,7 @@ func EvidenceWindow(t core.Title, now time.Time) bool {
 }
 
 func evidenceWindow(t core.Title, now time.Time, cfg config.Availability) bool {
-	if t.Released.IsZero() || t.Key.Kind() == core.KindLocal {
+	if t.ManualType != "" || t.Released.IsZero() || t.Key.Kind() == core.KindLocal {
 		return false
 	}
 	age := now.Sub(t.Released)
@@ -78,8 +78,7 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 		return s.filterLegacyReleaseEvidence(ctx, items, titles, keys, input)
 	}
 
-	s.ensureGatePolicySeeded(ctx, input)
-
+	seeding := s.requestGateSeed(input)
 	movieMode := input.availability.ModeFor(hiddenMovies)
 	acceptable := map[core.RatingKey]bool{}
 	var digitalMovies []core.RatingKey
@@ -123,7 +122,16 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 			for _, f := range input.feeds {
 				feeds[f.ID] = f
 			}
+			_ = s.reopenRetainedGates(ctx, ungated, feeds, input, acceptable)
+			for k := range ungated {
+				if acceptable[k] {
+					delete(ungated, k)
+				}
+			}
 			s.matchRetainedAndOpenGate(ctx, ungated, feeds, input, acceptable)
+			if seeding {
+				s.provisionalGateKeys(ctx, ungated, input, acceptable)
+			}
 		}
 	}
 

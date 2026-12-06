@@ -90,9 +90,10 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 	// mirroring the ranked window instead of idling until discovery ends.
 	var hedge *candidateCheck
 	hedgeIdx := -1
+	background := core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx)
 	startHedge := func(from int) {
 		hedge, hedgeIdx = nil, -1
-		if !scoped || s.resolverCfg().OptimisticStart || s.usenetBackingOff() {
+		if core.PlaybackAudioSearch(ctx) != nil || !scoped || (background && !core.SpeculativeGrabsAllowed(ctx)) || s.resolverCfg().OptimisticStart || s.usenetBackingOff() {
 			return
 		}
 		// Speculative checks share ranked validation's attempt budget.
@@ -220,6 +221,15 @@ func (s *Service) cachePreparedSources(title *core.Title, byID map[string]core.R
 	if len(byID) == 0 {
 		return
 	}
+	// A prepared .torrent can show that a release is private: it counts
+	// for this process and is kept with the title's cached results.
+	var private []string
+	for _, p := range byID {
+		if p.Private && p.InfoHash != "" {
+			private = append(private, strings.ToLower(p.InfoHash))
+		}
+	}
+	core.NotePrivateHashes(context.Background(), private)
 	if title != nil {
 		key := searchCacheKey(searchRequestFor(title))
 		s.mu.Lock()
@@ -243,6 +253,10 @@ func (s *Service) cachePreparedSources(title *core.Title, byID map[string]core.R
 						cacheChanged = true
 					}
 				}
+			}
+			if len(private) > 0 {
+				e.private = unionHashes(e.private, private)
+				s.searchCache[key] = e
 			}
 			if cacheChanged {
 				e.results = updated

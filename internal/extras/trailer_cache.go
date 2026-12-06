@@ -107,10 +107,13 @@ func (s *Service) trailerGeneration(e Extra) string {
 }
 
 type trailerFill struct {
-	done   chan struct{}
-	cached CachedTrailer
-	err    error
-	retry  time.Time
+	done    chan struct{}
+	cached  CachedTrailer
+	err     error
+	retry   time.Time
+	live    *liveTrailer
+	cancel  context.CancelFunc
+	readers int // guarded by cacheFlightsMu
 }
 
 // CacheTrailer is the polling focus/preview path; playback joins the same fill.
@@ -127,50 +130,126 @@ func (s *Service) CacheExtra(ctx context.Context, e Extra) (CachedTrailer, error
 }
 
 func (s *Service) cachedExtra(ctx context.Context, e Extra, wait bool) (CachedTrailer, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.cfg().ResolverTimeoutOr(20*time.Second))
-	defer cancel()
+	f, release, err := s.joinTrailerFill(ctx, e, wait, false)
+	if err != nil {
+		return CachedTrailer{}, err
+	}
+	defer release()
+	return f.wait(ctx)
+}
+
+func (s *Service) joinTrailerFill(ctx context.Context, e Extra, wait, progressive bool) (*trailerFill, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	if !s.cfg().Enabled || s.cacheDir == "" || s.cfg().TrailerCacheMaxBytes < 0 {
-		return CachedTrailer{}, ErrCacheDisabled
+		return nil, nil, ErrCacheDisabled
 	}
 	generation := s.trailerGeneration(e)
-	s.cacheFlightsMu.Lock()
-	if s.cacheFlights == nil {
-		s.cacheFlights = make(map[string]*trailerFill)
-	}
-	if f := s.cacheFlights[generation]; f != nil {
-		select {
-		case <-f.done:
-			if s.now().Before(f.retry) {
-				s.cacheFlightsMu.Unlock()
-				return f.cached, f.err
-			}
-		default:
+	for {
+		s.cacheFlightsMu.Lock()
+		if err := s.themeCtx.Err(); err != nil {
 			s.cacheFlightsMu.Unlock()
-			if !wait {
-				return CachedTrailer{}, ErrCachePreparing
-			}
+			return nil, nil, err
+		}
+		if f := s.cacheFlights[generation]; f != nil {
 			select {
-			case <-ctx.Done():
-				return CachedTrailer{}, ctx.Err()
 			case <-f.done:
-				return f.cached, f.err
+				if s.now().Before(f.retry) {
+					s.cacheFlightsMu.Unlock()
+					return f, func() {}, nil
+				}
+			default:
+				if !wait {
+					s.cacheFlightsMu.Unlock()
+					return nil, nil, ErrCachePreparing
+				}
+				if f.live != nil && f.readers == 0 {
+					// The final reader canceled this producer. Wait for
+					// its staging cleanup before opening a replacement.
+					s.cacheFlightsMu.Unlock()
+					select {
+					case <-ctx.Done():
+						return nil, nil, ctx.Err()
+					case <-f.done:
+						continue
+					}
+				}
+				release := s.retainTrailerFill(f)
+				s.cacheFlightsMu.Unlock()
+				return f, release, nil
 			}
 		}
+		if s.cacheFlights == nil {
+			s.cacheFlights = make(map[string]*trailerFill)
+		}
+		// Bound cooldown metadata, without discarding running fills.
+		if len(s.cacheFlights) >= maxResolvedEntries {
+			for key, f := range s.cacheFlights {
+				select {
+				case <-f.done:
+					delete(s.cacheFlights, key)
+				default:
+				}
+			}
+		}
+		f := &trailerFill{done: make(chan struct{})}
+		fillCtx := s.themeCtx
+		if progressive {
+			f.live = &liveTrailer{changed: make(chan struct{}), first: make(chan struct{})}
+			fillCtx, f.cancel = context.WithCancel(fillCtx)
+		}
+		release := s.retainTrailerFill(f)
+		s.cacheFlights[generation] = f
+		s.cacheFlightsWG.Add(1)
+		s.cacheFlightsMu.Unlock()
+		go s.fillTrailer(fillCtx, e, generation, f)
+		return f, release, nil
 	}
-	// Bound cooldown metadata, without discarding running fills.
-	if len(s.cacheFlights) >= maxResolvedEntries {
-		for key, f := range s.cacheFlights {
+}
+
+// retainTrailerFill is called with cacheFlightsMu held. A cache waiter also
+// retains the producer because it is waiting for the completed file.
+func (s *Service) retainTrailerFill(f *trailerFill) func() {
+	if f.live == nil {
+		return func() {}
+	}
+	f.readers++
+	return func() {
+		s.cacheFlightsMu.Lock()
+		defer s.cacheFlightsMu.Unlock()
+		f.readers--
+		if f.readers == 0 {
+			f.cancel()
 			select {
 			case <-f.done:
-				delete(s.cacheFlights, key)
+				f.live.close()
 			default:
 			}
 		}
 	}
-	f := &trailerFill{done: make(chan struct{})}
-	s.cacheFlights[generation] = f
-	s.cacheFlightsMu.Unlock()
-	f.cached, f.err = s.cacheExtra(ctx, e)
+}
+
+func (f *trailerFill) wait(ctx context.Context) (CachedTrailer, error) {
+	select {
+	case <-ctx.Done():
+		return CachedTrailer{}, ctx.Err()
+	case <-f.done:
+		return f.cached, f.err
+	}
+}
+
+const trailerTransferTimeout = 90 * time.Second
+
+func (s *Service) fillTrailer(parent context.Context, e Extra, generation string, f *trailerFill) {
+	defer s.cacheFlightsWG.Done()
+	resolverTimeout := s.cfg().ResolverTimeoutOr(20 * time.Second)
+	ctx, cancel := context.WithTimeout(parent, resolverTimeout+trailerTransferTimeout)
+	defer cancel()
+	f.cached, f.err = s.cacheExtra(ctx, e, resolverTimeout, f.live)
+	if f.err != nil && parent.Err() != nil {
+		f.err = parent.Err()
+	}
 	s.cacheFlightsMu.Lock()
 	if f.err != nil && !errors.Is(f.err, ErrCachePreparing) && !errors.Is(f.err, ErrCacheUnsupported) && !errors.Is(f.err, context.Canceled) {
 		f.retry = s.now().Add(time.Minute)
@@ -178,12 +257,17 @@ func (s *Service) cachedExtra(ctx context.Context, e Extra, wait bool) (CachedTr
 	} else {
 		delete(s.cacheFlights, generation)
 	}
+	if f.live != nil {
+		f.cancel()
+		if f.readers == 0 {
+			f.live.close()
+		}
+	}
 	close(f.done)
 	s.cacheFlightsMu.Unlock()
-	return f.cached, f.err
 }
 
-func (s *Service) cacheExtra(ctx context.Context, e Extra) (CachedTrailer, error) {
+func (s *Service) cacheExtra(ctx context.Context, e Extra, resolverTimeout time.Duration, live *liveTrailer) (CachedTrailer, error) {
 	if !s.cacheDownloadMu.TryLock() {
 		return CachedTrailer{}, ErrCachePreparing
 	}
@@ -241,9 +325,7 @@ func (s *Service) cacheExtra(ctx context.Context, e Extra) (CachedTrailer, error
 		for len(files) > 0 && (used > cap || len(files) > 512) {
 			oldest := files[0]
 			files = files[1:]
-			s.cacheMu.Lock()
-			err := os.Remove(filepath.Join(s.cacheDir, oldest.Name()))
-			s.cacheMu.Unlock()
+			err := s.evictTrailer(filepath.Join(s.cacheDir, oldest.Name()))
 			if err != nil {
 				return CachedTrailer{}, err
 			}
@@ -268,13 +350,11 @@ func (s *Service) cacheExtra(ctx context.Context, e Extra) (CachedTrailer, error
 		return cached, nil
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
 	stage := filepath.Join(s.cacheDir, "download.part")
 	defer os.Remove(stage)
 
-	direct := e.Source == SourceCommand && s.downloadTrailers && len(s.cfg().ResolverArgs) == 0
-	if direct {
+	canDownload := e.Source == SourceCommand && s.downloadTrailers && len(s.cfg().ResolverArgs) == 0
+	download := func(ctx context.Context) (CachedTrailer, error) {
 		// yt-dlp stages raw inputs alongside the merged MP4 in source.part.
 		reserve := min(cap, entryLimit*2)
 		downloadLimit := max(int64(1), reserve/2)
@@ -292,9 +372,16 @@ func (s *Service) cacheExtra(ctx context.Context, e Extra) (CachedTrailer, error
 		}
 		return cached, nil
 	}
+	if live == nil && canDownload {
+		ctx, cancel := context.WithTimeout(ctx, trailerTransferTimeout)
+		defer cancel()
+		return download(ctx)
+	}
 
 	if e.Source == SourcePlexDiscover {
-		variants, err := s.resolveDiscoverVariants(ctx, e)
+		resolveCtx, cancelResolve := context.WithTimeout(ctx, resolverTimeout)
+		variants, err := s.resolveDiscoverVariants(resolveCtx, e)
+		cancelResolve()
 		if err != nil {
 			return CachedTrailer{}, err
 		}
@@ -314,7 +401,9 @@ func (s *Service) cacheExtra(ctx context.Context, e Extra) (CachedTrailer, error
 			if v.container != "mp4" {
 				continue
 			}
-			resolved, err := v.resolve(ctx)
+			resolveCtx, cancelResolve := context.WithTimeout(ctx, resolverTimeout)
+			resolved, err := v.resolve(resolveCtx)
+			cancelResolve()
 			if err != nil {
 				lastErr = err
 				if ctx.Err() != nil {
@@ -326,7 +415,10 @@ func (s *Service) cacheExtra(ctx context.Context, e Extra) (CachedTrailer, error
 				continue
 			}
 			seenURL[resolved.URL] = true
-			if err := s.downloadHTTPMP4(ctx, resolved, stage, entryLimit, cap, &files, &used); err != nil {
+			transferCtx, cancelTransfer := context.WithTimeout(ctx, trailerTransferTimeout)
+			err = s.downloadHTTPMP4(transferCtx, resolved, stage, entryLimit, cap, &files, &used)
+			cancelTransfer()
+			if err != nil {
 				if errors.Is(err, egress.ErrNotConfigured) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 					return CachedTrailer{}, err
 				}
@@ -344,7 +436,14 @@ func (s *Service) cacheExtra(ctx context.Context, e Extra) (CachedTrailer, error
 		return CachedTrailer{}, errors.New("trailer unavailable")
 	}
 
-	resolved, err := s.Resolve(ctx, e)
+	resolveCtx, cancelResolve := context.WithTimeout(ctx, resolverTimeout)
+	resolved, err := s.Resolve(resolveCtx, e)
+	cancelResolve()
+	ctx, cancelTransfer := context.WithTimeout(ctx, trailerTransferTimeout)
+	defer cancelTransfer()
+	if canDownload && (err != nil || resolved.AudioURL == "") && ctx.Err() == nil {
+		return download(ctx)
+	}
 	if err != nil {
 		return CachedTrailer{}, err
 	}
@@ -353,6 +452,22 @@ func (s *Service) cacheExtra(ctx context.Context, e Extra) (CachedTrailer, error
 	}
 	if resolved.AudioURL != "" {
 		if err := s.evictForReserve(&files, &used, cap, entryLimit); err != nil {
+			return CachedTrailer{}, err
+		}
+		if live != nil {
+			err := s.muxLiveExtra(ctx, resolved, live, stage, cached.Path, entryLimit)
+			if err == nil {
+				return cached, nil
+			}
+			if canDownload && ctx.Err() == nil {
+				select {
+				case <-live.first:
+				default:
+					// Retain yt-dlp's format and transport fallbacks if
+					// the live input failed before sending bytes.
+					return download(ctx)
+				}
+			}
 			return CachedTrailer{}, err
 		}
 		f, err := os.OpenFile(stage, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0600)
@@ -386,9 +501,7 @@ func (s *Service) evictForReserve(files *[]os.FileInfo, used *int64, cap, reserv
 	for len(*files) > 0 && (*used > cap-reserve || len(*files) >= 512 && reserve > 0) {
 		oldest := (*files)[0]
 		*files = (*files)[1:]
-		s.cacheMu.Lock()
-		err := os.Remove(filepath.Join(s.cacheDir, oldest.Name()))
-		s.cacheMu.Unlock()
+		err := s.evictTrailer(filepath.Join(s.cacheDir, oldest.Name()))
 		if err != nil {
 			return err
 		}
@@ -536,7 +649,7 @@ func (s *Service) muxExtra(ctx context.Context, r Resolved, output *os.File, lim
 	if err != nil {
 		return err
 	}
-	pAudio, _, _, err := extrasProxyFor(r.AudioURL)
+	pAudio, audioPolicyEnabled, _, err := extrasProxyFor(r.AudioURL)
 	if err != nil {
 		return err
 	}
@@ -546,7 +659,7 @@ func (s *Service) muxExtra(ctx context.Context, r Resolved, output *os.File, lim
 	if (pVideo != nil && pVideo.Scheme != "http") || (pAudio != nil && pAudio.Scheme != "http") {
 		return s.muxExtraViaHTTP(ctx, ff, r, output, limit, pVideo, pAudio)
 	}
-	inputArgs, err := muxInputArgs([]string{r.URL, r.AudioURL}, r.Headers, []*url.URL{pVideo, pAudio})
+	inputArgs, err := muxInputArgs([]string{r.URL, r.AudioURL}, r.Headers, []*url.URL{pVideo, pAudio}, "")
 	if err != nil {
 		return err
 	}
@@ -555,7 +668,7 @@ func (s *Service) muxExtra(ctx context.Context, r Resolved, output *os.File, lim
 	args = append(args, inputArgs...)
 	args = append(args, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart", "-fs", fmt.Sprint(softLimit), "-f", "mp4", output.Name())
 	proc := mediaproc.CommandContext(ctx, 90*time.Second, ff, args...)
-	if env := subprocessEnv(nil, nil, policyEnabled, nil, false); env != nil {
+	if env := subprocessEnv(nil, nil, policyEnabled || audioPolicyEnabled, nil, false); env != nil {
 		proc.Env = env
 	}
 	serr := &cappedBuffer{max: maxResolverStderr}

@@ -18,6 +18,33 @@ import (
 // alternate.
 const failoverRaceWidth = 3
 
+// orderFallbackQuality preserves the resolver's tie-breaks within each quality.
+func (s *session) orderFallbackQuality(alts []core.Release) []core.Release {
+	if len(alts) < 2 || !isAutoVersionSelector(s.prefer) || core.SingleOnDemandAddon(alts) != "" ||
+		slices.IsSortedFunc(alts, s.compareFallbackQuality) {
+		return alts
+	}
+	alts = slices.Clone(alts)
+	slices.SortStableFunc(alts, s.compareFallbackQuality)
+	return alts
+}
+
+func (s *session) compareFallbackQuality(a, b core.Release) int {
+	// Explicit picks keep the resolver's cut and slot order during recovery.
+	if !isAutoVersionSelector(s.prefer) {
+		return 0
+	}
+	return core.CompareFallbackQuality(a.Info, b.Info, s.qualityOrder)
+}
+
+// canRaceFallback keeps concurrent Auto checks within a quality group.
+// A lower group starts after the current group finishes.
+func (s *session) canRaceFallback(cands []core.Release, next, running int) bool {
+	return next < len(cands) && (running == 0 || s.compareFallbackQuality(cands[next-1], cands[next]) == 0)
+}
+
+type tentativeStartupProbeKey struct{}
+
 type raceResult struct {
 	alt   core.Release
 	g     *generation
@@ -31,10 +58,21 @@ type raceResult struct {
 // dropped in the background. Add-on stream links that open on demand
 // (core.Release.OpensOnDemand) never race: each open makes the add-on fetch
 // a release, so the sequential failover tries them one after another.
-func (m *Manager) raceAlternates(ctx context.Context, s *session, tried []string, alternates []core.Release, fallback func(int64) core.MediaInfo, width int, accept func(*generation) error, prefer func(*generation) bool) (*generation, []string, error) {
+func (m *Manager) raceAlternates(ctx context.Context, s *session, tried []string, alternates []core.Release, fallback func(int64) core.MediaInfo, width int, accept func(context.Context, *generation) error, prefer func(*generation) bool) (*generation, []string, error) {
+	return m.raceGenerations(ctx, s, tried, alternates, fallback, width, accept, prefer, true)
+}
+
+func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []string, alternates []core.Release, fallback func(int64) core.MediaInfo, width int, accept func(context.Context, *generation) error, prefer func(*generation) bool, swap bool) (*generation, []string, error) {
 	var cands []core.Release
+	gate := m.preferenceGate(s, tried)
+	if !swap {
+		// Copy substitution runs after startup has selected a playable
+		// primary. The gate's untried preference only orders source
+		// admission and failover, not this optional delivery improvement.
+		gate.untried = ""
+	}
 	for _, alt := range alternates {
-		if alt.ID != "" && m.ownerPinAllows(s, alt.ID) && !alt.OpensOnDemand() && !slices.Contains(tried, alt.ID) && !m.titleReleaseRejected(ctx, s.ident.key, alt) && releaseMatchesTitle(alt, s.title) {
+		if alt.ID != "" && m.ownerPinAllows(s, alt.ID) && !gate.blocks(alt.ID) && !alt.OpensOnDemand() && !slices.Contains(tried, alt.ID) && !m.titleReleaseRejected(ctx, s.ident.key, alt) && releaseMatchesTitle(alt, s.title) {
 			cands = append(cands, alt)
 		}
 	}
@@ -42,6 +80,9 @@ func (m *Manager) raceAlternates(ctx context.Context, s *session, tried []string
 		return nil, nil, nil
 	}
 	rctx, cancel := context.WithCancel(ctx)
+	if !swap {
+		rctx = context.WithValue(rctx, tentativeStartupProbeKey{}, true)
+	}
 	results := make(chan raceResult, len(cands))
 	altSel, altFallback := s.alternateMeta()
 	next, running := 0, 0
@@ -56,15 +97,19 @@ func (m *Manager) raceAlternates(ctx context.Context, s *session, tried []string
 				return
 			}
 			res := &core.Resolution{VersionSelector: altSel, QualityFallback: altFallback, Title: s.ident.key, Release: alt, NZB: nzb, ResolvedAt: m.now()}
-			g, err := m.openGeneration(rctx, s, res, fallback)
-			if err == nil {
+			var persisted *probeCache
+			if !swap {
+				persisted = m.persistedProbe(rctx, s.ident.userID, s.ident.key, alt.ID, nzb)
+			}
+			g, err := m.openGeneration(rctx, s, res, fallback, persisted)
+			if err == nil && swap {
 				if perr := m.preflightSwap(rctx, s, g); perr != nil {
 					m.dropGeneration(g)
 					g, err = nil, perr
 				}
 			}
 			if err == nil && accept != nil {
-				if e := accept(g); e != nil {
+				if e := accept(rctx, g); e != nil {
 					m.dropGeneration(g)
 					g = nil
 					err = e
@@ -74,7 +119,7 @@ func (m *Manager) raceAlternates(ctx context.Context, s *session, tried []string
 		}()
 	}
 	// A cancelled caller (a stopped session) starts no provider requests.
-	for running < width && next < len(cands) && ctx.Err() == nil {
+	for running < width && s.canRaceFallback(cands, next, running) && ctx.Err() == nil {
 		launch()
 	}
 	var failed []string
@@ -113,7 +158,7 @@ func (m *Manager) raceAlternates(ctx context.Context, s *session, tried []string
 				} else {
 					m.dropGeneration(r.g)
 				}
-				if next < len(cands) && m.attemptAllowed(next) && ctx.Err() == nil {
+				for running < width && s.canRaceFallback(cands, next, running) && s.compareFallbackQuality(held.res.Release, cands[next]) == 0 && m.attemptAllowed(next) && ctx.Err() == nil {
 					launch()
 				}
 				continue
@@ -146,8 +191,12 @@ func (m *Manager) raceAlternates(ctx context.Context, s *session, tried []string
 				Detail:  OwnerError(r.err),
 			})
 		}
-		m.log.Warn("failover candidate failed", "session", s.id, "release", r.alt.Name, "err", r.err)
-		if next < len(cands) && (held == nil || m.attemptAllowed(next)) {
+		stage := "startup"
+		if swap {
+			stage = "failover"
+		}
+		m.log.Warn("alternate candidate failed", "stage", stage, "session", s.id, "release", r.alt.Name, "err", r.err)
+		for running < width && s.canRaceFallback(cands, next, running) && (held == nil || (s.compareFallbackQuality(held.res.Release, cands[next]) == 0 && m.attemptAllowed(next))) {
 			launch()
 		}
 	}
@@ -177,7 +226,7 @@ func (m *Manager) drainRace(s *session, results chan raceResult, n int) {
 			switch {
 			case r.err == nil && r.g != nil:
 				m.dropGeneration(r.g)
-			case r.err != nil && !errors.Is(r.err, context.Canceled):
+			case r.err != nil && !errors.Is(r.err, context.Canceled) && !errors.Is(r.err, errStandbyNeedsEncoding):
 				s.mu.Lock()
 				if !slices.Contains(s.tried, r.alt.ID) {
 					s.tried = append(s.tried, r.alt.ID)
@@ -202,6 +251,7 @@ type initialRaceOutcome struct {
 	g              *generation
 	fallbackGen    *generation
 	fallbackBurned bool
+	audioFallback  bool
 	failed         []string
 	audioRejected  []core.Release
 	attempted      int
@@ -233,10 +283,12 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 	}
 	m.mu.Unlock()
 
+	audioSearch := core.PlaybackAudioSearch(openCtx)
 	var cands, remaining []core.Release
 	var skipped []string
+	gate := m.preferenceGate(s, tried)
 	for _, alt := range alternates {
-		if alt.ID == "" || !m.ownerPinAllows(s, alt.ID) || !m.channelSourceAllowed(s, alt) ||
+		if alt.ID == "" || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) ||
 			slices.Contains(tried, alt.ID) || slices.Contains(s.caps.BroadcastExclude, alt.ID) ||
 			openFailed[alt.ID] || m.titleReleaseRejected(openCtx, s.ident.key, alt) || audioExcluded(audioRejected, alt) || !releaseMatchesTitle(alt, s.title) {
 			continue
@@ -246,17 +298,18 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 			skipped = append(skipped, alt.ID)
 			continue
 		}
-		if alt.OpensOnDemand() {
+		if alt.OpensOnDemand() || (audioSearch != nil && alt.Protocol == core.ProtocolTorrent) {
 			remaining = append(remaining, alt)
 			continue
 		}
-		if m.ownerPinAllows(s, "") {
+		if !m.ownerChoiceCovers(s, alt.ID) {
 			if _, unverified := candidateNeedsAudioVerification(profile, s.title, alt); unverified {
 				remaining = append(remaining, alt)
 				continue
 			}
 		}
-		if maxBudget > 0 && len(cands) >= maxBudget {
+		if len(remaining) > 0 && s.compareFallbackQuality(remaining[0], alt) < 0 ||
+			maxBudget > 0 && len(cands) >= maxBudget {
 			remaining = append(remaining, alt)
 			continue
 		}
@@ -319,21 +372,21 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 			}
 			info := g.infoSnapshot()
 			if reqReason := probedRequiredAudioRejection(profile, s.title, res.Release, info, false); reqReason != "" {
-				m.noteReleaseProbeMemory(res.Release, res.NZB, info)
+				m.noteSelectionProbe(s.ident.key, res, info)
 				m.log.Info("trying next candidate", "release", res.Release.Name, "reason", reqReason)
 				m.dropGeneration(g)
 				results <- initialRaceResult{alt: res.Release, audioReject: true, err: errors.New(reqReason)}
 				return
 			}
-			audioOK := m.probedAudioAcceptable(s, profile, info)
+			audioOK := s.offer.Release.ID != "" || m.probedAudioAcceptable(s, profile, info)
 			if !audioOK {
-				m.noteReleaseProbeMemory(res.Release, res.NZB, info)
+				m.noteSelectionProbe(s.ident.key, res, info)
 			}
 			preferOK := !burned && audioOK
 			results <- initialRaceResult{alt: res.Release, g: g, burned: burned, preferOK: preferOK, audioReject: !audioOK}
 		}()
 	}
-	for running < width && next < len(cands) && openCtx.Err() == nil {
+	for running < width && s.canRaceFallback(cands, next, running) && openCtx.Err() == nil {
 		launch()
 	}
 	out := initialRaceOutcome{
@@ -393,6 +446,18 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 					out.audioRejected = append(out.audioRejected, r.alt)
 				}
 				out.attempted++
+				if r.audioReject && audioSearch != nil {
+					cancel()
+					m.drainInitialRace(s, results, running)
+					if held != nil {
+						m.dropGeneration(held)
+					}
+					out.fallbackGen, out.fallbackBurned, out.audioFallback = r.g, r.burned, true
+					// The untried and cancelled candidates are eligible
+					// for the bounded, sequential language search.
+					out.remaining = append(slices.Clone(cands), out.remaining...)
+					return out
+				}
 				if held == nil || (heldBurned && !r.burned) {
 					if held != nil {
 						m.dropGeneration(held)
@@ -406,7 +471,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				} else {
 					m.dropGeneration(r.g)
 				}
-				if next < len(cands) && openCtx.Err() == nil {
+				for running < width && s.canRaceFallback(cands, next, running) && openCtx.Err() == nil {
 					launch()
 				}
 				continue
@@ -450,7 +515,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 		} else {
 			m.log.Warn("release failed to open", "session", s.id, "release", r.alt.Name, "err", r.err)
 		}
-		if next < len(cands) && openCtx.Err() == nil {
+		for running < width && s.canRaceFallback(cands, next, running) && openCtx.Err() == nil {
 			launch()
 		}
 	}

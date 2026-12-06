@@ -2,6 +2,7 @@ package personalize
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -376,5 +377,94 @@ func TestAvailabilityFiltersBeforeRowSizing(t *testing.T) {
 		if hidden[it.Key] {
 			t.Fatal("ineligible title", it.Key)
 		}
+	}
+}
+
+func TestLibraryPageFillsWhenPreferredShelfLosesItsTitles(t *testing.T) {
+	const pageLength = 16
+	kinds := []string{
+		KindTrending, KindTop10, KindTop10Today, KindNewReleases, KindCrowd,
+		KindCrowdTrending, KindHiddenGems, KindDifferent, KindPopularServer,
+		KindTopRated, KindAcclaimed, KindTopGenre, KindStudio, KindEra, KindOccasion,
+	}
+	cards := func(group int) []candItem {
+		var out []candItem
+		for i := 1; i <= 12; i++ {
+			out = append(out, candItem{t: core.Title{Key: core.MovieKey(int64(group*100 + i)), Type: core.TypeMovie}, base: 1, fit: 0.5})
+		}
+		return out
+	}
+	var candidates []*candRow
+	for i, kind := range kinds {
+		candidates = append(candidates, testRow(kind, kind, cards(i)))
+	}
+	// The better-ranked showcase competes with a headline that drafts
+	// first. A second showcase in the same genre family has its own titles.
+	preferred := testRow(KindShowcase, "showcase.drama", candidates[1].items)
+	preferred.group, preferred.scale = "2", 10
+	alternate := testRow(KindShowcase, "showcase.horror", cards(len(kinds)))
+	alternate.group = preferred.group
+	candidates = append(candidates, preferred, alternate)
+
+	page := rpage(libPage(1))
+	for _, kind := range append(kinds, KindShowcase) {
+		page.Rows = append(page.Rows, prow(kind, core.PlacementAuto, 0))
+	}
+	plan := compilePage(page, true, 1, nil)
+	hc := hubContext(testNow, core.DeviceWeb)
+	hc.SectionID = 1
+	rows := run(emptyModel(candidates...), func(a *assembly) {
+		a.hc, a.section, a.plan = hc, core.TypeMovie, plan
+		a.pageLen, a.maxRows, a.limit, a.minRow = pageLength, 100, 12, 12
+	})
+	got := order(arrangePage(rows, plan, 1, hc, pageLength))
+	if len(got) != pageLength || !slices.Contains(got, "movie.showcase.horror") {
+		t.Fatalf("want %d shelves including the alternate showcase, got %v", pageLength, got)
+	}
+}
+
+func TestKeepWholeStillClaimsTitlesForLaterRows(t *testing.T) {
+	cat := newFakeCatalog(testNow)
+	shared, extra := movieKey(0, 1), movieKey(0, 2)
+	first := testRow(KindTopRated, "toprated", items(cat, shared))
+	later := testRow(KindTrending, "trending", items(cat, shared, extra))
+	later.minItems = 1
+	fixed := prow(KindTopRated, core.PlacementPinned, 1)
+	fixed.Look.KeepWhole = true
+	page := rpage(core.PageHome, fixed, prow(KindTrending, core.PlacementAuto, 0))
+	rows := run(emptyModel(first, later), func(a *assembly) {
+		a.plan = compilePage(page, true, 1, nil)
+	})
+	row := rowByKind(rows, KindTrending)
+	if row == nil || len(row.Items) != 1 || row.Items[0].Key != extra {
+		t.Fatalf("trending row after keep-whole row: %+v", row)
+	}
+	page.Rows[1].Placement.Mode, page.Rows[1].Placement.Position = core.PlacementPinned, 2
+	later.items = items(cat, shared)
+	rows = run(emptyModel(first, later), func(a *assembly) {
+		a.plan = compilePage(page, true, 1, nil)
+	})
+	if row := rowByKind(rows, KindTrending); row != nil && !row.Hidden {
+		t.Fatalf("pinned generic row repeated a title from the keep-whole row: %+v", row)
+	}
+}
+
+func TestPinnedCollectionsKeepTheirMinimumAfterDeduplication(t *testing.T) {
+	cat := newFakeCatalog(testNow)
+	firstKind, secondKind := KindCollectionPrefix+"first", KindCollectionPrefix+"second"
+	keys := []core.RatingKey{movieKey(0, 1), movieKey(0, 2), movieKey(0, 3)}
+	makeCollection := func(kind string, keys []core.RatingKey) *candRow {
+		row := testRow(kind, kind, items(cat, keys...))
+		row.source, row.keepOrder, row.minItems = core.RowSourceOwner, true, collectionMinItems
+		return row
+	}
+	first, second := makeCollection(firstKind, keys), makeCollection(secondKind, append(slices.Clone(keys), movieKey(0, 4)))
+	page := rpage(core.PageHome, prow(firstKind, core.PlacementPinned, 1), prow(secondKind, core.PlacementPinned, 2))
+	rows := run(emptyModel(first, second), func(a *assembly) {
+		a.plan = compilePage(page, true, 1, nil)
+	})
+	row := rowByKind(rows, secondKind)
+	if row == nil || row.Hidden || len(row.Items) != collectionMinItems || row.KeptRepeats != 2 {
+		t.Fatalf("second collection: %+v", row)
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/httpjson"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,27 +15,37 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/httpjson"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/safefetch"
+	"golang.org/x/sync/singleflight"
 )
 
 // DefaultRefreshInterval is how often the background loop refreshes the signed index.
-const DefaultRefreshInterval = 24 * time.Hour
+const DefaultRefreshInterval = 6 * time.Hour
+
+const (
+	updateCheckMaxAge  = 5 * time.Minute
+	updateCheckTimeout = 5 * time.Second
+)
 
 // Options configures the signed plugin catalogue service.
 type Options struct {
-	DB        *sql.DB
-	Manager   *plugins.Manager
-	IndexURL  string
-	PublicKey string
-	Client    *http.Client
-	Log       *slog.Logger
-	Now       func() time.Time
+	OperatorPolicy operatorpolicy.Policy
+	DB             *sql.DB
+	Manager        *plugins.Manager
+	IndexURL       string
+	PublicKey      string
+	Client         *http.Client
+	Log            *slog.Logger
+	Now            func() time.Time
 }
 
 // Service fetches, verifies, caches, and serves the signed plugin catalogue,
 // and reconciles installed plugins for revocations and auto-updates.
 type Service struct {
+	policy   operatorpolicy.Policy
 	cache    cacheStore
 	mgr      *plugins.Manager
 	indexURL string
@@ -45,11 +54,12 @@ type Service struct {
 	log      *slog.Logger
 	now      func() time.Time
 
-	ingestMu  sync.Mutex
-	mu        sync.RWMutex
-	idx       Index
-	fetchedAt time.Time
-	lastErr   string
+	updateRefresh singleflight.Group
+	ingestMu      sync.Mutex
+	mu            sync.RWMutex
+	idx           Index
+	fetchedAt     time.Time
+	lastErr       string
 }
 
 // New constructs a catalogue service and loads any previously cached index
@@ -73,6 +83,7 @@ func New(opts Options) (*Service, error) {
 		pub = k
 	}
 	s := &Service{
+		policy:   opts.OperatorPolicy,
 		cache:    cacheStore{db: opts.DB},
 		mgr:      opts.Manager,
 		indexURL: strings.TrimSpace(opts.IndexURL),
@@ -114,13 +125,23 @@ func (s *Service) EnforceCachedRevocations(ctx context.Context) error {
 }
 
 // Run refreshes the catalogue immediately and then on every tick of interval
-// (default 24h) until ctx is cancelled.
+// (default 6h) until ctx is cancelled.
 func (s *Service) Run(ctx context.Context, interval time.Duration) {
+	s.run(ctx, interval, true)
+}
+
+// RunRevocations keeps the signed index current and applies security
+// revocations. The host schedules routine plugin updates separately.
+func (s *Service) RunRevocations(ctx context.Context, interval time.Duration) {
+	s.run(ctx, interval, false)
+}
+
+func (s *Service) run(ctx context.Context, interval time.Duration, checkUpdates bool) {
 	if interval <= 0 {
 		interval = DefaultRefreshInterval
 	}
 	if s.Configured() {
-		if _, err := s.Refresh(ctx); err != nil {
+		if _, err := s.refresh(ctx, checkUpdates); err != nil {
 			s.log.Warn("catalogue initial refresh", "err", err)
 		}
 	}
@@ -134,8 +155,8 @@ func (s *Service) Run(ctx context.Context, interval time.Duration) {
 			if !s.Configured() {
 				continue
 			}
-			if _, err := s.Refresh(ctx); err != nil {
-				s.log.Warn("catalogue daily refresh", "err", err)
+			if _, err := s.refresh(ctx, checkUpdates); err != nil {
+				s.log.Warn("catalogue periodic refresh", "err", err)
 			}
 		}
 	}
@@ -145,6 +166,53 @@ func (s *Service) Run(ctx context.Context, interval time.Duration) {
 // ed25519 signature, caches the index in the database, and reconciles
 // installed plugins (revocations and auto-updates).
 func (s *Service) Refresh(ctx context.Context) (Index, error) {
+	return s.refresh(ctx, true)
+}
+
+// RefreshForUpdateCheck refreshes a stale signed index for an owner update
+// check. On failure it returns the fetch time of any verified cached index.
+func (s *Service) RefreshForUpdateCheck(ctx context.Context) (*time.Time, error) {
+	if !s.Configured() {
+		return nil, nil
+	}
+	result := s.updateRefresh.DoChan("index", func() (any, error) {
+		s.mu.RLock()
+		fetchedAt := s.fetchedAt
+		s.mu.RUnlock()
+		if !fetchedAt.IsZero() && s.now().Sub(fetchedAt) < updateCheckMaxAge {
+			return nil, nil
+		}
+		// A disconnected caller must not cancel the shared refresh.
+		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), updateCheckTimeout)
+		defer cancel()
+		_, err := s.refresh(refreshCtx, false)
+		return nil, err
+	})
+	waitCtx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
+	defer cancel()
+	var err error
+	select {
+	case <-waitCtx.Done():
+		err = waitCtx.Err()
+	case res := <-result:
+		err = res.Err
+	}
+	if err == nil {
+		return nil, nil
+	}
+	s.mu.RLock()
+	fetchedAt := s.fetchedAt
+	s.mu.RUnlock()
+	if fetchedAt.IsZero() {
+		return nil, err
+	}
+	return &fetchedAt, err
+}
+
+func (s *Service) refresh(ctx context.Context, checkUpdates bool) (Index, error) {
+	if err := s.policy.Require(operatorpolicy.Marketplace); err != nil {
+		return Index{}, err
+	}
 	if !s.Configured() {
 		return Index{}, fmt.Errorf("catalogue: index URL or public key is not configured")
 	}
@@ -158,14 +226,21 @@ func (s *Service) Refresh(ctx context.Context) (Index, error) {
 		s.setErr(err)
 		return Index{}, err
 	}
-	return s.Ingest(ctx, indexBytes, sigBytes)
+	return s.ingest(ctx, indexBytes, sigBytes, checkUpdates)
 }
 
 // Ingest verifies and stores an index and signature directly, then reconciles
 // installed plugins.
 func (s *Service) Ingest(ctx context.Context, indexBytes, sigBytes []byte) (Index, error) {
+	return s.ingest(ctx, indexBytes, sigBytes, true)
+}
+
+func (s *Service) ingest(ctx context.Context, indexBytes, sigBytes []byte, checkUpdates bool) (Index, error) {
 	s.ingestMu.Lock()
 	defer s.ingestMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Index{}, err
+	}
 	if len(s.pubKey) != ed25519.PublicKeySize {
 		err := fmt.Errorf("catalogue: public key is not configured")
 		s.setErr(err)
@@ -199,7 +274,7 @@ func (s *Service) Ingest(ctx context.Context, indexBytes, sigBytes []byte) (Inde
 	s.lastErr = ""
 	s.mu.Unlock()
 
-	s.reconcile(ctx, idx)
+	s.reconcile(ctx, idx, checkUpdates)
 	return idx, nil
 }
 
@@ -246,8 +321,9 @@ func (s *Service) fetch(ctx context.Context, rawURL string, max int64) ([]byte, 
 	return body, nil
 }
 
-// reconcile applies revocations and checks updates for installed plugins.
-func (s *Service) reconcile(ctx context.Context, idx Index) {
+// reconcile applies revocations and optionally checks updates for installed
+// plugins. An owner check handles its target's update after the refresh.
+func (s *Service) reconcile(ctx context.Context, idx Index, checkUpdates bool) {
 	if s.mgr == nil {
 		return
 	}
@@ -260,6 +336,9 @@ func (s *Service) reconcile(ctx context.Context, idx Index) {
 		return
 	}
 	for _, rec := range recs {
+		if ctx.Err() != nil {
+			return
+		}
 		entry, inCat := byID[rec.ID]
 		if inCat && entry.Revoked {
 			if _, err := s.mgr.Revoke(ctx, rec.ID, entry.Reason); err != nil {
@@ -267,7 +346,7 @@ func (s *Service) reconcile(ctx context.Context, idx Index) {
 			}
 			continue
 		}
-		if !inCat || !rec.Verified {
+		if !checkUpdates || !inCat || !rec.Verified {
 			continue
 		}
 		latest, ok := entry.Latest()
@@ -291,7 +370,7 @@ func (s *Service) Resolve(ctx context.Context, idOrURL string, version string) (
 	s.mu.RUnlock()
 
 	if len(idx.Entries) == 0 && fetched.IsZero() && s.Configured() {
-		if refreshed, err := s.Refresh(ctx); err == nil {
+		if refreshed, err := s.refresh(ctx, false); err == nil {
 			idx = refreshed
 		}
 	}
@@ -485,6 +564,9 @@ func matchesQuery(e Entry, q string) bool {
 
 // ServeHTTP serves GET /api/plugins/catalogue and POST /api/plugins/catalogue/refresh.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !s.policy.AdmitHTTP(w, operatorpolicy.Marketplace) {
+		return
+	}
 	if r.Method == http.MethodPost {
 		if !s.Configured() {
 			writeJSON(w, http.StatusOK, map[string]any{
@@ -508,13 +590,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				},
 			})
 			return
-		}
-	} else {
-		s.mu.RLock()
-		empty := len(s.idx.Entries) == 0 && s.fetchedAt.IsZero()
-		s.mu.RUnlock()
-		if empty && s.Configured() {
-			_, _ = s.Refresh(r.Context())
 		}
 	}
 

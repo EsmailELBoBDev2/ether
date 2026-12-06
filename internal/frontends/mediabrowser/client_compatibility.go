@@ -1,11 +1,9 @@
 package mediabrowser
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -16,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	kitsort "github.com/braedonsaunders/ether/internal/frontend/kit/sort"
 )
@@ -35,32 +34,8 @@ func (i *instance) clientCompatibilityRoutes() error {
 		{"/Items/{id}/PlaybackInfo", i.playbackInfo},
 		{"/Localization/Options", i.emptyOptionalArray},
 		{"/Localization/Cultures", i.cultures},
-		{"/Ether/WebExtras", i.webExtras},
-		// Emby Web's notification settings; Ether sends no server notifications.
-		{"/Notifications/Services/Configured", i.emptyOptionalArray},
-		{"/Notifications/Types", i.emptyOptionalArray},
 		{"/System/WakeOnLanInfo", i.emptyOptionalArray},
 		{"/Users/{userId}/HomeSections", i.homeSections},
-		{"/Users/{userId}/Sections/{section}/Items", i.homeSectionItems},
-		// Emby Web on a 4.8+ server asks for these at startup and for its
-		// filter menus. Ether has no server features or codec/tag facets
-		// to offer here, so the lists are empty rather than 404.
-		{"/Features", i.emptyOptionalArray},
-		{"/Sessions/PlayQueue", i.emptyOptionalItems},
-		{"/OfficialRatings", i.emptyOptionalItems}, {"/Tags", i.emptyOptionalItems},
-		{"/Containers", i.emptyOptionalItems}, {"/AudioCodecs", i.emptyOptionalItems},
-		{"/VideoCodecs", i.emptyOptionalItems}, {"/SubtitleCodecs", i.emptyOptionalItems},
-		{"/StreamLanguages", i.emptyOptionalItems}, {"/ExtendedVideoTypes", i.emptyOptionalItems},
-		{"/AudioLayouts", i.emptyOptionalItems},
-		// Item detail extras Emby Web asks for; Ether has no critic reviews
-		// or editable external ids to show.
-		{"/Items/Prefixes", i.itemPrefixes},
-		{"/LiveTV/Folder", i.liveTVFolder},
-		{"/Genres/{name}", i.facetByName("genre", "Genre")},
-		{"/MusicGenres/{name}", i.facetByName("genre", "MusicGenre")},
-		{"/Studios/{name}", i.facetByName("studio", "Studio")},
-		{"/Items/{id}/CriticReviews", i.emptyOptionalItems},
-		{"/Items/{id}/ExternalIdInfos", i.emptyOptionalArray},
 		{"/Artists", i.artists(false)}, {"/Artists/AlbumArtists", i.artists(true)},
 		{"/Artists/{name}", i.artistByName},
 		{"/Items/{id}/InstantMix", i.emptyItemCompanions},
@@ -81,12 +56,30 @@ func (i *instance) clientCompatibilityRoutes() error {
 		if err := i.router.Handle("POST", "/ClientLog/Document", http.HandlerFunc(i.clientLogDocument)); err != nil {
 			return err
 		}
+		if err := i.router.Handle("GET", "/Ether/WebExtras", http.HandlerFunc(i.webExtras)); err != nil {
+			return err
+		}
 	}
 	if err := i.router.Handle("DELETE", "/Videos/ActiveEncodings", http.HandlerFunc(i.stopEncoding)); err != nil {
 		return err
 	}
-	// Emby Web stops a transcode with POST .../Delete, as Emby Server accepts.
-	return i.router.Handle("POST", "/Videos/ActiveEncodings/Delete", http.HandlerFunc(i.stopEncoding))
+	if i.protocol != "emby" {
+		return nil
+	}
+	for _, entry := range []struct {
+		path    string
+		handler http.HandlerFunc
+	}{
+		{"/Items/Prefixes", i.itemPrefixes},
+		{"/Genres/{name}", i.facetByName("genre")},
+		{"/MusicGenres/{name}", i.facetByName("musicgenre")},
+		{"/Studios/{name}", i.facetByName("studio")},
+	} {
+		if err := i.router.Handle(http.MethodGet, entry.path, entry.handler); err != nil {
+			return err
+		}
+	}
+	return i.router.Handle(http.MethodPost, "/Videos/ActiveEncodings/Delete", http.HandlerFunc(i.stopEncoding))
 }
 
 // encodingOptions exposes Jellyfin's encoding configuration contract with
@@ -197,6 +190,7 @@ func (i *instance) queryFilters(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
+	shelf, personal := i.personalFacetShelf(r, v)
 	// A cold aggregate or unavailable index must not hold a library page.
 	// All five indexed lookups share one small request budget.
 	ctx, cancel := context.WithTimeout(r.Context(), 250*time.Millisecond)
@@ -207,7 +201,9 @@ func (i *instance) queryFilters(w http.ResponseWriter, r *http.Request) {
 	read := func(kind string) []frontend.FacetValue {
 		var values []frontend.FacetValue
 		var err error
-		if reader, ok := i.host.Experience.(frontend.FilterFacetReader); ok {
+		if personal {
+			values, err = i.personalFacetValues(ctx, v, shelf, kind)
+		} else if reader, ok := i.host.Experience.(frontend.FilterFacetReader); ok {
 			values, err = reader.FilterFacets(ctx, v, device(r), facetView(r), kind)
 		} else {
 			values, err = i.host.Experience.Facets(ctx, v, device(r), facetView(r), kind)
@@ -262,6 +258,10 @@ func (i *instance) upcomingEpisodes(w http.ResponseWriter, r *http.Request) {
 	q := itemQuery(r)
 	q.Types = []frontend.MediaType{"episode"}
 	q.Recursive = true
+	q.SuppressExpand = true
+	q.PluginScanLimit = 500
+	q.ChildScanLimit = 500
+	r = r.WithContext(frontend.WithLocalResponse(r.Context()))
 	q.Sort, _ = kitsort.Order("PremiereDate")
 	q.Desc = false
 	now := time.Now().UTC().Truncate(24 * time.Hour)
@@ -272,9 +272,12 @@ func (i *instance) upcomingEpisodes(w http.ResponseWriter, r *http.Request) {
 		q.Limit = upcomingEpisodesMax
 	}
 	var page frontend.Page
-	if parent := route.Query(r.URL.Query(), "parentId"); len(parent) > 0 {
+	if parent := libraryParents(r); len(parent) > 0 {
 		if len(parent) != 1 || parent[0] == "" {
 			http.Error(w, "Bad Request", 400)
+			return
+		}
+		if i.catchUpNoRelatedItems(w, r, parent[0], i.queryResult([]any{}, 0, q.Offset)) {
 			return
 		}
 		// Jellyfin clients (Android TV's series page) scope Upcoming to the
@@ -354,9 +357,9 @@ func (i *instance) themeSourceDTO(themeID, container string) map[string]any {
 	source["SupportsDirectPlay"] = true
 	source["SupportsDirectStream"] = true
 	source["SupportsTranscoding"] = false
-	source["DirectStreamUrl"] = path
 	source["IsRemote"] = false
 	if i.protocol == "emby" {
+		source["DirectStreamUrl"] = path
 		i.embyMediaSourceDTO(source, themeID, media)
 		delete(source, "ETag")
 	}
@@ -457,9 +460,8 @@ func (i *instance) emptyItemCompanions(w http.ResponseWriter, r *http.Request) {
 }
 
 // homeSections is the Emby home layout the native apps request at startup
-// (GET /Users/{userId}/HomeSections, Emby Server 4.10+). Ether has no
-// per-user section editor, so it answers the standard layout: library
-// tiles, Continue Watching, Next Up, then Latest Media per visible library.
+// (GET /Users/{userId}/HomeSections, Emby Server 4.10+). A saved Designer
+// page supplies the ordered shelves. Otherwise use the standard Emby layout.
 // Known section types carry no DisplayText; the apps label them with their
 // own localized strings. The viewer scope comes from i.viewer, which also
 // rejects a {userId} that is not the caller.
@@ -473,83 +475,26 @@ func (i *instance) homeSections(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	sections, err := i.homeSectionList(r, v)
+	items := []any{}
+	add := func(sectionType, collectionID string) {
+		section := map[string]any{"Id": homeSectionID(sectionType, collectionID), "SectionType": sectionType}
+		if collectionID != "" {
+			section["CollectionId"] = collectionID
+		}
+		items = append(items, section)
+	}
+	if i.hasDesignerHome() {
+		for _, shelf := range i.loadedPersonalShelves(r.Context(), v, device(r)) {
+			add("LatestMedia", shelf.wireID)
+		}
+		add("SmallLibraryTiles", "")
+		jsonReply(w, i.queryResult(items, len(items), 0))
+		return
+	}
+	views, err := i.host.Experience.Views(r.Context(), v)
 	if err != nil {
 		http.Error(w, "Unavailable", 503)
 		return
-	}
-	web := embyWebClient(r)
-	items := make([]any, 0, len(sections))
-	for _, section := range sections {
-		if web {
-			items = append(items, section.webDTO())
-			continue
-		}
-		dto := map[string]any{"Id": section.ID, "SectionType": section.Type}
-		if section.CollectionID != "" {
-			dto["CollectionId"] = section.CollectionID
-		}
-		items = append(items, dto)
-	}
-	if web {
-		// Emby Web takes the rows as a plain array (it splices its own in).
-		jsonReply(w, items)
-		return
-	}
-	jsonReply(w, i.queryResult(items, len(items), 0))
-}
-
-// homeSection is one row of the standard home layout.
-type homeSection struct {
-	ID, Type, CollectionID string
-	View                   *frontend.View
-	CollectionType         string
-}
-
-// webDTO is the section as Emby Web reads it from a 4.10 server: a lowercase
-// section type, a title and, for a library's latest row, the library.
-func (s homeSection) webDTO() map[string]any {
-	dto := map[string]any{"Id": s.ID}
-	switch s.Type {
-	case "SmallLibraryTiles":
-		dto["SectionType"], dto["Name"] = "userviews", "My Media"
-	case "Resume":
-		dto["SectionType"], dto["Name"] = "resume", "Continue Watching"
-	case "NextUp":
-		dto["SectionType"], dto["Name"] = "nextup", "Next Up"
-	case "LatestMedia":
-		dto["SectionType"] = "latestmedia"
-		if s.View != nil {
-			dto["Name"] = "Latest " + s.View.Name
-			dto["CollectionType"] = s.CollectionType
-			dto["ParentItem"] = map[string]any{"Id": s.CollectionID, "Name": s.View.Name, "CollectionType": s.CollectionType, "Type": "CollectionFolder", "IsFolder": true}
-		}
-	default:
-		dto["SectionType"] = strings.ToLower(s.Type)
-	}
-	return dto
-}
-
-// embyWebClient reports a request from Emby Web, which reads a different
-// HomeSections shape than the native Emby apps.
-func embyWebClient(r *http.Request) bool {
-	return strings.EqualFold(device(r).Client, "Emby Web")
-}
-
-// homeSectionList builds the standard home layout for v: library tiles,
-// Continue Watching, Next Up, then Latest Media per visible library.
-func (i *instance) homeSectionList(r *http.Request, v *frontend.Viewer) ([]homeSection, error) {
-	views, err := i.host.Experience.Views(r.Context(), v)
-	if err != nil {
-		return nil, err
-	}
-	var sections []homeSection
-	add := func(sectionType, collectionID string, view *frontend.View) {
-		section := homeSection{ID: homeSectionID(sectionType, collectionID), Type: sectionType, CollectionID: collectionID, View: view}
-		if view != nil {
-			section.CollectionType = mediaBrowserCollectionType(*view)
-		}
-		sections = append(sections, section)
 	}
 	var latestExcludedGUIDs map[string]bool
 	var redundant map[string]bool
@@ -573,11 +518,10 @@ func (i *instance) homeSectionList(r *http.Request, v *frontend.Viewer) ([]homeS
 	} else {
 		redundant = i.redundantSubsetViews(r, v, views, true)
 	}
-	add("SmallLibraryTiles", "", nil)
-	add("Resume", "", nil)
-	add("NextUp", "", nil)
-	for idx := range views {
-		view := views[idx]
+	add("SmallLibraryTiles", "")
+	add("Resume", "")
+	add("NextUp", "")
+	for _, view := range views {
 		if view.Type == "livetv" || view.Type == "boxsets" {
 			continue
 		}
@@ -598,88 +542,9 @@ func (i *instance) homeSectionList(r *http.Request, v *frontend.Viewer) ([]homeS
 		if latestExcludedGUIDs[strings.ToLower(strings.ReplaceAll(id, "-", ""))] {
 			continue
 		}
-		add("LatestMedia", id, &view)
+		add("LatestMedia", id)
 	}
-	return sections, nil
-}
-
-// homeSectionItems answers GET /Users/{userId}/Sections/{id}/Items, which
-// Emby Web uses on a 4.10 server to fill each home row. The row is resolved
-// from the same layout HomeSections lists and answered by the endpoint that
-// already serves that kind of row, as a QueryResult.
-func (i *instance) homeSectionItems(w http.ResponseWriter, r *http.Request) {
-	v, _, err := i.viewer(r)
-	if err != nil || v == nil {
-		http.Error(w, "Unauthorized", 401)
-		return
-	}
-	if i.host.Experience == nil {
-		http.Error(w, "Unavailable", 503)
-		return
-	}
-	sections, err := i.homeSectionList(r, v)
-	if err != nil {
-		http.Error(w, "Unavailable", 503)
-		return
-	}
-	want := r.PathValue("section")
-	var section *homeSection
-	for idx := range sections {
-		if strings.EqualFold(sections[idx].ID, want) {
-			section = &sections[idx]
-			break
-		}
-	}
-	if section == nil {
-		jsonReply(w, i.queryResult([]any{}, 0, 0))
-		return
-	}
-	user := r.PathValue("userId")
-	query := r.URL.Query()
-	query.Del("RandomSeed")
-	var target string
-	array := false
-	switch section.Type {
-	case "SmallLibraryTiles":
-		target = "/Users/" + user + "/Views"
-	case "Resume":
-		target = "/Users/" + user + "/Items/Resume"
-		if query.Get("MediaTypes") == "" {
-			query.Set("MediaTypes", "Video")
-		}
-	case "NextUp":
-		target = "/Shows/NextUp"
-		query.Set("UserId", user)
-	case "LatestMedia":
-		target = "/Users/" + user + "/Items/Latest"
-		query.Set("ParentId", section.CollectionID)
-		array = true
-	default:
-		jsonReply(w, i.queryResult([]any{}, 0, 0))
-		return
-	}
-	sub := r.Clone(r.Context())
-	// The router serves paths with the /emby mount already stripped.
-	sub.URL.Path = target
-	sub.URL.RawPath = ""
-	sub.URL.RawQuery = query.Encode()
-	sub.RequestURI = sub.URL.RequestURI()
-	if !array {
-		i.router.ServeHTTP(w, sub)
-		return
-	}
-	rec := &bufferedResponse{header: http.Header{}, code: http.StatusOK}
-	i.router.ServeHTTP(rec, sub)
-	if rec.code != http.StatusOK {
-		jsonReply(w, i.queryResult([]any{}, 0, 0))
-		return
-	}
-	var list []any
-	if json.Unmarshal(rec.body.Bytes(), &list) != nil {
-		jsonReply(w, i.queryResult([]any{}, 0, 0))
-		return
-	}
-	jsonReply(w, i.queryResult(list, len(list), 0))
+	jsonReply(w, i.queryResult(items, len(items), 0))
 }
 
 // homeSectionID is a stable GUID-shaped id for one standard section. It is
@@ -710,14 +575,15 @@ func (i *instance) years(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	facets, err := i.host.Experience.Facets(r.Context(), v, device(r), facetView(r), "year")
-	if err != nil {
-		http.Error(w, "Unavailable", 503)
-		return
-	}
 	offset, limit := queryInt(r, "StartIndex", 0), queryInt(r, "Limit", 50)
 	if limit <= 0 {
 		limit = 50
+	}
+	facets, err := i.host.Experience.Facets(r.Context(), v, device(r), facetView(r), "year")
+	if err != nil {
+		i.logFacetFailure("year", err)
+		jsonReply(w, i.queryResult([]any{}, 0, offset))
+		return
 	}
 	items := make([]any, 0, len(facets))
 	for _, facet := range facets {
@@ -731,9 +597,7 @@ func (i *instance) years(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, map[string]any{"Name": facet.Title, "Id": id, "Type": "Year", "ServerId": i.info.ID, "ProductionYear": n})
 	}
-	start := min(max(offset, 0), len(items))
-	end := min(start+limit, len(items))
-	jsonReply(w, i.queryResult(items[start:end], len(items), offset))
+	jsonReply(w, i.queryResult(paging.Slice(items, offset, limit), len(items), offset))
 }
 
 // year answers GET /Years/{year} with the year item a client opened. Its items
@@ -841,17 +705,6 @@ func (i *instance) authorizedTheme(w http.ResponseWriter, r *http.Request) (fron
 	return frontend.ItemDetail{Title: *title}, true
 }
 
-// bufferedResponse captures an internal sub-request's reply.
-type bufferedResponse struct {
-	header http.Header
-	body   bytes.Buffer
-	code   int
-}
-
-func (b *bufferedResponse) Header() http.Header         { return b.header }
-func (b *bufferedResponse) Write(p []byte) (int, error) { return b.body.Write(p) }
-func (b *bufferedResponse) WriteHeader(code int)        { b.code = code }
-
 // itemPrefixes answers GET /Items/Prefixes, the A-Z jump bar Emby Web draws
 // beside a library list. Ether offers the full alphabet; picking a letter
 // filters by NameStartsWith like any list.
@@ -866,20 +719,4 @@ func (i *instance) itemPrefixes(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]string{"Name": string(c)})
 	}
 	jsonReply(w, out)
-}
-
-// liveTVFolder answers GET /LiveTV/Folder, the Live TV library item Emby Web
-// opens its Live TV page with (404 left the page empty).
-func (i *instance) liveTVFolder(w http.ResponseWriter, r *http.Request) {
-	v, _, err := i.viewer(r)
-	if err != nil || v == nil {
-		http.Error(w, "Unauthorized", 401)
-		return
-	}
-	item, ok := i.collectionFolder(r, v, frontend.View{ID: ids.Decimal(liveTVViewNumber), Name: "Live TV", Type: "livetv"})
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	jsonReply(w, item)
 }

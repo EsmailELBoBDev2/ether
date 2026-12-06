@@ -145,8 +145,8 @@ func TestJellyfinStaticMissingSourceMatchesMissingFile(t *testing.T) {
 	}{
 		{name: "not-found", err: core.ErrNotFound, status: http.StatusNotFound, body: "Error processing request.", content: "text/plain"},
 		{name: "unavailable", err: core.ErrNotAvailable, status: http.StatusNotFound, body: "Error processing request.", content: "text/plain"},
-		{name: "preparing-queued", err: &core.PreparingError{RetryAfter: 5 * time.Second, Err: &core.UncachedError{Err: core.ErrDownloadQueued}}, status: http.StatusServiceUnavailable, retry: "5", body: "The item is still being prepared. Try again shortly.\n", content: "text/plain; charset=utf-8"},
-		{name: "preparing-queued-behind", err: &core.PreparingError{RetryAfter: 5 * time.Second, Err: &core.UncachedError{Err: &core.DownloadQueuedError{Provider: "TorBox", ActiveDownloads: 3, Err: core.ErrDownloadQueued}}}, status: http.StatusServiceUnavailable, retry: "5", body: "The item is still being prepared (queued at TorBox behind 3 active downloads). Try again shortly.\n", content: "text/plain; charset=utf-8"},
+		{name: "preparing-queued", err: &core.PreparingError{RetryAfter: 5 * time.Second, Err: &core.UncachedError{Err: core.ErrDownloadQueued}}, status: http.StatusServiceUnavailable, retry: "5", body: "{\"error\":{\"code\":\"preparing\",\"message\":\"Waiting for the download service…\"}}\n", content: "application/json"},
+		{name: "preparing-queued-behind", err: &core.PreparingError{RetryAfter: 5 * time.Second, Err: &core.UncachedError{Err: &core.DownloadQueuedError{Provider: "TorBox", ActiveDownloads: 3, Err: core.ErrDownloadQueued}}}, status: http.StatusServiceUnavailable, retry: "5", body: "{\"error\":{\"code\":\"preparing\",\"message\":\"Waiting for the download service (queued at TorBox behind 3 active downloads)…\"}}\n", content: "application/json"},
 		{name: "busy", err: &frontend.SessionBusyError{RetryAfter: 1500 * time.Millisecond}, status: http.StatusServiceUnavailable, retry: "2", body: "playback unavailable\n", content: "text/plain; charset=utf-8"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -251,8 +251,8 @@ func TestInfuseStaticStreamOpensWithoutPlaybackInfo(t *testing.T) {
 		if w.Code != http.StatusOK && w.Code != http.StatusPartialContent {
 			t.Fatalf("%s static stream %d %s", method, w.Code, w.Body.String())
 		}
-		if method == http.MethodHead && w.Body.Len() != 0 {
-			t.Fatalf("HEAD body %q", w.Body.String())
+		if method == http.MethodHead && (w.Body.Len() != 0 || w.Header().Get("Content-Length") != "12" || w.Header().Get("Content-Type") != "video/x-matroska") {
+			t.Fatalf("HEAD length %q, type %q, body length %d", w.Header().Get("Content-Length"), w.Header().Get("Content-Type"), w.Body.Len())
 		}
 	}
 	listed, err := broker.Sessions(ctx, frontend.SessionAccess{Viewer: viewer, Device: core.Device{ID: "appletv"}, Protocol: "jellyfin"})

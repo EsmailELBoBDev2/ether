@@ -10,6 +10,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/livetv"
+	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
@@ -32,7 +34,7 @@ func rankedCandidates(hubs []core.Hub, err error) ([]experience.RankedCandidate,
 	}
 	out := make([]experience.RankedCandidate, len(hubs))
 	for i, h := range hubs {
-		out[i] = experience.RankedCandidate{ID: h.ID, PreviewOnFocus: h.PreviewOnFocus, RankedTop10: h.RankedTop10, Purpose: experience.CandidatePurpose(h), Title: h.Title, Type: h.Type, Style: h.Style, Promoted: h.Promoted, Items: h.Items, Collections: h.Collections, More: h.More, Key: h.Key, ItemCount: h.ItemCount}
+		out[i] = experience.RankedCandidate{ID: h.ID, CollectionEdited: h.CollectionEdited, PreviewOnFocus: h.PreviewOnFocus, RankedTop10: h.RankedTop10, Purpose: experience.CandidatePurpose(h), Title: h.Title, Type: h.Type, Style: h.Style, Promoted: h.Promoted, Items: h.Items, Collections: h.Collections, More: h.More, Key: h.Key, ItemCount: h.ItemCount, ItemBadges: h.ItemBadges}
 	}
 	return out, nil
 }
@@ -49,10 +51,19 @@ func (r appCandidateRanker) Library(ctx context.Context, viewer *core.User, kind
 	if allow == nil {
 		allow = r.fallback
 	}
+	hc := candidateHubContext(sit)
+	var hubs []core.Hub
+	var err error
 	if allow != nil {
-		return rankedCandidates(r.app.personalize.SectionCandidatesWithPolicy(ctx, viewer, kind, candidateHubContext(sit), limit, allow))
+		hubs, err = r.app.personalize.SectionCandidatesWithPolicy(ctx, viewer, kind, hc, limit, allow)
+	} else {
+		hubs, err = r.app.personalize.SectionCandidatesFor(ctx, viewer, kind, hc, limit)
 	}
-	return rankedCandidates(r.app.personalize.SectionCandidatesFor(ctx, viewer, kind, candidateHubContext(sit), limit))
+	if err != nil {
+		return nil, err
+	}
+	utility := r.app.personalize.LibraryUtilityHubs(ctx, viewer, kind, hc, limit, allow)
+	return rankedCandidates(append(utility, hubs...), nil)
 }
 
 type appResumeCandidates struct {
@@ -70,6 +81,12 @@ func (r appResumeCandidates) Continue(ctx context.Context, viewer *core.User, li
 func (a *App) productionExperienceRows(ctx context.Context, req frontend.RowRequest, libraries []experience.Library, visibility experience.Visibility, stepAside *experience.StepAside) ([]experience.RankedCandidate, error) {
 	if req.Viewer == nil || a.personalize == nil {
 		return nil, core.ErrNotFound
+	}
+	// AdditionalRows supplies Ether's watchlist. The ranker can also
+	// contribute the linked Trakt watchlist.
+	if req.Placement == frontend.PlacementHome && req.Purpose == frontend.RowWatchlist &&
+		(a.trakt == nil || !a.trakt.Connected(ctx, req.Viewer.ID)) {
+		return nil, nil
 	}
 	// Next Up is viewer history even when a taste model is ready. Building
 	// discovery candidates here visits dozens of unrelated catalogue windows.
@@ -227,10 +244,14 @@ func (a *App) experienceContinueKind(ctx context.Context, viewer *core.User, lib
 		return a.catalog.Grandchildren(ctx, key)
 	}
 	var loadErr error
-	c := experience.Continue{State: a.state, Now: time.Now, FavoriteShows: a.favoriteShows, GetTitles: getTitles, PrefetchTitles: prefetch, Grandchildren: grandchildren, NextEpisode: a.catalog.NextStoredEpisode, NextEpisodes: func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]*core.Title, error) {
+	now := a.opts.fixtureNow
+	if now == nil {
+		now = time.Now
+	}
+	c := experience.Continue{State: a.state, Now: now, FavoriteShows: a.favoriteShows, GetTitles: getTitles, PrefetchTitles: prefetch, Grandchildren: grandchildren, NextEpisode: a.catalog.NextStoredEpisode, NextEpisodes: func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]*core.Title, error) {
 		// Pending SQLite edits overlay persisted flags. Retain the state-aware
 		// walk until those bounded edits have drained, without flushing here.
-		if a.state.HasPendingWatch(viewer.ID) {
+		if a.state.HasPendingEpisodeWatch(viewer.ID) {
 			return a.catalog.NextStoredEpisodes(ctx, keys)
 		}
 		return a.catalog.NextUnwatchedStoredEpisodes(ctx, viewer.ID, keys)
@@ -240,7 +261,7 @@ func (a *App) experienceContinueKind(ctx context.Context, viewer *core.User, lib
 			if a.resolver != nil {
 				source = a.resolver
 			}
-			return experience.SameDayUnavailable(ctx, title, time.Now(), filter, source)
+			return experience.SameDayUnavailable(ctx, title, now(), filter, source)
 		}, SectionAllowed: func(u *core.User, kind core.MediaType) bool {
 			id, ok := visibility.SectionFor(kind)
 			return !ok || experience.SectionAllowed(u, id)
@@ -271,26 +292,56 @@ func (s hubDiscoverySource) Rows(ctx context.Context, viewer *core.User, limit i
 	return rankedCandidates(s.load(ctx, viewer, limit))
 }
 
+type velaHomeLive struct {
+	*livetv.Service
+	liveRowArtwork
+}
+
+func (l velaHomeLive) OnNowN(ctx context.Context, viewer *core.User, now, until time.Time, limit int) ([]livetv.Channel, []livetv.Programme, error) {
+	return l.HomeOnNow(ctx, viewer, now, until, limit)
+}
+
 func (a *App) experienceAdditionalRows(ctx context.Context, req frontend.RowRequest, playlists core.Playlists, visibility experience.Visibility) ([]frontend.Row, error) {
 	composer := experience.AdditionalRows{Visibility: visibility, Restricted: a.safety.Restricted, Now: time.Now}
+	if sit, ok := ctx.Value(experienceSituationKey{}).(core.HomeSituation); ok {
+		composer.Now = func() time.Time { return sit.Now }
+	}
+	if a.availability != nil {
+		composer.Availability = hubDiscoverySource{a.newlyAvailableHomeHubs}
+	}
 	if playlists != nil {
 		composer.Playlists = playlists
 	}
 	if a.watchlist != nil {
-		composer.Watchlist = hubDiscoverySource{a.watchlist.Hubs}
+		composer.Watchlist = hubDiscoverySource{func(ctx context.Context, viewer *core.User, limit int) ([]core.Hub, error) {
+			return a.watchlist.Hubs(ctx, viewer, limit, req.Device.Language)
+		}}
 	}
 	if a.discoveryPersonal != nil {
-		composer.Personal = hubDiscoverySource{a.discoveryPersonal.Hubs}
+		composer.Personal = hubDiscoverySource{func(ctx context.Context, viewer *core.User, limit int) ([]core.Hub, error) {
+			if core.LiveApp(ctx) == "stremio" {
+				if detail, ok := visibility.FactJudge(ctx); ok {
+					ctx = personalize.WithReviewProjection(ctx, core.ListRows{Facts: core.FactHomeRelease | visibility.TitleFacts(viewer), Detail: detail, OmitCredits: true, OmitAddedTime: true})
+				}
+			}
+			return a.discoveryPersonal.Hubs(ctx, viewer, limit)
+		}}
 	}
 	if a.livetv != nil {
 		composer.Live = a.livetv
+		if core.LiveApp(ctx) == "vela" {
+			composer.Live = velaHomeLive{Service: a.livetv}
+			if !a.cfg.Read().LiveTV.AppsOffered() {
+				composer.Live = nil
+			}
+		}
 	}
 	return composer.Rows(ctx, req)
 }
 
 // experienceHomeFallback loads the viewer's exclusions and asks Experience for
 // the cold Home shelves. Plex does not use this path.
-func (a *App) experienceHomeFallback(ctx context.Context, req frontend.RowRequest, libraries []experience.Library, visibility experience.Visibility) ([]frontend.Row, error) {
+func (a *App) experienceHomeFallback(ctx context.Context, req frontend.RowRequest, libraries []experience.Library, visibility experience.Visibility, listDisplay bool) ([]frontend.Row, error) {
 	if req.Viewer == nil || a.catalog == nil || a.notInterested == nil {
 		return nil, core.ErrNotAvailable
 	}
@@ -305,7 +356,25 @@ func (a *App) experienceHomeFallback(ctx context.Context, req frontend.RowReques
 	if req.HomeFallbackOnly {
 		return a.experienceHeroFallback(ctx, req, libraries, keys)
 	}
-	return experience.ColdHomeRows(ctx, req.Viewer, libraries, visibility, req.Limit, keys, a.catalog.Browse)
+	browse := func(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
+		if a.availability != nil {
+			filter, err := a.availability.PagingFilter(ctx, q.Filter)
+			if err != nil {
+				return core.Page{}, err
+			}
+			if visibility.Sessions != nil {
+				for _, session := range visibility.Sessions() {
+					if session != nil && session.UserID == req.Viewer.ID {
+						filter.AvailabilityKeepKeys = append(filter.AvailabilityKeepKeys, session.Key)
+					}
+				}
+			}
+			q.Filter = filter
+			q.ListDisplayFacts = listDisplay
+		}
+		return a.catalog.Browse(ctx, q)
+	}
+	return experience.ColdHomeRows(ctx, req.Viewer, libraries, visibility, req.Limit, keys, browse)
 }
 
 // experienceHeroFallback reads only the remaining slots, with art and policy

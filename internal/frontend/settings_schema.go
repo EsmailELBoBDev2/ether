@@ -63,22 +63,16 @@ func MediaBrowserSchema(quickConnect bool) SettingsSchema {
 		find = append(find, SettingsField{Key: "quickConnect", Kind: "bool", More: true})
 	}
 	find = append(find, SettingsField{Key: "publicViewerPicker", Kind: "bool", More: true})
-	return SettingsSchema{
-		SignInHelp: true,
-		Sections: []SettingsSection{
-			{Key: "home", Fields: []SettingsField{
-				{Key: "homeRowCount", Kind: "number", Min: intp(0), Max: intp(12)},
-			}},
-			// The web app's look: an Ether theme (Emby Web) and the owner's
-			// own CSS, served as the server's custom CSS.
-			{Key: "look", Fields: []SettingsField{
-				{Key: "webTheme", Kind: "string", Options: []string{"", "ether", "amoled", "nord"}},
-				{Key: "customCss", Kind: "string", Max: intp(65536)},
-				{Key: "screensaverMinutes", Kind: "number", Min: intp(0), Max: intp(240)},
-			}},
-			{Key: "find", Fields: find},
-		},
+	sections := []SettingsSection{{Key: "find", Fields: find}}
+	if quickConnect {
+		// Jellyfin Web's look: a theme and the owner's own CSS, served
+		// through Branding. The frontend checks the theme id.
+		sections = append(sections, SettingsSection{Key: "look", Fields: []SettingsField{
+			{Key: "webTheme", Kind: "string", Max: intp(40)},
+			{Key: "customCss", Kind: "string", Max: intp(65536)},
+		}})
 	}
+	return SettingsSchema{SignInHelp: true, Sections: sections}
 }
 
 // NamedServerSchema is a server apps find by name and port, with discovery

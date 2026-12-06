@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 // maxTorrentBytes bounds a downloaded .torrent document.
@@ -512,7 +513,13 @@ func (c *Client) ResolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	return out, err
 }
 
-func (c *Client) resolveTorrentCached(ctx context.Context, r core.Release) (core.Release, bool, error) {
+func (c *Client) resolveTorrentCached(ctx context.Context, r core.Release) (out core.Release, cached bool, err error) {
+	defer func() {
+		if err == nil {
+			// A .torrent can show that a release is private.
+			core.NotePrivate(ctx, []core.Release{out})
+		}
+	}()
 	if known, ok := knownTorrent(r); ok {
 		return known, true, nil
 	}
@@ -536,7 +543,7 @@ func (c *Client) resolveTorrentCached(ctx context.Context, r core.Release) (core
 	if err == nil && out.InfoHash != "" {
 		c.torrents.put(key, out.InfoHash, out.MagnetURL, out.Private, out.TorrentFiles, c.now())
 	}
-	c.emitGrab(ctx, r.Name, started, reserved, err, false)
+	c.emitGrab(ctx, started, reserved, err, false)
 	return out, false, err
 }
 
@@ -611,14 +618,20 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 		return r, false, redactURLError(err)
 	}
 	c.applyIdentity(req, id)
-	origin := c.identityOrigin(req.URL.String(), id)
+	initialURL := req.URL.String()
+	origin := c.identityOrigin(initialURL, id)
+	redirected := false
 	// Torznab download links commonly redirect to a magnet URI, which
 	// net/http cannot follow: stop there and read the Location header.
 	hc := *c.guarded
 	inner := hc.CheckRedirect
 	hc.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if next.URL.Scheme == "magnet" {
+			redirected = true
 			return http.ErrUseLastResponse
+		}
+		if !safefetch.SameOrigin(initialURL, next.URL.String()) {
+			redirected = true
 		}
 		c.dropForeignIdentityHeaders(next, origin, id)
 		if inner != nil {
@@ -636,6 +649,10 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 		return r, false, err
 	}
 	resp, err := hc.Do(req)
+	if resp != nil && resp.StatusCode/100 == 3 && strings.HasPrefix(strings.ToLower(resp.Header.Get("Location")), "magnet:") {
+		redirected = true
+	}
+	defer c.recordIdentityRequest(hctx, id, RequestTypeTorrentGrab, c.classifyRoute(initialURL, redirected))
 	if err != nil {
 		// url.Error embeds the URL, which can carry the indexer API key.
 		var ue *url.Error
@@ -660,10 +677,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	if resp.StatusCode == http.StatusTooManyRequests {
 		// Honor the throttle like API requests do, so the next play does
 		// not immediately hit the throttled indexer again.
-		return r, true, c.recordRateLimit(hctx, resp.Header.Get("Retry-After"), apiError(429, "too many requests"))
-	}
-	if resp.StatusCode != http.StatusOK {
-		return r, true, apiError(resp.StatusCode, resp.Status)
+		return r, true, c.recordRateLimit(hctx, resp.Header.Get("Retry-After"), rateLimitResponse(resp, c.now()))
 	}
 	decoded, derr := decodeBody(resp)
 	if derr != nil {
@@ -675,6 +689,9 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	}
 	if len(body) > maxTorrentBytes {
 		return r, true, fmt.Errorf("newznab: torrent exceeds %d bytes", maxTorrentBytes)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return r, true, c.torrentResponseError(hctx, resp, body)
 	}
 	if trimmed := bytes.TrimSpace(body); bytes.HasPrefix(bytes.ToLower(trimmed), []byte("magnet:")) {
 		if h := InfoHashFromMagnet(string(trimmed)); h != "" {
@@ -689,11 +706,8 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	}
 	meta, err := ParseTorrent(body)
 	if err != nil {
-		if _, perr := parseFeed(body, c.Name()); perr != nil {
-			var ae *APIError
-			if errors.As(perr, &ae) {
-				return r, true, perr
-			}
+		if apiErr := c.torrentResponseError(hctx, resp, body); apiErr != nil {
+			return r, true, apiErr
 		}
 		return r, true, fmt.Errorf("newznab: torrent %q: %w", r.Name, err)
 	}
@@ -710,6 +724,22 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	}
 	r.MagnetURL = MagnetFor(meta.InfoHash, name, meta.Trackers)
 	return r, true, nil
+}
+
+func (c *Client) torrentResponseError(ctx context.Context, resp *http.Response, body []byte) error {
+	if _, err := parseFeed(body, c.Name()); err != nil {
+		var ae *APIError
+		if errors.As(err, &ae) {
+			if ae.Budget {
+				return c.recordRateLimit(ctx, resp.Header.Get("Retry-After"), ae)
+			}
+			return ae
+		}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return apiError(resp.StatusCode, resp.Status)
+	}
+	return nil
 }
 
 // ResolveTorrent implements the debrid indexer's torrent resolution by

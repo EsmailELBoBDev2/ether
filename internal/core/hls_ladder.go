@@ -15,6 +15,7 @@ type HLSRung struct {
 	// AverageBandwidth is the average bitrate in bits per second.
 	AverageBandwidth int
 	// Explicit quality metadata uses bits/second and describes intended output.
+	VideoCopy        bool
 	VideoBitrate     int
 	PeakVideoBitrate int
 	Codec            string
@@ -27,6 +28,13 @@ type HLSRung struct {
 	OutputCodecs        string
 	OutputAudioChannels int
 	FrameRate           float64
+}
+
+// HLSPlaylistToucher is an HLSSession that records a client's manifest
+// request as playback activity, so an encoder held for a paused but still
+// polling viewer is not reclaimed as abandoned.
+type HLSPlaylistToucher interface {
+	TouchPlaylist()
 }
 
 // HLSLadderSession is an HLSSession that can serve a multi-rung ABR
@@ -42,6 +50,18 @@ type HLSLadderSession interface {
 	// ServeRungSegment writes segment n of rung (InitSegment numbering as
 	// in ServeSegment: the caller passes the parsed segment number).
 	ServeRungSegment(w http.ResponseWriter, r *http.Request, rung string, n int)
+}
+
+// HLSSDRFallbackSession exposes the SDR rung an HDR master lists last, so an
+// AVPlayer on an SDR output can select it. ok is false for SDR sessions.
+type HLSSDRFallbackSession interface {
+	SDRFallbackRung() (HLSRung, bool)
+}
+
+// AdaptiveHLSSession exposes the renditions that may share a player-driven master.
+// A nil slice means adaptive delivery was not requested.
+type AdaptiveHLSSession interface {
+	AdaptiveRungs() []HLSRung
 }
 
 // GoodputSession is a session that measures client delivery goodput.

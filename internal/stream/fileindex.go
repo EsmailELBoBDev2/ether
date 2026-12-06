@@ -36,6 +36,7 @@ type postedFile struct {
 	fixedSlots   bool  // slot count is fixed to listed NZB segments (byte-split chunk)
 	assumed      int64 // size assumed by a volume layout until known
 	name         string
+	discName     string
 
 	// misses tells the fetcher which providers keep lacking this file's
 	// articles, so a tier peer is asked first (usenet/misshint.go).
@@ -64,6 +65,19 @@ func newPostedFile(idx int, f *nzb.File, segBase int, defPart func() int64) *pos
 		}
 	}
 	return pf
+}
+
+// cacheSlot keeps the original keys for listed slots. Grown slots use a
+// separate range based on segBase so vault aliases and the resolver agree.
+// Adjacent files' bases are spaced by listed+1, while each file can grow
+// by at most listed+maxTailGrowth slots.
+func (pf *postedFile) cacheSlot(i int) int {
+	listed := pf.file.SegmentCount()
+	if i < listed {
+		return pf.segBase + i
+	}
+	const tailCacheStart = 1 << 30
+	return tailCacheStart + pf.segBase*(maxTailGrowth+1) + i - listed
 }
 
 // numSlots is the number of parts the file has.
@@ -453,6 +467,26 @@ func (pf *postedFile) learnedPartSize() int64 {
 	pf.mu.RLock()
 	defer pf.mu.RUnlock()
 	return pf.partSize
+}
+
+func (pf *postedFile) rememberDiscName(name string) bool {
+	_, member := discPath(name)
+	if member == "" {
+		return false
+	}
+	pf.mu.Lock()
+	pf.discName = name
+	pf.mu.Unlock()
+	return true
+}
+
+func (pf *postedFile) discMemberName() string {
+	pf.mu.RLock()
+	defer pf.mu.RUnlock()
+	if pf.discName != "" {
+		return pf.discName
+	}
+	return pf.name
 }
 
 func (pf *postedFile) setName(n string) {

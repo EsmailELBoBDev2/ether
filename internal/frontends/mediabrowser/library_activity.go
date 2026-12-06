@@ -33,7 +33,7 @@ func latestPlayedQuery(r *http.Request) (bool, bool, error) {
 // path can scope to that item instead of 404ing: Jellyfin for Roku asks
 // /UserItems/Resume?parentId=<series> to show a resume button (#421).
 func activityView(r *http.Request) (string, bool, error) {
-	values := route.Query(r.URL.Query(), "ParentId")
+	values := libraryParents(r)
 	if len(values) > 1 {
 		return "", false, errors.New("ambiguous parent")
 	}
@@ -53,7 +53,7 @@ func activityView(r *http.Request) (string, bool, error) {
 // activityParentKey is the series or season a resume query is scoped to, or 0
 // when ParentId is absent or names a library view.
 func activityParentKey(r *http.Request) frontend.RatingKey {
-	values := route.Query(r.URL.Query(), "ParentId")
+	values := libraryParents(r)
 	if len(values) != 1 || values[0] == "" {
 		return 0
 	}
@@ -120,7 +120,10 @@ func (i *instance) libraryActivity(w http.ResponseWriter, r *http.Request, lates
 			// IsPlayed hides played items. An explicit query value wins.
 			played = false
 		}
-		r = r.WithContext(frontend.WithLatestPlayed(r.Context(), played))
+		ctx := frontend.WithLatestPlayed(r.Context(), played)
+		query := frontend.ItemQuery{MediaBrowserTypes: true}
+		parseIncludedItemTypes(r, &query)
+		r = r.WithContext(frontend.WithLatestTypes(ctx, query))
 	}
 	if view != "" {
 		if n, e := strconv.ParseInt(view, 10, 64); e == nil && ids.PersonalView(n) {
@@ -141,6 +144,13 @@ func (i *instance) libraryActivity(w http.ResponseWriter, r *http.Request, lates
 			}
 			return
 		}
+	}
+	// Infuse Direct requests a Latest shelf for each UserViews folder.
+	// Keep its library navigation intact and use the Designer folders for
+	// shelf content. The unscoped Latest endpoint still serves recent media.
+	if latest && view != "" && i.hasDesignerHome() && strings.EqualFold(device(r).Client, "Infuse-Direct") {
+		i.replyItems(w, r, []any{})
+		return
 	}
 	service, ok := i.host.Experience.(frontend.LibraryActivity)
 	if !ok {
@@ -312,9 +322,7 @@ func (i *instance) resumeUnderParent(w http.ResponseWriter, r *http.Request, vie
 		}
 	}
 	total := len(resumable)
-	start := min(offset, total)
-	end := min(start+limit, total)
-	i.writeListedTitles(w, r, viewer, resumable[start:end], nil, total, requireExact, offset, false)
+	i.writeListedTitles(w, r, viewer, paging.Slice(resumable, offset, limit), nil, total, requireExact, offset, false)
 }
 
 // resumeUnderParentTypes mirrors the resume row: playable movies and episodes.

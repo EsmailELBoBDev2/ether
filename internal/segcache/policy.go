@@ -70,6 +70,9 @@ func (c *Cache) Metrics() Metrics  { c.mu.Lock(); defer c.mu.Unlock(); return c.
 func (c *Cache) Directory() string { return c.dir }
 
 func (c *Cache) SetPolicy(p Policy) {
+	if c.passThrough {
+		return
+	}
 	c.mu.Lock()
 	c.policy = p
 	c.mu.Unlock()
@@ -90,7 +93,7 @@ func (c *Cache) Describe(id, title string, size int64) {
 // RecordProvenance merges observed reasons into the release's metadata. A
 // write failure is logged and never blocks byte admission.
 func (c *Cache) RecordProvenance(p core.CacheProvenance) {
-	if p.ReleaseID == "" {
+	if c.passThrough || p.ReleaseID == "" {
 		return
 	}
 	if c.shared != nil {
@@ -210,10 +213,18 @@ func (c *Cache) flushExperience() {
 	c.expMu.Unlock()
 }
 
-func (c *Cache) Sweep() {
+func (c *Cache) Sweep() { _ = c.SweepContext(context.Background()) }
+
+// SweepContext expires old releases and checks for cancellation between
+// releases. Entries removed from the index are unlinked before yielding.
+func (c *Cache) SweepContext(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if c.shared != nil {
 		c.shared.sweep(true)
-		return
+		c.trimPool()
+		return ctx.Err()
 	}
 	prot, shrank := c.protected()
 	c.evictMu.Lock() // a floor measurement must not see these bytes half-freed
@@ -222,7 +233,7 @@ func (c *Cache) Sweep() {
 	if c.closed {
 		c.mu.Unlock()
 		c.evictMu.Unlock()
-		return
+		return nil
 	}
 	if shrank || c.protShrank.Swap(false) {
 		c.parkDirty = true
@@ -230,6 +241,9 @@ func (c *Cache) Sweep() {
 	now := c.now()
 	var victims []*entry
 	for _, r := range c.rels {
+		if ctx.Err() != nil {
+			break
+		}
 		if c.pinnedLocked(r.id) || prot[r.id] {
 			continue
 		}
@@ -248,13 +262,28 @@ func (c *Cache) Sweep() {
 		c.logger.Warn("expire cache segments", "err", err)
 	}
 	c.evictMu.Unlock()
-	c.evict()
+	if ctx.Err() == nil {
+		c.evict()
+	}
+	return ctx.Err()
 }
 
 // Run expires idle bytes even when no new streams arrive.
-func (c *Cache) Run(ctx context.Context) {
+func (c *Cache) Run(ctx context.Context) { c.run(ctx, true) }
+
+// RunAccounting keeps the volume heartbeat and capacity enforcement live.
+// The host invokes age-based expiration from scheduled maintenance.
+func (c *Cache) RunAccounting(ctx context.Context) { c.run(ctx, false) }
+
+func (c *Cache) run(ctx context.Context, expire bool) {
+	if c.passThrough {
+		return
+	}
 	if c.shared == nil {
-		c.indexDisk(ctx)
+		if err := c.indexDisk(ctx); err != nil && ctx.Err() == nil {
+			c.logger.Warn("cache accounting directory", "err", err)
+		}
+		c.trimPool()
 	}
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
@@ -266,7 +295,11 @@ func (c *Cache) Run(ctx context.Context) {
 			if c.shared != nil {
 				c.shared.heartbeat()
 			}
-			c.Sweep()
+			if expire {
+				_ = c.SweepContext(ctx)
+			} else {
+				c.trimPool()
+			}
 		}
 	}
 }
@@ -278,23 +311,32 @@ func (c *Cache) victimLocked(protected map[string]bool) *entry {
 	if c.policy.Mode != "adaptive" || c.policy.ReplayBoost <= 0 {
 		return c.lru.tail
 	}
-	now := c.now()
 	var best *entry
 	var bestScore int64
 	for _, r := range c.rels {
 		if r.tail == nil || c.pinnedLocked(r.id) || protected[r.id] {
 			continue
 		}
-		boost := time.Duration(0)
-		if now.Sub(r.experience.LastPlayed) < 30*24*time.Hour {
-			boost = time.Duration(min(max(r.experience.Plays-1, 0), 8)) * c.policy.ReplayBoost
-		}
-		score := r.lastUsed + int64(boost)
+		score := c.victimAgeLocked(r.tail)
 		if best == nil || score < bestScore || (score == bestScore && r.id < best.rel.id) {
 			best, bestScore = r.tail, score
 		}
 	}
 	return best
+}
+
+// victimAgeLocked is the comparable last-use timestamp after applying the
+// configured replay boost. Adaptive mode scores a release as a whole.
+func (c *Cache) victimAgeLocked(e *entry) int64 {
+	if c.policy.Mode != "adaptive" || c.policy.ReplayBoost <= 0 {
+		return e.lastUsed
+	}
+	r := e.rel
+	boost := time.Duration(0)
+	if c.now().Sub(r.experience.LastPlayed) < 30*24*time.Hour {
+		boost = time.Duration(min(max(r.experience.Plays-1, 0), 8)) * c.policy.ReplayBoost
+	}
+	return r.lastUsed + int64(boost)
 }
 
 func (r *release) pushEntry(e *entry) {

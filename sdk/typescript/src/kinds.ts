@@ -6,11 +6,12 @@
  * sdk/conformance/kinds/fixture.json across all three SDKs.
  */
 import type { PluginContext } from "./router.ts";
-import { HEADER_VIEWER_TOKEN, MAX_KIND_VISIBLE_IDS, decodeBase64, encodeText, normalizeStreamUrlOptions } from "./host.ts";
+import { HEADER_VIEWER_TOKEN, MAX_KIND_VISIBLE_IDS, decodeBase64, decodeText, encodeText, normalizeStreamUrlOptions } from "./host.ts";
 import type {
   FrontendArt,
   FrontendBlob,
   FrontendMedia,
+  FrontendUpload,
   KindBrowseQuery,
   KindBrowseRequest,
   KindChangePage,
@@ -96,10 +97,11 @@ export interface FrontendAdapter<S = Record<string, unknown>> {
     headers: Record<string, string>,
     body: string,
     ctx?: PluginContext<S>,
+    upload?: FrontendUpload,
   ): MaybePromise<{
     status: number;
     headers?: Record<string, string>;
-    body: string;
+    body?: string;
     /** Ether serves cached bytes, an item's media, or an item's artwork instead of body. */
     blob?: FrontendBlob;
     media?: FrontendMedia;
@@ -156,7 +158,7 @@ export async function streamUrl<S = Record<string, unknown>>(
   if (!Number.isFinite(viewerId) || viewerId <= 0) {
     throw new Error("stream url: no authenticated viewer on this request");
   }
-  if (opts.source !== undefined || opts.absolute) {
+  if (opts.source !== undefined || opts.absolute || opts.wait) {
     return ctx.ether.frontend.streamUrl(viewerId, itemRef, opts);
   }
   return opts.partIndex === undefined
@@ -390,10 +392,32 @@ export async function dispatchKinds<S = Record<string, unknown>>(
     const query = frontendQuery(req);
     const qs = query.toString();
     if (qs) subPath += `?${qs}`;
-    const res = await adapter.handle(method, subPath, headers, frontendBodyString(req), ctx);
-    if (res.body.length > 10 * 1024 * 1024) return err(502, "adapter_error", "Frontend adapter response is larger than 10 MiB; serve media through Ether stream URLs.");
+    let upload = req.upload;
+    const marker = Object.keys(headers).find((key) => key.toLowerCase() === "x-ether-frontend-upload");
+    if (marker && headers[marker] === "1") {
+      try {
+        const metadata = req.bodyBase64 !== undefined
+          ? decodeText(decodeBase64(req.bodyBase64))
+          : req.body;
+        upload = (typeof metadata === "string" ? JSON.parse(metadata) : metadata) as FrontendUpload;
+      } catch {
+        return err(400, "invalid_upload", "Invalid frontend upload metadata.");
+      }
+      if (!upload || typeof upload !== "object" || Array.isArray(upload)) {
+        return err(400, "invalid_upload", "Invalid frontend upload metadata.");
+      }
+      delete headers[marker];
+    }
+    if (upload) {
+      const contentTypeKey = Object.keys(headers).find((key) => key.toLowerCase() === "content-type");
+      if (contentTypeKey) delete headers[contentTypeKey];
+      if (upload.contentType) headers["Content-Type"] = upload.contentType;
+    }
+    const res = await adapter.handle(method, subPath, headers, upload ? "" : frontendBodyString(req), ctx, upload);
+    const body = res.body ?? "";
+    if (body.length > 10 * 1024 * 1024) return err(502, "adapter_error", "Frontend adapter response is larger than 10 MiB; serve media through Ether stream URLs.");
     // A HEAD reply carries headers only, exactly as a real server would.
-    const out: RawResponse = { status: res.status, headers: res.headers ?? {}, body: method === "HEAD" ? "" : res.body };
+    const out: RawResponse = { status: res.status, headers: res.headers ?? {}, body: method === "HEAD" ? "" : body };
     if (res.blob) out.blob = res.blob;
     if (res.media) out.media = res.media;
     if (res.art) out.art = res.art;

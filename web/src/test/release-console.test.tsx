@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import type { createFakeServer } from "../mock/server";
 import { calls, renderApp } from "./harness";
 
 const WAIT = { timeout: 4000 };
@@ -32,8 +33,9 @@ describe("Release search", () => {
     ).toBeInTheDocument();
     expect(await screen.findByText("above profile max resolution", {}, WAIT)).toBeInTheDocument();
     expect(screen.getByText("cam not allowed")).toBeInTheDocument();
+    expect(screen.getByText("Choose this 3D copy in Play Version.")).toBeInTheDocument();
     expect(screen.getByText("Plays first")).toBeInTheDocument();
-    expect(calls(fake, "GET", `/releases/search?key=${movie.key}`)).toHaveLength(1);
+    expect(calls(fake, "POST", `/releases/search?key=${movie.key}`)).toHaveLength(1);
 
     const menus = screen.getAllByRole("button", { name: /^Actions for / });
     fireEvent.click(menus[1]!);
@@ -51,6 +53,80 @@ describe("Release search", () => {
     // The note shows on the search result and in the pinned list below,
     // which refreshes as soon as the pin is saved.
     await waitFor(() => expect(screen.getAllByText("best mix")).toHaveLength(2));
+  });
+
+  it("pins a release as a preference with fallback", async () => {
+    const { fake } = renderApp("/releases/pinned");
+    const movie = fake.catalog.filter((t) => t.type === "movie")[3]!;
+    await pickTitle(movie.title);
+    await screen.findByText("Plays first", {}, WAIT);
+    const menus = screen.getAllByRole("button", { name: /^Actions for / });
+    fireEvent.click(menus[1]!);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Pin to this title" }));
+    const drawer = await screen.findByRole("dialog", { name: "Pin release" });
+    // Strict is the default.
+    expect(within(drawer).getByRole("button", { name: "Mode" })).toHaveTextContent("Strict");
+    expect(within(drawer).getByText(/Auto playback stops/)).toBeInTheDocument();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Mode" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Prefer, with fallback" }));
+    expect(await within(drawer).findByText(/picks the next best release/)).toBeInTheDocument();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Pin release" }));
+    await waitFor(() => expect(calls(fake, "POST", "/releases/pins")).toHaveLength(1));
+    expect(calls(fake, "POST", "/releases/pins")[0]!.body).toMatchObject({
+      key: movie.key,
+      releaseId: `${movie.key}-r2`,
+      fallback: true,
+    });
+    // The search result and the pinned list both show the mode.
+    await waitFor(
+      () => expect(screen.getAllByText("Prefer, with fallback").length).toBeGreaterThanOrEqual(2),
+      WAIT,
+    );
+  });
+
+  it("pins a release by info hash and reports when a check cannot find it", async () => {
+    const { fake } = renderApp("/releases/pinned");
+    const movie = fake.catalog.filter((t) => t.type === "movie")[3]!;
+    await pickTitle(movie.title);
+    await screen.findByText("Plays first", {}, WAIT);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pin by info hash" }));
+    const drawer = await screen.findByRole("dialog", { name: "Pin by info hash" });
+    const saveBtn = within(drawer).getByRole("button", { name: "Pin release" });
+    expect(saveBtn).toBeDisabled();
+
+    fireEvent.change(within(drawer).getByLabelText("Info hash"), {
+      target: { value: "https://example.com/bad.torrent" },
+    });
+    expect(saveBtn).toBeDisabled();
+
+    const hash = "deadbeef0123456789abcdef0123456789abcdef";
+    const magnet = `magnet:?dn=${"Long+movie+name+".repeat(6)}&xt=urn%3Abtih%3A${hash}`;
+    fireEvent.change(within(drawer).getByLabelText("Info hash"), { target: { value: magnet } });
+    fireEvent.change(within(drawer).getByLabelText("Release name"), {
+      target: { value: "Held.Movie.2024.2160p.WEB-DL" },
+    });
+    expect(saveBtn).toBeEnabled();
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => expect(calls(fake, "POST", "/releases/pins")).toHaveLength(1));
+    expect(calls(fake, "POST", "/releases/pins")[0]!.body).toMatchObject({
+      key: movie.key,
+      infoHash: magnet,
+      name: "Held.Movie.2024.2160p.WEB-DL",
+    });
+    expect(await screen.findByText("Pinned release", {}, WAIT)).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: `Check health of the pin for ${movie.title} (${movie.year})`,
+      }),
+    );
+    await waitFor(() => expect(calls(fake, "POST", "/releases/health")).toHaveLength(1));
+    expect(await screen.findByText("Check failed", {}, WAIT)).toBeInTheDocument();
+    expect((await screen.findAllByText(/release not available/, {}, WAIT)).length).toBeGreaterThan(
+      0,
+    );
   });
 
   it("blocks a release with a reason and searches again without the cache", async () => {
@@ -74,7 +150,7 @@ describe("Release search", () => {
     await waitFor(() => expect(calls(fake, "POST", "/releases/forget")).toHaveLength(1));
     expect(calls(fake, "POST", "/releases/forget")[0]!.body).toEqual({ key: movie.key });
     await waitFor(() =>
-      expect(calls(fake, "GET", "/releases/search").some((c) => c.path.includes("fresh=1"))).toBe(
+      expect(calls(fake, "POST", "/releases/search").some((c) => c.path.includes("fresh=1"))).toBe(
         true,
       ),
     );
@@ -88,7 +164,7 @@ describe("Release search", () => {
     await choose("Release profile", "No profile limits");
     await waitFor(() =>
       expect(
-        calls(fake, "GET", "/releases/search").some((c) => c.path.includes("profile=none")),
+        calls(fake, "POST", "/releases/search").some((c) => c.path.includes("profile=none")),
       ).toBe(true),
     );
     await waitFor(() => expect(screen.queryByText("above profile max resolution")).toBeNull());
@@ -113,7 +189,7 @@ describe("Release search", () => {
     );
     await choose("Episode", /^E02 /);
     await waitFor(() =>
-      expect(calls(fake, "GET", `/releases/search?key=${show.key}.s1.e2`)).toHaveLength(1),
+      expect(calls(fake, "POST", `/releases/search?key=${show.key}.s1.e2`)).toHaveLength(1),
     );
     expect(
       await screen.findByRole(
@@ -145,7 +221,7 @@ describe("Release search", () => {
       WAIT,
     );
     await within(drawer).findByText("E01 · Chapter 1", {}, WAIT);
-    expect(calls(fake, "GET", `/releases/season?key=${show.key}.s1`)).toHaveLength(1);
+    expect(calls(fake, "POST", `/releases/season?key=${show.key}.s1`)).toHaveLength(1);
 
     // Switch from per-episode best candidates to the discovered season pack.
     fireEvent.click(within(drawer).getByRole("button", { name: "Release source" }));
@@ -178,6 +254,32 @@ describe("Release search", () => {
       await screen.findByRole("link", { name: `${show.title} S01E01` }, WAIT),
     ).toBeInTheDocument();
   });
+  it("pins a season as preferences with fallback", async () => {
+    const { fake } = renderApp("/releases/pinned");
+    const show = fake.catalog.find((t) => t.type === "show")!;
+    await pickTitle(show.title);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Season" })).toBeEnabled(), WAIT);
+    await choose("Season", "Season 1");
+    const bulkBtn = await screen.findByRole(
+      "button",
+      { name: "Pin a release for every episode" },
+      WAIT,
+    );
+    await waitFor(() => expect(bulkBtn).toBeEnabled(), WAIT);
+    fireEvent.click(bulkBtn);
+    const drawer = await screen.findByRole(
+      "dialog",
+      { name: "Pin a release for every episode" },
+      WAIT,
+    );
+    await within(drawer).findByText("E01 · Chapter 1", {}, WAIT);
+    expect(within(drawer).getByRole("button", { name: "Mode" })).toHaveTextContent("Strict");
+    fireEvent.click(within(drawer).getByRole("button", { name: "Mode" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Prefer, with fallback" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: /^Pin \d+ episodes$/ }));
+    await waitFor(() => expect(calls(fake, "POST", "/releases/pins/batch")).toHaveLength(1));
+    expect(calls(fake, "POST", "/releases/pins/batch")[0]!.body).toMatchObject({ fallback: true });
+  });
 });
 
 describe("Pinned releases", () => {
@@ -197,6 +299,58 @@ describe("Pinned releases", () => {
       expect(calls(fake, "DELETE", `/releases/pins/${movie.key}`)).toHaveLength(1),
     );
     expect(await screen.findByText("No pinned releases", {}, WAIT)).toBeInTheDocument();
+  });
+  it("shows each pin's mode and why a preference fell back", async () => {
+    const { fake } = renderApp("/releases/pinned", {}, (f) => {
+      const movie = f.catalog.filter((t) => t.type === "movie")[0]!;
+      const pin = f.releaseConsole.pins.get(movie.key)!;
+      f.releaseConsole.pins.set(movie.key, {
+        ...pin,
+        fallback: true,
+        lastStatus: "unhealthy",
+        lastReason: "missing articles",
+      });
+    });
+    const movie = fake.catalog.filter((t) => t.type === "movie")[0]!;
+    expect(
+      await screen.findByRole("link", { name: `${movie.title} (${movie.year})` }, WAIT),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Mode" })).toBeInTheDocument();
+    expect(screen.getByText("Prefer, with fallback")).toBeInTheDocument();
+    expect(screen.getByText("missing articles")).toBeInTheDocument();
+  });
+  it("shows the daily debrid check of preferred torrent pins only while it is on", async () => {
+    // The server marks the pins it checks only while the check is on.
+    const setup = (on: boolean) => (f: ReturnType<typeof createFakeServer>) => {
+      const [movie, other] = f.catalog.filter((t) => t.type === "movie");
+      const pin = f.releaseConsole.pins.get(movie!.key)!;
+      f.releaseConsole.pins.set(movie!.key, {
+        ...pin,
+        fallback: true,
+        ...(on
+          ? {
+              upkeep: true,
+              upkeepStatus: "missing" as const,
+              upkeepCheckedAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
+            }
+          : {}),
+      });
+      f.releaseConsole.pins.set(other!.key, {
+        ...pin,
+        titleKey: other!.key,
+        titleName: `${other!.title} (${other!.year})`,
+        fallback: true,
+        ...(on ? { upkeep: true } : {}),
+      });
+    };
+    const off = renderApp("/releases/pinned", {}, setup(false));
+    expect((await screen.findAllByText("Prefer, with fallback", {}, WAIT)).length).toBe(2);
+    expect(screen.queryByText("Missing")).not.toBeInTheDocument();
+    expect(screen.queryByText("Not checked yet")).not.toBeInTheDocument();
+    off.unmount();
+    renderApp("/releases/pinned", {}, setup(true));
+    expect(await screen.findByText("Missing", {}, WAIT)).toBeInTheDocument();
+    expect(screen.getByText("Not checked yet")).toBeInTheDocument();
   });
 });
 
@@ -250,6 +404,6 @@ describe("Release history", () => {
   it("does not keep a /releases/search page", async () => {
     const { fake } = renderApp("/releases/search?key=1000000000000550&title=Fight%20Club%20(1999)");
     expect(await screen.findByRole("tab", { name: "Profiles" }, WAIT)).toBeInTheDocument();
-    expect(calls(fake, "GET", "/releases/search?key=1000000000000550")).toHaveLength(0);
+    expect(calls(fake, "POST", "/releases/search?key=1000000000000550")).toHaveLength(0);
   });
 });

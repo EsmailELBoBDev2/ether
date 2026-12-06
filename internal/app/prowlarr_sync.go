@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,7 +74,7 @@ func (a *App) handleProwlarrTags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := a.resolveProwlarr(in.Config)
-	tags, err := newznab.ListProwlarrTags(r.Context(), cfg, newznab.Options{Logger: a.log})
+	tags, err := newznab.ListProwlarrTags(r.Context(), cfg, newznab.Options{Logger: a.log.With("component", "prowlarr")})
 	if err != nil {
 		a.writeProwlarrDiscoveryError(w, err)
 		return
@@ -92,8 +94,17 @@ func (a *App) handleProwlarrSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := a.resolveProwlarr(in.Config)
+	if cfg.DailyLimit < 0 || cfg.DailyGrabs < 0 || (cfg.UnlimitedDailyLimit && cfg.DailyLimit > 0) {
+		http.Error(w, "invalid Prowlarr settings", http.StatusBadRequest)
+		return
+	}
 	report, stopped, kept, err := a.syncProwlarr(r.Context(), cfg, in.Import)
 	if err != nil {
+		var lock *config.OperatorLockError
+		if errors.As(err, &lock) {
+			http.Error(w, lock.Error(), http.StatusForbidden)
+			return
+		}
 		if kept {
 			var rl *newznab.RateLimitError
 			if errors.As(err, &rl) {
@@ -153,11 +164,14 @@ func (a *App) syncProwlarr(ctx context.Context, cfg config.Prowlarr, commit bool
 	if cfg.Disabled {
 		if commit {
 			err := a.cfg.Update(func(c *config.Config) error { c.Prowlarr = cfg; return nil })
-			return newznab.ProwlarrDiscovery{}, 0, true, err
+			if err != nil {
+				return newznab.ProwlarrDiscovery{}, 0, false, fmt.Errorf("%w: %w", errProwlarrSave, err)
+			}
+			return newznab.ProwlarrDiscovery{}, 0, true, nil
 		}
 		return newznab.ProwlarrDiscovery{}, 0, true, nil
 	}
-	report, err := newznab.DiscoverProwlarrReport(ctx, cfg, newznab.Options{Logger: a.log})
+	report, err := newznab.DiscoverProwlarrReport(ctx, cfg, newznab.Options{Logger: a.log.With("component", "prowlarr")})
 	if err != nil {
 		if commit && a.hasLastProwlarrSet(cfg) {
 			a.noteProwlarrStatus("unreachable", true)
@@ -176,11 +190,11 @@ func (a *App) syncProwlarr(ctx context.Context, cfg config.Prowlarr, commit bool
 	}
 	stopped := 0
 	err = a.cfg.Update(func(c *config.Config) error {
-		stopped = applyProwlarrSync(c, cfg, report.Indexers)
+		stopped = applyProwlarrSync(c, cfg, report.Indexers, a.cfg.EnvironmentLock("prowlarr.apiKey") != "")
 		return nil
 	})
 	if err != nil {
-		return report, 0, false, errProwlarrSave
+		return report, 0, false, fmt.Errorf("%w: %w", errProwlarrSave, err)
 	}
 	a.noteProwlarrStatus("ok", false)
 	return report, stopped, false, nil
@@ -189,7 +203,7 @@ func (a *App) syncProwlarr(ctx context.Context, cfg config.Prowlarr, commit bool
 // applyProwlarrSync upserts found into c and records the connection.
 // Tags empty: leave every other indexer as it was.
 // Tags set: disable enabled indexers from this Prowlarr that are not in found.
-func applyProwlarrSync(c *config.Config, cfg config.Prowlarr, found []config.Indexer) (stopped int) {
+func applyProwlarrSync(c *config.Config, cfg config.Prowlarr, found []config.Indexer, linkKey bool) (stopped int) {
 	cfg.Tags = config.NormalizeProwlarrTags(cfg.Tags)
 	prefix := newznab.ProwlarrIDPrefix(cfg)
 	byID := map[string]int{}
@@ -199,8 +213,14 @@ func applyProwlarrSync(c *config.Config, cfg config.Prowlarr, found []config.Ind
 	kept := map[string]bool{}
 	for _, x := range found {
 		kept[x.ID] = true
-		imported := config.IndexerImport{DailyLimit: x.DailyLimit, DailyGrabs: x.DailyGrabs, Priority: x.Priority, Enabled: x.Enabled}
+		imported := config.IndexerImport{DailyLimit: x.DailyLimit, UnlimitedDailyLimit: x.UnlimitedDailyLimit, DailyGrabs: x.DailyGrabs, Priority: x.Priority, Enabled: x.Enabled, ConnectionKey: linkKey}
 		x.ProwlarrImport = &imported
+		if linkKey {
+			x.APIKey = ""
+			if i, ok := byID[x.ID]; ok {
+				x.APIKey = c.Indexers[i].APIKey
+			}
+		}
 		if i, ok := byID[x.ID]; ok {
 			c.Indexers[i] = mergeProwlarrIndexer(c.Indexers[i], x)
 		} else {
@@ -217,7 +237,7 @@ func applyProwlarrSync(c *config.Config, cfg config.Prowlarr, found []config.Ind
 			continue
 		}
 		// The sync's own stop: re-enabled when the tag comes back.
-		imported := config.IndexerImport{DailyLimit: x.DailyLimit, DailyGrabs: x.DailyGrabs, Priority: x.Priority}
+		imported := config.IndexerImport{DailyLimit: x.DailyLimit, UnlimitedDailyLimit: x.UnlimitedDailyLimit, DailyGrabs: x.DailyGrabs, Priority: x.Priority}
 		if x.ProwlarrImport != nil {
 			imported = *x.ProwlarrImport
 		}
@@ -238,8 +258,9 @@ func applyProwlarrSync(c *config.Config, cfg config.Prowlarr, found []config.Ind
 // rules match by indexer ID and survive sync automatically.
 func mergeProwlarrIndexer(old, fresh config.Indexer) config.Indexer {
 	prev := old.ProwlarrImport
-	if prev == nil || old.DailyLimit != prev.DailyLimit {
+	if prev == nil || old.DailyLimit != prev.DailyLimit || old.UnlimitedDailyLimit != prev.UnlimitedDailyLimit {
 		fresh.DailyLimit = old.DailyLimit
+		fresh.UnlimitedDailyLimit = old.UnlimitedDailyLimit
 	}
 	if prev == nil || old.DailyGrabs != prev.DailyGrabs {
 		fresh.DailyGrabs = old.DailyGrabs
@@ -250,14 +271,43 @@ func mergeProwlarrIndexer(old, fresh config.Indexer) config.Indexer {
 	if prev == nil || old.Enabled != prev.Enabled {
 		fresh.Enabled = old.Enabled
 	}
+	fresh.TimeoutSeconds = old.TimeoutSeconds
 	return fresh
 }
 
 func (a *App) resolveProwlarr(in config.Prowlarr) config.Prowlarr {
 	in.URL = strings.TrimSpace(in.URL)
+	stored := a.cfg.Get().Prowlarr
+	locked := a.cfg.LockedSettings()
+	if slices.Contains(locked, "prowlarr") {
+		return stored
+	}
+	if a.cfg.EnvironmentLock("prowlarr.url") != "" || slices.Contains(locked, "prowlarr.url") {
+		in.URL = stored.URL
+	}
+	if a.cfg.EnvironmentLock("prowlarr.apiKey") != "" || slices.Contains(locked, "prowlarr.apiKey") {
+		in.APIKey = stored.APIKey
+	}
+	if slices.Contains(locked, "prowlarr.disabled") {
+		in.Disabled = stored.Disabled
+	}
+	if slices.Contains(locked, "prowlarr.dailyLimit") {
+		in.DailyLimit = stored.DailyLimit
+	}
+	if slices.Contains(locked, "prowlarr.unlimitedDailyLimit") {
+		in.UnlimitedDailyLimit = stored.UnlimitedDailyLimit
+	}
+	if slices.Contains(locked, "prowlarr.dailyGrabs") {
+		in.DailyGrabs = stored.DailyGrabs
+	}
+	if slices.Contains(locked, "prowlarr.priority") {
+		in.Priority = stored.Priority
+	}
+	if slices.Contains(locked, "prowlarr.tags") {
+		in.Tags = slices.Clone(stored.Tags)
+	}
 	in.Tags = config.NormalizeProwlarrTags(in.Tags)
 	if in.APIKey == "" || in.APIKey == admin.RedactedSecret {
-		stored := a.cfg.Get().Prowlarr
 		if stored.APIKey != "" && sameProwlarrBase(stored.URL, in.URL) {
 			in.APIKey = stored.APIKey
 		} else {

@@ -28,9 +28,12 @@ import {
   PROFILE_DOWNLOAD,
   PROFILE_NONE,
   ageDays,
+  hasReleaseQuality,
+  normalizeInfoHash,
   qualityLabel,
   rangeLabel,
   releaseConsole,
+  releaseReasonLabel,
   type ChildTitle,
   type ConsoleRelease,
   type ConsoleSearch,
@@ -40,6 +43,7 @@ import { RecordDrawer } from "../sources/form";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { PinStatusBadge } from "./Pinned";
 import { SeasonPinDrawer } from "./SeasonPinDrawer";
+import { PinModeField, pinModeLabel } from "./pinMode";
 
 const pad = (n: number | undefined) => String(n ?? 0).padStart(2, "0");
 
@@ -197,7 +201,7 @@ function verdict(r: ConsoleRelease) {
                   score: r.formatScore,
                   minimum: r.minimumFormatScore,
                 })
-              : r.reason}
+              : releaseReasonLabel(r.reason)}
           </span>
         ) : null}
       </span>
@@ -246,13 +250,18 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
   );
   const [busy, setBusy] = useState(false);
   const [pinning, setPinning] = useState<ConsoleRelease | null>(null);
+  const [pinningByHash, setPinningByHash] = useState(false);
+  const [hashValue, setHashValue] = useState("");
+  const [hashName, setHashName] = useState("");
   const [note, setNote] = useState("");
+  const [fallback, setFallback] = useState(false);
   const [pinError, setPinError] = useState<unknown>(null);
   const [pinSaving, setPinSaving] = useState(false);
 
   const data = result.data && result.data.titleKey === key ? result.data : null;
   const rows = data?.releases ?? [];
   const name = data?.titleName || titleName || key;
+  const normalizedHash = normalizeInfoHash(hashValue);
 
   const act = async (fn: () => Promise<unknown>, done: string) => {
     setBusy(true);
@@ -335,9 +344,26 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
     setPinSaving(true);
     setPinError(null);
     try {
-      await releaseConsole.pin(key, pinning.release.id, note);
+      await releaseConsole.pin(key, pinning.release.id, note, fallback);
       toast.success(t("Release pinned"));
       setPinning(null);
+      await result.reload();
+      onPinsChanged?.();
+    } catch (e) {
+      setPinError(e);
+    } finally {
+      setPinSaving(false);
+    }
+  };
+
+  const saveHashPin = async () => {
+    if (!normalizedHash) return;
+    setPinSaving(true);
+    setPinError(null);
+    try {
+      await releaseConsole.pinByHash(key, hashValue, { name: hashName, note, fallback });
+      toast.success(t("Release pinned"));
+      setPinningByHash(false);
       await result.reload();
       onPinsChanged?.();
     } catch (e) {
@@ -413,6 +439,21 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
                 variant="outline"
                 size="sm"
                 disabled={busy}
+                onClick={() => {
+                  setHashValue("");
+                  setHashName("");
+                  setNote("");
+                  setFallback(false);
+                  setPinError(null);
+                  setPinningByHash(true);
+                }}
+              >
+                <PinIcon size={14} /> {t("Pin by info hash")}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
                 onClick={() => void searchAgain()}
               >
                 <RotateCcw size={14} /> {t("Search again")}
@@ -426,9 +467,12 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
                 <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-fg">
                   <PinIcon size={14} aria-hidden /> {t("Pinned release")}
                   <PinStatusBadge pin={data.pin} />
+                  <Badge variant="secondary">{pinModeLabel(data.pin.fallback)}</Badge>
                 </p>
                 <p className="break-all font-mono text-xs text-fg-muted">{data.pin.release.name}</p>
-                {data.pinNote ? <p className="text-xs text-warning">{data.pinNote}</p> : null}
+                {data.pinNote ? (
+                  <p className="text-xs text-warning">{releaseReasonLabel(data.pinNote)}</p>
+                ) : null}
                 {data.pin.note ? <p className="text-xs text-fg-muted">{data.pin.note}</p> : null}
               </div>
               <Button variant="outline" size="sm" disabled={busy} onClick={() => void unpin()}>
@@ -524,30 +568,36 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
                     key: "quality",
                     header: t("Quality"),
                     sortValue: (r) => r.release.info?.height ?? 0,
-                    cell: (r) => (
-                      <span className="block text-xs">
-                        <span className="block text-fg">{qualityLabel(r.release.info)}</span>
-                        {rangeLabel(r.release.info) || r.release.info?.edition ? (
-                          <span className="mt-1 flex flex-wrap gap-1">
-                            {rangeLabel(r.release.info) ? (
-                              <Badge variant="outline">{rangeLabel(r.release.info)}</Badge>
-                            ) : null}
-                            {r.release.info?.edition ? (
-                              <Badge variant="outline">{r.release.info.edition}</Badge>
-                            ) : null}
-                          </span>
-                        ) : null}
-                      </span>
-                    ),
+                    cell: (r) =>
+                      !hasReleaseQuality(r.release.info) && r.release.size <= 0 ? (
+                        <span className="text-xs text-fg-subtle">—</span>
+                      ) : (
+                        <span className="block text-xs">
+                          <span className="block text-fg">{qualityLabel(r.release.info)}</span>
+                          {rangeLabel(r.release.info) || r.release.info?.edition ? (
+                            <span className="mt-1 flex flex-wrap gap-1">
+                              {rangeLabel(r.release.info) ? (
+                                <Badge variant="outline">{rangeLabel(r.release.info)}</Badge>
+                              ) : null}
+                              {r.release.info?.edition ? (
+                                <Badge variant="outline">{r.release.info.edition}</Badge>
+                              ) : null}
+                            </span>
+                          ) : null}
+                        </span>
+                      ),
                   },
                   {
                     key: "size",
                     header: t("Size"),
                     align: "right",
                     sortValue: (r) => r.release.size,
-                    cell: (r) => (
-                      <span className="tabular-nums">{formatBytes(r.release.size)}</span>
-                    ),
+                    cell: (r) =>
+                      r.release.size <= 0 ? (
+                        <span className="text-fg-subtle">—</span>
+                      ) : (
+                        <span className="tabular-nums">{formatBytes(r.release.size)}</span>
+                      ),
                   },
                   {
                     key: "score",
@@ -608,6 +658,7 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
                                 icon: PinIcon,
                                 onSelect: () => {
                                   setNote("");
+                                  setFallback(false);
                                   setPinError(null);
                                   setPinning(r);
                                 },
@@ -670,11 +721,7 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
                 {pinning.release.indexer}
               </p>
             </div>
-            <p className="text-sm text-fg-muted">
-              {t(
-                "Every viewer gets this release first, whatever their quality profile, unless their app can't decode it, a viewer picks another version, or it fails its health check. Offline downloads keep their own profile.",
-              )}
-            </p>
+            <PinModeField id={`${id}-mode`} fallback={fallback} onChange={setFallback} />
             <Field
               label={t("Note")}
               htmlFor={`${id}-note`}
@@ -690,6 +737,72 @@ export function ReleaseSearch({ onPinsChanged }: { onPinsChanged?: () => void })
             </Field>
           </div>
         ) : null}
+      </RecordDrawer>
+
+      <RecordDrawer
+        open={pinningByHash}
+        title={t("Pin by info hash")}
+        description={name}
+        onClose={() => setPinningByHash(false)}
+        onSave={() => void saveHashPin()}
+        saving={pinSaving}
+        saveDisabled={!normalizedHash}
+        saveLabel={t("Pin release")}
+        error={pinError}
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-fg-muted">
+            {t(
+              "Pin a torrent already on your debrid account when searches no longer find it. Ether checks the hash when you play or check the pin.",
+            )}
+          </p>
+          <Field
+            label={t("Info hash")}
+            htmlFor={`${id}-hash`}
+            hint={
+              hashValue.trim() && !normalizedHash
+                ? t("Enter a 40-character hex or 32-character base32 info hash.")
+                : t("40-character hex or 32-character base32 info hash.")
+            }
+          >
+            <Input
+              id={`${id}-hash`}
+              className="font-mono"
+              value={hashValue}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(e) => setHashValue(e.currentTarget.value)}
+              placeholder="0123456789abcdef0123456789abcdef01234567"
+            />
+          </Field>
+          <Field
+            label={t("Release name")}
+            htmlFor={`${id}-hash-name`}
+            hint={t("Optional: shown until Ether reads the file name.")}
+          >
+            <Input
+              id={`${id}-hash-name`}
+              value={hashName}
+              maxLength={500}
+              onChange={(e) => setHashName(e.currentTarget.value)}
+              placeholder={t("e.g. Movie.2024.2160p.WEB-DL")}
+            />
+          </Field>
+          <PinModeField id={`${id}-hash-mode`} fallback={fallback} onChange={setFallback} />
+          <Field
+            label={t("Note")}
+            htmlFor={`${id}-hash-note`}
+            hint={t("Optional: why you pinned it.")}
+          >
+            <Input
+              id={`${id}-hash-note`}
+              value={note}
+              maxLength={500}
+              onChange={(e) => setNote(e.currentTarget.value)}
+              placeholder={t("e.g. the only encode with correct colours")}
+            />
+          </Field>
+        </div>
       </RecordDrawer>
     </>
   );

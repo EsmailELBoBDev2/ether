@@ -77,6 +77,66 @@ func (s *Server) preferredSelection(ctx context.Context, u *frontend.Viewer, key
 	return sel
 }
 
+// languageVersionSelection points a per-language version's selected
+// audio at its own language's track (the shared releasepolicy picker,
+// so the badge and the playback plan never disagree). Any other
+// selector leaves the selection unchanged.
+func languageVersionSelection(sel selection, info frontend.MediaInfo, selector string) selection {
+	if lang := frontend.VersionSlotLanguage(selector); lang != "" {
+		if pos := frontend.AudioPositionForLanguage(info, lang); pos >= 0 {
+			sel.audio, sel.audioSet, sel.audioStream = pos, true, &info.Streams[pos]
+		}
+	}
+	return sel
+}
+
+// mediaTrackSelection keeps startup metadata and the play queue on the
+// selection already admitted for the opened add-on file.
+func (s *Server) mediaTrackSelection(ctx context.Context, pr *Request, t *frontend.Title, ps *frontend.PlaySession, info frontend.MediaInfo, stored selection) selection {
+	sel := resolveSelection(stored, info)
+	if ps != nil && ps.Resolution != nil {
+		if entry, ok := s.sessionEntryForStart(pr, "", t.Key); ok && entry.playID == ps.ID &&
+			entry.matchesSource(ps) {
+			if pos := entryAudioPosition(entry); !sel.audioSet && pos >= 0 {
+				sel.audio, sel.audioSet, sel.audioStream = pos, true, &entry.info.Streams[pos]
+			}
+			if !sel.subtitleSet && ps.Resolution.Release.IsAddonHTTPStream() {
+				sel.subtitle, sel.subtitleSet, sel.subtitleStream = -1, true, nil
+				if pos := entry.subtitle; pos >= 0 && pos < len(entry.info.Streams) {
+					sel.subtitle, sel.subtitleStream = pos, &entry.info.Streams[pos]
+				}
+			}
+			sel = resolveSelection(sel, info)
+		}
+	}
+	sel = s.audioFallbackSelection(ctx, pr, ps, info, sel)
+	// A session opened for a per-language version shows that
+	// language's track selected unless a track was already chosen.
+	if ps != nil && ps.Resolution != nil && !sel.audioSet {
+		sel = languageVersionSelection(sel, info, ps.Resolution.VersionSelector)
+	}
+	return s.preferredSelection(ctx, pr.User, t.Key, info, t.Language, sel)
+}
+
+func (s *Server) audioFallbackSelection(ctx context.Context, pr *Request, ps *frontend.PlaySession, info frontend.MediaInfo, sel selection) selection {
+	if ps == nil || ps.AudioFallback == nil {
+		return sel
+	}
+	for pos, stream := range info.Streams {
+		switch stream.Type {
+		case "audio":
+			if !sel.audioSet && stream.Index == ps.AudioFallback.Audio {
+				sel.audio, sel.audioSet, sel.audioStream = pos, true, &info.Streams[pos]
+			}
+		case "subtitle":
+			if !sel.subtitleSet && stream.Index == ps.AudioFallback.Subtitle && !s.rememberedSubtitleOff(ctx, pr, ps.Key) {
+				sel.subtitle, sel.subtitleSet, sel.subtitleStream = pos, true, &info.Streams[pos]
+			}
+		}
+	}
+	return sel
+}
+
 // rememberedSubtitleOff reports a viewer who turned subtitles off for key's
 // title. An unavailable store reads as no remembered choice.
 func (s *Server) rememberedSubtitleOff(ctx context.Context, pr *Request, key frontend.RatingKey) bool {
@@ -179,10 +239,6 @@ func (s *Server) rememberStreamRequest(r *http.Request, user *frontend.Viewer, k
 		}
 	}
 }
-func (s *Server) addStreamFeatures(ctx context.Context, pr *Request, t *frontend.Title, m *model.Metadata) {
-	info, _ := s.mediaInfoFor(ctx, pr, t)
-	s.addProbedStreamFeatures(ctx, t.Key, info, m)
-}
 func (s *Server) addProbedStreamFeatures(ctx context.Context, key frontend.RatingKey, info frontend.MediaInfo, m *model.Metadata) {
 	if info.Estimated {
 		return
@@ -190,25 +246,7 @@ func (s *Server) addProbedStreamFeatures(ctx context.Context, key frontend.Ratin
 	if info.Duration > 0 {
 		m.Duration = info.Duration.Milliseconds()
 	}
-	partID := int64(key)
-	if len(m.Media) > 0 && len(m.Media[0].Part) > 0 {
-		partID = m.Media[0].Part[0].ID
-	}
-	for _, media := range m.Media {
-		if media.Selected != nil && *media.Selected && len(media.Part) > 0 {
-			partID = media.Part[0].ID
-			break
-		}
-	}
-	for i, c := range info.Chapters {
-		if c.Start < 0 || c.End <= c.Start || c.End > info.Duration {
-			continue
-		}
-		m.Chapter = append(m.Chapter, model.Chapter{ID: tagID("chapter", strconv.FormatInt(partID, 10)+"/"+strconv.Itoa(i)+"/"+strconv.FormatInt(c.Start.Milliseconds(), 10)+"/"+strconv.FormatInt(c.End.Milliseconds(), 10)), Index: i + 1, Title: c.Title, StartTimeOffset: c.Start.Milliseconds(), EndTimeOffset: c.End.Milliseconds()})
-	}
-	if len(m.Chapter) > 0 {
-		m.ChapterSource = "media"
-	}
+	addMediaChapters(key, info, m)
 	ranges, err := s.exp().PlaybackMarkerRanges(ctx, s.markers, key, info)
 	if err != nil {
 		s.log.Debug("marker provider unavailable", "error", err)
@@ -230,6 +268,28 @@ func (s *Server) addProbedStreamFeatures(ctx context.Context, key frontend.Ratin
 		}
 		id++
 		m.Marker = append(m.Marker, model.Marker{ID: id, Type: v.Type, StartTimeOffset: v.StartMS, EndTimeOffset: v.EndMS, Final: model.Ptr(v.Final && i == lastCredits)})
+	}
+}
+
+func addMediaChapters(key frontend.RatingKey, info frontend.MediaInfo, m *model.Metadata) {
+	partID := int64(key)
+	if len(m.Media) > 0 && len(m.Media[0].Part) > 0 {
+		partID = m.Media[0].Part[0].ID
+	}
+	for _, media := range m.Media {
+		if media.Selected != nil && *media.Selected && len(media.Part) > 0 {
+			partID = media.Part[0].ID
+			break
+		}
+	}
+	for i, c := range info.Chapters {
+		if c.Start < 0 || c.End <= c.Start || c.End > info.Duration {
+			continue
+		}
+		m.Chapter = append(m.Chapter, model.Chapter{ID: tagID("chapter", strconv.FormatInt(partID, 10)+"/"+strconv.Itoa(i)+"/"+strconv.FormatInt(c.Start.Milliseconds(), 10)+"/"+strconv.FormatInt(c.End.Milliseconds(), 10)), Index: i + 1, Title: c.Title, StartTimeOffset: c.Start.Milliseconds(), EndTimeOffset: c.End.Milliseconds()})
+	}
+	if len(m.Chapter) > 0 {
+		m.ChapterSource = "media"
 	}
 }
 
@@ -273,7 +333,13 @@ func (s *Server) preloadPageStreams(ctx context.Context, pr *Request, ts []front
 	}
 	var probedKeys []frontend.RatingKey
 	if len(playable) > 0 && s.playback() != nil {
-		if pre, ok := s.playback().(resumePagePreloader); ok {
+		if page, ok := ctx.Value(hubTitlePageKey{}).(hubTitlePage); ok && page.resumes != nil {
+			for _, k := range playable {
+				if page.resumes[k] {
+					probedKeys = append(probedKeys, k)
+				}
+			}
+		} else if pre, ok := s.playback().(resumePagePreloader); ok {
 			ctx, probedKeys = pre.PreloadResumes(ctx, pr.User, playable)
 		}
 		if !o.detail && !o.detailEpisodes {

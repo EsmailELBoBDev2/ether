@@ -1,3 +1,5 @@
+import { useAppOptional } from "../../app-context";
+import { SearchSetting } from "./SearchSetting";
 import { SubtabNav } from "../../components/layout";
 import { parseDuration, formatDuration, type DurationUnit } from "./duration";
 import { SettingAnchor } from "../../components/SettingFocus";
@@ -29,7 +31,7 @@ import { LANGUAGE_TAGS } from "../libraries/browser/CatalogPickers";
 
 type Obj = Record<string, unknown>;
 
-export type FieldDef =
+export type FieldDef = { environmentLock?: string } & (
   | { key: string; label: string; help?: ReactNode; kind: "group"; fields: FieldDef[] }
   | {
       key: string;
@@ -67,6 +69,8 @@ export type FieldDef =
       optionsFrom?: string;
       numeric?: boolean;
       defaultValue?: string;
+      search?: boolean;
+      placeholder?: string;
     }
   | {
       key: string;
@@ -107,7 +111,29 @@ export type FieldDef =
       placeholder?: string;
       wide?: boolean;
     }
-  | { key: string; label: string; help?: ReactNode; kind: "title" };
+  | { key: string; label: string; help?: ReactNode; kind: "title" }
+  /** Multiline text; code is monospaced without spell check (CSS). */
+  | {
+      key: string;
+      label: string;
+      help?: ReactNode;
+      kind: "textarea";
+      placeholder?: string;
+      lines?: number;
+      code?: boolean;
+    }
+  /** A #rrggbb colour. */
+  | { key: string; label: string; help?: ReactNode; kind: "color" }
+  /** A list of rows, each an object with one value per column. */
+  | {
+      key: string;
+      label: string;
+      help?: ReactNode;
+      kind: "rows";
+      columns: FieldDef[];
+      addLabel?: string;
+    }
+);
 
 export interface FieldGroup {
   /** Stable identity for code that picks groups; titles are translated copy. */
@@ -363,6 +389,10 @@ const UNIT_BYTES = { GiB: 1024 ** 3, MiB: 1024 ** 2 } as const;
  * Renders one field as an AppKit SettingsRow. `errors` is keyed by the
  * field's dotted path; the row carries `data-setting` so ⌘K can jump to it.
  */
+export function environmentLockNote(variable: string) {
+  return t("Set by the {variable} environment variable.", { variable });
+}
+
 export function SchemaField(props: {
   def: FieldDef;
   value: unknown;
@@ -374,10 +404,40 @@ export function SchemaField(props: {
   searchOptions?: SearchOptions;
   disabled?: boolean;
 }) {
-  if (props.def.kind === "hidden") return null;
+  const boot = useAppOptional()?.boot;
+  const variable = props.def.environmentLock ?? boot?.environmentLocks?.[props.path];
+  const locked = boot?.locked?.includes(props.path);
+  const external =
+    props.path === "extras.resolverCommand" ||
+    props.path === "extras.resolverArgs" ||
+    props.path === "transcode.ffmpegPath" ||
+    props.path === "transcode.ffprobePath" ||
+    props.path === "transcode.rtxVideo.executablePath";
+  if (
+    props.def.kind === "hidden" ||
+    (external && boot?.capabilities?.["external-commands"] === false)
+  )
+    return null;
   return (
     <SettingAnchor id={props.def.key}>
-      <SchemaFieldBody {...props} />
+      {variable ? (
+        <fieldset disabled aria-label={environmentLockNote(variable)}>
+          <SchemaFieldBody
+            {...props}
+            def={props.def.kind === "secret" ? { ...props.def, kind: "readonly" } : props.def}
+            disabled
+            onChange={() => {}}
+          />
+          <p className="px-4 pb-2 text-xs text-fg-muted">{environmentLockNote(variable)}</p>
+        </fieldset>
+      ) : locked ? (
+        <fieldset disabled aria-label={t("Fixed by operator policy")}>
+          <SchemaFieldBody {...props} disabled onChange={() => {}} />
+          <p className="px-4 pb-2 text-xs text-fg-muted">{t("Fixed by operator policy")}</p>
+        </fieldset>
+      ) : (
+        <SchemaFieldBody {...props} />
+      )}
     </SettingAnchor>
   );
 }
@@ -446,6 +506,51 @@ function SchemaFieldBody({
     }
     case "hidden":
       return null;
+    case "textarea":
+      return (
+        <SettingsRow
+          stacked
+          title={<label htmlFor={id}>{def.label}</label>}
+          description={description}
+        >
+          <Textarea
+            id={id}
+            className={def.code ? "w-full font-mono text-xs" : "w-full"}
+            rows={def.lines ?? 6}
+            spellCheck={def.code ? false : undefined}
+            aria-label={def.label}
+            aria-invalid={resolvedError ? true : undefined}
+            disabled={isDisabled}
+            placeholder={def.placeholder}
+            value={String(value ?? "")}
+            onChange={(e) => onChange(e.currentTarget.value)}
+          />
+        </SettingsRow>
+      );
+    case "color":
+      return (
+        <SettingsRow
+          className={rowClassName}
+          title={<label htmlFor={id}>{def.label}</label>}
+          description={description}
+          control={<ColorControl id={id} label={def.label} value={value} onChange={onChange} />}
+        />
+      );
+    case "rows":
+      return (
+        <SettingsRow stacked title={def.label} description={description}>
+          <RowsControl
+            def={def}
+            value={value}
+            onChange={onChange}
+            path={path}
+            errors={errors}
+            loadOptions={loadOptions}
+            searchOptions={searchOptions}
+            disabled={isDisabled}
+          />
+        </SettingsRow>
+      );
     case "json":
       return <JsonRow label={def.label} value={value} onChange={onChange} error={resolvedError} />;
     case "bool":
@@ -518,6 +623,18 @@ function SchemaFieldBody({
       );
     }
     case "select":
+      if (def.search && searchOptions) {
+        return (
+          <SearchSetting
+            field={def}
+            value={value}
+            onChange={(v) => onChange(def.numeric ? Number(v) : v)}
+            description={description}
+            searchOptions={searchOptions}
+            disabled={isDisabled}
+          />
+        );
+      }
       return (
         <SelectRow
           def={def}
@@ -1429,7 +1546,7 @@ function MoreFields({
 }
 
 /** A collapsible advanced group (plugin SettingsSchema.groups[].advanced). */
-function CollapsibleGroup({
+export function CollapsibleGroup({
   group,
   value,
   onChange,
@@ -1458,6 +1575,7 @@ function CollapsibleGroup({
       <button
         type="button"
         aria-expanded={open}
+        data-more={group.id}
         onClick={() => setOpen((o) => !o)}
         className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left text-sm font-medium text-fg hover:bg-surface-hover"
       >
@@ -1507,6 +1625,7 @@ export function SchemaGroups({
   footer,
   loadOptions,
   searchOptions,
+  showUnknownFields = true,
 }: {
   groups: FieldGroup[];
   value: Obj;
@@ -1516,6 +1635,7 @@ export function SchemaGroups({
   footer?: ReactNode;
   loadOptions?: LoadOptions;
   searchOptions?: SearchOptions;
+  showUnknownFields?: boolean;
 }) {
   const primaryGroups = useMemo(() => groups.filter((g) => !g.advanced), [groups]);
   const advancedGroups = useMemo(() => groups.filter((g) => g.advanced), [groups]);
@@ -1527,7 +1647,7 @@ export function SchemaGroups({
     if (at >= 0) setActive(String(at));
   }, [errors, primaryGroups, prefix]);
   const known = new Set(groups.flatMap((g) => [...g.fields, ...(g.more ?? [])].map((f) => f.key)));
-  const extra = Object.keys(value).filter((k) => !known.has(k));
+  const extra = showUnknownFields ? Object.keys(value).filter((k) => !known.has(k)) : [];
   const hasAdvanced = advancedGroups.length > 0;
   const sectionFooter = hasAdvanced ? undefined : footer;
   const body = (
@@ -1739,6 +1859,178 @@ function JsonRow({
         }}
       />
     </SettingsRow>
+  );
+}
+
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+
+function ColorControl({
+  id,
+  label,
+  value,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: unknown;
+  onChange: (v: unknown) => void;
+}) {
+  const text = typeof value === "string" ? value : "";
+  const [draft, setDraft] = useState(text);
+  useEffect(() => setDraft(text), [text]);
+  return (
+    <span className="flex items-center gap-2">
+      <input
+        type="color"
+        aria-label={label}
+        className="h-8 w-10 cursor-pointer rounded border border-border bg-transparent p-0.5"
+        value={HEX_COLOR.test(text) ? text : "#000000"}
+        onChange={(e) => onChange(e.currentTarget.value)}
+      />
+      <Input
+        id={id}
+        className="w-28 font-mono"
+        aria-label={t("{label} hex code", { label })}
+        placeholder="#e3424f"
+        value={draft}
+        onChange={(e) => {
+          const next = e.currentTarget.value.trim();
+          setDraft(next);
+          if (next === "" || HEX_COLOR.test(next)) onChange(next);
+        }}
+      />
+    </span>
+  );
+}
+
+function RowsControl({
+  def,
+  value,
+  onChange,
+  path,
+  errors,
+  loadOptions,
+  searchOptions,
+  disabled,
+}: {
+  def: Extract<FieldDef, { kind: "rows" }>;
+  value: unknown;
+  onChange: (v: unknown) => void;
+  path: string;
+  errors?: Record<string, string>;
+  loadOptions?: LoadOptions;
+  searchOptions?: SearchOptions;
+  disabled?: boolean;
+}) {
+  const rows = Array.isArray(value) ? value.map(asObj) : [];
+  const set = (next: Obj[]) => onChange(next);
+  // Rows open while new or when one has no name yet; saved ones fold to
+  // their name so long lists (and CSS boxes) stay easy to scan.
+  const [open, setOpen] = useState<Set<number>>(() => new Set());
+  // A row is titled by its first text or select column (a select shows its
+  // option's label, such as the occasion a row customizes).
+  const nameCol = def.columns.find((c) => c.kind === "text" || c.kind === "select");
+  const nameOf = (row: Obj): string => {
+    const v = nameCol ? row[nameCol.key] : undefined;
+    if (v === undefined || v === null || String(v).trim() === "") return "";
+    if (nameCol?.kind === "select") {
+      return nameCol.options.find((o) => String(o.value) === String(v))?.label ?? String(v);
+    }
+    return typeof v === "string" ? v.trim() : "";
+  };
+  const titleOf = (row: Obj, i: number) =>
+    nameOf(row) || t("{label} {number}", { label: def.label, number: i + 1 });
+  const hasError = (i: number) =>
+    Object.keys(errors ?? {}).some((k) => k.startsWith(`${path}.${i}.`));
+  return (
+    <div className="space-y-2">
+      {rows.map((row, i) => {
+        const named = nameOf(row) !== "";
+        const expanded = open.has(i) || !named || hasError(i);
+        const toggle = () =>
+          setOpen((prev) => {
+            const next = new Set(prev);
+            if (next.has(i)) next.delete(i);
+            else next.add(i);
+            return next;
+          });
+        return (
+          <div
+            key={i}
+            role="group"
+            aria-label={titleOf(row, i)}
+            className="rounded-lg border border-border bg-bg-subtle/40"
+          >
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5">
+              <button
+                type="button"
+                className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm font-medium text-fg"
+                aria-expanded={expanded}
+                disabled={!named}
+                onClick={toggle}
+              >
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 text-fg-muted transition-transform ${expanded ? "" : "-rotate-90"}`}
+                  aria-hidden
+                />
+                <span className="truncate">{titleOf(row, i)}</span>
+              </button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={disabled}
+                aria-label={t("Remove {label}", { label: titleOf(row, i) })}
+                onClick={() => {
+                  setOpen(
+                    (prev) =>
+                      new Set(
+                        [...prev]
+                          .filter((j) => j < i)
+                          .concat([...prev].filter((j) => j > i).map((j) => j - 1)),
+                      ),
+                  );
+                  set(rows.filter((_, j) => j !== i));
+                }}
+              >
+                <X className="h-4 w-4" aria-hidden />
+              </Button>
+            </div>
+            {expanded
+              ? def.columns.map((col) => (
+                  <SchemaField
+                    key={col.key}
+                    def={col}
+                    value={row[col.key]}
+                    path={`${path}.${i}.${col.key}`}
+                    errors={errors}
+                    error={errorForPath(errors, `${path}.${i}.${col.key}`)}
+                    loadOptions={loadOptions}
+                    searchOptions={searchOptions}
+                    disabled={disabled}
+                    onChange={(v) =>
+                      set(rows.map((r, j) => (j === i ? { ...r, [col.key]: v } : r)))
+                    }
+                  />
+                ))
+              : null}
+          </div>
+        );
+      })}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={disabled}
+        onClick={() => {
+          setOpen((prev) => new Set(prev).add(rows.length));
+          set([...rows, {}]);
+        }}
+      >
+        <Plus className="h-4 w-4" aria-hidden />
+        {def.addLabel ?? t("Add")}
+      </Button>
+    </div>
   );
 }
 

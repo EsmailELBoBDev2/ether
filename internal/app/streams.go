@@ -3,9 +3,9 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -56,10 +56,11 @@ func (a *App) enrichSubtitles(ctx context.Context, t *core.Title, u *core.User, 
 }
 
 var (
-	_ frontend.SubtitleSidecarSource  = subtitleSurface{}
-	_ frontend.SubtitleSidecarCatalog = subtitleSurface{}
-	_ frontend.SubtitleSidecarSearch  = subtitleSurface{}
-	_ frontend.SubtitleSidecarUpload  = subtitleSurface{}
+	_ frontend.SubtitleSidecarSource   = subtitleSurface{}
+	_ frontend.SubtitleSidecarCatalog  = subtitleSurface{}
+	_ frontend.SubtitleSidecarSearch   = subtitleSurface{}
+	_ frontend.SubtitleSidecarUpload   = subtitleSurface{}
+	_ frontend.OfflineDownloadSidecars = subtitleSurface{}
 )
 
 func (s subtitleSurface) OpenFormat(id, format string) (io.ReadCloser, string, error) {
@@ -85,6 +86,19 @@ func (s subtitleSurface) CachedSidecars(ctx context.Context, t *core.Title, u *c
 		out = append(out, s.app.subtitles.ManualSidecars(t, embedded)...)
 	}
 	return out
+}
+
+func (s subtitleSurface) CachedDownloadSidecars(ctx context.Context, t *core.Title, u *core.User, source *frontend.OfflineDownloadSource) []core.StreamInfo {
+	embedded := source.Media.Streams
+	var tracks []core.StreamInfo
+	if source.ReleaseName != "" {
+		hash, size := s.app.subtitles.CachedVideoHash(t, source.ReleaseName)
+		if size != source.Size {
+			hash = ""
+		}
+		tracks, _ = s.app.subtitles.SidecarsWithHash(ctx, t, s.app.subtitleUser(ctx, u), embedded, source.ReleaseName, hash, s.app.subtitlePrefs(ctx, u))
+	}
+	return append(tracks, s.app.subtitles.ManualSidecars(t, slices.Concat(embedded, tracks))...)
 }
 
 // subtitleSearchLanguages preserves an explicit client choice; otherwise resolve
@@ -175,20 +189,24 @@ func (s subtitleSurface) SearchSubtitles(ctx context.Context, t *core.Title, u *
 	return out, nil
 }
 
+func (s subtitleSurface) BackgroundSubtitlePick(id int64) bool {
+	return s.app.lang != nil && langfeat.IsTranslationOffer(id)
+}
+
 func (s subtitleSurface) DownloadSubtitle(ctx context.Context, t *core.Title, user *core.User, id int64) (core.StreamInfo, error) {
+	clientID := ""
+	if pr := plex.FromContext(ctx); pr != nil {
+		clientID = pr.ClientID
+	}
 	if s.app.lang != nil && langfeat.IsReserved(id) {
-		st, err := s.app.lang.Fulfill(ctx, user, t, id)
-		if err == nil || !errors.Is(err, core.ErrNotFound) {
+		st, err := s.app.lang.Fulfill(ctx, user, t, id, clientID)
+		if !errors.Is(err, core.ErrNotFound) {
 			return st, err
 		}
 	}
 	st, err := s.app.subtitles.DownloadOnDemand(ctx, t, id)
 	if err != nil {
 		return st, err
-	}
-	clientID := ""
-	if pr := plex.FromContext(ctx); pr != nil {
-		clientID = pr.ClientID
 	}
 	s.app.startSubtitleCorrection(ctx, t, st.ExternalURL, s.app.playSession(user, t, clientID))
 	return st, nil
@@ -232,9 +250,8 @@ func lookupPlaySession(p playSessionFinder, surface string, userID int64, client
 	}
 	if sessionSurface(surface) != "" {
 		// The broker opens a Jellyfin or Emby play under the protocol-scoped
-		// client key (len:protocol+device), not the raw device id adapters
-		// hand in.
-		for _, id := range []string{clientID, fmt.Sprintf("%d:%s%s", len(surface), surface, clientID)} {
+		// client key, not the raw device id adapters hand in.
+		for _, id := range []string{clientID, frontend.PlaybackClientID(frontend.Protocol(surface), clientID)} {
 			if sess, ok := p.SessionForSurfaceClient(surface, userID, id, key); ok && sess != nil && !sess.PreparedOnly {
 				return sess
 			}
@@ -385,7 +402,10 @@ func (a *App) liveReleaseAccess(sess *core.PlaySession) subtitles.ReleaseAccess 
 	return access
 }
 
-func (s subtitleSurface) UploadSubtitle(_ context.Context, t *core.Title, _ *core.User, filename, format, language string, body []byte) (core.StreamInfo, error) {
+func (s subtitleSurface) UploadSubtitle(_ context.Context, t *core.Title, user *core.User, filename, format, language string, body []byte) (core.StreamInfo, error) {
+	if user == nil || !user.IsOwner {
+		return core.StreamInfo{}, core.ErrUnauthorized
+	}
 	return s.app.subtitles.StoreUpload(t, filename, format, language, body)
 }
 

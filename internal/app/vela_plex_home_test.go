@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/plextv"
 )
 
@@ -126,10 +127,14 @@ func TestVelaPlexHomeProfilesEndToEnd(t *testing.T) {
 	if err := a.users.BootstrapOwner(ctx, a.cfg.Read().Plex); err != nil {
 		t.Fatal(err)
 	}
+	if _, known := a.users.PlexHomeSwitchAvailable(a.users.ActivePlexUserByPlexID(42)); known {
+		t.Fatal("owner bootstrap alone should leave Home eligibility unknown")
+	}
 	if err := a.users.SyncFriends(ctx, []plextv.Friend{
 		{Owned: true, PlexID: 42, Token: "owner-synced-token"},
 		{PlexID: 300, UUID: "u-kid", Username: "kid", Title: "Kid", Token: "kid-synced-token", Home: true, Restricted: true, AllLibs: true},
 		{PlexID: 301, UUID: "u-guest", Username: "guest", Title: "Guest", Token: "guest-synced-token", Home: true, AllLibs: true},
+		{PlexID: 302, UUID: "u-friend", Username: "friend", Token: "friend-synced-token", AllLibs: true},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -175,8 +180,8 @@ func TestVelaPlexHomeProfilesEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(capsRec.Body.Bytes(), &caps); err != nil {
 		t.Fatal(err)
 	}
-	if caps["plexHomeProfiles"] != true || caps["plexAccountSignIn"] != true {
-		t.Fatalf("capabilities = plexHomeProfiles %v plexAccountSignIn %v", caps["plexHomeProfiles"], caps["plexAccountSignIn"])
+	if caps["plexHomeProfiles"] != true || caps["plexHomeProfileEnroll"] != true || caps["plexAccountSignIn"] != true {
+		t.Fatalf("capabilities = plexHomeProfiles %v plexHomeProfileEnroll %v plexAccountSignIn %v", caps["plexHomeProfiles"], caps["plexHomeProfileEnroll"], caps["plexAccountSignIn"])
 	}
 
 	// Selection lists only active Ether viewers mapped to the Home:
@@ -349,5 +354,140 @@ func TestVelaPlexHomeProfilesEndToEnd(t *testing.T) {
 	}
 	if got := getLib(kidTokens.AccessToken); got != http.StatusUnauthorized {
 		t.Fatalf("kid session after switch = %d, want 401 (revoked)", got)
+	}
+
+	t.Run("enrollment", func(t *testing.T) {
+		friend := a.users.ActivePlexUserByPlexID(302)
+		if friend == nil {
+			t.Fatal("shared viewer outside Plex Home is missing")
+		}
+		friendProfile, err := ids.GUID(ids.User, friend.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		challenge := post("/vela/v0/auth/plex/profiles/challenge", `{"idempotencyKey":"enroll-challenge","device":`+device+`}`, ownerTokens.AccessToken)
+		var selection struct{ SelectionToken string }
+		if challenge.Code != http.StatusOK || json.Unmarshal(challenge.Body.Bytes(), &selection) != nil || selection.SelectionToken == "" {
+			t.Fatalf("enrollment challenge = %d: %s", challenge.Code, challenge.Body.String())
+		}
+		enroll := func(id, pin, key, access string) *httptest.ResponseRecorder {
+			return post("/vela/v0/auth/plex/profile/enroll", fmt.Sprintf(`{"selectionToken":%q,"profileId":%q,"pin":%q,"idempotencyKey":%q,"device":%s}`, selection.SelectionToken, id, pin, key, device), access)
+		}
+		for _, tc := range []struct {
+			name, id, pin, access, code string
+			status                      int
+		}{
+			{"anonymous", kidProfile, "1234", "", "", http.StatusUnauthorized},
+			{"non-member", friendProfile, "", ownerTokens.AccessToken, "profile_ineligible", http.StatusForbidden},
+			{"self", ownerProfile, "9999", ownerTokens.AccessToken, "profile_ineligible", http.StatusForbidden},
+			{"missing-pin", kidProfile, "", ownerTokens.AccessToken, "invalid_pin", http.StatusUnauthorized},
+			{"wrong-pin", kidProfile, "0000", ownerTokens.AccessToken, "invalid_pin", http.StatusUnauthorized},
+		} {
+			rec := enroll(tc.id, tc.pin, tc.name, tc.access)
+			if rec.Code != tc.status || (tc.code != "" && !strings.Contains(rec.Body.String(), tc.code)) {
+				t.Fatalf("%s = %d: %s", tc.name, rec.Code, rec.Body.String())
+			}
+		}
+		rec := enroll(kidProfile, "1234", "enroll-kid", ownerTokens.AccessToken)
+		var tokens struct {
+			AccessToken, RefreshToken, ExpiresAt string
+			Viewer                               struct{ ID string }
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &tokens) != nil ||
+			tokens.AccessToken == "" || tokens.RefreshToken == "" || tokens.ExpiresAt == "" || tokens.Viewer.ID != kidProfile {
+			t.Fatalf("enrollment completion = %d: %s", rec.Code, rec.Body.String())
+		}
+		replay := enroll(kidProfile, "1234", "enroll-kid", ownerTokens.AccessToken)
+		if replay.Code != http.StatusOK || replay.Body.String() != rec.Body.String() {
+			t.Fatalf("enrollment replay = %d: %s", replay.Code, replay.Body.String())
+		}
+		if got := getLib(tokens.AccessToken); got != http.StatusOK {
+			t.Fatalf("enrolled kid libraries = %d", got)
+		}
+		if got := getLib(ownerTokens.AccessToken); got != http.StatusOK {
+			t.Fatalf("owner session after enrollment = %d", got)
+		}
+		if rec := post("/vela/v0/auth/revoke", "", tokens.AccessToken); rec.Code != http.StatusOK {
+			t.Fatalf("revoke enrolled grant = %d: %s", rec.Code, rec.Body.String())
+		}
+		if got := getLib(tokens.AccessToken); got != http.StatusUnauthorized {
+			t.Fatalf("enrolled kid session after revoke = %d, want 401", got)
+		}
+		if got := getLib(ownerTokens.AccessToken); got != http.StatusOK {
+			t.Fatalf("owner session after kid revoke = %d", got)
+		}
+	})
+
+	checkSwitchCapability := func(path string, want bool, etag string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+ownerTokens.AccessToken)
+		req.Header.Set("X-Vela-Device-Id", "iphone-home")
+		req.Header.Set("If-None-Match", etag)
+		req.RemoteAddr = "198.51.100.60:54321"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		var doc struct {
+			PlexHomeProfiles      bool `json:"plexHomeProfiles"`
+			PlexHomeProfileEnroll bool `json:"plexHomeProfileEnroll"`
+			PlexAccountSignIn     bool `json:"plexAccountSignIn"`
+			Capabilities          *struct {
+				PlexHomeProfiles      bool `json:"plexHomeProfiles"`
+				PlexHomeProfileEnroll bool `json:"plexHomeProfileEnroll"`
+				PlexAccountSignIn     bool `json:"plexAccountSignIn"`
+			} `json:"capabilities"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &doc) != nil {
+			t.Fatalf("%s status = %d, want capability document", path, rec.Code)
+		}
+		if doc.Capabilities != nil {
+			doc.PlexHomeProfiles = doc.Capabilities.PlexHomeProfiles
+			doc.PlexHomeProfileEnroll = doc.Capabilities.PlexHomeProfileEnroll
+			doc.PlexAccountSignIn = doc.Capabilities.PlexAccountSignIn
+		}
+		if doc.PlexHomeProfiles != want || doc.PlexHomeProfileEnroll != want || !doc.PlexAccountSignIn {
+			t.Fatalf("%s Home switching = %v, enrollment = %v, account sign-in = %v, want %v, %v and true", path, doc.PlexHomeProfiles, doc.PlexHomeProfileEnroll, doc.PlexAccountSignIn, want, want)
+		}
+		return rec.Header().Get("ETag")
+	}
+	capsTag := checkSwitchCapability("/vela/v0/capabilities", true, "")
+	bootstrapTag := checkSwitchCapability("/vela/v0/bootstrap", true, "")
+	for _, plexID := range []int64{300, 301} {
+		if err := a.users.PauseViewer(ctx, a.users.ActivePlexUserByPlexID(plexID).ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkSwitchCapability("/vela/v0/capabilities", false, capsTag)
+	checkSwitchCapability("/vela/v0/bootstrap", false, bootstrapTag)
+
+	chal = post("/vela/v0/auth/plex/profiles/challenge", `{"idempotencyKey":"home-chal-solo","device":`+device+`}`, ownerTokens.AccessToken)
+	var conflict struct {
+		Error struct{ Code string } `json:"error"`
+	}
+	if chal.Code != http.StatusConflict || json.Unmarshal(chal.Body.Bytes(), &conflict) != nil || conflict.Error.Code != "no_other_profiles" {
+		t.Fatalf("solo challenge = %d, code %q", chal.Code, conflict.Error.Code)
+	}
+
+	// Native Plex clients use the account service for Home listing and
+	// switching. The PMS server still accepts the active owner's credential.
+	plexInst, ok := a.frontends.registry.Instance("plex")
+	if !ok {
+		t.Fatal("plex frontend not mounted")
+	}
+	for _, route := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodGet, "/", http.StatusOK},
+		{http.MethodGet, "/api/home/users", http.StatusNotFound},
+		{http.MethodPost, "/api/home/users/42/switch", http.StatusNotFound},
+	} {
+		req := httptest.NewRequest(route.method, route.path, nil)
+		req.Header.Set("X-Plex-Token", "owner-synced-token")
+		rec := httptest.NewRecorder()
+		plexInst.Handler().ServeHTTP(rec, req)
+		if rec.Code != route.status {
+			t.Fatalf("Plex %s %s returned %d, want %d", route.method, route.path, rec.Code, route.status)
+		}
 	}
 }

@@ -69,7 +69,13 @@ func (m *Manager) observeViewerVersionChoice(s *session, position time.Duration,
 	}
 	resumeAfter := time.Duration(m.config().Server.ResumeAfterSeconds) * time.Second
 	s.mu.Lock()
-	if s.choiceRecorded || s.cur == nil || s.cur.res == nil || s.cur.res.Release.ID == "" {
+	// Plex catalogue track restarts open the previous release exactly,
+	// including while the source binding is still being set.
+	if s.exact && s.caps.Protocol == "plex" && !s.ident.key.IsPluginKey() && s.binding != core.SourceBindingExplicit {
+		s.mu.Unlock()
+		return
+	}
+	if s.binding == core.SourceBindingAuto || s.choiceRecorded || s.cur == nil || s.cur.res == nil || s.cur.res.Release.ID == "" {
 		s.mu.Unlock()
 		return
 	}
@@ -131,6 +137,9 @@ func (m *Manager) observeViewerVersionChoice(s *session, position time.Duration,
 // rememberedChoiceAllows prevents warm/resume reuse from shadowing a viewer's
 // newer remembered title choice (while leaving failover alternates allowed).
 func (m *Manager) rememberedChoiceAllows(s *session, releaseID string) bool {
+	if id, eligible := m.preferredRelease(s); eligible && id == releaseID {
+		return true
+	}
 	if reader, ok := m.deps.Resolver.(viewerChoiceReader); ok && s != nil && s.title != nil {
 		id := reader.ActiveViewerChoiceRelease(core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user, Prefer: s.prefer})
 		return id == "" || id == releaseID

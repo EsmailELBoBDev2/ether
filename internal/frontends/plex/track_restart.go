@@ -24,8 +24,8 @@ import (
 // The track change pins the release. Every play of the same version on this
 // viewer, client and title then opens that exact release while its session is
 // live, or within trackRestartWindow of the change or of the last stop. A
-// pinned release that can no longer open fails with the usual error instead
-// of switching. Picking another version, or playing again after the window,
+// pinned release that can no longer open falls back through normal version
+// admission. Picking another version, or playing again after the window,
 // ends the pin.
 const trackRestartWindow = 2 * time.Minute
 
@@ -158,6 +158,25 @@ func (t *trackRestarts) release(k playIdentityKey, selection, live string, now t
 	return e.release, true
 }
 
+func (t *trackRestarts) pending(k playIdentityKey, now time.Time) bool {
+	if t == nil || !k.valid() {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e := t.m[k]
+	return e != nil && e.pinned && now.Sub(e.at) <= trackRestartWindow
+}
+
+func (s *Server) admittedSession(k playIdentityKey) (*frontend.PlaySession, bool) {
+	if pb := s.playback(); pb != nil {
+		if id := s.playIDs.admittedPlayID(k); id != "" {
+			return pb.Session(id)
+		}
+	}
+	return nil, false
+}
+
 // liveRelease is the release the playback session for this viewer, client
 // and title reads now (after any failover), or "".
 func (s *Server) liveRelease(userID int64, clientID string, key frontend.RatingKey) string {
@@ -165,7 +184,10 @@ func (s *Server) liveRelease(userID int64, clientID string, key frontend.RatingK
 	if pb == nil {
 		return ""
 	}
-	ps, ok := pb.SessionFor(userID, clientID, key)
+	ps, ok := s.admittedSession(playIdentityKey{userID: userID, clientID: clientID, key: key})
+	if !ok {
+		ps, ok = pb.SessionFor(userID, clientID, key)
+	}
 	if !ok || ps == nil || ps.PreparedOnly || ps.Resolution == nil {
 		return ""
 	}

@@ -51,9 +51,10 @@ type EngineOptions struct {
 	MaxWorkers    int
 	BusBuffer     int
 
-	RetentionAge  time.Duration
-	RetentionMax  int
-	PruneInterval time.Duration
+	RetentionAge                time.Duration
+	RetentionMax                int
+	PruneInterval               time.Duration
+	ScheduleRetentionExternally bool
 
 	BackoffThreshold int
 	BackoffBase      time.Duration
@@ -317,8 +318,12 @@ func (e *Engine) runLeader(ctx context.Context) {
 	ticker := time.NewTicker(e.opts.TickInterval)
 	defer ticker.Stop()
 
-	pruneTicker := time.NewTicker(e.opts.PruneInterval)
-	defer pruneTicker.Stop()
+	var prune <-chan time.Time
+	if !e.opts.ScheduleRetentionExternally {
+		ticker := time.NewTicker(e.opts.PruneInterval)
+		defer ticker.Stop()
+		prune = ticker.C
+	}
 
 	for {
 		select {
@@ -351,8 +356,10 @@ func (e *Engine) runLeader(ctx context.Context) {
 			e.drainOutbox(ctx)
 			e.stepLeaderWork(ctx, sem, &workerWG)
 
-		case <-pruneTicker.C:
-			e.prune(ctx)
+		case <-prune:
+			if err := e.Prune(ctx); err != nil && ctx.Err() == nil {
+				e.logger.Warn("flows: retention failed", "err", err)
+			}
 		}
 	}
 }
@@ -423,11 +430,6 @@ func (e *Engine) ReloadFlows(ctx context.Context) error {
 		}
 	}
 
-	e.mu.Lock()
-	e.enabledFlows = enabled
-	e.flowsByID = byID
-	e.mu.Unlock()
-
 	e.rateMu.Lock()
 	for id := range e.rateWindows {
 		if _, exists := byID[id]; !exists {
@@ -440,6 +442,12 @@ func (e *Engine) ReloadFlows(ctx context.Context) error {
 		}
 	}
 	e.rateMu.Unlock()
+
+	// Workers can update byID through e.flowsByID once it is published.
+	e.mu.Lock()
+	e.enabledFlows = enabled
+	e.flowsByID = byID
+	e.mu.Unlock()
 	return nil
 }
 
@@ -1059,16 +1067,15 @@ func (e *Engine) processDueSchedules(ctx context.Context) {
 	}
 }
 
-func (e *Engine) prune(ctx context.Context) {
+// Prune removes old flow history and acknowledged outbox entries.
+func (e *Engine) Prune(ctx context.Context) error {
 	now := e.now().UTC()
-	if _, err := e.store.PruneHistory(ctx, now.Add(-e.opts.RetentionAge), e.opts.RetentionMax); err != nil && ctx.Err() == nil {
-		e.logger.Warn("flows: history prune failed", "err", err)
+	_, err := e.store.PruneHistory(ctx, now.Add(-e.opts.RetentionAge), e.opts.RetentionMax)
+	if e.outbox != nil && ctx.Err() == nil {
+		_, outboxErr := e.outbox.PruneAcked(ctx, now.Add(-defaultOutboxMaxAge))
+		err = errors.Join(err, outboxErr)
 	}
-	if e.outbox != nil {
-		if _, err := e.outbox.PruneAcked(ctx, now.Add(-defaultOutboxMaxAge)); err != nil && ctx.Err() == nil {
-			e.logger.Warn("flows: outbox prune failed", "err", err)
-		}
-	}
+	return err
 }
 
 // --- Manual, Webhook, TestRun & Cancel ---

@@ -19,6 +19,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/datafs"
+	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 	"github.com/braedonsaunders/ether/internal/tvdb"
@@ -37,6 +39,7 @@ type SetupStep struct {
 
 // SetupStatus derives wizard progress from the stored config.
 func SetupStatus(cfg config.Config) (steps []SetupStep, complete bool) {
+	cfg = RuntimeSourceConfig(cfg)
 	plexDone := cfg.Plex.Claimed && cfg.Plex.Token != ""
 	plexDetail := "not signed in"
 	if plexDone {
@@ -54,8 +57,9 @@ func SetupStatus(cfg config.Config) (steps []SetupStep, complete bool) {
 			enabledProviders++
 		}
 	}
-	for _, p := range cfg.Debrid.Providers {
-		if p.Enabled && strings.TrimSpace(p.APIKey) != "" {
+	invalidDebrid := cfg.Debrid.InvalidProviderIndexes()
+	for i, p := range cfg.Debrid.Providers {
+		if p.Enabled && !invalidDebrid[i] && cfg.OperatorPolicy().AllowsDebridKind(p.Kind) {
 			enabledDebrid++
 		}
 	}
@@ -70,7 +74,8 @@ func SetupStatus(cfg config.Config) (steps []SetupStep, complete bool) {
 			keylessSources++
 		}
 	}
-	cacheDone := strings.TrimSpace(cfg.Cache.Dir) != "" && cfg.Cache.BudgetBytes >= 0
+	cacheRequired := cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache)
+	cacheDone := !cacheRequired || (strings.TrimSpace(cfg.Cache.Dir) != "" && cfg.Cache.BudgetBytes >= 0)
 	sourcesDone := enabledProviders+enabledDebrid+keylessSources > 0
 	steps = []SetupStep{
 		{ID: accountSetupID, Title: "Sign in to plex.tv and claim", Complete: plexDone, Required: true, Detail: plexDetail},
@@ -78,8 +83,8 @@ func SetupStatus(cfg config.Config) (steps []SetupStep, complete bool) {
 			Detail: fmt.Sprintf("%d debrid, %d Usenet, %d addon", enabledDebrid, enabledProviders, keylessSources)},
 		{ID: "indexers", Title: "Indexers", Complete: enabledIndexers > 0, Required: true,
 			Detail: fmt.Sprintf("%d enabled", enabledIndexers)},
-		{ID: "cache", Title: "Cache folder and disk budget", Complete: cacheDone, Required: true, Detail: cfg.Cache.Dir},
-		{ID: "catalog", Title: "Metadata sources", Complete: tmdb.ResolveKey(cfg.Catalog) != "" || strings.TrimSpace(cfg.Catalog.TVDBKey) != ""},
+		{ID: "cache", Title: "Cache folder and disk budget", Complete: cacheDone, Required: cacheRequired, Detail: cfg.Cache.Dir},
+		{ID: "catalog", Title: "Metadata sources", Complete: tmdb.ResolveKey(cfg.Catalog) != "" || ((!cfg.Catalog.TVDBDisabled || tvdb.EnvKey() != "") && tvdb.ResolveKey(cfg.Catalog.TVDBKey) != "")},
 		{ID: "optional", Title: "Optional integrations", Complete: true, Required: false,
 			Detail: "Trakt, OpenSubtitles, LLM, cam policy"},
 	}
@@ -91,7 +96,7 @@ func SetupStatus(cfg config.Config) (steps []SetupStep, complete bool) {
 // front ends are selected, a Plex-free household instead needs a local owner.
 // A local owner also satisfies the step when Plex stays on but is connected later.
 func (h *Handler) setupStatus(r *http.Request) ([]SetupStep, bool) {
-	cfg := h.deps.Config.Get()
+	cfg := h.deps.Config.Read()
 	steps, complete := SetupStatus(cfg)
 	local := h.deps.LocalOwnerConfigured != nil && h.deps.LocalOwnerConfigured(r.Context())
 	// Account setup is wired to the main listener frontend.
@@ -119,13 +124,13 @@ func (h *Handler) setupStatus(r *http.Request) ([]SetupStep, bool) {
 func plainSetupGap(id string) string {
 	switch id {
 	case "sources":
-		return "Add a debrid account, a Usenet provider, or a torrent addon before finishing, or finish now and add it later."
+		return "Add a debrid account, a Usenet provider, or a torrent addon, or skip the Sources step."
 	case "indexers":
-		return "Add an indexer before finishing, or finish now and add it later."
+		return "Add an indexer or skip the Indexers step."
 	case "cache":
 		return "Choose a cache folder before finishing."
 	default:
-		return "Finish the remaining setup step, or finish now and add it later."
+		return "Finish the remaining setup step."
 	}
 }
 
@@ -150,30 +155,44 @@ func (h *Handler) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Force bool `json:"force"`
+		Force        bool     `json:"force"` // Older consoles defer both optional connections.
+		SkippedSteps []string `json:"skippedSteps"`
 	}
-	_ = decodeJSONLenient(r, &body) // empty body tolerated
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid_request", "Invalid setup completion request")
+			return
+		}
+	}
+	for _, id := range body.SkippedSteps {
+		if id != "sources" && id != "indexers" {
+			writeError(w, http.StatusBadRequest, "invalid_request", "Only Sources and Indexers can be skipped")
+			return
+		}
+	}
 	steps, _ := h.setupStatus(r)
-	// Never even when forced: after setup only the server's Plex owner can
-	// open the admin UI, so finishing unclaimed would lock everyone out.
+	// Finishing closes unauthenticated setup access, so the owner must already be able to sign in.
 	for _, s := range steps {
-		if s.ID == accountSetupID && !s.Complete {
+		if !s.Required || s.Complete {
+			continue
+		}
+		if s.ID == accountSetupID {
 			writeError(w, http.StatusConflict, "plex_required",
 				"create a local owner or claim Plex before completing setup")
 			return
 		}
-	}
-	if !body.Force {
-		for _, s := range steps {
-			if s.Required && !s.Complete {
-				writeError(w, http.StatusConflict, "setup_incomplete", plainSetupGap(s.ID))
-				return
-			}
+		if (s.ID == "sources" || s.ID == "indexers") && (body.Force || slices.Contains(body.SkippedSteps, s.ID)) {
+			continue
 		}
+		writeError(w, http.StatusConflict, "setup_incomplete", plainSetupGap(s.ID))
+		return
 	}
 	if err := h.deps.Config.Update(func(c *config.Config) error { c.SetupComplete = true; return nil }); err != nil {
 		writeError(w, http.StatusInternalServerError, "save_failed", "could not save configuration")
 		return
+	}
+	if code := h.deps.SetupCode; code != nil {
+		removeSetupCode(code.file, h.log)
 	}
 	h.log.Info("admin: setup marked complete", "forced", body.Force)
 	h.handleSetupStatus(w, r)
@@ -217,7 +236,24 @@ func (h *Handler) handlePINPoll(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleClaim(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.deps.TestTimeout)
 	defer cancel()
-	if err := h.deps.PlexAuth.Claim(ctx); err != nil {
+	var err error
+	if r.ContentLength != 0 {
+		var in struct {
+			Code *string `json:"code"`
+		}
+		if err := decodeJSON(r, &in); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_json", "invalid claim request")
+			return
+		}
+		if in.Code != nil {
+			err = h.claimPlexWithCode(ctx, *in.Code)
+		} else {
+			err = h.deps.PlexAuth.Claim(ctx)
+		}
+	} else {
+		err = h.deps.PlexAuth.Claim(ctx)
+	}
+	if err != nil {
 		msg := err.Error()
 		if errors.Is(err, plextv.ErrClaimExchangeFailed) {
 			msg = "Plex couldn't link this server. Try again in a minute."
@@ -226,6 +262,19 @@ func (h *Handler) handleClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *Handler) claimPlexWithCode(ctx context.Context, code string) error {
+	if config.EnvPlexClaimSet() {
+		return errors.New("Plex claim code is set by the environment")
+	}
+	claim, ok := h.deps.PlexAuth.(interface {
+		ClaimWithCode(context.Context, string) error
+	})
+	if !ok {
+		return errors.New("Plex claim is unavailable")
+	}
+	return claim.ClaimWithCode(ctx, code)
 }
 
 func (h *Handler) handleSyncPlexFriends(w http.ResponseWriter, r *http.Request) {
@@ -262,6 +311,9 @@ func (h *Handler) handlePlexStatus(w http.ResponseWriter, r *http.Request) {
 		"ownerUsername": cfg.Plex.OwnerUsername,
 		"ownerPlexId":   cfg.Plex.OwnerPlexID,
 		"detail":        h.safeStatus(r, func(context.Context) any { return h.deps.PlexAuth.Status() }),
+	}
+	if h.deps.PlexWebhookStatus != nil {
+		out["webhooks"] = h.deps.PlexWebhookStatus()
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -359,20 +411,58 @@ func withProvider(p config.UsenetProvider) config.Config {
 	return c
 }
 
+type indexerTestResult struct {
+	OK          bool   `json:"ok"`
+	Error       string `json:"error,omitempty"`
+	DurationMs  int64  `json:"durationMs"`
+	Profile     string `json:"profile,omitempty"`
+	RuleID      string `json:"ruleId,omitempty"`
+	RequestType string `json:"requestType,omitempty"`
+	Route       string `json:"route,omitempty"`
+}
+
 func (h *Handler) handleTestIndexer(w http.ResponseWriter, r *http.Request) {
 	var ix config.Indexer
 	if err := decodeJSONLenient(r, &ix); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_json", err.Error())
 		return
 	}
-	prev := h.deps.Config.Get()
+	prev := h.deps.Config.Read()
 	var perrs placeholderErrors
 	ix = perrs.unredactIndexer("indexer", ix, prev.IndexerSites.FlareSolverrURL, prev)
 	if len(perrs) > 0 {
 		writeSecretRequired(w, perrs)
 		return
 	}
-	h.runTest(w, r, func(ctx context.Context) error { return h.deps.TestIndexer(ctx, ix) })
+	if h.deps.TestIndexerDetailed == nil {
+		h.runTest(w, r, func(ctx context.Context) error { return h.deps.TestIndexer(ctx, ix) })
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), h.deps.TestTimeout)
+	defer cancel()
+	start := time.Now()
+	var rep IndexerTestReport
+	err := func() (err error) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				err = fmt.Errorf("tester panicked: %v", rec)
+			}
+		}()
+		rep, err = h.deps.TestIndexerDetailed(ctx, ix)
+		return err
+	}()
+	res := indexerTestResult{
+		OK:          err == nil,
+		DurationMs:  time.Since(start).Milliseconds(),
+		Profile:     rep.Profile,
+		RuleID:      rep.RuleID,
+		RequestType: rep.RequestType,
+		Route:       rep.Route,
+	}
+	if err != nil {
+		res.Error = err.Error()
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // IndexerPreviewRequest is the payload accepted by POST /api/indexer/preview.
@@ -427,7 +517,7 @@ func (h *Handler) handleIndexerPreview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleTestIndexerIdentity(w http.ResponseWriter, r *http.Request) {
-	if h.deps.TestIndexerIdentity == nil {
+	if h.deps.TestIndexerIdentity == nil && h.deps.TestIndexerIdentityDetailed == nil {
 		writeError(w, http.StatusNotImplemented, "not_available", "identity test is not available")
 		return
 	}
@@ -486,13 +576,37 @@ func (h *Handler) handleTestIndexerIdentity(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithTimeout(r.Context(), h.deps.TestTimeout)
 	defer cancel()
 	start := time.Now()
-	id, testErr := h.deps.TestIndexerIdentity(ctx, target, policy)
+	var rep IndexerTestReport
+	var testErr error
+	if h.deps.TestIndexerIdentityDetailed != nil {
+		rep, testErr = h.deps.TestIndexerIdentityDetailed(ctx, target, policy)
+	} else {
+		id, err := h.deps.TestIndexerIdentity(ctx, target, policy)
+		testErr = err
+		route := "direct"
+		if target.ProwlarrImport != nil || strings.HasPrefix(target.ID, "prowlarr-") {
+			route = "prowlarr"
+		}
+		rep = IndexerTestReport{
+			Profile:     id.Profile,
+			RuleID:      id.RuleID,
+			UserAgent:   id.UserAgent,
+			RequestType: "caps",
+			Route:       route,
+		}
+	}
+	ua := rep.UserAgent
+	if target.APIKey != "" {
+		ua = strings.ReplaceAll(ua, target.APIKey, "••••")
+	}
 	res := map[string]any{
-		"ok":         testErr == nil,
-		"durationMs": time.Since(start).Milliseconds(),
-		"profile":    id.Profile,
-		"ruleId":     id.RuleID,
-		"userAgent":  id.UserAgent,
+		"ok":          testErr == nil,
+		"durationMs":  time.Since(start).Milliseconds(),
+		"profile":     rep.Profile,
+		"ruleId":      rep.RuleID,
+		"userAgent":   ua,
+		"requestType": rep.RequestType,
+		"route":       rep.Route,
 	}
 	if testErr != nil {
 		res["error"] = testErr.Error()
@@ -506,19 +620,27 @@ func (h *Handler) handleTestDebrid(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_json", err.Error())
 		return
 	}
+	if !h.deps.Config.OperatorPolicy().AllowsDebridKind(p.Kind) {
+		operatorpolicy.DenyHTTP(w, (&config.DebridKindPolicyError{Kind: p.Kind}).Error())
+		return
+	}
 	var perrs placeholderErrors
 	p = perrs.unredactDebrid("apiKey", p, h.deps.Config.Get().Debrid.Providers)
 	if len(perrs) > 0 {
 		writeSecretRequired(w, perrs)
 		return
 	}
-	c := config.Defaults(os.TempDir())
-	c.Debrid.Providers = []config.DebridProvider{p}
-	if errs := ValidateConfig(c); len(errs) > 0 {
+	if errs := ValidateConfig(withDebridProvider(p)); len(errs) > 0 {
 		writeValidationError(w, errs)
 		return
 	}
-	h.runTest(w, r, func(ctx context.Context) error { return h.deps.TestDebrid(ctx, p) })
+	h.runTest(w, r, func(ctx context.Context) error { return h.deps.TestDebrid(ctx, p.WithEffectiveBaseURL()) })
+}
+
+func withDebridProvider(p config.DebridProvider) config.Config {
+	c := config.Defaults(os.TempDir())
+	c.Debrid.Providers = []config.DebridProvider{p}
+	return c
 }
 
 func (h *Handler) handleTestIntroDB(w http.ResponseWriter, r *http.Request) {
@@ -565,10 +687,18 @@ func (h *Handler) handleTestTVDB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := body.Key
-	if isRedacted(key) {
-		key = h.deps.Config.Get().Catalog.TVDBKey
+	var operator bool
+	// An empty or placeholder key tests the effective key, which may come
+	// from ETHER_TVDB_API_KEY.
+	if isRedacted(key) || strings.TrimSpace(key) == "" {
+		key, operator = tvdb.ResolveCredential(h.deps.Config.Get().Catalog.TVDBKey)
 	}
-	h.runTest(w, r, func(ctx context.Context) error { return tvdb.Test(ctx, key) })
+	h.runTest(w, r, func(ctx context.Context) error {
+		if operator {
+			ctx = egress.WithOperatorCredential(ctx)
+		}
+		return tvdb.Test(ctx, key)
+	})
 }
 
 func (h *Handler) handleTestTMDB(w http.ResponseWriter, r *http.Request) {
@@ -579,12 +709,17 @@ func (h *Handler) handleTestTMDB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := body.Key
-	// TMDB is a fixed destination: an empty or placeholder key tests the
-	// stored (or bundled) key.
+	var operator bool
+	// An empty or placeholder key tests the effective TMDB key.
 	if isRedacted(key) || strings.TrimSpace(key) == "" {
-		key = tmdb.ResolveKey(h.deps.Config.Get().Catalog)
+		key, operator = tmdb.ResolveCredential(h.deps.Config.Get().Catalog)
 	}
-	h.runTest(w, r, func(ctx context.Context) error { return h.deps.TestTMDB(ctx, key) })
+	h.runTest(w, r, func(ctx context.Context) error {
+		if operator {
+			ctx = egress.WithOperatorCredential(ctx)
+		}
+		return h.deps.TestTMDB(ctx, key)
+	})
 }
 
 func (h *Handler) handleTestOpenSubtitles(w http.ResponseWriter, r *http.Request) {
@@ -638,9 +773,24 @@ func (h *Handler) handleTestSubSource(w http.ResponseWriter, r *http.Request) {
 // stored ones and restores a bound API key.
 func (h *Handler) llmSettings(w http.ResponseWriter, r *http.Request) (config.LLM, bool) {
 	prev := h.deps.Config.Get().LLM
+	if prev.LockedOff() {
+		lock := &config.OperatorLockError{Path: "llm.enabled"}
+		writeValidationError(w, []FieldError{{Field: lock.Path, Message: lock.Error()}})
+		return config.LLM{}, false
+	}
 	cfg := redactLLM(prev)
+	cfg.OwnerConfigured = false
+	cfg.DefaultApplied = false
+	cfg.BuiltIn = false
 	if !decodeTestBody(w, r, &cfg) {
 		return cfg, false
+	}
+	hasChatFields := strings.TrimSpace(cfg.Provider) != "" ||
+		strings.TrimSpace(cfg.BaseURL) != "" ||
+		strings.TrimSpace(cfg.APIKey) != "" ||
+		strings.TrimSpace(cfg.Model) != ""
+	if prev.UsingBuiltIn() && !hasChatFields {
+		return prev.Effective(), true
 	}
 	var perrs placeholderErrors
 	cfg = perrs.unredactLLM(cfg, prev)
@@ -648,6 +798,8 @@ func (h *Handler) llmSettings(w http.ResponseWriter, r *http.Request) (config.LL
 		writeSecretRequired(w, perrs)
 		return cfg, false
 	}
+	cfg.OwnerConfigured = true
+	cfg.BuiltIn = false
 	return cfg, true
 }
 
@@ -928,6 +1080,37 @@ func DiskFree(path string) (int64, error) { _, free, err := datafs.Usage(path); 
 // DiskUsage reports the size and free bytes of the volume holding path.
 func DiskUsage(path string) (total, free int64, err error) { return datafs.Usage(path) }
 
+func (h *Handler) handleMaintenance(w http.ResponseWriter, r *http.Request) {
+	access, _ := RequestAccess(r.Context())
+	if !access.Owner {
+		writeError(w, http.StatusForbidden, "owner_required", "sign in as the owner to manage maintenance")
+		return
+	}
+	if h.deps.MaintenanceStatus == nil || h.deps.RunMaintenance == nil {
+		writeError(w, http.StatusNotImplemented, "not_implemented", "maintenance is unavailable")
+		return
+	}
+	var value any
+	var err error
+	if r.Method == http.MethodPost {
+		var input struct {
+			Confirmed bool `json:"confirmed"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "invalid maintenance request")
+			return
+		}
+		value, err = h.deps.RunMaintenance(r.Context(), r.PathValue("task"), input.Confirmed)
+	} else {
+		value, err = h.deps.MaintenanceStatus(r.Context())
+	}
+	if err != nil {
+		writeError(w, http.StatusConflict, "maintenance_unavailable", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, value)
+}
+
 // handleDatabaseCompact reports (GET) or starts (POST) the owner's one-time
 // database compaction. POST returns at once; the compaction runs in the
 // background and GET reports it.
@@ -951,6 +1134,20 @@ func (h *Handler) handleDatabaseCompact(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"value": value})
+}
+
+func (h *Handler) handleHardwareRetest(w http.ResponseWriter, r *http.Request) {
+	access, _ := RequestAccess(r.Context())
+	if !access.Owner {
+		writeError(w, http.StatusForbidden, "owner_required", "sign in as the owner to test transcoding hardware")
+		return
+	}
+	if h.deps.RetestHardware == nil {
+		writeError(w, http.StatusNotImplemented, "not_implemented", "hardware testing is unavailable")
+		return
+	}
+	h.deps.RetestHardware()
+	writeJSON(w, http.StatusAccepted, map[string]bool{"accepted": true})
 }
 
 func (h *Handler) handleDatabaseCheck(w http.ResponseWriter, r *http.Request) {

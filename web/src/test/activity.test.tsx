@@ -31,7 +31,11 @@ const schedule = {
   lastStatus: "",
 };
 
-function backend(cluster = false, summaryOverride: Record<string, unknown> = emptySummary) {
+function backend(
+  cluster = false,
+  summaryOverride: Record<string, unknown> = emptySummary,
+  liveTV = false,
+) {
   const calls: { url: string; init?: RequestInit }[] = [];
   vi.stubGlobal(
     "fetch",
@@ -122,6 +126,27 @@ function backend(cluster = false, summaryOverride: Record<string, unknown> = emp
       else if (url.endsWith("/status/sessions"))
         v = {
           value: [
+            ...(liveTV
+              ? [
+                  {
+                    ID: "sports",
+                    TitleName: "Football",
+                    Username: "Sam",
+                    Decision: "copy",
+                    liveChannel: {
+                      id: "sports",
+                      name: "Sports Live",
+                      provider: {
+                        sourceName: "Sports provider",
+                        loginLabel: "jo***",
+                        localInUse: 2,
+                        loginLimit: 3,
+                      },
+                      previousProvider: { sourceName: "Weekend Sports" },
+                    },
+                  },
+                ]
+              : []),
             {
               ID: "live",
               TitleName: "Example film",
@@ -184,6 +209,15 @@ function backend(cluster = false, summaryOverride: Record<string, unknown> = emp
                 purposes: [
                   { purpose: "feed", hits: 4, grabs: 0 },
                   { purpose: "playback", hits: 3, grabs: 1 },
+                ],
+                requests: [
+                  { requestType: "feed", profile: "sonarr", route: "prowlarr", count: 4 },
+                  {
+                    requestType: "nzb_grab",
+                    profile: "sabnzbd",
+                    route: "prowlarr_redirect",
+                    count: 1,
+                  },
                 ],
               },
               week: { hits: 30, grabs: 2, purposes: [{ purpose: "feed", hits: 30, grabs: 2 }] },
@@ -355,6 +389,22 @@ describe("Activity", () => {
         WAIT,
       ),
     ).toBeInTheDocument();
+  });
+
+  it("shows the serving Live TV login, local usage and previous provider in both layouts", async () => {
+    localStorage.removeItem("ether.activity.nowView");
+    backend(false, emptySummary, true);
+    renderAt("/activity");
+    const provider = await screen.findByText("Sports provider · jo***", {}, WAIT);
+    const card = within(provider.closest("article")!);
+    expect(card.getByText("2/3")).toBeVisible();
+    expect(card.getByText("Switched from Weekend Sports")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("radio", { name: "List" }));
+    const row = within(screen.getByText("Football").closest("li")!);
+    expect(row.getByText("Sports provider · jo***")).toBeVisible();
+    expect(row.getByText("2/3")).toBeVisible();
+    localStorage.removeItem("ether.activity.nowView");
   });
 
   it("opens the stream drawer from Now Playing cards, list rows and Overview without intercepting Stop", async () => {
@@ -643,6 +693,11 @@ describe("Source statistics", () => {
     const byPurpose = screen.getByRole("list", { name: "API hits by purpose" });
     expect(byPurpose).toHaveTextContent("Release-feed polls");
     expect(byPurpose).toHaveTextContent("Playback searches");
+    const byIdentity = screen.getByRole("list", { name: "Requests by identity and route" });
+    expect(byIdentity).toHaveTextContent("Compatible with Sonarr · Release feed · Via Prowlarr");
+    expect(byIdentity).toHaveTextContent(
+      "Compatible with SABnzbd · NZB download · Via Prowlarr (redirected)",
+    );
     fireEvent.click(screen.getByRole("radio", { name: "This month" }));
     expect(screen.getByRole("list", { name: "API hits by purpose" })).toHaveTextContent(
       "Before this breakdown",
@@ -1058,6 +1113,8 @@ describe("Play timeline drawer", () => {
         channelId: "ch-espn",
         channelName: "ESPN",
         channelNumber: "206",
+        liveSourceName: "Sports provider",
+        liveLoginLabel: "jo***",
         device: "Living Room Apple TV",
         platform: "tvOS",
         decision: "copy",
@@ -1114,6 +1171,7 @@ describe("Play timeline drawer", () => {
     const view = renderAt("/activity/history");
     expect(await screen.findByText("206 · ESPN", {}, WAIT)).toBeInTheDocument();
     expect(screen.getByText("SportsCenter · Sam")).toBeInTheDocument();
+    expect(screen.getByText("Sports provider · jo***")).toBeVisible();
     expect(screen.getByText("Live TV")).toBeInTheDocument();
     await waitFor(() =>
       expect(calls.some((u) => u.includes("/livetv/channels/ch-espn/logo"))).toBe(true),

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -98,6 +99,7 @@ func (s *Service) prepareLogins(ctx context.Context, src *Source) error {
 			}
 			l.Username, l.Password = "", ""
 		}
+		l.Label = providerNickname(*l)
 	}
 	return nil
 }
@@ -118,11 +120,9 @@ func (s *Service) refreshLogins(ctx context.Context, src *Source, primary []Chan
 			a.Password = l.Password
 			acct, _, err := newXtreamAPI(s, &a).account(ctx, s.o.Now())
 			l.Account = acct
-			if err != nil {
+			if err != nil && l.Account == nil {
 				l.Error = "login unavailable"
-				if l.Account == nil {
-					l.Account = &ProviderAccount{Status: "Disabled", CheckedAt: s.o.Now()}
-				}
+				l.Account = &ProviderAccount{Status: "Disabled", Inferred: true, CheckedAt: s.o.Now()}
 			}
 			continue
 		}
@@ -131,13 +131,13 @@ func (s *Service) refreshLogins(ctx context.Context, src *Source, primary []Chan
 		text, err := s.readURLWith(ctx, l.PlaylistURL, maxPlaylistBytes, nil, "playlist")
 		if err != nil {
 			l.Error = "could not fetch this login's playlist"
-			l.Account = &ProviderAccount{Status: "Disabled", CheckedAt: s.o.Now()}
+			l.Account = &ProviderAccount{Status: "Disabled", Inferred: true, CheckedAt: s.o.Now()}
 			continue
 		}
 		cs, err := ParseM3U(strings.NewReader(text), src.ID)
 		if err != nil {
 			l.Error = "could not read this login's playlist"
-			l.Account = &ProviderAccount{Status: "Disabled", CheckedAt: s.o.Now()}
+			l.Account = &ProviderAccount{Status: "Disabled", Inferred: true, CheckedAt: s.o.Now()}
 			continue
 		}
 		mapped, err := matchLoginLineup(primary, cs)
@@ -214,10 +214,11 @@ type loginPool struct {
 }
 type loginLease struct {
 	source, login, accountID, key, holder, raw string
-	slot, limit, refs                          int
+	slot, limit, refs, number                  int
 	headers                                    http.Header
 	cancel                                     context.CancelFunc
-	lost                                       bool
+	lost                                       atomic.Bool
+	label                                      string
 	grants                                     map[*inputGrant]struct{}
 	onLost                                     context.CancelFunc
 }
@@ -227,6 +228,13 @@ type loginLease struct {
 func (s *Service) leaseLogin(ctx context.Context, source, raw string, headers http.Header) (*loginLease, error) {
 	e, err := s.sourceEntry(ctx, source)
 	if err != nil {
+		return nil, err
+	}
+	return s.leaseLoginFor(ctx, e, source, raw, headers, providerInputKey(raw, headers, nil))
+}
+
+func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw string, headers http.Header, inputKey string) (*loginLease, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if e.pool == nil || (!e.pool.LoginPool && len(e.pool.Logins) == 0) {
@@ -240,8 +248,8 @@ func (s *Service) leaseLogin(ctx context.Context, source, raw string, headers ht
 		p.live = map[string]*loginLease{}
 		p.failed = map[string]time.Time{}
 	}
-	key := source + "\x00" + tapKey(raw, headers)
-	if l := p.live[key]; l != nil && !l.lost {
+	key := source + "\x00" + inputKey
+	if l := p.live[key]; l != nil && !l.lost.Load() {
 		l.refs++
 		return l, nil
 	}
@@ -252,26 +260,31 @@ func (s *Service) leaseLogin(ctx context.Context, source, raw string, headers ht
 			delete(p.failed, key)
 		}
 	}
-	// inactive stays true while every login considered is one the provider
-	// reports disabled or expired: then no connection is free because none
-	// exists, and the tune says so instead of "all connections in use".
-	inactive := true
-	for _, candidate := range candidates {
+	// inactive counts logins the provider itself reports disabled or
+	// expired; other counts every other login considered (cooling off,
+	// playlist unreachable, or tried). Only when every login is inactive is
+	// the account the reason, and the tune says so instead of "all
+	// connections in use". A playlist that could not be fetched says
+	// nothing about the account.
+	inactive, other := 0, 0
+	for index, candidate := range candidates {
 		if strings.HasPrefix(raw, "vod:") && candidate.ID != "primary" {
 			continue
 		}
-		if now.Before(p.failed[source+"\x00"+candidate.ID]) {
-			inactive = false
-			continue
-		}
-		if candidate.Error != "" {
+		if candidate.Error != "" || now.Before(p.failed[source+"\x00"+candidate.ID]) {
+			other++
 			continue
 		}
 		a := candidate.Account
 		if a != nil && ((a.Status != "" && !strings.EqualFold(a.Status, "active")) || (a.ExpiresAt != nil && !now.Before(*a.ExpiresAt))) {
+			if a.Inferred {
+				other++
+			} else {
+				inactive++
+			}
 			continue
 		}
-		inactive = false
+		other++
 		target := raw
 		h := headers.Clone()
 		if candidate.ID != "primary" {
@@ -331,7 +344,7 @@ func (s *Service) leaseLogin(ctx context.Context, source, raw string, headers ht
 		if candidate.ID == "primary" {
 			r := &s.inputRelay.taps
 			r.mu.Lock()
-			busy = max(busy, len(r.bySource[source])+r.external[source])
+			busy = max(busy, r.unmanagedInUseLocked(source)+r.external[source])
 			r.mu.Unlock()
 		}
 		for slot := busy; slot < limit; slot++ {
@@ -348,13 +361,22 @@ func (s *Service) leaseLogin(ctx context.Context, source, raw string, headers ht
 				continue
 			}
 			run, cancel := context.WithCancel(s.serviceContext())
-			l := &loginLease{source: source, login: slotLogin, accountID: candidate.ID, key: key, holder: holder, slot: slot, limit: limit, refs: 1, raw: target, headers: h, cancel: cancel, grants: map[*inputGrant]struct{}{}}
+			label := providerLoginLabel(src, candidate)
+			// Several accounts can share the same host or masked prefix.
+			number := 0
+			for _, other := range candidates {
+				if other.ID != candidate.ID && providerLoginLabel(src, other) == label {
+					number = index + 1
+					break
+				}
+			}
+			l := &loginLease{number: number, source: source, login: slotLogin, accountID: candidate.ID, key: key, holder: holder, slot: slot, limit: limit, label: label, refs: 1, raw: target, headers: h, cancel: cancel, grants: map[*inputGrant]struct{}{}}
 			p.live[key] = l
 			go s.renewLogin(run, l)
 			return l, nil
 		}
 	}
-	if inactive {
+	if inactive > 0 && other == 0 {
 		return nil, ErrProviderAccountInactive
 	}
 	return nil, ErrProviderBusy
@@ -382,7 +404,7 @@ func (s *Service) renewLogin(ctx context.Context, l *loginLease) {
 			}
 			if err != nil || n != 1 {
 				s.loginPool.mu.Lock()
-				l.lost = true
+				l.lost.Store(true)
 				if l.onLost != nil {
 					l.onLost()
 				}
@@ -419,6 +441,9 @@ func (s *Service) releaseLogin(l *loginLease) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	// A failed delete or abrupt restart leaves the holder fenced until
+	// the last 45-second lease expires. No startup sweep takes live slots
+	// away from another process.
 	_, _ = s.o.DB.ExecContext(ctx, `DELETE FROM livetv_login_slots WHERE source_id=? AND login_id=? AND slot=? AND holder=?`, l.source, l.login, l.slot, l.holder)
 }
 func (s *Service) failedLogin(l *loginLease) {
@@ -429,7 +454,7 @@ func (s *Service) failedLogin(l *loginLease) {
 	p := &s.loginPool
 	p.mu.Lock()
 	p.failed[l.source+"\x00"+l.accountID] = failedUntil
-	l.lost = true
+	l.lost.Store(true)
 	for g := range l.grants {
 		g.cancel()
 	}
@@ -440,8 +465,19 @@ func (s *Service) failedLogin(l *loginLease) {
 	// simultaneous owner edit or refresh on another node.
 	ctx, cancel := context.WithTimeout(s.serviceContext(), 2*time.Second)
 	defer cancel()
+	tx, err := s.o.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	if err := s.lockChannelWriter(ctx, tx); err != nil {
+		return
+	}
+	if err := s.lockSourceEdits(ctx, tx, []string{l.source}); err != nil {
+		return
+	}
 	var before []byte
-	if err := s.o.DB.QueryRowContext(ctx, `SELECT data FROM livetv_sources WHERE id=?`, l.source).Scan(&before); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT data FROM livetv_sources WHERE id=?`, l.source).Scan(&before); err != nil {
 		return
 	}
 	src, _, err := s.decodeSource(before)
@@ -453,6 +489,7 @@ func (s *Service) failedLogin(l *loginLease) {
 			src.Account = &ProviderAccount{}
 		}
 		src.Account.Status = "Disabled"
+		src.Account.Inferred = true
 	} else {
 		for i := range src.Logins {
 			if src.Logins[i].ID == l.accountID {
@@ -461,6 +498,7 @@ func (s *Service) failedLogin(l *loginLease) {
 					src.Logins[i].Account = &ProviderAccount{}
 				}
 				src.Logins[i].Account.Status = "Disabled"
+				src.Logins[i].Account.Inferred = true
 			}
 		}
 	}
@@ -468,7 +506,12 @@ func (s *Service) failedLogin(l *loginLease) {
 	if err != nil {
 		return
 	}
-	_, _ = s.o.DB.ExecContext(ctx, `UPDATE livetv_sources SET data=? WHERE id=? AND CAST(data AS TEXT)=?`, after, l.source, string(before))
+	if _, err := tx.ExecContext(ctx, `UPDATE livetv_sources SET data=? WHERE id=? AND CAST(data AS TEXT)=?`, after, l.source, string(before)); err != nil {
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		return
+	}
 	s.forgetSourceAuth(l.source)
 }
 

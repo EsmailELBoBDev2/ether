@@ -1,3 +1,4 @@
+import { PluginConnections } from "../../components/ProxyRules";
 import {
   Button,
   Dialog,
@@ -26,15 +27,17 @@ import {
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
+import { IntegrationPanel } from "../../components/IntegrationPanel";
 import { ErrorPanel, LoadingRows, MutationError } from "../../components/feedback";
 import { StatusDot } from "../../components/status";
 import { t, tn } from "../../i18n";
 import { ApiError, apiFetch } from "../../lib/api";
 import { invalidateRegistry, setPluginEnabled } from "../../lib/extend";
+import { relativeTime } from "../../lib/format";
 import { confirmLibraryRebuild } from "./rebuildLibrary";
 import { PluginActivity } from "./drawer/PluginActivity";
 import { usePluginCalls } from "./drawer/calls";
-import { healthSummary } from "./drawer/health";
+import { operatorPolicyReason, healthSummary } from "./drawer/health";
 import { contributionTab, primaryContribution } from "./drawer/kinds";
 import { PluginContributions } from "./drawer/PluginContributions";
 import { PluginOverview } from "./drawer/PluginOverview";
@@ -63,6 +66,9 @@ type DrawerTab = "overview" | "adds" | "setup" | "activity";
 export function InstalledPluginDrawer({
   pluginId,
   initialTab,
+  inline = false,
+  inlineTitle,
+  enableControl,
   logRevision = 0,
   liveLogLines = [],
   onClose,
@@ -71,6 +77,9 @@ export function InstalledPluginDrawer({
 }: {
   pluginId: string | null;
   initialTab?: DrawerTab;
+  inline?: boolean;
+  inlineTitle?: string;
+  enableControl?: ReactNode;
   logRevision?: number;
   liveLogLines?: string[];
   onClose: () => void;
@@ -231,9 +240,21 @@ export function InstalledPluginDrawer({
         updateAvailable: boolean;
         version: string;
         addedPermissions?: string[];
+        cachedCatalogueAt?: string | null;
       }>(`/plugins/${encodeURIComponent(detail!.id)}/update/check`, { method: "POST" });
       if (res.addedPermissions) setPendingPerms(res.addedPermissions);
       await loadDetail(detail!.id, true);
+      if (res.cachedCatalogueAt) {
+        const cached = t("Cached results from {when}", {
+          when: relativeTime(res.cachedCatalogueAt),
+        });
+        toast.warning(t("Could not refresh marketplace"), {
+          description: res.updateAvailable
+            ? `${cached} · ${t("Version {version} is available", { version: res.version })}`
+            : cached,
+        });
+        return;
+      }
       toast.success(
         res.updateAvailable
           ? t("Version {version} is available", { version: res.version })
@@ -337,30 +358,37 @@ export function InstalledPluginDrawer({
 
   if (setupWizard && detail)
     return <SetupWizard pluginId={detail.id} onClose={() => setSetupWizard(false)} />;
+  const Container = inline ? IntegrationPanel : Drawer;
   return (
-    <Drawer
+    <Container
       open={Boolean(pluginId)}
       onClose={onClose}
       size="xl"
-      title={detail?.name ?? t("Plugin")}
+      title={inlineTitle ?? detail?.name ?? t("Plugin")}
       documentTitle={detail?.id === pluginId ? detail.name : t("Plugin")}
       description={detail ? <HeaderLine detail={detail} liveFeeds={liveFeeds} /> : undefined}
       headerActions={
         detail ? (
-          <div className="flex items-center gap-2">
-            <label
-              className="ml-1 hidden text-xs font-medium text-fg-muted sm:inline"
-              htmlFor="drawer-plugin-enabled"
-            >
-              {detail.enabled ? t("On") : t("Off")}
-            </label>
-            <Switch
-              id="drawer-plugin-enabled"
-              checked={detail.enabled}
-              disabled={busy === "enable"}
-              onChange={(e) => void toggleEnabled(e.currentTarget.checked)}
-              aria-label={t("Enable {name}", { name: detail.name })}
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            {enableControl ?? (
+              <>
+                <label
+                  className="ml-1 hidden text-xs font-medium text-fg-muted sm:inline"
+                  htmlFor="drawer-plugin-enabled"
+                >
+                  {detail.enabled ? t("On") : t("Off")}
+                </label>
+                <Switch
+                  id="drawer-plugin-enabled"
+                  checked={detail.enabled}
+                  disabled={
+                    busy === "enable" || detail.healthDetail.reason === operatorPolicyReason
+                  }
+                  onChange={(e) => void toggleEnabled(e.currentTarget.checked)}
+                  aria-label={t("Enable {name}", { name: detail.name })}
+                />
+              </>
+            )}
             <Popover
               open={menu}
               onOpenChange={setMenu}
@@ -538,7 +566,7 @@ export function InstalledPluginDrawer({
               }
             />
           ) : null}
-          {!detail.enabled ? (
+          {!detail.enabled && detail.healthDetail.reason !== operatorPolicyReason ? (
             <Banner
               icon={<PowerOff size={16} className="text-fg-subtle" />}
               text={t("It's off, so Ether doesn't use it.")}
@@ -572,18 +600,21 @@ export function InstalledPluginDrawer({
           <MutationError error={mutationError} />
 
           {active === "overview" ? (
-            <PluginOverview
-              detail={detail}
-              calls={calls}
-              onClose={onClose}
-              onRetry={retry}
-              onLiveFeeds={setLiveFeeds}
-              onFresh={() => {
-                void loadDetail(detail.id, true);
-                void reloadCalls();
-              }}
-              onActivity={() => setTab("activity")}
-            />
+            <>
+              <PluginOverview
+                detail={detail}
+                calls={calls}
+                onClose={onClose}
+                onRetry={retry}
+                onLiveFeeds={setLiveFeeds}
+                onFresh={() => {
+                  void loadDetail(detail.id, true);
+                  void reloadCalls();
+                }}
+                onActivity={() => setTab("activity")}
+              />
+              {active === "overview" && <PluginConnections pluginId={detail.id} detail={detail} />}
+            </>
           ) : active === "adds" ? (
             <PluginContributions
               detail={detail}
@@ -672,7 +703,7 @@ export function InstalledPluginDrawer({
           </Dialog>
         </div>
       ) : null}
-    </Drawer>
+    </Container>
   );
 }
 

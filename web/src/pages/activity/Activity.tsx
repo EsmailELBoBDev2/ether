@@ -1,13 +1,17 @@
 import { useEffect, useState } from "react";
+import { useAppOptional } from "../../app-context";
 import { DomainPage, useRouteTab } from "../../components/layout";
 import { localized, t } from "../../i18n";
 import { api, apiFetch } from "../../lib/api";
 import { useAsync, useInterval } from "../../lib/hooks";
+import type { UploadBudgetStatus } from "../../lib/types";
+import { uploadBudgetUsage } from "./UploadBudget";
 import { fetchLiveSessions, LIVE_SESSIONS_MS, useLiveSessionsRefresh } from "../../lib/sessions";
 import { clusterActivity } from "./cluster";
 import { PlayHistory, ViewingFilters } from "./History";
 import { Experience, ExperiencePeriod } from "./Experience";
 import { NowPlaying, ProtocolFilter, useNowView, ViewSwitch } from "./NowPlaying";
+import { Recommendations, RecommendationPeriod } from "./Recommendations";
 import { Delivery } from "./Delivery";
 import { Viewing } from "./Viewing";
 import { viewingQuery, type Play, type Summary, type ViewingFilter } from "./types";
@@ -20,6 +24,7 @@ const TABS = localized(
       { key: "viewing", label: t("Viewing") },
       { key: "delivery", label: t("Delivery") },
       { key: "experience", label: t("Experience") },
+      { key: "recommendations", label: t("Recommendations") },
     ] as const,
 );
 
@@ -43,6 +48,9 @@ function useInstallableDashboard() {
 
 export default function Activity() {
   const tab = useRouteTab(TABS);
+  const dashboard = useAppOptional()?.dashboard;
+  const uploadBudget = dashboard?.sections["upload-budget"] as UploadBudgetStatus | undefined;
+  const uploadUsage = uploadBudget?.budgetCappedStreams ? uploadBudgetUsage(uploadBudget) : "";
   useInstallableDashboard();
   const [filter, setFilter] = useState<ViewingFilter>({ days: "30", user: "", year: "" });
   const [protocol, setProtocol] = useState("");
@@ -63,7 +71,7 @@ export default function Activity() {
   }, []);
   const transcoder = useAsync(async () => {
     const body = await apiFetch<{
-      value: { notice?: string; playbackError?: string } | null;
+      value: { notice?: string; playbackError?: string; noticeInformational?: boolean } | null;
     }>("/status/hwaccel");
     return body.value ?? {};
   }, []);
@@ -107,6 +115,8 @@ export default function Activity() {
           </>
         ) : tab === "experience" ? (
           <ExperiencePeriod />
+        ) : tab === "recommendations" ? (
+          <RecommendationPeriod viewers={viewers.data ?? []} />
         ) : (
           <ViewingFilters value={filter} onChange={setFilter} viewers={viewers.data ?? []} />
         )
@@ -115,9 +125,13 @@ export default function Activity() {
       {tab === "now" ? (
         <>
           {transcoder.data?.playbackError || transcoder.data?.notice ? (
-            <p role="alert" className="text-sm text-danger">
-              {transcoder.data.playbackError || transcoder.data.notice}
-            </p>
+            transcoder.data.noticeInformational && !transcoder.data.playbackError ? (
+              <p className="text-sm text-fg-muted">{transcoder.data.notice}</p>
+            ) : (
+              <p role="alert" className="text-sm text-danger">
+                {transcoder.data.playbackError || transcoder.data.notice}
+              </p>
+            )
           ) : null}
           {sessions.error && sessions.data && (
             <p role="alert" className="text-sm text-danger">
@@ -127,10 +141,17 @@ export default function Activity() {
           {truncated && (
             <p className="text-sm text-fg-muted">{t("Showing the first 200 assignments.")}</p>
           )}
+          {uploadUsage ? (
+            <p className="break-words text-sm text-info">
+              {t("Limited by upload budget")} · {uploadUsage}
+            </p>
+          ) : null}
           <NowPlaying state={sessions} protocol={protocol} view={nowView} />
         </>
       ) : tab === "experience" ? (
         <Experience />
+      ) : tab === "recommendations" ? (
+        <Recommendations viewers={viewers.data ?? []} />
       ) : (
         <>
           {tab === "history" ? (

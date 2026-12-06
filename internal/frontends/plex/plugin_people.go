@@ -1,12 +1,7 @@
 package plex
 
 import (
-	"bytes"
 	"context"
-	"image"
-	_ "image/gif"
-	"image/jpeg"
-	"image/png"
 	"net/http"
 	"slices"
 	"sort"
@@ -47,6 +42,17 @@ func (s *Server) pluginKindSections(u *frontend.User, sectionID int) []Section {
 	return out
 }
 
+func (s *Server) pluginSearchSections(ctx context.Context, user *frontend.User, sectionID int) []Section {
+	sections := s.pluginKindSections(user, sectionID)
+	policy, ok := s.exp().(frontend.GlobalSearchPolicy)
+	if sectionID > 0 || !ok {
+		return sections
+	}
+	return slices.DeleteFunc(sections, func(section Section) bool {
+		return !policy.PluginInGlobalSearch(ctx, section.PluginID)
+	})
+}
+
 // searchPluginTitles queries visible plugin libraries through Experience,
 // returning both direct title/field hits and all titles of matched cast
 // with title-first SearchScore values.
@@ -55,7 +61,7 @@ func (s *Server) searchPluginTitles(ctx context.Context, pr *Request, query stri
 	if query == "" || s.exp() == nil || pr == nil {
 		return nil
 	}
-	secs := s.pluginKindSections(pr.User, sectionID)
+	secs := s.pluginSearchSections(ctx, pr.User, sectionID)
 	if len(secs) == 0 {
 		return nil
 	}
@@ -182,7 +188,7 @@ func (s *Server) searchPluginPeople(ctx context.Context, pr *Request, query stri
 	if s.exp() == nil || pr == nil || strings.TrimSpace(query) == "" {
 		return out
 	}
-	secs := s.pluginKindSections(pr.User, sectionID)
+	secs := s.pluginSearchSections(ctx, pr.User, sectionID)
 	if len(secs) == 0 {
 		return out
 	}
@@ -193,10 +199,15 @@ func (s *Server) searchPluginPeople(ctx context.Context, pr *Request, query stri
 	if limit <= 0 {
 		limit = 10
 	}
-	people, err := reader.People(ctx, pr.User, plexDevice(pr), frontend.PeopleQuery{
-		Query: query,
-		Limit: max(limit*2, 20),
-	})
+	peopleQuery := frontend.PeopleQuery{
+		Query:             query,
+		Limit:             max(limit*2, 20),
+		PluginResultsOnly: true,
+	}
+	if sectionID > 0 {
+		peopleQuery.ViewID = strconv.FormatInt(int64(secs[0].LibraryID), 10)
+	}
+	people, err := reader.People(ctx, pr.User, plexDevice(pr), peopleQuery)
 	if err != nil || len(people) == 0 {
 		return out
 	}
@@ -516,16 +527,9 @@ func (s *Server) pluginPersonTitles(ctx context.Context, pr *Request, id int64, 
 // servePluginItemImage serves item artwork (/library/metadata/{key}/{element})
 // for a plugin item, routing absolute URLs through Artwork or channelLogos and
 // resizing when dimensions are requested.
-func (s *Server) servePluginItemImage(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, element string, width, height int) bool {
-	if !key.IsPluginKey() {
-		return false
-	}
+func (s *Server) servePluginItemImage(w http.ResponseWriter, r *http.Request, t *frontend.Title, element string, width int) {
 	pr := FromContext(r.Context())
-	t, err := s.kindItem(r.Context(), pr, key)
-	if err != nil || t == nil || !s.canSeePluginTitle(pr.User, t) {
-		writeHTTPError(w, http.StatusNotFound)
-		return true
-	}
+	key := t.Key
 	if art := s.getHost().Artwork; art != nil {
 		req := frontend.ArtworkRequest{
 			Viewer: pr.User,
@@ -534,42 +538,37 @@ func (s *Server) servePluginItemImage(w http.ResponseWriter, r *http.Request, ke
 		}
 		if images, _, err := art.List(r.Context(), req); err == nil {
 			if chosen, ok := pickPluginArtwork(images, t.Type, element); ok {
-				tr := frontend.ArtworkTransform{
-					Width:  width,
-					Height: height,
-					Fit:    width > 0 || height > 0,
-				}
+				tr := frontend.ArtworkTransform{Width: width}
 				if data, ct, err := art.Read(r.Context(), req, chosen, tr); err == nil && len(data) > 0 {
 					s.writePluginImageBytes(w, r, data, ct)
-					return true
+					return
 				}
 			}
 		}
 	}
 	rawURL := pluginTitleElementPath(t, element)
 	if rawURL == "" {
-		if s.serveGeneratedPoster(w, r, key, element, width) {
-			return true
+		catalog := &refreshingArtworkCatalog{Catalog: s.catalog(), key: key, element: element}
+		if s.serveGeneratedPoster(w, r, key, element, width, catalog) {
+			return
 		}
 		writeHTTPError(w, http.StatusNotFound)
-		return true
+		return
 	}
 	if strings.HasPrefix(rawURL, "https://") || strings.HasPrefix(rawURL, "http://") {
 		if s.channelLogos == nil {
 			writeHTTPError(w, http.StatusBadGateway)
-			return true
+			return
 		}
 		data, ct, err := s.channelLogos.GetUntrustedURL(r.Context(), rawURL)
 		if err != nil || len(data) == 0 {
 			writeHTTPError(w, http.StatusBadGateway)
-			return true
+			return
 		}
-		data, ct = fitPluginImageBytes(data, ct, width, height)
 		s.writePluginImageBytes(w, r, data, ct)
-		return true
+		return
 	}
 	s.serveRemoteImage(w, r, s.svc().imageURL(rawURL, tmdbSize(width)))
-	return true
 }
 
 func pickPluginArtwork(images []frontend.Image, typ frontend.MediaType, element string) (frontend.Image, bool) {
@@ -621,7 +620,7 @@ func pluginTitleElementPath(t *frontend.Title, element string) string {
 
 // servePluginPersonImage serves an http(s) cast member portrait for a plugin
 // item, resizing when /photo/:/transcode supplies width or height.
-func (s *Server) servePluginPersonImage(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, personID int64, imagePath string, width, height int) {
+func (s *Server) servePluginPersonImage(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, personID int64, imagePath string, width int) {
 	pr := FromContext(r.Context())
 	wantSubject := ""
 	if personID > 0 {
@@ -638,11 +637,7 @@ func (s *Server) servePluginPersonImage(w http.ResponseWriter, r *http.Request, 
 				if img.Kind != frontend.ImagePerson || img.Subject != wantSubject {
 					continue
 				}
-				tr := frontend.ArtworkTransform{
-					Width:  width,
-					Height: height,
-					Fit:    width > 0 || height > 0,
-				}
+				tr := frontend.ArtworkTransform{Width: width}
 				if data, ct, err := art.Read(r.Context(), req, img, tr); err == nil && len(data) > 0 {
 					s.writePluginImageBytes(w, r, data, ct)
 					return
@@ -660,72 +655,17 @@ func (s *Server) servePluginPersonImage(w http.ResponseWriter, r *http.Request, 
 		writeHTTPError(w, http.StatusBadGateway)
 		return
 	}
-	data, ct = fitPluginImageBytes(data, ct, width, height)
 	s.writePluginImageBytes(w, r, data, ct)
 }
 
 func (s *Server) writePluginImageBytes(w http.ResponseWriter, r *http.Request, data []byte, ct string) {
-	out, outCT, err := s.androidPhotoFormat(r, data, ct)
+	out, outCT, err := s.transformPhoto(r, data, ct)
 	if err != nil {
 		writeHTTPError(w, http.StatusBadGateway)
 		return
 	}
 	h := w.Header()
-	setArtworkHeaders(h, outCT)
-	if plexAndroidClient(FromContext(r.Context())) {
-		h.Add("Vary", "X-Plex-Product")
-	}
-	h.Set("Cache-Control", "max-age=604800, private")
+	h.Add("Vary", "X-Plex-Product")
 	h.Add("Vary", "X-Plex-Token")
-	h.Set("Content-Length", strconv.Itoa(len(out)))
-	w.WriteHeader(http.StatusOK)
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(out)
-	}
-}
-
-func fitPluginImageBytes(data []byte, ct string, maxW, maxH int) ([]byte, string) {
-	if maxW <= 0 && maxH <= 0 {
-		return data, ct
-	}
-	switch ct {
-	case "image/png", "image/jpeg":
-	default:
-		return data, ct
-	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 40_000_000 {
-		return data, ct
-	}
-	w, h := cfg.Width, cfg.Height
-	if maxW > 0 && w > maxW {
-		h = max(1, h*maxW/w)
-		w = maxW
-	}
-	if maxH > 0 && h > maxH {
-		w = max(1, w*maxH/h)
-		h = maxH
-	}
-	if w == cfg.Width && h == cfg.Height {
-		return data, ct
-	}
-	src, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return data, ct
-	}
-	resized, err := kitimages.Resize(src, w, h)
-	if err != nil {
-		return data, ct
-	}
-	var buf bytes.Buffer
-	if ct == "image/png" {
-		if png.Encode(&buf, resized) == nil {
-			return buf.Bytes(), "image/png"
-		}
-		return data, ct
-	}
-	if jpeg.Encode(&buf, resized, &jpeg.Options{Quality: 90}) == nil {
-		return buf.Bytes(), "image/jpeg"
-	}
-	return data, ct
+	writeArtworkBytes(w, r, out, outCT, kitimages.Revalidate)
 }

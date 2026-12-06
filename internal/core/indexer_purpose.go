@@ -69,3 +69,39 @@ func SpeculativeIndexerWork(ctx context.Context) bool {
 	}
 	return false
 }
+
+// CacheHintSearchPurpose reports whether a completed search for ctx's
+// purpose asks the search-time cache-hint plugins: playback, detail,
+// console and rescue searches do; warm-up and availability searches only
+// with a quota-bearing background budget (HasQuotaBudget), charged per
+// plugin first (charged); feed polls, caps, tests and untagged callers
+// never do.
+func CacheHintSearchPurpose(ctx context.Context) (ask, charged bool) {
+	switch IndexerPurpose(ctx) {
+	case IndexerPurposePlayback, IndexerPurposeDetail, IndexerPurposeConsole, IndexerPurposeRescue:
+		return true, false
+	case IndexerPurposeWarmup, IndexerPurposeAvailability:
+		return HasQuotaBudget(ctx), true
+	}
+	return false, false
+}
+
+type cachedIndexerSearchKey struct{}
+
+// WithCachedIndexerSearch marks detached preparation that only needs already
+// discovered releases. A real Play can promote the request and search again.
+func WithCachedIndexerSearch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cachedIndexerSearchKey{}, true)
+}
+
+func CachedIndexerSearch(ctx context.Context) bool {
+	return IndexerPurpose(ctx) == IndexerPurposeDetail ||
+		(ctx.Value(cachedIndexerSearchKey{}) != nil && IsUnattendedSearch(ctx))
+}
+
+// IndexerSearchCacheOnly reports whether the request is restricted to cached
+// answers across the fleet. A fresh viewer detail search may use its live share.
+func IndexerSearchCacheOnly(ctx context.Context, fresh bool) bool {
+	detailRefresh := fresh && IndexerPurpose(ctx) == IndexerPurposeDetail && !IsUnattendedSearch(ctx)
+	return !detailRefresh && CachedIndexerSearch(ctx)
+}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/state"
 )
 
 const activityScanLimit = 10000
@@ -139,7 +140,11 @@ func (s *Service) latestAdded(ctx context.Context, viewer *core.Viewer, _ core.D
 		if !SectionAllowed(v, library.ID) {
 			continue
 		}
-		if group && s.d.RecentAir != nil && (library.Type == core.TypeMovie || library.Type == core.TypeShow) {
+		accept, libraryGroup := latestCatalogueType(frontend.LatestTypes(ctx), library.Type, group)
+		if !accept {
+			continue
+		}
+		if libraryGroup && s.d.RecentAir != nil && (library.Type == core.TypeMovie || library.Type == core.TypeShow) {
 			found, err := s.latestFromRecent(ctx, v, library, limit)
 			if err != nil {
 				return nil, err
@@ -147,7 +152,7 @@ func (s *Service) latestAdded(ctx context.Context, viewer *core.Viewer, _ core.D
 			result = append(result, found...)
 			continue
 		}
-		found, err := s.latestFromBrowseScan(ctx, v, core.Filter{Type: library.Type, KnownAddedDate: true}, limit, false, library.Type == core.TypeShow && !group)
+		found, err := s.latestFromBrowseScan(ctx, v, core.Filter{Type: library.Type, KnownAddedDate: true}, limit, false, library.Type == core.TypeShow && !libraryGroup)
 		if err != nil {
 			return nil, err
 		}
@@ -156,9 +161,27 @@ func (s *Service) latestAdded(ctx context.Context, viewer *core.Viewer, _ core.D
 	return sortLatestItems(dedupeLatestItems(result), limit), nil
 }
 
+// The catalogue's TV feed can list episodes or series. Explicitly
+// requesting series selects that feed even when GroupItems is false.
+func latestCatalogueType(q frontend.ItemQuery, mt core.MediaType, group bool) (accept, grouped bool) {
+	if len(q.Types) == 0 && len(q.UnservedTypes) == 0 {
+		return true, group
+	}
+	if mt == core.TypeShow {
+		series := containsMediaType(q.Types, core.TypeShow)
+		episodes := containsMediaType(q.Types, core.TypeEpisode)
+		return series || episodes, series && (group || !episodes)
+	}
+	return containsMediaType(q.Types, mt), group
+}
+
 func (s *Service) latestFromLibrary(ctx context.Context, v *core.User, lib core.Library, mt core.MediaType, limit int, group bool) ([]frontend.LatestItem, error) {
 	if lib.Source == core.LibraryPlugin {
 		return s.latestFromPluginLibrary(ctx, v, lib, limit)
+	}
+	accept, group := latestCatalogueType(frontend.LatestTypes(ctx), mt, group)
+	if !accept {
+		return nil, nil
 	}
 	if lib.Source == core.LibraryCollection && lib.CollectionID <= 0 {
 		return nil, nil
@@ -439,12 +462,9 @@ func sortLatestItems(result []frontend.LatestItem, limit int) []frontend.LatestI
 // latestFromPluginLibrary returns the newest root items in one published plugin
 // library in O(limit) SQL via the plugin item store's added_at index.
 func (s *Service) latestFromPluginLibrary(ctx context.Context, v *core.User, lib core.Library, limit int) ([]frontend.LatestItem, error) {
-	q := frontend.ItemQuery{
-		Sort:    core.SortAdded,
-		Desc:    true,
-		Limit:   limit,
-		NoTotal: true,
-	}
+	q := frontend.LatestTypes(ctx)
+	q.Sort, q.Desc, q.Limit, q.NoTotal = core.SortAdded, true, limit, true
+	q.Recursive = len(q.Types) > 0 || len(q.UnservedTypes) > 0
 	if playedOnly, filterPlayed := frontend.LatestPlayedFilter(ctx); filterPlayed {
 		q.Watched = &playedOnly
 	}
@@ -506,15 +526,16 @@ func (s *Service) latestFromRecent(ctx context.Context, v *core.User, library Li
 				return nil, err
 			}
 		}
-		for i := range titles {
-			if titles[i].AddedAt.IsZero() || !s.visible(ctx, v, &titles[i]) {
+		visible, err := s.allowTitles(ctx, v, titles)
+		if err != nil {
+			return nil, err
+		}
+		for _, title := range visible {
+			if title.AddedAt.IsZero() || (filterPlayed && watched[title.Key] != playedOnly) {
 				continue
 			}
-			if filterPlayed && watched[titles[i].Key] != playedOnly {
-				continue
-			}
-			value := titles[i].AddedAt
-			result = append(result, frontend.LatestItem{Title: titles[i], AddedAt: &value})
+			value := title.AddedAt
+			result = append(result, frontend.LatestItem{Title: title, AddedAt: &value})
 			if len(result) == limit {
 				break
 			}
@@ -552,6 +573,7 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, _ core.Device
 	fetch := min(max(target*2, 50), activityScanLimit+1)
 	processed := 0
 	var items []core.Title
+	seenShows := map[core.RatingKey]bool{}
 	for {
 		states, err := s.d.State.InProgress(ctx, v.ID, fetch)
 		if err != nil {
@@ -584,7 +606,7 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, _ core.Device
 			if err = ctx.Err(); err != nil {
 				return page, err
 			}
-			if libScoped && !libMembers[status.Key] {
+			if state.ContinueFinished(status) || (libScoped && !libMembers[status.Key]) {
 				continue
 			}
 			title, err := visibility.GetTitle(ctx, status.Key)
@@ -612,6 +634,12 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, _ core.Device
 				if !matches {
 					continue
 				}
+			}
+			if show := title.EpisodeShowKey(); show != 0 {
+				if seenShows[show] {
+					continue
+				}
+				seenShows[show] = true
 			}
 			items = append(items, *title)
 			if !requireExact && len(items) == target {

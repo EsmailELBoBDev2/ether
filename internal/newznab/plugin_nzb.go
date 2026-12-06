@@ -21,6 +21,44 @@ import (
 
 const pluginNZBSeal = "plugin-indexer-release/v1"
 
+const pluginFolderFileSeal = "plugin-folder-file/v1"
+
+// PluginFolderFileReferences mints one opaque reference per owner-folder
+// file a source plugin offered, in the same order. The sealed descriptor
+// (plugin id + file path) stays server-side; callers hand the reference
+// back and Ether maps it to the file again, so the path never leaves
+// Ether towards other plugins. A reference is "" when it could not be
+// stored.
+func (m *Manager) PluginFolderFileReferences(ctx context.Context, plugin string, files []string) []string {
+	descriptors := make([]pluginRefDescriptor, len(files))
+	for i, file := range files {
+		if plugin == "" || file == "" {
+			continue
+		}
+		descriptors[i] = pluginRefDescriptor{pluginFolderFileSeal, pluginNZBReference{
+			IndexerID: plugin,
+			ID:        fmt.Sprintf("%x", sha256.Sum256([]byte(file))),
+			Link:      file,
+		}}
+	}
+	return m.savePluginRefs(ctx, descriptors, true)
+}
+
+// ResolvePluginFolderFile maps a reference from
+// PluginFolderFileReferences back to its file, for the plugin it was
+// minted for only. The caller still re-validates the file against the
+// plugin's current folder grants before opening it.
+func (m *Manager) ResolvePluginFolderFile(ctx context.Context, plugin, ref string) (string, error) {
+	stored, err := m.openPluginRef(ctx, pluginFolderFileSeal, ref)
+	if err != nil {
+		return "", err
+	}
+	if stored.IndexerID != plugin || stored.Link == "" {
+		return "", errPluginNZB
+	}
+	return stored.Link, nil
+}
+
 var errPluginNZB = fmt.Errorf("indexer NZB unavailable: %w", core.ErrSourceUnavailable)
 
 // IsIndexerHost is evaluated against the current configuration on every call.
@@ -212,6 +250,48 @@ func (m *Manager) PluginLegacyReferences(ctx context.Context, releases []core.Re
 	return m.savePluginRefs(ctx, descriptors, false)
 }
 
+// PluginReleaseIndexer looks up the issuer of an opaque release reference for
+// owner diagnostics. Vault references issued before playback retain the source
+// in the vault entry.
+func (m *Manager) PluginReleaseIndexer(ctx context.Context, rel core.Release) (id, name string) {
+	ref, prefix, seal := rel.NZBRef, core.PluginNZBRefPrefix, pluginNZBSeal
+	if rel.Protocol == core.ProtocolTorrent {
+		ref, prefix, seal = rel.TorrentRef, core.PluginTorrentRefPrefix, pluginTorrentSeal
+	}
+	if ref == "" {
+		locator := strings.TrimPrefix(strings.TrimSpace(rel.NZBURL), "nzb:")
+		if value, ok := strings.CutPrefix(locator, prefix); ok {
+			ref = value
+		}
+	}
+	if ref != "" {
+		stored, err := m.openPluginRef(ctx, seal, strings.TrimPrefix(ref, prefix))
+		if err != nil {
+			return "", ""
+		}
+		id = stored.IndexerID
+		if stored.Key != "" && m.opts.Vault != nil {
+			entry, err := m.opts.Vault.Entry(ctx, stored.Key)
+			if err == nil {
+				id = entry.Source
+			}
+		}
+	} else if rel.NZBURL != "" {
+		legacy, err := m.legacyPluginDownload(rel)
+		if err == nil {
+			id = legacy.IndexerID
+		}
+	}
+	if id != "" {
+		for _, c := range m.Clients() {
+			if c.indexerID() == id {
+				return id, c.Name()
+			}
+		}
+	}
+	return id, ""
+}
+
 // RequestPluginNZB resolves a search reference, a native indexer/GUID
 // identity, or a legacy download link through the ordinary grab client.
 func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Release) ([]byte, string, error) {
@@ -297,7 +377,7 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 		}
 		// Keep classifications used for scheduling and fallback, without
 		// returning indexer errors, identifiers, or URLs to a plugin.
-		for _, public := range []error{context.Canceled, context.DeadlineExceeded, core.ErrBudgetExhausted, core.ErrReleaseRejected} {
+		for _, public := range []error{context.Canceled, context.DeadlineExceeded, core.ErrBudgetExhausted, core.ErrForegroundOnly, core.ErrReleaseRejected} {
 			if errors.Is(err, public) {
 				return nil, "", public
 			}
@@ -477,7 +557,7 @@ func (c *Client) nzbRefusal(ctx context.Context, r core.Release) error {
 		if id == "" {
 			continue
 		}
-		if _, blocked := c.nzbStoreFailures[id]; blocked {
+		if until := c.nzbStoreFailures[id]; now.Before(until) {
 			return vault.ErrPayloadMissing
 		}
 		if until := c.nzbRefusals[id]; now.Before(until) {

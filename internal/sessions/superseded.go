@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -31,13 +32,19 @@ func (b *Broker) rememberRetiredLocked(s *brokerSession) {
 }
 
 // collectSupersededLocked keeps one active playback for a viewer, surface and
-// device, except sibling tiles within the same multiview group. A playback
+// device, except independent raw reads and sibling multiview tiles. A playback
 // outside the group still supersedes the whole group, and re-tuning the same
 // tile replaces only that tile.
 func (b *Broker) collectSupersededLocked(replacement *brokerSession) []*brokerSession {
 	var old []*brokerSession
 	for id, s := range b.sessions {
 		if id == replacement.public.ID || s.public.ViewerID != replacement.public.ViewerID || s.clientID != replacement.clientID {
+			continue
+		}
+		if replacement.public.StaticRead && (!s.public.StaticRead || s.public.Item != replacement.public.Item) {
+			continue
+		}
+		if replacement.public.Protocol == "webdav" && s.public.Item != replacement.public.Item {
 			continue
 		}
 		if s.public.Protocol == "plex" && replacement.public.Protocol == "plex" &&
@@ -98,7 +105,8 @@ func (b *Broker) finishSuperseded(ctx context.Context, entries []*brokerSession,
 		if old.live {
 			retired := true
 			if old.playID != newSource && b.deps.Live != nil {
-				if err := b.deps.Live.Stop(ctx, &core.Viewer{ID: old.public.ViewerID}, old.playID); err != nil {
+				// The Live TV service may already have superseded this exact tune.
+				if err := b.deps.Live.Stop(ctx, &core.Viewer{ID: old.public.ViewerID}, old.playID); err != nil && !errors.Is(err, core.ErrNotFound) {
 					retired = false
 					if b.deps.OnEventError != nil {
 						b.deps.OnEventError(err)
@@ -172,7 +180,7 @@ func (b *Broker) reuseDirectFileSession(v *core.Viewer, req frontend.OpenRequest
 		return frontend.Session{}, false
 	}
 	for _, s := range b.sessions {
-		if s.live || s.restored || s.multiviewGroup != "" || s.format != frontend.StreamDirect || s.playID != ps.ID ||
+		if s.live || s.restored || s.public.StaticRead != p.request.Caps.StaticRead || s.multiviewGroup != "" || s.format != frontend.StreamDirect || s.playID != ps.ID ||
 			s.public.ViewerID != v.ID || s.public.Protocol != req.Protocol || s.clientID != p.request.Caps.ClientID ||
 			s.public.Device.ID != req.Device.ID || s.public.Item != p.request.Item {
 			continue
@@ -215,12 +223,30 @@ func (b *Broker) collectStaleQueuedLocked(replacement *brokerSession) []*brokerS
 // observed playing: it takes ownership and supersedes the session that was
 // playing (which has ended by now on a gapless client). A no-op for any other
 // session.
-func (b *Broker) activateQueued(ctx context.Context, id string) {
+func (b *Broker) activateQueued(ctx context.Context, id string) error {
 	b.mu.Lock()
 	s, ok := b.sessions[id]
 	if !ok || !s.queued || b.closed {
 		b.mu.Unlock()
-		return
+		return nil
+	}
+	if b.cluster != nil && !b.policy(s.public.Protocol).ExternalAdmission {
+		var outgoing []string
+		for _, old := range b.sessions {
+			if old.public.ViewerID == s.public.ViewerID && old.clientID == s.clientID && queuedHandover(old, s) {
+				outgoing = append(outgoing, old.public.ID)
+			}
+		}
+		b.mu.Unlock()
+		promoted, err := b.cluster.store.promoteQueued(ctx, s.public, outgoing, b.deps.Now())
+		if err != nil || !promoted {
+			return err
+		}
+		b.mu.Lock()
+		if b.closed || b.sessions[id] != s {
+			b.mu.Unlock()
+			return nil
+		}
 	}
 	s.queued = false
 	b.owners.BindFor("broker", s.public.ViewerID, s.clientID, s.public.Item, s.playbackID, s.playID, true, b.deps.Now())
@@ -229,7 +255,7 @@ func (b *Broker) activateQueued(ctx context.Context, id string) {
 	// it stays, demoted, until its stop or the handover ends.
 	var outgoing, retire []*brokerSession
 	for _, old := range superseded {
-		if !old.live && !old.queued && !old.outgoing && old.multiviewGroup == "" && old.public.Item != s.public.Item {
+		if queuedHandover(old, s) {
 			old.outgoing = true
 			delete(b.retired, old.public.ID)
 			b.sessions[old.public.ID] = old
@@ -249,6 +275,11 @@ func (b *Broker) activateQueued(ctx context.Context, id string) {
 	if b.cluster != nil {
 		b.cluster.ownershipChanged(ctx)
 	}
+	return nil
+}
+
+func queuedHandover(old, next *brokerSession) bool {
+	return !old.live && !old.queued && !old.outgoing && old.multiviewGroup == "" && old.public.Item != next.public.Item
 }
 
 // replacedGrace is how long a superseded session's media URLs answer
@@ -289,6 +320,22 @@ func (b *Broker) completeOutgoing(ctx context.Context, s *brokerSession) {
 	if err := RecordProgress(ctx, b.deps.Progress, s.public.ViewerID, s.public.Item, duration, duration, "explicit-complete"); err != nil && b.deps.OnEventError != nil {
 		b.deps.OnEventError(err)
 	}
+}
+
+// adoptOutgoing applies a handover elected by a different broker. The caller
+// holds the owner gate so a report cannot change the outgoing progress.
+func (b *Broker) adoptOutgoing(ctx context.Context, id string, deadline time.Time) {
+	b.mu.Lock()
+	s := b.sessions[id]
+	if b.closed || s == nil || s.outgoing {
+		b.mu.Unlock()
+		return
+	}
+	s.outgoing = true
+	b.mu.Unlock()
+	b.completeOutgoing(ctx, s)
+	delay := deadline.Sub(b.deps.Now())
+	afterHandover(max(0, delay), func() { b.retireOutgoing(context.WithoutCancel(ctx), id, "") })
 }
 
 // retireOutgoing ends a handed-over item still playing out when its handover

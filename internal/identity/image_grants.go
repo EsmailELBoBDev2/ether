@@ -18,11 +18,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
-
-const immutableImageCacheControl = "private, max-age=31536000, immutable"
 
 func init() {
 	store.Register("frontend_image_grants", 1, `CREATE TABLE frontend_image_grants (hash TEXT PRIMARY KEY, source_hash TEXT NOT NULL REFERENCES identity_grants(hash) ON DELETE CASCADE, viewer_id INTEGER NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE, surface TEXT NOT NULL, item INTEGER NOT NULL, device TEXT NOT NULL, image_kind TEXT NOT NULL, image_path TEXT NOT NULL, image_tag TEXT NOT NULL, expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0); CREATE INDEX frontend_image_grants_source ON frontend_image_grants(source_hash);`)
@@ -46,6 +45,7 @@ type ImageGrantOptions struct {
 	LibraryLiveThumbs frontend.LibraryLiveThumbAuthorizer
 	// PluginImages authorizes plugin-named image URLs (frontend.PluginImagePrefix).
 	PluginImages frontend.PluginImageAuthorizer
+	ClientResume frontend.ClientResumeArtwork
 }
 
 type ImageGrantService struct {
@@ -95,7 +95,7 @@ func (unavailableImageSource) Get(context.Context, string, int) ([]byte, string,
 }
 
 func NewImageGrantService(db *sql.DB, surface frontend.Protocol, grants *Grants, experience func() frontend.Experience, images ImageSource, _ time.Duration, now func() time.Time, options ...ImageGrantOptions) (*ImageGrantService, error) {
-	if db == nil || surface == "" || grants == nil || experience == nil || images == nil {
+	if db == nil || surface == "" || surface == SurfaceOwnerAPI || grants == nil || experience == nil || images == nil {
 		return nil, errors.New("identity: invalid image grant dependencies")
 	}
 	if now == nil {
@@ -114,6 +114,12 @@ func (s *ImageGrantService) authorized(ctx context.Context, viewer *core.Viewer,
 		return rankErr
 	}
 	image = base
+	if image.Kind == frontend.ImageResume {
+		if s.surface != "vela" || s.requestOptions.ClientResume == nil || channel != "" || item == 0 {
+			return core.ErrUnauthorized
+		}
+		return s.requestOptions.ClientResume.AuthorizeResumeArtwork(ctx, viewer, item, image)
+	}
 	if strings.HasPrefix(image.Path, frontend.ViewerAvatarPrefix) {
 		if item != 0 || channel != "" {
 			return core.ErrUnauthorized
@@ -249,21 +255,26 @@ func (s *ImageGrantService) sourceStillLive(ctx context.Context, viewerID int64,
 	return nil
 }
 
+func (s *ImageGrantService) PrepareChannelArtwork(ctx context.Context, credential string, ids []string) (context.Context, error) {
+	artwork, ok := s.artwork.(interface {
+		PrepareChannelArtwork(context.Context, *core.Viewer, []string) (context.Context, error)
+	})
+	if !ok || len(ids) == 0 {
+		return ctx, nil
+	}
+	viewer, _, err := s.resolveCredential(ctx, credential)
+	if err != nil {
+		return ctx, err
+	}
+	return artwork.PrepareChannelArtwork(core.WithLiveApp(ctx, string(s.surface)), viewer, ids)
+}
+
 func (s *ImageGrantService) Issue(ctx context.Context, req frontend.ImageGrantRequest) (string, error) {
 	viewer, _, err := s.resolveCredential(ctx, req.Credential)
 	if err != nil {
 		return "", err
 	}
-	claims := imageClaims{
-		Viewer:   viewer.ID,
-		Item:     int64(req.Item),
-		Channel:  req.Channel,
-		Kind:     req.Image.Kind,
-		Path:     req.Image.Path,
-		Tag:      req.Image.Tag,
-		Subject:  req.Image.Subject,
-		Language: req.Device.Language,
-	}
+	claims := artworkClaims(viewer.ID, req)
 	if !validateImageClaims(claims) {
 		return "", core.ErrUnauthorized
 	}
@@ -274,6 +285,36 @@ func (s *ImageGrantService) Issue(ctx context.Context, req frontend.ImageGrantRe
 		return "", err
 	}
 	return s.sealClaims(claims)
+}
+
+func (s *ImageGrantService) PrepareGuideArtwork(ctx context.Context, credential string, viewerID int64) (func(frontend.ImageGrantRequest) (string, error), error) {
+	viewer, _, err := s.resolveCredential(ctx, credential)
+	if err != nil {
+		return nil, err
+	}
+	if viewer.ID != viewerID {
+		return nil, core.ErrUnauthorized
+	}
+	return func(req frontend.ImageGrantRequest) (string, error) {
+		claims := artworkClaims(viewerID, req)
+		if !validateImageClaims(claims) {
+			return "", core.ErrUnauthorized
+		}
+		return s.sealClaims(claims)
+	}, nil
+}
+
+func artworkClaims(viewerID int64, req frontend.ImageGrantRequest) imageClaims {
+	return imageClaims{
+		Viewer:   viewerID,
+		Item:     int64(req.Item),
+		Channel:  req.Channel,
+		Kind:     req.Image.Kind,
+		Path:     req.Image.Path,
+		Tag:      req.Image.Tag,
+		Subject:  req.Image.Subject,
+		Language: req.Device.Language,
+	}
 }
 
 // IssueChannelLogo seals the channel's own artwork descriptor for the
@@ -443,19 +484,6 @@ func imageETag(img frontend.Image, width, height int, format string, blur bool) 
 	return `"` + hex.EncodeToString(sum[:16]) + `"`
 }
 
-func ifNoneMatchMatches(header, etag string) bool {
-	if header == "" || etag == "" {
-		return false
-	}
-	for _, candidate := range strings.Split(header, ",") {
-		trimmed := strings.TrimSpace(candidate)
-		if trimmed == "*" || trimmed == etag || strings.TrimPrefix(trimmed, "W/") == etag {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *ImageGrantService) writeGrantedImage(w http.ResponseWriter, r *http.Request, viewer *core.Viewer, device core.Device, item core.RatingKey, channel string, img frontend.Image) {
 	width := grantedImageWidth(r, s.surface)
 	mediaBrowser := s.surface == "jellyfin" || s.surface == "emby"
@@ -511,33 +539,47 @@ func (s *ImageGrantService) writeGrantedImage(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
-	if etag := imageETag(img, width, height, format+strconv.Itoa(quality), blur); etag != "" {
-		w.Header().Set("ETag", etag)
-		if strings.HasPrefix(img.Path, frontend.LibraryLiveThumbPrefix) {
-			w.Header().Set("Cache-Control", "private, max-age=60")
-		} else if strings.HasPrefix(img.Path, frontend.PluginImagePrefix) {
-			// The plugin may replace the image behind the same URL.
-			w.Header().Set("Cache-Control", "private, max-age=86400")
-		} else {
-			w.Header().Set("Cache-Control", immutableImageCacheControl)
-		}
-		if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
-			w.WriteHeader(http.StatusNotModified)
-			return
+	// Direct sources retain their immutable descriptor contract. Shared
+	// artwork descriptors authorize a selection and can resolve to new pixels
+	// after a provider refresh. Collage grants must revalidate because their
+	// selection can become unauthorized when the viewer's policy changes.
+	immutable := (s.artwork == nil && !strings.HasPrefix(img.Path, frontend.LibraryLiveThumbPrefix) &&
+		!strings.HasPrefix(img.Path, frontend.PluginImagePrefix) && !strings.HasPrefix(img.Path, frontend.LibraryCollagePrefix)) ||
+		strings.HasPrefix(img.Path, frontend.ImmutableArtworkPrefix)
+	var etag string
+	if immutable {
+		etag = imageETag(img, width, height, format+strconv.Itoa(quality), blur)
+		if etag != "" {
+			w.Header().Set("Cache-Control", kitimages.Immutable)
+			if kitimages.NotModified(w, r, etag) {
+				return
+			}
+			w.Header().Del("Cache-Control")
+			w.Header().Del("ETag")
 		}
 	}
+	ctx := kitimages.TrackCachePolicy(r.Context())
 	var data []byte
 	var contentType string
 	var err error
-	if s.artwork != nil {
-		q := r.URL.Query()
-		siloPluginResize := s.surface == "silo" && item.IsPluginKey() && (q.Get("w") != "" || q.Get("maxWidth") != "" || q.Get("fillWidth") != "" || q.Get("h") != "")
-		data, contentType, err = s.artwork.Read(core.WithLiveApp(r.Context(), string(s.surface)), grantedArtworkRequest(viewer, device, item, channel, img), img, frontend.ArtworkTransform{Width: width, Height: height, Format: format, Blur: blur, Quality: quality, Fit: mediaBrowser || s.surface == "vela" || siloPluginResize})
-	} else {
-		data, contentType, err = s.images.Get(r.Context(), img.Path, width)
+	q := r.URL.Query()
+	explicitSize := q.Get("w") != "" || q.Get("h") != "" ||
+		(s.surface == "silo" && (q.Get("maxWidth") != "" || q.Get("fillWidth") != ""))
+	transform := frontend.ArtworkTransform{
+		Width: width, Height: height, Format: format, Blur: blur, Quality: quality,
+		Fit: mediaBrowser || s.surface == "vela" || explicitSize,
 	}
-	if err == nil && s.surface == "vela" && !strings.HasPrefix(contentType, "image/svg") {
-		data, contentType, err = fitGrantedImage(data, contentType, width, height)
+	if img.Kind == frontend.ImageResume && s.requestOptions.ClientResume != nil {
+		data, err = s.requestOptions.ClientResume.ReadResumeArtwork(ctx, viewer, item, img)
+		contentType = "image/jpeg"
+	} else if s.artwork != nil {
+		data, contentType, err = s.artwork.Read(core.WithLiveApp(ctx, string(s.surface)), grantedArtworkRequest(viewer, device, item, channel, img), img, transform)
+	} else {
+		data, contentType, err = s.images.Get(ctx, img.Path, width)
+		cache, _ := s.images.(kitimages.VariantCache)
+		if err == nil && transform.Fit && (cache != nil || s.surface == "vela") && !strings.HasPrefix(contentType, "image/svg") {
+			data, contentType, err = kitimages.RasterVariant(ctx, cache, data, contentType, transform)
+		}
 	}
 	if err != nil {
 		// A missing image is a 404, never a gateway error: clients treat
@@ -578,13 +620,26 @@ func (s *ImageGrantService) writeGrantedImage(w http.ResponseWriter, r *http.Req
 	h.Set("Content-Type", contentType)
 	h.Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
 	h.Set("X-Content-Type-Options", "nosniff")
-	if h.Get("ETag") == "" {
+	if kitimages.NoStore(ctx) {
 		h.Set("Cache-Control", "private, no-store")
+	} else {
+		cacheControl := kitimages.Revalidate
+		if etag != "" {
+			cacheControl = kitimages.Immutable
+		} else {
+			etag = kitimages.ETag(data, contentType)
+		}
+		h.Set("Cache-Control", cacheControl)
+		if kitimages.NotModified(w, r, etag) {
+			return
+		}
 	}
 	h.Set("Content-Length", strconv.Itoa(len(data)))
-	if r.Method == http.MethodGet {
-		_, _ = w.Write(data)
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
 	}
+	_, _ = w.Write(data)
 }
 
 var _ frontend.ImageGrants = (*ImageGrantService)(nil)

@@ -41,6 +41,9 @@ func (f *rowSizeSource) ResolveRowView(_ context.Context, q frontend.RowViewPage
 	entries := make([]frontend.RowEntry, min(q.Limit, 100-q.Offset))
 	for n := range entries {
 		entries[n] = frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: &frontend.Title{Key: frontend.MovieKey(int64(base + q.Offset + n + 1)), Title: "Movie"}, Handle: fmt.Sprintf("receipt-%d", q.Offset+n)}
+		if q.Offset+n == 0 {
+			entries[n].Badge = "Not yet available"
+		}
 	}
 	return frontend.RowViewPage{Entries: entries, ImpressionHandle: "row-receipt", More: q.Offset+len(entries) < 100}, nil
 }
@@ -121,6 +124,9 @@ func TestVelaRowSizeAndContinuation(t *testing.T) {
 				items := row["items"].([]object)
 				if source.pages[n].Limit != 20 || len(items) != 20 {
 					t.Fatal("wrong per-row page size", row)
+				}
+				if items[0]["badge"] != "Not yet available" || items[1]["badge"] != nil {
+					t.Fatal("row card badges did not stay with their entries")
 				}
 				base := 0
 				if distinct {
@@ -336,5 +342,67 @@ func TestVelaRowKeyStableAcrossRemint(t *testing.T) {
 	fail(w, frontend.ErrRowViewStale)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "cursor_expired") {
 		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+type backfillBatchSource struct {
+	rowSizeSource
+	batches [][]frontend.RowViewPageRequest
+}
+
+func (s *backfillBatchSource) ResolveRowViews(ctx context.Context, reqs []frontend.RowViewPageRequest) ([]frontend.RowViewPage, error) {
+	s.batches = append(s.batches, slices.Clone(reqs))
+	pages := make([]frontend.RowViewPage, 0, len(reqs))
+	for _, req := range reqs {
+		page, err := s.ResolveRowView(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		pages = append(pages, page)
+	}
+	return pages, nil
+}
+
+func TestVelaFeaturedBackfillBatchesShelves(t *testing.T) {
+	source := &backfillBatchSource{rowSizeSource: rowSizeSource{distinct: true}}
+	seal, err := encryption(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := &instance{seal: seal, host: frontend.Host{Experience: source}}
+	viewer := &frontend.Viewer{ID: 1}
+	r := httptest.NewRequest(http.MethodGet, "/vela/v0/bootstrap", nil)
+	r.Header.Set("X-Vela-Device-Id", "device")
+	excluded := []string{ids.RatingKeyGUID(frontend.MovieKey(2)), ids.RatingKeyGUID(frontend.MovieKey(103))}
+	shelves := make([]object, 0, 2)
+	for _, id := range []string{"0", "1"} {
+		row, err := i.rowPage(r, viewer, id, 0, DefaultRowItemLimit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shelf, err := i.rowWire(r, viewer, "token", row, 0, excluded, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shelves = append(shelves, shelf)
+	}
+	for _, err := range i.backfillShelves(r, viewer, "token", shelves, DefaultRowItemLimit) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(source.batches) != 1 || len(source.batches[0]) != 2 {
+		t.Fatalf("expected one batch for both shelves, got %v", source.batches)
+	}
+	for n, q := range source.batches[0] {
+		if q.Offset != DefaultRowItemLimit || q.Limit != 1 || q.ID != strconv.Itoa(n) {
+			t.Fatalf("unexpected backfill request: %+v", q)
+		}
+		items := shelves[n]["items"].([]object)
+		cursor, err := i.readRowToken(r, viewer, shelves[n]["nextCursor"].(string))
+		if len(items) != DefaultRowItemLimit || err != nil || cursor.Offset != DefaultRowItemLimit+1 ||
+			items[len(items)-1]["receiptToken"] != "receipt-20" {
+			t.Fatalf("shelf %d lost its receipt or source offset: %v %v", n, cursor, err)
+		}
 	}
 }

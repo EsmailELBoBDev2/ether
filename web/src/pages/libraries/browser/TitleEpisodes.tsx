@@ -1,5 +1,16 @@
-import { Badge, Button, Spinner, cn } from "@braedonsaunders/appkit-ui";
-import { CalendarClock, ChevronDown, Clock, Pin, Search, Star, Tv } from "lucide-react";
+import { ArrMonitorButtons, type ArrTitle } from "./arrTitle";
+import { Badge, Button, Popover, Spinner, cn } from "@braedonsaunders/appkit-ui";
+import {
+  CalendarClock,
+  ChevronDown,
+  Clock,
+  Ellipsis,
+  Pin,
+  Search,
+  Star,
+  Tv,
+  Upload,
+} from "lucide-react";
 import { SeasonPinDrawer } from "../../releases/SeasonPinDrawer";
 import { useEffect, useRef, useState } from "react";
 import { Artwork } from "../../../components/Artwork";
@@ -150,15 +161,21 @@ function defaultSeason(s: ShowSchedule | undefined | null): number | null {
 
 /** Season picker and a compact episode list; rows expand for synopsis and sources. */
 export function TitleEpisodes({
+  arr,
   title,
   schedule,
   focus,
   onCheck,
+  onEdit,
+  onAddNzb,
 }: {
+  arr?: ArrTitle;
   title: TitleDetail;
   schedule: AsyncState<ShowSchedule | null>;
   focus: EpisodeFocus | null;
   onCheck: (e: ScheduleEpisode) => void;
+  onEdit: (e: ScheduleEpisode) => void;
+  onAddNzb?: (e: ScheduleEpisode) => void;
 }) {
   const [picked, setPicked] = useState<number | null>(null);
   const season = picked ?? focus?.season ?? defaultSeason(schedule.data);
@@ -180,6 +197,7 @@ export function TitleEpisodes({
     [title.key, season],
   );
   const [open, setOpen] = useState<string | null>(focus?.key ?? null);
+  const [menuEpisode, setMenuEpisode] = useState<string | null>(null);
   const [pinningSeason, setPinningSeason] = useState(false);
   const focused = useRef<HTMLLIElement>(null);
   useEffect(() => {
@@ -199,7 +217,11 @@ export function TitleEpisodes({
       </div>
     );
   if (!seasons.length)
-    return <p className="catalog-empty">{t("TMDB lists no seasons for this show yet.")}</p>;
+    return (
+      <p className="catalog-empty">
+        {title.manualType ? t("No seasons") : t("TMDB lists no seasons for this show yet.")}
+      </p>
+    );
   const current = seasons.find((s) => s.season === season);
 
   return (
@@ -258,6 +280,7 @@ export function TitleEpisodes({
                 .join(" · ")}
             </p>
           </div>
+          {season != null ? <ArrMonitorButtons arr={arr} season={season} /> : null}
           {season != null &&
           (current.aired > 0 ||
             (episodes.data ?? []).some((e) => {
@@ -278,12 +301,20 @@ export function TitleEpisodes({
           <Spinner label={t("Loading episodes")} />
         </div>
       ) : !episodes.data.length ? (
-        <p className="catalog-empty">{t("TMDB has not listed this season's episodes yet.")}</p>
+        <p className="catalog-empty">
+          {title.manualType
+            ? t("No episodes")
+            : t("TMDB has not listed this season's episodes yet.")}
+        </p>
       ) : (
         <ol className="catalog-episodes">
           {episodes.data.map((e) => {
-            const state = episodeState(e, today);
+            const state =
+              title.manualType === "show" && e.aired && !e.airDate
+                ? "aired"
+                : episodeState(e, today);
             const expanded = open === e.key;
+            const epMenuOpen = menuEpisode === e.key;
             return (
               <li
                 key={e.key}
@@ -321,9 +352,11 @@ export function TitleEpisodes({
                     ) : null}
                     <p>
                       {e.overview ||
-                        (state === "aired"
-                          ? t("TMDB has no synopsis for this episode.")
-                          : t("No synopsis yet. TMDB usually adds one closer to the air date."))}
+                        (title.manualType
+                          ? t("No overview")
+                          : state === "aired"
+                            ? t("TMDB has no synopsis for this episode.")
+                            : t("No synopsis yet. TMDB usually adds one closer to the air date."))}
                     </p>
                     <div className="flex flex-wrap items-center gap-3 text-xs text-fg-muted">
                       {e.airDate ? (
@@ -345,16 +378,55 @@ export function TitleEpisodes({
                         </span>
                       ) : null}
                     </div>
-                    {state === "aired" || state === "today" ? (
-                      <Button size="sm" variant="outline" onClick={() => onCheck(e)}>
-                        <Search size={14} aria-hidden />
-                        {t("Check sources")}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <ArrMonitorButtons arr={arr} season={e.season} episode={e.episode} />
+                      <Button size="sm" variant="outline" onClick={() => onEdit(e)}>
+                        {t("Edit details")}
                       </Button>
-                    ) : (
-                      <p className="text-xs text-fg-subtle">
-                        {t("Ether can play this episode once it airs.")}
-                      </p>
-                    )}
+                      {state === "aired" || state === "today" ? (
+                        <Button size="sm" variant="outline" onClick={() => onCheck(e)}>
+                          <Search size={14} aria-hidden />
+                          {t("Check sources")}
+                        </Button>
+                      ) : (
+                        <p className="text-xs text-fg-subtle">
+                          {t("Ether can play this episode once it airs.")}
+                        </p>
+                      )}
+                      {onAddNzb ? (
+                        <Popover
+                          open={epMenuOpen}
+                          onOpenChange={(next) => setMenuEpisode(next ? e.key : null)}
+                          align="end"
+                          trigger={
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              aria-expanded={epMenuOpen}
+                              aria-label={t("More actions")}
+                              onClick={() => setMenuEpisode(epMenuOpen ? null : e.key)}
+                            >
+                              <Ellipsis size={15} />
+                            </Button>
+                          }
+                        >
+                          <div className="grid min-w-36 gap-0.5 p-1">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="justify-start"
+                              onClick={() => {
+                                setMenuEpisode(null);
+                                onAddNzb(e);
+                              }}
+                            >
+                              <Upload size={15} />
+                              {t("Add NZB")}
+                            </Button>
+                          </div>
+                        </Popover>
+                      ) : null}
+                    </div>
                   </div>
                 ) : null}
               </li>

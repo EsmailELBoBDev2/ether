@@ -45,21 +45,24 @@ type rule struct {
 	rules              []condition
 }
 type Filter struct {
-	rules         []rule
-	movieFallback string // show or hide
-	showFallback  string // show or hide
+	pluginCatalogueSQL     string
+	pluginCatalogueArgs    []any
+	pluginCataloguePreview bool
+	rules                  []rule
+	movieFallback          string // show or hide
+	showFallback           string // show or hide
 }
 
 // CompilePolicy compiles ordered rules. fallback is "show" or "hide" for
 // titles that match nothing; empty means show.
 func CompilePolicy(specs []core.LibraryExclusion, fallback string) (*Filter, error) {
-	return compilePolicy(specs, fallback, nil)
+	return compilePolicy(specs, fallback, nil, false)
 }
 
 // BrowseCompiler validates a kind's field and compiles its indexed predicate.
 type BrowseCompiler func(string, json.RawMessage) (string, []any, error)
 
-func compilePolicy(specs []core.LibraryExclusion, fallback string, browse BrowseCompiler) (*Filter, error) {
+func compilePolicy(specs []core.LibraryExclusion, fallback string, browse BrowseCompiler, plugin bool) (*Filter, error) {
 	switch fallback {
 	case "", "show":
 		fallback = "show"
@@ -110,7 +113,7 @@ func compilePolicy(specs []core.LibraryExclusion, fallback string, browse Browse
 			return nil, fmt.Errorf("group %d: scope must be everywhere, discovery or library", i+1)
 		}
 		for _, r := range s.Rules {
-			c, err := compileConditionDepth(r, 0, browse)
+			c, err := compileConditionDepth(r, 0, browse, plugin)
 			if err != nil {
 				return nil, fmt.Errorf("rule %d (%s): %w", i+1, name, err)
 			}
@@ -177,7 +180,7 @@ func (f *Filter) RuleName(index int) string {
 	return f.rules[index].name
 }
 
-func compileConditionDepth(r core.CollectionRule, depth int, browse BrowseCompiler) (condition, error) {
+func compileConditionDepth(r core.CollectionRule, depth int, browse BrowseCompiler, plugin bool) (condition, error) {
 	if depth > 8 {
 		return condition{}, fmt.Errorf("rule groups may nest at most eight levels")
 	}
@@ -194,7 +197,7 @@ func compileConditionDepth(r core.CollectionRule, depth int, browse BrowseCompil
 		}
 		c := condition{field: r.Field, op: r.Op}
 		for _, s := range specs {
-			child, err := compileConditionDepth(s, depth+1, browse)
+			child, err := compileConditionDepth(s, depth+1, browse, plugin)
 			if err != nil {
 				return condition{}, err
 			}
@@ -219,6 +222,14 @@ func compileConditionDepth(r core.CollectionRule, depth int, browse BrowseCompil
 			}
 			if g.LastViewedAfter < 0 || g.LastViewedBefore < 0 {
 				return condition{}, fmt.Errorf("viewer timestamp bounds must be non-negative")
+			}
+			if g.RatingAtLeast != nil {
+				if !plugin {
+					return condition{}, fmt.Errorf("ratingAtLeast is only available for plugin sources")
+				}
+				if *g.RatingAtLeast <= 0 || *g.RatingAtLeast > 10 {
+					return condition{}, fmt.Errorf("ratingAtLeast must be greater than 0 and at most 10")
+				}
 			}
 			if !viewerGroupHasCondition(&g) {
 				return condition{}, fmt.Errorf("viewer condition needs at least one activity filter")
@@ -516,9 +527,12 @@ func (f *Filter) ForSearch() *Filter {
 		return nil
 	}
 	out := &Filter{
-		movieFallback: f.movieFallback,
-		showFallback:  f.showFallback,
-		rules:         make([]rule, 0, len(f.rules)),
+		movieFallback:          f.movieFallback,
+		showFallback:           f.showFallback,
+		rules:                  make([]rule, 0, len(f.rules)),
+		pluginCatalogueSQL:     f.pluginCatalogueSQL,
+		pluginCatalogueArgs:    f.pluginCatalogueArgs,
+		pluginCataloguePreview: f.pluginCataloguePreview,
 	}
 	for _, g := range f.rules {
 		if !g.discovery {
@@ -562,7 +576,7 @@ func (f *Filter) Facts() core.TitleFacts {
 
 // Passive reports that the filter hides nothing.
 func (f *Filter) Passive() bool {
-	return f == nil || (len(f.rules) == 0 && f.movieFallback != "hide" && f.showFallback != "hide")
+	return f == nil || (f.pluginCatalogueSQL == "" && len(f.rules) == 0 && f.movieFallback != "hide" && f.showFallback != "hide")
 }
 
 // FallbackForType returns "show" or "hide" for the given media type.
@@ -1260,12 +1274,20 @@ func (f *Filter) BindCatalogue(compile func(core.Filter) (string, []any, error),
 	return &out, nil
 }
 
-// SQLShown keeps a single allow rule sargable: its indexed predicates appear
-// directly in WHERE rather than inside an ordered CASE. More involved policy
-// orderings retain the general first-match compiler.
+// SQLShown exposes the indexed predicates of an allow-only policy. Every
+// match has the same action, so rule order does not affect visibility.
 func (f *Filter) SQLShown() (string, []any) {
-	if f != nil && f.movieFallback == "hide" && f.showFallback == "hide" && len(f.rules) == 1 && f.rules[0].action == "show" {
-		return f.rules[0].sql()
+	if f != nil && f.movieFallback == "hide" && f.showFallback == "hide" && len(f.rules) > 0 {
+		allowOnly := true
+		for _, r := range f.rules {
+			if r.action != "show" {
+				allowOnly = false
+				break
+			}
+		}
+		if allowOnly {
+			return f.sqlOr()
+		}
 	}
 	q, a := f.SQLHidden()
 	return "NOT (" + q + ")", a
@@ -1409,7 +1431,7 @@ func viewerGroupHasCondition(g *core.FilterGroup) bool {
 		return false
 	}
 	return g.Watched != nil || g.Unwatched != nil || g.InProgress != nil || g.History != nil ||
-		g.Favorite != nil || g.Watchlist != nil || g.OnWatchlist != nil ||
+		g.Favorite != nil || g.RatingAtLeast != nil || g.Watchlist != nil || g.OnWatchlist != nil ||
 		g.LastViewedAfter > 0 || g.LastViewedBefore > 0 || g.StateField != ""
 }
 

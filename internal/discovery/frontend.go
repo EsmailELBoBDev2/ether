@@ -18,7 +18,7 @@ func (d *Features) Frontend() *frontend.DiscoveryFeatures {
 		OverviewTranslate: d.OverviewTranslate,
 		SelectArtworkFn:   d.SelectArtwork,
 		PrepareArtworkFn:  d.PrepareArtwork,
-		RenderArtworkFn:   d.RenderArtwork,
+		RenderArtworkFn:   d.RenderArtworkSized,
 		CachedRecapFn:     d.CachedRecap,
 	}
 	if d.Watchlist != nil {
@@ -43,8 +43,8 @@ type discoveryWatchlist struct {
 	s *watchlist.Service
 }
 
-func (w discoveryWatchlist) Hubs(ctx context.Context, viewer *core.User, limit int) ([]core.Hub, error) {
-	return w.s.Hubs(ctx, viewer, limit)
+func (w discoveryWatchlist) Hubs(ctx context.Context, viewer *core.User, limit int, language string) ([]core.Hub, error) {
+	return w.s.Hubs(ctx, viewer, limit, language)
 }
 
 func (w discoveryWatchlist) RecapsEnabled(ctx context.Context) bool {

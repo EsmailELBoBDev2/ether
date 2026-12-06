@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
@@ -20,7 +21,6 @@ const browseCacheMaxBody = 1 << 20
 type cachedBody struct {
 	code  int
 	ctype string
-	etag  string
 	body  []byte
 	at    time.Time
 }
@@ -41,27 +41,19 @@ func (c *browseCache) wrap(next http.Handler, fresh func() frontend.PageFreshnes
 			return
 		}
 		key := browseCacheKey(fresh(), r)
-		sum := sha256.Sum256([]byte(key))
-		etag := `"` + hex.EncodeToString(sum[:8]) + `"`
 		if body, ok := c.get(key); ok {
 			h := w.Header()
 			h.Set("Content-Type", body.ctype)
-			h.Set("ETag", etag)
-			if r.Header.Get("If-None-Match") == etag {
-				w.WriteHeader(http.StatusNotModified)
-				return
-			}
 			w.WriteHeader(body.code)
 			_, _ = w.Write(body.body)
 			return
 		}
-		w.Header().Set("ETag", etag)
 		cap := &bodyCapture{ResponseWriter: w}
 		// A stored hash is joined inside the handler. Hashing that has not
 		// finished stays on the background worker; the cache must not wait for it.
 		next.ServeHTTP(cap, r.WithContext(frontend.WithoutSynchronousArtworkMetadata(r.Context())))
 		if cap.code == http.StatusOK && cap.buf.Len() > 0 && cap.buf.Len() <= browseCacheMaxBody {
-			c.put(key, cachedBody{code: cap.code, ctype: cap.Header().Get("Content-Type"), etag: etag, body: append([]byte(nil), cap.buf.Bytes()...), at: time.Now()})
+			c.put(key, cachedBody{code: cap.code, ctype: cap.Header().Get("Content-Type"), body: append([]byte(nil), cap.buf.Bytes()...), at: time.Now()})
 		}
 	})
 }
@@ -97,10 +89,9 @@ func cacheableBrowse(r *http.Request) bool {
 	if strings.Contains(p, "/Images/") || strings.Contains(p, "/Playback") || strings.Contains(p, "/Download") || strings.Contains(p, "/File") || strings.Contains(p, "/Subtitles/") || strings.Contains(p, "/Videos/") {
 		return false
 	}
-	// Library lists fill personalized shelves after the first response. Caching
-	// that first body would keep serving Movies and TV Shows after the warm
-	// finished, because personal identity is not part of page freshness.
-	if strings.HasSuffix(p, "/Views") || strings.HasSuffix(p, "/UserViews") {
+	// User views and their synthetic children share a short-lived Home
+	// snapshot. Never retain their bodies beyond the shelf snapshot.
+	if strings.HasSuffix(p, "/Views") || strings.HasSuffix(p, "/UserViews") || personalParent(r) {
 		return false
 	}
 	// Search responses can reflect superseded search-as-you-type waits or
@@ -110,6 +101,15 @@ func cacheableBrowse(r *http.Request) bool {
 		return false
 	}
 	return strings.Contains(p, "/Items") || strings.HasSuffix(p, "/NextUp")
+}
+
+func personalParent(r *http.Request) bool {
+	for _, parent := range libraryParents(r) {
+		if n, err := ids.ParseGUID(ids.View, parent); err == nil && ids.PersonalView(n) {
+			return true
+		}
+	}
+	return false
 }
 
 func browseCacheKey(f frontend.PageFreshness, r *http.Request) string {

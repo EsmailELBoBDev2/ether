@@ -53,10 +53,11 @@ func mount(ctx context.Context, host frontend.Host, machineID string, protocol f
 	inst := &instance{host: host, info: info, router: r, protocol: protocol, life: life, cancel: cancel, extraClient: newExtraHTTPClient(host.DirectProxy), anon: newAnonIndex()}
 	if protocol == "jellyfin" && host.ClientsDir != "" {
 		inst.webClient = webclient.New(filepath.Join(host.ClientsDir, "jellyfin-web"), host.MetadataHTTP)
+		inst.webClient.ReadOnly = host.ClientsDirReadOnly
 		// Turning Jellyfin on (setup, the Apps page, or a start with it
 		// enabled) fetches the official Jellyfin Web build in the background,
 		// so the first app that loads /web finds it ready. An installed
-		// build is reused with no network.
+		// build is reused with no network; a read-only directory never downloads.
 		inst.webClient.Begin()
 	}
 	if host.PageFreshness != nil {
@@ -82,8 +83,9 @@ func mount(ctx context.Context, host frontend.Host, machineID string, protocol f
 			current.ServerName = frontend.AdvertisedName(host.Config())
 		}
 		current.LoginHint = inst.loginHint
+		current.BrandingCSS = inst.brandingCSS
 		return current
-	}, inst.publicViewers, host.ClientIP, host.Origin, host.SurfaceURL, inst.webClient, inst.brandingCSS); err != nil {
+	}, inst.publicViewers, host.ClientIP, host.Origin, host.SurfaceURL, inst.webClient, inst.playbackLAN); err != nil {
 		return nil, err
 	}
 
@@ -133,14 +135,6 @@ func mount(ctx context.Context, host frontend.Host, machineID string, protocol f
 		if err := r.Handle(method, "/DisplayPreferences/{id}", http.HandlerFunc(inst.displayPreferences)); err != nil {
 			return nil, err
 		}
-	}
-	for _, method := range []string{"GET", "POST"} {
-		if err := r.Handle(method, "/usersettings/{userId}", http.HandlerFunc(inst.userSettings)); err != nil {
-			return nil, err
-		}
-	}
-	if err := r.Handle("POST", "/usersettings/{userId}/Partial", http.HandlerFunc(inst.userSettings)); err != nil {
-		return nil, err
 	}
 	if err := r.Handle("GET", "/LiveTv/Info", http.HandlerFunc(inst.liveTVInfo)); err != nil {
 		return nil, err
@@ -226,15 +220,19 @@ type instance struct {
 	protocol    frontend.Protocol
 	life        context.Context
 	cancel      context.CancelFunc
+	workMu      sync.Mutex
+	work        sync.WaitGroup
 	host        frontend.Host
 	info        PublicInfo
 	router      *route.Router
 	pages       *browseCache
 	itemJSON    itemJSONCache
+	bookFiles   bookFileCache
 	credits     playCredits
 	personal    personalIdentityCache
 	views       viewFactCache
 	extraClient *http.Client
+	extraGrants extraStreamGrants
 	// webClient installs and serves the official Jellyfin Web build. Nil on
 	// Emby and when the host supplies no clients directory.
 	webClient               *webclient.Installer
@@ -310,4 +308,28 @@ func (i *instance) Status(context.Context) frontend.Status {
 	}
 	return frontend.Status{WebPlayerReady: ready, TargetVersion: i.info.Version, Conformance: conformance.Status(string(i.protocol), i.info.Version)}
 }
-func (i *instance) Close(context.Context) error { i.cancel(); return nil }
+
+// startBackground admits work only while the instance is live. Serialize
+// admission with Close so no worker can start after the shutdown wait.
+func (i *instance) startBackground(run func(context.Context)) bool {
+	i.workMu.Lock()
+	defer i.workMu.Unlock()
+	if i.life.Err() != nil {
+		return false
+	}
+	i.work.Go(func() { run(i.life) })
+	return true
+}
+
+func (i *instance) Close(context.Context) error {
+	i.workMu.Lock()
+	i.cancel()
+	i.workMu.Unlock()
+	i.personal.mu.Lock()
+	if i.personal.issueTimer != nil {
+		i.personal.issueTimer.Stop()
+	}
+	i.personal.mu.Unlock()
+	i.work.Wait()
+	return nil
+}

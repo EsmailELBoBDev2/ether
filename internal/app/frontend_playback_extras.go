@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"strconv"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/extras"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/sessions"
 )
 
@@ -45,7 +47,7 @@ func (s extraSurface) Open(ctx context.Context, key core.RatingKey) (string, str
 }
 
 func frontendExtra(clip extras.Extra) frontend.Extra {
-	return frontend.Extra{Key: clip.Key, ParentKey: clip.ParentKey, Title: clip.Title, Kind: clip.Subtype, Source: clip.Site, SourceID: clip.SiteKey, Language: clip.Language, Official: clip.Official, PublishedAt: clip.PublishedAt, Duration: clip.Duration, Height: clip.Size}
+	return frontend.Extra{Key: clip.Key, ParentKey: clip.ParentKey, Title: clip.Title, Kind: clip.Subtype, Source: clip.Site, SourceID: clip.SiteKey, Language: clip.Language, Official: clip.Official, PublishedAt: clip.PublishedAt, Duration: clip.Duration, Height: clip.Size, ClientOnly: clip.Source == extras.SourceClientYouTube}
 }
 
 func toExtraClip(e extras.Extra) frontend.ExtraClip {
@@ -70,6 +72,10 @@ func toExtraClip(e extras.Extra) frontend.ExtraClip {
 
 func (s extraSurface) Enabled() bool {
 	return s.extras != nil && s.extras.Enabled()
+}
+
+func (s extraSurface) ClientYouTubeAvailable() bool {
+	return s.extras != nil && s.extras.ClientYouTubeAvailable()
 }
 
 func (s extraSurface) List(ctx context.Context, parent *core.Title, lang string) ([]frontend.ExtraClip, error) {
@@ -287,6 +293,11 @@ func (s subtitleSurface) Search(ctx context.Context, viewer *core.Viewer, device
 }
 
 func (s subtitleSurface) Download(ctx context.Context, viewer *core.Viewer, device core.Device, key core.RatingKey, offerID string) (int, error) {
+	return s.DownloadForPlayback(ctx, frontend.SessionAccess{Viewer: viewer, Device: device, Protocol: frontend.Protocol(s.surface)}, key, offerID, frontend.SubtitlePlaybackTarget{})
+}
+
+func (s subtitleSurface) DownloadForPlayback(ctx context.Context, access frontend.SessionAccess, key core.RatingKey, offerID string, target frontend.SubtitlePlaybackTarget) (int, error) {
+	viewer, device := access.Viewer, access.Device
 	if !s.Enabled() || s.exp == nil {
 		return 0, core.ErrNotFound
 	}
@@ -301,6 +312,33 @@ func (s subtitleSurface) Download(ctx context.Context, viewer *core.Viewer, devi
 	if viewer == nil {
 		return 0, core.ErrUnauthorized
 	}
+	var broker *sessions.Broker
+	if s.app.frontends != nil {
+		broker = s.app.frontends.broker
+	}
+	var playSessionID, revision string
+	var lease *playback.SubtitleSource
+	if broker == nil && target.SessionID != "" {
+		return 0, core.ErrSourceChanged
+	}
+	if broker != nil {
+		err = broker.WithManualSubtitleSource(ctx, access, key, target, func(sessionID string, ps *core.PlaySession) error {
+			if ps == nil {
+				return nil
+			}
+			playSessionID, revision = sessionID, core.SourceRevision(ps)
+			var err error
+			lease, err = s.app.playback.LeaseManualSubtitleSource(ctx, ps.ID, revision)
+			return err
+		})
+		if err != nil {
+			return 0, err
+		}
+		if lease != nil {
+			defer lease.Close()
+		}
+	}
+
 	if s.app.db != nil {
 		if err := sessions.NewSubtitleIntents(s.app.db).Record(ctx, viewer.ID, key, true); err != nil {
 			return 0, err
@@ -310,15 +348,25 @@ func (s subtitleSurface) Download(ctx context.Context, viewer *core.Viewer, devi
 	if err != nil {
 		return 0, err
 	}
-	var sess *core.PlaySession
-	if viewer != nil {
-		sess = s.app.playSessionOn(s.surface, viewer.ID, device.ID, key)
-	}
-	s.app.startSubtitleCorrection(ctx, &detail.Title, info.ExternalURL, sess)
-	// A download during playback joins the open play: Jellyfin and Emby
-	// read the track list from it, so without this the new subtitle only
-	// shows on the next play.
-	if published, ok := s.app.publishOnPlay(ctx, sess, info); ok {
+	if lease != nil {
+		target.SessionID = playSessionID
+		var published core.StreamInfo
+		err = broker.WithManualSubtitleSource(ctx, access, key, target, func(_ string, current *core.PlaySession) error {
+			if current == nil || current.ID != lease.Session.ID || core.SourceRevision(current) != revision {
+				return core.ErrSourceChanged
+			}
+			var err error
+			published, err = lease.Attach(ctx, info)
+			return err
+		})
+		if err != nil {
+			return 0, err
+		}
+		release := ""
+		if lease.Session.Resolution != nil {
+			release = lease.Session.Resolution.Release.Name
+		}
+		s.app.subtitles.StartCorrection(lease.Context, &detail.Title, info.ExternalURL, s.app.subtitleLeaseAccess(lease, release))
 		return published.Index, nil
 	}
 	embedded := []core.StreamInfo{}
@@ -352,22 +400,21 @@ func (s extraSurface) OpenCachedExtra(ctx context.Context, key core.RatingKey) (
 	return f, cached.MIMEType, err
 }
 
-// publishOnPlay adds a downloaded sidecar to the viewer's open play, as the
-// automatic subtitle work does. False when nothing is playing.
-func (a *App) publishOnPlay(ctx context.Context, sess *core.PlaySession, track core.StreamInfo) (core.StreamInfo, bool) {
-	if a == nil || a.playback == nil || sess == nil {
-		return core.StreamInfo{}, false
+func (s extraSurface) CanStreamExtra(e frontend.ExtraClip) bool {
+	return s.extras != nil && s.extras.CanStreamExtra(extras.Extra{Source: e.Source})
+}
+
+func (s extraSurface) OpenExtraStream(ctx context.Context, key core.RatingKey, progressive bool) (*os.File, io.ReadCloser, error) {
+	if s.extras == nil {
+		return nil, nil, frontend.ErrNotAvailable
 	}
-	lease, err := a.playback.LeaseSubtitleSource(ctx, sess.ID, core.SourceRevision(sess))
-	if err != nil {
-		return core.StreamInfo{}, false
+	clip, ok := s.extras.Lookup(key)
+	if !ok {
+		return nil, nil, frontend.ErrNotAvailable
 	}
-	defer lease.Close()
-	var published core.StreamInfo
-	err = lease.WithPublication(ctx, func(attach func(core.StreamInfo) (core.StreamInfo, error)) error {
-		var err error
-		published, err = attach(track)
-		return err
-	})
-	return published, err == nil
+	file, live, err := s.extras.OpenExtraStream(ctx, clip, progressive)
+	if errors.Is(err, extras.ErrCacheUnsupported) || errors.Is(err, extras.ErrCacheDisabled) {
+		return nil, nil, frontend.ErrNotAvailable
+	}
+	return file, live, err
 }

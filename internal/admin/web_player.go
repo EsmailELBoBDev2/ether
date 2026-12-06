@@ -48,7 +48,7 @@ func (h *Handler) webPlayer(w http.ResponseWriter, r *http.Request) {
 	if target == "" {
 		target = "jellyfin"
 	}
-	if target != "jellyfin" && target != "vela" && target != "emby" {
+	if target != "jellyfin" && target != "vela" {
 		writeError(w, 400, "invalid_app", "Unknown web player")
 		return
 	}
@@ -66,7 +66,7 @@ func (h *Handler) webPlayer(w http.ResponseWriter, r *http.Request) {
 					} else {
 						var cfg config.Config
 						if h.deps.Config != nil {
-							cfg = h.deps.Config.Get()
+							cfg = h.deps.Config.Read()
 						}
 						if sharedPrefixActive(cfg, "vela", "/vela") {
 							if reqOrigin, valid := requestOriginInfo(r, h.proxyPrefixes()); valid {
@@ -98,9 +98,7 @@ func (h *Handler) webPlayer(w http.ResponseWriter, r *http.Request) {
 			// The web client downloads on first use: /web answers a
 			// self-refreshing "Preparing" page meanwhile, so the button must
 			// not wait for an install nobody has triggered yet.
-			id := string(info.Descriptor.ID)
-			// Emby Web signs in the same way when the image carries it.
-			if (id != "jellyfin" && id != "emby") || !info.Enabled || !info.Status.Mounted {
+			if info.Descriptor.ID != "jellyfin" || !info.Enabled || !info.Status.Mounted {
 				continue
 			}
 			info = h.presentConnectURLs(r, info)
@@ -109,8 +107,8 @@ func (h *Handler) webPlayer(w http.ResponseWriter, r *http.Request) {
 			// addresses and reverse-proxy layouts). For a direct local HTTP
 			// console with no published address, prefer the native listener
 			// port on the browser's current host.
-			hasPublished := h.deps.Config != nil && len(frontendPublishedURLs(h.deps.Config.Get(), id)) > 0
-			if path, ok := h.sameOriginAppPath(r, id, "/"+id); ok {
+			hasPublished := h.deps.Config != nil && len(frontendPublishedURLs(h.deps.Config.Read(), "jellyfin")) > 0
+			if path, ok := h.sameOriginAppPath(r, "jellyfin", "/jellyfin"); ok {
 				origin = path
 			}
 			if origin == "" && !hasPublished && valid && reqOrigin.Scheme == "http" && !viaProxy(r) {
@@ -123,12 +121,12 @@ func (h *Handler) webPlayer(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if origin == "" {
-				if u, e := h.resolveAppAddress(r.Context(), r, id, "/"+id, false); e == nil {
+				if u, e := h.resolveAppAddress(r.Context(), r, "jellyfin", "/jellyfin", false); e == nil {
 					origin = strings.TrimRight(u.String(), "/")
 				}
 			}
 			if origin == "" && valid {
-				origin = reqOrigin.BaseURL("/" + id)
+				origin = reqOrigin.BaseURL("/jellyfin")
 			}
 
 			if origin == "" {
@@ -141,7 +139,7 @@ func (h *Handler) webPlayer(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if origin != "" {
-				origins[id] = origin + "/web/ether-signin"
+				origins["jellyfin"] = origin + "/web/ether-signin"
 			}
 		}
 	}
@@ -157,8 +155,8 @@ func (h *Handler) webPlayer(w http.ResponseWriter, r *http.Request) {
 		URL string `json:"url"`
 	}
 	players := func(code string) []player {
-		out := make([]player, 0, 3)
-		for _, id := range []string{"vela", "jellyfin", "emby"} {
+		out := make([]player, 0, 2)
+		for _, id := range []string{"vela", "jellyfin"} {
 			if origin := origins[id]; origin != "" {
 				if code != "" {
 					origin += "#code=" + url.QueryEscape(code)
@@ -168,7 +166,7 @@ func (h *Handler) webPlayer(w http.ResponseWriter, r *http.Request) {
 		}
 		return out
 	}
-	if r.Method == http.MethodGet {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		writeJSON(w, 200, map[string]any{"available": true, "players": players("")})
 		return
 	}
@@ -197,7 +195,7 @@ func (h *Handler) sameOriginAppPath(r *http.Request, id, prefix string) (string,
 	if h.deps.Config == nil {
 		return "", false
 	}
-	cfg := h.deps.Config.Get()
+	cfg := h.deps.Config.Read()
 	if len(frontendPublishedURLs(cfg, id)) > 0 || !sharedPrefixActive(cfg, id, prefix) {
 		return "", false
 	}

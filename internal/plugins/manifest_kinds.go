@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -33,6 +35,44 @@ var kindEnvelopeKeys = map[string]bool{
 var kindFieldTypes = map[string]bool{
 	"string": true, "int": true, "float": true, "bool": true, "date": true,
 	"duration": true, "enum": true, "strings": true, "people": true,
+}
+
+// CanSort reports whether a field supports indexed numeric browse ordering.
+func (f KindField) CanSort() bool {
+	switch f.Type {
+	case "int", "float", "date", "duration":
+		return f.Indexed
+	default:
+		return false
+	}
+}
+
+// ParseKindFieldSort parses a browse request's case-sensitive field key and optional direction.
+func ParseKindFieldSort(sort string) (key, direction string, ok bool) {
+	sort = strings.TrimSpace(sort)
+	if !strings.HasPrefix(strings.ToLower(sort), "field:") {
+		return "", "", false
+	}
+	key = sort[len("field:"):]
+	if field, suffix, found := strings.Cut(key, ":"); found {
+		switch strings.ToLower(suffix) {
+		case "asc", "desc":
+			key, direction = field, strings.ToLower(suffix)
+		}
+	}
+	return key, direction, true
+}
+
+// IndexedSortField resolves a field sort declared by this kind.
+func (k MediaKindMeta) IndexedSortField(key string) (KindField, bool) {
+	if slices.Contains(k.Browse.Sorts, "field:"+key) {
+		for _, field := range k.Fields {
+			if field.Key == key && field.CanSort() {
+				return field, true
+			}
+		}
+	}
+	return KindField{}, false
 }
 
 var kindSorts = map[string]bool{
@@ -141,8 +181,8 @@ func validateMediaKind(m Manifest, k MediaKindMeta, base string, hasProvider boo
 	}
 	if !k.Library.IsZero() {
 		label(base+".library.name", k.Library.Name, 60)
-		if unsafePath(k.Library.Icon) {
-			add(base+".library.icon", "must stay inside the package")
+		if k.Library.Icon != "" && !ValidAdapterIconPath(k.Library.Icon) {
+			add(base+".library.icon", "must be a package-relative SVG or PNG path")
 		}
 		if k.Library.Card != "" && !kindLibraryCards[k.Library.Card] {
 			add(base+".library.card", "must be poster, landscape or square")
@@ -221,18 +261,24 @@ func validateMediaKind(m Manifest, k MediaKindMeta, base string, hasProvider boo
 		}
 		levelKeys[lv.Key] = true
 		label(lbase+".label", lv.Label, 40)
+		if lv.LabelPlural != "" {
+			label(lbase+".labelPlural", lv.LabelPlural, 40)
+		}
 		if lv.Media != "" && !core.ValidMediaClass(lv.Media) {
 			add(lbase+".media", "must be video, music, audiobook, book, podcast or photo")
 		}
 		if lv.Role != "" && !validKindLevelRole(lv.Role) {
 			add(lbase+".role", "must be trimmed printable text of at most 40 characters")
 		}
-		if lv.Playable {
+		if lv.Launchable && (lv.Playable || lv.Container || lv.Members) {
+			add(lbase+".launchable", "requires a leaf without standard playback")
+		}
+		if lv.Playable || lv.Launchable {
 			playable = true
 		}
 	}
 	if len(k.Levels) > 0 && !playable {
-		add(base+".levels", "at least one level must be playable")
+		add(base+".levels", "at least one level must be playable or launchable")
 	}
 	for j, lv := range k.Levels {
 		if lv.Parent != "" {
@@ -289,6 +335,12 @@ func validateMediaKind(m Manifest, k MediaKindMeta, base string, hasProvider boo
 		}
 	}
 
+	for j, lv := range k.Levels {
+		if lv.Presentation != nil {
+			validateLevelPresentation(lv.Presentation, fields, fmt.Sprintf("%s.levels[%d].presentation", base, j), add, label)
+		}
+	}
+
 	seenArt := map[string]bool{}
 	for j, a := range k.Art {
 		abase := fmt.Sprintf("%s.art[%d]", base, j)
@@ -308,8 +360,14 @@ func validateMediaKind(m Manifest, k MediaKindMeta, base string, hasProvider boo
 
 	seenSort := map[string]bool{}
 	for j, s := range k.Browse.Sorts {
-		if !kindSorts[s] || seenSort[s] {
-			add(fmt.Sprintf("%s.browse.sorts[%d]", base, j), "must be title, added, released, year, rating, index or lastViewed, listed once")
+		key, fieldSort := strings.CutPrefix(s, "field:")
+		switch path := fmt.Sprintf("%s.browse.sorts[%d]", base, j); {
+		case seenSort[s]:
+			add(path, "is listed twice")
+		case fieldSort && !fields[key].CanSort():
+			add(path, "must name an indexed int, float, date or duration field")
+		case !fieldSort && !kindSorts[s]:
+			add(path, "must be title, added, released, year, rating, index, lastViewed or field:<key>")
 		}
 		seenSort[s] = true
 	}
@@ -837,17 +895,63 @@ func validateFrontendAdapters(m Manifest, add func(string, string), label func(s
 			}
 			seenSearch[norm] = true
 		}
+		if len(a.UploadPaths) > maxAdapterUploadPaths {
+			add(base+".uploadPaths", fmt.Sprintf("must declare at most %d upload paths", maxAdapterUploadPaths))
+		}
+		seenUploads := map[string]bool{}
+		for j, upload := range a.UploadPaths {
+			field := fmt.Sprintf("%s.uploadPaths[%d]", base, j)
+			norm, ok := normalizeAdapterSearchPath(upload.Path)
+			if _, err := path.Match(norm, ""); !ok || err != nil || len(norm) > 256 {
+				add(field+".path", "must be a clean subpath glob starting with /, at most 256 characters")
+			} else if seenUploads[norm] {
+				add(field+".path", "must not repeat an upload path")
+			}
+			seenUploads[norm] = true
+			if upload.MaxBytes < 1 || upload.MaxBytes > MaxAdapterUploadBytes {
+				add(field+".maxBytes", fmt.Sprintf("must be between 1 and %d bytes", MaxAdapterUploadBytes))
+			}
+		}
 		if a.Icon != "" && !ValidAdapterIconPath(a.Icon) {
 			add(base+".icon", "must be an SVG or PNG file inside the package")
 		}
 	}
 }
 
-// ValidAdapterIconPath reports whether p names an SVG or PNG file inside
+const (
+	DefaultAdapterUploadBytes int64 = 64 << 20
+	MaxAdapterUploadBytes     int64 = 512 << 20
+	maxAdapterUploadPaths           = 16
+)
+
+// UploadLimit returns the smallest limit of the declared globs matching a
+// normalized adapter subpath, or zero for ordinary inline requests.
+func (a FrontendAdapterMeta) UploadLimit(subpath string) int64 {
+	if len(a.UploadPaths) == 0 {
+		return 0
+	}
+	subpath, ok := normalizeAdapterSearchPath(subpath)
+	if !ok {
+		return 0
+	}
+	var limit int64
+	for _, upload := range a.UploadPaths {
+		pattern, ok := normalizeAdapterSearchPath(upload.Path)
+		if !ok || upload.MaxBytes < 1 || upload.MaxBytes > MaxAdapterUploadBytes {
+			continue
+		}
+		if match, _ := path.Match(pattern, subpath); match && (limit == 0 || upload.MaxBytes < limit) {
+			limit = upload.MaxBytes
+		}
+	}
+	return limit
+}
+
+// ValidAdapterIconPath reports whether p names an SVG or PNG icon inside
 // the package; the conformance kit checks the file itself.
 func ValidAdapterIconPath(p string) bool {
 	lower := strings.ToLower(p)
-	return !unsafePath(p) && !isHTTPURL(p) && (strings.HasSuffix(lower, ".svg") || strings.HasSuffix(lower, ".png"))
+	return !unsafePath(p) && !strings.ContainsAny(p, "\\:%?#\r\n\t") && (strings.HasSuffix(lower, ".svg") || strings.HasSuffix(lower, ".png"))
 }
 
 // MediaKindByKey returns the declared kind with this key, if any.
@@ -1058,8 +1162,8 @@ func ValidateMediaKindsUpgrade(prev, next []MediaKindMeta) error {
 			if nl.Key != lv.Key {
 				add(lbase+".key", "levels cannot be removed or reordered; add new levels at the end")
 			}
-			if nl.Playable != lv.Playable || nl.Container != lv.Container {
-				add(lbase, "level "+lv.Key+" changed its playable or container flag")
+			if nl.Playable != lv.Playable || nl.Launchable != lv.Launchable || nl.Container != lv.Container {
+				add(lbase, "level "+lv.Key+" changed its playable, launchable or container flag")
 			}
 			if old.LevelParent(lv.Key) != nk.LevelParent(nl.Key) {
 				add(lbase+".parent", "level "+lv.Key+" changed its parent")
@@ -1236,4 +1340,39 @@ func (k MediaKindMeta) ListLevels() []KindLevel {
 		}
 	}
 	return out
+}
+
+func validateLevelPresentation(p *core.KindLevelPresentation, fields map[string]KindField, base string, add func(string, string), label func(string, string, int)) {
+	if !core.ValidCardShape(p.CardShape) {
+		add(base+".cardShape", "must be poster, landscape or square")
+	}
+	if p.ViewerActions != nil {
+		seen := make(map[string]bool)
+		for i, action := range *p.ViewerActions {
+			path := fmt.Sprintf("%s.viewerActions[%d]", base, i)
+			switch action {
+			case "watched", "favorite", "watchlist", "rating", "resume", "playlist", "download":
+				if seen[action] {
+					add(path, "is listed twice")
+				}
+				seen[action] = true
+			default:
+				add(path, "must be watched, favorite, watchlist, rating, resume, playlist or download")
+			}
+		}
+	}
+	if p.DetailFacts != nil {
+		seen := make(map[string]bool)
+		for i, fact := range *p.DetailFacts {
+			path := fmt.Sprintf("%s.detailFacts[%d]", base, i)
+			switch {
+			case seen[fact.Field]:
+				add(path+".field", "is listed twice")
+			case fields[fact.Field].Key == "" && fact.Field != "year" && fact.Field != "released":
+				add(path+".field", "must name a declared field, year or released")
+			}
+			seen[fact.Field] = true
+			label(path+".label", fact.Label, 40)
+		}
+	}
 }

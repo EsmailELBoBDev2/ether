@@ -1,12 +1,10 @@
 package plex
 
 import (
-	"bufio"
 	"compress/gzip"
 	"context"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -17,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/faillog"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -111,60 +110,6 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 	})
 }
 
-// statusRecorder captures the status code for logging.
-type statusRecorder struct {
-	http.ResponseWriter
-	status    int
-	written   int64
-	sample    []byte
-	sampling  bool
-	truncated bool
-}
-
-func (sr *statusRecorder) WriteHeader(code int) {
-	if sr.status == 0 {
-		sr.status = code
-	}
-	sr.ResponseWriter.WriteHeader(code)
-}
-
-func (sr *statusRecorder) Write(b []byte) (int, error) {
-	if sr.status == 0 {
-		sr.status = http.StatusOK
-	}
-	n, err := sr.ResponseWriter.Write(b)
-	sr.written += int64(n)
-	if sr.sampling {
-		const maxSample = 1 << 20
-		remaining := maxSample - len(sr.sample)
-		if remaining < n {
-			sr.truncated = true
-		}
-		if remaining > 0 {
-			if n < remaining {
-				remaining = n
-			}
-			sr.sample = append(sr.sample, b[:remaining]...)
-		}
-	}
-	return n, err
-}
-
-func (sr *statusRecorder) Flush() {
-	if f, ok := sr.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
-
-func (sr *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	if h, ok := sr.ResponseWriter.(http.Hijacker); ok {
-		return h.Hijack()
-	}
-	return nil, nil, errors.New("hijack not supported")
-}
-
-func (sr *statusRecorder) Unwrap() http.ResponseWriter { return sr.ResponseWriter }
-
 // requestLog logs requests at debug level and summarizes noisy 401 failures.
 func (s *Server) requestLog(next http.Handler) http.Handler {
 	log := s.log
@@ -179,11 +124,11 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 		if sample {
 			defer s.svc().support.EndSample()
 		}
-		sr := &statusRecorder{ResponseWriter: w, sampling: sample}
+		sr := &requestlog.Recorder{ResponseWriter: w, Sampling: sample}
 		next.ServeHTTP(sr, r)
 		s.observeRequest(r, sr, time.Since(start))
-		s.notifyRequestLog(r, sr.status)
-		if sr.status == http.StatusUnauthorized {
+		s.notifyRequestLog(r, sr.Status)
+		if sr.Status == http.StatusUnauthorized {
 			failures.Fail(errors.New("unauthorized"))
 			if traceTranscodePath(r.URL.Path) {
 				// Native players drop credentials on refetches; the path,
@@ -195,17 +140,17 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 		}
 		pr := FromContext(r.Context())
 		if s.tracePlaybackEnabled() && traceTranscodePath(r.URL.Path) {
-			status := sr.status
+			status := sr.Status
 			if status == 0 {
 				status = http.StatusOK
 			}
 			s.log.Info("hls request", "method", r.Method, "path", r.URL.Path, "query", redactTraceQuery(r.URL.Query()),
-				"range", r.Header.Get("Range"), "status", status, "bytes", sr.written, "duration", time.Since(start))
+				"range", r.Header.Get("Range"), "status", status, "bytes", sr.Bytes, "duration", time.Since(start))
 		}
-		s.log.Debug("request", "method", r.Method, "path", r.URL.Path, "status", sr.status,
+		s.log.Debug("request", "method", r.Method, "path", r.URL.Path, "status", sr.Status,
 			"dur", time.Since(start).Round(time.Millisecond), "product", pr.Product, "client", pr.ClientID,
 			"range", r.Header.Get("Range"), "contentRange", sr.Header().Get("Content-Range"),
-			"bytes", sr.written, "contentLength", sr.Header().Get("Content-Length"),
+			"bytes", sr.Bytes, "contentLength", sr.Header().Get("Content-Length"),
 			"pageStart", pr.Start, "pageSize", pr.Size, "paged", pr.HasPage, "format", pr.Format, "includeChildren", r.URL.Query().Get("includeChildren"),
 			"model", pr.Model, "device", pr.Device, "version", pr.Version, "platformVersion", pr.PlatformVersion, "peer", pr.RemoteIP.String())
 	})
@@ -248,7 +193,8 @@ func traceSecretQuery(k string) bool {
 // parse attaches the parsed request context.
 func (s *Server) parse(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pr := ParseRequest(r, clientnet.ProxyPrefixes(s.cfg().Server.TrustedProxyCIDRs)...)
+		server := s.cfg().Server
+		pr := parseRequest(r, clientnet.ProxyPrefixes(server.EffectiveTrustedProxyCIDRs()), server.HomeNetworks)
 		if pr.pagingInvalid {
 			writeHTTPError(w, http.StatusInternalServerError)
 			return
@@ -285,6 +231,12 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			return
 		}
 		pr := FromContext(r.Context())
+		if pr.Token == "" && r.URL.Path == "/photo/:/transcode" {
+			if u, err := url.Parse(photoQueryValue(r.URL.Query(), "url")); err == nil && signedLiveLogoMatch(u) != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
 		if pr.Token != "" && s.getHost().Identity != nil {
 			u, receipt, err := s.acceptToken(r.Context(), pr.Token)
 			switch {
@@ -331,18 +283,13 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 					writeHTTPError(w, http.StatusForbidden)
 					return
 				}
-				if s.svc().clientSeen != nil {
-					s.svc().clientSeen(pr.ClientID)
+				// Companion registers devices in its own bounded relay. Do not
+				// learn arbitrary poll identifiers as playback devices.
+				if strings.HasPrefix(r.URL.Path, "/player/") {
+					next.ServeHTTP(w, withAuthenticatedViewer(r, pr))
+					return
 				}
-				if s.svc().liveTV != nil {
-					s.svc().liveTV.NoteClientActivity()
-				}
-				if pr.Remote && s.svc().remoteClientSeen != nil {
-					s.svc().remoteClientSeen(pr.RemoteIP.String())
-				}
-				s.dashboard().SeeDevice(pr.ClientID, pr.DeviceName, pr.Platform)
-				s.recentClients.recordRequest(r, pr, s.now())
-				s.observePlaybackRequestStart(r, pr)
+				s.noteAuthenticatedClient(r, pr)
 				next.ServeHTTP(w, withAuthenticatedViewer(r, pr))
 				return
 			case err == nil, errors.Is(err, frontend.ErrUnauthorized), errors.Is(err, frontend.ErrNotFound):
@@ -385,18 +332,31 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		}
 		if u := s.lanSignIn(r, pr); u != nil {
 			pr.User = u
-			if !s.forwardedOwnerPolicy(r, pr) {
-				writeHTTPError(w, http.StatusForbidden)
-				return
+			w.Header().Set("Cache-Control", "private, no-store")
+			r = r.WithContext(frontend.WithLocalPlayback(r.Context()))
+			if !strings.HasPrefix(r.URL.Path, "/player/") {
+				s.noteAuthenticatedClient(r, pr)
 			}
-			s.dashboard().SeeDevice(pr.ClientID, pr.DeviceName, pr.Platform)
-			s.recentClients.recordRequest(r, pr, s.now())
-			s.observePlaybackRequestStart(r, pr)
 			next.ServeHTTP(w, withAuthenticatedViewer(r, pr))
 			return
 		}
 		writeHTTPError(w, http.StatusUnauthorized)
 	})
+}
+
+func (s *Server) noteAuthenticatedClient(r *http.Request, pr *Request) {
+	if s.svc().clientSeen != nil {
+		s.svc().clientSeen(pr.ClientID)
+	}
+	if s.svc().liveTV != nil {
+		s.svc().liveTV.NoteClientActivity()
+	}
+	if pr.Remote && s.svc().remoteClientSeen != nil {
+		s.svc().remoteClientSeen(pr.RemoteIP.String())
+	}
+	s.dashboard().SeeDevice(pr.ClientID, pr.DeviceName, pr.Platform)
+	s.recentClients.recordRequest(r, pr, s.now())
+	s.observePlaybackRequestStart(r, pr)
 }
 
 // withAuthenticatedViewer attaches the authenticated user as the catalogue
@@ -533,7 +493,9 @@ func (s *Server) encodeResponse(r *http.Request, v any) ([]byte, error) {
 			}
 		}
 		if mc.AllowSync != nil {
-			if mc.HasSyncProjection() {
+			if !s.downloadsAllowedByOperator() {
+				*mc.AllowSync = false
+			} else if mc.HasSyncProjection() {
 				if policy, ok := s.policy().(frontend.DownloadAccessPolicy); ok && !policy.AllowDownloads(pr.User) {
 					*mc.AllowSync = false
 				}
@@ -705,12 +667,16 @@ const notAvailableRetryAfter = "30"
 
 // writeErr maps a component error to an HTTP status.
 func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
-	if frontend.WriteIndexersPaused(w, err, notificationLanguage(r)) {
+	if frontend.WritePlaybackSourceProblem(w, err, notificationLanguage(r)) {
 		return
 	}
 	var bedtime *frontend.ErrBedtime
 	if errors.As(err, &bedtime) {
 		http.Error(w, bedtime.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if frontend.WritePlaybackPending(w, err, notificationLanguage(r)) {
 		return
 	}
 
@@ -733,13 +699,6 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, frontend.ErrReleaseRejected), errors.Is(err, frontend.ErrArticleMissing), errors.Is(err, frontend.ErrArticleCorrupt):
 		s.log.Warn("source incomplete or cannot be played", "path", r.URL.Path, "err", err)
 		http.Error(w, "The source is incomplete or cannot be played.", http.StatusUnprocessableEntity)
-	case errors.Is(err, frontend.ErrPreparing):
-		w.Header().Set("Retry-After", strconv.Itoa(frontend.PreparingRetrySeconds(err, 5)))
-		w.Header().Set("X-Ether-Media-Error", "preparing")
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write(frontend.PreparingErrorBody(err))
 	case errors.Is(err, frontend.ErrJobsBusy):
 		w.Header().Set("Retry-After", strconv.Itoa(frontend.JobsBusyRetrySeconds(err, 5)))
 		w.Header().Set("X-Ether-Media-Error", "jobs_busy")
@@ -747,7 +706,7 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write(frontend.JobsBusyErrorBody(err))
-	case errors.Is(err, frontend.ErrNotAvailable), errors.Is(err, frontend.ErrUnreleased), errors.Is(err, frontend.ErrDebridAuth), errors.Is(err, frontend.ErrSourceUnavailable), errors.Is(err, context.DeadlineExceeded), errors.Is(err, frontend.ErrPrepareSlow):
+	case errors.Is(err, frontend.ErrNotAvailable), errors.Is(err, frontend.ErrUnreleased), errors.Is(err, frontend.ErrDebridAuth), errors.Is(err, frontend.ErrSourceUnavailable), errors.Is(err, context.DeadlineExceeded):
 		// The title exists; nothing can play it right now (no release yet,
 		// nothing cached, no sources, a rejected debrid key). A 404 here
 		// reads as "this item is gone" and Plex apps show a bare "404

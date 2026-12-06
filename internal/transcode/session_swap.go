@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/core"
 	"os"
+	"sort"
 	"strings"
 	"time"
 )
@@ -38,6 +39,10 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		s.mu.Unlock()
 		return errors.New("transcode: session closed")
 	}
+	if s.pauseReleased {
+		s.mu.Unlock()
+		return errPauseDraining
+	}
 	if s.clientGoneLocked(time.Now()) {
 		s.sessionExhausted = true
 		s.inputFailed = true
@@ -69,7 +74,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 	}
 	retryAt := time.Time{}
 	if !s.headerLastFailure.IsZero() {
-		retryAt = s.headerLastFailure.Add(headerRecoveryDelay(len(s.headerRestarts)))
+		retryAt = s.headerLastFailure.Add(s.headerRecoveryDelayLocked())
 	}
 	if !s.liveInput && !s.lastFailureAt.IsZero() && s.totalFailures > 0 {
 		if cand := s.lastFailureAt.Add(s.retryBackoffLocked(s.totalFailures)); cand.After(retryAt) {
@@ -82,6 +87,10 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 	}
 	before := s.recoveryBufferLocked()
 	previousInput := s.input
+	stageDecision := s.decision
+	if inputURL != previousInput {
+		stageDecision = adaptToContract(s.audioMatchBaseDecision(), s.info, info, s.container, s.contract)
+	}
 	s.mu.Unlock()
 	if delay := time.Until(retryAt); !retryAt.IsZero() && delay > 0 {
 		timer := time.NewTimer(delay)
@@ -109,11 +118,14 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	info = s.m.stageExternalSubtitles(s.dir, info, "")
+	info = s.m.stageExternalSubtitle(s.dir, info, "", stageDecision)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return errors.New("transcode: session closed")
+	}
+	if s.pauseReleased {
+		return errPauseDraining
 	}
 	if s.clientGoneLocked(time.Now()) {
 		s.sessionExhausted = true
@@ -144,6 +156,12 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		}
 	}
 	seg := s.segForOffsetLocked(at)
+	if s.measuredMKV && seg < len(s.measuredMKVCuts) && at > s.segStart(seg) &&
+		s.completedDeliveries[0][seg] && s.measuredMKVCuts[seg].end < info.Duration {
+		// The client already holds the whole GOP containing this position.
+		// Continue from its end under the retained Matroska header.
+		seg++
+	}
 	if !s.liveInput && s.segFailures[seg] >= maxSegmentFailures {
 		s.inputFailed = true
 		return errSegmentExhausted
@@ -191,9 +209,13 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		}
 	}
 	if s.input != inputURL {
+		s.sourceLimitKbps, s.sourceLimitPicture = 0, nil
 		s.textSubtitleStreams = nil // The durable source identity belongs to the original input.
 		s.textSubtitleSource = ""
+		s.releaseID = core.ReplacementRelease(ctx)
 		s.healTimestamps = false // clock evidence belongs to the sampled input
+		s.adaptiveCopyAligned = false
+		s.adaptiveCopyDecodeLead = 0
 		// SwapInput has no replacement-credential parameter. Never carry an
 		// old provider's credentials onto an independently resolved URL.
 		s.inputHeaders = nil
@@ -211,6 +233,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		s.resumeWarm.encoder.seal()
 		s.resumeWarm = nil
 	}
+	s.replayKey, s.replaySegments = [32]byte{}, nil
 	s.input = inputURL
 	s.info = info
 	s.decision = next
@@ -232,7 +255,140 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 	return s.startRunForLocked(seg, false, "input swap")
 }
 
+// AdaptiveBitrateLimit reports the active master's peak ceiling in bits per second.
+func (s *Session) AdaptiveBitrateLimit() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.adaptiveMaxKbps * 1000
+}
+
+func (s *Session) CapAdaptiveBitrate(input string, kbps int) (core.Decision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.capAdaptiveBitrateLocked(input, kbps)
+}
+
+func (s *Session) capAdaptiveBitrateLocked(input string, kbps int) (core.Decision, error) {
+	if !s.adaptiveHLS || s.closed || s.liveInput || s.input != input || kbps <= 0 {
+		return core.Decision{}, core.ErrNotAvailable
+	}
+	previousCap, previousExclude := s.adaptiveMaxKbps, s.adaptiveExcludeCopy
+	if previousCap > 0 {
+		kbps = min(kbps, previousCap)
+	}
+	s.adaptiveMaxKbps = kbps
+	// The encoded variants still share the published clock after a swap.
+	// Copied packets from a new release need new random-access evidence.
+	s.adaptiveExcludeCopy = len(s.rungs) > 0 && s.rungs[0].decision.VideoCopy && !s.adaptiveCopyAligned
+	rungs, _ := s.adaptiveRungsLocked()
+	if len(rungs) == 0 {
+		s.adaptiveMaxKbps, s.adaptiveExcludeCopy = previousCap, previousExclude
+		return core.Decision{}, core.ErrNotAvailable
+	}
+	if s.cur != nil && !s.rungWithinAdaptiveCapLocked(s.cur.track) {
+		s.stopRunForLocked("adaptive bitrate cap")
+	}
+	return s.rungs[s.rungTrack(rungs[0].ID)].decision, nil
+}
+
+// ReduceOutputBitrate keeps the delivered picture and segment clock. A
+// different source is still preferable when the original input is too slow.
+func (s *Session) ReduceOutputBitrate(ctx context.Context, input string, limitKbps int) (core.Decision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return core.Decision{}, err
+	}
+	if s.closed || s.pauseReleased || s.inputFailed || s.sessionExhausted || s.input != input || s.liveInput ||
+		s.videoTranscodingOff() || s.headerRecovering || s.retryRecovering ||
+		(s.container != ContainerFMP4 && s.container != ContainerMPEGTS && s.container != ContainerMatroska) ||
+		(s.sourceLimitKbps > 0 && limitKbps >= s.sourceLimitKbps) {
+		return core.Decision{}, core.ErrNotAvailable
+	}
+	if s.adaptiveHLS {
+		if s.adaptiveMaxKbps > 0 && limitKbps >= s.adaptiveMaxKbps {
+			return core.Decision{}, core.ErrNotAvailable
+		}
+		return s.capAdaptiveBitrateLocked(input, limitKbps)
+	}
+	// Bypass the contract's copy branch: this path requires an encoder
+	// capable of reproducing the delivered format.
+	picture := s.sourceLimitPicture
+	if picture == nil {
+		picture = s.contract
+	}
+	if picture == nil {
+		var ok bool
+		picture, ok = contractOf(s.info, s.decision)
+		if !ok {
+			return core.Decision{}, core.ErrNotAvailable
+		}
+	}
+	contract := *picture
+	contract.copied = false
+	if err := contract.check(s.info, s.m.feat); err != nil {
+		return core.Decision{}, err
+	}
+	d := sourceLimitedDecision(s.decision, s.info, &contract)
+	window := s.hlsPeakWindowLocked()
+	rate := boundedHLSRate(s.info, d, rateControl{}, limitKbps, window)
+	if rate.TargetKbps < 300 || (!s.decision.VideoCopy && videoBitrate(s.info, d) <= rate.TargetKbps) {
+		return core.Decision{}, core.ErrNotAvailable
+	}
+	b := s.recoveryBufferLocked()
+	at := b.Position
+	if b.ReadyUntil > at && b.ReadyUntil < s.info.Duration {
+		at = b.ReadyUntil
+	}
+	seg := s.segForOffsetLocked(at)
+	if s.total > 0 && seg >= s.total || s.segFailures[seg] >= maxSegmentFailures {
+		return core.Decision{}, core.ErrNotAvailable
+	}
+	s.stopRunForLocked("source bitrate cap")
+	for t, done := range s.done {
+		for n := range done {
+			if n >= seg {
+				_ = os.Remove(s.trackSegPath(t, n))
+				delete(done, n)
+			}
+		}
+	}
+	prevLimit, prevPicture := s.sourceLimitKbps, s.sourceLimitPicture
+	s.sourceLimitKbps, s.sourceLimitPicture = limitKbps, &contract
+	if s.container == ContainerMPEGTS {
+		if s.copyDiscontinuities == nil {
+			s.copyDiscontinuities = make(map[int]bool)
+		}
+		s.copyDiscontinuities[seg] = true
+		s.playlist = nil
+	}
+	if s.resumeWarm != nil {
+		s.resumeWarm.encoder.seal()
+		s.resumeWarm = nil
+	}
+	s.endSeg = -1
+	d.BitrateKbps = rate.TargetKbps + decisionAudioKbps(s.info, d)
+	if err := s.startRunForLocked(seg, false, "source bitrate cap"); err != nil {
+		s.sourceLimitKbps, s.sourceLimitPicture = prevLimit, prevPicture
+		return core.Decision{}, err
+	}
+	return d, nil
+}
+
+func sourceLimitedDecision(d core.Decision, info core.MediaInfo, picture *videoContract) core.Decision {
+	d.Kind, d.VideoCopy, d.VideoCodec = core.DecisionTranscode, false, picture.codec
+	d.MaxHeight = picture.height
+	d.StripDolbyVision, d.ToneMap = false, picture.tonemaps(info.Video())
+	d.Enhancement = core.VideoEnhancement{}
+	return d
+}
+
 func (s *Session) segForOffsetLocked(at time.Duration) int {
+	if s.measuredMKV {
+		return sort.Search(len(s.measuredMKVCuts), func(i int) bool {
+			return s.measuredMKVCuts[i].end > at
+		})
+	}
 	seg := 0
 	if at > s.base {
 		if s.plan != nil {
@@ -271,9 +427,9 @@ func (s *Session) SkipDamagedSegment(ctx context.Context, inputURL string, info 
 		s.mu.Unlock()
 		return errSessionStopped
 	}
-	if s.liveInput || s.isDASH() {
+	if s.measuredMKV || s.liveInput || s.isDASH() {
 		s.mu.Unlock()
-		return errors.New("transcode: damaged segment skip unsupported for live/DASH")
+		return errors.New("transcode: damaged segment skip requires a fixed VOD timeline")
 	}
 	if !looksLikeCorruptInput(s.lastFailStderr, s.failErr) {
 		s.mu.Unlock()
@@ -400,6 +556,8 @@ func (s *Session) SkipDamagedSegment(ctx context.Context, inputURL string, info 
 					s.rungs[i].decision = nd
 				}
 			}
+			s.replayKey, s.replaySegments = [32]byte{}, nil
+			s.releaseID = core.ReplacementRelease(ctx)
 			s.input = inputURL
 			s.info = info
 			s.decision = nextDecision

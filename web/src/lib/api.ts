@@ -55,12 +55,15 @@ import type {
   DiskInfo,
   UploadBudgetStatus,
   EtherConfig,
+  ConfigResponse,
   EtherUser,
   FieldError,
   CatalogEntry,
   IdentityRule,
   IdentityTestResult,
   Indexer,
+  IndexerTestResult,
+  IndexerOrder,
   IndexerPreviewRequest,
   LLMModel,
   LLMProvider,
@@ -192,6 +195,14 @@ export function setToken(token: string): void {
   }
 }
 
+export type CollectionBulkAction = "delete" | "rebuild";
+export const MAX_BULK_COLLECTIONS = 500;
+
+export type CollectionBulkResult =
+  { id: string; ok: true } | { id: string; ok: false; reason: string };
+
+export const CONFIG_SAVE_FAILURE = "ether:config-save-failure";
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -279,11 +290,23 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     const fields = errObj?.fields?.map((field) =>
       field.field === "server.trustedProxyCIDRs"
         ? { ...field, message: t("Enter a specific proxy IP address, subnet, or host name.") }
-        : field,
+        : field.field === "server.homeNetworks"
+          ? {
+              ...field,
+              message: t("Enter a specific IP address, subnet, or fully qualified host name."),
+            }
+          : field,
     );
     const error = new ApiError(res.status, errCode, errMsg, fields);
     error.phase = errObj?.phase;
     error.body = data;
+    if (
+      fields?.length &&
+      /^(PUT|PATCH)$/.test(init.method ?? "") &&
+      /^\/config(?:\/|$)/.test(path)
+    ) {
+      window.dispatchEvent(new CustomEvent(CONFIG_SAVE_FAILURE, { detail: error }));
+    }
     throw error;
   }
   return data as T;
@@ -364,14 +387,22 @@ export type TestFn = () => Promise<TestResult>;
 
 export const api = {
   // ---- Bootstrap, sign-in, setup -----------------------------------------
+  redeemSetupCode: (code: string) => post<{ ok: boolean }>("/setup/code", { code }),
   bootstrap: () => apiFetch<Bootstrap>("/bootstrap"),
   localSignIn: (username: string, password: string) =>
     post<{ token: string }>("/auth/local", { username, password }),
+  requestOwnerReset: () => post<{ ok: boolean }>("/auth/owner-reset/request"),
+  verifyOwnerReset: (code: string) =>
+    post<{ token: string; username: string }>("/auth/owner-reset/verify", { code }),
+  completeOwnerReset: (token: string, username: string, password: string) =>
+    post<{ token: string }>("/auth/owner-reset/complete", { token, username, password }),
   localSetup: (username: string, password: string) =>
     post<{ token: string }>("/setup/local", { username, password }),
   signInStart: () => post<{ handle: string; code: string; authUrl: string }>("/auth/pin"),
   signInPoll: (handle: string) =>
-    apiFetch<{ done: boolean; token?: string }>(`/auth/pin/${encodeURIComponent(handle)}`),
+    apiFetch<{ done: boolean; token?: string }>(`/auth/pin/${encodeURIComponent(handle)}`, {
+      method: "POST",
+    }),
   /** Exchanges a pasted owner Plex token for a console session. */
   createSession: (plexToken: string) =>
     apiFetch<{ done: boolean; token: string }>("/auth/session", {
@@ -389,19 +420,40 @@ export const api = {
   clearAllLockouts: () =>
     apiFetch<{ ok: boolean; cleared: number }>("/auth/lockouts", { method: "DELETE" }),
   setupStatus: () => apiFetch<SetupStatus>("/setup/status"),
-  setupComplete: (force = false) => post<SetupStatus>("/setup/complete", { force }),
+  setupComplete: (skippedSteps: ("sources" | "indexers")[] = []) =>
+    post<SetupStatus>("/setup/complete", { skippedSteps }),
   setupReopen: () => post<SetupStatus>("/setup/reopen"),
   pinStart: () => post<{ id: string; code: string; authUrl: string }>("/plex/pin"),
-  pinPoll: (id: string) => apiFetch<{ done: boolean }>(`/plex/pin/${encodeURIComponent(id)}`),
-  claim: () => post<{ ok: boolean }>("/plex/claim"),
+  pinPoll: (id: string) =>
+    apiFetch<{ done: boolean }>(`/plex/pin/${encodeURIComponent(id)}`, { method: "POST" }),
+  claim: (code?: string) =>
+    post<{ ok: boolean }>("/plex/claim", code === undefined ? undefined : { code }),
   syncPlexFriends: () => post<{ ok: boolean }>("/plex/friends/sync"),
 
   // ---- Config ---------------------------------------------------------------
-  getConfig: async () => (await apiFetch<{ config: EtherConfig }>("/config")).config,
+  getConfig: async () => (await apiFetch<ConfigResponse>("/config")).config,
+  getConfigResponse: (includeStreamLimit: boolean) =>
+    apiFetch<ConfigResponse>(includeStreamLimit ? "/config?include=streamLimit" : "/config"),
   putConfig: async (config: EtherConfig) =>
     (await put<{ config: EtherConfig }>("/config", config)).config,
   getSection: <T>(section: string) =>
-    apiFetch<{ section: string; value: T; defaultUserAgent?: string }>(`/config/${section}`),
+    apiFetch<{
+      section: string;
+      value: T;
+      defaultUserAgent?: string;
+      warnings?: FieldError[];
+      environment?: {
+        releaseBlocklistUrls?: boolean;
+        operatorReleaseBlocklistUrls?: string[] | null;
+        releaseHealthHubUrl?: boolean;
+        operatorReleaseHealthHubUrl?: string;
+        operatorReleaseHealthDefaults?: {
+          lookup: boolean;
+          report: boolean;
+          playEvents: boolean;
+        } | null;
+      };
+    }>(`/config/${section}`),
   putSection: (section: string, value: unknown) =>
     put<{ section: string; value: unknown }>(`/config/${section}`, value),
 
@@ -439,7 +491,12 @@ export const api = {
   testProviderSpeed: (kind: "usenet" | "debrid", id: string, signal?: AbortSignal) =>
     post<ProviderSpeedResult>(`/test/${kind}/${encodeURIComponent(id)}/speed`, {}, signal),
   testUsenet: (p: UsenetProvider) => post<TestResult>("/test/usenet", p),
-  testIndexer: (ix: Indexer) => post<TestResult>("/test/indexer", ix),
+  setupPreset: (id: string) =>
+    apiFetch<{ name: string; url: string }>(`/setup/presets/${encodeURIComponent(id)}`),
+  testIndexer: (ix: Indexer) => post<IndexerTestResult>("/test/indexer", ix),
+  /** The one indexer search order: owner indexers and plugin sources together. */
+  indexerOrder: (signal?: AbortSignal) => apiFetch<IndexerOrder>("/indexer-order", { signal }),
+  saveIndexerOrder: (order: string[]) => put<IndexerOrder>("/indexer-order", { order }),
   previewIndexer: (req: IndexerPreviewRequest) => post<RequestPreview>("/indexer/preview", req),
   testIndexerIdentity: (indexerId: string, rules?: IdentityRule[]) =>
     post<IdentityTestResult>("/test/indexer-identity", {
@@ -461,6 +518,16 @@ export const api = {
   llmModels: (cfg: EtherConfig["llm"], signal?: AbortSignal) =>
     post<{ models: LLMModel[]; error?: string }>("/llm/models", cfg, signal),
   testTrakt: (cfg: EtherConfig["trakt"]) => post<TestResult>("/test/trakt", cfg),
+  outboundConnection: (
+    target: { host: string; route: string; scheme: string; port: string },
+    signal?: AbortSignal,
+  ) =>
+    apiFetch<{ proxy: string; rule: string; locked: string; unavailable: boolean }>(
+      `/outbound/connection?${new URLSearchParams(target)}`,
+      { signal },
+    ),
+  saveProxyRule: async (edit: import("./types").ProxyRuleEdit) =>
+    (await put<{ config: EtherConfig }>("/outbound/rules", edit)).config,
   checkOutbound: (cfg: EtherConfig["outbound"]) =>
     post<{
       sourceIp?: string;
@@ -469,6 +536,8 @@ export const api = {
       publishedError?: string;
       remoteAccess?: boolean;
       proxyEnabled?: boolean;
+      plexTvIp?: string;
+      plexTvError?: string;
     }>("/outbound/check", cfg),
 
   // ---- Built-in indexer sites ------------------------------------------------------
@@ -527,6 +596,13 @@ export const api = {
   supportArchive: (id: string) =>
     apiBlob(`${API_BASE}/support/captures/${encodeURIComponent(id)}/archive`),
 
+  maintenanceStatus: (signal?: AbortSignal) =>
+    apiFetch<{ canRun: boolean; tasks: MaintenanceTask[] }>("/maintenance", { signal }),
+  runMaintenance: (task: string, confirmed: boolean) =>
+    post<{ confirmationRequired?: boolean }>(`/maintenance/${encodeURIComponent(task)}`, {
+      confirmed,
+    }),
+
   // ---- Updates -----------------------------------------------------------------
   checkUpdates: () => post<UpdateStatus>("/updates/check", {}),
   updateStatus: () => apiFetch<UpdateStatus>("/updates/"),
@@ -534,6 +610,8 @@ export const api = {
   updateNotes: (version: string, signal?: AbortSignal) =>
     apiFetch<UpdateNotes>(`/updates/notes${qs({ version })}`, { signal }),
   dismissUpdateNotes: (version: string) => post<void>("/updates/notes/dismiss", { version }),
+  velaNotes: (version: string, signal?: AbortSignal) =>
+    post<UpdateNotes>("/vela/notes", { version }, signal),
 
   // ---- Cluster ---------------------------------------------------------------------
   clusterSetupStatus: (signal?: AbortSignal) =>
@@ -573,14 +651,21 @@ export const api = {
 
   // ---- Collection Studio ------------------------------------------------------
   collections: async () =>
-    (await apiFetch<{ collections: CollectionSpec[] | null } | null>("/collections"))
-      ?.collections ?? [],
+    (
+      await apiFetch<{ collections: CollectionSpec[] | null } | null>("/collections/list", {
+        method: "POST",
+      })
+    )?.collections ?? [],
   collection: (id: string) => apiFetch<CollectionSpec>(`/collections/${encodeURIComponent(id)}`),
   createCollection: (spec: CollectionSpec) => post<CollectionSpec>("/collections", spec),
   updateCollection: (id: string, spec: CollectionSpec) =>
     put<CollectionSpec>(`/collections/${encodeURIComponent(id)}`, spec),
+  resetEtherCollection: (id: string) =>
+    post<CollectionSpec>(`/collections/${encodeURIComponent(id)}/reset`),
   deleteCollection: (id: string) =>
     apiFetch<null>(`/collections/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  bulkCollections: (ids: string[], action: CollectionBulkAction) =>
+    post<{ results: CollectionBulkResult[] }>("/collections/bulk", { ids, action }),
   previewCollection: (spec: CollectionSpec, signal?: AbortSignal, n?: number) =>
     post<CollectionPreview>(`/collections/preview${qs({ n })}`, spec, signal),
   /** The Recommendations pages and rows that show this collection ("Used on"). */
@@ -590,10 +675,18 @@ export const api = {
         signal,
       })
     )?.uses ?? [],
-  rebuildCollection: (id: string) =>
-    post<{ itemCount: number; lastBuiltAt: string }>(
+  rebuildCollection: async (id: string) => {
+    const job = await post<{ job: string; id: string }>(
       `/collections/${encodeURIComponent(id)}/rebuild`,
-    ),
+    );
+    const path = `/collections/${encodeURIComponent(job.id)}/rebuild${qs({ job: job.job, wait: 1 })}`;
+    for (;;) {
+      const result = await apiFetch<
+        { status: "running" } | { itemCount: number; lastBuiltAt: string }
+      >(path);
+      if ("itemCount" in result) return result;
+    }
+  },
   templates: async () =>
     (await apiFetch<{ templates: CollectionTemplate[] | null }>("/collections/templates"))
       .templates ?? [],
@@ -607,9 +700,10 @@ export const api = {
     post<CollectionTemplateBundlePreview>(
       `/collections/template-bundles/${encodeURIComponent(id)}/preview`,
     ),
-  applyTemplateBundle: (id: string) =>
+  applyTemplateBundle: (id: string, templateIds?: string[]) =>
     post<CollectionTemplateBundleApplyResult>(
       `/collections/template-bundles/${encodeURIComponent(id)}/apply`,
+      templateIds === undefined ? undefined : { templateIds },
     ),
   addonCatalogImports: async (): Promise<AddonCatalogImportList> => {
     const res = await apiFetch<AddonCatalogImportList | null>("/collections/addon-imports");
@@ -665,7 +759,7 @@ export const api = {
       totalExact?: boolean;
       hasMore?: boolean;
       nextCursor?: string;
-    }>(`/catalog/browse${qs(params)}`, { signal }),
+    }>(`/catalog/browse${qs(params)}`, { method: "POST", signal }),
   searchCatalog: async (
     q: string,
     type?: string,
@@ -676,12 +770,15 @@ export const api = {
     (
       await apiFetch<{ items: TitleCard[] | null }>(
         `/catalog/search${qs({ q, type, limit, all: all ? 1 : undefined })}`,
-        { signal },
+        { method: "POST", signal },
       )
     ).items ?? [],
   facets: async (type: string, facet: FacetName) =>
-    (await apiFetch<{ values: FacetValue[] | null }>(`/catalog/facets${qs({ type, facet })}`))
-      .values ?? [],
+    (
+      await apiFetch<{ values: FacetValue[] | null }>(`/catalog/facets${qs({ type, facet })}`, {
+        method: "POST",
+      })
+    ).values ?? [],
   lookup: async (kind: LookupKind, q: string, region?: string, signal?: AbortSignal) =>
     (
       await apiFetch<{ results: LookupResult[] | null }>(
@@ -689,7 +786,8 @@ export const api = {
         { signal },
       )
     ).results ?? [],
-  title: (key: string) => apiFetch<TitleDetail>(`/catalog/title/${encodeURIComponent(key)}`),
+  title: (key: string) =>
+    apiFetch<TitleDetail>(`/catalog/title/${encodeURIComponent(key)}`, { method: "POST" }),
   titleLibrary: (key: string, signal?: AbortSignal) =>
     apiFetch<TitleLibraryStatus>(`/catalog/title/${encodeURIComponent(key)}/library`, { signal }),
   includeTitle: (key: string) =>
@@ -699,7 +797,8 @@ export const api = {
 
   // ---- Viewers -------------------------------------------------------------------
   viewers: async () => (await apiFetch<{ viewers: Viewer[] | null }>("/viewers")).viewers ?? [],
-  viewer: (id: number) => apiFetch<ViewerDetail>(`/viewers/${id}`),
+  viewer: (id: number, signal?: AbortSignal) =>
+    apiFetch<ViewerDetail>(`/viewers/${id}`, { signal }),
   taste: (id: number) => apiFetch<TasteProfile>(`/viewers/${id}/taste`),
   putOverrides: (id: number, overrides: TasteOverride[]) =>
     put<TasteProfile>(`/viewers/${id}/taste/overrides`, { overrides }),
@@ -709,31 +808,46 @@ export const api = {
   pages: () => apiFetch<PageSummary[]>("/pages"),
   page: (key: PageKey, signal?: AbortSignal) => apiFetch<PageDoc>(`${pagePath(key)}`, { signal }),
   /** Saves the whole page; the server answers 409 when someone else saved it first. */
-  putPage: (page: RowPage) =>
-    apiFetch<PageDoc>(pagePath(page.key), {
+  putPage: (page: RowPage, variant?: number) =>
+    apiFetch<PageDoc>(`${pagePath(page.key)}${qs({ variant })}`, {
       method: "PUT",
       body: JSON.stringify(page),
       headers: { "If-Match": String(page.revision) },
     }),
   resetPage: (key: PageKey) => apiFetch<PageDoc>(`${pagePath(key)}`, { method: "DELETE" }),
+  /** The page's default rows (Reset to default); nothing is saved. */
+  pageTemplate: (key: PageKey) => apiFetch<RowPage>(`${pagePath(key)}/template`),
   pageSources: (key: PageKey, signal?: AbortSignal) =>
     apiFetch<SourcesDoc>(`${pagePath(key)}/sources`, { signal }).then((doc) => ({
       ...doc,
-      sources: doc.sources.map((source) =>
-        source.kind === "collection-cards"
-          ? {
-              ...source,
-              title: t("Collections"),
-              description: t("Show collections as clickable cards."),
-            }
-          : source,
-      ),
+      sources: doc.sources.map((source) => {
+        if (source.kind === "watchlist") {
+          return {
+            ...source,
+            title: t("Watchlist"),
+            description: t("Titles on the viewer’s watchlist."),
+            params: source.params?.map((param) =>
+              param.key === "splitByAvailability"
+                ? { ...param, label: t("Split by availability") }
+                : param,
+            ),
+          };
+        }
+        if (source.kind === "collection-cards") {
+          return {
+            ...source,
+            title: t("Collections"),
+            description: t("Show collections as clickable cards."),
+          };
+        }
+        return source;
+      }),
     })),
   previewPage: (key: PageKey, body: PreviewRequest, signal?: AbortSignal) =>
     post<PagePreview>(`${pagePath(key)}/preview`, body, signal),
   previewPageRow: (
     key: PageKey,
-    body: Omit<PreviewRequest, "page"> & { row: PageRow },
+    body: PreviewRequest & { row: PageRow; collectionPage?: boolean },
     signal?: AbortSignal,
   ) => post<RowPreview>(`${pagePath(key)}/rows/preview`, body, signal),
   pageImpact: (key: PageKey, page: RowPage, signal?: AbortSignal) =>
@@ -782,11 +896,19 @@ export function newId(prefix: string): string {
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 401) return t("Your session has expired. Sign in again.");
-    if (err.code === "setup_incomplete") return t("You can finish now and add sources later.");
+    if (err.code === "operator_policy") return t("Disabled by operator policy");
     if (err.code === "plex_required")
       return t("Create an owner account, or connect Plex, before finishing.");
     return err.message;
   }
   if (err instanceof Error) return err.message;
   return String(err);
+}
+
+export interface MaintenanceTask {
+  id: string;
+  lastRun?: string;
+  nextRun?: string;
+  running: boolean;
+  failure?: string;
 }

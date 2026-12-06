@@ -113,6 +113,45 @@ func ExplicitSearch(ctx context.Context) bool {
 	return v
 }
 
+type directLookupKey struct{}
+
+// WithDirectLookup marks a request that opens one known title by key (its
+// detail page, seasons, episodes or artwork). Rules scoped to discovery
+// promise that direct lookup still reaches the title, so catalogue
+// visibility applies only rules scoped everywhere, as for an explicit
+// search. Unlike WithExplicitSearch it changes nothing else.
+func WithDirectLookup(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, directLookupKey{}, true)
+}
+
+// DirectLookup reports that ctx belongs to a direct lookup.
+func DirectLookup(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(directLookupKey{}).(bool)
+	return v
+}
+
+// WithoutDirectLookup returns ctx with any direct-lookup mark removed, for
+// work a direct lookup triggers on behalf of other titles (a detail page's
+// related rows list other titles, so browsing rules apply to them again).
+func WithoutDirectLookup(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, directLookupKey{}, false)
+}
+
+// DiscoveryRulesWaived reports that rules scoped to discovery do not apply
+// to ctx: an explicit search or a direct lookup.
+func DiscoveryRulesWaived(ctx context.Context) bool {
+	return ExplicitSearch(ctx) || DirectLookup(ctx)
+}
+
 type searchAffinityKey struct{}
 
 // Search affinity levels: someone on this server has a history with the
@@ -224,6 +263,19 @@ func SearchListFacts(ctx context.Context) bool {
 		return false
 	}
 	v, _ := ctx.Value(searchListFactsKey{}).(bool)
+	return v
+}
+
+type searchCardFactsKey struct{}
+
+// WithSearchCardFacts asks for card metadata (genres, keywords, and studios)
+// on the delivered page, without hydrating credits or alternative titles.
+func WithSearchCardFacts(ctx context.Context) context.Context {
+	return context.WithValue(ctx, searchCardFactsKey{}, true)
+}
+
+func SearchCardFacts(ctx context.Context) bool {
+	v, _ := ctx.Value(searchCardFactsKey{}).(bool)
 	return v
 }
 

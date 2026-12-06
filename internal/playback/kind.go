@@ -31,6 +31,14 @@ func kindIdentity(in core.KindInput) string {
 // HLS/DASH output, mid-stream failover across plugin candidates, stream limits
 // and session accounting — is the shared pipeline.
 func (m *Manager) PrepareKind(ctx context.Context, user *core.User, in core.KindInput, caps core.ClientCaps) (*core.PlaySession, error) {
+	return m.prepareKind(ctx, user, in, caps, "")
+}
+
+func (m *Manager) PrepareKindVersionSwitch(ctx context.Context, user *core.User, in core.KindInput, caps core.ClientCaps, active string) (*core.PlaySession, error) {
+	return m.prepareKind(ctx, user, in, caps, active)
+}
+
+func (m *Manager) prepareKind(ctx context.Context, user *core.User, in core.KindInput, caps core.ClientCaps, reuseID string) (*core.PlaySession, error) {
 	if user == nil {
 		return nil, core.ErrUnauthorized
 	}
@@ -43,7 +51,7 @@ func (m *Manager) PrepareKind(ctx context.Context, user *core.User, in core.Kind
 	}
 	exact := in.Exact && prefer != ""
 	deferSupersession := in.DeferSupersession
-	id := identity{userID: user.ID, clientID: caps.ClientID, key: in.Title.Key, surface: m.playbackSurface(string(caps.Protocol))}
+	id := identity{userID: user.ID, clientID: caps.ClientID, key: in.Title.Key, surface: m.playbackSurface(string(caps.Protocol)), staticRead: caps.StaticRead, discNavigation: core.DiscNavigation(ctx), automaticVersion: exact && core.AutomaticVersion(ctx)}
 	if deferSupersession {
 		id.variant, id.exact = prefer, exact
 	}
@@ -77,7 +85,7 @@ func (m *Manager) PrepareKind(ctx context.Context, user *core.User, in core.Kind
 			return nil, errors.New("playback: shutting down")
 		}
 	}
-	fk := flightKey{id: id, prefer: prefer, exact: exact, deferSupersession: deferSupersession}
+	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession}
 	f := m.flights[fk]
 	if f == nil {
 		parent := context.WithoutCancel(ctx)
@@ -96,6 +104,7 @@ func (m *Manager) PrepareKind(ctx context.Context, user *core.User, in core.Kind
 	if f.playAt.IsZero() {
 		f.playAt = m.now()
 	}
+	f.noteAttempt(ctx, caps, true, m.now())
 	m.mu.Unlock()
 
 	select {
@@ -103,11 +112,15 @@ func (m *Manager) PrepareKind(ctx context.Context, user *core.User, in core.Kind
 		if f.err != nil {
 			return nil, f.err
 		}
+		if f.reused != nil {
+			return f.reused, ctx.Err()
+		}
 		ps, _, err := m.snapshotForAdmission(ctx, f.sess, caps, time.Now(), 0)
 		return ps, err
 	case <-ctx.Done():
 		m.mu.Lock()
 		if f.waiters--; f.waiters == 0 && !f.detached {
+			f.noteCancellation(ctx.Err(), m.now())
 			m.abandonFlightLocked(fk, f)
 		}
 		m.mu.Unlock()
@@ -151,7 +164,7 @@ func (m *Manager) openKindCandidate(ctx context.Context, s *session, exclude []s
 		err error
 	)
 	if s.kindOpenCandidate != nil {
-		src, rel, err = s.kindOpenCandidate(ctx, exclude)
+		src, rel, err = s.kindOpenCandidate(core.WithSearchClient(ctx, s.ident.clientID), exclude)
 	} else {
 		defaultID := kindIdentity(core.KindInput{SourceID: s.kindSourceID, Title: s.title})
 		if slices.Contains(exclude, defaultID) {
@@ -208,6 +221,10 @@ func (m *Manager) openKindCandidate(ctx context.Context, s *session, exclude []s
 		HealthVerified: true,
 		Release:        rel,
 	}
+	if m.titleReleaseRejected(ctx, s.ident.key, rel) {
+		_ = src.Close()
+		return nil, res, core.ErrReleaseRejected
+	}
 	g, err := m.probeGeneration(ctx, s, res, src, finish, fallback)
 	if err != nil {
 		return nil, res, err
@@ -232,7 +249,22 @@ func (m *Manager) openKindInitial(ctx context.Context, s *session) (*generation,
 		info.Size = size
 		return info
 	}
-	g, res, err := m.openKindCandidate(ctx, s, nil, fallback)
+	// A copy the resolver already blocked (for example after a mid-stream
+	// read failure) is rejected after it opens; retry with it excluded so the
+	// next candidate opens, as the offline download path does.
+	var (
+		g        *generation
+		res      *core.Resolution
+		err      error
+		excluded []string
+	)
+	for attempt := 0; attempt < core.MaxVariants && ctx.Err() == nil; attempt++ {
+		g, res, err = m.openKindCandidate(ctx, s, excluded, fallback)
+		if err == nil || s.exact || res == nil || !(errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrStereoRequiresVersion)) {
+			break
+		}
+		excluded = append(excluded, res.Release.ID)
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			if errors.Is(err, core.ErrPreparing) {
@@ -262,10 +294,14 @@ func (m *Manager) openKindInitial(ctx context.Context, s *session) (*generation,
 		return nil, err
 	}
 	if g != nil && res != nil {
+		message := "Opened plugin stream " + displayTitle(s.title)
+		if res.Release.Indexer != "" {
+			message = "Resolved " + releaseLabel(res.Release) + " via " + res.Release.Indexer
+		}
 		m.recordTimeline(s, TimelineEvent{
 			Kind:    "candidate",
 			Level:   "info",
-			Message: "Opened plugin stream " + displayTitle(s.title),
+			Message: message,
 			Detail:  timelineOpenedDetail(g.infoSnapshot(), res.Release, g.src.Size()),
 		})
 	}

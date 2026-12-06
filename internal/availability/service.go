@@ -55,12 +55,13 @@ type Deps struct {
 	Now              func() time.Time
 	Logger           *slog.Logger
 	ConfigGeneration func() uint64
+	// ReportDiscoveryDemand forwards coalesced viewer demand to the leader.
+	ReportDiscoveryDemand func(context.Context)
 	// Pace is the least time between two background requests to one
 	// indexer (zero: no spacing), so feeds, gap pages and title searches
 	// never burst at an indexer.
 	Pace time.Duration
-	// Async and Clustered are retained for Deps compatibility; availability_gate
-	// is shared SQL state with no background hidden-set recomputation.
+	// Async enables resumable admission of retained evidence for a new gate policy.
 	Async     bool
 	Clustered bool
 }
@@ -81,7 +82,10 @@ type Service struct {
 	now                  func() time.Time
 	log                  *slog.Logger
 	runMu                sync.Mutex
+	wake                 chan struct{}
 	cacheSeeded          bool
+	discoveryDemand      atomic.Bool
+	discoveryReport      atomic.Int64
 	hasGateTable         bool
 	hasSeasonRevealTable bool
 	revealMu             sync.Mutex
@@ -89,15 +93,14 @@ type Service struct {
 	revealChecked        map[core.RatingKey]time.Time
 	revealRuns           []time.Time
 	gateRev              atomic.Uint64
-	seedRunMu            sync.Mutex
-	seededMu             sync.RWMutex
-	seededPolicies       map[string]bool
-	lastPrune            time.Time
+	gateSeeds            map[string]gateSeedState // guarded by visibilityMu
 	lastVerifyPolicy     string
 	checksSeeded         bool
 	checksCatalogGen     uint64
 	checksCatalogPtr     any
 	checksPolicy         string
+	checksWatch          map[core.RatingKey]bool
+	checksSeededAt       time.Time
 	snapMu               sync.RWMutex
 	snap                 discoverySnap
 	paceMu               sync.Mutex
@@ -131,6 +134,7 @@ func New(d Deps) (*Service, error) {
 		now:          d.Now,
 		log:          d.Logger,
 		verdictQueue: verdictQueue{behind: true},
+		wake:         make(chan struct{}, 1),
 	}
 	s.bgCtx, s.bgStop = context.WithCancel(context.Background())
 	if rows, err := d.DB.Query(`SELECT 1 FROM availability_gate LIMIT 0`); err == nil {
@@ -168,7 +172,7 @@ func New(d Deps) (*Service, error) {
 	return s, nil
 }
 
-// Close stops background verdict writers and waits for them.
+// Close stops background gate seeding and verdict writers.
 func (s *Service) Close() {
 	s.visibilityMu.Lock()
 	s.closed = true
@@ -272,7 +276,9 @@ func policyOf(c config.Config) string {
 }
 
 func settingsPolicy(c config.Config) string {
-	b, _ := json.Marshal([]any{"source-suitability-v2", c.Quality, c.Resolver, c.Usenet, c.Debrid, c.Indexers})
+	// The node-local streaming parallelism is not suitability policy (and
+	// differs between cluster nodes); without it the stamp is unchanged.
+	b, _ := json.Marshal([]any{"source-suitability-v2", c.Quality, c.Resolver, c.Usenet.WithoutStreamParallelism(), c.Debrid, c.Indexers})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -284,7 +290,7 @@ func (s *Service) budgets() config.Availability {
 			if !selected(raw.IndexerIDs, f.ID) {
 				continue
 			}
-			caps = append(caps, config.IndexerCap{ID: f.ID, DailyLimit: f.DailyLimit, PageMax: f.PageMax})
+			caps = append(caps, config.IndexerCap{ID: f.ID, DailyLimit: f.DailyLimit, Unlimited: f.UnlimitedDailyLimit, PageMax: f.PageMax})
 		}
 	}
 	return raw.Resolved(caps)
@@ -324,8 +330,34 @@ func settingsUsable(c config.Config, protocol string) bool {
 	}
 	return false
 }
+
+// RequestDiscoverySeed records demand for discovery seeding on the next
+// background cycle. Cluster bus handlers can call it without doing any I/O.
+func (s *Service) RequestDiscoverySeed() { s.discoveryDemand.Store(true) }
+
+func (s *Service) noteDiscoveryDemand() {
+	s.RequestDiscoverySeed()
+	if s.d.ReportDiscoveryDemand == nil {
+		return
+	}
+	previous := s.discoveryReport.Load()
+	now := time.Now().Unix()
+	if now-previous < int64(time.Minute/time.Second) || !s.discoveryReport.CompareAndSwap(previous, now) {
+		return
+	}
+	s.visibilityMu.Lock()
+	defer s.visibilityMu.Unlock()
+	if s.closed {
+		return
+	}
+	s.bg.Go(func() {
+		ctx, cancel := context.WithTimeout(s.bgCtx, 5*time.Second)
+		defer cancel()
+		s.d.ReportDiscoveryDemand(ctx)
+	})
+}
+
 func (s *Service) Run(ctx context.Context) {
-	s.backfillConsoleEvidence(ctx)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -333,20 +365,27 @@ func (s *Service) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			if err := s.Cycle(ctx); err != nil && !benign(err) {
-				s.log.Warn("availability cycle failed", "error", err)
-			}
-			timer.Reset(time.Minute)
+		case <-s.wake:
 		}
+		if err := s.cycle(ctx, false); err != nil && !benign(err) {
+			s.log.Warn("availability cycle failed", "error", err)
+		}
+		timer.Reset(time.Minute)
 	}
 }
-func (s *Service) Cycle(ctx context.Context) error {
+
+// Cycle explicitly runs release maintenance, including discovery seeding.
+func (s *Service) Cycle(ctx context.Context) error { return s.cycle(ctx, true) }
+
+func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 	if !s.runMu.TryLock() {
 		return nil
 	}
 	defer s.runMu.Unlock()
+	seedDiscovery = s.discoveryDemand.Swap(false) || seedDiscovery
 	_, cfg := s.discoverySnap()
-	if !s.cacheSeeded {
+	if seedDiscovery && !s.cacheSeeded {
+		s.backfillConsoleEvidence(ctx)
 		if err := s.seedCached(ctx); err != nil {
 			return err
 		}
@@ -372,7 +411,7 @@ func (s *Service) Cycle(ctx context.Context) error {
 			// Head polls run on the feed's interval. An open gap (or
 			// catch-up) continues every minute in between, within the
 			// allowance left after today's head polls.
-			scheduled := st.polled == 0 || schedule.Due(s.now(), time.Unix(st.polled, 0), pollInterval(f, live))
+			scheduled := st.polled == 0 || schedule.Due(s.now(), time.Unix(st.polled, 0), headPollInterval(f, live, st, s.now()))
 			resume := !scheduled && st.gap && !f.SinglePage && schedule.Due(s.now(), time.Unix(st.checked, 0), time.Minute)
 			if resume {
 				if resume, err = s.pageRoom(ctx, f, live); err != nil {
@@ -410,15 +449,8 @@ func (s *Service) Cycle(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := s.probeDue(ctx); err != nil && !benign(err) {
+	if err := s.probeDue(ctx, seedDiscovery); err != nil && !benign(err) {
 		s.log.Warn("availability title probe failed", "error", err)
-	}
-	now := s.now()
-	if s.lastPrune.IsZero() || schedule.Due(now, s.lastPrune, 30*time.Minute) {
-		if err := s.prune(ctx); err != nil {
-			return err
-		}
-		s.lastPrune = now
 	}
 	return nil
 }
@@ -436,7 +468,8 @@ func (s *Service) verify(parent context.Context) error {
 	now := s.now().Unix()
 	if s.lastVerifyPolicy == policy {
 		var hasDue bool
-		if err := s.db.QueryRowContext(parent, `SELECT EXISTS(SELECT 1 FROM availability_releases WHERE next_check<=?)`, now).Scan(&hasDue); err == nil && !hasDue {
+		if err := s.db.QueryRowContext(parent, `SELECT EXISTS(SELECT 1 FROM availability_releases AS release WHERE next_check<=?
+ AND NOT EXISTS (SELECT 1 FROM availability_gate WHERE rating_key=release.rating_key))`, now).Scan(&hasDue); err == nil && !hasDue {
 			return nil
 		}
 	}
@@ -463,7 +496,8 @@ func (s *Service) verify(parent context.Context) error {
 	rows, err := s.db.QueryContext(parent, `SELECT id,rating_key,source_id,generation,payload,policy,attempts,revision FROM (
  SELECT id,rating_key,source_id,generation,payload,policy,attempts,revision,priority,first_seen,
  ROW_NUMBER() OVER (PARTITION BY rating_key ORDER BY CASE WHEN verified_at=0 THEN 0 ELSE 1 END,last_seen DESC,id) AS position
- FROM availability_releases WHERE `+where+` AND (`+strings.Join(allowed, " OR ")+`)
+ FROM availability_releases AS release WHERE `+where+` AND (`+strings.Join(allowed, " OR ")+`)
+ AND NOT EXISTS (SELECT 1 FROM availability_gate WHERE rating_key=release.rating_key)
  ) AS candidates WHERE position=1 ORDER BY priority DESC,first_seen DESC LIMIT 256`, args...)
 	if err != nil {
 		return err
@@ -501,6 +535,9 @@ func (s *Service) verify(parent context.Context) error {
 			if e != nil {
 				return e
 			}
+			continue
+		}
+		if s.gateKeys(parent, "", nil, []core.RatingKey{q.key})[q.key] {
 			continue
 		}
 		f, ok := sources[q.source]
@@ -758,10 +795,29 @@ func (s *Service) Candidates(ctx context.Context, t *core.Title) []core.Release 
 func (s *Service) Invalidate(ctx context.Context, id string) {
 	s.invalidateConsoleEvidence(ctx, id)
 	defer s.clearVisibility()
-	_, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET revision=revision+1,verified_at=0,state='unknown',reason='Source health invalidated; awaiting a fresh check',next_check=0 WHERE id=? OR checked_id=?`, id, id)
-	if err != nil {
+	if err := s.invalidateReleaseRows(ctx, id); err != nil {
 		s.log.Debug("availability invalidation failed", "error", err)
 	}
+}
+
+const invalidateReleaseSQL = `UPDATE availability_releases
+SET revision=revision+1,verified_at=0,state='unknown',reason='Source health invalidated; awaiting a fresh check',next_check=0
+WHERE `
+
+func (s *Service) invalidateReleaseRows(ctx context.Context, id string) error {
+	// Use both indexes and revise each matching row once in the same transaction.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, invalidateReleaseSQL+`id=?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, invalidateReleaseSQL+`checked_id=? AND id<>?`, id, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Empty digests on upgraded observations are unknown, never trusted as a

@@ -26,6 +26,16 @@ export function formatSeconds(ms: number | null | undefined): string {
   }).format(s);
 }
 
+/**
+ * A play's viewing time: "42 min", "<1 min" for a real play shorter than a
+ * minute, "—" when no viewing was observed (so it never reads as 0 min).
+ */
+export function formatViewingTime(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return DASH;
+  if (ms < 60_000) return t("{minutes} min", { minutes: "<1" });
+  return t("{minutes} min", { minutes: fixed(ms / 60_000, 0) });
+}
+
 /** Buffering events per hour of playback, "—" when nothing was measured. */
 export function formatPerHour(v: number | null | undefined): string {
   if (v == null || !Number.isFinite(v)) return DASH;
@@ -80,14 +90,19 @@ export function directShare(m: ExperienceMetrics): number | null {
   return total ? (m.decisions.directplay / total) * 100 : null;
 }
 
+export function startupOutcomes(m: ExperienceMetrics): number {
+  return m.measuredPlays + m.preSessionFailures;
+}
+
 /**
  * Worst-first ordering for the viewer table: failed starts weigh most, then
- * start time and buffering against their targets. Viewers without measured
- * plays sort last.
+ * start time and buffering against their targets. Viewers without playback
+ * activity sort last.
  */
 export function badness(m: ExperienceMetrics): number {
-  if (!m.plays) return -1;
-  let score = m.measuredPlays ? (m.failedStarts / m.measuredPlays) * 10 : 0;
+  const starts = startupOutcomes(m);
+  if (!m.plays && !starts) return -1;
+  let score = starts ? (m.failedStarts / starts) * 10 : 0;
   if (m.startMedianMs != null) score += m.startMedianMs / START_GOOD_MS;
   if (m.bufferEventsPerHour != null) score += m.bufferEventsPerHour / BUFFER_GOOD_PER_HOUR;
   return score;

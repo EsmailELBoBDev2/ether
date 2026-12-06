@@ -85,7 +85,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 	t := sec.Type
 	var pluginRequestedType frontend.MediaType
 	if isPlugin {
-		if tp := typeFromParam(q.Get("type")); tp != "" {
+		if tp := pluginSectionRequestedType(sec, sub, q.Get("type")); tp != "" {
 			if tp == "collection" {
 				s.sectionCollections(w, r, sec, "collections")
 				return
@@ -105,19 +105,6 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 			case string(frontend.TypeSeason):
 				mc.Title2 = "All Seasons"
 			case string(frontend.TypeEpisode):
-				mc.Title2 = "All Episodes"
-			}
-		} else if sub == "allLeaves" {
-			switch string(sec.Type) {
-			case plexBaseArtist:
-				t = frontend.MediaType(plexBaseTrack)
-				pluginRequestedType = t
-				mc.ViewGroup = plexBaseTrack
-				mc.Title2 = "All Tracks"
-			case string(frontend.TypeShow):
-				t = frontend.TypeEpisode
-				pluginRequestedType = t
-				mc.ViewGroup = string(frontend.TypeEpisode)
 				mc.Title2 = "All Episodes"
 			}
 		}
@@ -161,30 +148,9 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		}
 	}
 
-	br := s.parseBrowse(ctx, sec, t, pr.User, q, r.URL.RawQuery)
-	switch sub {
-	case "unwatched":
-		br.q.Sort, br.q.Desc = frontend.SortTitle, false
-		br.q.SecondarySorts = nil
-		br.sortLastViewed = false
-		want := true
-		br.unwatched = &want
-		mc.Title2 = "Unplayed"
-	case "newest":
-		br.q.Sort, br.q.Desc = frontend.SortReleased, true
-		br.q.SecondarySorts = nil
-		br.sortLastViewed = false
-		mc.Title2 = "Recently Released"
-	case "recentlyViewedShows":
-		br.sortLastViewed = true
-		br.lastViewedDesc = true
-		br.lastViewedAfter = 1
-	case "recentlyAdded":
-		br.q.Sort, br.q.Desc = frontend.SortAdded, true
-		br.q.SecondarySorts = nil
-		br.sortLastViewed = false
-		br.q.Filter.KnownAddedDate = true
-		mc.Title2 = "Recently Added"
+	br, title := s.sectionBrowseRequest(ctx, sec, t, pr.User, q, r.URL.RawQuery, sub)
+	if title != "" {
+		mc.Title2 = title
 	}
 
 	if !isPlugin {
@@ -314,6 +280,20 @@ func (s *Server) browseItemQuery(pr *Request, br browseRequest) (iq frontend.Ite
 	return iq, offset, size
 }
 
+// pluginSectionRequestedType defaults leaf routes to the section's playable type.
+func pluginSectionRequestedType(sec Section, sub, rawType string) frontend.MediaType {
+	t := typeFromParam(rawType)
+	if t == "" && sub == "allLeaves" {
+		switch sec.Type {
+		case frontend.MediaType(plexBaseArtist):
+			return frontend.MediaType(plexBaseTrack)
+		case frontend.TypeShow:
+			return frontend.TypeEpisode
+		}
+	}
+	return t
+}
+
 // sanitizePluginSectionQuery strips any sort or filter a plugin library did
 // not declare so undeclared Plex parameters are ignored rather than failing or
 // emptying the listing.
@@ -424,7 +404,7 @@ func (s *Server) renderKindSectionItems(ctx context.Context, pr *Request, sec Se
 		}
 		return rendered
 	}
-	storedOnly := t == frontend.TypeSeason || t == frontend.TypeEpisode
+	storedOnly := sub != "search" && sub != "autocomplete" || t == frontend.TypeSeason || t == frontend.TypeEpisode
 	sqlAvailability, _ := s.catalog().(frontend.SQLAvailabilityCatalog)
 	rendered := s.renderTitles(ctx, pr, items, renderOpts{
 		media:             true,
@@ -471,6 +451,7 @@ func plexDevice(pr *Request) frontend.Device {
 // preferred so metadata and children lookups do not depend on user-data
 // enrichment; test doubles without StoredItem fall back to Item.
 func (s *Server) kindItem(ctx context.Context, pr *Request, k frontend.RatingKey) (*frontend.Title, error) {
+	markHomePluginRead(ctx)
 	var viewer *frontend.Viewer
 	if pr != nil {
 		viewer = pr.User
@@ -611,6 +592,9 @@ func kindTypeForBase(base, projected string, t *frontend.Title) string {
 			// (listed on the artist as Extras and playable as video).
 			return "clip"
 		}
+		if t != nil && t.OrderedList {
+			return "playlist"
+		}
 		if t != nil && t.SelfChild {
 			// A flat playable album's own playable incarnation.
 			return plexBaseTrack
@@ -635,7 +619,8 @@ func kindTypeForBase(base, projected string, t *frontend.Title) string {
 		}
 		return plexBaseArtist
 	case plexBasePhoto:
-		if t != nil && t.MediaClass == frontend.MediaClassVideo {
+		if t != nil && t.MediaClass == frontend.MediaClassVideo && !t.KindLaunchable &&
+			t.Type != frontend.TypeShow && t.Type != frontend.TypeSeason {
 			return "clip"
 		}
 		return plexBasePhoto
@@ -671,6 +656,10 @@ func (s *Server) writeKindChildren(w http.ResponseWriter, r *http.Request, pr *R
 	rendered := s.renderTitles(ctx, pr, page, renderOpts{media: true, inSection: true, storedOnly: true})
 	for i := range rendered {
 		rendered[i].Type = kindTypeForBase(base, rendered[i].Type, &page[i])
+		if parent.OrderedList && page[i].ItemIndex > 0 {
+			rendered[i].Index = model.Ptr(page[i].ItemIndex)
+			rendered[i].ParentIndex = nil
+		}
 	}
 	mc.Metadata = rendered
 	mc.Size = len(mc.Metadata)

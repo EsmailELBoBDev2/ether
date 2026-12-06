@@ -122,6 +122,10 @@ var capabilityKinds = map[Capability]map[Kind]bool{
 	CapMatcher:         {KindContent: true},
 	CapFrontendAdapter: {KindContent: true, KindExtension: true},
 	CapEvents:          nil, CapFlowActions: nil, CapTools: nil, CapUI: nil, CapLiveEvents: nil, CapScreens: nil,
+
+	// Says which torrents a debrid service holds (docs/plugin-debrid.md).
+	CapDebridCacheHints:       {KindSource: true, KindIntegration: true},
+	CapDebridCacheHintsSearch: {KindSource: true, KindIntegration: true},
 }
 
 var knownKinds = map[Kind]bool{
@@ -131,6 +135,11 @@ var knownKinds = map[Kind]bool{
 
 // IsStremioOnly reports whether m is a plain Stremio add-on (no ether block).
 func (m Manifest) IsStremioOnly() bool { return m.Ether == nil }
+
+// RunsCode identifies plugins with an Ether execution runtime.
+func (m Manifest) RunsCode() bool {
+	return m.Ether != nil && m.RuntimeKind() != "data"
+}
 
 // SpeaksStremio reports whether Ether reads this plugin's catalogues,
 // metadata, subtitles, channels and directories over Stremio routes: a
@@ -318,6 +327,15 @@ func (m Manifest) Validate() error {
 		add("ether.permissions.sources", "needs the kind_resolver capability")
 	}
 	validateSettings(e.Settings, add)
+	if search := e.Search; search != nil {
+		if (search.Global == nil) == (search.GlobalSetting == "") || strings.TrimSpace(search.GlobalSetting) != search.GlobalSetting {
+			add("ether.search", "declare either global or a globalSetting key")
+		} else if settingsRef(e.Settings) == "" {
+			if err := validateGlobalSearchSetting(m, e.Settings); err != nil {
+				add("ether.search.globalSetting", err.Error())
+			}
+		}
+	}
 	usesT := strings.HasPrefix(e.Summary, "$t:") || contributesUseT(e.Contributes)
 	if usesT {
 		if _, ok := e.Strings["en"]; !ok {
@@ -337,7 +355,18 @@ func isAnyKindCap(c Capability) bool {
 }
 
 func unsafePath(p string) bool {
-	return p != "" && (strings.HasPrefix(p, "/") || strings.Contains(p, ".."))
+	if p == "" {
+		return false
+	}
+	if strings.HasPrefix(p, "/") || strings.ContainsAny(p, ":\\\x00") {
+		return true
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 // validateSidecar checks the ether.sidecar block. It is additive and only
@@ -395,9 +424,10 @@ func validatePermissions(p Permissions, add func(string, string)) {
 	level("ether.permissions.folders", normLevel(p.Folders), "none", "read")
 	level("ether.permissions.sources", normLevel(p.Sources), "none", "search", "search+check", "acquire", "acquire+check")
 	level("ether.permissions.ai", normLevel(p.AI), "none", "complete", "complete+search")
+	level("ether.permissions.storage", normLevel(string(p.Storage)), "none", "durable")
 	level("ether.permissions.media", normLevel(p.Media), "none", "probe")
 	level("ether.permissions.viewers.identity", normLevel(p.Viewers.Identity), "none", "granted_viewers", "all")
-	level("ether.permissions.viewers.watch_history", normLevel(p.Viewers.WatchHistory), "none", "granted_viewers", "all")
+	level("ether.permissions.viewers.watch_history", normLevel(p.Viewers.WatchHistory), "none", "own_items", "granted_viewers", "all")
 	level("ether.permissions.viewers.write_watch_state", normLevel(p.Viewers.WriteWatchState), "none", "granted_viewers")
 	for i, s := range p.Secrets {
 		if !keyRe.MatchString(s) {
@@ -439,6 +469,14 @@ var settingKinds = map[string]bool{
 	"list": true, "bytes": true, "hidden": true, "multiSelect": true,
 	"orderedList": true, "language": true, "viewer": true,
 	"collection": true, "folder": true, "url": true, "title": true,
+	"textarea": true, "color": true, "rows": true,
+}
+
+// rowColumnKinds are the kinds a rows field's columns may use: one value
+// each, nothing nested and nothing secret (rows are stored as plain JSON).
+var rowColumnKinds = map[string]bool{
+	"text": true, "textarea": true, "number": true, "bool": true,
+	"select": true, "color": true, "url": true, "viewer": true, "language": true,
 }
 
 // LintSettingsSchema validates a resolved settings schema document
@@ -460,6 +498,19 @@ func lintSettingsNode(node any, path string, add func(string, string)) {
 				add(path+".kind", "the json field kind is not allowed in plugin settings")
 			} else if !settingKinds[k] {
 				add(path+".kind", "unknown field kind "+strconv.Quote(k))
+			}
+			if k == "rows" {
+				cols, _ := n["columns"].([]any)
+				if len(cols) == 0 {
+					add(path+".columns", "a rows field needs at least one column")
+				}
+				for i, c := range cols {
+					col, _ := c.(map[string]any)
+					ck, _ := col["kind"].(string)
+					if !rowColumnKinds[ck] {
+						add(fmt.Sprintf("%s.columns[%d].kind", path, i), "a rows column cannot use the "+strconv.Quote(ck)+" kind")
+					}
+				}
 			}
 		}
 		if label, ok := n["label"].(string); ok && !strings.HasPrefix(label, "$t:") {
@@ -619,6 +670,13 @@ func validateContributes(m Manifest, add func(string, string)) {
 	}
 	if c.Source != nil && c.Source.Search != nil {
 		validateSourceSearch(c.Source.Search, m.HasCapability(CapStreamSource), e.Stremio, add)
+	}
+	if c.Source != nil && c.Source.FileCoverage &&
+		(!m.HasCapability(CapStreamSource) || !declaresFolderRead(m)) {
+		add("ether.contributes.source.fileCoverage", "needs a hosted stream_source with folders: read")
+	}
+	if c.Source != nil && c.Source.Season && !m.HasCapability(CapStreamSource) {
+		add("ether.contributes.source.season", "needs a stream_source")
 	}
 	if m.HasCapability(CapDebridProvider) && (c.Source == nil || c.Source.Class != "debrid") {
 		add("ether.contributes.source.class", "must be debrid for debrid_provider")
@@ -865,6 +923,9 @@ func validateContributes(m Manifest, add func(string, string)) {
 		}
 		label(base+".label", rc.Label, 40)
 	}
+	if c.Seasons != nil && (!strings.HasPrefix(c.Seasons.Route, "/") || len(c.Seasons.Route) > 200 || strings.ContainsAny(c.Seasons.Route, "?# ")) {
+		add("ether.contributes.seasons.route", "must be a plugin path starting with /")
+	}
 	if m.HasCapability(CapPosterBadges) && len(c.PosterBadges) == 0 {
 		add("ether.contributes.posterBadges", "is required for poster_badges")
 	}
@@ -958,6 +1019,7 @@ func validateContributes(m Manifest, add func(string, string)) {
 		}
 	}
 	validateMediaKinds(m, add, label)
+	validateContentIntegrations(c, add, label)
 	validateFrontendAdapters(m, add, label)
 	validateLiveFeeds(m, add, label)
 	validateSetup(e, add, label)

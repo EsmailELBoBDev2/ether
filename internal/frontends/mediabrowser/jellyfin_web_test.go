@@ -64,7 +64,7 @@ func minimalDeb(t *testing.T, files map[string]string) []byte {
 func installedWebClient(t *testing.T) *webclient.Installer {
 	t.Helper()
 	deb := minimalDeb(t, map[string]string{
-		"index.html":     `<html><head></head>jellyfin-web<script src="main.jellyfin.bundle.js?build"></script><script src="runtime.bundle.js?build"></script></html>`,
+		"index.html":     `<html>jellyfin-web<script src="main.jellyfin.bundle.js?build"></script><script src="runtime.bundle.js?build"></script></html>`,
 		"main.abc123.js": "console.log('x')",
 		"config.json":    "{}",
 	})
@@ -101,14 +101,17 @@ func TestJellyfinWebServesInstalledClient(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "jellyfin-web") {
 		t.Fatalf("index: %d %q", w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), "ether-extras.js") {
-		t.Fatalf("index lacks Ether's extras script: %q", w.Body.String())
-	}
 	if cc := w.Header().Get("Cache-Control"); cc != "no-cache" {
 		t.Fatalf("index cache-control %q", cc)
 	}
 	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Fatalf("index content-type %q", ct)
+	}
+
+	index := httptest.NewRecorder()
+	h.ServeHTTP(index, httptest.NewRequest(http.MethodGet, "/jellyfin/web/index.html", nil))
+	if index.Code != http.StatusOK || index.Body.String() != w.Body.String() {
+		t.Fatalf("index.html: %d %q", index.Code, index.Body.String())
 	}
 
 	w = httptest.NewRecorder()

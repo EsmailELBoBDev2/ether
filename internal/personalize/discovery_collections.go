@@ -197,6 +197,25 @@ func (c *reviewCollections) ListOwned(ctx context.Context, u *core.User, typ cor
 	return c.withReviews(ctx, u, typ, out), nil
 }
 
+// ListOwnedMatching sends the title predicate to the base listing before
+// resolving member data, then includes matching viewer review collections.
+func (c *reviewCollections) ListOwnedMatching(ctx context.Context, u *core.User, typ core.MediaType, foldedName string, match func(string) bool) ([]core.Collection, error) {
+	base, ok := c.base.(interface {
+		ListOwnedMatching(context.Context, *core.User, core.MediaType, string, func(string) bool) ([]core.Collection, error)
+	})
+	if !ok {
+		return c.ListOwned(ctx, u, typ)
+	}
+	out, err := base.ListOwnedMatching(ctx, u, typ, foldedName, match)
+	if err != nil {
+		return nil, err
+	}
+	if match(reviewTitle(c.latestReviewYear())) {
+		out = c.withReviews(ctx, u, typ, out)
+	}
+	return out, nil
+}
+
 // ListComplete forwards the engine's complete listing (errors included, never
 // a partial result) and adds the viewer's Year in Review collections, so
 // consumers that advertise exact totals (Jellyfin BoxSets) see every
@@ -218,6 +237,33 @@ func (c *reviewCollections) ListComplete(ctx context.Context, u *core.User, typ 
 		}
 	}
 	return c.withReviews(ctx, u, typ, out), nil
+}
+
+// IndexedOwnedCollections forwards indexed owned paging and appends the
+// viewer's review collections in the same order as VisitOwned.
+func (c *reviewCollections) IndexedOwnedCollections(ctx context.Context, u *core.User, typ core.MediaType, filter *core.Filter, offset, limit int,
+	evaluate func([]core.Collection) ([]core.Collection, error),
+) ([]core.Collection, int, bool, error) {
+	pager, ok := c.base.(core.IndexedOwnedCollectionPager)
+	if !ok {
+		return nil, 0, false, nil
+	}
+	page, total, handled, err := pager.IndexedOwnedCollections(ctx, u, typ, filter, offset, limit, evaluate)
+	if err != nil || !handled {
+		return page, total, handled, err
+	}
+	reviews := c.withReviews(ctx, u, typ, nil)
+	if evaluate != nil {
+		reviews, err = evaluate(reviews)
+		if err != nil {
+			return nil, 0, true, err
+		}
+	}
+	start, left := max(0, offset-total), limit-len(page)
+	if left > 0 && start < len(reviews) {
+		page = append(page, reviews[start:min(start+left, len(reviews))]...)
+	}
+	return page, total + len(reviews), true, nil
 }
 
 // ListOwnedComplete forwards the engine's non-franchise listing plus Year in
@@ -242,16 +288,21 @@ func (c *reviewCollections) ListOwnedComplete(ctx context.Context, u *core.User,
 	return c.withReviews(ctx, u, typ, out), includeFranchises, nil
 }
 
+func (c *reviewCollections) IncludesFranchises(typ core.MediaType) bool {
+	base, ok := c.base.(interface{ IncludesFranchises(core.MediaType) bool })
+	return ok && base.IncludesFranchises(typ)
+}
+
 // VisitOwned forwards bounded owner batches, followed by the viewer's review.
-func (c *reviewCollections) VisitOwned(ctx context.Context, u *core.User, typ core.MediaType, query string, batchSize int, visit func([]core.Collection) (bool, error)) (bool, error) {
+func (c *reviewCollections) VisitOwned(ctx context.Context, u *core.User, typ core.MediaType, query string, batchSize int, after core.RatingKey, visit func([]core.Collection) (bool, error)) (bool, error) {
 	base, ok := c.base.(interface {
-		VisitOwned(context.Context, *core.User, core.MediaType, string, int, func([]core.Collection) (bool, error)) (bool, error)
+		VisitOwned(context.Context, *core.User, core.MediaType, string, int, core.RatingKey, func([]core.Collection) (bool, error)) (bool, error)
 	})
 	if !ok {
 		return false, core.ErrNotAvailable
 	}
 	stopped := false
-	franchises, err := base.VisitOwned(ctx, u, typ, query, batchSize, func(cols []core.Collection) (bool, error) {
+	franchises, err := base.VisitOwned(ctx, u, typ, query, batchSize, after, func(cols []core.Collection) (bool, error) {
 		stop, err := visit(cols)
 		stopped = stop
 		return stop, err
@@ -337,11 +388,16 @@ func (c *reviewCollections) FindVisible(ctx context.Context, u *core.User, typ c
 	return false, nil
 }
 
-func (c *reviewCollections) withReviews(ctx context.Context, u *core.User, typ core.MediaType, out []core.Collection) []core.Collection {
-	year := c.d.now().Year()
-	if c.d.now().Month() < time.December {
-		year--
+func (c *reviewCollections) latestReviewYear() int {
+	now := c.d.now()
+	if now.Month() < time.December {
+		return now.Year() - 1
 	}
+	return now.Year()
+}
+
+func (c *reviewCollections) withReviews(ctx context.Context, u *core.User, typ core.MediaType, out []core.Collection) []core.Collection {
+	year := c.latestReviewYear()
 	types := []core.MediaType{typ}
 	if typ == "" {
 		types = []core.MediaType{core.TypeMovie, core.TypeShow}
@@ -566,4 +622,66 @@ func (c *reviewCollections) CollectionArtwork(ctx context.Context, u *core.User,
 		return source.CollectionArtwork(ctx, u, key, element, width)
 	}
 	return nil, "", false, nil
+}
+
+// CollectionPosterCandidates shares the persisted collection artwork lookup
+// with the base service. Reviews keep their own artwork and membership rules.
+func (c *reviewCollections) CollectionPosterCandidates(ctx context.Context, u *core.User, keys []core.RatingKey) (map[core.RatingKey][]core.Title, error) {
+	batch, ok := c.base.(interface {
+		CollectionPosterCandidates(context.Context, *core.User, []core.RatingKey) (map[core.RatingKey][]core.Title, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	var baseKeys []core.RatingKey
+	for _, key := range keys {
+		if _, _, review := reviewCollectionParts(key); !review {
+			baseKeys = append(baseKeys, key)
+		}
+	}
+	return batch.CollectionPosterCandidates(ctx, u, baseKeys)
+}
+
+// CollectionCardHeaders keeps the indexed Home card lookup on the persisted
+// collection source. Private review collections are never Home cards.
+func (c *reviewCollections) CollectionCardHeaders(ctx context.Context, u *core.User, keys []core.RatingKey) (map[core.RatingKey]*core.Collection, error) {
+	source, ok := c.base.(core.CollectionCardHeaders)
+	if !ok {
+		return nil, core.ErrNotAvailable
+	}
+	return source.CollectionCardHeaders(ctx, u, keys)
+}
+
+func (c *reviewCollections) CollectionCardPage(ctx context.Context, u *core.User, key core.RatingKey, after int64, offset, limit int) ([]core.CollectionCardMember, string, error) {
+	source, ok := c.base.(core.CollectionCardMembers)
+	if !ok {
+		return nil, "", core.ErrNotAvailable
+	}
+	return source.CollectionCardPage(ctx, u, key, after, offset, limit)
+}
+
+func (c *reviewCollections) CollectionLayoutMembers(ctx context.Context, u *core.User, key core.RatingKey) (core.Collection, []core.CollectionCardMember, error) {
+	source, ok := c.base.(core.CollectionLayoutMembers)
+	if !ok {
+		return core.Collection{}, nil, core.ErrNotFound
+	}
+	return source.CollectionLayoutMembers(ctx, u, key)
+}
+
+// VisitCollectionMemberPages forwards catalogue membership without opening
+// review collections, which answer their own visibility from viewer history.
+func (c *reviewCollections) VisitCollectionMemberPages(ctx context.Context, u *core.User, keys []core.RatingKey, size int, visit func(map[core.RatingKey]core.Page) ([]core.RatingKey, error)) error {
+	batch, ok := c.base.(interface {
+		VisitCollectionMemberPages(context.Context, *core.User, []core.RatingKey, int, func(map[core.RatingKey]core.Page) ([]core.RatingKey, error)) error
+	})
+	if !ok {
+		return nil
+	}
+	var baseKeys []core.RatingKey
+	for _, key := range keys {
+		if _, _, review := reviewCollectionParts(key); !review {
+			baseKeys = append(baseKeys, key)
+		}
+	}
+	return batch.VisitCollectionMemberPages(ctx, u, baseKeys, size, visit)
 }

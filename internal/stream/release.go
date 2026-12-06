@@ -8,9 +8,12 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/archive"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debuggate"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/vault"
@@ -26,11 +29,14 @@ type release struct {
 	missingEpoch atomic.Uint64
 	feedbackMu   sync.Mutex // orders health writes from concurrent reads
 
-	saved  *vault.Layout
-	e      *Engine
-	digest string
-	doc    *nzb.NZB
-	files  []*postedFile
+	saved         *vault.Layout
+	e             *Engine
+	digest        string
+	doc           *nzb.NZB
+	files         []*postedFile
+	targetFiles   map[*postedFile]bool // resolver-selected episode view, when opening from the vault
+	checkNames    map[string]*postedFile
+	checkArchives map[*postedFile]*articleCheckArchive
 
 	partSize atomic.Int64 // first learned uniform part size, shared default
 
@@ -41,9 +47,11 @@ type release struct {
 	// checks and PAR2 lookups of the same release read them.
 	infoMu sync.RWMutex
 
-	planGate chan struct{}
-	plan     *plan
-	planErr  error // permanent rejection, cached
+	discRecovery   atomic.Pointer[disc] // analysed layout recovered from a legacy vault plan
+	planGate       chan struct{}
+	plan           *plan
+	planErr        error       // permanent rejection, cached
+	invalidatePlan atomic.Bool // a persistent layout failed; rebuild on the next open
 
 	// namedMu serialises NameFiles; named is its result, kept so a later
 	// fetch of the same pack never probes its articles again.
@@ -64,6 +72,7 @@ func newRelease(e *Engine, digest string, doc *nzb.NZB) *release {
 		base += pf.numSlots() + 1
 		r.files = append(r.files, pf)
 	}
+	r.indexArticleCheckFiles()
 	return r
 }
 
@@ -110,6 +119,9 @@ func (r *release) ensurePlanWithCandidate(ctx context.Context, prio core.Priorit
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if r.invalidatePlan.Swap(false) {
+		r.plan, r.planErr = nil, nil
+	}
 	if r.plan != nil {
 		if ready != nil {
 			ready(r.plan.vols)
@@ -119,21 +131,39 @@ func (r *release) ensurePlanWithCandidate(ctx context.Context, prio core.Priorit
 	if r.planErr != nil {
 		return nil, r.planErr
 	}
-	b := &builder{e: r.e, rel: r, prio: prio, fo: fetchOpts{cacheID: cacheID}, candidateReady: ready}
-	if r.saved != nil {
+	probeOnly := ctx.Value(probeOpenKey{}) == true
+	b := &builder{e: r.e, rel: r, prio: prio, fo: fetchOpts{cacheID: cacheID, noRepair: probeOnly}, candidateReady: ready}
+	if r.saved != nil && len(r.doc.Meta[nzb.MetaRuntimeExcluded]) == 0 {
 		p, err := b.restore(ctx, r.saved)
 		if err != nil {
 			return nil, err
 		}
 		if p != nil {
-			r.plan = p
-			return p, nil
+			// Layouts learned before disc feature planning remember the one ISO,
+			// VOB or M2TS member that used to be exposed as ordinary playback.
+			// Restoring that member bypasses build, so neither the image nor its
+			// VIDEO_TS/BDMV companions can be expanded to the authored feature.
+			// Re-list only these legacy disc-shaped layouts; ordinary video vault
+			// records retain their fast restore path.
+			if !isRestoredDiscCandidate(p) && !b.undersizedRestoredVideo(p) {
+				r.plan = p
+				if debuggate.Enabled(ctx, r.e.log) {
+					r.e.log.Debug("stream: restored saved plan", "release_ref", logredact.Fingerprint(cacheID), "kind", p.kind, "size", p.size, "volumes", len(p.vols))
+				}
+				return p, nil
+			}
+			if debuggate.Enabled(ctx, b.e.log) {
+				b.e.log.Debug("replanning legacy vault disc layout", "kind", p.kind)
+			}
 		}
 		r.saved = nil
 	}
 	p, err := b.build(ctx)
+	if probeOnly && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
-		if IsRejection(err) && ctx.Err() == nil {
+		if IsRejection(err) && ctx.Err() == nil && !probeOnly {
 			r.planErr = err
 		}
 		return nil, err
@@ -149,9 +179,24 @@ type builder struct {
 	prio           core.Priority
 	fo             fetchOpts
 	candidateReady func([]*postedFile)
+	// budget is the header byte budget of an archive listing (nil outside one);
+	// the parallel RAR scan charges it in volume order.
+	budget             *atomic.Int64
+	rarSpeculativeLeft int64
+	// rarFellBack and rarParallelBytes report the last parallel RAR scan: it hit
+	// its byte ceiling and the serial scan ran instead, and the bytes it read.
+	rarFellBack      bool
+	rarParallelBytes int64
+	// missingOpaqueHeadSet is the leading RAR set when identification observed
+	// a separate provider miss for an opaque file. Its volume is unknown.
+	missingOpaqueHeadSet string
 	// memberISOs are the other disc images of the archive planFor just planned,
 	// the further discs of a multi-disc release.
-	memberISOs []*plan
+	memberISOs        []*plan
+	flatBluRay        *discFolder
+	flatBluRayStreams map[*postedFile]string
+	rarLayoutInvalid  func()
+	rarLayoutValidate func(context.Context, *archive.Member) error
 }
 
 // candidate is something that may hold the main video (or non-video target).
@@ -162,19 +207,54 @@ type candidate struct {
 	bytes       int64
 	rawNonVideo bool
 	matchRank   int
+	stereo      bool
 }
 
 func (b *builder) build(ctx context.Context) (*plan, error) {
+	buildStart := debuggate.Start(ctx, b.e.log)
+	menuNavigation := core.DiscNavigation(ctx)
+	// A menu may need PAR2 descriptions to recover authored paths, while an
+	// archive planner independently reads the RAR directory. Start the small
+	// index immediately so named releases pay max(index, listing) rather than
+	// index+listing, and obfuscated releases simply join the same flight when
+	// identification needs it.
+	var menuIndex sync.WaitGroup
+	if menuNavigation {
+		if index := b.rel.par2IndexFile(); index != nil {
+			menuIndex.Add(1)
+			go func() {
+				defer menuIndex.Done()
+				b.rel.loadPar2(ctx, b.prio, b.fo, index)
+			}()
+		}
+	}
+	defer menuIndex.Wait()
 	hint, nonVideo := b.rel.doc.NonVideoHint()
 	cands := b.candidates(b.rel.files)
 	if !hint.ExplicitFile && b.shouldProbe(cands) {
+		if debuggate.Enabled(ctx, b.e.log) {
+			b.e.log.Debug("stream: probing obfuscated release", "release_ref", logredact.Fingerprint(b.fo.cacheID), "files", len(b.rel.files), "candidates", len(cands))
+		}
 		if err := b.identifyObfuscated(ctx); err != nil {
 			return nil, err
 		}
 		cands = b.candidates(b.rel.files)
+		if len(cands) > 0 && cands[0].kind == nzb.KindVideo && len(cands[0].files) == 1 {
+			if err := b.recoverPostedDiscNames(ctx, cands[0].files[0]); err != nil {
+				return nil, err
+			}
+			cands = b.candidates(b.rel.files)
+		}
 	}
 	if len(cands) == 0 {
 		return nil, fmt.Errorf("%w: nothing recognisable among %d files", ErrNoPlayableFile, len(b.rel.files))
+	}
+	if !nonVideo {
+		b.recoverFlatBluRay(ctx, cands)
+		cands = b.playbackCandidates(cands)
+	}
+	if len(cands) == 0 {
+		return nil, ErrNoPlayableFile
 	}
 	// A season held in archives (an nzb.MetaEpisode hint) may list the sets
 	// of other episodes too: one of them being broken or protected says
@@ -203,12 +283,37 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 			p, err = b.expandISO(ctx, p, b.isoSiblings(cands, i))
 		}
 		if err == nil {
-			b.e.log.Debug("stream plan", "kind", p.kind, "name", p.name, "size", p.size, "volumes", len(p.vols))
+			if !nonVideo && p.disc == nil && p.kind == kindPlain && len(p.vols) == 1 {
+				if member := b.flatBluRayStreams[p.vols[0]]; member != "" {
+					b.attachDiscFolder(ctx, p, member, b.flatBluRay)
+				} else {
+					b.attachPostedDisc(ctx, p)
+				}
+			}
+			if !nonVideo && !menuNavigation && p.disc != nil && p.disc.folder != nil {
+				p, err = b.expandDiscFolder(ctx, p.disc)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if !buildStart.IsZero() {
+				b.e.log.Debug("stream plan",
+					"release_ref", logredact.Fingerprint(b.fo.cacheID),
+					"kind", p.kind,
+					"size", p.size,
+					"volumes", len(p.vols),
+					"candidates", len(cands),
+					"candidate_index", i,
+					"duration", time.Since(buildStart),
+				)
+			}
 			// A PAR2 index already loaded (obfuscated post, or a health
 			// check reading it alongside) checks the first volume now; the
 			// head is in memory. Open never waits for PAR2.
-			if err := b.rel.verifyPar2(ctx, p, b.prio, b.fo, false); err != nil {
-				return nil, err
+			if !menuNavigation {
+				if err := b.rel.verifyPar2(ctx, p, b.prio, b.fo, false); err != nil {
+					return nil, err
+				}
 			}
 			return p, nil
 		}
@@ -220,7 +325,7 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 				return nil, rerr
 			} else if ok {
 				regrouped = true
-				cands = b.candidates(b.rel.files)
+				cands = b.playbackCandidates(b.candidates(b.rel.files))
 				firstErr = nil
 				i = -1
 				continue
@@ -236,6 +341,9 @@ func (b *builder) build(ctx context.Context) (*plan, error) {
 			// episode" when nothing plays.
 			if firstErr == nil || errors.Is(firstErr, ErrNoPlayableFile) {
 				firstErr = err
+			}
+			if debuggate.Enabled(ctx, b.e.log) {
+				b.e.log.Debug("stream: candidate rejected; trying next", "release_ref", logredact.Fingerprint(b.fo.cacheID), "candidate_index", i, "kind", c.kind, "outcome", logredact.ErrorKind(err))
 			}
 			continue
 		}
@@ -257,6 +365,9 @@ func (b *builder) candidates(files []*postedFile) []candidate {
 	var vols []*nzb.File
 	byFile := map[*nzb.File]*postedFile{}
 	for _, pf := range files {
+		if b.rel.targetFiles != nil && !b.rel.targetFiles[pf] {
+			continue
+		}
 		f := pf.file
 		byFile[f] = pf
 		switch {
@@ -283,6 +394,9 @@ func (b *builder) candidates(files []*postedFile) []candidate {
 		}
 		out = append(out, c)
 	}
+	for i := range out {
+		out[i].stereo = releaseparse.IsStereo(releaseparse.StereoName(out[i].files[0].Name()))
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].bytes > out[j].bytes })
 	if movie, ok := b.rel.doc.MovieHint(); ok && len(movie.WantedLanguages) > 0 && len(out) > 1 {
 		mc := make([]releaseparse.MovieCandidate, len(out))
@@ -303,6 +417,7 @@ func (b *builder) candidates(files []*postedFile) []candidate {
 		}
 		out = reordered
 	}
+	sort.SliceStable(out, func(i, j int) bool { return !out[i].stereo && out[j].stereo })
 	return out
 }
 
@@ -400,6 +515,20 @@ func (b *builder) nonVideoCandidates(files []*postedFile, hint nzb.NonVideoHint)
 			}
 		}
 		c := candidate{kind: s.Kind, set: s, bytes: s.Bytes()}
+		if hint.Track.NonEmpty() && hint.Track.Disc > 0 {
+			setDisc := nzb.ParseDirDisc(s.Name)
+			if setDisc == 0 && len(s.Volumes) > 0 {
+				setDisc = nzb.ParseDirDisc(s.Volumes[0].Name)
+			}
+			switch {
+			case setDisc == hint.Track.Disc:
+				c.matchRank = 2
+			case setDisc == 0:
+				c.matchRank = 1
+			default:
+				c.matchRank = 0
+			}
+		}
 		for _, v := range s.Volumes {
 			c.files = append(c.files, byFile[v])
 		}
@@ -415,34 +544,75 @@ func (b *builder) nonVideoCandidates(files []*postedFile, hint nzb.NonVideoHint)
 	return out
 }
 
-func (b *builder) hasMultipleMovieCandidates(cands []candidate) bool {
-	if len(cands) <= 1 {
+// A loose video far below the largest video is unlikely to be the feature.
+const minLooseVideoRatio = 0.15
+
+func (b *builder) playbackCandidates(cands []candidate) []candidate {
+	// Archive size measures the whole set, which may contain no video.
+	maxBytes := largestLooseVideoBytes(cands)
+	var out []candidate
+	for _, c := range cands {
+		if c.kind == nzb.KindVideo && float64(c.bytes) < minLooseVideoRatio*float64(maxBytes) &&
+			b.flatBluRayStreams[c.files[0]] == "" && !b.isPostedDiscStream(c.files[0]) {
+			continue
+		}
+		if b.runtimeExcluded(c.files) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func largestLooseVideoBytes(cands []candidate) int64 {
+	var largest int64
+	for _, c := range cands {
+		if c.kind == nzb.KindVideo || c.kind == nzb.KindISO {
+			largest = max(largest, c.bytes)
+		}
+	}
+	return largest
+}
+
+func largestCandidateBytes(cands []candidate) int64 {
+	var largest int64
+	for _, c := range cands {
+		largest = max(largest, c.bytes)
+	}
+	return largest
+}
+
+func (b *builder) undersizedRestoredVideo(p *plan) bool {
+	if p.kind != kindPlain || len(p.vols) != 1 || b.isPostedDiscStream(p.vols[0]) {
 		return false
 	}
-	var maxBytes int64
-	plainVideos := 0
+	cands := b.candidates(b.rel.files)
+	return float64(p.vols[0].file.Bytes()) < minLooseVideoRatio*float64(largestCandidateBytes(cands)) || b.shouldProbe(cands)
+}
+
+func hasMultipleMovieCandidates(cands []candidate) bool {
+	maxBytes, maxVideo := largestCandidateBytes(cands), largestLooseVideoBytes(cands)
+	features, loose := 0, 0
 	for _, c := range cands {
-		if c.bytes > maxBytes {
-			maxBytes = c.bytes
-		}
-		if c.kind == nzb.KindVideo || c.kind == nzb.KindISO {
-			plainVideos++
-		}
-	}
-	if plainVideos > 1 {
-		return true
-	}
-	features := 0
-	for _, c := range cands {
-		if maxBytes <= 0 || c.bytes*100 >= 35*maxBytes {
+		size := float64(c.bytes)
+		if size >= 0.35*float64(maxBytes) {
 			features++
 		}
+		if (c.kind == nzb.KindVideo || c.kind == nzb.KindISO) && size >= minLooseVideoRatio*float64(maxVideo) {
+			loose++
+		}
 	}
-	return features > 1
+	return features > 1 || loose > 1
 }
 
 func (b *builder) planFor(ctx context.Context, c candidate) (*plan, error) {
 	if c.set != nil && len(c.set.Missing) > 0 {
+		if c.kind == nzb.KindRAR {
+			if b.missingOpaqueHeadSet != "" && c.set.Name == b.missingOpaqueHeadSet {
+				return nil, fmt.Errorf("%w: %s set %q lacks volumes %v; an opaque posted file head was also missing on all providers: %w: %w", ErrIncomplete, c.kind, c.set.Name, c.set.Missing, core.ErrArticleMissing, core.ErrReleaseRejected)
+			}
+			return nil, fmt.Errorf("%w: %s set %q lacks volumes %v: %w", ErrIncomplete, c.kind, c.set.Name, c.set.Missing, core.ErrReleaseRejected)
+		}
 		return nil, incompleteError("%s set %q lacks volumes %v", c.kind, c.set.Name, c.set.Missing)
 	}
 	if len(c.files) == 0 {
@@ -458,7 +628,7 @@ func (b *builder) planFor(ctx context.Context, c candidate) (*plan, error) {
 	}
 	switch c.kind {
 	case nzb.KindVideo, nzb.KindISO:
-		if movie, ok := b.rel.doc.MovieHint(); ok && len(movie.Titles) > 0 && b.hasMultipleMovieCandidates(b.candidates(b.rel.files)) && !releaseparse.MovieFileMatches(c.files[0].Name(), movie.Titles, movie.Year) {
+		if movie, ok := b.rel.doc.MovieHint(); ok && len(movie.Titles) > 0 && hasMultipleMovieCandidates(b.candidates(b.rel.files)) && !releaseparse.MovieFileMatches(c.files[0].Name(), movie.Titles, movie.Year) && b.flatBluRayStreams[c.files[0]] == "" && !b.isPostedDiscStream(c.files[0]) {
 			return nil, ErrNoPlayableFile
 		}
 		if h, ok := b.rel.doc.EpisodeHint(); ok && !memberMatchesHint(h, c.files[0].Name()) && len(b.candidates(b.rel.files)) > 1 {

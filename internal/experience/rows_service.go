@@ -3,10 +3,10 @@ package experience
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
 // RowSource supplies neutral candidate rows for one viewer and device.
@@ -124,6 +124,7 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 			passCtx = s.d.PrepareRows(ctx, req.Viewer, candidates)
 		}
 		out = make([]frontend.Row, 0, len(candidates))
+		observe := core.ObserveSkippedRowTitles(ctx)
 		expand := false
 		for _, row := range candidates {
 			if !s.d.AllowRow(passCtx, req.Viewer, row) {
@@ -135,9 +136,14 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 				entry.Handle = ""
 				id := entryIdentity(entry)
 				key := string(entry.Kind) + ":" + id
-				if id != "" && !seen[key] && s.permitted(passCtx, req.Viewer, entry) {
+				if id == "" || seen[key] {
+					continue
+				}
+				if s.permitted(passCtx, req.Viewer, entry) {
 					seen[key] = true
 					entries = append(entries, entry)
+				} else if observe != nil && entry.Title != nil {
+					observe(row.ID, *entry.Title, "restriction", "")
 				}
 			}
 			if len(entries) < limit && len(row.Entries) >= fetch {
@@ -205,6 +211,29 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 			}
 			row := original[indices[next]]
 			next++
+			if placement.Title != "" {
+				row.Title = placement.Title
+			}
+			// Preserve only entries already authorized in the source row. Layout
+			// may remove watched titles or trim a ranked selection.
+			if len(placement.Entries) != len(row.Entries) {
+				allowed := make(map[core.NeutralEntryRef]frontend.RowEntry, len(row.Entries))
+				for _, entry := range row.Entries {
+					allowed[core.NeutralEntryRef{Kind: string(entry.Kind), ID: entryIdentity(entry)}] = entry
+				}
+				entries := make([]frontend.RowEntry, 0, len(placement.Entries))
+				for _, entry := range placement.Entries {
+					key := core.NeutralEntryRef{Kind: string(entry.Kind), ID: entryIdentity(entry)}
+					if original, ok := allowed[key]; ok {
+						entries = append(entries, original)
+						delete(allowed, key)
+					}
+				}
+				if len(entries) == 0 {
+					continue
+				}
+				row.Entries = entries
+			}
 			row.Layout, row.Style, row.Rank = placement.Layout, placement.Style, placement.Rank
 			row.PreviewOnFocus = placement.PreviewOnFocus
 			row.RankedTop10 = placement.RankedTop10
@@ -229,6 +258,8 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 	}
 	var subjects []ReceiptSubject
 	var handles []*string
+	var receiptRows []int
+	omitted := make([]bool, len(out))
 	for i := range out {
 		row := &out[i]
 		row.Situation = situation
@@ -241,15 +272,25 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 			row.More = false
 		}
 		if !s.d.AllowRow(passCtx, req.Viewer, *row) {
+			if req.Placement == frontend.PlacementHome {
+				slog.WarnContext(ctx, "experience: dropping Home row", "row", row.ID, "reason", "row no longer authorized")
+				omitted[i] = true
+				continue
+			}
 			return nil, errors.New("experience: layout returned unauthorized row")
 		}
 		row.Items = nil
 		for j := range row.Entries {
 			if entryIdentity(row.Entries[j]) == "" || !s.permitted(passCtx, req.Viewer, row.Entries[j]) {
+				if req.Placement == frontend.PlacementHome {
+					slog.WarnContext(ctx, "experience: dropping Home row", "row", row.ID, "reason", "entry no longer authorized")
+					omitted[i] = true
+					break
+				}
 				return nil, errors.New("experience: layout returned unauthorized entry")
 			}
 		}
-		if !issue {
+		if !issue || omitted[i] {
 			continue
 		}
 		impression := &core.NeutralImpression{RowID: row.ID, Kind: row.Kind, Title: row.Title, Purpose: row.Purpose, Rank: row.Rank, Situation: situation, Collection: row.Collection, Item: req.Item, Placement: string(req.Placement), ViewID: req.ViewID}
@@ -260,6 +301,7 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 			}
 		}
 		subjects = append(subjects, ReceiptSubject{Kind: "row", ID: row.ID, Purpose: row.Purpose, Rank: row.Rank, Impression: impression})
+		receiptRows = append(receiptRows, i)
 		handles = append(handles, &row.Handle)
 		for j := range row.Entries {
 			entry := &row.Entries[j]
@@ -270,26 +312,42 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 	}
 	if len(subjects) > 0 {
 		tokens, e := s.d.Receipts.IssueBatch(ctx, req.Viewer, req.Device, protocol, subjects)
-		// IssueBatch already retries one overlapping policy write. Further
-		// writes can land between attempts (a catalogue sync, background
-		// metadata refreshes); read the epoch again a bounded number of times
-		// rather than failing the page.
-		for attempt := 0; attempt < rowsFenceRetries && errors.Is(e, viewerpolicy.ErrChanged) && ctx.Err() == nil; attempt++ {
-			tokens, e = s.d.Receipts.IssueBatch(ctx, req.Viewer, req.Device, protocol, subjects)
-		}
-		if e != nil {
+		if errors.Is(e, ErrReceipt) && req.Placement == frontend.PlacementHome && ctx.Err() == nil {
+			// A row can lose authorization between layout and receipt admission.
+			// Keep the batch on the normal path and isolate rows on rejection.
+			start := 0
+			for _, index := range receiptRows {
+				n := 1 + len(subjects[start].Impression.Entries)
+				subject := subjects[start]
+				rowTokens, err := s.d.Receipts.IssueBatch(ctx, req.Viewer, req.Device, protocol, subjects[start:start+n])
+				if errors.Is(err, ErrReceipt) {
+					slog.WarnContext(ctx, "experience: dropping Home row", "row", subject.ID, "reason", "receipt rejected")
+					omitted[index] = true
+				} else if err != nil {
+					return nil, err
+				} else {
+					for j, token := range rowTokens {
+						*handles[start+j] = token
+					}
+				}
+				start += n
+			}
+		} else if e != nil {
 			return nil, e
-		}
-		for i := range handles {
-			*handles[i] = tokens[i]
+		} else {
+			for i := range handles {
+				*handles[i] = tokens[i]
+			}
 		}
 	}
-	return out, nil
+	kept := out[:0]
+	for i, row := range out {
+		if !omitted[i] {
+			kept = append(kept, row)
+		}
+	}
+	return kept, nil
 }
-
-// rowsFenceRetries bounds the extra receipt attempts after the policy epoch
-// moved under a page being built.
-const rowsFenceRetries = 4
 
 // appendHomeFallback adds policy-checked library shelves when Home is only
 // Continue Watching and Next Up. The host supplies the fallback for each surface.
@@ -340,7 +398,7 @@ func (s *RowsService) permitted(ctx context.Context, viewer *core.User, entry fr
 	}
 	switch entry.Kind {
 	case frontend.RowEntryTitle:
-		return s.d.Visibility.Visible(ctx, viewer, entry.Title)
+		return rowTitleAllowed(ctx, s.d.Visibility, viewer, entry)
 	case frontend.RowEntryCollection:
 		return s.d.Visibility.CollectionAllowed(viewer, entry.Collection)
 	case frontend.RowEntryPlaylist:

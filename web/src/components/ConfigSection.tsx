@@ -4,7 +4,7 @@ import { useApp } from "../app-context";
 import { t } from "../i18n";
 import { api, ApiError } from "../lib/api";
 import { useAsync } from "../lib/hooks";
-import type { EtherConfig } from "../lib/types";
+import type { ConfigResponse, EtherConfig } from "../lib/types";
 import {
   asObj,
   hasFieldError,
@@ -86,12 +86,12 @@ export function ConfigSection({
   hidden = false,
   show,
   fieldDisabled,
+  fieldHelp,
 }: {
   /** Key in config.json, e.g. "cache" or "openSubtitles". */
   configKey: string;
   /**
-   * `/config/<endpoint>` for sections the server saves on their own; omit to
-   * save the whole config (sections this UI has no dedicated endpoint for).
+   * `/config/<endpoint>` when the route uses a different spelling than configKey.
    */
   endpoint?: string;
   /** Field groups built by the caller. Prefer schemaId for served schemas. */
@@ -121,6 +121,7 @@ export function ConfigSection({
   /** Which groups to render; all of them when omitted. Hidden groups keep their edits. */
   show?: (group: FieldGroup, index: number) => boolean;
   /** Disables fields that do not apply for the current draft while preserving their values. */
+  fieldHelp?: (field: FieldDef, response: ConfigResponse) => ReactNode;
   fieldDisabled?: (field: FieldDef, draft: Obj) => boolean;
 }) {
   const { refreshDashboard } = useApp();
@@ -128,8 +129,9 @@ export function ConfigSection({
     schemaId === undefined ? [] : typeof schemaId === "string" ? [schemaId] : schemaId;
   const served = useSettingsSchemas(schemaIds);
   const groups = givenGroups ?? served.groups;
-  const config = useAsync(() => api.getConfig(), []);
-  const cfg = config.data;
+  const includeStreamLimit = configKey === "server" && Boolean(fieldHelp);
+  const config = useAsync(() => api.getConfigResponse(includeStreamLimit), [includeStreamLimit]);
+  const cfg = config.data?.config;
   const stored = cfg ? asObj((cfg as unknown as Obj)[configKey]) : null;
   const { draft, setDraft, dirty, reset } = useDraft<Obj>(stored);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -144,12 +146,7 @@ export function ConfigSection({
     try {
       // Send only the keys this form shows: the server merges a section patch onto
       // the stored value, so another form editing the same section is never undone.
-      if (endpoint) await api.putSection(endpoint, pickShown(draft, groups));
-      else {
-        // Merge into the live config: another form on the page may have just saved.
-        const live = await api.getConfig();
-        await api.putConfig({ ...live, [configKey]: draft } as EtherConfig);
-      }
+      await api.putSection(endpoint ?? configKey, pickShown(draft, groups));
       toast.success(t("Settings saved"), { description: label });
       await config.reload();
       void refreshDashboard();
@@ -192,7 +189,7 @@ export function ConfigSection({
   const renderField = (f: FieldDef, reactKey: string) => (
     <SchemaField
       key={reactKey}
-      def={f}
+      def={config.data && fieldHelp ? { ...f, help: fieldHelp(f, config.data) } : f}
       value={draft[f.key]}
       path={`${configKey}.${f.key}`}
       error={errors[`${configKey}.${f.key}`]}

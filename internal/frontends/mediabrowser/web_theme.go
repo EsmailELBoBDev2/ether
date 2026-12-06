@@ -1,74 +1,121 @@
 package mediabrowser
 
 import (
+	"context"
 	"fmt"
+	"math"
 	"net/http"
+	"regexp"
 	"strings"
+	"time"
 )
 
-// WebThemes are the looks Ether can give the web app it serves. Emby Web
-// draws every surface from :root colour variables (hue, saturation and
-// lightness parts), so a theme only sets those; the app's code and its own
-// theme setting are untouched, and the server's custom CSS, which Emby Web
-// loads for every viewer, carries it.
-var WebThemes = []string{"ether", "amoled", "nord"}
+// webThemeSwatches are the looks the owner can give the Jellyfin Web app
+// Ether serves, for every viewer: Vela's skins (background, text, accent),
+// so Jellyfin Web, Vela and the viewer portal can wear the same one. The
+// table follows internal/frontends/vela builtinSkinDocuments.
+var webThemeSwatches = map[string][3]string{
+	"cinematic-doc": {"#0b0f17", "#eef4fb", "#6ee7df"},
+	"mochi":         {"#1b1524", "#f9eefb", "#f49ac2"},
+	"marquee":       {"#130e0a", "#f8f0e5", "#f0b44c"},
+	"jellytwin":     {"#101022", "#eef0fa", "#a855f7"},
+	"index":         {"#0e1216", "#e5e9ef", "#94a3b8"},
+	"lounge":        {"#171311", "#f4ece6", "#e08e6d"},
+	"latenight":     {"#07090f", "#dce6f7", "#60a5fa"},
+	"kids":          {"#132038", "#ffffff", "#fbbf24"},
+	"broadcast":     {"#0c141d", "#e8f0f8", "#38bdf8"},
+}
 
-// maxCustomCSS bounds the owner's own CSS (it is sent to every viewer).
+// WebThemes lists the theme ids in display order.
+var WebThemes = []string{"cinematic-doc", "mochi", "marquee", "jellytwin", "index", "lounge", "latenight", "kids", "broadcast"}
+
+// validWebTheme reports whether name is a theme id or "" (Jellyfin's own look).
+func validWebTheme(name string) bool {
+	_, ok := webThemeSwatches[name]
+	return name == "" || ok
+}
+
+// maxCustomCSS bounds the owner's own CSS: it is sent to every viewer.
 const maxCustomCSS = 64 << 10
 
-type webTheme struct {
-	bgHue, bgSat, bgLight         float64
-	accentHue, accentSat, accentL float64
-}
+type rgb [3]float64
 
-var webThemes = map[string]webTheme{
-	"ether":  {bgHue: 222, bgSat: 18, bgLight: 9, accentHue: 199, accentSat: 89, accentL: 52},
-	"amoled": {bgHue: 0, bgSat: 0, bgLight: 0, accentHue: 152, accentSat: 64, accentL: 46},
-	"nord":   {bgHue: 220, bgSat: 16, bgLight: 22, accentHue: 193, accentSat: 43, accentL: 60},
-}
-
-func (t webTheme) embyCSS() string {
-	accent := fmt.Sprintf("hsl(%g, %g%%, %g%%)", t.accentHue, t.accentSat, t.accentL)
-	lift := func(n float64) string { return fmt.Sprintf("%g%%", min(t.bgLight+n, 100)) }
-	var b strings.Builder
-	b.WriteString("/* Ether web theme */\nhtml:root, html:root.theme-light, html:root.theme-dark {\n")
-	vars := [][2]string{
-		{"color-scheme", "dark"},
-		{"--background-hue", fmt.Sprint(t.bgHue)},
-		{"--background-saturation", fmt.Sprintf("%g%%", t.bgSat)},
-		{"--background-lightness", fmt.Sprintf("%g%%", t.bgLight)},
-		{"--theme-primary-color-hue", fmt.Sprint(t.accentHue)},
-		{"--theme-primary-color-saturation", fmt.Sprintf("%g%%", t.accentSat)},
-		{"--theme-primary-color-lightness", fmt.Sprintf("%g%%", t.accentL)},
-		{"--theme-text-color-hue", "0"},
-		{"--theme-text-color-saturation", "0%"},
-		{"--theme-text-color-lightness", "100%"},
-		{"--theme-text-color-alpha", "1"},
-		{"--theme-secondary-text-color-alpha", ".62"},
-		{"--theme-accent-text-color-lightbg", accent},
-		{"--theme-accent-text-color-darkbg", accent},
-		{"--theme-accent-text-color", accent},
-		{"--theme-accent-text-color-lightbg-alt", accent},
-		{"--theme-accent-text-color-alt", accent},
-		{"--button-background-hue", fmt.Sprint(t.bgHue)},
-		{"--button-background-saturation", fmt.Sprintf("%g%%", t.bgSat)},
-		{"--button-background-lightness", lift(12)},
-		{"--button-background-alpha", ".7"},
-		{"--card-background-hue", fmt.Sprint(t.bgHue)},
-		{"--card-background-saturation", fmt.Sprintf("%g%%", t.bgSat)},
-		{"--card-background-lightness", lift(7)},
-		{"--card-background-alpha", ".9"},
-		{"--input-background-hue", fmt.Sprint(t.bgHue)},
-		{"--input-background-saturation", fmt.Sprintf("%g%%", t.bgSat)},
-		{"--input-background-lightness", lift(10)},
-		{"--focus-background-hue", fmt.Sprint(t.accentHue)},
-		{"--focus-background-saturation", fmt.Sprintf("%g%%", t.accentSat)},
-		{"--focus-background-lightness", fmt.Sprintf("%g%%", t.accentL)},
-		{"--focus-blur-background-lightness", fmt.Sprintf("%g%%", t.accentL)},
-		{"--focus-text-color-lightness", "100%"},
-		{"--docked-drawer-background", fmt.Sprintf("hsla(%g, %g%%, %s, .92)", t.bgHue, t.bgSat, lift(3))},
-		{"--line-background", "hsla(0, 0%, 100%, .12)"},
+func parseHex(s string) rgb {
+	var c rgb
+	var r, g, b int
+	if _, err := fmt.Sscanf(strings.TrimPrefix(s, "#"), "%02x%02x%02x", &r, &g, &b); err == nil {
+		c = rgb{float64(r), float64(g), float64(b)}
 	}
+	return c
+}
+
+func (c rgb) mix(o rgb, t float64) rgb {
+	return rgb{c[0] + (o[0]-c[0])*t, c[1] + (o[1]-c[1])*t, c[2] + (o[2]-c[2])*t}
+}
+
+func (c rgb) hex() string {
+	return fmt.Sprintf("#%02x%02x%02x", int(math.Round(c[0])), int(math.Round(c[1])), int(math.Round(c[2])))
+}
+
+func (c rgb) channel() string {
+	return fmt.Sprintf("%d %d %d", int(math.Round(c[0])), int(math.Round(c[1])), int(math.Round(c[2])))
+}
+
+func (c rgb) luminance() float64 {
+	lin := func(v float64) float64 {
+		v /= 255
+		if v <= 0.03928 {
+			return v / 12.92
+		}
+		return math.Pow((v+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(c[0]) + 0.7152*lin(c[1]) + 0.0722*lin(c[2])
+}
+
+func contrast(a, b rgb) float64 {
+	la, lb := a.luminance(), b.luminance()
+	return (math.Max(la, lb) + 0.05) / (math.Min(la, lb) + 0.05)
+}
+
+// jellyfinThemeCSS sets Jellyfin Web's palette variables. Jellyfin Web draws
+// both its MUI pages and its legacy theme stylesheets from these
+// (--jf-palette-*), so a theme changes colours only and never depends on
+// the app's markup. The selector outranks the app's [data-theme="…"] color
+// schemes, so it applies whichever theme a viewer picked in the app.
+func jellyfinThemeCSS(name string) string {
+	sw, ok := webThemeSwatches[name]
+	if !ok {
+		return ""
+	}
+	bg, fg, accent := parseHex(sw[0]), parseHex(sw[1]), parseHex(sw[2])
+	white, black := rgb{255, 255, 255}, rgb{0, 0, 0}
+	onAccent := white
+	if contrast(accent, bg) >= contrast(accent, white) {
+		onAccent = bg
+	}
+	paper := bg.mix(fg, 0.06)
+	vars := [][2]string{
+		{"--jf-palette-background-default", bg.hex()},
+		{"--jf-palette-background-defaultChannel", bg.channel()},
+		{"--jf-palette-background-paper", paper.hex()},
+		{"--jf-palette-background-paperChannel", paper.channel()},
+		{"--jf-palette-text-primary", fg.hex()},
+		{"--jf-palette-text-secondary", fg.mix(bg, 0.3).hex()},
+		{"--jf-palette-divider", fg.mix(bg, 0.85).hex()},
+		{"--jf-palette-primary-main", accent.hex()},
+		{"--jf-palette-primary-mainChannel", accent.channel()},
+		{"--jf-palette-primary-dark", accent.mix(black, 0.2).hex()},
+		{"--jf-palette-primary-light", accent.mix(white, 0.2).hex()},
+		{"--jf-palette-primary-contrastText", onAccent.hex()},
+		{"--jf-palette-secondary-main", accent.hex()},
+		{"--jf-palette-secondary-contrastText", onAccent.hex()},
+		{"--jf-palette-AppBar-defaultBg", bg.mix(fg, 0.04).hex()},
+		{"--jf-palette-FilledInput-bg", bg.mix(fg, 0.09).hex()},
+		{"--jf-palette-action-hover", "rgb(" + fg.channel() + " / 0.08)"},
+		{"--jf-palette-action-focus", "rgb(" + fg.channel() + " / 0.12)"},
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "/* Ether theme: %s */\nhtml:root, html[data-theme] {\n", name)
 	for _, v := range vars {
 		fmt.Fprintf(&b, "  %s: %s;\n", v[0], v[1])
 	}
@@ -76,23 +123,52 @@ func (t webTheme) embyCSS() string {
 	return b.String()
 }
 
-// brandingCSS is the server's custom CSS: the chosen Ether theme (Emby Web)
-// followed by the owner's own CSS, so the owner's rules win.
+// brandingCSS is the server's custom CSS, which Jellyfin Web loads for every
+// viewer: the chosen theme, then the owner's own CSS, so the owner's rules
+// win. Only Jellyfin Web, which Ether serves, reads it.
 func (i *instance) brandingCSS() string {
-	if i.host.Config == nil {
+	if i.host.Config == nil || i.protocol != "jellyfin" {
 		return ""
 	}
 	cfg := i.host.Config()
 	var parts []string
-	if name, _ := cfg["webTheme"].(string); name != "" && i.protocol == "emby" {
-		if t, ok := webThemes[name]; ok {
-			parts = append(parts, t.embyCSS())
+	if name, _ := cfg["webTheme"].(string); name != "" {
+		if css := jellyfinThemeCSS(name); css != "" {
+			parts = append(parts, css)
 		}
 	}
 	if css, _ := cfg["customCss"].(string); strings.TrimSpace(css) != "" {
 		parts = append(parts, css)
 	}
+	if i.host.Season != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		season := i.host.Season(ctx, 0, "jellyfin")
+		cancel()
+		if season != nil {
+			if css := jellyfinSeasonCSS(season.CSS); css != "" {
+				// Before the owner's CSS so it can still adjust the decoration.
+				parts = append([]string{css}, parts...)
+			}
+		}
+	}
 	return strings.Join(parts, "\n")
+}
+
+var seasonSelector = regexp.MustCompile(`\.ether-season([^-\w]|$)`)
+
+// jellyfinSeasonCSS maps a season's .ether-season layer onto Jellyfin Web's
+// body pseudo-elements: never clickable, hidden while a video plays, still
+// when the viewer asks for reduced motion, hung below the header.
+func jellyfinSeasonCSS(css string) string {
+	if strings.TrimSpace(css) == "" {
+		return ""
+	}
+	return "/* Ether season */\n" +
+		"body{--season-top:3.6em}\n" +
+		"body::before,body::after{pointer-events:none!important;z-index:5}\n" +
+		"body:has(.videoPlayerContainer)::before,body:has(.videoPlayerContainer)::after{display:none!important}\n" +
+		"@media (prefers-reduced-motion:reduce){body::before,body::after{animation:none!important}}\n" +
+		seasonSelector.ReplaceAllString(css, "body$1") + "\n"
 }
 
 func writeBrandingCSS(w http.ResponseWriter, css string) {

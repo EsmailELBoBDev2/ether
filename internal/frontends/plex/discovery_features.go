@@ -2,15 +2,13 @@ package plex
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"fmt"
 	"math"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/go-chi/chi/v5"
 )
@@ -87,6 +85,10 @@ func discoveryArtworkURL(key frontend.RatingKey, kind, version, lang string) str
 type DiscoveryFeatures = frontend.DiscoveryFeatures
 
 func (s *Server) discoveryHubs(ctx context.Context, pr *Request, limit int) []hubSpec {
+	return s.discoveryHubsFor(ctx, pr, limit, false)
+}
+
+func (s *Server) discoveryHubsFor(ctx context.Context, pr *Request, limit int, section bool) []hubSpec {
 	d := s.discovery()
 	if d == nil || pr.User == nil {
 		return nil
@@ -109,11 +111,27 @@ func (s *Server) discoveryHubs(ctx context.Context, pr *Request, limit int) []hu
 			out = append(out, hubSpec{Hub: h})
 		}
 	}
+	if !section && d.HomeAvailability != nil {
+		add(frontend.RowRecommendation, d.HomeAvailability)
+	}
 	if d.Watchlist != nil {
-		add(frontend.RowPurpose("watchlist"), d.Watchlist.Hubs)
+		add(frontend.RowWatchlist, func(ctx context.Context, viewer *frontend.User, limit int) ([]frontend.Hub, error) {
+			return d.Watchlist.Hubs(ctx, viewer, limit, pr.Language)
+		})
 	}
 	if d.Personal != nil {
-		add(frontend.RowPurpose("recommendation"), d.Personal.Hubs)
+		load := d.Personal.Hubs
+		if section {
+			// Year in Review is a Home-only row. The section never renders it.
+			load = func(ctx context.Context, viewer *frontend.User, limit int) ([]frontend.Hub, error) {
+				hub, err := d.Personal.Rediscover(ctx, viewer, limit)
+				if err != nil || len(hub.Items) == 0 {
+					return nil, err
+				}
+				return []frontend.Hub{hub}, nil
+			}
+		}
+		add(frontend.RowPurpose("recommendation"), load)
 	}
 	return out
 }
@@ -131,7 +149,7 @@ func (s *Server) discoveryRemoveContinue(ctx context.Context, pr *Request, key f
 	return s.discovery().Personal.RemoveContinue(ctx, pr.User.ID, key)
 }
 
-func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, show *frontend.Title, m *model.Metadata, detail bool) {
+func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, show *frontend.Title, m *model.Metadata, allowTranslation bool) {
 	d := s.discovery()
 	if d == nil || t == nil || pr.User == nil || !s.titleAllowed(pr.User, t) {
 		return
@@ -144,7 +162,7 @@ func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, 
 		m.Tagline = localized.Tagline
 	}
 	if d.OverviewTranslate != nil && pr.Language != "" {
-		if summary, tagline, ok := d.OverviewTranslate(ctx, t, pr.Language, detail); ok {
+		if summary, tagline, ok := d.OverviewTranslate(ctx, t, pr.Language, allowTranslation); ok {
 			if summary != "" {
 				m.Summary = summary
 			}
@@ -311,7 +329,8 @@ func (s *Server) serveDiscoveryPoster(w http.ResponseWriter, r *http.Request, k 
 		writeHTTPError(w, 404)
 		return
 	}
-	ctx := r.Context()
+	ctx := kitimages.TrackCachePolicy(r.Context())
+	r = r.WithContext(ctx)
 	pr := FromContext(ctx)
 	t, e := s.artworkTitle(ctx, k)
 	if e != nil || pr.User == nil || !s.visibleTitle(ctx, pr.User, t) {
@@ -321,72 +340,48 @@ func (s *Server) serveDiscoveryPoster(w http.ResponseWriter, r *http.Request, k 
 	if lang == "" {
 		lang = pr.Language
 	}
-	t, version, e := d.PrepareArtwork(ctx, pr.User, t, lang)
+	t, _, e = d.PrepareArtwork(ctx, pr.User, t, lang)
 	if e != nil {
 		writeHTTPError(w, 404)
 		return
 	}
-	backdropWidth, _ := strconv.Atoi(r.URL.Query().Get("width"))
-	highBackdrop := kind == "backdrop" && backdropWidth > 1280 && backdropWidth <= 4000
-	etag := `"` + version + `"`
-	if highBackdrop {
-		etag = fmt.Sprintf("\"%s-w%d\"", version, backdropWidth)
-	}
-	if format := androidPhotoOutputFormat(r); format != "" {
-		etag = strings.TrimSuffix(etag, `"`) + "-" + format + `"`
-	}
-	w.Header().Set("Cache-Control", "private, max-age=86400")
-	w.Header().Set("Vary", "X-Plex-Token, X-Plex-Language")
-	w.Header().Set("ETag", etag)
-	if !d.Overlays.CustomPostersEnabled() && r.Header.Get("If-None-Match") == etag {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
+	width, height := photoDimensions(r)
 	var data []byte
 	var ct string
-	if highBackdrop {
+	if kind == "backdrop" && (width > 1280 || width == 0 && height > 0) {
 		_, path := d.Overlays.Paths(ctx, pr.User, t, lang)
-		svc := s.svc()
-		image, err := svc.images.Get(ctx, svc.imageURL(path, tmdbSize(backdropWidth)), s.now())
-		e = err
-		if err == nil {
-			data, ct = image.Data, image.ContentType
+		if path == "" {
+			writeHTTPError(w, http.StatusNotFound)
+			return
+		}
+		if strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "http://") {
+			data, ct, e = d.RenderArtwork(ctx, pr.User, t, kind, lang)
+		} else {
+			svc := s.svc()
+			img, err := svc.images.Get(ctx, svc.imageURL(path, tmdbSize(width)), s.now())
+			e = err
+			if err == nil {
+				data, ct = img.Data, img.ContentType
+			}
 		}
 	} else {
-		data, ct, e = d.RenderArtwork(ctx, pr.User, t, kind, lang)
+		sourceWidth := photoSourceWidth(r, t.Type == frontend.TypeEpisode || kind == "backdrop")
+		if sourceWidth == 0 && height == 0 {
+			sourceWidth = unsizedImageWidth(r, "poster", 500)
+		} else if sourceWidth == 0 {
+			sourceWidth = min(height*2, 4000)
+		}
+		data, ct, e = d.RenderArtworkSized(ctx, pr.User, t, kind, lang, kitimages.PosterWidthBucket(sourceWidth))
 	}
 	if e != nil {
 		writeHTTPError(w, 404)
 		return
 	}
-	if d.Overlays.CustomPostersEnabled() {
-		if width, _ := strconv.Atoi(r.URL.Query().Get("width")); width > 0 && (kind == "" || kind == "poster") {
-			if resized, err := frontend.ResizePoster(data, width); err == nil {
-				data = resized
-				ct = "image/jpeg"
-			}
-		}
-	}
-	data, ct, e = s.androidPhotoFormat(r, data, ct)
+	data, ct, e = s.transformPhoto(r, data, ct)
 	if e != nil {
 		writeHTTPError(w, http.StatusBadGateway)
 		return
 	}
-	if plexAndroidClient(pr) {
-		w.Header().Add("Vary", "X-Plex-Product")
-	}
-	if d.Overlays.CustomPostersEnabled() {
-		etag = fmt.Sprintf("\"%x\"", sha256.Sum256(data))
-		w.Header().Set("ETag", etag)
-		w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
-		if r.Header.Get("If-None-Match") == etag {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-	}
-	setArtworkHeaders(w.Header(), ct)
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(data)
-	}
+	w.Header().Set("Vary", "X-Plex-Token, X-Plex-Language, X-Plex-Product")
+	writeArtworkBytes(w, r, data, ct, kitimages.Revalidate)
 }

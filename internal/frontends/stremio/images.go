@@ -31,7 +31,7 @@ func (i *instance) imageBase(r *http.Request) *url.URL {
 					u.RawPath = ""
 					return u
 				}
-				if u.Scheme == "http" && strings.HasSuffix(u.Path, "/stremio") && i.host.ClientIP != nil {
+				if u.Scheme == "http" && strings.HasSuffix(u.Path, MountPath) && i.host.ClientIP != nil {
 					if peer, ok := i.host.ClientIP(r); ok && peer.IsLoopback() {
 						if ip := net.ParseIP(u.Hostname()); ip != nil && ip.IsLoopback() {
 							u.Path += "/image/"
@@ -57,7 +57,7 @@ func (i *instance) imageBase(r *http.Request) *url.URL {
 	if !strings.HasSuffix(u.Path, "/ether/me") {
 		return nil
 	}
-	u.Path = strings.TrimSuffix(u.Path, "/ether/me") + "/stremio/image/"
+	u.Path = AddonBasePath(strings.TrimSuffix(u.Path, "/ether/me")) + "/image/"
 	u.RawPath, u.RawQuery, u.Fragment = "", "", ""
 	return u
 }
@@ -85,7 +85,7 @@ func (i *instance) artwork(r *http.Request, credential string, viewer *frontend.
 		for _, title := range titles[start:end] {
 			keys = append(keys, title.Key)
 		}
-		items, err := batch.IssueBatch(r.Context(), frontend.ImageBatchRequest{Credential: credential, Device: device, Items: keys, Kinds: []string{frontend.ImagePoster}})
+		items, err := batch.IssueBatch(frontend.WithoutArtworkMetadata(r.Context()), frontend.ImageBatchRequest{Credential: credential, Device: device, Items: keys, Kinds: []string{frontend.ImagePoster}})
 		if err != nil {
 			continue
 		}
@@ -174,7 +174,7 @@ func (i *instance) backdropArtwork(r *http.Request, credential string, viewer *f
 		for _, title := range titles[start:end] {
 			keys = append(keys, title.Key)
 		}
-		rows, err := batch.IssueBatch(r.Context(), frontend.ImageBatchRequest{Credential: credential, Device: device, Items: keys, Kinds: []string{frontend.ImageBackdrop}})
+		rows, err := batch.IssueBatch(frontend.WithoutArtworkMetadata(r.Context()), frontend.ImageBatchRequest{Credential: credential, Device: device, Items: keys, Kinds: []string{frontend.ImageBackdrop}})
 		if err != nil {
 			continue
 		}

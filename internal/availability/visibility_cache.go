@@ -65,7 +65,7 @@ func (s *Service) filterDiscoverySnapshot(ctx context.Context, items []core.Titl
 			allowed[t.Key] = true
 		}
 		s.visibilityMu.Lock()
-		if revision == s.visibilityRevision {
+		if ctx.Err() == nil && revision == s.visibilityRevision {
 			if s.visibilityCache == nil || len(s.visibilityCache)+len(pending) > 8192 {
 				s.visibilityCache = map[string]visibilityEntry{}
 			}
@@ -117,4 +117,11 @@ func (s *Service) JudgedOnFacts(ctx context.Context) func(core.Title) bool {
 		}
 		return !snap.upcomingMovie(t) && evidenceWindow(t, snap.now, snap.availability)
 	}
+}
+
+// VisibilityGeneration changes when playable evidence is invalidated.
+func (s *Service) VisibilityGeneration() uint64 {
+	s.visibilityMu.Lock()
+	defer s.visibilityMu.Unlock()
+	return s.visibilityRevision
 }

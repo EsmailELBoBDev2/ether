@@ -155,7 +155,7 @@ func (s *Service) MigrateLegacyStremioSources(ctx context.Context, migrate func(
 			continue
 		}
 		// Only the document changes: build hash, members and timestamps stay.
-		res, err := s.db.ExecContext(ctx, `UPDATE collections_specs SET spec_json=? WHERE id=? AND spec_json=?`, js, st.id, st.raw)
+		res, err := s.db.ExecContext(ctx, `UPDATE collections_specs SET `+specDocumentColumns+` WHERE id=? AND spec_json=?`, append(specDocumentArgs(js), st.id, st.raw)...)
 		if err != nil {
 			fail(st.id, err)
 			continue

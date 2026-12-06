@@ -21,6 +21,7 @@ import (
 )
 
 const (
+	MaxOwnerGroups            = 200
 	maxOwnerGroupRules        = 50
 	maxOwnerGroupRuleValueLen = 4096
 	ownerGroupPreviewLimit    = 50
@@ -805,14 +806,6 @@ func decodeOwnerGroupsRaw(raw string) ([]OwnerGroup, error) {
 	return gs, nil
 }
 
-func decodeOwnerGroupIndex(raw string) (*ownerGroupIndex, error) {
-	gs, err := decodeOwnerGroupsRaw(raw)
-	if err != nil {
-		return nil, err
-	}
-	return compileOwnerGroupIndex(gs), nil
-}
-
 func (s *Service) sourceNamesMap(ctx context.Context) (map[string]string, error) {
 	rows, err := s.o.DB.QueryContext(ctx, `SELECT id, data FROM livetv_sources`)
 	if err != nil {
@@ -897,6 +890,11 @@ func (s *Service) ruleTargetsForGeneration(ctx context.Context, rev int64) ([]ch
 	return targets, nil
 }
 
+// Vela's persisted Home rows rehydrate a bounded channel selection. If a
+// lineup edit invalidates rule membership, the availability worker prepares
+// it before the row can be resumed.
+type homeOwnerGroupsKey struct{}
+
 func (s *Service) loadOwnerGroupIndexWithTargets(ctx context.Context, rev int64, raw string, targets []channelRuleTarget) (*ownerGroupIndex, error) {
 	gs, err := decodeOwnerGroupsRaw(raw)
 	if err != nil {
@@ -906,6 +904,9 @@ func (s *Service) loadOwnerGroupIndexWithTargets(ctx context.Context, rev int64,
 		return compileOwnerGroupIndex(gs), nil
 	}
 	if targets == nil {
+		if bounded, _ := ctx.Value(homeOwnerGroupsKey{}).(bool); bounded {
+			return nil, errVirtualGuidePreparing
+		}
 		targets, err = s.ruleTargetsForGeneration(ctx, rev)
 		if err != nil {
 			return nil, err
@@ -1217,8 +1218,12 @@ func (s *Service) providerGroupChoices(ctx context.Context) ([]OwnerGroupChoice,
 // OwnerGroups returns the owner's saved groups in owner order. When no groups
 // have been saved yet, it returns an empty slice ([]OwnerGroup{}, nil).
 func (s *Service) OwnerGroups(ctx context.Context) ([]OwnerGroup, error) {
+	return readOwnerGroups(s.o.DB.QueryRowContext(ctx, `SELECT data FROM livetv_owner_groups WHERE id=1`))
+}
+
+func readOwnerGroups(row *sql.Row) ([]OwnerGroup, error) {
 	var raw []byte
-	err := s.o.DB.QueryRowContext(ctx, `SELECT data FROM livetv_owner_groups WHERE id=1`).Scan(&raw)
+	err := row.Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return []OwnerGroup{}, nil
 	}
@@ -1236,7 +1241,7 @@ func (s *Service) OwnerGroups(ctx context.Context) ([]OwnerGroup, error) {
 }
 
 func validateAndNormalizeOwnerGroups(gs []OwnerGroup) ([]OwnerGroup, error) {
-	if len(gs) > 200 {
+	if len(gs) > MaxOwnerGroups {
 		return nil, fmt.Errorf("too many groups")
 	}
 	if gs == nil {
@@ -1255,7 +1260,11 @@ func validateAndNormalizeOwnerGroups(gs []OwnerGroup) ([]OwnerGroup, error) {
 		if g.Groups == nil {
 			g.Groups = []OwnerGroupSource{}
 		}
-		if len(g.ID) > 100 || strings.ContainsAny(g.ID, "/\\?# \t\r\n") || seen[g.ID] || names[strings.ToLower(g.Name)] || g.Name == "" || len(g.Name) > 150 || len(g.Groups) > 2000 || len(g.Channels) > 20000 {
+		// Different playlists can have identically named provider groups.
+		providerName := len(g.Groups) > 0 && g.Name != "" && !slices.ContainsFunc(g.Groups, func(member OwnerGroupSource) bool {
+			return member.SourceID != g.Groups[0].SourceID || normGroup(member.Name) != normGroup(g.Name)
+		})
+		if len(g.ID) > 100 || strings.ContainsAny(g.ID, "/\\?# \t\r\n") || seen[g.ID] || g.Name == "" || (!providerName && (names[strings.ToLower(g.Name)] || len(g.Name) > 150)) || len(g.Groups) > 2000 || len(g.Channels) > 20000 {
 			return nil, fmt.Errorf("invalid group")
 		}
 		rules, match, err := validateOwnerGroupRules(g.Rules, g.Match, false)
@@ -1286,7 +1295,9 @@ func validateAndNormalizeOwnerGroups(gs []OwnerGroup) ([]OwnerGroup, error) {
 		g.HiddenApps = nil
 		g.Channels = uniqueIDs(g.Channels)
 		seen[g.ID] = true
-		names[strings.ToLower(g.Name)] = true
+		if !providerName {
+			names[strings.ToLower(g.Name)] = true
+		}
 		slices.SortFunc(g.Groups, func(a, b OwnerGroupSource) int {
 			if n := strings.Compare(a.SourceID, b.SourceID); n != 0 {
 				return n
@@ -1299,33 +1310,24 @@ func validateAndNormalizeOwnerGroups(gs []OwnerGroup) ([]OwnerGroup, error) {
 }
 
 func (s *Service) SaveOwnerGroups(ctx context.Context, gs []OwnerGroup) error {
-	normalized, err := validateAndNormalizeOwnerGroups(gs)
-	if err != nil {
-		return err
-	}
-	raw, err := json.Marshal(normalized)
-	if err != nil {
-		return err
-	}
-	tx, err := s.o.DB.BeginTx(ctx, nil)
+	s.ownerGroupWriteMu.Lock()
+	defer s.ownerGroupWriteMu.Unlock()
+	return s.saveOwnerGroupsLocked(ctx, gs)
+}
+
+func (s *Service) saveOwnerGroupsLocked(ctx context.Context, gs []OwnerGroup) error {
+	tx, err := s.beginOwnerGroupWrite(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `INSERT INTO livetv_owner_groups(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, raw); err != nil {
-		return err
-	}
-	if err = saveGroupVisibility(ctx, tx, normalized); err != nil {
+	if err = writeOwnerGroups(ctx, tx, gs); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err == nil {
 		s.bumpLineup()
 	}
 	return err
-}
-
-func populateOwnerGroupCounts(gs []OwnerGroup, cs []ChannelSummary) []OwnerGroup {
-	return populateOwnerGroupCountsWithSources(gs, cs, nil)
 }
 
 func populateOwnerGroupCountsWithSources(gs []OwnerGroup, cs []ChannelSummary, sourceNames map[string]string) []OwnerGroup {
@@ -1492,7 +1494,9 @@ func (s *Service) ownerGroupsRoute(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := s.SaveOwnerGroups(ctx, gs); err != nil {
+		s.ownerGroupWriteMu.Lock()
+		defer s.ownerGroupWriteMu.Unlock()
+		if err := s.saveOwnerGroupsLocked(ctx, gs); err != nil {
 			ownerResult(w, nil, err)
 			return
 		}
@@ -1507,13 +1511,15 @@ func (s *Service) ownerGroupsRoute(w http.ResponseWriter, r *http.Request) {
 		if g.ID == "" {
 			g.ID = randomID()
 		}
+		s.ownerGroupWriteMu.Lock()
+		defer s.ownerGroupWriteMu.Unlock()
 		gs, err := s.OwnerGroups(ctx)
 		if err != nil {
 			ownerResult(w, nil, err)
 			return
 		}
 		gs = append(gs, g)
-		if err := s.SaveOwnerGroups(ctx, gs); err != nil {
+		if err := s.saveOwnerGroupsLocked(ctx, gs); err != nil {
 			ownerResult(w, nil, err)
 			return
 		}
@@ -1559,6 +1565,8 @@ func (s *Service) ownerGroupsOrderRoute(w http.ResponseWriter, r *http.Request) 
 		}
 		ids = wrapped.IDs
 	}
+	s.ownerGroupWriteMu.Lock()
+	defer s.ownerGroupWriteMu.Unlock()
 	existing, err := s.OwnerGroups(ctx)
 	if err != nil {
 		ownerResult(w, nil, err)
@@ -1583,7 +1591,7 @@ func (s *Service) ownerGroupsOrderRoute(w http.ResponseWriter, r *http.Request) 
 		seen[id] = true
 		reordered = append(reordered, g)
 	}
-	if err := s.SaveOwnerGroups(ctx, reordered); err != nil {
+	if err := s.saveOwnerGroupsLocked(ctx, reordered); err != nil {
 		ownerResult(w, nil, err)
 		return
 	}
@@ -1594,6 +1602,20 @@ func (s *Service) ownerGroupsOrderRoute(w http.ResponseWriter, r *http.Request) 
 func (s *Service) ownerGroupItemRoute(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := chi.URLParam(r, "id")
+	var g OwnerGroup
+	var patch ownerGroupPatch
+	switch r.Method {
+	case http.MethodPut:
+		if !ownerBody(w, r, &g) {
+			return
+		}
+	case http.MethodPatch:
+		if !ownerBody(w, r, &patch) {
+			return
+		}
+	}
+	s.ownerGroupWriteMu.Lock()
+	defer s.ownerGroupWriteMu.Unlock()
 	gs, err := s.OwnerGroups(ctx)
 	if err != nil {
 		ownerResult(w, nil, err)
@@ -1607,7 +1629,7 @@ func (s *Service) ownerGroupItemRoute(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodDelete:
 		gs = slices.Delete(gs, idx, idx+1)
-		if err := s.SaveOwnerGroups(ctx, gs); err != nil {
+		if err := s.saveOwnerGroupsLocked(ctx, gs); err != nil {
 			ownerResult(w, nil, err)
 			return
 		}
@@ -1615,13 +1637,9 @@ func (s *Service) ownerGroupItemRoute(w http.ResponseWriter, r *http.Request) {
 		ownerResult(w, map[string]any{"ok": true, "groups": saved}, err)
 
 	case http.MethodPut:
-		var g OwnerGroup
-		if !ownerBody(w, r, &g) {
-			return
-		}
 		g.ID = id
 		gs[idx] = g
-		if err := s.SaveOwnerGroups(ctx, gs); err != nil {
+		if err := s.saveOwnerGroupsLocked(ctx, gs); err != nil {
 			ownerResult(w, nil, err)
 			return
 		}
@@ -1630,13 +1648,9 @@ func (s *Service) ownerGroupItemRoute(w http.ResponseWriter, r *http.Request) {
 			ownerResult(w, nil, err)
 			return
 		}
-		ownerResult(w, map[string]any{"group": saved[idx], "groups": saved}, nil)
+		ownerGroupItemResult(w, id, saved)
 
 	case http.MethodPatch:
-		var patch ownerGroupPatch
-		if !ownerBody(w, r, &patch) {
-			return
-		}
 		g := gs[idx]
 		if patch.Name != nil {
 			g.Name = *patch.Name
@@ -1669,16 +1683,14 @@ func (s *Service) ownerGroupItemRoute(w http.ResponseWriter, r *http.Request) {
 			g.HiddenApps = *patch.HiddenApps
 		}
 		gs[idx] = g
-		targetIdx := idx
 		if patch.Position != nil {
 			pos := max(0, min(*patch.Position, len(gs)-1))
 			if pos != idx {
 				gs = slices.Delete(gs, idx, idx+1)
 				gs = slices.Insert(gs, pos, g)
-				targetIdx = pos
 			}
 		}
-		if err := s.SaveOwnerGroups(ctx, gs); err != nil {
+		if err := s.saveOwnerGroupsLocked(ctx, gs); err != nil {
 			ownerResult(w, nil, err)
 			return
 		}
@@ -1687,23 +1699,13 @@ func (s *Service) ownerGroupItemRoute(w http.ResponseWriter, r *http.Request) {
 			ownerResult(w, nil, err)
 			return
 		}
-		ownerResult(w, map[string]any{"group": saved[targetIdx], "groups": saved}, nil)
+		ownerGroupItemResult(w, id, saved)
 	}
 }
 
 func (s *Service) ownerGroupAppsRoute(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := chi.URLParam(r, "id")
-	gs, err := s.OwnerGroups(ctx)
-	if err != nil {
-		ownerResult(w, nil, err)
-		return
-	}
-	idx := slices.IndexFunc(gs, func(g OwnerGroup) bool { return g.ID == id })
-	if idx < 0 {
-		ownerResult(w, nil, core.ErrNotFound)
-		return
-	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		ownerResult(w, nil, fmt.Errorf("invalid request body: %w", err))
@@ -1736,6 +1738,18 @@ func (s *Service) ownerGroupAppsRoute(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	s.ownerGroupWriteMu.Lock()
+	defer s.ownerGroupWriteMu.Unlock()
+	gs, err := s.OwnerGroups(ctx)
+	if err != nil {
+		ownerResult(w, nil, err)
+		return
+	}
+	idx := slices.IndexFunc(gs, func(g OwnerGroup) bool { return g.ID == id })
+	if idx < 0 {
+		ownerResult(w, nil, core.ErrNotFound)
+		return
+	}
 	var next map[string]bool
 	if r.Method == http.MethodPut {
 		next = make(map[string]bool, len(appEntries))
@@ -1764,7 +1778,7 @@ func (s *Service) ownerGroupAppsRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	gs[idx].Apps = normalized
-	if err := s.SaveOwnerGroups(ctx, gs); err != nil {
+	if err := s.saveOwnerGroupsLocked(ctx, gs); err != nil {
 		ownerResult(w, nil, err)
 		return
 	}
@@ -1779,7 +1793,17 @@ func (s *Service) ownerGroupAppsRoute(w http.ResponseWriter, r *http.Request) {
 		ownerResult(w, nil, err)
 		return
 	}
-	ownerResult(w, map[string]any{"group": saved[idx], "groups": saved}, nil)
+	ownerGroupItemResult(w, id, saved)
+}
+
+func ownerGroupItemResult(w http.ResponseWriter, id string, saved []OwnerGroup) {
+	for _, g := range saved {
+		if g.ID == id {
+			ownerResult(w, map[string]any{"group": g, "groups": saved}, nil)
+			return
+		}
+	}
+	ownerResult(w, nil, core.ErrNotFound)
 }
 
 func (s *Service) clearGroupChannelAppOverrides(ctx context.Context, g OwnerGroup, apps []string) error {

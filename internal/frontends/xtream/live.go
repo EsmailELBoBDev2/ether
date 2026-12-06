@@ -1,15 +1,18 @@
 package xtream
 
 import (
+	"bufio"
 	"encoding/base64"
-	"encoding/xml"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/lineup"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/xmltv"
 )
 
 func xtreamOwnerGroupRef(id string) string {
@@ -63,6 +66,28 @@ func (i *instance) channels(r *http.Request, l login) ([]frontend.LiveChannel, e
 		}
 	}
 	return cs, nil
+}
+
+// channelArtwork prepares just the logos the current response will render.
+func (i *instance) channelArtwork(r *http.Request, l login, channels []frontend.LiveChannel, category string) *http.Request {
+	batch, ok := i.host.ImageGrants.(frontend.ChannelArtworkGrantBatch)
+	if !ok {
+		return r
+	}
+	var ids []string
+	for _, c := range channels {
+		if len(c.Images) > 0 && liveChannelInCategory(l, c, category) {
+			ids = append(ids, c.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return r
+	}
+	ctx, err := batch.PrepareChannelArtwork(r.Context(), l.credential, ids)
+	if err != nil {
+		return r
+	}
+	return r.WithContext(ctx)
 }
 
 func liveCategoryInt(l login, c frontend.LiveChannel) int32 {
@@ -124,7 +149,7 @@ func (i *instance) live(w http.ResponseWriter, r *http.Request, l login, action 
 		out := []map[string]any{}
 		seen := map[string]bool{}
 		var ownerGroups []frontend.LiveGroup
-		if lg, ok := i.host.LiveTV.(frontend.LiveTVGroups); ok {
+		if lg, ok := i.host.LiveTV.(frontend.LiveTVGroups); ok && len(channels) > 0 {
 			ownerGroups, err = lg.Groups(r.Context(), l.viewer)
 			if err != nil {
 				http.Error(w, "Unavailable", 503)
@@ -175,6 +200,7 @@ func (i *instance) live(w http.ResponseWriter, r *http.Request, l login, action 
 	first := true
 	num := 0
 	catFilter := r.URL.Query().Get("category_id")
+	r = i.channelArtwork(r, l, channels, catFilter)
 	for _, c := range channels {
 		if !liveChannelInCategory(l, c, catFilter) {
 			continue
@@ -194,12 +220,25 @@ func (i *instance) live(w http.ResponseWriter, r *http.Request, l login, action 
 }
 
 func (i *instance) findChannel(r *http.Request, l login, id string) (frontend.LiveChannel, bool) {
-	cs, err := i.channels(r, l)
+	n, err := parseCompactID(id)
 	if err != nil {
 		return frontend.LiveChannel{}, false
 	}
-	for _, c := range cs {
-		if strconv.FormatInt(int64(l.channels[c.ID]), 10) == id {
+	ref, err := i.host.IDs.Resolve(r.Context(), "xtream", "channel", n)
+	if err != nil {
+		return frontend.LiveChannel{}, false
+	}
+	var channels []frontend.LiveChannel
+	if selectChannels, ok := i.host.LiveTV.(frontend.LiveChannelSelection); ok {
+		channels, err = selectChannels.ReadChannelSelection(r.Context(), l.viewer, []string{ref})
+	} else {
+		channels, err = i.host.LiveTV.Channels(r.Context(), l.viewer)
+	}
+	if err != nil {
+		return frontend.LiveChannel{}, false
+	}
+	for _, c := range channels {
+		if c.ID == ref {
 			return c, true
 		}
 	}
@@ -217,8 +256,13 @@ func (i *instance) programmes(r *http.Request, l login, c frontend.LiveChannel, 
 	return i.host.LiveTV.Guide(r.Context(), l.viewer, frontend.LiveGuideQuery{Device: l.device, Channels: []string{c.ID}, From: from, Until: until, Limit: 10000})
 }
 
+func (i *instance) programmeIcon(r *http.Request, l login, p frontend.LiveProgramme) string {
+	return frontend.ProgrammeIconURL(r.Context(), i.host.ImageGrants, i.base(r), p, l.credential, l.device)
+}
+
 func (i *instance) epg(w http.ResponseWriter, r *http.Request, l login, action string) {
-	c, ok := i.findChannel(r, l, r.URL.Query().Get("stream_id"))
+	streamID := r.URL.Query().Get("stream_id")
+	c, ok := i.findChannel(r, l, streamID)
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -254,7 +298,11 @@ func (i *instance) epg(w http.ResponseWriter, r *http.Request, l login, action s
 		if ended, _ := frontend.ArchiveFlags(c.ArchiveDays, p.Start, p.End, now); ended {
 			hasArchive = 1
 		}
-		out = append(out, map[string]any{"id": p.ID, "epg_id": strconv.FormatInt(int64(l.channels[c.ID]), 10), "channel_id": c.ID, "title": base64.StdEncoding.EncodeToString([]byte(p.Title)), "description": base64.StdEncoding.EncodeToString([]byte(p.Summary)), "lang": "", "start": p.Start.UTC().Format("2006-01-02 15:04:05"), "end": p.End.UTC().Format("2006-01-02 15:04:05"), "start_timestamp": strconv.FormatInt(p.Start.Unix(), 10), "stop_timestamp": strconv.FormatInt(p.End.Unix(), 10), "now_playing": playing, "has_archive": hasArchive})
+		row := map[string]any{"id": p.ID, "epg_id": streamID, "channel_id": c.ID, "title": base64.StdEncoding.EncodeToString([]byte(p.Title)), "description": base64.StdEncoding.EncodeToString([]byte(p.Summary)), "lang": "", "start": p.Start.UTC().Format("2006-01-02 15:04:05"), "end": p.End.UTC().Format("2006-01-02 15:04:05"), "start_timestamp": strconv.FormatInt(p.Start.Unix(), 10), "stop_timestamp": strconv.FormatInt(p.End.Unix(), 10), "now_playing": playing, "has_archive": hasArchive}
+		if icon := i.programmeIcon(r, l, p); icon != "" {
+			row["icon"] = icon
+		}
+		out = append(out, row)
 		if len(out) >= limit {
 			break
 		}
@@ -263,47 +311,63 @@ func (i *instance) epg(w http.ResponseWriter, r *http.Request, l login, action s
 }
 
 func (i *instance) xmltv(w http.ResponseWriter, r *http.Request, l login) {
-	cs, err := i.channels(r, l)
+	now := i.liveNow()
+	from, until := now.Add(-6*time.Hour), now.Add(48*time.Hour)
+	var cs []frontend.LiveChannel
+	var ps []frontend.LiveProgramme
+	var err error
+	iconURL := func(p frontend.LiveProgramme) string { return i.programmeIcon(r, l, p) }
+	if exporter, ok := i.host.LiveTV.(frontend.LiveGuideExporter); ok {
+		cs, ps, err = exporter.ExportGuide(r.Context(), l.viewer, l.device, from, until)
+		iconURL = func(frontend.LiveProgramme) string { return "" }
+		if base := i.base(r); base != "" {
+			if signer, ok := i.host.ImageGrants.(frontend.GuideArtworkSigner); ok {
+				if sign, err := signer.PrepareGuideArtwork(r.Context(), l.credential, l.viewer.ID); err == nil {
+					iconURL = func(p frontend.LiveProgramme) string {
+						for _, image := range p.Images {
+							if image.Kind == frontend.ImageStill || image.Kind == frontend.ImagePoster {
+								if secret, err := sign(frontend.ProgrammeImageGrant(p, image, l.credential, l.device)); err == nil {
+									return base + "/image/" + secret
+								}
+							}
+						}
+						return ""
+					}
+				}
+			}
+		}
+	} else {
+		cs, ps, err = i.readXMLTV(r, l, from, until)
+	}
 	if err != nil {
-		http.Error(w, "Unavailable", 503)
+		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	_, _ = w.Write([]byte(xml.Header + "<tv>"))
-	e := xml.NewEncoder(w)
-	for _, c := range cs {
-		_ = e.Encode(struct {
-			XMLName xml.Name `xml:"channel"`
-			ID      string   `xml:"id,attr"`
-			Name    string   `xml:"display-name"`
-		}{ID: c.ID, Name: c.Name})
-	}
-	now := i.liveNow()
-	for _, c := range cs {
-		ps, err := i.programmes(r, l, c, now.Add(-6*time.Hour), now.Add(48*time.Hour))
-		if err != nil {
-			return
-		}
-		for _, p := range ps {
-			if p.ChannelID != c.ID || !p.End.After(p.Start) {
-				continue
-			}
-			_ = e.Encode(struct {
-				XMLName xml.Name `xml:"programme"`
-				Channel string   `xml:"channel,attr"`
-				Start   string   `xml:"start,attr"`
-				Stop    string   `xml:"stop,attr"`
-				Title   string   `xml:"title"`
-				Desc    string   `xml:"desc"`
-			}{Channel: c.ID, Start: p.Start.UTC().Format("20060102150405 -0700"), Stop: p.End.UTC().Format("20060102150405 -0700"), Title: p.Title, Desc: p.Summary})
-		}
-	}
-	_ = e.Flush()
-	_, _ = w.Write([]byte("</tv>"))
+	_ = xmltv.WriteXtream(w, cs, ps, iconURL)
 }
 
-func cleanM3U(s string) string {
-	return strings.NewReplacer("\r", " ", "\n", " ", "\"", "'").Replace(s)
+func (i *instance) readXMLTV(r *http.Request, l login, from, until time.Time) ([]frontend.LiveChannel, []frontend.LiveProgramme, error) {
+	cs, err := i.host.LiveTV.Channels(r.Context(), l.viewer)
+	if err != nil {
+		return nil, nil, err
+	}
+	var ps []frontend.LiveProgramme
+	for start := 0; start < len(cs); start += frontend.MaxLiveGuideExportChannels {
+		batch := cs[start:min(start+frontend.MaxLiveGuideExportChannels, len(cs))]
+		ids := make([]string, len(batch))
+		for j, c := range batch {
+			ids[j] = c.ID
+		}
+		rows, err := i.host.LiveTV.Guide(r.Context(), l.viewer, frontend.LiveGuideQuery{
+			Device: l.device, Channels: ids, From: from, Until: until, Limit: 10000, PerChannelLimit: true,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		ps = append(ps, rows...)
+	}
+	return cs, ps, nil
 }
 
 func (i *instance) playlist(w http.ResponseWriter, r *http.Request, l login) {
@@ -312,46 +376,40 @@ func (i *instance) playlist(w http.ResponseWriter, r *http.Request, l login) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
+	var cached io.ReadCloser
+	if i.lineups != nil {
+		var err error
+		cached, err = i.lineups.Open(r.Context(), lineup.ViewerKey(l.viewer, r.URL.Query().Get("category_id")))
+		if err != nil {
+			http.Error(w, "Unavailable", 503)
+			return
+		}
+		defer cached.Close()
+	}
 	cs, err := i.channels(r, l)
 	if err != nil {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
+	r = i.channelArtwork(r.WithContext(frontend.WithExportTitlesOnly(r.Context())), l, cs, "")
 	w.Header().Set("Content-Type", "audio/x-mpegurl; charset=utf-8")
-	_, _ = fmt.Fprintln(w, "#EXTM3U")
-	liveExt := "m3u8"
-	if strings.EqualFold(r.URL.Query().Get("output"), "ts") || strings.EqualFold(r.URL.Query().Get("output"), "mpegts") {
-		liveExt = "ts"
+	out := bufio.NewWriterSize(w, 64<<10)
+	_, _ = fmt.Fprintln(out, "#EXTM3U")
+	ext := "m3u8"
+	if output := r.URL.Query().Get("output"); strings.EqualFold(output, "ts") || strings.EqualFold(output, "mpegts") {
+		ext = "ts"
 	}
 	for _, c := range cs {
-		group := strings.TrimSpace(c.Group)
-		if len(c.Groups) > 0 {
-			group = strings.TrimSpace(c.Groups[0].Name)
+		if err := lineup.WriteLive(out, c, i.image(r, l, 0, c.ID, c.Images), base, l.username, l.password, l.channels[c.ID], ext); err != nil {
+			panic(http.ErrAbortHandler)
 		}
-		if group == "" {
-			group = "Live TV"
-		}
-		_, _ = fmt.Fprintf(w, "#EXTINF:-1 tvg-id=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n%s/live/%s/%s/%d.%s\n", cleanM3U(c.ID), cleanM3U(i.image(r, l, 0, c.ID, c.Images)), cleanM3U(group), cleanM3U(c.Name), base, l.username, l.password, l.channels[c.ID], liveExt)
 	}
-	// Movies are emitted a page at a time; exporting never accumulates the catalogue.
-	if err := i.walk(r, l, "movie", func(l login, t frontend.Title, cat string) error {
-		_, err := fmt.Fprintf(w, "#EXTINF:-1 group-title=\"Movies\",%s\n%s/movie/%s/%s/%d.mkv\n", cleanM3U(t.Title), base, l.username, l.password, l.ids[t.Key])
-		return err
-	}); err != nil {
-		return
+	if cached != nil {
+		err = lineup.WriteSnapshot(out, cached, base, l.username, l.password)
+	} else {
+		err = i.writeLineup(r, l, out, base)
 	}
-	_ = i.walk(r, l, "show", func(_ login, show frontend.Title, _ string) error {
-		return i.children(r, l, show.Key, func(season frontend.Title) error {
-			if string(season.Type) != "season" {
-				return nil
-			}
-			return i.children(r, l, season.Key, func(ep frontend.Title) error {
-				if string(ep.Type) != "episode" {
-					return nil
-				}
-				_, err := fmt.Fprintf(w, "#EXTINF:-1 group-title=\"Series\",%s S%02dE%02d %s\n%s/series/%s/%s/%d.mkv\n", cleanM3U(show.Title), ep.Season, ep.Episode, cleanM3U(ep.Title), base, l.username, l.password, l.ids[ep.Key])
-				return err
-			})
-		})
-	})
+	if err != nil || out.Flush() != nil {
+		panic(http.ErrAbortHandler)
+	}
 }

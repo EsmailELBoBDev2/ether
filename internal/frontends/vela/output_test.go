@@ -3,6 +3,7 @@ package vela
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -133,10 +134,108 @@ func TestVelaPlaybackOutputInvariants(t *testing.T) {
 			t.Fatal("seek origin was doubled/lost", w.Code, s.plan)
 		}
 	})
+	t.Run("seek to the end of a finite HLS title", func(t *testing.T) {
+		const duration = 2762880 * time.Millisecond
+		var started []time.Duration
+		var reported frontend.Timeline
+		var stopped bool
+		sessions := frontendtest.Sessions{
+			StartStreamFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, req frontend.StreamRequest) (string, error) {
+				started = append(started, req.Position)
+				return "/sessions/media/session/grant/master.m3u8", nil
+			},
+			ReportFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, timeline frontend.Timeline) error {
+				reported = timeline
+				return nil
+			},
+			StopFunc: func(context.Context, frontend.SessionAccess, string) error {
+				stopped = true
+				return nil
+			},
+		}
+		s := &playSession{
+			id: "session", titleID: "episode", scope: "fake-family", viewer: 1, device: "dev-1",
+			source: 1, seek: 1, signal: make(chan struct{}),
+			media: core.MediaInfo{Duration: duration, Streams: []core.StreamInfo{
+				{Type: "video", Codec: "h264"},
+				{Type: "audio", Codec: "eac3", Channels: 6, Language: "eng"},
+			}},
+			plan: object{"sessionId": "session", "state": "paused", "selectedPathId": "primary",
+				"paths": []object{{"id": "primary", "transport": "hls"}}},
+		}
+		i := &instance{host: frontend.Host{Identity: identityFake{}, Sessions: sessions}, sessions: map[string]*playSession{"session": s}}
+		seek := func(seconds float64, generation int) object {
+			t.Helper()
+			r := velaReq("POST", "/vela/v0/sessions/session/commands", "")
+			r.SetPathValue("id", "session")
+			raw := json.RawMessage(fmt.Sprintf(`{"kind":"seek","positionSeconds":%g,"sourceGeneration":1,"seekGeneration":%d}`, seconds, generation))
+			w := httptest.NewRecorder()
+			i.command(w, r.WithContext(context.WithValue(r.Context(), bodyKey{}, raw)))
+			var plan object
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil {
+				t.Fatalf("seek response %d: %s", w.Code, w.Body.String())
+			}
+			return plan
+		}
+		if plan := seek(2761, 1); plan["state"] != "paused" || len(started) != 1 || started[0] != 2761*time.Second {
+			t.Fatalf("ordinary seek: %+v, stream starts %v", plan, started)
+		}
+		plan := seek(duration.Seconds()-0.0001, 2)
+		if plan["state"] != "ended" || plan["positionSeconds"] != duration.Seconds() || plan["seekGeneration"] != float64(3) {
+			t.Fatalf("end seek: %+v", plan)
+		}
+		if !stopped || len(started) != 1 || reported.State != "ended" || reported.Position != duration || reported.Duration != duration {
+			t.Fatalf("end seek side effects: stopped %v, starts %v, report %+v", stopped, started, reported)
+		}
+		eventPlan, _ := s.events[len(s.events)-1]["plan"].(object)
+		if eventPlan["state"] != "ended" || eventPlan["positionSeconds"] != duration.Seconds() {
+			t.Fatalf("end seek event: %+v", eventPlan)
+		}
+	})
 	t.Run("sanitized manifests", func(t *testing.T) {
 		got := sanitizePlaylist("#EXTM3U\n#EXT-X-MAP:URI=\"https://provider.invalid/source/init.mp4?token=secret\"\n/sessions/media/id/grant/00001.m4s?token=secret\n")
 		if strings.Contains(got, "secret") || strings.Contains(got, "grant") || strings.Contains(got, "provider") || !strings.Contains(got, `URI="init.mp4"`) {
 			t.Fatal(got)
 		}
 	})
+}
+
+func TestPublishedSessionOutputRefreshIsolation(t *testing.T) {
+	output := &outputFixture{rungs: []core.HLSRung{{ID: "base", Width: 1920, Height: 1080, Bandwidth: 8000000, OutputCodecs: "avc1.640029,mp4a.40.2"}}}
+	i := &instance{host: frontend.Host{Sessions: &frontendtest.Sessions{
+		TranscodeForFunc: func(context.Context, string) (core.HLSSession, bool) { return output, true },
+	}}}
+	s := &playSession{source: 1, seek: 1, plan: object{"paths": []object{{
+		"id": "primary", "transport": "hls", "url": "/sessions/media/session/grant/master.m3u8", "qualities": []object{},
+	}}}}
+
+	// A published plan may be snapshotted by the output watcher at any time.
+	// Refreshing its private copy must never mutate the live map concurrently.
+	s.mu.Lock()
+	refresh := s.outputSnapshot()
+	s.mu.Unlock()
+	start := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-start
+		for range 100 {
+			s.mu.Lock()
+			_ = s.outputSnapshot()
+			s.mu.Unlock()
+		}
+	}()
+	close(start)
+	for range 100 {
+		i.refreshOutput(context.Background(), "session", refresh)
+	}
+	<-done
+
+	s.mu.Lock()
+	s.applyOutput(refresh)
+	codec := s.plan["paths"].([]object)[0]["qualities"].([]object)[0]["videoCodec"]
+	s.mu.Unlock()
+	if codec != "avc1.640029" {
+		t.Fatalf("refreshed codec = %v, want avc1.640029", codec)
+	}
 }

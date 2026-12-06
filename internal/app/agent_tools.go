@@ -33,14 +33,12 @@ import (
 func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 	startedAt := time.Now()
 	deps := builtin.Deps{
-		OnAir:        a.onair,
 		Status:       &appStatusService{a: a, startedAt: startedAt},
 		Playback:     a.state,
 		Resolver:     &appResolverService{a: a},
 		Logs:         &appLogService{a: a},
 		Catalog:      a.catalog,
 		Collections:  a.collections,
-		LiveTV:       a.livetv,
 		Sources:      &appSourceService{a: a},
 		Plugins:      &appPluginService{a: a},
 		Approvals:    &appApprovalReader{a: a},
@@ -57,7 +55,13 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 		},
 		Routes: a.consoleRoutes,
 	}
-	built := builtin.All(deps)
+	if a.livetv != nil {
+		deps.LiveTV = a.livetv
+	}
+	if a.onair != nil {
+		deps.OnAir = a.onair
+	}
+	built := append(builtin.All(deps), a.arrTools()...)
 	if err := c.Register(built...); err != nil {
 		return err
 	}
@@ -300,6 +304,12 @@ func (s *appStatusService) Health(ctx context.Context) ([]builtin.HealthCheck, e
 			det = cap.Notice
 		}
 		out = append(out, builtin.HealthCheck{Name: "Transcoder", Status: st, Detail: det})
+	}
+
+	if cs := s.a.clientsStatusValue(); cs.ReadOnly {
+		if summary := missingClientsSummary(cs); summary != "" {
+			out = append(out, builtin.HealthCheck{Name: "Web clients", Status: "attention", Detail: summary})
+		}
 	}
 
 	return out, nil
@@ -854,6 +864,7 @@ func (qs *appQualityRulesService) QualityRules(ctx context.Context, includeDevic
 						Product:    d.App,
 						Platform:   d.Platform,
 						Device:     d.Device,
+						Model:      d.Model,
 						DeviceName: d.Name,
 					}
 					name := firstNonEmptyStr(d.Name, d.App, d.Device, d.ClientIdentifier)
@@ -906,6 +917,7 @@ func (qs *appQualityRulesService) ExplainQuality(ctx context.Context, req builti
 					Product:  d.App,
 					Platform: d.Platform,
 					Device:   d.Device,
+					Model:    d.Model,
 				}
 				return true
 			}
@@ -932,8 +944,8 @@ func (qs *appQualityRulesService) ExplainQuality(ctx context.Context, req builti
 					found = lookupSeenClient(dev.Value)
 				case "type":
 					for _, d := range clientreg.Devices() {
-						if d.Name == dev.Value {
-							client = qualityClient{ID: req.ClientID, Name: d.Name, Product: d.Identity.Product, Platform: d.Identity.Platform, Device: d.Identity.Device}
+						if d.TypeID() == dev.Value {
+							client = qualityClient{ID: req.ClientID, Name: d.Name, Product: d.Identity.Product, Platform: d.Identity.Platform, Device: d.Identity.Device, Model: d.Identity.Model}
 							found = true
 							break
 						}
@@ -1027,6 +1039,7 @@ func (qs *appQualityRulesService) ExplainQuality(ctx context.Context, req builti
 		Platform:   client.Platform,
 		Device:     client.Device,
 		DeviceName: devName,
+		Model:      client.Model,
 		Remote:     req.Remote,
 		User:       u,
 	}
@@ -1070,7 +1083,7 @@ func (qs *appQualityRulesService) ExplainQuality(ctx context.Context, req builti
 }
 
 func (qs *appQualityRulesService) ValidateQuality(ctx context.Context, mutate func(*config.Quality) error) (config.Quality, error) {
-	next := qs.a.cfg.Get()
+	next := qs.a.cfg.Clone()
 	if err := mutate(&next.Quality); err != nil {
 		return config.Quality{}, err
 	}

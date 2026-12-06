@@ -68,11 +68,11 @@ func (s *Server) playlistListingMetadata(ctx context.Context, pl *frontend.Playl
 			st, hasState = loaded, true
 		}
 	}
-	return s.playlistListingMetadataWithState(ctx, pl, st, hasState)
+	return s.playlistListingMetadataWithState(ctx, pl, s.playlistType(ctx, pl), st, hasState)
 }
 
-func (s *Server) playlistListingMetadataWithState(ctx context.Context, pl *frontend.Playlist, st frontend.WatchStatus, hasState bool) model.Metadata {
-	md := s.playlistMetadata(ctx, pl)
+func (s *Server) playlistListingMetadataWithState(ctx context.Context, pl *frontend.Playlist, playlistType string, st frontend.WatchStatus, hasState bool) model.Metadata {
+	md := s.playlistMetadataOfType(ctx, pl, playlistType)
 	md.ViewCount = 1
 	md.LastViewedAt = md.AddedAt
 	if hasState && (!st.UpdatedAt.IsZero() || st.ViewCount > 0 || !st.LastViewedAt.IsZero()) {
@@ -151,61 +151,83 @@ func (s *Server) writePlaylistListing(w http.ResponseWriter, r *http.Request) {
 		mc.Meta = playlistMeta(r)
 	}
 	var rows []model.Metadata
+	allowedType := func(typ string) bool {
+		return q.Get("playlistType") == "" || slices.Contains(strings.Split(q.Get("playlistType"), ","), typ)
+	}
+	allowedKind := !q.Has("type") || q.Get("type") == "15" || q.Get("type") == "-1"
+	titleContains := func(title string) bool {
+		return strings.Contains(strings.ToLower(title), strings.ToLower(q.Get("title")))
+	}
 	if s.playlists() != nil && pr.User != nil {
 		pls, err := s.playlists().List(ctx, pr.User.ID)
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
 		}
-		// A sectionID filter keeps playlists with an entry the named
-		// sections list, resolved for every entry at once.
+		// Resolve explicit playlist members in batches for section and type filters.
+		var keys []frontend.RatingKey
+		var playlistKeys []frontend.RatingKey
+		for i := range pls {
+			if pls[i].UserID == pr.User.ID {
+				keys = append(keys, pls[i].Items...)
+				playlistKeys = append(playlistKeys, pls[i].Key)
+			}
+		}
+		pluginTitles := s.playlistPluginTitles(ctx, keys)
 		var entrySecs map[frontend.RatingKey]Section
 		if section := q.Get("sectionID"); section != "" {
-			var keys []frontend.RatingKey
-			for i := range pls {
-				if pls[i].UserID == pr.User.ID {
-					keys = append(keys, pls[i].Items...)
-				}
-			}
-			entrySecs = s.keySections(withPreferredSections(ctx, sectionIDList(section)...), keys)
+			entrySecs = s.playlistEntrySections(withPreferredSections(ctx, sectionIDList(section)...), keys, pluginTitles)
+		}
+		tracks := s.playlistTrackTypes(pluginTitles)
+		var states map[frontend.RatingKey]frontend.WatchStatus
+		if len(playlistKeys) > 0 && s.state() != nil {
+			states, _ = s.state().GetMany(ctx, pr.User.ID, playlistKeys)
 		}
 		for i := range pls {
 			pl := &pls[i]
 			if pl.UserID != pr.User.ID {
 				continue
 			}
-			if pt := q.Get("playlistType"); pt != "" && !strings.Contains(","+pt+",", ",video,") {
-				continue
+			typ := playlistMembershipType(pl.Items, tracks)
+			if smartAudioSection(pl.SmartURI) != 0 {
+				typ = "audio"
 			}
-			if q.Has("type") && q.Get("type") != "15" && q.Get("type") != "-1" {
+			if !allowedKind || !allowedType(typ) {
 				continue
 			}
 			if q.Get("smart") == "1" && !pl.Smart || q.Get("smart") == "0" && pl.Smart {
 				continue
 			}
-			if title := q.Get("title"); title != "" && !strings.Contains(strings.ToLower(pl.Title), strings.ToLower(title)) {
+			if !titleContains(pl.Title) {
 				continue
 			}
-			if section := q.Get("sectionID"); section != "" {
-				found := len(pl.Items) == 0 && pl.SmartURI == ""
-				for _, key := range pl.Items {
-					if sec, ok := entrySecs[key]; ok && slices.Contains(strings.Split(section, ","), strconv.Itoa(sec.ID)) {
-						found = true
-						break
-					}
+			if section := q.Get("sectionID"); section != "" && !s.playlistInSection(pl, section, entrySecs) {
+				continue
+			}
+			st, hasState := states[pl.Key]
+			rows = append(rows, s.playlistListingMetadataWithState(ctx, pl, typ, st, hasState))
+		}
+	}
+	if allowedKind && allowedType("audio") && q.Get("smart") != "1" {
+		sections := sectionIDList(q.Get("sectionID"))
+		for _, sec := range s.userSections(pr.User) {
+			if string(sec.Type) != plexBaseArtist || q.Get("sectionID") != "" && !slices.Contains(sections, sec.ID) {
+				continue
+			}
+			for _, level := range sec.ListLevels {
+				page, err := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), frontend.ItemQuery{
+					Level: level, Limit: maxExpand, NoTotal: true, SuppressExpand: true, PluginScanLimit: maxExpand,
+				})
+				if err != nil {
+					s.writeErr(w, r, err)
+					return
 				}
-				if pl.SmartURI != "" {
-					for _, id := range strings.Split(section, ",") {
-						if strings.HasPrefix(pl.SmartURI, "/library/sections/"+id+"/") {
-							found = true
-						}
+				for _, title := range page.Items {
+					if kindTypeForBase(plexBaseArtist, string(title.Type), &title) == "playlist" && titleContains(title.Title) {
+						rows = append(rows, s.metadata(ctx, pr, &title, renderOpts{storedOnly: true}))
 					}
-				}
-				if !found {
-					continue
 				}
 			}
-			rows = append(rows, s.playlistListingMetadata(ctx, pl))
 		}
 	}
 	key, dir := parseSortParam(q.Get("sort"))
@@ -287,17 +309,54 @@ func playlistItemsMeta(r *http.Request, types map[frontend.MediaType]bool) *mode
 // playlistRows is one page of a stored playlist's items: the window's
 // rendered rows, and the totals the container reports for every item.
 type playlistRows struct {
-	rows        []model.Metadata
-	total, lo   int
-	durationSec int64 // the sum of every item's duration in whole seconds
-	types       map[frontend.MediaType]bool
+	rows         []model.Metadata
+	total, lo    int
+	durationSec  int64 // the sum of every item's duration in whole seconds
+	types        map[frontend.MediaType]bool
+	playlistType string
+}
+
+type playlistTitleRowsCatalog interface {
+	PlaylistTitleRows(context.Context, []frontend.RatingKey, frontend.TitleFacts) (map[frontend.RatingKey]frontend.Title, error)
+	frontend.CachedTitleBatchReader
+}
+
+func (s *Server) storedPlaylistTitles(ctx context.Context, pr *Request, keys []frontend.RatingKey, cat playlistTitleRowsCatalog) ([]frontend.Title, error) {
+	var catalogue, plugin []frontend.RatingKey
+	for _, key := range keys {
+		if key.IsPluginKey() {
+			plugin = append(plugin, key)
+		} else {
+			catalogue = append(catalogue, key)
+		}
+	}
+	vis := s.visibilityCtx(ctx)
+	rows, err := cat.PlaylistTitleRows(ctx, catalogue, vis.TitleFacts(pr.User))
+	if err != nil {
+		return nil, err
+	}
+	pluginRows := s.kindItemsBatch(ctx, pr, plugin)
+	titles := make([]frontend.Title, 0, len(keys))
+	for _, key := range keys {
+		row, ok := rows[key]
+		if key.IsPluginKey() {
+			row, ok = pluginRows[key]
+		}
+		if ok {
+			titles = append(titles, row)
+		}
+	}
+	return s.visibleTitlesWith(vis, pr.User, titles), nil
 }
 
 // playlistItemRows lists a playlist's items and renders only the page the
 // client asked for: a 3000-item playlist read 50 at a time renders 50 rows,
 // not every item for each page.
 func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend.Playlist, q url.Values) (playlistRows, error) {
+	ctx = frontend.WithCatalogViewer(ctx, pr.User)
 	var titles []frontend.Title
+	catalogue, compact := s.catalog().(playlistTitleRowsCatalog)
+	compact = compact && pl.SmartURI == ""
 	if pl.SmartURI != "" {
 		all := *pr
 		all.HasPage, all.Start, all.Size = true, 0, maxExpand
@@ -306,13 +365,20 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 		if err != nil {
 			return playlistRows{}, err
 		}
+	} else if compact {
+		var err error
+		titles, err = s.storedPlaylistTitles(ctx, pr, pl.Items, catalogue)
+		if err != nil {
+			return playlistRows{}, err
+		}
 	} else {
-		titles = s.visibleTitles(pr.User, s.getTitles(ctx, pl.Items))
+		titles = s.visibleTitlesWith(s.visibilityCtx(ctx), pr.User, s.getTitles(ctx, pl.Items))
 	}
 	types := map[frontend.MediaType]bool{}
 	for _, t := range titles {
-		types[t.Type] = true
-		if t.Type == frontend.TypeEpisode {
+		typ := frontend.MediaType(s.plexTypeFor(&t))
+		types[typ] = true
+		if typ == frontend.TypeEpisode {
 			types[frontend.TypeSeason] = true
 			types[frontend.TypeShow] = true
 		}
@@ -322,11 +388,13 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 	// Resolve parent identities once, retaining first appearance rather than sorting membership.
 	selected := make([]frontend.Title, 0, len(titles))
 	seen := map[frontend.RatingKey]bool{}
+	var parentKeys []frontend.RatingKey
 	for _, t := range titles {
 		if unknown {
 			continue
 		}
-		if t.Type == frontend.TypeEpisode && (want == frontend.TypeShow || want == frontend.TypeSeason) {
+		typ := frontend.MediaType(s.plexTypeFor(&t))
+		if typ == frontend.TypeEpisode && (want == frontend.TypeShow || want == frontend.TypeSeason) {
 			key := t.ShowKey
 			if want == frontend.TypeSeason {
 				key = titleParent(&t)
@@ -335,12 +403,32 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 				continue
 			}
 			seen[key] = true
+			if compact && !key.IsPluginKey() {
+				parentKeys = append(parentKeys, key)
+				selected = append(selected, frontend.Title{Key: key})
+				continue
+			}
 			if parent, err := s.metadataTitle(ctx, pr, key); err == nil {
 				selected = append(selected, *parent)
 			}
-		} else if want == "" || want == t.Type {
+		} else if want == "" || want == typ {
 			selected = append(selected, t)
 		}
+	}
+	if len(parentKeys) > 0 {
+		parents, err := catalogue.PlaylistTitleRows(ctx, parentKeys, s.visibilityCtx(ctx).TitleFacts(pr.User))
+		if err != nil {
+			return playlistRows{}, err
+		}
+		resolved := selected[:0]
+		for _, t := range selected {
+			if t.Type != "" {
+				resolved = append(resolved, t)
+			} else if parent, ok := parents[t.Key]; ok {
+				resolved = append(resolved, parent)
+			}
+		}
+		selected = resolved
 	}
 	// Reuse SQL browse predicates with an explicit key bound. This cannot scan the
 	// library; the stored list is the only candidate set, and its order is restored.
@@ -350,7 +438,9 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 		case "sort", "limit", "type", "includeMeta", "X-Plex-Container-Start", "X-Plex-Container-Size":
 			continue
 		}
-		filterQuery[key] = vals
+		if !queryParamIgnored(key) {
+			filterQuery[key] = vals
+		}
 	}
 	if len(filterQuery) > 0 && len(selected) > 0 {
 		allowed := map[frontend.RatingKey]bool{}
@@ -399,10 +489,28 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 			}
 		}
 	}
-	out := playlistRows{total: len(selected), types: types}
+	playlistType := "video"
+	if len(types) == 1 && types[plexBaseTrack] {
+		playlistType = "audio"
+	}
+	out := playlistRows{total: len(selected), types: types, playlistType: playlistType}
 	lo, hi := pr.window(len(selected))
 	out.lo = lo
 	page := selected[lo:hi]
+	if compact && len(page) > 0 {
+		// Membership decisions used partial rows. Only the page needs artwork,
+		// credits and other presentation fields.
+		details, err := catalogue.CachedGetMany(ctx, titleKeys(page))
+		if err != nil {
+			return playlistRows{}, err
+		}
+		page = append([]frontend.Title(nil), page...)
+		for i := range page {
+			if t, ok := details[page[i].Key]; ok {
+				page[i] = t
+			}
+		}
+	}
 	if len(selected) > 0 {
 		// As the full render was: an empty window of a non-empty list is an
 		// empty, not absent, row list.
@@ -411,7 +519,14 @@ func (s *Server) playlistItemRows(ctx context.Context, pr *Request, pl *frontend
 	state := s.stateFor(ctx, pr, page)
 	// Each row's Playable check (resumed tracks) reads its series from one
 	// batch of rows.
-	ctx = s.withSeriesRows(ctx, pr.User, page)
+	series := append([]frontend.Title(nil), page...)
+	for i, t := range selected {
+		if (i < lo || i >= hi) && t.Runtime <= 0 && t.ShowKey != 0 && isPlayable(t.Type) {
+			series = append(series, t)
+		}
+	}
+	ctx = s.withSeriesRows(ctx, pr.User, series)
+	ctx = s.withCachedPlexMeta(ctx, page)
 	var slotPage *slotMediaPage
 	if len(page) > 1 {
 		slotPage = &slotMediaPage{}

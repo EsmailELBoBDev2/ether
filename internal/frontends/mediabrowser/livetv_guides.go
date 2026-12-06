@@ -26,10 +26,10 @@ func liveProgrammeMatches(r *http.Request, p frontend.LiveProgramme) bool {
 }
 func (i *instance) filterLiveChannels(r *http.Request, v *frontend.Viewer, cs []frontend.LiveChannel) ([]frontend.LiveChannel, error) {
 	tags := route.Query(r.URL.Query(), "Tags")
-	favoritesOnly := favoritesRequested(r)
+	favorite := favoriteFilter(r)
 	filtered := []frontend.LiveChannel{}
 	for _, c := range cs {
-		if favoritesOnly && !c.Favorite {
+		if favorite != nil && c.Favorite != *favorite {
 			continue
 		}
 		ok := len(tags) == 0 || i.protocol != "emby"

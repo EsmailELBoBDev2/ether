@@ -2,9 +2,10 @@ package identity
 
 import (
 	"context"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	"net/http"
 	"net/netip"
+
+	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 )
 
 // Locality describes a computed local-vs-remote source classification.

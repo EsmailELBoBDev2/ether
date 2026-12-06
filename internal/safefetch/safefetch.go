@@ -89,6 +89,18 @@ import (
 // scheme, or a host that resolves to a non-public address.
 var ErrBlocked = errors.New("safefetch: blocked non-public destination")
 
+// BlockedAddressError identifies an address refused by destination policy.
+type BlockedAddressError struct {
+	Host string
+	Addr netip.Addr
+}
+
+func (e *BlockedAddressError) Error() string {
+	return fmt.Sprintf("%s: %s resolves to %s", ErrBlocked, e.Host, e.Addr)
+}
+
+func (e *BlockedAddressError) Unwrap() error { return ErrBlocked }
+
 // ErrUnsupportedTransport reports a base transport the guard cannot
 // enforce its policy on: anything that is not a clonable
 // *http.Transport. Guarded clients return it instead of fetching
@@ -101,12 +113,31 @@ var ErrUnsupportedTransport = errors.New("safefetch: unsupported transport")
 // either: a feed must not reach the owner's overlay network.
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 
+// specialNonPublic lists IANA special-purpose ranges that Go's
+// IsGlobalUnicast reports as true because they are outside RFC 1918/4193,
+// link-local and loopback: RFC 1122 "this network", IETF protocol
+// assignments, benchmarking, reserved/broadcast, NAT64, 6to4, Teredo and
+// discard-only. TEST-NET ranges (192.0.2.0/24, 198.51.100.0/24,
+// 203.0.113.0/24, 2001:db8::/32) are intentionally left out so offline
+// tests using documentation addresses keep working.
+var specialNonPublic = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("100::/64"),
+}
+
 var cloudMetadataIP = netip.MustParseAddr("169.254.169.254")
 
 // IsPublicIP reports whether ip is a routable public unicast address.
 // Loopback, RFC 1918 / RFC 4193 private, link-local (including
-// 169.254.0.0/16 cloud metadata), CGNAT, multicast and unspecified
-// addresses are not public.
+// 169.254.0.0/16 cloud metadata), CGNAT, special-purpose, multicast and
+// unspecified addresses are not public.
 func IsPublicIP(ip netip.Addr) bool {
 	if !ip.IsValid() {
 		return false
@@ -116,6 +147,11 @@ func IsPublicIP(ip netip.Addr) bool {
 		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() ||
 		cgnat.Contains(ip) {
 		return false
+	}
+	for _, p := range specialNonPublic {
+		if p.Contains(ip) {
+			return false
+		}
 	}
 	return ip.IsGlobalUnicast()
 }
@@ -210,6 +246,39 @@ func (g *Guard) validatePublicDestination(ctx context.Context, u *url.URL) error
 	return err
 }
 
+type mediaURLPolicyKey struct{}
+
+// WithMediaURLPolicy allows LAN media hosts while excluding local machine,
+// link-local and cloud service addresses at every DNS lookup and redirect.
+func WithMediaURLPolicy(ctx context.Context) context.Context {
+	return context.WithValue(ctx, mediaURLPolicyKey{}, true)
+}
+
+func hasMediaURLPolicy(ctx context.Context) bool {
+	enabled, _ := ctx.Value(mediaURLPolicyKey{}).(bool)
+	return enabled
+}
+
+var mediaCloudServiceAddresses = []netip.Prefix{
+	netip.MustParsePrefix("fd00:ec2::/64"),
+	netip.MustParsePrefix("fd20:ce::254/128"),
+	netip.MustParsePrefix("100.100.100.200/32"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+}
+
+func allowedMediaURLIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !IsPublicIP(ip) && !IsPrivateLANIP(ip) {
+		return false
+	}
+	for _, reserved := range mediaCloudServiceAddresses {
+		if reserved.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
 func allowedTrustedIP(ip netip.Addr, host string, allowLoopback bool) bool {
 	if !ip.IsValid() {
 		return false
@@ -240,14 +309,17 @@ func (g *Guard) resolveValidatedIPs(ctx context.Context, host string, trusted, a
 		return nil, err
 	}
 	for _, ip := range ips {
+		if hasMediaURLPolicy(ctx) && !allowedMediaURLIP(ip) {
+			return nil, &BlockedAddressError{Host: host, Addr: ip}
+		}
 		if !trusted {
 			if !IsPublicIP(ip) {
-				return nil, fmt.Errorf("%w: %s resolves to %s", ErrBlocked, host, ip)
+				return nil, &BlockedAddressError{Host: host, Addr: ip}
 			}
 			continue
 		}
 		if !allowedTrustedIP(ip, host, allowLoopback) {
-			return nil, fmt.Errorf("%w: %s resolves to %s", ErrBlocked, host, ip)
+			return nil, &BlockedAddressError{Host: host, Addr: ip}
 		}
 	}
 	return ips, nil
@@ -588,6 +660,9 @@ func WithTrustedOriginFor(ctx context.Context, trusted, rawURL string) context.C
 
 func trustedRequestPolicy(req *http.Request) (trusted, allowLoopback bool) {
 	ctx := req.Context()
+	if hasMediaURLPolicy(ctx) {
+		return true, false
+	}
 	if to := trustedOrigin(ctx); to != "" && to == originKey(req.URL) {
 		return true, true
 	}
@@ -650,6 +725,10 @@ func (g *Guard) dialChecked(ctx context.Context, network, addr string, trustedPo
 	var lastErr error
 	blocked := false
 	for _, ip := range ips {
+		if hasMediaURLPolicy(ctx) && !allowedMediaURLIP(ip) {
+			blocked = true
+			continue
+		}
 		if network == "tcp4" && ip.Is6() || network == "tcp6" && ip.Is4() {
 			continue
 		}
@@ -949,7 +1028,14 @@ func (p policyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	switch {
 	case proxyURL == nil:
 		bound.URL.Host = dec.poolAddr
-		resp, err = p.direct.RoundTrip(bound)
+		direct := p.direct
+		if bound.Close {
+			// Use an empty, single-use pool so this request cannot share an
+			// existing HTTP/2 connection. The guarded dialer is preserved.
+			direct = direct.Clone()
+			direct.DisableKeepAlives = true
+		}
+		resp, err = direct.RoundTrip(bound)
 	case proxyURL.Scheme == "socks5" || proxyURL.Scheme == "socks5h" || bound.URL.Scheme == "https":
 		// TLS ao destino sobre o CONNECT: o ServerName precisa ser o
 		// hostname original, e o TLSClientConfig do transporte

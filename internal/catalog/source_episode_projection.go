@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -18,9 +21,54 @@ type showOrder struct {
 
 type resolvingEpisodeDefault struct{}
 
+type requestShowOrders struct {
+	mu    sync.Mutex
+	byKey map[core.RatingKey]showOrder
+}
+
 func (c *Catalog) readShowOrders(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]showOrder, error) {
-	out := make(map[core.RatingKey]showOrder, len(keys))
 	keys = uniqueRatingKeys(keys)
+	if len(keys) == 0 || !reqmemo.Active(ctx) || ctx.Value(resolvingEpisodeDefault{}) != nil {
+		return c.queryShowOrders(ctx, keys)
+	}
+	// Projection, inherited policy and receipt admission can all ask for the
+	// same order. Fetch only misses, in a batch, and keep facts for this read.
+	key := fmt.Sprintf("catalog:show-orders:%p:%d:%d:%t:%t", c, c.writeGen.Load(),
+		core.CatalogViewerID(ctx), core.CatalogViewerRestricted(ctx), core.DiscoveryRulesWaived(ctx))
+	memo, _ := reqmemo.Do(ctx, key, func() (*requestShowOrders, error) {
+		return &requestShowOrders{byKey: make(map[core.RatingKey]showOrder)}, nil
+	})
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	out := make(map[core.RatingKey]showOrder, len(keys))
+	var missing []core.RatingKey
+	for _, key := range keys {
+		if order, ok := memo.byKey[key]; !ok {
+			missing = append(missing, key)
+		} else if order.title.Key != 0 {
+			out[key] = order
+		}
+	}
+	if len(missing) > 0 {
+		loaded, err := c.queryShowOrders(ctx, missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range missing {
+			order, found := loaded[key]
+			if found {
+				out[key] = order
+			}
+			if len(memo.byKey) < 4096 {
+				memo.byKey[key] = order
+			}
+		}
+	}
+	return out, nil
+}
+
+func (c *Catalog) queryShowOrders(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]showOrder, error) {
+	out := make(map[core.RatingKey]showOrder, len(keys))
 	for part := range store.Chunks(keys, 200) {
 		args := make([]any, len(part))
 		for i, k := range part {
@@ -51,7 +99,7 @@ func (c *Catalog) readShowOrders(ctx context.Context, keys []core.RatingKey) (ma
 		if batch != nil && ctx.Value(resolvingEpisodeDefault{}) == nil {
 			var unresolved []core.Title
 			for _, item := range items {
-				if item.order.Source == "" {
+				if item.order.Source == "" && item.title.ManualType != "show" {
 					unresolved = append(unresolved, item.title)
 				}
 			}
@@ -64,7 +112,9 @@ func (c *Catalog) readShowOrders(ctx context.Context, keys []core.RatingKey) (ma
 			}
 		}
 		for _, item := range items {
-			if item.order.Source == "" {
+			if item.title.ManualType == "show" {
+				item.order = manualAired
+			} else if item.order.Source == "" {
 				if batch != nil {
 					item.order = normalizeLibraryEpisodeOrder(&item.title, defaults[item.title.Key]).LibraryDefault
 				} else {
@@ -154,6 +204,9 @@ func (c *Catalog) ProjectEpisodeTitles(ctx context.Context, titles []core.Title)
 		if ok {
 			t.EpisodeOrder = choice.order
 			t.ShowIDs = mergeSourceIDs(choice.title.IDs, t.ShowIDs)
+			if t.ManualType == "episode" {
+				t.ManualSearch = choice.title.ManualSearch
+			}
 		}
 		if t.Type == core.TypeSeason {
 			t.ParentKey = t.ShowKey
@@ -181,15 +234,24 @@ func (c *Catalog) ProjectEpisodeTitles(ctx context.Context, titles []core.Title)
 			args = append(args, k, t.EpisodeOrder.Source, t.EpisodeOrder.Kind)
 		}
 		rows, err := c.db.QueryContext(ctx, `WITH chosen(key,provider,order_kind) AS (VALUES `+values+`)
- SELECT e.episode_key,e.season,e.episode,e.absolute,e.air_date,s.season_key,s.title,s.summary,s.poster,s.episode_count,0 AS is_season,e.title,e.summary,e.still,e.runtime_min,s.provider_id
+ SELECT e.episode_key,e.season,e.episode,e.absolute,CASE WHEN d.key IS NOT NULL THEN '' ELSE e.air_date END,s.season_key,s.title,s.summary,s.poster,s.episode_count,0 AS is_season,
+ CASE WHEN n.key IS NOT NULL THEN t.title ELSE e.title END,
+ CASE WHEN v.key IS NOT NULL THEN t.summary ELSE e.summary END,e.still,
+ CASE WHEN r.key IS NOT NULL THEN t.runtime_sec/60 ELSE e.runtime_min END,s.provider_id,
+ COALESCE(d.key,0), COALESCE(r.key,0)
  FROM chosen x JOIN catalog_order_episodes e ON e.episode_key=x.key AND e.provider=x.provider AND e.order_kind=x.order_kind
  JOIN catalog_order_seasons s ON s.show_key=e.show_key AND s.provider=e.provider AND s.order_kind=e.order_kind AND s.season=e.season
+ JOIN catalog_titles t ON t.key=e.episode_key
+ LEFT JOIN catalog_title_overrides d ON d.key=t.key AND d.field='releaseDate'
+ LEFT JOIN catalog_title_overrides n ON n.key=t.key AND n.field='title'
+ LEFT JOIN catalog_title_overrides v ON v.key=t.key AND v.field='summary'
+ LEFT JOIN catalog_title_overrides r ON r.key=t.key AND r.field='runtimeMinutes'
  UNION ALL
- SELECT s.season_key,s.season,0,0,s.air_date,s.season_key,s.title,s.summary,s.poster,s.episode_count,1,'','','',0,s.provider_id
+ SELECT s.season_key,s.season,0,0,s.air_date,s.season_key,s.title,s.summary,s.poster,s.episode_count,1,'','','',0,s.provider_id,0,0
  FROM chosen x JOIN catalog_order_seasons s ON s.season_key=x.key AND s.provider=x.provider AND s.order_kind=x.order_kind
  UNION ALL
  SELECT e.key,0,`+canonicalSpecialNumber+`,0,'',
- COALESCE(s.season_key,3000000000000000+e.show_tmdb*10000),COALESCE(s.title,e.season_title),'','',0,2,'','','',0,''
+ COALESCE(s.season_key,3000000000000000+e.show_tmdb*10000),COALESCE(s.title,e.season_title),'','',0,2,'','','',0,'',0,0
  FROM chosen o JOIN catalog_titles e ON e.key=o.key
  LEFT JOIN catalog_order_seasons s ON s.show_key=e.show_key AND s.provider=o.provider AND s.order_kind=o.order_kind AND s.season=0
  WHERE o.provider<>'tmdb' AND e.type='episode' AND e.season=0 AND e.key<5000000000000000 AND e.show_tmdb>0
@@ -201,7 +263,8 @@ func (c *Catalog) ProjectEpisodeTitles(ctx context.Context, titles []core.Title)
 			var e EpisodeCoordinate
 			var date, name, summary, poster, epTitle, epSummary, still, seasonID string
 			var count, isSeason, runtime int
-			if err := rows.Scan(&e.Key, &e.Season, &e.Episode, &e.Absolute, &date, &e.ParentKey, &name, &summary, &poster, &count, &isSeason, &epTitle, &epSummary, &still, &runtime, &seasonID); err != nil {
+			var dateLock, runtimeLock core.RatingKey
+			if err := rows.Scan(&e.Key, &e.Season, &e.Episode, &e.Absolute, &date, &e.ParentKey, &name, &summary, &poster, &count, &isSeason, &epTitle, &epSummary, &still, &runtime, &seasonID, &dateLock, &runtimeLock); err != nil {
 				rows.Close()
 				return err
 			}
@@ -227,13 +290,16 @@ func (c *Catalog) ProjectEpisodeTitles(ctx context.Context, titles []core.Title)
 						}
 					}
 				} else {
+					if dateLock != 0 {
+						e.AirDate = t.Released
+					}
 					applyEpisodeCoordinate(t, e)
 					t.SeasonTitle = name
 					if epTitle != "" {
 						t.Title = epTitle
 					}
 					t.Summary, t.StillPath = epSummary, still
-					if runtime > 0 {
+					if runtime > 0 || runtimeLock != 0 {
 						t.Runtime = time.Duration(runtime) * time.Minute
 					}
 				}
@@ -249,7 +315,13 @@ func (c *Catalog) ProjectEpisodeTitles(ctx context.Context, titles []core.Title)
 }
 
 func applyEpisodeCoordinate(t *core.Title, e EpisodeCoordinate) {
-	t.Season, t.Episode, t.AbsoluteEpisode = e.Season, e.Episode, e.Absolute
+	t.Season, t.Episode = e.Season, e.Episode
+	// Absolute numbering identifies the underlying episode, not its display
+	// coordinate. Some provider orders (including TVDB official) omit it, so
+	// keep the canonical value hydration already established in that case.
+	if e.Absolute > 0 {
+		t.AbsoluteEpisode = e.Absolute
+	}
 	t.ParentKey, t.EpisodeAirDate = e.ParentKey, e.AirDate
 }
 
@@ -320,7 +392,7 @@ func (c *Catalog) orderedEpisodePage(ctx context.Context, show *core.Title, orde
 	if scheduled {
 		dateFilter = scopedAirAfter
 	}
-	q := ` FROM scoped_episodes e JOIN catalog_titles t ON t.key=e.key WHERE t.adult=0` + filter + ` AND ` + dateFilter
+	q := scopedEpisodeTitles + ` WHERE t.key=e.key AND t.adult=0` + filter + ` AND ` + dateFilter
 	args = append(args, now.Unix(), date)
 	if err := c.db.QueryRowContext(ctx, scope+`SELECT count(*)`+q, args...).Scan(&out.Total); err != nil {
 		return out, err

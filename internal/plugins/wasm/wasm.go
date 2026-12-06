@@ -50,6 +50,9 @@ var ErrPoolBusy = errors.New("timed out waiting for a plugin instance")
 // runtime was closed.
 var ErrClosed = errors.New("plugin is closed")
 
+// ErrMalformedResponse is wrapped when the guest returns an invalid response.
+var ErrMalformedResponse = errors.New("malformed plugin response")
+
 // ErrRequestEncode is wrapped by an *Error when the host cannot encode the
 // request for the guest (e.g. a body that is not valid JSON). The guest
 // never ran, so it is not a plugin crash.
@@ -77,6 +80,26 @@ type Outcome struct {
 	MemoHits       int // hot path: candidates served from the memo
 }
 
+// FrontendUpload describes a staged raw body or multipart files and text fields.
+type FrontendUpload struct {
+	ContentType string               `json:"contentType,omitempty"`
+	Blob        *FrontendUploadBlob  `json:"blob,omitempty"`
+	Files       []FrontendUploadBlob `json:"files,omitempty"`
+	Fields      map[string][]string  `json:"fields,omitempty"`
+}
+
+type FrontendUploadBlob struct {
+	Ref         string `json:"ref"`
+	Size        int64  `json:"size"`
+	SHA256      string `json:"sha256"`
+	SHA1        string `json:"sha1"`
+	MD5         string `json:"md5"`
+	CRC32       string `json:"crc32"`
+	ContentType string `json:"contentType,omitempty"`
+	Field       string `json:"field,omitempty"`
+	Filename    string `json:"filename,omitempty"`
+}
+
 // Request is the HTTP-shaped plugin request (SPEC 5.1.2 / 5.2).
 type Request struct {
 	Op      string              `json:"op,omitempty"`
@@ -89,8 +112,9 @@ type Request struct {
 	// BodyBase64 is the exact request bytes when the caller needs them
 	// byte-for-byte; ContentType is the caller's Content-Type. A non-JSON
 	// body arrives only in BodyBase64.
-	BodyBase64  string `json:"bodyBase64,omitempty"`
-	ContentType string `json:"contentType,omitempty"`
+	BodyBase64  string          `json:"bodyBase64,omitempty"`
+	ContentType string          `json:"contentType,omitempty"`
+	Upload      *FrontendUpload `json:"upload,omitempty"`
 	// Foreground keeps an /ether/job/ call off the background throttle
 	// because a viewer is waiting on it. Host-side only.
 	Foreground bool `json:"-"`
@@ -103,6 +127,11 @@ type Request struct {
 	// deadline up to the AI search bound (still capped by the plugin's
 	// granted deadline). Host-side only.
 	AISearch bool `json:"-"`
+	// CacheHintSearch marks a search-time /ether/debrid/hints ask: Deadline
+	// may extend Play's route deadline up to the plugin's granted deadline,
+	// the unit budget follows it, and the call is refused as busy rather
+	// than wait for a lane or an instance. Host-side only.
+	CacheHintSearch bool `json:"-"`
 }
 
 // Response is the plugin's answer. Body is the raw JSON the plugin produced
@@ -120,8 +149,8 @@ type Response struct {
 // service method: runtime.limits, kv.get, kv.put, kv.delete, kv.list, kv.usage, badges.set, badges.clear, badges.usage, secret.get, secret.set, secret.delete,
 // http.fetch, http.fetchMany, http.fetchToCache, archive.list, archive.open, archive.read, archive.extract, catalog.search, catalog.get, viewers.history,
 // viewers.setWatchState, collections.upsert, kinds.upsert, kinds.delete,
-// kinds.items, sources.resolve, cache.put, cache.open, cache.read, cache.rasterize, cache.delete, frontend.streamURL,
-// folders.list, folders.stat, events.publish, notify.owner, log. Args is a JSON array of positional
+// kinds.items, sources.resolve, cache.put, cache.open, cache.read, cache.stat, cache.usage, cache.rasterize, cache.delete, frontend.streamURL,
+// folders.roots, folders.list, folders.stat, events.publish, notify.owner, calendar.active, log. Args is a JSON array of positional
 // arguments; the result is any JSON value. Return a *Fault to classify the
 // failure (forbidden for a missing or revoked grant).
 type Host interface {
@@ -138,13 +167,13 @@ type HostFunc func(ctx context.Context, name string, args json.RawMessage) (json
 // additionally charges ArchiveExtractUnitsPerMiB per started MiB streamed.
 var DefaultCosts = map[string]int64{
 	"log": 1, "runtime.limits": 1, "kv.get": 5, "kv.put": 10, "kv.delete": 5, "kv.list": 10, "kv.usage": 5, "badges.set": 20, "badges.clear": 10, "badges.usage": 5,
-	"secret.get": 5, "secret.set": 10, "secret.delete": 5, "http.fetch": 100, "http.fetchMany": 100, "http.fetchToCache": 100, "http.hash": 100, "cache.read": 20, "cache.rasterize": 50, "archive.list": 50, "archive.open": 50, "archive.read": 50, "archive.extract": 50, "addon.get": 100, "catalog.search": 50, "catalog.get": 20,
+	"secret.get": 5, "secret.set": 10, "secret.delete": 5, "http.fetch": 100, "http.fetchMany": 100, "http.fetchToCache": 100, "http.hash": 100, "cache.read": 20, "cache.stat": 20, "cache.usage": 5, "cache.rasterize": 50, "archive.list": 50, "archive.open": 50, "archive.read": 50, "archive.extract": 50, "addon.get": 100, "catalog.search": 50, "catalog.get": 20,
 	"viewers.history": 50, "viewers.setWatchState": 50, "collections.upsert": 50,
 	"kinds.upsert": 50, "kinds.delete": 50, "kinds.items": 20, "kinds.visible": 15, "kinds.browse": 20,
 	"kinds.get": 15, "kinds.state": 15, "kinds.favorite": 20, "kinds.played": 20, "kinds.rate": 20, "kinds.favorites": 20,
 	"kinds.playlists": 20, "kinds.playlist": 20, "kinds.playlistCreate": 50, "kinds.playlistUpdate": 50, "kinds.playlistDelete": 20, "kinds.expand": 50, "kinds.search": 50,
 	"sources.resolve": 100, "cache.put": 50, "cache.open": 20, "cache.delete": 10, "frontend.streamURL": 5,
-	"folders.hashStart": 20, "folders.hashPoll": 20, "folders.hashCancel": 20, "folders.hash": 20, "folders.list": 20, "folders.stat": 20, "events.publish": 20, "notify.owner": 20, "settings.get": 5,
+	"folders.frame": 20, "folders.hashStart": 20, "folders.hashPoll": 20, "folders.hashCancel": 20, "folders.hash": 20, "folders.roots": 20, "folders.list": 20, "folders.stat": 20, "events.publish": 20, "notify.owner": 20, "settings.get": 5, "calendar.active": 1,
 	"ai.complete": 200, "media.probe": 100, "screens.invalidate": 10, "screens.putRecords": 20,
 }
 
@@ -273,7 +302,7 @@ func hostCallTimeout(name string) time.Duration {
 	case "http.fetchToCache", "http.hash",
 		"archive.list", "archive.open", "archive.read", "archive.extract",
 		"folders.hash", "folders.hashStart", "folders.hashPoll", "folders.hashCancel",
-		"folders.list", "folders.stat",
+		"folders.list", "folders.stat", "folders.frame",
 		"cache.put", "cache.open", "cache.read", "cache.rasterize", "cache.delete":
 		return 10 * time.Minute
 	default:
@@ -922,16 +951,22 @@ func (p *pool) runMakeFn(ctx context.Context) (in instance, err error) {
 }
 
 func (p *pool) get(ctx context.Context) (instance, error) {
-	in, _, err := p.getInternal(ctx, "", false, false)
+	in, _, err := p.getInternal(ctx, "", false, false, false)
 	return in, err
 }
 
 func (p *pool) getForRoute(ctx context.Context, route string) (instance, uint64, error) {
-	return p.getInternal(ctx, route, true, false)
+	return p.getInternal(ctx, route, true, false, false)
 }
 
 func (p *pool) getForRoutePriority(ctx context.Context, route string, priority bool) (instance, uint64, error) {
-	return p.getInternal(ctx, route, true, priority)
+	return p.getInternal(ctx, route, true, priority, false)
+}
+
+// getForRouteNow lends an idle instance or builds one, and is refused as
+// busy instead of joining the queue.
+func (p *pool) getForRouteNow(ctx context.Context, route string) (instance, uint64, error) {
+	return p.getInternal(ctx, route, true, false, true)
 }
 
 func (p *pool) removeWaiterLocked(target *poolWaiter) bool {
@@ -972,7 +1007,7 @@ func (p *pool) hasWaitersLocked() bool {
 	return len(p.prioWaiters) > 0 || len(p.normWaiters) > 0
 }
 
-func (p *pool) getInternal(ctx context.Context, route string, track, priority bool) (instance, uint64, error) {
+func (p *pool) getInternal(ctx context.Context, route string, track, priority, noWait bool) (instance, uint64, error) {
 	p.mu.Lock()
 	if p.done {
 		p.mu.Unlock()
@@ -1015,6 +1050,10 @@ func (p *pool) getInternal(ctx context.Context, route string, track, priority bo
 		leaseID := p.acquireLeaseLocked(route, track)
 		p.mu.Unlock()
 		return in, leaseID, nil
+	}
+	if noWait {
+		p.mu.Unlock()
+		return nil, 0, &Error{Status: StatusTimeout, Message: ErrPoolBusy.Error(), Err: ErrPoolBusy}
 	}
 	w := &poolWaiter{ch: make(chan instance, 1), priority: priority}
 	if priority {
@@ -1069,6 +1108,9 @@ func (p *pool) put(in instance, healthy bool) {
 }
 
 func (p *pool) putLease(in instance, leaseID uint64, healthy bool) {
+	if js, ok := in.(*jsInstance); ok && js.pendingJobs {
+		healthy = false
+	}
 	p.mu.Lock()
 	p.releaseLeaseLocked(leaseID)
 	if !healthy {
@@ -1337,9 +1379,18 @@ func (p *Plugin) Call(ctx context.Context, req Request) (Response, error) {
 	return resp, err
 }
 
-func (p *Plugin) acquireLane(ctx context.Context, lane chan struct{}, route string) *Error {
+func (p *Plugin) acquireLane(ctx context.Context, lane chan struct{}, route string, noWait bool) *Error {
 	if lane == nil {
 		return nil
+	}
+	if noWait {
+		select {
+		case lane <- struct{}{}:
+			return nil
+		default:
+			p.recordPoolExhaustion(route)
+			return &Error{Status: StatusTimeout, Message: ErrPoolBusy.Error(), Err: ErrPoolBusy}
+		}
 	}
 	select {
 	case lane <- struct{}{}:
@@ -1374,8 +1425,9 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 		return Response{}, out, &Error{Status: StatusError, Message: err.Error(), Err: ErrRequestEncode}
 	}
 	lim := limitsForRequest(p.lim, req.Path)
+	hintSearch := req.CacheHintSearch && OptionalCallPath(req.Path)
 	if req.Deadline > 0 {
-		if req.Deadline < lim.Deadline || (req.AISearch && req.Deadline <= p.lim.Deadline) {
+		if req.Deadline < lim.Deadline || ((req.AISearch || hintSearch) && req.Deadline <= p.lim.Deadline) {
 			lim.Deadline = req.Deadline
 			if ViewerRequestPath(req.Path) {
 				lim.UnitBudget = min(p.lim.UnitBudget, UnitsForDeadline(lim.Deadline))
@@ -1454,21 +1506,21 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 		// with LIFO defer release guarantees putLease returns the instance before
 		// freeing lane slots and prevents deadlocks.
 		if BackgroundPoolPath(req.Path) && p.jobSlots != nil {
-			if laneErr := p.acquireLane(callCtx, p.jobSlots, req.Path); laneErr != nil {
+			if laneErr := p.acquireLane(callCtx, p.jobSlots, req.Path, hintSearch); laneErr != nil {
 				out.Status = laneErr.Status
 				return Response{}, out, laneErr
 			}
 			defer func() { <-p.jobSlots }()
 		}
 		if p.nonResolveSlots != nil {
-			if laneErr := p.acquireLane(callCtx, p.nonResolveSlots, req.Path); laneErr != nil {
+			if laneErr := p.acquireLane(callCtx, p.nonResolveSlots, req.Path, hintSearch); laneErr != nil {
 				out.Status = laneErr.Status
 				return Response{}, out, laneErr
 			}
 			defer func() { <-p.nonResolveSlots }()
 		}
 		if p.sharedWorkSlots != nil && (BackgroundPoolPath(req.Path) || FrontendAdapterPath(req.Path)) {
-			if laneErr := p.acquireLane(callCtx, p.sharedWorkSlots, req.Path); laneErr != nil {
+			if laneErr := p.acquireLane(callCtx, p.sharedWorkSlots, req.Path, hintSearch); laneErr != nil {
 				out.Status = laneErr.Status
 				return Response{}, out, laneErr
 			}
@@ -1487,7 +1539,11 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 			logger:         p.eng.logger,
 			pluginID:       p.id,
 		}
-		in, leaseID, err = p.svc.getForRoutePriority(callCtx, req.Path, false)
+		if hintSearch {
+			in, leaseID, err = p.svc.getForRouteNow(callCtx, req.Path)
+		} else {
+			in, leaseID, err = p.svc.getForRoutePriority(callCtx, req.Path, false)
+		}
 		if err != nil {
 			if errors.Is(err, ErrPoolBusy) {
 				p.recordPoolExhaustion(req.Path)
@@ -1535,11 +1591,11 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 	}
 	if len(respJSON) > MaxResponseBytes {
 		out.Status = StatusError
-		return Response{}, out, &Error{Status: StatusError, Message: "plugin response exceeds size cap"}
+		return Response{}, out, &Error{Status: StatusError, Message: "plugin response exceeds size cap", Err: ErrMalformedResponse}
 	}
-	if err := json.Unmarshal(respJSON, &resp); err != nil {
+	if err := json.Unmarshal(respJSON, &resp); err != nil || strings.TrimSpace(string(respJSON)) == "null" {
 		out.Status = StatusError
-		return Response{}, out, &Error{Status: StatusError, Message: "plugin returned invalid response JSON: " + err.Error()}
+		return Response{}, out, &Error{Status: StatusError, Message: "plugin returned invalid response JSON", Err: ErrMalformedResponse}
 	}
 	if resp.Status == 0 {
 		resp.Status = 200

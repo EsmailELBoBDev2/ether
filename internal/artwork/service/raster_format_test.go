@@ -86,9 +86,9 @@ func TestRasterFormatReusesVariantsAndCoalesces(t *testing.T) {
 	if _, kind, err := image.DecodeConfig(bytes.NewReader(asPNG)); err != nil || kind != "png" {
 		t.Fatal(kind, err)
 	}
-	expired, _, err := c.RasterFormat(ctx, data, "image/png", "jpeg", now.Add(imageTTL+time.Second))
-	if err != nil || &expired[0] == &out[0] {
-		t.Fatal("expired variant retained")
+	later, _, err := c.RasterFormat(ctx, data, "image/png", "jpeg", now.Add(48*time.Hour))
+	if err != nil || &later[0] != &out[0] {
+		t.Fatal("content-addressed variant expired")
 	}
 }
 
@@ -96,7 +96,7 @@ func TestRasterFormatSharesByteBudgetAndDoesNotCacheErrors(t *testing.T) {
 	now := time.Now()
 	ctx := context.Background()
 	source := formatSource(t, 20, 30, color.NRGBA{B: 200, A: 255})
-	encoded, _, err := encodeRasterFormat(source, "jpeg")
+	encoded, _, err := NewRemoteCache(0, nil).RasterFormat(ctx, source, "image/png", "jpeg", now)
 	if err != nil {
 		t.Fatal(err)
 	}

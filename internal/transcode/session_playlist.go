@@ -29,8 +29,13 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing 
 		s.ServeManifest(w, r)
 		return
 	}
+	s.TouchPlaylist()
 	if err := s.awaitLiveTarget(r.Context(), 0); err != nil {
-		http.Error(w, "live playlist unavailable", http.StatusServiceUnavailable)
+		message := "live playlist unavailable"
+		if s.measuredArchive {
+			message = http.StatusText(http.StatusServiceUnavailable)
+		}
+		http.Error(w, message, http.StatusServiceUnavailable)
 		return
 	}
 	s.mu.Lock()
@@ -40,7 +45,14 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing 
 		return
 	}
 	var body []byte
-	if growing && s.archiveInput && s.plan != nil {
+	if s.measuredArchive {
+		if s.inputFailed {
+			s.mu.Unlock()
+			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+			return
+		}
+		body = s.archivePlaylistLocked()
+	} else if growing && s.archiveInput && s.plan != nil {
 		listed := s.listedLocked(0)
 		body = s.scopePlaylistInit(planPlaylist(s.plan, s.container, s.segName, func(n int) bool {
 			return s.discontBeforeLocked(0, n)
@@ -51,8 +63,7 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing 
 	s.notePlaylistLocked(0, body)
 	if s.androidMatroskaHLS && s.container == ContainerMatroska {
 		// Match PMS 1.42.2's Android segmented-Matroska playlist contract
-		// (rex subtitles_s1422.json). In particular, do not claim the
-		// unindexed copy plan's empty/GOP aliases are independent segments.
+		// (rex subtitles_s1422.json). Its native player keeps a single init.
 		body = bytes.ReplaceAll(body, []byte("#EXT-X-PLAYLIST-TYPE:VOD\n"), nil)
 		body = bytes.ReplaceAll(body, []byte("#EXT-X-INDEPENDENT-SEGMENTS\n"), nil)
 		body = bytes.Replace(body, []byte("#EXT-X-MEDIA-SEQUENCE:"), []byte("#EXT-X-ALLOW-CACHE:NO\n#EXT-X-MEDIA-SEQUENCE:"), 1)
@@ -93,6 +104,9 @@ func (s *Session) scopePlaylistInit(body []byte) []byte {
 }
 
 func (s *Session) renderMediaPlaylistLocked(t int) []byte {
+	if s.measuredMKV {
+		return s.measuredMatroskaPlaylistLocked()
+	}
 	independent := !s.requireIndependentProof || s.segmentsIndependent
 	if s.liveInput && s.total == 0 && !s.isDASH() {
 		return s.livePlaylistLocked(t, func(n int) bool { return s.discontBeforeLocked(t, n) })
@@ -276,6 +290,11 @@ type runPlan struct {
 // length for ffmpeg's muxer and the segment where the mode changes.
 func (s *Session) runPlanLocked(seg int) runPlan {
 	rp := runPlan{decision: s.trackDecisionLocked(s.wantTrack), hlsDur: s.segDur, planEnd: -1, rate: s.vbvRateLocked(s.wantTrack)}
+	if s.sourceLimitKbps > 0 && s.info.Video() != nil {
+		rp.decision = sourceLimitedDecision(rp.decision, s.info, s.sourceLimitPicture)
+		rp.mode = ModeTranscode
+		return rp
+	}
 	if s.copyFallback {
 		// Keep the published geometry, but never return to the failed copy
 		// mode on a seek, a governor boundary, or a rendition switch.
@@ -481,7 +500,7 @@ func (s *Session) establishLiveTargetLocked(d time.Duration) {
 func (s *Session) awaitLiveTarget(ctx context.Context, track int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.liveInput || s.total != 0 || s.isDASH() {
+	if !s.measuredArchive && !s.measuredMKV && (!s.liveInput || s.total != 0 || s.isDASH()) {
 		return nil
 	}
 	timeout := s.m.opts.stallTimeout
@@ -490,19 +509,19 @@ func (s *Session) awaitLiveTarget(ctx context.Context, track int) error {
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
-	for s.liveTarget == 0 {
+	for s.liveTarget == 0 || (s.measuredArchive && len(s.archiveEnds) == 0) || s.measuredMatroskaAwaitOpeningLocked() {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if s.closed {
 			return fmt.Errorf("transcode: session closed")
 		}
-		if s.failErr != nil {
+		if s.failErr != nil && (!s.measuredArchive || s.inputFailed || s.sessionExhausted) {
 			return s.failErr
 		}
 		// Live lazy/ladder sessions cannot wait for a segment GET: there is no
 		// media URL to request until this first playlist can be published.
-		if s.cur == nil {
+		if s.cur == nil && (!s.measuredArchive || !s.pendingStart) {
 			s.wantTrack = track
 			if err := s.startRunForLocked(0, false, "live playlist startup"); err != nil {
 				return err

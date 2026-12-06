@@ -156,7 +156,7 @@ func (b *Broker) WarmDetail(ctx context.Context, req frontend.PlanRequest) bool 
 	if req.Caps.ClientIP != "" {
 		declared.ClientIP = req.Caps.ClientIP
 	}
-	if v, err = b.confirm(ctx, v, declared); err != nil {
+	if v, err = b.confirmPreview(ctx, v, declared, true); err != nil {
 		return false
 	}
 	lookup := b.deps.MediaLookup
@@ -170,5 +170,7 @@ func (b *Broker) WarmDetail(ctx context.Context, req frontend.PlanRequest) bool 
 	if req.Intent.DeclaredCaps {
 		b.rememberPlayCaps(v, req.Protocol, req.Device, req.Item, declared)
 	}
-	return warm.Prewarm(context.WithoutCancel(ctx), v, req.Item, b.playCaps(v, req.Protocol, req.Device, declared), core.PrewarmOptions{Reason: core.PrewarmDetail, PlayIntent: true})
+	return warm.Prewarm(context.WithoutCancel(ctx), v, req.Item, b.playCaps(v, req.Protocol, req.Device, declared), core.PrewarmOptions{
+		Reason: core.PrewarmDetail, PlayIntent: true, MetadataOnly: true,
+	})
 }

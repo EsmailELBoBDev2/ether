@@ -67,6 +67,8 @@ type Options struct {
 	// AccountLayer supplies cached account defaults from the frontend. It sits
 	// under the viewer's own row and user 0. A missing callback skips it.
 	AccountLayer func(context.Context, int64) (AccountLayer, bool)
+	// ViewerGeneration changes when account defaults or viewer membership change.
+	ViewerGeneration func() uint64
 }
 
 // AccountLayer is a frontend-provided default language layer.
@@ -88,7 +90,9 @@ type Service struct {
 	mu      sync.Mutex
 	// rulesCache remembers merged rules until a preference write. Playback
 	// still applies the rules on every plan; it does not re-read them.
-	rulesCache map[rulesCacheKey]cachedRules
+	rulesCache       map[rulesCacheKey]cachedRules
+	rulesGeneration  uint64
+	viewerGeneration uint64
 }
 
 type cachedRules struct {
@@ -99,6 +103,7 @@ type cachedRules struct {
 func (s *Service) forgetRules() {
 	s.mu.Lock()
 	s.rulesCache = nil
+	s.rulesGeneration++
 	s.mu.Unlock()
 }
 
@@ -522,6 +527,12 @@ func pick(streams []core.StreamInfo, kind string, want []string, style string, f
 	return best
 }
 
+// DefaultAudio selects an audio stream position from the supplied language
+// order and title language, without fetching a viewer's saved track selection.
+func DefaultAudio(info core.MediaInfo, wanted []string, original string) int {
+	return pick(info.Streams, "audio", wanted, "", false, nil, original)
+}
+
 // Select returns positions in MediaInfo.Streams, never ffprobe indices.
 func (s *Service) Select(ctx context.Context, user int64, key core.RatingKey, info core.MediaInfo, original string) (Selection, error) {
 	out := Selection{-1, -1}
@@ -574,17 +585,13 @@ func (s *Service) selectRules(ctx context.Context, user int64, key core.RatingKe
 	if !hasB && r.SubtitleMode == "off" && !foreign {
 		return out, nil
 	}
+	foreignUnderstood := false
 	if !hasB && r.SubtitleMode == "foreign-only" {
-		known := r.SubtitleLanguages
+		known := foreignOnlyLanguages(r, server)
 		if len(known) == 0 {
-			known = r.AudioLanguages
-		}
-		if len(known) == 0 {
-			known = viewerLanguages(nil, server)
-		}
-		if len(known) == 0 || (out.Audio >= 0 && rankStreamLanguage(info.Streams[out.Audio], known) > 0) {
 			return out, nil
 		}
+		foreignUnderstood = out.Audio >= 0 && rankStreamLanguage(info.Streams[out.Audio], known) > 0
 	}
 	var bm *Choice
 	if hasB {
@@ -597,14 +604,15 @@ func (s *Service) selectRules(ctx context.Context, user int64, key core.RatingKe
 		bm = &b
 	}
 	style := r.SubtitleStyle
-	// Subtitles off still shows a forced track for foreign audio, and only
-	// a forced one: a full track the viewer never asked for is not "off",
-	// and an image track would be burned into the video (#313).
-	offForeign := !hasB && r.SubtitleMode == "off" && foreign
-	if offForeign {
+	// Subtitles off still shows a forced track for foreign audio, and
+	// foreign-only shows a forced track when the audio is understood — only a
+	// forced one: a full track the viewer never asked for is not "off" or
+	// "foreign-only", and an image track would be burned into the video (#313, #1156).
+	forcedFallback := !hasB && ((r.SubtitleMode == "off" && foreign) || foreignUnderstood)
+	if forcedFallback {
 		style = "forced"
 	}
-	out.Subtitle = pick(info.Streams, "subtitle", subtitleOrder(r, server, original), style, !hasB && r.SubtitleMode == "forced-only" || offForeign, bm, original)
+	out.Subtitle = pick(info.Streams, "subtitle", subtitleOrder(r, server, original), style, !hasB && r.SubtitleMode == "forced-only" || forcedFallback, bm, original)
 	return out, nil
 }
 
@@ -682,6 +690,19 @@ func subtitleOrder(r Rules, server, original string) []string {
 		return appendLanguageFallback(AudioOrder(r.SubtitleLanguages, server, original, false), original)
 	}
 	return appendLanguageFallback(AudioOrder(r.AudioLanguages, server, original, r.PreferOriginal), original)
+}
+
+// foreignOnlyLanguages returns the languages considered understood in
+// foreign-only mode: the viewer's subtitle languages, else their audio
+// languages, else the catalog language.
+func foreignOnlyLanguages(r Rules, server string) []string {
+	if len(r.SubtitleLanguages) > 0 {
+		return append([]string(nil), r.SubtitleLanguages...)
+	}
+	if len(r.AudioLanguages) > 0 {
+		return append([]string(nil), r.AudioLanguages...)
+	}
+	return viewerLanguages(nil, server)
 }
 
 // viewerLanguages is the language the viewer is assumed to understand.

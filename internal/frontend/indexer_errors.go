@@ -17,7 +17,7 @@ const IndexersPausedCode = "indexer_paused"
 
 var playbackErrorLocaleMatcher = language.NewMatcher([]language.Tag{
 	language.English, language.German, language.Spanish, language.French, language.Italian,
-	language.Japanese, language.Korean, language.Dutch, language.Norwegian, language.Polish,
+	language.Japanese, language.Korean, language.Dutch, language.MustParse("nb"), language.Polish,
 	language.MustParse("pt-BR"), language.Russian, language.Swedish, language.Turkish,
 	language.Ukrainian, language.SimplifiedChinese, language.TraditionalChinese,
 	language.Danish, language.Finnish, language.Czech,
@@ -71,22 +71,119 @@ func IndexersPausedMessage(err error, languages ...string) string {
 	return fmt.Sprintf(t.noSearch, strings.Join(reasons, ", "))
 }
 
-// WriteIndexersPaused serves the diagnostic for protocols with plain-text
-// playback errors. Structured decision endpoints use IndexersPausedMessage.
-func WriteIndexersPaused(w http.ResponseWriter, err error, languages ...string) bool {
-	msg := IndexersPausedMessage(err, languages...)
+var sourceProblemText = [...]struct{ budget, rejected string }{
+	{"Indexer daily limit reached", "No release matched this title"},
+	{"Tageslimit des Indexers erreicht", "Kein Release passte zu diesem Titel"},
+	{"Se alcanzó el límite diario del indexador", "Ninguna versión coincidió con este título"},
+	{"Limite quotidienne de l’indexeur atteinte", "Aucune version ne correspondait à ce titre"},
+	{"Limite giornaliero dell’indicizzatore raggiunto", "Nessuna versione corrispondeva a questo titolo"},
+	{"インデクサーの1日の上限に達しました", "このタイトルに一致するリリースはありません"},
+	{"인덱서의 일일 한도에 도달했습니다", "이 제목과 일치하는 릴리스가 없습니다"},
+	{"Daglimiet van indexer bereikt", "Geen enkele release kwam overeen met deze titel"},
+	{"Dagsgrensen for indeksereren er nådd", "Ingen utgivelse samsvarte med denne tittelen"},
+	{"Osiągnięto dzienny limit indeksatora", "Żadne wydanie nie pasowało do tego tytułu"},
+	{"Limite diário do indexador atingido", "Nenhum lançamento correspondeu a este título"},
+	{"Достигнут дневной лимит индексатора", "Ни один релиз не соответствовал этому названию"},
+	{"Indexeraren har nått sin dagsgräns", "Ingen utgåva matchade den här titeln"},
+	{"Dizinleyicinin günlük sınırına ulaşıldı", "Bu başlıkla eşleşen bir sürüm bulunamadı"},
+	{"Досягнуто денного ліміту індексатора", "Жоден реліз не відповідав цій назві"},
+	{"已达到索引器的每日限额", "没有发行版本与此标题匹配"},
+	{"已達索引器的每日限額", "沒有發行版本與此標題相符"},
+	{"Indekserens daglige grænse er nået", "Ingen udgivelse matchede denne titel"},
+	{"Indeksoijan päivittäinen raja on saavutettu", "Yksikään julkaisu ei vastannut tätä nimikettä"},
+	{"Byl dosažen denní limit indexeru", "Žádné vydání neodpovídalo tomuto titulu"},
+}
+
+type playbackProblemReasoner interface {
+	PlaybackProblemReason() core.PlaybackRejectionReason
+}
+
+// PlaybackProblemDetail maps recognized rejection reasons to fixed client
+// text. Plugin-supplied strings belong in diagnostics, outside this response.
+func PlaybackProblemDetail(err error) string {
+	var reason playbackProblemReasoner
+	if errors.Is(err, core.ErrKindCandidatesRejected) && errors.As(err, &reason) {
+		switch reason.PlaybackProblemReason() {
+		case core.PlaybackRejectionSceneDateMismatch:
+			return "No indexed release matched this scene's date."
+		}
+	}
+	return ""
+}
+
+// PlaybackSourceProblemText adds safe structured detail for protocols whose
+// error field has room for more than the single localized summary line.
+func PlaybackSourceProblemText(err error, languages ...string) string {
+	_, _, message := PlaybackSourceProblem(err, languages...)
+	if message == "" {
+		return ""
+	}
+	if detail := PlaybackProblemDetail(err); detail != "" {
+		return message + ": " + detail
+	}
+	return message
+}
+
+var debridThrottledText = [...]string{
+	"%s asked Ether to slow down",
+	"%s hat Ether gebeten, weniger Anfragen zu senden",
+	"%s pidió a Ether que redujera el ritmo de solicitudes",
+	"%s a demandé à Ether de ralentir ses requêtes",
+	"%s ha chiesto a Ether di rallentare le richieste",
+	"%s が Ether にリクエストの頻度を下げるよう求めました",
+	"%s에서 Ether에 요청 빈도를 낮추라고 요청했습니다",
+	"%s heeft Ether gevraagd minder verzoeken te sturen",
+	"%s ba Ether om å sende færre forespørsler",
+	"%s prosi Ether o zmniejszenie częstotliwości żądań",
+	"%s pediu ao Ether para reduzir a frequência das requisições",
+	"%s попросил Ether снизить частоту запросов",
+	"%s bad Ether att skicka färre förfrågningar",
+	"%s, Ether’dan istek sıklığını azaltmasını istedi",
+	"%s попросив Ether зменшити частоту запитів",
+	"%s 要求 Ether 降低请求频率",
+	"%s 要求 Ether 降低請求頻率",
+	"%s bad Ether om at sende færre anmodninger",
+	"%s pyysi Etheriä vähentämään pyyntöjen määrää",
+	"%s požádal Ether o snížení počtu požadavků",
+}
+
+// PlaybackSourceProblem exposes only localised, credential-free diagnostics.
+func PlaybackSourceProblem(err error, languages ...string) (code string, status int, message string) {
+	if msg := IndexersPausedMessage(err, languages...); msg != "" {
+		return IndexersPausedCode, http.StatusServiceUnavailable, msg
+	}
+	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
+	var throttled *core.DebridThrottleError
+	var picked *core.PickedVersionError
+	switch {
+	case errors.As(err, &picked):
+		return "version_unavailable", http.StatusConflict, picked.Error()
+	case errors.As(err, &throttled):
+		return "debrid_throttled", http.StatusTooManyRequests, fmt.Sprintf(debridThrottledText[locale], throttled.Provider)
+	case errors.Is(err, core.ErrBudgetExhausted):
+		return "indexer_budget_exhausted", http.StatusTooManyRequests, sourceProblemText[locale].budget
+	case errors.Is(err, core.ErrKindCandidatesRejected):
+		return "releases_rejected", http.StatusUnprocessableEntity, sourceProblemText[locale].rejected
+	}
+	return "", 0, ""
+}
+
+// WritePlaybackSourceProblem serves the shared source diagnostic for media
+// protocols with plain-text playback errors.
+func WritePlaybackSourceProblem(w http.ResponseWriter, err error, languages ...string) bool {
+	code, status, msg := PlaybackSourceProblem(err, languages...)
 	if msg == "" {
 		return false
 	}
-	w.Header().Set("X-Ether-Media-Error", IndexersPausedCode)
+	w.Header().Set("X-Ether-Media-Error", code)
 	w.Header().Set("Cache-Control", "no-store")
-	http.Error(w, msg, http.StatusServiceUnavailable)
+	http.Error(w, msg, status)
 	return true
 }
 
 // WriteAppConnectionError reports admission failures before media headers are sent.
 func WriteAppConnectionError(w http.ResponseWriter, r *http.Request, err error) {
-	if WriteIndexersPaused(w, err, r.Header.Get("Accept-Language")) {
+	if WritePlaybackPending(w, err, r.Header.Get("Accept-Language")) || WritePlaybackSourceProblem(w, err, r.Header.Get("Accept-Language")) {
 		return
 	}
 	var reqLang *RequiredAudioLanguageError

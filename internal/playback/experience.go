@@ -29,6 +29,8 @@ type experienceState struct {
 	requestedAt time.Time // earliest play request; zero for a prepared-only source
 	reported    bool      // a client timeline arrived
 	pictureAt   time.Time
+	pausedAt    time.Time
+	startPaused time.Duration
 	failure     string
 
 	// First report, the baseline for clients that only report positions.
@@ -111,6 +113,16 @@ func (e *experienceState) observe(now time.Time, explicit bool, pos time.Duratio
 // position advanced proves a picture and dates it back by the advance.
 func (e *experienceState) observeStart(now time.Time, explicit bool, pos time.Duration, state string) {
 	if explicit {
+		if state == "paused" {
+			if e.pausedAt.IsZero() {
+				e.pausedAt = now
+			}
+			return
+		}
+		if !e.pausedAt.IsZero() {
+			e.startPaused += max(0, now.Sub(e.pausedAt))
+			e.pausedAt = time.Time{}
+		}
 		if state == "playing" {
 			e.pictureAt = now
 			e.lastAt, e.lastPos = now, pos
@@ -143,9 +155,9 @@ func (e *experienceState) snapshot(now time.Time) *core.PlayExperience {
 	}
 	out := &core.PlayExperience{Requested: true, StartTime: -1, RequestedAt: e.requestedAt, StartFailure: e.failure, BufferEvents: e.events, Buffering: e.buffered}
 	if !e.pictureAt.IsZero() && e.failure == "" {
-		out.Pictured, out.PicturedAt = true, e.pictureAt
+		out.Pictured, out.PicturedAt, out.StartPaused = true, e.pictureAt, e.startPaused
 		if !e.requestedAt.IsZero() {
-			out.StartTime = max(0, e.pictureAt.Sub(e.requestedAt))
+			out.StartTime = max(0, e.pictureAt.Sub(e.requestedAt)-e.startPaused)
 		}
 	}
 	if d, ok := e.explicitStall(now); ok {
@@ -191,9 +203,25 @@ func (m *Manager) NotePlayRequest(id string, at time.Time) {
 // NoteFailedStart marks a play whose client never showed a picture although
 // it reported playing (a stalled start the server ended).
 func (m *Manager) NoteFailedStart(id, reason string) {
+	m.noteFailedStart(id, "Playback failed before first frame", reason, false)
+}
+
+// NoteAdmissionRefusal records a capacity refusal on a prepared session.
+func (m *Manager) NoteAdmissionRefusal(id, reason string) {
+	m.noteFailedStart(id, "Refused: "+reason, reason, true)
+}
+
+func (m *Manager) noteFailedStart(id, message, reason string, refusal bool) {
 	if s := m.lookup(id); s != nil && reason != "" {
 		clean := OwnerError(errors.New(reason))
 		s.mu.Lock()
+		if refusal && (s.closed || s.caps.NoPlaybackTelemetry || !s.exp.pictureAt.IsZero()) {
+			s.mu.Unlock()
+			return
+		}
+		if refusal {
+			s.exp.noteRequest(s.startedAt)
+		}
 		s.exp.failure = clean
 		s.mu.Unlock()
 		m.log.Warn("playback start failed", "session", s.id, "reason", clean)
@@ -201,9 +229,14 @@ func (m *Manager) NoteFailedStart(id, reason string) {
 			Kind:    "error",
 			Level:   "error",
 			Failing: true,
-			Message: "Playback failed before first frame",
+			Message: OwnerError(errors.New(message)),
 			Detail:  clean,
 		})
-		m.emitSessionFailed(s, s.snapshot(m.now()), "start", errors.New(clean))
+		snap := s.snapshot(m.now())
+		m.emitSessionFailed(s, snap, "start", errors.New(clean))
+		if refusal {
+			snap.Source, snap.Resolution = nil, nil
+			m.publishEvent(Event{Kind: "error", At: m.now(), Session: snap, Error: clean})
+		}
 	}
 }

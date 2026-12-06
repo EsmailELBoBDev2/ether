@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,25 +21,29 @@ type speculativeHealthKey struct{}
 // finish discovery without waiting for an unrelated slow indexer.
 // All workers are cancelled and joined by the Resolve that owns them.
 type searchPreparation struct {
-	mu         sync.Mutex
-	ctx        context.Context
-	svc        *Service
-	req        core.ResolveRequest
-	search     core.SearchRequest
-	profile    core.QualityProfile
-	disabled   bool
-	checks     candidateChecks
-	byID       map[string]*candidateCheck
-	byIdentity map[string]*candidateCheck
-	identities map[string]bool
-	releases   map[string]core.Release
-	all        []core.Release
-	seen       map[string]bool
-	ranked     []candidate
-	first      time.Time
-	closed     bool        // set by close; no check starts after it
-	partial    atomic.Bool // set before returning an early Play start
-	hedge      *time.Timer // pumps again when a held-back grab may start
+	mu              sync.Mutex
+	ctx             context.Context
+	svc             *Service
+	req             core.ResolveRequest
+	search          core.SearchRequest
+	profile         core.QualityProfile
+	preferredID     string
+	disabled        bool
+	deferValidation bool
+	checks          candidateChecks
+	byID            map[string]*candidateCheck
+	byIdentity      map[string]*candidateCheck
+	identities      map[string]bool
+	releases        map[string]core.Release
+	all             []core.Release
+	seen            map[string]bool
+	ranked          []candidate
+	first           time.Time
+	closed          bool        // set by close; no check starts after it
+	partial         atomic.Bool // set before returning an early Play start
+	hedge           *time.Timer // pumps again when a held-back grab may start
+	offerReady      func([]core.Release) bool
+	offerCount      int
 }
 
 // earlyCheckLimit caps speculative checks per Play. Four run at once; a
@@ -47,13 +52,42 @@ type searchPreparation struct {
 const earlyCheckLimit = 32
 
 func newSearchPreparation(ctx context.Context, s *Service, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, pin string) *searchPreparation {
-	return &searchPreparation{ctx: ctx, svc: s, req: req, search: search, profile: profile,
-		disabled:   pin != "" || req.Prefer != "" || s.resolverCfg().OptimisticStart || usesPluginRanking(profile),
-		byID:       map[string]*candidateCheck{},
-		byIdentity: map[string]*candidateCheck{},
-		identities: map[string]bool{},
-		releases:   map[string]core.Release{},
-		seen:       map[string]bool{}}
+	preferredID := req.Prefer
+	explicitSlot := core.IsExplicitVersionSlotSelector(req.Prefer)
+	if core.IsAutoVersionSelector(req.Prefer) {
+		preferredID = ""
+	} else if explicitSlot {
+		// A displayed offer already identifies the intended release.
+		preferredID = core.PlaybackVersionOffer(ctx, req.Prefer).ID
+	}
+	unboundSlot := explicitSlot && preferredID == ""
+	slot, validSlot := parseVersionSlot(req.Prefer)
+	progressiveSlot := unboundSlot && validSlot && playbackSearch(ctx)
+	// The progressive search detaches from the caller's admission context.
+	// Keep cache-only preparation on that context so it cannot search live.
+	p := &searchPreparation{ctx: ctx, svc: s, req: req, search: search, profile: profile,
+		preferredID:     preferredID,
+		disabled:        core.CachedIndexerSearch(ctx) || pin != "" || req.PreferredOnly || (unboundSlot && !progressiveSlot) || usesPluginRanking(profile),
+		deferValidation: s.resolverCfg().OptimisticStart,
+		byID:            map[string]*candidateCheck{},
+		byIdentity:      map[string]*candidateCheck{},
+		identities:      map[string]bool{},
+		releases:        map[string]core.Release{},
+		seen:            map[string]bool{}}
+	if progressiveSlot && !p.disabled {
+		minHeight := slot.placeholderHeight(profile)
+		p.offerReady = func(results []core.Release) bool {
+			// A cold placeholder has no release ID yet. Let the normal
+			// version picker fill that exact slot from the arrived rows,
+			// at the displayed resolution. Admission still checks health.
+			offers, err := s.versionSlotsWithResults(ctx, req, core.MaxVariants, true, results, true)
+			return err == nil && slices.ContainsFunc(offers, func(v core.ReleaseVariant) bool {
+				return v.ID == req.Prefer && v.Release.Info.Height >= minHeight &&
+					(v.Availability == core.VersionInstant || v.Availability == core.VersionCached)
+			})
+		}
+	}
+	return p
 }
 
 func discoveryIdentity(rel core.Release) string {
@@ -93,10 +127,18 @@ func (p *searchPreparation) arrived(batch []core.Release) {
 			r.Info = releaseparse.Parse(r.Name)
 		}
 		p.all = append(p.all, r)
-		added = append(added, r)
+		if p.preferredID == "" || r.ID == p.preferredID {
+			added = append(added, r)
+		}
 	}
 	if p.first.IsZero() {
 		p.first = time.Now()
+	}
+	if p.offerReady != nil && reorder {
+		p.offerCount = 0 // Cache discovery can make an already-seen offer ready.
+	}
+	if p.offerReady != nil || p.deferValidation {
+		return
 	}
 	if len(added) > 0 {
 		ranked, _, err := p.svc.rankCandidatesLocal(p.ctx, p.req, p.search, p.profile, added, nil, "", false)
@@ -132,9 +174,10 @@ func (p *searchPreparation) startFeed() {
 // as a hedge once the first has run past healthHedgeDelay, so a healthy
 // title normally costs one grab.
 func (p *searchPreparation) pumpLocked() {
-	if channelAvailabilityCheck(p.ctx) {
+	if p.deferValidation || channelAvailabilityCheck(p.ctx) || core.PlaybackAudioSearch(p.ctx) != nil {
 		return
 	}
+	background := core.SpeculativeIndexerWork(p.ctx) || core.IsBackgroundCheck(p.ctx)
 	if p.closed {
 		return
 	}
@@ -162,7 +205,7 @@ func (p *searchPreparation) pumpLocked() {
 		if active >= 4 || len(p.byID) >= limit {
 			break
 		}
-		if c.rel.OpensOnDemand() {
+		if c.rel.OpensOnDemand() || (spendsGrab(c.rel) && background && !core.SpeculativeGrabsAllowed(p.ctx)) {
 			// Each open makes the add-on fetch the release: ranked
 			// validation opens it, alone, if it is reached (ondemand.go).
 			continue
@@ -195,10 +238,9 @@ func (p *searchPreparation) pumpLocked() {
 		}
 		p.identities[identity] = true
 		p.releases[c.rel.ID] = c.rel
-		spec := core.WithBackgroundBudget(p.ctx, func(ctx context.Context, resource, source string, amount int64) error {
-			return core.SpendBackground(p.ctx, resource, source, amount)
-		})
-		check := p.checks.start(context.WithValue(spec, speculativeHealthKey{}, true), p.svc, c.rel)
+		// A candidate actually attempted during Play spends playback
+		// capacity, even when its check overlaps ongoing discovery.
+		check := p.checks.start(context.WithValue(p.ctx, speculativeHealthKey{}, true), p.svc, c.rel)
 		if !core.IsBackgroundCheck(p.ctx) {
 			check.retrySpeculative = func(ctx context.Context) validation { return p.svc.validateOne(ctx, c.rel) }
 		}
@@ -264,6 +306,17 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.disabled || p.first.IsZero() || time.Since(p.first) < window {
+		return nil
+	}
+	if p.offerReady != nil {
+		if p.offerCount == len(p.all) {
+			return nil
+		}
+		p.offerCount = len(p.all)
+		results := append([]core.Release(nil), p.all...)
+		if p.offerReady(results) {
+			return results
+		}
 		return nil
 	}
 	if len(p.ranked) > 1 {
@@ -332,7 +385,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 	// Detach from Play cancel so a first healthy hit can start while the
 	// remaining indexers finish into the search cache (better versions and
 	// failover). Close still cancels and joins via bgCtx/bgWG.
-	searchCtx, cancel := context.WithCancel(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(p.svc.bgCtx, ctx), ctx), ctx))
+	searchCtx, cancel := context.WithCancel(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(p.svc.bgCtx, ctx), ctx), ctx), ctx))
 	coverage := core.SearchCoverageFrom(ctx)
 	type answer struct {
 		releases []core.Release
@@ -363,7 +416,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		if e == nil && len(r) > 0 {
 			norm = p.svc.normalizeSearchResults(req, append([]core.Release(nil), r...))
 			if !coverage.Incomplete() {
-				p.svc.storeSearchCache(req, norm)
+				p.svc.storeSearchCachePrivate(req, norm, core.PrivateHashesFrom(searchCtx).Hashes())
 			}
 		}
 		p.svc.finishLiveSearch(ls, norm)
@@ -378,6 +431,12 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		case <-ticker.C:
 			ready := p.readyResults()
 			why := "source discovery finished on playable candidate"
+			if p.offerReady != nil {
+				why = "source discovery found an eligible disc offer"
+				if core.IsExplicitVersionSlotSelector(p.req.Prefer) {
+					why = "source discovery found an eligible version"
+				}
+			}
 			if len(ready) == 0 {
 				ready = p.overdueResults(ctx)
 				why = "source discovery stopped waiting on slow indexers"
@@ -402,6 +461,45 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 	}
 }
 
+// wait lets source preparation validate candidates as they arrive. The
+// refill publishes the completed search cache independently.
+func (refill searchRefill) wait(ctx context.Context, req core.SearchRequest, p *searchPreparation, bound <-chan time.Time) ([]core.Release, bool, error) {
+	var ticks <-chan time.Time
+	if p != nil && !p.disabled {
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
+	var rev uint64
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		case <-refill.done:
+			return nil, true, nil
+		case <-bound:
+			return nil, false, nil
+		case <-ticks:
+			ls := refill.live
+			ls.mu.Lock()
+			if ls.rev != rev && (searchCacheEntry{req: ls.req}).serves(req) {
+				rev = ls.rev
+				batch := append([]core.Release(nil), ls.all...)
+				ls.mu.Unlock()
+				if len(batch) > 0 {
+					p.arrived(batch)
+				}
+			} else {
+				ls.mu.Unlock()
+			}
+			if ready := p.readyResults(); len(ready) > 0 {
+				p.partial.Store(true)
+				return ready, false, nil
+			}
+		}
+	}
+}
+
 // overdueResults hands a viewer's Play everything that has arrived once
 // playStartDeadline has passed with no early check healthy (early checks run
 // on the background budget, so an uncached torrent waits for foreground
@@ -412,7 +510,16 @@ func (p *searchPreparation) overdueResults(ctx context.Context) []core.Release {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.disabled || p.first.IsZero() || len(p.all) == 0 || time.Since(p.first) < playStartDeadline {
+	if p.disabled || p.offerReady != nil || p.first.IsZero() || len(p.all) == 0 || time.Since(p.first) < playStartDeadline {
+		return nil
+	}
+	if core.IsExplicitVersionSlotSelector(p.req.Prefer) {
+		// An unhealthy offer needs a complete search for equivalent sources.
+		// The healthy-offer fast path is handled by readyResults.
+		return nil
+	}
+	if p.preferredID != "" && !p.seen[p.preferredID] {
+		// Keep waiting for an explicit release until an indexer returns it.
 		return nil
 	}
 	return append([]core.Release(nil), p.all...)

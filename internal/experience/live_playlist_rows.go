@@ -100,6 +100,40 @@ func liveEntries(ctx context.Context, viewer *core.User, source LiveGuideSource,
 	if err != nil {
 		return nil, err
 	}
+	return liveChannelEntries(channels, programmes, now, until, image, source, viewer), nil
+}
+
+// SnapshotLiveSource resolves snapshot channel IDs without scanning the lineup.
+type SnapshotLiveSource interface {
+	OnNowForIDs(context.Context, *core.User, time.Time, time.Time, []string) ([]livetv.Channel, []livetv.Programme, error)
+}
+
+// snapshotLiveEntries rechecks channel visibility and reads current programme
+// cards for the referenced channels, even if their lineup position changed.
+func snapshotLiveEntries(ctx context.Context, viewer *core.User, source SnapshotLiveSource, refs []core.NeutralEntryRef) ([]frontend.RowEntry, error) {
+	now := time.Now()
+	until := now.Add(24 * time.Hour)
+	var ids []string
+	seen := map[string]bool{}
+	for _, ref := range refs {
+		if ref.Kind == string(frontend.RowEntryLiveChannel) && !seen[ref.ID] {
+			seen[ref.ID] = true
+			ids = append(ids, ref.ID)
+		}
+	}
+	cs, ps, err := source.OnNowForIDs(core.WithCatalogViewer(ctx, viewer), viewer, now, until, ids)
+	if err != nil {
+		return nil, err
+	}
+	return liveChannelEntries(cs, ps, now, until, nil, source, viewer), nil
+}
+
+func liveChannelEntries(channels []livetv.Channel, programmes []livetv.Programme, now, until time.Time, image func(livetv.Channel) string, source any, viewer *core.User) []frontend.RowEntry {
+	art, _ := source.(interface {
+		ChannelImage(*core.User, livetv.Channel) frontend.Image
+		ProgrammeImages(*core.User, livetv.Programme) []frontend.Image
+		ProgrammeCard(*core.User, livetv.Programme) frontend.Image
+	})
 	byChannel := make(map[string][]livetv.Programme)
 	for _, p := range programmes {
 		if p.End.After(now) && p.Start.Before(until) {
@@ -112,11 +146,20 @@ func liveEntries(ctx context.Context, viewer *core.User, source LiveGuideSource,
 		if image != nil {
 			channel.Logo = image(c)
 		}
+		if art != nil {
+			channel.Images = []frontend.Image{art.ChannelImage(viewer, c)}
+		}
 		ps := byChannel[c.ID]
 		sort.SliceStable(ps, func(i, j int) bool { return ps[i].Start.Before(ps[j].Start) })
 		for _, p := range ps {
-			item := &frontend.RowProgramme{ID: p.ID, Title: p.Item.Title, Start: p.Start, End: p.End, Item: p.Item.Key}
+			item := &frontend.RowProgramme{ID: p.ID, Title: p.Item.Title, Rating: p.Item.Rating, Start: p.Start, End: p.End, Item: p.Item.Key}
 			if !p.Start.After(now) && p.End.After(now) && channel.Current == nil {
+				if art != nil {
+					item.Images = art.ProgrammeImages(viewer, p)
+					if len(item.Images) == 0 && c.Logo == "" && c.GuideID == "" && p.Item.Title != "" {
+						item.Images = []frontend.Image{art.ProgrammeCard(viewer, p)}
+					}
+				}
 				channel.Current = item
 			} else if p.Start.After(now) && channel.Next == nil {
 				channel.Next = item
@@ -124,7 +167,7 @@ func liveEntries(ctx context.Context, viewer *core.User, source LiveGuideSource,
 		}
 		out = append(out, frontend.RowEntry{Kind: frontend.RowEntryLiveChannel, LiveChannel: channel})
 	}
-	return out, nil
+	return out
 }
 
 // RecentPlaylists preserves source records for adapters that render item counts.

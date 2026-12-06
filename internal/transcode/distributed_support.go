@@ -30,7 +30,7 @@ func (m *Manager) SupportsDistributedRequest(req core.HLSRequest) bool {
 	if closed || cfg.SpikeGovernor || (cfg.RTXVideo.Mode != "" && cfg.RTXVideo.Mode != "off") {
 		return false
 	}
-	if (cfg.VideoTranscodingOff() || req.NoVideoTranscode) && !req.LiveInput && !req.Decision.VideoCopy && req.Info.Video() != nil {
+	if videoOffForRequest(cfg, req) && req.Decision.EncodesVideo(req.Info) {
 		return false
 	}
 	f := m.feat
@@ -74,8 +74,8 @@ func (m *Manager) SupportsDistributedRequest(req core.HLSRequest) bool {
 		d = dashDecision(req.Info, d)
 	}
 	if proto == core.ProtocolHTTP {
-		d.Container = ContainerMatroska
-		if a := findStream(req.Info, d.AudioStream, "audio"); a != nil && d.AudioCopy && strings.EqualFold(a.Codec, "aac") {
+		d.Container = httpVideoContainer(d.Container)
+		if a := findStream(req.Info, d.AudioStream, "audio"); a != nil && d.Container == ContainerMatroska && d.AudioCopy && strings.EqualFold(a.Codec, "aac") {
 			d.AudioCopy = false
 			d.AudioCodec = "aac"
 		}
@@ -93,7 +93,9 @@ func (m *Manager) SupportsDistributedRequest(req core.HLSRequest) bool {
 	}
 	decisions := []core.Decision{d}
 	if proto != core.ProtocolHTTP {
-		rungs := buildRungs(req.Info, d, adaptiveFromConfig(cfg))
+		adapt := adaptiveFromConfig(cfg)
+		adapt.LadderSDRHEVC = m.useSDRHEVCLadder(req, proto, d)
+		rungs := buildRungs(req.Info, d, adapt)
 		if proto == core.ProtocolHLS && d.Container == ContainerMatroska && len(rungs) > 1 {
 			rungs = rungs[:1]
 		}

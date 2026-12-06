@@ -70,6 +70,7 @@ func (c *Catalog) finishCandidates(ctx context.Context, cand *core.SearchCandida
 // its search score: the page its caller shows, as a search without
 // SearchCandidates would have returned it. Other titles are unchanged.
 func (c *Catalog) SearchDetails(ctx context.Context, items []core.Title) ([]core.Title, error) {
+	defer core.MeasureSearch(ctx, "hydration")()
 	cand := core.SearchCandidatesFrom(ctx)
 	out := slices.Clone(items)
 	var at []int
@@ -77,6 +78,21 @@ func (c *Catalog) SearchDetails(ctx context.Context, items []core.Title) ([]core
 		if cand.Partial(out[i].Key) {
 			at = append(at, i)
 		}
+	}
+	if core.SearchCardFacts(ctx) {
+		rows := make([]core.Title, 0, len(at))
+		for _, i := range at {
+			title := out[i]
+			title.Genres, title.Keywords, title.Studios = nil, nil, nil
+			rows = append(rows, title)
+		}
+		if err := c.hydrateFacts(ctx, rows, core.FactGenres|core.FactKeywords|core.FactStudios); err != nil {
+			return nil, err
+		}
+		for j, i := range at {
+			out[i] = rows[j]
+		}
+		return out, nil
 	}
 	if err := c.readSearchFull(ctx, out, at); err != nil {
 		return nil, err

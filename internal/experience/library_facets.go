@@ -13,7 +13,7 @@ import (
 // sqlFacets maps the facets the catalogue counts in SQL to its facet name
 // (studios and countries unlimited: the walk listed every value). People are
 // not counted in SQL: a credit facet would read every credit.
-var sqlFacets = map[string]string{"genre": "genre", "filterStudio": "studio", "tag": "tag", "studio": "studioAll", "country": "countryAll", "year": "year", "decade": "decade", "contentRating": "contentRating"}
+var sqlFacets = map[string]string{"genre": "genre", "filterStudio": "studio", "tag": "tag", "studio": "studioAll", "country": "countryAll", "year": "year", "decade": "decade", "contentRating": "contentRating", "language": "language"}
 
 // indexedFacets counts a library's facet values in SQL over the titles the
 // viewer may see (the same exclusions an indexed page folds in), instead of
@@ -274,7 +274,7 @@ func (s *Service) FilterFacets(ctx context.Context, viewer *core.Viewer, device 
 					}
 					return values, err
 				}
-				if lib.Source == core.LibraryCatalog {
+				if lib.Source == core.LibraryCatalog || lib.Source == core.LibraryCollection {
 					values, _, err := s.filterLibraryFacets(ctx, viewer, lib, queryName)
 					if len(values) > 256 {
 						values = values[:256]

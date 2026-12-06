@@ -1,6 +1,8 @@
+import { environmentLockNote, SchemaField } from "./settings/SchemaForm";
 import {
   Alert,
   AlertDescription,
+  Badge,
   Button,
   Checkbox,
   Input,
@@ -42,7 +44,7 @@ import {
   type BuiltinMetadataSource,
 } from "../lib/metadataSources";
 import { loadLocale, localized, rememberLocale, t, tn, tx } from "../i18n";
-import { api, apiFetch, newId, setToken } from "../lib/api";
+import { api, apiFetch, getToken, newId, setToken } from "../lib/api";
 import { usePageTitle } from "../lib/document-title";
 import { formatBytes } from "../lib/format";
 import type { DebridProvider, DiskInfo, EtherConfig, Indexer, UsenetProvider } from "../lib/types";
@@ -50,8 +52,8 @@ import { appInstalled, appLabel, appPurpose, appRank } from "./apps/catalog";
 import { claimFailureMessage } from "./apps/plex-account";
 import { CachePresetCards, cachePresetKey, presetForFreeBytes } from "./cache/presets";
 import { ProwlarrImport } from "../components/ProwlarrImport";
-import { DEBRID_KINDS } from "./sources/Debrid";
-import { DEBRID_TOKEN_URL } from "./sources/cards";
+import { kindInfo, kindLabel, kindOptions, useDebridKinds } from "./sources/debrid-kinds";
+import { ProviderImportDrawer } from "./sources/ProviderImport";
 import { addonUrlHasDebridKey, isStremio, normalizeAddonUrl } from "./sources/Indexers";
 import { LanguageStep } from "./setup/LanguageStep";
 import { StarterBundlesCard } from "./setup/StarterBundlesCard";
@@ -72,6 +74,17 @@ export type WizardStepId =
 /** Survives a remount after the owner account is created so the visit does not start over. */
 export const SETUP_STEP_KEY = "ether.setup.step";
 
+const OPTIONAL_STEPS = ["sources", "indexers"] as const;
+type OptionalStep = (typeof OPTIONAL_STEPS)[number];
+const DEFERRED_KEY = "ether.setup.deferred";
+function deferredSteps(): OptionalStep[] {
+  try {
+    const values: unknown = JSON.parse(sessionStorage.getItem(DEFERRED_KEY) ?? "[]");
+    return OPTIONAL_STEPS.filter((id) => Array.isArray(values) && values.includes(id));
+  } catch {
+    return [];
+  }
+}
 const SETUP_METADATA_SOURCES = ["tmdb", "tvdb"] as const;
 
 const STEP_COPY = localized(() => ({
@@ -379,7 +392,7 @@ export function canAdvance(
     case "cache":
       return true;
     case "account":
-      return opts.accountReady || Boolean(opts.skipped[step]);
+      return opts.accountReady;
     case "sources": {
       // A debrid account, a Usenet provider, or a torrent addon. Skip only skips the test.
       const usenet = opts.providers.filter((p) => p.enabled);
@@ -412,22 +425,69 @@ export function canAdvance(
   }
 }
 
+function SetupDebridAddress({
+  value,
+  address,
+  onChange,
+}: {
+  value?: string;
+  address?: { url: string; locked?: boolean };
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Field label={t("Service address")}>
+      <Input
+        aria-label={t("Service address")}
+        value={(address?.locked ? address.url : (value ?? address?.url)) ?? ""}
+        readOnly={address?.locked}
+        placeholder={address?.url ?? "https://debridge.example.com"}
+        spellCheck={false}
+        onChange={(e) => onChange(e.currentTarget.value)}
+      />
+      {address && (address.locked || !value?.trim()) && (
+        <span className="flex flex-wrap gap-1">
+          <Badge variant="secondary">{t("Built in")}</Badge>
+          {address.locked && <Badge variant="secondary">{t("Locked")}</Badge>}
+        </span>
+      )}
+    </Field>
+  );
+}
+
 export default function Setup() {
+  const debridKindList = useDebridKinds();
   const navigate = useNavigate();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const resumePending = useRef(params.get("resume") === "1");
   const [finishReview, setFinishReview] = useState(false);
   const app = useAppOptional();
+  const capabilities = app?.boot.capabilities;
+  const allowsPersistentCache =
+    capabilities?.["cache.persistent"] !== false &&
+    !app?.boot.locked?.some((path) => path.startsWith("cache."));
+  const presets = app?.boot.setupPresets;
+  const locked = app?.boot.locked;
   const [cfg, setCfg] = useState<EtherConfig | null>(null);
   const [languageChoice, setLanguageChoice] = useState<HouseholdLanguage | null>(null);
   const languageBaseline = useRef<HouseholdLanguage | null>(null);
   const [householdRules, setHouseholdRules] = useState<StreamRules | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [step, setStepState] = useState(storedStep);
-  const [apps, setApps] = useState<SetupApp[]>(() => appCatalog(null));
+  const [deferred, setDeferred] = useState(deferredSteps);
+  const recordDeferred = (id: OptionalStep, defer: boolean) => {
+    const next = deferred.filter((s) => s !== id);
+    if (defer) next.push(id);
+    sessionStorage.setItem(DEFERRED_KEY, JSON.stringify(next));
+    setDeferred(next);
+  };
+  const [apps, setApps] = useState<SetupApp[]>(() =>
+    appCatalog(null).filter((item) => capabilities?.[`frontend:${item.id}`] !== false),
+  );
   const [frontends, setFrontends] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
+  const [providerImport, setProviderImport] = useState(false);
+  const pendingImports = useRef(new Set<string>());
   const [cacheRestartRequired, setCacheRestartRequired] = useState(false);
   const [skipped, setSkipped] = useState<Record<string, boolean>>(() => {
     try {
@@ -441,6 +501,11 @@ export default function Setup() {
     const nextStep = Math.max(0, Math.min(n, wizardSteps(true).length - 1));
     sessionStorage.setItem(SETUP_STEP_KEY, String(nextStep));
     setStepState(nextStep);
+    if (params.has("resume")) {
+      const nextParams = new URLSearchParams(params);
+      nextParams.delete("resume");
+      setParams(nextParams, { replace: true });
+    }
   };
   const [providerTests, setProviderTests] = useState<Record<string, TestState>>({});
   const [indexerTests, setIndexerTests] = useState<Record<string, TestState>>({});
@@ -484,6 +549,8 @@ export default function Setup() {
   const [cacheVolume, setCacheVolume] = useState("");
   const [serverSteps, setServerSteps] = useState<Record<string, boolean>>({});
   const [finished, setFinished] = useState(false);
+  const codeLocked = !!app?.boot?.environmentLocks?.["plex.claimCode"];
+  const [claimCode, setClaimCode] = useState("");
   const [claimMsg, setClaimMsg] = useState("");
   const [plexRecovery, setPlexRecovery] = useState(false);
   const [claimFailed, setClaimFailed] = useState(false);
@@ -506,7 +573,9 @@ export default function Setup() {
       apiFetch<Partial<StreamRules>>("/stream-preferences/0").catch(() => ({})),
     ])
       .then(([c, status, list, rules]) => {
-        const catalog = appCatalog(list);
+        const catalog = appCatalog(list).filter(
+          (item) => capabilities?.[`frontend:${item.id}`] !== false,
+        );
         setApps(catalog);
         setFrontends(
           selectionFrom(
@@ -542,7 +611,10 @@ export default function Setup() {
         if (status.setupComplete && status.cacheRestartRequired) setCacheRestartRequired(true);
         if (resumePending.current) {
           // Server status is authoritative; a stored wizard position can be stale.
-          const missing = status.steps.find((item) => item.required && !item.complete);
+          const deferred = deferredSteps();
+          const missing = status.steps.find(
+            (item) => item.required && !item.complete && !deferred.some((id) => id === item.id),
+          );
           if (missing) {
             const id = missing.id === "plex" ? "account" : missing.id;
             const next = wizardSteps(true).findIndex((item) => item.id === id);
@@ -587,7 +659,9 @@ export default function Setup() {
   }, []);
   const plexSelected = Boolean(frontends.plex);
   const showLocalOwner = !plexSelected || plexLater;
-  const steps = wizardSteps(plexSelected && !plexLater);
+  const steps = wizardSteps(plexSelected && !plexLater).filter(
+    (item) => allowsPersistentCache || item.id !== "cache",
+  );
   const stepId = steps[step]?.id ?? "apps";
   const activeStepTitle =
     !cfg || cacheRestartRequired || finished || finishReview ? null : steps[step]?.title;
@@ -611,7 +685,7 @@ export default function Setup() {
     };
   }, [stepId, cfg?.cache.dir]);
 
-  const claimServer = async () => {
+  const claimServer = async (code?: string) => {
     if (!mounted.current || claiming.current) return;
     claiming.current = true;
     const run = ++claimRun.current;
@@ -620,7 +694,8 @@ export default function Setup() {
     setError(null);
     try {
       try {
-        await api.claim();
+        await api.claim(code);
+        setClaimCode("");
         if (!current()) return;
         setClaimMsg(t("Server claimed to your Plex account."));
         setClaimFailed(false);
@@ -741,7 +816,8 @@ export default function Setup() {
     [stepId],
   );
   const tmdb = metadata.data?.find((source) => source.id === "tmdb");
-  const tvdbConfigured = Boolean(cfg?.catalog.tvdbKey?.trim());
+  const tvdb = metadata.data?.find((source) => source.id === "tvdb");
+  const tvdbConfigured = Boolean(tvdb?.configured || cfg?.catalog.tvdbKey?.trim());
   const advanceOk = useMemo(
     () =>
       cfg
@@ -870,13 +946,43 @@ export default function Setup() {
   const exitSetup = () => {
     sessionStorage.removeItem(SETUP_STEP_KEY);
     sessionStorage.removeItem("ether.setup.skipped");
+    sessionStorage.removeItem(DEFERRED_KEY);
     navigate("/server");
   };
 
-  const next = async (opts?: { force?: boolean; skipMetadata?: boolean }) => {
+  async function readImportedProviders(draft: EtherConfig) {
+    if (!pendingImports.current.size) return draft;
+    const saved = await api.getConfig();
+    const usenet = (saved.usenet.providers ?? []).filter((p) => pendingImports.current.has(p.id));
+    const debrid = (saved.debrid?.providers ?? []).filter((p) => pendingImports.current.has(p.id));
+    const passed = (rows: { id: string }[]) =>
+      Object.fromEntries(rows.map(({ id }) => [id, { status: "ok" as const }]));
+    setProviderTests((tests) => ({ ...tests, ...passed(usenet) }));
+    setDebridTests((tests) => ({ ...tests, ...passed(debrid) }));
+    pendingImports.current.clear();
+    return {
+      ...draft,
+      usenet: { ...draft.usenet, providers: [...(draft.usenet.providers ?? []), ...usenet] },
+      debrid: draft.debrid
+        ? { ...draft.debrid, providers: [...(draft.debrid.providers ?? []), ...debrid] }
+        : saved.debrid,
+    };
+  }
+
+  const next = async (opts?: { defer?: boolean; skipMetadata?: boolean }) => {
     setSaving(true);
     setError(null);
     try {
+      if (opts?.defer && (stepId === "sources" || stepId === "indexers")) {
+        // Start the next page with saved settings; unfinished fields from the skipped page stay unsaved.
+        const saved = await api.getConfig();
+        pendingImports.current.clear();
+        setCfg(saved);
+        setReadyMade(false);
+        recordDeferred(stepId, true);
+        setStep(step + 1);
+        return;
+      }
       if (stepId === "account" && showLocalOwner && !localDone) {
         const { token } = await api.localSetup(localUsername.trim(), localPassword);
         setToken(token);
@@ -887,11 +993,14 @@ export default function Setup() {
         const status = await api.setupStatus();
         setServerSteps(Object.fromEntries(status.steps.map((item) => [item.id, item.complete])));
       }
-      let draft = cfg;
+      let draft = await readImportedProviders(cfg);
+      if (draft !== cfg) setCfg(draft);
       if (stepId === "catalog") {
         const catalog = { ...cfg.catalog };
         if (tmdbEnabled !== null) catalog.tmdbDisabled = !tmdbEnabled;
         for (const source of opts?.skipMetadata ? [] : SETUP_METADATA_SOURCES) {
+          if (metadata.data?.some((item) => item.id === source && item.keySource === "environment"))
+            continue;
           const key = metadataKeys[source]?.trim();
           if (key && optTests[source]?.status === "ok") {
             catalog[builtinMetadataSources[source].key] = key;
@@ -951,9 +1060,10 @@ export default function Setup() {
         saved.indexers = [...(saved.indexers ?? []), blankIndexer("stremio")];
       }
       setCfg(saved);
-      if (opts?.force) await finish(true);
-      else if (step < steps.length - 1) setStep(step + 1);
-      else await finish(false);
+      if (stepId === "sources" || stepId === "indexers") recordDeferred(stepId, false);
+      if (step < steps.length - 1) setStep(step + 1);
+      else if (opts?.skipMetadata) setFinishReview(true);
+      else await finish();
     } catch (e) {
       setError(e);
     } finally {
@@ -961,13 +1071,14 @@ export default function Setup() {
     }
   };
 
-  const finish = async (force: boolean) => {
-    const status = await api.setupComplete(force);
+  const finish = async () => {
+    const status = await api.setupComplete(deferred);
     const catalog = status.steps.find((item) => item.id === "catalog");
     if (catalog) setMetadataConfigured(Boolean(catalog.complete));
     setServerSteps(Object.fromEntries(status.steps.map((item) => [item.id, item.complete])));
     sessionStorage.removeItem(SETUP_STEP_KEY);
     sessionStorage.removeItem("ether.setup.skipped");
+    sessionStorage.removeItem(DEFERRED_KEY);
     await app?.reloadBoot();
     if (status.cacheRestartRequired) setCacheRestartRequired(true);
     else setFinished(true);
@@ -988,12 +1099,23 @@ export default function Setup() {
         <MutationError error={error} />
         <div className="flex flex-wrap gap-2">
           <Button
+            variant="ghost"
+            disabled={saving}
+            onClick={() => {
+              setError(null);
+              setFinishReview(false);
+              setStep(steps.length - 1);
+            }}
+          >
+            {t("Back")}
+          </Button>
+          <Button
             disabled={saving}
             onClick={async () => {
               setSaving(true);
               setError(null);
               try {
-                await finish(false);
+                await finish();
               } catch (e) {
                 setError(e);
               } finally {
@@ -1038,7 +1160,12 @@ export default function Setup() {
               const accountDone = s.id === "account" && (localDone || plexSigned);
               const recorded = s.id !== "account" && (!(s.id in serverSteps) || serverSteps[s.id]);
               const done = i < step && (accountDone || recorded);
-              const label = later ? `${s.title}. ${t("Plex later")}` : s.title;
+              const isDeferred = deferred.some((id) => id === s.id);
+              const label = later
+                ? `${s.title}. ${t("Plex later")}`
+                : isDeferred
+                  ? `${s.title}. ${t("Skipped")}`
+                  : s.title;
               return (
                 <li key={i} className="min-w-0 flex-1">
                   <button
@@ -1067,6 +1194,11 @@ export default function Setup() {
                       )}
                       <span className="hidden min-w-0 break-words whitespace-normal leading-snug sm:block">
                         {s.title}
+                        {isDeferred && (
+                          <span className="mt-0.5 block font-normal text-fg-muted">
+                            {t("Skipped")}
+                          </span>
+                        )}
                         {later ? (
                           <span className="mt-0.5 block font-normal text-fg-muted">
                             {t("Plex later")}
@@ -1102,7 +1234,15 @@ export default function Setup() {
               </label>
             ) : null}
             <span className="flex-1" />
-            {stepId === "catalog" ? (
+            {stepId === "sources" || stepId === "indexers" ? (
+              <Button
+                variant="ghost"
+                disabled={saving || (!localDone && !plexSigned)}
+                onClick={() => void next({ defer: true })}
+              >
+                {t("Skip this step")}
+              </Button>
+            ) : stepId === "catalog" ? (
               <Button
                 variant="ghost"
                 disabled={saving}
@@ -1123,18 +1263,6 @@ export default function Setup() {
                   : t("Save and continue")}
             </Button>
           </div>
-          {(stepId === "sources" || stepId === "indexers") && !advanceOk ? (
-            <div className="text-right">
-              <Button
-                className="px-4 py-2"
-                variant="link"
-                disabled={saving || (!localDone && !plexSigned)}
-                onClick={() => void next({ force: true })}
-              >
-                {t("Finish now, add sources later")}
-              </Button>
-            </div>
-          ) : null}
         </div>
       }
     >
@@ -1152,7 +1280,7 @@ export default function Setup() {
         <div className="space-y-4">
           <p className="text-sm text-fg-muted">
             {t(
-              "Most households pick Plex or Jellyfin. You will need a debrid token or a Usenet login to play anything. A Plex account is only needed if Plex is on. You can finish and add sources later.",
+              "Choose the apps your household uses. You can skip Sources or Indexers during setup and configure them later.",
             )}
           </p>
           <p className="text-sm text-fg-muted">
@@ -1168,7 +1296,7 @@ export default function Setup() {
                 description={item.description}
                 logo={setupAppLogo(item.id)}
                 enabled={Boolean(frontends[item.id])}
-                disabled={saving}
+                disabled={saving || locked?.includes(`frontends.${item.id}.enabled`)}
                 busy={saving}
                 onToggle={(enabled) => setFrontends({ ...frontends, [item.id]: enabled })}
               />
@@ -1275,6 +1403,9 @@ export default function Setup() {
                   ? t("Signed in as {user}.", { user: cfg.plex.ownerUsername })
                   : t("Signed in.")}{" "}
                 {claimMsg}
+                {cfg.plex.claimedFromEnvironment ? (
+                  <p>{environmentLockNote("ETHER_PLEX_CLAIM")}</p>
+                ) : null}
               </AlertDescription>
             </Alert>
           ) : null}
@@ -1312,6 +1443,26 @@ export default function Setup() {
               {plexSigned ? t("Reconnect") : t("Sign in to plex.tv")}
             </Button>
           )}
+          {!plexSigned && !pin ? (
+            <>
+              <SchemaField
+                def={{ key: "claimCode", label: t("Plex claim code"), kind: "secret" }}
+                path="plex.claimCode"
+                value={codeLocked ? "••••••••" : claimCode}
+                onChange={(value) => setClaimCode(String(value))}
+              />
+              {!codeLocked ? (
+                <Button
+                  className="px-4 py-2"
+                  variant="outline"
+                  disabled={saving || !claimCode.trim()}
+                  onClick={() => void claimServer(claimCode)}
+                >
+                  {t("Claim with code")}
+                </Button>
+              ) : null}
+            </>
+          ) : null}
           {claimMsg && (!cfg.plex.claimed || claimFailed) ? (
             <p className="text-sm text-fg-muted">{claimMsg}</p>
           ) : null}
@@ -1340,6 +1491,19 @@ export default function Setup() {
 
       {stepId === "sources" ? (
         <div className="space-y-3">
+          {getToken() ? (
+            <Button variant="outline" disabled={saving} onClick={() => setProviderImport(true)}>
+              {t("Import")}
+            </Button>
+          ) : null}
+          <ProviderImportDrawer
+            open={providerImport}
+            onClose={() => setProviderImport(false)}
+            onImported={async (ids) => {
+              for (const id of ids) pendingImports.current.add(id);
+              setCfg(await readImportedProviders(cfg));
+            }}
+          />
           {debridSupported ? (
             <SourceChoice
               pressed={debrid.length > 0}
@@ -1360,7 +1524,7 @@ export default function Setup() {
                   className="rounded-xl border border-border bg-surface p-4"
                 >
                   <legend className="px-1 text-sm font-medium text-fg">
-                    {DEBRID_KINDS.find((k) => k.value === d.kind)?.label ?? d.kind}
+                    {kindLabel(debridKindList, d.kind)}
                   </legend>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Field label={t("Service")}>
@@ -1372,10 +1536,19 @@ export default function Setup() {
                         selectLabel={t("Select")}
                         closeLabel={t("Close")}
                         value={d.kind}
-                        options={DEBRID_KINDS}
-                        onChange={(v) => patchDebrid(i, { kind: v as DebridProvider["kind"] })}
+                        options={kindOptions(debridKindList, d.kind)}
+                        onChange={(v) =>
+                          patchDebrid(i, { kind: v as DebridProvider["kind"], baseUrl: undefined })
+                        }
                       />
                     </Field>
+                    {kindInfo(debridKindList, d.kind)?.needsBaseUrl ? (
+                      <SetupDebridAddress
+                        value={d.baseUrl}
+                        address={app?.boot.debridDefaultUrls?.[d.kind]}
+                        onChange={(baseUrl) => patchDebrid(i, { baseUrl })}
+                      />
+                    ) : null}
                     {d.kind ? (
                       <Field label={t("API token")}>
                         <SecretInput
@@ -1383,16 +1556,15 @@ export default function Setup() {
                           value={d.apiKey}
                           onChange={(v) => patchDebrid(i, { apiKey: v })}
                         />
-                        {DEBRID_TOKEN_URL[d.kind] ? (
+                        {kindInfo(debridKindList, d.kind)?.tokenUrl ? (
                           <a
                             className="text-sm text-primary underline"
-                            href={DEBRID_TOKEN_URL[d.kind]}
+                            href={kindInfo(debridKindList, d.kind)?.tokenUrl}
                             target="_blank"
                             rel="noreferrer"
                           >
                             {t("Find your {service} API token", {
-                              service:
-                                DEBRID_KINDS.find((k) => k.value === d.kind)?.label ?? d.kind,
+                              service: kindLabel(debridKindList, d.kind),
                             })}
                           </a>
                         ) : null}
@@ -1552,47 +1724,58 @@ export default function Setup() {
               <Plus size={15} /> {t("Add provider")}
             </Button>
           </SourceChoice>
-          <SourceChoice
-            pressed={
-              readyMade ||
-              indexers.some((item) => isStremio(item) && item.url.trim() === TORRENTIO_URL)
-            }
-            logo={<StremioMark />}
-            title="Torrentio"
-            line={t("finds releases; needs debrid to play")}
-            detail={t(
-              "Lookups go to torrentio.strem.fun. Prefer your own? Use Torznab (Prowlarr, Jackett, Zilean).",
-            )}
-            note={
-              readyMade ||
-              indexers.some((item) => isStremio(item) && item.url.trim() === TORRENTIO_URL)
-                ? t("Added. You'll test it on the next step.")
-                : undefined
-            }
-            onClick={() => {
-              const chosen = indexers.some(
-                (item) => isStremio(item) && item.url.trim() === TORRENTIO_URL,
-              );
-              if (readyMade || chosen) {
-                const removed = indexers.filter(
+          {(!presets || presets.includes("torrentio")) && (
+            <SourceChoice
+              pressed={
+                readyMade ||
+                indexers.some((item) => isStremio(item) && item.url.trim() === TORRENTIO_URL)
+              }
+              logo={<StremioMark />}
+              title="Torrentio"
+              line={t("finds releases; needs debrid to play")}
+              detail={t(
+                "Lookups go to torrentio.strem.fun. Prefer your own? Use Torznab (Prowlarr, Jackett, Zilean).",
+              )}
+              note={
+                readyMade ||
+                indexers.some((item) => isStremio(item) && item.url.trim() === TORRENTIO_URL)
+                  ? t("Added. You'll test it on the next step.")
+                  : undefined
+              }
+              onClick={async () => {
+                const chosen = indexers.some(
                   (item) => isStremio(item) && item.url.trim() === TORRENTIO_URL,
                 );
-                setIndexers(indexers.filter((item) => !removed.some((row) => row.id === item.id)));
-                setIndexerTests((current) => {
-                  const nextTests = { ...current };
-                  for (const row of removed) delete nextTests[row.id];
-                  return nextTests;
-                });
-                setReadyMade(false);
-                return;
-              }
-              const row = { ...blankIndexer("stremio"), name: "Torrentio", url: TORRENTIO_URL };
-              const rest = indexers.filter((item) => !(isStremio(item) && !item.url.trim()));
-              setIndexers([...rest, row]);
-              setReadyMade(true);
-              void runTest("indexer", row.id, () => api.testIndexer(normalizedIndexer(row)));
-            }}
-          />
+                if (readyMade || chosen) {
+                  const removed = indexers.filter(
+                    (item) => isStremio(item) && item.url.trim() === TORRENTIO_URL,
+                  );
+                  setIndexers(
+                    indexers.filter((item) => !removed.some((row) => row.id === item.id)),
+                  );
+                  setIndexerTests((current) => {
+                    const nextTests = { ...current };
+                    for (const row of removed) delete nextTests[row.id];
+                    return nextTests;
+                  });
+                  setReadyMade(false);
+                  return;
+                }
+                let preset: Awaited<ReturnType<typeof api.setupPreset>>;
+                try {
+                  preset = await api.setupPreset("torrentio");
+                } catch (error) {
+                  setError(error);
+                  return;
+                }
+                const row = { ...blankIndexer("stremio"), ...preset };
+                const rest = indexers.filter((item) => !(isStremio(item) && !item.url.trim()));
+                setIndexers([...rest, row]);
+                setReadyMade(true);
+                void runTest("indexer", row.id, () => api.testIndexer(normalizedIndexer(row)));
+              }}
+            />
+          )}
         </div>
       ) : null}
 
@@ -1841,6 +2024,9 @@ export default function Setup() {
           <div className="grid gap-3 sm:grid-cols-2">
             {SETUP_METADATA_SOURCES.map((source) => {
               const provider = builtinMetadataSources[source];
+              const status = source === "tmdb" ? tmdb : tvdb;
+              const fromEnvironment = status?.keySource === "environment";
+              const builtIn = status?.keySource === "built-in";
               const value = metadataKeys[source] ?? cfg.catalog[provider.key];
               return (
                 <section
@@ -1850,6 +2036,7 @@ export default function Setup() {
                   <div>
                     <h3 className="text-sm font-semibold text-fg">{provider.name}</h3>
                     <p className="text-sm text-fg-muted">{provider.description()}</p>
+                    {builtIn ? <Badge variant="secondary">{t("Built in")}</Badge> : null}
                   </div>
                   {source === "tmdb" && tmdb?.keySource === "built-in" ? (
                     <div className="flex items-center justify-between gap-2 text-sm">
@@ -1862,21 +2049,36 @@ export default function Setup() {
                       />
                     </div>
                   ) : null}
+                  {fromEnvironment ? (
+                    <p className="text-sm text-fg-muted">
+                      {t(
+                        "Set by the {name} environment variable, which takes precedence over a key saved here.",
+                        { name: provider.environment },
+                      )}
+                    </p>
+                  ) : null}
                   <MetadataKeyFields
                     source={source}
                     value={value}
                     test={optTests[source] ?? { status: "idle" }}
-                    disabled={saving}
+                    disabled={saving || metadata.loading}
+                    readOnly={fromEnvironment}
                     allowEmptyTest={
-                      source === "tmdb" &&
-                      tmdb?.keySource === "built-in" &&
-                      (tmdbEnabled ?? tmdb.enabled)
+                      fromEnvironment ||
+                      (source === "tmdb" &&
+                        tmdb?.keySource === "built-in" &&
+                        (tmdbEnabled ?? tmdb.enabled)) ||
+                      (source === "tvdb" && builtIn)
                     }
                     onChange={(key) => {
                       setMetadataKeys((current) => ({ ...current, [source]: key }));
                       setOptTests((current) => ({ ...current, [source]: { status: "idle" } }));
                     }}
-                    onTest={() => void runTest("opt", source, () => provider.test(value.trim()))}
+                    onTest={() =>
+                      void runTest("opt", source, () =>
+                        provider.test(fromEnvironment ? "" : value.trim()),
+                      )
+                    }
                   />
                 </section>
               );

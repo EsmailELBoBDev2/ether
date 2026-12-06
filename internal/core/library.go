@@ -2,6 +2,8 @@ package core
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -16,6 +18,31 @@ const (
 	LibraryMovies LibraryID = 1
 	LibraryShows  LibraryID = 2
 )
+
+// ArrCatalogueSourcePrefix identifies catalogue membership from an integration.
+const ArrCatalogueSourcePrefix = "arr:"
+
+func IsArrCatalogueSource(id string) bool { return strings.HasPrefix(id, ArrCatalogueSourcePrefix) }
+
+// ArrBacked reports whether the library takes its membership from a named
+// Radarr or Sonarr connection.
+func (l Library) ArrBacked() bool {
+	return len(l.Sources) == 1 && IsArrCatalogueSource(l.Sources[0])
+}
+
+// ListCatalogueSourcePrefix identifies a configured collection kind used
+// as the title source for a library.
+const ListCatalogueSourcePrefix = "list:"
+
+// CatalogueSourceStorageKey keeps configured sources' variable-length
+// definitions out of indexed membership keys.
+func CatalogueSourceStorageKey(id string) string {
+	if !strings.HasPrefix(id, ListCatalogueSourcePrefix) {
+		return id
+	}
+	digest := sha256.Sum256([]byte(id))
+	return ListCatalogueSourcePrefix + hex.EncodeToString(digest[:])
+}
 
 // LibrarySource says where a library's items come from.
 type LibrarySource string
@@ -665,13 +692,20 @@ type Presentations struct {
 // Nil fields follow the manifest or inferred default; non-nil choices are
 // sticky across plugin updates and server restarts.
 type PresentationOverrides struct {
-	AdapterOnly  *bool `json:"adapterOnly,omitempty"`
-	Vela         *bool `json:"vela,omitempty"`
-	Plex         *bool `json:"plex,omitempty"`
-	MediaBrowser *bool `json:"mediaBrowser,omitempty"`
-	Stremio      *bool `json:"stremio,omitempty"`
-	Xtream       *bool `json:"xtream,omitempty"`
-	Silo         *bool `json:"silo,omitempty"`
+	AdapterOnly  *bool           `json:"adapterOnly,omitempty"`
+	Vela         *bool           `json:"vela,omitempty"`
+	Plex         *bool           `json:"plex,omitempty"`
+	MediaBrowser *bool           `json:"mediaBrowser,omitempty"`
+	Stremio      *bool           `json:"stremio,omitempty"`
+	Xtream       *bool           `json:"xtream,omitempty"`
+	Silo         *bool           `json:"silo,omitempty"`
+	Adapters     map[string]bool `json:"adapters,omitempty"`
+}
+
+// AdapterEnabled reports whether an adapter's declared library is published.
+func (o PresentationOverrides) AdapterEnabled(id string) bool {
+	enabled, overridden := o.Adapters[id]
+	return !overridden || enabled
 }
 
 // Get returns the owner override for app ("vela"|"plex"|"mediaBrowser"|
@@ -728,7 +762,7 @@ func (o *PresentationOverrides) Set(app string, val *bool) {
 // IsEmpty reports whether no owner overrides are stored.
 func (o PresentationOverrides) IsEmpty() bool {
 	return o.AdapterOnly == nil && o.Vela == nil && o.Plex == nil &&
-		o.MediaBrowser == nil && o.Stremio == nil && o.Xtream == nil && o.Silo == nil
+		o.MediaBrowser == nil && o.Stremio == nil && o.Xtream == nil && o.Silo == nil && len(o.Adapters) == 0
 }
 
 // PresentationSource says where an app's presentation shape came from.
@@ -802,12 +836,13 @@ func (u *User) AllowsLibrary(id LibraryID) bool {
 // CatalogFacetCollectionsQuery requests a paged facet listing over catalogue
 // titles matching Filter.
 type CatalogFacetCollectionsQuery struct {
-	Filter Filter
-	Facet  string // genre|studio|network|country|language|contentRating|year|decade|franchise|tag|keyword|director|writer|resolution|hdr|audioLanguage|rating|runtime|addedMonth
-	Order  string // count (default) | name
-	Query  string // optional folded search string
-	Offset int
-	Limit  int
+	NamesOnly bool
+	Filter    Filter
+	Facet     string // genre|studio|network|country|language|contentRating|year|decade|franchise|tag|keyword|director|writer|resolution|hdr|audioLanguage|rating|runtime|addedMonth
+	Order     string // count (default) | name
+	Query     string // optional folded search string
+	Offset    int
+	Limit     int
 }
 
 // CatalogFacetCollection is one facet bucket in a catalogue library's

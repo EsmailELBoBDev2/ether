@@ -165,7 +165,7 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 				next.ServeHTTP(w, r)
 			})
 		}
-		run.servers = append(run.servers, &http.Server{Handler: handler, ConnContext: sockerr.WithConn, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second})
+		run.servers = append(run.servers, &http.Server{Handler: readClosingPOSTBody(handler), ConnContext: sockerr.WithConn, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second})
 	}
 	if err == nil {
 		for _, a := range inst.Discovery() {
@@ -216,12 +216,15 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 // sharedHandler chooses the longest mounted path, leaving the owner console
 // and Plex's root handler to the app's main mux.
 func (m *frontendListeners) sharedHandler(path string) http.Handler {
+	mount, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	m.mu.Lock()
 	var chosen frontend.Protocol
 	var matchedPrefix string
 	for id, running := range m.running {
 		for _, prefix := range running.sharedPrefixes {
-			if (path == prefix || strings.HasPrefix(path, prefix+"/")) && len(prefix) > len(matchedPrefix) {
+			// Match Emby's mount with the same case handling as its protocol router.
+			if (path == prefix || strings.HasPrefix(path, prefix+"/") ||
+				prefix == "/emby" && strings.EqualFold(mount, "emby")) && len(prefix) > len(matchedPrefix) {
 				chosen, matchedPrefix = id, prefix
 			}
 		}
@@ -501,6 +504,8 @@ func connectionURLs(address, prefix string, interfaces []net.Addr) []string {
 	return out
 }
 
+type frontendQueryContextKey struct{}
+
 // observe aggregates authentication failures per protocol and records recent
 // client-visible base addresses in memory on successful responses. Request
 // paths, credentials and client identifiers never enter failure summaries.
@@ -508,7 +513,14 @@ func (m *frontendListeners) observe(id frontend.Protocol, mountPrefix string, ne
 	if next == nil {
 		return nil
 	}
-	return m.perf.wrap(string(id), m.observeTraffic(id, mountPrefix, next))
+	next = m.observeTraffic(id, mountPrefix, next)
+	observed := m.perf.wrap(string(id), catalogueDeadline(string(id), next))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			r = r.WithContext(context.WithValue(r.Context(), frontendQueryContextKey{}, true))
+		}
+		observed.ServeHTTP(w, r)
+	})
 }
 
 func (m *frontendListeners) observeTraffic(id frontend.Protocol, mountPrefix string, next http.Handler) http.Handler {

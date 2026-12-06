@@ -115,6 +115,20 @@ func endpointOf(source string, man plugins.Manifest) (endpointMode, string) {
 	return mode, base
 }
 
+// ConnectionEndpoint gives the owner console the remote origin, without the
+// install path, query or credentials.
+func (f *Factory) ConnectionEndpoint(r plugins.Record) string {
+	if r.Manifest.RuntimeKind() != "remote" {
+		return ""
+	}
+	mode, base := endpointOf(r.SourceURL, r.Manifest)
+	u, err := url.Parse(base)
+	if mode != endpointURL || err != nil || u.Hostname() == "" {
+		return ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
+}
+
 // SidecarState reports whether a remote plugin is served by a sidecar over
 // the tunnel and whether that sidecar is connected now (plugins.SidecarState).
 func (f *Factory) SidecarState(r plugins.Record) (needsSidecar, connected bool) {
@@ -191,6 +205,12 @@ type contractRuntime struct {
 
 func (r *contractRuntime) Call(ctx context.Context, req plugins.Request) (plugins.Response, error) {
 	resp, err := r.inner.Call(ctx, toRequest(req))
+	if errors.Is(err, ErrTooLarge) {
+		return plugins.Response{}, fmt.Errorf("%w: %w", plugins.ErrMalformedResponse, err)
+	}
+	if errors.Is(err, ErrDisconnected) {
+		return plugins.Response{}, fmt.Errorf("%w: %w", plugins.ErrUnavailable, err)
+	}
 	if err != nil {
 		return plugins.Response{}, err
 	}
@@ -237,7 +257,13 @@ func toRequest(req plugins.Request) Request {
 		headers[k] = []string{v}
 	}
 	body := []byte(req.Body)
-	if len(body) == 0 && req.BodyBase64 != "" {
+	if req.Upload != nil {
+		// URL and tunnel runtimes carry the same small JSON envelope as the
+		// request body, identified by a host-only header on adapter calls.
+		body, _ = json.Marshal(req.Upload)
+		headers["Content-Type"] = []string{"application/json"}
+		headers[plugins.FrontendUploadHeader] = []string{"1"}
+	} else if len(body) == 0 && req.BodyBase64 != "" {
 		// A non-JSON body travels only base64-encoded; remote transports
 		// carry raw bytes, so restore them here.
 		if raw, err := base64.StdEncoding.DecodeString(req.BodyBase64); err == nil {
@@ -251,6 +277,9 @@ func toRequest(req plugins.Request) Request {
 		Headers: headers,
 		Body:    body,
 		Locale:  req.Locale,
+		// Milliseconds for a search-time cache-hint ask, as the manager
+		// advertises it.
+		DeadlineLayout: plugins.DeadlineLayout(req),
 	}
 }
 
@@ -564,6 +593,19 @@ func (a HostAdapter) ResolveSourcesWithResult(ctx context.Context, pluginID stri
 	}
 	cands, err := h.ResolveSources(ctx, q)
 	return core.SourceResolveResult{Candidates: cands}, mapHostErr(err)
+}
+
+// CacheUploadLimit applies the plugin's current transfer grant to a streamed upload.
+func (a HostAdapter) CacheUploadLimit(ctx context.Context, pluginID string) int64 {
+	host, err := a.host(pluginID)
+	if err == nil {
+		if granted, ok := host.(interface {
+			DataLimits(context.Context) plugins.RuntimeLimits
+		}); ok {
+			return granted.DataLimits(ctx).FetchBytes
+		}
+	}
+	return plugins.MaxDataFetchBytes
 }
 
 func (a HostAdapter) CachePut(ctx context.Context, pluginID, libraryKey, name string, r io.Reader) (string, error) {

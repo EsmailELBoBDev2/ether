@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,7 +52,8 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 	}
 	wctx, cancel := context.WithTimeout(ctx, previewWait)
 	defer cancel()
-	p := e.home(wctx, user, hc, section, limit, true)
+	_, pagePreview := previewKey(ctx)
+	p := e.home(wctx, user, hc, section, limit, !pagePreview)
 	if limit <= 0 {
 		limit = 12
 	}
@@ -70,34 +72,20 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 		if !hasCW {
 			items := e.continueItems(ctx, user, limit)
 			p.Rows = append([]core.HomeRow{legacyRow("home.continue", "Continue Watching", KindContinue,
-				"Titles you're part-way through (Plex's own row).", items)}, p.Rows...)
+				"Titles you're part-way through (Plex's own row).", oneResumePerShow(items))}, p.Rows...)
 		}
 		if row, ok := e.playlistsRow(ctx, user); ok {
 			p.Rows = insertBeforeHidden(p.Rows, row)
 		}
 	} else {
-		prefix := sectionPrefix(section)
-		sidStr := fmt.Sprint(hc.SectionID)
-		var cw []candItem
-		for _, it := range e.continueItems(ctx, user, 50) {
-			if (section == core.TypeMovie) == (it.t.Type == core.TypeMovie) {
-				cw = append(cw, it)
-			}
-		}
-		cw = e.filterLibraryCandItems(ctx, hc.SectionID, cw)
-		if len(cw) > limit {
-			cw = cw[:limit]
-		}
-		head := []core.HomeRow{legacyRow(prefix+".inprogress."+sidStr, "Continue Watching", KindContinue,
-			"Titles you're part-way through in this library (Plex's own row).", cw)}
-		ra := e.recentlyAddedForSection(ctx, user, section, hc.SectionID, limit)
-		head = append(head, legacyRow(prefix+".recentlyadded."+sidStr, "Recently Added", KindRecentlyAdded,
-			"The newest additions to this library (Plex's own row).", ra))
-		p.Rows = append(head, p.Rows...)
+		p.Rows = append(e.libraryUtilityRows(ctx, user, section, hc.SectionID, limit, nil), p.Rows...)
+		p.Rows = append(p.Rows, rowsFromHubs(e.tvDiscoveryHubs(ctx, user, section, hc, limit))...)
+
 	}
 	if e.extraHomeRows != nil {
 		p.Rows = append(p.Rows, rowsFromHubs(e.extraHomeRows(ctx, user, hc, sectionName(section), limit))...)
 	}
+	observe := core.ObserveSkippedRowTitles(ctx)
 	emptiedByRestrictions := map[string]bool{}
 	if e.opts.Allowed != nil {
 		kept := p.Rows[:0]
@@ -112,12 +100,14 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 					if reason, ok := row.ItemReasons[title.Key]; ok {
 						reasons[title.Key] = reason
 					}
+				} else if observe != nil {
+					observe(row.HubID, title, "restriction", "")
 				}
 			}
 			row.Items = items
 			row.Hub.Items = items
 			row.ItemReasons = reasons
-			if before > 0 && len(items) == 0 && row.Kind != KindContinue && row.Kind != KindPlaylists {
+			if before > 0 && len(items) == 0 && (section != "" || row.Kind != KindContinue) && row.Kind != KindPlaylists {
 				if row.Kind != "" {
 					emptiedByRestrictions[row.Kind] = true
 				}
@@ -137,7 +127,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 		def = e.opts.MaxSectionRows
 	}
 	pl := e.planFor(ctx, user.ID, e.sectionFor(section, hc))
-	p.Rows = arrangePage(p.Rows, pl, user.ID, hc, pl.maxRows(hc.Device, def))
+	p.Rows = arrangePageWithSkips(e.applyEtherCollections(ctx, pl, user, hc, slices.Clone(p.Rows)), pl, user.ID, hc, pl.maxRows(hc.Device, def), observe)
 	p.Rows = e.appendAbsentPageRows(ctx, p.Rows, pl, user, hc, section, emptiedByRestrictions)
 	return &p, nil
 }
@@ -169,11 +159,15 @@ func personalBadge(kind string) bool {
 
 // pageRowIdentity names a page row that isn't on the page, for the
 // "Not shown right now" list: its hub id, kind, title and source.
-func (e *Engine) pageRowIdentity(ctx context.Context, r *rule, user *core.User, hc core.HubContext, section core.MediaType, pl *pagePlan) (hubID, kind, title, source string) {
-	if r.Derived {
+func (e *Engine) pageRowIdentity(r *rule, user *core.User, hc core.HubContext, section core.MediaType, pl *pagePlan, spec *core.CollectionSpec) (hubID, kind, title, source string) {
+	// An audience-gated row can coexist with the default hub in a preview.
+	if r.Derived || r.Gate == "audience" {
 		hubID = sectionPrefix(section) + "." + r.Row
 		kind = planRowKind(r.row.Source)
-		title = r.Name
+		title = fillLibraryName(r.Name, r.libraryName)
+		if title == "" {
+			title = e.pickedSourceTitle(r, user, hc, pl, spec)
+		}
 		if title == "" {
 			title = e.sourceTitle(r.Source)
 		}
@@ -182,7 +176,7 @@ func (e *Engine) pageRowIdentity(ctx context.Context, r *rule, user *core.User, 
 	switch {
 	case strings.HasPrefix(r.Source, "plugin:"):
 		kind, hubID, source, title = r.Source, r.Source, core.RowSourceOwner, e.sourceTitle(r.Source)
-		if cr, ok := e.cachedOwnerCollection(user, hc, pl, r.Source); ok && cr.Hub.Title != "" {
+		if cr, ok := e.cachedOwnerCollection(user, hc, pl, core.PluginListRowID(r.Source, r.row.Source.Params)); ok && cr.Hub.Title != "" {
 			title = cr.Hub.Title
 		}
 		return hubID, kind, title, source
@@ -198,11 +192,8 @@ func (e *Engine) pageRowIdentity(ctx context.Context, r *rule, user *core.User, 
 			}
 			return hubID, kind, title, source
 		}
-		for _, sp := range e.collectionSpecs(ctx) {
-			if sp.ID == collID && sp.Name != "" {
-				title = sp.Name
-				break
-			}
+		if spec != nil && spec.Name != "" {
+			title = spec.Name
 		}
 		return hubID, kind, title, source
 	}
@@ -221,6 +212,39 @@ func (e *Engine) pageRowIdentity(ctx context.Context, r *rule, user *core.User, 
 		title = r.Name
 	}
 	return hubID, kind, title, source
+}
+
+// pickedSourceTitle names a collection or plugin list row by what was
+// picked, so a row built for the page isn't listed as "Collection"; ""
+// for other sources.
+func (e *Engine) pickedSourceTitle(r *rule, user *core.User, hc core.HubContext, pl *pagePlan, spec *core.CollectionSpec) string {
+	switch {
+	case strings.HasPrefix(r.Source, "plugin:"):
+		if cr, ok := e.cachedOwnerCollection(user, hc, pl, core.PluginListRowID(r.Source, r.row.Source.Params)); ok {
+			return cr.Hub.Title
+		}
+	case r.Source == SourceCollection:
+		collID := r.row.Source.Param("collection", "")
+		if cr, ok := e.cachedOwnerCollection(user, hc, pl, collID); ok && cr.Hub.Title != "" {
+			return cr.Hub.Title
+		}
+		if spec != nil {
+			return spec.Name
+		}
+	}
+	return ""
+}
+
+// collectionSpec reads just the descriptor behind a configured row.
+func (e *Engine) collectionSpec(ctx context.Context, id string) *core.CollectionSpec {
+	source, ok := e.opts.Collections.(interface {
+		GetSpec(context.Context, string) (*core.CollectionSpec, error)
+	})
+	if !ok || id == "" {
+		return nil
+	}
+	spec, _ := source.GetSpec(ctx, id)
+	return spec
 }
 
 func (e *Engine) collectionSpecs(ctx context.Context) []core.CollectionSpec {
@@ -253,46 +277,46 @@ func (e *Engine) appendAbsentPageRows(ctx context.Context, rows []core.HomeRow, 
 	modelLoaded := false
 	getModel := func() *userModel {
 		if !modelLoaded {
-			model = e.modelFor(ctx, user, false)
+			if hc.Product == "Vela" && user.ID > 0 {
+				_, signature, err := e.exclusions(ctx, user)
+				if err == nil {
+					model = e.velaModelFor(user, hc.Now, signature)
+				}
+			} else {
+				model = e.modelFor(ctx, user, false)
+			}
 			modelLoaded = true
 		}
 		return model
 	}
 	for _, r := range pl.rules {
-		if present[r.RowID] || r.Source == SourceSurface {
+		if present[r.RowID] || r.Source == SourceSurface || r.Source == KindFeaturedBanner {
 			continue
 		}
-		hubID, kind, title, source := e.pageRowIdentity(ctx, r, user, hc, section, pl)
-		code, reason := e.absentReason(ctx, r, hubID, kind, user, hc, section, pl, emptied, getModel)
+		var spec *core.CollectionSpec
+		if r.Source == SourceCollection {
+			spec = e.collectionSpec(ctx, r.row.Source.Param("collection", ""))
+		}
+		hubID, kind, title, source := e.pageRowIdentity(r, user, hc, section, pl, spec)
+		code, reason := e.absentReason(ctx, r, hubID, kind, user, hc, section, pl, spec, emptied, getModel)
 		rows = append(rows, core.HomeRow{
 			HubID: hubID, RowID: r.RowID, Title: title, Kind: kind, Source: source,
 			Items: []core.Title{}, Hub: core.Hub{ID: hubID, Title: title},
-			Hidden: true, HiddenCode: code, HiddenReason: reason,
+			Hidden: true, HiddenCode: code, HiddenReason: reason, Reason: reason,
 			Layer: r.Layer, Mode: r.Mode, Look: r.Look, Personal: personalBadge(kind), Why: r.why(r.Slot),
 		})
 	}
 	return rows
 }
 
-func (e *Engine) absentReason(ctx context.Context, pol *rule, hubID, kind string, user *core.User, hc core.HubContext, section core.MediaType, pl *pagePlan, emptied map[string]bool, getModel func() *userModel) (code, reason string) {
+func (e *Engine) absentReason(ctx context.Context, pol *rule, hubID, kind string, user *core.User, hc core.HubContext, section core.MediaType, pl *pagePlan, spec *core.CollectionSpec, emptied map[string]bool, getModel func() *userModel) (code, reason string) {
 	if c, why := pol.hiddenReason(user.ID, hc); why != "" {
 		return c, why
 	}
 	surf := sectionName(section)
 	if collID := strings.TrimPrefix(kind, KindCollectionPrefix); collID != kind && collID != "" {
 		cr, hasCR := e.cachedOwnerCollection(user, hc, pl, collID)
-		var spec *core.CollectionSpec
-		for _, sp := range e.collectionSpecs(ctx) {
-			if sp.ID == collID {
-				spCopy := sp
-				spec = &spCopy
-				break
-			}
-		}
 		if spec != nil {
-			if !spec.Enabled {
-				return "collection_disabled", "Collection is disabled in Collection Studio"
-			}
 			var targetUser *core.User
 			if user != nil && user.ID > 0 {
 				targetUser = user
@@ -438,7 +462,7 @@ func (e *Engine) absentReason(ctx context.Context, pol *rule, hubID, kind string
 	case kind == KindFavorites:
 		return "no_favorites", "Viewer has no favorites"
 	case kind == KindUpNext:
-		return "no_in_progress", "No next episodes in progress for this viewer"
+		return "no_in_progress", "No next episodes are ready for this viewer"
 	case kind == KindFinishShow:
 		return "no_in_progress", "No stalled series in progress for this viewer"
 	case kind == KindTop10 && conf < top10Confidence:
@@ -512,6 +536,31 @@ func (e *Engine) filterLibraryCandItems(ctx context.Context, sectionID int, item
 		}
 	}
 	return out
+}
+
+// libraryUtilityRows supplies the same catalogue feeds to the console and
+// the shared app candidate path.
+func (e *Engine) libraryUtilityRows(ctx context.Context, user *core.User, section core.MediaType, id, limit int, allow func(context.Context, *core.User, *core.Title) bool) []core.HomeRow {
+	ctx = core.WithCatalogViewer(ctx, user)
+	prefix := sectionPrefix(section)
+	suffix := fmt.Sprint(id)
+	var progress []candItem
+	for _, it := range e.continueItems(ctx, user, max(50, limit)) {
+		if (section == core.TypeMovie) == (it.t.Type == core.TypeMovie) && (allow == nil || allow(ctx, user, &it.t)) {
+			progress = append(progress, it)
+		}
+	}
+	progress = oneResumePerShow(e.filterLibraryCandItems(ctx, id, progress))
+	var rows []core.HomeRow
+	if len(progress) > 0 {
+		rows = append(rows, legacyRow(prefix+".inprogress."+suffix, "Continue Watching", KindContinue,
+			"Titles you're part-way through in this library.", progress[:min(len(progress), limit)]))
+	}
+	if recent := e.recentlyAddedForSection(ctx, user, section, id, limit); len(recent) > 0 {
+		rows = append(rows, legacyRow(prefix+".recentlyadded."+suffix, "Recently Added", KindRecentlyAdded,
+			"The newest additions to this library.", recent))
+	}
+	return rows
 }
 
 func legacyRow(hubID, title, kind, reason string, items []candItem) core.HomeRow {
@@ -598,6 +647,7 @@ func (e *Engine) Refresh(ctx context.Context, user *core.User) error {
 	if err := e.Rebuild(ctx, user); err != nil {
 		return err
 	}
+	e.clearVelaPageModel(user.ID)
 	e.clearPresentation(user.ID)
 	return nil
 }
@@ -663,103 +713,35 @@ func (e *Engine) SetTasteOverrides(ctx context.Context, user *core.User, os []co
 	if err := ve.orNil(); err != nil {
 		return nil, err
 	}
-	if err := e.store.setOverrides(ctx, user.ID, clean, e.now()); err != nil {
+	if err := e.store.replaceOverrides(ctx, user.ID, clean, e.now(), false); err != nil {
 		return nil, err
 	}
 	e.notify("overrides:" + strconv.FormatInt(user.ID, 10))
+	e.mu.Lock()
+	cold := e.models[user.ID] == nil
+	if cold {
+		e.users[user.ID] = *user
+	}
+	e.mu.Unlock()
+	if cold {
+		// The response contains taste evidence, not Home rows. Build those
+		// rows on the model worker and let the first Home use that flight.
+		e.requestModel(user.ID, true)
+		taste, _, err := e.buildTaste(ctx, *user)
+		if err != nil {
+			return nil, err
+		}
+		return taste.Profile(e.opts.ImageURL), nil
+	}
 	if err := e.Rebuild(ctx, user); err != nil {
 		return nil, err
 	}
+	e.clearVelaPageModel(user.ID)
 	return e.Taste(ctx, user)
 }
 
 type lightCollectionSpecSource interface {
 	ListSpecsLight(ctx context.Context) ([]core.CollectionSpec, error)
-}
-
-// insightTitle returns an owner-friendly label for a row insight without
-// unresolved `<Placeholder>` tokens: a single served dynamic row keeps its
-// concrete title (e.g. "Acclaimed Thrillers"), while multi-variant dynamic
-// kinds fall back to a clean family title (e.g. "Acclaimed by Genre").
-func insightTitle(kind string, info kindInfo, st *rowStat) string {
-	if strings.HasPrefix(kind, KindCollectionPrefix) && st != nil && st.title != "" {
-		return st.title
-	}
-	if info.dynamic && st != nil && len(st.titles) == 1 && st.title != "" {
-		return st.title
-	}
-	switch kind {
-	case KindShowcase:
-		return "Acclaimed by Genre"
-	case KindEra:
-		return "Best by Decade"
-	case KindWorld:
-		return "World Cinema for You"
-	case KindTopGenre:
-		return "Top-Rated by Genre"
-	case KindBridge:
-		return "Where Favourites Meet"
-	case KindStudio:
-		return "More by Studio"
-	case KindNetwork:
-		return "More by Network"
-	}
-	return info.title
-}
-
-// RowInsights reports, per row kind, how often it was shown and played
-// over the last `days` days (row-days shown; plays attributed).
-func (e *Engine) RowInsights(ctx context.Context, days int) ([]core.RowInsight, error) {
-	if days <= 0 {
-		days = 7
-	}
-	e.rec.flush(ctx)
-	since := e.now().AddDate(0, 0, -days)
-	shows, err := e.store.rowShowsSince(ctx, since)
-	if err != nil {
-		return nil, err
-	}
-	plays, err := e.store.plays(ctx, 0, since)
-	if err != nil {
-		return nil, err
-	}
-	played := map[string]int{}
-	for _, p := range sessions(plays, e.loc) {
-		if p.kind != "" && !p.abandoned {
-			played[p.kind]++
-		}
-	}
-	kinds := map[string]bool{}
-	for k := range shows {
-		kinds[k] = true
-	}
-	for k := range played {
-		kinds[k] = true
-	}
-	out := make([]core.RowInsight, 0, len(kinds))
-	for k := range kinds {
-		info := infoFor(k)
-		st := shows[k]
-		ri := core.RowInsight{HubID: k, Title: insightTitle(k, info, st), Plays7d: played[k]}
-		if st != nil {
-			ri.Impressions7d = int(st.shows)
-		}
-		if ri.Impressions7d > 0 {
-			rate := min(1.0, float64(ri.Plays7d)/float64(ri.Impressions7d))
-			ri.PlayRate = round3(rate)
-		}
-		out = append(out, ri)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Plays7d != out[j].Plays7d {
-			return out[i].Plays7d > out[j].Plays7d
-		}
-		if out[i].Impressions7d != out[j].Impressions7d {
-			return out[i].Impressions7d > out[j].Impressions7d
-		}
-		return out[i].HubID < out[j].HubID
-	})
-	return out, nil
 }
 
 // ---- activity ----------------------------------------------------------------------

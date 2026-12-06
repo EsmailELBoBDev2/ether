@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/state"
 )
 
 // One press of Play is one history row, as on a real PMS. Clients do not
@@ -72,9 +73,27 @@ func liveWatchedMS(p core.PlaySession, end time.Time) int64 {
 	return max(0, end.Sub(start).Milliseconds())
 }
 
+// vodWatchedMS is how long the viewer watched a VOD session by its own
+// timeline reports (core.PlaySession.Watched); live air time is measured by
+// liveWatchedMS instead.
+func vodWatchedMS(p core.PlaySession) int64 {
+	if p.LiveChannel != nil {
+		return 0
+	}
+	return p.Watched.Milliseconds()
+}
+
+// vodCompleted reports a VOD session its viewer played past the watched
+// threshold of its probed duration. An estimated duration cannot establish
+// completion.
+func vodCompleted(p core.PlaySession) bool {
+	return p.LiveChannel == nil && !p.Info.Estimated && state.ReachedWatchedThreshold(p.PlayedTo, p.Info.Duration)
+}
+
 type viewingPart struct {
 	bytes         int64
 	watchedMS     int64
+	completed     bool
 	failovers     int
 	downFailovers int
 	// Mid-play buffering of the session (its counters only grow).
@@ -85,6 +104,7 @@ type viewingPart struct {
 func (p viewingPart) add(o viewingPart) viewingPart {
 	p.bytes += o.bytes
 	p.watchedMS += o.watchedMS
+	p.completed = p.completed || o.completed
 	p.failovers += o.failovers
 	p.downFailovers += o.downFailovers
 	p.bufferEvents += o.bufferEvents
@@ -98,6 +118,7 @@ type viewingStart struct {
 	requested   bool
 	requestedAt time.Time
 	picturedAt  time.Time
+	startPaused time.Duration
 	failure     string
 }
 
@@ -110,7 +131,7 @@ func (s *viewingStart) observe(e *core.PlayExperience) {
 		s.requestedAt = e.RequestedAt
 	}
 	if e.Pictured && !e.PicturedAt.IsZero() && (s.picturedAt.IsZero() || e.PicturedAt.Before(s.picturedAt)) {
-		s.picturedAt = e.PicturedAt
+		s.picturedAt, s.startPaused = e.PicturedAt, e.StartPaused
 	}
 	if e.StartFailure != "" {
 		s.failure = e.StartFailure
@@ -128,7 +149,7 @@ func (s viewingStart) experience(t viewingPart) *core.PlayExperience {
 	if !s.picturedAt.IsZero() {
 		e.Pictured = true
 		if !s.requestedAt.IsZero() {
-			e.StartTime = max(0, s.picturedAt.Sub(s.requestedAt))
+			e.StartTime = max(0, s.picturedAt.Sub(s.requestedAt)-s.startPaused)
 		}
 	} else {
 		e.StartFailure = s.failure
@@ -144,12 +165,13 @@ type viewing struct {
 	live    map[string]viewingPart
 	// ended folds sessions that stopped; endedIDs keeps their ids (bounded)
 	// so a late sample does not reopen the viewing as a new session.
-	ended    viewingPart
-	endedIDs []string
-	watched  bool // a timeline said playing
-	start    viewingStart
-	problem  bool
-	written  bool
+	ended        viewingPart
+	endedIDs     []string
+	watched      bool // a timeline said playing
+	start        viewingStart
+	problem      bool
+	written      bool
+	deliveredVOD bool
 }
 
 func (v *viewing) totals() viewingPart {
@@ -208,7 +230,8 @@ func (vs *viewings) lookup(id string, live *core.PlaySession, now time.Time) (li
 		if live != nil && sid == live.ID {
 			seen = true
 			part.bytes = max(part.bytes, live.BytesServed)
-			part.watchedMS = max(part.watchedMS, liveWatchedMS(*live, now))
+			part.watchedMS = max(part.watchedMS, liveWatchedMS(*live, now), vodWatchedMS(*live))
+			part.completed = part.completed || vodCompleted(*live)
 			part.failovers = max(part.failovers, live.Failovers)
 			part.downFailovers = max(part.downFailovers, live.DownFailovers)
 			if e := live.Experience; e != nil {
@@ -221,7 +244,8 @@ func (vs *viewings) lookup(id string, live *core.PlaySession, now time.Time) (li
 	if live != nil && !seen {
 		part := viewingPart{
 			bytes:         live.BytesServed,
-			watchedMS:     liveWatchedMS(*live, now),
+			watchedMS:     max(liveWatchedMS(*live, now), vodWatchedMS(*live)),
+			completed:     vodCompleted(*live),
 			failovers:     live.Failovers,
 			downFailovers: live.DownFailovers,
 		}
@@ -292,6 +316,9 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	part.bytes = max(part.bytes, p.BytesServed)
 	if isLive {
 		part.watchedMS = max(part.watchedMS, liveWatchedMS(p, at))
+	} else {
+		part.watchedMS = max(part.watchedMS, vodWatchedMS(p))
+		part.completed = part.completed || vodCompleted(p)
 	}
 	part.failovers = max(part.failovers, p.Failovers)
 	part.downFailovers = max(part.downFailovers, p.DownFailovers)
@@ -324,6 +351,9 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		return playRecord{}, v.row, false
 	}
 	v.written = true
+	deliveredVOD := !v.deliveredVOD && !isLive && p.Key.Valid() &&
+		(p.Client.Protocol == "stremio" || p.Client.Protocol == "xtream") && t.bytes >= viewingMinBytes
+	v.deliveredVOD = v.deliveredVOD || deliveredVOD
 	row := p
 	row.ID, row.UserID, row.Key, row.ClientID = v.row, v.k.user, v.k.key, v.k.client
 	row.StartedAt = v.started
@@ -337,7 +367,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		}
 	}
 	row.Source, row.Resolution = nil, nil
-	return playRecord{p: row, at: at, ended: len(v.live) == 0, problem: problem, watchedMS: t.watchedMS}, v.row, true
+	return playRecord{p: row, at: at, ended: len(v.live) == 0, problem: problem, watchedMS: t.watchedMS, completed: t.completed, deliveredVOD: deliveredVOD}, v.row, true
 }
 
 func (vs *viewings) forget(v *viewing) {

@@ -40,6 +40,11 @@ const (
 	CapMatcher         Capability = "matcher"
 	CapPosterBadges    Capability = "poster_badges"
 	CapLiveEvents      Capability = "live_events"
+	// CapDebridCacheHints answers POST /ether/debrid/hints.
+	CapDebridCacheHints Capability = "debrid_cache_hints"
+	// CapDebridCacheHintsSearch answers POST /ether/debrid/hints when a
+	// title's search results are gathered (never on Play on its own).
+	CapDebridCacheHintsSearch Capability = "debrid_cache_hints_search"
 )
 
 // Manifest is the EPP/1 manifest document served at GET /manifest.json.
@@ -97,9 +102,16 @@ type EtherManifestBlock struct {
 	Health       *HealthDecl     `json:"health,omitempty"`
 	Permissions  *Permissions    `json:"permissions,omitempty"`
 	Settings     *SettingsSchema `json:"settings,omitempty"`
+	Search       *SearchDecl     `json:"search,omitempty"`
 	Strings      map[string]any  `json:"strings,omitempty"`
 	Schedule     []ScheduleEntry `json:"schedule,omitempty"`
 	Contributes  *Contributes    `json:"contributes,omitempty"`
+}
+
+// SearchDecl controls the plugin catalogue's participation in global search.
+type SearchDecl struct {
+	Global        *bool  `json:"global,omitempty"`
+	GlobalSetting string `json:"globalSetting,omitempty"`
 }
 
 // PluginAuthor identifies the plugin author.
@@ -164,7 +176,8 @@ type Permissions struct {
 	AI string `json:"ai,omitempty"`
 	// Media lets a plugin call MediaProbe (media.probe) from jobs, actions,
 	// and background sync (""|none|probe; refused on viewer/client paths).
-	Media string `json:"media,omitempty"`
+	Media   string `json:"media,omitempty"`
+	Storage string `json:"storage,omitempty"` // ""|none|durable
 }
 
 // ViewerPermissions scopes viewer identity and watch-history access.
@@ -203,6 +216,13 @@ type SettingField struct {
 	Min         *float64       `json:"min,omitempty"`
 	Max         *float64       `json:"max,omitempty"`
 	Placeholder string         `json:"placeholder,omitempty"`
+	// Lines is a textarea's visible height; Code makes it monospaced.
+	Lines int  `json:"lines,omitempty"`
+	Code  bool `json:"code,omitempty"`
+	// Columns are the fields of each row of a rows field, whose value is
+	// a list of objects keyed by column.
+	Columns  []SettingField `json:"columns,omitempty"`
+	AddLabel string         `json:"addLabel,omitempty"`
 }
 
 // FieldOption is one selectable option for a select or multiSelect field.
@@ -226,6 +246,7 @@ type Contributes struct {
 	RankingSteps     []RankingStepMeta     `json:"rankingSteps,omitempty"`
 	RuleConditions   []RuleConditionMeta   `json:"ruleConditions,omitempty"`
 	PosterBadges     []PosterBadgeSetMeta  `json:"posterBadges,omitempty"`
+	Seasons          *SeasonsMeta          `json:"seasons,omitempty"`
 	Tools            []ToolMeta            `json:"tools,omitempty"`
 	Pages            []PageMeta            `json:"pages,omitempty"`
 	Slots            []SlotMeta            `json:"slots,omitempty"`
@@ -483,15 +504,29 @@ type KindLibraryShelf struct {
 	Layout    string   `json:"layout,omitempty"`    // default look: standard|hero|wide|tiles|tracks
 }
 
+// KindLevelPresentation describes how clients present this level.
+type KindLevelPresentation struct {
+	CardShape     string                `json:"cardShape,omitempty"`
+	ViewerActions *[]string             `json:"viewerActions,omitempty"` // nil follows client defaults; [] suppresses all
+	DetailFacts   *[]KindDetailFactDecl `json:"detailFacts,omitempty"`
+}
+
+type KindDetailFactDecl struct {
+	Field string `json:"field"`
+	Label string `json:"label"`
+}
+
 // KindLevel is one hierarchy level of a kind.
 type KindLevel struct {
-	Key       string `json:"key"`
-	Label     string `json:"label"`
-	Parent    string `json:"parent,omitempty"` // optional earlier level key; defaults to the previous level
-	Media     string `json:"media,omitempty"`  // optional media class override: video|music|audiobook|book|podcast|photo
-	Role      string `json:"role,omitempty"`   // free-text semantic role (e.g. artist, album, track, concert)
-	Playable  bool   `json:"playable,omitempty"`
-	Container bool   `json:"container,omitempty"`
+	Presentation *KindLevelPresentation `json:"presentation,omitempty"`
+	Key          string                 `json:"key"`
+	Label        string                 `json:"label"`
+	Parent       string                 `json:"parent,omitempty"` // optional earlier level key; defaults to the previous level
+	Media        string                 `json:"media,omitempty"`  // optional media class override: video|music|audiobook|book|podcast|photo
+	Role         string                 `json:"role,omitempty"`   // free-text semantic role (e.g. artist, album, track, concert)
+	Launchable   bool                   `json:"launchable,omitempty"`
+	Playable     bool                   `json:"playable,omitempty"`
+	Container    bool                   `json:"container,omitempty"`
 	// Members: a list level (a playlist): a root of its own whose items name
 	// other items of the kind as their ordered children (KindItem.Members).
 	Members bool `json:"members,omitempty"`
@@ -505,6 +540,8 @@ type KindField struct {
 	Indexed bool     `json:"indexed,omitempty"`
 	Enum    []string `json:"enum,omitempty"`
 	Values  []string `json:"values,omitempty"`
+	// Rules opts a field out of rule and facet pickers when false.
+	Rules *bool `json:"rules,omitempty"`
 }
 
 // KindArt declares one artwork role beyond poster/backdrop/thumb/logo.
@@ -528,6 +565,7 @@ type KindBrowseExpand struct {
 
 // KindBrowseDecl is how a kind library is browsed.
 type KindBrowseDecl struct {
+	// Sorts includes built-in sort names or field:<key> for indexed int, float, date and duration fields.
 	Sorts        []string `json:"sorts,omitempty"`
 	Facets       []string `json:"facets,omitempty"`
 	Search       bool     `json:"search"`
@@ -581,10 +619,35 @@ type FrontendAdapterMeta struct {
 	// SearchPaths optionally lists adapter subpaths (such as "/search",
 	// "/rest/search3", or "/graphql") allowed to call ai.complete when
 	// permissions.ai is "complete+search".
-	SearchPaths []string `json:"searchPaths,omitempty"`
+	SearchPaths []string             `json:"searchPaths,omitempty"`
+	UploadPaths []FrontendUploadPath `json:"uploadPaths,omitempty"`
 	// Icon is the adapter's own mark on the Apps page: a path to an SVG or
 	// PNG inside the package. Without one the plugin's icon stands in.
 	Icon string `json:"icon,omitempty"`
+}
+
+type FrontendUploadPath struct {
+	Path     string `json:"path"`
+	MaxBytes int64  `json:"maxBytes"`
+}
+
+type FrontendUpload struct {
+	ContentType string               `json:"contentType,omitempty"`
+	Blob        *FrontendUploadBlob  `json:"blob,omitempty"`
+	Files       []FrontendUploadBlob `json:"files,omitempty"`
+	Fields      map[string][]string  `json:"fields,omitempty"`
+}
+
+type FrontendUploadBlob struct {
+	Ref         string `json:"ref"`
+	Size        int64  `json:"size"`
+	SHA256      string `json:"sha256"`
+	SHA1        string `json:"sha1"`
+	MD5         string `json:"md5"`
+	CRC32       string `json:"crc32"`
+	ContentType string `json:"contentType,omitempty"`
+	Field       string `json:"field,omitempty"`
+	Filename    string `json:"filename,omitempty"`
 }
 
 // SetupMeta declares guided setup for any plugin kind.
@@ -611,6 +674,25 @@ type SourceMeta struct {
 	// asks GET /ether/search (Routes.SourceSearch) for the declared Newznab
 	// categories, such as 3000 (audio) or 7000 (books).
 	Search *SourceSearchMeta `json:"search,omitempty"`
+	// FileCoverage opts a hosted folder stream source in to POST /ether/source/file-coverage.
+	FileCoverage bool `json:"fileCoverage,omitempty"`
+	// Season says the plugin answers a whole season in one lookup: asked for
+	// the season's first episode with the season hint and no episode hint, it
+	// returns every release of the season. The console's "Pin a release for
+	// every episode" then asks it once per season. Play still asks per episode.
+	Season bool `json:"season,omitempty"`
+}
+
+// FileCoverageRequest asks which entries are already matched. Paths are up to
+// 32 slash-separated paths relative to the owner-granted root, including directories.
+type FileCoverageRequest struct {
+	Root  string   `json:"root"`
+	Paths []string `json:"paths"`
+}
+
+// FileCoverageResponse lists the exact requested paths already covered by the plugin.
+type FileCoverageResponse struct {
+	Covered []string `json:"covered"`
 }
 
 // SourceSearchMeta declares the category searches a source plugin answers.
@@ -960,8 +1042,10 @@ type SourceSearchRequest struct {
 
 // SourceSearchResponse answers a category search in the stream route's
 // shape. Return releases as lazy streams (Ether.Lazy with Ether.ID and
-// Ether.ReleaseName) that ReleaseFiles lists and OpenStream opens, or as
-// torrents (InfoHash) Ether opens through debrid.
+// Ether.ReleaseName) that ReleaseFiles lists and OpenStream opens, as a
+// file inside an owner-granted folder (Ether.File, needs folders: read)
+// that Ether lists and opens itself, or as torrents (InfoHash) Ether opens
+// through debrid.
 type SourceSearchResponse = StreamResponse
 
 // ReleaseFilesRequest is passed to a ReleaseFiles route handler
@@ -1047,6 +1131,26 @@ type MarkersRequest struct {
 // MarkersResponse is returned by a Markers route handler.
 type MarkersResponse struct {
 	Markers []MarkerItem `json:"markers"`
+}
+
+// DebridCacheHintCandidate is one torrent Ether asks a debrid_cache_hints
+// plugin about: its info hash, whether any copy comes from a private
+// tracker, and the debrid provider kinds that have no answer of their own.
+type DebridCacheHintCandidate struct {
+	InfoHash      string   `json:"infoHash"`
+	Private       bool     `json:"private"`
+	ProviderKinds []string `json:"providerKinds"`
+}
+
+// DebridCacheHintsRequest is the body of POST /ether/debrid/hints.
+type DebridCacheHintsRequest struct {
+	Candidates []DebridCacheHintCandidate `json:"candidates"`
+}
+
+// DebridCacheHintsResponse maps an info hash to the provider kinds known to
+// hold it. Leave out hashes and kinds that are not cached or unknown.
+type DebridCacheHintsResponse struct {
+	Cached map[string][]string `json:"cached"`
 }
 
 // ChannelInput is one stream input for a Live TV channel.
@@ -1152,10 +1256,23 @@ type ActionRequest struct {
 
 // ActionResponse is returned by an Action route handler.
 type ActionResponse struct {
+	Job      string          `json:"job,omitempty"`
+	Label    string          `json:"label,omitempty"` // Optional job title, plain text or "$t:key".
 	Toast    string          `json:"toast,omitempty"`
 	Refresh  bool            `json:"refresh,omitempty"`
 	Open     string          `json:"open,omitempty"`
 	Proposal *ActionProposal `json:"proposal,omitempty"`
+}
+
+// EventPluginFoldersChanged is delivered to the hosted plugin whose folder grant changed.
+const EventPluginFoldersChanged = "plugin.folders.changed"
+
+// FolderRoots is the absolute owner-picked root paths returned by FoldersRoots.
+type FolderRoots = []string
+
+// FolderRootsChangedPayload contains the absolute paths the owner grants after the change.
+type FolderRootsChangedPayload struct {
+	Roots FolderRoots `json:"roots"`
 }
 
 // EtherEvent is one event delivered in a batch to POST /ether/event.
@@ -1260,12 +1377,15 @@ type RawRequest struct {
 	Query    map[string]string `json:"query,omitempty"`
 	Headers  map[string]string `json:"headers,omitempty"`
 	Body     json.RawMessage   `json:"body,omitempty"`
+	Upload   *FrontendUpload   `json:"upload,omitempty"`
 	Locale   string            `json:"locale,omitempty"`
 }
 
 // FrontendBlob selects host-served bytes for a frontend adapter response.
+// Set LibraryKey for blob:<sha256> refs and optionally select an archive
+// member with MemberIndex. Leave both unset for durable:<sha256> refs.
 type FrontendBlob struct {
-	LibraryKey  string `json:"libraryKey"`
+	LibraryKey  string `json:"libraryKey,omitempty"`
 	Ref         string `json:"ref"`
 	MemberIndex *int   `json:"memberIndex,omitempty"`
 }
@@ -1280,10 +1400,15 @@ type RawResponse struct {
 }
 
 // RouteError represents a structured HTTP error returned by a plugin handler.
+// Ether recognizes auth, rate_limited, upstream_unavailable, not_found and
+// invalid_settings. Use an owner-facing, credential-free Message.
+// HTTP 429 and 503, rate_limited and upstream_unavailable apply backoff
+// without counting toward auto-disable. RetryAfterSeconds is optional.
 type RouteError struct {
-	Status  int
-	Code    string
-	Message string
+	Status            int    `json:"-"`
+	Code              string `json:"code"`
+	Message           string `json:"message"`
+	RetryAfterSeconds int    `json:"retryAfterSeconds,omitempty"`
 }
 
 func (e *RouteError) Error() string {
@@ -1293,4 +1418,11 @@ func (e *RouteError) Error() string {
 // NewRouteError constructs a structured RouteError.
 func NewRouteError(status int, code, message string) *RouteError {
 	return &RouteError{Status: status, Code: code, Message: message}
+}
+
+// SeasonsMeta names the route Ether reads seasonal occasions from. The route
+// answers GET with {"occasions":[...],"surfaces":[...]}; Ether passes the
+// server's install date as the installedAt query value (YYYY-MM-DD).
+type SeasonsMeta struct {
+	Route string `json:"route"`
 }

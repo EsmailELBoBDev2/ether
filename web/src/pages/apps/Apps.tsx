@@ -1,14 +1,8 @@
+import { JellyfinWebClient } from "./JellyfinWebClient";
+import { JellyfinWebLook } from "./JellyfinWebLook";
 import { VelaDistribution } from "./VelaDistribution";
 import { VelaSkins } from "./VelaSkins";
-import {
-  Button,
-  Input,
-  SettingsSection,
-  SearchSelect,
-  Switch,
-  Textarea,
-  confirmDialog,
-} from "@braedonsaunders/appkit-ui";
+import { Button, Input, SettingsSection, SearchSelect, Switch } from "@braedonsaunders/appkit-ui";
 import { AlertTriangle, FileUp, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -18,13 +12,13 @@ import { MoreOptions } from "../../components/ConfigSection";
 import { DomainPage, useRouteTab } from "../../components/layout";
 import { SaveBar, useDraft } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
-import { t, tx } from "../../i18n";
+import { t } from "../../i18n";
 import { useOwnerViewerPath } from "../../components/pickers";
-import { api, apiBlob, apiFetch, imageNeedsFetch } from "../../lib/api";
+import { apiBlob, apiFetch, imageNeedsFetch } from "../../lib/api";
 import { usePageTitle } from "../../lib/document-title";
 import { isPlainObject } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
-import { viewerStatus } from "../viewers/ViewerStatus";
+import { LANViewer } from "./LANViewer";
 import { XtreamLogins } from "./XtreamLogins";
 import { APIKeysSection } from "./APIKeysSection";
 import { AwayFromHome } from "./AwayFromHome";
@@ -68,17 +62,19 @@ type Settings = {
   passwordSignIn?: boolean;
   plexSignIn?: boolean;
   publicViewerPicker?: boolean;
+  webTheme?: string;
+  customCss?: string;
   viewerId?: number;
   defaultSkinId?: string;
   force?: boolean;
   appName?: string;
   wordmark?: VelaWordmark | null;
   livePreview?: VelaLivePreviewMode;
+  trailerPlayback?: "server" | "clientWhenPossible";
   appIcon?: VelaAppIcon | null;
-  homeRowCount?: number;
-  webTheme?: string;
-  customCss?: string;
-  screensaverMinutes?: number;
+  offerPlaylists?: boolean;
+  offerFavorites?: boolean;
+  offerCalendar?: boolean;
 };
 
 const VELA_MAX_APP_NAME_CHARS = 40;
@@ -713,7 +709,7 @@ function ProtocolSettings({
   serverPort: number;
   serverName: string;
   toggleBusy: boolean;
-  onToggle: (enabled: boolean) => void;
+  onToggle?: (enabled: boolean) => void;
   onReloadFrontends: () => Promise<unknown>;
 }) {
   const state = useAsync(() => apiFetch<Settings>(`/frontends/${id}/settings`), [id]);
@@ -723,11 +719,10 @@ function ProtocolSettings({
   const [publishedDrawerOpen, setPublishedDrawerOpen] = useState(false);
   const [velaPortDrawerOpen, setVelaPortDrawerOpen] = useState(false);
   const editablePort = DEDICATED_PORT_APPS.has(id);
+  const publishedAddressLock =
+    useApp().boot?.environmentLocks?.[`frontends.${id}.publishedAddresses`];
   const canPublishAddresses =
-    id !== "plex" &&
-    id !== "dlna" &&
-    info?.descriptor.auth !== "none_lan" &&
-    (id !== "vela" || Boolean(info?.status.webPlayerReady));
+    id !== "plex" && id !== "dlna" && info?.descriptor.auth !== "none_lan";
   const publishedAddresses = draft?.publishedAddresses ?? info?.status.publishedAddresses ?? [];
 
   async function savePublishedAddresses(next: string[]) {
@@ -808,6 +803,7 @@ function ProtocolSettings({
         <AppAddressCard
           info={info}
           publishedAddresses={publishedAddresses}
+          publishedAddressLock={publishedAddressLock}
           onEditPublishedAddresses={
             canPublishAddresses ? () => setPublishedDrawerOpen(true) : undefined
           }
@@ -952,12 +948,81 @@ function ProtocolSettings({
               onPlexChange={(plexSignIn) => setDraft({ ...draft, plexSignIn })}
               onQuickConnectChange={(quickConnect) => setDraft({ ...draft, quickConnect })}
             />
+            <SettingsSection title={t("Viewer features")}>
+              <SettingsRow
+                title={t("Offer Playlists")}
+                description={t(
+                  "Turning this off keeps viewers’ saved playlists for when you turn it back on.",
+                )}
+                control={
+                  <Switch
+                    aria-label={t("Offer Playlists")}
+                    checked={draft.offerPlaylists !== false}
+                    onChange={(e) =>
+                      setDraft({ ...draft, offerPlaylists: e.currentTarget.checked })
+                    }
+                  />
+                }
+              />
+              <SettingsRow
+                title={t("Offer Favorites")}
+                description={t("Saved favorites still shape recommendations when this is off.")}
+                control={
+                  <Switch
+                    aria-label={t("Offer Favorites")}
+                    checked={draft.offerFavorites !== false}
+                    onChange={(e) =>
+                      setDraft({ ...draft, offerFavorites: e.currentTarget.checked })
+                    }
+                  />
+                }
+              />
+              <SettingsRow
+                title={t("Offer Calendar")}
+                description={t("Show the Calendar tab in Vela.")}
+                control={
+                  <Switch
+                    aria-label={t("Offer Calendar")}
+                    checked={draft.offerCalendar !== false}
+                    onChange={(e) => setDraft({ ...draft, offerCalendar: e.currentTarget.checked })}
+                  />
+                }
+              />
+            </SettingsSection>
             <VelaSkins
               defaultSkinId={draft.defaultSkinId ?? "cinematic"}
               force={Boolean(draft.force)}
               onDefaultSkinChange={(defaultSkinId) => setDraft({ ...draft, defaultSkinId })}
               onForceChange={(force) => setDraft({ ...draft, force })}
             />
+            <SettingsSection title={t("Trailers")}>
+              <SettingsRow
+                title={t("Trailer playback")}
+                description={t(
+                  "When enabled, apps can load trailers directly from YouTube (youtube-nocookie.com), so the viewer’s device contacts YouTube. This helps when the server cannot reach YouTube, for example on some cloud hosts.",
+                )}
+                control={
+                  <SearchSelect
+                    ariaLabel={t("Trailer playback")}
+                    className="w-full sm:w-80"
+                    searchable={false}
+                    value={draft.trailerPlayback ?? "server"}
+                    onChange={(next) => {
+                      if (next === "server" || next === "clientWhenPossible") {
+                        setDraft({ ...draft, trailerPlayback: next });
+                      }
+                    }}
+                    options={[
+                      { value: "server", label: t("Play trailers on the server") },
+                      {
+                        value: "clientWhenPossible",
+                        label: t("Let apps play YouTube trailers directly when they can"),
+                      },
+                    ]}
+                  />
+                }
+              />
+            </SettingsSection>
             <SettingsSection title={t("Live TV")}>
               <SettingsRow
                 title={t("Channel preview")}
@@ -999,6 +1064,15 @@ function ProtocolSettings({
             }
           />
         ) : null}
+        {id === "jellyfin" && !hidden ? (
+          <JellyfinWebLook
+            theme={draft.webTheme ?? ""}
+            customCss={draft.customCss ?? ""}
+            onThemeChange={(webTheme) => setDraft({ ...draft, webTheme })}
+            onCustomCssChange={(customCss) => setDraft({ ...draft, customCss })}
+          />
+        ) : null}
+        {id === "jellyfin" && !hidden ? <JellyfinWebClient /> : null}
         {(id === "jellyfin" || id === "emby") && !hidden ? <APIKeysSection id={id} /> : null}
         {id === "xtream" && info?.enabled ? <XtreamLogins /> : null}
         {id.startsWith("plugin:") &&
@@ -1011,117 +1085,6 @@ function ProtocolSettings({
               app: info.descriptor.name || id,
             })}
           />
-        ) : null}
-        {id === "jellyfin" || id === "emby" ? (
-          <SettingsSection
-            title={t("Home")}
-            description={t("{app} apps show the first rows of Home.", { app: protocolName(id) })}
-          >
-            <SettingsRow
-              title={<label htmlFor={`${id}-home-rows`}>{t("Home rows shown")}</label>}
-              description={tx(
-                "About four is enough for a home screen. Set 0 to show only the app's own sections. Choose the rows in {link}.",
-                {
-                  link: (
-                    <Link to="/recommendations?page=home" className="text-primary hover:underline">
-                      {t("Recommendations")}
-                    </Link>
-                  ),
-                },
-              )}
-              control={
-                <Input
-                  id={`${id}-home-rows`}
-                  aria-label={t("Home rows shown")}
-                  type="number"
-                  min={0}
-                  max={12}
-                  value={draft.homeRowCount ?? 4}
-                  onChange={(e) =>
-                    setDraft({ ...draft, homeRowCount: Number(e.currentTarget.value) })
-                  }
-                />
-              }
-            />
-          </SettingsSection>
-        ) : null}
-        {id === "plex" ? (
-          <SettingsSection
-            title={t("Sign in without plex.tv")}
-            description={t(
-              "Plex Web and Plex apps on your local network open as this viewer, with no plex.tv sign-in. Leave it empty to require plex.tv. Apps outside your network always sign in.",
-            )}
-          >
-            <LANViewer
-              value={draft.viewerId}
-              onChange={(viewerId) => setDraft((old) => (old ? { ...old, viewerId } : old))}
-            />
-          </SettingsSection>
-        ) : null}
-        {id === "jellyfin" || id === "emby" ? (
-          <SettingsSection
-            title={t("Web app look")}
-            description={t(
-              "Ether's own look for the {app} web app it serves, for every viewer. The app's own theme setting is not used.",
-              { app: protocolName(id) },
-            )}
-          >
-            {id === "emby" ? (
-              <SettingsRow
-                title={t("Theme")}
-                control={
-                  <SearchSelect
-                    ariaLabel={t("Theme")}
-                    value={draft.webTheme ?? ""}
-                    onChange={(next) => setDraft({ ...draft, webTheme: next || undefined })}
-                    clearable
-                    placeholder={t("App default")}
-                    options={[
-                      { value: "ether", label: t("Ether dark") },
-                      { value: "amoled", label: t("Black (AMOLED)") },
-                      { value: "nord", label: t("Nord") },
-                    ]}
-                  />
-                }
-              />
-            ) : null}
-            {id === "emby" ? (
-              <SettingsRow
-                title={<label htmlFor="emby-screensaver">{t("Screensaver after")}</label>}
-                description={t(
-                  "Minutes without input before Ether's screensaver shows backdrops from the viewer's libraries. 0 turns it off. Never during playback.",
-                )}
-                control={
-                  <Input
-                    id="emby-screensaver"
-                    aria-label={t("Screensaver after")}
-                    type="number"
-                    min={0}
-                    max={240}
-                    value={draft.screensaverMinutes ?? 0}
-                    onChange={(e) =>
-                      setDraft({ ...draft, screensaverMinutes: Number(e.currentTarget.value) })
-                    }
-                  />
-                }
-              />
-            ) : null}
-            <SettingsRow
-              title={t("Custom CSS")}
-              description={t("Added after the theme, so these rules win.")}
-              control={
-                <Textarea
-                  aria-label={t("Custom CSS")}
-                  rows={6}
-                  className="font-mono text-xs"
-                  value={draft.customCss ?? ""}
-                  onChange={(e) =>
-                    setDraft({ ...draft, customCss: e.currentTarget.value || undefined })
-                  }
-                />
-              }
-            />
-          </SettingsSection>
         ) : null}
         {lanViewer && id !== "dlna" ? (
           <SettingsSection title={t("Browse as")}>
@@ -1192,65 +1155,6 @@ function protocolName(id: string): string {
     default:
       return id;
   }
-}
-
-function LANViewer({
-  value,
-  onChange,
-  createLivingRoomGuest = false,
-}: {
-  value?: number;
-  onChange: (id?: number) => void;
-  createLivingRoomGuest?: boolean;
-}) {
-  const viewers = useAsync(() => api.viewers(), []);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>();
-  async function createGuest() {
-    if (
-      !(await confirmDialog({
-        title: t("Create a living-room guest"),
-        message: t("Starts with the Kids preset (PG). You can change it on the guest's profile."),
-        confirmLabel: t("Create a living-room guest"),
-      }))
-    )
-      return;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const viewer = await apiFetch<{ id: number }>("/frontends/dlna/guest", {
-        method: "POST",
-        body: "{}",
-      });
-      await viewers.reload();
-      onChange(viewer.id);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <div className="space-y-3 px-5 py-4">
-      <SearchSelect
-        ariaLabel={t("Browse as")}
-        placeholder={t("No viewer selected")}
-        value={value == null ? "" : String(value)}
-        onChange={(next) => onChange(next ? Number(next) : undefined)}
-        clearable
-        searchable
-        options={(viewers.data ?? [])
-          .filter((v) => ["owner", "active"].includes(viewerStatus(v)))
-          .map((v) => ({ value: String(v.id), label: v.title || v.username }))}
-      />
-      {createLivingRoomGuest ? (
-        <Button disabled={busy} onClick={() => void createGuest()}>
-          {t("Create a living-room guest")}
-        </Button>
-      ) : null}
-      {error != null && <ErrorPanel error={error} />}
-    </div>
-  );
 }
 
 /** How viewers sign in to Jellyfin, Emby and Silo, with Jellyfin's Quick Connect switch. */
@@ -1421,6 +1325,7 @@ export default function Apps() {
                     key={info.descriptor.id}
                     info={info}
                     busy={busy === info.descriptor.id}
+                    fixed={boot.locked?.includes(`frontends.${info.descriptor.id}.enabled`)}
                     disabled={busy != null && busy !== info.descriptor.id}
                     onToggle={(enabled) => void toggle(info, enabled)}
                   />
@@ -1436,7 +1341,11 @@ export default function Apps() {
           section={routeSection}
           info={plexInfo}
           busy={busy === "plex"}
-          onToggle={plexInfo ? (enabled) => void toggle(plexInfo, enabled) : undefined}
+          onToggle={
+            plexInfo && !boot.locked?.includes("frontends.plex.enabled")
+              ? (enabled) => void toggle(plexInfo, enabled)
+              : undefined
+          }
           onReloadFrontends={() => state.reload()}
         />
       )}
@@ -1459,7 +1368,11 @@ export default function Apps() {
                 serverPort={serverPort}
                 serverName={serverName}
                 toggleBusy={busy === info.descriptor.id}
-                onToggle={(enabled) => void toggle(info, enabled)}
+                onToggle={
+                  boot.locked?.includes(`frontends.${info.descriptor.id}.enabled`)
+                    ? undefined
+                    : (enabled) => void toggle(info, enabled)
+                }
                 onReloadFrontends={() => state.reload()}
               />
             </div>

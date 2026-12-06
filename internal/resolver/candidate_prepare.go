@@ -14,6 +14,7 @@ import (
 )
 
 type observationTitleKey struct{}
+type exactVersionCheckKey struct{}
 type speculativeChecksKey struct{}
 type healthAttemptsKey struct{}
 type singleGroupHedgeKey struct{}
@@ -60,7 +61,11 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 		return validation{index: i, err: errHealthBudget, budgetExhausted: true}
 	}
 	runMemberCtx := func(parent context.Context, m candidate, final bool) validation {
-		checkCtx, cancel := context.WithTimeout(parent, checkBudgetFor(parent, m.rel, final))
+		budget := checkBudgetFor(parent, m.rel, final)
+		if end, ok := parent.Deadline(); ok && m.rel.OpensOnDemand() && m.keys.addonOrder > 0 && playbackSearch(parent) {
+			budget = time.Until(end)
+		}
+		checkCtx, cancel := context.WithTimeout(parent, budget)
 		defer cancel()
 		var mv validation
 		if m.prepared != nil {
@@ -199,7 +204,7 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 		v = runMemberCtx(workCtx, cand, finalWave && len(cand.fallbacks) == 0)
 	}
 
-	if v.promoted == nil && (!v.healthy || v.err != nil) && len(cand.fallbacks) > 0 && workCtx.Err() == nil {
+	if v.promoted == nil && (!v.healthy || v.err != nil) && !errors.Is(v.err, core.ErrPreparing) && len(cand.fallbacks) > 0 && workCtx.Err() == nil {
 		if workCtx.Value(speculativeHealthKey{}) == nil && (v.err == nil || permanentFailure(v.err) || (!v.healthChecked && permanentGrabFailure(v.err))) {
 			s.recordFailedValidation(workCtx, cand.rel, v)
 		}
@@ -263,6 +268,32 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 	return v
 }
 
+func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) ([]byte, error) {
+	if !core.PlaybackAudioSearch(ctx).Admit() {
+		return nil, errHealthBudget
+	}
+	fetch := func(ctx context.Context, r core.Release) ([]byte, error) {
+		if key := vault.KeyOf(r); key != "" && s.vault != nil && r.Protocol != core.ProtocolTorrent {
+			rec, err := s.vault.Get(ctx, key)
+			if err == nil && rec != nil && rec.Kind == vault.KindUsenet && len(rec.XML) > 0 {
+				_ = s.vault.Touch(ctx, key, true)
+				return rec.XML, nil
+			}
+			if s.indexer == nil {
+				if err != nil {
+					return nil, err
+				}
+				return nil, vault.ErrPayloadMissing
+			}
+		}
+		if s.indexer == nil {
+			return nil, core.ErrNotAvailable
+		}
+		return s.indexer.FetchNZB(ctx, r)
+	}
+	return s.FetchPlaybackNZB(ctx, rel, fetch)
+}
+
 func (s *Service) validateOne(ctx context.Context, rel core.Release) validation {
 	if !reserveSpeculativeCheck(ctx) {
 		return validation{err: errHealthBudget, budgetExhausted: true}
@@ -280,18 +311,33 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) validation 
 		}
 	}
 	v := validation{rel: rel}
+	searchHealthKeys := s.releaseHealth.KeysForObservation(rel)
 	at := time.Now()
-	v.nzb, v.err = s.indexer.FetchNZB(ctx, rel)
+	v.nzb, v.err = s.fetchPlaybackCandidate(ctx, rel)
 	v.fetchDuration = time.Since(at)
+	if titleKey, ok := ctx.Value(exactVersionCheckKey{}).(core.RatingKey); ok && rel.Protocol == core.ProtocolTorrent && ctx.Err() == nil {
+		key := versionSourceKey(titleKey, rel.ID)
+		switch {
+		case errors.Is(v.err, core.ErrWrongContent):
+			s.noteFailedGrab(ctx, []string{key}, "torrent cannot serve the selected title or file")
+		case errors.Is(v.err, core.ErrNotCached) && !errors.Is(v.err, core.ErrDownloadLimit):
+			s.noteFailedHealth(key)
+		}
+	}
 	if v.err == nil {
 		if len(v.nzb) > 0 {
 			rel.SourceHash = fmt.Sprintf("%x", sha256.Sum256(v.nzb))
 		}
 		var extraKeys []string
-		rel, extraKeys = s.learnReleaseContent(ctx, rel, v.nzb)
+		title, _ := ctx.Value(observationTitleKey{}).(*core.Title)
+		var key core.RatingKey
+		if title != nil {
+			key = title.Key
+		}
+		rel, extraKeys = s.learnReleaseContent(ctx, key, rel, v.nzb)
 		v.rel = rel
 		v.extraContentKeys = extraKeys
-		if title, ok := ctx.Value(observationTitleKey{}).(*core.Title); ok && title != nil && s.rejectedFor(title.Key, rel) {
+		if title != nil && s.rejectedFor(key, rel) {
 			v.err = core.ErrReleaseRejected
 			return v
 		}
@@ -335,6 +381,11 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) validation 
 			}
 			if !reusedVerdict {
 				healthCtx, cancelHealth := withForegroundHealthDeadline(ctx)
+				var evidence *core.ReleaseEvidence
+				healthKeys := s.releaseHealth.KeysForObservation(rel)
+				if s.releaseHealth != nil && protocolOf(rel) == core.ProtocolUsenet && playbackSearch(ctx) && s.releaseHealth.Observing() {
+					healthCtx, evidence = core.WithReleaseEvidence(healthCtx)
+				}
 				if s.usenetBackingOff() && protocolOf(rel) == core.ProtocolUsenet {
 					v.healthy, v.err = core.CheckReleaseHealth(healthCtx, s.health, rel.ID, v.nzb)
 					if v.healthy && v.err == nil && ctx.Value(speculativeHealthKey{}) == nil {
@@ -342,6 +393,9 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) validation 
 					}
 				} else {
 					v.healthy, v.healthCached, v.err = s.checkHealthCachedKeys(healthCtx, rel.ID, verifyKeys, v.nzb)
+				}
+				if evidence != nil && !v.healthCached {
+					s.releaseHealth.Observe(healthCtx, rel, append(healthKeys, searchHealthKeys...), v.nzb, evidence, v.err, v.healthy, false, true)
 				}
 				cancelHealth()
 				if !v.healthCached && ctx.Value(speculativeHealthKey{}) == nil {

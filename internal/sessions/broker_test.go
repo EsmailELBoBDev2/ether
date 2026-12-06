@@ -71,7 +71,13 @@ func (f *fakePlayback) SessionFor(user int64, client string, key core.RatingKey)
 	}
 	return nil, false
 }
-func (f *fakePlayback) ServeRange(w http.ResponseWriter, _ *http.Request, _ string) {
+func (f *fakePlayback) ServeRange(w http.ResponseWriter, r *http.Request, _ string) {
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "video/x-matroska")
+		w.Header().Set("Content-Length", "12")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	_, _ = w.Write([]byte("source bytes"))
 }
 func (f *fakePlayback) InputURL(id string) string { return "http://loopback/" + id }
@@ -480,7 +486,10 @@ func TestBrokerSupersededReportCannotStopReplacement(t *testing.T) {
 type fakeLadderSession struct{ fakeMediaSession }
 
 func (s *fakeLadderSession) Rungs() []core.HLSRung {
-	return []core.HLSRung{{ID: "base", Bandwidth: 2000000, Width: 1280, Height: 720}, {ID: "low", Bandwidth: 500000, Width: 640, Height: 360}}
+	return []core.HLSRung{
+		{ID: "base", Bandwidth: 2000000, Width: 1280, Height: 720, Codec: "h264"},
+		{ID: "low", Bandwidth: 500000, Width: 640, Height: 360, Codec: "h264"},
+	}
 }
 func (s *fakeLadderSession) ServeRungPlaylist(w http.ResponseWriter, _ *http.Request, rung string) {
 	_, _ = fmt.Fprintf(w, "#EXTM3U\n# %s\n00000.ts\n", rung)

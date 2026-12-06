@@ -2,14 +2,15 @@ package resolver
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/flight"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -180,11 +181,6 @@ func (s *Service) titleMismatchIdentityOnly(rel core.Release, t *core.Title, sre
 func (s *Service) titleMismatchPolicyOK(rel core.Release, t *core.Title, profile core.QualityProfile, rcfg config.Resolver, req core.ResolveRequest, preferred bool) bool {
 	videoOff, remoteCap := s.transcodeSettingsFor(req.Client)
 	reason := rejectPolicyWithTranscode(rel, t, profile, req.Client, preferred, preferred && rcfg.OfferHigherVersions, videoOff, remoteCap)
-	if !videoOff && reason == "video codec unsupported by client" && req.ExactHEVCTranscode && !req.Client.Download && req.Prefer != "" && rel.ID == req.Prefer && strings.EqualFold(rel.Info.VideoCodec, "hevc") {
-		caps := req.Client
-		caps.VideoCodecs = append(slices.Clone(caps.VideoCodecs), rel.Info.VideoCodec)
-		reason = rejectPolicyWithTranscode(rel, t, profile, caps, preferred, preferred && rcfg.OfferHigherVersions, videoOff, remoteCap)
-	}
 	return reason == ""
 }
 
@@ -237,7 +233,9 @@ func (s *Service) prepareReleaseTitlesBound(ctx context.Context, t *core.Title, 
 		lookups++
 		ids, err := s.fetchReleaseTitle(ctx, key, rel.Info.Title, req.IDs)
 		if err != nil {
-			s.log.Debug("release title metadata lookup failed; keeping title check", "title", rel.Info.Title, "err", err)
+			if debuggate.Enabled(ctx, s.log) {
+				s.log.Debug("release title metadata lookup failed; keeping title check", "outcome", logredact.ErrorKind(err))
+			}
 			continue
 		}
 		if releaseTitleMatchesExpected(ids, req.IDs) {
@@ -655,7 +653,9 @@ func (s *Service) runReleaseTitleWarmJob(job releaseTitleWarmJob) {
 	if err != nil {
 		if s.bgCtx.Err() == nil {
 			s.noteReleaseTitleWarmError(job.key)
-			s.log.Debug("background release title verification failed", "title", job.title, "err", err)
+			if debuggate.Enabled(lctx, s.log) {
+				s.log.Debug("background release title verification failed", "outcome", logredact.ErrorKind(err))
+			}
 		}
 		return
 	}

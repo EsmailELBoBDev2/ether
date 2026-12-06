@@ -185,6 +185,14 @@ func (m *Manager) noteReleaseProbeMemory(rel core.Release, rawPayload []byte, in
 	return facts, keys, true
 }
 
+// noteSelectionProbe makes newly observed tracks visible to the picker even
+// when playback moves on to another release.
+func (m *Manager) noteSelectionProbe(key core.RatingKey, res *core.Resolution, info core.MediaInfo) {
+	if _, _, ok := m.noteReleaseProbeMemory(res.Release, res.NZB, info); ok && m.deps.OnVersionProbed != nil {
+		m.deps.OnVersionProbed(key, res.Release)
+	}
+}
+
 // persistReleaseProbe writes sanitized probe facts durably to release_probes
 // and, when vaulted, to vault.TrackStore.
 func (m *Manager) persistReleaseProbe(ctx context.Context, rel core.Release, rawPayload []byte, info core.MediaInfo) {
@@ -432,6 +440,10 @@ func (m *Manager) CachedItemProbe(key core.RatingKey) (core.MediaInfo, bool) {
 // (durable release_probes preload and vault TrackStore) with zero request-path
 // database or network I/O.
 func (m *Manager) CachedReleaseProbe(rel core.Release) (core.MediaInfo, bool) {
+	return m.cachedReleaseProbe(context.Background(), rel)
+}
+
+func (m *Manager) cachedReleaseProbe(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
 	if m == nil {
 		return core.MediaInfo{}, false
 	}
@@ -456,7 +468,7 @@ func (m *Manager) CachedReleaseProbe(rel core.Release) (core.MediaInfo, bool) {
 
 	if ts, ok := m.deps.Vault.(vault.TrackStore); ok {
 		if vk, season, episode := vaultTrackTarget(rel, nil, m.deps.ContentIDOf); vk != "" {
-			if info, hit, err := ts.Tracks(context.Background(), vk, season, episode); err == nil && hit {
+			if info, hit, err := ts.Tracks(ctx, vk, season, episode); err == nil && hit {
 				return core.CloneMediaInfo(info), true
 			}
 		}
@@ -464,7 +476,7 @@ func (m *Manager) CachedReleaseProbe(rel core.Release) (core.MediaInfo, bool) {
 	if !complete && m.deps.DB != nil && len(keys) > 0 {
 		for _, k := range keys {
 			var raw string
-			if err := m.deps.DB.QueryRow(`SELECT info_json FROM release_probes WHERE content_key=?`, k).Scan(&raw); err == nil && len(raw) <= maxPersistedProbeBytes {
+			if err := m.deps.DB.QueryRowContext(ctx, `SELECT info_json FROM release_probes WHERE content_key=?`, k).Scan(&raw); err == nil && len(raw) <= maxPersistedProbeBytes {
 				if info, ok := decodePersistedProbe(raw); ok {
 					if facts, ok := persistedProbeFacts(info); ok {
 						return facts, true
@@ -482,8 +494,11 @@ func enrichEstimatedFromDebridMeta(v *core.ReleaseVariant, title *core.Title, fi
 	if v == nil || !v.Info.Estimated {
 		return
 	}
-	if size > 0 && v.Info.Size <= 0 {
-		v.Info.Size = size
+	if size > 0 {
+		v.Info.FileSize = size
+		if v.Info.Size <= 0 {
+			v.Info.Size = size
+		}
 	}
 	if filePath == "" {
 		return

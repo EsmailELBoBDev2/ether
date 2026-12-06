@@ -358,14 +358,28 @@ func TestVelaDeclaredDVProfilesOffAndroid(t *testing.T) {
 		t.Errorf("macOS received undeclared 8.4: %s", d.Reason)
 	}
 	apple := velaClientOn("tvos", "Den", hdr, map[string]any{"dolbyVisionProfiles": []string{}})
-	for _, overrides := range [][]core.ClientCapabilityOverride{
-		nil,
-		{{Force: true, Product: "Vela", DolbyVisionProfiles: []int{5}}},
-	} {
-		h := newDVHarness()
-		h.overrides = overrides
-		if _, signalled, d := h.dvPlan(t, apple, "5"); signalled || d.VideoCopy {
-			t.Errorf("an empty Apple list admitted Profile 5: %s", d.Reason)
-		}
+	if _, signalled, d := newDVHarness().dvPlan(t, apple, "5"); signalled || d.VideoCopy {
+		t.Errorf("an empty Apple list admitted Profile 5: %s", d.Reason)
+	}
+	h := newDVHarness()
+	h.overrides = []core.ClientCapabilityOverride{{Product: "Vela", Device: "Den", DolbyVisionProfiles: []int{5}}}
+	if _, signalled, d := h.dvPlan(t, apple, "5"); !signalled || !d.VideoCopy {
+		t.Errorf("the owner Profile 5 edit should win: %s", d.Reason)
+	}
+}
+
+// POST /playback is Vela's start request: its plan says a viewer pressed
+// Play (the broker still leaves a queued next item unmarked).
+func TestVelaPlaybackPlanIsAViewerPlay(t *testing.T) {
+	h := newDVHarness()
+	sent := dvClient([]string{"hdr10"}, nil)
+	if w, _ := h.post("/negotiate", object{"client": sent}); w.Code != 200 {
+		t.Fatalf("negotiate %d %s", w.Code, w.Body.String())
+	}
+	if w, _ := h.post("/playback", object{"titleId": ids.RatingKeyGUID(core.MovieKey(1)), "positionSeconds": 0.0, "client": sent}); w.Code != 200 {
+		t.Fatalf("playback %d %s", w.Code, w.Body.String())
+	}
+	if len(h.plans) != 1 || !h.plans[0].Intent.ViewerPlay {
+		t.Fatalf("plans %+v, want one with ViewerPlay", h.plans)
 	}
 }

@@ -67,7 +67,7 @@ func plexMetaFixture(t *testing.T, use bool, rt http.RoundTripper) (*fixture, *p
 			c.Server.FriendlyName = "Ether Test"
 			c.Server.MachineIdentifier = "0123456789abcdef0123456789abcdef01234567"
 			c.Plex.Claimed = true
-			c.Plex.UsePlexMetadata = use
+			c.Plex.UsePlexMetadata = &use
 			c.Plex.OwnerUsername = "owner"
 			return c
 		})
@@ -228,7 +228,7 @@ func TestPlexMetaOverlayImageChecksViewerVisibility(t *testing.T) {
 	serve := func(u *core.User) bool {
 		req := httptest.NewRequest(http.MethodGet, "/library/metadata/"+fightClub.Key.String()+"/thumb", nil)
 		req = req.WithContext(withRequest(req.Context(), &Request{User: u}))
-		return f.srv.servePlexOverlayImage(httptest.NewRecorder(), req, fightClub.Key, "thumb")
+		return f.srv.servePlexOverlayImage(httptest.NewRecorder(), req, fightClub.Key, "thumb", f.srv.catalog().Get)
 	}
 	if serve(&core.User{ID: 30, Username: "kid", MaxContentRating: "PG"}) {
 		t.Fatal("served Plex art for a title the viewer may not see")

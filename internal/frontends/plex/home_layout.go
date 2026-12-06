@@ -18,27 +18,15 @@ func homeLayoutFacts(row model.Hub) (frontend.Hub, frontend.NeutralHomeRow) {
 	return hub, neutral
 }
 
-// prepareHomeContinueAndOnDeck builds the Home Continue Watching and On Deck
-// projections ahead of HomeAssembly so On Deck participates in layout slot
-// placement, Off rules, and page row budgets while suppressing duplicate
-// resume shelves.
-func (s *Server) prepareHomeContinueAndOnDeck(ctx context.Context, pr *Request, hc frontend.HubContext, hubs []frontend.Hub, selected map[string]bool, includeContinue bool, count int) ([]frontend.Hub, *model.Hub, hubSpec, model.Hub) {
-	stripOnDeck := func(in []frontend.Hub) []frontend.Hub {
-		out := make([]frontend.Hub, 0, len(in))
-		for _, h := range in {
-			if h.ID != "home.ondeck" {
-				out = append(out, h)
-			}
-		}
-		return out
-	}
+// homeProgressSpecs selects the two progress rows before the screen batches
+// its metadata reads. The rendered identities decide if On Deck is redundant.
+func (s *Server) homeProgressSpecs(ctx context.Context, pr *Request, selected map[string]bool, includeContinue bool, count int) []hubSpec {
 	if !includeContinue {
-		return stripOnDeck(hubs), nil, hubSpec{}, model.Hub{}
+		return nil
 	}
-	cwSpec := s.continueHub(ctx, pr, cwHome, Section{}, count)
-	cwRendered := s.renderHub(ctx, pr, cwSpec, hubCtx{})
+	cw := s.continueHub(ctx, pr, cwHome, Section{}, count)
 	if selected != nil && !selected["home.ondeck"] {
-		return stripOnDeck(hubs), nil, cwSpec, cwRendered
+		return []hubSpec{cw}
 	}
 	spec := s.continueHub(ctx, pr, cwGlobal, Section{}, count)
 	episodes := spec.Items[:0]
@@ -50,7 +38,25 @@ func (s *Server) prepareHomeContinueAndOnDeck(ctx context.Context, pr *Request, 
 	spec.Items = episodes
 	spec.ID, spec.Context, spec.Title, spec.Style, spec.key = "home.ondeck", "hub.home.ondeck", "On Deck", "shelf", "/hubs/home/onDeck"
 	spec.included, spec.noPromoted, spec.plain = false, false, false
-	ondeck := s.renderHub(ctx, pr, spec, hubCtx{})
+	return []hubSpec{cw, spec}
+}
+
+// placeHomeOnDeck replaces the producer's On Deck with the rendered progress
+// row at the same position, unless Continue Watching already shows its items.
+func (s *Server) placeHomeOnDeck(ctx context.Context, pr *Request, hc frontend.HubContext, hubs []frontend.Hub, selected map[string]bool, specs []hubSpec, painted []model.Hub) ([]frontend.Hub, *model.Hub) {
+	stripOnDeck := func() []frontend.Hub {
+		out := make([]frontend.Hub, 0, len(hubs))
+		for _, h := range hubs {
+			if h.ID != "home.ondeck" {
+				out = append(out, h)
+			}
+		}
+		return out
+	}
+	if len(painted) < 2 {
+		return stripOnDeck(), nil
+	}
+	cwRendered, ondeck := painted[0], painted[1]
 
 	same := len(ondeck.Metadata) > 0 && len(ondeck.Metadata) == len(cwRendered.Metadata)
 	keys := make(map[string]bool, len(cwRendered.Metadata))
@@ -67,14 +73,14 @@ func (s *Server) prepareHomeContinueAndOnDeck(ctx context.Context, pr *Request, 
 		}
 	}
 	if len(ondeck.Metadata) == 0 || (same && cwShown) {
-		return stripOnDeck(hubs), nil, cwSpec, cwRendered
+		return stripOnDeck(), nil
 	}
 	out := make([]frontend.Hub, 0, len(hubs)+1)
 	replaced := false
 	for _, h := range hubs {
 		if h.ID == "home.ondeck" {
 			if !replaced {
-				out = append(out, spec.Hub)
+				out = append(out, specs[1].Hub)
 				replaced = true
 			}
 			continue
@@ -82,9 +88,9 @@ func (s *Server) prepareHomeContinueAndOnDeck(ctx context.Context, pr *Request, 
 		out = append(out, h)
 	}
 	if !replaced {
-		out = append(out, spec.Hub)
+		out = append(out, specs[1].Hub)
 	}
-	return out, &ondeck, cwSpec, cwRendered
+	return out, &ondeck
 }
 
 // arrangeHomeRows reorders painted rows from facts captured at paint time.
@@ -153,6 +159,9 @@ func (s *Server) arrangeHomeRows(ctx context.Context, pr *Request, hc frontend.H
 // viewer's state already painted on each item: no lookup.
 func presentHub(h model.Hub, row frontend.NeutralHomeRow) model.Hub {
 	p := row.Present
+	if row.Title != "" {
+		h.Title = row.Title
+	}
 	if p.HideWatched {
 		h = hideWatched(h)
 	}
@@ -295,46 +304,27 @@ func keepHubMetadata(h model.Hub, keep func(model.Metadata) bool) (model.Hub, bo
 	return h, true
 }
 
-// heroReadyHomeHubs is the Home-only pass after stableHomeHubs. Plex iOS
-// draws the first hub, and any style=hero hub, as the large spotlight. A
-// cold or not-yet-warm row with no backdrop must not be sent: either the
-// next already-painted, art-ready shelf is promoted into that slot, or
-// the hero is omitted. Later shelves stay as they were.
-//
-// The owner's row style wins where it is set: a lead row the owner made
-// Standard or Wide keeps that style (it still needs hero art, as iOS
-// spotlights the lead hub), and an owner Hero row with no art-ready title
-// falls back to a shelf for this response instead of disappearing. Such a
-// row never takes the lead slot: it follows the first art-ready row.
+// heroReadyHomeHubs keeps Designer order and membership. If a shelf
+// cannot be drawn as a spotlight with all its cards, use the shelf style.
 func heroReadyHomeHubs(rows []model.Hub) []model.Hub {
 	out := make([]model.Hub, 0, len(rows))
-	var waiting []model.Hub
+	lead := true
 	for _, h := range rows {
-		lead := len(out) == 0
-		if lead || strings.EqualFold(h.Style, "hero") {
-			painted, ok := paintHeroItems(h)
-			if !ok {
-				if h.Layout == frontend.RowStyleHero {
-					h.Style = "shelf"
-					if lead {
-						waiting = append(waiting, h)
-					} else {
-						out = append(out, h)
-					}
-				}
-				continue
+		if h.Type == "collection" && len(h.Directory) > 0 {
+			h.Style = "shelf"
+		} else if lead || strings.EqualFold(h.Style, "hero") {
+			lead = false
+			ready := len(h.Metadata) > 0
+			for _, item := range h.Metadata {
+				ready = ready && heroReadyItem(item)
 			}
-			if h.Layout == "" || h.Layout == frontend.RowStyleHero {
-				painted.Style = "hero"
+			if !ready {
+				h.Style = "shelf"
+			} else if h.Layout == "" || h.Layout == frontend.RowStyleHero {
+				h.Style = "hero"
 			}
-			out = append(out, painted)
-		} else {
-			out = append(out, h)
 		}
-		if len(waiting) > 0 {
-			out = append(out, waiting...)
-			waiting = nil
-		}
+		out = append(out, h)
 	}
 	return out
 }

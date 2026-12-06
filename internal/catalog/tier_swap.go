@@ -79,9 +79,14 @@ var tierPinnedIndexes = func() map[string]bool {
 		"catalog_titles_console_year_title_page":     true,
 		"catalog_titles_type_browse_year":            true,
 		"catalog_titles_type_browse_sort":            true,
+		"catalog_titles_type_browse_count":           true,
 		"catalog_titles_show":                        true,
+		"catalog_titles_episode_aired":               true,
 		"catalog_titles_episode_recent":              true,
 		"catalog_titles_warm_stale":                  true,
+		"catalog_titles_warm_queue_movie":            true,
+		"catalog_titles_warm_queue_show":             true,
+		"catalog_titles_rating_sweep":                true,
 	}
 	for _, swap := range titleIndexSwaps {
 		indexes[swap.old] = true
@@ -760,15 +765,13 @@ func (c *Catalog) tierCleanup(ctx context.Context, p *TierMigration) error {
 		if exists == 0 {
 			continue // done before a restart
 		}
-		q, err := retargetIndex(d.SQL, d.Name, "catalog_titles")
-		if err != nil {
-			return err
-		}
 		tx, err := c.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
-		for _, s := range []string{`DROP INDEX IF EXISTS "` + d.Name + `"`, q, `DROP INDEX "` + temp + `"`} {
+		// The copy now has the live table name. Replay the original DDL,
+		// including its formatting, to restore the exact schema definition.
+		for _, s := range []string{`DROP INDEX IF EXISTS "` + d.Name + `"`, d.SQL, `DROP INDEX "` + temp + `"`} {
 			if _, err := tx.ExecContext(ctx, s); err != nil {
 				tx.Rollback()
 				return fmt.Errorf("catalog: tier migration: rename index %s: %w", d.Name, err)

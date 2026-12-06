@@ -2,20 +2,23 @@ package blobcache
 
 import (
 	"context"
-	"crypto/md5"
-	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/atomicfile"
+	"github.com/braedonsaunders/ether/internal/segcache"
 )
 
 const (
@@ -31,11 +34,53 @@ const (
 // incomplete resumable blob. Partial blobs are never visible to Open,
 // LookupKey, or CacheOpen until Commit completes.
 type PartialMeta struct {
-	ETag          string `json:"etag,omitempty"`
-	LastModified  string `json:"lastModified,omitempty"`
-	ContentLength int64  `json:"contentLength,omitempty"` // -1 when unknown
-	Size          int64  `json:"size,omitempty"`
-	UpdatedAt     int64  `json:"updatedAt,omitempty"` // UnixNano
+	ETag          string  `json:"etag,omitempty"`
+	LastModified  string  `json:"lastModified,omitempty"`
+	ContentLength int64   `json:"contentLength,omitempty"` // -1 when unknown
+	Size          int64   `json:"size,omitempty"`
+	UpdatedAt     int64   `json:"updatedAt,omitempty"` // UnixNano
+	RangeProgress []int64 `json:"rangeProgress,omitempty"`
+	RangeSource   string  `json:"rangeSource,omitempty"`
+}
+
+// RangeBounds returns the half-open interval for a partition of ContentLength.
+func (m PartialMeta) RangeBounds(index int) (start, end int64) {
+	count := int64(len(m.RangeProgress))
+	width, extra := m.ContentLength/count, m.ContentLength%count
+	i := int64(index)
+	start = i*width + min(i, extra)
+	return start, start + width + min(1, max(0, extra-i))
+}
+
+// stagedEnd validates the persisted byte count and finds the minimum file
+// length required to cover all checkpointed bytes, including sparse writes.
+func (m PartialMeta) stagedEnd() (int64, bool) {
+	if m.Size <= 0 || (m.ContentLength >= 0 && m.Size > m.ContentLength) {
+		return 0, false
+	}
+	if len(m.RangeProgress) == 0 {
+		return m.Size, true
+	}
+	if !m.validRangeLayout() {
+		return 0, false
+	}
+	var size, end int64
+	for i, written := range m.RangeProgress {
+		start, limit := m.RangeBounds(i)
+		if written < 0 || written > limit-start {
+			return 0, false
+		}
+		if written > 0 {
+			end = start + written
+			size += written
+		}
+	}
+	return end, size == m.Size
+}
+
+func (m PartialMeta) validRangeLayout() bool {
+	count := len(m.RangeProgress)
+	return count >= 2 && count <= 8 && int64(count) <= m.ContentLength
 }
 
 // CommitResult is returned by Partial.Commit once a partial blob has been
@@ -49,6 +94,7 @@ type CommitResult struct {
 }
 
 type partialEntry struct {
+	Holes     int64 // file length not yet written by an active positioned transfer
 	ID        string
 	Size      int64
 	UpdatedAt int64 // UnixNano
@@ -146,18 +192,17 @@ func (n *Namespace) loadPartials() {
 	defer n.mu.Unlock()
 	for id, diskSize := range dataSeen {
 		meta, ok := metaSeen[id]
-		if !ok || diskSize <= 0 || meta.Size <= 0 || diskSize < meta.Size || (meta.ContentLength >= 0 && meta.Size > meta.ContentLength) {
+		end, valid := meta.stagedEnd()
+		if !ok || !valid || diskSize < end {
 			_ = os.Remove(n.partialDataPath(id))
 			_ = os.Remove(n.partialMetaPath(id))
 			delete(metaSeen, id)
 			continue
 		}
-		if diskSize > meta.Size {
-			if os.Truncate(n.partialDataPath(id), meta.Size) == nil {
-				diskSize = meta.Size
-			}
+		if diskSize > end {
+			_ = os.Truncate(n.partialDataPath(id), end)
 		}
-		pe := &partialEntry{ID: id, Size: diskSize, UpdatedAt: meta.UpdatedAt}
+		pe := &partialEntry{ID: id, Size: end, UpdatedAt: meta.UpdatedAt}
 		if pe.UpdatedAt <= 0 {
 			pe.UpdatedAt = now.UnixNano()
 		}
@@ -168,7 +213,7 @@ func (n *Namespace) loadPartials() {
 			continue
 		}
 		n.partials[id] = pe
-		n.partialUsed += diskSize
+		n.partialUsed += end
 		delete(metaSeen, id)
 	}
 	for id := range metaSeen {
@@ -176,7 +221,7 @@ func (n *Namespace) loadPartials() {
 	}
 }
 
-func (n *Namespace) updatePartialLocked(id string, size, updatedAt int64) {
+func (n *Namespace) updatePartialLocked(id string, size, updatedAt int64, holes ...int64) {
 	if old, ok := n.partials[id]; ok {
 		n.partialUsed = max(n.partialUsed-old.Size, 0)
 	}
@@ -185,6 +230,9 @@ func (n *Namespace) updatePartialLocked(id string, size, updatedAt int64) {
 		return
 	}
 	n.partials[id] = &partialEntry{ID: id, Size: size, UpdatedAt: updatedAt}
+	if len(holes) > 0 {
+		n.partials[id].Holes = holes[0]
+	}
 	n.partialUsed += size
 }
 
@@ -201,7 +249,7 @@ func (n *Namespace) setPartialReservationLocked(id string, rem int64) {
 
 func (n *Namespace) evictPartial(id string) int64 {
 	n.mu.Lock()
-	if _, active := n.partialLocks[id]; active {
+	if _, active := n.partialLocks[id]; active || n.remoteBusy("write", id) {
 		n.mu.Unlock()
 		return 0
 	}
@@ -210,18 +258,27 @@ func (n *Namespace) evictPartial(id string) int64 {
 		n.mu.Unlock()
 		return 0
 	}
-	delete(n.partials, id)
-	n.partialUsed = max(n.partialUsed-pe.Size, 0)
-	dataPath := n.partialDataPath(id)
-	metaPath := n.partialMetaPath(id)
+	freed := n.removePartialLocked(pe)
 	n.mu.Unlock()
+	return freed
+}
 
-	_ = os.Remove(dataPath)
-	_ = os.Remove(metaPath)
+func (n *Namespace) removePartialLocked(pe *partialEntry) int64 {
+	if err := os.Remove(n.partialDataPath(pe.ID)); err != nil && !os.IsNotExist(err) {
+		return 0
+	}
+	_ = os.Remove(n.partialMetaPath(pe.ID))
+	delete(n.partials, pe.ID)
+	n.partialUsed = max(n.partialUsed-pe.Size, 0)
 	return pe.Size
 }
 
 func (n *Namespace) writePartialMeta(id string, meta PartialMeta) error {
+	if check := n.cache.options.CheckVolume; check != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
 	if err := os.MkdirAll(n.partialsDir(), 0o755); err != nil {
 		return fmt.Errorf("blobcache: mkdir partials: %w", err)
 	}
@@ -259,12 +316,15 @@ func (c *Cache) HostPartialBackend(quotaFor func(pluginID, libraryKey string) Qu
 // Namespace. Bytes written to a Partial stay outside the readable blob index
 // until Commit promotes the completed file into `<sha256[:2]>/<sha256>`.
 type Partial struct {
-	n    *Namespace
-	id   string
-	lock chan struct{}
+	lease, staging *os.File
+	n              *Namespace
+	id             string
+	lock           chan struct{}
 
+	rangeMu   sync.Mutex // serializes positioned writes and checkpoints
 	f         *os.File
-	size      int64
+	size      int64 // bytes written across all ranges
+	fileEnd   int64 // logical file length, including any holes
 	reserved  int64
 	meta      PartialMeta
 	committed bool
@@ -284,6 +344,9 @@ func (n *Namespace) OpenPartial(ctx context.Context, key string) (*Partial, erro
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if n.cache.options.Disabled {
+		return nil, ErrTooLarge
+	}
 	n.cache.mu.Lock()
 	closed := n.cache.closed
 	n.cache.mu.Unlock()
@@ -291,12 +354,60 @@ func (n *Namespace) OpenPartial(ctx context.Context, key string) (*Partial, erro
 		return nil, ErrClosed
 	}
 
+	if n.cache.options.CheckVolume != nil {
+		if e := n.cache.options.CheckVolume(); e != nil {
+			return nil, e
+		}
+	}
 	id := hashPartialKey(key)
+	var lease, staging *os.File
+	if n.cache.options.Shared {
+		// Try the per-key lease only while holding the volume lock. Nobody
+		// waits on an unlinked inode, and a waiting node never counts itself
+		// as the owner of another node's in-flight reservation.
+		for {
+			unlock, err := n.cache.guard(ctx)
+			if err != nil {
+				return nil, err
+			}
+			lease, err = n.lease("write", id, true)
+			if err == nil {
+				staging, err = os.OpenFile(filepath.Join(n.cache.dir, ".staging.lock"), os.O_RDWR, 0)
+				if err == nil {
+					var ok bool
+					ok, err = tryFileLock(staging, false)
+					if err == nil && !ok {
+						err = ErrFileInUse
+					}
+				}
+				if err != nil {
+					lease.Close()
+					if staging != nil {
+						staging.Close()
+					}
+				} else {
+					// A dead writer can leave a claim but cannot retain its lock.
+					_ = os.Remove(filepath.Join(n.partialsDir(), id+".claim"))
+					n.mu.Lock()
+					n.setPartialReservationLocked(id, 0)
+					n.mu.Unlock()
+					defer unlock()
+					break
+				}
+			}
+			unlock()
+			if !errors.Is(err, ErrFileInUse) {
+				return nil, err
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(25 * time.Millisecond):
+			}
+		}
+	}
 	var lockCh chan struct{}
 	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		n.mu.Lock()
 		waitCh, busy := n.partialLocks[id]
 		if !busy {
@@ -312,28 +423,18 @@ func (n *Namespace) OpenPartial(ctx context.Context, key string) (*Partial, erro
 			return nil, ctx.Err()
 		}
 	}
-
-	releaseLock := func() {
+	if err := os.MkdirAll(n.partialsDir(), 0755); err != nil {
 		n.mu.Lock()
-		if n.partialLocks[id] == lockCh {
-			delete(n.partialLocks, id)
-		}
-		n.mu.Unlock()
+		delete(n.partialLocks, id)
 		close(lockCh)
-	}
-
-	if err := os.MkdirAll(n.partialsDir(), 0o755); err != nil {
-		releaseLock()
+		n.mu.Unlock()
+		if lease != nil {
+			lease.Close()
+			staging.Close()
+		}
 		return nil, fmt.Errorf("blobcache: mkdir partials: %w", err)
 	}
-
-	p := &Partial{
-		n:    n,
-		id:   id,
-		lock: lockCh,
-		meta: PartialMeta{ContentLength: -1},
-	}
-
+	p := &Partial{n: n, id: id, lock: lockCh, lease: lease, staging: staging, meta: PartialMeta{ContentLength: -1}}
 	// Attempt to reopen an intact, unexpired partial from disk.
 	dataPath := n.partialDataPath(id)
 	metaPath := n.partialMetaPath(id)
@@ -341,19 +442,21 @@ func (n *Namespace) OpenPartial(ctx context.Context, key string) (*Partial, erro
 	reopened := false
 	if raw, err := os.ReadFile(metaPath); err == nil {
 		var meta PartialMeta
-		if json.Unmarshal(raw, &meta) == nil && meta.Size > 0 && (meta.ContentLength < 0 || meta.Size <= meta.ContentLength) {
+		decodeErr := json.Unmarshal(raw, &meta)
+		end, valid := meta.stagedEnd()
+		if decodeErr == nil && valid {
 			n.mu.Lock()
 			expired := n.isPartialExpiredLocked(&partialEntry{ID: id, Size: meta.Size, UpdatedAt: meta.UpdatedAt}, now)
 			maxBytes := n.quota.EffectiveMaxBytes()
 			n.mu.Unlock()
 			sharedCap := n.cache.EffectiveSharedCap()
-			if !expired && meta.Size <= maxBytes && meta.Size <= sharedCap {
-				if st, serr := os.Stat(dataPath); serr == nil && !st.IsDir() && st.Size() >= meta.Size {
+			if !expired && end <= maxBytes && end <= sharedCap {
+				if st, serr := os.Stat(dataPath); serr == nil && !st.IsDir() && st.Size() >= end {
 					f, oerr := os.OpenFile(dataPath, os.O_RDWR, 0o644)
 					if oerr == nil {
 						ok := true
-						if st.Size() > meta.Size {
-							if err := f.Truncate(meta.Size); err != nil {
+						if st.Size() > end {
+							if err := f.Truncate(end); err != nil {
 								ok = false
 							}
 						}
@@ -365,10 +468,11 @@ func (n *Namespace) OpenPartial(ctx context.Context, key string) (*Partial, erro
 						if ok {
 							p.f = f
 							p.size = meta.Size
+							p.fileEnd = end
 							p.meta = meta
 							reopened = true
 							n.mu.Lock()
-							n.updatePartialLocked(id, meta.Size, meta.UpdatedAt)
+							n.updatePartialLocked(id, end, meta.UpdatedAt, end-meta.Size)
 							n.mu.Unlock()
 						} else {
 							_ = f.Close()
@@ -394,12 +498,19 @@ func (n *Namespace) OpenPartial(ctx context.Context, key string) (*Partial, erro
 func (p *Partial) Size() int64 { return p.size }
 
 // Meta returns a copy of the stored HTTP validators and expected length.
-func (p *Partial) Meta() PartialMeta { return p.meta }
+func (p *Partial) Meta() PartialMeta {
+	meta := p.meta
+	meta.RangeProgress = slices.Clone(meta.RangeProgress)
+	return meta
+}
 
 // SetMeta updates validators and expected length without truncating staged bytes.
 func (p *Partial) SetMeta(meta PartialMeta) error {
 	if p.closed || p.committed {
 		return ErrClosed
+	}
+	if len(p.meta.RangeProgress) != 0 || len(meta.RangeProgress) != 0 {
+		return errors.New("blobcache: cannot update positioned partial metadata")
 	}
 	meta.Size = p.size
 	meta.UpdatedAt = p.n.cache.now().UnixNano()
@@ -409,7 +520,7 @@ func (p *Partial) SetMeta(meta PartialMeta) error {
 			return err
 		}
 		p.n.mu.Lock()
-		p.n.updatePartialLocked(p.id, p.size, p.meta.UpdatedAt)
+		p.n.updatePartialLocked(p.id, p.fileEnd, p.meta.UpdatedAt, p.fileEnd-p.size)
 		p.n.mu.Unlock()
 	}
 	return nil
@@ -418,10 +529,21 @@ func (p *Partial) SetMeta(meta PartialMeta) error {
 // Reset discards any staged bytes, resets the partial to offset 0, and records
 // new metadata for a fresh transfer.
 func (p *Partial) Reset(meta PartialMeta) error {
+	if len(meta.RangeProgress) != 0 {
+		if !meta.validRangeLayout() {
+			return errors.New("blobcache: invalid partial range layout")
+		}
+		meta.RangeProgress = make([]int64, len(meta.RangeProgress))
+	}
 	return p.reset(meta, false)
 }
 
 func (p *Partial) reset(meta PartialMeta, keepReservation bool) error {
+	if check := p.n.cache.options.CheckVolume; check != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
 	if p.closed || p.committed {
 		return ErrClosed
 	}
@@ -442,7 +564,11 @@ func (p *Partial) reset(meta PartialMeta, keepReservation bool) error {
 	}
 	p.f = f
 	p.size = 0
+	p.fileEnd = 0
 	if !keepReservation {
+		if p.lease != nil {
+			_ = os.Remove(filepath.Join(p.n.partialsDir(), p.id+".claim"))
+		}
 		p.reserved = 0
 	}
 	p.discarded = false
@@ -462,9 +588,9 @@ func (p *Partial) reset(meta PartialMeta, keepReservation bool) error {
 }
 
 // Reserve makes room for and reserves space up to total bytes for this partial
-// (including bytes already staged in p) against the namespace quota, shared
-// cache cap, and disk free-space floor. When total <= p.size or
-// total <= p.reserved, Reserve is a no-op. If sufficient evictable space cannot
+// (including any holes in the file) against the namespace quota, shared cache
+// cap, and disk free-space floor. If the file or reservation already covers
+// total, Reserve is a no-op. If sufficient evictable space cannot
 // be freed, staged bytes and any prior reservation are preserved and
 // ErrQuotaFull (matching ErrTooLarge) is returned.
 func (p *Partial) Reserve(total int64) error {
@@ -480,15 +606,20 @@ func (p *Partial) Reserve(total int64) error {
 	if closed {
 		return ErrClosed
 	}
-	if total <= p.size || total <= p.reserved {
+	if (!p.n.cache.options.Unified && total <= p.fileEnd) || total <= p.reserved {
 		return nil
 	}
 
+	unlock, e := p.n.cache.guard(context.Background())
+	if e != nil {
+		return e
+	}
+	defer unlock()
 	prevReserved := p.reserved
-	prevRem := max(prevReserved-p.size, 0)
-	curFootprint := max(p.size, prevReserved)
-	delta := total - curFootprint
-	newRem := total - p.size
+	prevRem := max(prevReserved-p.fileEnd, 0)
+	curFootprint := max(p.fileEnd, prevReserved)
+	delta := max(0, total-curFootprint)
+	newRem := max(0, total-p.fileEnd)
 
 	p.n.cache.evictMu.Lock()
 	defer p.n.cache.evictMu.Unlock()
@@ -517,7 +648,7 @@ func (p *Partial) Reserve(total int64) error {
 	}
 	if nsAccounted+delta > maxBytes {
 		p.n.mu.Unlock()
-		p.n.Sweep(delta)
+		p.n.sweep(delta, "")
 		p.n.mu.Lock()
 		maxBytes = p.n.quota.EffectiveMaxBytes()
 		nsAccounted = p.n.used + p.n.partialUsed + p.n.partialReserved
@@ -530,6 +661,11 @@ func (p *Partial) Reserve(total int64) error {
 			return quotaFullErrorf("namespace quota %d bytes reached", maxBytes)
 		}
 	}
+	p.n.mu.Unlock()
+	if err := p.admit(delta); err != nil {
+		return err
+	}
+	p.n.mu.Lock()
 	p.n.setPartialReservationLocked(p.id, newRem)
 	p.n.mu.Unlock()
 
@@ -557,14 +693,36 @@ func (p *Partial) Reserve(total int64) error {
 		}
 	}
 
+	if p.lease != nil {
+		path := filepath.Join(p.n.partialsDir(), p.id+".claim")
+		claim := strconv.FormatInt(total, 10)
+		if len(p.meta.RangeProgress) > 0 {
+			claim += " range"
+		}
+		if e := os.WriteFile(path, []byte(claim), 0600); e != nil {
+			rollback()
+			return e
+		}
+	}
 	p.reserved = total
 	return nil
 }
 
-func (p *Partial) ensureSpace(add int64) error {
-	if add <= 0 {
-		return nil
+// admit runs under the allocation lock. The disk floor charges sparse
+// ranges for unwritten holes even after a high-offset write extends the file.
+func (p *Partial) admit(delta int64) error {
+	if makeRoom := p.n.cache.options.MakeFileRoom; makeRoom != nil {
+		accounted, unwritten := p.n.cache.usage()
+		err := makeRoom(accounted, unwritten, delta, p.n.cache.fileCandidates)
+		if errors.Is(err, segcache.ErrPoolFull) {
+			return quotaFullErrorf("%v", err)
+		}
+		return err
 	}
+	return nil
+}
+
+func (p *Partial) ensureSpace(add int64) error {
 	p.n.cache.mu.Lock()
 	closed := p.n.cache.closed
 	p.n.cache.mu.Unlock()
@@ -572,8 +730,30 @@ func (p *Partial) ensureSpace(add int64) error {
 		return ErrClosed
 	}
 
-	nextSize := p.size + add
-	curFootprint := max(p.size, p.reserved)
+	nextSize := p.fileEnd + add
+	if p.n.cache.options.Unified {
+		if nextSize <= p.reserved {
+			// External processes may consume disk or the owner may change the
+			// budget while a large transfer is underway.
+			if p.sinceCapCheck >= 32<<20 {
+				unlock, err := p.n.cache.guard(context.Background())
+				if err != nil {
+					return err
+				}
+				defer unlock()
+				if p.reserved > p.n.cache.EffectiveSharedCap() {
+					return ErrQuotaFull
+				}
+				if err := p.admit(0); err != nil {
+					return err
+				}
+				p.sinceCapCheck = 0
+			}
+			return nil
+		}
+		return p.Reserve(nextSize)
+	}
+	curFootprint := max(p.fileEnd, p.reserved)
 	nextFootprint := max(nextSize, p.reserved)
 	delta := nextFootprint - curFootprint
 
@@ -633,6 +813,9 @@ func (p *Partial) Write(b []byte) (int, error) {
 	if p.closed || p.committed {
 		return 0, ErrClosed
 	}
+	if len(p.meta.RangeProgress) != 0 {
+		return 0, errors.New("blobcache: cannot append to a positioned partial")
+	}
 	if len(b) == 0 {
 		return 0, nil
 	}
@@ -645,30 +828,73 @@ func (p *Partial) Write(b []byte) (int, error) {
 		}
 	}
 	n, err := p.f.Write(b)
+	p.accountWrite(n, p.fileEnd+int64(n))
+	return n, err
+}
+
+// WriteRange appends bytes within one partition using a positioned write.
+// Only WriteRange and Sync may be used concurrently on a Partial.
+func (p *Partial) WriteRange(index int, b []byte) (int, error) {
+	p.rangeMu.Lock()
+	defer p.rangeMu.Unlock()
+	if p.closed || p.committed || p.f == nil {
+		return 0, ErrClosed
+	}
+	if index < 0 || index >= len(p.meta.RangeProgress) {
+		return 0, errors.New("blobcache: invalid partial range index")
+	}
+	if len(b) == 0 {
+		return 0, nil
+	}
+	start, end := p.meta.RangeBounds(index)
+	offset := start + p.meta.RangeProgress[index]
+	if int64(len(b)) > end-offset {
+		return 0, errors.New("blobcache: write exceeds partial range")
+	}
+	if err := p.ensureSpace(max(offset+int64(len(b))-p.fileEnd, 0)); err != nil {
+		return 0, err
+	}
+	n, err := p.f.WriteAt(b, offset)
+	p.meta.RangeProgress[index] += int64(n)
+	p.accountWrite(n, offset+int64(n))
+	return n, err
+}
+
+func (p *Partial) accountWrite(n int, end int64) {
 	if n > 0 {
 		p.size += int64(n)
+		// Some filesystems allocate the unwritten gaps in positioned files.
+		p.fileEnd = max(p.fileEnd, end)
 		p.sinceCapCheck += int64(n)
 		nowNs := p.n.cache.now().UnixNano()
 		p.meta.Size = p.size
 		p.meta.UpdatedAt = nowNs
 		p.n.mu.Lock()
-		p.n.updatePartialLocked(p.id, p.size, nowNs)
+		p.n.updatePartialLocked(p.id, p.fileEnd, nowNs, p.fileEnd-p.size)
 		if p.reserved > 0 {
-			p.n.setPartialReservationLocked(p.id, max(p.reserved-p.size, 0))
+			p.n.setPartialReservationLocked(p.id, max(p.reserved-p.fileEnd, 0))
 		}
 		p.n.mu.Unlock()
 	}
-	return n, err
 }
 
-// Sync persists the current byte count and validators to disk so a subsequent
-// resume call continues from p.Size().
+// Sync checkpoints staged progress and validators for a subsequent resume call.
 func (p *Partial) Sync() error {
+	p.rangeMu.Lock()
+	defer p.rangeMu.Unlock()
+	if p.size == 0 && len(p.meta.RangeProgress) != 0 {
+		return nil
+	}
 	if p.closed || p.committed || p.discarded {
 		return nil
 	}
 	if p.size <= 0 {
 		return p.Discard()
+	}
+	if len(p.meta.RangeProgress) != 0 && p.f != nil {
+		if err := p.f.Sync(); err != nil {
+			return err
+		}
 	}
 	nowNs := p.n.cache.now().UnixNano()
 	p.meta.Size = p.size
@@ -677,7 +903,7 @@ func (p *Partial) Sync() error {
 		return err
 	}
 	p.n.mu.Lock()
-	p.n.updatePartialLocked(p.id, p.size, nowNs)
+	p.n.updatePartialLocked(p.id, p.fileEnd, nowNs, p.fileEnd-p.size)
 	p.n.mu.Unlock()
 	return nil
 }
@@ -685,6 +911,11 @@ func (p *Partial) Sync() error {
 // Discard deletes the partial data and metadata files and immediately releases
 // its quota accounting.
 func (p *Partial) Discard() error {
+	if check := p.n.cache.options.CheckVolume; check != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
 	if p.closed || p.committed {
 		return nil
 	}
@@ -692,13 +923,19 @@ func (p *Partial) Discard() error {
 		_ = p.f.Close()
 		p.f = nil
 	}
+	if err := os.Remove(p.n.partialDataPath(p.id)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if p.lease != nil {
+		_ = os.Remove(filepath.Join(p.n.partialsDir(), p.id+".claim"))
+	}
 	p.size = 0
+	p.fileEnd = 0
 	p.reserved = 0
 	p.meta = PartialMeta{ContentLength: -1}
 	p.discarded = true
 	p.capChecked = false
 	p.sinceCapCheck = 0
-	_ = os.Remove(p.n.partialDataPath(p.id))
 	_ = os.Remove(p.n.partialMetaPath(p.id))
 	p.n.mu.Lock()
 	p.n.updatePartialLocked(p.id, 0, 0)
@@ -711,11 +948,22 @@ func (p *Partial) Discard() error {
 // into the readable blob cache under key, removes the partial metadata, sweeps
 // if over quota, and returns its blob reference and digests.
 func (p *Partial) Commit(ctx context.Context, key string) (CommitResult, error) {
+	return p.commit(ctx, key, "", nil, false)
+}
+func (p *Partial) commit(ctx context.Context, key, mime string, streamed *Stat, retained bool) (CommitResult, error) {
 	if err := ctx.Err(); err != nil {
 		return CommitResult{}, err
 	}
+	if check := p.n.cache.options.CheckVolume; check != nil {
+		if err := check(); err != nil {
+			return CommitResult{}, err
+		}
+	}
 	if p.closed || p.committed {
 		return CommitResult{}, ErrClosed
+	}
+	if len(p.meta.RangeProgress) != 0 && p.size != p.meta.ContentLength {
+		return CommitResult{}, errors.New("blobcache: positioned partial is incomplete")
 	}
 	p.n.cache.mu.Lock()
 	closed := p.n.cache.closed
@@ -750,60 +998,67 @@ func (p *Partial) Commit(ctx context.Context, key string) (CommitResult, error) 
 		}
 		p.f = f
 	}
+	if p.n.cache.options.Unified {
+		if err := p.f.Sync(); err != nil {
+			return CommitResult{}, err
+		}
+	}
 	if err := p.f.Close(); err != nil {
 		p.f = nil
 		return CommitResult{}, fmt.Errorf("blobcache: close partial: %w", err)
 	}
 	p.f = nil
 
-	rf, err := os.Open(dataPath)
-	if err != nil {
-		return CommitResult{}, fmt.Errorf("blobcache: open partial for hash: %w", err)
-	}
-	sha256H := sha256.New()
-	sha1H := sha1.New()
-	md5H := md5.New()
-	crcH := crc32.NewIEEE()
-	mw := io.MultiWriter(sha256H, sha1H, md5H, crcH)
-	buf := make([]byte, 64<<10)
-	var hashed int64
-	for {
-		if err := ctx.Err(); err != nil {
-			_ = rf.Close()
+	var stat Stat
+	if streamed != nil {
+		// A sequential Put hashes as it writes. A resumed or positioned transfer
+		// must hash the final byte order before its reference can be published.
+		stat = *streamed
+	} else {
+		rf, err := os.Open(dataPath)
+		if err != nil {
+			return CommitResult{}, fmt.Errorf("blobcache: open partial for hash: %w", err)
+		}
+		stat, err = copyWithDigests(io.Discard, &ctxReader{ctx, rf})
+		rf.Close()
+		if err != nil {
 			return CommitResult{}, err
 		}
-		nr, rerr := rf.Read(buf)
-		if nr > 0 {
-			_, _ = mw.Write(buf[:nr])
-			hashed += int64(nr)
-		}
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				break
-			}
-			_ = rf.Close()
-			return CommitResult{}, rerr
-		}
 	}
-	_ = rf.Close()
-
+	hashed, digest := stat.Size, stat.SHA256
 	if hashed != p.size {
 		return CommitResult{}, fmt.Errorf("blobcache: partial size mismatch: got %d bytes, want %d", hashed, p.size)
 	}
-
-	digest := hex.EncodeToString(sha256H.Sum(nil))
+	unlock, err := p.n.cache.guard(ctx)
+	if err != nil {
+		return CommitResult{}, err
+	}
+	defer unlock()
 	finalPath := p.n.blobPath(digest)
 	if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
 		return CommitResult{}, fmt.Errorf("blobcache: mkdir shard: %w", err)
 	}
-	if err := os.Rename(dataPath, finalPath); err != nil {
-		// On Windows, renaming over an existing open identical content-addressed
-		// blob can fail; if the exact target file already exists with matching
-		// size, keep it and drop the staged file.
-		if st, serr := os.Stat(finalPath); serr == nil && !st.IsDir() && st.Size() == hashed {
-			_ = os.Remove(dataPath)
-		} else {
-			return CommitResult{}, fmt.Errorf("blobcache: rename partial blob: %w", err)
+	p.n.mu.Lock()
+	indexed := p.n.blobs[digest] != nil
+	p.n.mu.Unlock()
+	marker := filepath.Join(p.n.dir, ".publishing")
+	if p.n.cache.options.Unified && !indexed {
+		if err := atomicfile.Write(marker, []byte("blob:"+digest), 0600); err != nil {
+			return CommitResult{}, err
+		}
+	}
+	if st, statErr := os.Stat(finalPath); indexed && statErr == nil && st.Mode().IsRegular() && st.Size() == hashed {
+		// Keep the existing inode, including its open readers and allocation.
+		err = os.Remove(dataPath)
+	} else {
+		err = os.Rename(dataPath, finalPath)
+	}
+	if err != nil {
+		return CommitResult{}, fmt.Errorf("blobcache: publish partial: %w", err)
+	}
+	if p.n.cache.options.Unified && !indexed {
+		if err := atomicfile.SyncDir(filepath.Dir(finalPath)); err != nil {
+			return CommitResult{}, err
 		}
 	}
 	_ = os.Remove(p.n.partialMetaPath(p.id))
@@ -840,6 +1095,10 @@ func (p *Partial) Commit(ctx context.Context, key string) (CommitResult, error) 
 			e.Keys = append(e.Keys, key)
 		}
 	}
+	if mime != "" {
+		e.MIME = mime
+	}
+	e.Retained = e.Retained || retained
 	p.n.dirty = true
 	overNamespace := p.n.used+p.n.partialUsed+p.n.partialReserved > p.n.quota.EffectiveMaxBytes()
 	p.n.mu.Unlock()
@@ -849,15 +1108,23 @@ func (p *Partial) Commit(ctx context.Context, key string) (CommitResult, error) 
 		p.n.sweep(0, digest)
 	}
 	p.n.cache.enforceGlobalLimitProtected(0, p.n, digest)
-	p.n.flushIndex()
-
+	if err := p.n.saveIndex(); err != nil {
+		return CommitResult{}, err
+	}
+	if p.n.cache.options.Unified && !indexed {
+		_ = os.Remove(marker)
+	}
+	if p.lease != nil {
+		_ = os.Remove(filepath.Join(p.n.partialsDir(), p.id+".claim"))
+	}
 	p.committed = true
+	rememberStat(stat)
 	return CommitResult{
 		Ref:   Ref("blob:" + digest),
 		Size:  hashed,
-		CRC32: fmt.Sprintf("%08x", crcH.Sum32()),
-		MD5:   fmt.Sprintf("%x", md5H.Sum(nil)),
-		SHA1:  fmt.Sprintf("%x", sha1H.Sum(nil)),
+		CRC32: stat.CRC32,
+		MD5:   stat.MD5,
+		SHA1:  stat.SHA1,
 	}, nil
 }
 
@@ -881,14 +1148,38 @@ func (p *Partial) Close() error {
 		}
 		p.f = nil
 	}
+	var unlock func()
+	if p.lease != nil {
+		var lockErr error
+		unlock, lockErr = p.n.cache.lockPool(context.Background())
+		if err == nil {
+			err = lockErr
+		}
+		if unlock != nil {
+			defer unlock()
+		}
+	}
 	p.closed = true
 	p.reserved = 0
 	p.n.mu.Lock()
 	p.n.setPartialReservationLocked(p.id, 0)
+	if pe := p.n.partials[p.id]; pe != nil {
+		pe.Holes = 0
+	}
 	if p.n.partialLocks[p.id] == p.lock {
 		delete(p.n.partialLocks, p.id)
 	}
 	p.n.mu.Unlock()
+	if p.lease != nil {
+		if unlock != nil {
+			_ = os.Remove(filepath.Join(p.n.partialsDir(), p.id+".claim"))
+		}
+		p.lease.Close()
+		if unlock != nil {
+			_ = os.Remove(p.n.leasePath("write", p.id))
+		}
+		p.staging.Close()
+	}
 	close(p.lock)
 	return err
 }
@@ -930,17 +1221,14 @@ func (c *Cache) collectIdlePartials(nss []*Namespace) []globalPartialCandidate {
 // sweepPartialsLocked collects expired idle partials (and, when needed, oldest
 // idle partials to bring used+partialUsed+partialReserved back under target)
 // for removal outside n.mu. Caller must hold n.mu.
-func (n *Namespace) sweepPartialsLocked(now time.Time, target int64) []string {
-	var paths []string
+func (n *Namespace) sweepPartialsLocked(now time.Time, target int64) {
 	var active []*partialEntry
 	for id, pe := range n.partials {
-		if _, locked := n.partialLocks[id]; locked {
+		if _, locked := n.partialLocks[id]; locked || n.remoteBusy("write", id) {
 			continue
 		}
 		if n.isPartialExpiredLocked(pe, now) {
-			delete(n.partials, id)
-			n.partialUsed = max(n.partialUsed-pe.Size, 0)
-			paths = append(paths, n.partialDataPath(id), n.partialMetaPath(id))
+			n.removePartialLocked(pe)
 			continue
 		}
 		cp := *pe
@@ -957,16 +1245,13 @@ func (n *Namespace) sweepPartialsLocked(now time.Time, target int64) []string {
 			if n.used+n.partialUsed+n.partialReserved <= target {
 				break
 			}
-			delete(n.partials, pe.ID)
-			n.partialUsed = max(n.partialUsed-pe.Size, 0)
-			paths = append(paths, n.partialDataPath(pe.ID), n.partialMetaPath(pe.ID))
+			n.removePartialLocked(pe)
 		}
 	}
-	return paths
 }
 
-// PartialStats returns the current bytes and count of incomplete resumable
-// partials in this namespace.
+// PartialStats returns the accounted file bytes and count of incomplete
+// resumable partials in this namespace.
 func (n *Namespace) PartialStats() (bytes int64, count int) {
 	n.mu.Lock()
 	defer n.mu.Unlock()

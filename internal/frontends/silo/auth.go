@@ -51,7 +51,7 @@ func (i *instance) identityContext(r *http.Request) context.Context {
 }
 func device(r *http.Request) frontend.Device {
 	client := r.Header.Get("X-Silo-Client")
-	return frontend.Device{ID: r.Header.Get("X-Silo-Device-Id"), Client: client, Product: client, Version: r.Header.Get("X-Silo-Client-Version"), DeviceName: r.Header.Get("X-Silo-Device-Name"), Platform: r.Header.Get("X-Silo-Device-Platform")}
+	return frontend.Device{ID: r.Header.Get("X-Silo-Device-Id"), Client: client, Product: client, Version: r.Header.Get("X-Silo-Client-Version"), DeviceName: r.Header.Get("X-Silo-Device-Name"), Platform: r.Header.Get("X-Silo-Device-Platform"), Language: r.Header.Get("Accept-Language")}
 }
 
 func (i *instance) resolveDevice(ctx context.Context, token string, d frontend.Device) (*frontend.Viewer, int64, error) {
@@ -106,7 +106,7 @@ func (i *instance) user(r *http.Request, v *frontend.Viewer) map[string]any {
 	if v.IsOwner {
 		role = "admin"
 	}
-	return map[string]any{"id": i.viewerWireID(r.Context(), v.ID), "username": v.Username, "email": v.Email, "role": role, "permissions": []string{}, "download_allowed": false, "password_change_required": false}
+	return map[string]any{"id": i.viewerWireID(r.Context(), v.ID), "username": frontend.ViewerDisplayName(v), "email": v.Email, "role": role, "permissions": []string{}, "download_allowed": false, "password_change_required": false}
 }
 func (i *instance) login(w http.ResponseWriter, r *http.Request) {
 	var b struct {

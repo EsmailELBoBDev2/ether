@@ -42,6 +42,10 @@ func defaultDirectionForSort(sorts []object, sort, preferred string) string {
 	switch sort {
 	case "server", "title", "index":
 		def = "asc"
+	default:
+		if strings.HasPrefix(sort, "field:") {
+			def = "asc"
+		}
 	}
 	if allowedSortDirection(sorts, sort, def) {
 		return def
@@ -50,6 +54,14 @@ func defaultDirectionForSort(sorts []object, sort, preferred string) string {
 		return "asc"
 	}
 	return "desc"
+}
+
+func (i *instance) offeredLibraryWire(view frontend.View) object {
+	wire := libraryWire(view)
+	if !i.offersFavorites() {
+		delete(wire["browse"].(object)["filters"].(object), "favorite")
+	}
+	return wire
 }
 
 func libraryWire(view frontend.View) object {
@@ -86,14 +98,14 @@ func libraryWire(view frontend.View) object {
 		if len(view.Sorts) > 0 {
 			sorts = make([]object, 0, len(view.Sorts)+1)
 			for _, s := range view.Sorts {
-				sorts = append(sorts, object{"id": s, "directions": []string{"asc", "desc"}})
+				option := object{"id": s, "directions": []string{"asc", "desc"}}
+				if label := view.SortLabels[s]; label != "" {
+					option["label"] = label
+				}
+				sorts = append(sorts, option)
 			}
 			defaultSort = view.Sorts[0]
-			if defaultSort == "title" || defaultSort == "index" {
-				defaultDirection = "asc"
-			} else {
-				defaultDirection = "desc"
-			}
+			defaultDirection = defaultDirectionForSort(sorts, defaultSort, "")
 		}
 		if !hasOfferedSort(sorts, "lastViewed") {
 			sorts = append(sorts, object{"id": "lastViewed", "directions": []string{"asc", "desc"}})
@@ -217,6 +229,9 @@ func libraryWire(view frontend.View) object {
 		"tabs":         tabs,
 		"browse":       object{"sorts": sorts, "defaultSort": defaultSort, "defaultDirection": defaultDirection, "filters": filters},
 	}
+	if len(view.KindLevels) > 0 {
+		wire["levels"] = view.KindLevels
+	}
 	if view.Media != "" {
 		wire["media"] = string(view.Media)
 	}
@@ -230,6 +245,11 @@ func (i *instance) libraries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	views, err := i.host.Experience.Views(r.Context(), v)
+	if err != nil {
+		fail(w, err, r)
+		return
+	}
+	views, err = i.navigationLibraries(r, v, views)
 	if err != nil {
 		fail(w, err, r)
 		return
@@ -253,7 +273,7 @@ func (i *instance) libraries(w http.ResponseWriter, r *http.Request) {
 	end := min(start+limit(r), len(views))
 	items := []object{}
 	for _, view := range views[start:end] {
-		wire := libraryWire(view)
+		wire := i.offeredLibraryWire(view)
 		i.addGenreNames(r, v, view, wire)
 		items = append(items, wire)
 	}
@@ -266,7 +286,38 @@ func (i *instance) libraries(w http.ResponseWriter, r *http.Request) {
 		}
 		page["continuation"], page["nextCursor"] = "more", next
 	}
+	w.Header().Set("Vary", "Authorization, X-Vela-Device-Id, X-Vela-Screen-Renderer, X-Vela-Screen-Preview")
 	cache(w, r, page)
+}
+
+// navigationLibraries filters the tab list before pagination. Other library
+// reads still use the complete set of views.
+func (i *instance) navigationLibraries(r *http.Request, v *frontend.Viewer, views []frontend.View) ([]frontend.View, error) {
+	client := screenClient(r)
+	if client.Renderer >= screenLibrarySlotRenderer {
+		return views, nil
+	}
+	if client.Renderer == 0 {
+		// Vela 0.2.90 declares renderer 26 on bootstrap only. Use its
+		// renderer here to find the screens that can replace a library tab.
+		client.Renderer = screenLibrarySlotRenderer - 1
+	}
+	navigation, err := i.screenNavigation(r.Context(), v, client)
+	if err != nil {
+		return nil, err
+	}
+	replaced := make(map[string]bool)
+	for _, entry := range navigation {
+		if library, ok := entry["library"].(string); ok && library != "" {
+			replaced[library] = true
+		}
+	}
+	if len(replaced) == 0 {
+		return views, nil
+	}
+	return slices.DeleteFunc(slices.Clone(views), func(view frontend.View) bool {
+		return replaced[view.ID]
+	}), nil
 }
 
 func offeredFacet(filters object, field string) bool {
@@ -316,6 +367,9 @@ func libraryQuery(r *http.Request, view frontend.View, library object) (frontend
 		} else if tabKey == "library" {
 			activeTab = &frontend.ViewTab{ID: "library", Kind: "library", Search: true}
 		}
+		if idx := slices.IndexFunc(view.HiddenBrowseTabs, func(tab frontend.ViewTab) bool { return tab.ID == tabKey }); idx >= 0 {
+			activeTab = &view.HiddenBrowseTabs[idx]
+		}
 		if activeTab == nil {
 			return q, "", "", 404
 		}
@@ -326,6 +380,9 @@ func libraryQuery(r *http.Request, view frontend.View, library object) (frontend
 				break
 			}
 		}
+	}
+	if activeTab == nil && values.Get("tab") == "" && len(view.HiddenBrowseTabs) > 0 {
+		activeTab = &view.HiddenBrowseTabs[0]
 	}
 
 	if reqLevel := strings.TrimSpace(values.Get("level")); reqLevel != "" {
@@ -349,6 +406,9 @@ func libraryQuery(r *http.Request, view frontend.View, library object) (frontend
 		defDir = activeTab.Direction
 	}
 
+	if !isPlugin && values.Get("collectionId") != "" && values.Get("direction") != "desc" {
+		defSort, defDir = "server", "asc"
+	}
 	sort, direction := values.Get("sort"), values.Get("direction")
 	if sort == "" {
 		sort = defSort
@@ -492,7 +552,9 @@ func markLandscapeTitles(ts []frontend.Title, view frontend.View) {
 	}
 	landscape := view.Card == "landscape"
 	for i := range ts {
-		ts[i].LandscapeCard = landscape
+		if ts[i].KindPresentation == nil || ts[i].KindPresentation.CardShape == "" {
+			ts[i].LandscapeCard = landscape
+		}
 	}
 }
 
@@ -504,8 +566,8 @@ func markLandscapeRows(rows []frontend.Row, view frontend.View) {
 	for i := range rows {
 		markLandscapeTitles(rows[i].Items, view)
 		for j := range rows[i].Entries {
-			if rows[i].Entries[j].Title != nil {
-				rows[i].Entries[j].Title.LandscapeCard = landscape
+			if t := rows[i].Entries[j].Title; t != nil && (t.KindPresentation == nil || t.KindPresentation.CardShape == "") {
+				t.LandscapeCard = landscape
 			}
 		}
 	}
@@ -537,7 +599,7 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "not-found", "not_found")
 		return
 	}
-	library := libraryWire(view)
+	library := i.offeredLibraryWire(view)
 	q, sort, direction, errCode := libraryQuery(r, view, library)
 	if errCode == 404 {
 		problem(w, 404, "not-found", "not_found")
@@ -860,11 +922,12 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 			fail(w, frontend.ErrLiveGuideStale)
 			return
 		}
-		srcRows, err := reader.PluginLibraryRows(r.Context(), v, requestDevice(r), id, tabID)
+		result, err := reader.PluginLibraryRows(r.Context(), v, requestDevice(r), id, tabID)
 		if err != nil {
 			fail(w, err, r)
 			return
 		}
+		srcRows := result.Rows
 		assignRowKeys(srcRows)
 		start := min(c.Offset, len(srcRows))
 		end := min(start+pageLimit, len(srcRows))
@@ -874,7 +937,7 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 			effectiveView.Card = activeTab.Card
 		}
 		markLandscapeRows(pageRows, effectiveView)
-		rows, err := i.rowsToWire(r, v, token, pageRows, &effectiveView, nil, false, defaultRowItemLimit)
+		rows, err := i.rowsToWire(r, v, token, pageRows, &effectiveView, nil, false, DefaultRowItemLimit)
 		if err != nil {
 			fail(w, err, r)
 			return
@@ -887,8 +950,14 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			out["continuation"], out["nextCursor"] = "more", next
+		} else if result.ScanTruncated {
+			out["continuation"] = "unknown"
 		}
 		varyLanguage(w)
+		if result.ScanTruncated {
+			send(w, http.StatusOK, out)
+			return
+		}
 		cache(w, r, out)
 		return
 	}
@@ -1001,11 +1070,12 @@ func (i *instance) collectionsWire(r *http.Request, v *frontend.Viewer, token st
 			images = []object{}
 		}
 		out = append(out, object{
-			"id":        colID,
-			"name":      col.Title,
-			"summary":   col.Summary,
-			"itemCount": col.ChildCount,
-			"artwork":   images,
+			"id":          colID,
+			"name":        col.Title,
+			"summary":     col.Summary,
+			"itemCount":   col.ChildCount,
+			"defaultSort": "server",
+			"artwork":     images,
 		})
 	}
 	return out, nil
@@ -1019,7 +1089,9 @@ func (i *instance) facetCollectionsWire(r *http.Request, v *frontend.Viewer, tok
 			seen[fc.NewestItem.Key] = true
 			t := *fc.NewestItem
 			if view.Card != "" {
-				t.LandscapeCard = view.Card == "landscape"
+				if t.KindPresentation == nil || t.KindPresentation.CardShape == "" {
+					t.LandscapeCard = view.Card == "landscape"
+				}
 			}
 			newest = append(newest, t)
 		}
@@ -1244,6 +1316,7 @@ func (i *instance) libraryCollections(w http.ResponseWriter, r *http.Request) {
 
 	colPage, err := i.host.Experience.Collections(r.Context(), v, requestDevice(r), frontend.CollectionQuery{
 		NoTotal: true,
+		After:   c.CollectionAfter,
 		ViewID:  id,
 		Query:   query,
 		Types:   []frontend.MediaType{view.Type},
@@ -1278,6 +1351,9 @@ func (i *instance) libraryCollections(w http.ResponseWriter, r *http.Request) {
 	}
 	out := object{"items": entries, "continuation": "exhausted"}
 	if hasMore {
+		if len(items) > 0 {
+			c.CollectionAfter = items[len(items)-1].Key
+		}
 		next, err := i.nextLiveCursor(c, c.Offset+len(items), snapshot)
 		if err != nil {
 			fail(w, err, r)

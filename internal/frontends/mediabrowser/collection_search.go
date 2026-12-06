@@ -6,6 +6,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
@@ -31,7 +32,7 @@ func (i *instance) collectionsFolder(r *http.Request, v *frontend.Viewer) (map[s
 // searchPage shares type-aware search between Items and Search/Hints. Collections
 // use the same authorized complete source as the BoxSet library listing.
 func (i *instance) searchPage(r *http.Request, v *frontend.Viewer, term string, q frontend.ItemQuery) (frontend.SearchPage, error) {
-	box := false
+	box := collectionView(r) == "" && !unscopedLibraryRequest(r)
 	for _, value := range route.Query(r.URL.Query(), "IncludeItemTypes") {
 		for _, kind := range splitCSV(value) {
 			if strings.EqualFold(kind, "BoxSet") {
@@ -44,6 +45,9 @@ func (i *instance) searchPage(r *http.Request, v *frontend.Viewer, term string, 
 			box = false
 		}
 	}
+	if !box && collectionView(r) == "" && !unscopedLibraryRequest(r) {
+		return frontend.SearchPage{}, nil
+	}
 	if !box {
 		return i.host.Experience.Search(r.Context(), v, device(r), term, q)
 	}
@@ -51,27 +55,34 @@ func (i *instance) searchPage(r *http.Request, v *frontend.Viewer, term string, 
 	if limit <= 0 {
 		limit = 50
 	}
-	window := min(offset+limit, 1000)
+	start, window := paging.Bounds(1000, offset, limit)
 	titleQuery := q
 	titleQuery.Offset, titleQuery.Limit = 0, window
 	var result frontend.SearchPage
 	var err error
-	if len(q.Types) > 0 {
+	view := collectionView(r)
+	if len(q.Types) > 0 && view != "" {
+		titleQuery.Filter.Query = term
+		result.Page, err = i.host.Experience.LibraryItems(r.Context(), v, device(r), view, titleQuery)
+		if err != nil && err != frontend.ErrNotFound {
+			return result, err
+		}
+	} else if len(q.Types) > 0 && unscopedLibraryRequest(r) {
 		result, err = i.host.Experience.Search(r.Context(), v, device(r), term, titleQuery)
 		if err != nil {
 			return result, err
 		}
 	}
-	collections, err := i.host.Experience.Collections(r.Context(), v, device(r), frontend.CollectionQuery{Query: term, Limit: window})
-	if err != nil && err != frontend.ErrNotAvailable {
-		return result, err
+	if q.Favorite == nil || !*q.Favorite {
+		collections, err := i.host.Experience.Collections(r.Context(), v, device(r), frontend.CollectionQuery{ViewID: view, IndexedOnly: view != "", Query: term, Limit: window})
+		if err != nil && err != frontend.ErrNotAvailable && err != frontend.ErrNotFound {
+			return result, err
+		}
+		for _, c := range collections.Items {
+			result.Page.Items = append(result.Page.Items, frontend.Title{Key: c.Key, Title: c.Title, Summary: c.Summary, Type: "boxset"})
+		}
+		result.Page.Total += collections.Total
 	}
-	for _, c := range collections.Items {
-		result.Page.Items = append(result.Page.Items, frontend.Title{Key: c.Key, Title: c.Title, Summary: c.Summary, Type: "boxset"})
-	}
-	result.Page.Total += collections.Total
-	start := min(offset, min(window, len(result.Page.Items)))
-	end := min(window, len(result.Page.Items))
-	result.Page.Items = result.Page.Items[start:end]
+	result.Page.Items = paging.Slice(result.Page.Items, start, window-start)
 	return result, nil
 }

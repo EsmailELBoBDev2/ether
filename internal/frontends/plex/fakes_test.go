@@ -1318,6 +1318,10 @@ func (p *fixturePlayback) current() core.Playback {
 			if pb := rt.currentPlayback(); pb != nil {
 				return pb
 			}
+		} else if rt, ok := p.f.srv.getHost().Sessions.(*sessions.LocalRuntime); ok {
+			if pb := rt.Playback(); pb != nil {
+				return pb
+			}
 		}
 	}
 	return p.f.playback
@@ -1578,7 +1582,7 @@ func (f *fixture) setDB(db *sql.DB) {
 }
 
 func (f *fixture) bindStream(key core.RatingKey, index int, info core.StreamInfo) int64 {
-	return f.srv.assignStream(context.Background(), &ownerUser, key, index, info, "", false)
+	return f.srv.assignStream(context.Background(), &ownerUser, frontend.StreamBinding{Key: key, Index: index, Info: info})
 }
 
 // mountTestBroker is the same broker the app mounts. A server that renders

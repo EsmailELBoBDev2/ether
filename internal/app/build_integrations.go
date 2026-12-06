@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
+	"github.com/braedonsaunders/ether/internal/arrdownload"
 	"github.com/braedonsaunders/ether/internal/cachefill"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/episodeorder"
@@ -43,12 +45,15 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 			return false
 		},
 		FreeBytes: func() (int64, error) { return admin.DiskFree(a.cache.Directory()) },
-		Remember:  a.playback.Remember, Logger: a.log,
+		Remember:  a.playback.Remember, Logger: a.log.With("component", "managed-cache"),
 	})
 	if err != nil {
 		return fmt.Errorf("managed cache: %w", err)
 	}
 	a.buildInsights()
+	if err := a.notifications.InitializePush(ctx); err != nil {
+		a.log.Warn("notifications: push identity unavailable", "err", err)
+	}
 	a.buildDiscovery()
 	a.episodeorder = episodeorder.New(a.db, a.tmdb, a.catalog)
 	a.catalog.SetMetadataEpisodeGroup(a.episodeorder.MetadataGroup)
@@ -69,12 +74,27 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	if err := a.buildExtensibility(ctx, cfg); err != nil {
 		return err
 	}
-	a.buildDVRLibrary(ctx)
+	if err := a.personalize.MigrateEtherRowOptions(ctx); err != nil {
+		return fmt.Errorf("built-in row options: %w", err)
+	}
+	if err := a.collections.PruneEtherRowPlugins(ctx); err != nil {
+		return fmt.Errorf("plugin row collections: %w", err)
+	}
 	if a.transcoder != nil {
 		if a.subtitles != nil {
 			a.subtitles.SetFFmpeg(a.transcoder.FFmpegPath())
 		}
-		a.trickplay = trickplay.New(transcode.NewThumbnails(transcode.ThumbOptions{FFmpeg: a.transcoder.FFmpegPath(), Logger: a.log}))
+		previews := transcode.NewThumbnails(transcode.ThumbOptions{
+			FFmpeg: a.transcoder.FFmpegPath(), Logger: a.log,
+			CacheDir: filepath.Join(a.opts.DataDir, "seek-previews-v1"),
+			OnDemand: true, Disabled: !cfg.Transcode.SeekPreviews,
+			WaitForPlayback: a.waitForPreviewCapacity,
+			PreviewInput:    a.previewInput,
+			Hardware:        a.transcoder.PreviewHardware,
+		})
+		a.transcoder.SetSeekPreviewTap(previews)
+		a.cfg.Subscribe(func(c config.Config) { previews.SetPreviewEnabled(c.Transcode.SeekPreviews) })
+		a.trickplay = trickplay.New(previews)
 		a.closers = append(a.closers, func() { _ = a.trickplay.Close() })
 	}
 	a.frontendClients = newFrontendClients(a.db, a.log.With("component", "frontend-clients"), nil)
@@ -105,11 +125,10 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	a.closers = append(a.closers, a.frontends.close)
 	a.cfg.Subscribe(a.frontends.reconcile)
 	consoleMux := http.NewServeMux()
-	consoleMux.Handle("/ether/", a.perf.wrap("console", lanOnly(a.buildAdmin(), a.cfg.TrustedProxyCIDRs, a.cfg.AllowRemoteConsole)))
+	consoleMux.HandleFunc("POST "+arrWebhookRoute+"{connection}", a.receiveArrEvent)
+	consoleMux.Handle("/ether/", a.perf.wrap("console", a.buildAdmin()))
 	a.mountExtensibility(consoleMux)
-	consoleRedirect := lanOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/ether/", http.StatusFound)
-	}), a.cfg.TrustedProxyCIDRs, a.cfg.AllowRemoteConsole)
+	consoleRedirect := a.consoleRedirect()
 	consoleMux.Handle("/ether", consoleRedirect)
 	consoleMux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
@@ -120,7 +139,9 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	}))
 	a.consoleHandler = consoleMux
 
+	a.arrDownloads = &arrdownload.Service{DB: a.db, Lookup: a.downloadConnection, Source: arrDownloadSource{a}}
 	mux := http.NewServeMux()
+	mux.Handle(arrdownload.Prefix, arrdownload.Handler{Backend: a.arrDownloads})
 	a.mountAdapterMedia(mux)
 	gateConsole := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -136,8 +157,20 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	mux.Handle("/.well-known/oauth-protected-resource", gateConsole(consoleMux))
 	mux.Handle("/.well-known/oauth-protected-resource/ether/mcp", gateConsole(consoleMux))
 	mux.Handle("/.well-known/oauth-authorization-server", gateConsole(consoleMux))
-	mux.Handle("/", browserRootRedirectWhen(a.consoleOnMain, a.frontends.plexHandler()))
-	a.handler = mux
+	frontendHandler := a.frontends.plexHandler()
+	mux.Handle("/", browserRootRedirectWhen(a.consoleOnMain, frontendHandler))
+	a.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Roku sends an empty show ID with an explicit episode anchor. Let the
+		// MediaBrowser router handle that registered path before ServeMux cleans it.
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "//") &&
+			(strings.EqualFold(r.URL.Path, "/jellyfin/shows//episodes") || strings.EqualFold(r.URL.Path, "/emby/shows//episodes")) {
+			if h := a.frontends.control.listeners.sharedHandler(r.URL.Path); h != nil {
+				h.ServeHTTP(w, r)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
 	return nil
 }
 
@@ -164,14 +197,10 @@ func (a *App) consoleListenerStatus() admin.ConsoleListenerStatus {
 	}
 }
 
-// browserRootRedirect sends a person who types the server's address into a
+// browserRootRedirectWhen sends a person who types the server's address into a
 // browser to the console instead of Plex's 401. Only a bare GET or HEAD of
 // "/" that asks for HTML and carries nothing of Plex's (no X-Plex-* header,
 // no query) is redirected; every client request reaches Plex unchanged.
-func browserRootRedirect(next http.Handler) http.Handler {
-	return browserRootRedirectWhen(nil, next)
-}
-
 func browserRootRedirectWhen(allow func() bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (allow == nil || allow()) && isBrowserRootRequest(r) {

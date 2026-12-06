@@ -50,6 +50,7 @@ describe("resolveRouteTitle", () => {
     expect(titleFor("/collections/42")).toBe("Collections · Edit collection — Home");
     expect(titleFor("/recommendations")).toBe("Home screens — Home");
     expect(titleFor("/livetv")).toBe("Live TV · Channels — Home");
+    expect(titleFor("/livetv/recordings")).toBe("Live TV · Recordings — Home");
     expect(titleFor("/livetv/looks")).toBe("Live TV · Styles — Home");
     expect(titleFor("/calendar/week")).toBe("Calendar · Week — Home");
     expect(titleFor("/metadata/episodes")).toBe("Metadata · Episode order — Home");

@@ -1,3 +1,4 @@
+import { createDVRMock } from "./dvr";
 import { scheduleFixture } from "./schedule-timeline";
 import {
   MAX_OWNER_GROUPS,
@@ -8,6 +9,8 @@ import {
   sortByNumber,
   streamQualityTier,
   type ChannelInputMerge,
+  type Item,
+  type Programme,
   type OwnerGroup,
   type OwnerGroupRule,
 } from "../pages/livetv/model";
@@ -17,16 +20,8 @@ import type { ChannelLook } from "../pages/livetv/onair/model";
  * catalogue, an IPTV source with a guide, a guide-only source, and channels
  * that still need a guide. Development and tests only; never shipped.
  */
-import type { FakeTitle } from "./data";
+import { backdropFor, type FakeTitle } from "./data";
 
-type Item = {
-  key: number;
-  title: string;
-  durationMs: number;
-  summary?: string;
-  rating?: string;
-  thumb?: string;
-};
 type Channel = Record<string, unknown> & {
   id: string;
   number: string;
@@ -41,15 +36,6 @@ type Channel = Record<string, unknown> & {
   group?: string;
 };
 type Source = Record<string, unknown> & { id: string; name: string };
-type Programme = {
-  id: string;
-  channelId: string;
-  start: string;
-  end: string;
-  item: Item;
-  reason?: string;
-  slate?: { kind: string };
-};
 /** A viewer's Live TV access: the only channel allow-list (see livetv.Policy). */
 type Policy = {
   userId: number;
@@ -147,6 +133,7 @@ export function createLiveTVMock(titles: FakeTitle[], empty = false) {
   const item = (t: FakeTitle): Item => ({
     key: Number(t.key),
     title: t.title,
+    mediaType: "movie",
     durationMs: (t.runtimeMinutes ?? 100) * 60000,
     summary: t.summary,
     rating: t.contentRating,
@@ -626,6 +613,15 @@ export function createLiveTVMock(titles: FakeTitle[], empty = false) {
         item: {
           key: 0,
           title,
+          ...(names === SHOWS
+            ? {
+                art: backdropFor(title, title),
+                mediaType: "episode",
+                showTitle: title,
+                season: 1,
+                episode: 1 + (h % 12),
+              }
+            : {}),
           durationMs: len,
           summary: `${title} on ${c.name}.`,
           rating: "TV-PG",
@@ -1493,5 +1489,6 @@ export function createLiveTVMock(titles: FakeTitle[], empty = false) {
     }
     return null;
   }
-  return { handle };
+  const handleDVR = createDVRMock(empty, channels, schedule);
+  return { handle, handleDVR };
 }

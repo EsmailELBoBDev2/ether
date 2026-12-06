@@ -188,7 +188,16 @@ const DEFAULT_USER_AGENT =
 
 function defaultConfig(remoteBudgetDemo = false): EtherConfig {
   return {
-    liveTV: { latencyProfile: "auto" },
+    liveTV: {
+      latencyProfile: "auto",
+      dvr: {
+        path: "/media/recordings",
+        prePadSeconds: 60,
+        postPadSeconds: 120,
+        maxGb: 100,
+        minFreeGb: 10,
+      },
+    },
     posters: {
       version: 1,
       assetFolder: "/media/posters",
@@ -4508,6 +4517,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
 
     const oar = onAir.handle(method, seg, q, body);
     if (oar) return json(oar.body, oar.status);
+    if (seg[0] === "livetv" && seg[1] === "dvr") {
+      const dvr = liveTV.handleDVR(method, seg.slice(2), q, body, state.config.liveTV?.dvr);
+      return json(dvr.body, dvr.status);
+    }
     const tvr = liveTV.handle(method, seg, q, body);
     if (tvr) return json(tvr.body, tvr.status);
 

@@ -702,6 +702,13 @@ export interface EtherConfig {
     sourceOrder?: string[];
   };
   liveTV?: {
+    dvr?: {
+      path?: string;
+      prePadSeconds?: number;
+      postPadSeconds?: number;
+      maxGb?: number;
+      minFreeGb?: number;
+    };
     timeshiftMinutes?: number;
     offerToApps?: boolean;
     latencyProfile?: "auto" | "low" | "stable";

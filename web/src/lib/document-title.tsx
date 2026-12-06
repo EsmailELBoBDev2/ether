@@ -157,6 +157,7 @@ function resolveBuiltinSubparts(
       return tab ? [t("Edit collection")] : [];
     }
     case "livetv": {
+      if (tab === "recordings") return [t("Recordings")];
       if (tab === "library") return [t("Library")];
       if (tab === "looks") return [stylesLabel(query)];
       if (tab === "guide" || tab === "guide-data" || (!tab && query.has("guide"))) {

@@ -16,6 +16,9 @@ export type Item = {
   thumb?: string;
   art?: string;
   showTitle?: string;
+  showGuid?: string;
+  mediaType?: string;
+  slate?: string;
   episodeTitle?: string;
   genres?: string[];
   premiere?: boolean;

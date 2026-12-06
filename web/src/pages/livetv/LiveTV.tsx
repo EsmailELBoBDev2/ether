@@ -34,7 +34,7 @@ import { ErrorPanel } from "../../components/feedback";
 import { Workspace } from "../../components/workspace";
 import { api, errorMessage } from "../../lib/api";
 import { t, tn } from "../../i18n";
-import { useDebouncedValue, useInterval, useMediaQuery } from "../../lib/hooks";
+import { useAsync, useDebouncedValue, useInterval, useMediaQuery } from "../../lib/hooks";
 import { useStreamEvent } from "../../lib/stream";
 import { formatNumber } from "../../lib/format";
 import type { EtherUser } from "../../lib/types";
@@ -52,6 +52,8 @@ import { ChannelsWorkspace, type ChannelFilter, type ChannelSort } from "./Chann
 import type { ReorderPlan } from "./reorder";
 import { GuidePage } from "./GuidePage";
 import { LivePreview } from "./LivePreview";
+import { dvr } from "./dvr";
+import { DVRRecordings } from "./DVRRecordings";
 import { LiveTVSettings } from "./LiveTVSettings";
 import { ProgrammeInspector, type InspectedProgramme } from "./ProgrammeInspector";
 import type { Selection } from "./Lineup";
@@ -112,7 +114,7 @@ function nextChannelNumber(channels: readonly ChannelSummary[] | null): string {
   return String(max + 1);
 }
 
-type LiveTVTab = "channels" | "guide" | "looks" | "library";
+type LiveTVTab = "channels" | "guide" | "looks" | "library" | "recordings";
 
 export default function LiveTV() {
   const { tab } = useParams();
@@ -130,13 +132,15 @@ export default function LiveTV() {
   }, [tab, navigate]);
 
   const activeTab: LiveTVTab =
-    tab === "library"
-      ? "library"
-      : tab === "looks"
-        ? "looks"
-        : tab === "guide" || tab === "guide-data" || (!tab && selection.kind === "map")
-          ? "guide"
-          : "channels";
+    tab === "recordings"
+      ? "recordings"
+      : tab === "library"
+        ? "library"
+        : tab === "looks"
+          ? "looks"
+          : tab === "guide" || tab === "guide-data" || (!tab && selection.kind === "map")
+            ? "guide"
+            : "channels";
 
   const [mappingJumpNonce, setMappingJumpNonce] = useState(0);
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -169,6 +173,24 @@ export default function LiveTV() {
   const [baseline, setBaseline] = useState("");
   const [saving, setSaving] = useState(false);
   const [guideFooter, setGuideFooter] = useState<React.ReactNode>(null);
+  const viewingGuide = activeTab === "guide" || inspectOpen;
+  const guideDVR = useAsync(
+    (signal) => (viewingGuide ? dvr.status(signal) : Promise.resolve(undefined)),
+    [viewingGuide],
+  );
+  const guideJobs = useAsync(
+    (signal) => (viewingGuide && guideDVR.data?.available ? dvr.jobs(signal) : Promise.resolve([])),
+    [viewingGuide, guideDVR.data?.available],
+  );
+  useInterval(
+    () => void guideJobs.reload(),
+    viewingGuide && guideDVR.data?.available ? 30_000 : null,
+  );
+  const jobsByProgramme = useMemo(
+    () => new Map(guideJobs.data?.map((job) => [job.programme.id, job])),
+    [guideJobs.data],
+  );
+  const [dvrRevision, setDvrRevision] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsLinked = params.get("settings") === "1";
   function closeSettings() {
@@ -827,7 +849,7 @@ export default function LiveTV() {
   );
 
   const actions = (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
       <SubtabNav
         ariaLabel={t("Live TV")}
         active={activeTab}
@@ -835,6 +857,7 @@ export default function LiveTV() {
           if (next === "library") navigate("/livetv/library");
           else if (next === "looks") navigate("/livetv/looks");
           else if (next === "guide") navigate("/livetv/guide");
+          else if (next === "recordings") navigate("/livetv/recordings");
           else navigate("/livetv");
         }}
         tabs={[
@@ -842,56 +865,60 @@ export default function LiveTV() {
           { key: "guide", label: t("Guide") },
           { key: "looks", label: stylesName() },
           { key: "library", label: t("Library") },
+          { key: "recordings", label: t("Recordings") },
         ]}
-        className="[&_button]:py-1.5"
+        className="max-w-full flex-wrap gap-x-0 sm:flex-nowrap sm:gap-x-1 [&_button]:px-2 [&_button]:py-1.5 sm:[&_button]:px-3"
       />
-      {/* One search box in the same place on every Live TV tab. */}
-      <div className="relative w-[min(15rem,calc(100vw-8rem))] shrink-0">
-        <Search
-          size={13}
-          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
-          aria-hidden
-        />
-        <Input
-          type="search"
-          value={activeTab === "library" ? (libraryQuery ?? "") : q}
-          onChange={(e) => {
-            const value = e.currentTarget.value;
-            if (activeTab !== "library") setQ(value);
-            else
-              updateParams((p) => {
-                if (value) p.set("q", value);
-                else p.delete("q");
-                return p;
-              });
-          }}
-          placeholder={
-            activeTab === "library"
-              ? t("Search Library")
-              : activeTab === "looks"
-                ? styleCopy("Search styles…")
-                : t("Find a channel or guide…")
+      {activeTab !== "recordings" && (
+        <div className="relative w-[min(15rem,calc(100vw-8rem))] shrink-0">
+          <Search
+            size={13}
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
+            aria-hidden
+          />
+          <Input
+            type="search"
+            value={activeTab === "library" ? (libraryQuery ?? "") : q}
+            onChange={(e) => {
+              const value = e.currentTarget.value;
+              if (activeTab !== "library") setQ(value);
+              else
+                updateParams((p) => {
+                  if (value) p.set("q", value);
+                  else p.delete("q");
+                  return p;
+                });
+            }}
+            placeholder={
+              activeTab === "library"
+                ? t("Search Library")
+                : activeTab === "looks"
+                  ? styleCopy("Search styles…")
+                  : t("Find a channel or guide…")
+            }
+            aria-label={
+              activeTab === "library"
+                ? t("Search Library")
+                : activeTab === "looks"
+                  ? styleCopy("Search styles")
+                  : t("Search channels")
+            }
+            className="h-8 pl-7 text-sm"
+          />
+        </div>
+      )}
+      {activeTab !== "recordings" && (
+        <AddMenu
+          onChannel={() => void go({ kind: "new" })}
+          onPersonal={() =>
+            void (async () => {
+              if (await go({ kind: "new" })) await startNew("personal");
+            })()
           }
-          aria-label={
-            activeTab === "library"
-              ? t("Search Library")
-              : activeTab === "looks"
-                ? styleCopy("Search styles")
-                : t("Search channels")
-          }
-          className="h-8 pl-7 text-sm"
+          onSource={(k) => openNewSource(k)}
+          onAddon={() => openNewSource("addon")}
         />
-      </div>
-      <AddMenu
-        onChannel={() => void go({ kind: "new" })}
-        onPersonal={() =>
-          void (async () => {
-            if (await go({ kind: "new" })) await startNew("personal");
-          })()
-        }
-        onSource={(k) => openNewSource(k)}
-        onAddon={() => openNewSource("addon")}
-      />
+      )}
       {settingsButton}
     </div>
   );
@@ -1043,7 +1070,18 @@ export default function LiveTV() {
           main={main}
         >
           {state ??
-            (activeTab === "guide" ? (
+            (activeTab === "recordings" ? (
+              <div
+                data-workspace-scroll=""
+                className="app-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+              >
+                <DVRRecordings
+                  channels={sorted}
+                  openSettings={() => setSettingsOpen(true)}
+                  revision={dvrRevision}
+                />
+              </div>
+            ) : activeTab === "guide" ? (
               <GuidePage
                 key={tab === "guide-data" ? `mapping-${mappingJumpNonce}` : "grid"}
                 initialSub={tab === "guide-data" ? "mapping" : "grid"}
@@ -1061,6 +1099,7 @@ export default function LiveTV() {
                 }
                 onSelectChannel={selectChannel}
                 onInspect={inspectProgramme}
+                recordingJobs={jobsByProgramme}
                 onPlay={setPreviewChannel}
                 onMapChannel={(id) => void go({ kind: "map", id })}
                 onToggleFavorite={toggleFavorite}
@@ -1107,7 +1146,15 @@ export default function LiveTV() {
             ) : undefined)}
         </Workspace>
       )}
-      {settingsOpen || settingsLinked ? <LiveTVSettings onClose={closeSettings} /> : null}
+      {settingsOpen || settingsLinked ? (
+        <LiveTVSettings
+          onClose={closeSettings}
+          onSaved={() => {
+            setDvrRevision((n) => n + 1);
+            if (viewingGuide) void guideDVR.reload();
+          }}
+        />
+      ) : null}
       <Drawer
         open={guideOpen}
         onClose={() => void go({ kind: "guide" })}
@@ -1270,6 +1317,9 @@ export default function LiveTV() {
           }
         }
         now={now}
+        dvrStatus={guideDVR.data}
+        recordingJob={inspected ? jobsByProgramme.get(inspected.programme.id) : undefined}
+        onRecordingChange={() => void guideJobs.reload()}
         onClose={() => setInspectOpen(false)}
         onExitComplete={() => setInspected(null)}
         onPlay={(c) => {

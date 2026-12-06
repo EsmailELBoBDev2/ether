@@ -1,3 +1,4 @@
+import type { Job } from "./dvr";
 import { toast } from "@braedonsaunders/appkit-ui";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Segmented } from "../../components/fields";
@@ -77,6 +78,7 @@ export function GuidePage({
   onSelectGuideSource,
   onSelectChannel,
   onInspect,
+  recordingJobs,
   onPlay,
   onMapChannel,
   onToggleFavorite,
@@ -99,6 +101,7 @@ export function GuidePage({
   guideSourceId: string | null;
   onSelectGuideSource: (id: string | null) => void;
   onSelectChannel: (id: string) => void;
+  recordingJobs?: ReadonlyMap<string, Job>;
   onInspect: (c: Channel, p: Programme) => void;
   onPlay: (c: Channel) => void;
   onMapChannel: (id: string) => void;
@@ -247,6 +250,7 @@ export function GuidePage({
           selectedChannelId={selectedChannelId}
           onSelectChannel={onSelectChannel}
           onInspect={onInspect}
+          recordingJobs={recordingJobs}
           onPlay={onPlay}
           onMapChannel={onMapChannel}
           onToggleFavorite={onToggleFavorite}
@@ -306,6 +310,7 @@ function TVGuide({
   selectedChannelId,
   onSelectChannel,
   onInspect,
+  recordingJobs,
   onPlay,
   onMapChannel,
   onToggleFavorite,
@@ -320,6 +325,7 @@ function TVGuide({
   toolbarFilters?: ReactNode;
   selectedChannelId: string | null;
   onSelectChannel: (id: string) => void;
+  recordingJobs?: ReadonlyMap<string, Job>;
   onInspect: (c: Channel, p: Programme) => void;
   onPlay: (c: Channel) => void;
   onMapChannel: (id: string) => void;
@@ -393,6 +399,7 @@ function TVGuide({
         selected={selectedChannelId}
         onSelect={onSelectChannel}
         onInspect={onInspect}
+        recordingJobs={recordingJobs}
         onPlay={onPlay}
         onMapGuide={(c) => onMapChannel(c.id)}
         onToggleFavorite={onToggleFavorite}

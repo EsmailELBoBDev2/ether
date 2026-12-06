@@ -18,13 +18,17 @@ import (
 
 type continuousDecoder struct {
 	*continuousProcess
-	frames   chan RawFrame
-	readDone chan struct{}
-	readErr  error
-	workers  sync.WaitGroup
-	reads    [2]atomic.Int64
-	ptsStop  chan struct{}
-	ptsOnce  sync.Once
+	frames        chan RawFrame
+	readDone      chan struct{}
+	readErr       error
+	workers       sync.WaitGroup
+	reads         [2]atomic.Int64
+	ptsStop       chan struct{}
+	ptsOnce       sync.Once
+	hardwareFault chan struct{}
+	faultOnce     sync.Once
+	faultReason   string // published by closing hardwareFault
+	videoStarved  atomic.Bool
 	// waitingSince is when the assembler began waiting for one stream (unix
 	// ns, 0 while not waiting); other is the queue of the stream it is not
 	// waiting for. Together they tell a starving stream from a quiet input.
@@ -96,6 +100,16 @@ func (m *Manager) StartDecoder(ctx context.Context, r DecoderRequest) (Decoder, 
 	if r.InputURL == "" || r.Offset < 0 {
 		return nil, errors.New("transcode: invalid decoder input or offset")
 	}
+	if r.Seeked && (r.Live || r.Loop) {
+		return nil, errors.New("transcode: indexed input must be non-live and non-looping")
+	}
+	if r.Live {
+		return m.startLiveDecoder(ctx, r, u)
+	}
+	return m.startRawDecoder(ctx, r, u, liveDecodeGraph{})
+}
+
+func (m *Manager) startRawDecoder(ctx context.Context, r DecoderRequest, u *url.URL, hardware liveDecodeGraph) (*continuousDecoder, error) {
 	sockets := make([]*rawSocket, 0, 2)
 	for range 2 {
 		s, e := newRawSocket()
@@ -116,69 +130,28 @@ func (m *Manager) StartDecoder(ctx context.Context, r DecoderRequest) (Decoder, 
 		}
 	}()
 	f := r.Format
-	if r.Seeked && (r.Live || r.Loop) {
-		return nil, errors.New("transcode: indexed input must be non-live and non-looping")
-	}
-	args := []string{"-hide_banner", "-loglevel", "warning", "-nostdin", "-threads", "2", "-filter_threads", "1"}
-	args = append(args, inputSafetyArgs(r.InputURL, r.Live)...)
-	// Keep decode off the shared CPU on Apple hosts. Frames return to system
-	// memory for the compositor; unsupported source codecs retain software decode.
-	if m.hw.Name == AccelVideoToolbox {
-		args = append(args, "-hwaccel", "videotoolbox")
-	}
-	if r.Live {
-		args = append(args, liveDecoderInputArgs(r, u)...)
-	}
-	if !r.Live && !r.Seeked && r.Offset > 0 {
-		args = append(args, "-ss", strconv.FormatFloat(r.Offset.Seconds(), 'f', 6, 64))
-	}
-	if r.Loop {
-		args = append(args, "-stream_loop", "-1")
-	}
-	if r.Seeked {
-		args = append(args, "-probesize", "262144", "-analyzeduration", "500000")
-	}
-	videoFilter := fmt.Sprintf("scale=%d:%d,fps=%d/%d,setsar=1,", f.Width, f.Height, f.FPSNum, f.FPSDen)
-	if r.Live {
-		// Broadcast feeds are often interlaced and sometimes 4:3 or anamorphic.
-		// Deinterlace field by field (1080i50 airs as 50p), then fit the display
-		// aspect inside the working frame instead of stretching it.
-		videoFilter = liveVideoJumps(f, liveForwardJump(r, u)) + fmt.Sprintf("bwdif=mode=send_field:deint=interlaced,scale=w='if(gte(dar,%[1]d/%[2]d),%[1]d,max(2,2*trunc(%[2]d*dar/2)))':h='if(gte(dar,%[1]d/%[2]d),max(2,2*trunc(%[1]d/dar/2)),%[2]d)',setsar=1,pad=%[1]d:%[2]d:(ow-iw)/2:(oh-ih)/2,fps=%[3]d/%[4]d,", f.Width, f.Height, f.FPSNum, f.FPSDen)
-	}
-	audioFilter := "aresample=48000:async=1:first_pts=0"
-	if r.Seeked && r.Offset > 0 {
-		trim := strconv.FormatFloat(r.Offset.Seconds(), 'f', 6, 64)
-		videoFilter = "trim=start=" + trim + "," + videoFilter
-		audioFilter = "atrim=start=" + trim + ",asetpts=PTS-STARTPTS," + audioFilter
-	}
+	args := m.continuousDecoderArgs(r, u, hardware, sockets[0].url(), sockets[1].url())
 	// One stamp per picture, parsed from showinfo. ffmpeg's filter thread runs
 	// ahead of the sockets by its own queues, so stamps may lead pictures by
 	// dozens; the queue holds far more than that.
 	pts := make(chan time.Duration, 4096)
 	ptsStop := make(chan struct{})
-	if r.Live {
-		args = append(args, "-loglevel", "info")
-		videoFilter += "showinfo=checksum=0,"
-		// Audio keeps its source clock (no first_pts) so the assembler can lock
-		// it to the pictures; ashowinfo reports where it starts.
-		audioFilter = liveAudioJumps(liveForwardJump(r, u)) + "ashowinfo," + "aresample=48000:async=1"
-	}
-	videoFilter += fmt.Sprintf("setpts=N*%d/(%d*TB)", f.FPSDen, f.FPSNum)
-	videoOut := []string{"-c:v", "rawvideo", "-threads:v", "1"}
-	if r.Live {
-		// Every filtered picture (each with its showinfo stamp) is written
-		// exactly once: ffmpeg's default constant-rate output dropped about
-		// one picture in a hundred, leaving stamps without pictures.
-		videoOut = append(videoOut, "-fps_mode", "passthrough")
-	}
-	args = append(args, "-i", r.InputURL, "-map", "0:v:0", "-vf", videoFilter, "-pix_fmt", "yuv420p")
-	args = append(args, videoOut...)
-	args = append(args, "-f", "rawvideo", sockets[0].url(), "-map", fmt.Sprintf("0:a:%d", max(r.AudioIndex, 0)), "-af", audioFilter, "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-f", "s16le", sockets[1].url())
 	d := &continuousDecoder{readDone: make(chan struct{}), ptsStop: ptsStop}
+	if len(hardware.input) > 0 {
+		d.hardwareFault = make(chan struct{})
+	}
 	d.audioStart.Store(-1)
 	p, e := m.startContinuous(ctx, args, "", true, sockets, nil, nil, func(line string) {
 		if !r.Live {
 			return
+		}
+		if d.hardwareFault != nil {
+			if reason := liveHardwareFault(line); reason != "" {
+				d.faultOnce.Do(func() {
+					d.faultReason = reason
+					close(d.hardwareFault)
+				})
+			}
 		}
 		if !strings.Contains(line, "showinfo") && (strings.Contains(line, "rror") || strings.Contains(line, "Invalid data")) {
 			d.errorLines.Add(1)
@@ -320,6 +293,60 @@ func (m *Manager) StartDecoder(ctx context.Context, r DecoderRequest) (Decoder, 
 	return d, nil
 }
 
+func (m *Manager) continuousDecoderArgs(r DecoderRequest, u *url.URL, hardware liveDecodeGraph, videoURL, audioURL string) []string {
+	f := r.Format
+	args := []string{"-hide_banner", "-loglevel", "warning", "-nostdin", "-threads", "2", "-filter_threads", "1"}
+	args = append(args, inputSafetyArgs(r.InputURL, r.Live)...)
+	// Keep decode off the shared CPU on Apple hosts. Frames return to system
+	// memory for the compositor; unsupported source codecs retain software decode.
+	if r.Live {
+		args = append(args, hardware.input...)
+	} else if m.hw.Name == AccelVideoToolbox {
+		args = append(args, "-hwaccel", "videotoolbox")
+	}
+	if r.Live {
+		args = append(args, liveDecoderInputArgs(r, u)...)
+	}
+	if !r.Live && !r.Seeked && r.Offset > 0 {
+		args = append(args, "-ss", strconv.FormatFloat(r.Offset.Seconds(), 'f', 6, 64))
+	}
+	if r.Loop {
+		args = append(args, "-stream_loop", "-1")
+	}
+	if r.Seeked {
+		args = append(args, "-probesize", "262144", "-analyzeduration", "500000")
+	}
+	videoFilter := fmt.Sprintf("scale=%d:%d,fps=%d/%d,setsar=1,", f.Width, f.Height, f.FPSNum, f.FPSDen)
+	if r.Live {
+		videoFilter = liveVideoJumps(f, liveForwardJump(r, u)) + liveDecoderVideoFilter(f, hardware) + ","
+	}
+	audioFilter := "aresample=48000:async=1:first_pts=0"
+	if r.Seeked && r.Offset > 0 {
+		trim := strconv.FormatFloat(r.Offset.Seconds(), 'f', 6, 64)
+		videoFilter = "trim=start=" + trim + "," + videoFilter
+		audioFilter = "atrim=start=" + trim + ",asetpts=PTS-STARTPTS," + audioFilter
+	}
+	if r.Live {
+		args = append(args, "-loglevel", "info")
+		videoFilter += "showinfo=checksum=0,"
+		// Audio keeps its source clock (no first_pts) so the assembler can lock
+		// it to the pictures; ashowinfo reports where it starts.
+		audioFilter = liveAudioJumps(liveForwardJump(r, u)) + "ashowinfo," + "aresample=48000:async=1"
+	}
+	videoFilter += fmt.Sprintf("setpts=N*%d/(%d*TB)", f.FPSDen, f.FPSNum)
+	videoOut := []string{"-c:v", "rawvideo", "-threads:v", "1"}
+	if r.Live {
+		// Every filtered picture (each with its showinfo stamp) is written
+		// exactly once: ffmpeg's default constant-rate output dropped about
+		// one picture in a hundred, leaving stamps without pictures.
+		videoOut = append(videoOut, "-fps_mode", "passthrough")
+	}
+	args = append(args, "-i", r.InputURL, "-map", "0:v:0", "-vf", videoFilter, "-pix_fmt", "yuv420p")
+	args = append(args, videoOut...)
+	args = append(args, "-f", "rawvideo", videoURL, "-map", fmt.Sprintf("0:a:%d", max(r.AudioIndex, 0)), "-af", audioFilter, "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-f", "s16le", audioURL)
+	return args
+}
+
 // A codec change on a live PID (AAC to AC3, or a new video codec) leaves the
 // decoder chosen at open feeding undecodable packets: the other elementary
 // stream keeps arriving while this one stops. ffmpeg neither exits nor
@@ -378,6 +405,9 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan []byte,
 			if since.IsZero() {
 				since = now
 			} else if now.Sub(since) >= liveStarvedAfter {
+				if starved == liveVideoStarved {
+					d.videoStarved.Store(true)
+				}
 				return nil, ErrInputChanged
 			}
 		}
@@ -453,6 +483,8 @@ func (d *continuousDecoder) Next(ctx context.Context) (RawFrame, error) {
 	select {
 	case <-ctx.Done():
 		return RawFrame{}, ctx.Err()
+	case <-d.hardwareFault:
+		return RawFrame{}, errLiveHardware
 	case <-d.ctx.Done():
 		return RawFrame{}, d.ctx.Err()
 	default:
@@ -460,6 +492,8 @@ func (d *continuousDecoder) Next(ctx context.Context) (RawFrame, error) {
 	select {
 	case <-ctx.Done():
 		return RawFrame{}, ctx.Err()
+	case <-d.hardwareFault:
+		return RawFrame{}, errLiveHardware
 	case <-d.ctx.Done():
 		return RawFrame{}, d.ctx.Err()
 	case f, ok := <-d.frames:

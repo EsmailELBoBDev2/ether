@@ -60,7 +60,11 @@ type DecoderRequest struct {
 	// InputFormat is the probed live container ("hls" or "mpegts"; empty when
 	// unknown). Demuxer-private options are only valid for their own demuxer.
 	InputFormat string
-	Loop        bool // repeat a local cached master seamlessly; incompatible with Live and URLs
+	// InputVideo is the relay's existing source probe. LiveDecode shares
+	// hardware fallback with later opens of that same granted source.
+	InputVideo *core.StreamInfo
+	LiveDecode *LiveDecodeState
+	Loop       bool // repeat a local cached master seamlessly; incompatible with Live and URLs
 	// AudioIndex is the input's audio track to decode, counted among its
 	// audio streams (0 = first). Callers pick it by language.
 	AudioIndex int

@@ -55,6 +55,7 @@ type providerBroadcastPlanner struct {
 // steadyLink is one granted provider input: the relay grant (and with it the
 // shared tap) plus the provider-account connection it holds.
 type steadyLink struct {
+	decode        transcode.LiveDecodeState
 	src           StreamSource
 	ss            *session
 	release       func()
@@ -699,7 +700,17 @@ func (p *providerBroadcastPlanner) startDecoder(ctx context.Context, link *stead
 	_, aired := p.lastAired[link.src.ID]
 	p.mu.Unlock()
 	reserve := p.s.stabilityReserve(p.channel) > 0
-	return p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: p.format, Live: true, PrimeLive: !aired && !reserve, ReserveStart: reserve && !liveEdge, InputFormat: link.format})
+	return p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: p.format, Live: true, PrimeLive: !aired && !reserve, ReserveStart: reserve && !liveEdge, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode})
+}
+
+func (s *Service) steadyDecodeVideo(link *steadyLink) *core.StreamInfo {
+	link.ss.mu.Lock()
+	info := s.cachedProbe(link.ss)
+	link.ss.mu.Unlock()
+	if info != nil {
+		return info.Video()
+	}
+	return nil
 }
 
 func (p *providerBroadcastPlanner) wrap(ctx context.Context, src StreamSource, link *steadyLink, d transcode.Decoder, firstFrame time.Duration) *providerBroadcastDecoder {

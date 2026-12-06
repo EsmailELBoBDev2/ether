@@ -209,10 +209,10 @@ func TestIntegrationMatroskaTailResumeAudioOutlastsVideo(t *testing.T) {
 	if err := hs.SwapInput(t.Context(), e.url("tail-audio.mkv"), *info, 8*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	// Resume near the end of the video stream (segment 2, 8s) and walk through
-	// the trailing audio-only segments (segments 4 and 5, 16..24s) to the end.
+	// Resume near the end of the video stream (segment 2, 8s).
+	// The final measured segment carries the trailing audio.
 	joined := fetch(t, hs, InitSegment)
-	for n := 2; n < 6; n++ {
+	for n := 2; n < 4; n++ {
 		b := fetch(t, hs, n)
 		if len(b) < 4 || string(b[:4]) != "\x1f\x43\xb6\x75" {
 			t.Fatalf("segment %d is not a Matroska Cluster", n)
@@ -220,6 +220,10 @@ func TestIntegrationMatroskaTailResumeAudioOutlastsVideo(t *testing.T) {
 		joined = append(joined, b...)
 	}
 	path := e.writeTemp(t, "tail-resume.mkv", joined)
+	audioFrames := e.frameTimes(t, path, "a:0")
+	if len(audioFrames) == 0 || audioFrames[len(audioFrames)-1] < 33.95 {
+		t.Fatal("the final measured segment dropped the audio tail")
+	}
 	streams := e.probeFile(t, path)
 	if got := startTime(t, streams, "video"); math.Abs(got-18) > 1.1 {
 		t.Fatalf("tail resume video starts %.3f, want 18.000", got)

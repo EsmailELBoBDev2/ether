@@ -27,16 +27,21 @@ import (
 // track per representation (video, audio); ffmpeg's dash muxer writes short
 // chunks that the session regroups into numbered segments by timestamp.
 type Session struct {
-	replayKey        [32]byte
-	replayProbe      replayOpeningProbe
-	replaySegments   [][]byte
-	vaapiToneLogged  sync.Once
-	archiveInput     bool
-	openArchiveRange core.ArchiveRangeOpener
-	archiveTrim      time.Duration
-	measuredArchive  bool
-	archiveEnds      []time.Duration // cumulative muxed segment lengths
-	archiveEOF       bool
+	replayKey          [32]byte
+	replayProbe        replayOpeningProbe
+	replaySegments     [][]byte
+	vaapiToneLogged    sync.Once
+	archiveInput       bool
+	openArchiveRange   core.ArchiveRangeOpener
+	archiveTrim        time.Duration
+	measuredArchive    bool
+	archiveEnds        []time.Duration // cumulative muxed segment lengths
+	archiveEOF         bool
+	measuredMKV        bool
+	measuredMKVStartAt time.Duration
+	measuredMKVOpening time.Duration
+	measuredMKVCuts    []matroskaCut
+	measuredMKVEOF     bool
 	// Explicit quality sessions retire the old run before starting a rung.
 	serialRungs             bool
 	adaptiveHLS             bool
@@ -677,6 +682,9 @@ func (s *Session) trackSegPath(t, n int) string {
 }
 
 func (s *Session) segStart(n int) time.Duration {
+	if s.measuredMKV && n > 0 && n <= len(s.measuredMKVCuts) {
+		return s.measuredMKVCuts[n-1].end
+	}
 	if s.plan != nil {
 		return s.base + s.plan.Start(n)
 	}

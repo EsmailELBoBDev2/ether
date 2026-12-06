@@ -40,7 +40,7 @@ func (s *Session) dashBacklogLimits() (pauseBytes, stopBytes int64) {
 }
 
 func (s *Session) progressSegLocked(r *run) (int, bool) {
-	if r == nil || s.segDur <= 0 {
+	if r == nil || s.segDur <= 0 || s.measuredMKV {
 		return 0, false
 	}
 	r.progressMu.Lock()
@@ -103,7 +103,7 @@ func (s *Session) encoderSegLocked(r *run) (int, bool) {
 // suspended (Windows) it stops ffmpeg instead and restarts it at the next
 // missing segment in time.
 func (s *Session) throttleLocked() {
-	if s.archiveInput || (s.m.opts.maxAhead <= 0 && !s.speculative) || s.info.Duration <= 0 {
+	if s.archiveInput || s.measuredMatroskaAwaitOpeningLocked() || (s.m.opts.maxAhead <= 0 && !s.speculative) || s.info.Duration <= 0 {
 		return
 	}
 	limit := s.aheadLimit()
@@ -705,7 +705,21 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	if s.chunkedLocked(spec.Decision) {
 		spec.ChunkDir = filepath.Join(spec.Dir, fmt.Sprintf("c-%d", s.runSeq))
 		spec.ChunkCut = chunkCutFor(s.segDur)
-		if spec.Decision.EncodesVideo(s.info) {
+		if spec.Decision.EncodesVideo(s.info) && s.measuredMKV {
+			// Reuse every advertised boundary when a replacement needs
+			// encoding. After the measured prefix, start a new cadence.
+			end := min(len(s.measuredMKVCuts), seg+maxForcedKeySegments)
+			origin := spec.Start
+			if len(inputTimestampArgs(spec)) != 0 {
+				origin = 0
+			}
+			for k := seg + 1; k <= end; k++ {
+				spec.KeyTimes = append(spec.KeyTimes, s.segStart(k)-origin)
+			}
+			for at := s.segStart(end) + s.segDur; len(spec.KeyTimes) < maxForcedKeySegments && at < s.info.Duration; at += s.segDur {
+				spec.KeyTimes = append(spec.KeyTimes, at-origin)
+			}
+		} else if spec.Decision.EncodesVideo(s.info) {
 			// Force keyframes at the plan's boundaries (through the one
 			// the run stops at), in the run's output clock.
 			end := rp.planEnd
@@ -730,7 +744,9 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 		// 10s origin, and mkvChunkStart removes only the origin, so the
 		// playlist index matches -ss and -segment_start_number. A run-relative
 		// clock would pile every chunk onto the run's first segment.
-		sl.index = func(t time.Duration) int { return plan.IndexAt(t - base) }
+		if plan != nil {
+			sl.index = func(t time.Duration) int { return plan.IndexAt(t - base) }
+		}
 		cr = &chunkRun{dir: spec.ChunkDir, container: s.container,
 			initPath: filepath.Join(spec.Dir, spec.InitName), startAt: spec.Start, sl: sl}
 		if s.container == ContainerMPEGTS && spec.Start > 0 {
@@ -1090,6 +1106,9 @@ func (s *Session) startOwnershipLocked(sequence, segment int) error {
 // The collector removes that already-held media before publishing.
 // Other encodes on nominal plans cut at uniform boundaries directly.
 func (s *Session) chunkedLocked(d core.Decision) bool {
+	if s.measuredMKV {
+		return true
+	}
 	if s.liveInput || s.isDASH() || s.plan == nil || s.info.Video() == nil {
 		return false
 	}

@@ -59,6 +59,11 @@ func (s *Session) ServeSegment(w http.ResponseWriter, r *http.Request, n int) {
 // restarting it when n is behind or far ahead of the encoder.
 func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int) {
 	s.mu.Lock()
+	if s.measuredMKV && (n > len(s.measuredMKVCuts) || (s.measuredMKVEOF && n >= len(s.measuredMKVCuts))) {
+		s.mu.Unlock()
+		http.NotFound(w, r)
+		return
+	}
 	if t >= 0 && t < len(s.rungs) && !s.rungWithinAdaptiveCapLocked(t) {
 		s.mu.Unlock()
 		http.NotFound(w, r)
@@ -103,7 +108,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 	// A long wait keeps bytes flowing to the player (segment_padding.go).
 	var pw *paddedSegmentWriter
 	var padC <-chan time.Time
-	if unit := segmentPadding(s.container); unit != nil && !s.archiveInput && !s.isDASH() && r.Method == http.MethodGet && r.Header.Get("Range") == "" {
+	if unit := segmentPadding(s.container); unit != nil && !s.archiveInput && !s.measuredMKV && !s.isDASH() && r.Method == http.MethodGet && r.Header.Get("Range") == "" {
 		pw = &paddedSegmentWriter{ResponseWriter: w, unit: unit}
 		w = pw
 		defer pw.finish()
@@ -372,6 +377,8 @@ func (s *Session) startupBufferReadyLocked(t, n int) bool {
 	end := n + s.startupSegments
 	if s.total > 0 {
 		end = min(end, s.total)
+	} else if s.measuredMKVEOF {
+		end = min(end, len(s.measuredMKVCuts))
 	}
 	for i := n; i < end; i++ {
 		if !s.segmentPublishedLocked(t, i) {

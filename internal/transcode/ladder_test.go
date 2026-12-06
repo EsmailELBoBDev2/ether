@@ -19,6 +19,7 @@ func TestMatroskaNativeRenditionsCannotReplaceActiveEncoderDuringProbes(t *testi
 	m := newTestManager(t, fr, config.Transcode{ABRLadder: true})
 	req := remuxRequest(t, "native-single-rendition", time.Hour)
 	req.Decision.Container = ContainerMatroska
+	req.Info.Keyframes = everyKeyframe(req.Info.Duration, DefaultSegmentDuration)
 	// Encode primaries still get a ladder; copy/Direct Stream sessions do not.
 	enc := req.Decision
 	enc.VideoCopy, enc.Kind = false, core.DecisionTranscode

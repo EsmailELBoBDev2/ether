@@ -641,6 +641,9 @@ func (s *Session) finish(r *run) {
 			return
 		}
 	}
+	if s.measuredMKV && err == nil && r.produced == 0 {
+		err = errors.New("transcode: Matroska copy ended without any video segments")
+	}
 	var targetErr *liveTargetError
 	if errors.As(err, &targetErr) {
 		if s.liveRejected == nil {
@@ -768,7 +771,12 @@ func (s *Session) finish(r *run) {
 				log.Info("transcode run ended before the title", "lastSegment", r.maxDone, "resumeAt", next, "playhead", s.lastReq, "total", s.total)
 				return
 			}
-			s.endSeg = r.maxDone
+			if s.measuredMKV {
+				s.measuredMKVEOF = true
+				s.endSeg = len(s.measuredMKVCuts) - 1
+			} else {
+				s.endSeg = r.maxDone
+			}
 		} else if s.total > 0 && r.startSeg > 0 && r.startSeg < s.total {
 			s.handleEmptyRestartLocked(r)
 			return

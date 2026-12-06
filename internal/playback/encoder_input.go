@@ -132,6 +132,29 @@ func (s *encoderInputScope) sourceActive() bool {
 	return !s.source.sealed
 }
 func (s *encoderInputScope) HeadersForInput(input string) (map[string]string, error) {
+	if _, err := s.inputGeneration(input); err != nil {
+		return nil, err
+	}
+	return map[string]string{core.EncoderInputScopeHeader: s.id}, nil
+}
+
+func (s *encoderInputScope) AwaitInputKeyframes(ctx context.Context, input string) []core.KeyframePoint {
+	g, err := s.inputGeneration(input)
+	if err != nil {
+		return nil
+	}
+	if points := g.infoSnapshot().Keyframes; len(points) > 0 {
+		return points
+	}
+	select {
+	case <-ctx.Done():
+	case <-s.done:
+	case <-g.indexReady:
+	}
+	return g.infoSnapshot().Keyframes
+}
+
+func (s *encoderInputScope) inputGeneration(input string) (*generation, error) {
 	u, err := url.Parse(input)
 	origin, originErr := url.Parse(s.manager.baseURL)
 	if err != nil || originErr != nil || u.Scheme != "http" || u.Scheme != origin.Scheme || u.Host != origin.Host || u.User != nil || u.Fragment != "" || u.RawPath != "" || u.Opaque != "" || u.ForceQuery {
@@ -158,7 +181,7 @@ func (s *encoderInputScope) HeadersForInput(input string) (map[string]string, er
 	if !valid {
 		return nil, core.ErrNotAvailable
 	}
-	return map[string]string{core.EncoderInputScopeHeader: s.id}, nil
+	return g, nil
 }
 func (s *encoderInputScope) begin(g *generation) (context.Context, func(), bool) {
 	s.mu.Lock()

@@ -334,6 +334,9 @@ func TestSpikeGovernorCopySessionServesVODWithEndlist(t *testing.T) {
 			req := remuxRequest(t, "gov-"+tc.name, 10*time.Minute)
 			req.Decision.VideoCopy = true
 			req.Decision.Container = tc.container
+			if tc.container == ContainerMatroska {
+				req.Info.Keyframes = everyKeyframe(req.Info.Duration, DefaultSegmentDuration)
+			}
 			s := startSession(t, m, req)
 			if s.governorOn != tc.wantGov {
 				t.Fatalf("governorOn = %v, want %v", s.governorOn, tc.wantGov)

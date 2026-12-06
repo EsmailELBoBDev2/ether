@@ -28,10 +28,10 @@ import (
 // and drops the keyframe interval a remux restart reads before its seek
 // point. Encoded runs force their keyframes at the plan's boundaries.
 //
-// Copies without a keyframe index are chunked the same way onto their
-// nominal plan: every segment starts on a keyframe, so it decodes on its
+// Unindexed Matroska copies publish measured cuts (mkv_measured.go).
+// Other copies without a keyframe index are chunked onto their nominal plan: every segment starts on a keyframe, so it decodes on its
 // own after a seek; a segment inside a GOP longer than a segment repeats
-// that GOP (an empty fragment for HLS fMP4 or an empty Cluster for Matroska).
+// that GOP (an empty fragment for HLS fMP4).
 
 // chunkCutFor is the chunked muxer segment length for a session segment
 // length: a fraction of a segment, at most half a second.
@@ -1328,6 +1328,10 @@ func (s *Session) collectChunks(r *run, exited bool) {
 	}
 	cr := r.chunks
 	if cr.failed {
+		return
+	}
+	if s.measuredMKV {
+		s.collectMeasuredMatroska(r, exited, eof)
 		return
 	}
 	var outs []slotOut

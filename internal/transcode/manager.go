@@ -1128,6 +1128,18 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if err := m.claimEncoderID(ctx, id, life); err != nil {
 		return nil, err
 	}
+	// Playback already reads SeekHead/Cues through its metadata range reader.
+	// Join that exact input's bounded index task before committing an MKV
+	// copy timeline, even when the admission snapshot preceded its result.
+	if input, ok := req.InputLease.(core.IndexedEncoderInput); ok && d.Container == ContainerMatroska &&
+		d.VideoCopy && !req.LiveInput && !req.ArchiveInput && req.Resume == nil && len(req.Info.Keyframes) == 0 {
+		indexCtx, cancel := context.WithTimeout(ctx, time.Second)
+		req.Info.Keyframes = input.AwaitInputKeyframes(indexCtx, req.InputURL)
+		cancel()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	var replayProbe replayOpeningProbe
 	var completedReplay bool
 	if req.ReplaySource != "" && v != nil && d.VideoCopy && proto == core.ProtocolHLS &&
@@ -1532,7 +1544,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			// imposing its incomplete index on the remaining timeline.
 			plan = buildTimeline(plan.span, segDur, timelineOptions{steadyMode: ModeCopy, opening: opening,
 				fastStart: indexed && rampBoundary, rampSegs: adapt.RampSegs, rampDur: adapt.RampDur,
-				keyframes: points, base: base, snap: indexed, strictKeyframes: adaptiveCopyAligned || (sample.complete && d.AndroidMatroskaHLS && d.Container == ContainerMatroska)})
+				keyframes: points, base: base, snap: indexed, strictKeyframes: adaptiveCopyAligned || (sample.complete && d.Container == ContainerMatroska)})
 			total = plan.Total()
 		}
 		if len(rungs) > 0 {
@@ -1556,6 +1568,19 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if shortenOpening && len(opening) < req.StartupSegments {
 		m.log.Warn("keeping normal HLS cuts because the opening GOPs cannot be shortened", "session", req.SessionID, "required", req.StartupSegments)
 	}
+	// A copy muxer can only cut at video keyframes. Without a proven
+	// timeline, publish completed Matroska cuts instead of guessing the
+	// remaining GOP cadence from a bounded opening sample.
+	measuredMKV := proto == core.ProtocolHLS && d.Container == ContainerMatroska && d.VideoCopy &&
+		v != nil && !req.LiveInput && len(req.Info.Keyframes) == 0
+	var measuredMKVOpening time.Duration
+	if measuredMKV {
+		plan, total, startSeg = nil, 0, 0
+		if len(opening) > 0 {
+			measuredMKVOpening = opening[0]
+		}
+	}
+
 	// A full-timeline playlist starts at zero while its client seeks straight
 	// to the resume point: encode from that segment first, not from zero.
 	if req.FirstSegmentAt > 0 && req.Resume == nil && proto == core.ProtocolHLS && plan != nil && base == 0 {
@@ -1601,6 +1626,9 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		archiveTrim:             req.ArchiveTrim,
 		openArchiveRange:        req.OpenArchiveRange,
 		measuredArchive:         measuredArchive,
+		measuredMKV:             measuredMKV,
+		measuredMKVStartAt:      req.FirstSegmentAt,
+		measuredMKVOpening:      measuredMKVOpening,
 		serialRungs:             req.QualityRungs || req.AdaptiveHLS,
 		adaptiveHLS:             req.AdaptiveHLS,
 		adaptiveUnavailable:     req.AdaptiveUnavailable,

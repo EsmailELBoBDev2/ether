@@ -66,6 +66,7 @@ type ServiceDeps struct {
 	PluginProbedMedia func(ctx context.Context, v *core.User, title core.Title) (core.MediaInfo, bool)
 	Visibility        Visibility
 	ArrChildren       func(context.Context, core.Title, bool, []string) ([]core.Title, error)
+	StepAside         *StepAside
 	Get               func(context.Context, *core.User, core.RatingKey) (*core.Title, error)
 	// CachedGet applies catalogue visibility without a network refresh.
 	CachedGet func(context.Context, core.RatingKey) (*core.Title, error)
@@ -468,6 +469,9 @@ func (s *Service) item(ctx context.Context, v *core.User, key core.RatingKey) (*
 	// Direct detail requests often carry only the title key. A downloaded
 	// title remains openable from an allowed Arr library when the general
 	// discovery gate would have hidden it.
+	if s.d.StepAside != nil && len(s.d.StepAside.FilterAvailable(core.WithCatalogViewer(ctx, v), []core.Title{*t})) == 0 {
+		return nil, core.ErrNotFound
+	}
 	if s.d.PluginLibraries != nil && withoutSectionCheck(s.d.Visibility).Playable(ctx, v, t) {
 		for _, lib := range s.allowedFilterLibraries(ctx, v) {
 			if lib.ArrBacked() {
@@ -2042,6 +2046,9 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 	visible := s.visible
 	if len(arrSources) > 0 {
 		visible = withoutSectionCheck(s.d.Visibility).Playable
+		if s.d.StepAside != nil {
+			items = s.d.StepAside.FilterAvailable(core.WithCatalogViewer(ctx, v), items)
+		}
 	}
 	out := make([]core.Title, 0, len(items))
 	for i := range items {

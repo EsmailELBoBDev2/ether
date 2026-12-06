@@ -5,287 +5,181 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
+	"io"
+	"net/http"
 	"strings"
-	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// A plugin direct stream (Easynews) can need 30-150 s to send the first
-// body byte of a cold region. These tests scale that to milliseconds:
-// eng.stall (15 s in production) is 100 ms, the plugin first-byte wait
-// (180 s) is 1.2 s, and the fake CDN holds the first byte for 300 ms
-// (3 x stall) or longer than the wait.
+const pluginSeekOffset = 24 * testBlock
 
-type lockedBuf struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedBuf) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuf) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
-}
-
-const (
-	fbStall = 100 * time.Millisecond
-	fbWait  = 1200 * time.Millisecond
-	fbSeek  = 24 * testBlock
-)
-
-type fbRig struct {
-	*harness
-	eng *Engine
-	log *lockedBuf
-	src core.MediaSource
-	rc  readAtContexter
-}
-
-// newFBRig opens a source of the given kind: "plugin" is a direct stream
-// with Payload.PluginStream, "addon" the same lane without it, "debrid" an
-// ordinary debrid link. hedge < 0 turns the hedge/peek path off.
-func newFBRig(t *testing.T, kind string, hedge time.Duration) *fbRig {
-	t.Helper()
-	h := newHarness(t, 64*testBlock, "realdebrid")
-	h.cacheEverywhere(testHash)
-	cfg := h.svc.Config()
-	cfg.ReadAheadChunks = -1 // no speculative requests: counts stay exact
-	h.svc.UpdateConfig(cfg)
-	lb := &lockedBuf{}
-	logger := slog.New(slog.NewTextHandler(lb, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	eng := NewEngine(h.svc, EngineOptions{Inner: &fakeInner{}, Cache: newMemCache(), HedgeDelay: hedge, BlockSize: testBlock, Logger: logger})
-	t.Cleanup(func() { eng.Close() })
-	eng.stall = fbStall
-	setFirstByte(eng, fbWait)
-	var raw []byte
-	if kind == "debrid" {
-		rel := torrentRelease("rel-fb")
-		var err error
-		if raw, err = h.svc.Acquire(context.Background(), rel); err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		h.media.mu.Lock()
-		h.media.valid["plug"] = true
-		h.media.mu.Unlock()
-		u := h.media.URL + "/m/plug"
-		raw = Payload{Key: "k-fb", ReleaseID: "rel-fb", Kind: KindHTTP, PluginStream: kind == "plugin", Link: u, URL: u,
-			Origin: h.media.URL, Path: "Movie.mkv", Size: int64(len(h.media.data))}.Encode()
+// All waits use the synctest clock, including the production watchdogs.
+func TestPluginFirstByte(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		plugin     bool
+		prefix     string
+		firstDelay time.Duration
+		requests   int
+		wantErr    error
+	}{
+		{name: "slow byte on one connection", plugin: true, firstDelay: 2 * bodyStallTimeout, requests: 1},
+		{name: "expired wait fails without retry", plugin: true, firstDelay: 2 * pluginFirstByteWait, requests: 1, wantErr: core.ErrSourceUnavailable},
+		{name: "ordinary addon hedges", firstDelay: 2 * bodyStallTimeout, requests: 2},
+		{name: "mid-body stall retries", plugin: true, prefix: "x", firstDelay: 2 * bodyStallTimeout, requests: 2},
+		{name: "short body retries", plugin: true, prefix: "x", requests: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := make(chan string, 16)
+				src := newPluginFirstByteSource(t, tc.plugin, func(req *http.Request) (io.ReadCloser, error) {
+					calls <- req.Header.Get("Range")
+					if len(calls) == 1 {
+						return &delayedPluginBody{ctx: req.Context(), prefix: strings.NewReader(tc.prefix), delay: tc.firstDelay}, nil
+					}
+					return io.NopCloser(strings.NewReader(strings.Repeat("x", 8*testBlock))), nil
+				})
+				buf := make([]byte, 4096)
+				n, err := src.ReadAtContext(t.Context(), buf, pluginSeekOffset)
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("read = %d, %v, want error %v", n, err, tc.wantErr)
+				}
+				if err == nil && (n != len(buf) || !bytes.Equal(buf, bytes.Repeat([]byte("x"), len(buf)))) {
+					t.Fatalf("read returned %d incorrect bytes", n)
+				}
+				synctest.Wait()
+				if got := len(calls); got != tc.requests {
+					t.Fatalf("requests = %d, want %d", got, tc.requests)
+				}
+				if tc.wantErr != nil {
+					src.f.mu.Lock()
+					rerouted := !src.f.rerouteAt.IsZero()
+					src.f.mu.Unlock()
+					if rerouted {
+						t.Fatal("first-byte timeout triggered a reroute")
+					}
+				}
+				if n > 0 {
+					if _, err := src.ReadAtContext(t.Context(), buf, pluginSeekOffset); err != nil || len(calls) != tc.requests {
+						t.Fatalf("cached read made another request or failed: %v", err)
+					}
+				}
+			})
+		})
 	}
-	src, err := eng.Open(context.Background(), "rel-fb", raw)
+}
+
+func TestPluginFirstByteCancellation(t *testing.T) {
+	for _, reason := range []string{"cancel", "deadline", "seek"} {
+		t.Run(reason, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old := make(chan context.Context, 1)
+				src := newPluginFirstByteSource(t, true, func(req *http.Request) (io.ReadCloser, error) {
+					if strings.HasPrefix(req.Header.Get("Range"), fmt.Sprintf("bytes=%d-", pluginSeekOffset)) {
+						old <- req.Context()
+						return &delayedPluginBody{ctx: req.Context(), prefix: strings.NewReader(""), delay: 2 * pluginFirstByteWait}, nil
+					}
+					return io.NopCloser(strings.NewReader(strings.Repeat("x", 8*testBlock))), nil
+				})
+				var caller context.Context
+				var cancel context.CancelFunc
+				if reason == "deadline" {
+					caller, cancel = context.WithTimeout(t.Context(), 2*bodyStallTimeout)
+				} else {
+					caller, cancel = context.WithCancel(t.Context())
+				}
+				defer cancel()
+				done := make(chan error, 1)
+				go func() {
+					_, err := src.ReadAtContext(caller, make([]byte, 1), pluginSeekOffset)
+					done <- err
+				}()
+				upstream := <-old
+				synctest.Wait()
+				wantErr := context.Canceled
+				switch reason {
+				case "seek":
+					if _, err := src.ReadAtContext(t.Context(), make([]byte, 1), 48*testBlock); err != nil {
+						t.Fatal(err)
+					}
+				case "cancel":
+					cancel()
+				case "deadline":
+					<-caller.Done()
+					wantErr = context.DeadlineExceeded
+				}
+				synctest.Wait()
+				if upstream.Err() == nil || len(src.f.conns) != 0 {
+					t.Fatal("abandoned request still holds a connection")
+				}
+				select {
+				case err := <-done:
+					if !errors.Is(err, wantErr) {
+						t.Fatalf("abandoned read error = %v, want %v", err, wantErr)
+					}
+				default:
+					t.Fatal("abandoned read still waiting")
+				}
+			})
+		})
+	}
+}
+
+func newPluginFirstByteSource(t *testing.T, plugin bool, body func(*http.Request) (io.ReadCloser, error)) *httpSource {
+	t.Helper()
+	const size = 64 * testBlock
+	const url = "https://cdn.example.com/media"
+	svc := NewService(config.Debrid{ReadAheadChunks: -1}, Options{})
+	t.Cleanup(svc.Close)
+	engine := NewEngine(svc, EngineOptions{Cache: newMemCache(), BlockSize: testBlock, HedgeDelay: time.Second})
+	t.Cleanup(func() { engine.Close() })
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var start, end int64
+		if _, err := fmt.Sscanf(req.Header.Get("Range"), "bytes=%d-%d", &start, &end); err != nil {
+			return nil, err
+		}
+		rc, err := body(req)
+		if err != nil {
+			return nil, err
+		}
+		return &http.Response{
+			StatusCode: http.StatusPartialContent, Request: req, Body: rc,
+			ContentLength: end - start + 1,
+			Header:        http.Header{"Content-Range": {fmt.Sprintf("bytes %d-%d/%d", start, end, size)}},
+		}, nil
+	})}
+	svc.direct.init()
+	svc.direct.primary, svc.direct.hedge = client, client
+	p := Payload{Key: "plugin-test", Kind: KindHTTP, PluginStream: plugin, URL: url, Link: url, Path: "video.mkv", Size: size}
+	src, err := engine.Open(t.Context(), "plugin-test", p.Encode())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { src.Close() })
-	return &fbRig{harness: h, eng: eng, log: lb, src: src, rc: src.(readAtContexter)}
+	return src.(*httpSource)
 }
 
-func (r *fbRig) read(t *testing.T, off int64) ([]byte, error, time.Duration) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	buf := make([]byte, 4096)
-	began := time.Now()
-	n, err := r.rc.ReadAtContext(ctx, buf, off)
-	return buf[:n], err, time.Since(began)
+type delayedPluginBody struct {
+	ctx    context.Context
+	prefix *strings.Reader
+	delay  time.Duration
 }
 
-func (r *fbRig) wantBytes(t *testing.T, off int64) time.Duration {
-	t.Helper()
-	got, err, took := r.read(t, off)
-	if err != nil || !bytes.Equal(got, r.media.data[off:off+4096]) {
-		t.Fatalf("read at %d: n=%d err=%v\nlog:\n%s", off, len(got), err, r.log.String())
+func (b *delayedPluginBody) Read(p []byte) (int, error) {
+	if b.prefix.Len() > 0 || b.delay == 0 {
+		return b.prefix.Read(p)
 	}
-	return took
+	if err := sleep(b.ctx, b.delay); err != nil {
+		return 0, err
+	}
+	b.delay = 0
+	b.prefix.Reset(strings.Repeat("x", 8*testBlock))
+	return b.prefix.Read(p)
 }
 
-func (r *fbRig) hold(n int32, d time.Duration) {
-	r.media.holdFor.Store(int64(d))
-	r.media.holdN.Store(n)
-}
-
-// a. headers, then a first byte 3 x stall late: the plugin read waits on
-// ONE request and never logs an interruption.
-func TestPluginFirstByteWaitsOnOneRequest(t *testing.T) {
-	r := newFBRig(t, "plugin", -1)
-	r.hold(1, 3*fbStall)
-	r.wantBytes(t, fbSeek)
-	if got := mediaRanges(r.media); len(got) != 1 {
-		t.Fatalf("requests = %v, want exactly one", got)
-	}
-	if strings.Contains(r.log.String(), "body interrupted") {
-		t.Fatalf("log has an interruption:\n%s", r.log.String())
-	}
-	waitNoInflight(t, r.media)
-}
-
-// b. The same server and delay on a link that is not a plugin stream
-// keeps today's rule: cancelled at the stall limit, retried once. These
-// numbers were captured on the unchanged code.
-func TestFirstByteDelayNonPluginUnchanged(t *testing.T) {
-	for _, kind := range []string{"debrid", "addon"} {
-		t.Run(kind, func(t *testing.T) {
-			r := newFBRig(t, kind, -1)
-			r.hold(1, 3*fbStall)
-			r.wantBytes(t, fbSeek)
-			if got := mediaRanges(r.media); len(got) != nonPluginRequestsOneHold {
-				t.Fatalf("requests = %v, want %d", got, nonPluginRequestsOneHold)
-			}
-			if !strings.Contains(r.log.String(), "body interrupted") {
-				t.Fatalf("expected a body interruption:\n%s", r.log.String())
-			}
-			waitNoInflight(t, r.media)
-		})
-		t.Run(kind+"/never", func(t *testing.T) {
-			r := newFBRig(t, kind, -1)
-			r.hold(100, 5*fbWait)
-			_, err, _ := r.read(t, fbSeek)
-			if !errors.Is(err, core.ErrSourceUnavailable) {
-				t.Fatalf("err = %v, want ErrSourceUnavailable", err)
-			}
-			if got := mediaRanges(r.media); len(got) != nonPluginRequestsNever {
-				t.Fatalf("requests = %d %v, want %d", len(got), got, nonPluginRequestsNever)
-			}
-			waitNoInflight(t, r.media)
-		})
-	}
-}
-
-// c. After the first byte the normal rule applies: a pause mid-body is cut
-// and retried from the incomplete block.
-func TestPluginMidBodyPauseStillCutAndRetried(t *testing.T) {
-	r := newFBRig(t, "plugin", -1)
-	rng := fmt.Sprintf("bytes=%d-%d", fbSeek, fbSeek+freshRunBlocks*testBlock-1)
-	r.media.mu.Lock()
-	r.media.stallAfter["plug|"+rng] = testBlock + 5
-	r.media.mu.Unlock()
-	began := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	buf := make([]byte, 2*testBlock)
-	if n, err := r.rc.ReadAtContext(ctx, buf, fbSeek); err != nil || n != len(buf) || !bytes.Equal(buf, r.media.data[fbSeek:fbSeek+len(buf)]) {
-		t.Fatalf("read n=%d err=%v\n%s", n, err, r.log.String())
-	}
-	if time.Since(began) > fbWait {
-		t.Fatalf("mid-body stall waited the first-byte limit (%v)", time.Since(began))
-	}
-	if !strings.Contains(r.log.String(), "body interrupted") {
-		t.Fatalf("mid-body pause was not retried:\n%s", r.log.String())
-	}
-	waitNoInflight(t, r.media)
-}
-
-// d. A response whose headers never come is not helped by the longer
-// first-byte wait: the header wait is the transport's.
-func TestPluginHeaderStallUnchanged(t *testing.T) {
-	r := newFBRig(t, "plugin", -1)
-	r.media.mu.Lock()
-	r.media.stall["plug"] = 100 * time.Millisecond // before any header, one request
-	r.media.mu.Unlock()
-	r.wantBytes(t, fbSeek)
-	if got := mediaRanges(r.media); len(got) != 1 {
-		t.Fatalf("requests = %v", got)
-	}
-}
-
-// e. Urgent read with the hedge path on: no duplicate request for a
-// plugin stream's late first byte, and one request in all.
-func TestPluginFirstByteNoHedgeDuplicate(t *testing.T) {
-	r := newFBRig(t, "plugin", 50*time.Millisecond)
-	r.hold(1, 3*fbStall)
-	r.wantBytes(t, fbSeek)
-	if got := mediaRanges(r.media); len(got) != 1 {
-		t.Fatalf("requests = %v, want exactly one (no hedge duplicate)", got)
-	}
-	waitNoInflight(t, r.media)
-}
-
-// e2. The same hedged read on a non-plugin direct link still hedges
-// (guards the claim that only plugin streams lose the duplicate).
-func TestNonPluginFirstByteStillHedges(t *testing.T) {
-	r := newFBRig(t, "addon", 50*time.Millisecond)
-	r.hold(1, 3*fbStall)
-	r.wantBytes(t, fbSeek)
-	if got := mediaRanges(r.media); len(got) < 2 {
-		t.Fatalf("requests = %v, want a hedge duplicate", got)
-	}
-}
-
-// f. A first byte that never comes in time is not a dead host: no
-// reroute, no link refresh, no 20 s cooldown.
-func TestPluginFirstByteTimeoutDoesNotReroute(t *testing.T) {
-	for _, hedge := range []time.Duration{-1, 50 * time.Millisecond} {
-		t.Run(hedge.String(), func(t *testing.T) {
-			r := newFBRig(t, "plugin", hedge)
-			r.hold(100, 5*fbWait)
-			_, err, _ := r.read(t, fbSeek)
-			if !errors.Is(err, core.ErrSourceUnavailable) {
-				t.Fatalf("err = %v, want ErrSourceUnavailable", err)
-			}
-			lg := r.log.String()
-			if strings.Contains(lg, "no other route") || strings.Contains(lg, "link refreshed") {
-				t.Fatalf("rerouted:\n%s", lg)
-			}
-			f := r.src.(*httpSource).f
-			f.mu.Lock()
-			cool := f.rerouteAt
-			f.mu.Unlock()
-			if !cool.IsZero() {
-				t.Fatalf("reroute cooldown set until %v", cool)
-			}
-			waitNoInflight(t, r.media)
-		})
-	}
-}
-
-// g. A delay beyond the limit ends in ErrSourceUnavailable after about
-// one limit (not four), never a hang.
-func TestPluginFirstByteBeyondLimitFails(t *testing.T) {
-	for _, hedge := range []time.Duration{-1, 50 * time.Millisecond} {
-		t.Run(hedge.String(), func(t *testing.T) {
-			r := newFBRig(t, "plugin", hedge)
-			r.hold(100, 5*fbWait)
-			_, err, took := r.read(t, fbSeek)
-			if !errors.Is(err, core.ErrSourceUnavailable) {
-				t.Fatalf("err = %v, want ErrSourceUnavailable", err)
-			}
-			if took < fbWait || took > 2*fbWait+fbStall*4 {
-				t.Fatalf("failed after %v, want about %v", took, fbWait)
-			}
-			if got := mediaRanges(r.media); len(got) != 1 {
-				t.Fatalf("requests = %v, want one held request", got)
-			}
-			waitNoInflight(t, r.media)
-		})
-	}
-}
-
-// h. A 206 that ends 35 bytes in (seen live) is a short body: retried on
-// a new request, exact bytes, for a plugin stream.
-func TestPluginShortBodyIsRetried(t *testing.T) {
-	r := newFBRig(t, "plugin", -1)
-	r.media.shortN.Store(1)
-	r.wantBytes(t, fbSeek)
-	if got := mediaRanges(r.media); len(got) != 2 {
-		t.Fatalf("requests = %v, want a retry after the short body", got)
-	}
-	waitNoInflight(t, r.media)
-}
-
-// Request counts of today's code for a first byte 3 x stall late (one hold)
-// and for one that never comes (every attempt held), captured on the
-// unchanged v0.3.31 engine.
-const (
-	nonPluginRequestsOneHold = 2
-	nonPluginRequestsNever   = 4
-)
+func (*delayedPluginBody) Close() error { return nil }

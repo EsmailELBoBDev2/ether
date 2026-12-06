@@ -59,7 +59,10 @@ func (s *Session) ServeSegment(w http.ResponseWriter, r *http.Request, n int) {
 // restarting it when n is behind or far ahead of the encoder.
 func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int) {
 	s.mu.Lock()
-	if s.measuredMKV && (n > len(s.measuredMKVCuts) || (s.measuredMKVEOF && n >= len(s.measuredMKVCuts))) {
+	// An EVENT client can prefetch a little past the measured prefix while
+	// a replacement run is rebuilding it. Bound how far it can wait ahead.
+	if s.measuredMKV && n >= len(s.measuredMKVCuts) &&
+		(s.measuredMKVEOF || n-len(s.measuredMKVCuts) > s.restartLimit()) {
 		s.mu.Unlock()
 		http.NotFound(w, r)
 		return
@@ -162,7 +165,13 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.endFetchLocked(n)
 			tracked = false
 		}
-		if !stale && r.Method == http.MethodGet && s.tracksPlayheadLocked(t) {
+		seekSegment := n
+		if s.measuredMKV {
+			// The end of the last measured segment is the furthest safe
+			// restart point. Produce through it to discover later cuts.
+			seekSegment = min(n, len(s.measuredMKVCuts))
+		}
+		if seekSegment == n && !stale && r.Method == http.MethodGet && s.tracksPlayheadLocked(t) {
 			if !tracked {
 				s.beginFetchLocked(t, n)
 				tracked = true
@@ -270,7 +279,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		// Only the oldest outstanding fetch may move the encoder. A request
 		// for a segment the encoder has already raced to is a buffer fill,
 		// not a seek, and must not abandon the segment the client is on.
-		if !s.measuredArchive && !stale && !handoffFetch && !waitTail && s.needsRestartLocked(n) {
+		if !s.measuredArchive && !stale && !handoffFetch && !waitTail && s.needsRestartLocked(seekSegment) {
 			if !s.mayMoveEncoderLocked(t, n, tracked) {
 				s.throttleLocked()
 				s.mu.Unlock()
@@ -293,7 +302,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				s.throttleLocked()
 				dwell = time.NewTimer(left)
 			} else {
-				// Starting at n. A throttle resume would first start at the
+				// A throttle resume would first start at the
 				// old lead (the copy ran ahead and stopped), and this request
 				// would start again. One rung switch counted as two runs.
 				if restarts >= 2 {
@@ -304,13 +313,13 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 					return
 				}
 				restarts++
-				s.seekRampSeg = n
+				s.seekRampSeg = seekSegment
 				s.movedBy = seq
 				why := "fetch ahead"
-				if s.cur != nil && (n < s.cur.startSeg || n < s.cur.next()) {
+				if s.cur != nil && (seekSegment < s.cur.startSeg || seekSegment < s.cur.next()) {
 					why = "fetch behind"
 				}
-				if err := s.tryStartRunWithDemandLocked(r.Context(), n, s.failures > 0, why); err != nil {
+				if err := s.tryStartRunWithDemandLocked(r.Context(), seekSegment, s.failures > 0, why); err != nil {
 					s.mu.Unlock()
 					if err == errStartSuperseded {
 						superseded = true

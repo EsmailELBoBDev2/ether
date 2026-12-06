@@ -900,6 +900,7 @@
   "m_026e06fbf83526": "Zustellungen durchsuchen",
   "m_026e3e11669711": "Senderkennung beim Einschalten",
   "m_026e595b5271bb": "Alle automatischen Ereignisse",
+  "m_026e67aa4af68c": "Verwende das 24-Stunden-Format (HH:MM).",
   "m_026e8a3d1d7830": "Beansprucht von Plex-Konto {name}",
   "m_026edba0cfb759": "Von Plex",
   "m_026f7edefe8ee2": "Bewahre diesen Login für dein Gerät auf. Du kannst ihn hier später wieder anzeigen.",
@@ -2021,6 +2022,10 @@
   "m_0569cf086157dc": "Mochi",
   "m_0569d1839040e2": "Verrückte Science-Fiction aus den 90ern",
   "m_056ab11e3f02b7": "Jetzt",
+  "m_056be7fc47e13f": {
+    "one": "{count} Sendung wird aufgenommen",
+    "other": "{count} Sendungen werden aufgenommen"
+  },
   "m_056bf02b87c423": "Release-Namen werden indexiert…",
   "m_056c8c15d77140": "Verwerfen",
   "m_056d1c7af19b1d": "beginnt mit",
@@ -5504,6 +5509,7 @@
   "m_0f010098dc8233": "7.–14. Februar",
   "m_0f01aa1574d534": "Das erste große Poster stammt aus {row} und wird für jedes Profil ausgewählt.",
   "m_0f020474b18749": "Durch Ihre Inhaltsregeln ausgeschlossen",
+  "m_0f0224b72754a6": "Wenn Aufnahmen denselben Tuner benötigen, hat die höhere Priorität Vorrang.",
   "m_0f02e2fdb3c26d": {
     "one": "Die neuesten {shown} von {count} gesperrten Release werden angezeigt; grenze die Suche ein, um ältere zu finden.",
     "other": "Die neuesten {shown} von {count} gesperrten Releases werden angezeigt; grenze die Suche ein, um ältere zu finden."
@@ -6488,7 +6494,6 @@
   "m_11877437f66f15": "TV-Sendungen",
   "m_11879cfea4711e": "Bericht konnte nicht ausgeblendet werden",
   "m_1188a9629590b6": "Braucht Aufmerksamkeit ({count})",
-  "m_11890920792b50": "Falls verfügbar, zeitversetztes Fernsehen nutzen",
   "m_1189a86c347834": "Dieses Budget braucht mehr Platz, als derzeit frei ist. Wähle ein kleineres Budget.",
   "m_1189bfbf2f52e0": "Zugang {number}",
   "m_118a2a95cb9c86": "Lege fest, wie sich Zuschauer bei Vela anmelden können. Deine Anmeldung bei der Ether-Konsole bleibt immer verfügbar.",
@@ -6566,6 +6571,7 @@
   "m_11adce24e2dcc0": "Erneutes Ansehen",
   "m_11addecc53e730": "In einer Regel verwenden →",
   "m_11ae7960e8715d": "Regel {n} nach unten",
+  "m_11af52b9ba084f": "Nimm aus der Programmübersicht auf oder erstelle eine Regel für eine Serie, einen Film oder ein Stichwort.",
   "m_11b0411f505aeb": "Besetzung oder Crew",
   "m_11b0694bef9f81": "TMDB · {country} · {release}",
   "m_11b19b98112523": "Wiedergabe › Geräte",
@@ -11196,6 +11202,7 @@
   "m_1e4531febaad46": "Das Gerätelimit hat dieses Profil auf {resolution} begrenzt.",
   "m_1e458196bd4597": "z. B. (Kinder)",
   "m_1e45a5dbd993e1": "Resolver-Befehl",
+  "m_1e463b365ca30e": "Keine laufende Aufnahme",
   "m_1e468132aa1882": "Diagramm",
   "m_1e468806073018": "Keine Geräte.",
   "m_1e468d2efbfa0c": "Vorlage {name} in der Vorschau ansehen",
@@ -11602,7 +11609,6 @@
     "one": "{count} Stream läuft",
     "other": "{count} Streams laufen"
   },
-  "m_1f5c6b3ce68303": "Laufende Aufnahmen: {count}",
   "m_1f5e0f8763ca10": "Weiterhin sichtbar: Dieser Server wurde noch nicht geprüft. Die erste Prüfung läuft in Kürze.",
   "m_1f5edbc594c658": "Beendet bei",
   "m_1f5fac4a75fd79": "Vollständiger Server",

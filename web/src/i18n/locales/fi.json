@@ -900,6 +900,7 @@
   "m_026e06fbf83526": "Hae toimituksia",
   "m_026e3e11669711": "Kanavatunnus viritettäessä",
   "m_026e595b5271bb": "Kaikki automaattiset tapahtumat",
+  "m_026e67aa4af68c": "Käytä 24 tunnin muotoa (HH:MM).",
   "m_026e8a3d1d7830": "Plex-tilin {name} lunastama",
   "m_026edba0cfb759": "Plexistä",
   "m_026f7edefe8ee2": "Säilytä nämä kirjautumistiedot laitettasi varten. Voit näyttää ne täällä myöhemmin uudelleen.",
@@ -2021,6 +2022,10 @@
   "m_0569cf086157dc": "Mochi",
   "m_0569d1839040e2": "Mielenkiintoa kiihdyttävää 90-luvun scifiä",
   "m_056ab11e3f02b7": "Juuri nyt",
+  "m_056be7fc47e13f": {
+    "one": "Tallennetaan {count} ohjelmaa",
+    "other": "Tallennetaan {count} ohjelmaa"
+  },
   "m_056bf02b87c423": "Indeksoidaan julkaisujen nimiä…",
   "m_056c8c15d77140": "Hylkää",
   "m_056d1c7af19b1d": "alkaa merkeillä",
@@ -5504,6 +5509,7 @@
   "m_0f010098dc8233": "7-14 helmikuuta",
   "m_0f01aa1574d534": "Ensimmäinen iso juliste on riviltä {row}, ja se valitaan kullekin katsojalle erikseen.",
   "m_0f020474b18749": "Pois suljettu sisältösäännöilläsi",
+  "m_0f0224b72754a6": "Jos tallenteet tarvitsevat samaa viritintä, suurempi etusija ratkaisee.",
   "m_0f02e2fdb3c26d": {
     "one": "Näytetään uusimmat {shown} / {count} estetystä julkaisusta; rajaa hakua löytääksesi vanhempia.",
     "other": "Näytetään uusimmat {shown} / {count} estetystä julkaisusta; rajaa hakua löytääksesi vanhempia."
@@ -6488,7 +6494,6 @@
   "m_11877437f66f15": "TV-sarjat",
   "m_11879cfea4711e": "Raporttia ei voitu sulkea",
   "m_1188a9629590b6": "Vaatii huomiota ({count})",
-  "m_11890920792b50": "Käytä ohjelma-arkistoa, jos saatavilla",
   "m_1189a86c347834": "Tämä budjetti tarvitsee enemmän tilaa kuin on tällä hetkellä vapaana. Valitse pienempi budjetti.",
   "m_1189bfbf2f52e0": "Kirjautumistunnus {number}",
   "m_118a2a95cb9c86": "Valitse, miten katsojat voivat kirjautua Velaan. Kirjautumisesi Ether-konsoliin pysyy aina käytettävissä.",
@@ -6566,6 +6571,7 @@
   "m_11adce24e2dcc0": "Uudelleenkatselu",
   "m_11addecc53e730": "Käytä säännössä →",
   "m_11ae7960e8715d": "Siirrä sääntö {n} alas",
+  "m_11af52b9ba084f": "Tallenna ohjelmaoppaasta tai lisää sääntö sarjalle, elokuvalle tai hakusanalle.",
   "m_11b0411f505aeb": "Näyttelijät tai kuvausryhmä",
   "m_11b0694bef9f81": "TMDB · {country} · {release}",
   "m_11b19b98112523": "Toisto › Laitteet",
@@ -11196,6 +11202,7 @@
   "m_1e4531febaad46": "Laitteen raja rajoitti tämän profiilin tasoon {resolution}.",
   "m_1e458196bd4597": "esim. (Lapset)",
   "m_1e45a5dbd993e1": "Resolver-komento",
+  "m_1e463b365ca30e": "Ei tallennusta käynnissä",
   "m_1e468132aa1882": "Kaavio",
   "m_1e468806073018": "Ei laitteita.",
   "m_1e468d2efbfa0c": "Esikatsele mallia {name}",
@@ -11602,7 +11609,6 @@
     "one": "{count} toisto käynnissä",
     "other": "{count} toistoa käynnissä"
   },
-  "m_1f5c6b3ce68303": "Tallennetaan nyt: {count}",
   "m_1f5e0f8763ca10": "Näkyy edelleen: tätä palvelinta ei ole vielä tarkistettu. Ensimmäinen tarkistus alkaa pian.",
   "m_1f5edbc594c658": "Pysähtyi kohtaan",
   "m_1f5fac4a75fd79": "Täysi palvelin",

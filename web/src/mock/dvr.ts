@@ -166,7 +166,7 @@ export function createDVRMock<C extends Pick<Channel, "id" | "kind" | "enabled" 
           freeBytes: Math.max(0, 100 * GB - usedBytes),
           freeKnown: true,
           maxBytes: (config?.maxGb ?? 0) * GB,
-          minFreeBytes: config?.minFreeGb === -1 ? 0 : (config?.minFreeGb || 10) * GB,
+          minFreeBytes: Math.max(0, config?.minFreeGb || 10) * GB,
           recordings: recordings.length,
         },
       };

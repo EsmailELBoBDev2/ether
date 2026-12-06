@@ -900,6 +900,7 @@
   "m_026e06fbf83526": "Teslimatlarda ara",
   "m_026e3e11669711": "Kanal açıldığında kanal kimliği",
   "m_026e595b5271bb": "Tüm otomatik olaylar",
+  "m_026e67aa4af68c": "24 saat biçimini kullanın (SS:DD).",
   "m_026e8a3d1d7830": "{name} Plex hesabı tarafından sahiplenildi",
   "m_026edba0cfb759": "Plex’ten",
   "m_026f7edefe8ee2": "Bu giriş bilgilerini cihazınız için saklayın. Daha sonra burada yeniden görüntüleyebilirsiniz.",
@@ -2021,6 +2022,10 @@
   "m_0569cf086157dc": "Mochi",
   "m_0569d1839040e2": "90'lardan akıl çelen bilim kurgu",
   "m_056ab11e3f02b7": "Şu anda",
+  "m_056be7fc47e13f": {
+    "one": "{count} program kaydediliyor",
+    "other": "{count} program kaydediliyor"
+  },
   "m_056bf02b87c423": "Sürüm adları dizine ekleniyor…",
   "m_056c8c15d77140": "Vazgeç",
   "m_056d1c7af19b1d": "şununla başlar",
@@ -5495,6 +5500,7 @@
   "m_0f010098dc8233": "7–14 Şubat",
   "m_0f01aa1574d534": "İlk büyük afiş {row} satırından gelir ve her izleyici için seçilir.",
   "m_0f020474b18749": "İçerik kurallarınız nedeniyle hariç tutuldu",
+  "m_0f0224b72754a6": "Kayıtlar aynı alıcıyı istediğinde önceliği yüksek olan kazanır.",
   "m_0f02e2fdb3c26d": {
     "one": "Engellenen {count} sürümden en yeni {shown} tanesi gösteriliyor; daha eskilerini bulmak için aramayı daraltın.",
     "other": "Engellenen {count} sürümden en yeni {shown} tanesi gösteriliyor; daha eskilerini bulmak için aramayı daraltın."
@@ -6479,7 +6485,6 @@
   "m_11877437f66f15": "TV Dizileri",
   "m_11879cfea4711e": "Rapor kapatılamadı",
   "m_1188a9629590b6": "Dikkat gerekiyor ({count})",
-  "m_11890920792b50": "Varsa yayın arşivini kullan",
   "m_1189a86c347834": "Bu bütçe, şu anda boş olandan fazla alan gerektiriyor. Daha küçük bir bütçe seçin.",
   "m_1189bfbf2f52e0": "Giriş {number}",
   "m_118a2a95cb9c86": "İzleyicilerin Vela’da nasıl oturum açabileceğini seçin. Ether konsolu oturum açma işleminiz her zaman kullanılabilir durumda kalır.",
@@ -6557,6 +6562,7 @@
   "m_11adce24e2dcc0": "Tekrar izleme",
   "m_11addecc53e730": "Bir kuralda kullan →",
   "m_11ae7960e8715d": "Kural {n} aşağı",
+  "m_11af52b9ba084f": "Rehberden kayıt yapın veya bir dizi, film ya da anahtar kelime için kural ekleyin.",
   "m_11b0411f505aeb": "Oyuncu kadrosu veya ekip",
   "m_11b0694bef9f81": "TMDB · {country} · {release}",
   "m_11b19b98112523": "Oynatma › Cihazlar",
@@ -11184,6 +11190,7 @@
   "m_1e4531febaad46": "Cihaz sınırı bu profili {resolution} ile sınırladı.",
   "m_1e458196bd4597": "örn. (Çocuklar)",
   "m_1e45a5dbd993e1": "Çözümleyici komutu",
+  "m_1e463b365ca30e": "Kayıt yapılmıyor",
   "m_1e468132aa1882": "Grafik",
   "m_1e468806073018": "Cihaz yok.",
   "m_1e468d2efbfa0c": "{name} şablonunu önizle",
@@ -11590,7 +11597,6 @@
     "one": "{count} akış oynatılıyor",
     "other": "{count} akış oynatılıyor"
   },
-  "m_1f5c6b3ce68303": "Şu anda kaydedilen: {count}",
   "m_1f5e0f8763ca10": "Hâlâ görünüyor: bu sunucu henüz kontrol edilmedi. İlk kontrol kısa süre içinde çalışır.",
   "m_1f5edbc594c658": "Durduğu yer",
   "m_1f5fac4a75fd79": "Tam sunucu",

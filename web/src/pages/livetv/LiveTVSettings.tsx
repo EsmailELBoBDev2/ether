@@ -21,7 +21,7 @@ function dvrConfig(value?: LiveTVConfig["dvr"]): DVRConfig {
     prePadSeconds: value?.prePadSeconds || 60,
     postPadSeconds: value?.postPadSeconds || 120,
     maxGb: value?.maxGb ?? 0,
-    minFreeGb: value?.minFreeGb || 10,
+    minFreeGb: Math.max(0, value?.minFreeGb || 10),
   };
 }
 
@@ -77,7 +77,13 @@ export function LiveTVSettings({
       const patch: LiveTVConfig = {};
       if (minutes !== saved) patch.timeshiftMinutes = minutes;
       if (offerToApps !== savedOffer) patch.offerToApps = offerToApps;
-      if (dvrDirty) patch.dvr = { ...dvr, path: dvr.path.trim() };
+      if (dvrDirty) {
+        patch.dvr = {
+          ...dvr,
+          path: dvr.path.trim(),
+          minFreeGb: dvr.minFreeGb === 0 ? -1 : dvr.minFreeGb,
+        };
+      }
       const response = await api.putSection("livetv", patch);
       config.setData({ ...response, value: response.value as LiveTVConfig });
       setDraft(null);
@@ -218,14 +224,9 @@ export function LiveTVSettings({
                 type="number"
                 min={0}
                 max={8589934591}
-                value={Number.isFinite(dvr.minFreeGb) ? Math.max(0, dvr.minFreeGb) : ""}
+                value={Number.isFinite(dvr.minFreeGb) ? dvr.minFreeGb : ""}
                 disabled={saving}
-                onChange={(e) =>
-                  updateDVR({
-                    minFreeGb:
-                      e.currentTarget.valueAsNumber === 0 ? -1 : e.currentTarget.valueAsNumber,
-                  })
-                }
+                onChange={(e) => updateDVR({ minFreeGb: e.currentTarget.valueAsNumber })}
               />
               <span className="text-xs font-normal text-fg-muted">
                 {t("Use 0 to set no space aside.")}

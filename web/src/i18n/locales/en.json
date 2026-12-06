@@ -900,6 +900,7 @@
   "m_026e06fbf83526": "Search deliveries",
   "m_026e3e11669711": "Ident when tuning in",
   "m_026e595b5271bb": "All automatic events",
+  "m_026e67aa4af68c": "Use 24-hour time (HH:MM).",
   "m_026e8a3d1d7830": "Claimed by Plex account {name}",
   "m_026edba0cfb759": "From Plex",
   "m_026f7edefe8ee2": "Keep this login for your device. You can reveal it here later.",
@@ -2024,6 +2025,10 @@
   "m_0569cf086157dc": "Mochi",
   "m_0569d1839040e2": "Mind-bending sci-fi from the 90s",
   "m_056ab11e3f02b7": "Right now",
+  "m_056be7fc47e13f": {
+    "one": "Recording {count} programme",
+    "other": "Recording {count} programmes"
+  },
   "m_056bf02b87c423": "Indexing release names…",
   "m_056c8c15d77140": "Discard",
   "m_056d1c7af19b1d": "starts with",
@@ -5511,6 +5516,7 @@
   "m_0f010098dc8233": "Feb 7–14",
   "m_0f01aa1574d534": "The first big poster is from {row}, chosen for each viewer.",
   "m_0f020474b18749": "Excluded by your content rules",
+  "m_0f0224b72754a6": "Higher priority wins when recordings compete for a tuner.",
   "m_0f02e2fdb3c26d": {
     "one": "Showing the newest {shown} of {count} blocked release; narrow the search to find older ones.",
     "other": "Showing the newest {shown} of {count} blocked releases; narrow the search to find older ones."
@@ -6495,7 +6501,6 @@
   "m_11877437f66f15": "TV Shows",
   "m_11879cfea4711e": "Couldn't dismiss the report",
   "m_1188a9629590b6": "Needs attention ({count})",
-  "m_11890920792b50": "Use catch-up when available",
   "m_1189a86c347834": "This budget needs more space than is currently free. Choose a smaller budget.",
   "m_1189bfbf2f52e0": "Login {number}",
   "m_118a2a95cb9c86": "Choose how viewers can sign in to Vela. Your Ether console sign-in is always available.",
@@ -6573,6 +6578,7 @@
   "m_11adce24e2dcc0": "Rewatching",
   "m_11addecc53e730": "Use it in a rule →",
   "m_11ae7960e8715d": "Move rule {n} down",
+  "m_11af52b9ba084f": "Record from the Guide, or add a rule for a series, movie or keyword.",
   "m_11b0411f505aeb": "Cast or crew",
   "m_11b0694bef9f81": "TMDB · {country} · {release}",
   "m_11b19b98112523": "Playback › Devices",
@@ -11214,6 +11220,7 @@
   "m_1e4531febaad46": "The device's limit capped this profile at {resolution}.",
   "m_1e458196bd4597": "e.g. (Kids)",
   "m_1e45a5dbd993e1": "Resolver command",
+  "m_1e463b365ca30e": "Not recording",
   "m_1e468132aa1882": "Chart",
   "m_1e468806073018": "No devices.",
   "m_1e468d2efbfa0c": "Preview template {name}",
@@ -11620,7 +11627,6 @@
     "one": "{count} stream is playing",
     "other": "{count} streams are playing"
   },
-  "m_1f5c6b3ce68303": "Recording now: {count}",
   "m_1f5e0f8763ca10": "Still showing: this server has not been checked yet. The first check runs shortly.",
   "m_1f5edbc594c658": "Stopped at",
   "m_1f5fac4a75fd79": "Full server",

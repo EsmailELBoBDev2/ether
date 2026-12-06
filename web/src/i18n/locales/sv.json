@@ -900,6 +900,7 @@
   "m_026e06fbf83526": "Sök leveranser",
   "m_026e3e11669711": "Kanalidentifikation vid start",
   "m_026e595b5271bb": "Alla automatiska händelser",
+  "m_026e67aa4af68c": "Använd 24-timmarsformat (TT:MM).",
   "m_026e8a3d1d7830": "Kopplad till Plex-kontot {name}",
   "m_026edba0cfb759": "Från Plex",
   "m_026f7edefe8ee2": "Spara den här inloggningen för din enhet. Du kan visa den här igen senare.",
@@ -2021,6 +2022,10 @@
   "m_0569cf086157dc": "Mochi",
   "m_0569d1839040e2": "Hjärnvridande science fiction från 90-talet",
   "m_056ab11e3f02b7": "Just nu",
+  "m_056be7fc47e13f": {
+    "one": "Spelar in {count} program",
+    "other": "Spelar in {count} program"
+  },
   "m_056bf02b87c423": "Indexerar utgivningsnamn…",
   "m_056c8c15d77140": "Förkasta",
   "m_056d1c7af19b1d": "börjar med",
@@ -5504,6 +5509,7 @@
   "m_0f010098dc8233": "7–14 feb.",
   "m_0f01aa1574d534": "Den första stora affischen kommer från {row} och väljs för varje tittare.",
   "m_0f020474b18749": "Utesluten av dina innehållsregler",
+  "m_0f0224b72754a6": "När inspelningar behöver samma mottagare vinner den högre prioriteten.",
   "m_0f02e2fdb3c26d": {
     "one": "Visar de nyaste {shown} av {count} blockerad release; begränsa sökningen för att hitta äldre.",
     "other": "Visar de nyaste {shown} av {count} blockerade releaser; begränsa sökningen för att hitta äldre."
@@ -6488,7 +6494,6 @@
   "m_11877437f66f15": "TV-serier",
   "m_11879cfea4711e": "Det gick inte att stänga rapporten",
   "m_1188a9629590b6": "Kräver uppmärksamhet ({count})",
-  "m_11890920792b50": "Använd programarkivet när det är tillgängligt",
   "m_1189a86c347834": "Den här budgeten kräver mer utrymme än vad som är ledigt just nu. Välj en mindre budget.",
   "m_1189bfbf2f52e0": "Inloggning {number}",
   "m_118a2a95cb9c86": "Välj hur tittare kan logga in i Vela. Din inloggning till Ether-konsolen är alltid tillgänglig.",
@@ -6566,6 +6571,7 @@
   "m_11adce24e2dcc0": "Omtittande",
   "m_11addecc53e730": "Använd i en regel →",
   "m_11ae7960e8715d": "Flytta regel {n} ned",
+  "m_11af52b9ba084f": "Spela in från guiden eller lägg till en regel för en serie, film eller ett nyckelord.",
   "m_11b0411f505aeb": "Skådespelare eller filmteam",
   "m_11b0694bef9f81": "TMDB · {country} · {release}",
   "m_11b19b98112523": "Uppspelning › Enheter",
@@ -11196,6 +11202,7 @@
   "m_1e4531febaad46": "Enhetens gräns begränsade den här profilen till {resolution}.",
   "m_1e458196bd4597": "t.ex. (Barn)",
   "m_1e45a5dbd993e1": "Resolver-kommando",
+  "m_1e463b365ca30e": "Ingen inspelning pågår",
   "m_1e468132aa1882": "Diagram",
   "m_1e468806073018": "Inga enheter.",
   "m_1e468d2efbfa0c": "Förhandsvisa mallen {name}",
@@ -11602,7 +11609,6 @@
     "one": "{count} ström spelas",
     "other": "{count} strömmar spelas"
   },
-  "m_1f5c6b3ce68303": "Spelar in nu: {count}",
   "m_1f5e0f8763ca10": "Visas fortfarande: den här servern har inte kontrollerats än. Den första kontrollen körs snart.",
   "m_1f5edbc594c658": "Stoppade vid",
   "m_1f5fac4a75fd79": "Fullständig server",

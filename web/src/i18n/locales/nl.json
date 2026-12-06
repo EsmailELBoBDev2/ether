@@ -900,6 +900,7 @@
   "m_026e06fbf83526": "Bezorgingen zoeken",
   "m_026e3e11669711": "Zenderidentificatie bij inschakelen",
   "m_026e595b5271bb": "Alle automatische gebeurtenissen",
+  "m_026e67aa4af68c": "Gebruik de 24-uursnotatie (UU:MM).",
   "m_026e8a3d1d7830": "Geclaimd door Plex-account {name}",
   "m_026edba0cfb759": "Van Plex",
   "m_026f7edefe8ee2": "Bewaar deze inloggegevens voor je apparaat. Je kunt ze hier later opnieuw bekijken.",
@@ -2021,6 +2022,10 @@
   "m_0569cf086157dc": "Mochi",
   "m_0569d1839040e2": "Hersenkrakende sciencefiction uit de jaren 90",
   "m_056ab11e3f02b7": "Nu",
+  "m_056be7fc47e13f": {
+    "one": "{count} programma wordt opgenomen",
+    "other": "{count} programma’s worden opgenomen"
+  },
   "m_056bf02b87c423": "Releasenamen indexeren…",
   "m_056c8c15d77140": "Negeren",
   "m_056d1c7af19b1d": "begint met",
@@ -5504,6 +5509,7 @@
   "m_0f010098dc8233": "7–14 feb.",
   "m_0f01aa1574d534": "De eerste grote poster komt uit {row} en wordt voor elke kijker gekozen.",
   "m_0f020474b18749": "Uitgesloten door je inhoudsregels",
+  "m_0f0224b72754a6": "Vragen opnamen om dezelfde tuner, dan gaat de hoogste prioriteit voor.",
   "m_0f02e2fdb3c26d": {
     "one": "De nieuwste {shown} van {count} geblokkeerde release wordt getoond; verfijn de zoekopdracht om oudere te vinden.",
     "other": "De nieuwste {shown} van {count} geblokkeerde releases worden getoond; verfijn de zoekopdracht om oudere te vinden."
@@ -6488,7 +6494,6 @@
   "m_11877437f66f15": "Tv-series",
   "m_11879cfea4711e": "Kan het rapport niet sluiten",
   "m_1188a9629590b6": "Aandacht nodig ({count})",
-  "m_11890920792b50": "Uitzending gemist gebruiken indien beschikbaar",
   "m_1189a86c347834": "Dit budget heeft meer ruimte nodig dan er momenteel vrij is. Kies een kleiner budget.",
   "m_1189bfbf2f52e0": "Login {number}",
   "m_118a2a95cb9c86": "Kies hoe kijkers zich kunnen aanmelden bij Vela. Je aanmelding bij de Ether-console blijft altijd beschikbaar.",
@@ -6566,6 +6571,7 @@
   "m_11adce24e2dcc0": "Opnieuw kijken",
   "m_11addecc53e730": "Gebruik in een regel →",
   "m_11ae7960e8715d": "Regel {n} omlaag",
+  "m_11af52b9ba084f": "Neem op vanuit de gids of voeg een regel toe voor een serie, film of trefwoord.",
   "m_11b0411f505aeb": "Cast of crew",
   "m_11b0694bef9f81": "TMDB · {country} · {release}",
   "m_11b19b98112523": "Afspelen › Apparaten",
@@ -11196,6 +11202,7 @@
   "m_1e4531febaad46": "De limiet van het apparaat beperkte dit profiel tot {resolution}.",
   "m_1e458196bd4597": "bijv. (Kinderen)",
   "m_1e45a5dbd993e1": "Resolver-opdracht",
+  "m_1e463b365ca30e": "Geen opname bezig",
   "m_1e468132aa1882": "Grafiek",
   "m_1e468806073018": "Geen apparaten.",
   "m_1e468d2efbfa0c": "Voorbeeld van sjabloon {name}",
@@ -11602,7 +11609,6 @@
     "one": "{count} stream wordt afgespeeld",
     "other": "{count} streams worden afgespeeld"
   },
-  "m_1f5c6b3ce68303": "Opnamen bezig: {count}",
   "m_1f5e0f8763ca10": "Nog zichtbaar: deze server is nog niet gecontroleerd. De eerste controle volgt binnenkort.",
   "m_1f5edbc594c658": "Gestopt bij",
   "m_1f5fac4a75fd79": "Volledige server",

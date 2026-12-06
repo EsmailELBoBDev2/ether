@@ -900,6 +900,7 @@
   "m_026e06fbf83526": "Søg i leveringer",
   "m_026e3e11669711": "Kanalidentifikation ved indstilling",
   "m_026e595b5271bb": "Alle automatiske hændelser",
+  "m_026e67aa4af68c": "Brug 24-timers format (TT:MM).",
   "m_026e8a3d1d7830": "Tilknyttet Plex-kontoen {name}",
   "m_026edba0cfb759": "Fra Plex",
   "m_026f7edefe8ee2": "Gem dette login til din enhed. Du kan vise det her igen senere.",
@@ -2021,6 +2022,10 @@
   "m_0569cf086157dc": "Mochi",
   "m_0569d1839040e2": "Hjernevridende sci-fi fra 90’erne",
   "m_056ab11e3f02b7": "Lige nu",
+  "m_056be7fc47e13f": {
+    "one": "Optager {count} program",
+    "other": "Optager {count} programmer"
+  },
   "m_056bf02b87c423": "Indekserer udgivelsesnavne…",
   "m_056c8c15d77140": "Kassér",
   "m_056d1c7af19b1d": "starter med",
@@ -5504,6 +5509,7 @@
   "m_0f010098dc8233": "7-14 feb",
   "m_0f01aa1574d534": "Den første store plakat kommer fra {row} og vælges for hver seer.",
   "m_0f020474b18749": "Udelukket af dine indholdsregler",
+  "m_0f0224b72754a6": "Når optagelser skal bruge samme tuner, vinder den højeste prioritet.",
   "m_0f02e2fdb3c26d": {
     "one": "Viser de nyeste {shown} af {count} blokeret udgivelse; indsnævr søgningen for at finde ældre.",
     "other": "Viser de nyeste {shown} af {count} blokerede udgivelser; indsnævr søgningen for at finde ældre."
@@ -6488,7 +6494,6 @@
   "m_11877437f66f15": "TV-serier",
   "m_11879cfea4711e": "Rapporten kunne ikke lukkes",
   "m_1188a9629590b6": "Kræver opmærksomhed ({count})",
-  "m_11890920792b50": "Brug arkiv, når det er tilgængeligt",
   "m_1189a86c347834": "Dette budget kræver mere plads, end der er ledig lige nu. Vælg et mindre budget.",
   "m_1189bfbf2f52e0": "Login {number}",
   "m_118a2a95cb9c86": "Vælg, hvordan seere kan logge ind på Vela. Dit login til Ether-konsollen er altid tilgængeligt.",
@@ -6566,6 +6571,7 @@
   "m_11adce24e2dcc0": "Gensyn",
   "m_11addecc53e730": "Brug i en regel →",
   "m_11ae7960e8715d": "Flyt regel {n} ned",
+  "m_11af52b9ba084f": "Optag fra guiden, eller tilføj en regel for en serie, en film eller et søgeord.",
   "m_11b0411f505aeb": "Medvirkende eller stab",
   "m_11b0694bef9f81": "TMDB · {country} · {release}",
   "m_11b19b98112523": "Afspilning › Enheder",
@@ -11196,6 +11202,7 @@
   "m_1e4531febaad46": "Enhedens grænse begrænsede denne profil til {resolution}.",
   "m_1e458196bd4597": "f.eks. (Børn)",
   "m_1e45a5dbd993e1": "Resolver-kommando",
+  "m_1e463b365ca30e": "Optager ikke",
   "m_1e468132aa1882": "Diagram",
   "m_1e468806073018": "Ingen enheder.",
   "m_1e468d2efbfa0c": "Forhåndsvis skabelonen {name}",
@@ -11602,7 +11609,6 @@
     "one": "{count} stream afspilles",
     "other": "{count} streams afspilles"
   },
-  "m_1f5c6b3ce68303": "Optager nu: {count}",
   "m_1f5e0f8763ca10": "Vises stadig: denne server er ikke blevet kontrolleret endnu. Den første kontrol kører snart.",
   "m_1f5edbc594c658": "Stoppede ved",
   "m_1f5fac4a75fd79": "Komplet server",

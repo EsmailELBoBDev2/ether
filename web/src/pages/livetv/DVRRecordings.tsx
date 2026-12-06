@@ -2,7 +2,7 @@ import { Badge, Button, Spinner, confirmDialog, toast } from "@braedonsaunders/a
 import { CalendarClock, Circle, HardDrive, Plus, Shield } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { ErrorPanel } from "../../components/feedback";
-import { t } from "../../i18n";
+import { t, tn } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { formatBytes } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
@@ -119,13 +119,18 @@ function RecordingLists({ status, channels }: { status: DVRStatus; channels: Cha
     if (!busy) void recordings.reload();
   }, 30_000);
 
-  async function mutate(title: string | undefined, action: () => Promise<void>, message?: string) {
+  async function mutate(
+    title: string | undefined,
+    action: () => Promise<void>,
+    message?: string,
+    confirmLabel = t("Confirm"),
+  ) {
     if (
       title &&
       !(await confirmDialog({
         title,
         message: message ?? "",
-        confirmLabel: t("Confirm"),
+        confirmLabel,
         tone: "danger",
       }))
     )
@@ -141,12 +146,14 @@ function RecordingLists({ status, channels }: { status: DVRStatus; channels: Cha
   }
 
   const active = jobs.data?.filter((job) => job.status === "recording") ?? [];
+  const activeCount = jobs.data ? active.length : status.active;
   const pending = jobs.data?.filter((job) => job.status !== "recording") ?? [];
   const next = pending.find((job) => job.status === "scheduled");
   const space = storage.data;
   const page = recordings.data;
   const error = jobs.error || recordings.error || rules.error || storage.error;
   function deleteRecording(recording: Recording) {
+    if (recording.protect) return;
     void mutate(
       t("Delete {name}?", { name: name(recording.programme) }),
       async () => {
@@ -160,6 +167,7 @@ function RecordingLists({ status, channels }: { status: DVRStatus; channels: Cha
         }
       },
       t("This deletes the recording file."),
+      t("Delete"),
     );
   }
 
@@ -169,12 +177,12 @@ function RecordingLists({ status, channels }: { status: DVRStatus; channels: Cha
         <span className="inline-flex min-w-0 items-center gap-2">
           <Circle
             size={12}
-            className={
-              active.length ? "shrink-0 fill-danger text-danger" : "shrink-0 text-fg-muted"
-            }
+            className={activeCount ? "shrink-0 fill-danger text-danger" : "shrink-0 text-fg-muted"}
             aria-hidden
           />
-          {t("Recording now: {count}", { count: jobs.data ? active.length : status.active })}
+          {activeCount
+            ? tn(activeCount, "Recording {count} programme", "Recording {count} programmes")
+            : t("Not recording")}
         </span>
         <span className="inline-flex min-w-0 items-center gap-2">
           <CalendarClock size={15} className="shrink-0 text-fg-muted" aria-hidden />
@@ -276,7 +284,14 @@ function RecordingLists({ status, channels }: { status: DVRStatus; channels: Cha
             }
           >
             {!rules.data?.length && (
-              <Empty>{rules.loading ? t("Loading…") : t("No recording rules yet.")}</Empty>
+              <Empty>
+                {rules.loading ? t("Loading…") : t("No recording rules yet.")}
+                {!rules.loading && !rules.error && (
+                  <span className="mt-1 block">
+                    {t("Record from the Guide, or add a rule for a series, movie or keyword.")}
+                  </span>
+                )}
+              </Empty>
             )}
             <ul className="divide-y divide-border">
               {rules.data?.map((rule) => (
@@ -299,10 +314,15 @@ function RecordingLists({ status, channels }: { status: DVRStatus; channels: Cha
                         variant="ghost"
                         disabled={busy}
                         onClick={() =>
-                          void mutate(t("Delete this recording rule?"), async () => {
-                            await dvr.deleteRule(rule.id!);
-                            await Promise.all([rules.reload(), jobs.reload()]);
-                          })
+                          void mutate(
+                            t("Delete this recording rule?"),
+                            async () => {
+                              await dvr.deleteRule(rule.id!);
+                              await Promise.all([rules.reload(), jobs.reload()]);
+                            },
+                            undefined,
+                            t("Delete"),
+                          )
                         }
                       >
                         {t("Delete")}
@@ -371,7 +391,12 @@ function RecordingLists({ status, channels }: { status: DVRStatus; channels: Cha
                       <Button
                         size="sm"
                         variant="ghost"
-                        disabled={busy || recordings.loading || rec.status === "recording"}
+                        disabled={
+                          busy ||
+                          recordings.loading ||
+                          rec.status === "recording" ||
+                          Boolean(rec.protect)
+                        }
                         onClick={() => deleteRecording(rec)}
                       >
                         {t("Delete")}

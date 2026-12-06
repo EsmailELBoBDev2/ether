@@ -1,6 +1,7 @@
+import { X } from "lucide-react";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { Button, Input, Switch, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
-import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Drawer } from "../../components/Drawer";
 import { MutationError } from "../../components/feedback";
 import { useUnsavedGuard } from "../../components/SaveBar";
@@ -32,11 +33,17 @@ export function DVRRuleDrawer({
   close: () => void;
   saved: () => void;
 }) {
+  const savedTime =
+    rule.slotMinute < 0
+      ? ""
+      : `${String(Math.floor(rule.slotMinute / 60)).padStart(2, "0")}:${String(rule.slotMinute % 60).padStart(2, "0")}`;
+  const [slotTime, setSlotTime] = useState(savedTime);
+  const timeInput = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState(rule);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const form = useId();
-  const dirty = JSON.stringify(draft) !== JSON.stringify(rule);
+  const dirty = slotTime !== savedTime || JSON.stringify(draft) !== JSON.stringify(rule);
   useUnsavedGuard(dirty);
   const update = (patch: Partial<Rule>) => setDraft((value) => ({ ...value, ...patch }));
   const title = rule.id ? t("Edit recording rule") : t("New recording rule");
@@ -49,7 +56,8 @@ export function DVRRuleDrawer({
     setSaving(true);
     setError(null);
     try {
-      await dvr.saveRule(draft);
+      const [hours, minutes] = slotTime.split(":").map(Number);
+      await dvr.saveRule({ ...draft, slotMinute: slotTime ? hours! * 60 + minutes! : -1 });
       toast.success(t("Recording rule saved"));
       saved();
     } catch (e) {
@@ -174,30 +182,54 @@ export function DVRRuleDrawer({
           {!draft.weekdays && <p className="text-xs text-fg-muted">{t("Any day")}</p>}
         </fieldset>
         <div className="grid grid-cols-2 gap-3">
-          <Field label={t("Around this time")}>
+          <div className="grid min-w-0 content-start gap-1.5 text-sm font-medium">
+            <label htmlFor={form + "-time"}>{t("Around this time")}</label>
+            <div className="relative">
+              <Input
+                ref={timeInput}
+                id={form + "-time"}
+                value={slotTime}
+                placeholder={t("Any time")}
+                pattern="(?:[01]?[0-9]|2[0-3]):[0-5][0-9]"
+                aria-describedby={form + "-time-help"}
+                className="pr-9"
+                onChange={(e) => setSlotTime(e.currentTarget.value)}
+              />
+              {slotTime && (
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t("Clear")}
+                  className="absolute right-1 top-1/2 size-7 -translate-y-1/2"
+                  onClick={() => {
+                    setSlotTime("");
+                    timeInput.current?.focus();
+                  }}
+                >
+                  <X size={14} aria-hidden />
+                </Button>
+              )}
+            </div>
+            <p id={form + "-time-help"} className="text-xs font-normal text-fg-muted">
+              {t("Use 24-hour time (HH:MM).")}
+            </p>
+          </div>
+          <div className="grid min-w-0 content-start gap-1.5 text-sm font-medium">
+            <label htmlFor={form + "-priority"}>{t("Priority")}</label>
             <Input
-              type="time"
-              className="min-w-0 [color-scheme:light_dark]"
-              value={
-                draft.slotMinute < 0
-                  ? ""
-                  : `${String(Math.floor(draft.slotMinute / 60)).padStart(2, "0")}:${String(draft.slotMinute % 60).padStart(2, "0")}`
-              }
-              onChange={(e) => {
-                const [h, m] = e.currentTarget.value.split(":").map(Number);
-                update({ slotMinute: h !== undefined && m !== undefined ? h * 60 + m : -1 });
-              }}
-            />
-          </Field>
-          <Field label={t("Priority")}>
-            <Input
+              id={form + "-priority"}
               type="number"
               required
               step={1}
+              aria-describedby={form + "-priority-help"}
               value={Number.isFinite(draft.priority) ? draft.priority : ""}
               onChange={(e) => update({ priority: e.currentTarget.valueAsNumber })}
             />
-          </Field>
+            <p id={form + "-priority-help"} className="text-xs font-normal text-fg-muted">
+              {t("Higher priority wins when recordings compete for a tuner.")}
+            </p>
+          </div>
         </div>
         <div className="grid gap-1.5 text-sm font-medium">
           <label htmlFor={form + "-keep"}>{t("Keep")}</label>
@@ -284,14 +316,6 @@ export function DVRRuleDrawer({
                 onChange={(e) => update({ recordAgain: e.currentTarget.checked })}
               />
               {t("Record repeats")}
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={Boolean(draft.preferArchive)}
-                onChange={(e) => update({ preferArchive: e.currentTarget.checked })}
-              />
-              {t("Use catch-up when available")}
             </label>
           </div>
         </details>

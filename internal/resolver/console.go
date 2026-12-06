@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -708,10 +709,20 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 	// with results for other episodes. Report an error only if no lookup
 	// supplied anything the drawer can show.
 	if len(rawPacks) == 0 && !slices.ContainsFunc(fetched, func(f epFetch) bool { return len(f.results) > 0 }) {
+		// A timeout with nothing to show reads as the timeout, not an empty
+		// season; other failures take precedence because they name a cause.
+		var timedOut error
 		for _, f := range fetched {
-			if f.err != nil && !errors.Is(f.err, context.DeadlineExceeded) {
+			if f.err == nil {
+				continue
+			}
+			if !errors.Is(f.err, context.DeadlineExceeded) {
 				return nil, f.err
 			}
+			timedOut = cmp.Or(timedOut, f.err)
+		}
+		if timedOut != nil {
+			return nil, timedOut
 		}
 	}
 

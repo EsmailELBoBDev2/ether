@@ -3960,7 +3960,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	}
 	// A decision can admit a replacement for this Part. Keep subsequent
 	// reads on that same source, including range requests.
-	if releaseID != "" && !download && !isReleaseChoice(releaseID) {
+	if releaseID != "" && partKeepsAdmittedRelease(download, key) && !isReleaseChoice(releaseID) {
 		if admitted, ok := s.playIDs.admittedPartRelease(ik, id); ok {
 			partRelease = admitted
 		}
@@ -4039,7 +4039,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		}
 		s.observeClientAdmission(pr, caps)
 		// A restart after a track change keeps the release being watched.
-		partCtx := ctx
+		partCtx := context.WithValue(ctx, partDownloadCtxKey{}, download)
 		if caps.ExplicitMaxHeight && caps.MaxHeight > 0 || !caps.DefaultRemoteBitrate && caps.MaxBitrateKbps > 0 {
 			c := frontend.ClientQualityCap{}
 			if caps.ExplicitMaxHeight {
@@ -4050,7 +4050,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 			}
 			partCtx = frontend.WithClientQualityCap(partCtx, c)
 		}
-		ps, err = s.prepareIssuedVersion(partCtx, pr, key, caps, releaseID, !download)
+		ps, err = s.prepareIssuedVersion(partCtx, pr, key, caps, releaseID, partAllowsFallback(download, key))
 		if playbackAdmissionInterrupted(w, r, ctx) {
 			return
 		}

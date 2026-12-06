@@ -154,7 +154,7 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 		}
 	}
 	fallback := func(size int64) core.MediaInfo { return core.MediaInfo{Size: size, Estimated: true} }
-	g, _, err := m.raceGenerations(ctx, s, tried, candidates, fallback, failoverRaceWidth, verify, nil, false)
+	g, _, err := m.raceGenerations(ctx, s, tried, candidates, fallback, failoverRaceWidth, verify, nil, false, nil)
 	if g == nil {
 		m.log.Warn("starting video encode after copy alternate check", "session", s.id, "candidates", len(candidates), "err", err, "reason", d.Reason)
 		return nil

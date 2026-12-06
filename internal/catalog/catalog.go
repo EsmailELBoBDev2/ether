@@ -238,6 +238,8 @@ type tmdbRef struct{ client TMDB }
 // Catalog implements core.Catalog.
 type Catalog struct {
 	playbackPins          atomic.Pointer[func(core.RatingKey) bool]
+	pinVisibility         atomic.Pointer[pinVisibility]
+	pinGen                atomic.Uint64
 	catalogueSourceLoader func(context.Context, []string) error
 	consoleEvidencePolicy atomic.Pointer[func() string]
 	consoleGatePolicies   atomic.Pointer[func() (string, string)]

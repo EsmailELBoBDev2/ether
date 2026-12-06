@@ -313,6 +313,7 @@
     "one": "Paikalliselle hyllylle viime kierroksella valitut nimet · {count} aktiivinen katsoja huomioitu",
     "other": "Paikalliselle hyllylle viime kierroksella valitut nimet · {count} aktiivista katsojaa huomioitu"
   },
+  "m_00ea2ad531db34": "Synkronoidaan… Lisätty {count}/{total}",
   "m_00eab1013d53c4": "llm ollama openai yhteenvedot haku kielimalli",
   "m_00ebab4b069ffa": "Holika Dahan ja Holi",
   "m_00ece539f246da": "Lisää formaatti",
@@ -11777,6 +11778,7 @@
   "m_1fd9fdd6d5caf5": "Kirjauduttu sisään.",
   "m_1fdaa6a12d5d28": "Määritä {app}",
   "m_1fdad0b15cb157": "Omien formaattien määritykset",
+  "m_1fdbafbf2ad304": "Synkronointi valmis. Lisätty {count}/{total}",
   "m_1fdc064b963229": "Pidetään yksityisenä. Jätä [configured] ennalleen säilyttääksesi tallennetun URL-osoitteen.",
   "m_1fdc62d4ba7181": "Ei vielä näy missään sovelluksessa",
   "m_1fdceccf03ea0f": "Tarpeesta · {count} syöttöä",

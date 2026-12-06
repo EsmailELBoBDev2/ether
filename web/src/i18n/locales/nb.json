@@ -313,6 +313,7 @@
     "one": "Titler valgt for den lokale hyllen i forrige runde · {count} aktiv seer vurdert",
     "other": "Titler valgt for den lokale hyllen i forrige runde · {count} aktive seere vurdert"
   },
+  "m_00ea2ad531db34": "Synkroniserer… {count} av {total} lagt til",
   "m_00eab1013d53c4": "llm ollama openai oppsummeringer søk",
   "m_00ebab4b069ffa": "Holika Dahan og Holi",
   "m_00ece539f246da": "Legg til format",
@@ -11777,6 +11778,7 @@
   "m_1fd9fdd6d5caf5": "Logget inn.",
   "m_1fdaa6a12d5d28": "Sett opp {app}",
   "m_1fdad0b15cb157": "Definisjoner av egendefinerte formater",
+  "m_1fdbafbf2ad304": "Synkronisering fullført. {count} av {total} lagt til",
   "m_1fdc064b963229": "Holdes privat. La [configured] stå uendret for å beholde den lagrede URL-en.",
   "m_1fdc62d4ba7181": "Vises ikke i noen app ennå",
   "m_1fdceccf03ea0f": "På forespørsel · {count} inndata",

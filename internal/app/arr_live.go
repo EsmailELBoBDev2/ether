@@ -320,7 +320,7 @@ func (a *App) refreshArrItem(ctx context.Context, row config.ArrIntegration, id 
 		delta -= deleted
 	}
 	if delta != 0 {
-		if _, err := tx.ExecContext(ctx, `UPDATE libraries_catalogue_state SET item_count=item_count+? WHERE source_id=?`, delta, key); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE libraries_catalogue_state SET item_count=item_count+? WHERE source_id=? AND refreshed<>?`, delta, key, arrCatalogueSyncing); err != nil {
 			return err
 		}
 	}
@@ -334,44 +334,6 @@ func (a *App) refreshArrItem(ctx context.Context, row config.ArrIntegration, id 
 	a.catalog.CatalogueSourcesChanged()
 	if a.resolver != nil {
 		a.resolver.InvalidateDetailVariants()
-	}
-	return nil
-}
-
-func replaceArrTitles(ctx context.Context, tx *sql.Tx, source, arrURL string, titles []core.Title, items []collections.ArrItem) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM arr_titles WHERE source_id=?`, source); err != nil {
-		return err
-	}
-	tmdb, tvdb, imdb := map[int64]core.RatingKey{}, map[int64]core.RatingKey{}, map[string]core.RatingKey{}
-	for _, t := range titles {
-		if t.IDs.TMDB > 0 {
-			tmdb[t.IDs.TMDB] = t.Key
-		}
-		if t.IDs.TVDB > 0 {
-			tvdb[t.IDs.TVDB] = t.Key
-		}
-		if t.IDs.IMDB != "" {
-			imdb[t.IDs.IMDB] = t.Key
-		}
-	}
-	for _, item := range items {
-		key := tmdb[item.TMDB]
-		if key == 0 {
-			key = tvdb[item.TVDB]
-		}
-		if key == 0 {
-			key = imdb[item.IMDB]
-		}
-		if key == 0 || item.ID <= 0 {
-			continue
-		}
-		data, err := json.Marshal(item)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO arr_titles(source_id,arr_id,key,arr_url,data) VALUES(?,?,?,?,?) ON CONFLICT(source_id,arr_id) DO UPDATE SET key=excluded.key,arr_url=excluded.arr_url,data=excluded.data`, source, item.ID, int64(key), arrURL, string(data)); err != nil {
-			return err
-		}
 	}
 	return nil
 }

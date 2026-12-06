@@ -308,6 +308,7 @@
   "m_00e9cdfefbf383": {
     "other": "上一轮为本地架选择的标题 · 已考虑 {count} 位活跃观众"
   },
+  "m_00ea2ad531db34": "正在同步… 已添加 {count} 项，共 {total} 项",
   "m_00eab1013d53c4": "llm ollama openai 回顾 搜索",
   "m_00ebab4b069ffa": "焚烧霍利卡仪式及洒红节",
   "m_00ece539f246da": "添加格式",
@@ -11513,6 +11514,7 @@
   "m_1fd9fdd6d5caf5": "已登录。",
   "m_1fdaa6a12d5d28": "设置 {app}",
   "m_1fdad0b15cb157": "自定义格式定义",
+  "m_1fdbafbf2ad304": "同步完成。已添加 {count} 项，共 {total} 项",
   "m_1fdc064b963229": "已保密。保持 [configured] 不变即可保留已保存的 URL。",
   "m_1fdc62d4ba7181": "尚未在任何应用中显示",
   "m_1fdceccf03ea0f": "按需运行 · {count} 个输入",

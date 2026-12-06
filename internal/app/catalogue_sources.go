@@ -209,7 +209,12 @@ func (c *librariesConsole) handleCatalogueSources(w http.ResponseWriter, r *http
 			var count int
 			var refreshed int64
 			if err := c.app.db.QueryRowContext(r.Context(), `SELECT item_count,refreshed,last_error,listed,item_limit FROM libraries_catalogue_state WHERE source_id=?`, core.CatalogueSourceStorageKey(out[i].ID)).Scan(&count, &refreshed, &out[i].LastError, &out[i].Listed, &out[i].Limit); err == nil {
-				if refreshed > 0 {
+				if refreshed == arrCatalogueSyncing && core.IsArrCatalogueSource(out[i].ID) {
+					out[i].Health = "loading"
+					if out[i].Listed > 0 {
+						out[i].ItemCount = &count
+					}
+				} else if refreshed > 0 {
 					out[i].ItemCount = &count
 					out[i].Health = "ok"
 				} else if count > 0 {

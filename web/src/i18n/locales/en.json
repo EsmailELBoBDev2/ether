@@ -313,6 +313,7 @@
     "one": "Titles chosen for the local shelf from the last pass · {count} active viewer considered",
     "other": "Titles chosen for the local shelf from the last pass · {count} active viewers considered"
   },
+  "m_00ea2ad531db34": "Syncing… Added {count} of {total}",
   "m_00eab1013d53c4": "llm ollama openai recaps search",
   "m_00ebab4b069ffa": "Holika Dahan and Holi",
   "m_00ece539f246da": "Add format",
@@ -11798,6 +11799,7 @@
   "m_1fd9fdd6d5caf5": "Signed in.",
   "m_1fdaa6a12d5d28": "Set up {app}",
   "m_1fdad0b15cb157": "Custom format definitions",
+  "m_1fdbafbf2ad304": "Sync complete. Added {count} of {total}",
   "m_1fdc064b963229": "Kept private. Leave [configured] unchanged to retain the saved URL.",
   "m_1fdc62d4ba7181": "Not shown in any app yet",
   "m_1fdceccf03ea0f": "On demand · {count} inputs",

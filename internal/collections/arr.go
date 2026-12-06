@@ -115,16 +115,18 @@ func TestArr(ctx context.Context, a config.ArrIntegration) (int, error) {
 	return len(items), err
 }
 
-// GatherArrCatalogueSource uses the same bounded external-ID matching as
-// remote collection lists. It accepts a server-side connection instead of
-// storing credentials or connection definitions in collection specs.
-func (s *Service) GatherArrCatalogueSource(ctx context.Context, a config.ArrIntegration) (CatalogueSync, error) {
-	items, err := readArr(ctx, a)
-	if err != nil {
-		return CatalogueSync{}, err
-	}
+// ReadArrCatalogue lists the full library before the matching budget starts.
+func ReadArrCatalogue(ctx context.Context, a config.ArrIntegration) ([]ArrItem, error) {
+	return readArr(ctx, a)
+}
+
+// ArrCatalogueBatchSize leaves room in the shared resolver's lookup budget
+// for each item's first match, fallback match and both hydration attempts.
+const ArrCatalogueBatchSize = maxRemoteLookupsPerRun / 4
+
+func (s *Service) ResolveArrCatalogueBatch(ctx context.Context, a config.ArrIntegration, items []ArrItem) (CatalogueSync, error) {
 	result, err := s.ResolveArrItems(ctx, a, items)
-	if err != nil || a.Kind != "sonarr" {
+	if err != nil || a.Kind != "sonarr" || a.ArrPath == "" {
 		return result, err
 	}
 	// File discovery is best effort. A failure reading one show's files
@@ -141,7 +143,7 @@ func (s *Service) GatherArrCatalogueSource(ctx context.Context, a config.ArrInte
 		})
 	}
 	_ = group.Wait()
-	return result, nil
+	return result, ctx.Err()
 }
 
 func (s *Service) ResolveArrItems(ctx context.Context, a config.ArrIntegration, items []ArrItem) (CatalogueSync, error) {
@@ -157,8 +159,5 @@ func (s *Service) ResolveArrItems(ctx context.Context, a config.ArrIntegration, 
 	}
 	g := &Gather{Ctx: ctx, Svc: s, Src: core.CollectionSource{Kind: a.Kind}}
 	titles, _ := g.ResolveExternal(a.Brand(), refs, len(items)-len(refs))
-	if err := ctx.Err(); err != nil {
-		return CatalogueSync{}, err
-	}
-	return CatalogueSync{Titles: titles, Listed: len(items), ArrItems: items}, nil
+	return CatalogueSync{Titles: titles, Listed: len(items), ArrItems: items}, ctx.Err()
 }

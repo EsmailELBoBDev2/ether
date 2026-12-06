@@ -323,6 +323,7 @@
     "one": "Tituly vybrané pro místní polici z posledního průchodu · {count} aktivní divák",
     "other": "Tituly vybrané pro místní polici z posledního průchodu · {count} aktivních diváků"
   },
+  "m_00ea2ad531db34": "Synchronizace… Přidáno {count} z {total}",
   "m_00eab1013d53c4": "llm ollama openai shrnutí hledání",
   "m_00ebab4b069ffa": "Holika Dahan a Holi",
   "m_00ece539f246da": "Přidat formát",
@@ -12321,6 +12322,7 @@
   "m_1fd9fdd6d5caf5": "Přihlášeno.",
   "m_1fdaa6a12d5d28": "Nastavit {app}",
   "m_1fdad0b15cb157": "Definice vlastních formátů",
+  "m_1fdbafbf2ad304": "Synchronizace dokončena. Přidáno {count} z {total}",
   "m_1fdc064b963229": "Uchováno v soukromí. Ponechte [configured] beze změny, aby se zachovala uložená URL.",
   "m_1fdc62d4ba7181": "Zatím se nezobrazuje v žádné aplikaci",
   "m_1fdceccf03ea0f": "Na vyžádání · {count} vstupů",

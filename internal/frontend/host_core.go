@@ -331,3 +331,11 @@ var WatchlistHubAvailable = core.WatchlistHubAvailable
 
 // HLSMasterRungs selects the HLS variants a player can switch between.
 var HLSMasterRungs = core.HLSMasterRungs
+
+func WithCompleteEpisodeList(ctx context.Context, show RatingKey) context.Context {
+	return core.WithCompleteEpisodeList(ctx, show)
+}
+
+func CompleteEpisodeList(ctx context.Context, show RatingKey) bool {
+	return core.CompleteEpisodeList(ctx, show)
+}

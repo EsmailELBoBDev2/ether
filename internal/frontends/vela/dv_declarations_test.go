@@ -152,6 +152,8 @@ func dvSource(variant string) core.MediaInfo {
 		v.DolbyVisionProfile = 5
 	case "7.6":
 		v.DolbyVisionProfile, v.DolbyVisionCompatibilityID, v.ColorTransfer = 7, 6, "smpte2084"
+		present := true
+		v.DolbyVisionBLPresent, v.DolbyVisionELPresent, v.DolbyVisionRPUPresent = &present, &present, &present
 	case "8.1":
 		v.DolbyVisionProfile, v.DolbyVisionCompatibilityID, v.ColorTransfer = 8, 1, "smpte2084"
 	case "8.4":
@@ -317,6 +319,58 @@ func TestVelaDeclaredDVProfilesOnAndroid(t *testing.T) {
 		if with, without := h.playCaps(t, velaClientOn("android", "Pixel", dv, none)), h.playCaps(t, velaClientOn("android", "Pixel", dv, hls)); with.DVProfilesExplicit == without.DVProfilesExplicit || len(with.DVProfiles) != 0 {
 			t.Errorf("list %v is not kept as declaring no profiles: %v %v", none["dolbyVisionProfiles"], with.DVProfiles, with.DVProfilesExplicit)
 		}
+	}
+}
+
+func TestVelaAndroidTVDeclaredDV7Original(t *testing.T) {
+	off := false
+	for _, tc := range []struct {
+		name     string
+		platform string
+		device   string
+		profiles []string
+		override *core.ClientCapabilityOverride
+		original bool
+		want     string
+	}{
+		{name: "native decoder", profiles: []string{"5", "7", "8.1", "8.4"}, original: true, want: "direct"},
+		{name: "local conversion", profiles: []string{"7", "8.1", "8.4"}, original: true, want: "direct"},
+		{name: "8.1 only", profiles: []string{"8.1"}, original: true, want: "base"},
+		{name: "omitted", original: true, want: "base"},
+		{name: "empty", profiles: []string{}, original: true, want: "base"},
+		{name: "owner off", profiles: []string{"7"}, override: &core.ClientCapabilityOverride{DolbyVision: &off}, original: true, want: "base"},
+		{name: "owner excludes 7", profiles: []string{"7"}, override: &core.ClientCapabilityOverride{DolbyVisionProfiles: []int{8}}, original: true, want: "base"},
+		{name: "owner forces 7", override: &core.ClientCapabilityOverride{DolbyVisionProfiles: []int{7}}, original: true, want: "direct"},
+		{name: "registry takes precedence", device: "SHIELD Android TV", profiles: []string{"7"}, original: true, want: "base"},
+		{name: "phone", platform: "android", device: "Pixel", profiles: []string{"7"}, original: true, want: "base"},
+		{name: "remux", profiles: []string{"7"}, want: "base"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			platform, device := tc.platform, tc.device
+			if platform == "" {
+				platform = "androidtv"
+			}
+			if device == "" {
+				device = "Android TV"
+			}
+			extra := map[string]any{}
+			if tc.profiles != nil {
+				extra["dolbyVisionProfiles"] = tc.profiles
+			}
+			if tc.original {
+				extra["originalPlayback"] = object{"version": 1, "range": true, "demuxContainers": []string{"mkv"}, "videoDecoders": []string{"hevc"}, "audioDecoders": []string{"eac3"}}
+			}
+			h := newDVHarness()
+			if tc.override != nil {
+				override := *tc.override
+				override.Force, override.Product, override.ProductExact = true, "Vela", true
+				h.overrides = []core.ClientCapabilityOverride{override}
+			}
+			got, signalled, d := h.dvPlan(t, velaClientOn(platform, device, []string{"hdr10", "dv"}, extra), "7.6")
+			if got != tc.want || (got == "direct" && (d.Reason != "original_runtime" || d.StripDolbyVision)) || (got == "base" && signalled) {
+				t.Fatalf("got %s (%s), Dolby Vision signalled %v; want %s", got, d.Reason, signalled, tc.want)
+			}
+		})
 	}
 }
 

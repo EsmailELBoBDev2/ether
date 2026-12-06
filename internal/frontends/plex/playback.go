@@ -25,7 +25,6 @@ import (
 	clientcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
-	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // Decision codes. PMS documents the classes (1xxx ok, 2xxx general error,
@@ -2567,7 +2566,7 @@ func (s *Server) writeMasterPlaylist(w http.ResponseWriter, r *http.Request, ses
 	// The master lists only rungs the client can switch between. The media
 	// routes still serve every session rung and start its encoder on demand.
 	baseBandwidth := 0
-	if rungs := transcode.HLSMasterRungs(hs); len(rungs) > 0 {
+	if rungs := frontend.HLSMasterRungs(hs); len(rungs) > 0 {
 		if singleRungHLSClient(r, entry, dec) && len(rungs) > 1 {
 			rungs = rungs[:1]
 		}

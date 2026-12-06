@@ -1331,7 +1331,7 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 			return
 		}
 	} else if s.public.Protocol != "vela" {
-		if switchable := transcode.HLSMasterRungs(hs); len(switchable) > 1 {
+		if switchable := core.HLSMasterRungs(hs); len(switchable) > 1 {
 			rungs = switchable
 		}
 	}

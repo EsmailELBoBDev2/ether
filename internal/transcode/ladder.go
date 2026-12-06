@@ -375,46 +375,6 @@ func (s *Session) AdaptiveRungs() []core.HLSRung {
 	return rungs
 }
 
-// HLSMasterRungs selects the variants a player can switch between. Legacy
-// sessions (including remote encoders) expose the ladder metadata only.
-// Their lower encodes inherit the base's audio and subtitle decisions.
-func HLSMasterRungs(hs core.HLSSession) []core.HLSRung {
-	if adaptive, ok := hs.(core.AdaptiveHLSSession); ok {
-		if rungs := adaptive.AdaptiveRungs(); rungs != nil {
-			return rungs
-		}
-	}
-	ladder, ok := hs.(core.HLSLadderSession)
-	if !ok {
-		return nil
-	}
-	rungs := ladder.Rungs()
-	if len(rungs) < 2 {
-		return rungs
-	}
-	base := rungs[0]
-	video, audio := hlsRungCodecParts(base)
-	switchable := []core.HLSRung{base}
-	for _, r := range rungs[1:] {
-		rungVideo, rungAudio := hlsRungCodecParts(r)
-		if video != "" && video == rungVideo && audio == rungAudio &&
-			r.DynamicRange == base.DynamicRange && r.FrameRate == base.FrameRate &&
-			r.Bandwidth > 0 && r.Bandwidth < base.Bandwidth {
-			switchable = append(switchable, r)
-		}
-	}
-	return switchable
-}
-
-func hlsRungCodecParts(r core.HLSRung) (video, audio string) {
-	video, audio, _ = strings.Cut(r.Codecs, ",")
-	video, _, _ = strings.Cut(video, ".")
-	if r.Codec != "" {
-		video = r.Codec
-	}
-	return video, audio
-}
-
 // SDRFallbackRung implements core.HLSSDRFallbackSession: the tone-mapped
 // rung an HDR (PQ/HLG) master also lists, after its HDR variants, so an
 // AVPlayer on an SDR output has a variant it can select. Like every quality

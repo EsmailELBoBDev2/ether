@@ -12,6 +12,7 @@ import (
 
 // Host service ports.
 type Auth = core.Auth
+type ExactVariantPlayback = core.ExactVariantPlayback
 type Catalog = core.Catalog
 type Collections = core.Collections
 type OwnedCollectionLister = core.OwnedCollectionLister
@@ -327,3 +328,6 @@ func WithDetailPending(ctx context.Context, key RatingKey) (context.Context, *De
 
 var IsWatchlistHub = core.IsWatchlistHub
 var WatchlistHubAvailable = core.WatchlistHubAvailable
+
+// HLSMasterRungs selects the HLS variants a player can switch between.
+var HLSMasterRungs = core.HLSMasterRungs

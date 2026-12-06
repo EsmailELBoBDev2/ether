@@ -30,7 +30,7 @@ import {
   Plus,
   RotateCcw,
   Save,
-  Settings2,
+  SlidersHorizontal,
   ShieldCheck,
   Sparkles,
   Undo2,
@@ -59,7 +59,6 @@ import {
 } from "./draftChanges";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
-import { SubtabNav } from "../../components/layout";
 import { useViewers, viewerName } from "../../components/pickers";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { Workspace } from "../../components/workspace";
@@ -114,7 +113,6 @@ import {
 import { RowDrawer, type DrawerState } from "./RowDrawer";
 import {
   RatingBadge,
-  RowBody,
   previewCountReason,
   previewHiddenReason,
   VelaOnlyChip,
@@ -216,7 +214,7 @@ function InsertGap({
   );
   return (
     <div
-      className="group/gap flex h-7 items-center gap-2 px-2"
+      className="group/gap mt-2 flex h-7 items-center gap-2 px-2"
       data-drop-index={dropIndex}
       onDragOver={(e) => {
         if (!onDrop) return;
@@ -273,8 +271,6 @@ function PageRowView({
   justFor,
   rotating,
   rotatingDetail,
-  previewLabels,
-  onSkippedSetting,
   pageRow,
   unavailable,
   emptyHint,
@@ -301,7 +297,6 @@ function PageRowView({
   onDropBefore,
   onTouchDrag,
   dropTarget,
-  showWhy,
   menuOpen,
   onMenuChange,
 }: {
@@ -312,8 +307,6 @@ function PageRowView({
   justFor?: string;
   rotating: boolean;
   rotatingDetail?: string;
-  previewLabels: ReadonlyMap<string, string>;
-  onSkippedSetting: (reason: NonNullable<PreviewRow["skippedTitles"]>[number]["reason"]) => void;
   pageRow?: PageRow;
   unavailable: boolean;
   emptyHint?: string;
@@ -340,7 +333,6 @@ function PageRowView({
   onDropBefore: () => void;
   onTouchDrag: (event: ReactPointerEvent) => void;
   dropTarget: boolean;
-  showWhy: boolean;
   menuOpen: boolean;
   onMenuChange: (open: boolean) => void;
 }) {
@@ -359,7 +351,8 @@ function PageRowView({
         ? t("Hide the whole row for {viewer} (others keep it)", { viewer: hideFor ?? "" })
         : t("Hide for {viewer} (others keep it)", { viewer: hideFor ?? "" });
   const placeholder = row.emptyReason === "personal";
-  const posters = placeholder ? [] : (row.items ?? []).slice(0, banner ? 6 : 10);
+  const posters = placeholder ? [] : (row.items ?? []).slice(0, banner ? 6 : 24);
+  const episodeRow = !banner && posters[0]?.type === "episode";
   return (
     <section
       aria-label={position ? t("#{n}: {title}", { n: position, title }) : title}
@@ -589,23 +582,31 @@ function PageRowView({
         {row.present.surface ? <VelaOnlyChip /> : null}
       </div>
       {!unavailable && posters.length ? (
-        <div className="mt-2 flex gap-2 overflow-x-auto pb-0.5">
+        <div
+          className={cn(
+            "mt-3",
+            banner
+              ? "flex gap-2 overflow-x-auto pb-0.5"
+              : // One row of posters across the full width; extra posters wrap into
+                // zero-height rows and are clipped.
+                "grid auto-rows-[0] grid-rows-[auto] gap-x-2.5 overflow-hidden",
+            episodeRow
+              ? "grid-cols-[repeat(auto-fill,minmax(12rem,1fr))]"
+              : !banner && "grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))]",
+          )}
+        >
           {posters.map((poster) => {
             const episode = poster.type === "episode";
             return (
               <div
                 key={poster.key}
                 title={poster.title}
-                className={cn("shrink-0", banner && "w-full", episode && !banner && "w-36 sm:w-44")}
+                className={cn("min-w-0", banner && "w-full shrink-0")}
               >
                 <div
                   className={cn(
                     "relative overflow-hidden rounded-md bg-bg-subtle",
-                    banner
-                      ? "h-28 sm:h-32"
-                      : episode
-                        ? "aspect-video"
-                        : "aspect-[2/3] w-14 sm:w-[4.25rem]",
+                    banner ? "h-28 sm:h-32" : episode ? "aspect-video" : "aspect-[2/3] w-full",
                   )}
                 >
                   <Artwork
@@ -652,77 +653,19 @@ function PageRowView({
                   : t("No matching titles"))}
         </p>
       ) : null}
-      {onPreviewAs ||
-      onPreviewAt ||
-      (showWhy && (row.why || row.reason || row.note || row.flags?.length || row.keptRepeats)) ? (
-        <details className="mt-2 text-xs text-fg-muted">
-          <summary className="cursor-pointer">{t("Row details")}</summary>
-          {showWhy && !unavailable && !placeholder && !posters.length ? (
-            <RowBody row={row} showRating={showRating} />
-          ) : null}
-          {row.skippedTitles?.length ? (
-            <ul className="my-2 list-disc space-y-1 ps-5">
-              {row.skippedTitles.map((item) => {
-                const earlier =
-                  item.earlierRowTitle ??
-                  (item.earlierRowHubId ? previewLabels.get(item.earlierRowHubId) : undefined);
-                return (
-                  <li key={`${item.ratingKey}:${item.reason}`}>
-                    <span className="font-medium">{item.title}</span> ·{" "}
-                    {
-                      {
-                        earlier_row: earlier
-                          ? t("Already shows in {row}", { row: earlier })
-                          : t("Already shows in an earlier row"),
-                        home_overlap: t("Already shows on Home"),
-                        watched: t("Already watched"),
-                        restriction: t("Hidden by this viewer’s limits"),
-                      }[item.reason]
-                    }{" "}
-                    <button
-                      type="button"
-                      className="text-primary underline"
-                      onClick={() => onSkippedSetting(item.reason)}
-                    >
-                      {
-                        {
-                          earlier_row: t("Keep this row whole"),
-                          home_overlap: t("Skip titles Home already shows"),
-                          watched: t("Hide watched"),
-                          restriction: t("Content rating limit"),
-                        }[item.reason]
-                      }
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : null}
-          {row.why === "Picked for this page" ? t("Picked for this page") : row.why || row.reason}
-          {row.note ? <p>{row.note}</p> : null}
-          {row.flags?.map((flag) => (
-            <p key={flag}>{flag}</p>
-          ))}
-          {row.keptRepeats ? (
-            <p>
-              {tn(
-                row.keptRepeats,
-                "Kept {count} title also shown above so this row stays full",
-                "Kept {count} titles also shown above so this row stays full",
-              )}
-            </p>
-          ) : null}
+      {onPreviewAs || onPreviewAt ? (
+        <div className="mt-1 flex flex-wrap gap-3 text-xs">
           {onPreviewAs ? (
-            <Button size="sm" variant="ghost" onClick={onPreviewAs}>
+            <button type="button" className="text-primary hover:underline" onClick={onPreviewAs}>
               {t("Preview as")}
-            </Button>
+            </button>
           ) : null}
           {onPreviewAt ? (
-            <Button size="sm" variant="ghost" onClick={onPreviewAt}>
+            <button type="button" className="text-primary hover:underline" onClick={onPreviewAt}>
               {t("Preview at {when} ›", { when: formatPreviewAt(new Date(row.previewAt!)) })}
-            </Button>
+            </button>
           ) : null}
-        </details>
+        </div>
       ) : null}
     </section>
   );
@@ -810,9 +753,7 @@ function PageEditor({
   const [scopeRequest, setScopeRequest] = useState<{ run: (viewer: number | null) => void } | null>(
     null,
   );
-  const [availableOpen, setAvailableOpen] = useState(false);
   const [rowMenu, setRowMenu] = useState<string | null>(null);
-  const [rowDetails, setRowDetails] = useState(false);
   const [childPickerOpen, setChildPickerOpen] = useState(false);
   const scopePromptRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -956,7 +897,6 @@ function PageEditor({
   } | null>(null);
   const [childSetup, setChildSetup] = useState(() => params.get("task") === "child");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"settings" | "tuning">("settings");
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
 
@@ -1707,36 +1647,6 @@ function PageEditor({
     }
   };
 
-  const rowKey = (row: PageRow) => {
-    const defaults = new Map(
-      sourceByKind.get(row.source.kind)?.params?.map((p) => [p.key, p.default]),
-    );
-    const params = Object.entries(row.source.params ?? {})
-      .filter(([key, value]) => key !== "count" && value && value !== defaults.get(key))
-      .sort();
-    return JSON.stringify([row.source.kind, params]);
-  };
-  const missingDefaults = (page: RowPage, template: RowPage): PageRow[] => {
-    const have = new Set(page.rows.map(rowKey));
-    const ids = new Set(page.rows.map((row) => row.id));
-    const pins = new Set(
-      page.rows.filter((r) => r.placement.mode === "pinned").map((r) => r.placement.position),
-    );
-    const missing: PageRow[] = [];
-    for (const row of template.rows) {
-      const key = rowKey(row);
-      if (have.has(key)) continue;
-      const id = ids.has(row.id) ? newRowId(ids) : row.id;
-      const placement =
-        row.placement.mode === "pinned" && pins.has(row.placement.position)
-          ? withMode(row.placement, "auto")
-          : row.placement;
-      missing.push({ ...row, id, placement });
-      have.add(key);
-      ids.add(id);
-    }
-    return missing;
-  };
   // Drag and drop: the dropped order stays put until the next preview arrives.
   const dragging = useRef<string | null>(null);
   const dropBefore = (targetIndex: number | null) => {
@@ -2313,13 +2223,15 @@ function PageEditor({
     previewViewer && !configuredRating && !dismissedLimits.includes(previewViewer.id);
   const visibleRows = display.filter(({ row }) => isOnPreviewPage(row));
   const firstRowKind = visibleRows.find(({ position }) => position === 1)?.row.kind;
+  // Page rows that don't show in this preview (hidden for this viewer, not on
+  // this device, no titles yet) stay in the same list, after the shown rows.
+  const offPageRows = display.filter(({ row }) => !isOnPreviewPage(row));
   const recommendedAnchor = draft ? preferredProgressRow(draft, editingFor, display) : undefined;
   const recommendedSlot = (recommendedAnchor?.position ?? 0) + 1;
   const openRecommendedAdd = () =>
     withScope(() =>
       openAdd(recommendedSlot, display.find((item) => item.position === recommendedSlot)?.index),
     );
-  const unavailableRows = display.filter(({ row }) => !isOnPreviewPage(row));
   const provisionalRowId =
     pendingShown && !draft?.rows.some(({ id }) => id === pendingShown.row.id)
       ? pendingShown.row.id
@@ -2348,7 +2260,6 @@ function PageEditor({
       relocated.set(hub, [...(relocated.get(hub) ?? []), message]);
     }
   }
-  const previewLabels = new Map(visibleRows.map(({ row }) => [row.hubId, row.title]));
   const previewPositions = new Map(
     visibleRows.flatMap(({ row, position }) =>
       position == null ? [] : [[row.hubId, position] as const],
@@ -2524,15 +2435,9 @@ function PageEditor({
       />
     </div>
   ) : null;
-  const pageLength = draft ? effectiveLength(draft, previewAs) : {};
-  const rowLimit =
-    pageLength.byDevice?.[device] ?? pageLength.rows ?? doc.data?.defaultLength ?? 20;
-  const fixedCount = visibleRows.filter(
-    ({ row }) => row.kind !== FEATURED_BANNER && row.mode === "pinned",
-  ).length;
   const settingsBody = draft ? (
     <div className="space-y-5">
-      <Section title={t("Length")}>
+      <Section title={t("Page length")}>
         <Line
           label={t("Up to")}
           hint={t("Rows with a set position keep it when they have titles. Ether fills the gaps.")}
@@ -2636,7 +2541,6 @@ function PageEditor({
   const openSettings = () => {
     setPending(null);
     setDrawer(null);
-    setSettingsTab("settings");
     setSettingsOpen(true);
   };
 
@@ -2799,11 +2703,10 @@ function PageEditor({
             variant="outline"
             size="sm"
             className="h-8 gap-1.5"
-            aria-label={t("Page settings")}
             onClick={() => withScope(openSettings)}
           >
-            <Settings2 size={14} />
-            {tn(rowLimit, "Up to {count} row", "Up to {count} rows")}
+            <SlidersHorizontal size={14} />
+            {t("Tuning")}
           </Button>
           <Button size="sm" className="h-8 gap-1.5" disabled={!draft} onClick={openRecommendedAdd}>
             <Plus size={15} /> {t("Add a row")}
@@ -3023,21 +2926,9 @@ function PageEditor({
           showRating={Boolean(shownViewer && preview?.access)}
           pickedFor={shownName}
           justFor={justFor ? shownName : undefined}
-          previewLabels={previewLabels}
-          onSkippedSetting={(reason) => {
-            if (reason === "restriction" && shownViewerId)
-              navigate(`/viewers/${shownViewerId}/limits`);
-            else if (reason === "home_overlap") withScope(openSettings);
-            else if (row.rowId && rowOf(row.rowId))
-              withScope(() => {
-                setPending(null);
-                setDrawer({ kind: "edit", rowId: row.rowId!, tab: "content" });
-              });
-          }}
           selected={Boolean(editingRowId && row.rowId === editingRowId)}
           fresh={Boolean(row.rowId && !savedIds.has(row.rowId))}
           provisional={Boolean(provisionalRowId && provisionalRowId === row.rowId)}
-          showWhy={rowDetails}
           menuOpen={row.hubId === rowMenu}
           onMenuChange={(open) => setRowMenu(open ? row.hubId : null)}
           onEdit={() => withScope(() => openRow(item))}
@@ -3347,70 +3238,16 @@ function PageEditor({
               ) : null}
             </div>
           ))}
-          {!visibleRows.length ? (
+          {offPageRows.map((item, index) => (
+            <div key={item.row.hubId}>{renderRow(item, index, true)}</div>
+          ))}
+          {!visibleRows.length && !offPageRows.length ? (
             <EmptyState
               icon={<Sparkles />}
               title={t("No rows to show right now")}
-              description={
-                unavailableRows.length
-                  ? t("See the available rows below or choose Add a row.")
-                  : undefined
-              }
+              description={t("Choose Add a row to put one on this page.")}
             />
           ) : null}
-          {unavailableRows.length ? (
-            <details
-              open={availableOpen}
-              onToggle={(event) => setAvailableOpen(event.currentTarget.open)}
-              className="rounded-xl border border-border bg-surface px-3 py-2.5"
-            >
-              <summary className="cursor-pointer font-medium">
-                {t("More rows Ether can add ({count})", { count: unavailableRows.length })}
-              </summary>
-              <div className="mt-3 space-y-2">
-                {unavailableRows.map((item, index) => (
-                  <div key={item.row.hubId}>{renderRow(item, index, true)}</div>
-                ))}
-              </div>
-            </details>
-          ) : null}
-          <details className="rounded-xl border border-border px-3 py-2.5 text-sm text-fg-muted">
-            <summary className="cursor-pointer font-medium">{t("Page details")}</summary>
-            <p className="my-2">
-              {t(
-                "Ether picks up to {count} rows per viewer using their watch history and your Tuning. Most suggested rows need {minimum} matching titles. Ether skips titles already shown above.",
-                { count: Math.max(0, rowLimit - fixedCount), minimum: 12 },
-              )}
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-pressed={rowDetails}
-                onClick={() => setRowDetails(!rowDetails)}
-              >
-                {t("Row details")}
-              </Button>
-              {editingFor == null ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={loadingTemplate}
-                  onClick={() =>
-                    withScope((scope) => {
-                      if (scope == null)
-                        void withTemplate((p, template) => ({
-                          ...p,
-                          rows: [...p.rows, ...missingDefaults(p, template)],
-                        }));
-                    })
-                  }
-                >
-                  {t("Add suggested rows")}
-                </Button>
-              ) : null}
-            </div>
-          </details>
         </div>
       )}
     </div>
@@ -3456,7 +3293,7 @@ function PageEditor({
           setSettingsOpen(false);
           setConfirmReset(false);
         }}
-        title={t("Page settings")}
+        title={t("Tuning")}
         size="md"
         footer={
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -3465,17 +3302,9 @@ function PageEditor({
           </div>
         }
       >
-        <div className="space-y-4">
-          <SubtabNav
-            ariaLabel={t("Page settings")}
-            active={settingsTab}
-            onSelect={(k) => setSettingsTab(k as "settings" | "tuning")}
-            tabs={[
-              { key: "settings", label: t("Settings") },
-              { key: "tuning", label: t("Tuning") },
-            ]}
-          />
-          {settingsTab === "tuning" ? tuningBody : settingsBody}
+        <div className="space-y-6">
+          {tuningBody}
+          {settingsBody}
         </div>
       </Drawer>
       <Drawer

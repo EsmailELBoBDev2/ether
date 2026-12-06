@@ -1894,6 +1894,14 @@ still asked per episode. A filename in `description` can affect placement
 through release-name selection. For explicit file-based placement, supply
 `ether.file` or a video `behaviorHints.filename` on a non-lazy stream.
 
+A search answer (title, season or category) may carry a top-level
+`"incomplete": true` beside `streams` when your upstream answered only part of
+what it holds. Ether marks the search incomplete: the rows are shown, the
+answer is not kept as final, and your source is asked again next time. It
+does not count as a failure. A kind's own resolve can still keep "not
+available yet" for 60 seconds after an empty result, or reuse candidates from
+a partial one. Older Ether ignores the field.
+
 `ResolveSources({kind: "usenet_check", candidate})` (or `nzbRef`) checks an
 NZB's article availability before your resolver offers it, returning a single
 candidate with `usenetCheck: {available, checked, missing, cached?,
@@ -45225,6 +45233,13 @@ Fill `/stream/{type}/{id}.json` with `{streams:[{url:"https://YOUR_HOST/video.mp
 using an owner-configured source, not hard-coded credentials. Declare YOUR_HOST
 in network permissions if the plugin fetches it. Return lazy stream descriptors
 for work that should happen only on a viewer pick. See `sdk/examples/easydebrid`.
+If your upstream answered only part of what it holds (a provider timed out,
+a page limit was hit), add a top-level `"incomplete": true` beside `streams`.
+Ether marks the search incomplete: the rows are shown, the answer is not kept
+as final, and your source is asked again next time. It does not count as a
+failure. A kind's own resolve can still keep "not available yet" for 60
+seconds after an empty result, or reuse candidates from a partial one. Older
+Ether ignores the field.
 
 To serve Music or Books searches too, declare
 `contributes.source.search: {categories: [3000, 7000]}` and add the
@@ -71813,6 +71828,7 @@ type StreamRequest struct {
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
 | `streams` | `[]StreamItem` | emitted (validation may require a value) |  |
+| `incomplete` | `bool` | may be omitted (see validation for conditions) | Incomplete says the upstream answered only part of what it holds: Ether shows the streams but does not keep the answer as final and asks again next time. Older Ether ignores it. |
 
 
 ## Source: sdk/go/types.go#StreamResponse
@@ -71821,6 +71837,10 @@ type StreamRequest struct {
 // StreamResponse is returned by a Stream route handler.
 type StreamResponse struct {
 	Streams []StreamItem `json:"streams"`
+	// Incomplete says the upstream answered only part of what it holds: Ether
+	// shows the streams but does not keep the answer as final and asks again
+	// next time. Older Ether ignores it.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 ``````
 
@@ -85385,6 +85405,8 @@ export interface StreamRequest {
 
 export interface StreamResponse {
   streams: StreamItem[];
+  /** The upstream answered only part of what it holds: Ether shows the streams but does not keep the answer as final and asks again next time. Older Ether ignores it. */
+  incomplete?: boolean;
 }
 
 /** GET /ether/open/{streamId}. For a release answered on a category search, `file` or `fileIndex` name the file to open (from `releaseFiles`); neither lets the plugin choose. */

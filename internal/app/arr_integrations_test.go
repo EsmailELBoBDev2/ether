@@ -84,7 +84,11 @@ func TestArrLibrarySync(t *testing.T) {
 	var phase atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if !strings.HasPrefix(r.UserAgent(), "Ether/") || r.URL.RawQuery != "" {
+		wantQuery := ""
+		if r.URL.Path == "/sonarr/api/v3/episode" {
+			wantQuery = "seriesId=21"
+		}
+		if !strings.HasPrefix(r.UserAgent(), "Ether/") || r.URL.RawQuery != wantQuery {
 			t.Errorf("unexpected identity or query: %s %s", r.UserAgent(), r.URL.RawQuery)
 		}
 		if r.Header.Get("X-Api-Key") != "test-arr-secret" || phase.Load() == 2 {
@@ -99,7 +103,9 @@ func TestArrLibrarySync(t *testing.T) {
 				_, _ = fmt.Fprint(w, `[{"id":2,"tmdbId":102},{"id":3,"tmdbId":103}]`)
 			}
 		case "/sonarr/api/v3/series":
-			_, _ = fmt.Fprint(w, `[{"tvdbId":810},{"imdbId":" tt0000202 "},{"tmdbId":203}]`)
+			_, _ = fmt.Fprint(w, `[{"id":21,"tvdbId":810,"statistics":{"episodeFileCount":1}},{"imdbId":" tt0000202 "},{"tmdbId":203}]`)
+		case "/sonarr/api/v3/episode":
+			_, _ = fmt.Fprint(w, `[{"tvdbId":811,"seasonNumber":1,"episodeNumber":2,"episodeFileId":17},{"tvdbId":812,"seasonNumber":1,"episodeNumber":3,"episodeFileId":0}]`)
 		default:
 			t.Errorf("unexpected Arr path %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -168,14 +174,26 @@ func TestArrLibrarySync(t *testing.T) {
 	a.refreshDueCatalogueSources(ctx)
 	checkMembers(radarr, core.MovieKey(101))
 	checkMembers(sonarr, core.ShowKey(201), core.ShowKey(202), core.ShowKey(203))
+	var episodeData string
+	if err := db.QueryRowContext(ctx, `SELECT data FROM arr_titles WHERE source_id=? AND arr_id=21`, sonarr.Sources[0]).Scan(&episodeData); err != nil {
+		t.Fatal(err)
+	}
+	var show collections.ArrItem
+	if err := json.Unmarshal([]byte(episodeData), &show); err != nil {
+		t.Fatal(err)
+	}
+	wantEpisode := collections.ArrEpisodePath{TVDB: 811, Season: 1, Episode: 2}
+	if len(show.EpisodePaths) != 1 || show.EpisodePaths[0] != wantEpisode {
+		t.Fatalf("Sonarr episode membership without a path mapping: got %+v, want %+v", show.EpisodePaths, wantEpisode)
+	}
 	a.refreshDueCatalogueSources(ctx)
-	if got := calls.Load(); got != 2 {
-		t.Fatalf("fresh sources should use one request each, got %d", got)
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("fresh sources triggered another Arr request: %d total requests", got)
 	}
 	phase.Store(1)
 	path := "/" + strconv.FormatInt(int64(radarr.ID), 10) + "/sync"
 	call(libAPI, "POST", path, nil, 202)
-	if calls.Load() != 2 {
+	if calls.Load() != 3 {
 		t.Fatal("manual sync waited for remote I/O")
 	}
 	select {
@@ -213,7 +231,7 @@ func TestArrLibrarySync(t *testing.T) {
 	a.refreshDueCatalogueSources(ctx)
 	checkMembers(radarr, core.MovieKey(102), core.MovieKey(103))
 	w = call(libAPI, "GET", "/catalogue-sources", nil, 200)
-	if !strings.Contains(w.Body.String(), "Radarr didn't accept that API key") || calls.Load() != 4 {
+	if !strings.Contains(w.Body.String(), "Radarr didn't accept that API key") || calls.Load() != 5 {
 		t.Fatalf("failed sync did not preserve membership/status: %d calls, %s", calls.Load(), w.Body)
 	}
 }

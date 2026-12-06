@@ -126,7 +126,7 @@ const ArrCatalogueBatchSize = maxRemoteLookupsPerRun / 4
 
 func (s *Service) ResolveArrCatalogueBatch(ctx context.Context, a config.ArrIntegration, items []ArrItem) (CatalogueSync, error) {
 	result, err := s.ResolveArrItems(ctx, a, items)
-	if err != nil || a.Kind != "sonarr" || a.ArrPath == "" {
+	if err != nil || a.Kind != "sonarr" {
 		return result, err
 	}
 	// File discovery is best effort. A failure reading one show's files

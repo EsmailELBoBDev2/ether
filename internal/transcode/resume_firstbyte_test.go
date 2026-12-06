@@ -28,6 +28,8 @@ func TestIntegrationResumeSegmentFirstByte(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A far segment number comes from the full indexed VOD playlist.
+	info.Keyframes = e.keyframeIndex(t, "long.mkv")
 	caps := appleTV
 	caps.HLSContainers = []string{"mkv"}
 	opts := allow()

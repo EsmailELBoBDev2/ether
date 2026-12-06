@@ -117,7 +117,7 @@ func (s *Service) sendPush(ctx context.Context, c Channel, e Event) error {
 	if err != nil {
 		return errors.New("browser push identity unavailable")
 	}
-	payload, _ := json.Marshal(map[string]string{"title": clip(e.Title, 150), "message": clip(e.Message, 450), "url": "/ether/notifications/deliveries"})
+	payload, _ := json.Marshal(map[string]string{"title": clip(e.Title, 150), "message": pushMessage(e), "url": "/ether/notifications/deliveries"})
 	resp, err := webpush.SendNotificationWithContext(ctx, payload, &webpush.Subscription{Endpoint: sub.Endpoint, Keys: webpush.Keys{Auth: sub.Keys.Auth, P256dh: sub.Keys.P256dh}}, &webpush.Options{HTTPClient: s.opts.Client, Subscriber: "https://ether.local", VAPIDPrivateKey: private, VAPIDPublicKey: public, TTL: 3600, Urgency: webpush.UrgencyHigh})
 	if err != nil {
 		return errors.New("browser push transport failed")

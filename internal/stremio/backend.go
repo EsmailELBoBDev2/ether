@@ -216,6 +216,11 @@ func (b *Backend) Search(ctx context.Context, req core.SearchRequest, reserve fu
 		}
 		var answer struct {
 			Streams []stream `json:"streams"`
+			// Incomplete is the add-on saying it answered with only part of
+			// what it holds. Only the literal true counts; anything else is
+			// ignored. It is not a failure: the rows are shown and the search
+			// is noted incomplete, so the answer is not kept as final.
+			Incomplete json.RawMessage `json:"incomplete"`
 		}
 		if err := getJSON(ctx, b.client, b.base, "/stream/"+look.kind+"/"+url.PathEscape(look.id)+".json", maxStreams, &answer); err != nil {
 			var he *httpError
@@ -243,6 +248,9 @@ func (b *Backend) Search(ctx context.Context, req core.SearchRequest, reserve fu
 			continue
 		}
 		succeeded++
+		if string(answer.Incomplete) == "true" {
+			incomplete = true
+		}
 		rels, skippedNoHash, skippedAmbiguous := convertWith(answer.Streams, req, look.packs, convertOptions{
 			lookupID: look.id, origin: b.origin(), instance: b.instance, season: look.season, entryEpisode: look.entryEpisode, specialEpisode: look.specialEpisode,
 			subtitleSealer: b.svc.sealer,

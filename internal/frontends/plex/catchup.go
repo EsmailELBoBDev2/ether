@@ -47,6 +47,7 @@ const catchUpMetadataPrefix = "/library/metadata/"
 
 func (s *Server) viewerSections(r *http.Request) []Section {
 	sections := s.browsableSections(FromContext(r.Context()))
+	s.defaultSectionLanguages(sections)
 	if section, ok := s.catchUpSection(r); ok {
 		return append(append([]Section(nil), sections...), section)
 	}
@@ -66,7 +67,7 @@ func (s *Server) catchUpSection(r *http.Request) (Section, bool) {
 func (s *Server) catchUpSectionInfo(r *http.Request) Section {
 	lang := cmp.Or(plexParam(r, "X-Plex-Language"), plexParam(r, "X-Plex-Accept-Language"), r.Header.Get("Accept-Language"), "en-US")
 	labels := frontend.CatchUpPresentationFor(lang)
-	return s.sectionDefaults(Section{ID: catchUpSectionID, Title: labels.Library, Type: frontend.TypeShow, Language: labels.Language})
+	return s.withSectionUUID(Section{ID: catchUpSectionID, Title: labels.Library, Type: frontend.TypeShow, Language: labels.Language})
 }
 
 func catchUpMetadata(sec Section, item frontend.CatchUpItem) model.Metadata {

@@ -95,6 +95,10 @@ func (a *assembly) run() []core.HomeRow {
 	a.held = map[*candRow][]core.RatingKey{}
 	for _, c := range cands {
 		hubID := a.hubID(c)
+		identity := core.HomeRow{HubID: hubID, Kind: c.kind}
+		if a.plan != nil && a.plan.page.ListOrder && a.plan.match(identity) == nil && !a.plan.canFillSuggestion(identity, a.user.ID, a.hc) {
+			continue
+		}
 		if c.coldOnly && !newViewer && !a.ownerPlaced(c, hubID) && !a.ownerAlways(c, hubID) {
 			continue
 		}

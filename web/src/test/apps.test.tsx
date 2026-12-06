@@ -741,11 +741,19 @@ describe("Apps connection hub", () => {
       ),
     );
 
+    const banner = screen.getByRole("switch", { name: "Featured banner" });
+    const playlists = screen.getByRole("switch", { name: "Offer Playlists" });
+    expect(banner).toBeChecked();
+    expect(
+      banner.compareDocumentPosition(playlists) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.click(banner);
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() =>
       expect(savedSettings).toEqual({
         defaultSkinId: "cinematic",
         appName: "Rialto House",
+        featuredBanner: false,
         wordmark: {
           url: "/vela/v0/branding/aaaa.svg",
           width: 240,

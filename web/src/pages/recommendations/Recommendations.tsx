@@ -18,8 +18,6 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import {
   AlertTriangle,
-  ArrowDown,
-  ArrowUp,
   Ellipsis,
   ChevronDown,
   ChevronRight,
@@ -44,9 +42,8 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Artwork } from "../../components/Artwork";
-import { editCollectionHref } from "../collections/links";
 import { RatingLimitRow } from "../../components/UserLimits";
 import {
   equalValue,
@@ -82,7 +79,6 @@ import {
   insertRow,
   clearSubmittedDrafts,
   normalizePins,
-  pinRowsInListOrder,
   newRowId,
   loadDraft,
   hasCollectionCardSelection,
@@ -111,14 +107,7 @@ import {
   rememberRecommendationContext,
 } from "../../lib/recommendations";
 import { RowDrawer, type DrawerState } from "./RowDrawer";
-import {
-  RatingBadge,
-  previewCountReason,
-  previewHiddenReason,
-  VelaOnlyChip,
-  episodeCaption,
-  placementLabel,
-} from "./RowVisuals";
+import { RatingBadge, episodeCaption } from "./RowVisuals";
 import { checkLivePreview } from "./previewRatings";
 import { ChildSetup } from "./ChildSetup";
 import { TuningPanel } from "./TuningPanel";
@@ -267,20 +256,16 @@ function PageRowView({
   item,
   title,
   position,
-  pickedFor,
+  previewingViewer,
   justFor,
   rotating,
-  rotatingDetail,
   pageRow,
   unavailable,
   emptyHint,
   selected,
   fresh,
-  provisional,
   showRating,
   onEdit,
-  onBannerContents,
-  onPin,
   onHide,
   onRemove,
   removeForEveryone,
@@ -303,21 +288,17 @@ function PageRowView({
   item: DisplayRow;
   title: string;
   position?: number;
-  pickedFor?: string;
+  previewingViewer: boolean;
   justFor?: string;
   rotating: boolean;
-  rotatingDetail?: string;
   pageRow?: PageRow;
   unavailable: boolean;
   emptyHint?: string;
   selected: boolean;
   fresh: boolean;
-  provisional: boolean;
   showRating: boolean;
   hideFor?: string;
   onEdit: () => void;
-  onBannerContents?: () => void;
-  onPin: () => void;
   onHide: () => void;
   onRemove: () => void;
   removeForEveryone: boolean;
@@ -338,12 +319,10 @@ function PageRowView({
 }) {
   const { row } = item;
   const [over, setOver] = useState(false);
-  const banner = row.kind === FEATURED_BANNER;
+  const slot = pageRow?.source.kind === "picked-by-ether";
   const mode = row.mode ?? pageRow?.placement.mode ?? "auto";
-  const pinnedPosition = position ?? pageRow?.placement.position;
   const personal = row.personal || row.kind === "continue" || row.kind === "up-next";
-  const draggable = Boolean(pageRow && !banner && mode !== "hide" && !unavailable);
-  const pinLabel = mode === "pinned" ? placementLabel("auto") : t("Keep in this spot");
+  const draggable = Boolean(pageRow);
   const hideLabel =
     mode === "hide"
       ? t("Show again")
@@ -351,8 +330,8 @@ function PageRowView({
         ? t("Hide the whole row for {viewer} (others keep it)", { viewer: hideFor ?? "" })
         : t("Hide for {viewer} (others keep it)", { viewer: hideFor ?? "" });
   const placeholder = row.emptyReason === "personal";
-  const posters = placeholder ? [] : (row.items ?? []).slice(0, banner ? 6 : 24);
-  const episodeRow = !banner && posters[0]?.type === "episode";
+  const posters = placeholder || (slot && !previewingViewer) ? [] : (row.items ?? []).slice(0, 24);
+  const episodeRow = posters[0]?.type === "episode";
   return (
     <section
       aria-label={position ? t("#{n}: {title}", { n: position, title }) : title}
@@ -364,7 +343,7 @@ function PageRowView({
         )
           onEdit();
       }}
-      data-drop-index={banner ? undefined : item.index}
+      data-drop-index={item.index}
       onDragStart={(event) => {
         if (!draggable) return;
         event.dataTransfer.effectAllowed = "move";
@@ -373,13 +352,11 @@ function PageRowView({
       }}
       onDragEnd={onDragEnd}
       onDragOver={(event) => {
-        if (banner) return;
         event.preventDefault();
         setOver(true);
       }}
       onDragLeave={() => setOver(false)}
       onDrop={(event) => {
-        if (banner) return;
         event.preventDefault();
         setOver(false);
         onDropBefore();
@@ -389,7 +366,8 @@ function PageRowView({
         selected && "ring-2 ring-primary",
         fresh && "border-dashed border-primary/70",
         (over || dropTarget) && "ring-2 ring-primary",
-        unavailable && "bg-surface/40",
+        unavailable && "bg-surface/40 opacity-70",
+        slot && "border-dashed",
       )}
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -403,62 +381,16 @@ function PageRowView({
             <GripVertical size={16} />
           </span>
         ) : null}
-        {mode === "pinned" && pinnedPosition ? (
-          <span className="rounded bg-bg-subtle px-1.5 py-0.5 text-xs font-semibold tabular-nums text-fg-muted">
-            {placementLabel("pinned", pinnedPosition)}
-          </span>
-        ) : null}
-        {banner ? (
-          <span className="text-xs font-medium text-primary">{t("Top banner")}</span>
-        ) : null}
         <button
           type="button"
           disabled={!pageRow}
           onClick={onEdit}
           aria-label={t("Edit {row}", { row: title })}
-          title={
-            pageRow
-              ? undefined
-              : provisional
-                ? t("Not added yet")
-                : t("Ether adds this row. It can’t be edited here.")
-          }
           className="text-left text-sm font-semibold text-fg enabled:hover:underline sm:text-base"
         >
           {title}
         </button>
         <div className="ml-auto flex items-center gap-0.5">
-          {draggable ? (
-            <>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="size-8 px-0"
-                disabled={!canMoveUp}
-                aria-label={t("Move up")}
-                title={t("Move up")}
-                onClick={() => onMove(-1)}
-              >
-                <ArrowUp size={15} />
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="size-8 px-0"
-                disabled={!canMoveDown}
-                aria-label={t("Move down")}
-                title={t("Move down")}
-                onClick={() => onMove(1)}
-              >
-                <ArrowDown size={15} />
-              </Button>
-            </>
-          ) : null}
-          {pageRow && mode === "auto" && !banner && !unavailable && position != null ? (
-            <Button variant="outline" size="sm" onClick={onPin}>
-              {t("Keep in this spot")}
-            </Button>
-          ) : null}
           {pageRow ? (
             <Popover
               open={menuOpen}
@@ -485,15 +417,19 @@ function PageRowView({
                 className="grid gap-0.5"
               >
                 <RowAction label={t("Edit")} onClick={onEdit} close={() => onMenuChange(false)} />
-                {banner && onBannerContents ? (
+                {canMoveUp ? (
                   <RowAction
-                    label={t("Choose what it features")}
-                    onClick={onBannerContents}
+                    label={t("Move up")}
+                    onClick={() => onMove(-1)}
                     close={() => onMenuChange(false)}
                   />
                 ) : null}
-                {!banner && (mode === "pinned" || (mode === "auto" && unavailable)) ? (
-                  <RowAction label={pinLabel} onClick={onPin} close={() => onMenuChange(false)} />
+                {canMoveDown ? (
+                  <RowAction
+                    label={t("Move down")}
+                    onClick={() => onMove(1)}
+                    close={() => onMenuChange(false)}
+                  />
                 ) : null}
                 {hideFor ? (
                   <RowAction label={hideLabel} onClick={onHide} close={() => onMenuChange(false)} />
@@ -506,128 +442,75 @@ function PageRowView({
                   />
                 ) : null}
                 <RowAction
-                  label={
-                    banner
-                      ? mode === "hide"
-                        ? t("Show the banner")
-                        : t("Hide the banner")
-                      : t("Remove from {page}", { page: pageName })
-                  }
+                  label={t("Remove from {page}", { page: pageName })}
                   onClick={onRemove}
                   close={() => onMenuChange(false)}
                   danger
                 />
-                {!banner ? (
-                  <p className="px-2 py-1 text-xs text-fg-muted">
-                    {removeForEveryone
-                      ? t("For everyone. Keeps all titles.")
-                      : t("Keeps all titles.")}
-                  </p>
-                ) : null}
+                <p className="px-2 py-1 text-xs text-fg-muted">
+                  {removeForEveryone
+                    ? t("For everyone. Keeps all titles.")
+                    : t("Keeps all titles.")}
+                </p>
               </div>
             </Popover>
           ) : null}
         </div>
       </div>
-      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
-        {banner ? (
-          <span>
-            {row.bannerSource
-              ? t("The first big poster is from {row}, chosen for each viewer.", {
-                  row: t(row.bannerSource),
-                })
-              : row.look?.bannerSource === "first-row"
-                ? t("The first row on this page")
-                : t("Vela picks featured titles from the rows this viewer can see.")}
-          </span>
-        ) : mode === "pinned" ? (
-          <>
-            {justFor ? <span>{t("Just for {viewer}", { viewer: justFor })}</span> : null}
-            {personal && !placeholder ? (
-              <span>{t("Each viewer sees their own titles")}</span>
-            ) : null}
-          </>
-        ) : mode === "auto" ? (
-          <>
-            <span>{placementLabel("auto")}</span>
-            {position != null ? (
-              <span className="text-fg-subtle">
-                {t("Now #{position} for {viewer}", {
-                  position,
-                  viewer: pickedFor ?? t("a typical viewer"),
-                })}
-              </span>
-            ) : null}
-          </>
-        ) : null}
-        {!pageRow && !provisional && !unavailable ? (
-          <span>{t("Ether adds this row. It can’t be edited here.")}</span>
-        ) : null}
-        {banner ? (
-          <span>{t("Only on Vela Home, on devices and styles that show a banner.")}</span>
-        ) : null}
-        {rotating ? (
-          <span>
-            {row.kind === "because-you-watched"
-              ? t("Changes with what they watch")
-              : t("Changes daily")}
-          </span>
-        ) : null}
-        {rotatingDetail ? <span>{rotatingDetail}</span> : null}
-        {provisional ? (
-          <span>{t("Not added yet")}</span>
-        ) : fresh ? (
-          <span>{t("New · in the draft")}</span>
-        ) : null}
-        {row.present.surface ? <VelaOnlyChip /> : null}
-      </div>
+      {emptyHint ||
+      slot ||
+      justFor ||
+      personal ||
+      row.present.surface ||
+      pageRow?.placement.devices?.length ? (
+        <p className="mt-1 text-xs text-fg-muted">
+          {emptyHint ??
+            (slot
+              ? posters.length
+                ? t(row.title)
+                : t("Ether chooses a row here for each viewer")
+              : justFor
+                ? t("Just for {viewer}", { viewer: justFor })
+                : row.present.surface
+                  ? t("Only on Vela")
+                  : pageRow?.placement.devices?.length
+                    ? pageRow.placement.devices.map((device) => deviceLabel(device)).join(", ")
+                    : t("Each viewer sees their own titles"))}
+        </p>
+      ) : null}
       {!unavailable && posters.length ? (
         <div
           className={cn(
             "mt-3",
-            banner
-              ? "flex gap-2 overflow-x-auto pb-0.5"
-              : // One row of posters across the full width; extra posters wrap into
-                // zero-height rows and are clipped.
-                "grid auto-rows-[0] grid-rows-[auto] gap-x-2.5 overflow-hidden",
+            "grid auto-rows-[0] grid-rows-[auto] gap-x-2.5 overflow-hidden",
             episodeRow
               ? "grid-cols-[repeat(auto-fill,minmax(12rem,1fr))]"
-              : !banner && "grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))]",
+              : "grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))]",
           )}
         >
           {posters.map((poster) => {
             const episode = poster.type === "episode";
             return (
-              <div
-                key={poster.key}
-                title={poster.title}
-                className={cn("min-w-0", banner && "w-full shrink-0")}
-              >
+              <div key={poster.key} title={poster.title} className={"min-w-0"}>
                 <div
                   className={cn(
                     "relative overflow-hidden rounded-md bg-bg-subtle",
-                    banner ? "h-28 sm:h-32" : episode ? "aspect-video" : "aspect-[2/3] w-full",
+                    episode ? "aspect-video" : "aspect-[2/3] w-full",
                   )}
                 >
                   <Artwork
-                    src={banner || episode ? poster.backdrop || poster.poster : poster.poster}
-                    fallbackSrc={banner ? poster.poster : undefined}
+                    src={episode ? poster.backdrop || poster.poster : poster.poster}
                     alt={poster.title}
                     title={poster.title}
                     className="size-full"
                   />
-                  {banner ? (
-                    <div className="absolute inset-0 flex items-end bg-gradient-to-r from-black/80 via-black/30 to-transparent p-4 text-xl font-semibold text-white sm:text-2xl">
-                      {poster.title}
-                    </div>
-                  ) : null}
                   {showRating ? (
                     <span className="absolute left-0.5 top-0.5">
                       <RatingBadge rating={poster.contentRating} />
                     </span>
                   ) : null}
                 </div>
-                {episode && !banner ? (
+                {episode ? (
                   <>
                     <p className="mt-1 truncate text-xs text-fg">{poster.title}</p>
                     <p className="truncate text-xs text-fg-muted">{episodeCaption(poster)}</p>
@@ -637,21 +520,6 @@ function PageRowView({
             );
           })}
         </div>
-      ) : null}
-      {unavailable || placeholder || (!banner && !posters.length) ? (
-        <p className="mt-1 text-xs text-fg-muted">
-          {emptyHint ??
-            (row.pageFull ? t("May not show: the page is full") : previewHiddenReason(row)) ??
-            (row.present.surface?.surface === "sports.tonight"
-              ? t("Shows tonight’s sports in Vela")
-              : row.present.surface
-                ? t("Drawn by {plugin} in Vela", {
-                    plugin: row.present.surface.pluginName || row.present.surface.plugin,
-                  })
-                : unavailable
-                  ? t("Not in this preview")
-                  : t("No matching titles"))}
-        </p>
       ) : null}
       {onPreviewAs || onPreviewAt ? (
         <div className="mt-1 flex flex-wrap gap-3 text-xs">
@@ -730,7 +598,6 @@ function PageEditor({
 }) {
   const { locale } = useLocale();
   const workspaceTitle = t("Home Screens");
-  const navigate = useNavigate();
   const addParam = params.get("add");
   const asParam = params.get("as");
   const explicitEditor = params.get("editing");
@@ -885,7 +752,6 @@ function PageEditor({
   const [drawer, setDrawer] = useState<DrawerState | null>(null);
   const [device, setDevice] = useState<Device>("tv");
   const [at, setAt] = useState<Date | null>(null);
-  const [moveNotice, setMoveNotice] = useState<{ id: string; text: string } | null>(null);
   const [dedupeMove, setDedupeMove] = useState<{ context: string; preview: PagePreview } | null>(
     null,
   );
@@ -1094,6 +960,7 @@ function PageEditor({
   const nameOf = (row?: PageRow) => {
     if (!row) return t("Row");
     const source = sourceByKind.get(row.source.kind);
+    if (row.source.kind === "picked-by-ether") return t("Picked by Ether");
     const collection = row.source.collectionId ?? row.source.params?.collection;
     const previewRow = preview?.rows?.find((entry) => entry.rowId === row.id);
     return (
@@ -1108,88 +975,30 @@ function PageEditor({
     );
   };
   const display: DisplayRow[] = useMemo(() => {
-    const stored = previewPage?.rows ?? [];
-    const storedIds = new Set(stored.map((row) => row.id));
-    const byKind = new Map<string, (typeof stored)[number][]>();
-    for (const row of stored)
-      byKind.set(row.source.kind, [...(byKind.get(row.source.kind) ?? []), row]);
-    const visibleKeys = new Set(
-      (preview?.rows ?? [])
-        .filter((row) => row.rowId && !row.ghost && !row.pageFull && !row.emptyReason)
-        .map((row) => `${row.rowId}:${row.library ?? ""}`),
-    );
-    const rows = (preview?.rows ?? []).flatMap((entry) => {
-      const row =
-        !entry.rowId && entry.present.rowId && storedIds.has(entry.present.rowId)
-          ? { ...entry, rowId: entry.present.rowId }
-          : entry;
-      if (row.ghost && visibleKeys.has(`${row.rowId}:${row.library ?? ""}`)) return [];
-      if (row.rowId && storedIds.has(row.rowId)) return [row];
-      const matches = byKind.get(row.kind);
-      if (!row.rowId && matches?.length === 1) return [{ ...row, rowId: matches[0]!.id }];
-      return !row.rowId && isShown(row) ? [row] : [];
-    });
-    // The editor owns the list. A viewer's preview can omit even a fixed row.
-    for (const row of stored) {
-      if (rows.some((r) => r.rowId === row.id)) continue;
-      rows.push({
-        hubId: row.id,
-        rowId: row.id,
-        mode: row.placement.mode,
-        ghost: true,
-        look: row.look,
-        personal: false,
-        present: {},
-        kind: row.source.kind,
-        title: nameOf(row),
-        items: [],
-      });
-    }
-    // The server puts personal placeholders among its diagnostics. On the shared screen,
-    // give fixed placeholders their configured slots without disturbing the served row order.
-    const banners: PreviewRow[] = [];
-    const visible: PreviewRow[] = [];
-    const unavailable: PreviewRow[] = [];
-    const fixedPersonal: PreviewRow[] = [];
-    const automaticPersonal: PreviewRow[] = [];
-    for (const row of rows) {
-      if (!isOnPreviewPage(row)) unavailable.push(row);
-      else if (row.kind === FEATURED_BANNER) banners.push(row);
-      else if (row.emptyReason === "personal") {
-        (row.mode === "pinned" ? fixedPersonal : automaticPersonal).push(row);
-      } else visible.push(row);
-    }
-    const positionOf = (row: PreviewRow) =>
-      stored.find((entry) => entry.id === row.rowId)?.placement.position ?? 1;
-    fixedPersonal.sort((a, b) => positionOf(a) - positionOf(b));
-    const configuredOrder = new Map(stored.map((row, index) => [row.id, index]));
-    const configuredIndex = (row: PreviewRow) =>
-      configuredOrder.get(row.rowId ?? "") ?? Number.MAX_SAFE_INTEGER;
-    automaticPersonal.sort((a, b) => configuredIndex(a) - configuredIndex(b));
-    const automaticSlots = visible.flatMap((row, index) => (row.mode === "auto" ? [index] : []));
-    // Keep fixed rows in their slots. Insert placeholders among suggested rows in page order.
-    for (const row of automaticPersonal) {
-      const following = automaticSlots.find(
-        (index) => configuredIndex(visible[index]!) > configuredIndex(row),
-      );
-      if (following == null) visible.push(row);
-      else {
-        visible.splice(following, 0, row);
-        for (let i = 0; i < automaticSlots.length; i++) {
-          if (automaticSlots[i]! >= following) automaticSlots[i] = automaticSlots[i]! + 1;
-        }
-      }
-    }
-    for (const row of fixedPersonal) {
-      visible.splice(Math.min(positionOf(row) - 1, visible.length), 0, row);
-    }
-    const ordered = [...banners, ...visible, ...unavailable];
-    let position = 0;
-    return ordered.map((row, index) => ({
-      row,
-      index,
-      position: row.kind !== FEATURED_BANNER && isOnPreviewPage(row) ? ++position : undefined,
-    }));
+    const rows = preview?.rows ?? [];
+    return (previewPage?.rows ?? [])
+      .filter((row) => row.source.kind !== FEATURED_BANNER)
+      .flatMap((stored) => {
+        const matches = rows.filter((row) => (row.rowId ?? row.present.rowId) === stored.id);
+        const shown = matches.filter((row) => !row.ghost);
+        if (shown.length) return shown;
+        if (matches[0]) return [matches[0]];
+        return [
+          {
+            hubId: stored.id,
+            rowId: stored.id,
+            mode: stored.placement.mode,
+            ghost: true,
+            look: stored.look,
+            personal: false,
+            present: {},
+            kind: stored.source.kind,
+            title: nameOf(stored),
+            items: [],
+          },
+        ];
+      })
+      .map((row, index) => ({ row, index, position: index + 1 }));
   }, [preview, previewPage, sourceByKind, collectionById, editingFor]);
 
   // Links from Collections and library tabs: ?row= opens a row, ?add= a new one.
@@ -1245,8 +1054,8 @@ function PageEditor({
         const row = linkedRow("collection", id);
         if (!row) continue;
         row.id = newRowId(next.rows.map((entry) => entry.id));
-        row.placement = withMode(row.placement, "pinned", at);
-        next = insertPending(next, { row, beforeId: null, at }, true);
+        row.placement = withMode(row.placement, "auto");
+        next = insertPending(next, { row, beforeId: rowIdAtOrAfter(at - 1), at });
         at++;
       }
       if (next !== draft) setDraft(next);
@@ -1282,25 +1091,18 @@ function PageEditor({
               )
             : undefined;
         const existingRow = existing && effectiveRow(draft, existing, editingFor);
-        if (existingRow?.placement.mode === "pinned" && !positionParam) {
+        if (existingRow && !positionParam) {
           setPending(null);
           setDrawer({ kind: "edit", rowId: existingRow.id });
         } else {
           const selectedRow = existingRow ?? row;
-          const addedRow = {
-            ...selectedRow,
-            placement: withMode(
-              selectedRow.placement,
-              row.source.kind === FEATURED_BANNER ? "auto" : "pinned",
-              at,
-            ),
-          };
+          const addedRow = { ...selectedRow, placement: withMode(selectedRow.placement, "auto") };
           if (kind === "collection" && !positionParam && !existingRow) {
-            setPending({ row: addedRow, beforeId: null, at });
+            setPending({ row: addedRow, beforeId: rowIdAtOrAfter(at - 1), at });
             setCollectionPlacement(true);
           } else {
             setPending(null);
-            setDraft(insertPending(draft, { row: addedRow, beforeId: null, at }, true));
+            setDraft(insertPending(draft, { row: addedRow, beforeId: rowIdAtOrAfter(at - 1), at }));
             setDrawer({ kind: "edit", rowId: addedRow.id });
           }
         }
@@ -1310,11 +1112,7 @@ function PageEditor({
           setPending({
             row: {
               ...row,
-              placement: withMode(
-                row.placement,
-                row.source.kind === FEATURED_BANNER ? "auto" : "pinned",
-                at,
-              ),
+              placement: withMode(row.placement, "auto"),
             },
             beforeId: null,
             at,
@@ -1336,93 +1134,26 @@ function PageEditor({
   ]);
 
   // ---- edits --------------------------------------------------------------------------
-  /**
-   * Every edit goes through here, and pins stay unique: the row that just
-   * got a position (`prefer`) keeps it, rows it lands on move down one.
-   */
-  const update = (fn: (p: RowPage) => RowPage, prefer?: string) =>
-    setDraft((d) => (d ? normalizePins(fn(d), prefer) : d));
-  /** Applies a Look/Placement change for whoever is being edited for. */
-  const [placementEdits] = useState(() => readPlacementEdits(pageKey));
-  const { explicitMoves, shiftedRows } = placementEdits;
-  useEffect(() => {
-    if (!pageKey || !draft || !saved) return;
-    try {
-      const keep = (ids: Set<string>) =>
-        [...ids].filter((id) => id.startsWith(`${saved.revision}:`));
-      sessionStorage.setItem(
-        `ether.placementEdits:${pageKey}`,
-        JSON.stringify({
-          explicit: dirty ? keep(explicitMoves) : [],
-          shifted: dirty ? keep(shiftedRows) : [],
-        }),
-      );
-    } catch {
-      /* Storage can be unavailable. */
-    }
-  }, [dirty, draft, saved, pageKey, explicitMoves, shiftedRows]);
-  const moveKey = (scope: number | null, id: string) =>
-    `${saved?.revision}:${scope ?? "shared"}:${id}`;
+  const update = (fn: (p: RowPage) => RowPage, _prefer?: string) =>
+    setDraft((d) => (d ? fn(d) : d));
   const updateRow = (row: PageRow, scope = editingFor) => {
     if (!draft) return;
     if (pending && pending.row.id === row.id) {
       setPending({ ...pending, row });
       return;
     }
-    const base = rowOf(row.id);
-    const before = base ? effectiveRow(draft, base, scope) : undefined;
-    if (before?.placement.position !== row.placement.position) {
-      explicitMoves.add(moveKey(scope, row.id));
-      shiftedRows.delete(moveKey(scope, row.id));
-    }
-    if (before?.placement.mode === "pinned" && row.placement.mode === "auto") {
-      update((p) => {
-        let next =
-          scope == null
-            ? replaceRow(p, row)
-            : setOverride(p, scope, row.id, { look: row.look, placement: row.placement });
-        const released = before.placement;
-        for (const savedRow of p.rows) {
-          if (savedRow.id === row.id || savedRow.source.kind === FEATURED_BANNER) continue;
-          const candidate = effectiveRow(p, savedRow, scope);
-          const placement = candidate.placement;
-          if (
-            placement.mode !== "pinned" ||
-            (placement.position ?? 0) <= (released.position ?? 0) ||
-            !equalValue(placement.audience, released.audience) ||
-            !equalValue(placement.when, released.when) ||
-            !equalValue(placement.devices, released.devices)
-          )
-            continue;
-          const shifted = withMode(placement, "pinned", placement.position! - 1);
-          shiftedRows.add(moveKey(scope, candidate.id));
-          next =
-            scope == null
-              ? replaceRow(next, { ...candidate, placement: shifted })
-              : setOverride(next, scope, candidate.id, { placement: shifted });
-        }
-        return next;
-      }, row.id);
-      return;
-    }
-    if (scope != null) {
-      update(
-        (p) => setOverride(p, scope, row.id, { look: row.look, placement: row.placement }),
-        row.id,
-      );
+    if (
+      scope == null ||
+      (editorAudienceAllows(row, scope) &&
+        row.placement.audience.mode === "only" &&
+        rowOf(row.id)?.placement.audience.viewers?.length === 1 &&
+        rowOf(row.id)?.placement.audience.viewers?.[0] === scope)
+    ) {
+      update((page) => replaceRow(page, row));
     } else {
-      update((p) => {
-        if (
-          row.placement.mode !== "pinned" ||
-          before?.placement.position === row.placement.position
-        )
-          return replaceRow(p, row);
-        const others = p.rows.filter(
-          (other) => other.id !== row.id && other.source.kind !== FEATURED_BANNER,
-        );
-        const beforeId = others[(row.placement.position ?? 1) - 1]?.id ?? null;
-        return pinRowsInListOrder(insertRow(p, row, beforeId));
-      });
+      update((page) =>
+        setOverride(page, scope, row.id, { look: row.look, placement: row.placement }),
+      );
     }
   };
   const rowOf = (id: string | undefined) =>
@@ -1460,11 +1191,13 @@ function PageEditor({
     const row = rowForSource(source, params, {
       page: draft,
       editingFor,
-      libraries: collectionCards ? undefined : keep?.scope.libraries,
-      perLibrary: collectionCards ? undefined : keep?.scope.perLibrary,
+      libraries:
+        collectionCards || source.kind === "picked-by-ether" ? undefined : keep?.scope.libraries,
+      perLibrary:
+        collectionCards || source.kind === "picked-by-ether" ? undefined : keep?.scope.perLibrary,
     });
     const existing =
-      !keep && source.kind !== FEATURED_BANNER
+      !keep && source.kind !== "picked-by-ether"
         ? draft.rows.find(
             (candidate) =>
               sourceIdentity(candidate, source) === sourceIdentity(row, source) &&
@@ -1474,34 +1207,16 @@ function PageEditor({
     setPending({
       duplicate: existing ? row : undefined,
       row: existing
-        ? {
-            ...effectiveRow(draft, existing, editingFor),
-            placement: withMode(
-              effectiveRow(draft, existing, editingFor).placement,
-              "pinned",
-              Math.min(
-                drawer.at,
-                draft.rows.filter((row) => row.source.kind !== FEATURED_BANNER).length,
-              ),
-            ),
-          }
+        ? effectiveRow(draft, existing, editingFor)
         : keep
           ? {
               ...row,
               id: keep.id,
               collectionPage: collectionCards ? keep.collectionPage : undefined,
               look: collectionCards && keep.source.kind !== source.kind ? {} : keep.look,
-              placement:
-                source.kind === FEATURED_BANNER ? withMode(keep.placement, "auto") : keep.placement,
+              placement: keep.placement,
             }
-          : {
-              ...row,
-              placement: withMode(
-                row.placement,
-                source.kind === FEATURED_BANNER ? "auto" : "pinned",
-                drawer.at,
-              ),
-            },
+          : row,
       beforeId,
       at: drawer.at,
     });
@@ -1524,75 +1239,25 @@ function PageEditor({
     setCollectionPlacement(false);
     if (params.get("row") || params.get("add")) setQuery({ row: null, add: null });
   };
-  function insertPending(page: RowPage, entry: Pending, trackShifts = false) {
-    if (editingFor != null) {
-      const existing = page.rows.some((row) => row.id === entry.row.id);
-      if (entry.row.placement.mode !== "pinned") {
-        return existing
-          ? setOverride(page, editingFor, entry.row.id, {
-              placement: entry.row.placement,
-              look: entry.row.look,
-            })
-          : insertRow(page, entry.row, entry.beforeId);
-      }
-      const base = { ...entry.row, placement: withMode(entry.row.placement, "auto") };
-      let next = existing ? page : insertRow(page, base, null);
-      let occupied = entry.row.placement.position ?? entry.at;
-      const shownIds = new Set(
-        display.filter((item) => item.position != null).map((item) => item.row.rowId),
-      );
-      const fixed = page.rows
-        .map((row) => effectiveRow(page, row, editingFor))
-        .filter(
-          (row) =>
-            row.id !== entry.row.id &&
-            shownIds.has(row.id) &&
-            row.placement.mode === "pinned" &&
-            editorAudienceAllows(row, editingFor),
-        )
-        .sort((a, b) => (a.placement.position ?? 0) - (b.placement.position ?? 0));
-      for (const row of fixed) {
-        const position = row.placement.position ?? 0;
-        if (position === occupied) {
-          if (trackShifts) shiftedRows.add(moveKey(editingFor, row.id));
-          next = setOverride(next, editingFor, row.id, {
-            placement: withMode(row.placement, "pinned", ++occupied),
-          });
-        }
-      }
-      return setOverride(next, editingFor, base.id, {
-        placement: entry.row.placement,
-        look: entry.row.look,
-      });
-    }
-    if (entry.row.placement.mode !== "pinned") return insertRow(page, entry.row, entry.beforeId);
-    {
-      // Keep all earlier anchors. Only move a run of pins occupying the chosen spot.
-      let occupied = entry.row.placement.position ?? entry.at;
-      const affected = page.rows
-        .filter((row) => row.placement.mode === "pinned" && editorAudienceAllows(row, null))
-        .sort((a, b) => a.placement.position! - b.placement.position!);
-      let next = page;
-      for (const row of affected) {
-        if (row.id === entry.row.id || row.placement.position !== occupied) continue;
-        if (trackShifts) shiftedRows.add(moveKey(null, row.id));
-        next = replaceRow(next, {
-          ...row,
-          placement: withMode(row.placement, "pinned", ++occupied),
-        });
-      }
-      return normalizePins(insertRow(next, entry.row, null), entry.row.id);
-    }
+  function insertPending(page: RowPage, entry: Pending) {
+    const row = {
+      ...entry.row,
+      placement: withMode(
+        entry.row.placement,
+        entry.row.placement.mode === "hide" ? "hide" : "auto",
+      ),
+    };
+    return insertRow(page, row, entry.beforeId);
   }
   const commitAdd = () => {
     if (!pending || !pendingComplete) return;
-    update((p) => insertPending(p, pending, true), pending.row.id);
+    update((p) => insertPending(p, pending), pending.row.id);
     closeDrawer();
   };
   const removeStoredRow = (rowId: string, scope = editingFor) => {
     const row = rowOf(rowId);
     if (!row) return;
-    if (scope == null) update((p) => pinRowsInListOrder(removeRow(p, rowId)));
+    if (scope == null) update((p) => removeRow(p, rowId));
     else
       update((p) => {
         const base = p.rows.find((candidate) => candidate.id === rowId);
@@ -1616,38 +1281,6 @@ function PageEditor({
     removeStoredRow(drawer.rowId);
     closeDrawer();
   };
-  const firstFreePin = (id?: string) => {
-    const positions = new Set(
-      draft?.rows
-        .filter((row) => row.id !== id && row.source.kind !== FEATURED_BANNER)
-        .map((row) => effectiveRow(draft, row, editingFor).placement)
-        .filter((placement) => placement.mode === "pinned")
-        .map((placement) => placement.position),
-    );
-    let position = 1;
-    while (positions.has(position)) position++;
-    return position;
-  };
-  const pinRow = (d: DisplayRow, scope: number | null) => {
-    const base = rowOf(d.row.rowId);
-    if (!base || !draft) return;
-    const row = effectiveRow(draft, base, scope);
-    if ((d.row.mode ?? row.placement.mode) === "pinned") {
-      updateRow({ ...row, placement: withMode(row.placement, "auto") }, scope);
-    } else {
-      const position = d.position ?? firstFreePin(row.id);
-      moveTo(d, position, scope);
-      setMoveNotice({
-        id: row.id,
-        text: t(
-          "This row is now set to Always #{position}. Choose Ether picks to let it move again.",
-          { position },
-        ),
-      });
-    }
-  };
-
-  // Drag and drop: the dropped order stays put until the next preview arrives.
   const dragging = useRef<string | null>(null);
   const dropBefore = (targetIndex: number | null) => {
     const hub = dragging.current;
@@ -1656,12 +1289,12 @@ function PageEditor({
     if (!dragged) return;
     const target = targetIndex == null ? undefined : display[targetIndex];
     if (target?.row.hubId === hub) return;
-    withScope((scope) => {
+    {
       if (target && target.row.rowId === dragged.row.rowId) {
         const base = rowOf(dragged.row.rowId);
         const from = dragged.row.library;
         const to = target.row.library;
-        if (!base || !from || !to || from === to || scope != null) return;
+        if (!base || !from || !to || from === to) return;
         const supported = sourceByKind.get(base.source.kind)?.libraries;
         const order = [
           ...(base.scope.libraries?.length
@@ -1674,69 +1307,15 @@ function PageEditor({
         update((p) => replaceRow(p, { ...base, scope: { ...base.scope, libraries: order } }));
         return;
       }
-      const last = display.filter((entry) => entry.position != null).at(-1)?.position ?? 1;
-      const position = target?.position
-        ? Math.max(
-            1,
-            target.position -
-              Number(dragged.position != null && dragged.position < target.position),
-          )
-        : last;
-      moveTo(dragged, position, scope);
-    });
+      if (dragged.row.rowId) reorder(dragged, rowIdAtOrAfter(targetIndex ?? display.length));
+    }
   };
 
-  function moveTo(item: DisplayRow, position: number, scope: number | null) {
+  function reorder(item: DisplayRow, beforeId: string | null) {
     const base = rowOf(item.row.rowId);
-    if (!base || !draft || base.source.kind === FEATURED_BANNER) return;
-    const row = effectiveRow(draft, base, scope);
-    const moved = { ...row, placement: withMode(row.placement, "pinned", position) };
-    explicitMoves.add(moveKey(scope, row.id));
-    shiftedRows.delete(moveKey(scope, row.id));
+    if (!base || base.id === beforeId) return;
     if (preview) setDedupeMove({ context: dedupeContext, preview });
-    if (
-      scope != null &&
-      !hasOverride(draft, scope, row.id) &&
-      base.placement.audience.mode !== "only"
-    ) {
-      const viewer = viewerById.get(scope);
-      if (viewer)
-        setMoveNotice({
-          id: row.id,
-          text: t("This change is just for {viewer}. Everyone else keeps their order.", {
-            viewer: viewerName(viewer),
-          }),
-        });
-    }
-    const from = item.position;
-    if (scope == null || from == null || from === position) {
-      updateRow(moved, scope);
-      return;
-    }
-    // A viewer's move shifts the intervening fixed shelves without touching
-    // everyone's layout or fixing an automatic shelf in place.
-    update((page) => {
-      let next = page;
-      const shifted = new Set([row.id]);
-      const direction = from < position ? -1 : 1;
-      for (const candidate of visibleRows) {
-        const slot = candidate.position;
-        const id = candidate.row.rowId;
-        if (slot == null || !id || shifted.has(id)) continue;
-        if (direction < 0 ? slot <= from || slot > position : slot >= from || slot < position)
-          continue;
-        const shelf = page.rows.find((entry) => entry.id === id);
-        if (!shelf) continue;
-        const placement = effectiveRow(page, shelf, scope).placement;
-        if (placement.mode !== "pinned") continue;
-        shifted.add(id);
-        shiftedRows.add(moveKey(scope, id));
-        next = setOverride(next, scope, id, {
-          placement: withMode(placement, "pinned", slot + direction),
-        });
-      }
-      return setOverride(next, scope, row.id, { placement: moved.placement });
-    }, row.id);
+    update((page) => insertRow(page, base, beforeId));
   }
 
   // Touch screens have no HTML drag and drop: the row's handle follows the
@@ -1859,7 +1438,8 @@ function PageEditor({
                   const placement = effectiveRow(next.page, row, variant.viewer).placement;
                   return (
                     placement.mode !== "hide" &&
-                    (placement.mode === "pinned" || !(variant.onlyFixed ?? next.page.onlyFixed))
+                    (row.source.kind !== "picked-by-ether" ||
+                      !(variant.onlyFixed ?? next.page.onlyFixed))
                   );
                 })
                 .map((row) => ({ viewer: variant.viewer, row: row.id })),
@@ -1906,21 +1486,7 @@ function PageEditor({
             setOverride(latest.page, viewer, id, {
               placement: withMode(
                 effectiveRow(latest.page, inherited, viewer).placement,
-                held ? "pinned" : "hide",
-                held
-                  ? Math.min(
-                      50,
-                      1 +
-                        latest.page.rows.reduce(
-                          (last, row) =>
-                            Math.max(
-                              last,
-                              effectiveRow(latest.page, row, viewer).placement.position ?? 0,
-                            ),
-                          0,
-                        ),
-                    )
-                  : undefined,
+                held ? "auto" : "hide",
               ),
             }),
             viewer,
@@ -2068,57 +1634,18 @@ function PageEditor({
   const pageName = summary?.name ?? (pageKey === PAGE_HOME ? t("Home") : t("This page"));
 
   const changeList: string[] = [];
-  let implicitShift = false;
-  let shiftedUp = false;
   if (draft && saved) {
-    const sharedEdits = rowEdits(saved, draft);
-    const activeMoves = draft.rows.filter((row) => {
-      const prior = saved.rows.find((entry) => entry.id === row.id);
-      return (
-        prior &&
-        prior.placement.position !== row.placement.position &&
-        explicitMoves.has(moveKey(null, row.id))
-      );
-    });
-    for (const edit of sharedEdits) {
-      if (
-        (activeMoves.length || shiftedRows.has(moveKey(null, edit.id))) &&
-        edit.old &&
-        edit.row &&
-        edit.moved &&
-        !explicitMoves.has(moveKey(null, edit.id)) &&
-        equalValue(
-          { ...edit.old, placement: withMode(edit.old.placement, "auto") },
-          { ...edit.row, placement: withMode(edit.row.placement, "auto") },
-        ) &&
-        edit.old.placement.mode === edit.row.placement.mode
-      ) {
-        implicitShift = true;
-        shiftedUp ||= (edit.row.placement.position ?? 0) < (edit.old.placement.position ?? 0);
-        continue;
-      }
+    for (const edit of rowEdits(saved, draft)) {
       const row = nameOf(edit.row ?? edit.old);
       changeList.push(
         !edit.old
-          ? edit.row?.placement.position
-            ? t("Added {row} at #{position}", { row, position: edit.row.placement.position })
-            : t("Added {row}", { row })
+          ? t("Added {row}", { row })
           : !edit.row
             ? t("Removed {row}", { row })
-            : edit.row.placement.mode !== edit.old.placement.mode &&
-                edit.row.placement.mode !== "hide"
-              ? t("{row} · {placement}", {
-                  row,
-                  placement: placementLabel(edit.row.placement.mode, edit.row.placement.position),
-                })
-              : edit.moved
-                ? t("Moved {row}", { row })
-                : t("Changed {row}", { row }),
+            : edit.moved
+              ? t("Moved {row}", { row })
+              : t("Changed {row}", { row }),
       );
-    }
-    for (const row of activeMoves) {
-      if (!sharedEdits.some((edit) => edit.id === row.id))
-        changeList.push(t("Moved {row}", { row: nameOf(row) }));
     }
     for (const edit of variantEdits(saved, draft)) {
       const viewer = viewerById.get(edit.viewer);
@@ -2130,42 +1657,12 @@ function PageEditor({
         const before = savedRow ? effectiveRow(saved, savedRow, edit.viewer).placement : undefined;
         const after = draftRow ? effectiveRow(draft, draftRow, edit.viewer).placement : undefined;
         if (!savedRow && draftRow) continue;
-        const positionOnly =
-          before?.mode === "pinned" &&
-          after?.mode === "pinned" &&
-          before.position !== after.position &&
-          equalValue(withMode(before, "auto"), withMode(after, "auto")) &&
-          equalValue(item.old?.look ?? savedRow?.look, item.row?.look ?? draftRow?.look);
-        if (
-          positionOnly &&
-          !explicitMoves.has(moveKey(edit.viewer, item.id)) &&
-          (shiftedRows.has(moveKey(edit.viewer, item.id)) ||
-            (edit.viewer === previewAs &&
-              preview &&
-              !preview.rows?.some((entry) => entry.rowId === item.id && isShown(entry))))
-        ) {
-          implicitShift = true;
-          shiftedUp ||= (after?.position ?? 0) < (before?.position ?? 0);
-          continue;
-        }
         changeList.push(
           after?.mode === "hide" && before?.mode !== "hide"
             ? t("Hid {row} for {viewer}", { row, viewer: name })
             : before?.mode === "hide" && after?.mode !== "hide"
               ? t("Showed {row} again for {viewer}", { row, viewer: name })
-              : after && after.mode !== before?.mode && after.mode !== "hide"
-                ? t("{row} for {viewer} · {placement}", {
-                    row,
-                    viewer: name,
-                    placement: placementLabel(after.mode, after.position),
-                  })
-                : after?.mode === "pinned" && after.position && before?.position !== after.position
-                  ? t("Moved {row} to #{position} for {viewer}", {
-                      row,
-                      position: after.position,
-                      viewer: name,
-                    })
-                  : t("Changed {row} for {viewer}", { row, viewer: name }),
+              : t("Changed {row} for {viewer}", { row, viewer: name }),
         );
       }
       if (edit.length) changeList.push(t("Changed page length for {viewer}", { viewer: name }));
@@ -2186,10 +1683,6 @@ function PageEditor({
     }
   }
   const changes = changeList.length;
-  if (implicitShift)
-    changeList.push(
-      shiftedUp ? t("Other rows moved to make room") : t("Other rows moved down to make room"),
-    );
   const affected = useMemo(
     () =>
       draft && saved && dirty && !incompleteAudience
@@ -2222,20 +1715,13 @@ function PageEditor({
   const hasNoRatingLimit =
     previewViewer && !configuredRating && !dismissedLimits.includes(previewViewer.id);
   const visibleRows = display.filter(({ row }) => isOnPreviewPage(row));
-  const firstRowKind = visibleRows.find(({ position }) => position === 1)?.row.kind;
-  // Page rows that don't show in this preview (hidden for this viewer, not on
-  // this device, no titles yet) stay in the same list, after the shown rows.
-  const offPageRows = display.filter(({ row }) => !isOnPreviewPage(row));
+  const listRows = display;
   const recommendedAnchor = draft ? preferredProgressRow(draft, editingFor, display) : undefined;
   const recommendedSlot = (recommendedAnchor?.position ?? 0) + 1;
   const openRecommendedAdd = () =>
     withScope(() =>
       openAdd(recommendedSlot, display.find((item) => item.position === recommendedSlot)?.index),
     );
-  const provisionalRowId =
-    pendingShown && !draft?.rows.some(({ id }) => id === pendingShown.row.id)
-      ? pendingShown.row.id
-      : undefined;
   const rotatingInstances = new Map<string, number>();
   for (const { row } of visibleRows) {
     if (row.rowId && rotatingSources.has(row.kind))
@@ -2438,10 +1924,7 @@ function PageEditor({
   const settingsBody = draft ? (
     <div className="space-y-5">
       <Section title={t("Page length")}>
-        <Line
-          label={t("Up to")}
-          hint={t("Rows with a set position keep it when they have titles. Ether fills the gaps.")}
-        >
+        <Line label={t("Up to")} hint={t("Rows with titles show in list order, up to this limit.")}>
           <span className="flex items-center gap-2">
             <LengthInput
               label={t("Up to how many rows")}
@@ -2879,7 +2362,12 @@ function PageEditor({
       stored && previewPage ? effectiveRow(previewPage, stored, editingFor) : stored;
     const source = sourceByKind.get(row.kind);
     const split = row.rowId && (rotatingInstances.get(row.rowId) ?? 0) > 1;
-    const title = split ? row.title : previewRowName(row, stored?.name ? undefined : source?.title);
+    const slot = stored?.source.kind === "picked-by-ether";
+    const title = slot
+      ? t("Picked by Ether")
+      : split
+        ? row.title
+        : previewRowName(row, stored?.name ? undefined : source?.title);
     const scopedMode = shownViewerId ? placement?.placement.mode : editPlacement?.placement.mode;
     const justFor =
       shownName &&
@@ -2908,70 +2396,36 @@ function PageEditor({
         <PageRowView
           item={item}
           title={title}
-          rotatingDetail={
-            rotatingSources.has(row.kind) && row.displayName !== title ? row.displayName : undefined
-          }
           rotating={rotatingSources.has(row.kind)}
           position={item.position}
+          previewingViewer={Boolean(shownName)}
           pageRow={
             rowOf(row.rowId) ? (scopedMode === "hide" ? placement : editPlacement) : undefined
           }
           unavailable={unavailable}
           emptyHint={
-            previewCountReason(row) ??
-            (row.present.surface && row.emptyReason === "no-titles"
-              ? t("Hidden when empty")
-              : undefined)
+            unavailable && (!slot || shownName)
+              ? scopedMode === "hide" && shownName
+                ? t("Hidden for {viewer}", { viewer: shownName })
+                : row.hiddenReason && row.emptyReason !== "no-titles"
+                  ? t(row.hiddenReason)
+                  : shownName
+                    ? t("No titles for {viewer} right now", { viewer: shownName })
+                    : t("No titles right now")
+              : undefined
           }
           showRating={Boolean(shownViewer && preview?.access)}
-          pickedFor={shownName}
           justFor={justFor ? shownName : undefined}
           selected={Boolean(editingRowId && row.rowId === editingRowId)}
           fresh={Boolean(row.rowId && !savedIds.has(row.rowId))}
-          provisional={Boolean(provisionalRowId && provisionalRowId === row.rowId)}
           menuOpen={row.hubId === rowMenu}
           onMenuChange={(open) => setRowMenu(open ? row.hubId : null)}
           onEdit={() => withScope(() => openRow(item))}
-          onBannerContents={
-            row.kind === FEATURED_BANNER
-              ? () => {
-                  if (!source?.collectionId || !row.rowId || !pageKey) {
-                    withScope(() => openRow(item));
-                    return;
-                  }
-                  const back = new URLSearchParams({ page: pageKey, row: row.rowId });
-                  if (editingFor) back.set("editing", String(editingFor));
-                  navigate(editCollectionHref(source.collectionId, `/recommendations?${back}`));
-                }
-              : undefined
-          }
-          onPin={() => withScope((scope) => pinRow(item, scope))}
           onHide={() => hideForShownViewer(row)}
           removeForEveryone={removeForEveryone}
           pageName={pageName}
           onRemove={() => {
-            if (!row.rowId) return;
-            if (removeForEveryone && row.kind !== FEATURED_BANNER) {
-              removeStoredRow(row.rowId, null);
-              return;
-            }
-            withScope((scope) => {
-              if (row.kind === FEATURED_BANNER && stored && draft) {
-                const current = effectiveRow(draft, stored, scope);
-                updateRow(
-                  {
-                    ...current,
-                    placement: withMode(
-                      current.placement,
-                      current.placement.mode === "hide" ? "auto" : "hide",
-                    ),
-                  },
-                  scope,
-                );
-              } else {
-                removeStoredRow(row.rowId!, scope);
-              }
-            });
+            if (row.rowId) removeStoredRow(row.rowId, removeForEveryone ? null : editingFor);
           }}
           hideFor={shownName}
           onReset={
@@ -2981,17 +2435,11 @@ function PageEditor({
           }
           onPreviewAs={row.previewAs ? () => chooseScreen(String(row.previewAs)) : undefined}
           onPreviewAt={row.previewAt ? () => setAt(new Date(row.previewAt!)) : undefined}
-          canMoveUp={index > 0 && visibleRows[index - 1]?.row.kind !== FEATURED_BANNER}
-          canMoveDown={index < visibleRows.length - 1}
+          canMoveUp={index > 0}
+          canMoveDown={index < listRows.length - 1}
           onMove={(direction) => {
-            const target = visibleRows[index + direction];
-            if (!target?.position) return;
-            if (target.row.rowId === row.rowId) {
-              dragging.current = row.hubId;
-              dropBefore(target.index);
-            } else {
-              withScope((scope) => moveTo(item, target.position!, scope));
-            }
+            const at = direction < 0 ? index - 1 : index + 2;
+            reorder(item, rowIdAtOrAfter(at, row.rowId));
           }}
           onDragStart={() => (dragging.current = row.hubId)}
           onDragEnd={() => (dragging.current = null)}
@@ -2999,11 +2447,6 @@ function PageEditor({
           onTouchDrag={(event) => touchDrag(event, row.hubId)}
           dropTarget={touchOver === item.index}
         />
-        {moveNotice && dirty && moveNotice.id === row.rowId ? (
-          <p role="status" className="px-4 py-1 text-xs text-primary">
-            {moveNotice.text}
-          </p>
-        ) : null}
         {dirty &&
           relocated.get(row.hubId)?.map((message) => (
             <p key={message} className="px-4 py-1 text-xs text-fg-muted">
@@ -3223,25 +2666,27 @@ function PageEditor({
         </div>
       ) : (
         <div className="space-y-2">
-          {visibleRows.map((item, index) => (
+          {listRows.map((item, index) => (
             <div key={item.row.hubId}>
-              {renderRow(item, index)}
+              {renderRow(
+                item,
+                index,
+                !isOnPreviewPage(item.row) &&
+                  (item.row.kind !== "picked-by-ether" || Boolean(shownName)),
+              )}
               {item.row.kind !== FEATURED_BANNER ? (
                 <InsertGap
                   at={item.position! + 1}
                   onAdd={(position) => withScope(() => openAdd(position, item.index + 1))}
                   active={drawer?.kind === "add" && drawer.beforeIndex === item.index + 1}
-                  onDrop={() => dropBefore(visibleRows[index + 1]?.index ?? null)}
-                  dropIndex={visibleRows[index + 1]?.index ?? -1}
-                  dropTarget={touchOver === (visibleRows[index + 1]?.index ?? -1)}
+                  onDrop={() => dropBefore(listRows[index + 1]?.index ?? null)}
+                  dropIndex={listRows[index + 1]?.index ?? -1}
+                  dropTarget={touchOver === (listRows[index + 1]?.index ?? -1)}
                 />
               ) : null}
             </div>
           ))}
-          {offPageRows.map((item, index) => (
-            <div key={item.row.hubId}>{renderRow(item, index, true)}</div>
-          ))}
-          {!visibleRows.length && !offPageRows.length ? (
+          {!listRows.length ? (
             <EmptyState
               icon={<Sparkles />}
               title={t("No rows to show right now")}
@@ -3344,25 +2789,8 @@ function PageEditor({
             .flatMap((row) => {
               const effective = effectiveRow(draft!, row, editingViewer.id);
               if (!editorAudienceAllows(effective, editingViewer.id)) return [];
-              const ownRow =
-                row.placement.audience.mode === "only" &&
-                row.placement.audience.viewers?.length === 1 &&
-                row.placement.audience.viewers[0] === editingViewer.id;
-              const existing = variantFor(draft!, editingViewer.id)?.rows.find(
-                (entry) => entry.row === row.id,
-              )?.placement;
-              const curated =
-                variantFor(draft!, editingViewer.id)?.onlyFixed ?? draft!.onlyFixed ?? false;
               const chosen =
-                effective.placement.mode !== "hide" &&
-                (row.source.kind === FEATURED_BANNER
-                  ? curated
-                  : effective.placement.mode === "pinned" &&
-                    (ownRow ||
-                      curated ||
-                      (existing?.mode === "pinned" &&
-                        (row.placement.mode !== "pinned" ||
-                          explicitMoves.has(moveKey(editingViewer.id, row.id))))));
+                effective.placement.mode !== "hide" && row.source.kind !== "picked-by-ether";
               const item = visibleRows.find(({ row: previewRow }) => previewRow.rowId === row.id);
               const items =
                 preview?.rows
@@ -3432,10 +2860,7 @@ function PageEditor({
               ? rebasePage(saved, current, latest.page)
               : latest.page;
             if (!rebased) throw new Error(t("Someone else saved this page"));
-            const proposed = withChildBannerDefault(
-              withChildHomeRows(rebased, viewer, onlyFixed, selectedRows),
-              viewer,
-            );
+            const proposed = withChildHomeRows(rebased, viewer, onlyFixed, selectedRows);
             const next = hasPageChanges(latest.page, proposed)
               ? await api.putPage(proposed, viewer)
               : latest;
@@ -3446,10 +2871,7 @@ function PageEditor({
               // A Home setup saves this viewer's rows. Keep edits for anyone else in the editor.
               const remaining = rebasePage(
                 saved,
-                withChildBannerDefault(
-                  withChildHomeRows(current, viewer, onlyFixed, selectedRows),
-                  viewer,
-                ),
+                withChildHomeRows(current, viewer, onlyFixed, selectedRows),
                 next.page,
               );
               if (remaining) storeDraft(remaining, next.page.key, next.page.revision);
@@ -3514,7 +2936,6 @@ function PageEditor({
                   ) + 1,
                   t("At the end"),
                 ],
-                [0, t("Let Ether choose for each viewer")],
               ] as const
             ).map(([position, label], index) => (
               <label
@@ -3530,14 +2951,8 @@ function PageEditor({
                   onChange={() =>
                     setPending({
                       ...pending,
-                      row: {
-                        ...pending.row,
-                        placement: withMode(
-                          pending.row.placement,
-                          position ? "pinned" : "auto",
-                          position || undefined,
-                        ),
-                      },
+                      beforeId: rowIdAtOrAfter(position - 1),
+                      at: position,
                     })
                   }
                 />
@@ -3579,26 +2994,15 @@ function PageEditor({
           position:
             drawer?.kind === "add"
               ? drawer.at
-              : (drawerItem?.position ?? firstFreePin(editingRowId)),
+              : (drawerItem?.position ?? (draft?.rows.length ?? 0) + 1),
           visiblePosition: drawerItem?.position,
           visiblePositions: previewPositions.size,
-          firstProgressTitle:
-            firstRowKind === "continue"
-              ? t("Continue Watching")
-              : firstRowKind === "up-next"
-                ? t("Up Next")
-                : undefined,
           preview: { ...previewContext, page: previewPage ?? undefined },
           previewRating,
         }}
         onClose={closeDrawer}
         onPick={pickSource}
         onChange={updateRow}
-        onMove={
-          drawer?.kind === "edit" && drawerItem
-            ? (position) => moveTo(drawerItem, position, editingFor)
-            : undefined
-        }
         onAdd={commitAdd}
         movingExisting={Boolean(pending?.duplicate)}
         previewingCopy={Boolean(pending?.previewingCopy)}
@@ -3613,11 +3017,7 @@ function PageEditor({
                   ...pending,
                   row: {
                     ...pending.duplicate!,
-                    placement: withMode(
-                      pending.duplicate!.placement,
-                      "pinned",
-                      pending.row.placement.position ?? pending.at,
-                    ),
+                    placement: withMode(pending.duplicate!.placement, "auto"),
                   },
                   duplicate: undefined,
                   previewingCopy: true,
@@ -3693,7 +3093,8 @@ function pageForViewer(page: RowPage, viewer: number): RowPage {
       placement: { ...row.placement, audience: { mode: "everyone" as const } },
     }));
   return {
-    ...pinRowsInListOrder({ ...page, rows }),
+    ...page,
+    rows,
     length: variantFor(page, viewer)?.length ?? page.length,
     onlyFixed: variantFor(page, viewer)?.onlyFixed ?? page.onlyFixed,
     variants: undefined,
@@ -3719,22 +3120,6 @@ function collectionPosition(
     shelves.length + 1,
     (preferredProgressRow(page, viewer, display)?.position ?? 0) + 1,
   );
-}
-
-function withChildBannerDefault(page: RowPage, viewer: number): RowPage {
-  if (page.key !== "home") return page;
-  let next = page;
-  for (const row of page.rows) {
-    if (row.source.kind !== FEATURED_BANNER) continue;
-    const override = variantFor(page, viewer)?.rows.find((entry) => entry.row === row.id);
-    if (override?.look?.bannerSource) continue;
-    const effective = effectiveRow(page, row, viewer);
-    if (!editorAudienceAllows(effective, viewer)) continue;
-    next = setOverride(next, viewer, row.id, {
-      look: { ...effective.look, bannerSource: "first-row" },
-    });
-  }
-  return next;
 }
 
 function preferredProgressRow(page: RowPage, viewer: number | null, display: DisplayRow[]) {
@@ -3776,23 +3161,12 @@ function withChildHomeRows(page: RowPage, viewer: number, onlyFixed: boolean, se
   const previous = variantFor(page, viewer)?.onlyFixed ?? page.onlyFixed ?? false;
   let next = previous === onlyFixed ? page : withOnlyFixed(page, viewer, onlyFixed);
   if (!onlyFixed) return next;
-  const positions = new Map(
-    selected
-      .filter((id) => page.rows.some((row) => row.id === id && row.source.kind !== FEATURED_BANNER))
-      .map((id, index) => [id, index + 1]),
-  );
   for (const base of page.rows) {
     const row = effectiveRow(page, base, viewer);
     if (!editorAudienceAllows(row, viewer)) continue;
-    const banner = row.source.kind === FEATURED_BANNER;
-    const position = positions.get(row.id);
-    if (selected.includes(row.id)) {
-      const placement = withMode(row.placement, banner ? "auto" : "pinned", position);
-      if (!equalValue(row.placement, placement))
-        next = setOverride(next, viewer, row.id, { placement });
-    } else if (row.placement.mode === "pinned" || (banner && row.placement.mode !== "hide")) {
-      next = setOverride(next, viewer, row.id, { placement: withMode(row.placement, "hide") });
-    }
+    const placement = withMode(row.placement, selected.includes(row.id) ? "auto" : "hide");
+    if (!equalValue(row.placement, placement))
+      next = setOverride(next, viewer, row.id, { placement });
   }
   return next;
 }
@@ -3857,18 +3231,6 @@ function previewTitleOwners(preview: PagePreview) {
     }
   }
   return owners;
-}
-
-function readPlacementEdits(page: string | null) {
-  try {
-    const stored = JSON.parse(sessionStorage.getItem(`ether.placementEdits:${page}`) ?? "{}") as {
-      explicit?: string[];
-      shifted?: string[];
-    };
-    return { explicitMoves: new Set(stored.explicit), shiftedRows: new Set(stored.shifted) };
-  } catch {
-    return { explicitMoves: new Set<string>(), shiftedRows: new Set<string>() };
-  }
 }
 
 function unfinishedSetup(viewer: number): boolean {

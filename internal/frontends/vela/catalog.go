@@ -1067,28 +1067,9 @@ func (i *instance) buildBootstrap(r *http.Request, v *frontend.Viewer, t string,
 		return nil, e
 	}
 	var heroes []object
-	bannerTitle, bannerEnabled, firstRow := "", true, false
-	var bannerFilter func([]frontend.RatingKey) []frontend.RatingKey
-	if page, ok := i.host.ProfileRowPages.(interface {
-		FeaturedBanner(context.Context, *frontend.Viewer, frontend.Device) (string, func([]frontend.RatingKey) []frontend.RatingKey, bool, bool)
-	}); ok {
-		bannerTitle, bannerFilter, bannerEnabled, firstRow = page.FeaturedBanner(r.Context(), v, requestDevice(r))
-	}
-	if bannerEnabled {
-		candidates := rows
-		if firstRow {
-			candidates = rows[:min(1, len(rows))]
-		}
-		heroes = heroesFromRows(filterHeroRows(candidates, bannerFilter), sources)
-	}
-	if bannerEnabled && !firstRow && len(heroes) < 6 {
-		fill, err := i.heroFallback(r, v, t, heroes, sources)
-		if err != nil {
-			return nil, err
-		}
-		if len(fill) > 0 {
-			heroes = heroesFromRows(filterHeroRows(append(rows, fill...), bannerFilter), sources)
-		}
+	settings, _ := i.velaSettings()
+	if offersFeaturedBanner(settings) {
+		heroes = heroesFromRows(rows, sources)
 	}
 	viewer, err := i.viewerPolicyWire(r, v, requestDevice(r), avatar)
 	if err != nil {
@@ -1118,9 +1099,6 @@ func (i *instance) buildBootstrap(r *http.Request, v *frontend.Viewer, t string,
 		"rows":          rows,
 	}
 	if len(heroes) > 0 {
-		if bannerTitle != "" {
-			out["featuredBannerTitle"] = bannerTitle
-		}
 		out["heroes"] = heroes
 	}
 	return out, nil
@@ -1831,4 +1809,9 @@ func (i *instance) viewForLibrary(r *http.Request, v *frontend.Viewer, lib front
 // RowOffered determines which assembled rows Vela exposes under its settings.
 func RowOffered(settings map[string]any, kind string, purpose frontend.RowPurpose) bool {
 	return (offersFavorites(settings) || kind != "favorites") && (offersPlaylists(settings) || purpose != "playlist")
+}
+
+func offersFeaturedBanner(settings map[string]any) bool {
+	enabled, set := settings["featuredBanner"].(bool)
+	return !set || enabled
 }

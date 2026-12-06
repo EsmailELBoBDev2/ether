@@ -91,3 +91,73 @@ func TestMigratePagePinOrder(t *testing.T) {
 		t.Fatalf("revision %d, document %s", revision, doc)
 	}
 }
+
+func TestMigratePageSlots(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := t.Context()
+	page := rpage(core.PageHome, prow(KindFeaturedBanner, core.PlacementHide, 0))
+	page.Rows = append(page.Rows, starterRows(page.Key, []templateRow{trendingWeek})...)
+	custom := prow(KindTrending, core.PlacementAuto, 0)
+	custom.Source.Params = map[string]string{"window": "day"}
+	custom.Placement.Devices = []string{core.DeviceTV}
+	page.Rows = append(page.Rows, custom, prow(KindContinue, core.PlacementPinned, 1))
+	hidden := custom.Placement
+	hidden.Mode = core.PlacementHide
+	page.Variants = []core.PageVariant{{Viewer: 7, Rows: []core.RowOverride{{Row: custom.ID, Placement: &hidden}}}}
+	if err := h.e.store.savePage(ctx, page); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := h.e.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := migratePageSlots(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	pages, err := h.e.store.loadPages(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := pages[core.PageHome]
+	if !got.ListOrder || len(got.Rows) != 3 || got.Rows[0].Source.Kind != KindContinue ||
+		got.Rows[1].Source.Kind != KindPickedByEther || got.Rows[2].Source.Param("window", "") != "day" ||
+		!slices.Equal(got.Rows[2].Placement.Devices, []string{core.DeviceTV}) {
+		t.Fatalf("migrated rows: %+v", got.Rows)
+	}
+	if override := got.VariantFor(7).Rows[0]; override.Row != custom.ID || override.Placement.Mode != core.PlacementHide {
+		t.Fatalf("migrated override: %+v", override)
+	}
+	if state, err := h.e.MigrationState(ctx, FeaturedBannerMigration); state != "off" || err != nil {
+		t.Fatalf("banner setting: %q, %v", state, err)
+	}
+}
+
+func TestListRowsFillSlotsInPlace(t *testing.T) {
+	first := prow(KindPickedByEther, core.PlacementAuto, 0)
+	regular := prow(KindTrending, core.PlacementAuto, 0)
+	hidden := prow(KindNewReleases, core.PlacementAuto, 0)
+	hidden.Placement.Devices = []string{core.DeviceMobile}
+	last := prow(KindPickedByEther, core.PlacementAuto, 0)
+	page := rpage(core.PageHome, first, regular, hidden, last)
+	page.ListOrder = true
+	page.Length = core.PageLength{Rows: 4, ByDevice: map[string]int{core.DeviceTV: 3}}
+	rows := []core.HomeRow{
+		pageServedRow("home.trending", KindTrending, 12),
+		pageServedRow("home.gems", KindHiddenGems, 12),
+		pageServedRow("home.gems", KindHiddenGems, 12),
+		pageServedRow("home.new", KindNewReleases, 12),
+		pageServedRow("home.toprated", KindTopRated, 12),
+	}
+	hc := hubContext(testNow, core.DeviceTV)
+	got := arrangePage(rows, compilePage(page, true, 7, nil), 7, hc, 14)
+	if ids := pageVisibleIDs(got); !slices.Equal(ids, []string{"home.gems", "home.trending", "home.toprated"}) {
+		t.Fatalf("visible order: %v", ids)
+	}
+	if got[0].RowID != first.ID || got[2].RowID != last.ID || got[3].HiddenCode != "device" || got[3].RowID != hidden.ID {
+		t.Fatalf("slot and hidden row identities: %+v", got)
+	}
+}

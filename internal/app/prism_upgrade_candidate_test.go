@@ -18,7 +18,7 @@ var prismCandidateMigrations = map[string]int{
 	"collections":                22,
 	"collections_addon_imports":  3,
 	"collections_personal_reads": 1,
-	"personalize":                13,
+	"personalize":                14,
 	"resolver":                   15,
 	"availability":               7,
 	"availability_gate":          3,

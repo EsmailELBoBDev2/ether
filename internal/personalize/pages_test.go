@@ -382,10 +382,10 @@ func TestMigrateRowsPagesFromTheOldLayout(t *testing.T) {
 		}
 		return nil
 	}
-	if r := find(home, KindContinue, ""); r == nil || r.Placement.Mode != core.PlacementPinned || r.Placement.Position != 1 {
+	if r := find(home, KindContinue, ""); r == nil || r.Placement.Mode != core.PlacementAuto || home.Rows[0].ID != r.ID {
 		t.Fatalf("continue = %+v", r)
 	}
-	if r := find(home, KindTrending, ""); r == nil || r.Placement.Position != 2 || r.Look.Style != core.RowStyleStandard || !r.Look.HideWatched {
+	if r := find(home, KindTrending, ""); r == nil || home.Rows[1].ID != r.ID || r.Look.Style != core.RowStyleStandard || !r.Look.HideWatched {
 		t.Fatalf("trending = %+v", r)
 	}
 	if r := find(home, KindTrending, "day"); r == nil || r.Placement.Mode != core.PlacementAuto || !slices.Equal(r.Scope.Libraries, []core.LibraryID{core.LibraryMovies}) {
@@ -394,8 +394,8 @@ func TestMigrateRowsPagesFromTheOldLayout(t *testing.T) {
 	if r := find(home, KindBecause, ""); r == nil || r.Source.Params["count"] != "2" || r.Placement.Mode != core.PlacementAuto {
 		t.Fatalf("because-you-watched = %+v", r)
 	}
-	if find(home, KindTop10, "") == nil {
-		t.Fatal("suggested Top 10 is missing")
+	if find(home, KindPickedByEther, "") == nil {
+		t.Fatal("suggestion placeholder is missing")
 	}
 	if r := find(home, KindTopRated, ""); r != nil {
 		t.Fatalf("top rated = %+v", r)
@@ -418,9 +418,9 @@ func TestMigrateRowsPagesFromTheOldLayout(t *testing.T) {
 	if hg := find(home, KindHiddenGems, ""); hg == nil || hg.Placement.Audience.Mode != core.AudienceOnly || !slices.Equal(hg.Placement.Audience.Viewers, []int64{7}) {
 		t.Fatalf("a row only viewer 7 had = %+v", hg)
 	}
-	// Every row anchored and the length cut to them: an all-pinned page now.
+	// Every row anchored and the length cut to them: an list in pinned order now.
 	movies, ok := h.e.Page(ctx, libPage(1))
-	if !ok || len(movies.Rows) != 2 || movies.Rows[0].Source.Kind != KindEra || movies.Rows[0].Placement.Mode != core.PlacementPinned {
+	if !ok || len(movies.Rows) != 2 || movies.Rows[0].Source.Kind != KindEra || movies.Rows[0].Placement.Mode != core.PlacementAuto {
 		t.Fatalf("movies = %+v", movies)
 	}
 }
@@ -749,11 +749,11 @@ func TestPageCuratedViewerKeepsNewSharedRowsHidden(t *testing.T) {
 	v := saved.VariantFor(curated)
 	for i := range v.Rows {
 		if v.Rows[i].Row == added.ID {
-			v.Rows[i].Placement = &core.RowPlacement{Mode: core.PlacementPinned, Position: 2}
+			v.Rows[i].Placement = &core.RowPlacement{Mode: core.PlacementAuto}
 		}
 	}
 	saved, err = h.e.SavePageVariant(ctx, saved, curated)
-	if err != nil || compilePage(saved, true, curated, nil).byRow[added.ID].Mode != core.PlacementPinned {
+	if err != nil || compilePage(saved, true, curated, nil).byRow[added.ID].Mode != core.PlacementAuto {
 		t.Fatalf("explicitly adding the shared row = %+v, %v", saved, err)
 	}
 }

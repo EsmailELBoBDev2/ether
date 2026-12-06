@@ -281,6 +281,9 @@ func (e *Engine) appendAbsentPageRows(ctx context.Context, rows []core.HomeRow, 
 	}
 	present := map[string]bool{}
 	for _, r := range rows {
+		if r.RowID != "" {
+			present[r.RowID] = true
+		}
 		if p := pl.match(r); p != nil {
 			present[p.RowID] = true
 		}

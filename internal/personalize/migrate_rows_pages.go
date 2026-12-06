@@ -289,9 +289,7 @@ func (e *Engine) MigrateRowsPages(ctx context.Context, placements []LegacyCollec
 			}
 		}
 		convertPagePlacement(p, manual[key], suggested, nil)
-		if key == core.PageHome {
-			addFeaturedBanner(p)
-		}
+		convertPageSlots(p)
 		out = append(out, *p)
 	}
 	if err := e.ImportPages(ctx, out); err != nil {

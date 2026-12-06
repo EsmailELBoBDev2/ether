@@ -102,22 +102,6 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 		return err != nil || len(progress) > 0
 	})
 	rows = e.withAbsentSurfacePreviews(ctx, rows, pl, user.ID, hc)
-	if key == core.PageHome {
-		banners := e.featuredBannerRows(pl, user.ID, hc)
-		rows = slices.DeleteFunc(rows, func(row core.HomeRow) bool {
-			if row.Kind != KindFeaturedBanner {
-				return false
-			}
-			for i := range banners {
-				if banners[i].RowID == row.RowID {
-					banners[i].Items = row.Items
-					banners[i].BannerSource = row.BannerSource
-				}
-			}
-			return true
-		})
-		rows = append(banners, rows...)
-	}
 	visibleNames := make(map[string]string, len(rows))
 	for _, row := range rows {
 		if !row.Hidden {
@@ -749,7 +733,7 @@ func (e *Engine) defaultPage(ctx context.Context, key core.PageKey) core.RowPage
 			lib.MediaType, _ = e.sectionMediaType(ctx, int(id))
 		}
 		if lib.Plugin == "" {
-			p.Rows = starterRows(key, libraryTemplate(lib.MediaType))
+			p.Rows = defaultListRows(key, libraryTemplate(lib.MediaType))
 		}
 		return p
 	}
@@ -762,7 +746,6 @@ func (e *Engine) defaultPage(ctx context.Context, key core.PageKey) core.RowPage
 			Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2 + i, Audience: core.Audience{Mode: core.AudienceEveryone}}})
 		p.Offered = append(p.Offered, "surface:"+id)
 	}
-	p.NormalizePins()
 	return p
 }
 

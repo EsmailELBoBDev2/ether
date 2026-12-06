@@ -64,11 +64,10 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
   const watch = ["charts"];
   return [
     {
-      kind: "featured-banner",
-      title: "Featured banner",
-      description: "Featured titles above the rows on Vela Home.",
-      group: "foryou",
-      homeOnly: true,
+      kind: "picked-by-ether",
+      title: "Picked by Ether",
+      description: "Ether chooses a row here for each viewer",
+      group: "picked-by-ether",
       personal: true,
       look: {},
     },
@@ -547,16 +546,16 @@ export function createPagesMock(deps: Deps) {
       const col = deps.collections()[0];
       return {
         key,
+        listOrder: true,
         length: { rows: 9 },
         rows: [
-          row("featured-banner", { look: { style: "wide" } }),
-          row("live-now"),
           row("continue", {
             placement: { mode: "pinned", position: 1, audience: { mode: "everyone" } },
           }),
           row("surface:sports:tonight", {
             placement: { mode: "pinned", position: 2, audience: { mode: "everyone" } },
           }),
+          row("picked-by-ether"),
           row("trending", {
             source: { kind: "trending", params: { window: "week" } },
             scope: { libraries: [1, 2], perLibrary: true },
@@ -568,9 +567,8 @@ export function createPagesMock(deps: Deps) {
             scope: { libraries: [1, 2], perLibrary: true },
             placement: { mode: "auto", audience: { mode: "everyone" } },
           }),
-          row("because-you-watched", {
-            placement: { mode: "auto", audience: { mode: "everyone" } },
-          }),
+          row("picked-by-ether"),
+          row("live-now"),
           ...(col
             ? [
                 row("collection", {
@@ -660,7 +658,17 @@ export function createPagesMock(deps: Deps) {
   function current(key: string): { page: RowPage; saved: boolean } {
     const s = saved.get(key);
     if (s) return { page: structuredClone(s), saved: true };
-    if (!seededCache.has(key)) seededCache.set(key, normalizePins(seeded(key)));
+    if (!seededCache.has(key)) {
+      const page = seeded(key);
+      seededCache.set(key, {
+        ...page,
+        listOrder: true,
+        rows: page.rows.map((row) => ({
+          ...row,
+          placement: { ...row.placement, mode: "auto", position: undefined },
+        })),
+      });
+    }
     return { page: structuredClone(seededCache.get(key)!), saved: false };
   }
 
@@ -852,6 +860,10 @@ export function createPagesMock(deps: Deps) {
     const fixedSlots = new Set<number>();
     const auto: PreviewRow[][] = [];
     const banners: PreviewRow[] = [];
+    const ordered: PreviewRow[] = [];
+    const suggestions = ["hidden-gems", "popular", "recently-added", "because-you-watched"].filter(
+      (kind) => !page.rows.some((row) => row.source.kind === kind),
+    );
     for (const base of page.rows) {
       const o = variant?.rows.find((x) => x.row === base.id);
       const r: PageRow = {
@@ -860,6 +872,7 @@ export function createPagesMock(deps: Deps) {
         placement: o?.placement ?? base.placement,
       };
       const pl = r.placement;
+      const slot = r.source.kind === "picked-by-ether";
       const info = sourceInfo(r.source.kind);
       if (pl.mode === "pinned") fixedSlots.add(pl.position ?? 1);
       if (pl.mode === "hide" && base.placement.mode === "pinned") {
@@ -887,11 +900,7 @@ export function createPagesMock(deps: Deps) {
           items: [],
         });
       };
-      if (
-        (variant?.onlyFixed ?? page.onlyFixed) &&
-        pl.mode === "auto" &&
-        r.source.kind !== "featured-banner"
-      ) {
+      if ((variant?.onlyFixed ?? page.onlyFixed) && (page.listOrder ? slot : pl.mode === "auto")) {
         ghost("Only fixed rows are shown");
         continue;
       }
@@ -916,6 +925,16 @@ export function createPagesMock(deps: Deps) {
       if (pl.devices?.length && !pl.devices.includes(device as never)) {
         ghost("Not on this device");
         continue;
+      }
+      if (slot) {
+        const pick = viewer ? suggestions.shift() : undefined;
+        if (!pick) {
+          ghost("Ether chooses a row here for each viewer", {
+            emptyReason: viewer ? "no-titles" : "personal",
+          });
+          continue;
+        }
+        r.source = { kind: pick };
       }
       const surface = r.source.kind.startsWith("surface:");
       if (surface && viewer === 2) {
@@ -1017,7 +1036,9 @@ export function createPagesMock(deps: Deps) {
                   ),
         };
       });
-      if (r.source.kind === "featured-banner") {
+      if (page.listOrder) {
+        ordered.push(...built);
+      } else if (r.source.kind === "featured-banner") {
         banners.push(...built);
       } else if (pl.mode === "pinned") {
         built.forEach(
@@ -1050,6 +1071,14 @@ export function createPagesMock(deps: Deps) {
       rows.splice(pin.pos - gaps - 1, 0, ...pin.rows);
     }
     rows.unshift(...banners);
+    if (page.listOrder) {
+      rows.push(...ordered.slice(0, length));
+      for (const row of ordered.slice(length)) {
+        row.pageFull = true;
+        row.hiddenReason = "May not show: the page is full";
+        overflow.push(row);
+      }
+    }
     rows.push(...ghosts, ...overflow);
     // Collection copies in the mock stand in for identical title lists.
     const collectionRows = new Map(
@@ -1218,10 +1247,11 @@ export function createPagesMock(deps: Deps) {
     }
     if (sub === "sources" && method === "GET") return ok(sourcesFor(key));
     if (sub === "template" && method === "GET") {
-      // The page's default rows: Continue Watching pinned first, the rest Auto.
+      // The same list order is used for the default page and its preview.
       const everyone = { mode: "everyone" as const };
       const tpl: RowPage = {
         key,
+        listOrder: true,
         length: {},
         revision: 0,
         rows: [
@@ -1230,19 +1260,18 @@ export function createPagesMock(deps: Deps) {
             source: { kind: "continue", params: {} },
             scope: {},
             look: {},
-            placement: { mode: "pinned", position: 1, audience: everyone },
+            placement: { mode: "auto", audience: everyone },
           },
           {
             id: "rtpltrnd1",
-            source: { kind: "trending", params: { window: "day" } },
-            name: "Trending Now",
+            source: { kind: "picked-by-ether" },
             scope: {},
             look: {},
             placement: { mode: "auto", audience: everyone },
           },
           {
             id: "rtplgems1",
-            source: { kind: "hidden-gems", params: {} },
+            source: { kind: "picked-by-ether" },
             scope: {},
             look: {},
             placement: { mode: "auto", audience: everyone },

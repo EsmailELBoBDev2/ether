@@ -1562,8 +1562,18 @@ func validateSettingsValues(schema json.RawMessage, values map[string]any) error
 						f = append(f, FieldError{"/" + name, "is required"})
 					}
 				}
+				if v, ok := values[name]; ok && v != nil {
+					if msg := settingValueProblem(kind, v); msg != "" {
+						f = append(f, FieldError{"/" + name, msg})
+					}
+				}
 			}
-			for _, v := range t {
+			for k, v := range t {
+				// A rows field's columns describe each row, not top-level
+				// settings.
+				if k == "columns" {
+					continue
+				}
 				walk(v)
 			}
 		case []any:
@@ -1580,6 +1590,58 @@ func validateSettingsValues(schema json.RawMessage, values map[string]any) error
 		return &ValidationError{f}
 	}
 	return nil
+}
+
+// maxTextareaBytes bounds one textarea value; maxRows bounds a rows field.
+const (
+	maxTextareaBytes = 64 << 10
+	maxRows          = 200
+)
+
+// settingValueProblem checks the shape of the value kinds whose structure
+// the console does not already enforce.
+func settingValueProblem(kind string, v any) string {
+	switch kind {
+	case "textarea":
+		s, ok := v.(string)
+		if !ok {
+			return "must be text"
+		}
+		if len(s) > maxTextareaBytes {
+			return "is longer than 64 KB"
+		}
+	case "color":
+		s, ok := v.(string)
+		if !ok || (s != "" && !validHexColor(s)) {
+			return "must be a colour like #e3424f"
+		}
+	case "rows":
+		rows, ok := v.([]any)
+		if !ok {
+			return "must be a list of rows"
+		}
+		if len(rows) > maxRows {
+			return "has too many rows"
+		}
+		for _, r := range rows {
+			if _, ok := r.(map[string]any); !ok {
+				return "must be a list of rows"
+			}
+		}
+	}
+	return ""
+}
+
+func validHexColor(s string) bool {
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for _, c := range s[1:] {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 // TestResult is the plugin's /ether/test answer.

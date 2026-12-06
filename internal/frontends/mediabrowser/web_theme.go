@@ -1,10 +1,13 @@
 package mediabrowser
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"strings"
+	"time"
 )
 
 // webThemeSwatches are the looks the owner can give the Jellyfin Web app
@@ -137,7 +140,35 @@ func (i *instance) brandingCSS() string {
 	if css, _ := cfg["customCss"].(string); strings.TrimSpace(css) != "" {
 		parts = append(parts, css)
 	}
+	if i.host.Season != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		season := i.host.Season(ctx, 0, "jellyfin")
+		cancel()
+		if season != nil {
+			if css := jellyfinSeasonCSS(season.CSS); css != "" {
+				// Before the owner's CSS so it can still adjust the decoration.
+				parts = append([]string{css}, parts...)
+			}
+		}
+	}
 	return strings.Join(parts, "\n")
+}
+
+var seasonSelector = regexp.MustCompile(`\.ether-season([^-\w]|$)`)
+
+// jellyfinSeasonCSS maps a season's .ether-season layer onto Jellyfin Web's
+// body pseudo-elements: never clickable, hidden while a video plays, still
+// when the viewer asks for reduced motion, hung below the header.
+func jellyfinSeasonCSS(css string) string {
+	if strings.TrimSpace(css) == "" {
+		return ""
+	}
+	return "/* Ether season */\n" +
+		"body{--season-top:3.6em}\n" +
+		"body::before,body::after{pointer-events:none!important;z-index:5}\n" +
+		"body:has(.videoPlayerContainer)::before,body:has(.videoPlayerContainer)::after{display:none!important}\n" +
+		"@media (prefers-reduced-motion:reduce){body::before,body::after{animation:none!important}}\n" +
+		seasonSelector.ReplaceAllString(css, "body$1") + "\n"
 }
 
 func writeBrandingCSS(w http.ResponseWriter, css string) {

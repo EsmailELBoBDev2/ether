@@ -5147,6 +5147,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "GET /bootstrap":
       case "GET /health":
         return json(state.boot);
+      case "GET /season":
+        return json({ season: null });
       case "GET /server/proxy-hint": {
         const trusted = state.config.server.trustedProxyCIDRs ?? [];
         const proxies =

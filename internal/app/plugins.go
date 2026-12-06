@@ -770,6 +770,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		unsubscribe()
 		pluginWorkers.Wait()
 	})
+	mgr.SetSeasonInstallDate(a.serverInstallDate)
 	return &pluginRuntime{
 		subtitleProbe:  subtitleProbe,
 		catalogImports: catalogImports,

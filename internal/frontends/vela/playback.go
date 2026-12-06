@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1631,6 +1632,10 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		if len(s.clientErrors) > 8 {
 			s.clientErrors = s.clientErrors[len(s.clientErrors)-8:]
 		}
+		// Debug logs carry the player's own reason (e.g. which signals went
+		// quiet during a seek), with any URL replaced and the length capped.
+		slog.DebugContext(r.Context(), "vela client error", "session", s.id, "class", clientError.Class,
+			"sourceGeneration", s.source, "seekGeneration", s.seek, "position", pos, "message", clientErrorLogText(clientError.Message))
 	}
 	// Decoder failures can arrive before delivery has produced enough samples
 	// to diagnose throughput. Use the same handoff, preserving source and seek
@@ -2042,4 +2047,16 @@ func playbackTransport(plan frontend.PlayPlan, audioOnly bool, c client) (fronte
 		return frontend.StreamHLS, "hls", "application/vnd.apple.mpegurl"
 	}
 	return "", "", ""
+}
+
+var clientErrorURL = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://\S+`)
+
+// clientErrorLogText keeps a client-supplied error readable in debug logs
+// without retaining URLs, which may carry tokens.
+func clientErrorLogText(msg string) string {
+	msg = clientErrorURL.ReplaceAllString(msg, "<url>")
+	if r := []rune(msg); len(r) > 500 {
+		msg = string(r[:500]) + "…"
+	}
+	return msg
 }

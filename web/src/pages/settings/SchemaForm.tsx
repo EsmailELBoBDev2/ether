@@ -1927,21 +1927,25 @@ function RowsControl({
   // Rows open while new or when one has no name yet; saved ones fold to
   // their name so long lists (and CSS boxes) stay easy to scan.
   const [open, setOpen] = useState<Set<number>>(() => new Set());
-  const nameKey = def.columns.find((c) => c.kind === "text")?.key;
-  const titleOf = (row: Obj, i: number) => {
-    const name = nameKey ? row[nameKey] : undefined;
-    return typeof name === "string" && name.trim()
-      ? name.trim()
-      : t("{label} {number}", { label: def.label, number: i + 1 });
+  // A row is titled by its first text or select column (a select shows its
+  // option's label, such as the occasion a row customizes).
+  const nameCol = def.columns.find((c) => c.kind === "text" || c.kind === "select");
+  const nameOf = (row: Obj): string => {
+    const v = nameCol ? row[nameCol.key] : undefined;
+    if (v === undefined || v === null || String(v).trim() === "") return "";
+    if (nameCol?.kind === "select") {
+      return nameCol.options.find((o) => String(o.value) === String(v))?.label ?? String(v);
+    }
+    return typeof v === "string" ? v.trim() : "";
   };
+  const titleOf = (row: Obj, i: number) =>
+    nameOf(row) || t("{label} {number}", { label: def.label, number: i + 1 });
   const hasError = (i: number) =>
     Object.keys(errors ?? {}).some((k) => k.startsWith(`${path}.${i}.`));
   return (
     <div className="space-y-2">
       {rows.map((row, i) => {
-        const named = Boolean(
-          nameKey && typeof row[nameKey] === "string" && String(row[nameKey]).trim(),
-        );
+        const named = nameOf(row) !== "";
         const expanded = open.has(i) || !named || hasError(i);
         const toggle = () =>
           setOpen((prev) => {

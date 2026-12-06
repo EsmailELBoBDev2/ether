@@ -351,9 +351,7 @@ func (s *Server) liveDiscoveryToMetadata(r *http.Request, ps []frontend.LiveTVPr
 			out = append(out, s.liveChannelMetadata(r, c))
 			continue
 		}
-		md := s.liveProgrammeMetadata(c, p, liveProgrammeOnAir(p, now))
-		s.applyGuideChannelThumb(r, &md, c)
-		out = append(out, md)
+		out = append(out, s.liveProgrammeMetadata(c, p, liveProgrammeOnAir(p, now), s.liveGuideLogo(r, c)))
 	}
 	return out
 }

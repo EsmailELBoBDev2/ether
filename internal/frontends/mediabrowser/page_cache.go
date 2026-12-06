@@ -2,6 +2,7 @@ package mediabrowser
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -23,7 +24,10 @@ type cachedBody struct {
 	ctype string
 	body  []byte
 	at    time.Time
+	until time.Time
 }
+
+type releaseBoundaryKey struct{}
 
 type browseCache struct {
 	mu sync.Mutex
@@ -51,9 +55,11 @@ func (c *browseCache) wrap(next http.Handler, fresh func() frontend.PageFreshnes
 		cap := &bodyCapture{ResponseWriter: w}
 		// A stored hash is joined inside the handler. Hashing that has not
 		// finished stays on the background worker; the cache must not wait for it.
-		next.ServeHTTP(cap, r.WithContext(frontend.WithoutSynchronousArtworkMetadata(r.Context())))
+		var until time.Time
+		ctx := context.WithValue(frontend.WithoutSynchronousArtworkMetadata(r.Context()), releaseBoundaryKey{}, &until)
+		next.ServeHTTP(cap, r.WithContext(ctx))
 		if cap.code == http.StatusOK && cap.buf.Len() > 0 && cap.buf.Len() <= browseCacheMaxBody {
-			c.put(key, cachedBody{code: cap.code, ctype: cap.Header().Get("Content-Type"), body: append([]byte(nil), cap.buf.Bytes()...), at: time.Now()})
+			c.put(key, cachedBody{code: cap.code, ctype: cap.Header().Get("Content-Type"), body: append([]byte(nil), cap.buf.Bytes()...), at: time.Now(), until: until})
 		}
 	})
 }
@@ -62,6 +68,10 @@ func (c *browseCache) get(key string) (cachedBody, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	body, ok := c.m[key]
+	if ok && !body.until.IsZero() && !time.Now().Before(body.until) {
+		delete(c.m, key)
+		return cachedBody{}, false
+	}
 	return body, ok
 }
 
@@ -120,7 +130,7 @@ func browseCacheKey(f frontend.PageFreshness, r *http.Request) string {
 		r.Header.Get("X-Emby-Device-Id"),
 		r.Header.Get("X-Emby-Authorization"),
 	}, "\n")))
-	return fmt.Sprintf("%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s|%s", f.Catalog, f.Config, f.Watch, f.Favorite, f.Hidden, f.Listed, f.Images, f.Grants, f.Accounts, f.Safety, f.Libraries, f.KindSync, f.Layout, r.URL.RequestURI(), hex.EncodeToString(sum[:8]), r.Header.Get("Accept-Language"))
+	return fmt.Sprintf("%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s|%s", f.Catalog, f.Config, f.Watch, f.Favorite, f.Hidden, f.Listed, f.Images, f.Grants, f.Accounts, f.Safety, f.Libraries, f.KindSync, f.Layout, f.Availability, r.URL.RequestURI(), hex.EncodeToString(sum[:8]), r.Header.Get("Accept-Language"))
 }
 
 type bodyCapture struct {

@@ -506,8 +506,6 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 		send(w, 409, object{"error": object{"class": "conflict", "code": "bootstrap_changed", "message": "home changed while loading", "retry": object{"allowed": true, "afterSeconds": 1, "maxAttempts": 3}}})
 	case errors.Is(err, frontend.ErrPolicyUnconfirmed):
 		problem(w, 403, "policy", "policy_unconfirmed")
-	case errors.Is(err, frontend.ErrUnreleased):
-		problem(w, 409, "source", "title_unreleased")
 	case errors.Is(err, frontend.ErrTrackNotFound):
 		problem(w, 422, "playback", "track_not_found")
 	case errors.Is(err, frontend.ErrDownloadNeedsTranscode), errors.Is(err, frontend.ErrSubtitleAuthoringUnavailable), errors.Is(err, frontend.ErrSubtitleFontsUnavailable):

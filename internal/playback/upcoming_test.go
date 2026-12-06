@@ -7,15 +7,28 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/events"
 )
 
 func TestFutureTitleNeverReachesResolver(t *testing.T) {
 	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
-	h.catalog.titles[movieKey].Released = h.clock.Now().Add(24 * time.Hour)
+	title := h.catalog.titles[movieKey]
+	title.Released = h.clock.Now().Add(24 * time.Hour)
 	_, err := h.m.Prepare(context.Background(), owner, movieKey, defaultCaps("future"))
 	if !errors.Is(err, core.ErrUnreleased) {
 		t.Fatalf("prepare: %v", err)
 	}
+	var unreleased *core.UnreleasedError
+	if !errors.As(err, &unreleased) || unreleased.Title != title.Title || !unreleased.Date.Equal(title.Released) {
+		t.Fatalf("prepare did not preserve release details: %+v", unreleased)
+	}
+	// The error also carries the date when a frontend has no catalogue title.
+	var failure events.PlaybackSessionFailedPayload
+	failure.SetPlaybackFailureReason(err, nil)
+	if failure.TitleName != title.Title || failure.ReleaseDate != title.Released.Format("2006-01-02") {
+		t.Fatalf("notification did not preserve release details: %+v", failure)
+	}
+
 	h.resolver.mu.Lock()
 	calls := h.resolver.calls
 	h.resolver.mu.Unlock()

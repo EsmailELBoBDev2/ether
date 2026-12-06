@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -74,4 +75,26 @@ func (s *Service) theatricalOnly(ctx context.Context, key core.RatingKey) bool {
 	}
 	at, known := got[key]
 	return known && at.IsZero()
+}
+
+// AwaitingDigitalRelease reports that Ether has no recorded playable source
+// for a movie with a future home date or in date-based discovery's proof window.
+func (s *Service) AwaitingDigitalRelease(ctx context.Context, t core.Title) bool {
+	if s == nil || t.Type != core.TypeMovie || t.Key.IsPluginKey() || t.Released.IsZero() {
+		return false
+	}
+	_, cfg := s.discoverySnap()
+	now := s.now()
+	futureHomeDate := t.HomeReleaseChecked && t.HomeReleased.After(now)
+	recentDigital := cfg.ModeFor(hiddenMovies) == config.ModeDigital && evidenceWindow(t, now, cfg) &&
+		now.Sub(t.Released) < time.Duration(cfg.EffectiveMovieEvidenceDays())*24*time.Hour
+	if !futureHomeDate && !recentDigital {
+		return false
+	}
+	if s.hasGateTable && s.isGateOpen(ctx, s.currentGatePolicy(), t.Key) {
+		return false
+	}
+	var verified bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM availability_releases WHERE rating_key=? AND state='verified')`, t.Key).Scan(&verified)
+	return err == nil && !verified
 }

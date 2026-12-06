@@ -22,6 +22,7 @@ func ReportablePlaybackFailure(ctx context.Context, caps core.ClientCaps, err er
 // SetPlaybackFailureReason describes the failure without exposing provider URLs or credentials.
 func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title *core.Title) {
 	var pin *core.PinnedReleaseError
+	var unreleased *core.UnreleasedError
 	var limit *core.ServerStreamLimitError
 	var viewerLimit *core.ViewerStreamLimitError
 	var bedtime *core.ErrBedtime
@@ -32,6 +33,18 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	switch {
 	case errors.As(err, &pin):
 		p.ReasonCode, p.Reason = "pinned_release_failed", "pinned release couldn't play: "+logredact.Source(cmp.Or(pin.Reason, "the source could not be opened"))
+	case errors.As(err, &unreleased):
+		p.TitleName = cmp.Or(p.TitleName, unreleased.Title)
+		p.ReasonCode, p.Reason = "unreleased", "not released yet"
+		if !unreleased.Date.IsZero() {
+			p.ReleaseDate = unreleased.Date.Format("2006-01-02")
+			p.Reason = "not released until " + unreleased.Date.Format("2 Jan 2006")
+			if unreleased.ExpectedDigital {
+				p.Reason = "digital release expected on " + unreleased.Date.Format("2 Jan 2006")
+			}
+		} else if unreleased.ExpectedDigital {
+			p.Reason = "the digital release date hasn't been confirmed"
+		}
 	case errors.Is(err, core.ErrUnreleased):
 		p.ReasonCode, p.Reason = "unreleased", "not released yet"
 		if title != nil && !title.Released.IsZero() {

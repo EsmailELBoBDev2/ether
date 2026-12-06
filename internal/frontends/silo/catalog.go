@@ -314,7 +314,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	}
 	_, relatedArtwork := i.host.Experience.(frontend.RelatedArtworkProvider)
 	for _, t := range page.Items {
-		item := titleDTO(t, state[t.Key])
+		item := i.titleDTO(r, t, state[t.Key])
 		if granted, ok := cards[t.Key]; ok {
 			i.paintCatalogArtwork(r, granted, item)
 			if t.Type == frontend.TypeEpisode && catalogPage {
@@ -450,7 +450,7 @@ func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 	artwork := i.sectionArtwork(r, v, token, page.Items)
 	items := make([]any, 0, len(page.Items))
 	for _, t := range page.Items {
-		item := titleDTO(t, states[t.Key])
+		item := i.titleDTO(r, t, states[t.Key])
 		item["season_number"] = t.Season
 		item["episode_number"] = t.Episode
 		item["is_specials"] = t.Season == 0

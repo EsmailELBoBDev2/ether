@@ -49,10 +49,10 @@ func nativeLiveRequest(r *http.Request) bool {
 	return frontend.HasQuirk(pr.Product, pr.Platform, pr.Device, pr.Model, pr.Version, "plex-native-live-tune")
 }
 
-func (s *Server) nativeLiveSubscriptionFor(info frontend.LiveTVSessionInfo) nativeLiveSubscription {
-	md := s.liveSessionMetadata(info)
+func (s *Server) nativeLiveSubscriptionFor(r *http.Request, info frontend.LiveTVSessionInfo) nativeLiveSubscription {
+	web := s.liveSubscriptionFor(r, info)
+	md := web.Operation.Metadata
 	md.Extra = append(md.Extra, model.A("source", "server://"+s.identity().MachineIdentifier), model.A("itemType", "live"))
-	web := s.liveSubscriptionFor(info)
 	return nativeLiveSubscription{
 		Key: strconv.FormatInt(info.SubscriptionID, 10), Type: 4,
 		Title: info.Channel.Name, Channel: info.Channel.ID, Timeline: web.Timeline,
@@ -66,7 +66,7 @@ func (s *Server) nativeLiveSubscriptionFor(info frontend.LiveTVSessionInfo) nati
 
 func (s *Server) writeNativeLiveTune(w http.ResponseWriter, r *http.Request, info frontend.LiveTVSessionInfo) {
 	w.Header().Set("X-Plex-Activity", info.ActivityID)
-	s.write(w, r, &nativeLiveContainer{Size: 1, Subscriptions: []nativeLiveSubscription{s.nativeLiveSubscriptionFor(info)}})
+	s.write(w, r, &nativeLiveContainer{Size: 1, Subscriptions: []nativeLiveSubscription{s.nativeLiveSubscriptionFor(r, info)}})
 }
 
 // A subscription key is not a stream UUID. Resolve it only through sessions the

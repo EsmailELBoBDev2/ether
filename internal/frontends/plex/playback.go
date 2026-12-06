@@ -109,8 +109,6 @@ func playbackMessage(err error) string {
 	switch {
 	case errors.Is(err, frontend.ErrVideoTranscodingDisabled):
 		return msgVideoTranscodingOff
-	case errors.Is(err, frontend.ErrUnreleased):
-		return "This title has not been released yet. Playback is unavailable."
 	case errors.Is(err, frontend.ErrDebridAuth):
 		return msgDebridAuth
 	case errors.Is(err, frontend.ErrNoTorrentSources):
@@ -1149,6 +1147,26 @@ func (s *Server) playbackContentRefusal(ctx context.Context, pr *Request, title 
 	return frontend.ErrPlaybackContentPolicy
 }
 
+// unreleasedPlayback reuses the same viewer checks as metadata placeholders.
+func (s *Server) unreleasedPlayback(ctx context.Context, pr *Request, key frontend.RatingKey, collection string, title *frontend.Title) (*frontend.Title, error) {
+	if collection == "" && title != nil && s.pluginAwarePlayable(ctx, pr.User, title) &&
+		(title.Key.IsPluginKey() || s.visibilityCtx(ctx).Visible(ctx, pr.User, title)) {
+		if date := s.host.FutureRelease(ctx, *title, s.now()); !date.IsZero() {
+			return title, &frontend.UnreleasedError{Title: title.Title, Date: date}
+		}
+	}
+	title, _, _ = s.lookupPlaceholder(ctx, pr, key, collection)
+	if title == nil && collection == "" {
+		title, _ = s.scheduledEpisode(ctx, pr, key)
+	}
+	if title != nil {
+		if date := s.host.FutureRelease(ctx, *title, s.now()); !date.IsZero() {
+			return title, &frontend.UnreleasedError{Title: title.Title, Date: date}
+		}
+	}
+	return nil, nil
+}
+
 // prepare resolves the title for this client and makes the decision.
 func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resultTitle *frontend.Title, resultSession *frontend.PlaySession, resultDecision frontend.Decision, resultErr error) {
 	var failureTitle *frontend.Title
@@ -1172,13 +1190,9 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	}
 	t, err := s.metadataTitle(ctx, pr, p.key)
 	failureTitle = t
-	future := t != nil && s.futurePlaybackTitle(t)
-	if future {
-		failureReason = frontend.ErrUnreleased
-	}
-	if err != nil || future {
-		if title, _, e := s.lookupPlaceholder(ctx, pr, p.key, p.collection); e == nil {
-			return title, nil, frontend.Decision{}, frontend.ErrUnreleased
+	if err != nil || (t != nil && !s.host.FutureRelease(ctx, *t, s.now()).IsZero()) {
+		if title, releaseErr := s.unreleasedPlayback(ctx, pr, p.key, p.collection, t); releaseErr != nil {
+			return title, nil, frontend.Decision{}, releaseErr
 		}
 		if err == nil {
 			err = frontend.ErrNotFound

@@ -58,6 +58,16 @@ func titleDTO(t frontend.Title, state frontend.WatchStatus) map[string]any {
 	return out
 }
 
+func (i *instance) titleDTO(r *http.Request, t frontend.Title, state frontend.WatchStatus) map[string]any {
+	out := titleDTO(t, state)
+	summary, future := i.host.ReleaseSummary(r.Context(), t, time.Now(), r.Header.Get("Accept-Language"))
+	out["overview"] = summary
+	if !future.IsZero() {
+		out["release_date"] = future.Format("2006-01-02")
+	}
+	return out
+}
+
 const liveChannelFileBit int64 = 1 << 30
 
 const liveCardCap = 4096
@@ -830,12 +840,16 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	d, err := i.host.Experience.Item(frontend.WithColdDetail(r.Context(), key), frontend.ItemRequest{Viewer: v, Device: device(r), Key: key})
+	req := frontend.ItemRequest{Viewer: v, Device: device(r), Key: key}
+	d, err := i.host.Experience.Item(frontend.WithColdDetail(r.Context(), key), req)
 	if err != nil {
+		if detailOpensSource(r.URL.Path) && writePlaybackSourceProblem(w, i.host.UnreleasedPlaybackError(r.Context(), req, time.Now(), err), r.Header.Get("Accept-Language")) {
+			return
+		}
 		notFound(w)
 		return
 	}
-	out := titleDTO(d.Title, d.UserData)
+	out := i.titleDTO(r, d.Title, d.UserData)
 	if d.Title.OriginalTitle != "" {
 		out["original_title"] = d.Title.OriginalTitle
 	}

@@ -37,9 +37,10 @@ import (
 // Deps are the components playback orchestrates. Resolver, Engine,
 // Transcoder, Catalog and SelectProfile are required.
 type Deps struct {
-	OpenResolution  func(context.Context, *core.Resolution) (core.MediaSource, error)
-	CheckResolution func(context.Context, *core.Resolution) error
-	AugmentMedia    func(context.Context, *core.Title, *core.User, *core.Resolution, core.MediaSource, *core.MediaInfo) // synchronous enrichment before publishing a generation
+	AwaitingDigitalRelease func(context.Context, core.Title) bool
+	OpenResolution         func(context.Context, *core.Resolution) (core.MediaSource, error)
+	CheckResolution        func(context.Context, *core.Resolution) error
+	AugmentMedia           func(context.Context, *core.Title, *core.User, *core.Resolution, core.MediaSource, *core.MediaInfo) // synchronous enrichment before publishing a generation
 	// NativeProbe, when set, reads stream parameters straight from the
 	// source's container headers before falling back to Transcoder.Probe.
 	// It must return an error unless every decision-relevant field is
@@ -1028,7 +1029,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	}
 	if lookup, ok := m.deps.Catalog.(core.StoredTitleLookup); ok {
 		if title, err := lookup.StoredTitle(ctx, key); err == nil && title != nil && title.IsFutureRelease(m.now()) && !m.HasPlaybackPin(key) && !m.arrLibraryDownloaded(ctx, key) {
-			err := fmt.Errorf("playback: title releases on %s: %w", title.Released.Format("2006-01-02"), core.ErrUnreleased)
+			err := &core.UnreleasedError{Title: title.Title, Date: title.Released}
 			if !deferSupersession || playRequested || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx) {
 				m.ReportPlaybackFailure(ctx, user, key, title, caps, err)
 			}
@@ -1486,8 +1487,11 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		}
 	}
 	f.title = title
-	if title == nil || (title.IsFutureRelease(m.now()) && !m.HasPlaybackPin(title.Key) && !m.arrLibraryDownloaded(ctx, title.Key)) {
-		return nil, fmt.Errorf("playback: title is not released: %w", core.ErrUnreleased)
+	if title == nil {
+		return nil, core.ErrUnreleased
+	}
+	if title.IsFutureRelease(m.now()) && !m.HasPlaybackPin(title.Key) && !m.arrLibraryDownloaded(ctx, title.Key) {
+		return nil, &core.UnreleasedError{Title: title.Title, Date: title.Released}
 	}
 	if title.Type == core.TypeShow || title.Type == core.TypeSeason {
 		return nil, fmt.Errorf("playback: %s is a %s, not a playable item: %w", id.key, title.Type, core.ErrNotFound)
@@ -1557,6 +1561,15 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		s.mu.Unlock()
 		f.failedSess = s
 		log.Info("prepare failed", "err", err)
+		if !exact && (err == core.ErrNotAvailable || errors.Is(err, core.ErrNoSources) || errors.Is(err, core.ErrNoTorrentSources)) &&
+			m.deps.AwaitingDigitalRelease != nil && m.deps.AwaitingDigitalRelease(ctx, *title) &&
+			!m.HasPlaybackPin(title.Key) && !m.arrLibraryDownloaded(ctx, title.Key) {
+			var date time.Time
+			if title.HomeReleased.After(m.now()) {
+				date = title.HomeReleased
+			}
+			err = fmt.Errorf("%w: %w", &core.UnreleasedError{Title: title.Title, Date: date, ExpectedDigital: true}, err)
+		}
 		return nil, err
 	}
 	if reuseID != "" {

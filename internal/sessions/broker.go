@@ -79,16 +79,17 @@ type BrokerDeps struct {
 	// admission policy, including lazy issuance. Neither lookup may resolve a
 	// release or refresh remote metadata. If MediaLookup is nil, Lookup must
 	// satisfy that same local-only requirement.
-	StoredTitle        func(context.Context, core.RatingKey) (*core.Title, error)
-	CurrentMediaLookup func(context.Context, *core.Viewer, core.Device, core.RatingKey) (*core.Title, error)
-	MediaLookup        func(context.Context, *core.Viewer, core.Device, core.RatingKey) (*core.Title, error)
-	Playback           core.Playback
-	HasPlaybackPin     func(core.RatingKey) bool
-	Transcoder         core.Transcoder
-	Progress           ProgressWriter
-	SourceHistory      SourceHistoryWriter
-	ActiveViewer       func(context.Context, int64) (*core.Viewer, error)
-	CanPlay            func(*core.Viewer, bool, time.Time) bool
+	StoredTitle          func(context.Context, core.RatingKey) (*core.Title, error)
+	CurrentMediaLookup   func(context.Context, *core.Viewer, core.Device, core.RatingKey) (*core.Title, error)
+	MediaLookup          func(context.Context, *core.Viewer, core.Device, core.RatingKey) (*core.Title, error)
+	Playback             core.Playback
+	HasPlaybackPin       func(core.RatingKey) bool
+	ArrLibraryDownloaded func(context.Context, core.RatingKey) bool
+	Transcoder           core.Transcoder
+	Progress             ProgressWriter
+	SourceHistory        SourceHistoryWriter
+	ActiveViewer         func(context.Context, int64) (*core.Viewer, error)
+	CanPlay              func(*core.Viewer, bool, time.Time) bool
 	// CurrentPlay rechecks a running item without imposing bedtime.
 	CurrentPlay func(context.Context, *core.Viewer, bool, time.Time) (*core.Viewer, error)
 	// FreshPlay re-reads fenced policy before admission. ErrPolicyUnconfirmed
@@ -747,9 +748,11 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if title == nil || title.Key != req.Item {
 		return frontend.PlayPlan{}, core.ErrNotFound
 	}
-	if title.IsFutureRelease(b.deps.Now()) && !b.hasPlaybackPin(title.Key) {
-		b.emitAdmissionDenied(v, req.Item, title.Title, req.Caps, req.Device, string(req.Protocol), false, core.ErrUnreleased)
-		return frontend.PlayPlan{}, core.ErrUnreleased
+	if title.IsFutureRelease(b.deps.Now()) && !b.hasPlaybackPin(title.Key) &&
+		(b.deps.ArrLibraryDownloaded == nil || !b.deps.ArrLibraryDownloaded(ctx, title.Key)) {
+		err := &core.UnreleasedError{Title: title.Title, Date: title.Released}
+		b.emitAdmissionDenied(v, req.Item, title.Title, req.Caps, req.Device, string(req.Protocol), false, err)
+		return frontend.PlayPlan{}, err
 	}
 	b.applyTitleRuleLimits(ctx, &req, &clientCap, v, title)
 	var detail *detailSourceRecord
@@ -1368,7 +1371,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 		return frontend.Session{}, core.ErrNotFound
 	}
 	if !title.Released.IsZero() && title.Released.After(b.deps.Now()) {
-		failureReason = core.ErrUnreleased
+		failureReason = &core.UnreleasedError{Title: title.Title, Date: title.Released}
 		return frontend.Session{}, core.ErrNotFound
 	}
 	if remote, ok := b.deps.Playback.(interface {

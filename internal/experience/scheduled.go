@@ -293,3 +293,37 @@ func (s *Service) vibeMembers(ctx context.Context, v *core.User, query string, q
 	}
 	return out, nil
 }
+
+// ReleasePlaceholder returns metadata only for a placeholder already visible to
+// the viewer in an episode list or an upcoming collection.
+func (s *Service) ReleasePlaceholder(ctx context.Context, req frontend.ItemRequest) *core.Title {
+	v, err := s.viewer(ctx, req.Viewer)
+	if err != nil {
+		return nil
+	}
+	ctx = s.NoProviderWait(core.WithCatalogViewer(ctx, v))
+	if ep := s.scheduledTitle(ctx, v, req.Key); ep != nil {
+		return ep
+	}
+	if req.Key.Kind() != core.KindMovie && req.Key.Kind() != core.KindShow {
+		return nil
+	}
+	if s.d.CachedGet != nil {
+		if t, err := s.d.CachedGet(ctx, req.Key); err == nil && t != nil && t.Key == req.Key && t.IsFutureRelease(time.Now()) && s.visible(ctx, v, t) {
+			return t
+		}
+	}
+	source, ok := s.d.Collections.(core.CollectionPlaceholder)
+	if !ok {
+		return nil
+	}
+	device := frontend.ClassifyDevice(req.Device.Product, req.Device.Platform, req.Device.DeviceName)
+	title, collection, err := source.FindPlaceholder(ctx, v, req.Key, device)
+	if err != nil || title == nil || title.Key != req.Key || !s.d.Visibility.Playable(ctx, v, title) {
+		return nil
+	}
+	if c, err := s.visibleCollection(ctx, v, collection); err != nil || !c.Upcoming {
+		return nil
+	}
+	return title
+}

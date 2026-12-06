@@ -550,7 +550,7 @@ func (i *instance) collectionItems(w http.ResponseWriter, r *http.Request) {
 		}
 		editions, _ := i.pageEditions(r, v, keys)
 		for _, title := range titles {
-			item := titleDTO(title, state[title.Key])
+			item := i.titleDTO(r, title, state[title.Key])
 			i.paintCatalogArtwork(r, art[title.Key], item)
 			if summary := bestSiloOverlay(editions[title.Key]); len(summary) > 0 {
 				item["overlay_summary"] = summary

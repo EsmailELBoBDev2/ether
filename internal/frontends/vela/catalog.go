@@ -125,6 +125,16 @@ func titleWireForRegions(t frontend.Title, regions []string) object {
 	}
 	return out
 }
+func (i *instance) titleWithRelease(r *http.Request, t frontend.Title, regions []string) object {
+	item := titleWireForRegions(t, regions)
+	summary, future := i.host.ReleaseSummary(r.Context(), t, i.serverNow(), requestDevice(r).Language)
+	item["summary"] = summary
+	if !future.IsZero() {
+		item["airDate"] = future.Format("2006-01-02")
+	}
+	return item
+}
+
 func watchWire(s frontend.WatchStatus) object {
 	out := object{
 		"positionSeconds": s.ViewOffset.Seconds(),
@@ -325,7 +335,7 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 				t.ShowTitle = name
 			}
 		}
-		item := titleWireForRegions(t, regions)
+		item := i.titleWithRelease(r, t, regions)
 		i.projectClientResume(r, v, token, t.Key, item)
 		i.projectDisc(item, v.ID, t.Key)
 		if l, ok := loud[t.Key]; ok {

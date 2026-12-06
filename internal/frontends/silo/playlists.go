@@ -168,7 +168,7 @@ func (i *instance) playlistItems(w http.ResponseWriter, r *http.Request) {
 	artwork := i.playlistArtwork(r, token, page.Items)
 	items := make([]any, 0, len(page.Items))
 	for _, title := range page.Items {
-		item := titleDTO(title, states[title.Key])
+		item := i.titleDTO(r, title, states[title.Key])
 		if signed, ok := artwork[title.Key]; ok {
 			i.paintCatalogArtwork(r, signed, item)
 			var backdrops []string

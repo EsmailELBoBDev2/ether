@@ -648,7 +648,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			err = core.ErrNotFound
 		}
 		if err == nil && !title.Released.IsZero() && title.Released.After(s.broker.deps.Now()) {
-			err = core.ErrUnreleased
+			err = &core.UnreleasedError{Title: title.Title, Date: title.Released}
 		}
 		if err != nil {
 			reportFailure(err, title)

@@ -199,7 +199,7 @@ func (i *instance) artistByName(w http.ResponseWriter, r *http.Request) {
 			}
 			for _, item := range page.Items {
 				if strings.EqualFold(strings.TrimSpace(item.Title), name) {
-					dto := i.itemDTO(item, frontend.WatchStatus{})
+					dto := i.itemDTO(r, item, frontend.WatchStatus{})
 					i.replyItems(w, r, dto)
 					return
 				}

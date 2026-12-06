@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"html"
 	"net/http"
 	"net/url"
 	"strings"
@@ -66,7 +67,7 @@ func TestScheduledEpisodeHTTPIsMetadataOnlyAndRevocable(t *testing.T) {
 		if err := xml.Unmarshal(r.Body.Bytes(), &mc); err != nil {
 			t.Fatal(err)
 		}
-		if r.Code != 200 || len(mc.Metadata) != 1 || len(mc.Metadata[0].Media) != 0 || !strings.Contains(mc.Metadata[0].Title, "Unaired") || !strings.Contains(mc.Metadata[0].Summary, future.Released.Format("2006-01-02")) {
+		if r.Code != 200 || len(mc.Metadata) != 1 || len(mc.Metadata[0].Media) != 0 || !strings.Contains(mc.Metadata[0].Title, "Unaired") || !strings.Contains(mc.Metadata[0].Summary, future.Released.Format("2 Jan 2006")) {
 			t.Fatalf("placeholder %s: %d %s", path, r.Code, r.Body.String())
 		}
 	}
@@ -92,7 +93,7 @@ func TestScheduledEpisodeHTTPIsMetadataOnlyAndRevocable(t *testing.T) {
 		}
 	}
 	decision := "/video/:/transcode/universal/decision?path=" + url.QueryEscape(base)
-	if r := f.get(t, decision); r.Code != 404 && !strings.Contains(r.Body.String(), "has not been released") && !strings.Contains(r.Body.String(), "not found") {
+	if r := f.get(t, decision); r.Code != http.StatusOK || !strings.Contains(html.UnescapeString(r.Body.String()), "Future episode isn't out until "+future.Released.Format("2 Jan 2006")) {
 		t.Fatalf("future playback: %d %s", r.Code, r.Body.String())
 	}
 	if r := f.get(t, "/library/metadata/"+breakingBad.Key.String()+"/allLeaves"); strings.Contains(r.Body.String(), "Future episode") {

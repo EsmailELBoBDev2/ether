@@ -413,7 +413,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		if id == "jellyfin" || id == "emby" {
 			viewerAdmin = a.viewerAdmin(local, grants)
 		}
-		return frontend.Host{ClientLaunch: clientLaunch, Support: a.support, ProfileRowPages: a.personalize, IDs: ids.Codecs{Allocator: compact}, DirectProxy: egress.ProxyFunc(egress.CapExtras), MetadataHTTP: metadataHTTP, Experience: experience, ReleaseCalendar: a.viewerReleaseCalendar(experience), EpisodeAlerts: a.frontendEpisodeAlerts, KindStreams: kindStreams, OfflineDownloads: sessions.NewOfflineDownloadSources(r.broker.Playback(), a.kindSourceFunc()), Loudness: a.frontendLoudness(), SkipMarkers: a.frontendSkipMarkers(), LastPlayedSource: surfaceLastPlayedSource{experience: experience, state: a.state}, VersionHandles: versionHandles, SourceOffers: sourceOffers, Editions: surfaceEditions{app: a, surface: string(id)}, TitleRefresh: a.appTitleRefresher(), TitleMatch: a, VirtualPaths: surfaceVirtualPaths{background: &a.background, experience: experience, index: &pathIndex{}, stamp: func(v *core.Viewer) string {
+		return frontend.Host{AwaitingDigitalRelease: a.awaitingDigitalRelease, ClientLaunch: clientLaunch, Support: a.support, ProfileRowPages: a.personalize, IDs: ids.Codecs{Allocator: compact}, DirectProxy: egress.ProxyFunc(egress.CapExtras), MetadataHTTP: metadataHTTP, Experience: experience, ReleaseCalendar: a.viewerReleaseCalendar(experience), EpisodeAlerts: a.frontendEpisodeAlerts, KindStreams: kindStreams, OfflineDownloads: sessions.NewOfflineDownloadSources(r.broker.Playback(), a.kindSourceFunc()), Loudness: a.frontendLoudness(), SkipMarkers: a.frontendSkipMarkers(), LastPlayedSource: surfaceLastPlayedSource{experience: experience, state: a.state}, VersionHandles: versionHandles, SourceOffers: sourceOffers, Editions: surfaceEditions{app: a, surface: string(id)}, TitleRefresh: a.appTitleRefresher(), TitleMatch: a, VirtualPaths: surfaceVirtualPaths{background: &a.background, experience: experience, index: &pathIndex{}, stamp: func(v *core.Viewer) string {
 			if v == nil || a.catalog == nil || a.cfg == nil {
 				return ""
 			}
@@ -452,13 +452,11 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 			return a.perf.observeLineupBuild(ctx, build)
 		}, PageFreshness: func() frontend.PageFreshness {
 			f := a.browseFreshness()
-			if id == "xtream" {
-				if a.availability != nil {
-					f.Availability = a.availability.VisibilityGeneration()
-				}
-				if a.episodeorder != nil {
-					f.EpisodeOrder = a.episodeorder.Generation()
-				}
+			if (id == "xtream" || id == "jellyfin" || id == "emby") && a.availability != nil {
+				f.Availability = a.availability.VisibilityGeneration()
+			}
+			if id == "xtream" && a.episodeorder != nil {
+				f.EpisodeOrder = a.episodeorder.Generation()
 			}
 			if imageRevision != nil {
 				f.Images = imageRevision()

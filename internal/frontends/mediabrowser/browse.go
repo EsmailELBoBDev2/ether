@@ -2,6 +2,7 @@ package mediabrowser
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"math/rand/v2"
 	"net/http"
@@ -138,10 +139,29 @@ func mbMediaType(t frontend.Title) (string, bool) {
 	return "", false
 }
 
-func (i *instance) itemDTO(t frontend.Title, state frontend.WatchStatus) map[string]any {
+func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.WatchStatus) map[string]any {
+	ctx := context.Background()
+	var language string
+	if r != nil {
+		ctx, language = r.Context(), r.Header.Get("Accept-Language")
+	}
+	now := time.Now()
+	summary, future := i.host.ReleaseSummary(ctx, t, now, language)
+	if until, ok := ctx.Value(releaseBoundaryKey{}).(*time.Time); ok && summary != t.Summary {
+		boundary := future
+		if boundary.IsZero() {
+			boundary = now.Add(time.Minute)
+			if t.HomeReleased.After(now) && t.HomeReleased.Before(boundary) {
+				boundary = t.HomeReleased
+			}
+		}
+		if until.IsZero() || boundary.Before(*until) {
+			*until = boundary
+		}
+	}
 	kind := mbItemType(t)
-	m := map[string]any{"Id": ids.RatingKeyGUID(t.Key), "Name": t.Title, "Type": kind, "LocationType": "FileSystem", "IsFolder": mbIsFolder(t), "Overview": t.Summary, "ProductionYear": t.Year, "RunTimeTicks": t.Runtime.Nanoseconds() / 100, "UserData": i.userDataDTO(ids.RatingKeyGUID(t.Key), state)}
-	if added := t.DateAdded(time.Now()); !added.IsZero() {
+	m := map[string]any{"Id": ids.RatingKeyGUID(t.Key), "Name": t.Title, "Type": kind, "LocationType": "FileSystem", "IsFolder": mbIsFolder(t), "Overview": summary, "ProductionYear": t.Year, "RunTimeTicks": t.Runtime.Nanoseconds() / 100, "UserData": i.userDataDTO(ids.RatingKeyGUID(t.Key), state)}
+	if added := t.DateAdded(now); !added.IsZero() {
 		m["DateCreated"] = wireTime(added)
 	}
 	m["CanDelete"] = false
@@ -179,7 +199,7 @@ func (i *instance) itemDTO(t frontend.Title, state frontend.WatchStatus) map[str
 	if t.Rating > 0 {
 		m["CommunityRating"] = t.Rating
 	}
-	if date := cmp.Or(t.EpisodeAirDate, t.Released); !date.IsZero() {
+	if date := cmp.Or(future, t.EpisodeAirDate, t.Released); !date.IsZero() {
 		m["PremiereDate"] = wireTime(date)
 	}
 	if len(t.Genres) > 0 {
@@ -226,20 +246,20 @@ func (i *instance) itemDTO(t frontend.Title, state frontend.WatchStatus) map[str
 			}
 		}
 	}
-	i.markUnreleased(m, t)
+	if !future.IsZero() {
+		m["IsPlaceHolder"] = true
+		if i.protocol != "emby" {
+			m["LocationType"] = "Virtual"
+		}
+		i.stripPlaceholderMedia(m, t)
+	}
 	return m
 }
 
-// markUnreleased shows a future premiere as a placeholder. Media stays off
-// the item so a client does not start playback. The broker also refuses to
-// resolve a title whose premiere is still ahead.
-func (i *instance) markUnreleased(item map[string]any, title frontend.Title) {
-	if item == nil || title.Released.IsZero() || !title.Released.After(time.Now()) {
+// Strip sources attached during detail or list enrichment for virtual items.
+func (i *instance) stripPlaceholderMedia(item map[string]any, title frontend.Title) {
+	if item["IsPlaceHolder"] != true {
 		return
-	}
-	item["IsPlaceHolder"] = true
-	if i.protocol != "emby" {
-		item["LocationType"] = "Virtual"
 	}
 	delete(item, "MediaSources")
 	delete(item, "MediaStreams")
@@ -597,7 +617,7 @@ func (i *instance) browseRoutes() error {
 			i.prefetchParentArtwork(r, page)
 			i.primeTitleLibraries(r, v, page)
 			for _, title := range page {
-				item := i.itemDTO(title, state[title.Key])
+				item := i.itemDTO(r, title, state[title.Key])
 				if p := paths[title.Key]; p != "" {
 					item["Path"] = p
 				}
@@ -615,6 +635,7 @@ func (i *instance) browseRoutes() error {
 				previewRowArtwork(r, item)
 				i.shapeJellyfinItem(r, v, item, title)
 				i.jellyfinSeasonListFields(r, item, title)
+				i.stripPlaceholderMedia(item, title)
 				i.applyListedRatings(item, ratingFacts, title.Key)
 				items = append(items, item)
 			}
@@ -713,7 +734,7 @@ func (i *instance) browseRoutes() error {
 			i.replyItems(w, r, dto)
 			return
 		}
-		dto := i.itemDTO(d.Title, d.UserData)
+		dto := i.itemDTO(r, d.Title, d.UserData)
 		i.attachTitleLibrary(r, v, dto, d.Title)
 		if mbIsBookItem(d.Title) && !i.bookReadable(d) {
 			dto["CanDownload"] = false
@@ -815,7 +836,7 @@ func (i *instance) browseRoutes() error {
 			i.embyItemDetailDTO(dto, d)
 			i.embyLyricStream(dto, d.Title)
 		}
-		i.markUnreleased(dto, d.Title)
+		i.stripPlaceholderMedia(dto, d.Title)
 		i.applyOpenedDetail(r, v, dto, d.Title)
 		if d.Title.Type == "movie" || d.Title.Type == "episode" {
 			i.subtitleLists.note(v, key, dto["MediaSources"], time.Now())
@@ -1185,7 +1206,7 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 		}
 		if len(editions) > 1 {
 			for _, edition := range editions {
-				item := i.itemDTO(title, state[title.Key])
+				item := i.itemDTO(r, title, state[title.Key])
 				item["Id"] = edition.handle
 				item["MediaSources"] = []any{edition.source}
 				applyJellyfinEditionFacts(item, edition.media)
@@ -1200,13 +1221,13 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 				i.jellyfinListFacts(r, item, title)
 				i.jellyfinListFields(r, item, title)
 				i.embyListFields(r, item)
-				i.markUnreleased(item, title)
+				i.stripPlaceholderMedia(item, title)
 				i.applyListedRatings(item, ratingFacts, title.Key)
 				items = append(items, item)
 			}
 			continue
 		}
-		item := i.itemDTO(title, state[title.Key])
+		item := i.itemDTO(r, title, state[title.Key])
 		if version != "" && title.Key == anchor {
 			item["Id"] = version
 		}
@@ -1228,7 +1249,7 @@ func (i *instance) pageWithExtra(w http.ResponseWriter, r *http.Request, v *fron
 		i.jellyfinListFacts(r, item, title)
 		i.jellyfinListFields(r, item, title)
 		i.embyListFields(r, item)
-		i.markUnreleased(item, title)
+		i.stripPlaceholderMedia(item, title)
 		i.applyListedRatings(item, ratingFacts, title.Key)
 		items = append(items, item)
 	}
@@ -1836,7 +1857,7 @@ func (i *instance) ancestors(w http.ResponseWriter, r *http.Request) {
 	ratingFacts := i.pageRatingFacts(r, v, titles)
 	i.primeTitleLibraries(r, v, titles)
 	for _, t := range titles {
-		item := i.itemDTO(t, state[t.Key])
+		item := i.itemDTO(r, t, state[t.Key])
 		if p := paths[t.Key]; p != "" {
 			item["Path"] = p
 		}

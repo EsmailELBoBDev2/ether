@@ -55,7 +55,7 @@ func TestItemDetailPassesVerifiedPeer(t *testing.T) {
 
 func TestItemDoesNotAdvertiseUnsupportedDeleteOrDownload(t *testing.T) {
 	i := &instance{protocol: "jellyfin"}
-	item := i.itemDTO(frontend.Title{Key: 5, Type: "movie"}, frontend.WatchStatus{})
+	item := i.itemDTO(nil, frontend.Title{Key: 5, Type: "movie"}, frontend.WatchStatus{})
 	if item["CanDelete"] != false || item["CanDownload"] != false {
 		t.Fatal(item)
 	}

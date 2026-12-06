@@ -325,6 +325,11 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		var ok bool
 		playbackItem, ok = i.authorizePlaybackItem(r, v, key)
 		if !ok {
+			err := i.host.UnreleasedPlaybackError(r.Context(), frontend.ItemRequest{Viewer: v, Device: dev, Key: key}, time.Now(), frontend.ErrNotFound)
+			if errors.Is(err, frontend.ErrUnreleased) {
+				i.playbackInfoFailure(w, r, v, "placeholder", err)
+				return
+			}
 			http.NotFound(w, r)
 			return
 		}
@@ -518,6 +523,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		err = i.host.UnreleasedPlaybackError(r.Context(), frontend.ItemRequest{Viewer: v, Device: dev, Key: key}, time.Now(), err)
 		if errors.Is(err, frontend.ErrVersionUnavailable) {
 			http.Error(w, "Version unavailable", http.StatusConflict)
 		} else if i.protocol == "jellyfin" {
@@ -1569,7 +1575,7 @@ func noCompatibleStream(err error) bool {
 func (i *instance) playbackInfoFailure(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, stage string, err error) {
 	dev := device(r)
 	roku32 := isJellyfinRoku(dev) && (dev.Version == "" || strings.HasPrefix(dev.Version, "3.2."))
-	if i.protocol == "jellyfin" && roku32 && noCompatibleStream(err) {
+	if i.protocol == "jellyfin" && roku32 && (noCompatibleStream(err) || errors.Is(err, frontend.ErrUnreleased)) {
 		// Roku 3.2.4's postJson parses any nonempty JSON body, then its
 		// default-subtitle path indexes MediaSources[0]. An empty body
 		// makes the task take its existing playback-info error branch.

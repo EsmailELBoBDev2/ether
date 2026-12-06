@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
@@ -105,7 +106,13 @@ func detailOpensSource(path string) bool {
 // stays on catalogue data; a leaf open belongs to an explicit file request.
 func (i *instance) probedVersion(r *http.Request, scope frontend.VersionScope, detail frontend.ItemDetail) ([]frontend.Version, []frontend.SourceOffer, error) {
 	planner, ok := i.host.Sessions.(frontend.DetailPlanner)
-	if !ok || i.host.SourceOffers == nil || !detailOpensSource(r.URL.Path) {
+	if i.host.SourceOffers == nil || !detailOpensSource(r.URL.Path) {
+		return nil, nil, nil
+	}
+	if date := i.host.FutureRelease(r.Context(), detail.Title, time.Now()); !date.IsZero() {
+		return nil, nil, &frontend.UnreleasedError{Title: detail.Title.Title, Date: date}
+	}
+	if !ok {
 		return nil, nil, nil
 	}
 	plan, err := planner.DetailPlan(r.Context(), frontend.PlanRequest{
@@ -116,6 +123,12 @@ func (i *instance) probedVersion(r *http.Request, scope frontend.VersionScope, d
 		Caps:     scope.Caps,
 		Intent:   frontend.PlayIntent{Options: frontend.DecideOptions{DirectPlay: true, AudioStream: -1, SubtitleStream: -1}},
 	})
+	if err != nil {
+		err = i.host.UnreleasedPlaybackError(r.Context(), frontend.ItemRequest{Viewer: scope.Viewer, Device: scope.Device, Key: detail.Title.Key}, time.Now(), err)
+		if errors.Is(err, frontend.ErrUnreleased) {
+			return nil, nil, err
+		}
+	}
 	if err != nil || plan.DetailSource == "" || plan.ETag == "" {
 		return nil, nil, nil
 	}

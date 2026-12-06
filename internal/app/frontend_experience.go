@@ -1963,3 +1963,8 @@ func (v stepAsideVibe) CancelDescribeSearch(user *core.User, query string) {
 		ctrl.CancelDescribeSearch(user, query)
 	}
 }
+
+// awaitingDigitalRelease uses recorded availability, without starting a search.
+func (a *App) awaitingDigitalRelease(ctx context.Context, title core.Title) bool {
+	return a.availability.AwaitingDigitalRelease(ctx, title)
+}

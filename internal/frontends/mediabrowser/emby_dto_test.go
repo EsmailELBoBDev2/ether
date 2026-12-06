@@ -101,8 +101,8 @@ func TestEmbySeriesDetailFacts(t *testing.T) {
 
 func TestEmbyItemBaseDoesNotChangeJellyfin(t *testing.T) {
 	title := frontend.Title{Title: "Example", SortTitle: "Example, The", Type: "movie", IDs: core.IDs{IMDB: "tt1234567", TMDB: 42}}
-	emby := (&instance{protocol: "emby"}).itemDTO(title, frontend.WatchStatus{})
-	jellyfin := (&instance{protocol: "jellyfin"}).itemDTO(title, frontend.WatchStatus{})
+	emby := (&instance{protocol: "emby"}).itemDTO(nil, title, frontend.WatchStatus{})
+	jellyfin := (&instance{protocol: "jellyfin"}).itemDTO(nil, title, frontend.WatchStatus{})
 	if emby["LockData"] != false || emby["ForcedSortName"] != title.SortTitle || emby["ParentId"] == "" || emby["ParentId"] == nil {
 		t.Fatalf("Emby base fields: %#v", emby)
 	}
@@ -116,7 +116,7 @@ func TestEmbyItemBaseDoesNotChangeJellyfin(t *testing.T) {
 	if len(urls) != 2 || urls[0].(map[string]string)["Url"] != "https://www.imdb.com/title/tt1234567/" || urls[1].(map[string]string)["Url"] != "https://www.themoviedb.org/movie/42" {
 		t.Fatalf("external URLs: %#v", urls)
 	}
-	invalid := (&instance{protocol: "emby"}).itemDTO(frontend.Title{IDs: core.IDs{IMDB: "tt1/../../unsafe"}}, frontend.WatchStatus{})
+	invalid := (&instance{protocol: "emby"}).itemDTO(nil, frontend.Title{IDs: core.IDs{IMDB: "tt1/../../unsafe"}}, frontend.WatchStatus{})
 	if _, ok := invalid["ExternalUrls"]; ok {
 		t.Fatal("invalid provider ID produced a URL")
 	}
@@ -130,7 +130,7 @@ func TestEmbyItemPreferenceIDUsesViewerScopedStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item := inst.(*instance).itemDTO(frontend.Title{Key: 5, Type: "movie"}, frontend.WatchStatus{})
+	item := inst.(*instance).itemDTO(nil, frontend.Title{Key: 5, Type: "movie"}, frontend.WatchStatus{})
 	key, ok := item["DisplayPreferencesId"].(string)
 	if !ok || key == "" || key != item["Id"] {
 		t.Fatal(item)
@@ -142,7 +142,7 @@ func TestEmbyItemPreferenceIDUsesViewerScopedStore(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"Id":"`+key+`"`) {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if _, ok := (&instance{protocol: "emby"}).itemDTO(frontend.Title{Key: 5, Type: "movie"}, frontend.WatchStatus{})["DisplayPreferencesId"]; ok {
+	if _, ok := (&instance{protocol: "emby"}).itemDTO(nil, frontend.Title{Key: 5, Type: "movie"}, frontend.WatchStatus{})["DisplayPreferencesId"]; ok {
 		t.Fatal("advertised unavailable preferences")
 	}
 }

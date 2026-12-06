@@ -358,7 +358,7 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 	i.primeTitleLibraries(r, viewer, titles)
 	items := make([]any, 0, len(titles))
 	for _, title := range titles {
-		item := i.itemDTO(title, states[title.Key])
+		item := i.itemDTO(r, title, states[title.Key])
 		if at, ok := added[title.Key]; ok {
 			item["DateCreated"] = at
 		}
@@ -382,7 +382,7 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 		i.jellyfinListFacts(r, item, title)
 		i.jellyfinSeasonListFields(r, item, title)
 		if !latest {
-			i.jellyfinResumeFields(r, item)
+			i.jellyfinResumeFields(r, item, title)
 		}
 		i.applyListedRatings(item, ratingFacts, title.Key)
 		items = append(items, item)

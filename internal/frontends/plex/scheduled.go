@@ -73,8 +73,9 @@ func (s *Server) scheduledEpisode(ctx context.Context, pr *Request, key frontend
 func (s *Server) scheduledMetadata(ctx context.Context, pr *Request, t *frontend.Title) model.Metadata {
 	md := s.metadata(ctx, pr, t, renderOpts{})
 	md.Media = nil
-	md.Title += " (Unaired)"
-	md.Summary = "Scheduled air date: " + t.Released.Format("2006-01-02") + ". Not available to play yet. " + md.Summary
+	if !s.host.FutureRelease(ctx, *t, s.now()).IsZero() {
+		md.Title += " (" + frontend.UnreleasedLabel(pr.Language) + ")"
+	}
 	// Base artwork uses the title-scoped handler, which repeats the schedule and
 	// viewer checks. Do not invoke overlays or a custom provider for placeholders.
 	md.Thumb = s.thumbURL(t)

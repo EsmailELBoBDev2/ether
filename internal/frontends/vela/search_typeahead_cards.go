@@ -2,6 +2,7 @@ package vela
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -97,8 +98,12 @@ func (i *instance) typeAheadCards(r *http.Request, v *frontend.Viewer, token str
 		if name := names[videoShowKey(title)]; name != "" && videoShowName(title) == "" {
 			title.ShowTitle = name
 		}
-		card := titleWireForRegions(title, regions)
-		delete(card, "summary")
+		card := i.titleWithRelease(r, title, regions)
+		if summary := card["summary"].(string); summary != title.Summary {
+			card["summary"], _, _ = strings.Cut(summary, "\n\n")
+		} else {
+			delete(card, "summary")
+		}
 		delete(card, "genres")
 		if media, ok := card["media"].(object); ok {
 			small := object{"class": media["class"], "role": media["role"]}

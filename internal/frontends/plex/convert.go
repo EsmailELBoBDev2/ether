@@ -345,10 +345,12 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 	if t.OriginalTitle != "" && t.OriginalTitle != t.Title {
 		m.OriginalTitle = t.OriginalTitle
 	}
-	if !t.Released.IsZero() {
-		m.OriginallyAvailableAt = cmp.Or(t.EpisodeAirDate, t.Released).Format("2006-01-02")
+	summary, future := s.host.ReleaseSummary(ctx, *t, s.now(), pr.Language)
+	m.Summary = summary
+	if date := cmp.Or(future, t.EpisodeAirDate, t.Released); !date.IsZero() {
+		m.OriginallyAvailableAt = date.Format("2006-01-02")
 		if m.Year == 0 {
-			m.Year = t.Released.Year()
+			m.Year = date.Year()
 		}
 	}
 	if t.Runtime > 0 {
@@ -628,7 +630,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 			withMedia = true // the row's duration comes from its Media
 		}
 	}
-	if withMedia && isPlayable(t.Type) {
+	if withMedia && future.IsZero() && isPlayable(t.Type) {
 		var editionTitle string
 		var info frontend.MediaInfo
 		var selectedChapterMedia frontend.MediaInfo

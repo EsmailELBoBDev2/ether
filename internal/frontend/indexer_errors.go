@@ -197,6 +197,9 @@ var usenetLimitText = [...]string{
 // PlaybackSourceProblem exposes only localised, credential-free diagnostics.
 func PlaybackSourceProblem(err error, languages ...string) (code string, status int, message string) {
 	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
+	if errors.Is(err, core.ErrUnreleased) {
+		return "title_unreleased", http.StatusConflict, unreleasedMessage(err, locale)
+	}
 	var pin *core.PinnedReleaseError
 	if errors.As(err, &pin) {
 		return "pinned_release_failed", http.StatusUnprocessableEntity, fmt.Sprintf(pinnedReleaseErrorText[locale], pin.Release, pin.Reason)

@@ -247,6 +247,7 @@ func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reser
 		succeeded++
 		if answer.incomplete() {
 			incomplete = true
+			core.NoteSourcePartial(ctx)
 		}
 		rels, noHash, ambiguous := b.convert(ctx, rec, req, look, answer.Streams)
 		totalNoHash += noHash
@@ -362,6 +363,9 @@ func (b *addonBackend) seasonSearch(ctx context.Context, mgr *plugins.Manager, r
 			seen[rel.GUID] = true
 			out = append(out, rel)
 		}
+	}
+	if got.incomplete() {
+		core.NoteSourcePartial(ctx)
 	}
 	if req.Episode <= 0 {
 		rels, noHash, ambiguous := b.convert(ctx, rec, req, look, streams)

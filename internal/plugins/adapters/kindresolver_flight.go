@@ -151,7 +151,7 @@ func (r *KindResolver) resolveSourcesFlight(ctx context.Context, rec pluginitems
 			}
 			// A mixed reply includes a request-bound fallback. Resolve again on
 			// the next play so a completed job can supply its prepared source.
-			if callCap == 0 && len(hostRefused) == 0 && fl.result.pendingFallback == nil && (source == "" || play) && fl.err == nil && len(fl.result.sources) > 0 && rctx.Err() == nil {
+			if callCap == 0 && len(hostRefused) == 0 && fl.result.pendingFallback == nil && (source == "" || play) && fl.err == nil && len(fl.result.sources) > 0 && rctx.Err() == nil && !state.answeredPartial() {
 				r.storeCandidates(fk, fl.result.sources)
 				if source == "" && len(exclude) == 0 && r.items != nil {
 					_ = r.items.SavePartCandidates(rctx, item.Ref, partIdx, fl.result.sources)

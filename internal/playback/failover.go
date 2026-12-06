@@ -1018,6 +1018,22 @@ func releasesFailed(n int, lastErr error, allUncached bool) error {
 	return fmt.Errorf("%w: %d releases failed (last: %v)", core.ErrNotAvailable, n, lastErr)
 }
 
+// failoverBudget counts candidate starts on the failover's coordinating
+// goroutine. A nil budget is unlimited.
+type failoverBudget struct {
+	remaining int
+}
+
+func (b *failoverBudget) available() bool {
+	return b == nil || b.remaining > 0
+}
+
+func (b *failoverBudget) charge() {
+	if b != nil {
+		b.remaining--
+	}
+}
+
 // nextResolution returns the next release to try: an untried alternate when
 // NZBs can be fetched directly, else a fresh Resolve excluding tried ones.
 func (m *Manager) nextResolution(ctx context.Context, s *session, tried []string, alternates []core.Release) (*core.Resolution, error) {
@@ -1036,6 +1052,13 @@ const (
 // alternates whose FetchNZB fails into *tried so subsequent Resolve calls
 // exclude them instead of retrying dead links.
 func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried *[]string, audioRejected []core.Release, alternates []core.Release, mode alternateSearch) (*core.Resolution, error) {
+	return m.nextResolutionWithBudget(ctx, s, tried, audioRejected, alternates, mode, nil)
+}
+
+// nextResolutionWithBudget charges alternates before fetching them and
+// resolver results when selected for opening. Resolver passes that only
+// discover candidates do not spend a candidate attempt.
+func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, tried *[]string, audioRejected []core.Release, alternates []core.Release, mode alternateSearch, budget *failoverBudget) (*core.Resolution, error) {
 	knownOnly := mode == searchKnownAlternates
 	ctx = core.WithPlaybackVersionOffer(ctx, s.prefer, s.offer)
 	ctx = releasehealth.WithLookupBudget(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
@@ -1089,7 +1112,7 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 			if alt.ID == "" || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || slices.Contains(exclude, alt.ID) || audioExcluded(audioRejected, alt) || !m.releaseMatchesTitle(ctx, alt, s.title) {
 				continue
 			}
-			if m.opts.MaxAttempts > 0 && fetched >= m.opts.MaxAttempts {
+			if !budget.available() || (budget == nil && !m.attemptAllowed(fetched)) {
 				return nil, fetchErr
 			}
 			fetched++
@@ -1099,6 +1122,7 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			budget.charge()
 			nzb, err := fetch(ctx, alt)
 			if err != nil {
 				if alt.OpensOnDemand() && (errors.Is(err, core.ErrPreparing) || errors.Is(err, context.Canceled)) {
@@ -1149,7 +1173,7 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 				ResolvedAt:      m.now(),
 			}, nil
 		}
-		if fetchErr != nil && m.opts.MaxAttempts > 0 && fetched >= m.opts.MaxAttempts {
+		if fetchErr != nil && (!budget.available() || (budget == nil && !m.attemptAllowed(fetched))) {
 			return nil, fetchErr
 		}
 	}
@@ -1173,12 +1197,17 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 			if r, live := evidence.ReadyChannelRelease(ctx, req); live && r.ID == req.Prefer {
 				if rec, err := m.resume.get(ctx, u.ID, s.ident.key); err == nil && rec != nil && rec.releaseID == r.ID {
 					if payload, err := m.resume.readResumeNZB(ctx, rec); err == nil {
+						budget.charge()
 						return &core.Resolution{Title: s.ident.key, Release: r, NZB: payload, ResolvedAt: m.now()}, nil
 					}
 				}
 			}
 		}
-		return ready.ResolveReadyChannel(ctx, req)
+		res, err := ready.ResolveReadyChannel(ctx, req)
+		if err == nil && res != nil {
+			budget.charge()
+		}
+		return res, err
 	}
 	search := core.PlaybackAudioSearch(ctx)
 	remaining := search.Remaining()
@@ -1247,6 +1276,7 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 		Message: "Resolved " + releaseLabel(res.Release),
 		Detail:  timelineCandidateDetail(res.Release, len(res.Alternates)),
 	})
+	budget.charge()
 	return res, nil
 }
 
@@ -2201,7 +2231,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	}
 	if fo.stopOnFailure {
 		defer func() {
-			if retErr != nil && !errors.Is(retErr, errRequireRemux) {
+			if fo.stopOnFailure && retErr != nil && !errors.Is(retErr, errRequireRemux) {
 				if deadInput && s.stopCtx.Err() == nil {
 					if pinned {
 						retErr = pinnedOpenError(cur.res.Release, sourceErr)
@@ -2449,6 +2479,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			}
 		}
 	}
+	var budget *failoverBudget
+	if m.opts.MaxAttempts > 0 {
+		budget = &failoverBudget{remaining: m.opts.MaxAttempts}
+	}
 	const maxStartupCandidates = 6
 	if g == nil && !direct && prepared == nil && !s.isKind() {
 		// Any healthy alternate continues an encoder session, so open
@@ -2473,9 +2507,13 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			raceAlternates = withoutTried(alternates, tried)
 			raceAlternates = raceAlternates[:min(len(raceAlternates), maxStartupCandidates)]
 		}
-		g, failed, lastErr = m.raceAlternates(ctx, s, tried, raceAlternates, fallback, width, accept, preferCopy)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		g, failed, lastErr = m.raceGenerations(ctx, s, tried, raceAlternates, fallback, width, accept, preferCopy, true, budget)
+		if err := ctx.Err(); err != nil {
+			if g != nil {
+				m.dropGeneration(g)
+				fo.stopOnFailure = false // The replacement never reached the encoder.
+			}
+			return nil, err
 		}
 		tried = append(tried, failed...)
 	}
@@ -2499,7 +2537,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		var copySearchCtx context.Context
 		var copySearchCancel context.CancelFunc
 		morePasses := 0
-		for attempt := 0; g == nil && m.attemptAllowed(attempt) && (!fo.startup || attempt < maxStartupCandidates); attempt++ {
+		for attempt := 0; g == nil && budget.available() && (!fo.startup || attempt < maxStartupCandidates); attempt++ {
 			attemptCtx := ctx
 			if copySearchCtx != nil {
 				attemptCtx = copySearchCtx
@@ -2520,6 +2558,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				err error
 			)
 			if s.isKind() {
+				budget.charge()
 				g, res, err = m.openKindCandidate(attemptCtx, s, tried, fallback)
 				if err != nil && res == nil {
 					lastErr = err
@@ -2529,7 +2568,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				res = prepared
 				prepared = nil
 				if res == nil {
-					res, err = m.nextResolutionTracking(attemptCtx, s, &tried, nil, alternates, search)
+					res, err = m.nextResolutionWithBudget(attemptCtx, s, &tried, nil, alternates, search, budget)
+				} else {
+					budget.charge()
 				}
 				if err != nil {
 					if errors.Is(err, core.ErrMoreCandidates) && attemptCtx.Err() == nil && morePasses < maxFailoverMorePasses {

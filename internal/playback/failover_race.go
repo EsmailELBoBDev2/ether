@@ -59,10 +59,10 @@ type raceResult struct {
 // (core.Release.OpensOnDemand) never race: each open makes the add-on fetch
 // a release, so the sequential failover tries them one after another.
 func (m *Manager) raceAlternates(ctx context.Context, s *session, tried []string, alternates []core.Release, fallback func(int64) core.MediaInfo, width int, accept func(context.Context, *generation) error, prefer func(*generation) bool) (*generation, []string, error) {
-	return m.raceGenerations(ctx, s, tried, alternates, fallback, width, accept, prefer, true)
+	return m.raceGenerations(ctx, s, tried, alternates, fallback, width, accept, prefer, true, nil)
 }
 
-func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []string, alternates []core.Release, fallback func(int64) core.MediaInfo, width int, accept func(context.Context, *generation) error, prefer func(*generation) bool, swap bool) (*generation, []string, error) {
+func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []string, alternates []core.Release, fallback func(int64) core.MediaInfo, width int, accept func(context.Context, *generation) error, prefer func(*generation) bool, swap bool, budget *failoverBudget) (*generation, []string, error) {
 	var cands []core.Release
 	gate := m.preferenceGate(s, tried)
 	if !swap {
@@ -87,6 +87,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 	altSel, altFallback := s.alternateMeta()
 	next, running := 0, 0
 	launch := func() {
+		budget.charge()
 		alt := cands[next]
 		next++
 		running++
@@ -119,7 +120,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		}()
 	}
 	// A cancelled caller (a stopped session) starts no provider requests.
-	for running < width && s.canRaceFallback(cands, next, running) && ctx.Err() == nil {
+	for running < width && budget.available() && s.canRaceFallback(cands, next, running) && ctx.Err() == nil {
 		launch()
 	}
 	var failed []string
@@ -158,7 +159,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 				} else {
 					m.dropGeneration(r.g)
 				}
-				for running < width && s.canRaceFallback(cands, next, running) && s.compareFallbackQuality(held.res.Release, cands[next]) == 0 && m.attemptAllowed(next) && ctx.Err() == nil {
+				for running < width && budget.available() && s.canRaceFallback(cands, next, running) && s.compareFallbackQuality(held.res.Release, cands[next]) == 0 && m.attemptAllowed(next) && ctx.Err() == nil {
 					launch()
 				}
 				continue
@@ -196,7 +197,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 			stage = "failover"
 		}
 		m.log.Warn("alternate candidate failed", "stage", stage, "session", s.id, "release", r.alt.Name, "err", r.err)
-		for running < width && s.canRaceFallback(cands, next, running) && (held == nil || (s.compareFallbackQuality(held.res.Release, cands[next]) == 0 && m.attemptAllowed(next))) {
+		for running < width && budget.available() && s.canRaceFallback(cands, next, running) && (held == nil || (s.compareFallbackQuality(held.res.Release, cands[next]) == 0 && m.attemptAllowed(next))) {
 			launch()
 		}
 	}

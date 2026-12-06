@@ -49,7 +49,7 @@ func TestPerfObserveTraceServerSpan(t *testing.T) {
 		t.Fatalf("handler context span = %v, want trace %s", inner, incomingTrace)
 	}
 
-	fail := httptest.NewRequest(http.MethodGet, "/dav/fail/hunter2", nil)
+	fail := httptest.NewRequest("PrivateToken", "/dav/fail/hunter2", nil)
 	h.ServeHTTP(httptest.NewRecorder(), fail)
 
 	ended := sr.Ended()
@@ -58,9 +58,6 @@ func TestPerfObserveTraceServerSpan(t *testing.T) {
 	}
 	byStatus := map[int]int{}
 	for i, s := range ended {
-		if s.Name() != "http GET webdav" {
-			t.Errorf("span name = %q, want %q", s.Name(), "http GET webdav")
-		}
 		if s.SpanKind() != trace.SpanKindServer {
 			t.Errorf("span kind = %v, want server", s.SpanKind())
 		}
@@ -76,8 +73,15 @@ func TestPerfObserveTraceServerSpan(t *testing.T) {
 		if attrs["ether.surface"].AsString() != "webdav" {
 			t.Errorf("ether.surface = %v, want webdav", attrs["ether.surface"])
 		}
-		if _, ok := attrs["http.response.status_code"]; !ok {
-			t.Errorf("span %q has no http.response.status_code", route)
+		wantMethod := "GET"
+		if attrs["http.response.status_code"].AsInt64() == http.StatusServiceUnavailable {
+			wantMethod = "_OTHER"
+		}
+		if want := "http " + wantMethod + " webdav"; s.Name() != want {
+			t.Errorf("span name = %q, want %q", s.Name(), want)
+		}
+		if got := attrs["http.request.method"].AsString(); got != wantMethod {
+			t.Errorf("method attribute = %q, want %q", got, wantMethod)
 		}
 	}
 

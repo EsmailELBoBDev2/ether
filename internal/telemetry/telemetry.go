@@ -103,7 +103,10 @@ func Init(ctx context.Context, log *slog.Logger, version string, s Settings) (fu
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(ratio))),
-		sdktrace.WithBatcher(spans, sdktrace.WithMaxQueueSize(maxQueueSize)),
+		sdktrace.WithBatcher(spans,
+			sdktrace.WithMaxQueueSize(maxQueueSize),
+			sdktrace.WithMaxExportBatchSize(sdktrace.DefaultMaxExportBatchSize),
+		),
 	)
 	reader := sdkmetric.NewPeriodicReader(metrics, sdkmetric.WithInterval(metricInterval()))
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithResource(res), sdkmetric.WithReader(reader), sdkmetric.WithCardinalityLimit(2000))

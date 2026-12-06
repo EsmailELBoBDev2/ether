@@ -898,6 +898,31 @@ export const UPDATES: FieldGroup[] = localized(() => [
   },
 ]);
 
+export const TELEMETRY: FieldGroup[] = localized(() => [
+  {
+    title: t("Telemetry"),
+    description: t(
+      "Send OpenTelemetry traces and metrics to a collector you run. Off by default. Changes apply after Ether restarts.",
+    ),
+    fields: [
+      {
+        key: "enabled",
+        label: t("Export telemetry"),
+        kind: "bool",
+        help: t("Sends request and Usenet traces and metrics over OTLP/HTTP."),
+      },
+      {
+        key: "endpoint",
+        label: t("OTLP endpoint"),
+        kind: "url",
+        wide: true,
+        placeholder: "http://localhost:4318",
+        help: t("The collector's OTLP/HTTP address. Leave empty for http://localhost:4318."),
+      },
+    ],
+  },
+]);
+
 export const SPIKE: FieldGroup[] = localized(() => [
   {
     title: t("Test playback with a local file"),

@@ -546,6 +546,9 @@ func validateArticleSlot(ctx context.Context, part *yenc.Part) error {
 // when the flight completes, so the fetch log can report pool wait.
 type poolWaitKey struct{}
 
+// hedgedKey carries the telemetry-only flag for a live fetch.
+type hedgedKey struct{}
+
 // bodyOutcome classifies a body fetch's error for the debug log.
 func bodyOutcome(err error) string {
 	switch {
@@ -618,18 +621,23 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 		debug := debuggate.Enabled(ctx, f.log)
 		var start time.Time
 		var poolWait *time.Duration
-		if debug {
+		bctx, bspan := beginBodySpan(ctx, p, prio)
+		if debug || bspan != nil {
 			poolWait = new(time.Duration)
-			ctx = context.WithValue(ctx, poolWaitKey{}, poolWait)
+			bctx = context.WithValue(bctx, poolWaitKey{}, poolWait)
 		}
-		if prio == core.PriorityLive || debug {
+		if prio == core.PriorityLive || debug || bspan != nil {
 			start = time.Now()
 		}
 		var wire int64
-		part, wire, e = p.body(ctx, id, groups, prio, progress)
+		part, wire, e = p.body(bctx, id, groups, prio, progress)
 		settle(wire)
 		if e == nil {
 			e = validateArticleSlot(ctx, part)
+		}
+		if bspan != nil {
+			hedged, _ := ctx.Value(hedgedKey{}).(*atomic.Bool)
+			bspan.end(p, prio, part, wire, *poolWait, time.Since(start), hedged, e)
 		}
 		if e == nil && prio == core.PriorityLive {
 			p.noteLiveFetch(time.Since(start))

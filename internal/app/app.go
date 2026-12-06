@@ -89,6 +89,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/stremio"
 	"github.com/braedonsaunders/ether/internal/subtitles"
 	"github.com/braedonsaunders/ether/internal/sysload"
+	"github.com/braedonsaunders/ether/internal/telemetry"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 	"github.com/braedonsaunders/ether/internal/trackprefs"
 	"github.com/braedonsaunders/ether/internal/trakt"
@@ -523,6 +524,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		}
 	}
 	config.SetDebridKindAllowedFunc(a.cfg.OperatorPolicy().AllowsDebridKind)
+	a.startTelemetry(ctx)
 	// Subscribe independently of playback/source wiring: specialist roles also
 	// serve the console. Keep a startup --log-level override until an edit.
 	if a.opts.LogLevel != nil {
@@ -1350,4 +1352,31 @@ func hasPlaybackSource(cfg config.Config) bool {
 		}
 	}
 	return false
+}
+
+// startTelemetry turns on OpenTelemetry export when the Telemetry settings
+// (or ETHER_OTEL, which locks them) enable it. It reads the settings once:
+// a change in the console takes effect after a restart. Closers run in
+// reverse order of registration (see Close), and this one is registered
+// before every component that may emit spans, so it runs after they close.
+func (a *App) startTelemetry(ctx context.Context) {
+	cfg := a.cfg.Read().Telemetry
+	shutdown, err := telemetry.Init(ctx, a.log, a.opts.Version, telemetry.Settings{Enabled: cfg.Enabled, Endpoint: cfg.Endpoint})
+	if err != nil {
+		a.log.Warn("telemetry disabled: init failed", "error", err)
+		return
+	}
+	if !telemetry.Enabled() {
+		return
+	}
+	// Outermost, so records logged under a span carry trace_id and span_id.
+	a.log = slog.New(telemetry.WrapHandler(a.log.Handler()))
+	slog.SetDefault(a.log)
+	a.closers = append(a.closers, func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdown(sctx); err != nil {
+			a.log.Warn("telemetry shutdown", "error", err)
+		}
+	})
 }

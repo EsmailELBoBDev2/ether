@@ -223,6 +223,12 @@ export function MaintenancePage() {
             groups={S.LOG_LEVEL}
             label={t("Logs")}
           />
+          <ConfigSection
+            configKey="telemetry"
+            endpoint="telemetry"
+            groups={S.TELEMETRY}
+            label={t("Telemetry")}
+          />
           <Logs />
         </>
       ) : null}

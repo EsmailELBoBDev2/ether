@@ -355,7 +355,7 @@ func (s *Server) noteAuthenticatedClient(r *http.Request, pr *Request) {
 		s.svc().remoteClientSeen(pr.RemoteIP.String())
 	}
 	dashboard := s.dashboard()
-	if observer, ok := dashboard.(frontend.DeviceObservationDashboard); ok {
+	if observer, ok := dashboard.(frontend.DeviceObserver); ok {
 		observer.ObserveDevice(pr.ClientID, pr.DeviceName, pr.Platform)
 	} else {
 		dashboard.SeeDevice(pr.ClientID, pr.DeviceName, pr.Platform)
@@ -697,6 +697,10 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		writeHTTPError(w, http.StatusUnauthorized)
 	case errors.Is(err, frontend.ErrStreamLimit), errors.Is(err, frontend.ErrTooManyTranscodes):
 		w.Header().Set("Retry-After", "5")
+		if code, _, message := frontend.PlaybackSourceProblem(err, notificationLanguage(r)); code == "usenet_stream_limit" {
+			http.Error(w, message, http.StatusServiceUnavailable)
+			return
+		}
 		writeHTTPError(w, http.StatusServiceUnavailable)
 	case errors.Is(err, frontend.ErrArchiveUnstreamable):
 		s.log.Warn("archive format or compression method cannot be streamed", "path", r.URL.Path, "err", err)

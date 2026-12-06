@@ -101,7 +101,7 @@ func keepsHDR(v *core.StreamInfo) bool {
 
 // rangeOK checks the video's dynamic range against the client. It returns
 // "" when it can be shown as is, else the reason it cannot.
-func rangeOK(v *core.StreamInfo, caps core.ClientCaps) string {
+func rangeOK(v *core.StreamInfo, caps core.ClientCaps, original bool) string {
 	switch dynamicRange(v) {
 	case rangeSDR:
 		return ""
@@ -111,7 +111,7 @@ func rangeOK(v *core.StreamInfo, caps core.ClientCaps) string {
 		}
 		return fmt.Sprintf("client lacks HDR (%s source)", hdrLabel(v))
 	case rangeDV:
-		if supportsDVStream(caps, v) {
+		if supportsDVStream(caps, v, original) {
 			return ""
 		}
 		base, ok := dvBaseLayer(v)
@@ -496,7 +496,7 @@ func collectIssues(info core.MediaInfo, v, a, sub *core.StreamInfo, ctx issueCon
 		} else if h := caps.VideoMaxHeights[v.Codec]; h > 0 && v.Height > h {
 			videoIssues = append(videoIssues, fmt.Sprintf("%dp exceeds the client's %dp %s decoder", v.Height, h, v.Codec))
 		}
-		if r := rangeOK(v, caps); r != "" {
+		if r := rangeOK(v, caps, original); r != "" {
 			videoIssues = append(videoIssues, r)
 		}
 	}
@@ -840,7 +840,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 			d.AudioCodec = a.Codec
 		}
 		d.Reason = fmt.Sprintf("direct play: %s supports %s", name, describeSource(info, v, a))
-		if v != nil && v.DolbyVision && !supportsDVStream(caps, v) {
+		if v != nil && v.DolbyVision && !supportsDVStream(caps, v, true) {
 			if base, ok := dvBaseLayer(v); ok {
 				d.Reason += "; using compatible " + base + " base layer"
 			}
@@ -856,6 +856,8 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	// ruled out, so a valid direct-play video or soundtrack is never converted for it.
 	if len(caps.TranscodeVideoCodecs) > 0 {
 		caps.VideoCodecs = caps.TranscodeVideoCodecs
+	}
+	if len(caps.TranscodeVideoCodecs) > 0 || (opts.DirectPlay && v != nil && v.DolbyVisionProfile == 7 && velaAndroidTVDeclaresDV7(caps)) {
 		videoIssues, _, _ = collectIssues(info, v, a, sub, issueContext{
 			caps: caps, heightCap: heightCap, bitrateCap: bitrateCap, burn: burn, audioFilters: d.AudioFilters,
 		}, false)
@@ -1013,7 +1015,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		// layer (above). Once Ether copies the stream anyway, deliver a real
 		// base-only stream: keeping the configuration and RPUs makes some
 		// players pick a Dolby Vision decoder for an HDR10 fallback (#328).
-		d.StripDolbyVision = hdr10Base || (hasHDR10Base(v, caps) && (!supportsDVStream(caps, v) || (androidClient(caps) && v.DolbyVisionProfile == 7)))
+		d.StripDolbyVision = hdr10Base || (hasHDR10Base(v, caps) && (!supportsDVStream(caps, v, false) || (androidClient(caps) && v.DolbyVisionProfile == 7)))
 		if d.StripDolbyVision && !hdr10Base {
 			why = append([]string{fmt.Sprintf("client lacks Dolby Vision profile %d: delivering its HDR10 base layer", v.DolbyVisionProfile)}, why...)
 		}
@@ -1028,7 +1030,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 			d.BitrateKbps = info.BitrateKbps - copiedAudioKbps(a) + remuxAudio.kbps
 		}
 		parts := []string{fmt.Sprintf("remux to HLS (%s)", d.Container)}
-		if v != nil && v.DolbyVision && !supportsDVStream(caps, v) {
+		if v != nil && v.DolbyVision && !supportsDVStream(caps, v, false) {
 			if base, ok := dvBaseLayer(v); ok {
 				parts = append(parts, "using compatible "+base+" base layer")
 			}
@@ -1241,12 +1243,12 @@ func hdr10BaseReason(v *core.StreamInfo, caps core.ClientCaps, opts core.DecideO
 		return "Dolby Vision profile 8 carries Blu-ray signaling: delivering its HDR10 base layer"
 	}
 	if opts.DirectPlay && caps.DolbyVision && !caps.DolbyVisionBaseOnly &&
-		(caps.OwnerPlayback.DV || caps.OwnerPlayback.DVProfiles) && supportsDVStream(caps, v) {
+		(caps.OwnerPlayback.DV || caps.OwnerPlayback.DVProfiles) && supportsDVStream(caps, v, true) {
 		return ""
 	}
 	id := clientreg.Identity{Product: caps.Product, Platform: caps.Platform, Device: caps.Device, Version: caps.Version}
 	switch {
-	case !supportsDVStream(caps, v) && (androidClient(caps) || len(caps.DVProfileVariants) > 0):
+	case !supportsDVStream(caps, v, opts.DirectPlay) && (androidClient(caps) || len(caps.DVProfileVariants) > 0):
 		// Android may select an unsupported decoder (#328). A Vela
 		// declaration also limits which exact variants we can send intact.
 		return fmt.Sprintf("client lacks Dolby Vision profile %d: delivering its HDR10 base layer", v.DolbyVisionProfile)
@@ -1273,7 +1275,7 @@ func DirectPlayDolbyVisionRejection(v *core.StreamInfo, caps core.ClientCaps, op
 	if reason := hdr10BaseReason(v, caps, opts); reason != "" {
 		return reason
 	}
-	return rangeOK(v, caps)
+	return rangeOK(v, caps, opts.DirectPlay)
 }
 
 // hasHDR10Base reports a Dolby Vision HEVC stream whose compatible HDR10
@@ -1356,10 +1358,21 @@ func androidClient(caps core.ClientCaps) bool {
 	return strings.Contains(identity, "android") || strings.Contains(identity, "shield") || strings.Contains(identity, "google tv")
 }
 
+// Vela's Android TV player handles profile 7 before it reaches the decoder.
+// Exact variants come from the player only if the registry and owner leave
+// the profile list unset.
+func velaAndroidTVDeclaresDV7(caps core.ClientCaps) bool {
+	switch strings.ToLower(strings.TrimSpace(caps.Platform)) {
+	case "androidtv", "android-tv", "android tv":
+		return caps.Protocol == "vela" && !caps.DolbyVisionBaseOnly && slices.Contains(caps.DVProfileVariants, "7")
+	}
+	return false
+}
+
 // A profile number alone does not describe an Android decoder's input. In
 // particular profile 8.4 is HLG, unlike the HDR10-compatible 8.1 supported by
 // Shield. Unknown variants must be converted rather than copied with DV tags.
-func supportsDVStream(caps core.ClientCaps, v *core.StreamInfo) bool {
+func supportsDVStream(caps core.ClientCaps, v *core.StreamInfo, original bool) bool {
 	if !SupportsDVProfile(caps, v.DolbyVisionProfile) {
 		return false
 	}
@@ -1384,7 +1397,7 @@ func supportsDVStream(caps core.ClientCaps, v *core.StreamInfo) bool {
 	case 5:
 		return v.DolbyVisionELPresent == nil || !*v.DolbyVisionELPresent
 	case 7:
-		return caps.DVProfilesForced &&
+		return (caps.DVProfilesForced || (original && velaAndroidTVDeclaresDV7(caps))) &&
 			v.DolbyVisionCompatibilityID == 6 &&
 			(v.DolbyVisionBLPresent == nil || *v.DolbyVisionBLPresent)
 	case 8:

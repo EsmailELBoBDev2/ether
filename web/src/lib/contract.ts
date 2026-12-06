@@ -195,6 +195,7 @@ export interface CollectionSpec {
   name: string;
   description?: string;
   mediaType: "movie" | "show" | "mixed";
+  contentScope?: string[];
   sources: Source[];
   match: "all" | "any";
   rules: Rule[];
@@ -391,6 +392,7 @@ export interface CollectionPreview {
   items: TitleCard[];
   warnings: string[];
   tookMs: number;
+  buildItems?: TitleCard[];
   popularityRange?: { low: number; high: number };
 }
 

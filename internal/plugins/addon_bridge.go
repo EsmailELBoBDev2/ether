@@ -28,6 +28,9 @@ func (m *Manager) AddonFetch(ctx context.Context, id, route string) (Response, e
 	if !strings.HasPrefix(route, "/") || strings.Contains(route, "..") || len(route) > 4096 {
 		return Response{}, &ValidationError{[]FieldError{{"route", "must be an add-on path such as /catalog/movie/top.json"}}}
 	}
+	m.mu.Lock()
+	recordEpoch := m.runtimeEpoch[id]
+	m.mu.Unlock()
 	rec, err := m.store.record(ctx, id)
 	if err != nil {
 		return Response{}, err
@@ -46,7 +49,7 @@ func (m *Manager) AddonFetch(ctx context.Context, id, route string) (Response, e
 	if rec.SourceURL == "" {
 		return Response{}, ErrNoAddon
 	}
-	rt, err := m.addonRuntime(rec)
+	rt, err := m.addonRuntime(ctx, rec, recordEpoch)
 	if err != nil {
 		return Response{}, err
 	}
@@ -56,28 +59,44 @@ func (m *Manager) AddonFetch(ctx context.Context, id, route string) (Response, e
 }
 
 // addonRuntime is the add-on transport for a plugin that wraps one.
-func (m *Manager) addonRuntime(r Record) (Runtime, error) {
+func (m *Manager) addonRuntime(ctx context.Context, r Record, recordEpoch uint64) (Runtime, error) {
 	if m.settingsQuarantined(r.ID) {
 		return nil, ErrDisabled
 	}
 	key := r.ID + addonRuntimeSuffix
 	m.mu.Lock()
+	if m.runtimeReplacing[r.ID] || recordEpoch != m.runtimeEpoch[r.ID] {
+		m.mu.Unlock()
+		return nil, ErrUnavailable
+	}
 	rt, ok := m.runtimes[key]
 	f, hasFactory := m.fatories["remote"]
 	m.mu.Unlock()
 	if ok {
 		return rt, nil
 	}
+	current, err := m.store.record(ctx, r.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !current.Enabled || string(current.ManifestRaw) != string(r.ManifestRaw) || current.SourceURL != r.SourceURL {
+		return nil, ErrUnavailable
+	}
 	if !hasFactory {
 		return nil, ErrNoRuntime
 	}
 	plain := r.Manifest
 	plain.Ether = nil // the add-on side is a plain Stremio add-on
-	rt, err := f(Installed{ID: r.ID, Manifest: plain, SourceURL: r.SourceURL, Host: m.HostFor(r.ID)})
+	rt, err = f(Installed{ID: r.ID, Manifest: plain, SourceURL: r.SourceURL, Host: m.HostFor(r.ID)})
 	if err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
+	if recordEpoch != m.runtimeEpoch[r.ID] || m.runtimeReplacing[r.ID] {
+		m.mu.Unlock()
+		_ = rt.Close()
+		return nil, ErrUnavailable
+	}
 	if existing, ok := m.runtimes[key]; ok {
 		m.mu.Unlock()
 		_ = rt.Close()

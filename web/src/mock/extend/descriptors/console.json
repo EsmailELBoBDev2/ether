@@ -693,7 +693,7 @@
     "id": "recommendations",
     "owner": "builtin",
     "label": {
-      "source": "Home screens"
+      "source": "Home Screens"
     },
     "hint": {},
     "icon": "LayoutTemplate",
@@ -1393,7 +1393,7 @@
     "id": "recommendations",
     "owner": "builtin",
     "label": {
-      "source": "Home screens"
+      "source": "Home Screens"
     },
     "hint": {},
     "icon": "LayoutTemplate",

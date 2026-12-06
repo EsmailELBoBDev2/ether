@@ -305,6 +305,10 @@ export function LibraryPage() {
               libraryScope={{
                 id: lib.id,
                 type: catalogType,
+                arrSource:
+                  lib.sources?.length === 1 && lib.sources[0]?.startsWith("arr:")
+                    ? lib.sources[0].slice(4)
+                    : undefined,
               }}
             />
           )

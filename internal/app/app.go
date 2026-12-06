@@ -67,6 +67,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/plexwatch"
 	"github.com/braedonsaunders/ether/internal/prefetch"
 	"github.com/braedonsaunders/ether/internal/prerolls"
+	"github.com/braedonsaunders/ether/internal/ramcache"
 	"github.com/braedonsaunders/ether/internal/ratings"
 	"github.com/braedonsaunders/ether/internal/recommend"
 	"github.com/braedonsaunders/ether/internal/releasehealth"
@@ -270,12 +271,14 @@ type App struct {
 	simklDevice         *simkl.DeviceManager
 	mdblistTokens       *mdblist.TokenStore
 	llm                 *llm.Service
+	llmHealth           llm.HealthTracker
 	recommend           *recommend.Recommender
 	personalize         *personalize.Engine
 	subtitles           *subtitles.Service
 	lang                *langfeat.Service
 	fetcher             *usenet.Fetcher
 	cache               *segcache.Cache
+	memoryCache         *ramcache.Cache
 	mediaFiles          *blobcache.Cache
 	cacheConfig         atomic.Pointer[config.Cache]
 	engine              *stream.Engine
@@ -710,6 +713,11 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	for _, problem := range append(admin.ValidateConfig(cfg), validatePlaybackConfig(cfg)...) {
 		a.log.Warn("saved configuration needs attention", "field", problem.Field, "reason", problem.Message)
 	}
+	if a.deployment == nil || cfg.Server.NodeRoles.FullServer() || cfg.Server.NodeRoles.Has(config.RoleSource) || cfg.Server.NodeRoles.Has(config.RoleTranscode) {
+		a.memoryCache = ramcache.New()
+		a.memoryCache.SetBudget(cfg.Cache.MemoryBytes)
+		a.closers = append(a.closers, a.memoryCache.Close)
+	}
 	if a.deployment != nil && !cfg.Server.NodeRoles.FullServer() {
 		if cfg.Server.NodeRoles.Has(config.RoleServer) {
 			if err := a.buildServerRole(ctx, cfg); err != nil {
@@ -825,6 +833,7 @@ func (a *App) applyConfig(c config.Config) {
 	c.Cache = c.EffectiveCache()
 	a.applyOutbound(c)
 	a.tmdb.UpdateConfig(c.Catalog)
+	a.llmHealth.SetConfig(c.LLM)
 	a.llm.UpdateConfig(c.LLM)
 	a.fetcher.UpdateConfig(c.Usenet)
 	a.sites.ApplyConfig(c)

@@ -28,12 +28,13 @@ const maxMembers = 5000
 
 // buildResult is one evaluation of a spec.
 type buildResult struct {
-	keys      []core.RatingKey // sorted members, before the spec's limit
-	total     int              // matches (may exceed len(keys) when capped)
-	warnings  []string
-	snap      *snapshot
-	personal  []*rule // per-user rules, applied when serving
-	personalX []*rule // per-user exclusions, applied when serving
+	keys       []core.RatingKey // sorted members, before the spec's limit
+	total      int              // matches (may exceed len(keys) when capped)
+	warnings   []string
+	incomplete bool
+	snap       *snapshot
+	personal   []*rule // per-user rules, applied when serving
+	personalX  []*rule // per-user exclusions, applied when serving
 	// unshared (only for match "any" with per-user rules) lists members that
 	// met none of the shared rules; they need a per-user rule to hold.
 	unshared map[core.RatingKey]bool
@@ -71,7 +72,7 @@ type cand struct {
 // evaluate runs a spec end to end: gather, join, filter, sort.
 func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt evalOptions) (*buildResult, error) {
 	sp := cloneSpec(spIn)
-	Normalize(&sp)
+	s.normalizeScope(ctx, &sp)
 	if err := s.validate(&sp); err != nil {
 		return nil, err
 	}
@@ -129,6 +130,7 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 		}
 	}
 	for i, r := range results {
+		res.incomplete = res.incomplete || r.incomplete || r.err != nil
 		if r.err != nil {
 			if len(results) > 1 && anySourceOK {
 				res.warnings = append(res.warnings, fmt.Sprintf("%s: %v", sourceName(sp.Sources[i]), r.err))
@@ -313,6 +315,17 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 				m[x] = true
 			}
 		}
+	}
+	if sp.HasLibraryScope() {
+		keys := make([]core.RatingKey, len(cands))
+		for i, c := range cands {
+			keys[i] = c.e.key
+		}
+		members, err := s.scopedMembers(ctx, sp, keys)
+		if err != nil {
+			return nil, err
+		}
+		cands = slices.DeleteFunc(cands, func(c *cand) bool { return !members[c.e.key] })
 	}
 	for k, as := range assured {
 		if c := seen[k]; c != nil {

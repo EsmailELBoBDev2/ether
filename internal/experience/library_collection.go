@@ -2,6 +2,7 @@ package experience
 
 import (
 	"context"
+	"slices"
 	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -206,4 +207,42 @@ func (s *Service) indexedLibraryFilter(ctx context.Context, v *core.User, lib co
 		f.IncludeKeys = []core.RatingKey{}
 	}
 	return f, nil
+}
+
+// Parent-only routes cannot tell which library the viewer opened. Use Arr
+// membership when the request carries that scope or the show is reachable
+// only through Arr libraries.
+func (s *Service) arrChildSources(ctx context.Context, v *core.User, parent *core.Title, scoped []string) []string {
+	if s.d.ArrChildren == nil || s.d.PluginLibraries == nil || (parent.Type != core.TypeShow && parent.Type != core.TypeSeason) {
+		return nil
+	}
+	show := parent.Key
+	if parent.Type == core.TypeSeason {
+		show = parent.ShowKey
+	}
+	if len(scoped) == 0 && v.AllowsLibrary(core.LibraryShows) {
+		if lib, err := s.d.PluginLibraries.Library(ctx, core.LibraryShows); err == nil && !lib.Hidden && lib.Source == core.LibraryBuiltin {
+			if _, _, published := s.publishedLibrary(ctx, lib); published {
+				return nil
+			}
+		}
+	}
+	var sources []string
+	for _, lib := range s.allowedFilterLibraries(ctx, v) {
+		if filterMediaType(lib) != core.TypeShow {
+			continue
+		}
+		if len(scoped) > 0 && (!lib.ArrBacked() || !slices.Contains(scoped, lib.Sources[0])) {
+			continue
+		}
+		member, err := s.d.PluginLibraries.MemberOf(ctx, lib, show)
+		if err != nil || !member {
+			continue
+		}
+		if !lib.ArrBacked() {
+			return nil
+		}
+		sources = append(sources, lib.Sources[0])
+	}
+	return slices.Compact(sources)
 }

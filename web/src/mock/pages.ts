@@ -26,8 +26,12 @@ interface Deps {
   card: (t: FakeTitle) => TitleCard;
   libraries: () => PageLibrary[];
   viewers: () => { id: number; title: string }[];
-  collections: () => Pick<CollectionSpec, "id" | "name" | "mediaType" | "builtIn" | "sources">[];
+  collections: () => Pick<
+    CollectionSpec,
+    "id" | "name" | "mediaType" | "contentScope" | "builtIn" | "sources"
+  >[];
   collectionMembers: (index: number) => FakeTitle[];
+  matchesCollectionScope: (title: FakeTitle, scope: string) => boolean;
 }
 
 type Json = { status: number; body: unknown };
@@ -113,6 +117,22 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
           ["day", "Today"],
         ]),
       ],
+      look: {},
+    },
+    {
+      kind: "acclaimed-unseen",
+      title: "Acclaimed & Unseen",
+      description: "Highly rated films each viewer hasn't seen, ordered by their taste.",
+      group: "top",
+      personal: true,
+      look: {},
+    },
+    {
+      kind: "genre-showcase",
+      title: "Acclaimed in a Genre",
+      description: "Well-rated, popular titles grouped by genre, with a fresh selection each day.",
+      group: "top",
+      personal: false,
       look: {},
     },
     {
@@ -727,6 +747,8 @@ export function createPagesMock(deps: Deps) {
         name: c.name,
         count: 24,
         mediaType: c.mediaType ?? "movie",
+        contentScope:
+          c.contentScope ?? (c.mediaType === "mixed" ? ["movie", "show"] : [c.mediaType]),
       })),
     };
   }
@@ -765,6 +787,13 @@ export function createPagesMock(deps: Deps) {
     source?: PageRow["source"],
   ): TitleCard[] {
     const pool = deps.catalog.filter((t) => {
+      if (source?.kind === "acclaimed-unseen" && (t.type !== "movie" || (t.rating ?? 0) < 7.3))
+        return false;
+      if (
+        source?.kind === "genre-showcase" &&
+        ((t.rating ?? 0) < 7 || !t.genres?.includes("Drama"))
+      )
+        return false;
       if (source?.kind === "made-in-a-country" && t.country !== (source.params?.country || "US"))
         return false;
       if (
@@ -914,7 +943,7 @@ export function createPagesMock(deps: Deps) {
         );
         continue;
       }
-      if (viewer === 0 && info?.personal && !surface) {
+      if (viewer === 0 && info?.personal && !surface && r.source.kind !== "acclaimed-unseen") {
         ghost("", { emptyReason: "personal" });
         continue;
       }
@@ -1287,7 +1316,7 @@ export function createPagesMock(deps: Deps) {
               date === "added" ? title.addedAt : title.released;
             let titles = members.filter(
               (title) =>
-                (media === "all" || title.type === media) &&
+                deps.matchesCollectionScope(title, media) &&
                 (b.viewer !== KID ||
                   title.contentRating === "G" ||
                   title.contentRating === "PG" ||

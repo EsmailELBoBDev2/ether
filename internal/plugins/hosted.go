@@ -214,7 +214,7 @@ func (r *hostedRuntime) Call(ctx context.Context, req Request) (Response, error)
 		headers = cloneHeaders(headers)
 		headers["X-Ether-Locale"] = req.Locale
 	}
-	resp, err := r.p.Call(ctx, wasm.Request{Op: req.Op, ID: req.ID, Method: req.Method, Path: req.Path, Query: q, Headers: headers, Body: req.Body, BodyBase64: req.BodyBase64, ContentType: req.ContentType, Upload: req.Upload, Foreground: req.Foreground, Deadline: req.Deadline, AISearch: req.AISearch, CacheHintSearch: req.CacheHintSearch})
+	resp, err := r.p.Call(ctx, wasm.Request{HostAPIVersion: HostedAPIVersion, SearchPurpose: req.SearchPurpose, Op: req.Op, ID: req.ID, Method: req.Method, Path: req.Path, Query: q, Headers: headers, Body: req.Body, BodyBase64: req.BodyBase64, ContentType: req.ContentType, Upload: req.Upload, Foreground: req.Foreground, Deadline: req.Deadline, AISearch: req.AISearch, CacheHintSearch: req.CacheHintSearch})
 	if err != nil {
 		return Response{}, err
 	}
@@ -300,7 +300,11 @@ func (m *Manager) HotReady(pluginID string) (HotRuntime, bool) {
 	m.mu.Lock()
 	rt, ok := m.runtimes[pluginID]
 	shadow := m.shadow[pluginID]
+	replacing := m.runtimeReplacing[pluginID]
 	m.mu.Unlock()
+	if replacing {
+		return nil, false
+	}
 	if shadow {
 		// A plugin in shadow mode never changes real picks; replay and the
 		// shadow report show what it would have done.

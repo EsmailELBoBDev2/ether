@@ -17,11 +17,6 @@ const (
 	StatisticsSecond = hoststat.SpanSec
 )
 
-// DeviceObservationDashboard observes requests without changing the device list.
-type DeviceObservationDashboard interface {
-	ObserveDevice(string, string, string)
-}
-
 type Dashboard interface {
 	SeeDevice(clientID, name, platform string) StatisticsDevice
 	Devices() []StatisticsDevice
@@ -30,6 +25,12 @@ type Dashboard interface {
 	Media(StatisticsQuery) StatisticsPage
 	RecordBytes(accountID int64, accountName, clientID, deviceName, platform string, lan bool, n int64)
 	RecordPlay(accountID int64, accountName, clientID string, metadataType int, durationSec int64)
+}
+
+// DeviceObserver is an optional Dashboard capability: it records device
+// activity without waiting for a durable device ID.
+type DeviceObserver interface {
+	ObserveDevice(clientID, name, platform string)
 }
 
 type ResourceStatistics interface {

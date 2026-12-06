@@ -589,6 +589,7 @@ export interface EtherConfig {
     inProgressPinMaxAge?: string;
     dir: string;
     budgetBytes: number;
+    memoryBytes?: number;
     libraryBudgetBytes?: number;
     prefetchNextEpisode: boolean;
     prefetchBytes: number;
@@ -1128,6 +1129,13 @@ export interface FieldError {
 }
 
 export const REDACTED = "••••";
+
+export interface LLMHealth {
+  configured: boolean;
+  lastSuccessAt?: string;
+  lastError?: string;
+  consecutiveFailures: number;
+}
 
 /** A language-model service from GET /llm/providers (internal/config/llm.go). */
 export interface LLMProvider {

@@ -777,7 +777,11 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 	if f.Kids {
 		conds = append(conds, "EXISTS (SELECT 1 FROM catalog_genres kg WHERE kg.key=t.key AND kg.genre='Kids')")
 	}
-	if !membershipOnly {
+	arrSource := arrLibrarySource(f)
+	if arrSource != "" {
+		conds = append(conds, c.arrDownloadedSQL("t"), "t.adult=0")
+		args = append(args, arrSource)
+	} else if !membershipOnly {
 		if tier != browseMirrored && cfg.ShowUpcomingMovies && f.RuleVisibility == "" && (f.Type == "" || f.Type == core.TypeMovie) {
 			upcoming := "t.type='movie' AND t.release_known=1 AND t.released_ts>? AND ((?<=0 AND ?<=0) OR (?>0 AND t.popularity>=?) OR (?>0 AND t.vote_count>=?))"
 			if tier == browseUpcomingOutsideMirror {
@@ -802,33 +806,35 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 			args = append(args, ga...)
 		}
 	}
-	for _, hidden := range []struct {
-		kind string
-		seq  int64
-	}{
-		{"movie", f.HiddenMovieSeq}, {"show", f.HiddenShowSeq},
-	} {
-		if hidden.seq != 0 {
-			conds = append(conds, c.orPlaybackPin("t", "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind=? AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.key)"))
-			args = append(args, hidden.kind, hidden.seq, hidden.seq)
-		}
-	}
-	// Facets query children directly rather than through storedEpisodesWhere.
-	// They inherit their show's decision and episodes apply their own too.
-	if (f.Type == core.TypeEpisode || f.Type == core.TypeSeason) && f.HiddenShowSeq != 0 {
-		conds = append(conds, c.orPlaybackPin("t", "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind='show' AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.show_key)"))
-		args = append(args, f.HiddenShowSeq, f.HiddenShowSeq)
-	}
-	if f.Type == core.TypeEpisode && f.HiddenEpisodeSeq != 0 {
-		clause := "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind='episode' AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.key)"
-		args = append(args, f.HiddenEpisodeSeq, f.HiddenEpisodeSeq)
-		if len(f.AvailabilityKeepKeys) > 0 {
-			clause = "(" + clause + " OR t.key IN (" + placeholders(len(f.AvailabilityKeepKeys)) + "))"
-			for _, key := range f.AvailabilityKeepKeys {
-				args = append(args, key)
+	if arrSource == "" {
+		for _, hidden := range []struct {
+			kind string
+			seq  int64
+		}{
+			{"movie", f.HiddenMovieSeq}, {"show", f.HiddenShowSeq},
+		} {
+			if hidden.seq != 0 {
+				conds = append(conds, c.orPlaybackPin("t", "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind=? AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.key)"))
+				args = append(args, hidden.kind, hidden.seq, hidden.seq)
 			}
 		}
-		conds = append(conds, c.orPlaybackPin("t", clause))
+		// Facets query children directly rather than through storedEpisodesWhere.
+		// They inherit their show's decision and episodes apply their own too.
+		if (f.Type == core.TypeEpisode || f.Type == core.TypeSeason) && f.HiddenShowSeq != 0 {
+			conds = append(conds, c.orPlaybackPin("t", "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind='show' AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.show_key)"))
+			args = append(args, f.HiddenShowSeq, f.HiddenShowSeq)
+		}
+		if f.Type == core.TypeEpisode && f.HiddenEpisodeSeq != 0 {
+			clause := "NOT EXISTS (SELECT 1 FROM availability_hidden ah WHERE ah.kind='episode' AND ah.from_seq<=? AND ah.to_seq>? AND ah.rating_key=t.key)"
+			args = append(args, f.HiddenEpisodeSeq, f.HiddenEpisodeSeq)
+			if len(f.AvailabilityKeepKeys) > 0 {
+				clause = "(" + clause + " OR t.key IN (" + placeholders(len(f.AvailabilityKeepKeys)) + "))"
+				for _, key := range f.AvailabilityKeepKeys {
+					args = append(args, key)
+				}
+			}
+			conds = append(conds, c.orPlaybackPin("t", clause))
+		}
 	}
 	if f.KnownAddedDate {
 		// Same membership as airAddedSQL<>0. Browse already requires the
@@ -888,7 +894,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 	}
 	// Rule browsing gates like everything else: its totals must match the
 	// titles queryTitles hands back, which never include ungated movies.
-	if !membershipOnly && cfg.ReleaseMode == config.ModeDigital && !(f.DigitalDiscovery && f.HiddenMovieSeq != 0) {
+	if arrSource == "" && !membershipOnly && cfg.ReleaseMode == config.ModeDigital && !(f.DigitalDiscovery && f.HiddenMovieSeq != 0) {
 		gateSQL := homeReleaseSQL("t")
 		if cfg.ShowUpcomingMovies {
 			gateSQL = "(t.type='movie' AND t.release_known=1 AND t.released_ts>? OR (" + gateSQL + "))"
@@ -897,7 +903,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		conds = append(conds, c.orPlaybackPin("t", gateSQL))
 		args = append(args, homeReleaseCutoff(c.now()), homeReleaseDeadline(c.now(), cfg.HomeReleaseOffsetDays))
 	}
-	if f.DigitalDiscovery && f.HiddenMovieSeq == 0 {
+	if arrSource == "" && f.DigitalDiscovery && f.HiddenMovieSeq == 0 {
 		// FilterDiscovery admits digital-mode movies only when a passed
 		// home date is known. Local and explicitly upcoming movies bypass
 		// that evidence window, as they do in the availability service.
@@ -921,7 +927,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		conds = append(conds, "(t.manual_type='' OR t.manual_library=?)")
 		args = append(args, f.ManualLibraryID)
 	}
-	if hasRestrictedCatalogueSources(f.CatalogueSources) {
+	if hasRestrictedCatalogueSources(f.CatalogueSources) && !(arrSource != "" && (f.Type == core.TypeEpisode || f.Type == core.TypeSeason)) {
 		marks := make([]string, len(f.CatalogueSources))
 		for i, id := range f.CatalogueSources {
 			marks[i] = "?"
@@ -1352,7 +1358,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 			}
 		}
 	}
-	if !membershipOnly && f.RuleVisibility == "" {
+	if arrSource == "" && !membershipOnly && f.RuleVisibility == "" {
 		// The unary plus keeps "released by now" (nearly every title) from
 		// steering the plan: without planner statistics SQLite took it as a
 		// selective range on catalog_titles_type_browse_count and sorted the

@@ -124,7 +124,7 @@ func (s *Service) GatherArrCatalogueSource(ctx context.Context, a config.ArrInte
 		return CatalogueSync{}, err
 	}
 	result, err := s.ResolveArrItems(ctx, a, items)
-	if err != nil || a.Kind != "sonarr" || a.ArrPath == "" {
+	if err != nil || a.Kind != "sonarr" {
 		return result, err
 	}
 	// File discovery is best effort. A failure reading one show's files

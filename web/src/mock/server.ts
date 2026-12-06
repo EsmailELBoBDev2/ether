@@ -110,6 +110,7 @@ const MOCK_EQUIVALENTS: Record<string, string[]> = {
 const NOW = () => new Date();
 
 export interface FakeOptions {
+  arrDemo?: boolean;
   manualTitles?: boolean;
   /** Owner-installed Vela client; absent by default. */
   velaInstalled?: boolean;
@@ -122,6 +123,7 @@ export interface FakeOptions {
   bootstrap?: Partial<Bootstrap>;
   collectionBulkDemo?: boolean;
   collectionRowsDemo?: boolean;
+  collectionBuildDemo?: boolean;
   /** Preview the one-time release notes drawer after an update. */
   whatsNew?: boolean;
   /** Preview an update status in the header and Maintenance › Updates. */
@@ -169,6 +171,7 @@ export interface FakeOptions {
   clientsDir?: "ro" | "ro-missing";
   /** Simulates ETHER_AI_BASE_URL + ETHER_AI_MODEL applied once on an untouched instance. */
   envBuiltInAI?: boolean;
+  llmHealth?: "healthy" | "failing";
   hostedHealth?: boolean;
 }
 
@@ -1271,10 +1274,57 @@ export function createFakeServer(opts: FakeOptions = {}) {
     state.collections.push(spec);
   }
 
+  const demoBuildItems = new Map<string, TitleCard[]>();
+  if (opts.collectionBuildDemo) {
+    for (const [id, name] of [
+      ["festival-picks", "Festival Picks"],
+      ["weekend-watchlist", "Weekend Watchlist"],
+    ] as const) {
+      const spec = normalizeSpec({
+        id,
+        name,
+        sources: [{ kind: "mdblist", url: `https://mdblist.com/lists/demo/${id}` }],
+        refresh: "hourly",
+        sort: "source",
+        limit: id === "festival-picks" ? 5 : 6,
+        lastBuiltAt: new Date(Date.now() - 3 * 3600_000).toISOString(),
+      });
+      const { items } = evaluate(spec);
+      const savedItems =
+        id === "festival-picks"
+          ? [
+              items[2]!,
+              card(
+                catalog.find(
+                  (title) =>
+                    title.type === "movie" && !items.some((item) => item.key === title.key),
+                )!,
+              ),
+              items[0]!,
+              items[3]!,
+            ]
+          : items;
+      demoBuildItems.set(id, savedItems);
+      state.collections.push({ ...spec, itemCount: savedItems.length });
+    }
+  }
+
   if (opts.collectionRowsDemo) {
     for (const [kind, name, description, updates] of [
       ["trending", "Trending", "Titles trending on TMDB in the time you choose.", "live"],
       ["recently-added", "Recently Added", "Newest additions to a library", "live"],
+      [
+        "acclaimed-unseen",
+        "Acclaimed & Unseen",
+        "Highly rated films each viewer hasn't seen, ordered by their taste.",
+        "viewer",
+      ],
+      [
+        "genre-showcase",
+        "Acclaimed in a Genre",
+        "Well-rated, popular titles grouped by genre, with a fresh selection each day.",
+        "viewer",
+      ],
       [
         "newly-available-episodes",
         "Newly available episodes",
@@ -1381,10 +1431,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
   // ---- Collection evaluation ---------------------------------------------------
 
   function candidates(spec: CollectionSpec): FakeTitle[] {
-    const media = (t: FakeTitle) => spec.mediaType === "mixed" || t.type === spec.mediaType;
+    const scope = spec.contentScope ?? [spec.mediaType];
+    const allowed = (title: FakeTitle) =>
+      scope.some((choice) => matchesCollectionScope(title, choice));
     const out = new Map<string, FakeTitle>();
     for (const s of spec.sources) {
-      for (const t of sourceTitles(s)) if (media(t) || s.kind === "titles") out.set(t.key, t);
+      for (const t of sourceTitles(s)) if (allowed(t)) out.set(t.key, t);
     }
     return [...out.values()];
   }
@@ -1393,6 +1445,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
     switch (s.kind) {
       case "catalog":
         return catalog;
+      case "ether-row:acclaimed-unseen":
+        return catalog.filter((t) => t.type === "movie" && (t.rating ?? 0) >= 7.3);
+      case "ether-row:genre-showcase":
+        return catalog.filter((t) => (t.rating ?? 0) >= 7 && t.genres?.includes("Drama"));
       case "titles":
         return s.keys.map((k) => byKey.get(k)).filter((t): t is FakeTitle => Boolean(t));
       case "tmdbPerson":
@@ -1576,7 +1632,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     return false;
   }
 
-  function evaluate(spec: CollectionSpec) {
+  function evaluate(spec: CollectionSpec, compareBuild = false) {
     const started = performance.now();
     const warnings: string[] = [];
     let items = candidates(spec);
@@ -1634,13 +1690,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
     const limited = spec.limit > 0 ? items.slice(0, spec.limit) : items;
     const shown =
       spec.rotate && spec.rotate.size > 0 ? limited.slice(0, spec.rotate.size) : limited;
+    const titleCard = (title: FakeTitle) => ({
+      ...card(title),
+      voteCount: title.votes,
+      popularity: title.popularity,
+    });
     return {
       total,
+      ...(compareBuild ? { buildItems: limited.slice(0, 5000).map(titleCard) } : {}),
       matchedTotal: items.length,
       popularityRange,
-      items: shown
-        .slice(0, 60)
-        .map((title) => ({ ...card(title), voteCount: title.votes, popularity: title.popularity })),
+      items: shown.slice(0, 60).map(titleCard),
       warnings,
       tookMs: Math.max(1, Math.round(performance.now() - started)) + 9,
     };
@@ -2574,6 +2634,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#6d28d9"/><path d="M14 17h9a9 9 0 0 1 9 9v23a9 9 0 0 0-9-9h-9zm36 0h-9a9 9 0 0 0-9 9v23a9 9 0 0 1 9-9h9z" fill="none" stroke="#f5f3ff" stroke-width="3.5" stroke-linejoin="round"/></svg>',
   )}`;
   const mockArrTitles = new Set<string>();
+  const arrDemoTitle = opts.arrDemo ? catalog.find((title) => title.type === "movie") : undefined;
   const mockArr: {
     id: string;
     kind: string;
@@ -2783,6 +2844,21 @@ export function createFakeServer(opts: FakeOptions = {}) {
       sync: { pluginId: "demo", kindKey: "book", generation: 1, items: 2 },
     },
   ];
+  if (arrDemoTitle) {
+    mockLibs.push({
+      id: 10,
+      key: "radarr-movies",
+      name: "Radarr movies",
+      source: "catalogue",
+      sources: ["arr:demo-radarr"],
+      rules: [],
+      mediaType: "movie",
+      sort: 10,
+      hidden: false,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    });
+  }
   mockLibs.push({
     id: 4,
     key: "weekend",
@@ -2924,6 +3000,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
     },
     sync: { pluginId: "ether.music", kindKey: "recording", generation: 1, items: 18 },
   });
+  function matchesCollectionScope(title: FakeTitle, scope: string): boolean {
+    if (scope === "all" || scope === "mixed" || scope === title.type) return true;
+    if (!scope.startsWith("library:")) return false;
+    const library = mockLibs.find((lib) => `library:${lib.id}` === scope);
+    if (!library || library.source === "plugin" || library.mediaType !== title.type) return false;
+    return !hiddenByRules(
+      title,
+      (library.rules ?? []) as VisibilityGroup[],
+      String(library.visibilityDefault ?? "show"),
+    );
+  }
   const pagesMock = createPagesMock({
     metadataListsAvailable: () =>
       metadataSources().some((source) => source.id === "tmdb" && source.configured),
@@ -2950,6 +3037,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         }),
     viewers: () => VIEWERS.map((v) => ({ id: v.id, title: v.title })),
     collections: () => state.collections,
+    matchesCollectionScope,
     collectionMembers: (index) => {
       const collection = state.collections[index];
       if (!collection) return [];
@@ -3329,7 +3417,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
             mockArr
               .filter((row) => row.mode === "full" && !row.disabled)
               .map((row) => {
-                const member = mockArrTitles.has(`${row.id}:${key}`);
+                const libraries = mockLibs
+                  .filter(
+                    (lib) => JSON.stringify(lib.sources) === JSON.stringify([`arr:${row.id}`]),
+                  )
+                  .map((lib) => lib.name);
+                const downloaded = libraries.length > 0 && key === arrDemoTitle?.key;
+                const member = downloaded || mockArrTitles.has(`${row.id}:${key}`);
                 return {
                   connection: row.id,
                   name: row.name,
@@ -3338,7 +3432,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
                   writable: true,
                   canAdd: !member,
                   monitored: member,
-                  downloaded: false,
+                  downloaded,
+                  libraries,
+                  fileIssue: downloaded ? "mapping" : undefined,
                   profile: member ? "HD-1080p" : undefined,
                   tags: member ? ["ether"] : [],
                 };
@@ -5356,6 +5452,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
         state.lockouts = [];
         return json({ ok: true, cleared });
       }
+      case "GET /llm/health": {
+        const configured =
+          state.config.llm.enabled && Boolean(state.config.llm.model || state.config.llm.builtIn);
+        const scenario = configured ? opts.llmHealth : undefined;
+        return json({
+          configured,
+          lastSuccessAt: scenario ? "2026-12-06T18:20:00Z" : undefined,
+          lastError: scenario === "failing" ? "unavailable" : undefined,
+          consecutiveFailures: scenario === "failing" ? 3 : 0,
+        });
+      }
       case "GET /llm/providers":
         return json({ providers: MOCK_LLM_PROVIDERS });
       case "POST /llm/models": {
@@ -6857,7 +6964,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             tookMs: 0,
           });
         }
-        return json(evaluate(spec));
+        return json(evaluate(spec, q.get("compareBuild") === "true"));
       }
       case "GET /collections/templates":
         return json({ templates: TEMPLATES });
@@ -7276,7 +7383,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const sort = q.get("sort");
         const ruleVisibility = q.get("ruleVisibility");
         const ruleGroups = JSON.parse(q.get("rules") || "[]") as VisibilityGroup[];
-        const items = catalog.filter(
+        const pool = arrDemoTitle && q.get("libraryId") === "10" ? [arrDemoTitle] : catalog;
+        const items = pool.filter(
           (t) =>
             (!ruleVisibility ||
               hiddenByRules(t, ruleGroups, q.get("ruleFallback") ?? "show") ===
@@ -7636,8 +7744,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
       if (seg[2] === "usage" && method === "GET") {
         return json({ uses: pagesMock.collectionUsage(id) } satisfies CollectionUsage);
       }
+      if (seg[2] === "saved-build" && method === "GET") {
+        return json({
+          items: demoBuildItems.get(id) ?? evaluate(current, true).buildItems,
+          lastBuiltAt: current.lastBuiltAt,
+        });
+      }
       if (seg[2] === "rebuild" && method === "POST") {
-        const r = evaluate(current);
+        const r = evaluate(current, true);
+        demoBuildItems.delete(id);
         current.itemCount = r.total;
         current.lastBuiltAt = new Date().toISOString();
         return json({ job: id, id });
@@ -7655,6 +7770,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           itemCount: evaluate(spec).total,
           lastBuiltAt: new Date().toISOString(),
         };
+        demoBuildItems.delete(id);
         state.collections[idx] = saved;
         return json(saved);
       }

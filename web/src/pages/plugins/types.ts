@@ -784,7 +784,7 @@ export function buildPlacements(
         href = "/collections/new";
         break;
       case "rowSource":
-        area = t("Home screens");
+        area = t("Home Screens");
         href = "/recommendations";
         break;
       case "liveTVSource":

@@ -569,6 +569,8 @@ type User struct {
 	UpdatedAt time.Time `json:"-"`
 	// Delegated marks short-lived server credentials; these never grant owner access.
 	Delegated bool `json:"-"`
+	// PlexRestricted marks a managed Plex Home profile.
+	PlexRestricted bool `json:"-"`
 	// Hidden hides the viewer from public sign-in user pickers (Jellyfin/Emby IsHidden).
 	Hidden   bool   `json:"-"`
 	ID       int64  `json:"id"` // local id
@@ -886,11 +888,23 @@ type ManualFilePage struct {
 // ServerStreamLimitError identifies a refusal by the server's concurrent
 // stream cap. It also matches ErrStreamLimit for generic admission handling.
 type ServerStreamLimitError struct {
-	Limit int
+	Limit                      int
+	UsenetConnectionsPerStream int
 }
 
 func (e *ServerStreamLimitError) Error() string {
+	if e.UsenetConnectionsPerStream > 0 {
+		return e.UsenetMessage()
+	}
 	return fmt.Sprintf("%s: server is at its limit of %d streams", ErrStreamLimit, e.Limit)
 }
 
 func (e *ServerStreamLimitError) Unwrap() error { return ErrStreamLimit }
+
+// UsenetMessage describes the automatic cap without changing the per-user error.
+func (e *ServerStreamLimitError) UsenetMessage() string {
+	if e.Limit == 1 {
+		return fmt.Sprintf("The Usenet stream is in use. Ether allows one stream per %d Usenet connections. Stop another stream, or set a server-wide limit in Playback settings.", e.UsenetConnectionsPerStream)
+	}
+	return fmt.Sprintf("All %d Usenet streams are in use. Ether allows one stream per %d Usenet connections. Stop another stream, or set a server-wide limit in Playback settings.", e.Limit, e.UsenetConnectionsPerStream)
+}

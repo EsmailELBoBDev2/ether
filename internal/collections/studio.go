@@ -105,7 +105,7 @@ func (s *Service) GetSpec(ctx context.Context, id string) (*core.CollectionSpec,
 // CreateSpec validates, saves and builds a new collection. The build is
 // bounded; if it runs long it finishes in the background.
 func (s *Service) CreateSpec(ctx context.Context, sp core.CollectionSpec) (*core.CollectionSpec, error) {
-	Normalize(&sp)
+	s.normalizeScope(ctx, &sp)
 	if err := s.validate(&sp); err != nil {
 		return nil, err
 	}
@@ -121,7 +121,7 @@ func (s *Service) CreateSpec(ctx context.Context, sp core.CollectionSpec) (*core
 // remote catalogues lets the scheduler build them in bounded batches instead
 // of launching a burst of concurrent upstream requests.
 func (s *Service) CreateSpecDeferred(ctx context.Context, sp core.CollectionSpec) (*core.CollectionSpec, error) {
-	Normalize(&sp)
+	s.normalizeScope(ctx, &sp)
 	if err := s.validate(&sp); err != nil {
 		return nil, err
 	}
@@ -139,7 +139,7 @@ func (s *Service) UpdateSpec(ctx context.Context, id string, sp core.CollectionS
 	if err != nil {
 		return nil, err
 	}
-	if err := s.prepareUpdate(row, &sp); err != nil {
+	if err := s.prepareUpdate(ctx, row, &sp); err != nil {
 		return nil, err
 	}
 	keepBuild := row.buildHash != "" && !row.lastBuilt.IsZero() && membershipSpecEqual(row.spec, sp)
@@ -160,14 +160,14 @@ func (s *Service) UpdateSpec(ctx context.Context, id string, sp core.CollectionS
 }
 
 // prepareUpdate applies the Studio's validation rules to an existing collection.
-func (s *Service) prepareUpdate(row *specRow, sp *core.CollectionSpec) error {
+func (s *Service) prepareUpdate(ctx context.Context, row *specRow, sp *core.CollectionSpec) error {
 	if src, dynamic := etherSource(row.spec); row.builtin && dynamic {
 		next, ok := etherSource(*sp)
 		if !ok || next.Kind != src.Kind || next.List != src.List {
 			return &ValidationError{Fields: map[string]string{"sources": "Keep this collection’s Ether row source"}}
 		}
 	}
-	Normalize(sp)
+	s.normalizeScope(ctx, sp)
 	// If the owner swapped away from the synced add-on catalogue source,
 	// detach the add-on sync metadata automatically.
 	if sp.AddonSync != nil {
@@ -217,7 +217,7 @@ func (s *Service) UpdateSpecFromAddonSync(ctx context.Context, id string, mutate
 	}
 	sp := cloneSpec(row.spec)
 	warnings, setWarnings := mutate(&sp, append([]string(nil), row.warnings...))
-	Normalize(&sp)
+	s.normalizeScope(ctx, &sp)
 	allowMissing := map[string]bool{}
 	if sp.AddonSync != nil && sp.AddonSync.Removed {
 		for _, src := range sp.Sources {
@@ -248,6 +248,7 @@ func (s *Service) UpdateSpecFromAddonSync(ctx context.Context, id string, mutate
 // existing built members.
 func membershipSpecEqual(a, b core.CollectionSpec) bool {
 	type key struct {
+		ContentScope  []string
 		MediaType     string                  `json:"mediaType"`
 		Sources       []core.CollectionSource `json:"sources"`
 		Match         string                  `json:"match"`
@@ -263,6 +264,7 @@ func membershipSpecEqual(a, b core.CollectionSpec) bool {
 	}
 	makeKey := func(sp core.CollectionSpec) key {
 		k := key{
+			ContentScope:  sp.ContentScope,
 			MediaType:     sp.MediaType,
 			Sources:       sp.Sources,
 			Match:         sp.Match,
@@ -369,15 +371,59 @@ func (s *Service) Rebuild(ctx context.Context, id string) (*core.CollectionSpec,
 	return &v, nil
 }
 
+// SavedBuild reads the shared titles and time from the same persisted build.
+// It does not evaluate the spec or refresh its sources.
+func (s *Service) SavedBuild(ctx context.Context, id string) ([]core.Title, time.Time, error) {
+	row, err := s.rowByID(ctx, id)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT s.last_built_at, s.item_count, m.key
+		FROM collections_specs s
+		LEFT JOIN collections_members m ON m.spec_id=s.id AND m.shared=1
+		WHERE s.id=? ORDER BY m.pos`, row.id)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer rows.Close()
+	var builtAt int64
+	var count int
+	var keys []core.RatingKey
+	for rows.Next() {
+		var key sql.NullInt64
+		if err := rows.Scan(&builtAt, &count, &key); err != nil {
+			return nil, time.Time{}, err
+		}
+		if key.Valid && len(keys) < count {
+			keys = append(keys, core.RatingKey(key.Int64))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, time.Time{}, err
+	}
+	items, err := s.mirror.ServeTitles(ctx, keys, true)
+	return items, unixStamp(builtAt), err
+}
+
 // Preview evaluates an unsaved spec and returns the first n titles. Titles
 // come from the in-memory catalogue index, so a preview over the whole
 // catalogue never waits on the database.
 func (s *Service) Preview(ctx context.Context, sp core.CollectionSpec, n int) (*core.CollectionPreview, error) {
+	return s.preview(ctx, sp, n, false)
+}
+
+// PreviewBuild evaluates the same sources as Preview, with membership before
+// display truncation and before per-viewer rules and ordering are applied.
+func (s *Service) PreviewBuild(ctx context.Context, sp core.CollectionSpec, n int) (*core.CollectionPreview, error) {
+	return s.preview(ctx, sp, n, true)
+}
+
+func (s *Service) preview(ctx context.Context, sp core.CollectionSpec, n int, compareBuild bool) (*core.CollectionPreview, error) {
 	started := time.Now()
 	if n <= 0 || n > 200 {
 		n = 60
 	}
-	Normalize(&sp)
+	s.normalizeScope(ctx, &sp)
 	// A preview is of an unsaved draft: everything must be valid except
 	// that it may not have a name yet.
 	named := sp
@@ -417,6 +463,19 @@ func (s *Service) Preview(ctx context.Context, sp core.CollectionSpec, n int) (*
 		return nil, err
 	}
 	keys := res.keys
+	var buildItems []core.Title
+	if compareBuild && !res.incomplete {
+		count := min(len(keys), res.itemCount())
+		buildItems = make([]core.Title, 0, count)
+		for _, key := range keys {
+			if len(buildItems) == count {
+				break
+			}
+			if e := res.snap.entries[key]; e != nil && !res.unshared[key] {
+				buildItems = append(buildItems, e.card())
+			}
+		}
+	}
 	warnings := res.warnings
 	if len(res.personal)+len(res.personalX) > 0 {
 		var owner *core.User
@@ -459,7 +518,7 @@ func (s *Service) Preview(ctx context.Context, sp core.CollectionSpec, n int) (*
 	if warnings == nil {
 		warnings = []string{}
 	}
-	preview := &core.CollectionPreview{Total: total, MatchedTotal: matchedTotal, Items: items, Warnings: warnings, TookMs: time.Since(started).Milliseconds()}
+	preview := &core.CollectionPreview{Total: total, MatchedTotal: matchedTotal, Items: items, Warnings: warnings, TookMs: time.Since(started).Milliseconds(), BuildItems: buildItems}
 	for _, rules := range [][]core.CollectionRule{sp.Rules, sp.Exclude} {
 		for _, rule := range rules {
 			if rule.Field == "popularity" {

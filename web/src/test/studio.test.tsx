@@ -15,6 +15,31 @@ function hasRule(spec: CollectionSpec, pred: (r: Rule) => boolean) {
   return spec.rules.some(pred);
 }
 
+describe("Saved collection builds", () => {
+  it("keeps saved titles in place and appends tagged additions", async () => {
+    renderApp("/collections?collection=festival-picks", { collectionBuildDemo: true });
+    const region = await screen.findByRole("region", { name: "In this collection" });
+    const grid = within(region);
+    expect(
+      await grid.findByText(/4 titles · Built .+ · Next rebuild adds 2, removes 1/),
+    ).toBeVisible();
+    const posters = grid.getAllByRole("listitem");
+    expect(within(posters[0]!).getByText("Bright Frontier")).toBeVisible();
+    expect(within(posters[1]!).getByText("Leaves on next rebuild")).toBeVisible();
+    expect(within(posters[1]!).getByText("Midnight Verdict")).toBeVisible();
+    expect(posters.slice(4)).toHaveLength(2);
+    for (const poster of posters.slice(4)) {
+      expect(within(poster).getByText("Next rebuild")).toBeVisible();
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview Weekend Watchlist" }));
+    const unchanged = within(await screen.findByRole("region", { name: "In this collection" }));
+    expect(await unchanged.findByText(/6 titles · Built /)).toBeVisible();
+    expect(unchanged.getAllByRole("listitem")).toHaveLength(6);
+    expect(unchanged.queryByText(/next rebuild/i)).toBeNull();
+  });
+});
+
 describe("Collection Studio editor", () => {
   it("saves an explicit upcoming window without changing the default", async () => {
     const { fake } = renderApp("/collections/new?draft=test-upcoming");
@@ -203,7 +228,8 @@ describe("Collection Studio editor", () => {
     const { fake } = renderApp("/collections/new?draft=air-rules");
     await screen.findByLabelText("Collection name", {}, WAIT);
     fireEvent.click(screen.getByRole("button", { name: "Build with rules" }));
-    fireEvent.click(screen.getByRole("radio", { name: "TV shows" }));
+    fireEvent.click(await screen.findByRole("button", { name: "TV Shows" }, WAIT));
+    fireEvent.click(screen.getByRole("button", { name: "Movies" }));
     fireEvent.click(screen.getByRole("button", { name: /Add rule/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Latest season premiere" }));
     await waitFor(

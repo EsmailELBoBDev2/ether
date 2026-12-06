@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -420,6 +421,39 @@ func libraryAccessFilter(lib core.Library) core.Filter {
 	return f
 }
 
+func libraryTitleAccessFilter(lib core.Library, key core.RatingKey) core.Filter {
+	f := libraryAccessFilter(lib)
+	if lib.ArrBacked() {
+		switch key.Kind() {
+		case core.KindSeason:
+			f.Type = core.TypeSeason
+		case core.KindEpisode:
+			f.Type = core.TypeEpisode
+		}
+	}
+	return f
+}
+
+// Batch authorization preserves each downloaded child's own membership.
+func (a *App) titlesInLibrary(ctx context.Context, lib core.Library, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
+	if !lib.ArrBacked() {
+		return a.catalog.TitlesInFilter(ctx, libraryAccessFilter(lib), keys)
+	}
+	groups := map[core.KeyKind][]core.RatingKey{}
+	for _, key := range keys {
+		groups[key.Kind()] = append(groups[key.Kind()], key)
+	}
+	out := make(map[core.RatingKey]bool, len(keys))
+	for _, group := range groups {
+		members, err := a.catalog.TitlesInFilter(ctx, libraryTitleAccessFilter(lib, group[0]), group)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(out, members)
+	}
+	return out, nil
+}
+
 // libraryRecommendationMembers implements personalize.Options.LibraryMembers:
 // catalogue, collection, and library-scoped built-in libraries scope their
 // section rows to their own titles, checked with the same indexed membership
@@ -445,6 +479,10 @@ func (a *App) libraryRecommendationMembers(ctx context.Context, id core.LibraryI
 	}
 	if core.IsBuiltinLibrary(lib.ID) && !core.HasLibraryScopedRules(lib.Rules) {
 		return nil, 0, false, nil
+	}
+	if lib.ArrBacked() {
+		members, err := a.titlesInLibrary(ctx, lib, keys)
+		return members, lib.UpdatedAt.UnixNano(), true, err
 	}
 	queryKeys := keys
 	var remapped bool

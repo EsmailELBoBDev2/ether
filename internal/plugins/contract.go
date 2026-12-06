@@ -344,6 +344,9 @@ type Contributes struct {
 	// Surfaces are documents drawn in host slots: player overlays, toasts,
 	// Home rows and title panels (docs/plugin-screens.md, Surfaces).
 	Surfaces []SurfaceMeta `json:"surfaces,omitempty"`
+	// Seasons names the plugin route Ether reads seasonal occasions from
+	// (decoration CSS, accent and greeting; see seasons.go).
+	Seasons *SeasonsMeta `json:"seasons,omitempty"`
 }
 
 // MinLiveFeedIntervalSec is the lowest polling interval (in seconds) a plugin

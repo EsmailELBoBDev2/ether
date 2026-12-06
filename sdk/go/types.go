@@ -216,6 +216,13 @@ type SettingField struct {
 	Min         *float64       `json:"min,omitempty"`
 	Max         *float64       `json:"max,omitempty"`
 	Placeholder string         `json:"placeholder,omitempty"`
+	// Lines is a textarea's visible height; Code makes it monospaced.
+	Lines int  `json:"lines,omitempty"`
+	Code  bool `json:"code,omitempty"`
+	// Columns are the fields of each row of a rows field, whose value is
+	// a list of objects keyed by column.
+	Columns  []SettingField `json:"columns,omitempty"`
+	AddLabel string         `json:"addLabel,omitempty"`
 }
 
 // FieldOption is one selectable option for a select or multiSelect field.
@@ -239,6 +246,7 @@ type Contributes struct {
 	RankingSteps     []RankingStepMeta     `json:"rankingSteps,omitempty"`
 	RuleConditions   []RuleConditionMeta   `json:"ruleConditions,omitempty"`
 	PosterBadges     []PosterBadgeSetMeta  `json:"posterBadges,omitempty"`
+	Seasons          *SeasonsMeta          `json:"seasons,omitempty"`
 	Tools            []ToolMeta            `json:"tools,omitempty"`
 	Pages            []PageMeta            `json:"pages,omitempty"`
 	Slots            []SlotMeta            `json:"slots,omitempty"`
@@ -1451,4 +1459,11 @@ func (e *RouteError) Error() string {
 // NewRouteError constructs a structured RouteError.
 func NewRouteError(status int, code, message string) *RouteError {
 	return &RouteError{Status: status, Code: code, Message: message}
+}
+
+// SeasonsMeta names the route Ether reads seasonal occasions from. The route
+// answers GET with {"occasions":[...],"surfaces":[...]}; Ether passes the
+// server's install date as the installedAt query value (YYYY-MM-DD).
+type SeasonsMeta struct {
+	Route string `json:"route"`
 }

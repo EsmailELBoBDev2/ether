@@ -227,7 +227,7 @@ export function MaintenancePage() {
             configKey="telemetry"
             endpoint="telemetry"
             groups={S.TELEMETRY}
-            label={t("Telemetry")}
+            label={t("Diagnostics export")}
           />
           <Logs />
         </>

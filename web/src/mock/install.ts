@@ -112,6 +112,23 @@ export function installMockBackend(): void {
       : {}),
     envBuiltInAI: params.get("ai") === "builtin",
   });
+  // `?telemetry=on|locked` previews the saved diagnostics settings.
+  const telemetry = params.get("telemetry");
+  if (telemetry === "on" || telemetry === "locked") {
+    fake.state.config.telemetry = { enabled: true, endpoint: "https://collector.example:4318" };
+    if (telemetry === "locked") {
+      fake.state.boot.locked = [
+        ...(fake.state.boot.locked ?? []),
+        "telemetry.enabled",
+        "telemetry.endpoint",
+      ];
+      fake.state.boot.environmentLocks = {
+        ...fake.state.boot.environmentLocks,
+        "telemetry.enabled": "ETHER_OTEL",
+        "telemetry.endpoint": "OTEL_EXPORTER_OTLP_ENDPOINT",
+      };
+    }
+  }
   // `?outbound=plextv|locked` previews the selective Plex account route.
   if (
     params.get("outbound") === "plextv" ||

@@ -900,24 +900,23 @@ export const UPDATES: FieldGroup[] = localized(() => [
 
 export const TELEMETRY: FieldGroup[] = localized(() => [
   {
-    title: t("Telemetry"),
+    title: t("Diagnostics export"),
     description: t(
-      "Send OpenTelemetry traces and metrics to a collector you run. Off by default. Changes apply after Ether restarts.",
+      "Send request timings and Usenet activity to your OpenTelemetry collector. Changes apply after Ether restarts.",
     ),
     fields: [
       {
         key: "enabled",
-        label: t("Export telemetry"),
+        label: t("Send diagnostics"),
         kind: "bool",
-        help: t("Sends request and Usenet traces and metrics over OTLP/HTTP."),
       },
       {
         key: "endpoint",
-        label: t("OTLP endpoint"),
+        label: t("Collector address"),
         kind: "url",
         wide: true,
         placeholder: "http://localhost:4318",
-        help: t("The collector's OTLP/HTTP address. Leave empty for http://localhost:4318."),
+        help: t("Use an HTTP or HTTPS address. Leave blank to use http://localhost:4318."),
       },
     ],
   },

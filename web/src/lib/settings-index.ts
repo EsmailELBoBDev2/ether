@@ -325,5 +325,6 @@ export function settingsIndex(): SettingHit[] {
     ]),
     ...groupHits(S.SPIKE, "/maintenance/health", t("Health")),
     ...groupHits(S.LOG_LEVEL, "/maintenance/logs", t("Logs")),
+    ...groupHits(S.TELEMETRY, "/maintenance/logs", t("Logs")),
   ];
 }

@@ -11,7 +11,7 @@ const WAIT = { timeout: 4000 };
 describe("Telemetry settings", () => {
   it("is off by default and saves the switch and endpoint", async () => {
     const { fake } = renderApp("/maintenance/logs");
-    const exportSwitch = await screen.findByRole("switch", { name: "Export telemetry" }, WAIT);
+    const exportSwitch = await screen.findByRole("switch", { name: "Send diagnostics" }, WAIT);
     expect(exportSwitch).not.toBeChecked();
     expect(exportSwitch).toBeEnabled();
     fireEvent.click(exportSwitch);
@@ -40,7 +40,7 @@ describe("Telemetry settings", () => {
         "telemetry.endpoint": "OTEL_EXPORTER_OTLP_ENDPOINT",
       };
     });
-    const exportSwitch = await screen.findByRole("switch", { name: "Export telemetry" }, WAIT);
+    const exportSwitch = await screen.findByRole("switch", { name: "Send diagnostics" }, WAIT);
     expect(exportSwitch).toBeChecked();
     expect(exportSwitch).toBeDisabled();
     expect(screen.getByPlaceholderText("http://localhost:4318")).toBeDisabled();

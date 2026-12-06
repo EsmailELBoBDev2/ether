@@ -56,7 +56,12 @@ export function CatalogBrowser({
   headerActions?: ReactNode;
   ruleFilter?: { ruleVisibility: string; rules: string; ruleFallback: string };
   /** Pin the browser to one library: its id, media type, plus its saved filter ANDed in. */
-  libraryScope?: { id?: number; type: string; filter?: Record<string, unknown> };
+  libraryScope?: {
+    id?: number;
+    type: string;
+    arrSource?: string;
+    filter?: Record<string, unknown>;
+  };
   /** Browse one collection's titles, in its own order, instead of the catalogue. */
   collection?: CollectionSpec;
   params: URLSearchParams;
@@ -809,6 +814,7 @@ export function CatalogBrowser({
         <TitleInspector
           key={selected}
           titleKey={selected}
+          arrSource={libraryScope?.arrSource}
           manualSeed={{ libraryId: type === "movie" ? libraryScope?.id : undefined }}
           onMatch={(key) => update("title", key)}
           onClose={() => update("title", "")}

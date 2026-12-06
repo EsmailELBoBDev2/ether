@@ -63,6 +63,9 @@ CREATE TRIGGER catalog_show_episodes_count AFTER INSERT OR DELETE OR UPDATE OF t
 // restriction admits), less those not yet aired. ok is false when the filter
 // also constrains the episodes otherwise; the caller counts those directly.
 func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter) (int, bool, error) {
+	if arrLibrarySource(f) != "" {
+		return 0, false, nil
+	}
 	show, childExclude := splitStoredFilter(f, core.KindEpisode)
 	if !c.histogramVisible(f.ChildVisibility) {
 		return 0, false, nil

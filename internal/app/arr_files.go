@@ -145,3 +145,46 @@ func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []co
 	}
 	return out
 }
+
+// arrTitleFileIssue checks the same mapped paths playback opens. A stream link
+// can still fail later if its provider no longer serves the release.
+func (a *App) arrTitleFileIssue(ctx context.Context, row config.ArrIntegration, item collections.ArrItem) string {
+	if row.ArrPath == "" {
+		return "mapping"
+	}
+	paths := []string{}
+	if item.HasFile {
+		paths = append(paths, arrPlaybackPath(item, 0, 0))
+	}
+	for _, file := range item.EpisodePaths {
+		paths = append(paths, file.Path)
+	}
+	for _, raw := range paths {
+		if ctx.Err() != nil {
+			return ""
+		}
+		f, err := a.checkArrFile(row, raw)
+		if err != nil {
+			continue
+		}
+		if arrStreamLink(raw) || arrStreamLink(f.Name()) {
+			link, linkErr := readArrSTRM(f)
+			err = linkErr
+			if err == nil {
+				_, owned, resolveErr := resolveArrSTRM(ctx, a, row.ID, link)
+				err = resolveErr
+				if err == nil && ((owned && a.sources == nil) || (!owned && a.debrid == nil)) {
+					err = core.ErrSourceUnavailable
+				}
+			}
+		}
+		_ = f.Close()
+		if err == nil {
+			return ""
+		}
+	}
+	if len(paths) == 0 {
+		return "unknown"
+	}
+	return "unreachable"
+}

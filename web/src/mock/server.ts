@@ -110,6 +110,7 @@ const MOCK_EQUIVALENTS: Record<string, string[]> = {
 const NOW = () => new Date();
 
 export interface FakeOptions {
+  arrDemo?: boolean;
   manualTitles?: boolean;
   /** Owner-installed Vela client; absent by default. */
   velaInstalled?: boolean;
@@ -2633,6 +2634,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#6d28d9"/><path d="M14 17h9a9 9 0 0 1 9 9v23a9 9 0 0 0-9-9h-9zm36 0h-9a9 9 0 0 0-9 9v23a9 9 0 0 1 9-9h9z" fill="none" stroke="#f5f3ff" stroke-width="3.5" stroke-linejoin="round"/></svg>',
   )}`;
   const mockArrTitles = new Set<string>();
+  const arrDemoTitle = opts.arrDemo ? catalog.find((title) => title.type === "movie") : undefined;
   const mockArr: {
     id: string;
     kind: string;
@@ -2842,6 +2844,21 @@ export function createFakeServer(opts: FakeOptions = {}) {
       sync: { pluginId: "demo", kindKey: "book", generation: 1, items: 2 },
     },
   ];
+  if (arrDemoTitle) {
+    mockLibs.push({
+      id: 10,
+      key: "radarr-movies",
+      name: "Radarr movies",
+      source: "catalogue",
+      sources: ["arr:demo-radarr"],
+      rules: [],
+      mediaType: "movie",
+      sort: 10,
+      hidden: false,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    });
+  }
   mockLibs.push({
     id: 4,
     key: "weekend",
@@ -3400,7 +3417,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
             mockArr
               .filter((row) => row.mode === "full" && !row.disabled)
               .map((row) => {
-                const member = mockArrTitles.has(`${row.id}:${key}`);
+                const libraries = mockLibs
+                  .filter(
+                    (lib) => JSON.stringify(lib.sources) === JSON.stringify([`arr:${row.id}`]),
+                  )
+                  .map((lib) => lib.name);
+                const downloaded = libraries.length > 0 && key === arrDemoTitle?.key;
+                const member = downloaded || mockArrTitles.has(`${row.id}:${key}`);
                 return {
                   connection: row.id,
                   name: row.name,
@@ -3409,7 +3432,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
                   writable: true,
                   canAdd: !member,
                   monitored: member,
-                  downloaded: false,
+                  downloaded,
+                  libraries,
+                  fileIssue: downloaded ? "mapping" : undefined,
                   profile: member ? "HD-1080p" : undefined,
                   tags: member ? ["ether"] : [],
                 };
@@ -7358,7 +7383,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const sort = q.get("sort");
         const ruleVisibility = q.get("ruleVisibility");
         const ruleGroups = JSON.parse(q.get("rules") || "[]") as VisibilityGroup[];
-        const items = catalog.filter(
+        const pool = arrDemoTitle && q.get("libraryId") === "10" ? [arrDemoTitle] : catalog;
+        const items = pool.filter(
           (t) =>
             (!ruleVisibility ||
               hiddenByRules(t, ruleGroups, q.get("ruleFallback") ?? "show") ===

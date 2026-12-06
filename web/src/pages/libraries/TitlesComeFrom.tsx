@@ -1,3 +1,4 @@
+import { ArrReleasePolicy } from "./ArrReleasePolicy";
 import { LibraryListSourceFields, libraryListSourceID } from "./LibraryListSource";
 import { isSourceComplete } from "../../lib/rules";
 import type { Source } from "../../lib/contract";
@@ -95,17 +96,19 @@ export function TitlesComeFrom({
         <SettingsRow
           title={t("Catalogue sources")}
           description={
-            library.source === "builtin"
-              ? attached[0]
-                ? t("Always {source}.", { source: sourceLabel(attached[0]) })
-                : undefined
-              : library.source === "plugin" && !pluginCatalogue
-                ? t("Comes from the {plugin} plugin.", {
-                    plugin: attached[0]?.owner ?? library.pluginName ?? t("Plugin"),
-                  })
-                : arr
-                  ? undefined
-                  : t("Choose sources for this library.")
+            library.source === "builtin" ? (
+              attached[0] ? (
+                t("Always {source}.", { source: sourceLabel(attached[0]) })
+              ) : undefined
+            ) : library.source === "plugin" && !pluginCatalogue ? (
+              t("Comes from the {plugin} plugin.", {
+                plugin: attached[0]?.owner ?? library.pluginName ?? t("Plugin"),
+              })
+            ) : arr ? (
+              <ArrReleasePolicy kind={mediaType === "show" ? "sonarr" : "radarr"} />
+            ) : (
+              t("Choose sources for this library.")
+            )
           }
           control={
             <div className="flex flex-wrap items-center justify-end gap-2">

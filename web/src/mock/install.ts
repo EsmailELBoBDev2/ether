@@ -21,6 +21,7 @@ export function installMockBackend(): void {
   const fake = createFakeServer({
     llmHealth: llmHealth === "healthy" || llmHealth === "failing" ? llmHealth : undefined,
     latencyMs: 120,
+    arrDemo: params.has("arrDemo"),
     bootstrap: params.has("ownerSignIn")
       ? {
           authenticated: false,

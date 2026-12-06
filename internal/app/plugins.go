@@ -483,10 +483,10 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 
 	kindCatalog := adapters.AttachKindCatalog(runCtx, adapters.KindCatalogDeps{
 		TitleInLibrary: func(ctx context.Context, lib core.Library, key core.RatingKey) (bool, error) {
-			return a.catalog.TitleInFilter(ctx, libraryAccessFilter(lib), key)
+			return a.catalog.TitleInFilter(ctx, libraryTitleAccessFilter(lib, key), key)
 		},
 		TitlesInLibrary: func(ctx context.Context, lib core.Library, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
-			return a.catalog.TitlesInFilter(ctx, libraryAccessFilter(lib), keys)
+			return a.titlesInLibrary(ctx, lib, keys)
 		},
 		Manager:   mgr,
 		Libraries: a.libraries,

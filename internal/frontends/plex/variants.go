@@ -724,7 +724,11 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 				return nil, frontend.ErrVersionUnavailable
 			}
 		}
-		ps, err := s.prepareForRelease(frontend.WithExplicitPlay(ctx), pr.User, key, caps, release, true)
+		exactCtx := frontend.WithExplicitPlay(ctx)
+		if issued && offer.Release.ID == release {
+			exactCtx = frontend.WithExactReleaseChoice(exactCtx, offer.Release)
+		}
+		ps, err := s.prepareForRelease(exactCtx, pr.User, key, caps, release, true)
 		if !allowFallback || !versionSourceUnavailable(err) || ctx.Err() != nil {
 			return ps, err
 		}
@@ -737,8 +741,18 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 		if audio != nil {
 			language = audio.Language
 		}
-		ctx = frontend.WithVersionVariantOffer(ctx, selector, offer, language)
-		return s.prepareForRelease(frontend.WithExplicitPlay(ctx), pr.User, key, caps, selector, false)
+		slotCtx := frontend.WithVersionVariantOffer(ctx, selector, offer, language)
+		ps, err := s.prepareForRelease(frontend.WithExplicitPlay(slotCtx), pr.User, key, caps, selector, false)
+		if !versionSourceUnavailable(err) || ctx.Err() != nil {
+			return ps, err
+		}
+		ps, err = s.prepareForRelease(frontend.WithExplicitPlay(ctx), pr.User, key, caps, selector, false)
+		if !versionSourceUnavailable(err) || ctx.Err() != nil {
+			return ps, err
+		}
+		if log := s.getHost().Log; log != nil {
+			log.Info("listed version no longer playable", "item", key, "protocol", "plex", "selector", selector, "fallback", "auto", "reason", frontend.ErrVersionUnavailable)
+		}
 	}
 	if slot && !allowFallback {
 		return nil, frontend.ErrVersionUnavailable

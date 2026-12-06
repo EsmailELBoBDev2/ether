@@ -287,14 +287,13 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	scope := frontend.VersionScope{Viewer: v, Device: dev, Protocol: i.protocol, Caps: capability.Client}
 	versionFromItem := ""
 	if itemIDError != nil {
-		if target, _, _, e := i.resolveSource(r, scope, wireID); e == nil && target != 0 {
+		if target, _, _, e := i.resolvePlaybackSource(r, scope, 0, wireID); e == nil && target != 0 {
 			key, versionFromItem = target, wireID
 		} else if staleItem, staleVersion := i.resolveStaleSource(r, scope, wireID); staleItem != 0 {
-			if staleVersion {
-				http.Error(w, "Version unavailable", http.StatusConflict)
-				return
-			}
 			key = staleItem
+			if staleVersion {
+				versionFromItem = wireID
+			}
 		}
 		if key == 0 && versionFromItem == "" {
 			if i.host.LiveTV == nil {
@@ -449,13 +448,16 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		target, kind, tag, e := i.resolveSourceFor(r, scope, key, version)
-		if e != nil || target != key || (versionFromItem != "" && !sameVersionHandle(version, versionFromItem)) {
+		if versionFromItem != "" && !sameVersionHandle(version, versionFromItem) {
+			http.NotFound(w, r)
+			return
+		}
+		target, kind, tag, e := i.resolvePlaybackSource(r, scope, key, version)
+		if e != nil || target != key {
 			if versionFromItem == "" {
 				if staleItem, staleVersion := i.resolveStaleSource(r, scope, version); staleItem == key {
 					if staleVersion {
-						http.Error(w, "Version unavailable", http.StatusConflict)
-						return
+						intent.Estimate = false
 					}
 					version = ""
 				} else {
@@ -470,6 +472,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			detailSource, expectedETag, version = version, tag, ""
 		} else {
 			intent.ExactVersion = true
+			intent.AllowVersionFallback = true
 			// Selecting a version is foreground playback preparation, even
 			// when a client omits IsPlayback on its PlaybackInfo request.
 			// Probe this release so its own embedded tracks reach the picker.
@@ -524,7 +527,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		err = i.host.UnreleasedPlaybackError(r.Context(), frontend.ItemRequest{Viewer: v, Device: dev, Key: key}, time.Now(), err)
-		if errors.Is(err, frontend.ErrVersionUnavailable) {
+		if errors.Is(err, frontend.ErrVersionUnavailable) && !intent.AllowVersionFallback {
 			http.Error(w, "Version unavailable", http.StatusConflict)
 		} else if i.protocol == "jellyfin" {
 			i.playbackInfoFailure(w, r, v, "plan", err)
@@ -663,7 +666,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 				}
 				if progressive {
 					for _, track := range plan.Media.Streams {
-						if track.Type == "subtitle" && !track.External && (track.Codec == "subrip" || track.Codec == "srt" || track.Codec == "webvtt") {
+						if track.Type == "subtitle" && !track.External && frontend.IsTextSubtitle(track.Codec) {
 							format = frontend.StreamHLS
 							break
 						}
@@ -1685,7 +1688,7 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		versionScope, err = i.versionScope(r, viewer)
 		if err == nil {
-			if target, kind, tag, e := i.resolveSource(r, versionScope, r.PathValue("id")); e == nil && target != 0 {
+			if target, kind, tag, e := i.resolvePlaybackSource(r, versionScope, 0, r.PathValue("id")); e == nil && target != 0 {
 				key = target
 				if kind == "detail" {
 					detailSource, expectedETag = r.PathValue("id"), tag
@@ -1765,7 +1768,7 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 					http.NotFound(w, r)
 					return
 				}
-				target, kind, tag, e := i.resolveSourceFor(r, versionScope, key, sourceIDs[0])
+				target, kind, tag, e := i.resolvePlaybackSource(r, versionScope, key, sourceIDs[0])
 				if e != nil || target != key {
 					if staleItem, staleVersion := i.resolveStaleSource(r, versionScope, sourceIDs[0]); staleItem == key {
 						if staleVersion {
@@ -1846,7 +1849,7 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		request := frontend.PlanRequest{Viewer: viewer, Device: dev, Protocol: i.protocol, Item: key, Version: version, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: frontend.PlayIntent{ExactVersion: version != "", Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true}}}
+		request := frontend.PlanRequest{Viewer: viewer, Device: dev, Protocol: i.protocol, Item: key, Version: version, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: frontend.PlayIntent{ExactVersion: version != "", AllowVersionFallback: true, Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true}}}
 		lazy.ServeAuthenticated(w, r, credential, request)
 		return
 	}

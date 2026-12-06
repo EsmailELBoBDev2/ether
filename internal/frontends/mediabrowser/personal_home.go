@@ -1600,29 +1600,46 @@ func (c *playCredits) remember(viewer int64, device, item, handle string) {
 	c.items[playCreditKey(viewer, device, item)] = handle
 }
 
-func (c *playCredits) take(viewer int64, device, item string) (string, bool) {
+func (c *playCredits) receipt(viewer int64, device, item string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	handle, ok := c.items[playCreditKey(viewer, device, item)]
-	if ok {
-		delete(c.items, playCreditKey(viewer, device, item))
+	return c.items[playCreditKey(viewer, device, item)]
+}
+
+func (c *playCredits) forget(viewer int64, device, item, handle string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := playCreditKey(viewer, device, item)
+	if c.items[key] == handle {
+		delete(c.items, key)
 	}
-	return handle, ok
 }
 
 func (i *instance) creditPlay(r *http.Request, v *frontend.Viewer, itemID string) {
 	if v == nil || itemID == "" {
 		return
 	}
-	handle, ok := i.credits.take(v.ID, device(r).ID, itemID)
-	if !ok {
+	key, err := ids.ParseRatingKeyGUID(itemID)
+	if err != nil {
+		return
+	}
+	itemID = ids.RatingKeyGUID(key)
+	dev := device(r)
+	handle := i.credits.receipt(v.ID, dev.ID, itemID)
+	if handle == "" {
 		return
 	}
 	reporter, ok := i.host.Experience.(frontend.RowInteractionReporter)
 	if !ok {
 		return
 	}
-	err := reporter.ReportRowInteraction(r.Context(), frontend.RowInteraction{Viewer: v, Device: device(r), Protocol: i.protocol, Handle: handle, Kind: frontend.RowPlay})
+	// The receipt service claims actions atomically. Keep the association
+	// across retries, and discard it once the authority rejects the receipt.
+	err = reporter.ReportRowInteraction(r.Context(), frontend.RowInteraction{Viewer: v, Device: dev, Protocol: i.protocol, Handle: handle, Kind: frontend.RowPlay})
+	if errors.Is(err, frontend.ErrInteractionReceipt) {
+		i.credits.forget(v.ID, dev.ID, itemID, handle)
+		return
+	}
 	if err != nil && i.host.Log != nil {
 		i.host.Log.Warn("row play failed", "error", err)
 	}

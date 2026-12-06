@@ -90,6 +90,9 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 		if handle == "" {
 			continue
 		}
+		if offers, ok := i.host.VersionHandles.(frontend.VersionOfferRecorder); ok {
+			offers.RememberVersionOffer(scope, handle, v)
+		}
 		source := i.mediaSourceDTO(handle, v.Info)
 		source["Name"] = quality.DistinctVersionLabel(quality.WithStereoLabel(v.Label, quality.StereoLayout(v.Release, v.Info)), usedLabels)
 		i.mediaSourceDialect(source)

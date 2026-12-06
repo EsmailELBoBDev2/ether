@@ -1218,6 +1218,9 @@ type PlayIntent struct {
 	// ExactVersion treats PlanRequest.Version as a scoped opaque handle and
 	// refuses any substitute release, including during later source failover.
 	ExactVersion bool
+	// AllowVersionFallback lets a new playback start recover a listed version
+	// whose source disappeared. Source-bound reopens and downloads stay exact.
+	AllowVersionFallback bool
 	// AutoVersion marks an ExactVersion handle that Auto chose rather than
 	// the viewer: it opens that release, then fails over like Auto.
 	AutoVersion bool

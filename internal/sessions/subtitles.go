@@ -88,20 +88,31 @@ func (b *Broker) subtitleURLForSession(s *brokerSession, ps *core.PlaySession, i
 		return "", core.ErrNotAvailable
 	}
 	url := fmt.Sprintf("/sessions/media/%s/%s/subtitles/%d.%s", s.public.ID, s.grant, index, format)
-	if b.progressiveSubtitle(s, ps.Info, st) {
-		window := false
-		for _, p := range s.caps.Profiles.Subtitles {
-			if p.Format == "ether-vtt-window" {
-				window = true
+	if mediaBrowserEmbeddedSubtitle(s, st) {
+		// Native clients load an ordinary, complete subtitle file. Only
+		// Ether's Web adapter declares support for the live cue stream.
+		url += "?ether_full=1"
+		if (format == "vtt" || format == "js") && b.progressiveSubtitle(s, ps.Info, st) {
+			if hs, ok := b.transcodeSession(s.public.ID); ok {
+				if _, ok := hs.(playbackTextSubtitles); ok {
+					url += "&ether_stream=1&from_ms=0"
+				}
 			}
 		}
-		if window {
-			url += "?ether_window=1&from_ms=0"
-		} else {
-			url += "?ether_stream=1"
+	} else if b.progressiveSubtitle(s, ps.Info, st) {
+		for _, p := range s.caps.Profiles.Subtitles {
+			if p.Format == "ether-vtt-window" {
+				return url + "?ether_window=1&from_ms=0", nil
+			}
 		}
+		url += "?ether_stream=1"
 	}
 	return url, nil
+}
+
+func mediaBrowserEmbeddedSubtitle(s *brokerSession, stream core.StreamInfo) bool {
+	return (s.public.Protocol == "jellyfin" || s.public.Protocol == "emby") &&
+		!stream.External && transcode.IsTextSubtitle(stream.Codec)
 }
 
 // subtitleFormat includes Jellyfin web's JSON renderer and ASS renderer.
@@ -175,8 +186,12 @@ func (b *Broker) serveSubtitle(w http.ResponseWriter, r *http.Request, s *broker
 	// Embedded extraction can read across a large remote file. Bound the
 	// player-blocking request independently of offline extraction.
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-	defer cancel()
+	ctx := r.Context()
+	if r.URL.Query().Get("ether_full") != "1" || !mediaBrowserEmbeddedSubtitle(s, stream) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+	}
 	unavailable := func() {
 		if b.deps.Logger != nil {
 			b.deps.Logger.Debug("subtitle unavailable", "session", s.playID, "stream", index,

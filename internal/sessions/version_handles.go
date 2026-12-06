@@ -308,13 +308,39 @@ func (v *versionHandles) ListedHandle(scope frontend.VersionScope, item core.Rat
 }
 
 // ResolveListed resolves an id ListedHandle derived for item: it matches the
-// id against the releases this viewer is offered for item now, records the
-// match, and resolves it as an issued handle. Cost is one offer check for
-// the played item, never a scan.
+// id against the projected choice first, then against current offers for
+// this item. Only a matched handle is recorded.
 func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.VersionScope, item core.RatingKey, handle string) (frontend.VersionTarget, error) {
 	handle = normalizeVersionHandle(handle)
 	if handle == "" {
 		return frontend.VersionTarget{}, core.ErrNotFound
+	}
+	if scope.Viewer != nil && !item.IsPluginKey() {
+		shown := v.broker.shownVersionOffer(v.protocol, scope.Viewer.ID, scope.Device.ID, handle)
+		if shown.ID != "" && versionID(v.key, v.protocol, item, shown.ID) == handle {
+			if _, _, err := v.authorizeVersionParent(ctx, scope, item); err != nil {
+				return frontend.VersionTarget{}, err
+			}
+			return v.admitListedVersion(ctx, item, handle, shown.ID)
+		}
+		// A different node can reconstruct the same configured menu without
+		// relying on another node's memories or a live release listing.
+		if project := v.broker.deps.ProjectVersionSlots; project != nil {
+			viewer, title, err := v.authorizeVersionParent(ctx, scope, item)
+			if err != nil {
+				return frontend.VersionTarget{}, err
+			}
+			caps := scope.Caps
+			caps.MaxBitrateKbps, caps.DefaultRemoteBitrate = 0, false
+			if versions, err := project(ctx, core.ResolveRequest{Title: title, Client: caps, User: viewer}, core.MaxVariants, false); err == nil {
+				for _, slot := range versions {
+					if !slot.Auto && slot.ID != "" && len(slot.ID) <= 512 && versionID(v.key, v.protocol, item, slot.ID) == handle {
+						v.RememberVersionOffer(scope, handle, slot)
+						return v.admitListedVersion(ctx, item, handle, slot.ID)
+					}
+				}
+			}
+		}
 	}
 	_, offered, err := v.allowedOffers(ctx, scope, item)
 	if err != nil {
@@ -324,12 +350,16 @@ func (v *versionHandles) ResolveListed(ctx context.Context, scope frontend.Versi
 		if release == "" || len(release) > 512 || versionID(v.key, v.protocol, item, release) != handle {
 			continue
 		}
-		if err := v.remember(ctx, item, map[string]string{release: handle}); err != nil {
-			return frontend.VersionTarget{}, err
-		}
-		return v.Resolve(ctx, scope, handle)
+		return v.admitListedVersion(ctx, item, handle, release)
 	}
 	return frontend.VersionTarget{}, core.ErrNotFound
+}
+
+func (v *versionHandles) admitListedVersion(ctx context.Context, item core.RatingKey, handle, release string) (frontend.VersionTarget, error) {
+	if err := v.remember(ctx, item, map[string]string{release: handle}); err != nil {
+		return frontend.VersionTarget{}, err
+	}
+	return frontend.VersionTarget{Item: item, Release: release}, nil
 }
 
 func (v *versionHandles) Resolve(ctx context.Context, scope frontend.VersionScope, handle string) (frontend.VersionTarget, error) {
@@ -369,23 +399,33 @@ func (v *versionHandles) ResolveStaleParent(ctx context.Context, scope frontend.
 	if err != nil {
 		return 0, err
 	}
+	if _, _, err := v.authorizeVersionParent(ctx, scope, item); err != nil {
+		return 0, err
+	}
+	return item, nil
+}
+
+func (v *versionHandles) authorizeVersionParent(ctx context.Context, scope frontend.VersionScope, item core.RatingKey) (*core.Viewer, *core.Title, error) {
+	if scope.Protocol != v.protocol || scope.Device.ID == "" || len(scope.Device.ID) > 512 {
+		return nil, nil, core.ErrNotFound
+	}
 	viewer, err := v.broker.viewer(ctx, scope.Viewer)
 	if err != nil {
-		return 0, err
+		return nil, nil, err
 	}
 	caps := v.broker.playCaps(viewer, v.protocol, scope.Device, scope.Caps)
 	viewer, err = v.broker.confirm(ctx, viewer, caps)
 	if err != nil {
-		return 0, err
+		return nil, nil, err
 	}
 	title, err := v.broker.deps.Lookup(core.WithLiveApp(ctx, string(scope.Protocol)), viewer, scope.Device, item)
 	if err != nil || title == nil || title.Key != item || (!title.Released.IsZero() && title.Released.After(v.broker.deps.Now())) {
-		return 0, core.ErrNotFound
+		return nil, nil, core.ErrNotFound
 	}
 	if title.Type == core.TypeShow || title.Type == core.TypeSeason {
-		return 0, core.ErrNotFound
+		return nil, nil, core.ErrNotFound
 	}
-	return item, nil
+	return viewer, title, nil
 }
 
 func (v *versionHandles) resolveRecord(ctx context.Context, scope frontend.VersionScope, handle string) (core.RatingKey, string, error) {
@@ -435,18 +475,22 @@ func (v *versionHandles) lookupRow(ctx context.Context, scope frontend.VersionSc
 
 func (v *versionHandles) MatchSession(ctx context.Context, scope frontend.VersionScope, handle, sessionID string) error {
 	handle = normalizeVersionHandle(handle)
-	item, release, err := v.resolveRecord(ctx, scope, handle)
+	item, _, err := v.lookupRow(ctx, scope, handle)
 	if err != nil {
 		return err
+	}
+	if item.IsPluginKey() {
+		if _, _, err := v.resolveRecord(ctx, scope, handle); err != nil {
+			return err
+		}
 	}
 	s, _, err := v.broker.access(ctx, frontend.SessionAccess{Viewer: scope.Viewer, Device: scope.Device, Protocol: scope.Protocol}, sessionID)
 	if err != nil {
 		return err
 	}
-	// A version slot binds to the concrete release selected when the plan
-	// was opened. Verify that release below, including for Silo Auto offers.
-	slot := core.IsAutoVersionSelector(release) || core.IsExplicitVersionSlotSelector(release)
-	if s.public.Item != item || s.versionHandle != handle || (s.exactRelease != release && !slot && !s.autoRelease) {
+	// The plan already authorized this handle and bound the concrete source
+	// that opened. The release originally named by the handle can be stale.
+	if s.public.Item != item || s.versionHandle != handle {
 		return core.ErrNotFound
 	}
 	ps, ok := v.broker.deps.Playback.Session(s.playID)

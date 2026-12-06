@@ -209,6 +209,12 @@ func TestPersonalHomeViewsAreStableRankedAndAttributed(t *testing.T) {
 	if !sawImpression || !sawPlay {
 		t.Fatal(interactions)
 	}
+	retry := call(owner, http.MethodPost, "/Sessions/Playing", `{"PlaySessionId":"s","ItemId":"`+browsed.Items[1]["Id"].(string)+`"}`)
+	if retry.Code != 204 || interactions[len(interactions)-1].Handle != "because" ||
+		interactions[len(interactions)-2].Handle != interactions[len(interactions)-1].Handle ||
+		interactions[len(interactions)-1].Kind != frontend.RowPlay {
+		t.Fatalf("retry did not report the same play receipt: %d %v", retry.Code, interactions)
+	}
 	hidden[2] = true
 	restricted := mount(2, nil)
 	// Another viewer's shelf id yields nothing: an empty list, the same as a

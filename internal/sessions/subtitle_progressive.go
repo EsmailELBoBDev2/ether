@@ -58,9 +58,9 @@ func (b *Broker) progressiveSubtitle(s *brokerSession, info core.MediaInfo, stre
 	if stream.External || !transcode.IsTextSubtitle(stream.Codec) {
 		return false
 	}
-	if stream.Codec != "subrip" && stream.Codec != "srt" && stream.Codec != "webvtt" {
-		// Preserve the ordinary progressive renderer's delivery contract;
-		// additional converted text codecs require bounded VTT windows.
+	if !mediaBrowserEmbeddedSubtitle(s, stream) && stream.Codec != "subrip" && stream.Codec != "srt" && stream.Codec != "webvtt" {
+		// On other surfaces, converted codecs use the bounded VTT window
+		// declared by clients that can poll for cues.
 		window := false
 		if s.caps.Profiles != nil {
 			for _, p := range s.caps.Profiles.Subtitles {

@@ -576,6 +576,16 @@ func (i *instance) browseRoutes() error {
 						continue
 					}
 					if stored, ok := i.storedListTitle(r, v, title.Key); ok && stored.Type == "episode" {
+						if series != 0 {
+							// The series lookup uses the viewer's episode order. The
+							// stored title can carry a different season and number;
+							// Android TV uses both to fetch the rest of this row.
+							stored.ShowKey = title.ShowKey
+							stored.ParentKey = title.ParentKey
+							stored.Season = title.Season
+							stored.SeasonTitle = title.SeasonTitle
+							stored.Episode = title.Episode
+						}
 						if stored.ShowTitle == "" {
 							stored.ShowTitle = title.ShowTitle
 						}
@@ -1766,14 +1776,19 @@ func (i *instance) similar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q.SearchView = facetView(r)
+	jellyfinSeries := i.protocol == "jellyfin" && key.Kind() == frontend.KindShow
 	p, err := i.host.Experience.Similar(r.Context(), v, device(r), key, q)
-	if errors.Is(err, frontend.ErrNotFound) || errors.Is(err, frontend.ErrNotAvailable) && q.SearchView != "" {
+	if errors.Is(err, frontend.ErrNotFound) || errors.Is(err, frontend.ErrNotAvailable) && (q.SearchView != "" || jellyfinSeries) {
 		i.replyItems(w, r, i.queryResult([]any{}, 0, q.Offset))
 		return
 	}
 	if err != nil {
 		http.Error(w, "Unavailable", 503)
 		return
+	}
+	if jellyfinSeries {
+		// Jellyfin's Similar endpoint reports the number of returned items.
+		p.Page.Total = len(p.Page.Items)
 	}
 	i.page(w, r, v, p.Page, q.Offset)
 }

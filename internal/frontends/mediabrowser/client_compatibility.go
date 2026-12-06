@@ -301,6 +301,10 @@ func (i *instance) upcomingEpisodes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
+	if i.protocol == "jellyfin" {
+		// Jellyfin counts the returned Upcoming page, after applying its limit.
+		page.Total = len(page.Items)
+	}
 	i.page(w, r, v, page, q.Offset)
 }
 

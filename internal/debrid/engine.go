@@ -54,6 +54,13 @@ const (
 	// open but stops sending would otherwise hold a block's flight (and
 	// every reader waiting on it) for the file's lifetime.
 	bodyStallTimeout = 15 * time.Second
+	// pluginFirstByteWait bounds the wait for the FIRST body byte of a
+	// demand read on a plugin direct stream (Payload.PluginStream). An
+	// Easynews region nobody has read recently needs 30-150 s before its
+	// first byte (measured), far past bodyStallTimeout; cancelling and
+	// re-asking does not shorten it, so the demand read holds one
+	// connection. Later bytes keep bodyStallTimeout.
+	pluginFirstByteWait = 180 * time.Second
 )
 
 // errRunCancelled marks blocks whose read-ahead run was cancelled by a
@@ -63,6 +70,11 @@ var errRunCancelled = errors.New("debrid: read-ahead cancelled")
 // errBodyStalled is a media response that delivered no bytes for
 // bodyStallTimeout; the read is retried from the block it stopped in.
 var errBodyStalled = errors.New("debrid: media response stalled")
+
+// errFirstByteStalled is a plugin stream's demand read that got no body
+// byte within pluginFirstByteWait. The wait was the retry budget, so the
+// range fails instead of asking again. It is also an errBodyStalled.
+var errFirstByteStalled = fmt.Errorf("%w before the first byte", errBodyStalled)
 
 // EngineOptions configure an Engine.
 type EngineOptions struct {
@@ -1522,6 +1534,19 @@ func (f *remoteFile) finish(idx int64, fl *blockFlight, data []byte, err error, 
 // publishing each block as soon as its bytes arrive.
 func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlight, mode fetchMode, slotHeld bool) {
 	ctx = context.WithValue(ctx, capWaitKey{}, fls[0].capWait)
+	var stopCallerWatch func() bool
+	if caller, _ := ctx.Value(pluginReadCallerKey{}).(context.Context); caller != nil {
+		// The epoch owns the range, but the caller can abandon a cold
+		// read before it gets a block. Keep the tail shareable after that.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		stopCallerWatch = context.AfterFunc(caller, cancel)
+		defer stopCallerWatch()
+		if caller.Err() != nil {
+			cancel()
+		}
+	}
 	// Only non-warm background responses may drain a short remainder.
 	// Startup warming keeps ahead GETs through seek-wide cancellation, but
 	// its window and host-slot preemption cancel obsolete GETs immediately.
@@ -1637,6 +1662,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	f.bmu.Unlock()
 	var got int64
 	bodyRetries := 0
+	var received bool
 	accountSample, _ := ctx.Value(accountSampleKey{}).(bool)
 	measureAccount := accountSample && served.provider != "" && end+1-start >= minAccountSampleBytes &&
 		(mode == fetchUrgent || mode == fetchReadAhead) && f.playback.Load() > 0
@@ -1647,13 +1673,15 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		idx := first + int64(i)
 		buf := make([]byte, f.blockLen(idx))
 		for {
+			var n int
 			if (measureAccount || measureSpan) && bodyRetries == 0 {
 				dst := buf
 				if i == 0 {
 					// The first byte may already be buffered by the hedge.
 					// Either way, exclude the wait for it from the sample.
 					firstAt := f.e.now()
-					_, err = io.ReadFull(body, dst[:1])
+					n, err = io.ReadFull(body, dst[:1])
+					received = received || n > 0
 					firstBodyWait = f.e.now().Sub(firstAt)
 					if err == nil {
 						dst = dst[1:]
@@ -1661,7 +1689,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 				}
 				if err == nil {
 					readAt := f.e.now()
-					_, err = io.ReadFull(body, dst)
+					n, err = io.ReadFull(body, dst)
 					elapsed := f.e.now().Sub(readAt)
 					bodyElapsed += elapsed
 					if i == 0 {
@@ -1669,9 +1697,12 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 					}
 				}
 			} else {
-				_, err = io.ReadFull(body, buf)
+				n, err = io.ReadFull(body, buf)
 			}
-			if err == nil || reqCtx.Err() != nil || bodyRetries >= maxRangeAttempts-1 {
+			received = received || n > 0
+			if err == nil || reqCtx.Err() != nil || bodyRetries >= maxRangeAttempts-1 || errors.Is(err, errFirstByteStalled) {
+				// A first byte that outlasted the plugin first-byte wait used the
+				// retry budget already; asking again would hold for it again.
 				break
 			}
 			// Headers and the first byte can succeed before the CDN drops
@@ -1696,7 +1727,11 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			} else if bodyRetries == 1 {
 				f.moveFromHost(reqCtx, gen)
 			}
-			body, tm, served, err = f.rangeGet(httpCtx, idx*f.e.block, end, mode == fetchUrgent || mode == fetchDurable)
+			retryCtx := httpCtx
+			if received && p.PluginStream {
+				retryCtx = context.WithValue(httpCtx, pluginBodyStartedKey{}, true)
+			}
+			body, tm, served, err = f.rangeGet(retryCtx, idx*f.e.block, end, mode == fetchUrgent || mode == fetchDurable)
 			if err != nil {
 				break
 			}
@@ -1710,6 +1745,9 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			}
 			fail(err)
 			break
+		}
+		if i == 0 && stopCallerWatch != nil {
+			stopCallerWatch()
 		}
 		if served.host != "" {
 			// A block this edge delivered whole is evidence it can carry
@@ -1774,6 +1812,8 @@ type fetchPreemptKey struct{}
 type readPriorityKey struct{}
 type playheadDemandKey struct{}
 type accountSampleKey struct{}
+type pluginReadCallerKey struct{}
+type pluginBodyStartedKey struct{}
 
 func withAccountSample(run, caller context.Context) context.Context {
 	if !callerUrgent(caller) || core.IsPlaybackProbe(caller) {
@@ -2435,6 +2475,7 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 	priorityFor := func(admissionCtx context.Context) func() bool {
 		return func() bool { return gateUrgent(admissionCtx) }
 	}
+	var pluginDemand bool
 	send := func(c context.Context, hc *http.Client, w *connWatch, host func()) (*http.Response, timing, error) {
 		var once sync.Once
 		release := func() { once.Do(func() { host(); <-slots }) }
@@ -2449,7 +2490,12 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 				// also when this answer loses a hedge race.
 				e.reduceHostCap(resp.Request.URL.String())
 			}
-			resp.Body = newStallBody(resp.Body, e.stall, stop, release)
+			body := newStallBody(resp.Body, e.stall, stop, release)
+			resp.Body = body
+			if pluginDemand && (resp.StatusCode == http.StatusPartialContent ||
+				resp.StatusCode == http.StatusOK && start == 0 && resp.ContentLength == size && !rangeErrorDocument(resp)) {
+				resp.Body = &pluginFirstByteBody{stallBody: body}
+			}
 		}
 		return resp, tm, err
 	}
@@ -2502,7 +2548,12 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 			return nil, timing{}, err
 		}
 	}
-	if !urgent || !gateUrgent(ctx) || e.delay < 0 {
+	// Bind the first-byte policy after admission, which may replace the link.
+	p, _ := ctx.Value(directKey{}).(Payload)
+	caller, _ := ctx.Value(pluginReadCallerKey{}).(context.Context)
+	started, _ := ctx.Value(pluginBodyStartedKey{}).(bool)
+	pluginDemand = p.PluginStream && caller != nil && !started
+	if !urgent || pluginDemand || !gateUrgent(ctx) || e.delay < 0 {
 		return send(ctx, e.hc, nil, host)
 	}
 	type result struct {
@@ -2741,6 +2792,61 @@ func (b *stallBody) Close() error {
 	b.stop()
 	b.release()
 	return err
+}
+
+// pluginFirstByteBody gives the first read its own timer. Once a byte
+// arrives, later reads use the ordinary stall watchdog.
+type pluginFirstByteBody struct {
+	*stallBody
+
+	mu      sync.Mutex // serializes expiry with first-byte arrival and Close
+	timer   *time.Timer
+	done    bool
+	expired bool
+}
+
+func (b *pluginFirstByteBody) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	b.mu.Lock()
+	if b.done {
+		b.mu.Unlock()
+		return b.stallBody.Read(p)
+	}
+	if b.timer == nil {
+		b.timer = time.AfterFunc(pluginFirstByteWait, func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if !b.done {
+				b.expired = true
+				b.stop()
+			}
+		})
+	}
+	b.mu.Unlock()
+
+	n, err := b.rc.Read(p)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if n > 0 || err != nil || b.expired {
+		b.done = true
+		b.timer.Stop()
+	}
+	if b.expired {
+		return 0, errFirstByteStalled
+	}
+	return n, err
+}
+
+func (b *pluginFirstByteBody) Close() error {
+	b.mu.Lock()
+	b.done = true
+	if b.timer != nil {
+		b.timer.Stop()
+	}
+	b.mu.Unlock()
+	return b.stallBody.Close()
 }
 
 type cancelOnClose struct {
@@ -3216,6 +3322,12 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 				return 0, err
 			}
 		}
+		if mode == fetchUrgent && foreground {
+			if payload, _ := f.payload(); payload.PluginStream {
+				liveRun = context.WithValue(liveRun, pluginReadCallerKey{}, ctx)
+			}
+		}
+
 		// Every client range registers foreground demand before speculation,
 		// including the first head range and overlapping startup ranges.
 		f.bmu.Lock()

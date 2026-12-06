@@ -76,7 +76,18 @@ func TestStreamMetadataMountedSourceFacts(t *testing.T) {
 						if dto["Index"] != float64(tc.streams[n].Index) {
 							t.Fatal("track index changed", dto)
 						}
-						for field, want := range map[string]string{"AspectRatio": tc.ratios[n], "CodecTag": tc.tags[n], "DisplayTitle": tc.titles[n]} {
+						title := tc.titles[n]
+						if protocol == "jellyfin" && tc.streams[n].Type == "audio" {
+							if dto["Language"] != "und" {
+								t.Errorf("track %d Language = %#v, want und", n, dto["Language"])
+							}
+							prefix := ""
+							if tc.streams[n].Title != "" {
+								prefix = tc.streams[n].Title + " - "
+							}
+							title = prefix + "Unknown language - " + strings.TrimPrefix(title, prefix)
+						}
+						for field, want := range map[string]string{"AspectRatio": tc.ratios[n], "CodecTag": tc.tags[n], "DisplayTitle": title} {
 							got, present := dto[field]
 							if (want == "" && present) || (want != "" && got != want) {
 								t.Errorf("track %d %s = %#v, want %q (empty means absent)", n, field, got, want)
@@ -168,8 +179,18 @@ func TestDisplayTitleMatchesLabJellyfin(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(string(protocol)+"/"+tc.name, func(t *testing.T) {
 				dto := (&instance{protocol: protocol}).mediaStreams([]frontend.StreamInfo{tc.stream})[0].(map[string]any)
-				if dto["DisplayTitle"] != tc.want {
-					t.Fatalf("DisplayTitle=%#v, want %q", dto["DisplayTitle"], tc.want)
+				want := tc.want
+				if tc.stream.Type == "audio" && tc.stream.Language == "und" {
+					want = "GPAC ISO Audio Handler - Unknown language - MP3 - Stereo - Default"
+				}
+				if protocol == "jellyfin" && tc.stream.Type == "audio" && tc.stream.Language == "" {
+					want = "Unknown language - AAC - Stereo - Default"
+					if dto["Language"] != "und" {
+						t.Fatalf("Language=%#v, want und", dto["Language"])
+					}
+				}
+				if dto["DisplayTitle"] != want {
+					t.Fatalf("DisplayTitle=%#v, want %q", dto["DisplayTitle"], want)
 				}
 			})
 		}

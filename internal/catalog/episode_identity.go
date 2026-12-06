@@ -2,11 +2,13 @@ package catalog
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -18,10 +20,25 @@ func init() {
 // show index and a fixed row limit, independent of the library's size. It
 // neither fetches missing episodes nor schedules background work.
 func (c *Catalog) EpisodeIdentity(ctx context.Context, show core.RatingKey, season, episode int, names []string) (core.EpisodeIdentity, error) {
-	out := core.EpisodeIdentity{OtherShows: map[string][]core.EpisodeNamesake{}, Seasons: map[int]string{}, Episodes: map[int]string{}}
 	if len(names) > 8 {
 		names = names[:8]
 	}
+	var key strings.Builder
+	key.WriteString("catalog:episode-identity:")
+	for _, n := range []int64{int64(show), int64(season), int64(episode)} {
+		key.WriteString(strconv.FormatInt(n, 10))
+		key.WriteByte(':')
+	}
+	for _, name := range names {
+		key.WriteString(strconv.Quote(name))
+	}
+	return reqmemo.Do(ctx, key.String(), func() (core.EpisodeIdentity, error) {
+		return c.episodeIdentity(ctx, show, season, episode, names)
+	})
+}
+
+func (c *Catalog) episodeIdentity(ctx context.Context, show core.RatingKey, season, episode int, names []string) (core.EpisodeIdentity, error) {
+	out := core.EpisodeIdentity{OtherShows: map[string][]core.EpisodeNamesake{}, Seasons: map[int]string{}, Episodes: map[int]string{}}
 	type namesakeRef struct {
 		name  string
 		index int
@@ -29,89 +46,81 @@ func (c *Catalog) EpisodeIdentity(ctx context.Context, show core.RatingKey, seas
 	byKey := map[int64][]namesakeRef{}
 	keys := []any{int64(show)}
 	keySeen := map[int64]bool{int64(show): true}
-	now := c.now().Unix()
-	for _, name := range names {
+	seen := make([]map[int64]bool, len(names))
+	var lookups []string
+	var args []any
+	// Each arm retains its own indexed lookup and row limit. Combining the
+	// arms avoids a round trip for every spelling and title column.
+	for n, name := range names {
 		variants := namesakeTitleVariants(name)
 		if len(variants) == 0 {
 			continue
 		}
-		args := []any{string(core.TypeShow)}
-		for _, v := range variants {
-			args = append(args, strings.ToLower(v))
+		seen[n] = make(map[int64]bool)
+		for order, column := range []string{"title", "original_title"} {
+			index := "catalog_titles_type_lower_title"
+			if column == "original_title" {
+				index = "catalog_titles_type_lower_original"
+			}
+			lookups = append(lookups, `SELECT * FROM (
+				SELECT `+strconv.Itoa(n)+` AS name_index, `+strconv.Itoa(order)+` AS match_order,
+				       s.key, s.`+column+` AS matched_title, s.year, s.language, s.released_ts
+				FROM catalog_titles s`+c.indexedBy(index)+` WHERE s.type=? AND LOWER(s.`+column+`) IN (`+
+				store.Placeholders(len(variants))+`) AND s.key<>? LIMIT 16) AS matches`)
+			args = append(args, string(core.TypeShow))
+			for _, variant := range variants {
+				args = append(args, strings.ToLower(variant))
+			}
+			args = append(args, show)
 		}
-		args = append(args, show)
-		seen := map[int64]bool{}
-		record := func(key int64, other core.EpisodeNamesake) {
-			seen[key] = true
-			idx := len(out.OtherShows[name])
+		if norm := releaseparse.NormalizeTitle(name); norm != "" {
+			// Keep SQLite on the name index even when the planner would
+			// otherwise start with every title of type show.
+			lookups = append(lookups, `SELECT * FROM (
+				SELECT `+strconv.Itoa(n)+` AS name_index, 2 AS match_order,
+				       s.key, '' AS matched_title, s.year, s.language, s.released_ts
+				FROM catalog_release_names rn CROSS JOIN catalog_titles s
+				WHERE rn.name=? AND s.key=rn.key AND s.type=? AND s.key<>? LIMIT 16) AS matches`)
+			args = append(args, norm, string(core.TypeShow), show)
+		}
+	}
+	if len(lookups) > 0 {
+		args = append(args, c.now().Unix(), season, episode)
+		rows, err := c.db.QueryContext(ctx, `WITH matches AS (`+strings.Join(lookups, " UNION ALL ")+`)
+			SELECT s.name_index, s.match_order, s.key, s.matched_title, s.year, s.language, s.released_ts > ?,
+			       COALESCE((SELECT e.title FROM catalog_titles e`+c.indexedBy("catalog_titles_show")+`
+			                 WHERE e.show_key=s.key AND e.season=? AND e.episode=? AND e.type='episode' LIMIT 1), '')
+			FROM matches s ORDER BY s.name_index, s.match_order`, args...)
+		if err != nil {
+			return out, err
+		}
+		for rows.Next() {
+			var nameIndex, order int
+			var key int64
+			var title string
+			var other core.EpisodeNamesake
+			if err = rows.Scan(&nameIndex, &order, &key, &title, &other.Year, &other.Language, &other.Upcoming, &other.EpisodeTitle); err != nil {
+				break
+			}
+			name := names[nameIndex]
+			if seen[nameIndex][key] || (order != 2 && releaseparse.NormalizeTitle(title) != releaseparse.NormalizeTitle(name)) {
+				continue
+			}
+			seen[nameIndex][key] = true
+			byKey[key] = append(byKey[key], namesakeRef{name: name, index: len(out.OtherShows[name])})
 			out.OtherShows[name] = append(out.OtherShows[name], other)
-			byKey[key] = append(byKey[key], namesakeRef{name: name, index: idx})
 			if !keySeen[key] {
 				keySeen[key] = true
 				keys = append(keys, key)
 			}
 		}
-		for _, column := range []string{"title", "original_title"} {
-			index := "catalog_titles_type_lower_title"
-			if column == "original_title" {
-				index = "catalog_titles_type_lower_original"
-			}
-			// The scalar episode lookup uses catalog_titles_show and never fetches
-			// remote metadata. Keeping it in SQL avoids per-match round trips.
-			queryArgs := []any{now, season, episode}
-			queryArgs = append(queryArgs, args...)
-			rows, err := c.db.QueryContext(ctx, `SELECT s.key, s.`+column+`, s.year, s.language, s.released_ts > ?,
-                COALESCE((SELECT e.title FROM catalog_titles e`+c.indexedBy("catalog_titles_show")+` WHERE e.show_key=s.key AND e.season=? AND e.episode=? AND e.type='episode' LIMIT 1), '')
-                FROM catalog_titles s`+c.indexedBy(index)+` WHERE s.type=? AND LOWER(s.`+column+`) IN (`+strings.TrimSuffix(strings.Repeat("?,", len(variants)), ",")+`) AND s.key<>? LIMIT 16`, queryArgs...)
-			if err != nil {
-				return out, err
-			}
-			for rows.Next() {
-				var key int64
-				var title string
-				var other core.EpisodeNamesake
-				if err = rows.Scan(&key, &title, &other.Year, &other.Language, &other.Upcoming, &other.EpisodeTitle); err != nil {
-					break
-				}
-				if !seen[key] && releaseparse.NormalizeTitle(title) == releaseparse.NormalizeTitle(name) {
-					record(key, other)
-				}
-			}
-			scanErr := rows.Err()
-			rows.Close()
-			if err != nil {
-				return out, err
-			}
-			if scanErr != nil {
-				return out, scanErr
-			}
+		scanErr := rows.Err()
+		rows.Close()
+		if err != nil {
+			return out, err
 		}
-		if norm := releaseparse.NormalizeTitle(name); norm != "" {
-			rows, err := c.db.QueryContext(ctx, `SELECT s.key, s.year, s.language, s.released_ts > ?,
-                COALESCE((SELECT e.title FROM catalog_titles e`+c.indexedBy("catalog_titles_show")+` WHERE e.show_key=s.key AND e.season=? AND e.episode=? AND e.type='episode' LIMIT 1), '')
-                FROM catalog_release_names rn JOIN catalog_titles s ON s.key=rn.key
-                WHERE rn.name=? AND s.type=? AND s.key<>? LIMIT 16`, now, season, episode, norm, string(core.TypeShow), show)
-			if err != nil {
-				return out, err
-			}
-			for rows.Next() {
-				var key int64
-				var other core.EpisodeNamesake
-				if err = rows.Scan(&key, &other.Year, &other.Language, &other.Upcoming, &other.EpisodeTitle); err != nil {
-					break
-				}
-				if !seen[key] {
-					record(key, other)
-				}
-			}
-			scanErr := rows.Err()
-			rows.Close()
-			if err != nil {
-				return out, err
-			}
-			if scanErr != nil {
-				return out, scanErr
-			}
+		if scanErr != nil {
+			return out, scanErr
 		}
 	}
 	if len(byKey) > 0 || show > 0 {

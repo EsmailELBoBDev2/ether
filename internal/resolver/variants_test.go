@@ -416,6 +416,13 @@ func TestEstimateAudioLanguagesFromSourceLanguage(t *testing.T) {
 			wantDef:    "english",
 		},
 		{
+			name:       "source language when the release has no language tag",
+			release:    "Some.Film.2026.1080p.WEB-DL.DDP5.1-GRP",
+			sourceLang: "fr",
+			wantLangs:  []string{"french"},
+			wantDef:    "french",
+		},
+		{
 			// An explicit language in the name beats the source language.
 			name:       "explicit ITA wins over an English source",
 			release:    "Some.Film.2026.1080p.WEB-DL.ITA.ENG.DDP5.1-GRP",

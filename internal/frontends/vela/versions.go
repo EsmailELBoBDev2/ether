@@ -739,7 +739,7 @@ func formatVersionItem(handle string, v frontend.ReleaseVariant, languages strin
 			sizeBytes = v.Release.Size
 		}
 	}
-	langs := versionLanguages(v, placeholder, probed)
+	langs := versionLanguages(v, placeholder)
 	avail := v.Availability
 	if avail == "" {
 		avail = frontend.VersionFetch
@@ -1070,7 +1070,7 @@ func versionSource(v frontend.ReleaseVariant, placeholder bool) string {
 	return ""
 }
 
-func versionLanguages(v frontend.ReleaseVariant, placeholder, probed bool) []string {
+func versionLanguages(v frontend.ReleaseVariant, placeholder bool) []string {
 	if placeholder {
 		return nil
 	}
@@ -1088,11 +1088,9 @@ func versionLanguages(v frontend.ReleaseVariant, placeholder, probed bool) []str
 		seen[base] = true
 		out = append(out, base)
 	}
-	if probed {
-		for _, st := range v.Info.Streams {
-			if st.Type == "audio" {
-				add(st.Language)
-			}
+	for _, st := range v.Info.Streams {
+		if st.Type == "audio" {
+			add(st.Language)
 		}
 	}
 	if len(out) == 0 {

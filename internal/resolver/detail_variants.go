@@ -218,7 +218,13 @@ func (s *Service) cacheDetailVariants(req core.ResolveRequest, limit int, slots 
 // cachedSlotMenu reuses a ranked menu on cheap list reads without running
 // ranking or scheduling one worker per listed title.
 func (s *Service) cachedSlotMenu(req core.ResolveRequest, limit int) []core.ReleaseVariant {
-	if req.Title == nil || !s.resolverCfg().LanguageVersions {
+	if req.Title == nil {
+		return nil
+	}
+	s.bgMu.Lock()
+	cached := len(s.detailVariants) != 0
+	s.bgMu.Unlock()
+	if !cached {
 		return nil
 	}
 	key, err := s.detailVariantKey(req, limit, true)

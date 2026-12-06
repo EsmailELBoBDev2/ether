@@ -1654,6 +1654,16 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		e.caps.MaxHeight == caps.MaxHeight && e.caps.MaxBitrateKbps == caps.MaxBitrateKbps &&
 		e.caps.HDR10 == caps.HDR10 && e.caps.DolbyVision == caps.DolbyVision
 	m.mu.Unlock()
+	if caps.Protocol == "jellyfin" && core.IsPlaybackDelivery(ctx) && !e.playProbe && !e.isPromoted() {
+		select {
+		case <-e.done:
+		default:
+			return nil
+		}
+		if !sameSelection || !e.openingProven() {
+			return nil
+		}
+	}
 	// Once Play is waiting, this is foreground preparation. Keep its
 	// existing resolve/open/probe work instead of cancelling it at the
 	// speculative deadline and repeating it on Play's critical path.

@@ -66,9 +66,35 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 	ctx = withAlternateTVDBLookupBudget(ctx)
 	req = s.withClientDeliveryBudget(req)
 	if !labels {
-		if versions := s.cachedSlotMenu(req, limit); len(versions) > 0 {
-			return versions, nil
+		cached := s.cachedSlotMenu(req, limit)
+		if len(cached) == 0 {
+			return s.versionSlots(ctx, req, limit, false)
 		}
+		for j := range cached {
+			v := &cached[j]
+			if !v.Info.Estimated || v.Release.ID == v.ID {
+				continue
+			}
+			if info, ok := s.probedMediaFor(v.Release); ok {
+				if lang := core.VersionSlotLanguage(v.ID); lang != "" {
+					info = releasepolicy.MarkDefaultAudioLanguage(info, lang)
+				}
+				v.Info = info
+			}
+		}
+		if s.resolverCfg().LanguageVersions {
+			return cached, nil
+		}
+		slots, err := s.versionSlots(ctx, req, limit, false)
+		for j := range slots {
+			for _, version := range cached {
+				if slots[j].ID == version.ID && version.Release.ID != version.ID && version.Info.HasPlayableMedia() {
+					slots[j].Info = version.Info
+					break
+				}
+			}
+		}
+		return slots, err
 	}
 	if labels && core.LocalResponse(ctx) {
 		versions, err := s.detailVariantRead(req, limit, true)

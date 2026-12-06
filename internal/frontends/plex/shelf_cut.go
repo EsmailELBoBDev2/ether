@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -354,11 +355,16 @@ func (s *Server) serveShelfGeneration(w http.ResponseWriter, r *http.Request) bo
 			writeHTTPError(w, http.StatusNotFound)
 			return true
 		}
-		for i, key := range requested {
-			if keys[i] != key {
+		// Presentation may omit cards from the generation's visible page.
+		// Accept an ordered subset of the same authorized membership.
+		remaining := keys
+		for _, key := range requested {
+			i := slices.Index(remaining, key)
+			if i < 0 {
 				writeHTTPError(w, http.StatusNotFound)
 				return true
 			}
+			remaining = remaining[i+1:]
 		}
 		keys = requested
 	} else if r.URL.Path != g.path {

@@ -279,7 +279,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		if err == nil {
 			err = ctx.Err()
 		}
-		mc.Hub = ownerHeroHubs(stableHomeHubs(pr, hubs))
+		mc.Hub = stableHomeHubs(pr, hubs)
 		mc.Size = len(mc.Hub)
 		return homeBuild{mc: mc, served: plan.served, section: sec.ID, err: err, skipCache: plan.scanTruncated}
 	}
@@ -371,7 +371,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		served[row.HubIdentifier] = specs[i].Hub
 	}
 	sectionName := "library:" + strconv.Itoa(sec.ID)
-	mc.Hub = ownerHeroHubs(stableHomeHubs(pr, s.arrangeHomeRows(ctx, pr, pc, sectionName, rows, layoutHubs, layoutNeutral)))
+	mc.Hub = stableHomeHubs(pr, s.arrangeHomeRows(ctx, pr, pc, sectionName, rows, layoutHubs, layoutNeutral))
 	if promotedOnly {
 		for i := range mc.Hub {
 			oldID := mc.Hub[i].HubIdentifier
@@ -387,6 +387,9 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 				s.rememberHub(ctx, pr, hubSpec{Hub: rem}, hc)
 				if strings.HasPrefix(mc.Hub[i].Key, "/hubs/items/") {
 					mc.Hub[i].Key = hubItemsKey(rem, hubCtx{section: sec.ID})
+					if mc.Hub[i].Layout == frontend.RowStyleWide && !mc.Hub[i].RankedTop10 {
+						mc.Hub[i].Key = wideShelfURL(mc.Hub[i].Key)
+					}
 				}
 			}
 		}
@@ -721,7 +724,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 						layoutIDs[id] = mh.HubIdentifier
 					}
 					mh.HubIdentifier = id
-					if strings.EqualFold(mh.Style, "hero") {
+					if mh.Layout == "" && strings.EqualFold(mh.Style, "hero") {
 						mh.Style = "shelf"
 					}
 					out = append(out, mh)
@@ -858,7 +861,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 				if composed {
 					layoutIDs[mh.HubIdentifier] = oldID
 				}
-				if mh.HubIdentifier != "home.continue" && strings.EqualFold(mh.Style, "hero") {
+				if mh.Layout == "" && mh.HubIdentifier != "home.continue" && strings.EqualFold(mh.Style, "hero") {
 					mh.Style = "shelf"
 				}
 				if src, ok := origByID[oldID]; ok {
@@ -994,7 +997,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 				arranged = s.arrangeHomeRows(ctx, pr, s.hubContext(pr, 0), "home", arranged, []frontend.Hub{hFact}, []frontend.NeutralHomeRow{nFact})
 			}
 			for _, mh := range arranged {
-				if strings.EqualFold(mh.Style, "hero") {
+				if mh.Layout == "" && strings.EqualFold(mh.Style, "hero") {
 					mh.Style = "shelf"
 				}
 				playlistRows = append(playlistRows, mh)
@@ -1116,7 +1119,7 @@ func (s *Server) arrangeScopedHomeRows(ctx context.Context, pr *Request, rows []
 		if excludeContinue && (row.HubIdentifier == "home.continue" || row.HubIdentifier == "home.ondeck") {
 			continue
 		}
-		if row.HubIdentifier != "home.continue" && strings.EqualFold(row.Style, "hero") {
+		if row.Layout == "" && row.HubIdentifier != "home.continue" && strings.EqualFold(row.Style, "hero") {
 			row.Style = "shelf"
 		}
 		out = append(out, row)

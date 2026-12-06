@@ -482,6 +482,15 @@ func (s *Server) encodeResponse(r *http.Request, v any) ([]byte, error) {
 	// permission; containers that don't carry the attribute keep not
 	// carrying it.
 	if mc, ok := v.(*model.MediaContainer); ok {
+		if len(mc.Metadata) > 0 && r.URL.Query().Get(wideShelfParam) == "1" {
+			// A hub's item links carry Wide through refresh and paging. Render
+			// only the response copy, leaving detail and shared artwork intact.
+			items := append([]model.Metadata(nil), mc.Metadata...)
+			landscapeMetadata(items, true)
+			mc.Metadata = items
+			h := model.Hub{Type: items[0].Type, Metadata: items, Meta: mc.Meta}
+			mc.Meta = wideDisplayImageMeta(pr, h)
+		}
 		if !strings.HasSuffix(r.URL.Path, "/decision") && !metadataOptionOn(r.URL.Query().Get("includeChapters")) {
 			for i := range mc.Metadata {
 				omitChapterRows(&mc.Metadata[i])

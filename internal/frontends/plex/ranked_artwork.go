@@ -104,6 +104,10 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 
 const rankedNoCoverArtDisplayImageQuirk = "plex-no-coverart-display-image"
 
+func supportsCoverArtDisplayImage(pr *Request) bool {
+	return pr == nil || !frontend.HasQuirk(pr.Product, pr.Platform, pr.Device, pr.Model, pr.Version, rankedNoCoverArtDisplayImageQuirk)
+}
+
 // rankedDisplayImageMeta returns Meta.DisplayImage requesting wide "coverArt"
 // cards for clients that read server-supplied Image[type="coverArt"] entries
 // (such as Plex for iOS and Apple TV). Plex Web and desktop/HTML clients built
@@ -112,7 +116,7 @@ const rankedNoCoverArtDisplayImageQuirk = "plex-no-coverart-display-image"
 // to draw blank 16:9 cards; omitting Meta.DisplayImage lets them draw portrait
 // cards using thumb (the ranked portrait composite).
 func rankedDisplayImageMeta(pr *Request, mediaType string) *model.Meta {
-	if pr != nil && frontend.HasQuirk(pr.Product, pr.Platform, pr.Device, pr.Model, pr.Version, rankedNoCoverArtDisplayImageQuirk) {
+	if !supportsCoverArtDisplayImage(pr) {
 		return nil
 	}
 	return &model.Meta{DisplayImage: []model.DisplayImage{{Type: mediaType, ImageType: "coverArt"}}}

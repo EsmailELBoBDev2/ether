@@ -41,6 +41,7 @@ type presentLayout struct {
 	*fakeRecommender
 	order   []string
 	present map[string]core.RowPresentation
+	stamp   string
 }
 
 func (p presentLayout) FinalizeNeutralHome(_ context.Context, _ *core.User, _ core.HomeSituation, _ string, rows []core.NeutralHomeRow) ([]core.NeutralHomeRow, error) {
@@ -59,3 +60,5 @@ func (p presentLayout) FinalizeNeutralHome(_ context.Context, _ *core.User, _ co
 	}
 	return out, nil
 }
+
+func (p presentLayout) ViewerHomeLayoutStamp() string { return p.stamp }

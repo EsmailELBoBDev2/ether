@@ -1512,8 +1512,10 @@ func (b *builder) genShowcase() []*candRow {
 			if !batched {
 				candidates = b.browse(core.BrowseQuery{Filter: core.Filter{Genres: []string{g}}, Sort: core.SortPopularity, Desc: true, Limit: 200})
 			}
+			// A genre that can't fill the row's minimum, even with titles that
+			// have a rating but no vote count yet, isn't offered at all.
 			items := b.rankAcclaimed(candidates, 1, 7.0, 6, 0.15, 0.5, 0.35)
-			if len(items) == 0 {
+			if len(items) < 6 {
 				continue
 			}
 			name := genrePlural[g]

@@ -77,6 +77,7 @@ func (b *addonBackend) categorySearch(ctx context.Context, mgr *plugins.Manager,
 	}
 	if answer.incomplete() {
 		core.NoteSearchIncomplete(ctx)
+		core.NoteSourcePartial(ctx)
 	}
 	return b.convertCategory(ctx, rec, req, cats[0], answer.Streams), nil
 }

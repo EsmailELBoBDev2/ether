@@ -455,20 +455,44 @@ func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 			started := time.Now()
 			var res []core.Release
 			var err error
+			ctx, partial := core.WithSourcePartial(ctx)
+			slotArrived, flush := arrived, func() {}
+			if arrived != nil && cfg.IsAddon() {
+				// An add-on answers in one piece. Its rows follow its status,
+				// so a caller that stops on the first rows already knows
+				// whether the source called its answer partial.
+				var held [][]core.Release
+				var heldMu sync.Mutex
+				slotArrived = func(batch []core.Release) {
+					heldMu.Lock()
+					held = append(held, batch)
+					heldMu.Unlock()
+				}
+				flush = func() {
+					heldMu.Lock()
+					defer heldMu.Unlock()
+					for _, batch := range held {
+						arrived(batch)
+					}
+				}
+			}
 			if fallbacks, ok := ctx.Value(consoleFallbackKey{}).(consoleFallbacks); ok {
 				// A request with a private fallback cutoff must not lead or
 				// join a full source search. Exact wire queries still coalesce.
-				res, err = cl.SearchWith(ctx, req, arrived)
+				res, err = cl.SearchWith(ctx, req, slotArrived)
 				if err == nil {
 					fallbacks.answered(res)
 				}
 			} else {
-				res, err = m.searchClientCoalescedWith(ctx, cl, req, arrived)
+				res, err = m.searchClientCoalescedWith(ctx, cl, req, slotArrived)
 			}
 			dur := time.Since(started)
 			slots[i].duration = dur
 			slots[i].results, slots[i].err = res, err
-			core.ObserveIndexerStatus(ctx, buildIndexerStatus(ctx, id, name, cfg.Name, res, err, dur))
+			st := buildIndexerStatus(ctx, id, name, cfg.Name, res, err, dur)
+			st.SourcePartial = err == nil && partial.Load()
+			core.ObserveIndexerStatus(ctx, st)
+			flush()
 			m.recordIndexerTiming(id, dur, err)
 		}(i, cl, id, name)
 	}

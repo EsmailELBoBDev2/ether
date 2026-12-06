@@ -1958,6 +1958,7 @@ type resolveSearchState struct {
 	budgetSkipped    bool
 	candidatesFound  bool
 	indexerAnswered  bool
+	sourcePartial    bool // a source said its answer is partial
 	pausedIndexers   map[string]string
 	inFlight         int
 	sliceSourceCalls int
@@ -2078,7 +2079,13 @@ func noteResolveSearchResult(ctx context.Context, key string, res core.SourceRes
 		switch {
 		case status.Status == core.IndexerStatusAnswered:
 			st.indexerAnswered = true
-			continue
+			if !status.SourcePartial {
+				continue
+			}
+			// The source answered only part of what it holds: an empty
+			// result is not "not available", and its candidates are not
+			// kept for the next resolve.
+			st.sourcePartial = true
 		case status.Error == "host_busy":
 			outcome.hostBusy = true
 		case status.Error == "budget_exhausted":
@@ -2114,6 +2121,14 @@ func noteResolveSearchResult(ctx context.Context, key string, res core.SourceRes
 	} else {
 		delete(st.searches, key)
 	}
+}
+
+// answeredPartial reports whether a source answered one of the resolve's
+// searches with a partial answer.
+func (s *resolveSearchState) answeredPartial() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sourcePartial
 }
 
 func (s *resolveSearchState) indexerPause() error {

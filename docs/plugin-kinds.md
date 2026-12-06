@@ -987,9 +987,12 @@ A search answer (title, season or category) may carry a top-level
 `"incomplete": true` beside `streams` when your upstream answered only part of
 what it holds. Ether marks the search incomplete: the rows are shown, the
 answer is not kept as final, and your source is asked again next time. It
-does not count as a failure. A kind's own resolve can still keep "not
-available yet" for 60 seconds after an empty result, or reuse candidates from
-a partial one. Older Ether ignores the field.
+does not count as a failure. A kind's own resolve that searched it does not
+keep "not available yet" after an empty result (it stays preparing, as after
+a failed lookup) and does not reuse candidates from a partial one. A source
+it opens, or one still preparing after it was opened, is still kept. For a
+kind served by a remote host the mark does not reach its resolve yet, as for
+a failed lookup today. Older Ether ignores the field.
 
 `ResolveSources({kind: "usenet_check", candidate})` (or `nzbRef`) checks an
 NZB's article availability before your resolver offers it, returning a single

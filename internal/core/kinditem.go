@@ -639,6 +639,9 @@ type IndexerSearchStatus struct {
 	MS             int64  `json:"ms"`
 	Reason         string `json:"reason,omitempty"` // populated on automatic skips (for example paused_backoff)
 	Error          string `json:"error,omitempty"`
+	// SourcePartial is set on an answered entry whose source said its answer
+	// is partial ("incomplete": true). Host-side only, never sent to plugins.
+	SourcePartial bool `json:"-"`
 	// Kind, MedianMS, LastMS and LastError are populated on kind:"indexers"
 	// responses (never carrying API keys, URLs with secrets, or cookies).
 	Kind      string `json:"kind,omitempty"` // newznab|torznab|builtin|stremio|zilean|addon

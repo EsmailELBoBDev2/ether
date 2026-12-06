@@ -60,6 +60,9 @@ type searchFlight struct {
 	// saw (core.PrivateHashes); both set before done closes.
 	incomplete bool
 	private    []string
+	// partial records that the leader's source reported its answer partial
+	// (core.NoteSourcePartial); set before done closes.
+	partial bool
 }
 
 type searchSlot struct {
@@ -73,6 +76,7 @@ type searchSlot struct {
 	duration       time.Duration
 	results        []core.Release
 	err            error
+	partial        bool // the source said its answer is partial
 }
 
 // EnabledIndexerStatuses returns one status entry per currently enabled indexer
@@ -438,12 +442,14 @@ func (m *Manager) SearchWithOptions(ctx context.Context, req core.SearchRequest,
 			slots[idx].started = started
 			stateMu.Unlock()
 
-			res, err := m.searchClientCoalesced(runCtx, cl, req)
+			sctx, partial := core.WithSourcePartial(runCtx)
+			res, err := m.searchClientCoalesced(sctx, cl, req)
 			dur := time.Since(started)
 
 			stateMu.Lock()
 			slots[idx].results = res
 			slots[idx].err = err
+			slots[idx].partial = partial.Load()
 			slots[idx].duration = dur
 			slots[idx].finished = true
 			if err == nil {
@@ -700,6 +706,9 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 				if f.incomplete {
 					core.NoteSearchIncomplete(ctx)
 				}
+				if f.partial {
+					core.NoteSourcePartial(ctx)
+				}
 				core.NotePrivateHashes(ctx, f.private)
 				core.SearchGatherFrom(ctx).MarkIncomplete()
 				out := slices.Clone(f.results)
@@ -720,10 +729,14 @@ func (g *searchFlights) run(ctx context.Context, key string, arrived func([]core
 		return func() (res []core.Release, err error) {
 			rctx, coverage := core.WithSearchCoverage(ctx)
 			rctx, private := core.WithPrivateHashes(rctx)
+			rctx, partial := core.WithSourcePartial(rctx)
 			defer func() {
 				f.results, f.err, f.incomplete, f.private = slices.Clone(res), err, coverage.Incomplete(), private.Hashes()
 				if f.incomplete {
 					core.NoteSearchIncomplete(ctx)
+				}
+				if f.partial = partial.Load(); f.partial {
+					core.NoteSourcePartial(ctx)
 				}
 				g.mu.Lock()
 				delete(g.active, key)
@@ -794,6 +807,7 @@ func snapshotSearchSlots(slots []searchSlot, searchStart time.Time, unfinishedSt
 		default:
 			st.Status = core.IndexerStatusAnswered
 			st.Results = len(s.results)
+			st.SourcePartial = s.partial
 			st.MS = max(int64(0), s.duration.Milliseconds())
 			for _, r := range s.results {
 				key := mergeDedupeKey(r)

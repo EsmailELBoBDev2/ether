@@ -51,3 +51,24 @@ func NoteSearchIncomplete(ctx context.Context) {
 // Incomplete reports whether an indexer's answer was missing. A nil record
 // reports false.
 func (c *SearchCoverage) Incomplete() bool { return c != nil && c.incomplete.Load() }
+
+// A source partial record notes that a source answered a search but said its
+// answer holds only part of what it has (an add-on's "incomplete": true). It
+// is kept apart from SearchCoverage, which also counts Ether's own skipped,
+// failed or unfinished lookups.
+type sourcePartialKey struct{}
+
+// WithSourcePartial returns ctx carrying a fresh source partial record for
+// one indexer's answer.
+func WithSourcePartial(ctx context.Context) (context.Context, *atomic.Bool) {
+	p := new(atomic.Bool)
+	return context.WithValue(ctx, sourcePartialKey{}, p), p
+}
+
+// NoteSourcePartial marks the answer on ctx as partial by its source's own
+// report. Without a record it does nothing.
+func NoteSourcePartial(ctx context.Context) {
+	if p, _ := ctx.Value(sourcePartialKey{}).(*atomic.Bool); p != nil {
+		p.Store(true)
+	}
+}

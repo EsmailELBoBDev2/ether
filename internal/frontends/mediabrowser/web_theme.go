@@ -171,7 +171,7 @@ func jellyfinSeasonCSS(css string) string {
 		return ""
 	}
 	return "/* Ether season */\n" +
-		"body{--season-top:3.6em}\n" +
+		"body{--season-top:3.25em}\n" +
 		"body::before,body::after{pointer-events:none!important;z-index:5}\n" +
 		"body:has(.videoPlayerContainer)::before,body:has(.videoPlayerContainer)::after{display:none!important}\n" +
 		"@media (prefers-reduced-motion:reduce){body::before,body::after{animation:none!important}}\n" +

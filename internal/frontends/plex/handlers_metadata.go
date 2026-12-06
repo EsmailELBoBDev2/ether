@@ -1855,7 +1855,6 @@ func (s *Server) placeholderMetadata(ctx context.Context, pr *Request, t *fronte
 		md.Art += "?collection=" + collection.String()
 	}
 	md.Image = nil
-	md.Summary = "Scheduled release: " + t.Released.Format("2006-01-02") + ". " + md.Summary
 	return md
 }
 

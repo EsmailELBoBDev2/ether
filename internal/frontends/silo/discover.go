@@ -181,7 +181,7 @@ func (i *instance) sectionCards(r *http.Request, v *frontend.Viewer, credential 
 	home := !strings.Contains(r.URL.Path, "/library/")
 	items := make([]any, 0, len(titles))
 	for _, t := range titles {
-		item := titleDTO(t, states[t.Key])
+		item := i.titleDTO(r, t, states[t.Key])
 		if badge := badges[t.Key]; badge != "" {
 			item["badge"] = badge
 		}

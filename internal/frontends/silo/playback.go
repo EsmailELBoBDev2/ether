@@ -834,9 +834,11 @@ func writePlaybackSourceProblem(w http.ResponseWriter, err error, languages ...s
 	}
 	w.Header().Set("X-Ether-Media-Error", code)
 	w.Header().Set("Cache-Control", "no-store")
-	problemReply(w, status, map[string]any{
-		"type": "about:blank", "title": msg, "status": status,
-	})
+	body := map[string]any{"type": "about:blank", "title": msg, "status": status}
+	if code == "title_unreleased" {
+		body["detail"] = msg
+	}
+	problemReply(w, status, body)
 	return true
 }
 

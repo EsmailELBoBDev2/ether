@@ -152,7 +152,7 @@ func (i *instance) personalList(w http.ResponseWriter, r *http.Request, kind str
 	artwork := i.sectionArtwork(r, v, credential, titles)
 	items := make([]any, 0, len(titles))
 	for _, t := range titles {
-		item := titleDTO(t, states[t.Key])
+		item := i.titleDTO(r, t, states[t.Key])
 		i.paintCardArtwork(r, artwork[t.Key], item)
 		items = append(items, item)
 	}

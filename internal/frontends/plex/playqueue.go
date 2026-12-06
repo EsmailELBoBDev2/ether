@@ -126,7 +126,7 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			s.log.Debug("play queue uri", "uri", uri, "err", err)
-			if errors.Is(err, frontend.ErrNotAvailable) {
+			if errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrUnreleased) {
 				s.writeErr(w, r, err)
 			} else if errors.Is(err, frontend.ErrNotFound) {
 				writeHTTPError(w, http.StatusNotFound)
@@ -318,6 +318,29 @@ func (s *Server) queueStartPlayable(ctx context.Context, pr *Request, key fronte
 	return len(s.visibleTitles(pr.User, []frontend.Title{*t})) > 0
 }
 
+func (s *Server) queueUnreleasedError(ctx context.Context, pr *Request, uri string) error {
+	path, err := uriPath(uri)
+	if err != nil {
+		return nil
+	}
+	path, raw, _ := strings.Cut(path, "?")
+	match := reMetadataPath.FindStringSubmatch(path)
+	if len(match) == 0 {
+		return nil
+	}
+	key, err := frontend.ParseRatingKey(match[1])
+	if err != nil || (key.Kind() != frontend.KindMovie && key.Kind() != frontend.KindEpisode) {
+		return nil
+	}
+	title, _ := s.metadataTitle(frontend.WithNoContainerExpand(ctx), pr, key)
+	if title != nil && !s.futurePlaybackTitle(title) {
+		return nil
+	}
+	collection, _ := url.ParseQuery(raw)
+	_, err = s.unreleasedPlayback(ctx, pr, key, collection.Get("collection"), title)
+	return err
+}
+
 // continuousKeys resolves a play queue URI, capped to maxExpand; with
 // continuous=1 a single episode expands to the remaining episodes in its
 // presented season.
@@ -334,6 +357,11 @@ func (s *Server) expandQueueURI(ctx context.Context, pr *Request, uri string, co
 		}
 	}
 	keys, err := s.expandURI(ctx, pr, uri)
+	if err == nil || errors.Is(err, frontend.ErrNotFound) {
+		if releaseErr := s.queueUnreleasedError(ctx, pr, uri); releaseErr != nil {
+			return nil, releaseErr
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -26,7 +26,7 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 		return frontend.PlayPlan{}, core.ErrNotFound
 	}
 	if !in.Title.Released.IsZero() && in.Title.Released.After(b.deps.Now()) {
-		return frontend.PlayPlan{}, core.ErrUnreleased
+		return frontend.PlayPlan{}, &core.UnreleasedError{Title: in.Title.Title, Date: in.Title.Released}
 	}
 	b.applyTitleRuleLimits(ctx, &req, &clientCap, v, in.Title)
 	if req.Intent.Estimate && (req.Intent.AudioOrdinal != nil || req.Intent.SubtitleOrdinal != nil) {

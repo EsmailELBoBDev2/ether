@@ -1514,7 +1514,7 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 			images = i.gridImagesFor(withRankedRow(r, true, titles, 0), titles)
 		}
 		for _, title := range titles {
-			item := i.itemDTO(title, states[title.Key])
+			item := i.itemDTO(r, title, states[title.Key])
 			for key, value := range images[title.Key] {
 				item[key] = value
 			}

@@ -932,7 +932,7 @@ func (i *instance) jellyfinListFields(r *http.Request, item map[string]any, titl
 		return
 	}
 	fields := fieldSet(r)
-	if !fields["overview"] {
+	if !fields["overview"] && item["Overview"] == title.Summary {
 		delete(item, "Overview")
 	}
 	if !fields["datecreated"] {
@@ -973,12 +973,12 @@ func (i *instance) jellyfinListFields(r *http.Request, item map[string]any, titl
 
 // jellyfinResumeFields drops keys a Jellyfin resume row does not carry unless
 // Fields asked for them. Parent artwork and series identity stay.
-func (i *instance) jellyfinResumeFields(r *http.Request, item map[string]any) {
+func (i *instance) jellyfinResumeFields(r *http.Request, item map[string]any, title frontend.Title) {
 	if i == nil || i.protocol != "jellyfin" || item == nil {
 		return
 	}
 	fields := fieldSet(r)
-	if !fields["overview"] {
+	if !fields["overview"] && item["Overview"] == title.Summary {
 		delete(item, "Overview")
 	}
 	if !fields["datecreated"] {
@@ -1029,7 +1029,7 @@ func (i *instance) jellyfinSeasonListFields(r *http.Request, item map[string]any
 		return
 	}
 	fields := fieldSet(r)
-	if !fields["overview"] {
+	if !fields["overview"] && item["Overview"] == title.Summary {
 		delete(item, "Overview")
 	}
 	if !fields["datecreated"] {

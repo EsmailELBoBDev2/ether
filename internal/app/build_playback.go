@@ -45,9 +45,10 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 	a.buildPlaybackPresentation()
 	// Playback and prefetch.
 	a.playback, err = playback.New(playback.Deps{
-		OpenResolution:  a.openVaultResolution,
-		CheckResolution: a.checkReleaseResolution,
-		AugmentMedia:    a.enrichSubtitles,
+		AwaitingDigitalRelease: a.awaitingDigitalRelease,
+		OpenResolution:         a.openVaultResolution,
+		CheckResolution:        a.checkReleaseResolution,
+		AugmentMedia:           a.enrichSubtitles,
 		NativeProbe: func(ctx context.Context, src core.MediaSource) (*core.MediaInfo, error) {
 			return transcode.ProbeSource(ctx, src, src.Size())
 		},

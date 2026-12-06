@@ -97,7 +97,7 @@ func (i *instance) notInterestedList(w http.ResponseWriter, r *http.Request) {
 			for _, t := range titles {
 				state := states[t.Key]
 				state.IsNotInterested = true
-				item := titleDTO(t, state)
+				item := i.titleDTO(r, t, state)
 				i.artwork(r, v, credential, t.Key, item)
 				items = append(items, item)
 			}
@@ -110,7 +110,7 @@ func (i *instance) notInterestedList(w http.ResponseWriter, r *http.Request) {
 			}
 			state := detail.UserData
 			state.IsNotInterested = true
-			item := titleDTO(detail.Title, state)
+			item := i.titleDTO(r, detail.Title, state)
 			i.artwork(r, v, credential, entry.Key, item)
 			items = append(items, item)
 		}

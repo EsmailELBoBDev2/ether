@@ -485,7 +485,9 @@ type Images interface {
 	ServeHTTP(http.ResponseWriter, *http.Request)
 }
 type Host struct {
-	ClientLaunch ClientLaunch
+	// AwaitingDigitalRelease reads local evidence for release-date messaging.
+	AwaitingDigitalRelease func(context.Context, Title) bool
+	ClientLaunch           ClientLaunch
 	// Support is an owner-initiated, bounded capture; nil disables recording.
 	Support            *diagnostics.Recorder
 	Experience         Experience

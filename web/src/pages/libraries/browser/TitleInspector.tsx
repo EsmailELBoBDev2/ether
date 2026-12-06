@@ -46,6 +46,7 @@ export interface EpisodeFocus {
 
 export function TitleInspector({
   titleKey,
+  arrSource,
   onClose,
   watchlistAction,
   watchlistViewers,
@@ -56,6 +57,7 @@ export function TitleInspector({
   onEpisodeOrderSaved,
 }: {
   titleKey: string;
+  arrSource?: string;
   manualSeed?: ManualTitleSeed;
   onClose: () => void;
   watchlistAction?: ReactNode;
@@ -313,7 +315,9 @@ export function TitleInspector({
             schedule={schedule.data ?? null}
             episodeKey={availabilityKey}
             onEpisodeKey={setAvailabilityKey}
-            arrDownloaded={arr.facts.some((fact) => fact.downloaded && fact.libraries?.length)}
+            arrDownloaded={arr.facts.some(
+              (fact) => fact.downloaded && fact.connection === arrSource,
+            )}
             revision={availabilityRevision}
           />
         </>

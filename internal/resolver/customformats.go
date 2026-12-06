@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,6 +47,10 @@ type compiledFormat struct {
 }
 type FormatScorer struct {
 	formats []compiledFormat
+	// memo remembers which formats matched a release. A scorer is immutable
+	// and replaced whenever the custom-format config changes, so the memo
+	// never outlives the definitions it was computed from.
+	memo formatMemo
 }
 
 // maxFormatSpecs bounds one format's specifications.
@@ -317,14 +322,58 @@ func (s *FormatScorer) ScoreForProfile(r core.Release, scores map[string]int, t 
 	return s.scoreFormats(r, scores, originalLanguage(t))
 }
 
-// scoreFormats is the scoring loop.
+// scoreFormats returns the score and matches for r. Which formats match
+// depends only on the release and the title's original language, never on the
+// profile's scores, so that part is memoized and the scores applied after.
 func (s *FormatScorer) scoreFormats(r core.Release, scores map[string]int, original string) (int, []FormatMatch, error) {
+	key := formatMemoKey(r, original)
+	idx, ok := s.memo.get(key)
+	if !ok {
+		var err error
+		idx, err = s.matchFormats(r, original)
+		if err != nil {
+			return 0, nil, err
+		}
+		s.memo.put(key, idx)
+	}
+	return s.applyScores(idx, scores, r)
+}
+
+func (s *FormatScorer) applyScores(idx []int, scores map[string]int, r core.Release) (int, []FormatMatch, error) {
 	total := 0
 	var matches []FormatMatch
+	type titlePair struct{ name, plain string }
+	titles := map[string]titlePair{}
+	for _, i := range idx {
+		f := s.formats[i]
+		score := scores[f.def.ID]
+		total += score
+		revision := false
+		if score != 0 && (r.Info.Proper || r.Info.Repack) && slices.ContainsFunc(f.specs, func(spec compiledSpec) bool {
+			return spec.implementation == "ReleaseTitleSpecification"
+		}) {
+			title, cached := titles[f.def.App]
+			if !cached {
+				name := titleInput(f.def.App, r).Name
+				title = titlePair{name: name, plain: stripRevisionTags(name)}
+				titles[f.def.App] = title
+			}
+			if title.plain != title.name {
+				match, err := matchTitleSpecs(f.specs, title.plain)
+				revision = err == nil && !match
+			}
+		}
+		matches = append(matches, FormatMatch{ID: f.def.ID, Name: f.def.Name, Score: score, revision: revision})
+	}
+	return total, matches, nil
+}
+
+// matchFormats evaluates every format against r and lists the matching ones.
+func (s *FormatScorer) matchFormats(r core.Release, original string) ([]int, error) {
+	var matched []int
 	// Each app's release-title form, built once per app.
 	byApp := map[string]*core.Release{}
-	withoutRevision := map[string]string{}
-	for _, f := range s.formats {
+	for fi, f := range s.formats {
 		in := byApp[f.def.App]
 		if in == nil {
 			rel := titleInput(f.def.App, r)
@@ -344,7 +393,7 @@ func (s *FormatScorer) scoreFormats(r core.Release, scores map[string]int, origi
 			}
 			match, err := specMatch(spec, *in, original)
 			if err != nil {
-				return 0, nil, fmt.Errorf("custom format %q: %w", f.def.Name, errFormatTimeout)
+				return nil, fmt.Errorf("custom format %q: %w", f.def.Name, errFormatTimeout)
 			}
 			if spec.negate {
 				match = !match
@@ -363,23 +412,9 @@ func (s *FormatScorer) scoreFormats(r core.Release, scores map[string]int, origi
 		if !ok {
 			continue
 		}
-		score := scores[f.def.ID]
-		total += score
-		revision := false
-		if score != 0 && (in.Info.Proper || in.Info.Repack) && groups["ReleaseTitleSpecification"] != nil {
-			plain, cached := withoutRevision[f.def.App]
-			if !cached {
-				plain = stripRevisionTags(in.Name)
-				withoutRevision[f.def.App] = plain
-			}
-			if plain != in.Name {
-				match, err := matchTitleSpecs(f.specs, plain)
-				revision = err == nil && !match
-			}
-		}
-		matches = append(matches, FormatMatch{ID: f.def.ID, Name: f.def.Name, Score: score, revision: revision})
+		matched = append(matched, fi)
 	}
-	return total, matches, nil
+	return matched, nil
 }
 
 // scoresRevision reports whether a profile scores a format that recognises

@@ -93,6 +93,11 @@ func titleWireForRegions(t frontend.Title, regions []string) object {
 			out["ratingCountry"] = country
 		}
 	}
+	if kind == "episode" {
+		if season := episodeSeasonKey(t); season != 0 {
+			out["seasonId"] = ids.RatingKeyGUID(season)
+		}
+	}
 	if !nonVideoMedia(t) {
 		showKey := videoShowKey(t)
 		if showKey != 0 {
@@ -125,6 +130,17 @@ func titleWireForRegions(t frontend.Title, regions []string) object {
 	}
 	return out
 }
+
+func episodeSeasonKey(t frontend.Title) frontend.RatingKey {
+	if t.ParentKey.Kind() == frontend.KindSeason {
+		return t.ParentKey
+	}
+	if t.Key.Kind() == frontend.KindEpisode {
+		return t.Key.Parent()
+	}
+	return 0
+}
+
 func (i *instance) titleWithRelease(r *http.Request, t frontend.Title, regions []string) object {
 	item := titleWireForRegions(t, regions)
 	summary, future := i.host.ReleaseSummary(r.Context(), t, i.serverNow(), requestDevice(r).Language)

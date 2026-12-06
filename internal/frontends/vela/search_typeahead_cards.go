@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
 
 func typeAheadImageKinds(title frontend.Title) []string {
@@ -111,9 +110,6 @@ func (i *instance) typeAheadCards(r *http.Request, v *frontend.Viewer, token str
 				small["parents"] = parents
 			}
 			card["media"] = small
-		}
-		if title.Type == frontend.TypeEpisode && title.ParentKey != 0 && title.ParentKey.Kind() == frontend.KindSeason {
-			card["seasonId"] = ids.RatingKeyGUID(title.ParentKey)
 		}
 		card["watch"] = watchWire(watch[title.Key])
 		card["artwork"] = typeAheadPrimaryArtwork(title, art[title.Key])

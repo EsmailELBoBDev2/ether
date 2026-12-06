@@ -77,8 +77,8 @@ func TestPlaybackEmitsAllDomainEvents(t *testing.T) {
 		t.Fatalf("unexpected started payload: %+v", startP)
 	}
 
-	// 2. Concurrency exceeded -> playback.concurrency.exceeded (MaxStreams = 1).
-	friend := &core.User{ID: 77, Username: "sam", StreamLimit: 1}
+	// 2. Concurrency exceeded emits both the capacity event and the viewer failure.
+	friend := &core.User{ID: 77, Username: "sam", Title: "Sam", StreamLimit: 1}
 	if _, err := m.Prepare(context.Background(), friend, movie2, core.ClientCaps{ClientID: "phone-1", Product: "Vela iOS", ClientIP: "198.51.100.10", Remote: true}); !errors.Is(err, core.ErrStreamLimit) {
 		t.Fatalf("expected ErrStreamLimit, got %v", err)
 	}
@@ -92,6 +92,19 @@ func TestPlaybackEmitsAllDomainEvents(t *testing.T) {
 	}
 	if concP.Limit != 1 || concP.ActiveStreams < 1 || concP.Viewer.Username != "sam" {
 		t.Fatalf("unexpected concurrency exceeded payload: %+v", concP)
+	}
+
+	evRefusal := rec.WaitFor(t, events.EventPlaybackSessionFailed, time.Second)
+	if err := reg.ValidatePayload(evRefusal.Type, evRefusal.Payload); err != nil {
+		t.Fatalf("refusal invalid: %v", err)
+	}
+	refusal, err := events.DecodePayload[events.PlaybackSessionFailedPayload](evRefusal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refusal.ReasonCode != "stream_limit" || refusal.Reason != "server stream limit reached (1 of 1 in use)" ||
+		refusal.TitleKey != movie2.String() || refusal.Viewer.DisplayName != "Sam" || refusal.Client.Product != "Vela iOS" {
+		t.Fatalf("unexpected stream refusal payload: %+v", refusal)
 	}
 
 	// 3. Initial decision -> playback.stream.decision.
@@ -228,7 +241,9 @@ func TestPlaybackEmitsAllDomainEvents(t *testing.T) {
 
 	// 10. NoteFailedStart -> playback.session.failed.
 	m.NoteFailedStart(ps.ID, "client never rendered first frame")
-	evFail := rec.WaitFor(t, events.EventPlaybackSessionFailed, time.Second)
+	evFail := rec.WaitForFunc(t, events.EventPlaybackSessionFailed, func(ev events.Envelope) bool {
+		return ev.Type == events.EventPlaybackSessionFailed && ev.Correlation.SessionID == ps.ID
+	}, time.Second)
 	if err := reg.ValidatePayload(evFail.Type, evFail.Payload); err != nil {
 		t.Fatalf("failed invalid: %v", err)
 	}

@@ -111,6 +111,11 @@ type TitleOpenabilityCatalog interface {
 	TitleOpenable(*Title) bool
 }
 
+// PlaybackPinsCatalog reports whether a title has an owner-selected release.
+type PlaybackPinsCatalog interface {
+	HasPlaybackPin(RatingKey) bool
+}
+
 // VisibilityRowsCatalog reads mirrored visibility rows with requested facts in one batch.
 type VisibilityRowsCatalog interface {
 	CachedVisibilityRows(context.Context, []RatingKey, TitleFacts) (map[RatingKey]Title, error)

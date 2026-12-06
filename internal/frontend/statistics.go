@@ -17,6 +17,11 @@ const (
 	StatisticsSecond = hoststat.SpanSec
 )
 
+// DeviceObservationDashboard observes requests without changing the device list.
+type DeviceObservationDashboard interface {
+	ObserveDevice(string, string, string)
+}
+
 type Dashboard interface {
 	SeeDevice(clientID, name, platform string) StatisticsDevice
 	Devices() []StatisticsDevice

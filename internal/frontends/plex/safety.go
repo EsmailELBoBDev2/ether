@@ -273,7 +273,7 @@ func (s *Server) visibleTitleWith(ctx context.Context, vis frontend.Visibility, 
 }
 
 func (s *Server) futurePlaybackTitle(t *frontend.Title) bool {
-	pins, ok := s.catalog().(interface{ HasPlaybackPin(frontend.RatingKey) bool })
+	pins, ok := s.catalog().(frontend.PlaybackPinsCatalog)
 	return t != nil && t.IsFutureRelease(s.now()) && (!ok || !pins.HasPlaybackPin(t.Key))
 }
 

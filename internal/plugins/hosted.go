@@ -809,6 +809,12 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 		return result(v, err)
 	case "notify.owner":
 		return result(nil, b.h.NotifyOwner(ctx, str(0)))
+	case "calendar.active":
+		ok, err := CalendarActive(raw, time.Now())
+		if err != nil {
+			return nil, &wasm.Fault{Code: "bad_arguments", Message: err.Error()}
+		}
+		return result(ok, nil)
 	case "log":
 		level, msg := str(0), str(1)
 		if len(args) == 1 {

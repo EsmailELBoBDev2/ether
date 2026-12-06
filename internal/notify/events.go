@@ -29,7 +29,7 @@ func builtinEventKinds() []eventKind {
 		{ID: "cache.recovered", Label: extend.T("Cache space available"), Description: extend.T("The cache drops below its budget again."), Order: 60, Automatic: true},
 		{ID: "playback.start", Label: extend.T("Playback started"), Description: extend.T("A viewer starts a stream."), Order: 70, Automatic: true},
 		{ID: "playback.stop", Label: extend.T("Playback ended"), Description: extend.T("A viewer ends a stream."), Order: 80, Automatic: true},
-		{ID: "playback.error", Label: extend.T("Playback failed"), Description: extend.T("Playback fails."), Order: 90, Automatic: true, Critical: true},
+		{ID: "playback.error", Label: extend.T("Playback failed"), Description: extend.T("A viewer can't start or continue playback. Includes who tried, what they played, and why it failed."), Order: 90, Automatic: true, Critical: true},
 		{ID: "playback.failover", Label: extend.T("Playback switched source"), Description: extend.T("A stream switches to another source."), Order: 100, Automatic: true},
 		{ID: "provider.outage", Label: extend.T("Provider unavailable"), Description: extend.T("A provider enters backoff or rejects authentication."), Order: 110, Automatic: true, Critical: true},
 		{ID: "indexer.outage", Label: extend.T("Indexer unavailable"), Description: extend.T("An indexer operation fails; one alert per outage."), Order: 120, Automatic: true, Critical: true},

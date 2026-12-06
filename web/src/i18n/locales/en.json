@@ -7953,6 +7953,7 @@
     "one": "{count} following channel will shift:",
     "other": "{count} following channels will shift:"
   },
+  "m_1579643335dc32": "A viewer can't start or continue playback. Includes who tried, what they played, and why it failed.",
   "m_1579e395f4bf1f": "Upload image",
   "m_157b96c101d133": "The NZB vault is empty. Play a Usenet title and try again.",
   "m_157db34dbdb8fc": "Best rows",
@@ -8674,7 +8675,6 @@
   "m_176745dbe09f5e": "Play this viewer's video only as it is. Ether picks a version their device can play and never converts the picture for them. Audio can still be converted. Live TV is unaffected.",
   "m_1767a833333ba9": "Use {part}",
   "m_176919d157131f": "plus {cached} answered from Ether's cache, {limited} held back by your daily limit",
-  "m_1769f1a18bbb8f": "Playback fails.",
   "m_1769f9ea90af80": "{field} is all of {value}",
   "m_176aa5fb0ff6d5": "Roll back",
   "m_176b6e765ee68e": "Drag a card to choose which account Ether tries first.",

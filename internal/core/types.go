@@ -329,16 +329,18 @@ func (e *PinnedReleaseError) Unwrap() error {
 }
 
 var (
-	ErrNotFound           = errors.New("not found")
-	ErrNotAvailable       = errors.New("not available yet")      // no acceptable release exists
-	ErrMoreCandidates     = errors.New("more candidates remain") // per-call validation budget hit with untried candidates left
-	ErrVersionUnavailable = errors.New("version unavailable")
-	ErrPreparing          = errors.New("item is still being prepared")
-	ErrJobsBusy           = errors.New("playback preparation jobs are all busy")
-	ErrUnreleased         = errors.New("title has not been released")
-	ErrArticleMissing     = errors.New("article missing on all providers")
-	ErrArticleCorrupt     = errors.New("corrupt article or media data")
-	ErrReleaseRejected    = errors.New("release cannot be streamed")
+	ErrNotFound              = errors.New("not found")
+	ErrNotAvailable          = errors.New("not available yet")      // no acceptable release exists
+	ErrMoreCandidates        = errors.New("more candidates remain") // per-call validation budget hit with untried candidates left
+	ErrVersionUnavailable    = errors.New("version unavailable")
+	ErrPreparing             = errors.New("item is still being prepared")
+	ErrJobsBusy              = errors.New("playback preparation jobs are all busy")
+	ErrContentRating         = fmt.Errorf("blocked by content rating: %w", ErrNotFound)
+	ErrPlaybackContentPolicy = fmt.Errorf("blocked by content policy: %w", ErrNotFound)
+	ErrUnreleased            = errors.New("title has not been released")
+	ErrArticleMissing        = errors.New("article missing on all providers")
+	ErrArticleCorrupt        = errors.New("corrupt article or media data")
+	ErrReleaseRejected       = errors.New("release cannot be streamed")
 	// ErrNoUsableFile reports a structural verdict that a release contains no
 	// file usable for the request (for example, no matching audio/book file or
 	// no playable video), distinct from transient transport/article failures.
@@ -884,6 +886,23 @@ type ManualFilePage struct {
 	Items []ManualFile `json:"items"`
 	Next  string       `json:"next,omitempty"`
 }
+
+// ViewerStreamLimitError carries the counts at the time playback was refused.
+type ViewerStreamLimitError struct {
+	Viewer       string
+	InUse, Limit int
+	Cluster      bool
+}
+
+func (e *ViewerStreamLimitError) Error() string {
+	message := fmt.Sprintf("%s: %s is using %d of %d streams", ErrStreamLimit, e.Viewer, e.InUse, e.Limit)
+	if e.Cluster {
+		message += " across the cluster"
+	}
+	return message
+}
+
+func (e *ViewerStreamLimitError) Unwrap() error { return ErrStreamLimit }
 
 // ServerStreamLimitError identifies a refusal by the server's concurrent
 // stream cap. It also matches ErrStreamLimit for generic admission handling.

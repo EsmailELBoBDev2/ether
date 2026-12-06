@@ -7946,6 +7946,7 @@
     "one": "{count} volgend kanaal schuift op:",
     "other": "{count} volgende kanalen schuiven op:"
   },
+  "m_1579643335dc32": "Een kijker kan het afspelen niet starten of voortzetten. Toont wie het probeerde, wat diegene afspeelde en waarom het mislukte.",
   "m_1579e395f4bf1f": "Afbeelding uploaden",
   "m_157b96c101d133": "Het NZB-archief is leeg. Speel een Usenet-titel af en probeer het opnieuw.",
   "m_157db34dbdb8fc": "Beste rijen",
@@ -8664,7 +8665,6 @@
   "m_176745dbe09f5e": "Speel de video van deze kijker alleen ongewijzigd af. Ether kiest een versie die het apparaat kan afspelen en converteert het beeld nooit. Audio kan nog wel worden geconverteerd. Live tv wordt niet beïnvloed.",
   "m_1767a833333ba9": "{part} gebruiken",
   "m_176919d157131f": "plus {cached} beantwoord uit de cache van Ether, {limited} tegengehouden door je dagelijkse limiet",
-  "m_1769f1a18bbb8f": "Afspelen mislukt.",
   "m_1769f9ea90af80": "{field} bevat alle van {value}",
   "m_176aa5fb0ff6d5": "Vorige versie herstellen",
   "m_176b6e765ee68e": "Sleep een kaart om te kiezen welk account Ether eerst probeert.",

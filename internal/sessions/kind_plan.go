@@ -15,7 +15,7 @@ import (
 // KindPlayback pipeline (spec §15.1). It mirrors the catalogue tail of Plan:
 // resolve version handle, reserve, gate, prepare, validate exact version,
 // decide, store.
-func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core.Viewer, clientCap clientCapPolicy, requested time.Time, play bool) (frontend.PlayPlan, error) {
+func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core.Viewer, clientCap clientCapPolicy, requested time.Time, play bool, failureTitle **core.Title) (frontend.PlayPlan, error) {
 	ctx = core.WithSearchClient(ctx, req.Caps.ClientID)
 	b.stampViewerTranscoding(v, &req.Caps)
 	in, err := b.deps.KindSource(ctx, v, req.Item)
@@ -25,6 +25,7 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 	if in.Title == nil || in.Title.Key != req.Item {
 		return frontend.PlayPlan{}, core.ErrNotFound
 	}
+	*failureTitle = in.Title
 	if !in.Title.Released.IsZero() && in.Title.Released.After(b.deps.Now()) {
 		return frontend.PlayPlan{}, core.ErrUnreleased
 	}

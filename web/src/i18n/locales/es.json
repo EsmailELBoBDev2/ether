@@ -8132,6 +8132,7 @@
     "many": "Se desplazarán {count} canales siguientes:",
     "other": "Se desplazarán {count} canales siguientes:"
   },
+  "m_1579643335dc32": "Un usuario no puede iniciar o continuar la reproducción. Indica quién lo intentó, qué estaba reproduciendo y por qué falló.",
   "m_1579e395f4bf1f": "Subir imagen",
   "m_157b96c101d133": "El archivo NZB está vacío. Reproduce un título de Usenet y vuelve a intentarlo.",
   "m_157db34dbdb8fc": "Mejores filas",
@@ -8865,7 +8866,6 @@
   "m_176745dbe09f5e": "Reproduce el vídeo de este espectador solo tal cual. Ether elige una versión que su dispositivo pueda reproducir y nunca convierte la imagen. El audio aún puede convertirse. La TV en directo no se ve afectada.",
   "m_1767a833333ba9": "Usar {part}",
   "m_176919d157131f": "más {cached} respondidas desde la caché de Ether, {limited} retenidas por tu límite diario",
-  "m_1769f1a18bbb8f": "La reproducción falla.",
   "m_1769f9ea90af80": "{field} incluye todos de {value}",
   "m_176aa5fb0ff6d5": "Volver a la versión anterior",
   "m_176b6e765ee68e": "Arrastra una tarjeta para elegir qué cuenta prueba Ether primero.",

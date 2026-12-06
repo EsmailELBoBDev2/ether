@@ -1134,15 +1134,49 @@ func (s *Server) notePartRefusal(r *http.Request, pr *Request, title *frontend.T
 	s.notePlaybackRefusal(r.Context(), &client, title, client.ClientCaps(0), started)
 }
 
+func (s *Server) reportPlaybackFailure(ctx context.Context, pr *Request, p *playRequest, title *frontend.Title, err error) {
+	if reporter, ok := s.playback().(frontend.PlaybackFailureReporter); ok {
+		reporter.ReportPlaybackFailure(ctx, pr.User, p.key, title, p.caps, err)
+	}
+}
+
+func (s *Server) playbackContentRefusal(ctx context.Context, pr *Request, title *frontend.Title) error {
+	if title != nil && (!s.plexMetaRatingAllowed(pr.User, title) || frontend.PlaybackRatingBlocked(ctx, pr.User, title, func(ctx context.Context, key frontend.RatingKey) (*frontend.Title, error) {
+		return s.metadataTitle(ctx, pr, key)
+	})) {
+		return frontend.ErrContentRating
+	}
+	return frontend.ErrPlaybackContentPolicy
+}
+
 // prepare resolves the title for this client and makes the decision.
-func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (*frontend.Title, *frontend.PlaySession, frontend.Decision, error) {
+func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resultTitle *frontend.Title, resultSession *frontend.PlaySession, resultDecision frontend.Decision, resultErr error) {
+	var failureTitle *frontend.Title
+	var failureReason error
+	defer func() {
+		if resultErr == nil {
+			return
+		}
+		if failureReason == nil {
+			failureReason = resultErr
+		}
+		if resultTitle != nil {
+			failureTitle = resultTitle
+		}
+		s.reportPlaybackFailure(ctx, pr, p, failureTitle, failureReason)
+	}()
 	started := s.now()
 	requested := *p
 	if s.playback() == nil {
 		return nil, nil, frontend.Decision{}, errors.New("playback not configured")
 	}
 	t, err := s.metadataTitle(ctx, pr, p.key)
-	if err != nil || (t != nil && s.futurePlaybackTitle(t)) {
+	failureTitle = t
+	future := t != nil && s.futurePlaybackTitle(t)
+	if future {
+		failureReason = frontend.ErrUnreleased
+	}
+	if err != nil || future {
 		if title, _, e := s.lookupPlaceholder(ctx, pr, p.key, p.collection); e == nil {
 			return title, nil, frontend.Decision{}, frontend.ErrUnreleased
 		}
@@ -1155,6 +1189,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (*fro
 	}
 	// Policy only: discovery evidence never blocks a play attempt.
 	if !s.pluginAwarePlayable(ctx, pr.User, t) {
+		failureReason = s.playbackContentRefusal(ctx, pr, t)
 		return nil, nil, frontend.Decision{}, frontend.ErrNotFound
 	}
 	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok && !policy.CanPlay(pr.User, p.caps.Remote, s.now()) {
@@ -1612,6 +1647,7 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) 
 	}
 	if p.key.IsPluginKey() {
 		preparedCtx, err := s.sessionRuntime().AwaitKindSource(frontend.WithSearchClient(ctx, pr.ClientID), pr.User, p.key)
+		s.reportPlaybackFailure(ctx, pr, &p, t, err)
 		return preparedCtx, t, err
 	}
 	s.stampViewerTranscoding(pr.User, &p.caps)
@@ -1643,6 +1679,7 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) 
 		source, err = pw.PrepareWithin(sourceCtx, decisionSourceWait, pr.User, p.key, caps, "", false)
 	}
 	if err != nil {
+		s.reportPlaybackFailure(ctx, pr, &p, t, err)
 		s.log.Debug("Plex source wait failed", "key", p.key, "session", p.sessionID, "endpoint", endpoint, "duration", time.Since(start), "err", err)
 		return ctx, t, err
 	}
@@ -3637,12 +3674,23 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusForbidden)
 		return
 	}
+	partRequest := playRequest{key: key, caps: pr.ClientCaps(0)}
+	reportFailure := func(err error, title *frontend.Title) {
+		if !download && r.Method == http.MethodGet {
+			s.reportPlaybackFailure(ctx, pr, &partRequest, title, err)
+		}
+	}
 	title, titleErr := s.metadataTitle(ctx, pr, key)
 	if titleErr != nil || !s.pluginAwarePlayable(ctx, pr.User, title) {
+		if titleErr == nil {
+			titleErr = s.playbackContentRefusal(ctx, pr, title)
+		}
+		reportFailure(titleErr, title)
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
 	if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok && !policy.CanPlay(pr.User, pr.ClientCaps(0).Remote, s.now()) {
+		reportFailure(frontend.ErrUnauthorized, title)
 		s.notePartRefusal(r, pr, title, key, started)
 		writeHTTPError(w, http.StatusForbidden)
 		return
@@ -3716,6 +3764,7 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 				continue // a distinct playback attempt must be allowed to retry
 			}
 			if err, failed := s.transcodes.takeFailure(id, pr.User.ID, key, s.now()); failed && !errors.Is(err, frontend.ErrPrepareSlow) && !errors.Is(err, frontend.ErrPreparing) && !errors.Is(err, frontend.ErrJobsBusy) {
+				reportFailure(err, title)
 				s.writePartErr(w, r, pr, err)
 				return
 			}

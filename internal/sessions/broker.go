@@ -78,6 +78,7 @@ type BrokerDeps struct {
 	// admission policy, including lazy issuance. Neither lookup may resolve a
 	// release or refresh remote metadata. If MediaLookup is nil, Lookup must
 	// satisfy that same local-only requirement.
+	StoredTitle        func(context.Context, core.RatingKey) (*core.Title, error)
 	CurrentMediaLookup func(context.Context, *core.Viewer, core.Device, core.RatingKey) (*core.Title, error)
 	MediaLookup        func(context.Context, *core.Viewer, core.Device, core.RatingKey) (*core.Title, error)
 	Playback           core.Playback
@@ -622,6 +623,15 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			return b.planPlexAdmission(ctx, req, admit)
 		}
 	}
+	var failureTitle *core.Title
+	if play {
+		defer func() {
+			failureReq := req
+			failureReq.Viewer = v
+			b.reportPlaybackFailure(ctx, "plan", failureReq, failureTitle, planErr)
+		}()
+	}
+
 	// Plex-specific version and stream identifiers remain on the existing Plex
 	// path until its adapter can translate them into neutral selections.
 	if req.Intent.Hints != nil {
@@ -723,9 +733,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if req.ExpectedSourceETag != "" || req.DetailSource != "" {
 			return frontend.PlayPlan{}, core.ErrNotAvailable
 		}
-		return b.planKind(core.WithLiveApp(ctx, string(req.Protocol)), req, v, clientCap, requested, play)
+		return b.planKind(core.WithLiveApp(ctx, string(req.Protocol)), req, v, clientCap, requested, play, &failureTitle)
 	}
 	title, err := b.deps.Lookup(core.WithLiveApp(ctx, string(req.Protocol)), v, req.Device, req.Item)
+	failureTitle = title
 	if err != nil {
 		if errors.Is(err, core.ErrUnauthorized) {
 			b.emitAdmissionDenied(v, req.Item, "", req.Caps, req.Device, string(req.Protocol), true, err)
@@ -1235,7 +1246,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	return frontend.PlayPlan{AutoSelectionReason: autoReason, SourceChosenAt: sourceChosenAt, DecisionAt: decisionAt, ID: id, Media: publicMedia(ps.Info), Decision: dec, SelectedSubtitle: sideSubtitleStream(ps, req, dec), DirectPlay: direct, DirectStream: remux, Transcoding: transcoding, VideoTranscodingOff: req.Channel == "" && b.videoOff(req.Caps), HLS: hls, HLSContainer: hlsContainer, HTTP: httpOK, HTTPContainer: httpContainer, ETag: etag, VersionHandle: versionHandle, VersionCaps: versionCaps, ReleaseID: relID, ReleaseName: releaseName, OriginalOverClientCap: originalChoice}, nil
 }
-func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (frontend.Session, error) {
+func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSession frontend.Session, openErr error) {
 	opened := b.deps.Now()
 	v, err := b.viewer(ctx, req.Viewer)
 	if err != nil {
@@ -1259,6 +1270,13 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (frontend.S
 	if !ok {
 		return frontend.Session{}, core.ErrUnauthorized
 	}
+	var failureTitle *core.Title
+	if p.source != nil {
+		failureTitle = &core.Title{Title: p.source.TitleName}
+	}
+	defer func() {
+		b.reportPlaybackFailure(ctx, "open", p.request, failureTitle, openErr)
+	}()
 	gateKey := ownerGateKey(v.ID, p.request.Caps.ClientID)
 	if p.live && p.request.Multiview != nil && p.request.Multiview.GroupID != "" {
 		gateKey = tileGateKey(v.ID, p.request.Caps.ClientID, p.request.Multiview.GroupID, p.request.Multiview.Tile)
@@ -1327,6 +1345,12 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (frontend.S
 		return b.openLive(ctx, req, p, v, openEpoch)
 	}
 	var title *core.Title
+	defer func() {
+		if title != nil {
+			failureTitle = title
+		}
+	}()
+
 	if p.request.Item.IsPluginKey() && b.deps.KindSource != nil {
 		if in, kerr := b.deps.KindSource(core.WithLiveApp(ctx, string(p.request.Protocol)), v, p.request.Item); kerr == nil && in != nil {
 			title = in.Title

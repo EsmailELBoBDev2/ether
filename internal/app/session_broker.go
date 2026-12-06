@@ -165,6 +165,7 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 		Lookup: func(ctx context.Context, v *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
 			return a.admissionSessionTitle(ctx, v, key, visibility, false)
 		},
+		StoredTitle: a.catalog.StoredTitle,
 		CurrentMediaLookup: func(ctx context.Context, v *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
 			return a.librarySessionTitle(ctx, v, key, visibility, true, true)
 		},

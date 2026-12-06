@@ -7946,6 +7946,7 @@
     "one": "{count} seuraava kanava siirtyy:",
     "other": "{count} seuraavaa kanavaa siirtyy:"
   },
+  "m_1579643335dc32": "Katsoja ei voi aloittaa toistoa tai jatkaa sitä. Näyttää, kuka yritti toistaa, mitä hän toisti ja miksi toisto epäonnistui.",
   "m_1579e395f4bf1f": "Lataa kuva",
   "m_157b96c101d133": "NZB-arkisto on tyhjä. Toista jokin Usenet-nimike ja yritä uudelleen.",
   "m_157db34dbdb8fc": "Parhaat rivit",
@@ -8664,7 +8665,6 @@
   "m_176745dbe09f5e": "Toista tämän katsojan video vain sellaisenaan. Ether valitsee version, jota laite voi toistaa, eikä koskaan muunna kuvaa. Ääni voidaan silti muuntaa. Live-TV ei muutu.",
   "m_1767a833333ba9": "Käytä: {part}",
   "m_176919d157131f": "sekä {cached} vastattu Etherin välimuistista, {limited} pidätetty päivärajasi vuoksi",
-  "m_1769f1a18bbb8f": "Toisto epäonnistuu.",
   "m_1769f9ea90af80": "{field} sisältää kaikki näistä: {value}",
   "m_176aa5fb0ff6d5": "Palauta edellinen versio",
   "m_176b6e765ee68e": "Vedä korttia valitaksesi, mitä tiliä Ether kokeilee ensin.",

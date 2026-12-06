@@ -494,8 +494,10 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 		var at time.Duration
 		switch {
 		case errors.Is(rerr, core.ErrStreamLimit):
+			m.emitSessionFailed(s, nil, "delivery", rerr)
 			return rerr
 		case grant != nil && errors.Is(rerr, errUnconfirmed):
+			m.emitSessionFailed(s, nil, "delivery", core.ErrSourceUnavailable)
 			return rerr
 		case errors.Is(rerr, errRetired):
 			// Another reader failed over while we were between chunks.
@@ -519,6 +521,7 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 			continue
 		case errors.Is(rerr, errDirectReadDeadline) && ctx.Err() == nil:
 			if freshCoordinates {
+				m.emitSessionFailed(s, nil, "delivery", core.ErrSourceUnavailable)
 				return core.ErrSourceUnavailable
 			}
 			// The backend has not returned a chunk in the entire budget;
@@ -555,6 +558,7 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 			// (a spliced lower-bitrate release): not a read failure.
 			return errShortSource
 		case errors.Is(rerr, core.ErrOriginalLost):
+			m.emitSessionFailed(s, nil, "delivery", rerr)
 			g.noteReadFailure(rerr)
 			if core.OriginalRangeFrom(ctx).Lost == nil {
 				m.forgetUnreadable(s, g, "provider lost original file")
@@ -562,6 +566,7 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 			return rerr
 		case recoverableSourceFailure(rerr) && ctx.Err() == nil:
 			if freshCoordinates {
+				m.emitSessionFailed(s, nil, "delivery", rerr)
 				return rerr
 			}
 			boundedDirect := false

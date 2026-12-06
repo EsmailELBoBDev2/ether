@@ -8320,6 +8320,7 @@
     "many": "Przesunie się {count} kolejnych kanałów:",
     "other": "Przesunie się {count} kolejnych kanałów:"
   },
+  "m_1579643335dc32": "Widz nie może rozpocząć lub kontynuować odtwarzania. Pokazuje, kto próbował, jaki tytuł odtwarzał i dlaczego się nie udało.",
   "m_1579e395f4bf1f": "Prześlij obraz",
   "m_157b96c101d133": "Archiwum NZB jest puste. Odtwórz tytuł z Usenetu i spróbuj ponownie.",
   "m_157db34dbdb8fc": "Najlepsze wiersze",
@@ -9068,7 +9069,6 @@
   "m_176745dbe09f5e": "Odtwarzaj wideo tego widza wyłącznie w oryginalnej postaci. Ether wybiera wersję obsługiwaną przez jego urządzenie i nigdy nie konwertuje obrazu. Dźwięk nadal może być konwertowany. Telewizja na żywo pozostaje bez zmian.",
   "m_1767a833333ba9": "Użyj: {part}",
   "m_176919d157131f": "plus {cached} obsłużone z pamięci podręcznej Ethera, {limited} wstrzymane przez dzienny limit",
-  "m_1769f1a18bbb8f": "Odtwarzanie kończy się niepowodzeniem.",
   "m_1769f9ea90af80": "{field}: wszystkie z {value}",
   "m_176aa5fb0ff6d5": "Przywróć poprzednią wersję",
   "m_176b6e765ee68e": "Przeciągnij kartę, żeby wybrać, które konto Ether sprawdza pierwsze.",

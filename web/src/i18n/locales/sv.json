@@ -7946,6 +7946,7 @@
     "one": "{count} efterföljande kanal flyttas:",
     "other": "{count} efterföljande kanaler flyttas:"
   },
+  "m_1579643335dc32": "En tittare kan inte starta eller fortsätta uppspelningen. Visar vem som försökte, vad som spelades upp och varför det misslyckades.",
   "m_1579e395f4bf1f": "Ladda upp bild",
   "m_157b96c101d133": "NZB-arkivet är tomt. Spela upp en titel från Usenet och försök igen.",
   "m_157db34dbdb8fc": "Bästa raderna",
@@ -8664,7 +8665,6 @@
   "m_176745dbe09f5e": "Spela endast upp den här tittarens video som den är. Ether väljer en version som enheten kan spela upp och konverterar aldrig bilden. Ljud kan fortfarande konverteras. Live-TV påverkas inte.",
   "m_1767a833333ba9": "Använd {part}",
   "m_176919d157131f": "plus {cached} besvarade från Ethers cache, {limited} hållna tillbaka av din dagsgräns",
-  "m_1769f1a18bbb8f": "Uppspelningen misslyckas.",
   "m_1769f9ea90af80": "{field} har alla av {value}",
   "m_176aa5fb0ff6d5": "Återställ föregående version",
   "m_176b6e765ee68e": "Dra ett kort för att välja vilket konto Ether provar först.",

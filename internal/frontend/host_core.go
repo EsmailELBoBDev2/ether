@@ -22,6 +22,12 @@ type HomeCollectionSource = core.HomeCollectionSource
 type HubItemSource = core.HubItemSource
 type ImpressionSink = core.ImpressionSink
 type NeutralHomeLayoutSource = core.NeutralHomeLayoutSource
+
+// PlaybackFailureReporter records a terminal refusal before there is a session.
+type PlaybackFailureReporter interface {
+	ReportPlaybackFailure(context.Context, *User, RatingKey, *Title, ClientCaps, error)
+}
+
 type PlaybackAttemptRecorder = core.PlaybackAttemptRecorder
 type Playback = core.Playback
 type PlaybackPrepareWithin = core.PlaybackPrepareWithin

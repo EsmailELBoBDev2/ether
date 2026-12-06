@@ -606,8 +606,16 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return s.broker.confirmPreview(ctx, u, caps, false)
 		}
 	}
+	req.Viewer = viewer
+	reportFailure := func(err error, title *core.Title) {
+		if r.Method == http.MethodGet {
+			s.broker.reportPlaybackFailure(ctx, "delivery", req, title, err)
+		}
+	}
+
 	fresh, err := confirm(ctx, viewer, req.Caps)
 	if err != nil || (req.Item == 0) == (req.Channel == "") {
+		reportFailure(err, nil)
 		http.NotFound(w, r)
 		return
 	}
@@ -636,7 +644,14 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		title, err := lookup(core.WithLiveApp(ctx, string(req.Protocol)), viewer, req.Device, req.Item)
-		if err != nil || title == nil || title.Key != req.Item || (!title.Released.IsZero() && title.Released.After(s.broker.deps.Now())) {
+		if err == nil && (title == nil || title.Key != req.Item) {
+			err = core.ErrNotFound
+		}
+		if err == nil && !title.Released.IsZero() && title.Released.After(s.broker.deps.Now()) {
+			err = core.ErrUnreleased
+		}
+		if err != nil {
+			reportFailure(err, title)
 			http.NotFound(w, r)
 			return
 		}
@@ -804,6 +819,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if s.protocol == "webdav" {
 					frontend.SetPlaybackRetry(w, "viewer_capacity", 5)
 				}
+				reportFailure(core.ErrStreamLimit, nil)
 				http.Error(w, "playback unavailable", http.StatusServiceUnavailable)
 				return
 			}

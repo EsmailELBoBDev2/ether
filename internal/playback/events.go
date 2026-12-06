@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/events"
 )
 
 // Event contains a playback snapshot; subscribers must not retain live Sources.
@@ -75,7 +76,21 @@ func (m *Manager) noteStreamRefusal(ctx context.Context, user *core.User, key co
 			title, _ = lookup.StoredTitle(ctx, key)
 		}
 	}
+	m.ReportPlaybackFailure(ctx, user, key, title, caps, err)
 	m.publishPlaybackAttempt(user, key, title, caps, started, m.now(), OwnerError(err), "refusal")
+}
+
+// ReportPlaybackFailure publishes a terminal failure that has no source session.
+func (m *Manager) ReportPlaybackFailure(ctx context.Context, user *core.User, key core.RatingKey, title *core.Title, caps core.ClientCaps, err error) {
+	if m.deps.Events == nil || user == nil || !events.ReportablePlaybackFailure(ctx, caps, err) {
+		return
+	}
+	if title == nil && key != 0 {
+		if lookup, ok := m.deps.Catalog.(core.StoredTitleLookup); ok {
+			title, _ = lookup.StoredTitle(ctx, key)
+		}
+	}
+	m.deps.Events.PublishPlaybackAttemptFailure(ctx, "admission", user, key, title, caps, err, OwnerError(err))
 }
 
 // NotePlaybackAttempt records a frontend refusal before a source session exists.

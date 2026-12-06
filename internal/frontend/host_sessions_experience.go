@@ -49,6 +49,21 @@ func TitleAllowed(policy AccessPolicy, viewer *core.User, title *core.Title) boo
 	return policy == nil || policy.Allowed(viewer, title)
 }
 
+// PlaybackRatingBlocked checks the viewer's rating ceiling, including an inherited show rating.
+func PlaybackRatingBlocked(ctx context.Context, viewer *core.User, title *core.Title, get func(context.Context, core.RatingKey) (*core.Title, error)) bool {
+	if viewer == nil || viewer.MaxContentRating == "" || title == nil {
+		return false
+	}
+	if !TitleAllowed(nil, viewer, title) && !title.Adult {
+		return true
+	}
+	if title.ShowKey != 0 && get != nil {
+		show, err := get(ctx, title.ShowKey)
+		return err == nil && show != nil && !show.Adult && !TitleAllowed(nil, viewer, show)
+	}
+	return false
+}
+
 // SectionAllowed applies a viewer's library restrictions to an existing section.
 // An empty restriction list means all sections, as it does for an owner.
 func SectionAllowed(viewer *core.User, id int) bool {

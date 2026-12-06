@@ -8132,6 +8132,7 @@
     "many": "{count} chaînes suivantes seront décalées :",
     "other": "{count} chaînes suivantes seront décalées :"
   },
+  "m_1579643335dc32": "Un utilisateur ne peut pas démarrer ou poursuivre la lecture. Indique qui a essayé, quel titre était concerné et pourquoi la lecture a échoué.",
   "m_1579e395f4bf1f": "Téléverser une image",
   "m_157b96c101d133": "Le coffre NZB est vide. Lancez la lecture d’un titre Usenet et réessayez.",
   "m_157db34dbdb8fc": "Meilleures rangées",
@@ -8865,7 +8866,6 @@
   "m_176745dbe09f5e": "Lit uniquement la vidéo de ce spectateur telle quelle. Ether choisit une version lisible par son appareil et ne convertit jamais l'image. L'audio peut toujours être converti. La télévision en direct n'est pas affectée.",
   "m_1767a833333ba9": "Utiliser {part}",
   "m_176919d157131f": "plus {cached} servies depuis le cache d'Ether, {limited} retenues par votre limite quotidienne",
-  "m_1769f1a18bbb8f": "La lecture échoue.",
   "m_1769f9ea90af80": "{field} comprend tous parmi {value}",
   "m_176aa5fb0ff6d5": "Revenir à la version précédente",
   "m_176b6e765ee68e": "Glissez une carte pour choisir quel compte Ether essaie en premier.",

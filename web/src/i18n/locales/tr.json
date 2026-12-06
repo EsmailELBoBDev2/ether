@@ -7937,6 +7937,7 @@
     "one": "Sonraki {count} kanal kayacak:",
     "other": "Sonraki {count} kanal kayacak:"
   },
+  "m_1579643335dc32": "Bir izleyici oynatmayı başlatamıyor veya sürdüremiyor. Kimin neyi oynatmaya çalıştığını ve neden başarısız olduğunu gösterir.",
   "m_1579e395f4bf1f": "Görsel yükle",
   "m_157b96c101d133": "NZB kasası boş. Usenet’ten bir içerik oynatıp tekrar deneyin.",
   "m_157db34dbdb8fc": "En iyi satırlar",
@@ -8652,7 +8653,6 @@
   "m_176745dbe09f5e": "Bu izleyicinin videosunu yalnızca olduğu gibi oynatır. Ether cihazının oynatabileceği bir sürümü seçer ve görüntüyü asla dönüştürmez. Ses yine de dönüştürülebilir. Canlı TV etkilenmez.",
   "m_1767a833333ba9": "{part} kullan",
   "m_176919d157131f": "artı {cached} Ether önbelleğinden yanıtlandı, {limited} günlük sınırınız nedeniyle bekletildi",
-  "m_1769f1a18bbb8f": "Oynatma başarısız olur.",
   "m_1769f9ea90af80": "{field}: {value} değerlerinin hepsi",
   "m_176aa5fb0ff6d5": "Önceki sürüme dön",
   "m_176b6e765ee68e": "Ether’in önce deneyeceği hesabı seçmek için bir kartı sürükleyin.",

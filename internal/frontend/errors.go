@@ -154,3 +154,6 @@ func (e *NoCompatiblePathError) Unwrap() error {
 	}
 	return ErrNotAvailable
 }
+
+var ErrContentRating = core.ErrContentRating
+var ErrPlaybackContentPolicy = core.ErrPlaybackContentPolicy

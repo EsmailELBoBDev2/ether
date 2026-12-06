@@ -2,7 +2,6 @@ package playback
 
 import (
 	"context"
-	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -317,6 +316,7 @@ func BaseSessionContext(ps *core.PlaySession, title *core.Title, user *core.User
 	ctx.MediaType = titleMediaType(title, ps)
 
 	if user != nil {
+		ctx.Viewer.DisplayName = user.Title
 		if ctx.Viewer.ID == 0 {
 			ctx.Viewer.ID = user.ID
 		}
@@ -463,34 +463,29 @@ func (m *Manager) emitSessionStopped(s *session, snap *core.PlaySession) {
 }
 
 func (m *Manager) emitSessionFailed(s *session, snap *core.PlaySession, stage string, err error) {
-	if m == nil || m.deps.Events == nil || err == nil {
+	if m == nil || m.deps.Events == nil || s == nil || !events.ReportablePlaybackFailure(context.Background(), s.caps, err) {
 		return
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrStreamLimit) {
-		return
+	var releaseID, indexer string
+	if g := s.current(); g != nil && g.res != nil {
+		releaseID = g.res.Release.ID
+		indexer = g.res.Release.Indexer
 	}
-	var sessID, releaseID, indexer string
-	if snap != nil {
-		sessID = snap.ID
-	} else if s != nil {
-		sessID = s.id
-	}
-	if s != nil {
-		if g := s.current(); g != nil && g.res != nil {
-			releaseID = g.res.Release.ID
-			indexer = g.res.Release.Indexer
-		}
+	if snap == nil {
+		snap = s.snapshot(m.now())
 	}
 	ctx := m.buildSessionContext(s, snap)
-	m.publishDomainEvent(events.EventPlaybackSessionFailed, events.PlaybackSessionFailedPayload{
-		SessionID:              sessID,
-		PlayID:                 sessID,
+	failure := events.PlaybackSessionFailedPayload{
+		SessionID:              snap.ID,
+		PlayID:                 snap.ID,
 		Stage:                  stage,
 		Error:                  OwnerError(err),
 		ReleaseID:              releaseID,
 		Indexer:                indexer,
 		PlaybackSessionContext: ctx,
-	}, playbackCorrelation(s, snap))
+	}
+	failure.SetPlaybackFailureReason(err, s.title)
+	m.publishDomainEvent(events.EventPlaybackSessionFailed, failure, playbackCorrelation(s, snap))
 }
 
 func (m *Manager) emitSourceFailover(s *session, from, to *generation, down bool, reason string) {

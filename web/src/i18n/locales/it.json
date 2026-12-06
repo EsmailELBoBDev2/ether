@@ -8132,6 +8132,7 @@
     "many": "{count} canali successivi slitteranno:",
     "other": "{count} canali successivi slitteranno:"
   },
+  "m_1579643335dc32": "Un utente non riesce ad avviare o continuare la riproduzione. Indica chi ha provato, quale titolo stava riproducendo e perché la riproduzione non è riuscita.",
   "m_1579e395f4bf1f": "Carica immagine",
   "m_157b96c101d133": "L’archivio NZB è vuoto. Riproduci un titolo Usenet e riprova.",
   "m_157db34dbdb8fc": "Righe migliori",
@@ -8865,7 +8866,6 @@
   "m_176745dbe09f5e": "Riproduce il video di questo spettatore solo così com'è. Ether sceglie una versione riproducibile dal dispositivo e non converte mai il video. L'audio può comunque essere convertito. La TV in diretta non è influenzata.",
   "m_1767a833333ba9": "Usa {part}",
   "m_176919d157131f": "più {cached} servite dalla cache di Ether, {limited} trattenute dal tuo limite giornaliero",
-  "m_1769f1a18bbb8f": "La riproduzione non riesce.",
   "m_1769f9ea90af80": "{field} include tutti tra {value}",
   "m_176aa5fb0ff6d5": "Ripristina versione precedente",
   "m_176b6e765ee68e": "Trascina una scheda per scegliere quale account Ether prova per primo.",

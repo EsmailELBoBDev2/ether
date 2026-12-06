@@ -7946,6 +7946,7 @@
     "one": "{count} påfølgende kanal vil forskyves:",
     "other": "{count} påfølgende kanaler vil forskyves:"
   },
+  "m_1579643335dc32": "En seer kan ikke starte eller fortsette avspillingen. Viser hvem som prøvde, hva de spilte av, og hvorfor det mislyktes.",
   "m_1579e395f4bf1f": "Last opp bilde",
   "m_157b96c101d133": "NZB-arkivet er tomt. Spill av en tittel fra Usenet og prøv igjen.",
   "m_157db34dbdb8fc": "Beste rader",
@@ -8664,7 +8665,6 @@
   "m_176745dbe09f5e": "Spill bare av denne seerens video slik den er. Ether velger en versjon enheten kan spille, og konverterer aldri bildet. Lyd kan fortsatt konverteres. Direkte-TV påvirkes ikke.",
   "m_1767a833333ba9": "Bruk {part}",
   "m_176919d157131f": "pluss {cached} besvart fra Ethers hurtigbuffer, {limited} holdt tilbake av dagsgrensen din",
-  "m_1769f1a18bbb8f": "Avspillingen mislykkes.",
   "m_1769f9ea90af80": "{field} har alle av {value}",
   "m_176aa5fb0ff6d5": "Gjenopprett forrige versjon",
   "m_176b6e765ee68e": "Dra et kort for å velge hvilken konto Ether prøver først.",

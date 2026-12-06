@@ -62,7 +62,7 @@ func (b *Broker) mintEncoderInput(ctx context.Context, playID string) (core.Enco
 	return inputs.ReserveEncoderInput(ctx, playID, source)
 }
 
-func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id string, req frontend.StreamRequest) (string, error) {
+func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id string, req frontend.StreamRequest) (_ string, streamErr error) {
 	if (req.AudioStream != nil || req.SubtitleStream != nil) && req.Format != frontend.StreamHLS && req.Format != frontend.StreamDASH {
 		return "", core.ErrNotAvailable
 	}
@@ -75,10 +75,15 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if path, handled, err := b.forwardNeutralControl(ctx, a, id, "stream", frontend.Timeline{}, req); handled {
 		return path, err
 	}
-	s, _, err := b.access(ctx, a, id)
+	s, viewer, err := b.access(ctx, a, id)
 	if err != nil {
 		return "", err
 	}
+	if !req.PrepareOnly && viewer.ID == s.public.ViewerID {
+		request := frontend.PlanRequest{Viewer: viewer, Item: s.public.Item, Channel: s.public.Channel, Protocol: a.Protocol, Device: a.Device, Caps: s.caps}
+		defer func() { b.reportPlaybackFailure(ctx, "delivery", request, nil, streamErr) }()
+	}
+
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -97,7 +102,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		return "", err
 	}
 	defer unlock()
-	s, viewer, err := b.access(ctx, a, id)
+	s, viewer, err = b.access(ctx, a, id)
 	if err != nil {
 		return "", err
 	}

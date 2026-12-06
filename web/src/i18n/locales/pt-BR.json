@@ -8132,6 +8132,7 @@
     "many": "{count} canais seguintes serão deslocados:",
     "other": "{count} canais seguintes serão deslocados:"
   },
+  "m_1579643335dc32": "Um usuário não consegue iniciar ou continuar a reprodução. Mostra quem tentou, o que estava reproduzindo e por que falhou.",
   "m_1579e395f4bf1f": "Enviar imagem",
   "m_157b96c101d133": "O cofre de NZBs está vazio. Reproduza um título do Usenet e tente novamente.",
   "m_157db34dbdb8fc": "Melhores linhas",
@@ -8865,7 +8866,6 @@
   "m_176745dbe09f5e": "Reproduz o vídeo deste espectador apenas como está. O Ether escolhe uma versão que o dispositivo consegue reproduzir e nunca converte a imagem. O áudio ainda pode ser convertido. A TV ao vivo não é afetada.",
   "m_1767a833333ba9": "Usar {part}",
   "m_176919d157131f": "mais {cached} respondidas pelo cache do Ether, {limited} retidas pelo seu limite diário",
-  "m_1769f1a18bbb8f": "A reprodução falha.",
   "m_1769f9ea90af80": "{field} inclui todos de {value}",
   "m_176aa5fb0ff6d5": "Voltar à versão anterior",
   "m_176b6e765ee68e": "Arraste um cartão para escolher qual conta o Ether tenta primeiro.",

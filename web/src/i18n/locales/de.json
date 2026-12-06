@@ -7946,6 +7946,7 @@
     "one": "{count} nachfolgender Kanal wird verschoben:",
     "other": "{count} nachfolgende Kanäle werden verschoben:"
   },
+  "m_1579643335dc32": "Eine Person kann die Wiedergabe nicht starten oder fortsetzen. Zeigt, wer es versucht hat, welcher Titel betroffen ist und warum die Wiedergabe fehlgeschlagen ist.",
   "m_1579e395f4bf1f": "Bild hochladen",
   "m_157b96c101d133": "Das NZB-Archiv ist leer. Spiele einen Titel aus dem Usenet ab und versuche es erneut.",
   "m_157db34dbdb8fc": "Beste Reihen",
@@ -8664,7 +8665,6 @@
   "m_176745dbe09f5e": "Spielt das Video dieses Zuschauers nur unverändert ab. Ether wählt eine Version, die das Gerät wiedergeben kann, und wandelt das Bild nie um. Audio kann weiterhin umgewandelt werden. Live-TV bleibt unberührt.",
   "m_1767a833333ba9": "{part} verwenden",
   "m_176919d157131f": "plus {cached} aus dem Ether-Cache beantwortet, {limited} durch dein Tageslimit zurückgehalten",
-  "m_1769f1a18bbb8f": "Die Wiedergabe schlägt fehl.",
   "m_1769f9ea90af80": "{field} enthält alle von {value}",
   "m_176aa5fb0ff6d5": "Vorherige Version wiederherstellen",
   "m_176b6e765ee68e": "Zieh eine Karte, um zu wählen, welches Konto Ether zuerst fragt.",

@@ -515,7 +515,7 @@ func (r *registry) admit(ctx context.Context, user *core.User, id identity, clai
 			ru, rt = remoteCounts(rows, id)
 		}
 		if userLimit > 0 && localUser+ru >= userLimit {
-			return fmt.Errorf("%w: %s is using %d of %d streams across the cluster", core.ErrStreamLimit, userLabel(user), localUser+ru, userLimit)
+			return &core.ViewerStreamLimitError{Viewer: userLabel(user), InUse: localUser + ru, Limit: userLimit, Cluster: true}
 		}
 		if serverLimit > 0 && localTotal+rt >= serverLimit {
 			err := &core.ServerStreamLimitError{Limit: serverLimit}

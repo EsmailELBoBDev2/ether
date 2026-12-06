@@ -74,6 +74,8 @@ func BridgeEventTypes() []string {
 
 // BridgeOptions configures an events.Bus -> notify.Service bridge.
 type BridgeOptions struct {
+	// EventTypes limits the bridge to these canonical events when provided.
+	EventTypes []string
 	// Name overrides the subscription name (defaults to "notify-bridge").
 	Name string
 	// BufferSize overrides the subscriber queue depth (defaults to bus default).
@@ -119,6 +121,7 @@ func (b *BusBridge) Stats() BridgeStats {
 func (b *BusBridge) Close() {
 	if b != nil && b.sub != nil {
 		b.sub.Unsubscribe()
+		b.sub.Wait()
 	}
 }
 
@@ -155,10 +158,14 @@ func StartBusBridge(ctx context.Context, svc *Service, bus *events.Bus, opts Bri
 		}
 	}
 
+	patterns := opts.EventTypes
+	if len(patterns) == 0 {
+		patterns = BridgeEventTypes()
+	}
 	b := &BusBridge{}
 	b.sub = bus.SubscribeFunc(ctx, events.SubscriptionOptions{
 		Name:          name,
-		Patterns:      BridgeEventTypes(),
+		Patterns:      patterns,
 		Buffer:        opts.BufferSize,
 		IncludeDryRun: false,
 	}, func(hctx context.Context, env events.Envelope) {
@@ -220,6 +227,19 @@ func MapEnvelopeToLegacyEvent(env events.Envelope) (Event, bool) {
 	}
 	ev.Title = clip(title, 500)
 	ev.Message = clip(msg, 8000)
+	if env.Type == events.EventPlaybackSessionFailed {
+		var failure events.PlaybackSessionFailedPayload
+		if json.Unmarshal(env.Payload, &failure) == nil {
+			addPlaybackFailure(&ev, failure)
+			if explicitTitle != "" {
+				ev.Title = clip(explicitTitle, 500)
+			}
+			if explicitMessage != "" {
+				ev.Message = clip(explicitMessage, 8000)
+			}
+		}
+	}
+
 	return ev, true
 }
 

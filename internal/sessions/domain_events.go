@@ -1,12 +1,14 @@
 package sessions
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 func admissionPolicyName(err error, remote bool, lookupDenied bool) string {
@@ -77,4 +79,29 @@ func (b *Broker) emitAdmissionDenied(v *core.Viewer, key core.RatingKey, titleNa
 			DeviceID: device.ID,
 		}),
 	)
+}
+
+func (b *Broker) reportPlaybackFailure(ctx context.Context, stage string, req frontend.PlanRequest, title *core.Title, err error) {
+	if b.deps.DomainEvents == nil || req.Intent.Estimate || req.Intent.Queued || !events.ReportablePlaybackFailure(ctx, req.Caps, err) {
+		return
+	}
+	caps := req.Caps
+	caps.Protocol = req.Protocol
+	caps.ClientID = cmp.Or(caps.ClientID, req.Device.ID)
+	caps.DeviceName = cmp.Or(caps.DeviceName, req.Device.DeviceName)
+	caps.Product = cmp.Or(caps.Product, req.Device.Product, req.Device.Client)
+	caps.Platform = cmp.Or(caps.Platform, req.Device.Platform)
+	if title == nil && req.Item != 0 && b.deps.StoredTitle != nil {
+		title, _ = b.deps.StoredTitle(ctx, req.Item)
+		if title != nil && errors.Is(err, core.ErrNotFound) {
+			err = core.ErrPlaybackContentPolicy
+			if frontend.PlaybackRatingBlocked(ctx, req.Viewer, title, b.deps.StoredTitle) {
+				err = core.ErrContentRating
+			}
+		}
+	}
+	if title == nil && (req.Channel != "" || req.DirectLive != nil) {
+		title = liveAttemptTitle(req)
+	}
+	b.deps.DomainEvents.PublishPlaybackAttemptFailure(ctx, stage, req.Viewer, req.Item, title, caps, err, err.Error())
 }

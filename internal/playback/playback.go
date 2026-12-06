@@ -885,7 +885,7 @@ func (m *Manager) reserve(ctx context.Context, user *core.User, caps core.Client
 	if userLimit > 0 && userN >= userLimit {
 		m.mu.Unlock()
 		m.emitConcurrencyExceeded(user, caps, id.key, userLimit, userN)
-		return fmt.Errorf("%w: %s is using %d of %d streams", core.ErrStreamLimit, userLabel(user), userN, userLimit)
+		return &core.ViewerStreamLimitError{Viewer: userLabel(user), InUse: userN, Limit: userLimit}
 	}
 	if serverLimit > 0 && total >= serverLimit {
 		m.mu.Unlock()
@@ -1028,7 +1028,11 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	}
 	if lookup, ok := m.deps.Catalog.(core.StoredTitleLookup); ok {
 		if title, err := lookup.StoredTitle(ctx, key); err == nil && title != nil && title.IsFutureRelease(m.now()) && !m.HasPlaybackPin(key) && !m.arrLibraryDownloaded(ctx, key) {
-			return nil, nil, fmt.Errorf("playback: title releases on %s: %w", title.Released.Format("2006-01-02"), core.ErrUnreleased)
+			err := fmt.Errorf("playback: title releases on %s: %w", title.Released.Format("2006-01-02"), core.ErrUnreleased)
+			if !deferSupersession || playRequested || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx) {
+				m.ReportPlaybackFailure(ctx, user, key, title, caps, err)
+			}
+			return nil, nil, err
 		}
 	}
 	if prefer != "" && !exact && !m.HasPlaybackPin(key) && m.titleReleaseRejected(ctx, key, core.Release{ID: prefer}) {
@@ -1131,7 +1135,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 						m.mu.Unlock()
 						m.stopReplaced(promotedReplaced)
 						m.emitConcurrencyExceeded(user, caps, key, userLimit, userN)
-						err := fmt.Errorf("%w: %s is using %d of %d streams", core.ErrStreamLimit, userLabel(user), userN, userLimit)
+						err := &core.ViewerStreamLimitError{Viewer: userLabel(user), InUse: userN, Limit: userLimit}
 						if recordRefusal {
 							m.noteStreamRefusal(ctx, user, key, s.title, caps, arrived, err)
 						}
@@ -1442,6 +1446,9 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 			errSess.exp.failure = OwnerError(err)
 			errSess.mu.Unlock()
 		}
+		if errSess == nil && !attemptAt.IsZero() {
+			m.ReportPlaybackFailure(ctx, user, fk.id.key, f.title, caps, err)
+		}
 		m.emitEvent("error", errSess, err)
 	}
 }
@@ -1478,13 +1485,13 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 			return nil, fmt.Errorf("playback: title %s: %w", id.key, err)
 		}
 	}
+	f.title = title
 	if title == nil || (title.IsFutureRelease(m.now()) && !m.HasPlaybackPin(title.Key) && !m.arrLibraryDownloaded(ctx, title.Key)) {
 		return nil, fmt.Errorf("playback: title is not released: %w", core.ErrUnreleased)
 	}
 	if title.Type == core.TypeShow || title.Type == core.TypeSeason {
 		return nil, fmt.Errorf("playback: %s is a %s, not a playable item: %w", id.key, title.Type, core.ErrNotFound)
 	}
-	f.title = title
 	profile := m.selectProfile(caps, user, title.Key)
 	s := newSession(randomID(16), id, user, caps, title, profileKey(profile), m.now())
 	s.qualityOrder = profile.QualityOrder

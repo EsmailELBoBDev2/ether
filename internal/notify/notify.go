@@ -125,17 +125,19 @@ type EmbedField struct {
 }
 
 type Event struct {
-	HTML      string       `json:"html,omitempty"`
-	Kind      string       `json:"kind"`
-	Title     string       `json:"title"`
-	Message   string       `json:"message"`
-	At        time.Time    `json:"at"`
-	PosterURL string       `json:"posterUrl,omitempty"`
-	Color     string       `json:"color,omitempty"`
-	Fields    []EmbedField `json:"fields,omitempty"`
-	Priority  int          `json:"priority,omitempty"`
-	LinkURL   string       `json:"linkUrl,omitempty"`
-	Footer    string       `json:"footer,omitempty"`
+	PlaybackFailure  *PlaybackFailure   `json:"playbackFailure,omitempty"`
+	PlaybackFailures []*PlaybackFailure `json:"playbackFailures,omitempty"`
+	HTML             string             `json:"html,omitempty"`
+	Kind             string             `json:"kind"`
+	Title            string             `json:"title"`
+	Message          string             `json:"message"`
+	At               time.Time          `json:"at"`
+	PosterURL        string             `json:"posterUrl,omitempty"`
+	Color            string             `json:"color,omitempty"`
+	Fields           []EmbedField       `json:"fields,omitempty"`
+	Priority         int                `json:"priority,omitempty"`
+	LinkURL          string             `json:"linkUrl,omitempty"`
+	Footer           string             `json:"footer,omitempty"`
 }
 
 // DeliverOptions controls explicit channel delivery via DeliverToChannels.
@@ -426,6 +428,13 @@ func (s *Service) Emit(ctx context.Context, e Event) error {
 		return err
 	}
 	defer tx.Rollback()
+	if e.Kind == "playback.error" {
+		claimed, err := claimPlaybackFailure(ctx, tx, e.PlaybackFailure, s.opts.Now())
+		if err != nil || !claimed {
+			return err
+		}
+	}
+
 	for _, c := range selected {
 		if err := enqueueWith(ctx, tx, c, e, s.opts.Now()); err != nil {
 			return err
@@ -769,7 +778,14 @@ func (s *Service) Drain(ctx context.Context) error {
 			e.HTML = ""
 			e.Title = fmt.Sprintf("Ether digest: %d events", len(events))
 			parts := []string{}
+			if e.PlaybackFailure != nil {
+				e.Fields = nil
+			}
+			e.PlaybackFailure = nil
 			for _, v := range events {
+				if v.PlaybackFailure != nil {
+					e.PlaybackFailures = append(e.PlaybackFailures, v.PlaybackFailure)
+				}
 				parts = append(parts, v.Title+": "+v.Message)
 			}
 			e.Message = strings.Join(parts, "\n")

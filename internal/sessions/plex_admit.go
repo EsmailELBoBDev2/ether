@@ -24,11 +24,12 @@ func validPlexTranscodeID(id string) bool {
 	return true
 }
 
-func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest, admit func(context.Context) (PlanAdmission, error)) (frontend.PlayPlan, error) {
+func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest, admit func(context.Context) (PlanAdmission, error)) (plan frontend.PlayPlan, planErr error) {
 	requested := b.deps.Now()
 	if !validPlexTranscodeID(req.Intent.ClientSessionID) || req.Device.ID == "" || req.Item == 0 || req.Viewer == nil {
 		return frontend.PlayPlan{}, core.ErrNotAvailable
 	}
+	defer func() { b.reportPlaybackFailure(ctx, "plan", req, nil, planErr) }()
 	b.mu.Lock()
 	closed := b.closed
 	b.mu.Unlock()

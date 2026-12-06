@@ -697,7 +697,7 @@
       "source": "Playback failed"
     },
     "hint": {
-      "source": "Playback fails."
+      "source": "A viewer can't start or continue playback. Includes who tried, what they played, and why it failed."
     },
     "order": 90,
     "meta": {

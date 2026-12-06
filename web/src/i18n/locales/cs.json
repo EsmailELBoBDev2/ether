@@ -8320,6 +8320,7 @@
     "many": "Posune se {count} následujících kanálů:",
     "other": "Posune se {count} následujících kanálů:"
   },
+  "m_1579643335dc32": "Divák nemůže spustit přehrávání nebo v něm pokračovat. Uvádí, kdo se o přehrávání pokusil, co přehrával a proč se to nepodařilo.",
   "m_1579e395f4bf1f": "Nahrát obrázek",
   "m_157b96c101d133": "Úložiště NZB je prázdné. Přehrajte titul z Usenetu a zkuste to znovu.",
   "m_157db34dbdb8fc": "Nejlepší řádky",
@@ -9068,7 +9069,6 @@
   "m_176745dbe09f5e": "Přehrává video tohoto diváka pouze tak, jak je. Ether vybere verzi, kterou jeho zařízení přehraje, a obraz nikdy nepřevádí. Zvuk lze stále převádět. Živá TV není ovlivněna.",
   "m_1767a833333ba9": "Použít {part}",
   "m_176919d157131f": "plus {cached} zodpovězeno z mezipaměti Etheru, {limited} zadrženo vaším denním limitem",
-  "m_1769f1a18bbb8f": "Přehrávání selže.",
   "m_1769f9ea90af80": "{field} obsahuje vše z: {value}",
   "m_176aa5fb0ff6d5": "Obnovit předchozí verzi",
   "m_176b6e765ee68e": "Přetáhněte kartu a vyberte, který účet Ether zkusí první.",

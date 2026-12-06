@@ -137,7 +137,7 @@ func (i *instance) routeMiddleware(rt route.Route, next http.Handler) http.Handl
 
 func isSensitiveAuthRoute(pattern string) bool {
 	switch pattern {
-	case "/Auth/Keys", "/Auth/Keys/{key}", "/Auth/Keys/{key}/Delete",
+	case "/Ether/WebExtras", "/Auth/Keys", "/Auth/Keys/{key}", "/Auth/Keys/{key}/Delete",
 		"/Users/New", "/Users/{userId}/Password", "/Users/Password":
 		return true
 	}

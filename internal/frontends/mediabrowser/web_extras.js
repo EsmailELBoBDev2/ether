@@ -1,91 +1,93 @@
-// Ether extras for the Jellyfin Web app Ether serves. Ether is the server, so
-// the server's admin pages live in the Ether console: the dashboard routes
-// open the matching console page instead. Account and player settings stay
-// in the app. The app's code is untouched, and anything unexpected (no
-// ApiClient, no console address, an error) leaves the app as it is.
+// Hand off Ether's server settings from Jellyfin Web's hash router.
 (function () {
   "use strict";
-  // Most specific first; the bare dashboard falls through to /server.
-  var ADMIN = [
-    [/^\/dashboard\/users(\/|$)/, "/viewers"],
-    [/^\/dashboard\/libraries(\/|$)/, "/libraries"],
-    [/^\/dashboard\/playback(\/|$)/, "/playback"],
-    [/^\/dashboard\/livetv(\/|$)/, "/livetv"],
-    [/^\/dashboard\/plugins(\/|$)/, "/plugins"],
-    [/^\/dashboard\/backups(\/|$)/, "/maintenance/backups"],
-    [/^\/dashboard\/(logs|tasks)(\/|$)/, "/maintenance"],
-    [/^\/dashboard\/(devices|activity)(\/|$)/, "/activity"],
-    [/^\/dashboard\/keys(\/|$)/, "/apps/jellyfin"],
-    [/^\/dashboard(\/|$)/, "/server"],
-  ];
-  var config = null;
-  var loading = null;
 
-  function api() {
-    var c = window.ApiClient;
+  const targets = {
+    "": "/server",
+    settings: "/server",
+    networking: "/server",
+    branding: "/apps/jellyfin",
+    users: "/viewers",
+    libraries: "/libraries",
+    playback: "/playback",
+    livetv: "/livetv",
+    recordings: "/livetv",
+    plugins: "/plugins",
+    backups: "/maintenance/backups",
+    logs: "/maintenance/logs",
+    tasks: "/maintenance/schedule",
+    devices: "/activity",
+    activity: "/activity",
+    keys: "/apps/jellyfin",
+  };
+  let attempted;
+  let watching = false;
+  const startup = new MutationObserver(check);
+
+  async function check() {
+    const hash = location.hash;
+    const match = /^#\/dashboard(?:\/([^/?#]*))?(?:[/?#]|$)/i.exec(hash);
+    const section = match?.[1]?.toLowerCase() ?? "";
+    const target = match && Object.prototype.hasOwnProperty.call(targets, section) && targets[section];
+    const client = window.ApiClient;
     try {
-      return c && typeof c.getJSON === "function" && typeof c.getUrl === "function" && c.accessToken() ? c : null;
-    } catch (e) {
-      return null;
-    }
-  }
-
-  // The console address is only sent to the owner.
-  function loadConfig() {
-    if (config) return Promise.resolve(config);
-    var c = api();
-    if (!c) return Promise.resolve(null);
-    if (!loading) {
-      loading = Promise.resolve(c.getJSON(c.getUrl("Ether/WebExtras"))).then(
-        function (v) {
-          config = v || {};
-          return config;
-        },
-        function () {
-          loading = null;
-          return null;
+      const token = target && client?.accessToken?.();
+      if (watching && (!target || token)) {
+        startup.disconnect();
+        watching = false;
+      }
+      if (!target) {
+        attempted = undefined;
+        return;
+      }
+      if (!token) {
+        if (!watching) {
+          startup.observe(document.body, { childList: true, subtree: true });
+          watching = true;
         }
-      );
+        return;
+      }
+      const endpoint = new URL(client.getUrl("Ether/WebExtras"), location.href);
+      const web = location.pathname.lastIndexOf("/web/");
+      if (
+        web < 0 ||
+        endpoint.origin !== location.origin ||
+        endpoint.pathname !== location.pathname.slice(0, web) + "/Ether/WebExtras"
+      ) return;
+      if (attempted?.hash === hash && attempted.client === client && attempted.token === token) return;
+      attempted = { hash, client, token };
+      const request = attempted;
+      const reply = await client.getJSON(endpoint.href);
+      if (
+        attempted === request && reply?.console &&
+        location.hash === hash && window.ApiClient === client && client.accessToken() === token
+      ) {
+        location.replace(reply.console + target);
+      }
+    } catch {
+      // Leave Jellyfin Web in control if startup or the request fails.
     }
-    return loading;
   }
 
-  // Jellyfin Web routes are #/page.
-  function route() {
-    var h = location.hash || "";
-    return h.indexOf("#") === 0 ? h.slice(1).split("?")[0] : "";
-  }
-
-  function target(r) {
-    for (var n = 0; n < ADMIN.length; n++) {
-      if (ADMIN[n][0].test(r)) return ADMIN[n][1];
+  // Jellyfin uses pushState for in-app hash changes. Older browser engines
+  // lack the Navigation API, so observe changes after the history call.
+  if (window.navigation) {
+    window.navigation.addEventListener("currententrychange", check);
+  } else {
+    for (const method of ["pushState", "replaceState"]) {
+      const original = history[method];
+      history[method] = function (...args) {
+        const result = original.apply(this, args);
+        queueMicrotask(check);
+        return result;
+      };
     }
-    return "";
+    window.addEventListener("hashchange", check);
+    window.addEventListener("popstate", check);
   }
-
-  function check() {
-    var r = route();
-    var to = target(r);
-    if (!to) return;
-    loadConfig().then(function (c) {
-      // The viewer may have moved on while the address loaded.
-      if (!c || !c.console || route() !== r) return;
-      // Replace, so Back returns to the page before the dashboard.
-      location.replace(String(c.console).replace(/\/$/, "") + to);
-    });
-  }
-
-  // The app's router changes the address with pushState, which fires no
-  // event, so watch it.
-  var last = null;
-  setInterval(function () {
-    try {
-      var r = route();
-      if (r === last) return;
-      last = r;
-      check();
-    } catch (e) {
-      // Leave the app alone.
-    }
-  }, 500);
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) attempted = undefined;
+    check();
+  });
+  check();
 })();

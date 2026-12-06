@@ -21,10 +21,13 @@ func TestWebExtrasScriptOnlyInTheExpectedIndex(t *testing.T) {
 		t.Fatalf("script added twice: %s", again)
 	}
 	for name, unexpected := range map[string]string{
-		"no head":        `<html><script src="main.jellyfin.bundle.js?x"></script></html>`,
-		"two heads":      `<html><head></head><head></head><script src="main.jellyfin.bundle.js"></script></html>`,
-		"not jellyfin":   `<html><head></head><body>other app</body></html>`,
-		"empty response": ``,
+		"no head":             `<html><script src="main.jellyfin.bundle.js?x"></script></html>`,
+		"two heads":           `<html><head></head><head></head><script src="main.jellyfin.bundle.js"></script></html>`,
+		"not jellyfin":        `<html><head></head><body>other app</body></html>`,
+		"empty response":      ``,
+		"wrong title":         `<html><head><title>Other</title><script src="main.jellyfin.bundle.js"></script></head></html>`,
+		"rewrites asset URLs": `<html><head><title>Jellyfin</title><base href="/elsewhere/"><script src="main.jellyfin.bundle.js"></script></head></html>`,
+		"no main script":      `<html><head><title>Jellyfin</title><script data-src="main.jellyfin.bundle.js"></script></head></html>`,
 	} {
 		if got := string(withWebExtras([]byte(unexpected))); got != unexpected {
 			t.Errorf("%s: page changed to %q", name, got)
@@ -50,7 +53,7 @@ func TestConsoleBase(t *testing.T) {
 	for portal, want := range map[string]string{
 		"https://dashboard.example.com/ether/me": "https://dashboard.example.com/ether",
 		"http://192.168.1.5:32400/ether/me/":     "http://192.168.1.5:32400/ether",
-		"https://me.example.com/viewers":         "https://me.example.com/ether",
+		"https://me.example.com/viewers":         "",
 		"ftp://example.com/ether/me":             "",
 		"not a url":                              "",
 	} {
@@ -64,10 +67,10 @@ func TestWebExtrasSendsTheConsoleOnlyToTheOwner(t *testing.T) {
 	i := &instance{protocol: "jellyfin", host: frontend.Host{ViewerPortalURL: func(context.Context, *http.Request) (string, error) {
 		return "https://media.example.com/ether/me", nil
 	}}}
-	call := func(v *frontend.Viewer) (int, map[string]any) {
+	call := func(v *frontend.Viewer, token string) (int, map[string]any) {
 		r := httptest.NewRequest("GET", "/Ether/WebExtras", nil)
 		if v != nil {
-			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{viewer: v}))
+			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{viewer: v, token: token}))
 		}
 		w := httptest.NewRecorder()
 		i.webExtras(w, r)
@@ -75,16 +78,19 @@ func TestWebExtrasSendsTheConsoleOnlyToTheOwner(t *testing.T) {
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
 		return w.Code, out
 	}
-	if code, out := call(&frontend.Viewer{ID: 1, IsOwner: true}); code != http.StatusOK || out["console"] != "https://media.example.com/ether" {
+	if code, out := call(&frontend.Viewer{ID: 1, IsOwner: true}, "session"); code != http.StatusOK || out["console"] != "https://media.example.com/ether" {
 		t.Fatalf("owner: %d %v", code, out)
 	}
-	if code, out := call(&frontend.Viewer{ID: 2}); code != http.StatusOK || out["console"] != nil {
+	if code, out := call(&frontend.Viewer{ID: 2}, "session"); code != http.StatusForbidden || out["console"] != nil {
 		t.Fatalf("viewer got the console: %d %v", code, out)
 	}
-	if _, out := call(&frontend.Viewer{ID: 1, IsOwner: true, Delegated: true}); out["console"] != nil {
+	if code, out := call(&frontend.Viewer{ID: 1, IsOwner: true, Delegated: true}, "session"); code != http.StatusForbidden || out["console"] != nil {
 		t.Fatalf("delegated credential got the console: %v", out)
 	}
-	if code, _ := call(nil); code != http.StatusUnauthorized {
+	if code, out := call(&frontend.Viewer{ID: 1, IsOwner: true}, "ek1_example"); code != http.StatusForbidden || out["console"] != nil {
+		t.Fatalf("API key got the console: %d %v", code, out)
+	}
+	if code, _ := call(nil, ""); code != http.StatusUnauthorized {
 		t.Fatalf("anonymous: %d", code)
 	}
 }

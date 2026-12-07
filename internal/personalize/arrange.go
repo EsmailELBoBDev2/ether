@@ -32,20 +32,16 @@ const (
 
 // arrangePage arranges rows under a page plan. def bounds legacy automatic picks.
 func arrangePage(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int) []core.HomeRow {
-	return arrangePageWithSkips(rows, pl, user, hc, def, nil)
-}
-
-func arrangePageWithSkips(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int, observe core.RowPreviewObserver) []core.HomeRow {
-	return dedupeComposedRows(arrangePageRows(rows, pl, user, hc, def), observe)
+	return dedupeComposedRows(arrangePageRows(rows, pl, user, hc, def), nil, !strings.EqualFold(hc.Product, "Vela"))
 }
 
 // The engine drafts its own rows. Utility producers only meet after layout,
 // when we know which rows and titles the viewer can actually see.
-func dedupeComposedRows(rows []core.HomeRow, observe core.RowPreviewObserver) []core.HomeRow {
+func dedupeComposedRows(rows []core.HomeRow, observe core.RowPreviewObserver, dedupeContinuation bool) []core.HomeRow {
 	resumeTitles := make(map[core.RatingKey]string)
 	resumeShows := make(map[core.RatingKey]string)
 	for _, row := range rows {
-		if row.Hidden || row.Kind != KindContinue {
+		if !dedupeContinuation || row.Hidden || row.Kind != KindContinue {
 			continue
 		}
 		for _, title := range row.Items {
@@ -740,13 +736,18 @@ func (e *Engine) finalizeHomeRowsForSituation(ctx context.Context, user *core.Us
 	rows = e.applyEtherCollections(ctx, pl, user, hc, kept)
 	rows = e.skipHomeUtilityTitles(ctx, user, hc, pl, rows)
 	var arranged []core.HomeRow
+	observe := core.ObserveSkippedRowTitles(ctx)
 	if pl.page.ListOrder {
 		unwatched := unwatchedRowCounts(ctx, user, hc, pl, rows, situation)
-		observe := core.ObserveSkippedRowTitles(ctx)
-		arranged = dedupeComposedRows(arrangeListRows(rows, pl, user.ID, hc, unwatched, observe), observe)
+		arranged = arrangeListRows(rows, pl, user.ID, hc, unwatched, observe)
 	} else {
-		arranged = arrangePageWithSkips(rows, pl, user.ID, hc, def, core.ObserveSkippedRowTitles(ctx))
+		arranged = arrangePageRows(rows, pl, user.ID, hc, def)
 	}
+	// Vela refreshes both progress purposes independently and uses Next Up
+	// to select episode actions. Keep its feed intact. The console uses the
+	// same candidates and can still show the deduped shelves.
+	_, preview := previewKey(ctx)
+	arranged = dedupeComposedRows(arranged, observe, preview || !strings.EqualFold(hc.Product, "Vela"))
 	out := []core.HomeRow{}
 	for _, row := range arranged {
 		if !row.Hidden {

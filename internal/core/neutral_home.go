@@ -7,19 +7,25 @@ import (
 
 // HomeSituation describes the viewer's device and local time for row ranking.
 type HomeSituation struct {
-	Device, Daypart                        string
-	Weekend                                bool
-	Now                                    time.Time
-	LibraryID                              int
-	DefaultMaxRows                         int
+	Device, Daypart string
+	Weekend         bool
+	Now             time.Time
+	LibraryID       int
+	TitlesWatched   func(context.Context, *User, []Title) (map[RatingKey]bool, error) `json:"-"`
+
 	Product, Platform, SessionID, ClientID string
 }
 
 // NeutralHomeRow carries a stable producer identity and semantic row type.
 // Kind is the owner-layout identity (for example a collection rule), not a wire context.
 type NeutralHomeRow struct {
-	CollectionEdited     bool
-	ID, Title, Kind      string
+	CollectionEdited bool
+	ID, Title, Kind  string
+	// ProducerID identifies the source of a library projection whose ID is
+	// unique to the projection.
+	ProducerID string
+	// UnwatchedItemCount is supplied by renderers with painted watch state.
+	UnwatchedItemCount   *int
 	Purpose              RowPurpose
 	Type                 MediaType
 	Items                []Title

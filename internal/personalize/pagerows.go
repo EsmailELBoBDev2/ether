@@ -59,7 +59,7 @@ func (e *Engine) metadataRowAvailable(kind string, typ core.MediaType) bool {
 
 // pageRows builds the page's derived rows for this viewer. owner holds the
 // placed collections and lists, m the viewer's model rows.
-func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner []*candRow, user *core.User, section core.MediaType) []*candRow {
+func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner []*candRow, user *core.User, section core.MediaType, scopedLibrary ...core.LibraryID) []*candRow {
 	if pl == nil || len(pl.derived) == 0 {
 		return nil
 	}
@@ -75,6 +75,14 @@ func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner
 		}
 		if row.Source.Kind == SourceShelf && pl.key == core.PageHome {
 			out = append(out, e.homeShelfRows(ctx, pl, r, user, plugin)...)
+			continue
+		}
+		if pl.key == core.PageHome && row.Source.Kind == KindRecentlyAdded {
+			var library core.LibraryID
+			if len(scopedLibrary) > 0 {
+				library = scopedLibrary[0]
+			}
+			out = append(out, e.homeRecentlyAdded(ctx, pl, r, user, library, plugin)...)
 			continue
 		}
 		base := e.pageRowBase(ctx, row, m, owner)
@@ -116,6 +124,62 @@ func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner
 		}
 	}
 	return out
+}
+
+// homeRecentlyAdded uses each eligible library's own newest titles.
+func (e *Engine) homeRecentlyAdded(ctx context.Context, pl *pagePlan, r *rule, user *core.User, library core.LibraryID, plugin func(context.Context, core.LibraryID) []core.HomeRow) []*candRow {
+	base := &pageRowBase{kind: KindRecentlyAdded, keepOrder: true}
+	title := e.sourceTitle(base.kind)
+	ctx = core.WithLocalResponse(core.WithCatalogViewer(ctx, user))
+	libs := pl.scopeLibraries(r.row, user, e.sourceNeeds(base.kind))
+	if r.row.Scope.PerLibrary {
+		libs = libs[:min(len(libs), core.MaxRowsPerLibraryRow)]
+	}
+	var rows []*candRow
+	var merged []candItem
+	seen := map[core.RatingKey]bool{}
+	for _, lib := range libs {
+		if library != 0 && library != lib.ID {
+			continue
+		}
+		var items []candItem
+		if lib.Plugin != "" {
+			items = e.libraryItems(ctx, base, lib, base.kind, plugin)
+		} else {
+			q := core.BrowseQuery{Filter: core.Filter{Type: lib.MediaType, KnownAddedDate: true, LocalOnly: true}, Sort: core.SortAdded, Desc: true, Limit: pageRowListLen, NoTotal: true}
+			var page core.Page
+			var err error
+			if e.opts.BrowsePageLibrary != nil {
+				page, err = e.opts.BrowsePageLibrary(ctx, lib.ID, q)
+			} else {
+				page, err = e.catalog.Browse(ctx, q)
+			}
+			if err == nil {
+				for _, item := range page.Items {
+					items = append(items, candItem{t: item})
+				}
+			}
+		}
+		if len(items) == 0 {
+			continue
+		}
+		if r.row.Scope.PerLibrary {
+			id := r.RowID + "@" + strconv.FormatInt(int64(lib.ID), 10)
+			rows = append(rows, pageCandRow(r, base, items, lib.Name, id, title))
+			continue
+		}
+		for _, item := range items {
+			if !seen[item.t.Key] {
+				seen[item.t.Key] = true
+				merged = append(merged, item)
+			}
+		}
+	}
+	if len(merged) > 0 {
+		slices.SortStableFunc(merged, func(a, b candItem) int { return b.t.AddedAt.Compare(a.t.AddedAt) })
+		rows = append(rows, pageCandRow(r, base, merged, "", r.RowID, title))
+	}
+	return rows
 }
 
 // pageCandRow makes the candidate row for a page row (or one library of it).

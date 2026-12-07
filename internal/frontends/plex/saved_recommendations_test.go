@@ -101,7 +101,7 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 	movies := row(personalize.KindTrending, "Trending Today", 2, 1)
 	shows := row(personalize.KindTrending, "Trending Shows Today (English)", 3, 2)
 	page, err := engine.SavePage(ctx, core.RowPage{Key: core.PageHome,
-		Length: core.PageLength{Rows: 3}, Rows: []core.Row{row(personalize.KindContinue, "", 1, 0), movies, shows}})
+		Rows: []core.Row{row(personalize.KindContinue, "", 1, 0), movies, shows}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,21 +163,12 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 		if tc.lib == core.LibraryShows {
 			libTitle = "TV Shows"
 		}
-		saveCuratedPage(t, engine, core.LibraryPage(tc.lib, "recommended"), 0,
+		saveCuratedPage(t, engine, core.LibraryPage(tc.lib, "recommended"),
 			row(personalize.KindTrending, tc.title, 0, 0), row(personalize.KindRecentlyAdded, "", 0, 0))
 		recommended := []string{tc.title, "Recently Added in " + libTitle}
 		check("/hubs/sections/"+tc.id+"?includeMeta=1&count=12", recommended...)
 		check("/hubs/promoted?contentDirectoryID="+tc.id+"&includeMeta=1&count=12", recommended...)
 	}
-
-	// An open Personalized page can still add its picks. Its pinned library
-	// scope must not introduce a native Recently Added shelf.
-	page.Length.Rows = 20
-	page, err = engine.SavePage(ctx, page)
-	if err != nil {
-		t.Fatal(err)
-	}
-	check(home, read("/hubs/promoted?includeMeta=1&count=12")...)
 
 	// The exact same URLs immediately reflect a subsequent Everyone save.
 

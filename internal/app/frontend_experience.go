@@ -320,10 +320,8 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				rows[n].PreviewOnFocus = true
 			}
 		}
+		sit.TitlesWatched = watchedTitles
 		arranged, err := experience.LayoutRows(ctx, layout, liveLibraries(), req, sit, rows)
-		if err == nil {
-			arranged = experience.DropWatched(ctx, req.Viewer, arranged, watchedTitles)
-		}
 		if !extrasEnabled {
 			for n := range arranged {
 				arranged[n].PreviewOnFocus = false

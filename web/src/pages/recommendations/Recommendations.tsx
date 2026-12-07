@@ -71,7 +71,6 @@ import {
   variantFor,
   clearOverride,
   deviceLabel,
-  effectiveLength,
   effectiveRow,
   experienceLabel,
   formatPreviewAt,
@@ -91,7 +90,6 @@ import {
   toLocalInput,
   withMode,
   type PageDoc,
-  type PageLength,
   type PageRow,
   type PageSource,
   type PageSummary,
@@ -139,37 +137,6 @@ function Line({ label, hint, children }: { label: string; hint?: string; childre
       </div>
       {hint ? <p className="text-xs text-fg-muted">{hint}</p> : null}
     </div>
-  );
-}
-
-function LengthInput({
-  label,
-  value,
-  placeholder,
-  onChange,
-}: {
-  label: string;
-  value: number | undefined;
-  placeholder?: number;
-  onChange: (n: number | undefined) => void;
-}) {
-  return (
-    <Input
-      aria-label={label}
-      type="number"
-      inputMode="numeric"
-      min={1}
-      max={50}
-      className="h-8 w-16"
-      placeholder={placeholder ? String(placeholder) : undefined}
-      value={value ?? ""}
-      onChange={(e) => {
-        const raw = e.currentTarget.value;
-        if (raw === "") return onChange(undefined);
-        const n = Math.round(Number(raw));
-        if (Number.isFinite(n)) onChange(Math.min(50, Math.max(1, n)));
-      }}
-    />
   );
 }
 
@@ -866,9 +833,7 @@ function PageEditor({
   const preview = useMemo(() => {
     if (!response || !previewRating || !response.rows) return response;
     const rows = response.rows.map((row) => checkLivePreview(row, previewRating));
-    const removed = response.rows.filter(
-      (row, index) => !row.ghost && rows[index]?.ghost && !row.pageFull,
-    );
+    const removed = response.rows.filter((row, index) => !row.ghost && rows[index]?.ghost);
     if (!removed.length && rows.every((row, index) => row === response.rows?.[index]))
       return response;
     const counted = removed.filter((row) => !row.present.surface && row.kind !== FEATURED_BANNER);
@@ -1372,27 +1337,7 @@ function PageEditor({
     window.addEventListener("pointercancel", end);
   };
 
-  // ---- page settings (Everyone, or the viewer's variant) ----------------------------
-  const length: PageLength = draft ? effectiveLength(draft, editingFor) : {};
-  const setLength = (l: PageLength, scope = editingFor) => {
-    const clean: PageLength = {};
-    if (l.rows) clean.rows = l.rows;
-    const byDevice = Object.fromEntries(Object.entries(l.byDevice ?? {}).filter(([, v]) => v));
-    if (Object.keys(byDevice).length) clean.byDevice = byDevice;
-    if (scope != null) {
-      update((p) => {
-        const variants = [...(p.variants ?? [])];
-        const i = variants.findIndex((v) => v.viewer === scope);
-        const base = i >= 0 ? variants[i]! : { viewer: scope, rows: [] };
-        const next = { ...base, length: clean };
-        if (i >= 0) variants[i] = next;
-        else variants.push(next);
-        return { ...p, variants };
-      });
-    } else update((p) => ({ ...p, length: clean }));
-  };
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [perDevice, setPerDevice] = useState(false);
 
   // ---- save / discard / reset ----------------------------------------------------------
   const save = async () => {
@@ -1700,7 +1645,6 @@ function PageEditor({
               : t("Changed {row} for {viewer}", { row, viewer: name }),
         );
       }
-      if (edit.length) changeList.push(t("Changed page length for {viewer}", { viewer: name }));
       if (edit.onlyFixed)
         changeList.push(t("Changed row suggestions for {viewer}", { viewer: name }));
     }
@@ -1708,7 +1652,6 @@ function PageEditor({
       if (!equalValue(saved[key], draft[key])) {
         changeList.push(
           {
-            length: t("Changed page length"),
             tuning: t("Changed page tuning"),
             skipHome: t("Changed whether to skip titles already on Home"),
             onlyFixed: t("Changed row suggestions"),
@@ -1968,42 +1911,6 @@ function PageEditor({
   ) : null;
   const settingsBody = draft ? (
     <div className="space-y-5">
-      <Section title={t("Page length")}>
-        <Line label={t("Up to")} hint={t("Rows with titles show in list order, up to this limit.")}>
-          <span className="flex items-center gap-2">
-            <LengthInput
-              label={t("Up to how many rows")}
-              value={length.rows}
-              placeholder={doc.data?.defaultLength}
-              onChange={(n) => setLength({ ...length, rows: n })}
-            />
-            {t("rows")}
-          </span>
-        </Line>
-        <button
-          type="button"
-          aria-expanded={perDevice || Boolean(length.byDevice)}
-          onClick={() => setPerDevice(!perDevice)}
-          className="flex w-full items-center justify-between border-t border-border-subtle pt-3 text-left text-fg-muted"
-        >
-          {t("Different length per device")}
-          {perDevice || length.byDevice ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        </button>
-        {perDevice || length.byDevice
-          ? DEVICES.map((d) => (
-              <Line key={d} label={deviceLabel(d)}>
-                <LengthInput
-                  label={t("Rows on {device}", { device: deviceLabel(d) })}
-                  value={length.byDevice?.[d]}
-                  placeholder={length.rows || doc.data?.defaultLength}
-                  onChange={(n) =>
-                    setLength({ ...length, byDevice: { ...length.byDevice, [d]: n } })
-                  }
-                />
-              </Line>
-            ))
-          : null}
-      </Section>
       {isLibraryPage ? (
         <Section title={t("This library")}>
           <Line
@@ -3155,7 +3062,6 @@ function pageForViewer(page: RowPage, viewer: number): RowPage {
   return {
     ...page,
     rows,
-    length: variantFor(page, viewer)?.length ?? page.length,
     onlyFixed: variantFor(page, viewer)?.onlyFixed ?? page.onlyFixed,
     variants: undefined,
   };
@@ -3248,14 +3154,13 @@ function viewerSortPriority(viewer: Viewer): number {
 }
 
 function isOnPreviewPage(row: PreviewRow): boolean {
-  return isShown(row) || (row.emptyReason === "personal" && row.mode !== "hide" && !row.pageFull);
+  return isShown(row) || (row.emptyReason === "personal" && row.mode !== "hide");
 }
 
 function isShown(row: PreviewRow): boolean {
   return (
     !row.ghost &&
     row.mode !== "hide" &&
-    !row.pageFull &&
     !row.emptyReason &&
     (row.kind !== FEATURED_BANNER || Boolean(row.items?.length))
   );

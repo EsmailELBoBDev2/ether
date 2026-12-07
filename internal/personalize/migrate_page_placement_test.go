@@ -144,7 +144,7 @@ func TestListRowsFillSlotsInPlace(t *testing.T) {
 	last := prow(KindPickedByEther, core.PlacementAuto, 0)
 	page := rpage(core.PageHome, first, regular, hidden, last)
 	page.ListOrder = true
-	page.Length = core.PageLength{Rows: 4, ByDevice: map[string]int{core.DeviceTV: 3}}
+
 	rows := []core.HomeRow{
 		pageServedRow("home.trending", KindTrending, 12),
 		pageServedRow("home.gems", KindHiddenGems, 12),

@@ -24,8 +24,13 @@ type arrangeCandidate struct {
 	explicitAlways bool
 }
 
-// arrangePage arranges rows under a page plan. def is the length when the
-// owner set none.
+// Legacy ranking can choose rows outside an explicit list.
+const (
+	legacyHomePicks    = 20
+	legacyLibraryPicks = 16
+)
+
+// arrangePage arranges rows under a page plan. def bounds legacy automatic picks.
 func arrangePage(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int) []core.HomeRow {
 	return arrangePageWithSkips(rows, pl, user, hc, def, nil)
 }
@@ -38,12 +43,12 @@ func arrangePageWithSkips(rows []core.HomeRow, pl *pagePlan, user int64, hc core
 }
 
 func arrangePageRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int) []core.HomeRow {
-	maxRows := pl.maxRows(hc.Device, def)
+	maxRows := def
 	if maxRows <= 0 {
 		maxRows = 14
 	}
 	if pl != nil && pl.page.ListOrder {
-		return arrangeListRows(rows, pl, user, hc, maxRows)
+		return arrangeListRows(rows, pl, user, hc, nil)
 	}
 	var activeRows []core.HomeRow
 	for _, row := range rows {
@@ -106,10 +111,11 @@ func arrangePageRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubC
 			placements[c.r.HubID] = c.p
 		}
 	}
-	defaults := leadDefaults(eligible, placements, maxRows)
+	defaults := leadDefaults(eligible, placements)
 	for i := range pool {
 		c := &pool[i]
 		if fallback := defaults[c.r.HubID]; fallback != nil && pl.starterAuto(c.p) {
+			fallback.MinSlot = min(fallback.MinSlot, maxRows)
 			c.p = fallback
 			// Worded from its real neighbour once placed (etherPlacedWhy).
 			c.r.Why = whyFitLeads
@@ -258,14 +264,6 @@ func arrangePageRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubC
 		}
 	}
 	etherPlacedWhy(out)
-	for i, c := range pool {
-		if !used[i] {
-			c.r.Hidden = true
-			c.r.HiddenCode = "page_full"
-			c.r.HiddenReason = "May not show: the page is full"
-			hidden = append(hidden, c.r)
-		}
-	}
 	return append(out, hidden...)
 }
 
@@ -564,7 +562,7 @@ func (e *Engine) FinalizeHome(ctx context.Context, user *core.User, hc core.HubC
 
 // finalizeHomeRows is shared by both wire-shaped and neutral adapters.
 func (e *Engine) finalizeHomeRows(ctx context.Context, user *core.User, hc core.HubContext, section string, rows []core.HomeRow) []core.HomeRow {
-	return e.finalizeHomeRowsWithDefault(ctx, user, hc, section, rows, 0)
+	return e.finalizeHomeRowsForSituation(ctx, user, hc, section, rows, core.HomeSituation{})
 }
 
 // pageSection resolves the section an app asks for: "" or "home", a
@@ -589,7 +587,7 @@ func (e *Engine) pageSection(section string, sectionID int) string {
 	return surfHome
 }
 
-func (e *Engine) finalizeHomeRowsWithDefault(ctx context.Context, user *core.User, hc core.HubContext, section string, rows []core.HomeRow, defaultMaxRows int) []core.HomeRow {
+func (e *Engine) finalizeHomeRowsForSituation(ctx context.Context, user *core.User, hc core.HubContext, section string, rows []core.HomeRow, situation core.HomeSituation) []core.HomeRow {
 	ctx = core.WithCatalogViewer(ctx, user)
 	if user == nil {
 		user = &core.User{}
@@ -605,12 +603,12 @@ func (e *Engine) finalizeHomeRowsWithDefault(ctx context.Context, user *core.Use
 		section = surfHome
 	}
 	pl := e.planFor(ctx, user.ID, section)
-	def := e.opts.MaxHomeRows
+	def := legacyHomePicks
 	if pl.key != core.PageHome {
-		def = e.opts.MaxSectionRows
+		def = legacyLibraryPicks
 	}
-	if defaultMaxRows > 0 {
-		def = defaultMaxRows
+	if lib, _, ok := pl.key.Library(); ok && !pl.saved && pl.libraries[lib].Plugin != "" {
+		def = 8 // Default automatic picks for plugin libraries without a saved list.
 	}
 	pl = e.pluginDefaultPlan(pl, rows)
 	for i := range rows {
@@ -667,8 +665,15 @@ func (e *Engine) finalizeHomeRowsWithDefault(ctx context.Context, user *core.Use
 	}
 	rows = e.applyEtherCollections(ctx, pl, user, hc, kept)
 	rows = e.skipHomeUtilityTitles(ctx, user, hc, pl, rows)
+	var arranged []core.HomeRow
+	if pl.page.ListOrder {
+		unwatched := unwatchedRowCounts(ctx, user, hc, pl, rows, situation)
+		arranged = arrangeListRows(rows, pl, user.ID, hc, unwatched)
+	} else {
+		arranged = arrangePageWithSkips(rows, pl, user.ID, hc, def, core.ObserveSkippedRowTitles(ctx))
+	}
 	out := []core.HomeRow{}
-	for _, row := range arrangePageWithSkips(rows, pl, user.ID, hc, def, core.ObserveSkippedRowTitles(ctx)) {
+	for _, row := range arranged {
 		if !row.Hidden {
 			out = append(out, row)
 		} else if diagnostics, ok := ctx.Value(pageDiagnosticsKey{}).(*[]core.HomeRow); ok && row.EmptyReason != "" {
@@ -676,6 +681,46 @@ func (e *Engine) finalizeHomeRowsWithDefault(ctx context.Context, user *core.Use
 		}
 	}
 	return out
+}
+
+// unwatchedRowCounts reports how many entries will survive Hide Watched.
+func unwatchedRowCounts(ctx context.Context, user *core.User, hc core.HubContext, pl *pagePlan, rows []core.HomeRow, situation core.HomeSituation) map[string]int {
+	counts := map[string]int{}
+	hideSuggestions := slices.ContainsFunc(pl.rules, func(r *rule) bool {
+		return r.Source == KindPickedByEther && r.Look.HideWatched && r.active(user.ID, hc)
+	})
+	var titles []core.Title
+	var filtered []core.HomeRow
+	for _, row := range rows {
+		p := pl.match(row)
+		if p != nil && (!p.Look.HideWatched || !p.active(user.ID, hc)) ||
+			p == nil && (!hideSuggestions || !pl.canFillSuggestion(row, user.ID, hc)) {
+			continue
+		}
+		if row.UnwatchedItemCount != nil {
+			counts[listRowIdentity(row)] = *row.UnwatchedItemCount
+		} else if len(row.Items) > 0 && situation.TitlesWatched != nil {
+			filtered = append(filtered, row)
+			titles = append(titles, row.Items...)
+		}
+	}
+	if len(titles) == 0 {
+		return counts
+	}
+	watched, err := situation.TitlesWatched(ctx, user, titles)
+	if err != nil {
+		return counts
+	}
+	for _, row := range filtered {
+		count := max(row.Hub.ItemCount, len(row.Items))
+		for _, title := range row.Items {
+			if watched[title.Key] {
+				count--
+			}
+		}
+		counts[listRowIdentity(row)] = count
+	}
+	return counts
 }
 
 // pluginDefaultPlan is a plugin library page the owner never saved: its
@@ -723,19 +768,8 @@ func stableRowID(key core.PageKey, s string) string {
 	return string(out)
 }
 
-// HomeRowBudget returns the Home page length for a viewer and device.
-func (e *Engine) HomeRowBudget(ctx context.Context, user *core.User, hc core.HubContext) int {
-	ctx = core.WithCatalogViewer(ctx, user)
-	pl := e.planFor(ctx, userID(user), surfHome)
-	maxRows := pl.maxRows(hc.Device, e.opts.MaxHomeRows)
-	if maxRows <= 0 {
-		maxRows = 20
-	}
-	return maxRows
-}
-
 // HomeRowEnabled checks whether Home shows an app-built row (Continue
-// Watching) for the viewer now, without slot or length constraints.
+// Watching) for the viewer now.
 func (e *Engine) HomeRowEnabled(ctx context.Context, user *core.User, hc core.HubContext, id string) bool {
 	hc.SectionID = 0
 	return e.PageRowEnabled(ctx, user, hc, id)
@@ -784,12 +818,16 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 	rows := make([]core.HomeRow, 0, len(candidates))
 	byID := make(map[string]core.NeutralHomeRow, len(candidates))
 	for _, candidate := range candidates {
+		id := candidate.ProducerID
+		if id == "" {
+			id = candidate.ID
+		}
 		kind := candidate.Kind
 		if kind == "" {
-			kind = hubKind(candidate.ID)
+			kind = hubKind(id)
 		}
-		h := core.Hub{ID: candidate.ID, CollectionEdited: candidate.CollectionEdited, Title: candidate.Title, Type: candidate.Type, Items: candidate.Items, ItemCount: candidate.ItemCount, PreviewOnFocus: candidate.PreviewOnFocus, RankedTop10: candidate.RankedTop10}
-		rows = append(rows, core.HomeRow{HubID: candidate.ID, Title: candidate.Title, Kind: kind, Source: core.RowSourcePrecomposed, Items: candidate.Items, Hub: h})
+		h := core.Hub{ID: id, CollectionEdited: candidate.CollectionEdited, Title: candidate.Title, Type: candidate.Type, Items: candidate.Items, ItemCount: candidate.ItemCount, PreviewOnFocus: candidate.PreviewOnFocus, RankedTop10: candidate.RankedTop10}
+		rows = append(rows, core.HomeRow{HubID: id, ProjectionID: candidateProjectionID(candidate), UnwatchedItemCount: candidate.UnwatchedItemCount, Title: candidate.Title, Kind: kind, Source: core.RowSourcePrecomposed, Items: candidate.Items, Hub: h})
 		byID[candidate.ID] = candidate
 	}
 	var arranged []core.HomeRow
@@ -798,13 +836,13 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 			return nil, core.ErrUnauthorized
 		}
 		hc.Now = hc.Now.In(e.loc)
-		for _, row := range arrangePage(rows, e.planFor(ctx, user.ID, section), user.ID, hc, e.opts.MaxHomeRows) {
+		for _, row := range arrangePage(rows, e.planFor(ctx, user.ID, section), user.ID, hc, legacyHomePicks) {
 			if !row.Hidden {
 				arranged = append(arranged, row)
 			}
 		}
 	} else {
-		arranged = e.finalizeHomeRowsWithDefault(ctx, user, hc, section, rows, situation.DefaultMaxRows)
+		arranged = e.finalizeHomeRowsForSituation(ctx, user, hc, section, rows, situation)
 	}
 	libs := e.presentationLibraries(ctx)
 	if !fill && user != nil {
@@ -812,7 +850,11 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 	}
 	out := make([]core.NeutralHomeRow, 0, len(arranged))
 	for _, row := range arranged {
-		candidate, ok := byID[row.HubID]
+		id := row.HubID
+		if row.ProjectionID != "" {
+			id = row.ProjectionID
+		}
+		candidate, ok := byID[id]
 		if !ok {
 			if row.Kind != SourceSurface {
 				continue
@@ -845,10 +887,16 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 	return out, nil
 }
 
+func candidateProjectionID(candidate core.NeutralHomeRow) string {
+	if candidate.ProducerID != "" {
+		return candidate.ID
+	}
+	return ""
+}
+
 // withSurfaceRows inserts the page's plugin surface rows (stubs Vela draws
-// from the plugin's document) at their page positions. They are not
-// counted toward the page length and nothing dedupes or filters them; the
-// apps drop the ones a viewer or app may not see.
+// from the plugin's document) at their page positions. Apps filter the
+// surfaces they cannot draw.
 func (e *Engine) withSurfaceRows(ctx context.Context, rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, existing map[string]core.NeutralHomeRow) []core.HomeRow {
 	if pl == nil || e.opts.Surfaces == nil || !pl.listed[SourceSurface] {
 		return rows
@@ -900,11 +948,7 @@ func (e *Engine) withSurfaceRows(ctx context.Context, rows []core.HomeRow, pl *p
 		slices.SortStableFunc(rows, func(a, b core.HomeRow) int {
 			return order(a) - order(b)
 		})
-		limit := pl.maxRows(hc.Device, e.opts.MaxHomeRows)
-		if limit <= 0 {
-			limit = 14
-		}
-		return rows[:min(len(rows), limit)]
+		return rows
 	}
 	return pinToPositions(rows, pl)
 }
@@ -994,10 +1038,6 @@ func (e *Engine) LibraryUtilityHubs(ctx context.Context, user *core.User, media 
 	return out
 }
 
-func (e *Engine) LayoutDefaults() map[string]int {
-	return map[string]int{"home": e.opts.MaxHomeRows, "library": e.opts.MaxSectionRows}
-}
-
 // HubItemsFor resolves a specific hub by identifier from the viewer's warm
 // model, the generic model, or the page's owner rows when the active page no
 // longer includes that row (e.g. a cold-start showcase row after the viewer's
@@ -1054,9 +1094,13 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 	intent, _ := e.intentFor(user.ID, hc.Now)
 	tune := resolveTuning(pl)
 	allowed := e.allowedFor(&user)
+	var scopedLibrary core.LibraryID
+	if hc.HomeScoped {
+		scopedLibrary = core.LibraryID(hc.SectionID)
+	}
 	for _, mod := range models {
 		a := &assembly{visit: int64(day), plan: pl, model: mod, user: user, hc: hc, section: section, limit: limit,
-			owner:   append(append([]*candRow{}, owner...), e.pageRows(ctx, pl, mod, owner, &user, section)...),
+			owner:   append(append([]*candRow{}, owner...), e.pageRows(ctx, pl, mod, owner, &user, section, scopedLibrary)...),
 			allowed: allowed, excluded: excluded, day: day, intent: intent, tune: &tune,
 			metadataRows: func(kind string) bool { return e.metadataRowAvailable(kind, section) }}
 		cands := append(append([]*candRow{}, mod.rows...), a.owner...)

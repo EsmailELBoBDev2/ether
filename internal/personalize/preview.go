@@ -164,8 +164,7 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 			}
 		}
 		switch {
-		case !r.Hidden || r.HiddenCode == "page_full":
-			r.PageFull = r.Hidden
+		case !r.Hidden:
 			if r.Source != core.RowSourcePrecomposed {
 				r.Present = presentationFor(r, libs, int(library))
 			}
@@ -210,21 +209,11 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 			out.Rows = append(out.Rows, r)
 		}
 	}
-	def := e.opts.MaxHomeRows
-	if key != core.PageHome {
-		def = e.opts.MaxSectionRows
-	}
-	length := pl.maxRows(hc.Device, def)
-	if length <= 0 {
-		length = 14 // arrangePage's own fallback
-	}
-	out.Summary = core.PreviewCounts{Length: length}
 	for _, r := range out.Rows {
-		if r.Ghost || r.PageFull {
+		if r.Ghost {
 			continue
 		}
-		// App-only rows (plugin surfaces Vela draws) don't count toward
-		// the page length; the summary says so separately.
+		// Report app-only rows separately.
 		if r.Present.Surface != nil || r.Kind == KindFeaturedBanner {
 			out.Summary.AppOnly++
 			continue
@@ -377,7 +366,7 @@ func (e *Engine) previewRows(ctx context.Context, user *core.User, hc core.HubCo
 			}
 			pl := e.pluginDefaultPlan(e.planFor(ctx, user.ID, string(key)), cands)
 			hc.SectionID = int(id)
-			rows := arrangePage(e.applyEtherCollections(ctx, pl, user, hc, cands), pl, user.ID, hc, e.opts.MaxSectionRows)
+			rows := arrangePage(e.applyEtherCollections(ctx, pl, user, hc, cands), pl, user.ID, hc, legacyLibraryPicks)
 			diagnostics := e.appendAbsentPageRows(ctx, rows, pl, user, hc, "", nil)
 			if available {
 				return e.describeServedPage(ctx, user, key, served, diagnostics), nil
@@ -456,7 +445,7 @@ func (e *Engine) describeServedPage(ctx context.Context, user *core.User, key co
 		}
 	}
 	for _, row := range preview {
-		if shown[row.HubID] || row.RowID != "" && shown[row.RowID] && row.HiddenCode != "page_full" {
+		if shown[row.HubID] || row.RowID != "" && shown[row.RowID] {
 			continue
 		}
 		if row.DuplicateOf != "" && !shown[row.DuplicateOf] {
@@ -609,7 +598,7 @@ func (e *Engine) PreviewPageRow(ctx context.Context, viewer *core.User, key core
 		row.ID = stableRowID(key, "preview")
 	}
 	// The row alone, pinned first on a copy of the page.
-	probe := core.RowPage{Key: key, Length: core.PageLength{Rows: core.MaxRowsPerLibraryRow + 1}, SkipHome: base.SkipHome}
+	probe := core.RowPage{Key: key, SkipHome: base.SkipHome}
 	row.Placement = core.RowPlacement{Mode: core.PlacementPinned, Position: 1, Audience: core.Audience{Mode: core.AudienceEveryone}}
 	if viewer != nil && viewer.ID > 0 {
 		row.Placement.Audience = core.Audience{Mode: core.AudienceOnly, Viewers: []int64{viewer.ID}}
@@ -676,7 +665,7 @@ func (e *Engine) PageImpact(ctx context.Context, key core.PageKey, draft core.Ro
 	baseChanged := shared(saved) != shared(draft)
 	variant := func(p core.RowPage, viewer int64) string {
 		v := p.VariantFor(viewer)
-		if v == nil || len(v.Rows) == 0 && v.Length == nil && v.OnlyFixed == nil {
+		if v == nil || len(v.Rows) == 0 && v.OnlyFixed == nil {
 			return ""
 		}
 		b, _ := json.Marshal(v)

@@ -587,7 +587,6 @@ type previewRow struct {
 	Look          core.RowLook          `json:"look"`
 	Personal      bool                  `json:"personal"`
 	Flags         []string              `json:"flags,omitempty"`
-	PageFull      bool                  `json:"pageFull,omitempty"`
 	Ghost         bool                  `json:"ghost,omitempty"`
 	HiddenReason  string                `json:"hiddenReason,omitempty"`
 	PreviewAs     int64                 `json:"previewAs,omitempty"`
@@ -619,7 +618,7 @@ func previewRows(rows []core.HomeRow) []previewRow {
 	out := make([]previewRow, 0, len(rows))
 	for _, row := range rows {
 		pr := previewRow{HubID: row.HubID, RowID: row.RowID, Library: row.Library, Mode: row.Mode, Why: row.Why, Note: row.Note, KeptRepeats: row.KeptRepeats,
-			Look: row.Look, Personal: row.Personal, Flags: row.Flags, Ghost: row.Ghost, PageFull: row.PageFull, Present: row.Present, Title: row.Title,
+			Look: row.Look, Personal: row.Personal, Flags: row.Flags, Ghost: row.Ghost, Present: row.Present, Title: row.Title,
 			HiddenReason: row.HiddenReason, DuplicateOf: row.DuplicateOf, EmptyReason: row.EmptyReason, EmptyCount: row.EmptyCount, MinimumCount: row.MinimumCount, PreviewAs: row.PreviewAs, PreviewAt: row.PreviewAt,
 			DisplayName: row.DisplayName, VariantLabel: row.VariantLabel,
 			Kind: row.Kind, Source: row.Source, Items: make([]homeTitleCard, 0, len(row.Items))}

@@ -115,7 +115,7 @@ func TestHomeDesignerWire(t *testing.T) {
 				pageRows[i].Placement.Position = i + 1
 			}
 		}
-		saved, err := a.personalize.SavePage(ctx, core.RowPage{Key: core.PageHome, Revision: revision, Length: core.PageLength{Rows: 4}, Rows: pageRows})
+		saved, err := a.personalize.SavePage(ctx, core.RowPage{Key: core.PageHome, Revision: revision, Rows: pageRows})
 		if err != nil {
 			t.Fatal(err)
 		}

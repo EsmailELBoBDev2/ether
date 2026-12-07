@@ -547,7 +547,6 @@ export function createPagesMock(deps: Deps) {
       return {
         key,
         listOrder: true,
-        length: { rows: 9 },
         rows: [
           row("continue", {
             placement: { mode: "pinned", position: 1, audience: { mode: "everyone" } },
@@ -609,7 +608,6 @@ export function createPagesMock(deps: Deps) {
     if (lib && (lib.experience === "listen" || lib.plugin)) {
       return {
         key,
-        length: {},
         rows: [
           row("continue", { look: { style: lib.experience === "listen" ? "tiles" : "" } }),
           row("shelf", { source: { kind: "shelf", params: { shelf: "new" } } }),
@@ -628,7 +626,6 @@ export function createPagesMock(deps: Deps) {
     }
     return {
       key,
-      length: { rows: 8 },
       rows: [
         ...(lib?.mediaType === "show"
           ? [
@@ -685,11 +682,10 @@ export function createPagesMock(deps: Deps) {
         .map((v) => ({
           id: v.viewer,
           name: names.get(v.viewer) ?? "",
-          changes: v.rows.length + (v.length ? 1 : 0),
+          changes: v.rows.length,
         }))
         .filter((v) => v.changes > 0)
         .sort((a, b) => b.changes - a.changes),
-      defaultLength: key === "home" ? 10 : 8,
     };
   }
 
@@ -849,10 +845,6 @@ export function createPagesMock(deps: Deps) {
     const viewer = body.viewer ?? 0;
     const kid = viewer === KID;
     const variant = page.variants?.find((v) => v.viewer === viewer);
-    const length =
-      (variant?.length ?? page.length).byDevice?.[device as "tv"] ??
-      (variant?.length ?? page.length).rows ??
-      (key === "home" ? 10 : 8);
     const pageLib = libOf(key);
     const names = new Map(deps.viewers().map((v) => [v.id, v.title]));
     const ghosts: PreviewRow[] = [];
@@ -1051,19 +1043,7 @@ export function createPagesMock(deps: Deps) {
         auto.push(built);
       }
     }
-    let room = Math.max(
-      0,
-      length - pinned.flatMap((p) => p.rows).filter((r) => !r.present.surface).length,
-    );
-    const rows: PreviewRow[] = [];
-    const overflow: PreviewRow[] = [];
-    for (const row of auto.flat()) {
-      if (!row.present.surface && room-- <= 0) {
-        row.pageFull = true;
-        row.hiddenReason = "May not show: the page is full";
-        overflow.push(row);
-      } else rows.push(row);
-    }
+    const rows = auto.flat();
     pinned.sort((a, b) => a.pos - b.pos);
     const filledSlots = new Set(pinned.map(({ pos }) => pos));
     for (const pin of pinned) {
@@ -1071,15 +1051,8 @@ export function createPagesMock(deps: Deps) {
       rows.splice(pin.pos - gaps - 1, 0, ...pin.rows);
     }
     rows.unshift(...banners);
-    if (page.listOrder) {
-      rows.push(...ordered.slice(0, length));
-      for (const row of ordered.slice(length)) {
-        row.pageFull = true;
-        row.hiddenReason = "May not show: the page is full";
-        overflow.push(row);
-      }
-    }
-    rows.push(...ghosts, ...overflow);
+    if (page.listOrder) rows.push(...ordered);
+    rows.push(...ghosts);
     // Collection copies in the mock stand in for identical title lists.
     const collectionRows = new Map(
       page.rows.map((row) => [
@@ -1090,7 +1063,7 @@ export function createPagesMock(deps: Deps) {
     );
     const seenCollections = new Map<string, PreviewRow>();
     for (const row of rows) {
-      if (!row.rowId || row.ghost || row.pageFull || !row.items?.length) continue;
+      if (!row.rowId || row.ghost || !row.items?.length) continue;
       const collection = collectionRows.get(row.rowId);
       if (!collection) continue;
       const key = JSON.stringify([collection, row.library]);
@@ -1109,12 +1082,12 @@ export function createPagesMock(deps: Deps) {
       } else if (!duplicateOf) seenCollections.set(key, row);
     }
     const counted = rows.filter(
-      (r) => !r.ghost && !r.pageFull && !r.present.surface && r.kind !== "featured-banner",
+      (r) => !r.ghost && !r.present.surface && r.kind !== "featured-banner",
     );
     for (const banner of banners) {
       const featured =
         banner.look?.bannerSource === "first-row"
-          ? rows.find((row) => !row.ghost && !row.pageFull && row.kind !== "featured-banner")
+          ? rows.find((row) => !row.ghost && row.kind !== "featured-banner")
           : counted.find((row) => row.kind === "trending" && row.items?.length);
       if (!featured?.items?.length) continue;
       banner.bannerSource = featured.title;
@@ -1124,7 +1097,6 @@ export function createPagesMock(deps: Deps) {
     return {
       summary: {
         rows: counted.length,
-        length,
         pinned: counted.filter((r) => r.mode === "pinned").length,
         auto: counted.filter((r) => !r.mode || r.mode === "auto").length,
         appOnly: rows.filter((r) => !r.ghost && (r.present.surface || r.kind === "featured-banner"))
@@ -1252,7 +1224,6 @@ export function createPagesMock(deps: Deps) {
       const tpl: RowPage = {
         key,
         listOrder: true,
-        length: {},
         revision: 0,
         rows: [
           {
@@ -1402,7 +1373,9 @@ export function createPagesMock(deps: Deps) {
       const page = (body as { page?: RowPage }).page;
       return ok({
         viewers: deps.viewers().length,
-        withChanges: (page?.variants ?? []).filter((v) => v.rows.length || v.length).length,
+        withChanges: (page?.variants ?? []).filter(
+          (v) => v.rows.length || v.onlyFixed !== undefined,
+        ).length,
       });
     }
     return fail(404, "not_found", "no such API endpoint");

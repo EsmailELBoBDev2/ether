@@ -349,17 +349,19 @@ func TestDedupeBeforeTruncation(t *testing.T) {
 	}
 }
 
-func TestSurvivorsReserveSectionFrontEndRows(t *testing.T) {
+func TestListedSectionKeepsRowsAfterFrontEndRows(t *testing.T) {
 	cat := newFakeCatalog(testNow)
-	a := &assembly{plan: compilePage(rpage(libPage(1), starterRows(libPage(1), []templateRow{{kind: KindContinue}, {kind: KindRecentlyAdded}, {kind: KindTasteCluster}, {kind: KindAcclaimed}, {kind: KindEra}, {kind: KindWorld}})...), true, 1, nil), section: core.TypeMovie, hc: hubContext(testNow, core.DeviceTV), pageLen: 4, user: core.User{ID: 1}}
+	page := rpage(libPage(1), starterRows(libPage(1), []templateRow{{kind: KindContinue}, {kind: KindRecentlyAdded}, {kind: KindTasteCluster}, {kind: KindAcclaimed}, {kind: KindEra}, {kind: KindWorld}})...)
+	page.ListOrder = true
+	a := &assembly{plan: compilePage(page, true, 1, nil), section: core.TypeMovie, hc: hubContext(testNow, core.DeviceTV), user: core.User{ID: 1}}
 	var sel []*rankedRow
 	for i, kind := range []string{KindTasteCluster, KindAcclaimed, KindEra, KindWorld} {
 		c := testRow(kind, kind, items(cat, movieKey(i, 1)))
 		sel = append(sel, &rankedRow{c: c, items: c.items, hubID: "movie." + kind})
 	}
 	got := a.survivors(sel)
-	if len(got) != 2 || got[sel[0]] == 0 || got[sel[1]] == 0 {
-		t.Fatalf("Continue Watching and Recently Added take two of four slots: %v", got)
+	if len(got) != 4 || got[sel[0]] != 3 || got[sel[3]] != 6 {
+		t.Fatalf("all listed rows should follow Continue Watching and Recently Added: %v", got)
 	}
 }
 

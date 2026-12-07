@@ -631,6 +631,13 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 	var rowLeases map[string]rowLease
 	var excludedHeroes []string
 	outerMore := false
+	// Home and library row lists have no default cap. An explicit wire
+	// limit still bounds the response a client requested.
+	rowLimit := 0
+	requestedLimit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if placement == frontend.PlacementDetail || requestedLimit > 0 {
+		rowLimit = limit(r)
+	}
 	settings, _ := i.velaSettings()
 	showFavorites, showPlaylists := offersFavorites(settings), offersPlaylists(settings)
 	hideRow := func(kind string, purpose frontend.RowPurpose) bool {
@@ -685,24 +692,31 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 				return hideRow(view.Kind, view.Purpose)
 			})
 		}
-		outerMore = len(vv) > limit(r)
-		vv = vv[:min(len(vv), limit(r))]
+		if rowLimit > 0 && len(vv) > rowLimit {
+			outerMore = true
+			vv = vv[:rowLimit]
+		}
 		var pages []frontend.RowViewPage
 		if batch, ok := i.host.Experience.(frontend.RowViewPages); ok && len(vv) > 1 {
 			reqs := make([]frontend.RowViewPageRequest, len(vv))
 			for n, view := range vv {
 				reqs[n] = frontend.RowViewPageRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", ID: view.ID, Limit: rowItemLimit(r)}
 			}
-			pages, e = batch.ResolveRowViews(r.Context(), reqs)
-			if retryBootstrap(e) {
-				return nil, false, e
-			}
-			if e != nil || len(pages) != len(vv) {
-				if r.Context().Err() != nil {
-					return nil, false, r.Context().Err()
+			// The row-view service accepts at most 100 requests per batch.
+			for chunk := range slices.Chunk(reqs, 100) {
+				resolved, err := batch.ResolveRowViews(r.Context(), chunk)
+				if retryBootstrap(err) {
+					return nil, false, err
 				}
-				// Recover the healthy rows when a bounded batch fails.
-				pages = nil
+				if err != nil || len(resolved) != len(chunk) {
+					if r.Context().Err() != nil {
+						return nil, false, r.Context().Err()
+					}
+					// Resolve these rows individually to recover the healthy ones.
+					pages = nil
+					break
+				}
+				pages = append(pages, resolved...)
 			}
 		}
 		rowLeases = make(map[string]rowLease, len(vv))
@@ -775,9 +789,9 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 			rows = slices.Insert(rows, insert, row)
 		}
 	}
-	if r.PathValue("id") == "" && len(rows) > limit(r) {
+	if r.PathValue("id") == "" && rowLimit > 0 && len(rows) > rowLimit {
 		outerMore = true
-		rows = rows[:limit(r)]
+		rows = rows[:rowLimit]
 	}
 	if r.PathValue("id") == "" || !useRowViews {
 		assignRowKeys(rows)

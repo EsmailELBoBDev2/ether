@@ -45,7 +45,7 @@ type assembly struct {
 	// Surfaces, dials and cross-surface dedupe (surfaces.go, tuning.go,
 	// homelead.go).
 	tune *tuning // the page's resolved dials; nil = defaults
-	// pageLen is the page length the final layout pass will truncate to
+	// pageLen bounds the legacy automatic layout
 	// (0 = unknown: every selected row drafts titles as equals).
 	pageLen int
 	// lead is what the viewer's Home leads with (library pages with
@@ -176,7 +176,7 @@ func (a *assembly) run() []core.HomeRow {
 			headlines = append(headlines, core.HomeRow{HubID: r.hubID, Kind: r.c.kind, Hub: core.Hub{ItemCount: len(r.items)}})
 		}
 	}
-	defaults := leadDefaults(headlines, nil, a.maxRows)
+	defaults := leadDefaults(headlines, nil)
 	priority := func(r *rankedRow) int {
 		if p := defaults[r.hubID]; p != nil && p.Slot > 0 {
 			return p.Slot
@@ -198,7 +198,7 @@ func (a *assembly) run() []core.HomeRow {
 		}
 		return true
 	})
-	out := a.fill(visible, pinned, a.maxRows)
+	out := a.fill(visible, pinned)
 	a.countHeld(out)
 	out = append(out, tooSmall...)
 	for _, r := range hidden {
@@ -331,7 +331,7 @@ func draftsFirst(c *candRow) bool {
 //     Higher rows pick first, but no row is starved by a greedy one above
 //     it (Top 10 cannot swallow every Because-you-watched title).
 //
-// Only rows that will survive the page length (survivors: the same layout
+// Only rows that will render (survivors: the same layout
 // pass the front end runs, arrangeLayout) claim titles in steps 2–3; rows
 // the page will cut draft afterwards from what is left, so a row nobody
 // sees never takes a title from one they do.
@@ -340,8 +340,8 @@ func draftsFirst(c *candRow) bool {
 // draft is rerun without them, so their titles go back to the others and
 // the next row moves up. Pinned collections can repeat titles to reach their
 // minimum. Other pinned rows can reclaim one title to avoid going empty.
-// maxRows counts engine and owner rows.
-func (a *assembly) fill(visible, pinned []*rankedRow, maxRows int) []core.HomeRow {
+// Legacy pages can also limit the pool of automatically selected rows.
+func (a *assembly) fill(visible, pinned []*rankedRow) []core.HomeRow {
 	excluded := map[*rankedRow]bool{}
 	reserved := map[*rankedRow]core.RatingKey{}
 	maxAttempts := (len(visible)+len(pinned))*2 + 8
@@ -360,7 +360,7 @@ func (a *assembly) fill(visible, pinned []*rankedRow, maxRows int) []core.HomeRo
 				continue
 			}
 			if behaviorForRowSource(r.c.source).countsInBudget {
-				if maxRows > 0 && counted >= maxRows && !r.d.pinned {
+				if a.maxRows > 0 && counted >= a.maxRows && !r.d.pinned && (a.plan == nil || !a.plan.page.ListOrder) {
 					continue
 				}
 				counted++
@@ -783,7 +783,7 @@ func (a *assembly) wholeRowClaims(rows []*rankedRow, picked map[*rankedRow][]can
 // end's own rows above a section's (Continue Watching, Recently Added).
 // nil means unknown (every row is a survivor).
 func (a *assembly) survivors(sel []*rankedRow) map[*rankedRow]int {
-	if a.pageLen <= 0 {
+	if a.pageLen <= 0 && (a.plan == nil || !a.plan.page.ListOrder) {
 		return nil
 	}
 	rows := make([]core.HomeRow, 0, len(sel)+2)
@@ -841,7 +841,7 @@ func coldBoost(kind string) float64 {
 }
 
 // typeOK reports whether an item belongs on this screen.
-func (a *assembly) typeOK(t *core.Title) bool {
+func (a *assembly) typeOK(t *core.Title, libraryScoped bool) bool {
 	switch a.section {
 	case core.TypeMovie:
 		if t.Type != core.TypeMovie {
@@ -852,7 +852,7 @@ func (a *assembly) typeOK(t *core.Title) bool {
 			return false
 		}
 	}
-	if a.allowed != nil {
+	if a.allowed != nil && !libraryScoped {
 		typ := t.Type
 		if typ == core.TypeSeason || typ == core.TypeEpisode {
 			typ = core.TypeShow
@@ -899,9 +899,12 @@ func (a *assembly) contextItemWindows(c *candRow) ([]candItem, []candItem) {
 		level := contentrating.LevelOf(a.user.MaxContentRating)
 		preferFamily = level >= contentrating.AllAges && level <= contentrating.Parental
 	}
+	// Home Recently Added already selected libraries authorized for the
+	// viewer, including plugin kinds absent from the video sections map.
+	libraryScoped := c.kind == KindRecentlyAdded && a.plan != nil && a.plan.key == core.PageHome
 	out := make([]candItem, 0, len(src))
 	for _, it := range src {
-		if a.hidden[it.t.Key] || !a.typeOK(&it.t) {
+		if a.hidden[it.t.Key] || !a.typeOK(&it.t, libraryScoped) {
 			if a.observe != nil {
 				a.observe(a.hubID(c), it.t, "restriction", "")
 			}

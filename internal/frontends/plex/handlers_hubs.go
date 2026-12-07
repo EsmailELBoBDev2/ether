@@ -720,10 +720,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		hubs = append(hubs, source.CollectionCardHubs(ctx, pr.User, hc, count)...)
 	}
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
-	layout, hasLayout := s.recommender().(frontend.HomeLayoutStampSource)
-	composed := hasLayout && layout.ViewerHomeLayoutStamp() != "" && selected == nil
-	// A hidden progress row still claims its Designer slot, as on scoped Home.
-	includeContinue := !excludeContinue || composed
+	includeContinue := !excludeContinue
 	progress := s.homeProgressSpecs(ctx, pr, selected, includeContinue, count)
 	var discovery []frontend.Hub
 	for _, spec := range s.discoveryHubs(ctx, pr, count) {
@@ -788,13 +785,6 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		},
 	}
 	rows, served := assembly.Rows(hubs, includeContinue, promotedOnly, true, frontend.HomePurpose)
-	if excludeContinue && composed {
-		rows = slices.DeleteFunc(rows, func(row model.Hub) bool {
-			return row.HubIdentifier == "home.continue" || row.HubIdentifier == "home.ondeck"
-		})
-		delete(served, "home.continue")
-		delete(served, "home.ondeck")
-	}
 	mc.Hub = heroReadyHomeHubs(stableHomeHubs(pr, rows))
 	if pr.HasPage {
 		total := len(mc.Hub)
@@ -1366,6 +1356,23 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 						view.ID = id
 						return hubSpec{Hub: view}, true, nil
 					}
+				}
+			}
+		}
+	}
+	// A Home design row is absent from the library's own page. Rebuild its
+	// scoped producer when the emitted snapshot has expired.
+	if _, designID, _ := strings.Cut(native, "."); section != 0 && frontend.ValidRowID(designID) {
+		if sec, ok := s.sectionByID(section); ok {
+			hc := s.hubContext(pr, sec.ID)
+			hc.HomeScoped = true
+			if hubs, err := s.recommendSectionFor(ctx, pr, sec, hc, count); err == nil {
+				for _, h := range hubs {
+					if !strings.HasSuffix(h.Context, ".recentlyadded") || !matchHubID(h.ID, candidates) {
+						continue
+					}
+					h.ID, h.Type = id, sec.Type
+					return hubSpec{Hub: h, renderSec: &sec}, true, nil
 				}
 			}
 		}

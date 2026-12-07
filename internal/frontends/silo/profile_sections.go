@@ -156,7 +156,7 @@ func (i *instance) profileSections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saved.Rows = next
-	if len(saved.Rows) == 0 && saved.Length == nil && saved.OnlyFixed == nil {
+	if len(saved.Rows) == 0 && saved.OnlyFixed == nil {
 		page.Variants = slices.DeleteFunc(page.Variants, func(p frontend.PageVariant) bool { return p.Viewer == v.ID })
 	}
 	if err := service.SaveViewerRowPage(r.Context(), page); err != nil {

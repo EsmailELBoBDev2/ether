@@ -75,7 +75,7 @@ func TestRecommendationRowParityAcrossFrontends(t *testing.T) {
 	})
 
 	everyone := core.Audience{Mode: core.AudienceEveryone}
-	home := core.RowPage{Key: core.PageHome, ListOrder: true, Length: core.PageLength{Rows: 2}, Rows: []core.Row{
+	home := core.RowPage{Key: core.PageHome, ListOrder: true, Rows: []core.Row{
 		{ID: "rbbbbbbbb", Name: "Parity short", Source: core.RowSource{Kind: personalize.KindShortOnTime}, Placement: core.RowPlacement{Mode: core.PlacementAuto, Audience: everyone}},
 		{ID: "raaaaaaaa", Name: "Parity trending", Source: core.RowSource{Kind: personalize.KindTrending}, Placement: core.RowPlacement{Mode: core.PlacementAuto, Audience: everyone}},
 		{ID: "rcccccccc", Name: "Parity new", Source: core.RowSource{Kind: personalize.KindNewReleases}, Placement: core.RowPlacement{Mode: core.PlacementAuto, Audience: everyone}},

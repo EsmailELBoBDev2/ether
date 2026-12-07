@@ -199,6 +199,14 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		LibrarySections: librarySections,
 		LibraryRowsTab:  a.libraryRowsTab,
 		PageLibraries:   a.pageLibraries,
+		BrowsePageLibrary: func(ctx context.Context, id core.LibraryID, q core.BrowseQuery) (core.Page, error) {
+			lib, err := a.libraries.Get(ctx, id)
+			if err != nil {
+				return core.Page{}, err
+			}
+			q.Filter = libraryScopeFilter(lib, q.Filter)
+			return a.catalog.Browse(ctx, q)
+		},
 		Surfaces:        a.recommendationSurfaces,
 		PageCandidates:  a.pluginPageCandidates,
 		AppPageRows:     a.recommendationAppRows,

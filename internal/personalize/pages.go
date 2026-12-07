@@ -325,7 +325,7 @@ func mergePageVariant(cur, draft core.RowPage, viewer int64) (core.RowPage, erro
 
 	p := cur
 	if viewer == 0 {
-		p.Length, p.Tuning, p.SkipHome, p.OnlyFixed = draft.Length, draft.Tuning, draft.SkipHome, draft.OnlyFixed
+		p.Tuning, p.SkipHome, p.OnlyFixed = draft.Tuning, draft.SkipHome, draft.OnlyFixed
 	}
 	p.Rows = make([]core.Row, 0, len(cur.Rows)+len(draft.Rows))
 	incoming := make(map[string]core.Row, len(draft.Rows))

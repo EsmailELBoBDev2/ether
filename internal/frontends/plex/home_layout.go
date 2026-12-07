@@ -17,6 +17,15 @@ func homeLayoutFacts(row model.Hub) (frontend.Hub, frontend.NeutralHomeRow) {
 	count := max(row.Size, len(row.Metadata)+len(row.Directory))
 	hub := frontend.Hub{ID: row.HubIdentifier, Title: row.Title, Type: frontend.MediaType(row.Type), Context: row.Context, ItemCount: count, PreviewOnFocus: row.PreviewOnFocus, RankedTop10: row.RankedTop10}
 	neutral := frontend.NeutralHomeRow{ID: row.HubIdentifier, Title: row.Title, Type: frontend.MediaType(row.Type), Purpose: frontend.HomePurpose(frontend.Hub{ID: row.HubIdentifier, Type: frontend.MediaType(row.Type)}), ItemCount: count, PreviewOnFocus: row.PreviewOnFocus, RankedTop10: row.RankedTop10}
+	if len(row.Metadata) > 0 {
+		unwatched := len(row.Directory)
+		for _, item := range row.Metadata {
+			if !plexWatched(item) {
+				unwatched++
+			}
+		}
+		neutral.UnwatchedItemCount = &unwatched
+	}
 	return hub, neutral
 }
 

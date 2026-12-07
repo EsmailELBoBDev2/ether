@@ -744,7 +744,7 @@ function MovieDates({
     ? milestone(dates, ["theatrical", "limited"], region)?.date
     : title.releaseDate;
   const home = dates.length
-    ? milestone(dates, ["digital", "physical"], region)?.date
+    ? milestone(dates, ["digital", "physical", "tv"], region)?.date
     : title.homeReleaseDate;
   if (!theatres && !home) return null;
   return (

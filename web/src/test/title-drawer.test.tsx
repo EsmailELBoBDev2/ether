@@ -53,6 +53,7 @@ function respond(_method: string, path: string) {
       dates: [
         { country: "FR", kind: "premiere", date: day(-60), note: "Cannes" },
         { country: "US", kind: "theatrical", date: day(-30), certification: "PG-13" },
+        { country: "US", kind: "tv", date: "2023-02-14" },
         { country: "US", kind: "digital", date: day(20) },
       ],
     };
@@ -103,6 +104,10 @@ describe("Catalog title drawer", () => {
         .getAllByRole("tab")
         .map((t) => t.textContent),
     ).toEqual(["Overview", "Releases", "Availability"]);
+    const dates = await within(drawer).findByRole("region", { name: "Release dates" });
+    await waitFor(() =>
+      expect(within(dates).getByText("At home").parentElement).toHaveTextContent("Feb 14"),
+    );
     fireEvent.click(within(tabs).getByRole("tab", { name: "Releases" }));
     expect(await within(drawer).findByText("PG-13")).toBeInTheDocument();
     // The owner's region first; the French premiere only under all countries.

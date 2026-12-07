@@ -53,6 +53,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/markers"
 	"github.com/braedonsaunders/ether/internal/mdblist"
 	"github.com/braedonsaunders/ether/internal/migrate"
+	"github.com/braedonsaunders/ether/internal/modlog"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/notify"
 	"github.com/braedonsaunders/ether/internal/notinterested"
@@ -396,6 +397,8 @@ type App struct {
 	eventBus           *events.Bus
 	plexWebhooks       *plextv.WebhookDelivery
 	eventRegistry      *events.Registry
+	modlogOnce         sync.Once
+	modlog             *modlog.Store
 	systemEvents       *systemEventHooks
 	flowsRT            *flowsRuntime
 	liveEvents         *liveevents.Hub

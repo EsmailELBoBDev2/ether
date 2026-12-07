@@ -1023,6 +1023,23 @@ export interface LogEntry {
   message: string;
   attrs?: Record<string, string>;
 }
+export interface ModLogEntry {
+  id: number;
+  at: string;
+  category: string;
+  action: string;
+  label: string;
+  actor?: string;
+  actorId?: number;
+  target?: string;
+  status?: number;
+  details?: unknown;
+}
+export interface ModLogPage {
+  entries: ModLogEntry[];
+  next?: number;
+  categories: { category: string; count: number }[];
+}
 export interface DiskInfo {
   path: string;
   probedPath: string;

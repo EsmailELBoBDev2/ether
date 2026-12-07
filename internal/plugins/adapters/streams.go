@@ -308,6 +308,8 @@ func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRe
 	if !ok {
 		return files
 	}
+	// A previous warm-up may have cached a miss before a file appeared.
+	req.Fresh = !core.CachedIndexerSearch(ctx)
 	found, _ := indexer.SearchWithOptions(ctx, req, core.IndexerSearchOptions{OnlyIndexers: ids})
 	return append(files, slices.DeleteFunc(found.Releases, notLocal)...)
 }

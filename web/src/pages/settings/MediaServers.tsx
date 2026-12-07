@@ -7,7 +7,7 @@ import {
   Switch,
   toast,
 } from "@braedonsaunders/appkit-ui";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, MutationError } from "../../components/feedback";
 import { Field, SecretInput } from "../../components/fields";
@@ -69,7 +69,13 @@ function explanationText(answer: Explanation, app: string) {
 
 const endpoint = "/media-servers";
 
-export function MediaServers({ protocol }: { protocol: ServerType }) {
+export function MediaServers({
+  protocol,
+  toolbar,
+}: {
+  protocol: ServerType;
+  toolbar: (addServer: ReactNode) => ReactNode;
+}) {
   const servers = useAsync((signal) => apiFetch<MediaServer[]>(endpoint, { signal }), []);
   const [draft, setDraft] = useState<ServerDraft | null>(null);
   const [busy, setBusy] = useState(false);
@@ -170,31 +176,27 @@ export function MediaServers({ protocol }: { protocol: ServerType }) {
     }
   };
 
-  const list = (servers.data ?? []).filter((s) => s.protocol === protocol);
-  if (servers.error && !servers.data) {
-    return (
-      <ErrorPanel
-        error={new Error(t("Media servers could not be loaded"))}
-        onRetry={() => void servers.reload()}
-      />
-    );
-  }
-  if (!servers.data) return <Spinner size={18} label={t("Loading media servers")} />;
+  const header = toolbar(
+    <Button size="sm" disabled={busy || !servers.data} onClick={() => open()}>
+      {t("Add server")}
+    </Button>,
+  );
+  const list = servers.data?.filter((s) => s.protocol === protocol);
 
   return (
     <div className="space-y-5">
-      <SettingsSection
-        footer={
-          <Button size="sm" disabled={busy} onClick={() => open()}>
-            {t("Add server")}
-          </Button>
-        }
-      >
-        {list.length === 0 ? (
-          <p className="px-5 py-4 text-sm text-fg-muted">{t("No {app} servers yet.", { app })}</p>
-        ) : null}
-      </SettingsSection>
-      {list.map((s) => (
+      {header}
+      {servers.error && !list ? (
+        <ErrorPanel
+          error={new Error(t("Media servers could not be loaded"))}
+          onRetry={() => void servers.reload()}
+        />
+      ) : !list ? (
+        <Spinner size={18} label={t("Loading media servers")} />
+      ) : list.length === 0 ? (
+        <p className="text-sm text-fg-muted">{t("No {app} servers yet.", { app })}</p>
+      ) : null}
+      {list?.map((s) => (
         <SettingsSection key={s.id}>
           <h2 className="flex flex-wrap items-center gap-2 px-5 py-4 text-sm font-semibold">
             {s.name}

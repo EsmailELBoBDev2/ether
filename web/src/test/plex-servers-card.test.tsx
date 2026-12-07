@@ -87,7 +87,11 @@ it("opens the Plex management tab and edits servers inline", async () => {
     "href",
     "/viewers/1/sign-in?signin=sync",
   );
-  fireEvent.click(screen.getByRole("button", { name: "Add server" }));
+  const addServer = screen.getByRole("button", { name: "Add server" });
+  expect(screen.getByRole("navigation", { name: "Media servers" }).parentElement).toContainElement(
+    addServer,
+  );
+  fireEvent.click(addServer);
   expect(await screen.findByRole("region", { name: "Add server" })).toBeVisible();
   expect(screen.getByLabelText("Address")).toBeInTheDocument();
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -130,7 +134,11 @@ it("manages each server type in its own list and saves Step Aside", async () => 
   fireEvent.click(screen.getByRole("button", { name: "Silo" }));
   expect(await screen.findByRole("heading", { name: /Home server/ })).toBeVisible();
   expect(screen.queryByRole("heading", { name: /Living room/ })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Add server" }));
+  const addServer = screen.getByRole("button", { name: "Add server" });
+  expect(screen.getByRole("navigation", { name: "Media servers" }).parentElement).toContainElement(
+    addServer,
+  );
+  fireEvent.click(addServer);
   const drawer = await screen.findByRole("dialog", { name: "Add server" });
   expect(within(drawer).getByLabelText("Username")).toBeVisible();
 });

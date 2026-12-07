@@ -4247,6 +4247,25 @@ class KindExpandResponse(TypedDict, total=False):
     job: str
 
 
+# Inclusive range: "YYYY-MM-DD" once, or "MM-DD" every year with yearly.
+# Functional form because "from" is a Python keyword.
+LibraryScheduleDate = TypedDict(
+    "LibraryScheduleDate", {"from": str, "to": str, "yearly": bool}, total=False
+)
+
+
+class LibrarySchedule(TypedDict, total=False):
+    """When a scheduled library shows (library.when). Every set field must match."""
+
+    days: List[int]  # 0 = Sunday ... 6 = Saturday
+    dayparts: List[str]  # morning | afternoon | evening | late
+    fromHour: int
+    toHour: int
+    months: List[int]  # 1 = January ... 12
+    dates: List[LibraryScheduleDate]
+    holidays: List[str]
+
+
 class KindLibraryDecl(TypedDict, total=False):
     """Library presentation declaration on a contributed content kind."""
 
@@ -4257,6 +4276,7 @@ class KindLibraryDecl(TypedDict, total=False):
     experience: str  # watch | listen | read | gallery | live, or another id
     tabs: List[KindLibraryTab]
     shelves: List[KindLibraryShelf]
+    when: LibrarySchedule  # show only on this schedule (server local time)
 
 
 class ScreenEventQuery(TypedDict, total=False):

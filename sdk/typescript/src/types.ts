@@ -889,6 +889,26 @@ export interface KindLibraryShelf {
   layout?: "standard" | "hero" | "wide" | "tiles" | "tracks";
 }
 
+/**
+ * When a scheduled library shows (`library.when`), in server local time.
+ * Every set field must match; within `dates` or `holidays` any one is enough.
+ */
+export interface LibrarySchedule {
+  /** 0 = Sunday … 6 = Saturday. */
+  days?: number[];
+  dayparts?: Array<"morning" | "afternoon" | "evening" | "late">;
+  /** Inclusive start hour (0–23). */
+  fromHour?: number;
+  /** Exclusive end hour (0–23); wraps past midnight when below fromHour. */
+  toHour?: number;
+  /** 1 = January … 12. */
+  months?: number[];
+  /** Inclusive ranges: "YYYY-MM-DD" once, or "MM-DD" every year with yearly. */
+  dates?: Array<{ from: string; to: string; yearly?: boolean }>;
+  /** Holiday ids such as "christmas", "halloween" or "ramadan". */
+  holidays?: string[];
+}
+
 export interface KindLibraryDecl {
   name: string;
   icon?: string;
@@ -901,6 +921,12 @@ export interface KindLibraryDecl {
   tabs?: KindLibraryTab[];
   /** Up to 40 default Recommended shelves evaluated in order when present. */
   shelves?: KindLibraryShelf[];
+  /**
+   * Show the library only on this schedule, in server local time. Outside it
+   * apps do not list it and it does not play; the console still shows it and
+   * sync continues. Omit for always.
+   */
+  when?: LibrarySchedule;
 }
 
 /** On-demand expansion settings for declared browse facets and container levels. */

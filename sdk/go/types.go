@@ -436,6 +436,29 @@ type KindLibraryDecl struct {
 	Experience  string             `json:"experience,omitempty"`  // watch|listen|read|gallery|live or another id; defaults by media class
 	Tabs        []KindLibraryTab   `json:"tabs,omitempty"`        // up to 50; defaults to Recommended + Library
 	Shelves     []KindLibraryShelf `json:"shelves,omitempty"`     // up to 40; default Recommended shelves
+	// When shows the library only on this schedule (server local time);
+	// outside it apps do not list it and it does not play. Nil means always.
+	When *LibrarySchedule `json:"when,omitempty"`
+}
+
+// LibrarySchedule is when a scheduled library shows (library.when). Every
+// set field must match; within Dates or Holidays any one is enough.
+type LibrarySchedule struct {
+	Days     []int                 `json:"days,omitempty"`     // 0 = Sunday … 6 = Saturday
+	Dayparts []string              `json:"dayparts,omitempty"` // morning|afternoon|evening|late
+	FromHour *int                  `json:"fromHour,omitempty"` // inclusive
+	ToHour   *int                  `json:"toHour,omitempty"`   // exclusive; wraps past midnight
+	Months   []int                 `json:"months,omitempty"`   // 1 = January … 12
+	Dates    []LibraryScheduleDate `json:"dates,omitempty"`
+	Holidays []string              `json:"holidays,omitempty"` // e.g. christmas, halloween, ramadan
+}
+
+// LibraryScheduleDate is an inclusive range: "YYYY-MM-DD" once, or "MM-DD"
+// every year when Yearly is set.
+type LibraryScheduleDate struct {
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Yearly bool   `json:"yearly,omitempty"`
 }
 
 // KindLibraryTabFilter defines saved filter rules on a "view" tab.

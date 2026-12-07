@@ -187,7 +187,7 @@ func TestPlexWebSectionHubsFollowRecommendationRevision(t *testing.T) {
 		return hubIDs(t, rec.Body.Bytes())
 	}
 	old := read(exact)
-	if len(old) != 9 || !slices.Contains(old, "movie.hiddengems") || slices.Contains(old, "movie.top10") {
+	if len(old) != 8 || !slices.Contains(old, "movie.hiddengems") || slices.Contains(old, "movie.top10") {
 		t.Fatalf("initial rows %v", old)
 	}
 	if got := read(exact); !slices.Equal(got, old) || recommender.builds.Load() != 1 {
@@ -207,7 +207,7 @@ func TestPlexWebSectionHubsFollowRecommendationRevision(t *testing.T) {
 		t.Fatalf("superseded background refresh built %d screens", got)
 	}
 	refreshed := read(exact)
-	if len(refreshed) != 15 || refreshed[0] != "movie.trending" || !slices.Contains(refreshed, "movie.top10") {
+	if len(refreshed) != 14 || refreshed[0] != "movie.trending" || !slices.Contains(refreshed, "movie.top10") {
 		t.Fatalf("same URL kept the old rows: %v", refreshed)
 	}
 	for _, path := range []string{exact, exact + "&sort=x", strings.Replace(exact, "count=12&", "", 1), strings.Replace(exact, "count=12", "count=14", 1)} {

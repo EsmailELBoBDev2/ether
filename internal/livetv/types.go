@@ -380,6 +380,8 @@ type EventStreamRef struct {
 }
 
 type Programme struct {
+	guideArtworkSource string // set from the stored guide row, never from feed data
+
 	xmltvFacts       *xmlProgrammeFacts
 	BlockID          string `json:"blockId,omitempty"`
 	SourceID         string `json:"sourceId,omitempty"`

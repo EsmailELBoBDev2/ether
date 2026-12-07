@@ -363,7 +363,11 @@ func (im *Images) GetUntrustedURL(ctx context.Context, rawURL string) ([]byte, s
 		return nil, "", ErrInvalidPath
 	}
 	sum := sha1.Sum([]byte(rawURL))
-	return im.getRevalidatingURL(ctx, "untrusted-url/"+hex.EncodeToString(sum[:]), im.guardedClient, rawURL)
+	namespace := "untrusted-url/"
+	if _, trusted := safefetch.CopyTrustedOriginFor(context.Background(), ctx, rawURL); trusted {
+		namespace = "trusted-origin-url/"
+	}
+	return im.getRevalidatingURL(ctx, namespace+hex.EncodeToString(sum[:]), im.guardedClient, rawURL)
 }
 
 func (im *Images) tmdbKeyFromURL(rawURL string) (string, bool) {
@@ -602,7 +606,7 @@ func (im *Images) getRevalidatingURL(ctx context.Context, key string, client *ht
 	now := im.now()
 	if img, ok := im.items.Get(key); ok {
 		if !now.Before(img.expires) && !im.backoffActiveLocked(key, host, now) {
-			im.startBackgroundRevalidateLocked(key, client, rawURL, img)
+			im.startBackgroundRevalidateLocked(ctx, key, client, rawURL, img)
 		}
 		im.mu.Unlock()
 		return img.data, img.ct, nil
@@ -618,7 +622,7 @@ func (im *Images) getRevalidatingURL(ctx context.Context, key string, client *ht
 		now := im.now()
 		if img, ok := im.items.Get(key); ok {
 			if !now.Before(img.expires) && !im.backoffActiveLocked(key, host, now) {
-				im.startBackgroundRevalidateLocked(key, client, rawURL, img)
+				im.startBackgroundRevalidateLocked(ctx, key, client, rawURL, img)
 			}
 			im.mu.Unlock()
 			return img, nil
@@ -634,7 +638,7 @@ func (im *Images) getRevalidatingURL(ctx context.Context, key string, client *ht
 			im.addLocked(img)
 			now = im.now()
 			if !now.Before(img.expires) && !im.backoffActiveLocked(key, host, now) {
-				im.startBackgroundRevalidateLocked(key, client, rawURL, img)
+				im.startBackgroundRevalidateLocked(ctx, key, client, rawURL, img)
 			}
 			im.mu.Unlock()
 			return img, nil
@@ -672,13 +676,16 @@ func (im *Images) getRevalidatingURL(ctx context.Context, key string, client *ht
 	return img.data, img.ct, nil
 }
 
-func (im *Images) startBackgroundRevalidateLocked(key string, client *http.Client, rawURL string, old *memImage) {
+func (im *Images) startBackgroundRevalidateLocked(ctx context.Context, key string, client *http.Client, rawURL string, old *memImage) {
 	if im.closed || im.revalidating[key] || len(im.revalidating) >= maxPosterFetches {
 		return
 	}
 	im.revalidating[key] = true
 	oldCopy := *old
-	bgCtx := im.bgCtx
+	bgCtx := WithRemoteSource(im.bgCtx, remoteSource(ctx))
+	if client == im.guardedClient {
+		bgCtx, _ = safefetch.CopyTrustedOriginFor(bgCtx, ctx, rawURL)
+	}
 	go func() {
 		defer func() {
 			im.mu.Lock()

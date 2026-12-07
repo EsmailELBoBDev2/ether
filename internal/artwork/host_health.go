@@ -34,6 +34,21 @@ type originHealth struct {
 	count   int
 }
 
+type remoteSourceKey struct{}
+
+// WithRemoteSource labels a feed-supplied artwork fetch for diagnostics.
+func WithRemoteSource(ctx context.Context, source string) context.Context {
+	if source == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, remoteSourceKey{}, source)
+}
+
+func remoteSource(ctx context.Context) string {
+	source, _ := ctx.Value(remoteSourceKey{}).(string)
+	return source
+}
+
 func (im *Images) noteHost(ctx context.Context, host string, res fetchResult) {
 	if host == "" || len(host) > 261 || res.hostPaused || ctx.Err() != nil {
 		return
@@ -87,6 +102,10 @@ func (im *Images) noteHost(ctx context.Context, host string, res fetchResult) {
 		message := "artwork: image host unreachable"
 		if errors.Is(res.err, safefetch.ErrBlocked) {
 			message = "Remote artwork origin blocked by network safety policy"
+			if source := remoteSource(ctx); source != "" {
+				im.log.Warn(message, "host", host, "err", errText, "loopback", loop, "source", source)
+				return
+			}
 		}
 		im.log.Warn(message, "host", host, "err", errText, "loopback", loop)
 	}

@@ -288,6 +288,11 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 			if a.URLImages == nil {
 				return nil, "", core.ErrNotAvailable
 			}
+			if trust, ok := a.LiveTV.(interface {
+				ProgrammeArtworkContext(context.Context, livetv.Programme, string) context.Context
+			}); ok && entry.programme != nil {
+				ctx = trust.ProgrammeArtworkContext(ctx, *entry.programme, entry.programmePath)
+			}
 			return a.URLImages.GetUntrustedURL(ctx, entry.programmePath)
 		}
 		return a.remote(ctx, entry.programmePath, width)

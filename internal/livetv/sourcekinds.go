@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -334,6 +335,7 @@ func (virtualKind) Fetch(context.Context, *Service, *Source) (Fetched, error) {
 // parse channels, then fetch and filter the guide.
 func fetchPlaylistGuide(ctx context.Context, s *Service, src *Source, withChannels bool) (Fetched, error) {
 	var err error
+	var playlistBase *url.URL
 	src.PlaylistGuide = false
 	progress := importProgress(ctx)
 	if progress != nil {
@@ -341,7 +343,7 @@ func fetchPlaylistGuide(ctx context.Context, s *Service, src *Source, withChanne
 	}
 	if src.PlaylistURL != "" {
 		s.o.Logger.Info("Live TV source fetching", "sourceId", src.ID, "source", src.Name, "url", sourceOrigin(*src), "step", "playlist")
-		src.Playlist, err = s.readURLWith(ctx, src.PlaylistURL, maxPlaylistBytes, src.Auth.header(), "playlist")
+		src.Playlist, playlistBase, err = s.readURLWith(ctx, src.PlaylistURL, maxPlaylistBytes, src.Auth.header(), "playlist")
 		if err != nil {
 			if len(src.Logins) > 0 && withChannels {
 				src.Account = &ProviderAccount{Status: "Disabled", Inferred: true, CheckedAt: s.o.Now()}
@@ -368,6 +370,9 @@ func fetchPlaylistGuide(ctx context.Context, s *Service, src *Source, withChanne
 		}
 		src.SkippedVOD = stats.SkippedVOD
 		playlistGuides = stats.GuideURLs
+		for i := range cs {
+			cs[i].Logo = resolveFeedArtwork(playlistBase, cs[i].Logo)
+		}
 		cs = s.applyGroupRules(ctx, src, cs)
 		if progress != nil {
 			progress.setChannels(len(cs))

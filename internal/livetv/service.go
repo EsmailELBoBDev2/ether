@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -423,19 +424,35 @@ func sourceOrigin(src Source) string {
 	return urlOrigin(src.GuideURL)
 }
 
-// ChannelLogoContext trusts a logo only when it targets the exact configured
-// origin that supplied it. Guide fallbacks use their guide source rather than
-// inheriting trust from the channel's playlist source.
+// ChannelLogoContext scopes a logo fetch to the source that supplied it.
 func (s *Service) ChannelLogoContext(ctx context.Context, c Channel, rawURL string, guide bool) context.Context {
 	sourceID := c.SourceID
-	if guide && c.GuideSourceID != "" {
-		sourceID = c.GuideSourceID
+	if guide {
+		sourceID = guideSource(c)
 	}
+	return s.providerArtworkContext(ctx, sourceID, rawURL)
+}
+
+// ProgrammeArtworkContext uses the source of the stored guide row, which can
+// differ from the source that supplies the channel's playlist.
+func (s *Service) ProgrammeArtworkContext(ctx context.Context, p Programme, rawURL string) context.Context {
+	return s.providerArtworkContext(ctx, p.guideArtworkSource, rawURL)
+}
+
+func (s *Service) providerArtworkContext(ctx context.Context, sourceID, rawURL string) context.Context {
 	entry, err := s.sourceEntry(ctx, sourceID)
+	if sourceID != "" {
+		name := providerForInput(entry, StreamSource{ID: sourceID}, nil).provider.SourceName
+		ctx = artwork.WithRemoteSource(ctx, orText(name, sourceID))
+	}
 	if err != nil {
 		return safefetch.WithTrustedOriginFor(ctx, "", rawURL)
 	}
-	return safefetch.WithTrustedOriginFor(ctx, entry.origin, rawURL)
+	origin := entry.origin
+	if safefetch.SameOrigin(entry.guideOrigin, rawURL) {
+		origin = entry.guideOrigin
+	}
+	return safefetch.WithTrustedOriginFor(ctx, origin, rawURL)
 }
 func (s *Service) Close() error {
 	s.closeOnce.Do(func() {
@@ -1890,6 +1907,7 @@ func (s *Service) programmeAt(ctx context.Context, c Channel, at time.Time) (Pro
 		return Programme{}, false, nil
 	}
 	p.ChannelID = c.ID
+	p.guideArtworkSource = guideSource(c)
 	p.ID = fmt.Sprintf("%s-%d", c.ID, p.Start.UnixMilli())
 	return p, true, nil
 }
@@ -1999,6 +2017,7 @@ SELECT ch.source_id, ch.channel_id, (SELECT p.data FROM livetv_programmes p WHER
 		for _, i := range want[k] {
 			q := p
 			q.ChannelID = cs[i].ID
+			q.guideArtworkSource = k.source
 			q.ID = fmt.Sprintf("%s-%d", cs[i].ID, q.Start.UnixMilli())
 			out[i] = q
 		}
@@ -2287,6 +2306,7 @@ func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until
 		for _, c := range byKey[k] {
 			for _, p := range ps {
 				p.ChannelID = c.ID
+				p.guideArtworkSource = k.source
 				p.ID = fmt.Sprintf("%s-%d", c.ID, p.Start.UnixMilli())
 				if export || s.allowedProgramme(ctx, u, c, &p) {
 					out = append(out, p)
@@ -2576,6 +2596,7 @@ func (s *Service) programmesLimitBatch(ctx context.Context, cs []Channel, from, 
 		for _, i := range want[k] {
 			q := p
 			q.ChannelID = cs[i].ID
+			q.guideArtworkSource = k.source
 			q.ID = fmt.Sprintf("%s-%d", cs[i].ID, q.Start.UnixMilli())
 			out[i] = append(out[i], q)
 		}
@@ -2667,7 +2688,8 @@ func (s *Service) Sources(ctx context.Context) ([]Source, error) {
 	return out, s.fillSourceStats(ctx, out)
 }
 func (s *Service) readURL(ctx context.Context, raw string, max int64) (string, error) {
-	return s.readURLWith(ctx, raw, max, nil, "source")
+	text, _, err := s.readURLWith(ctx, raw, max, nil, "source")
+	return text, err
 }
 
 // ImportSource atomically replaces source programming and logs the outcome.

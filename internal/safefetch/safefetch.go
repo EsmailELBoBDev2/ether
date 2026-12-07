@@ -404,16 +404,23 @@ func ValidatePublicURL(ctx context.Context, rawURL string) error {
 
 type trustedOriginKey struct{}
 
-// WithTrustedOrigin marks rawURL's origin (host:port, with the scheme's
-// default port filled in) as owner-configured and therefore allowed to
-// resolve to private addresses. Anything else fetched with the returned
-// context must still be public.
+type requestOrigin struct {
+	scheme, host, port string
+}
+
+func urlOrigin(u *url.URL) requestOrigin {
+	return requestOrigin{u.Scheme, strings.ToLower(u.Hostname()), urlDefaultPort(u)}
+}
+
+// WithTrustedOrigin marks rawURL's origin (scheme, host and port, including
+// the default port when omitted) as owner-configured and allowed to resolve
+// to private addresses. Other destinations must still be public.
 func WithTrustedOrigin(ctx context.Context, rawURL string) context.Context {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Hostname() == "" {
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return ctx
 	}
-	return context.WithValue(ctx, trustedOriginKey{}, originKey(u))
+	return context.WithValue(ctx, trustedOriginKey{}, urlOrigin(u))
 }
 
 func hostPortKey(host, port string) string {
@@ -428,11 +435,9 @@ func canonicalHost(host string) string {
 	return strings.ToLower(trimmed)
 }
 
-func trustedOrigin(ctx context.Context) string {
-	if v, ok := ctx.Value(trustedOriginKey{}).(string); ok {
-		return v
-	}
-	return ""
+func trustedOrigin(ctx context.Context) requestOrigin {
+	origin, _ := ctx.Value(trustedOriginKey{}).(requestOrigin)
+	return origin
 }
 
 func urlDefaultPort(u *url.URL) string {
@@ -443,13 +448,6 @@ func urlDefaultPort(u *url.URL) string {
 		return "443"
 	}
 	return "80"
-}
-
-// originKey returns the host:port key for u, filling in the scheme's
-// default port. It identifies an origin exactly as WithTrustedOrigin
-// records it.
-func originKey(u *url.URL) string {
-	return hostPortKey(u.Hostname(), urlDefaultPort(u))
 }
 
 type trustedHost struct {
@@ -631,7 +629,7 @@ func TrustedHostMatchesURL(hosts []string, u *url.URL) bool {
 	return false
 }
 
-// SameOrigin reports whether two URLs share exactly the same host:port
+// SameOrigin reports whether two URLs share the same scheme and host:port
 // (with default ports filled in). It is how callers decide whether a
 // fetch targets the owner-configured origin at all.
 func SameOrigin(a, b string) bool {
@@ -640,7 +638,7 @@ func SameOrigin(a, b string) bool {
 	if errA != nil || errB != nil || ua.Hostname() == "" || ub.Hostname() == "" {
 		return false
 	}
-	return originKey(ua) == originKey(ub)
+	return urlOrigin(ua) == urlOrigin(ub)
 }
 
 // WithTrustedOriginFor marks trusted as the trusted origin only when
@@ -655,7 +653,21 @@ func WithTrustedOriginFor(ctx context.Context, trusted, rawURL string) context.C
 		return WithTrustedOrigin(ctx, trusted)
 	}
 	// Clear any trust an outer context may carry: this fetch is public.
-	return context.WithValue(ctx, trustedOriginKey{}, "")
+	return context.WithValue(ctx, trustedOriginKey{}, requestOrigin{})
+}
+
+func trustsOrigin(ctx context.Context, u *url.URL) bool {
+	return trustedOrigin(ctx) == urlOrigin(u)
+}
+
+// CopyTrustedOriginFor carries the origin grant for this URL onto a new
+// context, without retaining any other request values.
+func CopyTrustedOriginFor(dst, src context.Context, rawURL string) (context.Context, bool) {
+	u, err := url.Parse(rawURL)
+	if err != nil || !trustsOrigin(src, u) {
+		return dst, false
+	}
+	return WithTrustedOrigin(dst, rawURL), true
 }
 
 func trustedRequestPolicy(req *http.Request) (trusted, allowLoopback bool) {
@@ -663,7 +675,7 @@ func trustedRequestPolicy(req *http.Request) (trusted, allowLoopback bool) {
 	if hasMediaURLPolicy(ctx) {
 		return true, false
 	}
-	if to := trustedOrigin(ctx); to != "" && to == originKey(req.URL) {
+	if trustsOrigin(ctx, req.URL) {
 		return true, true
 	}
 	if list := trustedHostsFromContext(ctx); len(list) > 0 {
@@ -694,7 +706,7 @@ func (g *Guard) dialChecked(ctx context.Context, network, addr string, trustedPo
 	}
 	trusted := false
 	allowLoopback := false
-	if to := trustedOrigin(ctx); to != "" && to == hostPortKey(host, port) {
+	if to := trustedOrigin(ctx); to.host != "" && hostPortKey(to.host, to.port) == hostPortKey(host, port) {
 		trusted = true
 		allowLoopback = true
 	} else if list := trustedHostsFromContext(ctx); len(list) > 0 {

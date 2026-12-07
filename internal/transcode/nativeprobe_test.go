@@ -761,7 +761,7 @@ func TestMatroskaUntaggedAudioDoesNotMatchEnglish(t *testing.T) {
 	avcc := fixturePrivate(t, "h264_aac_srt_chapters.mkv", "V_MPEG4/ISO/AVC")
 	tracks := el(mkvTracks,
 		el(mkvTrackEntry, elU(mkvTrackNumber, 1), elU(mkvTrackType, 1), elS(mkvCodecID, "V_MPEG4/ISO/AVC"),
-			el(mkvCodecPrivate, avcc), el(mkvVideo, elU(mkvPixelWidth, 128), elU(mkvPixelHeight, 72))),
+			el(mkvCodecPrivate, avcc), elU(mkvDefaultDur, 40000000), el(mkvVideo, elU(mkvPixelWidth, 128), elU(mkvPixelHeight, 72))),
 		el(mkvTrackEntry, elU(mkvTrackNumber, 9), elU(mkvTrackType, 2), elS(mkvCodecID, "A_AC3"), elU(mkvFlagDefault, 0)),
 		el(mkvTrackEntry, elU(mkvTrackNumber, 2), elU(mkvTrackType, 2), elS(mkvCodecID, "A_AC3"), elS(mkvLanguage, "jpn")))
 	data := append(el(mkvEBML, elS(mkvDocType, "matroska")), el(mkvSegment, el(mkvInfo, elF(mkvDuration, 1000)), tracks)...)

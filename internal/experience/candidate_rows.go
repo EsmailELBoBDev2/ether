@@ -38,7 +38,7 @@ func CandidatePurpose(h core.Hub) core.RowPurpose {
 		purpose = frontend.RowWatchlist
 	case h.Type == "collection" || h.Key != 0 || strings.Contains(id, "collection"):
 		purpose = frontend.RowCollection
-	case strings.Contains(id, "recentlyadded"):
+	case strings.Contains(id, "recentlyadded") || strings.HasSuffix(h.Context, ".recentlyadded"):
 		purpose = frontend.RowRecentlyAdded
 	case strings.Contains(id, "recentlyreleased"):
 		purpose = frontend.RowRecentlyReleased

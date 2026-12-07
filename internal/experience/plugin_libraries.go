@@ -2782,11 +2782,12 @@ func (s *Service) PluginLibraryRowsAt(ctx context.Context, viewer *core.Viewer, 
 	if declaredShelves && len(result.Rows) > 0 {
 		sit.DefaultMaxRows = len(result.Rows)
 	}
+	sit.TitlesWatched = s.titlesWatched
 	arranged, err := LayoutRows(ctx, s.d.Layout, nil, req, sit, result.Rows)
 	if err != nil {
 		return frontend.PluginShelfRows{}, err
 	}
-	result.Rows = DropWatched(ctx, v, arranged, s.titlesWatched)
+	result.Rows = arranged
 	return result, nil
 }
 

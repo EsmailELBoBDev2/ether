@@ -841,7 +841,7 @@ func coldBoost(kind string) float64 {
 }
 
 // typeOK reports whether an item belongs on this screen.
-func (a *assembly) typeOK(t *core.Title) bool {
+func (a *assembly) typeOK(t *core.Title, libraryScoped bool) bool {
 	switch a.section {
 	case core.TypeMovie:
 		if t.Type != core.TypeMovie {
@@ -852,7 +852,7 @@ func (a *assembly) typeOK(t *core.Title) bool {
 			return false
 		}
 	}
-	if a.allowed != nil {
+	if a.allowed != nil && !libraryScoped {
 		typ := t.Type
 		if typ == core.TypeSeason || typ == core.TypeEpisode {
 			typ = core.TypeShow
@@ -899,9 +899,12 @@ func (a *assembly) contextItemWindows(c *candRow) ([]candItem, []candItem) {
 		level := contentrating.LevelOf(a.user.MaxContentRating)
 		preferFamily = level >= contentrating.AllAges && level <= contentrating.Parental
 	}
+	// Home Recently Added already selected libraries authorized for the
+	// viewer, including plugin kinds absent from the video sections map.
+	libraryScoped := c.kind == KindRecentlyAdded && a.plan != nil && a.plan.key == core.PageHome
 	out := make([]candItem, 0, len(src))
 	for _, it := range src {
-		if a.hidden[it.t.Key] || !a.typeOK(&it.t) {
+		if a.hidden[it.t.Key] || !a.typeOK(&it.t, libraryScoped) {
 			if a.observe != nil {
 				a.observe(a.hubID(c), it.t, "restriction", "")
 			}

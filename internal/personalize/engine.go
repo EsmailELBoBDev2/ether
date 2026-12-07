@@ -110,11 +110,12 @@ type Options struct {
 	PageLibraries   func(ctx context.Context) []core.PageLibrary
 	FilterAvailable func(context.Context, []core.Title) []core.Title
 	// Owner previews use the same effective viewer and title policy as Plex.
-	UserPolicy func(*core.User) *core.User
-	Allowed    func(*core.User, *core.Title) bool
-	DB         *sql.DB
-	Catalog    core.Catalog
-	State      core.State
+	UserPolicy        func(*core.User) *core.User
+	Allowed           func(*core.User, *core.Title) bool
+	DB                *sql.DB
+	BrowsePageLibrary func(context.Context, core.LibraryID, core.BrowseQuery) (core.Page, error)
+	Catalog           core.Catalog
+	State             core.State
 	// Events delivers watch-state changes (internal/state.State).
 	Events recommend.EventSource
 	// Users lists viewers for background precompute (core.Auth).
@@ -813,7 +814,11 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	// Rows the page builds for itself (another window, chosen libraries,
 	// one row per library) join the owner rows: the same gates, dedupe and
 	// ranking apply to them.
-	owner = append(owner, e.pageRows(ctx, pl, m, owner, &u, section)...)
+	var scopedLibrary core.LibraryID
+	if hc.HomeScoped {
+		scopedLibrary = core.LibraryID(hc.SectionID)
+	}
+	owner = append(owner, e.pageRows(ctx, pl, m, owner, &u, section, scopedLibrary)...)
 	day := dayOf(hc.Now, e.loc)
 	intent, intentVer := e.intentFor(u.ID, hc.Now)
 	tune := resolveTuning(pl)

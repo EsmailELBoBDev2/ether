@@ -80,7 +80,9 @@ const (
 // explanation the Recommendations designer shows. Items are catalogue
 // titles; the admin API turns them into TitleCards.
 type HomeRow struct {
-	HubID string `json:"hubId"`
+	HubID              string `json:"hubId"`
+	ProjectionID       string `json:"-"`
+	UnwatchedItemCount *int   `json:"-"`
 	// RowID is the page row this row came from; "" is one of Ether's picks.
 	RowID string `json:"rowId,omitempty"`
 	// Library is the library of a one-row-per-library row.

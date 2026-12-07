@@ -43,7 +43,7 @@ func arrangePageRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubC
 		maxRows = 14
 	}
 	if pl != nil && pl.page.ListOrder {
-		return arrangeListRows(rows, pl, user, hc, maxRows)
+		return arrangeListRows(rows, pl, user, hc, maxRows, nil)
 	}
 	var activeRows []core.HomeRow
 	for _, row := range rows {
@@ -564,7 +564,7 @@ func (e *Engine) FinalizeHome(ctx context.Context, user *core.User, hc core.HubC
 
 // finalizeHomeRows is shared by both wire-shaped and neutral adapters.
 func (e *Engine) finalizeHomeRows(ctx context.Context, user *core.User, hc core.HubContext, section string, rows []core.HomeRow) []core.HomeRow {
-	return e.finalizeHomeRowsWithDefault(ctx, user, hc, section, rows, 0)
+	return e.finalizeHomeRowsWithDefault(ctx, user, hc, section, rows, core.HomeSituation{})
 }
 
 // pageSection resolves the section an app asks for: "" or "home", a
@@ -589,7 +589,7 @@ func (e *Engine) pageSection(section string, sectionID int) string {
 	return surfHome
 }
 
-func (e *Engine) finalizeHomeRowsWithDefault(ctx context.Context, user *core.User, hc core.HubContext, section string, rows []core.HomeRow, defaultMaxRows int) []core.HomeRow {
+func (e *Engine) finalizeHomeRowsWithDefault(ctx context.Context, user *core.User, hc core.HubContext, section string, rows []core.HomeRow, situation core.HomeSituation) []core.HomeRow {
 	ctx = core.WithCatalogViewer(ctx, user)
 	if user == nil {
 		user = &core.User{}
@@ -609,8 +609,8 @@ func (e *Engine) finalizeHomeRowsWithDefault(ctx context.Context, user *core.Use
 	if pl.key != core.PageHome {
 		def = e.opts.MaxSectionRows
 	}
-	if defaultMaxRows > 0 {
-		def = defaultMaxRows
+	if situation.DefaultMaxRows > 0 {
+		def = situation.DefaultMaxRows
 	}
 	pl = e.pluginDefaultPlan(pl, rows)
 	for i := range rows {
@@ -667,8 +667,19 @@ func (e *Engine) finalizeHomeRowsWithDefault(ctx context.Context, user *core.Use
 	}
 	rows = e.applyEtherCollections(ctx, pl, user, hc, kept)
 	rows = e.skipHomeUtilityTitles(ctx, user, hc, pl, rows)
+	var arranged []core.HomeRow
+	if pl.page.ListOrder {
+		unwatched := unwatchedRowCounts(ctx, user, hc, pl, rows, situation)
+		limit := pl.maxRows(hc.Device, def)
+		if limit <= 0 {
+			limit = 14
+		}
+		arranged = arrangeListRows(rows, pl, user.ID, hc, limit, unwatched)
+	} else {
+		arranged = arrangePageWithSkips(rows, pl, user.ID, hc, def, core.ObserveSkippedRowTitles(ctx))
+	}
 	out := []core.HomeRow{}
-	for _, row := range arrangePageWithSkips(rows, pl, user.ID, hc, def, core.ObserveSkippedRowTitles(ctx)) {
+	for _, row := range arranged {
 		if !row.Hidden {
 			out = append(out, row)
 		} else if diagnostics, ok := ctx.Value(pageDiagnosticsKey{}).(*[]core.HomeRow); ok && row.EmptyReason != "" {
@@ -676,6 +687,46 @@ func (e *Engine) finalizeHomeRowsWithDefault(ctx context.Context, user *core.Use
 		}
 	}
 	return out
+}
+
+// unwatchedRowCounts reports how many entries will survive Hide Watched.
+func unwatchedRowCounts(ctx context.Context, user *core.User, hc core.HubContext, pl *pagePlan, rows []core.HomeRow, situation core.HomeSituation) map[string]int {
+	counts := map[string]int{}
+	hideSuggestions := slices.ContainsFunc(pl.rules, func(r *rule) bool {
+		return r.Source == KindPickedByEther && r.Look.HideWatched && r.active(user.ID, hc)
+	})
+	var titles []core.Title
+	var filtered []core.HomeRow
+	for _, row := range rows {
+		p := pl.match(row)
+		if p != nil && (!p.Look.HideWatched || !p.active(user.ID, hc)) ||
+			p == nil && (!hideSuggestions || !pl.canFillSuggestion(row, user.ID, hc)) {
+			continue
+		}
+		if row.UnwatchedItemCount != nil {
+			counts[listRowIdentity(row)] = *row.UnwatchedItemCount
+		} else if len(row.Items) > 0 && situation.TitlesWatched != nil {
+			filtered = append(filtered, row)
+			titles = append(titles, row.Items...)
+		}
+	}
+	if len(titles) == 0 {
+		return counts
+	}
+	watched, err := situation.TitlesWatched(ctx, user, titles)
+	if err != nil {
+		return counts
+	}
+	for _, row := range filtered {
+		count := max(row.Hub.ItemCount, len(row.Items))
+		for _, title := range row.Items {
+			if watched[title.Key] {
+				count--
+			}
+		}
+		counts[listRowIdentity(row)] = count
+	}
+	return counts
 }
 
 // pluginDefaultPlan is a plugin library page the owner never saved: its
@@ -770,12 +821,16 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 	rows := make([]core.HomeRow, 0, len(candidates))
 	byID := make(map[string]core.NeutralHomeRow, len(candidates))
 	for _, candidate := range candidates {
+		id := candidate.ProducerID
+		if id == "" {
+			id = candidate.ID
+		}
 		kind := candidate.Kind
 		if kind == "" {
-			kind = hubKind(candidate.ID)
+			kind = hubKind(id)
 		}
-		h := core.Hub{ID: candidate.ID, CollectionEdited: candidate.CollectionEdited, Title: candidate.Title, Type: candidate.Type, Items: candidate.Items, ItemCount: candidate.ItemCount, PreviewOnFocus: candidate.PreviewOnFocus, RankedTop10: candidate.RankedTop10}
-		rows = append(rows, core.HomeRow{HubID: candidate.ID, Title: candidate.Title, Kind: kind, Source: core.RowSourcePrecomposed, Items: candidate.Items, Hub: h})
+		h := core.Hub{ID: id, CollectionEdited: candidate.CollectionEdited, Title: candidate.Title, Type: candidate.Type, Items: candidate.Items, ItemCount: candidate.ItemCount, PreviewOnFocus: candidate.PreviewOnFocus, RankedTop10: candidate.RankedTop10}
+		rows = append(rows, core.HomeRow{HubID: id, ProjectionID: candidateProjectionID(candidate), UnwatchedItemCount: candidate.UnwatchedItemCount, Title: candidate.Title, Kind: kind, Source: core.RowSourcePrecomposed, Items: candidate.Items, Hub: h})
 		byID[candidate.ID] = candidate
 	}
 	var arranged []core.HomeRow
@@ -790,7 +845,7 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 			}
 		}
 	} else {
-		arranged = e.finalizeHomeRowsWithDefault(ctx, user, hc, section, rows, situation.DefaultMaxRows)
+		arranged = e.finalizeHomeRowsWithDefault(ctx, user, hc, section, rows, situation)
 	}
 	libs := e.presentationLibraries(ctx)
 	if !fill && user != nil {
@@ -798,7 +853,11 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 	}
 	out := make([]core.NeutralHomeRow, 0, len(arranged))
 	for _, row := range arranged {
-		candidate, ok := byID[row.HubID]
+		id := row.HubID
+		if row.ProjectionID != "" {
+			id = row.ProjectionID
+		}
+		candidate, ok := byID[id]
 		if !ok {
 			if row.Kind != SourceSurface {
 				continue
@@ -829,6 +888,13 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 		out = append(out, candidate)
 	}
 	return out, nil
+}
+
+func candidateProjectionID(candidate core.NeutralHomeRow) string {
+	if candidate.ProducerID != "" {
+		return candidate.ID
+	}
+	return ""
 }
 
 // withSurfaceRows inserts the page's plugin surface rows (stubs Vela draws
@@ -886,11 +952,7 @@ func (e *Engine) withSurfaceRows(ctx context.Context, rows []core.HomeRow, pl *p
 		slices.SortStableFunc(rows, func(a, b core.HomeRow) int {
 			return order(a) - order(b)
 		})
-		limit := pl.maxRows(hc.Device, e.opts.MaxHomeRows)
-		if limit <= 0 {
-			limit = 14
-		}
-		return rows[:min(len(rows), limit)]
+		return rows
 	}
 	return pinToPositions(rows, pl)
 }
@@ -1040,9 +1102,13 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 	intent, _ := e.intentFor(user.ID, hc.Now)
 	tune := resolveTuning(pl)
 	allowed := e.allowedFor(&user)
+	var scopedLibrary core.LibraryID
+	if hc.HomeScoped {
+		scopedLibrary = core.LibraryID(hc.SectionID)
+	}
 	for _, mod := range models {
 		a := &assembly{visit: int64(day), plan: pl, model: mod, user: user, hc: hc, section: section, limit: limit,
-			owner:   append(append([]*candRow{}, owner...), e.pageRows(ctx, pl, mod, owner, &user, section)...),
+			owner:   append(append([]*candRow{}, owner...), e.pageRows(ctx, pl, mod, owner, &user, section, scopedLibrary)...),
 			allowed: allowed, excluded: excluded, day: day, intent: intent, tune: &tune,
 			metadataRows: func(kind string) bool { return e.metadataRowAvailable(kind, section) }}
 		cands := append(append([]*candRow{}, mod.rows...), a.owner...)

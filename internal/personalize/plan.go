@@ -252,7 +252,10 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 			skey = core.PluginListRowID(row.Source.Kind, row.Source.Params)
 			plain = len(row.Scope.Libraries) == 0 && !row.Scope.PerLibrary
 		}
-		if plain && pl.bySrc[skey] == nil {
+		if p.Key == core.PageHome && p.ListOrder && row.Source.Kind == KindRecentlyAdded {
+			r.Derived = true
+			pl.derived = append(pl.derived, r)
+		} else if plain && pl.bySrc[skey] == nil {
 			pl.bySrc[skey] = r
 		} else if !isAvailabilityKind(row.Source.Kind) {
 			r.Derived = true
@@ -362,6 +365,15 @@ func (pl *pagePlan) matchBase(row core.HomeRow) *rule {
 	src, param := sourceOf(row.HubID, row.Kind)
 	if r := pl.bySrc[sourceKey(src, param)]; r != nil {
 		return r
+	}
+	// A cold Home can supply its own fallback when the ranker has no
+	// discovery candidates. Bind it only to an unscoped Recently Added rule.
+	if strings.HasPrefix(row.HubID, "library.recent.") {
+		for _, r := range pl.derived {
+			if r.Source == KindRecentlyAdded && len(r.row.Scope.Libraries) == 0 && !r.row.Scope.PerLibrary {
+				return r
+			}
+		}
 	}
 	return nil
 }

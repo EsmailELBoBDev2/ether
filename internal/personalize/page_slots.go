@@ -151,20 +151,42 @@ func isUneditedSuggestion(key core.PageKey, row core.Row) bool {
 	return false
 }
 
-func arrangeListRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, limit int) []core.HomeRow {
+func listRowIdentity(row core.HomeRow) string {
+	if row.ProjectionID != "" {
+		return row.ProjectionID
+	}
+	return row.HubID
+}
+
+func arrangeListRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, limit int, unwatched map[string]int) []core.HomeRow {
 	byRow := map[string][]core.HomeRow{}
 	counts := map[string]int{}
-	var suggestions, hidden, out []core.HomeRow
+	var suggestions [][]core.HomeRow
+	suggestionGroups := map[string]int{}
+	countedProducers := map[string]bool{}
+	var hidden, out []core.HomeRow
 	seen := map[string]bool{}
 	for _, row := range rows {
-		if seen[row.HubID] {
+		id := listRowIdentity(row)
+		if seen[id] {
 			continue
 		}
-		seen[row.HubID] = true
+		seen[id] = true
 		p := pl.match(row)
 		if p == nil {
 			if !row.Hidden && row.EmptyReason == "" && row.DuplicateOf == "" && rowHasItems(row) && pl.canFillSuggestion(row, user, hc) {
-				suggestions = append(suggestions, row)
+				if row.ProjectionID == "" {
+					suggestions = append(suggestions, []core.HomeRow{row})
+				} else {
+					stem := hubStem(row.HubID)
+					index, ok := suggestionGroups[stem]
+					if !ok {
+						index = len(suggestions)
+						suggestionGroups[stem] = index
+						suggestions = append(suggestions, nil)
+					}
+					suggestions[index] = append(suggestions[index], row)
+				}
 			}
 			continue
 		}
@@ -173,27 +195,51 @@ func arrangeListRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubC
 		if code, reason := p.hiddenReason(user, hc); code != "" {
 			row.Hidden, row.HiddenCode, row.HiddenReason = true, code, reason
 		}
-		if row.Hidden || row.EmptyReason != "" || row.DuplicateOf != "" || !rowHasItems(row) {
+		count, checked := unwatched[id]
+		if row.Hidden || p.Look.HideWatched && checked && count == 0 || row.EmptyReason != "" || row.DuplicateOf != "" || !rowHasItems(row) {
 			row.Hidden = true
 			hidden = append(hidden, row)
 			continue
 		}
-		if p.MaxPerPage <= 0 || counts[p.Row] < p.MaxPerPage {
-			counts[p.Row]++
+		producer := p.Row + "/" + hubStem(row.HubID)
+		sameProducer := row.ProjectionID != "" && countedProducers[producer]
+		if sameProducer || p.MaxPerPage <= 0 || counts[p.Row] < p.MaxPerPage {
+			if !sameProducer {
+				counts[p.Row]++
+				countedProducers[producer] = true
+			}
 			byRow[p.RowID] = append(byRow[p.RowID], row)
 		}
 	}
+	slots := 0
 	for _, p := range pl.rules {
 		chosen := byRow[p.RowID]
 		if p.Source == KindPickedByEther && p.active(user, hc) && !pl.onlyFixed() && len(suggestions) > 0 {
-			pick := suggestions[0]
-			suggestions = suggestions[1:]
-			applyRule(&pick, p)
-			chosen = []core.HomeRow{pick}
+			for i, group := range suggestions {
+				for _, row := range group {
+					if count, checked := unwatched[listRowIdentity(row)]; p.Look.HideWatched && checked && count == 0 {
+						continue
+					}
+					applyRule(&row, p)
+					chosen = append(chosen, row)
+				}
+				if len(chosen) > 0 {
+					suggestions = slices.Delete(suggestions, i, i+1)
+					break
+				}
+			}
 		}
+		projectionSlot := 0
 		for _, row := range chosen {
-			if len(out) < limit {
-				row.Slot = len(out) + 1
+			if row.ProjectionID != "" && projectionSlot > 0 {
+				row.Slot = projectionSlot
+				out = append(out, row)
+			} else if slots < limit {
+				slots++
+				row.Slot = slots
+				if row.ProjectionID != "" {
+					projectionSlot = slots
+				}
 				out = append(out, row)
 			} else {
 				row.Hidden, row.HiddenCode, row.HiddenReason = true, "page_full", "May not show: the page is full"
@@ -215,6 +261,9 @@ func (pl *pagePlan) canFillSuggestion(row core.HomeRow, user int64, hc core.HubC
 	}
 	hasSlot := false
 	for _, p := range pl.rules {
+		if p.Gate == "audience" {
+			continue
+		}
 		if p.Source == src {
 			return false
 		}

@@ -264,7 +264,7 @@ function LibrariesList() {
                 : []),
             ];
             return (
-              <section className="library-card" aria-label={lib.name}>
+              <section data-card-actions className="library-card" aria-label={lib.name}>
                 <div className="library-card-head">
                   <span className="library-card-icon">
                     <LibrarySourceIcon library={lib} />
@@ -363,6 +363,7 @@ function LibrariesList() {
                     <DragHandle handle={handle} label={t("Reorder {name}", { name: lib.name })} />
                   ) : null}
                   <ActionMenu
+                    card
                     label={t("More actions for {name}", { name: lib.name })}
                     items={menuItems}
                   />

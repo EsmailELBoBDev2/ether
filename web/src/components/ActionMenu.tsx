@@ -2,6 +2,7 @@ import {
   Button,
   ContextMenu,
   useContextMenu,
+  cn,
   type ContextMenuEntry,
 } from "@braedonsaunders/appkit-ui";
 import { MoreHorizontal } from "lucide-react";
@@ -19,6 +20,8 @@ export function ActionMenu({
   size = "icon",
   className,
   scrollable = false,
+  card = false,
+  footer,
 }: {
   items: ContextMenuEntry[];
   label?: string;
@@ -27,12 +30,38 @@ export function ActionMenu({
   size?: "sm" | "icon" | "md";
   className?: string;
   scrollable?: boolean;
+  /** Also open at the cursor from the nearest data-card-actions container. */
+  card?: boolean;
+  footer?: ReactNode;
 }) {
   const menu = useContextMenu();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const style = useAnchoredPanel(trigger, open, 260, 440);
+  const { openAt } = menu;
+  useEffect(() => {
+    if (!card) return;
+    const container = trigger.current?.closest("[data-card-actions]");
+    const openFromCard = (event: Event) => {
+      if (
+        event.defaultPrevented ||
+        !(event.target instanceof Element) ||
+        event.target.closest(
+          "a, input, select, textarea, [role=textbox], [contenteditable]:not([contenteditable=false]), [data-ui-overlay]",
+        ) ||
+        event.target.closest("[data-card-actions]") !== container
+      )
+        return;
+      const { clientX, clientY } = event as globalThis.MouseEvent;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      openAt(clientX, clientY);
+    };
+    container?.addEventListener("contextmenu", openFromCard);
+    return () => container?.removeEventListener("contextmenu", openFromCard);
+  }, [card, openAt]);
   useEffect(() => {
     if (!open) return;
     panel.current
@@ -57,17 +86,19 @@ export function ActionMenu({
         size={size}
         aria-label={children ? undefined : label}
         aria-haspopup="menu"
-        aria-expanded={scrollable ? open : menu.open}
+        aria-expanded={open || menu.open}
         className={className ?? (size === "icon" ? "size-8" : undefined)}
         onClick={(e: MouseEvent<HTMLButtonElement>) => {
           e.stopPropagation();
-          if (scrollable) setOpen(!open);
-          else menu.openBelow(e.currentTarget);
+          if (scrollable) {
+            menu.close();
+            setOpen(!open);
+          } else menu.openBelow(e.currentTarget);
         }}
       >
         {children ?? <MoreHorizontal size={16} />}
       </Button>
-      {scrollable ? (
+      {scrollable &&
         open &&
         style &&
         createPortal(
@@ -111,23 +142,26 @@ export function ActionMenu({
                   type="button"
                   role="menuitem"
                   disabled={item.disabled}
-                  className="block w-full rounded px-2 py-1.5 text-start text-sm hover:bg-surface-hover focus-visible:bg-surface-hover disabled:opacity-50"
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded px-2 py-1.5 text-start text-sm hover:bg-surface-hover focus-visible:bg-surface-hover disabled:opacity-50",
+                    item.danger && "text-danger",
+                  )}
                   onClick={() => {
                     setOpen(false);
                     trigger.current?.focus();
                     item.onSelect();
                   }}
                 >
+                  {item.icon && <item.icon className="size-4 shrink-0" />}
                   {item.label}
                 </button>
               ),
             )}
+            {footer}
           </div>,
           document.body,
-        )
-      ) : (
-        <ContextMenu open={menu.open} position={menu.position} items={items} onClose={menu.close} />
-      )}
+        )}
+      <ContextMenu open={menu.open} position={menu.position} items={items} onClose={menu.close} />
     </>
   );
 }

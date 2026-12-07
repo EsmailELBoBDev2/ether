@@ -394,11 +394,13 @@ function PickButton({
               <VelaOnlyChip />
             ) : null}
           </span>
-          <span className="block text-xs text-fg-muted">
-            {pluginGroup && e.source.plugin && !e.description.includes(e.source.plugin)
-              ? `${e.source.plugin} · ${e.description}`
-              : e.description}
-          </span>
+          {e.source.kind !== "picked-by-ether" ? (
+            <span className="block text-xs text-fg-muted">
+              {pluginGroup && e.source.plugin && !e.description.includes(e.source.plugin)
+                ? `${e.source.plugin} · ${e.description}`
+                : e.description}
+            </span>
+          ) : null}
         </button>
         {e.existingRowId ? (
           <a
@@ -651,6 +653,11 @@ function SourcePicker({
                 </div>
               ) : null}
             </div>
+            {g.group === "picked-by-ether" ? (
+              <p className="mb-1 text-xs text-fg-muted">
+                {t("Ether uses each viewer’s watch history and taste, plus what’s popular or new.")}
+              </p>
+            ) : null}
             {g.group === "collections" ? (
               <p className="mb-1 text-xs text-fg-muted">
                 {t("These are your collections. Edit them in Collections.")}
@@ -2579,7 +2586,11 @@ export function RowDrawer({
                 ) : null}
                 {row.source.kind === "picked-by-ether" ? (
                   <div className="space-y-2 text-sm text-fg-muted">
-                    <p>{t("Ether chooses a row here for each viewer")}</p>
+                    <p>
+                      {t(
+                        "Ether uses each viewer’s watch history and taste, plus what’s popular or new.",
+                      )}
+                    </p>
                     {chosenTheme ? (
                       <p className="font-medium text-fg">{chosenTheme.title}</p>
                     ) : ctx.preview.viewer ? (

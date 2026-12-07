@@ -4,8 +4,8 @@
 // in view order, with no client sort. Swiftfin, Findroid, Streamyfin and
 // JellyCon open a view with SortBy=SortName; these folders still return rank
 // order. Infuse on Jellyfin calls /Items/Latest per view after /UserViews.
-// The Emby SDK sample browses /Items?ParentId. Explicit Designer activity
-// rows also have folders, so they can occupy a position within the shelf list.
+// The Emby SDK sample browses /Items?ParentId. Native activity sections
+// use Resume and NextUp instead of publishing duplicate folders.
 package mediabrowser
 
 import (
@@ -35,6 +35,7 @@ const (
 	recommendationCategoryMax = 12
 	playCreditCap             = 4096
 	personalIdentityTTL       = 30 * time.Second
+	personalConfigurationWait = 250 * time.Millisecond
 )
 
 // personalHandleDelay waits out a Swiftfin home burst (Latest per view, then
@@ -125,7 +126,7 @@ type personalIdentityCache struct {
 	saved      map[string][]personalShelf
 	loaded     map[string]personalIdentitySlot
 	loading    map[string]*personalLoad
-	inflight   map[string]bool
+	inflight   map[string]chan struct{}
 	pending    []personalCredit
 	issueTimer *time.Timer
 }
@@ -162,6 +163,10 @@ func personalCacheKey(protocol string, v *frontend.Viewer, dev frontend.Device, 
 // never waits on a model. A request serves the last list for this device, or
 // the last list saved for this viewer, and refreshes in the background.
 func (i *instance) personalShelves(r *http.Request, v *frontend.Viewer) []personalShelf {
+	return i.personalShelvesWithWait(r, v, 0)
+}
+
+func (i *instance) personalShelvesWithWait(r *http.Request, v *frontend.Viewer, wait time.Duration) []personalShelf {
 	cfg := i.personalConfig()
 	if v == nil || i.host.Experience == nil {
 		return nil
@@ -178,7 +183,19 @@ func (i *instance) personalShelves(r *http.Request, v *frontend.Viewer) []person
 	i.personal.mu.Unlock()
 	fresh := ok && time.Since(slot.at) < personalIdentityTTL && slot.gen == gen
 	if !fresh {
-		i.warmPersonalIdentities(key, gen, cfg, v, dev)
+		done := i.warmPersonalIdentities(key, gen, cfg, v, dev)
+		if wait > 0 && len(slot.shelves) == 0 && len(saved) == 0 {
+			ctx, cancel := context.WithTimeout(r.Context(), wait)
+			defer cancel()
+			select {
+			case <-done:
+				i.personal.mu.Lock()
+				slot, ok = i.personal.items[key]
+				saved = i.personal.saved[personalSavedKey(string(i.protocol), v.ID, cfg)]
+				i.personal.mu.Unlock()
+			case <-ctx.Done():
+			}
+		}
 	}
 	if ok && len(slot.shelves) > 0 {
 		return cloneShelves(slot.shelves)
@@ -189,22 +206,24 @@ func (i *instance) personalShelves(r *http.Request, v *frontend.Viewer) []person
 	return nil
 }
 
-func (i *instance) warmPersonalIdentities(key string, gen int64, cfg personalHomeConfig, v *frontend.Viewer, dev frontend.Device) {
+func (i *instance) warmPersonalIdentities(key string, gen int64, cfg personalHomeConfig, v *frontend.Viewer, dev frontend.Device) <-chan struct{} {
 	viewer := *v
 	i.personal.mu.Lock()
 	if i.personal.inflight == nil {
-		i.personal.inflight = map[string]bool{}
+		i.personal.inflight = map[string]chan struct{}{}
 	}
-	if i.personal.inflight[key] {
+	if done := i.personal.inflight[key]; done != nil {
 		i.personal.mu.Unlock()
-		return
+		return done
 	}
-	i.personal.inflight[key] = true
+	done := make(chan struct{})
+	i.personal.inflight[key] = done
 	i.personal.mu.Unlock()
 	if !i.startBackground(func(parent context.Context) {
 		defer func() {
 			i.personal.mu.Lock()
 			delete(i.personal.inflight, key)
+			close(done)
 			i.personal.mu.Unlock()
 		}()
 		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
@@ -228,8 +247,10 @@ func (i *instance) warmPersonalIdentities(key string, gen int64, cfg personalHom
 	}) {
 		i.personal.mu.Lock()
 		delete(i.personal.inflight, key)
+		close(done)
 		i.personal.mu.Unlock()
 	}
+	return done
 }
 
 func (i *instance) expirePersonalShelves(viewerID int64) {
@@ -272,23 +293,24 @@ func personalSavedKey(protocol string, viewerID int64, cfg personalHomeConfig) s
 }
 
 func personalConfigKey(cfg personalHomeConfig) string {
-	return "designer\n" + cfg.layout
+	return "designer-v2\n" + cfg.layout
 }
 
 type storedPersonalShelf struct {
-	RankedTop10    bool   `json:"rankedTop10,omitempty"`
-	PreviewOnFocus bool   `json:"previewOnFocus,omitempty"`
-	Number         int64  `json:"number"`
-	WireID         string `json:"wireID"`
-	Name           string `json:"name"`
-	Kind           string `json:"kind"`
-	Count          int    `json:"count"`
+	Purpose        frontend.RowPurpose `json:"purpose,omitempty"`
+	RankedTop10    bool                `json:"rankedTop10,omitempty"`
+	PreviewOnFocus bool                `json:"previewOnFocus,omitempty"`
+	Number         int64               `json:"number"`
+	WireID         string              `json:"wireID"`
+	Name           string              `json:"name"`
+	Kind           string              `json:"kind"`
+	Count          int                 `json:"count"`
 }
 
 func encodeShelves(in []personalShelf) ([]byte, error) {
 	out := make([]storedPersonalShelf, len(in))
 	for i, shelf := range in {
-		out[i] = storedPersonalShelf{PreviewOnFocus: shelf.row.PreviewOnFocus, RankedTop10: shelf.row.RankedTop10, Number: shelf.number, WireID: shelf.wireID, Name: shelf.name, Kind: shelf.kind, Count: shelf.count}
+		out[i] = storedPersonalShelf{Purpose: shelf.row.Purpose, PreviewOnFocus: shelf.row.PreviewOnFocus, RankedTop10: shelf.row.RankedTop10, Number: shelf.number, WireID: shelf.wireID, Name: shelf.name, Kind: shelf.kind, Count: shelf.count}
 	}
 	return json.Marshal(out)
 }
@@ -303,7 +325,7 @@ func decodeShelves(body []byte) ([]personalShelf, error) {
 		if shelf.WireID == "" || shelf.Name == "" {
 			continue
 		}
-		out = append(out, personalShelf{number: shelf.Number, wireID: shelf.WireID, name: shelf.Name, kind: shelf.Kind, count: shelf.Count, placement: frontend.PlacementHome, row: frontend.Row{PreviewOnFocus: shelf.PreviewOnFocus, RankedTop10: shelf.RankedTop10}})
+		out = append(out, personalShelf{number: shelf.Number, wireID: shelf.WireID, name: shelf.Name, kind: shelf.Kind, count: shelf.Count, placement: frontend.PlacementHome, row: frontend.Row{Purpose: shelf.Purpose, PreviewOnFocus: shelf.PreviewOnFocus, RankedTop10: shelf.RankedTop10}})
 	}
 	return out, nil
 }
@@ -480,13 +502,48 @@ func shelvesFromRows(v *frontend.Viewer, rows []frontend.Row, placement frontend
 // implicit activity stays on the native endpoints. Live and plugin surfaces
 // use their own client representations.
 func personalShelfCompatible(row frontend.Row) bool {
-	switch row.Purpose {
-	case frontend.RowContinue, frontend.RowNextUp:
-		return row.Layout.Present.RowID != ""
-	case frontend.RowLive, frontend.RowRecentContexts:
+	if row.Layout.Present.Surface != nil {
 		return false
 	}
-	return row.Layout.Present.Surface == nil
+	if personalActivityRow(row) {
+		return row.Layout.Present.RowID != ""
+	}
+	return row.Purpose != frontend.RowLive && row.Purpose != frontend.RowRecentContexts
+}
+
+func personalActivityRow(row frontend.Row) bool {
+	return row.Purpose == frontend.RowContinue || row.Purpose == frontend.RowNextUp
+}
+
+// These clients have their own activity sections. Emby also supplies native
+// section types in HomeSections, where the server can specify their position.
+func (i *instance) nativeHomeActivity(r *http.Request) bool {
+	if i.protocol == "emby" {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(device(r).Client)) {
+	case "jellyfin web", "jellyfin-web", "swiftfin", "findroid", "streamyfin", "jellyfin android tv",
+		"jellyfin for android tv", "jellyfin roku", "jellyfin for roku", "infuse-direct", "infuse":
+		return true
+	}
+	return false
+}
+
+func (i *instance) personalViewShelves(r *http.Request, shelves []personalShelf) []personalShelf {
+	if !i.nativeHomeActivity(r) {
+		return shelves
+	}
+	views := make([]personalShelf, 0, len(shelves))
+	for _, shelf := range shelves {
+		if !personalActivityRow(shelf.row) {
+			views = append(views, shelf)
+		}
+	}
+	return views
+}
+
+func (i *instance) configurationShelves(r *http.Request, v *frontend.Viewer) []personalShelf {
+	return i.personalViewShelves(r, i.personalShelvesWithWait(r, v, personalConfigurationWait))
 }
 
 func personalCollectionCount(row frontend.Row) int {
@@ -711,7 +768,7 @@ func (i *instance) personalFolder(r *http.Request, v *frontend.Viewer, shelf per
 }
 
 func (i *instance) prependPersonalViews(r *http.Request, v *frontend.Viewer, items []any) []any {
-	shelves := i.loadedPersonalShelves(r.Context(), v, device(r))
+	shelves := i.personalViewShelves(r, i.loadedPersonalShelves(r.Context(), v, device(r)))
 	if len(shelves) == 0 {
 		return items
 	}
@@ -1063,7 +1120,7 @@ func (i *instance) writePersonalActivity(w http.ResponseWriter, r *http.Request,
 }
 
 func (i *instance) personalViewOrderWithViews(r *http.Request, v *frontend.Viewer, views []frontend.View) []string {
-	shelves := i.personalShelves(r, v)
+	shelves := i.personalViewShelves(r, i.personalShelves(r, v))
 	if len(shelves) == 0 || i.host.Experience == nil {
 		return nil
 	}
@@ -1236,15 +1293,17 @@ func (i *instance) applyOrderedViews(r *http.Request, v *frontend.Viewer, config
 	if i.hasDesignerHome() && v != nil && i.host.Experience != nil {
 		views, _ := i.host.Experience.Views(r.Context(), v)
 		libraries := libraryViewIDs(views)
-		shelves := i.personalShelves(r, v)
+		shelves := i.configurationShelves(r, v)
 		configuration["OrderedViews"] = personalViewOrder(shelves, libraries)
-		configuration["LatestItemsExcludes"] = libraries
+		if len(shelves) > 0 {
+			configuration["LatestItemsExcludes"] = libraries
+		}
 		return
 	}
 	if hasStored {
 		if values, ok := stored["OrderedViews"].([]any); ok {
 			order := make([]string, 0, len(values))
-			for _, shelf := range i.personalShelves(r, v) {
+			for _, shelf := range i.personalViewShelves(r, i.personalShelves(r, v)) {
 				order = append(order, shelf.wireID)
 			}
 			for _, value := range values {
@@ -1387,29 +1446,48 @@ func (i *instance) applyHomeSectionDefaults(r *http.Request, v *frontend.Viewer,
 		prefs = map[string]any{}
 		object["CustomPrefs"] = prefs
 	}
-	if i.hasDesignerHome() {
-		for key := range prefs {
-			if strings.HasPrefix(strings.ToLower(key), "homesection") {
-				delete(prefs, key)
-			}
-		}
-		prefs["homesection0"] = "latestmedia"
-		prefs["homesection1"] = "smalllibrarytiles"
-		for index := 2; index < 10; index++ {
-			prefs["homesection"+strconv.Itoa(index)] = "none"
-		}
-		return
-	}
 	for key := range prefs {
 		if strings.HasPrefix(strings.ToLower(key), "homesection") {
 			return
 		}
 	}
-	if len(i.personalShelves(r, v)) == 0 {
+	defaults := []string{"latestmedia", "resume", "nextup"}
+	if i.hasDesignerHome() {
+		shelves := i.personalShelvesWithWait(r, v, personalConfigurationWait)
+		if i.nativeHomeActivity(r) {
+			// Jellyfin Web exposes all Latest shelves as one block. Use
+			// the first discovery shelf to place that block relative to
+			// the native sections, while keeping saved preferences above.
+			defaults = nil
+			for _, shelf := range shelves {
+				section := "latestmedia"
+				switch shelf.row.Purpose {
+				case frontend.RowContinue:
+					section = "resume"
+				case frontend.RowNextUp:
+					section = "nextup"
+				}
+				if !slices.Contains(defaults, section) {
+					defaults = append(defaults, section)
+				}
+			}
+			for _, section := range []string{"latestmedia", "resume", "nextup"} {
+				if !slices.Contains(defaults, section) {
+					defaults = append(defaults, section)
+				}
+			}
+		} else if len(shelves) > 0 {
+			defaults = []string{"latestmedia"}
+		}
+	} else if len(i.personalViewShelves(r, i.personalShelves(r, v))) == 0 {
 		return
 	}
-	defaults := []string{"latestmedia", "resume", "nextup", "smalllibrarytiles", "none", "none", "none", "none", "none", "none"}
-	for index, value := range defaults {
+	defaults = append(defaults, "smalllibrarytiles")
+	for index := range 10 {
+		value := "none"
+		if index < len(defaults) {
+			value = defaults[index]
+		}
 		prefs["homesection"+strconv.Itoa(index)] = value
 	}
 }

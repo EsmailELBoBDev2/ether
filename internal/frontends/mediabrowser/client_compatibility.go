@@ -488,8 +488,16 @@ func (i *instance) homeSections(w http.ResponseWriter, r *http.Request) {
 		items = append(items, section)
 	}
 	if i.hasDesignerHome() {
-		for _, shelf := range i.loadedPersonalShelves(r.Context(), v, device(r)) {
-			add("LatestMedia", shelf.wireID)
+		shelves := i.loadedPersonalShelves(r.Context(), v, device(r))
+		for _, shelf := range shelves {
+			switch shelf.row.Purpose {
+			case frontend.RowContinue:
+				add("Resume", "")
+			case frontend.RowNextUp:
+				add("NextUp", "")
+			default:
+				add("LatestMedia", shelf.wireID)
+			}
 		}
 		add("SmallLibraryTiles", "")
 		jsonReply(w, i.queryResult(items, len(items), 0))

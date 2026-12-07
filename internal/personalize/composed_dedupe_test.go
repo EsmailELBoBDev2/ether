@@ -27,7 +27,7 @@ func TestComposedHomeDedupe(t *testing.T) {
 		if !availabilityFirst {
 			rows[2], rows[3] = rows[3], rows[2]
 		}
-		got := dedupeComposedRows(rows, nil)
+		got := dedupeComposedRows(rows, nil, true)
 		if !reflect.DeepEqual(got[0].Items, []core.Title{other}) || got[0].Hub.ItemCount != 1 ||
 			!reflect.DeepEqual(got[1].Items, []core.Title{episode}) {
 			t.Fatalf("unexpected continuation rows: %v, %v", got[0].Items, got[1].Items)
@@ -42,7 +42,7 @@ func TestComposedHomeDedupe(t *testing.T) {
 	whole := row("movie.new", KindNewReleases, movie)
 	whole.Look.KeepWhole = true
 	got := dedupeComposedRows([]core.HomeRow{hidden, row("home.ondeck", KindUpNext, next),
-		row("availability.movies", KindNewlyAvailMovies, movie), whole}, nil)
+		row("availability.movies", KindNewlyAvailMovies, movie), whole}, nil, true)
 	if len(got[1].Items) != 1 || len(got[3].Items) != 1 {
 		t.Fatal("a hidden resume row and a keep-whole row must retain their original behavior")
 	}

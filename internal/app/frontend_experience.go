@@ -325,6 +325,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				rows[n].PreviewOnFocus = true
 			}
 		}
+		sit.Protocol = protocol
 		sit.TitlesWatched = watchedTitles
 		arranged, err := experience.LayoutRows(ctx, layout, liveLibraries(), req, sit, rows)
 		if !extrasEnabled {

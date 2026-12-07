@@ -32,20 +32,16 @@ const (
 
 // arrangePage arranges rows under a page plan. def bounds legacy automatic picks.
 func arrangePage(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int) []core.HomeRow {
-	return arrangePageWithSkips(rows, pl, user, hc, def, nil)
-}
-
-func arrangePageWithSkips(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int, observe core.RowPreviewObserver) []core.HomeRow {
-	return dedupeComposedRows(arrangePageRows(rows, pl, user, hc, def), observe)
+	return dedupeComposedRows(arrangePageRows(rows, pl, user, hc, def), nil, true)
 }
 
 // The engine drafts its own rows. Utility producers only meet after layout,
 // when we know which rows and titles the viewer can actually see.
-func dedupeComposedRows(rows []core.HomeRow, observe core.RowPreviewObserver) []core.HomeRow {
+func dedupeComposedRows(rows []core.HomeRow, observe core.RowPreviewObserver, dedupeContinuation bool) []core.HomeRow {
 	resumeTitles := make(map[core.RatingKey]string)
 	resumeShows := make(map[core.RatingKey]string)
 	for _, row := range rows {
-		if row.Hidden || row.Kind != KindContinue {
+		if !dedupeContinuation || row.Hidden || row.Kind != KindContinue {
 			continue
 		}
 		for _, title := range row.Items {
@@ -109,6 +105,14 @@ func dedupeComposedRows(rows []core.HomeRow, observe core.RowPreviewObserver) []
 		}
 	}
 	return rows
+}
+
+// Vela refreshes both progress purposes independently and uses Next Up to
+// choose episode actions. The console uses the same candidates for a preview
+// and can show the deduped shelves.
+func dedupeContinuationFor(ctx context.Context, protocol core.Protocol) bool {
+	_, preview := previewKey(ctx)
+	return preview || protocol != "vela"
 }
 
 func arrangePageRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int) []core.HomeRow {
@@ -740,13 +744,14 @@ func (e *Engine) finalizeHomeRowsForSituation(ctx context.Context, user *core.Us
 	rows = e.applyEtherCollections(ctx, pl, user, hc, kept)
 	rows = e.skipHomeUtilityTitles(ctx, user, hc, pl, rows)
 	var arranged []core.HomeRow
+	observe := core.ObserveSkippedRowTitles(ctx)
 	if pl.page.ListOrder {
 		unwatched := unwatchedRowCounts(ctx, user, hc, pl, rows, situation)
-		observe := core.ObserveSkippedRowTitles(ctx)
-		arranged = dedupeComposedRows(arrangeListRows(rows, pl, user.ID, hc, unwatched, observe), observe)
+		arranged = arrangeListRows(rows, pl, user.ID, hc, unwatched, observe)
 	} else {
-		arranged = arrangePageWithSkips(rows, pl, user.ID, hc, def, core.ObserveSkippedRowTitles(ctx))
+		arranged = arrangePageRows(rows, pl, user.ID, hc, def)
 	}
+	arranged = dedupeComposedRows(arranged, observe, dedupeContinuationFor(ctx, situation.Protocol))
 	out := []core.HomeRow{}
 	for _, row := range arranged {
 		if !row.Hidden {
@@ -911,7 +916,8 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 			return nil, core.ErrUnauthorized
 		}
 		hc.Now = hc.Now.In(e.loc)
-		for _, row := range arrangePage(rows, e.planFor(ctx, user.ID, section), user.ID, hc, legacyHomePicks) {
+		placed := arrangePageRows(rows, e.planFor(ctx, user.ID, section), user.ID, hc, legacyHomePicks)
+		for _, row := range dedupeComposedRows(placed, nil, dedupeContinuationFor(ctx, situation.Protocol)) {
 			if !row.Hidden {
 				arranged = append(arranged, row)
 			}

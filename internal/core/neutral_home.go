@@ -7,7 +7,8 @@ import (
 
 // HomeSituation carries local time for row ranking and client context for impressions.
 type HomeSituation struct {
-	Device        string // Device class recorded with impressions.
+	Device        string   // Device class recorded with impressions.
+	Protocol      Protocol `json:"-"` // Delivery protocol, independent of the client product.
 	Daypart       string
 	Weekend       bool
 	Now           time.Time

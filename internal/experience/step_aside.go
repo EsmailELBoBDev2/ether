@@ -552,14 +552,24 @@ func (s *StepAside) viewerProgress(ctx context.Context, viewerID int64) viewerPr
 			seasons: map[core.RatingKey]struct{}{},
 			shows:   map[core.RatingKey]struct{}{},
 		}
+		var episodeShows map[core.RatingKey]core.RatingKey
+		if s.opts.Held != nil {
+			episodeShows = s.opts.Held().EpisodeShows
+		}
 		mark := func(k core.RatingKey) {
 			switch k.Kind() {
 			case core.KindMovie:
 				p.items[k] = struct{}{}
 			case core.KindEpisode:
 				p.items[k] = struct{}{}
-				p.seasons[core.SeasonKey(k.TMDB(), k.Season())] = struct{}{}
-				p.shows[core.ShowKey(k.TMDB())] = struct{}{}
+				if k.Allocated() {
+					if show := episodeShows[k]; show != 0 {
+						p.shows[show] = struct{}{}
+					}
+				} else {
+					p.seasons[core.SeasonKey(k.TMDB(), k.Season())] = struct{}{}
+					p.shows[core.ShowKey(k.TMDB())] = struct{}{}
+				}
 			}
 		}
 		if s.opts.State != nil {

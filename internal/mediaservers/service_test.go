@@ -105,6 +105,9 @@ func TestMediaBrowserSync(t *testing.T) {
 			if err != nil || len(index[protocol]) != 2 {
 				t.Fatalf("partial show must remain visible: %v, %v", index, err)
 			}
+			if err := s.updateIndex(ctx, nil, index); err != nil {
+				t.Fatal(err)
+			}
 			fail = true
 			if err = s.sync(ctx, v.ID); err == nil || s.Held(protocol).Rev != h.Rev {
 				t.Fatal("failed scan changed held titles")
@@ -115,6 +118,17 @@ func TestMediaBrowserSync(t *testing.T) {
 			}
 			if len(s.Held(protocol).Movies) != 0 || len(s.Held(protocol).Episodes) != 0 {
 				t.Fatal("removed server items still held")
+			}
+			next, err := s.indexKeys(ctx, s.held.Load())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.updateIndex(ctx, index, next); err != nil {
+				t.Fatal(err)
+			}
+			var hidden int
+			if err := s.db.QueryRow("SELECT COUNT(*) FROM media_server_hidden WHERE protocol=?", protocol).Scan(&hidden); err != nil || hidden != 0 {
+				t.Fatalf("removed server items still indexed: %d (%v)", hidden, err)
 			}
 		})
 	}
@@ -141,7 +155,7 @@ func TestSiloSync(t *testing.T) {
 			case "movie":
 				return 200, `{"items":[{"content_id":"movie","type":"movie","tmdb_id":10}]}`
 			case "series":
-				return 200, `{"items":[{"content_id":"series","type":"series"}]}`
+				return 200, `{"items":[{"content_id":"series","type":"series","tmdb_id":null}]}`
 			case "episode":
 				return 200, `{"items":[{"content_id":"episode","type":"episode","series_id":"series","season_number":1,"episode_number":1}]}`
 			}

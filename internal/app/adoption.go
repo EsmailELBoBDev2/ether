@@ -60,5 +60,25 @@ func (c mediaServerCatalog) EpisodeKeys(ctx context.Context, show core.RatingKey
 	for _, ep := range layout.Episodes {
 		out[[2]int{ep.Season, ep.Episode}] = ep.Key
 	}
+	if !show.Allocated() && layout.Order.Source == core.MetadataTMDB && layout.Order.Kind == core.OrderAired {
+		// An aired season summary can describe episodes before Ether has
+		// loaded the full season. Use the same known keys for matching and
+		// completeness, so a server can hold all of a cold show.
+		needsSummaries := false
+		for season := range layout.Seasons {
+			needsSummaries = needsSummaries || !layout.Complete[season]
+		}
+		if needsSummaries {
+			aired, err := c.AiredShowEpisodes(ctx, []core.RatingKey{show})
+			if err != nil {
+				return nil, err
+			}
+			for _, key := range aired[show] {
+				if !key.Allocated() {
+					out[[2]int{key.Season(), key.Episode()}] = key
+				}
+			}
+		}
+	}
 	return out, nil
 }

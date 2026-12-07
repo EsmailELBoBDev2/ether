@@ -33,7 +33,7 @@ func (s *Service) RunIndex(ctx context.Context) {
 		if last == nil || held != lastHeld || (held != nil && (window != lastWindow || (gen != lastCatalog && time.Since(lastBuild) >= time.Minute))) {
 			next, err := s.indexKeys(ctx, held)
 			if err == nil && !sameIndex(last, next) {
-				err = s.replaceIndex(ctx, next)
+				err = s.updateIndex(ctx, last, next)
 			}
 			if err == nil {
 				last, lastHeld, lastCatalog, lastWindow = next, held, gen, window
@@ -82,21 +82,36 @@ func (s *Service) indexKeys(ctx context.Context, held *map[core.Protocol]core.St
 	return out, nil
 }
 
-func (s *Service) replaceIndex(ctx context.Context, index map[core.Protocol]map[core.RatingKey]struct{}) error {
+func (s *Service) updateIndex(ctx context.Context, previous, next map[core.Protocol]map[core.RatingKey]struct{}) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "DELETE FROM media_server_hidden"); err != nil {
-		return err
-	}
-	for protocol, keys := range index {
-		list := make([]core.RatingKey, 0, len(keys))
-		for key := range keys {
-			list = append(list, key)
+	if previous == nil {
+		// Leadership can move between nodes. Start by reconciling the
+		// persisted state with the new leader's compiled snapshot.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM media_server_hidden"); err != nil {
+			return err
 		}
-		for chunk := range store.Chunks(list, 200) {
+	}
+	for protocol, keys := range previous {
+		removed := indexDifference(keys, next[protocol])
+		for chunk := range store.Chunks(removed, 200) {
+			args := make([]any, 1, len(chunk)+1)
+			args[0] = protocol
+			for _, key := range chunk {
+				args = append(args, key)
+			}
+			bindings := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+			if _, err := tx.ExecContext(ctx, "DELETE FROM media_server_hidden WHERE protocol=? AND key IN ("+bindings+")", args...); err != nil {
+				return err
+			}
+		}
+	}
+	for protocol, keys := range next {
+		added := indexDifference(keys, previous[protocol])
+		for chunk := range store.Chunks(added, 200) {
 			args := make([]any, 0, 2*len(chunk))
 			for _, key := range chunk {
 				args = append(args, protocol, key)
@@ -114,6 +129,18 @@ func (s *Service) replaceIndex(ctx context.Context, index map[core.Protocol]map[
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.mu.Lock()
 	s.indexRevision.Store(revision)
+	s.mu.Unlock()
 	return nil
+}
+
+func indexDifference(a, b map[core.RatingKey]struct{}) []core.RatingKey {
+	var keys []core.RatingKey
+	for key := range a {
+		if _, ok := b[key]; !ok {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }

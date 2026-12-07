@@ -46,7 +46,15 @@ type siloItem struct {
 }
 
 func (v siloItem) ids() providerIDs {
-	return providerIDs{strings.Trim(string(v.TMDB), "\""), v.IMDB, strings.Trim(string(v.TVDB), "\"")}
+	return providerIDs{siloNumericID(v.TMDB), v.IMDB, siloNumericID(v.TVDB)}
+}
+
+func siloNumericID(raw json.RawMessage) string {
+	id := strings.Trim(string(raw), "\"")
+	if id == "null" || id == "0" {
+		return ""
+	}
+	return id
 }
 
 func coordinate(n *int) int {

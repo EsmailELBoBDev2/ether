@@ -8,12 +8,59 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestRateLimitHeadersPaceByWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		limit, remaining, reset string
+		foregroundPaced         bool
+	}{
+		{name: "short window", limit: "60;w=600", foregroundPaced: true},
+		{name: "short reset", remaining: "60", reset: "600", foregroundPaced: true},
+		{name: "daily window", limit: "500;w=86400"},
+		{name: "daily reset", remaining: "500", reset: "86400"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := New(testConfig("https://indexer.example"), nil, Options{})
+				resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+				resp.Header.Set("X-RateLimit-Limit", tc.limit)
+				resp.Header.Set("X-RateLimit-Remaining", tc.remaining)
+				resp.Header.Set("X-RateLimit-Reset", tc.reset)
+				c.observeRateHeaders(t.Context(), resp)
+
+				p := c.hosts.pacer(hostKey(c.Config().URL))
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				defer cancel()
+				if err := p.wait(ctx, paceForeground, 0); err != nil {
+					t.Fatal(err)
+				}
+				if tc.foregroundPaced {
+					if _, busy := PacedRetryAfter(p.wait(ctx, paceForeground, 0)); !busy {
+						t.Fatal("short window did not pace foreground")
+					}
+					return
+				}
+				// Consume the background burst allowance with foreground work.
+				for range 20 {
+					if err := p.wait(ctx, paceForeground, 0); err != nil {
+						t.Fatalf("daily quota paced foreground: %v", err)
+					}
+				}
+				if _, busy := PacedRetryAfter(p.wait(t.Context(), paceSearch, 0)); !busy {
+					t.Fatal("daily quota did not pace background")
+				}
+			})
+		})
+	}
+}
 
 func TestServiceThrottleSurvivesRestartAndRetriesAutomatically(t *testing.T) {
 	for _, tc := range []struct {

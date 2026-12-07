@@ -162,21 +162,31 @@ func (c *Client) observeRateHeaders(ctx context.Context, resp *http.Response) st
 		}
 	}
 	remaining, remainingErr := strconv.Atoi(strings.TrimSpace(headers.Get("X-RateLimit-Remaining")))
-	if window > 0 && count > 0 {
-		c.hosts.pacer(key).noteHeader(window/time.Duration(count)*20/19, max(window, paceQuietPeriod))
-	} else if reset > 0 {
+	const maxShortWindow = 10 * time.Minute
+	// A declared window takes precedence over time left before reset.
+	validFor := max(window, paceQuietPeriod)
+	if window == 0 {
+		window, validFor = reset, reset
 		if remainingErr == nil {
 			count = remaining
 		}
-		if count > 0 {
-			c.hosts.pacer(key).noteHeader(reset/time.Duration(count)*20/19, reset)
+	}
+	throttled := rateLimitedHTTP(resp, now)
+	if window > 0 && count > 0 {
+		p := c.hosts.pacer(key)
+		if window <= maxShortWindow {
+			p.noteHeader(window/time.Duration(count)*20/19, validFor)
+		} else {
+			p.noteQuotaHeader(window, count)
 		}
 	}
-	if retry == "" && reset > 0 && (rateLimitedHTTP(resp, now) || (remainingErr == nil && remaining == 0)) {
+	if retry == "" && reset > 0 && (throttled || (remainingErr == nil && remaining == 0)) {
 		retry = strconv.FormatInt(int64((reset+time.Second-1)/time.Second), 10)
 	}
-	if pause, ok := retryafter.Parse(retry, now, maxRateLimitPause); ok && !rateLimitedHTTP(resp, now) && resp.StatusCode < 400 {
-		c.hosts.pacer(key).noteThrottle()
+	if pause, ok := retryafter.Parse(retry, now, maxRateLimitPause); ok && !throttled && resp.StatusCode < 400 {
+		if window <= maxShortWindow {
+			c.hosts.pacer(key).noteThrottle()
+		}
 		// Quotas and retry deadlines can be per account. Share pacing
 		// with the origin, and hold only the account that got this hint.
 		c.rate.mu.Lock()

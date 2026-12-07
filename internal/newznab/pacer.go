@@ -80,9 +80,7 @@ type pacer struct {
 	hint            time.Duration
 	hintUntil       time.Time
 
-	dailyInterval time.Duration
-	dailyBurst    time.Duration
-	dailyNext     time.Time
+	daily, quota backgroundQuota
 }
 
 const paceQuietPeriod = 30 * time.Minute
@@ -132,20 +130,57 @@ func (p *pacer) noteHeader(interval, validFor time.Duration) {
 	p.rearmLocked(now)
 }
 
+// backgroundQuota smooths unattended requests with room for short bursts.
+type backgroundQuota struct {
+	interval, burst time.Duration
+	next, until     time.Time
+}
+
+func (q *backgroundQuota) set(window time.Duration, limit int, until time.Time) {
+	q.interval = window / time.Duration(limit) * 20 / 19
+	q.burst = q.interval * time.Duration(max(4, min(16, limit/10)))
+	q.until = until
+}
+
+func (q *backgroundQuota) readyAt() time.Time {
+	ready := q.next.Add(-q.burst)
+	if !q.until.IsZero() && q.until.Before(ready) {
+		return q.until
+	}
+	return ready
+}
+
+func (q *backgroundQuota) depart(now time.Time) {
+	if q.interval <= 0 || (!q.until.IsZero() && !now.Before(q.until)) {
+		return
+	}
+	// Foreground bursts can spend the reserve without building up
+	// unbounded pacing debt for the background queue.
+	q.next = earlier(later(q.next, now).Add(q.interval), now.Add(q.burst+q.interval))
+}
+
 func (p *pacer) noteDailyLimit(limit int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	// Smooth unattended work across the day with room for short bursts.
-	// Interactive work still has access to the full existing daily budget.
-	p.dailyInterval = 24 * time.Hour / time.Duration(limit) * 20 / 19
-	p.dailyBurst = p.dailyInterval * time.Duration(max(4, min(16, limit/10)))
+	p.daily.set(24*time.Hour, limit, time.Time{})
 	p.rearmLocked(time.Now())
+}
+
+func (p *pacer) noteQuotaHeader(window time.Duration, limit int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	if !now.Before(p.quota.until) {
+		p.quota.next = time.Time{}
+	}
+	p.quota.set(window, limit, now.Add(window))
+	p.rearmLocked(now)
 }
 
 func (p *pacer) readyAt(now time.Time, cls paceClass) time.Time {
 	free := p.last.Add(p.shortInterval(now))
-	if cls != paceForeground && p.dailyInterval > 0 {
-		free = later(free, p.dailyNext.Add(-p.dailyBurst))
+	if cls != paceForeground {
+		free = later(free, later(p.daily.readyAt(), p.quota.readyAt()))
 	}
 	return free
 }
@@ -165,12 +200,8 @@ func (p *pacer) depart(now time.Time) {
 		p.spacing = (p.spacing*3 + sample) / 4
 	}
 	p.last = now
-	if p.dailyInterval > 0 {
-		p.dailyNext = later(p.dailyNext, now).Add(p.dailyInterval)
-		// Foreground bursts may use the reserve, but must not create
-		// an unbounded backlog of background pacing debt.
-		p.dailyNext = earlier(p.dailyNext, now.Add(p.dailyBurst+p.dailyInterval))
-	}
+	p.daily.depart(now)
+	p.quota.depart(now)
 }
 
 func earlier(a, b time.Time) time.Time {
@@ -214,8 +245,13 @@ func (p *pacer) wait(ctx context.Context, cls paceClass, headroom time.Duration)
 		free = now
 	}
 	spacing := p.shortInterval(now)
-	if cls != paceForeground && now.Before(p.dailyNext.Add(-p.dailyBurst)) {
-		spacing = max(spacing, p.dailyInterval)
+	if cls != paceForeground {
+		if now.Before(p.daily.readyAt()) {
+			spacing = max(spacing, p.daily.interval)
+		}
+		if now.Before(p.quota.readyAt()) {
+			spacing = max(spacing, p.quota.interval)
+		}
 	}
 	turn := free.Add(time.Duration(p.queuedAheadLocked(cls)) * spacing)
 	var giveUp time.Time

@@ -1189,6 +1189,20 @@ query the client sent:
 | `/ether/v1/setup/{step}/test` | The setup wizard | `{step, fields}` → `{ok, detail, fields?}`. Secrets arrive via `SecretGet`, never in this body. |
 | `/ether/v1/frontend/{key}/…` | Your frontend adapter's traffic | Any method, and the original query string (repeated keys flatten to the first value for remote plugins; hosted plugins receive every value of a repeated key, such as Subsonic's `id=1&id=2`, as an array). Ether authenticated the viewer first; you get `X-Ether-Viewer` headers, `X-Ether-Origin` (`scheme://host[:port][/prefix]` derived from the request using Ether's trusted proxy policy, with any client-supplied `X-Ether-Origin` stripped), and a request-scoped `X-Ether-Viewer-Token` for `kinds.visible`, `kinds.browse`, and remote `frontend.streamURL` callbacks — never a credential. Outside declared upload routes, bodies are capped at 1 MiB (larger gets 413). The exact request bytes always arrive base64-encoded in `bodyBase64` with the client's `contentType`; `body` additionally holds the parsed JSON value when the bytes are valid JSON, and is absent for non-JSON bodies (multipart, form-encoded, binary). The TypeScript SDK's `frontendBodyBytes(req)` returns the exact bytes. |
 
+### Remote source callbacks
+
+Ether may include an opaque `X-Ether-Resolve-Token` header on a remote
+`POST /ether/v1/kinds/{kind}/resolve` call. Echo it on any
+`POST /ether/plugin-host/sources/resolve` callbacks made during that call,
+alongside the usual plugin credential. Ether uses the token to associate
+failed or incomplete searches with the active kind resolve so it can report
+that playback is preparing. The Go, TypeScript, and Python SDKs forward the
+header automatically through their request-scoped host APIs.
+
+The token belongs to the authenticated plugin and expires when the resolve
+call ends. Callbacks with an absent, unknown, expired, or other plugin's
+token still work without the originating resolve's search state.
+
 ### Resolver source exclusions
 
 `client.exclude` is an optional list of source IDs and release IDs to leave out
@@ -32218,10 +32232,11 @@ const (
 // plugin id is the only identity a call can act as, so a plugin can
 // never name another plugin in a request body and be believed.
 type HostHandler struct {
-	host Host
-	auth CredentialResolver
-	log  *slog.Logger
-	mux  *route.Mux
+	host                   Host
+	auth                   CredentialResolver
+	log                    *slog.Logger
+	mux                    *route.Mux
+	resolveCallbackContext func(context.Context, string, string) context.Context
 }
 ``````
 
@@ -32239,6 +32254,9 @@ type HostOptions struct {
 	Host   Host
 	Auth   CredentialResolver
 	Logger *slog.Logger
+	// ResolveCallbackContext restores search state from an active kind resolve
+	// token for the authenticated plugin (Factory.ResolveCallbackContext).
+	ResolveCallbackContext func(ctx context.Context, pluginID, token string) context.Context
 }
 ``````
 
@@ -32248,7 +32266,7 @@ type HostOptions struct {
 // NewHostHandler builds the plugin-host API. Mount the result at
 // HostPath (or use Mount to register it on a mux).
 func NewHostHandler(opts HostOptions) *HostHandler {
-	h := &HostHandler{host: opts.Host, auth: opts.Auth, log: opts.Logger}
+	h := &HostHandler{host: opts.Host, auth: opts.Auth, log: opts.Logger, resolveCallbackContext: opts.ResolveCallbackContext}
 	if h.log == nil {
 		h.log = slog.Default()
 	}
@@ -32830,6 +32848,10 @@ func (h *HostHandler) resolveSources(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, maxHostBodyBytes, &q) {
 		return
 	}
+	ctx, pluginID := r.Context(), pluginIDOf(r)
+	if token := r.Header.Get(headerResolveToken); token != "" && h.resolveCallbackContext != nil {
+		ctx = h.resolveCallbackContext(ctx, pluginID, token)
+	}
 	var (
 		res core.SourceResolveResult
 		err error
@@ -32837,9 +32859,9 @@ func (h *HostHandler) resolveSources(w http.ResponseWriter, r *http.Request) {
 	if rh, ok := h.host.(interface {
 		ResolveSourcesWithResult(context.Context, string, core.SourceQuery) (core.SourceResolveResult, error)
 	}); ok {
-		res, err = rh.ResolveSourcesWithResult(r.Context(), pluginIDOf(r), q)
+		res, err = rh.ResolveSourcesWithResult(ctx, pluginID, q)
 	} else {
-		res.Candidates, err = h.host.ResolveSources(r.Context(), pluginIDOf(r), q)
+		res.Candidates, err = h.host.ResolveSources(ctx, pluginID, q)
 	}
 	if !h.finishErr(w, err) {
 		return
@@ -60842,6 +60864,24 @@ const (
 type viewerTokenContextKey struct{}
 ``````
 
+## Source: sdk/go/host.go#headerResolveToken
+
+``````
+const headerResolveToken = "X-Ether-Resolve-Token"
+``````
+
+## Source: sdk/go/host.go#resolveTokenContextKey.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: sdk/go/host.go#resolveTokenContextKey
+
+``````
+type resolveTokenContextKey struct{}
+``````
+
 ## Source: sdk/go/host.go#WithViewerToken
 
 ``````
@@ -61790,7 +61830,11 @@ func (c *RemoteHostClient) ResolveSources(ctx context.Context, q SourceQuery) ([
 // per-indexer search statuses for indexer_search queries (#733).
 func (c *RemoteHostClient) ResolveSourcesWithResult(ctx context.Context, q SourceQuery) (SourceResolveResult, error) {
 	var out SourceResolveResult
-	_, err := c.callJSON(ctx, http.MethodPost, "/ether/plugin-host/sources/resolve", q, &out, false)
+	var headers map[string]string
+	if token, _ := ctx.Value(resolveTokenContextKey{}).(string); token != "" {
+		headers = map[string]string{headerResolveToken: token}
+	}
+	_, err := c.callJSONWithHeaders(ctx, http.MethodPost, "/ether/plugin-host/sources/resolve", headers, q, &out, false)
 	if err != nil {
 		return SourceResolveResult{}, err
 	}
@@ -67172,6 +67216,9 @@ func (p *Plugin) buildContext(ctx context.Context, req RawRequest) *Context {
 	}
 	if tok := headerValue(req.Headers, HeaderViewerToken); tok != "" {
 		ctx = WithViewerToken(ctx, tok)
+	}
+	if tok := headerValue(req.Headers, headerResolveToken); tok != "" {
+		ctx = context.WithValue(ctx, resolveTokenContextKey{}, tok)
 	}
 
 	return &Context{
@@ -73177,6 +73224,7 @@ TUNNEL_PROTOCOL = "ether-tunnel-v1"
 DEFAULT_MAX_CHUNK_BYTES = 64 * 1024
 MAX_KIND_VISIBLE_IDS = 500
 HEADER_VIEWER_TOKEN = "X-Ether-Viewer-Token"
+HEADER_RESOLVE_TOKEN = "X-Ether-Resolve-Token"
 HEADER_ORIGIN = "X-Ether-Origin"
 HEADER_IDEMPOTENCY_KEY = "X-Ether-Idempotency-Key"
 
@@ -74412,6 +74460,7 @@ class RemoteHostClient:
         base_url: Optional[str] = None,
         credential: Optional[str] = None,
         viewer_token: Optional[str] = None,
+        resolve_token: Optional[str] = None,
     ) -> None:
         raw_base = base_url or os.environ.get("ETHER_HOST_URL") or "http://127.0.0.1:32450"
         self.base_url = raw_base.rstrip("/")
@@ -74431,7 +74480,7 @@ class RemoteHostClient:
         self.ai = _AIClient(self._call_json, lambda: self.viewer_token)
         self.media = _MediaClient(self._call_json, lambda: self.viewer_token)
         self.notify = _NotifyClient(self._call_json)
-        self.kinds = _KindsClient(self._call_json, lambda: self.viewer_token)
+        self.kinds = _KindsClient(self._call_json, lambda: self.viewer_token, resolve_token)
         self.runtime = _RuntimeClient(self._call_json)
         self.cache = self._Cache(self)
         self.archive = _ArchiveClient(self._call_json)
@@ -74580,8 +74629,9 @@ def create_remote_host_client(
     base_url: Optional[str] = None,
     credential: Optional[str] = None,
     viewer_token: Optional[str] = None,
+    resolve_token: Optional[str] = None,
 ) -> RemoteHostClient:
-    return RemoteHostClient(base_url=base_url, credential=credential, viewer_token=viewer_token)
+    return RemoteHostClient(base_url=base_url, credential=credential, viewer_token=viewer_token, resolve_token=resolve_token)
 
 
 # ---------------------------------------------------------------------------
@@ -74909,7 +74959,10 @@ class PluginInstance:
         host_client = (
             self._host
             if self._host is not None
-            else create_remote_host_client(viewer_token=viewer_token)
+            else create_remote_host_client(
+                viewer_token=viewer_token,
+                resolve_token=_get_header(headers, HEADER_RESOLVE_TOKEN),
+            )
         )
         settings = dict(self._current_settings)
         getter = getattr(host_client, "settings_get", None)
@@ -77876,9 +77929,11 @@ class _KindsClient:
         self,
         call_json: Callable[..., Any],
         default_viewer_token: Optional[Callable[[], str]] = None,
+        resolve_token: Optional[str] = None,
     ) -> None:
         self._call = call_json
         self._default_viewer_token = default_viewer_token
+        self._resolve_headers = {HEADER_RESOLVE_TOKEN: resolve_token} if resolve_token else None
 
     def _resolve_viewer_token(self, viewer_token: Optional[str]) -> str:
         tok = viewer_token if viewer_token is not None else (
@@ -77962,7 +78017,7 @@ class _KindsClient:
           the per-plugin daily allowance (default 20/day), answering
           ``rate_limited`` with ``retry_after_sec`` / ``retry_at`` once spent.
         """
-        result = self._call("POST", "/ether/plugin-host/sources/resolve", dict(query))
+        result = self._call("POST", "/ether/plugin-host/sources/resolve", dict(query), extra_headers=self._resolve_headers)
         return list((result or {}).get("candidates") or [])
 
     def request_nzb(self, release: Union[str, NZBIdentity]) -> SourceCandidate:
@@ -77979,7 +78034,7 @@ class _KindsClient:
 
     def resolve_sources_with_result(self, query: Union[SourceQuery, Dict[str, Any]]) -> SourceResolveResult:
         """Run ``sources.resolve`` and return candidates, search progress, or debrid policy."""
-        result = self._call("POST", "/ether/plugin-host/sources/resolve", dict(query)) or {}
+        result = self._call("POST", "/ether/plugin-host/sources/resolve", dict(query), extra_headers=self._resolve_headers) or {}
         out: Dict[str, Any] = {"candidates": list(result.get("candidates") or [])}
         if "indexers" in result and result["indexers"] is not None:
             out["indexers"] = list(result["indexers"])
@@ -78731,6 +78786,7 @@ export const MaxBadgeLabelLen = 16;
 export const PosterBadgeQuotaTitles = 200_000;
 export const MAX_KIND_VISIBLE_IDS = 500;
 export const HEADER_VIEWER_TOKEN = "X-Ether-Viewer-Token";
+export const HEADER_RESOLVE_TOKEN = "X-Ether-Resolve-Token";
 export const HEADER_ORIGIN = "X-Ether-Origin";
 export const HEADER_IDEMPOTENCY_KEY = "X-Ether-Idempotency-Key";
 
@@ -79824,6 +79880,8 @@ export interface RemoteHostOptions {
   credential?: string;
   /** Optional host-minted frontend adapter viewer token (`X-Ether-Viewer-Token`, #615). */
   viewerToken?: string;
+  /** Optional token from the current kind resolve, echoed only on source callbacks. */
+  resolveToken?: string;
   /** Optional custom fetch implementation for testing. */
   fetchImpl?: typeof fetch;
 }
@@ -79842,6 +79900,7 @@ export function createRemoteHostClient(opts: RemoteHostOptions = {}): EtherHost 
   const base = rawBase.replace(/\/+$/, "");
   const credential = opts.credential ?? readEnv("ETHER_PLUGIN_CREDENTIAL") ?? "";
   const doFetch = opts.fetchImpl ?? fetch;
+  const resolveHeaders = opts.resolveToken ? { [HEADER_RESOLVE_TOKEN]: opts.resolveToken } : undefined;
 
   const callJson = async <T>(
     method: string,
@@ -80122,11 +80181,11 @@ export function createRemoteHostClient(opts: RemoteHostOptions = {}): EtherHost 
         return r ?? { items: [] };
       },
       async resolveSources(q) {
-        const r = await callJson<import("./types.ts").SourceResolveResult>("POST", "/ether/plugin-host/sources/resolve", q);
+        const r = await callJson<import("./types.ts").SourceResolveResult>("POST", "/ether/plugin-host/sources/resolve", q, false, resolveHeaders);
         return r?.candidates ?? [];
       },
       async resolveSourcesWithResult(q) {
-        const r = await callJson<import("./types.ts").SourceResolveResult>("POST", "/ether/plugin-host/sources/resolve", q);
+        const r = await callJson<import("./types.ts").SourceResolveResult>("POST", "/ether/plugin-host/sources/resolve", q, false, resolveHeaders);
         const out: import("./types.ts").SourceResolveResult = { candidates: r?.candidates ?? [] };
         if (r?.indexers !== undefined) out.indexers = r.indexers;
         if (r?.pending !== undefined) out.pending = r.pending;
@@ -81698,6 +81757,7 @@ import {
   createRemoteHostClient,
   HEADER_IDEMPOTENCY_KEY,
   HEADER_VIEWER_TOKEN,
+  HEADER_RESOLVE_TOKEN,
   isHostedRuntime,
   type EtherHost,
   type RemoteHostOptions,
@@ -82050,14 +82110,17 @@ export function plugin<S = Record<string, unknown>>(
     const pickToken = getHeader(req.headers, "X-Ether-Pick");
     const requestId = getHeader(req.headers, "X-Ether-Request-ID");
     const viewerToken = getHeader(req.headers, HEADER_VIEWER_TOKEN);
+    const resolveToken = getHeader(req.headers, HEADER_RESOLVE_TOKEN);
     const hostClient =
       def.host ??
       (isHostedRuntime()
         ? createHostedClient()
         : createRemoteHostClient(
-            viewerToken
-              ? { ...(def.remoteHostOptions ?? {}), viewerToken }
-              : def.remoteHostOptions,
+            {
+              ...def.remoteHostOptions,
+              ...(viewerToken ? { viewerToken } : {}),
+              ...(resolveToken ? { resolveToken } : {}),
+            },
           ));
     const makeContext = (settings: S): PluginContext<S> => ({
       manifest,

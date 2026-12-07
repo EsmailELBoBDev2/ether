@@ -52,7 +52,7 @@ import { ChannelsWorkspace, type ChannelFilter, type ChannelSort } from "./Chann
 import type { ReorderPlan } from "./reorder";
 import { GuidePage } from "./GuidePage";
 import { LivePreview } from "./LivePreview";
-import { dvr } from "./dvr";
+import { dvr, newRule, type Rule } from "./dvr";
 import { DVRRecordings } from "./DVRRecordings";
 import { LiveTVSettings } from "./LiveTVSettings";
 import { ProgrammeInspector, type InspectedProgramme } from "./ProgrammeInspector";
@@ -192,6 +192,13 @@ export default function LiveTV() {
     [guideJobs.data],
   );
   const [dvrRevision, setDvrRevision] = useState(0);
+  const [recordingRule, setRecordingRule] = useState<Rule>();
+  const viewingRecordings = activeTab === "recordings";
+  const recordingsDVR = useAsync(
+    (signal) => (viewingRecordings ? dvr.status(signal) : Promise.resolve(undefined)),
+    [viewingRecordings, dvrRevision],
+  );
+  const dvrStatus = recordingsDVR.data;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsLinked = params.get("settings") === "1";
   function closeSettings() {
@@ -207,8 +214,10 @@ export default function LiveTV() {
   const search = useDebouncedValue(q, 200);
 
   useEffect(() => {
-    if (activeTab !== "recordings") setRecordingsQuery("");
-  }, [activeTab]);
+    if (viewingRecordings) return;
+    setRecordingsQuery("");
+    setRecordingRule(undefined);
+  }, [viewingRecordings]);
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -906,7 +915,7 @@ export default function LiveTV() {
               : activeTab === "looks"
                 ? styleCopy("Search styles…")
                 : activeTab === "recordings"
-                  ? t("Search…")
+                  ? t("Search recordings…")
                   : t("Find a channel or guide…")
           }
           aria-label={
@@ -922,10 +931,16 @@ export default function LiveTV() {
         />
       </div>
       {activeTab === "recordings" ? (
-        // Reserve the Add menu's width so the right-aligned search stays in place.
-        <Button className="invisible" size="sm" disabled aria-hidden>
-          <Plus size={14} />
-          {t("Add")}
+        <Button
+          className="min-w-28"
+          size="sm"
+          disabled={!dvrStatus?.available || !!recordingsDVR.error}
+          onClick={() => {
+            if (dvrStatus?.available) setRecordingRule(newRule(dvrStatus));
+          }}
+        >
+          <Plus size={14} aria-hidden />
+          {t("Add rule")}
         </Button>
       ) : (
         <AddMenu
@@ -1098,8 +1113,10 @@ export default function LiveTV() {
                 <DVRRecordings
                   channels={sorted}
                   openSettings={() => setSettingsOpen(true)}
-                  revision={dvrRevision}
+                  status={recordingsDVR}
                   search={recordingsQuery}
+                  editing={recordingRule}
+                  onEdit={setRecordingRule}
                 />
               </div>
             ) : activeTab === "guide" ? (
@@ -1454,6 +1471,7 @@ function AddMenu({
       trigger={
         <Button
           ref={trigger}
+          className="min-w-28"
           size="sm"
           onClick={() => setOpen((o) => !o)}
           aria-haspopup="menu"

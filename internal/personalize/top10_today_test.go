@@ -2,6 +2,8 @@ package personalize
 
 import (
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,5 +75,86 @@ func TestTop10TodayStudioAndViewerPageShareChart(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Fatalf("viewer %d got %v, studio showed %v", user.ID, got, want)
 		}
+	}
+}
+
+func TestTop10TodayPresentBeforeSharedModelLands(t *testing.T) {
+	ready := make(chan struct{})
+	var closeOnce sync.Once
+	release := func() { closeOnce.Do(func() { close(ready) }) }
+	t.Cleanup(release)
+
+	h := newHarness(t, func(opts *Options) { opts.Ready = ready })
+	ctx := t.Context()
+	hc := hubContext(testNow, core.DeviceTV)
+
+	// Viewer 1 builds while the background generic startup model is still held.
+	// Pre-seed a watched title from the trending list so we also verify the
+	// fallback chart stays server-wide (does not exclude viewer history).
+	watched := h.cat.lists["trending_day:movie"][0]
+	viewer1 := core.User{ID: 41, Username: "early"}
+	h.finish(viewer1.ID, watched, testNow.AddDate(0, 0, -1))
+	h.rebuild(viewer1)
+
+	if h.e.hasSharedChart() {
+		t.Fatal("shared generic model installed while Ready gate was held")
+	}
+
+	preview, err := h.e.PreviewHome(ctx, &viewer1, hc, "", 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := rowByKind(visibleEngineRows(preview.Rows), KindTop10Today)
+	if top == nil {
+		t.Fatalf("PreviewHome missing %s before shared model landed: %v", KindTop10Today, kindsOf(preview.Rows))
+	}
+	if !strings.Contains(top.Title, "Test Server") || len(top.Items) != 10 {
+		t.Fatalf("PreviewHome top 10 today = %q, %d items", top.Title, len(top.Items))
+	}
+	if !slices.ContainsFunc(top.Items, func(title core.Title) bool { return title.Key == watched }) {
+		t.Fatalf("fallback Top 10 Today excluded viewer's watched title %v", watched)
+	}
+
+	hubs, err := h.e.HomeHubsFor(ctx, &viewer1, hc, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundHub := false
+	for _, hub := range hubs {
+		if hub.ID == "home.top10.today" && len(hub.Items) == 10 {
+			foundHub = true
+			break
+		}
+	}
+	if !foundHub {
+		t.Fatalf("HomeHubsFor missing home.top10.today before shared model landed: %v", hubIDsOf(hubs))
+	}
+
+	// Once the startup generic model lands, withSharedChart switches viewer 1
+	// onto the shared snapshot and subsequent viewer builds skip duplicating it.
+	release()
+	if err := waitGenericReady(h.e, ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.e.mu.Lock()
+	shared := h.e.models[genericID]
+	m1 := h.e.models[viewer1.ID]
+	h.e.mu.Unlock()
+	merged, chartVer := h.e.withSharedChart(m1)
+	if chartVer != shared.version || len(rowsOfKind(merged, KindTop10Today)) != 1 {
+		t.Fatalf("withSharedChart version = %d (want %d), chart rows = %d", chartVer, shared.version, len(rowsOfKind(merged, KindTop10Today)))
+	}
+
+	viewer2 := core.User{ID: 42, Username: "warm"}
+	m2 := h.rebuild(viewer2)
+	if got := len(rowsOfKind(m2, KindTop10Today)); got != 0 {
+		t.Fatalf("viewer built after shared model stored %d duplicate %s rows", got, KindTop10Today)
+	}
+	preview2, err := h.e.PreviewHome(ctx, &viewer2, hc, "", 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if top2 := rowByKind(visibleEngineRows(preview2.Rows), KindTop10Today); top2 == nil || len(top2.Items) != 10 {
+		t.Fatalf("warm PreviewHome top 10 today = %v, want 10 items", top2)
 	}
 }

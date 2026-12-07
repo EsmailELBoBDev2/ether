@@ -39,6 +39,7 @@ TUNNEL_PROTOCOL = "ether-tunnel-v1"
 DEFAULT_MAX_CHUNK_BYTES = 64 * 1024
 MAX_KIND_VISIBLE_IDS = 500
 HEADER_VIEWER_TOKEN = "X-Ether-Viewer-Token"
+HEADER_RESOLVE_TOKEN = "X-Ether-Resolve-Token"
 HEADER_ORIGIN = "X-Ether-Origin"
 HEADER_IDEMPOTENCY_KEY = "X-Ether-Idempotency-Key"
 
@@ -1274,6 +1275,7 @@ class RemoteHostClient:
         base_url: Optional[str] = None,
         credential: Optional[str] = None,
         viewer_token: Optional[str] = None,
+        resolve_token: Optional[str] = None,
     ) -> None:
         raw_base = base_url or os.environ.get("ETHER_HOST_URL") or "http://127.0.0.1:32450"
         self.base_url = raw_base.rstrip("/")
@@ -1293,7 +1295,7 @@ class RemoteHostClient:
         self.ai = _AIClient(self._call_json, lambda: self.viewer_token)
         self.media = _MediaClient(self._call_json, lambda: self.viewer_token)
         self.notify = _NotifyClient(self._call_json)
-        self.kinds = _KindsClient(self._call_json, lambda: self.viewer_token)
+        self.kinds = _KindsClient(self._call_json, lambda: self.viewer_token, resolve_token)
         self.runtime = _RuntimeClient(self._call_json)
         self.cache = self._Cache(self)
         self.archive = _ArchiveClient(self._call_json)
@@ -1442,8 +1444,9 @@ def create_remote_host_client(
     base_url: Optional[str] = None,
     credential: Optional[str] = None,
     viewer_token: Optional[str] = None,
+    resolve_token: Optional[str] = None,
 ) -> RemoteHostClient:
-    return RemoteHostClient(base_url=base_url, credential=credential, viewer_token=viewer_token)
+    return RemoteHostClient(base_url=base_url, credential=credential, viewer_token=viewer_token, resolve_token=resolve_token)
 
 
 # ---------------------------------------------------------------------------
@@ -1771,7 +1774,10 @@ class PluginInstance:
         host_client = (
             self._host
             if self._host is not None
-            else create_remote_host_client(viewer_token=viewer_token)
+            else create_remote_host_client(
+                viewer_token=viewer_token,
+                resolve_token=_get_header(headers, HEADER_RESOLVE_TOKEN),
+            )
         )
         settings = dict(self._current_settings)
         getter = getattr(host_client, "settings_get", None)
@@ -4738,9 +4744,11 @@ class _KindsClient:
         self,
         call_json: Callable[..., Any],
         default_viewer_token: Optional[Callable[[], str]] = None,
+        resolve_token: Optional[str] = None,
     ) -> None:
         self._call = call_json
         self._default_viewer_token = default_viewer_token
+        self._resolve_headers = {HEADER_RESOLVE_TOKEN: resolve_token} if resolve_token else None
 
     def _resolve_viewer_token(self, viewer_token: Optional[str]) -> str:
         tok = viewer_token if viewer_token is not None else (
@@ -4824,7 +4832,7 @@ class _KindsClient:
           the per-plugin daily allowance (default 20/day), answering
           ``rate_limited`` with ``retry_after_sec`` / ``retry_at`` once spent.
         """
-        result = self._call("POST", "/ether/plugin-host/sources/resolve", dict(query))
+        result = self._call("POST", "/ether/plugin-host/sources/resolve", dict(query), extra_headers=self._resolve_headers)
         return list((result or {}).get("candidates") or [])
 
     def request_nzb(self, release: Union[str, NZBIdentity]) -> SourceCandidate:
@@ -4841,7 +4849,7 @@ class _KindsClient:
 
     def resolve_sources_with_result(self, query: Union[SourceQuery, Dict[str, Any]]) -> SourceResolveResult:
         """Run ``sources.resolve`` and return candidates, search progress, or debrid policy."""
-        result = self._call("POST", "/ether/plugin-host/sources/resolve", dict(query)) or {}
+        result = self._call("POST", "/ether/plugin-host/sources/resolve", dict(query), extra_headers=self._resolve_headers) or {}
         out: Dict[str, Any] = {"candidates": list(result.get("candidates") or [])}
         if "indexers" in result and result["indexers"] is not None:
             out["indexers"] = list(result["indexers"])

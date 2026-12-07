@@ -66,6 +66,7 @@ import {
   createRemoteHostClient,
   HEADER_IDEMPOTENCY_KEY,
   HEADER_VIEWER_TOKEN,
+  HEADER_RESOLVE_TOKEN,
   isHostedRuntime,
   type EtherHost,
   type RemoteHostOptions,
@@ -418,14 +419,17 @@ export function plugin<S = Record<string, unknown>>(
     const pickToken = getHeader(req.headers, "X-Ether-Pick");
     const requestId = getHeader(req.headers, "X-Ether-Request-ID");
     const viewerToken = getHeader(req.headers, HEADER_VIEWER_TOKEN);
+    const resolveToken = getHeader(req.headers, HEADER_RESOLVE_TOKEN);
     const hostClient =
       def.host ??
       (isHostedRuntime()
         ? createHostedClient()
         : createRemoteHostClient(
-            viewerToken
-              ? { ...(def.remoteHostOptions ?? {}), viewerToken }
-              : def.remoteHostOptions,
+            {
+              ...def.remoteHostOptions,
+              ...(viewerToken ? { viewerToken } : {}),
+              ...(resolveToken ? { resolveToken } : {}),
+            },
           ));
     const makeContext = (settings: S): PluginContext<S> => ({
       manifest,

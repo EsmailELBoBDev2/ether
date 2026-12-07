@@ -337,6 +337,9 @@ func (p *Plugin) buildContext(ctx context.Context, req RawRequest) *Context {
 	if tok := headerValue(req.Headers, HeaderViewerToken); tok != "" {
 		ctx = WithViewerToken(ctx, tok)
 	}
+	if tok := headerValue(req.Headers, headerResolveToken); tok != "" {
+		ctx = context.WithValue(ctx, resolveTokenContextKey{}, tok)
+	}
 
 	return &Context{
 		Context:        ctx,

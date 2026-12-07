@@ -368,6 +368,10 @@ const (
 
 type viewerTokenContextKey struct{}
 
+const headerResolveToken = "X-Ether-Resolve-Token"
+
+type resolveTokenContextKey struct{}
+
 // WithViewerToken attaches the host-minted X-Ether-Viewer-Token from an
 // incoming frontend adapter request onto ctx so KindVisible and KindBrowse
 // authenticate as that request's viewer without passing a viewer ID (#615).
@@ -1125,7 +1129,11 @@ func (c *RemoteHostClient) ResolveSources(ctx context.Context, q SourceQuery) ([
 // per-indexer search statuses for indexer_search queries (#733).
 func (c *RemoteHostClient) ResolveSourcesWithResult(ctx context.Context, q SourceQuery) (SourceResolveResult, error) {
 	var out SourceResolveResult
-	_, err := c.callJSON(ctx, http.MethodPost, "/ether/plugin-host/sources/resolve", q, &out, false)
+	var headers map[string]string
+	if token, _ := ctx.Value(resolveTokenContextKey{}).(string); token != "" {
+		headers = map[string]string{headerResolveToken: token}
+	}
+	_, err := c.callJSONWithHeaders(ctx, http.MethodPost, "/ether/plugin-host/sources/resolve", headers, q, &out, false)
 	if err != nil {
 		return SourceResolveResult{}, err
 	}

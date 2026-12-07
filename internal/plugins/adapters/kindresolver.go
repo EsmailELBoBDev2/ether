@@ -4010,6 +4010,9 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 		ctx, searchState = withResolveSearchState(ctx)
 	}
 	ctx = plugins.WithResolveSliceHook(ctx, searchState.beginSlice)
+	ctx = plugins.WithResolveCallback(ctx, func(callbackCtx context.Context) context.Context {
+		return context.WithValue(callbackCtx, resolveSearchStateKey{}, searchState)
+	})
 	unit := resolveUnitKey{pluginID: rec.PluginID, library: lib.Key, parent: item.ParentID}
 	if !item.Playable {
 		unit.parent = ""

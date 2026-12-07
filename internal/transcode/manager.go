@@ -1363,6 +1363,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		packetSampleTime = time.Since(probeStarted)
 		if copySample.complete {
 			req.Info.Keyframes = copySample.points
+			req.Info.KeyframesSource = ""
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1554,6 +1555,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		indexed := sample.complete || sampledRamp
 		if indexed {
 			req.Info.Keyframes = points
+			req.Info.KeyframesSource = ""
 			adaptiveCopyAligned = req.AdaptiveHLS && copyStart.closed && sample.complete && adaptiveCopyIndex(req.Info, base, copyStart.next, segDur)
 		}
 		if indexed || len(opening) > oldOpeningCount {

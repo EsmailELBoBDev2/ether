@@ -165,10 +165,15 @@ func (g *generation) markIndexReady() {
 
 // setIndex installs keyframe points read in the background, updating the
 // generation's TimeMap and published MediaInfo atomically.
-func (g *generation) setIndex(points []IndexPoint) {
+func (g *generation) setIndex(points []IndexPoint, source core.KeyframeIndexSource) {
 	g.mu.Lock()
 	g.tmap.Points = points
 	g.info.Keyframes = keyframesOf(points)
+	if len(points) > 0 {
+		g.info.KeyframesSource = source
+	} else {
+		g.info.KeyframesSource = ""
+	}
 	g.mu.Unlock()
 }
 

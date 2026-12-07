@@ -7,6 +7,8 @@ import (
 	"io"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 func box(k string, bs ...[]byte) []byte {
@@ -293,7 +295,10 @@ func TestMP4LargeMoovSkipsAudioTracks(t *testing.T) {
 	}
 	b := bytes.Join([][]byte{ftyp, mdat, moov}, nil)
 	r := &recordIndexReader{Reader: bytes.NewReader(b)}
-	p := containerIndex(context.Background(), r, int64(len(b)))
+	p, source := containerIndexWithSource(context.Background(), r, int64(len(b)))
+	if source != core.KeyframeIndexMP4STSS {
+		t.Fatalf("source = %q, want %q", source, core.KeyframeIndexMP4STSS)
+	}
 	want := []IndexPoint{{24, 0}, {54, 2100 * time.Millisecond}, {124, 4 * time.Second}}
 	if len(p) != len(want) {
 		t.Fatalf("points = %+v, want %+v", p, want)
@@ -313,4 +318,78 @@ func TestMP4LargeMoovSkipsAudioTracks(t *testing.T) {
 	if totalRead >= 64<<10 {
 		t.Fatalf("read %d bytes from oversized moov; audio stbl was not skipped", totalRead)
 	}
+}
+
+func TestContainerIndexProvenance(t *testing.T) {
+	t.Run("non-fragmented MP4 stss", func(t *testing.T) {
+		b := indexedMP4(false)
+		pts, src := containerIndexWithSource(context.Background(), bytes.NewReader(b), int64(len(b)))
+		if len(pts) == 0 || src != core.KeyframeIndexMP4STSS {
+			t.Fatalf("got (%d pts, %q), want (>0, %q)", len(pts), src, core.KeyframeIndexMP4STSS)
+		}
+	})
+
+	t.Run("fragmented MP4 sidx", func(t *testing.T) {
+		ftyp := box("ftyp", []byte("iso60000"))
+		moov := box("moov", box("mvhd", words(0, 0, 0, 1000)))
+		sidx := box("sidx", words(0, 1, 1000, 0, 0, 0x00000002, 100, 2000, 0, 100, 2000, 0))
+		b := bytes.Join([][]byte{ftyp, moov, sidx, make([]byte, 200)}, nil)
+		pts, src := containerIndexWithSource(context.Background(), bytes.NewReader(b), int64(len(b)))
+		if len(pts) != 2 || src != core.KeyframeIndexMP4SIDX {
+			t.Fatalf("got (%d pts, %q), want (2, %q)", len(pts), src, core.KeyframeIndexMP4SIDX)
+		}
+	})
+
+	t.Run("hybrid MP4 with mvex and stss does not claim MP4STSS", func(t *testing.T) {
+		ftyp := box("ftyp", []byte("iso60000"))
+		mdat := box("mdat", make([]byte, 256))
+		stbl := box("stbl",
+			box("stsz", words(0, 0, 3, 10, 20, 30)),
+			box("stco", words(0, 3, 24, 44, 74)),
+			box("stsc", words(0, 1, 1, 1, 1)),
+			box("stts", words(0, 1, 3, 1000)),
+			box("stss", words(0, 2, 1, 3)),
+		)
+		trak := box("trak", box("mdia",
+			box("hdlr", append(words(0, 0), []byte("vide")...)),
+			box("mdhd", words(0, 0, 0, 1000)),
+			box("minf", stbl),
+		))
+		moov := box("moov", box("mvhd", words(0, 0, 0, 1000)), box("mvex"), trak)
+		b := bytes.Join([][]byte{ftyp, mdat, moov}, nil)
+		pts, src := containerIndexWithSource(context.Background(), bytes.NewReader(b), int64(len(b)))
+		if len(pts) != 2 || src != "" {
+			t.Fatalf("got (%d pts, %q), want (2, empty provenance)", len(pts), src)
+		}
+	})
+
+	t.Run("MP4 without stss box does not claim MP4STSS", func(t *testing.T) {
+		ftyp := box("ftyp", []byte("isom0000"))
+		mdat := box("mdat", make([]byte, 256))
+		stbl := box("stbl",
+			box("stsz", words(0, 0, 3, 10, 20, 30)),
+			box("stco", words(0, 3, 24, 44, 74)),
+			box("stsc", words(0, 1, 1, 1, 1)),
+			box("stts", words(0, 1, 3, 1000)),
+		)
+		trak := box("trak", box("mdia",
+			box("hdlr", append(words(0, 0), []byte("vide")...)),
+			box("mdhd", words(0, 0, 0, 1000)),
+			box("minf", stbl),
+		))
+		moov := box("moov", box("mvhd", words(0, 0, 0, 1000)), trak)
+		b := bytes.Join([][]byte{ftyp, mdat, moov}, nil)
+		pts, src := containerIndexWithSource(context.Background(), bytes.NewReader(b), int64(len(b)))
+		if len(pts) != 3 || src != "" {
+			t.Fatalf("got (%d pts, %q), want (3, empty provenance)", len(pts), src)
+		}
+	})
+
+	t.Run("Matroska Cues tagged as mkv_cues", func(t *testing.T) {
+		b, _ := indexedMKV()
+		pts, src := containerIndexWithSource(context.Background(), bytes.NewReader(b), int64(len(b)))
+		if len(pts) == 0 || src != core.KeyframeIndexMKVCues {
+			t.Fatalf("got (%d pts, %q), want (>0, %q)", len(pts), src, core.KeyframeIndexMKVCues)
+		}
+	})
 }

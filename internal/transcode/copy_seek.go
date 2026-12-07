@@ -28,6 +28,14 @@ var copyKeyframeWindows = []time.Duration{6 * time.Second, 20 * time.Second}
 
 const copyKeyframeProbeTimeout = 3 * time.Second
 
+func isMP4Container(container string) bool {
+	switch NormalizeContainer(strings.ToLower(strings.TrimSpace(container))) {
+	case "mp4", "mov", "m4v":
+		return true
+	}
+	return false
+}
+
 func isSelfIndexedCopyContainer(container string) bool {
 	switch NormalizeContainer(strings.ToLower(strings.TrimSpace(container))) {
 	case "mp4", "mov", "m4v", "mkv", "matroska":
@@ -36,25 +44,49 @@ func isSelfIndexedCopyContainer(container string) bool {
 	return false
 }
 
+// canBoundCopyOriginProbe reports whether reduced ffprobe probesize and
+// analyzeduration cannot alter format.start_time. Only a non-fragmented MP4
+// with a full moov qualifies (libavformat reads every track's start_time from
+// moov headers without scanning media packets). Fragmented MP4, Matroska, and
+// transport streams must keep default probe limits so late streams and moof
+// start_time discovery remain exact.
+func canBoundCopyOriginProbe(info core.MediaInfo) bool {
+	if !isMP4Container(info.Container) {
+		return false
+	}
+	// KeyframeIndexMP4STSS is tagged only for non-fragmented MP4 moov/stss
+	// tables (no mvex). Native MP4 probing also rejects mvex and requires a
+	// full moov before setting Has64bitOffsets and OptimizedForStreaming.
+	return info.KeyframesSource == core.KeyframeIndexMP4STSS ||
+		(info.Has64bitOffsets != nil && info.OptimizedForStreaming != nil)
+}
+
 // indexedCopyOrigin resolves the copy presentation origin and opening GOP
-// boundary directly from a container keyframe index, avoiding an ffprobe
-// packet scan over the source when closed-GOP / decode-lead inspection is
-// not needed.
+// boundary directly from a complete non-fragmented MP4 stss keyframe index,
+// rebasing by format.start_time to match ffmpeg -start_at_zero. When the index
+// provenance or format start offset cannot be proved exact, it returns false so
+// callers fall back to continuousCopyOrigin.
 func indexedCopyOrigin(info core.MediaInfo, at time.Duration) (copyOpening, bool) {
-	if !isSelfIndexedCopyContainer(info.Container) || len(info.Keyframes) == 0 {
+	if !isMP4Container(info.Container) || info.KeyframesSource != core.KeyframeIndexMP4STSS ||
+		len(info.Keyframes) == 0 || info.FormatStartTime == nil {
 		return copyOpening{}, false
 	}
-	// Container indexes are zero-based; if the first keyframe is shifted well
-	// past zero, fall back to ffprobe so format.start_time rebasing matches.
-	if info.Keyframes[0].Time < 0 || info.Keyframes[0].Time > 100*time.Millisecond {
+	startOffset := *info.FormatStartTime
+	// Match copyKeyframes, which rebases every packet PTS by format.start_time.
+	// Allow 1ms tolerance for ffprobe's 6-decimal formatting vs float64 ticks.
+	first := info.Keyframes[0].Time - startOffset
+	if first < -time.Millisecond || first > 100*time.Millisecond {
 		return copyOpening{}, false
 	}
 	var origin time.Duration
 	found := false
 	for _, k := range info.Keyframes {
-		t := k.Time
-		if t < 0 {
+		t := k.Time - startOffset
+		if t < -time.Millisecond {
 			continue
+		}
+		if t < 0 {
+			t = 0
 		}
 		if (at == 0 && (!found || t < origin)) || (t <= at && (!found || t > origin)) {
 			origin, found = t, true
@@ -65,8 +97,15 @@ func indexedCopyOrigin(info core.MediaInfo, at time.Duration) (copyOpening, bool
 	}
 	var next time.Duration
 	for _, k := range info.Keyframes {
-		if k.Time > origin && (next == 0 || k.Time < next) {
-			next = k.Time
+		t := k.Time - startOffset
+		if t < -time.Millisecond {
+			continue
+		}
+		if t < 0 {
+			t = 0
+		}
+		if t > origin && (next == 0 || t < next) {
+			next = t
 		}
 	}
 	if next == 0 && info.Duration > origin && info.Duration-origin <= 20*time.Second {
@@ -240,6 +279,7 @@ func (m *Manager) continuousCopyOrigin(ctx context.Context, s runSpec, life *enc
 	haveMeasured := false
 	entries := "packet=pts_time,dts_time,flags:format=start_time"
 	selfIndexed := isSelfIndexedCopyContainer(s.Info.Container)
+	boundProbe := canBoundCopyOriginProbe(s.Info)
 	for i, window := range copyKeyframeWindows {
 		from := max(0, s.Start-window)
 		span := s.Start - from + window
@@ -253,12 +293,21 @@ func (m *Manager) continuousCopyOrigin(ctx context.Context, s runSpec, life *enc
 				span = window + 500*time.Millisecond
 			} else if haveMeasured {
 				// Origin is already known; extend forward from it rather than
-				// re-reading a wide prefix before the seek target.
-				from = sample.origin
+				// re-reading a wide prefix before the seek target. Round past
+				// millisecond truncation so ffprobe does not snap back to the
+				// previous GOP and omit the next keyframe.
+				if sample.origin > 0 {
+					from = copyOriginSeek(sample.origin)
+				} else {
+					from = 0
+				}
 				span = window
 			}
 		}
-		args := []string{"-hide_banner", "-v", "error", "-probesize", "524288", "-analyzeduration", "500000"}
+		args := []string{"-hide_banner", "-v", "error"}
+		if boundProbe {
+			args = append(args, "-probesize", "524288", "-analyzeduration", "500000")
+		}
 		args = append(args, inputSafetyArgs(s.Input, false)...)
 		args = append(args, httpInputArgs(s.Input, false)...)
 		args = appendInputHeaders(args, s.commandHeaders())

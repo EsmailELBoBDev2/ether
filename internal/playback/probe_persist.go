@@ -69,6 +69,11 @@ func persistedProbeFacts(info core.MediaInfo) (core.MediaInfo, bool) {
 	}
 	out := info
 	out.Keyframes = nil
+	out.KeyframesSource = ""
+	if info.FormatStartTime != nil {
+		v := *info.FormatStartTime
+		out.FormatStartTime = &v
+	}
 	out.Streams = make([]core.StreamInfo, 0, len(info.Streams))
 	for _, s := range info.Streams {
 		if s.External {
@@ -117,6 +122,7 @@ func cloneProbeCache(src *probeCache) *probeCache {
 		releaseID:    src.releaseID,
 		info:         core.CloneMediaInfo(src.info),
 		points:       append([]IndexPoint(nil), src.points...),
+		pointsSource: src.pointsSource,
 		needsAugment: src.needsAugment,
 		nzbHash:      src.nzbHash,
 	}

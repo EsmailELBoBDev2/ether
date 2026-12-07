@@ -1169,7 +1169,8 @@ type MediaInfo struct {
 	Chapters              []Chapter     `json:"chapters,omitempty"`
 	ChaptersProbed        bool          `json:"chaptersProbed,omitempty"`
 	Container             string        `json:"container"` // mkv, mp4, avi, mpegts
-	Duration              time.Duration `json:"duration"`
+	Duration              time.Duration  `json:"duration"`
+	FormatStartTime       *time.Duration `json:"formatStartTime,omitempty"` // libavformat format.start_time when proved
 	DurationEstimated     bool          `json:"durationEstimated,omitempty"` // duration inferred from bitrate
 	Size                  int64         `json:"size"`
 	FileSize              int64         `json:"fileSize,omitempty"` // measured or known file bytes, even when stream facts are estimated
@@ -1180,8 +1181,9 @@ type MediaInfo struct {
 	// Keyframes is the container's keyframe/cue index, sorted, when it was
 	// read on open or probe; empty when unknown. Not serialized: it can hold
 	// thousands of points (additive).
-	Keyframes    []KeyframePoint `json:"-"`
-	CopyTimeline *CopyTimeline   `json:",omitempty"`
+	Keyframes       []KeyframePoint     `json:"-"`
+	KeyframesSource KeyframeIndexSource `json:"-"`
+	CopyTimeline    *CopyTimeline       `json:",omitempty"`
 }
 
 // HasPlayableMedia reports whether probed facts describe something a client

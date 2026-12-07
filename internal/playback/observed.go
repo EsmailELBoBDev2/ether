@@ -67,6 +67,7 @@ func (m *Manager) ResumedVersion(ctx context.Context, user *core.User, key core.
 				if sanitized, ok := persistedProbeFacts(g.infoSnapshot()); ok && rememberedInfoCodecCurrent(sanitized, caps) {
 					m.mu.Unlock()
 					sanitized.Keyframes = nil
+					sanitized.KeyframesSource = ""
 					return sanitized, rp.Release, rp.VersionSelector, true
 				}
 			}
@@ -79,6 +80,7 @@ func (m *Manager) ResumedVersion(ctx context.Context, user *core.User, key core.
 	}
 	info := facts.info
 	info.Keyframes = nil
+	info.KeyframesSource = ""
 	return info, rp.Release, rp.VersionSelector, true
 }
 

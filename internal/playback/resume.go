@@ -541,6 +541,7 @@ func (s *resumeStore) liveProbeHash(userID int64, key core.RatingKey, releaseID,
 		releaseID:    got.probe.releaseID,
 		info:         copyInfo,
 		points:       append([]IndexPoint(nil), got.probe.points...),
+		pointsSource: got.probe.pointsSource,
 		needsAugment: got.probe.needsAugment,
 		nzbHash:      got.probe.nzbHash,
 	}

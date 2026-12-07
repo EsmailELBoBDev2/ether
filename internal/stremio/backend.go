@@ -549,6 +549,7 @@ func convertWith(streams []stream, req core.SearchRequest, packs bool, opts conv
 		}
 		labels := s.Name + "\n" + s.Title + "\n" + s.Description
 		rel.DebridCached, rel.DebridUncached = debridHints(labels)
+		rel.PlainAddonStream = len(s.BehaviorHints.ProxyHeaders.Request) == 0
 		rel.StreamUncached = (s.BehaviorHints.Cached != nil && !*s.BehaviorHints.Cached) || uncachedLabel.MatchString(labels)
 		switch {
 		case hash != "":

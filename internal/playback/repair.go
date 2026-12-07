@@ -50,6 +50,7 @@ func (m *Manager) PlaybackProgress(userID int64, clientID string, key core.Ratin
 		stateChanged := s.viewerAt.IsZero() || s.viewerState != state
 		newPos := max(0, position)
 		s.viewing.observe(now, newPos, state, s == watching)
+		m.confirmRedirect(s, newPos, state, now)
 		s.viewerPosition = newPos
 		s.viewerAt = now
 		s.lastProgressAt = now

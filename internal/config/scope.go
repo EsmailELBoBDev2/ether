@@ -71,6 +71,7 @@ var sectionScopes = map[string]Scope{
 // and node-local settings.
 var mixedSections = map[string]map[string]Scope{
 	"server": {
+		"mediaDelivery":            Shared,
 		"trustedProxyCIDRs":        Local,
 		"homeNetworks":             Local,
 		"port":                     Local,
@@ -111,7 +112,6 @@ var mixedSections = map[string]map[string]Scope{
 		"secureConnections":          Shared,
 		"usePlexMetadata":            Shared,
 		"disableWebhooks":            Shared,
-		"delivery":                   Shared,
 		// Each node is reached through its own port forward.
 		"useUpnp":    Local,
 		"publicPort": Local,
@@ -394,6 +394,7 @@ func mergeShared(local Config, sharedJSON []byte) (Config, []string, error) {
 	upgradeFrontendPublishedAddresses(shared)
 	keepStoredAutoUpdate(shared)
 	migrateExtrasDefaultOn(shared)
+	migrateMediaDelivery(shared)
 	resetPreStandardQuality(shared)
 	settled := normalizeSharedDocument(shared)
 	base, _ := splitDoc(toDoc(Defaults("")))

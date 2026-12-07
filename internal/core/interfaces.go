@@ -974,10 +974,12 @@ type MIMESource interface {
 // the host in the URL so a redirect is auditable without logging a signed
 // link; it is display metadata, never part of the address.
 type DirectSourceLink struct {
-	URL      string
-	Provider string
-	Edge     string
-	Expires  time.Time
+	Addon      bool
+	CachedHead bool
+	URL        string
+	Provider   string
+	Edge       string
+	Expires    time.Time
 }
 
 // DirectURLSource is implemented by a MediaSource whose bytes also exist at a
@@ -1168,19 +1170,19 @@ type Chapter struct {
 const ProbeFactsVersion = 11
 
 type MediaInfo struct {
-	Has64bitOffsets       *bool         `json:"has64bitOffsets,omitempty"`
-	OptimizedForStreaming *bool         `json:"optimizedForStreaming,omitempty"`
-	Chapters              []Chapter     `json:"chapters,omitempty"`
-	ChaptersProbed        bool          `json:"chaptersProbed,omitempty"`
-	Container             string        `json:"container"` // mkv, mp4, avi, mpegts
+	Has64bitOffsets       *bool          `json:"has64bitOffsets,omitempty"`
+	OptimizedForStreaming *bool          `json:"optimizedForStreaming,omitempty"`
+	Chapters              []Chapter      `json:"chapters,omitempty"`
+	ChaptersProbed        bool           `json:"chaptersProbed,omitempty"`
+	Container             string         `json:"container"` // mkv, mp4, avi, mpegts
 	Duration              time.Duration  `json:"duration"`
-	FormatStartTime       *time.Duration `json:"formatStartTime,omitempty"` // libavformat format.start_time when proved
-	DurationEstimated     bool          `json:"durationEstimated,omitempty"` // duration inferred from bitrate
-	Size                  int64         `json:"size"`
-	FileSize              int64         `json:"fileSize,omitempty"` // measured or known file bytes, even when stream facts are estimated
-	BitrateKbps           int           `json:"bitrateKbps"`
-	Streams               []StreamInfo  `json:"streams"`
-	Estimated             bool          `json:"estimated"` // derived from release name, not probed
+	FormatStartTime       *time.Duration `json:"formatStartTime,omitempty"`   // libavformat format.start_time when proved
+	DurationEstimated     bool           `json:"durationEstimated,omitempty"` // duration inferred from bitrate
+	Size                  int64          `json:"size"`
+	FileSize              int64          `json:"fileSize,omitempty"` // measured or known file bytes, even when stream facts are estimated
+	BitrateKbps           int            `json:"bitrateKbps"`
+	Streams               []StreamInfo   `json:"streams"`
+	Estimated             bool           `json:"estimated"` // derived from release name, not probed
 
 	// Keyframes is the container's keyframe/cue index, sorted, when it was
 	// read on open or probe; empty when unknown. Not serialized: it can hold

@@ -1944,6 +1944,11 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 			return nil
 		}
 	}
+	if t.SourceError {
+		if delivery, ok := b.deps.Playback.(core.MediaRedirector); ok {
+			delivery.RedirectFailed(s.playID)
+		}
+	}
 	if s.live {
 		if s.public.Protocol == "vela" && (t.State == "playing" || t.State == "paused" || t.State == "buffering") {
 			if live, ok := b.deps.Live.(interface {

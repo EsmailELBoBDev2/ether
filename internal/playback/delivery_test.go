@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -85,7 +86,7 @@ func TestDirectDeliveryAnswersAdoptedGeneration(t *testing.T) {
 	// The harness clock is frozen, so advancing it makes the touch observable.
 	h.clock.Advance(30 * time.Second)
 
-	link, ok := h.m.DirectDelivery(ps.ID)
+	link, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, "")
 	if !ok {
 		t.Fatal("DirectDelivery refused a session still on its adopted generation")
 	}
@@ -114,7 +115,7 @@ func TestDirectDeliveryUnknownSession(t *testing.T) {
 	ps := h.prepare(owner, movieKey, "c1")
 
 	for _, id := range []string{"", "nope", ps.ID + "-x"} {
-		if link, ok := h.m.DirectDelivery(id); ok || link.URL != "" {
+		if link, ok := h.m.MediaRedirect(context.Background(), id, true, false, ""); ok || link.URL != "" {
 			t.Fatalf("DirectDelivery(%q) = %+v, %v; want the zero link and !ok", id, link, ok)
 		}
 	}
@@ -129,7 +130,7 @@ func TestDirectDeliveryNeedsDirectURLSource(t *testing.T) {
 	if _, isDirect := ps.Source.(core.DirectURLSource); isDirect {
 		t.Fatal("test premise: the unwrapped fixture source answers DirectURL")
 	}
-	if link, ok := h.m.DirectDelivery(ps.ID); ok || link.URL != "" {
+	if link, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, ""); ok || link.URL != "" {
 		t.Fatalf("DirectDelivery = %+v, %v; want the zero link and !ok", link, ok)
 	}
 	if !relayKeepsServing(h.m.lookup(ps.ID)) {
@@ -154,7 +155,7 @@ func TestDirectDeliveryRefusedAfterTSSwap(t *testing.T) {
 
 	// The baseline: on the adopted .ts generation the redirect is answered, so
 	// a later refusal cannot be blamed on the container or on a missing link.
-	if _, ok := h.m.DirectDelivery(ps.ID); !ok {
+	if _, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, ""); !ok {
 		t.Fatal("DirectDelivery refused the original .ts generation")
 	}
 
@@ -186,7 +187,7 @@ func TestDirectDeliveryRefusedAfterTSSwap(t *testing.T) {
 	if sess := h.m.lookup(ps.ID); sess.cur == sess.virtualGen {
 		t.Fatal("test premise: the session is still on its adopted generation")
 	}
-	if link, ok := h.m.DirectDelivery(ps.ID); ok {
+	if link, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, ""); ok {
 		t.Fatalf("DirectDelivery answered with %+v after a spliceable .ts swap: a 307 cannot remap the client's offsets", link)
 	}
 	// The relay still answers the same request the redirect had to refuse.
@@ -206,7 +207,7 @@ func TestDirectDeliveryRefusedAfterMatroskaFailover(t *testing.T) {
 	h := deliveryHarness(t, []*fakeRelease{mkv("A", size, 100*time.Second), mkv("B", size, 100*time.Second)}, []string{"A", "B"})
 	ps := h.prepare(owner, movieKey, "c1")
 
-	if _, ok := h.m.DirectDelivery(ps.ID); !ok {
+	if _, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, ""); !ok {
 		t.Fatal("DirectDelivery refused the adopted .mkv generation")
 	}
 	if _, err := h.m.Failover(context.Background(), ps.ID, 12*time.Second); err != nil {
@@ -219,7 +220,7 @@ func TestDirectDeliveryRefusedAfterMatroskaFailover(t *testing.T) {
 	if swapped.Resolution == nil || swapped.Resolution.Release.ID != "B" {
 		t.Fatalf("release after failover = %+v, want B", swapped.Resolution)
 	}
-	if link, ok := h.m.DirectDelivery(ps.ID); ok {
+	if link, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, ""); ok {
 		t.Fatalf("DirectDelivery answered with %+v after a Matroska failover", link)
 	}
 	// A Matroska direct-play handoff cannot continue the client's byte stream,
@@ -231,5 +232,43 @@ func TestDirectDeliveryRefusedAfterMatroskaFailover(t *testing.T) {
 	}
 	if relayKeepsServing(h.m.lookup(ps.ID)) {
 		t.Fatal("premise: Matroska is not spliceable, so the relay must refuse this session too")
+	}
+}
+
+func TestRedirectRetryRelaysSessionAndQuarantinesHost(t *testing.T) {
+	h := deliveryHarness(t, []*fakeRelease{mkv("A", 100_000, 100*time.Second)}, []string{"A"})
+	ctx := context.Background()
+	first := h.prepare(owner, movieKey, "first")
+	read := func(id string, preview bool) bool {
+		_, ok := h.m.MediaRedirect(ctx, id, true, preview, "bytes=0-")
+		return ok
+	}
+	if !read(first.ID, true) || !read(first.ID, false) {
+		t.Fatal("initial range should redirect after the authorization hop")
+	}
+	if read(first.ID, false) {
+		t.Fatal("the first retry should relay")
+	}
+	second := h.prepare(owner, movieKey, "second")
+	if read(first.ID, false) || read(second.ID, false) {
+		t.Fatal("subsequent session reads and another viewer of that host should relay")
+	}
+}
+
+func TestAddonDeliveryRefusesConfiguredCredentials(t *testing.T) {
+	cfg := config.Config{
+		Indexers: []config.Indexer{{Kind: config.IndexerKindStremio, URL: "https://addon.example/mode=video%7Ckey=manifest-secret/manifest.json"}},
+		Debrid:   config.Debrid{Providers: []config.DebridProvider{{APIKey: "provider-secret"}}},
+	}
+	for _, target := range []string{
+		"https://media.example/manifest-secret/movie.mkv",
+		"https://media.example/provider%252Dsecret/movie.mkv",
+	} {
+		if !sensitiveAddonURL(target, cfg) {
+			t.Fatal("configured credentials made the URL ineligible")
+		}
+	}
+	if sensitiveAddonURL("https://media.example/public/movie.mkv", cfg) {
+		t.Fatal("a clean final URL should remain eligible")
 	}
 }

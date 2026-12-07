@@ -71,6 +71,8 @@ type Payload struct {
 	// would receive the signed URL as Go's Referer header, token included,
 	// from an authority the provider never approved.
 	OnReplayEdge bool `json:"onReplayEdge,omitempty"`
+	// PlainAddonStream records that the add-on declared no request headers.
+	PlainAddonStream bool `json:"plainAddonStream,omitempty"`
 	// Redirectable records the provider's promise that a player can fetch
 	// URL unaided (Debridge). It travels with URL and is replaced with it.
 	Redirectable bool                `json:"redirectable,omitempty"`

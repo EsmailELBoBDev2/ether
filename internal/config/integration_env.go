@@ -91,6 +91,17 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 			return nil, err
 		}
 	}
+	const mediaDelivery = "ETHER_MEDIA_DELIVERY"
+	if mode := strings.ToLower(strings.TrimSpace(os.Getenv(mediaDelivery))); mode != "" {
+		switch mode {
+		case DeliveryRelay, DeliveryAuto, DeliveryRedirect:
+		default:
+			return nil, fmt.Errorf("%s: expected relay, auto, or redirect", mediaDelivery)
+		}
+		if err := add("server.mediaDelivery", mediaDelivery, mode); err != nil {
+			return nil, err
+		}
+	}
 	const seekPreviews = "ETHER_SEEK_PREVIEWS"
 	if raw := strings.ToLower(strings.TrimSpace(os.Getenv(seekPreviews))); raw != "" {
 		enabled, err := strconv.ParseBool(raw)

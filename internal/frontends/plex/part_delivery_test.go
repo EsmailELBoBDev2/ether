@@ -18,7 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/resolver"
 )
 
-// plex.delivery = "redirect": what an authorised direct-play part read is answered
+// server.mediaDelivery = "redirect": what an authorised direct-play part read is answered
 // with, what an unauthorised or mixed-credential one is NOT answered with, and what
 // the log is allowed to contain. A URL-authenticated read takes two hops because a
 // redirected request names the URL that redirected it (delivery_grant.go); a
@@ -77,7 +77,7 @@ func deliveryFixture(t *testing.T, delivery string) (*fixture, *deliveryEngine, 
 	cfg.Quality.Profiles = []core.QualityProfile{{Name: "test", MaxHeight: 1080}}
 	cfg.Quality.Rules = nil
 	cfg.Quality.DefaultAway = ""
-	cfg.Plex.Delivery = delivery
+	cfg.Server.MediaDelivery = delivery
 	releases := []core.Release{{ID: "hd", GUID: "hd", Indexer: "offline", Name: "Fjord.Harbor.1999.1080p.WEB-DL.H264-GRP", Size: 8000 << 20, PubDate: time.Now().Add(-24 * time.Hour), NZBURL: "offline"}}
 	rs := resolver.New(&issue94Indexer{releases}, nil, nil, cfg, resolver.Options{})
 	t.Cleanup(func() { rs.Close() })

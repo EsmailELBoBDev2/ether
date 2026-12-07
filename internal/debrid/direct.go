@@ -161,7 +161,7 @@ func (s *Service) directPayload(ctx context.Context, rel core.Release, mediaLink
 		return nil, fmt.Errorf("debrid: add-on stream %q opens only for Play: %w", rel.Name, core.ErrForegroundOnly)
 	}
 	base := Payload{Key: payloadKey(rel), ReleaseID: rel.ID, Kind: KindHTTP, MediaLink: mediaLink, Link: rel.StreamURL, URL: rel.StreamURL,
-		AddonStream: rel.AddonStream, PluginStream: rel.PluginStream, StreamProvider: rel.StreamProvider, Headers: rel.StreamHeaders, Origin: rel.StreamOrigin, Release: rel.Name, Target: rel.Target}
+		PlainAddonStream: rel.PlainAddonStream, AddonStream: rel.AddonStream, PluginStream: rel.PluginStream, StreamProvider: rel.StreamProvider, Headers: rel.StreamHeaders, Origin: rel.StreamOrigin, Release: rel.Name, Target: rel.Target}
 	if err := s.checkMediaPaused("", base.URL); err != nil {
 		return nil, err
 	}
@@ -300,7 +300,7 @@ func (s *Service) directPayload(ctx context.Context, rel core.Release, mediaLink
 func (s *Service) refreshAddonStream(ctx context.Context, p Payload) (Payload, error) {
 	// Older payloads may only know the stable add-on redirect endpoint.
 	rel := core.Release{Name: p.Release, StreamURL: p.Link, StreamOrigin: p.Origin,
-		StreamHeaders: p.Headers, StreamOnDemand: p.OnDemand, PluginStream: p.PluginStream, Size: p.Size}
+		PlainAddonStream: p.PlainAddonStream, StreamHeaders: p.Headers, StreamOnDemand: p.OnDemand, PluginStream: p.PluginStream, Size: p.Size}
 	if p.AddonStream != nil && p.AddonStream.IndexerID != "" && s.opts.RefreshAddonStream != nil {
 		var err error
 		rel, err = s.opts.RefreshAddonStream(ctx, *p.AddonStream)
@@ -326,7 +326,7 @@ func (s *Service) refreshAddonStream(ctx context.Context, p Payload) (Payload, e
 		return p, fmt.Errorf("the add-on returned a different file size: %w", core.ErrSourceUnavailable)
 	}
 	p.URL, p.Link, p.Headers, p.Origin = next.URL, next.Link, next.Headers, next.Origin
-	p.OnDemand = next.OnDemand
+	p.OnDemand, p.PlainAddonStream = next.OnDemand, next.PlainAddonStream
 	return p, nil
 }
 

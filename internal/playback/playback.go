@@ -273,6 +273,8 @@ func (o *Options) defaults() {
 
 // Manager implements core.Playback.
 type Manager struct {
+	deliveryMu        sync.Mutex
+	deliveryHosts     map[string]redirectHost
 	identityLogs      identityRejectionLogs
 	openFailures      map[core.RatingKey]map[string]bool
 	subtitleScheduled map[string]bool

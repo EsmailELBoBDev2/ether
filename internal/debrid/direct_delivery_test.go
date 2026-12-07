@@ -9,7 +9,7 @@ import (
 )
 
 // TestHTTPSourceDirectURL covers the source-layer half of direct delivery
-// (plex.delivery = "redirect"): which route a player may be sent to in
+// (server.mediaDelivery = "redirect"): which route a player may be sent to in
 // Ether's place, and what it is handed. A link Ether itself would refuse to
 // follow, or one the engine is about to regenerate, must not leave the
 // process — a player has no way to ask for a new one.

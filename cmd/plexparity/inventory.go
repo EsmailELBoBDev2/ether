@@ -65,6 +65,8 @@ func missingRoutes() []string {
 // unprobedRoutes are GET routes the offline parity world cannot compare
 // byte for byte, each with the reason. They are not counted as covered.
 var unprobedRoutes = map[string]string{
+	// The release chooser is an Ether extension, covered by release_choices_test.go.
+	"/library/metadata/{key}/ether/releases": "Ether release chooser; no PMS equivalent",
 	// New in 0.3.22 (Live TV catch-up library, #812): artwork for an archived
 	// airing, an Ether-only route with no PMS equivalent to compare.
 	// internal/frontends/plex catch-up tests cover listing and play.

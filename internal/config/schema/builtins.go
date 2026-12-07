@@ -48,14 +48,16 @@ func Builtins() []Builtin {
 				{Key: "certFile", Label: extend.T("Certificate file"), Kind: KindText, Help: extend.T("Leave empty to use the plex.direct certificate Ether manages."), Wide: true},
 				{Key: "keyFile", Label: extend.T("Key file"), Kind: KindText, Help: extend.T("The private key that matches the certificate file."), Wide: true},
 			}},
-			{ID: "delivery", Title: extend.T("Media delivery"), Description: extend.T("How a direct play reaches the player."), Fields: []Field{
-				{Key: "delivery", Label: extend.T("Delivery"), Kind: KindSelect, Help: extend.T("Relay is the default. Redirect gives eligible Plex players a temporary TorBox or Debridge file URL that they can use until it expires. Debridge links are redirected only when Debridge allows it. Ether cannot measure bytes delivered directly by the provider."), Options: []Option{{Value: "relay", Label: extend.T("Relay through Ether")}, {Value: "redirect", Label: extend.T("Redirect to the provider")}}},
-			}},
 			{ID: "compatibility", Title: extend.T("Compatibility"), Fields: []Field{
 				{Key: "trackLatestVersion", Label: extend.T("Report the latest public PMS version"), Kind: KindBool, Help: extend.T("Off reports the version Ether is verified against. Plex enables features by server version.")},
 				{Key: "latestCompatibilityVersion", Label: extend.T("Latest public PMS version"), Kind: KindReadonly},
 			}, More: []Field{
 				{Key: "compatibilityVersion", Label: extend.T("Compatibility version override"), Kind: KindText, Help: extend.T("Leave empty to use the verified version, or the latest public version when tracking is on.")},
+			}},
+		}}},
+		{ID: "mediaDelivery", ConfigKey: "server", Label: extend.T("Media delivery"), Schema: Schema{Groups: []Group{
+			{ID: "delivery", Title: extend.T("Media delivery"), Fields: []Field{
+				{Key: "mediaDelivery", Label: extend.T("Delivery"), Kind: KindSelect, Help: extend.T("Auto sends eligible direct plays straight to the source when it saves upload or helps playback start sooner. Ether’s bandwidth stats exclude bytes delivered directly."), Options: []Option{{Value: "relay", Label: extend.T("Relay through Ether")}, {Value: "auto", Label: extend.T("Auto")}, {Value: "redirect", Label: extend.T("Redirect to the source")}}},
 			}},
 		}}},
 		// CACHE

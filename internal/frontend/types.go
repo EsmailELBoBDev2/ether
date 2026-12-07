@@ -213,7 +213,7 @@ type RangeRepresentation = core.RangeRepresentation
 // a session's file may be fetched from, and the link it names. A playback without
 // the capability (a remote cluster, a fixture) simply relays.
 type DirectSourceLink = core.DirectSourceLink
-type DirectDeliverer = core.DirectDeliverer
+type MediaRedirector = core.MediaRedirector
 
 var WithRangeResponse = core.WithRangeResponse
 var IsGrantCredential = core.IsGrantCredential

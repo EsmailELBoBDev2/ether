@@ -578,6 +578,7 @@ export function PlexApp({
             />
           )}
           <OptionGroup group={secure} value={draft.plex} errors={activeErrors} onChange={setPlex} />
+          <ConfigSection configKey="server" schemaId="mediaDelivery" label={t("Media delivery")} />
           <RemoteDiagnostics />
         </>
       ) : null}

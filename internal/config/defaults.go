@@ -36,6 +36,7 @@ func Defaults(dataDir string) Config {
 		Extras:   Extras{ThemeMusic: new(true), Enabled: true, DefaultOnMigrated: true, PrewarmBytes: 48 << 20, ResolverTimeout: Duration(20 * time.Second)},
 		Outbound: Outbound{Indexers: true, Stremio: true, LiveTV: true, Debrid: true, Usenet: true},
 		Server: Server{
+			MediaDelivery:      DeliveryAuto,
 			StartupAnimation:   true,
 			Port:               DefaultPort,
 			BindAddress:        "0.0.0.0",

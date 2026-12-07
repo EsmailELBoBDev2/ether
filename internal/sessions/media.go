@@ -1137,6 +1137,9 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		return
 	}
 	if len(tail) == 1 && tail[0] == "file" && (s.format == frontend.StreamDirect || (s.public.Protocol == "vela" && (s.opts.DirectPlay || s.opts.DirectStream))) {
+		if b.redirectOriginal(w, r, s) {
+			return
+		}
 		if s.decision.Reason == "original_runtime" {
 			policy, _ := core.RangeResponseFrom(r.Context())
 			policy.StrictRanges = true

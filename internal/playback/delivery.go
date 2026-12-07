@@ -1,29 +1,44 @@
 package playback
 
-// Direct delivery (plex.delivery = "redirect"): a frontend hands the client
-// the source's own provider URL instead of the bytes. Whether that is allowed is
-// a playback question, not a routing one — only this Manager knows which file
-// the client's byte coordinates belong to — so it answers here and the frontend
-// only turns the answer into a redirect.
-
 import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
-// DirectDelivery implements core.DirectDeliverer. It reports the provider URL a
-// direct play of this session can be redirected to: the file the client was
-// given byte coordinates for, with a link the engine still considers fresh.
-//
-// The two marks are part of the answer, not a side effect. A redirected read
-// really is a direct play of a session the client is watching; without them a
-// session whose bytes never pass through Ether would be recorded as never having
-// played, and would age out like one nobody touched.
-func (m *Manager) DirectDelivery(sessionID string) (core.DirectSourceLink, bool) {
-	if sessionID == "" {
+const redirectStartup = 30 * time.Second
+
+type redirectAttempt struct {
+	byteRange string
+	host      string
+	at        time.Time
+	position  time.Duration
+	confirmed bool
+	relay     bool
+}
+
+type redirectHost struct {
+	goodUntil, failedUntil time.Time
+}
+
+// MediaRedirect is called only after admission for an original-file request.
+// Preview is for the Plex authorization hop and does not spend an attempt.
+func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview bool, byteRange string) (core.DirectSourceLink, bool) {
+	cfg := m.config()
+	s := m.lookup(id)
+	if s == nil || !cfg.Server.DirectMediaEnabled() {
 		return core.DirectSourceLink{}, false
 	}
-	s := m.lookup(sessionID)
-	if s == nil {
+	// A retry relays immediately, even if the offered URL has since expired.
+	if m.failRedirect(s, false, byteRange) {
 		return core.DirectSourceLink{}, false
 	}
 	g, ok := s.directDeliveryGeneration()
@@ -38,17 +53,285 @@ func (m *Manager) DirectDelivery(sessionID string) (core.DirectSourceLink, bool)
 	if !ok || link.URL == "" {
 		return core.DirectSourceLink{}, false
 	}
+
+	auto := cfg.Server.MediaDelivery == config.DeliveryAuto
+	relayReason := ""
+	if auto || link.Addon {
+		if remote && (cfg.Transcode.RemoteUploadBudgetKbps > 0 || cfg.Transcode.RemoteMaxBitrateKbps > 0) {
+			relayReason = "configured bandwidth limits"
+		} else {
+			relayReason = m.deliveryRelayReason(s, g, link)
+		}
+	}
+	if relayReason != "" {
+		m.noteMediaDelivery(s, "Relay: "+relayReason)
+		return core.DirectSourceLink{}, false
+	}
+	if link.Addon {
+		if sensitiveAddonURL(link.URL, cfg) {
+			m.noteMediaDelivery(s, "Relay: add-on link may carry credentials")
+			return core.DirectSourceLink{}, false
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if safefetch.ValidatePublicURL(checkCtx, link.URL) != nil {
+			m.noteMediaDelivery(s, "Relay: add-on destination could not be verified as public")
+			return core.DirectSourceLink{}, false
+		}
+	}
+
 	now := m.now()
-	if s.markDirectPlay() {
-		m.emitStreamDecision(s, "", core.Decision{
-			Kind:      core.DecisionDirectPlay,
-			VideoCopy: true,
-			AudioCopy: true,
-			Reason:    "Direct URL delivery",
-		})
+	host := strings.ToLower(link.Edge)
+	reason := "redirect mode"
+	m.deliveryMu.Lock()
+	status := m.deliveryHosts[host]
+	m.deliveryMu.Unlock()
+	switch {
+	case now.Before(status.failedUntil):
+		reason = ""
+	case auto && remote:
+		reason = "remote viewer"
+	case auto && !link.CachedHead && now.Before(status.goodUntil):
+		reason = "uncached start on a proven host"
+	case auto:
+		reason = ""
+	}
+	if reason == "" {
+		if now.Before(status.failedUntil) {
+			m.noteMediaDelivery(s, "Relay: source host recently failed direct delivery")
+		} else if link.CachedHead {
+			m.noteMediaDelivery(s, "Relay: local viewer, cached opening bytes")
+		} else {
+			m.noteMediaDelivery(s, "Relay: local viewer, direct delivery benefit unproven")
+		}
+		return core.DirectSourceLink{}, false
+	}
+
+	s.mu.Lock()
+	if s.closed || s.cur != g || s.requiresRemux || s.redirect.relay ||
+		(s.decision != "" && s.decision != core.DecisionDirectPlay) {
+		s.mu.Unlock()
+		return core.DirectSourceLink{}, false
+	}
+	var retry bool
+	if !preview && s.redirect.host != "" && !s.redirect.confirmed && s.redirect.byteRange == byteRange {
+		retry = true
+	} else if !preview && s.redirect.host != host {
+		s.redirect = redirectAttempt{host: host, at: now, position: s.viewerPosition, byteRange: byteRange}
+	} else if !preview && !s.redirect.confirmed {
+		s.redirect.byteRange = byteRange
+	}
+	s.mu.Unlock()
+	if retry {
+		m.failRedirect(s, false, byteRange)
+		return core.DirectSourceLink{}, false
+	}
+	if preview {
+		return link, true
+	}
+
+	if link.Addon {
+		reason += ", add-on link"
+	} else {
+		reason += ", provider link"
+	}
+	s.markDirectPlay()
+	if m.noteMediaDelivery(s, "Direct URL delivery: "+reason) {
+		m.log.Info("debrid playback throughput", "session", id, "release", g.releaseID(),
+			"delivery", "redirect", "reason", reason, "edge", host)
 	}
 	s.touchMedia(now)
 	return link, true
+}
+
+func (m *Manager) noteMediaDelivery(s *session, reason string) bool {
+	s.mu.Lock()
+	changed := s.mediaDeliveryReason != reason
+	s.mediaDeliveryReason = reason
+	s.mu.Unlock()
+	if changed {
+		decision := core.Decision{Kind: core.DecisionDirectPlay, VideoCopy: true, AudioCopy: true, Reason: reason}
+		m.recordTimeline(s, TimelineEvent{
+			Kind: "decision", Level: "info", Message: timelineDecisionSummary(decision), Detail: reason,
+		})
+		m.emitStreamDecision(s, "", decision)
+	}
+	return changed
+}
+
+func (m *Manager) deliveryRelayReason(s *session, g *generation, link core.DirectSourceLink) string {
+	s.mu.Lock()
+	capped := s.caps.MaxBitrateKbps > 0 && !s.caps.DefaultRemoteBitrate
+	s.mu.Unlock()
+	if capped {
+		return "client bandwidth limit"
+	}
+	if shared, ok := g.share.(*sharedSource); ok {
+		m.sharedMu.Lock()
+		multiple := shared.hold.refs > 1
+		m.sharedMu.Unlock()
+		if multiple {
+			return "viewers are sharing the source read"
+		}
+	}
+	capability := egress.CapDebrid
+	if link.Addon {
+		capability = egress.CapStremio
+	}
+	dest, err := url.Parse(link.URL)
+	if err != nil {
+		return "invalid source address"
+	}
+	address, _, err := egress.Current().Connection(capability, dest, false)
+	if err != nil || address != "" {
+		return "source uses Ether outbound routing"
+	}
+	return ""
+}
+
+// RedirectFailed records an authenticated player error even after startup.
+func (m *Manager) RedirectFailed(id string) bool {
+	s := m.lookup(id)
+	return s != nil && m.failRedirect(s, true, "")
+}
+
+func (m *Manager) failRedirect(s *session, reported bool, byteRange string) bool {
+	now := m.now()
+	s.mu.Lock()
+	attempt := s.redirect
+	if attempt.relay || attempt.host == "" || (!reported && (attempt.confirmed || attempt.byteRange != byteRange)) {
+		s.mu.Unlock()
+		return attempt.relay
+	}
+	s.redirect.relay = true
+	s.mu.Unlock()
+	if reported || now.Sub(attempt.at) <= redirectStartup {
+		m.updateRedirectHost(attempt.host, redirectHost{failedUntil: now.Add(15 * time.Minute)}, now)
+	}
+	m.noteMediaDelivery(s, "Relay after direct URL retry")
+	return true
+}
+
+func (m *Manager) updateRedirectHost(host string, state redirectHost, now time.Time) {
+	m.deliveryMu.Lock()
+	defer m.deliveryMu.Unlock()
+	if len(m.deliveryHosts) >= 1024 {
+		for k, v := range m.deliveryHosts {
+			if !now.Before(v.goodUntil) && !now.Before(v.failedUntil) {
+				delete(m.deliveryHosts, k)
+			}
+		}
+	}
+	if m.deliveryHosts == nil {
+		m.deliveryHosts = make(map[string]redirectHost)
+	}
+	if previous := m.deliveryHosts[host]; now.Before(previous.failedUntil) && state.failedUntil.IsZero() {
+		return
+	}
+	if len(m.deliveryHosts) < 1024 || !state.failedUntil.IsZero() {
+		if len(m.deliveryHosts) >= 1024 {
+			for k := range m.deliveryHosts {
+				delete(m.deliveryHosts, k)
+				break
+			}
+		}
+		m.deliveryHosts[host] = state
+	}
+}
+
+// Called with s.mu held, after the viewer's playback position advances.
+func (m *Manager) confirmRedirect(s *session, position time.Duration, state string, now time.Time) {
+	attempt := &s.redirect
+	if attempt.host == "" || attempt.relay || attempt.confirmed || state != "playing" || position <= attempt.position {
+		return
+	}
+	attempt.confirmed = true
+	m.updateRedirectHost(attempt.host, redirectHost{goodUntil: now.Add(time.Hour)}, now)
+	m.log.Info("debrid playback throughput", "session", s.id, "delivery", "redirect",
+		"edge", attempt.host, "playbackObservedMs", now.Sub(attempt.at).Milliseconds())
+}
+
+// Add-on destinations are unsigned public media addresses. Reject every query
+// (including unknown signing schemes), plus any configured credential found
+// in either form of the path or hostname.
+func sensitiveAddonURL(raw string, cfg config.Config) bool {
+	secrets := config.ProtectedValues(cfg)
+	for _, idx := range cfg.Indexers {
+		if idx.Kind != config.IndexerKindStremio {
+			continue
+		}
+		u, err := url.Parse(idx.URL)
+		if err != nil {
+			return true
+		}
+		if u.User != nil {
+			password, _ := u.User.Password()
+			secrets = append(secrets, u.User.Username(), password)
+		}
+		for _, values := range u.Query() {
+			for _, value := range values {
+				secrets = appendManifestSecrets(secrets, value)
+			}
+		}
+		for _, segment := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+			if segment == "manifest.json" {
+				continue
+			}
+			secrets = appendManifestSecrets(secrets, segment)
+			for _, field := range strings.FieldsFunc(segment, func(r rune) bool { return r == '|' || r == '&' || r == ';' }) {
+				if _, v, found := strings.Cut(field, "="); found {
+					secrets = appendManifestSecrets(secrets, v)
+				}
+			}
+		}
+	}
+	for i := 0; i < 4; i++ {
+		for _, secret := range secrets {
+			if secret != "" && (strings.Contains(raw, secret) ||
+				strings.Contains(raw, base64.RawURLEncoding.EncodeToString([]byte(secret))) ||
+				strings.Contains(raw, base64.RawStdEncoding.EncodeToString([]byte(secret)))) {
+				return true
+			}
+		}
+		decoded, err := url.PathUnescape(raw)
+		if err != nil || decoded == raw {
+			return err != nil
+		}
+		raw = decoded
+	}
+	return true
+}
+
+// Manifest configuration can be a JSON object inside a path segment or a
+// URL-safe base64 value. Protect extracted values as well as the whole blob.
+func appendManifestSecrets(secrets []string, segment string) []string {
+	secrets = append(secrets, segment)
+	var value any
+	if json.Unmarshal([]byte(segment), &value) != nil {
+		decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(segment, "="))
+		if err != nil || json.Unmarshal(decoded, &value) != nil {
+			return secrets
+		}
+	}
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case string:
+			if v != "" {
+				secrets = append(secrets, v)
+			}
+		case []any:
+			for _, child := range v {
+				walk(child)
+			}
+		case map[string]any:
+			for _, child := range v {
+				walk(child)
+			}
+		}
+	}
+	walk(value)
+	return secrets
 }
 
 // directDeliveryGeneration reports the generation a redirect may name: the one
@@ -63,5 +346,6 @@ func (m *Manager) DirectDelivery(sessionID string) (core.DirectSourceLink, bool)
 func (s *session) directDeliveryGeneration() (*generation, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cur, s.cur != nil && !s.requiresRemux && s.cur == s.virtualGen
+	return s.cur, s.cur != nil && !s.requiresRemux && s.cur == s.virtualGen &&
+		(s.decision == "" || s.decision == core.DecisionDirectPlay)
 }

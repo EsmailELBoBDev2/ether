@@ -42,6 +42,7 @@ func (m *Manager) SourcePlaybackProgress(ctx context.Context, id, revision strin
 	prevProgressAt := s.lastProgressAt
 	firstPos := s.viewerAt.IsZero() || s.viewerState != state
 	s.viewing.observe(now, position, state, true)
+	m.confirmRedirect(s, position, state, now)
 	s.viewerPosition = position
 	s.viewerAt = now
 	s.lastProgressAt = now

@@ -43,6 +43,7 @@ var dvrCaps = core.ClientCaps{
 	AudioCodecs:   []string{"aac", "ac3", "eac3", "mp2", "mp3"},
 	Containers:    []string{"mpegts"},
 	HLSContainers: []string{"mpegts"},
+	HDR10:         true, // Live playback uses this capability for HDR10 and HLG.
 }
 
 // dvrRecorder records one job. It is an in-process client of an ordinary

@@ -76,6 +76,7 @@ func (p Plan) Empty() bool { return len(p.Insert) == 0 && len(p.Update) == 0 }
 //
 //   - Each episode is scheduled once, at its earliest airing that has not
 //     started (or the one in progress when no later airing is known).
+//     RecordAgain allows a later airing after the previous job finishes.
 //   - A pending job follows its airing when the guide moves it, by episode
 //     key, or for poorly described airings by channel, title and time
 //     within DriftWindow.
@@ -147,19 +148,40 @@ func Expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 		sort.Strings(keys)
 		byKey := map[string][]int{}
 		for _, i := range own {
-			byKey[jobs[i].MatchKey] = append(byKey[jobs[i].MatchKey], i)
+			j := &jobs[i]
+			byKey[j.MatchKey] = append(byKey[j.MatchKey], i)
+			if j.Status.Pending() && (j.PrePad != rule.PrePad || j.PostPad != rule.PostPad || j.Priority != rule.Priority) {
+				j.PrePad, j.PostPad, j.Priority = rule.PrePad, rule.PostPad, rule.Priority
+				update(i)
+			}
 		}
 		claimed := map[int]bool{}
 		for _, key := range keys {
 			p := chosen[key]
 			at := -1
 			for _, i := range byKey[key] {
-				if !claimed[i] && (at < 0 || jobs[at].Status.Final() && !jobs[i].Status.Final()) {
+				j := jobs[i]
+				if claimed[i] {
+					continue
+				}
+				if p.Start.Equal(j.Programme.Start) {
+					// The store allows only one job for this rule, key and start.
+					at = i
+					break
+				}
+				// These jobs describe an earlier attempt, so they cannot
+				// claim the new airing.
+				if p.Start.After(j.Programme.Start) && (j.Status == JobFailed ||
+					rule.RecordAgain && (j.Status == JobCompleted || j.Status == JobPartial) ||
+					revivable(j) && !j.Programme.Start.After(now)) {
+					continue
+				}
+				if at < 0 || jobs[at].Status.Final() && !j.Status.Final() {
 					at = i
 				}
 			}
 			if at < 0 && isAiringKey(key) {
-				at = driftMatch(jobs, own, claimed, p)
+				at = driftMatch(jobs, own, claimed, p, now)
 			}
 			if at >= 0 {
 				claimed[at] = true
@@ -167,6 +189,7 @@ func Expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 				switch {
 				case revivable(*j) && j.Programme.Start.After(now):
 					j.Status, j.Reason = JobScheduled, ""
+					j.PrePad, j.PostPad, j.Priority = rule.PrePad, rule.PostPad, rule.Priority
 					follow(j, key, p)
 					update(at)
 					continue
@@ -175,8 +198,6 @@ func Expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 						update(at)
 					}
 					continue
-				case j.Status == JobFailed && p.Start.After(j.Programme.Start):
-					// A failed episode is tried again at a later airing.
 				default:
 					continue
 				}
@@ -233,7 +254,8 @@ func Expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 
 // follow moves a pending job onto p. It reports whether anything changed.
 func follow(j *Job, key string, p Programme) bool {
-	same := j.MatchKey == key && j.Programme.ChannelID == p.ChannelID && j.Programme.Start.Equal(p.Start) && j.Programme.End.Equal(p.End) && j.Programme.Title == p.Title && j.Programme.EpisodeTitle == p.EpisodeTitle
+	same := j.MatchKey == key && j.Programme.ChannelID == p.ChannelID && j.Programme.Start.Equal(p.Start) && j.Programme.End.Equal(p.End) && j.Programme.Title == p.Title && j.Programme.EpisodeTitle == p.EpisodeTitle &&
+		j.Programme.Rating == p.Rating && j.Programme.ShowGUID == p.ShowGUID
 	if same {
 		return false
 	}
@@ -243,11 +265,14 @@ func follow(j *Job, key string, p Programme) bool {
 
 // driftMatch finds a pending job for a poorly described airing that the
 // guide moved: same channel and title, start within DriftWindow.
-func driftMatch(jobs []Job, own []int, claimed map[int]bool, p Programme) int {
+func driftMatch(jobs []Job, own []int, claimed map[int]bool, p Programme, now time.Time) int {
 	at, best := -1, DriftWindow+1
 	for _, i := range own {
 		j := jobs[i]
-		if claimed[i] || !isAiringKey(j.MatchKey) || !(j.Status.Pending() || revivable(j)) || j.Programme.ChannelID != p.ChannelID || NormTitle(j.Programme.Show()) != NormTitle(p.Show()) {
+		if claimed[i] || !isAiringKey(j.MatchKey) || j.Programme.ChannelID != p.ChannelID || NormTitle(j.Programme.Show()) != NormTitle(p.Show()) {
+			continue
+		}
+		if !j.Status.Pending() && !(revivable(j) && j.Programme.Start.After(now)) {
 			continue
 		}
 		if d := absDuration(j.Programme.Start.Sub(p.Start)); d <= DriftWindow && d < best {

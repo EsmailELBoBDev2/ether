@@ -45,7 +45,7 @@ function movedRows(before: string[], after: string[]): Set<string> {
   return moved;
 }
 
-export const pageSettingKeys = ["tuning", "skipHome", "onlyFixed"] as const;
+export const pageSettingKeys = ["tuning", "skipHome", "onlyFixed", "excludedPicks"] as const;
 
 export function rowEdits(base: RowPage, draft: RowPage) {
   const before = new Map(base.rows.map((row) => [row.id, row]));
@@ -171,7 +171,16 @@ export function rebasePage(base: RowPage, draft: RowPage, latest: RowPage): RowP
 
 export function saveScope(base: RowPage, draft: RowPage): number | undefined {
   const scopes = new Set(variantEdits(base, draft).map((edit) => edit.viewer));
-  if (pageSettingKeys.some((key) => !equalValue(base[key], draft[key]))) scopes.add(0);
+  if (pageSettingKeys.some((key) => key !== "excludedPicks" && !equalValue(base[key], draft[key])))
+    scopes.add(0);
+  const picks = (page: RowPage, viewer: number) =>
+    page.excludedPicks?.filter((pick) => (pick.viewer ?? 0) === viewer);
+  const viewers = new Set(
+    [...(base.excludedPicks ?? []), ...(draft.excludedPicks ?? [])].map((pick) => pick.viewer ?? 0),
+  );
+  for (const viewer of viewers) {
+    if (!equalValue(picks(base, viewer), picks(draft, viewer))) scopes.add(viewer);
+  }
   for (const { old, row } of rowEdits(base, draft)) {
     for (const entry of [old, row].filter((r) => r != null)) {
       const audience = entry.placement.audience;

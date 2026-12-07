@@ -64,6 +64,7 @@ type pagePlan struct {
 	rules   []*rule
 	byRow   map[string]*rule // "<rowID>" and "<rowID>@<lib>"
 	byHub   map[string]core.RowPlacement
+	picked  map[string]*rule
 	bySrc   map[string]*rule // plain binding: sourceKey → rule
 	listed  map[string]bool  // source kinds listed for this viewer
 	derived []*rule          // rules built as page rows
@@ -163,7 +164,7 @@ func (e *Engine) compilePlan(ctx context.Context, p core.RowPage, saved bool, vi
 // compilePage compiles a page for a viewer (pure).
 func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.LibraryID]core.PageLibrary) *pagePlan {
 	p, _ = splitAvailabilityRows(p)
-	pl := &pagePlan{key: p.Key, saved: saved, viewer: viewer, byRow: map[string]*rule{}, bySrc: map[string]*rule{}, listed: map[string]bool{},
+	pl := &pagePlan{key: p.Key, saved: saved, viewer: viewer, byRow: map[string]*rule{}, bySrc: map[string]*rule{}, picked: map[string]*rule{}, listed: map[string]bool{},
 		libraries: libs}
 	v := p.VariantFor(viewer)
 	if v != nil {
@@ -241,6 +242,10 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 		if row.Source.Kind == KindPickedByEther {
 			continue
 		}
+		if row.PickedHub != "" {
+			pl.picked[core.RowPlacementHub(row.PickedHub)] = r
+			continue
+		}
 		if row.Source.Kind == KindWatchlist {
 			continue // produced from the watchlist membership, keyed by row ID
 		}
@@ -311,7 +316,7 @@ func pageRowID(hubID string) (string, core.LibraryID, bool) {
 func (pl *pagePlan) match(row core.HomeRow) *rule {
 	base := pl.matchBase(row)
 	// Explicit Recommendations page rows are edited by their design ID.
-	if base == nil || pl.byHub == nil || base.Layer == core.RowLayerViewer {
+	if base == nil || pl.byHub == nil || base.Layer == core.RowLayerViewer || base.row != nil && base.row.PickedHub != "" {
 		return base
 	}
 	if place, ok := pl.byHub[core.RowPlacementHub(row.HubID)]; ok && place.Mode == core.PlacementHide && place.Audience.Includes(pl.viewer) {
@@ -362,6 +367,9 @@ func (pl *pagePlan) matchBase(row core.HomeRow) *rule {
 		}
 		pl.byRow[key] = &r
 		return &r
+	}
+	if r := pl.picked[core.RowPlacementHub(row.HubID)]; r != nil && r.Source == row.Kind {
+		return r
 	}
 	src, param := sourceOf(row.HubID, row.Kind)
 	if r := pl.bySrc[sourceKey(src, param)]; r != nil {

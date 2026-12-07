@@ -43,6 +43,7 @@ async function rowAction(row: string, action: string) {
 afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  vi.unstubAllGlobals();
 });
 
 describe("Recommendations designer", () => {
@@ -736,6 +737,62 @@ describe("Recommendations designer", () => {
       const page = lastPreview(fake).page!;
       expect(page.rows.some((r) => r.source.kind === "continue")).toBe(false);
     }, WAIT);
+  });
+
+  describe.each([
+    [480, 866],
+    [1440, 900],
+  ])("picked rows at %i × %i", (width, height) => {
+    const open = async () => {
+      vi.stubGlobal("innerWidth", width);
+      vi.stubGlobal("innerHeight", height);
+      return home("everyone");
+    };
+    const save = async (fake: Awaited<ReturnType<typeof open>>["fake"]) => {
+      fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+      await screen.findByText("Saved. Home updated.", {}, WAIT);
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: /^Save$/ })).toBeNull();
+        expect(lastPreview(fake).page).toBeUndefined();
+      }, WAIT);
+    };
+
+    it("does not refill another slot with the removed row", async () => {
+      const { fake } = await open();
+      await rowAction("Hidden gems", "Remove from Home");
+      await save(fake);
+      const saved = await api.previewPage("home", { at: lastPreview(fake).at });
+      expect(saved.rows?.some((row) => row.kind === "hidden-gems")).toBe(false);
+      expect(
+        await screen.findByRole("button", { name: "Actions for Popular" }, WAIT),
+      ).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Actions for Hidden gems" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Add a row" }));
+      const picker = within(await screen.findByRole("dialog", {}, WAIT));
+      fireEvent.click(picker.getByRole("button", { name: "Hidden gems" }));
+      fireEvent.click(picker.getByRole("button", { name: "Add to Home" }));
+      await save(fake);
+      const readded = await api.page("home");
+      expect(readded.page.excludedPicks ?? []).toHaveLength(0);
+      expect(readded.page.rows.some((row) => row.source.kind === "hidden-gems")).toBe(true);
+    });
+
+    it("keeps the selected row at the saved position", async () => {
+      const { fake } = await open();
+      await rowAction("Popular", "Move to position…");
+      fireEvent.change(screen.getByRole("combobox", { name: "Move to position…" }), {
+        target: { value: "0" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Move" }));
+      await save(fake);
+      const saved = await api.page("home");
+      expect(saved.page.rows[0]).toMatchObject({
+        source: { kind: "popular" },
+        pickedHub: "home.popular",
+        name: "Popular",
+      });
+      expect(await screen.findByRole("region", { name: "#1: Popular" }, WAIT)).toBeVisible();
+    });
   });
 
   it("opens the page and row a link names", async () => {

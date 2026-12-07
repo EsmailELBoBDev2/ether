@@ -65,6 +65,8 @@ type RowPage struct {
 	SkipHome *bool `json:"skipHome,omitempty"`
 	// Rows are in the owner's order.
 	Rows []Row `json:"rows"`
+	// ExcludedPicks prevents removed suggestions from filling another slot.
+	ExcludedPicks []PagePickExclusion `json:"excludedPicks,omitempty"`
 	// Variants are "changes just for <viewer>".
 	Variants []PageVariant `json:"variants,omitempty"`
 	// Offered lists plugin sources (surfaces, a new plugin library's shelves)
@@ -89,12 +91,22 @@ type PageTuning struct {
 	Variety *float64 `json:"variety,omitempty"`
 }
 
+// PagePickExclusion removes an automatic pick from the page's candidate pool.
+// Viewer zero applies the exclusion to everyone.
+type PagePickExclusion struct {
+	Hub    string    `json:"hub"`
+	Source RowSource `json:"source"`
+	Viewer int64     `json:"viewer,omitempty"`
+}
+
 // Row is one line on a page.
 type Row struct {
 	// ID is server-assigned ("r" + 8 base-32 characters) and stable.
 	ID     string    `json:"id"`
 	Source RowSource `json:"source"`
 	Scope  RowScope  `json:"scope"`
+	// PickedHub binds a moved recommendation to its original producer.
+	PickedHub string `json:"pickedHub,omitempty"`
 	// Name is the owner's title; "{library}" becomes each library's name.
 	// Empty means the source's own title.
 	Name      string       `json:"name,omitempty"`
@@ -307,7 +319,10 @@ func (p *RowPage) ValidateStructure() error {
 		if strings.TrimSpace(r.Source.Kind) == "" {
 			return fmt.Errorf("rows[%d]: source is required", i)
 		}
-		if len(r.Name) > 80 {
+		if len(r.PickedHub) > 256 {
+			return fmt.Errorf("rows[%d]: invalid hub id", i)
+		}
+		if r.PickedHub == "" && len(r.Name) > 80 {
 			return fmt.Errorf("rows[%d]: name is longer than 80 characters", i)
 		}
 		if len(r.Scope.Libraries) > 50 {
@@ -318,6 +333,11 @@ func (p *RowPage) ValidateStructure() error {
 		}
 		if err := r.Placement.validate(false, max(50, len(p.Rows))); err != nil {
 			return fmt.Errorf("rows[%d]: %w", i, err)
+		}
+	}
+	for _, pick := range p.ExcludedPicks {
+		if pick.Viewer < 0 || pick.Source.Kind == "" || len(pick.Hub) == 0 || len(pick.Hub) > 256 {
+			return fmt.Errorf("excludedPicks: invalid hub id")
 		}
 	}
 	viewers := map[int64]bool{}

@@ -1989,19 +1989,44 @@ describe("Live TV channel drawers and responsive workspace polish", () => {
   });
 });
 
+it("opens a new recording rule from the Live TV header on every DVR subtab", async () => {
+  renderAppWith("/livetv/recordings", () => undefined);
+  const user = userEvent.setup();
+  const tabs = within(await screen.findByRole("tablist", { name: "Recordings" }));
+  const topTabs = screen.getByRole("tablist", { name: "Live TV" });
+  const header = within(topTabs.closest("header")!);
+  const add = header.getByRole("button", { name: "Add rule" });
+  expect(header.getByRole("searchbox", { name: "Search recordings" })).toHaveAttribute(
+    "placeholder",
+    "Search recordings…",
+  );
+  for (const name of ["Upcoming", "Recording rules", "Recorded"]) {
+    await user.click(tabs.getByRole("tab", { name }));
+    expect(screen.getByRole("button", { name: "Add rule" })).toBe(add);
+    await user.click(add);
+    expect(await screen.findByRole("dialog", { name: "New recording rule" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "New recording rule" })).not.toBeInTheDocument(),
+    );
+  }
+});
+
 it("searches DVR tabs, edits a retention rule and protects a recording on the next page", async () => {
   const { fake } = renderAppWith("/livetv/recordings", () => undefined);
   const user = userEvent.setup();
   const tabs = within(await screen.findByRole("tablist", { name: "Recordings" }));
   expect(tabs.getByRole("tab", { name: "Upcoming", selected: true })).toBeVisible();
-  const search = screen.getByRole("searchbox", { name: "Search recordings" });
+  const topTabs = screen.getByRole("tablist", { name: "Live TV" });
+  const search = within(topTabs.closest("header")!).getByRole("searchbox", {
+    name: "Search recordings",
+  });
   await user.type(search, "TCM");
   const upcoming = within(screen.getByRole("region", { name: "Upcoming" }));
   expect(await upcoming.findByText("The Third Man")).toBeVisible();
   expect(upcoming.getAllByRole("listitem")).toHaveLength(1);
   await user.clear(search);
   await user.click(tabs.getByRole("tab", { name: "Recording rules" }));
-  expect(screen.getByRole("button", { name: "Add rule" })).toBeVisible();
   await user.type(search, "classic thriller");
   const rules = within(screen.getByRole("region", { name: "Recording rules" }));
   const rule = await rules.findByText("Classic cinema");

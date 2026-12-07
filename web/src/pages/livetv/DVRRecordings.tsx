@@ -1,5 +1,5 @@
-import { Badge, Button, Input, Spinner, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
-import { CalendarClock, Circle, HardDrive, Plus, Search, Shield } from "lucide-react";
+import { Badge, Button, Spinner, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
+import { CalendarClock, Circle, HardDrive, Shield } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { SubtabNav } from "../../components/layout";
@@ -7,17 +7,9 @@ import { ErrorPanel } from "../../components/feedback";
 import { t, tn } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { formatBytes } from "../../lib/format";
-import { useAsync, useInterval } from "../../lib/hooks";
+import { useAsync, useInterval, type AsyncState } from "../../lib/hooks";
 import { dayClock, type ChannelSummary } from "./model";
-import {
-  dvr,
-  newRule,
-  recordingLabel,
-  type Airing,
-  type DVRStatus,
-  type Recording,
-  type Rule,
-} from "./dvr";
+import { dvr, recordingLabel, type Airing, type DVRStatus, type Recording, type Rule } from "./dvr";
 import { DVRRuleDrawer } from "./DVRRuleDrawer";
 
 function kindLabel(kind: Rule["kind"]) {
@@ -56,13 +48,18 @@ function name(p: Airing) {
 export function DVRRecordings({
   channels,
   openSettings,
-  revision,
+  status,
+  search,
+  editing,
+  onEdit,
 }: {
   channels: ChannelSummary[];
   openSettings: () => void;
-  revision: number;
+  status: AsyncState<DVRStatus | undefined>;
+  search: string;
+  editing: Rule | undefined;
+  onEdit: (rule?: Rule) => void;
 }) {
-  const status = useAsync(dvr.status, [revision]);
   if (status.error)
     return (
       <div className="p-4">
@@ -82,14 +79,33 @@ export function DVRRecordings({
         <Button onClick={openSettings}>{t("Live TV settings")}</Button>
       </div>
     );
-  return <RecordingLists status={status.data} channels={channels} />;
+  return (
+    <RecordingLists
+      status={status.data}
+      channels={channels}
+      search={search}
+      editing={editing}
+      onEdit={onEdit}
+    />
+  );
 }
 
-function RecordingLists({ status, channels }: { status: DVRStatus; channels: ChannelSummary[] }) {
+function RecordingLists({
+  status,
+  channels,
+  search,
+  editing,
+  onEdit,
+}: {
+  status: DVRStatus;
+  channels: ChannelSummary[];
+  search: string;
+  editing: Rule | undefined;
+  onEdit: (rule?: Rule) => void;
+}) {
   const [params, setParams] = useSearchParams();
   const selected = params.get("tab");
   const tab = selected === "rules" || selected === "recorded" ? selected : "upcoming";
-  const [search, setSearch] = useState("");
   const query = search.trim().toLocaleLowerCase();
   const searchRecordings = tab === "recorded" && !!query;
   const matches = (...fields: (string | undefined)[]) =>
@@ -118,7 +134,6 @@ function RecordingLists({ status, channels }: { status: DVRStatus; channels: Cha
     }),
     [recordingCursor, searchRecordings],
   );
-  const [editing, setEditing] = useState<Rule>();
   const [busy, setBusy] = useState(false);
 
   useInterval(() => {
@@ -190,46 +205,23 @@ function RecordingLists({ status, channels }: { status: DVRStatus; channels: Cha
 
   return (
     <div className="mx-auto w-full max-w-[90rem] space-y-4 p-4 sm:p-6">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="min-w-0 [&>div]:mb-0">
-          <SubtabNav
-            ariaLabel={t("Recordings")}
-            tabs={tabs}
-            active={tab}
-            onSelect={(key) => {
-              if (key === tab) return;
-              setEditing(undefined);
-              setParams((current) => {
-                const next = new URLSearchParams(current);
-                if (key === "upcoming") next.delete("tab");
-                else next.set("tab", key);
-                return next;
-              });
-            }}
-            className="flex-wrap"
-          />
-        </div>
-        <div className="relative w-[min(15rem,100%)]">
-          <Search
-            size={13}
-            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
-            aria-hidden
-          />
-          <Input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.currentTarget.value)}
-            placeholder={t("Search…")}
-            aria-label={t("Search recordings")}
-            className="h-8 pl-7 text-sm"
-          />
-        </div>
-        {tab === "rules" && (
-          <Button className="ml-auto" size="sm" onClick={() => setEditing(newRule(status))}>
-            <Plus size={15} aria-hidden />
-            {t("Add rule")}
-          </Button>
-        )}
+      <div className="min-w-0 [&>div]:mb-0">
+        <SubtabNav
+          ariaLabel={t("Recordings")}
+          tabs={tabs}
+          active={tab}
+          onSelect={(key) => {
+            if (key === tab) return;
+            onEdit();
+            setParams((current) => {
+              const next = new URLSearchParams(current);
+              if (key === "upcoming") next.delete("tab");
+              else next.set("tab", key);
+              return next;
+            });
+          }}
+          className="flex-wrap"
+        />
       </div>
       <div className="flex flex-wrap gap-x-6 gap-y-2 rounded-xl border border-border bg-surface px-4 py-3 text-sm">
         <span className="inline-flex min-w-0 items-center gap-2">
@@ -365,7 +357,7 @@ function RecordingLists({ status, channels }: { status: DVRStatus; channels: Cha
                   }
                   actions={
                     <>
-                      <Button size="sm" variant="outline" onClick={() => setEditing(rule)}>
+                      <Button size="sm" variant="outline" onClick={() => onEdit(rule)}>
                         {t("Edit")}
                       </Button>
                       <Button
@@ -510,13 +502,13 @@ function RecordingLists({ status, channels }: { status: DVRStatus; channels: Cha
           </>
         )}
       </section>
-      {tab === "rules" && editing && (
+      {editing && (tab === "rules" || !editing.id) && (
         <DVRRuleDrawer
           rule={editing}
           channels={channels}
-          close={() => setEditing(undefined)}
+          close={() => onEdit()}
           saved={() => {
-            setEditing(undefined);
+            onEdit();
             void Promise.all([
               rules.reload(),
               jobs.reload(),

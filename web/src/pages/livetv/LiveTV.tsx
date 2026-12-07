@@ -52,7 +52,7 @@ import { ChannelsWorkspace, type ChannelFilter, type ChannelSort } from "./Chann
 import type { ReorderPlan } from "./reorder";
 import { GuidePage } from "./GuidePage";
 import { LivePreview } from "./LivePreview";
-import { dvr } from "./dvr";
+import { dvr, newRule, type Rule } from "./dvr";
 import { DVRRecordings } from "./DVRRecordings";
 import { LiveTVSettings } from "./LiveTVSettings";
 import { ProgrammeInspector, type InspectedProgramme } from "./ProgrammeInspector";
@@ -163,6 +163,7 @@ export default function LiveTV() {
   const [error, setError] = useState<unknown>(null);
   const [now, setNow] = useState(() => Date.now());
   const [q, setQ] = useState("");
+  const [recordingsQuery, setRecordingsQuery] = useState("");
   const [filter, setFilter] = useState<ChannelFilter>("all");
   const [channelSort, setChannelSort] = useState<ChannelSort>("number");
   const [inspected, setInspected] = useState<InspectedProgramme | null>(null);
@@ -191,6 +192,13 @@ export default function LiveTV() {
     [guideJobs.data],
   );
   const [dvrRevision, setDvrRevision] = useState(0);
+  const [recordingRule, setRecordingRule] = useState<Rule>();
+  const viewingRecordings = activeTab === "recordings";
+  const recordingsDVR = useAsync(
+    (signal) => (viewingRecordings ? dvr.status(signal) : Promise.resolve(undefined)),
+    [viewingRecordings, dvrRevision],
+  );
+  const dvrStatus = recordingsDVR.data;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsLinked = params.get("settings") === "1";
   function closeSettings() {
@@ -204,6 +212,12 @@ export default function LiveTV() {
 
   useInterval(() => setNow(Date.now()), 30_000);
   const search = useDebouncedValue(q, 200);
+
+  useEffect(() => {
+    if (viewingRecordings) return;
+    setRecordingsQuery("");
+    setRecordingRule(undefined);
+  }, [viewingRecordings]);
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -869,45 +883,66 @@ export default function LiveTV() {
         ]}
         className="max-w-full flex-wrap gap-x-0 sm:flex-nowrap sm:gap-x-1 [&_button]:px-2 [&_button]:py-1.5 sm:[&_button]:px-3"
       />
-      {activeTab !== "recordings" && (
-        <div className="relative w-[min(15rem,calc(100vw-8rem))] shrink-0">
-          <Search
-            size={13}
-            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
-            aria-hidden
-          />
-          <Input
-            type="search"
-            value={activeTab === "library" ? (libraryQuery ?? "") : q}
-            onChange={(e) => {
-              const value = e.currentTarget.value;
-              if (activeTab !== "library") setQ(value);
-              else
-                updateParams((p) => {
-                  if (value) p.set("q", value);
-                  else p.delete("q");
-                  return p;
-                });
-            }}
-            placeholder={
-              activeTab === "library"
-                ? t("Search Library")
-                : activeTab === "looks"
-                  ? styleCopy("Search styles…")
+      <div className="relative w-[min(15rem,calc(100vw-8rem))] shrink-0">
+        <Search
+          size={13}
+          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
+          aria-hidden
+        />
+        <Input
+          type="search"
+          value={
+            activeTab === "recordings"
+              ? recordingsQuery
+              : activeTab === "library"
+                ? (libraryQuery ?? "")
+                : q
+          }
+          onChange={(e) => {
+            const value = e.currentTarget.value;
+            if (activeTab === "recordings") setRecordingsQuery(value);
+            else if (activeTab !== "library") setQ(value);
+            else
+              updateParams((p) => {
+                if (value) p.set("q", value);
+                else p.delete("q");
+                return p;
+              });
+          }}
+          placeholder={
+            activeTab === "library"
+              ? t("Search Library")
+              : activeTab === "looks"
+                ? styleCopy("Search styles…")
+                : activeTab === "recordings"
+                  ? t("Search recordings…")
                   : t("Find a channel or guide…")
-            }
-            aria-label={
-              activeTab === "library"
-                ? t("Search Library")
-                : activeTab === "looks"
-                  ? styleCopy("Search styles")
+          }
+          aria-label={
+            activeTab === "library"
+              ? t("Search Library")
+              : activeTab === "looks"
+                ? styleCopy("Search styles")
+                : activeTab === "recordings"
+                  ? t("Search recordings")
                   : t("Search channels")
-            }
-            className="h-8 pl-7 text-sm"
-          />
-        </div>
-      )}
-      {activeTab !== "recordings" && (
+          }
+          className="h-8 pl-7 text-sm"
+        />
+      </div>
+      {activeTab === "recordings" ? (
+        <Button
+          className="min-w-28"
+          size="sm"
+          disabled={!dvrStatus?.available || !!recordingsDVR.error}
+          onClick={() => {
+            if (dvrStatus?.available) setRecordingRule(newRule(dvrStatus));
+          }}
+        >
+          <Plus size={14} aria-hidden />
+          {t("Add rule")}
+        </Button>
+      ) : (
         <AddMenu
           onChannel={() => void go({ kind: "new" })}
           onPersonal={() =>
@@ -1078,7 +1113,10 @@ export default function LiveTV() {
                 <DVRRecordings
                   channels={sorted}
                   openSettings={() => setSettingsOpen(true)}
-                  revision={dvrRevision}
+                  status={recordingsDVR}
+                  search={recordingsQuery}
+                  editing={recordingRule}
+                  onEdit={setRecordingRule}
                 />
               </div>
             ) : activeTab === "guide" ? (
@@ -1433,6 +1471,7 @@ function AddMenu({
       trigger={
         <Button
           ref={trigger}
+          className="min-w-28"
           size="sm"
           onClick={() => setOpen((o) => !o)}
           aria-haspopup="menu"

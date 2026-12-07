@@ -133,7 +133,8 @@ function WideCard({
     <div className={cn("shrink-0", hero ? "w-80 sm:w-[26rem]" : "w-56 sm:w-64")}>
       <div className="relative aspect-video overflow-hidden rounded-lg shadow-sm ring-1 ring-border-subtle">
         <Artwork
-          src={item.backdrop ?? item.poster}
+          src={item.backdrop}
+          fallbackSrc={item.poster}
           alt={item.title}
           title={item.title}
           className="size-full"
@@ -187,7 +188,7 @@ export function RowBody({
   numbered,
   pluginName,
 }: {
-  row: Pick<PreviewRow, "items" | "present" | "ghost">;
+  row: Pick<PreviewRow, "items" | "present" | "ghost"> & { kind?: string };
   showRating: boolean;
   style?: RowStyle;
   card?: RowCard;
@@ -303,7 +304,7 @@ export function RowGrid({
   pluginName,
   showRating = false,
 }: {
-  row: Pick<PreviewRow, "items" | "present" | "ghost">;
+  row: Pick<PreviewRow, "items" | "present" | "ghost"> & { kind?: string };
   /** Every card shows its age rating ("Unrated" when it has none). */
   showRating?: boolean;
   style?: RowStyle;
@@ -340,7 +341,10 @@ export function RowGrid({
     layout === "hero" ||
     layout === "wide" ||
     shape === "landscape" ||
-    (!shape && items.every((item) => item.type === "episode"))
+    (!shape &&
+      (row.kind === "continue" ||
+        row.kind === "up-next" ||
+        items.every((item) => item.type === "episode")))
   ) {
     return (
       <ul className="grid grid-cols-2 gap-x-2 gap-y-4 sm:grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] sm:gap-x-3">
@@ -348,7 +352,8 @@ export function RowGrid({
           <li key={`${it.key}-${i}`} className="min-w-0">
             <div className="relative aspect-video overflow-hidden rounded-lg shadow-sm ring-1 ring-border-subtle">
               <Artwork
-                src={it.backdrop ?? it.poster}
+                src={it.backdrop}
+                fallbackSrc={it.poster}
                 alt={it.title}
                 title={it.title}
                 className="size-full"

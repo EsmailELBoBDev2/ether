@@ -35,11 +35,80 @@ func arrangePage(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubConte
 	return arrangePageWithSkips(rows, pl, user, hc, def, nil)
 }
 
-// arrangePageWithSkips arranges rows like arrangePage. Up Next keeps shows
-// that Continue Watching also lists: Vela reads the continuation from the
-// Next Up row, so the two rows overlap by design.
-func arrangePageWithSkips(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int, _ core.RowPreviewObserver) []core.HomeRow {
-	return arrangePageRows(rows, pl, user, hc, def)
+func arrangePageWithSkips(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int, observe core.RowPreviewObserver) []core.HomeRow {
+	return dedupeComposedRows(arrangePageRows(rows, pl, user, hc, def), observe)
+}
+
+// The engine drafts its own rows. Utility producers only meet after layout,
+// when we know which rows and titles the viewer can actually see.
+func dedupeComposedRows(rows []core.HomeRow, observe core.RowPreviewObserver) []core.HomeRow {
+	resumeTitles := make(map[core.RatingKey]string)
+	resumeShows := make(map[core.RatingKey]string)
+	for _, row := range rows {
+		if row.Hidden || row.Kind != KindContinue {
+			continue
+		}
+		for _, title := range row.Items {
+			resumeTitles[title.Key] = row.HubID
+			if key := title.EpisodeShowKey(); key != 0 {
+				resumeShows[key] = row.HubID
+			}
+		}
+	}
+
+	type claim struct {
+		hub          string
+		availability bool
+	}
+	earlier := make(map[core.RatingKey]claim)
+	for i := range rows {
+		row := &rows[i]
+		if row.Hidden || len(row.Items) == 0 {
+			continue
+		}
+		availability := isAvailabilityKind(row.Kind) || isAvailabilityHub(row.HubID)
+		// Ranked charts and personal progress retain their own item order.
+		ordinary := !row.Hub.RankedTop10 && !smallPersonalRow(row.Kind)
+		var kept []core.Title
+		for j, title := range row.Items {
+			var duplicate string
+			if row.Kind == KindUpNext {
+				duplicate = resumeTitles[title.Key]
+				if duplicate == "" {
+					duplicate = resumeShows[title.EpisodeShowKey()]
+				}
+			} else if ordinary && !row.Look.KeepWhole {
+				if first, ok := earlier[title.Key]; ok && (availability || first.availability) {
+					duplicate = first.hub
+				}
+			}
+			if duplicate != "" {
+				if kept == nil {
+					kept = append(make([]core.Title, 0, len(row.Items)-1), row.Items[:j]...)
+				}
+				if observe != nil {
+					observe(row.HubID, title, "earlier_row", duplicate)
+				}
+				continue
+			}
+			if kept != nil {
+				kept = append(kept, title)
+			}
+			if ordinary && (earlier[title.Key].hub == "" || availability && !earlier[title.Key].availability) {
+				earlier[title.Key] = claim{row.HubID, availability}
+			}
+		}
+		if kept == nil {
+			continue
+		}
+		row.Hub.ItemCount = max(len(kept), row.Hub.ItemCount-(len(row.Items)-len(kept)))
+		row.Items, row.Hub.Items, row.Hub.CollectionEdited = kept, kept, true
+		if len(kept) == 0 {
+			row.Hidden, row.HiddenCode, row.HiddenReason = true, "empty", duplicateRowReason
+			row.EmptyReason = "no-titles"
+		}
+	}
+	return rows
 }
 
 func arrangePageRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int) []core.HomeRow {
@@ -530,6 +599,9 @@ func hubKind(id string) string {
 		return KindRecentlyAdded
 	case id == "home.ondeck":
 		return KindUpNext
+	case isAvailabilityHub(id):
+		kind, _ := sourceOf(id, "")
+		return kind
 	case strings.HasPrefix(id, "recent.library.playlists."):
 		return KindLibraryPlaylists
 	case strings.Contains(id, "playlist"):
@@ -670,7 +742,7 @@ func (e *Engine) finalizeHomeRowsForSituation(ctx context.Context, user *core.Us
 	var arranged []core.HomeRow
 	if pl.page.ListOrder {
 		unwatched := unwatchedRowCounts(ctx, user, hc, pl, rows, situation)
-		arranged = arrangeListRows(rows, pl, user.ID, hc, unwatched)
+		arranged = dedupeComposedRows(arrangeListRows(rows, pl, user.ID, hc, unwatched), core.ObserveSkippedRowTitles(ctx))
 	} else {
 		arranged = arrangePageWithSkips(rows, pl, user.ID, hc, def, core.ObserveSkippedRowTitles(ctx))
 	}

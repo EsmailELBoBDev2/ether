@@ -37,6 +37,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -151,15 +152,15 @@ function InsertGap({
   onAdd,
   active,
   onDrop,
-  dropIndex,
+  dropBeforeKey,
   dropTarget,
 }: {
   at: number;
   onAdd: (at: number) => void;
   active?: boolean;
   onDrop?: () => void;
-  /** The row a drop here lands before (-1: the end), for touch drags. */
-  dropIndex?: number;
+  /** Stable identity of the row after this gap. An empty key means the end. */
+  dropBeforeKey?: string;
   dropTarget?: boolean;
 }) {
   const [over, setOver] = useState(false);
@@ -172,7 +173,7 @@ function InsertGap({
   return (
     <div
       className="group/gap mt-2 flex h-7 items-center gap-2 px-2"
-      data-drop-index={dropIndex}
+      data-drop-before={dropBeforeKey}
       onDragOver={(e) => {
         if (!onDrop) return;
         e.preventDefault();
@@ -213,11 +214,25 @@ function InsertGap({
 
 // ---------------------------------------------------------------- one row in the page
 
+const dragRowKey = (row: PreviewRow) => JSON.stringify([row.rowId, row.hubId, row.library]);
+
 interface DisplayRow {
   row: PreviewRow;
   /** 1-based position in the editor list. */
   position?: number;
   index: number;
+}
+
+function hasMissingCollection(row?: PageRow, source?: PageSource): boolean {
+  if (!row || !source) return false;
+  const params = row.source.params;
+  const ids =
+    row.source.kind === "collection-cards" && !params?.match?.trim()
+      ? params?.collections?.split(",")
+      : row.source.kind === "collection"
+        ? [params?.collection]
+        : [];
+  return ids?.some((id) => Boolean(id) && !source.refs?.some((ref) => ref.value === id)) ?? false;
 }
 
 function PageRowView({
@@ -230,6 +245,7 @@ function PageRowView({
   pageRow,
   unavailable,
   emptyHint,
+  missingCollection,
   selected,
   fresh,
   showRating,
@@ -249,7 +265,7 @@ function PageRowView({
   onDragStart,
   onDragEnd,
   onDropBefore,
-  onTouchDrag,
+  onHandleDrag,
   dropTarget,
   menuOpen,
   onMenuChange,
@@ -263,6 +279,7 @@ function PageRowView({
   pageRow?: PageRow;
   unavailable: boolean;
   emptyHint?: string;
+  missingCollection: boolean;
   selected: boolean;
   fresh: boolean;
   showRating: boolean;
@@ -282,13 +299,32 @@ function PageRowView({
   onDragStart: () => void;
   onDragEnd: () => void;
   onDropBefore: () => void;
-  onTouchDrag: (event: ReactPointerEvent) => void;
+  onHandleDrag: (event: ReactPointerEvent<HTMLSpanElement>) => void;
   dropTarget: boolean;
   menuOpen: boolean;
   onMenuChange: (open: boolean) => void;
 }) {
   const { row } = item;
   const [over, setOver] = useState(false);
+  const [menuSide, setMenuSide] = useState<"top" | "bottom">("bottom");
+  const menuTrigger = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (!menuOpen) return;
+    const measure = () => {
+      const trigger = menuTrigger.current?.getBoundingClientRect();
+      if (!trigger) return;
+      const bar = document.querySelector("[data-home-save-bar]")?.getBoundingClientRect();
+      const bottom = bar && bar.top >= trigger.bottom ? bar.top : window.innerHeight;
+      setMenuSide(bottom - trigger.bottom < 240 && trigger.top > 240 ? "top" : "bottom");
+    };
+    measure();
+    window.addEventListener("scroll", measure, true);
+    window.addEventListener("resize", measure);
+    return () => {
+      window.removeEventListener("scroll", measure, true);
+      window.removeEventListener("resize", measure);
+    };
+  }, [menuOpen]);
   const slot = pageRow?.source.kind === "picked-by-ether";
   const mode = row.mode ?? pageRow?.placement.mode ?? "auto";
   const personal = row.personal || row.kind === "continue" || row.kind === "up-next";
@@ -301,7 +337,11 @@ function PageRowView({
         : t("Hide for {viewer} (others keep it)", { viewer: hideFor ?? "" });
   const placeholder = row.emptyReason === "personal";
   const posters = placeholder || (slot && !previewingViewer) ? [] : (row.items ?? []).slice(0, 24);
-  const episodeRow = posters[0]?.type === "episode";
+  const landscape =
+    row.present.card === "landscape" ||
+    (!row.present.card &&
+      (row.kind === "continue" || row.kind === "up-next" || posters[0]?.type === "episode"));
+  const live = row.kind === "live" || row.kind === "live-now";
   return (
     <section
       id={row.rowId ? `home-row-${row.rowId}` : undefined}
@@ -315,11 +355,11 @@ function PageRowView({
         )
           onEdit();
       }}
-      data-drop-index={canReorder ? item.index : undefined}
+      data-drop-before={canReorder ? dragRowKey(row) : undefined}
       onDragStart={(event) => {
         if (!draggable) return;
         event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("text/plain", row.hubId);
+        event.dataTransfer.setData("text/plain", dragRowKey(row));
         onDragStart();
       }}
       onDragEnd={onDragEnd}
@@ -347,8 +387,9 @@ function PageRowView({
       <div className="flex flex-wrap items-center gap-2">
         {draggable ? (
           <span
-            className="cursor-grab touch-none p-1 text-fg-subtle"
-            onPointerDown={onTouchDrag}
+            className="cursor-grab touch-none select-none p-1 text-fg-subtle active:cursor-grabbing"
+            onClick={(event) => event.stopPropagation()}
+            onPointerDown={onHandleDrag}
             title={t("Drag to reorder")}
             aria-label={t("Drag to reorder")}
             role="group"
@@ -371,19 +412,22 @@ function PageRowView({
               open={menuOpen}
               onOpenChange={onMenuChange}
               align="end"
-              className="min-w-48 p-1.5"
+              side={menuSide}
+              className="max-h-[50dvh] min-w-48 overflow-y-auto p-1.5"
               trigger={
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="size-8 px-0"
-                  aria-label={t("Actions for {row}", { row: title })}
-                  aria-haspopup="menu"
-                  aria-expanded={menuOpen}
-                  onClick={() => onMenuChange(!menuOpen)}
-                >
-                  <Ellipsis size={19} />
-                </Button>
+                <span ref={menuTrigger} className="inline-flex">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="size-8 px-0"
+                    aria-label={t("Actions for {row}", { row: title })}
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    onClick={() => onMenuChange(!menuOpen)}
+                  >
+                    <Ellipsis size={19} />
+                  </Button>
+                </span>
               }
             >
               <div
@@ -434,7 +478,13 @@ function PageRowView({
           ) : null}
         </div>
       </div>
-      {emptyHint ||
+      {missingCollection ? (
+        <p className="mt-1 flex items-center gap-1 text-xs text-warning">
+          <AlertTriangle size={14} aria-hidden="true" />
+          {t("Points at a collection that no longer exists")}
+        </p>
+      ) : null}
+      {(emptyHint && !missingCollection) ||
       slot ||
       justFor ||
       personal ||
@@ -465,7 +515,7 @@ function PageRowView({
           className={cn(
             "mt-3",
             "grid auto-rows-[0] grid-rows-[auto] gap-x-2.5 overflow-hidden",
-            episodeRow
+            landscape
               ? "grid-cols-[repeat(auto-fill,minmax(12rem,1fr))]"
               : "grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))]",
           )}
@@ -477,11 +527,13 @@ function PageRowView({
                 <div
                   className={cn(
                     "relative overflow-hidden rounded-md bg-bg-subtle",
-                    episode ? "aspect-video" : "aspect-[2/3] w-full",
+                    landscape ? "aspect-video" : "aspect-[2/3] w-full",
                   )}
                 >
                   <Artwork
-                    src={episode ? poster.backdrop || poster.poster : poster.poster}
+                    src={landscape ? poster.backdrop : poster.poster}
+                    fallbackSrc={landscape ? poster.poster : undefined}
+                    imgClassName={live ? "object-contain p-2" : undefined}
                     alt={poster.title}
                     title={poster.title}
                     className="size-full"
@@ -492,10 +544,12 @@ function PageRowView({
                     </span>
                   ) : null}
                 </div>
-                {episode ? (
+                {landscape ? (
                   <>
                     <p className="mt-1 truncate text-xs text-fg">{poster.title}</p>
-                    <p className="truncate text-xs text-fg-muted">{episodeCaption(poster)}</p>
+                    {episode ? (
+                      <p className="truncate text-xs text-fg-muted">{episodeCaption(poster)}</p>
+                    ) : null}
                   </>
                 ) : null}
               </div>
@@ -966,7 +1020,9 @@ function PageEditor({
     return (previewPage?.rows ?? [])
       .filter((row) => row.source.kind !== FEATURED_BANNER)
       .flatMap((stored) => {
-        const matches = rows.filter((row) => (row.rowId ?? row.present.rowId) === stored.id);
+        const matches = rows
+          .filter((row) => (row.rowId ?? row.present.rowId) === stored.id)
+          .map((row) => ({ ...row, rowId: stored.id }));
         const shown = matches.filter((row) => !row.ghost);
         if (shown.length) return shown;
         if (matches[0]) return [matches[0]];
@@ -1276,18 +1332,18 @@ function PageEditor({
     closeDrawer();
   };
   const dragging = useRef<string | null>(null);
-  const [touchOver, setTouchOver] = useState<number | null>(null);
+  const [pointerOver, setPointerOver] = useState<string | null>(null);
   useEffect(() => {
     dragging.current = null;
-    setTouchOver(null);
+    setPointerOver(null);
   }, [contextKey]);
-  const dropBefore = (targetIndex: number | null, ontoRow = false) => {
+  const dropBefore = (targetKey: string, ontoRow = false) => {
     const hub = dragging.current;
     dragging.current = null;
-    const dragged = display.find((d) => d.row.hubId === hub);
+    const dragged = display.find((d) => dragRowKey(d.row) === hub);
     if (!canReorder || !dragged) return;
-    const target = targetIndex == null ? undefined : display[targetIndex];
-    if (target?.row.hubId === hub) return;
+    const target = display.find((d) => dragRowKey(d.row) === targetKey);
+    if ((targetKey && !target) || targetKey === hub) return;
     {
       if (target && target.row.rowId === dragged.row.rowId) {
         const base = rowOf(dragged.row.rowId);
@@ -1309,7 +1365,7 @@ function PageEditor({
         return;
       }
       if (dragged.row.rowId) {
-        let index = targetIndex ?? display.length;
+        let index = target?.index ?? display.length;
         if (ontoRow && target && dragged.index < index) {
           while (index < display.length && display[index]?.row.rowId === target.row.rowId) index++;
         }
@@ -1323,46 +1379,57 @@ function PageEditor({
     if (!base || base.id === beforeId) return;
     withReorderScope(() => {
       if (preview) setDedupeMove({ context: dedupeContext, preview });
-      update((page) => pinRowsInListOrder(insertRow(page, base, beforeId)));
+      update((page) => {
+        const current = page.rows.find((row) => row.id === base.id);
+        if (!current || (beforeId && !page.rows.some((row) => row.id === beforeId))) return page;
+        return pinRowsInListOrder(insertRow(page, current, beforeId));
+      });
     });
   }
 
-  // Touch screens have no HTML drag and drop: the row's handle follows the
-  // finger, the row or gap under it lights up, and lifting drops there.
-  const touchDrag = (e: ReactPointerEvent, hub: string) => {
-    if (!canReorder || e.pointerType === "mouse") return;
+  // A grip drag follows the pointer on mouse, touch and pen. Resolve the
+  // element under the pointer again at release, against the current draft.
+  const dropLatest = useRef(dropBefore);
+  useLayoutEffect(() => {
+    dropLatest.current = dropBefore;
+  });
+  const handleDrag = (e: ReactPointerEvent<HTMLSpanElement>, key: string) => {
+    if (!canReorder || !e.isPrimary || e.button !== 0) return;
     e.preventDefault();
-    dragging.current = hub;
+    const grip = e.currentTarget;
+    const { pointerId, clientX, clientY } = e;
+    grip.setPointerCapture(pointerId);
     const scroller =
-      (e.currentTarget as HTMLElement).closest<HTMLElement>("[data-workspace-scroll]") ??
-      (document.scrollingElement as HTMLElement | null);
-    let over: number | null = null;
+      grip.closest<HTMLElement>("[data-workspace-scroll]") ?? document.scrollingElement;
+    let moved = false;
+    const targetAt = (ev: PointerEvent) =>
+      document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-drop-before]");
     const move = (ev: PointerEvent) => {
-      if (dragging.current !== hub) return;
-      ev.preventDefault();
-      const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-drop-index]");
-      over = el ? Number(el.getAttribute("data-drop-index")) : null;
-      setTouchOver(over);
+      if (ev.pointerId !== pointerId) return;
+      if (!moved && Math.hypot(ev.clientX - clientX, ev.clientY - clientY) < 4) return;
+      moved = true;
+      setPointerOver(targetAt(ev)?.getAttribute("data-drop-before") ?? key);
       if (!scroller) return;
       const r = scroller.getBoundingClientRect();
-      if (ev.clientY < r.top + 120) scroller.scrollBy(0, -18);
+      if (ev.clientY < r.top + 100) scroller.scrollBy(0, -18);
       else if (ev.clientY > Math.min(r.bottom, window.innerHeight) - 80) scroller.scrollBy(0, 18);
     };
     const end = (ev: PointerEvent) => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", end);
-      window.removeEventListener("pointercancel", end);
-      setTouchOver(null);
-      if (ev.type === "pointerup" && over != null) {
-        const target = document
-          .elementFromPoint(ev.clientX, ev.clientY)
-          ?.closest("[data-drop-index]");
-        dropBefore(over < 0 ? null : over, target?.tagName === "SECTION");
-      } else dragging.current = null;
+      if (ev.pointerId !== pointerId) return;
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", end);
+      grip.removeEventListener("lostpointercapture", end);
+      setPointerOver(null);
+      if (!moved || ev.type !== "pointerup") return;
+      const target = targetAt(ev);
+      const before = target?.getAttribute("data-drop-before");
+      if (before == null) return;
+      dragging.current = key;
+      dropLatest.current(before, target?.tagName === "SECTION");
     };
-    window.addEventListener("pointermove", move, { passive: false });
-    window.addEventListener("pointerup", end);
-    window.addEventListener("pointercancel", end);
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", end);
+    grip.addEventListener("lostpointercapture", end);
   };
 
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -2252,7 +2319,10 @@ function PageEditor({
     ) : null;
   const saveBar =
     !childSetup && dirty ? (
-      <div className="sticky bottom-0 z-20 mt-auto shrink-0 border-t border-border bg-surface/95 px-4 py-2.5 shadow-lg backdrop-blur sm:px-6">
+      <div
+        data-home-save-bar
+        className="sticky bottom-0 z-20 mt-auto shrink-0 border-t border-border bg-surface/95 px-4 py-2.5 shadow-lg backdrop-blur sm:px-6"
+      >
         {dirty ? (
           <div className="text-sm">
             {actions}
@@ -2391,6 +2461,10 @@ function PageEditor({
             rowOf(row.rowId) ? (scopedMode === "hide" ? placement : editPlacement) : undefined
           }
           unavailable={unavailable}
+          missingCollection={hasMissingCollection(
+            stored,
+            stored && sourceByKind.get(stored.source.kind),
+          )}
           emptyHint={
             unavailable && (!slot || shownName)
               ? scopedMode === "hide" && shownName
@@ -2432,11 +2506,11 @@ function PageEditor({
             const at = direction < 0 ? index - 1 : index + 2;
             reorder(item, rowIdAtOrAfter(at, row.rowId));
           }}
-          onDragStart={() => (dragging.current = row.hubId)}
+          onDragStart={() => (dragging.current = dragRowKey(row))}
           onDragEnd={() => (dragging.current = null)}
-          onDropBefore={() => dropBefore(item.index, true)}
-          onTouchDrag={(event) => touchDrag(event, row.hubId)}
-          dropTarget={touchOver === item.index}
+          onDropBefore={() => dropBefore(dragRowKey(row), true)}
+          onHandleDrag={(event) => handleDrag(event, dragRowKey(row))}
+          dropTarget={pointerOver === dragRowKey(row)}
         />
         {dirty &&
           relocated.get(row.hubId)?.map((message) => (
@@ -2661,28 +2735,30 @@ function PageEditor({
         </div>
       ) : (
         <div className="space-y-2">
-          {listRows.map((item, index) => (
-            <div key={item.row.hubId}>
-              {renderRow(
-                item,
-                index,
-                !isOnPreviewPage(item.row) &&
-                  (item.row.kind !== "picked-by-ether" || Boolean(shownName)),
-              )}
-              {item.row.kind !== FEATURED_BANNER ? (
-                <InsertGap
-                  at={item.position! + 1}
-                  onAdd={(position) => withScope(() => openAdd(position, item.index + 1))}
-                  active={drawer?.kind === "add" && drawer.beforeIndex === item.index + 1}
-                  onDrop={
-                    canReorder ? () => dropBefore(listRows[index + 1]?.index ?? null) : undefined
-                  }
-                  dropIndex={canReorder ? (listRows[index + 1]?.index ?? -1) : undefined}
-                  dropTarget={canReorder && touchOver === (listRows[index + 1]?.index ?? -1)}
-                />
-              ) : null}
-            </div>
-          ))}
+          {listRows.map((item, index) => {
+            const next = listRows[index + 1];
+            const beforeKey = next ? dragRowKey(next.row) : "";
+            return (
+              <div key={dragRowKey(item.row)}>
+                {renderRow(
+                  item,
+                  index,
+                  !isOnPreviewPage(item.row) &&
+                    (item.row.kind !== "picked-by-ether" || Boolean(shownName)),
+                )}
+                {item.row.kind !== FEATURED_BANNER ? (
+                  <InsertGap
+                    at={item.position! + 1}
+                    onAdd={(position) => withScope(() => openAdd(position, item.index + 1))}
+                    active={drawer?.kind === "add" && drawer.beforeIndex === item.index + 1}
+                    onDrop={canReorder ? () => dropBefore(beforeKey) : undefined}
+                    dropBeforeKey={canReorder ? beforeKey : undefined}
+                    dropTarget={canReorder && pointerOver === beforeKey}
+                  />
+                ) : null}
+              </div>
+            );
+          })}
           {!listRows.length ? (
             <EmptyState
               icon={<Sparkles />}

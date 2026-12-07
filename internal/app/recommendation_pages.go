@@ -296,7 +296,13 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 			case entry.Collection != nil:
 				home.Hub.Collections = append(home.Hub.Collections, *entry.Collection)
 			case entry.Playlist != nil:
-				home.Items = append(home.Items, core.Title{Key: entry.Playlist.Key, Title: entry.Playlist.Title, Type: "playlist"})
+				card := core.Title{Key: entry.Playlist.Key, Title: entry.Playlist.Title, Type: "playlist"}
+				if art, ok := svc.artwork.(interface {
+					ArtPath(context.Context, frontend.ArtworkRequest, string) (string, int, error)
+				}); ok {
+					card.PosterPath, _, _ = art.ArtPath(ctx, frontend.ArtworkRequest{Viewer: viewer, Device: req.Device, Item: card.Key}, "poster")
+				}
+				home.Items = append(home.Items, card)
 			case entry.LiveChannel != nil && entry.LiveChannel.Current != nil:
 				programme := entry.LiveChannel.Current
 				art := livetv.PreviewProgrammeArtPath(viewer, entry.LiveChannel.ID, programme.ID)

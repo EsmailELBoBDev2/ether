@@ -354,6 +354,12 @@ func (p *scheduleBroadcastPlanner) momentRequestAt(now time.Time) (core.ClipRequ
 			continue
 		}
 		selected = programme
+		if len(p.shortAirings) > 0 {
+			if tail, ok := p.shortAirings[broadcastProgrammeID(programme)]; ok && !now.Before(tail.start) {
+				selected = tail.programme()
+				break
+			}
+		}
 		if programme.Item.Key != 0 {
 			// Joining mid-programme needs a title for that programme, rather than
 			// a station ident or the title of an unrelated future airing.

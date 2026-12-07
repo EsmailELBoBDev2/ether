@@ -13,7 +13,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
-	"github.com/braedonsaunders/ether/internal/frontends/vela"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/plugins"
@@ -278,10 +277,6 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 		return nil, true, err
 	}
 	rows := make([]core.HomeRow, 0, len(assembled))
-	settings := a.cfg.Read().Frontends["vela"].Settings
-	assembled = slices.DeleteFunc(slices.Clone(assembled), func(row frontend.Row) bool {
-		return !vela.RowOffered(settings, row.Kind, row.Purpose)
-	})
 	for _, row := range assembled {
 		present := row.Layout.Present
 		present.Trailer = row.PreviewOnFocus

@@ -93,6 +93,9 @@ func convertPageSlots(page *core.RowPage) {
 			} else {
 				clearPosition(&place)
 			}
+			if override.Placement.Mode == core.PlacementPinned {
+				place.Mode, place.Position = core.PlacementPinned, override.Placement.Position
+			}
 			override.Placement = &place
 		}
 		if onlyFixed == fixedOnly(page.OnlyFixed) {
@@ -129,6 +132,16 @@ func clearPosition(place *core.RowPlacement) {
 		place.Mode = core.PlacementAuto
 	}
 	place.Position, place.NotAbove, place.NotBelow, place.Priority = 0, 0, 0, 0
+}
+
+// Viewer pins position rows within the served list. Other legacy slot
+// settings are unnecessary because the page already has an explicit order.
+func normalizeViewerListPlacement(place *core.RowPlacement) {
+	mode, position := place.Mode, place.Position
+	clearPosition(place)
+	if mode == core.PlacementPinned {
+		place.Mode, place.Position = mode, position
+	}
 }
 
 func isUneditedSuggestion(key core.PageKey, row core.Row) bool {
@@ -191,17 +204,55 @@ func arrangeListRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubC
 			applyRule(&pick, p)
 			chosen = []core.HomeRow{pick}
 		}
-		for _, row := range chosen {
-			if len(out) < limit {
-				row.Slot = len(out) + 1
-				out = append(out, row)
-			} else {
-				row.Hidden, row.HiddenCode, row.HiddenReason = true, "page_full", "May not show: the page is full"
-				hidden = append(hidden, row)
-			}
+		out = append(out, chosen...)
+	}
+	out = applyViewerListPositions(out, pl.page.VariantFor(user))
+	for i := range out {
+		row := &out[i]
+		if i < limit {
+			row.Slot = i + 1
+		} else {
+			row.Hidden, row.HiddenCode, row.HiddenReason = true, "page_full", "May not show: the page is full"
 		}
 	}
 	return append(out, hidden...)
+}
+
+func applyViewerListPositions(rows []core.HomeRow, variant *core.PageVariant) []core.HomeRow {
+	if variant == nil {
+		return rows
+	}
+	byRow, byHub := map[string]int{}, map[string]int{}
+	for _, override := range variant.Rows {
+		if p := override.Placement; p != nil && p.Mode == core.PlacementPinned && p.Position > 0 && p.Audience.Includes(variant.Viewer) {
+			if override.Hub != "" {
+				byHub[override.Hub] = p.Position
+			} else {
+				byRow[override.Row] = p.Position
+			}
+		}
+	}
+	if len(byRow) == 0 && len(byHub) == 0 {
+		return rows
+	}
+	var pinned, ranked []core.HomeRow
+	positions := map[string]int{}
+	for _, row := range rows {
+		position := byRow[row.RowID]
+		if position > 0 {
+			// Keep successive shelves from one configured row in their list order.
+			byRow[row.RowID]++
+		} else {
+			position = byHub[core.RowPlacementHub(row.HubID)]
+		}
+		if position > 0 {
+			positions[row.HubID] = position - 1
+			pinned = append(pinned, row)
+		} else {
+			ranked = append(ranked, row)
+		}
+	}
+	return placePinned(ranked, pinned, func(row core.HomeRow) int { return positions[row.HubID] })
 }
 
 // canFillSuggestion also protects the original hub ID used for loading more.

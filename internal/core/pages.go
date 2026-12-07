@@ -268,6 +268,7 @@ type PageVariant struct {
 // RowOverride replaces a row's Look and/or Placement for one viewer.
 type RowOverride struct {
 	// Hub binds a placement to an automatic row without adding a new producer.
+	// List-order pages allow viewer positions on automatic rows as well as hides.
 	Hub       string        `json:"hub,omitempty"`
 	Row       string        `json:"row,omitempty"`
 	Look      *RowLook      `json:"look,omitempty"`
@@ -354,8 +355,9 @@ func (p *RowPage) ValidateStructure() error {
 		hubs := map[string]bool{}
 		for j, o := range v.Rows {
 			if o.Hub != "" {
-				if o.Row != "" || len(o.Hub) > 256 || hubs[o.Hub] || o.Look != nil || o.Placement == nil || o.Placement.Mode != PlacementHide {
-					return fmt.Errorf("variants[%d].rows[%d]: invalid viewer hide", i, j)
+				if o.Row != "" || len(o.Hub) > 256 || hubs[o.Hub] || o.Look != nil || o.Placement == nil ||
+					(o.Placement.Mode != PlacementHide && !(p.ListOrder && o.Placement.Mode == PlacementPinned)) {
+					return fmt.Errorf("variants[%d].rows[%d]: invalid viewer placement", i, j)
 				}
 				hubs[o.Hub] = true
 			} else if !seen[o.Row] {

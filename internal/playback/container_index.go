@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"github.com/braedonsaunders/ether/internal/container/ebml"
 	"github.com/braedonsaunders/ether/internal/core"
 	"io"
@@ -14,7 +15,14 @@ import (
 	"time"
 )
 
-const indexBudget = 8 << 20
+// maxInlineMoov bounds whole-moov reads; larger moovs switch to selective
+// video-track table reads so multi-track audio sample tables are skipped.
+const maxInlineMoov = 8 << 20
+
+// indexBudget bounds total metadata bytes read while building a container seek
+// index, sized so feature-length 4K MP4 video sample tables (stsz/co64/ctts/
+// stsc/stts/stss) fit cleanly without truncating.
+const indexBudget = 24 << 20
 const maxIndexEntries = 1000000
 
 var errIndex = errors.New("playback: unsupported or invalid container index")
@@ -30,18 +38,28 @@ func (r *indexReader) read(off int64, n int) ([]byte, error) {
 	if r.ctx.Err() != nil {
 		return nil, r.ctx.Err()
 	}
-	if off < 0 || n < 0 || off > r.size-int64(n) || n > r.left {
+	if off < 0 || n < 0 || off > r.size-int64(n) {
 		return nil, errIndex
+	}
+	if n > r.left {
+		return nil, fmt.Errorf("%w: budget exhausted (need %d, left %d)", errIndex, n, r.left)
 	}
 	r.left -= n
 	b := make([]byte, n)
+	var got int
 	var err error
 	if cr, ok := r.src.(core.MetadataReaderAt); ok {
-		_, err = cr.ReadMetadataAtContext(r.ctx, b, off)
+		got, err = cr.ReadMetadataAtContext(r.ctx, b, off)
 	} else if cr, ok := r.src.(core.ContextReaderAt); ok {
-		_, err = cr.ReadAtContext(r.ctx, b, off)
+		got, err = cr.ReadAtContext(r.ctx, b, off)
 	} else {
-		_, err = r.src.ReadAt(b, off)
+		got, err = r.src.ReadAt(b, off)
+	}
+	if got == n && errors.Is(err, io.EOF) {
+		err = nil
+	}
+	if err == nil && got != n {
+		err = io.ErrUnexpectedEOF
 	}
 	return b, err
 }
@@ -51,20 +69,25 @@ func containerIndex(ctx context.Context, src io.ReaderAt, size int64) []IndexPoi
 }
 
 func containerIndexWithSource(ctx context.Context, src io.ReaderAt, size int64) ([]IndexPoint, core.KeyframeIndexSource) {
+	pts, source, _ := containerIndexWithSourceErr(ctx, src, size)
+	return pts, source
+}
+
+func containerIndexWithSourceErr(ctx context.Context, src io.ReaderAt, size int64) ([]IndexPoint, core.KeyframeIndexSource, error) {
 	r := &indexReader{ctx: ctx, src: src, size: size, left: indexBudget}
 	b, err := r.read(0, 4)
 	if err != nil {
-		return nil, ""
+		return nil, "", err
 	}
 	var pts []IndexPoint
 	var source core.KeyframeIndexSource
 	if binary.BigEndian.Uint32(b) == 0x1a45dfa3 {
-		pts, _ = r.matroska()
+		pts, err = r.matroska()
 		if len(pts) > 0 {
 			source = core.KeyframeIndexMKVCues
 		}
 	} else {
-		pts, source, _ = r.mp4()
+		pts, source, err = r.mp4()
 	}
 	rawLen := len(pts)
 	sort.Slice(pts, func(i, j int) bool {
@@ -84,14 +107,17 @@ func containerIndexWithSource(ctx context.Context, src io.ReaderAt, size int64) 
 		out = append(out, p)
 	}
 	if len(out) == 0 {
-		return nil, ""
+		if err == nil {
+			err = errIndex
+		}
+		return nil, "", err
 	}
 	// Any dropped, duplicate, or out-of-order sync sample invalidates exact
 	// per-keyframe stss provenance.
 	if source == core.KeyframeIndexMP4STSS && len(out) != rawLen {
 		source = ""
 	}
-	return out, source
+	return out, source, nil
 }
 
 type atom struct {
@@ -179,7 +205,7 @@ func (r *indexReader) mp4() ([]IndexPoint, core.KeyframeIndexSource, error) {
 			return nil, "", e
 		}
 		if kind == "moov" {
-			if size-head <= int64(r.left) {
+			if size-head <= maxInlineMoov && size-head <= int64(r.left) {
 				b, e := r.read(off+head, int(size-head))
 				if e != nil {
 					return nil, "", e
@@ -190,15 +216,27 @@ func (r *indexReader) mp4() ([]IndexPoint, core.KeyframeIndexSource, error) {
 				}
 				hasMvex := child(b, "mvex") != nil
 				scale := mp4Scale(child(b, "mvhd"))
+				var fallbackPts []IndexPoint
+				var fallbackExact bool
 				for _, a := range as {
 					if a.kind == "trak" {
 						if p, exactSTSS, e := mp4Track(a.data, r.size, scale); e == nil && len(p) > 0 {
+							if len(p) == 1 && !exactSTSS && len(fallbackPts) == 0 {
+								fallbackPts, fallbackExact = p, exactSTSS
+								continue
+							}
 							if !hasMvex && exactSTSS {
 								return p, core.KeyframeIndexMP4STSS, nil
 							}
 							return p, "", nil
 						}
 					}
+				}
+				if len(fallbackPts) > 0 {
+					if !hasMvex && fallbackExact {
+						return fallbackPts, core.KeyframeIndexMP4STSS, nil
+					}
+					return fallbackPts, "", nil
 				}
 			} else {
 				p, exactSTSS, e := r.mp4LargeMoov(off+head, off+size)
@@ -263,14 +301,30 @@ func (r *indexReader) mp4LargeMoov(start, end int64) ([]IndexPoint, bool, error)
 		}
 		movieScale = mp4Scale(b)
 	}
+	var fallbackPts []IndexPoint
+	var fallbackExact bool
+	var lastErr error
 	for _, tr := range traks {
 		p, exactSTSS, e := r.mp4VideoTrack(tr.start, tr.end, movieScale)
 		if e == nil && len(p) > 0 {
+			if len(p) == 1 && !exactSTSS && len(fallbackPts) == 0 {
+				fallbackPts, fallbackExact = p, exactSTSS
+				continue
+			}
 			return p, !hasMvex && exactSTSS, nil
 		}
-		if e != nil && !errors.Is(e, errIndex) {
-			return nil, false, e
+		if e != nil {
+			if !errors.Is(e, errIndex) {
+				return nil, false, e
+			}
+			lastErr = e
 		}
+	}
+	if len(fallbackPts) > 0 {
+		return fallbackPts, !hasMvex && fallbackExact, nil
+	}
+	if lastErr != nil {
+		return nil, false, lastErr
 	}
 	return nil, false, errIndex
 }
@@ -386,7 +440,7 @@ func (r *indexReader) mp4VideoTrack(start, end int64, movieScale uint32) ([]Inde
 		}
 		if dst != nil && *dst == nil {
 			if size-head > int64(r.left) {
-				return nil, false, errIndex
+				return nil, false, fmt.Errorf("%w: mp4 %s exceeds budget (%d > %d)", errIndex, kind, size-head, r.left)
 			}
 			b, e := r.read(off+head, int(size-head))
 			if e != nil {
@@ -602,7 +656,7 @@ func mp4TrackTables(t mp4SampleTables, fileSize int64, movieScale uint32) ([]Ind
 	}
 	chunks := t.stco
 	wide := false
-	if chunks == nil {
+	if (chunks == nil || (len(chunks) >= 8 && u32(chunks, 4) == 0)) && t.co64 != nil {
 		chunks = t.co64
 		wide = true
 	}

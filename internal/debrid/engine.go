@@ -1451,13 +1451,12 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		if runCtx != nil && runCtx.Err() != nil {
 			return nil, runCtx.Err()
 		}
-		if mode != fetchUrgent {
+		if mode != fetchUrgent && mode != fetchMetadata {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			return nil, errRunCancelled
 		}
-		mode = fetchUrgent
 	}
 	return nil, fmt.Errorf("debrid: block %d: %w", idx, core.ErrSourceUnavailable)
 }

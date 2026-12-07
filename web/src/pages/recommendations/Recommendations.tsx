@@ -275,6 +275,7 @@ function PageRowView({
   onPreviewAs,
   onPreviewAt,
   onMove,
+  canReorder,
   canMoveUp,
   canMoveDown,
   onDragStart,
@@ -307,6 +308,7 @@ function PageRowView({
   onPreviewAs?: () => void;
   onPreviewAt?: () => void;
   onMove: (direction: -1 | 1) => void;
+  canReorder: boolean;
   canMoveUp: boolean;
   canMoveDown: boolean;
   onDragStart: () => void;
@@ -322,7 +324,7 @@ function PageRowView({
   const slot = pageRow?.source.kind === "picked-by-ether";
   const mode = row.mode ?? pageRow?.placement.mode ?? "auto";
   const personal = row.personal || row.kind === "continue" || row.kind === "up-next";
-  const draggable = Boolean(pageRow);
+  const draggable = canReorder && Boolean(pageRow);
   const hideLabel =
     mode === "hide"
       ? t("Show again")
@@ -343,7 +345,7 @@ function PageRowView({
         )
           onEdit();
       }}
-      data-drop-index={item.index}
+      data-drop-index={canReorder ? item.index : undefined}
       onDragStart={(event) => {
         if (!draggable) return;
         event.dataTransfer.effectAllowed = "move";
@@ -352,11 +354,13 @@ function PageRowView({
       }}
       onDragEnd={onDragEnd}
       onDragOver={(event) => {
+        if (!canReorder) return;
         event.preventDefault();
         setOver(true);
       }}
       onDragLeave={() => setOver(false)}
       onDrop={(event) => {
+        if (!canReorder) return;
         event.preventDefault();
         setOver(false);
         onDropBefore();
@@ -365,7 +369,7 @@ function PageRowView({
         "relative rounded-xl border border-border bg-surface px-3 py-3 sm:px-4",
         selected && "ring-2 ring-primary",
         fresh && "border-dashed border-primary/70",
-        (over || dropTarget) && "ring-2 ring-primary",
+        canReorder && (over || dropTarget) && "ring-2 ring-primary",
         unavailable && "bg-surface/40 opacity-70",
         slot && "border-dashed",
       )}
@@ -420,6 +424,7 @@ function PageRowView({
                 {canMoveUp ? (
                   <RowAction
                     label={t("Move up")}
+                    disabled={!canReorder}
                     onClick={() => onMove(-1)}
                     close={() => onMenuChange(false)}
                   />
@@ -427,6 +432,7 @@ function PageRowView({
                 {canMoveDown ? (
                   <RowAction
                     label={t("Move down")}
+                    disabled={!canReorder}
                     onClick={() => onMove(1)}
                     close={() => onMenuChange(false)}
                   />
@@ -544,18 +550,21 @@ function RowAction({
   onClick,
   close,
   danger,
+  disabled,
 }: {
   label: string;
   onClick: () => void;
   close: () => void;
   danger?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       role="menuitem"
+      disabled={disabled}
       className={cn(
-        "rounded-md px-3 py-2 text-left text-sm hover:bg-bg-muted focus-visible:ring-2 focus-visible:ring-primary",
+        "rounded-md px-3 py-2 text-left text-sm enabled:hover:bg-bg-muted disabled:text-fg-subtle focus-visible:ring-2 focus-visible:ring-primary",
         danger && "text-danger",
       )}
       onClick={() => {
@@ -617,9 +626,11 @@ function PageEditor({
     : shownViewerId && scopes[shownViewerId] === "viewer"
       ? shownViewerId
       : null;
-  const [scopeRequest, setScopeRequest] = useState<{ run: (viewer: number | null) => void } | null>(
-    null,
-  );
+  const canReorder = editingFor == null;
+  const [scopeRequest, setScopeRequest] = useState<{
+    run: (viewer: number | null) => void;
+    reorder?: boolean;
+  } | null>(null);
   const [rowMenu, setRowMenu] = useState<string | null>(null);
   const [childPickerOpen, setChildPickerOpen] = useState(false);
   const scopePromptRef = useRef<HTMLDivElement>(null);
@@ -1282,11 +1293,16 @@ function PageEditor({
     closeDrawer();
   };
   const dragging = useRef<string | null>(null);
+  const [touchOver, setTouchOver] = useState<number | null>(null);
+  useEffect(() => {
+    dragging.current = null;
+    setTouchOver(null);
+  }, [contextKey]);
   const dropBefore = (targetIndex: number | null) => {
     const hub = dragging.current;
     dragging.current = null;
     const dragged = display.find((d) => d.row.hubId === hub);
-    if (!dragged) return;
+    if (!canReorder || !dragged) return;
     const target = targetIndex == null ? undefined : display[targetIndex];
     if (target?.row.hubId === hub) return;
     {
@@ -1304,7 +1320,9 @@ function PageEditor({
         ].filter((id) => id !== from);
         const at = order.indexOf(to);
         order.splice(at < 0 ? order.length : at, 0, from);
-        update((p) => replaceRow(p, { ...base, scope: { ...base.scope, libraries: order } }));
+        withReorderScope(() =>
+          update((p) => replaceRow(p, { ...base, scope: { ...base.scope, libraries: order } })),
+        );
         return;
       }
       if (dragged.row.rowId) reorder(dragged, rowIdAtOrAfter(targetIndex ?? display.length));
@@ -1314,15 +1332,16 @@ function PageEditor({
   function reorder(item: DisplayRow, beforeId: string | null) {
     const base = rowOf(item.row.rowId);
     if (!base || base.id === beforeId) return;
-    if (preview) setDedupeMove({ context: dedupeContext, preview });
-    update((page) => insertRow(page, base, beforeId));
+    withReorderScope(() => {
+      if (preview) setDedupeMove({ context: dedupeContext, preview });
+      update((page) => insertRow(page, base, beforeId));
+    });
   }
 
   // Touch screens have no HTML drag and drop: the row's handle follows the
   // finger, the row or gap under it lights up, and lifting drops there.
-  const [touchOver, setTouchOver] = useState<number | null>(null);
   const touchDrag = (e: ReactPointerEvent, hub: string) => {
-    if (e.pointerType === "mouse") return;
+    if (!canReorder || e.pointerType === "mouse") return;
     e.preventDefault();
     dragging.current = hub;
     const scroller =
@@ -1330,6 +1349,7 @@ function PageEditor({
       (document.scrollingElement as HTMLElement | null);
     let over: number | null = null;
     const move = (ev: PointerEvent) => {
+      if (dragging.current !== hub) return;
       ev.preventDefault();
       const el = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-drop-index]");
       over = el ? Number(el.getAttribute("data-drop-index")) : null;
@@ -1380,6 +1400,19 @@ function PageEditor({
     setSaving(true);
     try {
       const scope = saveScope(saved, draft);
+      const reordered = rowEdits(saved, draft).some(({ moved, old, row }) => {
+        if (moved) return true;
+        if (!old?.scope.perLibrary || !row?.scope.perLibrary) return false;
+        const before = old.scope.libraries?.length
+          ? old.scope.libraries
+          : sourceByKind.get(old.source.kind)?.libraries;
+        const after = row.scope.libraries;
+        return (
+          after?.length &&
+          !equalValue(before, after) &&
+          (!before || equalValue([...before].sort(), [...after].sort()))
+        );
+      });
       let submitted = normalizePins(draft);
       const addedShared = (page: RowPage) =>
         page.rows.some(
@@ -1447,12 +1480,14 @@ function PageEditor({
           : [];
       setSaveSummary({
         previewViewer: editingViewer?.id,
-        message: editingViewer
-          ? t("Saved. {viewer}’s {page} updated.", {
-              viewer: viewerName(editingViewer),
-              page: pageName,
-            })
-          : t("Saved. {page} updated.", { page: pageName }),
+        message: reordered
+          ? t("Saved. Row order updated for everyone.")
+          : editingViewer
+            ? t("Saved. {viewer}’s {page} updated.", {
+                viewer: viewerName(editingViewer),
+                page: pageName,
+              })
+            : t("Saved. {page} updated.", { page: pageName }),
         shared: [
           ...(inherited
             ? Object.entries(inherited).flatMap(([row, people]) =>
@@ -1761,6 +1796,14 @@ function PageEditor({
       run(editingFor);
     }
   }
+  function withReorderScope(run: () => void) {
+    if (!canReorder) return;
+    if (shownViewerId && shownName && !scopes[shownViewerId]) {
+      setScopeRequest({ run, reorder: true });
+    } else {
+      run();
+    }
+  }
   function chooseScope(scope: "everyone" | "viewer", action = scopeRequest) {
     if (!shownViewerId) return;
     const next = { ...scopes, [shownViewerId]: scope };
@@ -1772,7 +1815,9 @@ function PageEditor({
     }
     setScopeRequest(null);
     setQuery({ editing: null, as: String(shownViewerId) });
-    action?.run(scope === "viewer" ? shownViewerId : null);
+    if (scope === "everyone" || !action?.reorder) {
+      action?.run(scope === "viewer" ? shownViewerId : null);
+    }
   }
 
   function chooseScreen(value: string) {
@@ -2033,18 +2078,24 @@ function PageEditor({
       <div
         ref={scopePromptRef}
         role="group"
-        aria-label={t("Who should see this change?")}
+        aria-label={
+          scopeRequest.reorder ? t("Move rows for everyone") : t("Who should see this change?")
+        }
         className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-primary/45 bg-primary-subtle px-3 py-2 text-sm"
       >
         <p className="mr-auto font-medium">
-          {t("Change this for everyone, or just for {viewer}?", { viewer: shownName })}
+          {scopeRequest.reorder
+            ? t("Moving this row changes the order for everyone.")
+            : t("Change this for everyone, or just for {viewer}?", { viewer: shownName })}
         </p>
         <Button variant="outline" size="sm" onClick={() => chooseScope("everyone")}>
           {t("Everyone")}
         </Button>
-        <Button size="sm" onClick={() => chooseScope("viewer")}>
-          {t("Just for {viewer}", { viewer: shownName })}
-        </Button>
+        {!scopeRequest.reorder ? (
+          <Button size="sm" onClick={() => chooseScope("viewer")}>
+            {t("Just for {viewer}", { viewer: shownName })}
+          </Button>
+        ) : null}
         <Button variant="ghost" size="sm" onClick={() => setScopeRequest(null)}>
           {t("Cancel")}
         </Button>
@@ -2062,6 +2113,7 @@ function PageEditor({
           onChange={(v) => {
             setPending(null);
             setDrawer(null);
+            setScopeRequest(null);
             setQuery({ page: v, row: null, add: null });
           }}
           searchable
@@ -2435,6 +2487,7 @@ function PageEditor({
           }
           onPreviewAs={row.previewAs ? () => chooseScreen(String(row.previewAs)) : undefined}
           onPreviewAt={row.previewAt ? () => setAt(new Date(row.previewAt!)) : undefined}
+          canReorder={canReorder}
           canMoveUp={index > 0}
           canMoveDown={index < listRows.length - 1}
           onMove={(direction) => {
@@ -2479,11 +2532,16 @@ function PageEditor({
       ) : null}
       {shownName && (explicitEditor || scopes[shownViewerId!]) ? (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/35 bg-primary-subtle px-3 py-2 text-sm font-medium text-fg">
-          <span>
+          <div>
             {editingViewer
               ? t("Changing {page} just for {viewer}", { page: pageName, viewer: shownName })
               : t("Changing {page} for everyone", { page: pageName })}
-          </span>
+            {!canReorder ? (
+              <p className="mt-0.5 text-xs font-normal text-fg-muted">
+                {t("Row order is the same for everyone. Switch to Everyone to move rows.")}
+              </p>
+            ) : null}
+          </div>
           <Button variant="outline" size="sm" onClick={() => setScopeRequest({ run: () => {} })}>
             {t("Change who this is for")}
           </Button>
@@ -2679,9 +2737,11 @@ function PageEditor({
                   at={item.position! + 1}
                   onAdd={(position) => withScope(() => openAdd(position, item.index + 1))}
                   active={drawer?.kind === "add" && drawer.beforeIndex === item.index + 1}
-                  onDrop={() => dropBefore(listRows[index + 1]?.index ?? null)}
-                  dropIndex={listRows[index + 1]?.index ?? -1}
-                  dropTarget={touchOver === (listRows[index + 1]?.index ?? -1)}
+                  onDrop={
+                    canReorder ? () => dropBefore(listRows[index + 1]?.index ?? null) : undefined
+                  }
+                  dropIndex={canReorder ? (listRows[index + 1]?.index ?? -1) : undefined}
+                  dropTarget={canReorder && touchOver === (listRows[index + 1]?.index ?? -1)}
                 />
               ) : null}
             </div>

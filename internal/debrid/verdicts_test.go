@@ -2,11 +2,13 @@ package debrid
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // verdictFake answers bulk checks with per-hash verdicts.
@@ -143,5 +145,33 @@ func TestServiceVerdictTTLCapsMemory(t *testing.T) {
 	now = now.Add(2 * time.Minute)
 	if _, ok, _ := svc.knownFor(ctx, "db-1", hashCached); ok {
 		t.Fatal("verdict remembered past its provider TTL")
+	}
+}
+
+func TestDiscoveryVerdictsPersistAfterResponse(t *testing.T) {
+	db := store.OpenTest(t)
+	f := &verdictFake{verdicts: make(map[string]CacheVerdict)}
+	svc := verdictService(f)
+	svc.db = db
+	defer svc.Close()
+	var hashes []string
+	for i := range 260 {
+		hash := fmt.Sprintf("%040x", i)
+		hashes = append(hashes, hash)
+		f.verdicts[hash] = CacheVerdict{State: CacheCached, TTL: -1}
+	}
+	request, finish := DeferVerdictWrites(t.Context())
+	ctx, stats := store.WithQueryStats(CarryVerdictWrites(t.Context(), request))
+	if hits, definitive := svc.CheckCached(ctx, hashes); !definitive || len(hits) != len(hashes) {
+		t.Fatalf("discovery returned %d verdicts, definitive=%t", len(hits), definitive)
+	}
+	var persisted int
+	if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM debrid_torrents").Scan(&persisted); err != nil || persisted != 0 || stats.Writes() != 0 {
+		t.Fatalf("before response: %d persisted rows, %d writes, %v", persisted, stats.Writes(), err)
+	}
+	finish()
+	svc.Close()
+	if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM debrid_torrents WHERE cached=1").Scan(&persisted); err != nil || persisted != len(hashes) {
+		t.Fatalf("after response: %d persisted rows, want %d, %v", persisted, len(hashes), err)
 	}
 }

@@ -751,6 +751,51 @@ func estimateVariantInfo(t *core.Title, rel core.Release, wanted []string) core.
 	}
 }
 
+// refreshCachedAudio fills legacy unknown estimates from current release
+// evidence. Cached probe facts can still supersede these estimates.
+func refreshCachedAudio(title *core.Title, versions []core.ReleaseVariant) {
+	isUnknownAudio := func(st core.StreamInfo) bool {
+		return st.Type == "audio" && (st.Language == "" || strings.EqualFold(st.Language, "und"))
+	}
+	for i := range versions {
+		v := &versions[i]
+		first := slices.IndexFunc(v.Info.Streams, isUnknownAudio)
+		if !v.Info.Estimated || v.Release.ID == "" || strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix) || first < 0 {
+			continue
+		}
+		info := v.Release.Info
+		info.Languages = append(slices.Clone(info.Languages), releaseparse.Parse(v.Release.Name).Languages...)
+		langs := estimateAudioLanguages(info, titleOriginalLanguage(title), v.Release.SourceLanguage)
+		if len(langs) == 0 {
+			continue
+		}
+		streams := slices.Clone(v.Info.Streams)
+		maxIndex := 0
+		for _, st := range streams {
+			maxIndex = max(maxIndex, st.Index)
+		}
+		for _, lang := range langs {
+			if lang == "" || slices.ContainsFunc(streams, func(st core.StreamInfo) bool {
+				return st.Type == "audio" && releaseparse.LanguageMatch(st.Language, lang) != releaseparse.LanguageNoMatch
+			}) {
+				continue
+			}
+			if pos := slices.IndexFunc(streams, isUnknownAudio); pos >= 0 {
+				streams[pos].Language = lang
+			} else {
+				maxIndex++
+				st := v.Info.Streams[first]
+				st.Index, st.Language, st.Default = maxIndex, lang, false
+				streams = append(streams, st)
+			}
+		}
+		v.Info.Streams = streams
+		if lang := core.VersionSlotLanguage(v.ID); lang != "" {
+			v.Info = releasepolicy.MarkDefaultAudioLanguage(v.Info, lang)
+		}
+	}
+}
+
 // estimateAudioStreams builds the audio streams an unprobed release will
 // expose on a detail page: one per declared language, with the title's
 // original language included when the release is DUAL or MULTI. A DUAL or

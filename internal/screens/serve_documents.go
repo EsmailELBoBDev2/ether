@@ -123,6 +123,9 @@ func (r *DocRegistry) Navigation(ctx context.Context, viewer *core.User, c Clien
 		var library string
 		if c.Frontend == "vela" && t.Meta.LibraryKind != "" && r.opts.NavigationLibrary != nil {
 			library = r.opts.NavigationLibrary(ctx, viewer, t.PluginID, t.Meta.LibraryKind)
+			if library == "" && viewer != nil && viewer.MaxContentRating != "" {
+				continue
+			}
 		}
 		out = append(out, NavigationEntry{
 			Kind:    "screen",

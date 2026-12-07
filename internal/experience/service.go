@@ -95,6 +95,7 @@ type ServiceDeps struct {
 	// uses a custom episode group and the caller must use Grandchildren.
 	SeasonEpisodes func(context.Context, *core.User, core.RatingKey, int, int, int) (core.Page, bool, error)
 	Browse         func(context.Context, core.BrowseQuery) (core.Page, error)
+	HasBrowsable   func(context.Context, core.Filter) (bool, error)
 	// PageExclusions are viewer-specific SQL exclusions for an indexed library
 	// page: hidden titles, blocked genres, blocked keywords, the policy
 	// content-rating cap, and parsed plex.tv share filters. Nil keeps the

@@ -183,8 +183,10 @@ export function UsedOn({
   collectionName,
   spec,
   usage,
+  originUse,
 }: {
   collectionId?: string;
+  originUse?: OriginUse;
   collectionName: string;
   spec?: Partial<Pick<CollectionSpec, "id" | "name" | "mediaType" | "rowPluginId" | "sources">>;
   usage: AsyncState<CollectionUse[]>;
@@ -246,7 +248,7 @@ export function UsedOn({
     );
   return (
     <div className="space-y-2">
-      {usage.data.length ? (
+      {usage.data.length || originUse ? (
         <ul className="divide-y divide-border-subtle rounded-lg border border-border bg-surface">
           {usage.data.map((u) => (
             <li key={`${u.page}/${u.rowId}`} className="flex items-center gap-1 pe-2">
@@ -280,6 +282,16 @@ export function UsedOn({
               </Button>
             </li>
           ))}
+          {originUse ? (
+            <li>
+              <Link
+                className="block px-3 py-2.5 text-sm text-primary underline"
+                to={originUse.href}
+              >
+                {originUseLabel(originUse)}
+              </Link>
+            </li>
+          ) : null}
         </ul>
       ) : (
         <p className="text-sm text-fg-muted">
@@ -295,9 +307,18 @@ export function UsedOn({
   );
 }
 
+export type OriginUse = { name: string; href: string; draft: boolean };
+
+export function originUseLabel(use: OriginUse): string {
+  return use.draft ? t("On {page} (not saved yet)", { page: use.name }) : use.name;
+}
+
 /** One line for read-only summaries: "Home · Movies › Recommendations". */
-export function usedOnSummary(uses: CollectionUse[] | undefined): string {
-  if (!uses) return "…";
-  if (!uses.length) return t("Not on any page");
-  return [...new Set(uses.map((u) => u.pageName))].join(" · ");
+export function usedOnSummary(uses: CollectionUse[] | undefined, origin?: OriginUse): string {
+  const pages = [
+    ...(uses ?? []).map((u) => u.pageName),
+    ...(origin ? [originUseLabel(origin)] : []),
+  ];
+  if (!pages.length) return uses ? t("Not on any page") : "…";
+  return [...new Set(pages)].join(" · ");
 }

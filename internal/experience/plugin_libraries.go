@@ -423,6 +423,15 @@ func (s *Service) storedViews(ctx context.Context, v *core.User) ([]frontend.Vie
 		if !ok {
 			continue
 		}
+		if v != nil && v.MaxContentRating != "" {
+			present, err := s.libraryHasRatedItems(ctx, v, lib, mt)
+			if err != nil {
+				return nil, err
+			}
+			if !present {
+				continue
+			}
+		}
 		revision := ""
 		if !lib.UpdatedAt.IsZero() {
 			revision = lib.UpdatedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00")
@@ -483,6 +492,25 @@ func (s *Service) storedViews(ctx context.Context, v *core.User) ([]frontend.Vie
 		out = append(out, view)
 	}
 	return out, nil
+}
+
+func (s *Service) libraryHasRatedItems(ctx context.Context, v *core.User, lib core.Library, mt core.MediaType) (bool, error) {
+	if lib.Source == core.LibraryPlugin {
+		if reader, ok := s.d.PluginLibraries.(interface {
+			HasRatedItems(context.Context, core.Library, string) (bool, error)
+		}); ok {
+			return reader.HasRatedItems(ctx, lib, v.MaxContentRating)
+		}
+		return true, nil
+	}
+	if lib.Source == core.LibraryCollection && lib.CollectionID <= 0 {
+		return false, nil
+	}
+	if s.d.HasBrowsable == nil {
+		return true, nil
+	}
+	f := s.libraryBrowseFilter(ctx, v, lib, core.Filter{Type: mt, MaxContentRating: v.MaxContentRating})
+	return s.d.HasBrowsable(ctx, f)
 }
 
 // libraryIsRuleSubset reports whether lib narrows a broader canonical catalogue

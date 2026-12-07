@@ -304,6 +304,8 @@ describe("Viewers", () => {
         expect(screen.getByLabelText("Blocked keywords")).toHaveValue("pornography, erotic movie"),
       WAIT,
     );
+    expect(screen.getByRole("button", { name: "Teens" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/Preset changes not saved yet:/)).toHaveTextContent("Blocked keywords");
     fireEvent.change(screen.getByLabelText("Blocked genres"), {
       target: { value: "Horror, Thriller" },
     });

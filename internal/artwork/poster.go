@@ -69,6 +69,14 @@ func NewRenderer(src ImageSource, dir string, log *slog.Logger) *Renderer {
 	return &Renderer{src: src, dir: dir, log: log}
 }
 
+// ReadMemberPoster returns the original artwork for an already resolved member.
+func (r *Renderer) ReadMemberPoster(ctx context.Context, path string, width int) ([]byte, string, error) {
+	if r.src == nil || path == "" {
+		return nil, "", ErrNotFound
+	}
+	return r.src.Get(ctx, path, width)
+}
+
 const (
 	defaultWidth = 600
 	minWidth     = 150

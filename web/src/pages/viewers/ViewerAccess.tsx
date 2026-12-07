@@ -231,7 +231,8 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
   const savingRef = useRef(false);
   const [savedLimits, setSavedLimits] = useState(false);
   const [presetBusy, setPresetBusy] = useState(false);
-  const [presetEdited, setPresetEdited] = useState(false);
+  const [selectedPreset, setSelectedPreset] = useState<string | null>(null);
+  const [presetChanges, setPresetChanges] = useState<string[]>([]);
   const [error, setError] = useState<unknown>(null);
 
   const patchLimits = (p: Partial<UserLimits>) => limits.setDraft((d) => (d ? { ...d, ...p } : d));
@@ -252,13 +253,52 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
       const { maxContentRating, ...preset } = await apiFetch<
         Partial<SafetyPolicy> & { maxContentRating?: string }
       >(`/safety/policies/presets/kids?age=${age}`);
-      rules.setDraft((current) => ({
-        ...normalizePolicy(preset),
-        ...(current?.allowReleaseChoice === undefined
-          ? {}
-          : { allowReleaseChoice: current.allowReleaseChoice }),
-      }));
-      setPresetEdited(true);
+      const current = rules.draft;
+      const next = normalizePolicy(preset);
+      if (current?.allowReleaseChoice !== undefined)
+        next.allowReleaseChoice = current.allowReleaseChoice;
+      const fields = [
+        [t("Blocked genres"), current?.blockedGenres, next.blockedGenres],
+        [t("Blocked keywords"), current?.blockedKeywords, next.blockedKeywords],
+        [t("Local network only"), current?.remoteDisabled, next.remoteDisabled],
+        [
+          t("No video transcoding"),
+          !!current?.videoTranscodingDisabled,
+          !!next.videoTranscodingDisabled,
+        ],
+        [t("Downloads"), current?.allowDownloads, next.allowDownloads],
+        [
+          t("No converting for downloads"),
+          !!current?.downloadTranscodingDisabled,
+          !!next.downloadTranscodingDisabled,
+        ],
+        [
+          t("Download limit"),
+          [current?.downloadLimitUnit, current?.downloadLimitAmount, current?.downloadLimitPeriod],
+          [next.downloadLimitUnit, next.downloadLimitAmount, next.downloadLimitPeriod],
+        ],
+        [
+          t("Highest download quality"),
+          current?.downloadMaxHeight || 0,
+          next.downloadMaxHeight || 0,
+        ],
+        [t("Maximum bitrate"), current?.maxBitrateKbps, next.maxBitrateKbps],
+        [t("Allowed times"), current?.allowedHours, next.allowedHours],
+        [t("Bedtime"), current?.bedtime ?? null, next.bedtime ?? null],
+        [t("Time zone"), current?.timezone, next.timezone],
+        [
+          t("Rating limit"),
+          limits.draft?.maxContentRating,
+          maxContentRating ?? limits.draft?.maxContentRating,
+        ],
+      ] as const;
+      setPresetChanges(
+        fields
+          .filter(([, before, after]) => JSON.stringify(before) !== JSON.stringify(after))
+          .map(([label]) => label),
+      );
+      rules.setDraft(next);
+      setSelectedPreset(age);
       if (maxContentRating !== undefined) patchLimits({ maxContentRating });
     } catch (e) {
       toast.error(t("Couldn't load the preset"), { description: errorMessage(e) });
@@ -295,7 +335,7 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
         policy.setData(rules.draft);
       }
       setSavedLimits(true);
-      setPresetEdited(false);
+      setPresetChanges([]);
       toast.success(t("Preferences saved"), {
         description: t("{name}'s Ether preferences are up to date.", { name }),
       });
@@ -368,8 +408,7 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
             <SettingsSection
               title={t("Parental controls")}
               description={
-                l?.maxContentRating &&
-                (l.maxContentRating !== user?.maxContentRating || (presetEdited && rules.dirty))
+                l?.maxContentRating && l.maxContentRating !== user?.maxContentRating
                   ? t("Rating limit: {rating}, not saved yet", { rating: l.maxContentRating })
                   : l?.maxContentRating
                     ? t(
@@ -380,15 +419,22 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
             >
               <SettingsRow
                 title={t("Start from a preset")}
-                description={t(
-                  "Replaces the parental controls, playback restrictions and allowed times below.",
-                )}
+                description={
+                  presetChanges.length && (limits.dirty || rules.dirty)
+                    ? t("Preset changes not saved yet: {settings}", {
+                        settings: presetChanges.join(", "),
+                      })
+                    : t(
+                        "Replaces the parental controls, playback restrictions and allowed times below.",
+                      )
+                }
                 control={
                   <div className="flex flex-wrap gap-2">
                     {KID_PRESETS.map((preset) => (
                       <Button
                         key={preset.value}
-                        variant="outline"
+                        variant={selectedPreset === preset.value ? "default" : "outline"}
+                        aria-pressed={selectedPreset === preset.value}
                         size="sm"
                         disabled={presetBusy}
                         onClick={() => void applyPreset(preset.value)}
@@ -880,7 +926,8 @@ export function ViewerAccess({ viewer }: { viewer: Viewer }) {
         onDiscard={() => {
           limits.reset();
           rules.reset();
-          setPresetEdited(false);
+          setSelectedPreset(null);
+          setPresetChanges([]);
           setError(null);
         }}
       />

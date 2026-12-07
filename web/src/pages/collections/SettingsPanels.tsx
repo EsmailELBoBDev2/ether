@@ -18,7 +18,7 @@ import { localized, t } from "../../i18n";
 import { REFRESH_OPTIONS } from "../../lib/rules";
 import type { SpecUpdate } from "./BuildPanel";
 import { artworkPreviewURL, artworkSource } from "./artwork";
-import { UsedOn } from "./UsedOn";
+import { UsedOn, originUseLabel, type OriginUse } from "./UsedOn";
 
 // ---- Refresh ----------------------------------------------------------------------
 
@@ -423,6 +423,8 @@ export function ArtworkPreview({
   showTitle?: boolean;
 }) {
   const posters = items.filter((i) => i.poster);
+  const singlePoster =
+    spec.artwork.mode === "auto" && items.length === 1 ? items[0]?.poster : undefined;
   const mode =
     spec.artwork.mode === "auto" || (spec.artwork.mode === "collage" && posters.length < 4)
       ? posters.length >= 4
@@ -440,7 +442,9 @@ export function ArtworkPreview({
       aria-label={t("Artwork preview")}
       role="img"
     >
-      {mode === "collage" ? (
+      {singlePoster ? (
+        <Artwork src={singlePoster} alt="" title="" className="size-full" eager />
+      ) : mode === "collage" ? (
         <div
           className={cn(
             "grid size-full grid-rows-2 gap-px bg-border",
@@ -477,7 +481,7 @@ export function ArtworkPreview({
           eager
         />
       )}
-      {(showTitle || !items.length) && mode !== "tmdb" && mode !== "custom" ? (
+      {!singlePoster && (showTitle || !items.length) && mode !== "tmdb" && mode !== "custom" ? (
         <div
           className={cn(
             "scrim-bottom absolute inset-x-0 bottom-0",
@@ -522,8 +526,10 @@ export function UsedOnPanel({
   update,
   usage,
   action,
+  originUse,
 }: {
   spec: CollectionSpec;
+  originUse?: OriginUse;
   update: SpecUpdate;
   usage: AsyncState<CollectionUse[]>;
   action?: React.ReactNode;
@@ -540,8 +546,21 @@ export function UsedOnPanel({
         <h3 id="used-on-h" className="text-sm font-semibold text-fg">
           {t("Pages")}
         </h3>
-        {action ?? (
-          <UsedOn collectionId={spec.id} collectionName={spec.name} spec={spec} usage={usage} />
+        {action ? (
+          <>
+            {originUse ? (
+              <p className="text-sm text-fg-muted">{originUseLabel(originUse)}</p>
+            ) : null}
+            {action}
+          </>
+        ) : (
+          <UsedOn
+            collectionId={spec.id}
+            collectionName={spec.name}
+            spec={spec}
+            usage={usage}
+            originUse={originUse}
+          />
         )}
       </section>
     </div>

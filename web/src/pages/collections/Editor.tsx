@@ -128,6 +128,11 @@ export default function CollectionEditor() {
   const returnParams = new URLSearchParams(search.get("returnTo")?.split("?")[1]);
   const originPage = returnParams.get("page");
   const originLibrary = search.get("fromLibrary");
+  const homeSlot =
+    !id &&
+    originPage === "home" &&
+    returnParams.has("before") &&
+    returnParams.get("add") === "collection:";
   const browseByDefault = !returnParams.get("editing");
   const [browseChoice, setBrowseChoice] = useState(false);
   const templateName = (location.state as { name?: string } | null)?.name;
@@ -236,6 +241,22 @@ export default function CollectionEditor() {
 
   const ready = baseline !== null;
   const usage = useCollectionUsage(id);
+  const studioOrigin = studioBackLink(search) ?? search.get("returnTo");
+  const usedOrigin = new URLSearchParams(studioOrigin?.split("?")[1]);
+  const originUsePage = usedOrigin.get("page");
+  const originUseRow = usedOrigin.get("row");
+  const originUseName = usedOrigin.get("usedPageName");
+  const originIsDraft = usedOrigin.has("draftRow") || !id;
+  const originUse =
+    originUsePage &&
+    originUseName &&
+    !usage.data?.some((use) => use.page === originUsePage && use.rowId === originUseRow)
+      ? {
+          name: originUseName,
+          href: studioOrigin!,
+          draft: originIsDraft,
+        }
+      : undefined;
   const dirty = ready && !same(spec, baseline);
   const isNew = !id;
 
@@ -294,7 +315,7 @@ export default function CollectionEditor() {
     !pluginSource &&
     !buildChosen &&
     !includeEverything &&
-    isBlankCollectionSpec({ ...spec, name: "", browseInApps: true });
+    isBlankCollectionSpec({ ...spec, name: "", browseInApps: true, contentScope: undefined });
   const focusWork = useRef<"rules" | "titles" | null>(null);
   useEffect(() => {
     if (choosingStart || !focusWork.current) return;
@@ -386,6 +407,9 @@ export default function CollectionEditor() {
   // ---- Persistence ------------------------------------------------------------
   const [saving, setSaving] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
+  const visibleProblems = problems.filter(
+    (problem) => needsRule || problem !== t("Add a rule to choose titles"),
+  );
   const [rebuilding, setRebuilding] = useState(false);
   const describePrompt = search.get("describe");
   const [describeOpen, setDescribeOpen] = useState(Boolean(describePrompt));
@@ -462,7 +486,9 @@ export default function CollectionEditor() {
     async (addToPage = false) => {
       if (saving) return;
       const next =
-        addToPage && viewerId && !id && !browseChoice ? { ...spec, browseInApps: false } : spec;
+        (addToPage || homeSlot) && viewerId && !id && !browseChoice
+          ? { ...spec, browseInApps: false }
+          : spec;
       const found = specProblems(next);
       if (!found.length && needsRule) {
         setTab("build");
@@ -490,7 +516,11 @@ export default function CollectionEditor() {
           key: JSON.stringify(previewableSpec(saved)),
         }));
         toast.success(t("Collection saved"));
-        if (addToPage && saved.id)
+        if (homeSlot && saved.id) {
+          const back = new URLSearchParams(returnParams);
+          back.set("add", `collection:${saved.id}`);
+          navigate(`/recommendations?${back}`, { replace: true });
+        } else if (addToPage && saved.id)
           navigate(
             summary
               ? placementHref(saved.id)
@@ -546,6 +576,8 @@ export default function CollectionEditor() {
     },
     [
       summary,
+      homeSlot,
+      returnParams,
       spec,
       id,
       dKey,
@@ -976,7 +1008,7 @@ export default function CollectionEditor() {
         </div>
       )}
 
-      {restored || problems.length ? (
+      {restored || visibleProblems.length ? (
         <div className="shrink-0 space-y-2 border-b border-border bg-surface px-3 py-2 sm:px-6">
           {restored ? (
             <Alert variant="info">
@@ -992,12 +1024,12 @@ export default function CollectionEditor() {
               </AlertDescription>
             </Alert>
           ) : null}
-          {problems.length ? (
+          {visibleProblems.length ? (
             <Alert variant="warning">
               <AlertTitle>{t("Before you save")}</AlertTitle>
               <AlertDescription>
                 <ul className="list-disc pl-5">
-                  {problems.map((p) => (
+                  {visibleProblems.map((p) => (
                     <li key={p}>{p}</li>
                   ))}
                 </ul>
@@ -1108,6 +1140,7 @@ export default function CollectionEditor() {
                   spec={spec}
                   update={update}
                   usage={usage}
+                  originUse={originUse}
                   action={
                     !spec.id ? (
                       <Button disabled={saving} onClick={() => void save(true)}>
@@ -1194,9 +1227,11 @@ export default function CollectionEditor() {
                     {spec.browseInApps ? (
                       <Badge variant="default">{t("Show in Collections")}</Badge>
                     ) : null}
-                    {spec.id ? (
+                    {spec.id || originUse ? (
                       <Badge variant="secondary">
-                        {t("Used on: {pages}", { pages: usedOnSummary(usage.data) })}
+                        {t("Used on: {pages}", {
+                          pages: usedOnSummary(usage.data, originUse),
+                        })}
                       </Badge>
                     ) : null}
                     <Badge variant="secondary">{refreshBadge(spec.refresh)}</Badge>

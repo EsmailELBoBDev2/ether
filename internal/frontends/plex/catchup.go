@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -46,7 +47,19 @@ func catchUpSortOf(raw string) frontend.CatchUpSort {
 const catchUpMetadataPrefix = "/library/metadata/"
 
 func (s *Server) viewerSections(r *http.Request) []Section {
-	sections := s.browsableSections(FromContext(r.Context()))
+	pr := FromContext(r.Context())
+	sections := s.browsableSections(pr)
+	if exp := s.exp(); pr.User != nil && pr.User.MaxContentRating != "" {
+		if views, err := exp.Views(r.Context(), pr.User); err == nil && views != nil {
+			visible := make(map[int]bool, len(views))
+			for _, view := range views {
+				visible[int(view.LibraryID)] = true
+			}
+			sections = slices.DeleteFunc(slices.Clone(sections), func(sec Section) bool {
+				return !visible[sec.ID]
+			})
+		}
+	}
 	s.defaultSectionLanguages(sections)
 	if section, ok := s.catchUpSection(r); ok {
 		return append(append([]Section(nil), sections...), section)

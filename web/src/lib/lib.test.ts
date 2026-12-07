@@ -95,6 +95,13 @@ describe("rules", () => {
     expect(
       describeRule({ field: "person", op: "in", value: [1, 2, 3, 4], label: "A, B, C, D" }),
     ).toBe("Person is any of A, B and 2 more");
+    expect(
+      describeRule({
+        field: "person",
+        op: "in",
+        value: [{ id: 123, name: "Denis Villeneuve", role: "director" }],
+      }),
+    ).toBe("Directed by Denis Villeneuve");
     expect(describeRule({ field: "runtime", op: "lte", value: 90 })).toBe(
       "Runtime is at most 90 min",
     );

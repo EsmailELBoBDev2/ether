@@ -1,0 +1,43 @@
+package pluginitems
+
+import (
+	"context"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+func init() {
+	store.Register("pluginitems", 32, `CREATE INDEX plugin_items_library_rating_presence ON plugin_items(library_id, rating_level, item_ref);`)
+}
+
+// HasRatedItems checks the indexed rating range without counting or projecting items.
+func (s *Service) HasRatedItems(ctx context.Context, q BrowseQuery) (bool, error) {
+	q.AnyLevel = true
+	q.seek = true
+	plan, err := s.buildBrowsePlan(ctx, q, "", "", "sort_title", "text", false, false, 1, browseTallyInfo{})
+	if err != nil || plan.empty {
+		return false, err
+	}
+	where, args := plan.fullWhereAndArgs()
+	gen, minute := s.writeGen.Load(), s.countMinuteBucket()
+	key := browseCountCacheKey("rated-presence", where, args)
+	cacheable := !strings.Contains(where, "state_watch")
+	if cacheable {
+		if n, ok := s.countCacheGet(key, gen, minute); ok {
+			return n != 0, nil
+		}
+	}
+	var present bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM plugin_items i WHERE `+where+`)`, args...).Scan(&present); err != nil {
+		return false, err
+	}
+	n := 0
+	if present {
+		n = 1
+	}
+	if cacheable {
+		s.countCachePut(key, n, gen, minute)
+	}
+	return present, nil
+}

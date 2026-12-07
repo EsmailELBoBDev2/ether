@@ -192,6 +192,7 @@ export default function ViewerProfile() {
 
   return (
     <DetailPageLayout
+      className={tab === "limits" ? "viewer-limits-content" : undefined}
       header={
         <div>
           <BackLink />

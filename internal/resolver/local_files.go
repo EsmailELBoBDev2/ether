@@ -10,7 +10,7 @@ import (
 // resolveLocalFileFirst checks local sources before Auto can reuse a fetched
 // release or return early from discovery. Admission still opens and probes the
 // file in playback, where a failed candidate can fall back to another source.
-func (s *Service) resolveLocalFileFirst(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, arr []core.Release, trace *Trace) *core.Resolution {
+func (s *Service) resolveLocalFileFirst(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, arr []core.Release, trace *Trace) (*core.Resolution, bool) {
 	files := slices.Clone(arr)
 	cached, _ := s.peekSearchCacheFor(search)
 	for _, r := range expandReleaseFallbacks(cached) {
@@ -21,14 +21,13 @@ func (s *Service) resolveLocalFileFirst(ctx context.Context, req core.ResolveReq
 	// Do not wait on plugin discovery when a check of a mapped file or
 	// a known folder result already found a usable source.
 	if res := s.admitLocalFiles(ctx, req, search, profile, files, trace); res != nil {
-		return res
+		return res, true
 	}
-	if folders, ok := s.indexer.(interface {
-		LocalFileReleases(context.Context, core.SearchRequest) []core.Release
-	}); ok && ctx.Err() == nil {
-		return s.admitLocalFiles(ctx, req, search, profile, folders.LocalFileReleases(ctx, search), trace)
+	if folders, ok := s.indexer.(core.LocalFileIndexer); ok && ctx.Err() == nil {
+		releases, complete := folders.LocalFileReleases(ctx, search)
+		return s.admitLocalFiles(ctx, req, search, profile, releases, trace), complete
 	}
-	return nil
+	return nil, false
 }
 
 func (s *Service) admitLocalFiles(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, files []core.Release, trace *Trace) *core.Resolution {

@@ -312,6 +312,12 @@ type ControlledSearchIndexer interface {
 	SearchWithOptions(ctx context.Context, req SearchRequest, opts IndexerSearchOptions) (IndexerSearchResult, error)
 }
 
+// LocalFileIndexer searches granted local files separately from remote sources.
+// Complete means every eligible local source answered.
+type LocalFileIndexer interface {
+	LocalFileReleases(context.Context, SearchRequest) (releases []Release, complete bool)
+}
+
 // IndexerDirectory lists the owner's currently enabled indexers (without
 // secrets, API keys, URLs, or cookies) for status envelopes and the
 // sources.resolve({kind: "indexers"}) listing.

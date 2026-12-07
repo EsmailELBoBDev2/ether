@@ -278,18 +278,19 @@ func (s *StreamSources) Search(ctx context.Context, req core.SearchRequest) ([]c
 
 // LocalFileReleases checks folder sources independently of the wider indexer
 // search, which can return early as soon as a remote indexer answers.
-func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRequest) []core.Release {
-	attached, _ := s.attachedReleases(ctx, req)
+func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRequest) ([]core.Release, bool) {
+	attached, attachedErr := s.attachedReleases(ctx, req)
 	notLocal := func(r core.Release) bool { return !r.GrantedLocalFile() }
 	files := slices.DeleteFunc(attached, notLocal)
 	mgr := s.manager()
 	if mgr == nil || req.AttachedOnly {
-		return files
+		return files, attachedErr == nil && ctx.Err() == nil
 	}
 	records, err := mgr.List(ctx)
 	if err != nil {
-		return files
+		return files, false
 	}
+	complete := attachedErr == nil
 	var ids []string
 	for _, rec := range records {
 		if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) ||
@@ -297,21 +298,34 @@ func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRe
 			continue
 		}
 		grants, err := mgr.GrantsOf(ctx, rec.ID)
-		if err == nil && len(grants.Folders) > 0 && !slices.Contains(grants.Revoked, "folders") {
+		if err != nil {
+			complete = false
+			continue
+		}
+		if len(grants.Folders) > 0 && !slices.Contains(grants.Revoked, "folders") {
 			ids = append(ids, config.PluginIndexerID(rec.ID))
 		}
 	}
 	if len(ids) == 0 {
-		return files
+		return files, complete && ctx.Err() == nil
 	}
 	indexer, ok := s.inner.(core.ControlledSearchIndexer)
 	if !ok {
-		return files
+		return files, false
 	}
 	// A previous warm-up may have cached a miss before a file appeared.
 	req.Fresh = !core.CachedIndexerSearch(ctx)
-	found, _ := indexer.SearchWithOptions(ctx, req, core.IndexerSearchOptions{OnlyIndexers: ids})
-	return append(files, slices.DeleteFunc(found.Releases, notLocal)...)
+	ctx, coverage := core.WithSearchCoverage(ctx)
+	found, err := indexer.SearchWithOptions(ctx, req, core.IndexerSearchOptions{OnlyIndexers: ids})
+	complete = complete && err == nil && !coverage.Incomplete() && ctx.Err() == nil && len(found.Pending) == 0
+	for _, id := range ids {
+		if !slices.ContainsFunc(found.Indexers, func(st core.IndexerSearchStatus) bool {
+			return st.IndexerID == id && st.Status == core.IndexerStatusAnswered && !st.SourcePartial
+		}) {
+			complete = false
+		}
+	}
+	return append(files, slices.DeleteFunc(found.Releases, notLocal)...), complete
 }
 
 // SearchWith implements core.StreamingIndexer. Add-on streams are

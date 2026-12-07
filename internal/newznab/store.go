@@ -306,27 +306,23 @@ func (c *Client) reserve(ctx context.Context, kind string) error {
 		q += ` AND feed_hits<?`
 		args = append(args, maxDailyFeedHits)
 	}
-	res, err := c.db.ExecContext(ctx, q, args...)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
+	// RETURNING uses the same atomic reservation's counters for warnings,
+	// avoiding a separate read per outgoing search or grab.
+	var used, total int
+	err = c.db.QueryRowContext(ctx, q+" RETURNING "+col+", hits+grabs", args...).Scan(&used, &total)
+	if errors.Is(err, sql.ErrNoRows) {
 		if !background {
 			c.emitBudgetExhausted(day, kind, lowerLimit(limit, totalLimit), lowerLimit(limit, totalLimit))
 		}
 		return budgetError()
 	}
+	if err != nil {
+		return err
+	}
 	c.recordUsage(ctx, kind)
 	if !background && (limit > 0 || totalLimit > 0) && c.events != nil {
-		var used, total int
-		if err := c.db.QueryRowContext(ctx, `SELECT `+col+`, hits+grabs FROM newznab_budget WHERE indexer_id=? AND day=?`, c.indexerID(), day).Scan(&used, &total); err == nil {
-			c.emitBudgetWarning(day, kind, used, limit)
-			c.emitBudgetWarning(day, "hit", total, totalLimit)
-		}
+		c.emitBudgetWarning(day, kind, used, limit)
+		c.emitBudgetWarning(day, "hit", total, totalLimit)
 	}
 	return nil
 }

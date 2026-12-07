@@ -1361,9 +1361,12 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
 	localFiles := s.arrFilesFor(ctx, sreq)
 	preferLocal := s.resolverCfg().PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer)
+	localSearchComplete := false
 	if preferLocal && playbackSearch(ctx) && !req.PreferredOnly && !core.DiscNavigation(ctx) &&
 		!channelAvailabilityCheck(ctx) && (route == nil || !route.fallback) {
-		if res := s.resolveLocalFileFirst(ctx, req, sreq, profile, localFiles, &trace); res != nil {
+		res, complete := s.resolveLocalFileFirst(ctx, req, sreq, profile, localFiles, &trace)
+		localSearchComplete = complete
+		if res != nil {
 			if req.Prefer != "" {
 				selector, slotRelease = req.Prefer, res.Release.ID
 			}
@@ -1484,7 +1487,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if hit != nil && (showVC == nil || s.profileMatchesRelease(showVC.Profile, hit.Release)) {
 		return hit, nil
 	}
-	early := newSearchPreparation(ctx, s, req, sreq, profile, pinID)
+	early := newSearchPreparation(ctx, s, req, sreq, profile, pinID, preferLocal && !localSearchComplete)
 	defer early.close()
 	ctx = context.WithValue(ctx, searchPreparationKey{}, early)
 	var discovered []core.Release

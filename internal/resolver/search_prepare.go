@@ -53,7 +53,7 @@ type searchPreparation struct {
 // indexer's answer is worked through without waiting for slow ones.
 const earlyCheckLimit = 32
 
-func newSearchPreparation(ctx context.Context, s *Service, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, pin string) *searchPreparation {
+func newSearchPreparation(ctx context.Context, s *Service, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, pin string, waitForLocal bool) *searchPreparation {
 	preferredID := req.Prefer
 	explicitSlot := core.IsExplicitVersionSlotSelector(req.Prefer)
 	if core.IsAutoVersionSelector(req.Prefer) {
@@ -67,9 +67,6 @@ func newSearchPreparation(ctx context.Context, s *Service, req core.ResolveReque
 	progressiveSlot := unboundSlot && validSlot && playbackSearch(ctx)
 	// The progressive search detaches from the caller's admission context.
 	// Keep cache-only preparation on that context so it cannot search live.
-	// An early remote result cannot answer Auto while a local source
-	// may still be responding to the same search.
-	waitForLocal := s.resolverCfg().PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer)
 	p := &searchPreparation{ctx: ctx, svc: s, req: req, search: search, profile: profile,
 		preferredID:     preferredID,
 		disabled:        core.CachedIndexerSearch(ctx) || pin != "" || req.PreferredOnly || (unboundSlot && !progressiveSlot) || usesPluginRanking(profile) || waitForLocal,
@@ -142,11 +139,11 @@ func (p *searchPreparation) arrived(batch []core.Release) {
 	if p.offerReady != nil && reorder {
 		p.offerCount = 0 // Cache discovery can make an already-seen offer ready.
 	}
-	if p.offerReady != nil || p.deferValidation {
+	if p.offerReady != nil || p.deferValidation && !playbackSearch(p.ctx) {
 		return
 	}
 	if len(added) > 0 {
-		ranked, _, err := p.svc.rankCandidatesLocal(p.ctx, p.req, p.search, p.profile, added, nil, "", false)
+		ranked, _, err := p.svc.rankCandidatesLocal(core.WithLocalResponse(p.ctx), p.req, p.search, p.profile, added, nil, "", false)
 		if err != nil {
 			return
 		}
@@ -328,6 +325,20 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 	if len(p.ranked) > 1 {
 		p.ranked = p.svc.orderCandidates(p.ranked, p.req.Title, nil)
 	}
+	// Audio selection, optimistic start, and on-demand links need the normal
+	// foreground admission. Hand that path an eligible slate as soon as its
+	// lead is available, without spending a speculative grab or opening a
+	// second add-on link alongside it.
+	if len(p.ranked) > 0 && playbackSearch(p.ctx) && core.IsAutoVersionSelector(p.req.Prefer) {
+		lead := p.ranked[0]
+		audio := core.PlaybackAudioSearch(p.ctx)
+		if p.deferValidation || audio != nil || lead.rel.OpensOnDemand() {
+			if p.foregroundLeadReady(lead, audio) {
+				return append([]core.Release(nil), p.all...)
+			}
+			return nil
+		}
+	}
 	p.pumpLocked()
 	margin := p.svc.resolverCfg().SourceScoreMargin
 	if margin <= 0 {
@@ -377,6 +388,22 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 		}
 	}
 	return nil
+}
+
+// Keep the ranking grace for an unconfirmed language or an owner fallback.
+// An unknown torrent still gets time for its provider cache verdict to arrive.
+func (p *searchPreparation) foregroundLeadReady(c candidate, audio *core.AudioSearch) bool {
+	if c.policy.Fallback > 0 || c.fallback || c.belowScore || c.identityConflict || !c.langOK ||
+		audio.Exhausted() || audio.PrefersVerifiedAudio() && c.audioEvidence < core.AudioNamed {
+		return false
+	}
+	if protocolOf(c.rel) == core.ProtocolTorrent && !p.svc.knownCached(c.rel) {
+		return false
+	}
+	preference := p.svc.resolverCfg().SourcePreference
+	other := preference == PreferDebrid && protocolOf(c.rel) != core.ProtocolTorrent ||
+		preference == PreferUsenet && protocolOf(c.rel) != core.ProtocolUsenet
+	return !other || time.Since(p.first) >= rankedSourceGrace
 }
 
 func (p *searchPreparation) searchLive(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, ls *liveSearch) ([]core.Release, bool, error) {
@@ -437,7 +464,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 			return a.releases, false, a.err
 		case <-ticker.C:
 			ready := p.readyResults()
-			why := "source discovery finished on playable candidate"
+			why := "source discovery handed off available candidates"
 			if p.offerReady != nil {
 				why = "source discovery found an eligible disc offer"
 				if core.IsExplicitVersionSlotSelector(p.req.Prefer) {

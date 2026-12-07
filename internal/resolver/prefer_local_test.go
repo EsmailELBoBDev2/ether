@@ -135,8 +135,8 @@ func (i *localFirstIndexer) ArrFileReleases(ctx context.Context, _ core.SearchRe
 	return i.arr
 }
 
-func (i *localFirstIndexer) LocalFileReleases(context.Context, core.SearchRequest) []core.Release {
-	return i.folders
+func (i *localFirstIndexer) LocalFileReleases(context.Context, core.SearchRequest) ([]core.Release, bool) {
+	return i.folders, true
 }
 
 func TestPreferLocalFilesRechecksPreparedAndRememberedAuto(t *testing.T) {

@@ -1199,9 +1199,12 @@ func (s *Service) VerifyCached(ctx context.Context, hash string) (bool, bool) {
 }
 
 func (s *Service) checkCachedDetail(ctx context.Context, hashes []string, refresh bool) (map[string]bool, map[string][]core.DebridServiceRef, bool) {
+	return s.checkCachedProviders(ctx, hashes, refresh, s.active())
+}
+
+func (s *Service) checkCachedProviders(ctx context.Context, hashes []string, refresh bool, entries []*entry) (map[string]bool, map[string][]core.DebridServiceRef, bool) {
 	out := map[string]bool{}
 	by := map[string][]core.DebridServiceRef{}
-	entries := s.active()
 	if len(hashes) == 0 || len(entries) == 0 || ctx.Err() != nil {
 		return out, by, false
 	}

@@ -190,6 +190,9 @@ func compileSettingLock(path string, raw json.RawMessage) (settingLock, error) {
 			jellyfin := c.Frontends["jellyfin"]
 			if value == nil {
 				delete(jellyfin.Settings, field)
+				if len(jellyfin.Settings) == 0 {
+					jellyfin.Settings = nil // lets prepareUpdate drop a row only the lock created
+				}
 			} else {
 				if jellyfin.Settings == nil {
 					jellyfin.Settings = make(map[string]any)
@@ -281,7 +284,8 @@ func compileSettingLock(path string, raw json.RawMessage) (settingLock, error) {
 	if env != "" && strings.TrimSpace(os.Getenv(env)) != "" {
 		return lock, fmt.Errorf("conflicts with %s", env)
 	}
-	if parts[0] == "cache" && parts[1] != "storage" && parts[1] != "dir" {
+	// Fields SetCachePolicy keeps on this node stay out of the shared policy.
+	if parts[0] == "cache" && parts[1] != "storage" && parts[1] != "dir" && parts[1] != "memoryBytes" {
 		lock.sharedCacheField = indices[1:]
 	}
 	lock.get = func(c Config) any {

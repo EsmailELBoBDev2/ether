@@ -108,7 +108,7 @@ func parseHeaders(s string) map[string]string {
 		if !ok || k == "" {
 			continue
 		}
-		if dec, err := url.QueryUnescape(strings.TrimSpace(v)); err == nil {
+		if dec, err := url.PathUnescape(strings.TrimSpace(v)); err == nil { // keeps a literal + (Base64)
 			v = dec
 		}
 		h[k] = v

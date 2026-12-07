@@ -230,7 +230,8 @@ func standbyStress(h UpstreamHealth, hasHealth bool, sinceDecoded time.Duration)
 	}
 	lowReserve := h.ReserveDepth < 2*time.Second
 	if h.Stalled {
-		return lowReserve, threshold
+		// Reserve covers a quiet input, not a decoder that stopped producing.
+		return lowReserve || sinceDecoded > steadyStress, threshold
 	}
 	if h.LiveSocket && h.StallAfter > tapStallAfter && h.DataAge < h.StallAfter && sinceDecoded < h.StallAfter {
 		return false, threshold

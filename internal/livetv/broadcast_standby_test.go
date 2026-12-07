@@ -168,6 +168,7 @@ func TestWatchStandbyUsesReserveAndSocketHealth(t *testing.T) {
 
 		h.Connected, h.Stalled, h.DataAge = false, true, 12*time.Second
 		g.snap.Store(&healthSnap{h: h})
+		decoder.decodedAt.Store(time.Now().UnixNano()) // still decoding the buffered reserve
 		time.Sleep(250 * time.Millisecond)
 		synctest.Wait()
 		if opens.Load() != 0 {

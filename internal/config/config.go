@@ -1879,6 +1879,7 @@ func (c Config) EffectiveCache() Cache {
 }
 
 // SetCachePolicy updates the shared policy only when this node joins the NAS pool.
+// Dir, Storage and MemoryBytes stay per node; compileSettingLock mirrors this list.
 func (c *Config) SetCachePolicy(p Cache) {
 	c.Cache = p
 	if p.Storage == "shared" {

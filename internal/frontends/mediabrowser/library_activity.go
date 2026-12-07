@@ -37,12 +37,16 @@ func activityView(r *http.Request) (string, bool, error) {
 	if len(values) > 1 {
 		return "", false, errors.New("ambiguous parent")
 	}
-	if len(values) == 0 || values[0] == "" {
+	if len(values) == 0 {
 		return "", true, nil
 	}
-	n, err := ids.ParseGUID(ids.View, values[0])
+	raw := strings.TrimSpace(values[0])
+	if raw == "" || strings.EqualFold(raw, jellyfinRootID()) {
+		return "", true, nil
+	}
+	n, err := ids.ParseGUID(ids.View, raw)
 	if err != nil {
-		if _, keyErr := ids.ParseRatingKeyGUID(values[0]); keyErr == nil {
+		if _, keyErr := ids.ParseRatingKeyGUID(raw); keyErr == nil {
 			return "", false, nil
 		}
 		return "", false, err

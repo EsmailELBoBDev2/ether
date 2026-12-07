@@ -266,7 +266,19 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		_, err := a.playlists.Get(ctx, u.ID, key)
 		return err == nil
 	}}
-	interactions := experience.RowInteractionPolicy{Libraries: libs, LiveLibraries: liveLibraries, Visibility: rowVis, Get: a.catalog.CachedGet, AllowEntry: entryPolicy.Subject, Collections: cols, ChannelPermissions: channelPermissions, PlaylistExistsBatch: playlistExistsBatch, CollectionMembers: func(ctx context.Context, u *core.User, key core.RatingKey, entries []core.NeutralEntryRef) bool {
+	pluginLibraryAllowed := func(ctx context.Context, u *core.User, id core.LibraryID) bool {
+		if a.pluginsRT == nil || a.pluginsRT.kindCatalog == nil || !u.AllowsLibrary(id) {
+			return false
+		}
+		catalog := a.pluginsRT.kindCatalog
+		lib, err := catalog.Library(ctx, id)
+		if err != nil || lib.Hidden || lib.Source != core.LibraryPlugin || !catalog.IsPluginLibraryActive(ctx, lib) {
+			return false
+		}
+		_, _, published := presentLibraryForProtocol(lib.Present, protocol, catalog.RootMediaType(ctx, lib))
+		return published
+	}
+	interactions := experience.RowInteractionPolicy{Libraries: libs, LiveLibraries: liveLibraries, PluginLibraryAllowed: pluginLibraryAllowed, Visibility: rowVis, Get: a.catalog.CachedGet, AllowEntry: entryPolicy.Subject, Collections: cols, ChannelPermissions: channelPermissions, PlaylistExistsBatch: playlistExistsBatch, CollectionMembers: func(ctx context.Context, u *core.User, key core.RatingKey, entries []core.NeutralEntryRef) bool {
 		return rowViewCollectionMembers(ctx, a.collections, u, key, entries)
 	}, Impression: a.personalize.RecordNeutralImpression, EntryImpression: a.personalize.RecordNeutralEntryImpression, DetailOpen: a.personalize.RecordDetailOpen}
 	receipts, err := experience.NewReceipts(experience.ReceiptOptions{DB: a.db, PolicyLease: a.cfg.AcquirePolicy, Active: a.users.PolicyUser, TTL: 30 * time.Minute, MaxPerDevice: 10000, Prefetch: func(ctx context.Context, keys []core.RatingKey) {

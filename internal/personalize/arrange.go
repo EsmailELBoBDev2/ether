@@ -737,21 +737,35 @@ func (e *Engine) HomeRowBudget(ctx context.Context, user *core.User, hc core.Hub
 // HomeRowEnabled checks whether Home shows an app-built row (Continue
 // Watching) for the viewer now, without slot or length constraints.
 func (e *Engine) HomeRowEnabled(ctx context.Context, user *core.User, hc core.HubContext, id string) bool {
+	hc.SectionID = 0
+	return e.PageRowEnabled(ctx, user, hc, id)
+}
+
+// PageRowEnabled checks the configured visibility of a native activity row
+// without building the page or applying its row count.
+func (e *Engine) PageRowEnabled(ctx context.Context, user *core.User, hc core.HubContext, id string) bool {
 	ctx = core.WithCatalogViewer(ctx, user)
-	if user == nil {
-		user = &core.User{}
+	section := surfHome
+	if hc.SectionID > 0 {
+		section = librarySectionName(hc.SectionID)
 	}
 	if hc.Now.IsZero() {
 		hc.Now = e.now()
 	}
 	hc.Now = hc.Now.In(e.loc)
-	pl := e.planFor(ctx, user.ID, surfHome)
+	viewer := userID(user)
+	pl := e.planFor(ctx, viewer, section)
 	row := core.HomeRow{HubID: id, Kind: hubKind(id)}
+	pl = e.pluginDefaultPlan(pl, []core.HomeRow{row})
 	p := pl.match(row)
 	if p == nil {
-		return false
+		// On the default plugin page, the automatic Recently Added row
+		// can fill a suggestion slot even without an explicit rule.
+		libID, _, library := pl.key.Library()
+		return library && !pl.saved && pl.libraries[libID].Plugin != "" &&
+			strings.HasPrefix(id, "library.recent.")
 	}
-	return p.active(user.ID, hc)
+	return p.active(viewer, hc)
 }
 
 func (e *Engine) FinalizeNeutralHome(ctx context.Context, user *core.User, situation core.HomeSituation, section string, candidates []core.NeutralHomeRow) ([]core.NeutralHomeRow, error) {

@@ -63,13 +63,13 @@ func TestPersonalHomeViewsAreStableRankedAndAttributed(t *testing.T) {
 	var interactions []frontend.RowInteraction
 	exp := frontendtest.Experience{
 		ViewsFunc: func(context.Context, *frontend.Viewer) ([]frontend.View, error) {
-			return []frontend.View{{ID: "1", Name: "Movies", Type: "movie"}}, nil
+			return []frontend.View{{ID: "1", Name: "Movies", Type: "movie"}, {ID: "2", Name: "TV Shows", Type: "show"}}, nil
 		},
 		LibraryItemsFunc: func(context.Context, *frontend.Viewer, frontend.Device, string, frontend.ItemQuery) (frontend.Page, error) {
 			return frontend.Page{Items: []frontend.Title{{Key: 9, Type: "movie", Title: "Library order"}}, Total: 1}, nil
 		},
 		RowsFunc: func(_ context.Context, req frontend.RowRequest) ([]frontend.Row, error) {
-			if req.Viewer == nil || req.Device.ID == "" || req.Placement != frontend.PlacementHome {
+			if req.Viewer == nil || req.Device.ID == "" || (req.Placement != frontend.PlacementHome && req.Placement != frontend.PlacementLibrary) {
 				t.Fatalf("row request %+v", req)
 			}
 			first := frontend.Title{Key: 2, Type: "movie", Title: "Zebra"}
@@ -81,6 +81,16 @@ func TestPersonalHomeViewsAreStableRankedAndAttributed(t *testing.T) {
 			because := frontend.Row{ID: "home.because.dune", Title: "Because you watched Dune", Kind: "because-you-watched", Purpose: frontend.RowRecommendation, Handle: "because", Rank: 1, Entries: []frontend.RowEntry{{Kind: frontend.RowEntryTitle, Title: &first}, {Kind: frontend.RowEntryTitle, Title: &second}}}
 			trending := frontend.Row{ID: "home.trending", Title: "Trending", Kind: "trending", Purpose: frontend.RowRecommendation, Handle: "trend", Rank: 0, Entries: []frontend.RowEntry{{Kind: frontend.RowEntryTitle, Title: &third}}}
 			skipped := frontend.Row{ID: "home.continue", Title: "Continue Watching", Kind: "continue-watching", Purpose: frontend.RowContinue, Entries: []frontend.RowEntry{{Kind: frontend.RowEntryTitle, Title: &second}}}
+			if req.Placement == frontend.PlacementLibrary {
+				switch req.ViewID {
+				case "1":
+					return []frontend.Row{because}, nil
+				case "2":
+					return []frontend.Row{trending}, nil
+				default:
+					return nil, frontend.ErrNotFound
+				}
+			}
 			return []frontend.Row{trending, because, skipped}, nil
 		},
 		UserDataFunc: func(_ context.Context, _ *frontend.Viewer, keys []frontend.RatingKey) (map[frontend.RatingKey]frontend.WatchStatus, error) {
@@ -144,7 +154,7 @@ func TestPersonalHomeViewsAreStableRankedAndAttributed(t *testing.T) {
 		Items            []map[string]any
 		TotalRecordCount float64
 	}
-	if views.Code != 200 || json.Unmarshal(views.Body.Bytes(), &listed) != nil || len(listed.Items) != 3 || listed.TotalRecordCount != 3 {
+	if views.Code != 200 || json.Unmarshal(views.Body.Bytes(), &listed) != nil || len(listed.Items) != 4 || listed.TotalRecordCount != 4 {
 		t.Fatal(views.Code, views.Body.String())
 	}
 	if listed.Items[0]["Name"] != "Trending" || listed.Items[1]["Name"] != "Because you watched Dune" || listed.Items[2]["Name"] != "Movies" {

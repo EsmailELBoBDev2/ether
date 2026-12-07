@@ -71,6 +71,9 @@ type User = core.User
 // LibraryID names one library (built-ins 1 = Movies, 2 = TV Shows).
 type LibraryID = core.LibraryID
 
+// MaxPageRows caps the number of rows on a Home or library page.
+const MaxPageRows = core.MaxPageRows
+
 // The built-in libraries.
 const (
 	LibraryMovies = core.LibraryMovies

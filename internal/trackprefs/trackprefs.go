@@ -59,10 +59,10 @@ type Options struct {
 	// ServerLanguage is the catalog metadata language (config catalog.language,
 	// for example en-US). It is not the console locale.
 	ServerLanguage func() string
-	// ProfileLanguages is the owner's preferred audio languages for the
-	// title's quality profile. It fills the viewer's audio list when the
-	// viewer stored none of their own: prefs > profile preferred > file
-	// default flag > title original. Nil skips the layer.
+	// ViewerAudioLanguages reads the audio list stored on the user record.
+	// A saved viewer or scoped playback list overrides it.
+	ViewerAudioLanguages func(context.Context, int64) []string
+	// ProfileLanguages fills an empty audio list from the quality profile.
 	ProfileLanguages func(ctx context.Context, user int64, key core.RatingKey) []string
 	// AccountLayer supplies cached account defaults from the frontend. It sits
 	// under the viewer's own row and user 0. A missing callback skips it.
@@ -236,6 +236,11 @@ func (s *Service) GetRules(ctx context.Context, user int64) (Rules, error) {
 			return r, err
 		} else if ok {
 			r = overlayRules(r, shared)
+		}
+		if s.options.ViewerAudioLanguages != nil {
+			if langs := canonicalLanguages(s.options.ViewerAudioLanguages(ctx, user)); len(langs) > 0 {
+				r.AudioLanguages = langs
+			}
 		}
 	}
 	if own, ok, err := s.storedRules(ctx, user); err != nil {
@@ -488,7 +493,11 @@ func pick(streams []core.StreamInfo, kind string, want []string, style string, f
 			continue
 		}
 		n := matched
-		if t.Default {
+		isDefault := t.Default
+		if kind == "audio" && t.DefaultDisposition != nil {
+			isDefault = *t.DefaultDisposition
+		}
+		if isDefault {
 			n += 5
 		}
 		if kind == "audio" && matched == 0 && rankStreamLanguage(t, []string{original}) > 0 {

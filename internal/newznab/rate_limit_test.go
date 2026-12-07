@@ -22,6 +22,8 @@ func TestServiceThrottleSurvivesRestartAndRetriesAutomatically(t *testing.T) {
 		pause                  time.Duration
 	}{
 		{"HTTP delta", "120", "", 429, 2 * time.Minute},
+		{"HTTP service busy", "120", "", 503, 2 * time.Minute},
+		{"XML request limit", "120", `<error code="429" description="Request limit reached"/>`, 200, 2 * time.Minute},
 		{"HTTP date", "Mon, 19 Oct 2026 12:03:00 GMT", "", 429, 3 * time.Minute},
 		{"XML daily API", "", `<error code="500" description="Allowance exhausted"/>`, 200, defaultRateLimitPause},
 		{"JSON daily grabs", "", `{"error":{"code":501,"description":"Allowance exhausted"}}`, 200, defaultRateLimitPause},

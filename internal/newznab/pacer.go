@@ -10,10 +10,6 @@ import (
 )
 
 const (
-	// MaxRequestsPerMinuteLimit is the highest per-indexer request pacing the
-	// config accepts.
-	MaxRequestsPerMinuteLimit = 600
-
 	// maxBackgroundPaceWait bounds how long a background request may wait in
 	// the pacer. A background caller whose turn would come later is refused
 	// at once with core.ErrIndexerHostBusy, and one pushed back past the
@@ -26,10 +22,10 @@ const (
 	minPaceDeadlineHeadroom = 5 * time.Second
 )
 
-// PacedBusyError refuses a background request for which the indexer's
+// PacedBusyError refuses a request for which the indexer's
 // request pacing has no free turn within the wait bound. It wraps
 // core.ErrIndexerHostBusy, and RetryAfter says when a turn is likely free,
-// so a background caller can wait for it instead of rescheduling blindly.
+// so a caller can defer retrying.
 type PacedBusyError struct {
 	RetryAfter time.Duration
 }
@@ -53,9 +49,8 @@ func PacedRetryAfter(err error) (time.Duration, bool) {
 type paceClass int
 
 const (
-	// paceForeground is interactive and playback work. It is never refused
-	// for queueing and waits at most one interval behind other foreground
-	// requests, whatever background work is queued.
+	// paceForeground is interactive and playback work. It queues ahead of
+	// background work and may wait up to the existing request deadline.
 	paceForeground paceClass = iota
 	// paceGrab is a background NZB or torrent download. It goes ahead of
 	// background searches: a download is what feeds validation, and a
@@ -72,48 +67,117 @@ type paceWaiter struct {
 	granted bool // under pacer.mu
 }
 
-// pacer spaces outbound requests to one indexer at least interval apart so
-// a strict short-window rate limit is never tripped. Waiting requests are
-// sent by class (foreground, then downloads, then background searches) and
-// first come, first served within a class. A zero interval makes wait a
-// no-op.
+// pacer schedules departures by priority, with FIFO ordering in each class.
 type pacer struct {
-	mu       sync.Mutex
-	interval time.Duration
-	last     time.Time // when the most recent departure was granted
-	queue    [paceClasses][]*paceWaiter
-	timer    *time.Timer // armed while anyone waits
+	mu      sync.Mutex
+	queue   [paceClasses][]*paceWaiter
+	timer   *time.Timer
+	timerID uint64
+
+	last, learnedAt time.Time
+	spacing         time.Duration
+	interval        time.Duration
+	hint            time.Duration
+	hintUntil       time.Time
+
+	dailyInterval time.Duration
+	dailyBurst    time.Duration
+	dailyNext     time.Time
 }
 
-// setRate reconfigures the pacer for perMinute requests per minute;
-// perMinute <= 0 disables pacing and lets every waiter go.
-func (p *pacer) setRate(perMinute int) {
+const paceQuietPeriod = 30 * time.Minute
+
+func (p *pacer) shortInterval(now time.Time) time.Duration {
+	// Probe gently after each quiet period, eventually returning to unpaced.
+	for p.interval > 0 && !now.Before(p.learnedAt.Add(paceQuietPeriod)) {
+		p.learnedAt = p.learnedAt.Add(paceQuietPeriod)
+		p.interval = p.interval * 3 / 4
+		if p.interval < 250*time.Millisecond {
+			p.interval = 0
+		}
+	}
+	if now.Before(p.hintUntil) {
+		return max(p.interval, p.hint)
+	}
+	return p.interval
+}
+
+func (p *pacer) noteThrottle() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if perMinute <= 0 {
-		p.interval = 0
-		for cls := range p.queue {
-			for _, w := range p.queue[cls] {
-				w.granted = true
-				close(w.ready)
-			}
-			p.queue[cls] = nil
-		}
-		if p.timer != nil {
-			p.timer.Stop()
-			p.timer = nil
-		}
+	now := time.Now()
+	p.shortInterval(now)
+	// Concurrent refusals of a burst teach the pacer once. A later
+	// refusal increases spacing even if the host sends no rate headers.
+	if now.Sub(p.learnedAt) < time.Second {
 		return
 	}
-	// Round up: a truncated interval would fit perMinute+1 requests in a
-	// minute.
-	p.interval = (time.Minute + time.Duration(perMinute) - 1) / time.Duration(perMinute)
-	if p.timer != nil {
-		// Re-arm for the new spacing.
-		p.timer.Stop()
-		p.timer = nil
-		p.armLocked(time.Now())
+	if now.Before(p.hintUntil) {
+		p.interval = max(p.interval, p.hint)
+	} else {
+		p.interval = max(p.interval, min(time.Minute, max(time.Second, p.spacing*5/4, p.interval*3/2)))
 	}
+	p.learnedAt = now
+	p.rearmLocked(now)
+}
+
+func (p *pacer) noteHeader(interval, validFor time.Duration) {
+	if interval <= 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	p.hint, p.hintUntil = interval, now.Add(validFor)
+	p.rearmLocked(now)
+}
+
+func (p *pacer) noteDailyLimit(limit int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// Smooth unattended work across the day with room for short bursts.
+	// Interactive work still has access to the full existing daily budget.
+	p.dailyInterval = 24 * time.Hour / time.Duration(limit) * 20 / 19
+	p.dailyBurst = p.dailyInterval * time.Duration(max(4, min(16, limit/10)))
+	p.rearmLocked(time.Now())
+}
+
+func (p *pacer) readyAt(now time.Time, cls paceClass) time.Time {
+	free := p.last.Add(p.shortInterval(now))
+	if cls != paceForeground && p.dailyInterval > 0 {
+		free = later(free, p.dailyNext.Add(-p.dailyBurst))
+	}
+	return free
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+func (p *pacer) depart(now time.Time) {
+	if !p.last.IsZero() {
+		// Cap stale samples so a lone request after idle time tells us
+		// nothing about the previous sustained request rate.
+		sample := min(now.Sub(p.last), time.Minute)
+		p.spacing = (p.spacing*3 + sample) / 4
+	}
+	p.last = now
+	if p.dailyInterval > 0 {
+		p.dailyNext = later(p.dailyNext, now).Add(p.dailyInterval)
+		// Foreground bursts may use the reserve, but must not create
+		// an unbounded backlog of background pacing debt.
+		p.dailyNext = earlier(p.dailyNext, now.Add(p.dailyBurst+p.dailyInterval))
+	}
+}
+
+func earlier(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
 
 // queuedAheadLocked counts waiters that will be sent before a new waiter of
@@ -126,15 +190,6 @@ func (p *pacer) queuedAheadLocked(cls paceClass) int {
 	return n
 }
 
-func (p *pacer) waitingLocked() bool {
-	for cls := range p.queue {
-		if len(p.queue[cls]) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // wait blocks until the caller may send. Foreground callers wait their turn
 // unless ctx ends first or the turn falls after ctx's deadline. Background
 // callers (grabs and searches) are refused with core.ErrIndexerHostBusy when
@@ -144,25 +199,25 @@ func (p *pacer) waitingLocked() bool {
 // gives its place back; departures stay at least interval apart.
 func (p *pacer) wait(ctx context.Context, cls paceClass, headroom time.Duration) error {
 	p.mu.Lock()
-	if p.interval <= 0 {
-		p.mu.Unlock()
-		return nil
-	}
 	if err := ctx.Err(); err != nil {
 		p.mu.Unlock()
 		return err
 	}
 	now := time.Now()
-	free := p.last.Add(p.interval)
-	if !p.waitingLocked() && !now.Before(free) {
-		p.last = now
+	free := p.readyAt(now, cls)
+	if p.queuedAheadLocked(cls) == 0 && !now.Before(free) {
+		p.depart(now)
 		p.mu.Unlock()
 		return nil
 	}
 	if free.Before(now) {
 		free = now
 	}
-	turn := free.Add(time.Duration(p.queuedAheadLocked(cls)) * p.interval)
+	spacing := p.shortInterval(now)
+	if cls != paceForeground && now.Before(p.dailyNext.Add(-p.dailyBurst)) {
+		spacing = max(spacing, p.dailyInterval)
+	}
+	turn := free.Add(time.Duration(p.queuedAheadLocked(cls)) * spacing)
 	var giveUp time.Time
 	dl, hasDL := ctx.Deadline()
 	if cls != paceForeground {
@@ -174,17 +229,17 @@ func (p *pacer) wait(ctx context.Context, cls paceClass, headroom time.Duration)
 			}
 		}
 		if turn.After(giveUp) {
-			retry := max(p.interval, turn.Sub(giveUp))
+			retry := max(time.Millisecond, turn.Sub(now))
 			p.mu.Unlock()
 			return &PacedBusyError{RetryAfter: retry}
 		}
 	} else if hasDL && turn.After(dl) {
 		p.mu.Unlock()
-		return context.DeadlineExceeded
+		return &PacedBusyError{RetryAfter: max(time.Millisecond, turn.Sub(now))}
 	}
 	w := &paceWaiter{class: cls, ready: make(chan struct{})}
 	p.queue[cls] = append(p.queue[cls], w)
-	p.armLocked(now)
+	p.rearmLocked(now)
 	p.mu.Unlock()
 
 	var giveUpC <-chan time.Time
@@ -205,16 +260,16 @@ func (p *pacer) wait(ctx context.Context, cls paceClass, headroom time.Duration)
 		if p.leave(w) {
 			return nil
 		}
-		return &PacedBusyError{RetryAfter: p.retryHint()}
+		return &PacedBusyError{RetryAfter: p.retryHint(cls)}
 	}
 }
 
-// retryHint is the interval, the earliest a pushed-back waiter could hope
-// for a turn.
-func (p *pacer) retryHint() time.Duration {
+// retryHint estimates the earliest available turn after a waiter leaves.
+func (p *pacer) retryHint(cls paceClass) time.Duration {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return max(p.interval, time.Millisecond)
+	now := time.Now()
+	return max(time.Millisecond, p.readyAt(now, cls).Sub(now))
 }
 
 // leave takes w out of the queue. It reports true when w was granted a
@@ -229,50 +284,55 @@ func (p *pacer) leave(w *paceWaiter) bool {
 	for i, x := range q {
 		if x == w {
 			p.queue[w.class] = append(q[:i:i], q[i+1:]...)
+			p.rearmLocked(time.Now())
 			break
 		}
 	}
 	return false
 }
 
-// armLocked schedules the next grant while anyone waits.
-func (p *pacer) armLocked(now time.Time) {
-	if p.timer != nil || !p.waitingLocked() {
+func (p *pacer) rearmLocked(now time.Time) {
+	p.timerID++
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
+	}
+	for cls, queue := range p.queue {
+		if len(queue) == 0 {
+			continue
+		}
+		d := p.readyAt(now, paceClass(cls)).Sub(now)
+		id := p.timerID
+		p.timer = time.AfterFunc(max(0, d), func() { p.fire(id) })
 		return
 	}
-	d := p.last.Add(p.interval).Sub(now)
-	if d < 0 {
-		d = 0
-	}
-	p.timer = time.AfterFunc(d, p.fire)
 }
 
-// fire grants the next departure to the first waiter of the lowest class.
-func (p *pacer) fire() {
+// fire grants the next departure to the first waiter of the highest priority.
+func (p *pacer) fire(id uint64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.timerID != id {
+		return
+	}
 	p.timer = nil
-	if p.interval <= 0 {
-		return
-	}
 	now := time.Now()
-	if now.Before(p.last.Add(p.interval)) {
-		p.armLocked(now)
-		return
-	}
 	for cls := range p.queue {
 		if len(p.queue[cls]) == 0 {
 			continue
+		}
+		if now.Before(p.readyAt(now, paceClass(cls))) {
+			break
 		}
 		w := p.queue[cls][0]
 		p.queue[cls][0] = nil
 		p.queue[cls] = p.queue[cls][1:]
 		w.granted = true
 		close(w.ready)
-		p.last = now
+		p.depart(now)
 		break
 	}
-	p.armLocked(now)
+	p.rearmLocked(now)
 }
 
 // paceClassFor returns the pacer class of a request made under ctx.

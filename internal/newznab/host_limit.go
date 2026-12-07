@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -21,9 +22,10 @@ const DefaultMaxPerHost = 8
 // HostLimiter bounds in-flight HTTP requests per origin (scheme://host:port).
 // Idle host entries are dropped once their last holder or waiter leaves.
 type HostLimiter struct {
-	limit int
-	mu    sync.Mutex
-	hosts map[string]*hostGate
+	limit  int
+	mu     sync.Mutex
+	hosts  map[string]*hostGate
+	pacers map[string]*pacer
 }
 
 type hostGate struct {
@@ -40,6 +42,32 @@ func NewHostLimiter(limit int) *HostLimiter {
 		limit = DefaultMaxPerHost
 	}
 	return &HostLimiter{limit: limit}
+}
+
+// pacer shares learned pacing across all clients on an origin, independently
+// of the lifetime of its in-flight concurrency gate.
+func (l *HostLimiter) pacer(key string) *pacer {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.pacers == nil {
+		l.pacers = make(map[string]*pacer)
+	}
+	p := l.pacers[key]
+	if p == nil {
+		p = &pacer{}
+		l.pacers[key] = p
+	}
+	return p
+}
+
+func (c *Client) waitForPacer(ctx context.Context, key string) error {
+	if key == "" {
+		return nil
+	}
+	started := time.Now()
+	err := c.hosts.pacer(key).wait(ctx, paceClassFor(ctx), c.paceHeadroom(ctx))
+	noteLocalWait(ctx, time.Since(started))
+	return err
 }
 
 // Acquire claims one slot for rawURL's origin. Background requests for
@@ -171,14 +199,14 @@ func (c *Client) acquireHost(ctx context.Context, rawURL string) (context.Contex
 	key := hostKey(rawURL)
 	if held, _ := ctx.Value(heldHostKey{}).(*heldHost); held != nil && key != "" && held.key == key {
 		if !held.turn.CompareAndSwap(true, false) {
-			if err := c.pace.wait(ctx, paceClassFor(ctx), c.paceHeadroom(ctx)); err != nil {
+			if err := c.waitForPacer(ctx, key); err != nil {
 				return ctx, nil, err
 			}
 		}
 		return ctx, func() {}, nil
 	}
 	// Pace before taking a host slot so a waiting request never holds one.
-	if err := c.pace.wait(ctx, paceClassFor(ctx), c.paceHeadroom(ctx)); err != nil {
+	if err := c.waitForPacer(ctx, key); err != nil {
 		return ctx, nil, err
 	}
 	return c.acquireHostPaced(ctx, rawURL, true)

@@ -247,7 +247,7 @@ func (b *breaker) neutral(tk breakerTicket) {
 // API errors, budget refusals and auth failures are answers.
 func transientFailure(err error) bool {
 	switch {
-	case err == nil, errors.Is(err, core.ErrBudgetExhausted), errors.Is(err, core.ErrUnauthorized), errors.Is(err, context.Canceled):
+	case err == nil, errors.Is(err, core.ErrBudgetExhausted), errors.Is(err, core.ErrIndexerHostBusy), errors.Is(err, core.ErrUnauthorized), errors.Is(err, context.Canceled):
 		return false
 	case errors.Is(err, core.ErrSourceUnavailable), errors.Is(err, context.DeadlineExceeded), errors.Is(err, io.ErrUnexpectedEOF):
 		return true
@@ -312,14 +312,8 @@ func (c *Client) guardSearch(ctx context.Context, hostURL string, adaptive bool,
 	if err := c.searchPaused(ctx); err != nil {
 		return nil, err
 	}
-	paced := hostKey(hostURL) != ""
-	waitStarted := time.Now()
-	if paced {
-		err := c.pace.wait(ctx, paceClassFor(ctx), c.paceHeadroom(ctx))
-		noteLocalWait(ctx, time.Since(waitStarted))
-		if err != nil {
-			return nil, err
-		}
+	if err := c.waitForPacer(ctx, hostKey(hostURL)); err != nil {
+		return nil, err
 	}
 	br := c.searchBreaker(ctx)
 	tk, err := br.admit(c.now())
@@ -332,14 +326,8 @@ func (c *Client) guardSearch(ctx context.Context, hostURL string, adaptive bool,
 			br.neutral(tk)
 		}
 	}()
-	var hctx context.Context
-	var releaseHost func()
 	hostStarted := time.Now()
-	if paced {
-		hctx, releaseHost, err = c.acquireHostPaced(ctx, hostURL, true)
-	} else {
-		hctx, releaseHost, err = c.acquireHost(ctx, hostURL)
-	}
+	hctx, releaseHost, err := c.acquireHostPaced(ctx, hostURL, true)
 	noteLocalWait(ctx, time.Since(hostStarted))
 	if err != nil {
 		settled = true
@@ -360,7 +348,7 @@ func (c *Client) guardSearch(ctx context.Context, hostURL string, adaptive bool,
 	res, err := do(rctx)
 	elapsed := time.Since(started)
 	releaseHost()
-	if err != nil && (errors.Is(err, core.ErrBudgetExhausted) || callerLeft(ctx)) {
+	if err != nil && (errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) || callerLeft(ctx)) {
 		// The caller went away, or a budget or rate-limit pause (which
 		// has its own back-off) refused the request: no verdict.
 		settled = true
@@ -432,7 +420,7 @@ func (c *Client) noteCapsTimeout(ctx context.Context, br *breaker, err error, st
 	if !errors.Is(cause, errSearchCeiling) || errors.Is(err, core.ErrBudgetExhausted) {
 		return err
 	}
-	if chargeBudgetExpiry(ctx) {
+	if !localWaitSpent(ctx, c.requestTimeout()) && chargeBudgetExpiry(ctx) {
 		if tk, admitErr := br.admit(c.now()); admitErr == nil {
 			c.settleBreaker(ctx, br, tk, cause, time.Since(started), false)
 		}

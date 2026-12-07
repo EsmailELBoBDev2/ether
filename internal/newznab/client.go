@@ -184,7 +184,6 @@ type Client struct {
 	now           func() time.Time
 	backends      func(config.Indexer) (Backend, error)
 	hosts         *HostLimiter
-	pace          pacer
 
 	searchModeMu    sync.Mutex
 	searchMode      searchCatState
@@ -279,7 +278,6 @@ func New(cfg config.Indexer, db *sql.DB, opts Options) *Client {
 	if c.now == nil {
 		c.now = time.Now
 	}
-	c.pace.setRate(cfg.MaxRequestsPerMinute)
 	switch {
 	case opts.SearchCacheTTL < 0:
 		c.cacheTTL = 0
@@ -493,7 +491,6 @@ func (c *Client) UpdateConfig(cfg config.Indexer) {
 	changed := c.cfg.URL != cfg.URL || c.cfg.APIKey != cfg.APIKey
 	c.cfg = cfg
 	c.cfgMu.Unlock()
-	c.pace.setRate(cfg.MaxRequestsPerMinute)
 	c.idMu.Lock()
 	c.id = c.policy.ResolveIndexer(cfg, config.RequestSearch, cfg.URL)
 	c.idMu.Unlock()
@@ -855,8 +852,9 @@ func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, li
 	recordHTTPStatus(hctx, resp.StatusCode)
 	// Record throttling before reading the body: even a broken error response
 	// must not cause every new play request to hammer a throttled indexer.
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, c.recordRateLimit(hctx, resp.Header.Get("Retry-After"), rateLimitResponse(resp, c.now()))
+	retryAfter := c.observeRateHeaders(hctx, resp)
+	if rateLimitedHTTP(resp, c.now()) {
+		return nil, c.recordRateLimit(hctx, retryAfter, rateLimitResponse(resp, c.now()))
 	}
 	decoded, derr := decodeBody(resp)
 	if derr != nil {
@@ -883,7 +881,7 @@ func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, li
 					return nil, refusal
 				}
 				if ae.Budget && hasErrorDocument {
-					return nil, c.recordRateLimit(hctx, resp.Header.Get("Retry-After"), perr)
+					return nil, c.recordRateLimit(hctx, retryAfter, perr)
 				}
 				return nil, perr
 			}
@@ -1048,6 +1046,9 @@ func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
 	caps, err := parseCaps(body)
 	if err != nil {
 		return nil, fmt.Errorf("newznab: parse caps: %w", err)
+	}
+	if api, _ := reportedLimits(body); api > 0 && !c.Config().UnlimitedDailyLimit {
+		c.hosts.pacer(hostKey(u)).noteDailyLimit(api)
 	}
 	caps.NewznabPath = usedNewznab
 	return caps, nil

@@ -675,10 +675,11 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 		}
 		return r, true, fmt.Errorf("newznab: torrent %q redirected to a magnet without an info hash: %w", r.Name, core.ErrReleaseRejected)
 	}
-	if resp.StatusCode == http.StatusTooManyRequests {
+	retryAfter := c.observeRateHeaders(hctx, resp)
+	if rateLimitedHTTP(resp, c.now()) {
 		// Honor the throttle like API requests do, so the next play does
 		// not immediately hit the throttled indexer again.
-		return r, true, c.recordRateLimit(hctx, resp.Header.Get("Retry-After"), rateLimitResponse(resp, c.now()))
+		return r, true, c.recordRateLimit(hctx, retryAfter, rateLimitResponse(resp, c.now()))
 	}
 	decoded, derr := decodeBody(resp)
 	if derr != nil {
@@ -692,7 +693,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 		return r, true, fmt.Errorf("newznab: torrent exceeds %d bytes", maxTorrentBytes)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return r, true, c.torrentResponseError(hctx, resp, body)
+		return r, true, c.torrentResponseError(hctx, resp, body, retryAfter)
 	}
 	if trimmed := bytes.TrimSpace(body); bytes.HasPrefix(bytes.ToLower(trimmed), []byte("magnet:")) {
 		if h := InfoHashFromMagnet(string(trimmed)); h != "" {
@@ -707,7 +708,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	}
 	meta, err := ParseTorrent(body)
 	if err != nil {
-		if apiErr := c.torrentResponseError(hctx, resp, body); apiErr != nil {
+		if apiErr := c.torrentResponseError(hctx, resp, body, retryAfter); apiErr != nil {
 			return r, true, apiErr
 		}
 		return r, true, fmt.Errorf("newznab: torrent %q: %w", r.Name, err)
@@ -727,12 +728,12 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	return r, true, nil
 }
 
-func (c *Client) torrentResponseError(ctx context.Context, resp *http.Response, body []byte) error {
+func (c *Client) torrentResponseError(ctx context.Context, resp *http.Response, body []byte, retryAfter string) error {
 	if _, err := parseFeed(body, c.Name()); err != nil {
 		var ae *APIError
 		if errors.As(err, &ae) {
 			if ae.Budget {
-				return c.recordRateLimit(ctx, resp.Header.Get("Retry-After"), ae)
+				return c.recordRateLimit(ctx, retryAfter, ae)
 			}
 			return ae
 		}

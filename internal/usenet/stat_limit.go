@@ -6,31 +6,29 @@ import (
 )
 
 const (
-	// statStallWindow is how long a mid-batch STAT stall counts towards a
-	// step-down of the pipeline limit.
-	statStallWindow = 5 * time.Minute
-	// statStallsToFirstStep and statStallsToSequential are the stalls needed
-	// within statStallWindow to drop from the default depth to 16, and from
-	// 16 to sequential. One transient timeout never changes the limit.
+	statStallWindow        = 5 * time.Minute
 	statStallsToFirstStep  = 2
 	statStallsToSequential = 3
-	// statRecoveryCooldown is how long a lowered limit holds before the pool
-	// probes one stage back up.
-	statRecoveryCooldown = 10 * time.Minute
-
-	// prefetchStatFanout caps the connections one StatStream call uses at
-	// prefetch priority, so concurrent validators cannot saturate the pool.
-	prefetchStatFanout = 4
+	statRecoveryCooldown   = 10 * time.Minute
+	prefetchStatFanout     = 4
 )
 
-// statLimiter tracks mid-batch STAT stalls and decides when the pool's
-// pipeline limit steps down and when it probes back up.
+// statLimiter owns the learned limit and allows one recovery probe at a time.
+// Each change of limit invalidates results from batches started at older limits.
 type statLimiter struct {
-	mu        sync.Mutex
-	now       func() time.Time
-	stalls    []time.Time
-	changedAt time.Time // last step down or probe
-	probing   bool      // limit was just raised; a stall drops it at once
+	mu         sync.Mutex
+	now        func() time.Time
+	learned    int
+	generation uint64
+	stalls     []time.Time
+	changedAt  time.Time
+	probing    bool
+}
+
+type statBatch struct {
+	limit      int
+	generation uint64
+	probe      bool
 }
 
 func (l *statLimiter) clock() time.Time {
@@ -40,70 +38,81 @@ func (l *statLimiter) clock() time.Time {
 	return time.Now()
 }
 
-// noteStall records a mid-batch stall at the learned limit and returns the
-// limit to use next (equal to learned when no step-down is due).
-func (l *statLimiter) noteStall(learned int) int {
+func (l *statLimiter) limitLocked() int {
+	if l.learned == 0 {
+		return defaultStatPipelineLimit
+	}
+	return l.learned
+}
+
+func (l *statLimiter) limit() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now := l.clock()
-	if learned <= 1 {
-		return 1
+	return l.limitLocked()
+}
+
+func (l *statLimiter) begin(ids int) statBatch {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	current := l.limitLocked()
+	batch := statBatch{limit: current, generation: l.generation}
+	if ids < 2 || current == defaultStatPipelineLimit || l.probing ||
+		l.changedAt.IsZero() || l.clock().Sub(l.changedAt) < statRecoveryCooldown {
+		return batch
 	}
-	kept := l.stalls[:0]
-	for _, t := range l.stalls {
-		if now.Sub(t) < statStallWindow {
-			kept = append(kept, t)
+	l.probing = true
+	batch.probe = true
+	// Recovery changes the learned ceiling. statDepth still applies the
+	// live and prefetch depth caps to the probe itself.
+	batch.limit = defaultStatPipelineLimit
+	if current == 1 {
+		batch.limit = prefetchStatPipelineLimit
+	}
+	return batch
+}
+
+// finish records a mid-batch stall or resolves a recovery probe. A clean
+// batch can promote the probe only if it actually sent a pipeline.
+func (l *statLimiter) finish(batch statBatch, clean, stalled bool) (before, after int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	current := l.limitLocked()
+	if batch.probe {
+		l.probing = false
+	}
+	if batch.generation != l.generation || (!batch.probe && !stalled) {
+		return current, current
+	}
+
+	now := l.clock()
+	next := current
+	if batch.probe {
+		if clean {
+			next = batch.limit
+		} else if stalled {
+			// The old limit remains in force, including throughout the probe.
+			l.changedAt = now
+		}
+	} else {
+		recent := l.stalls[:0]
+		for _, at := range l.stalls {
+			if now.Sub(at) < statStallWindow {
+				recent = append(recent, at)
+			}
+		}
+		l.stalls = append(recent, now)
+		switch {
+		case current == defaultStatPipelineLimit && len(l.stalls) >= statStallsToFirstStep:
+			next = prefetchStatPipelineLimit
+		case current == prefetchStatPipelineLimit && len(l.stalls) >= statStallsToSequential:
+			next = 1
 		}
 	}
-	l.stalls = append(kept, now)
-	need := statStallsToFirstStep
-	if learned <= 16 {
-		need = statStallsToSequential
+	if next != current {
+		l.learned = next
+		l.generation++
+		l.changedAt = now
+		l.stalls = l.stalls[:0]
 	}
-	if !l.probing && len(l.stalls) < need {
-		return learned
-	}
-	l.stalls = l.stalls[:0]
-	l.probing = false
-	l.changedAt = now
-	return stepDownStatPipelineLimit(learned)
-}
-
-// recover returns a raised limit once a lowered one has held for the
-// cooldown, or learned unchanged.
-func (l *statLimiter) recover(learned int) int {
-	if learned >= defaultStatPipelineLimit {
-		return learned
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := l.clock()
-	if l.changedAt.IsZero() || now.Sub(l.changedAt) < statRecoveryCooldown {
-		return learned
-	}
-	l.changedAt = now
-	l.probing = true
-	l.stalls = l.stalls[:0]
-	if learned < 16 {
-		return 16
-	}
-	return defaultStatPipelineLimit
-}
-
-// noteClean ends a probe after a pipelined batch at the raised limit
-// completed.
-func (l *statLimiter) noteClean(depth int) {
-	if depth <= 1 {
-		return
-	}
-	l.mu.Lock()
-	l.probing = false
-	l.mu.Unlock()
-}
-
-func stepDownStatPipelineLimit(current int) int {
-	if current > prefetchStatPipelineLimit {
-		return prefetchStatPipelineLimit
-	}
-	return 1
+	return current, next
 }

@@ -254,9 +254,11 @@ export const API_CALL_HEADERS = {
 
 function authHeaders(init: RequestInit, withSession = true): Headers {
   const headers = new Headers(init.headers);
-  headers.set("X-Requested-With", API_CALL_HEADERS["X-Requested-With"]);
   const token = getToken();
-  if (token && withSession) headers.set(SESSION_HEADER, token);
+  if (withSession) {
+    headers.set("X-Requested-With", API_CALL_HEADERS["X-Requested-With"]);
+    if (token) headers.set(SESSION_HEADER, token);
+  }
   const method = (init.method ?? "GET").toUpperCase();
   if (method !== "GET" && method !== "HEAD") {
     headers.set("X-Ether-Request", "1");

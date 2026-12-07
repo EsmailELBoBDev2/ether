@@ -199,5 +199,5 @@ func (s *Server) sectionPlaylistsHub(ctx context.Context, pr *Request, section, 
 	if len(hubKeys) > 0 {
 		h.HubKey = "/library/metadata/" + strings.Join(hubKeys, ",")
 	}
-	return h, true
+	return h, h.Size > 0
 }

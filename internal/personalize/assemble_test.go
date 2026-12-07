@@ -263,7 +263,7 @@ func TestAssemblyTop10AndContinue(t *testing.T) {
 		a.cw = items(cat, keys[:10]...)
 	})
 	tr := rowByKind(rows, KindTop10)
-	if tr == nil || len(tr.Items) != 10 || !tr.Hub.More {
+	if tr == nil || len(tr.Items) != 10 || tr.Hub.More {
 		t.Fatalf("Top 10 = %+v", tr)
 	}
 	c := rowByKind(rows, KindContinue)

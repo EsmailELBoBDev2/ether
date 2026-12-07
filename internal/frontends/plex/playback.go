@@ -3951,11 +3951,8 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		// open a second session. That open supersedes the live encoder.
 		already := false
 		if lookup := s.brokerRuntime(); lookup != nil {
-			if sid, lookupErr := lookup.PlexSessionForPlayback(ctx, s.plexAccess(pr), key, "", ""); lookupErr == nil && sid != "" {
-				if playID, ok := lookup.PlexSessionSource(sid); ok && playID == ps.ID {
-					already = true
-				}
-			}
+			sid, lookupErr := lookup.PlexSessionForSource(ctx, s.plexAccess(pr), key, ps.ID)
+			already = lookupErr == nil && sid != ""
 		}
 		// A plugin kind key opens through the shared KindPlayback pipeline; when
 		// no broker is mounted (standalone runtime, fixture) it is served

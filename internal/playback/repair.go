@@ -39,10 +39,25 @@ func (m *Manager) PlaybackProgress(userID int64, clientID string, key core.Ratin
 		}
 	}
 	m.mu.Unlock()
+	m.applyPlaybackProgress(sessions, viewingSession(sessions), position, state)
+}
+
+// PlaybackSessionProgress applies a broker report only to its bound source.
+// The item-level fallback is for clients without a session binding.
+func (m *Manager) PlaybackSessionProgress(id string, position time.Duration, state string) {
+	if s := m.lookup(id); s != nil {
+		m.applyPlaybackProgress([]*session{s}, s, position, state)
+	}
+}
+
+func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, position time.Duration, state string) {
 	now := m.now()
-	watching := viewingSession(sessions)
 	for _, s := range sessions {
 		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			continue
+		}
 		prevState := s.viewerState
 		prevPausedAt := s.pausedAt
 		prevPos := s.viewerPosition

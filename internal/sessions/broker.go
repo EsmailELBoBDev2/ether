@@ -212,6 +212,7 @@ type brokerSession struct {
 	playID                string
 	clientID              string
 	playbackID            string
+	confirmedPlayback     bool // accepted playing timeline for this binding
 	caps                  core.ClientCaps
 	opts                  core.DecideOptions
 	decision              core.Decision
@@ -1613,6 +1614,9 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 		b.mu.Unlock()
 	}
 	b.finishSuperseded(ctx, superseded, ps.ID)
+	if !s.queued {
+		b.retireAbandonedSources(s, session.StartedAt)
+	}
 	if b.cluster != nil {
 		b.cluster.ownershipChanged(ctx)
 	}
@@ -2036,6 +2040,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 			live.originalPosition = &position
 			if t.State == "playing" {
 				live.originalAwaitingProgress = false
+				live.confirmedPlayback = true
 			}
 			if t.AudioStreamIndex != nil {
 				index := *t.AudioStreamIndex
@@ -2426,10 +2431,8 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 		b.publish(ctx, sessionEvent("SessionStopped", s.public, nil))
 		return err
 	}
-	// A newer binding owns this client and title. Stop the encoder for this
-	// session, and leave the source with that binding. This is the broker
-	// switch's stop rule; retirement must not drop it.
-	if stopSource && b.owners.StaleFor(s.ownerSurface(), s.public.ViewerID, s.clientID, s.public.Item, s.playbackID) {
+	// A superseded playback may share the replacement's source.
+	if stopSource && b.owners.supersededSharesSource(s) {
 		stopSource = false
 	}
 	if err := b.retireBackends(ctx, s, stopSource); err != nil && b.deps.OnEventError != nil {

@@ -133,13 +133,29 @@ func (p *RemotePlayback) PlaybackProgress(viewer int64, client string, key core.
 	defer p.mu.Unlock()
 	for _, e := range p.entries {
 		if e.snapshot != nil && !e.retiring && !e.retired && e.snapshot.UserID == viewer && e.snapshot.ClientID == client && e.snapshot.Key == key {
-			e.position = position
-			e.state = state
-			e.activity = p.o.Now()
-			e.mode++
+			p.recordSessionProgress(e, position, state)
 		}
 	}
 }
+
+func (p *RemotePlayback) PlaybackSessionProgress(id string, position time.Duration, state string) {
+	if position < 0 || (state != "playing" && state != "paused") {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if e := p.entries[id]; e != nil && !e.retiring && !e.retired {
+		p.recordSessionProgress(e, position, state)
+	}
+}
+
+func (p *RemotePlayback) recordSessionProgress(e *remotePreparation, position time.Duration, state string) {
+	e.position = position
+	e.state = state
+	e.activity = p.o.Now()
+	e.mode++
+}
+
 func (p *RemotePlayback) tickActivity(ctx context.Context) error {
 	type pending struct {
 		entry            *remotePreparation

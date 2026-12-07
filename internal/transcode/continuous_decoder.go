@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -204,6 +205,10 @@ func (m *Manager) startRawDecoder(ctx context.Context, r DecoderRequest, u *url.
 			if e != nil {
 				return
 			}
+			var reader io.Reader = c
+			if video {
+				reader = bufio.NewReaderSize(c, 2<<20)
+			}
 			for n := int64(0); ; n++ {
 				size := tickPCM(f, n)
 				if video {
@@ -216,7 +221,7 @@ func (m *Manager) startRawDecoder(ctx context.Context, r DecoderRequest, u *url.
 				} else {
 					b.data = make([]byte, size)
 				}
-				if _, e := io.ReadFull(c, b.data); e != nil {
+				if _, e := io.ReadFull(reader, b.data); e != nil {
 					frame := RawFrame{videoBuffer: b.video}
 					frame.ReleaseVideo()
 					return
@@ -366,7 +371,11 @@ func (m *Manager) continuousDecoderArgs(r DecoderRequest, u *url.URL, hardware l
 		// one picture in a hundred, leaving stamps without pictures.
 		videoOut = append(videoOut, "-fps_mode", "passthrough")
 	}
-	args = append(args, "-i", r.InputURL, "-map", "0:v:0", "-vf", videoFilter, "-pix_fmt", "yuv420p")
+	pixFmt := f.PixelFormat
+	if pixFmt == "" {
+		pixFmt = "yuv420p"
+	}
+	args = append(args, "-i", r.InputURL, "-map", "0:v:0", "-vf", videoFilter, "-pix_fmt", pixFmt)
 	args = append(args, videoOut...)
 	args = append(args, "-f", "rawvideo", videoURL, "-map", fmt.Sprintf("0:a:%d", max(r.AudioIndex, 0)), "-af", audioFilter, "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-f", "s16le", audioURL)
 	return args

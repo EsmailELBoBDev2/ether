@@ -3,12 +3,13 @@ package transcode
 import (
 	"encoding/binary"
 	"io"
+	"net"
 	"time"
 )
 
-// Timestamped I420 lets the switcher reduce input picture cadence without
-// removing any audio ticks. The output fps filter repeats after conversion.
-// Clusters are complete and bounded; the live Segment has unknown length.
+// Timestamped raw video (I420 or NV12) lets the switcher reduce input picture
+// cadence without removing any audio ticks. The output fps filter repeats after
+// conversion. Clusters are complete and bounded; the live Segment has unknown length.
 func rawVideoHeader(f RawFormat) []byte {
 	bitmap := make([]byte, 40)
 	binary.LittleEndian.PutUint32(bitmap, 40)
@@ -16,7 +17,11 @@ func rawVideoHeader(f RawFormat) []byte {
 	binary.LittleEndian.PutUint32(bitmap[8:], uint32(f.Height))
 	binary.LittleEndian.PutUint16(bitmap[12:], 1)
 	binary.LittleEndian.PutUint16(bitmap[14:], 12)
-	copy(bitmap[16:], "I420")
+	fourCC := "I420"
+	if f.PixelFormat == "nv12" {
+		fourCC = "NV12"
+	}
+	copy(bitmap[16:], fourCC)
 	binary.LittleEndian.PutUint32(bitmap[20:], uint32(f.Width*f.Height*3/2))
 	header := rawElement(0x1a45dfa3, rawUint(0x4286, 1), rawUint(0x42f7, 1), rawUint(0x42f2, 4), rawUint(0x42f3, 8), rawElement(0x4282, []byte("matroska")), rawUint(0x4287, 4), rawUint(0x4285, 2))
 	header = append(header, 0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff)
@@ -40,10 +45,8 @@ func (w *rawVideoWriter) write(dst io.Writer, picture []byte, tick int64, f RawF
 	prefix = append(prefix, 0xe7, 0x80|byte(len(timestamp)))
 	prefix = append(prefix, timestamp...)
 	prefix = append(prefix, blockHeader...)
-	if _, err := dst.Write(prefix); err != nil {
-		return err
-	}
-	_, err := dst.Write(picture)
+	bufs := net.Buffers{prefix, picture}
+	_, err := bufs.WriteTo(dst)
 	return err
 }
 

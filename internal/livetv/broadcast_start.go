@@ -49,6 +49,7 @@ func (r *decoderFrameReader) ReadFrame(video []byte) ([]byte, error) {
 		return nil, err
 	}
 	copy(video, f.Video)
+	f.ReleaseVideo()
 	return f.PCM, nil
 }
 
@@ -57,14 +58,15 @@ func (r *decoderFrameReader) Close() error {
 }
 
 type momentStreamDecoder struct {
-	s          *Service
-	channelID  string
-	moment     string
-	mode       string
-	coldPlate  bool
-	stream     *onair.MomentStream
-	baseReader *decoderFrameReader
-	format     transcode.RawFormat
+	s             *Service
+	channelID     string
+	moment        string
+	mode          string
+	coldPlate     bool
+	stream        *onair.MomentStream
+	baseReader    *decoderFrameReader
+	format        transcode.RawFormat
+	chromaScratch []byte
 }
 
 func (d *momentStreamDecoder) startupBurstReady() bool {
@@ -85,6 +87,9 @@ func (d *momentStreamDecoder) Next(ctx context.Context) (transcode.RawFrame, err
 			d.s.noteMomentPlayout(d.channelID, d.moment, "fallback", d.stream.SpeedX(), err.Error())
 		}
 		return transcode.RawFrame{}, err
+	}
+	if d.format.PixelFormat == "nv12" {
+		i420ToNV12InPlace(video, d.format.Width, d.format.Height, &d.chromaScratch)
 	}
 	transition := false
 	if mode := d.stream.Mode(); mode != d.mode {
@@ -236,11 +241,13 @@ func (s *Service) openGraphicsDecoder(ctx context.Context, runner transcode.Cont
 		}
 	}
 	if lm, ok := s.o.Graphics.(liveMomentSource); ok {
+		clipFormat := format
+		clipFormat.PixelFormat = "yuv420p"
 		stream, mode, err := lm.OpenMoment(ctx, request, format.Width, format.Height, format.FPSNum, format.FPSDen, loop, func(cctx context.Context, path string, clipLoop bool) (onair.FrameReader, error) {
 			dec, dErr := runner.StartDecoder(cctx, transcode.DecoderRequest{
 				SessionID: "graphics-" + filepath.Base(path),
 				InputURL:  path,
-				Format:    format,
+				Format:    clipFormat,
 				Loop:      clipLoop,
 			})
 			if dErr != nil {
@@ -475,7 +482,7 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 		if s.steadyHardware() {
 			height = 1080
 		}
-		format = transcode.RawFormat{Width: height * 16 / 9, Height: height, FPSNum: 30, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: "yuv420p"}
+		format = transcode.RawFormat{Width: height * 16 / 9, Height: height, FPSNum: 30, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: s.broadcastPixelFormat()}
 		outputHeight = height
 		if caps.MaxHeight > 0 && caps.MaxHeight < height {
 			outputHeight = 480

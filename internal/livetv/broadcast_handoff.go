@@ -69,7 +69,7 @@ func (s *Service) steadyHandoff(ctx context.Context, ss *session) (SteadyFeed, e
 			link.close(s)
 			return nil, fmt.Errorf("%w: %s", core.ErrNotAvailable, detail)
 		}
-		shape := steadyShapeFor(info)
+		shape := s.steadyShapeFor(info)
 		var code, detail string
 		class, code, detail = s.steadyAllocation(c, src, shape.format)
 		if code != "" {

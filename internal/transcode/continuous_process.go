@@ -20,6 +20,8 @@ type rawSocket struct {
 	closed bool
 }
 
+const rawSocketBufferBytes = 4 << 20
+
 func newRawSocket() (*rawSocket, error) {
 	l, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
@@ -33,6 +35,11 @@ func (s *rawSocket) accept() (net.Conn, error) {
 	if e != nil {
 		s.ln.Close()
 		return nil, e
+	}
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetReadBuffer(rawSocketBufferBytes)
+		_ = tc.SetWriteBuffer(rawSocketBufferBytes)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -93,7 +100,9 @@ func (m *Manager) startContinuous(ctx context.Context, args []string, dir string
 		for _, observe := range observers {
 			observe(line)
 		}
-		stderr.add((redactingRunner{input: input}).redact(line))
+		if !strings.Contains(line, "Parsed_showinfo") && !strings.Contains(line, "Parsed_ashowinfo") {
+			stderr.add((redactingRunner{input: input}).redact(line))
+		}
 	}}})
 	if e != nil {
 		cancel()
@@ -153,7 +162,7 @@ func (p *continuousProcess) result() error {
 	return io.EOF
 }
 func validateRaw(f RawFormat) error {
-	if f.Width < 2 || f.Height < 2 || f.Width > 7680 || f.Height > 4320 || f.Width%2 != 0 || f.Height%2 != 0 || f.SampleRate != 48000 || f.Channels != 2 || f.PixelFormat != "yuv420p" {
+	if f.Width < 2 || f.Height < 2 || f.Width > 7680 || f.Height > 4320 || f.Width%2 != 0 || f.Height%2 != 0 || f.SampleRate != 48000 || f.Channels != 2 || (f.PixelFormat != "yuv420p" && f.PixelFormat != "nv12") {
 		return errors.New("transcode: invalid continuous raw format")
 	}
 	if !ContinuousFrameRate(f.FPSNum, f.FPSDen) {

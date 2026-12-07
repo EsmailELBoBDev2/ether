@@ -1113,6 +1113,7 @@ const (
 	searchAllAlternates alternateSearch = iota
 	searchKnownAlternates
 	searchStallRecovery
+	searchSlowStartup
 )
 
 // nextResolutionTracking returns the next release to try and appends any
@@ -1307,8 +1308,10 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			req.Prefer = ""
 		}
 	}
-	if mode == searchStallRecovery && s.offer.Release.ID == "" {
+	if (mode == searchStallRecovery || mode == searchSlowStartup) && s.offer.Release.ID == "" {
 		req.Prefer, req.PreferredOnly = "", false
+	}
+	if mode == searchStallRecovery && s.offer.Release.ID == "" {
 		if g := s.current(); g != nil {
 			if video := g.infoSnapshot().Video(); video != nil {
 				switch {
@@ -2215,6 +2218,7 @@ type failoverOpts struct {
 	repeatedStalls bool
 	sourceBps      float64 // sustainable throughput of the current source
 	sourceMeasured bool
+	sourceStarved  bool // sustained slow delivery with no buffered media
 	startup        bool
 	stopOnFailure  bool
 	inputFailure   bool // recovery of an encoder input, by the reader or the encoder
@@ -2295,7 +2299,11 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		sourceErr = cur.sourceFailure()
 	}
 	unreadable := !fo.encoder && permanentSourceFailure(sourceErr)
-	replaceable := s.replaceableLocked(unreadable || fo.repeatedStalls || fo.startup)
+	// Initial segments can be produced without the viewer getting a
+	// picture. For clients without timeline telemetry, use server output
+	// as the available indication that playback has started.
+	beforePicture := s.exp.pictureAt.IsZero() && (!s.caps.NoPlaybackTelemetry || !s.startupReady)
+	replaceable := s.replaceableLocked(unreadable || fo.repeatedStalls || fo.startup || (fo.sourceStarved && beforePicture))
 	picked := s.binding == core.SourceBindingExplicit
 	canSwapPick := picked && s.sourcePins == 0 && s.originalRevision == "" && !s.isKind()
 	direct := fo.strictDirect || (s.decision == core.DecisionDirectPlay && !spliceable(s.container, s.name))
@@ -2311,6 +2319,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	}
 	if fo.stillNeeded != nil && !fo.stillNeeded() {
 		return cur, nil
+	}
+	if picked && fo.sourceStarved && beforePicture {
+		m.failStarvedStartup(s, cur, errChosenSourceTooSlow)
+		return nil, errChosenSourceTooSlow
 	}
 	pinned := cur != nil && m.ownerChoiceCovers(s, cur.releaseID())
 	strictPin := pinned && !m.ownerPinAllows(s, "")
@@ -2330,7 +2342,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					m.emitEvent("error", s, retErr)
 				}
 				if fo.startup {
-					m.failStarvedStartup(s, cur)
+					m.failStarvedStartup(s, cur, errStartupSourceUnavailable)
 				} else {
 					m.Stop(s.id)
 				}
@@ -2613,6 +2625,8 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		search = searchKnownAlternates
 	} else if fo.repeatedStalls {
 		search = searchStallRecovery
+	} else if fo.sourceStarved && beforePicture {
+		search = searchSlowStartup
 	}
 	const maxFailoverMorePasses = 8
 	const maxHLSSwapAttempts = 3

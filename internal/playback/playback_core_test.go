@@ -409,6 +409,7 @@ type adaptiveDownFailoverHLS struct {
 	*fakeHLS
 	cappedInput string
 	capKbps     int
+	failed      bool
 }
 
 func (h *adaptiveDownFailoverHLS) CapAdaptiveBitrate(input string, kbps int) (core.Decision, error) {
@@ -416,7 +417,16 @@ func (h *adaptiveDownFailoverHLS) CapAdaptiveBitrate(input string, kbps int) (co
 	return core.Decision{Kind: core.DecisionTranscode}, nil
 }
 
+func (h *adaptiveDownFailoverHLS) RecoveryBuffer() core.RecoveryBuffer { return core.RecoveryBuffer{} }
+func (h *adaptiveDownFailoverHLS) FailPlaybackStart()                  { h.failed = true }
+
 func TestDownFailoverTriggersOnSlowSource(t *testing.T) {
+	t.Run("automatic", func(t *testing.T) { testDownFailoverSlowStart(t, core.SourceBindingAuto) })
+	t.Run("remembered", func(t *testing.T) { testDownFailoverSlowStart(t, core.SourceBindingRemembered) })
+	t.Run("viewer choice", func(t *testing.T) { testDownFailoverSlowStart(t, core.SourceBindingExplicit) })
+}
+
+func testDownFailoverSlowStart(t *testing.T, binding core.SourceBinding) {
 	h := newHarness(t, []*fakeRelease{
 		mkv("A", 80_000_000, 100*time.Second),       // 6.4 Mbps
 		mkv("Lighter", 60_000_000, 100*time.Second), // Still needs 600 KB/s.
@@ -427,6 +437,17 @@ func TestDownFailoverTriggersOnSlowSource(t *testing.T) {
 	hls := &adaptiveDownFailoverHLS{fakeHLS: h.tr.addHLS(ps.ID)}
 	h.m.deps.HLSLookup = func(string) (core.HLSSession, bool) { return hls, true }
 	s := h.m.lookup(ps.ID)
+	if binding != core.SourceBindingAuto {
+		s.mu.Lock()
+		s.exact, s.prefer, s.binding = true, "A", binding
+		s.mu.Unlock()
+	}
+	stopped := make(chan struct{}, 1)
+	defer h.m.Subscribe(func(event Event) {
+		if event.Kind == "stop" {
+			stopped <- struct{}{}
+		}
+	})()
 
 	h.clock.Advance(2 * time.Second) // past the grace period
 	// ~327 KB/s of fetch against an 800 KB/s media rate.
@@ -439,6 +460,19 @@ func TestDownFailoverTriggersOnSlowSource(t *testing.T) {
 	default:
 	}
 	h.m.checkSpeeds()
+	if binding == core.SourceBindingExplicit {
+		select {
+		case <-stopped:
+		case <-hls.swapC:
+			t.Fatal("swapped the version the viewer chose")
+		case <-time.After(3 * time.Second):
+			t.Fatal("playback did not stop")
+		}
+		if !hls.failed {
+			t.Fatal("the chosen source must receive a playback error without a swap")
+		}
+		return
+	}
 	select {
 	case <-hls.swapC:
 	case <-time.After(3 * time.Second):

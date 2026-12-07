@@ -562,8 +562,11 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	if bufferKnown && bufferRunway(buffer, ratio) > 25*time.Second {
 		return
 	}
-	urgent := hasHLS && bufferKnown && slow >= 2 &&
-		((!grace && ratio < 1 && bufferRunway(buffer, ratio) <= 25*time.Second) ||
+	// The first segment can still be pending at position zero, before
+	// recoveryHorizon has an end timestamp to measure.
+	emptyBuffer := tracksSeeks && buffer == 0
+	urgent := hasHLS && slow >= 2 &&
+		((!grace && ratio < 1 && (emptyBuffer || (bufferKnown && bufferRunway(buffer, ratio) <= 25*time.Second))) ||
 			(grace && drainingBuiltBuffer && ratio < m.opts.SpeedThreshold && bufferRunway(buffer, ratio) <= 5*time.Second))
 	if !urgent && (grace || ratio >= m.opts.SpeedThreshold || slow < m.opts.SpeedSlowChecks) {
 		return
@@ -598,14 +601,27 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 			"pipelineDepth", srcDelivery.PipelineDepth,
 		)
 	}
-	m.log.Warn("source slower than playback; down-failing over", attrs...)
+	m.log.Warn("source slower than playback", attrs...)
 	var stillNeeded func() bool
 	if tracksSeeks {
-		stillNeeded = func() bool { return seekSource.RecoveryBuffer().SeekAt == recovery.SeekAt }
+		stillNeeded = func() bool {
+			b := seekSource.RecoveryBuffer()
+			if b.SeekAt != recovery.SeekAt {
+				return false
+			}
+			if !emptyBuffer {
+				return true
+			}
+			_, remaining, _ := m.recoveryHorizon(g, core.RepairEvent{Offset: -1}, b)
+			s.mu.Lock()
+			active := !s.closed && s.viewerState != "paused" && s.viewerState != "stopped"
+			s.mu.Unlock()
+			return active && bufferRunway(remaining, ratio) <= 25*time.Second
+		}
 	}
 	m.startDownFailover(s, g, at, failoverOpts{
 		reason: "source slower than playback", down: true, sourceBps: sourceBps, sourceMeasured: sourceMeasured,
-		followPlayer: true, preserveBuffer: true, stillNeeded: stillNeeded,
+		followPlayer: true, preserveBuffer: true, stillNeeded: stillNeeded, sourceStarved: emptyBuffer,
 	})
 }
 
@@ -657,7 +673,8 @@ func (m *Manager) startDownFailover(s *session, g *generation, at time.Duration,
 			stop := context.AfterFunc(s.stopCtx, cancel)
 			defer stop()
 		}
-		if _, err := m.failoverWith(ctx, s, g, at, opts); err != nil && ctx.Err() == nil && !errors.Is(err, errRequireRemux) {
+		if _, err := m.failoverWith(ctx, s, g, at, opts); err != nil && ctx.Err() == nil &&
+			!errors.Is(err, errRequireRemux) && !errors.Is(err, errChosenSourceTooSlow) {
 			m.log.Error("down-failover failed", "session", s.id, "err", err)
 		}
 	}()

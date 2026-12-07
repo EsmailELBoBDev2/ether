@@ -131,6 +131,13 @@ func (x *Indexer) StripLinkAuth(r core.Release) core.Release {
 func (x *Indexer) Name() string { return x.inner.Name() }
 
 // Search implements core.Indexer.
+func (x *Indexer) LocalFileReleases(ctx context.Context, req core.SearchRequest) ([]core.Release, bool) {
+	if local, ok := x.inner.(core.LocalFileIndexer); ok {
+		return local.LocalFileReleases(ctx, req)
+	}
+	return nil, false
+}
+
 func (x *Indexer) Search(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
 	return x.SearchWith(ctx, req, nil)
 }
@@ -883,15 +890,11 @@ func (e *earlyChecks) add(rs []core.Release) {
 			hashes := e.pending
 			e.pending = nil
 			e.mu.Unlock()
-			cached, definitive := e.x.svc.CheckCached(e.ctx, hashes)
+			cached, definitive := e.checkProviders(hashes)
 			e.mu.Lock()
-			var newlyCached []core.Release
 			for h, ok := range cached {
 				if ok || definitive {
 					e.cached[h] = ok
-				}
-				if ok {
-					newlyCached = append(newlyCached, e.byHash[h]...)
 				}
 			}
 			e.expired = e.expired || (!definitive && errors.Is(e.ctx.Err(), context.DeadlineExceeded))
@@ -900,14 +903,65 @@ func (e *earlyChecks) add(rs []core.Release) {
 				e.running = false
 			}
 			e.mu.Unlock()
-			if e.onCached != nil && len(newlyCached) > 0 {
-				e.onCached(newlyCached)
-			}
 			if done {
 				return
 			}
 		}
 	}()
+}
+
+// Report each provider's positive answers as it returns. Only the final
+// aggregate can confirm a miss. A slow provider must not serialize the
+// other providers' bulk checks or hold up an already cached candidate.
+func (e *earlyChecks) checkProviders(hashes []string) (map[string]bool, bool) {
+	providers := e.x.svc.active()
+	type answer struct {
+		cached     map[string]bool
+		definitive bool
+	}
+	answers := make([]answer, len(providers))
+	workers := min(providerParallel, len(providers))
+	var wg sync.WaitGroup
+	var publish sync.Mutex
+	for worker := range workers {
+		wg.Go(func() {
+			for i := worker; i < len(providers) && e.ctx.Err() == nil; i += workers {
+				hits, _, definitive := e.x.svc.checkCachedProviders(e.ctx, hashes, false, providers[i:i+1])
+				answers[i] = answer{hits, definitive}
+				publish.Lock()
+				e.publishCached(hits)
+				publish.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	cached := make(map[string]bool, len(hashes))
+	definitive := len(providers) > 0
+	for _, answer := range answers {
+		definitive = definitive && answer.definitive
+		for hash, hit := range answer.cached {
+			cached[hash] = cached[hash] || hit
+		}
+	}
+	return cached, definitive
+}
+
+func (e *earlyChecks) publishCached(hits map[string]bool) {
+	if e.onCached == nil {
+		return
+	}
+	e.mu.Lock()
+	var releases []core.Release
+	for hash, hit := range hits {
+		if hit && !e.cached[hash] {
+			e.cached[hash] = true
+			releases = append(releases, e.byHash[hash]...)
+		}
+	}
+	e.mu.Unlock()
+	if len(releases) > 0 {
+		e.onCached(releases)
+	}
 }
 
 // finish returns verdicts for completed checks. Hashes without a verdict

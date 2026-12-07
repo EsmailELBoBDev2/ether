@@ -557,6 +557,13 @@ type VODIndexer struct {
 }
 
 func (v *VODIndexer) Name() string { return v.Inner.Name() }
+func (v *VODIndexer) LocalFileReleases(ctx context.Context, req core.SearchRequest) ([]core.Release, bool) {
+	if local, ok := v.Inner.(core.LocalFileIndexer); ok {
+		return local.LocalFileReleases(ctx, req)
+	}
+	return nil, false
+}
+
 func (v *VODIndexer) Search(ctx context.Context, r core.SearchRequest) ([]core.Release, error) {
 	return v.SearchWith(ctx, r, nil)
 }

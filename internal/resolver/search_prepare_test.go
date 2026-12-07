@@ -31,7 +31,7 @@ func TestOptimisticPlayUsesArrivedSourcesWithoutWaitingForTheFleet(t *testing.T)
 	s := New(nil, nil, nil, cfg, Options{})
 	t.Cleanup(func() { _ = s.Close() })
 	title := matrixTitle()
-	prep := newSearchPreparation(t.Context(), s, core.ResolveRequest{Title: title}, searchRequestFor(title), core.QualityProfile{}, "")
+	prep := newSearchPreparation(t.Context(), s, core.ResolveRequest{Title: title}, searchRequestFor(title), core.QualityProfile{}, "", false)
 	t.Cleanup(prep.close)
 	source := rel("fast", "The.Signal.1999.1080p.BluRay.x264-GROUP", 6000)
 	prep.arrived([]core.Release{source})
@@ -50,7 +50,7 @@ func TestEarlyPlayWaitsForRequestedRelease(t *testing.T) {
 	s := New(nil, nil, nil, cfg, Options{})
 	t.Cleanup(func() { _ = s.Close() })
 	title := matrixTitle()
-	prep := newSearchPreparation(t.Context(), s, core.ResolveRequest{Title: title, Prefer: "picked"}, searchRequestFor(title), core.QualityProfile{}, "")
+	prep := newSearchPreparation(t.Context(), s, core.ResolveRequest{Title: title, Prefer: "picked"}, searchRequestFor(title), core.QualityProfile{}, "", false)
 	t.Cleanup(prep.close)
 	prep.arrived([]core.Release{rel("other", "The.Signal.1999.1080p.BluRay.x264-ONE", 6000)})
 	prep.first = time.Now().Add(-playStartDeadline)
@@ -142,7 +142,7 @@ func TestColdSameQualityVersionStartsBeforeSlowIndexer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), 2*time.Second)
 	defer cancel()
 	req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps(), Prefer: (versionSlot{Kind: "alternative"}).id()}
-	prep := newSearchPreparation(ctx, s, req, searchRequestFor(req.Title), SelectProfile(cfg.Quality, req.Client, nil), "")
+	prep := newSearchPreparation(ctx, s, req, searchRequestFor(req.Title), SelectProfile(cfg.Quality, req.Client, nil), "", false)
 	lower := []core.Release{
 		rel(auto.ID, "The.Signal.1999.1080p.BluRay.x264-FIRST", 6500),
 		rel(alternative.ID, "The.Signal.1999.1080p.BluRay.x264-SECOND", 6000),
@@ -752,6 +752,54 @@ func TestAutoContinuesAfterFourEarlyCandidatesAreRuledOut(t *testing.T) {
 				trace := s.Traces()[0]
 				if len(trace.Discovery) == 0 || trace.Discovery[0].Path != "live-early" || trace.Discovery[0].Count != 4 {
 					t.Fatalf("expected four early results: %+v", trace.Discovery)
+				}
+			})
+		})
+	}
+}
+
+type foregroundAdmissionIndexer struct {
+	fakeIndexer
+	tailAnswered   bool
+	foldersChecked bool
+}
+
+func (i *foregroundAdmissionIndexer) LocalFileReleases(context.Context, core.SearchRequest) ([]core.Release, bool) {
+	i.foldersChecked = true
+	return nil, true
+}
+
+func (i *foregroundAdmissionIndexer) SearchWith(ctx context.Context, _ core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
+	arrived(i.releases)
+	select {
+	case <-time.After(rankedSourceGrace):
+		i.tailAnswered = true
+		return i.releases, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestForegroundAudioAdmissionKeepsDiscoveryRunning(t *testing.T) {
+	for _, protocol := range []core.Protocol{"jellyfin", "plex", "vela"} {
+		t.Run(string(protocol), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := rel("fast", "The.Signal.1999.1080p.BluRay.ENG.x264-GROUP", 6000)
+				idx := &foregroundAdmissionIndexer{fakeIndexer: fakeIndexer{releases: []core.Release{r}}}
+				cfg := testCfg()
+				cfg.Resolver.PreferLocalFiles = true
+				svc := New(idx, fakeHealth{}, nil, cfg, Options{})
+				defer svc.Close()
+				ctx, _ := core.WithAudioSearch(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), nil)
+				caps := webCaps()
+				caps.Protocol = protocol
+				got, err := svc.Resolve(ctx, core.ResolveRequest{Title: matrixTitle(), Client: caps, User: &core.User{AudioLanguages: []string{"en"}}})
+				if err != nil || got.Release.ID != r.ID {
+					t.Fatalf("cold resolve = %+v, %v", got, err)
+				}
+				synctest.Wait()
+				if !idx.foldersChecked || idx.tailAnswered {
+					t.Fatalf("folder check=%t, unrelated source answered=%t", idx.foldersChecked, idx.tailAnswered)
 				}
 			})
 		})

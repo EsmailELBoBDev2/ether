@@ -164,14 +164,15 @@ var _ core.SegmentCache = (*Cache)(nil)
 // immutable; the rest is guarded by Cache.mu. Records are never deleted while
 // the cache is open (an emptied release keeps its directory and metadata).
 type release struct {
-	id         string
-	dir        string
-	segs       map[int]*entry
-	head, tail *entry
-	bytes      int64
-	lastUsed   int64
-	deleting   map[int]int // count of in-flight unlinks per key; never rediscover before unlink completes
-	metaOK     bool        // directory and release.json exist on disk
+	id               string
+	dir              string
+	segs             map[int]*entry
+	head, tail       *entry
+	bytes            int64
+	lastUsed         int64
+	deleting         map[int]int // count of in-flight unlinks per key; never rediscover before unlink completes
+	unlinkGeneration uint64      // detects unlinks during an unlocked startup stat
+	metaOK           bool        // directory and release.json exist on disk
 	// metaMu serializes writing release.json: concurrent Puts for a new
 	// release would otherwise race their atomic renames onto the same
 	// file, which Windows refuses ("Access is denied").
@@ -336,6 +337,7 @@ func (c *Cache) Get(releaseID string, segment int) ([]byte, bool) {
 	c.metrics.Hits++
 	c.metrics.ServedBytes += int64(len(data))
 	if r.segs[segment] == e { // may have been evicted while we read; data is still valid
+		e.unverified = false
 		c.listOf(e).remove(e)
 		e.parked = false
 		c.lru.pushFront(e)
@@ -385,7 +387,7 @@ func (c *Cache) Peek(releaseID string, segment, n int) ([]byte, int64, bool) {
 		c.mu.Unlock()
 		return nil, 0, false
 	}
-	size, dir := e.size, r.dir
+	size, dir, unverified := e.size, r.dir, e.unverified
 	c.mu.Unlock()
 	path := filepath.Join(dir, segName(segment))
 	prefix, err := peekSegment(path, size, n)
@@ -409,6 +411,11 @@ func (c *Cache) Peek(releaseID string, segment, n int) ([]byte, int64, bool) {
 		}
 		return nil, 0, false
 	}
+	if unverified {
+		c.mu.Lock()
+		e.unverified = false
+		c.mu.Unlock()
+	}
 	return prefix, size, true
 }
 
@@ -419,14 +426,16 @@ func (c *Cache) Has(releaseID string, segment int) bool {
 	}
 	st := c.stripe(releaseID, segment)
 	st.RLock()
-	defer st.RUnlock()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		return false
-	}
 	r := c.discoverLocked(releaseID, segment)
-	return r != nil && r.segs[segment] != nil
+	present := r != nil && r.segs[segment] != nil
+	unverified := present && r.segs[segment].unverified
+	c.mu.Unlock()
+	st.RUnlock()
+	if unverified {
+		_, _, present = c.Peek(releaseID, segment, 0)
+	}
+	return present
 }
 
 // Put stores (or replaces) a segment crash-safely (temp file + rename) and
@@ -941,6 +950,7 @@ func (c *Cache) insertLocked(r *release, seg int, size, nowNs int64) {
 	e.size = size
 	e.lastUsed = nowNs
 	e.touched = nowNs
+	e.unverified = false
 	e.parked = false
 	c.used += size
 	r.bytes += size
@@ -971,6 +981,7 @@ func (c *Cache) dropLocked(e *entry) {
 }
 
 func (c *Cache) finishDeletingLocked(r *release, seg int) {
+	r.unlinkGeneration++
 	if n := r.deleting[seg]; n <= 1 {
 		delete(r.deleting, seg)
 	} else {
@@ -1273,10 +1284,14 @@ func (c *Cache) evict() {
 
 // evictLocal runs one eviction pass under evictMu. When watermarked is true
 // (background worker), budget eviction starts at 95% and evicts down to 90%.
-func (c *Cache) evictLocal(watermarked bool) { c.evictLocalTarget(watermarked, -1, time.Time{}) }
-func (c *Cache) evictLocalTarget(watermarked bool, need int64, cutoff time.Time) (int64, error) {
+func (c *Cache) evictLocal(watermarked bool) {
 	c.evictMu.Lock()
 	defer c.evictMu.Unlock()
+	c.evictLocalTarget(watermarked, -1, time.Time{})
+}
+
+// evictLocalTarget requires evictMu.
+func (c *Cache) evictLocalTarget(watermarked bool, need int64, cutoff time.Time) (int64, error) {
 	c.drainPendingUnlinks()
 	var floorCap int64
 	var floorOK bool
@@ -1593,12 +1608,12 @@ func (c *Cache) discoverLocked(id string, seg int) *release {
 		return r
 	}
 	if stored != id || info.Size() < headerSize {
-		_ = os.Remove(path)
+		c.removeInvalidSegmentLocked(id, path)
 		return r
 	}
 	if _, err := peekSegment(path, info.Size()-headerSize, 0); err != nil {
 		if errors.Is(err, errCorrupt) {
-			_ = os.Remove(path)
+			c.removeInvalidSegmentLocked(id, path)
 		}
 		return r
 	}
@@ -1613,9 +1628,15 @@ func (c *Cache) discoverLocked(id string, seg int) *release {
 	return r
 }
 
+// removeInvalidSegmentLocked invalidates any startup stat taken before removal.
+func (c *Cache) removeInvalidSegmentLocked(id, path string) {
+	if err := os.Remove(path); err == nil || errors.Is(err, fs.ErrNotExist) {
+		c.releaseLocked(id).unlinkGeneration++
+	}
+}
+
 // indexDisk accounts for existing local segments once. Run starts it after
-// listening. The first allocation may also need it to avoid spending space
-// occupied before a restart. Cached reads continue to discover data on demand.
+// listening. Cached reads continue to discover data on demand.
 func (c *Cache) indexDisk(ctx context.Context) error {
 	if c.indexed.Load() {
 		return nil
@@ -1636,6 +1657,17 @@ func (c *Cache) indexDisk(ctx context.Context) error {
 			return
 		}
 		defer f.Close()
+		var id string
+		var history experience
+		if depth == 2 {
+			stored, err := readReleaseMeta(dir)
+			if err == nil && filepath.Join(c.dataDir, releaseDirRel(stored)) == dir {
+				id = stored
+				if b, err := os.ReadFile(filepath.Join(dir, "experience.json")); err == nil {
+					_ = json.Unmarshal(b, &history)
+				}
+			}
+		}
 		for {
 			entries, err := f.ReadDir(32)
 			for _, de := range entries {
@@ -1657,23 +1689,12 @@ func (c *Cache) indexDisk(ctx context.Context) error {
 					walk(path, depth+1)
 					continue
 				}
-				if depth != 2 || de.IsDir() {
+				if id == "" || !de.Type().IsRegular() {
 					continue
 				}
-				seg, ok := parseSegName(de.Name())
-				if !ok {
-					continue
+				if seg, ok := parseSegName(de.Name()); ok {
+					c.accountSegment(ctx, id, seg, path, history)
 				}
-				id, e := readReleaseMeta(dir)
-				if e != nil || filepath.Join(c.dataDir, releaseDirRel(id)) != dir {
-					continue
-				}
-				st := c.stripe(id, seg)
-				st.RLock()
-				c.mu.Lock()
-				c.discoverLocked(id, seg)
-				c.mu.Unlock()
-				st.RUnlock()
 			}
 			if ctx.Err() != nil {
 				return
@@ -1706,6 +1727,59 @@ func (c *Cache) indexDisk(ctx context.Context) error {
 	c.mu.Unlock()
 	c.indexed.Store(true)
 	return nil
+}
+
+// accountSegment uses file metadata for the startup byte count. Get and
+// Peek still validate the contents before serving them.
+func (c *Cache) accountSegment(ctx context.Context, id string, seg int, path string, history experience) {
+	for ctx.Err() == nil {
+		c.mu.Lock()
+		r := c.rels[id]
+		if c.closed || (r != nil && (r.segs[seg] != nil || r.deleting[seg] > 0)) {
+			c.mu.Unlock()
+			return
+		}
+		var generation uint64
+		if r != nil {
+			generation = r.unlinkGeneration
+		}
+		c.mu.Unlock()
+
+		// Keep disk IO outside both the cache and stripe locks. A writer
+		// publishing this key wins, and a completed unlink invalidates the stat.
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() < headerSize {
+			return
+		}
+		st := c.stripe(id, seg)
+		st.RLock()
+		c.mu.Lock()
+		r = c.rels[id]
+		retry := false
+		switch {
+		case c.closed:
+		case r == nil:
+			r = c.releaseLocked(id)
+			r.experience = history
+			c.insertAccountedLocked(r, seg, info)
+		case r.segs[seg] != nil || r.deleting[seg] > 0:
+		case r.unlinkGeneration != generation:
+			retry = true
+		default:
+			c.insertAccountedLocked(r, seg, info)
+		}
+		c.mu.Unlock()
+		st.RUnlock()
+		if !retry {
+			return
+		}
+	}
+}
+
+func (c *Cache) insertAccountedLocked(r *release, seg int, info fs.FileInfo) {
+	r.metaOK = true
+	c.insertLocked(r, seg, info.Size()-headerSize, info.ModTime().UnixNano())
+	r.segs[seg].unverified = true
 }
 
 // Directory enumeration order need not reflect the last read of a segment.

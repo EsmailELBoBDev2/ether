@@ -287,10 +287,7 @@ func (c *Cache) run(ctx context.Context, expire bool) {
 		return
 	}
 	if c.shared == nil {
-		if err := c.indexDisk(ctx); err != nil && ctx.Err() == nil {
-			c.logger.Warn("cache accounting directory", "err", err)
-		}
-		c.trimPool()
+		c.accountLocal(ctx)
 	}
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
@@ -301,6 +298,8 @@ func (c *Cache) run(ctx context.Context, expire bool) {
 		case <-t.C:
 			if c.shared != nil {
 				c.shared.heartbeat()
+			} else if !c.indexed.Load() {
+				c.accountLocal(ctx)
 			}
 			if expire {
 				_ = c.SweepContext(ctx)
@@ -309,6 +308,17 @@ func (c *Cache) run(ctx context.Context, expire bool) {
 			}
 		}
 	}
+}
+
+// accountLocal reconciles the pooled budget only after a complete walk.
+func (c *Cache) accountLocal(ctx context.Context) {
+	if err := c.indexDisk(ctx); err != nil {
+		if ctx.Err() == nil {
+			c.logger.Warn("cache accounting directory", "err", err)
+		}
+		return
+	}
+	c.trimPool()
 }
 
 // victimLocked picks the least valuable release, then its oldest segment.

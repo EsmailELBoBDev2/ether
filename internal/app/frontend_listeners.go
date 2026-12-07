@@ -641,8 +641,9 @@ func (m *frontendListeners) observeTraffic(id frontend.Protocol, mountPrefix str
 			if status == http.StatusUnauthorized {
 				tracker.Fail(errors.New("unauthorized"))
 			}
-			if (id == "jellyfin" || id == "emby") && status != 0 && status != http.StatusUnauthorized && (status < 200 || status >= 300) {
-				// Path only: query strings carry tokens. Infuse 503s were silent
+			if (id == "jellyfin" || id == "emby") && status >= http.StatusBadRequest && status != http.StatusUnauthorized {
+				// Errors only: 304 revalidations and redirects are normal. Path only:
+				// query strings carry tokens. Infuse 503s were silent
 				// because this wrapper used to count 401s and ignore the rest.
 				m.log.Warn("frontend response", "frontend", id, "method", r.Method, "route", r.URL.Path, "status", status, "reason", recorder.reason())
 			}

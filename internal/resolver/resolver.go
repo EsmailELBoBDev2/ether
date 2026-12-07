@@ -97,7 +97,7 @@ type Options struct {
 	// it. A nil loader disables split discovery.
 	SeasonSplits func(context.Context, int64) ([]core.SeasonSplit, error)
 	// EpisodeIdentity must read only bounded local catalogue data; no upstream calls.
-	EpisodeIdentity      func(context.Context, core.RatingKey, int, int, []string) (core.EpisodeIdentity, error)
+	EpisodeIdentity      func(context.Context, core.RatingKey, core.EpisodeOrder, int, int, []string) (core.EpisodeIdentity, error)
 	SpecialTitles        func(context.Context, int64) []string
 	SearchObserved       func(context.Context, *core.Title, []core.Release)
 	Discovered           func(context.Context, *core.Title) []core.Release
@@ -318,7 +318,7 @@ type Service struct {
 	seasonSplits              func(context.Context, int64) ([]core.SeasonSplit, error)
 	splitMetadata             map[int64]splitMetadata // guarded by bgMu
 	splitLoads                int                     // guarded by bgMu
-	episodeIdentity           func(context.Context, core.RatingKey, int, int, []string) (core.EpisodeIdentity, error)
+	episodeIdentity           func(context.Context, core.RatingKey, core.EpisodeOrder, int, int, []string) (core.EpisodeIdentity, error)
 	specialTitles             func(context.Context, int64) []string
 	years                     seriesYears
 	seriesNamesake            func(context.Context, core.RatingKey, string, int) (bool, error)
@@ -3068,7 +3068,8 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			continue
 		}
 		rel = s.applyVerifiedTitleIDs(rel, t, sreq)
-		rel = withTarget(rel, sreq)
+		candidateReq, seasonEvidence := identity.seasonRequest(rel, t, sreq)
+		rel = withTarget(rel, candidateReq)
 		if sreq.Type == core.TypeMovie && rel.Target != nil {
 			rel.Target.WantedLanguages = movieLangs
 			rel.Target.OriginalLanguage = movieOrig
@@ -3148,7 +3149,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		} else if policyResult.Rejected {
 			reason = audioAbsentPolicyReason(policy, policyContext, langRel, policyResult)
 		} else {
-			reason = s.rejectReasonFor(rel, t, sreq, profile, rcfg, req.Client, exclude, preferred, req.User, probedLangs, env)
+			reason = s.rejectReasonFor(rel, t, candidateReq, profile, rcfg, req.Client, exclude, preferred, req.User, probedLangs, env)
 			if strings.HasPrefix(reason, "audio is not in the profile's language (") {
 				clientRejected = true
 				reason = "audio language absent: " + reason
@@ -3399,7 +3400,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if addonOrdered {
 			cf = 0
 		}
-		cands = append(cands, candidate{media: probe, rangeFit: ct.rangeFit, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, identityWeak: identity.ambiguous(rel, t, sreq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, subtitlePriority: subtitlePriority, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		cands = append(cands, candidate{media: probe, rangeFit: ct.rangeFit, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, sreq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, subtitlePriority: subtitlePriority, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	if env.seaDex != nil && len(cands) > 0 {
 		s.addSeaDexScores(env.seaDex, cands, trace)

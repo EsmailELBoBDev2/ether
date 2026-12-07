@@ -73,7 +73,7 @@ func TestEpisodeIdentityIncludesGenresAndAnimeKeywords(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := c.EpisodeIdentity(ctx, animeShow, 1, 1, []string{"One Piece"})
+	got, err := c.EpisodeIdentity(ctx, animeShow, core.EpisodeOrder{}, 1, 1, []string{"One Piece"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func benchmarkEpisodeIdentityReads(b *testing.B, c *Catalog, show core.RatingKey
 	for b.Loop() {
 		ctx, stats := store.WithQueryStats(reqmemo.With(b.Context()))
 		for range 11 {
-			if _, err := c.EpisodeIdentity(ctx, show, 1, 12, []string{"Tomb Raider King", "Tomb Raider", "King of Tombs"}); err != nil {
+			if _, err := c.EpisodeIdentity(ctx, show, core.EpisodeOrder{}, 1, 12, []string{"Tomb Raider King", "Tomb Raider", "King of Tombs"}); err != nil {
 				b.Fatal(err)
 			}
 		}

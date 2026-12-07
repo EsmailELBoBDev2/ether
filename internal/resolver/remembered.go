@@ -44,7 +44,8 @@ func (s *Service) RememberedReleaseAllowed(ctx context.Context, t *core.Title, r
 	s.prepareSeriesYears(ctx, t, req, []core.Release{rel})
 	s.prepareTitleIDVerifications(ctx, t, req, s.catalogLanguage(), []core.Release{rel})
 	rel = s.applyVerifiedTitleIDs(rel, t, req)
-	if rejectIdentityMetadata(rel, t, req, s.catalogLanguage(), func(y int) bool { return s.seriesYearAccepted(t.ShowKey, y) }, s.metadataTitleMatches(rel, req)) != "" {
+	candidateReq, _ := identity.seasonRequest(rel, t, req)
+	if rejectIdentityMetadata(rel, t, candidateReq, s.catalogLanguage(), func(y int) bool { return s.seriesYearAccepted(t.ShowKey, y) }, s.metadataTitleMatches(rel, req)) != "" {
 		return false
 	}
 	if req.Type == core.TypeEpisode && (identity.shared(req) || s.hasSeriesNamesake(ctx, t, req)) {

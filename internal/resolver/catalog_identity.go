@@ -27,7 +27,11 @@ type localIdentity struct{ core.EpisodeIdentity }
 // Resolve only names actually used by this result set. The catalogue callback
 // must be local and indexed; missing data preserves the existing identity gates.
 func (s *Service) localEpisodeIdentity(ctx context.Context, t *core.Title, req core.SearchRequest, results []core.Release) localIdentity {
-	if s.episodeIdentity == nil || t == nil || t.ShowKey == 0 || req.Type != core.TypeEpisode {
+	if s.episodeIdentity == nil || t == nil || req.Type != core.TypeEpisode {
+		return localIdentity{}
+	}
+	show := cmp.Or(t.ShowKey, req.ArrTitleKey)
+	if show == 0 {
 		return localIdentity{}
 	}
 	names := []string{req.Title}
@@ -55,10 +59,10 @@ func (s *Service) localEpisodeIdentity(ctx context.Context, t *core.Title, req c
 			names = append(names, rel.Info.Title)
 		}
 	}
-	facts, err := s.episodeIdentity(ctx, t.ShowKey, req.Season, req.Episode, names)
+	facts, err := s.episodeIdentity(ctx, show, t.EpisodeOrder, req.Season, req.Episode, names)
 	if err != nil {
 		if debuggate.Enabled(ctx, s.log) {
-			s.log.Debug("local episode identity unavailable", "show", t.ShowKey, "outcome", logredact.ErrorKind(err))
+			s.log.Debug("local episode identity unavailable", "show", show, "outcome", logredact.ErrorKind(err))
 		}
 		return localIdentity{}
 	}
@@ -340,43 +344,116 @@ func (f localIdentity) otherEpisode(rel core.Release, t *core.Title, req core.Se
 	return ""
 }
 
-func (f localIdentity) otherSeason(rel core.Release, t *core.Title, req core.SearchRequest) string {
-	if req.Season <= 0 {
-		return ""
+// seasonTitleMatch checks the series portion of the release name. A short
+// season label needs the series stem as context ("Italy" alone is ambiguous).
+func seasonTitleMatch(title, label string, series []string, own, sibling string, allowPhrase bool) bool {
+	if label == "" {
+		return false
 	}
-	var showOrig, showEng string
-	var showAlts []string
-	if t != nil {
-		showOrig = t.ShowOriginalTitle
-		showEng = t.ShowEnglishTitle
-		showAlts = t.ShowAlternativeTitles
-	}
-	meaningful := func(name string) bool {
-		norm := identityWords(name)
-		if len(strings.Fields(norm)) < 2 || genericSeasonName.MatchString(norm) {
-			return false
-		}
-		for _, show := range append([]string{req.Title, showOrig, cmp.Or(req.EnglishTitle, showEng)}, showAlts...) {
-			if show != "" && releaseparse.NormalizeTitle(name) == releaseparse.NormalizeTitle(show) {
-				return false
-			}
-		}
+	if strings.Contains(label, " ") && (title == label || allowPhrase && strings.Contains(" "+title+" ", " "+label+" ")) {
 		return true
 	}
-	own := f.Seasons[req.Season]
+	for _, name := range series {
+		stem := identityWords(name)
+		for _, suffix := range []string{own, sibling} {
+			if suffix != "" {
+				if prefix, ok := strings.CutSuffix(stem, " "+suffix); ok {
+					stem = prefix
+					break
+				}
+			}
+		}
+		if stem != "" && (title == stem+" "+label ||
+			strings.Contains(label, " ") && strings.HasPrefix(title, stem+" ") && strings.HasSuffix(title, " "+label)) {
+			return true
+		}
+	}
+	return false
+}
+
+func seasonLabel(name string, req core.SearchRequest) string {
+	label := identityWords(name)
+	if genericSeasonName.MatchString(label) || genericSeasonName.MatchString("season "+label) ||
+		label == identityWords(req.Title) || label == identityWords(req.OriginalTitle) || label == identityWords(req.EnglishTitle) {
+		return ""
+	}
+	return label
+}
+
+func (f localIdentity) seasonName(t *core.Title, req core.SearchRequest) string {
+	if req.Season <= 0 || req.ManualQuery != "" {
+		return ""
+	}
+	if name := seasonLabel(f.Seasons[req.Season], req); name != "" {
+		return name
+	}
+	if t != nil && t.Season == req.Season {
+		return seasonLabel(t.SeasonTitle, req)
+	}
+	return ""
+}
+
+func (f localIdentity) otherSeason(rel core.Release, t *core.Title, req core.SearchRequest) string {
+	if req.Season <= 0 || req.ManualQuery != "" {
+		return ""
+	}
+	own := f.seasonName(t, req)
+	title := identityWords(rel.Info.Title)
+	series := expectedTitlesFor(t, req)
 	for season, name := range f.Seasons {
-		if season <= 0 || season == req.Season || !meaningful(name) {
+		if season <= 0 || season == req.Season {
+			continue
+		}
+		label := seasonLabel(name, req)
+		if label == own || !seasonTitleMatch(title, label, series, own, label, true) {
+			continue
+		}
+		// A one-word suffix can also be an ordinary part of the canonical
+		// series title. That title alone cannot identify a sibling season.
+		if !strings.Contains(label, " ") && (title == identityWords(req.Title) ||
+			title == identityWords(req.OriginalTitle) || title == identityWords(req.EnglishTitle)) {
 			continue
 		}
 		// A longer own-season name can contain a shorter sibling name.
-		if meaningful(own) && identityPhrase(own, name) && identityPhrase(rel.Info.Title, own) {
+		if own != "" && strings.Contains(" "+own+" ", " "+label+" ") && seasonTitleMatch(title, own, series, own, label, true) {
 			continue
 		}
-		if identityPhrase(rel.Info.Title, name) {
-			return "release names another season"
-		}
+		return "release names another season"
 	}
 	return ""
+}
+
+// seasonRequest admits a title from the selected season as a series alias.
+// Matching a season name does not change the episode numbering or policy.
+func (f localIdentity) seasonRequest(rel core.Release, t *core.Title, req core.SearchRequest) (core.SearchRequest, bool) {
+	own := f.seasonName(t, req)
+	if own == "" {
+		return req, false
+	}
+	title := identityWords(rel.Info.Title)
+	series := expectedTitlesFor(t, req)
+	for _, sibling := range f.Seasons {
+		series = appendSeasonStem(series, seasonLabel(sibling, req))
+	}
+	if seasonTitleMatch(title, own, series, own, "", false) {
+		if !matchesAlternativeTitle(rel.Info, req.AlternativeTitles) {
+			req.AlternativeTitles = append(slices.Clone(req.AlternativeTitles), rel.Info.Title)
+		}
+		return req, true
+	}
+	return req, releaseparse.EpisodeTitleEvidence(rel.Name, req.EpisodeTitle)
+}
+
+func appendSeasonStem(series []string, label string) []string {
+	if label == "" {
+		return series
+	}
+	for _, name := range series {
+		if stem, ok := strings.CutSuffix(identityWords(name), " "+label); ok && !slices.Contains(series, stem) {
+			series = append(series, stem)
+		}
+	}
+	return series
 }
 
 func (f localIdentity) ambiguous(rel core.Release, t *core.Title, req core.SearchRequest) bool {

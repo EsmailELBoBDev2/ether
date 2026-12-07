@@ -106,6 +106,9 @@ func compareCandidates(a, b candidate) bool {
 		}
 		return !x.pack && y.pack
 	}
+	if a.seasonEvidence != b.seasonEvidence {
+		return a.seasonEvidence
+	}
 	// Radarr/Sonarr.
 	if x.position != y.position {
 		return x.position > y.position
@@ -403,7 +406,7 @@ func weakerPlaybackPreference(played, lead candidate) bool {
 }
 
 func sameProfilePreferenceTier(a, b candidate) bool {
-	return a.rangeFit == b.rangeFit && a.videoPenalty == b.videoPenalty && a.audioPenalty == b.audioPenalty && a.trackPreference == b.trackPreference && a.audioUnverified == b.audioUnverified && a.localFirst == b.localFirst && a.belowScore == b.belowScore && a.fallback == b.fallback &&
+	return a.seasonEvidence == b.seasonEvidence && a.rangeFit == b.rangeFit && a.videoPenalty == b.videoPenalty && a.audioPenalty == b.audioPenalty && a.trackPreference == b.trackPreference && a.audioUnverified == b.audioUnverified && a.localFirst == b.localFirst && a.belowScore == b.belowScore && a.fallback == b.fallback &&
 		(!a.belowScore || a.counted == b.counted) && (!a.fallback || a.keys.height == b.keys.height)
 }
 

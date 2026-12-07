@@ -87,6 +87,10 @@ func TestFeedMatchesFollowEffectiveEpisodeIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	facts, err := cat.EpisodeIdentity(ctx, show.Key, core.EpisodeOrder{Source: core.MetadataTVDB, Kind: core.OrderAired}, 2026, 123, nil)
+	if err != nil || facts.Seasons[2026] != "2026" {
+		t.Fatalf("ordered season identity = %v, err = %v", facts.Seasons, err)
+	}
 	matches, err := cat.ReleaseMatches(ctx, []core.Release{
 		{ID: "number", Info: releaseparse.Parse("Evening.Ledger.S2026E123.1080p.WEB-DL")},
 		{ID: "broadcast", Info: releaseparse.Parse("Evening.Ledger.2026.03.09.1080p.WEB-DL")},

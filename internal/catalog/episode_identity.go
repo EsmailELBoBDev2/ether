@@ -20,7 +20,7 @@ func init() {
 // EpisodeIdentity reads the local mirror only. Every lookup uses a title or
 // show index and a fixed row limit, independent of the library's size. It
 // neither fetches missing episodes nor schedules background work.
-func (c *Catalog) EpisodeIdentity(ctx context.Context, show core.RatingKey, season, episode int, names []string) (core.EpisodeIdentity, error) {
+func (c *Catalog) EpisodeIdentity(ctx context.Context, show core.RatingKey, order core.EpisodeOrder, season, episode int, names []string) (core.EpisodeIdentity, error) {
 	if len(names) > 8 {
 		names = names[:8]
 	}
@@ -30,15 +30,17 @@ func (c *Catalog) EpisodeIdentity(ctx context.Context, show core.RatingKey, seas
 		key.WriteString(strconv.FormatInt(n, 10))
 		key.WriteByte(':')
 	}
+	key.WriteString(strconv.Quote(string(order.Source)))
+	key.WriteString(strconv.Quote(order.Kind))
 	for _, name := range names {
 		key.WriteString(strconv.Quote(name))
 	}
 	return reqmemo.Do(ctx, key.String(), func() (core.EpisodeIdentity, error) {
-		return c.episodeIdentity(ctx, show, season, episode, names)
+		return c.episodeIdentity(ctx, show, order, season, episode, names)
 	})
 }
 
-func (c *Catalog) episodeIdentity(ctx context.Context, show core.RatingKey, season, episode int, names []string) (core.EpisodeIdentity, error) {
+func (c *Catalog) episodeIdentity(ctx context.Context, show core.RatingKey, order core.EpisodeOrder, season, episode int, names []string) (core.EpisodeIdentity, error) {
 	out := core.EpisodeIdentity{OtherShows: map[string][]core.EpisodeNamesake{}, Seasons: map[int]string{}, Episodes: map[int]string{}}
 	type namesakeRef struct {
 		name  string
@@ -177,22 +179,7 @@ func (c *Catalog) episodeIdentity(ctx context.Context, show core.RatingKey, seas
 			return out, kscanErr
 		}
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT season, title FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE show_key=? AND type='season' ORDER BY season LIMIT 128`, show)
-	if err != nil {
-		return out, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var n int
-		var title string
-		if err := rows.Scan(&n, &title); err != nil {
-			return out, err
-		}
-		out.Seasons[n] = title
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil || season <= 0 {
+	if err := c.episodeIdentitySeasons(ctx, show, order, out.Seasons); err != nil || season <= 0 {
 		return out, err
 	}
 	// Sibling titles let the resolver reject a release that names another
@@ -222,6 +209,33 @@ func (c *Catalog) episodeIdentity(ctx context.Context, show core.RatingKey, seas
 		out.StoredTitles = titles
 	}
 	return out, nil
+}
+
+// Season rows in the base mirror can share keys with ordered rows and
+// retain their original titles after a provider or order change.
+func (c *Catalog) episodeIdentitySeasons(ctx context.Context, show core.RatingKey, order core.EpisodeOrder, seasons map[int]string) error {
+	query := `SELECT season, title FROM catalog_titles` + c.indexedBy("catalog_titles_show") + `
+		WHERE show_key=? AND type='season' ORDER BY season LIMIT 128`
+	args := []any{show}
+	if order.Source != "" && order != manualAired && (order != tmdbAired || show.Allocated()) {
+		query = `SELECT season, title FROM catalog_order_seasons
+			WHERE show_key=? AND provider=? AND order_kind=? ORDER BY season LIMIT 128`
+		args = append(args, order.Source, order.Kind)
+	}
+	rows, err := c.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n int
+		var title string
+		if err := rows.Scan(&n, &title); err != nil {
+			return err
+		}
+		seasons[n] = title
+	}
+	return rows.Err()
 }
 
 type episodeTitleReadsKey struct{}

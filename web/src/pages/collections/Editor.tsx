@@ -723,7 +723,7 @@ export default function CollectionEditor() {
       sortDesc: draft.sortDesc,
       mediaType: draft.mediaType,
       contentScope: draft.contentScope ?? scopeForType(draft.mediaType),
-      name: spec.name.trim() ? spec.name : draft.name,
+      name: draft.name,
       description: spec.description || draft.description,
     });
   };
@@ -1340,6 +1340,7 @@ export default function CollectionEditor() {
 
       <DescribeDialog
         open={describeOpen}
+        nameField={{ value: spec.name, onChange: (name) => update({ name }, "name") }}
         initialMedia={spec.mediaType}
         initialScope={spec.contentScope}
         initialPrompt={describePrompt ?? undefined}

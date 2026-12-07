@@ -168,7 +168,7 @@ func TestPreviewSourceKindKeepsParamSources(t *testing.T) {
 	}
 }
 
-func TestContinuePreviewArtwork(t *testing.T) {
+func TestEpisodePreviewArtwork(t *testing.T) {
 	show := core.Title{Key: core.ShowKey(101), PosterPath: "/show.jpg"}
 	episode := core.Title{
 		Key: core.EpisodeKey(101, 1, 1), Type: core.TypeEpisode,
@@ -179,8 +179,13 @@ func TestContinuePreviewArtwork(t *testing.T) {
 	e := Engine{catalog: &fakeCatalog{
 		titles: map[core.RatingKey]core.Title{show.Key: show}, calls: map[string]int{},
 	}}
-	rows := []core.HomeRow{{Kind: KindContinue, Items: items}, {Kind: KindUpNext, Items: items}}
-	e.applyContinuePreviewArtwork(context.Background(), rows)
+	rows := []core.HomeRow{
+		{Kind: KindContinue, Items: items},
+		{Kind: KindUpNext, Items: items},
+		{Kind: KindNewlyAvailEpisodes, Items: items},
+		{Kind: KindNewlyAvailEpisodes, Items: items, Present: core.RowPresentation{Card: "landscape"}},
+	}
+	e.applyEpisodePreviewArtwork(context.Background(), rows)
 
 	if got := rows[0].Items[0]; got.PosterPath != show.PosterPath || got.BackdropPath != episode.StillPath || got.Key != episode.Key {
 		t.Fatalf("Continue Watching episode = %+v", got)
@@ -188,8 +193,16 @@ func TestContinuePreviewArtwork(t *testing.T) {
 	if got := rows[0].Items[1]; got.PosterPath != movie.PosterPath || got.BackdropPath != movie.BackdropPath {
 		t.Fatalf("Continue Watching movie = %+v", got)
 	}
-	if got := rows[1].Items[0]; got.PosterPath != episode.PosterPath || got.BackdropPath != episode.BackdropPath {
-		t.Fatalf("artwork changed elsewhere = %+v", got)
+	if got := rows[2].Items[0]; got.PosterPath != show.PosterPath || got.StillPath != episode.StillPath || got.Key != episode.Key {
+		t.Fatalf("portrait episode = %+v", got)
+	}
+	for _, i := range []int{1, 3} {
+		if got := rows[i].Items[0]; got.PosterPath != episode.PosterPath || got.BackdropPath != episode.BackdropPath {
+			t.Fatalf("landscape artwork changed = %+v", got)
+		}
+	}
+	if items[0].PosterPath != episode.PosterPath {
+		t.Fatalf("mutated original artwork: %+v", items[0])
 	}
 }
 

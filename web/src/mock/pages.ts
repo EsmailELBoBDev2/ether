@@ -875,7 +875,21 @@ export function createPagesMock(deps: Deps) {
     });
     const start = hash(seed) % Math.max(1, pool.length - n);
     return pool.slice(start, start + n).map((t) => {
-      const c = deps.card(t);
+      const card = deps.card(t);
+      const episode = source?.kind === "newly-available-episodes";
+      const episodeTitle = "Second Chances";
+      const c: TitleCard = episode
+        ? {
+            ...card,
+            key: `${card.key}-s1e2`,
+            type: "episode",
+            title: episodeTitle,
+            showTitle: card.title,
+            season: 1,
+            episode: 2,
+            backdrop: backdropFor(`${card.key}-s1e2`, episodeTitle),
+          }
+        : card;
       return kid ? { ...c, contentRating: ["G", "PG", "TV-Y7", "TV-PG"][hash(c.key) % 4] } : c;
     });
   }

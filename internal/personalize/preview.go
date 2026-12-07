@@ -228,25 +228,24 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 			out.Summary.Auto++
 		}
 	}
-	e.applyContinuePreviewArtwork(core.WithCatalogViewer(ctx, user), out.Rows)
+	e.applyEpisodePreviewArtwork(core.WithCatalogViewer(ctx, user), out.Rows)
 	out.Access = e.viewerAccess(ctx, viewer)
 	return out, nil
 }
 
-// applyContinuePreviewArtwork supplies both shapes used by the console.
+// applyEpisodePreviewArtwork supplies both shapes used by the console.
 // Catalogue episodes store their still in PosterPath, but a portrait card
 // should use the parent show's poster. Landscape cards prefer the still.
-func (e *Engine) applyContinuePreviewArtwork(ctx context.Context, rows []core.HomeRow) {
+func (e *Engine) applyEpisodePreviewArtwork(ctx context.Context, rows []core.HomeRow) {
 	shows := make(map[core.RatingKey]core.Title)
 	var showKeys []core.RatingKey
 	for i := range rows {
 		row := &rows[i]
-		if row.Kind != KindContinue {
+		if !usesEpisodePreviewPoster(row) {
 			continue
 		}
-		row.Items = slices.Clone(row.Items)
 		for _, item := range row.Items {
-			key := continuePreviewShow(item)
+			key := episodePreviewShow(item)
 			if _, seen := shows[key]; key != 0 && !seen {
 				shows[key] = core.Title{}
 				showKeys = append(showKeys, key)
@@ -267,14 +266,20 @@ func (e *Engine) applyContinuePreviewArtwork(ctx context.Context, rows []core.Ho
 		}
 	}
 	for i := range rows {
-		if rows[i].Kind != KindContinue {
+		row := &rows[i]
+		if !usesEpisodePreviewPoster(row) {
 			continue
 		}
-		for j := range rows[i].Items {
-			item := &rows[i].Items[j]
-			if key := continuePreviewShow(*item); key != 0 {
+		cloned := false
+		for j, original := range row.Items {
+			if key := episodePreviewShow(original); key != 0 {
+				if !cloned {
+					row.Items = slices.Clone(row.Items)
+					cloned = true
+				}
+				item := &row.Items[j]
 				item.PosterPath = shows[key].PosterPath
-				if item.StillPath != "" {
+				if row.Kind == KindContinue && item.StillPath != "" {
 					item.BackdropPath = item.StillPath
 				}
 			}
@@ -282,7 +287,16 @@ func (e *Engine) applyContinuePreviewArtwork(ctx context.Context, rows []core.Ho
 	}
 }
 
-func continuePreviewShow(item core.Title) core.RatingKey {
+func usesEpisodePreviewPoster(row *core.HomeRow) bool {
+	if row.Kind == KindContinue {
+		return true
+	}
+	return row.Present.Card == "poster" ||
+		(row.Present.Card == "" && row.Kind != KindUpNext &&
+			(row.Present.Layout == "" || row.Present.Layout == "standard"))
+}
+
+func episodePreviewShow(item core.Title) core.RatingKey {
 	if item.Type != core.TypeEpisode || (item.MediaClass != "" && item.MediaClass != core.MediaClassVideo) {
 		return 0
 	}

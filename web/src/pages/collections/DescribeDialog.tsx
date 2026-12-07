@@ -1,7 +1,7 @@
 import { AgentPanel, type AgentMessage } from "@braedonsaunders/appkit-ai/react";
 import { Alert, AlertDescription, AlertTitle, Button, toast } from "@braedonsaunders/appkit-ui";
 import { Sparkles } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ContentScopePicker } from "./ContentScope";
@@ -104,6 +104,7 @@ export function DescribeDialog({
   open,
   onClose,
   initialName,
+  nameField,
   initialPrompt,
   initialMedia = "movie",
   initialScope,
@@ -114,6 +115,7 @@ export function DescribeDialog({
   open: boolean;
   onClose: () => void;
   initialName?: string;
+  nameField?: { value: string; onChange: (name: string) => void };
   initialPrompt?: string;
   initialMedia?: Media;
   initialScope?: string[];
@@ -131,7 +133,14 @@ export function DescribeDialog({
     mediaType: "movie",
   });
   const spec = draft && scope.contentScope ? { ...draft, ...scope } : draft;
-  const collectionName = name ?? (initialName?.trim() || spec?.name || "");
+  const collectionName = nameField?.value ?? name ?? (initialName?.trim() || spec?.name || "");
+  const suggestedName = draft?.name;
+  const fillEmptyName = useEffectEvent((suggestion: string) => {
+    if (nameField && !nameField.value.trim()) nameField.onChange(suggestion);
+  });
+  useEffect(() => {
+    if (open && suggestedName) fillEmptyName(suggestedName);
+  }, [open, suggestedName]);
   const [streaming, setStreaming] = useState(false);
   const [stage, setStage] = useState<"read" | "find" | "check" | "build">("read");
   const [started, setStarted] = useState<number | null>(null);
@@ -383,7 +392,7 @@ export function DescribeDialog({
               <input
                 className="h-9 rounded-md border border-border bg-elevated px-3 text-sm"
                 value={collectionName}
-                onChange={(event) => setName(event.currentTarget.value)}
+                onChange={(event) => (nameField?.onChange ?? setName)(event.currentTarget.value)}
                 disabled={saving}
               />
             </label>
@@ -397,7 +406,7 @@ export function DescribeDialog({
               disabled={!spec || busy || saving}
               onClick={() => {
                 if (!spec) return;
-                secondary.onApply(spec);
+                secondary.onApply({ ...spec, name: collectionName.trim() });
                 finish(false);
               }}
             >
@@ -433,6 +442,7 @@ export function DescribeDialog({
           ) : (
             <DescribeWall
               spec={spec}
+              name={collectionName}
               building={busy}
               onOpenTitle={setOpenTitle}
               onShowMore={() => {
@@ -471,7 +481,7 @@ export function DescribeDialog({
       <Drawer
         open={browsing && spec !== null}
         onClose={() => setBrowsing(false)}
-        title={spec?.name || t("Untitled collection")}
+        title={collectionName || t("Untitled collection")}
         size="2xl"
         bodyClassName="flex min-h-0 flex-col overflow-hidden"
       >

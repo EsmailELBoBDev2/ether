@@ -25,6 +25,7 @@ export function PosterCard({
   onClick,
   className,
   showMeta = true,
+  subtitle = titleSubtitle(item),
   actions,
   eager,
 }: {
@@ -34,6 +35,7 @@ export function PosterCard({
   onClick?: () => void;
   className?: string;
   showMeta?: boolean;
+  subtitle?: string;
   actions?: ReactNode;
   eager?: boolean;
 }) {
@@ -70,7 +72,7 @@ export function PosterCard({
           <p className="truncate text-xs font-medium text-fg" title={item.title}>
             {item.title}
           </p>
-          <p className="truncate text-[11px] text-fg-muted">{titleSubtitle(item)}</p>
+          <p className="truncate text-[11px] text-fg-muted">{subtitle}</p>
         </div>
       ) : null}
     </>
@@ -171,6 +173,7 @@ export function PosterGrid({
   items,
   reasons,
   caption,
+  subtitle,
   onSelect,
   badge,
   itemClassName,
@@ -179,6 +182,7 @@ export function PosterGrid({
   items: TitleCard[];
   reasons?: Record<string, string>;
   caption?: (item: TitleCard) => ReactNode;
+  subtitle?: (item: TitleCard) => string | undefined;
   itemClassName?: (item: TitleCard) => string | undefined;
   onSelect?: (item: TitleCard) => void;
   /** A corner badge per card (a rank, an age rating). */
@@ -197,6 +201,7 @@ export function PosterGrid({
         <div key={`${it.key}-${i}`} role="listitem">
           <PosterCard
             item={it}
+            subtitle={subtitle?.(it)}
             reason={reasons?.[it.key]}
             badge={badge?.(it, i)}
             className={itemClassName?.(it)}

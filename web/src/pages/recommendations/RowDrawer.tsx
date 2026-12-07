@@ -2411,9 +2411,7 @@ export function RowDrawer({
               ? t("These settings apply only to {viewer}.", {
                   viewer: viewerName(ctx.editingFor!),
                 })
-              : t(
-                  "Edits go straight into the draft and show in the page. Save the page when you're done.",
-                )
+              : undefined
       }
       size="md"
       footer={

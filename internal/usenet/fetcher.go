@@ -778,7 +778,10 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 			order = append(order, normalized)
 		}
 	}
-	all, spill := f.route(ctx, routeReq{prio: commandPriority(ctx), health: true}, nil)
+	prio := commandPriority(ctx)
+	slotPrio := statSlotPriority(prio)
+	ordered, balanced := f.orderSnapshot()
+	all, spill := routePools(ctx, routeReq{prio: prio, health: true}, nil, ordered, balanced)
 	evidence := core.ReleaseEvidenceFrom(ctx)
 	completeMiss := func(id string, st *statPending) {
 		if evidence != nil && st.directMisses == len(all) {
@@ -807,14 +810,13 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	f.mu.RLock()
-	balanced := f.balanced
-	f.mu.RUnlock()
 	// Equal-priority providers (one tier) pool their connections: a tier's
 	// articles are spread over all its providers and checked in parallel.
 	var tiers [][]*pool
+	untrusted := make(map[*pool]bool, len(pools))
 	for i, p := range pools {
-		if i > 0 && samePoolTier(pools[i-1], p, balanced) {
+		untrusted[p] = p.statTrust.isUntrusted()
+		if i > 0 && samePoolTier(pools[i-1], p, balanced) && untrusted[pools[i-1]] == untrusted[p] {
 			tiers[len(tiers)-1] = append(tiers[len(tiers)-1], p)
 			continue
 		}
@@ -843,7 +845,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 		if n <= 0 {
 			return 0
 		}
-		if commandPriority(ctx) == core.PriorityPrefetch {
+		if prio == core.PriorityPrefetch {
 			pipeLimit := statDepth(core.PriorityPrefetch, p.statLimiter.limit())
 			connBudget := min(p.target()-1, p.sem.stats().PrefetchMax)
 			return max(1, min(prefetchStatFanout, connBudget, (n+pipeLimit-1)/pipeLimit))
@@ -853,12 +855,10 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 		return max(1, min(liveStatFanout, p.target()-1, n))
 	}
 	type poolPass struct {
-		p        *pool
-		ids      []string
-		chunks   [][]string
-		launched int
-		err      error
-		claimed  map[string]bool
+		p       *pool
+		ids     []string
+		workers int
+		claimed map[string]bool
 	}
 	type answer struct {
 		pass   *poolPass
@@ -866,21 +866,25 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 		values map[string]bool
 		err    error
 	}
-	for tierIdx, tier := range tiers {
-		lastTier := tierIdx == len(tiers)-1
+	finalMiss := func(st *statPending) bool {
+		return !st.uncertain && !eligibleIn(st, pools)
+	}
+	for _, tier := range tiers {
 		for len(pend) > 0 {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			// Spread the articles still open in this tier over its providers,
-			// each to the provider with the most spare capacity per assigned
-			// id (tier order, which is load-sorted, breaks ties). A retry round
+			// preferring providers that can start now and then balancing
+			// assigned IDs against their worker capacities. A retry round
 			// sends a 430 only to peers on a different backbone.
 			passes := make([]*poolPass, len(tier))
 			capacity := make([]int, len(tier))
+			ready := make([]bool, len(tier))
 			for i, p := range tier {
 				passes[i] = &poolPass{p: p}
-				capacity[i] = max(1, statWorkers(p, len(order)))
+				capacity[i] = statWorkers(p, len(pend))
+				ready[i] = p.spare(slotPrio, time.Time{}) > 0
 			}
 			assigned := 0
 			for _, id := range order {
@@ -893,7 +897,8 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 					if !eligible(st, p) {
 						continue
 					}
-					if best < 0 || len(passes[i].ids)*capacity[best] < len(passes[best].ids)*capacity[i] {
+					if best < 0 || (ready[i] && !ready[best]) ||
+						(ready[i] == ready[best] && len(passes[i].ids)*capacity[best] < len(passes[best].ids)*capacity[i]) {
 						best = i
 					}
 				}
@@ -908,30 +913,24 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 				break
 			}
 			var active []*poolPass
-			launched := 0
 			total := 0
 			for _, ps := range passes {
 				if len(ps.ids) > 0 {
 					active = append(active, ps)
-					total += statWorkers(ps.p, len(ps.ids))
+					ps.workers = statWorkers(ps.p, len(ps.ids))
+					total += ps.workers
 				}
 			}
-			answers := make(chan answer, max(1, total))
+			answers := make(chan answer, total)
 			for _, ps := range active {
-				workers := statWorkers(ps.p, len(ps.ids))
-				ps.chunks = make([][]string, workers)
+				chunks := make([][]string, ps.workers)
 				for i, id := range ps.ids {
-					ps.chunks[i%workers] = append(ps.chunks[i%workers], id)
+					chunks[i%ps.workers] = append(chunks[i%ps.workers], id)
 				}
-				if ps.p.statTrust.isUntrusted() {
+				if untrusted[ps.p] {
 					ps.claimed = make(map[string]bool)
 				}
-				for _, chunk := range ps.chunks {
-					if len(chunk) == 0 {
-						continue
-					}
-					ps.launched++
-					launched++
+				for _, chunk := range chunks {
 					go func(ps *poolPass, chunk []string) {
 						values, err := ps.p.statMany(ctx, chunk)
 						answers <- answer{pass: ps, chunk: chunk, values: values, err: err}
@@ -940,14 +939,14 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 			}
 			stopped := false
 			received := 0
-			for ; received < launched && !stopped; received++ {
+			for ; received < total && !stopped; received++ {
 				a := <-answers
+				if ctx.Err() != nil {
+					continue
+				}
 				ps := a.pass
 				p := ps.p
 				if a.err != nil {
-					if ps.err == nil {
-						ps.err = a.err
-					}
 					if firstErr == nil {
 						firstErr = a.err
 					}
@@ -986,7 +985,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 						// tier is left to ask (and no earlier provider failed
 						// to answer): report it now rather than waiting for
 						// the slowest chunk.
-						if !st.uncertain && !eligibleIn(st, pools) {
+						if finalMiss(st) {
 							delete(pend, id)
 							completeMiss(id, st)
 							if !fn(st.caller, false) {
@@ -1011,7 +1010,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 				cancel()
 				// Workers send into a buffered channel and observe the
 				// cancelled context; drain so none outlive the return.
-				for ; received < launched; received++ {
+				for ; received < total; received++ {
 					<-answers
 				}
 				return nil
@@ -1028,7 +1027,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 						}
 					}
 				}
-				if f.verifyUntrustedStatClaims(ctx, ps.p, claimed, lastTier && len(tier) == 1, &firstErr, pend, fn) {
+				if f.verifyUntrustedStatClaims(ctx, ps.p, claimed, finalMiss, &firstErr, pend, fn) {
 					cancel()
 					return nil
 				}
@@ -1062,9 +1061,9 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 	return nil
 }
 
-// StatMany checks a set of articles while pipelining commands over several
-// connections to the first available provider. Missing articles are retried
-// through the normal provider chain, preserving block-account backfill.
+// StatMany checks a set of articles while pipelining commands over available
+// connections within a provider tier. Missing articles are retried through
+// the provider chain, preserving block-account backfill.
 // Results are keyed by the message-ids exactly as given. If an error leaves
 // any articles undecided, those IDs are absent from the result.
 func (f *Fetcher) StatMany(ctx context.Context, messageIDs []string) (map[string]bool, error) {

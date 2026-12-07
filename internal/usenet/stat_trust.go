@@ -453,7 +453,7 @@ func (f *Fetcher) verifyUntrustedStatClaims(
 	ctx context.Context,
 	p *pool,
 	claimed []string,
-	lastPool bool,
+	finalMiss func(*statPending) bool,
 	firstErr *error,
 	pend map[string]*statPending,
 	fn func(id string, present bool) bool,
@@ -461,7 +461,7 @@ func (f *Fetcher) verifyUntrustedStatClaims(
 	if len(claimed) == 0 {
 		return false
 	}
-	prio := commandPriority(ctx)
+	prio := statSlotPriority(commandPriority(ctx))
 	m := len(claimed)
 	var sampleIDs []string
 	fullID := claimed[m/2]
@@ -537,7 +537,7 @@ func (f *Fetcher) verifyUntrustedStatClaims(
 			} else {
 				f.misses.add(id, p.key)
 			}
-			if lastPool && !st.uncertain {
+			if finalMiss(st) {
 				delete(pend, id)
 				if !fn(st.caller, false) {
 					return true, true
@@ -556,6 +556,9 @@ func (f *Fetcher) verifyUntrustedStatClaims(
 	}
 
 	sampleErrs := runProbes(sampleIDs, fullID)
+	if ctx.Err() != nil {
+		return false
+	}
 	sampled := make(map[string]bool, len(sampleIDs))
 	distrustBatch := false
 	for _, id := range sampleIDs {
@@ -603,6 +606,9 @@ func (f *Fetcher) verifyUntrustedStatClaims(
 	for i := 0; i < len(rest); i += step {
 		chunk := rest[i:min(i+step, len(rest))]
 		errs := runProbes(chunk, "")
+		if ctx.Err() != nil {
+			return false
+		}
 		for _, id := range chunk {
 			if _, stop := applyResult(id, errs[id]); stop {
 				return true

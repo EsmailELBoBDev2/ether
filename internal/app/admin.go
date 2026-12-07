@@ -48,6 +48,8 @@ func (a *App) buildAdmin() http.Handler {
 	deps := admin.Deps{
 		EventBus:         a.eventBus,
 		Season:           a.seasonFor,
+		SeasonPrefs:      a.seasonPrefs,
+		SaveSeasonPrefs:  a.saveSeasonPrefs,
 		Flows:            a.flowsAdminDeps(),
 		FavoritesMirror:  a.favorites,
 		NotInterested:    notInterestedPortal{a},

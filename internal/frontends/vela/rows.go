@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -140,14 +141,17 @@ func (i *instance) backfillShelves(r *http.Request, v *frontend.Viewer, token st
 		}
 		var pages []frontend.RowViewPage
 		if batch, ok := i.host.Experience.(frontend.RowViewPages); ok && len(reqs) > 1 {
-			var err error
-			pages, err = batch.ResolveRowViews(r.Context(), reqs)
-			if retryBootstrap(err) || r.Context().Err() != nil {
-				errs[indexes[0]] = errors.Join(err, r.Context().Err())
-				return errs
-			}
-			if err != nil || len(pages) != len(reqs) {
-				pages = nil
+			for chunk := range slices.Chunk(reqs, 100) {
+				resolved, err := batch.ResolveRowViews(r.Context(), chunk)
+				if retryBootstrap(err) || r.Context().Err() != nil {
+					errs[indexes[0]] = errors.Join(err, r.Context().Err())
+					return errs
+				}
+				if err != nil || len(resolved) != len(chunk) {
+					pages = nil
+					break
+				}
+				pages = append(pages, resolved...)
 			}
 		}
 		for k, n := range indexes {
@@ -179,8 +183,4 @@ func (i *instance) backfillShelves(r *http.Request, v *frontend.Viewer, token st
 		}
 	}
 	return errs
-}
-
-func (i *instance) backfillShelf(r *http.Request, v *frontend.Viewer, token string, shelf object, wanted int) error {
-	return i.backfillShelves(r, v, token, []object{shelf}, wanted)[0]
 }

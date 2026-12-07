@@ -42,8 +42,10 @@ func (s *Service) RememberedReleaseAllowed(ctx context.Context, t *core.Title, r
 	if identity.reject(rel, t, candidateReq) != "" {
 		return false
 	}
-	s.prepareSeriesYears(ctx, t, req, []core.Release{rel})
-	s.prepareTitleIDVerifications(ctx, t, req, s.catalogLanguage(), []core.Release{rel})
+	if !core.LocalResponse(ctx) {
+		s.prepareSeriesYears(ctx, t, req, []core.Release{rel})
+		s.prepareTitleIDVerifications(ctx, t, req, s.catalogLanguage(), []core.Release{rel})
+	}
 	rel = s.applyVerifiedTitleIDs(rel, t, req)
 	if rejectIdentityMetadata(rel, t, candidateReq, s.catalogLanguage(), func(y int) bool { return s.seriesYearAccepted(t.ShowKey, y) }, s.metadataTitleMatches(rel, req)) != "" {
 		return false

@@ -575,9 +575,8 @@ func publicMedia(info core.MediaInfo) core.MediaInfo {
 	return info
 }
 
-// prepareSurface prepares the surface source. A WebDAV read carries a bounded
-// wait (see ServeAuthenticated), so it answers ErrPrepareSlow while the flight
-// keeps warming; every other surface waits as before.
+// prepareSurface honors a caller's wait budget. WebDAV reads and Vela starts
+// can return ErrPrepareSlow while the shared flight continues.
 func (b *Broker) prepareSurface(ctx context.Context, playback core.SurfaceScopedPlayback, v *core.User, key core.RatingKey, caps core.ClientCaps, release string, exact bool) (*core.PlaySession, error) {
 	if deadline, ok := ctx.Value(prepareDeadlineKey{}).(time.Time); ok {
 		wait := time.Until(deadline)
@@ -1052,6 +1051,11 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			ps = previous
 		}
 	} else {
+		if req.Protocol == "vela" && play && !discStart {
+			// Return the existing preparation retry while the source flight
+			// continues. A retry can claim its completed result.
+			ctx = withPrepareWait(ctx, 750*time.Millisecond)
+		}
 		if allowVersionFallback && versionHandle != "" && !core.IsAutoVersionSelector(selector) {
 			ps, err = b.prepareListedVersion(ctx, playback, v, req, selector, release, prepareExact, versionDeliveryFacts(chosen, offered))
 			if err == nil && ps != nil && ps.Resolution != nil && (!prepareExact || !ps.Resolution.MatchesVersion(release)) {
@@ -1853,6 +1857,15 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		unlock, acquired = b.gates.TryAcquire(gate)
 		if !acquired {
 			return ctx.Err()
+		}
+	} else if a.Protocol == "vela" && t.Sequence > 0 {
+		// A version command can hold the owner gate while opening a source.
+		// Return a retryable response before writing any progress so this
+		// observation cannot land on a source that replaced its generation.
+		var acquired bool
+		unlock, acquired = b.gates.TryAcquire(gate)
+		if !acquired {
+			return &frontend.SessionBusyError{RetryAfter: time.Second}
 		}
 	} else {
 		unlock, err = b.gates.Acquire(ctx, gate)

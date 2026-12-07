@@ -329,19 +329,24 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 	default:
 		return nil, "", errPluginNZB
 	}
+	var linkAlias string
+	if err == nil && hint.IndexerID != "" && hint.NZBURL != "" {
+		for _, c := range m.Clients() {
+			if c.indexerID() == hint.IndexerID {
+				linkAlias = c.nzbLinkAlias(hint.NZBURL)
+				break
+			}
+		}
+	}
+	if err == nil {
+		defer vault.Hold(m.opts.Vault, string(key), hint.ID, nzbFlightKey(hint), hint.ContentID, linkAlias)()
+	}
 	if key == "" && err == nil && hint.IndexerID != "" && hint.ID != "" {
 		key, _, err = m.opts.Vault.ByAlias(ctx, hint.IndexerID, hint.ID)
-		if key == "" && err == nil && hint.NZBURL != "" {
+		if key == "" && err == nil && linkAlias != "" {
 			// Feed GUIDs can differ from the download ID; look up the
 			// keyless link alias even if the original indexer is disabled.
-			for _, c := range m.Clients() {
-				if c.indexerID() == hint.IndexerID {
-					if alias := c.nzbLinkAlias(hint.NZBURL); alias != "" {
-						key, _, err = m.opts.Vault.ByAlias(ctx, hint.IndexerID, alias)
-					}
-					break
-				}
-			}
+			key, _, err = m.opts.Vault.ByAlias(ctx, hint.IndexerID, linkAlias)
 		}
 	}
 	if key == "" && err == nil && vaultedOnly {
@@ -366,6 +371,7 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 		return nil, "", errPluginNZB
 	}
 	if err == nil && key != "" {
+		defer vault.Hold(m.opts.Vault, string(key))()
 		data, err = m.FetchNZB(ctx, core.Release{IndexerID: vault.IndexerID, GUID: "vault:" + string(key)})
 	} else if err == nil {
 		data, err = m.FetchNZB(context.WithValue(ctx, pluginNZBContextKey{}, true), hint)

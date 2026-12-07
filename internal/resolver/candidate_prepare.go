@@ -295,6 +295,7 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 }
 
 func (s *Service) validateOne(ctx context.Context, rel core.Release) validation {
+	defer vault.HoldRelease(s.vault, rel)()
 	pinned := core.IsOwnerPinnedRelease(ctx, rel.ID)
 	if !reserveSpeculativeCheck(ctx) {
 		return validation{err: errHealthBudget, budgetExhausted: true}

@@ -89,7 +89,7 @@ func (s *sourceOffers) authorize(ctx context.Context, scope frontend.VersionScop
 		lookup = s.broker.deps.Lookup
 	}
 	title, err := lookup(core.WithLiveApp(ctx, string(scope.Protocol)), viewer, scope.Device, item)
-	if err != nil || title == nil || title.Key != item || title.Type == core.TypeShow || title.Type == core.TypeSeason || (!title.Released.IsZero() && title.Released.After(s.broker.deps.Now())) {
+	if err != nil || title == nil || title.Key != item || title.Type == core.TypeShow || title.Type == core.TypeSeason || s.broker.titleUnreleased(ctx, title) {
 		return scope, core.ErrNotFound
 	}
 	return scope, nil

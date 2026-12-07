@@ -80,7 +80,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 			return frontend.PlayPlan{}, err
 		}
 	}
-	if title == nil || title.Key != s.public.Item || (!title.Released.IsZero() && title.Released.After(b.deps.Now())) {
+	if title == nil || title.Key != s.public.Item || b.titleUnreleased(ctx, title) {
 		return frontend.PlayPlan{}, core.ErrNotFound
 	}
 	if title.Type == core.TypeShow || title.Type == core.TypeSeason {

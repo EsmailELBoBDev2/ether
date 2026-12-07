@@ -105,7 +105,7 @@ func (b *Broker) resolveDetailSource(ctx context.Context, scope frontend.Version
 		lookup = b.deps.Lookup
 	}
 	title, err := lookup(core.WithLiveApp(ctx, string(scope.Protocol)), viewer, scope.Device, out.item)
-	if err != nil || title == nil || title.Key != out.item || (!title.Released.IsZero() && title.Released.After(b.deps.Now())) {
+	if err != nil || title == nil || title.Key != out.item || b.titleUnreleased(ctx, title) {
 		return detailSourceRecord{}, core.ErrNotFound
 	}
 	return out, nil
@@ -148,7 +148,7 @@ func (b *Broker) ResolveStaleDetailParent(ctx context.Context, scope frontend.Ve
 		lookup = b.deps.Lookup
 	}
 	title, err := lookup(core.WithLiveApp(ctx, string(scope.Protocol)), viewer, scope.Device, key)
-	if err != nil || title == nil || title.Key != key || (!title.Released.IsZero() && title.Released.After(b.deps.Now())) {
+	if err != nil || title == nil || title.Key != key || b.titleUnreleased(ctx, title) {
 		return 0, core.ErrNotFound
 	}
 	return key, nil

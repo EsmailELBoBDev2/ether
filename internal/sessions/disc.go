@@ -936,7 +936,7 @@ func (b *Broker) AuthorizeDisc(ctx context.Context, req frontend.PlanRequest) er
 	if err != nil {
 		return err
 	}
-	if title == nil || title.Key != req.Item || title.IsFutureRelease(b.deps.Now()) {
+	if title == nil || title.Key != req.Item || b.titleUnreleased(ctx, title) {
 		return frontend.ErrNotFound
 	}
 	return nil

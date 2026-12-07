@@ -65,7 +65,7 @@ func (i *instance) suggestions(w http.ResponseWriter, r *http.Request) {
 			i.pageWithCount(w, r, v, frontend.Page{Items: []frontend.Title{}, Total: 0}, offset, 0, "", &count)
 			return
 		}
-		rows, err = i.personalLibraryRows(r.Context(), v, device(r), viewID)
+		rows, _, err = i.personalLibraryRows(r.Context(), v, device(r), viewID)
 		if errors.Is(err, frontend.ErrNotFound) {
 			i.pageWithCount(w, r, v, frontend.Page{Items: []frontend.Title{}, Total: 0}, offset, 0, "", &count)
 			return
@@ -77,7 +77,6 @@ func (i *instance) suggestions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	wireTypes := map[frontend.MediaType]string{"movie": "movie", "show": "series", "season": "season", "episode": "episode"}
 	collect := func(activity bool) ([]frontend.Title, bool) {
 		titles := []frontend.Title{}
 		seen := map[frontend.RatingKey]bool{}
@@ -92,15 +91,15 @@ func (i *instance) suggestions(w http.ResponseWriter, r *http.Request) {
 				if seen[title.Key] {
 					continue
 				}
-				typ := wireTypes[title.Type]
+				typ := strings.ToLower(mbItemType(title))
 				if typ == "" || len(types) > 0 && !types[typ] {
 					continue
 				}
-				mt := "unknown"
-				if title.Type == "movie" || title.Type == "episode" {
-					mt = "video"
+				mt, _ := mbMediaType(title)
+				if mt == "" {
+					mt = "unknown"
 				}
-				if len(media) > 0 && !media[mt] {
+				if len(media) > 0 && !media[strings.ToLower(mt)] {
 					continue
 				}
 				seen[title.Key] = true

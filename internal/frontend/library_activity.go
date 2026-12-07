@@ -51,7 +51,7 @@ type ActivityPage struct {
 	More       bool
 }
 
-// LibraryActivity provides home-independent library and watch-state queries.
+// LibraryActivity provides native library and watch-state feeds.
 // LatestAdded returns movie/show library roots; TV defaults to grouped series.
 type LibraryActivity interface {
 	LatestAdded(context.Context, *Viewer, Device, string, int) ([]LatestItem, error)
@@ -68,5 +68,5 @@ type LibraryActivityGrouping interface {
 // NextUpActivity selects a viewer's continuation episodes without generating
 // home recommendations, layout, receipts, playlists or live-TV shelves.
 type NextUpActivity interface {
-	NextUp(context.Context, *Viewer, Device, int) ([]Title, error)
+	NextUp(context.Context, *Viewer, Device, string, int) ([]Title, error)
 }

@@ -3,6 +3,7 @@ package experience
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -29,6 +30,22 @@ func (s *Service) activityLibrary(v *core.User, viewID string) (*Library, error)
 		}
 	}
 	return nil, core.ErrNotFound
+}
+
+func (s *Service) activityRowEnabled(ctx context.Context, v *core.User, dev core.Device, libraryID int, rowID string) bool {
+	layout, ok := s.RecommenderSource().(interface {
+		PageRowEnabled(context.Context, *core.User, core.HubContext, string) bool
+	})
+	if !ok {
+		return true
+	}
+	now := time.Now()
+	if s.d.Now != nil {
+		now = s.d.Now()
+	}
+	hc := core.NewHubContext(now, dev.Product, dev.Platform, dev.DeviceName)
+	hc.SectionID, hc.ClientID = libraryID, dev.ID
+	return layout.PageRowEnabled(ctx, v, hc, rowID)
 }
 
 func activityLimit(limit int) int {
@@ -84,7 +101,7 @@ func isUnscopedBuiltinLibrary(lib core.Library, f core.Filter) bool {
 		!filterHasLibraryScope(f)
 }
 
-func (s *Service) latestAdded(ctx context.Context, viewer *core.Viewer, _ core.Device, viewID string, limit int, group bool) ([]frontend.LatestItem, error) {
+func (s *Service) latestAdded(ctx context.Context, viewer *core.Viewer, dev core.Device, viewID string, limit int, group bool) ([]frontend.LatestItem, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
@@ -96,6 +113,9 @@ func (s *Service) latestAdded(ctx context.Context, viewer *core.Viewer, _ core.D
 			lib, mt, err := s.resolveActivityLibrary(ctx, v, viewID)
 			if err != nil {
 				return nil, err
+			}
+			if !s.activityRowEnabled(ctx, v, dev, int(lib.ID), "library.recent."+viewID) {
+				return nil, nil
 			}
 			items, err := s.latestFromLibrary(ctx, v, lib, mt, limit, group)
 			if err != nil {
@@ -127,6 +147,9 @@ func (s *Service) latestAdded(ctx context.Context, viewer *core.Viewer, _ core.D
 	lib, err := s.activityLibrary(v, viewID)
 	if err != nil {
 		return nil, err
+	}
+	if lib != nil && !s.activityRowEnabled(ctx, v, dev, lib.ID, "library.recent."+viewID) {
+		return nil, nil
 	}
 	if s.d.Browse == nil || s.d.AddedTimes == nil {
 		return nil, core.ErrNotAvailable
@@ -549,7 +572,7 @@ func (s *Service) latestFromRecent(ctx context.Context, v *core.User, library Li
 }
 
 // Resume reads only in-progress state, without next-up or Home Designer data.
-func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, _ core.Device, viewID string, types []core.MediaType, offset, limit int, requireExact bool) (frontend.ActivityPage, error) {
+func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Device, viewID string, types []core.MediaType, offset, limit int, requireExact bool) (frontend.ActivityPage, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	var page frontend.ActivityPage
 	v, err := s.viewer(ctx, viewer)
@@ -559,6 +582,13 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, _ core.Device
 	lib, err := s.activityLibrary(v, viewID)
 	if err != nil {
 		return page, err
+	}
+	libraryID := 0
+	if lib != nil {
+		libraryID = lib.ID
+	}
+	if !s.activityRowEnabled(ctx, v, dev, libraryID, "home.continue") {
+		return frontend.ActivityPage{TotalExact: true}, nil
 	}
 	if s.d.State == nil || s.d.CachedGet == nil {
 		return page, core.ErrNotAvailable
@@ -709,20 +739,64 @@ func (s *Service) prefetchActivity(ctx context.Context, states []core.WatchStatu
 	return titles
 }
 
-// NextUp is a watch-state read, independent of discovery home rows.
-func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, _ core.Device, limit int) ([]core.Title, error) {
+// NextUp reads continuation episodes after checking Home or library visibility.
+func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Device, viewID string, limit int) ([]core.Title, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
 		return nil, err
 	}
+	libraryID := 0
+	if viewID != "" {
+		if s.d.PluginLibraries != nil {
+			lib, typ, err := s.resolveActivityLibrary(ctx, v, viewID)
+			if err != nil {
+				return nil, err
+			}
+			if typ != core.TypeShow || lib.Source == core.LibraryPlugin {
+				return nil, nil
+			}
+			libraryID = int(lib.ID)
+		} else {
+			lib, err := s.activityLibrary(v, viewID)
+			if err != nil {
+				return nil, err
+			}
+			if lib.Type != core.TypeShow {
+				return nil, nil
+			}
+			libraryID = lib.ID
+		}
+	}
+	if !s.activityRowEnabled(ctx, v, dev, libraryID, "home.ondeck") {
+		return nil, nil
+	}
 	if s.d.NextUp == nil {
 		return nil, core.ErrNotAvailable
 	}
-	titles, err := s.d.NextUp(ctx, v, activityLimit(limit))
+	limit = activityLimit(limit)
+	fetch := limit
+	if libraryID > 0 && s.d.LibraryMembers != nil {
+		fetch = 500
+	}
+	titles, err := s.d.NextUp(ctx, v, fetch)
 	if err != nil {
 		return nil, err
 	}
+	if libraryID > 0 && s.d.LibraryMembers != nil {
+		keys := make([]core.RatingKey, 0, len(titles))
+		for _, title := range titles {
+			keys = append(keys, title.Key)
+		}
+		members, _, scoped, err := s.d.LibraryMembers(ctx, core.LibraryID(libraryID), keys)
+		if err != nil {
+			return nil, err
+		}
+		if scoped {
+			titles = slices.DeleteFunc(titles, func(title core.Title) bool { return !members[title.Key] })
+		}
+	}
+	titles = titles[:min(len(titles), limit)]
 	// The trusted activity source returns viewer-authorized episodes. Keep
 	// that request's verdict for the immediately following user-data batch.
 	if memo := frontend.RequestMemoFrom(ctx); memo != nil {

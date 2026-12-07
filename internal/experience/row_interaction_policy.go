@@ -14,18 +14,19 @@ import (
 // RowInteractionPolicy rechecks persisted impressions against current scope
 // before recording personalization events.
 type RowInteractionPolicy struct {
-	Libraries           []Library
-	LiveLibraries       func() []Library
-	Visibility          Visibility
-	Get                 func(context.Context, core.RatingKey) (*core.Title, error)
-	AllowEntry          func(context.Context, *core.User, string, string) bool
-	CollectionMembers   func(context.Context, *core.User, core.RatingKey, []core.NeutralEntryRef) bool
-	Collections         core.Collections
-	ChannelPermissions  func(context.Context, *core.User, []string) (map[string]bool, error)
-	PlaylistExistsBatch func(context.Context, int64, []core.RatingKey) (map[core.RatingKey]bool, error)
-	Impression          func(*core.User, core.NeutralImpression)
-	EntryImpression     func(*core.User, core.NeutralImpression, core.NeutralEntryRef)
-	DetailOpen          func(context.Context, *core.User, *core.Title)
+	Libraries            []Library
+	LiveLibraries        func() []Library
+	PluginLibraryAllowed func(context.Context, *core.User, core.LibraryID) bool
+	Visibility           Visibility
+	Get                  func(context.Context, core.RatingKey) (*core.Title, error)
+	AllowEntry           func(context.Context, *core.User, string, string) bool
+	CollectionMembers    func(context.Context, *core.User, core.RatingKey, []core.NeutralEntryRef) bool
+	Collections          core.Collections
+	ChannelPermissions   func(context.Context, *core.User, []string) (map[string]bool, error)
+	PlaylistExistsBatch  func(context.Context, int64, []core.RatingKey) (map[core.RatingKey]bool, error)
+	Impression           func(*core.User, core.NeutralImpression)
+	EntryImpression      func(*core.User, core.NeutralImpression, core.NeutralEntryRef)
+	DetailOpen           func(context.Context, *core.User, *core.Title)
 }
 
 func (p RowInteractionPolicy) libraries() []Library {
@@ -210,7 +211,10 @@ func (p RowInteractionPolicy) allowedImpression(ctx context.Context, u *core.Use
 				break
 			}
 		}
-		if err != nil || !valid || !SectionAllowed(u, id) {
+		if err != nil || !SectionAllowed(u, id) {
+			return false
+		}
+		if !valid && (p.PluginLibraryAllowed == nil || !p.PluginLibraryAllowed(ctx, u, core.LibraryID(id))) {
 			return false
 		}
 	case frontend.PlacementDetail:

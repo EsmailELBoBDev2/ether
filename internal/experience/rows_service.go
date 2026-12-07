@@ -452,7 +452,8 @@ func (s *RowsService) IssueRowReceipts(ctx context.Context, req frontend.RowRequ
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	if len(rows) > 12 || req.Placement != frontend.PlacementHome {
+	validPlacement := req.Placement == frontend.PlacementHome || req.Placement == frontend.PlacementLibrary && req.ViewID != ""
+	if len(rows) > core.MaxPageRows || !validPlacement {
 		return nil, ErrReceipt
 	}
 	out := append([]frontend.Row(nil), rows...)
@@ -462,7 +463,7 @@ func (s *RowsService) IssueRowReceipts(ctx context.Context, req frontend.RowRequ
 		if len(row.Entries) == 0 || len(row.Entries) > 50 {
 			return nil, ErrReceipt
 		}
-		imp := &core.NeutralImpression{RowID: row.ID, Kind: row.Kind, Title: row.Title, Purpose: row.Purpose, Rank: row.Rank, Collection: row.Collection, Placement: string(req.Placement), Situation: row.Situation}
+		imp := &core.NeutralImpression{RowID: row.ID, Kind: row.Kind, Title: row.Title, Purpose: row.Purpose, Rank: row.Rank, Collection: row.Collection, Placement: string(req.Placement), ViewID: req.ViewID, Situation: row.Situation}
 		for _, entry := range row.Entries {
 			imp.Entries = append(imp.Entries, core.NeutralEntryRef{Kind: string(entry.Kind), ID: entryIdentity(entry)})
 			if entry.Kind == frontend.RowEntryTitle && entry.Title != nil {

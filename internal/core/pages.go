@@ -157,6 +157,9 @@ func (s RowSource) Param(key, def string) string {
 	return def
 }
 
+// MaxPageRows is the maximum number of rows displayed on a page.
+const MaxPageRows = 50
+
 // MaxRowsPerLibraryRow caps a "one row per library" fan-out (owner decision).
 const MaxRowsPerLibraryRow = 6
 
@@ -408,11 +411,11 @@ func (l RowLook) validate() error {
 }
 
 func (length PageLength) validate() error {
-	if length.Rows < 0 || length.Rows > 50 {
+	if length.Rows < 0 || length.Rows > MaxPageRows {
 		return fmt.Errorf("length: must be 0 to 50 rows")
 	}
 	for d, n := range length.ByDevice {
-		if !validDeviceClass(d) || n < 0 || n > 50 {
+		if !validDeviceClass(d) || n < 0 || n > MaxPageRows {
 			return fmt.Errorf("length: %q must be tv, mobile, web or desktop with 0 to 50 rows", d)
 		}
 	}

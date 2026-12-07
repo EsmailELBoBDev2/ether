@@ -1053,15 +1053,15 @@ function PageEditor({
           ),
       );
       let next = draft;
-      let at = collectionPosition(draft, editingFor, positionParam, display);
+      const at = collectionPosition(draft, editingFor, positionParam, display);
+      const beforeId = beforeParam === null ? rowIdAtOrAfter(at - 1) : beforeParam || null;
       for (const id of collectionIdsFromAddParam(addParam)) {
         if (alreadyOnPage.has(id)) continue;
         const row = linkedRow("collection", id);
         if (!row) continue;
         row.id = newRowId(next.rows.map((entry) => entry.id));
         row.placement = withMode(row.placement, "auto");
-        next = insertPending(next, { row, beforeId: rowIdAtOrAfter(at - 1), at });
-        at++;
+        next = insertPending(next, { row, beforeId, at });
       }
       if (next !== draft) setDraft(next);
       setQuery({ page: draft.key, add: null, position: null, before: null });

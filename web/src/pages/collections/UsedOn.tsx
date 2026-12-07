@@ -15,7 +15,7 @@ import { ErrorPanel } from "../../components/feedback";
 import { t } from "../../i18n";
 import { api, errorMessage } from "../../lib/api";
 import type { CollectionSpec, CollectionUse, RowPlacementMode } from "../../lib/contract";
-import { useAsync, type AsyncState } from "../../lib/hooks";
+import { useAsync } from "../../lib/hooks";
 import type { PageSummary } from "../../lib/pages";
 import {
   designerAddCollectionHref,
@@ -39,7 +39,21 @@ export function describeUse(u: CollectionUse): string {
 }
 
 export function useCollectionUsage(id: string | undefined) {
-  return useAsync((signal) => (id ? api.collectionUsage(id, signal) : Promise.resolve([])), [id]);
+  const state = useAsync(
+    (signal) => (id ? api.collectionUsageDetails(id, signal) : Promise.resolve(null)),
+    [id],
+  );
+  return {
+    ...state,
+    data: state.data === undefined ? undefined : (state.data?.uses ?? []),
+    pickedOn: state.data?.pickedOn,
+  };
+}
+
+export function automaticUseLabel(pages: string[] | undefined) {
+  return pages?.length
+    ? t("Picked by Ether can show this on {pages}", { pages: [...new Set(pages)].join(", ") })
+    : undefined;
 }
 
 /**
@@ -189,7 +203,7 @@ export function UsedOn({
   originUse?: OriginUse;
   collectionName: string;
   spec?: Partial<Pick<CollectionSpec, "id" | "name" | "mediaType" | "rowPluginId" | "sources">>;
-  usage: AsyncState<CollectionUse[]>;
+  usage: ReturnType<typeof useCollectionUsage>;
 }) {
   const [removing, setRemoving] = useState(false);
   const remove = async (use: CollectionUse) => {
@@ -293,11 +307,14 @@ export function UsedOn({
             </li>
           ) : null}
         </ul>
-      ) : (
+      ) : !usage.pickedOn?.length ? (
         <p className="text-sm text-fg-muted">
           {t("Not on any page yet. Add it as a row on Home or a library's Recommendations.")}
         </p>
-      )}
+      ) : null}
+      {usage.pickedOn?.length ? (
+        <p className="text-sm text-fg-muted">{automaticUseLabel(usage.pickedOn)}</p>
+      ) : null}
       <AddToPageButton
         spec={spec ?? { id: collectionId, name: collectionName }}
         usedPages={new Set(usage.data.map((u) => u.page))}

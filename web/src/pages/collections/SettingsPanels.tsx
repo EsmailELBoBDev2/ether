@@ -12,13 +12,12 @@ import { useMemo, type ReactNode } from "react";
 import { Artwork } from "../../components/Artwork";
 import { Field, NumberInput } from "../../components/fields";
 import { TitleSearch } from "../../components/pickers";
-import type { ArtworkMode, CollectionSpec, CollectionUse, TitleCard } from "../../lib/contract";
-import type { AsyncState } from "../../lib/hooks";
+import type { ArtworkMode, CollectionSpec, TitleCard } from "../../lib/contract";
 import { localized, t } from "../../i18n";
 import { REFRESH_OPTIONS } from "../../lib/rules";
 import type { SpecUpdate } from "./BuildPanel";
 import { artworkPreviewURL, artworkSource } from "./artwork";
-import { UsedOn, originUseLabel, type OriginUse } from "./UsedOn";
+import { UsedOn, originUseLabel, type OriginUse, type useCollectionUsage } from "./UsedOn";
 
 // ---- Refresh ----------------------------------------------------------------------
 
@@ -531,7 +530,7 @@ export function UsedOnPanel({
   spec: CollectionSpec;
   originUse?: OriginUse;
   update: SpecUpdate;
-  usage: AsyncState<CollectionUse[]>;
+  usage: ReturnType<typeof useCollectionUsage>;
   action?: React.ReactNode;
 }) {
   return (

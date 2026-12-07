@@ -80,7 +80,7 @@ import { BuildPanel } from "./BuildPanel";
 import { DescribeDialog } from "./DescribeDialog";
 import { isBlankCollectionSpec, newCollectionHref, studioBackLink } from "./links";
 import { ArtworkPanel, ArtworkPreview, SchedulePanel, UsedOnPanel } from "./SettingsPanels";
-import { useCollectionUsage, usedOnSummary } from "./UsedOn";
+import { automaticUseLabel, useCollectionUsage, usedOnSummary } from "./UsedOn";
 
 type Tab = "build" | "artwork" | "used";
 
@@ -1229,9 +1229,8 @@ export default function CollectionEditor() {
                     ) : null}
                     {spec.id || originUse ? (
                       <Badge variant="secondary">
-                        {t("Used on: {pages}", {
-                          pages: usedOnSummary(usage.data, originUse),
-                        })}
+                        {(!usage.data?.length && !originUse && automaticUseLabel(usage.pickedOn)) ||
+                          t("Used on: {pages}", { pages: usedOnSummary(usage.data, originUse) })}
                       </Badge>
                     ) : null}
                     <Badge variant="secondary">{refreshBadge(spec.refresh)}</Badge>
@@ -1263,6 +1262,13 @@ export default function CollectionEditor() {
                 </Alert>
               )}
               {!hidePreview && acclaimPreviewNote}
+              {!hidePreview && spec.sources.some(({ kind }) => kind.startsWith("ether-row:")) ? (
+                <p className="text-xs text-fg-muted">
+                  {t(
+                    "Home Screens shows what each viewer sees after applying page rules and removing repeated titles.",
+                  )}
+                </p>
+              ) : null}
               {!hidePreview &&
                 previewCurrent &&
                 !previewError &&

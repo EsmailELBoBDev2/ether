@@ -462,7 +462,17 @@ func (h *Handler) handleCollectionUsage(w http.ResponseWriter, r *http.Request) 
 		}
 		return "A page that no longer exists"
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"uses": uses})
+	explicit := make([]core.PageUsage, 0, len(uses))
+	pickedOn := []string{}
+	for _, use := range uses {
+		if use.PickedByEther {
+			name, _, _ := strings.Cut(use.PageName, " › ")
+			pickedOn = append(pickedOn, name)
+		} else {
+			explicit = append(explicit, use)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"uses": explicit, "pickedOn": pickedOn})
 }
 
 // handleRowSourceFacets lists a library's values of a facet for a row

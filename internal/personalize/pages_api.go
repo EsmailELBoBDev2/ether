@@ -204,8 +204,18 @@ func (e *Engine) CollectionUsage(ctx context.Context, collectionID string, pageN
 			}
 		}
 	}
+	kind := strings.TrimPrefix(collectionID, etherCollectionPrefix)
+	info, known := e.sourceInfo(kind)
+	automatic := known && collectionID == etherRowCollectionID(kind) && suggestionKind(kind)
 	out := []core.PageUsage{}
 	for _, p := range pages {
+		if automatic && e.pageCanPickCollection(ctx, p, info) {
+			use := core.PageUsage{Page: p.Key, PickedByEther: true}
+			if pageName != nil {
+				use.PageName = pageName(p.Key)
+			}
+			out = append(out, use)
+		}
 		for _, r := range p.Rows {
 			usage := core.PageUsage{Page: p.Key, RowID: r.ID, RowName: r.Name, Placement: r.Placement.Mode, Position: r.Placement.Position,
 				Schedule: ScheduleSummary(r.Placement.When)}
@@ -227,6 +237,49 @@ func (e *Engine) CollectionUsage(ctx context.Context, collectionID string, pageN
 		}
 	}
 	return out
+}
+
+// A suggestion can use the default built-in collection on a compatible
+// page with an open slot for at least one viewer.
+func (e *Engine) pageCanPickCollection(ctx context.Context, p core.RowPage, info core.RowSourceInfo) bool {
+	if !p.ListOrder {
+		return false
+	}
+	if library, _, ok := p.Key.Library(); ok {
+		lib, found := e.pageLibraryFor(ctx, library)
+		if !found || lib.Plugin != "" || info.HomeOnly || !hasCaps(lib.Caps, info.Needs) {
+			return false
+		}
+	}
+	eligible := func(viewer int64) bool {
+		pl := e.compilePlan(ctx, p, true, viewer)
+		if pl.onlyFixed() {
+			return false
+		}
+		return !slices.ContainsFunc(pl.rules, func(r *rule) bool {
+			return r.Source == info.Kind && r.Gate != "audience"
+		}) && slices.ContainsFunc(pl.rules, func(r *rule) bool {
+			return r.Source == KindPickedByEther && r.Status != "off" && r.Gate != "audience"
+		})
+	}
+	if eligible(0) {
+		return true
+	}
+	for _, variant := range p.Variants {
+		if eligible(variant.Viewer) {
+			return true
+		}
+	}
+	for _, row := range p.Rows {
+		if row.Source.Kind == KindPickedByEther {
+			for _, viewer := range row.Placement.Audience.Viewers {
+				if eligible(viewer) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // ScheduleSummary describes a row's schedule in plain words

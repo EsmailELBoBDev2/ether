@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -216,7 +217,29 @@ func (s *Service) ResetEtherRow(ctx context.Context, id string) (*core.Collectio
 
 // EtherRowSpec shares the existing request-memoized collection descriptors.
 func (s *Service) EtherRowSpec(ctx context.Context, id string) *core.CollectionSpec {
-	rows, _ := reqmemo.Do(ctx, fmt.Sprintf("ether-row-specs:%p", s), func() (map[string]*core.CollectionSpec, error) {
+	rows, _ := s.etherRowSpecs(ctx)
+	return rows[id]
+}
+
+// EtherRowRevision invalidates new visits when saved built-in row settings
+// change, including two edits within the same timestamp tick.
+func (s *Service) EtherRowRevision(ctx context.Context) (string, error) {
+	specs, err := s.etherRowSpecs(ctx)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.New()
+	enc := json.NewEncoder(hash)
+	for _, id := range slices.Sorted(maps.Keys(specs)) {
+		if err := enc.Encode(specs[id]); err != nil {
+			return "", err
+		}
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
+}
+
+func (s *Service) etherRowSpecs(ctx context.Context) (map[string]*core.CollectionSpec, error) {
+	return reqmemo.Do(ctx, fmt.Sprintf("ether-row-specs:%p", s), func() (map[string]*core.CollectionSpec, error) {
 		rows, err := s.readSpecRows(ctx, " WHERE id>=? AND builtin=1", etherRowIDBase)
 		out := map[string]*core.CollectionSpec{}
 		for _, row := range rows {
@@ -226,7 +249,6 @@ func (s *Service) EtherRowSpec(ctx context.Context, id string) *core.CollectionS
 		}
 		return out, err
 	})
-	return rows[id]
 }
 
 // FilterEtherRow applies the collection's rules to one already eligible row.

@@ -859,7 +859,10 @@ func (s *Service) pushdown(ctx context.Context, sp *core.CollectionSpec, rules [
 				assured[t.Key] = m
 			}
 			for _, r := range covers {
-				m[r] = true
+				// Discover returns these fields. Check locally that they are present.
+				if r.field != "rating" && r.field != "votes" {
+					m[r] = true
+				}
 			}
 			out = append(out, t)
 		}
@@ -1065,11 +1068,14 @@ func (s *Service) translate(ctx context.Context, r *rule, kind string, q url.Val
 	case "runtime":
 		switch r.op {
 		case "gte":
-			q.Set("with_runtime.gte", ftoa(r.nums[0]))
+			q.Set("with_runtime.gte", ftoa(max(1, r.nums[0])))
 		case "lte":
+			// Discover does not include runtimes in its response. Require a
+			// positive runtime upstream before trusting the comparison.
+			q.Set("with_runtime.gte", "1")
 			q.Set("with_runtime.lte", ftoa(r.nums[0]))
 		case "between":
-			q.Set("with_runtime.gte", ftoa(r.nums[0]))
+			q.Set("with_runtime.gte", ftoa(max(1, r.nums[0])))
 			q.Set("with_runtime.lte", ftoa(r.nums[1]))
 		default:
 			return false

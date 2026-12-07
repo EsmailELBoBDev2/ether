@@ -173,6 +173,7 @@ type frontendArtworkEntry struct {
 	immutable                     bool
 	channel                       *livetv.Channel
 	programmePath, programmeTitle string
+	programme                     *livetv.Programme
 	ultra                         *Palette
 	virtualSeason                 *core.Title
 	generated                     *artwork.TitlePoster

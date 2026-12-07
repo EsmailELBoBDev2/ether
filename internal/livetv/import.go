@@ -35,6 +35,21 @@ func validHTTP(raw string) bool {
 	return e == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
+// resolveFeedArtwork resolves relative artwork against the document that
+// names it. Fetch policy still comes from the source's saved settings.
+func resolveFeedArtwork(base *url.URL, raw string) string {
+	if base == nil || raw == "" {
+		return raw
+	}
+	ref, err := url.Parse(raw)
+	if err != nil || ref.IsAbs() || (ref.Host == "" && ref.Path == "" && ref.RawQuery == "") {
+		return raw
+	}
+	resolved := base.ResolveReference(ref)
+	resolved.User = ref.User
+	return resolved.String()
+}
+
 // m3uStats records what ParseM3U left out and any #EXTM3U guide URLs.
 type m3uStats struct {
 	SkippedVOD int
@@ -383,6 +398,7 @@ type guideFilter struct {
 	From, Until     time.Time
 	ArchiveFrom     map[string]time.Time
 	keepUploadFacts bool
+	artworkBase     *url.URL
 	IDs             map[string]struct{}
 	Resolve         func(channels map[string]Channel, names map[string][]string) map[string]struct{}
 }
@@ -501,7 +517,7 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 			if len(c.Name) > 0 {
 				name = c.Name[0].Value
 			}
-			g.Channels[c.ID] = Channel{GuideID: c.ID, Name: name, Logo: c.Icon.Src}
+			g.Channels[c.ID] = Channel{GuideID: c.ID, Name: name, Logo: resolveFeedArtwork(f.artworkBase, strings.TrimSpace(c.Icon.Src))}
 			for _, n := range c.Name {
 				g.Names[c.ID] = append(g.Names[c.ID], strings.TrimSpace(n.Value))
 			}
@@ -570,7 +586,7 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 					continue
 				}
 			}
-			item := Item{Thumb: strings.TrimSpace(p.Icon.Src)}
+			item := Item{Thumb: resolveFeedArtwork(f.artworkBase, strings.TrimSpace(p.Icon.Src))}
 			date := strings.TrimSpace(p.Date)
 			if len(date) >= 4 {
 				if year, err := strconv.Atoi(date[:4]); err == nil && year >= 1800 && year <= 2199 {

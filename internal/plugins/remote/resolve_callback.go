@@ -30,6 +30,10 @@ func (f *Factory) registerResolveCallback(ctx context.Context, pluginID string, 
 // ResolveCallbackContext attaches resolve state for an authenticated plugin's
 // active token while preserving cancellation of the callback itself.
 func (f *Factory) ResolveCallbackContext(ctx context.Context, pluginID, token string) context.Context {
+	token = strings.TrimSpace(token)
+	if pluginID == "" || token == "" {
+		return ctx
+	}
 	entry, ok := f.resolveCallbacks.Load(token)
 	if !ok {
 		return ctx

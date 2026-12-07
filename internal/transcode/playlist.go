@@ -65,7 +65,33 @@ func segmentLength(i, n int, span, segDur time.Duration) time.Duration {
 	return segDur
 }
 
-func mediaPlaylistWithIndependence(span, segDur time.Duration, container string, name func(n int) string, independent bool) []byte {
+// playlistBoundary writes the map at the start and any decoder reset before
+// subsequent segments. Sessions can supply a different init URI at a reset.
+type playlistBoundary func(*bytes.Buffer, int, bool)
+
+func writePlaylistBoundary(b *bytes.Buffer, first, discont bool, init string) {
+	if discont {
+		b.WriteString("#EXT-X-DISCONTINUITY\n")
+	}
+	if init != "" && (first || discont) {
+		fmt.Fprintf(b, "#EXT-X-MAP:URI=%q\n", init)
+	}
+}
+
+func defaultPlaylistBoundary(container string, boundary []playlistBoundary) playlistBoundary {
+	if len(boundary) != 0 {
+		return boundary[0]
+	}
+	init := ""
+	if hasInitSegment(container) {
+		init = initSegmentName(container)
+	}
+	return func(b *bytes.Buffer, _ int, first bool) {
+		writePlaylistBoundary(b, first, false, init)
+	}
+}
+
+func mediaPlaylistWithIndependence(span, segDur time.Duration, container string, name func(n int) string, independent bool, boundary ...playlistBoundary) []byte {
 	var b bytes.Buffer
 	n := segmentCount(span, segDur)
 	b.Grow(n * 48)
@@ -87,10 +113,12 @@ func mediaPlaylistWithIndependence(span, segDur time.Duration, container string,
 	if independent {
 		b.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
 	}
-	if hasInitSegment(container) {
-		fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", initSegmentName(container))
-	}
+	writeBoundary := defaultPlaylistBoundary(container, boundary)
+	writeBoundary(&b, 0, true)
 	for i := 0; i < n; i++ {
+		if i > 0 {
+			writeBoundary(&b, i, false)
+		}
 		d := segmentLength(i, n, span, segDur)
 		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%s\n", d.Seconds(), name(i))
 	}
@@ -100,7 +128,7 @@ func mediaPlaylistWithIndependence(span, segDur time.Duration, container string,
 
 // eventPlaylist lists the contiguous completed segments from 0, for sources
 // with unknown duration. ended adds ENDLIST.
-func eventPlaylist(done []int, segDur time.Duration, container string, ended bool, name func(n int) string) []byte {
+func eventPlaylist(done []int, segDur time.Duration, container string, ended bool, name func(n int) string, boundary ...playlistBoundary) []byte {
 	var b bytes.Buffer
 	b.Grow(len(done) * 48)
 	version := 3
@@ -112,12 +140,14 @@ func eventPlaylist(done []int, segDur time.Duration, container string, ended boo
 	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", int(math.Ceil(segDur.Seconds())))
 	b.WriteString("#EXT-X-MEDIA-SEQUENCE:0\n")
 	b.WriteString("#EXT-X-PLAYLIST-TYPE:EVENT\n")
-	if hasInitSegment(container) {
-		fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", initSegmentName(container))
-	}
+	writeBoundary := defaultPlaylistBoundary(container, boundary)
+	writeBoundary(&b, 0, true)
 	for i, n := range done {
 		if n != i {
 			break
+		}
+		if i > 0 {
+			writeBoundary(&b, i, false)
 		}
 		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%s\n", segDur.Seconds(), name(n))
 	}
@@ -129,12 +159,12 @@ func eventPlaylist(done []int, segDur time.Duration, container string, ended boo
 
 // planPlaylist renders a Timeline as a media playlist: exact per-segment
 // #EXTINF durations, the timeline's target duration, and a
-// #EXT-X-DISCONTINUITY (plus a fresh #EXT-X-MAP for fMP4) wherever discont
-// says the encode parameters change. With event set it renders an EVENT
+// #EXT-X-DISCONTINUITY (plus a fresh #EXT-X-MAP for fMP4) wherever boundary
+// signals a decoder reset. With event set it renders an EVENT
 // playlist of the full timeline without ENDLIST until ended, so clients
 // that reload it pick up re-planned segments ahead of the playhead; with
 // total==0 timelines only the first limit segments are listed.
-func planPlaylist(tl *Timeline, container string, name func(n int) string, discont func(n int) bool, event, ended bool, limit int, independent bool) []byte {
+func planPlaylist(tl *Timeline, container string, name func(n int) string, boundary playlistBoundary, event, ended bool, limit int, independent bool) []byte {
 	var b bytes.Buffer
 	version := 3
 	if hasInitSegment(container) {
@@ -152,9 +182,7 @@ func planPlaylist(tl *Timeline, container string, name func(n int) string, disco
 			b.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
 		}
 	}
-	if hasInitSegment(container) {
-		fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", initSegmentName(container))
-	}
+	boundary(&b, 0, true)
 	n := tl.Total()
 	if event {
 		if n == 0 {
@@ -164,11 +192,8 @@ func planPlaylist(tl *Timeline, container string, name func(n int) string, disco
 		}
 	}
 	for i := 0; i < n; i++ {
-		if i > 0 && discont != nil && discont(i) {
-			b.WriteString("#EXT-X-DISCONTINUITY\n")
-			if hasInitSegment(container) {
-				fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", initSegmentName(container))
-			}
+		if i > 0 {
+			boundary(&b, i, false)
 		}
 		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%s\n", tl.Dur(i).Seconds(), name(i))
 	}
@@ -185,7 +210,7 @@ func SegmentName(n int, container string) string {
 }
 
 // ParseSegmentName parses a segment URI produced by SegmentName (or
-// InitSegmentName) back to its number; init.mp4 yields InitSegment.
+// an init URI) back to its number; initialization files yield InitSegment.
 func ParseSegmentName(name string) (int, bool) {
 	if i := strings.LastIndexByte(name, '/'); i >= 0 {
 		name = name[i+1:]
@@ -197,7 +222,7 @@ func ParseSegmentName(name string) (int, bool) {
 		}
 		name = rest
 	}
-	if name == InitSegmentName || name == MatroskaHeaderName {
+	if name == InitSegmentName || name == MatroskaHeaderName || fmp4InitVersion(name) > 0 {
 		return InitSegment, true
 	}
 	base, ext, ok := strings.Cut(name, ".")
@@ -209,6 +234,22 @@ func ParseSegmentName(name string) (int, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+func fmp4InitVersion(name string) int {
+	version, ok := strings.CutPrefix(name, "init-")
+	if !ok {
+		return 0
+	}
+	version, ok = strings.CutSuffix(version, ".mp4")
+	if !ok {
+		return 0
+	}
+	n, err := strconv.Atoi(version)
+	if err != nil || n <= 0 || strconv.Itoa(n) != version {
+		return 0
+	}
+	return n
 }
 
 // ffmpegPlaylist is what an ffmpeg run's own (EVENT) playlist says.

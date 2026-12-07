@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -639,9 +640,20 @@ func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProb
 	}
 	s.m.guardDecode(&spec, s.releaseID)
 	if s.container == ContainerFMP4 && !s.isDASH() {
-		_, retained := s.clockLocked(&run{startSeg: seg}, s.wantTrack)
-		if video, ok := retained["vide"]; ok && s.input == s.clockInput {
+		scope, retained := s.clockLocked(seg, s.wantTrack)
+		if video := retained["vide"]; video.scale <= math.MaxInt32 &&
+			(spec.Decision.EncodesVideo(s.info) || s.input == s.fmp4Inits[scope].input) {
 			spec.VideoTimescale = video.scale
+		}
+		if audio := retained["soun"]; spec.encodesAudio() && !spec.SilenceAudio &&
+			canEncodeAudioRate(spec.Decision.AudioCodec, int(audio.scale)) {
+			spec.Decision.AudioSampleRate = int(audio.scale)
+		}
+		for scope, init := range s.fmp4Inits {
+			if init.reset && scope.track == s.wantTrack && scope.from > seg &&
+				(rp.planEnd < 0 || scope.from < rp.planEnd) {
+				rp.planEnd = scope.from
+			}
 		}
 	}
 	if s.container == ContainerMatroska {

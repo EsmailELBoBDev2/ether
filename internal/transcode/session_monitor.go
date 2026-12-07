@@ -387,8 +387,7 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 
 // noteInitLocked publishes run r's init segment (fMP4 init or Matroska
 // header) as track t's once ffmpeg has written it.
-// An fMP4 init off the track's retained clock is an error: neither it nor
-// the run's media may be published.
+// For fMP4, publish only after the run has a compatible or a new clock.
 func (s *Session) noteInitLocked(r *run, t int) error {
 	if !hasInitSegment(s.container) {
 		return nil
@@ -400,7 +399,7 @@ func (s *Session) noteInitLocked(r *run, t int) error {
 	if err != nil {
 		return nil
 	}
-	if err := s.holdInitEditsLocked(r, t); err != nil {
+	if err := s.holdInitEditsLocked(r, t, rel); err != nil {
 		return err
 	}
 	if r.edits != nil && (len(r.edits.absent) > 0 || r.edits.keepInit) {
@@ -414,9 +413,6 @@ func (s *Session) noteInitLocked(r *run, t int) error {
 	s.initFiles[t] = rel
 	if t == 0 {
 		s.initFile = rel
-		if s.clockInput == "" {
-			s.clockInput = r.spec.Input
-		}
 	}
 	if t == 0 && s.container == ContainerFMP4 && !s.fmp4TrackKnown {
 		if b, err := os.ReadFile(filepath.Join(s.dir, rel)); err == nil {
@@ -570,13 +566,16 @@ func (s *Session) publishBoundaryAliasLocked(n int) bool {
 	if s.done[t][n] {
 		return true
 	}
+	if s.fmp4Inits[clockScope{t, n}].reset {
+		return false
+	}
 	dst := s.trackSegPath(t, n)
 	if s.container == ContainerMatroska {
-		if os.WriteFile(dst, s.emptyFragmentLocked(n), 0o644) != nil {
+		if os.WriteFile(dst, s.emptyFragmentLocked(t, n), 0o644) != nil {
 			return false
 		}
 	} else if s.container == ContainerFMP4 && !s.isDASH() {
-		if os.WriteFile(dst, s.emptyFragmentLocked(n), 0o644) != nil {
+		if os.WriteFile(dst, s.emptyFragmentLocked(t, n), 0o644) != nil {
 			return false
 		}
 	} else if linkOrCopy(s.trackSegPath(t, n-1), dst) != nil {
@@ -1078,7 +1077,7 @@ func (s *Session) retryNegativeFMP4DecodeTimeLocked(r *run, err error) bool {
 	if !errors.Is(err, errNegativeFMP4DecodeTime) || r.produced != 0 || r.spec.NormalizeNegativeDTS {
 		return false
 	}
-	if _, retained := s.clockLocked(r, runTrack(s, r)); retained != nil {
+	if _, retained := s.clockLocked(r.startSeg, runTrack(s, r)); retained != nil {
 		return false
 	}
 	s.normalizeNegativeDTS = true

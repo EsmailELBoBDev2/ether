@@ -428,11 +428,21 @@ func (s *Session) emptyAliasSize() int64 {
 // primary track: an empty fMP4 fragment (with a valid traf/tfdt at n's start)
 // or an empty Matroska Cluster. Callers write it in place of repeating the
 // covering GOP.
-func (s *Session) emptyFragmentLocked(n int) []byte {
+func (s *Session) emptyFragmentLocked(t, n int) []byte {
 	if s.container == ContainerMatroska {
 		return emptyCluster(s.segStart(n) + matroskaOrigin)
 	}
 	track := s.fmp4VideoTrack
+	if s.fmp4ResetTracks[t] {
+		_, edits := s.clockLocked(n, t)
+		edit, ok := edits["vide"]
+		if !ok {
+			edit, ok = edits["soun"]
+		}
+		if ok {
+			track = emptyFMP4Tracks{TrackID: edit.id, Timescale: edit.scale}
+		}
+	}
 	base := emptyFMP4DecodeTime(s.segStart(n), track.Timescale)
 	return emptyFMP4(uint32(n+1), track, base)
 }
@@ -484,6 +494,9 @@ func (s *Session) coveringSegLocked(t, n int) int {
 		return -1
 	}
 	for k := n; k >= 0 && s.done[t][k]; k-- {
+		if k < n && s.fmp4Inits[clockScope{t, k + 1}].reset {
+			break // a fresh decoder cannot use a GOP from the preceding clock
+		}
 		path := s.trackSegPath(t, k)
 		st, err := os.Stat(path)
 		if err != nil {
@@ -801,6 +814,11 @@ func (s *Session) rungDwellLocked(media bool, n int) time.Duration {
 // serveInit writes the init segment of track t, waiting for ffmpeg to
 // write it.
 func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
+	file := filepath.Base(r.URL.Path)
+	if _, bare, ok := splitMediaGeneration(file); ok {
+		file = bare
+	}
+	version := fmp4InitVersion(file)
 	s.mu.Lock()
 	if t >= 0 && t < len(s.rungs) && !s.rungWithinAdaptiveCapLocked(t) {
 		s.mu.Unlock()
@@ -862,7 +880,21 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			return
 		}
 		superseded = superseded || (waitingRun != 0 && waitingRun != s.runSeq)
-		if name := s.initFileLocked(t); name != "" {
+		name := s.initFileLocked(t)
+		if version > 0 {
+			name = s.fmp4InitVersions[clockScope{t, version}]
+			if name == "" {
+				s.mu.Unlock()
+				http.NotFound(w, r)
+				return
+			}
+		} else if s.fmp4ResetTracks[t] {
+			// The original URI is still used by media before the reset.
+			if init := s.fmp4Inits[clockScope{track: t}]; init.path != "" && !init.reset {
+				name = init.path
+			}
+		}
+		if name != "" {
 			work, err := s.encoder.reserve(1)
 			if err != nil {
 				s.mu.Unlock()

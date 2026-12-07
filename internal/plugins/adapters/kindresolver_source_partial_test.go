@@ -108,6 +108,11 @@ func (s *scriptedSource) handle(ctx context.Context, req plugins.Request) (plugi
 
 func newPartialKindEnv(t *testing.T, preparingWait time.Duration, wrap ...func(*adapters.StreamSources) core.Indexer) *partialKindEnv {
 	t.Helper()
+	return newPartialKindEnvWithRuntime(t, preparingWait, nil, wrap...)
+}
+
+func newPartialKindEnvWithRuntime(t *testing.T, preparingWait time.Duration, remoteFactory func(*partialKindEnv) plugins.RuntimeFactory, wrap ...func(*adapters.StreamSources) core.Indexer) *partialKindEnv {
+	t.Helper()
 	p := &partialKindEnv{env: newStreamTestEnv(t), h: newKindTestHarness(t, 0, nil)}
 	p.search.Store(&core.SourceQuery{Kind: "indexer_search", Query: partialQuery, Category: "3000"})
 	var indexer core.Indexer = p.env.sources
@@ -173,13 +178,23 @@ func newPartialKindEnv(t *testing.T, preparingWait time.Duration, wrap ...func(*
 	decl["levels"] = append(levels,
 		map[string]any{"key": "video", "label": "Video", "parent": "album", "playable": true, "media": "video", "role": "movie"})
 	decl["sync"] = map[string]any{"mode": "push"}
+	runtime := map[string]any{"kind": "hosted", "entry": "dist/plugin.js"}
+	if remoteFactory != nil {
+		runtime = map[string]any{"kind": "remote"}
+		p.h.mgr.RegisterRuntime("remote", remoteFactory(p))
+		p.h.mgr.SetKindBackends(plugins.KindBackends{
+			KindUpsert:           p.h.items.KindUpsert,
+			KindItems:            p.h.items.KindItems,
+			ResolveSourcesResult: p.kr.ResolveSourcesWithResult,
+		})
+	}
 	installStudioManifest(t, p.h.mgr, map[string]any{
 		"id": partialKindPlugin, "version": "1.0.0", "name": "Partial Concerts",
 		"ether": map[string]any{
 			"protocol":     1,
 			"kind":         "content",
 			"summary":      "Kind resolve over a partial source answer",
-			"runtime":      map[string]any{"kind": "hosted", "entry": "dist/plugin.js"},
+			"runtime":      runtime,
 			"capabilities": []string{"catalog_provider", "kind_resolver"},
 			"permissions":  map[string]any{"network": []string{"media.example"}, "sources": "search"},
 			"strings":      map[string]any{"en": "i18n/en.json"},

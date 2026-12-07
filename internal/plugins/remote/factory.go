@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -43,6 +44,8 @@ type Factory struct {
 	// Locale is the fallback X-Ether-Locale for calls that carry none.
 	Locale string
 	Logger *slog.Logger
+
+	resolveCallbacks sync.Map // token -> resolveCallback
 }
 
 // RuntimeFactory returns the plugins.RuntimeFactory for kind
@@ -70,7 +73,7 @@ func (f *Factory) RuntimeFactory() plugins.RuntimeFactory {
 			if f.Tunnel == nil {
 				return nil, fmt.Errorf("plugin %s: tunnel endpoint is not configured", inst.ID)
 			}
-			return &contractRuntime{inner: f.Tunnel.RuntimeFor(inst.ID), plugin: inst.ID}, nil
+			return &contractRuntime{inner: f.Tunnel.RuntimeFor(inst.ID), plugin: inst.ID, factory: f}, nil
 		case endpointURL:
 			opts := URLOptions{
 				Base:                 base,
@@ -95,7 +98,7 @@ func (f *Factory) RuntimeFactory() plugins.RuntimeFactory {
 			if err != nil {
 				return nil, fmt.Errorf("plugin %s: %w", inst.ID, err)
 			}
-			return &contractRuntime{inner: client, plugin: inst.ID}, nil
+			return &contractRuntime{inner: client, plugin: inst.ID, factory: f}, nil
 		default:
 			return nil, fmt.Errorf("plugin %s: no remote endpoint in source URL", inst.ID)
 		}
@@ -199,12 +202,19 @@ func githubRawBase(source string) (string, bool) {
 
 // contractRuntime adapts a transport Runtime to plugins.Runtime.
 type contractRuntime struct {
-	inner  Runtime
-	plugin string
+	inner   Runtime
+	plugin  string
+	factory *Factory
 }
 
 func (r *contractRuntime) Call(ctx context.Context, req plugins.Request) (plugins.Response, error) {
-	resp, err := r.inner.Call(ctx, toRequest(req))
+	request := toRequest(req)
+	if attach := plugins.ResolveCallback(ctx); attach != nil && r.factory != nil && isKindResolve(request) {
+		token := r.factory.registerResolveCallback(ctx, r.plugin, attach)
+		defer r.factory.resolveCallbacks.Delete(token)
+		request.Headers[headerResolveToken] = []string{token}
+	}
+	resp, err := r.inner.Call(ctx, request)
 	if errors.Is(err, ErrTooLarge) {
 		return plugins.Response{}, fmt.Errorf("%w: %w", plugins.ErrMalformedResponse, err)
 	}

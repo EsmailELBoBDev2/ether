@@ -83,6 +83,7 @@ export const MaxBadgeLabelLen = 16;
 export const PosterBadgeQuotaTitles = 200_000;
 export const MAX_KIND_VISIBLE_IDS = 500;
 export const HEADER_VIEWER_TOKEN = "X-Ether-Viewer-Token";
+export const HEADER_RESOLVE_TOKEN = "X-Ether-Resolve-Token";
 export const HEADER_ORIGIN = "X-Ether-Origin";
 export const HEADER_IDEMPOTENCY_KEY = "X-Ether-Idempotency-Key";
 
@@ -1176,6 +1177,8 @@ export interface RemoteHostOptions {
   credential?: string;
   /** Optional host-minted frontend adapter viewer token (`X-Ether-Viewer-Token`, #615). */
   viewerToken?: string;
+  /** Optional token from the current kind resolve, echoed only on source callbacks. */
+  resolveToken?: string;
   /** Optional custom fetch implementation for testing. */
   fetchImpl?: typeof fetch;
 }
@@ -1194,6 +1197,7 @@ export function createRemoteHostClient(opts: RemoteHostOptions = {}): EtherHost 
   const base = rawBase.replace(/\/+$/, "");
   const credential = opts.credential ?? readEnv("ETHER_PLUGIN_CREDENTIAL") ?? "";
   const doFetch = opts.fetchImpl ?? fetch;
+  const resolveHeaders = opts.resolveToken ? { [HEADER_RESOLVE_TOKEN]: opts.resolveToken } : undefined;
 
   const callJson = async <T>(
     method: string,
@@ -1474,11 +1478,11 @@ export function createRemoteHostClient(opts: RemoteHostOptions = {}): EtherHost 
         return r ?? { items: [] };
       },
       async resolveSources(q) {
-        const r = await callJson<import("./types.ts").SourceResolveResult>("POST", "/ether/plugin-host/sources/resolve", q);
+        const r = await callJson<import("./types.ts").SourceResolveResult>("POST", "/ether/plugin-host/sources/resolve", q, false, resolveHeaders);
         return r?.candidates ?? [];
       },
       async resolveSourcesWithResult(q) {
-        const r = await callJson<import("./types.ts").SourceResolveResult>("POST", "/ether/plugin-host/sources/resolve", q);
+        const r = await callJson<import("./types.ts").SourceResolveResult>("POST", "/ether/plugin-host/sources/resolve", q, false, resolveHeaders);
         const out: import("./types.ts").SourceResolveResult = { candidates: r?.candidates ?? [] };
         if (r?.indexers !== undefined) out.indexers = r.indexers;
         if (r?.pending !== undefined) out.pending = r.pending;

@@ -278,6 +278,20 @@ query the client sent:
 | `/ether/v1/setup/{step}/test` | The setup wizard | `{step, fields}` → `{ok, detail, fields?}`. Secrets arrive via `SecretGet`, never in this body. |
 | `/ether/v1/frontend/{key}/…` | Your frontend adapter's traffic | Any method, and the original query string (repeated keys flatten to the first value for remote plugins; hosted plugins receive every value of a repeated key, such as Subsonic's `id=1&id=2`, as an array). Ether authenticated the viewer first; you get `X-Ether-Viewer` headers, `X-Ether-Origin` (`scheme://host[:port][/prefix]` derived from the request using Ether's trusted proxy policy, with any client-supplied `X-Ether-Origin` stripped), and a request-scoped `X-Ether-Viewer-Token` for `kinds.visible`, `kinds.browse`, and remote `frontend.streamURL` callbacks — never a credential. Outside declared upload routes, bodies are capped at 1 MiB (larger gets 413). The exact request bytes always arrive base64-encoded in `bodyBase64` with the client's `contentType`; `body` additionally holds the parsed JSON value when the bytes are valid JSON, and is absent for non-JSON bodies (multipart, form-encoded, binary). The TypeScript SDK's `frontendBodyBytes(req)` returns the exact bytes. |
 
+### Remote source callbacks
+
+Ether may include an opaque `X-Ether-Resolve-Token` header on a remote
+`POST /ether/v1/kinds/{kind}/resolve` call. Echo it on any
+`POST /ether/plugin-host/sources/resolve` callbacks made during that call,
+alongside the usual plugin credential. Ether uses the token to associate
+failed or incomplete searches with the active kind resolve so it can report
+that playback is preparing. The Go, TypeScript, and Python SDKs forward the
+header automatically through their request-scoped host APIs.
+
+The token belongs to the authenticated plugin and expires when the resolve
+call ends. Callbacks with an absent, unknown, expired, or other plugin's
+token still work without the originating resolve's search state.
+
 ### Resolver source exclusions
 
 `client.exclude` is an optional list of source IDs and release IDs to leave out

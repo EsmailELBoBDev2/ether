@@ -107,10 +107,11 @@ const (
 // plugin id is the only identity a call can act as, so a plugin can
 // never name another plugin in a request body and be believed.
 type HostHandler struct {
-	host Host
-	auth CredentialResolver
-	log  *slog.Logger
-	mux  *route.Mux
+	host                   Host
+	auth                   CredentialResolver
+	log                    *slog.Logger
+	mux                    *route.Mux
+	resolveCallbackContext func(context.Context, string, string) context.Context
 }
 
 // HostOptions configures a HostHandler.
@@ -118,12 +119,15 @@ type HostOptions struct {
 	Host   Host
 	Auth   CredentialResolver
 	Logger *slog.Logger
+	// ResolveCallbackContext restores search state from an active kind resolve
+	// token for the authenticated plugin (Factory.ResolveCallbackContext).
+	ResolveCallbackContext func(ctx context.Context, pluginID, token string) context.Context
 }
 
 // NewHostHandler builds the plugin-host API. Mount the result at
 // HostPath (or use Mount to register it on a mux).
 func NewHostHandler(opts HostOptions) *HostHandler {
-	h := &HostHandler{host: opts.Host, auth: opts.Auth, log: opts.Logger}
+	h := &HostHandler{host: opts.Host, auth: opts.Auth, log: opts.Logger, resolveCallbackContext: opts.ResolveCallbackContext}
 	if h.log == nil {
 		h.log = slog.Default()
 	}
@@ -595,6 +599,10 @@ func (h *HostHandler) resolveSources(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, maxHostBodyBytes, &q) {
 		return
 	}
+	ctx, pluginID := r.Context(), pluginIDOf(r)
+	if token := r.Header.Get(headerResolveToken); token != "" && h.resolveCallbackContext != nil {
+		ctx = h.resolveCallbackContext(ctx, pluginID, token)
+	}
 	var (
 		res core.SourceResolveResult
 		err error
@@ -602,9 +610,9 @@ func (h *HostHandler) resolveSources(w http.ResponseWriter, r *http.Request) {
 	if rh, ok := h.host.(interface {
 		ResolveSourcesWithResult(context.Context, string, core.SourceQuery) (core.SourceResolveResult, error)
 	}); ok {
-		res, err = rh.ResolveSourcesWithResult(r.Context(), pluginIDOf(r), q)
+		res, err = rh.ResolveSourcesWithResult(ctx, pluginID, q)
 	} else {
-		res.Candidates, err = h.host.ResolveSources(r.Context(), pluginIDOf(r), q)
+		res.Candidates, err = h.host.ResolveSources(ctx, pluginID, q)
 	}
 	if !h.finishErr(w, err) {
 		return

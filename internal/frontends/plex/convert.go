@@ -2442,10 +2442,8 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 	}
 }
 
-// audioLanguages is the access-limit audio list, then the catalog language.
-// Playback selection does not read it. That chain is trackprefs: the viewer's
-// audioLanguages, otherwise user 0, then catalog.language, then the title
-// original, then the file default flag.
+// audioLanguages supplies the fallback for requests without a selection
+// from the shared track preferences service.
 func (s *Server) audioLanguages(u *frontend.User) []string {
 	var langs []string
 	if u != nil {

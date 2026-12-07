@@ -195,6 +195,7 @@ func (i *instance) probeRokuChapters(r *http.Request, viewer *frontend.Viewer, d
 		source := i.mediaSourceDTO(version, plan.Media)
 		source["Name"] = plannedMediaSourceName(plan)
 		i.jellyfinMediaSourceDTO(source, plan.Media, false)
+		applyPlannedStreamIndexes(source, plan.Media, plan.Decision, plan.SubtitleStream())
 		sources = []any{source}
 		i.completeDetailSources(r, dto, detail, sources)
 		dto["MediaSources"] = sources

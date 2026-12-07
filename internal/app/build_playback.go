@@ -180,6 +180,16 @@ func (a *App) buildPlaybackPresentation() {
 			}
 			return a.cfg.Read().Catalog.Language
 		},
+		ViewerAudioLanguages: func(ctx context.Context, user int64) []string {
+			if a.users == nil {
+				return nil
+			}
+			u, err := a.users.ActiveUser(ctx, user)
+			if err != nil {
+				return nil
+			}
+			return u.AudioLanguages
+		},
 		ProfileLanguages: func(ctx context.Context, user int64, _ core.RatingKey) []string {
 			if a.resolver == nil || a.users == nil {
 				return nil

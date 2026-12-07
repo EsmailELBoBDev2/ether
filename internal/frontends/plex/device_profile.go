@@ -627,9 +627,8 @@ func profileErrorContainer(pr *Request, p playRequest, e *profileDecisionError) 
 	return mc
 }
 
-// Legacy decoder declarations may provide a playable default track even when
-// the source's default codec needs conversion. Explicit viewer picks take
-// precedence over this automatic compatibility choice.
+// Legacy decoder declarations may provide a playable track in the selected
+// language even when the selected codec needs conversion.
 func (s *Server) selectLegacyDecoderAudio(pr *Request, p *playRequest, info frontend.MediaInfo) {
 	if pr == nil || pr.ClientCapabilities == "" || p.audioStream != nil {
 		return
@@ -656,8 +655,10 @@ func (s *Server) selectLegacyDecoderAudio(pr *Request, p *playRequest, info fron
 		}
 	}
 	var compatible frontend.MediaInfo
+	selected := selectedAudioStream(info, frontend.Decision{AudioStream: p.opts.AudioStream})
 	for _, st := range info.Streams {
-		if st.Type == "audio" && slices.Contains(decoders, normalizeCodec(st.Codec)) {
+		if st.Type == "audio" && slices.Contains(decoders, normalizeCodec(st.Codec)) &&
+			(selected == nil || selected.Language == "" || selected.Language == "und" || sameLanguage(selected.Language, st.Language)) {
 			compatible.Streams = append(compatible.Streams, st)
 		}
 	}

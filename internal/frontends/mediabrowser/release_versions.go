@@ -190,8 +190,8 @@ func (i *instance) releaseVersionSourceWithHandle(r *http.Request, scope fronten
 	}
 	if i.protocol == "jellyfin" {
 		i.jellyfinMediaSourceDTO(source, v.Info, false)
-		i.jellyfinViewerStreamDefaults(r, scope.Viewer, key, original, source, v.Info)
 	}
+	i.viewerStreamDefaults(r, scope.Viewer, key, original, source, v.Info)
 	applyLanguageVersionAudioDefault(source, v.Info, v.ID)
 	return source, true
 }
@@ -290,7 +290,7 @@ func (i *instance) releaseVersionSourcesFor(r *http.Request, scope frontend.Vers
 			if v.Auto {
 				i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(key), v.Info)
 				if !hadProbedStreams && auto["SupportsProbing"] == true {
-					i.jellyfinViewerStreamDefaults(r, scope.Viewer, key, original, auto, v.Info)
+					i.viewerStreamDefaults(r, scope.Viewer, key, original, auto, v.Info)
 				}
 				break
 			}
@@ -463,7 +463,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 			if !hadProbedStreams && auto["SupportsProbing"] == true {
 				// The Auto slot is what the web client plays by default, so it
 				// needs the viewer's track choice as much as a named version.
-				i.jellyfinViewerStreamDefaults(r, v, key, d.Title.Language, auto, version.Media)
+				i.viewerStreamDefaults(r, v, key, d.Title.Language, auto, version.Media)
 			}
 			sources = append(sources, auto)
 			continue
@@ -496,8 +496,8 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		}
 		if i.protocol == "jellyfin" {
 			i.jellyfinMediaSourceDTO(source, version.Media, false)
-			i.jellyfinViewerStreamDefaults(r, v, key, d.Title.Language, source, version.Media)
 		}
+		i.viewerStreamDefaults(r, v, key, d.Title.Language, source, version.Media)
 		applyLanguageVersionAudioDefault(source, version.Media, version.ID)
 		sources = append(sources, source)
 	}
@@ -510,7 +510,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 			hadProbedStreams := defaultSource["SupportsProbing"] == true
 			i.applyVersionMediaFacts(defaultSource, ids.RatingKeyGUID(key), info)
 			if !hadProbedStreams && defaultSource["SupportsProbing"] == true {
-				i.jellyfinViewerStreamDefaults(r, v, key, d.Title.Language, defaultSource, info)
+				i.viewerStreamDefaults(r, v, key, d.Title.Language, defaultSource, info)
 			}
 		}
 		sources = append(sources, defaultSource)

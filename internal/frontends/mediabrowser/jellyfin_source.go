@@ -20,14 +20,11 @@ func (i *instance) jellyfinMediaSourceDTO(source map[string]any, media frontend.
 	source["VideoType"] = "VideoFile"
 }
 
-// jellyfinViewerStreamDefaults replaces the container's default flags on an
-// item detail source with the tracks this viewer's language rules select.
-// Jellyfin computes DefaultAudioStreamIndex and DefaultSubtitleStreamIndex per
-// user; its web client copies the detail's values into the play request, so a
-// container-only -1 was sent back as an explicit "subtitles off" even when the
-// viewer's subtitle mode would have picked a track.
-func (i *instance) jellyfinViewerStreamDefaults(r *http.Request, v *frontend.Viewer, key frontend.RatingKey, original string, source map[string]any, media frontend.MediaInfo) {
-	if i.protocol != "jellyfin" || i.host.TrackPreferences == nil || r == nil || v == nil || media.Estimated || len(media.Streams) == 0 {
+// viewerStreamDefaults publishes the viewer's selected audio on item detail.
+// Clients can send the detail's index back as an explicit playback choice.
+// Jellyfin also publishes the viewer's subtitle selection there.
+func (i *instance) viewerStreamDefaults(r *http.Request, v *frontend.Viewer, key frontend.RatingKey, original string, source map[string]any, media frontend.MediaInfo) {
+	if (i.protocol != "jellyfin" && i.protocol != "emby") || i.host.TrackPreferences == nil || r == nil || v == nil || media.Estimated || len(media.Streams) == 0 {
 		return
 	}
 	var selection frontend.PlaybackPreferenceSelection
@@ -48,6 +45,9 @@ func (i *instance) jellyfinViewerStreamDefaults(r *http.Request, v *frontend.Vie
 	}
 	if selection.Audio >= 0 && selection.Audio < len(media.Streams) && media.Streams[selection.Audio].Type == "audio" {
 		source["DefaultAudioStreamIndex"] = media.Streams[selection.Audio].Index
+	}
+	if i.protocol != "jellyfin" {
+		return
 	}
 	if selection.Subtitle >= 0 && selection.Subtitle < len(media.Streams) && media.Streams[selection.Subtitle].Type == "subtitle" {
 		source["DefaultSubtitleStreamIndex"] = media.Streams[selection.Subtitle].Index

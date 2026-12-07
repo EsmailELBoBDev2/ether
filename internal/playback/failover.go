@@ -246,6 +246,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	var preparedFallback *core.Resolution
 	var preparedFacts *probeCache
 	var preparedResume bool
+	var recheckLocalFallback bool
 	var preparedTried []string
 	if res != nil && !s.exact {
 		preparedTried = slices.Clone(res.FailedReleases)
@@ -289,6 +290,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				} else {
 					if !slices.ContainsFunc(next.Alternates, func(alt core.Release) bool { return alt.ID == res.Release.ID }) {
 						preparedFallback, preparedFacts, preparedResume = res, cached, fromResume
+						recheckLocalFallback = preferLocal && next.Release.GrantedLocalFile()
 					}
 					cached = nil
 				}
@@ -520,8 +522,14 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	for attempt := 0; !capFallbackAttempted && (m.attemptAllowed(attempt) || res == nil && preparedFallback != nil) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
 		alternates = s.orderFallbackQuality(alternates)
 		if res == nil && preparedFallback != nil && (!hdrAuto || len(alternates) == 0) {
-			res, cached, fromResume = preparedFallback, preparedFacts, preparedResume
-			preparedFallback = nil
+			localAlternate := preferLocal && slices.ContainsFunc(alternates, func(r core.Release) bool {
+				return r.GrantedLocalFile() && !slices.Contains(tried, r.ID)
+			})
+			if !recheckLocalFallback && !localAlternate {
+				res, cached, fromResume = preparedFallback, preparedFacts, preparedResume
+				preparedFallback = nil
+			}
+			recheckLocalFallback = false
 		}
 		if audioSearch.Remaining() < 0 && res == nil && attempt > 0 && s.offlineOriginal == nil && !s.exact && (s.prefer == "" || isSlot) && m.deps.FetchNZB != nil &&
 			s.caps.BroadcastReadyRelease == "" && !s.isKind() && fallbackGen == nil && len(alternates) >= 2 {

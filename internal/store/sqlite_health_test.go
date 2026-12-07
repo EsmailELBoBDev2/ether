@@ -9,7 +9,7 @@ import (
 
 func TestSQLiteHealthReadsPastHeldWriter(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "test ? database.db")
+	path := filepath.Join(t.TempDir(), "test # database.db")
 	db, err := OpenPath(ctx, path)
 	if err != nil {
 		t.Fatal(err)

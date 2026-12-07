@@ -691,7 +691,7 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 			<-winner.stored
 			if winner.putErr != nil && won != nil && fo.cacheID != "" && e.cache != nil {
 				winner.retryPut.Do(func() {
-					winner.retryPutErr = e.cache.Put(fo.cacheID, key.seg, encodeSegment(won))
+					winner.retryPutErr = e.putSegment(fo.cacheID, key.seg, won)
 				})
 				fl.putErr = winner.retryPutErr
 			}
@@ -742,7 +742,7 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 		if !write {
 			return
 		}
-		perr := e.cache.Put(fo.cacheID, key.seg, encodeSegment(seg))
+		perr := e.putSegment(fo.cacheID, key.seg, seg)
 		fl.putErr = perr
 		if perr != nil {
 			if debuggate.Enabled(ctx, e.log) {
@@ -1059,29 +1059,44 @@ const (
 )
 
 func encodeSegment(s *segData) []byte {
+	return append(appendSegmentHeader(make([]byte, 0, segmentHeaderSize(s)+len(s.data)), s), s.data...)
+}
+
+func segmentHeaderSize(s *segData) int { return 4 + 8 + 8 + 4 + 2 + 1 + min(len(s.name), 1024) }
+
+// appendSegmentHeader appends everything that precedes the data.
+func appendSegmentHeader(b []byte, s *segData) []byte {
 	name := s.name
 	if len(name) > 1024 {
 		name = name[:1024]
 	}
-	b := make([]byte, 4+8+8+4+2+1+len(name)+len(s.data))
-	copy(b, segMagic)
-	binary.LittleEndian.PutUint64(b[4:], uint64(s.begin))
-	binary.LittleEndian.PutUint64(b[12:], uint64(s.fileSize))
-	binary.LittleEndian.PutUint32(b[20:], uint32(s.total))
-	binary.LittleEndian.PutUint16(b[24:], uint16(len(name)))
+	magic, flags := segMagic, byte(0)
 	if s.rangeExact {
-		b[26] = 1
+		flags = 1
 	}
 	if s.repairedSpan {
-		copy(b, repairedSegMagic)
-		b[26] |= 2
+		magic = repairedSegMagic
+		flags |= 2
 	}
 	if s.untrustedMeta {
-		b[26] |= 4
+		flags |= 4
 	}
-	copy(b[27:], name)
-	copy(b[27+len(name):], s.data)
-	return b
+	b = append(b, magic...)
+	b = binary.LittleEndian.AppendUint64(b, uint64(s.begin))
+	b = binary.LittleEndian.AppendUint64(b, uint64(s.fileSize))
+	b = binary.LittleEndian.AppendUint32(b, uint32(s.total))
+	b = binary.LittleEndian.AppendUint16(b, uint16(len(name)))
+	b = append(b, flags)
+	return append(b, name...)
+}
+
+// putSegment writes s to the disk cache. A cache that takes the header and
+// the data separately is spared a second article-sized buffer and copy.
+func (e *Engine) putSegment(cacheID string, slot int, s *segData) error {
+	if c, ok := e.cache.(core.SegmentPartsWriter); ok {
+		return c.PutParts(cacheID, slot, appendSegmentHeader(make([]byte, 0, segmentHeaderSize(s)), s), s.data)
+	}
+	return e.cache.Put(cacheID, slot, encodeSegment(s))
 }
 
 // spanRefMagic marks a disk-cache record that points at the slot holding a

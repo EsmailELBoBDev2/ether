@@ -243,6 +243,15 @@ type SegmentCacheLimit interface{ UsageLimit() int64 }
 // SegmentPresence exposes the optional Has capability.
 type SegmentPresence interface{ Has(string, int) bool }
 
+// SegmentPartsWriter exposes the optional PutParts capability: it stores
+// head followed by payload as one segment, exactly as Put would store their
+// concatenation, without the caller joining them first. An implementation is
+// done with both slices when PutParts returns and keeps neither, so the caller
+// may reuse or change them afterwards.
+type SegmentPartsWriter interface {
+	PutParts(releaseID string, segment int, head, payload []byte) error
+}
+
 // StreamingIndexer exposes the optional SearchWith capability.
 type StreamingIndexer interface {
 	SearchWith(context.Context, SearchRequest, func([]Release)) ([]Release, error)

@@ -713,6 +713,10 @@ type heldCache struct {
 }
 
 func (c *heldCache) Put(releaseID string, segment int, data []byte) error {
+	return c.PutParts(releaseID, segment, nil, data)
+}
+
+func (c *heldCache) PutParts(releaseID string, segment int, head, data []byte) error {
 	if c.hold(segment) {
 		n := c.held.Add(1)
 		for m := c.maxHeld.Load(); n > m && !c.maxHeld.CompareAndSwap(m, n); m = c.maxHeld.Load() {
@@ -720,7 +724,7 @@ func (c *heldCache) Put(releaseID string, segment int, data []byte) error {
 		<-c.release
 		c.held.Add(-1)
 	}
-	return c.Cache.Put(releaseID, segment, data)
+	return c.Cache.PutParts(releaseID, segment, head, data)
 }
 
 // A seek cancels the old position's article fetches, but not a cache write

@@ -668,7 +668,7 @@ func (e *Engine) persistRepair(cacheID string, pf *postedFile, first, last int, 
 		defer func() { <-e.repairPersist }()
 		// Store the span once; the other slots it covers reference it.
 		target := pf.cacheSlot(first)
-		if err := e.cache.Put(cacheID, target, encodeSegment(seg)); err != nil {
+		if err := e.putSegment(cacheID, target, seg); err != nil {
 			if debuggate.Enabled(context.Background(), e.log) {
 				e.log.Debug("repair cache write failed", "outcome", logredact.ErrorKind(err))
 			}

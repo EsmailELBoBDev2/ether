@@ -1,0 +1,96 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setToken } from "../lib/api";
+import ModLog from "../pages/ModLog";
+
+afterEach(() => {
+  cleanup();
+  setToken("");
+  vi.unstubAllGlobals();
+});
+
+const entry = (id: number, category: string, label: string, extra = {}) => ({
+  id,
+  at: "2026-12-07T10:00:00Z",
+  category,
+  action: label,
+  label,
+  ...extra,
+});
+
+function stubModLog() {
+  const urls: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://ether.test");
+      urls.push(url.pathname + url.search);
+      const before = url.searchParams.get("before");
+      const body = before
+        ? { entries: [entry(1, "auth", "Sign-in failed")], categories: [] }
+        : {
+            entries: [
+              entry(3, "console", "Config", {
+                action: "PUT config",
+                target: "server",
+                status: 200,
+              }),
+              entry(2, "plugin", "Plugin installed", {
+                action: "plugin.package.installed",
+                details: { version: "2.0.2" },
+              }),
+            ],
+            next: 2,
+            categories: [
+              { category: "auth", count: 1 },
+              { category: "console", count: 1 },
+              { category: "plugin", count: 1 },
+            ],
+          };
+      return new Response(JSON.stringify(body), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }),
+  );
+  return urls;
+}
+
+describe("Audit log", () => {
+  it("lists entries, filters by category, searches and pages", async () => {
+    setToken("ether-admin-modlog");
+    const urls = stubModLog();
+    render(
+      <MemoryRouter>
+        <ModLog />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Config")).toBeTruthy();
+    expect(screen.getByText("PUT")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /All\s*3/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Console changes\s*1/, pressed: false }));
+    await waitFor(() => expect(urls.some((u) => u.includes("category=console"))).toBe(true));
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search the audit log" }), {
+      target: { value: "seasonal" },
+    });
+    await waitFor(() => expect(urls.some((u) => u.includes("q=seasonal"))).toBe(true));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("Sign-in failed")).toBeTruthy();
+    expect(urls.some((u) => u.includes("before=2"))).toBe(true);
+  });
+
+  it("expands an entry to show its masked details", async () => {
+    setToken("ether-admin-modlog");
+    stubModLog();
+    render(
+      <MemoryRouter>
+        <ModLog />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByText("Plugin installed"));
+    expect(await screen.findByText(/"version": "2.0.2"/)).toBeTruthy();
+  });
+});

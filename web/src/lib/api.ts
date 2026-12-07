@@ -68,6 +68,7 @@ import type {
   LLMModel,
   LLMProvider,
   LogEntry,
+  ModLogPage,
   QualityAnswer,
   QualityDevices,
   QualityQuestion,
@@ -601,6 +602,8 @@ export const api = {
   logs: (params: { limit?: number; level?: string; q?: string }) =>
     apiFetch<{ entries: LogEntry[]; total: number }>(`/logs${qs(params)}`),
   clearLogs: () => apiFetch<{ ok: boolean }>("/logs", { method: "DELETE" }),
+  modlog: (params: { q?: string; category?: string; before?: number; limit?: number }) =>
+    apiFetch<ModLogPage>(`/modlog${qs(params)}`),
   supportDevices: () => apiFetch<{ devices: SupportDevice[] }>("/support/devices"),
   supportStart: (body: SupportStart) => post<SupportCapture>("/support/captures", body),
   supportGet: (id: string) =>

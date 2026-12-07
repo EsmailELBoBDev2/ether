@@ -505,6 +505,12 @@ const PAGES = localized<PageDef[]>(() => [
     sections: [],
     keywords: searchTerms(msg("errors debug support zip record a problem")),
   },
+  {
+    href: "/maintenance/modlog",
+    title: t("Audit log"),
+    sections: [],
+    keywords: searchTerms(msg("audit log history who changed what events blackbox")),
+  },
 ]);
 /** Pages in registry order, with their sections, in the active language. */
 export function pagesFrom(pages: Descriptor<PageMeta>[]): PageDef[] {

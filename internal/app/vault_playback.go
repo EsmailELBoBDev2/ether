@@ -143,6 +143,8 @@ func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (sr
 	if key == "" {
 		return fallback()
 	}
+	defer vault.Hold(a.vault, string(key))()
+	defer vault.HoldRelease(a.vault, r)()
 	rec, err := a.vault.Get(ctx, key)
 	if errors.Is(err, vault.ErrNotFound) || errors.Is(err, vault.ErrPayloadMissing) {
 		return fallback()
@@ -237,6 +239,8 @@ func (a *App) openVaultedForProbe(ctx context.Context, r core.Release) (core.Med
 	if key == "" {
 		return nil, nil, nil
 	}
+	defer vault.Hold(a.vault, string(key))()
+	defer vault.HoldRelease(a.vault, r)()
 	rec, err := a.vault.Get(ctx, key)
 	if errors.Is(err, vault.ErrNotFound) || errors.Is(err, vault.ErrPayloadMissing) || rec == nil || rec.NZB == nil {
 		return nil, nil, nil

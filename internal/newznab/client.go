@@ -2674,6 +2674,7 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
+	defer vault.Hold(c.vault, c.nzbHoldIDs(r)...)()
 	flightKey := nzbFlightKey(r)
 	if flightKey == "" {
 		started := time.Now()
@@ -2766,7 +2767,9 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nzbFlightTimeout)
 	f := &nzbFlight{done: make(chan struct{}), background: backgroundSearch(ctx), keep: isPluginNZB(ctx), waiters: 1, readers: 1, cancel: cancel}
 	c.nzbFlights[id] = f
+	flightHold := vault.Hold(c.vault, c.nzbHoldIDs(r)...)
 	go func() {
+		defer flightHold()
 		defer func() {
 			if p := recover(); p != nil {
 				f.err = fmt.Errorf("newznab: fetch NZB panic: %v", p)
@@ -3412,6 +3415,17 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 		}
 	}
 	return nil, nil
+}
+
+func (c *Client) nzbHoldIDs(r core.Release) []string {
+	ids := c.nzbIdentities(r)
+	if key := vault.KeyOf(r); key != "" {
+		ids = append(ids, string(key))
+	}
+	if r.ContentID != "" {
+		ids = append(ids, r.ContentID)
+	}
+	return ids
 }
 
 func (c *Client) keepNZB(ctx context.Context, r core.Release, body []byte) {

@@ -278,7 +278,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			written = true
 			writtenLoc = l
 			now := v.Now().Unix()
-			_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,owner_match) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders,dead=0,owner_match=CASE WHEN excluded.owner_match=1 THEN 1 ELSE vault_releases.owner_match END`, k, r.Name, r.Kind, titleKey, p.Release.TitleIDs.TMDB, year, season, episode, size, segments, l.pack, l.off, l.length, l.crc, v.node(), source, now, now, flag(p.Private || p.Release.Private), p.ProfileFP, string(metadata), flag(p.OwnerMatch))
+			_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,owner_match) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders,dead=0,last_used=CASE WHEN vault_releases.dead<>0 THEN excluded.last_used ELSE vault_releases.last_used END,owner_match=CASE WHEN excluded.owner_match=1 THEN 1 ELSE vault_releases.owner_match END`, k, r.Name, r.Kind, titleKey, p.Release.TitleIDs.TMDB, year, season, episode, size, segments, l.pack, l.off, l.length, l.crc, v.node(), source, now, now, flag(p.Private || p.Release.Private), p.ProfileFP, string(metadata), flag(p.OwnerMatch))
 			if e != nil {
 				return e
 			}
@@ -329,7 +329,7 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				_ = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0), count(*) FROM vault_releases WHERE dead=0`).Scan(&quotaUsed, &quotaCount)
 			}
 			if enforceCap {
-				return v.evict(ctx, tx)
+				return v.evict(ctx, tx, k)
 			}
 		}
 		return nil
@@ -371,7 +371,7 @@ func (v *library) emitPayloadMissing(ctx context.Context, k Key, packID string) 
 // tombstones, which still suppress repeat grabs.
 const quotaEvicted = 2
 
-func (v *library) evict(ctx context.Context, tx *sql.Tx) error {
+func (v *library) evict(ctx context.Context, tx *sql.Tx, keep ...Key) error {
 	limit := v.capBytes.Load()
 	if limit <= 0 {
 		return nil
@@ -385,25 +385,23 @@ func (v *library) evict(ctx context.Context, tx *sql.Tx) error {
 	}
 
 	ids := []string{}
+	for _, k := range keep {
+		if k != "" {
+			ids = append(ids, string(k))
+		}
+	}
+	v.holdsMu.Lock()
+	for id := range v.holds {
+		ids = append(ids, id)
+	}
+	v.holdsMu.Unlock()
 	if v.PinnedReleases != nil {
 		pins, err := v.PinnedReleases(ctx, tx)
 		if err != nil {
 			return err
 		}
 		for _, pin := range pins {
-			ids = append(ids, pin.ID)
-			if pin.Target != nil && pin.Target.PackID != "" {
-				ids = append(ids, pin.Target.PackID)
-			}
-			if key := KeyOf(pin); key != "" {
-				ids = append(ids, string(key))
-			}
-			if pin.ContentID != "" {
-				ids = append(ids, pin.ContentID)
-			}
-			if pin.InfoHash != "" {
-				ids = append(ids, string(TorrentKey(strings.ToLower(pin.InfoHash))))
-			}
+			ids = append(ids, releaseHoldIDs(pin)...)
 		}
 	}
 	pinned, err := json.Marshal(ids)
@@ -491,7 +489,7 @@ func (v *library) SetLayout(ctx context.Context, k Key, l Layout) error {
 		if e = members(ctx, tx, k, l.Members); e != nil {
 			return e
 		}
-		return v.evict(ctx, tx)
+		return v.evict(ctx, tx, k)
 	})
 }
 

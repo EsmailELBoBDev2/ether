@@ -185,3 +185,10 @@ func (s *clusteredStore) KeysFor(ctx context.Context, releases []core.Release) (
 	}
 	return nil, ErrNotImplemented
 }
+
+func (s *clusteredStore) Hold(ids ...string) func() {
+	if h, ok := s.ReplicaStore.(Holder); ok {
+		return h.Hold(ids...)
+	}
+	return func() {}
+}

@@ -44,6 +44,8 @@ type library struct {
 	trackMu      sync.RWMutex
 	tracks       map[trackKey]core.MediaInfo
 	tracksLoaded bool
+	holdsMu      sync.Mutex
+	holds        map[string]int
 }
 
 func (v *library) publishEvent(eventType string, payload any, opts ...events.EnvelopeOption) {
@@ -94,6 +96,7 @@ var (
 	_ Capper        = (*library)(nil)
 	_ TrackStore    = (*library)(nil)
 	_ AliasResolver = (*library)(nil)
+	_ Holder        = (*library)(nil)
 )
 
 func Open(ctx context.Context, o Options) (Store, error) {
@@ -118,6 +121,42 @@ func Open(ctx context.Context, o Options) (Store, error) {
 // SetCapBytes implements Capper. A lower cap takes effect at the next
 // store; nothing is evicted eagerly.
 func (v *library) SetCapBytes(n int64) { v.capBytes.Store(max(n, 0)) }
+
+// Hold implements Holder. Held IDs are excluded from quota eviction until
+// released.
+func (v *library) Hold(ids ...string) func() {
+	var held []string
+	for _, id := range ids {
+		if id != "" {
+			held = append(held, id)
+		}
+	}
+	if len(held) == 0 {
+		return func() {}
+	}
+	v.holdsMu.Lock()
+	if v.holds == nil {
+		v.holds = make(map[string]int, len(held))
+	}
+	for _, id := range held {
+		v.holds[id]++
+	}
+	v.holdsMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			v.holdsMu.Lock()
+			for _, id := range held {
+				if n := v.holds[id] - 1; n > 0 {
+					v.holds[id] = n
+				} else {
+					delete(v.holds, id)
+				}
+			}
+			v.holdsMu.Unlock()
+		})
+	}
+}
 func (v *library) node() string {
 	if v.Shared {
 		return ""

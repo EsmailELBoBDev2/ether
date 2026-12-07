@@ -128,6 +128,73 @@ func TestDVRRecorderWritesSessionSegments(t *testing.T) {
 	}
 }
 
+func TestDVRShutdownKeepsRecording(t *testing.T) {
+	nowFn, _ := dvrTestClock()
+	dir := t.TempDir()
+	owner := &core.User{ID: 1, IsOwner: true}
+	s := testService(t, Options{
+		Now:       nowFn,
+		DVR:       func() DVRSettings { return DVRSettings{Dir: dir} },
+		InputUser: func(context.Context) (*core.User, error) { return owner, nil },
+	})
+	old := dvrDiskUsage
+	dvrDiskUsage = func(string) (int64, int64, error) { return 1 << 40, 1 << 40, nil }
+	defer func() { dvrDiskUsage = old }()
+
+	ctx := t.Context()
+	now := nowFn()
+	job, err := s.recorder.store.ScheduleOnce(ctx, owner.ID, dvr.Programme{
+		ID: "shutdown", ChannelID: "c", Start: now, End: now.Add(2 * time.Minute), Title: "News",
+	}, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, f, err := (&dvrRecorder{d: s.recorder, job: job}).open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const media = "before shutdown"
+	_, writeErr := f.WriteString(media)
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	job.Status, job.RecordingID = dvr.JobRecording, rec.ID
+	if err := s.recorder.store.UpdateJob(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+
+	tuning := make(chan struct{})
+	release := make(chan struct{})
+	s.recorder.tune = func(ctx context.Context, _ *core.User, _ string, _ core.ClientCaps, _ string) (SessionInfo, error) {
+		close(tuning)
+		<-release
+		return SessionInfo{}, ctx.Err()
+	}
+	loopDone := make(chan struct{})
+	s.wg.Add(1)
+	go func() {
+		defer close(loopDone)
+		s.dvrLoop()
+	}()
+	<-tuning
+	s.cancel()
+	<-loopDone
+	close(release)
+	s.wg.Wait()
+
+	got, err := s.recorder.store.Job(ctx, job.ID)
+	if err != nil || got.Status != dvr.JobRecording {
+		t.Fatalf("job status = %q, reason = %q, error = %v", got.Status, got.Reason, err)
+	}
+	data, err := os.ReadFile(rec.Path + dvrPartialSuffix)
+	if err != nil || string(data) != media {
+		t.Fatalf("partial = %q, error = %v", data, err)
+	}
+}
+
 func TestDVRRecorderFailsWithoutMedia(t *testing.T) {
 	nowFn, wait := dvrTestClock()
 	dir := t.TempDir()
@@ -186,6 +253,35 @@ func TestDVRNames(t *testing.T) {
 	dir := t.TempDir()
 	if !dvrInside(dir, filepath.Join(dir, "TV", "a.ts")) || dvrInside(dir, filepath.Join(dir, "..", "a.ts")) || dvrInside(dir, dir) {
 		t.Fatal("dvrInside")
+	}
+}
+
+func TestDVRPreflightEvictsForDefaultDiskFloor(t *testing.T) {
+	nowFn, _ := dvrTestClock()
+	dir := t.TempDir()
+	s := testService(t, Options{Now: nowFn, DVR: func() DVRSettings { return DVRSettings{Dir: dir} }})
+	_, paths := dvrRetentionFixture(t, s, dir, dvr.Keep{Mode: dvr.KeepUntilSpace}, 1)
+	old := dvrDiskUsage
+	dvrDiskUsage = func(string) (int64, int64, error) {
+		free := dvrDiskFloor + dvrBytesPerSecond - 1
+		if !dvrExists(paths[0]) {
+			free++
+		}
+		return 1 << 40, free, nil
+	}
+	defer func() { dvrDiskUsage = old }()
+
+	now := nowFn()
+	job := dvr.Job{ID: "next", Programme: dvr.Programme{Start: now, End: now.Add(time.Second)}}
+	if reason := s.recorder.preflight(t.Context(), job); reason != "" {
+		t.Fatalf("preflight refused the recording: %s", reason)
+	}
+	if _, err := os.Stat(paths[0]); !os.IsNotExist(err) {
+		t.Fatalf("evictable recording still present: %v", err)
+	}
+	totals, err := s.recorder.store.Totals(t.Context(), 0)
+	if err != nil || totals.Count != 0 {
+		t.Fatalf("recording totals after eviction = %+v, error = %v", totals, err)
 	}
 }
 
@@ -401,7 +497,7 @@ func dvrRetentionFixture(t *testing.T, s *Service, dir string, keep dvr.Keep, n 
 		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		rec := dvr.Recording{UserID: 1, JobID: name, RuleID: rule.ID, MatchKey: name, Path: path, Status: dvr.JobCompleted, SizeBytes: 1, Created: time.Now().Add(-time.Duration(i+1) * 72 * time.Hour)}
+		rec := dvr.Recording{UserID: 1, JobID: name, RuleID: rule.ID, MatchKey: name, Path: path, Status: dvr.JobCompleted, SizeBytes: 1, Created: s.o.Now().Add(-time.Duration(i+1) * 72 * time.Hour)}
 		if err := s.recorder.store.SaveRecording(t.Context(), &rec); err != nil {
 			t.Fatal(err)
 		}

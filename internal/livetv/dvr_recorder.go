@@ -102,10 +102,15 @@ func (r *dvrRecorder) run(parent context.Context) {
 	log := s.logger().With("dvrJob", r.job.ID, "channel", r.job.Programme.ChannelID)
 	user, err := s.dvrUser(ctx, r.job.UserID)
 	if err != nil {
-		r.fail(bg, "the account that scheduled this recording is gone")
+		if parent.Err() == nil || r.stopRequested() {
+			r.fail(bg, "the account that scheduled this recording is gone")
+		}
 		return
 	}
 	if reason := r.d.preflight(ctx, r.job); reason != "" {
+		if parent.Err() != nil && !r.stopRequested() {
+			return
+		}
 		if r.job.RecordingID != "" {
 			r.finishInterrupted(bg)
 		} else {

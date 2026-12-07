@@ -60,7 +60,11 @@ func (sp dvrSpace) short(need int64) bool {
 	if sp.MaxBytes > 0 && sp.Used+need > sp.MaxBytes {
 		return true
 	}
-	return sp.FreeKnown && sp.MinFree > 0 && sp.Free-need < sp.MinFree
+	return sp.freeShort(need)
+}
+
+func (sp dvrSpace) freeShort(need int64) bool {
+	return sp.FreeKnown && sp.Free-need < max(sp.MinFree, dvrDiskFloor)
 }
 
 // cleanStorage only selects eviction candidates while storage is short.
@@ -152,7 +156,7 @@ func (d *dvrRuntime) preflight(ctx context.Context, j dvr.Job) string {
 	switch {
 	case sp.MaxBytes > 0 && sp.Used+need > sp.MaxBytes:
 		return "the recordings folder is full"
-	case !sp.FreeKnown || sp.Free-need < max(sp.MinFree, dvrDiskFloor):
+	case !sp.FreeKnown || sp.freeShort(need):
 		return "the disk is full"
 	}
 	d.reserved[j.ID] = int64(end.Sub(start)/time.Second) * dvrBytesPerSecond
@@ -166,7 +170,7 @@ func (d *dvrRuntime) diskFull(ctx context.Context, jobID string, bytesWritten in
 	defer d.storageMu.Unlock()
 	d.reserved[jobID] = max(0, d.reserved[jobID]-bytesWritten)
 	sp, err := d.cleanStorage(ctx, 0)
-	return err != nil || !sp.FreeKnown || sp.short(0) || sp.Free < dvrDiskFloor
+	return err != nil || !sp.FreeKnown || sp.short(0)
 }
 
 // applyRuleRetention deletes the recordings one rule's keep policy no longer

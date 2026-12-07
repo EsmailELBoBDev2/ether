@@ -11,6 +11,7 @@ type HomeSituation struct {
 	Weekend                                bool
 	Now                                    time.Time
 	LibraryID                              int
+	Tab                                    string
 	DefaultMaxRows                         int
 	Product, Platform, SessionID, ClientID string
 }

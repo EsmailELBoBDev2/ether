@@ -137,7 +137,7 @@ func (e *Engine) buildCollectionRows(ctx context.Context, page *core.CollectionP
 		}
 		row := core.HomeRow{HubID: spec.ID, RowID: spec.ID, Kind: spec.Source.Kind,
 			Title: firstNonEmptyString(spec.Name, info.Title), Items: items}
-		row.Present = presentationFor(row, nil, 0)
+		row.Present = presentationFor(row, nil, 0, "")
 		rows = append(rows, row)
 	}
 	return rows

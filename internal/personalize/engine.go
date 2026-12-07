@@ -722,6 +722,9 @@ func (e *Engine) sectionFor(t core.MediaType, hc core.HubContext) string {
 		return surfHome
 	}
 	if hc.SectionID > 0 {
+		if hc.Tab != "" {
+			return string(core.LibraryPage(core.LibraryID(hc.SectionID), hc.Tab))
+		}
 		return librarySectionName(hc.SectionID)
 	}
 	return surfHome

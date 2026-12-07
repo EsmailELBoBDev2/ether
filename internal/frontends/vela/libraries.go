@@ -1,6 +1,7 @@
 package vela
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -558,6 +559,32 @@ func markLandscapeTitles(ts []frontend.Title, view frontend.View) {
 	}
 }
 
+func libraryRowsTab(view frontend.View, requested string) (*frontend.ViewTab, error) {
+	for j := range view.Tabs {
+		tab := &view.Tabs[j]
+		if requested == "" && tab.Kind == "recommended" {
+			return tab, nil
+		}
+		if requested != "" && requested == tab.ID {
+			if tab.Kind != "recommended" {
+				return nil, frontend.ErrInvalidPreferences
+			}
+			return tab, nil
+		}
+	}
+	if requested == "" || (len(view.Tabs) == 0 && requested == "recommended") {
+		return nil, nil
+	}
+	return nil, frontend.ErrNotFound
+}
+
+func rowsTabView(view frontend.View, tab *frontend.ViewTab) frontend.View {
+	if tab != nil && (tab.Card == "poster" || tab.Card == "landscape" || tab.Card == "square") {
+		view.Card = tab.Card
+	}
+	return view
+}
+
 func markLandscapeRows(rows []frontend.Row, view frontend.View) {
 	if view.Card == "" {
 		return
@@ -868,34 +895,14 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tabID := strings.TrimSpace(r.URL.Query().Get("tab"))
-	var activeTab *frontend.ViewTab
-	if tabID != "" {
-		if len(view.Tabs) > 0 {
-			for idx := range view.Tabs {
-				if view.Tabs[idx].ID == tabID {
-					activeTab = &view.Tabs[idx]
-					break
-				}
-			}
-			if activeTab == nil {
-				problem(w, 404, "not-found", "not_found")
-				return
-			}
-			if activeTab.Kind != "recommended" {
-				problem(w, 400, "request", "unsupported_library_query")
-				return
-			}
-		} else if tabID != "recommended" {
-			problem(w, 404, "not-found", "not_found")
-			return
-		}
-	} else if len(view.Tabs) > 0 {
-		for idx := range view.Tabs {
-			if view.Tabs[idx].Kind == "recommended" {
-				activeTab = &view.Tabs[idx]
-				break
-			}
-		}
+	activeTab, err := libraryRowsTab(view, tabID)
+	if errors.Is(err, frontend.ErrInvalidPreferences) {
+		problem(w, 400, "request", "unsupported_library_query")
+		return
+	}
+	if err != nil {
+		problem(w, 404, "not-found", "not_found")
+		return
 	}
 	if view.PluginID != "" || view.KindKey != "" {
 		reader, ok := i.host.Experience.(frontend.PluginLibraryRowsReader)
@@ -932,10 +939,7 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 		start := min(c.Offset, len(srcRows))
 		end := min(start+pageLimit, len(srcRows))
 		pageRows := srcRows[start:end]
-		effectiveView := view
-		if activeTab != nil && (activeTab.Card == "poster" || activeTab.Card == "landscape" || activeTab.Card == "square") {
-			effectiveView.Card = activeTab.Card
-		}
+		effectiveView := rowsTabView(view, activeTab)
 		markLandscapeRows(pageRows, effectiveView)
 		rows, err := i.rowsToWire(r, v, token, pageRows, &effectiveView, nil, false, DefaultRowItemLimit)
 		if err != nil {
@@ -969,6 +973,12 @@ func (i *instance) libraryRows(w http.ResponseWriter, r *http.Request) {
 	q := url.Values{}
 	q.Set("placement", string(frontend.PlacementLibrary))
 	q.Set("libraryId", id)
+	if activeTab != nil {
+		tabID = activeTab.ID
+	}
+	if tabID != "" {
+		q.Set("tab", tabID)
+	}
 	if rawLimit := r.URL.Query().Get("limit"); rawLimit != "" {
 		q.Set("limit", rawLimit)
 	}

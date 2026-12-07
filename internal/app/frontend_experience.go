@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/availability"
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
@@ -18,7 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
-	"github.com/braedonsaunders/ether/internal/livetv"
+	"github.com/braedonsaunders/ether/internal/frontends/vela"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
@@ -34,7 +33,7 @@ func situationAt(req frontend.RowRequest, at time.Time) core.HomeSituation {
 	h := core.NewHubContext(at.Local(), req.Device.Product, req.Device.Platform, req.Device.DeviceName)
 	h.ClientID = req.Device.ID
 	h.SectionID, _ = strconv.Atoi(req.ViewID)
-	return core.HomeSituation{Device: h.Device, Daypart: h.Daypart, Weekend: h.Weekend, Now: h.Now, LibraryID: h.SectionID, Product: h.Product, Platform: h.Platform, ClientID: h.ClientID, SessionID: h.SessionID}
+	return core.HomeSituation{Device: h.Device, Daypart: h.Daypart, Weekend: h.Weekend, Now: h.Now, LibraryID: h.SectionID, Tab: req.Tab, Product: h.Product, Platform: h.Platform, ClientID: h.ClientID, SessionID: h.SessionID}
 }
 
 func (a *App) scheduledEpisodes(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
@@ -284,6 +283,12 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	// watchedTitles is set once the experience service below exists; row
 	// layout runs only on requests, after construction.
 	var watchedTitles func(context.Context, *core.User, []core.Title) (map[core.RatingKey]bool, error)
+	var rowOffered func(frontend.Row) bool
+	if protocol == "vela" {
+		rowOffered = func(row frontend.Row) bool {
+			return vela.RowOffered(a.cfg.Read().Frontends["vela"].Settings, row.Kind, row.Purpose)
+		}
+	}
 	rows, err := experience.NewRowsService(experience.RowServiceDeps{Source: source, Visibility: rowVis, Receipts: receipts, PrefetchTitles: a.catalog.PreloadStored, PrepareRows: entryPolicy.PrepareRows, RankedSource: true, HomeFallback: func(ctx context.Context, req frontend.RowRequest) ([]frontend.Row, error) {
 		if protocol == "plex" {
 			return nil, nil
@@ -292,7 +297,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	}, Active: func(ctx context.Context, u *core.User) bool {
 		v, e := a.users.ActiveUser(ctx, u.ID)
 		return e == nil && v != nil
-	}, AllowRow: entryPolicy.Row, AllowEntry: entryPolicy.Entry, Layout: func(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) ([]frontend.Row, error) {
+	}, RowOffered: rowOffered, AllowRow: entryPolicy.Row, AllowEntry: entryPolicy.Entry, Layout: func(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) ([]frontend.Row, error) {
 		sit, ok := ctx.Value(experienceSituationKey{}).(core.HomeSituation)
 		if !ok {
 			return nil, errors.New("experience: missing situation")
@@ -738,6 +743,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	deps.Markers = a.markers
 	deps.LibraryTitles = a.libraryTitles
 	deps.Layout = a.personalize
+	deps.RowOffered = rowOffered
 	if a.pluginsRT != nil && a.pluginsRT.kindCatalog != nil {
 		deps.PluginLibraries = a.pluginsRT.kindCatalog
 	} else if a.libraries != nil {
@@ -855,7 +861,12 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			return 0
 		}
 		return a.personalize.LayoutVersion()
-	}, recommendationGen: a.recommendationRevision, rowGen: func() uint64 {
+	}, recommendationGen: a.recommendationRevision, now: a.fixtureClock(), rowConfigGen: a.cfg.Generation, liveHomeRevision: func(ctx context.Context, viewer *core.User) string {
+		if a.livetv == nil || !a.cfg.Read().LiveTV.AppsOffered() {
+			return ""
+		}
+		return a.livetv.HomeOnNowRevision(core.WithLiveApp(ctx, string(protocol)), viewer)
+	}, rowGen: func() uint64 {
 		if stepAside == nil {
 			return 0
 		}
@@ -954,8 +965,11 @@ type surfaceExperience struct {
 	detail                detailPersonalization
 	generation            func(context.Context) (int64, error)
 	rowGen                func() uint64
+	rowConfigGen          func() uint64
+	liveHomeRevision      func(context.Context, *core.User) string
 	layoutGen             func() uint64
 	recommendationGen     func(int64) uint64
+	now                   func() time.Time
 	rowWatchlist          func(context.Context, int64) (experience.WatchlistRevision, error)
 	rowWatch              func(context.Context, int64) (experience.WatchRevision, error)
 	posters               func(context.Context, core.MediaType, int) ([]core.Title, error)
@@ -1569,6 +1583,8 @@ type rowCacheRevision struct {
 	layout          uint64
 	policy          int64
 	stepAside       uint64
+	config          uint64
+	liveHome        string
 	watchlist       experience.WatchlistRevision
 	watch           experience.WatchRevision
 }
@@ -1613,7 +1629,13 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 		return s.loadRows(ctx, req, issue)
 	}
 	key, stepAside := s.rowCacheKey(req)
-	gen := rowCacheRevision{stepAside: stepAside, recommendations: s.libraryRecommendationRevision(req)}
+	gen := rowCacheRevision{stepAside: stepAside, recommendations: s.rowRecommendationRevision(req)}
+	if s.rowConfigGen != nil {
+		gen.config = s.rowConfigGen()
+	}
+	if s.liveHomeRevision != nil && req.Placement == frontend.PlacementHome && req.Viewer != nil {
+		gen.liveHome = s.liveHomeRevision(ctx, req.Viewer)
+	}
 	if s.layoutGen != nil {
 		gen.layout = s.layoutGen()
 	}
@@ -1631,7 +1653,7 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 		}
 		gen.watch = watch
 	}
-	if s.rowWatchlist != nil && req.Viewer != nil && req.Placement == frontend.PlacementHome {
+	if s.rowWatchlist != nil && req.Viewer != nil {
 		rev, err := s.rowWatchlist(ctx, req.Viewer.ID)
 		if err != nil {
 			return nil, err
@@ -1671,15 +1693,18 @@ func (s *surfaceExperience) readRows(ctx context.Context, req frontend.RowReques
 	return rows, nil
 }
 
-func (s *surfaceExperience) libraryRecommendationRevision(req frontend.RowRequest) uint64 {
-	if s.recommendationGen != nil && req.Viewer != nil && req.Placement == frontend.PlacementLibrary {
+func (s *surfaceExperience) rowRecommendationRevision(req frontend.RowRequest) uint64 {
+	if s.recommendationGen != nil && req.Viewer != nil && (req.Placement == frontend.PlacementHome || req.Placement == frontend.PlacementLibrary) {
 		return s.recommendationGen(req.Viewer.ID)
 	}
 	return 0
 }
 
 func (s *surfaceExperience) checkRowCacheRevision(ctx context.Context, req frontend.RowRequest, gen rowCacheRevision) error {
-	if s.libraryRecommendationRevision(req) != gen.recommendations {
+	if s.rowRecommendationRevision(req) != gen.recommendations {
+		return viewerpolicy.ErrChanged
+	}
+	if s.rowConfigGen != nil && s.rowConfigGen() != gen.config {
 		return viewerpolicy.ErrChanged
 	}
 	if s.layoutGen != nil && s.layoutGen() != gen.layout {
@@ -1709,7 +1734,7 @@ func (s *surfaceExperience) refreshRows(parent context.Context, key string, gen 
 		}
 		s.rowMu.Unlock()
 	}()
-	if s.libraryRecommendationRevision(req) != gen.recommendations {
+	if s.rowRecommendationRevision(req) != gen.recommendations {
 		return
 	}
 	rows, err := s.loadRows(ctx, req, issue)
@@ -1741,7 +1766,7 @@ func (s *surfaceExperience) rowCacheKey(req frontend.RowRequest) (string, uint64
 	if limit <= 0 {
 		limit = 50
 	}
-	key := fmt.Sprintf("%s\n%d\n%q\n%q\n%q\n%s\n%s\n%s\n%d\n%t", s.protocol, viewer, req.Device.ID, req.Device.Language, situationFor(req).Device, req.Placement, req.ViewID, req.Purpose, limit, ready)
+	key := fmt.Sprintf("%s\n%d\n%q\n%q\n%q\n%s\n%s\n%q\n%s\n%d\n%t", s.protocol, viewer, req.Device.ID, req.Device.Language, situationFor(req).Device, req.Placement, req.ViewID, req.Tab, req.Purpose, limit, ready)
 	// Home stays cached for the TTL. Catalogue write generation is not part of
 	// the key: a background title refresh bumps it on every provider hydrate
 	// and was forcing the next Home to rebuild. Step-aside revision is rare and
@@ -1781,7 +1806,11 @@ func cloneRowEntries(in []frontend.RowEntry) []frontend.RowEntry {
 }
 
 func (s *surfaceExperience) loadRows(ctx context.Context, req frontend.RowRequest, issue bool) ([]frontend.Row, error) {
-	ctx = availability.WithDiscoveryMemo(livetv.WithChannelMemo(context.WithValue(ctx, experienceSituationKey{}, situationFor(req))))
+	sit := situationFor(req)
+	if s.now != nil {
+		sit = situationAt(req, s.now())
+	}
+	ctx = rowSnapshotContext(ctx, sit)
 	var rows []frontend.Row
 	var err error
 	if issue {

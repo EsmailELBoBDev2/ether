@@ -30,6 +30,7 @@ type HubContext struct {
 	Weekend   bool      `json:"weekend"`
 	Now       time.Time `json:"now"`
 	SectionID int       `json:"sectionId,omitempty"`
+	Tab       string    `json:"-"`
 	// HomeScoped marks a library-scoped Home request (such as Plex
 	// /hubs/promoted?contentDirectoryID=N): rows remain scoped to the
 	// section's media type and library membership, while layout policies and

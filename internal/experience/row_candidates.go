@@ -117,6 +117,7 @@ func (c CandidateComposer) Rows(ctx context.Context, req frontend.RowRequest, si
 			return nil, core.ErrNotFound
 		}
 		sit.LibraryID = id
+		sit.Tab = req.Tab
 		return c.Ranker.Library(ctx, req.Viewer, kind, sit, req.Limit, allow)
 	default:
 		return nil, core.ErrNotFound

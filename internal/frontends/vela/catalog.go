@@ -587,6 +587,10 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 		}
 	}
 	libraryID := r.URL.Query().Get("libraryId")
+	tab := strings.TrimSpace(r.URL.Query().Get("tab"))
+	if tab != "" && (placement != frontend.PlacementLibrary || libraryID == "") {
+		return nil, false, frontend.ErrInvalidPreferences
+	}
 	var matched *frontend.View
 	if placement == frontend.PlacementLibrary && libraryID != "" {
 		visibleViews, err := i.host.Experience.Views(r.Context(), v)
@@ -595,7 +599,16 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 		}
 		for idx := range visibleViews {
 			if visibleViews[idx].ID == libraryID {
-				matched = &visibleViews[idx]
+				view := visibleViews[idx]
+				activeTab, err := libraryRowsTab(view, tab)
+				if err != nil {
+					return nil, false, err
+				}
+				if activeTab != nil {
+					tab = activeTab.ID
+				}
+				view = rowsTabView(view, activeTab)
+				matched = &view
 				break
 			}
 		}
@@ -676,7 +689,7 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 		row.RankedTop10 = row.RankedTop10 || meta.Layout.RankedTop10
 		rows = append(rows, row)
 	} else if useRowViews {
-		vv, e := views.ListRowViews(r.Context(), frontend.RowViewRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", Placement: placement, ViewID: libraryID, Item: item, Refresh: refresh})
+		vv, e := views.ListRowViews(r.Context(), frontend.RowViewRequest{Viewer: v, Device: requestDevice(r), Protocol: "vela", Placement: placement, ViewID: libraryID, Tab: tab, Item: item, Refresh: refresh})
 		if e != nil {
 			return nil, false, e
 		}
@@ -752,7 +765,7 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 		}
 	} else {
 		var e error
-		rows, e = i.host.Experience.Rows(r.Context(), frontend.RowRequest{Viewer: v, Device: requestDevice(r), Placement: placement, ViewID: libraryID, Item: item, Limit: rowItemLimit(r)})
+		rows, e = i.host.Experience.Rows(r.Context(), frontend.RowRequest{Viewer: v, Device: requestDevice(r), Placement: placement, ViewID: libraryID, Tab: tab, Item: item, Limit: rowItemLimit(r)})
 		if e != nil {
 			return nil, false, e
 		}

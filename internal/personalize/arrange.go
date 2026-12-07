@@ -793,6 +793,7 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 		arranged = e.finalizeHomeRowsWithDefault(ctx, user, hc, section, rows, situation.DefaultMaxRows)
 	}
 	libs := e.presentationLibraries(ctx)
+	_, tab, _ := e.pageKeyFor(ctx, section).Library()
 	if !fill && user != nil {
 		arranged = e.withSurfaceRows(ctx, arranged, e.planFor(ctx, user.ID, section), user.ID, hc, byID)
 	}
@@ -817,7 +818,7 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 		candidate.HideWatched = row.Look.HideWatched
 		candidate.Title = row.Title
 		own := candidate.Present
-		candidate.Present = presentationFor(row, libs, situation.LibraryID)
+		candidate.Present = presentationFor(row, libs, situation.LibraryID, tab)
 		// The row's own default look (a plugin shelf's declared layout)
 		// applies when the page leaves the look to the source.
 		if candidate.Present.Layout == "" {
@@ -904,7 +905,7 @@ func (e *Engine) presentationLibraries(ctx context.Context) map[core.LibraryID]c
 }
 
 // presentationFor is how previews and apps should draw an arranged row.
-func presentationFor(row core.HomeRow, libs map[core.LibraryID]core.PageLibrary, pageLibrary int) core.RowPresentation {
+func presentationFor(row core.HomeRow, libs map[core.LibraryID]core.PageLibrary, pageLibrary int, pageTab string) core.RowPresentation {
 	if row.Present.Surface != nil {
 		return row.Present
 	}
@@ -917,6 +918,14 @@ func presentationFor(row core.HomeRow, libs map[core.LibraryID]core.PageLibrary,
 	lib := row.Library
 	if lib == 0 {
 		lib = core.LibraryID(pageLibrary)
+	}
+	if p.Card == "" && pageTab != "" {
+		for _, tab := range libs[core.LibraryID(pageLibrary)].RowsTabs {
+			if tab.Key == pageTab {
+				p.Card = tab.Card
+				break
+			}
+		}
 	}
 	if l, ok := libs[lib]; ok {
 		p.Experience = l.Experience

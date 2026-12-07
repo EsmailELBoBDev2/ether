@@ -3315,6 +3315,9 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 	}
 	steppedDownSlot := core.IsExplicitVersionSlotSelector(s.prefer) && g.res != nil && !g.res.MatchesVersion(s.prefer)
 	if m.resume == nil || g.res == nil || len(g.res.NZB) == 0 || steppedDownSlot {
+		if m.resume != nil && g.res != nil && len(g.res.NZB) == 0 && !steppedDownSlot {
+			m.forgetOtherResume(s.ident.userID, s.ident.key, g.res.Release.ID)
+		}
 		if g.res != nil || s.ident.key.IsPluginKey() {
 			var rel core.Release
 			var nzb []byte
@@ -3387,6 +3390,31 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 		m.persistReleaseProbe(ctx, rec.release, nzb, info)
 		if rec.key.IsPluginKey() {
 			m.persistItemProbe(ctx, rec.key, info)
+		}
+	}()
+}
+
+// forgetOtherResume drops a user's remembered release for key when another
+// release now serves it. A source without an NZB (an add-on stream, debrid,
+// a library file) gets no resume record of its own, so the old record would
+// still name the release that served before: a re-request, such as Vela
+// restarting a stalled session, reopened that release instead of this one.
+// The next prepare resolves afresh. A record of the same release is kept.
+func (m *Manager) forgetOtherResume(userID int64, key core.RatingKey, serving string) {
+	if live := m.resume.livePoint(userID, key); live != nil && live.Release.ID != serving {
+		m.resume.forgetFresh(userID, key)
+	}
+	m.beginResumeSave()
+	go func() {
+		defer m.endResumeSave()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		rec, err := m.resume.get(ctx, userID, key)
+		if err != nil || rec == nil || rec.releaseID == serving {
+			return
+		}
+		if err := m.resume.delete(ctx, userID, key); err != nil {
+			m.log.Warn("forget replaced resume record failed", "key", key, "err", err)
 		}
 	}()
 }

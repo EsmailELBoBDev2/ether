@@ -368,9 +368,10 @@ func (pl *pagePlan) matchBase(row core.HomeRow) *rule {
 	if r := pl.bySrc[sourceKey(src, param)]; r != nil {
 		return r
 	}
-	// A cold Home can supply its own fallback when the ranker has no
-	// discovery candidates. Bind it only to an unscoped Recently Added rule.
-	if strings.HasPrefix(row.HubID, "library.recent.") {
+	// Home's native and fallback shelves use protocol-specific IDs.
+	// Bind them to the unscoped Recently Added rule. Scoped rules are
+	// served by their derived row IDs above.
+	if strings.HasPrefix(core.RowPlacementHub(row.HubID), "library.recent.") {
 		for _, r := range pl.derived {
 			if r.Source == KindRecentlyAdded && len(r.row.Scope.Libraries) == 0 && !r.row.Scope.PerLibrary {
 				return r

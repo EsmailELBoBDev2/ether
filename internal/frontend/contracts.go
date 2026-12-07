@@ -1614,6 +1614,9 @@ type TrickplayOffer struct {
 	CoverageUntil time.Duration
 	Revision      uint64
 	Generating    bool
+	// Failed suppresses a speculative pre-play offer for an active source.
+	// It is only set on an absent offer.
+	Failed bool
 }
 
 // TrickplaySheetResult is one rendered or revalidated trickplay sheet.
@@ -1633,8 +1636,8 @@ func TrickplayCacheKey(s *PlaySession) string { return core.TrickplayCacheKey(s)
 type TrickplayCanceler interface{ CancelTrickplay(string) }
 
 // TrickplayTiles serves preview sheets for an item the viewer may play.
-// The broker owns release identity and generation. A false offer means no
-// frame exists yet, which clients render as an empty trickplay map.
+// The broker owns release identity and generation. An absent offer with
+// Failed set must not be replaced by a speculative pre-play offer.
 type TrickplayTiles interface {
 	TrickplayOffer(context.Context, SessionAccess, core.RatingKey) (TrickplayOffer, bool)
 	TrickplaySheet(context.Context, SessionAccess, core.RatingKey, int) ([]byte, error)

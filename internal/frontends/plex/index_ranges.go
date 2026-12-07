@@ -156,9 +156,13 @@ func (s *Server) servePreviewIndex(w http.ResponseWriter, r *http.Request, key f
 						w.Header().Set("Retry-After", "1")
 					}
 					writeHTTPError(w, http.StatusNotFound)
-				} else {
-					s.previewSource(r.Context(), ps, true, nil)
+					return
+				}
+				if s.previewSource(r.Context(), ps, true, nil) ||
+					(rangeHeader != "" && s.previewSource(r.Context(), ps, true, &at)) {
 					previewPending(w)
+				} else {
+					writeHTTPError(w, http.StatusNotFound)
 				}
 				return
 			}

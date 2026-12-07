@@ -91,7 +91,7 @@ func (i *instance) attachTrickplay(r *http.Request, viewer *frontend.Viewer, key
 	}
 	ctx := i.identityContext(r)
 	offer, ok := tiles.TrickplayOffer(ctx, frontend.SessionAccess{Viewer: viewer, Device: device(r), Protocol: i.protocol}, key)
-	if !ok {
+	if !ok && !offer.Failed {
 		// Some apps fetch item detail only before playing. Advertise the
 		// shape from the already-loaded runtime without resolving a release.
 		duration, _ := dto["RunTimeTicks"].(int64)
@@ -200,7 +200,7 @@ func (i *instance) thumbnailSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offer, available := tiles.TrickplayOffer(ctx, access, title.Key)
-	if !available {
+	if !available && !offer.Failed {
 		if capability, supported := i.host.Sessions.(frontend.SourceTrickplay); supported && capability.SourceTrickplay(ctx, nil, false, nil) {
 			offer, available = frontend.DescribeTrickplay(title.Runtime, frontend.TrickplayCoarseInterval, 320)
 		}

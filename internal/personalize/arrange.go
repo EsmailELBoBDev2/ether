@@ -32,7 +32,7 @@ const (
 
 // arrangePage arranges rows under a page plan. def bounds legacy automatic picks.
 func arrangePage(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int) []core.HomeRow {
-	return dedupeComposedRows(arrangePageRows(rows, pl, user, hc, def), nil, !strings.EqualFold(hc.Product, "Vela"))
+	return dedupeComposedRows(arrangePageRows(rows, pl, user, hc, def), nil, true)
 }
 
 // The engine drafts its own rows. Utility producers only meet after layout,
@@ -105,6 +105,14 @@ func dedupeComposedRows(rows []core.HomeRow, observe core.RowPreviewObserver, de
 		}
 	}
 	return rows
+}
+
+// Vela refreshes both progress purposes independently and uses Next Up to
+// choose episode actions. The console uses the same candidates for a preview
+// and can show the deduped shelves.
+func dedupeContinuationFor(ctx context.Context, protocol core.Protocol) bool {
+	_, preview := previewKey(ctx)
+	return preview || protocol != "vela"
 }
 
 func arrangePageRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, def int) []core.HomeRow {
@@ -743,11 +751,7 @@ func (e *Engine) finalizeHomeRowsForSituation(ctx context.Context, user *core.Us
 	} else {
 		arranged = arrangePageRows(rows, pl, user.ID, hc, def)
 	}
-	// Vela refreshes both progress purposes independently and uses Next Up
-	// to select episode actions. Keep its feed intact. The console uses the
-	// same candidates and can still show the deduped shelves.
-	_, preview := previewKey(ctx)
-	arranged = dedupeComposedRows(arranged, observe, preview || !strings.EqualFold(hc.Product, "Vela"))
+	arranged = dedupeComposedRows(arranged, observe, dedupeContinuationFor(ctx, situation.Protocol))
 	out := []core.HomeRow{}
 	for _, row := range arranged {
 		if !row.Hidden {
@@ -912,7 +916,8 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 			return nil, core.ErrUnauthorized
 		}
 		hc.Now = hc.Now.In(e.loc)
-		for _, row := range arrangePage(rows, e.planFor(ctx, user.ID, section), user.ID, hc, legacyHomePicks) {
+		placed := arrangePageRows(rows, e.planFor(ctx, user.ID, section), user.ID, hc, legacyHomePicks)
+		for _, row := range dedupeComposedRows(placed, nil, dedupeContinuationFor(ctx, situation.Protocol)) {
 			if !row.Hidden {
 				arranged = append(arranged, row)
 			}

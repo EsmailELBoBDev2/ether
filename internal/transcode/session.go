@@ -137,10 +137,7 @@ type sessionInput struct {
 	inputLease             core.EncoderInputLease
 	inputHeaders           map[string]string
 	input                  string
-	// clockInput is the input whose run wrote the retained fMP4 clock. Only a
-	// run reading that same input may be forced onto it (a short-video tail
-	// restart); a swapped-in source must match the clock on its own or be refused.
-	clockInput          string
+
 	info                core.MediaInfo
 	decision            core.Decision
 	softwareDecode      bool // decoder failed; retain hardware encoder
@@ -275,6 +272,11 @@ type sessionDelivery struct {
 	// fmp4Edits is, per HLS fMP4 init scope, the edits of the first init
 	// published there: the clock later runs are held to (fmp4_edit.go).
 	fmp4Edits map[clockScope]map[string]trackEdit
+	fmp4Inits map[clockScope]fmp4Init
+	// Replacement clocks have distinct map URIs. Keep every advertised init
+	// available for the lifetime of the session.
+	fmp4InitVersions map[clockScope]string // track and run sequence
+	fmp4ResetTracks  map[int]bool
 }
 
 // sessionAdaptation owns one aspect of the session. Fields are guarded by Session.mu.

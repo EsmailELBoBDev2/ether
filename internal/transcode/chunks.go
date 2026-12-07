@@ -1197,6 +1197,12 @@ func (s *Session) isPreroll(r *run, cr *chunkRun, c fmp4Chunk) (preroll bool, he
 	if t < 0 || t >= len(s.done) {
 		t = 0
 	}
+	if (r.edits != nil && r.edits.newClock) || s.fmp4Inits[clockScope{t, r.startSeg}].reset {
+		s.mu.Unlock()
+		// The new init needs its own opening GOP. An alias pointing into the
+		// previous clock cannot provide that GOP.
+		return c.end <= cr.startAt+cr.sl.tol, -1
+	}
 	held = -1
 	if slot < r.startSeg && s.done[t][slot] && (s.emptyAliasSize() == 0 || s.coveringSegLocked(t, slot) >= 0) {
 		held = slot
@@ -1549,7 +1555,7 @@ func (s *Session) collectChunks(r *run, exited bool) {
 			// keeps the segment and the stream valid; a request that does
 			// not continue the stream (a seek) is served the GOP instead
 			// (Session.decodableMKVLocked).
-			if os.WriteFile(dst, s.emptyFragmentLocked(n), 0o644) != nil {
+			if os.WriteFile(dst, s.emptyFragmentLocked(t, n), 0o644) != nil {
 				continue
 			}
 		case sg.alias >= 0 && s.container == ContainerFMP4 && !s.isDASH():
@@ -1558,7 +1564,7 @@ func (s *Session) collectChunks(r *run, exited bool) {
 			// the covering GOP's backward tfdt stalls playback in a resync
 			// loop. Serve an empty fragment in order and the covering GOP
 			// on a seek (Session.decodableMKVLocked).
-			if os.WriteFile(dst, s.emptyFragmentLocked(n), 0o644) != nil {
+			if os.WriteFile(dst, s.emptyFragmentLocked(t, n), 0o644) != nil {
 				continue
 			}
 		case sg.alias >= 0:

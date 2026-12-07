@@ -2,6 +2,8 @@ package transcode
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -45,4 +47,24 @@ func preserveAudio(d core.Decision, old, next *core.StreamInfo) (core.Decision, 
 		return d, fmt.Sprintf("audio %s %dch/%dHz re-encoded to %s %dch/%dHz", next.Codec, next.Channels, next.SampleRate, codec, channels, rate)
 	}
 	return d, ""
+}
+
+// A copied track can have a rate the corresponding encoder cannot produce.
+// Only force rates supported by the encoder; the collector checks the actual
+// muxed clock, including codecs with a fixed MP4 timebase.
+func canEncodeAudioRate(codec string, rate int) bool {
+	switch codec {
+	case "", "aac":
+		return slices.Contains([]int{7350, 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000}, rate)
+	case "ac3", "eac3":
+		return rate == 32000 || rate == 44100 || rate == 48000
+	case "opus":
+		return rate == 48000
+	case "mp3":
+		return slices.Contains([]int{8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000}, rate)
+	case "flac":
+		return rate > 0 && rate <= 655350
+	default:
+		return rate > 0 && strings.HasPrefix(codec, "pcm")
+	}
 }

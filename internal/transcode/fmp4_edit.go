@@ -27,8 +27,8 @@ import (
 // (a governor clamp, a ramp encode switching to copy, an RTX fallback). A later run whose edits differ gets its init
 // edit rewritten to the retained one and every fragment's decode time
 // moved by the difference, which keeps each sample's presentation time.
-// Output that cannot be corrected exactly fails the run; it is never
-// published.
+// A replacement input with a different timescale starts a new init scope.
+// Other output that cannot be corrected exactly fails the run.
 
 // trackEdit is one track's ID, media timescale and edit shift
 // (trackInit.EditShift, in that timescale). A player holding an init
@@ -48,7 +48,7 @@ func (ret trackEdit) continues(t trackEdit) error {
 		return fmt.Errorf("fmp4: track %d where the retained init has track %d", t.id, ret.id)
 	}
 	if t.scale != ret.scale {
-		return fmt.Errorf("fmp4: track %d counts in %d where the retained init counts in %d", t.id, t.scale, ret.scale)
+		return fmt.Errorf("%w: track %d counts in %d where the retained init counts in %d", errFMP4Timescale, t.id, t.scale, ret.scale)
 	}
 	return nil
 }
@@ -76,7 +76,8 @@ func initEdits(b []byte) (map[string]trackEdit, []trackInit, error) {
 // runEdits is a run's correction onto the retained clock, owned by the
 // goroutine collecting its output.
 type runEdits struct {
-	ready bool
+	ready    bool
+	newClock bool
 	// own are the run's edits as ffmpeg wrote them, before any rewrite.
 	own map[string]trackEdit
 	// delta is what each track's decode times move back by (track ID).
@@ -98,6 +99,8 @@ type runEdits struct {
 	// failed: the run's output could not be held to the clock.
 	failed bool
 }
+
+var errFMP4Timescale = errors.New("fmp4: timescale mismatch")
 
 var errNoEditList = errors.New("has no edit list to move")
 
@@ -521,10 +524,49 @@ func checkPublishedEdits(retained map[string]trackEdit, initPath string) (map[st
 // first segment (runs end at mode changes, so they stay inside one).
 type clockScope struct{ track, from int }
 
-// clockLocked is run r's init scope on track t and its retained clock
+type fmp4Init struct {
+	path, input string
+	seq         int
+	reset       bool // a replacement required a new clock
+}
+
+func (s *Session) canChangeClockLocked(r *run, c clockScope) bool {
+	init := s.fmp4Inits[c]
+	if init.path == "" || init.input == r.spec.Input {
+		return false
+	}
+	// A seek may restart before media the player already holds. Only adopt a
+	// new clock when no published segments in this run would be relabelled.
+	for n := range s.done[c.track] {
+		if n >= r.startSeg && (r.planEnd <= 0 || n < r.planEnd) {
+			return false
+		}
+	}
+	return true
+}
+
+func prepareRunClock(r *run, retained map[string]trackEdit, path string, canChange bool) error {
+	err := prepareRunEditsForPath(r, retained, path)
+	if !canChange || !errors.Is(err, errFMP4Timescale) {
+		return err
+	}
+	if err := prepareRunEditsForPath(r, nil, path); err != nil {
+		return err
+	}
+	for handler := range retained {
+		if _, ok := r.edits.own[handler]; !ok {
+			r.edits = nil
+			return err
+		}
+	}
+	r.edits.newClock = true
+	return nil
+}
+
+// clockLocked is the init scope at seg on track t and its retained clock
 // (nil none yet).
-func (s *Session) clockLocked(r *run, t int) (clockScope, map[string]trackEdit) {
-	from := max(r.startSeg, 0)
+func (s *Session) clockLocked(seg, t int) (clockScope, map[string]trackEdit) {
+	from := max(seg, 0)
 	for from > 0 && !s.discontBeforeLocked(t, from) {
 		from--
 	}
@@ -553,9 +595,10 @@ func (s *Session) moveOntoRetained(r *run, path string) error {
 	}
 	if r.edits == nil || !r.edits.ready {
 		s.mu.Lock()
-		_, retained := s.clockLocked(r, runTrack(s, r))
+		scope, retained := s.clockLocked(r.startSeg, runTrack(s, r))
+		canChange := s.canChangeClockLocked(r, scope)
 		s.mu.Unlock()
-		if err := prepareRunEditsForPath(r, retained, path); err != nil {
+		if err := prepareRunClock(r, retained, path, canChange); err != nil {
 			return err
 		}
 	}
@@ -568,8 +611,8 @@ func (s *Session) moveOntoRetainedLocked(r *run, t int, path string) error {
 		return nil
 	}
 	if r.edits == nil || !r.edits.ready {
-		_, retained := s.clockLocked(r, t)
-		if err := prepareRunEditsForPath(r, retained, path); err != nil {
+		scope, retained := s.clockLocked(r.startSeg, t)
+		if err := prepareRunClock(r, retained, path, s.canChangeClockLocked(r, scope)); err != nil {
 			return err
 		}
 	}
@@ -599,11 +642,16 @@ func (re *runEdits) shift(path string) error {
 // holdInitEditsLocked checks run r's init against its retained clock on
 // track t before it is published, capturing the clock from the first
 // init published in the scope.
-func (s *Session) holdInitEditsLocked(r *run, t int) error {
+func (s *Session) holdInitEditsLocked(r *run, t int, rel string) error {
 	if !s.heldToClock(r) || (r.edits != nil && r.edits.published) {
 		return nil
 	}
-	c, retained := s.clockLocked(r, t)
+	c, retained := s.clockLocked(r.startSeg, t)
+	newClock := r.edits != nil && r.edits.newClock
+	if newClock {
+		c.from = r.startSeg
+		retained = nil
+	}
 	if r.edits != nil && (len(r.edits.absent) > 0 || r.edits.keepInit) {
 		if retained == nil || s.initFileLocked(t) == "" {
 			return errors.New("fmp4: no retained init for partial track init")
@@ -632,6 +680,25 @@ func (s *Session) holdInitEditsLocked(r *run, t int) error {
 		s.fmp4Edits = map[clockScope]map[string]trackEdit{}
 	}
 	s.fmp4Edits[c] = edits
+	if s.fmp4Inits == nil {
+		s.fmp4Inits = map[clockScope]fmp4Init{}
+	}
+	if s.fmp4Inits[c].path == "" || newClock {
+		s.fmp4Inits[c] = fmp4Init{path: rel, input: r.spec.Input, seq: r.seq, reset: newClock}
+		if s.fmp4InitVersions == nil {
+			s.fmp4InitVersions = map[clockScope]string{}
+		}
+		s.fmp4InitVersions[clockScope{t, r.seq}] = rel
+		if newClock {
+			if s.fmp4ResetTracks == nil {
+				s.fmp4ResetTracks = map[int]bool{}
+			}
+			s.fmp4ResetTracks[t] = true
+		}
+		if s.fmp4ResetTracks[t] {
+			s.playlist = nil
+		}
+	}
 	if r.edits == nil {
 		r.edits = &runEdits{shifted: map[string]bool{}}
 	}

@@ -2392,6 +2392,11 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	catState := c.loadSearchCatState(ctx, searchIdentity(cfg))
 	packsFirst := core.SeasonLookupFrom(ctx) != nil
 	key := cacheKey(c, req) + "|rescue"
+	stremioFilmNZB := req.UsenetOnly && req.Type == core.TypeMovie && cfg.IsStremio()
+	if stremioFilmNZB {
+		// Ordinary film rescues never queried the add-on.
+		key += "|stremio-nzb"
+	}
 	if packsFirst {
 		key += "|packs-first"
 	}
@@ -2468,6 +2473,12 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 			}
 			appendUnique(rs)
 			return nil
+		}
+		if stremioFilmNZB {
+			// URL add-ons can return NZBs and have no alternate-title query.
+			if err := run(req); err != nil {
+				return merged, err
+			}
 		}
 		if !cfg.IsStremio() && !cfg.IsAddon() {
 			if req.OriginalTitle != "" && !releaseparse.TitlesMatch(req.OriginalTitle, req.Title) {

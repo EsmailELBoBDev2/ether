@@ -158,7 +158,11 @@ const maxMoreCandidatePasses = 8
 // openInitial finds and opens the first release of a session: the stored
 // resume release when it was resolved for the same profile, else the
 // resolver's answer, moving to the next candidate when a release fails.
-func (m *Manager) openInitial(ctx context.Context, s *session, profile core.QualityProfile) (selected *generation, err error) {
+func (m *Manager) openInitial(ctx context.Context, s *session, profile core.QualityProfile) (*generation, error) {
+	return m.selectInitial(ctx, s, profile, nil)
+}
+
+func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
 	original := ""
 	if s.title != nil {
@@ -382,11 +386,36 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 	rt.onRejected = func(r core.Release) {
 		m.notePreferredOpenFailure(ctx, s, r.ID, r.ID, fmt.Errorf("probe %s: %w: runtime doesn't match this title", r.Name, core.ErrReleaseRejected))
 	}
+	var usenetLimitErr error
+	defer func() {
+		if selected == nil && usenetLimitErr != nil && ctx.Err() == nil && searchExhausted(err) {
+			err = usenetLimitErr
+		}
+	}()
 	adoptInitial := func(g *generation, extraTried ...string) (*generation, error) {
+		admitted := false
 		if s.offlineOriginal == nil && len(audioRejected) == 0 {
 			if alt := m.preferVideoCopy(ctx, s, profile, g, tried); alt != nil {
+				var err error
+				if admit != nil {
+					err = admit(alt)
+				}
+				if err == nil {
+					m.dropGeneration(g)
+					g, admitted = alt, true
+				} else {
+					m.dropGeneration(alt)
+					if !errors.Is(err, core.ErrStreamLimit) {
+						m.dropGeneration(g)
+						return nil, err
+					}
+				}
+			}
+		}
+		if admit != nil && !admitted {
+			if err := admit(g); err != nil {
 				m.dropGeneration(g)
-				g = alt
+				return nil, err
 			}
 		}
 		rt.commitPendingRejections(m.ctx, m, s)
@@ -505,10 +534,19 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 				}
 			}
 			audioRejected = append(audioRejected, out.audioRejected...)
-			alternates = out.remaining
 			if out.g != nil {
-				return adoptInitial(out.g)
+				g, err := adoptInitial(out.g)
+				if !errors.Is(err, core.ErrStreamLimit) || ctx.Err() != nil {
+					return g, err
+				}
+				usenetLimitErr, searchIncomplete, allUncached = err, true, false
+				// The race canceled the other opens when it found a winner.
+				// Keep those candidates eligible for the next attempt.
+				tried = append(tried, out.g.releaseID())
+				attempt += out.attempted
+				continue
 			}
+			alternates = out.remaining
 			if out.fallbackGen != nil {
 				fallbackGen = out.fallbackGen
 				fallbackBurned = out.fallbackBurned
@@ -835,7 +873,15 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 			}
 		}
 		if err == nil {
-			return adoptInitial(g)
+			selected, admitErr := adoptInitial(g)
+			if !errors.Is(admitErr, core.ErrStreamLimit) || s.exact || strictPin || ctx.Err() != nil {
+				return selected, admitErr
+			}
+			usenetLimitErr, searchIncomplete, allUncached = admitErr, true, false
+			tried = append(tried, res.Release.ID)
+			alternates = res.Alternates
+			res, cached, fromResume = nil, nil, false
+			continue
 		}
 		if ctx.Err() != nil {
 			if !s.exact && errors.Is(ctx.Err(), context.DeadlineExceeded) && m.ctx.Err() == nil {
@@ -927,6 +973,9 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 	}
 	if capFallbackAttempted && lastCapErr != nil {
 		return nil, lastCapErr
+	}
+	if usenetLimitErr != nil {
+		return nil, usenetLimitErr
 	}
 	return nil, releasesFailed(len(tried), lastErr, allUncached)
 }

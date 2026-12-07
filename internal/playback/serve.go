@@ -492,8 +492,9 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 			continue
 		}
 		var at time.Duration
+		usenetFull := errors.Is(rerr, core.ErrStreamLimit)
 		switch {
-		case errors.Is(rerr, core.ErrStreamLimit):
+		case usenetFull && (freshCoordinates || pinned != nil || ctx.Err() != nil):
 			m.emitSessionFailed(s, nil, "delivery", rerr)
 			return rerr
 		case grant != nil && errors.Is(rerr, errUnconfirmed):
@@ -564,7 +565,7 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 				m.forgetUnreadable(s, g, "provider lost original file")
 			}
 			return rerr
-		case recoverableSourceFailure(rerr) && ctx.Err() == nil:
+		case (usenetFull || recoverableSourceFailure(rerr)) && ctx.Err() == nil:
 			if freshCoordinates {
 				m.emitSessionFailed(s, nil, "delivery", rerr)
 				return rerr
@@ -581,13 +582,22 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 				// A paused provider or an expired link needs a replacement.
 				boundedDirect = true
 			}
-			g.noteReadFailure(rerr)
+			reason := "source read failed during direct play"
+			if usenetFull {
+				reason = OwnerError(rerr)
+			} else {
+				g.noteReadFailure(rerr)
+			}
 			at = g.timeMapSnapshot().TimeAt(srcpos)
-			ng, err := m.failoverWith(ctx, s, g, at, failoverOpts{reason: "source read failed during direct play", strictDirect: boundedDirect})
+			ng, err := m.failoverWith(ctx, s, g, at, failoverOpts{reason: reason, strictDirect: boundedDirect, quietFailure: usenetFull})
 			if errors.Is(err, errRequireRemux) {
 				return errEndResponse
 			}
 			if err != nil {
+				if usenetFull && ctx.Err() == nil {
+					m.emitSessionFailed(s, nil, "delivery", rerr)
+					return rerr
+				}
 				if boundedDirect && ctx.Err() == nil {
 					m.Stop(s.id)
 					return errEndResponse

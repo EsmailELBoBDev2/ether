@@ -185,6 +185,12 @@ func (s *httpSession) serveProgressiveMux(w http.ResponseWriter, r *http.Request
 			s.mu.Unlock()
 			return false
 		}
+		if failed && start > written {
+			p.mu.Unlock()
+			s.mu.Unlock()
+			s.rejectProgressiveRange(w, start, written, done)
+			return true
+		}
 		replay = failed || start < written-progressiveWindow
 		if replay {
 			active := len(p.readers) > 0

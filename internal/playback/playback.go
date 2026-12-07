@@ -1557,10 +1557,22 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	openStart := time.Now()
 	var g *generation
 	var err error
+	var releaseClaim func()
+	admit := func(g *generation) error {
+		if reuseID != "" {
+			if active := m.matchVersionSwitchSource(s, g, reuseID); active != nil {
+				f.reused = active
+				return nil
+			}
+		}
+		var err error
+		releaseClaim, err = m.claimUsenetStream(ctx, s, g)
+		return err
+	}
 	if kind != nil {
-		g, err = m.openKindInitial(ctx, s)
+		g, err = m.openKindInitial(ctx, s, admit)
 	} else {
-		g, err = m.openInitial(ctx, s, profile)
+		g, err = m.selectInitial(ctx, s, profile, admit)
 	}
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {
 		var relID string
@@ -1582,7 +1594,9 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		s.mu.Lock()
 		s.closed = true
 		s.mu.Unlock()
-		f.failedSess = s
+		if !errors.Is(err, core.ErrStreamLimit) {
+			f.failedSess = s
+		}
 		log.Info("prepare failed", "err", err)
 		if !exact && digitalReleaseSearchExhausted(err) &&
 			m.deps.AwaitingDigitalRelease != nil && m.deps.AwaitingDigitalRelease(ctx, *title) &&
@@ -1595,18 +1609,9 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		}
 		return nil, err
 	}
-	if reuseID != "" {
-		if active := m.matchVersionSwitchSource(s, g, reuseID); active != nil {
-			f.reused = active
-			m.dropGeneration(g)
-			return nil, nil
-		}
-	}
-
-	releaseClaim, err := m.claimUsenetStream(ctx, s, g)
-	if err != nil {
+	if f.reused != nil {
 		m.dropGeneration(g)
-		return nil, err
+		return nil, nil
 	}
 	defer releaseClaim()
 

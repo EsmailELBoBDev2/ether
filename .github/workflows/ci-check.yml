@@ -1,0 +1,32 @@
+name: CI check
+on:
+  push:
+    branches: [ci-check-libwhen]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: gofmt -d internal/ sdk/go/ > gofmt.patch || true; cat gofmt.patch
+      - name: regenerate manifest schema and developer reference
+        run: |
+          UPDATE_MANIFEST_SCHEMA=1 go test ./internal/plugins/studio -run TestPublishedManifestSchema
+          go generate ./internal/plugins/devreference
+          git diff > devref.patch; git diff --stat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patches
+          path: |
+            gofmt.patch
+            devref.patch
+      - name: build
+        run: go build ./... && (cd sdk/go && go build ./... && go vet ./...)
+      - name: vet
+        run: go vet ./internal/plugins/... ./internal/libraries/... ./internal/app/... ./internal/experience/... ./internal/core/...
+      - name: test
+        run: go test ./internal/plugins/ ./internal/plugins/adapters/... ./internal/plugins/studio/... ./internal/plugins/devreference/... ./internal/libraries/... ./internal/experience/... ./internal/core/... 2>&1 | tail -150
+        shell: bash -o pipefail {0}

@@ -85,10 +85,10 @@ func discoveryArtworkURL(key frontend.RatingKey, kind, version, lang string) str
 type DiscoveryFeatures = frontend.DiscoveryFeatures
 
 func (s *Server) discoveryHubs(ctx context.Context, pr *Request, limit int) []hubSpec {
-	return s.discoveryHubsFor(ctx, pr, limit, false)
+	return s.discoveryHubsFor(ctx, pr, limit, false, s.visibility())
 }
 
-func (s *Server) discoveryHubsFor(ctx context.Context, pr *Request, limit int, section bool) []hubSpec {
+func (s *Server) discoveryHubsFor(ctx context.Context, pr *Request, limit int, section bool, vis frontend.Visibility) []hubSpec {
 	d := s.discovery()
 	if d == nil || pr.User == nil {
 		return nil
@@ -96,7 +96,7 @@ func (s *Server) discoveryHubsFor(ctx context.Context, pr *Request, limit int, s
 	var out []hubSpec
 	add := func(purpose frontend.RowPurpose, load func(context.Context, *frontend.User, int) ([]frontend.Hub, error)) {
 		var hubs []frontend.Hub
-		selector := s.exp().NewDiscoverySelection(frontend.DiscoverySelectionOptions{Visibility: s.visibility(), Unrestricted: func(u *frontend.User) bool { return !s.viewerRestricted(u) }})
+		selector := s.exp().NewDiscoverySelection(frontend.DiscoverySelectionOptions{Visibility: vis, Unrestricted: func(u *frontend.User) bool { return !s.viewerRestricted(u) }})
 		rows := selector.Load(ctx, pr.User, limit, func(ctx context.Context, fetch int) []frontend.DiscoveryCandidate {
 			hubs, _ = load(ctx, pr.User, fetch)
 			candidates := make([]frontend.DiscoveryCandidate, len(hubs))

@@ -20,6 +20,26 @@ func homeLayoutFacts(row model.Hub) (frontend.Hub, frontend.NeutralHomeRow) {
 	return hub, neutral
 }
 
+// libraryLayoutFacts reports the playable titles that survived painting, with
+// their catalogue facts for utility-row curation and Home overlap checks.
+func libraryLayoutFacts(row model.Hub, titles []frontend.Title) (frontend.Hub, frontend.NeutralHomeRow) {
+	hub, neutral := homeLayoutFacts(row)
+	if !strings.Contains(row.HubIdentifier, ".inprogress.") && !strings.Contains(row.HubIdentifier, ".recentlyadded.") {
+		return hub, neutral
+	}
+	byKey := make(map[string]frontend.Title, len(titles))
+	for _, title := range titles {
+		byKey[title.Key.String()] = title
+	}
+	for _, item := range row.Metadata {
+		if title, ok := byKey[item.RatingKey]; ok {
+			neutral.Items = append(neutral.Items, title)
+		}
+	}
+	hub.Items = neutral.Items
+	return hub, neutral
+}
+
 // homeProgressSpecs selects the two progress rows before the screen batches
 // its metadata reads. The rendered identities decide if On Deck is redundant.
 func (s *Server) homeProgressSpecs(ctx context.Context, pr *Request, selected map[string]bool, includeContinue bool, count int) []hubSpec {
@@ -128,7 +148,22 @@ func (s *Server) arrangeHomeRows(ctx context.Context, pr *Request, hc frontend.H
 				continue
 			}
 			if index, ok := byID[row.ID]; ok {
-				out = append(out, presentHub(rows[index], row))
+				painted := rows[index]
+				if len(hubs[index].Items) > 0 && len(hubs[index].Items) != len(row.Items) {
+					keys := make(map[string]bool, len(row.Items))
+					for _, title := range row.Items {
+						keys[title.Key.String()] = true
+					}
+					kept, ok := keepHubMetadata(painted, func(item model.Metadata) bool { return keys[item.RatingKey] })
+					if !ok {
+						continue
+					}
+					if painted.TotalSize != nil {
+						kept.TotalSize = model.Ptr(max(kept.Size, *painted.TotalSize-len(painted.Metadata)+kept.Size))
+					}
+					painted = kept
+				}
+				out = append(out, presentHub(painted, row))
 			}
 		}
 		return out
@@ -346,6 +381,19 @@ func keepHubMetadata(h model.Hub, keep func(model.Metadata) bool) (model.Hub, bo
 	h.Metadata = kept
 	h.Size = len(kept)
 	return h, true
+}
+
+// scopedHomeStyle keeps the page's explicit look and the native resume row.
+func scopedHomeStyle(row model.Hub) model.Hub {
+	if row.Layout != "" || !strings.EqualFold(row.Style, "hero") {
+		return row
+	}
+	if row.HubIdentifier != "home.continue" || len(row.Metadata) == 0 || slices.ContainsFunc(row.Metadata, func(item model.Metadata) bool {
+		return !heroReadyItem(item)
+	}) {
+		row.Style = "shelf"
+	}
+	return row
 }
 
 // heroReadyHomeHubs applies Home's default spotlight to rows without an

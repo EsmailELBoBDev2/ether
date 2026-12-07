@@ -109,7 +109,9 @@ func (e *Engine) PageSources(ctx context.Context, key core.PageKey) (core.PageSo
 			if s.Library != 0 && s.Library != l.ID {
 				continue
 			}
-			if hasCaps(l.Caps, s.Needs) {
+			plexLibraryPlaylists := key != core.PageHome && s.Kind == KindLibraryPlaylists && l.Plugin == "" &&
+				(l.MediaType == core.TypeMovie || l.MediaType == core.TypeShow)
+			if plexLibraryPlaylists || hasCaps(l.Caps, s.Needs) {
 				ps.Libraries = append(ps.Libraries, l.ID)
 			}
 		}

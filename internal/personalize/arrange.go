@@ -532,6 +532,8 @@ func hubKind(id string) string {
 		return KindRecentlyAdded
 	case id == "home.ondeck":
 		return KindUpNext
+	case strings.HasPrefix(id, "recent.library.playlists."):
+		return KindLibraryPlaylists
 	case strings.Contains(id, "playlist"):
 		return KindPlaylists
 	}

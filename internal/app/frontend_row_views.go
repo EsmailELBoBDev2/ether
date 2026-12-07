@@ -37,7 +37,7 @@ func (a *App) newRowViews(protocol core.Protocol, rows *experience.RowsService, 
 	if protocol == "vela" {
 		d.HomeRowsRevision = a.velaHomeRowsRevision
 		d.ListingRevision = func(ctx context.Context, viewer *core.User, now time.Time) (string, error) {
-			revision, err := a.personalize.PrepareVelaListing(ctx, viewer, now)
+			revision, err := a.personalize.PreparePageListing(ctx, viewer, now)
 			if err != nil {
 				return "", err
 			}

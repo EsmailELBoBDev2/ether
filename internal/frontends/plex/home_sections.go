@@ -278,7 +278,6 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	}()
 	pr := FromContext(ctx)
 	visibleCount := countParam(r, 12)
-	count := visibleCount
 	mc := hubContainer()
 	mc.LibrarySectionID = model.Ptr(sec.ID)
 	mc.LibrarySectionTitle = sec.Title
@@ -300,6 +299,13 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	secCopy := sec
 	hc := hubCtx{section: sec.ID, visible: visibleCount, renderSec: &secCopy}
 	pc := s.hubContext(pr, sec.ID)
+	sectionName := "library:" + strconv.Itoa(sec.ID)
+	suggestionSlots := s.pageUsesSuggestionSlots(ctx, pr, sectionName)
+	candidateCount := visibleCount
+	if suggestionSlots {
+		candidateCount = max(visibleCount, frontend.MaxPageRows)
+		hc.visible = candidateCount
+	}
 	vis := s.sectionVisibility(sec)
 	served := map[string]frontend.Hub{}
 	var layoutHubs []frontend.Hub
@@ -328,7 +334,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	}
 	provisional := false
 	if s.recommender() != nil {
-		hubs, err := s.recommendSectionFor(ctx, pr, sec, pc, s.saferFetchCount(pr.User, count))
+		hubs, err := s.recommendSectionFor(ctx, pr, sec, pc, s.saferFetchCount(pr.User, candidateCount))
 		if err != nil {
 			s.log.Warn("section hubs", "section", sec.ID, "err", err)
 		}
@@ -343,7 +349,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		}
 	}
 	// Mixed discovery rows (watchlist, Rediscover) keep only this section's titles.
-	for _, hs := range s.discoveryHubsFor(ctx, pr, count, true, vis) {
+	for _, hs := range s.discoveryHubsFor(ctx, pr, visibleCount, true, vis) {
 		if h, ok := frontend.SectionView(hs.Hub, sec.Type); ok {
 			h.Items = s.filterSectionMembers(ctx, sec, h.Items)
 			if len(h.Items) == 0 {
@@ -371,7 +377,10 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		if _, duplicate := served[row.HubIdentifier]; duplicate {
 			continue
 		}
-		hub, neutral := libraryLayoutFacts(row, pages[i].titles)
+		hub, neutral := homeLayoutFacts(row)
+		if suggestionSlots || strings.Contains(row.HubIdentifier, ".inprogress.") || strings.Contains(row.HubIdentifier, ".recentlyadded.") {
+			hub, neutral = paintedLayoutFacts(row, pages[i].titles)
+		}
 		rows = append(rows, row)
 		layoutHubs = append(layoutHubs, hub)
 		layoutNeutral = append(layoutNeutral, neutral)
@@ -393,7 +402,6 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		layoutHubs = slices.Insert(layoutHubs, at, hub)
 		layoutNeutral = slices.Insert(layoutNeutral, at, neutral)
 	}
-	sectionName := "library:" + strconv.Itoa(sec.ID)
 	mc.Hub = stableHomeHubs(pr, s.arrangeHomeRows(ctx, pr, pc, sectionName, rows, layoutHubs, layoutNeutral))
 	if promotedOnly {
 		for i := range mc.Hub {
@@ -418,7 +426,13 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		}
 	}
 
-	s.log.Debug("section hubs rendered", "section", sec.ID, "user", pr.User.ID, "count", count,
+	// Apply the row budget after the designer has filled the page.
+	mc.Hub = mc.Hub[:min(visibleCount, len(mc.Hub))]
+	for i, row := range mc.Hub {
+		mc.Hub[i] = capHubCards(row, visibleCount)
+	}
+
+	s.log.Debug("section hubs rendered", "section", sec.ID, "user", pr.User.ID, "count", visibleCount,
 		"candidateRows", len(specs), "eligibleRows", len(rows), "rows", len(mc.Hub))
 	mc.Size = len(mc.Hub)
 	return homeBuild{mc: mc, served: served, section: sec.ID, provisional: provisional}
@@ -634,8 +648,12 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		return b
 	}
 
-	layout, hasLayout := s.recommender().(frontend.HomeLayoutStampSource)
-	composed := hasLayout && layout.ViewerHomeLayoutStamp() != ""
+	composed := s.designerPageActive()
+	suggestionSlots := s.pageUsesSuggestionSlots(ctx, pr, "home")
+	candidateCount := count
+	if suggestionSlots {
+		candidateCount = max(count, frontend.MaxPageRows)
+	}
 	var onlySection int
 	if composed && perDirectory && len(allowedSecs) == 1 && !wantPlaylists {
 		onlySection = allowedSecs[0].ID
@@ -704,6 +722,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	// Layout rules bind to producer IDs. Plex continuations keep the scoped
 	// wire IDs, which may add an @library suffix to those producer IDs.
 	layoutIDs := map[string]string{}
+	layoutTitles := map[string][]frontend.Title{}
 	multiSection := len(allowedSecs) > 1 || wantPlaylists
 	collectionCards := func(sec Section, pc frontend.HubContext) []frontend.Hub {
 		if sec.ID == firstSec && !shelves {
@@ -805,7 +824,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 		}
 		secCopy := sec
-		renderHC := hubCtx{visible: count, renderSec: &secCopy}
+		renderHC := hubCtx{visible: candidateCount, renderSec: &secCopy}
 		vis := s.sectionVisibility(sec)
 		secProv := false
 		var specs []hubSpec
@@ -818,7 +837,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 		}
 		if s.recommender() != nil {
-			sectionHubs, err := s.recommendSectionFor(ctx, pr, sec, pc, s.saferFetchCount(pr.User, count))
+			sectionHubs, err := s.recommendSectionFor(ctx, pr, sec, pc, s.saferFetchCount(pr.User, candidateCount))
 			if err != nil {
 				s.log.Warn("section home hubs", "section", sec.ID, "err", err)
 			}
@@ -910,6 +929,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 			for i, row := range painted[len(progress):] {
 				appendRow(row, specs[i].Hub, true)
+				if suggestionSlots && row.HubIdentifier != "" {
+					layoutTitles[libraryHubID(row.HubIdentifier, sec)] = pages[pageStart+len(progress)+i].titles
+				}
 			}
 			for _, h := range collectionCards(sec, pc) {
 				appendRow(s.renderCollectionCardHub(ctx, pr, h), h, false)
@@ -1119,7 +1141,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	}
 	allRows = append(allRows, playlistRows...)
 	if composed {
-		allRows = s.arrangeScopedHomeRows(ctx, pr, allRows, layoutIDs, rowSections, onlySection, excludeContinue)
+		allRows = s.arrangeScopedHomeRows(ctx, pr, allRows, layoutIDs, layoutTitles, rowSections, onlySection, excludeContinue)
 		if excludeContinue {
 			delete(served, "home.continue")
 			delete(served, "home.ondeck")
@@ -1128,6 +1150,13 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 
 	mc := hubContainer()
 	mc.Hub = stableHomeHubs(pr, allRows)
+	if suggestionSlots {
+		for i, row := range mc.Hub {
+			if _, ok := layoutTitles[row.HubIdentifier]; ok {
+				mc.Hub[i] = capHubCards(row, count)
+			}
+		}
+	}
 	var renamed map[string]shelfRef
 	if shelves {
 		secID := allowedSecs[0].ID
@@ -1170,11 +1199,11 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 
 // arrangeScopedHomeRows places the available library projections together
 // before selecting the requested directory's slice.
-func (s *Server) arrangeScopedHomeRows(ctx context.Context, pr *Request, rows []model.Hub, layoutIDs map[string]string, rowSections map[string]Section, onlySection int, excludeContinue bool) []model.Hub {
+func (s *Server) arrangeScopedHomeRows(ctx context.Context, pr *Request, rows []model.Hub, layoutIDs map[string]string, layoutTitles map[string][]frontend.Title, rowSections map[string]Section, onlySection int, excludeContinue bool) []model.Hub {
 	facts := make([]frontend.Hub, 0, len(rows))
 	neutral := make([]frontend.NeutralHomeRow, 0, len(rows))
 	for _, row := range rows {
-		h, n := homeLayoutFacts(row)
+		h, n := paintedLayoutFacts(row, layoutTitles[row.HubIdentifier])
 		if id := layoutIDs[row.HubIdentifier]; id != "" {
 			h.ID = id
 			n.ProducerID = id

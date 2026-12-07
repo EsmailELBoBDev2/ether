@@ -28,7 +28,7 @@ func (e *Engine) request(userID int64) *flight {
 func (e *Engine) requestModel(userID int64, fresh bool) *flight {
 	e.mu.Lock()
 	if fresh && (e.flights[userID] == nil || !e.flights[userID].fresh) {
-		delete(e.velaModels, userID)
+		delete(e.pageModels, userID)
 	}
 	if f, ok := e.flights[userID]; ok {
 		f.fresh = f.fresh || fresh
@@ -194,33 +194,44 @@ func (e *Engine) RecommendationRevision(viewerID int64) uint64 {
 	return version
 }
 
-type velaPageModel struct {
+type pageModel struct {
 	minute     int64
 	rules      int64
 	exclusions string
 	model      *userModel
 }
 
-func (e *Engine) clearVelaPageModel(viewer int64) {
+func (e *Engine) clearPageModel(viewer int64) {
 	e.mu.Lock()
-	delete(e.velaModels, viewer)
+	delete(e.pageModels, viewer)
 	e.mu.Unlock()
 }
 
-type velaFallbackObserverKey struct{}
+type pageFallbackObserverKey struct{}
 
-func (e *Engine) velaModelForPage(ctx context.Context, user *core.User, hc core.HubContext, exclusions string) *userModel {
-	model := e.velaModelFor(user, hc.Now, exclusions)
-	if pending, ok := ctx.Value(velaFallbackObserverKey{}).(*atomic.Bool); ok && pending != nil && (model == nil || model.generic) {
+func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubContext, exclusions string) *userModel {
+	if user.ID <= 0 {
+		return e.modelFor(ctx, user, false)
+	}
+	model := e.pageModelFor(user, hc.Now, exclusions)
+	if pending, ok := ctx.Value(pageFallbackObserverKey{}).(*atomic.Bool); ok && pending != nil && (model == nil || model.generic) {
 		pending.Store(true)
 	}
 	return model
 }
 
-// Keep the first model selected for this viewer and minute, including a
-// warm model. A background publication is visible in the next minute.
-// Changes to access or explicit preferences can supersede the selection.
-func (e *Engine) velaModelFor(user *core.User, at time.Time, exclusions string) *userModel {
+func (e *Engine) pageTasteModel(ctx context.Context, user *core.User, hc core.HubContext) *userModel {
+	_, exclusions, err := e.exclusions(ctx, user)
+	if err != nil {
+		return nil
+	}
+	return e.modelForPage(ctx, user, hc, exclusions)
+}
+
+// Share the selected model across clients for the minute. A new viewer can
+// use their first personal model as soon as it is ready. During a policy
+// rebuild, keep the generic selection until the next minute.
+func (e *Engine) pageModelFor(user *core.User, at time.Time, exclusions string) *userModel {
 	var rules int64
 	if e.opts.CatalogRulesRevision != nil {
 		rules = e.opts.CatalogRulesRevision(user)
@@ -229,7 +240,7 @@ func (e *Engine) velaModelFor(user *core.User, at time.Time, exclusions string) 
 	now := e.now()
 	e.mu.Lock()
 	e.users[user.ID] = *user
-	if selected, ok := e.velaModels[user.ID]; ok &&
+	if selected, ok := e.pageModels[user.ID]; ok &&
 		selected.minute == minute && selected.rules == rules && selected.exclusions == exclusions {
 		e.mu.Unlock()
 		return selected.model
@@ -240,11 +251,11 @@ func (e *Engine) velaModelFor(user *core.User, at time.Time, exclusions string) 
 		(e.opts.NotInterestedSnapshot != nil && m.preferenceSignature != exclusions) {
 		m = e.models[genericID]
 	}
-	if minute == now.Unix()/60 {
-		if e.velaModels == nil {
-			e.velaModels = make(map[int64]velaPageModel)
+	if m != nil && (!m.generic || pending != nil && pending.fresh) && minute == now.Unix()/60 {
+		if e.pageModels == nil {
+			e.pageModels = make(map[int64]pageModel)
 		}
-		e.velaModels[user.ID] = velaPageModel{minute, rules, exclusions, m}
+		e.pageModels[user.ID] = pageModel{minute, rules, exclusions, m}
 	}
 	e.mu.Unlock()
 	if pending == nil && (m == nil || m.generic || now.Sub(m.builtAt) > e.opts.ModelTTL) {
@@ -256,36 +267,36 @@ func (e *Engine) velaModelFor(user *core.User, at time.Time, exclusions string) 
 	return m
 }
 
-// PrepareVelaListing selects the model before a cached listing can bypass
+// PreparePageListing selects the model before a cached listing can bypass
 // row assembly. The manifest is keyed by the model this visit will use.
-func (e *Engine) PrepareVelaListing(ctx context.Context, viewer *core.User, at time.Time) (string, error) {
+func (e *Engine) PreparePageListing(ctx context.Context, viewer *core.User, at time.Time) (string, error) {
 	_, exclusions, err := e.exclusions(core.WithCatalogViewer(ctx, viewer), viewer)
 	if err != nil {
 		return "", err
 	}
-	model := e.velaModelFor(viewer, at, exclusions)
+	model := e.pageModelFor(viewer, at, exclusions)
 	_, intent := e.intentFor(viewer.ID, at)
 	e.mu.Lock()
-	revision := e.velaListingRevisionLocked(at, model)
+	revision := e.pageListingRevisionLocked(at, model)
 	e.mu.Unlock()
 	return revision + "." + strconv.FormatUint(intent, 36), nil
 }
 
-// VelaListingRevision identifies the selected model and the hourly ranking
+// PageListingRevision identifies the selected model and the hourly ranking
 // window for new visits. Existing row cursors keep their original snapshots.
-func (e *Engine) VelaListingRevision(viewer int64, at time.Time) string {
+func (e *Engine) PageListingRevision(viewer int64, at time.Time) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	m := e.models[viewer]
-	if selected, ok := e.velaModels[viewer]; ok && selected.minute == at.Unix()/60 {
+	if selected, ok := e.pageModels[viewer]; ok && selected.minute == at.Unix()/60 {
 		m = selected.model
 	} else if pending := e.flights[viewer]; m == nil || pending != nil && pending.fresh {
 		m = e.models[genericID]
 	}
-	return e.velaListingRevisionLocked(at, m)
+	return e.pageListingRevisionLocked(at, m)
 }
 
-func (e *Engine) velaListingRevisionLocked(at time.Time, m *userModel) string {
+func (e *Engine) pageListingRevisionLocked(at time.Time, m *userModel) string {
 	var version uint64
 	if m != nil {
 		version = m.version
@@ -1084,9 +1095,6 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	}
 	e.mu.Lock()
 	rows, at := ent.rows, ent.at
-	if !strings.EqualFold(hc.Product, "Vela") {
-		model = e.models[user.ID]
-	}
 	e.mu.Unlock()
 	var taste *Taste
 	if model != nil {

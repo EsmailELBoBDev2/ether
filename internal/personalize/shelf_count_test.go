@@ -204,6 +204,8 @@ func TestLibraryRecommendationDraftInvalidatesRememberedRows(t *testing.T) {
 		}
 	}
 	install(2, discovery, top10, trending)
+	// All clients share the first warm model for a minute.
+	hc.Now = hc.Now.Add(time.Minute)
 	if got := e.RecommendationRevision(viewer.ID); got != 2 {
 		t.Fatalf("installed revision = %d", got)
 	}
@@ -220,7 +222,7 @@ func TestLibraryRecommendationDraftInvalidatesRememberedRows(t *testing.T) {
 			t.Fatalf("wide request returned %d cards for %s, want 50", len(got[2].Items), got[2].ID)
 		}
 	}
-	preview, err := e.PreviewPage(ctx, viewer, core.LibraryPage(1, "recommended"), core.PagePreviewRequest{At: testNow})
+	preview, err := e.PreviewPage(ctx, viewer, core.LibraryPage(1, "recommended"), core.PagePreviewRequest{At: hc.Now})
 	if err != nil {
 		t.Fatal(err)
 	}

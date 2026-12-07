@@ -196,13 +196,11 @@ var _ admin.Personalization = (*personalize.Engine)(nil)
 // pluginPageCandidates returns a plugin library's candidate shelves (before
 // the page arranges them) for Recommendations previews.
 func (a *App) pluginPageCandidates(ctx context.Context, viewer *core.User, id core.LibraryID, tab string) []core.HomeRow {
-	// Vela presents every plugin library (Silo only those given a Silo
-	// type), so its experience reads the page's shelves.
 	var svc *surfaceExperience
-	if a.frontends != nil && a.frontends.velaExperience != nil {
-		svc = a.frontends.velaExperience
+	if a.frontends != nil {
+		svc = a.frontends.designerExperience
 	} else if a.pluginsRT != nil && a.pluginsRT.kindCatalog != nil {
-		if raw, err := a.newSurfaceExperience("vela"); err == nil {
+		if raw, err := a.newSurfaceExperience(designerProtocol); err == nil {
 			svc, _ = raw.(*surfaceExperience)
 		}
 	}
@@ -225,14 +223,16 @@ func (a *App) pluginPageCandidates(ctx context.Context, viewer *core.User, id co
 	return rows
 }
 
+type designerSurfaceRowsKey struct{}
+
 // recommendationAppRows previews a concrete viewer without issuing row
 // receipts or writing a cached visit. The supplied situation also covers
 // scheduled and device-specific Designer previews.
 func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key core.PageKey, hc core.HubContext, count int) ([]core.HomeRow, bool, error) {
-	if viewer.ID <= 0 || a.frontends == nil || a.frontends.velaExperience == nil {
+	if viewer.ID <= 0 || a.frontends == nil || a.frontends.designerExperience == nil {
 		return nil, false, nil
 	}
-	svc := a.frontends.velaExperience
+	svc := a.frontends.designerExperience
 	active, err := a.users.PolicyUser(ctx, viewer.ID)
 	if err != nil || active == nil {
 		// The typical-viewer simulation and synthetic diagnostic callers need
@@ -241,8 +241,8 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 	}
 	viewer = active
 	req := frontend.RowRequest{
-		Viewer: viewer, Device: frontend.Device{ID: "ether-page-preview", Product: "Vela", Platform: "tvOS"},
-		Placement: frontend.PlacementHome, Limit: 50,
+		Viewer: viewer, Device: frontend.Device{ID: "ether-page-preview"},
+		Placement: frontend.PlacementHome, Limit: frontend.MaxPageRows,
 	}
 	var pluginTab string
 	if id, tab, ok := key.Library(); ok {
@@ -263,7 +263,7 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 	if key == core.PageHome && a.livetv != nil && a.cfg.Read().LiveTV.AppsOffered() {
 		// A preview is a single request. Join the same lineup check that a
 		// client can pick up on its next visit after the live revision changes.
-		_ = a.livetv.WaitForAppAvailability(core.WithLiveApp(ctx, "vela"), viewer)
+		_ = a.livetv.WaitForAppAvailability(core.WithLiveApp(ctx, string(designerProtocol)), viewer)
 	}
 	var assembled []frontend.Row
 	if pluginTab != "" {
@@ -273,8 +273,11 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 	} else {
 		sit := situationFor(req)
 		sit.Now, sit.Daypart, sit.Weekend = hc.Now, hc.Daypart, hc.Weekend
-		if _, err = a.personalize.PrepareVelaListing(ctx, viewer, sit.Now); err == nil {
-			assembled, err = snapshotRowCandidates(ctx, svc.rowCandidates, req, sit, "vela")
+		var surfaces []frontend.Row
+		assembled, err = snapshotRowCandidates(context.WithValue(ctx, designerSurfaceRowsKey{}, &surfaces), svc.rowCandidates, req, sit, designerProtocol)
+		if len(surfaces) > 0 {
+			assembled = append(assembled, surfaces...)
+			slices.SortStableFunc(assembled, func(a, b frontend.Row) int { return a.Rank - b.Rank })
 		}
 	}
 	if err != nil {
@@ -318,7 +321,7 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 			}
 		}
 		if surface := present.Surface; surface != nil && a.pluginsRT != nil && a.pluginsRT.screens != nil &&
-			a.pluginsRT.screens.HomeRowEmpty(core.WithLiveApp(ctx, "vela"), viewer, surface.Surface, hc.Now) {
+			a.pluginsRT.screens.HomeRowEmpty(core.WithLiveApp(ctx, string(designerProtocol)), viewer, surface.Surface, hc.Now) {
 			home.Hidden, home.HiddenCode, home.EmptyReason = true, "empty", "no-titles"
 		}
 		home.Hub.Items = home.Items

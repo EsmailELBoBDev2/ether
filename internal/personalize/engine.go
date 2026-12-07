@@ -263,7 +263,7 @@ type Engine struct {
 	closed       bool
 	coldDeadline time.Time // non-zero after the first cold-model wait starts
 	models       map[int64]*userModel
-	velaModels   map[int64]velaPageModel
+	pageModels   map[int64]pageModel
 	users        map[int64]core.User
 	lastCtx      map[int64]core.HubContext
 	flights      map[int64]*flight
@@ -778,9 +778,8 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		return p
 	}
 	var m *userModel
-	if strings.EqualFold(hc.Product, "Vela") && u.ID > 0 {
-		m = e.velaModelForPage(ctx, &u, hc, exclusionSig)
-		wait = false
+	if !wait {
+		m = e.modelForPage(ctx, &u, hc, exclusionSig)
 	} else {
 		m = e.modelFor(ctx, &u, wait)
 	}
@@ -861,9 +860,9 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if lead != nil {
 		key.lead = lead.sig
 	}
-	libraryPage := section != "" && !hc.HomeScoped
+	stableCardWindow := section != "" && !hc.HomeScoped || pl.page.ListOrder
 	requestedLimit := limit
-	if libraryPage {
+	if stableCardWindow {
 		limit = max(limit, libraryCardWindow)
 		key.limit = limit
 		key.rowDefinitions = rowDefinitions(section, m.rows, owner)
@@ -974,8 +973,8 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if ent, ok := e.memoGet(key); ok && !draft && observe == nil && len(etherSpecs) == 0 {
 		e.touchPresentation(key, m.generic)
 		p.Rows, p.HomeDeduped = ent.rows, ent.deduped
-		if libraryPage {
-			p.Rows = limitLibraryCards(p.Rows, requestedLimit, limit)
+		if stableCardWindow {
+			p.Rows = limitPageCards(p.Rows, requestedLimit, limit)
 		}
 		return p
 	}
@@ -993,7 +992,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 			return e.filterEtherCandidates(ctx, sp, &u, hc, items)
 		}
 	}
-	if libraryPage {
+	if stableCardWindow {
 		a.outputLimit = limit
 		a.limit = libraryCardWindow
 	}
@@ -1026,14 +1025,14 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if !draft && observe == nil && len(etherSpecs) == 0 {
 		e.memoPut(key, memoEntry{rows: p.Rows, deduped: p.HomeDeduped})
 	}
-	if libraryPage {
-		p.Rows = limitLibraryCards(p.Rows, requestedLimit, limit)
+	if stableCardWindow {
+		p.Rows = limitPageCards(p.Rows, requestedLimit, limit)
 	}
 	return p
 }
 
 // A short response uses the same draft and memo as the normal card window.
-func limitLibraryCards(rows []core.HomeRow, requested, assembled int) []core.HomeRow {
+func limitPageCards(rows []core.HomeRow, requested, assembled int) []core.HomeRow {
 	if requested >= assembled {
 		return rows
 	}
@@ -1105,9 +1104,9 @@ const memoMaxBytes = 32 << 20
 
 func (e *Engine) pruneMemos(now time.Time) {
 	e.mu.Lock()
-	for viewer, selected := range e.velaModels {
+	for viewer, selected := range e.pageModels {
 		if selected.minute < now.Unix()/60-1 {
-			delete(e.velaModels, viewer)
+			delete(e.pageModels, viewer)
 		}
 	}
 	e.mu.Unlock()

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -413,6 +414,11 @@ func (pl *pagePlan) canFillSuggestion(row core.HomeRow, user int64, hc core.HubC
 		return false
 	}
 	src, _ := sourceOf(row.HubID, row.Kind)
+	// Catalogue clients build their own Recently Added feed. It has a
+	// dedicated source and should only take the slot chosen for that feed.
+	if src == KindRecentlyAdded && !strings.HasPrefix(row.HubID, "library.recent.") {
+		return false
+	}
 	hub := core.RowPlacementHub(row.HubID)
 	if slices.ContainsFunc(pl.page.ExcludedPicks, func(pick core.PagePickExclusion) bool {
 		return pick.Hub == hub && (pick.Viewer == 0 || pick.Viewer == user)

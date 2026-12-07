@@ -61,7 +61,7 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 		}
 	})
 	var personalPicksPending atomic.Bool
-	ctx = context.WithValue(ctx, velaFallbackObserverKey{}, &personalPicksPending)
+	ctx = context.WithValue(ctx, pageFallbackObserverKey{}, &personalPicksPending)
 	rows, err := e.previewRows(ctx, user, hc, key, count)
 	if err != nil {
 		return nil, err
@@ -387,9 +387,8 @@ func (e *Engine) previewRows(ctx context.Context, user *core.User, hc core.HubCo
 	}
 	if available {
 		ctx = core.WithRowPreviewObserver(ctx, nil)
-		ctx = context.WithValue(ctx, velaFallbackObserverKey{}, (*atomic.Bool)(nil))
+		ctx = context.WithValue(ctx, pageFallbackObserverKey{}, (*atomic.Bool)(nil))
 	}
-	hc.Product = "Vela"
 	p, err := e.PreviewHome(ctx, user, hc, sectionOfKey(key), count)
 	if err != nil {
 		return nil, err
@@ -785,7 +784,7 @@ func (e *Engine) PreviewRevision(ctx context.Context, viewer *core.User, at time
 	if e.opts.CatalogRulesRevision != nil && viewer != nil {
 		policy = e.opts.CatalogRulesRevision(viewer)
 	}
-	return fmt.Sprintf("%d/%s/%d/%d/%d", e.LayoutVersion(), e.VelaListingRevision(userID(viewer), at), policy, watch, pending), nil
+	return fmt.Sprintf("%d/%s/%d/%d/%d", e.LayoutVersion(), e.PageListingRevision(userID(viewer), at), policy, watch, pending), nil
 }
 
 type previewCardWindowKey struct{}

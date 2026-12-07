@@ -29,11 +29,11 @@ func homeLayoutFacts(row model.Hub) (frontend.Hub, frontend.NeutralHomeRow) {
 	return hub, neutral
 }
 
-// libraryLayoutFacts reports the playable titles that survived painting, with
-// their catalogue facts for utility-row curation and Home overlap checks.
-func libraryLayoutFacts(row model.Hub, titles []frontend.Title) (frontend.Hub, frontend.NeutralHomeRow) {
+// paintedLayoutFacts includes playable titles for the Designer’s overlap and
+// utility-row rules.
+func paintedLayoutFacts(row model.Hub, titles []frontend.Title) (frontend.Hub, frontend.NeutralHomeRow) {
 	hub, neutral := homeLayoutFacts(row)
-	if !strings.Contains(row.HubIdentifier, ".inprogress.") && !strings.Contains(row.HubIdentifier, ".recentlyadded.") {
+	if len(row.Metadata) == 0 || len(titles) == 0 {
 		return hub, neutral
 	}
 	byKey := make(map[string]frontend.Title, len(titles))
@@ -47,6 +47,31 @@ func libraryLayoutFacts(row model.Hub, titles []frontend.Title) (frontend.Hub, f
 	}
 	hub.Items = neutral.Items
 	return hub, neutral
+}
+
+func (s *Server) designerPageActive() bool {
+	layout, ok := s.recommender().(frontend.HomeLayoutStampSource)
+	return ok && layout.ViewerHomeLayoutStamp() != ""
+}
+
+func (s *Server) pageUsesSuggestionSlots(ctx context.Context, pr *Request, section string) bool {
+	designer, ok := s.recommender().(interface {
+		PageUsesSuggestionSlots(context.Context, *frontend.User, string) bool
+	})
+	return ok && designer.PageUsesSuggestionSlots(ctx, pr.User, section)
+}
+
+func capHubCards(row model.Hub, count int) model.Hub {
+	if len(row.Metadata) <= count {
+		return row
+	}
+	last := 0
+	row, _ = keepHubMetadata(row, func(model.Metadata) bool {
+		last++
+		return last <= count
+	})
+	row.More = true
+	return row
 }
 
 // homeProgressSpecs selects the two progress rows before the screen batches

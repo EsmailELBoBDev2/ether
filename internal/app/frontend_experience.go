@@ -25,6 +25,8 @@ import (
 
 type experienceSituationKey struct{}
 
+const designerProtocol core.Protocol = "designer"
+
 func situationFor(req frontend.RowRequest) core.HomeSituation {
 	return situationAt(req, time.Now())
 }
@@ -170,7 +172,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	}
 	liveLibraries := func() []experience.Library {
 		libs := a.configuredLibraries()
-		if a.libraries == nil {
+		if a.libraries == nil || protocol == designerProtocol {
 			return libs
 		}
 		out := []experience.Library{}
@@ -223,7 +225,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			return rows, err
 		}
 		switch protocol {
-		case "plex", "jellyfin", "emby", "silo", "vela":
+		case "plex", "jellyfin", "emby", "silo", "vela", designerProtocol:
 			sit, ok := ctx.Value(experienceSituationKey{}).(core.HomeSituation)
 			if ok {
 				hubs := a.personalize.CollectionCardHubs(ctx, req.Viewer, candidateHubContext(sit), req.Limit)
@@ -338,6 +340,13 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		sit.Protocol = protocol
 		sit.TitlesWatched = watchedTitles
 		arranged, err := experience.LayoutRows(ctx, layout, liveLibraries(), req, sit, rows)
+		if surfaces, ok := ctx.Value(designerSurfaceRowsKey{}).(*[]frontend.Row); ok {
+			for _, row := range arranged {
+				if experience.IsSurfaceRow(row) {
+					*surfaces = append(*surfaces, row)
+				}
+			}
+		}
 		if !extrasEnabled {
 			for n := range arranged {
 				arranged[n].PreviewOnFocus = false
@@ -408,6 +417,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 	}
 	deps := experience.ServiceDeps{BuiltinNative: func(mt core.MediaType) string { return builtinNative(mt, protocol) }, LibraryPresentation: func(p core.Presentations, mt core.MediaType) (core.MediaType, string, bool) {
+		if protocol == designerProtocol {
+			return mt, string(mt), !p.AdapterOnly
+		}
 		return presentLibraryForProtocol(p, protocol, mt)
 	}, BeginPeopleRead: a.beginPeopleRead, NotInterestedSource: func(ctx context.Context, u *core.User) ([]frontend.NotInterestedEntry, error) {
 		entries, _, err := a.notInterested.Snapshot(ctx, u)
@@ -829,10 +841,17 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				revision.Viewer += "." + strconv.FormatUint(pending, 36)
 				revision.Listing += "." + strconv.FormatUint(pending, 36)
 			}
-			if err == nil && protocol == "vela" {
-				rows := a.velaHomeRowsRevision(ctx, u)
-				revision.Viewer += "." + rows + "." + a.personalize.VelaListingRevision(u.ID, time.Now())
-				revision.Listing += "." + rows
+			if err == nil && (protocol == "plex" || protocol == "vela") {
+				now := time.Now()
+				if clock := a.fixtureClock(); clock != nil {
+					now = clock()
+				}
+				revision.Viewer += "." + a.personalize.PageListingRevision(u.ID, now)
+				if protocol == "vela" {
+					rows := a.velaHomeRowsRevision(ctx, u)
+					revision.Viewer += "." + rows
+					revision.Listing += "." + rows
+				}
 			}
 			return revision, err
 		}

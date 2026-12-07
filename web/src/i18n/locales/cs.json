@@ -4389,6 +4389,7 @@
     "other": "{count} poskytovatelů v pořádku · {active}/{configured} připojení zaneprázdněno"
   },
   "m_0b5b9f2cb83b35": "Zkopírováno",
+  "m_0b5d13fd2c7c8e": "Export diagnostiky",
   "m_0b5e81a3b09d3e": "Videokodek, pokud ho zařízení dekóduje.",
   "m_0b5eee3ed699c2": "Přístup a zařízení",
   "m_0b5ff89e0564fb": "Vytvořit tok ze šablony",
@@ -5475,6 +5476,7 @@
   "m_0e50b6b500ddc1": "Nepojmenovaný uzel",
   "m_0e526c85f0fd7c": "Zahrnuté skupiny poskytovatele",
   "m_0e5322a9e0a5e3": "Přidat jako řádek",
+  "m_0e53f44ac90e1e": "Odesílejte časy požadavků a aktivitu Usenetu do svého kolektoru OpenTelemetry. Změny se projeví po restartu Etheru.",
   "m_0e54545b232a4e": "Proxy není dostupná",
   "m_0e54d9bed8cc15": "Použít tento seznam",
   "m_0e55365789fb94": "Nepřevzato",
@@ -6577,6 +6579,7 @@
   "m_110d23c0dabac1": "Koncept a jeho kód se smažou. Nainstalované věci to neovlivní.",
   "m_110ea52091aad3": "Známý programový průvodce pro vaši knihovnu a IPTV, dostupný ve vašich aplikacích.",
   "m_110eb756c6941e": "Přímý stream HTTP",
+  "m_110ecda360c09e": "Odesílat diagnostiku",
   "m_110f3c4eba03c4": "Streamuje torrenty, které už má TorBox.",
   "m_110f972d04b0f1": "Ether nedokázal tento pre-roll uložit.",
   "m_110ffaffb4f5a8": "Režim připojení",
@@ -7924,6 +7927,7 @@
     "other": "{count} účtů brzy vyprší"
   },
   "m_1470c2a1dab69f": "Ether projde na pozadí úplnou historii sledování ze serveru {server} pro účet {account} a sloučí spárované filmy a epizody do historie diváka {viewer}. Novější stav sledování v Ether se nikdy nepřepíše a nespárované tituly se zaznamenají jako obvykle.",
+  "m_1470d140e4b7b9": "Adresa kolektoru",
   "m_1472b7883ebe36": "Výchozí obnoveno na odvysílané pořadí",
   "m_14746900269886": "Přidat web",
   "m_147491ae46d81f": "Metadata se nepodařilo obnovit",
@@ -8117,6 +8121,7 @@
     "other": "Zjištěné body přestávek: {count}"
   },
   "m_14f8d7a35e3d8b": "Běhové prostředí není k dispozici",
+  "m_14f8f7d93f5239": "Použijte adresu HTTP nebo HTTPS. Prázdné pole znamená http://localhost:4318.",
   "m_14fc70233d23a0": "Sloučit do jiného diváka",
   "m_14fc80cee91114": {
     "few": "Používá se: {count}",

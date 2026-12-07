@@ -4195,6 +4195,7 @@
     "other": "{count} Anbieter in Ordnung · {active}/{configured} Verbindungen belegt"
   },
   "m_0b5b9f2cb83b35": "Kopiert",
+  "m_0b5d13fd2c7c8e": "Diagnosedaten exportieren",
   "m_0b5e81a3b09d3e": "Der Videocodec, wenn das Gerät ihn decodiert.",
   "m_0b5eee3ed699c2": "Zugriff & Geräte",
   "m_0b5ff89e0564fb": "Flow aus einer Vorlage erstellen",
@@ -5241,6 +5242,7 @@
   "m_0e50b6b500ddc1": "Unbenannter Knoten",
   "m_0e526c85f0fd7c": "Enthaltene Anbietergruppen",
   "m_0e5322a9e0a5e3": "Als Zeile hinzufügen",
+  "m_0e53f44ac90e1e": "Sende Antwortzeiten und Usenet-Aktivität an deinen OpenTelemetry-Collector. Änderungen werden nach einem Neustart von Ether wirksam.",
   "m_0e54545b232a4e": "Proxy nicht verfügbar",
   "m_0e54d9bed8cc15": "Diese Liste verwenden",
   "m_0e55365789fb94": "Nicht beansprucht",
@@ -6285,6 +6287,7 @@
   "m_110d23c0dabac1": "Der Entwurf und sein Code werden gelöscht. Installierte Inhalte bleiben unberührt.",
   "m_110ea52091aad3": "Ein vertrauter Programmführer für Ihre Mediathek und IPTV, direkt in Ihren Apps.",
   "m_110eb756c6941e": "Direkter HTTP-Stream",
+  "m_110ecda360c09e": "Diagnosedaten senden",
   "m_110f3c4eba03c4": "Streamt Torrents, die TorBox schon hat.",
   "m_110f972d04b0f1": "Ether konnte diesen Pre-Roll nicht speichern.",
   "m_110ffaffb4f5a8": "Verbindungsmodus",
@@ -7568,6 +7571,7 @@
     "other": "{count} Konten laufen bald ab"
   },
   "m_1470c2a1dab69f": "Ether geht den gesamten Wiedergabeverlauf von {server} für {account} im Hintergrund durch und führt zugeordnete Filme und Folgen mit dem Verlauf von {viewer} zusammen. Ein neuerer Wiedergabestatus in Ether wird nie überschrieben, und nicht zugeordnete Titel werden wie gewohnt erfasst.",
+  "m_1470d140e4b7b9": "Adresse des Collectors",
   "m_1472b7883ebe36": "Standard auf Ausstrahlungsreihenfolge zurückgesetzt",
   "m_14746900269886": "Seite hinzufügen",
   "m_147491ae46d81f": "Metadaten konnten nicht aktualisiert werden",
@@ -7755,6 +7759,7 @@
     "other": "{count} erkannte Pausenpunkte"
   },
   "m_14f8d7a35e3d8b": "Laufzeit nicht verfügbar",
+  "m_14f8f7d93f5239": "Verwende eine HTTP- oder HTTPS-Adresse. Lass das Feld für http://localhost:4318 leer.",
   "m_14fc70233d23a0": "Mit einem anderen Zuschauer zusammenführen",
   "m_14fc80cee91114": {
     "one": "{count} in Verwendung",

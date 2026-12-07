@@ -4291,6 +4291,7 @@
     "other": "{count} fournisseurs en bonne santé · {active}/{configured} connexions occupées"
   },
   "m_0b5b9f2cb83b35": "Copié",
+  "m_0b5d13fd2c7c8e": "Export des diagnostics",
   "m_0b5e81a3b09d3e": "Le codec vidéo, lorsque l’appareil le décode.",
   "m_0b5eee3ed699c2": "Accès et appareils",
   "m_0b5ff89e0564fb": "Créer un flux à partir d’un modèle",
@@ -5357,6 +5358,7 @@
   "m_0e50b6b500ddc1": "Nœud sans nom",
   "m_0e526c85f0fd7c": "Groupes du fournisseur inclus",
   "m_0e5322a9e0a5e3": "Ajouter sous forme de ligne",
+  "m_0e53f44ac90e1e": "Envoyez les temps de réponse et l’activité Usenet à votre collecteur OpenTelemetry. Les changements s’appliquent au redémarrage d’Ether.",
   "m_0e54545b232a4e": "Proxy indisponible",
   "m_0e54d9bed8cc15": "Utiliser cette liste",
   "m_0e55365789fb94": "Non réclamé",
@@ -6430,6 +6432,7 @@
   "m_110d23c0dabac1": "Le brouillon et son code sont supprimés. Rien de ce qui est installé n’est affecté.",
   "m_110ea52091aad3": "Un guide des chaînes familier pour votre bibliothèque et l’IPTV, à regarder dans vos applications.",
   "m_110eb756c6941e": "Flux HTTP direct",
+  "m_110ecda360c09e": "Envoyer les diagnostics",
   "m_110f3c4eba03c4": "Diffuse les torrents que TorBox possède déjà.",
   "m_110f972d04b0f1": "Ether n’a pas pu enregistrer ce pré-roll.",
   "m_110ffaffb4f5a8": "Mode de connexion",
@@ -7745,6 +7748,7 @@
     "other": "{count} comptes expirent bientôt"
   },
   "m_1470c2a1dab69f": "Ether va parcourir en arrière-plan tout l’historique de visionnage de {server} pour {account} et fusionner les films et épisodes reconnus dans l’historique de {viewer}. Un état plus récent dans Ether n’est jamais écrasé, et les titres non reconnus sont relevés comme d’habitude.",
+  "m_1470d140e4b7b9": "Adresse du collecteur",
   "m_1472b7883ebe36": "Valeur par défaut rétablie sur l’ordre de diffusion",
   "m_14746900269886": "Ajouter un site",
   "m_147491ae46d81f": "Impossible d’actualiser les métadonnées",
@@ -7935,6 +7939,7 @@
     "other": "{count} points de coupure détectés"
   },
   "m_14f8d7a35e3d8b": "Exécution indisponible",
+  "m_14f8f7d93f5239": "Utilisez une adresse HTTP ou HTTPS. Laissez le champ vide pour utiliser http://localhost:4318.",
   "m_14fc70233d23a0": "Fusionner avec un autre spectateur",
   "m_14fc80cee91114": {
     "many": "{count} utilisées",

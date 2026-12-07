@@ -246,6 +246,7 @@ var configChecks = []struct {
 	{"updates", (*validator).checkUpdates},
 	{"clients", (*validator).checkClients},
 	{"remuxdb", (*validator).checkRemuxDB},
+	{"telemetry", (*validator).checkTelemetry},
 }
 
 func (v *validator) checkReleaseHealth(cfg config.Config) {
@@ -859,6 +860,12 @@ func (v *validator) checkRemuxDB(cfg config.Config) {
 	v.httpURL("remuxdb.baseUrl", raw, false)
 	if u, err := url.Parse(raw); err == nil && u.User != nil {
 		v.add("remuxdb.baseUrl", "must not include credentials")
+	}
+}
+
+func (v *validator) checkTelemetry(cfg config.Config) {
+	if raw := strings.TrimSpace(cfg.Telemetry.Endpoint); raw != "" && !config.TelemetryEndpointValid(raw) {
+		v.add("telemetry.endpoint", "must be an http(s) URL without credentials")
 	}
 }
 

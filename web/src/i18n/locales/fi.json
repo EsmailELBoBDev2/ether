@@ -4195,6 +4195,7 @@
     "other": "{count} palveluntarjoajaa kunnossa · {active}/{configured} yhteyttä käytössä"
   },
   "m_0b5b9f2cb83b35": "Kopioitu",
+  "m_0b5d13fd2c7c8e": "Vianmääritystietojen vienti",
   "m_0b5e81a3b09d3e": "Videokoodekki, kun laite pystyy dekoodaamaan sen.",
   "m_0b5eee3ed699c2": "Pääsy ja laitteet",
   "m_0b5ff89e0564fb": "Luo työnkulku mallista",
@@ -5241,6 +5242,7 @@
   "m_0e50b6b500ddc1": "Nimetön solmu",
   "m_0e526c85f0fd7c": "Sisällytetyt palveluntarjoajan ryhmät",
   "m_0e5322a9e0a5e3": "Lisää riviksi",
+  "m_0e53f44ac90e1e": "Lähetä pyyntöjen kesto ja Usenet-toiminta OpenTelemetry-keräimeesi. Muutokset tulevat voimaan, kun Ether käynnistetään uudelleen.",
   "m_0e54545b232a4e": "Välityspalvelin ei ole käytettävissä",
   "m_0e54d9bed8cc15": "Käytä tätä listaa",
   "m_0e55365789fb94": "Ei lunastettu",
@@ -6285,6 +6287,7 @@
   "m_110d23c0dabac1": "Luonnos ja sen koodi poistetaan. Asennettuun ei tule muutoksia.",
   "m_110ea52091aad3": "Tuttu kanavaopas kirjastollesi ja IPTV:lle, katsottavissa sovelluksissasi.",
   "m_110eb756c6941e": "Suora HTTP-suoratoisto",
+  "m_110ecda360c09e": "Lähetä vianmääritystietoja",
   "m_110f3c4eba03c4": "Toistaa torrentit, jotka TorBox jo sisältää.",
   "m_110f972d04b0f1": "Ether ei voinut tallentaa tätä pre-rollia.",
   "m_110ffaffb4f5a8": "Yhteystila",
@@ -7568,6 +7571,7 @@
     "other": "{count} tiliä vanhenee pian"
   },
   "m_1470c2a1dab69f": "Ether käy taustalla läpi palvelimen {server} koko katseluhistorian tilille {account} ja yhdistää tunnistetut elokuvat ja jaksot katsojan {viewer} historiaan. Uudempaa katselutilaa Etherissä ei koskaan korvata, ja tunnistamattomat nimikkeet kirjataan tavalliseen tapaan.",
+  "m_1470d140e4b7b9": "Keräimen osoite",
   "m_1472b7883ebe36": "Oletus palautettu esitysjärjestykseen",
   "m_14746900269886": "Lisää sivusto",
   "m_147491ae46d81f": "Metatietoja ei voitu päivittää",
@@ -7755,6 +7759,7 @@
     "other": "{count} havaittua taukokohtaa"
   },
   "m_14f8d7a35e3d8b": "Suoritusympäristö ei saatavilla",
+  "m_14f8f7d93f5239": "Käytä HTTP- tai HTTPS-osoitetta. Jätä kenttä tyhjäksi, jos haluat käyttää osoitetta http://localhost:4318.",
   "m_14fc70233d23a0": "Yhdistä toiseen katselijaan",
   "m_14fc80cee91114": {
     "one": "{count} käytössä",

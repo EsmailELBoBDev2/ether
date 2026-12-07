@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debuggate"
+	"github.com/braedonsaunders/ether/internal/telemetry"
 	"github.com/braedonsaunders/ether/internal/yenc"
 )
 
@@ -352,6 +353,9 @@ func (p *pool) bodyWorker(prio core.Priority) {
 			continue
 		}
 		waitStart := debuggate.Start(f.ctx, p.log)
+		if waitStart.IsZero() && telemetry.Enabled() {
+			waitStart = time.Now()
+		}
 		c, err := p.get(f.ctx, prio)
 		if !waitStart.IsZero() {
 			f.poolWait = time.Since(waitStart)

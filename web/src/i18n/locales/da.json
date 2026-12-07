@@ -4195,6 +4195,7 @@
     "other": "{count} udbydere sunde · {active}/{configured} forbindelser optaget"
   },
   "m_0b5b9f2cb83b35": "Kopieret",
+  "m_0b5d13fd2c7c8e": "Eksport af diagnostik",
   "m_0b5e81a3b09d3e": "Videocodec'en, når enheden kan afkode den.",
   "m_0b5eee3ed699c2": "Adgang og enheder",
   "m_0b5ff89e0564fb": "Opret et flow fra en skabelon",
@@ -5241,6 +5242,7 @@
   "m_0e50b6b500ddc1": "Unavngiven node",
   "m_0e526c85f0fd7c": "Inkluderede udbydergrupper",
   "m_0e5322a9e0a5e3": "Tilføj som en række",
+  "m_0e53f44ac90e1e": "Send svartider og Usenet-aktivitet til din OpenTelemetry-modtager. Ændringer træder i kraft, når Ether genstarter.",
   "m_0e54545b232a4e": "Proxy utilgængelig",
   "m_0e54d9bed8cc15": "Brug denne liste",
   "m_0e55365789fb94": "Ikke tilknyttet",
@@ -6285,6 +6287,7 @@
   "m_110d23c0dabac1": "Kladden og dens kode slettes. Intet installeret påvirkes.",
   "m_110ea52091aad3": "En velkendt kanalguide til dit bibliotek og IPTV, klar i dine apps.",
   "m_110eb756c6941e": "Direkte HTTP-stream",
+  "m_110ecda360c09e": "Send diagnostik",
   "m_110f3c4eba03c4": "Streamer torrents, som TorBox allerede har.",
   "m_110f972d04b0f1": "Ether kunne ikke gemme denne pre-roll.",
   "m_110ffaffb4f5a8": "Forbindelsestilstand",
@@ -7568,6 +7571,7 @@
     "other": "{count} konti udløber snart"
   },
   "m_1470c2a1dab69f": "Ether gennemgår {server}s fulde afspilningshistorik for {account} i baggrunden og fletter matchede film og afsnit ind i {viewer}s historik. Nyere afspilningsstatus i Ether overskrives aldrig, og ikke-matchede titler registreres som normalt.",
+  "m_1470d140e4b7b9": "Modtagerens adresse",
   "m_1472b7883ebe36": "Standard nulstillet til sendt rækkefølge",
   "m_14746900269886": "Tilføj et site",
   "m_147491ae46d81f": "Kunne ikke opdatere metadata",
@@ -7755,6 +7759,7 @@
     "other": "{count} registrerede pausepunkter"
   },
   "m_14f8d7a35e3d8b": "Kørsel utilgængelig",
+  "m_14f8f7d93f5239": "Brug en HTTP- eller HTTPS-adresse. Lad feltet stå tomt for at bruge http://localhost:4318.",
   "m_14fc70233d23a0": "Flet ind i en anden seer",
   "m_14fc80cee91114": {
     "one": "{count} i brug",

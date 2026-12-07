@@ -4195,6 +4195,7 @@
     "other": "{count} providers in orde · {active}/{configured} verbindingen bezet"
   },
   "m_0b5b9f2cb83b35": "Gekopieerd",
+  "m_0b5d13fd2c7c8e": "Diagnostische gegevens exporteren",
   "m_0b5e81a3b09d3e": "De videocodec, als het apparaat die decodeert.",
   "m_0b5eee3ed699c2": "Toegang en apparaten",
   "m_0b5ff89e0564fb": "Een flow maken op basis van een sjabloon",
@@ -5241,6 +5242,7 @@
   "m_0e50b6b500ddc1": "Naamloos knooppunt",
   "m_0e526c85f0fd7c": "Inbegrepen aanbiedersgroepen",
   "m_0e5322a9e0a5e3": "Toevoegen als rij",
+  "m_0e53f44ac90e1e": "Stuur responstijden en Usenet-activiteit naar je OpenTelemetry-collector. Wijzigingen worden van kracht nadat Ether opnieuw is opgestart.",
   "m_0e54545b232a4e": "Proxy niet beschikbaar",
   "m_0e54d9bed8cc15": "Deze lijst gebruiken",
   "m_0e55365789fb94": "Niet geclaimd",
@@ -6285,6 +6287,7 @@
   "m_110d23c0dabac1": "Het concept en de code worden verwijderd. Niets wat geïnstalleerd is, wordt aangetast.",
   "m_110ea52091aad3": "Een vertrouwde zendergids voor je bibliotheek en IPTV, klaar om in je apps te kijken.",
   "m_110eb756c6941e": "Directe HTTP-stream",
+  "m_110ecda360c09e": "Diagnostische gegevens verzenden",
   "m_110f3c4eba03c4": "Streamt torrents die TorBox al heeft.",
   "m_110f972d04b0f1": "Ether kon deze pre-roll niet opslaan.",
   "m_110ffaffb4f5a8": "Verbindingsmodus",
@@ -7568,6 +7571,7 @@
     "other": "{count} accounts verlopen binnenkort"
   },
   "m_1470c2a1dab69f": "Ether doorloopt op de achtergrond de volledige kijkgeschiedenis van {server} voor {account} en voegt herkende films en afleveringen samen in de geschiedenis van {viewer}. Een nieuwere kijkstatus in Ether wordt nooit overschreven en niet-herkende titels worden zoals gewoonlijk bijgehouden.",
+  "m_1470d140e4b7b9": "Adres van de collector",
   "m_1472b7883ebe36": "Standaard teruggezet naar uitzendvolgorde",
   "m_14746900269886": "Een site toevoegen",
   "m_147491ae46d81f": "Kan metadata niet vernieuwen",
@@ -7755,6 +7759,7 @@
     "other": "{count} gedetecteerde pauzepunten"
   },
   "m_14f8d7a35e3d8b": "Runtime niet beschikbaar",
+  "m_14f8f7d93f5239": "Gebruik een HTTP- of HTTPS-adres. Laat dit veld leeg om http://localhost:4318 te gebruiken.",
   "m_14fc70233d23a0": "Samenvoegen met een andere kijker",
   "m_14fc80cee91114": {
     "one": "{count} in gebruik",

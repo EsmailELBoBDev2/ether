@@ -4199,6 +4199,7 @@
     "other": "{count} providers healthy · {active}/{configured} connections busy"
   },
   "m_0b5b9f2cb83b35": "Copied",
+  "m_0b5d13fd2c7c8e": "Diagnostics export",
   "m_0b5e81a3b09d3e": "The video codec, when the device decodes it.",
   "m_0b5eee3ed699c2": "Access & devices",
   "m_0b5ff89e0564fb": "Create a flow from a template",
@@ -5248,6 +5249,7 @@
   "m_0e50b6b500ddc1": "Unnamed node",
   "m_0e526c85f0fd7c": "Included provider groups",
   "m_0e5322a9e0a5e3": "Add as a row",
+  "m_0e53f44ac90e1e": "Send request timings and Usenet activity to your OpenTelemetry collector. Changes apply after Ether restarts.",
   "m_0e54545b232a4e": "Proxy unavailable",
   "m_0e54d9bed8cc15": "Use this list",
   "m_0e55365789fb94": "Not claimed",
@@ -6292,6 +6294,7 @@
   "m_110d23c0dabac1": "The draft and its code are deleted. Nothing installed is affected.",
   "m_110ea52091aad3": "A familiar channel guide for your library and IPTV, ready to watch in your apps.",
   "m_110eb756c6941e": "Direct HTTP stream",
+  "m_110ecda360c09e": "Send diagnostics",
   "m_110f3c4eba03c4": "Stream torrents TorBox already has.",
   "m_110f972d04b0f1": "Ether couldn't save this pre-roll.",
   "m_110ffaffb4f5a8": "Connection mode",
@@ -7575,6 +7578,7 @@
     "other": "{count} accounts expiring soon"
   },
   "m_1470c2a1dab69f": "Ether will walk {server}'s full watch history for {account} in the background and merge matched movies and episodes into {viewer}'s history. Newer watch state in Ether is never overwritten, and unmatched titles are recorded as usual.",
+  "m_1470d140e4b7b9": "Collector address",
   "m_1472b7883ebe36": "Default reset to aired order",
   "m_14746900269886": "Add a site",
   "m_147491ae46d81f": "Could not refresh metadata",
@@ -7762,6 +7766,7 @@
     "other": "{count} detected break points"
   },
   "m_14f8d7a35e3d8b": "Runtime unavailable",
+  "m_14f8f7d93f5239": "Use an HTTP or HTTPS address. Leave blank to use http://localhost:4318.",
   "m_14fc70233d23a0": "Merge into another viewer",
   "m_14fc80cee91114": {
     "one": "{count} in use",

@@ -122,6 +122,29 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 			return nil, err
 		}
 	}
+	if raw := strings.ToLower(strings.TrimSpace(os.Getenv(TelemetryEnabledEnv))); raw != "" {
+		on, err := strconv.ParseBool(raw)
+		switch raw {
+		case "on":
+			on, err = true, nil
+		case "off":
+			on, err = false, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: expected true or false", TelemetryEnabledEnv)
+		}
+		if err := add("telemetry.enabled", TelemetryEnabledEnv, on); err != nil {
+			return nil, err
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv(TelemetryEndpointEnv)); raw != "" {
+		if !TelemetryEndpointValid(raw) {
+			return nil, fmt.Errorf("%s: expected an http(s) URL without credentials", TelemetryEndpointEnv)
+		}
+		if err := add("telemetry.endpoint", TelemetryEndpointEnv, raw); err != nil {
+			return nil, err
+		}
+	}
 	for path, variable := range integrationEnvironment {
 		value := strings.TrimSpace(os.Getenv(variable))
 		if value == "" {

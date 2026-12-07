@@ -76,14 +76,16 @@ type Config struct {
 	// Stremio subtitle add-ons). Empty means OpenSubtitles alone, as before.
 	Subtitles Subtitles `json:"subtitles,omitempty"`
 	// LiveTV holds owner Live TV options (logo index, health sweep).
-	LiveTV      LiveTV      `json:"liveTV,omitempty"`
-	LLM         LLM         `json:"llm"`
-	Updates     Updates     `json:"updates"`
-	Plugins     Plugins     `json:"plugins,omitempty"`
-	Spike       Spike       `json:"spike"`
-	Downloads   Downloads   `json:"downloads"`
-	Markers     Markers     `json:"markers"`
-	RemuxDB     RemuxDB     `json:"remuxdb"`
+	LiveTV    LiveTV    `json:"liveTV,omitempty"`
+	LLM       LLM       `json:"llm"`
+	Updates   Updates   `json:"updates"`
+	Plugins   Plugins   `json:"plugins,omitempty"`
+	Spike     Spike     `json:"spike"`
+	Downloads Downloads `json:"downloads"`
+	Markers   Markers   `json:"markers"`
+	RemuxDB   RemuxDB   `json:"remuxdb"`
+	// Telemetry is the optional OpenTelemetry export.
+	Telemetry   Telemetry   `json:"telemetry"`
 	Personalize Personalize `json:"personalize"`
 	Extras      Extras      `json:"extras"`
 	Debrid      Debrid      `json:"debrid"`

@@ -4291,6 +4291,7 @@
     "other": "{count} proveedores correctos · {active}/{configured} conexiones ocupadas"
   },
   "m_0b5b9f2cb83b35": "Copiado",
+  "m_0b5d13fd2c7c8e": "Exportación de diagnósticos",
   "m_0b5e81a3b09d3e": "El códec de vídeo, cuando el dispositivo lo decodifica.",
   "m_0b5eee3ed699c2": "Acceso y dispositivos",
   "m_0b5ff89e0564fb": "Crear un flujo a partir de una plantilla",
@@ -5357,6 +5358,7 @@
   "m_0e50b6b500ddc1": "Nodo sin nombre",
   "m_0e526c85f0fd7c": "Grupos del proveedor incluidos",
   "m_0e5322a9e0a5e3": "Agregar como una fila",
+  "m_0e53f44ac90e1e": "Envía los tiempos de las solicitudes y la actividad de Usenet a tu colector de OpenTelemetry. Los cambios se aplican al reiniciar Ether.",
   "m_0e54545b232a4e": "Proxy no disponible",
   "m_0e54d9bed8cc15": "Usar esta lista",
   "m_0e55365789fb94": "Sin reclamar",
@@ -6430,6 +6432,7 @@
   "m_110d23c0dabac1": "El borrador y su código se eliminan. Nada de lo instalado se ve afectado.",
   "m_110ea52091aad3": "Una guía de canales familiar para tu biblioteca e IPTV, disponible en tus aplicaciones.",
   "m_110eb756c6941e": "Transmisión HTTP directa",
+  "m_110ecda360c09e": "Enviar diagnósticos",
   "m_110f3c4eba03c4": "Reproduce los torrents que TorBox ya tiene.",
   "m_110f972d04b0f1": "Ether no pudo guardar este pre-roll.",
   "m_110ffaffb4f5a8": "Modo de conexión",
@@ -7745,6 +7748,7 @@
     "other": "{count} cuentas caducan pronto"
   },
   "m_1470c2a1dab69f": "Ether recorrerá en segundo plano todo el historial de visualización de {server} para {account} y combinará las películas y los episodios coincidentes en el historial de {viewer}. Un estado más reciente en Ether nunca se sobrescribe y los títulos sin coincidencia se registran como siempre.",
+  "m_1470d140e4b7b9": "Dirección del colector",
   "m_1472b7883ebe36": "Predeterminado restablecido al orden de emisión",
   "m_14746900269886": "Añadir un sitio",
   "m_147491ae46d81f": "No se pudieron actualizar los metadatos",
@@ -7935,6 +7939,7 @@
     "other": "{count} puntos de pausa detectados"
   },
   "m_14f8d7a35e3d8b": "Ejecución no disponible",
+  "m_14f8f7d93f5239": "Usa una dirección HTTP o HTTPS. Deja el campo en blanco para usar http://localhost:4318.",
   "m_14fc70233d23a0": "Fusionar con otro espectador",
   "m_14fc80cee91114": {
     "many": "{count} en uso",

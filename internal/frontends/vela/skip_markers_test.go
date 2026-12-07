@@ -39,6 +39,7 @@ func TestVelaPlaybackPlanCarriesSkipMarkers(t *testing.T) {
 	ranges := []frontend.MarkerRange{
 		{Type: "credits", StartMS: 2_940_000, EndMS: 3_000_000, Final: true},
 		{Type: "recap", StartMS: 0, EndMS: 30_000},
+		{Type: "preview", StartMS: 2_990_000, EndMS: 3_000_000},
 		{Type: "intro", StartMS: 30_500, EndMS: 92_250},
 		{Type: "credits", StartMS: 2_880_000, EndMS: 2_910_000, Final: true},
 	}
@@ -69,9 +70,11 @@ func TestVelaPlaybackPlanCarriesSkipMarkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []map[string]any{
+		{"kind": "recap", "startSeconds": 0.0, "endSeconds": 30.0},
 		{"kind": "intro", "startSeconds": 30.5, "endSeconds": 92.25},
 		{"kind": "credits", "startSeconds": 2880.0, "endSeconds": 2910.0},
 		{"kind": "credits", "startSeconds": 2940.0, "endSeconds": 3000.0, "final": true},
+		{"kind": "preview", "startSeconds": 2990.0, "endSeconds": 3000.0},
 	}
 	if !reflect.DeepEqual(plan.Markers, want) {
 		t.Fatalf("markers = %v, want %v", plan.Markers, want)

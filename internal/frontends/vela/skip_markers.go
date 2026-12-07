@@ -30,6 +30,10 @@ func (i *instance) skipMarkers(ctx context.Context, key frontend.RatingKey, medi
 	return skipMarkerWire(ranges, media.Duration)
 }
 
+// velaSkipKinds are the marker kinds Vela can offer to skip. Older apps
+// ignore kinds they don't know; only credits can be final.
+var velaSkipKinds = map[string]bool{"intro": true, "recap": true, "credits": true, "preview": true}
+
 func skipMarkerWire(ranges []frontend.MarkerRange, duration time.Duration) []object {
 	ranges = append([]frontend.MarkerRange(nil), ranges...)
 	sort.SliceStable(ranges, func(a, b int) bool { return ranges[a].StartMS < ranges[b].StartMS })
@@ -41,7 +45,7 @@ func skipMarkerWire(ranges []frontend.MarkerRange, duration time.Duration) []obj
 	}
 	var out []object
 	for n, r := range ranges {
-		if (r.Type != "intro" && r.Type != "credits") || r.StartMS < 0 || r.EndMS <= r.StartMS || r.EndMS > duration.Milliseconds() {
+		if !velaSkipKinds[r.Type] || r.StartMS < 0 || r.EndMS <= r.StartMS || r.EndMS > duration.Milliseconds() {
 			continue
 		}
 		m := object{"kind": r.Type, "startSeconds": float64(r.StartMS) / 1000, "endSeconds": float64(r.EndMS) / 1000}

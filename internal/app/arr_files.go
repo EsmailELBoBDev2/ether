@@ -99,7 +99,7 @@ func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []co
 		if row.Disabled || row.ArrPath == "" {
 			continue
 		}
-		item, err := a.storedArrItem(ctx, row, req.ArrTitleKey)
+		key, item, err := a.storedArrPlaybackItem(ctx, row, req.ArrTitleKey)
 		if err != nil {
 			continue
 		}
@@ -138,10 +138,10 @@ func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []co
 		category := 2000
 		if req.Type == core.TypeEpisode {
 			info.Seasons, info.Episodes = []int{req.Season}, []int{req.Episode}
-			info.AirDate = ""
+			info.AirDate, info.FullSeason = "", false
 			category = 5000
 		}
-		guid := arrFileGUID(row, req.ArrTitleKey, season, episode, raw)
+		guid := arrFileGUID(row, key, season, episode, raw)
 		out = append(out, core.Release{ID: fmt.Sprintf("arr:%x", sha256.Sum256([]byte(guid))), GUID: guid,
 			Name: name, ArrGrabID: grabID, Indexer: row.Name, Protocol: "direct", Size: size, Info: info, Category: category,
 			TitleIDs: req.IDs, TitleIDsEchoed: true, PubDate: time.Now(), Grabs: 1_000_000,

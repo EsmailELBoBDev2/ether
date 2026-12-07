@@ -1059,6 +1059,22 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	offerID := offer.Release.ID
 	arrived, play := m.now(), !deferSupersession || playRequested
 	recordRefusal := play || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx)
+	// A new Auto start must revisit local files after a passive preparation
+	// or a stopped session. A paused seek or resume can reuse its source.
+	recheckLocal := recordRefusal && m.config().Resolver.PreferLocalFiles && !core.DiscNavigation(ctx) &&
+		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
+	fits := func(s *session, prefer string) bool {
+		if !m.sessionFitsSelection(s, caps, prefer, exact) {
+			return false
+		}
+		if !recheckLocal || exact || !isAutoVersionSelector(prefer) || s.id == reuseID ||
+			!m.ownerPinAllows(s, "") {
+			return true
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.checkedLocalFiles && s.viewerState != "stopped" && s.stopAt.IsZero() && !s.stoppedBySurface
+	}
 	for {
 		id.replacement = false
 		m.mu.Lock()
@@ -1102,7 +1118,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		m.lastCaps[user.ID] = caps
 		s := m.byIdent[id]
 		if id.variant == "" && !id.exact && !id.discNavigation && id.clientID != "" && m.channelGroups[id] == "" &&
-			isAutoVersionSelector(prefer) && !m.sessionFitsSelection(s, caps, prefer, exact) {
+			isAutoVersionSelector(prefer) && !fits(s, prefer) {
 			staged := id
 			staged.replacement = true
 			candidate := m.byIdent[staged]
@@ -1117,7 +1133,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				// cap. Keep that source addressable until the replacement is
 				// admitted, including when the new search fails or is canceled.
 				id, s = staged, candidate
-			} else if !deferSupersession && m.sessionFitsSelection(candidate, caps, prefer, exact) {
+			} else if !deferSupersession && fits(candidate, prefer) {
 				promotedReplaced = append(promotedReplaced, m.promotePreparedLocked(id, staged, candidate, caps.Protocol != "plex")...)
 				s = candidate
 			}
@@ -1130,7 +1146,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			}
 		}
 		if s != nil {
-			if m.sessionFitsSelection(s, caps, prefer, exact) &&
+			if fits(s, prefer) &&
 				(offerID == "" || (s.offer.Release.ID == offerID && s.offer.AudioLanguage == offer.AudioLanguage)) {
 				s.setNoVideoTranscode(caps.NoVideoTranscode)
 				now := m.now()
@@ -1539,6 +1555,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		}
 	}()
 	s.preparedOnly = deferSupersession
+	s.checkedLocalFiles = m.config().Resolver.PreferLocalFiles && !core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
 	s.prefer = prefer
 	s.offer = core.PlaybackVersionOfferDetails(ctx, prefer)
 	s.exact = exact

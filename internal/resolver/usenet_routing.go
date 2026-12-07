@@ -30,7 +30,7 @@ func (r *usenetRouting) allows(rel core.Release) bool {
 	if r == nil {
 		return true
 	}
-	inFirst := rel.Protocol == core.ProtocolUsenet || (!r.only && r.preferLocal && grantedLocalFile(rel))
+	inFirst := rel.Protocol == core.ProtocolUsenet || (r.preferLocal && rel.GrantedLocalFile())
 	return inFirst != r.fallback
 }
 
@@ -62,7 +62,7 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	// A complete Usenet pass can reuse the usual discovery, early validation
 	// and optimistic play paths. The fallback pass can reuse the same search
 	// cache, but only admits sources the first pass did not consider.
-	route := &usenetRouting{only: cfg.SourceAlwaysFirst, preferLocal: cfg.PreferLocalFiles}
+	route := &usenetRouting{only: cfg.SourceAlwaysFirst, preferLocal: cfg.PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer)}
 	res, err := s.resolvePass(ctx, req, profile, q, dec, route)
 	if res != nil || !route.retry(ctx, err) {
 		return res, err

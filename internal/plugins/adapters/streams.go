@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -273,6 +274,44 @@ func (s *StreamSources) Name() string {
 // Search implements core.Indexer.
 func (s *StreamSources) Search(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
 	return s.SearchWith(ctx, req, nil)
+}
+
+// LocalFileReleases checks folder sources independently of the wider indexer
+// search, which can return early as soon as a remote indexer answers.
+func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRequest) []core.Release {
+	attached, _ := s.attachedReleases(ctx, req)
+	notLocal := func(r core.Release) bool { return !r.GrantedLocalFile() }
+	files := slices.DeleteFunc(attached, notLocal)
+	mgr := s.manager()
+	if mgr == nil || req.AttachedOnly {
+		return files
+	}
+	records, err := mgr.List(ctx)
+	if err != nil {
+		return files
+	}
+	var ids []string
+	for _, rec := range records {
+		if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) ||
+			rec.Manifest.Ether == nil || !strings.EqualFold(rec.Manifest.Ether.Permissions.Folders, "read") {
+			continue
+		}
+		grants, err := mgr.GrantsOf(ctx, rec.ID)
+		if err == nil && len(grants.Folders) > 0 && !slices.Contains(grants.Revoked, "folders") {
+			ids = append(ids, config.PluginIndexerID(rec.ID))
+		}
+	}
+	if len(ids) == 0 {
+		return files
+	}
+	indexer, ok := s.inner.(core.ControlledSearchIndexer)
+	if !ok {
+		return files
+	}
+	// A previous warm-up may have cached a miss before a file appeared.
+	req.Fresh = !core.CachedIndexerSearch(ctx)
+	found, _ := indexer.SearchWithOptions(ctx, req, core.IndexerSearchOptions{OnlyIndexers: ids})
+	return append(files, slices.DeleteFunc(found.Releases, notLocal)...)
 }
 
 // SearchWith implements core.StreamingIndexer. Add-on streams are

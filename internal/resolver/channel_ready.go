@@ -74,7 +74,7 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 	sreq := s.cachedSearchRequest(req.Title)
 	var route *usenetRouting
 	if usenetFirstConfigured(cfg) && (cfg.SourceAlwaysFirst || core.IsAutoVersionSelector(req.Prefer)) {
-		route = &usenetRouting{only: cfg.SourceAlwaysFirst, preferLocal: cfg.PreferLocalFiles}
+		route = &usenetRouting{only: cfg.SourceAlwaysFirst, preferLocal: cfg.PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer)}
 		results = expandReleaseFallbacks(results)
 	}
 	exclude := channelExcludeSet(req.Exclude)
@@ -112,6 +112,19 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 			exclude = map[string]bool{}
 		}
 		exclude[pin.Release.ID] = true
+	}
+
+	if cfg.PreferLocalFiles && !explicitPrefer {
+		local := slices.DeleteFunc(slices.Clone(results), func(r core.Release) bool {
+			return !r.GrantedLocalFile() || !eligible(r, true)
+		})
+		if ranked, _, err := s.rankCandidatesLocal(ctx, req, sreq, profile, local, nil, "", false); err == nil {
+			for _, c := range ranked {
+				if c.localFirst {
+					return c.rel, true
+				}
+			}
+		}
 	}
 
 	// Saved viewer version choices lead ordinary ranking when ready.
@@ -169,8 +182,18 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 }
 
 // ResolveReadyChannel opens exactly the locally verified candidate selected by
-// the channel race. If its evidence expired, fail rather than starting discovery.
+// the channel race, after checking for a preferred local file on Auto.
 func (s *Service) ResolveReadyChannel(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
+	if req.Title != nil && s.resolverCfg().PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer) && s.PinnedReleaseID(req) == "" {
+		search := s.searchRequest(ctx, req.Title)
+		profile := SelectProfileForTitle(s.qualityCfg(), req.Client, req.User, req.Title, s.membershipFor(ctx, req.Title))
+		ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
+		trace := Trace{}
+		if res := s.resolveLocalFileFirst(ctx, req, search, profile, s.arrFilesFor(ctx, search), &trace); res != nil {
+			return res, nil
+		}
+		req.Prefer = req.Client.BroadcastReadyRelease
+	}
 	r, ok := s.ReadyChannelRelease(ctx, req)
 	if !ok {
 		return nil, core.ErrNotAvailable

@@ -181,7 +181,11 @@ func TestArrLiveModeWebhookAndLocalFile(t *testing.T) {
 	if status := a.arrLiveStatus(ctx, saved.ArrIntegration); status.LastEvent == 0 {
 		t.Fatal("missing last event")
 	}
-	rels := a.arrLocalReleases(ctx, core.SearchRequest{Type: core.TypeMovie, ArrTitleKey: title.Key, Title: title.Title, IDs: title.IDs})
+	canonical := core.MovieKey(8675309)
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO catalog_identity_alias(old_key, canonical_key) VALUES(?,?)`, title.Key, canonical); err != nil {
+		t.Fatal(err)
+	}
+	rels := a.arrLocalReleases(ctx, core.SearchRequest{Type: core.TypeMovie, ArrTitleKey: canonical, Title: title.Title, IDs: title.IDs})
 	if len(rels) != 1 {
 		t.Fatalf("local releases: %+v", rels)
 	}

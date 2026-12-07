@@ -12,6 +12,7 @@ import (
 var leadKinds = []string{KindTop10, KindTop10Today}
 
 const recentlyAddedMinSlot = 8
+const recentlyAddedMinItems = 3
 
 func discoveryPriority(kind string) int {
 	switch kind {
@@ -169,7 +170,7 @@ func curateFeed(row core.HomeRow, ts *Taste) core.HomeRow {
 		}
 		kept = append(kept, *t)
 	}
-	if len(kept) < 3 {
+	if len(kept) < recentlyAddedMinItems {
 		row.Hidden = true
 		row.HiddenCode = "sparse_feed"
 		row.HiddenReason = fmt.Sprintf("Only %d recent additions match this viewer", len(kept))

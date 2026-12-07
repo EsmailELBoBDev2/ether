@@ -128,10 +128,8 @@ func (a *assembly) holdBackHomeLead(c *candRow, items []candItem) (kept, held []
 	if a.lead == nil || len(a.lead.keys) == 0 && len(a.lead.same[c.id]) == 0 || !behaviorForRowSource(c.source).participatesInLead {
 		return items, nil, false
 	}
-	// A ranked Top 10 keeps its order. New and Trending keep every title
-	// (dedupe never erases timely discovery from a library) but open with
-	// titles Home is not already showing: Home's follow after.
-	if c.kind == KindTop10 || c.kind == KindTop10Today {
+	// Resume rows, ranked charts and favorites keep their source order.
+	if a.dedupeExempt(c) {
 		return items, nil, false
 	}
 	if c.kind == KindNewReleases || c.kind == KindTrending {
@@ -208,19 +206,16 @@ func (a *assembly) countHeld(out []core.HomeRow) {
 	a.homeDeduped = len(keys)
 }
 
-// Utility shelves are composed outside the engine's discovery draft. Compare
-// their titles with the assembled Home for the same viewer and situation.
-func (e *Engine) skipHomeUtilityTitles(ctx context.Context, user *core.User, hc core.HubContext, pl *pagePlan, rows []core.HomeRow) []core.HomeRow {
-	if pl.key == core.PageHome || !pl.skipHome() || e.opts.AppPageRows == nil || !slices.ContainsFunc(rows, func(r core.HomeRow) bool {
-		return r.Kind == KindContinue || r.Kind == KindRecentlyAdded
-	}) {
-		return rows
+// recentlyAddedHomeKeys finds the Home titles to skip before picking
+// the library's recency window.
+func (e *Engine) recentlyAddedHomeKeys(ctx context.Context, user *core.User, hc core.HubContext, pl *pagePlan) map[core.RatingKey]bool {
+	if pl.key == core.PageHome || !pl.skipHome() || e.opts.AppPageRows == nil {
+		return nil
 	}
 	hc.SectionID = 0
-	observe := core.ObserveSkippedRowTitles(ctx)
 	home, ok, err := e.opts.AppPageRows(core.WithRowPreviewObserver(ctx, nil), user, core.PageHome, hc, libraryCardWindow)
 	if !ok || err != nil {
-		return rows
+		return nil
 	}
 	keys := make(map[core.RatingKey]bool)
 	for i, row := range home {
@@ -237,8 +232,24 @@ func (e *Engine) skipHomeUtilityTitles(ctx context.Context, user *core.User, hc 
 			keys[title.Key] = true
 		}
 	}
+	return keys
+}
+
+// Frontends that supply an already bounded feed still use the same overlap
+// rule. Their producer may have removed the overlaps before taking its limit.
+func (e *Engine) skipHomeUtilityTitles(ctx context.Context, user *core.User, hc core.HubContext, pl *pagePlan, rows []core.HomeRow) []core.HomeRow {
+	if !slices.ContainsFunc(rows, func(r core.HomeRow) bool {
+		return r.Kind == KindRecentlyAdded && len(r.Items) > 0
+	}) {
+		return rows
+	}
+	keys := e.recentlyAddedHomeKeys(ctx, user, hc, pl)
+	if len(keys) == 0 {
+		return rows
+	}
+	observe := core.ObserveSkippedRowTitles(ctx)
 	for i, row := range rows {
-		if (row.Kind != KindContinue && row.Kind != KindRecentlyAdded) || len(row.Items) == 0 {
+		if row.Kind != KindRecentlyAdded || len(row.Items) == 0 {
 			continue
 		}
 		kept := slices.DeleteFunc(slices.Clone(row.Items), func(t core.Title) bool {
@@ -257,6 +268,9 @@ func (e *Engine) skipHomeUtilityTitles(ctx context.Context, user *core.User, hc 
 			row.EmptyReason, row.EmptyCount = "home-overlap", removed
 			row.HiddenCode = row.EmptyReason
 			row.HiddenReason = fmt.Sprintf("All %d titles already show on Home.", removed)
+		} else if len(kept) < min(recentlyAddedMinItems, len(kept)+removed) {
+			row.EmptyReason, row.EmptyCount, row.MinimumCount = "minimum-size", len(kept), recentlyAddedMinItems
+			row.HiddenCode, row.HiddenReason = row.EmptyReason, "No titles right now"
 		}
 		rows[i] = row
 	}

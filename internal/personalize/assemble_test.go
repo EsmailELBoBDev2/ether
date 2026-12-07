@@ -260,14 +260,14 @@ func TestAssemblyTop10AndContinue(t *testing.T) {
 	m := emptyModel(top, cw)
 	rows := run(m, func(a *assembly) {
 		a.limit = 20
-		a.cw = items(cat, movieKey(1, 1), movieKey(1, 2))
+		a.cw = items(cat, keys[:10]...)
 	})
 	tr := rowByKind(rows, KindTop10)
 	if tr == nil || len(tr.Items) != 10 || !tr.Hub.More {
 		t.Fatalf("Top 10 = %+v", tr)
 	}
 	c := rowByKind(rows, KindContinue)
-	if c == nil || c.HubID != "home.continue" || len(c.Items) != 2 || c.Source != core.RowSourcePlex {
+	if c == nil || c.HubID != "home.continue" || len(c.Items) != 10 || c.Source != core.RowSourcePlex {
 		t.Fatalf("continue row = %+v", c)
 	}
 	hubs := toHubs(rows)

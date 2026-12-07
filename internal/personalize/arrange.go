@@ -644,7 +644,7 @@ func (e *Engine) finalizeHomeRowsForSituation(ctx context.Context, user *core.Us
 			curated := curateFeed(r, taste)
 			if curated.Hidden {
 				if !always && len(curated.Items) > 0 {
-					setMinimumDiagnostic(&curated, len(curated.Items), 3)
+					setMinimumDiagnostic(&curated, len(curated.Items), recentlyAddedMinItems)
 					kept = append(kept, curated)
 				}
 				if always {
@@ -1041,7 +1041,7 @@ func (e *Engine) LibraryUtilityHubs(ctx context.Context, user *core.User, media 
 		return nil
 	}
 	var out []core.Hub
-	for _, row := range e.libraryUtilityRows(ctx, user, media, hc.SectionID, max(1, limit), allow) {
+	for _, row := range e.libraryUtilityRows(ctx, user, media, hc, max(1, limit), allow) {
 		if p := pl.match(row); p != nil && p.active(user.ID, hc) {
 			out = append(out, row.Hub)
 		}
@@ -1110,6 +1110,7 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 		scopedLibrary = core.LibraryID(hc.SectionID)
 	}
 	for _, mod := range models {
+		mod, _ = e.withSharedChart(mod)
 		a := &assembly{visit: int64(day), plan: pl, model: mod, user: user, hc: hc, section: section, limit: limit,
 			owner:   append(append([]*candRow{}, owner...), e.pageRows(ctx, pl, mod, owner, &user, section, scopedLibrary)...),
 			allowed: allowed, excluded: excluded, day: day, intent: intent, tune: &tune,

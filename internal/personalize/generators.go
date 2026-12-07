@@ -1421,6 +1421,9 @@ func (b *builder) genAiringToday() []*candRow {
 // limited to titles with a trustworthy rating. It leads a new viewer's
 // Home and is a reliable row for everyone.
 func (b *builder) genTop10Today() []*candRow {
+	if !b.generic {
+		return nil // all viewers use the chart in the shared model
+	}
 	trendRank := map[core.RatingKey]float64{}
 	var src []core.Title
 	for _, list := range []struct {
@@ -1445,20 +1448,14 @@ func (b *builder) genTop10Today() []*candRow {
 	for _, n := range here {
 		maxHere = max(maxHere, n)
 	}
-	var ok, okAll []core.Title
+	var eligible []core.Title
 	for _, t := range src {
-		// Vote-floored: a tenth of the floor and a decent weighted rating,
-		// so a week-old blockbuster qualifies and an obscure title with a
-		// burst of traffic does not.
 		if b.acclaimed(&t, 0.1, 6.0) {
-			okAll = append(okAll, t)
-			if b.watchesLanguage(&t) {
-				ok = append(ok, t)
-			}
+			eligible = append(eligible, t)
 		}
 	}
 	bz := b.buzz() // trending lists plus Trakt's public lists when set up
-	score := func(t *core.Title, _, _ int, fit float64, _ string) (float64, string) {
+	score := func(t *core.Title, _, _ int, _ float64, _ string) (float64, string) {
 		h := 0.0
 		if maxHere > 0 {
 			h = float64(here[tasteKey(t.Key)]) / float64(maxHere)
@@ -1473,19 +1470,17 @@ func (b *builder) genTop10Today() []*candRow {
 		case bz.trakt:
 			reason = bz.reason(t.Key)
 		}
-		return 0.45*trend + 0.25*popularity(t) + 0.15*quality(t) + 0.1*h + 0.05*fit, reason
+		return 0.45*trend + 0.25*popularity(t) + 0.15*quality(t) + 0.1*h, reason
 	}
-	items := b.rank(ok, score)
+	items := b.rank(eligible, score)
 	r := newRow(KindTop10Today, "top10.today", "Top 10 on "+b.e.serverName()+" Today",
-		"Today's most watched and talked-about titles with a trustworthy rating: trending now, catalogue popularity and what viewers here are watching.", capItems(items, 40))
+		"Today's most watched and talked-about titles with a trustworthy rating: trending now, catalogue popularity and what viewers here are watching.", items)
 	r.maxItems, r.minItems = 10, 5
-	if len(okAll) > len(ok) {
-		b.relaxLanguage(r, okAll, score)
-	}
+	r.keepOrder = true
 	return []*candRow{r}
 }
 
-// serverPlays counts other viewers' plays per title over the last days.
+// serverPlays counts all viewers' completed or ongoing plays for the chart.
 func (b *builder) serverPlays(days int) map[core.RatingKey]int {
 	out := map[core.RatingKey]int{}
 	plays, err := b.e.store.plays(b.ctx, 0, b.now.AddDate(0, 0, -days))
@@ -1493,7 +1488,7 @@ func (b *builder) serverPlays(days int) map[core.RatingKey]int {
 		return out
 	}
 	for _, p := range plays {
-		if (b.generic || p.userID != b.user.ID) && !p.abandoned {
+		if !p.abandoned {
 			out[p.tasteKey]++
 		}
 	}

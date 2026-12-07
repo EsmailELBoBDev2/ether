@@ -19,7 +19,7 @@ const etherCollectionPrefix = "ether-row-"
 const etherSourcePrefix = "ether-row:"
 
 type etherCollections interface {
-	RegisterEtherRow(core.RowSourceInfo, func(context.Context, *core.User, core.RowSource, string) ([][]core.Title, error)) error
+	RegisterEtherRow(core.RowSourceInfo, func(context.Context, *core.User, core.RowSource, string, core.CollectionSpec) ([][]core.Title, error)) error
 	EnsureEtherRow(context.Context, string, string, core.CollectionSource, string, string) error
 	EtherRowSpec(context.Context, string) *core.CollectionSpec
 	FilterEtherRow(context.Context, core.CollectionSpec, *core.User, time.Time, []core.Title) ([]core.Title, error)
@@ -308,8 +308,8 @@ func (e *Engine) resolveEtherOptions(ctx context.Context, p core.RowPage) core.R
 
 // rawEtherTitles runs the normal row producers against a one-row draft. A
 // context marker prevents the draft from applying its own saved collection.
-func (e *Engine) rawEtherTitles(ctx context.Context, viewer *core.User, src core.RowSource, plugin string) ([][]core.Title, error) {
-	ctx = context.WithValue(ctx, rawEtherRowsKey{}, true)
+func (e *Engine) rawEtherTitles(ctx context.Context, viewer *core.User, src core.RowSource, plugin string, spec core.CollectionSpec) ([][]core.Title, error) {
+	ctx = context.WithValue(ctx, rawEtherRowsKey{}, &spec)
 	if src.Kind == KindFeaturedBanner {
 		src.Kind = KindTrending
 	}
@@ -344,9 +344,17 @@ func (e *Engine) rawEtherTitles(ctx context.Context, viewer *core.User, src core
 	}
 	var out [][]core.Title
 	for _, r := range rows {
-		if !r.Hidden && len(r.Items) > 0 {
-			out = append(out, r.Items)
+		if r.Hidden || len(r.Items) == 0 || src.Kind == KindTop10Today && r.Kind != src.Kind {
+			continue
 		}
+		items := r.Items
+		if cs, ok := e.opts.Collections.(etherCollections); ok && !r.Hub.CollectionEdited {
+			items, err = cs.FilterEtherRow(ctx, spec, viewer, hc.Now, items)
+			if err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, items)
 	}
 	return out, nil
 }
@@ -421,7 +429,21 @@ func (e *Engine) applyEtherCollections(ctx context.Context, pl *pagePlan, user *
 // already exist. A nil result leaves the normal assembly and memo untouched.
 func (e *Engine) etherCandidateFilters(ctx context.Context, a *assembly, rows ...[]*candRow) map[string]*core.CollectionSpec {
 	cs, ok := e.opts.Collections.(etherCollections)
-	if !ok || ctx.Value(rawEtherRowsKey{}) != nil {
+	if !ok {
+		return nil
+	}
+	if spec, raw := ctx.Value(rawEtherRowsKey{}).(*core.CollectionSpec); raw {
+		// A studio draft starts with the whole chart so Contains, sort and
+		// limit are applied in the same order as on the live page.
+		if len(spec.Sources) == 1 && spec.Sources[0].Kind == etherSourcePrefix+KindTop10Today {
+			for _, group := range rows {
+				for _, c := range group {
+					if c.kind == KindTop10Today {
+						return map[string]*core.CollectionSpec{a.hubID(c): spec}
+					}
+				}
+			}
+		}
 		return nil
 	}
 	if !reqmemo.Active(ctx) {

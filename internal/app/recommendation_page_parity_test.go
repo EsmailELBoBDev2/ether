@@ -140,17 +140,18 @@ func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType, useDefau
 		t.Fatal(err)
 	}
 	if media == core.TypeShow && !useDefault {
-		ghost := slices.IndexFunc(preview.Rows, func(r core.HomeRow) bool { return r.RowID == page.Rows[0].ID })
-		if ghost == -1 || !preview.Rows[ghost].Ghost || preview.Rows[ghost].EmptyReason != "home-overlap" || preview.Rows[ghost].EmptyCount != 5 {
-			t.Fatalf("expected Home overlap for all five Continue Watching titles: %+v", preview.Rows)
+		resume := slices.IndexFunc(preview.Rows, func(r core.HomeRow) bool { return r.RowID == page.Rows[0].ID })
+		if resume == -1 || preview.Rows[resume].Ghost || len(preview.Rows[resume].Items) != 5 {
+			t.Fatalf("expected all five Continue Watching titles in the library preview: %+v", preview.Rows)
 		}
-		if len(rows) == 0 || rows[0].Layout.Present.RowID != page.Rows[1].ID || len(rows[0].Entries) != 3 {
-			t.Fatalf("expected fixed Up Next with three episodes before Trending: %+v", rows)
+		if len(rows) < 2 || rows[0].Layout.Present.RowID != page.Rows[0].ID || len(rows[0].Entries) != 5 ||
+			rows[1].Layout.Present.RowID != page.Rows[1].ID || len(rows[1].Entries) != 3 {
+			t.Fatalf("expected Continue Watching and Up Next with all their titles: %+v", rows)
 		}
 		drawer, err := a.personalize.PreviewPageRow(ctx, viewer, key, core.RowPreviewRequest{
 			Page: &page, Row: page.Rows[0], Device: core.DeviceWeb, At: at,
 		})
-		if err != nil || len(drawer.Rows) != 1 || drawer.Rows[0].EmptyReason != "home-overlap" {
+		if err != nil || len(drawer.Rows) != 1 || len(drawer.Rows[0].Items) != 5 {
 			t.Fatalf("Content preview = %+v, %v", drawer, err)
 		}
 	}

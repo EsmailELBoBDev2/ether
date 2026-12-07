@@ -723,6 +723,27 @@ func (e *Engine) sectionFor(t core.MediaType, hc core.HubContext) string {
 	return surfHome
 }
 
+// Use one chart snapshot even when viewers' taste models were built at
+// different times. Keep its version in the assembled-page cache key.
+func (e *Engine) withSharedChart(model *userModel) (*userModel, uint64) {
+	e.mu.Lock()
+	shared := e.models[genericID]
+	e.mu.Unlock()
+	if shared == nil {
+		return model, 0
+	}
+	if model == shared {
+		return model, shared.version
+	}
+	chart := slices.IndexFunc(shared.rows, func(row *candRow) bool { return row.kind == KindTop10Today })
+	out := *model
+	out.rows = slices.DeleteFunc(slices.Clone(model.rows), func(row *candRow) bool { return row.kind == KindTop10Today })
+	if chart >= 0 {
+		out.rows = append(out.rows, shared.rows[chart])
+	}
+	return &out, shared.version
+}
+
 // home is the one code path behind /hubs, /hubs/sections/{id} and the
 // owner's Home preview.
 func (e *Engine) home(ctx context.Context, user *core.User, hc core.HubContext, section core.MediaType, limit int, wait bool) core.HomePreview {
@@ -761,6 +782,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if m == nil {
 		return p
 	}
+	m, chartVersion := e.withSharedChart(m)
 	stats := e.statsFor(ctx)
 	var inprog []core.WatchStatus
 	if section == "" && !m.generic && e.state != nil {
@@ -824,7 +846,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if section != "" && !hc.HomeScoped && pl.skipHome() {
 		lead = e.homeLeadFor(ctx, &u, hc, libraryCardWindow, wait, allow)
 	}
-	key := memoKey{user: u.ID, page: pl.key, section: section, homeScoped: hc.HomeScoped, bucket: hc.Bucket(), day: day, hour: hc.Now.Hour(), limit: limit, model: m.version,
+	key := memoKey{user: u.ID, page: pl.key, section: section, homeScoped: hc.HomeScoped, bucket: hc.Bucket(), day: day, hour: hc.Now.Hour(), limit: limit, model: m.version, chart: chartVersion,
 		layout: layoutVer, stats: stats.at.UnixNano(), owner: ownerVer, cw: progressSig(inprog), nextUp: nextUp.String(),
 		limits: u.MaxContentRating + "|" + fmt.Sprint(u.AllowedLibraries, u.IsOwner), intent: intentVer, tuning: tune.key(), exclusions: exclusionSig}
 	// A section is one library: same-type libraries never share an assembly.
@@ -1047,6 +1069,7 @@ type memoKey struct {
 	limit          int
 	rowDefinitions uint64 // identity of the library page candidate definitions
 	model          uint64
+	chart          uint64
 	layout         uint64
 	stats          int64
 	owner          int64

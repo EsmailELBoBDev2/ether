@@ -205,7 +205,7 @@ func TestEveryonePreviewAcclaimedWithNoVoteCounts(t *testing.T) {
 			if result.Total == 0 {
 				t.Fatalf("Everyone preview should contain titles: %+v", result.Rows)
 			}
-			collectionRows, err := h.e.rawEtherTitles(t.Context(), nil, row.Source, "")
+			collectionRows, err := h.e.rawEtherTitles(t.Context(), nil, row.Source, "", core.CollectionSpec{})
 			if err != nil || len(collectionRows) == 0 {
 				t.Fatalf("built-in collection preview returned %d rows: %v", len(collectionRows), err)
 			}

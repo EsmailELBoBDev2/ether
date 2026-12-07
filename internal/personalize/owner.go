@@ -302,6 +302,9 @@ func (e *Engine) appendAbsentPageRows(ctx context.Context, rows []core.HomeRow, 
 			} else {
 				model = e.modelFor(ctx, user, false)
 			}
+			if model != nil {
+				model, _ = e.withSharedChart(model)
+			}
 			modelLoaded = true
 		}
 		return model

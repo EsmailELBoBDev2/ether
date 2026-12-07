@@ -1422,7 +1422,14 @@ func (b *builder) genAiringToday() []*candRow {
 // Home and is a reliable row for everyone.
 func (b *builder) genTop10Today() []*candRow {
 	if !b.generic {
-		return nil // all viewers use the chart in the shared model
+		if b.e.hasSharedChart() {
+			return nil // all viewers use the chart in the shared model
+		}
+		// The startup shared model has not landed yet: build the same
+		// server-wide chart as a fallback so early viewer builds never serve
+		// a Home missing Top 10 Today. withSharedChart replaces this row with
+		// the shared snapshot as soon as genericID finishes.
+		return b.genericChart().genTop10Today()
 	}
 	trendRank := map[core.RatingKey]float64{}
 	var src []core.Title
@@ -1478,6 +1485,26 @@ func (b *builder) genTop10Today() []*candRow {
 	r.maxItems, r.minItems = 10, 5
 	r.keepOrder = true
 	return []*candRow{r}
+}
+
+// genericChart returns a server-wide builder for the fallback Top 10 Today
+// chart when a viewer model builds before the shared generic model has landed.
+func (b *builder) genericChart() *builder {
+	u := core.User{ID: genericID}
+	return &builder{
+		e:           b.e,
+		ctx:         core.WithCatalogViewer(b.ctx, &u),
+		user:        u,
+		generic:     true,
+		taste:       buildTaste(tasteInput{userID: u.ID, now: b.now, loc: b.e.loc}),
+		now:         b.now,
+		touched:     map[core.RatingKey]bool{},
+		statuses:    map[core.RatingKey]core.WatchStatus{},
+		memo:        map[string][]core.Title{},
+		fits:        map[core.RatingKey]fitMemo{},
+		hydrateLeft: hydrateBudget,
+		tally:       b.tally,
+	}
 }
 
 // serverPlays counts all viewers' completed or ongoing plays for the chart.

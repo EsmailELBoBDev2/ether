@@ -722,6 +722,12 @@ func (e *Engine) sectionFor(t core.MediaType, hc core.HubContext) string {
 	return surfHome
 }
 
+func (e *Engine) hasSharedChart() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.models[genericID] != nil
+}
+
 // Use one chart snapshot even when viewers' taste models were built at
 // different times. Keep its version in the assembled-page cache key.
 func (e *Engine) withSharedChart(model *userModel) (*userModel, uint64) {

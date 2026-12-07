@@ -171,12 +171,13 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			continue
 		}
 		h, healthy := p.s.inputHealth(a.link.ss)
-		stressed, threshold := standbyStress(h, healthy, a.decoder.sinceDecoded(now))
+		sinceDecoded := a.decoder.sinceDecoded(now)
+		stressed, threshold := standbyStress(h, healthy, sinceDecoded)
 		// Switch on failure: once the primary stops delivering pictures past
 		// its adapted threshold (or its tap gave up) a ready standby takes over
 		// at once, before the clock's picture hold would expire.
 		starved := a.decoder.starved(now)
-		if starved && healthy && h.LiveSocket && !h.Failed && a.decoder.sinceDecoded(now) < h.StallAfter {
+		if starved && healthy && h.LiveSocket && !h.Failed && sinceDecoded < h.pictureThreshold() {
 			starved = false
 		}
 		if sb.ready() && (starved || healthy && h.Failed) {
@@ -222,6 +223,8 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 	}
 }
 
+const standbyReserveFloor = 2 * time.Second
+
 func standbyStress(h UpstreamHealth, hasHealth bool, sinceDecoded time.Duration) (bool, time.Duration) {
 	threshold := steadyStress
 	if !hasHealth {
@@ -232,15 +235,22 @@ func standbyStress(h UpstreamHealth, hasHealth bool, sinceDecoded time.Duration)
 	}
 	// A stall also clears Connected. Use LiveSocket to distinguish a
 	// quiet TS connection from a disconnected one.
-	if h.Failed || !h.Connected && (!h.Stalled || h.Kind == "ts" && !h.LiveSocket) {
+	if h.Failed {
 		return true, threshold
 	}
-	lowReserve := h.ReserveDepth < 2*time.Second
+	if h.bufferedEOFReconnect {
+		return sinceDecoded > steadyStress, threshold
+	}
+	if !h.Connected && (!h.Stalled || h.Kind == "ts" && !h.LiveSocket) {
+		return true, threshold
+	}
+	lowReserve := h.ReserveDepth < standbyReserveFloor
 	if h.Stalled {
 		// Reserve covers a quiet input, not a decoder that stopped producing.
 		return lowReserve || sinceDecoded > steadyStress, threshold
 	}
-	if h.LiveSocket && h.StallAfter > tapStallAfter && h.DataAge < h.StallAfter && sinceDecoded < h.StallAfter {
+	pictureThreshold := h.pictureThreshold()
+	if h.LiveSocket && pictureThreshold > tapStallAfter && h.DataAge < pictureThreshold && sinceDecoded < pictureThreshold {
 		return false, threshold
 	}
 	return sinceDecoded > steadyStress || lowReserve && h.DataAge > threshold, threshold

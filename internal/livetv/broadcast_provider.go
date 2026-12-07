@@ -285,7 +285,7 @@ func (p *providerBroadcastPlanner) keepStalled(stalledFor time.Duration) bool {
 	if stalledFor >= steadyDecoderHung && h.DataAge < stalledFor-steadyDecoderHung/2 && h.ReserveDepth >= steadyDecoderHung {
 		return false
 	}
-	return stalledFor < max(steadyHoldStalled, h.StallAfter)
+	return stalledFor < max(steadyHoldStalled, h.pictureThreshold())
 }
 
 func (p *providerBroadcastPlanner) commitReplacement() {

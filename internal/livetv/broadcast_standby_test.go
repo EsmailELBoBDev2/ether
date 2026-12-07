@@ -175,12 +175,20 @@ func TestWatchStandbyUsesReserveAndSocketHealth(t *testing.T) {
 			t.Fatalf("opened %d standbys for a stalled socket with reserve", opens.Load())
 		}
 
-		h.Failed = true
+		h.LiveSocket, h.bufferedEOFReconnect = false, true
+		g.snap.Store(&healthSnap{h: h})
+		time.Sleep(250 * time.Millisecond)
+		synctest.Wait()
+		if opens.Load() != 0 {
+			t.Fatalf("opened %d standbys during a buffered EOF reconnect", opens.Load())
+		}
+
+		h.bufferedEOFReconnect = false
 		g.snap.Store(&healthSnap{h: h})
 		time.Sleep(250 * time.Millisecond)
 		synctest.Wait()
 		if opens.Load() != 1 {
-			t.Fatalf("opened %d standbys after input failure, want 1", opens.Load())
+			t.Fatalf("opened %d standbys after the first EOF reconnect failed, want 1", opens.Load())
 		}
 	})
 }

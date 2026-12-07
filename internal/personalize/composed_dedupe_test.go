@@ -47,3 +47,24 @@ func TestComposedHomeDedupe(t *testing.T) {
 		t.Fatal("a hidden resume row and a keep-whole row must retain their original behavior")
 	}
 }
+
+func TestListDedupeBackfillsFromItsOwnSource(t *testing.T) {
+	movies := make([]core.Title, 10)
+	for i := range movies {
+		movies[i] = core.Title{Key: core.MovieKey(int64(i + 1)), Type: core.TypeMovie}
+	}
+	rows := []core.HomeRow{
+		{Slot: 1, HubID: "first", Items: movies[:3]},
+		{Slot: 2, HubID: "trending", Kind: KindTrending, Items: movies[:6],
+			Hub: core.Hub{Items: movies[:6], Backfill: movies[6:9], ItemCount: 6}},
+		{Slot: 3, HubID: "stock", Kind: KindNewReleases, Items: movies[4:9],
+			Hub: core.Hub{Items: movies[4:9], Backfill: movies[9:], ItemCount: 5}},
+	}
+	got := dedupeListTitles(rows, nil)
+	if !reflect.DeepEqual(got[1].Items, movies[3:9]) {
+		t.Fatalf("trending did not fill all six spots with unique titles: %v", got[1].Items)
+	}
+	if !reflect.DeepEqual(got[2].Items, movies[4:9]) {
+		t.Fatalf("exhausted source should retain its original row: %v", got[2].Items)
+	}
+}

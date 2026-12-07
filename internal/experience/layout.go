@@ -85,7 +85,7 @@ func LayoutRows(ctx context.Context, source core.NeutralHomeLayoutSource, _ []Li
 		indices[row.ID] = i
 		// Present carries the row's own defaults (a plugin shelf's declared
 		// layout) into the arrangement.
-		n := core.NeutralHomeRow{ID: row.ID, CollectionEdited: row.CollectionEdited, Title: row.Title, Kind: row.Kind, Purpose: row.Purpose, ItemCount: len(row.Entries), Always: row.Layout.Always, PreviewOnFocus: row.PreviewOnFocus, RankedTop10: row.RankedTop10, Present: row.Layout.Present}
+		n := core.NeutralHomeRow{ID: row.ID, CollectionEdited: row.CollectionEdited, Title: row.Title, Kind: row.Kind, Purpose: row.Purpose, ItemCount: len(row.Entries), ItemLimit: row.LayoutItemLimit, Always: row.Layout.Always, PreviewOnFocus: row.PreviewOnFocus, RankedTop10: row.RankedTop10, Present: row.Layout.Present}
 		for _, entry := range row.Entries {
 			if entry.Title != nil {
 				n.Items = append(n.Items, *entry.Title)

@@ -34,7 +34,7 @@ func rankedCandidates(hubs []core.Hub, err error) ([]experience.RankedCandidate,
 	}
 	out := make([]experience.RankedCandidate, len(hubs))
 	for i, h := range hubs {
-		out[i] = experience.RankedCandidate{ID: h.ID, CollectionEdited: h.CollectionEdited, PreviewOnFocus: h.PreviewOnFocus, RankedTop10: h.RankedTop10, Purpose: experience.CandidatePurpose(h), Title: h.Title, Type: h.Type, Style: h.Style, Promoted: h.Promoted, Items: h.Items, Collections: h.Collections, More: h.More, Key: h.Key, ItemCount: h.ItemCount, ItemBadges: h.ItemBadges}
+		out[i] = experience.RankedCandidate{ID: h.ID, CollectionEdited: h.CollectionEdited, PreviewOnFocus: h.PreviewOnFocus, RankedTop10: h.RankedTop10, Purpose: experience.CandidatePurpose(h), Title: h.Title, Type: h.Type, Style: h.Style, Promoted: h.Promoted, Items: h.Items, Backfill: h.Backfill, Collections: h.Collections, More: h.More, Key: h.Key, ItemCount: h.ItemCount, ItemBadges: h.ItemBadges}
 	}
 	return out, nil
 }
@@ -247,6 +247,9 @@ func (a *App) experienceContinueKind(ctx context.Context, viewer *core.User, lib
 	now := a.opts.fixtureNow
 	if now == nil {
 		now = time.Now
+	}
+	if sit, ok := ctx.Value(experienceSituationKey{}).(core.HomeSituation); ok && !sit.Now.IsZero() {
+		now = func() time.Time { return sit.Now }
 	}
 	c := experience.Continue{State: a.state, Now: now, FavoriteShows: a.favoriteShows, GetTitles: getTitles, PrefetchTitles: prefetch, Grandchildren: grandchildren, NextEpisode: a.catalog.NextStoredEpisode, NextEpisodes: func(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]*core.Title, error) {
 		// Pending SQLite edits overlay persisted flags. Retain the state-aware

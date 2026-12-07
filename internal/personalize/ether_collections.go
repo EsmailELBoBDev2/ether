@@ -417,7 +417,7 @@ func (e *Engine) applyEtherCollections(ctx context.Context, pl *pagePlan, user *
 			e.log.Warn("recommendations: could not evaluate row collection", "id", sp.ID, "err", err)
 			items = nil
 		}
-		r.Items, r.Hub.Items = items, items
+		r.Items, r.Hub.Items, r.Hub.Backfill = items, items, nil
 		r.Hub.ItemCount = len(items)
 		r.Hub.CollectionEdited = true
 		r.Hub.More = false

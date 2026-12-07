@@ -38,15 +38,23 @@ func arrangePage(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubConte
 // The engine drafts its own rows. Utility producers only meet after layout,
 // when we know which rows and titles the viewer can actually see.
 func dedupeComposedRows(rows []core.HomeRow, observe core.RowPreviewObserver, dedupeContinuation bool) []core.HomeRow {
+	return dedupeComposedRowsWithWindow(rows, observe, dedupeContinuation, 0)
+}
+
+func dedupeComposedRowsWithWindow(rows []core.HomeRow, observe core.RowPreviewObserver, dedupeContinuation bool, previewWindow int) []core.HomeRow {
 	resumeTitles := make(map[core.RatingKey]string)
 	resumeShows := make(map[core.RatingKey]string)
 	for _, row := range rows {
 		if !dedupeContinuation || row.Hidden || row.Kind != KindContinue {
 			continue
 		}
-		for _, title := range row.Items {
+		items := row.Items
+		if previewWindow > 0 {
+			items = items[:min(previewWindow, len(items))]
+		}
+		for _, title := range items {
 			resumeTitles[title.Key] = row.HubID
-			if key := title.EpisodeShowKey(); key != 0 {
+			if key := title.EpisodeShowKey(); key != 0 && previewWindow == 0 {
 				resumeShows[key] = row.HubID
 			}
 		}
@@ -65,31 +73,23 @@ func dedupeComposedRows(rows []core.HomeRow, observe core.RowPreviewObserver, de
 		availability := isAvailabilityKind(row.Kind) || isAvailabilityHub(row.HubID)
 		// Ranked charts and personal progress retain their own item order.
 		ordinary := !row.Hub.RankedTop10 && !smallPersonalRow(row.Kind)
-		var kept []core.Title
-		for j, title := range row.Items {
-			var duplicate string
+		kept := withoutEarlierTitles(row, observe, func(title core.Title) string {
 			if row.Kind == KindUpNext {
-				duplicate = resumeTitles[title.Key]
-				if duplicate == "" {
-					duplicate = resumeShows[title.EpisodeShowKey()]
+				if duplicate := resumeTitles[title.Key]; duplicate != "" {
+					return duplicate
 				}
-			} else if ordinary && !row.Look.KeepWhole {
-				if first, ok := earlier[title.Key]; ok && (availability || first.availability) {
-					duplicate = first.hub
-				}
+				return resumeShows[title.EpisodeShowKey()]
 			}
-			if duplicate != "" {
-				if kept == nil {
-					kept = append(make([]core.Title, 0, len(row.Items)-1), row.Items[:j]...)
-				}
-				if observe != nil {
-					observe(row.HubID, title, "earlier_row", duplicate)
-				}
-				continue
+			if first, ok := earlier[title.Key]; ordinary && !row.Look.KeepWhole && ok && (availability || first.availability) {
+				return first.hub
 			}
-			if kept != nil {
-				kept = append(kept, title)
-			}
+			return ""
+		})
+		visible := row.Items
+		if kept != nil {
+			visible = kept
+		}
+		for _, title := range visible {
 			if ordinary && (earlier[title.Key].hub == "" || availability && !earlier[title.Key].availability) {
 				earlier[title.Key] = claim{row.HubID, availability}
 			}
@@ -105,6 +105,54 @@ func dedupeComposedRows(rows []core.HomeRow, observe core.RowPreviewObserver, de
 		}
 	}
 	return rows
+}
+
+// Four posters make a useful shelf even when the row's full window is larger.
+const minDedupePosters = 4
+
+func supportsPosterBackfill(row core.HomeRow) bool {
+	if row.Personal || row.Hub.RankedTop10 || topTenRow(row.Kind) || smallPersonalRow(row.Kind) {
+		return false
+	}
+	switch row.Kind {
+	case KindWatchlist, KindTraktWatch, KindPlaylists, KindLive:
+		return false
+	}
+	return len(row.Items) > 0 && (row.Items[0].Type == core.TypeMovie || row.Items[0].Type == core.TypeShow)
+}
+
+// withoutEarlierTitles drafts from the visible row before trying its own
+// remaining candidates. A shelf that dedupe would make too thin keeps its
+// original titles. A nil result means the visible window did not change.
+func withoutEarlierTitles(row *core.HomeRow, observe core.RowPreviewObserver, earlier func(core.Title) string) []core.Title {
+	if !slices.ContainsFunc(row.Items, func(title core.Title) bool { return earlier(title) != "" }) {
+		return nil
+	}
+	limit := len(row.Items)
+	kept := make([]core.Title, 0, limit)
+	seen := make(map[core.RatingKey]bool, limit)
+	for _, items := range [][]core.Title{row.Items, row.Hub.Backfill} {
+		for _, title := range items {
+			if len(kept) == limit {
+				break
+			}
+			if !seen[title.Key] && earlier(title) == "" {
+				seen[title.Key] = true
+				kept = append(kept, title)
+			}
+		}
+	}
+	if limit >= minDedupePosters && len(kept) < minDedupePosters && supportsPosterBackfill(*row) {
+		return nil
+	}
+	if observe != nil {
+		for _, title := range row.Items {
+			if hub := earlier(title); hub != "" {
+				observe(row.HubID, title, "earlier_row", hub)
+			}
+		}
+	}
+	return kept
 }
 
 // Vela refreshes both progress purposes independently and uses Next Up to
@@ -751,7 +799,8 @@ func (e *Engine) finalizeHomeRowsForSituation(ctx context.Context, user *core.Us
 	} else {
 		arranged = arrangePageRows(rows, pl, user.ID, hc, def)
 	}
-	arranged = dedupeComposedRows(arranged, observe, dedupeContinuationFor(ctx, situation.Protocol))
+	previewWindow, _ := ctx.Value(previewCardWindowKey{}).(int)
+	arranged = dedupeComposedRowsWithWindow(arranged, observe, dedupeContinuationFor(ctx, situation.Protocol), previewWindow)
 	out := []core.HomeRow{}
 	for _, row := range arranged {
 		if !row.Hidden {
@@ -906,8 +955,13 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 		if kind == "" {
 			kind = hubKind(id)
 		}
-		h := core.Hub{ID: id, CollectionEdited: candidate.CollectionEdited, Title: candidate.Title, Type: candidate.Type, Items: candidate.Items, ItemCount: candidate.ItemCount, PreviewOnFocus: candidate.PreviewOnFocus, RankedTop10: candidate.RankedTop10}
-		rows = append(rows, core.HomeRow{HubID: id, ProjectionID: candidateProjectionID(candidate), UnwatchedItemCount: candidate.UnwatchedItemCount, Title: candidate.Title, Kind: kind, Source: core.RowSourcePrecomposed, Items: candidate.Items, Hub: h})
+		items := candidate.Items
+		h := core.Hub{ID: id, CollectionEdited: candidate.CollectionEdited, Title: candidate.Title, Type: candidate.Type, Items: items, ItemCount: candidate.ItemCount, PreviewOnFocus: candidate.PreviewOnFocus, RankedTop10: candidate.RankedTop10}
+		if candidate.ItemLimit > 0 && len(items) > candidate.ItemLimit {
+			h.Items, h.Backfill = items[:candidate.ItemLimit], items[candidate.ItemLimit:]
+			h.ItemCount = candidate.ItemLimit
+		}
+		rows = append(rows, core.HomeRow{HubID: id, ProjectionID: candidateProjectionID(candidate), UnwatchedItemCount: candidate.UnwatchedItemCount, Title: candidate.Title, Kind: kind, Source: core.RowSourcePrecomposed, Items: h.Items, Hub: h})
 		byID[candidate.ID] = candidate
 	}
 	var arranged []core.HomeRow
@@ -943,7 +997,7 @@ func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situa
 			}
 			candidate = core.NeutralHomeRow{ID: row.HubID, Title: row.Title, Kind: SourceSurface}
 		}
-		if row.Hub.CollectionEdited || (row.Kind == KindContinue || row.Kind == KindRecentlyAdded) && len(candidate.Items) != len(row.Items) {
+		if candidate.ItemLimit > 0 || row.Hub.CollectionEdited || (row.Kind == KindContinue || row.Kind == KindRecentlyAdded) && len(candidate.Items) != len(row.Items) {
 			candidate.Items, candidate.ItemCount = row.Items, row.Hub.ItemCount
 			candidate.CollectionEdited = true
 		}

@@ -311,6 +311,7 @@ function PageRowView({
   const [target, setTarget] = useState<number | null>(null);
   const actions = useRef<HTMLDivElement>(null);
   const slot = pageRow?.source.kind === "picked-by-ether";
+  const emptySlot = slot && !row.items?.length && !row.present.surface;
   const personal = row.personal || row.kind === "continue" || row.kind === "up-next";
   const draggable = canReorder && Boolean(pageRow);
   const currentPosition = item.index;
@@ -395,12 +396,13 @@ function PageRowView({
         onDropBefore();
       }}
       className={cn(
-        "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 py-3 focus:ring-2 focus:ring-primary sm:px-4",
+        "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 focus:ring-2 focus:ring-primary sm:px-4",
         selected && "ring-2 ring-primary",
         fresh && "border-dashed border-primary/70",
         canReorder && (over || dropTarget) && "ring-2 ring-primary",
         unavailable && "bg-surface/40 opacity-70",
         slot && "border-primary/60",
+        emptySlot ? "border-dashed py-0.5" : "py-3",
       )}
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -416,15 +418,17 @@ function PageRowView({
             <GripVertical size={16} />
           </span>
         ) : null}
-        <button
-          type="button"
-          disabled={!pageRow}
-          onClick={onEdit}
-          aria-label={t("Edit {row}", { row: title })}
-          className="text-left text-sm font-semibold text-fg enabled:hover:underline sm:text-base"
-        >
-          {title}
-        </button>
+        {!emptySlot ? (
+          <button
+            type="button"
+            disabled={!pageRow}
+            onClick={onEdit}
+            aria-label={t("Edit {row}", { row: title })}
+            className="text-left text-sm font-semibold text-fg enabled:hover:underline sm:text-base"
+          >
+            {title}
+          </button>
+        ) : null}
         {slot ? (
           <span className="rounded-full bg-primary-subtle px-2 py-0.5 text-xs font-medium text-fg">
             {t("Picked by Ether")}
@@ -486,7 +490,8 @@ function PageRowView({
           {t("Points at a collection that no longer exists")}
         </p>
       ) : null}
-      {(emptyHint && !missingCollection) || (!slot && personal) || row.present.surface ? (
+      {!emptySlot &&
+      ((emptyHint && !missingCollection) || (!slot && personal) || row.present.surface) ? (
         <p className="mt-1 text-xs text-fg-muted">
           {emptyHint ??
             (row.present.surface ? t("Only on Vela") : t("Each viewer sees their own titles"))}
@@ -539,7 +544,7 @@ function PageRowView({
           })}
         </div>
       ) : null}
-      {(onPreviewAs && previewAsName) || onPreviewAt ? (
+      {!emptySlot && ((onPreviewAs && previewAsName) || onPreviewAt) ? (
         <div className="mt-1 flex flex-wrap gap-3 text-xs">
           {onPreviewAs && previewAsName ? (
             <button type="button" className="text-primary hover:underline" onClick={onPreviewAs}>
@@ -600,10 +605,18 @@ interface Pending {
 
 export default function Recommendations() {
   const [params, setParams] = useSearchParams();
+  const [screen, setScreen] = useState("everyone");
   const page =
     params.get("page") ?? (params.has("add") ? null : (recommendationContext()?.page ?? PAGE_HOME));
   return (
-    <PageEditor key={page ?? "choose-page"} pageKey={page} params={params} setParams={setParams} />
+    <PageEditor
+      key={page ?? "choose-page"}
+      pageKey={page}
+      params={params}
+      setParams={setParams}
+      screen={screen}
+      setScreen={setScreen}
+    />
   );
 }
 
@@ -611,18 +624,21 @@ function PageEditor({
   pageKey,
   params,
   setParams,
+  screen,
+  setScreen,
 }: {
   pageKey: string | null;
   params: URLSearchParams;
   setParams: ReturnType<typeof useSearchParams>[1];
+  screen: string;
+  setScreen: (screen: string) => void;
 }) {
   const { locale } = useLocale();
   const workspaceTitle = t("Home Screens");
   const addParam = params.get("add");
   const asParam = params.get("as");
   const explicitEditor = params.get("editing");
-  const selectedScreen =
-    asParam ?? explicitEditor ?? (pageKey ? rememberedScreen(pageKey) : "everyone");
+  const selectedScreen = asParam ?? explicitEditor ?? screen;
   const shown = selectedScreen === "typical" ? "everyone" : selectedScreen;
   const shownViewerId = Number(shown) || null;
   const [scopes, setScopes] = useState<Record<number, "viewer" | "everyone">>(() => {
@@ -643,6 +659,9 @@ function PageEditor({
     reorder?: boolean;
   } | null>(null);
   const jumpRow = useRef<string | null>(null);
+  const [addedRow, setAddedRow] = useState<string | null>(null);
+  const [highlightedRow, setHighlightedRow] = useState<string | null>(null);
+  const workspaceScroll = useRef<HTMLDivElement>(null);
   const beforeRowEdits = useRef<RowPage | null>(null);
   const [childPickerOpen, setChildPickerOpen] = useState(false);
   const scopePromptRef = useRef<HTMLDivElement>(null);
@@ -652,16 +671,10 @@ function PageEditor({
   }, [scopeRequest]);
   const positionParam = Number(params.get("position"));
   const beforeParam = params.get("before");
+  const configuringAdd = params.has("configure");
   useEffect(() => {
     if (pageKey) rememberRecommendationContext(pageKey, editingFor);
-    if (pageKey && asParam) {
-      try {
-        localStorage.setItem(`ether.recommendations.screen:${pageKey}`, asParam);
-      } catch {
-        /* Storage can be unavailable. */
-      }
-    }
-  }, [pageKey, editingFor, asParam]);
+  }, [pageKey, editingFor]);
   const setQuery = useCallback(
     (patch: Record<string, string | null>) => {
       setParams(
@@ -673,7 +686,7 @@ function PageEditor({
           }
           return next;
         },
-        { replace: true },
+        { replace: true, preventScrollReset: true },
       );
     },
     [setParams],
@@ -1086,7 +1099,7 @@ function PageEditor({
         next = insertPending(next, { row, beforeId, at });
       }
       if (next !== draft) setDraft(next);
-      setQuery({ page: draft.key, add: null, position: null, before: null });
+      setQuery({ page: draft.key, add: null, position: null, before: null, configure: null });
     } else if (addParam) {
       const separator = listed.some((source) => source.kind === addParam)
         ? -1
@@ -1124,7 +1137,14 @@ function PageEditor({
         } else {
           const selectedRow = existingRow ?? row;
           const addedRow = { ...selectedRow, placement: withMode(selectedRow.placement, "auto") };
-          if (kind === "collection" && !positionParam && !existingRow) {
+          if (configuringAdd) {
+            setPending({
+              row: addedRow,
+              beforeId: beforeParam === null ? rowIdAtOrAfter(at - 1) : beforeParam || null,
+              at,
+            });
+            setDrawer({ kind: "add", at, picking: false });
+          } else if (kind === "collection" && !positionParam && !existingRow) {
             setPending({ row: addedRow, beforeId: rowIdAtOrAfter(at - 1), at });
             setCollectionPlacement(true);
           } else {
@@ -1139,7 +1159,7 @@ function PageEditor({
             setDrawer({ kind: "edit", rowId: addedRow.id });
           }
         }
-        setQuery({ page: draft.key, add: null, position: null, before: null });
+        setQuery({ page: draft.key, add: null, position: null, before: null, configure: null });
       } else {
         if (row)
           setPending({
@@ -1161,6 +1181,7 @@ function PageEditor({
     editingFor,
     positionParam,
     beforeParam,
+    configuringAdd,
     setQuery,
     preview,
     previewError,
@@ -1291,6 +1312,7 @@ function PageEditor({
   }
   const addToDraft = (entry: Pending) => {
     update((p) => insertPending(p, entry), entry.row.id);
+    setAddedRow(entry.row.id);
     closeDrawer();
   };
   const commitAdd = () => {
@@ -1742,6 +1764,23 @@ function PageEditor({
   );
   const visibleRows = display.filter(({ row }) => isOnPreviewPage(row));
   const listRows = display;
+  useLayoutEffect(() => {
+    if (!addedRow || drawer || collectionPlacement) return;
+    const scroller = workspaceScroll.current;
+    const row = document.getElementById(`home-row-${addedRow}`);
+    if (!scroller || !row || !rowOf(addedRow)) return;
+    const bounds = row.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    scroller.scrollTop +=
+      bounds.top - viewport.top - Math.max(12, (viewport.height - bounds.height) / 2);
+    setHighlightedRow(addedRow);
+    setAddedRow(null);
+  }, [addedRow, display, drawer, collectionPlacement, draft]);
+  useEffect(() => {
+    if (!highlightedRow) return;
+    const timer = window.setTimeout(() => setHighlightedRow(null), 1600);
+    return () => window.clearTimeout(timer);
+  }, [highlightedRow]);
   const recommendedAnchor = draft ? preferredProgressRow(draft, editingFor, display) : undefined;
   const recommendedSlot = (recommendedAnchor?.position ?? 0) + 1;
   const openRecommendedAdd = () =>
@@ -1812,7 +1851,8 @@ function PageEditor({
       return;
     }
     rememberScopes({ ...scopes, [shownViewerId]: scope });
-    setQuery({ editing: null, as: String(shownViewerId) });
+    setScreen(String(shownViewerId));
+    setQuery({ editing: null, as: null });
     action?.run(scope === "viewer" ? shownViewerId : null);
   }
 
@@ -1825,7 +1865,8 @@ function PageEditor({
       delete next[viewer];
       rememberScopes(next);
     }
-    setQuery({ editing: null, as: value, row: null, add: null });
+    setScreen(value);
+    setQuery({ editing: null, as: null, row: null, add: null });
   }
 
   const actions = (
@@ -2442,7 +2483,6 @@ function PageEditor({
       stored && previewPage ? effectiveRow(previewPage, stored, shownViewerId) : stored;
     const editPlacement =
       stored && previewPage ? effectiveRow(previewPage, stored, editingFor) : stored;
-    const slot = stored?.source.kind === "picked-by-ether";
     const title = rowTitle(row, stored);
     const scopedMode = shownViewerId ? placement?.placement.mode : editPlacement?.placement.mode;
     const ownRow = isViewerOnlyRow(stored, editingFor);
@@ -2487,17 +2527,17 @@ function PageEditor({
             unavailable
               ? scopedMode === "hide" && shownName
                 ? t("Hidden for {viewer}", { viewer: shownName })
-                : slot && (!row.hiddenReason || row.emptyReason === "no-titles")
-                  ? t("Ether hasn’t picked a row for this viewer yet.")
-                  : row.hiddenReason && row.emptyReason !== "no-titles"
-                    ? t(row.hiddenReason)
-                    : shownName
-                      ? t("No titles for {viewer} right now", { viewer: shownName })
-                      : t("No titles right now")
+                : row.hiddenReason && row.emptyReason !== "no-titles"
+                  ? t(row.hiddenReason)
+                  : shownName
+                    ? t("No titles for {viewer} right now", { viewer: shownName })
+                    : t("No titles right now")
               : undefined
           }
           showRating={Boolean(shownViewer && preview?.access)}
-          selected={Boolean(editingRowId && row.rowId === editingRowId)}
+          selected={Boolean(
+            row.rowId && (row.rowId === editingRowId || row.rowId === highlightedRow),
+          )}
           fresh={Boolean(row.rowId && !savedIds.has(row.rowId))}
           movePositions={movePositions}
           onMoveTo={(target) => {
@@ -2649,8 +2689,9 @@ function PageEditor({
       <Workspace title={workspaceTitle} header={toolbar}>
         {state ?? (
           <div
+            ref={workspaceScroll}
             data-workspace-scroll=""
-            className="app-scroll isolate flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden bg-bg"
+            className="app-scroll isolate [overflow-anchor:none] flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden bg-bg"
           >
             <main
               aria-label={t("The page: edit rows right here")}
@@ -2952,6 +2993,7 @@ function PageEditor({
                   ...(pageKey === PAGE_HOME
                     ? { before: rowIdAtOrAfter(drawer.beforeIndex ?? drawer.at - 1) ?? "" }
                     : {}),
+                  configure: "1",
                   add: "collection:",
                 })}`
               : undefined,
@@ -3159,14 +3201,6 @@ function isShown(row: PreviewRow): boolean {
     !row.emptyReason &&
     (row.kind !== FEATURED_BANNER || Boolean(row.items?.length))
   );
-}
-
-function rememberedScreen(page: string): string {
-  try {
-    return localStorage.getItem(`ether.recommendations.screen:${page}`) ?? "everyone";
-  } catch {
-    return "everyone";
-  }
 }
 
 function previewTitleOwners(preview: PagePreview) {

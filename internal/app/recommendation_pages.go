@@ -260,6 +260,11 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 		ctx = reqmemo.With(ctx)
 	}
 	ctx = svc.NoProviderWait(ctx)
+	if key == core.PageHome && a.livetv != nil && a.cfg.Read().LiveTV.AppsOffered() {
+		// A preview is a single request. Join the same lineup check that a
+		// client can pick up on its next visit after the live revision changes.
+		_ = a.livetv.WaitForAppAvailability(core.WithLiveApp(ctx, "vela"), viewer)
+	}
 	var assembled []frontend.Row
 	if pluginTab != "" {
 		var result frontend.PluginShelfRows
@@ -302,10 +307,14 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 					card.PosterPath, _, _ = art.ArtPath(ctx, frontend.ArtworkRequest{Viewer: viewer, Device: req.Device, Item: card.Key}, "poster")
 				}
 				home.Items = append(home.Items, card)
-			case entry.LiveChannel != nil && entry.LiveChannel.Current != nil:
-				programme := entry.LiveChannel.Current
-				art := livetv.PreviewProgrammeArtPath(viewer, entry.LiveChannel.ID, programme.ID)
-				home.Items = append(home.Items, core.Title{Key: livetv.PreviewChannelKey(entry.LiveChannel.ID), Title: programme.Title, Type: "live", ContentRating: programme.Rating, PosterPath: art})
+			case entry.LiveChannel != nil:
+				channel := entry.LiveChannel
+				card := core.Title{Key: livetv.PreviewChannelKey(channel.ID), Title: channel.Name, Type: "live"}
+				if programme := channel.Current; programme != nil {
+					card.Title, card.ContentRating = programme.Title, programme.Rating
+					card.PosterPath = livetv.PreviewProgrammeArtPath(viewer, channel.ID, programme.ID)
+				}
+				home.Items = append(home.Items, card)
 			}
 		}
 		if surface := present.Surface; surface != nil && a.pluginsRT != nil && a.pluginsRT.screens != nil &&

@@ -49,6 +49,7 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 	}
 	variants := make(map[string]string)
 	ctx = context.WithValue(ctx, previewVariantsKey{}, variants)
+	ctx = context.WithValue(ctx, previewCardWindowKey{}, count)
 	skipped := make(map[string][]core.SkippedRowTitle)
 	ctx = core.WithRowPreviewObserver(ctx, func(hub string, title core.Title, reason, earlier string) {
 		if user.ID == 0 && reason == "restriction" {
@@ -786,3 +787,5 @@ func (e *Engine) PreviewRevision(ctx context.Context, viewer *core.User, at time
 	}
 	return fmt.Sprintf("%d/%s/%d/%d/%d", e.LayoutVersion(), e.VelaListingRevision(userID(viewer), at), policy, watch, pending), nil
 }
+
+type previewCardWindowKey struct{}

@@ -103,6 +103,9 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 			}
 			row.Items = items
 			row.Hub.Items = items
+			row.Hub.Backfill = slices.DeleteFunc(slices.Clone(row.Hub.Backfill), func(title core.Title) bool {
+				return !e.opts.Allowed(user, &title)
+			})
 			row.ItemReasons = reasons
 			if before > 0 && len(items) == 0 && (section != "" || row.Kind != KindContinue) && row.Kind != KindPlaylists {
 				if row.Kind != "" {
@@ -125,7 +128,8 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 	}
 	pl := e.planFor(ctx, user.ID, e.sectionFor(section, hc))
 	rows := arrangePageRows(e.applyEtherCollections(ctx, pl, user, hc, slices.Clone(p.Rows)), pl, user.ID, hc, def)
-	p.Rows = dedupeComposedRows(rows, observe, true)
+	previewWindow, _ := ctx.Value(previewCardWindowKey{}).(int)
+	p.Rows = dedupeComposedRowsWithWindow(rows, observe, true, previewWindow)
 	p.Rows = e.appendAbsentPageRows(ctx, p.Rows, pl, user, hc, section, emptiedByRestrictions)
 	return &p, nil
 }

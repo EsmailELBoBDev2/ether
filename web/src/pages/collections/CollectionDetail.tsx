@@ -146,6 +146,12 @@ export function CollectionDetail({
     : spec.rotate.every === "weekly"
       ? tn(spec.rotate.size, "Rotates {count} title weekly", "Rotates {count} titles weekly")
       : tn(spec.rotate.size, "Rotates {count} title daily", "Rotates {count} titles daily");
+  const catalogSource =
+    spec.mediaType === "movie"
+      ? t("Movies")
+      : spec.mediaType === "show"
+        ? t("TV shows")
+        : t("Everything in your catalogue");
   const rules = (
     <details
       open={template ? true : undefined}
@@ -187,7 +193,7 @@ export function CollectionDetail({
                   : undefined;
               return (
                 <li key={index}>
-                  {describeSource(source, descriptors)}
+                  {source.kind === "catalog" ? catalogSource : describeSource(source, descriptors)}
                   {role ? ` · ${role}` : null}
                 </li>
               );
@@ -337,7 +343,7 @@ export function CollectionDetail({
                                   "{count} hand-picked titles",
                                 )
                               : loneCatalog
-                                ? t("Everything in your catalogue")
+                                ? catalogSource
                                 : spec.sources
                                     .map((s) =>
                                       describeSource(

@@ -245,7 +245,17 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	}
 	var channelPermissions func(context.Context, *core.User, []string) (map[string]bool, error)
 	if a.livetv != nil {
-		channelPermissions = a.livetv.ChannelPermissions
+		channelPermissions = func(ctx context.Context, viewer *core.User, ids []string) (map[string]bool, error) {
+			if sit, ok := ctx.Value(experienceSituationKey{}).(core.HomeSituation); ok && protocol == "vela" && !sit.Now.IsZero() {
+				channels, _, err := a.livetv.OnNowForIDs(core.WithLiveApp(ctx, "vela"), viewer, sit.Now, sit.Now.Add(time.Second), ids)
+				allowed := make(map[string]bool, len(channels))
+				for _, channel := range channels {
+					allowed[channel.ID] = true
+				}
+				return allowed, err
+			}
+			return a.livetv.ChannelPermissions(ctx, viewer, ids)
+		}
 	}
 	entryPolicy := experience.RowEntryPolicy{Visibility: rowVis, Collections: cols, ChannelPermissions: channelPermissions, PlaylistExistsBatch: playlistExistsBatch, Favorite: func(ctx context.Context, u *core.User, subject experience.FavoriteSubject) bool {
 		return a.favoriteAllowedStored(ctx, u, favorites.Subject{Kind: favorites.Kind(subject.Kind), ID: subject.ID}, rowVis)

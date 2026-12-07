@@ -475,7 +475,8 @@ func (c *KindCatalog) Library(ctx context.Context, id core.LibraryID) (core.Libr
 
 // IsPluginLibraryActive reports whether lib's owning plugin is installed,
 // enabled, has catalog_provider active (not disabled via RolesOff), declares a
-// library for KindKey, and has no required setup blockers. Runtime crash state
+// library for KindKey whose schedule (library.when) is open now, and has no
+// required setup blockers. Runtime crash state
 // intentionally does NOT hide the library so synced items remain browsable
 // offline when a plugin fails at runtime.
 func (c *KindCatalog) IsPluginLibraryActive(ctx context.Context, lib core.Library) bool {
@@ -503,12 +504,36 @@ func (c *KindCatalog) IsPluginLibraryActive(ctx context.Context, lib core.Librar
 		}
 		for _, k := range e.Contributes.MediaKinds {
 			if k.Key == lib.KindKey {
-				return k.HasLibrary(), nil
+				return k.HasLibrary() && k.Library.OpenAt(time.Now()), nil
 			}
 		}
 		return false, nil
 	})
 	return active
+}
+
+// LibrarySchedule returns the schedule (library.when) the plugin declares for
+// lib's kind, or nil when the library is not scheduled or not a plugin
+// library. The app watches these to refresh apps when a library opens or
+// closes.
+func (c *KindCatalog) LibrarySchedule(ctx context.Context, lib core.Library) *core.Schedule {
+	if c == nil || c.mgr == nil || lib.Source != core.LibraryPlugin || lib.PluginID == "" || lib.KindKey == "" {
+		return nil
+	}
+	r, err := c.mgr.Get(ctx, lib.PluginID)
+	if err != nil {
+		return nil
+	}
+	e := r.Manifest.EffectiveEther()
+	if e == nil {
+		return nil
+	}
+	for _, k := range e.Contributes.MediaKinds {
+		if k.Key == lib.KindKey && !k.Library.When.IsZero() {
+			return k.Library.When
+		}
+	}
+	return nil
 }
 
 // RootMediaType implements experience.PluginLibraries.

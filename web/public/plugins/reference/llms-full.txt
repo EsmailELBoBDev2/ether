@@ -1057,6 +1057,7 @@ art, including a landscape fallback when there is no poster.
 - `library.card`: `"poster"` (2:3, default), `"landscape"` (16:9; Ether serves the item's `thumb`, else `backdrop`, as `artwork[]` kind `"thumb"`, falling back to `poster`), or `"square"` (1:1).
 - `library.dateDisplay`: `"year"` (default) or `"date"`. When set to `"date"`, Vela receives `"dateDisplay": "date"` on the library (and on projected items alongside canonical `"airDate": "YYYY-MM-DD"`), and both Vela and the owner console display full `YYYY-MM-DD` dates from `item.released` instead of year-only labels. Useful for dated broadcasts, tournament VODs, or daily recordings.
 - `library.experience`: how apps present the whole library, as an experience id. Ether's ids are `"watch"` (films and TV: the app's ordinary library pages and tabs), `"listen"` (a listening app — in Vela a library sidebar, a persistent now-playing bar, a queue and full-screen Now Playing, in place of the tab strip), `"read"` (books and comics), `"gallery"` (photos and home videos) and `"live"` (a guide, multiview, sports). The set is open: any id matching `^[a-z][a-z0-9-]{0,31}$` is accepted, and an app that does not know an id presents the library as `watch`. It defaults by the kind's media class: `listen` for `music`, `audiobook` and `podcast`; `read` for `book`; `gallery` for `photo`; `watch` for everything else — so a music kind opts out with `"watch"` and a sports kind opts into `"live"`. Vela receives it as `experience` at the top level of every `/vela/v0/libraries` entry (always sent), and `features.libraryExperiences.experiences` lists Ether's ids. It is library-level only and unrelated to a tab's `layout` (`grid`/`list`/`timeline`). In the listen experience Vela builds its pages from the same data as any library: the library's rows (a `continue` row reads "Continue listening"), item roles, `media.credits` (author, narrator, host), episode dates and durations, played state and resume, and chapters.
+- `library.when`: an optional schedule for the whole library, in server local time, with the same fields as a Home row's schedule: `days` (0 = Sunday … 6), `dayparts`, `fromHour`/`toHour`, `months` (1–12), `dates` (inclusive `{from, to}` ranges, `"YYYY-MM-DD"` once or `"MM-DD"` with `yearly: true`) and `holidays` (ids such as `"christmas"`, `"halloween"`, `"ramadan"`). Every set field must match; within `dates` or `holidays` any one is enough. Outside the schedule the library is treated like one whose plugin is turned off: no app lists it (Plex, Jellyfin, Emby, Vela, Silo and adapters), its items do not appear in search or Home, and `/resolve` is not called. The console still lists it and pull sync keeps its items up to date, so it is full the moment it opens. Ether checks the schedules every minute and refreshes apps' cached library lists when one opens or closes. For example, an April Fools' Day library declares `"when": {"dates": [{"from": "04-01", "to": "04-01", "yearly": true}]}`.
 - `library.tabs`: up to 50 entries of `{key, label, kind, level?, facet?, order?, card?, layout?, search?, searchPlaceholder?, sort?, direction?, filters?}` where `kind` is `"recommended"`, `"library"`, `"collections"`, `"people"`, `"view"`, or `"live"`. Keys match `^[a-z][a-z0-9-]{0,31}$` and are unique within the library; labels support `$t:` keys and follow copy rules (≤40 characters). Omitting `tabs` defaults to `Recommended` (`recommended`) and `Library` (`library`). `library`, `view`, `collections`, and `people` tabs may set optional `level` (naming a declared `levels[].key`) to scope browsing, facets, facet collections, and people lists to a non-root hierarchy level (for example an `Albums` or `Tracks` tab on an `artist -> album -> track` kind). Vela exposes `level` on each tab and accepts `?level=<key>` on `/items` and `/facets/{field}` (or inherits the tab's `level` from `?tab=<key>`); Plex `?type=8/9/10` and Jellyfin `IncludeItemTypes=MusicArtist/MusicAlbum/Audio` resolve to matching declared levels on the indexed SQL path.
   - **`"collections"` tabs**: may set `facet` (one of `browse.facets`), `order` (`"count"` default, or `"name"` for case-insensitive alphabetical ordering), `search` (`true` by default; set `false` to hide in-tab search), `searchPlaceholder` (optional localizable `$t:` or literal copy, ≤60 characters, when `search` is enabled), `sort` (one of `browse.sorts` or `"lastViewed"`), and `direction` (`"asc"` or `"desc"`, defaulting to `released` `desc` when `released` is declared). `GET /vela/v0/libraries/{id}/collections?tab=<tabKey>&query=<text>` pages those facet buckets (optionally filtered by case- and diacritic-insensitive word prefix on `query`, 1–100 characters after trimming) with the newest item's artwork, and opening one navigates to `/vela/v0/libraries/{id}/items?facet.<field>=<valueId>&sort=&direction=` (or `?collectionId=facet:<field>:<valueId>`).
   - **`"people"` tabs**: require `facet` referencing a declared `browse.facets` entry whose field has `type: "people"`, and accept `order` (`"name"` case-insensitive alphabetical by default, or `"count"`), `search` (`true` by default), and `searchPlaceholder` (optional localizable `$t:` or literal copy, ≤60 characters, when `search` is enabled). `sort` and `direction` are not used on `"people"` tabs. `GET /vela/v0/libraries/{id}/collections?tab=<tabKey>&query=<text>` pages the distinct root-level people in that field (with the same `query` word-prefix filter when `search` is enabled) as `{"id":"person:<personId>","kind":"person","person":{"id":"<personId>","name":"…","photo":…},"itemCount":N,"receiptToken":""}`, with portraits resolved in one batch per page; `<personId>` opens `GET /vela/v0/people/{id}` and `/vela/v0/people/{id}/titles`.
@@ -8556,6 +8557,7 @@ const MaxKindLibraryTabs = 50
 | `experience` | `string` | may be omitted (see validation for conditions) | watch\|listen\|read\|gallery\|live or another id; defaults by media class |
 | `tabs` | `[]KindLibraryTab` | may be omitted (see validation for conditions) | up to 50; defaults to Recommended + Library |
 | `shelves` | `[]KindLibraryShelf` | may be omitted (see validation for conditions) | up to 40; default Recommended shelves |
+| `when` | `*core.Schedule` | may be omitted (see validation for conditions) | When limits the library to a schedule (days, months, yearly or one-off dates, holidays) in server local time, like a Home row's schedule. Outside it the library is hidden from every app and does not play; the console still lists it and sync keeps it up to date. Nil or empty means always. |
 
 
 ## Source: internal/plugins/contract.go#KindLibraryDecl
@@ -8571,6 +8573,12 @@ type KindLibraryDecl struct {
 	Experience     string             `json:"experience,omitempty"`     // watch|listen|read|gallery|live or another id; defaults by media class
 	Tabs           []KindLibraryTab   `json:"tabs,omitempty"`           // up to 50; defaults to Recommended + Library
 	Shelves        []KindLibraryShelf `json:"shelves,omitempty"`        // up to 40; default Recommended shelves
+	// When limits the library to a schedule (days, months, yearly or
+	// one-off dates, holidays) in server local time, like a Home row's
+	// schedule. Outside it the library is hidden from every app and does not
+	// play; the console still lists it and sync keeps it up to date. Nil or
+	// empty means always.
+	When *core.Schedule `json:"when,omitempty"`
 }
 ``````
 
@@ -8680,7 +8688,17 @@ func (t KindLibraryTab) EffectiveCard() string {
 ``````
 // IsZero reports whether every field of the library declaration is empty.
 func (d KindLibraryDecl) IsZero() bool {
-	return d.Name == "" && d.Icon == "" && d.Card == "" && d.DateDisplay == "" && d.Experience == "" && len(d.Tabs) == 0 && len(d.Shelves) == 0
+	return d.Name == "" && d.Icon == "" && d.Card == "" && d.DateDisplay == "" && d.Experience == "" && len(d.Tabs) == 0 && len(d.Shelves) == 0 && d.When.IsZero()
+}
+``````
+
+## Source: internal/plugins/contract.go#KindLibraryDecl.OpenAt
+
+``````
+// OpenAt reports whether the library's schedule (When) lets apps show it at
+// now, in server local time. A library without a schedule is always open.
+func (d KindLibraryDecl) OpenAt(now time.Time) bool {
+	return d.When.Allows(now)
 }
 ``````
 
@@ -30039,6 +30057,9 @@ func validateMediaKind(m Manifest, k MediaKindMeta, base string, hasProvider boo
 		if k.Library.DateDisplay != "" && !kindLibraryDateDisplays[k.Library.DateDisplay] {
 			add(base+".library.dateDisplay", "must be year or date")
 		}
+		if err := k.Library.When.Validate(); err != nil {
+			add(base+".library.when", err.Error())
+		}
 		if k.Import != nil {
 			if len(k.Import.Links) > 8 {
 				add(base+".import.links", "at most 8 sites may be named")
@@ -41308,6 +41329,17 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.mediaKinds[].library.tabs[].shelves[].value` | `string` | false | {} |
 | `ether.contributes.mediaKinds[].library.tabs[].shelves[].values` | `array` | false | {} |
 | `ether.contributes.mediaKinds[].library.tabs[].sort` | `any` | false | {"anyOf":[{"enum":["title","added","released","year","rating","index","lastViewed"]},{"pattern":"^field:[a-z][a-zA-Z0-9_]{0,39}$","type":"string"}]} |
+| `ether.contributes.mediaKinds[].library.when` | `object` | false | {} |
+| `ether.contributes.mediaKinds[].library.when.dates` | `array` | false | {} |
+| `ether.contributes.mediaKinds[].library.when.dates[].from` | `string` | false | {} |
+| `ether.contributes.mediaKinds[].library.when.dates[].to` | `string` | false | {} |
+| `ether.contributes.mediaKinds[].library.when.dates[].yearly` | `boolean` | false | {} |
+| `ether.contributes.mediaKinds[].library.when.dayparts` | `array` | false | {} |
+| `ether.contributes.mediaKinds[].library.when.days` | `array` | false | {} |
+| `ether.contributes.mediaKinds[].library.when.fromHour` | `integer` | false | {} |
+| `ether.contributes.mediaKinds[].library.when.holidays` | `array` | false | {} |
+| `ether.contributes.mediaKinds[].library.when.months` | `array` | false | {} |
+| `ether.contributes.mediaKinds[].library.when.toHour` | `integer` | false | {} |
 | `ether.contributes.mediaKinds[].lyrics` | `boolean` | false | {} |
 | `ether.contributes.mediaKinds[].match` | `object` | false | {} |
 | `ether.contributes.mediaKinds[].match.thresholdDefault` | `number` | false | {} |
@@ -42010,6 +42042,73 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
               ],
               "type": "object"
             },
+            "integrations": {
+              "items": {
+                "properties": {
+                  "defaultEnabled": {
+                    "type": "boolean"
+                  },
+                  "description": {
+                    "maxLength": 160,
+                    "type": "string"
+                  },
+                  "key": {
+                    "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                    "type": "string"
+                  },
+                  "label": {
+                    "maxLength": 40,
+                    "type": "string"
+                  },
+                  "local": {
+                    "type": "boolean"
+                  },
+                  "logo": {
+                    "type": "string"
+                  },
+                  "mediaKinds": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "requiredFields": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 24,
+                    "type": "array"
+                  },
+                  "role": {
+                    "enum": [
+                      "catalog",
+                      "enrichment"
+                    ]
+                  },
+                  "settings": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 24,
+                    "type": "array"
+                  },
+                  "testRoute": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "role",
+                  "label",
+                  "description",
+                  "mediaKinds"
+                ],
+                "type": "object"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
             "listSources": {
               "items": {
                 "properties": {
@@ -42088,35 +42187,9 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
               ],
               "type": "object"
             },
-            "integrations": {
-              "type": "array",
-              "maxItems": 32,
-              "items": {
-                "type": "object",
-                "required": ["key", "role", "label", "description", "mediaKinds"],
-                "properties": {
-                  "key": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"},
-                  "role": {"enum": ["catalog", "enrichment"]},
-                  "label": {"type": "string", "maxLength": 40},
-                  "description": {"type": "string", "maxLength": 160},
-                  "logo": {"type": "string"},
-                  "mediaKinds": {"type": "array", "minItems": 1, "items": {"type": "string"}},
-                  "requiredFields": {"type": "array", "maxItems": 24, "items": {"type": "string"}},
-                  "settings": {"type": "array", "maxItems": 24, "items": {"type": "string"}},
-                  "testRoute": {"type": "string"},
-                  "defaultEnabled": {"type": "boolean"},
-                  "local": {"type": "boolean"}
-                }
-              }
-            },
             "mediaKinds": {
               "items": {
                 "properties": {
-                  "searchCategories": {
-                    "type": "array",
-                    "maxItems": 16,
-                    "items": {"type": "integer", "minimum": 1000, "maximum": 8999}
-                  },
                   "art": {
                     "items": {
                       "properties": {
@@ -42994,6 +43067,58 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                           "type": "object"
                         },
                         "type": "array"
+                      },
+                      "when": {
+                        "properties": {
+                          "dates": {
+                            "items": {
+                              "properties": {
+                                "from": {
+                                  "type": "string"
+                                },
+                                "to": {
+                                  "type": "string"
+                                },
+                                "yearly": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "dayparts": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "days": {
+                            "items": {
+                              "type": "integer"
+                            },
+                            "type": "array"
+                          },
+                          "fromHour": {
+                            "type": "integer"
+                          },
+                          "holidays": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "months": {
+                            "items": {
+                              "type": "integer"
+                            },
+                            "type": "array"
+                          },
+                          "toHour": {
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
                       }
                     },
                     "type": "object"
@@ -43109,6 +43234,15 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                       }
                     },
                     "type": "object"
+                  },
+                  "searchCategories": {
+                    "items": {
+                      "maximum": 8999,
+                      "minimum": 1000,
+                      "type": "integer"
+                    },
+                    "maxItems": 16,
+                    "type": "array"
                   },
                   "sync": {
                     "properties": {
@@ -43827,17 +43961,32 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
           ]
         },
         "search": {
-          "description": "Global search participation. The default is enabled.",
-          "type": "object",
           "additionalProperties": false,
-          "properties": {
-            "global": {"type": "boolean", "description": "Include the plugin catalogue in global search."},
-            "globalSetting": {"type": "string", "minLength": 1, "description": "Key of a plugin boolean setting that controls global search participation."}
-          },
+          "description": "Global search participation. The default is enabled.",
           "oneOf": [
-            {"required": ["global"]},
-            {"required": ["globalSetting"]}
-          ]
+            {
+              "required": [
+                "global"
+              ]
+            },
+            {
+              "required": [
+                "globalSetting"
+              ]
+            }
+          ],
+          "properties": {
+            "global": {
+              "description": "Include the plugin catalogue in global search.",
+              "type": "boolean"
+            },
+            "globalSetting": {
+              "description": "Key of a plugin boolean setting that controls global search participation.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "type": "object"
         },
         "settings": {
           "description": "Settings schema, {} or {\"$ref\":\"file\"}."
@@ -70369,6 +70518,7 @@ const MaxKindLibraryTabs = 50
 | `experience` | `string` | may be omitted (see validation for conditions) | watch\|listen\|read\|gallery\|live or another id; defaults by media class |
 | `tabs` | `[]KindLibraryTab` | may be omitted (see validation for conditions) | up to 50; defaults to Recommended + Library |
 | `shelves` | `[]KindLibraryShelf` | may be omitted (see validation for conditions) | up to 40; default Recommended shelves |
+| `when` | `*LibrarySchedule` | may be omitted (see validation for conditions) | When shows the library only on this schedule (server local time); outside it apps do not list it and it does not play. Nil means always. |
 
 
 ## Source: sdk/go/types.go#KindLibraryDecl
@@ -70383,6 +70533,59 @@ type KindLibraryDecl struct {
 	Experience  string             `json:"experience,omitempty"`  // watch|listen|read|gallery|live or another id; defaults by media class
 	Tabs        []KindLibraryTab   `json:"tabs,omitempty"`        // up to 50; defaults to Recommended + Library
 	Shelves     []KindLibraryShelf `json:"shelves,omitempty"`     // up to 40; default Recommended shelves
+	// When shows the library only on this schedule (server local time);
+	// outside it apps do not list it and it does not play. Nil means always.
+	When *LibrarySchedule `json:"when,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#LibrarySchedule.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `days` | `[]int` | may be omitted (see validation for conditions) | 0 = Sunday … 6 = Saturday |
+| `dayparts` | `[]string` | may be omitted (see validation for conditions) | morning\|afternoon\|evening\|late |
+| `fromHour` | `*int` | may be omitted (see validation for conditions) | inclusive |
+| `toHour` | `*int` | may be omitted (see validation for conditions) | exclusive; wraps past midnight |
+| `months` | `[]int` | may be omitted (see validation for conditions) | 1 = January … 12 |
+| `dates` | `[]LibraryScheduleDate` | may be omitted (see validation for conditions) |  |
+| `holidays` | `[]string` | may be omitted (see validation for conditions) | e.g. christmas, halloween, ramadan |
+
+
+## Source: sdk/go/types.go#LibrarySchedule
+
+``````
+// LibrarySchedule is when a scheduled library shows (library.when). Every
+// set field must match; within Dates or Holidays any one is enough.
+type LibrarySchedule struct {
+	Days     []int                 `json:"days,omitempty"`     // 0 = Sunday … 6 = Saturday
+	Dayparts []string              `json:"dayparts,omitempty"` // morning|afternoon|evening|late
+	FromHour *int                  `json:"fromHour,omitempty"` // inclusive
+	ToHour   *int                  `json:"toHour,omitempty"`   // exclusive; wraps past midnight
+	Months   []int                 `json:"months,omitempty"`   // 1 = January … 12
+	Dates    []LibraryScheduleDate `json:"dates,omitempty"`
+	Holidays []string              `json:"holidays,omitempty"` // e.g. christmas, halloween, ramadan
+}
+``````
+
+## Source: sdk/go/types.go#LibraryScheduleDate.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `from` | `string` | emitted (validation may require a value) |  |
+| `to` | `string` | emitted (validation may require a value) |  |
+| `yearly` | `bool` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/types.go#LibraryScheduleDate
+
+``````
+// LibraryScheduleDate is an inclusive range: "YYYY-MM-DD" once, or "MM-DD"
+// every year when Yearly is set.
+type LibraryScheduleDate struct {
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Yearly bool   `json:"yearly,omitempty"`
 }
 ``````
 
@@ -77301,6 +77504,25 @@ class KindExpandResponse(TypedDict, total=False):
     job: str
 
 
+# Inclusive range: "YYYY-MM-DD" once, or "MM-DD" every year with yearly.
+# Functional form because "from" is a Python keyword.
+LibraryScheduleDate = TypedDict(
+    "LibraryScheduleDate", {"from": str, "to": str, "yearly": bool}, total=False
+)
+
+
+class LibrarySchedule(TypedDict, total=False):
+    """When a scheduled library shows (library.when). Every set field must match."""
+
+    days: List[int]  # 0 = Sunday ... 6 = Saturday
+    dayparts: List[str]  # morning | afternoon | evening | late
+    fromHour: int
+    toHour: int
+    months: List[int]  # 1 = January ... 12
+    dates: List[LibraryScheduleDate]
+    holidays: List[str]
+
+
 class KindLibraryDecl(TypedDict, total=False):
     """Library presentation declaration on a contributed content kind."""
 
@@ -77311,6 +77533,7 @@ class KindLibraryDecl(TypedDict, total=False):
     experience: str  # watch | listen | read | gallery | live, or another id
     tabs: List[KindLibraryTab]
     shelves: List[KindLibraryShelf]
+    when: LibrarySchedule  # show only on this schedule (server local time)
 
 
 class ScreenEventQuery(TypedDict, total=False):
@@ -84592,6 +84815,26 @@ export interface KindLibraryShelf {
   layout?: "standard" | "hero" | "wide" | "tiles" | "tracks";
 }
 
+/**
+ * When a scheduled library shows (`library.when`), in server local time.
+ * Every set field must match; within `dates` or `holidays` any one is enough.
+ */
+export interface LibrarySchedule {
+  /** 0 = Sunday … 6 = Saturday. */
+  days?: number[];
+  dayparts?: Array<"morning" | "afternoon" | "evening" | "late">;
+  /** Inclusive start hour (0–23). */
+  fromHour?: number;
+  /** Exclusive end hour (0–23); wraps past midnight when below fromHour. */
+  toHour?: number;
+  /** 1 = January … 12. */
+  months?: number[];
+  /** Inclusive ranges: "YYYY-MM-DD" once, or "MM-DD" every year with yearly. */
+  dates?: Array<{ from: string; to: string; yearly?: boolean }>;
+  /** Holiday ids such as "christmas", "halloween" or "ramadan". */
+  holidays?: string[];
+}
+
 export interface KindLibraryDecl {
   name: string;
   icon?: string;
@@ -84604,6 +84847,12 @@ export interface KindLibraryDecl {
   tabs?: KindLibraryTab[];
   /** Up to 40 default Recommended shelves evaluated in order when present. */
   shelves?: KindLibraryShelf[];
+  /**
+   * Show the library only on this schedule, in server local time. Outside it
+   * apps do not list it and it does not play; the console still shows it and
+   * sync continues. Omit for always.
+   */
+  when?: LibrarySchedule;
 }
 
 /** On-demand expansion settings for declared browse facets and container levels. */

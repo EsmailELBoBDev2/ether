@@ -358,8 +358,7 @@ function PageRowView({
   const posters = placeholder ? [] : (row.items ?? []).slice(0, 24);
   const landscape =
     row.present.card === "landscape" ||
-    (!row.present.card &&
-      (row.kind === "continue" || row.kind === "up-next" || posters[0]?.type === "episode"));
+    (!row.present.card && (row.kind === "continue" || row.kind === "up-next"));
   const live = row.kind === "live" || row.kind === "live-now";
   return (
     <section
@@ -527,7 +526,7 @@ function PageRowView({
                     </span>
                   ) : null}
                 </div>
-                {landscape ? (
+                {landscape || episode ? (
                   <>
                     <p className="mt-1 truncate text-xs text-fg">{poster.title}</p>
                     {episode ? (
@@ -752,7 +751,7 @@ function PageEditor({
   // what "kept if you leave" promises.
 
   const [saveSummary, setSaveSummary] = useState<{
-    message: string;
+    message?: string;
     previewViewer?: number;
     shared: { viewer: number; row: string; held?: boolean }[];
   } | null>(null);
@@ -1455,6 +1454,7 @@ function PageEditor({
         impact = await loadImpact(submitted);
         next = await api.putPage(submitted, scope);
       }
+      toast.success(t("Saved. {page} updated.", { page: pageName }));
       const inherited = impact?.sharedRowViewers;
       if (live.current.pageKey !== draft.key) return;
       const newest = live.current.draft;
@@ -1498,7 +1498,6 @@ function PageEditor({
           : [];
       setSaveSummary({
         previewViewer: editingViewer?.id,
-        message: t("Saved. {page} updated.", { page: pageName }),
         shared: [
           ...(inherited
             ? Object.entries(inherited).flatMap(([row, people]) =>
@@ -2222,12 +2221,17 @@ function PageEditor({
   );
 
   const saveConfirmation =
-    saveSummary && !dirty && !childSetup ? (
+    saveSummary &&
+    (saveSummary.message || saveSummary.previewViewer || saveSummary.shared.length > 0) &&
+    !dirty &&
+    !childSetup ? (
       <div className="max-h-[40dvh] overflow-y-auto rounded-lg border border-success/40 bg-success-subtle px-3 py-2 text-sm">
-        <div className="flex items-center justify-between gap-3">
-          <p role="status" className="font-medium">
-            {saveSummary.message}
-          </p>
+        <div className="flex items-center justify-end gap-3">
+          {saveSummary.message ? (
+            <p role="status" className="mr-auto font-medium">
+              {saveSummary.message}
+            </p>
+          ) : null}
           <Button
             variant="ghost"
             size="sm"
@@ -2285,7 +2289,7 @@ function PageEditor({
       </div>
     ) : null;
   const saveBar =
-    !childSetup && dirty ? (
+    !childSetup && !drawer && !settingsOpen && !childPickerOpen && !collectionPlacement && dirty ? (
       <div
         data-home-save-bar
         className="sticky bottom-0 z-20 mt-auto shrink-0 border-t border-border bg-surface/95 px-4 py-2.5 shadow-lg backdrop-blur sm:px-6"

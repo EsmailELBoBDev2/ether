@@ -470,7 +470,7 @@ describe("Recommendations designer", () => {
     await screen.findByRole("region", { name: "#2: Continue Watching" }, WAIT);
     expect(peekDraft("home")?.rows[1]?.source.kind).toBe("continue");
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("Saved. Home updated.", {}, WAIT)).toBeVisible();
+    await waitFor(() => expect(screen.getByText("Saved. Home updated.")).toBeVisible(), WAIT);
   });
 
   it("does not recover a submitted shared move of a collection added for one viewer after Save or reload", async () => {

@@ -4,7 +4,7 @@
 import { Badge, cn } from "@braedonsaunders/appkit-ui";
 import { Pin, Puzzle, Sparkles } from "lucide-react";
 import { Artwork } from "../../components/Artwork";
-import { PosterCard, PosterGrid } from "../../components/Poster";
+import { PosterCard, PosterGrid, titleSubtitle } from "../../components/Poster";
 import { t, tn } from "../../i18n";
 import type { TitleCard } from "../../lib/contract";
 import type { PlacementMode, PreviewRow, RowCard, RowStyle } from "../../lib/pages";
@@ -37,6 +37,10 @@ export function episodeCaption(item: TitleCard): string | undefined {
   if (item.type !== "episode" || item.season == null || item.episode == null) return item.showTitle;
   const episode = t("S{season} E{episode}", { season: item.season, episode: item.episode });
   return [item.showTitle, episode].filter(Boolean).join(" · ");
+}
+
+function previewSubtitle(item: TitleCard) {
+  return item.type === "episode" ? episodeCaption(item) : titleSubtitle(item);
 }
 
 export function PlacementChip({ mode, position }: { mode: PlacementMode; position?: number }) {
@@ -173,6 +177,7 @@ function RatedPoster({
       ) : null}
       <PosterCard
         item={item}
+        subtitle={previewSubtitle(item)}
         badge={showRating ? <RatingBadge rating={item.contentRating} /> : undefined}
       />
     </div>
@@ -341,10 +346,7 @@ export function RowGrid({
     layout === "hero" ||
     layout === "wide" ||
     shape === "landscape" ||
-    (!shape &&
-      (row.kind === "continue" ||
-        row.kind === "up-next" ||
-        items.every((item) => item.type === "episode")))
+    (!shape && (row.kind === "continue" || row.kind === "up-next"))
   ) {
     return (
       <ul className="grid grid-cols-2 gap-x-2 gap-y-4 sm:grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] sm:gap-x-3">
@@ -413,6 +415,7 @@ export function RowGrid({
     <PosterGrid
       className="grid-cols-3 gap-x-2 sm:grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] sm:gap-x-3"
       items={items}
+      subtitle={previewSubtitle}
       badge={
         ranked || showRating
           ? (it, i) => (

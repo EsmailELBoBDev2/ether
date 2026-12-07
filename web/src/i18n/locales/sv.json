@@ -2522,6 +2522,7 @@
   "m_06c5b345a57ac2": "Ether laddar ner den från GitHub. Du behöver inte Profilarr.",
   "m_06c64f41bfed2a": "Ingår i Ether",
   "m_06c6a1ced2a28d": "Kopiera allt i ”Pre-roll-video för filmer”.",
+  "m_06c818289cf845": "Alltid Usenet använder bara Usenet. Usenet först testar Usenet före andra källor. För likvärdiga utgåvor föredrar Starta snabbast källan som har startat snabbast, medan Debrid först föredrar debrid. Alltid cachad debrid provar cachade utgåvor i alla kvaliteter och går sedan vidare till andra källor.",
   "m_06c83d0279c28f": "Sök tjänster…",
   "m_06cb18ea0a1860": "Senaste händelse {time}",
   "m_06cb455541e731": "per dag",
@@ -5234,7 +5235,6 @@
   "m_0e4d446507f696": "Anger källan för bilder, medverkande och avsnittslistor.",
   "m_0e4d48c7e3420d": "Önskat språk, annan region",
   "m_0e4d86e3c47baf": "Uppspelningstidszon",
-  "m_0e4e507a5957a2": "Snabbast start väljer den källa som har startat snabbast. Usenet först och Debrid först avgör bara mellan likvärdiga releaser. Alternativen Alltid föredrar den källan oavsett kvalitet, med reservväg när inget spelas upp.",
   "m_0e4e570da64cb9": "Spela bara in premiärer",
   "m_0e4ecd8b648336": "Konfigurera fjärråtkomst",
   "m_0e4ee49208a5ee": "Läser in katalogomslag",
@@ -6148,7 +6148,6 @@
     "one": "Slutför eller ta bort den ofullständiga regeln.",
     "other": "Slutför eller ta bort {count} ofullständiga regler."
   },
-  "m_10b5479cfc1045": "Föredra hastighet eller en källa.",
   "m_10b68bf6bc6714": "Alla filmer på TMDB",
   "m_10b6ee3109d35a": "Så väljer Ether rader och titlarna i dem.",
   "m_10b701e9bbcf51": "Du kan lägga till upp till {max} publicerade adresser.",

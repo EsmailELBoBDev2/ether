@@ -189,8 +189,8 @@ func TestRoutingOwnerPreferenceUsenet(t *testing.T) {
 		svc.noteStartup(core.Release{Protocol: core.ProtocolTorrent}, 100*time.Millisecond)
 		svc.noteStartup(core.Release{}, 3*time.Second)
 	}
-	if got := resolveOrder(t, svc, routingTitle(true)); got[0] != "usenet" || got[1] != "torrent" {
-		t.Fatalf("order %v, want usenet first with the torrent as hedge", got)
+	if got := resolveOrder(t, svc, routingTitle(true)); len(got) != 1 || got[0] != "usenet" {
+		t.Fatalf("order %v, want Usenet without a torrent hedge", got)
 	}
 }
 
@@ -276,5 +276,88 @@ func TestSourceAlwaysFirstBeatsQuality(t *testing.T) {
 	svc.SetSourceSignals(cachedSet{hashA: true})
 	if got := svc.routeSources(cands(), routingTitle(false), nil); got[0].rel.ID != "usenet" {
 		t.Fatalf("tie-breaker only: %v", got[0].rel.ID)
+	}
+}
+
+func TestResolveUsenetSourceOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name                                            string
+		only, optimistic, failed, failover, speculative bool
+		want                                            string
+	}{
+		{name: "Usenet first", want: core.ProtocolUsenet},
+		{name: "Always Usenet", only: true, want: core.ProtocolUsenet},
+		{name: "optimistic start", optimistic: true, want: core.ProtocolUsenet},
+		{name: "failover stays on Usenet", failover: true, want: core.ProtocolUsenet},
+		{name: "prefetch stays on Usenet", speculative: true, want: core.ProtocolUsenet},
+		{name: "fall back to cached torrent", failed: true, want: core.ProtocolTorrent},
+		{name: "Always Usenet has no torrent fallback", only: true, failed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testCfg()
+			cfg.Resolver.SourcePreference = PreferUsenet
+			cfg.Resolver.SourceAlwaysFirst = tc.only
+			cfg.Resolver.OptimisticStart = tc.optimistic
+			cfg.Resolver.PreferDirectVersions = "only"
+			formats, err := ImportCustomFormats([]byte(`{"trash_id":"usenet-fixture","name":"Usenet fixture","specifications":[{"implementation":"ReleaseGroupSpecification","fields":{"value":"^(GRP|ALT|BACKUP)$"}}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Resolver.CustomFormats = formats
+			for i := range cfg.Quality.Profiles {
+				p := &cfg.Quality.Profiles[i]
+				if p.Name == cfg.Quality.Default {
+					p.CustomFormatScores["usenet-fixture"] = 20000
+				}
+			}
+			releases := routingReleases("The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-TORRENT")
+			for _, group := range []string{"ALT", "BACKUP"} {
+				r := rel("usenet-"+group, "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-"+group, 8100)
+				r.Grabs = 5000
+				releases = append(releases, r)
+			}
+			health := fakeHealth{}
+			if tc.failed {
+				health.unhealthy = map[string]bool{"usenet": true}
+			}
+			s := New(&fakeIndexer{releases: releases}, health, nil, cfg, Options{
+				ProbedMedia: func(r core.Release) (core.MediaInfo, bool) {
+					if r.Protocol != core.ProtocolTorrent {
+						return core.MediaInfo{}, false
+					}
+					return core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{
+						{Type: "video", Codec: "h264", Width: 1920, Height: 1080},
+						{Type: "audio", Codec: "aac"},
+					}}, true
+				},
+			})
+			defer s.Close()
+			s.SetSourceSignals(cachedSet{hashA: true})
+			req := core.ResolveRequest{Title: matrixTitle(), Client: webCaps()}
+			if tc.failover {
+				req.Exclude = []string{"usenet"}
+			}
+			ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			if _, err := s.search(ctx, searchRequestFor(req.Title)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.speculative {
+				ctx, _ = core.WithSpeculative(ctx)
+				ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposeWarmup)
+			}
+			res, err := s.Resolve(ctx, req)
+			if tc.only && tc.failed {
+				if res != nil || err == nil {
+					t.Fatalf("resolution = %v, error = %v, want no playable source", res, err)
+				}
+				return
+			}
+			if err != nil || res == nil {
+				t.Fatalf("no resolution: %v", err)
+			}
+			if res.Release.Protocol != tc.want {
+				t.Fatalf("source = %s, want %s", sourceName(res.Release.Protocol), sourceName(tc.want))
+			}
+		})
 	}
 }

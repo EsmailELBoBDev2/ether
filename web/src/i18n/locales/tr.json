@@ -2522,6 +2522,7 @@
   "m_06c5b345a57ac2": "Ether bunu GitHub’dan indirir. Profilarr’a ihtiyacınız yoktur.",
   "m_06c64f41bfed2a": "Ether ile birlikte gelir",
   "m_06c6a1ced2a28d": "“Film pre-roll videosu” alanındaki her şeyi kopyalayın.",
+  "m_06c818289cf845": "Her zaman Usenet yalnızca Usenet kullanır. Önce Usenet, diğer kaynaklardan önce Usenet’i dener. Aynı sıradaki sürümlerde En hızlı başlat daha hızlı başlayan kaynağı, Önce Debrid ise debrid’i tercih eder. Her zaman önbellekteki debrid, her kalite düzeyindeki önbelleğe alınmış sürümleri dener, ardından diğer kaynaklara geçer.",
   "m_06c83d0279c28f": "Hizmet ara…",
   "m_06cb18ea0a1860": "Son olay {time}",
   "m_06cb455541e731": "günlük",
@@ -5225,7 +5226,6 @@
   "m_0e4d446507f696": "Görsellerin, oyuncu bilgilerinin ve bölüm listelerinin kaynağını belirler.",
   "m_0e4d48c7e3420d": "Tercih edilen dil, farklı bölge",
   "m_0e4d86e3c47baf": "Oynatma saat dilimi",
-  "m_0e4e507a5957a2": "En hızlı başlangıç, başlaması daha hızlı olan kaynağı seçer. Önce Usenet ve Önce Debrid yalnızca eşit sürümler arasında karar verir. Her zaman seçenekleri kaliteden bağımsız olarak o kaynağı tercih eder; hiçbir şey oynatılamazsa diğerine geçer.",
   "m_0e4e570da64cb9": "Yalnızca ilk yayınları kaydet",
   "m_0e4ecd8b648336": "Uzaktan erişimi kurun",
   "m_0e4ee49208a5ee": "Katalog görseli yükleniyor",
@@ -6139,7 +6139,6 @@
     "one": "Tamamlanmamış kuralı bitirin veya kaldırın.",
     "other": "Tamamlanmamış {count} kuralı bitirin veya kaldırın."
   },
-  "m_10b5479cfc1045": "Hızı veya bir kaynağı tercih edin.",
   "m_10b68bf6bc6714": "TMDB’deki tüm filmler",
   "m_10b6ee3109d35a": "Ether’in satırları ve içlerindeki içerikleri nasıl seçtiği.",
   "m_10b701e9bbcf51": "En fazla {max} yayınlanan adres ekleyebilirsiniz.",

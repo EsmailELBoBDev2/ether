@@ -1102,6 +1102,8 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		}
 	}
 	if fetch != nil {
+		cfg := m.config().Resolver
+		usenetFirst := strings.EqualFold(strings.TrimSpace(cfg.SourcePreference), "usenet")
 		altSel, altFallback := s.alternateMeta()
 		// Fetches run sequentially. A timed-out on-demand fetch has returned
 		// and cancelled its request, so the next eligible source may open.
@@ -1109,6 +1111,11 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		fetched := 0
 		gate := m.preferenceGate(s, exclude)
 		for i, alt := range alternates {
+			// Let the resolver exhaust Usenet before using other sources.
+			if usenetFirst && alt.Protocol != core.ProtocolUsenet &&
+				(cfg.SourceAlwaysFirst || !knownOnly && !s.exact && isAutoVersionSelector(s.prefer)) {
+				continue
+			}
 			if alt.ID == "" || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || slices.Contains(exclude, alt.ID) || audioExcluded(audioRejected, alt) || !m.releaseMatchesTitle(ctx, alt, s.title) {
 				continue
 			}

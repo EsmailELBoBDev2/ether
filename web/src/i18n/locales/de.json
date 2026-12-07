@@ -2522,6 +2522,7 @@
   "m_06c5b345a57ac2": "Ether lädt sie von GitHub herunter. Profilarr wird nicht benötigt.",
   "m_06c64f41bfed2a": "In Ether enthalten",
   "m_06c6a1ced2a28d": "Kopiere den gesamten Inhalt von „Pre-Roll-Video für Filme“.",
+  "m_06c818289cf845": "Immer Usenet verwendet ausschließlich Usenet. Usenet zuerst probiert Usenet vor anderen Quellen. Bei gleich bewerteten Releases bevorzugt Schnellster Start die Quelle, die bisher schneller gestartet ist, und Debrid zuerst bevorzugt Debrid. Immer Debrid aus dem Cache probiert zwischengespeicherte Releases aller Qualitätsstufen und weicht dann auf andere Quellen aus.",
   "m_06c83d0279c28f": "Dienste suchen…",
   "m_06cb18ea0a1860": "Letztes Ereignis {time}",
   "m_06cb455541e731": "pro Tag",
@@ -5234,7 +5235,6 @@
   "m_0e4d446507f696": "Legt die Quelle für Bilder, Mitwirkende und Episodenlisten fest.",
   "m_0e4d48c7e3420d": "Bevorzugte Sprache, andere Region",
   "m_0e4d86e3c47baf": "Zeitzone der Wiedergabe",
-  "m_0e4e507a5957a2": "Schnellster Start wählt die Quelle, die zuletzt schneller gestartet ist. Usenet zuerst und Debrid zuerst entscheiden nur zwischen gleichwertigen Releases. Die Optionen „Immer“ bevorzugen diese Quelle unabhängig von der Qualität, mit Ausweichen, wenn nichts abspielbar ist.",
   "m_0e4e570da64cb9": "Nur Erstausstrahlungen aufnehmen",
   "m_0e4ecd8b648336": "Fernzugriff einrichten",
   "m_0e4ee49208a5ee": "Katalog-Artwork wird geladen",
@@ -6148,7 +6148,6 @@
     "one": "Vervollständige oder entferne die unvollständige Regel.",
     "other": "Vervollständige oder entferne {count} unvollständige Regeln."
   },
-  "m_10b5479cfc1045": "Geschwindigkeit oder eine Quelle bevorzugen.",
   "m_10b68bf6bc6714": "Alle Filme auf TMDB",
   "m_10b6ee3109d35a": "So wählt Ether Zeilen und die Titel darin aus.",
   "m_10b701e9bbcf51": "Sie können bis zu {max} veröffentlichte Adressen hinzufügen.",

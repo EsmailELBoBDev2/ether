@@ -17,6 +17,7 @@ func (s *Service) ReadyChannelRelease(ctx context.Context, req core.ResolveReque
 		return core.Release{}, false
 	}
 	sreq := searchRequestFor(req.Title)
+	sreq.UsenetOnly = usenetOnlyConfigured(s.resolverCfg())
 	results, _ := s.peekSearchCache(searchCacheKey(sreq))
 	if req.Prefer != "" {
 		if r, ok := s.LookupRelease(req.Prefer); ok {
@@ -41,12 +42,13 @@ func (s *Service) readyChannelFrom(ctx context.Context, req core.ResolveRequest,
 		return core.Release{}, false
 	}
 	sreq := s.cachedSearchRequest(req.Title)
+	usenetOnly := usenetOnlyConfigured(s.resolverCfg())
 	pool := make([]core.Release, 0, 8)
 	for _, r := range results {
 		if len(pool) >= 32 {
 			break
 		}
-		if req.Prefer != "" && r.ID != req.Prefer || slices.Contains(req.Exclude, r.ID) || excludedByRelease(req.ExcludeReleases, r) || r.Size <= 0 || r.Info.FullSeason || s.isBadRelease(r) || s.recentlyFailedRelease(r) || !s.ChannelSourceAllowed(r, req.Client, req.Title) {
+		if usenetOnly && r.Protocol != core.ProtocolUsenet || req.Prefer != "" && r.ID != req.Prefer || slices.Contains(req.Exclude, r.ID) || excludedByRelease(req.ExcludeReleases, r) || r.Size <= 0 || r.Info.FullSeason || s.isBadRelease(r) || s.recentlyFailedRelease(r) || !s.ChannelSourceAllowed(r, req.Client, req.Title) {
 			continue
 		}
 		at, ok := s.verifiedAtRelease(ctx, r)

@@ -769,6 +769,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[]) {
         profile: "1080p",
         at: new Date(Date.now() - (i * 47 + 11) * 60000).toISOString(),
         searchDuration: 1.8e9,
+        routing: i === 1 ? "Usenet first" : undefined,
         winner: i === 3 ? undefined : winner.id,
         err: i === 3 ? "no healthy candidates" : undefined,
         failover: i === 4,

@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -87,7 +88,9 @@ func (s *Service) playbackAlternates(ctx context.Context, req core.ResolveReques
 		add(hd)
 	}
 	add(nil)
-	mode := s.resolverCfg().PreferDirectVersions
+	cfg := s.resolverCfg()
+	mode := cfg.PreferDirectVersions
+	usenetFirst := strings.EqualFold(strings.TrimSpace(cfg.SourcePreference), PreferUsenet)
 	rankCtx := core.WithLocalResponse(ctx)
 	if betterOnly && mode == "only" {
 		// Keep the encode-only cached winner as a comparison baseline.
@@ -118,6 +121,10 @@ func (s *Service) playbackAlternates(ctx context.Context, req core.ResolveReques
 	var alternates []candidate
 	for _, c := range ranked {
 		if releaseparse.IsStereo(c.rel.Info.Stereo3D) {
+			continue
+		}
+		if usenetFirst && c.rel.Protocol != core.ProtocolUsenet &&
+			(cfg.SourceAlwaysFirst || primary.Release.Protocol == core.ProtocolUsenet) {
 			continue
 		}
 		if c.rel.ID == primary.Release.ID {

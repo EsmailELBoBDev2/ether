@@ -2522,6 +2522,7 @@
   "m_06c5b345a57ac2": "Ether henter den fra GitHub. Du behøver ikke Profilarr.",
   "m_06c64f41bfed2a": "Inkluderet i Ether",
   "m_06c6a1ced2a28d": "Kopiér alt i »Pre-roll-video til film«.",
+  "m_06c818289cf845": "Altid Usenet bruger kun Usenet. Usenet først prøver Usenet før andre kilder. Ved lige gode udgivelser foretrækker Start hurtigst den kilde, der har startet hurtigst, mens Debrid først foretrækker debrid. Altid cachelagret debrid prøver cachelagrede udgivelser i alle kvaliteter og går derefter videre til andre kilder.",
   "m_06c83d0279c28f": "Søg efter tjenester…",
   "m_06cb18ea0a1860": "Seneste hændelse {time}",
   "m_06cb455541e731": "pr. dag",
@@ -5234,7 +5235,6 @@
   "m_0e4d446507f696": "Angiver kilden til billeder, medvirkende og episodelister.",
   "m_0e4d48c7e3420d": "Foretrukket sprog, anden region",
   "m_0e4d86e3c47baf": "Afspilningstidszone",
-  "m_0e4e507a5957a2": "Hurtigste start vælger den kilde, der har været hurtigst at starte. Usenet først og Debrid først afgør kun mellem lige gode udgivelser. Valgene Altid foretrækker den kilde uanset kvalitet, med reserve, hvis intet kan afspilles.",
   "m_0e4e570da64cb9": "Optag kun premiereudsendelser",
   "m_0e4ecd8b648336": "Opsæt fjernadgang",
   "m_0e4ee49208a5ee": "Indlæser katalogets grafik",
@@ -6148,7 +6148,6 @@
     "one": "Gør den ufuldstændige regel færdig, eller fjern den.",
     "other": "Gør {count} ufuldstændige regler færdige, eller fjern dem."
   },
-  "m_10b5479cfc1045": "Foretræk hastighed eller en kilde.",
   "m_10b68bf6bc6714": "Alle film på TMDB",
   "m_10b6ee3109d35a": "Sådan vælger Ether rækkerne og titlerne i dem.",
   "m_10b701e9bbcf51": "Du kan tilføje op til {max} udgivne adresser.",

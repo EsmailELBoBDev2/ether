@@ -154,6 +154,9 @@ type availEntry struct {
 }
 
 func (s *Service) setAvailability(ctx context.Context, key int64, available bool, ttl time.Duration) {
+	if route, _ := ctx.Value(usenetRoutingKey{}).(*usenetRouting); !available && route != nil && !route.only && !route.fallback {
+		return
+	}
 	now := s.now()
 	policy := s.availabilityProfileKey(ctx, core.RatingKey(key))
 	exp := now.Add(ttl)

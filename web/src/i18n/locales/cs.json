@@ -2622,6 +2622,7 @@
   "m_06c5b345a57ac2": "Ether ji stáhne z GitHubu. Profilarr nepotřebujete.",
   "m_06c64f41bfed2a": "Součást Etheru",
   "m_06c6a1ced2a28d": "Zkopírujte celý obsah pole „Pre-roll video pro filmy“.",
+  "m_06c818289cf845": "Vždy Usenet používá pouze Usenet. Usenet jako první zkusí Usenet před ostatními zdroji. U stejně hodnocených vydání dá Nejrychlejší spuštění přednost zdroji s rychlejším startem a Debrid jako první službě debrid. Vždy debrid z mezipaměti zkusí dostupná vydání v jakékoli kvalitě a pak přejde na jiné zdroje.",
   "m_06c83d0279c28f": "Hledat služby…",
   "m_06cb18ea0a1860": "Poslední událost {time}",
   "m_06cb455541e731": "za den",
@@ -5468,7 +5469,6 @@
   "m_0e4d446507f696": "Určuje zdroj obrázků, obsazení a seznamů epizod.",
   "m_0e4d48c7e3420d": "Preferovaný jazyk, jiný region",
   "m_0e4d86e3c47baf": "Časové pásmo přehrávání",
-  "m_0e4e507a5957a2": "Nejrychlejší start vybere zdroj, který se spouštěl rychleji. Nejprve Usenet a Nejprve Debrid rozhodují jen mezi rovnocennými vydáními. Možnosti Vždy upřednostní daný zdroj bez ohledu na kvalitu, s náhradou, když se nic nepřehraje.",
   "m_0e4e570da64cb9": "Nahrávat pouze premiéry",
   "m_0e4ecd8b648336": "Nastavit vzdálený přístup",
   "m_0e4ee49208a5ee": "Načítání artworku katalogu",
@@ -6434,7 +6434,6 @@
     "one": "Dokončete nebo odeberte nedokončené pravidlo.",
     "other": "Dokončete nebo odeberte {count} nedokončených pravidel."
   },
-  "m_10b5479cfc1045": "Upřednostnit rychlost nebo zdroj.",
   "m_10b68bf6bc6714": "Všechny filmy na TMDB",
   "m_10b6ee3109d35a": "Jak Ether vybírá řádky a tituly v nich.",
   "m_10b701e9bbcf51": "Můžete přidat nejvýše {max} zveřejněných adres.",

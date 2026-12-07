@@ -686,6 +686,10 @@ type Auth interface {
 // Indexers and resolver (internal/newznab, internal/resolver)
 
 type SearchRequest struct {
+	// UsenetOnly skips torrent discovery and debrid cache enquiries during
+	// a search for playback configured to use only Usenet.
+	UsenetOnly bool `json:"-"`
+
 	ArrTitleKey    RatingKey `json:"-"`
 	ArrEpisodeTVDB int64     `json:"-"`
 	AttachedKey    RatingKey `json:"-"`

@@ -263,17 +263,28 @@ func (x *Indexer) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 	started := time.Now()
 	ctx, gather, owner := core.WithSearchGather(ctx)
 	purpose, cacheOnly := core.IndexerPurpose(ctx), core.IndexerSearchCacheOnly(ctx, req.Fresh)
-	early := x.earlyCacheChecks(ctx, arrived)
+	var early *earlyChecks
+	if !req.UsenetOnly {
+		early = x.earlyCacheChecks(ctx, arrived)
+	}
 	if early != nil {
 		defer func() { early.cancel(); early.wg.Wait() }()
 	}
 	var results []core.Release
 	var err error
+	playable := func(r core.Release) (core.Release, bool) {
+		if req.UsenetOnly {
+			return r, r.Protocol == core.ProtocolUsenet && (x.usenetReady == nil || x.usenetReady())
+		}
+		return x.playable(r)
+	}
 	emit := func(batch []core.Release) {
-		x.svc.ApplyHints(ctx, batch)
+		if !req.UsenetOnly {
+			x.svc.ApplyHints(ctx, batch)
+		}
 		var eligible []core.Release
 		for _, r := range batch {
-			if r, ok := x.playable(r); ok {
+			if r, ok := playable(r); ok {
 				eligible = append(eligible, r)
 			}
 		}
@@ -301,14 +312,14 @@ func (x *Indexer) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 		return results, err
 	}
 	core.NotePrivate(ctx, results)
-	enabled := x.svc.Enabled()
+	enabled := !req.UsenetOnly && x.svc.Enabled()
 	if enabled {
 		x.svc.ApplyHints(ctx, results)
 	}
 	var torrents []string
 	out := results[:0:0]
 	for _, r := range results {
-		r, ok := x.playable(r)
+		r, ok := playable(r)
 		if !ok {
 			continue
 		}
@@ -681,7 +692,7 @@ func (x *Indexer) SearchRescue(ctx context.Context, req core.SearchRequest) ([]c
 // runs in the background (AskSearchCacheHints) and its hints are seen by
 // later reads.
 func (x *Indexer) FinishSearch(ctx context.Context, req core.SearchRequest, rels []core.Release, gather *core.SearchGather) {
-	if x.svc == nil || gather.Incomplete() {
+	if req.UsenetOnly || x.svc == nil || gather.Incomplete() {
 		return
 	}
 	if ask, _ := core.CacheHintSearchPurpose(ctx); !ask {

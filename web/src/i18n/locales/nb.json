@@ -2522,6 +2522,7 @@
   "m_06c5b345a57ac2": "Ether laster den ned fra GitHub. Du trenger ikke Profilarr.",
   "m_06c64f41bfed2a": "Inkludert i Ether",
   "m_06c6a1ced2a28d": "Kopier alt i «Pre-roll-video for filmer».",
+  "m_06c818289cf845": "Alltid Usenet bruker bare Usenet. Usenet først prøver Usenet før andre kilder. Når utgivelser er likt rangert, foretrekker Start raskest kilden som har startet raskest, mens Debrid først foretrekker debrid. Alltid bufret debrid prøver bufrede utgivelser i alle kvaliteter og går deretter videre til andre kilder.",
   "m_06c83d0279c28f": "Søk etter tjenester …",
   "m_06cb18ea0a1860": "Siste hendelse {time}",
   "m_06cb455541e731": "per dag",
@@ -5234,7 +5235,6 @@
   "m_0e4d446507f696": "Velger kilde for bilder, medvirkende og episodelister.",
   "m_0e4d48c7e3420d": "Foretrukket språk, annen region",
   "m_0e4d86e3c47baf": "Tidssone for avspilling",
-  "m_0e4e507a5957a2": "Raskeste start velger kilden som har startet raskest. Usenet først og Debrid først avgjør bare mellom likeverdige utgivelser. Alltid-valgene foretrekker den kilden uansett kvalitet, med reserve hvis ingenting spilles av.",
   "m_0e4e570da64cb9": "Ta bare opp førstegangsvisninger",
   "m_0e4ecd8b648336": "Sett opp ekstern tilgang",
   "m_0e4ee49208a5ee": "Laster katalogomslag",
@@ -6148,7 +6148,6 @@
     "one": "Fullfør eller fjern den ufullstendige regelen.",
     "other": "Fullfør eller fjern {count} ufullstendige regler."
   },
-  "m_10b5479cfc1045": "Foretrekk fart eller en kilde.",
   "m_10b68bf6bc6714": "Alle filmer på TMDB",
   "m_10b6ee3109d35a": "Slik velger Ether rader og titlene i dem.",
   "m_10b701e9bbcf51": "Du kan legge til opptil {max} publiserte adresser.",

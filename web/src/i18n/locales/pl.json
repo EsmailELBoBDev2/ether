@@ -2622,6 +2622,7 @@
   "m_06c5b345a57ac2": "Ether pobiera ją z GitHuba. Nie potrzebujesz Profilarr.",
   "m_06c64f41bfed2a": "Dołączone do Ether",
   "m_06c6a1ced2a28d": "Skopiuj całą zawartość pola „Wideo pre-roll dla filmów”.",
+  "m_06c818289cf845": "Zawsze Usenet korzysta wyłącznie z Usenetu. Najpierw Usenet sprawdza Usenet przed innymi źródłami. Przy jednakowej ocenie Najszybszy start wybiera źródło, które uruchamiało się szybciej, a Najpierw debrid wybiera debrid. Zawsze debrid z pamięci podręcznej sprawdza zapisane wydania w każdej jakości, a potem przechodzi do innych źródeł.",
   "m_06c83d0279c28f": "Szukaj usług…",
   "m_06cb18ea0a1860": "Ostatnie zdarzenie {time}",
   "m_06cb455541e731": "dziennie",
@@ -5468,7 +5469,6 @@
   "m_0e4d446507f696": "Określa źródło grafik, obsady i list odcinków.",
   "m_0e4d48c7e3420d": "Preferowany język, inny region",
   "m_0e4d86e3c47baf": "Strefa czasowa odtwarzania",
-  "m_0e4e507a5957a2": "Najszybszy start wybiera źródło, które szybciej rozpoczęło odtwarzanie. Najpierw Usenet i Najpierw Debrid rozstrzygają tylko między równorzędnymi wydaniami. Opcje Zawsze preferują dane źródło niezależnie od jakości, z przełączeniem, gdy nic nie działa.",
   "m_0e4e570da64cb9": "Nagrywaj tylko premiery",
   "m_0e4ecd8b648336": "Skonfiguruj dostęp zdalny",
   "m_0e4ee49208a5ee": "Ładowanie grafik z katalogu",
@@ -6434,7 +6434,6 @@
     "one": "Dokończ lub usuń niekompletną regułę.",
     "other": "Dokończ lub usuń niekompletne reguły ({count})."
   },
-  "m_10b5479cfc1045": "Preferuj szybkość lub źródło.",
   "m_10b68bf6bc6714": "Wszystkie filmy w TMDB",
   "m_10b6ee3109d35a": "Jak Ether wybiera wiersze i ich tytuły.",
   "m_10b701e9bbcf51": "Możesz dodać maksymalnie {max} opublikowanych adresów.",

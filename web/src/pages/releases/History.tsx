@@ -545,7 +545,14 @@ export function TraceDetail({
       ) : null}
       {trace.routing ? (
         <p className="text-sm text-fg-muted">
-          {t("Source routing: {routing}", { routing: trace.routing })}
+          {t("Source routing: {routing}", {
+            routing:
+              trace.routing === "Usenet first"
+                ? t("Usenet first")
+                : trace.routing === "Always Usenet"
+                  ? t("Always Usenet")
+                  : trace.routing,
+          })}
         </p>
       ) : null}
       {!played && !trace.pluginKind ? (

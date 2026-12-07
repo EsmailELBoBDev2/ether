@@ -116,6 +116,20 @@ export const dvr = {
   deleteRule: (id: string) => send(`/rules/${enc(id)}`, "DELETE"),
   recordings: (cursor = "", signal?: AbortSignal) =>
     apiFetch<RecordingPage>(base + `/recordings?limit=8&cursor=${enc(cursor)}`, { signal }),
+  async recordingInventory(signal: AbortSignal) {
+    const items: Recording[] = [];
+    let cursor = "";
+    do {
+      signal.throwIfAborted();
+      const page = await apiFetch<RecordingPage>(
+        base + `/recordings?limit=200&cursor=${enc(cursor)}`,
+        { signal },
+      );
+      items.push(...(page.items ?? []));
+      cursor = page.next ?? "";
+    } while (cursor);
+    return items;
+  },
   protect: (id: string, protect: boolean) =>
     send<Recording>(`/recordings/${enc(id)}`, "PATCH", { protect }),
   deleteRecording: (id: string) => send(`/recordings/${enc(id)}`, "DELETE"),

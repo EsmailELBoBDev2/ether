@@ -123,8 +123,16 @@ func Permission(method, pattern string) string {
 			return ConsoleRead
 		}
 		return OwnerOnly
-	case "bootstrap", "health", "startup-status", "dashboard", "status":
-		if read && (tail == "" || tail == "{name}") {
+	case "status":
+		if read && tail == "" {
+			return "activity.view"
+		}
+		if read && tail == "{name}" {
+			return ConsoleRead
+		}
+		return OwnerOnly
+	case "bootstrap", "health", "startup-status", "dashboard":
+		if read && tail == "" {
 			return ConsoleRead
 		}
 		return OwnerOnly
@@ -132,8 +140,11 @@ func Permission(method, pattern string) string {
 		// The unfiltered stream includes updates for every console area.
 		return OwnerOnly
 	case "plugins":
-		if read && (pattern == "/api/plugins" || tail == "catalogue") {
+		if read && (pattern == "/api/plugins" || tail == "catalogue" || tail == "{id}/icon") {
 			return "plugins.view"
+		}
+		if method == http.MethodPost && tail == "{id}/disable" {
+			return "plugins.manage"
 		}
 		return OwnerOnly
 	case "plex":

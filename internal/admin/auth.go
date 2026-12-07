@@ -250,7 +250,8 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	authRequired := h.setupClosed(r)
 	setupAccess := h.setupAccess(r, authRequired)
 	member, isAdmins := h.adminsAccess(r, token)
-	authed := h.isOwner(r, token) || setupAccess || isAdmins
+	ownerOrSetup := h.isOwner(r, token) || setupAccess
+	authed := ownerOrSetup || isAdmins
 	var adminsInfo any
 	if isAdmins {
 		adminsInfo = map[string]any{"id": member.id, "name": member.name, "role": member.role}
@@ -265,7 +266,7 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	var debridDefaultURLs map[string]config.DebridDefaultURL
 	var sourcesFile config.SourceFileLocks
-	if authed {
+	if ownerOrSetup {
 		debridDefaultURLs = config.EnvDebridDefaultURLs()
 		sourcesFile = cfg.SourceFileLocks()
 	}

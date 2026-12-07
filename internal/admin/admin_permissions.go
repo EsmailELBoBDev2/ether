@@ -14,9 +14,13 @@ func (h *Handler) admitAdministrator(r *http.Request, role admins.Role) bool {
 		pattern = path
 	}
 	if pattern == "/api/plugins/" {
-		switch r.URL.Path {
-		case "/api/plugins/", "/api/plugins/catalogue":
+		tail := strings.TrimPrefix(r.URL.Path, pattern)
+		id, operation, nested := strings.Cut(tail, "/")
+		switch {
+		case tail == "" || tail == "catalogue":
 			pattern = strings.TrimSuffix(r.URL.Path, "/")
+		case nested && id != "" && (operation == "icon" || operation == "disable"):
+			pattern = pattern + "{id}/" + operation
 		}
 	}
 	if !mountedAdministratorAllowed(r, pattern) {

@@ -33,6 +33,9 @@ func TestRoleAllows(t *testing.T) {
 		{co, "DELETE", "/api/auth/lockouts", false},
 		{co, "GET", "/api/me/identities", false},
 		{co, "POST", "/api/setup/finish", false},
+		{co, "POST", "/api/plugins/install", false},
+		{co, "POST", "/api/plugins/{id}/enable", false},
+		{co, "POST", "/api/plugins/{id}/disable", true},
 		{mod, "GET", "/ether/api/viewers", false},
 	}
 	for _, tc := range cases {

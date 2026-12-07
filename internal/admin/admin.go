@@ -41,6 +41,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/identity"
+	"github.com/braedonsaunders/ether/internal/modlog"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/speedtest"
 	"github.com/braedonsaunders/ether/internal/veladist"
@@ -198,6 +199,9 @@ type Deps struct {
 	Logger *slog.Logger
 	// EventBus receives structured auth events (sign-in success/failure).
 	EventBus *events.Bus
+	// ModLog stores console changes and notable events for the mod log at
+	// /ether/api/modlog. Nil turns the mod log off.
+	ModLog *modlog.Store
 	// Logs is the in-memory log ring served at /ether/api/logs. A fresh
 	// 2000-entry buffer is created when nil (retrieve it via
 	// Handler.Logs()); pass a shared one to tail server logs.
@@ -517,6 +521,13 @@ type requestLogKey struct{}
 // route patterns and response metadata reach the debug record.
 func (h *Handler) serveOwnerAPI(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
 	path := r.URL.Path
+	if h.deps.ModLog != nil && modlogMethod(r.Method) && strings.HasPrefix(path, "/api/") &&
+		r.Context().Value(modlogKey{}) == nil {
+		recorder := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		h.serveOwnerAPI(recorder, r.WithContext(context.WithValue(r.Context(), modlogKey{}, true)), next)
+		h.recordConsoleChange(r, recorder.Status())
+		return
+	}
 	if !debuggate.Enabled(r.Context(), h.log) || !strings.HasPrefix(path, "/api/") ||
 		path == "/api/logs" || strings.HasPrefix(path, "/api/logs/") ||
 		r.Context().Value(requestLogKey{}) != nil {
@@ -701,6 +712,7 @@ func (h *Handler) routes() *route.Mux {
 	api("PATCH /api/users/{id}", h.handleUpdateUser)
 
 	api("GET /api/logs", h.handleLogs)
+	api("GET /api/modlog", h.handleModLog)
 	api("GET /api/logs/stream", h.handleLogsStream)
 	api("GET /api/logs/download", h.handleLogsDownload)
 	api("DELETE /api/logs", h.handleClearLogs)

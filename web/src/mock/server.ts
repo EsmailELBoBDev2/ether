@@ -6780,6 +6780,49 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "DELETE /logs":
         state.logs = [];
         return json({ ok: true });
+      case "GET /modlog": {
+        const all = [
+          {
+            id: 3,
+            at: new Date(Date.now() - 60_000).toISOString(),
+            category: "console",
+            action: "PUT config",
+            label: "Config",
+            actor: "owner",
+            target: "server",
+            status: 200,
+          },
+          {
+            id: 2,
+            at: new Date(Date.now() - 600_000).toISOString(),
+            category: "plugin",
+            action: "plugin.package.installed",
+            label: "Plugin installed",
+            target: "Seasonal Themes",
+            details: { pluginId: "community.october.halloween", version: "2.0.2" },
+          },
+          {
+            id: 1,
+            at: new Date(Date.now() - 3_600_000).toISOString(),
+            category: "auth",
+            action: "auth.login.failed",
+            label: "Sign-in failed",
+            actor: "Sam",
+          },
+        ];
+        const needle = (q.get("q") ?? "").toLowerCase();
+        const cat = q.get("category") ?? "";
+        const counts = new Map<string, number>();
+        for (const e of all) counts.set(e.category, (counts.get(e.category) ?? 0) + 1);
+        return json({
+          entries: all.filter(
+            (e) =>
+              (!cat || e.category === cat) &&
+              (!needle || JSON.stringify(e).toLowerCase().includes(needle)),
+          ),
+          categories: [...counts].map(([category, count]) => ({ category, count })),
+        });
+      }
       case "GET /logs/download":
         return new Response(
           "# Ether mock logs\n" +

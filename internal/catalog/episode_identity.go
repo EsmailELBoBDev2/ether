@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,7 +26,7 @@ func (c *Catalog) EpisodeIdentity(ctx context.Context, show core.RatingKey, orde
 		names = names[:8]
 	}
 	var key strings.Builder
-	key.WriteString("catalog:episode-identity:")
+	fmt.Fprintf(&key, "catalog:episode-identity:%p:", c)
 	for _, n := range []int64{int64(show), int64(season), int64(episode)} {
 		key.WriteString(strconv.FormatInt(n, 10))
 		key.WriteByte(':')
@@ -34,6 +35,18 @@ func (c *Catalog) EpisodeIdentity(ctx context.Context, show core.RatingKey, orde
 	key.WriteString(strconv.Quote(order.Kind))
 	for _, name := range names {
 		key.WriteString(strconv.Quote(name))
+	}
+	if reads, ok := ctx.Value(episodeTitleReadsKey{}).(*episodeTitleReads); ok {
+		reads.identityMu.Lock()
+		defer reads.identityMu.Unlock()
+		if facts, ok := reads.identities[key.String()]; ok {
+			return facts, nil
+		}
+		facts, err := c.episodeIdentity(ctx, show, order, season, episode, names)
+		if err == nil {
+			reads.identities[key.String()] = facts
+		}
+		return facts, err
 	}
 	return reqmemo.Do(ctx, key.String(), func() (core.EpisodeIdentity, error) {
 		return c.episodeIdentity(ctx, show, order, season, episode, names)
@@ -246,8 +259,10 @@ type episodeTitleReadKey struct {
 }
 
 type episodeTitleReads struct {
-	mu     sync.Mutex
-	byShow map[episodeTitleReadKey]episodeTitleRead
+	mu         sync.Mutex
+	identityMu sync.Mutex
+	identities map[string]core.EpisodeIdentity
+	byShow     map[episodeTitleReadKey]episodeTitleRead
 }
 
 type episodeTitleRead struct {
@@ -255,14 +270,15 @@ type episodeTitleRead struct {
 	err    error
 }
 
-// WithEpisodeTitleReads shares stored titles across an operation's ranking
+// WithEpisodeTitleReads shares local identity facts across an operation's ranking
 // and admission checks. The caller owns the scope.
 func WithEpisodeTitleReads(ctx context.Context) context.Context {
 	if ctx.Value(episodeTitleReadsKey{}) != nil {
 		return ctx
 	}
 	return context.WithValue(ctx, episodeTitleReadsKey{}, &episodeTitleReads{
-		byShow: make(map[episodeTitleReadKey]episodeTitleRead),
+		identities: make(map[string]core.EpisodeIdentity),
+		byShow:     make(map[episodeTitleReadKey]episodeTitleRead),
 	})
 }
 

@@ -885,6 +885,7 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 	}
 	out := []object{}
 	var surfaces map[string]bool
+	wireSources := make([]frontend.Row, 0, len(rows))
 	for _, row := range rows {
 		if s := row.Layout.Present.Surface; s != nil {
 			// A plugin surface row sits at its page position; the client
@@ -894,6 +895,7 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 			}
 			if surfaces[s.Surface] {
 				out = append(out, surfaceRowWire(row))
+				wireSources = append(wireSources, row)
 			}
 			continue
 		}
@@ -906,9 +908,6 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 			offset = c.Offset
 		}
 		wire, e := i.rowWire(r, v, token, row, offset, excludedHeroes, hasViews)
-		if e == nil {
-			e = i.backfillShelf(r, v, token, wire, itemLimit)
-		}
 		if e != nil {
 			if retryBootstrap(e) || r.PathValue("id") != "" || r.Context().Err() != nil {
 				return nil, e
@@ -925,8 +924,22 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 		}
 		libraryDefaults(wire, view)
 		out = append(out, wire)
+		wireSources = append(wireSources, row)
 	}
-	return out, nil
+	errorsByShelf := i.backfillShelves(r, v, token, out, itemLimit)
+	kept := out[:0]
+	for n, wire := range out {
+		if err := errorsByShelf[n]; err != nil {
+			if retryBootstrap(err) || r.PathValue("id") != "" || r.Context().Err() != nil {
+				return nil, err
+			}
+			row := wireSources[n]
+			logDroppedHomeRow(r, cmp.Or(row.Key, row.ID), "render", err)
+			continue
+		}
+		kept = append(kept, wire)
+	}
+	return kept, nil
 }
 
 // rowWire retains source entry receipts while converting one authorized page.
@@ -1211,7 +1224,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 	ctx, pending := frontend.WithDetailPending(frontend.WithColdDetail(r.Context(), k), k)
 	r = r.WithContext(ctx)
 	clientTrailers := i.trailerPlaybackMode() == trailerPlaybackClient
-	d, e := i.host.Experience.Item(r.Context(), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: k, IncludeClientYouTube: clientTrailers})
+	d, e := i.host.Experience.Item(i.host.Experience.NoProviderWait(r.Context()), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: k, IncludeClientYouTube: clientTrailers})
 	if e != nil {
 		fail(w, e, r)
 		return

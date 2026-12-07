@@ -1624,7 +1624,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e := err; e != nil {
-		fail(w, e, r)
+		i.failFor(w, v, e, r)
 		return
 	}
 

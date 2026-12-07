@@ -27,10 +27,8 @@ var _ frontend.VersionSwitcher = (*Broker)(nil)
 // SwitchVersion swaps the underlying media source of an active VOD session to
 // another offered version at position, keeping the same session ID.
 //
-// When the target version requires a long fetch (uncached torrent or slow
-// preparation exceeding versionSwitchWait), the active session is left
-// completely untouched and a PreparingError is returned so the client can show
-// "preparing" and retry.
+// If the target needs more than the caller's preparation budget, the active
+// session keeps playing while the source opens for a later retry.
 func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, sessionID, versionHandle string, position time.Duration) (frontend.PlayPlan, error) {
 	if versionHandle == "" || position < 0 || b.deps.DB == nil {
 		return frontend.PlayPlan{}, core.ErrNotFound
@@ -201,7 +199,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 		}
 		previous, existed = playback.SessionForSurface(string(s.public.Protocol), viewer.ID, caps.ClientID, s.public.Item, targetSelector, exact)
 		wait := versionSwitchWait
-		if chosen != nil && chosen.Availability == core.VersionFetch && chosen.Release.Protocol == core.ProtocolTorrent {
+		if a.Protocol == "vela" || chosen != nil && chosen.Availability == core.VersionFetch && chosen.Release.Protocol == core.ProtocolTorrent {
 			wait = versionSwitchFastWait
 		}
 		if switcher, ok := playback.(interface {

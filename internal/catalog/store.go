@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 	"maps"
 	"math"
@@ -405,6 +406,8 @@ type seriesIdentity struct {
 	year                                    int
 	keywords                                []string
 	altTitles                               []string
+	seasonCounts                            map[int]int
+	counted                                 bool
 }
 
 type creditFact struct {
@@ -679,84 +682,8 @@ func (c *Catalog) hydrateShows(ctx context.Context, items []core.Title) error {
 	if len(shows) == 0 {
 		return nil
 	}
-	counts := map[core.RatingKey]map[int]int{}
-	array, tuple := "json_group_array", "json_array"
-	if store.DialectOf(c.db) == store.Postgres {
-		array, tuple = "json_agg", "json_build_array"
-	}
-	snapshot := func(values, source string) string {
-		return "COALESCE(CAST((SELECT " + array + "(" + values + ") FROM " + source + ") AS TEXT),'[]')"
-	}
-	for part := range store.Chunks(showArgs, 200) {
-		bound := append([]any(nil), part...)
-		// Only later episodes need sibling counts to get the absolute number.
-		var countArgs []any
-		for _, arg := range part {
-			if needsSeasonCounts[core.RatingKey(arg.(int64))] {
-				countArgs = append(countArgs, arg)
-			}
-		}
-		seasonCounts := "'[]'"
-		if len(countArgs) != 0 {
-			seasonCounts = "CASE WHEN wanted.key IN (" + placeholders(len(countArgs)) + ") THEN " +
-				snapshot(tuple+"(s.season,s.child_count) ORDER BY s.key", "catalog_titles s WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key") +
-				" ELSE '[]' END"
-			bound = append(bound, countArgs...)
-		}
-		values := strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT)),", len(part)), ",")
-		q := `WITH wanted(key) AS (VALUES ` + values + `)
-SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COALESCE(t.original_title,''),
-	COALESCE(t.title,''),COALESCE(t.content_rating,''),COALESCE(t.english_title,''),COALESCE(t.enforcement_rating,''),COALESCE(t.certifications,''),
-	` + snapshot("keyword", "catalog_keywords WHERE key=wanted.key") + ", " +
-			snapshot("title", "catalog_alt_titles WHERE key=wanted.key") + ", " + seasonCounts +
-			" FROM wanted LEFT JOIN catalog_titles t ON t.key=wanted.key"
-		rows, err := c.db.QueryContext(ctx, q, bound...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var key core.RatingKey
-			var row seriesIdentity
-			var certs string
-			var keywords, alternatives, seasons []byte
-			if err = rows.Scan(&key, &row.imdb, &row.tvdb, &row.year, &row.original, &row.title, &row.contentRating,
-				&row.english, &row.enforcementRating, &certs, &keywords, &alternatives, &seasons); err != nil {
-				rows.Close()
-				return err
-			}
-			row.certifications = decodeCertifications(certs)
-			if err = json.Unmarshal(keywords, &row.keywords); err != nil {
-				rows.Close()
-				return err
-			}
-			if err = json.Unmarshal(alternatives, &row.altTitles); err != nil {
-				rows.Close()
-				return err
-			}
-			shows[key] = &row
-			if needsSeasonCounts[key] {
-				var pairs [][2]int
-				if err = json.Unmarshal(seasons, &pairs); err != nil {
-					rows.Close()
-					return err
-				}
-				if len(pairs) != 0 {
-					counts[key] = make(map[int]int, len(pairs))
-					for _, pair := range pairs {
-						counts[key][pair[0]] = pair[1]
-					}
-				}
-			}
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
-		}
-	}
-	for show := range shows {
-		sort.Strings(shows[show].keywords)
-		sort.Strings(shows[show].altTitles)
+	if err := c.loadSeriesIdentities(ctx, showArgs, needsSeasonCounts, shows); err != nil {
+		return err
 	}
 	for i := range items {
 		show := shows[items[i].ShowKey]
@@ -802,7 +729,7 @@ SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COAL
 		}
 		// Number episodes from the series start. An episode stays unnumbered
 		// when an earlier season is missing or has no known count.
-		seasons := counts[items[i].ShowKey]
+		seasons := show.seasonCounts
 		t := &items[i]
 		if t.Type != core.TypeEpisode || t.Season <= 1 || t.Episode <= 0 || seasons == nil {
 			continue
@@ -830,6 +757,120 @@ SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COAL
 		}
 	}
 	return nil
+}
+
+type seriesIdentityMemo struct {
+	mu    sync.Mutex
+	shows map[core.RatingKey]*seriesIdentity
+}
+
+func (c *Catalog) loadSeriesIdentities(ctx context.Context, showArgs []any, needsSeasonCounts map[core.RatingKey]bool, shows map[core.RatingKey]*seriesIdentity) error {
+	if !reqmemo.Active(ctx) {
+		return c.querySeriesIdentities(ctx, showArgs, needsSeasonCounts, shows)
+	}
+	memo, err := reqmemo.Do(ctx, fmt.Sprintf("catalog:series-identity:%p:%d", c, c.WriteGeneration()), func() (*seriesIdentityMemo, error) {
+		return &seriesIdentityMemo{shows: make(map[core.RatingKey]*seriesIdentity)}, nil
+	})
+	if err != nil {
+		return err
+	}
+	memo.mu.Lock()
+	defer memo.mu.Unlock()
+	missing := showArgs[:0]
+	for _, arg := range showArgs {
+		key := core.RatingKey(arg.(int64))
+		if previous := memo.shows[key]; previous != nil && (!needsSeasonCounts[key] || previous.counted) {
+			shows[key] = previous
+		} else {
+			missing = append(missing, arg)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	if err := c.querySeriesIdentities(ctx, missing, needsSeasonCounts, shows); err != nil {
+		return err
+	}
+	for _, arg := range missing {
+		key := core.RatingKey(arg.(int64))
+		memo.shows[key] = shows[key]
+	}
+	return nil
+}
+
+func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, needsSeasonCounts map[core.RatingKey]bool, shows map[core.RatingKey]*seriesIdentity) error {
+	array, tuple := "json_group_array", "json_array"
+	if store.DialectOf(c.db) == store.Postgres {
+		array, tuple = "json_agg", "json_build_array"
+	}
+	snapshot := func(values, source string) string {
+		return "COALESCE(CAST((SELECT " + array + "(" + values + ") FROM " + source + ") AS TEXT),'[]')"
+	}
+	showKeys, showBound := c.hydrationKeys(showArgs)
+	if len(showArgs) <= inlineKeyLimit {
+		showKeys = "VALUES " + strings.TrimSuffix(strings.Repeat("(CAST(? AS BIGINT)),", len(showArgs)), ",")
+	}
+	// Only later episodes need sibling counts to get the absolute number.
+	var countArgs []any
+	for _, arg := range showArgs {
+		if needsSeasonCounts[core.RatingKey(arg.(int64))] {
+			countArgs = append(countArgs, arg)
+		}
+	}
+	seasonCounts := "'[]'"
+	var bound []any
+	if len(countArgs) != 0 {
+		countKeys, countBound := c.hydrationKeys(countArgs)
+		seasonCounts = "CASE WHEN wanted.key IN (" + countKeys + ") THEN " +
+			snapshot(tuple+"(s.season,s.child_count) ORDER BY s.key", "catalog_titles s WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key") +
+			" ELSE '[]' END"
+		bound = countBound
+	}
+	q := `WITH wanted(key) AS (` + showKeys + `)
+SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COALESCE(t.original_title,''),
+	COALESCE(t.title,''),COALESCE(t.content_rating,''),COALESCE(t.english_title,''),COALESCE(t.enforcement_rating,''),COALESCE(t.certifications,''),
+	` + snapshot("keyword", "catalog_keywords WHERE key=wanted.key") + ", " +
+		snapshot("title", "catalog_alt_titles WHERE key=wanted.key") + ", " + seasonCounts +
+		" FROM wanted LEFT JOIN catalog_titles t ON t.key=wanted.key"
+	rows, err := c.db.QueryContext(ctx, q, append(showBound, bound...)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key core.RatingKey
+		var row seriesIdentity
+		var certs string
+		var keywords, alternatives, seasons []byte
+		if err = rows.Scan(&key, &row.imdb, &row.tvdb, &row.year, &row.original, &row.title, &row.contentRating,
+			&row.english, &row.enforcementRating, &certs, &keywords, &alternatives, &seasons); err != nil {
+			return err
+		}
+		row.certifications = decodeCertifications(certs)
+		if err = json.Unmarshal(keywords, &row.keywords); err != nil {
+			return err
+		}
+		if err = json.Unmarshal(alternatives, &row.altTitles); err != nil {
+			return err
+		}
+		row.counted = needsSeasonCounts[key]
+		if row.counted {
+			var pairs [][2]int
+			if err = json.Unmarshal(seasons, &pairs); err != nil {
+				return err
+			}
+			if len(pairs) != 0 {
+				row.seasonCounts = make(map[int]int, len(pairs))
+				for _, pair := range pairs {
+					row.seasonCounts[pair[0]] = pair[1]
+				}
+			}
+		}
+		sort.Strings(row.keywords)
+		sort.Strings(row.altTitles)
+		shows[key] = &row
+	}
+	return rows.Err()
 }
 
 func (c *Catalog) applyHydratedAdded(ctx context.Context, items []core.Title) error {

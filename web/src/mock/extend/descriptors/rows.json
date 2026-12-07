@@ -223,7 +223,7 @@
       "source": "Short on Time"
     },
     "hint": {
-      "source": "Shorter films and episodes, fitted to how long the viewer usually watches in this context."
+      "source": "Shorter titles that fit the time the viewer usually has to watch."
     },
     "group": "foryou",
     "order": 130,
@@ -277,7 +277,7 @@
       "source": "Fans of What You Watch Also Loved"
     },
     "hint": {
-      "source": "Titles popular with people who enjoyed the same films and shows as this viewer."
+      "source": "Titles popular with people who enjoyed the same titles as this viewer."
     },
     "group": "foryou",
     "order": 160,
@@ -313,7 +313,7 @@
       "source": "Trending"
     },
     "hint": {
-      "source": "Titles trending on TMDB in the time you choose."
+      "source": "Titles trending on TMDB today or this week."
     },
     "group": "trending",
     "order": 180,
@@ -403,7 +403,7 @@
       "source": "Airing"
     },
     "hint": {
-      "source": "Shows with an episode airing today or this week, if any match the time you choose."
+      "source": "Shows with an episode airing today or this week."
     },
     "group": "new",
     "order": 230,
@@ -601,7 +601,7 @@
       "source": "Top Rated in a Genre"
     },
     "hint": {
-      "source": "The best-rated titles in each of the viewer's favourite genres, films and series separately."
+      "source": "The best-rated titles in each of the viewer’s favourite genres."
     },
     "group": "top",
     "order": 340,
@@ -997,7 +997,7 @@
       "source": "Collection"
     },
     "hint": {
-      "source": "One of your collections."
+      "source": "A collection on this server."
     },
     "group": "collections",
     "order": 560,

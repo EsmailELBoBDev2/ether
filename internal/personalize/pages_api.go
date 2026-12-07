@@ -100,6 +100,9 @@ func (e *Engine) PageSources(ctx context.Context, key core.PageKey) (core.PageSo
 			!slices.ContainsFunc(pageLibs, func(l core.PageLibrary) bool { return l.Plugin == "" && l.MediaType == core.TypeShow }))) {
 			continue
 		}
+		if key != core.PageHome && len(pageLibs) == 1 {
+			s.Description = sourceDescriptionFor(s, pageLibs[0].MediaType)
+		}
 		ps := core.PageSource{RowSourceInfo: s, Used: used[s.Kind]}
 		if id := etherRowCollectionID(s.Kind); etherNames[id] != "" {
 			ps.CollectionID, ps.CollectionName = id, etherNames[id]

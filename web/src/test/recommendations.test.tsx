@@ -803,7 +803,7 @@ describe("default rows that load slowly", () => {
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 
-  it("adds a linked collection directly into the target page draft and filters Your collections by server libraries", async () => {
+  it("adds a linked collection directly into the target page draft and filters Collections on this server by server libraries", async () => {
     const added = renderApp("/recommendations?page=library%3A1%2Frecommended&add=collection%3Ac1");
     const placement = within(
       await screen.findByRole("dialog", { name: "Where should Edge of Your Seat go?" }, WAIT),
@@ -827,7 +827,7 @@ describe("default rows that load slowly", () => {
     const picker = await screen.findByRole("dialog", {}, WAIT);
     const collectionsGroup = await within(picker).findByRole(
       "group",
-      { name: "Your collections" },
+      { name: "Collections on this server" },
       WAIT,
     );
     const filter = await within(collectionsGroup).findByRole("button", {

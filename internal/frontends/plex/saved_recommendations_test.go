@@ -99,6 +99,8 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 		return r
 	}
 	movies := row(personalize.KindTrending, "Trending Today", 2, 1)
+	// This fixture has one playable movie for both resume and trending.
+	movies.Look.KeepWhole = true
 	shows := row(personalize.KindTrending, "Trending Shows Today (English)", 3, 2)
 	page, err := engine.SavePage(ctx, core.RowPage{Key: core.PageHome,
 		Rows: []core.Row{row(personalize.KindContinue, "", 1, 0), movies, shows}})

@@ -171,7 +171,7 @@ func listRowIdentity(row core.HomeRow) string {
 	return row.HubID
 }
 
-func arrangeListRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, unwatched map[string]int) []core.HomeRow {
+func arrangeListRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, unwatched map[string]int, observe core.RowPreviewObserver) []core.HomeRow {
 	byRow := map[string][]core.HomeRow{}
 	counts := map[string]int{}
 	var suggestions [][]core.HomeRow
@@ -266,7 +266,87 @@ func arrangeListRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubC
 	if variant := pl.page.VariantFor(user); variant != nil {
 		out = applyViewerListPositions(out, variant)
 	}
-	return append(out, hidden...)
+	return append(dedupeListTitles(out, observe), hidden...)
+}
+
+// Engine candidates are drafted before the frontend's own rows arrive.
+// Apply the page's repeat policy in the final slot order, where fixed and
+// suggested rows can both see the titles already on the page.
+func dedupeListTitles(rows []core.HomeRow, observe core.RowPreviewObserver) []core.HomeRow {
+	type titleClaim struct {
+		hub  string
+		slot int
+	}
+	claimed := make(map[core.RatingKey]titleClaim)
+	claimTitles := func(row *core.HomeRow) {
+		for _, title := range row.Items {
+			if _, seen := claimed[title.Key]; !seen {
+				claimed[title.Key] = titleClaim{row.HubID, row.Slot}
+			}
+		}
+	}
+	claimedElsewhere := func(row *core.HomeRow, title core.Title) bool {
+		claim, seen := claimed[title.Key]
+		// Multiple projections of one producer share a logical slot.
+		return seen && claim.slot != row.Slot
+	}
+	// Reserve activity titles without changing the resume shelves. Then
+	// preserve complete charts in their original rank when possible.
+	for i := range rows {
+		if activityRow(rows[i].Kind) {
+			claimTitles(&rows[i])
+		}
+	}
+	for i := range rows {
+		row := &rows[i]
+		if topTenRow(row.Kind) && len(row.Items) == 10 &&
+			!slices.ContainsFunc(row.Items, func(title core.Title) bool { return claimedElsewhere(row, title) }) {
+			claimTitles(row)
+		}
+	}
+	for index := range rows {
+		row := &rows[index]
+		allowRepeats := row.Look.KeepWhole || activityRow(row.Kind)
+		var kept []core.Title
+		for i, title := range row.Items {
+			if !allowRepeats && claimedElsewhere(row, title) {
+				if kept == nil {
+					kept = append(make([]core.Title, 0, len(row.Items)-1), row.Items[:i]...)
+				}
+				if claim := claimed[title.Key]; observe != nil && claim.slot < row.Slot {
+					observe(row.HubID, title, "earlier_row", claim.hub)
+				}
+				continue
+			}
+			if kept != nil {
+				kept = append(kept, title)
+			}
+		}
+		if kept != nil {
+			switch {
+			case len(kept) == 0:
+				row.Hidden, row.HiddenCode, row.HiddenReason = true, "duplicate", duplicateRowReason
+				row.EmptyReason = "duplicate"
+			case topTenRow(row.Kind) && len(kept) < 10:
+				setMinimumDiagnostic(row, len(kept), 10)
+			}
+			row.Hub.ItemCount = max(len(kept), row.Hub.ItemCount-(len(row.Items)-len(kept)))
+			row.Items, row.Hub.Items = kept, kept
+			row.Hub.CollectionEdited = true
+		}
+		if !row.Hidden {
+			claimTitles(row)
+		}
+	}
+	return rows
+}
+
+func activityRow(kind string) bool {
+	return kind == KindContinue || kind == KindUpNext
+}
+
+func topTenRow(kind string) bool {
+	return kind == KindTop10 || kind == KindTop10Today
 }
 
 func applyViewerListPositions(rows []core.HomeRow, variant *core.PageVariant) []core.HomeRow {

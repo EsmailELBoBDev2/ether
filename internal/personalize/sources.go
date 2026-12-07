@@ -1,6 +1,7 @@
 package personalize
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -42,6 +43,11 @@ const (
 	groupPlugins         = "plugins"
 	groupLive            = "live"
 )
+
+var genreSearchKeywords = []string{
+	"action", "animation", "anime", extend.T("Comedy").Source, "crime", "documentary", "drama", "family",
+	"fantasy", "horror", "mystery", "romance", "science fiction", "sci-fi", "thriller", "western",
+}
 
 var (
 	paramGenre  = core.RowParam{Key: "genre", Label: "Genre", Type: core.ParamFacetValue, Facet: "genre"}
@@ -106,44 +112,50 @@ func builtinSources() []core.RowSourceInfo {
 	}
 	extra := []core.RowSourceInfo{
 		{Kind: KindPickedByEther, Title: extend.T("Picked by Ether").Source,
-			Description: extend.T("Ether chooses a row here for each viewer").Source, Group: KindPickedByEther, Personal: true},
+			Description: extend.T("Ether chooses a row here for each viewer").Source, Keywords: []string{"automatic", "recommendations", "personalized"}, Group: KindPickedByEther, Personal: true},
 		{Kind: KindFeaturedBanner, Title: extend.T("Featured banner").Source,
 			Description: extend.T("Featured titles above the rows on Vela Home.").Source,
+			Keywords:    []string{"hero", "spotlight", "featured titles"},
 			Group:       groupForYou, Personal: true, HomeOnly: true, Apps: []string{"vela"}},
-		{Kind: KindUpcoming, Title: "Upcoming", Description: extend.T("Movies coming to cinemas or streaming in the next few months, if any match your filters.").Source,
+		{Kind: KindUpcoming, Title: "Upcoming", Description: extend.T("Movies coming to cinemas or streaming in the next few months, if any match your filters.").Source, Keywords: []string{"coming soon", "future releases", "premieres"},
 			Group: groupNew, Needs: []string{core.CapCharts, core.CapMovies}, Split: true, Params: []core.RowParam{paramGenre}},
-		{Kind: KindLive, Title: "Live Now", Description: "What's on your Live TV channels right now.",
+		{Kind: KindLive, Title: "Live Now", Description: "What's on your Live TV channels right now.", Keywords: []string{"live tv", "on air", "broadcast"},
 			Group: groupLive, HomeOnly: true, Needs: []string{core.CapLive}, Purpose: core.PurposeLive},
-		{Kind: KindWatchlist, Title: "Watchlist", Description: "Titles on the viewer’s watchlist.",
+		{Kind: KindWatchlist, Title: "Watchlist", Description: "Titles on the viewer’s watchlist.", Keywords: []string{"watch later", "saved titles"},
 			Group: groupKeep, Personal: true,
 			Params: []core.RowParam{{Key: core.WatchlistSplitParam, Label: "Split by availability", Type: core.ParamBool, Default: "false"}}},
-		{Kind: KindNewlyAvailMovies, Title: extend.T("Newly available movies").Source, Description: extend.T("Movies that became playable on this server in the time you choose, newest first, if any are still available.").Source,
+		{Kind: KindNewlyAvailMovies, Title: extend.T("Newly available movies").Source, Description: extend.T("Movies that became playable on this server in the time you choose, newest first, if any are still available.").Source, Keywords: []string{"recent arrivals", "new to stream", "newly playable"},
 			Group: groupNew, HomeOnly: true, Params: []core.RowParam{paramAvailability}},
-		{Kind: KindNewlyAvailEpisodes, Title: extend.T("Newly available episodes").Source, Description: extend.T("Episodes that became playable on this server in the time you choose, newest first, if any are still available.").Source,
+		{Kind: KindNewlyAvailEpisodes, Title: extend.T("Newly available episodes").Source, Description: extend.T("Episodes that became playable on this server in the time you choose, newest first, if any are still available.").Source, Keywords: []string{extend.T("Episode").Source, extend.T("New episodes").Source, extend.T("Follow").Source, "new to stream"},
 			Group: groupNew, Params: []core.RowParam{paramAvailability}},
-		{Kind: KindRediscover, Title: "Rediscover", Description: "Favourites the viewer hasn't returned to in a long while.",
+		{Kind: KindRediscover, Title: "Rediscover", Description: "Favourites the viewer hasn't returned to in a long while.", Keywords: []string{"rewatch", "old favorites", "watch again"},
 			Group: groupForYou, Personal: true, HomeOnly: true},
-		{Kind: KindYearReview, Title: "Year in Review", Description: "The viewer's year in titles.",
+		{Kind: KindYearReview, Title: "Year in Review", Description: "The viewer's year in titles.", Keywords: []string{"recap", "yearly highlights"},
 			Group: groupForYou, Personal: true, HomeOnly: true},
-		{Kind: SourceCollection, Title: "Collection", Description: "One of your collections.",
+		{Kind: SourceCollection, Title: "Collection", Description: extend.T("A collection on this server.").Source, Keywords: []string{"curated list", "custom collection"},
 			Group: groupYourCollections, Needs: []string{core.CapCatalogue}, Split: true,
 			Params: []core.RowParam{{Key: "collection", Label: "Collection", Type: core.ParamRef, Required: true}}},
-		{Kind: SourceCollectionCards, Title: "Collections", Description: "Show collections as clickable cards.",
+		{Kind: SourceCollectionCards, Title: "Collections", Description: "Show collections as clickable cards.", Keywords: []string{"collection posters", "collection grid"},
 			Group: groupYourCollections, HomeOnly: true, Purpose: core.RowPurpose("collection"),
 			Look: core.RowLook{Card: "poster"},
 			Params: []core.RowParam{
 				{Key: "collections", Label: "Collections", Type: core.ParamCollectionList, Max: core.MaxCollectionCards},
 				{Key: "match", Label: "Collection name starts with", Type: core.ParamText, Max: 100},
 			}},
-		{Kind: SourceSurface, Title: "Plugin Row", Description: "A row a plugin draws in Vela (Sports Tonight). Only in Vela.",
+		{Kind: SourceSurface, Title: "Plugin Row", Description: "A row a plugin draws in Vela (Sports Tonight). Only in Vela.", Keywords: []string{"plugin", "add-on"},
 			Group: groupPlugins, HomeOnly: true, Apps: []string{"vela"},
 			Params: []core.RowParam{{Key: "surface", Label: "Row", Type: core.ParamRef, Required: true}}},
-		{Kind: SourceShelf, Title: "Plugin Shelf", Description: "A shelf this library's plugin declares.",
+		{Kind: SourceShelf, Title: "Plugin Shelf", Description: "A shelf this library's plugin declares.", Keywords: []string{"plugin", "add-on", "catalog"},
 			Group: groupPlugins, Needs: []string{core.CapShelves},
 			Params: []core.RowParam{{Key: "shelf", Label: "Shelf", Type: core.ParamRef, Required: true}}},
-		{Kind: KindLibraryPlaylists, Title: "Playlists", Description: "The library's playlists.",
+		{Kind: KindLibraryPlaylists, Title: "Playlists", Description: "The library's playlists.", Keywords: []string{"queues", "saved lists"},
 			Group: groupKeep, Needs: []string{core.CapRole(core.RolePlaylist)}, Split: true,
 			Look: core.RowLook{Card: "square"}},
+	}
+	for i := range extra {
+		if slices.ContainsFunc(extra[i].Params, func(p core.RowParam) bool { return p.Facet == "genre" }) {
+			extra[i].Keywords = append(extra[i].Keywords, genreSearchKeywords...)
+		}
 	}
 	return append(out, extra...)
 }
@@ -158,7 +170,7 @@ func sourceForKind(k kindInfo) core.RowSourceInfo {
 		group = groupForYou
 	}
 	info := core.RowSourceInfo{
-		Kind: k.kind, Title: title, Description: plainDescription(k.description), Group: group,
+		Kind: k.kind, Title: title, Description: plainDescription(k.description), Keywords: k.keywords, Group: group,
 		Personal: personalBadge(k.kind), Needs: kindNeeds(k), Split: chartKinds[k.kind] || k.kind == KindPopularServer,
 	}
 	switch k.kind {
@@ -181,6 +193,10 @@ func sourceForKind(k kindInfo) core.RowSourceInfo {
 		on := true
 		info.Look.Numbered = &on
 	}
+	if k.kind == KindShowcase || k.kind == KindTopGenre || k.kind == KindTasteCluster ||
+		slices.ContainsFunc(info.Params, func(p core.RowParam) bool { return p.Facet == "genre" }) {
+		info.Keywords = append(slices.Clone(info.Keywords), genreSearchKeywords...)
+	}
 	if k.dynamic && k.cap > 1 {
 		info.Params = append(info.Params, paramCount(k.cap))
 	}
@@ -191,7 +207,7 @@ func sourceForKind(k kindInfo) core.RowSourceInfo {
 		info.Description = extend.T("The latest additions to your libraries, if there are any.").Source
 		info.Needs = []string{core.CapAdded}
 	case KindAiringToday:
-		info.Description = extend.T("Shows with an episode airing today or this week, if any match the time you choose.").Source
+		info.Description = extend.T("Shows with an episode airing today or this week.").Source
 	case KindNewSeasons:
 		info.Description = extend.T("Shows you’re caught up on that have a recent season you haven’t started, if there are any.").Source
 	case KindNewReleases:
@@ -200,6 +216,25 @@ func sourceForKind(k kindInfo) core.RowSourceInfo {
 		info.Needs = []string{core.CapReleased}
 	}
 	return info
+}
+
+// Scoped copy uses complete messages so translators can inflect the media nouns.
+var sourceDescriptionsByMedia = map[string]map[core.MediaType]string{
+	KindNewReleases: {
+		core.TypeMovie: extend.T("The newest movies by release date, when enough recent titles match your filters.").Source,
+		core.TypeShow:  extend.T("The newest shows by release date, when enough recent titles match your filters.").Source,
+	},
+	KindCountry: {
+		core.TypeMovie: extend.T("Movies from the country or region you choose.").Source,
+		core.TypeShow:  extend.T("Shows from the country or region you choose.").Source,
+	},
+}
+
+func sourceDescriptionFor(source core.RowSourceInfo, media core.MediaType) string {
+	if description := sourceDescriptionsByMedia[source.Kind][media]; description != "" {
+		return description
+	}
+	return source.Description
 }
 
 // kindNeeds derives the library capabilities an engine kind draws on.

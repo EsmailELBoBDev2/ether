@@ -13,8 +13,9 @@ import (
 type usenetRoutingKey struct{}
 
 type usenetRouting struct {
-	only, fallback bool
-	first          Trace
+	only, fallback, cooloff, preferLocal bool
+	failedPreference, pinStatus          string
+	first                                Trace
 }
 
 func usenetOnlyConfigured(cfg config.Resolver) bool {
@@ -22,13 +23,31 @@ func usenetOnlyConfigured(cfg config.Resolver) bool {
 }
 
 func (r *usenetRouting) allows(rel core.Release) bool {
-	return r == nil || (rel.Protocol == core.ProtocolUsenet) != r.fallback
+	if r == nil {
+		return true
+	}
+	inFirst := rel.Protocol == core.ProtocolUsenet || (!r.only && r.preferLocal && grantedLocalFile(rel))
+	return inFirst != r.fallback
+}
+
+func (r *usenetRouting) allowsExplicit(rel core.Release) bool {
+	if r == nil {
+		return true
+	}
+	if r.only {
+		return rel.Protocol == core.ProtocolUsenet
+	}
+	// Under "Usenet first", explicit owner pins and saved viewer version choices
+	// run once on the first pass regardless of source, and are skipped on fallback.
+	return !r.fallback
 }
 
 func (r *usenetRouting) retry(ctx context.Context, err error) bool {
-	return r != nil && !r.only && !r.fallback && err != nil && ctx.Err() == nil &&
+	var pinErr *core.PinnedReleaseError
+	return r != nil && !r.only && !r.fallback && !r.cooloff && err != nil && ctx.Err() == nil &&
 		!errors.Is(err, context.Canceled) && !errors.Is(err, core.ErrPreparing) &&
-		!errors.Is(err, core.ErrForegroundOnly) && !errors.Is(err, core.ErrMoreCandidates)
+		!errors.Is(err, core.ErrForegroundOnly) && !errors.Is(err, core.ErrMoreCandidates) &&
+		!errors.As(err, &pinErr)
 }
 
 func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile, q config.Quality, dec profileDecision) (*core.Resolution, error) {
@@ -40,12 +59,18 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	// A complete Usenet pass can reuse the usual discovery, early validation
 	// and optimistic play paths. The fallback pass can reuse the same search
 	// cache, but only admits sources the first pass did not consider.
-	route := &usenetRouting{only: cfg.SourceAlwaysFirst}
+	route := &usenetRouting{only: cfg.SourceAlwaysFirst, preferLocal: cfg.PreferLocalFiles}
 	res, err := s.resolvePass(ctx, req, profile, q, dec, route)
 	if res != nil || !route.retry(ctx, err) {
 		return res, err
 	}
-	return s.resolvePass(ctx, req, profile, q, dec, &usenetRouting{fallback: true, first: route.first})
+	return s.resolvePass(ctx, req, profile, q, dec, &usenetRouting{
+		fallback:         true,
+		preferLocal:      cfg.PreferLocalFiles,
+		failedPreference: route.failedPreference,
+		pinStatus:        route.pinStatus,
+		first:            route.first,
+	})
 }
 
 func routedReleases(ctx context.Context, releases []core.Release) []core.Release {

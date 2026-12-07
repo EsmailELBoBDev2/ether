@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/identity"
+	"github.com/braedonsaunders/ether/internal/staff"
 )
 
 // tokenFromRequest extracts the owner credential from headers. Cookies are
@@ -159,6 +160,17 @@ func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			h.serveOwnerAPI(w, withAccess(r, Access{Owner: true, OwnerID: id, SetupComplete: setupComplete}), next)
 			return
 		}
+		if member, ok := h.staffAccess(r, tokenFromRequest(r)); ok {
+			if !member.role.Allows(r.Method, r.URL.Path) {
+				writeError(w, http.StatusForbidden, "staff_forbidden", "Your administrator role doesn't allow this.")
+				return
+			}
+			h.serveOwnerAPI(w, withAccess(r, Access{
+				Owner: member.role.CoOwner, OwnerID: member.id, SetupComplete: true,
+				Staff: true, StaffName: member.name, StaffRole: member.role,
+			}), next)
+			return
+		}
 		if !h.setupClosed(r) {
 			trusted := h.proxyPrefixes()
 			if h.setupAccess(r, false) {
@@ -180,8 +192,13 @@ func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 // Access is how requireAuth admitted a request: with a validated owner
 // token, or (Owner false) through tokenless local-network setup access.
 type Access struct {
-	Owner         bool
-	OwnerID       int64
+	// Owner is the owner, or a staff member whose role is co-owner.
+	Owner   bool
+	OwnerID int64
+	// Staff marks a staff member; StaffRole is what they may do.
+	Staff         bool
+	StaffName     string
+	StaffRole     staff.Role
 	SetupComplete bool
 	// SetupPlayback is narrower than setup-page access; it excludes DNS suffixes.
 	SetupPlayback bool
@@ -231,7 +248,12 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	token := tokenFromRequest(r)
 	authRequired := h.setupClosed(r)
 	setupAccess := h.setupAccess(r, authRequired)
-	authed := h.isOwner(r, token) || setupAccess
+	member, isStaff := h.staffAccess(r, token)
+	authed := h.isOwner(r, token) || setupAccess || isStaff
+	var staffInfo any
+	if isStaff {
+		staffInfo = map[string]any{"id": member.id, "name": member.name, "role": member.role}
+	}
 	local, plex := h.portalSignInMethods(cfg.Plex.Claimed)
 	signInMethods := []string{}
 	if local {
@@ -276,6 +298,7 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"setupPresets":        h.deps.Config.OperatorPolicy().SetupPresets(),
 		"debridKinds":         h.deps.Config.OperatorPolicy().DebridKinds(),
 		"debridDefaultUrls":   debridDefaultURLs,
+		"staff":               staffInfo,
 	})
 }
 

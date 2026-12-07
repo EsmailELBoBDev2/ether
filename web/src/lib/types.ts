@@ -1,6 +1,7 @@
 /** Mirrors of the Go config/API types (internal/config, internal/admin). */
 
 import type { ViewerLifecycle } from "./contract";
+import type { StaffSession } from "./staff";
 
 export interface UsenetProvider {
   id: string;
@@ -966,6 +967,8 @@ export interface SetupStatus {
   cacheVolume?: string;
 }
 export interface Bootstrap {
+  /** Set when a staff member (not the owner) is signed in. */
+  staff?: StaffSession | null;
   capabilities?: Record<string, boolean>;
   locked?: string[];
   environmentLocks?: Record<string, string>;

@@ -74,12 +74,19 @@ func (h *Handler) localLogin(w http.ResponseWriter, r *http.Request, surface str
 		issue = h.deps.IdentityGrants.IssueOwnerLogin
 	}
 	token, err := issue(r.Context(), viewerID, &identityID, surface, core.Device{Client: "Ether browser"})
+	staffLogin := false
+	if err != nil && surface == "owner" && h.isStaffMember(r.Context(), viewerID) {
+		// Staff sign in to the console with their own account and a grant
+		// that never carries owner rights.
+		token, err = h.deps.IdentityGrants.IssueLogin(r.Context(), viewerID, &identityID, staffSurface, core.Device{Client: "Ether browser"})
+		staffLogin = err == nil
+	}
 	if err != nil {
 		h.emitLoginFailed(body.Username, "password", "grant_refused", "Ether browser", "Web", ip.String())
 		writeError(w, 401, "unauthorized", "invalid credentials")
 		return
 	}
-	if surface == "owner" {
+	if surface == "owner" && !staffLogin {
 		u, e := h.deps.IdentityGrants.Resolve(r.Context(), surface, token)
 		if e != nil || !u.IsOwner {
 			sum := sha256.Sum256([]byte(token))

@@ -96,6 +96,7 @@ import {
   useRouteDocumentTitle,
   type RouteDocumentTitle,
 } from "./lib/document-title";
+import { STAFF_ROUTES, staffCanOpen } from "./lib/staff";
 import type { Bootstrap } from "./lib/types";
 import { theme } from "./theme";
 import Home from "./pages/Home";
@@ -210,7 +211,10 @@ const NAV_GROUPS: { key: string; label: () => string }[] = [
  * viewers see in their apps; how titles reach the screen; what Ether talks
  * to; what it does on its own; how the server runs.
  */
-export function buildNavigation(descriptors: Descriptor[]): SidebarNavGroup[] {
+export function buildNavigation(
+  descriptors: Descriptor[],
+  canOpen: (href: string) => boolean = () => true,
+): SidebarNavGroup[] {
   type Item = {
     group: string;
     order: number;
@@ -242,6 +246,7 @@ export function buildNavigation(descriptors: Descriptor[]): SidebarNavGroup[] {
         : ((page ? pluginNavGroup(page) : undefined) ?? SYSTEM_NAV_GROUP);
     const href =
       d.owner !== BUILTIN && meta.pageKey ? pluginPageRoute(d.owner, meta.pageKey) : meta.route;
+    if (!canOpen(href)) continue;
     items.push({
       group,
       order: d.order ?? page?.order ?? 0,
@@ -449,6 +454,7 @@ const BUILTIN_PAGES: Record<
     extra: [
       { suffix: "/watchlists", element: <ViewersList tab="watchlists" /> },
       { suffix: "/security", element: <ViewersList tab="security" /> },
+      { suffix: "/staff", element: <ViewersList tab="staff" /> },
       { suffix: "/:id/:tab?", element: <ViewerById /> },
     ],
   },
@@ -552,7 +558,13 @@ function Shell() {
       className={hideSetupNav ? "ether-shell ether-setup contents" : "ether-shell contents"}
     >
       <AppShell
-        groups={hideSetupNav ? [] : buildNavigation(navDescriptors)}
+        groups={
+          hideSetupNav
+            ? []
+            : buildNavigation(navDescriptors, (href) =>
+                staffCanOpen(boot.staff, STAFF_ROUTES, href),
+              )
+        }
         pathname={location.pathname}
         navigationMode="sidebar"
         linkRender={(props) => {

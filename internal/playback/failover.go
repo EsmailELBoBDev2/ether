@@ -2030,10 +2030,12 @@ func (m *Manager) startIndexFill(g *generation) {
 		defer g.markIndexReady()
 		ctx, cancel := context.WithTimeout(g.ctx, m.opts.IndexTimeout)
 		defer cancel()
-		points, source := containerIndexWithSource(core.WithReadOrigin(ctx, "playback.index", "container keyframes"), g.src, g.src.Size())
+		points, source, err := containerIndexWithSourceErr(core.WithReadOrigin(ctx, "playback.index", "container keyframes"), g.src, g.src.Size())
 		if len(points) == 0 {
+			m.log.Debug("container keyframe index unavailable", "session", g.sess.id, "release", g.releaseID(), "size", g.src.Size(), "err", err)
 			return
 		}
+		m.log.Debug("container keyframe index loaded", "session", g.sess.id, "release", g.releaseID(), "keyframes", len(points), "source", source)
 		g.setIndex(points, source)
 		setPlaybackRate(g.src, g.infoSnapshot(), points)
 		s := g.sess
@@ -2045,8 +2047,9 @@ func (m *Manager) startIndexFill(g *generation) {
 		}
 		s.mu.Unlock()
 		if m.resume != nil {
+			m.resume.noteLiveIndex(s.ident.userID, s.ident.key, g.releaseID(), points, source)
 			ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
-			if err := m.resume.saveIndex(ctx, s.ident.userID, s.ident.key, g.releaseID(), keyframesOf(points)); err != nil {
+			if err := m.resume.saveIndex(ctx, s.ident.userID, s.ident.key, g.releaseID(), keyframesOf(points), source); err != nil {
 				if store.IsUnavailable(err) {
 					// Only an optimisation for later resumes; the stream
 					// itself never needs it.

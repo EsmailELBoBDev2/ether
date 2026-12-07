@@ -189,11 +189,14 @@ func (s *resumeStore) loadProbeHash(ctx context.Context, userID int64, key core.
 	if err != nil || facts == nil {
 		return nil, err
 	}
-	points, err := s.loadIndex(ctx, userID, key, releaseID)
+	points, source, err := s.loadIndexWithSource(ctx, userID, key, releaseID)
 	if err != nil {
 		return nil, err
 	}
 	facts.points = indexPointsOf(points)
+	if len(facts.points) > 0 {
+		facts.pointsSource = source
+	}
 	return facts, nil
 }
 

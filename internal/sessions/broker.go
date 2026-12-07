@@ -913,7 +913,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			return frontend.PlayPlan{}, core.ErrNotFound
 		}
 	}
-	if req.Intent.ExactVersion && !discStart && !req.Intent.Estimate && !core.IsAutoVersionSelector(req.Version) {
+	if req.Intent.ExactVersion && !req.Intent.AutoVersion && !discStart && !req.Intent.Estimate && !core.IsAutoVersionSelector(req.Version) {
 		offered := b.shownVersionOffer(req.Protocol, v.ID, req.Device.ID, versionHandle)
 		offered = versionDeliveryFacts(chosen, offered)
 		if _, err := b.checkVersionDelivery(req, offered, clientCap); err != nil {
@@ -996,6 +996,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			AutomaticSourceMatchesPin(context.Context, *core.Title, *core.User, core.ClientCaps, string) bool
 		}); ok && !pins.AutomaticSourceMatchesPin(ctx, title, v, req.Caps, release) {
 			release, prepareExact, rememberedFallback = "", false, false
+			selector = ""
 			req.Intent.ExactVersion = false
 		}
 	}

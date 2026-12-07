@@ -170,6 +170,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	}
 	isSlot := core.IsExplicitVersionSlotSelector(s.prefer)
 	auto := !s.exact && isAutoVersionSelector(s.prefer)
+	preferLocal := auto && m.config().Resolver.PreferLocalFiles
 	hdrAuto := s.caps.Protocol == "vela" && (s.caps.DolbyVision && profile.AllowDolbyVision || s.caps.HDR10 && profile.AllowHDR)
 	wanted, _ := m.wantedAudioLanguages(s, profile)
 	if s.offer.Release.ID != "" {
@@ -192,7 +193,8 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		ctx, audioSearch = core.WithAudioSearch(ctx, func(rel core.Release) bool {
 			info, ok := m.CachedReleaseProbe(rel)
 			return ok && len(releasepolicy.ProbedAudioLanguages(info.Streams)) > 0 &&
-				(!m.probedAudioAcceptable(s, profile, info) || probedRequiredAudioRejection(profile, s.title, rel, info, false) != "")
+				(probedRequiredAudioRejection(profile, s.title, rel, info, false) != "" ||
+					!(preferLocal && rel.GrantedLocalFile()) && !m.probedAudioAcceptable(s, profile, info))
 		})
 		if len(wanted) > 0 && original != "" && releaseparse.LanguageMatch(wanted[0], original) == releaseparse.LanguageNoMatch {
 			audioSearch.SetPreference(func(rel core.Release, info core.MediaInfo) core.AudioEvidence {
@@ -252,7 +254,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		}
 	}
 	if auto && res != nil && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
-		!s.caps.Download && s.caps.BroadcastBitrateKbps == 0 && !m.ownerChoiceCovers(s, res.Release.ID) {
+		s.caps.BroadcastBitrateKbps == 0 && (preferLocal && m.ownerPinAllows(s, "") || !s.caps.Download && !m.ownerChoiceCovers(s, res.Release.ID)) {
 		if checker, ok := m.deps.Resolver.(interface {
 			RecheckPreparedAuto(context.Context, core.ResolveRequest, *core.Resolution) (*core.Resolution, error)
 		}); ok && !s.isKind() {
@@ -801,7 +803,8 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		if err == nil && auto && !pinned {
 			info := g.infoSnapshot()
 			required := probedRequiredAudioLanguage(profile, s.title, res.Release, info, fromResume)
-			audioOK := m.probedAudioAcceptable(s, profile, info)
+			local := preferLocal && res.Release.GrantedLocalFile()
+			audioOK := local || m.probedAudioAcceptable(s, profile, info)
 			if !audioOK && m.hasAuthoritativeAutoChoice(s, res.Release.ID) && m.ownerPinAllows(s, res.Release.ID) && m.rememberedChoiceAllows(s, res.Release.ID) {
 				audioOK = true
 			}
@@ -833,7 +836,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 					m.deps.OnVersionProbed(s.ident.key, res.Release)
 				}
 			}
-			if required != "" || burned || !audioOK {
+			if required != "" || burned && !local || !audioOK {
 				reason := "probed release lacks viewer audio language"
 				lang := ""
 				if required != "" {
@@ -1252,6 +1255,9 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			return nil, core.ErrNotAvailable
 		}
 		req := core.ResolveRequest{Title: s.title, Client: s.caps, User: &u, Exclude: exclude, ExcludeReleases: slices.Clone(audioRejected), Prefer: s.caps.BroadcastReadyRelease}
+		if !s.exact && isAutoVersionSelector(s.prefer) && m.config().Resolver.PreferLocalFiles {
+			req.Prefer = ""
+		}
 		// A freshly verified source may already have its exact payload on
 		// disk. Revalidate evidence, then avoid another indexer/provider grab.
 		if evidence, ok := m.deps.Resolver.(interface {

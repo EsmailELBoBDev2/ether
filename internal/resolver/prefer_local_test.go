@@ -1,9 +1,12 @@
 package resolver
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // PreferLocalFiles plays a granted local file before any fetched release,
@@ -55,7 +58,7 @@ func TestPreferLocalFilesRanksGrantedFileFirst(t *testing.T) {
 	}
 }
 
-func TestPreferLocalFilesRespectsPolicyAndConfirmedAudio(t *testing.T) {
+func TestPreferLocalFilesRanksBeforeSoftPolicyAndAudioPreferences(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		policyFallback bool
@@ -91,13 +94,13 @@ func TestPreferLocalFilesRespectsPolicyAndConfirmedAudio(t *testing.T) {
 			if err != nil || len(cands) != 2 {
 				t.Fatalf("want both candidates, got %d and %v", len(cands), err)
 			}
-			if cands[0].rel.ID != remote.ID || cands[1].localFirst || cands[1].fallback {
-				t.Fatalf("want remote first with local still eligible below minimum resolution, got %+v", cands)
+			if cands[0].rel.ID != local.ID || !cands[0].localFirst || cands[0].fallback {
+				t.Fatalf("want local first even below minimum resolution, got %+v", cands)
 			}
-			if tc.policyFallback && (!cands[1].audioUnverified || cands[1].policy.Fallback == 0) {
+			if tc.policyFallback && (!cands[0].audioUnverified || cands[0].policy.Fallback == 0) {
 				t.Fatal("local candidate did not exercise unverified audio and a policy fallback")
 			}
-			if !tc.policyFallback && (cands[1].langOK || cands[1].audioUnverified) {
+			if !tc.policyFallback && (cands[0].langOK || cands[0].audioUnverified) {
 				t.Fatal("local candidate did not exercise confirmed wrong audio")
 			}
 		})
@@ -110,11 +113,88 @@ func TestGrantedLocalFile(t *testing.T) {
 		"plugin:tv.ether.examples.local-folders:lazy:a":            false,
 		"https://indexer.example/file:/a":                          false,
 	} {
-		if got := grantedLocalFile(core.Release{GUID: guid, Protocol: "direct"}); got != want {
+		if got := (core.Release{GUID: guid, Protocol: "direct"}).GrantedLocalFile(); got != want {
 			t.Errorf("%s: %t, want %t", guid, got, want)
 		}
 	}
-	if grantedLocalFile(core.Release{GUID: "plugin:x:file:/a.mkv"}) {
+	if (core.Release{GUID: "plugin:x:file:/a.mkv"}).GrantedLocalFile() {
 		t.Error("a non-direct release is not a granted local file")
+	}
+}
+
+type localFirstIndexer struct {
+	fakeIndexer
+	arr     []core.Release
+	folders []core.Release
+}
+
+func (i *localFirstIndexer) ArrFileReleases(ctx context.Context, _ core.SearchRequest) []core.Release {
+	if core.SpeculativeIndexerWork(ctx) {
+		return nil
+	}
+	return i.arr
+}
+
+func (i *localFirstIndexer) LocalFileReleases(context.Context, core.SearchRequest) []core.Release {
+	return i.folders
+}
+
+func TestPreferLocalFilesRechecksPreparedAndRememberedAuto(t *testing.T) {
+	for _, protocol := range []string{"vela", "plex"} {
+		for _, guid := range []string{"arr-file:radarr:key:0:0:hash", "plugin:folders:file:/media/signal.mkv"} {
+			t.Run(protocol+"/"+guid, func(t *testing.T) {
+				ctx := t.Context()
+				cfg := testCfg()
+				cfg.Resolver.PreferLocalFiles = true
+				cfg.Resolver.SourcePreference = PreferUsenet
+				cfg.Resolver.SourceAlwaysFirst = true
+				local := withParsed(rel("local", "The.Signal.1999.480p.WEB-DL.AAC2.0.H264-GRP.mkv", 900))
+				local.Protocol, local.GUID = "direct", guid
+				remote := withParsed(rel("remote", "The.Signal.1999.1080p.WEB-DL.AAC2.0.H264-GRP", 6000))
+				indexer := &localFirstIndexer{fakeIndexer: fakeIndexer{releases: []core.Release{remote}}}
+				req := core.ResolveRequest{Title: matrixTitle(), Client: webCaps(), User: &core.User{ID: 7}}
+				req.Client.Protocol = core.Protocol(protocol)
+				s := New(indexer, fakeHealth{}, store.OpenTest(t), cfg, Options{
+					ProbedMedia: func(r core.Release) (core.MediaInfo, bool) {
+						return core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Height: 1080}}}, r.ID == remote.ID
+					},
+				})
+				defer s.Close()
+
+				warm, _ := core.WithSpeculative(core.WithIndexerPurpose(ctx, core.IndexerPurposeWarmup))
+				prepared, err := s.Resolve(warm, req)
+				if err != nil || prepared == nil || prepared.Release.ID != remote.ID {
+					t.Fatalf("warm resolution = %+v, %v", prepared, err)
+				}
+				if strings.HasPrefix(guid, "arr-file:") {
+					indexer.arr = []core.Release{local}
+				} else {
+					indexer.folders = []core.Release{local}
+				}
+				play := core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
+				got, err := s.RecheckPreparedAuto(play, req, prepared)
+				if err != nil || got == nil || got.Release.ID != local.ID {
+					t.Fatalf("warm then play = %+v, %v", got, err)
+				}
+
+				if err := s.RecordViewerChoice(ctx, req.User.ID, req.Title, remote.ID, remote, nil); err != nil {
+					t.Fatal(err)
+				}
+				got, err = s.RecheckPreparedAuto(play, req, prepared)
+				if err != nil || got == nil || got.Release.ID != local.ID {
+					t.Fatalf("remembered Auto = %+v, %v", got, err)
+				}
+				req.Exclude = []string{local.ID}
+				got, err = s.Resolve(play, req)
+				if err != nil || got == nil || got.Release.ID != remote.ID {
+					t.Fatalf("fallback after local failure = %+v, %v", got, err)
+				}
+				req.Exclude, req.Prefer, req.PreferredOnly = nil, remote.ID, true
+				got, err = s.Resolve(play, req)
+				if err != nil || got == nil || got.Release.ID != remote.ID {
+					t.Fatalf("exact pick = %+v, %v", got, err)
+				}
+			})
+		}
 	}
 }

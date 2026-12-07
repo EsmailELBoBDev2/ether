@@ -91,6 +91,27 @@ func (a *App) storedArrItem(ctx context.Context, row config.ArrIntegration, key 
 	return item, err
 }
 
+// Keep the stored key in the file GUID so the payload remains resolvable
+// when the catalogue has since promoted an allocated title to a canonical key.
+func (a *App) storedArrPlaybackItem(ctx context.Context, row config.ArrIntegration, key core.RatingKey) (core.RatingKey, collections.ArrItem, error) {
+	item, err := a.storedArrItem(ctx, row, key)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return key, item, err
+	}
+	var stored core.RatingKey
+	var data string
+	err = a.db.QueryRowContext(ctx, `SELECT key,data FROM arr_titles
+ WHERE source_id=? AND arr_url=? AND key IN (
+ SELECT old_key FROM catalog_identity_alias WHERE canonical_key=?)
+ ORDER BY arr_id LIMIT 1`,
+		core.CatalogueSourceStorageKey(core.ArrCatalogueSourcePrefix+row.ID), row.URL, key).Scan(&stored, &data)
+	if err != nil {
+		return 0, item, err
+	}
+	err = json.Unmarshal([]byte(data), &item)
+	return stored, item, err
+}
+
 func (a *App) getArrTitleFacts(ctx context.Context, key string) ([]arrTitleFact, error) {
 	title, err := a.arrTitle(ctx, key)
 	if err != nil {

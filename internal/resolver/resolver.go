@@ -1052,6 +1052,9 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 		key += "/background"
 	}
 	playback := playbackSearch(ctx)
+	if playback && s.resolverCfg().PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer) {
+		key += "/local-file-admission"
+	}
 	if warmKey, ok := recentWarmKey(req); ok && (playback || core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup) {
 		key += fmt.Sprintf("/viewer:%d", warmKey.viewer)
 	}
@@ -1355,6 +1358,21 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if pin != nil && !pin.Fallback {
 		return resolveOwnerPin()
 	}
+	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
+	localFiles := s.arrFilesFor(ctx, sreq)
+	preferLocal := s.resolverCfg().PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer)
+	if preferLocal && playbackSearch(ctx) && !req.PreferredOnly && !core.DiscNavigation(ctx) &&
+		!channelAvailabilityCheck(ctx) && (route == nil || !route.fallback) {
+		if res := s.resolveLocalFileFirst(ctx, req, sreq, profile, localFiles, &trace); res != nil {
+			if req.Prefer != "" {
+				selector, slotRelease = req.Prefer, res.Release.ID
+			}
+			return res, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
 	if pin != nil {
 		if res, err, done := preferOwnerPin(); done {
 			return res, err
@@ -1363,8 +1381,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if failedPreference != "" {
 		exclude[failedPreference] = true
 	}
-	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
-	localFiles := s.arrFilesFor(ctx, sreq)
 	// Arr can import an Ether download after the grab-time catalogue match
 	// missed. The mapped, authenticated stream file ties that grab to this
 	// title even when the release name alone could not.
@@ -1459,7 +1475,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		core.NotePrivate(ctx, prepared.Alternates)
 	}
 	hdrAuto := velaHDRSourcePreference(req.Client, profile) && core.IsAutoVersionSelector(req.Prefer)
-	preferLocal := s.resolverCfg().PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer)
 	library, hit, retry, libErr := s.libraryCandidates(ctx, req, sreq, profile, fp, &trace, forgotten || hdrAuto || preferLocal || playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer))
 	library = append(library, localFiles...)
 	if libErr != nil {
@@ -3131,7 +3146,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 		}
 		preferred := req.Prefer != "" && rel.ID == req.Prefer
-		preferLocal := rcfg.PreferLocalFiles && grantedLocalFile(rel)
+		preferLocal := rcfg.PreferLocalFiles && rel.GrantedLocalFile()
 		probe, probed := s.probedMediaFor(rel)
 		if prepared.releaseID != "" && rel.ID == prepared.releaseID {
 			probe, probed = prepared.info, true
@@ -3154,9 +3169,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if rcfg.HardSubtitles != "allow" && hardSubbed {
 			policyResult.Fallback += 100
 		}
-		// Audio verification adds a ranking penalty of its own. Keep it
-		// separate from the owner's policy fallback when granting local priority.
-		policyFallback := policyResult.Fallback
 		unverifiedLangs, audioUnverified := classifyAudioVerification(policy, policyContext, &policyResult, profile, t, langRel)
 		if len(profile.ReleaseRules) > 0 {
 			ct.Preferences = &policyResult
@@ -3247,7 +3259,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			continue
 		}
 		langOK := audioAcceptable(langRel.Info, rel.SourceLanguage, accepted, t)
-		localFirst := preferLocal && policyFallback == 0 && (langOK || audioUnverified)
+		localFirst := preferLocal
 		var langMatch viewerLanguageMatch
 		if langOK {
 			langMatch = matchViewerLanguageFor(langRel.Info, rel.SourceLanguage, wanted, profile, t)
@@ -3746,7 +3758,7 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 	if reason := sourceSuitabilityWithLanguages(rel, t, profile, preferred, probedLangs, viewerLangs); reason != "" {
 		// The catalogue's original language is not evidence of the audio in
 		// an untagged local file. Required audio is still checked at playback.
-		unknownLocalAudio := rcfg.PreferLocalFiles && grantedLocalFile(rel) &&
+		unknownLocalAudio := rcfg.PreferLocalFiles && rel.GrantedLocalFile() &&
 			len(rel.Info.Languages) == 0 && len(probedLangs) == 0
 		if !unknownLocalAudio || !strings.HasPrefix(reason, "audio is not in the profile's language (") {
 			return reason
@@ -3764,7 +3776,7 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 	if reason := rejectIdentityMetadata(rel, t, sreq, s.catalogLanguage(), acceptYear, s.metadataTitleMatches(rel, sreq)); reason != "" {
 		return reason
 	}
-	return rejectPolicy(rel, t, profile, caps, preferred || rcfg.PreferLocalFiles && grantedLocalFile(rel), preferred && rcfg.OfferHigherVersions)
+	return rejectPolicy(rel, t, profile, caps, preferred || rcfg.PreferLocalFiles && rel.GrantedLocalFile(), preferred && rcfg.OfferHigherVersions)
 }
 
 // rejectIdentity checks the result's reported identity without client policy.

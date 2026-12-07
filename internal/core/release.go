@@ -200,6 +200,20 @@ type Release struct {
 	IndexerSubtitles []string `json:"indexerSubtitles,omitempty"`
 }
 
+// GrantedLocalFile identifies direct media from an Arr path mapping or a
+// plugin's folder grant. Arr .strm links have no local media size.
+func (r Release) GrantedLocalFile() bool {
+	if r.Protocol != "direct" {
+		return false
+	}
+	if strings.HasPrefix(r.GUID, "arr-file:") {
+		return r.Size > 0
+	}
+	rest, ok := strings.CutPrefix(r.GUID, "plugin:")
+	_, kind, _ := strings.Cut(rest, ":")
+	return ok && strings.HasPrefix(kind, "file:")
+}
+
 // AddonStreamRef lets playback ask the same source for the same stream
 // without saving the add-on's signed media URL as the stream identity.
 type AddonStreamRef struct {

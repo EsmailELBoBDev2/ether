@@ -412,14 +412,3 @@ func sameProfilePreferenceTier(a, b candidate) bool {
 	return a.audioEvidence == b.audioEvidence && a.seasonEvidence == b.seasonEvidence && a.rangeFit == b.rangeFit && a.videoPenalty == b.videoPenalty && a.audioPenalty == b.audioPenalty && a.trackPreference == b.trackPreference && a.audioUnverified == b.audioUnverified && a.localFirst == b.localFirst && a.belowScore == b.belowScore && a.fallback == b.fallback &&
 		(!a.belowScore || a.counted == b.counted) && (!a.fallback || a.keys.height == b.keys.height)
 }
-
-// grantedLocalFile reports a release a source plugin serves from a folder the
-// owner granted it (the plugin:<id>:file:<path> GUID), as opposed to a
-// stream or download it found elsewhere.
-func grantedLocalFile(rel core.Release) bool {
-	if rel.Protocol == "direct" && strings.HasPrefix(rel.GUID, "arr-file:") {
-		return true
-	}
-	rest, ok := strings.CutPrefix(rel.GUID, "plugin:")
-	return ok && rel.Protocol == "direct" && strings.Contains(rest, ":file:")
-}

@@ -776,12 +776,35 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 	}
 	limit = activityLimit(limit)
 	fetch := limit
-	if libraryID > 0 && s.d.LibraryMembers != nil {
+	var resumeShows map[core.RatingKey]bool
+	var resumeTitles map[core.RatingKey]bool
+	if libraryID == 0 {
+		// MediaBrowser clients request these shelves independently, so the
+		// page compositor cannot see their Resume entries in this request.
+		const homeResumeLimit = 50
+		resume, resumeErr := s.Resume(ctx, v, dev, "", []core.MediaType{core.TypeEpisode}, 0, homeResumeLimit, false)
+		if resumeErr == nil && len(resume.Items) > 0 {
+			resumeShows = make(map[core.RatingKey]bool, len(resume.Items))
+			resumeTitles = make(map[core.RatingKey]bool, len(resume.Items))
+			for _, title := range resume.Items {
+				resumeTitles[title.Key] = true
+				if show := title.EpisodeShowKey(); show != 0 {
+					resumeShows[show] = true
+				}
+			}
+			fetch = min(500, limit+len(resume.Items))
+		}
+	} else if s.d.LibraryMembers != nil {
 		fetch = 500
 	}
 	titles, err := s.d.NextUp(ctx, v, fetch)
 	if err != nil {
 		return nil, err
+	}
+	if len(resumeTitles) > 0 {
+		titles = slices.DeleteFunc(slices.Clone(titles), func(title core.Title) bool {
+			return resumeTitles[title.Key] || resumeShows[title.EpisodeShowKey()]
+		})
 	}
 	if libraryID > 0 && s.d.LibraryMembers != nil {
 		keys := make([]core.RatingKey, 0, len(titles))

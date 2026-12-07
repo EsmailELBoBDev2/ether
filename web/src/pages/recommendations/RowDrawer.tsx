@@ -2718,7 +2718,10 @@ export function RowDrawer({
                       .filter(
                         (p) =>
                           !p.more &&
-                          !builtIn &&
+                          (!builtIn ||
+                            (p.key === "window" &&
+                              (source.kind === "newly-available-movies" ||
+                                source.kind === "newly-available-episodes"))) &&
                           (p.type !== "collectionList" || !row.source.params?.match?.trim()),
                       )
                       .map((p) => (

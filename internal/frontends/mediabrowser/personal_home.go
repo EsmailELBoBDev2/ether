@@ -571,9 +571,18 @@ func (i *instance) writePersonalPlaylists(w http.ResponseWriter, r *http.Request
 	if q.Limit > 0 {
 		end = start + min(q.Limit, total-start)
 	}
+	titles := make([]frontend.Title, 0, end-start)
+	for _, playlist := range playlists[start:end] {
+		titles = append(titles, frontend.Title{Key: playlist.Key})
+	}
+	images := i.gridImageRows(r, titles, nil, []string{frontend.ImagePoster})
 	items := make([]any, 0, end-start)
 	for _, playlist := range playlists[start:end] {
-		items = append(items, i.playlistDTO(*playlist))
+		item := i.playlistDTO(*playlist)
+		for key, value := range images[playlist.Key] {
+			item[key] = value
+		}
+		items = append(items, item)
 	}
 	if latest {
 		i.replyItems(w, r, items)

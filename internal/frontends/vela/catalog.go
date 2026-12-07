@@ -1043,9 +1043,10 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 			if len(art) == 0 {
 				art, _ = i.liveArtworkCached(r, token, 0, c.ID, c.Images, nil)
 				for _, image := range art {
-					// Guide logos are channel artwork. Here the same
-					// signed resource fills the shelf's landscape tile.
+					// Keep the backdrop slot for older clients and identify
+					// the logo so shelves can fit it without cropping.
 					image["kind"] = "backdrop"
+					image["fit"] = "contain"
 				}
 			}
 			if len(art) > 0 {

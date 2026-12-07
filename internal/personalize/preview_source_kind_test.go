@@ -17,6 +17,13 @@ func TestPreviewNamesEtherRowsBySource(t *testing.T) {
 	h.users.users = []core.User{*viewer}
 	movie := core.Title{Key: core.MovieKey(77901), Title: "Movie", Type: core.TypeMovie}
 	episode := core.Title{Key: core.EpisodeKey(77902, 1, 1), Title: "Episode", Type: core.TypeEpisode}
+	// Give these independent sources distinct titles. This tests placement,
+	// while the composed dedupe test covers intentionally shared titles.
+	rediscover := core.Title{Key: core.MovieKey(77903), Type: core.TypeMovie}
+	review := core.Title{Key: core.MovieKey(77904), Type: core.TypeMovie}
+	channel := core.Title{Key: core.LocalKey(77905), Type: "live"}
+	coming := core.Title{Key: core.MovieKey(77906), Type: core.TypeMovie}
+	saved := core.Title{Key: core.ShowKey(77907), Type: core.TypeShow}
 	watchlist := prow(KindWatchlist, core.PlacementAuto, 0)
 	watchlist.Source.Params = map[string]string{core.WatchlistSplitParam: "true"}
 	shelves := []struct {
@@ -25,12 +32,12 @@ func TestPreviewNamesEtherRowsBySource(t *testing.T) {
 	}{
 		{core.Hub{ID: "availability.movies", Title: "Newly available movies", Items: []core.Title{movie}}, KindNewlyAvailMovies},
 		{core.Hub{ID: "availability.episodes", Title: "Newly available episodes", Items: []core.Title{episode}}, KindNewlyAvailEpisodes},
-		{core.Hub{ID: "discovery.rediscover", Title: "Rediscover", Items: []core.Title{movie}}, KindRediscover},
-		{core.Hub{ID: "discovery.review.2025", Title: "Your 2025 in Review", Items: []core.Title{movie}}, KindYearReview},
-		{core.Hub{ID: "live", Title: "On Now", Items: []core.Title{movie}}, KindLive},
-		{core.Hub{ID: "watchlist." + watchlist.ID + ".coming", Title: "Watchlist coming", Items: []core.Title{movie}}, KindWatchlist},
+		{core.Hub{ID: "discovery.rediscover", Title: "Rediscover", Items: []core.Title{rediscover}}, KindRediscover},
+		{core.Hub{ID: "discovery.review.2025", Title: "Your 2025 in Review", Items: []core.Title{review}}, KindYearReview},
+		{core.Hub{ID: "live", Title: "On Now", Items: []core.Title{channel}}, KindLive},
+		{core.Hub{ID: "watchlist." + watchlist.ID + ".coming", Title: "Watchlist coming", Items: []core.Title{coming}}, KindWatchlist},
 	}
-	available := core.Hub{ID: "watchlist." + watchlist.ID + ".available", Title: "Watchlist available", Items: []core.Title{episode}}
+	available := core.Hub{ID: "watchlist." + watchlist.ID + ".available", Title: "Watchlist available", Items: []core.Title{saved}}
 	includeAvailable := true
 	h.e.SetExtraHomeRows(func(context.Context, *core.User, core.HubContext, string, int) []core.Hub {
 		var hubs []core.Hub

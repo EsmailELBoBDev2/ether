@@ -282,6 +282,11 @@ describe("Recommendations designer", () => {
     const shelf = within(screen.getByRole("region", { name: "#2: Tonight" }));
     expect(shelf.getByText("No titles for Sam Rivera right now")).toBeVisible();
     await rowAction("Tonight", "Move up");
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "Move rows for everyone" })).getByRole("button", {
+        name: "Everyone",
+      }),
+    );
     expect(peekDraft("home")?.rows[0]?.source.kind).toBe("surface:sports:tonight");
   });
 
@@ -388,17 +393,41 @@ describe("Recommendations designer", () => {
     );
   });
 
-  it("uses the same list order while previewing one viewer", async () => {
+  it("disables moving rows while editing for one viewer", async () => {
     renderApp("/recommendations?editing=3");
-    await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
-    await rowAction("Continue Watching", "Move down");
-    await screen.findByRole("region", { name: "#2: Continue Watching" }, WAIT);
-    const page = peekDraft("home")!;
-    expect(page.rows[1]?.source.kind).toBe("continue");
-    expect(page.variants?.find((variant) => variant.viewer === 3)?.rows).toEqual([]);
+    const row = await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
+    expect(row).toHaveAttribute("draggable", "false");
+    expect(within(row).queryByTitle("Drag to move")).toBeNull();
+    expect(
+      screen.getByText("Row order is the same for everyone. Switch to Everyone to move rows."),
+    ).toBeVisible();
+    fireEvent.click(within(row).getByRole("button", { name: "Actions for Continue Watching" }));
+    expect(screen.getByRole("menuitem", { name: "Move down" })).toBeDisabled();
+    expect(peekDraft("home")).toBeNull();
   });
 
-  it("does not recover a submitted viewer collection move after Save or reload", async () => {
+  it("asks before moving a row for everyone from a viewer preview", async () => {
+    await home(3);
+    await rowAction("Continue Watching", "Move down");
+    const prompt = within(screen.getByRole("group", { name: "Move rows for everyone" }));
+    expect(peekDraft("home")).toBeNull();
+    fireEvent.click(prompt.getByRole("button", { name: "Cancel" }));
+    expect(peekDraft("home")).toBeNull();
+    await rowAction("Continue Watching", "Move down");
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "Move rows for everyone" })).getByRole("button", {
+        name: "Everyone",
+      }),
+    );
+    await screen.findByRole("region", { name: "#2: Continue Watching" }, WAIT);
+    expect(peekDraft("home")?.rows[1]?.source.kind).toBe("continue");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(
+      await screen.findByText("Saved. Row order updated for everyone.", {}, WAIT),
+    ).toBeVisible();
+  });
+
+  it("does not recover a submitted shared move of a collection added for one viewer after Save or reload", async () => {
     const url = "/recommendations?page=home&editing=3&add=collection:family-night&position=1";
     const { fake } = renderApp(url, {}, (fixture) => {
       fixture.state.collections.push({
@@ -418,6 +447,15 @@ describe("Recommendations designer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(peekDraft("home")).toBeNull(), WAIT);
     expect(added).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Change who this is for" }));
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "Who should see this change?" })).getByRole(
+        "button",
+        {
+          name: "Everyone",
+        },
+      ),
+    );
     await rowAction("Family Movie Night", "Move down");
     await screen.findByRole("region", { name: "#2: Family Movie Night" }, WAIT);
     const submitted = peekDraft("home")!;

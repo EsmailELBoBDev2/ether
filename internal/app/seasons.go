@@ -2,9 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/plugins"
 )
 
 // seasonFor returns the seasonal occasion a surface shows for a viewer
@@ -42,4 +45,25 @@ func (a *App) frontendSeason(ctx context.Context, viewerID int64, surface string
 		return nil
 	}
 	return &frontend.Season{ID: s.ID, Name: s.Name, Accent: s.Accent, CSS: s.CSS, Greeting: s.Greeting, Key: s.Key}
+}
+
+// seasonPrefs is a viewer's own seasonal theme choice and the occasions
+// they may switch off.
+func (a *App) seasonPrefs(ctx context.Context, viewerID int64) (admin.SeasonPrefs, any, error) {
+	if a.pluginsRT == nil || a.pluginsRT.mgr == nil {
+		return admin.SeasonPrefs{Off: []string{}}, []plugins.SeasonChoice{}, nil
+	}
+	p, err := a.pluginsRT.mgr.SeasonPrefs(ctx, viewerID)
+	if err != nil {
+		return admin.SeasonPrefs{Off: []string{}}, nil, err
+	}
+	return admin.SeasonPrefs{AllOff: p.AllOff, Off: p.Off}, a.pluginsRT.mgr.SeasonChoices(ctx, viewerID), nil
+}
+
+func (a *App) saveSeasonPrefs(ctx context.Context, viewerID int64, prefs admin.SeasonPrefs) (admin.SeasonPrefs, error) {
+	if a.pluginsRT == nil || a.pluginsRT.mgr == nil {
+		return prefs, errors.New("plugins are not running")
+	}
+	p, err := a.pluginsRT.mgr.SetSeasonPrefs(ctx, viewerID, plugins.SeasonPrefs{AllOff: prefs.AllOff, Off: prefs.Off})
+	return admin.SeasonPrefs{AllOff: p.AllOff, Off: p.Off}, err
 }

@@ -51,6 +51,8 @@ func (a *App) buildAdmin() http.Handler {
 		Season:           a.seasonFor,
 		ModLog:           a.modLog(),
 		Staff:            staff.NewStore(a.db),
+		SeasonPrefs:      a.seasonPrefs,
+		SaveSeasonPrefs:  a.saveSeasonPrefs,
 		Flows:            a.flowsAdminDeps(),
 		FavoritesMirror:  a.favorites,
 		NotInterested:    notInterestedPortal{a},

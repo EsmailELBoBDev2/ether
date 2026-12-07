@@ -33,6 +33,7 @@ admin/admin.go routes GET /api/me/favorite-episode-alert | read
 admin/admin.go routes GET /api/me/favorites-mirror | read
 admin/admin.go routes GET /api/me/identities | read
 admin/admin.go routes GET /api/me/season | derived
+admin/admin.go routes GET /api/me/season/prefs | read
 admin/admin.go routes GET /api/metadata/sources | read
 admin/admin.go routes GET /api/modlog | read
 admin/admin.go routes GET /api/outbound/connection | read

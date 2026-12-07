@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/trackprefs"
 )
 
 // The fixtures were muxed by ffmpeg and the .ffprobe.json files are the
@@ -713,7 +714,7 @@ func TestMatroskaLanguageMatchesLibavformat(t *testing.T) {
 		// Script is parsed, not read as region: zh-Hant-TW => zh-tw.
 		{mkvTrack{bcp47: "zh-Hant-TW"}, "zh-tw"},
 		// Primary "x" is not a language: garbage BCP47 keeps the legacy.
-		{mkvTrack{language: "eng", bcp47: "x-klingon"}, "eng"},
+		{mkvTrack{language: "eng", hasLanguage: true, bcp47: "x-klingon"}, "eng"},
 		{mkvTrack{language: "und", hasLanguage: true}, ""},
 	} {
 		c.track.kind, c.track.codecID, c.track.channels, c.track.sampling = 2, "A_AC3", 2, 48000
@@ -753,6 +754,28 @@ func TestProbeSourceDerivesMKVBitratesWithoutTags(t *testing.T) {
 	}
 	if m.Streams[0].BitrateKbps != m.BitrateKbps-640 {
 		t.Fatalf("video bitrate = %d, container %d", m.Streams[0].BitrateKbps, m.BitrateKbps)
+	}
+}
+
+func TestMatroskaUntaggedAudioDoesNotMatchEnglish(t *testing.T) {
+	avcc := fixturePrivate(t, "h264_aac_srt_chapters.mkv", "V_MPEG4/ISO/AVC")
+	tracks := el(mkvTracks,
+		el(mkvTrackEntry, elU(mkvTrackNumber, 1), elU(mkvTrackType, 1), elS(mkvCodecID, "V_MPEG4/ISO/AVC"),
+			el(mkvCodecPrivate, avcc), el(mkvVideo, elU(mkvPixelWidth, 128), elU(mkvPixelHeight, 72))),
+		el(mkvTrackEntry, elU(mkvTrackNumber, 9), elU(mkvTrackType, 2), elS(mkvCodecID, "A_AC3"), elU(mkvFlagDefault, 0)),
+		el(mkvTrackEntry, elU(mkvTrackNumber, 2), elU(mkvTrackType, 2), elS(mkvCodecID, "A_AC3"), elS(mkvLanguage, "jpn")))
+	data := append(el(mkvEBML, elS(mkvDocType, "matroska")), el(mkvSegment, el(mkvInfo, elF(mkvDuration, 1000)), tracks)...)
+	m, err := ProbeHeader(t.Context(), bytes.NewReader(data), int64(len(data)), DefaultHeaderProbeBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if untagged := m.Streams[1]; untagged.Index != 1 || untagged.ContainerTrackID != 9 ||
+		untagged.Language != "" || untagged.ImplicitLanguage != "eng" {
+		t.Fatalf("untagged audio facts: %+v", untagged)
+	}
+	want := []string{"en"}
+	if got := trackprefs.DefaultAudio(*m, want, ""); got != 2 {
+		t.Fatalf("shared preferences selected position %d, want the default audio at position 2", got)
 	}
 }
 

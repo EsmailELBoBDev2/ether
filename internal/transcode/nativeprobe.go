@@ -1176,12 +1176,10 @@ func (t mkvTrack) stream(index int) (core.StreamInfo, bool, error) {
 	// regional audio/subtitle preferences match; non-regional tags still
 	// follow legacy Language to match libavformat.
 	si.Language = normalizeLanguage(t.language)
-	if t.bcp47 != "" {
-		if norm := normalizeBCP47Language(t.bcp47); norm != "" {
-			if !t.hasLanguage || (strings.Contains(norm, "-") && (si.Language == "" || sameLanguagePrimary(si.Language, norm))) {
-				si.Language = norm
-			}
-		}
+	bcpLanguage := normalizeBCP47Language(t.bcp47)
+	if bcpLanguage != "" && (!t.hasLanguage || (strings.Contains(bcpLanguage, "-") &&
+		(si.Language == "" || sameLanguagePrimary(si.Language, bcpLanguage)))) {
+		si.Language = bcpLanguage
 	}
 	var err error
 	switch t.kind {
@@ -1190,6 +1188,9 @@ func (t mkvTrack) stream(index int) (core.StreamInfo, bool, error) {
 		err = t.video(&si)
 	case audio:
 		si.Type = "audio"
+		if !t.hasLanguage && bcpLanguage == "" {
+			si.ImplicitLanguage, si.Language = si.Language, ""
+		}
 		err = t.audio(&si)
 	default:
 		si.Type = "subtitle"

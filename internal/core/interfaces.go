@@ -1064,6 +1064,9 @@ type StreamInfo struct {
 	Profile          string `json:"profile,omitempty"`
 	Level            int    `json:"level,omitempty"`
 	Language         string `json:"language,omitempty"`
+	// ImplicitLanguage is a container default available for display. It
+	// does not identify the spoken language of an untagged track.
+	ImplicitLanguage string `json:"implicitLanguage,omitempty"`
 	Title            string `json:"title,omitempty"`
 	CodecLongName    string `json:"codecLongName,omitempty"`
 	Default          bool   `json:"default,omitempty"`
@@ -1170,7 +1173,7 @@ type Chapter struct {
 // configuration completeness, in-band-only parameter sets, AAC channels,
 // scan and rotation facts, duration provenance, and format start_time.
 // Persisted probes from an older generation are cache misses.
-const ProbeFactsVersion = 12
+const ProbeFactsVersion = 13
 
 type MediaInfo struct {
 	Has64bitOffsets       *bool          `json:"has64bitOffsets,omitempty"`

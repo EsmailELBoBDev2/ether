@@ -11,8 +11,10 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import { Pencil, Plus, ShieldCheck, Trash2, UserMinus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
-import { t, tn } from "../../i18n";
+import { SubtabNav, useRouteTab } from "../../components/layout";
+import { localized, t, tn } from "../../i18n";
 import { api, errorMessage } from "../../lib/api";
 import {
   groupLabel,
@@ -30,6 +32,11 @@ type Draft = {
   permissions: string[];
 };
 
+const tabs = localized(() => [
+  { key: "members" as const, label: t("Members") },
+  { key: "roles" as const, label: t("Roles") },
+]);
+
 const emptyDraft = (): Draft => ({ name: "", color: "", fullAccess: false, permissions: [] });
 
 /**
@@ -38,6 +45,8 @@ const emptyDraft = (): Draft => ({ name: "", color: "", fullAccess: false, permi
  * only what their role allows.
  */
 export default function Admins() {
+  const tab = useRouteTab(tabs);
+  const navigate = useNavigate();
   const [state, setState] = useState<AdminsState | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -143,186 +152,194 @@ export default function Admins() {
   if (!state) return <LoadingRows rows={4} />;
 
   return (
-    <div className="space-y-8">
-      <section className="space-y-3" aria-label={t("Roles")}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-fg">{t("Roles")}</h2>
-          </div>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SubtabNav
+          ariaLabel={t("{page} sections", { page: t("Administrators") })}
+          active={tab}
+          onSelect={(next) => {
+            setDraft(null);
+            navigate(next === "roles" ? "/viewers/admins/roles" : "/viewers/admins");
+          }}
+          tabs={tabs}
+        />
+        {tab === "roles" && (
           <Button size="sm" onClick={() => setDraft(emptyDraft())}>
             <Plus size={14} /> {t("New role")}
           </Button>
-        </div>
-        {state.roles.length === 0 ? (
-          <EmptyState
-            icon={<ShieldCheck />}
-            title={t("No roles yet")}
-            description={t("Make a role, then give it to the people who help run this server.")}
-          />
-        ) : (
-          <ul className="divide-y divide-border-subtle rounded-xl border border-border bg-surface">
-            {state.roles.map((role) => (
-              <li key={role.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                <span
-                  className="size-3 shrink-0 rounded-full border border-border"
-                  style={role.color ? { background: role.color } : undefined}
-                  aria-hidden
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="font-medium text-fg">{role.name}</span>{" "}
-                  {role.fullAccess ? <Badge variant="warning">{t("Full access")}</Badge> : null}
-                  <span className="block text-xs text-fg-muted">
-                    {!role.fullAccess && (
-                      <>
-                        {tn(role.permissions.length, "{count} permission", "{count} permissions")}
-                        {" · "}
-                      </>
-                    )}
-                    {tn(role.members, "{count} member", "{count} members")}
-                  </span>
-                </span>
-                {canGrant(role) && mine?.id !== role.id ? (
-                  <span className="flex gap-1">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-label={t("Edit {name}", { name: role.name })}
-                      onClick={() =>
-                        setDraft({
-                          id: role.id,
-                          name: role.name,
-                          color: role.color ?? "",
-                          fullAccess: !!role.fullAccess,
-                          permissions: role.permissions,
-                        })
-                      }
-                    >
-                      <Pencil size={14} />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-label={t("Delete {name}", { name: role.name })}
-                      onClick={() => void remove(role)}
-                    >
-                      <Trash2 size={14} />
-                    </Button>
-                  </span>
-                ) : null}
-              </li>
-            ))}
-          </ul>
         )}
-      </section>
-
-      <section className="space-y-3" aria-label={t("Members")}>
-        <h2 className="text-base font-semibold text-fg">{t("Members")}</h2>
-        {state.roles.length > 0 ? (
-          <div className="flex flex-wrap items-end gap-2">
-            <Select
-              className="sm:w-56"
-              aria-label={t("Viewer")}
-              value={adding.userId}
-              onChange={(e) => setAdding({ ...adding, userId: Number(e.currentTarget.value) })}
-            >
-              <option value={0}>{t("Choose a viewer…")}</option>
-              {candidates.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.name}
-                </option>
-              ))}
-            </Select>
-            <Select
-              className="sm:w-48"
-              aria-label={t("Role")}
-              value={adding.roleId}
-              onChange={(e) => setAdding({ ...adding, roleId: Number(e.currentTarget.value) })}
-            >
-              <option value={0}>{t("Choose a role…")}</option>
-              {state.roles.filter(canGrant).map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name}
-                </option>
-              ))}
-            </Select>
-            <Button
-              size="sm"
-              disabled={!adding.userId || !adding.roleId}
-              onClick={() => void assign(adding.userId, adding.roleId)}
-            >
-              <Plus size={14} /> {t("Add to administrators")}
-            </Button>
-          </div>
-        ) : null}
-        {state.members.length === 0 ? (
-          <p className="text-sm text-fg-muted">{t("Nobody but you runs this server yet.")}</p>
-        ) : (
-          <ul className="divide-y divide-border-subtle rounded-xl border border-border bg-surface">
-            {state.members.map((m) => {
-              const role = roleById.get(m.roleId);
-              const editable = role ? canGrant(role) && m.userId !== state.self.userId : false;
-              return (
-                <li key={m.userId} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                  <span className="min-w-0 flex-1 font-medium text-fg">
-                    {m.name || `#${m.userId}`}
+      </div>
+      {tab === "roles" ? (
+        <section className="space-y-3" aria-label={t("Roles")}>
+          {state.roles.length === 0 ? (
+            <EmptyState
+              icon={<ShieldCheck />}
+              title={t("No roles yet")}
+              description={t("Make a role, then give it to the people who help run this server.")}
+            />
+          ) : (
+            <ul className="divide-y divide-border-subtle rounded-xl border border-border bg-surface">
+              {state.roles.map((role) => (
+                <li key={role.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                  <span
+                    className="size-3 shrink-0 rounded-full border border-border"
+                    style={role.color ? { background: role.color } : undefined}
+                    aria-hidden
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="font-medium text-fg">{role.name}</span>{" "}
+                    {role.fullAccess ? <Badge variant="warning">{t("Full access")}</Badge> : null}
+                    <span className="block text-xs text-fg-muted">
+                      {!role.fullAccess && (
+                        <>
+                          {tn(role.permissions.length, "{count} permission", "{count} permissions")}
+                          {" · "}
+                        </>
+                      )}
+                      {tn(role.members, "{count} member", "{count} members")}
+                    </span>
                   </span>
-                  <Select
-                    className="sm:w-48"
-                    aria-label={t("Role of {name}", { name: m.name })}
-                    value={m.roleId}
-                    disabled={!editable}
-                    onChange={(e) => void assign(m.userId, Number(e.currentTarget.value))}
-                  >
-                    {state.roles
-                      .filter((r) => r.id === m.roleId || canGrant(r))
-                      .map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.name}
-                        </option>
-                      ))}
-                  </Select>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={!editable}
-                    aria-label={t("Remove {name} from administrators", { name: m.name })}
-                    onClick={() => void unassign(m.userId)}
-                  >
-                    <UserMinus size={14} />
-                  </Button>
+                  {canGrant(role) && mine?.id !== role.id ? (
+                    <span className="flex gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={t("Edit {name}", { name: role.name })}
+                        onClick={() =>
+                          setDraft({
+                            id: role.id,
+                            name: role.name,
+                            color: role.color ?? "",
+                            fullAccess: !!role.fullAccess,
+                            permissions: role.permissions,
+                          })
+                        }
+                      >
+                        <Pencil size={14} />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={t("Delete {name}", { name: role.name })}
+                        onClick={() => void remove(role)}
+                      >
+                        <Trash2 size={14} />
+                      </Button>
+                    </span>
+                  ) : null}
                 </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
-
-      <Drawer
-        open={draft !== null}
-        onClose={() => setDraft(null)}
-        title={draft?.id ? t("Edit role") : t("New role")}
-        size="lg"
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" disabled={saving} onClick={() => setDraft(null)}>
-              {t("Cancel")}
-            </Button>
-            <Button disabled={saving || !draft?.name.trim()} onClick={() => void save()}>
-              {t("Save")}
-            </Button>
-          </div>
-        }
-      >
-        {draft ? (
-          <RoleEditor
-            draft={draft}
-            onChange={setDraft}
-            catalog={state.catalog}
-            owner={owner}
-            canHold={(p) => canGrant({ fullAccess: false, permissions: [p] })}
-          />
-        ) : null}
-      </Drawer>
+              ))}
+            </ul>
+          )}
+          <Drawer
+            open={draft !== null}
+            onClose={() => setDraft(null)}
+            title={draft?.id ? t("Edit role") : t("New role")}
+            size="lg"
+            footer={
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" disabled={saving} onClick={() => setDraft(null)}>
+                  {t("Cancel")}
+                </Button>
+                <Button disabled={saving || !draft?.name.trim()} onClick={() => void save()}>
+                  {t("Save")}
+                </Button>
+              </div>
+            }
+          >
+            {draft ? (
+              <RoleEditor
+                draft={draft}
+                onChange={setDraft}
+                catalog={state.catalog}
+                owner={owner}
+                canHold={(p) => canGrant({ fullAccess: false, permissions: [p] })}
+              />
+            ) : null}
+          </Drawer>
+        </section>
+      ) : (
+        <section className="space-y-3" aria-label={t("Members")}>
+          {state.roles.length > 0 ? (
+            <div className="flex flex-wrap items-end gap-2">
+              <Select
+                className="sm:w-56"
+                aria-label={t("Viewer")}
+                value={adding.userId}
+                onChange={(e) => setAdding({ ...adding, userId: Number(e.currentTarget.value) })}
+              >
+                <option value={0}>{t("Choose a viewer…")}</option>
+                {candidates.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                className="sm:w-48"
+                aria-label={t("Role")}
+                value={adding.roleId}
+                onChange={(e) => setAdding({ ...adding, roleId: Number(e.currentTarget.value) })}
+              >
+                <option value={0}>{t("Choose a role…")}</option>
+                {state.roles.filter(canGrant).map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </Select>
+              <Button
+                size="sm"
+                disabled={!adding.userId || !adding.roleId}
+                onClick={() => void assign(adding.userId, adding.roleId)}
+              >
+                <Plus size={14} /> {t("Add to administrators")}
+              </Button>
+            </div>
+          ) : null}
+          {state.members.length === 0 ? (
+            <p className="text-sm text-fg-muted">{t("Nobody but you runs this server yet.")}</p>
+          ) : (
+            <ul className="divide-y divide-border-subtle rounded-xl border border-border bg-surface">
+              {state.members.map((m) => {
+                const role = roleById.get(m.roleId);
+                const editable = role ? canGrant(role) && m.userId !== state.self.userId : false;
+                return (
+                  <li key={m.userId} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                    <span className="min-w-0 flex-1 font-medium text-fg">
+                      {m.name || `#${m.userId}`}
+                    </span>
+                    <Select
+                      className="sm:w-48"
+                      aria-label={t("Role of {name}", { name: m.name })}
+                      value={m.roleId}
+                      disabled={!editable}
+                      onChange={(e) => void assign(m.userId, Number(e.currentTarget.value))}
+                    >
+                      {state.roles
+                        .filter((r) => r.id === m.roleId || canGrant(r))
+                        .map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
+                        ))}
+                    </Select>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={!editable}
+                      aria-label={t("Remove {name} from administrators", { name: m.name })}
+                      onClick={() => void unassign(m.userId)}
+                    >
+                      <UserMinus size={14} />
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
     </div>
   );
 }

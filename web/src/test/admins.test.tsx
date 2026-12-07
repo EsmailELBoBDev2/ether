@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setToken } from "../lib/api";
 import { ADMIN_ROUTES, adminsCanOpen, type AdminsSession } from "../lib/admins";
@@ -33,7 +33,7 @@ describe("admins sidebar", () => {
 });
 
 describe("Admins page", () => {
-  it("lists roles and members and saves a role with a whole group checked", async () => {
+  it("shows one list per tab and saves a role with a whole group checked", async () => {
     setToken("ether-admin-admins");
     const sent: { method: string; url: string; body?: unknown }[] = [];
     vi.stubGlobal(
@@ -60,14 +60,26 @@ describe("Admins page", () => {
       }),
     );
     render(
-      <MemoryRouter>
-        <Admins />
+      <MemoryRouter initialEntries={["/viewers/admins"]}>
+        <Routes>
+          <Route path="/viewers/admins/:tab?" element={<Admins />} />
+        </Routes>
       </MemoryRouter>,
     );
-    expect((await screen.findAllByText("Activity viewer")).length).toBeGreaterThan(0);
-    expect(screen.getByText("Sam")).toBeTruthy();
+    expect(await screen.findByText("Sam")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Members" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Roles" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New role" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /New role/ }));
+    fireEvent.click(
+      within(screen.getByRole("tablist", { name: "Administrators sections" })).getByRole("tab", {
+        name: "Roles",
+      }),
+    );
+    expect(await screen.findByRole("region", { name: "Roles" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Members" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add to administrators" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "New role" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "Helpers" } });
     const all = within(dialog).getByRole("checkbox", { name: "All of Activity" });

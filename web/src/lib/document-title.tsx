@@ -128,7 +128,8 @@ function resolveBuiltinSubparts(
       return label ? [label] : [];
     }
     case "viewers": {
-      if (tab === "admins") return [t("Administrators")];
+      if (tab === "admins")
+        return [t("Administrators"), section === "roles" ? t("Roles") : t("Members")];
       if (tab === "watchlists") return [t("Watchlists")];
       if (tab === "security") return [t("Security")];
       if (!tab || !/^[1-9]\d*$/.test(tab)) return [];

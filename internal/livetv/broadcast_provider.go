@@ -1003,11 +1003,6 @@ func (d *providerBroadcastDecoder) sinceDecoded(now time.Time) time.Duration {
 	return now.Sub(time.Unix(0, at))
 }
 
-// stressed reports a live input that stopped producing pictures.
-func (d *providerBroadcastDecoder) stressed(now time.Time) bool {
-	return d.sinceDecoded(now) > steadyStress
-}
-
 // starved reports an input that delivered pictures and then none for
 // steadyStarved: a ready standby replaces it rather than holding a picture.
 func (d *providerBroadcastDecoder) starved(now time.Time) bool {

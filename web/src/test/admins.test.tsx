@@ -2,8 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setToken } from "../lib/api";
-import { STAFF_ROUTES, staffCanOpen, type StaffSession } from "../lib/staff";
-import Staff from "../pages/viewers/Staff";
+import { ADMIN_ROUTES, adminsCanOpen, type AdminsSession } from "../lib/admins";
+import Admins from "../pages/viewers/Administrators";
 
 afterEach(() => {
   cleanup();
@@ -11,30 +11,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const session = (permissions: string[], coOwner = false): StaffSession => ({
+const session = (permissions: string[], fullAccess = false): AdminsSession => ({
   id: 2,
   name: "Sam",
-  role: { id: 1, name: "Mods", permissions, coOwner, members: 1 },
+  role: { id: 1, name: "Activity viewer", permissions, fullAccess, members: 1 },
 });
 
-describe("staff sidebar", () => {
-  it("shows the owner and co-owners everything", () => {
-    expect(staffCanOpen(null, STAFF_ROUTES, "/server")).toBe(true);
-    expect(staffCanOpen(session([], true), STAFF_ROUTES, "/server")).toBe(true);
+describe("admins sidebar", () => {
+  it("shows the owner and administrators with full access everything", () => {
+    expect(adminsCanOpen(null, ADMIN_ROUTES, "/server")).toBe(true);
+    expect(adminsCanOpen(session([], true), ADMIN_ROUTES, "/server")).toBe(true);
   });
-  it("shows a moderator only their areas", () => {
-    const mod = session(["viewers.view", "logs.view"]);
-    expect(staffCanOpen(mod, STAFF_ROUTES, "/")).toBe(true);
-    expect(staffCanOpen(mod, STAFF_ROUTES, "/viewers")).toBe(true);
-    expect(staffCanOpen(mod, STAFF_ROUTES, "/maintenance")).toBe(true);
-    expect(staffCanOpen(mod, STAFF_ROUTES, "/server")).toBe(false);
-    expect(staffCanOpen(mod, STAFF_ROUTES, "/plugins")).toBe(false);
+  it("shows an administrator only their areas", () => {
+    const limited = session(["viewers.view", "logs.view"]);
+    expect(adminsCanOpen(limited, ADMIN_ROUTES, "/")).toBe(true);
+    expect(adminsCanOpen(limited, ADMIN_ROUTES, "/viewers")).toBe(true);
+    expect(adminsCanOpen(limited, ADMIN_ROUTES, "/maintenance")).toBe(true);
+    expect(adminsCanOpen(limited, ADMIN_ROUTES, "/server")).toBe(false);
+    expect(adminsCanOpen(limited, ADMIN_ROUTES, "/plugins")).toBe(false);
   });
 });
 
-describe("Staff page", () => {
+describe("Admins page", () => {
   it("lists roles and members and saves a role with a whole group checked", async () => {
-    setToken("ether-admin-staff");
+    setToken("ether-admin-admins");
     const sent: { method: string; url: string; body?: unknown }[] = [];
     vi.stubGlobal(
       "fetch",
@@ -43,9 +43,9 @@ describe("Staff page", () => {
         const method = init?.method ?? "GET";
         sent.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
         let body: unknown = { ok: true };
-        if (url.endsWith("/staff") && method === "GET")
+        if (url.endsWith("/admins") && method === "GET")
           body = {
-            roles: [{ id: 1, name: "Mods", permissions: ["viewers.view"], members: 1 }],
+            roles: [{ id: 1, name: "Activity viewer", permissions: ["viewers.view"], members: 1 }],
             members: [{ userId: 2, roleId: 1, name: "Sam", addedAt: "2026-12-07T10:00:00Z" }],
             catalog: [
               { key: "activity", permissions: ["activity.view", "activity.control"], routes: [] },
@@ -61,10 +61,10 @@ describe("Staff page", () => {
     );
     render(
       <MemoryRouter>
-        <Staff />
+        <Admins />
       </MemoryRouter>,
     );
-    expect((await screen.findAllByText("Mods")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Activity viewer")).length).toBeGreaterThan(0);
     expect(screen.getByText("Sam")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /New role/ }));
@@ -76,10 +76,10 @@ describe("Staff page", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(
-        sent.find((s) => s.method === "POST" && s.url.endsWith("/staff/roles"))?.body,
+        sent.find((s) => s.method === "POST" && s.url.endsWith("/admins/roles"))?.body,
       ).toMatchObject({
         name: "Helpers",
-        coOwner: false,
+        fullAccess: false,
         permissions: ["activity.control", "activity.view"],
       }),
     );

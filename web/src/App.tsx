@@ -96,7 +96,7 @@ import {
   useRouteDocumentTitle,
   type RouteDocumentTitle,
 } from "./lib/document-title";
-import { STAFF_ROUTES, staffCanOpen } from "./lib/staff";
+import { ADMIN_ROUTES, adminsCanOpen } from "./lib/admins";
 import type { Bootstrap } from "./lib/types";
 import { theme } from "./theme";
 import Home from "./pages/Home";
@@ -454,7 +454,7 @@ const BUILTIN_PAGES: Record<
     extra: [
       { suffix: "/watchlists", element: <ViewersList tab="watchlists" /> },
       { suffix: "/security", element: <ViewersList tab="security" /> },
-      { suffix: "/staff", element: <ViewersList tab="staff" /> },
+      { suffix: "/admins", element: <ViewersList tab="admins" /> },
       { suffix: "/:id/:tab?", element: <ViewerById /> },
     ],
   },
@@ -562,7 +562,7 @@ function Shell() {
           hideSetupNav
             ? []
             : buildNavigation(navDescriptors, (href) =>
-                staffCanOpen(boot.staff, STAFF_ROUTES, href),
+                adminsCanOpen(boot.admins, ADMIN_ROUTES, href),
               )
         }
         pathname={location.pathname}
@@ -592,7 +592,9 @@ function Shell() {
         }
         headerMiddle={
           wideSearch ? (
-            <CommandSearch />
+            boot.admins ? null : (
+              <CommandSearch />
+            )
           ) : hideSetupNav ? (
             <span
               className="inline-flex min-w-0 max-w-full items-center gap-2 py-1 text-sm font-medium text-fg"
@@ -623,19 +625,21 @@ function Shell() {
                 <span className="hidden truncate sm:inline">{serverName}</span>
               </span>
               <HealthIndicator />
-              <UpdateIndicator />
-              <WatchButton showSetupLink />
-              <AskEther />
+              {!boot.admins && <UpdateIndicator />}
+              {!boot.admins && <WatchButton showSetupLink />}
+              {!boot.admins && <AskEther />}
               <ThemeToggle collapsed labels={themeLabels} />
-              <Link
-                to={ownerPath}
-                aria-label={t("Your account")}
-                className="inline-flex h-9 items-center gap-2 rounded-md px-2.5 text-sm text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-              >
-                <UserRound size={15} />
-                <span className="hidden sm:inline">{t("Your account")}</span>
-              </Link>
-              {remoteSession ? (
+              {!boot.admins && (
+                <Link
+                  to={ownerPath}
+                  aria-label={t("Your account")}
+                  className="inline-flex h-9 items-center gap-2 rounded-md px-2.5 text-sm text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  <UserRound size={15} />
+                  <span className="hidden sm:inline">{t("Your account")}</span>
+                </Link>
+              )}
+              {remoteSession || boot.admins ? (
                 <Button variant="ghost" size="sm" onClick={signOut}>
                   <LogOut size={15} /> <span className="hidden sm:inline">{t("Sign out")}</span>
                 </Button>
@@ -652,15 +656,15 @@ function Shell() {
                     <Server size={15} className="shrink-0" aria-hidden />
                     <span className="truncate">{serverName}</span>
                   </span>
-                  <UpdateIndicator />
+                  {!boot.admins && <UpdateIndicator />}
                 </>
               ) : (
                 <>
-                  <CommandSearch compact />
-                  <UpdateIndicator compact />
+                  {!boot.admins && <CommandSearch compact />}
+                  {!boot.admins && <UpdateIndicator compact />}
                 </>
               )}
-              <AskEther />
+              {!boot.admins && <AskEther />}
             </>
           )
         }
@@ -670,21 +674,23 @@ function Shell() {
               <div className="-mx-2 flex flex-wrap items-center justify-between gap-1">
                 <div className="flex flex-wrap items-center gap-1">
                   <HealthIndicator mobile />
-                  <UpdateIndicator mobile />
+                  {!boot.admins && <UpdateIndicator mobile />}
                 </div>
-                <WatchButton popoverSide="top" showSetupLink />
+                {!boot.admins && <WatchButton popoverSide="top" showSetupLink />}
               </div>
               <div className="-mx-2 flex flex-wrap items-center justify-between gap-1 border-t border-border-subtle pt-2">
-                <Link
-                  to={ownerPath}
-                  aria-label={t("Your account")}
-                  onClick={(e) => closeMobileDrawer(e.currentTarget)}
-                  className="inline-flex h-9 items-center gap-2 rounded-md px-2 text-sm text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                >
-                  <UserRound size={15} />
-                  <span>{t("Your account")}</span>
-                </Link>
-                {remoteSession ? (
+                {!boot.admins && (
+                  <Link
+                    to={ownerPath}
+                    aria-label={t("Your account")}
+                    onClick={(e) => closeMobileDrawer(e.currentTarget)}
+                    className="inline-flex h-9 items-center gap-2 rounded-md px-2 text-sm text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  >
+                    <UserRound size={15} />
+                    <span>{t("Your account")}</span>
+                  </Link>
+                )}
+                {remoteSession || boot.admins ? (
                   <Button variant="ghost" size="sm" onClick={signOut}>
                     <LogOut size={15} /> <span>{t("Sign out")}</span>
                   </Button>

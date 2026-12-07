@@ -33,7 +33,7 @@ import { isActiveViewer, isPlexSource, LifecycleBadges, lifecycleOf } from "./li
 import { AddViewerDrawer } from "./ManageViewers";
 import { ImportPlexViewersDrawer } from "./ImportPlexViewersDrawer";
 import { SignInLockouts } from "./sections/SignInLockouts";
-import Staff from "./Staff";
+import Admins from "./Administrators";
 import { WatchlistAlerts } from "./sections/WatchlistDefaults";
 import { PlexAccessNote } from "./ViewerStatus";
 
@@ -45,7 +45,7 @@ const TABS = localized(
       { key: "people", label: t("People") },
       { key: "watchlists", label: t("Watchlists") },
       { key: "security", label: t("Security") },
-      { key: "staff", label: t("Administrators") },
+      { key: "admins", label: t("Administrators") },
     ] as const,
 );
 
@@ -56,15 +56,15 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
   const remote = app?.dashboard?.sections?.remote;
   const canSyncPlex =
     app?.boot.plexEnabled !== false && isPlainObject(remote) && remote.claimed === true;
-  const staff = app?.boot.staff;
-  // Sign-in lockouts stay with the owner; the staff tab needs staff.manage.
+  const admins = app?.boot.admins;
+  // Sign-in lockouts stay with the owner; the admins tab needs admins.manage.
   const tabs = TABS.filter(
     (item) =>
-      !staff ||
+      !admins ||
       (item.key !== "security" &&
-        (item.key !== "staff" ||
-          staff.role.coOwner ||
-          staff.role.permissions.includes("staff.manage"))),
+        (item.key !== "admins" ||
+          admins.role.fullAccess ||
+          admins.role.permissions.includes("admins.manage"))),
   );
   const [adding, setAdding] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -143,7 +143,7 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
         </>
       )}
       {tab === "security" && <SignInLockouts />}
-      {tab === "staff" && <Staff />}
+      {tab === "admins" && <Admins />}
     </DomainPage>
   );
 }

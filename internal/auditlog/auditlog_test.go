@@ -1,8 +1,9 @@
-package modlog
+package auditlog
 
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ func TestStoreSearchFilterAndPages(t *testing.T) {
 	ctx := context.Background()
 	s := NewStore(store.OpenTest(t))
 	base := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return base }
 	add := func(i int, category, label, target string) {
 		t.Helper()
 		if err := s.Add(ctx, Entry{At: base.Add(time.Duration(i) * time.Minute), Category: category, Action: "a", Label: label, Target: target}); err != nil {
@@ -107,8 +109,6 @@ func TestStorePrunesByAge(t *testing.T) {
 }
 
 func TestConsoleEntry(t *testing.T) {
-	values := map[string]string{"key": "server", "id": "7"}
-	pv := func(name string) string { return values[name] }
 	cases := []struct {
 		name   string
 		req    ConsoleRequest
@@ -116,15 +116,15 @@ func TestConsoleEntry(t *testing.T) {
 		label  string
 		target string
 	}{
-		{"exact route", ConsoleRequest{Method: "PUT", Pattern: "PUT /api/config/{key}", Path: "/api/config/server", PathValue: pv, Status: 200}, true, "Config", "server"},
-		{"subtree ids", ConsoleRequest{Method: "POST", Pattern: "/api/plugins/", Path: "/api/plugins/community.october.halloween/settings", Status: 204}, true, "Plugins › settings", "community.october.halloween"},
-		{"numeric id", ConsoleRequest{Method: "DELETE", Pattern: "/api/collections/", Path: "/api/collections/42", Status: 200}, true, "Collections", "42"},
-		{"hyphens", ConsoleRequest{Method: "POST", Pattern: "POST /api/plex-servers/{id}/step-aside", Path: "/api/plex-servers/7/step-aside", PathValue: pv, Status: 200}, true, "Plex servers › step aside", "7"},
+		{"exact route", ConsoleRequest{Method: "PUT", Pattern: "PUT /api/config/{key}", Path: "/api/config/server", Status: 200}, true, "Config", ""},
+		{"subtree ids", ConsoleRequest{Method: "POST", Pattern: "/api/plugins/", Path: "/api/plugins/community.october.halloween/settings", Status: 204}, true, "Plugins", ""},
+		{"numeric id", ConsoleRequest{Method: "DELETE", Pattern: "/api/collections/", Path: "/api/collections/42", Status: 200}, true, "Collections", ""},
+		{"hyphens", ConsoleRequest{Method: "POST", Pattern: "POST /api/plex-servers/{id}/step-aside", Path: "/api/plex-servers/7/step-aside", Status: 200}, true, "Plex servers › step aside", ""},
 		{name: "read", req: ConsoleRequest{Method: "GET", Pattern: "GET /api/config/{key}", Path: "/api/config/server", Status: 200}},
 		{name: "failed", req: ConsoleRequest{Method: "PUT", Pattern: "PUT /api/config/{key}", Path: "/api/config/server", Status: 422}},
 		{name: "preview post", req: ConsoleRequest{Method: "POST", Pattern: "POST /api/rows/preview", Path: "/api/rows/preview", Status: 200}},
 		{name: "sign-in plumbing", req: ConsoleRequest{Method: "POST", Pattern: "POST /api/auth/refresh", Path: "/api/auth/refresh", Status: 200}},
-		{name: "the log itself", req: ConsoleRequest{Method: "POST", Pattern: "/api/modlog", Path: "/api/modlog", Status: 200}},
+		{name: "the log itself", req: ConsoleRequest{Method: "POST", Pattern: "/api/audit-log", Path: "/api/audit-log", Status: 200}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -187,19 +187,36 @@ func TestWatchStoresBusEvents(t *testing.T) {
 	defer stop()
 	bus.Publish(events.Envelope{Type: "viewer.watch.progress", Correlation: events.Correlation{ViewerID: 2}})
 	bus.Publish(events.Envelope{Type: "auth.login.failed", Correlation: events.Correlation{ViewerID: 2}})
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		page, err := s.List(ctx, Query{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(page.Entries) == 1 {
-			if page.Entries[0].Actor != "sam" || page.Entries[0].Action != "auth.login.failed" {
-				t.Fatalf("entry: %+v", page.Entries[0])
-			}
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
+	stop()
+	s.Close()
+	page, err := s.List(ctx, Query{})
+	if err != nil || len(page.Entries) != 1 || page.Entries[0].Actor != "sam" || page.Entries[0].Action != "auth.login.failed" {
+		t.Fatalf("entries: %+v, error: %v", page.Entries, err)
 	}
-	t.Fatal("event never stored")
+}
+
+func TestAuditTableOnExistingDatabase(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "existing.db")
+	db, err := store.OpenPath(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a database whose previous release had no audit log.
+	if _, err := db.ExecContext(ctx, `DROP TABLE audit_log;
+		DELETE FROM schema_migrations WHERE component='auditlog'`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = store.OpenPath(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := NewStore(db).Add(ctx, Entry{Category: "console", Action: "PUT config", Label: "Config"}); err != nil {
+		t.Fatal(err)
+	}
 }

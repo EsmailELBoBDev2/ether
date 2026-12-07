@@ -7,14 +7,14 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
+	"github.com/braedonsaunders/ether/internal/admins"
+	"github.com/braedonsaunders/ether/internal/auditlog"
 	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/identity"
-	"github.com/braedonsaunders/ether/internal/modlog"
-	"github.com/braedonsaunders/ether/internal/staff"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-func TestStaffSignInAndPermissions(t *testing.T) {
+func TestAdminsSignInAndPermissions(t *testing.T) {
 	db := store.OpenTest(t)
 	ctx := context.Background()
 	users, err := auth.New(ctx, db, auth.Options{})
@@ -24,13 +24,14 @@ func TestStaffSignInAndPermissions(t *testing.T) {
 	local, _ := identity.NewLocal(db)
 	grants, _ := identity.NewGrants(db, users, time.Hour, nil)
 	limiter, _ := identity.NewLoginLimiter(db, time.Minute, 100, 20, nil)
-	staffStore := staff.NewStore(db)
-	modLog := modlog.NewStore(db)
+	adminsStore := admins.NewStore(db)
+	auditLog := auditlog.NewStore(db)
+	t.Cleanup(auditLog.Close)
 	cfg := newStore(t, nil)
 	h := admin.NewHandler(admin.Deps{
 		Config: cfg, LocalIdentity: local, IdentityGrants: grants, IdentityLimiter: limiter,
 		RefreshViewers: users.RefreshViewers, ActiveViewer: users.ActiveUser,
-		Staff: staffStore, ModLog: modLog,
+		Admins: adminsStore, AuditLog: auditLog,
 		LocalOwnerConfigured: func(ctx context.Context) bool { x, err := users.Owner(ctx); return err == nil && x.PlexID == 0 },
 	})
 	setup := serve(h, req("POST", "/ether/api/setup/local", `{"username":"alice","password":"secret-pass1"}`))
@@ -58,27 +59,27 @@ func TestStaffSignInAndPermissions(t *testing.T) {
 		return serve(h, r).Code
 	}
 
-	// A viewer who is not staff cannot sign in to the console.
+	// A viewer who is not admins cannot sign in to the console.
 	if res := serve(h, req("POST", "/ether/api/auth/local", `{"username":"sam","password":"secret-pass2"}`)); res.Code != 401 {
-		t.Fatalf("non-staff console sign-in: %d", res.Code)
+		t.Fatalf("viewer console sign-in: %d", res.Code)
 	}
 
-	// The owner makes a moderator role and gives it to Sam.
-	r := req("POST", "/ether/api/staff/roles", `{"name":"Mods","permissions":["viewers.view","logs.view"]}`)
+	// The owner creates an administrator role and gives it to Sam.
+	r := req("POST", "/ether/api/admins/roles", `{"name":"Activity viewer","permissions":["viewers.view","logs.view"]}`)
 	r.Header.Set("Authorization", "Bearer "+owner)
 	res := serve(h, r)
 	if res.Code != 200 {
 		t.Fatalf("create role: %d %s", res.Code, res.Body)
 	}
-	var role staff.Role
+	var role admins.Role
 	decode(t, res, &role)
-	if code := as(owner, "PUT", "/ether/api/staff/members/"+itoa(sam), `{"roleId":`+itoa(role.ID)+`}`); code != 200 {
+	if code := as(owner, "PUT", "/ether/api/admins/members/"+itoa(sam), `{"roleId":`+itoa(role.ID)+`}`); code != 200 {
 		t.Fatalf("add member: %d", code)
 	}
 
 	res = serve(h, req("POST", "/ether/api/auth/local", `{"username":"sam","password":"secret-pass2"}`))
 	if res.Code != 200 {
-		t.Fatalf("staff console sign-in: %d %s", res.Code, res.Body)
+		t.Fatalf("administrator console sign-in: %d %s", res.Code, res.Body)
 	}
 	decode(t, res, &tok)
 	mod := tok.Token
@@ -87,44 +88,58 @@ func TestStaffSignInAndPermissions(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer "+mod)
 	var boot struct {
 		Authenticated bool `json:"authenticated"`
-		Staff         *struct {
-			Name string     `json:"name"`
-			Role staff.Role `json:"role"`
-		} `json:"staff"`
+		Admins        *struct {
+			Name string      `json:"name"`
+			Role admins.Role `json:"role"`
+		} `json:"admins"`
 	}
 	decode(t, serve(h, r), &boot)
-	if !boot.Authenticated || boot.Staff == nil || boot.Staff.Role.Name != "Mods" {
-		t.Fatalf("staff bootstrap: %+v", boot)
+	if !boot.Authenticated || boot.Admins == nil || boot.Admins.Role.Name != "Activity viewer" {
+		t.Fatalf("admins bootstrap: %+v", boot)
 	}
 
 	for _, tc := range []struct {
 		method, path, body string
 		want               int
 	}{
-		{"GET", "/ether/api/modlog", "", 200},
+		{"GET", "/ether/api/audit-log", "", 200},
 		{"GET", "/ether/api/config", "", 403},
-		{"PUT", "/ether/api/staff/members/" + itoa(sam), `{"roleId":` + itoa(role.ID) + `}`, 403},
-		{"POST", "/ether/api/staff/roles", `{"name":"Mine","permissions":["server.manage"]}`, 403},
+		{"POST", "/ether/api/status/hwaccel/retest", `{}`, 403},
+		{"GET", "/ether/api/status/database/compact", "", 403},
+		{"PUT", "/ether/api/admins/members/" + itoa(sam), `{"roleId":` + itoa(role.ID) + `}`, 403},
+		{"POST", "/ether/api/admins/roles", `{"name":"Mine","permissions":["server.manage"]}`, 403},
 		// The owner's own account routes check their own sign-in, so a
-		// staff token is not even recognised there.
+		// administrator token is not even recognised there.
 		{"GET", "/ether/api/me/identities", "", 401},
 	} {
 		if code := as(mod, tc.method, tc.path, tc.body); code != tc.want {
-			t.Errorf("moderator %s %s = %d, want %d", tc.method, tc.path, code, tc.want)
+			t.Errorf("administrator %s %s = %d, want %d", tc.method, tc.path, code, tc.want)
 		}
 	}
 
-	// A staff grant is never an owner grant, and taking the role away ends
+	if code := as(owner, "PUT", "/ether/api/admins/roles/"+itoa(role.ID),
+		`{"name":"Activity viewer","permissions":["viewers.view","logs.view"]}`); code != 200 {
+		t.Fatalf("edit role: %d", code)
+	}
+	if code := as(mod, "GET", "/ether/api/audit-log", ""); code != 401 {
+		t.Fatalf("old token survived a role update: %d", code)
+	}
+	res = serve(h, req("POST", "/ether/api/auth/local", `{"username":"sam","password":"secret-pass2"}`))
+	decode(t, res, &tok)
+	mod = tok.Token
+
+	// An administrator grant is never an owner grant, and taking the role away ends
 	// console access at once.
-	if code := as(owner, "DELETE", "/ether/api/staff/members/"+itoa(sam), ""); code != 200 {
+	if code := as(owner, "DELETE", "/ether/api/admins/members/"+itoa(sam), ""); code != 200 {
 		t.Fatalf("remove member: %d", code)
 	}
-	if code := as(mod, "GET", "/ether/api/modlog", ""); code != 401 {
+	if code := as(mod, "GET", "/ether/api/audit-log", ""); code != 401 {
 		t.Fatalf("removed member still has access: %d", code)
 	}
 
-	// The owner's staff changes land in the audit log.
-	page, err := modLog.List(ctx, modlog.Query{Category: modlog.CategoryConsole})
+	auditLog.Close()
+	// Administrator changes land in the audit log.
+	page, err := auditLog.List(ctx, auditlog.Query{Category: auditlog.CategoryConsole})
 	if err != nil || len(page.Entries) < 3 {
 		t.Fatalf("audit log: %+v %v", page.Entries, err)
 	}

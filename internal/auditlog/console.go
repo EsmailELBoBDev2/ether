@@ -1,4 +1,4 @@
-package modlog
+package auditlog
 
 import (
 	"net/http"
@@ -14,11 +14,9 @@ type ConsoleRequest struct {
 	// "/api/plugins/").
 	Pattern string
 	// Path is the request path, starting at /api/.
-	Path string
-	// PathValue returns a route wildcard's value. Nil means none.
-	PathValue func(string) string
-	Status    int
-	OwnerID   int64
+	Path    string
+	Status  int
+	ActorID int64
 }
 
 // readLike are the last path segments of POST routes that only read or try
@@ -31,7 +29,7 @@ var readLike = map[string]bool{
 }
 
 // skipPrefixes are console areas that are sign-in plumbing or the log itself.
-var skipPrefixes = []string{"/api/auth/", "/api/me/", "/api/modlog", "/api/session"}
+var skipPrefixes = []string{"/api/auth/", "/api/me/", "/api/audit-log", "/api/session"}
 
 // ConsoleEntry turns an owner request into a log entry. It reports false for
 // reads, failed requests and plumbing.
@@ -53,27 +51,12 @@ func ConsoleEntry(req ConsoleRequest) (Entry, bool) {
 	if _, rest, ok := strings.Cut(route, " "); ok {
 		route = rest
 	}
-	var resource, targets []string
-	if strings.Contains(route, "{") || (route != "" && !strings.HasSuffix(route, "/")) {
-		// An exact route: wildcards are the targets.
-		for _, seg := range splitPath(route) {
-			if name, ok := wildcard(seg); ok {
-				if req.PathValue != nil {
-					if v := strings.TrimSpace(req.PathValue(name)); v != "" {
-						targets = append(targets, v)
-					}
-				}
-				continue
-			}
-			resource = append(resource, seg)
-		}
-	} else {
-		// A subtree (plugins, collections, ...): guess which segments are ids.
-		for _, seg := range splitPath(req.Path) {
-			if looksLikeID(seg) {
-				targets = append(targets, seg)
-				continue
-			}
+	if !strings.HasPrefix(route, "/api/") {
+		return Entry{}, false
+	}
+	var resource []string
+	for _, seg := range splitPath(route) {
+		if !strings.HasPrefix(seg, "{") {
 			resource = append(resource, seg)
 		}
 	}
@@ -90,8 +73,7 @@ func ConsoleEntry(req ConsoleRequest) (Entry, bool) {
 		Action:   req.Method + " " + strings.Join(resource, "/"),
 		Label:    label,
 		Actor:    actor,
-		ActorID:  req.OwnerID,
-		Target:   strings.Join(targets, " › "),
+		ActorID:  req.ActorID,
 		Status:   req.Status,
 	}, true
 }
@@ -105,40 +87,6 @@ func splitPath(p string) []string {
 		}
 	}
 	return out
-}
-
-func wildcard(seg string) (string, bool) {
-	if !strings.HasPrefix(seg, "{") || !strings.HasSuffix(seg, "}") {
-		return "", false
-	}
-	name := strings.TrimSuffix(strings.TrimPrefix(seg, "{"), "}")
-	name = strings.TrimSuffix(name, "...")
-	return name, name != "" && name != "$"
-}
-
-// looksLikeID reports path segments that name one thing rather than a kind
-// of thing: numbers, dotted plugin ids, long hex or uuid-like tokens.
-func looksLikeID(seg string) bool {
-	if strings.Contains(seg, ".") || strings.Contains(seg, ":") || strings.Contains(seg, "%") {
-		return true
-	}
-	digits, hex := 0, 0
-	for _, r := range seg {
-		switch {
-		case unicode.IsDigit(r):
-			digits++
-			hex++
-		case strings.ContainsRune("abcdefABCDEF", r):
-			hex++
-		case r == '-' || r == '_':
-		default:
-			return false
-		}
-	}
-	if digits == len(seg) {
-		return true
-	}
-	return len(seg) >= 16 && digits > 0 && hex >= len(seg)*3/4
 }
 
 func humanize(resource []string) string {

@@ -506,7 +506,12 @@ const PAGES = localized<PageDef[]>(() => [
     keywords: searchTerms(msg("errors debug support zip record a problem")),
   },
   {
-    href: "/maintenance/modlog",
+    href: "/viewers/admins",
+    title: t("Administrators"),
+    sections: [],
+  },
+  {
+    href: "/maintenance/audit-log",
     title: t("Audit log"),
     sections: [],
     keywords: searchTerms(msg("audit log history who changed what events blackbox")),

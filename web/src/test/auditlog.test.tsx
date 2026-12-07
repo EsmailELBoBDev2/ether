@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setToken } from "../lib/api";
-import ModLog from "../pages/ModLog";
+import AuditLog from "../pages/AuditLog";
 
 afterEach(() => {
   cleanup();
@@ -19,7 +19,7 @@ const entry = (id: number, category: string, label: string, extra = {}) => ({
   ...extra,
 });
 
-function stubModLog() {
+function stubAuditLog() {
   const urls: string[] = [];
   vi.stubGlobal(
     "fetch",
@@ -58,15 +58,15 @@ function stubModLog() {
 
 describe("Audit log", () => {
   it("lists entries, filters by category, searches and pages", async () => {
-    setToken("ether-admin-modlog");
-    const urls = stubModLog();
+    setToken("ether-admin-auditlog");
+    const urls = stubAuditLog();
     render(
       <MemoryRouter>
-        <ModLog />
+        <AuditLog />
       </MemoryRouter>,
     );
     expect(await screen.findByText("Config")).toBeTruthy();
-    expect(screen.getByText("PUT")).toBeTruthy();
+    expect(screen.getByText("Changed")).toBeTruthy();
     expect(screen.getByRole("button", { name: /All\s*3/ })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Console changes\s*1/, pressed: false }));
@@ -83,11 +83,11 @@ describe("Audit log", () => {
   });
 
   it("expands an entry to show its masked details", async () => {
-    setToken("ether-admin-modlog");
-    stubModLog();
+    setToken("ether-admin-auditlog");
+    stubAuditLog();
     render(
       <MemoryRouter>
-        <ModLog />
+        <AuditLog />
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByText("Plugin installed"));

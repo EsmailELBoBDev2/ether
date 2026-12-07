@@ -1,18 +1,20 @@
-// Package modlog keeps Ether's moderation log: every change made through the
+// Package auditlog keeps Ether's audit log: every change made through the
 // owner console and every event that matters, stored so the owner can search
-// and filter what happened, like a chat server's audit log.
+// and filter what happened.
 //
 // It never stores request bodies. Console entries carry the route, the path
-// values and the result; event entries carry the event's payload after the
+// pattern and the result; event entries carry approved fields after the
 // event schema has masked its secret fields.
-package modlog
+package auditlog
 
 import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -20,8 +22,8 @@ import (
 )
 
 func init() {
-	store.Register("modlog", 1, `
-CREATE TABLE modlog_entries (
+	store.Register("auditlog", 1, `
+CREATE TABLE audit_log (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	at_ms INTEGER NOT NULL,
 	category TEXT NOT NULL,
@@ -33,8 +35,8 @@ CREATE TABLE modlog_entries (
 	status INTEGER NOT NULL DEFAULT 0,
 	details TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX modlog_entries_at ON modlog_entries(at_ms);
-CREATE INDEX modlog_entries_category ON modlog_entries(category, id);
+CREATE INDEX audit_log_at ON audit_log(at_ms);
+CREATE INDEX audit_log_category ON audit_log(category, id);
 `)
 }
 
@@ -102,8 +104,11 @@ type Store struct {
 	now       func() time.Time
 	retention time.Duration
 
-	mu        sync.Mutex
-	lastPrune time.Time
+	mu      sync.Mutex
+	queue   chan Entry
+	done    chan struct{}
+	closed  bool
+	dropped atomic.Uint64
 }
 
 // NewStore returns a Store on db.
@@ -111,29 +116,139 @@ func NewStore(db *sql.DB) *Store {
 	return &Store{db: db, now: time.Now, retention: DefaultRetention}
 }
 
-// Add stores e. A zero At means now. Long text is cut and oversized details
-// are dropped rather than refusing the entry.
+// Add stores one entry. Console and bus producers use Record.
 func (s *Store) Add(ctx context.Context, e Entry) error {
-	if s == nil || s.db == nil {
-		return nil
-	}
-	if e.At.IsZero() {
-		e.At = s.now()
-	}
-	details := ""
-	if len(e.Details) > 0 && len(e.Details) <= MaxDetailsBytes && json.Valid(e.Details) {
-		details = string(e.Details)
-	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO modlog_entries(at_ms, category, action, label, actor, actor_id, target, status, details)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.At.UnixMilli(), clip(e.Category, 40), clip(e.Action, maxText), clip(e.Label, maxText),
-		clip(e.Actor, 80), e.ActorID, clip(e.Target, maxText), e.Status, details)
+	return s.addBatch(ctx, []Entry{e})
+}
+
+func (s *Store) addBatch(ctx context.Context, batch []Entry) error {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	s.maybePrune(ctx)
-	return nil
+	defer tx.Rollback()
+	if err := store.LockKey(ctx, store.DialectOf(s.db), tx, "audit-log"); err != nil {
+		return err
+	}
+	for _, e := range batch {
+		if e.At.IsZero() {
+			e.At = s.now()
+		}
+		details := ""
+		if len(e.Details) > 0 && len(e.Details) <= MaxDetailsBytes && json.Valid(e.Details) {
+			details = string(e.Details)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO audit_log(at_ms, category, action, label, actor, actor_id, target, status, details)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			e.At.UnixMilli(), clip(e.Category, 40), clip(e.Action, maxText), clip(e.Label, maxText),
+			clip(e.Actor, 80), e.ActorID, clip(e.Target, maxText), e.Status, details); err != nil {
+			return err
+		}
+	}
+	// MAX(id) uses the primary key index. Using the id window keeps the
+	// row count bounded even when expiry has already left gaps.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM audit_log WHERE id <= (SELECT MAX(id) FROM audit_log) - ?`, MaxEntries); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Record enqueues an entry for the background writer. A full queue sheds
+// entries and reports how many were lost without blocking either producer.
+func (s *Store) Record(e Entry) {
+	if e.At.IsZero() {
+		e.At = s.now()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.startLocked()
+	select {
+	case s.queue <- e:
+	default:
+		s.dropped.Add(1)
+	}
+}
+
+func (s *Store) startLocked() {
+	if s.queue == nil {
+		s.queue = make(chan Entry, 2048)
+		s.done = make(chan struct{})
+		go s.writeLoop(s.queue, s.done)
+	}
+}
+
+// Start runs retention even while no events arrive.
+func (s *Store) Start() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.startLocked()
+	}
+}
+
+// Close flushes pending entries before the database closes.
+func (s *Store) Close() {
+	s.mu.Lock()
+	if !s.closed && s.queue != nil {
+		close(s.queue)
+	}
+	s.closed = true
+	done := s.done
+	s.mu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+func (s *Store) writeLoop(queue <-chan Entry, done chan<- struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(pruneEvery)
+	defer ticker.Stop()
+	prune := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := s.Prune(ctx); err != nil {
+			slog.Warn("Audit log retention failed", "error", err)
+		}
+	}
+	prune()
+	batch := make([]Entry, 0, 64)
+	for {
+		select {
+		case <-ticker.C:
+			prune()
+		case e, ok := <-queue:
+			if !ok {
+				return
+			}
+			batch = append(batch[:0], e)
+		drain:
+			for len(batch) < cap(batch) {
+				select {
+				case e, ok := <-queue:
+					if !ok {
+						break drain
+					}
+					batch = append(batch, e)
+				default:
+					break drain
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := s.addBatch(ctx, batch)
+			cancel()
+			if err != nil {
+				slog.Warn("Audit log write failed", "entries", len(batch), "error", err)
+			}
+			if n := s.dropped.Swap(0); n > 0 {
+				slog.Warn("Audit log queue was full", "dropped", n)
+			}
+		}
+	}
 }
 
 // List returns one page of entries, newest first, plus the size of every
@@ -150,8 +265,8 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 	if limit > MaxLimit {
 		limit = MaxLimit
 	}
-	var where []string
-	var args []any
+	where := []string{"at_ms >= ?"}
+	args := []any{s.now().Add(-s.retention).UnixMilli()}
 	if c := strings.TrimSpace(q.Category); c != "" {
 		where = append(where, "category = ?")
 		args = append(args, c)
@@ -169,7 +284,7 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 		}
 		where = append(where, "("+strings.Join(ors, " OR ")+")")
 	}
-	query := `SELECT id, at_ms, category, action, label, actor, actor_id, target, status, details FROM modlog_entries`
+	query := `SELECT id, at_ms, category, action, label, actor, actor_id, target, status, details FROM audit_log`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -200,7 +315,7 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 		page.Entries = page.Entries[:limit]
 		page.Next = page.Entries[limit-1].ID
 	}
-	counts, err := s.db.QueryContext(ctx, `SELECT category, COUNT(*) FROM modlog_entries GROUP BY category ORDER BY category`)
+	counts, err := s.db.QueryContext(ctx, `SELECT category, COUNT(*) FROM audit_log WHERE at_ms >= ? GROUP BY category ORDER BY category`, s.now().Add(-s.retention).UnixMilli())
 	if err != nil {
 		return page, err
 	}
@@ -221,32 +336,19 @@ func (s *Store) Prune(ctx context.Context) error {
 		return nil
 	}
 	cutoff := s.now().Add(-s.retention).UnixMilli()
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM modlog_entries WHERE at_ms < ?`, cutoff); err != nil {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM audit_log WHERE at_ms < ?`, cutoff); err != nil {
 		return err
 	}
 	var maxID sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, `SELECT MAX(id) FROM modlog_entries`).Scan(&maxID); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT MAX(id) FROM audit_log`).Scan(&maxID); err != nil {
 		return err
 	}
 	if maxID.Valid && maxID.Int64 > MaxEntries {
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM modlog_entries WHERE id <= ?`, maxID.Int64-MaxEntries); err != nil {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM audit_log WHERE id <= ?`, maxID.Int64-MaxEntries); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func (s *Store) maybePrune(ctx context.Context) {
-	s.mu.Lock()
-	now := s.now()
-	due := now.Sub(s.lastPrune) >= pruneEvery
-	if due {
-		s.lastPrune = now
-	}
-	s.mu.Unlock()
-	if due {
-		_ = s.Prune(ctx)
-	}
 }
 
 func clip(s string, n int) string {

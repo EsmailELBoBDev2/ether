@@ -8,6 +8,8 @@
 # shell: console SPA, canonical path or fallback response.
 admin/admin.go routes * / | shell
 admin/admin.go routes * /api/ | shell
+admin/admin.go routes GET /api/admins | read
+admin/admin.go routes GET /api/audit-log | read
 admin/admin.go routes GET /api/auth/lockouts | read
 admin/admin.go routes GET /api/bootstrap | read
 admin/admin.go routes GET /api/config | read
@@ -34,7 +36,6 @@ admin/admin.go routes GET /api/me/favorite-episode-alert | read
 admin/admin.go routes GET /api/me/favorites-mirror | read
 admin/admin.go routes GET /api/me/identities | read
 admin/admin.go routes GET /api/metadata/sources | read
-admin/admin.go routes GET /api/modlog | read
 admin/admin.go routes GET /api/outbound/connection | read
 admin/admin.go routes GET /api/plex/status | read
 admin/admin.go routes GET /api/poster-folders | read
@@ -43,7 +44,6 @@ admin/admin.go routes GET /api/server/console-listener | read
 admin/admin.go routes GET /api/server/proxy-hint | read
 admin/admin.go routes GET /api/setup/presets/{id} | read
 admin/admin.go routes GET /api/setup/status | read
-admin/admin.go routes GET /api/staff | read
 admin/admin.go routes GET /api/status | read
 admin/admin.go routes GET /api/status/database/compact | read
 admin/admin.go routes GET /api/status/{name} | read
@@ -68,8 +68,8 @@ admin/admin.go routes POST /api/me/trakt/poll | action
 admin/admin.go routes POST /api/provider-import/apply | action
 admin/admin.go routes POST /api/provider-import/preview | action
 admin/admin.go routes pattern pattern | mount
-admin/admin.go routes pattern prefix | mount
 admin/admin.go routes pattern prefix + "/" | mount
+admin/admin.go routes pattern prefix | mount
 admin/collections_api.go collectionRoutes GET /api/catalog/interpret | read
 admin/collections_api.go collectionRoutes GET /api/catalog/lookup | read
 admin/collections_api.go collectionRoutes GET /api/catalog/title/{key}/library | read

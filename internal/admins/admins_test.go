@@ -1,16 +1,18 @@
-package staff
+package admins
 
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
+	_ "github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestRoleAllows(t *testing.T) {
 	mod := Role{Permissions: []string{"viewers.view", "activity.view", "activity.control", "logs.view"}}
-	co := Role{CoOwner: true}
+	co := Role{FullAccess: true}
 	cases := []struct {
 		role         Role
 		method, path string
@@ -21,13 +23,13 @@ func TestRoleAllows(t *testing.T) {
 		{mod, "DELETE", "/api/viewers/7", false},
 		{mod, "POST", "/api/activity/sessions/abc/stop", true},
 		{mod, "GET", "/api/config/server", false},
-		{mod, "GET", "/api/modlog", true},
+		{mod, "GET", "/api/audit-log", true},
 		{mod, "DELETE", "/api/logs", false},
-		{mod, "GET", "/api/staff", false},
+		{mod, "GET", "/api/admins", false},
 		{mod, "GET", "/api/unknown-area", false},
-		{mod, "POST", "/api/viewers/preview", true},
-		{co, "PUT", "/api/config/server", true},
-		{co, "GET", "/api/unknown-area", true},
+		{mod, "POST", "/api/viewers/preview", false},
+		{co, "PUT", "/api/config/server", false},
+		{co, "GET", "/api/unknown-area", false},
 		{co, "DELETE", "/api/auth/lockouts", false},
 		{co, "GET", "/api/me/identities", false},
 		{co, "POST", "/api/setup/finish", false},
@@ -35,30 +37,30 @@ func TestRoleAllows(t *testing.T) {
 	}
 	for _, tc := range cases {
 		if got := tc.role.Allows(tc.method, tc.path); got != tc.want {
-			t.Errorf("co=%v %s %s = %v, want %v", tc.role.CoOwner, tc.method, tc.path, got, tc.want)
+			t.Errorf("co=%v %s %s = %v, want %v", tc.role.FullAccess, tc.method, tc.path, got, tc.want)
 		}
 	}
 }
 
 func TestCanGrant(t *testing.T) {
-	mod := Role{Permissions: []string{"viewers.view", "viewers.manage", "staff.manage"}}
+	mod := Role{Permissions: []string{"viewers.view", "viewers.manage", "admins.manage"}}
 	if !CanGrant(mod, false, Role{Permissions: []string{"viewers.view"}}) {
 		t.Fatal("a manager may hand out what they hold")
 	}
 	if CanGrant(mod, false, Role{Permissions: []string{"server.manage"}}) {
 		t.Fatal("a manager may not hand out more than they hold")
 	}
-	if CanGrant(Role{CoOwner: true}, false, Role{CoOwner: true}) {
-		t.Fatal("only the owner hands out co-owner")
+	if CanGrant(Role{FullAccess: true}, false, Role{FullAccess: true}) {
+		t.Fatal("only the owner hands out full-access")
 	}
-	if !CanGrant(Role{}, true, Role{CoOwner: true}) {
+	if !CanGrant(Role{}, true, Role{FullAccess: true}) {
 		t.Fatal("the owner may hand out anything")
 	}
 }
 
 func TestNormalize(t *testing.T) {
-	r, err := Normalize(Role{Name: "  Mods ", Color: "#AA00ff", Permissions: []string{"viewers.view", "nope", "viewers.view", "activity.view"}})
-	if err != nil || r.Name != "Mods" || len(r.Permissions) != 2 || r.Permissions[0] != "activity.view" {
+	r, err := Normalize(Role{Name: "  Viewer access ", Color: "#AA00ff", Permissions: []string{"viewers.view", "nope", "viewers.view", "activity.view"}})
+	if err != nil || r.Name != "Viewer access" || len(r.Permissions) != 2 || r.Permissions[0] != "activity.view" {
 		t.Fatalf("normalize: %+v %v", r, err)
 	}
 	if _, err := Normalize(Role{Name: ""}); !errors.Is(err, ErrInvalid) {
@@ -67,15 +69,15 @@ func TestNormalize(t *testing.T) {
 	if _, err := Normalize(Role{Name: "x", Color: "red"}); !errors.Is(err, ErrInvalid) {
 		t.Fatal("colour must be #rrggbb")
 	}
-	if r, _ := Normalize(Role{Name: "Co", CoOwner: true, Permissions: []string{"viewers.view"}}); len(r.Permissions) != 0 {
-		t.Fatal("a co-owner role stores no list")
+	if r, _ := Normalize(Role{Name: "Co", FullAccess: true, Permissions: []string{"viewers.view"}}); len(r.Permissions) != 0 {
+		t.Fatal("a full-access role stores no list")
 	}
 }
 
 func TestStoreRolesAndMembers(t *testing.T) {
 	ctx := context.Background()
 	s := NewStore(store.OpenTest(t))
-	mods, err := s.SaveRole(ctx, Role{Name: "Mods", Permissions: []string{"viewers.view"}})
+	mods, err := s.SaveRole(ctx, Role{Name: "Viewer access", Permissions: []string{"viewers.view"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +85,7 @@ func TestStoreRolesAndMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	role, err := s.RoleOf(ctx, 5)
-	if err != nil || role.Name != "Mods" || !role.Has("viewers.view") || role.Has("viewers.manage") {
+	if err != nil || role.Name != "Viewer access" || !role.Has("viewers.view") || role.Has("viewers.manage") {
 		t.Fatalf("role of member: %+v %v", role, err)
 	}
 	mods.Permissions = append(mods.Permissions, "viewers.manage")
@@ -108,5 +110,35 @@ func TestStoreRolesAndMembers(t *testing.T) {
 	}
 	if err := s.RemoveMember(ctx, 5); !errors.Is(err, ErrNotFound) {
 		t.Fatal("member already gone")
+	}
+}
+
+func TestAdministratorTablesOnExistingDatabase(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "existing.db")
+	db, err := store.OpenPath(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a database whose previous release had no administrator feature.
+	if _, err := db.ExecContext(ctx, `DROP TABLE admin_members; DROP TABLE admin_roles;
+		DELETE FROM schema_migrations WHERE component='admins'`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = store.OpenPath(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := NewStore(db)
+	if _, err := s.SaveRole(ctx, Role{Name: "Library access"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Members(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -113,7 +113,7 @@ func (a *App) wireSystemEvents() {
 	}
 	a.ensureSystemEvents()
 	a.wirePlexWebhooks()
-	a.wireModLog()
+	a.wireAuditLog()
 
 	if a.users != nil {
 		a.users.SetOnViewerEvent(a.onAuthViewerEvent)

@@ -13,7 +13,7 @@ import { useAsync } from "../../lib/hooks";
 import { ServerAddressPanel, type HubFrontendInfo } from "../apps/ConnectionHub";
 import type { UpdateStatus } from "../../lib/types";
 import Logs from "../Logs";
-import ModLog from "../ModLog";
+import AuditLog from "../AuditLog";
 import { MaintenanceSchedule } from "./MaintenanceSchedule";
 import { BackupsAndImport } from "./Backups";
 import { ClusterOverview, useClustered } from "./Cluster";
@@ -142,7 +142,7 @@ const MAINTENANCE_TABS = localized(
       { key: "updates", label: t("Updates") },
       { key: "health", label: t("Health") },
       { key: "logs", label: t("Logs") },
-      { key: "modlog", label: t("Audit log") },
+      { key: "audit-log", label: t("Audit log") },
     ] as const,
 );
 
@@ -196,22 +196,18 @@ function UpdatesTab() {
 
 export function MaintenancePage() {
   const { boot } = useApp();
-  const staff = boot.staff;
-  // Staff who may only read logs see just the log tabs.
-  const serverStaff =
-    !staff ||
-    staff.role.coOwner ||
-    staff.role.permissions.some((p) => p === "server.view" || p === "server.manage");
+  const admins = boot.admins;
+  const canReadLogs = admins?.role.fullAccess || admins?.role.permissions.includes("logs.view");
   const tabs = MAINTENANCE_TABS.filter(
     (item) =>
       (item.key !== "updates" || boot.capabilities?.updates !== false) &&
-      (serverStaff || item.key === "logs" || item.key === "modlog"),
+      (!admins || (canReadLogs && (item.key === "logs" || item.key === "audit-log"))),
   );
   const tab = useRouteTab(tabs);
   return (
     <DomainPage
       title={t("Maintenance")}
-      actions={<RestartButton />}
+      actions={admins ? undefined : <RestartButton />}
       base="/maintenance"
       tabs={tabs}
       active={tab}
@@ -242,7 +238,7 @@ export function MaintenancePage() {
           <Logs />
         </>
       ) : null}
-      {tab === "modlog" ? <ModLog /> : null}
+      {tab === "audit-log" ? <AuditLog /> : null}
     </DomainPage>
   );
 }

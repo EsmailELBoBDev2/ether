@@ -1,12 +1,10 @@
-package modlog
+package auditlog
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/events"
 )
@@ -42,7 +40,6 @@ type WatchOptions struct {
 	LocalNode string
 	// ViewerName names a viewer id for the actor column. Nil leaves ids.
 	ViewerName func(context.Context, int64) string
-	Logger     *slog.Logger
 }
 
 // Watch stores every event on bus that is not noisy. The returned func stops
@@ -51,12 +48,8 @@ func Watch(bus *events.Bus, registry *events.Registry, store *Store, opts WatchO
 	if bus == nil || store == nil {
 		return func() {}
 	}
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
 	ctx, cancel := context.WithCancel(context.Background())
-	sub := bus.SubscribeFunc(ctx, events.SubscriptionOptions{Name: "modlog", Buffer: 512}, func(ctx context.Context, ev events.Envelope) {
+	sub := bus.SubscribeFunc(ctx, events.SubscriptionOptions{Name: "auditlog", Buffer: 512}, func(ctx context.Context, ev events.Envelope) {
 		if opts.LocalNode != "" && ev.Node != "" && ev.Node != opts.LocalNode {
 			return
 		}
@@ -69,16 +62,12 @@ func Watch(bus *events.Bus, registry *events.Registry, store *Store, opts WatchO
 				entry.Actor = name
 			}
 		}
-		writeCtx, done := context.WithTimeout(ctx, 5*time.Second)
-		defer done()
-		if err := store.Add(writeCtx, entry); err != nil {
-			logger.Warn("modlog: store event", "event", ev.Type, "err", err)
-		}
+		store.Record(entry)
 	})
 	return func() {
-		cancel()
 		sub.Unsubscribe()
 		sub.Wait()
+		cancel()
 	}
 }
 
@@ -117,11 +106,30 @@ func EventEntry(ev events.Envelope, registry *events.Registry) (Entry, bool) {
 	} else if pid := ev.Correlation.PluginID; pid != "" && events.IsPluginType(ev.Type) {
 		entry.Actor = pid
 	}
-	entry.Target = eventTarget(payload, ev.Correlation)
-	// Only known schemas say which fields are secret, so only their payloads
-	// are kept.
-	if known && payload != nil {
-		if raw, err := json.Marshal(schema.Redact(payload, events.RedactOptions{})); err == nil && len(raw) <= MaxDetailsBytes {
+
+	// Persist only explicitly declared top-level fields. Free-form objects
+	// and plugin payloads can carry credential data the schema cannot see.
+	if known && !events.IsPluginType(ev.Type) {
+		safe := map[string]any{}
+		for _, f := range schema.Fields {
+			value, present := payload[f.Name]
+			if !present || f.Secret || f.PII {
+				continue
+			}
+			switch v := value.(type) {
+			case bool, float64:
+				safe[f.Name] = v
+			case string:
+				switch f.Name {
+				case "title", "name", "pluginId", "version", "channelName", "library", "method":
+					if !strings.ContainsAny(v, "/?&=@%") && len(v) <= maxText {
+						safe[f.Name] = v
+					}
+				}
+			}
+		}
+		entry.Target = eventTarget(safe)
+		if raw, err := json.Marshal(safe); len(safe) > 0 && err == nil && len(raw) <= MaxDetailsBytes {
 			entry.Details = raw
 		}
 	}
@@ -138,14 +146,9 @@ func eventCategory(eventType string) string {
 	return "other"
 }
 
-func eventTarget(payload map[string]any, c events.Correlation) string {
+func eventTarget(payload map[string]any) string {
 	for _, key := range []string{"title", "name", "username", "pluginName", "channelName", "library", "pluginId"} {
 		if s, ok := payload[key].(string); ok && strings.TrimSpace(s) != "" {
-			return s
-		}
-	}
-	for _, s := range []string{c.PluginID, c.TitleID, c.ChannelID, c.LibraryID, c.SourceID} {
-		if s != "" {
 			return s
 		}
 	}

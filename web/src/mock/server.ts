@@ -1,3 +1,4 @@
+import { ADMIN_ROUTES, type AdminsMember, type AdminsRole } from "../lib/admins";
 import { t } from "../i18n";
 import collectionSourceDescriptors from "./extend/descriptors/collections.json";
 import type { TraktProgress, TraktStatus } from "../pages/viewers/sections/ViewerTrakt";
@@ -1053,6 +1054,26 @@ export function createFakeServer(opts: FakeOptions = {}) {
     title: (key) => byKey.get(key),
     viewerName: (id) => VIEWERS.find((v) => v.id === id)?.title ?? `Viewer ${id}`,
   });
+  const administratorRoles: AdminsRole[] = [
+    {
+      id: 1,
+      name: "Activity viewer",
+      color: "#5865f2",
+      permissions: ["activity.view", "logs.view"],
+      members: 1,
+    },
+    {
+      id: 2,
+      name: "Library manager",
+      color: "#0d9488",
+      permissions: ["library.manage"],
+      members: 0,
+    },
+    { id: 3, name: "Server manager", fullAccess: true, permissions: [], members: 0 },
+  ];
+  const administratorMembers: AdminsMember[] = [
+    { userId: 2, roleId: 1, name: "Sam Rivera", addedAt: "2026-12-07T10:00:00Z" },
+  ];
   const state = {
     boot: {
       ok: true,
@@ -5178,6 +5199,22 @@ export function createFakeServer(opts: FakeOptions = {}) {
     }
 
     // Static routes
+    const administratorMember = ("/" + seg.join("/")).match(/^\/admins\/members\/(\d+)$/);
+    if (administratorMember && (method === "PUT" || method === "DELETE")) {
+      const userId = Number(administratorMember[1]);
+      const index = administratorMembers.findIndex((entry) => entry.userId === userId);
+      if (index >= 0) administratorMembers.splice(index, 1);
+      if (method === "PUT") {
+        const viewer = [...VIEWERS, ...state.addedViewers].find((entry) => entry.id === userId);
+        administratorMembers.push({
+          userId,
+          roleId: (body as { roleId: number }).roleId,
+          name: viewer?.title || viewer?.username || String(userId),
+          addedAt: new Date().toISOString(),
+        });
+      }
+      return json({ ok: true });
+    }
     switch (route) {
       case "GET /availability/titles":
         return json([
@@ -6919,37 +6956,30 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "DELETE /logs":
         state.logs = [];
         return json({ ok: true });
-      case "GET /staff":
+      case "GET /admins":
         return json({
-          roles: [
-            {
-              id: 1,
-              name: "Mods",
-              color: "#5865f2",
-              permissions: ["activity.view", "viewers.view"],
-              members: 1,
-            },
-          ],
-          members: [{ userId: 2, roleId: 1, name: "Sam", addedAt: "2026-12-07T10:00:00Z" }],
-          catalog: [
-            {
-              key: "activity",
-              permissions: ["activity.view", "activity.control"],
-              routes: ["/activity"],
-            },
-            {
-              key: "viewers",
-              permissions: ["viewers.view", "viewers.manage"],
-              routes: ["/viewers"],
-            },
-            { key: "logs", permissions: ["logs.view"], routes: ["/maintenance/logs"] },
-            { key: "staff", permissions: ["staff.manage"], routes: ["/viewers/staff"] },
-          ],
+          roles: administratorRoles.map((role) => ({
+            ...role,
+            members: administratorMembers.filter((member) => member.roleId === role.id).length,
+          })),
+          members: administratorMembers,
+          viewers: VIEWERS.filter((viewer) => !viewer.isOwner).map((viewer) => ({
+            id: viewer.id,
+            name: viewer.title || viewer.username,
+          })),
+          catalog: ADMIN_ROUTES,
           self: { owner: true },
         });
-      case "POST /staff/roles":
-        return json({ id: 2, members: 0, permissions: [], ...(body as object) });
-      case "GET /modlog": {
+      case "POST /admins/roles": {
+        const role = {
+          ...(body as AdminsRole),
+          id: Math.max(0, ...administratorRoles.map((entry) => entry.id)) + 1,
+          members: 0,
+        };
+        administratorRoles.push(role);
+        return json(role);
+      }
+      case "GET /audit-log": {
         const all = [
           {
             id: 3,

@@ -17,25 +17,28 @@ import { api, errorMessage } from "../../lib/api";
 import {
   groupLabel,
   permissionLabel,
-  type StaffGroup,
-  type StaffRole,
-  type StaffState,
-} from "../../lib/staff";
-import type { EtherUser } from "../../lib/types";
+  type AdminsGroup,
+  type AdminsRole,
+  type AdminsState,
+} from "../../lib/admins";
 
-type Draft = { id?: number; name: string; color: string; coOwner: boolean; permissions: string[] };
+type Draft = {
+  id?: number;
+  name: string;
+  color: string;
+  fullAccess: boolean;
+  permissions: string[];
+};
 
-const emptyDraft = (): Draft => ({ name: "", color: "", coOwner: false, permissions: [] });
+const emptyDraft = (): Draft => ({ name: "", color: "", fullAccess: false, permissions: [] });
 
 /**
- * Staff: roles with grouped permissions, and the people who hold them. Staff
+ * Admins: roles with grouped permissions, and the people who hold them. Admins
  * sign in to the console with their own Ether username and password and see
- * only what their role allows. The owner stays the only owner; a co-owner
- * role holds everything except the owner's own account.
+ * only what their role allows.
  */
-export default function Staff() {
-  const [state, setState] = useState<StaffState | null>(null);
-  const [viewers, setViewers] = useState<EtherUser[]>([]);
+export default function Admins() {
+  const [state, setState] = useState<AdminsState | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
@@ -43,9 +46,7 @@ export default function Staff() {
 
   const load = useCallback(async () => {
     try {
-      const [s, v] = await Promise.all([api.staff(), api.users().catch(() => [])]);
-      setState(s);
-      setViewers(v);
+      setState(await api.admins());
       setError(null);
     } catch (e) {
       setError(e);
@@ -57,13 +58,13 @@ export default function Staff() {
 
   const owner = state?.self.owner ?? false;
   const mine = state?.self.role;
-  // What this manager may hand out: the owner anything, a co-owner anything
-  // but co-owner, others only what they hold.
+  // What this manager may hand out: the owner anything, a full-access anything
+  // but full-access, others only what they hold.
   const canGrant = useCallback(
-    (role: Pick<StaffRole, "coOwner" | "permissions">) => {
+    (role: Pick<AdminsRole, "fullAccess" | "permissions">) => {
       if (owner) return true;
-      if (role.coOwner) return false;
-      if (mine?.coOwner) return true;
+      if (role.fullAccess) return false;
+      if (mine?.fullAccess) return true;
       return role.permissions.every((p) => mine?.permissions.includes(p));
     },
     [owner, mine],
@@ -74,19 +75,19 @@ export default function Staff() {
     [state?.roles],
   );
   const memberIds = new Set((state?.members ?? []).map((m) => m.userId));
-  const candidates = viewers.filter(
-    (v) => !v.isOwner && !memberIds.has(v.id) && v.id !== state?.self.userId,
+  const candidates = (state?.viewers ?? []).filter(
+    (v) => !memberIds.has(v.id) && v.id !== state?.self.userId,
   );
 
   const save = async () => {
     if (!draft) return;
     setSaving(true);
     try {
-      await api.saveStaffRole({
+      await api.saveAdminsRole({
         id: draft.id,
         name: draft.name,
         color: draft.color,
-        coOwner: draft.coOwner,
+        fullAccess: draft.fullAccess,
         permissions: draft.permissions,
       });
       toast.success(t("Role saved"));
@@ -99,7 +100,7 @@ export default function Staff() {
     }
   };
 
-  const remove = async (role: StaffRole) => {
+  const remove = async (role: AdminsRole) => {
     const ok = await confirmDialog({
       title: t("Delete {name}?", { name: role.name }),
       message: tn(
@@ -112,7 +113,7 @@ export default function Staff() {
     });
     if (!ok) return;
     try {
-      await api.deleteStaffRole(role.id);
+      await api.deleteAdminsRole(role.id);
       await load();
     } catch (e) {
       toast.error(errorMessage(e));
@@ -121,7 +122,7 @@ export default function Staff() {
 
   const assign = async (userId: number, roleId: number) => {
     try {
-      await api.setStaffMember(userId, roleId);
+      await api.setAdminsMember(userId, roleId);
       setAdding({ userId: 0, roleId: 0 });
       await load();
     } catch (e) {
@@ -131,7 +132,7 @@ export default function Staff() {
 
   const unassign = async (userId: number) => {
     try {
-      await api.removeStaffMember(userId);
+      await api.removeAdminsMember(userId);
       await load();
     } catch (e) {
       toast.error(errorMessage(e));
@@ -147,11 +148,6 @@ export default function Staff() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-fg">{t("Roles")}</h2>
-            <p className="text-sm text-fg-muted">
-              {t(
-                "Administrators sign in to this console with their own Ether username and password and see only what their role allows. Every change they make is in the audit log.",
-              )}
-            </p>
           </div>
           <Button size="sm" onClick={() => setDraft(emptyDraft())}>
             <Plus size={14} /> {t("New role")}
@@ -174,12 +170,14 @@ export default function Staff() {
                 />
                 <span className="min-w-0 flex-1">
                   <span className="font-medium text-fg">{role.name}</span>{" "}
-                  {role.coOwner ? <Badge variant="warning">{t("Co-owner")}</Badge> : null}
+                  {role.fullAccess ? <Badge variant="warning">{t("Full access")}</Badge> : null}
                   <span className="block text-xs text-fg-muted">
-                    {role.coOwner
-                      ? t("Every permission, except the owner's own account")
-                      : tn(role.permissions.length, "{count} permission", "{count} permissions")}
-                    {" · "}
+                    {!role.fullAccess && (
+                      <>
+                        {tn(role.permissions.length, "{count} permission", "{count} permissions")}
+                        {" · "}
+                      </>
+                    )}
                     {tn(role.members, "{count} member", "{count} members")}
                   </span>
                 </span>
@@ -194,7 +192,7 @@ export default function Staff() {
                           id: role.id,
                           name: role.name,
                           color: role.color ?? "",
-                          coOwner: !!role.coOwner,
+                          fullAccess: !!role.fullAccess,
                           permissions: role.permissions,
                         })
                       }
@@ -230,7 +228,7 @@ export default function Staff() {
               <option value={0}>{t("Choose a viewer…")}</option>
               {candidates.map((v) => (
                 <option key={v.id} value={v.id}>
-                  {v.title || v.username}
+                  {v.name}
                 </option>
               ))}
             </Select>
@@ -321,7 +319,7 @@ export default function Staff() {
             onChange={setDraft}
             catalog={state.catalog}
             owner={owner}
-            canHold={(p) => canGrant({ coOwner: false, permissions: [p] })}
+            canHold={(p) => canGrant({ fullAccess: false, permissions: [p] })}
           />
         ) : null}
       </Drawer>
@@ -338,7 +336,7 @@ export function RoleEditor({
 }: {
   draft: Draft;
   onChange: (d: Draft) => void;
-  catalog: StaffGroup[];
+  catalog: AdminsGroup[];
   owner: boolean;
   canHold: (permission: string) => boolean;
 }) {
@@ -376,21 +374,16 @@ export function RoleEditor({
       {owner ? (
         <label className="flex items-start gap-3 rounded-lg border border-border p-3 text-sm">
           <Switch
-            checked={draft.coOwner}
-            onChange={(e) => onChange({ ...draft, coOwner: e.currentTarget.checked })}
+            checked={draft.fullAccess}
+            onChange={(e) => onChange({ ...draft, fullAccess: e.currentTarget.checked })}
           />
           <span>
-            <span className="font-medium text-fg">{t("Co-owner")}</span>
-            <span className="block text-fg-muted">
-              {t(
-                "Every permission, including ones added later. Only your own account, sign-in and setup stay yours.",
-              )}
-            </span>
+            <span className="font-medium text-fg">{t("Full access")}</span>
           </span>
         </label>
       ) : null}
-      {draft.coOwner ? null : (
-        <div className="space-y-3">
+      {draft.fullAccess ? null : (
+        <div className="grid gap-3 sm:grid-cols-2">
           {catalog.map((group) => {
             const on = group.permissions.filter((p) => held.has(p)).length;
             const all = on === group.permissions.length;

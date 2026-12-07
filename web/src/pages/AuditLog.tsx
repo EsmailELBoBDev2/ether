@@ -5,7 +5,7 @@ import { ErrorPanel, LoadingRows } from "../components/feedback";
 import { getLocale, t, tn } from "../i18n";
 import { api } from "../lib/api";
 import { useDebouncedValue } from "../lib/hooks";
-import type { ModLogEntry, ModLogPage } from "../lib/types";
+import type { AuditLogEntry, AuditLogPage } from "../lib/types";
 
 const PAGE = 50;
 
@@ -45,11 +45,11 @@ function methodVariant(action: string): "destructive" | "warning" | "info" | "se
  * first, searchable and filtered by category. Request bodies are never
  * stored, and event payloads have their secret fields masked.
  */
-export default function ModLog() {
+export default function AuditLog() {
   const [q, setQ] = useState("");
   const query = useDebouncedValue(q.trim(), 250);
   const [category, setCategory] = useState("");
-  const [page, setPage] = useState<ModLogPage | null>(null);
+  const [page, setPage] = useState<AuditLogPage | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [open, setOpen] = useState<Set<number>>(() => new Set());
@@ -58,7 +58,7 @@ export default function ModLog() {
   const load = useCallback(async () => {
     const id = ++request.current;
     try {
-      const next = await api.modlog({ q: query, category, limit: PAGE });
+      const next = await api.auditlog({ q: query, category, limit: PAGE });
       if (id !== request.current) return;
       setPage(next);
       setError(null);
@@ -76,7 +76,7 @@ export default function ModLog() {
     const id = request.current;
     setLoadingMore(true);
     try {
-      const next = await api.modlog({ q: query, category, before: page.next, limit: PAGE });
+      const next = await api.auditlog({ q: query, category, before: page.next, limit: PAGE });
       if (id !== request.current) return;
       setPage({ ...next, entries: [...page.entries, ...next.entries] });
     } catch (e) {
@@ -99,31 +99,25 @@ export default function ModLog() {
 
   return (
     <section aria-label={t("Audit log")} className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-fg-muted">
-          {t(
-            "Every change made in the console and every notable event, newest first. Kept for 90 days.",
-          )}
-        </p>
+      <div className="flex items-center gap-2">
+        <div className="relative min-w-0 flex-1">
+          <Search
+            size={14}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
+            aria-hidden
+          />
+          <Input
+            type="search"
+            className="h-9 pl-8"
+            placeholder={t("Search the audit log…")}
+            value={q}
+            onChange={(e) => setQ(e.currentTarget.value)}
+            aria-label={t("Search the audit log")}
+          />
+        </div>
         <Button variant="outline" size="sm" onClick={() => void load()}>
           <RefreshCw size={14} /> {t("Reload")}
         </Button>
-      </div>
-
-      <div className="relative">
-        <Search
-          size={14}
-          className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
-          aria-hidden
-        />
-        <Input
-          type="search"
-          className="h-9 pl-8"
-          placeholder={t("Search the audit log…")}
-          value={q}
-          onChange={(e) => setQ(e.currentTarget.value)}
-          aria-label={t("Search the audit log")}
-        />
       </div>
 
       <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("Categories")}>
@@ -185,16 +179,17 @@ function Row({
   open,
   onToggle,
 }: {
-  entry: ModLogEntry;
+  entry: AuditLogEntry;
   open: boolean;
   onToggle: () => void;
 }) {
   const at = new Date(entry.at);
   const isConsole = entry.category === "console";
   const method = isConsole ? entry.action.split(" ")[0] : "";
+  const change = method === "DELETE" ? t("Removed") : t("Changed");
   const expandable = Boolean(entry.details) || isConsole || entry.action !== entry.label;
   return (
-    <li className="border-b border-border-subtle last:border-b-0" data-modlog-entry="">
+    <li className="border-b border-border-subtle last:border-b-0" data-auditlog-entry="">
       <button
         type="button"
         className={cn(
@@ -226,8 +221,8 @@ function Row({
             {categoryLabel(entry.category)}
           </Badge>
           {method ? (
-            <Badge variant={methodVariant(entry.action)} className="font-mono text-[10px]">
-              {method}
+            <Badge variant={methodVariant(entry.action)} className="text-[10px]">
+              {change}
             </Badge>
           ) : null}
         </span>

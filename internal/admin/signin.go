@@ -178,6 +178,15 @@ func (h *Handler) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if errors.Is(err, core.ErrUnauthorized) {
+			if administrator, resolveErr := h.deps.IdentityGrants.Resolve(r.Context(), adminsSurface, token); resolveErr == nil && !administrator.IsOwner {
+				sum := sha256.Sum256([]byte(token))
+				if _, revokeErr := h.deps.IdentityGrants.RevokeSurface(r.Context(), administrator.ID, adminsSurface, hex.EncodeToString(sum[:])); revokeErr != nil {
+					writeError(w, http.StatusServiceUnavailable, "session", "Could not sign out.")
+					return
+				}
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}

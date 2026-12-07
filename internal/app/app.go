@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/admin"
+	"github.com/braedonsaunders/ether/internal/admins"
 	"github.com/braedonsaunders/ether/internal/arrdownload"
 	"github.com/braedonsaunders/ether/internal/artwork"
 	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
+	"github.com/braedonsaunders/ether/internal/auditlog"
 	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/availability"
 	"github.com/braedonsaunders/ether/internal/backup"
@@ -53,7 +55,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/markers"
 	"github.com/braedonsaunders/ether/internal/mdblist"
 	"github.com/braedonsaunders/ether/internal/migrate"
-	"github.com/braedonsaunders/ether/internal/modlog"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/notify"
 	"github.com/braedonsaunders/ether/internal/notinterested"
@@ -397,8 +398,10 @@ type App struct {
 	eventBus           *events.Bus
 	plexWebhooks       *plextv.WebhookDelivery
 	eventRegistry      *events.Registry
-	modlogOnce         sync.Once
-	modlog             *modlog.Store
+	adminRolesOnce     sync.Once
+	adminRoles         *admins.Store
+	auditlogOnce       sync.Once
+	auditlog           *auditlog.Store
 	systemEvents       *systemEventHooks
 	flowsRT            *flowsRuntime
 	liveEvents         *liveevents.Hub

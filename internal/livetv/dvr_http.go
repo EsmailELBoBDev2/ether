@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -107,7 +108,7 @@ func (s *Service) dvrRoutes(r chi.Router) {
 			ownerResult(w, nil, err)
 			return
 		}
-		j, err := s.dvrScheduleOnce(r, owner, req)
+		j, err := s.dvrScheduleOnce(r.Context(), owner, req)
 		if err == nil {
 			d.Wake()
 		}
@@ -222,8 +223,7 @@ func (s *Service) dvrRoutes(r chi.Router) {
 
 const dvrMaxInstantMinutes = 12 * 60
 
-func (s *Service) dvrScheduleOnce(r *http.Request, owner *core.User, req dvrJobRequest) (dvr.Job, error) {
-	ctx := r.Context()
+func (s *Service) dvrScheduleOnce(ctx context.Context, owner *core.User, req dvrJobRequest) (dvr.Job, error) {
 	set := s.recorder.settings()
 	pre, post := set.PrePad, set.PostPad
 	if req.PrePadSeconds != nil && (*req.PrePadSeconds < 0 || *req.PrePadSeconds > 10800) ||
@@ -240,7 +240,7 @@ func (s *Service) dvrScheduleOnce(r *http.Request, owner *core.User, req dvrJobR
 	var p dvr.Programme
 	switch {
 	case req.ProgrammeID != "":
-		found, err := s.dvrFindProgramme(r, owner, req.ProgrammeID)
+		found, err := s.dvrFindProgramme(ctx, owner, req.ProgrammeID)
 		if err != nil {
 			return dvr.Job{}, err
 		}
@@ -277,7 +277,7 @@ func (s *Service) dvrScheduleOnce(r *http.Request, owner *core.User, req dvrJobR
 }
 
 // dvrFindProgramme looks a guide programme up by ID in the planner's window.
-func (s *Service) dvrFindProgramme(r *http.Request, u *core.User, id string) (dvr.Programme, error) {
+func (s *Service) dvrFindProgramme(ctx context.Context, u *core.User, id string) (dvr.Programme, error) {
 	cut := strings.LastIndexByte(id, '-')
 	if cut <= 0 {
 		return dvr.Programme{}, core.ErrNotFound
@@ -290,7 +290,6 @@ func (s *Service) dvrFindProgramme(r *http.Request, u *core.User, id string) (dv
 	if start.Before(now.Add(-12*time.Hour)) || !start.Before(now.Add(dvr.Horizon)) {
 		return dvr.Programme{}, core.ErrNotFound
 	}
-	ctx := r.Context()
 	channel, err := s.AllowedChannel(ctx, u, id[:cut])
 	if err != nil {
 		return dvr.Programme{}, err

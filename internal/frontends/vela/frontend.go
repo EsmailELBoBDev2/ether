@@ -1137,6 +1137,10 @@ func (i *instance) routes() {
 	i.route("GET", "/live/guide", i.guide)
 	i.route("POST", "/live/guide/window", i.guideWindow)
 	i.route("GET", "/live/stream", i.liveEventsStream)
+	i.route("GET", "/live/recordings", i.liveRecordings)
+	i.route("POST", "/live/recordings", i.recordLive)
+	i.route("DELETE", "/live/recordings/{id}", i.cancelLiveRecording)
+	i.route("DELETE", "/live/recording-rules/{id}", i.deleteLiveRecordingRule)
 	i.route("GET", "/screens/{id}/pages/{page}/document", i.screenDocument)
 	i.route("GET", "/screens/{id}/pages/{page}/data", i.screenData)
 	i.route("POST", "/screens/{id}/actions/{action}", i.screenAction)
@@ -1345,6 +1349,9 @@ func (i *instance) requestCapabilitiesFor(r *http.Request, v *frontend.Viewer, p
 		delete(c, plexProfileEnrollFeature)
 	}
 	c["features"].(object)["liveCatchUp"] = i.catchUpFeature(r, v, live)
+	if recording, ok := i.liveRecordingFeature(r, v, live); ok {
+		c["features"].(object)["liveRecording"] = recording
+	}
 	downloads, ok := r.Context().Value(downloadCapabilityKey{}).(downloadCapability)
 	if !ok {
 		downloads = i.downloadsFeature(r.Context(), v)

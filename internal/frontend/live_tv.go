@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -329,3 +330,40 @@ type LiveSearchResults struct {
 type LiveTVDiscoveryPolicy interface {
 	FilterDiscovery(context.Context, *User, []LiveTVProgramme) ([]LiveTVProgramme, []LiveTVChannel, error)
 }
+
+// LiveRecording is one airing a viewer scheduled from their app.
+type LiveRecording struct {
+	ID, ProgrammeID, ChannelID, Title string
+	Start, End                        time.Time
+	// Status is the DVR job status: scheduled, conflict, recording,
+	// completed, partial or failed.
+	Status string
+	// RuleID is the series rule that scheduled it; empty for a one-off.
+	RuleID string
+}
+
+// LiveRecordingRule is a "record series" rule a viewer made.
+type LiveRecordingRule struct {
+	ID, Title, ChannelID, ProgrammeID string
+}
+
+// LiveRecorder optionally lets a viewer record Live TV from their app. Every
+// call is scoped to the viewer: they see and change only their own
+// recordings and rules. LiveRecordAccess returns ErrLiveRecordingOff when
+// the server has no recorder and ErrLiveRecordingNotAllowed when this viewer
+// may not record.
+type LiveRecorder interface {
+	LiveRecordAccess(context.Context, *Viewer) error
+	LiveRecordings(ctx context.Context, v *Viewer, from, until time.Time) ([]LiveRecording, []LiveRecordingRule, error)
+	RecordLiveProgramme(ctx context.Context, v *Viewer, programmeID string) (LiveRecording, error)
+	RecordLiveSeries(ctx context.Context, v *Viewer, programmeID string) (LiveRecordingRule, error)
+	CancelLiveRecording(ctx context.Context, v *Viewer, id string) error
+	DeleteLiveRecordingRule(ctx context.Context, v *Viewer, id string) error
+}
+
+var (
+	ErrLiveRecordingOff        = errors.New("live tv recording is not available")
+	ErrLiveRecordingNotAllowed = errors.New("this viewer may not record live tv")
+	// ErrLiveRecordingElsewhere: the recording runs on another server node.
+	ErrLiveRecordingElsewhere = errors.New("this recording is running on another server")
+)

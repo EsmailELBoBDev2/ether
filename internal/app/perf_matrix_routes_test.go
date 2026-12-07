@@ -193,6 +193,10 @@ func matrixRouteExceptions() map[perfharness.MatrixRouteKey]string {
 	add("vela", http.MethodPost, "requires a trailer provider and resolvable preview media", "/vela/v0/titles/{id}/trailer-preview")
 	add("vela", http.MethodPost, "requires at least two playable live streams to form a multiview group", "/vela/v0/multiview")
 	add("vela", http.MethodDelete, "requires an active multiview group", "/vela/v0/multiview/{groupId}")
+	add("vela", http.MethodGet, "requires the Live TV recorder and a viewer allowed to record", "/vela/v0/live/recordings")
+	add("vela", http.MethodPost, "requires the Live TV recorder and a guide programme to record", "/vela/v0/live/recordings")
+	add("vela", http.MethodDelete, "requires a scheduled Live TV recording or series rule",
+		"/vela/v0/live/recordings/{id}", "/vela/v0/live/recording-rules/{id}")
 	add("vela", http.MethodGet, "requires a playlist import job from a configured source", "/vela/v0/playlists/import/{id}")
 	add("vela", http.MethodGet, "requires a configured AI search provider and a started job", "/vela/v0/search/ai/{id}")
 	add("vela", http.MethodGet, "requires a playable source and an active live playback session", "/vela/v0/sessions/{id}", "/vela/v0/sessions/{id}/events")

@@ -194,14 +194,21 @@ async function runOnce(myEpoch: number): Promise<"done" | "auth"> {
   currentAbort = ctl;
   try {
     const query = lastEventId ? `?lastEventId=${encodeURIComponent(lastEventId)}` : "";
-    const headers: Record<string, string> = { Accept: "text/event-stream" };
+    // An expired auth-proxy session must read as signed out, not as a
+    // dropped connection: every followed redirect would start another
+    // sign-in at the proxy and cancel the one the owner is completing.
+    const headers: Record<string, string> = {
+      Accept: "text/event-stream, application/json",
+      "X-Requested-With": "XMLHttpRequest",
+    };
     const token = getToken();
     if (token) headers[SESSION_HEADER] = token;
     const resp = await fetch(`${API_BASE}/stream/${query}`, {
       headers,
+      redirect: "manual",
       signal: ctl.signal,
     });
-    if (resp.status === 401 || resp.status === 403) return "auth";
+    if (resp.status === 401 || resp.status === 403 || resp.type === "opaqueredirect") return "auth";
     if (!resp.ok || !resp.body) throw new Error(`stream failed (${resp.status})`);
     failures = 0;
     const parser = createStreamParser((e) => {

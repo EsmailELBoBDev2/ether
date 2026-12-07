@@ -243,6 +243,10 @@ export function sessionXhrSetup(xhr: XMLHttpRequest, url: string): void {
 
 function authHeaders(init: RequestInit, withSession = true): Headers {
   const headers = new Headers(init.headers);
+  // An auth proxy in front of the console (oauth2-proxy, Authelia) answers an
+  // expired session with 401 instead of a redirect to its sign-in page only
+  // when the request says it is an API call.
+  headers.set("X-Requested-With", "XMLHttpRequest");
   const token = getToken();
   if (token && withSession) headers.set(SESSION_HEADER, token);
   const method = (init.method ?? "GET").toUpperCase();
@@ -257,7 +261,9 @@ function authHeaders(init: RequestInit, withSession = true): Headers {
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(API_BASE + path, { ...init, headers: authHeaders(init) });
+    const headers = authHeaders(init);
+    if (!headers.has("Accept")) headers.set("Accept", "application/json");
+    res = await fetch(API_BASE + path, { ...init, headers });
   } catch (e) {
     if (isAbort(e)) throw e;
     throw new ApiError(
@@ -317,7 +323,9 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
  * session and CSRF headers as apiFetch. The caller owns the Response body.
  */
 export async function apiStream(path: string, init: RequestInit = {}): Promise<Response> {
-  return fetch(API_BASE + path, { ...init, headers: authHeaders(init) });
+  const headers = authHeaders(init);
+  if (!headers.has("Accept")) headers.set("Accept", "text/event-stream, application/json");
+  return fetch(API_BASE + path, { ...init, headers });
 }
 
 let routeImagesThroughFetch = false;

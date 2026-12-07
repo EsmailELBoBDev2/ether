@@ -3,6 +3,8 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"maps"
 	"path/filepath"
@@ -19,6 +21,42 @@ import (
 )
 
 const vaultStreamPrefix = "vault-record:"
+
+func (a *App) vaultPinnedReleases(shared bool) func(context.Context, *sql.Tx) ([]core.Release, error) {
+	return func(ctx context.Context, tx *sql.Tx) ([]core.Release, error) {
+		query := `SELECT release_id, release_json FROM resolver_pins`
+		var args []any
+		var pins []core.Release
+		if shared {
+			query += ` UNION ALL SELECT release_id, '' FROM segcache_pins WHERE expires=0 OR expires>?`
+			args = append(args, time.Now().Unix())
+		} else {
+			for id := range a.cache.Pins() {
+				pins = append(pins, core.Release{ID: id})
+			}
+		}
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var pin core.Release
+			var id, raw string
+			if err := rows.Scan(&id, &raw); err != nil {
+				return nil, err
+			}
+			if raw != "" {
+				if err := json.Unmarshal([]byte(raw), &pin); err != nil {
+					return nil, err
+				}
+			}
+			pin.ID = id
+			pins = append(pins, pin)
+		}
+		return pins, rows.Err()
+	}
+}
 
 func (a *App) vaultStreamOptions(cfg config.Config) stream.Options {
 	o := stream.OptionsFromConfig(cfg)

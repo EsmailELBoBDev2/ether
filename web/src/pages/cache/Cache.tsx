@@ -1554,7 +1554,7 @@ export default function Cache() {
               <SettingsRow
                 title={<label htmlFor="cache-library-budget">{t("Release library limit")}</label>}
                 description={t(
-                  "Kept NZBs and torrent records, so a release is never fetched from an indexer twice. A release takes well under 1 MB. Zero means no limit; when set, releases nobody replayed leave first.",
+                  "Saved NZBs and torrent records share this limit. Zero means no limit. To make room, releases nobody replayed are removed first. Pinned releases, releases playing now, and NZBs you attached to a title are kept.",
                 )}
                 control={
                   <span className="flex items-center gap-2">

@@ -151,7 +151,7 @@ func (v *library) List(ctx context.Context, q string, k Kind, h *Health, limit i
 }
 func (v *library) ByAlias(ctx context.Context, i, id string) (Key, bool, error) {
 	var k Key
-	e := v.DB.QueryRowContext(ctx, `SELECT a.key FROM vault_aliases a JOIN vault_releases r ON a.key=r.key WHERE a.indexer_id=? AND a.release_id=? AND (r.dead=0 OR r.kind='usenet')`, i, id).Scan(&k)
+	e := v.DB.QueryRowContext(ctx, `SELECT a.key FROM vault_aliases a JOIN vault_releases r ON a.key=r.key WHERE a.indexer_id=? AND a.release_id=? AND (r.dead=0 OR (r.kind='usenet' AND r.dead<>?))`, i, id, quotaEvicted).Scan(&k)
 	if errors.Is(e, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -163,7 +163,7 @@ func (v *library) ByNZBName(ctx context.Context, name string, size int64) (Key, 
 	var key Key
 	var matches int
 	err := v.DB.QueryRowContext(ctx, `SELECT COALESCE(min(key),''),count(*) FROM
-		(SELECT key FROM vault_releases WHERE kind='usenet' AND name=? AND size=? LIMIT 2) matches`, name, size).Scan(&key, &matches)
+		(SELECT key FROM vault_releases WHERE kind='usenet' AND dead<>? AND name=? AND size=? LIMIT 2) matches`, quotaEvicted, name, size).Scan(&key, &matches)
 	return key, err == nil && matches == 1, err
 }
 

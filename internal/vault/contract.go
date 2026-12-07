@@ -1,5 +1,4 @@
-// Package vault keeps every release this server ever resolved, so an
-// indexer is asked for a given release at most once in the server's life.
+// Package vault keeps resolved releases for reuse without another indexer grab.
 //
 // Payload: zstd-compressed binary records in append-only pack files under
 // <cacheDir>/vault (on the NAS when the cache is shared). Index: small rows
@@ -49,7 +48,7 @@ const (
 var (
 	// ErrNotFound: no index row.
 	ErrNotFound    = errors.New("vault: not found")
-	ErrNZBRetained = errors.New("vault: NZBs are permanently retained")
+	ErrNZBRetained = errors.New("vault: saved NZBs cannot be manually purged")
 	// ErrPayloadMissing: the index row exists but this node cannot read the
 	// payload (pack lost, restored without packs, or held only by an
 	// unreachable peer). Callers re-grab as if the vault had nothing.
@@ -275,6 +274,8 @@ type Options struct {
 	Logger   *slog.Logger
 	Now      func() time.Time
 	Events   *events.Bus
+	// PinnedReleases reads the owner and playback pins for quota eviction.
+	PinnedReleases func(context.Context, *sql.Tx) ([]core.Release, error)
 }
 
 // Capper changes the payload cap at run time (0 = no limit).

@@ -50,7 +50,9 @@ func (s arrDownloadSource) Prepare(ctx context.Context, grab arrdownload.Grab) (
 	if name == "" {
 		return arrdownload.Prepared{}, errors.New("The NZB contains no release name")
 	}
-	rel := core.Release{Name: name, Info: releaseparse.Parse(name), Protocol: core.ProtocolUsenet, IndexerID: "import:arr", Indexer: "Servarr"}
+	// Record the submitted identity even if this NZB was already in the vault.
+	// Completed download links can depend on the descriptor indefinitely.
+	rel := core.Release{ID: doc.ContentID(), Name: name, Info: releaseparse.Parse(name), Protocol: core.ProtocolUsenet, IndexerID: "import:arr", Indexer: "Servarr"}
 	key, err := s.app.vault.Put(ctx, vault.PutRequest{Release: rel, NZB: data, Source: "import:arr"})
 	if err != nil {
 		return arrdownload.Prepared{}, errors.New("Ether could not store the NZB in its vault")

@@ -252,11 +252,11 @@ func TestPlayIdentityStableAcrossRefillProbeFailover(t *testing.T) {
 	}
 	setSession("rel-failover", failover)
 	check("after failover")
-	// A new explicit decision still addresses the original pick. It cannot
-	// start the substitute that the synthetic active session now reports.
+	// The manufactured failover dropped Dolby Vision. It cannot satisfy a
+	// fresh decision for the original Dolby Vision version.
 	reopened := f.get(t, decisionPath, web...)
 	if media := decodeWireMedia(t, "reopen after failover", reopened.Body); len(media) != 0 {
-		t.Fatalf("explicit reopen substituted a release: %+v", media)
+		t.Fatalf("explicit reopen crossed the selected HDR tier: %+v", media)
 	}
 }
 

@@ -1223,8 +1223,8 @@ type PlayIntent struct {
 	// refuses any substitute release, including during later source failover.
 	ExactVersion bool
 	// AllowVersionFallback lets a new playback start use a previously issued
-	// version handle even after it leaves the current list. Catalog picks
-	// still open the selected release.
+	// version handle even after it leaves the current list, and try another
+	// copy of the same version when the selected copy cannot open.
 	AllowVersionFallback bool
 	// AutoVersion marks an ExactVersion handle that Auto chose rather than
 	// the viewer: it opens that release, then fails over like Auto.

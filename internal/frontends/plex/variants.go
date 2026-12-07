@@ -679,7 +679,7 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 	}
 	p.mediaID = mediaID
 	// A restart after a track change keeps the release being watched.
-	ps, err := s.prepareIssuedVersion(p.sourceDecisionContext(ctx), pr, p.key, p.sourceSelectionCaps(), p.variantRelease, true)
+	ps, err := s.prepareIssuedVersion(p.sourceDecisionContext(ctx), pr, p.key, p.sourceSelectionCaps(), p.variantRelease, p.audioStream, true)
 	if err != nil {
 		s.endVersionFlow(ctx, s.playIdentityFor(pr, p.key))
 	}
@@ -705,23 +705,38 @@ func versionSourceUnavailable(err error) bool {
 		errors.Is(err, frontend.ErrArticleMissing) || errors.Is(err, frontend.ErrArchiveUnstreamable)
 }
 
-func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, allowSlotDiscovery bool) (*frontend.PlaySession, error) {
+func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, audio *frontend.StreamInfo, allowSlotDiscovery bool) (*frontend.PlaySession, error) {
 	if isReleaseChoice(selector) {
 		return s.prepareReleaseChoice(ctx, pr, key, caps, selector)
 	}
 	ik := s.playIdentityFor(pr, key)
 	slot := frontend.IsExplicitVersionSlotSelector(selector)
-	var offer frontend.ReleaseVariant
-	var issued bool
-	if slot {
-		offer, issued = s.issuedVersion(ik, selector)
-	}
+	offer, issued := s.issuedVersion(ik, selector)
 	release := frontend.ExactVersionRelease(selector, offer)
 	restart, pinned := s.restartRelease(ik, selector)
+	open := func(openCtx context.Context, release string) (*frontend.PlaySession, error) {
+		return s.prepareForRelease(openCtx, pr.User, key, caps, release, true)
+	}
+	retry := func(err error) (*frontend.PlaySession, error) {
+		if !allowSlotDiscovery || key.IsPluginKey() {
+			return nil, err
+		}
+		lang := ""
+		if audio != nil {
+			lang = audio.Language
+		}
+		return frontend.RetryVersionCopy(ctx, offer, lang, err, open)
+	}
 	if pinned {
-		ps, err := s.prepareForRelease(ctx, pr.User, key, caps, restart, true)
-		if !frontend.IsAutoVersionSelector(selector) || !allowSlotDiscovery || !versionSourceUnavailable(err) || ctx.Err() != nil {
-			return ps, err
+		ps, err := open(ctx, restart)
+		if err == nil {
+			return ps, nil
+		}
+		if !frontend.IsAutoVersionSelector(selector) {
+			return retry(err)
+		}
+		if !allowSlotDiscovery || !versionSourceUnavailable(err) || ctx.Err() != nil {
+			return nil, err
 		}
 	}
 	if frontend.IsAutoVersionSelector(selector) {
@@ -740,10 +755,15 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 		}
 	}
 	ctx = frontend.WithExplicitPlay(ctx)
+	openCtx := ctx
 	if issued && offer.Release.ID == release {
-		ctx = frontend.WithExactReleaseChoice(ctx, offer.Release)
+		openCtx = frontend.WithExactReleaseChoice(ctx, offer.Release)
 	}
-	return s.prepareForRelease(ctx, pr.User, key, caps, release, true)
+	ps, err := open(openCtx, release)
+	if err != nil {
+		return retry(err)
+	}
+	return ps, nil
 }
 
 // admittedMedia is the Media id a prepared request plays: the Part it

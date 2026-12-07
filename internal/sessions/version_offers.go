@@ -53,25 +53,46 @@ func (b *Broker) shownVersionOffer(protocol frontend.Protocol, viewer int64, dev
 	return offer
 }
 
-func remapOfferedAudio(intent *frontend.PlayIntent, offered, opened core.MediaInfo) {
+func selectedOfferedAudio(intent *frontend.PlayIntent, offered core.MediaInfo) (*core.StreamInfo, int) {
 	if !intent.AudioSet && intent.AudioOrdinal == nil {
-		return
+		return nil, -1
 	}
 	index := intent.Options.AudioStream
 	if !intent.AudioSet {
 		index, _ = sourceTrackIndex(offered, "audio", *intent.AudioOrdinal)
 	}
-	intent.AudioOrdinal = nil
-	intent.AudioSet, intent.Options.AudioStream = false, -1
-	for pos, stream := range offered.Streams {
-		if stream.Type != "audio" || stream.Index != index || stream.Language == "" {
-			continue
+	for pos := range offered.Streams {
+		stream := &offered.Streams[pos]
+		if stream.Type == "audio" && stream.Index == index && stream.Language != "" {
+			return stream, pos
 		}
-		if match := frontend.ResolveAudio(&stream, pos, opened); match >= 0 {
-			intent.AudioSet, intent.Options.AudioStream = true, opened.Streams[match].Index
-		}
+	}
+	return nil, -1
+}
+
+func remapOfferedAudio(intent *frontend.PlayIntent, offered, opened core.MediaInfo) {
+	if !intent.AudioSet && intent.AudioOrdinal == nil {
 		return
 	}
+	stream, pos := selectedOfferedAudio(intent, offered)
+	intent.AudioOrdinal = nil
+	intent.AudioSet, intent.Options.AudioStream = false, -1
+	if stream != nil {
+		if match := frontend.ResolveAudio(stream, pos, opened); match >= 0 {
+			intent.AudioSet, intent.Options.AudioStream = true, opened.Streams[match].Index
+		}
+	}
+}
+
+// listedVersionOffer fills a concrete handle from the title-scoped index
+// when the original menu is no longer in memory.
+func (b *Broker) listedVersionOffer(item core.RatingKey, release string, offer core.ReleaseVariant) core.ReleaseVariant {
+	if offer.Release.ID == "" && b.deps.LookupVersionRelease != nil {
+		if current, ok := b.deps.LookupVersionRelease(item, release); ok {
+			offer.Release = current
+		}
+	}
+	return offer
 }
 
 // exactVersionContext reuses the advertised release if it carries enough

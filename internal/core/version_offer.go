@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 )
@@ -15,6 +16,7 @@ type VersionOffer struct {
 	Label         string
 	AudioLanguage string
 	ExactChoice   bool
+	SameTier      bool
 }
 
 type versionOffer struct {
@@ -60,6 +62,52 @@ func PlaybackVersionOfferDetails(ctx context.Context, selector string) VersionOf
 		return offer.offer
 	}
 	return VersionOffer{}
+}
+
+// VersionCopySelector is only valid with a scoped offer for a listed release.
+const VersionCopySelector = VersionSelectorPrefix + "eyJrIjoiY29weSJ9"
+
+// RetryVersionCopy opens another copy of a listed version after its particular
+// release fails. Pending acquisition still owns the original attempt.
+func RetryVersionCopy(ctx context.Context, variant ReleaseVariant, audio string, failure error, open func(context.Context, string) (*PlaySession, error)) (*PlaySession, error) {
+	if IsAutoVersionSelector(variant.Release.ID) || IsExplicitVersionSlotSelector(variant.Release.ID) ||
+		(variant.Release.Info.Height <= 0 && variant.Release.Name == "" && variant.Info.Video() == nil) ||
+		failure == nil || ctx.Err() != nil ||
+		errors.Is(failure, ErrPreparing) || errors.Is(failure, ErrPrepareSlow) || errors.Is(failure, ErrDownloadQueued) {
+		return nil, failure
+	}
+	var pinned *PinnedReleaseError
+	if errors.As(failure, &pinned) {
+		return nil, failure
+	}
+	if !errors.Is(failure, ErrVersionUnavailable) && !errors.Is(failure, ErrNotAvailable) &&
+		!errors.Is(failure, ErrNotFound) && !errors.Is(failure, ErrSourceChanged) &&
+		!errors.Is(failure, ErrNotCached) && !errors.Is(failure, ErrSourceUnavailable) &&
+		!errors.Is(failure, ErrReleaseRejected) && !errors.Is(failure, ErrArticleMissing) &&
+		!errors.Is(failure, ErrArchiveUnstreamable) {
+		return nil, failure
+	}
+	selector := variant.ID
+	if !IsExplicitVersionSlotSelector(selector) {
+		selector = VersionCopySelector
+	}
+	if audio == "" {
+		audio = VersionSlotLanguage(selector)
+	}
+	offer := VersionOffer{Release: variant.Release, Info: variant.Info, Label: variant.Label, AudioLanguage: audio, SameTier: true}
+	ps, err := open(WithPlaybackVersionOffer(ctx, selector, offer), selector)
+	if err == nil && ps != nil && ps.Resolution != nil && ps.Resolution.VersionSelector == selector &&
+		!IsAutoVersionSelector(ps.Resolution.Release.ID) && !IsExplicitVersionSlotSelector(ps.Resolution.Release.ID) &&
+		ps.Resolution.Release.ID != variant.Release.ID {
+		return ps, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if errors.Is(err, ErrPreparing) || errors.Is(err, ErrPrepareSlow) || errors.Is(err, ErrDownloadQueued) {
+		return nil, err
+	}
+	return nil, failure
 }
 
 // PickedVersionError carries the displayed name through shared playback errors.

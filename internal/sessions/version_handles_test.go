@@ -322,12 +322,16 @@ type sourceChangedPlayback struct {
 	fallbackCalls int
 	onExactFail   func()
 	exactRelease  string
+	sameTierCopy  string
 }
 
 func (p *sourceChangedPlayback) PrepareSurface(ctx context.Context, v *core.User, key core.RatingKey, caps core.ClientCaps, release string, exact bool) (*core.PlaySession, error) {
+	selector := ""
 	if exact {
 		p.exactCalls++
-		if release != p.exactRelease {
+		if core.PlaybackVersionOfferDetails(ctx, release).SameTier && p.sameTierCopy != "" {
+			selector, release = release, p.sameTierCopy
+		} else if release != p.exactRelease {
 			if p.onExactFail != nil {
 				p.onExactFail()
 			}
@@ -343,7 +347,7 @@ func (p *sourceChangedPlayback) PrepareSurface(ctx context.Context, v *core.User
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	ps.Resolution = &core.Resolution{Release: core.Release{ID: release}}
+	ps.Resolution = &core.Resolution{Release: core.Release{ID: release}, VersionSelector: selector}
 	ps.Info.Duration = 2*time.Hour + 16*time.Minute + 20*time.Second
 	ps.Info.Estimated = false
 	return ps, nil
@@ -426,6 +430,16 @@ func TestExplicitReplayRefusesWhenReleaseRevisionChanges(t *testing.T) {
 	req.Intent.AllowVersionFallback = true
 	if _, err := broker.Plan(ctx, req); !errors.Is(err, core.ErrVersionUnavailable) || playback.fallbackCalls != 0 {
 		t.Fatalf("listed pick changed sources: fallback=%d, err=%v", playback.fallbackCalls, err)
+	}
+
+	service.(frontend.VersionOfferRecorder).RememberVersionOffer(scope, handle, core.ReleaseVariant{
+		ID: "stale-release", Release: core.Release{ID: "stale-release", Info: core.ReleaseInfo{Height: 1080}},
+	})
+	playback.sameTierCopy = "equivalent-release"
+	recovered, err := broker.Plan(ctx, req)
+	if err != nil || recovered.ReleaseID != "equivalent-release" || recovered.VersionHandle != handle ||
+		recovered.AutoSelectionReason != "" || playback.fallbackCalls != 0 {
+		t.Fatalf("listed pick did not retain its version on same-tier recovery: plan=%+v err=%v", recovered, err)
 	}
 
 	// A persisted slot handle survives the node-local menu cache. Recover its

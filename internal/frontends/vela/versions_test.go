@@ -293,7 +293,7 @@ func TestVelaVersionsEndpointAndChoiceClearing(t *testing.T) {
 				},
 			},
 			{
-				ID: frontend.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUifQ", Pinned: true, Availability: frontend.VersionCached,
+				ID: "slot:alt1", Pinned: true, Availability: frontend.VersionCached,
 				Release: frontend.Release{
 					ID: "rel-1080p-webdl", Size: 7 << 30,
 					Name:   "The.Matrix.1999.1080p.WEB-DL.DDP5.1.Atmos.H.264-OTHERGRP",
@@ -307,7 +307,7 @@ func TestVelaVersionsEndpointAndChoiceClearing(t *testing.T) {
 			},
 		},
 	}
-	handles := &versionsHandlesFake{item: movieKey, toUUID: map[string]string{"slot:auto": hAuto, "rel-1080p-webdl": hAlt}}
+	handles := &versionsHandlesFake{item: movieKey, toUUID: map[string]string{"slot:auto": hAuto, "slot:alt1": hAlt}}
 	handler := mountVersionsVela(t, movieKey, editions, handles, &versionsSessionsFake{})
 
 	// 1. Capabilities advertises features.versions.available = true.
@@ -462,17 +462,18 @@ func TestVelaPlaybackWithVersionAndInSessionVersionSwitch(t *testing.T) {
 	movieGUID := ids.RatingKeyGUID(movieKey)
 	hAuto := "11111111-1111-4111-8111-111111111111"
 	hAlt := "22222222-2222-4222-8222-222222222222"
+	hSlow := "33333333-3333-4333-8333-333333333333"
 	hPlayingAuto := "55555555-5555-4555-8555-555555555555"
 	hPlayingSlow := "44444444-4444-4444-8444-444444444444"
 
 	editions := &versionsEditionsFake{
 		slots: []frontend.ReleaseVariant{
 			{ID: frontend.KindAutoVersionID, Auto: true, Availability: frontend.VersionInstant, Release: frontend.Release{ID: "rel-dv-remux", Info: frontend.ReleaseInfo{Height: 2160, Source: frontend.Source("remux"), DolbyVision: true}}},
-			{ID: frontend.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUifQ", Availability: frontend.VersionCached, Release: frontend.Release{ID: "rel-1080p-webdl", Info: frontend.ReleaseInfo{Height: 1080, Source: frontend.Source("webdl")}}},
-			{ID: frontend.VersionSelectorPrefix + "eyJrIjoidGllciIsImgiOjIxNjB9", Availability: frontend.VersionFetch, Release: frontend.Release{ID: "rel-slow", Info: frontend.ReleaseInfo{Height: 2160, Source: frontend.Source("bluray")}}},
+			{ID: "slot:alt1", Availability: frontend.VersionCached, Release: frontend.Release{ID: "rel-1080p-webdl", Info: frontend.ReleaseInfo{Height: 1080, Source: frontend.Source("webdl")}}},
+			{ID: "slot:slow", Availability: frontend.VersionFetch, Release: frontend.Release{ID: "rel-slow", Info: frontend.ReleaseInfo{Height: 2160, Source: frontend.Source("bluray")}}},
 		},
 	}
-	handles := &versionsHandlesFake{item: movieKey, toUUID: map[string]string{frontend.KindAutoVersionID: hAuto, "rel-1080p-webdl": hAlt, "rel-slow": hPlayingSlow, "rel-dv-remux": hPlayingAuto}}
+	handles := &versionsHandlesFake{item: movieKey, toUUID: map[string]string{frontend.KindAutoVersionID: hAuto, "slot:alt1": hAlt, "slot:slow": hSlow, "rel-slow": hPlayingSlow, "rel-dv-remux": hPlayingAuto}}
 	sess := &versionsSessionsFake{}
 	handler := mountVersionsVela(t, movieKey, editions, handles, sess)
 
@@ -510,7 +511,7 @@ func TestVelaPlaybackWithVersionAndInSessionVersionSwitch(t *testing.T) {
 	preparing := true
 	retiring := false
 	sess.switchFunc = func(_ context.Context, _ frontend.SessionAccess, id, ver string, pos time.Duration) (frontend.PlayPlan, error) {
-		if ver == hPlayingSlow && preparing {
+		if ver == hSlow && preparing {
 			return frontend.PlayPlan{}, &frontend.PreparingError{RetryAfter: 5 * time.Second}
 		}
 		if retiring {
@@ -526,7 +527,7 @@ func TestVelaPlaybackWithVersionAndInSessionVersionSwitch(t *testing.T) {
 			ReleaseID:     "rel-slow",
 		}, nil
 	}
-	cmdBody := `{"idempotencyKey":"switch-slow","kind":"version","versionId":"` + hPlayingSlow + `","sourceGeneration":1,"seekGeneration":1}`
+	cmdBody := `{"idempotencyKey":"switch-slow","kind":"version","versionId":"` + hSlow + `","sourceGeneration":1,"seekGeneration":1}`
 	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, velaReq("POST", "/vela/v0/sessions/"+playResp.SessionID+"/commands", cmdBody))
 	if w.Code != 503 || w.Header().Get("Retry-After") != "5" || !strings.Contains(w.Body.String(), `"version_preparing"`) {

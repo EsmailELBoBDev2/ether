@@ -130,6 +130,13 @@ func formatReleasesFailedError(s string) (string, bool) {
 	return fmt.Sprintf("every release failed (%s tried): %s", count, detail), true
 }
 
+func versionCopyTimelineEvent() TimelineEvent {
+	return TimelineEvent{
+		Kind: "version_copy", Level: "info",
+		Message: "Picked copy unavailable; playing another copy of the same version",
+	}
+}
+
 func (m *Manager) recordTimeline(s *session, ev TimelineEvent) {
 	if m == nil || m.deps.Timeline == nil || s == nil || !s.timelineEnabled || s.id == "" {
 		return

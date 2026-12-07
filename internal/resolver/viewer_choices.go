@@ -218,7 +218,7 @@ func (s *Service) RecordViewerChoice(ctx context.Context, userID int64, title *c
 	// Only store non-auto logical slot selectors; concrete release ids live in
 	// rel.ID so slots can be reused across episodes.
 	storedSelector := ""
-	if slot, ok := parseVersionSlot(selector); ok && slot.Kind != "auto" {
+	if slot, ok := parseVersionSlot(selector); ok && slot.Kind != "auto" && slot.Kind != "copy" {
 		storedSelector = selector
 	}
 	now := s.now()

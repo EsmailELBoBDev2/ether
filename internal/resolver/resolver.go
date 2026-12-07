@@ -1810,6 +1810,12 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// tiers the client allows and never up to Auto/4K.
 	if slot, ok := parseVersionSlot(req.Prefer); ok {
 		plan := s.configuredSlots(profile, req.Client, core.MaxVariants, nil)
+		if slot.Kind == "copy" {
+			if !core.PlaybackVersionOfferDetails(ctx, req.Prefer).SameTier {
+				return nil, core.ErrVersionUnavailable
+			}
+			plan = append(plan, slot)
+		}
 		if slot.Kind == "language" && slices.Contains(s.languageVersionLanguages(profile, req.User), slot.Language) {
 			// Language offers only compete for space in the menu. A language
 			// selector that was already issued can still be played.

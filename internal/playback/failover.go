@@ -52,7 +52,7 @@ var errRequireRemux = errors.New("playback: failover requires remux")
 // the warm entry, else the stored resume release when it was resolved for
 // the same profile. A picked version (prefer) accepts only that release.
 func (m *Manager) preparedResolution(ctx context.Context, s *session, profile core.QualityProfile, original, prefer string) (*core.Resolution, *probeCache, bool) {
-	if s.caps.BroadcastReadyRelease != "" {
+	if s.caps.BroadcastReadyRelease != "" || s.offer.SameTier {
 		return nil, nil, false
 	}
 	var res *core.Resolution
@@ -428,6 +428,9 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			}
 		}
 		rt.commitPendingRejections(m.ctx, m, s)
+		if s.offer.SameTier {
+			m.recordTimeline(s, versionCopyTimelineEvent())
+		}
 		s.mu.Lock()
 		s.tried = append(s.tried, tried...)
 		s.tried = append(s.tried, extraTried...)
@@ -944,7 +947,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			wrongContentSkips++
 			attempt--
 		}
-		if s.exact {
+		if s.exact && !s.offer.SameTier {
 			if errors.Is(err, frontend.ErrTrackSourceUnavailable) || errors.Is(err, core.ErrDownloadQueued) ||
 				errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrDownloadLimit) || errors.Is(err, core.ErrDownloadRefused) {
 				return nil, err
@@ -1139,6 +1142,9 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	ctx = core.WithPlaybackVersionOffer(ctx, s.prefer, s.offer)
 	ctx = releasehealth.WithLookupBudget(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
 	exclude := slices.Clone(*tried)
+	if s.offer.SameTier {
+		exclude = append(exclude, s.offer.Release.ID)
+	}
 	for _, id := range s.caps.BroadcastExclude {
 		if !m.ownerChoiceCovers(s, id) {
 			exclude = append(exclude, id)
@@ -1645,7 +1651,8 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		m.dropGeneration(g)
 		return nil, frontend.ErrVersionUnavailable
 	}
-	if s.offer.Release.ID != "" && !s.versionFallback.Allows(res.Release, mi) {
+	if s.offer.Release.ID != "" && (!s.versionFallback.Allows(res.Release, mi) ||
+		(s.offer.SameTier && res.Release.ID == s.offer.Release.ID)) {
 		m.dropGeneration(g)
 		return nil, s.offer.Unavailable()
 	}
@@ -3439,6 +3446,9 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 			selector = g.res.VersionSelector
 		} else {
 			selector = s.prefer
+		}
+		if selector == core.VersionCopySelector {
+			selector = g.releaseID()
 		}
 	}
 	rec := resumeRecord{

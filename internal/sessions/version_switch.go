@@ -130,10 +130,6 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	isAuto := core.IsAutoVersionSelector(selector)
 	exact := !isAuto
 	targetSelector = core.ExactVersionRelease(selector, offered)
-	if exact && chosen != nil && chosen.Availability == core.VersionUnavailable && chosen.Release.Protocol != core.ProtocolTorrent &&
-		(chosen.Release.ID == targetSelector || chosen.ID == targetSelector) {
-		return frontend.PlayPlan{}, &core.PickedVersionError{}
-	}
 	if exact && targetSelector == "" {
 		targetSelector = selector
 	}
@@ -208,20 +204,37 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 		if offered.Availability == core.VersionFetch && offered.Release.Protocol == core.ProtocolTorrent {
 			wait = versionSwitchFastWait
 		}
-		if exact {
-			ctx = b.exactVersionContext(core.WithExplicitPlay(ctx), s.public.Item, targetSelector, offered)
-		}
-		if switcher, ok := playback.(interface {
-			PrepareVersionSwitch(context.Context, time.Duration, *core.User, core.RatingKey, core.ClientCaps, string, bool, string) (*core.PlaySession, error)
-		}); ok {
-			ps, err = switcher.PrepareVersionSwitch(ctx, wait, viewer, s.public.Item, caps, targetSelector, exact, s.playID)
-		} else if within, ok := playback.(core.PlaybackPrepareWithin); ok {
-			ps, err = within.PrepareWithin(ctx, wait, viewer, s.public.Item, caps, targetSelector, exact)
-		} else {
-			if chosen != nil && chosen.Availability == core.VersionFetch {
-				return frontend.PlayPlan{}, core.ErrVersionUnavailable
+		open := func(openCtx context.Context, target string) (*core.PlaySession, error) {
+			if switcher, ok := playback.(interface {
+				PrepareVersionSwitch(context.Context, time.Duration, *core.User, core.RatingKey, core.ClientCaps, string, bool, string) (*core.PlaySession, error)
+			}); ok {
+				return switcher.PrepareVersionSwitch(openCtx, wait, viewer, s.public.Item, caps, target, exact, s.playID)
 			}
-			ps, err = playback.PrepareSurface(ctx, viewer, s.public.Item, caps, targetSelector, exact)
+			if within, ok := playback.(core.PlaybackPrepareWithin); ok {
+				return within.PrepareWithin(openCtx, wait, viewer, s.public.Item, caps, target, exact)
+			}
+			if offered.Availability == core.VersionFetch {
+				return nil, core.ErrVersionUnavailable
+			}
+			return playback.PrepareSurface(openCtx, viewer, s.public.Item, caps, target, exact)
+		}
+		openCtx := ctx
+		if exact {
+			ctx = core.WithExplicitPlay(ctx)
+			openCtx = b.exactVersionContext(ctx, s.public.Item, targetSelector, offered)
+		}
+		if exact && chosen != nil && chosen.Availability == core.VersionUnavailable && chosen.Release.Protocol != core.ProtocolTorrent &&
+			(chosen.Release.ID == targetSelector || chosen.ID == targetSelector) {
+			err = &core.PickedVersionError{}
+		} else {
+			ps, err = open(openCtx, targetSelector)
+		}
+		if exact && err != nil {
+			offered = b.listedVersionOffer(s.public.Item, targetSelector, offered)
+			ps, err = core.RetryVersionCopy(ctx, offered, "", err, open)
+			if err == nil && ps != nil {
+				targetSelector = ps.Resolution.Release.ID
+			}
 		}
 	}
 	if err != nil {

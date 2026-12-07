@@ -1052,8 +1052,27 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			prepareCtx = b.exactVersionContext(ctx, req.Item, release, versionDeliveryFacts(chosen, offered))
 		}
 		ps, err = b.prepareSurface(prepareCtx, playback, v, req.Item, req.Caps, release, prepareExact)
+		if err != nil && allowListedLookup && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) {
+			offered = b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered))
+			audio := ""
+			if track, _ := selectedOfferedAudio(&req.Intent, offered.Info); track != nil {
+				audio = track.Language
+			}
+			ps, err = core.RetryVersionCopy(ctx, offered, audio, err, func(copyCtx context.Context, slot string) (*core.PlaySession, error) {
+				return b.prepareSurface(copyCtx, playback, v, req.Item, req.Caps, slot, true)
+			})
+			if err == nil && ps != nil {
+				release = ps.Resolution.Release.ID
+				if req.Intent.SubtitleSet && req.Intent.Options.SubtitleStream >= 0 {
+					req.Intent.SubtitleSet, req.Intent.Options.SubtitleStream = false, -1
+				}
+				if req.Intent.SubtitleOrdinal != nil && *req.Intent.SubtitleOrdinal >= 0 {
+					req.Intent.SubtitleOrdinal = nil
+				}
+			}
+		}
 		_, boundedPrepare := ctx.Value(prepareDeadlineKey{}).(time.Time)
-		// Only automatic choices can reopen on a different release. A source
+		// Automatic choices can reopen without a version constraint. A source
 		// still preparing (ErrPrepareSlow) is not a failed choice: its flight
 		// keeps running for the retry, so no other release is started here.
 		if err != nil && !(boundedPrepare && errors.Is(err, core.ErrPrepareSlow)) && !discStart && detail == nil && req.ExpectedSourceETag == "" && (rememberedFallback || autoRelease) {

@@ -915,7 +915,8 @@ func (m *Manager) reserve(ctx context.Context, user *core.User, caps core.Client
 	pending := core.PlaySession{
 		ID: pendingID(node, id), Key: id.key, UserID: user.ID, Username: user.Username,
 		ClientID: caps.ClientID, Client: caps, StartedAt: m.now(), PlaybackGroup: group,
-		Liveness: core.SessionLivenessStarting,
+		Liveness: core.SessionLivenessStarting, PreparedOnly: true,
+		IndependentRead: id.staticRead || id.discNavigation,
 	}
 	m.reservations[id] = pending
 	m.pending[user.ID]++

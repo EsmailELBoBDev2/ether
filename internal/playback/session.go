@@ -624,6 +624,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 	caps.NoVideoTranscode = s.noVideoTranscodeActive()
 	ps := &core.PlaySession{
 		PreparedOnly:      s.preparedOnly,
+		IndependentRead:   s.ident.staticRead || s.ident.discNavigation,
 		OriginalRevision:  s.originalRevision,
 		ID:                s.id,
 		UserID:            s.ident.userID,

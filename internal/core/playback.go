@@ -274,14 +274,17 @@ type PlaySession struct {
 	// PreparedOnly marks a source reserved for planning but not opened by a
 	// frontend. Cluster snapshots carry it for owner Activity.
 	PreparedOnly bool `json:"preparedOnly,omitempty"`
-	ID           string
-	UserID       int64
-	ClientID     string
-	Key          RatingKey
-	Resolution   *Resolution
-	Source       MediaSource // swaps on failover; read through Playback.Source
-	Info         MediaInfo
-	StartedAt    time.Time
+	// IndependentRead separates file reads and disc navigation from ordinary
+	// playback when a device prepares another source for the same title.
+	IndependentRead bool `json:"independentRead,omitempty"`
+	ID              string
+	UserID          int64
+	ClientID        string
+	Key             RatingKey
+	Resolution      *Resolution
+	Source          MediaSource // swaps on failover; read through Playback.Source
+	Info            MediaInfo
+	StartedAt       time.Time
 
 	// Status for the admin dashboard and /status/sessions, filled on the
 	// snapshots Playback returns.

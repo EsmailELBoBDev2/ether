@@ -55,9 +55,7 @@ func (s *Server) designerPageActive() bool {
 }
 
 func (s *Server) pageUsesSuggestionSlots(ctx context.Context, pr *Request, section string) bool {
-	designer, ok := s.recommender().(interface {
-		PageUsesSuggestionSlots(context.Context, *frontend.User, string) bool
-	})
+	designer, ok := s.recommender().(frontend.SuggestionSlotPageSource)
 	return ok && designer.PageUsesSuggestionSlots(ctx, pr.User, section)
 }
 

@@ -1,11 +1,19 @@
 package app
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
+	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 )
 
 func TestDVRLibraryItems(t *testing.T) {
@@ -57,5 +65,58 @@ func TestDVRLibraryItems(t *testing.T) {
 	srcs, err := dvrResolve(t.Context(), tv[len(tv)-1])
 	if err == nil || len(srcs) != 0 {
 		t.Fatalf("a missing file resolved: %+v", srcs)
+	}
+}
+
+func TestPlexPlayQueueForDVRRecording(t *testing.T) {
+	a := setupTestAppOwner(t)
+	ctx := t.Context()
+	root := t.TempDir()
+	path := filepath.Join(root, "recording.ts")
+	if err := os.WriteFile(path, []byte("recording"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kind := dvrKinds()[0]
+	rt := a.pluginsRT
+	if _, err := rt.kindCatalog.RegisterHostKind(ctx, adapters.HostKind{
+		PluginID: dvrLibraryPlugin, Kind: kind, Root: func() string { return root }, Resolve: dvrResolve,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tv, _ := dvrLibraryItems([]dvr.Recording{{
+		ID: "queue", Status: dvr.JobCompleted, Path: path, DurationMS: 60000,
+		Programme: dvr.Programme{Title: "Show", EpisodeTitle: "Recorded episode", Season: 1, Episode: 1, Start: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
+	}})
+	if _, err := rt.pluginitems.UpsertItems(ctx, dvrLibraryPlugin, kind.Key, tv); err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := rt.pluginitems.GetByExternal(ctx, dvrLibraryPlugin, kind.Key, "rec-queue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := "/library/metadata/" + item.Key.String()
+	query := url.Values{"type": {"video"}, "uri": {"server://" + a.cfg.Read().Server.MachineIdentifier + "/com.plexapp.plugins.library" + metadata}}
+	req := httptest.NewRequest(http.MethodPost, "/playQueues?"+query.Encode(), nil)
+	req.Header.Set("X-Plex-Token", "test-owner")
+	req.Header.Set("X-Plex-Client-Identifier", "dvr-queue")
+	req.Header.Set("Accept", "application/json")
+	rec := httptest.NewRecorder()
+	a.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("play queue returned %d: %s", rec.Code, rec.Body)
+	}
+	var response struct {
+		MediaContainer model.MediaContainer
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	items := response.MediaContainer.Metadata
+	if len(items) != 1 || len(items[0].Media) != 1 || len(items[0].Media[0].Part) != 1 {
+		t.Fatalf("expected one recording with one Media/Part: %s", rec.Body)
+	}
+	media := items[0].Media[0]
+	if media.ID != int64(item.Key) || media.Part[0].ID != int64(item.Key) || media.Part[0].Key == "" {
+		t.Fatalf("expected the recording's Media and playable Part: %s", rec.Body)
 	}
 }

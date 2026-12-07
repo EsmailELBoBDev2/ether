@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FEATURED_BANNER,
   loadDraft,
@@ -11,6 +11,7 @@ import {
   type PageRow,
   type RowPage,
 } from "../lib/pages";
+import { api } from "../lib/api";
 import { recommendationContext } from "../lib/recommendations";
 import { blankSpec } from "../lib/rules";
 import { calls, renderApp } from "./harness";
@@ -68,6 +69,37 @@ describe("Recommendations designer", () => {
     // No row list outside the page.
     expect(screen.queryByRole("tab", { name: "Overrides" })).toBeNull();
     expect(screen.getByRole("heading", { name: "Home Screens" })).toBeInTheDocument();
+  });
+
+  it("clears rows on each viewer switch and ignores a superseded preview", async () => {
+    await home();
+    const build = screen.getByRole("region", { name: "#1: Continue Watching" });
+    expect(within(build).getAllByRole("img").length).toBeGreaterThan(0);
+
+    const responses: Array<(preview: PagePreview) => void> = [];
+    const empty: PagePreview = { rows: [], summary: { rows: 0, pinned: 0, auto: 0 } };
+    const preview = vi
+      .spyOn(api, "previewPage")
+      .mockImplementation(() => new Promise((resolve) => responses.push(resolve)));
+    try {
+      const selectViewer = async (name: RegExp) => {
+        fireEvent.click(screen.getByRole("button", { name: "Whose screen" }));
+        fireEvent.click(await screen.findByRole("menuitemradio", { name }, WAIT));
+        expect(screen.getAllByLabelText("Building the page").length).toBeGreaterThan(0);
+        expect(screen.queryByRole("region", { name: "#1: Continue Watching" })).toBeNull();
+      };
+      await selectViewer(/^Everyone/);
+      await waitFor(() => expect(preview).toHaveBeenCalledTimes(1), WAIT);
+      await selectViewer(/^Alex/);
+      await waitFor(() => expect(preview).toHaveBeenCalledTimes(2), WAIT);
+      expect(preview.mock.calls[0]?.[2]?.aborted).toBe(true);
+      await act(async () => responses[0]!(empty));
+      expect(screen.getAllByLabelText("Building the page").length).toBeGreaterThan(0);
+      await act(async () => responses[1]!(empty));
+      expect(screen.queryByLabelText("Building the page")).toBeNull();
+    } finally {
+      preview.mockRestore();
+    }
   });
 
   it("previews Everyone without selecting a viewer or showing their watch history", async () => {
@@ -191,7 +223,8 @@ describe("Recommendations designer", () => {
       within(drawer).getByRole("button", { name: "Move the existing row here" }),
     ).toBeInTheDocument();
     fireEvent.click(within(drawer).getByRole("button", { name: "Add another copy" }));
-    // The new rows preview in place, outlined as new, before anything is added.
+    // The copy is in the draft after one click, without saving the page.
+    expect(calls(fake, "PUT", "/pages/home")).toHaveLength(0);
     await waitFor(
       () => expect(screen.getByRole("region", { name: "#3: Top rated" })).toBeInTheDocument(),
       WAIT,
@@ -208,7 +241,6 @@ describe("Recommendations designer", () => {
     expect(added.scope.perLibrary).toBeFalsy();
     expect(added.id).toMatch(/^r[a-z0-9]{8}$/);
 
-    fireEvent.click(within(drawer).getByRole("button", { name: "Add to Home" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
     expect(screen.getByRole("button", { name: /^\d+ changes?$/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));

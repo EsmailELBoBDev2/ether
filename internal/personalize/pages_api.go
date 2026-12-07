@@ -194,12 +194,18 @@ func (e *Engine) CollectionUsage(ctx context.Context, collectionID string, pageN
 			editableEtherSource(src.Kind) && etherCollectionForSource(src) == collectionID
 	}
 	pages := e.Pages(ctx)
-	if strings.HasPrefix(collectionID, etherCollectionPrefix) {
-		addDefault := func(key core.PageKey) {
-			if page, saved := e.Page(ctx, key); !saved {
-				pages = append(pages, e.editableDefaultPage(ctx, page))
-			}
+	seen := make(map[core.PageKey]bool, len(pages))
+	for _, p := range pages {
+		seen[p.Key] = true
+	}
+	addDefault := func(key core.PageKey) {
+		if !seen[key] {
+			page, _ := e.Page(ctx, key)
+			pages = append(pages, e.editableDefaultPage(ctx, page))
+			seen[key] = true
 		}
+	}
+	if strings.HasPrefix(collectionID, etherCollectionPrefix) {
 		addDefault(core.PageHome)
 		for _, lib := range e.pageLibraries(ctx) {
 			for _, tab := range lib.RowsTabs {
@@ -273,12 +279,15 @@ func (e *Engine) pageCanPickCollection(ctx context.Context, p core.RowPage, info
 			return true
 		}
 	}
+	// A pick can be available to a viewer when an explicit row of the same
+	// kind suppresses that pick for Everyone but excludes that viewer.
 	for _, row := range p.Rows {
-		if row.Source.Kind == KindPickedByEther {
-			for _, viewer := range row.Placement.Audience.Viewers {
-				if eligible(viewer) {
-					return true
-				}
+		if row.Source.Kind != KindPickedByEther && row.Source.Kind != info.Kind {
+			continue
+		}
+		for _, viewer := range row.Placement.Audience.Viewers {
+			if eligible(viewer) {
+				return true
 			}
 		}
 	}

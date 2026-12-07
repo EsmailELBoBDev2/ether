@@ -331,10 +331,15 @@ export function originUseLabel(use: OriginUse): string {
 }
 
 /** One line for read-only summaries: "Home · Movies › Recommendations". */
-export function usedOnSummary(uses: CollectionUse[] | undefined, origin?: OriginUse): string {
+export function usedOnSummary(
+  uses: CollectionUse[] | undefined,
+  origin?: OriginUse,
+  pickedOn?: string[],
+): string {
   const pages = [
     ...(uses ?? []).map((u) => u.pageName),
     ...(origin ? [originUseLabel(origin)] : []),
+    ...(pickedOn ?? []),
   ];
   if (!pages.length) return uses ? t("Not on any page") : "…";
   return [...new Set(pages)].join(" · ");

@@ -1451,16 +1451,22 @@ export function createPagesMock(deps: Deps) {
   }
 
   function collectionUsage(id: string) {
+    const collection = deps.collections().find((c) => c.id === id);
     return pageKeys().flatMap((key) =>
       current(key)
         .page.rows.filter(
-          (row) => row.source.kind === "collection" && row.source.params?.collection === id,
+          ({ source }) =>
+            source.collectionId === id ||
+            (source.kind === "collection" && source.params?.collection === id) ||
+            (!source.collectionId &&
+              collection?.builtIn &&
+              collection.sources?.[0]?.kind === `ether-row:${source.kind}`),
         )
         .map((row) => ({
           page: key,
           pageName: pageName(key),
           rowId: row.id,
-          rowName: row.name || deps.collections().find((c) => c.id === id)?.name || "",
+          rowName: row.name || collection?.name || "",
           placement: row.placement.mode,
           position: row.placement.position,
         })),
@@ -1482,7 +1488,7 @@ export function createPagesMock(deps: Deps) {
           !page.rows.some((row) => row.source.kind === "top-rated")
         );
       })
-      .map((key) => pageName(key).split(" › ")[0]!);
+      .map(pageName);
   }
 
   function removeCollectionRows(id: string) {

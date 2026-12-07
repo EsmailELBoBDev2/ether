@@ -466,8 +466,7 @@ func (h *Handler) handleCollectionUsage(w http.ResponseWriter, r *http.Request) 
 	pickedOn := []string{}
 	for _, use := range uses {
 		if use.PickedByEther {
-			name, _, _ := strings.Cut(use.PageName, " › ")
-			pickedOn = append(pickedOn, name)
+			pickedOn = append(pickedOn, use.PageName)
 		} else {
 			explicit = append(explicit, use)
 		}

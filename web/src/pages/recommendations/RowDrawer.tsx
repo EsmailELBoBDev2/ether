@@ -2206,7 +2206,6 @@ export function RowDrawer({
   onChange,
   onAdd,
   movingExisting,
-  previewingCopy,
   onCollectionCreated,
   onAddCopy,
   onRemove,
@@ -2228,7 +2227,6 @@ export function RowDrawer({
   onChange: (r: PageRow) => void;
   onAdd: () => void;
   movingExisting?: boolean;
-  previewingCopy?: boolean;
   onCollectionCreated: () => void;
   onAddCopy?: () => void;
   onRemove?: () => void;
@@ -2422,22 +2420,20 @@ export function RowDrawer({
         adding ? (
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <span className="text-sm text-fg-muted">
-              {previewingCopy && !picking
-                ? t("Not added yet. Titles can differ because each title appears once per page.")
-                : row && source
-                  ? (addNote ??
-                    (replacing
-                      ? sourceTitle
-                      : fanOut.length > 1
-                        ? addSummary
-                        : t("Adds one row at #{at}", { at: pinnedAt ?? state.at })))
-                  : addSummary}
+              {row && source
+                ? (addNote ??
+                  (replacing
+                    ? sourceTitle
+                    : fanOut.length > 1
+                      ? addSummary
+                      : t("Adds one row at #{at}", { at: pinnedAt ?? state.at })))
+                : addSummary}
             </span>
             <div className="flex flex-wrap gap-2">
               <Button variant="ghost" onClick={onClose}>
                 {t("Cancel")}
               </Button>
-              {onAddCopy ? (
+              {onAddCopy && !picking ? (
                 <Button variant="outline" onClick={onAddCopy}>
                   {t("Add another copy")}
                 </Button>

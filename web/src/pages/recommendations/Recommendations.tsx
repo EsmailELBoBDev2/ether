@@ -597,7 +597,6 @@ interface Pending {
   beforeId: string | null;
   at: number;
   duplicate?: PageRow;
-  previewingCopy?: boolean;
 }
 
 export default function Recommendations() {
@@ -845,28 +844,34 @@ function PageEditor({
   }, [draft, pendingShown, incompleteAudience, saved, editingFor]);
 
   // ---- the live preview -------------------------------------------------------
-  const [previewResult, setPreviewResult] = useState<{ context: string; data: PagePreview } | null>(
-    null,
+  const atIso = at?.toISOString() ?? null;
+  const previewScope = useMemo(
+    () => ({ previewAs, atIso, editingFor }),
+    [previewAs, atIso, editingFor],
   );
-  const [previewFailure, setPreviewFailure] = useState<{ sig: string; error: unknown } | null>(
-    null,
-  );
+  const [previewResult, setPreviewResult] = useState<{
+    scope: typeof previewScope;
+    data: PagePreview;
+  } | null>(null);
+  const [previewFailure, setPreviewFailure] = useState<{
+    scope: typeof previewScope;
+    sig: string;
+    error: unknown;
+  } | null>(null);
   const [previewing, setPreviewing] = useState(false);
-  const atIso = (at ?? null)?.toISOString() ?? null;
   const previewSig = previewPage
     ? JSON.stringify({
         p: dirty || pendingShown ? previewPage : null,
         k: previewPage.key,
         r: previewPage.revision,
-        v: previewAs,
-        editingFor,
         refresh: previewRefresh,
-        atIso,
       })
     : null;
   const contextKey = JSON.stringify([pageKey, editingFor, previewAs, atIso]);
   const dedupeContext = JSON.stringify([pageKey, previewAs, atIso]);
-  const response = previewResult?.context === contextKey ? previewResult.data : null;
+  // Keep the last result during draft edits, but discard it on every viewer or time switch.
+  if (previewResult && previewResult.scope !== previewScope) setPreviewResult(null);
+  const response = previewResult?.scope === previewScope ? previewResult.data : null;
   const previewRating =
     previewAs != null
       ? (limits[previewAs] ??
@@ -892,14 +897,17 @@ function PageEditor({
       },
     };
   }, [response, previewRating, locale]);
-  const previewError = previewFailure?.sig === previewSig ? previewFailure?.error : null;
+  const previewError =
+    previewFailure?.scope === previewScope && previewFailure.sig === previewSig
+      ? previewFailure.error
+      : null;
   const previewContext = useMemo(
     () => ({
       ...(previewAs !== null ? { viewer: previewAs } : {}),
       at: atIso ?? new Date().toISOString(),
       // Use the same instant for the page and the Content tab, including when set to Now.
     }),
-    [previewAs, atIso, previewSig],
+    [previewScope, previewSig],
   );
   useEffect(() => {
     if (!previewSig || !previewPage) return;
@@ -917,11 +925,12 @@ function PageEditor({
         )
         .then((p) => {
           if (ctl.signal.aborted) return;
-          setPreviewResult({ context: contextKey, data: p });
+          setPreviewResult({ scope: previewScope, data: p });
           setPreviewFailure(null);
         })
         .catch((e) => {
-          if (!ctl.signal.aborted && !isAbort(e)) setPreviewFailure({ sig: previewSig, error: e });
+          if (!ctl.signal.aborted && !isAbort(e))
+            setPreviewFailure({ scope: previewScope, sig: previewSig, error: e });
         })
         .finally(() => {
           if (!ctl.signal.aborted) setPreviewing(false);
@@ -933,7 +942,7 @@ function PageEditor({
     };
     // previewSig captures every input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewSig, contextKey]);
+  }, [previewSig, previewScope]);
 
   // ---- derived ----------------------------------------------------------------------
   const viewerById = useMemo(() => new Map((viewers ?? []).map((v) => [v.id, v])), [viewers]);
@@ -1281,10 +1290,15 @@ function PageEditor({
     };
     return pinRowsInListOrder(insertRow(page, row, entry.beforeId));
   }
-  const commitAdd = () => {
-    if (!pending || !pendingComplete) return;
-    update((p) => insertPending(p, pending), pending.row.id);
+  const addToDraft = (entry: Pending) => {
+    update((p) => insertPending(p, entry), entry.row.id);
     closeDrawer();
+  };
+  const commitAdd = () => {
+    if (pending && pendingComplete) addToDraft(pending);
+  };
+  const commitCopy = () => {
+    if (pending?.duplicate) addToDraft({ ...pending, row: pending.duplicate });
   };
   const removeStoredRow = (rowId: string, scope = editingFor) => {
     const row = rowOf(rowId);
@@ -2956,25 +2970,11 @@ function PageEditor({
         onChange={updateRow}
         onAdd={commitAdd}
         movingExisting={Boolean(pending?.duplicate)}
-        previewingCopy={Boolean(pending?.previewingCopy)}
         onCollectionCreated={() => {
           void sources.reload();
           void collectionSpecs.reload();
         }}
-        onAddCopy={
-          pending?.duplicate
-            ? () =>
-                setPending({
-                  ...pending,
-                  row: {
-                    ...pending.duplicate!,
-                    placement: withMode(pending.duplicate!.placement, "auto"),
-                  },
-                  duplicate: undefined,
-                  previewingCopy: true,
-                })
-            : undefined
-        }
+        onAddCopy={pending?.duplicate ? commitCopy : undefined}
         onRemove={removeOpen}
         removeLabel={
           drawerOwnRow

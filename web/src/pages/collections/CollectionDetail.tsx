@@ -366,7 +366,11 @@ export function CollectionDetail({
           <Readout
             icon={<LayoutList size={13} />}
             label={t("Used on")}
-            value={usage.data?.length || !automaticUse ? usedOnSummary(usage.data) : automaticUse}
+            value={
+              usage.data?.length || !automaticUse
+                ? usedOnSummary(usage.data, undefined, usage.pickedOn)
+                : automaticUse
+            }
             detail={
               template
                 ? t("Add it to a page once it's saved")

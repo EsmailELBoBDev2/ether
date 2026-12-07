@@ -351,9 +351,7 @@ export default function CollectionEditor() {
       : undefined;
   const hidePreview = choosingStart || incompleteSource || needsRule;
   const usagePages = [
-    ...new Map(
-      usage.data?.map((use) => [use.page, use.pageName.split(" › ")[0] ?? use.pageName]),
-    ).values(),
+    ...new Set([...(usage.data ?? []).map((use) => use.pageName), ...(usage.pickedOn ?? [])]),
   ];
   const pages = new Intl.ListFormat(locale, { style: "long", type: "conjunction" }).format(
     usagePages,
@@ -915,7 +913,7 @@ export default function CollectionEditor() {
               />
             </div>
           </div>
-          <Button variant="ghost" disabled={saving} onClick={() => void placeSaved(savedId, true)}>
+          <Button disabled={saving} onClick={() => void placeSaved(savedId, true)}>
             {t("Choose another page")}
           </Button>
           {privatePlacement ? (
@@ -1229,7 +1227,9 @@ export default function CollectionEditor() {
                     {spec.id || originUse ? (
                       <Badge variant="secondary">
                         {(!usage.data?.length && !originUse && automaticUseLabel(usage.pickedOn)) ||
-                          t("Used on: {pages}", { pages: usedOnSummary(usage.data, originUse) })}
+                          t("Used on: {pages}", {
+                            pages: usedOnSummary(usage.data, originUse, usage.pickedOn),
+                          })}
                       </Badge>
                     ) : null}
                     <Badge variant="secondary">{refreshBadge(spec.refresh)}</Badge>

@@ -2,7 +2,9 @@ package sessions
 
 import (
 	"net/http"
+	"net/url"
 	"regexp"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -27,6 +29,9 @@ func (b *Broker) redirectOriginal(w http.ResponseWriter, r *http.Request, s *bro
 			return false
 		}
 	}
+	if requestQueryCredential(r.URL) {
+		return false
+	}
 	if ranges := r.Header.Values("Range"); len(ranges) > 0 && (len(ranges) != 1 || !directByteRange.MatchString(ranges[0])) {
 		return false
 	}
@@ -42,4 +47,26 @@ func (b *Broker) redirectOriginal(w http.ResponseWriter, r *http.Request, s *bro
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	http.Redirect(w, r, link.URL, http.StatusTemporaryRedirect)
 	return true
+}
+
+// requestQueryCredential reports whether the request URL carries a viewer
+// credential in its query string. Native players frequently ignore
+// Referrer-Policy on redirects, so a direct 307 would expose a standing
+// Jellyfin/Emby/Plex token to the third-party host in the Referer header.
+func requestQueryCredential(u *url.URL) bool {
+	if u == nil || u.RawQuery == "" {
+		return false
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return true
+	}
+	for key := range q {
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "api_key", "apikey", "x-emby-token", "x-mediabrowser-token", "x-emby-authorization",
+			"x-plex-token", "authorization", "token", "access_token", "x-ether-delivery-token":
+			return true
+		}
+	}
+	return false
 }

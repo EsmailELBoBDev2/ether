@@ -872,6 +872,10 @@ func (f *remoteFile) adopt(p Payload) {
 		// to the right place.
 		f.pl.URL, f.pl.Expires, f.pl.RefreshAt, f.pl.noCache = p.URL, p.Expires, p.RefreshAt, p.noCache
 		f.pl.Provider, f.pl.Kind, f.pl.TorrentID, f.pl.FileID, f.pl.Link, f.pl.Zip = p.Provider, p.Kind, p.TorrentID, p.FileID, p.Link, p.Zip
+		f.pl.Redirectable, f.pl.PlainAddonStream = p.Redirectable, p.PlainAddonStream
+		f.pl.MediaLink, f.pl.PluginStream, f.pl.StreamProvider = p.MediaLink, p.PluginStream, p.StreamProvider
+		f.pl.Headers, f.pl.Origin = p.Headers, p.Origin
+		f.pl.DirectRedirectUnsafe, f.pl.directUnresolved = p.DirectRedirectUnsafe, p.directUnresolved
 		f.pl.OnReplayEdge = p.OnReplayEdge // a provider link arrives unmarked; a resumed replay stays marked
 		f.routeDegraded = false            // the provider's new route answers for itself; any old hunt is moot
 		f.gen++
@@ -2197,9 +2201,15 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				served.host = resp.Request.URL.Host
 			}
 			f.mu.Lock()
-			if final := resp.Request.URL.String(); payload.IsDirect() && final != u && f.gen == gen {
-				// Read the addon's redirect target directly until it fails.
-				f.pl.URL = final
+			if payload.IsDirect() && f.gen == gen {
+				if final := resp.Request.URL.String(); final != u {
+					// Read the addon's redirect target directly until it fails.
+					f.pl.URL = final
+				}
+				if st, _ := resp.Request.Context().Value(directHopStateKey{}).(*directHopState); st != nil && st.unsafe {
+					f.pl.DirectRedirectUnsafe = true
+				}
+				f.pl.directUnresolved = false
 			}
 			if served.host != "" && f.gen == gen {
 				f.spanHost, f.spanGen = served.host, gen

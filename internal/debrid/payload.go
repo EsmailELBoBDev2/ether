@@ -73,6 +73,13 @@ type Payload struct {
 	OnReplayEdge bool `json:"onReplayEdge,omitempty"`
 	// PlainAddonStream records that the add-on declared no request headers.
 	PlainAddonStream bool `json:"plainAddonStream,omitempty"`
+	// DirectRedirectUnsafe marks a direct HTTP stream whose redirect chain
+	// crossed a non-HTTPS or outbound-proxied hop and therefore must relay.
+	DirectRedirectUnsafe bool `json:"directRedirectUnsafe,omitempty"`
+	// directUnresolved marks a direct HTTP stream whose URL was reset back to
+	// its add-on redirector Link after a failure and has not yet been resolved
+	// to a verified 206 media destination.
+	directUnresolved bool
 	// Redirectable records the provider's promise that a player can fetch
 	// URL unaided (Debridge). It travels with URL and is replaced with it.
 	Redirectable bool                `json:"redirectable,omitempty"`

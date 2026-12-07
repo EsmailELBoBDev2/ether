@@ -584,6 +584,9 @@ func (b *addonBackend) convert(ctx context.Context, rec plugins.Record, req core
 		if ex, ok := extras[src]; ok {
 			rel.Info.Languages = mergeLanguages(rel.Info.Languages, ex.langs)
 		}
+		if rec.Manifest.Ether != nil {
+			rel.PluginStream = true
+		}
 		rel.TitleIDs = req.IDs
 		rel.TitleIDsEchoed = true
 		byStream[ordinaryAt[src]] = rel

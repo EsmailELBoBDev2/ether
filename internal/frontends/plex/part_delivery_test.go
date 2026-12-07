@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/resolver"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 // server.mediaDelivery = "redirect": what an authorised direct-play part read is answered
@@ -99,7 +101,12 @@ func deliveryFixture(t *testing.T, delivery string) (*fixture, *deliveryEngine, 
 			return ""
 		}
 		return surface
-	}, DataDir: t.TempDir()})
+	}, DataDir: t.TempDir(), ValidatePublicURL: (&safefetch.Guard{LookupIP: func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == deliveryEdgeHost {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		}
+		return nil, safefetch.ErrBlocked
+	}}).ValidatePublicURL})
 	if err != nil {
 		t.Fatal(err)
 	}

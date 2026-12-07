@@ -2,11 +2,17 @@ package playback
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
+	"net/netip"
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
 // providerURL is the signed provider link a fake delivery source hands out.
@@ -19,14 +25,21 @@ const providerURL = "https://nexus-001.example/dld/token123"
 // interface the playback layer asserts on is still promoted.
 type deliverySource struct {
 	*fakeSource
+	link *core.DirectSourceLink
 }
 
 func (s *deliverySource) DirectURL() (core.DirectSourceLink, bool) {
+	if s.link != nil {
+		return *s.link, true
+	}
 	return core.DirectSourceLink{URL: providerURL, Provider: "TorBox", Edge: "nexus-001.example"}, true
 }
 
 // deliveryEngine opens every release with a deliverySource.
-type deliveryEngine struct{ *fakeEngine }
+type deliveryEngine struct {
+	*fakeEngine
+	link *core.DirectSourceLink
+}
 
 func (e *deliveryEngine) Open(ctx context.Context, releaseID string, nzb []byte) (core.MediaSource, error) {
 	src, err := e.fakeEngine.Open(ctx, releaseID, nzb)
@@ -37,15 +50,32 @@ func (e *deliveryEngine) Open(ctx context.Context, releaseID string, nzb []byte)
 	if !ok {
 		return src, nil
 	}
-	return &deliverySource{fakeSource: fs}, nil
+	return &deliverySource{fakeSource: fs, link: e.link}, nil
+}
+
+func deliveryTestValidator(allowedHosts ...string) func(context.Context, string) error {
+	allowed := make(map[string]bool, len(allowedHosts))
+	for _, host := range allowedHosts {
+		allowed[host] = true
+	}
+	g := &safefetch.Guard{
+		LookupIP: func(_ context.Context, host string) ([]netip.Addr, error) {
+			if allowed[host] {
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			}
+			return nil, safefetch.ErrBlocked
+		},
+	}
+	return g.ValidatePublicURL
 }
 
 // deliveryHarness wires the playback fakes so that every source they open can
 // be redirected to, which is the precondition the gate is asked about.
 func deliveryHarness(t *testing.T, rels []*fakeRelease, ids []string) *harness {
 	t.Helper()
-	return newHarness(t, rels, ids, func(h *harness, _ *Options) {
+	return newHarness(t, rels, ids, func(h *harness, opts *Options) {
 		h.testEngine = &deliveryEngine{fakeEngine: h.engine}
+		opts.ValidatePublicURL = deliveryTestValidator("nexus-001.example", "media.example")
 	})
 }
 
@@ -256,19 +286,134 @@ func TestRedirectRetryRelaysSessionAndQuarantinesHost(t *testing.T) {
 }
 
 func TestAddonDeliveryRefusesConfiguredCredentials(t *testing.T) {
+	nonJSONB64 := base64.RawStdEncoding.EncodeToString([]byte("rd_key=nonjson-secret|sort=size"))
+	stdB64WithSlash := base64.StdEncoding.EncodeToString([]byte(`{"tok":"slash?secret>>1"}`))
+	shiftedBlob := base64.RawURLEncoding.EncodeToString([]byte(`{"key":"provider-secret"}`))
+	escapedStdBlob := url.PathEscape(base64.StdEncoding.EncodeToString([]byte(`{"a":"??provider-secret"}`)))
+
 	cfg := config.Config{
-		Indexers: []config.Indexer{{Kind: config.IndexerKindStremio, URL: "https://addon.example/mode=video%7Ckey=manifest-secret/manifest.json"}},
-		Debrid:   config.Debrid{Providers: []config.DebridProvider{{APIKey: "provider-secret"}}},
+		Indexers: []config.Indexer{
+			{Kind: config.IndexerKindStremio, URL: "https://addon.example/mode=video%7Ckey=manifest-secret/manifest.json"},
+			{Kind: config.IndexerKindStremio, URL: "https://tenant-secret-42.addon.example/manifest.json"},
+			{Kind: config.IndexerKindStremio, URL: "https://addon.example/" + nonJSONB64 + "/manifest.json"},
+			{Kind: config.IndexerKindStremio, URL: "https://addon.example/" + url.PathEscape(stdB64WithSlash) + "/manifest.json"},
+		},
+		Debrid: config.Debrid{Providers: []config.DebridProvider{{APIKey: "provider-secret"}}},
 	}
+	extraURLs := []string{"https://plugin-addon.example/cfg=plugin-install-secret/manifest.json"}
+	extraSecrets := []string{"plugin-sealed-secret"}
+
 	for _, target := range []string{
 		"https://media.example/manifest-secret/movie.mkv",
 		"https://media.example/provider%252Dsecret/movie.mkv",
+		"https://media.example/PROVIDER-SECRET/movie.mkv",
+		"https://media.example/" + shiftedBlob + "/movie.mkv",
+		"https://media.example/" + escapedStdBlob + "/movie.mkv",
+		"https://tenant-secret-42.addon.example/movie.mkv",
+		"https://media.example/tenant-secret-42/movie.mkv",
+		"https://media.example/nonjson-secret/movie.mkv",
+		"https://media.example/slash%3Fsecret%3E%3E1/movie.mkv",
+		"https://media.example/plugin-install-secret/movie.mkv",
+		"https://media.example/plugin-sealed-secret/movie.mkv",
+		"https://media.example/public/movie.mkv#",
 	} {
-		if !sensitiveAddonURL(target, cfg) {
-			t.Fatal("configured credentials made the URL ineligible")
+		if !sensitiveAddonURLWith(target, cfg, extraURLs, extraSecrets) {
+			t.Errorf("sensitiveAddonURLWith(%q) = false, want true", target)
 		}
 	}
-	if sensitiveAddonURL("https://media.example/public/movie.mkv", cfg) {
+	if sensitiveAddonURLWith("https://media.example/public/movie.mkv", cfg, extraURLs, extraSecrets) {
 		t.Fatal("a clean final URL should remain eligible")
+	}
+}
+
+func TestMediaRedirectFailClosedOnAddonSecretsError(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("A", 100_000, 100*time.Second)}, []string{"A"}, func(h *harness, opts *Options) {
+		h.testEngine = &deliveryEngine{
+			fakeEngine: h.engine,
+			link:       &core.DirectSourceLink{URL: "https://media.example/public/movie.mkv", Provider: "Stremio", Edge: "media.example", Addon: true},
+		}
+		opts.ValidatePublicURL = deliveryTestValidator("media.example")
+	})
+	h.m.deps.AddonSecrets = func(context.Context) ([]string, []string, error) {
+		return nil, nil, errors.New("db unavailable")
+	}
+	ps := h.prepare(owner, movieKey, "c1")
+	if link, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, ""); ok || link.URL != "" {
+		t.Fatalf("MediaRedirect = %+v, %v; want relay on AddonSecrets error", link, ok)
+	}
+}
+
+func TestMediaRedirectBlocksPrivateProviderDestination(t *testing.T) {
+	for _, target := range []string{
+		"https://127.0.0.1/dld/token123",
+		"https://169.254.169.254/latest/meta-data/",
+	} {
+		h := newHarness(t, []*fakeRelease{mkv("A", 100_000, 100*time.Second)}, []string{"A"}, func(h *harness, opts *Options) {
+			h.testEngine = &deliveryEngine{
+				fakeEngine: h.engine,
+				link:       &core.DirectSourceLink{URL: target, Provider: "TorBox", Edge: "127.0.0.1"},
+			}
+			opts.ValidatePublicURL = deliveryTestValidator("nexus-001.example")
+		})
+		ps := h.prepare(owner, movieKey, "c1")
+		if link, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, ""); ok || link.URL != "" {
+			t.Fatalf("MediaRedirect(%q) = %+v, %v; want private destination refused", target, link, ok)
+		}
+	}
+}
+
+func TestMediaRedirectEnforcesLimitsAndProxyInRedirectMode(t *testing.T) {
+	t.Run("bandwidth limit relays in redirect mode", func(t *testing.T) {
+		h := deliveryHarness(t, []*fakeRelease{mkv("A", 100_000, 100*time.Second)}, []string{"A"})
+		cfg := h.m.config()
+		cfg.Server.MediaDelivery = config.DeliveryRedirect
+		cfg.Transcode.RemoteMaxBitrateKbps = 8000
+		h.m.SetConfig(cfg)
+		ps := h.prepare(owner, movieKey, "c1")
+		if _, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, ""); ok {
+			t.Fatal("MediaRedirect bypassed RemoteMaxBitrateKbps in redirect mode")
+		}
+	})
+
+	t.Run("outbound proxy relays in redirect mode", func(t *testing.T) {
+		prev := egress.Current()
+		t.Cleanup(func() { egress.Set(prev) })
+		egress.Set(egress.PolicyFrom(config.Outbound{
+			Enabled: true,
+			URL:     "http://proxy.internal:8080",
+			Debrid:  true,
+		}))
+
+		h := deliveryHarness(t, []*fakeRelease{mkv("A", 100_000, 100*time.Second)}, []string{"A"})
+		cfg := h.m.config()
+		cfg.Server.MediaDelivery = config.DeliveryRedirect
+		h.m.SetConfig(cfg)
+		ps := h.prepare(owner, movieKey, "c1")
+		if _, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, ""); ok {
+			t.Fatal("MediaRedirect bypassed outbound proxy in redirect mode")
+		}
+	})
+}
+
+func TestRedirectFailedDoesNotEmitDirectPlayOnTranscode(t *testing.T) {
+	h := deliveryHarness(t, []*fakeRelease{mkv("A", 100_000, 100*time.Second)}, []string{"A"})
+	ps := h.prepare(owner, movieKey, "c1")
+	if _, ok := h.m.MediaRedirect(context.Background(), ps.ID, true, false, "bytes=0-"); !ok {
+		t.Fatal("initial MediaRedirect failed")
+	}
+	sess := h.m.lookup(ps.ID)
+	sess.mu.Lock()
+	sess.decision = core.DecisionTranscode
+	sess.mediaDeliveryReason = "transcoding"
+	sess.mu.Unlock()
+
+	if !h.m.RedirectFailed(ps.ID) {
+		t.Fatal("RedirectFailed returned false")
+	}
+	sess.mu.Lock()
+	reason := sess.mediaDeliveryReason
+	sess.mu.Unlock()
+	if reason != "transcoding" {
+		t.Fatalf("mediaDeliveryReason = %q, want %q (must not emit DecisionDirectPlay on transcode)", reason, "transcoding")
 	}
 }

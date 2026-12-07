@@ -3,10 +3,12 @@ package playback
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -56,28 +58,35 @@ func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview 
 
 	auto := cfg.Server.MediaDelivery == config.DeliveryAuto
 	relayReason := ""
-	if auto || link.Addon {
-		if remote && (cfg.Transcode.RemoteUploadBudgetKbps > 0 || cfg.Transcode.RemoteMaxBitrateKbps > 0) {
-			relayReason = "configured bandwidth limits"
-		} else {
-			relayReason = m.deliveryRelayReason(s, g, link)
-		}
+	if remote && (cfg.Transcode.RemoteUploadBudgetKbps > 0 || cfg.Transcode.RemoteMaxBitrateKbps > 0) {
+		relayReason = "configured bandwidth limits"
+	} else {
+		relayReason = m.deliveryRelayReason(s, g, link)
 	}
 	if relayReason != "" {
 		m.noteMediaDelivery(s, "Relay: "+relayReason)
 		return core.DirectSourceLink{}, false
 	}
 	if link.Addon {
-		if sensitiveAddonURL(link.URL, cfg) {
+		var extraURLs, extraSecrets []string
+		if m.deps.AddonSecrets != nil {
+			var err error
+			extraURLs, extraSecrets, err = m.deps.AddonSecrets(ctx)
+			if err != nil {
+				m.noteMediaDelivery(s, "Relay: add-on credentials could not be checked")
+				return core.DirectSourceLink{}, false
+			}
+		}
+		if sensitiveAddonURLWith(link.URL, cfg, extraURLs, extraSecrets) {
 			m.noteMediaDelivery(s, "Relay: add-on link may carry credentials")
 			return core.DirectSourceLink{}, false
 		}
-		checkCtx, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		if safefetch.ValidatePublicURL(checkCtx, link.URL) != nil {
-			m.noteMediaDelivery(s, "Relay: add-on destination could not be verified as public")
-			return core.DirectSourceLink{}, false
-		}
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if m.validatePublicURL(checkCtx, link.URL) != nil {
+		m.noteMediaDelivery(s, "Relay: destination could not be verified as public")
+		return core.DirectSourceLink{}, false
 	}
 
 	now := m.now()
@@ -108,7 +117,7 @@ func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview 
 	}
 
 	s.mu.Lock()
-	if s.closed || s.cur != g || s.requiresRemux || s.redirect.relay ||
+	if s.closed || s.cur != g || s.cur != s.virtualGen || s.originalRevision != "" || s.requiresRemux || s.redirect.relay ||
 		(s.decision != "" && s.decision != core.DecisionDirectPlay) {
 		s.mu.Unlock()
 		return core.DirectSourceLink{}, false
@@ -144,6 +153,13 @@ func (m *Manager) MediaRedirect(ctx context.Context, id string, remote, preview 
 	return link, true
 }
 
+func (m *Manager) validatePublicURL(ctx context.Context, rawURL string) error {
+	if m.opts.ValidatePublicURL != nil {
+		return m.opts.ValidatePublicURL(ctx, rawURL)
+	}
+	return safefetch.ValidatePublicURL(ctx, rawURL)
+}
+
 func (m *Manager) noteMediaDelivery(s *session, reason string) bool {
 	s.mu.Lock()
 	changed := s.mediaDeliveryReason != reason
@@ -161,7 +177,8 @@ func (m *Manager) noteMediaDelivery(s *session, reason string) bool {
 
 func (m *Manager) deliveryRelayReason(s *session, g *generation, link core.DirectSourceLink) string {
 	s.mu.Lock()
-	capped := s.caps.MaxBitrateKbps > 0 && !s.caps.DefaultRemoteBitrate
+	capped := (s.caps.MaxBitrateKbps > 0 && !s.caps.DefaultRemoteBitrate) ||
+		s.caps.UploadBudgetCapKbps > 0 || s.caps.QualityRuleMaxBitrateKbps > 0
 	s.mu.Unlock()
 	if capped {
 		return "client bandwidth limit"
@@ -204,11 +221,14 @@ func (m *Manager) failRedirect(s *session, reported bool, byteRange string) bool
 		return attempt.relay
 	}
 	s.redirect.relay = true
+	directPlay := s.decision == "" || s.decision == core.DecisionDirectPlay
 	s.mu.Unlock()
 	if reported || now.Sub(attempt.at) <= redirectStartup {
 		m.updateRedirectHost(attempt.host, redirectHost{failedUntil: now.Add(15 * time.Minute)}, now)
 	}
-	m.noteMediaDelivery(s, "Relay after direct URL retry")
+	if directPlay {
+		m.noteMediaDelivery(s, "Relay after direct URL retry")
+	}
 	return true
 }
 
@@ -255,14 +275,58 @@ func (m *Manager) confirmRedirect(s *session, position time.Duration, state stri
 // (including unknown signing schemes), plus any configured credential found
 // in either form of the path or hostname.
 func sensitiveAddonURL(raw string, cfg config.Config) bool {
+	return sensitiveAddonURLWith(raw, cfg, nil, nil)
+}
+
+func sensitiveAddonURLWith(raw string, cfg config.Config, extraURLs, extraSecrets []string) bool {
+	dest, err := url.Parse(raw)
+	if err != nil || dest.Scheme != "https" || dest.Host == "" || dest.User != nil ||
+		dest.ForceQuery || dest.RawQuery != "" || dest.Fragment != "" || strings.Contains(raw, "#") {
+		return true
+	}
+
 	secrets := config.ProtectedValues(cfg)
-	for _, idx := range cfg.Indexers {
-		if idx.Kind != config.IndexerKindStremio {
-			continue
+	for _, s := range extraSecrets {
+		if s != "" {
+			secrets = append(secrets, s)
 		}
-		u, err := url.Parse(idx.URL)
+	}
+
+	manifestURLs := make([]string, 0, len(cfg.Indexers)+len(cfg.Subtitles.Providers)+len(extraURLs))
+	for _, idx := range cfg.Indexers {
+		if idx.Kind == config.IndexerKindStremio && strings.TrimSpace(idx.URL) != "" {
+			manifestURLs = append(manifestURLs, idx.URL)
+		}
+	}
+	for _, sub := range cfg.Subtitles.Providers {
+		if sub.Kind == config.SubtitleProviderStremio && strings.TrimSpace(sub.URL) != "" {
+			manifestURLs = append(manifestURLs, sub.URL)
+		}
+	}
+	for _, extra := range extraURLs {
+		if strings.TrimSpace(extra) != "" {
+			manifestURLs = append(manifestURLs, extra)
+		}
+	}
+
+	destHost := strings.ToLower(dest.Hostname())
+	for _, manifestURL := range manifestURLs {
+		u, err := url.Parse(manifestURL)
 		if err != nil {
 			return true
+		}
+		if mhost := strings.ToLower(u.Hostname()); mhost != "" {
+			labels := strings.Split(mhost, ".")
+			if len(labels) >= 3 {
+				if destHost == mhost {
+					return true
+				}
+				for _, label := range labels[:len(labels)-2] {
+					if len(label) >= 4 && !genericAddonSubdomain(label) {
+						secrets = appendManifestSecrets(secrets, label)
+					}
+				}
+			}
 		}
 		if u.User != nil {
 			password, _ := u.User.Password()
@@ -271,54 +335,179 @@ func sensitiveAddonURL(raw string, cfg config.Config) bool {
 		for _, values := range u.Query() {
 			for _, value := range values {
 				secrets = appendManifestSecrets(secrets, value)
+				secrets = appendKVSecrets(secrets, value)
 			}
 		}
-		for _, segment := range strings.Split(strings.Trim(u.Path, "/"), "/") {
-			if segment == "manifest.json" {
+		if u.Fragment != "" {
+			secrets = appendManifestSecrets(secrets, u.Fragment)
+			secrets = appendKVSecrets(secrets, u.Fragment)
+		}
+		// Split EscapedPath before unescaping so %2F inside base64 or JSON
+		// config segments does not fracture the segment.
+		for _, rawSeg := range strings.Split(strings.Trim(u.EscapedPath(), "/"), "/") {
+			if rawSeg == "" || strings.EqualFold(rawSeg, "manifest.json") {
 				continue
 			}
-			secrets = appendManifestSecrets(secrets, segment)
-			for _, field := range strings.FieldsFunc(segment, func(r rune) bool { return r == '|' || r == '&' || r == ';' }) {
-				if _, v, found := strings.Cut(field, "="); found {
-					secrets = appendManifestSecrets(secrets, v)
-				}
+			seg, err := url.PathUnescape(rawSeg)
+			if err != nil {
+				return true
 			}
+			if strings.EqualFold(seg, "manifest.json") {
+				continue
+			}
+			secrets = appendManifestSecrets(secrets, rawSeg)
+			if seg != rawSeg {
+				secrets = appendManifestSecrets(secrets, seg)
+			}
+			secrets = appendKVSecrets(secrets, seg)
 		}
 	}
-	for i := 0; i < 4; i++ {
-		for _, secret := range secrets {
-			if secret != "" && (strings.Contains(raw, secret) ||
-				strings.Contains(raw, base64.RawURLEncoding.EncodeToString([]byte(secret))) ||
-				strings.Contains(raw, base64.RawStdEncoding.EncodeToString([]byte(secret)))) {
+
+	haystacks, ok := addonURLHaystacks(raw, dest)
+	if !ok {
+		return true
+	}
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		lowerSecret := strings.ToLower(secret)
+		b64URL := base64.RawURLEncoding.EncodeToString([]byte(secret))
+		b64Std := base64.RawStdEncoding.EncodeToString([]byte(secret))
+		hexSecret := ""
+		if len(secret) >= 4 {
+			hexSecret = hex.EncodeToString([]byte(secret))
+		}
+		for _, h := range haystacks {
+			if strings.Contains(h.raw, secret) ||
+				strings.Contains(h.raw, b64URL) ||
+				strings.Contains(h.raw, b64Std) {
+				return true
+			}
+			if len(secret) >= 4 && (strings.Contains(h.lower, lowerSecret) || strings.Contains(h.lower, hexSecret)) {
 				return true
 			}
 		}
-		decoded, err := url.PathUnescape(raw)
-		if err != nil || decoded == raw {
-			return err != nil
-		}
-		raw = decoded
 	}
-	return true
+	return false
+}
+
+type addonHaystack struct {
+	raw   string
+	lower string
+}
+
+func addonURLHaystacks(raw string, dest *url.URL) ([]addonHaystack, bool) {
+	seen := make(map[string]struct{}, 16)
+	var out []addonHaystack
+	add := func(s string) {
+		if s == "" {
+			return
+		}
+		if _, exists := seen[s]; exists {
+			return
+		}
+		seen[s] = struct{}{}
+		out = append(out, addonHaystack{raw: s, lower: strings.ToLower(s)})
+	}
+	addDecodedToken := func(tok string) {
+		if len(tok) < 4 {
+			return
+		}
+		if decoded, ok := decodeBase64Any(tok); ok {
+			add(decoded)
+			if unesc, err := url.PathUnescape(decoded); err == nil && unesc != decoded {
+				add(unesc)
+			}
+		}
+	}
+
+	// Inspect raw escaped path segments before unescaping %2F so standard
+	// base64 blobs containing %2F decode intact.
+	for _, rawSeg := range strings.Split(strings.Trim(dest.EscapedPath(), "/"), "/") {
+		if rawSeg == "" {
+			continue
+		}
+		addDecodedToken(rawSeg)
+		if seg, err := url.PathUnescape(rawSeg); err == nil {
+			add(seg)
+			addDecodedToken(seg)
+		}
+	}
+	for _, label := range strings.Split(dest.Hostname(), ".") {
+		addDecodedToken(label)
+	}
+
+	cur := raw
+	for i := 0; i < 4; i++ {
+		add(cur)
+		for _, tok := range strings.FieldsFunc(cur, func(r rune) bool {
+			return r == '/' || r == '?' || r == '#' || r == '&' || r == '|' || r == ';' || r == ',' || r == '=' || r == ':' || r == ' '
+		}) {
+			addDecodedToken(tok)
+		}
+		decoded, err := url.PathUnescape(cur)
+		if err != nil {
+			return nil, false
+		}
+		if decoded == cur {
+			return out, true
+		}
+		cur = decoded
+	}
+	return nil, false
+}
+
+func genericAddonSubdomain(label string) bool {
+	switch label {
+	case "www", "api", "app", "cdn", "media", "stream", "streams", "addon", "addons",
+		"stremio", "play", "video", "videos", "files", "dl", "download", "public":
+		return true
+	}
+	return false
+}
+
+func appendKVSecrets(secrets []string, s string) []string {
+	for _, field := range strings.FieldsFunc(s, func(r rune) bool { return r == '|' || r == '&' || r == ';' || r == ',' || r == '\n' }) {
+		if _, v, found := strings.Cut(field, "="); found && v != "" {
+			secrets = appendManifestSecrets(secrets, v)
+		}
+	}
+	return secrets
 }
 
 // Manifest configuration can be a JSON object inside a path segment or a
-// URL-safe base64 value. Protect extracted values as well as the whole blob.
+// URL-safe/standard base64 value (JSON or k=v/raw text). Protect extracted
+// values as well as the whole blob.
 func appendManifestSecrets(secrets []string, segment string) []string {
+	if segment == "" {
+		return secrets
+	}
 	secrets = append(secrets, segment)
-	var value any
-	if json.Unmarshal([]byte(segment), &value) != nil {
-		decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(segment, "="))
-		if err != nil || json.Unmarshal(decoded, &value) != nil {
-			return secrets
+	if appendJSONSecrets(&secrets, []byte(segment)) {
+		return secrets
+	}
+	if decoded, ok := decodeBase64Any(segment); ok {
+		secrets = append(secrets, decoded)
+		if !appendJSONSecrets(&secrets, []byte(decoded)) {
+			secrets = appendKVSecrets(secrets, decoded)
 		}
+	}
+	return secrets
+}
+
+func appendJSONSecrets(secrets *[]string, raw []byte) bool {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return false
 	}
 	var walk func(any)
 	walk = func(v any) {
 		switch v := v.(type) {
 		case string:
 			if v != "" {
-				secrets = append(secrets, v)
+				*secrets = append(*secrets, v)
+				*secrets = appendKVSecrets(*secrets, v)
 			}
 		case []any:
 			for _, child := range v {
@@ -331,7 +520,21 @@ func appendManifestSecrets(secrets []string, segment string) []string {
 		}
 	}
 	walk(value)
-	return secrets
+	return true
+}
+
+func decodeBase64Any(s string) (string, bool) {
+	trimmed := strings.TrimRight(s, "=")
+	if len(trimmed) < 4 {
+		return "", false
+	}
+	for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.RawStdEncoding} {
+		decoded, err := enc.DecodeString(trimmed)
+		if err == nil && len(decoded) > 0 && utf8.Valid(decoded) {
+			return string(decoded), true
+		}
+	}
+	return "", false
 }
 
 // directDeliveryGeneration reports the generation a redirect may name: the one
@@ -346,6 +549,6 @@ func appendManifestSecrets(secrets []string, segment string) []string {
 func (s *session) directDeliveryGeneration() (*generation, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cur, s.cur != nil && !s.requiresRemux && s.cur == s.virtualGen &&
+	return s.cur, !s.closed && s.cur != nil && !s.requiresRemux && s.cur == s.virtualGen && s.originalRevision == "" &&
 		(s.decision == "" || s.decision == core.DecisionDirectPlay)
 }

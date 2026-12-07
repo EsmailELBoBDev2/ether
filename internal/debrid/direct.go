@@ -97,6 +97,13 @@ func dropHeadersAcrossOrigins(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		}
 	}
+	if st, _ := req.Context().Value(directHopStateKey{}).(*directHopState); st != nil {
+		if req.URL.Scheme != "https" {
+			st.unsafe = true
+		} else if proxy, _, perr := egress.Current().Connection(egress.CapStremio, req.URL, false); perr != nil || proxy != "" {
+			st.unsafe = true
+		}
+	}
 	if len(via) > 0 && !safefetch.SameOrigin(via[0].URL.String(), req.URL.String()) {
 		for k := range req.Header {
 			if k != "Range" && k != "User-Agent" {
@@ -109,6 +116,12 @@ func dropHeadersAcrossOrigins(req *http.Request, via []*http.Request) error {
 
 type directKey struct{}
 
+type directHopState struct {
+	unsafe bool
+}
+
+type directHopStateKey struct{}
+
 // withDirect marks a media request as a direct stream request for p.
 func withDirect(ctx context.Context, p Payload) context.Context {
 	return context.WithValue(ctx, directKey{}, p)
@@ -117,7 +130,9 @@ func withDirect(ctx context.Context, p Payload) context.Context {
 // prepareDirect applies a direct payload's policy to a media request:
 // the trusted origin and, on the link's own origin, the addon's headers.
 func prepareDirect(req *http.Request, p Payload) *http.Request {
-	ctx := safefetch.WithTrustedOriginFor(withDirect(req.Context(), p), p.Origin, req.URL.String())
+	st := &directHopState{unsafe: req.URL.Scheme != "https"}
+	ctx := context.WithValue(req.Context(), directHopStateKey{}, st)
+	ctx = safefetch.WithTrustedOriginFor(withDirect(ctx, p), p.Origin, req.URL.String())
 	if p.MediaLink {
 		ctx = safefetch.WithMediaURLPolicy(ctx)
 	}
@@ -189,10 +204,18 @@ func (s *Service) directPayload(ctx context.Context, rel core.Release, mediaLink
 	if rel.OpensOnDemand() {
 		client = *s.direct.open
 	}
+	if link.Scheme != "https" {
+		base.DirectRedirectUnsafe = true
+	}
 	previous := client.CheckRedirect
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if rel.OpensOnDemand() && strings.EqualFold(next.URL.Host, link.Host) && next.URL.Path == link.Path {
 			return http.ErrUseLastResponse
+		}
+		if next.URL.Scheme != "https" {
+			base.DirectRedirectUnsafe = true
+		} else if proxy, _, perr := egress.Current().Connection(egress.CapStremio, next.URL, false); perr != nil || proxy != "" {
+			base.DirectRedirectUnsafe = true
 		}
 		if err := s.checkMediaPaused("", next.URL.String()); err != nil {
 			return err
@@ -327,6 +350,7 @@ func (s *Service) refreshAddonStream(ctx context.Context, p Payload) (Payload, e
 	}
 	p.URL, p.Link, p.Headers, p.Origin = next.URL, next.Link, next.Headers, next.Origin
 	p.OnDemand, p.PlainAddonStream = next.OnDemand, next.PlainAddonStream
+	p.DirectRedirectUnsafe, p.directUnresolved = next.DirectRedirectUnsafe, false
 	return p, nil
 }
 

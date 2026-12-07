@@ -21,12 +21,15 @@ func (s *httpSource) DirectURL() (core.DirectSourceLink, bool) {
 	if unavailable || !directKind(p) || (!p.IsDirect() && p.Provider == "") || p.OnReplayEdge || p.Zip != nil || !f.e.svc.fresh(p) {
 		return core.DirectSourceLink{}, false
 	}
+	if p.directUnresolved || p.DirectRedirectUnsafe {
+		return core.DirectSourceLink{}, false
+	}
 	dest, err := url.Parse(p.URL)
 	if err != nil || dest.Scheme != "https" || dest.Host == "" || dest.User != nil {
 		return core.DirectSourceLink{}, false
 	}
 	if p.IsDirect() {
-		if !strings.HasPrefix(p.Link, "https://") || dest.ForceQuery || dest.RawQuery != "" || dest.Fragment != "" {
+		if !strings.HasPrefix(p.Link, "https://") || dest.ForceQuery || dest.RawQuery != "" || dest.Fragment != "" || strings.Contains(p.URL, "#") {
 			return core.DirectSourceLink{}, false
 		}
 		initial, err := url.Parse(p.Link)

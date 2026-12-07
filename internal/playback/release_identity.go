@@ -66,7 +66,7 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 	baseInfo := releaseparse.Parse(path.Base(normPath))
 	fullInfo := releaseparse.Parse(strings.ReplaceAll(normPath, "/", " "))
 	if p.OnDemand && !title.IsAnime() && len(baseInfo.Seasons) > 0 && len(baseInfo.Episodes) > 0 &&
-		addonEpisodeSeriesConflict(baseInfo.Title, title) {
+		addonEpisodeSeriesConflict(baseInfo.Title, title, p.Target) {
 		return false
 	}
 	// The file's own season, else the one its nearest season folder
@@ -243,7 +243,7 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 		return "addon_lookup_id"
 	}
 	addonEpisode = addonEpisode && season > 0
-	if (rel.OpensOnDemand() || addonEpisode) && season > 0 && !title.IsAnime() && addonEpisodeSeriesConflict(info.Title, title) {
+	if (rel.OpensOnDemand() || addonEpisode) && season > 0 && !title.IsAnime() && addonEpisodeSeriesConflict(info.Title, title, rel.Target) {
 		return "addon_series_title"
 	}
 	year := releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year)
@@ -289,8 +289,11 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	return ""
 }
 
-func addonEpisodeSeriesConflict(name string, title *core.Title) bool {
+func addonEpisodeSeriesConflict(name string, title *core.Title, target *core.ReleaseTarget) bool {
 	aliases := append([]string{title.ShowOriginalTitle, title.ShowEnglishTitle}, title.ShowAlternativeTitles...)
+	if target != nil && len(target.ShowTitles) > 0 {
+		aliases = append(aliases, target.ShowTitles...)
+	}
 	return releaseparse.SeriesTitleConflicts(name, title.ShowTitle, title.Countries, aliases)
 }
 

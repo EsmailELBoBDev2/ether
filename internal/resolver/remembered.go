@@ -38,21 +38,21 @@ func (s *Service) RememberedReleaseAllowed(ctx context.Context, t *core.Title, r
 		}
 	}
 	identity := s.localEpisodeIdentity(ctx, t, req, []core.Release{rel})
-	if identity.reject(rel, t, req) != "" {
+	candidateReq, _, _ := identity.seasonRequest(rel, t, req)
+	if identity.reject(rel, t, candidateReq) != "" {
 		return false
 	}
 	s.prepareSeriesYears(ctx, t, req, []core.Release{rel})
 	s.prepareTitleIDVerifications(ctx, t, req, s.catalogLanguage(), []core.Release{rel})
 	rel = s.applyVerifiedTitleIDs(rel, t, req)
-	candidateReq, _ := identity.seasonRequest(rel, t, req)
 	if rejectIdentityMetadata(rel, t, candidateReq, s.catalogLanguage(), func(y int) bool { return s.seriesYearAccepted(t.ShowKey, y) }, s.metadataTitleMatches(rel, req)) != "" {
 		return false
 	}
 	if req.Type == core.TypeEpisode && (identity.shared(req) || s.hasSeriesNamesake(ctx, t, req)) {
-		evidence := identity.evidence(rel, t, req)
+		evidence := identity.evidence(rel, t, candidateReq)
 		// Old indexer IDs may have been copied from the query. Contradictory
 		// regional evidence needs positive identity evidence before reuse.
-		if evidence == "" && episodeNamesakeConflict(rel, t, req) {
+		if evidence == "" && episodeNamesakeConflict(rel, t, candidateReq) {
 			return false
 		}
 		return evidence != ""

@@ -325,3 +325,50 @@ func TestReportedExactEpisodeSubtitleIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestSeasonTargetShowTitleAllowsOnDemandAndDebridPayload(t *testing.T) {
+	title := &core.Title{
+		Type:      core.TypeEpisode,
+		ShowTitle: "James May: Our Man In...",
+		ShowIDs:   core.IDs{IMDB: "tt10622058"},
+		Season:    1,
+		Episode:   1,
+		Title:     "Go!",
+	}
+	const japan = "James.May.Our.Man.in.Japan.S01E01.Go.2160p.AMZN.WEB-DL.H.265-GRP"
+	const italy = "James.May.Our.Man.In.Italy.S01E01.Go.2160p.AMZN.WEB-DL.H.265-GRP"
+	admitted := core.Release{
+		Name:               japan,
+		Protocol:           core.ProtocolHTTP,
+		StreamOnDemand:     true,
+		StreamURL:          "https://example.invalid/japan.mkv",
+		StremioEpisodeIMDb: "tt10622058",
+		Target: &core.ReleaseTarget{
+			Season:     1,
+			Episode:    1,
+			ShowTitles: []string{"James May Our Man in Japan"},
+		},
+	}
+	m := &Manager{}
+	if reason := m.releaseIdentityRejection(context.Background(), admitted, title); reason != "" {
+		t.Fatalf("admitted standalone-season on-demand release rejected: %q", reason)
+	}
+	wrong := core.Release{
+		Name:               italy,
+		Protocol:           core.ProtocolHTTP,
+		StreamOnDemand:     true,
+		StreamURL:          "https://example.invalid/italy.mkv",
+		StremioEpisodeIMDb: "tt10622058",
+	}
+	if reason := m.releaseIdentityRejection(context.Background(), wrong, title); reason != "addon_series_title" {
+		t.Fatalf("unadmitted sibling-season release reason = %q, want addon_series_title", reason)
+	}
+	admittedPayload := []byte(`ETHER-DEBRID/1` + "\n" + `{"onDemand":true,"path":"` + japan + `.mkv","target":{"season":1,"episode":1,"showTitles":["James May Our Man in Japan"]}}`)
+	if !payloadMatchesTitle(admittedPayload, title) {
+		t.Fatal("admitted standalone-season debrid payload rejected")
+	}
+	wrongPayload := []byte(`ETHER-DEBRID/1` + "\n" + `{"onDemand":true,"path":"` + italy + `.mkv","target":{"season":1,"episode":1}}`)
+	if payloadMatchesTitle(wrongPayload, title) {
+		t.Fatal("unadmitted sibling-season debrid payload accepted")
+	}
+}

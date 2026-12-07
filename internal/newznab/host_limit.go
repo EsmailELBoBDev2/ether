@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -20,9 +22,10 @@ const DefaultMaxPerHost = 8
 // HostLimiter bounds in-flight HTTP requests per origin (scheme://host:port).
 // Idle host entries are dropped once their last holder or waiter leaves.
 type HostLimiter struct {
-	limit int
-	mu    sync.Mutex
-	hosts map[string]*hostGate
+	limit  int
+	mu     sync.Mutex
+	hosts  map[string]*hostGate
+	pacers map[string]*pacer
 }
 
 type hostGate struct {
@@ -39,6 +42,32 @@ func NewHostLimiter(limit int) *HostLimiter {
 		limit = DefaultMaxPerHost
 	}
 	return &HostLimiter{limit: limit}
+}
+
+// pacer shares learned pacing across all clients on an origin, independently
+// of the lifetime of its in-flight concurrency gate.
+func (l *HostLimiter) pacer(key string) *pacer {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.pacers == nil {
+		l.pacers = make(map[string]*pacer)
+	}
+	p := l.pacers[key]
+	if p == nil {
+		p = &pacer{}
+		l.pacers[key] = p
+	}
+	return p
+}
+
+func (c *Client) waitForPacer(ctx context.Context, key string) error {
+	if key == "" {
+		return nil
+	}
+	started := time.Now()
+	err := c.hosts.pacer(key).wait(ctx, paceClassFor(ctx), c.paceHeadroom(ctx))
+	noteLocalWait(ctx, time.Since(started))
+	return err
 }
 
 // Acquire claims one slot for rawURL's origin. Background requests for
@@ -155,19 +184,53 @@ func hostKey(rawURL string) string {
 
 type heldHostKey struct{}
 
-// acquireHost claims one slot on c.hosts for rawURL unless ctx already holds a
-// slot for the same normalized origin.
+// heldHost is the host slot a context already holds. turn is true while a
+// pacer departure taken for it has not been used by a request yet.
+type heldHost struct {
+	key  string
+	turn atomic.Bool
+}
+
+// acquireHost paces the request and claims one slot on c.hosts for rawURL,
+// unless ctx already holds a slot for the same normalized origin. A request
+// under a held slot uses the departure its holder was paced for once; any
+// further request on it (a fallback path) is paced again.
 func (c *Client) acquireHost(ctx context.Context, rawURL string) (context.Context, func(), error) {
 	key := hostKey(rawURL)
-	if key == "" || c.hosts == nil {
+	if held, _ := ctx.Value(heldHostKey{}).(*heldHost); held != nil && key != "" && held.key == key {
+		if !held.turn.CompareAndSwap(true, false) {
+			if err := c.waitForPacer(ctx, key); err != nil {
+				return ctx, nil, err
+			}
+		}
 		return ctx, func() {}, nil
 	}
-	if held, _ := ctx.Value(heldHostKey{}).(string); held == key {
-		return ctx, func() {}, nil
-	}
-	release, err := c.hosts.Acquire(ctx, rawURL, c.indexerID())
-	if err != nil {
+	// Pace before taking a host slot so a waiting request never holds one.
+	if err := c.waitForPacer(ctx, key); err != nil {
 		return ctx, nil, err
 	}
-	return context.WithValue(ctx, heldHostKey{}, key), release, nil
+	return c.acquireHostPaced(ctx, rawURL, true)
+}
+
+// acquireHostPaced claims the host slot for a request whose pacer turn was
+// already taken. turn reports that the turn is still unused, for the first
+// request made under the returned context.
+func (c *Client) acquireHostPaced(ctx context.Context, rawURL string, turn bool) (context.Context, func(), error) {
+	key := hostKey(rawURL)
+	if key == "" {
+		return ctx, func() {}, nil
+	}
+	if held, _ := ctx.Value(heldHostKey{}).(*heldHost); held != nil && held.key == key {
+		return ctx, func() {}, nil
+	}
+	release := func() {}
+	if c.hosts != nil {
+		var err error
+		if release, err = c.hosts.Acquire(ctx, rawURL, c.indexerID()); err != nil {
+			return ctx, nil, err
+		}
+	}
+	h := &heldHost{key: key}
+	h.turn.Store(turn)
+	return context.WithValue(ctx, heldHostKey{}, h), release, nil
 }

@@ -247,7 +247,7 @@ func (b *breaker) neutral(tk breakerTicket) {
 // API errors, budget refusals and auth failures are answers.
 func transientFailure(err error) bool {
 	switch {
-	case err == nil, errors.Is(err, core.ErrBudgetExhausted), errors.Is(err, core.ErrUnauthorized), errors.Is(err, context.Canceled):
+	case err == nil, errors.Is(err, core.ErrBudgetExhausted), errors.Is(err, core.ErrIndexerHostBusy), errors.Is(err, core.ErrUnauthorized), errors.Is(err, context.Canceled):
 		return false
 	case errors.Is(err, core.ErrSourceUnavailable), errors.Is(err, context.DeadlineExceeded), errors.Is(err, io.ErrUnexpectedEOF):
 		return true
@@ -298,13 +298,21 @@ func (c *Client) adaptiveFloor() time.Duration {
 	return adaptiveFloor
 }
 
-// guardSearch runs one search request through the breaker and per-host
-// concurrency limiter. Local host-queue wait is excluded from both the
-// adaptive timeout and p95 latency sampling. adaptive applies the adaptive
-// timeout under ceiling (Newznab/Torznab HTTP requests; a backend's own
-// sessions and challenge solving keep their timeouts).
+// guardSearch runs one search request through the pacer, the breaker and
+// the per-host concurrency limiter. The request takes its pacer turn before
+// the breaker admits it, so a paced wait never holds a breaker slot (which
+// would starve a probe or ramp tier). Local pacer and host-queue waits are
+// excluded from both the adaptive timeout and p95 latency sampling, and a
+// search ceiling that expires after the search spent at least half of it
+// waiting locally settles neutral rather than counting against the
+// indexer. adaptive applies the adaptive timeout under ceiling
+// (Newznab/Torznab HTTP requests; a backend's own sessions and challenge
+// solving keep their timeouts).
 func (c *Client) guardSearch(ctx context.Context, hostURL string, adaptive bool, ceiling time.Duration, do func(context.Context) ([]core.Release, error)) ([]core.Release, error) {
 	if err := c.searchPaused(ctx); err != nil {
+		return nil, err
+	}
+	if err := c.waitForPacer(ctx, hostKey(hostURL)); err != nil {
 		return nil, err
 	}
 	br := c.searchBreaker(ctx)
@@ -318,7 +326,9 @@ func (c *Client) guardSearch(ctx context.Context, hostURL string, adaptive bool,
 			br.neutral(tk)
 		}
 	}()
-	hctx, releaseHost, err := c.acquireHost(ctx, hostURL)
+	hostStarted := time.Now()
+	hctx, releaseHost, err := c.acquireHostPaced(ctx, hostURL, true)
+	noteLocalWait(ctx, time.Since(hostStarted))
 	if err != nil {
 		settled = true
 		br.neutral(tk)
@@ -338,9 +348,16 @@ func (c *Client) guardSearch(ctx context.Context, hostURL string, adaptive bool,
 	res, err := do(rctx)
 	elapsed := time.Since(started)
 	releaseHost()
-	if err != nil && (errors.Is(err, core.ErrBudgetExhausted) || callerLeft(ctx)) {
+	if err != nil && (errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) || callerLeft(ctx)) {
 		// The caller went away, or a budget or rate-limit pause (which
 		// has its own back-off) refused the request: no verdict.
+		settled = true
+		br.neutral(tk)
+		return res, err
+	}
+	if err != nil && errors.Is(context.Cause(ctx), errSearchCeiling) && localWaitSpent(ctx, ceiling) {
+		// Most of the search budget went to local queueing (pacer turns
+		// and host slots), not to the indexer: no verdict.
 		settled = true
 		br.neutral(tk)
 		return res, err
@@ -403,7 +420,7 @@ func (c *Client) noteCapsTimeout(ctx context.Context, br *breaker, err error, st
 	if !errors.Is(cause, errSearchCeiling) || errors.Is(err, core.ErrBudgetExhausted) {
 		return err
 	}
-	if chargeBudgetExpiry(ctx) {
+	if !localWaitSpent(ctx, c.requestTimeout()) && chargeBudgetExpiry(ctx) {
 		if tk, admitErr := br.admit(c.now()); admitErr == nil {
 			c.settleBreaker(ctx, br, tk, cause, time.Since(started), false)
 		}

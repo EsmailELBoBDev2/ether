@@ -85,8 +85,9 @@ func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([
 	}
 	defer resp.Body.Close()
 	recordHTTPStatus(hctx, resp.StatusCode)
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, c.recordRateLimit(hctx, resp.Header.Get("Retry-After"), rateLimitResponse(resp, c.now()))
+	retryAfter := c.observeRateHeaders(hctx, resp)
+	if rateLimitedHTTP(resp, c.now()) {
+		return nil, c.recordRateLimit(hctx, retryAfter, rateLimitResponse(resp, c.now()))
 	}
 	const limit = 20 << 20
 	decoded, derr := decodeBody(resp)
@@ -108,7 +109,7 @@ func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([
 			var ae *APIError
 			if errors.As(perr, &ae) {
 				if ae.Budget {
-					return nil, c.recordRateLimit(hctx, resp.Header.Get("Retry-After"), perr)
+					return nil, c.recordRateLimit(hctx, retryAfter, perr)
 				}
 				return nil, perr
 			}
@@ -147,7 +148,7 @@ func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([
 	if err != nil {
 		var ae *APIError
 		if errors.As(err, &ae) && ae.Budget {
-			return nil, c.recordRateLimit(hctx, resp.Header.Get("Retry-After"), err)
+			return nil, c.recordRateLimit(hctx, retryAfter, err)
 		}
 		return nil, err
 	}

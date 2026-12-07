@@ -103,6 +103,9 @@ func (c *Client) recordRateLimit(ctx context.Context, retryAfter string, cause e
 			until = now.Add(24 * time.Hour)
 		}
 	}
+	if key := c.requestHostKey(ctx); key != "" {
+		c.hosts.pacer(key).noteThrottle()
+	}
 	ctx = context.WithoutCancel(ctx)
 	c.rate.mu.Lock()
 	defer c.rate.mu.Unlock()
@@ -120,6 +123,88 @@ ON CONFLICT(indexer_id) DO UPDATE SET retry_at=CASE WHEN excluded.retry_at > new
 	c.log.Info("indexer paused by service; will retry automatically", "retryAt", until.UTC())
 	c.emitRateLimited(until, cause)
 	return cause
+}
+
+func (c *Client) requestHostKey(ctx context.Context) string {
+	if held, _ := ctx.Value(heldHostKey{}).(*heldHost); held != nil {
+		return held.key
+	}
+	return hostKey(c.Config().URL)
+}
+
+func rateLimitedHTTP(resp *http.Response, now time.Time) bool {
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return true
+	}
+	_, hasRetry := retryafter.Parse(resp.Header.Get("Retry-After"), now, maxRateLimitPause)
+	return resp.StatusCode == http.StatusServiceUnavailable && hasRetry
+}
+
+// observeRateHeaders learns a ceiling from a declared limit and window, or
+// spreads the remaining allowance over the time left in the current window.
+func (c *Client) observeRateHeaders(ctx context.Context, resp *http.Response) string {
+	headers := resp.Header
+	retry := headers.Get("Retry-After")
+	key := c.requestHostKey(ctx)
+	if key == "" {
+		return retry
+	}
+	now := c.now()
+	reset := rateHeaderReset(headers.Get("X-RateLimit-Reset"), now)
+	limit, params, _ := strings.Cut(headers.Get("X-RateLimit-Limit"), ";")
+	count, _ := strconv.Atoi(strings.TrimSpace(limit))
+	window, _ := retryafter.Parse(headers.Get("X-RateLimit-Window"), now, maxRateLimitPause)
+	if window == 0 {
+		for param := range strings.SplitSeq(params, ";") {
+			if value, ok := strings.CutPrefix(strings.TrimSpace(param), "w="); ok {
+				window, _ = retryafter.Parse(value, now, maxRateLimitPause)
+			}
+		}
+	}
+	remaining, remainingErr := strconv.Atoi(strings.TrimSpace(headers.Get("X-RateLimit-Remaining")))
+	const maxShortWindow = 10 * time.Minute
+	// A declared window takes precedence over time left before reset.
+	validFor := max(window, paceQuietPeriod)
+	if window == 0 {
+		window, validFor = reset, reset
+		if remainingErr == nil {
+			count = remaining
+		}
+	}
+	throttled := rateLimitedHTTP(resp, now)
+	if window > 0 && count > 0 {
+		p := c.hosts.pacer(key)
+		if window <= maxShortWindow {
+			p.noteHeader(window/time.Duration(count)*20/19, validFor)
+		} else {
+			p.noteQuotaHeader(window, count)
+		}
+	}
+	if retry == "" && reset > 0 && (throttled || (remainingErr == nil && remaining == 0)) {
+		retry = strconv.FormatInt(int64((reset+time.Second-1)/time.Second), 10)
+	}
+	if pause, ok := retryafter.Parse(retry, now, maxRateLimitPause); ok && !throttled && resp.StatusCode < 400 {
+		if window <= maxShortWindow {
+			c.hosts.pacer(key).noteThrottle()
+		}
+		// Quotas and retry deadlines can be per account. Share pacing
+		// with the origin, and hold only the account that got this hint.
+		c.rate.mu.Lock()
+		c.rate.until = later(c.rate.until, now.Add(pause))
+		c.rate.mu.Unlock()
+	}
+	return retry
+}
+
+func rateHeaderReset(raw string, now time.Time) time.Duration {
+	// Some servers send Unix seconds, others send seconds until reset.
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err == nil && n >= 1_000_000_000 {
+		d := time.Unix(n, 0).Sub(now)
+		return min(max(0, d), maxRateLimitPause)
+	}
+	d, _ := retryafter.Parse(raw, now, maxRateLimitPause)
+	return d
 }
 
 var quotaHours = regexp.MustCompile(`(?i)\b(?:last|past) ([1-9][0-9]?) hour`)

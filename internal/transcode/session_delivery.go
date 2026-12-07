@@ -835,6 +835,10 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 	}
 	timeout := time.NewTimer(s.m.opts.segmentTimeout)
 	defer timeout.Stop()
+	s.mu.Lock()
+	s.reqSeq++
+	seq := s.reqSeq
+	s.mu.Unlock()
 	restarted := false
 	superseded := false
 	waitingRun := 0
@@ -909,11 +913,12 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 		// guard; non-GET requests stay probes on both protocols.
 		probe := r.Method != http.MethodGet || (s.isDASH() && r.Header.Get("Range") != "" && (s.cur != nil || s.runSeq > 0))
 		selectTrack := !s.isDASH() || t != s.audioTrackLocked()
+		stale := superseded || (selectTrack && seq < s.movedBy)
 		activeTrack := (s.cur != nil && !s.cur.finished && !s.cur.stopped && (!selectTrack || s.cur.track == t)) ||
 			(s.pendingStart && (!selectTrack || s.pendingTrack == t))
-		if (probe || superseded) && !activeTrack {
+		if (probe || stale) && !activeTrack {
 			s.mu.Unlock()
-			if superseded {
+			if stale {
 				s.writeMediaStartError(w, "init", t, InitSegment, errStartSuperseded)
 			} else {
 				http.Error(w, "initialization not ready", http.StatusServiceUnavailable)
@@ -921,11 +926,11 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			return
 		}
 		previousTrack := s.wantTrack
-		if selectTrack && !restarted && !probe && !superseded {
+		if selectTrack && !restarted && !probe && !stale {
 			s.wantTrack = t
 		}
 		var dwell *time.Timer
-		if (s.cur == nil || s.cur.finished || s.cur.stopped || (selectTrack && s.cur.track != t)) && !restarted && !probe && !superseded && !s.pendingStart && !s.headerRecovering && !s.retryRecovering && !s.skipProbing {
+		if (s.cur == nil || s.cur.finished || s.cur.stopped || (selectTrack && s.cur.track != t)) && !restarted && !probe && !stale && !s.pendingStart && !s.headerRecovering && !s.retryRecovering && !s.skipProbing {
 			left := s.rungDwellLocked(false, s.lastReq)
 			if s.isDASH() && selectTrack && !s.videoRequested && s.runSeq <= 1 {
 				// No video was requested yet: the initial quality choice
@@ -939,6 +944,9 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 				dwell = time.NewTimer(left)
 			} else {
 				restarted = true
+				if selectTrack {
+					s.movedBy = seq
+				}
 				start := s.lastReq
 				// The rounded final DASH slot may contain only trailing
 				// audio. An init-only rendition switch still needs video

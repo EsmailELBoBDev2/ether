@@ -623,13 +623,33 @@ function SourcePicker({
               <h4 className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
                 {g.label}
               </h4>
-              {g.group === "collections" && scopeLibraries.length > 0 ? (
-                <ToolbarPicker
-                  ariaLabel={t("Filter collections by media type")}
-                  value={collectionMedia}
-                  onChange={setCollectionMedia}
-                  options={[{ value: "all", label: t("All") }, ...scopeLibraries]}
-                />
+              {g.group === "collections" && (scopeLibraries.length > 0 || canCollect) ? (
+                <div className="flex items-center gap-1.5">
+                  {scopeLibraries.length > 0 ? (
+                    <ToolbarPicker
+                      ariaLabel={t("Filter collections by media type")}
+                      value={collectionMedia}
+                      onChange={setCollectionMedia}
+                      options={[{ value: "all", label: t("All") }, ...scopeLibraries]}
+                    />
+                  ) : null}
+                  {canCollect ? (
+                    <Link
+                      to={newCollectionLink(
+                        pageKey,
+                        editingFor,
+                        position,
+                        undefined,
+                        collectionReturn,
+                      )}
+                      aria-label={t("New collection…")}
+                      title={t("New collection…")}
+                      className="inline-flex size-7 items-center justify-center rounded-md border border-border text-fg-muted hover:bg-surface hover:text-primary"
+                    >
+                      <Plus size={14} aria-hidden />
+                    </Link>
+                  ) : null}
+                </div>
               ) : null}
             </div>
             {g.group === "collections" ? (
@@ -638,17 +658,6 @@ function SourcePicker({
               </p>
             ) : null}
             <div className="grid items-start gap-x-4 gap-y-0.5 sm:grid-cols-2">
-              {g.group === "collections" && canCollect ? (
-                <Link
-                  to={newCollectionLink(pageKey, editingFor, position, undefined, collectionReturn)}
-                  className="col-span-full flex w-full flex-wrap items-baseline gap-x-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-sm font-medium text-primary hover:border-border hover:bg-surface"
-                >
-                  <Plus size={13} /> {t("New collection…")}
-                  <span className="text-xs font-normal text-fg-muted">
-                    {t("Opens Collection Studio, then comes back here")}
-                  </span>
-                </Link>
-              ) : null}
               {g.group === "collections" && g.items.length === 0 ? (
                 <p className="col-span-full px-2.5 py-2 text-xs text-fg-muted">
                   {t("No collections match this filter.")}

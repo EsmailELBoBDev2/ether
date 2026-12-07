@@ -356,7 +356,7 @@ func (c *Catalog) storedEpisodesWhere(f core.Filter) (string, []any, error) {
 	conds := []string{"e.type='episode'", "e.adult=0"}
 	var outArgs []any
 	if source := arrLibrarySource(f); source != "" {
-		conds = append(conds, c.arrDownloadedSQL("e"))
+		conds = append(conds, c.arrStoredChildCondition("e", f, core.TypeEpisode))
 		outArgs = append(outArgs, source)
 	} else {
 		conds = append(conds, c.orPlaybackPin("e", "(e.release_known=1 AND e.released_ts<=?)"))
@@ -394,7 +394,7 @@ func (c *Catalog) storedEpisodesProbeWhere(f core.Filter) (string, []any, error)
 	conds := []string{"e.type='episode'", "e.adult=0"}
 	var outArgs []any
 	if source := arrLibrarySource(f); source != "" {
-		conds = append(conds, c.arrDownloadedSQL("e"))
+		conds = append(conds, c.arrStoredChildCondition("e", f, core.TypeEpisode))
 		outArgs = append(outArgs, source)
 	} else {
 		conds = append(conds, c.orPlaybackPin("e", "(e.release_known=1 AND e.released_ts<=?)"))
@@ -720,7 +720,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			args = append([]any{int64(0)}, args...)
 		}
 		order := storedChildOrder("e", q)
-		sqlQ := `SELECT ` + prefixedCols("e") + ` FROM catalog_titles e WHERE ` + where + ` ORDER BY ` + order + `, e.key ASC LIMIT ? OFFSET ?`
+		sqlQ := `SELECT ` + prefixedCols("e") + ` FROM catalog_titles e` + c.arrIndexHint(q.Filter) + ` WHERE ` + where + ` ORDER BY ` + order + `, e.key ASC LIMIT ? OFFSET ?`
 		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{}, args...), limit, offset)...)
 	default:
 		where, args, werr := c.storedEpisodesWhere(q.Filter)
@@ -732,7 +732,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			args = append([]any{int64(0)}, args...)
 		}
 		order := storedChildOrder("e", q)
-		from := ` FROM catalog_titles e JOIN catalog_titles t ON t.key=e.show_key WHERE `
+		from := ` FROM catalog_titles e` + c.arrIndexHint(q.Filter) + ` JOIN catalog_titles t ON t.key=e.show_key WHERE `
 		qargs := args
 		if smallScoped {
 			from = ` FROM catalog_titles t CROSS JOIN catalog_titles e WHERE t.key>? AND t.key<? AND e.show_key=t.key AND e.key>? AND e.key<? AND `
@@ -823,7 +823,7 @@ func (c *Catalog) storedSeasonsWhere(f core.Filter, requireKnownRelease bool) (s
 	var conds []string
 	var outArgs []any
 	if source := arrLibrarySource(f); source != "" {
-		conds = []string{"s.type='season'", "s.adult=0", c.arrDownloadedSQL("s")}
+		conds = []string{"s.type='season'", "s.adult=0", c.arrStoredChildCondition("s", f, core.TypeSeason)}
 		outArgs = []any{source}
 	} else if requireKnownRelease {
 		conds = []string{
@@ -1201,7 +1201,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 			args = append([]any{int64(0)}, args...)
 		}
 		order := storedChildOrder("s", q)
-		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE ` + where + ` ORDER BY ` + order + `, s.key ASC LIMIT ? OFFSET ?`
+		sqlQ := `SELECT ` + prefixedCols("s") + ` FROM catalog_titles s` + c.arrIndexHint(q.Filter) + ` JOIN catalog_titles t ON t.key=s.show_key WHERE ` + where + ` ORDER BY ` + order + `, s.key ASC LIMIT ? OFFSET ?`
 		raw, qerr := c.querySeasonRows(ctx, q.Filter, sqlQ, append(append([]any{}, args...), limit, offset)...)
 		if qerr != nil {
 			return core.Page{}, qerr

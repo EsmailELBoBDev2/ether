@@ -9,7 +9,7 @@ import (
 // titles in catalogue order. The history index bounds the first walk to this
 // viewer; state changes are read afresh for every request.
 func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, where string, args []any, alias string, offset, limit int) ([]core.Title, error) {
-	from := "catalog_titles t"
+	from := "catalog_titles t" + c.browseIndexHint(q.Filter)
 	historyJoin := " CROSS JOIN catalog_titles t"
 	historyLink := "t.key=w.rating_key"
 	if alias != "t" {

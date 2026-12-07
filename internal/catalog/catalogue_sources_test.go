@@ -89,8 +89,7 @@ func TestArrCatalogueMembershipUsesDownloadedFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec("CREATE TABLE arr_titles (source_id TEXT, key BIGINT, data TEXT)")
-	for _, row := range []struct {
+	for i, row := range []struct {
 		source string
 		key    core.RatingKey
 		data   string
@@ -99,7 +98,7 @@ func TestArrCatalogueMembershipUsesDownloadedFiles(t *testing.T) {
 		{"arr:radarr", missing, `{"hasFile":false,"monitored":true}`},
 		{"arr:sonarr", show, `{"statistics":{"episodeFileCount":1},"etherEpisodePaths":[{"season":1,"episode":2,"tvdbId":31}]}`},
 	} {
-		exec("INSERT INTO arr_titles VALUES (?,?,?)", row.source, row.key, row.data)
+		exec("INSERT INTO arr_titles(source_id,arr_id,key,arr_url,data) VALUES (?,?,?,'',?)", row.source, i+1, row.key, row.data)
 		exec("INSERT INTO libraries_catalogue_members(source_id,key) VALUES (?,?)", row.source, row.key)
 	}
 	for _, tc := range []struct {

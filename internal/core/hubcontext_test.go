@@ -70,11 +70,11 @@ func TestDaypartAndWeekend(t *testing.T) {
 	if hc.Device != DeviceTV || hc.Daypart != DaypartEvening || !hc.Weekend {
 		t.Fatalf("NewHubContext = %+v", hc)
 	}
-	if b := hc.Bucket(); b != "home/tv/evening/weekend" {
+	if b := hc.Bucket(); b != "home/evening/weekend" {
 		t.Fatalf("Bucket = %q", b)
 	}
 	hc.SectionID = 2
-	if b := hc.Bucket(); b != "s2/tv/evening/weekend" {
+	if b := hc.Bucket(); b != "s2/evening/weekend" {
 		t.Fatalf("section Bucket = %q", b)
 	}
 }

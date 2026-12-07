@@ -208,7 +208,7 @@ func (e *Engine) CollectionUsage(ctx context.Context, collectionID string, pageN
 	for _, p := range pages {
 		for _, r := range p.Rows {
 			usage := core.PageUsage{Page: p.Key, RowID: r.ID, RowName: r.Name, Placement: r.Placement.Mode, Position: r.Placement.Position,
-				Schedule: ScheduleSummary(r.Placement.When, r.Placement.Devices)}
+				Schedule: ScheduleSummary(r.Placement.When)}
 			if pageName != nil {
 				usage.PageName = pageName(p.Key)
 			}
@@ -229,9 +229,9 @@ func (e *Engine) CollectionUsage(ctx context.Context, collectionID string, pageN
 	return out
 }
 
-// ScheduleSummary describes a row's when and devices in plain words
-// ("Fri–Sat evenings · TV"); "" is any time on every device.
-func ScheduleSummary(s *core.Schedule, devices []string) string {
+// ScheduleSummary describes a row's schedule in plain words
+// ("Fri–Sat evenings"); "" is any time.
+func ScheduleSummary(s *core.Schedule) string {
 	var parts []string
 	if !s.IsZero() {
 		if len(s.Holidays) > 0 {
@@ -280,9 +280,6 @@ func ScheduleSummary(s *core.Schedule, devices []string) string {
 		for _, d := range s.Dates {
 			parts = append(parts, d.From+"–"+d.To)
 		}
-	}
-	if len(devices) > 0 {
-		parts = append(parts, strings.Join(devices, ", "))
 	}
 	return strings.Join(parts, " · ")
 }

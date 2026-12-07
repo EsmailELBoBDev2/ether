@@ -2,7 +2,7 @@
 // Home or one rows tab of a library; a row is a source, a scope (libraries),
 // a look and a placement. These types mirror internal/core/pages.go.
 import { t } from "../i18n";
-import type { Device, TitleCard } from "./contract";
+import type { TitleCard } from "./contract";
 
 export type PageKey = string;
 export type PlacementMode = "pinned" | "auto" | "hide";
@@ -63,7 +63,6 @@ export interface RowPlacement {
   mode: PlacementMode;
   position?: number;
   when?: Schedule | null;
-  devices?: Device[];
   audience: Audience;
   notAbove?: number;
   notBelow?: number;
@@ -294,7 +293,6 @@ export interface PagePreview {
 export interface PreviewRequest {
   page?: RowPage;
   viewer?: number;
-  device: Device;
   at: string;
   count?: number;
 }
@@ -529,7 +527,6 @@ export function normalizePins(page: RowPage, prefer?: string): RowPage {
         a.mode || "everyone",
         a.viewers?.length ? a.viewers : null,
         x.pl.when ?? null,
-        x.pl.devices?.length ? x.pl.devices : null,
       ]);
       groups.set(sig, [...(groups.get(sig) ?? []), x]);
     }
@@ -837,9 +834,6 @@ export function holidayGroupLabel(g: HolidayInfo["group"]): string {
   }
 }
 
-function dayNames(): string[] {
-  return [t("Sun"), t("Mon"), t("Tue"), t("Wed"), t("Thu"), t("Fri"), t("Sat")];
-}
 export function monthNames(): string[] {
   return [
     t("Jan"),
@@ -868,53 +862,6 @@ export function daypartLabel(d: Daypart): string {
       return t("Late (10 PM–5 AM)");
   }
 }
-export function deviceLabel(d: Device): string {
-  switch (d) {
-    case "tv":
-      return t("TV");
-    case "mobile":
-      return t("Phone & tablet");
-    case "desktop":
-      return t("Computer");
-    default:
-      return t("Web");
-  }
-}
-
-function dayRun(days: number[]): string {
-  const names = dayNames();
-  const sorted = [...days].sort((a, b) => a - b);
-  const contiguous = sorted.every((d, i) => i === 0 || d === sorted[i - 1]! + 1);
-  if (contiguous && sorted.length > 2) return `${names[sorted[0]!]}–${names[sorted.at(-1)!]}`;
-  return sorted.map((d) => names[d]).join(", ");
-}
-
-/** A short chip for a row's schedule and devices: "Fri–Sat evenings · TV". */
-export function scheduleSummary(s: Schedule | null | undefined, devices?: Device[]): string {
-  const parts: string[] = [];
-  if (s && !isEmptySchedule(s)) {
-    const preset = presetOf(s);
-    if (preset === "evenings") parts.push(t("Evenings"));
-    else if (preset === "weeknights") parts.push(t("Weeknights"));
-    else if (preset === "weekends") parts.push(t("Weekends"));
-    else if (preset === "weekend-nights") parts.push(t("Fri–Sat evenings"));
-    else if (preset === "mornings") parts.push(t("Mornings"));
-    else {
-      if (s.holidays?.length) {
-        const byId = new Map(holidays().map((h) => [h.id, h.label]));
-        parts.push(s.holidays.map((h) => byId.get(h) ?? h).join(", "));
-      }
-      if (s.days?.length) parts.push(dayRun(s.days));
-      if (s.dayparts?.length) parts.push(s.dayparts.map(daypartLabel).join(", ").toLowerCase());
-      if (s.months?.length) parts.push(s.months.map((m) => monthNames()[m - 1]).join(", "));
-      if (s.dates?.length)
-        parts.push(s.dates.map((d) => `${d.from}–${d.to}${d.yearly ? "" : ""}`).join(", "));
-    }
-  }
-  if (devices?.length) parts.push(devices.map(deviceLabel).join(", "));
-  return parts.join(" · ");
-}
-
 export function experienceLabel(e: Experience): string {
   switch (e) {
     case "watch":

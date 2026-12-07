@@ -2744,7 +2744,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 // PluginLibraryRows implements frontend.PluginLibraryRowsReader: the plugin
 // library's candidate shelves for tab, arranged by the Recommendations page
 // "library:<id>/<tab>" exactly like a catalogue library's page, with
-// placement, length, devices, Look and the page's Hide watched
+// placement, length, Look and the page's Hide watched
 // applied. tab "" is the first rows tab.
 func (s *Service) PluginLibraryRows(ctx context.Context, viewer *core.Viewer, dev core.Device, viewID, tab string) (frontend.PluginShelfRows, error) {
 	return s.PluginLibraryRowsAt(ctx, viewer, dev, viewID, tab, time.Time{})

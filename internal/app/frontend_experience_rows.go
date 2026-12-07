@@ -23,7 +23,7 @@ type appCandidateRanker struct {
 }
 
 func candidateHubContext(sit core.HomeSituation) core.HubContext {
-	return core.HubContext{Device: sit.Device, Daypart: sit.Daypart, Weekend: sit.Weekend, Now: sit.Now, SectionID: sit.LibraryID, Tab: sit.Tab, Product: sit.Product, Platform: sit.Platform, ClientID: sit.ClientID, SessionID: sit.SessionID}
+	return core.HubContext{Daypart: sit.Daypart, Weekend: sit.Weekend, Now: sit.Now, SectionID: sit.LibraryID, Tab: sit.Tab, Product: sit.Product, Platform: sit.Platform, ClientID: sit.ClientID, SessionID: sit.SessionID}
 }
 func rankedCandidates(hubs []core.Hub, err error) ([]experience.RankedCandidate, error) {
 	if err != nil {
@@ -105,7 +105,7 @@ func (a *App) productionExperienceRows(ctx context.Context, req frontend.RowRequ
 	if !ok {
 		return nil, core.ErrNotFound
 	}
-	hc := core.HubContext{Device: sit.Device, Daypart: sit.Daypart, Weekend: sit.Weekend, Now: sit.Now, SectionID: sit.LibraryID, Tab: sit.Tab, Product: sit.Product, Platform: sit.Platform, ClientID: sit.ClientID, SessionID: sit.SessionID}
+	hc := core.HubContext{Daypart: sit.Daypart, Weekend: sit.Weekend, Now: sit.Now, SectionID: sit.LibraryID, Tab: sit.Tab, Product: sit.Product, Platform: sit.Platform, ClientID: sit.ClientID, SessionID: sit.SessionID}
 	switch req.Placement {
 	case frontend.PlacementHome, frontend.PlacementLibrary:
 		ranker := appCandidateRanker{app: a}

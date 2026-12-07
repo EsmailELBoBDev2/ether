@@ -5,14 +5,15 @@ import (
 	"time"
 )
 
-// HomeSituation describes the viewer's device and local time for row ranking.
+// HomeSituation carries local time for row ranking and client context for impressions.
 type HomeSituation struct {
-	Device, Daypart string
-	Weekend         bool
-	Now             time.Time
-	LibraryID       int
-	Tab             string
-	TitlesWatched   func(context.Context, *User, []Title) (map[RatingKey]bool, error) `json:"-"`
+	Device        string // Device class recorded with impressions.
+	Daypart       string
+	Weekend       bool
+	Now           time.Time
+	LibraryID     int
+	Tab           string
+	TitlesWatched func(context.Context, *User, []Title) (map[RatingKey]bool, error) `json:"-"`
 
 	Product, Platform, SessionID, ClientID string
 }

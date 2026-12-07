@@ -2,14 +2,13 @@
 //
 // Viewers only ever use Plex. The engine makes each viewer's Plex Home and
 // library sections feel hand-curated for them, invisibly, by choosing
-// which rows they get, in which order, with which titles, for the device
-// and time they are watching:
+// which rows they get, in which order, with which titles, for the day and time they are watching:
 //
 //   - a taste model per viewer (taste.go): affinities for genres,
 //     keywords, people, decades and languages, with time decay, learned
 //     from completions, rewatches, abandons, ratings and impressions that
 //     never led to a play, plus habits (session length, peak hours,
-//     device, binge and rewatch tendencies) and owner overrides;
+//     binge and rewatch tendencies) and owner overrides;
 //   - candidate rows from generators (generators.go): Continue Watching,
 //     Up Next, Top 10, Because you watched, More from <person>, Trending in
 //     your taste, Fans of what you watch also loved and Trending with fans
@@ -1094,9 +1093,7 @@ type memoEntry struct {
 const memoTTL = 2 * time.Minute
 
 // memoMaxEntries is a count backstop; memoMaxBytes is the real bound. Keys
-// are per viewer and device class (bucket), not per client or session: no
-// assembly input depends on them, and a viewer's new client or app session
-// must reuse the screen instead of assembling it again.
+// are shared across a viewer's devices and app sessions.
 const memoMaxEntries = 1024
 const memoMaxBytes = 32 << 20
 

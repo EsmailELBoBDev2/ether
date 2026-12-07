@@ -20,9 +20,8 @@ type LegacyPlacement struct {
 	SectionRow bool
 	// Viewers is the old audience: nil for everyone.
 	Viewers []int64
-	// When and Devices are the old collection schedule.
-	When    *core.Schedule
-	Devices []string
+	// When is the old collection schedule.
+	When *core.Schedule
 }
 
 // legacyTargets is the stored shape of the old targets.
@@ -35,7 +34,6 @@ type legacyTargets struct {
 		Days      []int    `json:"days"`
 		FromHour  *int     `json:"fromHour"`
 		ToHour    *int     `json:"toHour"`
-		Devices   []string `json:"devices"`
 		Dayparts  []string `json:"dayparts"`
 		Months    []int    `json:"months"`
 		StartDate string   `json:"startDate"`
@@ -113,7 +111,6 @@ func (s *Service) TakeLegacyPlacements(ctx context.Context) ([]LegacyPlacement, 
 			if !when.IsZero() {
 				p.When = when
 			}
-			p.Devices = sc.Devices
 		}
 		out = append(out, p)
 		delete(doc, "targets")

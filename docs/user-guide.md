@@ -661,7 +661,7 @@ the rows Ether actually serves in order for that viewer.
    **Picked for each viewer** to give Ether a selection of rows to fill the
    remaining spaces. Dragging reorders the list. A dragged pin also moves
    to its new position. **Page settings** can pin or unpin every row at once.
-4. Set a row’s audience, schedule, and devices in its settings.
+4. Set a row’s audience and schedule in its settings.
 5. Choose **Save page** and reload your app. Find the server-wide
    **Personal touches** under **Viewers › Watchlists**.
 

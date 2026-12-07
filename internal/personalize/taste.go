@@ -39,10 +39,9 @@ type Taste struct {
 	// DaypartGenre is a learned genre lift per daypart (-0.5..0.5): what
 	// this viewer watches more of in the morning than at night.
 	DaypartGenre map[string]map[string]float64
-	// ContextGenre and DeviceGenre disentangle sub-personas across
-	// (weekday|weekend × daypart) and device class (TV vs mobile).
+	// ContextGenre captures differences across
+	// (weekday|weekend × daypart).
 	ContextGenre map[string]map[string]float64
-	DeviceGenre  map[string]map[string]float64
 	// MovieShare is the smoothed share of films (vs episodes) the viewer
 	// watches per "weekday|weekend/daypart" bucket.
 	MovieShare map[string]float64
@@ -380,7 +379,7 @@ func buildTaste(in tasteInput) *Taste {
 		People: map[int64]personInfo{}, Decade: map[int]float64{}, Language: map[string]float64{},
 		Franchise: map[int64]float64{}, Studio: map[string]float64{},
 		DaypartGenre: map[string]map[string]float64{}, ContextGenre: map[string]map[string]float64{},
-		DeviceGenre: map[string]map[string]float64{}, MovieShare: map[string]float64{},
+		MovieShare:    map[string]float64{},
 		evidenceByKey: map[core.RatingKey]*Evidence{},
 	}
 	mass := 0.0
@@ -437,7 +436,6 @@ func buildTaste(in tasteInput) *Taste {
 	views := viewingsFrom(in)
 	ts.Habits = habitsFrom(views, in, ts.Evidence)
 	ts.learnContext(views, in.titles)
-	ts.learnDeviceContext(in.plays, in.titles)
 	ts.preferredLanguages = preferredLanguageSet(in.overrides)
 	ts.applyOverrides(in.overrides)
 	return ts

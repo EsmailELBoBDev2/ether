@@ -682,7 +682,7 @@ func TestSurfaceRowCarriesPluginName(t *testing.T) {
 		Placement: core.RowPlacement{Mode: core.PlacementAuto},
 	})
 	mustSavePage(t, h.e, page)
-	p, err := h.e.PreviewPage(context.Background(), &u, core.PageHome, core.PagePreviewRequest{Device: core.DeviceTV})
+	p, err := h.e.PreviewPage(context.Background(), &u, core.PageHome, core.PagePreviewRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -152,7 +152,7 @@ func TestRecommendationRowParityAcrossFrontends(t *testing.T) {
 	}
 	previewRows := func(key core.PageKey) (titles, identities []string) {
 		t.Helper()
-		preview, err := a.personalize.PreviewPage(ctx, viewer, key, core.PagePreviewRequest{Device: core.DeviceWeb, At: fixed, Count: 12})
+		preview, err := a.personalize.PreviewPage(ctx, viewer, key, core.PagePreviewRequest{At: fixed, Count: 12})
 		if err != nil {
 			t.Fatal(err)
 		}

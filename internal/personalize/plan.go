@@ -35,7 +35,6 @@ type rule struct {
 	MaxPerPage     int
 	MaxDaysPerWeek int
 	When           *core.Schedule
-	Devices        []string
 	Look           core.RowLook
 	// Layer is everyone or viewer (who set the placement).
 	Layer string
@@ -203,7 +202,7 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 		}
 		r := &rule{Row: row.ID, RowID: row.ID, Source: row.Source.Kind, Mode: place.Mode, Slot: place.Position,
 			MinSlot: place.NotAbove, MaxSlot: place.NotBelow, MaxDaysPerWeek: place.DaysPerWeek, When: place.When,
-			Devices: place.Devices, Look: look, Layer: layer, Order: i, Name: row.Name, row: &p.Rows[i], audience: place.Audience}
+			Look: look, Layer: layer, Order: i, Name: row.Name, row: &p.Rows[i], audience: place.Audience}
 		switch place.Mode {
 		case core.PlacementPinned:
 			r.Status = "always"
@@ -412,7 +411,7 @@ func weekEligible(user int64, key string, hc core.HubContext, n int) bool {
 	return (day+int(h.Sum32()%7))%7 < n
 }
 
-// active reports whether a rule lets its row appear for this viewer, device
+// active reports whether a rule lets its row appear for this viewer
 // and moment.
 func (r *rule) active(user int64, hc core.HubContext) bool {
 	code, _ := r.hiddenReason(user, hc)
@@ -433,28 +432,12 @@ func (r *rule) hiddenReason(user int64, hc core.HubContext) (code, why string) {
 			return "hidden_viewer", "Hidden for this viewer"
 		}
 		return "hidden", "Hidden on this page"
-	case len(r.Devices) > 0 && hc.Device != "" && !slices.Contains(r.Devices, hc.Device):
-		return "device", "Not shown on " + deviceLabel(hc.Device)
 	case !r.When.Allows(hc.Now):
-		return "outside_schedule", "Outside its schedule (" + ScheduleSummary(r.When, nil) + ")"
+		return "outside_schedule", "Outside its schedule (" + ScheduleSummary(r.When) + ")"
 	case !weekEligible(user, r.Row, hc, r.MaxDaysPerWeek):
 		return "weekly_cap", fmt.Sprintf("Shown %d days a week; not today", r.MaxDaysPerWeek)
 	}
 	return "", ""
-}
-
-func deviceLabel(d string) string {
-	switch d {
-	case core.DeviceTV:
-		return "TV"
-	case core.DeviceMobile:
-		return "phones and tablets"
-	case core.DeviceDesktop:
-		return "computers"
-	case core.DeviceWeb:
-		return "the web"
-	}
-	return d
 }
 
 // why is the "Why here" line for a row a rule placed at slot.

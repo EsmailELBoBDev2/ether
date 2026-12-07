@@ -129,7 +129,7 @@ func NewHubContext(now time.Time, product, platform, device string) HubContext {
 }
 
 // Bucket is a stable cache key for the context's coarse shape:
-// "section/device/daypart/weekday|weekend".
+// "section/daypart/weekday|weekend".
 func (hc HubContext) Bucket() string {
 	wk := "weekday"
 	if hc.Weekend {
@@ -139,7 +139,7 @@ func (hc HubContext) Bucket() string {
 	if hc.SectionID > 0 {
 		sec = "s" + strconv.Itoa(hc.SectionID)
 	}
-	return sec + "/" + hc.Device + "/" + hc.Daypart + "/" + wk
+	return sec + "/" + hc.Daypart + "/" + wk
 }
 
 // IsFireTV reports an Amazon Fire TV. The Plex app there calls itself

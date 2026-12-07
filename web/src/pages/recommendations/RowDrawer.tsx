@@ -38,13 +38,12 @@ import { viewerName } from "../../components/pickers";
 import { t, tn } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { api, errorMessage, isAbort } from "../../lib/api";
-import type { CollectionSpec, Device, Viewer } from "../../lib/contract";
+import type { CollectionSpec, Viewer } from "../../lib/contract";
 import {
   MAX_ROWS_PER_LIBRARY_ROW,
   SOURCE_GROUP_ORDER,
   audienceNeedsViewer,
   daypartLabel,
-  deviceLabel,
   fillLibrary,
   hasCollectionCardSelection,
   hideWatchedLabel,
@@ -1448,7 +1447,6 @@ function LookSection({
 
 // ---------------------------------------------------------------- placement
 
-const DEVICES: Device[] = ["tv", "mobile", "desktop", "web"];
 const DAYPARTS: Daypart[] = ["morning", "afternoon", "evening", "late"];
 
 function ScheduleEditor({
@@ -1740,34 +1738,7 @@ function VisibilitySection({
   return (
     <Section title={t("When it shows")} hint={t("Changes this page only")}>
       {placement.mode !== "hide" ? (
-        <>
-          <ScheduleEditor when={placement.when} onChange={(when) => set({ when })} />
-          <div className="space-y-2 border-t border-border-subtle pt-3">
-            <span className="font-medium text-fg">{t("Devices")}</span>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                aria-pressed={!placement.devices?.length}
-                onClick={() => set({ devices: undefined })}
-                className={cn(
-                  "rounded-full border px-2.5 py-0.5 text-xs",
-                  !placement.devices?.length
-                    ? "border-primary bg-primary text-primary-fg"
-                    : "border-border hover:border-primary",
-                )}
-              >
-                {t("All devices")}
-              </button>
-              <ChipGroup
-                ariaLabel={t("Devices")}
-                size="sm"
-                value={placement.devices ?? []}
-                onChange={(v) => set({ devices: v.length ? v : undefined })}
-                options={DEVICES.map((d) => ({ value: d, label: deviceLabel(d) }))}
-              />
-            </div>
-          </div>
-        </>
+        <ScheduleEditor when={placement.when} onChange={(when) => set({ when })} />
       ) : null}
       {placement.mode === "auto" ? (
         <>
@@ -1888,23 +1859,19 @@ function CollectionPagePreview({ row, ctx }: { row: PageRow; ctx: DrawerContext 
   const [error, setError] = useState<unknown>(null);
   const {
     pageKey,
-    preview: { viewer, device, at },
+    preview: { viewer, at },
   } = ctx;
   useEffect(() => {
     if (audienceNeedsViewer(row.placement)) return;
     const ctl = new AbortController();
     api
-      .previewPageRow(
-        pageKey,
-        { row, viewer, device, at, count: 1, collectionPage: true },
-        ctl.signal,
-      )
+      .previewPageRow(pageKey, { row, viewer, at, count: 1, collectionPage: true }, ctl.signal)
       .then(setResult)
       .catch((e) => {
         if (!isAbort(e)) setError(e);
       });
     return () => ctl.abort();
-  }, [pageKey, row, viewer, device, at]);
+  }, [pageKey, row, viewer, at]);
   if (error) return <p className="text-sm text-danger">{errorMessage(error)}</p>;
   if (!result) return <Spinner size={18} label={t("Loading the titles")} />;
   const page = result.collectionPage;

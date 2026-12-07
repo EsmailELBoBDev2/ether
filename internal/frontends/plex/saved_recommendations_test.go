@@ -109,7 +109,7 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 	if slices.Equal(before, want) {
 		t.Fatalf("warm response already had saved layout: %v", before)
 	}
-	preview, err := engine.PreviewPage(ctx, &friendUser, core.PageHome, core.PagePreviewRequest{Device: core.DeviceWeb, At: fixedNow, Count: 12})
+	preview, err := engine.PreviewPage(ctx, &friendUser, core.PageHome, core.PagePreviewRequest{At: fixedNow, Count: 12})
 	if err != nil {
 		t.Fatal(err)
 	}

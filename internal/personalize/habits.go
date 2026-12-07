@@ -256,60 +256,16 @@ func (ts *Taste) learnContext(views []viewing, titles map[core.RatingKey]core.Ti
 	}
 }
 
-// learnDeviceContext learns device-specific genre affinities (e.g. TV vs mobile).
-func (ts *Taste) learnDeviceContext(plays []playRecord, titles map[core.RatingKey]core.Title) {
-	n := 0.0
-	genreAll := map[string]float64{}
-	devN := map[string]float64{}
-	devGenre := map[string]map[string]float64{}
-	for _, p := range plays {
-		if p.abandoned || p.device == "" {
-			continue
-		}
-		t, ok := titles[p.tasteKey]
-		if !ok {
-			continue
-		}
-		n++
-		devN[p.device]++
-		if devGenre[p.device] == nil {
-			devGenre[p.device] = map[string]float64{}
-		}
-		for _, g := range normGenres(t.Genres) {
-			genreAll[g]++
-			devGenre[p.device][g]++
-		}
-	}
-	if n < 4 {
-		return
-	}
-	for dev, nd := range devN {
-		if nd < 3 {
-			continue
-		}
-		lifts := map[string]float64{}
-		for g, c := range devGenre[dev] {
-			share := (c + 0.5) / (nd + 1)
-			base := (genreAll[g] + 0.5) / (n + 1)
-			if v := clamp(math.Log(share/base)*0.5, -0.5, 0.5); math.Abs(v) >= 0.02 {
-				lifts[g] = round3(v)
-			}
-		}
-		ts.DeviceGenre[dev] = lifts
-	}
-}
-
 // ContextGenreLift returns the viewer's contextual persona lift (-0.5..0.5)
 // for a title's normalized genres in hc, blending the specific
-// (weekend × daypart) mode, daypart lift, and device mode.
+// (weekend × daypart) mode and daypart lift.
 func (ts *Taste) ContextGenreLift(hc core.HubContext, gs []string) float64 {
 	if ts == nil || len(gs) == 0 {
 		return 0
 	}
 	dpLifts := ts.DaypartGenre[hc.Daypart]
 	ctxLifts := ts.ContextGenre[ctxBucket(hc.Weekend, hc.Daypart)]
-	devLifts := ts.DeviceGenre[hc.Device]
-	if len(dpLifts) == 0 && len(ctxLifts) == 0 && len(devLifts) == 0 {
+	if len(dpLifts) == 0 && len(ctxLifts) == 0 {
 		return 0
 	}
 	sum := 0.0
@@ -317,9 +273,6 @@ func (ts *Taste) ContextGenreLift(hc core.HubContext, gs []string) float64 {
 		v := dpLifts[g]
 		if cv, ok := ctxLifts[g]; ok {
 			v = 0.45*v + 0.55*cv
-		}
-		if dv, ok := devLifts[g]; ok {
-			v = 0.7*v + 0.3*dv
 		}
 		sum += v
 	}
@@ -339,13 +292,11 @@ func (ts *Taste) movieShareFor(hc core.HubContext) float64 {
 }
 
 // targetMinutes is how long a title should be to fit the viewer's
-// available time in this context: phones and weeknights favour short
-// titles; weekend evenings on the TV allow a full film.
+// available time in this context: weeknights favour short titles, while
+// weekend evenings allow a full film.
 func (ts *Taste) targetMinutes(hc core.HubContext) float64 {
 	t := 0.0
 	switch {
-	case hc.Device == core.DeviceMobile:
-		t = 40
 	case !hc.Weekend && hc.Daypart == core.DaypartLate:
 		t = 45
 	case !hc.Weekend && hc.Daypart == core.DaypartMorning:

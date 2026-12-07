@@ -47,9 +47,6 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 	}
 	hc.Now = hc.Now.In(e.loc)
 	hc.Daypart, hc.Weekend, hc.SectionID = core.DaypartAt(hc.Now), core.IsWeekend(hc.Now), sid
-	if !validDevices[hc.Device] {
-		return nil, &ValidationError{Problems: []Problem{{"device", "must be tv, mobile, web or desktop"}}}
-	}
 	wctx, cancel := context.WithTimeout(ctx, previewWait)
 	defer cancel()
 	_, pagePreview := previewKey(ctx)

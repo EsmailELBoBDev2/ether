@@ -9,8 +9,7 @@ import (
 // Schedule is the one "when" of a row: days, times of day, months, date
 // ranges (one-off or every year) and holidays, all in server local time.
 // Every set field must match; within a field, any value matches. The zero
-// schedule is "any time". Devices are not part of it: a row's devices are
-// a separate placement field (RowPlacement.Devices).
+// schedule is "any time".
 type Schedule struct {
 	// Days uses 0 = Sunday … 6 = Saturday.
 	Days []int `json:"days,omitempty"`

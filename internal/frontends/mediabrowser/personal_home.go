@@ -137,12 +137,7 @@ type rowSnapshotter interface {
 	SnapshotRows(context.Context, frontend.RowRequest) ([]frontend.Row, error)
 }
 
-var personalWarmDevices = [...]frontend.Device{
-	{ID: "ether-personal-home-web", Client: "Ether", Platform: "Web"},
-	{ID: "ether-personal-home-tv", Client: "Ether", Platform: "Android TV"},
-	{ID: "ether-personal-home-mobile", Client: "Ether", Platform: "Android"},
-	{ID: "ether-personal-home-desktop", Client: "Ether", Platform: "Windows"},
-}
+var personalWarmDevice = frontend.Device{ID: "ether-personal-home-web", Client: "Ether", Platform: "Web"}
 
 type policyGeneration interface {
 	PolicyGeneration(context.Context) (int64, error)
@@ -166,7 +161,7 @@ func personalCacheKey(protocol string, v *frontend.Viewer, dev frontend.Device, 
 
 // personalShelves is the cached identity list. It never builds row items and
 // never waits on a model. A request serves the last list for this device, or
-// the last list saved for this viewer and device class, and refreshes in
+// the last list saved for this viewer, and refreshes in
 // the background.
 func (i *instance) personalShelves(r *http.Request, v *frontend.Viewer) []personalShelf {
 	return i.personalShelvesWithWait(r, v, 0)
@@ -185,7 +180,7 @@ func (i *instance) personalShelvesWithWait(r *http.Request, v *frontend.Viewer, 
 	gen := i.policyGeneration(r.Context())
 	i.personal.mu.Lock()
 	slot, ok := i.personal.items[key]
-	saved := i.personal.saved[personalSavedKey(string(i.protocol), v.ID, dev, cfg)]
+	saved := i.personal.saved[personalSavedKey(string(i.protocol), v.ID, cfg)]
 	i.personal.mu.Unlock()
 	fresh := ok && time.Since(slot.at) < personalIdentityTTL && slot.gen == gen
 	if !fresh {
@@ -197,7 +192,7 @@ func (i *instance) personalShelvesWithWait(r *http.Request, v *frontend.Viewer, 
 			case <-done:
 				i.personal.mu.Lock()
 				slot, ok = i.personal.items[key]
-				saved = i.personal.saved[personalSavedKey(string(i.protocol), v.ID, dev, cfg)]
+				saved = i.personal.saved[personalSavedKey(string(i.protocol), v.ID, cfg)]
 				i.personal.mu.Unlock()
 			case <-ctx.Done():
 			}
@@ -246,7 +241,7 @@ func (i *instance) warmPersonalIdentities(key string, gen int64, cfg personalHom
 			shelf.row.Handle = ""
 			identities[n] = shelf
 		}
-		i.storePersonalIdentities(key, gen, cfg, &viewer, dev, identities)
+		i.storePersonalIdentities(key, gen, cfg, &viewer, identities)
 	}) {
 		i.personal.mu.Lock()
 		delete(i.personal.inflight, key)
@@ -291,16 +286,12 @@ func cloneLoaded(in []personalShelf) []personalShelf {
 	return out
 }
 
-func personalSavedKey(protocol string, viewerID int64, dev frontend.Device, cfg personalHomeConfig) string {
-	return fmt.Sprintf("%s\n%d\n%s", protocol, viewerID, personalDiskConfig(dev, cfg))
-}
-
-func personalDiskConfig(dev frontend.Device, cfg personalHomeConfig) string {
-	return frontend.ClassifyDevice(dev.Product, dev.Platform, dev.DeviceName) + "\n" + personalConfigKey(cfg)
+func personalSavedKey(protocol string, viewerID int64, cfg personalHomeConfig) string {
+	return fmt.Sprintf("%s\n%d\n%s", protocol, viewerID, personalConfigKey(cfg))
 }
 
 func personalConfigKey(cfg personalHomeConfig) string {
-	return "designer-v2\n" + cfg.layout
+	return "designer-v3\n" + cfg.layout
 }
 
 type storedPersonalShelf struct {
@@ -337,7 +328,7 @@ func decodeShelves(body []byte) ([]personalShelf, error) {
 	return out, nil
 }
 
-func (i *instance) storePersonalIdentities(key string, gen int64, cfg personalHomeConfig, v *frontend.Viewer, dev frontend.Device, identities []personalShelf) {
+func (i *instance) storePersonalIdentities(key string, gen int64, cfg personalHomeConfig, v *frontend.Viewer, identities []personalShelf) {
 	i.personal.mu.Lock()
 	if cfg != i.personalConfig() {
 		i.personal.mu.Unlock()
@@ -350,7 +341,7 @@ func (i *instance) storePersonalIdentities(key string, gen int64, cfg personalHo
 		i.personal.saved = map[string][]personalShelf{}
 	}
 	i.personal.items[key] = personalIdentitySlot{at: time.Now(), gen: gen, shelves: identities}
-	savedKey := personalSavedKey(string(i.protocol), v.ID, dev, cfg)
+	savedKey := personalSavedKey(string(i.protocol), v.ID, cfg)
 	i.personal.saved[savedKey] = cloneShelves(identities)
 	prefix := fmt.Sprintf("%s\n%d\n", i.protocol, v.ID)
 	for existing := range i.personal.saved {
@@ -378,7 +369,7 @@ func (i *instance) storePersonalIdentities(key string, gen int64, cfg personalHo
 	}
 	ctx, cancel := context.WithTimeout(i.life, 2*time.Second)
 	defer cancel()
-	if err := i.host.PersonalHomes.SavePersonalHome(ctx, string(i.protocol), v.ID, personalDiskConfig(dev, cfg), body); err != nil && i.host.Log != nil {
+	if err := i.host.PersonalHomes.SavePersonalHome(ctx, string(i.protocol), v.ID, personalConfigKey(cfg), body); err != nil && i.host.Log != nil {
 		i.host.Log.Warn("personal home save", "err", err)
 	}
 }
@@ -396,23 +387,21 @@ func (i *instance) PreparePersonalHomes(ctx context.Context) {
 	}
 	gen := i.policyGeneration(ctx)
 	for _, user := range users {
-		for _, dev := range personalWarmDevices {
-			body, err := i.host.PersonalHomes.LoadPersonalHome(ctx, string(i.protocol), user.ID, personalDiskConfig(dev, cfg))
-			if err != nil || len(body) == 0 {
-				continue
-			}
-			shelves, err := decodeShelves(body)
-			if err != nil || len(shelves) == 0 {
-				continue
-			}
-			i.personal.mu.Lock()
-			if i.personal.saved == nil {
-				i.personal.saved = map[string][]personalShelf{}
-			}
-			i.personal.saved[personalSavedKey(string(i.protocol), user.ID, dev, cfg)] = shelves
-			i.personal.mu.Unlock()
-			i.warmPersonalIdentities(personalCacheKey(string(i.protocol), &user, dev, cfg), gen, cfg, &user, dev)
+		body, err := i.host.PersonalHomes.LoadPersonalHome(ctx, string(i.protocol), user.ID, personalConfigKey(cfg))
+		if err != nil || len(body) == 0 {
+			continue
 		}
+		shelves, err := decodeShelves(body)
+		if err != nil || len(shelves) == 0 {
+			continue
+		}
+		i.personal.mu.Lock()
+		if i.personal.saved == nil {
+			i.personal.saved = map[string][]personalShelf{}
+		}
+		i.personal.saved[personalSavedKey(string(i.protocol), user.ID, cfg)] = shelves
+		i.personal.mu.Unlock()
+		i.warmPersonalIdentities(personalCacheKey(string(i.protocol), &user, personalWarmDevice, cfg), gen, cfg, &user, personalWarmDevice)
 	}
 }
 
@@ -435,13 +424,11 @@ func (i *instance) RefreshPersonalHome(userID int64) {
 			continue
 		}
 		gen := i.policyGeneration(ctx)
-		for _, dev := range personalWarmDevices {
-			i.personal.mu.Lock()
-			_, active := i.personal.saved[personalSavedKey(string(i.protocol), user.ID, dev, cfg)]
-			i.personal.mu.Unlock()
-			if active {
-				i.warmPersonalIdentities(personalCacheKey(string(i.protocol), &user, dev, cfg), gen, cfg, &user, dev)
-			}
+		i.personal.mu.Lock()
+		_, active := i.personal.saved[personalSavedKey(string(i.protocol), user.ID, cfg)]
+		i.personal.mu.Unlock()
+		if active {
+			i.warmPersonalIdentities(personalCacheKey(string(i.protocol), &user, personalWarmDevice, cfg), gen, cfg, &user, personalWarmDevice)
 		}
 		return
 	}
@@ -719,7 +706,7 @@ func (i *instance) loadedPersonalShelves(ctx context.Context, v *frontend.Viewer
 
 	loaded := i.loadPersonalShelves(ctx, v, dev)
 	if loaded != nil {
-		i.rememberLoaded(key, gen, cfg, v, dev, loaded)
+		i.rememberLoaded(key, gen, cfg, v, loaded)
 	}
 	call.shelves = loaded
 	close(call.done)
@@ -729,7 +716,7 @@ func (i *instance) loadedPersonalShelves(ctx context.Context, v *frontend.Viewer
 	return cloneLoaded(loaded)
 }
 
-func (i *instance) rememberLoaded(key string, gen int64, cfg personalHomeConfig, v *frontend.Viewer, dev frontend.Device, loaded []personalShelf) {
+func (i *instance) rememberLoaded(key string, gen int64, cfg personalHomeConfig, v *frontend.Viewer, loaded []personalShelf) {
 	i.personal.mu.Lock()
 	if i.personal.loaded == nil {
 		i.personal.loaded = map[string]personalIdentitySlot{}
@@ -744,7 +731,7 @@ func (i *instance) rememberLoaded(key string, gen int64, cfg personalHomeConfig,
 		shelf.row.Handle = ""
 		identities[n] = shelf
 	}
-	i.storePersonalIdentities(key, gen, cfg, v, dev, identities)
+	i.storePersonalIdentities(key, gen, cfg, v, identities)
 }
 
 func (i *instance) personalFolder(r *http.Request, v *frontend.Viewer, shelf personalShelf) map[string]any {

@@ -186,7 +186,7 @@ func TestLibraryRecommendationDraftInvalidatesRememberedRows(t *testing.T) {
 			t.Fatalf("wide request returned %d cards for %s, want 50", len(got[2].Items), got[2].ID)
 		}
 	}
-	preview, err := e.PreviewPage(ctx, viewer, core.LibraryPage(1, "recommended"), core.PagePreviewRequest{Device: core.DeviceWeb, At: testNow})
+	preview, err := e.PreviewPage(ctx, viewer, core.LibraryPage(1, "recommended"), core.PagePreviewRequest{At: testNow})
 	if err != nil {
 		t.Fatal(err)
 	}

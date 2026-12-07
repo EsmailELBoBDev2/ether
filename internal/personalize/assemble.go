@@ -1046,7 +1046,7 @@ func (a *assembly) adjust(c *candRow, it *candItem, target float64) float64 {
 		case c.kind == KindTop10:
 			adj += 0.08 * fitR
 			adj -= 0.04 * a.model.fatigue[t.Key]
-		case a.hc.Device == core.DeviceMobile || (!a.hc.Weekend && a.hc.Daypart == core.DaypartLate):
+		case !a.hc.Weekend && a.hc.Daypart == core.DaypartLate:
 			adj += 0.05 * fitR
 		}
 	}
@@ -1134,13 +1134,10 @@ func ctxMult(kind string, hc core.HubContext) float64 {
 		if weeknight {
 			m *= 1.3
 		}
-		if hc.Device == core.DeviceMobile {
-			m *= 1.4
-		}
 		if weeknight && hc.Daypart == core.DaypartLate {
 			m *= 1.15
 		}
-		if hc.Weekend && hc.Daypart == core.DaypartEvening && hc.Device == core.DeviceTV {
+		if hc.Weekend && hc.Daypart == core.DaypartEvening {
 			m *= 0.55
 		}
 	case KindComfort:
@@ -1169,20 +1166,13 @@ func ctxMult(kind string, hc core.HubContext) float64 {
 		if weeknight && (hc.Daypart == core.DaypartEvening || hc.Daypart == core.DaypartLate) {
 			m *= 1.15
 		}
-		if hc.Device == core.DeviceMobile {
-			m *= 1.1
-		}
-	case KindContinue:
-		if hc.Device == core.DeviceTV {
-			m *= 1.1
-		}
 	}
 	return m
 }
 
 // typeMix favours film-heavy rows where this viewer watches films in this
-// context (and on weekend-evening TVs), and episode-heavy rows on phones
-// and weeknights.
+// context, with extra weight for films on weekend evenings and episodes
+// on late weeknights.
 func (a *assembly) typeMix(items []candItem) float64 {
 	n := min(10, len(items))
 	if n == 0 {
@@ -1198,10 +1188,8 @@ func (a *assembly) typeMix(items []candItem) float64 {
 	s := a.model.taste.movieShareFor(a.hc)
 	m := 1 + 0.2*dm*(2*s-1)
 	switch {
-	case a.hc.Device == core.DeviceTV && a.hc.Weekend && a.hc.Daypart == core.DaypartEvening:
+	case a.hc.Weekend && a.hc.Daypart == core.DaypartEvening:
 		m *= 1 + 0.25*dm
-	case a.hc.Device == core.DeviceMobile:
-		m *= 1 - 0.2*dm
 	case !a.hc.Weekend && a.hc.Daypart == core.DaypartLate:
 		m *= 1 - 0.1*dm
 	}

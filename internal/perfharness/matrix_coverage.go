@@ -190,9 +190,9 @@ func addMatrixConsoleCoverage(c *Client, availabilityMonitor bool) {
 		{Name: "fixture patch startup animation", Method: http.MethodPatch, Path: "/config/server", Body: `{"startupAnimation":false}`},
 		{Name: "fixture preview catalogue library", Method: http.MethodPost, Path: "/libraries/preview", Body: `{"mediaType":"movie","sources":["tmdb-movies"],"visibilityDefault":"show","rules":[]}`},
 		{Name: "fixture discover Home revision", Path: "/pages/home", Discover: discoverMatrixConsolePage},
-		{Name: "fixture preview Home", Method: http.MethodPost, Path: "/pages/home/preview", Body: `{"viewer":{viewerId},"device":"tv","count":4}`},
-		{Name: "fixture preview one Home row", Method: http.MethodPost, Path: "/pages/home/rows/preview", Body: `{"viewer":{viewerId},"device":"tv","count":4,"row":{"name":"Current trends","source":{"kind":"trending"}}}`},
-		{Name: "fixture preview Home impact", Method: http.MethodPost, Path: "/pages/home/impact", Body: `{"device":"tv","page":` + draftHome + `}`},
+		{Name: "fixture preview Home", Method: http.MethodPost, Path: "/pages/home/preview", Body: `{"viewer":{viewerId},"count":4}`},
+		{Name: "fixture preview one Home row", Method: http.MethodPost, Path: "/pages/home/rows/preview", Body: `{"viewer":{viewerId},"count":4,"row":{"name":"Current trends","source":{"kind":"trending"}}}`},
+		{Name: "fixture preview Home impact", Method: http.MethodPost, Path: "/pages/home/impact", Body: `{"page":` + draftHome + `}`},
 		{Name: "fixture save curated Home", Method: http.MethodPut, Path: "/pages/home", Body: draftHome, Headers: func(h http.Header, vars map[string]string) {
 			h.Set("If-Match", vars["matrixPageRevision"])
 		}},

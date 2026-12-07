@@ -949,9 +949,17 @@ func (e *Engine) ViewerStats(ctx context.Context, userIDs []int64) (map[int64]co
 	if err != nil {
 		return nil, err
 	}
+	delivered, err := e.store.stremioTotals(ctx, since)
+	if err != nil {
+		return nil, err
+	}
 	out := make(map[int64]core.ViewerStats, len(userIDs))
 	for _, id := range userIDs {
-		st := core.ViewerStats{UserID: id, LastActive: seen[id]}
+		delivery := delivered[id]
+		st := core.ViewerStats{UserID: id, LastActive: seen[id], Plays30d: delivery.plays}
+		if delivery.last.After(st.LastActive) {
+			st.LastActive = delivery.last
+		}
 		minutes := 0.0
 		for _, v := range res.views[id] {
 			if v.at.Before(since) {
@@ -991,8 +999,9 @@ func (e *Engine) RecentActivity(ctx context.Context, userID int64, limit int) ([
 		return nil, err
 	}
 	type entry struct {
-		at        time.Time
-		completed bool
+		at           time.Time
+		completed    bool
+		deliveryOnly bool
 	}
 	var order []core.RatingKey
 	byKey := map[core.RatingKey]*entry{}
@@ -1030,6 +1039,18 @@ func (e *Engine) RecentActivity(ctx context.Context, userID int64, limit int) ([
 			en.completed = false
 		}
 	}
+	delivered, err := e.store.recentStremioTitles(ctx, userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range delivered {
+		if en := byKey[d.key]; en == nil {
+			order = append(order, d.key)
+		} else if !d.at.After(en.at) {
+			continue
+		}
+		byKey[d.key] = &entry{at: d.at, deliveryOnly: true}
+	}
 	sort.Slice(order, func(i, j int) bool {
 		a, b := byKey[order[i]].at, byKey[order[j]].at
 		if a.Equal(b) {
@@ -1065,6 +1086,7 @@ func (e *Engine) RecentActivity(ctx context.Context, userID int64, limit int) ([
 		progress := 0.0
 		ws := statuses[k]
 		switch {
+		case en.deliveryOnly:
 		case en.completed && ws.ViewOffset == 0:
 			progress = 1
 		case ws.Duration > 0:

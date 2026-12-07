@@ -231,7 +231,7 @@ type vaultTracksRecord struct {
 func sanitizeVaultMedia(info core.MediaInfo) core.MediaInfo {
 	c := core.CloneMediaInfo(info)
 	c.Estimated = false
-	c.Keyframes = nil
+	c.Keyframes, c.KeyframesSource = nil, ""
 	if len(c.Streams) > 0 {
 		embedded := make([]core.StreamInfo, 0, len(c.Streams))
 		for _, st := range c.Streams {

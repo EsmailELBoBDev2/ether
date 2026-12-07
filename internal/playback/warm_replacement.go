@@ -84,7 +84,7 @@ func (m *Manager) ReplaceWarmSource(ctx context.Context, user *core.User, key co
 		}
 		var probe *probeCache
 		if facts, ok := persistedProbeFacts(info); ok {
-			probe = &probeCache{releaseID: res.Release.ID, info: facts, points: tm.Points, nzbHash: nzbHash(res.NZB), needsAugment: true}
+			probe = &probeCache{releaseID: res.Release.ID, info: facts, points: tm.Points, pointsSource: info.KeyframesSource, nzbHash: nzbHash(res.NZB), needsAugment: true}
 		}
 		m.resume.noteLive(rec, res.NZB, probe)
 	}

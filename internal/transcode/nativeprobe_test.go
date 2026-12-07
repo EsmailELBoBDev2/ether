@@ -226,6 +226,9 @@ func boxAncestors(b []byte, point int) []int {
 // to later enrichment: frame-header audio bitrates and the DTS/TrueHD/E-AC-3
 // profiles that need audio packets, plus ffprobe's "unknown" transfer.
 func normalizeForNative(want, got *core.MediaInfo) {
+	if got.FormatStartTime == nil {
+		want.FormatStartTime = nil
+	}
 	// ffprobe does not report the Matroska TrackNumber the native probe reads.
 	for i := range got.Streams {
 		got.Streams[i].ContainerTrackID = 0

@@ -1482,7 +1482,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	if info == nil && s.ident.discNavigation && s.isKind() {
 		if discInfo, ok := core.DiscProbe(ctx, src); ok && discInfo.Size == src.Size() {
 			if clean, valid := persistedProbeFacts(discInfo); valid {
-				facts = &probeCache{info: clean, points: indexPointsOf(discInfo.Keyframes), needsAugment: true}
+				facts = &probeCache{info: clean, points: indexPointsOf(discInfo.Keyframes), pointsSource: discInfo.KeyframesSource, needsAugment: true}
 				info = &facts.info
 				prober = "retained-disc"
 			}
@@ -1679,15 +1679,24 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		"probe", probeDuration, "probeCached", facts != nil, "prober", prober, "estimated", mi.Estimated,
 		"augment", time.Since(augmentStarted))
 	var points []IndexPoint
+	var pointsSource core.KeyframeIndexSource
 	if facts != nil {
 		points = facts.points
+		pointsSource = facts.pointsSource
 		if len(points) == 0 {
 			points = indexPointsOf(facts.info.Keyframes)
+			pointsSource = facts.info.KeyframesSource
 		}
 	} else if len(mi.Keyframes) > 0 {
 		points = indexPointsOf(mi.Keyframes)
+		pointsSource = mi.KeyframesSource
 	}
 	mi.Keyframes = keyframesOf(points)
+	if len(mi.Keyframes) > 0 {
+		mi.KeyframesSource = pointsSource
+	} else {
+		mi.KeyframesSource = ""
+	}
 	needIndex := len(points) == 0 && !mi.Estimated && mi.Duration > 0
 	// A historical open observation is never fresh authorization. Validation
 	// belongs to source opening/probing, outside manager/session locks; a path
@@ -2021,11 +2030,11 @@ func (m *Manager) startIndexFill(g *generation) {
 		defer g.markIndexReady()
 		ctx, cancel := context.WithTimeout(g.ctx, m.opts.IndexTimeout)
 		defer cancel()
-		points := containerIndex(core.WithReadOrigin(ctx, "playback.index", "container keyframes"), g.src, g.src.Size())
+		points, source := containerIndexWithSource(core.WithReadOrigin(ctx, "playback.index", "container keyframes"), g.src, g.src.Size())
 		if len(points) == 0 {
 			return
 		}
-		g.setIndex(points)
+		g.setIndex(points, source)
 		setPlaybackRate(g.src, g.infoSnapshot(), points)
 		s := g.sess
 		// Seeking uses the index at once; persisting it for later resumes
@@ -2398,7 +2407,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		info := oldInfo
 		info.Size = size
 		info.Estimated = true
+		info.FormatStartTime = nil
 		info.Keyframes = nil
+		info.KeyframesSource = ""
 		return info
 	}
 	curBps := replacementBps(cur, 0)
@@ -3352,6 +3363,7 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 			releaseID:    rec.release.ID,
 			info:         facts,
 			points:       indexPointsOf(points),
+			pointsSource: info.KeyframesSource,
 			needsAugment: true,
 			nzbHash:      nzbHash(nzb),
 		}

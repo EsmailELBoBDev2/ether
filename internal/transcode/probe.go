@@ -233,6 +233,7 @@ type ffprobeStream struct {
 
 type ffprobeFormat struct {
 	FormatName string            `json:"format_name"`
+	StartTime  string            `json:"start_time"`
 	Duration   string            `json:"duration"`
 	Size       string            `json:"size"`
 	BitRate    string            `json:"bit_rate"`
@@ -252,7 +253,8 @@ func ParseProbe(b []byte) (*core.MediaInfo, error) {
 	m := &core.MediaInfo{
 		Container:      NormalizeContainer(out.Format.FormatName),
 		ChaptersProbed: true,
-		Duration:       parseSeconds(out.Format.Duration),
+		Duration:        parseSeconds(out.Format.Duration),
+		FormatStartTime: parseSignedSeconds(out.Format.StartTime),
 		Size:           atoi64(out.Format.Size),
 		BitrateKbps:    probeKbps(atoi64(out.Format.BitRate)),
 	}
@@ -813,6 +815,15 @@ func parseSeconds(s string) time.Duration {
 		return 0
 	}
 	return time.Duration(f * float64(time.Second))
+}
+
+func parseSignedSeconds(s string) *time.Duration {
+	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || math.Abs(f) > maxMediaSeconds {
+		return nil
+	}
+	d := time.Duration(math.Round(f * float64(time.Second)))
+	return &d
 }
 
 func parseRate(s string) float64 {

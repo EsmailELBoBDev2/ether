@@ -1156,7 +1156,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		replayProbe, completedReplay = m.replayOpenings.lookupProbe(replayProbeKey{req.ReplaySource, v.Index, req.Info.Duration})
 	}
 	healTimestamps := false
-	var damageProbeTime, packetSampleTime time.Duration
+	var damageProbeTime, copyOriginProbeTime, packetSampleTime time.Duration
 	// A retained opening proved that this source revision and video stream
 	// produced usable copied output. The damage probe is about that input,
 	// independent of the audio and other delivery settings.
@@ -1332,8 +1332,12 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 		if replayProbe.origin != nil {
 			copyStart = *replayProbe.origin
+		} else if indexed, ok := indexedCopyOrigin(req.Info, offset); ok && !(req.AdaptiveHLS && req.AdaptiveUnavailable == "") {
+			copyStart = indexed
 		} else {
-			copyStart, err = m.continuousCopyOrigin(ctx, runSpec{Input: req.InputURL, InputHeaders: inputHeaders, InputScopeHeaders: scope, Info: req.Info, Start: offset, AdaptiveHLS: req.AdaptiveHLS})
+			probeStarted := time.Now()
+			copyStart, err = m.continuousCopyOrigin(ctx, runSpec{Input: req.InputURL, InputHeaders: inputHeaders, InputScopeHeaders: scope, Info: req.Info, Start: offset, AdaptiveHLS: req.AdaptiveHLS}, life)
+			copyOriginProbeTime = time.Since(probeStarted)
 			if err != nil {
 				// Keep the requested clock and ordinary keyframe seek
 				// when the bounded probe cannot prove a copy origin.
@@ -1350,7 +1354,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 
 	var copySample copyPacketSample
 	sampledCopy := req.AdaptiveEncodeTop && req.AdaptiveHLS && req.AdaptiveUnavailable == "" && d.VideoCopy &&
-		copyStart.closed && len(req.Info.Keyframes) == 0 && !req.ArchiveInput
+		copyStart.closed && len(req.Info.Keyframes) == 0 && !req.ArchiveInput && offset <= 100*time.Millisecond
 	if sampledCopy {
 		// A bounded sample can prove a short source without container index
 		// metadata. A partial read must never authorize a copied variant.
@@ -1359,6 +1363,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		packetSampleTime = time.Since(probeStarted)
 		if copySample.complete {
 			req.Info.Keyframes = copySample.points
+			req.Info.KeyframesSource = ""
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1517,8 +1522,14 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	// One bounded packet sample provides representative copy bandwidth
 	// and, for a seek, a proven encoded-ramp handover. It cannot establish
 	// the bitrate of future unseen scenes or change a published timeline.
+	// On a seek without a TS fast-start ramp where a complete-title sample is
+	// impossible (past the opening), skip the 1024-packet probe so far seeks
+	// do not burn a 1 s timeout downloading high-bitrate payloads to discard.
+	needCopySample := offset == 0 ||
+		(d.Container == ContainerMPEGTS && adapt.FastStart) ||
+		(!copyOrigin && offset <= 20*time.Second)
 	if proto == core.ProtocolHLS && req.Resume == nil && req.Ramp.Version == 0 && !ValidCopyTimeline(req) && !req.LiveInput && !req.ArchiveInput &&
-		d.VideoCopy && len(req.Info.Keyframes) == 0 && plan != nil {
+		d.VideoCopy && len(req.Info.Keyframes) == 0 && plan != nil && needCopySample {
 		sample := copySample
 		if !sampledCopy {
 			if replayProbe.packetOffset == offset && len(replayProbe.packets.peakPoints) > 0 {
@@ -1544,6 +1555,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		indexed := sample.complete || sampledRamp
 		if indexed {
 			req.Info.Keyframes = points
+			req.Info.KeyframesSource = ""
 			adaptiveCopyAligned = req.AdaptiveHLS && copyStart.closed && sample.complete && adaptiveCopyIndex(req.Info, base, copyStart.next, segDur)
 		}
 		if indexed || len(opening) > oldOpeningCount {
@@ -1745,7 +1757,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	s.Touch()
 	s.log.Info("transcode session starting", "protocol", proto, "kind", d.Kind, "container", d.Container,
 		"offset", offset, "segment", startSeg, "segments", s.total, "reason", d.Reason,
-		"damageProbe", damageProbeTime, "packetSample", packetSampleTime, "openingCuts", opening)
+		"damageProbe", damageProbeTime, "copyOriginProbe", copyOriginProbeTime, "packetSample", packetSampleTime, "openingCuts", opening)
 
 	if len(warmAt) > 0 {
 		startSeg = warmAt[0]

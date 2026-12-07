@@ -180,10 +180,11 @@ func (e *warmEntry) abort() {
 }
 
 type probeCache struct {
-	warmReads *core.WarmReadWindow
-	releaseID string
-	info      core.MediaInfo
-	points    []IndexPoint
+	warmReads    *core.WarmReadWindow
+	releaseID    string
+	info         core.MediaInfo
+	points       []IndexPoint
+	pointsSource core.KeyframeIndexSource
 	// needsAugment marks facts rebuilt from the persisted probe, which
 	// strips per-viewer sidecar enrichment: AugmentMedia must run again
 	// before the generation is published. Warm in-memory facts were
@@ -1152,7 +1153,12 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		generation, res := chosenGen, chosenRes
 		defer m.dropGeneration(generation)
-		facts := &probeCache{releaseID: res.Release.ID, info: generation.infoSnapshot(), warmReads: generation.warmReads, points: generation.timeMapSnapshot().Points}
+		infoSnap := generation.infoSnapshot()
+		facts := &probeCache{releaseID: res.Release.ID, info: infoSnap, warmReads: generation.warmReads, points: indexPointsOf(infoSnap.Keyframes), pointsSource: infoSnap.KeyframesSource}
+		if len(facts.points) == 0 {
+			facts.points = generation.timeMapSnapshot().Points
+			facts.pointsSource = ""
+		}
 		if facts.info.Estimated {
 			facts = nil
 		}
@@ -1233,7 +1239,12 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		case <-ctx.Done():
 			return
 		}
-		complete := &probeCache{releaseID: res.Release.ID, info: generation.infoSnapshot(), warmReads: generation.warmReads, points: generation.timeMapSnapshot().Points}
+		completeInfo := generation.infoSnapshot()
+		complete := &probeCache{releaseID: res.Release.ID, info: completeInfo, warmReads: generation.warmReads, points: indexPointsOf(completeInfo.Keyframes), pointsSource: completeInfo.KeyframesSource}
+		if len(complete.points) == 0 {
+			complete.points = generation.timeMapSnapshot().Points
+			complete.pointsSource = ""
+		}
 		if !complete.info.Estimated {
 			m.mu.Lock()
 			if m.warm[id] == e {

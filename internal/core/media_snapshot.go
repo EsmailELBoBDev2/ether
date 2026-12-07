@@ -12,6 +12,10 @@ func CloneMediaInfo(info MediaInfo) MediaInfo {
 			*field = &value
 		}
 	}
+	if info.FormatStartTime != nil {
+		value := *info.FormatStartTime
+		info.FormatStartTime = &value
+	}
 	info.Streams = slices.Clone(info.Streams)
 	info.Chapters = slices.Clone(info.Chapters)
 	info.Keyframes = slices.Clone(info.Keyframes)

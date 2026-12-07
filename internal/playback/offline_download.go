@@ -91,7 +91,7 @@ func (m *Manager) OpenOriginalDownload(ctx context.Context, viewer *core.Viewer,
 	name := g.src.Name()
 	info := g.infoSnapshot()
 	// The grant needs probe facts. Keep seek indexes on the generation.
-	info.Keyframes, info.CopyTimeline = nil, nil
+	info.Keyframes, info.KeyframesSource, info.CopyTimeline = nil, "", nil
 	// Warm playback probes may carry another session's subtitle selections.
 	info.Streams = slices.DeleteFunc(info.Streams, func(st core.StreamInfo) bool { return st.External })
 	releaseName := ""

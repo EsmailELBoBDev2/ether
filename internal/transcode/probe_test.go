@@ -141,6 +141,7 @@ func TestParseProbeGolden(t *testing.T) {
 			}
 			switch tt.file {
 			case "mkv_hevc_hdr10.json":
+				tt.want.FormatStartTime = durPtr(0)
 				v.CodedHeight = 2160
 				v.CodedWidth = 3840
 				v.ChromaLocation = "left"

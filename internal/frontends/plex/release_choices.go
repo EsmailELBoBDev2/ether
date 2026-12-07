@@ -336,10 +336,17 @@ func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key fron
 		}
 		return nil, err
 	}
-	if ps == nil || ps.Resolution == nil || ps.Resolution.Release.ID != release.ID {
+	if ps == nil {
+		return nil, frontend.ErrVersionUnavailable
+	}
+	// A refused session must not stay open: it holds a stream slot, and an
+	// Auto part request would otherwise serve it without this check.
+	if ps.Resolution == nil || ps.Resolution.Release.ID != release.ID {
+		s.playback().Stop(ps.ID)
 		return nil, frontend.ErrVersionUnavailable
 	}
 	if err := source.CheckReleaseChoice(ctx, req, ps.Resolution.Release, ps.Info); err != nil {
+		s.playback().Stop(ps.ID)
 		return nil, err
 	}
 	playID = ps.ID

@@ -211,7 +211,9 @@ func TestHomeDesignerWire(t *testing.T) {
 					}
 				}
 				t.Logf("%s UserViews = %v", protocol, folders)
-				check(string(protocol)+" Latest shelves", served, want)
+				// Continue Watching is the native Resume section, not a folder.
+				shelves := slices.DeleteFunc(slices.Clone(want), func(name string) bool { return name == "Continue Watching" })
+				check(string(protocol)+" Latest shelves", served, shelves)
 				if protocol == "emby" {
 					var sections struct {
 						Items []struct{ SectionType, CollectionID string }
@@ -219,7 +221,11 @@ func TestHomeDesignerWire(t *testing.T) {
 					read(t, "/Users/"+userID+"/HomeSections", &sections)
 					var got []string
 					for _, section := range sections.Items {
-						if section.SectionType != "SmallLibraryTiles" {
+						switch section.SectionType {
+						case "SmallLibraryTiles":
+						case "Resume":
+							got = append(got, "Continue Watching")
+						default:
 							got = append(got, namesByID[section.CollectionID])
 						}
 					}

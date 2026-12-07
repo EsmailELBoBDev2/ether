@@ -17,7 +17,15 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { checkLivePreview } from "./previewRatings";
@@ -110,6 +118,9 @@ export interface DrawerContext {
   /** The draft's rows, so the picker says what's already on the page. */
   rows?: PageRow[];
   position: number;
+  collectionReturn?: string;
+  savedRowIds?: ReadonlySet<string>;
+  jumpToRow: (id: string) => void;
   visiblePosition?: number;
   visiblePositions?: number;
 }
@@ -120,12 +131,13 @@ function newCollectionLink(
   viewer?: Viewer | null,
   position?: number,
   prompt?: string,
+  collectionReturn?: string,
 ): string {
   const back = new URLSearchParams({ page: pageKey });
   if (viewer) back.set("editing", String(viewer.id));
   if (position) back.set("position", String(position));
   return newCollectionHref({
-    returnTo: `/recommendations?${back}&add=collection:`,
+    returnTo: collectionReturn ?? `/recommendations?${back}&add=collection:`,
     ...(prompt ? { describe: prompt } : {}),
   });
 }
@@ -223,6 +235,7 @@ interface PickEntry {
   /** Rows of exactly this entry (this collection, this shelf) in the draft. */
   used: number;
   existingPosition?: number;
+  existingRowId?: string;
   collectionScope?: string[];
 }
 
@@ -304,6 +317,9 @@ function entriesFor(
       title: s.collectionName ?? humanize(s.title),
       description: s.description,
       params: {},
+      existingRowId: ["continue", "up-next"].includes(s.kind)
+        ? rows?.find((row) => row.source.kind === s.kind)?.id
+        : undefined,
       used: s.kind === "picked-by-ether" ? 0 : rows ? usedBy(s.kind) : s.used,
     });
     for (const [id, name] of Object.entries(s.collectionNames ?? {})) {
@@ -338,10 +354,12 @@ function PickButton({
   heading,
   pluginGroup,
   onPick,
+  jumpToRow,
 }: {
   entry: PickEntry;
   heading?: string;
   pluginGroup: boolean;
+  jumpToRow: DrawerContext["jumpToRow"];
   onPick: (s: PageSource, params: Record<string, string>) => void;
 }) {
   return (
@@ -351,34 +369,51 @@ function PickButton({
           {heading}
         </p>
       ) : null}
-      <button
-        type="button"
-        aria-label={e.title}
-        onClick={() => onPick(e.source, e.params)}
-        className="block w-full rounded-lg border border-transparent px-2.5 py-1.5 text-left hover:border-border hover:bg-surface"
-      >
-        <span className="flex flex-wrap items-center gap-1.5">
-          <span className="text-sm font-medium text-fg">{e.title}</span>
-          <span className="inline-flex items-center gap-1.5">
-            {isBuiltInRow(e.source) ? <Badge variant="outline">{t("Built in")}</Badge> : null}
-            {e.used > 0 ? (
-              <span className="text-[11px] text-fg-subtle">
-                {e.existingPosition
-                  ? t("Already row #{n} on this page", { n: e.existingPosition })
-                  : t("used here")}
-              </span>
+      <div className="relative">
+        <button
+          type="button"
+          aria-label={e.title}
+          onClick={() => onPick(e.source, e.params)}
+          className={cn(
+            "block w-full rounded-lg border border-transparent px-2.5 py-1.5 text-start hover:border-border hover:bg-surface",
+            e.existingRowId && "pe-20",
+          )}
+        >
+          <span className="flex flex-wrap items-center gap-1.5">
+            <span className="text-sm font-medium text-fg">{e.title}</span>
+            <span className="inline-flex items-center gap-1.5">
+              {isBuiltInRow(e.source) ? <Badge variant="outline">{t("Built in")}</Badge> : null}
+              {!e.existingRowId && e.used > 0 ? (
+                <span className="text-[11px] text-fg-subtle">
+                  {e.existingPosition
+                    ? t("Already row #{n} on this page", { n: e.existingPosition })
+                    : t("used here")}
+                </span>
+              ) : null}
+            </span>
+            {e.source.kind === "surface" || e.source.kind.startsWith("surface:") ? (
+              <VelaOnlyChip />
             ) : null}
           </span>
-          {e.source.kind === "surface" || e.source.kind.startsWith("surface:") ? (
-            <VelaOnlyChip />
-          ) : null}
-        </span>
-        <span className="block text-xs text-fg-muted">
-          {pluginGroup && e.source.plugin && !e.description.includes(e.source.plugin)
-            ? `${e.source.plugin} · ${e.description}`
-            : e.description}
-        </span>
-      </button>
+          <span className="block text-xs text-fg-muted">
+            {pluginGroup && e.source.plugin && !e.description.includes(e.source.plugin)
+              ? `${e.source.plugin} · ${e.description}`
+              : e.description}
+          </span>
+        </button>
+        {e.existingRowId ? (
+          <a
+            href={`#home-row-${e.existingRowId}`}
+            onClick={(event) => {
+              event.preventDefault();
+              jumpToRow(e.existingRowId!);
+            }}
+            className="absolute end-2 top-2 text-[11px] text-primary underline"
+          >
+            {t("used here")}
+          </a>
+        ) : null}
+      </div>
     </>
   );
 }
@@ -419,6 +454,8 @@ function SourcePicker({
   onPick,
   rows,
   rowPositions,
+  jumpToRow,
+  collectionReturn,
   pageKey,
   editingFor,
   libraries,
@@ -432,6 +469,8 @@ function SourcePicker({
   rows?: PageRow[];
   rowPositions?: ReadonlyMap<string, number>;
   pageKey: string;
+  jumpToRow: DrawerContext["jumpToRow"];
+  collectionReturn?: string;
   editingFor: Viewer | null;
   libraries: PageLibrary[];
 }) {
@@ -561,7 +600,7 @@ function SourcePicker({
           <p>{t("No rows match “{query}”.", { query: q.trim() })}</p>
           {canCollect ? (
             <Link
-              to={newCollectionLink(pageKey, editingFor, position, q.trim())}
+              to={newCollectionLink(pageKey, editingFor, position, q.trim(), collectionReturn)}
               className="font-medium text-primary hover:underline"
             >
               {t("Make one: Describe it →")}
@@ -571,7 +610,7 @@ function SourcePicker({
       ) : null}
       {canCollect && !groups.some((group) => group.group === "collections") ? (
         <Link
-          to={newCollectionLink(pageKey, editingFor, position)}
+          to={newCollectionLink(pageKey, editingFor, position, undefined, collectionReturn)}
           className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
         >
           <Plus size={13} /> {t("New collection…")}
@@ -601,7 +640,7 @@ function SourcePicker({
             <div className="grid items-start gap-x-4 gap-y-0.5 sm:grid-cols-2">
               {g.group === "collections" && canCollect ? (
                 <Link
-                  to={newCollectionLink(pageKey, editingFor, position)}
+                  to={newCollectionLink(pageKey, editingFor, position, undefined, collectionReturn)}
                   className="col-span-full flex w-full flex-wrap items-baseline gap-x-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-sm font-medium text-primary hover:border-border hover:bg-surface"
                 >
                   <Plus size={13} /> {t("New collection…")}
@@ -622,6 +661,7 @@ function SourcePicker({
                   heading={e.sub && e.sub !== g.items[i - 1]?.sub ? e.sub : undefined}
                   pluginGroup={g.group === "plugins"}
                   onPick={onPick}
+                  jumpToRow={jumpToRow}
                 />
               ))}
             </div>
@@ -2174,6 +2214,7 @@ export function RowDrawer({
   ctx,
   onClose,
   onPick,
+  onExitComplete,
   onChange,
   onAdd,
   movingExisting,
@@ -2193,6 +2234,7 @@ export function RowDrawer({
   ctx: DrawerContext;
   onClose: () => void;
   onPick: (s: PageSource, params: Record<string, string>) => void;
+  onExitComplete?: () => void;
   onChange: (r: PageRow) => void;
   onAdd: () => void;
   movingExisting?: boolean;
@@ -2281,6 +2323,8 @@ export function RowDrawer({
     if (ctx.editingFor) back.set("editing", String(ctx.editingFor.id));
     else back.delete("editing");
     back.set("row", row.id);
+    back.set("usedPageName", ctx.pageName);
+    if (!ctx.savedRowIds?.has(row.id)) back.set("draftRow", "1");
     return editCollectionHref(collectionId, `/recommendations?${back}`);
   })();
   const pinnedAt =
@@ -2350,8 +2394,20 @@ export function RowDrawer({
       source?.kind === "collection" ||
       !(p.type === "ref" && p.required && source?.refs?.length && row?.source.params?.[p.key]),
   );
+  const scopeHintId = useId();
+  const copyHintId = useId();
+  const chosenTheme = ctx.preview.viewer
+    ? ctx.rowPreviews?.find((entry) => entry.kind !== "picked-by-ether")
+    : undefined;
+  const bodyStart = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const body = bodyStart.current?.closest<HTMLElement>(".row-drawer-scroll");
+    if (body) body.scrollTop = 0;
+  }, [state?.kind, picking, row?.id, tab]);
   return (
     <Drawer
+      onExitComplete={onExitComplete}
+      bodyClassName="row-drawer-scroll overflow-y-auto px-4 py-5 sm:px-6"
       open={state !== null}
       onClose={onClose}
       title={title}
@@ -2423,6 +2479,7 @@ export function RowDrawer({
         )
       }
     >
+      <div ref={bodyStart} hidden />
       {picking ? (
         <SourcePicker
           sources={ctx.sources}
@@ -2433,6 +2490,8 @@ export function RowDrawer({
           onPick={onPick}
           rows={ctx.rows}
           rowPositions={ctx.rowPositions}
+          jumpToRow={ctx.jumpToRow}
+          collectionReturn={ctx.collectionReturn}
           pageKey={ctx.pageKey}
           editingFor={ctx.editingFor}
           libraries={ctx.library ? [ctx.library] : ctx.libraries}
@@ -2542,12 +2601,23 @@ export function RowDrawer({
                     </button>
                   </div>
                 ) : null}
-                <ContentTab
-                  key={`${ctx.pageKey}:${ctx.preview.viewer}:${row.id}`}
-                  ctx={ctx}
-                  row={row}
-                  source={source}
-                />
+                {row.source.kind === "picked-by-ether" ? (
+                  <div className="space-y-2 text-sm text-fg-muted">
+                    <p>{t("Ether chooses a row here for each viewer")}</p>
+                    {chosenTheme ? (
+                      <p className="font-medium text-fg">{chosenTheme.title}</p>
+                    ) : ctx.preview.viewer ? (
+                      <p>{t("Ether hasn’t picked a row for this viewer yet.")}</p>
+                    ) : null}
+                  </div>
+                ) : (
+                  <ContentTab
+                    key={`${ctx.pageKey}:${ctx.preview.viewer}:${row.id}`}
+                    ctx={ctx}
+                    row={row}
+                    source={source}
+                  />
+                )}
               </div>
             )
           ) : (
@@ -2585,37 +2655,55 @@ export function RowDrawer({
                         {t("Change")}
                       </Button>
                     )}
-                    {editCollection ? (
-                      <Link
-                        to={editCollection}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-                      >
-                        <Pencil size={11} /> {t("Edit collection")}
-                      </Link>
-                    ) : null}
                   </span>
                 </Line>
                 {editCollection ? (
                   <div className="space-y-2 text-xs text-fg-muted">
-                    <p>{t("This row on {page} only", { page })}</p>
-                    <p>
-                      {usage.data?.length
-                        ? t("The collection everywhere it’s used ({pages})", {
-                            pages: [
-                              ...new Set(usage.data.map((entry) => entry.pageName.split(" › ")[0])),
-                            ].join(", "),
-                          })
-                        : t("Changes the collection on every page")}
-                    </p>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          to={editCollection}
+                          aria-describedby={scopeHintId}
+                          className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                        >
+                          <Pencil size={11} /> {t("Edit collection")}
+                        </Link>
+                        {builtIn && !viewerOnly ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-describedby={scopeHintId}
+                            onClick={() => void resetBuiltIn()}
+                          >
+                            {t("Reset to Ether’s default")}
+                          </Button>
+                        ) : null}
+                      </div>
+                      <p id={scopeHintId}>
+                        {usage.data?.length
+                          ? t("The collection everywhere it’s used ({pages})", {
+                              pages: [
+                                ...new Set(
+                                  usage.data.map((entry) => entry.pageName.split(" › ")[0]),
+                                ),
+                              ].join(", "),
+                            })
+                          : t("Changes the collection on every page")}
+                      </p>
+                    </div>
                     {!viewerOnly && !isNew ? (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={copying}
-                        onClick={() => void copyCollection()}
-                      >
-                        {t("Make a {page}-only copy", { page })}
-                      </Button>
+                      <div className="space-y-1">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={copying}
+                          aria-describedby={copyHintId}
+                          onClick={() => void copyCollection()}
+                        >
+                          {t("Make a {page}-only copy", { page })}
+                        </Button>
+                        <p id={copyHintId}>{t("This row on {page} only", { page })}</p>
+                      </div>
                     ) : null}
                   </div>
                 ) : null}
@@ -2633,7 +2721,7 @@ export function RowDrawer({
                 {source?.kind === "playlists" || source?.kind === "library-playlists" ? (
                   <p className="text-xs text-fg-muted">{t("This row shows playlists.")}</p>
                 ) : null}
-                {builtIn && !viewerOnly ? (
+                {builtIn && !viewerOnly && !editCollection ? (
                   <Button variant="ghost" size="sm" onClick={() => void resetBuiltIn()}>
                     {t("Reset to Ether’s default")}
                   </Button>

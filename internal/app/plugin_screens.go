@@ -98,6 +98,12 @@ func (a *App) screenNavigationLibrary(ctx context.Context, viewer *core.User, pl
 	if err != nil || !current.AllowsLibrary(lib.ID) {
 		return ""
 	}
+	if current.MaxContentRating != "" {
+		present, err := a.pluginsRT.kindCatalog.HasRatedItems(core.WithCatalogViewer(ctx, current), lib, current.MaxContentRating)
+		if err != nil || !present {
+			return ""
+		}
+	}
 	// Vela's /libraries returns the decimal ID from experience.storedViews.
 	return strconv.FormatInt(int64(lib.ID), 10)
 }

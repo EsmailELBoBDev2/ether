@@ -586,6 +586,35 @@ export function describeRule(rule: Rule, allValues = false): string {
     const op: RuleOp = rule.op === "notIn" || rule.op === "isNot" ? "isNot" : "is";
     return opPhrase(op, meta.kind, label, shown);
   }
+  if (meta?.field === "person" && Array.isArray(v)) {
+    const credits = v.map((value, index) => {
+      const ref =
+        value != null && typeof value === "object"
+          ? (value as { id?: number; name?: string; role?: string })
+          : undefined;
+      const name = ref?.name || rule.label?.split(", ")[index] || String(ref?.id ?? value);
+      switch (ref?.role) {
+        case "director":
+          return { name, credit: t("Directed by {name}", { name }) };
+        case "writer":
+          return { name, credit: t("Written by {name}", { name }) };
+        case "cast":
+          return { name, credit: t("Starring {name}", { name }) };
+        case "crew":
+          return { name, credit: t("Crew includes {name}", { name }) };
+        default:
+          return { name, credit: "" };
+      }
+    });
+    if (credits.some(({ credit }) => credit)) {
+      const descriptions = credits.map(
+        ({ name, credit }) => credit || t("Credits include {name}", { name }),
+      );
+      return rule.op === "notIn" || rule.op === "isNot"
+        ? t("Exclude titles with these credits: {credits}", { credits: descriptions.join(" · ") })
+        : descriptions.join(" · ");
+    }
+  }
   if (meta?.field === "contentRating") {
     const values = (Array.isArray(v) ? v : [v]).filter((x) => x !== "" && x != null);
     const shown = [...new Set(values.map((x) => ratingLevelLabel(String(x))))];

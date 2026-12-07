@@ -563,6 +563,20 @@ func (c *KindCatalog) BrowseMediaTypes(ctx context.Context, lib core.Library, q 
 	return out, len(out) > 0
 }
 
+// HasRatedItems reports whether any stored item passes the library rules and cap.
+func (c *KindCatalog) HasRatedItems(ctx context.Context, lib core.Library, rating string) (bool, error) {
+	if c == nil || c.items == nil {
+		return false, nil
+	}
+	policy, err := c.items.LibraryPolicy(ctx, lib)
+	if err != nil {
+		return false, err
+	}
+	return c.items.HasRatedItems(ctx, pluginitems.BrowseQuery{
+		LibraryID: lib.ID, Policy: policy, MaxContentRating: rating,
+	})
+}
+
 // Count implements experience.PluginLibraries.
 func (c *KindCatalog) Count(ctx context.Context, lib core.Library) (int, error) {
 	if c == nil || c.items == nil {

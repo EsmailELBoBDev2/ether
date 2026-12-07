@@ -637,6 +637,24 @@ func (s *Service) artworkFor(ctx context.Context, row *specRow, keys []core.Rati
 			}
 		}
 	}
+	if (art.Mode == "" || art.Mode == "auto") && len(keys) == 1 {
+		if s.images != nil {
+			if snap := s.idx.current(); snap != nil {
+				if entry := snap.entries[keys[0]]; entry != nil {
+					title := entry.card()
+					if data, ct, err := s.images.GetPoster(ctx, &title, entry.poster, w); err == nil {
+						return data, ct, stamp, nil
+					}
+				}
+			}
+		}
+		if s.art != nil && s.pluginMemberPoster != nil && keys[0].IsPluginKey() {
+			poster := s.pluginMemberPoster(ctx, keys[0])
+			if data, ct, err := s.art.ReadMemberPoster(ctx, poster, w); err == nil {
+				return data, ct, stamp, nil
+			}
+		}
+	}
 	if s.art == nil {
 		return nil, "", time.Time{}, ErrNoArtwork
 	}

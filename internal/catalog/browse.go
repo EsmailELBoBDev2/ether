@@ -68,7 +68,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	}
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
-	ckey := c.consoleAvailabilityCacheKey(q.Filter) + "|" + browseFilterKey(c.policyKeyFilter(q.Filter)) + fmt.Sprintf("|rules:%s:%v:%#v:%s|extra:%#v:%s|tab:%#v:%s", q.Filter.RuleVisibility, q.Filter.ApplyCanonicalInPreview, q.Filter.PreviewRules, q.Filter.PreviewFallback, q.Filter.ExtraRules, q.Filter.ExtraFallback, q.Filter.TabRules, q.Filter.TabFallback)
+	ckey := c.browseCountKey(q.Filter)
 	bkey := fmt.Sprintf("after:%d|", q.AfterKey) + fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v|%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal, q.CheapTotal)
 	if q.ListDisplayFacts {
 		ctx = context.WithValue(ctx, listDisplayFactsKey{}, true)
@@ -542,6 +542,10 @@ func (c *Catalog) policyKeyFilter(f core.Filter) core.Filter {
 
 // browseFilterKey distinguishes a nil IncludeKeys (no restriction) from an
 // empty list (match nothing). fmt %+v prints both as [].
+func (c *Catalog) browseCountKey(f core.Filter) string {
+	return c.consoleAvailabilityCacheKey(f) + "|" + browseFilterKey(c.policyKeyFilter(f)) + fmt.Sprintf("|rules:%s:%v:%#v:%s|extra:%#v:%s|tab:%#v:%s", f.RuleVisibility, f.ApplyCanonicalInPreview, f.PreviewRules, f.PreviewFallback, f.ExtraRules, f.ExtraFallback, f.TabRules, f.TabFallback)
+}
+
 func browseFilterKey(f core.Filter) string {
 	f.MovieFilter, f.EpisodeFilter = nil, nil
 	f = normalizeGateCacheFilter(f)

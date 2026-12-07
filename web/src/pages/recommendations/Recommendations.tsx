@@ -79,6 +79,7 @@ import {
   insertRow,
   clearSubmittedDrafts,
   normalizePins,
+  pinRowsInListOrder,
   newRowId,
   loadDraft,
   hasCollectionCardSelection,
@@ -336,6 +337,8 @@ function PageRowView({
   const episodeRow = posters[0]?.type === "episode";
   return (
     <section
+      id={row.rowId ? `home-row-${row.rowId}` : undefined}
+      tabIndex={row.rowId ? -1 : undefined}
       aria-label={position ? t("#{n}: {title}", { n: position, title }) : title}
       draggable={draggable}
       onClick={(event) => {
@@ -366,7 +369,7 @@ function PageRowView({
         onDropBefore();
       }}
       className={cn(
-        "relative rounded-xl border border-border bg-surface px-3 py-3 sm:px-4",
+        "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 py-3 focus:ring-2 focus:ring-primary sm:px-4",
         selected && "ring-2 ring-primary",
         fresh && "border-dashed border-primary/70",
         canReorder && (over || dropTarget) && "ring-2 ring-primary",
@@ -379,8 +382,9 @@ function PageRowView({
           <span
             className="cursor-grab touch-none p-1 text-fg-subtle"
             onPointerDown={onTouchDrag}
-            title={t("Drag to move")}
-            aria-hidden
+            title={t("Drag to reorder")}
+            aria-label={t("Drag to reorder")}
+            role="group"
           >
             <GripVertical size={16} />
           </span>
@@ -470,18 +474,23 @@ function PageRowView({
       row.present.surface ||
       pageRow?.placement.devices?.length ? (
         <p className="mt-1 text-xs text-fg-muted">
-          {emptyHint ??
+          {slot && previewingViewer && row.kind !== "picked-by-ether" ? (
+            <>
+              {t("Picked by Ether")}
+              {emptyHint ? ` · ${emptyHint}` : ""}
+            </>
+          ) : (
+            (emptyHint ??
             (slot
-              ? posters.length
-                ? t(row.title)
-                : t("Ether chooses a row here for each viewer")
+              ? t("Ether chooses a row here for each viewer")
               : justFor
                 ? t("Just for {viewer}", { viewer: justFor })
                 : row.present.surface
                   ? t("Only on Vela")
                   : pageRow?.placement.devices?.length
                     ? pageRow.placement.devices.map((device) => deviceLabel(device)).join(", ")
-                    : t("Each viewer sees their own titles"))}
+                    : t("Each viewer sees their own titles")))
+          )}
         </p>
       ) : null}
       {!unavailable && posters.length ? (
@@ -631,6 +640,7 @@ function PageEditor({
     run: (viewer: number | null) => void;
     reorder?: boolean;
   } | null>(null);
+  const jumpRow = useRef<string | null>(null);
   const [rowMenu, setRowMenu] = useState<string | null>(null);
   const [childPickerOpen, setChildPickerOpen] = useState(false);
   const scopePromptRef = useRef<HTMLDivElement>(null);
@@ -639,6 +649,7 @@ function PageEditor({
     scopePromptRef.current?.querySelector("button")?.focus({ preventScroll: true });
   }, [scopeRequest]);
   const positionParam = Number(params.get("position"));
+  const beforeParam = params.get("before");
   useEffect(() => {
     if (pageKey) rememberRecommendationContext(pageKey, editingFor);
     if (pageKey && asParam) {
@@ -1070,7 +1081,7 @@ function PageEditor({
         at++;
       }
       if (next !== draft) setDraft(next);
-      setQuery({ page: draft.key, add: null, position: null });
+      setQuery({ page: draft.key, add: null, position: null, before: null });
     } else if (addParam) {
       const separator = listed.some((source) => source.kind === addParam)
         ? -1
@@ -1113,11 +1124,17 @@ function PageEditor({
             setCollectionPlacement(true);
           } else {
             setPending(null);
-            setDraft(insertPending(draft, { row: addedRow, beforeId: rowIdAtOrAfter(at - 1), at }));
+            setDraft(
+              insertPending(draft, {
+                row: addedRow,
+                beforeId: beforeParam === null ? rowIdAtOrAfter(at - 1) : beforeParam || null,
+                at,
+              }),
+            );
             setDrawer({ kind: "edit", rowId: addedRow.id });
           }
         }
-        setQuery({ page: draft.key, add: null, position: null });
+        setQuery({ page: draft.key, add: null, position: null, before: null });
       } else {
         if (row)
           setPending({
@@ -1138,6 +1155,7 @@ function PageEditor({
     addParam,
     editingFor,
     positionParam,
+    beforeParam,
     setQuery,
     preview,
     previewError,
@@ -1176,7 +1194,7 @@ function PageEditor({
 
   /** The page row displayed at or after a position, to insert or move before it. */
   const rowIdAtOrAfter = (index: number, skip?: string): string | null => {
-    for (let i = index; i < display.length; i++) {
+    for (let i = Math.max(0, index); i < display.length; i++) {
       const id = display[i]!.row.rowId;
       if (id && id !== skip && rowOf(id)) return id;
     }
@@ -1195,7 +1213,7 @@ function PageEditor({
   };
   const pickSource = (source: PageSource, params: Record<string, string>) => {
     if (!draft || drawer?.kind !== "add") return;
-    const index = drawer.beforeIndex ?? display.findIndex((d) => d.position === drawer.at);
+    const index = drawer.beforeIndex ?? drawer.at - 1;
     const beforeId = index < 0 ? null : rowIdAtOrAfter(index);
     const keep = pending?.row;
     const collectionCards = source.kind === "collection-cards";
@@ -1258,7 +1276,7 @@ function PageEditor({
         entry.row.placement.mode === "hide" ? "hide" : "auto",
       ),
     };
-    return insertRow(page, row, entry.beforeId);
+    return pinRowsInListOrder(insertRow(page, row, entry.beforeId));
   }
   const commitAdd = () => {
     if (!pending || !pendingComplete) return;
@@ -1298,7 +1316,7 @@ function PageEditor({
     dragging.current = null;
     setTouchOver(null);
   }, [contextKey]);
-  const dropBefore = (targetIndex: number | null) => {
+  const dropBefore = (targetIndex: number | null, ontoRow = false) => {
     const hub = dragging.current;
     dragging.current = null;
     const dragged = display.find((d) => d.row.hubId === hub);
@@ -1325,7 +1343,13 @@ function PageEditor({
         );
         return;
       }
-      if (dragged.row.rowId) reorder(dragged, rowIdAtOrAfter(targetIndex ?? display.length));
+      if (dragged.row.rowId) {
+        let index = targetIndex ?? display.length;
+        if (ontoRow && target && dragged.index < index) {
+          while (index < display.length && display[index]?.row.rowId === target.row.rowId) index++;
+        }
+        reorder(dragged, rowIdAtOrAfter(index, dragged.row.rowId));
+      }
     }
   };
 
@@ -1334,7 +1358,7 @@ function PageEditor({
     if (!base || base.id === beforeId) return;
     withReorderScope(() => {
       if (preview) setDedupeMove({ context: dedupeContext, preview });
-      update((page) => insertRow(page, base, beforeId));
+      update((page) => pinRowsInListOrder(insertRow(page, base, beforeId)));
     });
   }
 
@@ -1364,8 +1388,12 @@ function PageEditor({
       window.removeEventListener("pointerup", end);
       window.removeEventListener("pointercancel", end);
       setTouchOver(null);
-      if (ev.type === "pointerup" && over != null) dropBefore(over < 0 ? null : over);
-      else dragging.current = null;
+      if (ev.type === "pointerup" && over != null) {
+        const target = document
+          .elementFromPoint(ev.clientX, ev.clientY)
+          ?.closest("[data-drop-index]");
+        dropBefore(over < 0 ? null : over, target?.tagName === "SECTION");
+      } else dragging.current = null;
     };
     window.addEventListener("pointermove", move, { passive: false });
     window.addEventListener("pointerup", end);
@@ -2254,7 +2282,7 @@ function PageEditor({
 
   const saveConfirmation =
     saveSummary && !dirty && !childSetup ? (
-      <div className="mb-4 rounded-lg border border-success/40 bg-success-subtle px-3 py-2 text-sm">
+      <div className="max-h-[40dvh] overflow-y-auto rounded-lg border border-success/40 bg-success-subtle px-3 py-2 text-sm">
         <div className="flex items-center justify-between gap-3">
           <p role="status" className="font-medium">
             {saveSummary.message}
@@ -2415,8 +2443,9 @@ function PageEditor({
     const source = sourceByKind.get(row.kind);
     const split = row.rowId && (rotatingInstances.get(row.rowId) ?? 0) > 1;
     const slot = stored?.source.kind === "picked-by-ether";
+    const theme = slot && shownName && row.kind !== "picked-by-ether" ? row.title : undefined;
     const title = slot
-      ? t("Picked by Ether")
+      ? theme || t("Picked by Ether")
       : split
         ? row.title
         : previewRowName(row, stored?.name ? undefined : source?.title);
@@ -2459,11 +2488,13 @@ function PageEditor({
             unavailable && (!slot || shownName)
               ? scopedMode === "hide" && shownName
                 ? t("Hidden for {viewer}", { viewer: shownName })
-                : row.hiddenReason && row.emptyReason !== "no-titles"
-                  ? t(row.hiddenReason)
-                  : shownName
-                    ? t("No titles for {viewer} right now", { viewer: shownName })
-                    : t("No titles right now")
+                : slot && !theme && (!row.hiddenReason || row.emptyReason === "no-titles")
+                  ? t("Ether hasn’t picked a row for this viewer yet.")
+                  : row.hiddenReason && row.emptyReason !== "no-titles"
+                    ? t(row.hiddenReason)
+                    : shownName
+                      ? t("No titles for {viewer} right now", { viewer: shownName })
+                      : t("No titles right now")
               : undefined
           }
           showRating={Boolean(shownViewer && preview?.access)}
@@ -2496,7 +2527,7 @@ function PageEditor({
           }}
           onDragStart={() => (dragging.current = row.hubId)}
           onDragEnd={() => (dragging.current = null)}
-          onDropBefore={() => dropBefore(item.index)}
+          onDropBefore={() => dropBefore(item.index, true)}
           onTouchDrag={(event) => touchDrag(event, row.hubId)}
           dropTarget={touchOver === item.index}
         />
@@ -2519,7 +2550,6 @@ function PageEditor({
           })}
         </p>
       ) : null}
-      {saveConfirmation}
       {shownViewerId &&
       (unfinishedChild === shownViewerId || unfinishedSetup(shownViewerId)) &&
       !childSetup ? (
@@ -2774,7 +2804,7 @@ function PageEditor({
         {state ?? (
           <div
             data-workspace-scroll=""
-            className="app-scroll flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden bg-bg"
+            className="app-scroll isolate flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden bg-bg"
           >
             <main
               aria-label={t("The page: edit rows right here")}
@@ -2789,6 +2819,11 @@ function PageEditor({
               )}
             </main>
             {saveBar}
+            {saveConfirmation ? (
+              <div className="sticky bottom-0 z-20 shrink-0 px-4 py-2.5 sm:px-6">
+                {saveConfirmation}
+              </div>
+            ) : null}
           </div>
         )}
       </Workspace>
@@ -3059,8 +3094,35 @@ function PageEditor({
           visiblePositions: previewPositions.size,
           preview: { ...previewContext, page: previewPage ?? undefined },
           previewRating,
+          savedRowIds: savedIds,
+          collectionReturn:
+            drawer?.kind === "add" && !drawer.replacing
+              ? `/recommendations?${new URLSearchParams({
+                  page: pageKey,
+                  ...(shownViewerId ? { as: String(shownViewerId) } : {}),
+                  ...(editingFor ? { editing: String(editingFor) } : {}),
+                  position: String(drawer.at),
+                  usedPageName: pageName,
+                  ...(pageKey === PAGE_HOME
+                    ? { before: rowIdAtOrAfter(drawer.beforeIndex ?? drawer.at - 1) ?? "" }
+                    : {}),
+                  add: "collection:",
+                })}`
+              : undefined,
+          jumpToRow: (id) => {
+            jumpRow.current = id;
+            closeDrawer();
+          },
         }}
         onClose={closeDrawer}
+        onExitComplete={() => {
+          const id = jumpRow.current;
+          if (!id) return;
+          jumpRow.current = null;
+          const row = document.getElementById(`home-row-${id}`);
+          row?.focus({ preventScroll: true });
+          row?.scrollIntoView({ block: "center" });
+        }}
         onPick={pickSource}
         onChange={updateRow}
         onAdd={commitAdd}

@@ -54,9 +54,11 @@ describe("Recommendations designer", () => {
     const tonight = screen.getByRole("region", { name: "#2: Tonight" });
     expect(within(tonight).getByText("Only on Vela")).toBeInTheDocument();
     expect(
-      within(screen.getByRole("region", { name: "#3: Picked by Ether" })).getAllByRole("img")
-        .length,
+      within(screen.getByRole("region", { name: "#3: Hidden gems" })).getAllByRole("img").length,
     ).toBeGreaterThan(0);
+    expect(
+      within(screen.getByRole("region", { name: "#3: Hidden gems" })).getByText("Picked by Ether"),
+    ).toBeVisible();
     expect(screen.getByRole("region", { name: "#4: Trending Movies" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "#5: Trending TV Shows" })).toBeInTheDocument();
     // The saved page is previewed for the selected viewer.
@@ -609,7 +611,7 @@ describe("Recommendations designer", () => {
     expect(strip).toHaveTextContent("The Kids · age limit PG");
     expect(strip).toHaveTextContent(/Sees \d+ of \d+ libraries \(not Anime Shows\)/);
     expect(lastPreview(fake).viewer).toBe(3);
-    const slot = within(screen.getByRole("region", { name: "#3: Picked by Ether" }));
+    const slot = within(screen.getByRole("region", { name: "#3: Hidden gems" }));
     const heroCards = slot.getAllByRole("img");
     expect(heroCards.length).toBeGreaterThan(0);
     expect(slot.getAllByText(/^(G|PG|TV-Y7|TV-PG)$/)).toHaveLength(heroCards.length);

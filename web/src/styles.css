@@ -124,6 +124,18 @@ body {
   position: relative;
 }
 
+/* Limits controls and the viewer header share a scroller so the header
+ * leaves the screen as the owner moves down the form. */
+div:has(> .app-scroll > .viewer-limits-content) {
+  overflow-y: auto;
+  scroll-padding-block: 1.5rem;
+}
+
+.app-scroll:has(> .viewer-limits-content) {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
 @layer utilities {
   /* Horizontal poster rows: scroll-snap like a TV shelf, no visible scrollbar. */
   .shelf {

@@ -503,7 +503,20 @@ export function BuildPanel({
               onChange={(v) => {
                 if (!v) return;
                 onChooseSort?.();
-                update({ sort: v as CollectionSpec["sort"] });
+                const sort = v as CollectionSpec["sort"];
+                if (sort !== spec.sort)
+                  update({
+                    sort,
+                    sortDesc: [
+                      "rating",
+                      "popularity",
+                      "votes",
+                      "added",
+                      "released",
+                      "latestEpisode",
+                      "latestSeasonPremiere",
+                    ].includes(sort),
+                  });
               }}
               options={(etherRow
                 ? [

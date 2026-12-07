@@ -5,7 +5,6 @@ import {
   EmptyState,
   Input,
   Spinner,
-  Skeleton,
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { Check, ChevronLeft, LayoutTemplate, Plus, Search } from "lucide-react";
@@ -825,7 +824,7 @@ function TemplateArtwork({
   className: string;
 }) {
   const card = useRef<HTMLDivElement>(null);
-  const [items, setItems] = useState<TitleCard[] | null>(null);
+  const [items, setItems] = useState<TitleCard[]>([]);
   useEffect(() => {
     const node = card.current;
     if (!node) return;
@@ -861,23 +860,13 @@ function TemplateArtwork({
   const name = t(template.name);
   return (
     <div ref={card}>
-      {items === null ? (
-        <div
-          className={`grid grid-cols-3 grid-rows-2 gap-px overflow-hidden rounded-md bg-border ${className}`}
-        >
-          {Array.from({ length: 6 }, (_, index) => (
-            <Skeleton key={index} className="h-full w-full rounded-none" />
-          ))}
-        </div>
-      ) : (
-        <ArtworkPreview
-          spec={normalizeSpec({ ...template.spec, name })}
-          items={items}
-          size="sm"
-          showTitle={false}
-          className={className}
-        />
-      )}
+      <ArtworkPreview
+        spec={normalizeSpec({ ...template.spec, name })}
+        items={items.filter((item) => item.poster || item.backdrop)}
+        size="sm"
+        showTitle={false}
+        className={className}
+      />
     </div>
   );
 }

@@ -44,6 +44,16 @@ func TestBrowseViewerPredicatesInSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	for _, tc := range []struct {
+		library core.LibraryID
+		present bool
+	}{{40, true}, {41, false}} {
+		got, err := s.HasRatedItems(ctx, BrowseQuery{LibraryID: tc.library, MaxContentRating: "PG"})
+		if err != nil || got != tc.present {
+			t.Fatalf("rating-capped presence for library %d = %v, %v", tc.library, got, err)
+		}
+	}
+
 	pgItem, _, err := s.GetByExternal(ctx, "community.docs", "doc", "pg")
 	if err != nil {
 		t.Fatal(err)

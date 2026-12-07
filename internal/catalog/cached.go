@@ -2,10 +2,10 @@ package catalog
 
 import (
 	"context"
-	"github.com/braedonsaunders/ether/internal/config"
+	"time"
+
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
-	"time"
 )
 
 // CachedTitle returns a mirrored title without contacting TMDB.
@@ -333,10 +333,8 @@ func (c *Catalog) CachedDiscoveryEpisodes(ctx context.Context, shows []core.Rati
 	return out, nil
 }
 
-// CachedGetMany applies CachedGet's visibility gates to bounded local reads.
-// Missing or hidden titles are omitted. It never refreshes or admits fallbacks.
 func (c *Catalog) cachedListVisible(t *core.Title) bool {
-	return !t.Adult && (c.upcomingMovie(t) || (selectedEpisodeReleased(t, c.now()) && (!(c.config().ReleaseMode == config.ModeDigital) || c.homeVisible(t)))) && (t.Type != core.TypeSeason || listableSeason(t, c.now()))
+	return c.visibleTitle(t)
 }
 
 func (c *Catalog) cachedStoredEntry(key core.RatingKey, gen uint64, minute int64) (storedTitle, bool) {
@@ -442,6 +440,8 @@ func (c *Catalog) putSnapshotLocked(key core.RatingKey, gen uint64, minute int64
 	c.titleCache[key] = cachedStoredTitle{st: st, gen: gen, minute: minute, seq: c.titleSeq}
 }
 
+// CachedGetMany applies CachedGet's visibility gates to bounded local reads.
+// Missing or hidden titles are omitted. It never refreshes or admits fallbacks.
 func (c *Catalog) CachedGetMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
 	out, err := c.cachedGetMany(ctx, keys, true)
 	if err != nil {

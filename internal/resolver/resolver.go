@@ -2733,7 +2733,11 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		}
 		return results, false, nil
 	}
-	s.storeSearchCachePrivate(req, results, private.Hashes())
+	// A drawer's episode search can include rows derived from a season
+	// answer. Keep those fleet results out of the per-episode cache.
+	if core.SeasonLookupFrom(ctx) == nil || req.Type != core.TypeEpisode || req.Episode <= 0 {
+		s.storeSearchCachePrivate(req, results, private.Hashes())
+	}
 	if !liveOwnedByBg {
 		s.finishLiveSearch(ls, results)
 	}

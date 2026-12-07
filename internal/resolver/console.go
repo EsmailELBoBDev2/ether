@@ -923,7 +923,9 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	// A release ID can be shared by pins targeting different files.
 	// Without a title, only a single matching pin is unambiguous.
 	s.con.mu.Lock()
-	if keys := s.con.pinsByRelease[releaseID]; titleKey == 0 && len(keys) == 1 {
+	keys := s.con.pinsByRelease[releaseID]
+	releasePinned := len(keys) > 0
+	if titleKey == 0 && len(keys) == 1 {
 		titleKey = keys[0]
 	}
 	pin, hasPin := s.con.pins[titleKey]
@@ -1018,7 +1020,7 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 			_ = s.vault.MarkHealth(ctx, vkey, vault.HealthDead)
 		}
 	}
-	if definitive && !hasPinnedRelease {
+	if definitive && !releasePinned {
 		s.rememberTitleFor(rel, titleKey)
 		if err := s.MarkBad(ctx, releaseID, "owner health check: "+res.Reason); err != nil {
 			return HealthResult{}, err
@@ -1037,12 +1039,6 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		delete(s.con.checks, oldest)
 	}
 	s.con.checks[releaseID] = res
-	pinned := []core.RatingKey{}
-	for k, p := range s.con.pins {
-		if p.Release.ID == releaseID {
-			pinned = append(pinned, k)
-		}
-	}
 	s.con.mu.Unlock()
 	status, reason := PinHealthy, ""
 	switch {
@@ -1051,8 +1047,8 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	case !res.Healthy:
 		status, reason = PinUnavailable, res.Reason
 	}
-	for _, k := range pinned {
-		s.notePin(ctx, k, releaseID, status, reason)
+	if hasPinnedRelease {
+		s.notePin(ctx, titleKey, releaseID, status, reason)
 	}
 	return res, nil
 }

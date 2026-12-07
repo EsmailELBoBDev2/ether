@@ -366,6 +366,7 @@ func (b *addonBackend) seasonSearch(ctx context.Context, mgr *plugins.Manager, r
 	}
 	if got.incomplete() {
 		core.NoteSourcePartial(ctx)
+		core.NoteSearchIncomplete(ctx)
 	}
 	if req.Episode <= 0 {
 		rels, noHash, ambiguous := b.convert(ctx, rec, req, look, streams)
@@ -376,9 +377,6 @@ func (b *addonBackend) seasonSearch(ctx context.Context, mgr *plugins.Manager, r
 			}
 		}
 		b.logSkipped(noHash, ambiguous)
-		if got.incomplete() {
-			core.NoteSearchIncomplete(ctx)
-		}
 		return out, nil
 	}
 	look.Episode, look.Packs = req.Episode, false
@@ -414,9 +412,6 @@ func (b *addonBackend) seasonSearch(ctx context.Context, mgr *plugins.Manager, r
 			}
 		}
 	}
-	// This is the season's answer, not the episode's own: it is not cached
-	// as the episode's answer, so Play still asks the plugin per episode.
-	core.NoteSearchIncomplete(ctx)
 	return out, nil
 }
 

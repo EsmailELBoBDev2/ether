@@ -1368,9 +1368,9 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		// selective range on catalog_titles_type_browse_count and sorted the
 		// whole type for every sorted page instead of walking its sort index.
 		if cfg.ShowUpcomingMovies {
-			conds = append(conds, "t.release_known=1 AND (t.type='movie' OR +t.released_ts<=?)")
+			conds = append(conds, c.orPlaybackPin("t", "t.release_known=1 AND (t.type='movie' OR +t.released_ts<=?)"))
 		} else {
-			conds = append(conds, "t.release_known=1 AND +t.released_ts<=?")
+			conds = append(conds, c.orPlaybackPin("t", "t.release_known=1 AND +t.released_ts<=?"))
 		}
 		args = append(args, nowTS)
 	}

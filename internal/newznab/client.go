@@ -1943,7 +1943,8 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		if err != nil {
 			return nil, err
 		}
-		if !incomplete {
+		// Episode rows read from a season answer only cover the drawer.
+		if !incomplete && !(seasonRow && req.Episode > 0) {
 			c.cachePut(ctx, key, results)
 		}
 		return results, nil

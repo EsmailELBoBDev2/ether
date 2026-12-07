@@ -227,6 +227,7 @@ type KindResolver struct {
 
 	sourceFlightMu      sync.Mutex
 	sourceFlights       map[string]*sourceWorkFlight
+	sourceFlightErrors  map[string]sourceWorkError
 	sourceFlightsClosed bool
 	sourceFlightWG      sync.WaitGroup
 

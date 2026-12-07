@@ -226,6 +226,9 @@ func answersTheDrawerOnce(t *testing.T, stremio bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if out.Partial {
+		t.Fatal("drawer marked complete source answers as partial")
+	}
 	env.mu.Lock()
 	env.observe = nil
 	env.mu.Unlock()

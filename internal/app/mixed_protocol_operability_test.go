@@ -494,10 +494,8 @@ func TestMixedProtocolOperability(t *testing.T) {
 		if got := len(a.resolver.Traces()); got != before || media.opensOf(media.relID) != opens {
 			t.Fatalf("browse resolved: traces %d -> %d opens %d -> %d", before, got, opens, media.opensOf(media.relID))
 		}
-		// Stremio's stream list is the viewer opening a title's streams, the
-		// play signal its clients give: it warms the issued lazy stream, as
-		// a Plex detail view does, so it is not browsing.
-		check(route{http.MethodGet, "/stremio/" + tokens["stremio"] + "/stream/movie/tmdb:999.json", "", nil})
+		// The Stremio stream list starts an asynchronous warm-up. Exercise it
+		// in the delivery phase, after checking source reuse for Plex and Jellyfin.
 	})
 
 	t.Run("watch-state", func(t *testing.T) {
@@ -833,14 +831,15 @@ func TestMixedProtocolOperability(t *testing.T) {
 					t.Fatalf("invalid range returned %d", w.Code)
 				}
 				view := ownerPlayback{Playback: a.playback, app: a}
-				if _, ok := view.Session(playID); ok {
-					t.Fatal("probe appeared in Activity")
+				reservation, ok := view.Session(playID)
+				if !ok || core.SessionActiveStream(reservation) || reservation.BytesServed != 0 {
+					t.Fatalf("probe should leave an inactive reservation: %+v", reservation)
 				}
 				if w := serve(http.MethodGet, ""); w.Code != http.StatusOK || w.Body.Len() != operabilityOutputBytes {
 					t.Fatalf("media returned %d with %d bytes", w.Code, w.Body.Len())
 				}
 				play, ok := view.Session(playID)
-				if !ok || play.Username != owner.Username || play.TitleName == "" || play.Client.Product != device.Product ||
+				if !ok || !core.SessionActiveStream(play) || play.Username != owner.Username || play.TitleName == "" || play.Client.Product != device.Product ||
 					play.Client.Protocol != protocol || play.BytesServed != operabilityOutputBytes || play.ViewOffset != nil {
 					t.Fatalf("Activity session = %+v", play)
 				}

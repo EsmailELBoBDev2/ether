@@ -216,35 +216,39 @@ func (i *instance) sendTrailerPreview(w http.ResponseWriter, r *http.Request, v 
 			send(w, 200, result)
 			return
 		}
+		now := time.Now()
+		device := requestDevice(r).ID
+		previewCount := 0
+		var oldestID string
+		var oldestExpiry time.Time
 		for id, old := range i.sessions {
 			old.mu.Lock()
 			preview := old.plan["purpose"] == "preview"
-			expired := preview && (!old.previewExpires.After(time.Now()) || !old.ended.IsZero())
-			if preview && old.viewer == v.ID {
-				old.ended = time.Now()
+			if preview && old.viewer == v.ID && old.device == device && old.ended.IsZero() {
+				old.ended = now
 				old.plan["state"] = "ended"
 			}
+			expiry := old.previewRouteExpiryLocked()
 			old.mu.Unlock()
-			if expired {
-				delete(i.sessions, id)
+			if !preview {
+				continue
 			}
+			if !now.Before(expiry) {
+				delete(i.sessions, id)
+				continue
+			}
+			previewCount++
+			if oldestID == "" || expiry.Before(oldestExpiry) {
+				oldestID, oldestExpiry = id, expiry
+			}
+		}
+		// The broker limits live grants. Keep additional scope records for late
+		// retries, with a separate bound for rapid browsing across devices.
+		if previewCount >= 640 {
+			delete(i.sessions, oldestID)
 		}
 		if i.sessions == nil {
 			i.sessions = map[string]*playSession{}
-		}
-		previewCount := 0
-		for _, old := range i.sessions {
-			old.mu.Lock()
-			if old.plan["purpose"] == "preview" {
-				previewCount++
-			}
-			old.mu.Unlock()
-		}
-		if previewCount >= 128 {
-			i.mu.Unlock()
-			_ = i.host.Sessions.Stop(r.Context(), i.access(r, v), g.SessionID)
-			send(w, 200, frontend.TrailerPreviewResult{State: "preparing", RetryAfterSeconds: 1})
-			return
 		}
 		i.sessions[g.SessionID] = &playSession{scope: scope, viewer: v.ID, device: requestDevice(r).ID, plan: plan, source: uint64(g.SourceGeneration), seek: uint64(g.SeekGeneration), revision: 1, cursor: 1, signal: make(chan struct{}), previewExpires: g.ExpiresAt}
 		i.mu.Unlock()
@@ -279,4 +283,14 @@ func boundedPreviewClient(c client) bool {
 		}
 	}
 	return len(c.Device.ID) <= 256 && len(c.Device.Name) <= 256 && len(c.Device.Platform) <= 64 && len(c.Device.AppVersion) <= 64
+}
+
+// previewRouteExpiryLocked keeps the original refresh-family scope available
+// while the broker can respond to a late range retry.
+func (s *playSession) previewRouteExpiryLocked() time.Time {
+	end := s.previewExpires
+	if !s.ended.IsZero() && s.ended.Before(end) {
+		end = s.ended
+	}
+	return end.Add(frontend.PreviewEndGrace)
 }

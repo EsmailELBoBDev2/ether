@@ -9,6 +9,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+// PreviewEndGrace keeps ended preview URLs recognizable for late range retries.
+const PreviewEndGrace = 2 * time.Minute
+
 // TrailerPreviewAvailability reports current owner/resolver/cache readiness without work.
 type TrailerPreviewAvailability interface{ TrailerPreviewAvailable() bool }
 

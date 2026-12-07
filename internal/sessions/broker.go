@@ -289,6 +289,7 @@ type Broker struct {
 	timelineDone     chan struct{}
 
 	previews            map[string]previewSession
+	endedPreviews       map[string]endedPreview
 	previewPreparations map[int64]*previewPreparation
 	previewWG           sync.WaitGroup
 	autoSubtitleWG      sync.WaitGroup
@@ -2569,6 +2570,7 @@ func (b *Broker) Close(ctx context.Context) {
 		s.cancel()
 	}
 	b.previews = nil
+	b.endedPreviews = nil
 	var discPrewarms []*discPrewarm
 	for _, warm := range b.discPrewarms {
 		discPrewarms = append(discPrewarms, warm)

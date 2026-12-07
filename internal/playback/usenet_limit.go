@@ -144,5 +144,6 @@ func usenetClaim(s *session) unitRow {
 func startingUsenetSnapshot(s *session) *core.PlaySession {
 	return &core.PlaySession{ID: s.id, Key: s.ident.key, UserID: s.ident.userID, Username: s.user.Username,
 		ClientID: s.caps.ClientID, Client: s.caps, StartedAt: s.startedAt, TitleName: displayTitle(s.title),
-		Liveness: core.SessionLivenessStarting}
+		Liveness: core.SessionLivenessStarting, PreparedOnly: true,
+		IndependentRead: s.ident.staticRead || s.ident.discNavigation, PlaybackGroup: s.playbackGroup}
 }

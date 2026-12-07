@@ -58,7 +58,8 @@ func arrChildMatch(alias string, kind core.MediaType) string {
 
 // Derive the child key set from downloaded files. The identity and numbering
 // lookups are separate so each uses its own index.
-func arrChildKeys(d store.Dialect, kind core.MediaType, oneShow bool) string {
+func (c *Catalog) arrChildKeys(kind core.MediaType, oneShow bool) string {
+	d := store.DialectOf(c.db)
 	scope := " WHERE af.source_id=?"
 	if oneShow {
 		scope += " AND af.key=?"
@@ -76,10 +77,7 @@ func arrChildKeys(d store.Dialect, kind core.MediaType, oneShow bool) string {
 		}
 		return "SELECT " + alias + ".key FROM " + from + " CROSS JOIN catalog_titles " + alias + where + match
 	}
-	files := "arr_downloaded_files af"
-	if d == store.SQLite {
-		files += " INDEXED BY arr_downloaded_files_show"
-	}
+	files := "arr_downloaded_files af" + c.indexedBy("arr_downloaded_files_show")
 	if kind == core.TypeSeason {
 		return fromFiles(files, scope, "s",
 			"s.type='season' AND s.show_key=af.key AND "+arrChildMatch("s", kind))
@@ -102,7 +100,7 @@ func (c *Catalog) arrStoredChildCondition(alias string, f core.Filter, kind core
 	if f.IncludeKeys != nil {
 		return arrChildDownloaded(alias, "?", kind)
 	}
-	return c.arrKeysCondition(alias+".key", arrChildKeys(store.DialectOf(c.db), kind, false))
+	return c.arrKeysCondition(alias+".key", c.arrChildKeys(kind, false))
 }
 
 // ArrLibraryDownloaded permits direct detail and playback for media in an
@@ -144,7 +142,7 @@ func (c *Catalog) ArrChildren(ctx context.Context, parent core.Title, recursive 
 	}
 	downloaded := make([]string, 0, len(sources))
 	for _, source := range sources {
-		downloaded = append(downloaded, c.arrKeysCondition("t.key", arrChildKeys(store.DialectOf(c.db), kind, true)))
+		downloaded = append(downloaded, c.arrKeysCondition("t.key", c.arrChildKeys(kind, true)))
 		args = append(args, source, show)
 	}
 	return c.queryPagedTitles(ctx, "SELECT "+prefixedCols("t")+" FROM catalog_titles t WHERE "+where+

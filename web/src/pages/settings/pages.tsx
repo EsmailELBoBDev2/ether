@@ -196,8 +196,16 @@ function UpdatesTab() {
 
 export function MaintenancePage() {
   const { boot } = useApp();
+  const staff = boot.staff;
+  // Staff who may only read logs see just the log tabs.
+  const serverStaff =
+    !staff ||
+    staff.role.coOwner ||
+    staff.role.permissions.some((p) => p === "server.view" || p === "server.manage");
   const tabs = MAINTENANCE_TABS.filter(
-    (item) => item.key !== "updates" || boot.capabilities?.updates !== false,
+    (item) =>
+      (item.key !== "updates" || boot.capabilities?.updates !== false) &&
+      (serverStaff || item.key === "logs" || item.key === "modlog"),
   );
   const tab = useRouteTab(tabs);
   return (

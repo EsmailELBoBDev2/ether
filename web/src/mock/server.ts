@@ -6780,6 +6780,36 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "DELETE /logs":
         state.logs = [];
         return json({ ok: true });
+      case "GET /staff":
+        return json({
+          roles: [
+            {
+              id: 1,
+              name: "Mods",
+              color: "#5865f2",
+              permissions: ["activity.view", "viewers.view"],
+              members: 1,
+            },
+          ],
+          members: [{ userId: 2, roleId: 1, name: "Sam", addedAt: "2026-12-07T10:00:00Z" }],
+          catalog: [
+            {
+              key: "activity",
+              permissions: ["activity.view", "activity.control"],
+              routes: ["/activity"],
+            },
+            {
+              key: "viewers",
+              permissions: ["viewers.view", "viewers.manage"],
+              routes: ["/viewers"],
+            },
+            { key: "logs", permissions: ["logs.view"], routes: ["/maintenance/logs"] },
+            { key: "staff", permissions: ["staff.manage"], routes: ["/viewers/staff"] },
+          ],
+          self: { owner: true },
+        });
+      case "POST /staff/roles":
+        return json({ id: 2, members: 0, permissions: [], ...(body as object) });
       case "GET /modlog": {
         const all = [
           {

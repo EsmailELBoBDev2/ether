@@ -37,6 +37,9 @@ func (h *Handler) recordConsoleChange(r *http.Request, status int) {
 	if !ok {
 		return
 	}
+	if access.Staff {
+		entry.Actor = access.StaffName
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
 	if err := h.deps.ModLog.Add(ctx, entry); err != nil {

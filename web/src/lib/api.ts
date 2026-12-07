@@ -1,3 +1,4 @@
+import type { StaffRole, StaffState } from "./staff";
 import type {
   ActivityDay,
   AddonCatalogImportList,
@@ -584,6 +585,17 @@ export const api = {
   logs: (params: { limit?: number; level?: string; q?: string }) =>
     apiFetch<{ entries: LogEntry[]; total: number }>(`/logs${qs(params)}`),
   clearLogs: () => apiFetch<{ ok: boolean }>("/logs", { method: "DELETE" }),
+  staff: () => apiFetch<StaffState>("/staff"),
+  saveStaffRole: (role: Partial<StaffRole>) =>
+    role.id
+      ? put<StaffRole>(`/staff/roles/${role.id}`, role)
+      : post<StaffRole>("/staff/roles", role),
+  deleteStaffRole: (id: number) =>
+    apiFetch<{ ok: boolean }>(`/staff/roles/${id}`, { method: "DELETE" }),
+  setStaffMember: (userId: number, roleId: number) =>
+    put<{ ok: boolean }>(`/staff/members/${userId}`, { roleId }),
+  removeStaffMember: (userId: number) =>
+    apiFetch<{ ok: boolean }>(`/staff/members/${userId}`, { method: "DELETE" }),
   modlog: (params: { q?: string; category?: string; before?: number; limit?: number }) =>
     apiFetch<ModLogPage>(`/modlog${qs(params)}`),
   supportDevices: () => apiFetch<{ devices: SupportDevice[] }>("/support/devices"),

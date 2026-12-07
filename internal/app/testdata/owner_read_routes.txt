@@ -44,6 +44,7 @@ admin/admin.go routes GET /api/server/console-listener | read
 admin/admin.go routes GET /api/server/proxy-hint | read
 admin/admin.go routes GET /api/setup/presets/{id} | read
 admin/admin.go routes GET /api/setup/status | read
+admin/admin.go routes GET /api/staff | read
 admin/admin.go routes GET /api/status | read
 admin/admin.go routes GET /api/status/database/compact | read
 admin/admin.go routes GET /api/status/{name} | read

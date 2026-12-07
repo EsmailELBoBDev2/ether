@@ -45,6 +45,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/modlog"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/speedtest"
+	"github.com/braedonsaunders/ether/internal/staff"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/veladist"
 	"github.com/go-chi/chi/v5/middleware"
@@ -201,6 +202,8 @@ type Deps struct {
 	// ModLog stores console changes and notable events for the audit log at
 	// /ether/api/modlog. Nil turns the audit log off.
 	ModLog *modlog.Store
+	// Staff holds the console's staff roles. Nil keeps the console owner-only.
+	Staff *staff.Store
 	// Logs is the in-memory log ring served at /ether/api/logs. A fresh
 	// 2000-entry buffer is created when nil (retrieve it via
 	// Handler.Logs()); pass a shared one to tail server logs.
@@ -715,6 +718,12 @@ func (h *Handler) routes() *route.Mux {
 
 	api("GET /api/logs", h.handleLogs)
 	api("GET /api/modlog", h.handleModLog)
+	api("GET /api/staff", h.handleStaff)
+	api("POST /api/staff/roles", h.handleStaffRoleSave)
+	api("PUT /api/staff/roles/{id}", h.handleStaffRoleSave)
+	api("DELETE /api/staff/roles/{id}", h.handleStaffRoleDelete)
+	api("PUT /api/staff/members/{id}", h.handleStaffMemberSet)
+	api("DELETE /api/staff/members/{id}", h.handleStaffMemberRemove)
 	api("GET /api/logs/stream", h.handleLogsStream)
 	api("GET /api/logs/download", h.handleLogsDownload)
 	api("DELETE /api/logs", h.handleClearLogs)

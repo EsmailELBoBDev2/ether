@@ -25,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/notify"
 	"github.com/braedonsaunders/ether/internal/plextv"
+	"github.com/braedonsaunders/ether/internal/staff"
 	"github.com/braedonsaunders/ether/internal/subtitles"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 	"github.com/braedonsaunders/ether/internal/trakt"
@@ -49,6 +50,7 @@ func (a *App) buildAdmin() http.Handler {
 		SQLiteHealth:     a.sqliteHealth,
 		EventBus:         a.eventBus,
 		ModLog:           a.modLog(),
+		Staff:            staff.NewStore(a.db),
 		Flows:            a.flowsAdminDeps(),
 		FavoritesMirror:  a.favorites,
 		NotInterested:    notInterestedPortal{a},

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci-seasonal-themes-4]
     # A tag needs CI on its exact commit, and every release commit carries
     # release-notes/*.md, so release notes still run CI on main.
     paths-ignore:

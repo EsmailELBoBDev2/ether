@@ -749,14 +749,7 @@ func (e *Engine) finalizeHomeRowsForSituation(ctx context.Context, user *core.Us
 	// only titles this viewer could plausibly want (toppicks.go), unless the
 	// page pins it and so wants any available additions.
 	var taste *Taste
-	var model *userModel
-	if strings.EqualFold(hc.Product, "Vela") && user.ID > 0 {
-		if _, exclusions, err := e.exclusions(ctx, user); err == nil {
-			model = e.velaModelFor(user, hc.Now, exclusions)
-		}
-	} else {
-		model = e.modelFor(ctx, user, false)
-	}
+	model := e.pageTasteModel(ctx, user, hc)
 	if model != nil {
 		taste = model.taste
 	}
@@ -929,6 +922,13 @@ func (e *Engine) PageRowEnabled(ctx context.Context, user *core.User, hc core.Hu
 			strings.HasPrefix(id, "library.recent.")
 	}
 	return p.active(viewer, hc)
+}
+
+// PageUsesSuggestionSlots reports whether the renderer needs to pass title
+// membership for the shared layout to fill automatic slots.
+func (e *Engine) PageUsesSuggestionSlots(ctx context.Context, user *core.User, section string) bool {
+	plan := e.planFor(ctx, userID(user), section)
+	return plan.page.ListOrder && plan.listed[KindPickedByEther]
 }
 
 func (e *Engine) FinalizeNeutralHome(ctx context.Context, user *core.User, situation core.HomeSituation, section string, candidates []core.NeutralHomeRow) ([]core.NeutralHomeRow, error) {
@@ -1213,27 +1213,14 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 		hc.SectionID = e.firstSectionID(ctx, section)
 	}
 	pl := e.planFor(ctx, user.ID, e.sectionFor(section, hc))
-	var selected *userModel
-	if strings.EqualFold(hc.Product, "Vela") && user.ID > 0 {
-		selected = e.velaModelFor(&user, hc.Now, exclusionSig)
-	}
+	selected := e.modelForPage(ctx, &user, hc, exclusionSig)
 	owner, _ := e.ownerRows(ctx, &user, hc, section, pl, false, selected)
+	models := []*userModel{selected}
 	e.mu.Lock()
-	m := e.models[user.ID]
-	gm := e.models[genericID]
-	e.mu.Unlock()
-	models := []*userModel{}
-	if m != nil {
-		models = append(models, m)
-	}
-	if gm != nil && gm != m {
+	if gm := e.models[genericID]; gm != nil && gm != selected {
 		models = append(models, gm)
 	}
-	if len(models) == 0 {
-		if fm := e.modelFor(ctx, &user, false); fm != nil {
-			models = append(models, fm)
-		}
-	}
+	e.mu.Unlock()
 	day := dayOf(hc.Now, e.loc)
 	intent, _ := e.intentFor(user.ID, hc.Now)
 	tune := resolveTuning(pl)

@@ -697,12 +697,18 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	pr := FromContext(ctx)
 	q := r.URL.Query()
 	count := countParam(r, 12)
+	composed := s.designerPageActive()
+	suggestionSlots := s.pageUsesSuggestionSlots(ctx, pr, "home")
+	candidateCount := count
+	if suggestionSlots {
+		candidateCount = max(count, frontend.MaxPageRows)
+	}
 	hc := s.hubContext(pr, 0)
 	mc := hubContainer()
 	var hubs []frontend.Hub
 	if s.recommender() != nil {
 		var err error
-		if hubs, err = s.recommendHome(ctx, pr, hc, s.saferFetchCount(pr.User, count)); err != nil {
+		if hubs, err = s.recommendHome(ctx, pr, hc, s.saferFetchCount(pr.User, candidateCount)); err != nil {
 			s.log.Warn("home hubs", "err", err)
 		}
 	}
@@ -720,8 +726,6 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		hubs = append(hubs, source.CollectionCardHubs(ctx, pr.User, hc, count)...)
 	}
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
-	layout, hasLayout := s.recommender().(frontend.HomeLayoutStampSource)
-	composed := hasLayout && layout.ViewerHomeLayoutStamp() != ""
 	candidateSelection := selected
 	if composed {
 		candidateSelection = nil
@@ -755,6 +759,15 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	}
 	paintedRows := s.paintHubPages(ctx, pr, pages)
 	painted := make(map[string][]model.Hub, len(ids))
+	layoutTitles := make(map[string][]frontend.Title, len(pages))
+	for i, page := range pages {
+		row := paintedRows[i]
+		if row.HubIdentifier != "" {
+			if _, found := layoutTitles[row.HubIdentifier]; !found {
+				layoutTitles[row.HubIdentifier] = page.titles
+			}
+		}
+	}
 	for i, id := range ids {
 		painted[id] = append(painted[id], paintedRows[len(progress)+i])
 	}
@@ -769,8 +782,13 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 			painted[hub.ID] = rows[1:]
 			return rows[0]
 		},
-		Identity:    func(row model.Hub) string { return row.HubIdentifier },
-		Report:      homeLayoutFacts,
+		Identity: func(row model.Hub) string { return row.HubIdentifier },
+		Report: func(row model.Hub) (frontend.Hub, frontend.NeutralHomeRow) {
+			if suggestionSlots {
+				return paintedLayoutFacts(row, layoutTitles[row.HubIdentifier])
+			}
+			return homeLayoutFacts(row)
+		},
 		InLibraries: func(frontend.Hub) bool { return true },
 		Continue: func() (frontend.Hub, model.Hub) {
 			return progress[0].Hub, paintedRows[0]
@@ -804,6 +822,9 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	if composed {
 		for i := range mc.Hub {
 			mc.Hub[i] = scopedHomeStyle(mc.Hub[i])
+			if suggestionSlots {
+				mc.Hub[i] = capHubCards(mc.Hub[i], count)
+			}
 			if promotedOnly {
 				mc.Hub[i].Promoted = model.Ptr(true)
 			}

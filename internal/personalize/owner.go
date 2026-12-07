@@ -297,14 +297,7 @@ func (e *Engine) appendAbsentPageRows(ctx context.Context, rows []core.HomeRow, 
 	modelLoaded := false
 	getModel := func() *userModel {
 		if !modelLoaded {
-			if hc.Product == "Vela" && user.ID > 0 {
-				_, signature, err := e.exclusions(ctx, user)
-				if err == nil {
-					model = e.velaModelFor(user, hc.Now, signature)
-				}
-			} else {
-				model = e.modelFor(ctx, user, false)
-			}
+			model = e.pageTasteModel(ctx, user, hc)
 			if model != nil {
 				model, _ = e.withSharedChart(model)
 			}
@@ -691,7 +684,7 @@ func (e *Engine) Refresh(ctx context.Context, user *core.User) error {
 	if err := e.Rebuild(ctx, user); err != nil {
 		return err
 	}
-	e.clearVelaPageModel(user.ID)
+	e.clearPageModel(user.ID)
 	e.clearPresentation(user.ID)
 	return nil
 }
@@ -780,7 +773,7 @@ func (e *Engine) SetTasteOverrides(ctx context.Context, user *core.User, os []co
 	if err := e.Rebuild(ctx, user); err != nil {
 		return nil, err
 	}
-	e.clearVelaPageModel(user.ID)
+	e.clearPageModel(user.ID)
 	return e.Taste(ctx, user)
 }
 

@@ -52,9 +52,11 @@ type frontendRuntime struct {
 	app            *App
 	registry       *frontend.Registry
 	siloExperience *surfaceExperience
-	// velaExperience serves plugin library pages to the Recommendations
-	// engine: every plugin library is presented to Vela.
 	velaExperience *surfaceExperience
+
+	// The Designer reads the same row service without a client’s presentation settings.
+	designerExperience *surfaceExperience
+
 	plex           plex.Frontend
 	control        *frontendControl
 	events         *sessions.EventBus
@@ -172,6 +174,11 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		}
 		experiences[protocol] = experience
 	}
+	designer, err := a.newSurfaceExperience(designerProtocol, artwork)
+	if err != nil {
+		return nil, err
+	}
+	r.designerExperience, _ = designer.(*surfaceExperience)
 	parties := watchparty.New(watchparty.Options{
 		Allow: func(ctx context.Context, protocol frontend.Protocol, viewer *core.Viewer, item core.RatingKey) error {
 			exp := experiences[protocol]

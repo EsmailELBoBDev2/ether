@@ -72,10 +72,12 @@ func TestSectionHubsMatchPlannedDrawableRows(t *testing.T) {
 	if len(want) != len(drawable) {
 		t.Fatalf("fixture's library plan returned %d rows, want all %d drawable rows", len(want), len(drawable))
 	}
-	rec := f.get(t, "/hubs/sections/1?count=12&excludeContinueWatching=1",
-		"Accept", "application/json", "X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome")
-	if got := hubIDs(t, rec.Body.Bytes()); rec.Code != 200 || !slices.Equal(got, want) {
-		t.Fatalf("status %d, section hubs %v, want %v", rec.Code, got, want)
+	for _, count := range []int{12, 20} {
+		path := fmt.Sprintf("/hubs/sections/1?count=%d&excludeContinueWatching=1", count)
+		rec := f.get(t, path, "Accept", "application/json", "X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome")
+		if got, expected := hubIDs(t, rec.Body.Bytes()), want[:min(count, len(want))]; rec.Code != 200 || !slices.Equal(got, expected) {
+			t.Fatalf("count=%d: status %d, section hubs %v, want %v", count, rec.Code, got, expected)
+		}
 	}
 }
 
@@ -207,13 +209,16 @@ func TestPlexWebSectionHubsFollowRecommendationRevision(t *testing.T) {
 		t.Fatalf("superseded background refresh built %d screens", got)
 	}
 	refreshed := read(exact)
-	if len(refreshed) != 14 || refreshed[0] != "movie.trending" || !slices.Contains(refreshed, "movie.top10") {
+	if len(refreshed) != 12 || refreshed[0] != "movie.trending" || !slices.Contains(refreshed, "movie.top10") {
 		t.Fatalf("same URL kept the old rows: %v", refreshed)
 	}
-	for _, path := range []string{exact, exact + "&sort=x", strings.Replace(exact, "count=12&", "", 1), strings.Replace(exact, "count=12", "count=14", 1)} {
+	for _, path := range []string{exact, exact + "&sort=x", strings.Replace(exact, "count=12&", "", 1)} {
 		if got := read(path); !slices.Equal(got, refreshed) {
 			t.Errorf("%s rows = %v, want %v", path, got, refreshed)
 		}
+	}
+	if got := read(strings.Replace(exact, "count=12", "count=20", 1)); len(got) != 14 || !slices.Equal(got[:len(refreshed)], refreshed) {
+		t.Errorf("wider request rows = %v, want the same prefix %v and two more rows", got, refreshed)
 	}
 }
 

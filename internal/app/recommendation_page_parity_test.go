@@ -66,7 +66,11 @@ func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType, useDefau
 			upNext = append(upNext, frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: &title})
 		}
 		source.library = []frontend.Row{
-			{ID: "tv.trending@2", Kind: "trending", Title: "Trending", Entries: []frontend.RowEntry{{Kind: frontend.RowEntryTitle, Title: &core.Title{Key: core.ShowKey(33), Type: core.TypeShow, Title: "Trending show"}}}},
+			{ID: "tv.trending@2", Kind: "trending", Title: "Trending", Entries: []frontend.RowEntry{
+				{Kind: frontend.RowEntryTitle, Title: &core.Title{Key: core.ShowKey(33), Type: core.TypeShow, Title: "Trending first"}},
+				{Kind: frontend.RowEntryTitle, Title: &core.Title{Key: core.ShowKey(35), Type: core.TypeShow, Title: "Trending second"}},
+				{Kind: frontend.RowEntryTitle, Title: &core.Title{Key: core.ShowKey(34), Type: core.TypeShow, Title: "Trending third"}},
+			}},
 			{ID: "tv.inprogress.2", Kind: "continue-watching", Title: "Continue Watching", Purpose: frontend.RowContinue, Entries: episodes},
 			{ID: "tv.ondeck@2", Kind: "up-next", Title: "Up Next", Purpose: frontend.RowNextUp, Entries: upNext},
 		}
@@ -103,7 +107,7 @@ func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType, useDefau
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.frontends.velaExperience = &surfaceExperience{Service: service, active: a.users.ActiveUser, protocol: "vela"}
+	a.frontends.velaExperience = &surfaceExperience{Service: service, active: a.users.ActiveUser, protocol: "vela", rowCandidates: rowService}
 	key := core.LibraryPage(core.LibraryID(id), "recommended")
 	page := core.RowPage{Key: key, Rows: []core.Row{
 		{ID: "raaaaaaaa", Source: core.RowSource{Kind: "recently-added"},
@@ -112,9 +116,10 @@ func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType, useDefau
 			Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2}},
 	}}
 	if media == core.TypeShow {
+		page.ListOrder = true
 		page.Rows[0].Source.Kind = "continue-watching"
 		page.Rows[1].Source.Kind = "up-next"
-		page.Rows = append(page.Rows, core.Row{ID: "rcccccccc", Source: core.RowSource{Kind: "trending"}, Placement: core.RowPlacement{Mode: core.PlacementAuto}})
+		page.Rows = append(page.Rows, core.Row{ID: "rcccccccc", Source: core.RowSource{Kind: "picked-by-ether"}, Placement: core.RowPlacement{Mode: core.PlacementAuto}})
 	}
 	var defaultRows []core.Row
 	if useDefault {

@@ -513,6 +513,9 @@ func (r *rule) match(e *entry, ec *evalCtx) bool {
 		return r.matchRefs(e, ec)
 	case classNumber:
 		v, known := r.numberOf(e)
+		if !known && (r.field == "year" || r.field == "decade") {
+			return r.op == "isNot" || r.op == "notIn"
+		}
 		return matchNumber(r.op, r.nums, v, known)
 	case classDate:
 		if r.airDateRule() {
@@ -668,11 +671,11 @@ func (r *rule) numberOf(e *entry) (float64, bool) {
 	case "decade":
 		return float64(e.year / 10 * 10), e.year > 0
 	case "rating":
-		return e.rating, e.votes > 0 || e.rating > 0
+		return e.rating, e.rating > 0
 	case "votes":
-		return float64(e.votes), true
+		return float64(e.votes), e.votes > 0
 	case "popularity":
-		return e.pop, true
+		return e.pop, e.pop > 0
 	case "runtime":
 		return float64(e.runtime), e.runtime > 0
 	}
@@ -680,18 +683,18 @@ func (r *rule) numberOf(e *entry) (float64, bool) {
 }
 
 func matchNumber(op string, nums []float64, v float64, known bool) bool {
+	if !known {
+		return false
+	}
 	eq := func(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 	switch op {
 	case "gte":
-		return known && v >= nums[0]
+		return v >= nums[0]
 	case "lte":
-		return known && v <= nums[0]
+		return v <= nums[0]
 	case "between":
-		return known && v >= nums[0] && v <= nums[1]
+		return v >= nums[0] && v <= nums[1]
 	case "is", "in":
-		if !known {
-			return false
-		}
 		for _, n := range nums {
 			if eq(v, n) {
 				return true
@@ -699,9 +702,6 @@ func matchNumber(op string, nums []float64, v float64, known bool) bool {
 		}
 		return false
 	case "isNot", "notIn":
-		if !known {
-			return true
-		}
 		for _, n := range nums {
 			if eq(v, n) {
 				return false

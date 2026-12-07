@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -234,7 +233,7 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 		return nil, false, nil
 	}
 	svc := a.frontends.velaExperience
-	active, err := svc.active(ctx, viewer.ID)
+	active, err := a.users.PolicyUser(ctx, viewer.ID)
 	if err != nil || active == nil {
 		// The typical-viewer simulation and synthetic diagnostic callers need
 		// no app session. The owner HTTP API already resolves active viewers.
@@ -269,9 +268,9 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 	} else {
 		sit := situationFor(req)
 		sit.Now, sit.Daypart, sit.Weekend = hc.Now, hc.Daypart, hc.Weekend
-		assembled, err = reqmemo.Do(ctx, fmt.Sprintf("preview:vela:%d:%s:%d", viewer.ID, key, hc.Now.UnixNano()), func() ([]frontend.Row, error) {
-			return svc.Service.SnapshotRows(rowSnapshotContext(ctx, sit), req)
-		})
+		if _, err = a.personalize.PrepareVelaListing(ctx, viewer, sit.Now); err == nil {
+			assembled, err = snapshotRowCandidates(ctx, svc.rowCandidates, req, sit, "vela")
+		}
 	}
 	if err != nil {
 		return nil, true, err

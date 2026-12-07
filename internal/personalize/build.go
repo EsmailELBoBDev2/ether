@@ -264,9 +264,11 @@ func (e *Engine) PrepareVelaListing(ctx context.Context, viewer *core.User, at t
 		return "", err
 	}
 	model := e.velaModelFor(viewer, at, exclusions)
+	_, intent := e.intentFor(viewer.ID, at)
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.velaListingRevisionLocked(at, model), nil
+	revision := e.velaListingRevisionLocked(at, model)
+	e.mu.Unlock()
+	return revision + "." + strconv.FormatUint(intent, 36), nil
 }
 
 // VelaListingRevision identifies the selected model and the hourly ranking

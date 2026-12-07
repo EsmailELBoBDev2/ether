@@ -1391,6 +1391,24 @@ export function createPagesMock(deps: Deps) {
     );
   }
 
+  function collectionPickedOn(id: string) {
+    if (id !== "ether-row-top-rated") return [];
+    return pageKeys()
+      .filter((key) => {
+        const { page } = current(key);
+        return (
+          page.listOrder &&
+          !page.onlyFixed &&
+          !libOf(key)?.plugin &&
+          page.rows.some(
+            (row) => row.source.kind === "picked-by-ether" && row.placement.mode !== "hide",
+          ) &&
+          !page.rows.some((row) => row.source.kind === "top-rated")
+        );
+      })
+      .map((key) => pageName(key).split(" › ")[0]!);
+  }
+
   function removeCollectionRows(id: string) {
     for (const use of collectionUsage(id)) {
       const { page } = current(use.page);
@@ -1405,7 +1423,7 @@ export function createPagesMock(deps: Deps) {
     }
   }
 
-  return { handle, preview, saved, collectionUsage, removeCollectionRows };
+  return { handle, preview, saved, collectionUsage, collectionPickedOn, removeCollectionRows };
 }
 
 export type PagesMock = ReturnType<typeof createPagesMock>;

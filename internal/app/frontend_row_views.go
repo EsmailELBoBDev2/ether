@@ -20,7 +20,7 @@ func (a *App) newRowViews(protocol core.Protocol, rows *experience.RowsService, 
 	}
 	d := experience.RuntimeRowViews{DB: a.db, PendingWatch: a.state.PendingWatchRevision, Protocol: protocol, Receipts: receipts, Visibility: visibility, Libraries: libraries, LiveLibraries: liveFn, Active: a.users.PolicyUser, CachedGet: a.catalog.CachedGet, CachedGetMany: a.catalog.CachedGetMany, Playlists: a.playlists, Situation: situationFor,
 		Snapshot: func(ctx context.Context, request frontend.RowRequest, situation core.HomeSituation) ([]frontend.Row, error) {
-			return rows.SnapshotRows(rowSnapshotContext(ctx, situation), request, protocol)
+			return snapshotRowCandidates(ctx, rows, request, situation, protocol)
 		}}
 	if a.collections != nil {
 		d.Collections = a.collections
@@ -38,8 +38,18 @@ func (a *App) newRowViews(protocol core.Protocol, rows *experience.RowsService, 
 		d.HomeRowsRevision = a.velaHomeRowsRevision
 		d.ListingRevision = func(ctx context.Context, viewer *core.User, now time.Time) (string, error) {
 			revision, err := a.personalize.PrepareVelaListing(ctx, viewer, now)
+			if err != nil {
+				return "", err
+			}
+			if a.collections != nil {
+				collectionRevision, err := a.collections.EtherRowRevision(ctx)
+				if err != nil {
+					return "", err
+				}
+				revision += "." + collectionRevision
+			}
 			offers := a.cfg.Read().Frontends["vela"].CapabilitiesRevision
-			return revision + "." + strconv.FormatUint(offers, 10), err
+			return revision + "." + strconv.FormatUint(offers, 10), nil
 		}
 		if now := a.fixtureClock(); now != nil {
 			d.Situation = func(req frontend.RowRequest) core.HomeSituation {
@@ -48,6 +58,10 @@ func (a *App) newRowViews(protocol core.Protocol, rows *experience.RowsService, 
 		}
 	}
 	return experience.NewRuntimeRowViews(d)
+}
+
+func snapshotRowCandidates(ctx context.Context, rows *experience.RowsService, req frontend.RowRequest, situation core.HomeSituation, protocol core.Protocol) ([]frontend.Row, error) {
+	return rows.SnapshotRows(rowSnapshotContext(ctx, situation), req, protocol)
 }
 
 func rowSnapshotContext(ctx context.Context, situation core.HomeSituation) context.Context {

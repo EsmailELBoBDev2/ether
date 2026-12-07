@@ -1312,6 +1312,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
 
   if (opts.collectionRowsDemo) {
     for (const [kind, name, description, updates] of [
+      ["top-rated", "Top Rated", "TMDB’s top rated titles.", "live"],
       ["trending", "Trending", "Titles trending on TMDB in the time you choose.", "live"],
       ["recently-added", "Recently Added", "Newest additions to a library", "live"],
       [
@@ -1446,6 +1447,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
     switch (s.kind) {
       case "catalog":
         return catalog;
+      case "ether-row:top-rated":
+        return catalog
+          .filter((t) => t.rating && t.votes > 0)
+          .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
       case "ether-row:acclaimed-unseen":
         return catalog.filter((t) => t.type === "movie" && (t.rating ?? 0) >= 7.3);
       case "ether-row:genre-showcase":
@@ -1494,15 +1499,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "year":
         return t.year ? [t.year] : [];
       case "decade":
-        return [decadeOf(t.year)];
+        return t.year ? [decadeOf(t.year)] : [];
       case "rating":
-        return [t.rating ?? 0];
+        return t.rating ? [t.rating] : [];
       case "votes":
-        return [t.votes];
+        return t.votes > 0 ? [t.votes] : [];
       case "popularity":
-        return [t.popularity];
+        return t.popularity > 0 ? [t.popularity] : [];
       case "runtime":
-        return [t.runtimeMinutes ?? 0];
+        return t.runtimeMinutes ? [t.runtimeMinutes] : [];
       case "contentRating":
         return [t.contentRating ? canonicalRating(t.contentRating) : NOT_RATED];
       case "released":
@@ -1570,6 +1575,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
     }
     if (r.field === "contentRating") return ratingMatches(t, r);
     const vals = fieldValues(t, r.field);
+    if (!vals.length && ["rating", "votes", "popularity", "runtime"].includes(r.field))
+      return false;
     const norm = (v: unknown) =>
       typeof v === "object" && v !== null && "key" in v ? (v as { key: unknown }).key : v;
     const eq = (a: unknown, b: unknown) =>
@@ -1693,8 +1700,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
       spec.rotate && spec.rotate.size > 0 ? limited.slice(0, spec.rotate.size) : limited;
     const titleCard = (title: FakeTitle) => ({
       ...card(title),
-      voteCount: title.votes,
-      popularity: title.popularity,
+      voteCount: title.votes || undefined,
+      popularity: title.popularity || undefined,
     });
     return {
       total,
@@ -7754,7 +7761,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
       if (idx < 0) return err(404, "not_found", "no such collection");
       const current = state.collections[idx]!;
       if (seg[2] === "usage" && method === "GET") {
-        return json({ uses: pagesMock.collectionUsage(id) } satisfies CollectionUsage);
+        return json({
+          uses: pagesMock.collectionUsage(id),
+          pickedOn: pagesMock.collectionPickedOn(id),
+        } satisfies CollectionUsage);
       }
       if (seg[2] === "saved-build" && method === "GET") {
         return json({

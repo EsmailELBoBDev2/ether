@@ -848,7 +848,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if a.cfg != nil {
 		detail.enabled = func() bool { return a.cfg.Read().Personalize.MicroReasons }
 	}
-	scoped := &surfaceExperience{background: &a.background, Service: service, receipts: receipts, protocol: protocol, artwork: artworkSource, pluginLibs: deps.PluginLibraries, active: a.users.ActiveUser, rowViews: rowViews, revealDetail: func(viewer *core.Viewer, device core.Device, key core.RatingKey) {
+	scoped := &surfaceExperience{background: &a.background, Service: service, receipts: receipts, protocol: protocol, artwork: artworkSource, pluginLibs: deps.PluginLibraries, active: a.users.ActiveUser, rowViews: rowViews, rowCandidates: rows, revealDetail: func(viewer *core.Viewer, device core.Device, key core.RatingKey) {
 		if a.playback == nil || viewer == nil {
 			return
 		}
@@ -970,6 +970,7 @@ type surfaceExperience struct {
 	pluginLibs            experience.PluginLibraries
 	active                func(context.Context, int64) (*core.User, error)
 	rowViews              *experience.RowViewService
+	rowCandidates         *experience.RowsService
 	revealDetail          func(*core.Viewer, core.Device, core.RatingKey)
 	playability           func(context.Context, frontend.ItemRequest) *bool
 	detail                detailPersonalization

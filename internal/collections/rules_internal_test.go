@@ -16,6 +16,24 @@ func cr(field, op string, v any) core.CollectionRule {
 	return core.CollectionRule{Field: field, Op: op, Value: b}
 }
 
+func TestMissingNumericMetadataNeverMatches(t *testing.T) {
+	for _, field := range []string{"rating", "votes", "popularity", "runtime"} {
+		for _, rule := range []core.CollectionRule{
+			cr(field, "lte", 0), cr(field, "gte", 0), cr(field, "is", 0),
+			cr(field, "isNot", 1), cr(field, "in", []int{0, 1}),
+			cr(field, "notIn", []int{1, 2}), cr(field, "between", []int{0, 1}),
+		} {
+			compiled, err := compileRule(rule)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if compiled.match(&entry{}, &evalCtx{}) {
+				t.Errorf("missing %s matched %s %s", field, rule.Op, rule.Value)
+			}
+		}
+	}
+}
+
 func TestRuleEvaluationTable(t *testing.T) {
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	e := &entry{

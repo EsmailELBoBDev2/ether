@@ -697,11 +697,9 @@ export const api = {
     ),
   /** The Recommendations pages and rows that show this collection ("Used on"). */
   collectionUsage: async (id: string, signal?: AbortSignal) =>
-    (
-      await apiFetch<CollectionUsage | null>(`/collections/${encodeURIComponent(id)}/usage`, {
-        signal,
-      })
-    )?.uses ?? [],
+    (await api.collectionUsageDetails(id, signal))?.uses ?? [],
+  collectionUsageDetails: (id: string, signal?: AbortSignal) =>
+    apiFetch<CollectionUsage | null>(`/collections/${encodeURIComponent(id)}/usage`, { signal }),
   rebuildCollection: async (id: string) => {
     const job = await post<{ job: string; id: string }>(
       `/collections/${encodeURIComponent(id)}/rebuild`,

@@ -43,7 +43,7 @@ import {
 } from "../../lib/rules";
 import { useRegistry } from "../../lib/extend";
 import { ArtworkPreview } from "./SettingsPanels";
-import { useCollectionUsage, usedOnSummary } from "./UsedOn";
+import { automaticUseLabel, useCollectionUsage, usedOnSummary } from "./UsedOn";
 
 /** Each sort as it reads mid-sentence ("Sorted by release date"). */
 const SORT_PHRASE = localized<Record<CollectionSort, string>>(() => ({
@@ -129,6 +129,8 @@ export function CollectionDetail({
     if (savedId) void saved.reload();
   };
   const usage = useCollectionUsage(template ? undefined : spec.id);
+  const automaticUse = automaticUseLabel(usage.pickedOn);
+  const generated = spec.sources.some(({ kind }) => kind.startsWith("ether-row:"));
   const refresh = REFRESH_OPTIONS.find((r) => r.value === spec.refresh)?.label ?? spec.refresh;
   const sort = SORT_PHRASE[spec.sort] ?? spec.sort;
   // Source order, shuffle and personal fit have no direction to show.
@@ -363,11 +365,12 @@ export function CollectionDetail({
           <Readout
             icon={<LayoutList size={13} />}
             label={t("Used on")}
-            value={template ? t("Not on any page") : usedOnSummary(usage.data)}
+            value={usage.data?.length || !automaticUse ? usedOnSummary(usage.data) : automaticUse}
             detail={
               template
                 ? t("Add it to a page once it's saved")
-                : t("Rows are placed in Home Screens")
+                : ((usage.data?.length ? automaticUse : undefined) ??
+                  t("Rows are placed in Home Screens"))
             }
           />
           <Readout
@@ -462,7 +465,11 @@ export function CollectionDetail({
               />
               {savedId ? null : (
                 <p className="mt-4 text-[11px] text-fg-subtle">
-                  {t("Preview of current catalogue matches.")}
+                  {generated
+                    ? t(
+                        "Home Screens shows what each viewer sees after applying page rules and removing repeated titles.",
+                      )
+                    : t("Preview of current catalogue matches.")}
                 </p>
               )}
             </>

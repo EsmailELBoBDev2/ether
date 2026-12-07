@@ -384,6 +384,7 @@ export interface CollectionUse {
 
 export interface CollectionUsage {
   uses: CollectionUse[];
+  pickedOn?: string[];
 }
 
 export interface CollectionPreview {

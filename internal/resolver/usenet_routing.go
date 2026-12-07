@@ -18,8 +18,12 @@ type usenetRouting struct {
 	first                                Trace
 }
 
+func usenetFirstConfigured(cfg config.Resolver) bool {
+	return strings.EqualFold(strings.TrimSpace(cfg.SourcePreference), PreferUsenet)
+}
+
 func usenetOnlyConfigured(cfg config.Resolver) bool {
-	return cfg.SourceAlwaysFirst && strings.EqualFold(strings.TrimSpace(cfg.SourcePreference), PreferUsenet)
+	return cfg.SourceAlwaysFirst && usenetFirstConfigured(cfg)
 }
 
 func (r *usenetRouting) allows(rel core.Release) bool {
@@ -52,8 +56,7 @@ func (r *usenetRouting) retry(ctx context.Context, err error) bool {
 
 func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile, q config.Quality, dec profileDecision) (*core.Resolution, error) {
 	cfg := s.resolverCfg()
-	if !strings.EqualFold(strings.TrimSpace(cfg.SourcePreference), PreferUsenet) ||
-		(!cfg.SourceAlwaysFirst && !core.IsAutoVersionSelector(req.Prefer)) {
+	if !usenetFirstConfigured(cfg) || (!cfg.SourceAlwaysFirst && !core.IsAutoVersionSelector(req.Prefer)) {
 		return s.resolvePass(ctx, req, profile, q, dec, nil)
 	}
 	// A complete Usenet pass can reuse the usual discovery, early validation

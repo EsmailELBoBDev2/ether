@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -225,6 +226,29 @@ func (s *Service) steadyHardware() bool {
 	return hw.Name != "" && hw.Name != "none"
 }
 
+// broadcastPixelFormat returns "nv12" when the active hardware encoder accepts
+// NV12 directly without a software format conversion, and "yuv420p" for
+// software encoders or backends whose raw NV12 input is unprobed.
+func (s *Service) broadcastPixelFormat() string {
+	if s.transcoder() == nil {
+		return "yuv420p"
+	}
+	hw := s.transcoder().HWAccel()
+	switch hw.Name {
+	case transcode.AccelQSV, transcode.AccelVAAPI, transcode.AccelVideoToolbox, transcode.AccelNVENC:
+		if slices.Contains(hw.Encoders, "h264_"+hw.Name) {
+			return "nv12"
+		}
+	}
+	return "yuv420p"
+}
+
+func (s *Service) steadyShapeFor(info *core.MediaInfo) steadyShape {
+	shape := steadyShapeFor(info)
+	shape.format.PixelFormat = s.broadcastPixelFormat()
+	return shape
+}
+
 // continuousBudget is a transcoder that can size continuous outputs.
 type continuousBudget interface {
 	ContinuousBudget() (cores float64, hardware bool)
@@ -324,7 +348,7 @@ func (s *Service) admitSteadySeed(ctx context.Context, c Channel, direct *direct
 	if probed == nil && !errors.Is(last, ErrProviderBusy) && !errors.Is(last, ErrProviderAccountInactive) && s.coldFallbackAllowed(c) && ctx.Err() == nil {
 		// Start the selected slate on the continuous output. Its planner
 		// keeps retrying the provider without interrupting the viewer.
-		probed = &steadyAdmission{shape: steadyShapeFor(nil)}
+		probed = &steadyAdmission{shape: s.steadyShapeFor(nil)}
 	}
 	if probed == nil {
 		if ctx.Err() != nil && len(failures) == 0 {

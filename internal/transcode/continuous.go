@@ -16,7 +16,7 @@ type RawFormat struct {
 	FPSNum, FPSDen int    // a broadcast rate: 24, 25, 30, 50 or 60 (and the /1001 NTSC forms)
 	SampleRate     int    // 48000
 	Channels       int    // 2
-	PixelFormat    string // "yuv420p" (I420, planar, tightly packed: Y then U then V, no row padding)
+	PixelFormat    string // "yuv420p" (I420 planar: Y, U, V) or "nv12" (semi-planar: Y, interleaved UV), tightly packed
 }
 
 // RawFrame is exactly one output tick: one video frame, plus the PCM for

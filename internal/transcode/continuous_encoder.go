@@ -423,16 +423,25 @@ func (m *Manager) continuousEncodeArgsAt(r EncoderRequest, s []*rawSocket, base 
 		codec = "h264"
 	}
 	w, h := outputSize(f.Width, f.Height, r.Decision.MaxHeight)
+	needsScale := f.Width != w || f.Height != h
 	var vfParts []string
-	if f.Width != w || f.Height != h {
+	if needsScale {
 		vfParts = append(vfParts, fmt.Sprintf("scale=%d:%d", w, h))
 	}
 	vfParts = append(vfParts, "setsar=1")
+	nv12Encoder := strings.HasSuffix(enc, "_videotoolbox") || strings.HasSuffix(enc, "_qsv") || strings.HasSuffix(enc, "_nvenc")
 	switch {
 	case isVAAPI:
-		vfParts = append(vfParts, "fps="+rate, "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709", "format=nv12", "hwupload")
-	case strings.HasSuffix(enc, "_videotoolbox"), strings.HasSuffix(enc, "_qsv"):
-		vfParts = append(vfParts, "format=nv12", "fps="+rate)
+		vfParts = append(vfParts, "fps="+rate, "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709")
+		if f.PixelFormat != "nv12" || needsScale {
+			vfParts = append(vfParts, "format=nv12")
+		}
+		vfParts = append(vfParts, "hwupload")
+	case nv12Encoder:
+		if f.PixelFormat != "nv12" || needsScale {
+			vfParts = append(vfParts, "format=nv12")
+		}
+		vfParts = append(vfParts, "fps="+rate)
 	default:
 		vfParts = append(vfParts, "format=yuv420p", "fps="+rate)
 	}
@@ -476,7 +485,7 @@ func (m *Manager) continuousEncodeArgsAt(r EncoderRequest, s []*rawSocket, base 
 	}
 	if !isVAAPI {
 		pix := "yuv420p"
-		if strings.HasSuffix(enc, "_qsv") || strings.HasSuffix(enc, "_videotoolbox") {
+		if nv12Encoder {
 			pix = "nv12"
 		}
 		args = append(args, "-pix_fmt", pix)

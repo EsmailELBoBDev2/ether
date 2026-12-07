@@ -201,7 +201,7 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 		if r.err == nil && r.info != nil && r.info.Video() != nil && liveInputHasAudio(r.info) {
 			s.setInputAdmission(r.link.ss, false)
 			r.link.format = steadyInputFormat(r.info)
-			winner = &steadyAdmission{shape: steadyShapeFor(r.info), link: r.link, info: r.info, startBudget: r.startBudget}
+			winner = &steadyAdmission{shape: s.steadyShapeFor(r.info), link: r.link, info: r.info, startBudget: r.startBudget}
 			s.recordSourceHealth(c.ID, r.src, nil, false)
 			cancel()
 			pending = nil
@@ -305,7 +305,7 @@ func (s *Service) primeAdmissionPicture(ctx context.Context, c Channel, link *st
 		return err
 	}
 	reserve := s.stabilityReserve(c) > 0
-	d, err := runner.StartDecoder(link.ss.ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: steadyShapeFor(info).format, Live: true, PoolVideo: true, PrimeLive: !reserve, ReserveStart: reserve, InputFormat: steadyInputFormat(info), InputVideo: info.Video(), LiveDecode: &link.decode})
+	d, err := runner.StartDecoder(link.ss.ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: s.steadyShapeFor(info).format, Live: true, PoolVideo: true, PrimeLive: !reserve, ReserveStart: reserve, InputFormat: steadyInputFormat(info), InputVideo: info.Video(), LiveDecode: &link.decode})
 	if err != nil {
 		return err
 	}

@@ -412,9 +412,40 @@ func TestLibraryContinueWatchingKeepsNewestUnfinishedEpisode(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows := h.e.libraryUtilityRows(ctx, viewer, core.TypeShow, 2, 12, nil)
+	rows := h.e.libraryUtilityRows(ctx, viewer, core.TypeShow, core.HubContext{SectionID: 2}, 12, nil)
 	if len(rows) == 0 || rows[0].Kind != KindContinue || len(rows[0].Items) != 1 || rows[0].Items[0].Key != newer {
 		t.Fatalf("library rows = %+v, want Continue Watching episode %v", rows, newer)
+	}
+}
+
+func TestRecentlyAddedBackfillsHomeOverlap(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := t.Context()
+	viewer := &core.User{}
+	page, err := h.cat.Browse(ctx, core.BrowseQuery{
+		Filter: core.Filter{Type: core.TypeShow}, Sort: core.SortAdded,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	skip := map[core.RatingKey]bool{}
+	for _, title := range page.Items[:4] {
+		skip[title.Key] = true
+	}
+	got := h.e.recentlyAddedForSection(ctx, viewer, core.TypeShow, 0, 4, skip, nil)
+	if len(got) != 4 {
+		t.Fatalf("got %d recent titles, want four", len(got))
+	}
+	for i, item := range got {
+		if want := page.Items[i+4].Key; item.t.Key != want {
+			t.Fatalf("item %d = %v, want %v", i, item.t.Key, want)
+		}
+	}
+	for _, title := range page.Items[4 : len(page.Items)-1] {
+		skip[title.Key] = true
+	}
+	if got := h.e.recentlyAddedForSection(ctx, viewer, core.TypeShow, 0, 4, skip, nil); len(got) != 0 {
+		t.Fatalf("expected an empty feed below its minimum, got %d", len(got))
 	}
 }
 

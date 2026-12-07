@@ -184,13 +184,14 @@ func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, e
 func (e *Engine) RecommendationRevision(viewerID int64) uint64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	var version uint64
 	if m := e.models[viewerID]; m != nil && viewerID > 0 {
-		return m.version
+		version = m.version
 	}
 	if m := e.models[genericID]; m != nil {
-		return m.version
+		version = max(version, m.version)
 	}
-	return 0
+	return version
 }
 
 type velaPageModel struct {
@@ -263,7 +264,9 @@ func (e *Engine) PrepareVelaListing(ctx context.Context, viewer *core.User, at t
 		return "", err
 	}
 	model := e.velaModelFor(viewer, at, exclusions)
-	return e.velaListingRevision(at, model), nil
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.velaListingRevisionLocked(at, model), nil
 }
 
 // VelaListingRevision identifies the selected model and the hourly ranking
@@ -277,15 +280,19 @@ func (e *Engine) VelaListingRevision(viewer int64, at time.Time) string {
 	} else if pending := e.flights[viewer]; m == nil || pending != nil && pending.fresh {
 		m = e.models[genericID]
 	}
-	return e.velaListingRevision(at, m)
+	return e.velaListingRevisionLocked(at, m)
 }
 
-func (e *Engine) velaListingRevision(at time.Time, m *userModel) string {
+func (e *Engine) velaListingRevisionLocked(at time.Time, m *userModel) string {
 	var version uint64
 	if m != nil {
 		version = m.version
 	}
-	return at.In(e.loc).Format("2006010215-0700") + "." + strconv.FormatUint(version, 36)
+	var chart uint64
+	if shared := e.models[genericID]; shared != nil {
+		chart = shared.version
+	}
+	return at.In(e.loc).Format("2006010215-0700") + "." + strconv.FormatUint(version, 36) + "." + strconv.FormatUint(chart, 36)
 }
 
 // ModelReady reports whether a request can rank without waiting for a build.

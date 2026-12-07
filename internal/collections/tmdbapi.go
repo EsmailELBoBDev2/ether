@@ -232,6 +232,8 @@ func (a *tmdbAPI) personCredits(ctx context.Context, id int64, role string) ([]c
 	switch role {
 	case "cast":
 		items = res.Cast
+	case "any":
+		items = append(res.Cast, res.Crew...)
 	case "director", "writer", "crew":
 		for _, c := range res.Crew {
 			job := strings.ToLower(c.Job)

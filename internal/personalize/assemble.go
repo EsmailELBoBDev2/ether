@@ -65,7 +65,6 @@ type assembly struct {
 type rankedRow struct {
 	c        *candRow
 	items    []candItem
-	tail     []candItem // full eligible pool when widening beyond the ranking window
 	hubID    string
 	score    float64
 	d        decision
@@ -102,7 +101,7 @@ func (a *assembly) run() []core.HomeRow {
 		if c.coldOnly && !newViewer && !a.ownerPlaced(c, hubID) && !a.ownerAlways(c, hubID) {
 			continue
 		}
-		if !smallPersonalRow(c.kind) && a.section != "" && a.lead != nil && a.lead.rows[c.id] && infoFor(c.kind).dynamic && !a.ownerPlaced(c, hubID) && !a.ownerAlways(c, hubID) {
+		if !a.dedupeExempt(c) && !smallPersonalRow(c.kind) && a.section != "" && a.lead != nil && a.lead.rows[c.id] && infoFor(c.kind).dynamic && !a.ownerPlaced(c, hubID) && !a.ownerAlways(c, hubID) {
 			continue // the Home already shows this very row (same seed)
 		}
 		w, ok := a.admit(c, hubID, newViewer)
@@ -119,9 +118,9 @@ func (a *assembly) run() []core.HomeRow {
 			c = &live
 			a.weights[c] = w
 		}
-		items, tail := a.contextItemWindows(c)
+		items := a.contextItems(c)
 		if sp := a.etherSpecs[hubID]; sp != nil {
-			items, tail = a.etherFilter(sp, items), nil
+			items = a.etherFilter(sp, items)
 			copy := *c
 			copy.minItems = 1
 			copy.keepOrder = sp.Sort != "source" || c.keepOrder
@@ -134,7 +133,7 @@ func (a *assembly) run() []core.HomeRow {
 		if len(items) == 0 && c.kind != KindContinue {
 			continue
 		}
-		rr := &rankedRow{c: c, items: items, tail: tail, hubID: hubID}
+		rr := &rankedRow{c: c, items: items, hubID: hubID}
 		if p := a.plan.match(core.HomeRow{HubID: rr.hubID, Kind: c.kind}); p != nil {
 			rr.d.hidden = !p.active(a.user.ID, a.hc)
 			rr.d.pinned = !rr.d.hidden && p.Status == "always"
@@ -320,6 +319,38 @@ func draftsFirst(c *candRow) bool {
 	return anchored(c) || c.kind == KindTop10 || c.kind == KindTop10Today
 }
 
+// Keep the same cards during a browsing visit even when session intent
+// changes the personalized ranking. Exempt rows may retain overlapping cards.
+func (a *assembly) retainExemptOrder(r *rankedRow) []candItem {
+	for _, previous := range a.previous {
+		if previous.id != r.hubID {
+			continue
+		}
+		positions := make(map[core.RatingKey]int, len(previous.keys))
+		for i, key := range previous.keys {
+			positions[key] = i + 1
+		}
+		items := slices.Clone(r.items)
+		sort.SliceStable(items, func(i, j int) bool {
+			p, q := positions[items[i].t.Key], positions[items[j].t.Key]
+			return p != 0 && (q == 0 || p < q)
+		})
+		return items
+	}
+	return r.items
+}
+
+func (a *assembly) dedupeExempt(c *candRow) bool {
+	switch c.kind {
+	case KindTop10Today, KindTop10, KindContinue, KindUpNext, KindFinishShow, KindFavorites:
+		return true
+	}
+	if p := a.plan.match(core.HomeRow{HubID: a.hubID(c), Kind: c.kind}); p != nil && p.Look.Numbered != nil {
+		return *p.Look.Numbered
+	}
+	return c.hub != nil && c.hub.RankedTop10
+}
+
 // fill picks each row's items with cross-row dedupe, so a title appears
 // once per screen:
 //
@@ -382,13 +413,17 @@ func (a *assembly) fill(visible, pinned []*rankedRow, maxRows int) []core.HomeRo
 				}
 			}
 		}
-		// Favorites are an explicit personal collection. Keep the full ordered
-		// shelf even when another visible row already contains those titles.
+		// Resume rows, ranked charts and favorites keep their full order
+		// even when another visible row already contains the same titles.
 		for _, r := range sel {
-			if r.c.kind != KindFavorites {
+			if !a.dedupeExempt(r.c) || behaviorForRowSource(r.c.source).claimsFirst {
 				continue
 			}
-			for _, it := range r.items {
+			items := r.items
+			if !r.c.keepOrder {
+				items = a.retainExemptOrder(r)
+			}
+			for _, it := range items {
 				if len(picked[r]) >= a.rowCap(r.c) {
 					break
 				}
@@ -399,7 +434,7 @@ func (a *assembly) fill(visible, pinned []*rankedRow, maxRows int) []core.HomeRo
 		// Keep-whole rows can repeat titles. Later generic rows still give
 		// way to what these rows show.
 		for _, r := range sel {
-			if !r.d.repeats || r.c.kind == KindFavorites || behaviorForRowSource(r.c.source).claimsFirst {
+			if !r.d.repeats || a.dedupeExempt(r.c) || behaviorForRowSource(r.c.source).claimsFirst {
 				continue
 			}
 			items := r.items
@@ -438,7 +473,7 @@ func (a *assembly) fill(visible, pinned []*rankedRow, maxRows int) []core.HomeRo
 			// Ordered utility/collection rows retain their live order and priority.
 			if len(a.previous) > 0 {
 				for _, r := range sel {
-					if r.c.kind == KindFavorites || r.d.repeats || !behaviorForRowSource(r.c.source).participatesInDraft || (r.c.source == core.RowSourceEngine && !r.c.keepOrder) || !draftsFirst(r.c) || !inPhase(r) {
+					if a.dedupeExempt(r.c) || r.d.repeats || !behaviorForRowSource(r.c.source).participatesInDraft || (r.c.source == core.RowSourceEngine && !r.c.keepOrder) || !draftsFirst(r.c) || !inPhase(r) {
 						continue
 					}
 					for _, it := range r.items {
@@ -454,7 +489,7 @@ func (a *assembly) fill(visible, pinned []*rankedRow, maxRows int) []core.HomeRo
 				a.retainItems(sel, picked, claimed, blocked, inPhase)
 			}
 			for _, r := range draftOrder {
-				if r.c.kind == KindFavorites || r.d.repeats || !behaviorForRowSource(r.c.source).participatesInDraft || !draftsFirst(r.c) || !inPhase(r) {
+				if a.dedupeExempt(r.c) || r.d.repeats || !behaviorForRowSource(r.c.source).participatesInDraft || !draftsFirst(r.c) || !inPhase(r) {
 					continue
 				}
 				for _, it := range r.items {
@@ -515,7 +550,7 @@ func (a *assembly) fill(visible, pinned []*rankedRow, maxRows int) []core.HomeRo
 				var found bool
 				for _, it := range r.items {
 					owner := claimedBy[it.t.Key]
-					if owner != nil && !owner.d.pinned && !behaviorForRowSource(owner.c.source).claimsFirst && owner.c.kind != KindFavorites {
+					if owner != nil && !owner.d.pinned && !behaviorForRowSource(owner.c.source).claimsFirst && !a.dedupeExempt(owner.c) {
 						pickKey, found = it.t.Key, true
 						break
 					}
@@ -523,7 +558,7 @@ func (a *assembly) fill(visible, pinned []*rankedRow, maxRows int) []core.HomeRo
 				if !found {
 					for _, it := range r.items {
 						owner := claimedBy[it.t.Key]
-						if owner != nil && owner != r && owner.d.pinned && len(picked[owner]) > 1 && !behaviorForRowSource(owner.c.source).claimsFirst && owner.c.kind != KindFavorites {
+						if owner != nil && owner != r && owner.d.pinned && len(picked[owner]) > 1 && !behaviorForRowSource(owner.c.source).claimsFirst && !a.dedupeExempt(owner.c) {
 							pickKey, found = it.t.Key, true
 							break
 						}
@@ -598,7 +633,7 @@ func (a *assembly) fill(visible, pinned []*rankedRow, maxRows int) []core.HomeRo
 		out := make([]core.HomeRow, 0, len(kept))
 		for _, r := range kept {
 			items := picked[r]
-			row := a.homeRow(r, items, max(len(r.items), len(r.tail)) > len(items))
+			row := a.homeRow(r, items, len(r.items) > len(items))
 			row.KeptRepeats = keptRepeats[r]
 			out = append(out, row)
 		}
@@ -719,28 +754,24 @@ func (a *assembly) extendLibraryCards(rows []*rankedRow, picked map[*rankedRow][
 			if len(picked[r]) >= limit {
 				continue
 			}
-			canRepeat := r.d.repeats || r.c.kind == KindFavorites || behaviorForRowSource(r.c.source).claimsFirst
+			canRepeat := r.d.repeats || a.dedupeExempt(r.c) || behaviorForRowSource(r.c.source).claimsFirst
 			onRow := make(map[core.RatingKey]bool, len(picked[r]))
 			for _, item := range picked[r] {
 				onRow[item.t.Key] = true
 			}
-			// Preserve the ranked prefix and use the eligible tail only
-			// after the normal draft's candidates have been exhausted.
-		fill:
-			for _, window := range [][]candItem{r.items, r.tail} {
-				for _, item := range window {
-					if len(picked[r]) >= limit {
-						break fill
-					}
-					index, keptWhole := whole[item.t.Key]
-					if !onRow[item.t.Key] && (canRepeat || !claimed[item.t.Key] && (!keptWhole || index >= i)) {
-						picked[r] = append(picked[r], item)
-						onRow[item.t.Key] = true
-						if !r.d.repeats {
-							claimed[item.t.Key] = true
-						} else if whole != nil && (!keptWhole || i < index) {
-							whole[item.t.Key] = i
-						}
+			// Keep the displayed prefix while filling a wider request.
+			for _, item := range r.items {
+				if len(picked[r]) >= limit {
+					break
+				}
+				index, keptWhole := whole[item.t.Key]
+				if !onRow[item.t.Key] && (canRepeat || !claimed[item.t.Key] && (!keptWhole || index >= i)) {
+					picked[r] = append(picked[r], item)
+					onRow[item.t.Key] = true
+					if !r.d.repeats {
+						claimed[item.t.Key] = true
+					} else if whole != nil && (!keptWhole || i < index) {
+						whole[item.t.Key] = i
 					}
 				}
 			}
@@ -868,13 +899,8 @@ func (a *assembly) typeOK(t *core.Title) bool {
 // them for the context and orders them (MMR-diversified unless the row's
 // order is meaningful).
 func (a *assembly) contextItems(c *candRow) []candItem {
-	items, _ := a.contextItemWindows(c)
-	return items
-}
-
-func (a *assembly) contextItemWindows(c *candRow) ([]candItem, []candItem) {
 	if a.metadataRows != nil && !a.metadataRows(c.kind) {
-		return nil, nil
+		return nil
 	}
 	if c.relaxed != nil && a.ownerAlways(c, a.hubID(c)) {
 		// The owner placed this row: the language gate re-ranks it, never
@@ -931,10 +957,10 @@ func (a *assembly) contextItemWindows(c *candRow) ([]candItem, []candItem) {
 		// defines (a franchise, an owner collection) keep their titles.
 		if c.collKey == 0 && c.source == core.RowSourceEngine {
 			if kept, _, demoted := a.holdBackHomeLead(c, out); !demoted {
-				return kept, nil
+				return kept
 			}
 		}
-		return out, nil
+		return out
 	}
 	sortItems(out)
 	n := a.limit
@@ -963,11 +989,22 @@ func (a *assembly) contextItemWindows(c *candRow) ([]candItem, []candItem) {
 	if a.section == "" && discoveryPriority(c.kind) < 5 {
 		out = mixDiscoveryTypes(out)
 	}
-	ranked := a.keepPreviouslyShown(c, eligible, out)
-	if a.outputLimit > a.limit && len(eligible) > len(ranked) {
-		return ranked, eligible
+	ranked := out
+	if !a.dedupeExempt(c) {
+		ranked = a.keepPreviouslyShown(c, eligible, out)
 	}
-	return ranked, nil
+	if len(ranked) < len(eligible) {
+		used := make(map[core.RatingKey]bool, len(ranked))
+		for _, item := range ranked {
+			used[item.t.Key] = true
+		}
+		for _, item := range eligible {
+			if !used[item.t.Key] {
+				ranked = append(ranked, item)
+			}
+		}
+	}
+	return ranked
 }
 
 // adjust is the context-dependent part of an item's score.

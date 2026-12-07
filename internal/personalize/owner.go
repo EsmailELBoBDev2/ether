@@ -78,7 +78,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 			p.Rows = insertBeforeHidden(p.Rows, row)
 		}
 	} else {
-		p.Rows = append(e.libraryUtilityRows(ctx, user, section, hc.SectionID, limit, nil), p.Rows...)
+		p.Rows = append(e.libraryUtilityRows(ctx, user, section, hc, limit, nil), p.Rows...)
 		p.Rows = append(p.Rows, rowsFromHubs(e.tvDiscoveryHubs(ctx, user, section, hc, limit))...)
 
 	}
@@ -558,8 +558,9 @@ func (e *Engine) filterLibraryCandItems(ctx context.Context, sectionID int, item
 
 // libraryUtilityRows supplies the same catalogue feeds to the console and
 // the shared app candidate path.
-func (e *Engine) libraryUtilityRows(ctx context.Context, user *core.User, section core.MediaType, id, limit int, allow func(context.Context, *core.User, *core.Title) bool) []core.HomeRow {
+func (e *Engine) libraryUtilityRows(ctx context.Context, user *core.User, section core.MediaType, hc core.HubContext, limit int, allow func(context.Context, *core.User, *core.Title) bool) []core.HomeRow {
 	ctx = core.WithCatalogViewer(ctx, user)
+	id := hc.SectionID
 	prefix := sectionPrefix(section)
 	suffix := fmt.Sprint(id)
 	var progress []candItem
@@ -574,7 +575,10 @@ func (e *Engine) libraryUtilityRows(ctx context.Context, user *core.User, sectio
 		rows = append(rows, legacyRow(prefix+".inprogress."+suffix, "Continue Watching", KindContinue,
 			"Titles you're part-way through in this library.", progress[:min(len(progress), limit)]))
 	}
-	if recent := e.recentlyAddedForSection(ctx, user, section, id, limit); len(recent) > 0 {
+	pl := e.planFor(ctx, user.ID, e.sectionFor(section, hc))
+	skip := e.recentlyAddedHomeKeys(ctx, user, hc, pl)
+	recent := e.recentlyAddedForSection(ctx, user, section, id, limit, skip, allow)
+	if len(recent) > 0 {
 		rows = append(rows, legacyRow(prefix+".recentlyadded."+suffix, "Recently Added", KindRecentlyAdded,
 			"The newest additions to this library.", recent))
 	}
@@ -624,13 +628,13 @@ func (e *Engine) playlistsRow(ctx context.Context, user *core.User) (core.HomeRo
 	return r, true
 }
 
-func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t core.MediaType, sectionID int, limit int) []candItem {
+func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t core.MediaType, sectionID, limit int, skip map[core.RatingKey]bool, allow func(context.Context, *core.User, *core.Title) bool) []candItem {
 	ctx = core.WithCatalogViewer(ctx, user)
-	fetchLimit := limit
+	fetchLimit := limit + len(skip)
 	if sectionID > 0 && e.opts.LibraryMembers != nil {
-		fetchLimit = max(limit*4, 50)
+		fetchLimit = max(fetchLimit*4, 50)
 	}
-	q := core.BrowseQuery{Filter: core.Filter{Type: t, KnownAddedDate: true, MaxContentRating: user.MaxContentRating}, Sort: core.SortAdded, Desc: true, Limit: fetchLimit}
+	q := core.BrowseQuery{Filter: core.Filter{Type: t, KnownAddedDate: true, MaxContentRating: user.MaxContentRating}, Sort: core.SortAdded, Desc: true, Limit: fetchLimit, NoTotal: true}
 	page, err := e.catalog.Browse(ctx, q)
 	if err != nil {
 		return nil
@@ -640,6 +644,20 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 		out = append(out, candItem{t: it})
 	}
 	out = e.filterLibraryCandItems(ctx, sectionID, out)
+	removedOverlap := false
+	out = slices.DeleteFunc(out, func(item candItem) bool {
+		if allow != nil && !allow(ctx, user, &item.t) {
+			return true
+		}
+		if skip[item.t.Key] {
+			removedOverlap = true
+			return true
+		}
+		return false
+	})
+	if removedOverlap && len(out) < min(recentlyAddedMinItems, limit) {
+		return nil
+	}
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}

@@ -1,6 +1,7 @@
 package collections
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -763,6 +764,51 @@ func (s *Service) resolveRuleRefs(ctx context.Context, rules []*rule, warn func(
 	}
 }
 
+// TMDB discover can test cast and crew membership, but cannot tell
+// directors and writers apart from other crew, or combine different roles
+// in one person filter. Combined credits retain the exact job.
+func needsPersonCredits(r *rule) bool {
+	if r.field != "person" || len(r.refs) == 0 || (r.op != "is" && r.op != "in") {
+		return false
+	}
+	role := r.refs[0].Role
+	return slices.ContainsFunc(r.refs, func(person ref) bool {
+		return person.Role != role || person.Role == "director" || person.Role == "writer"
+	})
+}
+
+func (s *Service) personRuleTitles(ctx context.Context, r *rule, warn func(string, ...any)) []core.Title {
+	credits := make([]map[core.RatingKey]bool, len(r.refs))
+	titles := map[core.RatingKey]core.Title{}
+	for i, person := range r.refs {
+		if person.ID <= 0 {
+			continue
+		}
+		role := person.Role
+		if role == "" {
+			role = "any"
+		}
+		items, _, err := s.api.personCredits(ctx, person.ID, role)
+		if err != nil {
+			warn("TMDB credits for %s: %v", firstNonEmpty(person.Name, strconv.FormatInt(person.ID, 10)), err)
+			continue
+		}
+		credits[i] = make(map[core.RatingKey]bool, len(items))
+		for _, title := range items {
+			credits[i][title.Key] = true
+			titles[title.Key] = title
+		}
+	}
+	var out []core.Title
+	for key, title := range titles {
+		if setOp(r.op, len(credits), func(i int) bool { return credits[i][key] }) {
+			out = append(out, title)
+		}
+	}
+	slices.SortFunc(out, func(a, b core.Title) int { return cmp.Compare(a.Key, b.Key) })
+	return out
+}
+
 // pushdown queries TMDB discover for the rules the mirror only partly
 // knows. It returns the titles found and, per title, the exact rules the query
 // guarantees.
@@ -779,6 +825,21 @@ func (s *Service) pushdown(ctx context.Context, sp *core.CollectionSpec, rules [
 	}
 	want := wantFor(sp)
 	var out []core.Title
+	for _, r := range detail {
+		if !needsPersonCredits(r) {
+			continue
+		}
+		for _, title := range s.personRuleTitles(ctx, r, warn) {
+			if sp.MediaType != MediaMixed && sp.MediaType != string(title.Type) {
+				continue
+			}
+			if assured[title.Key] == nil {
+				assured[title.Key] = map[*rule]bool{}
+			}
+			assured[title.Key][r] = true
+			out = append(out, title)
+		}
+	}
 	run := func(kind string, q url.Values, covers []*rule) {
 		if q.Get("sort_by") == "" {
 			q.Set("sort_by", discoverSort(sp.Sort, kind))
@@ -817,7 +878,7 @@ func (s *Service) pushdown(ctx context.Context, sp *core.CollectionSpec, rules [
 		var covers []*rule
 		ok := true
 		for _, r := range rules {
-			if r.personal() {
+			if r.personal() || needsPersonCredits(r) {
 				continue
 			}
 			extra := url.Values{}
@@ -971,7 +1032,7 @@ func (s *Service) translate(ctx context.Context, r *rule, kind string, q url.Val
 		}
 		return true
 	case "person":
-		if kind != "movie" || (r.op != "is" && r.op != "in") {
+		if kind != "movie" || (r.op != "is" && r.op != "in") || needsPersonCredits(r) {
 			return false
 		}
 		list, ok := ids()

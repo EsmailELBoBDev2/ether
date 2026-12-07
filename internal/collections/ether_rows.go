@@ -33,7 +33,7 @@ func etherSource(sp core.CollectionSpec) (core.CollectionSource, bool) {
 
 type etherRowKind struct {
 	info core.RowSourceInfo
-	load func(context.Context, *core.User, core.RowSource, string) ([][]core.Title, error)
+	load func(context.Context, *core.User, core.RowSource, string, core.CollectionSpec) ([][]core.Title, error)
 }
 
 func (k etherRowKind) ID() string { return EtherRowSource(k.info.Kind) }
@@ -71,7 +71,7 @@ func (k etherRowKind) Gather(g *Gather) {
 	g.Fail(errors.New("Ether rows are filled for each viewer"))
 }
 
-func (s *Service) RegisterEtherRow(info core.RowSourceInfo, load func(context.Context, *core.User, core.RowSource, string) ([][]core.Title, error)) error {
+func (s *Service) RegisterEtherRow(info core.RowSourceInfo, load func(context.Context, *core.User, core.RowSource, string, core.CollectionSpec) ([][]core.Title, error)) error {
 	if _, exists := s.kindRegistry().Lookup(EtherRowSource(info.Kind)); exists {
 		return nil
 	}
@@ -382,18 +382,14 @@ func (s *Service) etherRowTitles(ctx context.Context, sp core.CollectionSpec, vi
 	if !ok {
 		return nil, core.ErrNotFound
 	}
-	rows, err := row.load(ctx, viewer, core.RowSource{Kind: row.info.Kind, Params: src.Params}, src.List)
+	rows, err := row.load(ctx, viewer, core.RowSource{Kind: row.info.Kind, Params: src.Params}, src.List, sp)
 	if err != nil {
 		return nil, err
 	}
 	var out []core.Title
 	seen := map[core.RatingKey]bool{}
 	for _, titles := range rows {
-		items, err := s.FilterEtherRow(ctx, sp, viewer, s.now(), titles)
-		if err != nil {
-			return nil, err
-		}
-		for _, title := range items {
+		for _, title := range titles {
 			if !seen[title.Key] {
 				seen[title.Key] = true
 				out = append(out, title)

@@ -1080,7 +1080,7 @@ func TestOpenLargeCacheLazyValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 10000; i++ {
-		tmp, err := writeSegmentTemp(rel, i, []byte("payload"))
+		tmp, err := writeSegmentTemp(rel, i, nil, []byte("payload"))
 		if err != nil {
 			t.Fatal(err)
 		}

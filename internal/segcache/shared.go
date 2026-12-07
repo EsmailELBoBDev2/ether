@@ -4,12 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -251,11 +249,12 @@ func (s *sharedCache) has(id string, seg int) bool {
 	_, err := os.Stat(s.path(file))
 	return err == nil
 }
-func (s *sharedCache) put(id string, seg int, b []byte, lease string) error {
+func (s *sharedCache) put(id string, seg int, head, b []byte, lease string) error {
+	n := int64(len(head)) + int64(len(b))
 	if lease != "" {
 		defer func() {
 			if lease != "" {
-				s.c.endReservation(lease, int64(len(b)))
+				s.c.endReservation(lease, n)
 			}
 		}()
 	}
@@ -271,7 +270,7 @@ func (s *sharedCache) put(id string, seg int, b []byte, lease string) error {
 	if off {
 		return nil
 	}
-	if budget > 0 && int64(len(b)) > budget {
+	if budget > 0 && n > budget {
 		return ErrTooLarge
 	}
 	if err := s.checkMount(); err != nil {
@@ -288,7 +287,7 @@ func (s *sharedCache) put(id string, seg int, b []byte, lease string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	if err := writeSharedSegment(path, b); err != nil {
+	if err := writeSharedSegment(path, head, b); err != nil {
 		return err
 	}
 	var err error
@@ -310,17 +309,17 @@ func (s *sharedCache) put(id string, seg int, b []byte, lease string) error {
 			return err
 		}
 		now := time.Now()
-		if _, err = tx.ExecContext(ctx, `INSERT INTO segcache_segments(release_id,segment,file,size,touched,touched_nanos) VALUES(?,?,?,?,?,?) ON CONFLICT(release_id,segment) DO UPDATE SET file=excluded.file,size=excluded.size,touched=excluded.touched,touched_nanos=excluded.touched_nanos`, id, seg, file, len(b), now.Unix(), now.Nanosecond()); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO segcache_segments(release_id,segment,file,size,touched,touched_nanos) VALUES(?,?,?,?,?,?) ON CONFLICT(release_id,segment) DO UPDATE SET file=excluded.file,size=excluded.size,touched=excluded.touched,touched_nanos=excluded.touched_nanos`, id, seg, file, n, now.Unix(), now.Nanosecond()); err != nil {
 			return err
 		}
 		count := 0
 		if old == "" {
 			count = 1
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO segcache_releases(release_id,bytes,segments,touched) VALUES(?,?,?,?) ON CONFLICT(release_id) DO UPDATE SET bytes=segcache_releases.bytes+excluded.bytes,segments=segcache_releases.segments+excluded.segments,touched=excluded.touched`, id, int64(len(b))-size, count, time.Now().Unix()); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO segcache_releases(release_id,bytes,segments,touched) VALUES(?,?,?,?) ON CONFLICT(release_id) DO UPDATE SET bytes=segcache_releases.bytes+excluded.bytes,segments=segcache_releases.segments+excluded.segments,touched=excluded.touched`, id, n-size, count, time.Now().Unix()); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE segcache_pool SET used=used+? WHERE id=1`, int64(len(b))-size); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE segcache_pool SET used=used+? WHERE id=1`, n-size); err != nil {
 			return err
 		}
 		return tx.QueryRowContext(ctx, `SELECT used FROM segcache_pool WHERE id=1`).Scan(&used)
@@ -979,19 +978,12 @@ func ValidateSharedMount(dir string, db *sql.DB) error {
 	return nil
 }
 
-func writeSharedSegment(path string, b []byte) error {
+func writeSharedSegment(path string, head, b []byte) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 	if err != nil {
 		return err
 	}
-	var hdr [headerSize]byte
-	copy(hdr[:4], headerMagic[:])
-	binary.LittleEndian.PutUint32(hdr[4:8], crc32.Checksum(b, castagnoli))
-	binary.LittleEndian.PutUint64(hdr[8:16], uint64(len(b)))
-	_, err = f.Write(hdr[:])
-	if err == nil {
-		_, err = f.Write(b)
-	}
+	err = writeSegmentParts(f, head, b)
 	if err == nil {
 		err = f.Sync()
 	}

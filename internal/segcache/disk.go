@@ -79,19 +79,12 @@ func parseSegName(name string) (int, bool) {
 
 // writeSegmentTemp writes header+data to a new temp file in dir and returns
 // its path. The caller renames it into place.
-func writeSegmentTemp(dir string, seg int, data []byte) (string, error) {
+func writeSegmentTemp(dir string, seg int, head, data []byte) (string, error) {
 	f, err := os.CreateTemp(dir, segName(seg)+".*"+tmpExt)
 	if err != nil {
 		return "", err
 	}
-	var hdr [headerSize]byte
-	copy(hdr[:4], headerMagic[:])
-	binary.LittleEndian.PutUint32(hdr[4:8], crc32.Checksum(data, castagnoli))
-	binary.LittleEndian.PutUint64(hdr[8:16], uint64(len(data)))
-	_, err = f.Write(hdr[:])
-	if err == nil {
-		_, err = f.Write(data)
-	}
+	err = writeSegmentParts(f, head, data)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -101,6 +94,31 @@ func writeSegmentTemp(dir string, seg int, data []byte) (string, error) {
 	}
 	return f.Name(), nil
 }
+
+// writeSegmentParts writes the file header for a payload of head followed by
+// data, then the payload, without joining head and data. The header and head
+// go out in one write; a head of up to segmentHeadInline bytes needs no
+// allocation.
+func writeSegmentParts(f *os.File, head, data []byte) error {
+	var inline [headerSize + segmentHeadInline]byte
+	b := inline[:0]
+	if len(head) > segmentHeadInline {
+		b = make([]byte, 0, headerSize+len(head))
+	}
+	b = append(b, headerMagic[:]...)
+	b = binary.LittleEndian.AppendUint32(b, crc32.Update(crc32.Checksum(head, castagnoli), castagnoli, data))
+	b = binary.LittleEndian.AppendUint64(b, uint64(len(head))+uint64(len(data)))
+	b = append(b, head...)
+	if _, err := f.Write(b); err != nil {
+		return err
+	}
+	_, err := f.Write(data)
+	return err
+}
+
+// segmentHeadInline covers the stream engine's largest segment header (27
+// bytes and a name of at most 1,024).
+const segmentHeadInline = 27 + 1024
 
 // readSegment reads and verifies a segment file whose payload is expected to
 // be size bytes. It returns fs.ErrNotExist (wrapped) for missing files and

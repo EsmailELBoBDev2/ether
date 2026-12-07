@@ -444,6 +444,14 @@ func (c *Cache) Has(releaseID string, segment int) bool {
 // nothing is stored. With plugin media attached, admission may reclaim eligible
 // media before writing the segment.
 func (c *Cache) Put(releaseID string, segment int, data []byte) error {
+	return c.PutParts(releaseID, segment, nil, data)
+}
+
+// PutParts stores head followed by data as one segment. The stored file is
+// the one Put would write for their concatenation. Both slices are written
+// out before PutParts returns and neither is kept.
+func (c *Cache) PutParts(releaseID string, segment int, head, data []byte) error {
+	size := int64(len(head)) + int64(len(data))
 	c.ownerMu.RLock()
 	defer c.ownerMu.RUnlock()
 	if c.blockCheck != nil && c.blockCheck(releaseID) {
@@ -464,19 +472,19 @@ func (c *Cache) Put(releaseID string, segment int, data []byte) error {
 	lease := ""
 	if pool != nil {
 		var err error
-		lease, err = c.reserveSegment(pool, int64(len(data)))
+		lease, err = c.reserveSegment(pool, size)
 		if err != nil {
 			return err
 		}
 	}
 	if c.shared != nil {
-		return c.shared.put(releaseID, segment, data, lease)
+		return c.shared.put(releaseID, segment, head, data, lease)
 	}
 	reserved := pool != nil
 	if reserved {
 		defer func() {
 			if reserved {
-				c.endReservation("", int64(len(data)))
+				c.endReservation("", size)
 			}
 		}()
 	}
@@ -489,11 +497,11 @@ func (c *Cache) Put(releaseID string, segment int, data []byte) error {
 		c.mu.Unlock()
 		return nil
 	}
-	if c.budget > 0 && int64(len(data)) > c.budget {
+	if c.budget > 0 && size > c.budget {
 		b := c.budget
 		c.mu.Unlock()
 		return fmt.Errorf("segcache: put %q segment %d (%d bytes, budget %d): %w",
-			releaseID, segment, len(data), b, ErrTooLarge)
+			releaseID, segment, size, b, ErrTooLarge)
 	}
 	r := c.releaseLocked(releaseID)
 	metaOK := r.metaOK
@@ -504,11 +512,11 @@ func (c *Cache) Put(releaseID string, segment int, data []byte) error {
 			return fmt.Errorf("segcache: put %q segment %d: %w", releaseID, segment, err)
 		}
 	}
-	tmp, err := writeSegmentTemp(r.dir, segment, data)
+	tmp, err := writeSegmentTemp(r.dir, segment, head, data)
 	if errors.Is(err, fs.ErrNotExist) {
 		// The release directory was removed behind our back; recreate it once.
 		if err = c.ensureReleaseDir(r, true); err == nil {
-			tmp, err = writeSegmentTemp(r.dir, segment, data)
+			tmp, err = writeSegmentTemp(r.dir, segment, head, data)
 		}
 	}
 	if err != nil {
@@ -526,9 +534,9 @@ func (c *Cache) Put(releaseID string, segment int, data []byte) error {
 	nowNs := c.now().UnixNano()
 	var pending pendingCacheEvents
 	c.mu.Lock()
-	c.insertLocked(r, segment, int64(len(data)), nowNs)
+	c.insertLocked(r, segment, size, nowNs)
 	if reserved {
-		c.segmentReserved -= int64(len(data))
+		c.segmentReserved -= size
 		reserved = false
 	}
 	c.checkBudgetTransitionLocked(&pending)

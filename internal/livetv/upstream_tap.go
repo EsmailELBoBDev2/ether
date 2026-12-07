@@ -1901,11 +1901,16 @@ func (t *upstreamTap) stallThresholdLocked(minDepth time.Duration) time.Duration
 		time.Duration(t.ts.clock-t.epochClock)*time.Second/tsClockHz < tapHealthy {
 		limit = max(limit, tapStallMax)
 	}
-	if limit >= tapStallMax && t.body != nil && t.epochBytes > 0 && !t.failed {
+	// A live connection may stay quiet while every reader still has more
+	// runway than a reconnect needs, whatever rhythm the tap has learned:
+	// cutting a bursty source early keeps it from ever learning longer gaps.
+	if t.body != nil && t.epochBytes > 0 && !t.failed {
 		if minDepth > tapStallRunwayFloor {
 			return tapStallDeadline
 		}
-		return tapStallMax
+		if limit >= tapStallMax {
+			return tapStallMax
+		}
 	}
 	return min(limit, tapStallMax)
 }

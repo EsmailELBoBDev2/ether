@@ -285,7 +285,10 @@ func TestTapBurstPauseRecovery(t *testing.T) {
 		disconnect bool
 		deadline   time.Duration
 		noBytes    bool
+		learned    time.Duration
 	}{
+		{name: "learned short rhythm with runway", depth: 8 * time.Second, deadline: tapStallDeadline, learned: 5 * time.Second},
+		{name: "learned short rhythm at floor", depth: 6 * time.Second, deadline: 5 * time.Second, learned: 5 * time.Second},
 		{name: "deep reserve", depth: 17 * time.Second},
 		{name: "shallow reader", depth: time.Second, deadline: tapStallMax},
 		{name: "empty reserve", deadline: tapStallMax},
@@ -326,6 +329,9 @@ func TestTapBurstPauseRecovery(t *testing.T) {
 				tap.marks = []tsMark{{off: 0}, {off: tsPacket, clock: tap.ts.clock - int64(tc.depth/time.Second)*tsClockHz}, {off: 2 * tsPacket, clock: tap.ts.clock}}
 				if tc.noBytes {
 					tap.epochBytes = 0
+				}
+				if tc.learned > 0 {
+					tap.stallAfter = tc.learned
 				}
 				tap.active = map[*tapReader]struct{}{{g: g}: {}, {g: g, off: tsPacket}: {}}
 				if tc.depth == 0 {

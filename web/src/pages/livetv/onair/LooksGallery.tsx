@@ -1,6 +1,7 @@
+import { ActionMenu } from "../../../components/ActionMenu";
 import { nameTemplateScenes } from "./editor/scene-names";
 import { useEffect, useState } from "react";
-import { Badge, Button, Popover } from "@braedonsaunders/appkit-ui";
+import { Badge, Button } from "@braedonsaunders/appkit-ui";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { SubtabNav } from "../../../components/layout";
 import { Drawer } from "../../../components/Drawer";
@@ -11,7 +12,7 @@ import { studio, type Style, type Template } from "./studio-model";
 import { StyleThumbnail } from "./editor/RemixPanel";
 import { LookDrawer } from "./LookDrawer";
 import { ReelDrawer } from "./ReelDrawer";
-import { MoreHorizontal, Copy, Download, Trash2, Play, ArrowUpRight } from "lucide-react";
+import { Copy, Download, Trash2, Play, ArrowUpRight } from "lucide-react";
 import { apiBlob, errorMessage, uuid } from "../../../lib/api";
 export function useLooks() {
   const location = useLocation(),
@@ -178,8 +179,7 @@ export function LooksGallery({
     [error, setError] = useState(""),
     [deleted, setDeleted] = useState<string[]>([]),
     [deleting, setDeleting] = useState<Style | null>(null),
-    [channels, setChannels] = useState<ChannelSummary[]>([]),
-    [menu, setMenu] = useState<string | null>(null);
+    [channels, setChannels] = useState<ChannelSummary[]>([]);
   useEffect(() => {
     void tv.channelSummaries().then(setChannels);
   }, []);
@@ -219,7 +219,6 @@ export function LooksGallery({
     }
   };
   const exportPack = async (style: Style) => {
-    setMenu(null);
     try {
       const blob = await apiBlob(studio.exportPack(style.id));
       const url = URL.createObjectURL(blob),
@@ -303,6 +302,7 @@ export function LooksGallery({
               .map((l) => (
                 <article
                   key={l.id}
+                  data-card-actions
                   className="overflow-hidden rounded-2xl border border-border bg-surface shadow-sm"
                 >
                   <button className="block w-full text-left" onClick={() => onSelect(l.id)}>
@@ -316,54 +316,35 @@ export function LooksGallery({
                       >
                         {l.name}
                       </button>
-                      <Popover
-                        open={menu === l.id}
-                        onOpenChange={(open) => setMenu(open ? l.id : null)}
-                        align="end"
-                        trigger={
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            aria-label={t("Actions for {name}", { name: l.name })}
-                            onClick={() => setMenu(menu === l.id ? null : l.id)}
-                          >
-                            <MoreHorizontal size={18} />
-                          </Button>
-                        }
-                        className="w-48 space-y-1 p-2"
-                      >
-                        <Button
-                          variant="ghost"
-                          className="w-full justify-start"
-                          disabled={working}
-                          onClick={() => {
-                            setMenu(null);
-                            void create({ ...l, name: t("{name} copy", { name: l.name }) });
-                          }}
-                        >
-                          <Copy size={16} />
-                          {t("Duplicate")}
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          className="w-full justify-start"
-                          onClick={() => void exportPack(l)}
-                        >
-                          <Download size={16} />
-                          {t("Export as plugin")}
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          className="w-full justify-start text-danger"
-                          onClick={() => {
-                            setMenu(null);
-                            setDeleting(l);
-                          }}
-                        >
-                          <Trash2 size={16} />
-                          {t("Delete")}
-                        </Button>
-                      </Popover>
+                      <ActionMenu
+                        card
+                        scrollable
+                        size="sm"
+                        label={t("Actions for {name}", { name: l.name })}
+                        items={[
+                          {
+                            key: "duplicate",
+                            label: t("Duplicate"),
+                            icon: Copy,
+                            disabled: working,
+                            onSelect: () =>
+                              void create({ ...l, name: t("{name} copy", { name: l.name }) }),
+                          },
+                          {
+                            key: "export",
+                            label: t("Export as plugin"),
+                            icon: Download,
+                            onSelect: () => void exportPack(l),
+                          },
+                          {
+                            key: "delete",
+                            label: t("Delete"),
+                            icon: Trash2,
+                            danger: true,
+                            onSelect: () => setDeleting(l),
+                          },
+                        ]}
+                      />
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs text-fg-muted">

@@ -6,6 +6,7 @@
 // in local storage until Save or Discard.
 import {
   Button,
+  type ContextMenuEntry,
   EmptyState,
   Input,
   Popover,
@@ -18,7 +19,6 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import {
   AlertTriangle,
-  Ellipsis,
   ChevronDown,
   ChevronRight,
   Eye,
@@ -43,6 +43,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { ActionMenu } from "../../components/ActionMenu";
 import { Artwork } from "../../components/Artwork";
 import { RatingLimitRow } from "../../components/UserLimits";
 import {
@@ -248,8 +249,8 @@ function PageRowView({
   onDropBefore,
   onTouchDrag,
   dropTarget,
-  menuOpen,
-  onMenuChange,
+  movePositions,
+  onMoveTo,
 }: {
   item: DisplayRow;
   title: string;
@@ -281,11 +282,13 @@ function PageRowView({
   onDropBefore: () => void;
   onTouchDrag: (event: ReactPointerEvent) => void;
   dropTarget: boolean;
-  menuOpen: boolean;
-  onMenuChange: (open: boolean) => void;
+  movePositions: { key: string; title: string }[];
+  onMoveTo: (index: number) => void;
 }) {
   const { row } = item;
   const [over, setOver] = useState(false);
+  const [target, setTarget] = useState<number | null>(null);
+  const actions = useRef<HTMLDivElement>(null);
   const slot = pageRow?.source.kind === "picked-by-ether";
   const mode = row.mode ?? pageRow?.placement.mode ?? "auto";
   const personal = row.personal || row.kind === "continue" || row.kind === "up-next";
@@ -296,11 +299,51 @@ function PageRowView({
       : rotating
         ? t("Hide the whole row for {viewer} (others keep it)", { viewer: hideFor ?? "" })
         : t("Hide for {viewer} (others keep it)", { viewer: hideFor ?? "" });
+  const currentPosition = item.index;
+  const showPositionPicker = canReorder && target !== null && movePositions.length > 2;
+  const closePositionPicker = () => {
+    setTarget(null);
+    actions.current?.querySelector("button")?.focus();
+  };
+  const items: ContextMenuEntry[] = [{ key: "edit", label: t("Edit"), onSelect: onEdit }];
+  if (canMoveUp) {
+    items.push({
+      key: "up",
+      label: t("Move up"),
+      disabled: !canReorder,
+      onSelect: () => onMove(-1),
+    });
+  }
+  if (canMoveDown) {
+    items.push({
+      key: "down",
+      label: t("Move down"),
+      disabled: !canReorder,
+      onSelect: () => onMove(1),
+    });
+  }
+  if (movePositions.length > 2) {
+    items.push({
+      key: "position",
+      label: t("Move to position…"),
+      disabled: !canReorder,
+      onSelect: () => setTarget(currentPosition),
+    });
+  }
+  if (hideFor) items.push({ key: "hide", label: hideLabel, onSelect: onHide });
+  if (onReset) items.push({ key: "reset", label: t("Reset to Everyone"), onSelect: onReset });
+  items.push({
+    key: "remove",
+    label: t("Remove from {page}", { page: pageName }),
+    danger: true,
+    onSelect: onRemove,
+  });
   const placeholder = row.emptyReason === "personal";
   const posters = placeholder || (slot && !previewingViewer) ? [] : (row.items ?? []).slice(0, 24);
   const episodeRow = posters[0]?.type === "episode";
   return (
     <section
+      data-card-actions
       id={row.rowId ? `home-row-${row.rowId}` : undefined}
       tabIndex={row.rowId ? -1 : undefined}
       aria-label={position ? t("#{n}: {title}", { n: position, title }) : title}
@@ -362,86 +405,75 @@ function PageRowView({
         >
           {title}
         </button>
-        <div className="ml-auto flex items-center gap-0.5">
+        <div ref={actions} className="ml-auto flex items-center gap-0.5">
           {pageRow ? (
-            <Popover
-              open={menuOpen}
-              onOpenChange={onMenuChange}
-              align="end"
-              className="min-w-48 p-1.5"
-              trigger={
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="size-8 px-0"
-                  aria-label={t("Actions for {row}", { row: title })}
-                  aria-haspopup="menu"
-                  aria-expanded={menuOpen}
-                  onClick={() => onMenuChange(!menuOpen)}
-                >
-                  <Ellipsis size={19} />
-                </Button>
-              }
-            >
-              <div
-                role="menu"
-                aria-label={t("Actions for {row}", { row: title })}
-                className="grid gap-0.5"
-              >
-                <RowAction label={t("Edit")} onClick={onEdit} close={() => onMenuChange(false)} />
-                {canMoveUp ? (
-                  <RowAction
-                    label={t("Move up")}
-                    disabled={!canReorder}
-                    onClick={() => onMove(-1)}
-                    close={() => onMenuChange(false)}
-                  />
-                ) : null}
-                {canMoveDown ? (
-                  <RowAction
-                    label={t("Move down")}
-                    disabled={!canReorder}
-                    onClick={() => onMove(1)}
-                    close={() => onMenuChange(false)}
-                  />
-                ) : null}
-                {hideFor ? (
-                  <RowAction label={hideLabel} onClick={onHide} close={() => onMenuChange(false)} />
-                ) : null}
-                {onReset ? (
-                  <RowAction
-                    label={t("Reset to Everyone")}
-                    onClick={onReset}
-                    close={() => onMenuChange(false)}
-                  />
-                ) : null}
-                <RowAction
-                  label={t("Remove from {page}", { page: pageName })}
-                  onClick={onRemove}
-                  close={() => onMenuChange(false)}
-                  danger
-                />
+            <ActionMenu
+              card
+              scrollable
+              size="sm"
+              className="size-8 px-0"
+              label={t("Actions for {row}", { row: title })}
+              items={items}
+              footer={
                 <p className="px-2 py-1 text-xs text-fg-muted">
                   {removeForEveryone
                     ? t("For everyone. Keeps all titles.")
                     : t("Keeps all titles.")}
                 </p>
-              </div>
-            </Popover>
+              }
+            />
           ) : null}
         </div>
       </div>
+      {showPositionPicker ? (
+        <form
+          data-ui-overlay
+          className="mt-2 flex flex-wrap items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (target === currentPosition || !movePositions[target]) return;
+            closePositionPicker();
+            onMoveTo(target);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            event.stopPropagation();
+            closePositionPicker();
+          }}
+        >
+          <select
+            autoFocus
+            aria-label={t("Move to position…")}
+            value={target}
+            onChange={(event) => setTarget(Number(event.currentTarget.value))}
+            className="h-8 min-w-0 max-w-full rounded-md border border-border bg-elevated px-2 text-sm text-fg"
+          >
+            {movePositions.map(({ key, title }, index) => (
+              <option key={key} value={index}>
+                {t("#{n}: {title}", { n: index + 1, title })}
+              </option>
+            ))}
+          </select>
+          <Button size="sm" type="submit" disabled={target === currentPosition}>
+            {t("Move")}
+          </Button>
+          <Button size="sm" type="button" variant="ghost" onClick={closePositionPicker}>
+            {t("Cancel")}
+          </Button>
+        </form>
+      ) : null}
       {emptyHint || slot || justFor || personal || row.present.surface ? (
         <p className="mt-1 text-xs text-fg-muted">
           {slot && previewingViewer && row.kind !== "picked-by-ether" ? (
             <>
-              {t("Picked by Ether")}
+              {t("Picked by Ether")} ·{" "}
+              {t("Ether uses each viewer’s watch history and taste, plus what’s popular or new.")}
               {emptyHint ? ` · ${emptyHint}` : ""}
             </>
           ) : (
             (emptyHint ??
             (slot
-              ? t("Ether chooses a row here for each viewer")
+              ? t("Ether uses each viewer’s watch history and taste, plus what’s popular or new.")
               : justFor
                 ? t("Just for {viewer}", { viewer: justFor })
                 : row.present.surface
@@ -598,7 +630,6 @@ function PageEditor({
     reorder?: boolean;
   } | null>(null);
   const jumpRow = useRef<string | null>(null);
-  const [rowMenu, setRowMenu] = useState<string | null>(null);
   const [childPickerOpen, setChildPickerOpen] = useState(false);
   const scopePromptRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1780,7 +1811,6 @@ function PageEditor({
 
   function chooseScreen(value: string) {
     closeDrawer();
-    setRowMenu(null);
     setScopeRequest(null);
     setQuery({ editing: null, as: value, row: null, add: null });
   }
@@ -2309,6 +2339,19 @@ function PageEditor({
     });
   };
 
+  const rowTitle = (row: PreviewRow, stored?: PageRow) => {
+    if (stored?.source.kind === "picked-by-ether") {
+      return shownName && row.kind !== "picked-by-ether" ? row.title : t("Picked by Ether");
+    }
+    const split = row.rowId && (rotatingInstances.get(row.rowId) ?? 0) > 1;
+    const source = sourceByKind.get(row.kind);
+    return split ? row.title : previewRowName(row, stored?.name ? undefined : source?.title);
+  };
+  const movePositions = listRows.map(({ row }) => ({
+    key: row.hubId,
+    title: rowTitle(row, rowOf(row.rowId)),
+  }));
+
   const renderRow = (item: DisplayRow, index: number, unavailable = false) => {
     const row = item.row;
     const stored = previewPage?.rows.find((entry) => entry.id === row.rowId);
@@ -2316,15 +2359,9 @@ function PageEditor({
       stored && previewPage ? effectiveRow(previewPage, stored, shownViewerId) : stored;
     const editPlacement =
       stored && previewPage ? effectiveRow(previewPage, stored, editingFor) : stored;
-    const source = sourceByKind.get(row.kind);
-    const split = row.rowId && (rotatingInstances.get(row.rowId) ?? 0) > 1;
     const slot = stored?.source.kind === "picked-by-ether";
-    const theme = slot && shownName && row.kind !== "picked-by-ether" ? row.title : undefined;
-    const title = slot
-      ? theme || t("Picked by Ether")
-      : split
-        ? row.title
-        : previewRowName(row, stored?.name ? undefined : source?.title);
+    const theme = slot && shownName && row.kind !== "picked-by-ether";
+    const title = rowTitle(row, stored);
     const scopedMode = shownViewerId ? placement?.placement.mode : editPlacement?.placement.mode;
     const justFor =
       shownName &&
@@ -2377,8 +2414,18 @@ function PageEditor({
           justFor={justFor ? shownName : undefined}
           selected={Boolean(editingRowId && row.rowId === editingRowId)}
           fresh={Boolean(row.rowId && !savedIds.has(row.rowId))}
-          menuOpen={row.hubId === rowMenu}
-          onMenuChange={(open) => setRowMenu(open ? row.hubId : null)}
+          movePositions={movePositions}
+          onMoveTo={(target) => {
+            const targetRow = listRows[target]?.row.rowId;
+            if (targetRow === row.rowId) return;
+            let at = target;
+            if (target > index) {
+              do {
+                at++;
+              } while (at < listRows.length && listRows[at]?.row.rowId === targetRow);
+            }
+            reorder(item, rowIdAtOrAfter(at, row.rowId));
+          }}
           onEdit={() => withScope(() => openRow(item))}
           onHide={() => hideForShownViewer(row)}
           removeForEveryone={removeForEveryone}

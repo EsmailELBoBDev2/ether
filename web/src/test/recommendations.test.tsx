@@ -57,7 +57,9 @@ describe("Recommendations designer", () => {
       within(screen.getByRole("region", { name: "#3: Hidden gems" })).getAllByRole("img").length,
     ).toBeGreaterThan(0);
     expect(
-      within(screen.getByRole("region", { name: "#3: Hidden gems" })).getByText("Picked by Ether"),
+      within(screen.getByRole("region", { name: "#3: Hidden gems" })).getByText(
+        /Picked by Ether · Ether uses each viewer’s watch history/,
+      ),
     ).toBeVisible();
     expect(screen.getByRole("region", { name: "#4: Trending Movies" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "#5: Trending TV Shows" })).toBeInTheDocument();
@@ -236,6 +238,18 @@ describe("Recommendations designer", () => {
     await rowAction("Continue Watching", "Move down");
     expect(await screen.findByRole("region", { name: "#1: Up Next" }, WAIT)).toBeVisible();
     expect(screen.getByRole("region", { name: "#2: Continue Watching" })).toBeVisible();
+  });
+
+  it("moves a row directly to the selected position", async () => {
+    await home("everyone");
+    await rowAction("Continue Watching", "Move to position…");
+    const picker = screen.getByRole("combobox", { name: "Move to position…" });
+    expect(picker).toHaveFocus();
+    fireEvent.change(picker, { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(
+      await screen.findByRole("region", { name: "#3: Continue Watching" }, WAIT),
+    ).toBeVisible();
   });
 
   it("shares a page with Collections without passing along a preview-only viewer", async () => {

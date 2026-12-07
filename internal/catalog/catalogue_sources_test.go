@@ -68,13 +68,14 @@ func TestArrCatalogueMembershipUsesDownloadedFiles(t *testing.T) {
 	}
 	future := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 	downloaded, missing := core.MovieKey(1), core.MovieKey(2)
-	show, season, episode := core.ShowKey(3), core.SeasonKey(3, 1), core.EpisodeKey(3, 1, 1)
+	show, season, episode := core.ShowKey(3), core.SeasonKey(3, 2), core.EpisodeKey(3, 2, 1)
 	for _, title := range []core.Title{
 		{Key: downloaded, Type: core.TypeMovie},
 		{Key: missing, Type: core.TypeMovie},
 		{Key: show, Type: core.TypeShow},
-		{Key: season, Type: core.TypeSeason, ShowKey: show, Season: 1},
-		{Key: episode, Type: core.TypeEpisode, ShowKey: show, Season: 1, Episode: 1},
+		{Key: core.SeasonKey(3, 1), Type: core.TypeSeason, ShowKey: show, Season: 1},
+		{Key: season, Type: core.TypeSeason, ShowKey: show, Season: 2},
+		{Key: episode, Type: core.TypeEpisode, ShowKey: show, Season: 2, Episode: 1, IDs: core.IDs{TVDB: 31}},
 		{Key: core.EpisodeKey(3, 1, 2), Type: core.TypeEpisode, ShowKey: show, Season: 1, Episode: 2},
 	} {
 		title.Title, title.Released = "Fixture", future
@@ -96,7 +97,7 @@ func TestArrCatalogueMembershipUsesDownloadedFiles(t *testing.T) {
 	}{
 		{"arr:radarr", downloaded, `{"hasFile":true}`},
 		{"arr:radarr", missing, `{"hasFile":false,"monitored":true}`},
-		{"arr:sonarr", show, `{"statistics":{"episodeFileCount":1},"etherEpisodePaths":[{"season":1,"episode":1}]}`},
+		{"arr:sonarr", show, `{"statistics":{"episodeFileCount":1},"etherEpisodePaths":[{"season":1,"episode":2,"tvdbId":31}]}`},
 	} {
 		exec("INSERT INTO arr_titles VALUES (?,?,?)", row.source, row.key, row.data)
 		exec("INSERT INTO libraries_catalogue_members(source_id,key) VALUES (?,?)", row.source, row.key)

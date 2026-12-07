@@ -2,9 +2,10 @@ package catalog
 
 import (
 	"context"
+	"strings"
+
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
-	"strings"
 )
 
 func arrLibrarySource(f core.Filter) string {
@@ -33,10 +34,12 @@ func (c *Catalog) arrDownloadedFromSQL(alias, source string) string {
 	season := store.JSONInt(d, file, "season")
 	episode := store.JSONInt(d, file, "episode")
 	tvdb := "COALESCE(" + store.JSONInt(d, file, "tvdbId") + ",0)"
-	matchingEpisode := "(" + alias + ".type='episode' AND " + alias + ".tvdb>0 AND " + tvdb + "=" + alias + ".tvdb)"
-	matchingNumber := "(" + season + "=" + alias + ".season AND (" + alias + ".type='season' OR (" +
-		episode + "=" + alias + ".episode AND (" + alias + ".tvdb=0 OR " + tvdb + "=0))))"
-	hasChildFile := "EXISTS (SELECT 1 FROM " + files + " WHERE " + matchingEpisode + " OR " + matchingNumber + ")"
+	identityMatch := " FROM catalog_titles ae WHERE ae.type='episode' AND ae.show_key=" + alias + ".show_key AND " + tvdb + ">0 AND ae.tvdb=" + tvdb
+	matchingSeason := "(" + alias + ".type='season' AND " + alias + ".season=COALESCE((SELECT ae.season" + identityMatch + " ORDER BY ae.key LIMIT 1)," + season + "))"
+	matchingEpisode := "(" + alias + ".type='episode' AND ((" + tvdb + ">0 AND " + tvdb + "=" + alias + ".tvdb) OR (" +
+		season + "=" + alias + ".season AND " + episode + "=" + alias + ".episode AND (" + alias + ".tvdb=0 OR " + tvdb + "=0)" +
+		" AND NOT EXISTS (SELECT 1" + identityMatch + "))))"
+	hasChildFile := "EXISTS (SELECT 1 FROM " + files + " WHERE " + matchingSeason + " OR " + matchingEpisode + ")"
 	parentKey := "CASE WHEN " + alias + ".type IN ('season','episode') THEN " + alias + ".show_key ELSE " + alias + ".key END"
 	return "EXISTS (SELECT 1 FROM arr_titles a WHERE a.source_id=" + source + " AND a.key=" + parentKey + " AND (" +
 		"(" + alias + ".type='movie' AND " + movie + ") OR " +

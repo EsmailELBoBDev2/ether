@@ -34,19 +34,33 @@ type arrCatalogueOptions struct {
 
 type arrCataloguePass struct {
 	connection config.ArrIntegration
-	revision   uint64
 	items      []collections.ArrItem
 	next       int
 	keys       map[core.RatingKey]bool
 	arrIDs     map[int]bool
+	liveItems  map[int]core.RatingKey // zero for a removal, guarded by arrMu
 }
 
-func (a *App) syncArrCatalogue(ctx context.Context, id string, row config.ArrIntegration, pass *arrCataloguePass, opts arrCatalogueOptions) (*arrCataloguePass, error) {
+func (a *App) syncArrCatalogue(ctx context.Context, id string, row config.ArrIntegration, pass *arrCataloguePass, opts arrCatalogueOptions) (continuation *arrCataloguePass, err error) {
 	key := core.CatalogueSourceStorageKey(id)
-	a.arrMu.Lock()
-	revision := a.arrRevision[row.ID]
-	a.arrMu.Unlock()
-	if pass == nil || pass.revision != revision || !reflect.DeepEqual(pass.connection, row) {
+	newPass := pass == nil || !reflect.DeepEqual(pass.connection, row)
+	if newPass {
+		pass = &arrCataloguePass{connection: row, keys: map[core.RatingKey]bool{}, arrIDs: map[int]bool{}, liveItems: map[int]core.RatingKey{}}
+		a.arrMu.Lock()
+		if a.arrSweeps == nil {
+			a.arrSweeps = make(map[string]*arrCataloguePass)
+		}
+		a.arrSweeps[row.ID] = pass
+		a.arrMu.Unlock()
+	}
+	defer func() {
+		if continuation == nil {
+			a.arrMu.Lock()
+			delete(a.arrSweeps, row.ID)
+			a.arrMu.Unlock()
+		}
+	}()
+	if newPass {
 		if _, err := a.db.ExecContext(ctx, `INSERT INTO libraries_catalogue_state(source_id,refreshed,item_count) VALUES(?,?,0)
 			ON CONFLICT(source_id) DO UPDATE SET refreshed=excluded.refreshed,listed=0,last_error=''`, key, arrCatalogueSyncing); err != nil {
 			return nil, fmt.Errorf("%w: %w", errArrCatalogueSave, err)
@@ -55,7 +69,7 @@ func (a *App) syncArrCatalogue(ctx context.Context, id string, row config.ArrInt
 		if err != nil {
 			return nil, err
 		}
-		pass = &arrCataloguePass{connection: row, revision: revision, items: items, keys: map[core.RatingKey]bool{}, arrIDs: map[int]bool{}}
+		pass.items = items
 		if _, err := a.db.ExecContext(ctx, `UPDATE libraries_catalogue_state SET listed=?,item_count=0 WHERE source_id=?`, len(items), key); err != nil {
 			return nil, fmt.Errorf("%w: %w", errArrCatalogueSave, err)
 		}
@@ -94,8 +108,6 @@ func (a *App) saveArrCatalogueBatch(ctx context.Context, id, key string, pass *a
 		return t.Key == 0 || string(t.Type) != pass.connection.MediaType()
 	})
 	tmdb, tvdb, imdb := map[int64]core.RatingKey{}, map[int64]core.RatingKey{}, map[string]core.RatingKey{}
-	var members, mappings [][]any
-	matched := len(pass.keys)
 	for _, t := range titles {
 		if t.IDs.TMDB > 0 {
 			tmdb[t.IDs.TMDB] = t.Key
@@ -106,14 +118,16 @@ func (a *App) saveArrCatalogueBatch(ctx context.Context, id, key string, pass *a
 		if t.IDs.IMDB != "" {
 			imdb[t.IDs.IMDB] = t.Key
 		}
-		if !pass.keys[t.Key] {
-			matched++
-			members = append(members, []any{key, int64(t.Key)})
-		}
-		if !partial {
-			pass.keys[t.Key] = true
-		}
 	}
+	// Live updates and snapshot commits are serialized. Keep the webhook's
+	// newer state for its item while continuing to work through the list.
+	a.arrMu.Lock()
+	defer a.arrMu.Unlock()
+	if current, ok := a.arrConnection(id); !ok || !reflect.DeepEqual(current, pass.connection) {
+		return false, nil
+	}
+	var members, mappings, incompleteMappings [][]any
+	snapshotKeys := make(map[core.RatingKey]bool)
 	for _, item := range res.ArrItems {
 		title := tmdb[item.TMDB]
 		if title == 0 {
@@ -122,7 +136,16 @@ func (a *App) saveArrCatalogueBatch(ctx context.Context, id, key string, pass *a
 		if title == 0 {
 			title = imdb[strings.TrimSpace(item.IMDB)]
 		}
-		if title == 0 || item.ID <= 0 || pass.arrIDs[item.ID] {
+		if title == 0 || item.ID <= 0 {
+			continue
+		}
+		_, live := pass.liveItems[item.ID]
+		// Another Arr item can still support the same catalogue title.
+		snapshotKeys[title] = snapshotKeys[title] || !live
+		if live {
+			continue
+		}
+		if pass.arrIDs[item.ID] {
 			continue
 		}
 		data, err := json.Marshal(item)
@@ -132,13 +155,25 @@ func (a *App) saveArrCatalogueBatch(ctx context.Context, id, key string, pass *a
 		if !partial {
 			pass.arrIDs[item.ID] = true
 		}
-		mappings = append(mappings, []any{key, item.ID, int64(title), pass.connection.URL, string(data)})
+		mapping := []any{key, item.ID, int64(title), pass.connection.URL, string(data)}
+		if item.EpisodeReadFailed && !partial {
+			incompleteMappings = append(incompleteMappings, mapping)
+		} else {
+			mappings = append(mappings, mapping)
+		}
 	}
-	// No Arr HTTP or metadata lookup holds the Arr lock or a write transaction.
-	a.arrMu.Lock()
-	defer a.arrMu.Unlock()
-	if current, ok := a.arrConnection(id); !ok || !reflect.DeepEqual(current, pass.connection) || a.arrRevision[pass.connection.ID] != pass.revision {
-		return false, nil
+	matched := len(pass.keys)
+	for _, t := range titles {
+		if current, mapped := snapshotKeys[t.Key]; mapped && !current {
+			continue
+		}
+		if !pass.keys[t.Key] {
+			matched++
+			members = append(members, []any{key, int64(t.Key)})
+		}
+		if !partial {
+			pass.keys[t.Key] = true
+		}
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -153,7 +188,7 @@ func (a *App) saveArrCatalogueBatch(ctx context.Context, id, key string, pass *a
 	if err := insertArrBatch(writeCtx, tx, `INSERT INTO libraries_catalogue_members(source_id,key) VALUES `, ` ON CONFLICT DO NOTHING`, members); err != nil {
 		return false, err
 	}
-	mappingConflict := ` ON CONFLICT(source_id,arr_id) DO UPDATE SET key=excluded.key,arr_url=excluded.arr_url,data=excluded.data`
+	mappingConflict := arrMappingConflict(a.db, false)
 	if partial {
 		// This batch will be retried. Keep any existing Sonarr file
 		// information while the interrupted file lookups are incomplete.
@@ -162,12 +197,24 @@ func (a *App) saveArrCatalogueBatch(ctx context.Context, id, key string, pass *a
 	if err := insertArrBatch(writeCtx, tx, `INSERT INTO arr_titles(source_id,arr_id,key,arr_url,data) VALUES `, mappingConflict, mappings); err != nil {
 		return false, err
 	}
+	if err := insertArrBatch(writeCtx, tx, `INSERT INTO arr_titles(source_id,arr_id,key,arr_url,data) VALUES `, arrMappingConflict(a.db, true), incompleteMappings); err != nil {
+		return false, err
+	}
 	refreshed := int64(arrCatalogueSyncing)
 	if complete {
+		for arrID, title := range pass.liveItems {
+			pass.arrIDs[arrID] = true
+			if title != 0 {
+				pass.keys[title] = true
+			}
+		}
 		if err := pruneArrCatalogue(writeCtx, tx, "libraries_catalogue_members", "key", key, pass.keys); err != nil {
 			return false, err
 		}
 		if err := pruneArrCatalogue(writeCtx, tx, "arr_titles", "arr_id", key, pass.arrIDs); err != nil {
+			return false, err
+		}
+		if err := tx.QueryRowContext(writeCtx, `SELECT COUNT(*) FROM libraries_catalogue_members WHERE source_id=?`, key).Scan(&matched); err != nil {
 			return false, err
 		}
 		refreshed = time.Now().Unix()
@@ -178,10 +225,28 @@ func (a *App) saveArrCatalogueBatch(ctx context.Context, id, key string, pass *a
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	if len(members) > 0 || len(mappings) > 0 || complete {
+	if len(members) > 0 || len(mappings) > 0 || len(incompleteMappings) > 0 || complete {
 		a.catalog.CatalogueSourcesChanged()
 	}
 	return true, nil
+}
+
+func arrMappingConflict(db *sql.DB, preserveEpisodePaths bool) string {
+	data := "excluded.data"
+	if preserveEpisodePaths {
+		// Keep the file snapshot from this server while still saving fresh
+		// series metadata. With no saved paths, use the incoming data.
+		var saved, merged string
+		if store.DialectOf(db) == store.Postgres {
+			saved = "arr_titles.data::jsonb->'etherEpisodePaths'"
+			merged = "jsonb_set(excluded.data::jsonb,'{etherEpisodePaths}'," + saved + ")::text"
+		} else {
+			saved = "json_extract(arr_titles.data,'$.etherEpisodePaths')"
+			merged = "json_set(excluded.data,'$.etherEpisodePaths'," + saved + ")"
+		}
+		data = "CASE WHEN arr_titles.arr_url=excluded.arr_url AND " + saved + " IS NOT NULL THEN " + merged + " ELSE excluded.data END"
+	}
+	return " ON CONFLICT(source_id,arr_id) DO UPDATE SET key=excluded.key,arr_url=excluded.arr_url,data=" + data
 }
 
 func insertArrBatch(ctx context.Context, tx *sql.Tx, prefix, suffix string, rows [][]any) error {

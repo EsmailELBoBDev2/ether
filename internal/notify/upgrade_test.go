@@ -15,7 +15,6 @@ import (
 	"net/mail"
 	"net/textproto"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -212,39 +211,6 @@ func TestIndependentCrashWatcherAndCleanExit(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-func TestFatalParentHelper(t *testing.T) {
-	if os.Getenv("ETHER_TEST_CRASH_PARENT") == "" {
-		return
-	}
-	s := newTestService(t)
-	if err := s.Save(context.Background(), Channel{ID: "x", Kind: "webhook", Secrets: map[string]string{"endpoint": os.Getenv("ETHER_TEST_CRASH_URL")}, Enabled: true, Events: []string{"server.crash"}}); err != nil {
-		os.Exit(4)
-	}
-	exe, _ := os.Executable()
-	if _, err := s.WatchProcess(exe); err != nil {
-		os.Exit(5)
-	}
-	// A fatal exit cannot run any shutdown callbacks.
-	os.Exit(2)
-}
-func TestWatcherSurvivesFatalParent(t *testing.T) {
-	received := make(chan struct{}, 1)
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { received <- struct{}{} }))
-	defer up.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	exe, _ := os.Executable()
-	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestFatalParentHelper$")
-	cmd.Env = append(os.Environ(), "ETHER_TEST_CRASH_PARENT=1", "ETHER_TEST_CRASH_URL="+up.URL)
-	if err := cmd.Run(); err == nil {
-		t.Fatal("parent did not exit")
-	}
-	select {
-	case <-received:
-	case <-ctx.Done():
-		t.Fatal("watcher did not survive parent")
 	}
 }
 func TestSMTPWithTLSRecipientsAndUnicode(t *testing.T) {

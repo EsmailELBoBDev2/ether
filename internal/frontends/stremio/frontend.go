@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -102,9 +103,12 @@ type instance struct {
 	pages  catalogPages
 }
 
-// catalogPages keeps one encoded catalog body per viewer and page freshness.
-// A catalogue, policy, or grant change drops it. The body is the response
-// already authorized for that viewer.
+const catalogPageTTL = 15 * time.Second
+
+// catalogPages keeps one encoded catalog body per viewer and page freshness
+// for up to catalogPageTTL. A catalogue, policy, or grant change drops it
+// immediately; the TTL ensures model builds and hourly rotations expire it.
+// The body is the response already authorized for that viewer.
 type catalogPages struct {
 	mu      sync.Mutex
 	entries map[string]catalogPage
@@ -112,6 +116,7 @@ type catalogPages struct {
 
 type catalogPage struct {
 	fresh       frontend.PageFreshness
+	at          time.Time
 	body        []byte
 	impressions []frontend.NeutralImpression
 }

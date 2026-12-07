@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -389,10 +390,9 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 		i.catchUpSections(w, r, v, credential, layout, rowID, limit)
 		return
 	}
-	var configGen, layoutGen uint64
+	var freshness frontend.PageFreshness
 	if i.host.PageFreshness != nil {
-		freshness := i.host.PageFreshness()
-		configGen, layoutGen = freshness.Config, freshness.Layout
+		freshness = i.host.PageFreshness()
 	}
 	var policyGen int64
 	if source, ok := i.host.Experience.(interface {
@@ -410,7 +410,7 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 		sectionReadError(w, err)
 		return
 	}
-	cacheKey := siloSectionKey(v, configGen, layoutGen, policyGen, device(r), i.pathPrefix(r), r.URL.RequestURI())
+	cacheKey := siloSectionKey(v, freshness, policyGen, device(r), i.pathPrefix(r), r.URL.RequestURI())
 	if !layout && rowID == "" {
 		if cached, ok := i.cachedSections(cacheKey); ok {
 			reply(w, 200, map[string]any{"sections": cached.sections})
@@ -436,6 +436,18 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 			notFound(w)
 			return
 		}
+	}
+	projected, views, viewsFailed := i.filterProjectedSections(r.Context(), v, projected)
+	if viewsFailed {
+		partial = true
+	}
+	if rowID != "" && len(projected) == 0 {
+		if partial {
+			http.Error(w, "Unavailable", 503)
+		} else {
+			notFound(w)
+		}
+		return
 	}
 	var entries []any
 	if layout {
@@ -477,10 +489,7 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 	for _, projectedSection := range projected {
 		row := projectedSection.row
 		if projectedSection.collection {
-			views, e := i.host.Experience.Views(r.Context(), v)
-			if e != nil {
-				partial = true
-			} else if section := i.collectionSection(r, v, credential, row, views); section != nil {
+			if section := i.collectionSection(r, v, credential, row, views); section != nil {
 				for key, value := range projectedSection.metadata {
 					if key != "item_limit" {
 						section[key] = value
@@ -565,12 +574,63 @@ type siloSectionPage struct {
 	impressions []frontend.NeutralImpression
 }
 
-func siloSectionKey(v *frontend.Viewer, configGen, layoutGen uint64, policyGen int64, dev frontend.Device, prefix, uri string) string {
+func countLiveChannelCards(row frontend.Row) int {
+	n := 0
+	for _, entry := range row.Entries {
+		if entry.Kind != frontend.RowEntryLiveChannel || entry.LiveChannel == nil {
+			continue
+		}
+		if _, err := ids.StringGUID(ids.Channel, entry.LiveChannel.ID); err != nil {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+func (i *instance) filterProjectedSections(ctx context.Context, v *frontend.Viewer, sections []projectedSection) ([]projectedSection, []frontend.View, bool) {
+	var views []frontend.View
+	var viewsLoaded, viewsFailed bool
+	out := make([]projectedSection, 0, len(sections))
+	for _, section := range sections {
+		if section.collection {
+			if !viewsLoaded {
+				viewsLoaded = true
+				var err error
+				views, err = i.host.Experience.Views(ctx, v)
+				if err != nil {
+					viewsFailed = true
+				}
+			}
+			if viewsFailed {
+				continue
+			}
+			n := i.countCollectionCards(ctx, section.row, views)
+			if n == 0 {
+				continue
+			}
+			section.count = n
+			section.metadata["item_limit"] = n
+		} else if section.row.Purpose == frontend.RowLive {
+			n := countLiveChannelCards(section.row)
+			if n == 0 {
+				continue
+			}
+			section.count = n
+			section.metadata["item_limit"] = n
+		}
+		out = append(out, section)
+	}
+	return out, views, viewsFailed
+}
+
+func siloSectionKey(v *frontend.Viewer, fresh frontend.PageFreshness, policyGen int64, dev frontend.Device, prefix, uri string) string {
 	id := int64(0)
 	if v != nil {
 		id = v.ID
 	}
-	return strconv.FormatInt(id, 10) + "\n" + strconv.FormatUint(configGen, 10) + "\n" + strconv.FormatUint(layoutGen, 10) + "\n" + strconv.FormatInt(policyGen, 10) + "\n" + dev.ID + "\n" + prefix + "\n" + uri
+	return fmt.Sprintf("%d\n%v\n%d\n%s\n%s\n%s\n%s\n%s",
+		id, fresh, policyGen, dev.ID, dev.Language, dev.Platform, prefix, uri)
 }
 
 func (i *instance) cachedSections(key string) (siloSectionPage, bool) {

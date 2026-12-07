@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitsort "github.com/braedonsaunders/ether/internal/frontend/kit/sort"
@@ -463,7 +464,10 @@ func (i *instance) cachedCatalog(key string, fresh frontend.PageFreshness) (cata
 	i.pages.mu.Lock()
 	defer i.pages.mu.Unlock()
 	ent, ok := i.pages.entries[key]
-	if !ok || ent.fresh != fresh {
+	if !ok || ent.fresh != fresh || time.Since(ent.at) >= catalogPageTTL {
+		if ok {
+			delete(i.pages.entries, key)
+		}
 		return catalogPage{}, false
 	}
 	return ent, true
@@ -473,13 +477,21 @@ func (i *instance) storeCatalog(key string, fresh frontend.PageFreshness, body [
 	if i.host.PageFreshness == nil {
 		return
 	}
+	now := time.Now()
 	i.pages.mu.Lock()
 	defer i.pages.mu.Unlock()
 	if i.pages.entries == nil {
 		i.pages.entries = map[string]catalogPage{}
 	}
 	if len(i.pages.entries) >= 128 {
-		i.pages.entries = map[string]catalogPage{}
+		for k, ent := range i.pages.entries {
+			if now.Sub(ent.at) >= catalogPageTTL {
+				delete(i.pages.entries, k)
+			}
+		}
+		if len(i.pages.entries) >= 128 {
+			i.pages.entries = map[string]catalogPage{}
+		}
 	}
-	i.pages.entries[key] = catalogPage{fresh: fresh, body: append([]byte(nil), body...), impressions: impressions}
+	i.pages.entries[key] = catalogPage{fresh: fresh, at: now, body: append([]byte(nil), body...), impressions: impressions}
 }

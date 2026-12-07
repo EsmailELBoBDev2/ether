@@ -21,7 +21,8 @@ type broadcastFrameQueue struct {
 	fps        int
 	tick       int64
 	repeating  bool
-	held       []byte
+	held       transcode.RawFrame
+	closed     bool
 	heldPolicy []any
 	ready      chan struct{}
 	// tolerance is the backlog (in ticks) the output's published lead can
@@ -35,6 +36,11 @@ func newBroadcastFrameQueue(fps int) *broadcastFrameQueue {
 
 func (q *broadcastFrameQueue) push(frame transcode.RawFrame, forcePicture, slowEncoder bool) (changed, repeating bool, pending int) {
 	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return false, false, 0
+	}
+	frame = frame.RetainVideo()
 	pending = len(q.frames) - q.head
 	was := q.repeating
 	threshold, recovery := max(q.fps, q.tolerance), q.fps/4
@@ -46,12 +52,12 @@ func (q *broadcastFrameQueue) push(frame transcode.RawFrame, forcePicture, slowE
 	} else if pending <= recovery {
 		q.repeating = false
 	}
-	if q.repeating && (q.tick%3 != 0 || pending >= q.fps*6) && !forcePicture && q.held != nil {
-		frame.Video = q.held
+	if q.repeating && (q.tick%3 != 0 || pending >= q.fps*6) && !forcePicture && q.held.Video != nil {
+		frame.SetVideoFrom(q.held)
 		frame.RepeatVideo = true
 		frame.PolicyTags = mergeBroadcastTags(frame.PolicyTags, q.heldPolicy)
 	} else {
-		q.held = frame.Video
+		q.held.SetVideoFrom(frame)
 		q.heldPolicy = frame.PolicyTags
 	}
 	q.tick++
@@ -94,6 +100,18 @@ func (q *broadcastFrameQueue) pop(ctx context.Context) (transcode.RawFrame, bool
 		case <-q.ready:
 		}
 	}
+}
+
+func (q *broadcastFrameQueue) close() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.closed = true
+	q.held.ReleaseVideo()
+	for i := q.head; i < len(q.frames); i++ {
+		q.frames[i].ReleaseVideo()
+	}
+	q.frames = nil
+	q.head = 0
 }
 
 func mergeBroadcastTags(a, b []any) []any {

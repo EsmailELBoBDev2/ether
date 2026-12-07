@@ -39,6 +39,7 @@ type RawFrame struct {
 	RepeatVideo    bool   // encoder may repeat this picture at a lower input cadence
 	Video          []byte // len = W*H*3/2
 	PCM            []byte // len = samples*Channels*2
+	videoBuffer    *rawVideoBuffer
 }
 
 type DecoderRequest struct {
@@ -51,6 +52,9 @@ type DecoderRequest struct {
 	// Offset is then a small forward trim, without another demuxer seek.
 	Seeked bool
 	Live   bool // IPTV/live input: no seeking, no prewarm hold
+	// PoolVideo opts into explicit picture ownership. The caller must release
+	// each frame returned by Next and retain it for every independent holder.
+	PoolVideo bool
 	// PrimeLive reads four provider segments on the first open only. Callers
 	// with an aired source timestamp must leave it false on reconnect.
 	PrimeLive bool

@@ -235,19 +235,32 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 // the same decoder without another upstream open or keyframe wait.
 type admissionDecoder struct {
 	transcode.Decoder
-	first *transcode.RawFrame
+	first   *transcode.RawFrame
+	firstMu sync.Mutex
 }
 
 func (d *admissionDecoder) Next(ctx context.Context) (transcode.RawFrame, error) {
 	if err := ctx.Err(); err != nil {
 		return transcode.RawFrame{}, err
 	}
-	if d.first != nil {
-		f := *d.first
-		d.first = nil
-		return f, nil
+	d.firstMu.Lock()
+	first := d.first
+	d.first = nil
+	d.firstMu.Unlock()
+	if first != nil {
+		return *first, nil
 	}
 	return d.Decoder.Next(ctx)
+}
+
+func (d *admissionDecoder) Close() error {
+	d.firstMu.Lock()
+	if d.first != nil {
+		d.first.ReleaseVideo()
+		d.first = nil
+	}
+	d.firstMu.Unlock()
+	return d.Decoder.Close()
 }
 
 func (d *admissionDecoder) StarvingErrors() (time.Duration, bool) {
@@ -292,7 +305,7 @@ func (s *Service) primeAdmissionPicture(ctx context.Context, c Channel, link *st
 		return err
 	}
 	reserve := s.stabilityReserve(c) > 0
-	d, err := runner.StartDecoder(link.ss.ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: steadyShapeFor(info).format, Live: true, PrimeLive: !reserve, ReserveStart: reserve, InputFormat: steadyInputFormat(info), InputVideo: info.Video(), LiveDecode: &link.decode})
+	d, err := runner.StartDecoder(link.ss.ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: steadyShapeFor(info).format, Live: true, PoolVideo: true, PrimeLive: !reserve, ReserveStart: reserve, InputFormat: steadyInputFormat(info), InputVideo: info.Video(), LiveDecode: &link.decode})
 	if err != nil {
 		return err
 	}

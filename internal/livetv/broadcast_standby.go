@@ -56,6 +56,7 @@ func (sb *steadyStandby) run(ctx context.Context) {
 		select {
 		case sb.frames <- frame:
 		case <-ctx.Done():
+			frame.ReleaseVideo()
 			sb.err = ctx.Err()
 			return
 		}
@@ -75,6 +76,9 @@ func (sb *steadyStandby) close(s *Service) {
 		sb.cancel()
 		sb.decoder.Close()
 		<-sb.done
+		for frame := range sb.frames {
+			frame.ReleaseVideo()
+		}
 		sb.link.close(s)
 	})
 }
@@ -99,6 +103,9 @@ func (d *standbyDecoder) Close() error {
 		d.sb.cancel()
 		d.sb.decoder.Close()
 		<-d.sb.done
+		for frame := range d.sb.frames {
+			frame.ReleaseVideo()
+		}
 	})
 	return nil
 }
@@ -257,7 +264,7 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 		input, err := p.s.relayInputLive(link.ss)
 		var decoder transcode.Decoder
 		if err == nil {
-			decoder, err = p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: p.format, Live: true, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode})
+			decoder, err = p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: p.format, Live: true, PoolVideo: true, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode})
 		}
 		if err != nil {
 			link.close(p.s)

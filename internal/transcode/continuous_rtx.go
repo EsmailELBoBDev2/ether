@@ -1,7 +1,6 @@
 package transcode
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -36,7 +35,7 @@ type continuousRTXPlan struct {
 }
 
 type continuousPicture struct {
-	video []byte
+	frame RawFrame
 	tick  int64
 }
 
@@ -299,6 +298,7 @@ func (c *continuousChild) startInputWriters(source RawFormat, videoSock, audioSo
 			onCancel()
 			return
 		}
+		var writer rawVideoWriter
 		for {
 			select {
 			case <-c.proc.ctx.Done():
@@ -310,7 +310,9 @@ func (c *continuousChild) startInputWriters(source RawFormat, videoSock, audioSo
 					}
 					return
 				}
-				if err = writeRawVideo(conn, frame.video, frame.tick, source); err != nil {
+				err = writer.write(conn, frame.frame.Video, frame.tick, source)
+				frame.frame.ReleaseVideo()
+				if err != nil {
 					_ = conn.Close()
 					onCancel()
 					return
@@ -335,7 +337,7 @@ func (c *continuousChild) startInputWriters(source RawFormat, videoSock, audioSo
 					}
 					return
 				}
-				if _, err = io.Copy(conn, bytes.NewReader(pcm)); err != nil {
+				if _, err = conn.Write(pcm); err != nil {
 					_ = conn.Close()
 					onCancel()
 					return
@@ -361,6 +363,15 @@ func (c *continuousChild) forceClose() {
 	c.ioWG.Wait()
 }
 
+// retire runs on the encoder scheduler, after it stops sending pictures.
+func (c *continuousChild) retire() {
+	c.forceClose()
+	for len(c.video) > 0 {
+		picture := <-c.video
+		picture.frame.ReleaseVideo()
+	}
+}
+
 func (c *continuousChild) drainInputsAndWait(e *continuousEncoder, targetSeq int64) {
 	if c == nil {
 		return
@@ -377,20 +388,20 @@ func (c *continuousChild) drainInputsAndWait(e *continuousEncoder, targetSeq int
 	for e.index.nextSeq() < targetSeq {
 		select {
 		case <-e.ctx.Done():
-			c.forceClose()
+			c.retire()
 			return
 		case <-c.proc.done:
 			e.index.refresh()
-			c.forceClose()
+			c.retire()
 			return
 		case <-deadline.C:
-			c.forceClose()
+			c.retire()
 			return
 		case <-ticker.C:
 			e.index.refresh()
 		}
 	}
-	c.forceClose()
+	c.retire()
 }
 
 func (c *continuousChild) failure() error {

@@ -16,6 +16,11 @@ import (
 	"time"
 )
 
+type decoderBuffer struct {
+	data  []byte
+	video *rawVideoBuffer
+}
+
 type continuousDecoder struct {
 	*continuousProcess
 	frames        chan RawFrame
@@ -45,7 +50,7 @@ type continuousDecoder struct {
 	// Queue depths for live diagnostics: picture timestamps parsed from
 	// stderr, raw pictures and raw sound read from ffmpeg's sockets.
 	ptsQ      chan time.Duration
-	vq, aq    chan []byte
+	vq, aq    chan decoderBuffer
 	ptsLines  atomic.Int64
 	assembled atomic.Int64
 	stage     atomic.Int32 // where the assembler waits: 1 picture, 2 stamp, 3 sound, 4 handoff
@@ -186,12 +191,13 @@ func (m *Manager) startRawDecoder(ctx context.Context, r DecoderRequest, u *url.
 	d.continuousProcess, d.frames = p, make(chan RawFrame, capacity)
 	// Read both sockets independently: muxer scheduling may deliver many audio
 	// blocks before the next picture. Bounded queues propagate prewarm pressure.
-	vq := make(chan []byte, 8)
-	aq := make(chan []byte, 32)
+	vq := make(chan decoderBuffer, 8)
+	aq := make(chan decoderBuffer, 32)
 	d.ptsQ, d.vq, d.aq = pts, vq, aq
-	for i, ch := range []chan []byte{vq, aq} {
+	videoPool := &rawVideoPool{size: f.Width * f.Height * 3 / 2}
+	for i, ch := range []chan decoderBuffer{vq, aq} {
 		d.workers.Add(1)
-		go func(s *rawSocket, ch chan []byte, video bool) {
+		go func(s *rawSocket, ch chan decoderBuffer, video bool) {
 			defer d.workers.Done()
 			defer close(ch)
 			c, e := s.accept()
@@ -203,14 +209,24 @@ func (m *Manager) startRawDecoder(ctx context.Context, r DecoderRequest, u *url.
 				if video {
 					size = f.Width * f.Height * 3 / 2
 				}
-				b := make([]byte, size)
-				if _, e := io.ReadFull(c, b); e != nil {
+				var b decoderBuffer
+				if video && r.PoolVideo {
+					b.video = videoPool.get()
+					b.data = b.video.data
+				} else {
+					b.data = make([]byte, size)
+				}
+				if _, e := io.ReadFull(c, b.data); e != nil {
+					frame := RawFrame{videoBuffer: b.video}
+					frame.ReleaseVideo()
 					return
 				}
 				d.reads[i].Add(1)
 				select {
 				case ch <- b:
 				case <-p.ctx.Done():
+					frame := RawFrame{videoBuffer: b.video}
+					frame.ReleaseVideo()
 					return
 				}
 			}
@@ -224,6 +240,9 @@ func (m *Manager) startRawDecoder(ctx context.Context, r DecoderRequest, u *url.
 		watch := r.Live
 		paired := false
 		fill := liveFill{fps: f.FPSNum / max(1, f.FPSDen)}
+		defer fill.close()
+		var frame RawFrame
+		defer frame.ReleaseVideo()
 		var pcm []byte
 		ticks := int64(0)
 		for {
@@ -233,6 +252,7 @@ func (m *Manager) startRawDecoder(ctx context.Context, r DecoderRequest, u *url.
 				d.readErr = err
 				return
 			}
+			frame = RawFrame{Video: v.data, videoBuffer: v.video}
 			stamp := time.Duration(0)
 			if r.Live {
 				d.stage.Store(2)
@@ -254,6 +274,7 @@ func (m *Manager) startRawDecoder(ctx context.Context, r DecoderRequest, u *url.
 				if skip {
 					// Sound starts later: open on the picture that plays with
 					// it rather than on silence.
+					frame.ReleaseVideo()
 					continue
 				}
 			}
@@ -264,13 +285,13 @@ func (m *Manager) startRawDecoder(ctx context.Context, r DecoderRequest, u *url.
 					d.readErr = err
 					return
 				}
-				pcm = append(pcm, b...)
+				pcm = append(pcm, b.data...)
 			}
 			a := append([]byte(nil), pcm[:tickPCM(f, ticks)]...)
 			pcm = pcm[tickPCM(f, ticks):]
 			ticks++
 			paired = true
-			frame := RawFrame{Video: v, PCM: a, SourcePTS: stamp, SourcePTSValid: r.Live && stamp >= 0}
+			frame.PCM, frame.SourcePTS, frame.SourcePTSValid = a, stamp, r.Live && stamp >= 0
 			out := []RawFrame{frame}
 			if r.Live {
 				out = fill.next(frame, time.Now())
@@ -279,10 +300,14 @@ func (m *Manager) startRawDecoder(ctx context.Context, r DecoderRequest, u *url.
 			}
 			d.stage.Store(4)
 			d.assembled.Add(1)
-			for _, frame := range out {
+			frame = RawFrame{} // ownership moved to fill or out
+			for i, frame := range out {
 				select {
 				case d.frames <- frame:
 				case <-p.ctx.Done():
+					for j := i; j < len(out); j++ {
+						out[j].ReleaseVideo()
+					}
 					d.readErr = p.result()
 					return
 				}
@@ -361,7 +386,7 @@ const (
 // receive takes the next buffer from ch. With watch set it reports
 // ErrInputChanged when ch stays empty while other holds at least starved
 // buffers for liveStarvedAfter.
-func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan []byte, watch bool, starved int) ([]byte, error) {
+func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan decoderBuffer, watch bool, starved int) (decoderBuffer, error) {
 	var poll <-chan time.Time
 	if watch {
 		t := time.NewTicker(liveStarvedAfter / 6)
@@ -371,7 +396,7 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan []byte,
 	select {
 	case b, open := <-ch:
 		if !open {
-			return nil, p.result()
+			return decoderBuffer{}, p.result()
 		}
 		return b, nil
 	default:
@@ -392,11 +417,11 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan []byte,
 		select {
 		case b, open := <-ch:
 			if !open {
-				return nil, p.result()
+				return decoderBuffer{}, p.result()
 			}
 			return b, nil
 		case <-p.ctx.Done():
-			return nil, p.result()
+			return decoderBuffer{}, p.result()
 		case now := <-poll:
 			if len(other) < starved {
 				since = time.Time{}
@@ -408,7 +433,7 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan []byte,
 				if starved == liveVideoStarved {
 					d.videoStarved.Store(true)
 				}
-				return nil, ErrInputChanged
+				return decoderBuffer{}, ErrInputChanged
 			}
 		}
 	}
@@ -507,6 +532,13 @@ func (d *continuousDecoder) Close() error {
 	d.ptsOnce.Do(func() { close(d.ptsStop) })
 	d.continuousProcess.close()
 	d.workers.Wait()
+	for b := range d.vq {
+		frame := RawFrame{videoBuffer: b.video}
+		frame.ReleaseVideo()
+	}
+	for frame := range d.frames {
+		frame.ReleaseVideo()
+	}
 	return nil
 }
 
@@ -546,7 +578,7 @@ func liveFramePTS(line string) (time.Duration, bool) {
 // time and is kept.
 type liveFill struct {
 	fps      int
-	prev     []byte
+	prev     RawFrame
 	pending  []RawFrame
 	since    time.Time
 	skipping bool
@@ -554,8 +586,8 @@ type liveFill struct {
 }
 
 func (l *liveFill) next(frame RawFrame, now time.Time) []RawFrame {
-	filler := l.prev != nil && silentPCM(frame.PCM) && bytes.Equal(frame.Video, l.prev)
-	l.prev = frame.Video
+	filler := l.prev.Video != nil && silentPCM(frame.PCM) && bytes.Equal(frame.Video, l.prev.Video)
+	l.prev.SetVideoFrom(frame)
 	if !filler {
 		l.skipping = false
 		out := append(l.pending, frame)
@@ -563,6 +595,7 @@ func (l *liveFill) next(frame RawFrame, now time.Time) []RawFrame {
 		return out
 	}
 	if l.skipping {
+		frame.ReleaseVideo()
 		l.skipped++
 		return nil
 	}
@@ -579,12 +612,22 @@ func (l *liveFill) next(frame RawFrame, now time.Time) []RawFrame {
 	if now.Sub(l.since)*5 < time.Duration(len(l.pending))*time.Second*4/time.Duration(max(1, l.fps)) {
 		l.skipping = true
 		l.skipped += len(l.pending)
+		for i := range l.pending {
+			l.pending[i].ReleaseVideo()
+		}
 		l.pending = nil
 		return nil
 	}
 	out := l.pending
 	l.pending = nil
 	return out
+}
+
+func (l *liveFill) close() {
+	l.prev.ReleaseVideo()
+	for i := range l.pending {
+		l.pending[i].ReleaseVideo()
+	}
 }
 
 func silentPCM(pcm []byte) bool {
@@ -602,13 +645,13 @@ const liveAlignLimit = 2 * time.Second
 
 // alignAudio trims or pads the opening sound so its first sample plays with
 // the first picture: the source's own A/V offset, kept to the sample.
-func (d *continuousDecoder) alignAudio(p *continuousProcess, aq, vq chan []byte, pcm *[]byte, video, frame time.Duration) (bool, error) {
+func (d *continuousDecoder) alignAudio(p *continuousProcess, aq, vq chan decoderBuffer, pcm *[]byte, video, frame time.Duration) (bool, error) {
 	for len(*pcm) == 0 {
 		b, err := d.receive(p, aq, vq, false, 0)
 		if err != nil {
 			return false, err
 		}
-		*pcm = append(*pcm, b...)
+		*pcm = append(*pcm, b.data...)
 	}
 	for wait := time.Now().Add(250 * time.Millisecond); d.audioStart.Load() < 0 && time.Now().Before(wait); {
 		time.Sleep(5 * time.Millisecond)
@@ -637,7 +680,7 @@ func (d *continuousDecoder) alignAudio(p *continuousProcess, aq, vq chan []byte,
 			if err != nil {
 				return false, err
 			}
-			*pcm = append(*pcm, b...)
+			*pcm = append(*pcm, b.data...)
 		}
 		n := min(drop, len(*pcm))
 		*pcm, drop = (*pcm)[n:], drop-n

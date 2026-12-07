@@ -150,6 +150,9 @@ func (g *guardedBody) Read(dst []byte) (int, error) {
 		}
 		if g.body.done {
 			g.terminated = true
+			if !g.ended {
+				g.parseBulkTrailer()
+			}
 			g.queueLine(line)
 			continue
 		}
@@ -341,18 +344,22 @@ func (g *guardedBody) readBulk(dst []byte) int {
 	r.Discard(len(chunk))
 	if g.terminated {
 		g.body.finish(nil)
-		i := bytes.Index(g.tail, []byte("\n=yend"))
-		if i < 0 {
-			return len(chunk) // no trailer: reported as truncated
-		}
-		line := g.tail[i+1:]
-		if j := bytes.IndexByte(line, '\r'); j >= 0 {
-			line = line[:j]
-		}
-		g.part.Trailer, g.err = yenc.ParseEnd(line)
-		g.ended = g.err == nil
+		g.parseBulkTrailer()
 	}
 	return len(chunk)
+}
+
+func (g *guardedBody) parseBulkTrailer() {
+	i := bytes.Index(g.tail, []byte("\n=yend"))
+	if i < 0 {
+		return // no trailer: reported as truncated
+	}
+	line := g.tail[i+1:]
+	if j := bytes.IndexByte(line, '\r'); j >= 0 {
+		line = line[:j]
+	}
+	g.part.Trailer, g.err = yenc.ParseEnd(line)
+	g.ended = g.err == nil
 }
 
 // nextGuarded keeps a parser panic on hostile input from taking down the

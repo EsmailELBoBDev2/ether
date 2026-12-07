@@ -65,17 +65,17 @@ type staffMemberView struct {
 // handleStaff serves the roles, the members and the permission catalogue.
 func (h *Handler) handleStaff(w http.ResponseWriter, r *http.Request) {
 	if h.deps.Staff == nil {
-		writeError(w, http.StatusNotFound, "not_found", "Staff roles are unavailable.")
+		writeError(w, http.StatusNotFound, "not_found", "Administrator roles are unavailable.")
 		return
 	}
 	roles, err := h.deps.Staff.Roles(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "staff_unavailable", "Staff roles couldn't be read.")
+		writeError(w, http.StatusInternalServerError, "staff_unavailable", "Administrator roles couldn't be read.")
 		return
 	}
 	members, err := h.deps.Staff.Members(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "staff_unavailable", "Staff roles couldn't be read.")
+		writeError(w, http.StatusInternalServerError, "staff_unavailable", "Administrator roles couldn't be read.")
 		return
 	}
 	views := make([]staffMemberView, 0, len(members))
@@ -107,7 +107,7 @@ func (h *Handler) viewerName(ctx context.Context, id int64) string {
 
 func (h *Handler) handleStaffRoleSave(w http.ResponseWriter, r *http.Request) {
 	if h.deps.Staff == nil {
-		writeError(w, http.StatusNotFound, "not_found", "Staff roles are unavailable.")
+		writeError(w, http.StatusNotFound, "not_found", "Administrator roles are unavailable.")
 		return
 	}
 	var body staff.Role
@@ -260,6 +260,6 @@ func writeStaffError(w http.ResponseWriter, err error) {
 	case errors.Is(err, staff.ErrNotAllowed):
 		writeError(w, http.StatusForbidden, "staff_forbidden", "You can't give out more than your own role allows.")
 	default:
-		writeError(w, http.StatusInternalServerError, "staff_unavailable", "Staff roles couldn't be saved.")
+		writeError(w, http.StatusInternalServerError, "staff_unavailable", "Administrator roles couldn't be saved.")
 	}
 }

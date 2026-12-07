@@ -205,8 +205,8 @@ type Deps struct {
 	Logger *slog.Logger
 	// EventBus receives structured auth events (sign-in success/failure).
 	EventBus *events.Bus
-	// ModLog stores console changes and notable events for the mod log at
-	// /ether/api/modlog. Nil turns the mod log off.
+	// ModLog stores console changes and notable events for the audit log at
+	// /ether/api/modlog. Nil turns the audit log off.
 	ModLog *modlog.Store
 	// Staff holds the console's staff roles. Nil keeps the console owner-only.
 	Staff *staff.Store

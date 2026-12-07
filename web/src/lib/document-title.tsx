@@ -336,7 +336,7 @@ function resolveBuiltinSubparts(
       if (tab === "updates") return [t("Updates")];
       if (tab === "health") return [t("Health")];
       if (tab === "logs") return [t("Logs")];
-      if (tab === "modlog") return [t("Mod log")];
+      if (tab === "modlog") return [t("Audit log")];
       const parts = [t("Backups & import")];
       if (section === "import") parts.push(t("Import & export"));
       else if (section === "backups") parts.push(t("Backups"));

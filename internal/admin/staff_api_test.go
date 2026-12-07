@@ -123,10 +123,10 @@ func TestStaffSignInAndPermissions(t *testing.T) {
 		t.Fatalf("removed member still has access: %d", code)
 	}
 
-	// The owner's staff changes land in the mod log.
+	// The owner's staff changes land in the audit log.
 	page, err := modLog.List(ctx, modlog.Query{Category: modlog.CategoryConsole})
 	if err != nil || len(page.Entries) < 3 {
-		t.Fatalf("mod log: %+v %v", page.Entries, err)
+		t.Fatalf("audit log: %+v %v", page.Entries, err)
 	}
 }
 

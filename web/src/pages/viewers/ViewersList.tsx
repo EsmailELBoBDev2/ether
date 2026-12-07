@@ -45,7 +45,7 @@ const TABS = localized(
       { key: "people", label: t("People") },
       { key: "watchlists", label: t("Watchlists") },
       { key: "security", label: t("Security") },
-      { key: "staff", label: t("Staff") },
+      { key: "staff", label: t("Administrators") },
     ] as const,
 );
 

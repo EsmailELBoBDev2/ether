@@ -7,7 +7,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/modlog"
 )
 
-// modLog returns the mod log store, or nil before the database is open.
+// modLog returns the audit log store, or nil before the database is open.
 func (a *App) modLog() *modlog.Store {
 	if a == nil || a.db == nil {
 		return nil
@@ -16,7 +16,7 @@ func (a *App) modLog() *modlog.Store {
 	return a.modlog
 }
 
-// wireModLog stores this node's notable events in the mod log. Events relayed
+// wireModLog stores this node's notable events in the audit log. Events relayed
 // from other cluster nodes are left to the node that raised them, so each
 // lands once in the shared database.
 func (a *App) wireModLog() {

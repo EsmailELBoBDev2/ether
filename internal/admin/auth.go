@@ -162,7 +162,7 @@ func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		if member, ok := h.staffAccess(r, tokenFromRequest(r)); ok {
 			if !member.role.Allows(r.Method, r.URL.Path) {
-				writeError(w, http.StatusForbidden, "staff_forbidden", "Your staff role doesn't allow this.")
+				writeError(w, http.StatusForbidden, "staff_forbidden", "Your administrator role doesn't allow this.")
 				return
 			}
 			h.serveOwnerAPI(w, withAccess(r, Access{

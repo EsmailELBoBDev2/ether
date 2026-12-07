@@ -56,7 +56,7 @@ function stubModLog() {
   return urls;
 }
 
-describe("Mod log", () => {
+describe("Audit log", () => {
   it("lists entries, filters by category, searches and pages", async () => {
     setToken("ether-admin-modlog");
     const urls = stubModLog();
@@ -72,7 +72,7 @@ describe("Mod log", () => {
     fireEvent.click(screen.getByRole("button", { name: /Console changes\s*1/, pressed: false }));
     await waitFor(() => expect(urls.some((u) => u.includes("category=console"))).toBe(true));
 
-    fireEvent.change(screen.getByRole("searchbox", { name: "Search the mod log" }), {
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search the audit log" }), {
       target: { value: "seasonal" },
     });
     await waitFor(() => expect(urls.some((u) => u.includes("q=seasonal"))).toBe(true));

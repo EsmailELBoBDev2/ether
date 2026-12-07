@@ -149,7 +149,7 @@ export default function Staff() {
             <h2 className="text-base font-semibold text-fg">{t("Roles")}</h2>
             <p className="text-sm text-fg-muted">
               {t(
-                "Staff sign in to this console with their own Ether username and password and see only what their role allows. Every change they make is in the mod log.",
+                "Administrators sign in to this console with their own Ether username and password and see only what their role allows. Every change they make is in the audit log.",
               )}
             </p>
           </div>
@@ -252,7 +252,7 @@ export default function Staff() {
               disabled={!adding.userId || !adding.roleId}
               onClick={() => void assign(adding.userId, adding.roleId)}
             >
-              <Plus size={14} /> {t("Add to staff")}
+              <Plus size={14} /> {t("Add to administrators")}
             </Button>
           </div>
         ) : null}
@@ -287,7 +287,7 @@ export default function Staff() {
                     variant="ghost"
                     size="sm"
                     disabled={!editable}
-                    aria-label={t("Remove {name} from staff", { name: m.name })}
+                    aria-label={t("Remove {name} from administrators", { name: m.name })}
                     onClick={() => void unassign(m.userId)}
                   >
                     <UserMinus size={14} />

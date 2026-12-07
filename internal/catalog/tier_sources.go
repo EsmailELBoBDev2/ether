@@ -195,7 +195,7 @@ var tierUntouchedTables = []string{
 	// Flows automations and the event outbox hold rules and run history,
 	// not catalogue references that should keep a title.
 	"flows_", "events_outbox",
-	// The mod log records what happened; it never keeps a title.
+	// The audit log records what happened; it never keeps a title.
 	"modlog_entries",
 	// Staff roles name people and permissions, never titles.
 	"staff_roles", "staff_members",

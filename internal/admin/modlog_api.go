@@ -19,7 +19,7 @@ func modlogMethod(method string) bool {
 	return false
 }
 
-// recordConsoleChange stores one owner change in the mod log. Bodies are
+// recordConsoleChange stores one owner change in the audit log. Bodies are
 // never read; only the route, its path values and the result are kept.
 func (h *Handler) recordConsoleChange(r *http.Request, status int) {
 	if status == 0 {
@@ -64,7 +64,7 @@ func (h *Handler) handleModLog(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		h.log.WarnContext(r.Context(), "modlog: list", "err", err)
-		writeError(w, http.StatusInternalServerError, "modlog_unavailable", "The mod log couldn't be read.")
+		writeError(w, http.StatusInternalServerError, "modlog_unavailable", "The audit log couldn't be read.")
 		return
 	}
 	writeJSON(w, http.StatusOK, page)

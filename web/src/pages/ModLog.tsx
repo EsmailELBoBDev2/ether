@@ -41,7 +41,7 @@ function methodVariant(action: string): "destructive" | "warning" | "info" | "se
 }
 
 /**
- * Mod log: every change made in the console and every notable event, newest
+ * Audit log: every change made in the console and every notable event, newest
  * first, searchable and filtered by category. Request bodies are never
  * stored, and event payloads have their secret fields masked.
  */
@@ -98,7 +98,7 @@ export default function ModLog() {
   const filters = [{ category: "", count: total }, ...(page?.categories ?? [])];
 
   return (
-    <section aria-label={t("Mod log")} className="space-y-4">
+    <section aria-label={t("Audit log")} className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-fg-muted">
           {t(
@@ -119,10 +119,10 @@ export default function ModLog() {
         <Input
           type="search"
           className="h-9 pl-8"
-          placeholder={t("Search the mod log…")}
+          placeholder={t("Search the audit log…")}
           value={q}
           onChange={(e) => setQ(e.currentTarget.value)}
-          aria-label={t("Search the mod log")}
+          aria-label={t("Search the audit log")}
         />
       </div>
 
@@ -150,7 +150,7 @@ export default function ModLog() {
       ) : page.entries.length === 0 ? (
         <EmptyState
           icon={<ShieldCheck />}
-          title={t("Nothing in the mod log matches")}
+          title={t("Nothing in the audit log matches")}
           description={
             query || category
               ? t("Try a broader filter.")

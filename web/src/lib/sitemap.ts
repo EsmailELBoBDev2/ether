@@ -507,7 +507,7 @@ const PAGES = localized<PageDef[]>(() => [
   },
   {
     href: "/maintenance/modlog",
-    title: t("Mod log"),
+    title: t("Audit log"),
     sections: [],
     keywords: searchTerms(msg("audit log history who changed what events blackbox")),
   },

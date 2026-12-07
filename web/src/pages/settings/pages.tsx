@@ -142,7 +142,7 @@ const MAINTENANCE_TABS = localized(
       { key: "updates", label: t("Updates") },
       { key: "health", label: t("Health") },
       { key: "logs", label: t("Logs") },
-      { key: "modlog", label: t("Mod log") },
+      { key: "modlog", label: t("Audit log") },
     ] as const,
 );
 

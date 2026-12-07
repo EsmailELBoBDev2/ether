@@ -59,7 +59,7 @@ export function groupLabel(key: string): string {
     case "logs":
       return t("Logs");
     case "staff":
-      return t("Staff");
+      return t("Administrators");
     default:
       return key;
   }
@@ -67,8 +67,8 @@ export function groupLabel(key: string): string {
 
 export function permissionLabel(id: string): string {
   if (id === "activity.control") return t("Stop and manage streams");
-  if (id === "logs.view") return t("Read logs and the mod log");
-  if (id === "staff.manage") return t("Manage staff and roles");
+  if (id === "logs.view") return t("Read logs and the audit log");
+  if (id === "staff.manage") return t("Manage administrators and roles");
   if (id.endsWith(".view")) return t("View");
   if (id.endsWith(".manage")) return t("Change");
   return id;

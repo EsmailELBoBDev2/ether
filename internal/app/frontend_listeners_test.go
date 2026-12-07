@@ -460,3 +460,48 @@ func TestFrontendNon2xxLogsRouteStatusReason(t *testing.T) {
 		t.Fatal(logs.String()[before:])
 	}
 }
+
+func TestPlaybackDiscoveryRoute(t *testing.T) {
+	for _, tc := range []struct {
+		id                  frontend.Protocol
+		method, path        string
+		scoped, progressive bool
+	}{
+		{"jellyfin", "POST", "/Items/one/PlaybackInfo", true, false},
+		{"emby", "POST", "/Emby/Items/one/PlaybackInfo", true, false},
+		{"vela", "POST", "/vela/v0/playback", true, false},
+		{"vela", "POST", "/vela/v0/sessions/one/commands", true, false},
+		{"vela", "GET", "/vela/v0/playback", false, false},
+		{"plex", "GET", "/video/:/transcode/universal/decision", true, false},
+		{"plex", "GET", "/video/:/transcode/universal/start.m3u8", true, false},
+		{"plex", "GET", "/video/:/transcode/universal/start.mpd", true, false},
+		{"plex", "GET", "/video/:/transcode/universal/start.mkv", true, true},
+		{"plex", "GET", "/music/:/transcode/universal/start", true, true},
+		{"plex", "GET", "/library/metadata/one?checkFiles=1&includeChapters=1", true, false},
+		{"plex", "HEAD", "/library/metadata/one?includeChapters=1", true, false},
+		{"plex", "GET", "/library/metadata/one", true, false},
+		{"plex", "GET", "/library/metadata/one,two?checkFiles=1", true, false},
+		{"plex", "GET", "/library/metadata/one,two?checkFiles=0", false, false},
+		{"plex", "GET", "/library/metadata/one/children?checkFiles=1", false, false},
+		{"plex", "GET", "/video/:/transcode/universal/session/one/base/index.m3u8", false, false},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			scoped, progressive := playbackDiscoveryRoute(tc.id, httptest.NewRequest(tc.method, tc.path, nil))
+			if scoped != tc.scoped || progressive != tc.progressive {
+				t.Fatalf("got (%t, %t), want (%t, %t)", scoped, progressive, tc.scoped, tc.progressive)
+			}
+		})
+	}
+}
+
+func TestProgressivePlaybackDiscoveryFinishesAtResponseStart(t *testing.T) {
+	rec := httptest.NewRecorder()
+	finished := 0
+	w := &playbackDiscoveryWriter{ResponseWriter: rec, finish: func() { finished++ }}
+	w.WriteHeader(http.StatusPartialContent)
+	_, _ = w.Write([]byte("media"))
+	w.Flush()
+	if finished != 1 || rec.Code != http.StatusPartialContent || rec.Body.String() != "media" || !rec.Flushed {
+		t.Fatalf("unexpected response or verdict handoff: status=%d body=%q flushed=%t finished=%d", rec.Code, rec.Body.String(), rec.Flushed, finished)
+	}
+}

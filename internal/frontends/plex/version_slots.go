@@ -160,15 +160,26 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	if streams {
 		stored = s.selections.get(pr.User.ID, int64(t.Key))
 	}
+	probedRelease := ""
+	if ps != nil && ps.Resolution != nil {
+		probedRelease = ps.Resolution.Release.ID
+	} else if hasResumed {
+		probedRelease = resumedRel.ID
+	}
+	probed := !slotInfo.Estimated && slotInfo.HasPlayableMedia()
 	for _, v := range versions {
 		id := s.variantMediaID(t, v, ids)
 		claimed := v.Info
 		appliedSlotProbe := false
-		// A stopped session's persisted probe belongs only to the version
-		// that played; never stamp an explicit non-Auto pick onto Auto.
-		if id == infoTarget && (ps != nil || (!slotInfo.Estimated && slotInfo.HasPlayableMedia())) {
+		// An explicit slot and Auto can refer to the same release. Give
+		// Auto its real tracks when that release was probed through the
+		// explicit slot. A different Auto pick keeps its own facts.
+		sameRelease := probedRelease != "" && v.Release.ID == probedRelease
+		playedSlot := id == infoTarget && (probed || (ps != nil && (!sameRelease || v.Info.Estimated)))
+		probedAuto := v.Auto && sameRelease && probed
+		if playedSlot || probedAuto {
 			v.Info = slotInfo
-			appliedSlotProbe = !slotInfo.Estimated && slotInfo.Video() != nil
+			appliedSlotProbe = probed && slotInfo.Video() != nil
 			if ps != nil && ps.Resolution != nil && (ps.Resolution.Release.Name != "" || ps.Resolution.Release.Info.Height > 0) {
 				v.Release = ps.Resolution.Release
 			} else if ps == nil && hasResumed && (resumedRel.Name != "" || resumedRel.Info.Height > 0) {
@@ -181,6 +192,19 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				if warm, ok := wp.WarmProbeInfo(pr.User, caps, t.Key); ok && !warm.Estimated && warm.HasPlayableMedia() {
 					v.Info = warm
 					appliedSlotProbe = true
+				}
+			}
+		}
+		// The pinned menu keeps the same sources. A single-item request
+		// can still refresh Auto's facts from a probe for that source.
+		if v.Auto && v.Info.Estimated && pin.frozen && streams && !batchDetail && pr.versionItemKey == t.Key {
+			if cache, ok := s.playback().(interface {
+				WithCachedVariantInfo(context.Context, *frontend.User, *frontend.Title, []frontend.ReleaseVariant) []frontend.ReleaseVariant
+			}); ok {
+				cached := cache.WithCachedVariantInfo(ctx, pr.User, t, []frontend.ReleaseVariant{v})
+				if len(cached) == 1 && !cached[0].Info.Estimated && cached[0].Info.HasPlayableMedia() {
+					v.Info = cached[0].Info
+					appliedSlotProbe = v.Info.Video() != nil
 				}
 			}
 		}
@@ -210,7 +234,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			}
 			facts := s.withCachedSidecars(ctx, pr.User, t, v.Info)
 			var active *frontend.PlaySession
-			if id == infoTarget {
+			if id == infoTarget || probedAuto {
 				active = ps
 			}
 			sel := s.mediaTrackSelection(ctx, pr, t, active, facts, stored)

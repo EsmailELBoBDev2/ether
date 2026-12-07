@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
 )
 
 // Real-Debrid REST API v1 (https://api.real-debrid.com). Bearer token auth.
@@ -221,6 +224,8 @@ const (
 
 var errRDListBudget = errors.New("real-debrid: torrent list exceeded its read budget")
 
+var errRDListCountMissing = fmt.Errorf("%w: missing X-Total-Count", errListUnsettled)
+
 // IsListLookupDeferred reports that a bounded list read could not establish
 // whether a torrent is held, so playback must defer any add on this account.
 func IsListLookupDeferred(err error) bool {
@@ -238,65 +243,93 @@ func IsListLookupDeferred(err error) bool {
 // failure (transport, authentication, a rate limit, a pacer refusal); the
 // error wraps ErrListIncomplete.
 func (p *realDebrid) listAll(ctx context.Context) ([]rdListItem, error) {
-	items, err := p.listPages(ctx)
+	items, _, err := p.listPages(ctx, false)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrListIncomplete, err)
 	}
 	return items, nil
 }
 
-// listPages makes the paged read for listAll.
-func (p *realDebrid) listPages(ctx context.Context) ([]rdListItem, error) {
+// listPages returns a validated prefix with errRDListBudget if playback
+// runs out of room. Full-list callers stop as soon as the count is over budget.
+func (p *realDebrid) listPages(ctx context.Context, boundedLookup bool) ([]rdListItem, int, error) {
 	remaining := int64(rdListMaxBytes)
-	page, total, err := p.listPage(ctx, 0, rdListPage, &remaining)
+	limit := rdListPage
+	page, total, err := p.listPage(ctx, 0, limit, &remaining)
+	if boundedLookup && errors.Is(err, errRDListBudget) {
+		// A page with unusually large rows can exceed the byte limit on
+		// its own. Spend the remaining budget on a smaller first page.
+		limit = 100
+		page, total, err = p.listPage(ctx, 0, limit, &remaining)
+		if err == nil && len(page) == limit && len(page) < total {
+			if !validRDListIDs(page, make(map[string]bool, len(page))) {
+				return nil, total, errListUnsettled
+			}
+			return page, total, errRDListBudget
+		}
+	}
+	if errors.Is(err, errRDListCountMissing) && len(page) == limit {
+		// A response can supply clean rows without a count. Confirm an
+		// oversized account with the small request before treating it as
+		// a budget stop. Match the head so both reads refer to the same list.
+		head, n, probeErr := p.listPage(ctx, 0, 1, &remaining)
+		if probeErr != nil {
+			return nil, total, probeErr
+		}
+		if n > rdListMaxRows && len(head) == 1 && sameListRow(head[0], page[0]) && validRDListIDs(page, make(map[string]bool, len(page))) {
+			return page, n, errRDListBudget
+		}
+	}
 	if err != nil {
-		return nil, err
+		return nil, total, err
 	}
-	if total > rdListMaxRows {
-		return nil, errRDListBudget
+	if total > rdListMaxRows && !boundedLookup {
+		return nil, total, errRDListBudget
 	}
-	out, read, pages := page, len(page), 1
-	for len(page) == rdListPage && read < total {
-		if pages == rdListMaxPages {
-			return nil, errRDListBudget
+	seen := make(map[string]bool, min(total, rdListMaxRows))
+	if !validRDListIDs(page, seen) {
+		return nil, total, errListUnsettled
+	}
+	out, pages := page, 1
+	for len(page) == limit && len(out) < total {
+		if pages == rdListMaxPages || (total > rdListMaxRows && len(out)+limit-1 > rdListMaxRows) {
+			return out, total, errRDListBudget
 		}
-		last := page[len(page)-1]
 		var n int
-		if page, n, err = p.listPage(ctx, read-1, rdListPage, &remaining); err != nil {
-			return nil, err
+		if page, n, err = p.listPage(ctx, len(out)-1, limit, &remaining); err != nil {
+			return out, total, err
 		}
-		if n != total || len(page) == 0 || !sameListRow(page[0], last) {
-			return nil, errListUnsettled
-		}
-		read += len(page) - 1
-		if read > rdListMaxRows {
-			return nil, errRDListBudget
+		if n != total || len(page) == 0 || len(out)+len(page)-1 > total || !sameListRow(page[0], out[len(out)-1]) || !validRDListIDs(page[1:], seen) {
+			return nil, total, errListUnsettled
 		}
 		out = append(out, page[1:]...)
 		pages++
 	}
+	if len(out) != total {
+		return nil, total, errListUnsettled
+	}
 	if pages > 1 {
 		head, n, err := p.listPage(ctx, 0, 1, &remaining)
 		if err != nil {
-			return nil, err
+			return out, total, err
 		}
 		if n != total || len(head) != 1 || !sameListRow(head[0], out[0]) {
-			return nil, errListUnsettled
+			return nil, total, errListUnsettled
 		}
 	}
-	// The page overlap is already dropped: any other repeated or blank id
-	// is a list that does not add up.
-	seen := make(map[string]bool, len(out))
-	for _, it := range out {
+	return out, total, nil
+}
+
+// The page overlap is checked separately. Any other repeated or blank id
+// means the rows do not make up one list.
+func validRDListIDs(items []rdListItem, seen map[string]bool) bool {
+	for _, it := range items {
 		if strings.TrimSpace(it.ID) == "" || seen[it.ID] {
-			return nil, errListUnsettled
+			return false
 		}
 		seen[it.ID] = true
 	}
-	if len(out) != total {
-		return nil, errListUnsettled
-	}
-	return out, nil
+	return true
 }
 
 // sameListRow reports whether a row read twice is the same torrent: the
@@ -311,37 +344,66 @@ func sameListRow(a, b rdListItem) bool {
 	return a.ID == b.ID && a.Status == b.Status && hash(a.Hash) == hash(b.Hash)
 }
 
-// listPage reads up to limit rows from offset, and the total the reply
-// reports. A reply without exactly one valid X-Total-Count, or a 200 whose
-// body is not an array, is unsettled; HTTP 204 is an empty page.
+// listPage reads rows and their reported account total. A 204 can only
+// establish an empty account when the provider also reports a zero count.
 func (p *realDebrid) listPage(ctx context.Context, offset, limit int, remaining *int64) ([]rdListItem, int, error) {
 	if *remaining <= 0 {
 		return nil, 0, errRDListBudget
 	}
 	var page []rdListItem
 	var reply apiReply
-	query := url.Values{"offset": {strconv.Itoa(offset)}, "limit": {strconv.Itoa(limit)}}
-	if err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/torrents", query: query, reply: &reply, maxResponseBytes: min(*remaining, rdListPageBytes)}, &page); err != nil {
-		return nil, 0, err
+	query := url.Values{"limit": {strconv.Itoa(limit)}}
+	if offset != 0 {
+		query.Set("offset", strconv.Itoa(offset))
+	}
+	budget := min(*remaining, rdListPageBytes)
+	err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/torrents", query: query, reply: &reply, maxResponseBytes: budget}, &page)
+	total, counted := rdTotalCount(reply.header)
+	if err != nil {
+		if errors.Is(err, errRDListBudget) {
+			// The HTTP reader consumes one extra byte to detect overflow.
+			*remaining -= budget + 1
+			if reply.status != http.StatusOK {
+				return nil, 0, statusError("real-debrid", reply.status, http.StatusText(reply.status))
+			}
+		}
+		return nil, total, err
 	}
 	*remaining -= reply.size
-	counts := reply.header.Values("X-Total-Count")
-	if len(counts) != 1 {
-		return nil, 0, errListUnsettled
+	if len(page) > limit || (page == nil && reply.status != http.StatusNoContent) {
+		return nil, total, fmt.Errorf("%w: response rows do not match the request (HTTP %d)", errListUnsettled, reply.status)
 	}
-	total, err := strconv.Atoi(strings.TrimSpace(counts[0]))
-	if err != nil || total < 0 || len(page) > limit || (page == nil && reply.status != http.StatusNoContent) {
-		return nil, 0, errListUnsettled
+	if !counted {
+		if len(reply.header.Values("X-Total-Count")) == 0 {
+			return page, 0, errRDListCountMissing
+		}
+		return nil, 0, fmt.Errorf("%w: invalid or conflicting X-Total-Count", errListUnsettled)
+	}
+	if len(page) > total || (reply.status == http.StatusNoContent && total != 0) {
+		return nil, total, fmt.Errorf("%w: response rows do not match the request or count (HTTP %d)", errListUnsettled, reply.status)
 	}
 	return page, total, nil
 }
 
-// Find looks the hash up in the account's most recent torrents and, when
-// the account holds more than that page showed, in its whole list. A list
-// that cannot be read in full is an error, never a miss. Low-priority
-// lookups use lists already read when those show the answer. Otherwise a
-// lookup that may go on to add (next-episode preparation) reads them at
-// background priority, and any other is undecided.
+// Repeated counts can arrive as separate fields or a comma-joined field.
+// Accept them only when all values agree.
+func rdTotalCount(header http.Header) (int, bool) {
+	total := -1
+	for _, field := range header.Values("X-Total-Count") {
+		for value := range strings.SplitSeq(field, ",") {
+			n, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil || n < 0 || (total >= 0 && n != total) {
+				return 0, false
+			}
+			total = n
+		}
+	}
+	return max(total, 0), total >= 0
+}
+
+// Find checks the account for a held torrent. When a full read exceeds the
+// budget, playback can use a miss from a bounded scan. Low-priority work
+// that cannot add only uses positively known matches or complete lists.
 func (p *realDebrid) Find(ctx context.Context, hash string) (string, error) {
 	if lowPriority(ctx) {
 		id, err := p.list.known(p.opts.Now(), hash)
@@ -387,11 +449,24 @@ func (p *realDebrid) findOther(ctx context.Context, hash, stale string, cause er
 	return id, nil
 }
 
-// loadAll reads the account's whole list.
+// loadAll checks as much of the account as fits within the list budget.
 func (p *realDebrid) loadAll(ctx context.Context) (rdList, error) {
-	items, err := p.listAll(ctx)
+	items, total, err := p.listPages(ctx, true)
+	if errors.Is(err, errRDListBudget) && len(items) > 0 {
+		// Recent additions are the most likely duplicates. A match outside
+		// this prefix may be added again, but a large account can still play.
+		log := slog.Default()
+		if d, ok := ctx.Value(diagnosticKey{}).(providerDiagnostic); ok {
+			log = d.log
+		}
+		log.Info(message.NewPrinter(language.English).Sprintf(
+			"Real-Debrid account has %d torrents. Checked the newest %d for existing downloads", total, len(items)))
+		l := rdListOf(items)
+		l.more = true
+		return l, nil
+	}
 	if err != nil {
-		return rdList{}, err
+		return rdList{}, fmt.Errorf("%w: %w", ErrListIncomplete, err)
 	}
 	return rdListOf(items), nil
 }
@@ -411,14 +486,14 @@ func (p *realDebrid) loadRecent(ctx context.Context) (rdList, error) {
 }
 
 // rdMore reports whether an account holds more than the rows a recent page
-// returned. A total other than one number equal to the rows returned, a 200
+// returned. A reported count different from the rows returned, a 200
 // whose body is not an array, or a blank or repeated id means the page does
 // not show the whole account.
 func rdMore(items []rdListItem, reply apiReply) bool {
 	more := len(items) >= 100
 	if counts := reply.header.Values("X-Total-Count"); len(counts) > 0 {
-		total, err := strconv.Atoi(strings.TrimSpace(counts[0]))
-		more = len(counts) > 1 || err != nil || total != len(items)
+		total, ok := rdTotalCount(reply.header)
+		more = !ok || total != len(items)
 	}
 	seen := make(map[string]bool, len(items))
 	for _, it := range items {

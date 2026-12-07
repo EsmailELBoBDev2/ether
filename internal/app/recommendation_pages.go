@@ -90,7 +90,7 @@ func (a *App) pageLibraries(ctx context.Context) []core.PageLibrary {
 		}
 		for _, t := range c.effectiveTabs(ctx, lib) {
 			if t.Kind == core.TabRecommended {
-				pl.RowsTabs = append(pl.RowsTabs, core.PageTab{Key: t.Key, Label: t.Label})
+				pl.RowsTabs = append(pl.RowsTabs, core.PageTab{Key: t.Key, Label: t.Label, Card: t.Card})
 			}
 		}
 		out = append(out, pl)

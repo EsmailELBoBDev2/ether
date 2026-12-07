@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
@@ -35,7 +36,11 @@ func (a *App) newRowViews(protocol core.Protocol, rows *experience.RowsService, 
 	}
 	if protocol == "vela" {
 		d.HomeRowsRevision = a.velaHomeRowsRevision
-		d.ListingRevision = a.personalize.PrepareVelaListing
+		d.ListingRevision = func(ctx context.Context, viewer *core.User, now time.Time) (string, error) {
+			revision, err := a.personalize.PrepareVelaListing(ctx, viewer, now)
+			offers := a.cfg.Read().Frontends["vela"].CapabilitiesRevision
+			return revision + "." + strconv.FormatUint(offers, 10), err
+		}
 		if now := a.fixtureClock(); now != nil {
 			d.Situation = func(req frontend.RowRequest) core.HomeSituation {
 				return situationAt(req, now())

@@ -66,7 +66,7 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 		return nil, err
 	}
 	pl := e.planFor(ctx, user.ID, sectionOfKey(key))
-	library, _, _ := key.Library()
+	library, tab, _ := key.Library()
 	libs := e.presentationLibraries(ctx)
 	out := &core.PagePreview{Rows: []core.HomeRow{}, GeneratedAt: e.now(), Context: hc}
 	if personalPicksPending.Load() {
@@ -166,7 +166,7 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 		switch {
 		case !r.Hidden:
 			if r.Source != core.RowSourcePrecomposed {
-				r.Present = presentationFor(r, libs, int(library))
+				r.Present = presentationFor(r, libs, int(library), tab)
 			}
 			r = e.withAccessFlags(ctx, r, user)
 			r.Kind = e.previewSourceKind(r.HubID, r.Kind)

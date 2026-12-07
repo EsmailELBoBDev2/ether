@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -20,6 +21,8 @@ type RowServiceDeps struct {
 	Source     RowSource
 	Visibility Visibility
 	Active     func(context.Context, *core.User) bool
+	// RowOffered optionally applies app settings before rows claim layout slots.
+	RowOffered func(frontend.Row) bool
 	AllowRow   func(context.Context, *core.User, frontend.Row) bool
 	AllowEntry func(context.Context, *core.User, frontend.RowEntry) bool
 	Layout     func(context.Context, frontend.RowRequest, []frontend.Row) ([]frontend.Row, error)
@@ -164,6 +167,7 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 		}
 		fetch = min(fetch*2, 1000)
 	}
+	out = filterOfferedRows(out, s.d.RowOffered)
 	if req.Purpose == "" {
 		out, err = s.appendHomeFallback(ctx, req, out, limit)
 		if err != nil {
@@ -364,7 +368,7 @@ func (s *RowsService) appendHomeFallback(ctx context.Context, req frontend.RowRe
 	if err != nil {
 		return nil, err
 	}
-	for _, row := range fallback {
+	for _, row := range filterOfferedRows(fallback, s.d.RowOffered) {
 		if !s.d.AllowRow(ctx, req.Viewer, row) {
 			continue
 		}
@@ -480,4 +484,11 @@ func (s *RowsService) IssueRowReceipts(ctx context.Context, req frontend.RowRequ
 		out[n].Handle = tokens[n]
 	}
 	return out, nil
+}
+
+func filterOfferedRows(rows []frontend.Row, offered func(frontend.Row) bool) []frontend.Row {
+	if offered == nil {
+		return rows
+	}
+	return slices.DeleteFunc(rows, func(row frontend.Row) bool { return !offered(row) })
 }

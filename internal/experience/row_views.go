@@ -65,6 +65,7 @@ type RowViewSnapshot struct {
 	Situation core.HomeSituation
 	Placement frontend.Placement
 	ViewID    string
+	Tab       string
 	Item      core.RatingKey
 	Entries   []core.NeutralEntryRef
 	Truncated bool
@@ -188,7 +189,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 		return nil, err
 	}
 	req.Viewer = u
-	scopeBytes, err := json.Marshal([]any{u.ID, req.Device.ID, req.Device.Language, req.Device.Platform, req.Device.Product, req.Device.DeviceName, req.Protocol, req.Placement, req.ViewID, req.Item})
+	scopeBytes, err := json.Marshal([]any{u.ID, req.Device.ID, req.Device.Language, req.Device.Platform, req.Device.Product, req.Device.DeviceName, req.Protocol, req.Placement, req.ViewID, req.Tab, req.Item})
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +240,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 			continue
 		}
 		seen[snap.Row.ID] = true
-		if snap.Placement != req.Placement || snap.ViewID != req.ViewID || snap.Item != req.Item {
+		if snap.Placement != req.Placement || snap.ViewID != req.ViewID || snap.Tab != req.Tab || snap.Item != req.Item {
 			slog.Warn("experience: dropping row view", "row", snap.Row.ID, "kind", snap.Row.Kind, "reason", "placement mismatch")
 			continue
 		}
@@ -303,7 +304,7 @@ func (s *RowViewService) ListRowViews(ctx context.Context, req frontend.RowViewR
 			slog.Warn("experience: dropping row view", "row", snap.Row.ID, "kind", snap.Row.Kind, "reason", "snapshot too large")
 			continue
 		}
-		scope, err := json.Marshal([]any{u.ID, req.Device.ID, req.Device.Language, req.Device.Platform, req.Device.Product, req.Device.DeviceName, req.Protocol, req.Placement, req.ViewID, req.Item, snap.Row.ID})
+		scope, err := json.Marshal([]any{u.ID, req.Device.ID, req.Device.Language, req.Device.Platform, req.Device.Product, req.Device.DeviceName, req.Protocol, req.Placement, req.ViewID, req.Tab, req.Item, snap.Row.ID})
 		if err != nil {
 			return nil, err
 		}
@@ -544,7 +545,7 @@ func (s *RowViewService) loadManifest(ctx context.Context, req frontend.RowViewR
 			return nil, false, ErrRowViewStale
 		}
 		var snap RowViewSnapshot
-		if json.Unmarshal([]byte(row.payload), &snap) != nil || snap.Placement != req.Placement || snap.ViewID != req.ViewID || snap.Item != req.Item {
+		if json.Unmarshal([]byte(row.payload), &snap) != nil || snap.Placement != req.Placement || snap.ViewID != req.ViewID || snap.Tab != req.Tab || snap.Item != req.Item {
 			return nil, false, ErrRowViewStale
 		}
 		allRefs = append(allRefs, snap.Entries...)

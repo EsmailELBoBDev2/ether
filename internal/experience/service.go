@@ -220,6 +220,7 @@ type ServiceDeps struct {
 	Rows                   *RowsService
 	DeliveredRows          func(*core.User, []core.NeutralImpression)
 	Layout                 core.NeutralHomeLayoutSource
+	RowOffered             func(frontend.Row) bool
 	Protocol               core.Protocol
 	// Favorites manages the stable, per-viewer Favorites playlist mapping.
 	Favorites      func(context.Context, *core.User, core.RatingKey, bool) (bool, error)

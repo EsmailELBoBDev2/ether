@@ -81,6 +81,8 @@ type PageLibrary struct {
 type PageTab struct {
 	Key   string `json:"key"`
 	Label string `json:"label"`
+	// Card is the default for rows on this tab when the row leaves it unset.
+	Card string `json:"-"`
 }
 
 // PageSummary is one entry of the designer's page picker (GET /pages).

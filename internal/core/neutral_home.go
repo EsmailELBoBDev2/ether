@@ -11,6 +11,7 @@ type HomeSituation struct {
 	Weekend         bool
 	Now             time.Time
 	LibraryID       int
+	Tab             string
 	TitlesWatched   func(context.Context, *User, []Title) (map[RatingKey]bool, error) `json:"-"`
 
 	Product, Platform, SessionID, ClientID string

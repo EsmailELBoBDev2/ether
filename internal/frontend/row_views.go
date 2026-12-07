@@ -26,6 +26,7 @@ type RowViewRequest struct {
 	Protocol  Protocol
 	Placement Placement
 	ViewID    string
+	Tab       string
 	Item      RatingKey
 	// Refresh starts new snapshots and invalidates earlier page generations.
 	Refresh bool

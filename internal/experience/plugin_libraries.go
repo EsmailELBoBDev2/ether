@@ -2750,6 +2750,7 @@ func (s *Service) PluginLibraryRowsAt(ctx context.Context, viewer *core.Viewer, 
 	if err != nil {
 		return frontend.PluginShelfRows{}, err
 	}
+	result.Rows = filterOfferedRows(result.Rows, s.d.RowOffered)
 	if s.d.Layout == nil {
 		return result, nil
 	}

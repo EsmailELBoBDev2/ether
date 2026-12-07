@@ -136,6 +136,20 @@ div:has(> .app-scroll > .viewer-limits-content) {
   overflow: visible;
 }
 
+/* Leave room for AppKit's active underline, including fractional zoom. */
+nav[role="tablist"] {
+  padding-bottom: calc(var(--spacing) * 0.5);
+}
+
+/* A horizontal thumb shows when more tabs can be reached by scrolling. */
+nav[role="tablist"]::-webkit-scrollbar:horizontal {
+  height: 6px;
+}
+nav[role="tablist"]::-webkit-scrollbar-thumb:horizontal {
+  border-radius: 999px;
+  background: var(--color-fg-muted);
+}
+
 @layer utilities {
   /* Horizontal poster rows: scroll-snap like a TV shelf, no visible scrollbar. */
   .shelf {

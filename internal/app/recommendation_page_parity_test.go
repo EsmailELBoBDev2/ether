@@ -319,3 +319,78 @@ func TestVelaFirstLibraryVisitMatchesPreviewAcrossModelPublication(t *testing.T)
 		t.Errorf("first visit model revision = %s, preview = %s", got, previewRevision)
 	}
 }
+
+func TestHomePreviewUsesVelaActivityAndLiveRows(t *testing.T) {
+	a := setupTestApp(t, true)
+	ctx := t.Context()
+	if err := a.users.SetOwner(ctx, plextv.Account{ID: 42, Username: "owner"}, "owner-token"); err != nil {
+		t.Fatal(err)
+	}
+	viewer, err := a.users.Owner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	episode := func(show int64, number int) frontend.RowEntry {
+		title := core.Title{Key: core.EpisodeKey(show, 1, number), Type: core.TypeEpisode}
+		return frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: &title}
+	}
+	cw := []frontend.RowEntry{episode(1, 1), episode(2, 1), episode(3, 1), episode(4, 1), episode(5, 1)}
+	next := []frontend.RowEntry{cw[0], episode(2, 2), cw[4], episode(6, 1), episode(7, 1)}
+	live := &frontend.RowLiveChannel{ID: "news", Name: "News"}
+	source := parityRowCandidates{home: []frontend.Row{
+		{ID: "home.continue", Kind: "continue-watching", Title: "Continue Watching", Purpose: frontend.RowContinue, Entries: cw},
+		{ID: "home.ondeck", Kind: "up-next", Title: "Up Next", Purpose: frontend.RowNextUp, Entries: next},
+		{ID: "live", Kind: "live", Title: "On Now", Purpose: frontend.RowLive,
+			Entries: []frontend.RowEntry{{Kind: frontend.RowEntryLiveChannel, LiveChannel: live}}},
+	}}
+	exp := a.frontends.velaExperience
+	rowService, err := experience.NewRowsService(experience.RowServiceDeps{
+		Source: source, Receipts: exp.receipts, RankedSource: true,
+		Visibility: experienceVisibility(a.safety, a.catalog.CachedGet, nil, nil, a.configuredLibraries()),
+		Active:     func(context.Context, *core.User) bool { return true },
+		AllowRow:   func(context.Context, *core.User, frontend.Row) bool { return true },
+		AllowEntry: func(context.Context, *core.User, frontend.RowEntry) bool { return true },
+		Situation: func(ctx context.Context, _ frontend.RowRequest) (core.HomeSituation, error) {
+			return ctx.Value(experienceSituationKey{}).(core.HomeSituation), nil
+		},
+		Layout: func(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) ([]frontend.Row, error) {
+			sit := ctx.Value(experienceSituationKey{}).(core.HomeSituation)
+			sit.Protocol = "vela"
+			return experience.LayoutRows(ctx, a.personalize, nil, req, sit, rows)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp.rowCandidates = rowService
+	page := core.RowPage{Key: core.PageHome, ListOrder: true, Rows: []core.Row{
+		{ID: "raaaaaaaa", Source: core.RowSource{Kind: "continue-watching"}, Placement: core.RowPlacement{Mode: core.PlacementAuto}},
+		{ID: "rbbbbbbbb", Source: core.RowSource{Kind: "up-next"}, Placement: core.RowPlacement{Mode: core.PlacementAuto}},
+		{ID: "rcccccccc", Source: core.RowSource{Kind: "live"}, Placement: core.RowPlacement{Mode: core.PlacementAuto}},
+	}}
+	if _, err := a.personalize.SavePage(ctx, page); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, time.November, 21, 20, 0, 0, 0, time.Local)
+	req := frontend.RowRequest{Viewer: viewer, Placement: frontend.PlacementHome, Device: frontend.Device{ID: "client", Product: "Vela", Platform: "tvOS"}, Limit: 50}
+	client, err := snapshotRowCandidates(ctx, rowService, req, situationAt(req, at), "vela")
+	if err != nil || len(client) != 3 || len(client[1].Entries) != len(next) {
+		t.Fatalf("Vela snapshot = %+v, %v", client, err)
+	}
+	preview, err := a.personalize.PreviewPage(ctx, viewer, core.PageHome, core.PagePreviewRequest{At: at, Count: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := slices.DeleteFunc(preview.Rows, func(r core.HomeRow) bool { return r.Hidden })
+	if len(shown) != 3 || len(shown[0].Items) != 4 || len(shown[1].Items) != 4 || len(shown[2].Items) != 1 {
+		t.Fatalf("expected three populated preview rows: %+v", shown)
+	}
+	for i, title := range shown[1].Items {
+		if want := client[1].Entries[i+1].Title.Key; title.Key != want {
+			t.Errorf("Up Next item %d = %s, want %s", i, title.Key, want)
+		}
+	}
+	if got := shown[2].Items[0].Title; got != client[2].Entries[0].LiveChannel.Name {
+		t.Errorf("live preview title = %q", got)
+	}
+}

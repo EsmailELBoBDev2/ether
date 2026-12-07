@@ -307,21 +307,12 @@ func dedupeListTitles(rows []core.HomeRow, observe core.RowPreviewObserver) []co
 	for index := range rows {
 		row := &rows[index]
 		allowRepeats := row.Look.KeepWhole || activityRow(row.Kind)
-		var kept []core.Title
-		for i, title := range row.Items {
+		kept := withoutEarlierTitles(row, observe, func(title core.Title) string {
 			if !allowRepeats && claimedElsewhere(row, title) {
-				if kept == nil {
-					kept = append(make([]core.Title, 0, len(row.Items)-1), row.Items[:i]...)
-				}
-				if claim := claimed[title.Key]; observe != nil && claim.slot < row.Slot {
-					observe(row.HubID, title, "earlier_row", claim.hub)
-				}
-				continue
+				return claimed[title.Key].hub
 			}
-			if kept != nil {
-				kept = append(kept, title)
-			}
-		}
+			return ""
+		})
 		if kept != nil {
 			switch {
 			case len(kept) == 0:
@@ -334,6 +325,7 @@ func dedupeListTitles(rows []core.HomeRow, observe core.RowPreviewObserver) []co
 			row.Items, row.Hub.Items = kept, kept
 			row.Hub.CollectionEdited = true
 		}
+		row.Hub.Backfill = nil
 		if !row.Hidden {
 			claimTitles(row)
 		}

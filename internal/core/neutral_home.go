@@ -23,6 +23,7 @@ type HomeSituation struct {
 // Kind is the owner-layout identity (for example a collection rule), not a wire context.
 type NeutralHomeRow struct {
 	CollectionEdited bool
+	ItemLimit        int // Visible title count when Items includes dedupe alternatives.
 	ID, Title, Kind  string
 	// ProducerID identifies the source of a library projection whose ID is
 	// unique to the projection.

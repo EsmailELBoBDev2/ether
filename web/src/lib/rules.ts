@@ -518,9 +518,14 @@ export function isRuleComplete(rule: Rule): boolean {
   return isNonEmptyScalar(v);
 }
 
+function decadeLabel(value: string): string {
+  return /^\d{4}$/.test(value) ? t("{decade}s", { decade: value }) : value;
+}
+
 function listText(rule: Rule, values: unknown[], all: boolean): string {
   const labels = rule.label ? rule.label.split(", ").filter(Boolean) : [];
-  const shown = labels.length === values.length ? labels : values.map(String);
+  const names = labels.length === values.length ? labels : values.map(String);
+  const shown = rule.field === "decade" ? names.map(decadeLabel) : names;
   if (all || shown.length <= 3) return shown.join(", ");
   return tn(shown.length - 2, "{names} and {count} more", "{names} and {count} more", {
     names: shown.slice(0, 2).join(", "),
@@ -629,7 +634,12 @@ export function describeRule(rule: Rule, allValues = false): string {
   if (Array.isArray(v))
     return opPhrase(rule.op, meta?.kind, label, listText(rule, v, allValues) || "…");
   const text = rule.label || (v === "" || v === undefined || v === null ? "…" : String(v));
-  return opPhrase(rule.op, meta?.kind, label, `${text}${typeof v === "number" ? unit : ""}`);
+  return opPhrase(
+    rule.op,
+    meta?.kind,
+    label,
+    `${rule.field === "decade" ? decadeLabel(text) : text}${typeof v === "number" ? unit : ""}`,
+  );
 }
 
 /** "{field} {operator} {value}" as one translatable phrase per operator. */

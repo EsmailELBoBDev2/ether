@@ -346,6 +346,7 @@ type RowPaint struct {
 }
 
 type Row struct {
+	LayoutItemLimit  int // Entries can include alternatives until layout completes.
 	CollectionEdited bool
 	RankedTop10      bool
 	PreviewOnFocus   bool

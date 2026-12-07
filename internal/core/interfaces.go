@@ -437,6 +437,9 @@ type Hub struct {
 	// actual metadata and asks only for row placement.
 	ItemCount int `json:"itemCount,omitempty"`
 
+	// Backfill contains eligible alternatives for cross-row dedupe.
+	Backfill []Title `json:"-"`
+
 	// ItemBadges are localized labels specific to the title’s membership in this row.
 	ItemBadges map[RatingKey]string `json:"-"`
 	// CollectionEdited avoids applying the same row rules again in an adapter.

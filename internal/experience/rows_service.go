@@ -154,7 +154,7 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 			}
 			row.Items = nil
 			row.Handle, row.ImpressionID = "", ""
-			if len(entries) > limit {
+			if len(entries) > limit && (s.d.Layout == nil || row.LayoutItemLimit == 0) {
 				entries, row.More = entries[:limit], true
 			}
 			row.Entries = entries
@@ -220,7 +220,7 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 			}
 			// Preserve only entries already authorized in the source row. Layout
 			// may remove watched titles or trim a ranked selection.
-			if len(placement.Entries) != len(row.Entries) {
+			if row.LayoutItemLimit > 0 || len(placement.Entries) != len(row.Entries) {
 				allowed := make(map[core.NeutralEntryRef]frontend.RowEntry, len(row.Entries))
 				for _, entry := range row.Entries {
 					allowed[core.NeutralEntryRef{Kind: string(entry.Kind), ID: entryIdentity(entry)}] = entry
@@ -238,6 +238,7 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 				}
 				row.Entries = entries
 			}
+			row.LayoutItemLimit = 0
 			row.Layout, row.Style, row.Rank = placement.Layout, placement.Style, placement.Rank
 			row.PreviewOnFocus = placement.PreviewOnFocus
 			row.RankedTop10 = placement.RankedTop10

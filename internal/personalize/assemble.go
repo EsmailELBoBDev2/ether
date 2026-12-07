@@ -634,6 +634,18 @@ func (a *assembly) fill(visible, pinned []*rankedRow) []core.HomeRow {
 		for _, r := range kept {
 			items := picked[r]
 			row := a.homeRow(r, items, len(r.items) > len(items))
+			if a.plan != nil && a.plan.page.ListOrder && !a.dedupeExempt(r.c) &&
+				a.etherSpecs[r.hubID] == nil && supportsPosterBackfill(row) && len(r.items) > len(items) {
+				used := make(map[core.RatingKey]bool, len(items))
+				for _, item := range items {
+					used[item.t.Key] = true
+				}
+				for _, item := range r.items {
+					if !used[item.t.Key] {
+						row.Hub.Backfill = append(row.Hub.Backfill, item.t)
+					}
+				}
+			}
 			row.KeptRepeats = keptRepeats[r]
 			out = append(out, row)
 		}

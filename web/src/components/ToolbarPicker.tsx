@@ -192,7 +192,11 @@ export function ToolbarPicker<T extends string>({
                 aria-hidden
               />
               <Input
-                autoFocus
+                ref={(input) => {
+                  if (input && !input.closest("[role=menu]")?.contains(document.activeElement)) {
+                    input.focus({ preventScroll: true });
+                  }
+                }}
                 value={q}
                 onChange={(e) => setQ(e.currentTarget.value)}
                 placeholder={searchPlaceholder}

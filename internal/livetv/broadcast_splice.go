@@ -53,6 +53,7 @@ func startPump(parent context.Context, dec transcode.Decoder) *decoderPump {
 			select {
 			case p.ch <- pumped{frame, err}:
 			case <-ctx.Done():
+				frame.ReleaseVideo()
 				return
 			}
 			if err != nil {
@@ -66,6 +67,10 @@ func startPump(parent context.Context, dec transcode.Decoder) *decoderPump {
 func (p *decoderPump) close() {
 	if p != nil {
 		p.cancel()
+		if p.held != nil {
+			p.held.frame.ReleaseVideo()
+			p.held = nil
+		}
 		go p.dec.Close()
 	}
 }
@@ -94,6 +99,8 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 		select {
 		case <-ctx.Done():
 			return transcode.RawFrame{}, ctx.Err()
+		case <-d.life.Done():
+			return transcode.RawFrame{}, d.life.Err()
 		case r := <-d.cur.ch:
 			if r.err == nil {
 				return r.frame, nil
@@ -123,6 +130,8 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			}
 			if !d.replayed(r.frame) {
 				d.cand.held = &r
+			} else {
+				r.frame.ReleaseVideo()
 			}
 		case <-tick.C:
 		}
@@ -203,6 +212,10 @@ func (d *providerBroadcastDecoder) replayed(frame transcode.RawFrame) bool {
 func (d *providerBroadcastDecoder) Close() error {
 	if d.cancel != nil {
 		d.cancel()
+	}
+	if d.reopen != nil {
+		d.nextMu.Lock()
+		defer d.nextMu.Unlock()
 	}
 	d.cand.close()
 	if d.cur != nil {

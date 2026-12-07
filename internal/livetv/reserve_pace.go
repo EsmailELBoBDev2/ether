@@ -23,7 +23,7 @@ type reservePaceSource interface {
 }
 
 type pacedVideo struct {
-	video     []byte
+	picture   transcode.RawFrame
 	tags      []any
 	pts       time.Duration
 	valid     bool
@@ -91,6 +91,10 @@ func (p *reservePacer) reset(in *broadcastInput) {
 	p.baseIdx = 0
 	p.pcmIn = p.pcmIn[:0]
 	p.pcmOut = p.pcmOut[:0]
+	for i := range p.vidQueue {
+		p.vidQueue[i].picture.ReleaseVideo()
+	}
+	clear(p.vidQueue)
 	p.vidQueue = p.vidQueue[:0]
 }
 
@@ -379,6 +383,8 @@ func (p *reservePacer) next(in *broadcastInput, wantSamples int, tempo float64, 
 	emittedEnd := p.nextIdeal + float64(p.hop) - float64(remOut)*tempo
 	emittedMid := emittedEnd - 0.5*float64(wantSamples)*tempo
 	if len(p.vidQueue) > 1 && int64(math.Round(emittedMid)) >= p.vidQueue[0].endSample {
+		p.vidQueue[0].picture.ReleaseVideo()
+		p.vidQueue[0] = pacedVideo{}
 		p.vidQueue = p.vidQueue[1:]
 	}
 
@@ -394,19 +400,20 @@ func (p *reservePacer) next(in *broadcastInput, wantSamples int, tempo float64, 
 	freshVideo := !cur.emitted
 	cur.emitted = true
 	out := transcode.RawFrame{
-		Video:          cur.video,
 		PCM:            pcm,
 		SourcePTS:      cur.pts,
 		SourcePTSValid: cur.valid,
 		PolicyTags:     cur.tags,
 	}
+	out.SetVideoFrom(cur.picture)
 	return out, freshVideo, out.Video != nil
 }
 
 func (p *reservePacer) acceptFrame(f transcode.RawFrame) {
 	p.appendPCM(f.PCM)
+	f.PCM = nil
 	p.vidQueue = append(p.vidQueue, pacedVideo{
-		video:     f.Video,
+		picture:   f,
 		tags:      f.PolicyTags,
 		pts:       f.SourcePTS,
 		valid:     f.SourcePTSValid,

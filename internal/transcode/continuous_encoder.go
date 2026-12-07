@@ -112,7 +112,7 @@ func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, t
 			"tick", tick,
 			"err", err)
 	}
-	old.forceClose()
+	old.retire()
 	// Include every fully published pair before choosing the replacement sequence.
 	e.index.refresh()
 
@@ -225,10 +225,22 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 	go func() {
 		defer enc.workers.Done()
 		defer cleanup()
-		defer encCancel()
+		defer func() {
+			encCancel()
+			enc.writeMu <- struct{}{}
+			defer func() { <-enc.writeMu }()
+			for len(enc.frames) > 0 {
+				frame := <-enc.frames
+				frame.ReleaseVideo()
+			}
+		}()
+		var f RawFrame
+		var picture continuousPicture
+		defer f.ReleaseVideo()
+		defer picture.frame.ReleaseVideo()
 		defer func() {
 			if child != nil {
-				child.forceClose()
+				child.retire()
 			}
 		}()
 
@@ -247,7 +259,6 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 		}
 		var tick int64
 		for {
-			var f RawFrame
 			gotFrame := false
 			for !gotFrame {
 				var rtxDied <-chan struct{}
@@ -310,13 +321,17 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 					vch = nil
 				}
 				recovered := false
+				if vch != nil {
+					picture = continuousPicture{frame: f.RetainVideo(), tick: localTick}
+				}
 				for vch != nil || ach != nil {
 					var rtxDied <-chan struct{}
 					if child.rtx {
 						rtxDied = child.rtxDone
 					}
 					select {
-					case vch <- continuousPicture{f.Video, localTick}:
+					case vch <- picture:
+						picture.frame = RawFrame{}
 						vch = nil
 					case ach <- f.PCM:
 						ach = nil
@@ -356,10 +371,12 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 						vch, ach = nil, nil
 					}
 				}
+				picture.frame.ReleaseVideo()
 				if !recovered {
 					break
 				}
 			}
+			f.ReleaseVideo()
 			tick++
 		}
 	}()
@@ -469,13 +486,15 @@ func (m *Manager) continuousEncodeArgsAt(r EncoderRequest, s []*rawSocket, base 
 }
 
 func (e *continuousEncoder) Write(ctx context.Context, f RawFrame) error {
-	f.Video = append([]byte(nil), f.Video...)
+	video := append([]byte(nil), f.Video...)
+	f.videoBuffer = nil // Write borrows f, then owns only its copy.
+	f.Video = video
 	f.PCM = append([]byte(nil), f.PCM...)
 	return e.WriteShared(ctx, f)
 }
 
-// WriteShared transfers immutable buffers to the encoder. The continuous
-// switcher owns each completed picture/PCM tick and never mutates it again.
+// WriteShared queues immutable buffers and retains its own picture reference.
+// The caller still owns its reference and can release it after this returns.
 // A scheduling dip blocks this consumer, never the independent output clock.
 func (e *continuousEncoder) WriteShared(ctx context.Context, f RawFrame) error {
 	select {
@@ -489,11 +508,17 @@ func (e *continuousEncoder) WriteShared(ctx context.Context, f RawFrame) error {
 	if len(f.Video) != e.req.Source.Width*e.req.Source.Height*3/2 || len(f.PCM) != tickPCM(e.req.Source, e.tick) {
 		return errors.New("transcode: raw tick size mismatch")
 	}
+	if e.ctx.Err() != nil {
+		return e.writeError()
+	}
 	e.index.recordPolicy(e.tick, f.PolicyTags)
+	f = f.RetainVideo()
 	select {
 	case <-ctx.Done():
+		f.ReleaseVideo()
 		return ctx.Err()
 	case <-e.ctx.Done():
+		f.ReleaseVideo()
 		return e.writeError()
 	case e.frames <- f:
 		if e.tick == 0 {

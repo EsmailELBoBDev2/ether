@@ -700,7 +700,7 @@ func (p *providerBroadcastPlanner) startDecoder(ctx context.Context, link *stead
 	_, aired := p.lastAired[link.src.ID]
 	p.mu.Unlock()
 	reserve := p.s.stabilityReserve(p.channel) > 0
-	return p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: p.format, Live: true, PrimeLive: !aired && !reserve, ReserveStart: reserve && !liveEdge, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode})
+	return p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: p.format, Live: true, PoolVideo: true, PrimeLive: !aired && !reserve, ReserveStart: reserve && !liveEdge, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode})
 }
 
 func (s *Service) steadyDecodeVideo(link *steadyLink) *core.StreamInfo {
@@ -913,11 +913,14 @@ type providerBroadcastDecoder struct {
 	life          context.Context
 	cancel        context.CancelFunc
 	cur, cand     *decoderPump
+	nextMu        sync.Mutex // protects splice state during Next and Close
 	lastCandidate time.Time
 	changeAired   int64 // aired ticks at the previous distinct change
 }
 
 func (d *providerBroadcastDecoder) Next(ctx context.Context) (transcode.RawFrame, error) {
+	d.nextMu.Lock()
+	defer d.nextMu.Unlock()
 	if !d.passed && d.firstFrame > 0 {
 		remaining := d.firstFrame - time.Since(d.started)
 		if remaining <= 0 {
@@ -941,6 +944,7 @@ func (d *providerBroadcastDecoder) next(ctx context.Context) (transcode.RawFrame
 			return frame, err
 		}
 		if !frame.SourcePTSValid {
+			frame.ReleaseVideo()
 			return transcode.RawFrame{}, fmt.Errorf("live decoder did not report a source timestamp")
 		}
 		d.decodedAt.Store(time.Now().UnixNano())
@@ -955,6 +959,7 @@ func (d *providerBroadcastDecoder) next(ctx context.Context) (transcode.RawFrame
 			d.planner.mu.Unlock()
 			if seen && frame.SourcePTS <= floor && floor-frame.SourcePTS < steadyClockReset && time.Duration(d.skipped)*d.frame < steadyReplayLimit {
 				d.skipped++
+				frame.ReleaseVideo()
 				continue
 			}
 			d.passed = true

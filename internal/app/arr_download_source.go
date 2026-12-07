@@ -27,15 +27,16 @@ func (s arrDownloadSource) Prepare(ctx context.Context, grab arrdownload.Grab) (
 	}
 	name := strings.TrimSuffix(grab.Name, ".nzb")
 	data := grab.Data
+	var submitted core.Release
 	if grab.URL != "" {
 		if s.app.indexers == nil {
 			return arrdownload.Prepared{}, errors.New("Configure an Ether indexer for the NZB URL")
 		}
-		_, fetched, err := s.app.indexers.ResolveArrURL(ctx, grab.URL, name, core.ProtocolUsenet)
+		resolved, fetched, err := s.app.indexers.ResolveArrURL(ctx, grab.URL, name, core.ProtocolUsenet)
 		if err != nil {
 			return arrdownload.Prepared{}, errors.New("Ether could not fetch the NZB through a configured indexer")
 		}
-		data = fetched
+		submitted, data = resolved, fetched
 	}
 	doc, err := nzb.Parse(data)
 	if err != nil {
@@ -52,7 +53,7 @@ func (s arrDownloadSource) Prepare(ctx context.Context, grab arrdownload.Grab) (
 	}
 	// Record the submitted identity even if this NZB was already in the vault.
 	// Completed download links can depend on the descriptor indefinitely.
-	rel := core.Release{ID: doc.ContentID(), Name: name, Info: releaseparse.Parse(name), Protocol: core.ProtocolUsenet, IndexerID: "import:arr", Indexer: "Servarr"}
+	rel := core.Release{ID: doc.ContentID(), Name: name, Info: releaseparse.Parse(name), Protocol: core.ProtocolUsenet, IndexerID: "import:arr", Indexer: "Servarr", TitleIDs: submitted.TitleIDs, TitleIDsEchoed: submitted.TitleIDsEchoed, Private: submitted.Private}
 	key, err := s.app.vault.Put(ctx, vault.PutRequest{Release: rel, NZB: data, Source: "import:arr"})
 	if err != nil {
 		return arrdownload.Prepared{}, errors.New("Ether could not store the NZB in its vault")
@@ -61,8 +62,10 @@ func (s arrDownloadSource) Prepare(ctx context.Context, grab arrdownload.Grab) (
 	if err != nil {
 		return arrdownload.Prepared{}, errors.New("Ether could not read the NZB vault entry")
 	}
-	rel = vault.ReleaseFor(entry)
-	rel.Name, rel.Info = name, releaseparse.Parse(name)
+	stored := vault.ReleaseFor(entry)
+	stored.Name, stored.Info = rel.Name, rel.Info
+	stored.TitleIDs, stored.TitleIDsEchoed, stored.Private = rel.TitleIDs, rel.TitleIDsEchoed, entry.Private || rel.Private
+	rel = stored
 	return arrdownload.Prepared{ID: rel.ID, Name: name, Release: rel}, nil
 }
 
@@ -106,7 +109,8 @@ func (s arrDownloadSource) prepareTorrent(ctx context.Context, grab arrdownload.
 	}
 	// Persist only the descriptor required to use the existing debrid cache.
 	rel = core.Release{ID: "arr-torrent-" + hash, Protocol: core.ProtocolTorrent, Name: rel.Name,
-		Info: releaseparse.Parse(rel.Name), InfoHash: hash, MagnetURL: newznab.BareMagnet(hash), Private: rel.Private}
+		Info: releaseparse.Parse(rel.Name), InfoHash: hash, MagnetURL: newznab.BareMagnet(hash), Private: rel.Private,
+		TitleIDs: rel.TitleIDs, TitleIDsEchoed: rel.TitleIDsEchoed}
 	return arrdownload.Prepared{ID: hash, Name: rel.Name, Release: rel}, nil
 }
 

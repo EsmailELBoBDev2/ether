@@ -545,6 +545,31 @@ func (s *Service) PreferredRelease(req core.ResolveRequest) (string, bool) {
 	return pin.Release.ID, true
 }
 
+// MappedArrGrab returns the locally imported Ether download for a new Auto
+// start. The broker uses it before binding an echoed or remembered release.
+func (s *Service) MappedArrGrab(ctx context.Context, req core.ResolveRequest) string {
+	if req.Title == nil || req.Client.Download || usenetOnlyConfigured(s.resolverCfg()) {
+		return ""
+	}
+	for _, rel := range s.arrFilesFor(ctx, s.searchRequest(ctx, req.Title)) {
+		if s.usableArrGrab(req.Title.Key, rel) {
+			return rel.ID
+		}
+	}
+	return ""
+}
+
+func (s *Service) arrFilesFor(ctx context.Context, req core.SearchRequest) []core.Release {
+	if provider, ok := s.indexer.(core.ArrFileIndexer); ok {
+		return provider.ArrFileReleases(ctx, req)
+	}
+	return nil
+}
+
+func (s *Service) usableArrGrab(key core.RatingKey, rel core.Release) bool {
+	return rel.ArrGrabID != "" && !s.isBadRelease(rel) && !s.rejectedFor(key, rel)
+}
+
 func pinCandidateTrace(rel core.Release) CandidateTrace {
 	return CandidateTrace{IndexerID: rel.IndexerID, ReleaseID: rel.ID, Name: rel.Name,
 		Indexer: rel.Indexer, Size: rel.Size, Height: rel.Info.Height, Pinned: true}

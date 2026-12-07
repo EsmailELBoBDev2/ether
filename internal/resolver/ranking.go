@@ -66,6 +66,9 @@ func compareCandidates(a, b candidate) bool {
 	if a.audioUnverified != b.audioUnverified {
 		return !a.audioUnverified
 	}
+	if a.audioEvidence != b.audioEvidence {
+		return a.audioEvidence > b.audioEvidence
+	}
 	if a.trackPreference != b.trackPreference {
 		return a.trackPreference > b.trackPreference
 	}
@@ -406,7 +409,7 @@ func weakerPlaybackPreference(played, lead candidate) bool {
 }
 
 func sameProfilePreferenceTier(a, b candidate) bool {
-	return a.seasonEvidence == b.seasonEvidence && a.rangeFit == b.rangeFit && a.videoPenalty == b.videoPenalty && a.audioPenalty == b.audioPenalty && a.trackPreference == b.trackPreference && a.audioUnverified == b.audioUnverified && a.localFirst == b.localFirst && a.belowScore == b.belowScore && a.fallback == b.fallback &&
+	return a.audioEvidence == b.audioEvidence && a.seasonEvidence == b.seasonEvidence && a.rangeFit == b.rangeFit && a.videoPenalty == b.videoPenalty && a.audioPenalty == b.audioPenalty && a.trackPreference == b.trackPreference && a.audioUnverified == b.audioUnverified && a.localFirst == b.localFirst && a.belowScore == b.belowScore && a.fallback == b.fallback &&
 		(!a.belowScore || a.counted == b.counted) && (!a.fallback || a.keys.height == b.keys.height)
 }
 

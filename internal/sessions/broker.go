@@ -993,8 +993,8 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	autoRelease := req.Intent.AutoVersion && detail == nil
 	if release != "" && !selectedDisc && !discStart && req.ExpectedSourceETag == "" && (autoRelease || rememberedFallback) {
 		if pins, ok := b.deps.Playback.(interface {
-			AutomaticSourceMatchesPin(*core.Title, *core.User, core.ClientCaps, string) bool
-		}); ok && !pins.AutomaticSourceMatchesPin(title, v, req.Caps, release) {
+			AutomaticSourceMatchesPin(context.Context, *core.Title, *core.User, core.ClientCaps, string) bool
+		}); ok && !pins.AutomaticSourceMatchesPin(ctx, title, v, req.Caps, release) {
 			release, prepareExact, rememberedFallback = "", false, false
 			req.Intent.ExactVersion = false
 		}

@@ -15,6 +15,7 @@ import (
 )
 
 type candidate struct {
+	audioEvidence      core.AudioEvidence
 	media              core.MediaInfo
 	rangeFit           int
 	sourcePreferred    bool     // source routing deliberately selected this candidate as the leader
@@ -189,6 +190,9 @@ func (s *Service) resolutionSkipping(key core.RatingKey, cands []candidate, winn
 			return a.cutRank - b.cutRank
 		}
 		x, y := cands[a.index], cands[b.index]
+		if x.audioEvidence != y.audioEvidence {
+			return int(y.audioEvidence - x.audioEvidence)
+		}
 		if x.keys.position != y.keys.position {
 			return y.keys.position - x.keys.position
 		}

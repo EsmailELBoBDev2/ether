@@ -1363,6 +1363,40 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if failedPreference != "" {
 		exclude[failedPreference] = true
 	}
+	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
+	localFiles := s.arrFilesFor(ctx, sreq)
+	// Arr can import an Ether download after the grab-time catalogue match
+	// missed. The mapped, authenticated stream file ties that grab to this
+	// title even when the release name alone could not.
+	if pin == nil && playbackSearch(ctx) && !req.PreferredOnly && core.IsAutoVersionSelector(req.Prefer) &&
+		!req.Client.Download && !core.DiscNavigation(ctx) {
+		localFiles = slices.DeleteFunc(localFiles, func(rel core.Release) bool {
+			return rel.ArrGrabID != "" && (exclude[rel.ArrGrabID] || excludedByRelease(req.ExcludeReleases, rel))
+		})
+		for _, rel := range localFiles {
+			if !s.usableArrGrab(t.Key, rel) || exclude[rel.ID] || !route.allowsExplicit(rel) {
+				continue
+			}
+			pick := req
+			pick.Prefer, pick.PreferredOnly = rel.ID, true
+			ct := pinCandidateTrace(rel)
+			ct.Pinned = false
+			trace.Candidates = append(trace.Candidates, ct)
+			cands := []candidate{{rel: rel, trace: len(trace.Candidates) - 1, langOK: true}}
+			if out, err := s.resolvePreferred(ctx, pick, nil, cands, &trace, 1); err == nil && out.resolution != nil {
+				if autoVersion(req.Prefer) {
+					selector, slotRelease = req.Prefer, rel.ID
+				}
+				return out.resolution, nil
+			} else if ctx.Err() != nil || errors.Is(err, core.ErrPreparing) {
+				return nil, err
+			}
+			core.NoteSearchIncomplete(ctx)
+			exclude[rel.ID] = true
+			req.Exclude = append(slices.Clone(req.Exclude), rel.ID)
+			trace.Err = ""
+		}
+	}
 	titleVC := s.viewerTitleChoiceForResolve(req, exclude)
 	if titleVC != nil && !route.allowsExplicit(titleVC.Release) {
 		titleVC = nil
@@ -1403,7 +1437,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			resolveErr = inconclusive.continuation(resolveErr, &trace)
 		}
 	}()
-	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
 	forgotten := false
 	if s.vault != nil {
 		key := searchCacheKey(searchRequestFor(t))
@@ -1426,10 +1459,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		core.NotePrivate(ctx, prepared.Alternates)
 	}
 	hdrAuto := velaHDRSourcePreference(req.Client, profile) && core.IsAutoVersionSelector(req.Prefer)
-	var localFiles []core.Release
-	if provider, ok := s.indexer.(core.ArrFileIndexer); ok {
-		localFiles = provider.ArrFileReleases(ctx, sreq)
-	}
 	preferLocal := s.resolverCfg().PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer)
 	library, hit, retry, libErr := s.libraryCandidates(ctx, req, sreq, profile, fp, &trace, forgotten || hdrAuto || preferLocal || playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer))
 	library = append(library, localFiles...)
@@ -2967,7 +2996,8 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			return rankDevicePlayback(ranked, env.rcfg.PreferDirectVersions, pinID, true, nil, mobileAuto(req.Client)), false, titleRej, nil
 		}
 	}
-	captureRanking := reuseRanking && !menu && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil
+	captureRanking := reuseRanking && !menu && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
+		!core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio()
 	policy, hot, exclude, rcfg, wanted, accepted := env.policy, env.hot, env.exclude, env.rcfg, env.wanted, env.accepted
 	deviceCaps, deviceRemoteCap := devicePlaybackCaps(req.Client, remoteCap, videoOff)
 	if !req.Client.Download && core.IsAutoVersionSelector(req.Prefer) && req.Client.PreferredSourceHeight >= 720 {
@@ -3405,7 +3435,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if addonOrdered {
 			cf = 0
 		}
-		cands = append(cands, candidate{media: probe, rangeFit: ct.rangeFit, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, subtitlePriority: subtitlePriority, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		cands = append(cands, candidate{audioEvidence: core.PlaybackAudioSearch(ctx).Evidence(rel, probe), media: probe, rangeFit: ct.rangeFit, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, subtitlePriority: subtitlePriority, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	if env.seaDex != nil && len(cands) > 0 {
 		s.addSeaDexScores(env.seaDex, cands, trace)

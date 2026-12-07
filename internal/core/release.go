@@ -83,6 +83,9 @@ type ReleaseInfo struct {
 
 // Release is an indexer search result for a title.
 type Release struct {
+	// ArrGrabID identifies an authenticated Ether download behind a mapped Arr file.
+	ArrGrabID string `json:"-"`
+
 	// ScopedQueueKey and ScopedQueueLimit are assigned by the ticket host.
 	ScopedQueueKey   string      `json:"-"`
 	ScopedQueueLimit int64       `json:"-"`

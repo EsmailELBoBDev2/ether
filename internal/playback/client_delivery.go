@@ -1,6 +1,10 @@
 package playback
 
-import "github.com/braedonsaunders/ether/internal/core"
+import (
+	"context"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
 
 // ObserveClientThroughput receives accepted timeline evidence for an actual
 // playback session. Its client identity comes from playback admission.
@@ -48,8 +52,24 @@ func (m *Manager) clientDeliveryBudget(s *session) int {
 
 // AutomaticSourceMatchesPin checks a client-echoed Auto release before the
 // broker turns it into an exact source binding.
-func (m *Manager) AutomaticSourceMatchesPin(title *core.Title, user *core.User, caps core.ClientCaps, releaseID string) bool {
+func (m *Manager) AutomaticSourceMatchesPin(ctx context.Context, title *core.Title, user *core.User, caps core.ClientCaps, releaseID string) bool {
 	req := core.ResolveRequest{Title: title, Client: caps, User: user}
 	id, eligible := m.preferredReleaseRequest(req)
-	return m.ownerPinAllowsRequest(req, releaseID) && (!eligible || id == releaseID) && (eligible || id != releaseID)
+	if !m.ownerPinAllowsRequest(req, releaseID) {
+		return false
+	}
+	if id != "" {
+		return eligible == (id == releaseID)
+	}
+	if !m.ownerPinAllowsRequest(req, "") {
+		return true
+	}
+	if grabs, ok := m.deps.Resolver.(interface {
+		MappedArrGrab(context.Context, core.ResolveRequest) string
+	}); ok {
+		if id := grabs.MappedArrGrab(ctx, req); id != "" {
+			return id == releaseID
+		}
+	}
+	return true
 }

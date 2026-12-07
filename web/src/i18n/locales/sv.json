@@ -42,6 +42,7 @@
   "m_00219957b88355": "{row} ändrad för {viewer}",
   "m_0021ca7dc11684": "Varje vald leverantörsgrupp blir en flik i Plex-guiden.",
   "m_0022c6a2f3b23b": "En ny Ether-version publiceras; en varning per version.",
+  "m_002379a05363e5": "När du sparar ändras bara sidan för {viewer}",
   "m_0023a1b2b9e0f8": "Cirka {available} tillgängligt. Dina senaste strömmar använder {typical}.",
   "m_0024d7c851d073": "Undertexternas utseende",
   "m_0026ab68ac9cae": "Cachekontroller per dag",
@@ -735,6 +736,7 @@
   "m_02076f3d342967": "Följ varje matchande gren",
   "m_020893f458fa49": "Välj en startpunkt. Du får koden, livedata och en förhandsvisning; inget ändras förrän du installerar.",
   "m_02089a9513f120": "segment",
+  "m_0209307ea2675e": "Visas är antalet titlar i förhandsvisningen. I samlingen är antalet titlar som återstår efter gränsen. Matchar är antalet titlar som uppfyller reglerna före gränsen.",
   "m_02099c12b48fd1": "Ursprungskälla",
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Topprankade 2024-utgåvor från Rotten Tomatoes val vid årets slut.",
@@ -1483,7 +1485,6 @@
   "m_03fe99714e672d": "Ta bort guide",
   "m_0400469a472c0a": "Visar endast tvingade undertexter för främmandespråkiga delar och skyltar.",
   "m_04022e9726e575": "{name} hämtar nu sin programinformation från {guide}",
-  "m_04029a0d89758e": "Justering",
   "m_0402ddc169be68": "Misslyckanden",
   "m_0402e061cd6900": "Science fiction eller fantasy, kritiskt älskad.",
   "m_0404051546df86": {
@@ -1795,7 +1796,6 @@
   "m_04d516c998a917": "Smart hushållsmix",
   "m_04d68ad225b78a": "Visas som ett filmbibliotek",
   "m_04d6da1f1afe82": "Ether har med de program som behövs. Ändra en sökväg bara om du har installerat en egen kopia.",
-  "m_04d6dfd107e2c3": "Skapa en ny samling",
   "m_04d7ddcbba86e8": {
     "one": "Visar de nyaste {shown} av {count} beslut.",
     "other": "Visar de nyaste {shown} av {count} beslut."
@@ -5056,6 +5056,7 @@
   "m_0dbdefec306063": "öppna",
   "m_0dc04e2a6cdd55": "Kan fortfarande öppna alla bibliotek",
   "m_0dc0554eb70340": "Definitions-YAML",
+  "m_0dc1cc4523d3cd": "När du sparar ändras sidorna för flera tittare",
   "m_0dc22a4d63d0e9": "Sök efter filmer för att bygga programordningen. Använd en samling eller genrer för att ta med TV-avsnitt.",
   "m_0dc3227e04ef42": "{label} (från {owner})",
   "m_0dc345a1c28fe6": "Kopiera token",
@@ -5243,7 +5244,6 @@
   "m_0e5322a9e0a5e3": "Lägg till som rad",
   "m_0e53f44ac90e1e": "Skicka svarstider och Usenet-aktivitet till din OpenTelemetry-mottagare. Ändringarna börjar gälla när Ether startas om.",
   "m_0e54545b232a4e": "Proxy otillgänglig",
-  "m_0e54d9bed8cc15": "Använd den här listan",
   "m_0e55365789fb94": "Inte kopplad",
   "m_0e568a753a8ea4": "kvalitetsregel",
   "m_0e56edadca55be": "Ingen epokpreferens ännu.",
@@ -7479,6 +7479,7 @@
   "m_142a993e2fe273": "Inga misslyckade anrop.",
   "m_142be0b078a282": "{field} är inte {value}",
   "m_142d2fe3ef8ae4": "Angiven av miljövariabeln {name}: {url}. Ether publicerar endast den här adressen. Ta bort variabeln för att ändra de här inställningarna här.",
+  "m_142d347ae9d51f": "När du sparar ändras sidan för alla",
   "m_142dc96877ea88": "Stäng av ljud",
   "m_142e7fa174a9b9": "Körningar",
   "m_142eca5b6657e8": "Affischvy",
@@ -9286,6 +9287,7 @@
   "m_18fb9645a55872": "Spela in serien",
   "m_18fdbda3ab5383": "källans ordning",
   "m_18ff5b7f3cc1a3": "Personer och berättelser",
+  "m_18ff9220abafac": "Så väljer Ether rader",
   "m_18ffe6d8143d68": {
     "one": "Tablå för {count} kanal",
     "other": "Tablå för {count} kanaler"
@@ -10434,6 +10436,7 @@
   "m_1c35d03839b14f": "QoS",
   "m_1c36aaa91c20a0": "Använd {path}",
   "m_1c36f061881f3b": "Den här tittarens befintliga gränser för åldersgräns och bibliotek gäller även guiden och varje kanal.",
+  "m_1c38ae6b5b8130": "Nya ändringar gäller den här tittarens sida.",
   "m_1c39b4bafd194f": "{field} namn {n}",
   "m_1c39eacee8e5ef": "Visa i Samlingar",
   "m_1c3b1d4a7a6c19": "Halv hastighet",

@@ -5,7 +5,7 @@ import { Artwork } from "../../components/Artwork";
 import { t } from "../../i18n";
 import { api } from "../../lib/api";
 import type { CollectionPreview, CollectionSpec } from "../../lib/contract";
-import { previewCount } from "./collectionStatus";
+import { previewCount, previewCountHelp } from "./collectionStatus";
 import "../plugins/stage.css";
 import "./describe.css";
 
@@ -112,7 +112,10 @@ export function DescribeWall({
             <h3 className="min-w-0 truncate text-base font-semibold text-fg">
               {spec?.name || t("Untitled collection")}
             </h3>
-            <span className="shrink-0 text-sm tabular-nums text-fg-muted">
+            <span
+              className="shrink-0 text-sm tabular-nums text-fg-muted"
+              title={shown.key === specKey ? previewCountHelp() : undefined}
+            >
               {shown.key === specKey ? previewCount({ ...shown, items }) : t("Updating preview")}
             </span>
             <Button className="ml-auto shrink-0" variant="outline" size="sm" onClick={onShowMore}>

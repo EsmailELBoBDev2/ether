@@ -42,6 +42,7 @@
   "m_00219957b88355": "{row} muutettu katsojalle {viewer}",
   "m_0021ca7dc11684": "Jokaisesta valitusta palveluntarjoajan ryhmästä tulee välilehti Plex-oppaaseen.",
   "m_0022c6a2f3b23b": "Uusi Ether-versio julkaistaan; yksi hälytys versiota kohden.",
+  "m_002379a05363e5": "Tallennus muuttaa vain katsojan {viewer} sivua",
   "m_0023a1b2b9e0f8": "Käytettävissä noin {available}. Viimeaikainen suoratoistosi käyttää {typical}.",
   "m_0024d7c851d073": "Tekstityksen ulkoasu",
   "m_0026ab68ac9cae": "Välimuistitarkistukset päivittäin",
@@ -735,6 +736,7 @@
   "m_02076f3d342967": "Seuraa jokaista täsmäävää haaraa",
   "m_020893f458fa49": "Valitse lähtökohta. Saat koodin, live-dataa ja esikatselun; mikään ei muutu ennen asennusta.",
   "m_02089a9513f120": "lohkoa",
+  "m_0209307ea2675e": "Näytetty kertoo esikatselussa näkyvien nimikkeiden määrän. Kokoelmassa kertoo määrän rajan soveltamisen jälkeen. Täsmää kertoo, kuinka moni nimike täyttää säännöt ennen rajoitusta.",
   "m_02099c12b48fd1": "Alkuperäinen lähde",
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Parhaiten arvioidut vuoden 2024 julkaisut Rotten Tomatoesin vuoden lopun valinnoista.",
@@ -1483,7 +1485,6 @@
   "m_03fe99714e672d": "Poista opas",
   "m_0400469a472c0a": "Näyttää vain pakotetut tekstitykset vieraskielisissä kohdissa ja kylteissä.",
   "m_04022e9726e575": "Kanava {name} saa nyt ohjelmatiedot lähteestä {guide}",
-  "m_04029a0d89758e": "Viritys",
   "m_0402ddc169be68": "Epäonnistumiset",
   "m_0402e061cd6900": "Tieteiskirjallisuus tai fantasia, kriittisesti rakastettu.",
   "m_0404051546df86": {
@@ -1795,7 +1796,6 @@
   "m_04d516c998a917": "Älykäs kotitalouden yhdistelmä",
   "m_04d68ad225b78a": "Näytetään elokuvakirjastona",
   "m_04d6da1f1afe82": "Ether sisältää tarvitsemansa ohjelmat. Vaihda polku vain, jos olet asentanut oman kopion.",
-  "m_04d6dfd107e2c3": "Luo uusi kokoelma",
   "m_04d7ddcbba86e8": {
     "one": "Näytetään uusimmat {shown} / {count} päätöksestä.",
     "other": "Näytetään uusimmat {shown} / {count} päätöksestä."
@@ -5056,6 +5056,7 @@
   "m_0dbdefec306063": "avaa",
   "m_0dc04e2a6cdd55": "Voi yhä avata kaikki kirjastot",
   "m_0dc0554eb70340": "Määrityksen YAML",
+  "m_0dc1cc4523d3cd": "Tallennus muuttaa useiden katsojien sivuja",
   "m_0dc22a4d63d0e9": "Hae elokuvia rakentaaksesi lähetysjärjestyksen. Käytä kokoelmaa tai lajityyppejä sisällyttääksesi TV-jaksot.",
   "m_0dc3227e04ef42": "{label} (lähde: {owner})",
   "m_0dc345a1c28fe6": "Kopioi token",
@@ -5243,7 +5244,6 @@
   "m_0e5322a9e0a5e3": "Lisää riviksi",
   "m_0e53f44ac90e1e": "Lähetä pyyntöjen kesto ja Usenet-toiminta OpenTelemetry-keräimeesi. Muutokset tulevat voimaan, kun Ether käynnistetään uudelleen.",
   "m_0e54545b232a4e": "Välityspalvelin ei ole käytettävissä",
-  "m_0e54d9bed8cc15": "Käytä tätä listaa",
   "m_0e55365789fb94": "Ei lunastettu",
   "m_0e568a753a8ea4": "laatusääntö",
   "m_0e56edadca55be": "Ei vielä aikakausisuosiota.",
@@ -7479,6 +7479,7 @@
   "m_142a993e2fe273": "Ei epäonnistuneita kutsuja.",
   "m_142be0b078a282": "{field} ei ole {value}",
   "m_142d2fe3ef8ae4": "Ympäristömuuttujan {name} asettama: {url}. Ether julkaisee vain tämän osoitteen. Poista muuttuja, jos haluat muuttaa näitä asetuksia täällä.",
+  "m_142d347ae9d51f": "Tallennus muuttaa kaikille yhteistä sivua",
   "m_142dc96877ea88": "Mykistä ääni",
   "m_142e7fa174a9b9": "Ajot",
   "m_142eca5b6657e8": "Julistenäkymä",
@@ -9286,6 +9287,7 @@
   "m_18fb9645a55872": "Tallenna sarja",
   "m_18fdbda3ab5383": "lähteen järjestys",
   "m_18ff5b7f3cc1a3": "Tekijät ja tarinat",
+  "m_18ff9220abafac": "Miten Ether valitsee rivit",
   "m_18ffe6d8143d68": {
     "one": "Opas {count} kanavalle",
     "other": "Opas {count} kanavalle"
@@ -10434,6 +10436,7 @@
   "m_1c35d03839b14f": "QoS",
   "m_1c36aaa91c20a0": "Käytä polkua {path}",
   "m_1c36f061881f3b": "Tämän katselijan olemassa olevat ikäraja- ja kirjastorajoitukset koskevat myös opasta ja jokaista kanavaa.",
+  "m_1c38ae6b5b8130": "Uudet muutokset koskevat tämän katsojan sivua.",
   "m_1c39b4bafd194f": "{field}: nimi {n}",
   "m_1c39eacee8e5ef": "Näytä kokoelmissa",
   "m_1c3b1d4a7a6c19": "Puolinopeus",

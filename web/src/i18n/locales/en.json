@@ -42,6 +42,7 @@
   "m_00219957b88355": "Changed {row} for {viewer}",
   "m_0021ca7dc11684": "Each selected provider group becomes a tab in the Plex guide.",
   "m_0022c6a2f3b23b": "A new Ether release is published; one alert per version.",
+  "m_002379a05363e5": "Saving changes {viewer}’s page only",
   "m_0023a1b2b9e0f8": "About {available} available. Your recent streams use {typical}.",
   "m_0024d7c851d073": "Subtitle appearance",
   "m_0026ab68ac9cae": "Cache checks each day",
@@ -735,6 +736,7 @@
   "m_02076f3d342967": "Follow every matching branch",
   "m_020893f458fa49": "Pick a starting point. You get the code, live data and a preview; nothing changes until you install.",
   "m_02089a9513f120": "chunks",
+  "m_0209307ea2675e": "Shown is the number of titles in this preview. In collection is the number kept after applying the limit. Match is the number that fit the rules before the limit.",
   "m_02099c12b48fd1": "Original source",
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Top-rated 2024 releases from Rotten Tomatoes end-of-year picks.",
@@ -1483,7 +1485,6 @@
   "m_03fe99714e672d": "Remove guide",
   "m_0400469a472c0a": "Shows only forced subtitles for foreign-language parts and signs.",
   "m_04022e9726e575": "{name} now takes its listings from {guide}",
-  "m_04029a0d89758e": "Tuning",
   "m_0402ddc169be68": "Failures",
   "m_0402e061cd6900": "Science fiction or fantasy, critically loved.",
   "m_0404051546df86": {
@@ -1795,7 +1796,6 @@
   "m_04d516c998a917": "Smart household blend",
   "m_04d68ad225b78a": "Shown as a movie library",
   "m_04d6da1f1afe82": "Ether includes the programs it needs. Change a path only if you installed your own copy.",
-  "m_04d6dfd107e2c3": "Create a new collection",
   "m_04d7ddcbba86e8": {
     "one": "Showing the newest {shown} of {count} decision.",
     "other": "Showing the newest {shown} of {count} decisions."
@@ -5063,6 +5063,7 @@
   "m_0dbdefec306063": "open",
   "m_0dc04e2a6cdd55": "Can still open every library",
   "m_0dc0554eb70340": "Definition YAML",
+  "m_0dc1cc4523d3cd": "Saving changes pages for multiple viewers",
   "m_0dc22a4d63d0e9": "Search for movies to build the running order. Use a collection or genres to include TV episodes.",
   "m_0dc3227e04ef42": "{label} (from {owner})",
   "m_0dc345a1c28fe6": "Copy token",
@@ -5250,7 +5251,6 @@
   "m_0e5322a9e0a5e3": "Add as a row",
   "m_0e53f44ac90e1e": "Send request timings and Usenet activity to your OpenTelemetry collector. Changes apply after Ether restarts.",
   "m_0e54545b232a4e": "Proxy unavailable",
-  "m_0e54d9bed8cc15": "Use this list",
   "m_0e55365789fb94": "Not claimed",
   "m_0e568a753a8ea4": "quality rule",
   "m_0e56edadca55be": "No era preference yet.",
@@ -7486,6 +7486,7 @@
   "m_142a993e2fe273": "No failed calls.",
   "m_142be0b078a282": "{field} is not {value}",
   "m_142d2fe3ef8ae4": "Set by the {name} environment variable: {url}. Ether publishes only this address. Unset the variable to change these settings here.",
+  "m_142d347ae9d51f": "Saving changes the Everyone page",
   "m_142dc96877ea88": "Mute sound",
   "m_142e7fa174a9b9": "Runs",
   "m_142eca5b6657e8": "Poster view",
@@ -9296,6 +9297,7 @@
   "m_18fb9645a55872": "Record series",
   "m_18fdbda3ab5383": "source order",
   "m_18ff5b7f3cc1a3": "People & stories",
+  "m_18ff9220abafac": "How Ether picks rows",
   "m_18ffe6d8143d68": {
     "one": "Guide for {count} channel",
     "other": "Guide for {count} channels"
@@ -10449,6 +10451,7 @@
   "m_1c35d03839b14f": "QoS",
   "m_1c36aaa91c20a0": "Use {path}",
   "m_1c36f061881f3b": "This viewer's existing rating and library limits also apply to the guide and every channel.",
+  "m_1c38ae6b5b8130": "Switches new edits to this viewer’s page.",
   "m_1c39b4bafd194f": "{field} name {n}",
   "m_1c39eacee8e5ef": "Show in Collections",
   "m_1c3b1d4a7a6c19": "Half speed",

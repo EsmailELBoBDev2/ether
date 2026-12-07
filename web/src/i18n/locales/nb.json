@@ -42,6 +42,7 @@
   "m_00219957b88355": "{row} endret for {viewer}",
   "m_0021ca7dc11684": "Hver valgte leverandørgruppe blir en fane i Plex-guiden.",
   "m_0022c6a2f3b23b": "En ny Ether-versjon publiseres; ett varsel per versjon.",
+  "m_002379a05363e5": "Lagring endrer bare siden til {viewer}",
   "m_0023a1b2b9e0f8": "Omtrent {available} tilgjengelig. De siste strømmene dine bruker {typical}.",
   "m_0024d7c851d073": "Utseende på undertekst",
   "m_0026ab68ac9cae": "Hurtigbuffersjekker per dag",
@@ -735,6 +736,7 @@
   "m_02076f3d342967": "Følg hver gren som samsvarer",
   "m_020893f458fa49": "Velg et utgangspunkt. Du får koden, live data og en forhåndsvisning; ingenting endres før du installerer.",
   "m_02089a9513f120": "biter",
+  "m_0209307ea2675e": "Vist er antall titler i forhåndsvisningen. I samlingen er antallet etter at grensen er brukt. Treff er antall titler som oppfyller reglene før grensen.",
   "m_02099c12b48fd1": "Opprinnelig kilde",
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Topprangerte 2024-utgivelser fra Rotten Tomatoes valg for slutten av året.",
@@ -1483,7 +1485,6 @@
   "m_03fe99714e672d": "Fjern guide",
   "m_0400469a472c0a": "Viser kun tvungne undertekster for fremmedspråklige deler og skilt.",
   "m_04022e9726e575": "{name} henter nå programoppføringene fra {guide}",
-  "m_04029a0d89758e": "Justering",
   "m_0402ddc169be68": "Feil",
   "m_0402e061cd6900": "Science fiction eller fantasy, kritisk elsket.",
   "m_0404051546df86": {
@@ -1795,7 +1796,6 @@
   "m_04d516c998a917": "Smart husholdningsmiks",
   "m_04d68ad225b78a": "Vises som et filmbibliotek",
   "m_04d6da1f1afe82": "Ether har med programmene det trenger. Endre en sti bare hvis du har installert din egen kopi.",
-  "m_04d6dfd107e2c3": "Opprett en ny samling",
   "m_04d7ddcbba86e8": {
     "one": "Viser de nyeste {shown} av {count} beslutning.",
     "other": "Viser de nyeste {shown} av {count} beslutninger."
@@ -5056,6 +5056,7 @@
   "m_0dbdefec306063": "åpne",
   "m_0dc04e2a6cdd55": "Kan fortsatt åpne alle biblioteker",
   "m_0dc0554eb70340": "Definisjons-YAML",
+  "m_0dc1cc4523d3cd": "Lagring endrer sidene til flere seere",
   "m_0dc22a4d63d0e9": "Søk etter filmer for å bygge sendefølgen. Bruk en samling eller sjangre for å ta med TV-episoder.",
   "m_0dc3227e04ef42": "{label} (fra {owner})",
   "m_0dc345a1c28fe6": "Kopier token",
@@ -5243,7 +5244,6 @@
   "m_0e5322a9e0a5e3": "Legg til som en rad",
   "m_0e53f44ac90e1e": "Send svartider og Usenet-aktivitet til OpenTelemetry-mottakeren din. Endringene trer i kraft når Ether startes på nytt.",
   "m_0e54545b232a4e": "Proxy utilgjengelig",
-  "m_0e54d9bed8cc15": "Bruk denne listen",
   "m_0e55365789fb94": "Ikke overtatt",
   "m_0e568a753a8ea4": "kvalitetsregel",
   "m_0e56edadca55be": "Ingen epokepreferanse ennå.",
@@ -7479,6 +7479,7 @@
   "m_142a993e2fe273": "Ingen mislykkede kall.",
   "m_142be0b078a282": "{field} er ikke {value}",
   "m_142d2fe3ef8ae4": "Angitt av miljøvariabelen {name}: {url}. Ether publiserer bare denne adressen. Fjern variabelen for å endre disse innstillingene her.",
+  "m_142d347ae9d51f": "Lagring endrer siden for alle",
   "m_142dc96877ea88": "Demp lyd",
   "m_142e7fa174a9b9": "Kjøringer",
   "m_142eca5b6657e8": "Plakatvisning",
@@ -9286,6 +9287,7 @@
   "m_18fb9645a55872": "Ta opp serien",
   "m_18fdbda3ab5383": "kilderekkefølge",
   "m_18ff5b7f3cc1a3": "Personer og historier",
+  "m_18ff9220abafac": "Slik velger Ether rader",
   "m_18ffe6d8143d68": {
     "one": "Guide for {count} kanal",
     "other": "Guide for {count} kanaler"
@@ -10434,6 +10436,7 @@
   "m_1c35d03839b14f": "QoS",
   "m_1c36aaa91c20a0": "Bruk {path}",
   "m_1c36f061881f3b": "Denne seerens eksisterende grenser for aldersgrense og bibliotek gjelder også for programguiden og alle kanaler.",
+  "m_1c38ae6b5b8130": "Nye endringer gjelder denne seerens side.",
   "m_1c39b4bafd194f": "{field} navn {n}",
   "m_1c39eacee8e5ef": "Vis i Samlinger",
   "m_1c3b1d4a7a6c19": "Halv hastighet",

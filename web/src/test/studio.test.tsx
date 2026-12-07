@@ -517,13 +517,16 @@ describe("Collection Studio gallery", () => {
     };
     expect(turn.context).toEqual({ route: "/collections/describe", mediaType: "movie" });
 
+    const name = within(dialog).getByRole("textbox", { name: "Name your collection" });
+    expect(name).toHaveValue("Top 10 movies of 2010 to 2020");
+    fireEvent.change(name, { target: { value: "My favorite movies of the decade" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Save collection" }));
     const creates = () =>
       calls(fake, "POST", "/collections").filter((c) => c.path === "/collections");
     await waitFor(() => expect(creates()).toHaveLength(1), WAIT);
     const saved = creates()[0]!.body as CollectionSpec;
     expect(saved).toMatchObject({
-      name: "Top 10 movies of 2010 to 2020",
+      name: "My favorite movies of the decade",
       sort: "rating",
       limit: 10,
     });

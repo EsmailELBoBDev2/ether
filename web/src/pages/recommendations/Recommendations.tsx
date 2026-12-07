@@ -222,7 +222,6 @@ function PageRowView({
   item,
   title,
   position,
-  previewingViewer,
   justFor,
   rotating,
   pageRow,
@@ -255,7 +254,6 @@ function PageRowView({
   item: DisplayRow;
   title: string;
   position?: number;
-  previewingViewer: boolean;
   justFor?: string;
   rotating: boolean;
   pageRow?: PageRow;
@@ -339,7 +337,7 @@ function PageRowView({
     onSelect: onRemove,
   });
   const placeholder = row.emptyReason === "personal";
-  const posters = placeholder || (slot && !previewingViewer) ? [] : (row.items ?? []).slice(0, 24);
+  const posters = placeholder ? [] : (row.items ?? []).slice(0, 24);
   const episodeRow = posters[0]?.type === "episode";
   return (
     <section
@@ -381,7 +379,7 @@ function PageRowView({
         fresh && "border-dashed border-primary/70",
         canReorder && (over || dropTarget) && "ring-2 ring-primary",
         unavailable && "bg-surface/40 opacity-70",
-        slot && "border-dashed",
+        slot && "border-primary/60",
       )}
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -405,6 +403,11 @@ function PageRowView({
         >
           {title}
         </button>
+        {slot ? (
+          <span className="rounded-full bg-primary-subtle px-2 py-0.5 text-xs font-medium text-fg">
+            {t("Picked by Ether")}
+          </span>
+        ) : null}
         <div ref={actions} className="ml-auto flex items-center gap-0.5">
           {pageRow ? (
             <ActionMenu
@@ -462,24 +465,14 @@ function PageRowView({
           </Button>
         </form>
       ) : null}
-      {emptyHint || slot || justFor || personal || row.present.surface ? (
+      {emptyHint || justFor || (!slot && personal) || row.present.surface ? (
         <p className="mt-1 text-xs text-fg-muted">
-          {slot && previewingViewer && row.kind !== "picked-by-ether" ? (
-            <>
-              {t("Picked by Ether")} ·{" "}
-              {t("Ether uses each viewer’s watch history and taste, plus what’s popular or new.")}
-              {emptyHint ? ` · ${emptyHint}` : ""}
-            </>
-          ) : (
-            (emptyHint ??
-            (slot
-              ? t("Ether uses each viewer’s watch history and taste, plus what’s popular or new.")
-              : justFor
-                ? t("Just for {viewer}", { viewer: justFor })
-                : row.present.surface
-                  ? t("Only on Vela")
-                  : t("Each viewer sees their own titles")))
-          )}
+          {emptyHint ??
+            (justFor
+              ? t("Just for {viewer}", { viewer: justFor })
+              : row.present.surface
+                ? t("Only on Vela")
+                : t("Each viewer sees their own titles"))}
         </p>
       ) : null}
       {!unavailable && posters.length ? (
@@ -630,6 +623,7 @@ function PageEditor({
     reorder?: boolean;
   } | null>(null);
   const jumpRow = useRef<string | null>(null);
+  const beforeRowEdits = useRef<RowPage | null>(null);
   const [childPickerOpen, setChildPickerOpen] = useState(false);
   const scopePromptRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1154,6 +1148,7 @@ function PageEditor({
       setPending({ ...pending, row });
       return;
     }
+    beforeRowEdits.current ??= draft;
     if (
       scope == null ||
       (editorAudienceAllows(row, scope) &&
@@ -1246,10 +1241,15 @@ function PageEditor({
     setDrawer({ kind: "add", at, picking: true, replacing: true });
   };
   const closeDrawer = () => {
+    beforeRowEdits.current = null;
     setPending(null);
     setDrawer(null);
     setCollectionPlacement(false);
     if (params.get("row") || params.get("add")) setQuery({ row: null, add: null });
+  };
+  const cancelRowDrawer = () => {
+    if (beforeRowEdits.current) setDraft(beforeRowEdits.current);
+    closeDrawer();
   };
   function insertPending(page: RowPage, entry: Pending) {
     const row = {
@@ -1723,6 +1723,14 @@ function PageEditor({
       : affected.length > 0
         ? t("Affects {viewers} viewers", { viewers: affected.length })
         : null;
+  const pendingSaveScope = saved && draft && dirty ? saveScope(saved, draft) : undefined;
+  const pendingSaveViewer = pendingSaveScope ? viewerById.get(pendingSaveScope) : undefined;
+  const saveTarget =
+    pendingSaveScope === 0
+      ? t("Saving changes the Everyone page")
+      : pendingSaveViewer
+        ? t("Saving changes {viewer}’s page only", { viewer: viewerName(pendingSaveViewer) })
+        : t("Saving changes pages for multiple viewers");
   const onlyFixed = draft
     ? (variantFor(draft, editingFor)?.onlyFixed ?? draft.onlyFixed ?? false)
     : false;
@@ -1829,8 +1837,10 @@ function PageEditor({
           </Button>
         </div>
       ) : null}
-      {dirty && affectedLabel ? (
-        <span className="text-xs text-fg-muted">{affectedLabel}</span>
+      {dirty && (shownViewer || affectedLabel) ? (
+        <span className="text-xs text-fg-muted">
+          {[shownViewer ? saveTarget : undefined, affectedLabel].filter(Boolean).join(" · ")}
+        </span>
       ) : null}
       {dirty && incompleteAudience ? (
         <span className="text-xs text-fg-muted">
@@ -2175,7 +2185,7 @@ function PageEditor({
             onClick={() => withScope(openSettings)}
           >
             <SlidersHorizontal size={14} />
-            {t("Tuning")}
+            {t("How Ether picks rows")}
           </Button>
           <Button size="sm" className="h-8 gap-1.5" disabled={!draft} onClick={openRecommendedAdd}>
             <Plus size={15} /> {t("Add a row")}
@@ -2341,7 +2351,7 @@ function PageEditor({
 
   const rowTitle = (row: PreviewRow, stored?: PageRow) => {
     if (stored?.source.kind === "picked-by-ether") {
-      return shownName && row.kind !== "picked-by-ether" ? row.title : t("Picked by Ether");
+      return !row.ghost && row.kind !== "picked-by-ether" ? row.title : t("Picked by Ether");
     }
     const split = row.rowId && (rotatingInstances.get(row.rowId) ?? 0) > 1;
     const source = sourceByKind.get(row.kind);
@@ -2360,7 +2370,6 @@ function PageEditor({
     const editPlacement =
       stored && previewPage ? effectiveRow(previewPage, stored, editingFor) : stored;
     const slot = stored?.source.kind === "picked-by-ether";
-    const theme = slot && shownName && row.kind !== "picked-by-ether";
     const title = rowTitle(row, stored);
     const scopedMode = shownViewerId ? placement?.placement.mode : editPlacement?.placement.mode;
     const justFor =
@@ -2392,16 +2401,15 @@ function PageEditor({
           title={title}
           rotating={rotatingSources.has(row.kind)}
           position={item.position}
-          previewingViewer={Boolean(shownName)}
           pageRow={
             rowOf(row.rowId) ? (scopedMode === "hide" ? placement : editPlacement) : undefined
           }
           unavailable={unavailable}
           emptyHint={
-            unavailable && (!slot || shownName)
+            unavailable
               ? scopedMode === "hide" && shownName
                 ? t("Hidden for {viewer}", { viewer: shownName })
-                : slot && !theme && (!row.hiddenReason || row.emptyReason === "no-titles")
+                : slot && (!row.hiddenReason || row.emptyReason === "no-titles")
                   ? t("Ether hasn’t picked a row for this viewer yet.")
                   : row.hiddenReason && row.emptyReason !== "no-titles"
                     ? t(row.hiddenReason)
@@ -2520,14 +2528,14 @@ function PageEditor({
         <details className="mb-3 rounded-lg border border-border px-3 py-2 text-sm">
           <summary className="cursor-pointer font-medium">{t("Viewer access")}</summary>
           {!editingViewer && shownName ? (
-            <Button
-              variant="outline"
-              size="sm"
-              className="mt-2"
-              onClick={() => chooseScope("viewer")}
-            >
-              {t("Just for {viewer}", { viewer: shownName })}
-            </Button>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => chooseScope("viewer")}>
+                {t("Just for {viewer}", { viewer: shownName })}
+              </Button>
+              <span className="text-xs text-fg-muted">
+                {t("Switches new edits to this viewer’s page.")}
+              </span>
+            </div>
           ) : null}
           {editingViewer ? (
             <div className="mb-3 rounded-lg border border-border px-3 py-2 text-sm">
@@ -2679,12 +2687,7 @@ function PageEditor({
         <div className="space-y-2">
           {listRows.map((item, index) => (
             <div key={item.row.hubId}>
-              {renderRow(
-                item,
-                index,
-                !isOnPreviewPage(item.row) &&
-                  (item.row.kind !== "picked-by-ether" || Boolean(shownName)),
-              )}
+              {renderRow(item, index, !isOnPreviewPage(item.row))}
               {item.row.kind !== FEATURED_BANNER ? (
                 <InsertGap
                   at={item.position! + 1}
@@ -2756,7 +2759,7 @@ function PageEditor({
           setSettingsOpen(false);
           setConfirmReset(false);
         }}
-        title={t("Tuning")}
+        title={t("How Ether picks rows")}
         size="md"
         footer={
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -3037,7 +3040,8 @@ function PageEditor({
             closeDrawer();
           },
         }}
-        onClose={closeDrawer}
+        onClose={cancelRowDrawer}
+        onSave={closeDrawer}
         onExitComplete={() => {
           const id = jumpRow.current;
           if (!id) return;

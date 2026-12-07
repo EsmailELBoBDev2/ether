@@ -2,6 +2,7 @@ import {
   collectionPreviewError,
   collectionStatus,
   previewCount,
+  previewCountHelp,
   previewScores,
 } from "./collectionStatus";
 import {
@@ -401,7 +402,11 @@ export function CollectionDetail({
               <h3 id="collection-titles" className="text-sm font-semibold text-fg">
                 {template ? t("A taste of this template") : t("In this collection")}
               </h3>
-              <span aria-live="polite" className="text-xs tabular-nums text-fg-muted">
+              <span
+                aria-live="polite"
+                className="text-xs tabular-nums text-fg-muted"
+                title={!savedId && currentPreview ? previewCountHelp() : undefined}
+              >
                 {savedId ? summary : currentPreview ? previewCount(currentPreview) : ""}
               </span>
               {preview.loading ? <Spinner size={12} label={t("Loading title preview")} /> : null}

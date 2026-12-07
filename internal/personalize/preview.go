@@ -112,8 +112,10 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 	for _, r := range rows {
 		kind := e.previewSourceKind(r.HubID, r.Kind)
 		info, _ := e.sourceInfo(kind)
-		if user.ID == 0 && (r.Personal || info.Personal) && !hasColdStartFill(kind) {
-			rule := pl.byRow[r.RowID]
+		rule := pl.byRow[r.RowID]
+		// The neutral model can fill a slot without using anyone's watch history.
+		picked := rule != nil && rule.Source == KindPickedByEther
+		if user.ID == 0 && !picked && (r.Personal || info.Personal) && !hasColdStartFill(kind) {
 			if rule == nil || personalRows[r.RowID] {
 				continue
 			}

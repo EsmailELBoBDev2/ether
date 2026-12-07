@@ -98,14 +98,12 @@ function toolCount(messages: AgentMessage[]): number {
  * The model's words and steps stream into the conversation, each draft
  * ticks off its filters on the stage and its posters flow into place. The
  * build runs on the server, so a reload or a closed drawer rejoins it.
- * Nothing is saved until the owner saves, opens the draft in the editor,
- * or discards it.
+ * The owner can name and save the collection from this panel.
  */
 export function DescribeDialog({
   open,
   onClose,
-  onApply,
-  applyLabel = t("Create a new collection"),
+  initialName,
   initialPrompt,
   initialMedia = "movie",
   initialScope,
@@ -115,25 +113,25 @@ export function DescribeDialog({
 }: {
   open: boolean;
   onClose: () => void;
-  onApply: (spec: CollectionSpec) => void;
-  applyLabel?: string;
+  initialName?: string;
   initialPrompt?: string;
   initialMedia?: Media;
   initialScope?: string[];
-  /** Offers one-click save; called with the stored collection. */
-  onSaved?: (saved: CollectionSpec) => void;
+  onSaved: (saved: CollectionSpec) => void;
   prepareSave?: (spec: CollectionSpec) => CollectionSpec;
-  /** A second way to use the draft, beside applyLabel. */
+  /** Apply rules to an existing editor draft. */
   secondary?: { label: string; onApply: (spec: CollectionSpec) => void };
 }) {
   const { locale } = useLocale();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [messages, setMessages] = useState<AgentMessage[]>([]);
+  const [name, setName] = useState<string | null>(null);
   const [draft, setSpec] = useState<CollectionSpec | null>(null);
   const [scope, setScope] = useState<Pick<CollectionSpec, "mediaType" | "contentScope">>({
     mediaType: "movie",
   });
   const spec = draft && scope.contentScope ? { ...draft, ...scope } : draft;
+  const collectionName = name ?? (initialName?.trim() || spec?.name || "");
   const [streaming, setStreaming] = useState(false);
   const [stage, setStage] = useState<"read" | "find" | "check" | "build">("read");
   const [started, setStarted] = useState<number | null>(null);
@@ -160,6 +158,7 @@ export function DescribeDialog({
     sessionStorage.removeItem(THREAD_KEY);
     setMessages([]);
     setSpec(null);
+    setName(null);
     setRejoined(false);
     setStreaming(false);
     setStarted(null);
@@ -318,11 +317,12 @@ export function DescribeDialog({
   };
 
   const save = async () => {
-    if (!spec || !onSaved) return;
+    if (!spec || !collectionName.trim() || saving) return;
     setSaving(true);
     setError("");
     try {
-      const saved = await api.createCollection(prepareSave?.(spec) ?? spec);
+      const named = { ...spec, name: collectionName.trim() };
+      const saved = await api.createCollection(prepareSave?.(named) ?? named);
       toast.success(t("Saved “{name}”", { name: saved.name }));
       finish(false);
       onSaved(saved);
@@ -377,13 +377,24 @@ export function DescribeDialog({
               {t("Ether is building. You can close this and come back.")}
             </span>
           ) : null}
-          <Button variant="ghost" onClick={() => finish(true)}>
+          {spec ? (
+            <label className="mr-auto flex min-w-48 flex-1 flex-col gap-1 text-xs font-medium text-fg">
+              {t("Name your collection")}
+              <input
+                className="h-9 rounded-md border border-border bg-elevated px-3 text-sm"
+                value={collectionName}
+                onChange={(event) => setName(event.currentTarget.value)}
+                disabled={saving}
+              />
+            </label>
+          ) : null}
+          <Button variant="ghost" disabled={saving} onClick={() => finish(true)}>
             {spec || busy ? t("Discard") : t("Cancel")}
           </Button>
           {secondary ? (
             <Button
               variant="outline"
-              disabled={!spec || busy}
+              disabled={!spec || busy || saving}
               onClick={() => {
                 if (!spec) return;
                 secondary.onApply(spec);
@@ -394,21 +405,11 @@ export function DescribeDialog({
             </Button>
           ) : null}
           <Button
-            variant={onSaved ? "outline" : undefined}
-            disabled={!spec || busy}
-            onClick={() => {
-              if (!spec) return;
-              onApply(spec);
-              finish(false);
-            }}
+            disabled={!spec || !collectionName.trim() || busy || saving}
+            onClick={() => void save()}
           >
-            {applyLabel}
+            {saving ? t("Saving…") : t("Save collection")}
           </Button>
-          {onSaved ? (
-            <Button disabled={!spec || busy || saving} onClick={() => void save()}>
-              {saving ? t("Saving…") : t("Save collection")}
-            </Button>
-          ) : null}
         </div>
       }
       preview={

@@ -21,6 +21,12 @@ export function previewCount({ total, matchedTotal, items }: CollectionPreview):
   return [shown, kept, match].filter(Boolean).join(" · ");
 }
 
+export function previewCountHelp(): string {
+  return t(
+    "Shown is the number of titles in this preview. In collection is the number kept after applying the limit. Match is the number that fit the rules before the limit.",
+  );
+}
+
 export function previewScores(item: TitleCard, spec: CollectionSpec): string {
   const fields = new Set<Rule["field"]>();
   const collect = (rule: Rule) => {

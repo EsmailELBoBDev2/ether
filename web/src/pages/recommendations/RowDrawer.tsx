@@ -2196,6 +2196,7 @@ export function RowDrawer({
 
   ctx,
   onClose,
+  onSave,
   onPick,
   onExitComplete,
   onChange,
@@ -2216,6 +2217,7 @@ export function RowDrawer({
 
   ctx: DrawerContext;
   onClose: () => void;
+  onSave: () => void;
   onPick: (s: PageSource, params: Record<string, string>) => void;
   onExitComplete?: () => void;
   onChange: (r: PageRow) => void;
@@ -2457,7 +2459,20 @@ export function RowDrawer({
             ) : (
               <span />
             )}
-            <Button onClick={onClose}>{t("Close")}</Button>
+            {row ? (
+              <div className="flex gap-2">
+                <Button variant="ghost" onClick={onClose}>
+                  {t("Cancel")}
+                </Button>
+                <Button disabled={incompleteAudience} onClick={onSave}>
+                  {t("Save")}
+                </Button>
+              </div>
+            ) : (
+              <Button variant="outline" onClick={onClose}>
+                {t("Close")}
+              </Button>
+            )}
           </div>
         )
       }

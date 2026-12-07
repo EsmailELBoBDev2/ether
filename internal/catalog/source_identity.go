@@ -201,6 +201,24 @@ func (c *Catalog) canonicalSourceKey(ctx context.Context, key core.RatingKey) (c
 	return canonical, err
 }
 
+// PreviousTitleKeys returns the published keys replaced by a canonical title.
+func (c *Catalog) PreviousTitleKeys(ctx context.Context, canonical core.RatingKey) ([]core.RatingKey, error) {
+	rows, err := c.db.QueryContext(ctx, `SELECT old_key FROM catalog_identity_alias WHERE canonical_key=? ORDER BY old_key`, canonical)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []core.RatingKey
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
+}
+
 func (c *Catalog) reconcileTitleIdentity(ctx context.Context, t *core.Title) error {
 	oldKey := t.Key
 	if !oldKey.Allocated() {

@@ -95,21 +95,20 @@ func (a *App) storedArrItem(ctx context.Context, row config.ArrIntegration, key 
 // when the catalogue has since promoted an allocated title to a canonical key.
 func (a *App) storedArrPlaybackItem(ctx context.Context, row config.ArrIntegration, key core.RatingKey) (core.RatingKey, collections.ArrItem, error) {
 	item, err := a.storedArrItem(ctx, row, key)
-	if !errors.Is(err, sql.ErrNoRows) {
+	if !errors.Is(err, sql.ErrNoRows) || a.catalog == nil {
 		return key, item, err
 	}
-	var stored core.RatingKey
-	var data string
-	err = a.db.QueryRowContext(ctx, `SELECT key,data FROM arr_titles
- WHERE source_id=? AND arr_url=? AND key IN (
- SELECT old_key FROM catalog_identity_alias WHERE canonical_key=?)
- ORDER BY arr_id LIMIT 1`,
-		core.CatalogueSourceStorageKey(core.ArrCatalogueSourcePrefix+row.ID), row.URL, key).Scan(&stored, &data)
+	previous, err := a.catalog.PreviousTitleKeys(ctx, key)
 	if err != nil {
 		return 0, item, err
 	}
-	err = json.Unmarshal([]byte(data), &item)
-	return stored, item, err
+	for _, old := range previous {
+		item, err := a.storedArrItem(ctx, row, old)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return old, item, err
+		}
+	}
+	return 0, item, sql.ErrNoRows
 }
 
 func (a *App) getArrTitleFacts(ctx context.Context, key string) ([]arrTitleFact, error) {

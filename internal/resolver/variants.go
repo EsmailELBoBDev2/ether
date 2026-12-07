@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -31,6 +32,7 @@ const (
 // single Auto media; the detail page's PreResolve populates the cache, so
 // a later load shows versions.
 func (s *Service) Variants(ctx context.Context, req core.ResolveRequest, max int) ([]core.ReleaseVariant, error) {
+	ctx = catalog.WithEpisodeTitleReads(ctx)
 	if core.LocalResponse(ctx) {
 		// Detail responses expose stable logical choices immediately. Only
 		// the background snapshot may attach policy-checked concrete sources;

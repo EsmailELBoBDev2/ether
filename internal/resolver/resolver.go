@@ -21,6 +21,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -1003,6 +1004,7 @@ func (s *Service) logger() *slog.Logger {
 // Resolve implements core.Resolver. Concurrent calls for the same
 // title+profile share one search via a singleflight.
 func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
+	ctx = catalog.WithEpisodeTitleReads(ctx)
 	if req.Title == nil {
 		return nil, fmt.Errorf("resolver: nil title")
 	}

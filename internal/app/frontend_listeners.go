@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/faillog"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/sockerr"
@@ -518,6 +519,14 @@ func (m *frontendListeners) observe(id frontend.Protocol, mountPrefix string, ne
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			r = r.WithContext(context.WithValue(r.Context(), frontendQueryContextKey{}, true))
+		}
+		if id == "vela" && r.Method == http.MethodPost {
+			path := strings.TrimPrefix(r.URL.Path, "/vela/v0")
+			if path == "/playback" || strings.HasPrefix(path, "/sessions/") && strings.HasSuffix(path, "/commands") {
+				// A switch prepares the source and refreshes its version menu
+				// in the same request. Both read the same episode titles.
+				r = r.WithContext(catalog.WithEpisodeTitleReads(r.Context()))
+			}
 		}
 		observed.ServeHTTP(w, r)
 	})

@@ -10,7 +10,7 @@ import (
 )
 
 func init() {
-	store.Register("catalog", 90, `CREATE INDEX catalog_titles_browse_rating_presence ON catalog_titles(type, content_rating_rank, browsable, key);`)
+	store.Register("catalog", 90, `CREATE INDEX IF NOT EXISTS catalog_titles_browse_rating_presence ON catalog_titles(type, content_rating_rank, browsable, key);`)
 }
 
 // HasBrowsable checks whether a library's browse scope has any matching title.

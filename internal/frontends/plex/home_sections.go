@@ -649,7 +649,8 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	firstSec := s.firstPinnedSectionID(pr.User, pinned)
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
 	includeContinue := false
-	if !excludeContinue && firstSec != 0 {
+	// A hidden progress row still claims its Designer slot, matching /hubs.
+	if (!excludeContinue || composed) && firstSec != 0 {
 		for _, sec := range allowedSecs {
 			if sec.ID == firstSec {
 				includeContinue = true
@@ -1119,6 +1120,10 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	allRows = append(allRows, playlistRows...)
 	if composed {
 		allRows = s.arrangeScopedHomeRows(ctx, pr, allRows, layoutIDs, rowSections, onlySection, excludeContinue)
+		if excludeContinue {
+			delete(served, "home.continue")
+			delete(served, "home.ondeck")
+		}
 	}
 
 	mc := hubContainer()

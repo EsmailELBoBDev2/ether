@@ -35,10 +35,27 @@ func TestShelfIdentitySurvivesSmallCardWindows(t *testing.T) {
 				})
 			}
 			// A genuine shortage still suppresses the row at the normal window.
+			full := row.items
 			row.items = row.items[:3]
 			rows := run(emptyModel(row), func(a *assembly) { a.limit = 12; a.minRow = 12 })
 			if len(rows) != 1 || !rows[0].Hidden || rows[0].EmptyReason != "minimum-size" || rows[0].EmptyCount != 3 || rows[0].MinimumCount != 12 {
 				t.Fatalf("expected a hidden shelf with its actual and minimum counts: %+v", rows)
+			}
+			row.items = full[:spec.minimum]
+			row.coldHome = false
+			slot := prow(KindPickedByEther, core.PlacementAuto, 0)
+			page := rpage(core.PageHome, slot)
+			page.ListOrder = true
+			for _, viewer := range []int64{0, 1} {
+				pl := compilePage(page, true, viewer, nil)
+				rows := run(emptyModel(row), func(a *assembly) {
+					a.user.ID, a.plan, a.limit, a.minRow = viewer, pl, 12, 12
+				})
+				got := arrangePage(rows, pl, viewer, core.HubContext{}, 20)
+				if len(got) != 1 || got[0].Hidden || got[0].RowID != slot.ID ||
+					got[0].Title != row.title || len(got[0].Items) != spec.minimum {
+					t.Fatalf("viewer %d: expected the real shelf in the slot, got %+v", viewer, got)
+				}
 			}
 		})
 	}

@@ -1231,6 +1231,15 @@ func (p *pool) statSequential(ctx context.Context, prio core.Priority, ids []str
 	return rtt, nil
 }
 
+// statSlotPriority reserves live slots for playback while keeping the
+// caller's context for command deadlines and routing.
+func statSlotPriority(prio core.Priority) core.Priority {
+	if prio == core.PriorityLive {
+		return core.PriorityReadahead
+	}
+	return prio
+}
+
 func (p *pool) statMany(ctx context.Context, ids []string) (map[string]bool, error) {
 	result := make(map[string]bool, len(ids))
 	if len(ids) == 0 {
@@ -1238,13 +1247,7 @@ func (p *pool) statMany(ctx context.Context, ids []string) (map[string]bool, err
 	}
 	statStart := debuggate.Start(ctx, p.log)
 	prio := commandPriority(ctx)
-	// Batch workers share the readahead lane so overlapping checks still
-	// leave a live slot for BODY reads. The original context keeps live
-	// STAT command deadlines and routing.
-	slotPrio := prio
-	if slotPrio == core.PriorityLive {
-		slotPrio = core.PriorityReadahead
-	}
+	slotPrio := statSlotPriority(prio)
 	var rtt time.Duration
 	remaining := ids
 	for len(remaining) > 0 {

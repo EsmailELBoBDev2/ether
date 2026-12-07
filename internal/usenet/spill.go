@@ -98,8 +98,12 @@ type routeReq struct {
 // strict. known lists pool keys already known to lack the article; those
 // and providers that cannot serve are not considered usable.
 func (f *Fetcher) route(ctx context.Context, req routeReq, known []string) (pools []*pool, spill *pool) {
-	prio := req.prio
 	pools, balanced := f.orderSnapshot()
+	return routePools(ctx, req, known, pools, balanced)
+}
+
+func routePools(ctx context.Context, req routeReq, known []string, pools []*pool, balanced bool) ([]*pool, *pool) {
+	prio := req.prio
 	if req.health {
 		pools = demoteUntrustedStatPools(pools)
 	}

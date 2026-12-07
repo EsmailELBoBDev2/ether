@@ -778,7 +778,10 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 			order = append(order, normalized)
 		}
 	}
-	all, spill := f.route(ctx, routeReq{prio: commandPriority(ctx), health: true}, nil)
+	prio := commandPriority(ctx)
+	slotPrio := statSlotPriority(prio)
+	ordered, balanced := f.orderSnapshot()
+	all, spill := routePools(ctx, routeReq{prio: prio, health: true}, nil, ordered, balanced)
 	evidence := core.ReleaseEvidenceFrom(ctx)
 	completeMiss := func(id string, st *statPending) {
 		if evidence != nil && st.directMisses == len(all) {
@@ -807,142 +810,227 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	for poolIdx, p := range pools {
-		lastPool := poolIdx == len(pools)-1
-		if len(pend) == 0 {
-			break
+	// Equal-priority providers (one tier) pool their connections: a tier's
+	// articles are spread over all its providers and checked in parallel.
+	var tiers [][]*pool
+	untrusted := make(map[*pool]bool, len(pools))
+	for i, p := range pools {
+		untrusted[p] = p.statTrust.isUntrusted()
+		if i > 0 && samePoolTier(pools[i-1], p, balanced) && untrusted[pools[i-1]] == untrusted[p] {
+			tiers[len(tiers)-1] = append(tiers[len(tiers)-1], p)
+			continue
 		}
-		if err := ctx.Err(); err != nil {
-			return err
+		tiers = append(tiers, []*pool{p})
+	}
+	// eligible reports whether p may still be asked about an article: not
+	// asked yet, and its backbone has not already answered 430 (same store,
+	// same answer).
+	eligible := func(st *statPending, p *pool) bool {
+		if slices.Contains(st.asked, p.key) {
+			return false
 		}
-		var ids []string
-		backbone := p.backbone()
-		for _, id := range order {
-			if st, ok := pend[id]; ok {
-				// Another account on this backbone already answered 430:
-				// same store, same answer. It stays pending as missed and
-				// is decided with the others after the last provider.
-				if backbone != "" && slices.Contains(st.backbones, backbone) {
-					continue
-				}
-				ids = append(ids, id)
+		b := p.backbone()
+		return b == "" || !slices.Contains(st.backbones, b)
+	}
+	eligibleIn := func(st *statPending, ps []*pool) bool {
+		for _, p := range ps {
+			if eligible(st, p) {
+				return true
 			}
 		}
-		untrusted := p.statTrust.isUntrusted()
-		var claimedSet map[string]bool
-		if untrusted {
-			claimedSet = make(map[string]bool)
+		return false
+	}
+	// statWorkers is how many connections one pass over n ids uses on p.
+	statWorkers := func(p *pool, n int) int {
+		if n <= 0 {
+			return 0
 		}
-		workers := max(1, min(liveStatFanout, p.target()-1, len(ids)))
-		if commandPriority(ctx) == core.PriorityPrefetch {
+		if prio == core.PriorityPrefetch {
 			pipeLimit := statDepth(core.PriorityPrefetch, p.statLimiter.limit())
 			connBudget := min(p.target()-1, p.sem.stats().PrefetchMax)
-			workers = max(1, min(prefetchStatFanout, connBudget, (len(ids)+pipeLimit-1)/pipeLimit))
+			return max(1, min(prefetchStatFanout, connBudget, (n+pipeLimit-1)/pipeLimit))
 		}
-		chunks := make([][]string, workers)
-		for i, id := range ids {
-			chunks[i%workers] = append(chunks[i%workers], id)
-		}
-		type answer struct {
-			chunk  []string
-			values map[string]bool
-			err    error
-		}
-		answers := make(chan answer, len(chunks))
-		launched := 0
-		for _, chunk := range chunks {
-			if len(chunk) == 0 {
-				continue
+		// Live and readahead checks fan out over the provider's connections,
+		// keeping one free for body reads of streams in flight.
+		return max(1, min(liveStatFanout, p.target()-1, n))
+	}
+	type poolPass struct {
+		p       *pool
+		ids     []string
+		workers int
+		claimed map[string]bool
+	}
+	type answer struct {
+		pass   *poolPass
+		chunk  []string
+		values map[string]bool
+		err    error
+	}
+	finalMiss := func(st *statPending) bool {
+		return !st.uncertain && !eligibleIn(st, pools)
+	}
+	for _, tier := range tiers {
+		for len(pend) > 0 {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			launched++
-			go func(chunk []string) {
-				values, err := p.statMany(ctx, chunk)
-				answers <- answer{chunk: chunk, values: values, err: err}
-			}(chunk)
-		}
-		stopped := false
-		received := 0
-		for ; received < launched && !stopped; received++ {
-			a := <-answers
-			if a.err != nil {
-				if firstErr == nil {
-					firstErr = a.err
-				}
-				if errors.Is(a.err, ErrProviderDisabled) || errors.Is(a.err, ErrAuthFailed) {
-					// Locked out mid-request (bad credentials): this
-					// provider cannot answer and is not counted.
-					continue
-				}
-				// A provider error means a negative from another provider
-				// cannot prove global absence for these articles.
-				for _, id := range a.chunk {
-					if st, ok := pend[id]; ok {
-						st.uncertain = true
-					}
-				}
-				continue
+			// Spread the articles still open in this tier over its providers,
+			// preferring providers that can start now and then balancing
+			// assigned IDs against their worker capacities. A retry round
+			// sends a 430 only to peers on a different backbone.
+			passes := make([]*poolPass, len(tier))
+			capacity := make([]int, len(tier))
+			ready := make([]bool, len(tier))
+			for i, p := range tier {
+				passes[i] = &poolPass{p: p}
+				capacity[i] = statWorkers(p, len(pend))
+				ready[i] = p.spare(slotPrio, time.Time{}) > 0
 			}
-			if p == spill {
-				p.spillovers.Add(1)
-				spill = nil // one spill per pass, however many chunks
-			}
-			for id, ok := range a.values {
-				st, still := pend[id]
-				if !still {
-					continue
-				}
+			assigned := 0
+			for _, id := range order {
+				st, ok := pend[id]
 				if !ok {
-					st.missed = true
-					st.directMisses++
-					f.noteMissing(id, p)
-					if backbone != "" {
-						st.backbones = append(st.backbones, backbone)
+					continue
+				}
+				best := -1
+				for i, p := range tier {
+					if !eligible(st, p) {
+						continue
 					}
-					// On the last provider a 430 is final (unless an
-					// earlier provider could not answer): report it now
-					// rather than waiting for the slowest chunk.
-					if lastPool && !st.uncertain {
-						delete(pend, id)
-						completeMiss(id, st)
-						if !fn(st.caller, false) {
-							stopped = true
-							break
+					if best < 0 || (ready[i] && !ready[best]) ||
+						(ready[i] == ready[best] && len(passes[i].ids)*capacity[best] < len(passes[best].ids)*capacity[i]) {
+						best = i
+					}
+				}
+				if best < 0 {
+					continue
+				}
+				passes[best].ids = append(passes[best].ids, id)
+				st.asked = append(st.asked, tier[best].key)
+				assigned++
+			}
+			if assigned == 0 {
+				break
+			}
+			var active []*poolPass
+			total := 0
+			for _, ps := range passes {
+				if len(ps.ids) > 0 {
+					active = append(active, ps)
+					ps.workers = statWorkers(ps.p, len(ps.ids))
+					total += ps.workers
+				}
+			}
+			answers := make(chan answer, total)
+			for _, ps := range active {
+				chunks := make([][]string, ps.workers)
+				for i, id := range ps.ids {
+					chunks[i%ps.workers] = append(chunks[i%ps.workers], id)
+				}
+				if untrusted[ps.p] {
+					ps.claimed = make(map[string]bool)
+				}
+				for _, chunk := range chunks {
+					go func(ps *poolPass, chunk []string) {
+						values, err := ps.p.statMany(ctx, chunk)
+						answers <- answer{pass: ps, chunk: chunk, values: values, err: err}
+					}(ps, chunk)
+				}
+			}
+			stopped := false
+			received := 0
+			for ; received < total && !stopped; received++ {
+				a := <-answers
+				if ctx.Err() != nil {
+					continue
+				}
+				ps := a.pass
+				p := ps.p
+				if a.err != nil {
+					if firstErr == nil {
+						firstErr = a.err
+					}
+					if errors.Is(a.err, ErrProviderDisabled) || errors.Is(a.err, ErrAuthFailed) {
+						// Locked out mid-request (bad credentials): this
+						// provider cannot answer and is not counted.
+						continue
+					}
+					// A provider error means a negative from another provider
+					// cannot prove global absence for these articles.
+					for _, id := range a.chunk {
+						if st, ok := pend[id]; ok {
+							st.uncertain = true
 						}
 					}
 					continue
 				}
-				if untrusted {
-					claimedSet[id] = true
-					continue
+				if p == spill {
+					p.spillovers.Add(1)
+					spill = nil // one spill per pass, however many chunks
 				}
-				delete(pend, id)
-				if !fn(st.caller, true) {
-					stopped = true
-					break
-				}
-			}
-		}
-		if stopped {
-			cancel()
-			// Workers send into a buffered channel and observe the
-			// cancelled context; drain so none outlive the return.
-			for ; received < launched; received++ {
-				<-answers
-			}
-			return nil
-		}
-		if untrusted && len(claimedSet) > 0 {
-			claimed := make([]string, 0, len(claimedSet))
-			for _, id := range order {
-				if claimedSet[id] {
-					if _, still := pend[id]; still {
-						claimed = append(claimed, id)
+				backbone := p.backbone()
+				for id, ok := range a.values {
+					st, still := pend[id]
+					if !still {
+						continue
+					}
+					if !ok {
+						st.missed = true
+						st.directMisses++
+						f.noteMissing(id, p)
+						if backbone != "" {
+							st.backbones = append(st.backbones, backbone)
+						}
+						// A 430 is final once no provider in this or a later
+						// tier is left to ask (and no earlier provider failed
+						// to answer): report it now rather than waiting for
+						// the slowest chunk.
+						if finalMiss(st) {
+							delete(pend, id)
+							completeMiss(id, st)
+							if !fn(st.caller, false) {
+								stopped = true
+								break
+							}
+						}
+						continue
+					}
+					if ps.claimed != nil {
+						ps.claimed[id] = true
+						continue
+					}
+					delete(pend, id)
+					if !fn(st.caller, true) {
+						stopped = true
+						break
 					}
 				}
 			}
-			if f.verifyUntrustedStatClaims(ctx, p, claimed, lastPool, &firstErr, pend, fn) {
+			if stopped {
 				cancel()
+				// Workers send into a buffered channel and observe the
+				// cancelled context; drain so none outlive the return.
+				for ; received < total; received++ {
+					<-answers
+				}
 				return nil
+			}
+			for _, ps := range active {
+				if len(ps.claimed) == 0 {
+					continue
+				}
+				claimed := make([]string, 0, len(ps.claimed))
+				for _, id := range order {
+					if ps.claimed[id] {
+						if _, still := pend[id]; still {
+							claimed = append(claimed, id)
+						}
+					}
+				}
+				if f.verifyUntrustedStatClaims(ctx, ps.p, claimed, finalMiss, &firstErr, pend, fn) {
+					cancel()
+					return nil
+				}
 			}
 		}
 	}
@@ -973,9 +1061,9 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 	return nil
 }
 
-// StatMany checks a set of articles while pipelining commands over several
-// connections to the first available provider. Missing articles are retried
-// through the normal provider chain, preserving block-account backfill.
+// StatMany checks a set of articles while pipelining commands over available
+// connections within a provider tier. Missing articles are retried through
+// the provider chain, preserving block-account backfill.
 // Results are keyed by the message-ids exactly as given. If an error leaves
 // any articles undecided, those IDs are absent from the result.
 func (f *Fetcher) StatMany(ctx context.Context, messageIDs []string) (map[string]bool, error) {

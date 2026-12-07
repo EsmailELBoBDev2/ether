@@ -264,6 +264,16 @@ func (s *Service) Generation() uint64 {
 	return s.gen.Load()
 }
 
+// Touch advances Generation without a stored change, for visibility that
+// changes with time (a plugin library's schedule opening or closing), so
+// apps drop cached library lists.
+func (s *Service) Touch() {
+	if s == nil {
+		return
+	}
+	s.gen.Add(1)
+}
+
 func (s *Service) seedBuiltins(ctx context.Context) error {
 	now := s.now().Unix()
 	tx, err := s.db.BeginTx(ctx, nil)

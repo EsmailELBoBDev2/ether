@@ -190,6 +190,9 @@ func validateMediaKind(m Manifest, k MediaKindMeta, base string, hasProvider boo
 		if k.Library.DateDisplay != "" && !kindLibraryDateDisplays[k.Library.DateDisplay] {
 			add(base+".library.dateDisplay", "must be year or date")
 		}
+		if err := k.Library.When.Validate(); err != nil {
+			add(base+".library.when", err.Error())
+		}
 		if k.Import != nil {
 			if len(k.Import.Links) > 8 {
 				add(base+".import.links", "at most 8 sites may be named")

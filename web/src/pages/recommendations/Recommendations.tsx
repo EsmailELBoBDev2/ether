@@ -1217,6 +1217,14 @@ function PageEditor({
     setDraft((d) => (d ? fn(d) : d));
   const updateRow = (row: PageRow) => {
     if (!draft) return;
+    const prior = pending?.row.id === row.id ? pending.row : rowOf(row.id);
+    if (
+      row.pickedHub &&
+      prior &&
+      (!equalValue(row.source, prior.source) || !equalValue(row.scope, prior.scope))
+    ) {
+      row = { ...row, pickedHub: undefined };
+    }
     if (pending && pending.row.id === row.id) {
       setPending({ ...pending, row });
       return;
@@ -1343,6 +1351,22 @@ function PageEditor({
     };
     return pinRowsInListOrder(insertRow(page, row, entry.beforeId));
   }
+  function allowExplicitPick(page: RowPage, row: PageRow): RowPage {
+    const source = sourceByKind.get(row.source.kind);
+    const audience = row.placement.audience;
+    const viewer =
+      audience.mode === "only" && audience.viewers?.length === 1 ? audience.viewers[0] : undefined;
+    if (source && !row.pickedHub && row.placement.mode !== "hide") {
+      page = {
+        ...page,
+        excludedPicks: page.excludedPicks?.filter(
+          (pick) =>
+            pick.viewer !== viewer || sourceIdentity(pick, source) !== sourceIdentity(row, source),
+        ),
+      };
+    }
+    return page;
+  }
   const addToDraft = (entry: Pending) => {
     if (!draft) return;
     const addFor = (viewer: number | null) => {
@@ -1370,7 +1394,7 @@ function PageEditor({
     }
     withScope((viewer) => {
       const scoped = viewer == null ? entry : viewerEntry;
-      update((p) => insertPending(p, scoped), scoped.row.id);
+      update((p) => allowExplicitPick(insertPending(p, scoped), scoped.row), scoped.row.id);
       setAddedRow(scoped.row.id);
       closeDrawer();
     });
@@ -1381,11 +1405,28 @@ function PageEditor({
   const commitCopy = () => {
     if (pending?.duplicate) addToDraft({ ...pending, row: pending.duplicate });
   };
-  const removeStoredRow = (rowId: string, scope = editingFor) => {
+  const pickSourceForRow = (row: PreviewRow, page: RowPage) => {
+    const source = sourceByKind.get(row.kind);
+    return source
+      ? rowForSource(source, {}, { page, editingFor: null }).source
+      : { kind: row.kind };
+  };
+  const removeStoredRow = (rowId: string, scope = editingFor, pick?: PreviewRow) => {
     const row = rowOf(rowId);
     if (!row) return;
-    if (scope == null || isViewerOnlyRow(row, scope)) update((p) => removeRow(p, rowId));
-    else
+    if (scope == null || isViewerOnlyRow(row, scope)) {
+      update((page) => {
+        const next = removeRow(page, rowId);
+        const hub = pick?.hubId ?? row.pickedHub;
+        if (!hub) return next;
+        const viewer = scope ?? undefined;
+        const source = pick ? pickSourceForRow(pick, page) : row.source;
+        const picks = (next.excludedPicks ?? []).filter(
+          (entry) => entry.hub !== hub || entry.viewer !== viewer,
+        );
+        return { ...next, excludedPicks: [...picks, { hub, source, viewer }] };
+      });
+    } else
       update((p) => {
         const base = p.rows.find((candidate) => candidate.id === rowId);
         if (!base) return p;
@@ -1451,12 +1492,23 @@ function PageEditor({
     if (!draft || !base || base.id === beforeId) return;
     const moved = insertRow(draft, base, beforeId);
     if (moved.rows.every((row, index) => row.id === draft.rows[index]?.id)) return;
+    const pick = isResolvedPick(item.row) ? item.row : undefined;
     withReorderScope(() => {
       if (preview) setDedupeMove({ context: dedupeContext, preview });
       update((page) => {
         const current = page.rows.find((row) => row.id === base.id);
         if (!current || (beforeId && !page.rows.some((row) => row.id === beforeId))) return page;
-        return pinRowsInListOrder(insertRow(page, current, beforeId));
+        // A resolved pick owns a generic slot. Moving that slot alone would
+        // let the next preview rank a different shelf into the same position.
+        const row = pick
+          ? {
+              ...current,
+              source: pickSourceForRow(pick, page),
+              pickedHub: pick.hubId,
+              name: pick.title,
+            }
+          : current;
+        return pinRowsInListOrder(insertRow(page, row, beforeId));
       });
     });
   }
@@ -1805,7 +1857,7 @@ function PageEditor({
         changeList.push(t("Changed row suggestions for {viewer}", { viewer: name }));
     }
     for (const key of pageSettingKeys) {
-      if (!equalValue(saved[key], draft[key])) {
+      if (key !== "excludedPicks" && !equalValue(saved[key], draft[key])) {
         changeList.push(
           {
             tuning: t("Changed page tuning"),
@@ -2547,7 +2599,7 @@ function PageEditor({
     withScope((viewer) => {
       if (viewer && drawerPick && !isViewerOnlyRow(drawerBase, viewer))
         stopPicking(drawerPick, viewer);
-      else removeStoredRow(rowId, viewer);
+      else removeStoredRow(rowId, viewer, drawerPick);
       closeDrawer();
     });
   };
@@ -2577,6 +2629,15 @@ function PageEditor({
           : isResolvedPick(row)
             ? pickedHideLabel(row, shownName)
             : t("Hide for {viewer}", { viewer: shownName });
+    const moveTo = (target: number) => {
+      const targetRow = listRows[target]?.row.rowId;
+      if (targetRow === row.rowId) return;
+      let at = target;
+      if (target > index) {
+        while (at < listRows.length && listRows[at]?.row.rowId === targetRow) at++;
+      }
+      reorder(item, rowIdAtOrAfter(at, row.rowId));
+    };
     return (
       <div>
         {dirty && backfilled?.row.hubId === row.hubId ? (
@@ -2621,23 +2682,17 @@ function PageEditor({
           )}
           fresh={Boolean(row.rowId && !savedIds.has(row.rowId))}
           movePositions={movePositions}
-          onMoveTo={(target) => {
-            const targetRow = listRows[target]?.row.rowId;
-            if (targetRow === row.rowId) return;
-            let at = target;
-            if (target > index) {
-              do {
-                at++;
-              } while (at < listRows.length && listRows[at]?.row.rowId === targetRow);
-            }
-            reorder(item, rowIdAtOrAfter(at, row.rowId));
-          }}
+          onMoveTo={moveTo}
           onEdit={() => openRow(item)}
           onHide={() => hideForShownViewer(row)}
           removeForEveryone={removeForEveryone}
           pageName={pageName}
           onRemove={
-            editingFor == null || ownRow ? () => row.rowId && removeStoredRow(row.rowId) : undefined
+            editingFor == null || ownRow
+              ? () =>
+                  row.rowId &&
+                  removeStoredRow(row.rowId, editingFor, isResolvedPick(row) ? row : undefined)
+              : undefined
           }
           hideLabel={hideLabel}
           previewAsName={previewAs ? viewerName(previewAs) : undefined}
@@ -2651,10 +2706,7 @@ function PageEditor({
           canReorder={canReorder}
           canMoveUp={index > 0}
           canMoveDown={index < listRows.length - 1}
-          onMove={(direction) => {
-            const at = direction < 0 ? index - 1 : index + 2;
-            reorder(item, rowIdAtOrAfter(at, row.rowId));
-          }}
+          onMove={(direction) => moveTo(index + direction)}
           onDragStart={() => (dragging.current = dragRowKey(row))}
           onDragEnd={() => (dragging.current = null)}
           onDropBefore={() => dropBefore(dragRowKey(row), true)}
@@ -3144,7 +3196,7 @@ function readDraftBase(page: RowPage): RowPage | undefined {
   }
 }
 
-function sourceIdentity(row: PageRow, source: PageSource): string {
+function sourceIdentity(row: Pick<PageRow, "source">, source: PageSource): string {
   const { kind, collectionId, params } = row.source;
   const collection = collectionId ?? (kind === "collection" ? params?.collection : undefined);
   return collection
@@ -3195,6 +3247,7 @@ function pageForViewer(page: RowPage, viewer: number): RowPage {
   return {
     ...page,
     rows,
+    excludedPicks: page.excludedPicks?.filter((pick) => !pick.viewer || pick.viewer === viewer),
     onlyFixed: variantFor(page, viewer)?.onlyFixed ?? page.onlyFixed,
     variants: undefined,
   };

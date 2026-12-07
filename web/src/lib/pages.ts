@@ -82,6 +82,7 @@ export interface PageRow {
   id: string;
   source: RowSource;
   scope: RowScope;
+  pickedHub?: string;
   name?: string;
   look: RowLook;
   placement: RowPlacement;
@@ -97,6 +98,11 @@ export interface PageVariant {
   viewer: number;
   rows: RowOverride[];
 }
+export interface PagePickExclusion {
+  hub: string;
+  source: RowSource;
+  viewer?: number;
+}
 export interface RowPage {
   listOrder?: boolean;
   onlyFixed?: boolean;
@@ -105,6 +111,7 @@ export interface RowPage {
   skipHome?: boolean | null;
   rows: PageRow[];
   variants?: PageVariant[];
+  excludedPicks?: PagePickExclusion[];
   offered?: string[];
   revision: number;
   updatedAt?: string;

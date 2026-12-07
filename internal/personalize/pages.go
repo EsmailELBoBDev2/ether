@@ -327,6 +327,12 @@ func mergePageVariant(cur, draft core.RowPage, viewer int64) (core.RowPage, erro
 	if viewer == 0 {
 		p.Tuning, p.SkipHome, p.OnlyFixed = draft.Tuning, draft.SkipHome, draft.OnlyFixed
 	}
+	p.ExcludedPicks = slices.DeleteFunc(slices.Clone(cur.ExcludedPicks), func(pick core.PagePickExclusion) bool { return pick.Viewer == viewer })
+	for _, pick := range draft.ExcludedPicks {
+		if pick.Viewer == viewer {
+			p.ExcludedPicks = append(p.ExcludedPicks, pick)
+		}
+	}
 	p.Rows = make([]core.Row, 0, len(cur.Rows)+len(draft.Rows))
 	incoming := make(map[string]core.Row, len(draft.Rows))
 	for _, row := range draft.Rows {
@@ -513,6 +519,9 @@ func (e *Engine) NormalizePage(ctx context.Context, p core.RowPage) (core.RowPag
 	}
 	if p.Rows == nil {
 		p.Rows = []core.Row{}
+	}
+	for i := range p.ExcludedPicks {
+		p.ExcludedPicks[i].Hub = core.RowPlacementHub(p.ExcludedPicks[i].Hub)
 	}
 	// No two rows that show together share a pinned position, however the
 	// page arrived (a stale draft, an import, an app over MCP).

@@ -66,6 +66,82 @@ func TestPickedSlotSkipsHiddenViewerHub(t *testing.T) {
 	}
 }
 
+func TestRemovedPickStaysOutOfRemainingSlots(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := t.Context()
+	page := rpage(core.PageHome,
+		prow(KindPickedByEther, core.PlacementAuto, 0),
+		prow(KindPickedByEther, core.PlacementAuto, 0),
+		prow(KindPickedByEther, core.PlacementAuto, 0),
+	)
+	page.ListOrder = true
+	page = mustSavePage(t, h.e, page)
+	draft := clonePage(page)
+	draft.Rows = draft.Rows[1:]
+	draft.ExcludedPicks = []core.PagePickExclusion{
+		{Hub: "home.top10.today", Source: core.RowSource{Kind: KindTop10Today}},
+	}
+	rows := []core.HomeRow{
+		pageServedRow("home.trending", KindTrending, 5),
+		pageServedRow("home.popular", KindPopular, 5),
+		pageServedRow("home.top10.today", KindTop10Today, 10),
+	}
+	hubs := []core.Hub{rows[0].Hub, rows[1].Hub, rows[2].Hub}
+	h.e.SetExtraHomeRows(func(context.Context, *core.User, core.HubContext, string, int) []core.Hub {
+		return slices.Clone(hubs)
+	})
+	before, err := h.e.PreviewPage(ctx, nil, page.Key, core.PagePreviewRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := pageVisibleIDs(before.Rows); len(ids) != 3 || !slices.Contains(ids, "home.top10.today") {
+		t.Fatalf("expected the original three picks, including the chart: %v", ids)
+	}
+	saved, err := h.e.SavePageVariant(ctx, draft, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Rows) != 2 || len(saved.ExcludedPicks) != 1 {
+		t.Fatalf("save restored the removed slot or lost the exclusion: %+v", saved)
+	}
+	check := func(adapter string, got []string) {
+		t.Helper()
+		if len(got) != 2 || slices.Contains(got, "home.top10.today") {
+			t.Fatalf("%s served %v, want two picks without the removed chart", adapter, got)
+		}
+	}
+	preview, err := h.e.PreviewPage(ctx, nil, page.Key, core.PagePreviewRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("preview", pageVisibleIDs(preview.Rows))
+	user := &core.User{ID: 1}
+	plex, err := h.e.FinalizeHome(ctx, user, core.HubContext{}, "home", hubs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plexIDs []string
+	for _, hub := range plex {
+		plexIDs = append(plexIDs, hub.ID)
+	}
+	check("Plex", plexIDs)
+	var candidates []core.NeutralHomeRow
+	for _, row := range rows {
+		candidates = append(candidates, core.NeutralHomeRow{ID: row.HubID, Kind: row.Kind, Items: row.Items})
+	}
+	for _, protocol := range []core.Protocol{"jellyfin", "vela"} {
+		final, err := h.e.FinalizeNeutralHome(ctx, user, core.HomeSituation{Protocol: protocol}, "home", candidates)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, row := range final {
+			ids = append(ids, row.ID)
+		}
+		check(string(protocol), ids)
+	}
+}
+
 func TestMissingPinKeepsRoomForAutomaticRows(t *testing.T) {
 	first := &rule{Slot: 1, Mode: core.PlacementPinned}
 	missing := &rule{Slot: 2, Mode: core.PlacementPinned}

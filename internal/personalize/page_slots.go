@@ -413,7 +413,13 @@ func (pl *pagePlan) canFillSuggestion(row core.HomeRow, user int64, hc core.HubC
 		return false
 	}
 	src, _ := sourceOf(row.HubID, row.Kind)
-	if place, ok := pl.byHub[core.RowPlacementHub(row.HubID)]; ok && place.Mode == core.PlacementHide && place.Audience.Includes(user) {
+	hub := core.RowPlacementHub(row.HubID)
+	if slices.ContainsFunc(pl.page.ExcludedPicks, func(pick core.PagePickExclusion) bool {
+		return pick.Hub == hub && (pick.Viewer == 0 || pick.Viewer == user)
+	}) {
+		return false
+	}
+	if place, ok := pl.byHub[hub]; ok && place.Mode == core.PlacementHide && place.Audience.Includes(user) {
 		return false
 	}
 	hasSlot := false
@@ -421,7 +427,7 @@ func (pl *pagePlan) canFillSuggestion(row core.HomeRow, user int64, hc core.HubC
 		if p.Gate == "audience" {
 			continue
 		}
-		if p.Source == src {
+		if p.Source == src && (p.row == nil || p.row.PickedHub == "") {
 			return false
 		}
 		hasSlot = hasSlot || p.Source == KindPickedByEther && p.active(user, hc)

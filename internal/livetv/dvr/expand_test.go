@@ -91,7 +91,7 @@ func TestExpandFollowsDriftAndSkipsRemovedAirings(t *testing.T) {
 func TestExpandLeavesJobsAloneWithoutGuideData(t *testing.T) {
 	rule := seriesRule("News")
 	at := airing("a", "News", 5*time.Hour, 30*time.Minute)
-	jobs := []Job{{ID: "j1", UserID: 1, RuleID: "r1", MatchKey: AiringKey(at), Programme: at, Status: JobScheduled}}
+	jobs := []Job{{ID: "j1", UserID: 1, RuleID: "r1", MatchKey: AiringKey(at), Programme: at, Status: JobScheduled, PrePad: rule.PrePad, PostPad: rule.PostPad, Priority: rule.Priority}}
 	if plan := Expand(t0, time.UTC, []Rule{rule}, nil, jobs, nil); !plan.Empty() {
 		t.Fatalf("an empty guide changed jobs: %+v", plan)
 	}
@@ -107,9 +107,13 @@ func TestExpandDisableThenEnableRevivesJobs(t *testing.T) {
 		t.Fatalf("disable = %+v", plan)
 	}
 	rule.Enabled = true
+	rule.PrePad, rule.PostPad, rule.Priority = time.Minute, 45*time.Minute, 1
 	plan = Expand(t0, time.UTC, []Rule{rule}, []Programme{p}, plan.Update, nil)
 	if len(plan.Insert) != 0 || len(plan.Update) != 1 || plan.Update[0].Status != JobScheduled {
 		t.Fatalf("enable = %+v", plan)
+	}
+	if j := plan.Update[0]; j.PrePad != rule.PrePad || j.PostPad != rule.PostPad || j.Priority != rule.Priority {
+		t.Fatalf("revived job did not pick up rule edits: %+v", j)
 	}
 	// A user's cancel is not revived.
 	cancelled := plan.Update
@@ -131,6 +135,15 @@ func TestExpandRetriesFailedEpisodeAtLaterAiring(t *testing.T) {
 	jobs[0].Status = JobCompleted
 	if plan = Expand(t0, time.UTC, []Rule{rule}, []Programme{first, again}, jobs, nil); !plan.Empty() {
 		t.Fatalf("completed episode scheduled again: %+v", plan)
+	}
+	rule.RecordAgain = true
+	if plan = Expand(t0, time.UTC, []Rule{rule}, []Programme{first, again}, jobs, nil); len(plan.Insert) != 1 || !plan.Insert[0].Programme.Start.Equal(again.Start) {
+		t.Fatalf("record again missed the repeat: %+v", plan)
+	}
+	rule.RecordAgain = false
+	jobs[0].Status, jobs[0].Reason = JobSkipped, ReasonRuleDisabled
+	if plan = Expand(t0, time.UTC, []Rule{rule}, []Programme{first, again}, jobs, nil); len(plan.Insert) != 1 || !plan.Insert[0].Programme.Start.Equal(again.Start) {
+		t.Fatalf("re-enabled rule missed the repeat: %+v", plan)
 	}
 }
 

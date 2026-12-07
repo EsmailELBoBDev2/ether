@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
@@ -65,18 +67,25 @@ func dvrKinds() []plugins.MediaKindMeta {
 	return []plugins.MediaKindMeta{tv, movies}
 }
 
-// dvrFields declares each recording's length in seconds, which becomes the
-// item's runtime in every app.
 func dvrFields() []plugins.KindField {
-	return []plugins.KindField{{Key: "duration", Type: "duration", Label: "Duration"}}
+	return []plugins.KindField{
+		{Key: "duration", Type: "duration", Label: "Duration"},
+		{Key: "contentRating", Type: "string", Label: "Content rating"},
+	}
 }
 
-// dvrDurationFields carries a recording's length; nil when it is unknown.
-func dvrDurationFields(ms int64) map[string]json.RawMessage {
-	if ms < 1000 {
+func dvrItemFields(ms int64, rating string) map[string]json.RawMessage {
+	if ms < 1000 && rating == "" {
 		return nil
 	}
-	return map[string]json.RawMessage{"duration": json.RawMessage(strconv.FormatInt(ms/1000, 10))}
+	fields := make(map[string]json.RawMessage, 2)
+	if ms >= 1000 {
+		fields["duration"] = json.RawMessage(strconv.FormatInt(ms/1000, 10))
+	}
+	if rating != "" {
+		fields["contentRating"], _ = json.Marshal(rating)
+	}
+	return fields
 }
 
 // dvrHints is what an item carries to find its file again.
@@ -93,8 +102,8 @@ type dvrLibrary struct {
 	// must not read App fields that tests or shutdown may clear.
 	items *pluginitems.Service
 
-	// register creates the libraries; registered records that it ran.
-	register   func(context.Context)
+	// register creates the libraries; registered records that it succeeded.
+	register   func(context.Context) error
 	registered bool
 
 	mu      sync.Mutex
@@ -114,18 +123,21 @@ func (a *App) buildDVRLibrary(ctx context.Context) {
 	kinds := a.pluginsRT.kindCatalog
 	root := func() string { return a.liveTVDVRSettings().Dir }
 	l := &dvrLibrary{a: a, store: dvr.NewStore(a.db, nil), items: a.pluginsRT.pluginitems}
-	l.register = func(ctx context.Context) {
+	l.register = func(ctx context.Context) error {
 		for _, k := range dvrKinds() {
 			_, err := kinds.RegisterHostKind(ctx, adapters.HostKind{PluginID: dvrLibraryPlugin, Kind: k, Root: root, Resolve: dvrResolve})
-			if err != nil {
-				a.log.Warn("recordings library unavailable", "kind", k.Key, "error", err)
+			if err != nil && !errors.Is(err, libraries.ErrDeleted) {
+				return fmt.Errorf("register %s: %w", k.Key, err)
 			}
 		}
+		return nil
 	}
 	if a.libraries != nil {
 		for _, k := range dvrKinds() {
 			if _, err := a.libraries.ByPluginKind(ctx, dvrLibraryPlugin, k.Key); err == nil {
-				l.registerOnce(ctx)
+				if err := l.registerOnce(ctx); err != nil {
+					a.log.Warn("recordings library unavailable", "error", err)
+				}
 				break
 			}
 		}
@@ -136,14 +148,17 @@ func (a *App) buildDVRLibrary(ctx context.Context) {
 }
 
 // registerOnce creates (or re-registers) the recordings libraries.
-func (l *dvrLibrary) registerOnce(ctx context.Context) {
+func (l *dvrLibrary) registerOnce(ctx context.Context) error {
 	l.mu.Lock()
-	done := l.registered
-	l.registered = true
-	l.mu.Unlock()
-	if !done && l.register != nil {
-		l.register(ctx)
+	defer l.mu.Unlock()
+	if l.registered {
+		return nil
 	}
+	if err := l.register(ctx); err != nil {
+		return err
+	}
+	l.registered = true
+	return nil
 }
 
 // changed resyncs in the background; changes during a sync run it again.
@@ -203,11 +218,25 @@ func (l *dvrLibrary) project(ctx context.Context, change dvr.Projection) error {
 	if r.Programme.IsMovie() {
 		kind = dvrMoviesKind
 	}
-	if !change.Deleted {
-		l.registerOnce(ctx)
+	// An intentionally deleted library has no items to project. A delete
+	// can also arrive before the first recording was projected.
+	if l.a.libraries != nil {
+		_, err := l.a.libraries.ByPluginKind(ctx, dvrLibraryPlugin, kind)
+		switch {
+		case errors.Is(err, libraries.ErrDeleted), change.Deleted && errors.Is(err, core.ErrNotFound):
+			return nil
+		case err != nil && !errors.Is(err, core.ErrNotFound):
+			return err
+		}
+	}
+	if err := l.registerOnce(ctx); err != nil {
+		return err
 	}
 	if _, err := l.items.GetKind(ctx, dvrLibraryPlugin, kind); err != nil {
-		return nil // the owner deleted this library
+		l.mu.Lock()
+		l.registered = false
+		l.mu.Unlock()
+		return err
 	}
 	tv, movies := dvrLibraryItems([]dvr.Recording{r})
 	items := tv
@@ -215,28 +244,44 @@ func (l *dvrLibrary) project(ctx context.Context, change dvr.Projection) error {
 		items = movies
 	}
 	if !change.Deleted {
-		_, err := l.items.UpsertItems(ctx, dvrLibraryPlugin, kind, items)
-		return err
+		if _, err := l.items.UpsertItems(ctx, dvrLibraryPlugin, kind, items); err != nil {
+			return err
+		}
+	} else {
+		if err := l.items.DeleteItems(ctx, dvrLibraryPlugin, kind, []string{"rec-" + r.ID}); err != nil {
+			return err
+		}
+		if err := l.pruneEmptyParents(ctx, tv); err != nil {
+			return err
+		}
 	}
-	if err := l.items.DeleteItems(ctx, dvrLibraryPlugin, kind, []string{"rec-" + r.ID}); err != nil {
-		return err
+	if kind == dvrTVKind && r.Programme.ShowGUID != "" {
+		// Older versions grouped these episodes by title. Remove those
+		// parents once their last episode has moved to its GUID-based show.
+		r.Programme.ShowGUID = ""
+		legacy, _ := dvrLibraryItems([]dvr.Recording{r})
+		return l.pruneEmptyParents(ctx, legacy)
 	}
+	return nil
+}
+
+func (l *dvrLibrary) pruneEmptyParents(ctx context.Context, tv []core.KindItem) error {
 	// Clean up empty seasons and shows, checking for a sibling with an
 	// indexed one-child read before deleting each parent.
 	for i := len(tv) - 2; i >= 0; i-- {
 		id := tv[i].ID
-		ref := core.NewItemRef(dvrLibraryPlugin, kind, id)
-		if _, _, err := l.items.GetByRef(ctx, ref); err != nil {
+		ref := core.NewItemRef(dvrLibraryPlugin, dvrTVKind, id)
+		children, err := l.items.Children(ctx, ref, "", 1)
+		if errors.Is(err, core.ErrNotFound) {
 			continue
 		}
-		children, err := l.items.Children(ctx, ref, "", 1)
 		if err != nil {
 			return err
 		}
 		if len(children.Items) != 0 {
 			break
 		}
-		if err := l.items.DeleteItems(ctx, dvrLibraryPlugin, kind, []string{id}); err != nil {
+		if err := l.items.DeleteItems(ctx, dvrLibraryPlugin, dvrTVKind, []string{id}); err != nil {
 			return err
 		}
 	}
@@ -272,7 +317,7 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 			if title == "" {
 				title = "Recording"
 			}
-			movies = append(movies, core.KindItem{ID: "rec-" + r.ID, Level: "movie", Title: title, Summary: p.Summary, Year: p.Year(), Released: released, Playable: true, Art: dvrArt("poster", p.Thumb), Fields: dvrDurationFields(r.DurationMS), Hints: hints})
+			movies = append(movies, core.KindItem{ID: "rec-" + r.ID, Level: "movie", Title: title, Summary: p.Summary, Year: p.Year(), Released: released, Playable: true, Art: dvrArt("poster", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating), Hints: hints})
 			continue
 		}
 		show := p.Show()
@@ -280,9 +325,13 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 			show = "Recording"
 		}
 		showID := "show-" + dvrHash(dvr.NormTitle(show))
+		if p.ShowGUID != "" {
+			showID = "show-guid-" + dvrHash(p.ShowGUID)
+		}
+		parentFields := dvrItemFields(0, p.Rating)
 		if !seenShow[showID] {
 			seenShow[showID] = true
-			shows = append(shows, core.KindItem{ID: showID, Level: "show", Title: show, Art: dvrArt("poster", p.Thumb)})
+			shows = append(shows, core.KindItem{ID: showID, Level: "show", Title: show, Art: dvrArt("poster", p.Thumb), Fields: parentFields})
 		}
 		season := p.Season
 		if season <= 0 {
@@ -292,13 +341,13 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 		seasonID := fmt.Sprintf("%s-s%d", showID, season)
 		if !seenSeason[seasonID] {
 			seenSeason[seasonID] = true
-			seasons = append(seasons, core.KindItem{ID: seasonID, Level: "season", ParentID: showID, Index: season, Title: fmt.Sprintf("Season %d", season)})
+			seasons = append(seasons, core.KindItem{ID: seasonID, Level: "season", ParentID: showID, Index: season, Title: fmt.Sprintf("Season %d", season), Fields: parentFields})
 		}
 		title := p.EpisodeTitle
 		if title == "" {
 			title = show + " " + p.Start.Local().Format("2006-01-02 15:04")
 		}
-		episodes = append(episodes, core.KindItem{ID: "rec-" + r.ID, Level: "episode", ParentID: seasonID, Index: p.Episode, Title: title, Summary: p.Summary, Year: p.Start.Local().Year(), Released: released, Playable: true, Art: dvrArt("thumb", p.Thumb), Fields: dvrDurationFields(r.DurationMS), Hints: hints})
+		episodes = append(episodes, core.KindItem{ID: "rec-" + r.ID, Level: "episode", ParentID: seasonID, Index: p.Episode, Title: title, Summary: p.Summary, Year: p.Start.Local().Year(), Released: released, Playable: true, Art: dvrArt("thumb", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating), Hints: hints})
 	}
 	tv = append(append(shows, seasons...), episodes...)
 	return tv, movies

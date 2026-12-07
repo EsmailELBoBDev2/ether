@@ -11,7 +11,8 @@
     libraries: "/libraries",
     playback: "/playback",
     livetv: "/livetv",
-    recordings: "/livetv",
+    "livetv/recordings": "/livetv?settings=1",
+    recordings: "/livetv?settings=1",
     plugins: "/plugins",
     backups: "/maintenance/backups",
     logs: "/maintenance/logs",
@@ -26,7 +27,7 @@
 
   async function check() {
     const hash = location.hash;
-    const match = /^#\/dashboard(?:\/([^/?#]*))?(?:[/?#]|$)/i.exec(hash);
+    const match = /^#\/dashboard(?:\/(livetv\/recordings|[^/?#]*))?(?:[/?#]|$)/i.exec(hash);
     const section = match?.[1]?.toLowerCase() ?? "";
     const target = match && Object.prototype.hasOwnProperty.call(targets, section) && targets[section];
     const client = window.ApiClient;

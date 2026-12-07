@@ -11,15 +11,20 @@ import (
 func TestDVRLibraryItems(t *testing.T) {
 	at := time.Date(2026, 11, 27, 21, 0, 0, 0, time.Local)
 	recs := []dvr.Recording{
-		{ID: "a", Status: dvr.JobCompleted, Path: "/r/a.ts", DurationMS: 60000, Programme: dvr.Programme{Title: "Show", EpisodeTitle: "Pilot", Season: 1, Episode: 1, Start: at}},
+		{ID: "a", Status: dvr.JobCompleted, Path: "/r/a.ts", DurationMS: 60000, Programme: dvr.Programme{Title: "Show", EpisodeTitle: "Pilot", Season: 1, Episode: 1, Start: at, Rating: "TV-G"}},
 		{ID: "b", Status: dvr.JobPartial, Path: "/r/b.ts", Programme: dvr.Programme{Title: "show!", Season: 1, Episode: 2, Start: at}},
 		{ID: "c", Status: dvr.JobCompleted, Path: "/r/c.ts", Programme: dvr.Programme{Title: "News", Start: at}},
-		{ID: "d", Status: dvr.JobCompleted, Path: "/r/d.ts", Programme: dvr.Programme{Title: "Film", MediaType: "movie", Start: at}},
+		{ID: "d", Status: dvr.JobCompleted, Path: "/r/d.ts", Programme: dvr.Programme{Title: "Film", MediaType: "movie", Start: at, Rating: "G"}},
 		{ID: "e", Status: dvr.JobRecording, Path: "/r/e.ts", Programme: dvr.Programme{Title: "Live", Start: at}},
+		{ID: "f", Status: dvr.JobCompleted, Path: "/r/f.ts", Programme: dvr.Programme{Title: "Ghosts", ShowGUID: "ghosts-uk", Season: 1, Episode: 1, Start: at}},
+		{ID: "g", Status: dvr.JobCompleted, Path: "/r/g.ts", Programme: dvr.Programme{Title: "Ghosts", ShowGUID: "ghosts-us", Season: 1, Episode: 1, Start: at}},
 	}
 	tv, movies := dvrLibraryItems(recs)
 	if len(movies) != 1 || movies[0].ID != "rec-d" || movies[0].Level != "movie" || !movies[0].Playable {
 		t.Fatalf("movies = %+v", movies)
+	}
+	if rating := pluginitems.ItemContentRating(movies[0].Fields); rating != "G" {
+		t.Fatalf("movie rating = %q, want G", rating)
 	}
 	levels := map[string]int{}
 	ids := map[string]bool{}
@@ -30,8 +35,8 @@ func TestDVRLibraryItems(t *testing.T) {
 			t.Fatalf("item %d (%s) comes before its parent %s", i, it.ID, it.ParentID)
 		}
 	}
-	// "Show" and "show!" are one show; News is grouped by its year.
-	if levels["show"] != 2 || levels["season"] != 2 || levels["episode"] != 3 || ids["rec-e"] {
+	// "Show" and "show!" share a title-based group. The two Ghosts do not.
+	if levels["show"] != 4 || levels["season"] != 4 || levels["episode"] != 5 || ids["rec-e"] {
 		t.Fatalf("tv = %+v", tv)
 	}
 	// A recording's length is its runtime in every app; unknown stays empty.
@@ -40,6 +45,9 @@ func TestDVRLibraryItems(t *testing.T) {
 		if it.ID == "rec-a" {
 			if got := pluginitems.Project(it, kinds[0], kinds[0].Present).Runtime; got != time.Minute {
 				t.Fatalf("rec-a runtime = %v, want 1m", got)
+			}
+			if rating := pluginitems.ItemContentRating(it.Fields); rating != "TV-G" {
+				t.Fatalf("rec-a rating = %q, want TV-G", rating)
 			}
 		}
 		if it.ID == "rec-b" && it.Fields != nil {

@@ -75,6 +75,14 @@ BEGIN
   RETURN NEW;
 END; $$;
 CREATE TRIGGER livetv_dvr_recording_change AFTER INSERT OR UPDATE OR DELETE ON livetv_dvr_recordings FOR EACH ROW EXECUTE FUNCTION livetv_dvr_recording_change();`)
+
+	// Reproject older recordings with their guide ratings and show GUIDs,
+	// including recordings acknowledged after a failed registration.
+	store.Register(component, 4, `
+INSERT INTO livetv_dvr_projection(id,data,deleted)
+SELECT id,data,0 FROM livetv_dvr_recordings WHERE status IN ('completed','partial')
+ON CONFLICT(id) DO NOTHING;
+`)
 }
 
 // ProjectionBatchSize is the maximum number of queued library changes read at once.

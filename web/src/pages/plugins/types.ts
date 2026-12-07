@@ -930,6 +930,9 @@ export interface RawField {
   code?: boolean;
   columns?: RawField[];
   addLabel?: string;
+  /** A bool the person can see but not change; it shows its default. */
+  disabled?: boolean;
+  default?: unknown;
 }
 
 /**
@@ -1001,7 +1004,9 @@ export function toFieldDef(
           .filter((x): x is FieldDef => x !== null),
       };
     case "bool":
-      return { key, label, help, kind: "bool" };
+      return raw.disabled === true
+        ? { key, label, help, kind: "bool", disabled: true, disabledValue: raw.default !== false }
+        : { key, label, help, kind: "bool" };
     case "number":
       return {
         key,

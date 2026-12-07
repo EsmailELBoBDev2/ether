@@ -726,17 +726,20 @@ export default function CollectionTemplates({ active = true }: { active?: boolea
         open={describePrompt !== null}
         initialPrompt={describePrompt ?? undefined}
         onClose={() => setDescribePrompt(null)}
-        onApply={(spec) => {
+        initialName={start?.name}
+        prepareSave={(spec) => ({ ...spec, browseInApps: !viewerContext })}
+        onSaved={(saved) => {
           abandonStart();
-          navigate(newCollectionHref(templateContext), {
-            state: {
-              spec: { ...spec, name: start?.name?.trim() || spec.name },
-              fromTemplates: true,
-              templateStart: start
-                ? { ...start, name: undefined, draftKey: undefined, addedCollection: undefined }
-                : null,
-            },
-          });
+          if (start?.returnTo?.startsWith("/recommendations?")) {
+            const query = new URLSearchParams(origin);
+            query.set("add", `collection:${saved.id}`);
+            navigate(`/recommendations?${query}`);
+          } else {
+            navigate("/collections/templates", {
+              replace: true,
+              state: { ...start, name: undefined, draftKey: undefined, addedCollection: saved },
+            });
+          }
         }}
       />
     </Workspace>

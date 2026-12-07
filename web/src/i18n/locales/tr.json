@@ -42,6 +42,7 @@
   "m_00219957b88355": "{row}, {viewer} için değiştirildi",
   "m_0021ca7dc11684": "Seçilen her sağlayıcı grubu Plex rehberinde bir sekme olur.",
   "m_0022c6a2f3b23b": "Yeni bir Ether sürümü yayımlanır; her sürüm için bir uyarı.",
+  "m_002379a05363e5": "Kaydetmek yalnızca {viewer} adlı izleyicinin sayfasını değiştirir",
   "m_0023a1b2b9e0f8": "Yaklaşık {available} kullanılabilir. Son yayınlarınız {typical} kullanıyor.",
   "m_0024d7c851d073": "Altyazı görünümü",
   "m_0026ab68ac9cae": "Günlük önbellek kontrolleri",
@@ -735,6 +736,7 @@
   "m_02076f3d342967": "Eşleşen her dalı izle",
   "m_020893f458fa49": "Bir başlangıç noktası seçin. Kodu, canlı verileri ve bir önizlemeyi alırsınız; siz yükleyene kadar hiçbir şey değişmez.",
   "m_02089a9513f120": "parça",
+  "m_0209307ea2675e": "Gösterilen, önizlemedeki yapım sayısıdır. Koleksiyondaki, sınır uygulandıktan sonra kalan yapım sayısıdır. Eşleşen, sınır uygulanmadan önce kurallara uyan yapım sayısıdır.",
   "m_02099c12b48fd1": "Özgün kaynak",
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Rotten Tomatoes'un yıl sonu seçimlerinden 2024'ün en çok beğenilen yapımları.",
@@ -1487,7 +1489,6 @@
   "m_03fe99714e672d": "Rehberi kaldır",
   "m_0400469a472c0a": "Yalnızca yabancı dildeki bölümler ve tabelalar için zorunlu altyazıları gösterir.",
   "m_04022e9726e575": "{name} artık programlarını {guide} kaynağından alıyor",
-  "m_04029a0d89758e": "İnce ayar",
   "m_0402ddc169be68": "Hatalar",
   "m_0402e061cd6900": "Eleştirel olarak sevilen bilim kurgu veya fantezi.",
   "m_0404051546df86": {
@@ -1798,7 +1799,6 @@
   "m_04d516c998a917": "Akıllı hane karışımı",
   "m_04d68ad225b78a": "Film kitaplığı olarak gösterilir",
   "m_04d6da1f1afe82": "Ether ihtiyaç duyduğu programları içerir. Yolu yalnızca kendi kopyanızı kurduysanız değiştirin.",
-  "m_04d6dfd107e2c3": "Yeni koleksiyon oluştur",
   "m_04d7ddcbba86e8": {
     "one": "{count} karardan en yeni {shown} tanesi gösteriliyor.",
     "other": "{count} karardan en yeni {shown} tanesi gösteriliyor."
@@ -5055,6 +5055,7 @@
   "m_0dbdefec306063": "aç",
   "m_0dc04e2a6cdd55": "Hâlâ tüm kitaplıkları açabilir",
   "m_0dc0554eb70340": "Tanım YAML'ı",
+  "m_0dc1cc4523d3cd": "Kaydetmek birden çok izleyicinin sayfasını değiştirir",
   "m_0dc22a4d63d0e9": "Yayın akışını oluşturmak için film arayın. Dizi bölümlerini dahil etmek için bir koleksiyon veya tür kullanın.",
   "m_0dc3227e04ef42": "{label} ({owner} tarafından)",
   "m_0dc345a1c28fe6": "Belirteci kopyala",
@@ -5242,7 +5243,6 @@
   "m_0e5322a9e0a5e3": "Satır olarak ekle",
   "m_0e53f44ac90e1e": "İstek sürelerini ve Usenet etkinliğini OpenTelemetry toplayıcınıza gönderin. Değişiklikler Ether yeniden başlatıldıktan sonra uygulanır.",
   "m_0e54545b232a4e": "Proxy kullanılamıyor",
-  "m_0e54d9bed8cc15": "Bu listeyi kullan",
   "m_0e55365789fb94": "Sahiplenilmedi",
   "m_0e568a753a8ea4": "kalite kuralı",
   "m_0e56edadca55be": "Henüz dönem tercihi yok.",
@@ -7481,6 +7481,7 @@
   "m_142a993e2fe273": "Başarısız çağrı yok.",
   "m_142be0b078a282": "{field}: {value} değil",
   "m_142d2fe3ef8ae4": "{name} ortam değişkeni tarafından ayarlandı: {url}. Ether yalnızca bu adresi yayımlar. Bu ayarları buradan değiştirmek için değişkeni kaldırın.",
+  "m_142d347ae9d51f": "Kaydetmek herkesin sayfasını değiştirir",
   "m_142dc96877ea88": "Sesi kapat",
   "m_142e7fa174a9b9": "Çalıştırmalar",
   "m_142eca5b6657e8": "Poster görünümü",
@@ -9287,6 +9288,7 @@
   "m_18fb9645a55872": "Diziyi kaydet",
   "m_18fdbda3ab5383": "kaynak sırası",
   "m_18ff5b7f3cc1a3": "Kişiler ve hikâyeler",
+  "m_18ff9220abafac": "Ether satırları nasıl seçer?",
   "m_18ffe6d8143d68": {
     "one": "{count} kanal için rehber",
     "other": "{count} kanal için rehber"
@@ -10435,6 +10437,7 @@
   "m_1c35d03839b14f": "QoS",
   "m_1c36aaa91c20a0": "{path} kullan",
   "m_1c36f061881f3b": "Bu izleyicinin mevcut derecelendirme ve kitaplık sınırları rehber ve her kanal için de geçerlidir.",
+  "m_1c38ae6b5b8130": "Sonraki düzenlemeler bu izleyicinin sayfasına uygulanır.",
   "m_1c39b4bafd194f": "{field} adı {n}",
   "m_1c39eacee8e5ef": "Koleksiyonlar’da göster",
   "m_1c3b1d4a7a6c19": "Yarım hız",

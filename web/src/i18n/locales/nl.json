@@ -42,6 +42,7 @@
   "m_00219957b88355": "{row} gewijzigd voor {viewer}",
   "m_0021ca7dc11684": "Elke geselecteerde providergroep krijgt een tabblad in de Plex-gids.",
   "m_0022c6a2f3b23b": "Een nieuwe Ether-versie wordt uitgebracht; één waarschuwing per versie.",
+  "m_002379a05363e5": "Opslaan wijzigt alleen de pagina van {viewer}",
   "m_0023a1b2b9e0f8": "Ongeveer {available} beschikbaar. Je recente streams gebruiken {typical}.",
   "m_0024d7c851d073": "Uiterlijk van ondertitels",
   "m_0026ab68ac9cae": "Cachecontroles per dag",
@@ -735,6 +736,7 @@
   "m_02076f3d342967": "Volg elke passende tak",
   "m_020893f458fa49": "Kies een startpunt. Je krijgt de code, live gegevens en een voorbeeld; er verandert niets totdat je installeert.",
   "m_02089a9513f120": "chunks",
+  "m_0209307ea2675e": "Getoond is het aantal titels in het voorbeeld. In de collectie is het aantal dat overblijft na toepassing van de limiet. Overeenkomsten telt de titels die vóór de limiet aan de regels voldoen.",
   "m_02099c12b48fd1": "Oorspronkelijke bron",
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Hoogst gewaardeerde releases uit 2024 van de eindejaarskeuzes van Rotten Tomatoes.",
@@ -1487,7 +1489,6 @@
   "m_03fe99714e672d": "Gids verwijderen",
   "m_0400469a472c0a": "Toont alleen geforceerde ondertitels voor anderstalige stukken en tekst in beeld.",
   "m_04022e9726e575": "{name} haalt zijn programma's nu uit {guide}",
-  "m_04029a0d89758e": "Afstemming",
   "m_0402ddc169be68": "Mislukkingen",
   "m_0402e061cd6900": "Sciencefiction of fantasy, kritisch geliefd.",
   "m_0404051546df86": {
@@ -1798,7 +1799,6 @@
   "m_04d516c998a917": "Slimme mix voor het huishouden",
   "m_04d68ad225b78a": "Getoond als filmbibliotheek",
   "m_04d6da1f1afe82": "Ether bevat de programma’s die het nodig heeft. Wijzig een pad alleen als je een eigen kopie hebt geïnstalleerd.",
-  "m_04d6dfd107e2c3": "Nieuwe collectie maken",
   "m_04d7ddcbba86e8": {
     "one": "De nieuwste {shown} van {count} beslissing wordt getoond.",
     "other": "De nieuwste {shown} van {count} beslissingen worden getoond."
@@ -5064,6 +5064,7 @@
   "m_0dbdefec306063": "openen",
   "m_0dc04e2a6cdd55": "Kan alle bibliotheken nog openen",
   "m_0dc0554eb70340": "Definitie-YAML",
+  "m_0dc1cc4523d3cd": "Opslaan wijzigt de pagina’s van meerdere kijkers",
   "m_0dc22a4d63d0e9": "Zoek films om de programmavolgorde op te bouwen. Gebruik een collectie of genres om tv-afleveringen op te nemen.",
   "m_0dc3227e04ef42": "{label} (van {owner})",
   "m_0dc345a1c28fe6": "Token kopiëren",
@@ -5251,7 +5252,6 @@
   "m_0e5322a9e0a5e3": "Toevoegen als rij",
   "m_0e53f44ac90e1e": "Stuur responstijden en Usenet-activiteit naar je OpenTelemetry-collector. Wijzigingen worden van kracht nadat Ether opnieuw is opgestart.",
   "m_0e54545b232a4e": "Proxy niet beschikbaar",
-  "m_0e54d9bed8cc15": "Deze lijst gebruiken",
   "m_0e55365789fb94": "Niet geclaimd",
   "m_0e568a753a8ea4": "kwaliteitsregel",
   "m_0e56edadca55be": "Nog geen tijdperkvoorkeur.",
@@ -7490,6 +7490,7 @@
   "m_142a993e2fe273": "Geen mislukte aanroepen.",
   "m_142be0b078a282": "{field} is niet {value}",
   "m_142d2fe3ef8ae4": "Ingesteld door de omgevingsvariabele {name}: {url}. Ether publiceert alleen dit adres. Verwijder de variabele om deze instellingen hier te wijzigen.",
+  "m_142d347ae9d51f": "Opslaan wijzigt de pagina voor iedereen",
   "m_142dc96877ea88": "Geluid dempen",
   "m_142e7fa174a9b9": "Uitvoeringen",
   "m_142eca5b6657e8": "Posterweergave",
@@ -9299,6 +9300,7 @@
   "m_18fb9645a55872": "Serie opnemen",
   "m_18fdbda3ab5383": "volgorde van de bron",
   "m_18ff5b7f3cc1a3": "Personen en verhalen",
+  "m_18ff9220abafac": "Hoe Ether rijen kiest",
   "m_18ffe6d8143d68": {
     "one": "Gids voor {count} zender",
     "other": "Gids voor {count} zenders"
@@ -10447,6 +10449,7 @@
   "m_1c35d03839b14f": "QoS",
   "m_1c36aaa91c20a0": "{path} gebruiken",
   "m_1c36f061881f3b": "De bestaande classificatie- en bibliotheeklimieten van deze kijker gelden ook voor de gids en elk kanaal.",
+  "m_1c38ae6b5b8130": "Nieuwe wijzigingen gelden voor de pagina van deze kijker.",
   "m_1c39b4bafd194f": "{field} naam {n}",
   "m_1c39eacee8e5ef": "Tonen in Collecties",
   "m_1c3b1d4a7a6c19": "Halve snelheid",

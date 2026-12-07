@@ -929,7 +929,7 @@ export function createPagesMock(deps: Deps) {
       };
       const pl = r.placement;
       const slot = r.source.kind === "picked-by-ether";
-      const info = sourceInfo(r.source.kind);
+      let info = sourceInfo(r.source.kind);
       if (pl.mode === "pinned") fixedSlots.add(pl.position ?? 1);
       if (pl.mode === "hide" && base.placement.mode === "pinned") {
         fixedSlots.add(base.placement.position ?? 1);
@@ -979,14 +979,15 @@ export function createPagesMock(deps: Deps) {
         continue;
       }
       if (slot) {
-        const pick = viewer ? suggestions.shift() : undefined;
+        const pick = suggestions.shift();
         if (!pick) {
           ghost("Ether chooses a row here for each viewer", {
-            emptyReason: viewer ? "no-titles" : "personal",
+            emptyReason: "no-titles",
           });
           continue;
         }
         r.source = { kind: pick };
+        info = sourceInfo(pick);
       }
       const surface = r.source.kind.startsWith("surface:");
       if (surface && viewer === 2) {
@@ -1014,7 +1015,13 @@ export function createPagesMock(deps: Deps) {
         );
         continue;
       }
-      if (viewer === 0 && info?.personal && !surface && r.source.kind !== "acclaimed-unseen") {
+      if (
+        viewer === 0 &&
+        !slot &&
+        info?.personal &&
+        !surface &&
+        r.source.kind !== "acclaimed-unseen"
+      ) {
         ghost("", { emptyReason: "personal" });
         continue;
       }

@@ -3,6 +3,7 @@ import {
   collectionPreviewError,
   collectionStatus,
   previewCount,
+  previewCountHelp,
   previewScores,
 } from "./collectionStatus";
 import { SubtabNav } from "../../components/layout";
@@ -722,14 +723,6 @@ export default function CollectionEditor() {
       match: draft.match,
       sort: draft.sort,
       sortDesc: draft.sortDesc,
-      ...(isNew
-        ? {
-            limit: draft.limit,
-            releaseMode: draft.releaseMode,
-            lookaheadDays: draft.lookaheadDays,
-            localOnly: draft.localOnly,
-          }
-        : {}),
       mediaType: draft.mediaType,
       contentScope: draft.contentScope ?? scopeForType(draft.mediaType),
       name: spec.name.trim() ? spec.name : draft.name,
@@ -1249,7 +1242,15 @@ export default function CollectionEditor() {
                 <h2 className="flex items-center gap-2 text-sm font-semibold text-fg">
                   {t("Preview")}
                 </h2>
-                <span className="text-xs text-fg-muted" role="status">
+                <span
+                  className="text-xs text-fg-muted"
+                  role="status"
+                  title={
+                    previewCurrent && preview && !hidePreview && !previewError
+                      ? previewCountHelp()
+                      : undefined
+                  }
+                >
                   {!hidePreview &&
                     (previewLoading
                       ? t("Updating preview")
@@ -1344,24 +1345,26 @@ export default function CollectionEditor() {
             setSearch(next, { replace: true, state: location.state });
           }
         }}
-        prepareSave={
-          describePrompt ? (draft) => ({ ...draft, browseInApps: browseByDefault }) : undefined
-        }
-        onSaved={
-          describePrompt && origin?.startsWith("/recommendations?")
-            ? (saved) => {
-                const query = new URLSearchParams(origin.split("?")[1]);
-                query.set("add", `collection:${saved.id}`);
-                navigate(`/recommendations?${query}`, { replace: true });
-              }
-            : undefined
-        }
-        applyLabel={isNew ? t("Use this list") : t("Create a new collection")}
-        onApply={
-          isNew
-            ? applyRules
-            : (draft) => navigate(newCollectionHref(), { state: { spec: draft, described: true } })
-        }
+        prepareSave={(draft) => ({ ...draft, browseInApps: browseByDefault })}
+        onSaved={(saved) => {
+          if ((homeSlot || describePrompt) && origin?.startsWith("/recommendations?")) {
+            const query = new URLSearchParams(origin.split("?")[1]);
+            query.set("add", `collection:${saved.id}`);
+            clearDraft(dKey);
+            navigate(`/recommendations?${query}`, { replace: true });
+            return;
+          }
+          if (isNew) clearDraft(dKey);
+          navigate(`/collections/${encodeURIComponent(saved.id!)}`, {
+            state: {
+              savedCollection: saved.id,
+              described: true,
+              placementPage,
+              placementViewer: viewerId,
+              placementPosition,
+            },
+          });
+        }}
         secondary={
           isNew ? undefined : { label: t("Replace rules in this collection"), onApply: applyRules }
         }

@@ -57,9 +57,7 @@ describe("Recommendations designer", () => {
       within(screen.getByRole("region", { name: "#3: Hidden gems" })).getAllByRole("img").length,
     ).toBeGreaterThan(0);
     expect(
-      within(screen.getByRole("region", { name: "#3: Hidden gems" })).getByText(
-        /Picked by Ether · Ether uses each viewer’s watch history/,
-      ),
+      within(screen.getByRole("region", { name: "#3: Hidden gems" })).getByText("Picked by Ether"),
     ).toBeVisible();
     expect(screen.getByRole("region", { name: "#4: Trending Movies" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "#5: Trending TV Shows" })).toBeInTheDocument();
@@ -78,6 +76,9 @@ describe("Recommendations designer", () => {
     expect(within(row).getByText("Each viewer sees their own titles")).toBeInTheDocument();
     expect(within(row).queryAllByRole("img")).toHaveLength(0);
     expect(lastPreview(fake)).not.toHaveProperty("viewer");
+    const pick = within(screen.getByRole("region", { name: "#3: Hidden gems" }));
+    expect(pick.getByText("Picked by Ether")).toBeVisible();
+    expect(pick.getAllByRole("img").length).toBeGreaterThan(0);
   });
 
   it("previews Everyone without borrowing watch history and remembers the choice", async () => {
@@ -118,7 +119,7 @@ describe("Recommendations designer", () => {
     expect(scope.closest("header")).toContainElement(scope);
     fireEvent.click(within(scope).getByRole("button", { name: "Just for Sam Rivera" }));
     const drawer = await screen.findByRole("dialog", { name: "Continue Watching" }, WAIT);
-    fireEvent.click(within(drawer).getAllByRole("button", { name: "Close" }).at(-1)!);
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
     expect(screen.queryByRole("button", { name: "Keep in this spot" })).toBeNull();
   });
@@ -144,7 +145,7 @@ describe("Recommendations designer", () => {
 
   it("configures and previews how a collection card opens from its own row", async () => {
     const { fake } = await home();
-    expect(screen.getByRole("button", { name: "Tuning" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "How Ether picks rows" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add a row" }));
     const drawer = within(await screen.findByRole("dialog", {}, WAIT));
     fireEvent.click(await drawer.findByRole("button", { name: "Collections" }, WAIT));
@@ -257,7 +258,7 @@ describe("Recommendations designer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Whose screen" }));
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /The Kids/ }, WAIT));
     await waitFor(() => expect(recommendationContext()).toEqual({ page: "home", viewer: null }));
-    fireEvent.click(screen.getByRole("button", { name: "Tuning" }));
+    fireEvent.click(screen.getByRole("button", { name: "How Ether picks rows" }));
     const prompt = await screen.findByRole("group", { name: "Who should see this change?" }, WAIT);
     fireEvent.click(within(prompt).getByRole("button", { name: "Just for The Kids" }));
     await waitFor(() => expect(recommendationContext()).toEqual({ page: "home", viewer: 3 }));
@@ -284,7 +285,7 @@ describe("Recommendations designer", () => {
 
   it("adds multiple Picked by Ether rows from the same picker", async () => {
     await home("everyone");
-    const count = screen.getAllByRole("button", { name: "Edit Picked by Ether" }).length;
+    const count = screen.getAllByText("Picked by Ether", { selector: "span" }).length;
     for (let i = 0; i < 2; i++) {
       fireEvent.click(screen.getByRole("button", { name: "Add a row" }));
       const picker = within(await screen.findByRole("dialog", {}, WAIT));
@@ -292,7 +293,7 @@ describe("Recommendations designer", () => {
       fireEvent.click(picker.getByRole("button", { name: "Add to Home" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
     }
-    expect(screen.getAllByRole("button", { name: "Edit Picked by Ether" })).toHaveLength(count + 2);
+    expect(screen.getAllByText("Picked by Ether", { selector: "span" })).toHaveLength(count + 2);
   });
 
   it("keeps a row with no titles in the list and lets the owner move it", async () => {
@@ -457,11 +458,8 @@ describe("Recommendations designer", () => {
     });
     const added = await screen.findByRole("region", { name: "#1: Family Movie Night" }, WAIT);
     const drawer = await screen.findByRole("dialog", {}, WAIT);
-    fireEvent.click(
-      within(drawer)
-        .getAllByRole("button", { name: /^Close$/ })
-        .at(-1)!,
-    );
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(peekDraft("home")).toBeNull(), WAIT);
     expect(added).toBeVisible();
@@ -648,7 +646,7 @@ describe("Recommendations designer", () => {
     }, WAIT);
     fireEvent.click(drawer.getByRole("button", { name: "The Kids" }));
     expect(drawer.getByText("Choose at least one viewer for this row.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(drawer.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
   it("edits for one viewer: changes become theirs, and Reset to Everyone drops them", async () => {
@@ -690,7 +688,7 @@ describe("Recommendations designer", () => {
       () => expect(screen.getByRole("button", { name: "Page" })).toHaveTextContent("Music"),
       WAIT,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Tuning" }));
+    fireEvent.click(screen.getByRole("button", { name: "How Ether picks rows" }));
     const drawer = await screen.findByRole("dialog", {}, WAIT);
     expect(within(drawer).getByRole("region", { name: "This library" })).toBeInTheDocument();
   });
@@ -795,7 +793,7 @@ describe("default rows that load slowly", () => {
   it("drops a Reset that was cancelled while they loaded", async () => {
     const { fake, release } = slowTemplate();
     await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
-    fireEvent.click(screen.getByRole("button", { name: "Tuning" }));
+    fireEvent.click(screen.getByRole("button", { name: "How Ether picks rows" }));
     const settings = await screen.findByRole("dialog", {}, WAIT);
     fireEvent.click(within(settings).getByRole("button", { name: /Reset to default/ }));
     fireEvent.click(within(settings).getByRole("button", { name: "Reset page" }));

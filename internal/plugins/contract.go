@@ -696,6 +696,12 @@ type KindLibraryDecl struct {
 	Experience     string             `json:"experience,omitempty"`     // watch|listen|read|gallery|live or another id; defaults by media class
 	Tabs           []KindLibraryTab   `json:"tabs,omitempty"`           // up to 50; defaults to Recommended + Library
 	Shelves        []KindLibraryShelf `json:"shelves,omitempty"`        // up to 40; default Recommended shelves
+	// When limits the library to a schedule (days, months, yearly or
+	// one-off dates, holidays) in server local time, like a Home row's
+	// schedule. Outside it the library is hidden from every app and does not
+	// play; the console still lists it and sync keeps it up to date. Nil or
+	// empty means always.
+	When *core.Schedule `json:"when,omitempty"`
 }
 
 // KindLibraryTab declares one sub-tab shown inside a plugin library.
@@ -765,7 +771,13 @@ func (t KindLibraryTab) EffectiveCard() string {
 
 // IsZero reports whether every field of the library declaration is empty.
 func (d KindLibraryDecl) IsZero() bool {
-	return d.Name == "" && d.Icon == "" && d.Card == "" && d.DateDisplay == "" && d.Experience == "" && len(d.Tabs) == 0 && len(d.Shelves) == 0
+	return d.Name == "" && d.Icon == "" && d.Card == "" && d.DateDisplay == "" && d.Experience == "" && len(d.Tabs) == 0 && len(d.Shelves) == 0 && d.When.IsZero()
+}
+
+// OpenAt reports whether the library's schedule (When) lets apps show it at
+// now, in server local time. A library without a schedule is always open.
+func (d KindLibraryDecl) OpenAt(now time.Time) bool {
+	return d.When.Allows(now)
 }
 
 // EffectiveCard returns the library's card aspect ("poster" by default).

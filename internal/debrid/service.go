@@ -104,7 +104,8 @@ type Service struct {
 	// (cache_hints.go); read without s.mu, before the hint deadline starts.
 	hinter atomic.Pointer[CacheHinter]
 	// hintJobs runs the search-time asks in the background.
-	hintJobs hintRunner
+	hintJobs      hintRunner
+	verdictWriter verdictWriter
 	// hintsReadHook, when set by a test, runs once the hint ask's account
 	// reads are done.
 	hintsReadHook func()
@@ -152,8 +153,9 @@ type knownState struct {
 	checkUncertain bool
 	// hint marks a state ApplyHints wrote from a source's marker, not the
 	// provider's own answer; any answer recorded later replaces it.
-	hint  bool
-	until time.Time
+	hint     bool
+	until    time.Time
+	observed time.Time
 }
 
 // entry is one configured provider with its breaker and counters.
@@ -694,23 +696,23 @@ func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond)
 // setKnown remembers a provider's answer for a hash and tells the other
 // cluster nodes to re-read it.
 func (s *Service) setKnown(ctx context.Context, providerID, hash, torrentID string, cached bool) {
-	s.notifyKnown(s.recordKnown(ctx, providerID, hash, torrentID, cached))
+	v := s.rememberVerdict(providerID, hash, cached, false, -1)
+	if _, deferred := ctx.Value(verdictWritesKey{}).(*verdictWrites); deferred && torrentID == "" && !cached {
+		s.persistTorrentVerdicts(ctx, []torrentVerdict{v})
+		return
+	}
+	if s.db != nil {
+		_, err := s.db.ExecContext(ctx, torrentVerdictInsert+`(?, ?, ?, ?, ?)`+torrentVerdictUpdate,
+			v.providerID, v.hash, torrentID, v.cached, v.at.Unix())
+		if err != nil {
+			s.log.Debug("debrid: record torrent", "err", err)
+		}
+	}
+	s.notifyKnown(v.key())
 }
 
-// recordKnown is setKnown without the cluster notification (bulk callers
-// notify once for many hashes); it returns the hash's known-map key.
-func (s *Service) recordKnown(ctx context.Context, providerID, hash, torrentID string, cached bool) string {
-	return s.recordKnownState(ctx, providerID, hash, torrentID, cached, false)
-}
-
-func (s *Service) recordKnownState(ctx context.Context, providerID, hash, torrentID string, cached, checkUncertain bool) string {
-	return s.recordKnownStateTTL(ctx, providerID, hash, torrentID, cached, checkUncertain, -1)
-}
-
-// recordKnownStateTTL records a verdict whose provider attached a TTL:
-// ttl >= 0 caps how long it is remembered (never beyond the Service
-// defaults); ttl < 0 uses the defaults untouched.
-func (s *Service) recordKnownStateTTL(ctx context.Context, providerID, hash, torrentID string, cached, checkUncertain bool, verdictTTL time.Duration) string {
+// rememberVerdict updates in-memory availability before any durable write.
+func (s *Service) rememberVerdict(providerID, hash string, cached, checkUncertain bool, verdictTTL time.Duration) torrentVerdict {
 	hash = strings.ToLower(hash)
 	if cached {
 		checkUncertain = false
@@ -722,33 +724,18 @@ func (s *Service) recordKnownStateTTL(ctx context.Context, providerID, hash, tor
 	if verdictTTL >= 0 && verdictTTL < ttl {
 		ttl = verdictTTL
 	}
+	s.knownMu.Lock()
 	now := s.now()
 	key := knownKey(providerID, hash)
-	s.knownMu.Lock()
-	s.known[key] = knownState{cached: cached, checkUncertain: checkUncertain, until: now.Add(ttl)}
+	s.known[key] = knownState{cached: cached, checkUncertain: checkUncertain, until: now.Add(ttl), observed: now}
 	s.knownMu.Unlock()
-	// A provider-capped TTL is memory-only: the stored row has no TTL
-	// column, and re-reading it later would re-extend the verdict past
-	// the provider's guarantee.
-	if s.db == nil || verdictTTL >= 0 {
-		return key
-	}
 	cachedInt := 0
 	if cached {
 		cachedInt = 1
 	} else if checkUncertain {
 		cachedInt = 2
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO debrid_torrents (provider_id, info_hash, torrent_id, cached, checked_at)
-VALUES (?, ?, ?, ?, ?)
-ON CONFLICT (provider_id, info_hash) DO UPDATE SET
-  torrent_id = CASE WHEN excluded.torrent_id <> '' THEN excluded.torrent_id ELSE debrid_torrents.torrent_id END,
-  cached = excluded.cached,
-  checked_at = excluded.checked_at`, providerID, hash, torrentID, cachedInt, now.Unix())
-	if err != nil {
-		s.log.Debug("debrid: record torrent", "err", err)
-	}
-	return key
+	return torrentVerdict{providerID: providerID, hash: hash, cached: cachedInt, at: now}
 }
 
 // knownFor reports a remembered answer for provider+hash.
@@ -1289,7 +1276,7 @@ func (s *Service) checkCachedDetail(ctx context.Context, hashes []string, refres
 			definitive = false
 			continue
 		}
-		keys := make([]string, 0, len(ask))
+		var rows []torrentVerdict
 		zipBlind := zipOnlyCheckThreshold(e.p) > 0
 		for _, h := range ask {
 			v, answered := verdicts[strings.ToLower(h)]
@@ -1309,9 +1296,14 @@ func (s *Service) checkCachedDetail(ctx context.Context, hashes []string, refres
 				// No caching guarantee: usable now, never remembered.
 				continue
 			}
-			keys = append(keys, s.recordKnownStateTTL(ctx, ref.ID, h, "", c, !c && zipBlind, v.TTL))
+			row := s.rememberVerdict(ref.ID, h, c, !c && zipBlind, v.TTL)
+			// A capped TTL is memory-only. The durable row has no TTL
+			// column, so a later reader would extend the provider's guarantee.
+			if v.TTL < 0 {
+				rows = append(rows, row)
+			}
 		}
-		s.notifyKnown(keys...)
+		s.persistTorrentVerdicts(ctx, rows)
 	}
 	return out, by, definitive
 }

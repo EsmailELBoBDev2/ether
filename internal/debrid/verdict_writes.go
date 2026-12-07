@@ -1,0 +1,186 @@
+package debrid
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+const torrentVerdictInsert = `INSERT INTO debrid_torrents (provider_id, info_hash, torrent_id, cached, checked_at) VALUES `
+const torrentVerdictUpdate = `
+ON CONFLICT (provider_id, info_hash) DO UPDATE SET
+  torrent_id = CASE WHEN excluded.torrent_id <> '' THEN excluded.torrent_id ELSE debrid_torrents.torrent_id END,
+  cached = excluded.cached,
+  checked_at = excluded.checked_at`
+
+type torrentVerdict struct {
+	providerID, hash string
+	cached           int
+	at               time.Time
+}
+
+func (v torrentVerdict) key() string { return knownKey(v.providerID, v.hash) }
+
+type verdictWritesKey struct{}
+
+type verdictWrites struct {
+	mu      sync.Mutex
+	closed  bool
+	pending map[*Service]map[string]torrentVerdict
+}
+
+// DeferVerdictWrites keeps discovery verdicts in memory and batches durable
+// writes after the response handler returns. Acquisition writes still persist
+// immediately because other nodes use them to coordinate provider adds.
+func DeferVerdictWrites(ctx context.Context) (context.Context, func()) {
+	w := &verdictWrites{pending: make(map[*Service]map[string]torrentVerdict)}
+	return context.WithValue(ctx, verdictWritesKey{}, w), func() {
+		w.mu.Lock()
+		pending := w.pending
+		w.pending, w.closed = nil, true
+		w.mu.Unlock()
+		for s, batch := range pending {
+			s.verdictWriter.enqueue(s, batch)
+		}
+	}
+}
+
+func (s *Service) persistTorrentVerdicts(ctx context.Context, rows []torrentVerdict) {
+	if s.db == nil || len(rows) == 0 {
+		return
+	}
+	if w, ok := ctx.Value(verdictWritesKey{}).(*verdictWrites); ok {
+		w.mu.Lock()
+		if !w.closed {
+			batch := w.pending[s]
+			if batch == nil {
+				batch = make(map[string]torrentVerdict, len(rows))
+				w.pending[s] = batch
+			}
+			for _, v := range rows {
+				if prior, ok := batch[v.key()]; !ok || !v.at.Before(prior.at) {
+					batch[v.key()] = v
+				}
+			}
+			w.mu.Unlock()
+			return
+		}
+		w.mu.Unlock()
+		// A shared source search can finish after the response.
+		batch := make(map[string]torrentVerdict, len(rows))
+		for _, v := range rows {
+			batch[v.key()] = v
+		}
+		s.verdictWriter.enqueue(s, batch)
+		return
+	}
+	s.writeTorrentVerdicts(ctx, rows, false)
+}
+
+// CarryVerdictWrites preserves the response scope when a shared live search
+// moves onto a service context with its own lifetime.
+func CarryVerdictWrites(dst, src context.Context) context.Context {
+	if w, ok := src.Value(verdictWritesKey{}).(*verdictWrites); ok {
+		return context.WithValue(dst, verdictWritesKey{}, w)
+	}
+	return dst
+}
+
+type verdictWriter struct {
+	mu      sync.Mutex
+	pending map[string]torrentVerdict
+	running bool
+	closed  bool
+	wg      sync.WaitGroup
+}
+
+func (w *verdictWriter) enqueue(s *Service, batch map[string]torrentVerdict) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
+	if w.pending == nil {
+		w.pending = batch
+	} else {
+		for key, v := range batch {
+			if prior, ok := w.pending[key]; !ok || !v.at.Before(prior.at) {
+				w.pending[key] = v
+			}
+		}
+	}
+	if !w.running {
+		w.running = true
+		w.wg.Add(1)
+		go w.run(s)
+	}
+}
+
+func (w *verdictWriter) run(s *Service) {
+	defer w.wg.Done()
+	for {
+		w.mu.Lock()
+		batch := w.pending
+		w.pending = nil
+		if len(batch) == 0 {
+			w.running = false
+			w.mu.Unlock()
+			return
+		}
+		w.mu.Unlock()
+		rows := make([]torrentVerdict, 0, len(batch))
+		for _, v := range batch {
+			rows = append(rows, v)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.writeTorrentVerdicts(ctx, rows, true)
+		cancel()
+	}
+}
+
+func (w *verdictWriter) close() {
+	w.mu.Lock()
+	w.closed = true
+	w.mu.Unlock()
+	w.wg.Wait()
+}
+
+func (s *Service) writeTorrentVerdicts(ctx context.Context, rows []torrentVerdict, deferred bool) {
+	update := torrentVerdictUpdate
+	if deferred {
+		// A delayed discovery answer must not overwrite a newer DB row or
+		// an acquisition recorded in the same second.
+		update += `
+WHERE debrid_torrents.checked_at < excluded.checked_at
+   OR (debrid_torrents.checked_at = excluded.checked_at AND debrid_torrents.torrent_id = '')`
+	}
+	for chunk := range store.Chunks(rows, 128) {
+		keys := make([]string, 0, len(chunk))
+		args := make([]any, 0, 5*len(chunk))
+		seen := make(map[string]bool, len(chunk))
+		s.knownMu.Lock()
+		for _, v := range chunk {
+			key := v.key()
+			if seen[key] || (deferred && s.known[key].observed.After(v.at)) {
+				continue
+			}
+			seen[key] = true
+			keys = append(keys, key)
+			args = append(args, v.providerID, v.hash, "", v.cached, v.at.Unix())
+		}
+		s.knownMu.Unlock()
+		if len(keys) == 0 {
+			continue
+		}
+		_, err := s.db.ExecContext(ctx, torrentVerdictInsert+
+			strings.TrimSuffix(strings.Repeat("(?,?,?,?,?),", len(keys)), ",")+update, args...)
+		if err != nil {
+			s.log.Debug("debrid: record torrent verdicts", "err", err)
+			continue
+		}
+		s.notifyKnown(keys...)
+	}
+}

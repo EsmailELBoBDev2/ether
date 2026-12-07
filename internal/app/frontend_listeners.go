@@ -18,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/faillog"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/sockerr"
@@ -519,6 +520,15 @@ func (m *frontendListeners) observe(id frontend.Protocol, mountPrefix string, ne
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			r = r.WithContext(context.WithValue(r.Context(), frontendQueryContextKey{}, true))
+		}
+		if (id == "jellyfin" || id == "emby") && r.Method == http.MethodPost {
+			path := strings.TrimPrefix(strings.ToLower(r.URL.Path), "/"+string(id)+"/")
+			path = "/" + strings.TrimPrefix(path, "/")
+			if strings.HasPrefix(path, "/items/") && strings.HasSuffix(path, "/playbackinfo") {
+				ctx, flush := debrid.DeferVerdictWrites(catalog.WithEpisodeTitleReads(r.Context()))
+				defer flush()
+				r = r.WithContext(ctx)
+			}
 		}
 		if id == "vela" && r.Method == http.MethodPost {
 			path := strings.TrimPrefix(r.URL.Path, "/vela/v0")

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -603,6 +604,7 @@ func enrichEstimatedFromDebridMeta(v *core.ReleaseVariant, title *core.Title, fi
 	if len(extra) == 0 {
 		return
 	}
+	v.Info.Streams = slices.Clone(v.Info.Streams)
 	existing := map[string]bool{}
 	var template core.StreamInfo
 	hasTemplate := false
@@ -619,7 +621,7 @@ func enrichEstimatedFromDebridMeta(v *core.ReleaseVariant, title *core.Title, fi
 			template = st
 			hasTemplate = true
 		}
-		if st.Language == "" {
+		if st.Language == "" || strings.EqualFold(st.Language, "und") {
 			if unknownIdx < 0 {
 				unknownIdx = i
 			}

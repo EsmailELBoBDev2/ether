@@ -601,3 +601,31 @@ func TestVersionSlotHonorsIssuedReleaseAfterRerank(t *testing.T) {
 		})
 	}
 }
+
+func TestCachedVersionSlotRefreshesUnknownAudio(t *testing.T) {
+	idx := &fakeIndexer{}
+	svc := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+	defer svc.Close()
+	title := matrixTitle()
+	title.Language = ""
+	req := core.ResolveRequest{Title: title, Client: appleTVCaps()}
+	old := core.ReleaseVariant{
+		ID: versionSlot{Kind: "auto"}.id(), Auto: true,
+		Release: core.Release{ID: "old", Name: "Example.2025.1080p.WEB-DL.FRENCH.AAC"},
+		Info: core.MediaInfo{Estimated: true, Streams: []core.StreamInfo{
+			{Index: 1, Type: "audio", Codec: "aac", Language: "und", Default: true},
+		}},
+	}
+	svc.cacheDetailVariants(req, core.MaxVariants, true, []core.ReleaseVariant{old})
+
+	got, err := svc.VersionSlots(core.WithLocalResponse(t.Context()), req, core.MaxVariants, true)
+	if err != nil || len(got) != 1 || !got[0].Info.Estimated {
+		t.Fatalf("cached versions = %+v, %v", got, err)
+	}
+	if audio := got[0].Info.Streams[0]; audio.Language != "fr" || audio.Codec != "aac" || !audio.Default {
+		t.Fatalf("refreshed track = %+v", audio)
+	}
+	if old.Info.Streams[0].Language != "und" || idx.searches.Load() != 0 {
+		t.Fatal("serving an estimate mutated the cache input or searched for a release")
+	}
+}

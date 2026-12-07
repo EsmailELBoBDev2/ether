@@ -205,8 +205,12 @@ func (s *Service) AskSearchCacheHints(ctx context.Context, rels []core.Release, 
 }
 
 // Close stops the search-time asks: queued ones are dropped, running ones
-// cancelled and waited for. It is safe to call more than once.
-func (s *Service) Close() { s.hintJobs.close() }
+// cancelled and waited for. Pending verdict writes are drained. It is safe
+// to call more than once.
+func (s *Service) Close() {
+	s.hintJobs.close()
+	s.verdictWriter.close()
+}
 
 // WaitSearchCacheHints blocks until no search-time ask is queued or
 // running, or the service is closed, so a test can look at an ask's

@@ -247,7 +247,12 @@ type episodeTitleReadKey struct {
 
 type episodeTitleReads struct {
 	mu     sync.Mutex
-	byShow map[episodeTitleReadKey]map[core.RatingKey][]string
+	byShow map[episodeTitleReadKey]episodeTitleRead
+}
+
+type episodeTitleRead struct {
+	titles map[core.RatingKey][]string
+	err    error
 }
 
 // WithEpisodeTitleReads shares stored titles across an operation's ranking
@@ -257,7 +262,7 @@ func WithEpisodeTitleReads(ctx context.Context) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, episodeTitleReadsKey{}, &episodeTitleReads{
-		byShow: make(map[episodeTitleReadKey]map[core.RatingKey][]string),
+		byShow: make(map[episodeTitleReadKey]episodeTitleRead),
 	})
 }
 
@@ -269,13 +274,11 @@ func (c *Catalog) StoredEpisodeTitles(ctx context.Context, show core.RatingKey) 
 		key := episodeTitleReadKey{catalog: c, show: show}
 		reads.mu.Lock()
 		defer reads.mu.Unlock()
-		if titles, ok := reads.byShow[key]; ok {
-			return titles, nil
+		if read, ok := reads.byShow[key]; ok {
+			return read.titles, read.err
 		}
 		titles, err := c.storedEpisodeTitles(ctx, show)
-		if err == nil {
-			reads.byShow[key] = titles
-		}
+		reads.byShow[key] = episodeTitleRead{titles: titles, err: err}
 		return titles, err
 	}
 	return c.storedEpisodeTitles(ctx, show)

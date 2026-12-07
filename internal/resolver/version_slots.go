@@ -84,6 +84,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				v.Info = info
 			}
 		}
+		refreshCachedAudio(req.Title, cached)
 		if s.resolverCfg().LanguageVersions {
 			return cached, nil
 		}
@@ -135,6 +136,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, v.Release, false, true)
 			}
 		}
+		refreshCachedAudio(req.Title, versions)
 		return versions, nil
 	}
 	versions, partialLive, err := s.evalVersionSlots(ctx, req, limit, labels, true)

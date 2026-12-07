@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -73,6 +74,7 @@ func TestEpisodeIdentityIncludesGenresAndAnimeKeywords(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	ctx, stats := store.WithQueryStats(WithEpisodeTitleReads(ctx))
 	got, err := c.EpisodeIdentity(ctx, animeShow, core.EpisodeOrder{}, 1, 1, []string{"One Piece"})
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +87,17 @@ func TestEpisodeIdentityIncludesGenresAndAnimeKeywords(t *testing.T) {
 		!slices.Contains(titles, "The Long Journey") || !slices.Contains(titles, "La Longue Route") || !slices.Contains(titles, "The Long Road") {
 		t.Fatalf("stored titles = %v, want only the requested show's episode and its aliases", got.StoredTitles)
 	}
+	// Admission and menu ranking may ask with different aliases and episode
+	// coordinates. The whole-show titles are shared across both lookups.
+	if _, err := c.EpisodeIdentity(WithEpisodeTitleReads(ctx), animeShow, core.EpisodeOrder{}, 2, 4, []string{"ONE PIECE"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range stats.Statements() {
+		if strings.Contains(stmt.SQL, "WITH episodes AS") && stmt.Count > 1 {
+			t.Fatalf("repeated stored episode title read: %d", stmt.Count)
+		}
+	}
+
 	others := got.OtherShows["One Piece"]
 	if len(others) != 1 {
 		t.Fatalf("OtherShows = %+v, want 1 namesake", got.OtherShows)

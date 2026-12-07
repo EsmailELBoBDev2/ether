@@ -46,6 +46,8 @@ type SeasonChoice struct {
 	Accent   string `json:"accent,omitempty"`
 	// Active is true while the occasion's dates allow today.
 	Active bool `json:"active"`
+	// Locked occasions stay on; the viewer sees them but cannot switch them off.
+	Locked bool `json:"locked,omitempty"`
 }
 
 // SeasonChoiceKey names one plugin's occasion in SeasonPrefs.Off.
@@ -148,7 +150,7 @@ func seasonChoices(replies map[string]SeasonsReply, viewerID int64, now time.Tim
 			}
 			out = append(out, SeasonChoice{
 				Key: SeasonChoiceKey(id, o.ID), PluginID: id, ID: o.ID, Name: o.Name,
-				Accent: o.Accent, Active: o.When.Allows(now),
+				Accent: o.Accent, Active: o.When.Allows(now), Locked: o.Locked,
 			})
 		}
 	}

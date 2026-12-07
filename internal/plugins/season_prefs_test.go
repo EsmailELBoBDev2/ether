@@ -71,3 +71,35 @@ func TestSeasonPrefsStore(t *testing.T) {
 		t.Fatal("viewer 0 has no prefs")
 	}
 }
+
+func TestSeasonPrefsKeepLockedOccasionsOn(t *testing.T) {
+	reply, err := ParseSeasonsReply([]byte(`{
+		"viewerChoice": true,
+		"occasions": [
+			{"id": "spring", "name": "Spring", "when": {"months": [4]}},
+			{"id": "mascot", "name": "Mascot", "priority": 95, "locked": true,
+			 "when": {"dates": [{"from": "04-10", "to": "04-10", "yearly": true}]}}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies := map[string]SeasonsReply{"a.seasons": reply}
+	april10 := time.Date(2027, 4, 10, 12, 0, 0, 0, time.Local)
+	for name, prefs := range map[string]SeasonPrefs{
+		"switched off": {Off: []string{SeasonChoiceKey("a.seasons", "mascot")}},
+		"all off":      {AllOff: true},
+	} {
+		if s := pickSeason(replies, 7, SeasonSurfacePortal, april10, prefs); s == nil || s.ID != "mascot" {
+			t.Fatalf("%s: %+v", name, s)
+		}
+	}
+	// With everything off, the next day shows nothing again.
+	if s := pickSeason(replies, 7, SeasonSurfacePortal, april10.AddDate(0, 0, 1), SeasonPrefs{AllOff: true}); s != nil {
+		t.Fatalf("all off on another day: %+v", s)
+	}
+	choices := seasonChoices(replies, 7, april10)
+	if len(choices) != 2 || choices[0].Locked || !choices[1].Locked {
+		t.Fatalf("choices: %+v", choices)
+	}
+}

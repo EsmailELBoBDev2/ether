@@ -12,6 +12,8 @@ export interface SeasonChoice {
   name: string;
   accent?: string;
   active: boolean;
+  /** Always on: shown, but the viewer cannot switch it off. */
+  locked?: boolean;
 }
 
 export interface SeasonPrefs {
@@ -87,6 +89,8 @@ export function SeasonalThemes({ token }: { token: string }) {
 
   if (!prefs || prefs.choices.length === 0) return null;
   const off = new Set(prefs.off);
+  // Locked occasions stay on, so they are listed even with every theme off.
+  const listed = prefs.allOff ? prefs.choices.filter((c) => c.locked) : prefs.choices;
   const toggle = (key: string, show: boolean) => {
     const next = new Set(off);
     if (show) next.delete(key);
@@ -108,15 +112,17 @@ export function SeasonalThemes({ token }: { token: string }) {
           />
         }
       />
-      {!prefs.allOff ? (
+      {listed.length > 0 ? (
         <fieldset className="space-y-2 px-1 py-2" disabled={busy}>
           <legend className="text-sm font-medium text-fg">{t("Occasions")}</legend>
           <div className="grid gap-2 sm:grid-cols-2">
-            {prefs.choices.map((c) => (
+            {listed.map((c) => (
               <label key={c.key} className="flex items-center gap-2 text-sm text-fg">
                 <input
                   type="checkbox"
-                  checked={!off.has(c.key)}
+                  checked={c.locked === true || !off.has(c.key)}
+                  disabled={c.locked === true}
+                  title={c.locked ? t("Always on") : undefined}
                   onChange={(e) => toggle(c.key, e.currentTarget.checked)}
                 />
                 {c.accent ? (
@@ -128,6 +134,7 @@ export function SeasonalThemes({ token }: { token: string }) {
                 ) : null}
                 <span>{c.name}</span>
                 {c.active ? <Badge variant="success">{t("Now")}</Badge> : null}
+                {c.locked ? <Badge variant="secondary">{t("Always on")}</Badge> : null}
               </label>
             ))}
           </div>

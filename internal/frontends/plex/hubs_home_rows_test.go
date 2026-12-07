@@ -427,3 +427,55 @@ func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 		}
 	}
 }
+
+func TestScopedHomeExcludeContinueMatchesHubsSlotOrder(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	f.state.set(ownerUser.ID, core.WatchStatus{Key: fightClub.Key, ViewOffset: 60_000, LastViewedAt: fixedNow})
+	engine, err := personalize.New(personalize.Options{DB: discoveryDB(t), Catalog: f.catalog, State: f.srv.state(), RefreshEvery: -1, FlushEvery: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	audience := core.Audience{Mode: core.AudienceEveryone}
+	pin2 := core.RowPlacement{Mode: core.PlacementPinned, Position: 2, Audience: audience}
+	saved, err := engine.SavePage(t.Context(), core.RowPage{
+		Key:       core.PageHome,
+		ListOrder: true,
+		Rows: []core.Row{
+			{Source: core.RowSource{Kind: personalize.KindContinue}, Placement: core.RowPlacement{Mode: core.PlacementAuto, Audience: audience}},
+			{Source: core.RowSource{Kind: personalize.KindPopular}, Placement: core.RowPlacement{Mode: core.PlacementAuto, Audience: audience}},
+			{Source: core.RowSource{Kind: personalize.KindTrending}, Placement: core.RowPlacement{Mode: core.PlacementAuto, Audience: audience}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Variants = []core.PageVariant{{
+		Viewer: ownerUser.ID,
+		Rows:   []core.RowOverride{{Row: saved.Rows[2].ID, Placement: &pin2}},
+	}}
+	if _, err = engine.SavePage(t.Context(), saved); err != nil {
+		t.Fatal(err)
+	}
+	movieHubs := []core.Hub{
+		{ID: "home.popular", Title: "Popular", Promoted: true, Type: core.TypeMovie, Items: []core.Title{alien}},
+		{ID: "home.trending", Title: "Trending Today", Promoted: true, Type: core.TypeMovie, Items: []core.Title{alien}},
+	}
+	f.srv.setRecommender(designerHomeRecommender{engine: engine, fakeRecommender: &fakeRecommender{
+		home:    movieHubs,
+		section: map[core.MediaType][]core.Hub{core.TypeMovie: movieHubs},
+	}})
+	for _, tc := range []struct {
+		path string
+		want []string
+	}{
+		{"/hubs?excludeContinueWatching=1", []string{"home.trending", "home.popular"}},
+		{"/hubs/promoted?contentDirectoryID=1&pinnedContentDirectoryID=1,2&excludeContinueWatching=1", []string{"home.trending@1", "home.popular@1"}},
+	} {
+		res := f.get(t, tc.path, iosHomeHeaders()...)
+		if got := hubIDs(t, res.Body.Bytes()); !slices.Equal(got, tc.want) {
+			t.Errorf("%s = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}

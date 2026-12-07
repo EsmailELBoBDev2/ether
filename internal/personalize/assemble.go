@@ -788,12 +788,18 @@ func (a *assembly) wholeRowClaims(rows []*rankedRow, picked map[*rankedRow][]can
 	}
 	claims := make(map[core.RatingKey]int)
 	order := make(map[*rankedRow]int, len(rows))
+	afterPlaced := a.pageLen
+	for _, pos := range positions {
+		if pos > afterPlaced {
+			afterPlaced = pos
+		}
+	}
 	for i, row := range rows {
 		position := i + 1
 		if positions != nil {
 			position = positions[row]
 			if position == 0 {
-				position = a.pageLen + i + 1
+				position = afterPlaced + i + 1
 			}
 		}
 		order[row] = position

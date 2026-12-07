@@ -242,40 +242,35 @@ func arrangeListRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubC
 				}
 			}
 		}
-		projectionSlot := 0
+		projectionSlots := map[string]int{}
 		for _, row := range chosen {
-			if row.ProjectionID != "" && projectionSlot > 0 {
-				row.Slot = projectionSlot
+			if row.ProjectionID != "" {
+				stem := hubStem(row.HubID)
+				slot := projectionSlots[stem]
+				if slot == 0 {
+					slots++
+					slot = slots
+					projectionSlots[stem] = slot
+				}
+				row.Slot = slot
 				out = append(out, row)
 			} else {
 				slots++
 				row.Slot = slots
-				if row.ProjectionID != "" {
-					projectionSlot = slots
-				}
 				out = append(out, row)
 			}
 		}
 	}
-	// A viewer's own list positions reorder the page. Renumber slots after,
-	// keeping projections of one row on a shared slot.
+	// A viewer's own list positions reorder logical slots, keeping projections
+	// of one row together on a shared slot.
 	if variant := pl.page.VariantFor(user); variant != nil {
 		out = applyViewerListPositions(out, variant)
-		renumber, next := map[int]int{}, 0
-		for i := range out {
-			old := out[i].Slot
-			if _, ok := renumber[old]; !ok {
-				next++
-				renumber[old] = next
-			}
-			out[i].Slot = renumber[old]
-		}
 	}
 	return append(out, hidden...)
 }
 
 func applyViewerListPositions(rows []core.HomeRow, variant *core.PageVariant) []core.HomeRow {
-	if variant == nil {
+	if variant == nil || len(rows) == 0 {
 		return rows
 	}
 	byRow, byHub := map[string]int{}, map[string]int{}
@@ -291,24 +286,53 @@ func applyViewerListPositions(rows []core.HomeRow, variant *core.PageVariant) []
 	if len(byRow) == 0 && len(byHub) == 0 {
 		return rows
 	}
-	var pinned, ranked []core.HomeRow
-	positions := map[string]int{}
+	type slotGroup struct {
+		rows []core.HomeRow
+		pos  int
+	}
+	groups := make([]slotGroup, 0, len(rows))
+	slotIdx := map[int]int{}
 	for _, row := range rows {
-		position := byRow[row.RowID]
+		if row.Slot > 0 {
+			if idx, ok := slotIdx[row.Slot]; ok {
+				groups[idx].rows = append(groups[idx].rows, row)
+				continue
+			}
+			slotIdx[row.Slot] = len(groups)
+		}
+		groups = append(groups, slotGroup{rows: []core.HomeRow{row}})
+	}
+	var pinned, ranked []slotGroup
+	for _, g := range groups {
+		first := g.rows[0]
+		position := byRow[first.RowID]
 		if position > 0 {
 			// Keep successive shelves from one configured row in their list order.
-			byRow[row.RowID]++
+			byRow[first.RowID]++
 		} else {
-			position = byHub[core.RowPlacementHub(row.HubID)]
+			hub := core.RowPlacementHub(first.HubID)
+			position = byHub[hub]
+			if position > 0 {
+				byHub[hub]++
+			}
 		}
 		if position > 0 {
-			positions[row.HubID] = position - 1
-			pinned = append(pinned, row)
+			g.pos = position - 1
+			pinned = append(pinned, g)
 		} else {
-			ranked = append(ranked, row)
+			ranked = append(ranked, g)
 		}
 	}
-	return placePinned(ranked, pinned, func(row core.HomeRow) int { return positions[row.HubID] })
+	ordered := placePinned(ranked, pinned, func(g slotGroup) int { return g.pos })
+	out := make([]core.HomeRow, 0, len(rows))
+	for i, g := range ordered {
+		slot := i + 1
+		for _, row := range g.rows {
+			row.Slot = slot
+			out = append(out, row)
+		}
+	}
+	return out
 }
 
 // canFillSuggestion also protects the original hub ID used for loading more.

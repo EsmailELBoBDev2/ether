@@ -128,7 +128,9 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	if res != nil && (!m.rememberedReleaseMatchesTitle(ctx, res.Release, s.title) || !payloadMatchesTitle(res.NZB, s.title)) {
 		// An older stored/warmed selection may predate the series identity
 		// gate. Do not reuse a same-named reboot for this show's episode.
-		if s.prefer == res.Release.ID {
+		// A current offer can still be valid even when the stored payload is
+		// wrong. Only drop the stale preference when there is no current offer.
+		if s.prefer == res.Release.ID && offer.ID == "" {
 			s.prefer, s.exact = "", false
 		}
 		return nil, nil, false

@@ -463,16 +463,17 @@ func TestVelaPlaybackWithVersionAndInSessionVersionSwitch(t *testing.T) {
 	hAuto := "11111111-1111-4111-8111-111111111111"
 	hAlt := "22222222-2222-4222-8222-222222222222"
 	hSlow := "33333333-3333-4333-8333-333333333333"
+	hPlayingAuto := "55555555-5555-4555-8555-555555555555"
 	hPlayingSlow := "44444444-4444-4444-8444-444444444444"
 
 	editions := &versionsEditionsFake{
 		slots: []frontend.ReleaseVariant{
-			{ID: "slot:auto", Auto: true, Availability: frontend.VersionInstant, Release: frontend.Release{ID: "rel-dv-remux", Info: frontend.ReleaseInfo{Height: 2160, Source: frontend.Source("remux"), DolbyVision: true}}},
+			{ID: frontend.KindAutoVersionID, Auto: true, Availability: frontend.VersionInstant, Release: frontend.Release{ID: "rel-dv-remux", Info: frontend.ReleaseInfo{Height: 2160, Source: frontend.Source("remux"), DolbyVision: true}}},
 			{ID: "slot:alt1", Availability: frontend.VersionCached, Release: frontend.Release{ID: "rel-1080p-webdl", Info: frontend.ReleaseInfo{Height: 1080, Source: frontend.Source("webdl")}}},
 			{ID: "slot:slow", Availability: frontend.VersionFetch, Release: frontend.Release{ID: "rel-slow", Info: frontend.ReleaseInfo{Height: 2160, Source: frontend.Source("bluray")}}},
 		},
 	}
-	handles := &versionsHandlesFake{item: movieKey, toUUID: map[string]string{"slot:auto": hAuto, "slot:alt1": hAlt, "slot:slow": hSlow, "rel-slow": hPlayingSlow}}
+	handles := &versionsHandlesFake{item: movieKey, toUUID: map[string]string{frontend.KindAutoVersionID: hAuto, "slot:alt1": hAlt, "slot:slow": hSlow, "rel-slow": hPlayingSlow, "rel-dv-remux": hPlayingAuto}}
 	sess := &versionsSessionsFake{}
 	handler := mountVersionsVela(t, movieKey, editions, handles, sess)
 
@@ -501,7 +502,7 @@ func TestVelaPlaybackWithVersionAndInSessionVersionSwitch(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &playResp); err != nil {
 		t.Fatal(err)
 	}
-	if playResp.SelectedVersionID != hAuto || len(playResp.Versions) != 0 || len(playResp.Paths) == 0 {
+	if playResp.SelectedVersionID != hPlayingAuto || len(playResp.Versions) != 0 || len(playResp.Paths) == 0 {
 		t.Fatalf("playResp = %+v", playResp)
 	}
 
@@ -535,7 +536,7 @@ func TestVelaPlaybackWithVersionAndInSessionVersionSwitch(t *testing.T) {
 	// Verify active session snapshot is completely undisturbed (same generations and selectedVersionId!).
 	wSnap := httptest.NewRecorder()
 	handler.ServeHTTP(wSnap, velaReq("GET", "/vela/v0/sessions/"+playResp.SessionID, ""))
-	if wSnap.Code != 200 || !strings.Contains(wSnap.Body.String(), `"selectedVersionId":"`+hAuto+`"`) || !strings.Contains(wSnap.Body.String(), `"sourceGeneration":1`) {
+	if wSnap.Code != 200 || !strings.Contains(wSnap.Body.String(), `"selectedVersionId":"`+hPlayingAuto+`"`) || !strings.Contains(wSnap.Body.String(), `"sourceGeneration":1`) {
 		t.Fatalf("snapshot disturbed after 503: %d %s", wSnap.Code, wSnap.Body.String())
 	}
 
@@ -583,11 +584,12 @@ func TestVelaPlaybackWithVersionAndInSessionVersionSwitch(t *testing.T) {
 		SeekGeneration    uint64            `json:"seekGeneration"`
 		PositionSeconds   float64           `json:"positionSeconds"`
 		SelectedVersionID string            `json:"selectedVersionId"`
+		PlayingVersionID  string            `json:"playingVersionId"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &switchResp); err != nil {
 		t.Fatal(err)
 	}
-	if switchResp.SessionID != playResp.SessionID || switchResp.SourceGeneration != 2 || switchResp.SeekGeneration != 2 || switchResp.Revision <= playResp.Revision || switchResp.SelectedVersionID != hSlow || switchResp.PositionSeconds != 120 {
+	if switchResp.SessionID != playResp.SessionID || switchResp.SourceGeneration != 2 || switchResp.SeekGeneration != 2 || switchResp.Revision <= playResp.Revision || switchResp.SelectedVersionID != hPlayingSlow || switchResp.PlayingVersionID != hPlayingSlow || switchResp.PositionSeconds != 120 {
 		t.Fatalf("switchResp = %+v", switchResp)
 	}
 	if switchResp.Stereo3D["layout"] != "side-by-side" || switchResp.Stereo3D["packing"] != "half" {
@@ -616,7 +618,7 @@ func TestVelaPlaybackWithVersionAndInSessionVersionSwitch(t *testing.T) {
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &unchanged); w.Code != 200 || err != nil ||
 		unchanged.SessionID != playResp.SessionID || unchanged.SourceGeneration != 2 || unchanged.SeekGeneration != 2 ||
-		unchanged.SelectedVersionID != hAuto || unchanged.PlayingVersionID != hPlayingSlow || unchanged.PositionSeconds != 120 ||
+		unchanged.SelectedVersionID != hPlayingSlow || unchanged.PlayingVersionID != hPlayingSlow || unchanged.PositionSeconds != 120 ||
 		starts != started || len(unchanged.Paths) == 0 || unchanged.Paths[0]["url"] != "/sessions/media/"+playResp.SessionID+"/file" {
 		t.Fatalf("same-release Auto: status=%d %s starts=%d (was %d)", w.Code, w.Body.String(), starts, started)
 	}
@@ -842,14 +844,14 @@ func TestVelaVersionsReportPlayingReleaseAfterFallback(t *testing.T) {
 		}
 	}
 
-	// Auto fell back at open: selected stays Auto, playing names 1080p.
+	// Auto fell back at open: both fields name the 1080p release.
 	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, velaReq("POST", "/vela/v0/playback", `{"idempotencyKey":"play-1","titleId":"`+movieGUID+`","client":{"device":{"id":"dev-1"},"hls":true}}`))
 	var plan versionsShape
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil {
 		t.Fatalf("POST playback %d: %s", w.Code, w.Body.String())
 	}
-	if len(plan.Versions) != 0 || plan.PlayingVersionID == nil || *plan.PlayingVersionID != h1080 || !strings.HasPrefix(plan.PlayingLabel, "1080p") {
+	if len(plan.Versions) != 0 || plan.SelectedVersionID != h1080 || plan.PlayingVersionID == nil || *plan.PlayingVersionID != h1080 || !strings.HasPrefix(plan.PlayingLabel, "1080p") {
 		t.Fatalf("plan selected=%q playing=%v/%q", plan.SelectedVersionID, plan.PlayingVersionID, plan.PlayingLabel)
 	}
 	for range 10_000 {
@@ -865,7 +867,7 @@ func TestVelaVersionsReportPlayingReleaseAfterFallback(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	if len(plan.Versions) != 2 || plan.SelectedVersionID != hAuto {
+	if len(plan.Versions) != 3 || plan.SelectedVersionID != h1080 {
 		t.Fatalf("deferred menu was not published: %+v", plan)
 	}
 	if label, _ := plan.Versions[0]["label"].(string); label != "Auto · now "+plan.PlayingLabel || plan.Versions[0]["resolution"] != "1080p" {
@@ -918,13 +920,15 @@ func TestVelaVersionsReportPlayingReleaseAfterFallback(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &snap) != nil {
 		t.Fatalf("snapshot %d: %s", w.Code, w.Body.String())
 	}
-	if snap.Plan.SelectedVersionID != hAuto || snap.Plan.PlayingVersionID == nil || *snap.Plan.PlayingVersionID != h720 || !strings.HasPrefix(snap.Plan.PlayingLabel, "720p") || snap.Plan.Revision <= plan.Revision {
+	if snap.Plan.SelectedVersionID != h720 || snap.Plan.PlayingVersionID == nil || *snap.Plan.PlayingVersionID != h720 || !strings.HasPrefix(snap.Plan.PlayingLabel, "720p") || snap.Plan.Revision <= plan.Revision {
 		t.Fatalf("after failover selected=%q playing=%v/%q revision %d->%d", snap.Plan.SelectedVersionID, snap.Plan.PlayingVersionID, snap.Plan.PlayingLabel, plan.Revision, snap.Plan.Revision)
 	}
+	found := false
 	for _, row := range snap.Plan.Versions {
-		if row["id"] == h720 {
-			t.Fatal("the exact playing handle should work independently of the menu")
-		}
+		found = found || row["id"] == h720
+	}
+	if !found {
+		t.Fatal("the menu is missing its selected release")
 	}
 	target, err := handles.Resolve(context.Background(), frontend.VersionScope{}, *snap.Plan.PlayingVersionID)
 	if err != nil || target.Release != rel720.ID {

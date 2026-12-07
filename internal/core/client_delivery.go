@@ -22,6 +22,7 @@ const (
 	AutoSourceDelivery     AutoSelectionReason = "source_delivery"
 	AutoResumeSource       AutoSelectionReason = "resume_source"
 	AutoSourceSelection    AutoSelectionReason = "source_selection"
+	AutoVersionUnavailable AutoSelectionReason = "version_unavailable"
 	AutoSourceBelow4K      AutoSelectionReason = "source_below_4k"
 	AutoEncoderBusy        AutoSelectionReason = "encoder_busy"
 	AutoEncoderDisabled    AutoSelectionReason = "encoder_disabled"

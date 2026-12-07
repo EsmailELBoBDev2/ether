@@ -1386,6 +1386,7 @@ const (
 	AutoSourceDelivery     = core.AutoSourceDelivery
 	AutoResumeSource       = core.AutoResumeSource
 	AutoSourceSelection    = core.AutoSourceSelection
+	AutoVersionUnavailable = core.AutoVersionUnavailable
 	AutoSourceBelow4K      = core.AutoSourceBelow4K
 	AutoEncoderBusy        = core.AutoEncoderBusy
 	AutoEncoderDisabled    = core.AutoEncoderDisabled

@@ -1212,7 +1212,6 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		if plan.DeliveryUnchanged {
 			s.active.handle, s.active.autoReason = plan.VersionHandle, plan.AutoSelectionReason
 			if i.refreshSwitchVersions(w, r, v, s) {
-				s.plan["selectedVersionId"] = plan.VersionHandle
 				s.publish("plan")
 				send(w, 200, s.plan)
 			}
@@ -1428,8 +1427,8 @@ func (i *instance) refreshSwitchVersions(w http.ResponseWriter, r *http.Request,
 	}) {
 		return false
 	}
+	applyVersionPlan(s.plan, versionPlan)
 	if _, ok := versionPlan["versions"]; ok {
-		applyVersionPlan(s.plan, versionPlan)
 		s.versionsCold, s.versionSources = cold, sources
 	} else {
 		stereo, _ := versionPlan["stereo3d"].(*stereo3D)

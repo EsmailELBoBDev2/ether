@@ -321,24 +321,29 @@ type sourceChangedPlayback struct {
 	exactCalls    int
 	fallbackCalls int
 	onExactFail   func()
+	exactRelease  string
 }
 
 func (p *sourceChangedPlayback) PrepareSurface(ctx context.Context, v *core.User, key core.RatingKey, caps core.ClientCaps, release string, exact bool) (*core.PlaySession, error) {
 	if exact {
 		p.exactCalls++
-		if p.onExactFail != nil {
-			p.onExactFail()
+		if release != p.exactRelease {
+			if p.onExactFail != nil {
+				p.onExactFail()
+			}
+			return nil, core.ErrSourceChanged
 		}
-		return nil, core.ErrSourceChanged
+	} else {
+		p.fallbackCalls++
+		release = "fallback-release"
 	}
-	p.fallbackCalls++
 	ps, err := p.fakePlayback.Prepare(ctx, v, key, caps)
 	if err != nil {
 		return nil, err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	ps.Resolution = &core.Resolution{Release: core.Release{ID: "fallback-release"}}
+	ps.Resolution = &core.Resolution{Release: core.Release{ID: release}}
 	ps.Info.Duration = 2*time.Hour + 16*time.Minute + 20*time.Second
 	ps.Info.Estimated = false
 	return ps, nil
@@ -355,6 +360,8 @@ func TestExplicitReplayRefusesWhenReleaseRevisionChanges(t *testing.T) {
 		fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4},
 		onExactFail:  func() { staleFailed = true },
 	}
+	const slot = core.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUiLCJvIjoxfQ"
+
 	broker, err := NewBroker(BrokerDeps{SurfacePolicy: testSessionPolicy,
 		DB:           db,
 		Events:       bus,
@@ -367,6 +374,9 @@ func TestExplicitReplayRefusesWhenReleaseRevisionChanges(t *testing.T) {
 		OnTimeline:   func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {},
 		Lookup: func(_ context.Context, _ *core.Viewer, _ core.Device, k core.RatingKey) (*core.Title, error) {
 			return &core.Title{Key: k}, nil
+		},
+		ProjectVersionSlots: func(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error) {
+			return []core.ReleaseVariant{{ID: slot, Release: core.Release{ID: "cached-av1"}}}, nil
 		},
 		Variants: func(context.Context, *core.Viewer, *core.Title, core.ClientCaps) ([]core.ReleaseVariant, error) {
 			if staleFailed {
@@ -415,7 +425,7 @@ func TestExplicitReplayRefusesWhenReleaseRevisionChanges(t *testing.T) {
 	}
 	req.Intent.AllowVersionFallback = true
 	plan, err := broker.Plan(ctx, req)
-	if err != nil || plan.ReleaseID != "fallback-release" || plan.VersionHandle != handle {
+	if err != nil || plan.ReleaseID != "fallback-release" || plan.VersionHandle != handle || plan.AutoSelectionReason != core.AutoVersionUnavailable {
 		t.Fatalf("listed start did not fall back to Auto: plan=%+v err=%v", plan, err)
 	}
 	session, err := broker.Open(ctx, frontend.OpenRequest{Viewer: viewer, Device: device, Protocol: scope.Protocol, PlanID: plan.ID})
@@ -424,6 +434,23 @@ func TestExplicitReplayRefusesWhenReleaseRevisionChanges(t *testing.T) {
 	}
 	if err := service.MatchSession(ctx, scope, handle, session.ID); err != nil {
 		t.Fatalf("fallback session lost the listed handle: %v", err)
+	}
+
+	// A persisted slot handle survives the node-local menu cache. Recover its
+	// cached pick before preparing Auto, which would reopen fallback-release.
+	scope.Device = core.Device{ID: "new-device"}
+	req.Device = scope.Device
+	projected := service.(frontend.ProjectedVersionHandles)
+	issued, err := projected.IssueProjectedVersions(ctx, scope, item, []string{slot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	playback.exactRelease = "cached-av1"
+	fallbackCalls := playback.fallbackCalls
+	req.Version, req.ResolvedRelease = issued[slot], ""
+	plan, err = broker.Plan(ctx, req)
+	if err != nil || plan.ReleaseID != "cached-av1" || plan.AutoSelectionReason != "" || playback.fallbackCalls != fallbackCalls {
+		t.Fatalf("cached selection opened another release: plan=%+v err=%v", plan, err)
 	}
 
 }

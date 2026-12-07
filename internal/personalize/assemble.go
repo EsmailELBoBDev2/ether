@@ -69,6 +69,7 @@ type rankedRow struct {
 	score        float64
 	d            decision
 	strength     float64
+	coldSlot     bool
 	slotFallback bool
 }
 
@@ -142,7 +143,7 @@ func (a *assembly) run() []core.HomeRow {
 		if len(items) == 0 && c.kind != KindContinue {
 			continue
 		}
-		rr := &rankedRow{c: c, items: items, hubID: hubID}
+		rr := &rankedRow{c: c, items: items, hubID: hubID, coldSlot: coldSlot}
 		rr.slotFallback = coldSlot && (!ok || len(items) < a.minItemsFor(rr))
 		if p := a.plan.match(core.HomeRow{HubID: rr.hubID, Kind: c.kind}); p != nil {
 			rr.d.hidden = !p.active(a.user.ID, a.hc)
@@ -201,6 +202,12 @@ func (a *assembly) run() []core.HomeRow {
 		}
 		return priority(visible[i]) < priority(visible[j])
 	})
+	var catalogRows []*rankedRow
+	for _, row := range visible {
+		if row.coldSlot {
+			catalogRows = append(catalogRows, row)
+		}
+	}
 	var tooSmall []core.HomeRow
 	visible = slices.DeleteFunc(visible, func(r *rankedRow) bool {
 		minimum := a.minItemsFor(r)
@@ -214,6 +221,7 @@ func (a *assembly) run() []core.HomeRow {
 	})
 	out := a.fill(visible, pinned)
 	a.countHeld(out)
+	out = a.appendColdSlotRows(out, catalogRows)
 	out = append(out, tooSmall...)
 	for _, r := range hidden {
 		items := r.items
@@ -227,6 +235,42 @@ func (a *assembly) run() []core.HomeRow {
 		out = append(out, hr)
 	}
 	return out
+}
+
+// Keep real catalog shelves in reserve for slots the regular draft cannot
+// fill. The final layout uses these only after the drafted rows, and still
+// applies the page's placement and title deduplication.
+func (a *assembly) appendColdSlotRows(rows []core.HomeRow, candidates []*rankedRow) []core.HomeRow {
+	if len(candidates) == 0 {
+		return rows
+	}
+	hubs := make(map[string]bool)
+	titles := make(map[string]bool)
+	for _, row := range rows {
+		if !row.Hidden && row.EmptyReason == "" {
+			hubs[row.HubID], titles[row.Title] = true, true
+		}
+	}
+	var reserve []core.HomeRow
+	recovered := make(map[string]bool)
+	for _, candidate := range candidates {
+		if hubs[candidate.hubID] || recovered[candidate.hubID] {
+			continue
+		}
+		count := min(a.rowCap(candidate.c), len(candidate.items))
+		if topTenRow(candidate.c.kind) && count < 10 {
+			continue
+		}
+		row := a.homeRow(candidate, candidate.items[:count], count < len(candidate.items))
+		if titles[row.Title] {
+			continue
+		}
+		titles[row.Title] = true
+		recovered[row.HubID] = true
+		reserve = append(reserve, row)
+	}
+	rows = slices.DeleteFunc(rows, func(row core.HomeRow) bool { return recovered[row.HubID] })
+	return append(rows, reserve...)
 }
 
 // applyRowCaps admits the best remaining rows under the variety caps. When a

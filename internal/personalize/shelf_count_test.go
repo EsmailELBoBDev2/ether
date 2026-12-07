@@ -46,15 +46,32 @@ func TestShelfIdentitySurvivesSmallCardWindows(t *testing.T) {
 			slot := prow(KindPickedByEther, core.PlacementAuto, 0)
 			page := rpage(core.PageHome, slot)
 			page.ListOrder = true
+			candidates := []*candRow{row}
+			for n := 1; n < 5; n++ {
+				extra := prow(KindPickedByEther, core.PlacementAuto, 0)
+				extra.ID = fmt.Sprintf("rslot%d", n)
+				page.Rows = append(page.Rows, extra)
+				// All of these real genre rows share titles and the usual
+				// showcase cap. Spare slots can still use different shelves.
+				showcase := testRow(KindShowcase, fmt.Sprintf("showcase.genre%d", n), row.items)
+				showcase.group = "0"
+				candidates = append(candidates, showcase)
+			}
 			for _, viewer := range []int64{0, 1} {
 				pl := compilePage(page, true, viewer, nil)
-				rows := run(emptyModel(row), func(a *assembly) {
+				rows := run(emptyModel(candidates...), func(a *assembly) {
 					a.user.ID, a.plan, a.limit, a.minRow = viewer, pl, 12, 12
 				})
 				got := arrangePage(rows, pl, viewer, core.HubContext{}, 20)
-				if len(got) != 1 || got[0].Hidden || got[0].RowID != slot.ID ||
-					got[0].Title != row.title || len(got[0].Items) != spec.minimum {
-					t.Fatalf("viewer %d: expected the real shelf in the slot, got %+v", viewer, got)
+				if len(got) != len(page.Rows) {
+					t.Fatalf("viewer %d: expected all slots to fill, got %v", viewer, pageVisibleIDs(got))
+				}
+				titles := make(map[string]bool)
+				for i, row := range got {
+					if row.Hidden || row.RowID != page.Rows[i].ID || titles[row.Title] || len(row.Items) != spec.minimum {
+						t.Fatalf("viewer %d: expected a distinct shelf in slot %d, got %+v", viewer, i+1, row)
+					}
+					titles[row.Title] = true
 				}
 			}
 		})

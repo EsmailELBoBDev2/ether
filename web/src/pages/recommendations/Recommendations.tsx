@@ -147,7 +147,6 @@ function InsertGap({
   at,
   onAdd,
   active,
-  compact,
   onDrop,
   dropBeforeKey,
   dropTarget,
@@ -155,7 +154,6 @@ function InsertGap({
   at: number;
   onAdd: (at: number) => void;
   active?: boolean;
-  compact?: boolean;
   onDrop?: () => void;
   /** Stable identity of the row after this gap. An empty key means the end. */
   dropBeforeKey?: string;
@@ -170,7 +168,7 @@ function InsertGap({
   );
   return (
     <div
-      className={cn("group/gap flex items-center gap-2", compact ? "h-8 px-1" : "mt-2 h-7 px-2")}
+      className="group/gap mt-2 flex h-7 items-center gap-2 px-2"
       data-drop-before={dropBeforeKey}
       onDragOver={(e) => {
         if (!onDrop) return;
@@ -184,22 +182,20 @@ function InsertGap({
         onDrop?.();
       }}
     >
-      {!compact ? <div className={line} /> : null}
+      <div className={line} />
       <button
         type="button"
         aria-label={t("Add a row at position {at}", { at })}
         onClick={() => onAdd(at)}
         className={cn(
-          "inline-flex shrink-0 items-center gap-1 rounded-full border text-xs font-medium transition-colors",
-          compact ? "size-6 justify-center px-0" : "h-7 px-2.5",
-          compact && (over || dropTarget) && "ring-2 ring-primary",
+          "inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors",
           active
             ? "border-primary bg-primary text-primary-fg"
             : "border-dashed border-border bg-bg text-fg-muted hover:border-solid hover:border-primary hover:text-primary focus-visible:border-primary focus-visible:text-primary",
         )}
       >
         <Plus size={12} />
-        {compact ? null : active ? (
+        {active ? (
           t("New row at #{at}", { at })
         ) : (
           <span className="sm:hidden sm:group-hover/gap:inline sm:group-focus-within/gap:inline">
@@ -207,7 +203,7 @@ function InsertGap({
           </span>
         )}
       </button>
-      {!compact ? <div className={line} /> : null}
+      <div className={line} />
     </div>
   );
 }
@@ -284,7 +280,6 @@ function PageRowView({
   onDropBefore,
   onHandleDrag,
   dropTarget,
-  groupedSlot,
   movePositions,
   onMoveTo,
 }: {
@@ -317,7 +312,6 @@ function PageRowView({
   onDropBefore: () => void;
   onHandleDrag: (event: ReactPointerEvent<HTMLSpanElement>) => void;
   dropTarget: boolean;
-  groupedSlot?: "first" | "next";
   movePositions: { key: string; title: string }[];
   onMoveTo: (index: number) => void;
 }) {
@@ -411,14 +405,12 @@ function PageRowView({
         onDropBefore();
       }}
       className={cn(
-        "relative scroll-mt-3 rounded-xl focus:ring-2 focus:ring-primary",
-        groupedSlot ? "px-1" : "border border-border bg-surface px-3 sm:px-4",
+        "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 py-3 focus:ring-2 focus:ring-primary sm:px-4",
         selected && "ring-2 ring-primary",
         fresh && "border-dashed border-primary/70",
         canReorder && (over || dropTarget) && "ring-2 ring-primary",
-        unavailable && !groupedSlot && "bg-surface/40 opacity-70",
+        unavailable && "bg-surface/40 opacity-70",
         slot && "border-primary/60",
-        emptySlot ? "border-dashed py-0.5" : "py-3",
       )}
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -445,7 +437,7 @@ function PageRowView({
             {title}
           </button>
         ) : null}
-        {slot && groupedSlot !== "next" ? (
+        {slot ? (
           <span className="rounded-full bg-primary-subtle px-2 py-0.5 text-xs font-medium text-fg">
             {t("Picked by Ether")}
           </span>
@@ -513,7 +505,7 @@ function PageRowView({
             (row.present.surface ? t("Only on Vela") : t("Each viewer sees their own titles"))}
         </p>
       ) : null}
-      {!unavailable && posters.length ? (
+      {emptySlot || (!unavailable && posters.length > 0) ? (
         <div
           className={cn(
             "mt-3",
@@ -523,6 +515,9 @@ function PageRowView({
               : "grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))]",
           )}
         >
+          {emptySlot ? (
+            <div aria-hidden="true" className={landscape ? "aspect-video" : "aspect-[2/3]"} />
+          ) : null}
           {posters.map((poster) => {
             const episode = poster.type === "episode";
             return (
@@ -2562,12 +2557,7 @@ function PageEditor({
     title: rowTitle(row, rowOf(row.rowId)),
   }));
 
-  const renderRow = (
-    item: DisplayRow,
-    index: number,
-    unavailable: boolean,
-    groupedSlot?: "first" | "next",
-  ) => {
+  const renderRow = (item: DisplayRow, index: number, unavailable = false) => {
     const row = item.row;
     const stored = previewPage?.rows.find((entry) => entry.id === row.rowId);
     const placement =
@@ -2670,7 +2660,6 @@ function PageEditor({
           onDropBefore={() => dropBefore(dragRowKey(row), true)}
           onHandleDrag={(event) => handleDrag(event, dragRowKey(row))}
           dropTarget={pointerOver === dragRowKey(row)}
-          groupedSlot={groupedSlot}
         />
         {dirty &&
           relocated.get(row.hubId)?.map((message) => (
@@ -2681,22 +2670,6 @@ function PageEditor({
       </div>
     );
   };
-
-  const emptyPick = ({ row }: DisplayRow) =>
-    rowOf(row.rowId)?.source.kind === "picked-by-ether" &&
-    (!row.emptyReason || row.emptyReason === "no-titles" || row.emptyReason === "duplicate") &&
-    row.ghost &&
-    row.mode !== "hide" &&
-    !row.items?.length &&
-    !row.present.surface &&
-    !row.previewAs &&
-    !row.previewAt;
-  const rowGroups: DisplayRow[][] = [];
-  for (const item of listRows) {
-    const previous = rowGroups.at(-1);
-    if (previous && emptyPick(previous[0]!) && emptyPick(item)) previous.push(item);
-    else rowGroups.push([item]);
-  }
 
   const pageView = (
     <div className="min-w-0">
@@ -2751,50 +2724,22 @@ function PageEditor({
               dropTarget={pointerOver === dragRowKey(listRows[0]!.row)}
             />
           ) : null}
-          {rowGroups.map((group) => {
-            const first = group[0]!;
-            const last = group[group.length - 1]!;
-            const grouped = group.length > 1;
-            const gapAfter = (item: DisplayRow, compact = false) => {
-              const next = listRows[item.index + 1];
-              const beforeKey = next ? dragRowKey(next.row) : "";
-              return (
-                <InsertGap
-                  at={item.position! + 1}
-                  onAdd={(position) => openAdd(position, item.index + 1)}
-                  active={drawer?.kind === "add" && drawer.beforeIndex === item.index + 1}
-                  onDrop={canReorder ? () => dropBefore(beforeKey) : undefined}
-                  dropBeforeKey={canReorder ? beforeKey : undefined}
-                  dropTarget={canReorder && pointerOver === beforeKey}
-                  compact={compact}
-                />
-              );
-            };
+          {listRows.map((item, index) => {
+            const next = listRows[index + 1];
+            const beforeKey = next ? dragRowKey(next.row) : "";
             return (
-              <div key={dragRowKey(first.row)}>
-                <div
-                  className={
-                    grouped
-                      ? "flex flex-wrap items-center rounded-xl border border-dashed border-primary/60 bg-surface/40 px-2"
-                      : undefined
-                  }
-                >
-                  {group.map((item, index) => (
-                    <div
-                      key={dragRowKey(item.row)}
-                      className={grouped ? "flex items-center" : undefined}
-                    >
-                      {renderRow(
-                        item,
-                        item.index,
-                        !isOnPreviewPage(item.row),
-                        grouped ? (index === 0 ? "first" : "next") : undefined,
-                      )}
-                      {item !== last ? gapAfter(item, true) : null}
-                    </div>
-                  ))}
-                </div>
-                {last.row.kind !== FEATURED_BANNER ? gapAfter(last) : null}
+              <div key={dragRowKey(item.row)}>
+                {renderRow(item, index, !isOnPreviewPage(item.row))}
+                {item.row.kind !== FEATURED_BANNER ? (
+                  <InsertGap
+                    at={item.position! + 1}
+                    onAdd={(position) => openAdd(position, item.index + 1)}
+                    active={drawer?.kind === "add" && drawer.beforeIndex === item.index + 1}
+                    onDrop={canReorder ? () => dropBefore(beforeKey) : undefined}
+                    dropBeforeKey={canReorder ? beforeKey : undefined}
+                    dropTarget={canReorder && pointerOver === beforeKey}
+                  />
+                ) : null}
               </div>
             );
           })}

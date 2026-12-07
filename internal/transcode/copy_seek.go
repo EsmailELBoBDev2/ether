@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // A video copy restart must begin on the keyframe before its seek point:
@@ -25,6 +27,56 @@ import (
 var copyKeyframeWindows = []time.Duration{6 * time.Second, 20 * time.Second}
 
 const copyKeyframeProbeTimeout = 3 * time.Second
+
+func isSelfIndexedCopyContainer(container string) bool {
+	switch NormalizeContainer(strings.ToLower(strings.TrimSpace(container))) {
+	case "mp4", "mov", "m4v", "mkv", "matroska":
+		return true
+	}
+	return false
+}
+
+// indexedCopyOrigin resolves the copy presentation origin and opening GOP
+// boundary directly from a container keyframe index, avoiding an ffprobe
+// packet scan over the source when closed-GOP / decode-lead inspection is
+// not needed.
+func indexedCopyOrigin(info core.MediaInfo, at time.Duration) (copyOpening, bool) {
+	if !isSelfIndexedCopyContainer(info.Container) || len(info.Keyframes) == 0 {
+		return copyOpening{}, false
+	}
+	// Container indexes are zero-based; if the first keyframe is shifted well
+	// past zero, fall back to ffprobe so format.start_time rebasing matches.
+	if info.Keyframes[0].Time < 0 || info.Keyframes[0].Time > 100*time.Millisecond {
+		return copyOpening{}, false
+	}
+	var origin time.Duration
+	found := false
+	for _, k := range info.Keyframes {
+		t := k.Time
+		if t < 0 {
+			continue
+		}
+		if (at == 0 && (!found || t < origin)) || (t <= at && (!found || t > origin)) {
+			origin, found = t, true
+		}
+	}
+	if !found || at-origin > 20*time.Second {
+		return copyOpening{}, false
+	}
+	var next time.Duration
+	for _, k := range info.Keyframes {
+		if k.Time > origin && (next == 0 || k.Time < next) {
+			next = k.Time
+		}
+	}
+	if next == 0 && info.Duration > origin && info.Duration-origin <= 20*time.Second {
+		next = info.Duration
+	}
+	if next <= origin || next-origin > 20*time.Second {
+		return copyOpening{}, false
+	}
+	return copyOpening{origin: origin, next: next}, true
+}
 
 // needsCopyKeyframe reports whether s is a video copy restart whose input
 // cannot seek to a keyframe by itself.
@@ -181,25 +233,42 @@ func stopContext(stop <-chan struct{}) (context.Context, context.CancelFunc) {
 // continuousCopyOrigin measures presentation time, not decode time or the
 // requested seek. Bounded packet headers are enough; no frame decoding or
 // whole-title index is needed. A failed proof must not publish a false origin.
-func (m *Manager) continuousCopyOrigin(ctx context.Context, s runSpec) (copyOpening, error) {
+func (m *Manager) continuousCopyOrigin(ctx context.Context, s runSpec, life *encoderLifetime) (copyOpening, error) {
 	ctx, cancel := context.WithTimeout(ctx, copyKeyframeProbeTimeout)
 	defer cancel()
 	var sample copyOpening
 	haveMeasured := false
 	entries := "packet=pts_time,dts_time,flags:format=start_time"
-	for _, window := range copyKeyframeWindows {
+	selfIndexed := isSelfIndexedCopyContainer(s.Info.Container)
+	for i, window := range copyKeyframeWindows {
 		from := max(0, s.Start-window)
-		args := []string{"-hide_banner", "-v", "error"}
+		span := s.Start - from + window
+		if selfIndexed {
+			if i == 0 {
+				// Self-indexed containers (MP4/MOV/MKV) seek backward to the
+				// keyframe at or before the interval start. Seeking directly
+				// to s.Start avoids downloading prior GOPs and prevents a
+				// backward snap from ending the interval before the next keyframe.
+				from = s.Start
+				span = window + 500*time.Millisecond
+			} else if haveMeasured {
+				// Origin is already known; extend forward from it rather than
+				// re-reading a wide prefix before the seek target.
+				from = sample.origin
+				span = window
+			}
+		}
+		args := []string{"-hide_banner", "-v", "error", "-probesize", "524288", "-analyzeduration", "500000"}
 		args = append(args, inputSafetyArgs(s.Input, false)...)
 		args = append(args, httpInputArgs(s.Input, false)...)
 		args = appendInputHeaders(args, s.commandHeaders())
 		// A demuxer may seek earlier than from; allow one extra window so a
 		// later keyframe before the target is not accidentally omitted.
 		args = append(args, "-select_streams", strconv.Itoa(s.Info.Video().Index),
-			"-read_intervals", "+"+secs(from)+"%+"+secs(s.Start-from+window),
+			"-read_intervals", "+"+secs(from)+"%+"+secs(span),
 			"-show_entries", entries, "-of", "csv", "-i", s.Input)
 		var out cappedProbeBuffer
-		if err := m.runner.Run(ctx, Command{Path: m.ffprobe, Args: args, Stdout: &out}); err != nil {
+		if err := m.runEncoderPreflight(ctx, life, Command{Path: m.ffprobe, Args: args, Stdout: &out}); err != nil {
 			if haveMeasured {
 				return sample, nil
 			}

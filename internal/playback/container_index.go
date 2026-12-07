@@ -122,53 +122,75 @@ func child(b []byte, k string) []byte {
 	}
 	return nil
 }
+
+type mp4Range struct{ start, end int64 }
+
+func (r *indexReader) mp4BoxHeader(off, end int64) (string, int64, int64, error) {
+	h, e := r.read(off, 8)
+	if e != nil {
+		return "", 0, 0, e
+	}
+	size := int64(binary.BigEndian.Uint32(h))
+	head := int64(8)
+	if size == 1 {
+		x, e := r.read(off+8, 8)
+		if e != nil {
+			return "", 0, 0, e
+		}
+		u := binary.BigEndian.Uint64(x)
+		if u > uint64(end-off) {
+			return "", 0, 0, errIndex
+		}
+		size = int64(u)
+		head = 16
+	}
+	if size == 0 {
+		size = end - off
+	}
+	if size < head || size > end-off {
+		return "", 0, 0, errIndex
+	}
+	return string(h[4:8]), size, head, nil
+}
+
 func (r *indexReader) mp4() ([]IndexPoint, error) {
 	var sidxPts []IndexPoint // fragmented MP4 fallback (sidx)
 	for off, n := int64(0), 0; off < r.size && n < 1024; n++ {
-		h, e := r.read(off, 8)
+		kind, size, head, e := r.mp4BoxHeader(off, r.size)
 		if e != nil {
 			return nil, e
 		}
-		size := int64(binary.BigEndian.Uint32(h))
-		head := int64(8)
-		if size == 1 {
-			x, e := r.read(off+8, 8)
-			if e != nil {
-				return nil, e
-			}
-			u := binary.BigEndian.Uint64(x)
-			if u > uint64(r.size) {
-				return nil, errIndex
-			}
-			size = int64(u)
-			head = 16
-		}
-		if size == 0 {
-			size = r.size - off
-		}
-		if size < head || size > r.size-off {
-			return nil, errIndex
-		}
-		if string(h[4:8]) == "moov" {
-			b, e := r.read(off+head, int(size-head))
-			if e != nil {
-				return nil, e
-			}
-			as, e := atoms(b)
-			if e != nil {
-				return nil, e
-			}
-			for _, a := range as {
-				if a.kind == "trak" {
-					if p, e := mp4Track(a.data, r.size, mp4Scale(child(b, "mvhd"))); e == nil && len(p) > 0 {
-						return p, nil
+		if kind == "moov" {
+			if size-head <= int64(r.left) {
+				b, e := r.read(off+head, int(size-head))
+				if e != nil {
+					return nil, e
+				}
+				as, e := atoms(b)
+				if e != nil {
+					return nil, e
+				}
+				scale := mp4Scale(child(b, "mvhd"))
+				for _, a := range as {
+					if a.kind == "trak" {
+						if p, e := mp4Track(a.data, r.size, scale); e == nil && len(p) > 0 {
+							return p, nil
+						}
 					}
+				}
+			} else {
+				p, e := r.mp4LargeMoov(off+head, off+size)
+				if e == nil && len(p) > 0 {
+					return p, nil
+				}
+				if e != nil && !errors.Is(e, errIndex) {
+					return nil, e
 				}
 			}
 			// No usable sync-sample table (fragmented MP4 keeps empty
 			// sample tables): keep scanning for an sidx.
 		}
-		if string(h[4:8]) == "sidx" && sidxPts == nil && size-head <= 1<<20 {
+		if kind == "sidx" && sidxPts == nil && size-head <= 1<<20 {
 			b, e := r.read(off+head, int(size-head))
 			if e != nil {
 				return nil, e
@@ -181,6 +203,172 @@ func (r *indexReader) mp4() ([]IndexPoint, error) {
 		return sidxPts, nil
 	}
 	return nil, errIndex
+}
+
+// mp4LargeMoov indexes MP4s whose full moov exceeds indexBudget (common on
+// feature-length 4K remuxes with TrueHD or multi-track audio sample tables).
+// It walks box headers, skips non-video tracks without reading their sample
+// tables, and reads only the video track's sync-index boxes within indexBudget.
+func (r *indexReader) mp4LargeMoov(start, end int64) ([]IndexPoint, error) {
+	var mvhdRange mp4Range
+	var traks []mp4Range
+	for off, n := start, 0; off < end && n < 1024; n++ {
+		kind, size, head, e := r.mp4BoxHeader(off, end)
+		if e != nil {
+			return nil, e
+		}
+		switch kind {
+		case "mvhd":
+			if mvhdRange.end == 0 && size-head <= 1024 {
+				mvhdRange = mp4Range{off + head, off + size}
+			}
+		case "trak":
+			traks = append(traks, mp4Range{off + head, off + size})
+		}
+		off += size
+	}
+	var movieScale uint32
+	if mvhdRange.end > mvhdRange.start {
+		b, e := r.read(mvhdRange.start, int(mvhdRange.end-mvhdRange.start))
+		if e != nil {
+			return nil, e
+		}
+		movieScale = mp4Scale(b)
+	}
+	for _, tr := range traks {
+		p, e := r.mp4VideoTrack(tr.start, tr.end, movieScale)
+		if e == nil && len(p) > 0 {
+			return p, nil
+		}
+		if e != nil && !errors.Is(e, errIndex) {
+			return nil, e
+		}
+	}
+	return nil, errIndex
+}
+
+func (r *indexReader) mp4VideoTrack(start, end int64, movieScale uint32) ([]IndexPoint, error) {
+	var edtsRange, mdiaRange mp4Range
+	for off, n := start, 0; off < end && n < 128; n++ {
+		kind, size, head, e := r.mp4BoxHeader(off, end)
+		if e != nil {
+			return nil, e
+		}
+		switch kind {
+		case "edts":
+			if edtsRange.end == 0 {
+				edtsRange = mp4Range{off + head, off + size}
+			}
+		case "mdia":
+			if mdiaRange.end == 0 {
+				mdiaRange = mp4Range{off + head, off + size}
+			}
+		}
+		off += size
+	}
+	if mdiaRange.end <= mdiaRange.start {
+		return nil, errIndex
+	}
+	var hdlrRange, mdhdRange, minfRange mp4Range
+	for off, n := mdiaRange.start, 0; off < mdiaRange.end && n < 128; n++ {
+		kind, size, head, e := r.mp4BoxHeader(off, mdiaRange.end)
+		if e != nil {
+			return nil, e
+		}
+		switch kind {
+		case "hdlr":
+			if hdlrRange.end == 0 {
+				hdlrRange = mp4Range{off + head, off + size}
+			}
+		case "mdhd":
+			if mdhdRange.end == 0 {
+				mdhdRange = mp4Range{off + head, off + size}
+			}
+		case "minf":
+			if minfRange.end == 0 {
+				minfRange = mp4Range{off + head, off + size}
+			}
+		}
+		off += size
+	}
+	if hdlrRange.end <= hdlrRange.start || hdlrRange.end-hdlrRange.start > 4096 {
+		return nil, errIndex
+	}
+	hdlr, e := r.read(hdlrRange.start, int(hdlrRange.end-hdlrRange.start))
+	if e != nil {
+		return nil, e
+	}
+	if len(hdlr) < 12 || string(hdlr[8:12]) != "vide" {
+		return nil, errIndex
+	}
+	if mdhdRange.end <= mdhdRange.start || mdhdRange.end-mdhdRange.start > 1024 || minfRange.end <= minfRange.start {
+		return nil, errIndex
+	}
+	var t mp4SampleTables
+	t.mdhd, e = r.read(mdhdRange.start, int(mdhdRange.end-mdhdRange.start))
+	if e != nil {
+		return nil, e
+	}
+	if edtsRange.end > edtsRange.start {
+		if edtsRange.end-edtsRange.start > 4096 {
+			return nil, errIndex
+		}
+		edts, e := r.read(edtsRange.start, int(edtsRange.end-edtsRange.start))
+		if e != nil {
+			return nil, e
+		}
+		t.elst = child(edts, "elst")
+	}
+	var stblRange mp4Range
+	for off, n := minfRange.start, 0; off < minfRange.end && n < 128; n++ {
+		kind, size, head, e := r.mp4BoxHeader(off, minfRange.end)
+		if e != nil {
+			return nil, e
+		}
+		if kind == "stbl" && stblRange.end == 0 {
+			stblRange = mp4Range{off + head, off + size}
+			break
+		}
+		off += size
+	}
+	if stblRange.end <= stblRange.start {
+		return nil, errIndex
+	}
+	for off, n := stblRange.start, 0; off < stblRange.end && n < 128; n++ {
+		kind, size, head, e := r.mp4BoxHeader(off, stblRange.end)
+		if e != nil {
+			return nil, e
+		}
+		var dst *[]byte
+		switch kind {
+		case "stsz":
+			dst = &t.stsz
+		case "stco":
+			dst = &t.stco
+		case "co64":
+			dst = &t.co64
+		case "stsc":
+			dst = &t.stsc
+		case "stts":
+			dst = &t.stts
+		case "ctts":
+			dst = &t.ctts
+		case "stss":
+			dst = &t.stss
+		}
+		if dst != nil && *dst == nil {
+			if size-head > int64(r.left) {
+				return nil, errIndex
+			}
+			b, e := r.read(off+head, int(size-head))
+			if e != nil {
+				return nil, e
+			}
+			*dst = b
+		}
+		off += size
+	}
+	return mp4TrackTables(t, r.size, movieScale)
 }
 
 // parseSidx turns a Segment Index Box into points at each referenced
@@ -266,7 +454,9 @@ func mp4Scale(b []byte) uint32 {
 	return u32(b, off)
 }
 func mp4EditOffset(trak []byte, scale, movieScale uint32) (float64, error) {
-	b := child(child(trak, "edts"), "elst")
+	return mp4EditOffsetFromElst(child(child(trak, "edts"), "elst"), scale, movieScale)
+}
+func mp4EditOffsetFromElst(b []byte, scale, movieScale uint32) (float64, error) {
 	if b == nil {
 		return 0, nil
 	}
@@ -315,13 +505,34 @@ func mp4EditOffset(trak []byte, scale, movieScale uint32) (float64, error) {
 	return offset, nil
 }
 
+type mp4SampleTables struct {
+	mdhd, elst                   []byte
+	stsz, stco, co64, stsc, stts []byte
+	ctts, stss                   []byte
+}
+
 func mp4Track(trak []byte, fileSize int64, movieScale uint32) ([]IndexPoint, error) {
 	mdia := child(trak, "mdia")
 	hdlr := child(mdia, "hdlr")
 	if len(hdlr) < 12 || string(hdlr[8:12]) != "vide" {
 		return nil, errIndex
 	}
-	mdhd := child(mdia, "mdhd")
+	stbl := child(child(mdia, "minf"), "stbl")
+	return mp4TrackTables(mp4SampleTables{
+		mdhd: child(mdia, "mdhd"),
+		elst: child(child(trak, "edts"), "elst"),
+		stsz: child(stbl, "stsz"),
+		stco: child(stbl, "stco"),
+		co64: child(stbl, "co64"),
+		stsc: child(stbl, "stsc"),
+		stts: child(stbl, "stts"),
+		ctts: child(stbl, "ctts"),
+		stss: child(stbl, "stss"),
+	}, fileSize, movieScale)
+}
+
+func mp4TrackTables(t mp4SampleTables, fileSize int64, movieScale uint32) ([]IndexPoint, error) {
+	mdhd := t.mdhd
 	if len(mdhd) < 16 {
 		return nil, errIndex
 	}
@@ -336,12 +547,11 @@ func mp4Track(trak []byte, fileSize int64, movieScale uint32) ([]IndexPoint, err
 	if scale == 0 {
 		return nil, errIndex
 	}
-	edit, e := mp4EditOffset(trak, scale, movieScale)
+	edit, e := mp4EditOffsetFromElst(t.elst, scale, movieScale)
 	if e != nil {
 		return nil, e
 	}
-	stbl := child(child(mdia, "minf"), "stbl")
-	sz := child(stbl, "stsz")
+	sz := t.stsz
 	if len(sz) < 12 {
 		return nil, errIndex
 	}
@@ -359,10 +569,10 @@ func mp4Track(trak []byte, fileSize int64, movieScale uint32) ([]IndexPoint, err
 			sizes[i] = u32(sz, 12+i*4)
 		}
 	}
-	chunks := child(stbl, "stco")
+	chunks := t.stco
 	wide := false
 	if chunks == nil {
-		chunks = child(stbl, "co64")
+		chunks = t.co64
 		wide = true
 	}
 	w := 4
@@ -373,7 +583,7 @@ func mp4Track(trak []byte, fileSize int64, movieScale uint32) ([]IndexPoint, err
 	if e != nil {
 		return nil, e
 	}
-	sc := child(stbl, "stsc")
+	sc := t.stsc
 	ns, e := table(sc, 12)
 	if e != nil || ns == 0 {
 		return nil, errIndex
@@ -387,7 +597,7 @@ func mp4Track(trak []byte, fileSize int64, movieScale uint32) ([]IndexPoint, err
 			return nil, errIndex
 		}
 	}
-	timing := child(stbl, "stts")
+	timing := t.stts
 	nt, e := table(timing, 8)
 	if e != nil {
 		return nil, e
@@ -410,7 +620,7 @@ func mp4Track(trak []byte, fileSize int64, movieScale uint32) ([]IndexPoint, err
 	if sample != int(count) {
 		return nil, errIndex
 	}
-	composition := child(stbl, "ctts")
+	composition := t.ctts
 	cto := make([]int64, count)
 	if composition != nil {
 		n, e := table(composition, 8)
@@ -437,7 +647,7 @@ func mp4Track(trak []byte, fileSize int64, movieScale uint32) ([]IndexPoint, err
 			return nil, errIndex
 		}
 	}
-	sync := child(stbl, "stss")
+	sync := t.stss
 	keys := map[uint32]bool{}
 	if sync != nil {
 		n, e := table(sync, 4)

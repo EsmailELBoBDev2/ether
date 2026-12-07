@@ -261,3 +261,56 @@ func TestMatroskaSeekHeadJumpsPastManyClustersWithoutScanningPayload(t *testing.
 		t.Fatalf("expected SeekHead jump to Cues in <=12 reads, got %d reads", len(r.reads))
 	}
 }
+
+func TestMP4LargeMoovSkipsAudioTracks(t *testing.T) {
+	ftyp := box("ftyp", []byte("isom0000"))
+	mdat := box("mdat", make([]byte, 256))
+	// Simulate a feature-length 4K remux whose audio track (e.g. TrueHD) pushes
+	// the total moov box past indexBudget (8 MiB), while the video sync tables
+	// themselves are small.
+	audioStbl := box("stbl", box("stsz", make([]byte, indexBudget+64<<10)))
+	audioTrak := box("trak", box("mdia",
+		box("hdlr", append(words(0, 0), []byte("soun")...)),
+		box("mdhd", words(0, 0, 0, 48000)),
+		box("minf", audioStbl),
+	))
+	videoStbl := box("stbl",
+		box("stsz", words(0, 0, 5, 10, 20, 30, 40, 50)),
+		box("co64", words(0, 3, 0, 24, 0, 54, 0, 124)),
+		box("stsc", words(0, 2, 1, 2, 1, 3, 1, 1)),
+		box("stts", words(0, 1, 5, 1000)),
+		box("ctts", words(0, 3, 2, 0, 1, 100, 2, 0)),
+		box("stss", words(0, 3, 1, 3, 5)),
+	)
+	videoTrak := box("trak", box("mdia",
+		box("hdlr", append(words(0, 0), []byte("vide")...)),
+		box("mdhd", words(0, 0, 0, 1000)),
+		box("minf", videoStbl),
+	))
+	moov := box("moov", box("mvhd", words(0, 0, 0, 1000)), audioTrak, videoTrak)
+	if len(moov) <= indexBudget {
+		t.Fatalf("expected moov > indexBudget, got %d", len(moov))
+	}
+	b := bytes.Join([][]byte{ftyp, mdat, moov}, nil)
+	r := &recordIndexReader{Reader: bytes.NewReader(b)}
+	p := containerIndex(context.Background(), r, int64(len(b)))
+	want := []IndexPoint{{24, 0}, {54, 2100 * time.Millisecond}, {124, 4 * time.Second}}
+	if len(p) != len(want) {
+		t.Fatalf("points = %+v, want %+v", p, want)
+	}
+	for i := range want {
+		if p[i] != want[i] {
+			t.Fatalf("point %d = %+v, want %+v", i, p[i], want[i])
+		}
+	}
+	var totalRead int64
+	for _, rd := range r.reads {
+		totalRead += rd[1]
+		if rd[0] >= 24 && rd[0] < 280 {
+			t.Fatalf("read mdat payload: %v", rd)
+		}
+	}
+	if totalRead >= 64<<10 {
+		t.Fatalf("read %d bytes from oversized moov; audio stbl was not skipped", totalRead)
+	}
+}

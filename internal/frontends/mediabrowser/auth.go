@@ -85,14 +85,21 @@ func device(r *http.Request) frontend.Device {
 		Product:    client,
 		Version:    get("Version", "X-Emby-Client-Version"),
 		DeviceName: get("Device", "X-Emby-Device-Name"),
-		Platform:   platformFromUserAgent(r.UserAgent()),
+		Platform:   platformFromRequest(client, r.UserAgent()),
 		Language:   r.Header.Get("Accept-Language"),
 	}
 }
 
-// platformFromUserAgent supplies platform clues missing from MediaBrowser
-// authorization. A browser on a phone or a PC still uses web rows.
-func platformFromUserAgent(userAgent string) string {
+func isDesktopMediaBrowserClient(client string) bool {
+	c := strings.ToLower(strings.TrimSpace(client))
+	return c == "jmp" || strings.Contains(c, "jellyfin media player") || strings.Contains(c, "jellyfin desktop") ||
+		strings.Contains(c, "emby theater") || strings.Contains(c, "emby theatre")
+}
+
+// platformFromRequest supplies platform clues missing from MediaBrowser
+// authorization. Desktop WebView shells (QtWebEngine, Electron) stay Desktop
+// rather than Web so browser rules do not apply to native desktop players.
+func platformFromRequest(client, userAgent string) string {
 	ua := strings.ToLower(userAgent)
 	switch {
 	case strings.Contains(ua, "tvos"), strings.Contains(ua, "apple tv"), strings.Contains(ua, "appletv"), strings.Contains(ua, "apple-tv"):
@@ -108,7 +115,13 @@ func platformFromUserAgent(userAgent string) string {
 		return "Tizen"
 	case strings.Contains(ua, "webos"):
 		return "webOS"
+	case strings.Contains(ua, "qtwebengine"), strings.Contains(ua, "electron"),
+		strings.Contains(ua, "jellyfinmediaplayer"), strings.Contains(ua, "embytheater"):
+		return "Desktop"
 	case strings.HasPrefix(ua, "mozilla/") && !strings.Contains(ua, "; wv"):
+		if isDesktopMediaBrowserClient(client) {
+			return "Desktop"
+		}
 		return "Web"
 	case strings.Contains(ua, "ipad"):
 		return "iPadOS"

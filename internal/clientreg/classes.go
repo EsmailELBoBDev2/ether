@@ -44,7 +44,8 @@ func Class(id Identity) string {
 		return c
 	}
 	switch strings.ToLower(strings.TrimSpace(id.Platform)) {
-	case "tvos", "roku", "webos", "tizen", "xbox", "playstation":
+	case "tvos", "roku", "webos", "tizen", "xbox", "playstation",
+		"android tv", "androidtv", "android-tv", "google tv", "googletv", "google-tv", "fire tv", "firetv", "fire-tv":
 		return ClassTV
 	case "ios", "ipados":
 		return ClassMobile

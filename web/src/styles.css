@@ -136,17 +136,18 @@ div:has(> .app-scroll > .viewer-limits-content) {
   overflow: visible;
 }
 
-/* AppKit SubtabNav sets overflow-x: auto, which forces overflow-y to compute
- * to auto. The active tab's -bottom-0.5 indicator and subpixel rounding can
- * exceed clientHeight by ~1px in Chrome, rendering a persistent mini vertical
- * scrollbar on tab bars across the app. Clip vertical overflow and hide native
- * scrollbar chrome while keeping horizontal scrolling usable on narrow screens. */
+/* Leave room for AppKit's active underline, including fractional zoom. */
 nav[role="tablist"] {
-  overflow-y: hidden;
-  scrollbar-width: none;
+  padding-bottom: calc(var(--spacing) * 0.5);
 }
-nav[role="tablist"]::-webkit-scrollbar {
-  display: none;
+
+/* A horizontal thumb shows when more tabs can be reached by scrolling. */
+nav[role="tablist"]::-webkit-scrollbar:horizontal {
+  height: 6px;
+}
+nav[role="tablist"]::-webkit-scrollbar-thumb:horizontal {
+  border-radius: 999px;
+  background: var(--color-fg-muted);
 }
 
 @layer utilities {

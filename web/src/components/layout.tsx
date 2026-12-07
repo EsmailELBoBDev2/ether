@@ -217,7 +217,6 @@ export function SubtabNav(props: ComponentProps<typeof AppKitSubtabNav>) {
     <div ref={root} className="mb-6">
       <AppKitSubtabNav
         {...props}
-        className={cn("overflow-y-hidden", props.className)}
         onSelect={(key) => keepScroll(root, () => props.onSelect?.(key))}
       />
     </div>

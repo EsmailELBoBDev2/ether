@@ -121,6 +121,7 @@ export function TitleAvailability({
           episode={picked}
           today={today}
           forceFresh={revision > 0}
+          onSearched={isShow ? undefined : evidence.reload}
         />
       ) : null}
     </div>
@@ -186,16 +187,26 @@ function Sources({
   episode,
   today,
   forceFresh = false,
+  onSearched,
 }: {
   searchKey: string;
   name: string;
   episode?: ScheduleEpisode;
   today: string;
   forceFresh?: boolean;
+  onSearched?: () => Promise<void>;
 }) {
   const [fresh, setFresh] = useState(0);
   const result = useAsync<ConsoleSearch>(
-    (signal) => releaseConsole.search(searchKey, { fresh: forceFresh || fresh > 0 }, signal),
+    async (signal) => {
+      const search = await releaseConsole.search(
+        searchKey,
+        { fresh: forceFresh || fresh > 0 },
+        signal,
+      );
+      if (!signal.aborted) void onSearched?.();
+      return search;
+    },
     [searchKey, forceFresh, fresh],
   );
   if (episode && !forceFresh && episodeState(episode, today) === "upcoming")

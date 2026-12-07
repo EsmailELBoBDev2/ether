@@ -121,7 +121,7 @@ func (c *Catalog) calendarHomeReleases(ctx context.Context, entries []ScheduleEn
 		rows, err := c.db.QueryContext(ctx, `SELECT h.key, MIN(d.kind)
 			FROM catalog_home_release h JOIN catalog_home_release_dates d
 			ON d.key=h.key AND d.released_ts=h.earliest_ts
-			WHERE d.kind IN (4,5) AND h.key IN (`+placeholders(len(args))+`) GROUP BY h.key`, args...)
+			WHERE d.kind IN (4,5,6) AND h.key IN (`+placeholders(len(args))+`) GROUP BY h.key`, args...)
 		if err != nil {
 			return err
 		}
@@ -132,10 +132,7 @@ func (c *Catalog) calendarHomeReleases(ctx context.Context, entries []ScheduleEn
 				rows.Close()
 				return err
 			}
-			batch[byKey[key]].ReleaseKind = "physical"
-			if kind == 4 {
-				batch[byKey[key]].ReleaseKind = "digital"
-			}
+			batch[byKey[key]].ReleaseKind = releaseKinds[kind]
 		}
 		err = rows.Err()
 		rows.Close()

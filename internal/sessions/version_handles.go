@@ -146,7 +146,7 @@ func (v *versionHandles) versionOffers(ctx context.Context, scope frontend.Versi
 		return nil, nil, core.ErrNotFound
 	}
 	title, err := v.broker.deps.Lookup(core.WithLiveApp(ctx, string(scope.Protocol)), viewer, scope.Device, item)
-	if err != nil || title == nil || title.Key != item || (!title.Released.IsZero() && title.Released.After(v.broker.deps.Now())) {
+	if err != nil || title == nil || title.Key != item || v.broker.titleUnreleased(ctx, title) {
 		return nil, nil, core.ErrNotFound
 	}
 	if title.Type == core.TypeShow || title.Type == core.TypeSeason {
@@ -419,7 +419,7 @@ func (v *versionHandles) authorizeVersionParent(ctx context.Context, scope front
 		return nil, nil, err
 	}
 	title, err := v.broker.deps.Lookup(core.WithLiveApp(ctx, string(scope.Protocol)), viewer, scope.Device, item)
-	if err != nil || title == nil || title.Key != item || (!title.Released.IsZero() && title.Released.After(v.broker.deps.Now())) {
+	if err != nil || title == nil || title.Key != item || v.broker.titleUnreleased(ctx, title) {
 		return nil, nil, core.ErrNotFound
 	}
 	if title.Type == core.TypeShow || title.Type == core.TypeSeason {

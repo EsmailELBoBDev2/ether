@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -25,8 +26,9 @@ type NewRelease struct {
 }
 
 func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
-	cfg := s.cfg().Availability
-	movies, _, err := s.recent(ctx, hiddenMovies, s.snapshotFor(ctx))
+	input := s.snapshotFor(ctx)
+	cfg := input.availability
+	movies, _, err := s.recent(ctx, hiddenMovies, input)
 	if err != nil || len(movies) == 0 {
 		if err != nil {
 			return nil, err
@@ -48,6 +50,16 @@ func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
 	visible := map[core.RatingKey]bool{}
 	for _, t := range s.FilterDiscovery(ctx, movies) {
 		visible[t.Key] = true
+	}
+	var theatrical map[core.RatingKey]bool
+	if cfg.ModeFor(hiddenMovies) == config.ModeDigital {
+		var hidden []core.RatingKey
+		for _, t := range movies {
+			if !visible[t.Key] && homes[t.Key].IsZero() {
+				hidden = append(hidden, t.Key)
+			}
+		}
+		theatrical = s.theatricalOnlyMovies(ctx, hidden)
 	}
 	evidence := s.evidenceSources(ctx, movies)
 	out := make([]NewRelease, 0, len(movies))
@@ -75,7 +87,7 @@ func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
 			row.Source = "date"
 		case state == "quality":
 			row.Code = "quality"
-		case homeIsTheatrical(homes, t.Key):
+		case theatrical[t.Key]:
 			row.Code = "theatrical"
 		default:
 			row.Code = "searching"
@@ -140,11 +152,6 @@ func (s *Service) evidenceSources(ctx context.Context, movies []core.Title) map[
 		rows.Close()
 	}
 	return out
-}
-
-func homeIsTheatrical(homes map[core.RatingKey]time.Time, key core.RatingKey) bool {
-	at, known := homes[key]
-	return known && at.IsZero()
 }
 
 func posterURL(path string) string {

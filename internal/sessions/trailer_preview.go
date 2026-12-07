@@ -200,7 +200,7 @@ func (b *Broker) trailerSession(ctx context.Context, req PreviewRequest, purpose
 	if err != nil {
 		return unavailable, err
 	}
-	if title == nil || title.Key != req.Item || (!title.Released.IsZero() && title.Released.After(b.deps.Now())) || b.deps.PreviewSource == nil {
+	if title == nil || title.Key != req.Item || b.titleUnreleased(ctx, title) || b.deps.PreviewSource == nil {
 		return unavailable, nil
 	}
 	b.mu.Lock()
@@ -248,7 +248,7 @@ func (b *Broker) trailerSession(ctx context.Context, req PreviewRequest, purpose
 	if err != nil {
 		return unavailable, err
 	}
-	if title == nil || title.Key != req.Item || (!title.Released.IsZero() && title.Released.After(b.deps.Now())) {
+	if title == nil || title.Key != req.Item || b.titleUnreleased(ctx, title) {
 		return unavailable, nil
 	}
 	if err = ctx.Err(); err != nil {
@@ -384,7 +384,7 @@ func (b *Broker) servePreview(protocol frontend.Protocol, access *frontend.Sessi
 		lookup = b.deps.Lookup
 	}
 	title, err := lookup(core.WithLiveApp(r.Context(), string(s.public.Protocol)), viewer, s.public.Device, s.public.Item)
-	if err != nil || title == nil || title.Key != s.public.Item || (!title.Released.IsZero() && title.Released.After(b.deps.Now())) {
+	if err != nil || title == nil || title.Key != s.public.Item || b.titleUnreleased(r.Context(), title) {
 		deny()
 		return true
 	}

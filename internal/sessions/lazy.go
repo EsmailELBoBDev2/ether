@@ -112,7 +112,7 @@ func (s *lazyStreams) Warm(ctx context.Context, credential string, req frontend.
 		return
 	}
 	title, err := s.broker.deps.MediaLookup(core.WithLiveApp(ctx, string(req.Protocol)), viewer, req.Device, req.Item)
-	if err != nil || title == nil || title.Key != req.Item || (!title.Released.IsZero() && title.Released.After(s.broker.deps.Now())) {
+	if err != nil || title == nil || title.Key != req.Item || s.broker.titleUnreleased(ctx, title) {
 		return
 	}
 	// Plan keys and profiles the later Prepare with the broker's caps, not
@@ -208,7 +208,7 @@ func (s *lazyStreams) issueOutput(ctx context.Context, credential string, req fr
 			lookup = s.broker.deps.CurrentMediaLookup
 		}
 		title, err := lookup(core.WithLiveApp(ctx, string(req.Protocol)), viewer, req.Device, req.Item)
-		if err != nil || title == nil || title.Key != req.Item || (!title.Released.IsZero() && title.Released.After(s.broker.deps.Now())) {
+		if err != nil || title == nil || title.Key != req.Item || s.broker.titleUnreleased(ctx, title) {
 			if errors.Is(err, core.ErrUnauthorized) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return "", err
 			}
@@ -647,7 +647,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err == nil && (title == nil || title.Key != req.Item) {
 			err = core.ErrNotFound
 		}
-		if err == nil && !title.Released.IsZero() && title.Released.After(s.broker.deps.Now()) {
+		if err == nil && s.broker.titleUnreleased(ctx, title) {
 			err = &core.UnreleasedError{Title: title.Title, Date: title.Released}
 		}
 		if err != nil {
@@ -1184,7 +1184,7 @@ func (s *lazyStreams) heartbeatBinding(ctx context.Context, cancel context.Cance
 					lookup = s.broker.deps.MediaLookup
 				}
 				title, err := lookup(core.WithLiveApp(ctx, string(req.Protocol)), viewer, req.Device, req.Item)
-				if err != nil || title == nil || title.Key != req.Item || (!title.Released.IsZero() && title.Released.After(s.broker.deps.Now())) {
+				if err != nil || title == nil || title.Key != req.Item || s.broker.titleUnreleased(ctx, title) {
 					cancel()
 					return
 				}

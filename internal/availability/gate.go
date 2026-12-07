@@ -330,10 +330,10 @@ func (s *Service) officialDatesPassed(ctx context.Context, titles map[core.Ratin
 }
 
 // maybeOpenGateFromRelease evaluates a newly recorded release and opens
-// availability_gate iff it is verified or the title's official date has passed
-// (and no newer negative cooldown applies), and the quality profile accepts it.
-func (s *Service) maybeOpenGateFromRelease(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, now time.Time, verified bool) error {
-	if !s.hasGateTable || t.Adult || (!t.IsReleased(now) && !(verified && t.Type == core.TypeEpisode)) {
+// availability_gate for a requested playable-mode movie search or a match after
+// the official release date, subject to source and quality checks.
+func (s *Service) maybeOpenGateFromRelease(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, now time.Time, requested bool) error {
+	if !s.hasGateTable || t.Adult || !t.IsReleased(now) {
 		return nil
 	}
 	input := s.discoverySnapshot()
@@ -358,27 +358,21 @@ func (s *Service) maybeOpenGateFromRelease(ctx context.Context, f core.ReleaseFe
 	if s.isGateOpen(ctx, input.gatePolicy, t.Key) {
 		return nil
 	}
-	if !verified {
-		if !s.officialDatePassed(ctx, t, now) {
-			return nil
-		}
-		if source, ok := s.d.Validator.(interface {
-			KnownUnavailableSince(context.Context, []core.RatingKey) map[core.RatingKey]time.Time
-		}); ok {
-			unavail := source.KnownUnavailableSince(ctx, []core.RatingKey{t.Key})
-			if since, has := unavail[t.Key]; has {
-				var firstSeen int64
-				var state string
-				var rev int64
-				if err := s.db.QueryRowContext(ctx, `SELECT first_seen,state,revision FROM availability_releases WHERE id=? AND rating_key=? AND source_id=?`, r.ID, int64(t.Key), f.ID).Scan(&firstSeen, &state, &rev); err == nil {
-					if state == "unavailable" || (state == "unknown" && rev > 0) || firstSeen <= since.Unix() {
-						return nil
-					}
-				} else if now.Unix() <= since.Unix() {
-					return nil
-				}
-			}
-		}
+	requestedMovie := requested && t.Type == core.TypeMovie && input.availability.ModeFor(hiddenMovies) == config.ModePlayable
+	if !requestedMovie && !s.officialDatePassed(ctx, t, now) {
+		return nil
+	}
+	var firstSeen, revision int64
+	var state string
+	if err := s.db.QueryRowContext(ctx, `SELECT first_seen,state,revision FROM availability_releases
+ WHERE id=? AND rating_key=? AND source_id=? AND generation=?`, r.ID, t.Key, f.ID, f.Generation).Scan(&firstSeen, &state, &revision); err != nil {
+		return err
+	}
+	if state == "unavailable" || (state == "unknown" && revision > 0) {
+		return nil
+	}
+	if since, blocked := s.unavailableSince(ctx, []core.RatingKey{t.Key})[t.Key]; blocked && firstSeen <= since.Unix() {
+		return nil
 	}
 	cand := r
 	if cand.Info.Title == "" && cand.Name != "" {

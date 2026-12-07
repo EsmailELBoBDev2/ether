@@ -66,7 +66,7 @@ func (b *Broker) DetailPlan(ctx context.Context, req frontend.PlanRequest) (fron
 	if ctx.Err() != nil {
 		return frontend.PlayPlan{}, ctx.Err()
 	}
-	if err != nil || title == nil || title.Key != req.Item || (!title.Released.IsZero() && title.Released.After(b.deps.Now())) {
+	if err != nil || title == nil || title.Key != req.Item || b.titleUnreleased(ctx, title) {
 		return frontend.PlayPlan{}, core.ErrNotFound
 	}
 	if req.Intent.ExactVersion {

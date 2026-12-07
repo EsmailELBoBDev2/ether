@@ -208,8 +208,11 @@ func (c *Catalog) Run(ctx context.Context) {
 		}
 		if warm.Remaining(c.now()) == 0 {
 			if !c.syncing.Load() {
+				// Old rows never stored TV dates. Reuse cached movie details
+				// and spread any cache misses across the normal warm cycles.
+				_, _ = c.backfillHomeReleases(ctx, 10, true)
 				if c.config().ReleaseMode == config.ModeDigital {
-					_, _ = c.BackfillHomeReleases(ctx, 150)
+					_, _ = c.BackfillHomeReleases(ctx, 140)
 					_, _ = c.WarmDetails(ctx, 10)
 				} else {
 					_, _ = c.WarmDetails(ctx, 25)

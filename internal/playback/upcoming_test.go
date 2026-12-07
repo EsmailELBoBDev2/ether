@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -48,5 +49,41 @@ func TestFutureTitleNeverReachesResolver(t *testing.T) {
 	h.resolver.mu.Unlock()
 	if calls != 0 {
 		t.Fatalf("warm reached resolver %d times", calls)
+	}
+}
+
+func TestAwaitingDigitalReleaseAfterResolverFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		err             error
+		wantReleaseDate bool
+	}{
+		{name: "no acceptable sources", err: core.ErrNotAvailable, wantReleaseDate: true},
+		{name: "pinned source", err: &core.PinnedReleaseError{Release: "selected", Reason: "missing", Cause: core.ErrNotAvailable}},
+		{name: "selected version", err: core.ErrVersionUnavailable},
+		{name: "stereo version required", err: core.ErrStereoRequiresVersion},
+		{name: "required audio language", err: &core.RequiredAudioLanguageError{Language: "French"}},
+		{name: "transcoding off", err: core.ErrVideoTranscodingDisabled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, nil, nil)
+			title := h.catalog.titles[movieKey]
+			title.HomeReleaseChecked = true
+			title.HomeReleased = h.clock.Now().Add(24 * time.Hour)
+			h.m.deps.AwaitingDigitalRelease = func(context.Context, core.Title) bool { return true }
+			resolveErr := fmt.Errorf("%q: %w", title.Title, tc.err)
+			h.m.deps.Resolver = &playProbeFuncResolver{Resolver: h.resolver, fn: func(context.Context, core.ResolveRequest) (*core.Resolution, error) {
+				return nil, resolveErr
+			}}
+			_, err := h.m.Prepare(t.Context(), owner, movieKey, defaultCaps("digital"))
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("prepare error = %v, want %v", err, tc.err)
+			}
+			var unreleased *core.UnreleasedError
+			if errors.As(err, &unreleased) != tc.wantReleaseDate ||
+				(tc.wantReleaseDate && (!unreleased.ExpectedDigital || unreleased.Title != title.Title || !unreleased.Date.Equal(title.HomeReleased))) {
+				t.Fatalf("prepare release details = %+v, error = %v", unreleased, err)
+			}
+		})
 	}
 }

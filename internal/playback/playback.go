@@ -1574,7 +1574,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		s.mu.Unlock()
 		f.failedSess = s
 		log.Info("prepare failed", "err", err)
-		if !exact && (err == core.ErrNotAvailable || errors.Is(err, core.ErrNoSources) || errors.Is(err, core.ErrNoTorrentSources)) &&
+		if !exact && digitalReleaseSearchExhausted(err) &&
 			m.deps.AwaitingDigitalRelease != nil && m.deps.AwaitingDigitalRelease(ctx, *title) &&
 			!m.HasPlaybackPin(title.Key) && !m.arrLibraryDownloaded(ctx, title.Key) {
 			var date time.Time
@@ -1671,6 +1671,15 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 
 // Check the opened file, not the cached menu entry, before returning the
 // active session to a switch. The candidate never enters the live registry.
+// A release-date hint applies only to a search with no eligible sources.
+func digitalReleaseSearchExhausted(err error) bool {
+	var language *core.RequiredAudioLanguageError
+	var pin *core.PinnedReleaseError
+	return searchExhausted(err) && !errors.As(err, &language) && !errors.As(err, &pin) &&
+		!errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrStereoRequiresVersion) &&
+		!errors.Is(err, core.ErrVideoTranscodingDisabled)
+}
+
 func (m *Manager) matchVersionSwitchSource(candidate *session, g *generation, id string) *core.PlaySession {
 	active := m.lookup(id)
 	if active == nil || candidate.ident.userID != active.ident.userID || candidate.ident.clientID != active.ident.clientID ||

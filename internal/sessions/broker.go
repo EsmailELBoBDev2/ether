@@ -589,13 +589,19 @@ func (b *Broker) prepareSurface(ctx context.Context, playback core.SurfaceScoped
 	return playback.PrepareSurface(ctx, v, key, caps, release, exact)
 }
 
-// Plan plans a frontend's request. Its source preparation is a viewer's
-// explicit Play only when the frontend set PlayIntent.ViewerPlay and the
-// plan is not a queued next item.
 func (b *Broker) hasPlaybackPin(key core.RatingKey) bool {
 	return b.deps.HasPlaybackPin != nil && b.deps.HasPlaybackPin(key)
 }
 
+// titleUnreleased uses the same release admission rule for plans and delivery.
+func (b *Broker) titleUnreleased(ctx context.Context, title *core.Title) bool {
+	return title.IsFutureRelease(b.deps.Now()) && !b.hasPlaybackPin(title.Key) &&
+		(b.deps.ArrLibraryDownloaded == nil || !b.deps.ArrLibraryDownloaded(ctx, title.Key))
+}
+
+// Plan plans a frontend's request. Its source preparation is a viewer's
+// explicit Play only when the frontend set PlayIntent.ViewerPlay and the
+// plan is not a queued next item.
 func (b *Broker) Plan(ctx context.Context, req frontend.PlanRequest) (frontend.PlayPlan, error) {
 	return b.plan(ctx, req, true)
 }
@@ -752,8 +758,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if title == nil || title.Key != req.Item {
 		return frontend.PlayPlan{}, core.ErrNotFound
 	}
-	if title.IsFutureRelease(b.deps.Now()) && !b.hasPlaybackPin(title.Key) &&
-		(b.deps.ArrLibraryDownloaded == nil || !b.deps.ArrLibraryDownloaded(ctx, title.Key)) {
+	if b.titleUnreleased(ctx, title) {
 		err := &core.UnreleasedError{Title: title.Title, Date: title.Released}
 		b.emitAdmissionDenied(v, req.Item, title.Title, req.Caps, req.Device, string(req.Protocol), false, err)
 		return frontend.PlayPlan{}, err
@@ -1416,7 +1421,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if title == nil || title.Key != p.request.Item {
 		return frontend.Session{}, core.ErrNotFound
 	}
-	if !title.Released.IsZero() && title.Released.After(b.deps.Now()) {
+	if b.titleUnreleased(ctx, title) {
 		failureReason = &core.UnreleasedError{Title: title.Title, Date: title.Released}
 		return frontend.Session{}, core.ErrNotFound
 	}

@@ -840,6 +840,11 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 	if err != nil || !playable {
 		return nil, err
 	}
+	// Host kinds play their own files. They have no release menu, and their
+	// files are checked against the host root when playback opens them.
+	if r.catalog.lookupHostKind(rec.PluginID, rec.KindKey) != nil {
+		return nil, nil
+	}
 	fk := flightKeyForItem(item.Ref, partIdx)
 	speculative := core.SpeculativeIndexerWork(ctx)
 	if allowResolve && core.CachedIndexerSearch(ctx) && !core.LocalResponse(ctx) {

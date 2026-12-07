@@ -622,7 +622,8 @@ func reserveMediaTitle(media *model.Media, used map[string]bool) {
 // pick when the playback manager supports it.
 func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playRequest) (*frontend.PlaySession, error) {
 	configured := false
-	if source, ok := s.svc().variants.(frontend.VersionSlots); ok {
+	source, hasSlots := s.svc().variants.(frontend.VersionSlots)
+	if hasSlots {
 		if titles := s.getTitles(withRequest(ctx, pr), []frontend.RatingKey{p.key}); len(titles) == 1 {
 			// Plugin items populate their version menu on detail/play intent
 			// (labels=true), never on cold list renders. Tag explicit Play so
@@ -645,7 +646,8 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 			}
 		}
 	}
-	if s.versionFlows != nil && !configured {
+	// Kind items with a slot provider use their own source when its menu is empty.
+	if s.versionFlows != nil && !configured && !(hasSlots && p.key.IsPluginKey()) {
 		ik := s.playIdentityFor(pr, p.key)
 		// Freeze the list this client was issued, not an empty one: when
 		// the shared row has expired (90s pre-play TTL) or was never

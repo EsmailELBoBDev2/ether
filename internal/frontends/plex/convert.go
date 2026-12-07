@@ -931,7 +931,8 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 	if stamp <= 0 {
 		stamp = 1
 	}
-	if source, ok := s.svc().variants.(frontend.VersionSlots); ok && !sessionMedia {
+	source, hasSlots := s.svc().variants.(frontend.VersionSlots)
+	if hasSlots && !sessionMedia {
 		caps := s.clientCapsForKey(pr, t.Key)
 		req := frontend.ResolveRequest{Title: t, Client: caps, User: pr.User}
 		if ps != nil && ps.Resolution != nil {
@@ -995,7 +996,10 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			return render(ids), versions[0].Edition, info
 		}
 	}
-	if withVariants && withStreams && !sessionMedia {
+	// For a kind item, VersionSlots is the complete version menu. When it
+	// offers no versions (for example, a recording), render the item's own
+	// Media/Part without consulting the legacy release flow.
+	if withVariants && withStreams && !sessionMedia && !(hasSlots && t.Key.IsPluginKey()) {
 		probed, probedRelease, playedSelector := frontend.MediaInfo{Estimated: true}, "", ""
 		var playedRec *frontend.Release
 		if ps != nil {

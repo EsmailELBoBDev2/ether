@@ -110,7 +110,8 @@ func (p *previewTap) finish(raw []byte) {
 	p.job.tap = nil
 	if valid && !t.disabled && !p.job.canceled && t.running[p.source] == p.job {
 		entry := t.entries[p.source]
-		if len(entry.frames[p.at]) == 0 {
+		if !entry.dead && len(entry.frames[p.at]) == 0 {
+			delete(entry.failedSlots, p.at)
 			entry.frames[p.at] = raw
 			entry.bytes += int64(len(raw))
 			t.bumpRevisionLocked(entry)

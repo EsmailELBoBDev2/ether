@@ -251,14 +251,9 @@ func (s *Server) indexPartByID(r *http.Request, id int64) (frontend.RatingKey, *
 	return key, ps, cacheKey != ""
 }
 
-func (s *Server) previewAvailable(pr *Request, key frontend.RatingKey, release string) bool {
-	if s.playback() == nil || pr.User == nil {
-		return false
+func (s *Server) canAdvertiseVariantPreview(ctx context.Context, pr *Request, info frontend.MediaInfo, ps *frontend.PlaySession) bool {
+	if ps != nil && s.trickplayAvailable(frontend.TrickplayCacheKey(ps)) {
+		return true
 	}
-	ps, ok := s.playback().SessionFor(pr.User.ID, pr.ClientID, key)
-	if !ok || ps == nil || ps.Resolution == nil || ps.Resolution.Release.ID != release {
-		return false
-	}
-	id := frontend.TrickplayCacheKey(ps)
-	return id != "" && (s.previewSource(context.Background(), ps, false, nil) || s.trickplayAvailable(id))
+	return s.canAdvertisePreview(ctx, pr, info, ps)
 }

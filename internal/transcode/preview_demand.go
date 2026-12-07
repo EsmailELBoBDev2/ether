@@ -44,31 +44,48 @@ func (t *Thumbnails) RequestTrickplay(ctx context.Context, src core.TrickplaySou
 	}
 }
 
+// Keep adjacent sheet requests in arrival order. Retrying one window
+// should not displace other windows while FFmpeg works.
+func (job *thumbJob) enqueuePreview(src core.TrickplaySource) {
+	sameWindow := func(other core.TrickplaySource) bool {
+		return src.InputURL == other.InputURL && *src.Request == *other.Request
+	}
+	const maxPendingWindows = 32
+	if len(job.pending) >= maxPendingWindows || (!job.canceled && sameWindow(job.source)) || slices.ContainsFunc(job.pending, sameWindow) {
+		return
+	}
+	job.pending = append(job.pending, src)
+}
+
+func (t *Thumbnails) previewSlots(duration time.Duration, req core.TrickplayRequest) []time.Duration {
+	var slots []time.Duration
+	if req.Coarse {
+		return intervalSlots(duration, core.TrickplayCoarseInterval)
+	}
+	start := max(0, req.Start)
+	start -= start % t.interval
+	// Publish one frame per coarse bucket first so a sheet can render
+	// while its fine cells fill in.
+	end := min(duration, start+time.Duration(min(req.Slots, 100))*t.interval)
+	for at := start - start%core.TrickplayCoarseInterval; at < end; at += core.TrickplayCoarseInterval {
+		slots = append(slots, at)
+	}
+	for at := start; at < end; at += t.interval {
+		if at%core.TrickplayCoarseInterval != 0 {
+			slots = append(slots, at)
+		}
+	}
+	return slots
+}
+
 func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySource) {
-	if !previewSourceCurrent(ctx, src) {
+	if !previewSourceCurrent(ctx, src) || t.TrickplayFailed(src.ReleaseID, src.Request) {
 		return
 	}
 	t.restorePreview(src.ReleaseID)
-	req := src.Request
-	var slots []time.Duration
-	if req.Coarse {
-		slots = intervalSlots(src.Info.Duration, core.TrickplayCoarseInterval)
-	} else {
-		start := max(0, req.Start)
-		start -= start % t.interval
-		// Publish one frame per coarse bucket first so a sheet can render
-		// while its fine cells fill in.
-		end := min(src.Info.Duration, start+time.Duration(min(req.Slots, 100))*t.interval)
-		for at := start - start%core.TrickplayCoarseInterval; at < end; at += core.TrickplayCoarseInterval {
-			slots = append(slots, at)
-		}
-		for at := start; at < end; at += t.interval {
-			if at%core.TrickplayCoarseInterval != 0 {
-				slots = append(slots, at)
-			}
-		}
-	}
+	slots := t.previewSlots(src.Info.Duration, *src.Request)
 	changed := false
+	extractionFailed := false
 	defer func() {
 		t.mu.Lock()
 		changed = changed || t.running[src.ReleaseID].tapPublished
@@ -105,13 +122,28 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		if err != nil {
 			t.log.Debug("seek preview extraction failed", "key", src.ReleaseID, "slots", targets, "err", err)
 		}
+		preempted := errors.Is(err, context.Canceled)
 		t.mu.Lock()
 		entry := t.entries[src.ReleaseID]
-		for i, jpeg := range jpegs {
-			at := targets[i]
-			if !IsJPEG(jpeg) || len(entry.frames[at]) != 0 || t.disabled {
+		if ctx.Err() != nil || t.disabled {
+			t.mu.Unlock()
+			return
+		}
+		for i, at := range targets {
+			if len(entry.frames[at]) != 0 {
 				continue
 			}
+			if i >= len(jpegs) || !IsJPEG(jpegs[i]) {
+				if !preempted {
+					if entry.failedSlots == nil {
+						entry.failedSlots = make(map[time.Duration]bool)
+					}
+					entry.failedSlots[at] = true
+					extractionFailed = true
+				}
+				continue
+			}
+			jpeg := jpegs[i]
 			entry.frames[at] = jpeg
 			entry.bytes += int64(len(jpeg))
 			t.touchLocked(entry)
@@ -120,20 +152,29 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		}
 		t.evictLocked(src.ReleaseID)
 		t.mu.Unlock()
-		if errors.Is(err, context.Canceled) {
+		if preempted {
 			continue // Playback preempted the permit. Retry the missing slots.
 		}
-		if len(jpegs) == 0 && err != nil {
-			t.finish(src.ReleaseID, false, "extraction failing")
-			return
+		if src.Request.Coarse && extractionFailed && start > 0 {
+			break // A complete index cannot be built from the remaining slots.
 		}
 		start = end
+	}
+	if extractionFailed && previewSourceCurrent(ctx, src) {
+		t.mu.Lock()
+		entry := t.entries[src.ReleaseID]
+		if ctx.Err() == nil && len(t.running[src.ReleaseID].pending) == 0 &&
+			len(entry.frames) == 0 && len(entry.fallback) == 0 {
+			t.markPreviewFailedLocked(src.ReleaseID, entry, "Video frames could not be read")
+		}
+		t.mu.Unlock()
 	}
 }
 
 func (t *Thumbnails) previewFrameReady(ctx context.Context, key string, at time.Duration) bool {
 	t.mu.Lock()
-	_, have := t.entries[key].frames[at]
+	entry := t.entries[key]
+	have := len(entry.frames[at]) != 0 || entry.failedSlots[at]
 	tap := t.running[key].tap
 	t.mu.Unlock()
 	if have || tap == nil || tap.at != at {

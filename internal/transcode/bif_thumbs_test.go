@@ -608,6 +608,7 @@ func TestThumbnailsInspectorCoverageAndSeekIslands(t *testing.T) {
 
 type previewBatchRunner struct {
 	commands []Command
+	failCopy bool
 }
 
 func (r *previewBatchRunner) Start(Command) (Process, error) {
@@ -616,6 +617,9 @@ func (r *previewBatchRunner) Start(Command) (Process, error) {
 
 func (r *previewBatchRunner) Run(_ context.Context, cmd Command) error {
 	r.commands = append(r.commands, cmd)
+	if r.failCopy {
+		return errors.New("cannot read preview input")
+	}
 	for _, arg := range cmd.Args {
 		switch filepath.Ext(arg) {
 		case ".mkv":
@@ -674,5 +678,28 @@ func TestPreviewDemandPersistsOnlyRequestedWindow(t *testing.T) {
 	reopened.wg.Wait()
 	if _, ok := reopened.TrickplayFrame(source.ReleaseID, time.Minute); ok || len(runner.commands) != 2 {
 		t.Fatal("disabled previews remained visible or started work")
+	}
+
+	reopened.SetPreviewEnabled(true)
+	runner.failCopy = true
+	source.ReleaseID = "unreadable"
+	source.Info.Duration = 64 * time.Minute
+	source.Request = &core.TrickplayRequest{Start: 2200 * time.Second, Slots: 10}
+	reopened.RequestTrickplay(ctx, source)
+	reopened.wg.Wait()
+	if !reopened.TrickplayFailed(source.ReleaseID, nil) || reopened.TrickplayAvailable(source.ReleaseID) {
+		t.Fatal("unreadable source still advertises previews")
+	}
+	runner.failCopy = false
+	reopened.RequestTrickplay(ctx, source)
+	reopened.wg.Wait()
+	if !reopened.TrickplayFailed(source.ReleaseID, source.Request) {
+		t.Fatal("repeat request revived failed previews")
+	}
+	reopened.CancelTrickplay(source.ReleaseID)
+	reopened.RequestTrickplay(ctx, source)
+	reopened.wg.Wait()
+	if _, ok := reopened.TrickplayFrame(source.ReleaseID, source.Request.Start); !ok {
+		t.Fatal("next playback could not make a late preview")
 	}
 }

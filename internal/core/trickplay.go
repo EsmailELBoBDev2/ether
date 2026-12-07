@@ -111,3 +111,9 @@ type TrickplayDemand interface {
 	TrickplayEnabled() bool
 	RequestTrickplay(context.Context, TrickplaySource)
 }
+
+// TrickplayFailures reports terminal failure for a release or requested window.
+// A nil request checks release-wide failure only.
+type TrickplayFailures interface {
+	TrickplayFailed(releaseID string, request *TrickplayRequest) bool
+}

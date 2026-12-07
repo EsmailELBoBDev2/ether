@@ -1901,16 +1901,12 @@ func (t *upstreamTap) stallThresholdLocked(minDepth time.Duration) time.Duration
 		time.Duration(t.ts.clock-t.epochClock)*time.Second/tsClockHz < tapHealthy {
 		limit = max(limit, tapStallMax)
 	}
-	// A live connection may stay quiet while every reader still has more
-	// runway than a reconnect needs, whatever rhythm the tap has learned:
-	// cutting a bursty source early keeps it from ever learning longer gaps.
-	if t.body != nil && t.epochBytes > 0 && !t.failed {
-		if minDepth > tapStallRunwayFloor {
-			return tapStallDeadline
-		}
-		if limit >= tapStallMax {
-			return tapStallMax
-		}
+	// A bursty live connection (one that has learned or shown gaps beyond
+	// the default) may stay quiet while every reader still has more runway
+	// than a reconnect needs. Cutting it at its learned rhythm would keep it
+	// from ever observing a longer gap.
+	if limit > tapStallAfter && t.body != nil && t.epochBytes > 0 && !t.failed && minDepth > tapStallRunwayFloor {
+		return tapStallDeadline
 	}
 	return min(limit, tapStallMax)
 }

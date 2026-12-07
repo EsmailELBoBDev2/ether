@@ -557,7 +557,7 @@ func TestStaticStreamSwitchesFromHLSSessionAndFindsStartingSession(t *testing.T)
 // handle — even after a new detail handle was issued for the same revision)
 // map to the current source for that item and viewer on both Jellyfin and Emby,
 // while foreign-device, cross-item, raw-release, and unknown handles still 404.
-func TestStaleMediaSourceRecoversWithdrawnVersionsAndRejectsForgedHandles(t *testing.T) {
+func TestStaleMediaSourceRejectsWithdrawnVersionsAndForgedHandles(t *testing.T) {
 	mp4Media := core.MediaInfo{
 		Container: "mp4",
 		Duration:  30 * time.Minute,
@@ -666,13 +666,22 @@ func TestStaleMediaSourceRecoversWithdrawnVersionsAndRejectsForgedHandles(t *tes
 				t.Fatalf("reissue after expiry: got=%q old=%q err=%v", reissuedDetail, staleDetail, err)
 			}
 
-			// Expired detail handles and withdrawn versions can reopen Auto.
+			// Expired detail handles can reopen Auto. Withdrawn picks fail explicitly.
 			for name, handle := range map[string]string{"withdrawn-version": staleVer, "expired-detail": staleDetail} {
 				pbReq := httptest.NewRequest(http.MethodPost, prefix+"/Items/"+guid+"/PlaybackInfo?MediaSourceId="+handle, strings.NewReader(`{"IsPlayback":true}`))
 				pbReq.Header.Set("Authorization", auth)
 				pbRec := httptest.NewRecorder()
 				inst.Handler().ServeHTTP(pbRec, pbReq)
 				want := http.StatusOK
+				if name == "withdrawn-version" {
+					if protocol == "jellyfin" {
+						if !strings.Contains(pbRec.Body.String(), `"ErrorCode":"NoCompatibleStream"`) {
+							t.Fatalf("withdrawn Jellyfin version returned a playback plan: %s", pbRec.Body.String())
+						}
+					} else {
+						want = http.StatusConflict
+					}
+				}
 				if pbRec.Code != want {
 					t.Fatalf("%s PlaybackInfo = %d %s, want %d", name, pbRec.Code, pbRec.Body.String(), want)
 				}
@@ -681,6 +690,9 @@ func TestStaleMediaSourceRecoversWithdrawnVersionsAndRejectsForgedHandles(t *tes
 				stReq.Header.Set("Range", "bytes=0-3")
 				stRec := httptest.NewRecorder()
 				inst.Handler().ServeHTTP(stRec, stReq)
+				if name == "withdrawn-version" {
+					want = http.StatusConflict
+				}
 				if stRec.Code != want && (want != http.StatusOK || stRec.Code != http.StatusPartialContent) {
 					t.Fatalf("%s static stream = %d %s, want %d", name, stRec.Code, stRec.Body.String(), want)
 				}

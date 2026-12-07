@@ -64,11 +64,15 @@ func PlaybackVersionOfferDetails(ctx context.Context, selector string) VersionOf
 
 // PickedVersionError carries the displayed name through shared playback errors.
 type PickedVersionError struct {
-	Label string
+	Label    string
+	Uncached bool
 }
 
 func (e *PickedVersionError) Error() string {
-	const message = "This version isn't available right now. Pick another version."
+	message := "This version isn't available right now. Pick another version."
+	if e.Uncached {
+		message = "Your download services don't have a ready copy of this version. Pick another version."
+	}
 	if e.Label == "" {
 		return message
 	}

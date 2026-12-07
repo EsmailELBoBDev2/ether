@@ -2,7 +2,6 @@ package sessions
 
 import (
 	"context"
-	"errors"
 	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -36,6 +35,10 @@ func (v *versionHandles) RememberVersionOffer(scope frontend.VersionScope, handl
 	defer b.mu.Unlock()
 	if b.versionOffersShown == nil {
 		b.versionOffersShown = lru.New(lru.Options[versionOfferScope, core.ReleaseVariant]{MaxEntries: 4096})
+	}
+	if previous, ok := b.versionOffersShown.Get(key); ok && variant.ID == variant.Release.ID &&
+		previous.Release.ID == variant.Release.ID && core.IsExplicitVersionSlotSelector(previous.ID) {
+		variant.ID = previous.ID
 	}
 	b.versionOffersShown.Add(key, variant)
 }
@@ -71,54 +74,17 @@ func remapOfferedAudio(intent *frontend.PlayIntent, offered, opened core.MediaIn
 	}
 }
 
-// prepareListedVersion opens the recorded release through normal source
-// admission, then tries the configured slot and finally Auto if it is gone.
-func (b *Broker) prepareListedVersion(ctx context.Context, playback core.SurfaceScopedPlayback, v *core.Viewer, req frontend.PlanRequest, selector, release string, exact bool, offer core.ReleaseVariant) (*core.PlaySession, error) {
-	open := func(ctx context.Context, release string, exact bool) (*core.PlaySession, error) {
-		return b.prepareSurface(ctx, playback, v, req.Item, req.Caps, release, exact)
-	}
-	canFallback := func(err error) bool {
-		return ctx.Err() == nil && errors.Is(exactVersionOpenError(err), core.ErrVersionUnavailable)
-	}
-	logFallback := func(next string) {
-		if b.deps.Logger != nil {
-			b.deps.Logger.Info("listed version no longer playable", "item", req.Item, "protocol", req.Protocol,
-				"fallback", next, "reason", core.ErrVersionUnavailable)
+// exactVersionContext reuses the advertised release if it carries enough
+// metadata to resolve. A display-only active row can use the local index.
+func (b *Broker) exactVersionContext(ctx context.Context, item core.RatingKey, release string, offer core.ReleaseVariant) context.Context {
+	candidate := offer.Release
+	if b.deps.LookupVersionRelease != nil {
+		if current, ok := b.deps.LookupVersionRelease(item, release); ok {
+			candidate = current
 		}
 	}
-	slot := offer.ID
-	if core.IsExplicitVersionSlotSelector(selector) {
-		slot = selector
+	if candidate.ID == release && (candidate.Protocol != "" || candidate.NZBURL != "" || candidate.NZBRef != "" || candidate.GUID != "") {
+		return core.WithExactReleaseChoice(ctx, candidate)
 	}
-	if exact {
-		candidate := offer.Release
-		if b.deps.LookupVersionRelease != nil {
-			// An active-release row may only carry display facts.
-			if current, ok := b.deps.LookupVersionRelease(req.Item, release); ok {
-				candidate = current
-			}
-		}
-		exactCtx := ctx
-		if candidate.ID == release && (candidate.Protocol != "" || candidate.NZBURL != "" || candidate.NZBRef != "" || candidate.GUID != "") {
-			exactCtx = core.WithExactReleaseChoice(ctx, candidate)
-		}
-		ps, err := open(exactCtx, release, true)
-		if !canFallback(err) {
-			return ps, err
-		}
-		if !core.IsExplicitVersionSlotSelector(slot) {
-			logFallback("auto")
-			return open(ctx, "", false)
-		}
-		logFallback("same slot")
-	}
-	ps, err := open(ctx, slot, false)
-	if !canFallback(err) {
-		if err == nil && ps != nil && !ps.Resolution.MatchesVersion(slot) {
-			logFallback("auto")
-		}
-		return ps, err
-	}
-	logFallback("auto")
-	return open(ctx, "", false)
+	return ctx
 }

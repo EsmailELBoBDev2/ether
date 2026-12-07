@@ -1134,6 +1134,26 @@ func (s *Service) KnownCached(hash string) bool {
 	return false
 }
 
+// KnownUncached reports a fresh provider-confirmed miss on every enabled
+// provider. Hints and zip-blind checks cannot establish that a copy is absent.
+func (s *Service) KnownUncached(hash string) bool {
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	entries := s.active()
+	if hash == "" || len(entries) == 0 {
+		return false
+	}
+	now := s.now()
+	s.knownMu.Lock()
+	defer s.knownMu.Unlock()
+	for _, e := range entries {
+		k := s.known[knownKey(e.config().ID, hash)]
+		if !now.Before(k.until) || k.cached || k.refused || k.hint || k.checkUncertain {
+			return false
+		}
+	}
+	return true
+}
+
 // KnownCachedBy returns, without any API call, the enabled debrid services
 // that recently reported hash as cached, in acquisition priority order.
 // When hintKinds is non-empty and an enabled provider has no fresh verdict in

@@ -651,7 +651,11 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 					Message: "Release search failed",
 					Detail:  OwnerError(err),
 				})
-				if s.offer.Release.ID != "" && (errors.Is(err, core.ErrVersionUnavailable) || errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrMoreCandidates)) {
+				if s.exact && errors.Is(err, core.ErrNotCached) && !errors.Is(err, core.ErrDownloadQueued) &&
+					!errors.Is(err, core.ErrDownloadRefused) && !errors.Is(err, core.ErrDownloadLimit) {
+					return nil, &core.PickedVersionError{Uncached: true}
+				}
+				if s.offer.Release.ID != "" && !errors.Is(err, core.ErrNotCached) && (errors.Is(err, core.ErrVersionUnavailable) || errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrMoreCandidates)) {
 					return nil, s.offer.Unavailable()
 				}
 				var pinErr *core.PinnedReleaseError
@@ -941,13 +945,17 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			attempt--
 		}
 		if s.exact {
-			if errors.Is(err, frontend.ErrTrackSourceUnavailable) {
+			if errors.Is(err, frontend.ErrTrackSourceUnavailable) || errors.Is(err, core.ErrDownloadQueued) ||
+				errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrDownloadLimit) || errors.Is(err, core.ErrDownloadRefused) {
 				return nil, err
 			}
 			if errors.Is(err, core.ErrNotFound) {
 				return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, core.ErrSourceChanged)
 			}
-			return nil, fmt.Errorf("%w: selected release could not be opened", core.ErrNotAvailable)
+			if errors.Is(err, core.ErrNotCached) {
+				return nil, &core.PickedVersionError{Uncached: true}
+			}
+			return nil, &core.PickedVersionError{}
 		}
 		allUncached = allUncached && errors.Is(err, core.ErrNotCached)
 		m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)

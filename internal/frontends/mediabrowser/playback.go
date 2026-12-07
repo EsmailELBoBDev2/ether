@@ -457,7 +457,8 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			if versionFromItem == "" {
 				if staleItem, staleVersion := i.resolveStaleSource(r, scope, version); staleItem == key {
 					if staleVersion {
-						intent.Estimate = false
+						i.playbackInfoFailure(w, r, v, "plan", frontend.ErrVersionUnavailable)
+						return
 					}
 					version = ""
 				} else {

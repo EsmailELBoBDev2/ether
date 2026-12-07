@@ -194,6 +194,30 @@ var usenetLimitText = [...]string{
 	"Byl dosažen limit streamů z Usenetu (%d). Ether povoluje jeden stream na každých %d připojení k Usenetu. Zastavte jiný stream nebo v nastavení přehrávání zadejte limit pro celý server.",
 }
 
+// In playbackErrorLocaleMatcher order. English uses the core error wording.
+var pickedVersionUncachedText = [...]string{
+	"",
+	"Bei deinen Download-Diensten ist diese Version noch nicht verfügbar. Wähle eine andere Version.",
+	"Tus servicios de descarga no tienen una copia lista de esta versión. Elige otra versión.",
+	"Tes services de téléchargement n’ont pas de copie prête de cette version. Choisis une autre version.",
+	"I tuoi servizi di download non hanno una copia pronta di questa versione. Scegli un’altra versione.",
+	"ダウンロードサービスに、このバージョンの再生できるコピーがありません。別のバージョンを選んでください。",
+	"다운로드 서비스에 재생할 수 있는 이 버전이 없습니다. 다른 버전을 선택하세요.",
+	"Je downloaddiensten hebben geen beschikbare kopie van deze versie. Kies een andere versie.",
+	"Nedlastingstjenestene dine har ingen klar kopi av denne versjonen. Velg en annen versjon.",
+	"Twoje usługi pobierania nie mają gotowej kopii tej wersji. Wybierz inną wersję.",
+	"Seus serviços de download não têm uma cópia pronta desta versão. Escolha outra versão.",
+	"В ваших сервисах загрузки нет готовой копии этой версии. Выберите другую версию.",
+	"Dina nedladdningstjänster har ingen färdig kopia av den här versionen. Välj en annan version.",
+	"İndirme hizmetlerinizde bu sürümün hazır bir kopyası yok. Başka bir sürüm seçin.",
+	"У ваших сервісах завантаження немає готової копії цієї версії. Виберіть іншу версію.",
+	"你的下载服务没有这个版本的可播放副本。请选择其他版本。",
+	"你的下載服務沒有這個版本的可播放副本。請選擇其他版本。",
+	"Dine downloadtjenester har ingen klar kopi af denne version. Vælg en anden version.",
+	"Latauspalveluissasi ei ole valmista kopiota tästä versiosta. Valitse toinen versio.",
+	"Ve vašich stahovacích službách není připravená kopie této verze. Vyberte jinou verzi.",
+}
+
 // PlaybackSourceProblem exposes only localised, credential-free diagnostics.
 func PlaybackSourceProblem(err error, languages ...string) (code string, status int, message string) {
 	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
@@ -218,6 +242,9 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 		}
 		return "usenet_stream_limit", http.StatusTooManyRequests, message
 	case errors.As(err, &picked):
+		if picked.Uncached && pickedVersionUncachedText[locale] != "" {
+			return "version_unavailable", http.StatusConflict, pickedVersionUncachedText[locale]
+		}
 		return "version_unavailable", http.StatusConflict, picked.Error()
 	case errors.As(err, &throttled):
 		return "debrid_throttled", http.StatusTooManyRequests, fmt.Sprintf(debridThrottledText[locale], throttled.Provider)

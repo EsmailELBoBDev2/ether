@@ -649,6 +649,12 @@ func (i *instance) refreshVersionHealthLocked(s *playSession) {
 }
 
 func variantSelectorID(v frontend.ReleaseVariant) string {
+	// A filled row names the copy the viewer sees. Keep the logical selector
+	// for Auto and for a cold row that has no advertised copy yet.
+	if !v.Auto && frontend.IsExplicitVersionSlotSelector(v.ID) && v.Release.ID != "" &&
+		!frontend.IsExplicitVersionSlotSelector(v.Release.ID) && !frontend.IsAutoVersionSelector(v.Release.ID) {
+		return v.Release.ID
+	}
 	if v.ID != "" {
 		return v.ID
 	}

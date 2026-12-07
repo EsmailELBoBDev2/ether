@@ -81,7 +81,11 @@ func (b *Broker) applyTimelineEffects(ctx context.Context, s *brokerSession, v *
 			observer.ObserveClientThroughput(s.playID, t.ThroughputBps)
 		}
 	}
-	if progress, ok := b.deps.Playback.(core.PlaybackTimeline); ok {
+	if progress, ok := b.deps.Playback.(interface {
+		PlaybackSessionProgress(string, time.Duration, string)
+	}); ok {
+		progress.PlaybackSessionProgress(s.playID, t.Position, t.State)
+	} else if progress, ok := b.deps.Playback.(core.PlaybackTimeline); ok {
 		progress.PlaybackProgress(s.public.ViewerID, s.clientID, s.public.Item, t.Position, t.State)
 	}
 	if b.deps.OnTimeline != nil {

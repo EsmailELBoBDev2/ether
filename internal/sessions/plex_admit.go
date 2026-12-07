@@ -174,14 +174,17 @@ func (b *Broker) reusePlexSession(_ context.Context, v *core.Viewer, req fronten
 		b.mu.Unlock()
 		return frontend.Session{}, false, core.ErrUnauthorized
 	}
-	var stopID string
+	stopID := old.playID
 	var stop bool
 	if old.playID == ps.ID {
 		b.mu.Unlock()
 		b.releasePlanSource(ps.ID, p.pinned)
 	} else {
+		if scoped, ok := b.deps.Playback.(core.SurfaceScopedPlayback); ok && !scoped.MarkSurfaceOpened(ps.ID) {
+			b.mu.Unlock()
+			return frontend.Session{}, false, core.ErrNotAvailable
+		}
 		stop = b.releaseSessionSourceLocked(old.playID)
-		stopID = old.playID
 		old.playID = ps.ID
 		b.transferPlanSourceLocked(ps.ID)
 		b.mu.Unlock()
@@ -196,6 +199,14 @@ func (b *Broker) reusePlexSession(_ context.Context, v *core.Viewer, req fronten
 		return frontend.Session{}, true, core.ErrNotAvailable
 	}
 	current.playID = ps.ID
+	playerChanged := current.playbackID != p.request.Intent.PlaybackID
+	restarted := stopID != ps.ID || playerChanged || current.decision.Kind != p.decision.Kind
+	if playerChanged {
+		b.releaseIndependentPlayer(current)
+	}
+	if restarted {
+		current.confirmedPlayback = false
+	}
 	current.playbackID = p.request.Intent.PlaybackID
 	current.decision = p.decision
 	current.versionAdmission = p.versionAdmission
@@ -206,7 +217,11 @@ func (b *Broker) reusePlexSession(_ context.Context, v *core.Viewer, req fronten
 	b.bindings.Put(&Binding[frontend.PlayIntent]{ID: id, UserID: v.ID, ClientID: current.clientID, Key: current.public.Item, PlayID: ps.ID, PlaybackID: current.playbackID, Requested: p.request.Intent, Decision: p.decision, Info: ps.Info, Caps: current.caps, Opts: current.opts, UpdatedAt: b.deps.Now()})
 	b.owners.BindFor("broker", v.ID, current.clientID, current.public.Item, current.playbackID, ps.ID, true, b.deps.Now())
 	pub := current.public
+	replacement := *current
 	b.mu.Unlock()
+	if restarted {
+		b.retireAbandonedSources(&replacement, b.deps.Now())
+	}
 	return pub, true, nil
 }
 

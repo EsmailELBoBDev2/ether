@@ -428,7 +428,7 @@ func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 		}
 		id := cl.indexerID()
 		name := cl.Name()
-		if core.IndexerSkipped(ctx, id) || (core.TorrentOnlySearch(ctx) && !cfg.IsTorrent()) || (req.UsenetOnly && cfg.IsTorrent() && !cfg.IsAddon()) {
+		if core.IndexerSkipped(ctx, id) || (core.TorrentOnlySearch(ctx) && !cfg.IsTorrent()) || (req.UsenetOnly && cfg.IsTorrent() && !cfg.IsAddon() && !cfg.IsStremio()) {
 			slots[i].skipped = true
 			core.ObserveIndexerStatus(ctx, core.IndexerSearchStatus{
 				IndexerID: id,

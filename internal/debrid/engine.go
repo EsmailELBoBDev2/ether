@@ -3358,7 +3358,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		if !sideRead && !warmed {
 			// Let the new playhead get its first block before starting a
 			// large refill. Keep the existing startup ramp on unknown edges.
-			refillAfterFirst = seek && f.readAheadSpan(maxRun) > maxRun
+			refillAfterFirst = seek && f.readAheadSpan(maxRun) > min(maxRun, freshRunBlocks)
 			if !refillAfterFirst {
 				s.readAhead(ctx, meterEpoch, lastBlock)
 			}
@@ -3434,14 +3434,15 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 	f.bmu.Unlock()
 	budget := s.aheadBudget()
 	window, parallel := sustainPolicy(rate, float64(f.bitrateFloor.Load()), tput, budget, fixed, capRuns, measured)
+	baseRun := min(maxRun, freshRunBlocks)
 	span := f.readAheadSpan(maxRun)
-	if fixed == 0 && span > maxRun {
+	if fixed == 0 && span > baseRun {
 		window = max(window, min(budget, (span+maxRun)*f.e.block))
 	}
 	span = min(span, window/f.e.block)
-	adaptive := span > maxRun
+	adaptive := span > baseRun
 	lastIdx := min(f.nblocks-1, from+window/f.e.block)
-	run := min(maxRun, freshRunBlocks)
+	run := baseRun
 	if measured {
 		run = maxRun
 		if parallel == 1 && capRuns > 1 && s.readAheadDialUrgent(epoch) {
@@ -3449,7 +3450,7 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		}
 	}
 	if adaptive {
-		run = span
+		run = max(run, span)
 	}
 	for idx := from + 1; idx <= lastIdx; {
 		f.bmu.Lock()

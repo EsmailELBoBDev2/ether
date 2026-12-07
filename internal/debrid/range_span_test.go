@@ -42,8 +42,11 @@ func TestHostSpanUsesTransferCost(t *testing.T) {
 }
 
 func TestAdaptiveReadAheadKeepsFirstRangeSmall(t *testing.T) {
-	const size, seek = 16 << 20, 4 << 20
+	const size, seek, rangeCap = 16 << 20, 4 << 20, 2 << 20
 	r := newEngineRig(t, size, -1)
+	cfg := r.svc.Config()
+	cfg.ChunkBytes = rangeCap
+	r.svc.UpdateConfig(cfg)
 	payload, err := DecodePayload(r.pl)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +75,7 @@ func TestAdaptiveReadAheadKeepsFirstRangeSmall(t *testing.T) {
 		t.Fatal(err)
 	}
 	foregroundEnd := seek + freshRunBlocks*testBlock
-	for _, want := range []string{fmt.Sprintf("bytes=%d-%d", seek, foregroundEnd-1), fmt.Sprintf("bytes=%d-%d", foregroundEnd, size-1)} {
+	for _, want := range []string{fmt.Sprintf("bytes=%d-%d", seek, foregroundEnd-1), fmt.Sprintf("bytes=%d-%d", foregroundEnd, foregroundEnd+rangeCap-1)} {
 		select {
 		case got := <-ranges:
 			if got != want {

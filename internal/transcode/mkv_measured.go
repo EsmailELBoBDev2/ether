@@ -214,7 +214,7 @@ func (s *Session) publishMeasuredMatroska(r *run, path string, cut matroskaCut) 
 		s.establishLiveTargetLocked(max(12*time.Second, 2*(cut.end-cut.start)))
 	}
 	if err := s.validateLiveDurationLocked(n, cut.end-cut.start); err != nil {
-		return false, fmt.Errorf("transcode: Matroska cut is outside the playlist target: %v", err)
+		return false, fmt.Errorf("transcode: Matroska cut is outside the playlist target: %w", err)
 	}
 	if err := s.noteInitLocked(r, 0); err != nil {
 		return false, err

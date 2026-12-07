@@ -65,12 +65,13 @@ func (s *hostSpans) span(host string, now time.Time, base int64) int64 {
 	return max(base, span)
 }
 
-func (f *remoteFile) readAheadSpan(base int64) int64 {
+func (f *remoteFile) readAheadSpan(maxRun int64) int64 {
+	base := min(maxRun, freshRunBlocks)
 	f.mu.Lock()
 	host := urlHost(f.pl.URL)
 	if f.spanHost != "" && f.spanGen == f.gen {
 		host = f.spanHost
 	}
 	f.mu.Unlock()
-	return f.e.spans.span(host, f.e.now(), base*f.e.block) / f.e.block
+	return min(maxRun, f.e.spans.span(host, f.e.now(), base*f.e.block)/f.e.block)
 }

@@ -350,7 +350,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
                 },
                 help: {
                   source:
-                    "Relay is the default. Redirect gives eligible Plex players a temporary TorBox file URL that they can use until it expires. Ether cannot measure bytes delivered directly by TorBox.",
+                    "Relay is the default. Redirect gives eligible Plex players a temporary TorBox or Debridge file URL that they can use until it expires. Debridge links are redirected only when Debridge allows it. Ether cannot measure bytes delivered directly by the provider.",
                 },
                 kind: "select",
                 options: [

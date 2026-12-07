@@ -868,7 +868,20 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	if allowVersionFallback && versionHandle != "" {
 		offer := b.shownVersionOffer(req.Protocol, v.ID, req.Device.ID, versionHandle)
-		if !core.IsExplicitVersionSlotSelector(req.Version) {
+		if core.IsExplicitVersionSlotSelector(req.Version) {
+			// The issued slot handle can outlive the in-memory offer or reach
+			// another node. Recover the slot's local pick before allowing fallback.
+			if offer.Release.ID == "" && b.deps.ProjectVersionSlots != nil {
+				local := core.WithLocalResponse(core.WithColdDetail(ctx, title.Key))
+				slots, _ := b.deps.ProjectVersionSlots(local, core.ResolveRequest{Title: title, Client: req.Caps, User: v}, core.MaxVariants, true)
+				for _, slot := range slots {
+					if slot.ID == req.Version {
+						offer = slot
+						break
+					}
+				}
+			}
+		} else {
 			offer.ID = req.Version
 		}
 		chosen = &offer
@@ -1015,6 +1028,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	var ps *core.PlaySession
 	listedAutoFallback := false
+	listedVersionFallback := false
 	automatic := detail == nil && (release == "" || autoRelease || rememberedFallback)
 	if autoDiscRelease || autoRelease || rememberedFallback {
 		ctx = core.WithAutomaticVersion(ctx)
@@ -1036,9 +1050,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 	} else {
 		if allowVersionFallback && versionHandle != "" && !core.IsAutoVersionSelector(selector) {
-			ps, err = b.prepareListedVersion(ctx, playback, v, req, selector, release, prepareExact, offered)
+			ps, err = b.prepareListedVersion(ctx, playback, v, req, selector, release, prepareExact, versionDeliveryFacts(chosen, offered))
 			if err == nil && ps != nil && ps.Resolution != nil && (!prepareExact || !ps.Resolution.MatchesVersion(release)) {
-				// Keep the requested handle tied to what actually opened.
+				listedVersionFallback = prepareExact || !ps.Resolution.MatchesVersion(selector)
+				// Bind delivery to the replacement that actually opened.
 				release = ps.Resolution.Release.ID
 				listedAutoFallback = ps.Resolution.VersionSelector == ""
 				prepareExact, req.Intent.ExactVersion = !listedAutoFallback, !listedAutoFallback
@@ -1285,7 +1300,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if ps.Resolution != nil {
 		relID = ps.Resolution.Release.ID
 		releaseName = frontend.ReleaseDisplayName(ps.Resolution.Release)
-		if req.Protocol == "vela" && !pinned && (automatic || ps.Resolution.AutoSelectionReason == core.AutoSourceBelow4K) {
+		if allowVersionFallback && !req.Intent.AutoVersion && !core.IsAutoVersionSelector(selector) &&
+			(listedVersionFallback || (release != "" && relID != release)) {
+			autoReason = core.AutoVersionUnavailable
+		} else if req.Protocol == "vela" && !pinned && (automatic || ps.Resolution.AutoSelectionReason == core.AutoSourceBelow4K) {
 			switch {
 			case rememberedFallback && relID == release:
 				autoReason = core.AutoResumeSource

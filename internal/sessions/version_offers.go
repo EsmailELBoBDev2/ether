@@ -92,11 +92,14 @@ func (b *Broker) prepareListedVersion(ctx context.Context, playback core.Surface
 	}
 	if exact {
 		candidate := offer.Release
-		if candidate.ID != release && b.deps.LookupVersionRelease != nil {
-			candidate, _ = b.deps.LookupVersionRelease(req.Item, release)
+		if b.deps.LookupVersionRelease != nil {
+			// An active-release row may only carry display facts.
+			if current, ok := b.deps.LookupVersionRelease(req.Item, release); ok {
+				candidate = current
+			}
 		}
 		exactCtx := ctx
-		if candidate.ID == release {
+		if candidate.ID == release && (candidate.Protocol != "" || candidate.NZBURL != "" || candidate.NZBRef != "" || candidate.GUID != "") {
 			exactCtx = core.WithExactReleaseChoice(ctx, candidate)
 		}
 		ps, err := open(exactCtx, release, true)

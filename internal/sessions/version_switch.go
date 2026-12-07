@@ -661,7 +661,7 @@ func exactVersionOpenError(err error) error {
 	case errors.Is(err, core.ErrPreparing), errors.Is(err, core.ErrPrepareSlow):
 		return err
 	case errors.Is(err, core.ErrNotFound), errors.Is(err, core.ErrNotAvailable), errors.Is(err, core.ErrSourceChanged),
-		errors.Is(err, core.ErrNotCached), errors.Is(err, core.ErrReleaseRejected), errors.Is(err, core.ErrArticleMissing), errors.Is(err, core.ErrArchiveUnstreamable):
+		errors.Is(err, core.ErrNotCached), errors.Is(err, core.ErrSourceUnavailable), errors.Is(err, core.ErrReleaseRejected), errors.Is(err, core.ErrArticleMissing), errors.Is(err, core.ErrArchiveUnstreamable):
 		return core.ErrVersionUnavailable
 	default:
 		return err

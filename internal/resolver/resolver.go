@@ -97,7 +97,7 @@ type Options struct {
 	// it. A nil loader disables split discovery.
 	SeasonSplits func(context.Context, int64) ([]core.SeasonSplit, error)
 	// EpisodeIdentity must read only bounded local catalogue data; no upstream calls.
-	EpisodeIdentity      func(context.Context, core.RatingKey, int, int, []string) (core.EpisodeIdentity, error)
+	EpisodeIdentity      func(context.Context, core.RatingKey, core.EpisodeOrder, int, int, []string) (core.EpisodeIdentity, error)
 	SpecialTitles        func(context.Context, int64) []string
 	SearchObserved       func(context.Context, *core.Title, []core.Release)
 	Discovered           func(context.Context, *core.Title) []core.Release
@@ -318,7 +318,7 @@ type Service struct {
 	seasonSplits              func(context.Context, int64) ([]core.SeasonSplit, error)
 	splitMetadata             map[int64]splitMetadata // guarded by bgMu
 	splitLoads                int                     // guarded by bgMu
-	episodeIdentity           func(context.Context, core.RatingKey, int, int, []string) (core.EpisodeIdentity, error)
+	episodeIdentity           func(context.Context, core.RatingKey, core.EpisodeOrder, int, int, []string) (core.EpisodeIdentity, error)
 	specialTitles             func(context.Context, int64) []string
 	years                     seriesYears
 	seriesNamesake            func(context.Context, core.RatingKey, string, int) (bool, error)
@@ -3026,7 +3026,8 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	if namesake {
 		for _, rel := range results {
 			rel = s.applyVerifiedTitleIDs(rel, t, sreq)
-			if identity.reject(rel, t, sreq) == "" && identity.evidence(rel, t, sreq) != "" && rejectIdentityYears(rel, t, sreq, env.lang, func(y int) bool { return s.seriesYearAccepted(t.ShowKey, y) }) == "" {
+			candReq, _, _ := identity.seasonRequest(rel, t, sreq)
+			if identity.reject(rel, t, candReq) == "" && identity.evidence(rel, t, candReq) != "" && rejectIdentityYears(rel, t, candReq, env.lang, func(y int) bool { return s.seriesYearAccepted(t.ShowKey, y) }) == "" {
 				corroborated = true
 				break
 			}
@@ -3068,7 +3069,8 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			continue
 		}
 		rel = s.applyVerifiedTitleIDs(rel, t, sreq)
-		rel = withTarget(rel, sreq)
+		candidateReq, seasonEvidence, seasonTitle := identity.seasonRequest(rel, t, sreq)
+		rel = withSeasonShowTitle(withTarget(rel, candidateReq), candidateReq, seasonTitle)
 		if sreq.Type == core.TypeMovie && rel.Target != nil {
 			rel.Target.WantedLanguages = movieLangs
 			rel.Target.OriginalLanguage = movieOrig
@@ -3126,8 +3128,8 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			ct.Preferences = &policyResult
 		}
 		var reason string
-		identityReason := identity.reject(rel, t, sreq)
-		identityEv := identity.evidence(rel, t, sreq)
+		identityReason := identity.reject(rel, t, candidateReq)
+		identityEv := identity.evidence(rel, t, candidateReq)
 		if excludedByRelease(env.excludeReleases, rel) || core.PlaybackAudioSearch(ctx).KnownWrong(rel) {
 			reason = "excluded (already tried)"
 		} else if rcfg.HardSubtitles == "exclude" && hardSubbed {
@@ -3148,7 +3150,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		} else if policyResult.Rejected {
 			reason = audioAbsentPolicyReason(policy, policyContext, langRel, policyResult)
 		} else {
-			reason = s.rejectReasonFor(rel, t, sreq, profile, rcfg, req.Client, exclude, preferred, req.User, probedLangs, env)
+			reason = s.rejectReasonFor(rel, t, candidateReq, profile, rcfg, req.Client, exclude, preferred, req.User, probedLangs, env)
 			if strings.HasPrefix(reason, "audio is not in the profile's language (") {
 				clientRejected = true
 				reason = "audio language absent: " + reason
@@ -3399,7 +3401,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if addonOrdered {
 			cf = 0
 		}
-		cands = append(cands, candidate{media: probe, rangeFit: ct.rangeFit, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, identityWeak: identity.ambiguous(rel, t, sreq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, subtitlePriority: subtitlePriority, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
+		cands = append(cands, candidate{media: probe, rangeFit: ct.rangeFit, videoPenalty: videoPenalty, videoProbed: probed && probe.Video() != nil, audio: audio, localFirst: localFirst, seasonEvidence: seasonEvidence, identityWeak: identity.ambiguous(rel, t, candidateReq), identityConflict: namesake && identityEv == "" && episodeRegionConflict(rel, t), audioUnverified: audioUnverified, unverifiedLangs: unverifiedLangs, fallback: belowQuality, belowScore: belowScore, counted: sc.counted, policy: policyResult, rel: rel, trace: tr, verified: verified, langOK: langOK, preferredSubtitles: preferredSubtitles, trackPreference: trackPreference, subtitlePriority: subtitlePriority, langRank: langRank, starved: starved, bandwidth: bandwidth, preDeliveryBandwidth: baseBandwidth, deliveryDemotion: deliveryDemotion, delivery: delivery, yearGuessed: yearGuessed, cf: cf, keys: keys})
 	}
 	if env.seaDex != nil && len(cands) > 0 {
 		s.addSeaDexScores(env.seaDex, cands, trace)
@@ -4400,6 +4402,47 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 		rel.ID = core.TargetReleaseID(rel.ID, target)
 	}
 	rel.Target = &target
+	return rel
+}
+
+// withSeasonShowTitle records a season-specific series title admitted by
+// seasonRequest on the release target so playback open-time checks accept the
+// same on-demand or debrid release without broadening the show's aliases.
+func withSeasonShowTitle(rel core.Release, sreq core.SearchRequest, seasonTitle string) core.Release {
+	if seasonTitle == "" || sreq.Type != core.TypeEpisode || sreq.Season <= 0 || sreq.Episode <= 0 {
+		return rel
+	}
+	if rel.Target == nil && !rel.OpensOnDemand() && rel.StremioEpisodeIMDb == "" {
+		return rel
+	}
+	if rel.Target == nil {
+		targetSeason, targetEpisode := releaseNumbers(rel.Info, sreq)
+		var airDate string
+		if !sreq.Released.IsZero() {
+			airDate = sreq.Released.UTC().Format("2006-01-02")
+		}
+		rel.Target = &core.ReleaseTarget{
+			AbsoluteEpisode: releaseparse.AnimeSearchEpisode(sreq),
+			Aliases:         core.EpisodeAliases(sreq),
+			Cour:            sreq.Cour,
+			CourEpisode:     sreq.CourEpisode,
+			Anime:           sreq.Anime,
+			Season:          targetSeason,
+			Episode:         targetEpisode,
+			AirDate:         airDate,
+			ShowYear:        sreq.Year,
+			EpisodeTitle:    sreq.EpisodeTitle,
+			ExpectedIDs:     sreq.IDs,
+			ReportedIDs:     rel.ReportedTitleIDs(),
+			FileName:        rel.FileName,
+		}
+	} else {
+		target := *rel.Target
+		rel.Target = &target
+	}
+	if !slices.Contains(rel.Target.ShowTitles, seasonTitle) {
+		rel.Target.ShowTitles = append(slices.Clone(rel.Target.ShowTitles), seasonTitle)
+	}
 	return rel
 }
 

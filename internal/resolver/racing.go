@@ -19,6 +19,7 @@ type candidate struct {
 	rangeFit           int
 	sourcePreferred    bool     // source routing deliberately selected this candidate as the leader
 	knownCachedHint    bool     // caller already knows this torrent candidate is cached on debrid
+	seasonEvidence     bool     // release names the requested season or episode of a named season
 	identityWeak       bool     // shared title without evidence identifying this show
 	localFirst         bool     // a granted local file the owner plays before any fetched release (Resolver.PreferLocalFiles)
 	audioUnverified    bool     // required audio language is unverified in the release name (probe required)

@@ -85,9 +85,12 @@ var (
 	tapStallMax = 8 * time.Second
 	// A quiet socket with enough reserve can wait at most this long.
 	tapStallDeadline = 12 * time.Second
-	// Allow the extra wait only while the ring covers the elapsed silence
-	// plus this margin, leaving time for a replacement to deliver.
-	tapStallReserveMargin = 2 * time.Second
+	// Allow the extra wait only while every active reader still has this much
+	// media left in the ring: enough for a replacement to connect
+	// (tapReconnectTimeout) and overlap the dedupe window (tapDedupeDepth).
+	// Reader depth already shrinks during the silence, so it is compared to
+	// a fixed floor, not to the silence itself.
+	tapStallRunwayFloor = tapReconnectTimeout + tapDedupeDepth
 	// tapQuietCutAfter bounds how long a quiet open connection is held when
 	// the account's connection limit prevents racing a parallel replacement:
 	// transient pauses resume without a teardown. A longer stall threshold
@@ -1899,7 +1902,10 @@ func (t *upstreamTap) stallThresholdLocked(minDepth time.Duration) time.Duration
 		limit = max(limit, tapStallMax)
 	}
 	if limit >= tapStallMax && t.body != nil && t.epochBytes > 0 && !t.failed {
-		return max(tapStallMax, min(tapStallDeadline, minDepth-tapStallReserveMargin))
+		if minDepth > tapStallRunwayFloor {
+			return tapStallDeadline
+		}
+		return tapStallMax
 	}
 	return min(limit, tapStallMax)
 }

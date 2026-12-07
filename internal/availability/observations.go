@@ -9,8 +9,13 @@ import (
 
 // RecordSearch retains descriptors from an actual requested search. It does not
 // initiate searches, grab media or claim health. Post-date accepted matches
-// open availability_gate immediately; pre-date matches queue verification.
+// open availability_gate immediately. Requested playable-mode movie searches
+// can also open it before a home date when a source passes the quality checks.
 func (s *Service) RecordSearch(ctx context.Context, t *core.Title, rs []core.Release) {
+	s.recordSearch(ctx, t, rs, !core.IsUnattendedSearch(ctx))
+}
+
+func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Release, requested bool) {
 	if t == nil || !evidenceWindow(*t, s.now(), s.cfg().Availability) || !t.IsReleased(s.now()) {
 		return
 	}
@@ -36,7 +41,7 @@ func (s *Service) RecordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 			}
 			f = core.ReleaseFeed{ID: "probe", Name: r.Indexer, Generation: "probe", Protocol: r.Protocol, Supported: true}
 		}
-		if err := s.remember(ctx, f, *t, r, policy); err != nil {
+		if err := s.rememberRelease(ctx, f, *t, r, policy, requested); err != nil {
 			return
 		}
 	}
@@ -81,7 +86,7 @@ func (s *Service) seedCached(ctx context.Context) error {
 	// One local catalogue match pass, no search for the old library or missing items.
 	for _, r := range rs {
 		for _, t := range matches[r.ID] {
-			s.RecordSearch(ctx, &t, []core.Release{r})
+			s.recordSearch(ctx, &t, []core.Release{r}, false)
 		}
 	}
 	return ctx.Err()

@@ -229,7 +229,7 @@ func TestDigitalDateIsWeakEvidenceOnlyWhenEnabled(t *testing.T) {
 		t.Fatal("theatrical-only movie was shown from a date")
 	}
 	ex, err := x.s.Explain(t.Context(), title.Key)
-	if err != nil || ex.Code != "theatrical" {
+	if err != nil || ex.Code != "searching" {
 		t.Fatalf("explain %+v %v", ex, err)
 	}
 }
@@ -416,5 +416,24 @@ func TestHomeReleaseOffsetMovesDigitalWindowWithoutUngatingPlayable(t *testing.T
 	}
 	if page, err := c.Browse(ctx, core.BrowseQuery{Filter: pf, Limit: 10}); err != nil || page.Total != 0 {
 		t.Fatalf("digital offset +14 Browse: %+v %v", page, err)
+	}
+}
+
+func TestPlayableMovieRequestedSourcesOpenGateWithoutHomeDate(t *testing.T) {
+	x := setup(t)
+	ctx := t.Context()
+	title := x.cat.titles[core.MovieKey(1)]
+	title.HomeReleaseChecked = true
+	x.cat.titles[title.Key] = title
+	if got := x.s.FilterDiscovery(ctx, []core.Title{title}); len(got) != 0 {
+		t.Fatal("movie visible before source evidence")
+	}
+	r := x.release("requested")
+	x.s.RecordSearch(ctx, &title, []core.Release{r})
+	if got := x.s.FilterDiscovery(ctx, []core.Title{title}); len(got) != 1 {
+		t.Fatal("movie hidden after a source passed the playable gate")
+	}
+	if ex, err := x.s.Explain(ctx, title.Key); err != nil || ex.Code != "playable" {
+		t.Fatalf("explain = %+v, %v", ex, err)
 	}
 }

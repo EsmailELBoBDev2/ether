@@ -230,6 +230,10 @@ func (s *Service) spend(ctx context.Context, kind string, n, limit int64) error 
 	return nil
 }
 func (s *Service) remember(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, policy string) error {
+	return s.rememberRelease(ctx, f, t, r, policy, false)
+}
+
+func (s *Service) rememberRelease(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, policy string, requested bool) error {
 	defer s.clearVisibility()
 	if r.Info.Title == "" && r.Name != "" {
 		r.Info = releaseparse.Parse(r.Name)
@@ -248,7 +252,7 @@ func (s *Service) remember(ctx context.Context, f core.ReleaseFeed, t core.Title
  generation=excluded.generation`, r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, r.Protocol, now, now, t.Popularity, policy, releasePolicyDigest(r))
 	if err == nil {
 		s.publishConsoleEvidence(ctx, t.Key, r, f.ID, policy, -1)
-		_ = s.maybeOpenGateFromRelease(ctx, f, t, r, s.now(), false)
+		_ = s.maybeOpenGateFromRelease(ctx, f, t, r, s.now(), requested)
 	}
 	return err
 }

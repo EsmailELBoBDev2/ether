@@ -24,8 +24,8 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 	if err != nil || t == nil {
 		return TitleEvidence{Code: "unknown"}, err
 	}
-	cfg := s.cfg().Availability
-	if !evidenceWindow(*t, s.now(), cfg) {
+	input := s.snapshotFor(ctx)
+	if !evidenceWindow(*t, input.now, input.availability) {
 		return TitleEvidence{Code: "outside"}, nil
 	}
 	visible := len(s.FilterDiscovery(ctx, []core.Title{*t})) == 1
@@ -48,7 +48,7 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 		out.Code = "quality"
 		return out, nil
 	}
-	if s.theatricalOnly(ctx, key) {
+	if input.availability.ModeFor(hiddenMovies) == config.ModeDigital && s.theatricalOnlyMovies(ctx, []core.RatingKey{key})[key] {
 		out.Code = "theatrical"
 		return out, nil
 	}
@@ -62,19 +62,14 @@ func (s *Service) hasPlayableObservation(ctx context.Context, key core.RatingKey
 	return err == nil && n > 0
 }
 
-func (s *Service) theatricalOnly(ctx context.Context, key core.RatingKey) bool {
+func (s *Service) theatricalOnlyMovies(ctx context.Context, keys []core.RatingKey) map[core.RatingKey]bool {
 	h, ok := s.d.Catalog.(interface {
-		HomeReleases(context.Context, []core.RatingKey) (map[core.RatingKey]time.Time, error)
+		TheatricalOnlyMovies(context.Context, []core.RatingKey) map[core.RatingKey]bool
 	})
 	if !ok {
-		return false
+		return nil
 	}
-	got, err := h.HomeReleases(ctx, []core.RatingKey{key})
-	if err != nil {
-		return false
-	}
-	at, known := got[key]
-	return known && at.IsZero()
+	return h.TheatricalOnlyMovies(ctx, keys)
 }
 
 // AwaitingDigitalRelease reports that Ether has no recorded playable source

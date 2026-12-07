@@ -614,7 +614,7 @@ func TestSavedDesignerHomeProjectsActivityInOrder(t *testing.T) {
 	}}
 	userID, _ := ids.GUID(ids.User, viewer.ID)
 	movieView, _ := ids.GUID(ids.View, 1)
-	want := []string{"Trending Today", "Continue Watching", "Top 250 Movies", "Movies"}
+	want := []string{"Trending Today", "Top 250 Movies", "Movies"}
 	for _, surface := range []frontend.Frontend{Jellyfin{MachineID: "test"}, Emby{MachineID: "test"}} {
 		t.Run(string(surface.Describe().ID), func(t *testing.T) {
 			inst, err := surface.Mount(t.Context(), host)
@@ -653,9 +653,9 @@ func TestSavedDesignerHomeProjectsActivityInOrder(t *testing.T) {
 			}
 			latestPath := "/Items/Latest?userId=" + userID + "&parentId="
 			var latest []struct{ Name string }
-			get(latestPath+views.Items[1].ID, "Infuse-Direct", &latest)
+			get(latestPath+views.Items[0].ID, "Infuse-Direct", &latest)
 			if len(latest) != 1 || latest[0].Name != movie.Title {
-				t.Errorf("Continue Watching Latest = %v", latest)
+				t.Errorf("Trending Today Latest = %v", latest)
 			}
 			get(latestPath+movieView, "Infuse-Direct", &latest)
 			if len(latest) != 0 {
@@ -670,14 +670,17 @@ func TestSavedDesignerHomeProjectsActivityInOrder(t *testing.T) {
 					Items []struct{ CollectionID, SectionType string }
 				}
 				get("/Users/"+userID+"/HomeSections", "Emby Web", &sections)
-				var latestIDs []string
+				var sectionOrder []string
 				for _, section := range sections.Items {
-					if section.SectionType != "SmallLibraryTiles" {
-						latestIDs = append(latestIDs, section.CollectionID)
+					key := section.SectionType
+					if key == "LatestMedia" {
+						key = section.CollectionID
 					}
+					sectionOrder = append(sectionOrder, key)
 				}
-				if !slices.Equal(latestIDs, order[:len(order)-1]) {
-					t.Errorf("Emby HomeSections = %v, want %v", latestIDs, order[:len(order)-1])
+				wantSections := []string{order[0], "Resume", order[1], "SmallLibraryTiles"}
+				if !slices.Equal(sectionOrder, wantSections) {
+					t.Errorf("Emby HomeSections = %v, want %v", sectionOrder, wantSections)
 				}
 			}
 		})

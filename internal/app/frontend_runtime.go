@@ -774,7 +774,11 @@ func (r *frontendRuntime) start(ctx context.Context, addr net.Addr) {
 	r.lan = lanCheck{}
 	r.lanGeneration++
 	r.mu.Unlock()
-	r.control.Reconcile(r.ctx, r.app.cfg.Read())
+	cfg := r.app.cfg.Read()
+	if vela, configured := cfg.Frontends["vela"]; configured && !vela.Enabled {
+		r.app.log.Info("Vela is turned off in the configuration. To turn it back on, open Apps in the Ether console and select Vela.")
+	}
+	r.control.Reconcile(r.ctx, cfg)
 	r.publishLibrarySections()
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -7,41 +7,72 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
-// maxGUIDResolves bounds the plex.tv identities queued for background
-// resolution at once.
+// maxGUIDResolves bounds the number of plex.tv identities accepted into the
+// background queue at once.
 const maxGUIDResolves = 64
 
 type guidResolution struct {
-	done chan struct{}
-	key  frontend.RatingKey
-	err  error
+	started bool // Protected by guidResolveMu.
+	done    chan struct{}
+	key     frontend.RatingKey
+	err     error
 }
 
 func (s *Server) resolveGUID(ctx context.Context, guid string) (frontend.RatingKey, error) {
-	resolution := s.resolveGUIDsLater([]string{guid})
-	if resolution == nil {
-		// The background queue is full: this request still gets its own
-		// bounded lookup rather than failing outright.
-		if guidSrc := s.libraryGUIDs(); guidSrc != nil {
-			return guidSrc.Lookup(ctx, guid)
-		}
+	guidSrc := s.libraryGUIDs()
+	if guidSrc == nil {
 		return 0, frontend.ErrNotAvailable
 	}
+	s.guidResolveMu.Lock()
+	if s.guidResolving == nil {
+		s.guidResolving = map[string]*guidResolution{}
+	}
+	result := s.guidResolving[guid]
+	if result == nil {
+		if len(s.guidResolving) >= maxGUIDResolves {
+			s.guidResolveMu.Unlock()
+			return guidSrc.Lookup(ctx, guid)
+		}
+		result = &guidResolution{done: make(chan struct{})}
+		s.guidResolving[guid] = result
+	}
+	if !result.started {
+		// Claim a queued lookup before the batch reaches it, or start a
+		// lookup of our own. Only a lookup already underway can make us wait.
+		result.started = true
+		s.guidResolveMu.Unlock()
+		go s.lookupGUID(guidSrc, guid, result)
+	} else {
+		s.guidResolveMu.Unlock()
+	}
 	select {
-	case <-resolution.done:
-		return resolution.key, resolution.err
+	case <-result.done:
+		return result.key, result.err
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
 }
 
+func (s *Server) lookupGUID(guidSrc frontend.LibraryGUIDs, guid string, result *guidResolution) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	key, err := guidSrc.Lookup(ctx, guid)
+	cancel()
+	if err != nil {
+		s.log.Debug("plex identity unresolved", "guid", guid, "err", err)
+	}
+	s.guidResolveMu.Lock()
+	defer s.guidResolveMu.Unlock()
+	result.key, result.err = key, err
+	delete(s.guidResolving, guid)
+	close(result.done)
+}
+
 // resolveGUIDsLater verifies and stores missing mappings away from metadata
-// requests. A single-key lookup can wait for its shared result within its
-// deadline. Batch reads can use the mappings the next time they ask.
-func (s *Server) resolveGUIDsLater(guids []string) *guidResolution {
+// requests. Batch reads can use the mappings the next time they ask.
+func (s *Server) resolveGUIDsLater(guids []string) {
 	guidSrc := s.libraryGUIDs()
 	if guidSrc == nil || len(guids) == 0 {
-		return nil
+		return
 	}
 	type job struct {
 		guid   string
@@ -62,23 +93,20 @@ func (s *Server) resolveGUIDsLater(guids []string) *guidResolution {
 			queued = append(queued, job{guid, result})
 		}
 	}
-	first := s.guidResolving[guids[0]]
 	s.guidResolveMu.Unlock()
-	if len(queued) > 0 {
-		go func() {
-			for _, j := range queued {
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-				j.result.key, j.result.err = guidSrc.Lookup(ctx, j.guid)
-				cancel()
-				if j.result.err != nil {
-					s.log.Debug("plex identity unresolved", "guid", j.guid, "err", j.result.err)
-				}
-				s.guidResolveMu.Lock()
-				delete(s.guidResolving, j.guid)
-				close(j.result.done)
-				s.guidResolveMu.Unlock()
-			}
-		}()
+	if len(queued) == 0 {
+		return
 	}
-	return first
+	go func() {
+		for _, j := range queued {
+			s.guidResolveMu.Lock()
+			if j.result.started {
+				s.guidResolveMu.Unlock()
+				continue
+			}
+			j.result.started = true
+			s.guidResolveMu.Unlock()
+			s.lookupGUID(guidSrc, j.guid, j.result)
+		}
+	}()
 }

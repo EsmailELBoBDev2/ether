@@ -1063,6 +1063,9 @@ describe("Apps connection hub", () => {
     expect(screen.getAllByText("Seen recently")).toHaveLength(2);
     expect(screen.queryByRole("link", { name: "Set up remote access" })).not.toBeInTheDocument();
 
+    const css = await screen.findByRole("textbox", { name: "Custom CSS" });
+    fireEvent.change(css, { target: { value: ".skinHeader { opacity: .9 }" } });
+
     // Open the Published addresses drawer.
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     const dialog = await screen.findByRole("dialog", { name: "Published addresses" });
@@ -1101,6 +1104,8 @@ describe("Apps connection hub", () => {
         expect.any(AbortSignal),
       ),
     );
+    expect(css).toHaveValue(".skinHeader { opacity: .9 }");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
   });
 
   it("configures Vela dedicated port and main-port toggle via the Port drawer", async () => {
@@ -1145,6 +1150,8 @@ describe("Apps connection hub", () => {
     });
 
     renderApps("/apps/vela");
+    const appName = await screen.findByRole("textbox", { name: "App name" });
+    fireEvent.change(appName, { target: { value: "Movie Night" } });
     fireEvent.click(await screen.findByRole("button", { name: "Set port" }));
     const dialog = await screen.findByRole("dialog", { name: "Vela port" });
     expect(
@@ -1181,6 +1188,15 @@ describe("Apps connection hub", () => {
         "Listening on dedicated port 8098. /vela is turned off on Ether's main port.",
       ),
     ).toBeInTheDocument();
+    expect(appName).toHaveValue("Movie Night");
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(savedSettings).toMatchObject({
+        appName: "Movie Night",
+        port: 8098,
+        serveOnMainPort: false,
+      }),
+    );
   });
 
   it("lists and revokes Jellyfin API keys on Apps › Jellyfin", async () => {

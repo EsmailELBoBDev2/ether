@@ -71,10 +71,7 @@ func (a *App) migrateFeaturedBannerSetting(ctx context.Context) error {
 		return err
 	}
 	if err := a.cfg.Update(func(c *config.Config) error {
-		if c.Frontends == nil {
-			c.Frontends = map[string]config.Frontend{"plex": {Enabled: true}}
-		}
-		fe := c.Frontends["vela"]
+		fe := ensureFrontendEntry(c, "vela")
 		if fe.Settings == nil {
 			fe.Settings = map[string]any{}
 		}

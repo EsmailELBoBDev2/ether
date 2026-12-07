@@ -63,34 +63,34 @@ func TestPickSeasonPriorityViewersAndSurfaces(t *testing.T) {
 	replies := map[string]SeasonsReply{"community.october.halloween": reply}
 	april10 := time.Date(2027, 4, 10, 12, 0, 0, 0, time.Local)
 
-	if s := pickSeason(replies, 7, SeasonSurfaceConsole, april10); s == nil || s.ID != "birthday" || s.Greeting != "Happy birthday!" {
+	if s := pickSeason(replies, 7, SeasonSurfaceConsole, april10, SeasonPrefs{}); s == nil || s.ID != "birthday" || s.Greeting != "Happy birthday!" {
 		t.Fatalf("viewer 7 on their birthday = %+v", s)
 	}
-	if s := pickSeason(replies, 8, SeasonSurfacePortal, april10); s == nil || s.ID != "spring" {
+	if s := pickSeason(replies, 8, SeasonSurfacePortal, april10, SeasonPrefs{}); s == nil || s.ID != "spring" {
 		t.Fatalf("another viewer = %+v", s)
 	}
 	// Server-wide surfaces never show a viewer's own occasion.
-	if s := pickSeason(replies, 0, SeasonSurfaceJellyfin, april10); s == nil || s.ID != "spring" {
+	if s := pickSeason(replies, 0, SeasonSurfaceJellyfin, april10, SeasonPrefs{}); s == nil || s.ID != "spring" {
 		t.Fatalf("server-wide = %+v", s)
 	}
-	if s := pickSeason(replies, 7, SeasonSurfaceSilo, april10); s != nil {
+	if s := pickSeason(replies, 7, SeasonSurfaceSilo, april10, SeasonPrefs{}); s != nil {
 		t.Fatalf("switched-off surface = %+v", s)
 	}
-	if s := pickSeason(replies, 7, SeasonSurfaceConsole, time.Date(2027, 6, 1, 12, 0, 0, 0, time.Local)); s != nil {
+	if s := pickSeason(replies, 7, SeasonSurfaceConsole, time.Date(2027, 6, 1, 12, 0, 0, 0, time.Local), SeasonPrefs{}); s != nil {
 		t.Fatalf("no occasion in June = %+v", s)
 	}
 
 	oct19 := time.Date(2028, 10, 19, 9, 0, 0, 0, time.Local)
-	s := pickSeason(replies, 0, SeasonSurfaceConsole, oct19)
+	s := pickSeason(replies, 0, SeasonSurfaceConsole, oct19, SeasonPrefs{})
 	if s == nil || s.Greeting != "Ether turns 2 — its 2nd birthday" {
 		t.Fatalf("years greeting = %+v", s)
 	}
 	// In the first year there is nothing to count, so no broken greeting.
-	if s := pickSeason(replies, 0, SeasonSurfaceConsole, time.Date(2026, 10, 19, 9, 0, 0, 0, time.Local)); s == nil || s.Greeting != "" {
+	if s := pickSeason(replies, 0, SeasonSurfaceConsole, time.Date(2026, 10, 19, 9, 0, 0, 0, time.Local), SeasonPrefs{}); s == nil || s.Greeting != "" {
 		t.Fatalf("first-year greeting = %+v", s)
 	}
 	// The key changes per day so clients greet once a day.
-	next := pickSeason(replies, 7, SeasonSurfaceConsole, april10)
+	next := pickSeason(replies, 7, SeasonSurfaceConsole, april10, SeasonPrefs{})
 	if s.Key == next.Key || !strings.HasPrefix(next.Key, "community.october.halloween:birthday:2027-04-10:") {
 		t.Fatalf("keys %q %q", s.Key, next.Key)
 	}

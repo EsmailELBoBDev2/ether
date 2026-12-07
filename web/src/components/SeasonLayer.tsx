@@ -14,6 +14,8 @@ export interface Season {
 }
 
 const REFRESH_MS = 30 * 60 * 1000;
+/** Window event a viewer's theme choice fires; detail is the new Season or null. */
+export const SEASON_CHANGED = "ether:season-changed";
 const GREETED_KEY = "ether.season.greeted";
 
 /**
@@ -73,10 +75,13 @@ export function SeasonLayer({ portalToken }: { portalToken?: string }) {
     const timer = window.setInterval(load, REFRESH_MS);
     const onVisible = () => document.visibilityState === "visible" && load();
     document.addEventListener("visibilitychange", onVisible);
+    const onChanged = (e: Event) => setSeason((e as CustomEvent<Season | null>).detail ?? null);
+    window.addEventListener(SEASON_CHANGED, onChanged);
     return () => {
       alive = false;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener(SEASON_CHANGED, onChanged);
     };
   }, [portalToken]);
 

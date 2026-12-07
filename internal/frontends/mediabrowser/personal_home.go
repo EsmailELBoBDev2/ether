@@ -1294,8 +1294,9 @@ func (i *instance) applyOrderedViews(r *http.Request, v *frontend.Viewer, config
 	if i.hasDesignerHome() && v != nil && i.host.Experience != nil {
 		views, _ := i.host.Experience.Views(r.Context(), v)
 		libraries := libraryViewIDs(views)
-		shelves := i.configurationShelves(r, v)
-		configuration["OrderedViews"] = personalViewOrder(shelves, libraries)
+		shelves := i.personalShelvesWithWait(r, v, personalConfigurationWait)
+		configuration["OrderedViews"] = personalViewOrder(i.personalViewShelves(r, shelves), libraries)
+		// Native activity rows have no personal folders, but still belong to Home.
 		if len(shelves) > 0 {
 			configuration["LatestItemsExcludes"] = libraries
 		}

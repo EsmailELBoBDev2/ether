@@ -47,13 +47,15 @@ export function PublishedAddressesDrawer({
   const [saveError, setSaveError] = useState<unknown>();
   const [saving, setSaving] = useState(false);
 
+  // The app list can refresh with a new array containing the same addresses.
+  const savedAddresses = JSON.stringify(addresses);
   useEffect(() => {
     if (!open) return;
-    setDraft(addresses);
+    setDraft(JSON.parse(savedAddresses) as string[]);
     setInput("");
     setFieldError(undefined);
     setSaveError(undefined);
-  }, [open, addresses]);
+  }, [open, savedAddresses]);
 
   const slug = exampleSlug(appId);
   const subExample = `https://${slug}.example.com`;

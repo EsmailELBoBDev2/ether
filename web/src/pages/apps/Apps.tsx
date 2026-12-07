@@ -4,7 +4,7 @@ import { VelaDistribution } from "./VelaDistribution";
 import { VelaSkins } from "./VelaSkins";
 import { Button, Input, SettingsSection, SearchSelect, Switch } from "@braedonsaunders/appkit-ui";
 import { AlertTriangle, FileUp, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -714,7 +714,19 @@ function ProtocolSettings({
   onReloadFrontends: () => Promise<unknown>;
 }) {
   const state = useAsync(() => apiFetch<Settings>(`/frontends/${id}/settings`), [id]);
-  const { draft, setDraft, dirty, reset } = useDraft(state.data);
+  // The drawers save independently. Keep their fields in the saved settings
+  // so reloading them does not replace edits in the page form.
+  const savedAddresses = state.data?.publishedAddresses;
+  const pageSettings = useMemo(() => {
+    if (!state.data) return undefined;
+    const { publishedAddresses: _addresses, ...fields } = state.data;
+    if (id === "vela") {
+      delete fields.port;
+      delete fields.serveOnMainPort;
+    }
+    return fields;
+  }, [id, state.data]);
+  const { draft, setDraft, dirty, reset } = useDraft(pageSettings);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>();
   const [publishedDrawerOpen, setPublishedDrawerOpen] = useState(false);
@@ -729,10 +741,10 @@ function ProtocolSettings({
   }
   const canPublishAddresses =
     id !== "plex" && id !== "dlna" && info?.descriptor.auth !== "none_lan";
-  const publishedAddresses = draft?.publishedAddresses ?? info?.status.publishedAddresses ?? [];
+  const publishedAddresses = savedAddresses ?? info?.status.publishedAddresses ?? [];
 
   async function savePublishedAddresses(next: string[]) {
-    const base = state.data ?? draft ?? {};
+    const base = state.data ?? {};
     const { serverName: _serverName, port: rawPort, ...body } = base;
     const payload: Settings = { ...body, publishedAddresses: next };
     if (editablePort) {
@@ -749,7 +761,7 @@ function ProtocolSettings({
   }
 
   async function saveVelaPort(next: { port?: number; serveOnMainPort: boolean }) {
-    const base = state.data ?? draft ?? {};
+    const base = state.data ?? {};
     const { serverName: _serverName, port: _oldPort, serveOnMainPort: _oldMain, ...body } = base;
     const payload: Settings = { ...body };
     if (next.port && next.port > 0) {
@@ -765,16 +777,19 @@ function ProtocolSettings({
 
   async function save() {
     if (!draft) return;
-    const { serverName: _serverName, port: rawPort, ...body } = draft;
+    const { serverName: _serverName, port: rawPort, ...fields } = draft;
+    const body: Settings = fields;
+    if (savedAddresses !== undefined) body.publishedAddresses = savedAddresses;
     if (editablePort) {
       const nextPort = rawPort ?? info?.descriptor.defaultPort;
       if (nextPort == null || !Number.isInteger(nextPort) || nextPort < 1 || nextPort > 65535) {
         setError(new Error(t("Enter a port between 1 and 65535.")));
         return;
       }
-      (body as Settings).port = nextPort;
-    } else if (id === "vela" && typeof rawPort === "number" && rawPort > 0) {
-      (body as Settings).port = rawPort;
+      body.port = nextPort;
+    } else if (id === "vela" && state.data?.port && state.data.port > 0) {
+      body.port = state.data.port;
+      body.serveOnMainPort = state.data.serveOnMainPort;
     }
     if (id === "vela") {
       const trimmedName = (body.appName ?? "").trim();
@@ -803,9 +818,8 @@ function ProtocolSettings({
     }
   }
 
-  const velaSavedPort = id === "vela" ? (state.data?.port ?? draft?.port) : undefined;
-  const velaServeOnMain =
-    id === "vela" ? (state.data?.serveOnMainPort ?? draft?.serveOnMainPort) !== false : true;
+  const velaSavedPort = id === "vela" ? state.data?.port : undefined;
+  const velaServeOnMain = id !== "vela" || state.data?.serveOnMainPort !== false;
 
   const connectionCards =
     !hidden && info ? (

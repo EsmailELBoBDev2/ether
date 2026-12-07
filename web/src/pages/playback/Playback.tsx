@@ -141,7 +141,7 @@ export default function Playback() {
             </>
           );
         }}
-        label={t("Who can watch at once")}
+        label={t("Streams & transcoding")}
       />
       <ConfigSection
         hidden={tab !== "transcoding"}

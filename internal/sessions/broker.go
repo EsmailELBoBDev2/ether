@@ -340,6 +340,7 @@ type Broker struct {
 	discMenuStillFlight map[discMenuStillKey]*discMenuStillCall
 	discCache           *disccache.Store
 	discPrewarms        map[int64]*discPrewarm
+	deliveryHops        directDeliveryHopStore
 }
 
 func NewBroker(d BrokerDeps) (*Broker, error) {
@@ -1942,6 +1943,11 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 				return b.stopLocked(ctx, s)
 			}
 			return nil
+		}
+	}
+	if t.SourceError {
+		if delivery, ok := b.deps.Playback.(core.MediaRedirector); ok {
+			delivery.RedirectFailed(s.playID)
 		}
 	}
 	if s.live {

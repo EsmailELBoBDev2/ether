@@ -267,6 +267,10 @@ func compileSettingLock(path string, raw json.RawMessage) (settingLock, error) {
 		if !slices.Contains([]string{"off", "prefer", "strong", "only"}, lock.value.(string)) {
 			return lock, fmt.Errorf("expected off, prefer, strong or only")
 		}
+	case "server.mediaDelivery":
+		if !slices.Contains([]string{DeliveryRelay, DeliveryAuto, DeliveryRedirect}, lock.value.(string)) {
+			return lock, fmt.Errorf("expected relay, auto or redirect")
+		}
 	case "transcode.videoTranscoding":
 		if !slices.Contains([]string{"on", "off"}, lock.value.(string)) {
 			return lock, fmt.Errorf("expected on or off")

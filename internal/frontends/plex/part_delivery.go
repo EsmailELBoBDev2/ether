@@ -1,6 +1,6 @@
 package plex
 
-// Direct delivery (plex.delivery = "redirect"): an authorised direct-play part
+// Direct delivery (server.mediaDelivery): an authorised direct-play part
 // read can hand the client a temporary TorBox file URL. The player then
 // fetches the bytes directly from the provider.
 //
@@ -27,7 +27,7 @@ import (
 // and this session's file has a live provider URL. It reports whether it answered
 // the request; false means the caller serves the bytes.
 func (s *Server) partDirectDelivery(w http.ResponseWriter, r *http.Request, sessionID string) bool {
-	if !s.cfg().Plex.Redirects() {
+	if !s.cfg().Server.DirectMediaEnabled() {
 		return false
 	}
 	pr := FromContext(r.Context())
@@ -47,7 +47,7 @@ func (s *Server) partDirectDelivery(w http.ResponseWriter, r *http.Request, sess
 		// grant or a read capability keeps relaying in this version.
 		return false
 	}
-	if _, ok := s.directDelivery(sessionID); !ok {
+	if _, ok := s.directDelivery(r, pr.Remote, sessionID, true); !ok {
 		return false
 	}
 	location := s.deliveryGrants.mint(pr.User.ID, r)
@@ -64,7 +64,7 @@ func (s *Server) partDirectDelivery(w http.ResponseWriter, r *http.Request, sess
 
 // redirectToProvider answers the granted second hop with the provider's own URL.
 func (s *Server) redirectToProvider(w http.ResponseWriter, r *http.Request, sessionID string) bool {
-	link, ok := s.directDelivery(sessionID)
+	link, ok := s.directDelivery(r, FromContext(r.Context()).Remote, sessionID, false)
 	if !ok {
 		return false
 	}
@@ -84,12 +84,12 @@ func (s *Server) redirectToProvider(w http.ResponseWriter, r *http.Request, sess
 // fetched from. A playback that cannot answer — a remote cluster session, a
 // Usenet source, a session that moved to another generation or needs a remux —
 // keeps relaying, and answers with its own status (409 included).
-func (s *Server) directDelivery(sessionID string) (frontend.DirectSourceLink, bool) {
-	deliverer, ok := s.playback().(frontend.DirectDeliverer)
+func (s *Server) directDelivery(r *http.Request, remote bool, sessionID string, preview bool) (frontend.DirectSourceLink, bool) {
+	deliverer, ok := s.playback().(frontend.MediaRedirector)
 	if !ok {
 		return frontend.DirectSourceLink{}, false
 	}
-	link, ok := deliverer.DirectDelivery(sessionID)
+	link, ok := deliverer.MediaRedirect(r.Context(), sessionID, remote, preview, r.Header.Get("Range"))
 	if !ok || link.URL == "" {
 		return frontend.DirectSourceLink{}, false
 	}

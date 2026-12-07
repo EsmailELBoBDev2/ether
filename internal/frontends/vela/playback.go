@@ -1614,7 +1614,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
-		return i.host.Sessions.Report(r.Context(), i.access(r, v), r.PathValue("id"), frontend.Timeline{Sequence: b.Sequence, Position: pos, State: b.State, ThroughputBps: throughput, AudioStreamIndex: audioIndex, SubtitleStreamIndex: subtitleIndex})
+		return i.host.Sessions.Report(r.Context(), i.access(r, v), r.PathValue("id"), frontend.Timeline{Sequence: b.Sequence, Position: pos, State: b.State, ThroughputBps: throughput, SourceError: clientError != nil && clientError.Class == "source", AudioStreamIndex: audioIndex, SubtitleStreamIndex: subtitleIndex})
 	}()
 	if stale(w, s, b.SourceGeneration, b.SeekGeneration) {
 		return

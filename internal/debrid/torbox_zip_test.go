@@ -266,7 +266,7 @@ func TestTorBoxZipOnlyCheckBlindStreamsStoredMemberAndProtectsPrivate(t *testing
 	}
 	if d, ok := ms.(core.DirectURLSource); ok {
 		if u, ok := d.DirectURL(); ok {
-			t.Fatalf("DirectURL returned %q for zip member, want false", u)
+			t.Fatalf("DirectURL returned %v for zip member, want false", u)
 		}
 	}
 

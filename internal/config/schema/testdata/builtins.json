@@ -317,41 +317,6 @@
           }
         },
         {
-          "description": {
-            "source": "How a direct play reaches the player."
-          },
-          "fields": [
-            {
-              "help": {
-                "source": "Relay is the default. Redirect gives eligible Plex players a temporary TorBox or Debridge file URL that they can use until it expires. Debridge links are redirected only when Debridge allows it. Ether cannot measure bytes delivered directly by the provider."
-              },
-              "key": "delivery",
-              "kind": "select",
-              "label": {
-                "source": "Delivery"
-              },
-              "options": [
-                {
-                  "value": "relay",
-                  "label": {
-                    "source": "Relay through Ether"
-                  }
-                },
-                {
-                  "value": "redirect",
-                  "label": {
-                    "source": "Redirect to the provider"
-                  }
-                }
-              ]
-            }
-          ],
-          "id": "delivery",
-          "title": {
-            "source": "Media delivery"
-          }
-        },
-        {
           "fields": [
             {
               "help": {
@@ -386,6 +351,55 @@
           ],
           "title": {
             "source": "Compatibility"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "mediaDelivery",
+    "configKey": "server",
+    "label": {
+      "source": "Media delivery"
+    },
+    "schema": {
+      "groups": [
+        {
+          "fields": [
+            {
+              "help": {
+                "source": "Auto sends eligible direct plays straight to the source when it saves upload or helps playback start sooner. Ether’s bandwidth stats exclude bytes delivered directly."
+              },
+              "key": "mediaDelivery",
+              "kind": "select",
+              "label": {
+                "source": "Delivery"
+              },
+              "options": [
+                {
+                  "value": "relay",
+                  "label": {
+                    "source": "Relay through Ether"
+                  }
+                },
+                {
+                  "value": "auto",
+                  "label": {
+                    "source": "Auto"
+                  }
+                },
+                {
+                  "value": "redirect",
+                  "label": {
+                    "source": "Redirect to the source"
+                  }
+                }
+              ]
+            }
+          ],
+          "id": "delivery",
+          "title": {
+            "source": "Media delivery"
           }
         }
       ]

@@ -1207,10 +1207,43 @@ describe("Playback", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(calls(fake, "PUT", "/config/server")).toHaveLength(1));
     expect(calls(fake, "PUT", "/config/server")[0]!.body).toEqual({
+      mediaDelivery: "auto",
       defaultStreamLimit: 3,
       maxStreams: expect.any(Number),
     });
     expect(screen.queryByLabelText("Remote bitrate cap")).toBeNull();
+  });
+
+  it("edits Media delivery on Streams & transcoding with one save bar and omits it from Plex Remote", async () => {
+    const { fake, unmount } = renderApp("/playback/transcoding");
+    expect(await screen.findByRole("heading", { name: "Media delivery" }, WAIT)).toBeVisible();
+    const delivery = await screen.findByRole("button", { name: "Delivery" }, WAIT);
+    expect(delivery).toHaveTextContent("Auto");
+    fireEvent.click(delivery);
+    fireEvent.click(await screen.findByRole("option", { name: "Relay through Ether" }, WAIT));
+    expect(screen.getAllByRole("button", { name: "Save changes" })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(calls(fake, "PUT", "/config/server")).toHaveLength(1), WAIT);
+    expect(calls(fake, "PUT", "/config/server")[0]!.body).toEqual({
+      mediaDelivery: "relay",
+      defaultStreamLimit: expect.any(Number),
+      maxStreams: expect.any(Number),
+    });
+    unmount();
+
+    renderApp("/apps/plex/remote");
+    expect(await screen.findByRole("heading", { name: "Remote access" }, WAIT)).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Media delivery" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delivery" })).toBeNull();
+  });
+
+  it("disables Media delivery and displays the environment lock when ETHER_MEDIA_DELIVERY is set", async () => {
+    renderApp("/playback/transcoding", {
+      bootstrap: { environmentLocks: { "server.mediaDelivery": "ETHER_MEDIA_DELIVERY" } },
+    });
+    const delivery = await screen.findByRole("button", { name: "Delivery" }, WAIT);
+    expect(delivery).toBeDisabled();
+    expect(screen.getByText("Set by the ETHER_MEDIA_DELIVERY environment variable.")).toBeVisible();
   });
 
   it("shows detected hardware above the transcoding settings and hides Windows/Linux-only controls on Mac", async () => {

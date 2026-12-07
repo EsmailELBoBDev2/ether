@@ -239,6 +239,7 @@ function defaultConfig(remoteBudgetDemo = false): EtherConfig {
       reservePercent: 80,
     },
     server: {
+      mediaDelivery: "auto",
       startupAnimation: true,
       port: 32400,
       bindAddress: "0.0.0.0",

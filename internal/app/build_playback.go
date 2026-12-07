@@ -48,6 +48,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 		AwaitingDigitalRelease: a.awaitingDigitalRelease,
 		OpenResolution:         a.openVaultResolution,
 		CheckResolution:        a.checkReleaseResolution,
+		AddonSecrets:           a.deliveryProtectedAddonData,
 		AugmentMedia:           a.enrichSubtitles,
 		NativeProbe: func(ctx context.Context, src core.MediaSource) (*core.MediaInfo, error) {
 			return transcode.ProbeSource(ctx, src, src.Size())

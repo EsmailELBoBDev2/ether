@@ -111,8 +111,28 @@ export const LOG_LEVEL: FieldGroup[] = localized(() => [
   },
 ]);
 
-/** server stream limits, edited on Playback › Streams & transcoding. */
+/** Server delivery and stream limits, edited on Playback › Streams & transcoding. */
 export const STREAM_LIMITS: FieldGroup[] = localized(() => [
+  {
+    id: "delivery",
+    title: t("Media delivery"),
+    fields: [
+      {
+        key: "mediaDelivery",
+        label: t("Delivery"),
+        kind: "select",
+        defaultValue: "auto",
+        help: t(
+          "Auto sends eligible direct plays straight to the source when it saves upload or helps playback start sooner. Ether’s bandwidth stats exclude bytes delivered directly.",
+        ),
+        options: [
+          { value: "relay", label: t("Relay through Ether") },
+          { value: "auto", label: t("Auto") },
+          { value: "redirect", label: t("Redirect to the source") },
+        ],
+      },
+    ],
+  },
   {
     id: "streams",
     title: t("Who can watch at once"),

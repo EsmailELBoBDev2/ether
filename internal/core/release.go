@@ -177,11 +177,12 @@ type Release struct {
 	// leave the server. StreamOrigin is the owner-configured addon origin
 	PluginStream bool `json:"-"` // direct HTTP link supplied by an Ether plugin
 	// (scheme://host:port), the only private address the URL may reach.
-	StreamProvider string            `json:"streamProvider,omitempty"` // stored provider connection budget
-	StreamURL      string            `json:"streamUrl,omitempty"`
-	StreamHeaders  map[string]string `json:"streamHeaders,omitempty"`
-	AddonStream    *AddonStreamRef   `json:"addonStream,omitempty"`
-	StreamOrigin   string            `json:"streamOrigin,omitempty"`
+	StreamProvider   string            `json:"streamProvider,omitempty"` // stored provider connection budget
+	StreamURL        string            `json:"streamUrl,omitempty"`
+	PlainAddonStream bool              `json:"plainAddonStream,omitempty"` // declared no request headers
+	StreamHeaders    map[string]string `json:"streamHeaders,omitempty"`
+	AddonStream      *AddonStreamRef   `json:"addonStream,omitempty"`
+	StreamOrigin     string            `json:"streamOrigin,omitempty"`
 	// StreamOnDemand marks a StreamURL whose source prepares the release
 	// when the link is opened (a Stremio add-on resolving, downloading or
 	// importing it on request), so every open costs the source real work

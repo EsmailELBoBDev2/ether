@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -16,9 +17,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/resolver"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
-// plex.delivery = "redirect": what an authorised direct-play part read is answered
+// server.mediaDelivery = "redirect": what an authorised direct-play part read is answered
 // with, what an unauthorised or mixed-credential one is NOT answered with, and what
 // the log is allowed to contain. A URL-authenticated read takes two hops because a
 // redirected request names the URL that redirected it (delivery_grant.go); a
@@ -77,7 +79,7 @@ func deliveryFixture(t *testing.T, delivery string) (*fixture, *deliveryEngine, 
 	cfg.Quality.Profiles = []core.QualityProfile{{Name: "test", MaxHeight: 1080}}
 	cfg.Quality.Rules = nil
 	cfg.Quality.DefaultAway = ""
-	cfg.Plex.Delivery = delivery
+	cfg.Server.MediaDelivery = delivery
 	releases := []core.Release{{ID: "hd", GUID: "hd", Indexer: "offline", Name: "Fjord.Harbor.1999.1080p.WEB-DL.H264-GRP", Size: 8000 << 20, PubDate: time.Now().Add(-24 * time.Hour), NZBURL: "offline"}}
 	rs := resolver.New(&issue94Indexer{releases}, nil, nil, cfg, resolver.Options{})
 	t.Cleanup(func() { rs.Close() })
@@ -99,7 +101,12 @@ func deliveryFixture(t *testing.T, delivery string) (*fixture, *deliveryEngine, 
 			return ""
 		}
 		return surface
-	}, DataDir: t.TempDir()})
+	}, DataDir: t.TempDir(), ValidatePublicURL: (&safefetch.Guard{LookupIP: func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == deliveryEdgeHost {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		}
+		return nil, safefetch.ErrBlocked
+	}}).ValidatePublicURL})
 	if err != nil {
 		t.Fatal(err)
 	}

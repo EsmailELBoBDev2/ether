@@ -977,10 +977,12 @@ type MIMESource interface {
 // the host in the URL so a redirect is auditable without logging a signed
 // link; it is display metadata, never part of the address.
 type DirectSourceLink struct {
-	URL      string
-	Provider string
-	Edge     string
-	Expires  time.Time
+	Addon      bool
+	CachedHead bool
+	URL        string
+	Provider   string
+	Edge       string
+	Expires    time.Time
 }
 
 // DirectURLSource is implemented by a MediaSource whose bytes also exist at a

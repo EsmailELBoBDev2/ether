@@ -194,6 +194,7 @@ func upgradeFrontendPublishedAddresses(doc map[string]any) bool {
 }
 
 type Server struct {
+	MediaDelivery string `json:"mediaDelivery"`
 	// NodeRoles is node-local; empty retains every full-server responsibility.
 	NodeRoles NodeRoles `json:"nodeRoles,omitempty"`
 	// InternalAddress is the authenticated private transport origin, never a
@@ -285,11 +286,6 @@ type Plex struct {
 	// release/air date.
 	UsePlexMetadata *bool `json:"usePlexMetadata,omitempty"`
 	DisableWebhooks bool  `json:"disableWebhooks,omitempty"`
-	// Delivery is how a direct-play media route reaches the client: "relay"
-	// (default) streams the bytes through Ether; "redirect" answers an
-	// eligible TorBox part read with a temporary file URL after admission.
-	// The player fetches the bytes directly. Unrecognised values relay.
-	Delivery string `json:"delivery,omitempty"`
 	// Remote access
 	RemoteAccess bool     `json:"remoteAccess"`
 	UseUPnP      bool     `json:"useUpnp"`
@@ -1562,6 +1558,7 @@ func decodeOverDefaults(defaults Config, b []byte) (Config, bool, error) {
 	upgradeClientIdentity(file)
 	upgradeFrontendPublishedAddresses(file)
 	keepStoredAutoUpdate(file)
+	migrateMediaDelivery(file)
 	doc := toDoc(defaults)
 	mergeDoc(doc, file)
 	cfg, err := fromDoc(doc)
@@ -1621,7 +1618,10 @@ func decodeStartupConfig(defaults Config, b []byte) (Config, bool, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return Config{}, false, fmt.Errorf("invalid data after the top-level value")
 	}
-	dropped := stripFrontendServerNames(file)
+	dropped := migrateMediaDelivery(file)
+	if stripFrontendServerNames(file) {
+		dropped = true
+	}
 	if migratePluginLibraryBudget(file) {
 		dropped = true
 	}

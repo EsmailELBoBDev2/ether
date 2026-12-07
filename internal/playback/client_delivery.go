@@ -5,10 +5,19 @@ import "github.com/braedonsaunders/ether/internal/core"
 // ObserveClientThroughput receives accepted timeline evidence for an actual
 // playback session. Its client identity comes from playback admission.
 func (m *Manager) ObserveClientThroughput(id string, bps float64) {
+	s := m.lookup(id)
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	redirect, caps := s.redirect, s.caps
+	s.mu.Unlock()
+	if redirect.host != "" && !redirect.relay {
+		m.log.Debug("debrid playback throughput", "session", id, "delivery", "redirect",
+			"edge", redirect.host, "goodputMbps", bps/1e6)
+	}
 	if observer, ok := m.deps.Resolver.(core.ClientDeliveryEstimator); ok {
-		if s := m.lookup(id); s != nil {
-			observer.ObserveClientThroughput(s.ident.userID, s.caps, bps)
-		}
+		observer.ObserveClientThroughput(s.ident.userID, caps, bps)
 	}
 }
 

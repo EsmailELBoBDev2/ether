@@ -1,6 +1,6 @@
 package plex
 
-// Delivery grants (plex.delivery = "redirect"): the credential-free first hop.
+// Delivery grants (server.mediaDelivery = "redirect"): the credential-free first hop.
 //
 // A redirected read names Ether's URL to the provider as its referrer, and for
 // the players this feature exists for — native loaders that carry only a token
@@ -160,7 +160,7 @@ func (s *Server) authenticateDeliveryGrant(r *http.Request, pr *Request) bool {
 // else's host, so a read with a header credential keeps relaying — and no
 // external redirect may answer it.
 func requestHeaderCredential(r *http.Request) bool {
-	return len(r.Header.Values("X-Plex-Token")) != 0 || len(r.Header.Values("Authorization")) != 0
+	return len(r.Header.Values("X-Plex-Token")) != 0 || len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Cookie")) != 0
 }
 
 // requestQueryCredential reports whether the URL carries the viewer's Plex

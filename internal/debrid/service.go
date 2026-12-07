@@ -2626,6 +2626,7 @@ func (s *Service) Refresh(ctx context.Context, p Payload, force bool) (Payload, 
 				return Payload{}, core.ErrSourceUnavailable
 			}
 			p.URL = p.Link
+			p.directUnresolved = true
 		}
 		return p, nil
 	}

@@ -335,42 +335,6 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
             ],
           },
           {
-            id: "delivery",
-            title: {
-              source: "Media delivery",
-            },
-            description: {
-              source: "How a direct play reaches the player.",
-            },
-            fields: [
-              {
-                key: "delivery",
-                label: {
-                  source: "Delivery",
-                },
-                help: {
-                  source:
-                    "Relay is the default. Redirect gives eligible Plex players a temporary TorBox or Debridge file URL that they can use until it expires. Debridge links are redirected only when Debridge allows it. Ether cannot measure bytes delivered directly by the provider.",
-                },
-                kind: "select",
-                options: [
-                  {
-                    value: "relay",
-                    label: {
-                      source: "Relay through Ether",
-                    },
-                  },
-                  {
-                    value: "redirect",
-                    label: {
-                      source: "Redirect to the provider",
-                    },
-                  },
-                ],
-              },
-            ],
-          },
-          {
             id: "compatibility",
             title: {
               source: "Compatibility",
@@ -415,12 +379,67 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
   },
   {
     kind: "settingsSchema",
+    id: "mediaDelivery",
+    owner: "builtin",
+    label: {
+      source: "Media delivery",
+    },
+    order: 2,
+    meta: {
+      configKey: "server",
+      schema: {
+        groups: [
+          {
+            fields: [
+              {
+                help: {
+                  source:
+                    "Auto sends eligible direct plays straight to the source when it saves upload or helps playback start sooner. Ether’s bandwidth stats exclude bytes delivered directly.",
+                },
+                key: "mediaDelivery",
+                kind: "select",
+                label: {
+                  source: "Delivery",
+                },
+                options: [
+                  {
+                    value: "relay",
+                    label: {
+                      source: "Relay through Ether",
+                    },
+                  },
+                  {
+                    value: "auto",
+                    label: {
+                      source: "Auto",
+                    },
+                  },
+                  {
+                    value: "redirect",
+                    label: {
+                      source: "Redirect to the source",
+                    },
+                  },
+                ],
+              },
+            ],
+            id: "delivery",
+            title: {
+              source: "Media delivery",
+            },
+          },
+        ],
+      },
+    },
+  },
+  {
+    kind: "settingsSchema",
     id: "cache",
     owner: "builtin",
     label: {
       source: "Disk cache",
     },
-    order: 2,
+    order: 3,
     meta: {
       configKey: "cache",
       schema: {
@@ -546,7 +565,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "Names and dates",
     },
-    order: 3,
+    order: 4,
     meta: {
       configKey: "catalog",
       schema: {
@@ -645,7 +664,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "Versions in the app",
     },
-    order: 4,
+    order: 5,
     meta: {
       configKey: "resolver",
       schema: {
@@ -724,7 +743,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "How Ether searches",
     },
-    order: 5,
+    order: 6,
     meta: {
       configKey: "resolver",
       schema: {
@@ -789,7 +808,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "Words and groups",
     },
-    order: 6,
+    order: 7,
     meta: {
       configKey: "resolver",
       schema: {
@@ -846,7 +865,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "Converting for the app",
     },
-    order: 7,
+    order: 8,
     meta: {
       configKey: "transcode",
       schema: {
@@ -1260,7 +1279,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "Trakt",
     },
-    order: 8,
+    order: 9,
     meta: {
       configKey: "trakt",
       schema: {
@@ -1308,7 +1327,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "OpenSubtitles",
     },
-    order: 9,
+    order: 10,
     meta: {
       configKey: "openSubtitles",
       schema: {
@@ -1373,7 +1392,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "Release channel",
     },
-    order: 10,
+    order: 11,
     meta: {
       configKey: "updates",
       schema: {
@@ -1483,7 +1502,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "Test playback with a local file",
     },
-    order: 11,
+    order: 12,
     meta: {
       configKey: "spike",
       schema: {
@@ -1527,7 +1546,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "Chapters and skip markers",
     },
-    order: 12,
+    order: 13,
     meta: {
       configKey: "markers",
       schema: {
@@ -1588,7 +1607,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "Torrent handling",
     },
-    order: 13,
+    order: 14,
     meta: {
       configKey: "debrid",
       schema: {
@@ -1704,7 +1723,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "Downloads",
     },
-    order: 14,
+    order: 15,
     meta: {
       configKey: "downloads",
       schema: {
@@ -1815,7 +1834,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "Personalization",
     },
-    order: 15,
+    order: 16,
     meta: {
       configKey: "personalize",
       schema: {
@@ -1911,7 +1930,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "Trailers & extras",
     },
-    order: 16,
+    order: 17,
     meta: {
       configKey: "extras",
       schema: {
@@ -1993,7 +2012,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
     label: {
       source: "What viewers see",
     },
-    order: 17,
+    order: 18,
     meta: {
       configKey: "server",
       schema: {

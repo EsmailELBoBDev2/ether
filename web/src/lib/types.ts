@@ -466,6 +466,7 @@ export interface EtherConfig {
   posters?: PosterProviderConfig;
   availability?: AvailabilityConfig;
   server: {
+    mediaDelivery?: "relay" | "auto" | "redirect";
     startupAnimation?: boolean;
     port: number;
     consolePort?: number;

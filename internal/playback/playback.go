@@ -126,6 +126,9 @@ type Deps struct {
 	// CachedMarkers optionally supplies cached marker spans for a title/media
 	// without performing network or blocking I/O.
 	CachedMarkers func(key core.RatingKey, info core.MediaInfo) []MarkerSpan
+	// AddonSecrets optionally supplies installed plugin source URLs and secret
+	// values for add-on redirect credential checks. Errors fail closed.
+	AddonSecrets func(context.Context) (urls []string, secrets []string, err error)
 }
 
 // Options tune the manager. Zero values take the defaults noted.
@@ -215,6 +218,9 @@ type Options struct {
 	// without a refresh (default 45s).
 	SessionHeartbeat time.Duration
 	SessionTTL       time.Duration
+	// ValidatePublicURL verifies a direct-delivery redirect destination resolves
+	// only to public addresses (defaults to safefetch.ValidatePublicURL).
+	ValidatePublicURL func(context.Context, string) error
 	// Now is the clock (tests).
 	Now func() time.Time
 }
@@ -273,6 +279,8 @@ func (o *Options) defaults() {
 
 // Manager implements core.Playback.
 type Manager struct {
+	deliveryMu        sync.Mutex
+	deliveryHosts     map[string]redirectHost
 	identityLogs      identityRejectionLogs
 	openFailures      map[core.RatingKey]map[string]bool
 	subtitleScheduled map[string]bool

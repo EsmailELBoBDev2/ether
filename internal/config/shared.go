@@ -232,6 +232,9 @@ func (s *Store) attachShared(ctx context.Context, b SharedBackend, o SharedOptio
 		if migrateExtrasDefaultOn(stored) {
 			dropped = true
 		}
+		if migrateMediaDelivery(stored) {
+			dropped = true
+		}
 		reset := resetPreStandardQuality(stored)
 		settled = normalizeSharedDocument(stored)
 		if !dropped && !reset && len(settled) == 0 {

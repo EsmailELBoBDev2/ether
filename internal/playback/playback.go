@@ -1060,7 +1060,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	arrived, play := m.now(), !deferSupersession || playRequested
 	recordRefusal := play || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx)
 	// A new Auto start must revisit local files after a passive preparation
-	// or a stopped session. Active delivery keeps its existing source.
+	// or a stopped session. A paused seek or resume can reuse its source.
 	recheckLocal := recordRefusal && m.config().Resolver.PreferLocalFiles && !core.DiscNavigation(ctx) &&
 		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
 	fits := func(s *session, prefer string) bool {
@@ -1073,7 +1073,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return s.checkedLocalFiles && s.viewerState != "stopped" && s.viewerState != "paused" && s.stopAt.IsZero() && !s.stoppedBySurface
+		return s.checkedLocalFiles && s.viewerState != "stopped" && s.stopAt.IsZero() && !s.stoppedBySurface
 	}
 	for {
 		id.replacement = false

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -843,7 +844,8 @@ func (e *Engine) withSurfaceRows(ctx context.Context, rows []core.HomeRow, pl *p
 		byKey[s.Plugin+":"+s.ID] = s
 	}
 	for _, r := range pl.rules {
-		if r.Source != SourceSurface || r.row == nil || !r.active(user, hc) || pl.onlyFixed() && r.Mode != core.PlacementPinned {
+		// A list-order page has no pinned rows; a hidden row is already inactive.
+		if r.Source != SourceSurface || r.row == nil || !r.active(user, hc) || pl.onlyFixed() && !pl.page.ListOrder && r.Mode != core.PlacementPinned {
 			continue
 		}
 		key := r.row.Source.Param("surface", "")
@@ -873,8 +875,16 @@ func (e *Engine) withSurfaceRows(ctx context.Context, rows []core.HomeRow, pl *p
 	}
 	// Pinned positions count the surface rows too.
 	if pl.page.ListOrder {
+		// The plan is read again after arranging; a row an owner save removed
+		// in between has no rule and keeps its place at the end.
+		order := func(row core.HomeRow) int {
+			if r := pl.byRow[row.RowID]; r != nil {
+				return r.Order
+			}
+			return math.MaxInt32
+		}
 		slices.SortStableFunc(rows, func(a, b core.HomeRow) int {
-			return pl.byRow[a.RowID].Order - pl.byRow[b.RowID].Order
+			return order(a) - order(b)
 		})
 		limit := pl.maxRows(hc.Device, e.opts.MaxHomeRows)
 		if limit <= 0 {

@@ -742,8 +742,15 @@ func (e *Engine) defaultPage(ctx context.Context, key core.PageKey) core.RowPage
 	}
 	for i, s := range e.opts.Surfaces(ctx) {
 		id := s.Plugin + ":" + s.ID
-		p.Rows = append(p.Rows, core.Row{ID: stableRowID(key, "surface:"+id), Source: core.RowSource{Kind: SourceSurface, Params: map[string]string{"surface": id}},
-			Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2 + i, Audience: core.Audience{Mode: core.AudienceEveryone}}})
+		row := core.Row{ID: stableRowID(key, "surface:"+id), Source: core.RowSource{Kind: SourceSurface, Params: map[string]string{"surface": id}},
+			Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2 + i, Audience: core.Audience{Mode: core.AudienceEveryone}}}
+		if p.ListOrder {
+			// List order ignores positions: the slot in the list is the position.
+			clearPosition(&row.Placement)
+			p.Rows = slices.Insert(p.Rows, min(1+i, len(p.Rows)), row)
+		} else {
+			p.Rows = append(p.Rows, row)
+		}
 		p.Offered = append(p.Offered, "surface:"+id)
 	}
 	return p

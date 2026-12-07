@@ -21,7 +21,7 @@ type DVRSettings struct {
 	PrePad, PostPad time.Duration
 	// MaxBytes caps the recordings folder; 0 is no cap.
 	MaxBytes int64
-	// MinFreeBytes is the free space kept on the disk; 0 keeps none.
+	// MinFreeBytes is the free space kept on the disk; 0 uses the DVR disk floor.
 	MinFreeBytes int64
 }
 
@@ -121,9 +121,8 @@ func (d *dvrRuntime) Replan() { dvrSignal(d.replan) }
 // Wake asks the recorder to look for due jobs now (a job changed).
 func (d *dvrRuntime) Wake() { dvrSignal(d.wake) }
 
-// dvrLoop plans rules and starts due jobs while Live TV runs. Recordings
-// still in progress stop when the service context ends and are finished as
-// partial; the next start resumes jobs whose airing has not ended.
+// dvrLoop plans rules and starts due jobs while Live TV runs. Canceling the
+// service context interrupts active recorders so jobs can resume on restart.
 func (s *Service) dvrLoop() {
 	defer s.wg.Done()
 	d := s.recorder
@@ -135,7 +134,6 @@ func (s *Service) dvrLoop() {
 	for {
 		select {
 		case <-ctx.Done():
-			d.stopAll()
 			return
 		case <-timer.C:
 		case <-d.wake:
@@ -273,18 +271,6 @@ func (d *dvrRuntime) stop(id string) bool {
 	}
 	rec.requestStop()
 	return true
-}
-
-func (d *dvrRuntime) stopAll() {
-	d.mu.Lock()
-	list := make([]*dvrRecorder, 0, len(d.active))
-	for _, r := range d.active {
-		list = append(list, r)
-	}
-	d.mu.Unlock()
-	for _, r := range list {
-		r.requestStop()
-	}
 }
 
 // dvrUser finds the account a job records for. Recording uses that

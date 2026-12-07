@@ -153,9 +153,11 @@ type debridgeCacheResult struct {
 	Files    []debridgeFile `json:"files"`
 }
 
+// state reads a missing "degraded" as false: Debridge omits it when false.
+// A missing "cached" is still no answer.
 func (r debridgeCacheResult) state() CacheState {
 	switch {
-	case r.Cached == nil || r.Degraded == nil || *r.Degraded:
+	case r.Cached == nil || r.Degraded != nil && *r.Degraded:
 		return CacheUnknown
 	case *r.Cached:
 		return CacheCached

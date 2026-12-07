@@ -247,6 +247,7 @@ func (o *programmeOverlays) blend(video []byte, f transcode.RawFormat, now, star
 }
 
 type overlayDecoder struct {
+	source    programmeTiming
 	policy    *broadcastPolicyTag
 	wallStart time.Time
 	format    transcode.RawFormat

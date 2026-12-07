@@ -21,6 +21,7 @@ type programmeSourceResult struct {
 	releaseID  string
 	info       core.MediaInfo
 	sourceWall time.Time
+	offset     time.Duration
 	err        error
 }
 
@@ -99,13 +100,14 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 
 	// Readiness is queried only from bounded local evidence. A concurrently
 	// finishing active-viewer validation may make a substitute eligible here.
-	launchReady := func() {
+	launchReady := func() bool {
 		if pinned || !hasReady {
-			return
+			return false
 		}
+		pending := false
 		for _, candidate := range candidates {
 			if attempts >= 3 {
-				return
+				return false
 			}
 			if tried[candidate.Item.Key] || candidate.Item.Key == programme.Item.Key || !p.s.allowed(ctx, &p.user, c, &candidate) {
 				continue
@@ -119,10 +121,13 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 			p.sourceMu.Unlock()
 			if id, ok := ready.ChannelReadyRelease(ctx, &p.user, candidate.Item.Key, cc); ok {
 				start(candidate, id)
+			} else {
+				pending = true
 			}
 		}
+		return pending && attempts < 3
 	}
-	launchReady()
+	pending := launchReady()
 	poll := time.NewTicker(time.Second)
 	defer poll.Stop()
 	prefer := time.NewTimer(programmeSourcePreference)
@@ -136,7 +141,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 			backup = nil
 			break
 		}
-		if active == 0 && (!hasReady || pinned) {
+		if active == 0 && !pending {
 			break
 		}
 		select {
@@ -163,7 +168,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 				backup = nil
 			}
 		case <-poll.C:
-			launchReady()
+			pending = launchReady()
 		case <-ctx.Done():
 			last = ctx.Err()
 			if backup != nil {
@@ -194,7 +199,15 @@ settled:
 	if winner.candidate.Item.Key != programme.Item.Key {
 		p.s.latchProgramme(winner.candidate)
 	}
-	d := &overlayDecoder{policy: p.s.programmePolicy(parent, winner.candidate), Decoder: winner.decoder, wallStart: winner.sourceWall, format: p.format, overlays: p.prepareProgrammeOverlays(parent, programme, winner.info.Chapters)}
+	duration := winner.info.Duration
+	if winner.info.Estimated {
+		// The fallback duration comes from the same catalogue as the slot.
+		duration = 0
+	}
+	d := &overlayDecoder{source: programmeTiming{
+		duration: duration, estimated: winner.info.DurationEstimated, offset: winner.offset,
+		sourceOffset: winner.candidate.sourceOffset,
+	}, policy: p.s.programmePolicy(parent, winner.candidate), Decoder: winner.decoder, wallStart: winner.sourceWall, format: p.format, overlays: p.prepareProgrammeOverlays(parent, programme, winner.info.Chapters)}
 	return d, winner.release, nil
 }
 
@@ -274,8 +287,17 @@ func (p *scheduleBroadcastPlanner) openProgrammeCandidate(ctx, parent context.Co
 		offset = programme.Offset(at)
 	}
 	result.candidate = candidate
-	if ps.Info.Duration > 0 && offset >= ps.Info.Duration {
-		result.err = fmt.Errorf("programme offset %s exceeds source duration %s", offset, ps.Info.Duration)
+	result.offset = offset
+	info := ps.Info
+	// Source preparation can return its estimate while a probe finishes.
+	// Use the latest facts before opening either an indexed or a regular input.
+	if info.Estimated || info.DurationEstimated || info.Duration <= 0 {
+		if latest, ok := p.s.o.Playback.Session(ps.ID); ok && !latest.Info.Estimated {
+			info = latest.Info
+		}
+	}
+	if info.Duration > 0 && offset >= info.Duration {
+		result.err = fmt.Errorf("programme offset %s reaches source duration %s", offset, info.Duration)
 		return
 	}
 	result.sourceWall = time.Now()
@@ -302,7 +324,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeCandidate(ctx, parent context.Co
 		result.err = ctx.Err()
 		return
 	}
-	audio := p.s.programmeAudioTrack(ctx, &p.user, ps.Info, candidate.Item.Key)
+	audio := p.s.programmeAudioTrack(ctx, &p.user, info, candidate.Item.Key)
 	result.decoder, result.err = p.runner.StartDecoder(life, transcode.DecoderRequest{SessionID: group + "-" + candidate.ID + "-" + strconv.FormatUint(uint64(candidate.Item.Key), 10), InputURL: input, Offset: trim, Seeked: seeked, Format: p.format, AudioIndex: audio})
 	if result.err != nil {
 		return
@@ -318,11 +340,11 @@ func (p *scheduleBroadcastPlanner) openProgrammeCandidate(ctx, parent context.Co
 	result.decoder = &primedProgrammeDecoder{Decoder: result.decoder, first: &first}
 	if programme.naturalBreaks && p.s.o.BreakAnalyzer != nil && candidate.Item.Key.Kind() == core.KindEpisode {
 		input := markers.PlaybackBreakInput(ps)
-		input.Info = core.MediaInfo{Duration: ps.Info.Duration, Size: ps.Info.Size, Estimated: ps.Info.Estimated}
+		input.Info = core.MediaInfo{Duration: info.Duration, Size: info.Size, Estimated: info.Estimated}
 		if input.Revision != "" {
-			result.decoder = &breakTapDecoder{Decoder: result.decoder, tap: markers.NewBreakTap(ps.Info.Duration), input: input, format: p.format, at: offset, output: p.s.breakObserved}
+			result.decoder = &breakTapDecoder{Decoder: result.decoder, tap: markers.NewBreakTap(info.Duration), input: input, format: p.format, at: offset, output: p.s.breakObserved}
 		}
 	}
-	result.info = ps.Info
+	result.info = info
 	return
 }

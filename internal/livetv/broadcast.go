@@ -56,6 +56,7 @@ const broadcastDVR = 30 * time.Minute
 // broadcastPlan is immutable. Open performs blocking resolution away from the
 // frame clock. Its release closes the playback/provider reservation exactly once.
 type broadcastPlan struct {
+	blockID                string
 	mediaKey               core.RatingKey
 	sourceOffset           time.Duration
 	interstitial, fallback bool
@@ -92,8 +93,11 @@ type broadcastMomentInput struct {
 }
 type broadcastInput struct {
 	policy                  *broadcastPolicyTag
+	source                  programmeTiming
+	decodedFrames           int64 // written before sending the terminal error
 	logger                  *slog.Logger
 	openedAt, outputOrigin  time.Time
+	readyAt                 time.Time // published with the first frame
 	wallStart               time.Time
 	parkedDuration          atomic.Int64
 	fpsNum, fpsDen          int
@@ -149,33 +153,33 @@ func (i *broadcastInput) run(plan broadcastPlan) {
 		}
 	}()
 	frameNo := int64(0)
-	ready := false
 	for {
 		frame, err := i.decoder.Next(i.ctx)
 		if err != nil {
+			i.decodedFrames = frameNo
 			select {
 			case i.errs <- err:
 			default:
 			}
 			return
 		}
+		frameNo++
 		if !i.wallStart.IsZero() {
 			now := time.Now()
 			frameDur := time.Second * time.Duration(i.fpsDen) / time.Duration(i.fpsNum)
-			at := i.wallStart.Add(time.Duration(i.parkedDuration.Load())).Add(time.Duration(frameNo) * frameDur)
-			frameNo++
+			at := i.wallStart.Add(time.Duration(i.parkedDuration.Load())).Add(time.Duration(frameNo-1) * frameDur)
 			// Admit the first picture even when opening/decoding took longer
 			// than one frame. Otherwise a reader below real time discards every
 			// picture forever, so playout never starts its running stall timer.
-			if ready && at.Add(frameDur).Before(now) {
+			if !i.readyAt.IsZero() && at.Add(frameDur).Before(now) {
 				frame.ReleaseVideo()
 				continue
 			}
 		}
-		if !ready {
-			ready = true
+		if i.readyAt.IsZero() {
+			i.readyAt = time.Now()
 			if i.logger != nil {
-				i.logger.Debug("broadcast decoder ready", "input", plan.id, "programme", plan.programme, "prepareLatency", time.Since(i.openedAt), "sinceOutputStart", time.Since(i.outputOrigin))
+				i.logger.Debug("broadcast decoder ready", "input", plan.id, "programme", plan.programme, "prepareLatency", i.readyAt.Sub(i.openedAt), "sinceOutputStart", i.readyAt.Sub(i.outputOrigin))
 			}
 		}
 		select {
@@ -1132,6 +1136,7 @@ func (b *broadcast) step(now time.Time) bool {
 					b.next = nil
 				}
 				b.current.parkedDuration.Add(int64(plan.start.Sub(b.current.plan.end)))
+				b.current.source.sourceOffset += plan.sourceOffset - b.current.plan.sourceOffset
 				b.current.plan = plan
 				b.current.policy = plan.policy
 				b.later[id] = b.current
@@ -1196,7 +1201,12 @@ func (b *broadcast) step(now time.Time) bool {
 		}
 	}
 	if b.next != nil && (next == nil || b.next.plan.id != next.id) {
-		b.closeInput(b.next)
+		id := b.next.plan.id
+		if _, upcoming := b.future[id]; upcoming && b.later[id] == nil {
+			b.later[id] = b.next
+		} else {
+			b.closeInput(b.next)
+		}
 		b.next = nil
 	}
 	if b.current == nil || (b.current.stalledNoted && b.replacing == nil) {
@@ -1306,8 +1316,14 @@ func (b *broadcast) step(now time.Time) bool {
 					if source, ok := b.current.decoder.(interface{ Aired(transcode.RawFrame) }); ok {
 						source.Aired(frame)
 					}
-					if b.current.lastFrameAt.IsZero() && current.programme {
-						b.logger.Debug("broadcast programme first aired", "input", current.id, "prepareLatency", time.Since(b.current.openedAt), "sinceOutputStart", time.Since(b.created), "mediaTime", now.Sub(b.origin))
+					firstPicture := b.current.lastFrameAt.IsZero()
+					if current.programme && (firstPicture || b.freshAt.IsZero()) {
+						if planner, ok := b.planner.(*scheduleBroadcastPlanner); ok {
+							planner.noteProgrammeDuration(current, b.current.source, now)
+						}
+					}
+					if firstPicture && current.programme {
+						b.logger.Debug("broadcast programme first aired", "input", current.id, "prepareLatency", b.current.readyAt.Sub(b.current.openedAt), "readyToAir", time.Since(b.current.readyAt), "sinceOutputStart", time.Since(b.created), "mediaTime", now.Sub(b.origin))
 						if handoff, ok := b.planner.(interface {
 							noteHandoff(core.RatingKey, time.Duration, time.Time)
 						}); ok {
@@ -1388,7 +1404,9 @@ func (b *broadcast) step(now time.Time) bool {
 			select {
 			case err := <-b.current.errs:
 				if !b.current.stalledNoted {
-					if errors.Is(err, io.EOF) && current.interstitial && !current.end.After(now.Add(broadcastStall)) {
+					if errors.Is(err, io.EOF) && b.finishedProgramme(current, b.current, now) {
+						b.retry[current.id] = current.end
+					} else if errors.Is(err, io.EOF) && current.interstitial && !current.end.After(now.Add(broadcastStall)) {
 						// A finite clip that runs out within the stall bridge of its
 						// rounded slot ended normally: its last picture holds to the
 						// boundary rather than latching the live fallback.
@@ -1513,6 +1531,11 @@ func (b *broadcast) step(now time.Time) bool {
 		frame.SetVideoFrom(b.lastFrame)
 		frame.PolicyTags = b.lastFrame.PolicyTags
 		mode = "hold"
+		if current.interstitial && b.mode == current.id {
+			// A late graphics frame repeats this moment's own picture.
+			// Keep the same element and audio transition across that tick.
+			mode = current.id
+		}
 	}
 	if fresh || !current.programme || !now.Before(b.continuationUntil) {
 		b.closeInput(b.continuation)
@@ -1643,7 +1666,14 @@ func (b *broadcast) step(now time.Time) bool {
 			if b.tick == 0 && time.Since(b.created) < b.openingHoldBudget() {
 				return false
 			}
-			frame.Video = b.black
+			frame.SetVideoFrom(b.lastFrame)
+			frame.PolicyTags = b.lastFrame.PolicyTags
+			if frame.Video == nil {
+				frame.Video = b.black
+			}
+		}
+		if current.liveMoment && !momentFallback {
+			mode = current.id
 		}
 		b.burstReady = true
 	}
@@ -1828,6 +1858,7 @@ func newBroadcastInput(parent context.Context, plan broadcastPlan, d transcode.D
 	}
 	input := &broadcastInput{ctx: ctx, cancel: cancel, decoder: d, release: release, plan: plan, frames: make(chan transcode.RawFrame, capacity), errs: make(chan error, 1), activate: make(chan struct{})}
 	if decoder, ok := d.(*overlayDecoder); ok {
+		input.source = decoder.source
 		input.policy = decoder.policy
 		input.overlays = decoder.overlays
 		input.wallStart = decoder.wallStart

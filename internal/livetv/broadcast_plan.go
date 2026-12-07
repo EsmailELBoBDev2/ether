@@ -40,6 +40,7 @@ type scheduleBroadcastPlanner struct {
 	requests     chan time.Time
 	lastRequest  time.Time
 	window       []Programme
+	shortAirings map[string]programmeTail
 	overlayMu    sync.Mutex
 	overlayCards map[string]*programmeOverlays
 	overlayBug   *videoOverlay
@@ -138,6 +139,11 @@ func (p *scheduleBroadcastPlanner) plans(now time.Time) (broadcastPlan, *broadca
 		default:
 		}
 	}
+	for id, tail := range p.shortAirings {
+		if !now.Before(tail.end) {
+			delete(p.shortAirings, id)
+		}
+	}
 	current := broadcastPlan{id: "screen-" + p.channel.ID}
 	var next *broadcastPlan
 	for _, programme := range p.window {
@@ -147,6 +153,12 @@ func (p *scheduleBroadcastPlanner) plans(now time.Time) (broadcastPlan, *broadca
 		plan := p.programme(programme, now)
 		if !now.Before(programme.Start) && now.Before(programme.End) {
 			current = plan
+			if tail, ok := p.tailPlan(plan.id); ok {
+				if now.Before(tail.start) {
+					return current, &tail
+				}
+				current = tail
+			}
 		} else if programme.Start.After(now) {
 			next = &plan
 			break
@@ -164,6 +176,11 @@ func (p *scheduleBroadcastPlanner) prewarmPlans(now time.Time) []broadcastPlan {
 	for _, programme := range p.window {
 		if !now.Before(programme.Start) && now.Before(programme.End) {
 			inPod = programme.Item.Key == 0 && programme.Item.Slate != offAirSlate
+			if len(p.shortAirings) > 0 {
+				if tail, ok := p.shortAirings[broadcastProgrammeID(programme)]; ok && !now.Before(tail.start) {
+					inPod = true
+				}
+			}
 			break
 		}
 	}
@@ -201,7 +218,7 @@ func (p *scheduleBroadcastPlanner) programme(programme Programme, plannedAt ...t
 	if isInterstitial && programme.Item.ReelClipID == "" && p.s != nil {
 		_, liveMoment = p.s.o.Graphics.(liveMomentSource)
 	}
-	plan := broadcastPlan{mediaKey: programme.Item.Key, sourceOffset: programme.sourceOffset, interstitial: isInterstitial, liveMoment: liveMoment, fallback: programme.graphicsFallback, element: element, policy: programme.policyTag, programme: programme.Item.Key != 0, id: broadcastProgrammeID(programme), start: programme.Start, end: programme.End}
+	plan := broadcastPlan{blockID: programme.BlockID, mediaKey: programme.Item.Key, sourceOffset: programme.sourceOffset, interstitial: isInterstitial, liveMoment: liveMoment, fallback: programme.graphicsFallback, element: element, policy: programme.policyTag, programme: programme.Item.Key != 0, id: broadcastProgrammeID(programme), start: programme.Start, end: programme.End}
 	if plan.programme {
 		plan.failed = func(error) time.Time {
 			retry := p.s.o.Now().Add(15 * time.Second)

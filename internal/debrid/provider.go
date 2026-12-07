@@ -245,6 +245,9 @@ type DirectLink struct {
 	// zero keeps linkMargin before Expires.
 	refreshAt time.Time
 	noCache   bool // valid for the active source only
+	// redirectable: the provider vouches that a player can fetch URL
+	// itself (Debridge's "redirectable"). TorBox needs no such mark.
+	redirectable bool
 }
 
 // Account is what the admin test reports.

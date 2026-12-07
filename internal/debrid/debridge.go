@@ -298,34 +298,35 @@ func (e *debridgeSlateError) Error() string {
 }
 func (e *debridgeSlateError) Unwrap() error { return e.cause }
 
-func (p *debridge) streams(ctx context.Context, hash, src string) ([]File, time.Time, time.Time, error) {
+func (p *debridge) streams(ctx context.Context, hash, src string) ([]File, time.Time, time.Time, bool, error) {
 	if src == "" {
 		src = bareMagnet(hash)
 	} else if !strings.HasPrefix(strings.ToLower(src), "magnet:?") {
 		src = bareMagnet(src)
 	}
 	if src == "" || utf8.RuneCountInString(src) > 4096 {
-		return nil, time.Time{}, time.Time{}, errors.New("debridge: source must be a magnet of at most 4096 characters")
+		return nil, time.Time{}, time.Time{}, false, errors.New("debridge: source must be a magnet of at most 4096 characters")
 	}
 	body, _ := json.Marshal(struct {
 		Src      string `json:"src"`
 		Consumer string `json:"consumer"`
 	}{src, debridgeConsumer})
 	if len(body) > 16<<10 {
-		return nil, time.Time{}, time.Time{}, errors.New("debridge: streams body exceeds 16 KiB")
+		return nil, time.Time{}, time.Time{}, false, errors.New("debridge: streams body exceeds 16 KiB")
 	}
 	var reply struct {
 		Files           []debridgeFile `json:"files"`
 		TTLSeconds      int64          `json:"ttl_seconds"`
 		Transient       bool           `json:"transient"`
 		TransientReason string         `json:"transient_reason"`
+		Redirectable    bool           `json:"redirectable"`
 	}
-	// Direct delivery is restricted to approved provider kinds. Debridge
-	// always uses the relay, including when redirectable is false.
+	// A player may be handed these links directly only when Debridge says
+	// so (redirectable) and the answer is not a slate (transient).
 	ctx, cancel := context.WithTimeout(ctx, debridgeStreamTimeout)
 	defer cancel()
 	if err := p.do(ctx, p.streamClient, http.MethodPost, "/v1/streams", body, &reply); err != nil {
-		return nil, time.Time{}, time.Time{}, err
+		return nil, time.Time{}, time.Time{}, false, err
 	}
 	if reply.Transient {
 		reason := cleanDiagnostic(reply.TransientReason, p.key)
@@ -340,7 +341,7 @@ func (p *debridge) streams(ctx context.Context, hash, src string) ([]File, time.
 		default:
 			cause = ErrTransient
 		}
-		return nil, time.Time{}, time.Time{}, &debridgeSlateError{reason, cause}
+		return nil, time.Time{}, time.Time{}, false, &debridgeSlateError{reason, cause}
 	}
 	var expires, refresh time.Time
 	if reply.TTLSeconds > 0 {
@@ -348,7 +349,7 @@ func (p *debridge) streams(ctx context.Context, hash, src string) ([]File, time.
 		expires = p.opts.Now().Add(ttl)
 		refresh = shortLinkRefresh(expires, ttl)
 	}
-	return debridgeFiles(reply.Files, true), expires, refresh, nil
+	return debridgeFiles(reply.Files, true), expires, refresh, reply.Redirectable, nil
 }
 
 func (p *debridge) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
@@ -360,7 +361,7 @@ func (p *debridge) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, 
 		}
 	}
 	hash := normalizeBareHash(req.InfoHash)
-	files, expires, refresh, err := p.streams(ctx, hash, req.Magnet)
+	files, expires, refresh, redirectable, err := p.streams(ctx, hash, req.Magnet)
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +372,7 @@ func (p *debridge) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, 
 	if err != nil {
 		return nil, err
 	}
-	dl := DirectLink{URL: chosen.Link, Size: chosen.Size, Expires: expires, refreshAt: refresh, noCache: expires.IsZero()}
+	dl := DirectLink{URL: chosen.Link, Size: chosen.Size, Expires: expires, refreshAt: refresh, noCache: expires.IsZero(), redirectable: redirectable}
 	chosen.Link = ""
 	return &Acquired{TorrentID: hash, File: chosen, direct: &dl}, nil
 }
@@ -385,13 +386,13 @@ func (p *debridge) Link(ctx context.Context, h Handle) (DirectLink, error) {
 	if hash == "" {
 		hash = h.TorrentID
 	}
-	files, expires, refresh, err := p.streams(ctx, hash, h.Magnet)
+	files, expires, refresh, redirectable, err := p.streams(ctx, hash, h.Magnet)
 	if err != nil {
 		return DirectLink{}, err
 	}
 	for _, f := range files {
 		if f.Path == h.Path && (f.Size == h.Size || f.Size <= 0 || h.Size <= 0) {
-			return DirectLink{URL: f.Link, Size: max(f.Size, h.Size), Expires: expires, refreshAt: refresh, noCache: expires.IsZero()}, nil
+			return DirectLink{URL: f.Link, Size: max(f.Size, h.Size), Expires: expires, refreshAt: refresh, noCache: expires.IsZero(), redirectable: redirectable}, nil
 		}
 	}
 	return DirectLink{}, fmt.Errorf("debridge: %s: %w", h.Path, errFileMissing)

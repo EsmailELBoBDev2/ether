@@ -3,8 +3,10 @@ package debrid
 // Direct delivery: handing a client the provider's own link for a file instead
 // of streaming its bytes through Ether (core.DirectURLSource).
 //
-// The first version vouches for one shape only: a provider-issued TorBox HTTPS
-// link, on the route the file was minted onto. A direct HTTP stream is read
+// Two shapes qualify: a provider-issued TorBox HTTPS link, and a Debridge
+// HTTPS link that Debridge marked redirectable (never a slate: a transient
+// answer is an error before any link exists). Either must stand on the route
+// the file was minted onto. A direct HTTP stream is read
 // through a safefetch guard with the addon's own request headers, and a plugin
 // provider mints its URL for Ether's client — neither promises a player can
 // fetch it unaided. A replay edge is excluded deliberately: Ether reads that
@@ -15,6 +17,7 @@ package debrid
 import (
 	"net/url"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -27,7 +30,7 @@ func (s *httpSource) DirectURL() (core.DirectSourceLink, bool) {
 	f.mu.Lock()
 	p, unavailable := f.pl, f.closed || f.expiredGen == f.gen
 	f.mu.Unlock()
-	if unavailable || p.Kind != "torbox" || p.Provider == "" || p.OnReplayEdge || p.Zip != nil || !f.e.svc.fresh(p) {
+	if unavailable || !directKind(p) || p.Provider == "" || p.OnReplayEdge || p.Zip != nil || !f.e.svc.fresh(p) {
 		return core.DirectSourceLink{}, false
 	}
 	dest, err := url.Parse(p.URL)
@@ -38,4 +41,16 @@ func (s *httpSource) DirectURL() (core.DirectSourceLink, bool) {
 	// something and buys nothing. Edge is for the log, which must not carry the
 	// signature.
 	return core.DirectSourceLink{URL: p.URL, Provider: s.Origin(), Edge: dest.Host, Expires: p.Expires}, true
+}
+
+// directKind reports whether the provider vouches that a player can fetch the
+// link unaided.
+func directKind(p Payload) bool {
+	switch p.Kind {
+	case config.DebridTorBox:
+		return true
+	case config.DebridDebridge:
+		return p.Redirectable
+	}
+	return false
 }

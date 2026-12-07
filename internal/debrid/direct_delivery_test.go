@@ -73,6 +73,15 @@ func TestHTTPSourceDirectURL(t *testing.T) {
 			expired: true,
 		},
 		{
+			name: "debridge link it marked redirectable",
+			pl:   Payload{Kind: config.DebridDebridge, Provider: "debridge-0", URL: "https://cdn.example/Movie.mkv?sig=1", Expires: fresh, Redirectable: true},
+			want: true, edge: "cdn.example",
+		},
+		{
+			name: "debridge link it did not mark redirectable",
+			pl:   Payload{Kind: config.DebridDebridge, Provider: "debridge-0", URL: "https://cdn.example/Movie.mkv?sig=1", Expires: fresh},
+		},
+		{
 			// Ether reads a replay edge with redirects refused; a player sent
 			// there reaches a host Ether itself would not follow.
 			name: "link stood on a replay edge",
@@ -144,7 +153,11 @@ func TestHTTPSourceDirectURL(t *testing.T) {
 				}
 				return
 			}
-			want := core.DirectSourceLink{URL: tc.pl.URL, Provider: "TorBox", Edge: tc.edge, Expires: tc.pl.Expires}
+			provider := "TorBox"
+			if tc.pl.Kind == config.DebridDebridge {
+				provider = "Debridge"
+			}
+			want := core.DirectSourceLink{URL: tc.pl.URL, Provider: provider, Edge: tc.edge, Expires: tc.pl.Expires}
 			if got != want {
 				t.Errorf("DirectURL() = %+v, want %+v", got, want)
 			}

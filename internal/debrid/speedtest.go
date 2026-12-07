@@ -80,7 +80,7 @@ func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool) speedt
 			}
 			return r
 		}
-		p.URL, p.OnReplayEdge = dl.URL, false
+		p.URL, p.OnReplayEdge, p.Redirectable = dl.URL, false, dl.redirectable
 	}
 
 	test, cancel := context.WithTimeout(ctx, speedtest.Duration)

@@ -70,7 +70,10 @@ type Payload struct {
 	// signed. Media reads on such a link refuse redirects: a followed hop
 	// would receive the signed URL as Go's Referer header, token included,
 	// from an authority the provider never approved.
-	OnReplayEdge bool                `json:"onReplayEdge,omitempty"`
+	OnReplayEdge bool `json:"onReplayEdge,omitempty"`
+	// Redirectable records the provider's promise that a player can fetch
+	// URL unaided (Debridge). It travels with URL and is replaced with it.
+	Redirectable bool                `json:"redirectable,omitempty"`
 	Target       *core.ReleaseTarget `json:"target,omitempty"`
 	Release      string              `json:"release,omitempty"` // release name, for logs
 	// Direct HTTP streams (Kind KindHTTP, direct.go): Link is the addon's

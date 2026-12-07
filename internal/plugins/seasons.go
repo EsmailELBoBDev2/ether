@@ -60,6 +60,9 @@ type SeasonOccasion struct {
 	Greeting string  `json:"greeting,omitempty"`
 	Since    int     `json:"since,omitempty"`
 	Viewers  []int64 `json:"viewers,omitempty"`
+	// Locked keeps the occasion on for every viewer: it is listed on
+	// /ether/me but cannot be switched off there.
+	Locked bool `json:"locked,omitempty"`
 }
 
 // SeasonsReply is the body a seasons route returns.
@@ -284,7 +287,7 @@ func pickSeason(replies map[string]SeasonsReply, viewerID int64, surface string,
 			if len(o.Viewers) > 0 && (viewerID == 0 || !slices.Contains(o.Viewers, viewerID)) {
 				continue
 			}
-			if viewerID > 0 && reply.ViewerChoice && prefs.hides(id, o.ID) {
+			if viewerID > 0 && reply.ViewerChoice && !o.Locked && prefs.hides(id, o.ID) {
 				continue
 			}
 			if !o.When.Allows(now) {

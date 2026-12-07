@@ -89,6 +89,17 @@ var known = func() map[string]bool {
 	return m
 }()
 
+// changeForView maps each View permission to its stronger permission.
+var changeForView = func() map[string]string {
+	m := map[string]string{}
+	for _, group := range Catalog {
+		if len(group.Permissions) == 2 {
+			m[group.Permissions[0]] = group.Permissions[1]
+		}
+	}
+	return m
+}()
+
 // Known reports whether p is a permission.
 func Known(p string) bool { return known[p] }
 
@@ -97,12 +108,11 @@ func (r Role) Has(p string) bool {
 	if r.FullAccess {
 		return true
 	}
-	for _, have := range r.Permissions {
-		if have == p {
-			return true
-		}
+	if slices.Contains(r.Permissions, p) {
+		return true
 	}
-	return false
+	change, ok := changeForView[p]
+	return ok && slices.Contains(r.Permissions, change)
 }
 
 // Permission classifies a registered route. An empty result is denied and
@@ -199,15 +209,7 @@ func (r Role) Allows(method, pattern string) bool {
 	if p == "" || p == OwnerOnly {
 		return false
 	}
-	if r.Has(p) {
-		return true
-	}
-	for _, g := range Catalog {
-		if len(g.Permissions) == 2 && g.Permissions[0] == p {
-			return r.Has(g.Permissions[1])
-		}
-	}
-	return false
+	return r.Has(p)
 }
 
 func groupFor(segment string) (Group, bool) {

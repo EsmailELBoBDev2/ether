@@ -82,6 +82,20 @@ describe("Admins page", () => {
     fireEvent.click(screen.getByRole("button", { name: "New role" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "Helpers" } });
+    for (const [group, changeLabel] of [
+      ["Activity", "Stop and manage streams"],
+      ["Viewers", "Change"],
+    ] as const) {
+      const permissions = within(within(dialog).getByRole("group", { name: new RegExp(group) }));
+      const view = permissions.getByRole("checkbox", { name: "View" });
+      const change = permissions.getByRole("checkbox", { name: changeLabel });
+      fireEvent.click(change);
+      expect(view).toBeChecked();
+      expect(change).toBeChecked();
+      fireEvent.click(view);
+      expect(view).not.toBeChecked();
+      expect(change).not.toBeChecked();
+    }
     const all = within(dialog).getByRole("checkbox", { name: "All of Activity" });
     fireEvent.click(all);
     expect((all as HTMLInputElement).checked).toBe(true);

@@ -114,17 +114,26 @@ func Normalize(r Role) (Role, error) {
 		r.Permissions = []string{}
 		return r, nil
 	}
+	r.Permissions = normalizePermissions(r.Permissions)
+	return r, nil
+}
+
+func normalizePermissions(permissions []string) []string {
 	seen := map[string]bool{}
-	perms := []string{}
-	for _, p := range r.Permissions {
+	perms := make([]string, 0, len(permissions))
+	for _, p := range permissions {
 		if Known(p) && !seen[p] {
 			seen[p] = true
 			perms = append(perms, p)
 		}
 	}
+	for view, change := range changeForView {
+		if seen[change] && !seen[view] {
+			perms = append(perms, view)
+		}
+	}
 	slices.Sort(perms)
-	r.Permissions = perms
-	return r, nil
+	return perms
 }
 
 // Roles lists every role with its member count.
@@ -168,6 +177,7 @@ func scanRole(scan func(...any) error) (Role, error) {
 	r.FullAccess = co != 0
 	r.Permissions = []string{}
 	_ = json.Unmarshal([]byte(perms), &r.Permissions)
+	r.Permissions = normalizePermissions(r.Permissions)
 	return r, nil
 }
 

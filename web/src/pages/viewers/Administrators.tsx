@@ -358,6 +358,11 @@ export function RoleEditor({
   canHold: (permission: string) => boolean;
 }) {
   const held = new Set(draft.permissions);
+  for (const {
+    permissions: [view, change],
+  } of catalog) {
+    if (view && change && held.has(change)) held.add(view);
+  }
   const setMany = (perms: string[], on: boolean) => {
     const next = new Set(held);
     for (const p of perms) {
@@ -402,6 +407,11 @@ export function RoleEditor({
       {draft.fullAccess ? null : (
         <div className="grid gap-3 sm:grid-cols-2">
           {catalog.map((group) => {
+            const [view, change] = group.permissions;
+            const setOne = (permission: string, checked: boolean) => {
+              const changesPair = view && change && permission === (checked ? change : view);
+              setMany(changesPair ? [view, change] : [permission], checked);
+            };
             const on = group.permissions.filter((p) => held.has(p)).length;
             const all = on === group.permissions.length;
             return (
@@ -427,7 +437,7 @@ export function RoleEditor({
                         type="checkbox"
                         checked={held.has(p)}
                         disabled={!canHold(p)}
-                        onChange={(e) => setMany([p], e.currentTarget.checked)}
+                        onChange={(e) => setOne(p, e.currentTarget.checked)}
                       />
                       {permissionLabel(p)}
                     </label>

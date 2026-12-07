@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	_ "github.com/braedonsaunders/ether/internal/identity"
@@ -11,7 +12,7 @@ import (
 )
 
 func TestRoleAllows(t *testing.T) {
-	mod := Role{Permissions: []string{"viewers.view", "activity.view", "activity.control", "logs.view"}}
+	mod := Role{Permissions: []string{"viewers.view", "activity.control", "library.manage", "logs.view"}}
 	co := Role{FullAccess: true}
 	cases := []struct {
 		role         Role
@@ -20,6 +21,8 @@ func TestRoleAllows(t *testing.T) {
 	}{
 		{mod, "GET", "/api/bootstrap", true},
 		{mod, "GET", "/api/viewers", true},
+		{mod, "GET", "/api/status", true},
+		{mod, "GET", "/api/libraries", true},
 		{mod, "DELETE", "/api/viewers/7", false},
 		{mod, "POST", "/api/activity/sessions/abc/stop", true},
 		{mod, "GET", "/api/config/server", false},
@@ -46,7 +49,7 @@ func TestRoleAllows(t *testing.T) {
 }
 
 func TestCanGrant(t *testing.T) {
-	mod := Role{Permissions: []string{"viewers.view", "viewers.manage", "admins.manage"}}
+	mod := Role{Permissions: []string{"viewers.manage", "admins.manage"}}
 	if !CanGrant(mod, false, Role{Permissions: []string{"viewers.view"}}) {
 		t.Fatal("a manager may hand out what they hold")
 	}
@@ -62,8 +65,9 @@ func TestCanGrant(t *testing.T) {
 }
 
 func TestNormalize(t *testing.T) {
-	r, err := Normalize(Role{Name: "  Viewer access ", Color: "#AA00ff", Permissions: []string{"viewers.view", "nope", "viewers.view", "activity.view"}})
-	if err != nil || r.Name != "Viewer access" || len(r.Permissions) != 2 || r.Permissions[0] != "activity.view" {
+	r, err := Normalize(Role{Name: "  Viewer access ", Color: "#AA00ff", Permissions: []string{"library.manage", "nope", "library.manage", "activity.control", "activity.view"}})
+	want := []string{"activity.control", "activity.view", "library.manage", "library.view"}
+	if err != nil || r.Name != "Viewer access" || !slices.Equal(r.Permissions, want) {
 		t.Fatalf("normalize: %+v %v", r, err)
 	}
 	if _, err := Normalize(Role{Name: ""}); !errors.Is(err, ErrInvalid) {

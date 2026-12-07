@@ -57,13 +57,13 @@ func (h *Handler) admitAdministrator(r *http.Request, role admins.Role) bool {
 func administratorStatus(role admins.Role, name string) bool {
 	switch name {
 	case "sessions":
-		return role.Has("activity.view") || role.Has("activity.control")
+		return role.Has("activity.view")
 	case "cache", "providers", "indexers":
-		return role.Has("sources.view") || role.Has("sources.manage")
+		return role.Has("sources.view")
 	case "catalog":
-		return role.Has("library.view") || role.Has("library.manage")
+		return role.Has("library.view")
 	case "hwaccel":
-		return role.Has("server.view") || role.Has("server.manage")
+		return role.Has("server.view")
 	default:
 		return false
 	}

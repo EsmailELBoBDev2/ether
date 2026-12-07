@@ -1228,6 +1228,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 		if resolved == nil && route.retry(ctx, resolveErr) {
 			route.first = trace
+			route.failedPreference = failedPreference
+			route.pinStatus = trace.PinStatus
 			return
 		}
 		if resolved != nil {
@@ -1258,12 +1260,19 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	for _, id := range req.Exclude {
 		exclude[id] = true
 	}
+	if route != nil && route.fallback && route.failedPreference != "" {
+		exclude[route.failedPreference] = true
+		failedPreference = route.failedPreference
+	}
 
 	// A preferred pin leads Auto unless it already failed. A strict pin
 	// retains its existing precedence relative to saved viewer choices.
 	pin, pinNote := s.pinForResolve(req)
-	if pin != nil && !route.allows(pin.Release) {
+	if pin != nil && !route.allowsExplicit(pin.Release) {
 		pin, pinNote = nil, ""
+	}
+	if route != nil && route.fallback && route.pinStatus != "" && pinNote == "" {
+		pinNote = route.pinStatus
 	}
 	if pin != nil {
 		core.NotePrivate(ctx, []core.Release{pin.Release}) // a stored pin's privacy counts after a restart
@@ -1290,7 +1299,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			selector, slotRelease = req.Prefer, pinID
 		}
 		req.Prefer, req.PreferredOnly = pinID, true
-		out, err := s.resolvePreferred(ctx, req, pin, cands, &trace, 1)
+		pinCtx := ctx
+		if route != nil && !route.only {
+			pinCtx = context.WithValue(ctx, usenetRoutingKey{}, (*usenetRouting)(nil))
+		}
+		out, err := s.resolvePreferred(pinCtx, req, pin, cands, &trace, 1)
 		if err != nil || out.resolution == nil {
 			if ctx.Err() != nil || errors.Is(err, core.ErrForegroundOnly) || errors.Is(err, core.ErrPreparing) {
 				return nil, err
@@ -1349,7 +1362,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		exclude[failedPreference] = true
 	}
 	titleVC := s.viewerTitleChoiceForResolve(req, exclude)
-	if titleVC != nil && !route.allows(titleVC.Release) {
+	if titleVC != nil && !route.allowsExplicit(titleVC.Release) {
 		titleVC = nil
 	}
 	if titleVC != nil {
@@ -1364,8 +1377,12 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 					rankProfile = relaxed
 				}
 			}
-			if cands, _, rankErr := s.rankCandidatesLocal(ctx, vReq, sreq, rankProfile, vResults, &trace, "", false); rankErr == nil && len(cands) > 0 {
-				if out, vErr := s.resolvePreferred(ctx, vReq, nil, cands, &trace, 1); vErr == nil && out.resolution != nil {
+			vCtx := ctx
+			if route != nil && !route.only {
+				vCtx = context.WithValue(ctx, usenetRoutingKey{}, (*usenetRouting)(nil))
+			}
+			if cands, _, rankErr := s.rankCandidatesLocal(vCtx, vReq, sreq, rankProfile, vResults, &trace, "", false); rankErr == nil && len(cands) > 0 {
+				if out, vErr := s.resolvePreferred(vCtx, vReq, nil, cands, &trace, 1); vErr == nil && out.resolution != nil {
 					if autoVersion(req.Prefer) {
 						selector, slotRelease = req.Prefer, titleVC.Release.ID
 					}
@@ -1527,6 +1544,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			// become ready: skip the fast path and fall through to a fresh
 			// search. With cached-only on, the long cooloff stands.
 			if s.cachedOnly() || s.now().Sub(e.checked) <= unavailableRecheck {
+				if route != nil {
+					route.cooloff = true
+				}
 				trace.Err = "cached unavailable (cooloff)"
 				return nil, fmt.Errorf("%q: %w", t.Title, core.ErrNotAvailable)
 			}
@@ -1543,6 +1563,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			// past it this Resolve rechecks with a fresh search.
 			if checked, ok := s.lastUnavailableChecked(ctx, int64(t.Key)); ok {
 				if s.now().Sub(checked) <= unavailableRecheck {
+					if route != nil {
+						route.cooloff = true
+					}
 					trace.Err = "cached unavailable (cooloff)"
 					return nil, fmt.Errorf("%q: %w", t.Title, core.ErrNotAvailable)
 				}

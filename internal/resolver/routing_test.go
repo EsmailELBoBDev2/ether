@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -360,4 +361,96 @@ func TestResolveUsenetSourceOrder(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUsenetFirstPreservesCooloffPinsChoicesAndLocal(t *testing.T) {
+	newService := func(releases []core.Release, health fakeHealth, preferLocal bool) (*Service, *fakeIndexer) {
+		cfg := testCfg()
+		cfg.Resolver.SourcePreference = PreferUsenet
+		cfg.Resolver.SourceAlwaysFirst = false
+		cfg.Resolver.PreferLocalFiles = preferLocal
+		idx := &fakeIndexer{releases: releases}
+		s := New(idx, health, nil, cfg, Options{})
+		s.SetSourceSignals(cachedSet{hashA: true})
+		return s, idx
+	}
+
+	t.Run("passive resolve honors unavailable cooloff without Pass 2 search", func(t *testing.T) {
+		s, idx := newService(routingReleases("The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-TORRENT"), fakeHealth{}, false)
+		defer s.Close()
+		title := matrixTitle()
+		s.setAvailability(t.Context(), int64(title.Key), false, time.Hour)
+		res, err := s.Resolve(t.Context(), core.ResolveRequest{Title: title, Client: webCaps()})
+		if res != nil || !errors.Is(err, core.ErrNotAvailable) {
+			t.Fatalf("got res=%v err=%v, want ErrNotAvailable", res, err)
+		}
+		if got := idx.searches.Load(); got != 0 {
+			t.Fatalf("indexer searches = %d, want 0 (cooloff bypassed on fallback pass)", got)
+		}
+	})
+
+	t.Run("strict Usenet pin failure does not fall back to torrent", func(t *testing.T) {
+		releases := routingReleases("The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-TORRENT")
+		s, _ := newService(releases, fakeHealth{unhealthy: map[string]bool{"usenet": true}}, false)
+		defer s.Close()
+		title := matrixTitle()
+		if _, err := s.Pin(t.Context(), title.Key, title.Title, releases[0], "strict usenet"); err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.Resolve(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), core.ResolveRequest{Title: title, Client: webCaps()})
+		var pinErr *core.PinnedReleaseError
+		if res != nil || !errors.As(err, &pinErr) {
+			t.Fatalf("got res=%v err=%v, want PinnedReleaseError", res, err)
+		}
+	})
+
+	t.Run("strict non-Usenet pin is honored under Usenet first", func(t *testing.T) {
+		releases := routingReleases("The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-TORRENT")
+		s, _ := newService(releases, fakeHealth{}, false)
+		defer s.Close()
+		title := matrixTitle()
+		if _, err := s.Pin(t.Context(), title.Key, title.Title, releases[1], "strict torrent"); err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.Resolve(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), core.ResolveRequest{Title: title, Client: webCaps()})
+		if err != nil || res == nil || res.Release.ID != "torrent" {
+			t.Fatalf("got res=%v err=%v, want pinned torrent", res, err)
+		}
+	})
+
+	t.Run("saved viewer version choice is honored under Usenet first", func(t *testing.T) {
+		releases := routingReleases("The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-TORRENT")
+		s, _ := newService(releases, fakeHealth{}, false)
+		defer s.Close()
+		title := matrixTitle()
+		if err := s.RecordViewerChoice(t.Context(), 7, title, releases[1].ID, releases[1], nil); err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.Resolve(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), core.ResolveRequest{
+			Title:  title,
+			User:   &core.User{ID: 7},
+			Client: webCaps(),
+		})
+		if err != nil || res == nil || res.Release.ID != "torrent" {
+			t.Fatalf("got res=%v err=%v, want viewer choice torrent", res, err)
+		}
+	})
+
+	t.Run("PreferLocalFiles keeps local release ahead of Usenet", func(t *testing.T) {
+		releases := routingReleases("The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-TORRENT")
+		local := rel("local-file", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-LOCAL", 8000)
+		local.Protocol = "direct"
+		local.GUID = "arr-file:1"
+		local.NZBURL = ""
+		releases = append(releases, local)
+		s, _ := newService(releases, fakeHealth{}, true)
+		defer s.Close()
+		res, err := s.Resolve(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), core.ResolveRequest{
+			Title:  matrixTitle(),
+			Client: webCaps(),
+		})
+		if err != nil || res == nil || res.Release.ID != "local-file" {
+			t.Fatalf("got res=%v err=%v, want local release", res, err)
+		}
+	})
 }

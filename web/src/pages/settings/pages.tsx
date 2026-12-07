@@ -13,6 +13,7 @@ import { useAsync } from "../../lib/hooks";
 import { ServerAddressPanel, type HubFrontendInfo } from "../apps/ConnectionHub";
 import type { UpdateStatus } from "../../lib/types";
 import Logs from "../Logs";
+import ModLog from "../ModLog";
 import { MaintenanceSchedule } from "./MaintenanceSchedule";
 import { BackupsAndImport } from "./Backups";
 import { ClusterOverview, useClustered } from "./Cluster";
@@ -141,6 +142,7 @@ const MAINTENANCE_TABS = localized(
       { key: "updates", label: t("Updates") },
       { key: "health", label: t("Health") },
       { key: "logs", label: t("Logs") },
+      { key: "modlog", label: t("Mod log") },
     ] as const,
 );
 
@@ -226,6 +228,7 @@ export function MaintenancePage() {
           <Logs />
         </>
       ) : null}
+      {tab === "modlog" ? <ModLog /> : null}
     </DomainPage>
   );
 }

@@ -47,6 +47,7 @@ func (a *App) buildAdmin() http.Handler {
 	a.wireIdentityInvite(invites)
 	deps := admin.Deps{
 		EventBus:         a.eventBus,
+		ModLog:           a.modLog(),
 		Flows:            a.flowsAdminDeps(),
 		FavoritesMirror:  a.favorites,
 		NotInterested:    notInterestedPortal{a},

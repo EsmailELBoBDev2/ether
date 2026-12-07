@@ -1,5 +1,5 @@
-import { Badge, Button, Input, Spinner, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
-import { CalendarClock, Circle, HardDrive, Plus, Search, Shield } from "lucide-react";
+import { Badge, Button, Spinner, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
+import { CalendarClock, Circle, HardDrive, Plus, Shield } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { SubtabNav } from "../../components/layout";
@@ -57,10 +57,12 @@ export function DVRRecordings({
   channels,
   openSettings,
   revision,
+  search,
 }: {
   channels: ChannelSummary[];
   openSettings: () => void;
   revision: number;
+  search: string;
 }) {
   const status = useAsync(dvr.status, [revision]);
   if (status.error)
@@ -82,14 +84,21 @@ export function DVRRecordings({
         <Button onClick={openSettings}>{t("Live TV settings")}</Button>
       </div>
     );
-  return <RecordingLists status={status.data} channels={channels} />;
+  return <RecordingLists status={status.data} channels={channels} search={search} />;
 }
 
-function RecordingLists({ status, channels }: { status: DVRStatus; channels: ChannelSummary[] }) {
+function RecordingLists({
+  status,
+  channels,
+  search,
+}: {
+  status: DVRStatus;
+  channels: ChannelSummary[];
+  search: string;
+}) {
   const [params, setParams] = useSearchParams();
   const selected = params.get("tab");
   const tab = selected === "rules" || selected === "recorded" ? selected : "upcoming";
-  const [search, setSearch] = useState("");
   const query = search.trim().toLocaleLowerCase();
   const searchRecordings = tab === "recorded" && !!query;
   const matches = (...fields: (string | undefined)[]) =>
@@ -207,21 +216,6 @@ function RecordingLists({ status, channels }: { status: DVRStatus; channels: Cha
               });
             }}
             className="flex-wrap"
-          />
-        </div>
-        <div className="relative w-[min(15rem,100%)]">
-          <Search
-            size={13}
-            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
-            aria-hidden
-          />
-          <Input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.currentTarget.value)}
-            placeholder={t("Search…")}
-            aria-label={t("Search recordings")}
-            className="h-8 pl-7 text-sm"
           />
         </div>
         {tab === "rules" && (

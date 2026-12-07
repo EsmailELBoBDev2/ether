@@ -1994,7 +1994,10 @@ it("searches DVR tabs, edits a retention rule and protects a recording on the ne
   const user = userEvent.setup();
   const tabs = within(await screen.findByRole("tablist", { name: "Recordings" }));
   expect(tabs.getByRole("tab", { name: "Upcoming", selected: true })).toBeVisible();
-  const search = screen.getByRole("searchbox", { name: "Search recordings" });
+  const topTabs = screen.getByRole("tablist", { name: "Live TV" });
+  const search = within(topTabs.closest("header")!).getByRole("searchbox", {
+    name: "Search recordings",
+  });
   await user.type(search, "TCM");
   const upcoming = within(screen.getByRole("region", { name: "Upcoming" }));
   expect(await upcoming.findByText("The Third Man")).toBeVisible();

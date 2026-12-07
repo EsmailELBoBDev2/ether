@@ -163,6 +163,7 @@ export default function LiveTV() {
   const [error, setError] = useState<unknown>(null);
   const [now, setNow] = useState(() => Date.now());
   const [q, setQ] = useState("");
+  const [recordingsQuery, setRecordingsQuery] = useState("");
   const [filter, setFilter] = useState<ChannelFilter>("all");
   const [channelSort, setChannelSort] = useState<ChannelSort>("number");
   const [inspected, setInspected] = useState<InspectedProgramme | null>(null);
@@ -204,6 +205,10 @@ export default function LiveTV() {
 
   useInterval(() => setNow(Date.now()), 30_000);
   const search = useDebouncedValue(q, 200);
+
+  useEffect(() => {
+    if (activeTab !== "recordings") setRecordingsQuery("");
+  }, [activeTab]);
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -869,45 +874,60 @@ export default function LiveTV() {
         ]}
         className="max-w-full flex-wrap gap-x-0 sm:flex-nowrap sm:gap-x-1 [&_button]:px-2 [&_button]:py-1.5 sm:[&_button]:px-3"
       />
-      {activeTab !== "recordings" && (
-        <div className="relative w-[min(15rem,calc(100vw-8rem))] shrink-0">
-          <Search
-            size={13}
-            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
-            aria-hidden
-          />
-          <Input
-            type="search"
-            value={activeTab === "library" ? (libraryQuery ?? "") : q}
-            onChange={(e) => {
-              const value = e.currentTarget.value;
-              if (activeTab !== "library") setQ(value);
-              else
-                updateParams((p) => {
-                  if (value) p.set("q", value);
-                  else p.delete("q");
-                  return p;
-                });
-            }}
-            placeholder={
-              activeTab === "library"
-                ? t("Search Library")
-                : activeTab === "looks"
-                  ? styleCopy("Search styles…")
+      <div className="relative w-[min(15rem,calc(100vw-8rem))] shrink-0">
+        <Search
+          size={13}
+          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
+          aria-hidden
+        />
+        <Input
+          type="search"
+          value={
+            activeTab === "recordings"
+              ? recordingsQuery
+              : activeTab === "library"
+                ? (libraryQuery ?? "")
+                : q
+          }
+          onChange={(e) => {
+            const value = e.currentTarget.value;
+            if (activeTab === "recordings") setRecordingsQuery(value);
+            else if (activeTab !== "library") setQ(value);
+            else
+              updateParams((p) => {
+                if (value) p.set("q", value);
+                else p.delete("q");
+                return p;
+              });
+          }}
+          placeholder={
+            activeTab === "library"
+              ? t("Search Library")
+              : activeTab === "looks"
+                ? styleCopy("Search styles…")
+                : activeTab === "recordings"
+                  ? t("Search…")
                   : t("Find a channel or guide…")
-            }
-            aria-label={
-              activeTab === "library"
-                ? t("Search Library")
-                : activeTab === "looks"
-                  ? styleCopy("Search styles")
+          }
+          aria-label={
+            activeTab === "library"
+              ? t("Search Library")
+              : activeTab === "looks"
+                ? styleCopy("Search styles")
+                : activeTab === "recordings"
+                  ? t("Search recordings")
                   : t("Search channels")
-            }
-            className="h-8 pl-7 text-sm"
-          />
-        </div>
-      )}
-      {activeTab !== "recordings" && (
+          }
+          className="h-8 pl-7 text-sm"
+        />
+      </div>
+      {activeTab === "recordings" ? (
+        // Reserve the Add menu's width so the right-aligned search stays in place.
+        <Button className="invisible" size="sm" disabled aria-hidden>
+          <Plus size={14} />
+          {t("Add")}
+        </Button>
+      ) : (
         <AddMenu
           onChannel={() => void go({ kind: "new" })}
           onPersonal={() =>
@@ -1079,6 +1099,7 @@ export default function LiveTV() {
                   channels={sorted}
                   openSettings={() => setSettingsOpen(true)}
                   revision={dvrRevision}
+                  search={recordingsQuery}
                 />
               </div>
             ) : activeTab === "guide" ? (

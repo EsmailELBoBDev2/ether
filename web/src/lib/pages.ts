@@ -166,6 +166,7 @@ export interface RowSourceInfo {
   kind: string;
   title: string;
   description: string;
+  keywords?: string[];
   /** keep, trending, new, foryou, top, browse, collections, plugins or live. */
   group: string;
   personal: boolean;
@@ -900,7 +901,7 @@ export function sourceGroupLabel(g: string): string {
     case "browse":
       return t("Browse");
     case "collections":
-      return t("Your collections");
+      return t("Collections on this server");
     case "plugins":
       return t("From plugins");
     case "live":

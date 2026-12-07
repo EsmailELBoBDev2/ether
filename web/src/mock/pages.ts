@@ -62,6 +62,25 @@ const CHOICE = (key: string, label: string, choices: [string, string][], def?: s
 
 function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[] {
   const watch = ["charts"];
+  const genres = [
+    "action",
+    "animation",
+    "anime",
+    "Comedy",
+    "crime",
+    "documentary",
+    "drama",
+    "family",
+    "fantasy",
+    "horror",
+    "mystery",
+    "romance",
+    "science fiction",
+    "sci-fi",
+    "thriller",
+    "western",
+  ];
+  const episodes = ["Episode", "New episodes", "Follow"];
   return [
     {
       kind: "picked-by-ether",
@@ -84,6 +103,7 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
     },
     {
       kind: "up-next",
+      keywords: episodes,
       title: "Up Next",
       description: "The next episode of shows they're watching",
       group: "keep",
@@ -104,8 +124,9 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
     },
     {
       kind: "trending",
+      keywords: genres,
       title: "Trending",
-      description: "What's trending on TMDB today or this week",
+      description: t("Titles trending on TMDB today or this week."),
       group: "trending",
       personal: false,
       needs: watch,
@@ -128,6 +149,7 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
     },
     {
       kind: "genre-showcase",
+      keywords: genres,
       title: "Acclaimed in a Genre",
       description: "Well-rated, popular titles grouped by genre, with a fresh selection each day.",
       group: "top",
@@ -136,6 +158,7 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
     },
     {
       kind: "popular",
+      keywords: genres,
       title: "Popular",
       description: "TMDB's most popular right now",
       group: "trending",
@@ -180,6 +203,18 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
       look: {},
     },
     {
+      kind: "new-releases",
+      title: t("New & Noteworthy"),
+      description: t(
+        "The newest movies and shows by release date, when enough recent titles match your filters.",
+      ),
+      keywords: genres,
+      group: "new",
+      personal: false,
+      needs: ["released"],
+      look: {},
+    },
+    {
       kind: "recently-added",
       title: "Recently added",
       description: "Newest additions to a library",
@@ -190,9 +225,22 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
       look: {},
     },
     {
+      kind: "new-seasons",
+      title: t("New Seasons of Your Shows"),
+      description: t(
+        "Shows you’re caught up on that have a recent season you haven’t started, if there are any.",
+      ),
+      keywords: episodes,
+      group: "new",
+      personal: true,
+      needs: ["episodes", "taste"],
+      look: {},
+    },
+    {
       kind: "airing-today",
+      keywords: episodes,
       title: "Airing today",
-      description: "Shows with an episode out today",
+      description: t("Shows with an episode airing today or this week."),
       group: "new",
       personal: false,
       needs: ["episodes"],
@@ -200,6 +248,7 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
     },
     {
       kind: "upcoming",
+      keywords: genres,
       title: "Upcoming",
       description: "Coming soon, weeks or months ahead",
       group: "new",
@@ -259,6 +308,7 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
     },
     {
       kind: "top-rated",
+      keywords: genres,
       title: "Top rated",
       description: "TMDB's top rated, optionally in one genre",
       group: "top",
@@ -327,6 +377,7 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
     },
     {
       kind: "by-genre",
+      keywords: genres,
       title: "By genre",
       description: "Ether picks a genre per viewer, or pin one (Anime, Horror…)",
       group: "browse",
@@ -350,7 +401,7 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
     {
       kind: "collection",
       title: "Collection",
-      description: "One of your collections",
+      description: t("A collection on this server."),
       group: "collections",
       personal: false,
       needs: ["catalogue"],
@@ -360,6 +411,7 @@ function builtinSources(): Omit<PageSource, "available" | "used" | "libraries">[
     },
     {
       kind: "newly-available-episodes",
+      keywords: episodes,
       title: t("Newly available episodes"),
       description: t(
         "Episodes that became playable on this server in the time you choose, newest first, if any are still available.",
@@ -692,6 +744,18 @@ export function createPagesMock(deps: Deps) {
   function sourcesFor(key: string): SourcesDoc {
     const lib = libOf(key);
     const pageLibs = lib ? [lib] : libs();
+    const scopedDescriptions: Record<string, Record<string, string>> = {
+      "new-releases": {
+        movie: t(
+          "The newest movies by release date, when enough recent titles match your filters.",
+        ),
+        show: t("The newest shows by release date, when enough recent titles match your filters."),
+      },
+      "made-in-a-country": {
+        movie: t("Movies from the country or region you choose."),
+        show: t("Shows from the country or region you choose."),
+      },
+    };
     const { page } = current(key);
     const used = new Map<string, number>();
     for (const r of page.rows) used.set(r.source.kind, (used.get(r.source.kind) ?? 0) + 1);
@@ -731,6 +795,7 @@ export function createPagesMock(deps: Deps) {
         );
       return {
         ...s,
+        description: scopedDescriptions[s.kind]?.[lib?.mediaType ?? ""] ?? s.description,
         collectionId: builtIn?.id,
         available,
         unavailable: missingMetadata

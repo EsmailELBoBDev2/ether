@@ -117,7 +117,7 @@ func arrangePageRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubC
 		maxRows = 14
 	}
 	if pl != nil && pl.page.ListOrder {
-		return arrangeListRows(rows, pl, user, hc, nil)
+		return arrangeListRows(rows, pl, user, hc, nil, nil)
 	}
 	var activeRows []core.HomeRow
 	for _, row := range rows {
@@ -742,7 +742,8 @@ func (e *Engine) finalizeHomeRowsForSituation(ctx context.Context, user *core.Us
 	var arranged []core.HomeRow
 	if pl.page.ListOrder {
 		unwatched := unwatchedRowCounts(ctx, user, hc, pl, rows, situation)
-		arranged = dedupeComposedRows(arrangeListRows(rows, pl, user.ID, hc, unwatched), core.ObserveSkippedRowTitles(ctx))
+		observe := core.ObserveSkippedRowTitles(ctx)
+		arranged = dedupeComposedRows(arrangeListRows(rows, pl, user.ID, hc, unwatched, observe), observe)
 	} else {
 		arranged = arrangePageWithSkips(rows, pl, user.ID, hc, def, core.ObserveSkippedRowTitles(ctx))
 	}

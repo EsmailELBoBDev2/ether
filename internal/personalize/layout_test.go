@@ -106,7 +106,7 @@ func TestApplyViewerListPositionsKeepsProjectionGroups(t *testing.T) {
 			{HubID: "home.because.1", ProjectionID: "home.because.1@2", Kind: KindBecause, Hub: core.Hub{ItemCount: 1}},
 			{HubID: "home.because.2", ProjectionID: "home.because.2@2", Kind: KindBecause, Hub: core.Hub{ItemCount: 1}},
 		}
-		got := arrangeListRows(rows, pl, 1, core.HubContext{}, nil)
+		got := arrangeListRows(rows, pl, 1, core.HubContext{}, nil, nil)
 		slots := map[string]int{}
 		for _, r := range got {
 			slots[r.ProjectionID] = r.Slot

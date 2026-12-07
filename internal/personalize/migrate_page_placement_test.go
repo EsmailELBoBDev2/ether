@@ -150,6 +150,10 @@ func TestListRowsFillSlotsInPlace(t *testing.T) {
 		pageServedRow("home.new", KindNewReleases, 12),
 		pageServedRow("home.toprated", KindTopRated, 12),
 	}
+	// Keep the suggestions distinct so this fixture tests slot placement.
+	for i := range rows[4].Items {
+		rows[4].Items[i].Key = core.MovieKey(int64(4000 + i))
+	}
 	hc := hubContext(testNow, core.DeviceTV)
 	got := arrangePage(rows, compilePage(page, true, 7, nil), 7, hc, 14)
 	if ids := pageVisibleIDs(got); !slices.Equal(ids, []string{"home.gems", "home.trending", "home.toprated"}) {

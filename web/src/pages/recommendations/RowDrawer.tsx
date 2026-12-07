@@ -259,6 +259,7 @@ function entriesFor(
     const ref = s.params?.find((p) => p.type === "ref" && p.required);
     const terms = [
       s.plugin ?? "",
+      ...(s.keywords ?? []).flatMap((keyword) => [keyword, t(keyword)]),
       ...(s.params ?? []).flatMap((p) => (p.choices ?? []).map((c) => c.label)),
       ...(s.libraries ?? []).map((id) => libraryNames.get(id) ?? ""),
     ].join(" ");
@@ -284,7 +285,7 @@ function entriesFor(
               ? collectionScope
                   ?.map((scope) => scopeNames?.get(scope))
                   .filter(Boolean)
-                  .join(" · ") || t("Your collection")
+                  .join(" · ") || t("Collection")
               : s.kind === "surface"
                 ? t("Drawn by {plugin} in Vela", {
                     plugin: s.plugin ?? r.label.split(" · ")[0] ?? t("a plugin"),
@@ -314,7 +315,10 @@ function entriesFor(
       sub: s.group === "plugins" ? s.plugin || undefined : undefined,
       terms: `${terms} ${collectionSearchTerms(specs?.get(s.collectionId))}`,
       title: s.collectionName ?? humanize(s.title),
-      description: s.description,
+      description:
+        s.plugin && s.params?.some((p) => p.key === "genre" && p.choices?.length)
+          ? [s.description, t("Filter by genre in Collection Studio.")].filter(Boolean).join(" ")
+          : s.description,
       params: {},
       existingRowId: ["continue", "up-next"].includes(s.kind)
         ? rows?.find((row) => row.source.kind === s.kind)?.id
@@ -660,7 +664,7 @@ function SourcePicker({
             ) : null}
             {g.group === "collections" ? (
               <p className="mb-1 text-xs text-fg-muted">
-                {t("These are your collections. Edit them in Collections.")}
+                {t("Edit these collections in Collection Studio.")}
               </p>
             ) : null}
             <div className="grid items-start gap-x-4 gap-y-0.5 sm:grid-cols-2">
@@ -1421,7 +1425,7 @@ function LookSection({
               options={[
                 {
                   value: "source",
-                  label: source.look.numbered ? t("Source (on)") : t("Source (off)"),
+                  label: t("Like the source"),
                 },
                 { value: "on", label: t("On") },
                 { value: "off", label: t("Off") },
@@ -2521,9 +2525,7 @@ export function RowDrawer({
                     </Line>
                     <Line
                       label={t("Titles other rows show")}
-                      hint={t(
-                        "Skip titles already shown in a row above, or let them appear here again.",
-                      )}
+                      hint={t("Skip titles shown in other rows, or let them appear here again.")}
                     >
                       <Segmented
                         ariaLabel={t("Titles other rows show")}
@@ -2537,7 +2539,7 @@ export function RowDrawer({
                         }
                         options={[
                           { value: "skip", label: t("Skip them") },
-                          { value: "keep", label: t("Keep this row whole") },
+                          { value: "keep", label: t("Allow repeats") },
                         ]}
                       />
                     </Line>
@@ -2580,7 +2582,7 @@ export function RowDrawer({
                         onChange({ ...row, look: { ...row.look, keepWhole: true } });
                       }}
                     >
-                      {t("Keep this row whole")}
+                      {t("Allow repeats")}
                     </button>
                   </div>
                 ) : null}

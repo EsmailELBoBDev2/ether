@@ -14,6 +14,8 @@ type RowSourceInfo struct {
 	Kind        string `json:"kind"`
 	Title       string `json:"title"`
 	Description string `json:"description"`
+	// Keywords are additional picker search aliases.
+	Keywords []string `json:"keywords,omitempty"`
 	// Group is the picker section: keep, trending, new, foryou, top,
 	// browse, collections, plugins or live.
 	Group string `json:"group"`

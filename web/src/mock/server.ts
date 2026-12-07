@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import collectionSourceDescriptors from "./extend/descriptors/collections.json";
 import type { TraktProgress, TraktStatus } from "../pages/viewers/sections/ViewerTrakt";
 import {
@@ -1313,7 +1314,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   if (opts.collectionRowsDemo) {
     for (const [kind, name, description, updates] of [
       ["top-rated", "Top Rated", "TMDB’s top rated titles.", "live"],
-      ["trending", "Trending", "Titles trending on TMDB in the time you choose.", "live"],
+      ["trending", "Trending", t("Titles trending on TMDB today or this week."), "live"],
       ["recently-added", "Recently Added", "Newest additions to a library", "live"],
       [
         "acclaimed-unseen",
@@ -1330,7 +1331,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
       [
         "newly-available-episodes",
         "Newly available episodes",
-        "Episodes that became playable on this server in the time you choose, newest first, if any are still available.",
+        t(
+          "Episodes that became playable on this server in the time you choose, newest first, if any are still available.",
+        ),
         "live",
       ],
       [

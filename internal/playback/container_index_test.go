@@ -399,9 +399,6 @@ func TestMP4LargeMoovFeatureLengthVideoStbl(t *testing.T) {
 	const gop = 24
 	ftyp := box("ftyp", []byte("isom0000"))
 	mdatPayloadStart := int64(len(ftyp) + 8)
-	// Keep mdat small in memory; point all chunk offsets within mdat.
-	mdat := box("mdat", make([]byte, 4096))
-
 	// Build video stbl totaling > maxInlineMoov (8 MiB):
 	// stsz (~0.9 MiB) + co64 (~1.8 MiB) + ctts (~1.8 MiB) + stsc (~2.7 MiB) + stts (~1.8 MiB) + stss (~37 KiB) > 9 MiB.
 	stsz := make([]byte, 12+samples*4)
@@ -422,7 +419,7 @@ func TestMP4LargeMoovFeatureLengthVideoStbl(t *testing.T) {
 	// Make sync sample offsets strictly increasing across a dedicated range:
 	// enlarge mdat so all 9,375 keyframes have distinct increasing offsets.
 	keyCount := (samples + gop - 1) / gop
-	mdat = box("mdat", make([]byte, keyCount+64))
+	mdat := box("mdat", make([]byte, keyCount+64))
 	for i := 0; i < samples; i++ {
 		off := uint64(mdatPayloadStart) + uint64(i/gop)
 		binary.BigEndian.PutUint64(co64[8+i*8:], off)

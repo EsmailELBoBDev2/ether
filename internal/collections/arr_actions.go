@@ -357,25 +357,37 @@ type ArrEpisodePath struct {
 
 // ReadArrFiles joins the Sonarr file IDs to their episodes on refresh.
 func ReadArrFiles(ctx context.Context, a config.ArrIntegration, item *ArrItem) error {
-	item.EpisodePaths = nil
 	if a.Kind != "sonarr" || item.ID <= 0 || item.Statistics.EpisodeFileCount == 0 {
+		item.EpisodePaths = nil
 		return nil
 	}
 	episodes, err := ReadArrEpisodes(ctx, a, item.ID)
 	if err != nil {
 		return err
 	}
+	if episodes == nil {
+		return fmt.Errorf("%s returned an invalid response", a.Brand())
+	}
+	var episodePaths []ArrEpisodePath
 	for _, episode := range episodes {
 		if episode.FileID > 0 {
-			item.EpisodePaths = append(item.EpisodePaths, ArrEpisodePath{TVDB: episode.TVDB, Season: episode.Season, Episode: episode.Number})
+			episodePaths = append(episodePaths, ArrEpisodePath{TVDB: episode.TVDB, Season: episode.Season, Episode: episode.Number})
 		}
 	}
 	if a.ArrPath == "" {
+		item.EpisodePaths = episodePaths
 		return nil
 	}
 	files, err := ReadArrEpisodeFiles(ctx, a, item.ID)
-	if err != nil {
-		return err
+	if err != nil || files == nil {
+		// A new show can still use the episode list for membership.
+		if item.EpisodePaths == nil {
+			item.EpisodePaths = episodePaths
+		}
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("%s returned an invalid response", a.Brand())
 	}
 	paths := make(map[int]string, len(files))
 	for _, file := range files {
@@ -384,10 +396,11 @@ func ReadArrFiles(ctx context.Context, a config.ArrIntegration, item *ArrItem) e
 	i := 0
 	for _, episode := range episodes {
 		if episode.FileID > 0 {
-			item.EpisodePaths[i].Path = paths[episode.FileID]
+			episodePaths[i].Path = paths[episode.FileID]
 			i++
 		}
 	}
+	item.EpisodePaths = episodePaths
 	return nil
 }
 

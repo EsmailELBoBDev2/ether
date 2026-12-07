@@ -266,7 +266,7 @@ func (a *App) refreshArrItem(ctx context.Context, row config.ArrIntegration, id 
 	var data []byte
 	if title != nil {
 		filesCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		_ = collections.ReadArrFiles(filesCtx, row, &item)
+		item.EpisodeReadFailed = collections.ReadArrFiles(filesCtx, row, &item) != nil
 		cancel()
 		if err := a.catalog.UpsertCollectionTitles(ctx, []core.Title{*title}); err != nil {
 			return err
@@ -291,12 +291,12 @@ func (a *App) refreshArrItem(ctx context.Context, row config.ArrIntegration, id 
 	if item.ID > 0 && title == nil {
 		return errors.New("Could not match the Arr title to the catalogue")
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM arr_titles WHERE source_id=? AND arr_id=?`, key, id); err != nil {
-		return err
-	}
 	var delta int64
+	var titleKey core.RatingKey
 	if title != nil {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO arr_titles(source_id,arr_id,key,arr_url,data) VALUES(?,?,?,?,?)`, key, id, int64(title.Key), row.URL, string(data)); err != nil {
+		titleKey = title.Key
+		if _, err := tx.ExecContext(ctx, `INSERT INTO arr_titles(source_id,arr_id,key,arr_url,data) VALUES(?,?,?,?,?)`+
+			arrMappingConflict(a.db, item.EpisodeReadFailed), key, id, int64(titleKey), row.URL, string(data)); err != nil {
 			return err
 		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO libraries_catalogue_members(source_id,key) VALUES(?,?) ON CONFLICT DO NOTHING`, key, int64(title.Key))
@@ -307,6 +307,8 @@ func (a *App) refreshArrItem(ctx context.Context, row config.ArrIntegration, id 
 		if err != nil {
 			return err
 		}
+	} else if _, err := tx.ExecContext(ctx, `DELETE FROM arr_titles WHERE source_id=? AND arr_id=?`, key, id); err != nil {
+		return err
 	}
 	if previous != 0 && (title == nil || previous != int64(title.Key)) {
 		res, err := tx.ExecContext(ctx, `DELETE FROM libraries_catalogue_members WHERE source_id=? AND key=? AND NOT EXISTS (SELECT 1 FROM arr_titles WHERE source_id=? AND key=?)`, key, previous, key, previous)
@@ -327,10 +329,9 @@ func (a *App) refreshArrItem(ctx context.Context, row config.ArrIntegration, id 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if a.arrRevision == nil {
-		a.arrRevision = make(map[string]uint64)
+	if pass := a.arrSweeps[row.ID]; pass != nil && reflect.DeepEqual(pass.connection, row) {
+		pass.liveItems[id] = titleKey
 	}
-	a.arrRevision[row.ID]++
 	a.catalog.CatalogueSourcesChanged()
 	if a.resolver != nil {
 		a.resolver.InvalidateDetailVariants()

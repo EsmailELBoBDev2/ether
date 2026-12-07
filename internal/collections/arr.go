@@ -46,6 +46,8 @@ type ArrItem struct {
 	TMDB    int64       `json:"tmdbId"`
 	TVDB    int64       `json:"tvdbId"`
 	IMDB    string      `json:"imdbId"`
+
+	EpisodeReadFailed bool `json:"-"`
 }
 
 // arrRequest addresses fixed API resources on the configured connection.
@@ -138,7 +140,7 @@ func (s *Service) ResolveArrCatalogueBatch(ctx context.Context, a config.ArrInte
 			break
 		}
 		group.Go(func() error {
-			_ = ReadArrFiles(ctx, a, &items[i])
+			items[i].EpisodeReadFailed = ReadArrFiles(ctx, a, &items[i]) != nil
 			return nil
 		})
 	}

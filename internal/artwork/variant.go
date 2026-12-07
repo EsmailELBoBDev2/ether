@@ -15,5 +15,5 @@ func (im *Images) Variant(ctx context.Context, data []byte, contentType, transfo
 		return render(ctx)
 	}
 	key := fmt.Sprintf("image-variant-v1/%x/%s/%s", sha256.Sum256(data), contentType, transform)
-	return im.get(ctx, key, render)
+	return im.get(im.variantContext(ctx, data), key, render)
 }

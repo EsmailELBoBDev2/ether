@@ -32,6 +32,7 @@ import type { EtherConfig } from "../../lib/types";
 import { LibraryCaches } from "../libraries/LibraryCache";
 import { formatDuration, parseDuration, type DurationUnit } from "../settings/duration";
 import { useDiscoverySettings } from "../viewers/sections/WatchlistDefaults";
+import { CacheArtwork } from "./CacheArtwork";
 import { CacheLibrary } from "./CacheLibrary";
 import { CacheExplorer } from "./CacheExplorer";
 import { CacheOverview } from "./CacheOverview";
@@ -47,6 +48,7 @@ const CACHE_TABS = localized(
       { key: "library", label: t("Library") },
       { key: "preloading", label: t("Preloading") },
       { key: "libraries", label: t("Libraries") },
+      { key: "artwork", label: t("Artwork") },
     ] as const,
 );
 
@@ -480,7 +482,9 @@ export default function Cache() {
                   ? t("Release library")
                   : tab === "libraries"
                     ? t("Library file caches")
-                    : t("Cache preloading")
+                    : tab === "artwork"
+                      ? t("Artwork")
+                      : t("Cache preloading")
           }
           className={cn(
             "app-scroll flex min-h-0 flex-1 flex-col bg-bg",
@@ -548,6 +552,8 @@ export default function Cache() {
             <div className="mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 flex-col p-4 sm:p-5">
               <CacheLibrary />
             </div>
+          ) : tab === "artwork" ? (
+            <CacheArtwork />
           ) : tab === "libraries" ? (
             <div className="mx-auto w-full max-w-[1600px] p-4 sm:p-5">
               <LibraryCaches />

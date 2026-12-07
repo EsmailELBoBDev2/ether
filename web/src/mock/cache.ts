@@ -1,3 +1,4 @@
+import type { ArtworkStorage } from "../pages/cache/CacheArtwork";
 import type { CacheSnapshot, ReleaseDetail } from "../pages/cache/Cache";
 import type { EtherConfig } from "../lib/types";
 
@@ -7,6 +8,16 @@ export function createCacheMock(
   titleName?: (key: number) => string | undefined,
 ) {
   const GiB = 1024 ** 3;
+  const artwork: ArtworkStorage = {
+    totalBytes: Math.round(2.4 * GiB),
+    keptBytes: Math.round(1.6 * GiB),
+    workingBytes: Math.round(0.7 * GiB),
+    images: 11842,
+    packs: 39,
+    budgetBytes: 6 * GiB,
+    fixedBytes: 0,
+    locked: false,
+  };
   const files: NonNullable<CacheSnapshot["files"]> = [
     {
       libraryKey: "pk-demo-recordings",
@@ -211,6 +222,21 @@ export function createCacheMock(
     includeFiles = false,
   ) => {
     if (seg[0] !== "cache") return undefined;
+    if (seg[1] === "artwork") {
+      if (method === "PUT") {
+        artwork.fixedBytes = (body as { fixedBytes: number }).fixedBytes;
+        artwork.budgetBytes = artwork.fixedBytes || 6 * GiB;
+        return { status: 204 };
+      }
+      if (method === "POST" && seg[2] === "clear-working") {
+        artwork.totalBytes -= artwork.workingBytes;
+        artwork.workingBytes = 0;
+        artwork.images = 7924;
+        artwork.packs = 26;
+        return { status: 204 };
+      }
+      return { status: 200, body: artwork };
+    }
     const requestedBytes = cfg.cache.memoryBytes ?? 0;
     const limitBytes = Math.min(requestedBytes, 4 * GiB);
     if (method === "GET" && seg.length === 1)

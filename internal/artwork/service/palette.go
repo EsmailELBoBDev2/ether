@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/lru"
@@ -282,7 +283,7 @@ func ComputePalette(ctx context.Context, cache *RemoteCache, imageURL core.Image
 			ch <- result{img: &RemoteImage{Data: data}, err: err}
 			return
 		}
-		img, err := cache.Get(ctx, imageURL(path, ultraBlurImageSize), now)
+		img, err := cache.Get(artwork.WithArtworkRole(ctx, "backdrop"), imageURL(path, ultraBlurImageSize), now)
 		ch <- result{img, err}
 	}()
 	var img *RemoteImage
@@ -299,7 +300,11 @@ func ComputePalette(ctx context.Context, cache *RemoteCache, imageURL core.Image
 	if err != nil {
 		return Palette{}, fmt.Errorf("decode %s: %w", path, err)
 	}
-	return PaletteFromImage(decoded)
+	palette, err := PaletteFromImage(decoded)
+	if err == nil && cache.store != nil {
+		cache.store.RememberPalette(ctx, img.Data, palette)
+	}
+	return palette, err
 }
 
 // PaletteFromImage averages each quadrant of img and tones the averages

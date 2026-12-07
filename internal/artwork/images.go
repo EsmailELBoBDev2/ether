@@ -9,6 +9,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/sha1"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/safefetch"
+	"github.com/braedonsaunders/ether/internal/segcache"
 )
 
 var (
@@ -92,6 +94,11 @@ func Size(w int) string {
 
 // ImagesOptions configure an image store.
 type ImagesOptions struct {
+	Database                 *sql.DB
+	PackDir, LegacyDir, Node string
+	DiskUsage                segcache.DiskUsageFunc
+	LockedBudget             *int64
+
 	// Posters returns the current owner settings; nil preserves TMDB.
 	Posters func() config.Posters
 
@@ -126,6 +133,7 @@ type ImagesOptions struct {
 // Images is a caching TMDB and third-party image store. Concurrent requests
 // for the same image share one fetch. Safe for concurrent use.
 type Images struct {
+	vault         *packStore
 	o             ImagesOptions
 	log           *slog.Logger
 	guardedClient *http.Client
@@ -252,7 +260,20 @@ func NewImages(o ImagesOptions) *Images {
 		bgCancel:     bgCancel,
 	}
 	im.revalCond = sync.NewCond(&im.mu)
-	if o.Dir != "" {
+	if o.Database != nil && o.PackDir != "" {
+		v := &packStore{db: o.Database, dir: o.PackDir, node: o.Node, log: o.Logger, diskUsage: o.DiskUsage,
+			files: make(map[string]*os.File), wake: make(chan struct{}, 1), touches: make(chan string, 2048), initialized: make(chan struct{})}
+		if o.LockedBudget != nil {
+			v.locked = true
+			v.fixed.Store(*o.LockedBudget)
+		}
+		im.vault = v
+		im.bg.Add(1)
+		go func() {
+			defer im.bg.Done()
+			v.run(bgCtx, o.LegacyDir)
+		}()
+	} else if o.Dir != "" {
 		// Learn what an earlier run left behind, and bring it within budget.
 		im.bg.Add(1)
 		go im.reconcileDisk()
@@ -303,7 +324,7 @@ func (im *Images) Get(ctx context.Context, path string, w int) ([]byte, string, 
 		return nil, "", ErrInvalidPath
 	}
 	size := Size(w)
-	return im.getImmutableURL(ctx, size+path, im.o.HTTPClient, im.o.ImageURL(path, size))
+	return im.master(ctx, path, size)
 }
 
 // InvalidateTMDB removes cached renditions without fetching replacement bytes.
@@ -340,6 +361,10 @@ func (im *Images) GetCachedURL(ctx context.Context, rawURL string) ([]byte, stri
 		return nil, "", ErrInvalidPath
 	}
 	if key, ok := im.tmdbKeyFromURL(rawURL); ok {
+		if im.vault != nil {
+			size, path, _ := strings.Cut(key, "/")
+			return im.master(ctx, "/"+path, size)
+		}
 		return im.getImmutableURL(ctx, key, im.o.HTTPClient, rawURL)
 	}
 	return im.GetURL(ctx, rawURL)
@@ -351,6 +376,9 @@ func (im *Images) GetURL(ctx context.Context, rawURL string) ([]byte, string, er
 	if !strings.HasPrefix(rawURL, "https://") && !strings.HasPrefix(rawURL, "http://") {
 		return nil, "", ErrInvalidPath
 	}
+	if im.vault != nil && im.IsImmutableURL(rawURL) {
+		return im.GetCachedURL(ctx, rawURL)
+	}
 	sum := sha1.Sum([]byte(rawURL))
 	return im.getRevalidatingURL(ctx, "url/"+hex.EncodeToString(sum[:]), im.o.HTTPClient, rawURL)
 }
@@ -361,6 +389,9 @@ func (im *Images) GetURL(ctx context.Context, rawURL string) ([]byte, string, er
 func (im *Images) GetUntrustedURL(ctx context.Context, rawURL string) ([]byte, string, error) {
 	if !strings.HasPrefix(rawURL, "https://") && !strings.HasPrefix(rawURL, "http://") {
 		return nil, "", ErrInvalidPath
+	}
+	if im.vault != nil && im.IsImmutableURL(rawURL) {
+		return im.GetCachedURL(ctx, rawURL)
 	}
 	sum := sha1.Sum([]byte(rawURL))
 	namespace := "untrusted-url/"
@@ -413,12 +444,20 @@ func validTMDBSizeSegment(size string) bool {
 // GetLoaded caches caller-loaded image bytes (such as Plex viewer avatars) in
 // memory and on disk with single-flight coalescing. Load errors are not cached.
 func (im *Images) GetLoaded(ctx context.Context, key string, load func(context.Context) ([]byte, string, error)) ([]byte, string, error) {
+	defer im.recordVaultUse(ctx, key)
 	im.mu.Lock()
 	if img, ok := im.items.Get(key); ok {
 		im.mu.Unlock()
 		return img.data, img.ct, nil
 	}
 	im.mu.Unlock()
+	if im.cachedArtworkOnly(ctx) {
+		if img, ok := im.readDiskEntry(key); ok {
+			return img.data, img.ct, nil
+		}
+		return nil, "", ErrNotFound
+	}
+
 	img, err := im.inflight.Do(ctx, key, func(ctx context.Context) (*memImage, error) {
 		im.mu.Lock()
 		if img, ok := im.items.Get(key); ok {
@@ -448,7 +487,7 @@ func (im *Images) GetLoaded(ctx context.Context, key string, load func(context.C
 			ct = sniff(data)
 		}
 		entry := &memImage{key: key, data: data, ct: ct, hasMeta: true}
-		im.writeDiskEntry(key, entry)
+		im.writeDiskEntry(fctx, key, entry)
 		im.mu.Lock()
 		im.addLocked(entry)
 		im.mu.Unlock()
@@ -462,6 +501,7 @@ func (im *Images) GetLoaded(ctx context.Context, key string, load func(context.C
 
 // get caches local derived bytes (such as resized provider posters) in memory and on disk.
 func (im *Images) get(ctx context.Context, key string, load func(context.Context) ([]byte, string, error)) ([]byte, string, error) {
+	defer im.recordVaultUse(ctx, key)
 	im.mu.Lock()
 	if img, ok := im.items.Get(key); ok {
 		im.mu.Unlock()
@@ -502,11 +542,16 @@ func (im *Images) loadShared(ctx context.Context, key string, load func(context.
 	if err := fctx.Err(); err != nil {
 		return nil, err
 	}
-	im.writeDisk(key, data)
+	if im.vault != nil {
+		im.writeVaultEntry(fctx, key, data, ct)
+	} else {
+		im.writeDisk(key, data)
+	}
 	return &memImage{key: key, data: data, ct: ct}, nil
 }
 
 func (im *Images) getImmutableURL(ctx context.Context, key string, client *http.Client, rawURL string) ([]byte, string, error) {
+	defer im.recordVaultUse(ctx, key)
 	im.mu.Lock()
 	if img, ok := im.items.Get(key); ok {
 		im.mu.Unlock()
@@ -528,6 +573,10 @@ func (im *Images) getImmutableURL(ctx context.Context, key string, client *http.
 		im.addLocked(&memImage{key: key, data: data, ct: ct})
 		im.mu.Unlock()
 		return data, ct, nil
+	}
+
+	if im.cachedArtworkOnly(ctx) {
+		return nil, "", ErrNotFound
 	}
 
 	img, err := im.inflight.DoDetachedLimit(ctx, key, maxImmutablePending, func(ctx context.Context) (*memImage, error) {
@@ -585,7 +634,7 @@ func (im *Images) getImmutableURL(ctx context.Context, key string, client *http.
 		}
 		im.clearNeg(key)
 		img := &memImage{key: key, data: res.data, ct: res.ct}
-		im.writeDiskEntry(key, img)
+		im.writeDiskEntry(fctx, key, img)
 		im.mu.Lock()
 		im.addLocked(img)
 		im.mu.Unlock()
@@ -601,6 +650,7 @@ func (im *Images) getImmutableURL(ctx context.Context, key string, client *http.
 }
 
 func (im *Images) getRevalidatingURL(ctx context.Context, key string, client *http.Client, rawURL string) ([]byte, string, error) {
+	defer im.recordVaultUse(ctx, key)
 	host := urlHost(rawURL)
 	im.mu.Lock()
 	now := im.now()
@@ -616,6 +666,13 @@ func (im *Images) getRevalidatingURL(ctx context.Context, key string, client *ht
 		return nil, "", err
 	}
 	im.mu.Unlock()
+
+	if im.cachedArtworkOnly(ctx) {
+		if img, ok := im.readDiskEntry(key); ok {
+			return img.data, img.ct, nil
+		}
+		return nil, "", ErrNotFound
+	}
 
 	img, err := im.inflight.Do(ctx, key, func(ctx context.Context) (*memImage, error) {
 		im.mu.Lock()
@@ -664,7 +721,7 @@ func (im *Images) getRevalidatingURL(ctx context.Context, key string, client *ht
 			expires:      res.expires,
 			hasMeta:      true,
 		}
-		im.writeDiskEntry(key, img)
+		im.writeDiskEntry(fctx, key, img)
 		im.mu.Lock()
 		im.addLocked(img)
 		im.mu.Unlock()
@@ -677,7 +734,7 @@ func (im *Images) getRevalidatingURL(ctx context.Context, key string, client *ht
 }
 
 func (im *Images) startBackgroundRevalidateLocked(ctx context.Context, key string, client *http.Client, rawURL string, old *memImage) {
-	if im.closed || im.revalidating[key] || len(im.revalidating) >= maxPosterFetches {
+	if im.closed || im.cachedArtworkOnly(ctx) || im.revalidating[key] || len(im.revalidating) >= maxPosterFetches {
 		return
 	}
 	im.revalidating[key] = true
@@ -717,7 +774,7 @@ func (im *Images) startBackgroundRevalidateLocked(ctx context.Context, key strin
 			updated.data = res.data
 			updated.ct = res.ct
 		}
-		im.writeDiskEntry(key, updated)
+		im.writeDiskEntry(fctx, key, updated)
 		im.mu.Lock()
 		im.addLocked(updated)
 		im.mu.Unlock()
@@ -807,7 +864,7 @@ func (im *Images) fetchURL(ctx context.Context, client *http.Client, rawURL stri
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		im.clearHostBackoff(host, startSeq)
 		etag, lastMod, cc, expires, _ := parseCacheHeaders(
-			resp.Header, http.StatusNotModified, old.etag, old.lastModified, old.cacheControl, now, thirdPartyURLPolicy,
+			resp.Header, http.StatusNotModified, old.etag, old.lastModified, old.cacheControl, now, im.urlCachePolicy(),
 		)
 		return fetchResult{
 			status:       http.StatusNotModified,
@@ -842,7 +899,7 @@ func (im *Images) fetchURL(ctx context.Context, client *http.Client, rawURL stri
 	res := fetchResult{status: http.StatusOK, data: data, ct: ct}
 	if withValidators {
 		res.etag, res.lastModified, res.cacheControl, res.expires, _ = parseCacheHeaders(
-			resp.Header, http.StatusOK, "", "", "", now, thirdPartyURLPolicy,
+			resp.Header, http.StatusOK, "", "", "", now, im.urlCachePolicy(),
 		)
 	}
 	return res
@@ -1013,6 +1070,10 @@ func (im *Images) diskPath(key string) string {
 }
 
 func (im *Images) readDiskRaw(key string) ([]byte, time.Time, bool) {
+	if im.vault != nil {
+		data, _, used, ok := im.vaultRead(key)
+		return data, used, ok
+	}
 	if im.o.Dir == "" {
 		return nil, time.Time{}, false
 	}
@@ -1035,6 +1096,10 @@ func (im *Images) readDiskRaw(key string) ([]byte, time.Time, bool) {
 }
 
 func (im *Images) readDisk(key string) ([]byte, string, bool) {
+	if im.vault != nil {
+		data, ct, _, ok := im.vaultRead(key)
+		return data, ct, ok
+	}
 	data, _, ok := im.readDiskRaw(key)
 	if !ok {
 		return nil, "", false
@@ -1080,11 +1145,15 @@ func (im *Images) readDiskEntry(key string) (*memImage, bool) {
 		key:     key,
 		data:    raw,
 		ct:      sniff(raw),
-		expires: mod.Add(thirdPartyURLPolicy.Floor),
+		expires: mod.Add(im.urlCachePolicy().Floor),
 	}, true
 }
 
-func (im *Images) writeDiskEntry(key string, img *memImage) {
+func (im *Images) writeDiskEntry(ctx context.Context, key string, img *memImage) {
+	if im.vault != nil && !img.hasMeta {
+		im.writeVaultEntry(ctx, key, img.data, img.ct)
+		return
+	}
 	if !img.hasMeta {
 		im.writeDisk(key, img.data)
 		return
@@ -1099,12 +1168,12 @@ func (im *Images) writeDiskEntry(key string, img *memImage) {
 	if err != nil {
 		return
 	}
-	buf := make([]byte, 0, len(diskMetaMagic)+len(metaBytes)+1+len(img.data))
-	buf = append(buf, diskMetaMagic...)
-	buf = append(buf, metaBytes...)
-	buf = append(buf, '\n')
-	buf = append(buf, img.data...)
-	im.writeDisk(key, buf)
+	buf := frameArtwork(metaBytes, img.data)
+	if im.vault != nil {
+		im.writeVaultEntry(ctx, key, buf, img.ct)
+	} else {
+		im.writeDisk(key, buf)
+	}
 }
 
 func (im *Images) writeDisk(key string, data []byte) {

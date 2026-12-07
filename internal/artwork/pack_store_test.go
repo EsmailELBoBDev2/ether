@@ -1,0 +1,204 @@
+package artwork
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+func artworkTestDB(t testing.TB) *sql.DB {
+	t.Helper()
+	db, err := store.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func artworkTestPack(t testing.TB) *packStore {
+	t.Helper()
+	v := &packStore{
+		db: artworkTestDB(t), node: "test", dir: t.TempDir(), log: slog.Default(),
+		files: make(map[string]*os.File), initialized: make(chan struct{}),
+	}
+	v.ready.Store(true)
+	close(v.initialized)
+	t.Cleanup(func() {
+		if v.active != nil {
+			_ = v.active.Close()
+		}
+		for _, f := range v.files {
+			_ = f.Close()
+		}
+	})
+	return v
+}
+
+func TestArtworkPackRecoveryBudgetAndMigration(t *testing.T) {
+	ctx := context.Background()
+	v := artworkTestPack(t)
+	put := func(key string, data []byte, kept bool, used time.Time) {
+		t.Helper()
+		if err := v.put(ctx, artworkKey(key), data, "image/jpeg", kept, used, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(key string, want []byte) {
+		t.Helper()
+		data, ct, _, ok := v.read(ctx, artworkKey(key))
+		if ok != (want != nil) || !bytes.Equal(data, want) || ok && ct != "image/jpeg" {
+			t.Fatalf("read %q = %q, %q, %v", key, data, ct, ok)
+		}
+	}
+	now := time.Now()
+	kept := []byte("kept poster")
+	working := bytes.Repeat([]byte("working"), 100)
+	put("kept", kept, true, now)
+	put("old", working, false, now.Add(-time.Hour))
+	put("recent", working, false, now)
+	check("kept", kept)
+	check("old", working)
+	pack, durableEnd := v.activeName, v.end
+	if _, err := v.active.WriteAt([]byte("uncommitted append"), durableEnd); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.active.Close(); err != nil {
+		t.Fatal(err)
+	}
+	v.active, v.activeName, v.end = nil, "", 0
+	if err := v.recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(v.dir, pack))
+	if err != nil || fi.Size() != durableEnd {
+		t.Fatalf("torn tail remains: %v, %v", fi, err)
+	}
+	check("recent", working)
+
+	v.limit.Store(int64(len(working) + len(kept)))
+	if err := v.maintain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check("old", nil)
+	check("recent", working)
+	v.limit.Store(1)
+	if err := v.maintain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check("recent", nil)
+	check("kept", kept)
+	stats, err := v.stats(ctx)
+	if err != nil || stats.TotalBytes != int64(len(kept)) || stats.KeptBytes != int64(len(kept)) || stats.WorkingBytes != 0 || stats.Images != 1 || stats.Packs != 1 {
+		t.Fatalf("index and pack disagree: %+v, %v", stats, err)
+	}
+
+	legacy := filepath.Join(t.TempDir(), "images")
+	old := &Images{o: ImagesOptions{Dir: legacy}}
+	path := old.diskPath("w780/poster.jpg")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	jpegPrefix := []byte{0xff, 0xd8, 0xff, 0xe0}
+	if err := os.WriteFile(path, jpegPrefix, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.migrate(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	check("w780/poster.jpg", jpegPrefix)
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("legacy directory remains: %v", err)
+	}
+}
+
+type artworkRoundTripper func(*http.Request) (*http.Response, error)
+
+func (rt artworkRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return rt(r) }
+
+func TestArtworkVaultCoalescesSourcesAndVariantsAcrossRestarts(t *testing.T) {
+	ctx := context.Background()
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/oQAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fetches, renders atomic.Int64
+	opts := ImagesOptions{Database: artworkTestDB(t), Node: "test", PackDir: t.TempDir(), MemoryBytes: 1,
+		HTTPClient: &http.Client{Transport: artworkRoundTripper(func(r *http.Request) (*http.Response, error) {
+			fetches.Add(1)
+			if !strings.Contains(r.URL.Path, "/w780/") {
+				t.Errorf("unexpected master URL %s", r.URL)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"image/png"}}, Body: io.NopCloser(bytes.NewReader(png))}, nil
+		})},
+	}
+	use := func(im *Images) {
+		t.Helper()
+		src, ct, err := im.Get(ctx, "/poster.png", 780)
+		if err != nil || !bytes.Equal(src, png) {
+			t.Errorf("master = %d bytes, %v", len(src), err)
+			return
+		}
+		out, wantType, err := im.Variant(ctx, src, ct, "fixture", func(context.Context) ([]byte, string, error) {
+			renders.Add(1)
+			return []byte("variant"), "image/test", nil
+		})
+		if err != nil || string(out) != "variant" || wantType != "image/test" {
+			t.Errorf("variant = %q %q %v", out, wantType, err)
+		}
+	}
+	im := NewImages(opts)
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() { use(im) })
+	}
+	wg.Wait()
+	im.Close()
+	reopened := NewImages(opts)
+	defer reopened.Close()
+	use(reopened)
+	if fetches.Load() != 1 || renders.Load() != 1 {
+		t.Fatalf("fetches %d, renders %d", fetches.Load(), renders.Load())
+	}
+}
+
+func BenchmarkCachedArtwork(b *testing.B) {
+	data := bytes.Repeat([]byte{0xff, 0xd8, 0xff, 0xe0}, 15<<10)
+	ctx := context.Background()
+	key := "w780/poster.jpg"
+	v := artworkTestPack(b)
+	if err := v.put(ctx, artworkKey(key), data, "image/jpeg", false, time.Now(), false); err != nil {
+		b.Fatal(err)
+	}
+	old := NewImages(ImagesOptions{Dir: b.TempDir()})
+	defer old.Close()
+	old.writeDisk(key, data)
+	b.Run("file-per-image", func(b *testing.B) {
+		for b.Loop() {
+			if _, _, ok := old.readDisk(key); !ok {
+				b.Fatal("old cache miss")
+			}
+		}
+	})
+	b.Run("pack-and-index", func(b *testing.B) {
+		hash := artworkKey(key)
+		for b.Loop() {
+			if _, _, _, ok := v.read(ctx, hash); !ok {
+				b.Fatal("vault miss")
+			}
+		}
+	})
+}

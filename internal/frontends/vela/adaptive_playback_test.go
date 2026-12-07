@@ -31,7 +31,7 @@ func (f *adaptiveOutputFixture) AdaptiveBitrateLimit() int { return int(f.cap.Lo
 
 func TestVelaAdaptivePlaybackPaths(t *testing.T) {
 	const reportedTitle = "000000000000000100038d7ea4cf6b8a"
-	for _, route := range []string{"fresh", "resume_source", "source_below_4k", "remembered_choice", "original", "original_auto", "original_stall"} {
+	for _, route := range []string{"fresh", "resume_source", "source_below_4k", "remembered_choice", "original", "original_auto", "original_stall", "original_windows"} {
 		t.Run(route, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -97,6 +97,10 @@ func TestVelaAdaptivePlaybackPaths(t *testing.T) {
 				c["device"].(object)["platform"] = "ios"
 				c["originalPlayback"] = object{"version": 1, "range": true, "demuxContainers": []string{"mkv"}, "videoDecoders": []string{"h264"}, "audioDecoders": []string{"truehd", "aac"}}
 			}
+			if route == "original_windows" {
+				c["device"].(object)["platform"] = "windows"
+				delete(c, "features")
+			}
 			payload := object{"titleId": reportedTitle, "positionSeconds": 90, "client": c}
 			if route == "remembered_choice" {
 				payload["versionId"] = "remembered"
@@ -125,7 +129,7 @@ func TestVelaAdaptivePlaybackPaths(t *testing.T) {
 				defer s.mu.Unlock()
 				paths := s.outputSnapshot().plan["paths"].([]object)
 				for _, path := range paths {
-					if path["transport"] != "hls" || path["adaptive"] == true {
+					if route == "original_windows" || path["transport"] != "hls" || path["adaptive"] == true {
 						continue
 					}
 					why, _ := path["adaptiveUnavailable"].(object)
@@ -136,6 +140,26 @@ func TestVelaAdaptivePlaybackPaths(t *testing.T) {
 				return paths
 			}
 			paths := assertPaths()
+			if route == "original_windows" {
+				s.mu.Lock()
+				s.qualityRungs = map[string]string{"quality-720p": "720p"}
+				s.plan["paths"] = append(s.plan["paths"].([]object), object{
+					"id": "quality-720p", "kind": "transcode", "transport": "hls", "readiness": "on-demand",
+					"quality": qualityTarget(output.rungs[1]),
+				})
+				s.mu.Unlock()
+				for n, state := range []string{"buffering", "playing", "buffering", "playing", "buffering"} {
+					call(i.observe, object{"sourceGeneration": 1, "seekGeneration": 1, "sequence": n + 1,
+						"positionSeconds": 257 + n, "state": state, "selectedPathId": "primary"})
+				}
+				req := requests[len(requests)-1]
+				path := selectedPlaybackPath(s.plan, assertPaths())
+				if len(requests) != 2 || req.AdaptiveHLS || !req.ReencodeVideo || req.Position != 261*time.Second ||
+					path["id"] != "quality-720p" || s.source != 2 || s.seek != 2 {
+					t.Fatalf("fixed HLS handoff: %+v, %s, %d/%d", req, path["id"], s.source, s.seek)
+				}
+				return
+			}
 			if !requests[len(requests)-1].AdaptiveHLS {
 				t.Fatal("HLS request lost opt-in")
 			}

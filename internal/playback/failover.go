@@ -52,7 +52,7 @@ var errRequireRemux = errors.New("playback: failover requires remux")
 // the warm entry, else the stored resume release when it was resolved for
 // the same profile. A picked version (prefer) accepts only that release.
 func (m *Manager) preparedResolution(ctx context.Context, s *session, profile core.QualityProfile, original, prefer string) (*core.Resolution, *probeCache, bool) {
-	if s.caps.BroadcastReadyRelease != "" {
+	if s.caps.BroadcastReadyRelease != "" || s.offer.SameTier {
 		return nil, nil, false
 	}
 	var res *core.Resolution
@@ -428,6 +428,9 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			}
 		}
 		rt.commitPendingRejections(m.ctx, m, s)
+		if s.offer.SameTier {
+			m.recordTimeline(s, versionCopyTimelineEvent())
+		}
 		s.mu.Lock()
 		s.tried = append(s.tried, tried...)
 		s.tried = append(s.tried, extraTried...)
@@ -651,7 +654,11 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 					Message: "Release search failed",
 					Detail:  OwnerError(err),
 				})
-				if s.offer.Release.ID != "" && (errors.Is(err, core.ErrVersionUnavailable) || errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrMoreCandidates)) {
+				if s.exact && errors.Is(err, core.ErrNotCached) && !errors.Is(err, core.ErrDownloadQueued) &&
+					!errors.Is(err, core.ErrDownloadRefused) && !errors.Is(err, core.ErrDownloadLimit) {
+					return nil, &core.PickedVersionError{Uncached: true}
+				}
+				if s.offer.Release.ID != "" && !errors.Is(err, core.ErrNotCached) && (errors.Is(err, core.ErrVersionUnavailable) || errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrMoreCandidates)) {
 					return nil, s.offer.Unavailable()
 				}
 				var pinErr *core.PinnedReleaseError
@@ -940,14 +947,18 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			wrongContentSkips++
 			attempt--
 		}
-		if s.exact {
-			if errors.Is(err, frontend.ErrTrackSourceUnavailable) {
+		if s.exact && !s.offer.SameTier {
+			if errors.Is(err, frontend.ErrTrackSourceUnavailable) || errors.Is(err, core.ErrDownloadQueued) ||
+				errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrDownloadLimit) || errors.Is(err, core.ErrDownloadRefused) {
 				return nil, err
 			}
 			if errors.Is(err, core.ErrNotFound) {
 				return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, core.ErrSourceChanged)
 			}
-			return nil, fmt.Errorf("%w: selected release could not be opened", core.ErrNotAvailable)
+			if errors.Is(err, core.ErrNotCached) {
+				return nil, &core.PickedVersionError{Uncached: true}
+			}
+			return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, &core.PickedVersionError{})
 		}
 		allUncached = allUncached && errors.Is(err, core.ErrNotCached)
 		m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
@@ -1131,6 +1142,9 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	ctx = core.WithPlaybackVersionOffer(ctx, s.prefer, s.offer)
 	ctx = releasehealth.WithLookupBudget(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback))
 	exclude := slices.Clone(*tried)
+	if s.offer.SameTier {
+		exclude = append(exclude, s.offer.Release.ID)
+	}
 	for _, id := range s.caps.BroadcastExclude {
 		if !m.ownerChoiceCovers(s, id) {
 			exclude = append(exclude, id)
@@ -1637,7 +1651,8 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		m.dropGeneration(g)
 		return nil, frontend.ErrVersionUnavailable
 	}
-	if s.offer.Release.ID != "" && !s.versionFallback.Allows(res.Release, mi) {
+	if s.offer.Release.ID != "" && (!s.versionFallback.Allows(res.Release, mi) ||
+		(s.offer.SameTier && res.Release.ID == s.offer.Release.ID)) {
 		m.dropGeneration(g)
 		return nil, s.offer.Unavailable()
 	}
@@ -3431,6 +3446,9 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 			selector = g.res.VersionSelector
 		} else {
 			selector = s.prefer
+		}
+		if selector == core.VersionCopySelector {
+			selector = g.releaseID()
 		}
 	}
 	rec := resumeRecord{

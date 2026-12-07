@@ -582,6 +582,14 @@ func TestVersionSlotHonorsIssuedReleaseAfterRerank(t *testing.T) {
 			req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps(), Prefer: versionSlot{Kind: "tier", Height: 1080}.id()}
 			offer := core.ReleaseVariant{Release: shown, Label: "1080p Dolby Vision Remux"}
 			ctx := core.WithVersionVariantOffer(t.Context(), req.Prefer, offer, "ja")
+			if tc.want != shown.ID {
+				// An exact retry may use only the listed tier, even when
+				// the surface originally issued a concrete release handle.
+				req.Prefer, req.PreferredOnly, req.Exclude = core.VersionCopySelector, true, []string{shown.ID}
+				ctx = core.WithPlaybackVersionOffer(t.Context(), req.Prefer, core.VersionOffer{
+					Release: shown, Label: offer.Label, AudioLanguage: "ja", SameTier: true,
+				})
+			}
 			result, err := svc.Resolve(ctx, req)
 			if tc.want == "" {
 				var unavailable *core.PickedVersionError

@@ -795,7 +795,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	var chosen *core.ReleaseVariant
 	discAttempt, discStart := ctx.Value(discOpenKey{}).(*discOpenAttempt)
 	autoDiscRelease := false
-	allowVersionFallback := req.Intent.AllowVersionFallback && !req.Intent.Estimate && !discStart && req.ExpectedSourceETag == ""
+	allowListedLookup := req.Intent.AllowVersionFallback && !req.Intent.Estimate && !discStart && req.ExpectedSourceETag == ""
 	if discStart && req.Version == "" && (b.deps.DiscVariants != nil || b.deps.Variants != nil) {
 		var variants []core.ReleaseVariant
 		var err error
@@ -839,7 +839,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		h := &versionHandles{db: b.deps.DB, broker: b, protocol: req.Protocol}
 		scope := frontend.VersionScope{Viewer: v, Device: req.Device, Protocol: req.Protocol, Caps: req.Caps}
 		lookup := h.resolveRecord
-		if allowVersionFallback {
+		if allowListedLookup {
 			lookup = h.lookupRow
 		}
 		item, release, err := lookup(ctx, scope, req.Version)
@@ -867,7 +867,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		versionHandle, req.Version = normalizeVersionHandle(req.Version), release
 	}
-	if allowVersionFallback && versionHandle != "" {
+	if allowListedLookup && versionHandle != "" {
 		offer := b.shownVersionOffer(req.Protocol, v.ID, req.Device.ID, versionHandle)
 		if core.IsExplicitVersionSlotSelector(req.Version) {
 			// The issued slot handle can outlive the in-memory offer or reach
@@ -882,7 +882,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 					}
 				}
 			}
-		} else {
+		} else if offer.ID == "" {
 			offer.ID = req.Version
 		}
 		chosen = &offer
@@ -971,14 +971,9 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	offered := b.shownVersionOffer(req.Protocol, v.ID, req.Device.ID, versionHandle)
 	if core.IsExplicitVersionSlotSelector(release) {
-		facts := versionDeliveryFacts(chosen, offered)
-		release = core.ExactVersionRelease(release, facts)
-		if !allowVersionFallback && (release == "" || facts.Availability == core.VersionUnavailable) {
-			return frontend.PlayPlan{}, core.ErrVersionUnavailable
-		}
+		release = core.ExactVersionRelease(release, versionDeliveryFacts(chosen, offered))
 		if release == "" {
 			release = selector
-			prepareExact = false
 		}
 	}
 	discSelection, selectedDisc := ctx.Value(discSelectionKey{}).(core.KindInput)
@@ -1029,8 +1024,6 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		ctx = core.WithExplicitPlay(ctx)
 	}
 	var ps *core.PlaySession
-	listedAutoFallback := false
-	listedVersionFallback := false
 	automatic := detail == nil && (release == "" || autoRelease || rememberedFallback)
 	if autoDiscRelease || autoRelease || rememberedFallback {
 		ctx = core.WithAutomaticVersion(ctx)
@@ -1056,22 +1049,34 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			// continues. A retry can claim its completed result.
 			ctx = withPrepareWait(ctx, 750*time.Millisecond)
 		}
-		if allowVersionFallback && versionHandle != "" && !core.IsAutoVersionSelector(selector) {
-			ps, err = b.prepareListedVersion(ctx, playback, v, req, selector, release, prepareExact, versionDeliveryFacts(chosen, offered))
-			if err == nil && ps != nil && ps.Resolution != nil && (!prepareExact || !ps.Resolution.MatchesVersion(release)) {
-				listedVersionFallback = prepareExact || !ps.Resolution.MatchesVersion(selector)
-				// Bind delivery to the replacement that actually opened.
-				release = ps.Resolution.Release.ID
-				listedAutoFallback = ps.Resolution.VersionSelector == ""
-				prepareExact, req.Intent.ExactVersion = !listedAutoFallback, !listedAutoFallback
-				autoRelease = listedAutoFallback
-				automatic = listedAutoFallback
+		prepareCtx := ctx
+		if prepareExact && versionHandle != "" && !autoRelease && !discStart {
+			// The listing names the viewer's choice even if the search now
+			// ranks a different release for the same slot.
+			prepareCtx = b.exactVersionContext(ctx, req.Item, release, versionDeliveryFacts(chosen, offered))
+		}
+		ps, err = b.prepareSurface(prepareCtx, playback, v, req.Item, req.Caps, release, prepareExact)
+		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) {
+			offered = b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered))
+			audio := ""
+			if track, _ := selectedOfferedAudio(&req.Intent, offered.Info); track != nil {
+				audio = track.Language
 			}
-		} else {
-			ps, err = b.prepareSurface(ctx, playback, v, req.Item, req.Caps, release, prepareExact)
+			ps, err = core.RetryVersionCopy(ctx, offered, audio, err, func(copyCtx context.Context, slot string) (*core.PlaySession, error) {
+				return b.prepareSurface(copyCtx, playback, v, req.Item, req.Caps, slot, true)
+			})
+			if err == nil && ps != nil {
+				release = ps.Resolution.Release.ID
+				if req.Intent.SubtitleSet && req.Intent.Options.SubtitleStream >= 0 {
+					req.Intent.SubtitleSet, req.Intent.Options.SubtitleStream = false, -1
+				}
+				if req.Intent.SubtitleOrdinal != nil && *req.Intent.SubtitleOrdinal >= 0 {
+					req.Intent.SubtitleOrdinal = nil
+				}
+			}
 		}
 		_, boundedPrepare := ctx.Value(prepareDeadlineKey{}).(time.Time)
-		// Only automatic choices can reopen on a different release. A source
+		// Automatic choices can reopen without a version constraint. A source
 		// still preparing (ErrPrepareSlow) is not a failed choice: its flight
 		// keeps running for the retry, so no other release is started here.
 		if err != nil && !(boundedPrepare && errors.Is(err, core.ErrPrepareSlow)) && !discStart && detail == nil && req.ExpectedSourceETag == "" && (rememberedFallback || autoRelease) {
@@ -1184,17 +1189,6 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if ps.Resolution != nil && offered.Release.ID != "" && offered.Release.ID != ps.Resolution.Release.ID {
 		remapOfferedAudio(&req.Intent, offered.Info, ps.Info)
 	}
-	if versionHandle != "" && (listedAutoFallback || (allowVersionFallback && offered.Release.ID != "" && ps.SourceReleaseID() != offered.Release.ID)) {
-		if offered.Release.ID == "" {
-			remapOfferedAudio(&req.Intent, core.MediaInfo{}, ps.Info)
-		}
-		if req.Intent.SubtitleSet && req.Intent.Options.SubtitleStream >= 0 {
-			req.Intent.SubtitleSet, req.Intent.Options.SubtitleStream = false, -1
-		}
-		if req.Intent.SubtitleOrdinal != nil && *req.Intent.SubtitleOrdinal >= 0 {
-			req.Intent.SubtitleOrdinal = nil
-		}
-	}
 	ps, pinned, pinErr = b.pinRequestedTracks(ctx, &req, ps)
 	if pinErr != nil {
 		return frontend.PlayPlan{}, pinErr
@@ -1212,9 +1206,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if ps.Resolution != nil {
 		fulfilled = ps.Resolution.VersionSelector
 	}
-	if !listedAutoFallback {
-		applyLanguageSlotAudio(&req.Intent, ps.Info, fulfilled, chosenID, selector, req.Version)
-	}
+	applyLanguageSlotAudio(&req.Intent, ps.Info, fulfilled, chosenID, selector, req.Version)
 	audioSet, subtitleSet := req.Intent.AudioSet, req.Intent.SubtitleSet
 	if defaults := ps.AudioFallback; defaults != nil {
 		if !audioSet && defaults.Audio >= 0 {
@@ -1307,10 +1299,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if ps.Resolution != nil {
 		relID = ps.Resolution.Release.ID
 		releaseName = frontend.ReleaseDisplayName(ps.Resolution.Release)
-		if allowVersionFallback && !req.Intent.AutoVersion && !core.IsAutoVersionSelector(selector) &&
-			(listedVersionFallback || (release != "" && relID != release)) {
-			autoReason = core.AutoVersionUnavailable
-		} else if req.Protocol == "vela" && !pinned && (automatic || ps.Resolution.AutoSelectionReason == core.AutoSourceBelow4K) {
+		if req.Protocol == "vela" && !pinned && (automatic || ps.Resolution.AutoSelectionReason == core.AutoSourceBelow4K) {
 			switch {
 			case rememberedFallback && relID == release:
 				autoReason = core.AutoResumeSource

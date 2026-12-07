@@ -218,7 +218,7 @@ func (s *Service) RecordViewerChoice(ctx context.Context, userID int64, title *c
 	// Only store non-auto logical slot selectors; concrete release ids live in
 	// rel.ID so slots can be reused across episodes.
 	storedSelector := ""
-	if slot, ok := parseVersionSlot(selector); ok && slot.Kind != "auto" {
+	if slot, ok := parseVersionSlot(selector); ok && slot.Kind != "auto" && slot.Kind != "copy" {
 		storedSelector = selector
 	}
 	now := s.now()
@@ -622,6 +622,19 @@ func (s *Service) VersionSourceUnavailable(titleKey core.RatingKey, rel core.Rel
 	}
 	if s.isBadRelease(rel) || s.recentlyFailedRelease(rel) {
 		return true
+	}
+	if rel.Protocol == core.ProtocolTorrent && !rel.OpensOnDemand() && (rel.Private || s.cachedOnly()) {
+		s.cfgMu.RLock()
+		hasLocal := s.localCacheHas
+		s.cfgMu.RUnlock()
+		if hasLocal == nil || !hasLocal(rel.ID) {
+			s.route.mu.Lock()
+			signals, ok := s.route.signals.(interface{ KnownUncached(string) bool })
+			s.route.mu.Unlock()
+			if ok && signals.KnownUncached(rel.InfoHash) {
+				return true
+			}
+		}
 	}
 	key := versionSourceKey(titleKey, rel.ID)
 	return titleKey.Valid() && (s.rejectedFor(titleKey, rel) || s.recentlyFailedHealth(key) || s.recentlyFailedGrabKey(key))

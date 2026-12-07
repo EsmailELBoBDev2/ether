@@ -1628,6 +1628,9 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		return nil, err
 	}
 	if f.reused != nil {
+		if s.offer.SameTier {
+			m.recordTimelineByID(f.reused.ID, versionCopyTimelineEvent())
+		}
 		m.dropGeneration(g)
 		return nil, nil
 	}

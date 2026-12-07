@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -108,6 +109,17 @@ func (s *Service) resolvePreferred(ctx context.Context, req core.ResolveRequest,
 			note(PinHealthy, unverifiedReason, "used unverified")
 			out.resolution = res
 			return out, nil
+		}
+	}
+	// A confirmed cache miss can be permanent for validation, so its cause
+	// lives in the trace even when validateCandidates returns no error.
+	if winner < 0 && req.PreferredOnly && pin == nil && playbackSearch(ctx) && !core.AutomaticVersion(ctx) &&
+		errors.Is(trace.Candidates[candidates[index].trace].err, core.ErrNotCached) {
+		if queued, payload, queueErr, handled := s.uncachedOutcome(ctx, candidates[index:index+1], nil, trace); handled {
+			if queued >= 0 {
+				out.resolution = s.acceptResolution(ctx, req.Title.Key, candidates, index, payload, trace)
+			}
+			return out, queueErr
 		}
 	}
 	switch {

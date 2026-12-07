@@ -705,65 +705,65 @@ func versionSourceUnavailable(err error) bool {
 		errors.Is(err, frontend.ErrArticleMissing) || errors.Is(err, frontend.ErrArchiveUnstreamable)
 }
 
-func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, audio *frontend.StreamInfo, allowFallback bool) (*frontend.PlaySession, error) {
+func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, audio *frontend.StreamInfo, allowSlotDiscovery bool) (*frontend.PlaySession, error) {
 	if isReleaseChoice(selector) {
 		return s.prepareReleaseChoice(ctx, pr, key, caps, selector)
 	}
 	ik := s.playIdentityFor(pr, key)
 	slot := frontend.IsExplicitVersionSlotSelector(selector)
-	var offer frontend.ReleaseVariant
-	var issued bool
-	if slot {
-		offer, issued = s.issuedVersion(ik, selector)
-	}
+	offer, issued := s.issuedVersion(ik, selector)
 	release := frontend.ExactVersionRelease(selector, offer)
 	restart, pinned := s.restartRelease(ik, selector)
+	open := func(openCtx context.Context, release string) (*frontend.PlaySession, error) {
+		return s.prepareForRelease(openCtx, pr.User, key, caps, release, true)
+	}
+	retry := func(err error) (*frontend.PlaySession, error) {
+		if !allowSlotDiscovery || key.IsPluginKey() {
+			return nil, err
+		}
+		lang := ""
+		if audio != nil {
+			lang = audio.Language
+		}
+		return frontend.RetryVersionCopy(ctx, offer, lang, err, open)
+	}
 	if pinned {
-		ps, err := s.prepareForRelease(ctx, pr.User, key, caps, restart, true)
-		if !allowFallback || !versionSourceUnavailable(err) || ctx.Err() != nil {
-			return ps, err
+		ps, err := open(ctx, restart)
+		if err == nil {
+			return ps, nil
+		}
+		if !frontend.IsAutoVersionSelector(selector) {
+			return retry(err)
+		}
+		if !allowSlotDiscovery || !versionSourceUnavailable(err) || ctx.Err() != nil {
+			return nil, err
 		}
 	}
-	if release != "" && (!pinned || release != restart) {
-		if !key.IsPluginKey() {
-			if _, ok := s.playback().(frontend.ExactVariantPlayback); !ok {
-				return nil, frontend.ErrVersionUnavailable
-			}
-		}
-		exactCtx := frontend.WithExplicitPlay(ctx)
-		if issued && offer.Release.ID == release {
-			exactCtx = frontend.WithExactReleaseChoice(exactCtx, offer.Release)
-		}
-		ps, err := s.prepareForRelease(exactCtx, pr.User, key, caps, release, true)
-		if !allowFallback || !versionSourceUnavailable(err) || ctx.Err() != nil {
-			return ps, err
-		}
+	if frontend.IsAutoVersionSelector(selector) {
+		return s.prepareForRelease(ctx, pr.User, key, caps, "", false)
 	}
-	if slot && issued {
-		if !allowFallback {
+	if release == "" {
+		if !slot || !issued || !allowSlotDiscovery {
 			return nil, frontend.ErrVersionUnavailable
 		}
-		language := ""
-		if audio != nil {
-			language = audio.Language
-		}
-		slotCtx := frontend.WithVersionVariantOffer(ctx, selector, offer, language)
-		ps, err := s.prepareForRelease(frontend.WithExplicitPlay(slotCtx), pr.User, key, caps, selector, false)
-		if !versionSourceUnavailable(err) || ctx.Err() != nil {
-			return ps, err
-		}
-		ps, err = s.prepareForRelease(frontend.WithExplicitPlay(ctx), pr.User, key, caps, selector, false)
-		if !versionSourceUnavailable(err) || ctx.Err() != nil {
-			return ps, err
-		}
-		if log := s.getHost().Log; log != nil {
-			log.Info("listed version no longer playable", "item", key, "protocol", "plex", "selector", selector, "fallback", "auto", "reason", frontend.ErrVersionUnavailable)
+		// A cold slot can discover its first copy, but must fulfill the slot.
+		release = selector
+	}
+	if !key.IsPluginKey() {
+		if _, ok := s.playback().(frontend.ExactVariantPlayback); !ok {
+			return nil, frontend.ErrVersionUnavailable
 		}
 	}
-	if slot && !allowFallback {
-		return nil, frontend.ErrVersionUnavailable
+	ctx = frontend.WithExplicitPlay(ctx)
+	openCtx := ctx
+	if issued && offer.Release.ID == release {
+		openCtx = frontend.WithExactReleaseChoice(ctx, offer.Release)
 	}
-	return s.prepareForRelease(ctx, pr.User, key, caps, "", false)
+	ps, err := open(openCtx, release)
+	if err != nil {
+		return retry(err)
+	}
+	return ps, nil
 }
 
 // admittedMedia is the Media id a prepared request plays: the Part it

@@ -107,6 +107,9 @@ function levelTag(level: TimelineLevel): string {
 }
 
 function timelineMessage(entry: TimelineEntry) {
+  if (entry.kind === "version_copy") {
+    return t("Picked copy unavailable; playing another copy of the same version");
+  }
   if (entry.kind === "audio_language_fallback") {
     const [wanted, subtitle] = (entry.detail ?? "").split("|");
     const audio = trackLanguageName(wanted ?? "");

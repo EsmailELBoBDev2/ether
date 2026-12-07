@@ -16,6 +16,8 @@ type VersionFallback struct {
 	band      int
 	hdr       string
 	languages []string
+	sameTier  bool
+	edition   string
 }
 
 func NewVersionFallback(offer core.VersionOffer, wanted []string) VersionFallback {
@@ -33,7 +35,7 @@ func NewVersionFallback(offer core.VersionOffer, wanted []string) VersionFallbac
 	} else if len(wanted) > 0 && (len(advertised) == 0 || matchesVersionLanguage(advertised, wanted[0])) {
 		languages = wanted[:1]
 	}
-	return VersionFallback{offer.Release.ID, tier, band, hdr, languages}
+	return VersionFallback{offer.Release.ID, tier, band, hdr, languages, offer.SameTier, offer.Release.Info.Edition}
 }
 
 func (v VersionFallback) Allows(rel core.Release, info core.MediaInfo) bool {
@@ -41,7 +43,8 @@ func (v VersionFallback) Allows(rel core.Release, info core.MediaInfo) bool {
 		return true
 	}
 	tier, band, hdr := versionVideoFacts(rel, info)
-	if v.tier == 0 || tier != v.tier || band != v.band || (v.hdr != "sdr" && hdr != v.hdr) {
+	if v.tier == 0 || tier != v.tier || band != v.band || ((v.sameTier || v.hdr != "sdr") && hdr != v.hdr) ||
+		(v.sameTier && !strings.EqualFold(v.edition, rel.Info.Edition)) {
 		return false
 	}
 	langs := versionAudioFacts(rel, info)

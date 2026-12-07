@@ -2,7 +2,6 @@ package sessions
 
 import (
 	"context"
-	"errors"
 	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -37,6 +36,10 @@ func (v *versionHandles) RememberVersionOffer(scope frontend.VersionScope, handl
 	if b.versionOffersShown == nil {
 		b.versionOffersShown = lru.New(lru.Options[versionOfferScope, core.ReleaseVariant]{MaxEntries: 4096})
 	}
+	if previous, ok := b.versionOffersShown.Get(key); ok && variant.ID == variant.Release.ID &&
+		previous.Release.ID == variant.Release.ID && core.IsExplicitVersionSlotSelector(previous.ID) {
+		variant.ID = previous.ID
+	}
 	b.versionOffersShown.Add(key, variant)
 }
 
@@ -50,75 +53,59 @@ func (b *Broker) shownVersionOffer(protocol frontend.Protocol, viewer int64, dev
 	return offer
 }
 
-func remapOfferedAudio(intent *frontend.PlayIntent, offered, opened core.MediaInfo) {
+func selectedOfferedAudio(intent *frontend.PlayIntent, offered core.MediaInfo) (*core.StreamInfo, int) {
 	if !intent.AudioSet && intent.AudioOrdinal == nil {
-		return
+		return nil, -1
 	}
 	index := intent.Options.AudioStream
 	if !intent.AudioSet {
 		index, _ = sourceTrackIndex(offered, "audio", *intent.AudioOrdinal)
 	}
+	for pos := range offered.Streams {
+		stream := &offered.Streams[pos]
+		if stream.Type == "audio" && stream.Index == index && stream.Language != "" {
+			return stream, pos
+		}
+	}
+	return nil, -1
+}
+
+func remapOfferedAudio(intent *frontend.PlayIntent, offered, opened core.MediaInfo) {
+	if !intent.AudioSet && intent.AudioOrdinal == nil {
+		return
+	}
+	stream, pos := selectedOfferedAudio(intent, offered)
 	intent.AudioOrdinal = nil
 	intent.AudioSet, intent.Options.AudioStream = false, -1
-	for pos, stream := range offered.Streams {
-		if stream.Type != "audio" || stream.Index != index || stream.Language == "" {
-			continue
-		}
-		if match := frontend.ResolveAudio(&stream, pos, opened); match >= 0 {
+	if stream != nil {
+		if match := frontend.ResolveAudio(stream, pos, opened); match >= 0 {
 			intent.AudioSet, intent.Options.AudioStream = true, opened.Streams[match].Index
 		}
-		return
 	}
 }
 
-// prepareListedVersion opens the recorded release through normal source
-// admission, then tries the configured slot and finally Auto if it is gone.
-func (b *Broker) prepareListedVersion(ctx context.Context, playback core.SurfaceScopedPlayback, v *core.Viewer, req frontend.PlanRequest, selector, release string, exact bool, offer core.ReleaseVariant) (*core.PlaySession, error) {
-	open := func(ctx context.Context, release string, exact bool) (*core.PlaySession, error) {
-		return b.prepareSurface(ctx, playback, v, req.Item, req.Caps, release, exact)
-	}
-	canFallback := func(err error) bool {
-		return ctx.Err() == nil && errors.Is(exactVersionOpenError(err), core.ErrVersionUnavailable)
-	}
-	logFallback := func(next string) {
-		if b.deps.Logger != nil {
-			b.deps.Logger.Info("listed version no longer playable", "item", req.Item, "protocol", req.Protocol,
-				"fallback", next, "reason", core.ErrVersionUnavailable)
+// listedVersionOffer fills a concrete handle from the title-scoped index
+// when the original menu is no longer in memory.
+func (b *Broker) listedVersionOffer(item core.RatingKey, release string, offer core.ReleaseVariant) core.ReleaseVariant {
+	if offer.Release.ID == "" && b.deps.LookupVersionRelease != nil {
+		if current, ok := b.deps.LookupVersionRelease(item, release); ok {
+			offer.Release = current
 		}
 	}
-	slot := offer.ID
-	if core.IsExplicitVersionSlotSelector(selector) {
-		slot = selector
+	return offer
+}
+
+// exactVersionContext reuses the advertised release if it carries enough
+// metadata to resolve. A display-only active row can use the local index.
+func (b *Broker) exactVersionContext(ctx context.Context, item core.RatingKey, release string, offer core.ReleaseVariant) context.Context {
+	candidate := offer.Release
+	if b.deps.LookupVersionRelease != nil {
+		if current, ok := b.deps.LookupVersionRelease(item, release); ok {
+			candidate = current
+		}
 	}
-	if exact {
-		candidate := offer.Release
-		if b.deps.LookupVersionRelease != nil {
-			// An active-release row may only carry display facts.
-			if current, ok := b.deps.LookupVersionRelease(req.Item, release); ok {
-				candidate = current
-			}
-		}
-		exactCtx := ctx
-		if candidate.ID == release && (candidate.Protocol != "" || candidate.NZBURL != "" || candidate.NZBRef != "" || candidate.GUID != "") {
-			exactCtx = core.WithExactReleaseChoice(ctx, candidate)
-		}
-		ps, err := open(exactCtx, release, true)
-		if !canFallback(err) {
-			return ps, err
-		}
-		if !core.IsExplicitVersionSlotSelector(slot) {
-			logFallback("auto")
-			return open(ctx, "", false)
-		}
-		logFallback("same slot")
+	if candidate.ID == release && (candidate.Protocol != "" || candidate.NZBURL != "" || candidate.NZBRef != "" || candidate.GUID != "") {
+		return core.WithExactReleaseChoice(ctx, candidate)
 	}
-	ps, err := open(ctx, slot, false)
-	if !canFallback(err) {
-		if err == nil && ps != nil && !ps.Resolution.MatchesVersion(slot) {
-			logFallback("auto")
-		}
-		return ps, err
-	}
-	logFallback("auto")
-	return open(ctx, "", false)
+	return ctx
 }

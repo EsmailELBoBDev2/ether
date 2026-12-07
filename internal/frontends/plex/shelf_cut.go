@@ -366,21 +366,24 @@ func (s *Server) serveShelfGeneration(w http.ResponseWriter, r *http.Request) bo
 			}
 			remaining = remaining[i+1:]
 		}
-		keys = requested
+		if !pr.HasPage {
+			keys = requested
+		}
 	} else if r.URL.Path != g.path {
 		writeHTTPError(w, http.StatusNotFound)
 		return true
 	}
 	total := len(keys)
 	start, end := pr.window(total)
-	if metadata {
+	detailSubset := metadata && !pr.HasPage
+	if detailSubset {
 		start, end = 0, total
-	} // PMS hubKey names a detail subset, not a listing.
+	}
 	titles, ok := s.shelfTitles(r.Context(), pr, g, keys[start:end])
 	if !ok {
 		return false
 	}
-	if metadata {
+	if detailSubset {
 		members := map[frontend.RatingKey]frontend.Title{}
 		for _, t := range titles {
 			members[t.Key] = t

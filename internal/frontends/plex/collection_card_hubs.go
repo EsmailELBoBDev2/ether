@@ -37,6 +37,7 @@ func (s *Server) renderCollectionCardHub(ctx context.Context, pr *Request, hub f
 	out.More = hub.More && out.Size > 0
 	if out.More {
 		out.Key = "/hubs/items?identifier=" + url.QueryEscape(hub.ID)
+		out.HubKey = out.Key
 	}
 	return out
 }

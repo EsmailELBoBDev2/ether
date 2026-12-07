@@ -85,7 +85,7 @@
         ]
       },
       {
-        "hubKey": "/library/metadata/1000000000000550,1000000000000348",
+        "hubKey": "/library/metadata/1000000000000550,1000000000000348?etherHub=trending.week.movie",
         "key": "/hubs/items/trending.week.movie",
         "title": "Trending This Week",
         "type": "movie",

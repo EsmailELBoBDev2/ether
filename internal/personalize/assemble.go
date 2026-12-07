@@ -1311,6 +1311,11 @@ func (a *assembly) homeRow(r *rankedRow, items []candItem, more bool) core.HomeR
 		}
 		h.More = h.More || c.hub.More
 	}
+	// Source limits define the row's membership. A smaller client window
+	// can continue up to that limit, but never into the reserve candidates.
+	if c.maxItems > 0 && len(items) >= c.maxItems {
+		h.More = false
+	}
 	titles := make([]core.Title, len(items))
 	reasons := make(map[core.RatingKey]string, len(items))
 	for i, it := range items {

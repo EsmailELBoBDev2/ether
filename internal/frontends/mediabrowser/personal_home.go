@@ -782,18 +782,9 @@ func (i *instance) writePersonalFolder(w http.ResponseWriter, r *http.Request, v
 	http.NotFound(w, r)
 }
 
-// personalShelfTitles is the membership shared by Items and its facets.
-func personalShelfTitles(shelf personalShelf) []frontend.Title {
-	if shelf.row.RankedTop10 {
-		return shelf.titles[:min(10, len(shelf.titles))]
-	}
-	return shelf.titles
-}
-
 func personalShelfKeys(shelf personalShelf) []frontend.RatingKey {
-	titles := personalShelfTitles(shelf)
-	keys := make([]frontend.RatingKey, 0, len(titles))
-	for _, title := range titles {
+	keys := make([]frontend.RatingKey, 0, len(shelf.titles))
+	for _, title := range shelf.titles {
 		keys = append(keys, title.Key)
 	}
 	return keys
@@ -808,8 +799,7 @@ func (i *instance) personalTitlePage(r *http.Request, v *frontend.Viewer, shelf 
 			return nil, 0, nil
 		}
 		// Keep the existing order and paginate after intersecting the indexed
-		// matches with the row. Ranked rows expose only their top ten titles.
-		titles = titles[:len(personalShelfTitles(shelf))]
+		// matches with the row.
 		matched, err := reader.MatchTitleSet(r.Context(), v, personalShelfKeys(shelf), f)
 		if err != nil {
 			return nil, 0, err
@@ -845,9 +835,6 @@ func (i *instance) personalTitlePage(r *http.Request, v *frontend.Viewer, shelf 
 			kept = append(kept, title)
 		}
 		titles = kept
-	}
-	if shelf.row.RankedTop10 {
-		titles = titles[:min(10, len(titles))]
 	}
 	total := len(titles)
 	offset, limit := q.Offset, q.Limit
@@ -1555,9 +1542,6 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 		}
 		if len(titles) == 0 {
 			continue
-		}
-		if shelf.row.RankedTop10 && len(titles) > 10 {
-			titles = titles[:10]
 		}
 		if itemLimit >= 0 && len(titles) > itemLimit {
 			titles = titles[:itemLimit]

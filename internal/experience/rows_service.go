@@ -272,10 +272,6 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 			continue
 		}
 		row.Layout.RankedTop10 = row.RankedTop10
-		if row.RankedTop10 {
-			row.Entries = row.Entries[:min(10, len(row.Entries))]
-			row.More = false
-		}
 		if !s.d.AllowRow(passCtx, req.Viewer, *row) {
 			if req.Placement == frontend.PlacementHome {
 				slog.WarnContext(ctx, "experience: dropping Home row", "row", row.ID, "reason", "row no longer authorized")

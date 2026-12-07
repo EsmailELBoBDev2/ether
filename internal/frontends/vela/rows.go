@@ -111,7 +111,11 @@ func (i *instance) backfillShelves(r *http.Request, v *frontend.Viewer, token st
 			if done[n] || errs[n] != nil || shelf["continuation"] != "more" {
 				continue
 			}
-			missing := wanted - len(shelf["items"].([]object))
+			pageSize := wanted
+			if shelf["presentation"] == "ranked" {
+				pageSize = min(pageSize, 10)
+			}
+			missing := pageSize - len(shelf["items"].([]object))
 			if missing <= 0 {
 				continue
 			}

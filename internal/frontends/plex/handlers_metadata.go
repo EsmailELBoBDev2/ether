@@ -149,8 +149,12 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	r = r.WithContext(ctx)
 	pr := FromContext(ctx)
-	startDetailPageWait(pr)
 	q := r.URL.Query()
+	if pr.HasPage && q.Get("etherHub") != "" {
+		s.handleHubItems(w, r)
+		return
+	}
+	startDetailPageWait(pr)
 	// Validate before any catalogue lookup or playback warm-up: these flags
 	// have a boolean integer grammar even when their work is asynchronous.
 	for _, name := range []string{"checkFiles", "skipRefresh", "asyncCheckFiles", "checkFileAvailability", "asyncAugmentMetadata", "asyncRefreshLocalMediaAgent", "asyncRefreshAnalysis"} {
@@ -1453,6 +1457,11 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 		smart = "1"
 	}
 	m.Extra = []model.Attr{model.A("smart", smart)}
+	if smart == "1" {
+		// Ether evaluates these rules itself, so the content URI opens the
+		// evaluated membership through the same authorized children route.
+		m.Extra = append(m.Extra, model.A("content", "server://"+s.identity().MachineIdentifier+"/com.plexapp.plugins.library"+m.Key))
+	}
 	if sec, ok := s.sectionFor(c.Type); ok {
 		m.LibrarySectionID = sec.ID
 		m.LibrarySectionKey = "/library/sections/" + strconv.Itoa(sec.ID)
@@ -1471,7 +1480,7 @@ func (s *Server) collectionMetadata(c *frontend.Collection, contexts ...context.
 
 // collectionRows renders a listing's collections with their watch state
 // read in one batch, not one read per collection.
-func (s *Server) collectionRows(ctx context.Context, cs []frontend.Collection) []model.Metadata {
+func (s *Server) collectionRows(ctx context.Context, cs []frontend.Collection, sec *Section) []model.Metadata {
 	if len(cs) == 0 {
 		return nil
 	}
@@ -1489,6 +1498,11 @@ func (s *Server) collectionRows(ctx context.Context, cs []frontend.Collection) [
 	out := make([]model.Metadata, 0, len(cs))
 	for i := range cs {
 		m := s.collectionMetadata(&cs[i])
+		if sec != nil {
+			m.LibrarySectionID = sec.ID
+			m.LibrarySectionTitle = sec.Title
+			m.LibrarySectionKey = "/library/sections/" + sec.IDString()
+		}
 		if state != nil {
 			st := state[cs[i].Key]
 			m.UserRating = st.UserRating
@@ -1539,7 +1553,7 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 			lo, hi := pr.window(page.Total)
 			page.Items = page.Items[lo:hi]
 		}
-		mc.Metadata = s.collectionRows(ctx, page.Items)
+		mc.Metadata = s.collectionRows(ctx, page.Items, &sec)
 		mc.Size = len(mc.Metadata)
 		mc.SetPage(offset, page.Total)
 		s.write(w, r, mc)
@@ -1559,7 +1573,7 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 			if dropped := before - len(page); dropped > 0 && total >= dropped {
 				total -= dropped
 			}
-			mc.Metadata = append(mc.Metadata, s.collectionRows(ctx, page)...)
+			mc.Metadata = append(mc.Metadata, s.collectionRows(ctx, page, &sec)...)
 			mc.Size = len(mc.Metadata)
 			mc.SetPage(offset, total)
 			s.write(w, r, mc)
@@ -1581,7 +1595,7 @@ func (s *Server) sectionCollections(w http.ResponseWriter, r *http.Request, sec 
 	if !pr.HasPage && hi-lo > size {
 		hi = lo + size
 	}
-	mc.Metadata = append(mc.Metadata, s.collectionRows(ctx, all[lo:hi])...)
+	mc.Metadata = append(mc.Metadata, s.collectionRows(ctx, all[lo:hi], &sec)...)
 	mc.Size = len(mc.Metadata)
 	mc.SetPage(lo, len(all))
 	s.write(w, r, mc)
@@ -1617,7 +1631,7 @@ func (s *Server) handleCollections(w http.ResponseWriter, r *http.Request) {
 			if len(cs) > remaining {
 				cs = cs[:remaining]
 			}
-			mc.Metadata = append(mc.Metadata, s.collectionRows(ctx, cs)...)
+			mc.Metadata = append(mc.Metadata, s.collectionRows(ctx, cs, nil)...)
 			remaining -= len(cs)
 		}
 	}

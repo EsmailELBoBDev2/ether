@@ -166,14 +166,12 @@ type Options struct {
 	Workers         int           // concurrent model builds (default 2)
 	// Ready, when set, holds model builds until it is closed: the host closes
 	// it once every dependency the build callbacks read has been constructed.
-	Ready          <-chan struct{}
-	ColdWait       time.Duration // how long a request may wait for the first-ever model (default 1.5s)
-	OwnerRowsWait  time.Duration // how long a request may wait for owner rows it has never fetched (default 1.5s)
-	SourceTimeout  time.Duration // Trakt and owner collection calls (default 16s)
-	LLMTimeout     time.Duration // LLM themed rows during a build (default 60s)
-	BuildTimeout   time.Duration // one model build (default 3m)
-	MaxHomeRows    int           // default 20 across the complete composed page
-	MaxSectionRows int           // default 16
+	Ready         <-chan struct{}
+	ColdWait      time.Duration // how long a request may wait for the first-ever model (default 1.5s)
+	OwnerRowsWait time.Duration // how long a request may wait for owner rows it has never fetched (default 1.5s)
+	SourceTimeout time.Duration // Trakt and owner collection calls (default 16s)
+	LLMTimeout    time.Duration // LLM themed rows during a build (default 60s)
+	BuildTimeout  time.Duration // one model build (default 3m)
 	// MinRowItems is the fewest titles an engine row may show (default 12;
 	// negative disables the floor). Continue Watching, Up Next and owner
 	// collections are exempt; Top 10 and smaller requested pages use their cap.
@@ -230,14 +228,8 @@ func (o *Options) defaults() {
 	if o.Workers <= 0 {
 		o.Workers = 2
 	}
-	if o.MaxHomeRows <= 0 {
-		o.MaxHomeRows = 20
-	}
 	if o.MinRowItems == 0 {
 		o.MinRowItems = minRowItems
-	}
-	if o.MaxSectionRows <= 0 {
-		o.MaxSectionRows = 16
 	}
 	switch {
 	case o.Exploration == 0:
@@ -678,7 +670,7 @@ func (e *Engine) HomeHubsFor(ctx context.Context, user *core.User, hc core.HubCo
 	ctx = core.WithCatalogViewer(ctx, user)
 	p := e.home(ctx, user, hc, "", limit, false)
 	pl := e.planFor(ctx, userID(user), surfHome)
-	p.Rows = arrangePage(e.applyEtherCollections(ctx, pl, user, hc, slices.Clone(p.Rows)), pl, userID(user), hc, e.opts.MaxHomeRows)
+	p.Rows = arrangePage(e.applyEtherCollections(ctx, pl, user, hc, slices.Clone(p.Rows)), pl, userID(user), hc, legacyHomePicks)
 	return toHubs(p.Rows), nil
 }
 
@@ -691,9 +683,9 @@ func (e *Engine) SectionHubsFor(ctx context.Context, user *core.User, t core.Med
 		hc.SectionID = e.firstSectionID(ctx, t)
 	}
 	p := e.home(ctx, user, hc, t, limit, false)
-	def := e.opts.MaxSectionRows
+	def := legacyLibraryPicks
 	if hc.HomeScoped {
-		def = e.opts.MaxHomeRows
+		def = legacyHomePicks
 	}
 	pl := e.planFor(ctx, userID(user), e.sectionFor(t, hc))
 	p.Rows = append(p.Rows, rowsFromHubs(e.tvDiscoveryHubs(ctx, user, t, p.Context, limit))...)
@@ -977,19 +969,19 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	}
 	a.explore = clamp(a.explore*tune.exploreScale(), 0, 1)
 	if section == "" {
-		a.pageLen = pl.maxRows(hc.Device, e.opts.MaxHomeRows)
+		a.pageLen = legacyHomePicks
 		if allow != nil {
 			a.cw = policyContinue
 		} else {
 			a.cw = e.continueFrom(ctx, inprog)
 		}
 	} else if hc.HomeScoped {
-		a.pageLen = pl.maxRows(hc.Device, e.opts.MaxHomeRows)
+		a.pageLen = legacyHomePicks
 	} else {
-		a.pageLen = pl.maxRows(hc.Device, e.opts.MaxSectionRows)
+		a.pageLen = legacyLibraryPicks
 	}
 	// Every row is assembled (the preview explains the ones the page cuts),
-	// but only the rows that survive the page length claim titles (fill).
+	// but only rows that will render claim titles (fill).
 	a.maxRows = 100
 	a.rk = e.newRankPass(u, hc, section, draft || observe != nil) // learned ranker (ranker.go)
 	p.Rows = e.assemblePage(a, key, draft || len(etherSpecs) > 0)

@@ -58,7 +58,7 @@ type rule struct {
 
 type pagePlan struct {
 	key    core.PageKey
-	page   core.RowPage // effective page (variant length applied)
+	page   core.RowPage // effective page with viewer overrides
 	saved  bool
 	viewer int64
 
@@ -170,9 +170,6 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 	if v != nil {
 		if v.OnlyFixed != nil {
 			p.OnlyFixed = v.OnlyFixed
-		}
-		if v.Length != nil {
-			p.Length = *v.Length
 		}
 	}
 	if v != nil {
@@ -387,17 +384,6 @@ func (pl *pagePlan) libraryIndex(row *core.Row, lib core.LibraryID) int {
 		return i
 	}
 	return 0
-}
-
-// maxRows is the page length for a device; def when the owner set none.
-func (pl *pagePlan) maxRows(device string, def int) int {
-	if pl == nil {
-		return def
-	}
-	if n := pl.page.Length.For(device); n > 0 {
-		return n
-	}
-	return def
 }
 
 func (pl *pagePlan) onlyFixed() bool {

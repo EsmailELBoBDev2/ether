@@ -47,7 +47,7 @@ func TestPreviewNamesEtherRowsBySource(t *testing.T) {
 		for _, shelf := range shelves[:len(shelves)-1] {
 			p.Rows = append(p.Rows, prow(shelf.kind, core.PlacementAuto, 0))
 		}
-		p.Length.Rows = 20
+
 		return p
 	}
 	preview := func(p core.RowPage, as *core.User) []core.HomeRow {

@@ -87,7 +87,7 @@ func TestPinnedPageShowsListedRowsInOrder(t *testing.T) {
 	}
 }
 
-func TestPageLengthKeepsPinsAndExcludesUnlistedRows(t *testing.T) {
+func TestListOrderKeepsListedRowsBeyondLegacyBudget(t *testing.T) {
 	rows := []core.HomeRow{
 		pageServedRow("home.top10", KindTop10, 10),
 		pageServedRow("home.trending", KindTrending, 12),
@@ -95,12 +95,13 @@ func TestPageLengthKeepsPinsAndExcludesUnlistedRows(t *testing.T) {
 		pageServedRow("home.hiddengems", KindHiddenGems, 12),
 	}
 	p := rpage(core.PageHome, prow(KindPopular, core.PlacementPinned, 1), prow(KindTrending, core.PlacementAuto, 0))
+	p.ListOrder = true
 	got := arrangePage(rows, compilePage(p, true, 1, nil), 1, hubContext(testNow, core.DeviceTV), 3)
 	if ids := pageVisibleIDs(got); !slices.Equal(ids, []string{"home.popular", "home.trending"}) {
 		t.Fatalf("visible rows = %v", ids)
 	}
 	got = arrangePage(rows, compilePage(p, true, 1, nil), 1, hubContext(testNow, core.DeviceTV), 1)
-	if ids := pageVisibleIDs(got); !slices.Equal(ids, []string{"home.popular"}) || pageHiddenReason(got, "home.trending") != "page_full" {
+	if ids := pageVisibleIDs(got); !slices.Equal(ids, []string{"home.popular", "home.trending"}) {
 		t.Fatalf("short page = %+v", got)
 	}
 }
@@ -370,7 +371,7 @@ func TestMigrateRowsPagesFromTheOldLayout(t *testing.T) {
 		t.Fatalf("migrated %d pages: %v", n, err)
 	}
 	home, ok := h.e.Page(ctx, core.PageHome)
-	if !ok || home.Length.Rows != 12 {
+	if !ok {
 		t.Fatalf("home = %+v", home)
 	}
 	find := func(p core.RowPage, kind, param string) *core.Row {
@@ -617,12 +618,13 @@ func TestViewerRowTitleUsesOnlySharedOrOwnedCollectionNames(t *testing.T) {
 	}
 }
 
-func TestPreviewListsServedRowsBeforeRowsCutByLength(t *testing.T) {
+func TestPreviewListsEveryServedRowInListOrder(t *testing.T) {
 	h := newHarness(t, nil)
 	first := prow(KindNewlyAvailMovies, core.PlacementAuto, 0)
 	last := prow(KindNewlyAvailEpisodes, core.PlacementPinned, 1)
 	page := rpage(core.PageHome, first, last)
-	page.Length.Rows = 1
+	page.ListOrder = true
+
 	h.e.SetExtraHomeRows(func(context.Context, *core.User, core.HubContext, string, int) []core.Hub {
 		return []core.Hub{
 			pageServedRow("availability.movies", KindNewlyAvailMovies, 1).Hub,
@@ -633,9 +635,8 @@ func TestPreviewListsServedRowsBeforeRowsCutByLength(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rows := preview.Rows; len(rows) != 2 || rows[0].RowID != last.ID || rows[0].PageFull ||
-		rows[1].RowID != first.ID || !rows[1].PageFull || rows[1].Ghost ||
-		rows[1].HiddenReason != "May not show: the page is full" {
+	if rows := preview.Rows; len(rows) != 2 || rows[0].RowID != first.ID || rows[0].Ghost ||
+		rows[1].RowID != last.ID || rows[1].Ghost {
 		t.Fatalf("preview in served order = %+v", rows)
 	}
 }
@@ -738,7 +739,7 @@ func TestPageCuratedViewerKeepsNewSharedRowsHidden(t *testing.T) {
 		t.Fatal(err)
 	}
 	stale := clonePage(base)
-	stale.VariantFor(curated).Length = &core.PageLength{Rows: 9}
+	stale.VariantFor(curated).Rows = []core.RowOverride{{Row: base.Rows[0].ID, Look: &core.RowLook{Style: core.RowStyleWide}}}
 	saved, err := h.e.SavePageVariant(ctx, stale, curated)
 	if err != nil {
 		t.Fatal(err)

@@ -109,8 +109,6 @@ type PageDocument struct {
 	Libraries []PageLibrary `json:"libraries,omitempty"`
 	// ViewersWithChanges lists viewers with a variant, most changes first.
 	ViewersWithChanges []ViewerChanges `json:"viewersWithChanges"`
-	// Defaults are the engine's page lengths when Length is 0.
-	DefaultLength int `json:"defaultLength"`
 }
 
 // ViewerChanges is a viewer with "changes just for them" on a page.
@@ -184,14 +182,13 @@ type PagePreview struct {
 }
 
 // PreviewCounts feeds the preview's summary line: the rows that count
-// toward the length, the length, and how they were placed.
+// on the page and how they were placed.
 type PreviewCounts struct {
 	Rows   int `json:"rows"`
-	Length int `json:"length"`
 	Pinned int `json:"pinned"`
 	Auto   int `json:"auto"`
 	// AppOnly counts rows only some apps draw (plugin rows Vela draws);
-	// they are not in Rows and don't count toward the length.
+	// they are reported separately from Rows.
 	AppOnly int `json:"appOnly"`
 }
 

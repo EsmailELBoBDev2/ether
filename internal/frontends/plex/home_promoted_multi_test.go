@@ -27,7 +27,6 @@ func (multiLibraryViewsExperience) PublishedViews(context.Context) ([]frontend.V
 
 type multiLibraryRecommender struct {
 	bySection map[int][]core.Hub
-	budget    int
 }
 
 func (r *multiLibraryRecommender) HomeHubs(context.Context, *core.User, int) ([]core.Hub, error) {
@@ -48,10 +47,6 @@ func (r *multiLibraryRecommender) HomeHubsFor(context.Context, *core.User, core.
 
 func (r *multiLibraryRecommender) SectionHubsFor(_ context.Context, _ *core.User, _ core.MediaType, hc core.HubContext, _ int) ([]core.Hub, error) {
 	return r.bySection[hc.SectionID], nil
-}
-
-func (r *multiLibraryRecommender) HomeRowBudget(context.Context, *core.User, core.HubContext) int {
-	return r.budget
 }
 
 // Regression for #760: multi-library /hubs/promoted?contentDirectoryID=1,3,4,2
@@ -125,7 +120,6 @@ func TestMultiLibraryPromotedHubsDedupesSubsetsAndCapsTotal(t *testing.T) {
 	}
 
 	f.srv.setRecommender(&multiLibraryRecommender{
-		budget: 14,
 		bySection: map[int][]core.Hub{
 			1: movieRows,
 			2: showRows,
@@ -164,8 +158,8 @@ func TestMultiLibraryPromotedHubsDedupesSubsetsAndCapsTotal(t *testing.T) {
 	}
 
 	_, _, _, hubs := decode("/hubs/promoted?contentDirectoryID=1,3,4,2&count=4&excludeContinueWatching=1")
-	if len(hubs) > 14 {
-		t.Fatalf("total hubs = %d, want <= 14 (budget): %+v", len(hubs), hubs)
+	if len(hubs) > defaultHomeRowBudget {
+		t.Fatalf("total hubs = %d, want <= %d: %+v", len(hubs), defaultHomeRowBudget, hubs)
 	}
 
 	byID := map[string]hubWire{}

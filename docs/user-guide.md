@@ -586,8 +586,7 @@ Sync keeps existing history and skips anime episodes without a verified mapping.
 Home and each library’s Recommended page start with suggested rows you can
 edit. These include Continue Watching and discovery rows such as Trending.
 A page only shows rows on its list. The console keeps the list in your order
-and dims rows that are empty, unavailable for the preview viewer, or cut by
-the page length.
+and dims rows that are empty or unavailable for the preview viewer.
 
 Open **Recommendations** and choose **Home** to edit what apps show first.
 This also controls the rows Plex shows on its main screen for each library.
@@ -662,10 +661,7 @@ the rows Ether actually serves in order for that viewer.
    **Picked for each viewer** to give Ether a selection of rows to fill the
    remaining spaces. Dragging reorders the list. A dragged pin also moves
    to its new position. **Page settings** can pin or unpin every row at once.
-4. Edit the page length at the bottom of the list or set different lengths
-   by device in **Page settings**. Pinned rows with content stay visible
-   even when the length is shorter. The row’s audience, schedule, and device
-   settings still apply.
+4. Set a row’s audience, schedule, and devices in its settings.
 5. Choose **Save page** and reload your app. Find the server-wide
    **Personal touches** under **Viewers › Watchlists**.
 

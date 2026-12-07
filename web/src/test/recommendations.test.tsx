@@ -376,14 +376,14 @@ describe("Recommendations designer", () => {
     await fake.fetch("/ether/api/pages/home", {
       method: "PUT",
       headers: { "If-Match": String(current.page.revision) },
-      body: JSON.stringify({ ...current.page, length: { rows: 12 } }),
+      body: JSON.stringify({ ...current.page, tuning: { discovery: 0.7 } }),
     });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(peekDraft("home")).toBeNull(), WAIT);
     const latest = (await fake
       .fetch("/ether/api/pages/home")
       .then((response) => response.json())) as PageDoc;
-    expect(latest.page.length.rows).toBe(12);
+    expect(latest.page.tuning?.discovery).toBe(0.7);
     const row = latest.page.rows.find((row) => row.source.kind === "continue")!;
     expect(latest.page.variants?.find((variant) => variant.viewer === 2)?.rows).toContainEqual(
       expect.objectContaining({

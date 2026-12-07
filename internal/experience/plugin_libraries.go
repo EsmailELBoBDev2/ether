@@ -2746,7 +2746,7 @@ func (s *Service) PluginLibraryRowsAt(ctx context.Context, viewer *core.Viewer, 
 	if err != nil {
 		return frontend.PluginShelfRows{}, err
 	}
-	result, declaredShelves, isDefaultTab, err := s.pluginLibraryCandidateRowsForTab(ctx, v, dev, viewID, tab)
+	result, _, isDefaultTab, err := s.pluginLibraryCandidateRowsForTab(ctx, v, dev, viewID, tab)
 	if err != nil {
 		return frontend.PluginShelfRows{}, err
 	}
@@ -2775,12 +2775,6 @@ func (s *Service) PluginLibraryRowsAt(ctx context.Context, viewer *core.Viewer, 
 		Product:   dev.Product,
 		Platform:  dev.Platform,
 		ClientID:  dev.ID,
-	}
-	// The page's own length applies; an unsaved page shows its declared
-	// shelves or up to eight suggested rows.
-	sit.DefaultMaxRows = 8
-	if declaredShelves && len(result.Rows) > 0 {
-		sit.DefaultMaxRows = len(result.Rows)
 	}
 	sit.TitlesWatched = s.titlesWatched
 	arranged, err := LayoutRows(ctx, s.d.Layout, nil, req, sit, result.Rows)

@@ -45,7 +45,7 @@ function movedRows(before: string[], after: string[]): Set<string> {
   return moved;
 }
 
-export const pageSettingKeys = ["length", "tuning", "skipHome", "onlyFixed"] as const;
+export const pageSettingKeys = ["tuning", "skipHome", "onlyFixed"] as const;
 
 export function rowEdits(base: RowPage, draft: RowPage) {
   const before = new Map(base.rows.map((row) => [row.id, row]));
@@ -74,11 +74,8 @@ export function variantEdits(base: RowPage, draft: RowPage) {
     const rows = [...new Set([...old.keys(), ...next.keys()])].flatMap((id) =>
       equalValue(old.get(id), next.get(id)) ? [] : [{ id, old: old.get(id), row: next.get(id) }],
     );
-    const length = !equalValue(before?.length, after?.length);
     const onlyFixed = before?.onlyFixed !== after?.onlyFixed;
-    return rows.length || length || onlyFixed
-      ? [{ viewer, rows, length, onlyFixed, before, after }]
-      : [];
+    return rows.length || onlyFixed ? [{ viewer, rows, onlyFixed, before, after }] : [];
   });
 }
 
@@ -149,19 +146,15 @@ export function rebasePage(base: RowPage, draft: RowPage, latest: RowPage): RowP
     const theirs = variantFor(merged, edit.viewer);
     const next = {
       viewer: edit.viewer,
-      length: theirs?.length,
-      onlyFixed: theirs?.onlyFixed,
+      onlyFixed: edit.onlyFixed ? edit.after?.onlyFixed : theirs?.onlyFixed,
       rows: [...(theirs?.rows ?? [])],
     };
-    for (const field of ["length", "onlyFixed"] as const) {
-      if (!edit[field]) continue;
-      if (
-        !equalValue(theirs?.[field], edit.before?.[field]) &&
-        !equalValue(theirs?.[field], edit.after?.[field])
-      )
-        return null;
-      Object.assign(next, { [field]: edit.after?.[field] });
-    }
+    if (
+      edit.onlyFixed &&
+      theirs?.onlyFixed !== edit.before?.onlyFixed &&
+      theirs?.onlyFixed !== edit.after?.onlyFixed
+    )
+      return null;
     for (const { id, old, row } of edit.rows) {
       if (row?.row && !merged.rows.some((r) => r.id === row.row)) return null;
       const index = next.rows.findIndex((r) => (r.row ?? r.hub) === id);
@@ -171,7 +164,7 @@ export function rebasePage(base: RowPage, draft: RowPage, latest: RowPage): RowP
       if (row) next.rows.push(row);
     }
     merged.variants = merged.variants.filter((v) => v.viewer !== edit.viewer);
-    if (next.rows.length || next.length || next.onlyFixed !== undefined) merged.variants.push(next);
+    if (next.rows.length || next.onlyFixed !== undefined) merged.variants.push(next);
   }
   return normalizePins(merged);
 }

@@ -24,10 +24,9 @@ func (e *Engine) PageDocument(ctx context.Context, key core.PageKey) (core.PageD
 	if !saved {
 		p = e.editableDefaultPage(ctx, p)
 	}
-	doc := core.PageDocument{Page: p, Saved: saved, ViewersWithChanges: []core.ViewerChanges{}, DefaultLength: e.opts.MaxHomeRows}
+	doc := core.PageDocument{Page: p, Saved: saved, ViewersWithChanges: []core.ViewerChanges{}}
 	if id, _, ok := key.Library(); ok {
 		libs := e.pageLibraries(ctx)
-		doc.DefaultLength = e.opts.MaxSectionRows
 		for i := range libs {
 			if libs[i].ID == id {
 				l := libs[i]

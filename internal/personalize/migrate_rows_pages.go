@@ -42,13 +42,11 @@ type legacyLayout struct {
 }
 
 type legacyPage struct {
-	Section       string            `json:"section"`
-	MaxRows       int               `json:"maxRows"`
-	DeviceMaxRows map[string]int    `json:"deviceMaxRows"`
-	Rows          []legacyPolicy    `json:"rows"`
-	DedupeHome    *bool             `json:"dedupeHome"`
-	Tuning        *core.PageTuning  `json:"tuning"`
-	Extra         map[string]string `json:"-"`
+	Section    string            `json:"section"`
+	Rows       []legacyPolicy    `json:"rows"`
+	DedupeHome *bool             `json:"dedupeHome"`
+	Tuning     *core.PageTuning  `json:"tuning"`
+	Extra      map[string]string `json:"-"`
 }
 
 type legacyPolicy struct {
@@ -152,10 +150,8 @@ func (e *Engine) MigrateRowsPages(ctx context.Context, placements []LegacyCollec
 		if p == nil {
 			continue
 		}
-		p.Length = core.PageLength{Rows: lp.MaxRows, ByDevice: lp.DeviceMaxRows}
 		p.SkipHome = lp.DedupeHome
 		p.Tuning = lp.Tuning
-		anchors := 0
 		for _, pol := range lp.Rows {
 			row, ok := e.legacyRow(p.Key, pol)
 			if !ok {
@@ -165,24 +161,14 @@ func (e *Engine) MigrateRowsPages(ctx context.Context, placements []LegacyCollec
 			if _, dup := everyone[k]; dup {
 				continue
 			}
-			if row.Placement.Mode == core.PlacementPinned {
-				anchors++
-			}
 			p.Rows = append(p.Rows, row)
 			everyone[k] = bound{p, row.ID}
 		}
-		// The old workaround for "exactly these rows": every row anchored
-		// and the length cut to the anchors. That is a Curated page now.
-		if lp.MaxRows > 0 && anchors > 0 && anchors >= lp.MaxRows && anchors == countVisible(p.Rows) {
-			manual[p.Key] = true
-			slices.SortStableFunc(p.Rows, func(a, b core.Row) int { return a.Placement.Position - b.Placement.Position })
-			for i := range p.Rows {
-				if p.Rows[i].Placement.Mode != core.PlacementHide {
-					p.Rows[i].Placement.Mode, p.Rows[i].Placement.Position = core.PlacementAuto, 0
-				}
-				p.Rows[i].Placement.NotAbove, p.Rows[i].Placement.NotBelow, p.Rows[i].Placement.Priority = 0, 0, 0
-			}
-		}
+		manual[p.Key] = slices.ContainsFunc(p.Rows, func(row core.Row) bool {
+			return row.Placement.Mode == core.PlacementPinned
+		}) && !slices.ContainsFunc(p.Rows, func(row core.Row) bool {
+			return row.Placement.Mode == core.PlacementAuto
+		})
 	}
 	for _, v := range doc.Viewers {
 		for _, lp := range v.Pages {
@@ -191,18 +177,12 @@ func (e *Engine) MigrateRowsPages(ctx context.Context, placements []LegacyCollec
 				continue
 			}
 			variant := core.PageVariant{Viewer: v.UserID, Rows: []core.RowOverride{}}
-			if lp.MaxRows > 0 || len(lp.DeviceMaxRows) > 0 {
-				variant.Length = &core.PageLength{Rows: lp.MaxRows, ByDevice: lp.DeviceMaxRows}
-			}
 			for _, pol := range lp.Rows {
 				row, ok := e.legacyRow(p.Key, pol)
 				if !ok {
 					continue
 				}
 				if b, ok := everyone[string(p.Key)+"|"+rowSourceKey(row)]; ok {
-					if manual[p.Key] && (row.Placement.Mode == core.PlacementPinned || row.Placement.Mode == core.PlacementAuto) {
-						row.Placement.Mode, row.Placement.Position = core.PlacementAuto, 0
-					}
 					look, place := row.Look, row.Placement
 					variant.Rows = append(variant.Rows, core.RowOverride{Row: b.id, Look: &look, Placement: &place})
 					continue
@@ -212,13 +192,10 @@ func (e *Engine) MigrateRowsPages(ctx context.Context, placements []LegacyCollec
 				}
 				// A row only this viewer had: a row just for them.
 				row.Placement.Audience = core.Audience{Mode: core.AudienceOnly, Viewers: []int64{v.UserID}}
-				if manual[p.Key] {
-					row.Placement.Mode, row.Placement.Position = core.PlacementAuto, 0
-				}
 				p.Rows = append(p.Rows, row)
 				everyone[string(p.Key)+"|"+rowSourceKey(row)] = bound{p, row.ID}
 			}
-			if len(variant.Rows) > 0 || variant.Length != nil {
+			if len(variant.Rows) > 0 {
 				p.Variants = append(p.Variants, variant)
 			}
 		}
@@ -275,7 +252,7 @@ func (e *Engine) MigrateRowsPages(ctx context.Context, placements []LegacyCollec
 	var out []core.RowPage
 	for _, key := range order {
 		p := pages[key]
-		if len(p.Rows) == 0 && len(p.Variants) == 0 && p.Length.Rows == 0 && len(p.Length.ByDevice) == 0 && p.Tuning == nil && p.SkipHome == nil {
+		if len(p.Rows) == 0 && len(p.Variants) == 0 && p.Tuning == nil && p.SkipHome == nil {
 			continue // nothing the default doesn't already say
 		}
 		var suggested []templateRow
@@ -296,16 +273,6 @@ func (e *Engine) MigrateRowsPages(ctx context.Context, placements []LegacyCollec
 		return 0, err
 	}
 	return len(out), nil
-}
-
-func countVisible(rows []core.Row) int {
-	n := 0
-	for _, r := range rows {
-		if r.Placement.Mode != core.PlacementHide {
-			n++
-		}
-	}
-	return n
 }
 
 func rowSourceKey(r core.Row) string {

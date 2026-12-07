@@ -20,7 +20,7 @@ import (
 // layout pass the front end runs, so it is deterministic and cheap.
 
 // Home lead window: the first leadRows rows of the Home as arranged for
-// its page length, and the first leadItems titles of each.
+// its layout, and the first leadItems titles of each.
 const (
 	leadRows  = 6
 	leadItems = 10
@@ -44,13 +44,13 @@ func (l *homeLead) holds(rowID string, k core.RatingKey) bool {
 
 // homeLeadFor computes the Home lead for a section request: the Home
 // assembly for the same viewer and context (memoised, or the draft layout
-// in a preview), arranged for the Home's page length.
+// in a preview), arranged in Home order.
 func (e *Engine) homeLeadFor(ctx context.Context, user *core.User, hc core.HubContext, limit int, wait bool, allow func(context.Context, *core.User, *core.Title) bool) *homeLead {
 	ctx = core.WithCatalogViewer(ctx, user)
 	hhc := hc
 	hhc.SectionID = 0
 	p := e.homeWithPolicy(ctx, user, hhc, "", limit, wait, allow)
-	rows := arrangePage(p.Rows, e.planFor(ctx, userID(user), surfHome), userID(user), hhc, e.opts.MaxHomeRows)
+	rows := arrangePage(p.Rows, e.planFor(ctx, userID(user), surfHome), userID(user), hhc, legacyHomePicks)
 	return leadFromRows(rows, min(limit, leadItems))
 }
 

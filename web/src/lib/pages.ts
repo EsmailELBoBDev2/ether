@@ -16,10 +16,6 @@ export const PAGE_HOME: PageKey = "home";
 /** At most this many rows come from one "one row per library" row. */
 export const MAX_ROWS_PER_LIBRARY_ROW = 6;
 
-export interface PageLength {
-  rows?: number;
-  byDevice?: Partial<Record<Device, number>>;
-}
 export interface PageTuning {
   discovery?: number;
   freshness?: number;
@@ -100,14 +96,12 @@ export interface RowOverride {
 export interface PageVariant {
   onlyFixed?: boolean;
   viewer: number;
-  length?: PageLength;
   rows: RowOverride[];
 }
 export interface RowPage {
   listOrder?: boolean;
   onlyFixed?: boolean;
   key: PageKey;
-  length: PageLength;
   tuning?: PageTuning;
   skipHome?: boolean | null;
   rows: PageRow[];
@@ -151,7 +145,6 @@ export interface PageDoc {
   library?: PageLibrary;
   libraries?: PageLibrary[];
   viewersWithChanges?: { id: number; name: string; changes: number }[] | null;
-  defaultLength: number;
 }
 
 export interface ParamOption {
@@ -247,7 +240,6 @@ export interface PreviewRow {
   flags?: string[] | null;
   /** A row drawn faintly where it would sit. */
   ghost?: boolean;
-  pageFull?: boolean;
   hiddenReason?: string;
   hiddenCode?: string;
   duplicateOf?: string;
@@ -288,10 +280,9 @@ export interface ViewerAccess {
 }
 export interface PreviewSummary {
   rows: number;
-  length: number;
   pinned: number;
   auto: number;
-  /** Rows only some apps draw (plugin rows in Vela): not in rows, not counted toward the length. */
+  /** Rows only some apps draw (plugin rows in Vela): reported separately. */
   appOnly?: number;
 }
 export interface PagePreview {
@@ -363,10 +354,6 @@ export function effectiveRow(page: RowPage, row: PageRow, viewer: number | null)
   return { ...row, look: o.look ?? row.look, placement: o.placement ?? row.placement };
 }
 
-export function effectiveLength(page: RowPage, viewer: number | null): PageLength {
-  return variantFor(page, viewer)?.length ?? page.length;
-}
-
 /** Writes a Look or Placement change for one viewer ("Changes just for Luca"). */
 export function setOverride(
   page: RowPage,
@@ -394,9 +381,7 @@ export function setOverride(
 export function clearOverride(page: RowPage, viewer: number, rowId: string): RowPage {
   const variants = (page.variants ?? [])
     .map((v) => (v.viewer === viewer ? { ...v, rows: v.rows.filter((r) => r.row !== rowId) } : v))
-    .filter(
-      (v) => v.viewer !== viewer || v.rows.length > 0 || v.length || v.onlyFixed !== undefined,
-    );
+    .filter((v) => v.viewer !== viewer || v.rows.length > 0 || v.onlyFixed !== undefined);
   return { ...page, variants };
 }
 
@@ -407,7 +392,7 @@ export function hasOverride(page: RowPage, viewer: number | null, rowId: string)
 export function changeCount(page: RowPage, viewer: number): number {
   const v = variantFor(page, viewer);
   if (!v) return 0;
-  return v.rows.length + (v.length ? 1 : 0);
+  return v.rows.length;
 }
 
 // ---------------------------------------------------------------- draft helpers
@@ -624,7 +609,7 @@ export function removeRow(page: RowPage, rowId: string): RowPage {
     rows: page.rows.filter((r) => r.id !== rowId),
     variants: page.variants
       ?.map((v) => ({ ...v, rows: v.rows.filter((o) => o.row !== rowId) }))
-      .filter((v) => v.rows.length > 0 || v.length || v.onlyFixed !== undefined),
+      .filter((v) => v.rows.length > 0 || v.onlyFixed !== undefined),
   };
 }
 

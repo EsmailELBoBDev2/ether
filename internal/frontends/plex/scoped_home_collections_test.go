@@ -130,7 +130,7 @@ func TestScopedHomePromotedIncludesHomeOnlyCollectionRows(t *testing.T) {
 	for _, c := range cols.rows {
 		rows = append(rows, core.Row{Source: core.RowSource{Kind: personalize.SourceCollection, Params: map[string]string{"collection": c.CollectionID}}})
 	}
-	saveCuratedPage(t, eng, core.PageHome, 0, rows...)
+	saveCuratedPage(t, eng, core.PageHome, rows...)
 	f.srv.setRecommender(eng)
 	if err := eng.Rebuild(context.Background(), &ownerUser); err != nil {
 		t.Fatal(err)

@@ -105,7 +105,7 @@ func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType, useDefau
 	}
 	a.frontends.velaExperience = &surfaceExperience{Service: service, active: a.users.ActiveUser, protocol: "vela"}
 	key := core.LibraryPage(core.LibraryID(id), "recommended")
-	page := core.RowPage{Key: key, Length: core.PageLength{Rows: 2}, Rows: []core.Row{
+	page := core.RowPage{Key: key, Rows: []core.Row{
 		{ID: "raaaaaaaa", Source: core.RowSource{Kind: "recently-added"},
 			Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 1}},
 		{ID: "rbbbbbbbb", Source: core.RowSource{Kind: "continue-watching"},
@@ -154,7 +154,7 @@ func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType, useDefau
 			t.Fatalf("Content preview = %+v, %v", drawer, err)
 		}
 	}
-	shown := slices.DeleteFunc(preview.Rows, func(row core.HomeRow) bool { return row.Ghost || row.PageFull })
+	shown := slices.DeleteFunc(preview.Rows, func(row core.HomeRow) bool { return row.Ghost })
 	if useDefault {
 		if len(rows) < 2 || rows[0].Purpose != frontend.RowContinue || len(rows[0].Entries) != 5 {
 			t.Fatalf("expected Continue Watching with five titles and additional rows on the default TV page: %+v", rows)
@@ -239,7 +239,7 @@ func TestVelaFirstLibraryVisitMatchesPreviewAcrossModelPublication(t *testing.T)
 		t.Fatal(err)
 	}
 	key := core.LibraryPage(core.LibraryMovies, "recommended")
-	if _, err := a.personalize.SavePage(ctx, core.RowPage{Key: key, Length: core.PageLength{Rows: 2}, Rows: []core.Row{
+	if _, err := a.personalize.SavePage(ctx, core.RowPage{Key: key, Rows: []core.Row{
 		{ID: "raaaaaaaa", Name: "Top rated movies", Source: core.RowSource{Kind: "top-rated"}, Look: core.RowLook{KeepWhole: true}, Placement: core.RowPlacement{Mode: core.PlacementAuto}},
 		{ID: "rbbbbbbbb", Name: "Quick movies", Source: core.RowSource{Kind: "short-on-time"}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 1}},
 	}}); err != nil {
@@ -249,7 +249,7 @@ func TestVelaFirstLibraryVisitMatchesPreviewAcrossModelPublication(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	shown := slices.DeleteFunc(preview.Rows, func(row core.HomeRow) bool { return row.Hidden || row.Ghost || row.PageFull })
+	shown := slices.DeleteFunc(preview.Rows, func(row core.HomeRow) bool { return row.Hidden || row.Ghost })
 	if len(shown) != 2 || len(shown[0].Items) == 0 || len(shown[1].Items) == 0 || preview.PersonalPicksPendingFor != "" {
 		for _, row := range preview.Rows {
 			t.Logf("%s (%s): %d items, %s", row.Title, row.RowID, len(row.Items), row.HiddenReason)

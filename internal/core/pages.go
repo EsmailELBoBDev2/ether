@@ -56,8 +56,6 @@ type RowPage struct {
 	Key       PageKey `json:"key"`
 	ListOrder bool    `json:"listOrder,omitempty"`
 
-	// Length is how many rows the page grows to.
-	Length PageLength `json:"length"`
 	// OnlyFixed limits the page to fixed rows.
 	OnlyFixed *bool `json:"onlyFixed,omitempty"`
 	// Tuning shapes how Ether chooses rows and titles.
@@ -79,22 +77,6 @@ type RowPage struct {
 	// Revision increments on every save (optimistic concurrency).
 	Revision  int64     `json:"revision"`
 	UpdatedAt time.Time `json:"updatedAt,omitempty"`
-}
-
-// PageLength is the page's row target.
-type PageLength struct {
-	// Rows is the target; 0 is Ether's default.
-	Rows int `json:"rows,omitempty"`
-	// ByDevice overrides Rows per device class (tv, mobile, web, desktop).
-	ByDevice map[string]int `json:"byDevice,omitempty"`
-}
-
-// For returns the target for a device, or 0 for the default.
-func (l PageLength) For(device string) int {
-	if n := l.ByDevice[device]; n > 0 {
-		return n
-	}
-	return l.Rows
 }
 
 // PageTuning is the owner's three dials, each 0..1; nil fields are 0.5.
@@ -257,10 +239,9 @@ func (a Audience) Includes(viewer int64) bool {
 }
 
 // PageVariant is "changes just for <viewer>": Look and Placement overrides
-// of rows on the page, and optionally the viewer's own length.
+// of rows on the page.
 type PageVariant struct {
 	Viewer    int64         `json:"viewer"`
-	Length    *PageLength   `json:"length,omitempty"`
 	OnlyFixed *bool         `json:"onlyFixed,omitempty"`
 	Rows      []RowOverride `json:"rows"`
 }
@@ -312,9 +293,6 @@ func (p *RowPage) ValidateStructure() error {
 	if !p.Key.Valid() {
 		return fmt.Errorf("key: %q is not home or library:<id>/<tab>", p.Key)
 	}
-	if err := p.Length.validate(); err != nil {
-		return err
-	}
 	if err := p.Tuning.validate(); err != nil {
 		return err
 	}
@@ -346,11 +324,6 @@ func (p *RowPage) ValidateStructure() error {
 			return fmt.Errorf("variants[%d]: viewer is missing or repeated", i)
 		}
 		viewers[v.Viewer] = true
-		if v.Length != nil {
-			if err := v.Length.validate(); err != nil {
-				return fmt.Errorf("variants[%d]: %w", i, err)
-			}
-		}
 		hubs := map[string]bool{}
 		for j, o := range v.Rows {
 			if o.Hub != "" {
@@ -401,18 +374,6 @@ func (l RowLook) validate() error {
 	case "", CardPoster, CardLandscape, CardSquare, CardRound:
 	default:
 		return fmt.Errorf("look: card must be poster, landscape, square or round")
-	}
-	return nil
-}
-
-func (length PageLength) validate() error {
-	if length.Rows < 0 || length.Rows > 50 {
-		return fmt.Errorf("length: must be 0 to 50 rows")
-	}
-	for d, n := range length.ByDevice {
-		if !validDeviceClass(d) || n < 0 || n > 50 {
-			return fmt.Errorf("length: %q must be tv, mobile, web or desktop with 0 to 50 rows", d)
-		}
 	}
 	return nil
 }

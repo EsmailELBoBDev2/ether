@@ -7,12 +7,12 @@ import (
 
 // HomeSituation describes the viewer's device and local time for row ranking.
 type HomeSituation struct {
-	Device, Daypart                        string
-	Weekend                                bool
-	Now                                    time.Time
-	LibraryID                              int
-	TitlesWatched                          func(context.Context, *User, []Title) (map[RatingKey]bool, error) `json:"-"`
-	DefaultMaxRows                         int
+	Device, Daypart string
+	Weekend         bool
+	Now             time.Time
+	LibraryID       int
+	TitlesWatched   func(context.Context, *User, []Title) (map[RatingKey]bool, error) `json:"-"`
+
 	Product, Platform, SessionID, ClientID string
 }
 

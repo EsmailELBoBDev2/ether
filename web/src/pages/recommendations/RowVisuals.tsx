@@ -203,10 +203,9 @@ export function RowBody({
       <div className="flex items-center gap-3 rounded-xl border border-dashed border-border bg-bg-subtle/60 px-4 py-5 text-sm text-fg-muted">
         <Puzzle size={18} />
         <span>
-          {t(
-            "Drawn by {plugin} in Vela. Vela hides it when there's nothing to show, and it doesn't count toward the page length.",
-            { plugin: pluginName || row.present.surface.pluginName || row.present.surface.plugin },
-          )}
+          {t("Drawn by {plugin} in Vela", {
+            plugin: pluginName || row.present.surface.pluginName || row.present.surface.plugin,
+          })}
         </span>
       </div>
     );

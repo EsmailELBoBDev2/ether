@@ -139,7 +139,7 @@ func TestPagesAPI(t *testing.T) {
 		}
 		return serve(h, r).Result()
 	}
-	body := `{"length":{},"rows":[]}`
+	body := `{"rows":[]}`
 	if res := put("", body); res.StatusCode != http.StatusPreconditionRequired {
 		t.Fatalf("no If-Match: %d", res.StatusCode)
 	}
@@ -152,7 +152,7 @@ func TestPagesAPI(t *testing.T) {
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Someone else saved this page") {
 		t.Fatalf("stale save: %d %s", rec.Code, rec.Body)
 	}
-	r = req(http.MethodPut, kids, `{"length":{"rows":51},"rows":[]}`)
+	r = req(http.MethodPut, kids, `{"tuning":{"discovery":2},"rows":[]}`)
 	r.Header.Set("If-Match", "1")
 	rec = serve(h, r)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"field":"page"`) {

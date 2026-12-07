@@ -122,12 +122,12 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 		}
 		p.Rows = kept
 	}
-	def := e.opts.MaxHomeRows
+	def := legacyHomePicks
 	if section != "" {
-		def = e.opts.MaxSectionRows
+		def = legacyLibraryPicks
 	}
 	pl := e.planFor(ctx, user.ID, e.sectionFor(section, hc))
-	p.Rows = arrangePageWithSkips(e.applyEtherCollections(ctx, pl, user, hc, slices.Clone(p.Rows)), pl, user.ID, hc, pl.maxRows(hc.Device, def), observe)
+	p.Rows = arrangePageWithSkips(e.applyEtherCollections(ctx, pl, user, hc, slices.Clone(p.Rows)), pl, user.ID, hc, def, observe)
 	p.Rows = e.appendAbsentPageRows(ctx, p.Rows, pl, user, hc, section, emptiedByRestrictions)
 	return &p, nil
 }

@@ -418,15 +418,6 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 
 const defaultHomeRowBudget = 20
 
-func (s *Server) homeRowBudget(ctx context.Context, pr *Request, hc frontend.HubContext) int {
-	if src, ok := s.recommender().(frontend.HomeRowBudgetSource); ok {
-		if n := src.HomeRowBudget(ctx, pr.User, hc); n > 0 {
-			return n
-		}
-	}
-	return defaultHomeRowBudget
-}
-
 func isCrossLibraryHub(id string) bool {
 	switch id {
 	case "home.continue", "home.ondeck", "home.playlists":
@@ -906,7 +897,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 	}
 
-	homeBudget := s.homeRowBudget(ctx, pr, s.hubContext(pr, 0))
+	homeBudget := defaultHomeRowBudget
 	numParents := 0
 	for _, sec := range parentPool {
 		if parentOf[sec.ID] == 0 {
@@ -1039,8 +1030,8 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 	}
 
-	// Keep the combined Home screen within the effective Home row budget while
-	// allocating rows fairly across pinned libraries.
+	// Bound automatic shelves on older clients without a composed list
+	// and allocate those shelves across their pinned libraries.
 	if selected == nil && !composed {
 		if len(allowedSecs) > 1 {
 			crossCount := len(playlistRows)

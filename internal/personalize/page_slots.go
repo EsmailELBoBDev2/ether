@@ -158,7 +158,7 @@ func listRowIdentity(row core.HomeRow) string {
 	return row.HubID
 }
 
-func arrangeListRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, limit int, unwatched map[string]int) []core.HomeRow {
+func arrangeListRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubContext, unwatched map[string]int) []core.HomeRow {
 	byRow := map[string][]core.HomeRow{}
 	counts := map[string]int{}
 	var suggestions [][]core.HomeRow
@@ -234,16 +234,13 @@ func arrangeListRows(rows []core.HomeRow, pl *pagePlan, user int64, hc core.HubC
 			if row.ProjectionID != "" && projectionSlot > 0 {
 				row.Slot = projectionSlot
 				out = append(out, row)
-			} else if slots < limit {
+			} else {
 				slots++
 				row.Slot = slots
 				if row.ProjectionID != "" {
 					projectionSlot = slots
 				}
 				out = append(out, row)
-			} else {
-				row.Hidden, row.HiddenCode, row.HiddenReason = true, "page_full", "May not show: the page is full"
-				hidden = append(hidden, row)
 			}
 		}
 	}

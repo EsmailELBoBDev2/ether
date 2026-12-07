@@ -175,7 +175,7 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 		pl.byHub = make(map[string]core.RowPlacement)
 		for _, override := range v.Rows {
 			if override.Hub != "" && override.Placement != nil {
-				pl.byHub[override.Hub] = *override.Placement
+				pl.byHub[core.RowPlacementHub(override.Hub)] = *override.Placement
 			}
 		}
 	}

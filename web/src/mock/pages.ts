@@ -918,7 +918,11 @@ export function createPagesMock(deps: Deps) {
     const banners: PreviewRow[] = [];
     const ordered: PreviewRow[] = [];
     const suggestions = ["hidden-gems", "popular", "recently-added", "because-you-watched"].filter(
-      (kind) => !page.rows.some((row) => row.source.kind === kind),
+      (kind) =>
+        !page.rows.some((row) => row.source.kind === kind) &&
+        !variant?.rows.some(
+          (row) => row.hub === `${key}.${kind}` && row.placement?.mode === "hide",
+        ),
     );
     for (const base of page.rows) {
       const o = variant?.rows.find((x) => x.row === base.id);
@@ -1045,7 +1049,7 @@ export function createPagesMock(deps: Deps) {
       const built: PreviewRow[] = fan.map((l) => {
         const libName = l?.name;
         return {
-          hubId: l ? `${r.id}@${l.id}` : r.id,
+          hubId: slot ? `${key}.${r.source.kind}` : l ? `${r.id}@${l.id}` : r.id,
           rowId: r.id,
           library: l?.id,
           mode: pl.mode as never,

@@ -2210,6 +2210,7 @@ export function RowDrawer({
   onCollectionCreated,
   onAddCopy,
   onRemove,
+  removeLabel,
   onChangeSource,
   onTab,
 }: {
@@ -2231,6 +2232,7 @@ export function RowDrawer({
   onCollectionCreated: () => void;
   onAddCopy?: () => void;
   onRemove?: () => void;
+  removeLabel?: string;
   onChangeSource: () => void;
   onTab: (tab: "settings" | "content") => void;
 }) {
@@ -2454,11 +2456,12 @@ export function RowDrawer({
           <div className="flex w-full items-center justify-between">
             {onRemove ? (
               <Button variant="ghost" className="text-destructive" onClick={onRemove}>
-                {ctx.editingFor
-                  ? row?.placement.mode === "hide"
-                    ? t("Show again")
-                    : t("Hide for {viewer}", { viewer: viewerName(ctx.editingFor) })
-                  : t("Remove from {page}", { page: ctx.pageName })}
+                {removeLabel ??
+                  (ctx.editingFor
+                    ? row?.placement.mode === "hide"
+                      ? t("Show again")
+                      : t("Hide for {viewer}", { viewer: viewerName(ctx.editingFor) })
+                    : t("Remove from {page}", { page: ctx.pageName }))}
               </Button>
             ) : (
               <span />

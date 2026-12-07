@@ -418,7 +418,7 @@ describe("Recommendations designer", () => {
     expect(row).toHaveAttribute("draggable", "false");
     expect(within(row).queryByTitle("Drag to move")).toBeNull();
     expect(
-      screen.getByText("Row order is the same for everyone. Switch to Everyone to move rows."),
+      screen.getByText("Moving rows changes the shared order. Switch to Everyone to move them."),
     ).toBeVisible();
     fireEvent.click(within(row).getByRole("button", { name: "Actions for Continue Watching" }));
     expect(screen.getByRole("menuitem", { name: "Move down" })).toBeDisabled();
@@ -593,7 +593,6 @@ describe("Recommendations designer", () => {
     expect(screen.getAllByRole("button", { name: "Save", hidden: true })).toHaveLength(1);
     fireEvent.click(wizard.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(setup).not.toBeInTheDocument(), WAIT);
-    screen.getByText("Viewer access", { selector: "summary" }).closest("details")!.open = true;
     expect(screen.getByRole("switch", { name: "Let Ether add rows" })).not.toBeChecked();
     const writes = calls(fake, "PUT", "/safety/policies/3");
     expect(writes).toHaveLength(2);

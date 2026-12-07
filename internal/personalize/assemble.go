@@ -63,12 +63,14 @@ type assembly struct {
 
 // rankedRow is a candidate row during assembly.
 type rankedRow struct {
-	c        *candRow
-	items    []candItem
-	hubID    string
-	score    float64
-	d        decision
-	strength float64
+	c            *candRow
+	items        []candItem
+	hubID        string
+	score        float64
+	d            decision
+	strength     float64
+	coldSlot     bool
+	slotFallback bool
 }
 
 // mmrLambda trades relevance against redundancy inside a row.
@@ -95,7 +97,8 @@ func (a *assembly) run() []core.HomeRow {
 	for _, c := range cands {
 		hubID := a.hubID(c)
 		identity := core.HomeRow{HubID: hubID, Kind: c.kind}
-		if a.plan != nil && a.plan.page.ListOrder && a.plan.match(identity) == nil && !a.plan.canFillSuggestion(identity, a.user.ID, a.hc) {
+		slot := a.plan != nil && a.plan.page.ListOrder && a.plan.match(identity) == nil
+		if slot && !a.plan.canFillSuggestion(identity, a.user.ID, a.hc) {
 			continue
 		}
 		if c.coldOnly && !newViewer && !a.ownerPlaced(c, hubID) && !a.ownerAlways(c, hubID) {
@@ -105,8 +108,15 @@ func (a *assembly) run() []core.HomeRow {
 			continue // the Home already shows this very row (same seed)
 		}
 		w, ok := a.admit(c, hubID, newViewer)
-		if !ok {
+		coldSlot := slot && a.section == "" && newViewer &&
+			(!isPersonalKind(c.kind) || hasColdStartFill(c.kind))
+		// A new viewer can use catalog rows normally offered on another
+		// tab when the usual Home suggestions run out.
+		if !ok && !(coldSlot && len(infoFor(c.kind).surfaces) > 0 && fitsSurface(c.kind, surfHome)) {
 			continue
+		}
+		if !ok {
+			w = 1
 		}
 		a.weights[c] = w
 		if c.kind == KindContinue {
@@ -133,7 +143,8 @@ func (a *assembly) run() []core.HomeRow {
 		if len(items) == 0 && c.kind != KindContinue {
 			continue
 		}
-		rr := &rankedRow{c: c, items: items, hubID: hubID}
+		rr := &rankedRow{c: c, items: items, hubID: hubID, coldSlot: coldSlot}
+		rr.slotFallback = coldSlot && (!ok || len(items) < a.minItemsFor(rr))
 		if p := a.plan.match(core.HomeRow{HubID: rr.hubID, Kind: c.kind}); p != nil {
 			rr.d.hidden = !p.active(a.user.ID, a.hc)
 			rr.d.pinned = !rr.d.hidden && p.Status == "always"
@@ -185,7 +196,18 @@ func (a *assembly) run() []core.HomeRow {
 		}
 		return a.maxRows + 2
 	}
-	sort.SliceStable(visible, func(i, j int) bool { return priority(visible[i]) < priority(visible[j]) })
+	sort.SliceStable(visible, func(i, j int) bool {
+		if visible[i].slotFallback != visible[j].slotFallback {
+			return !visible[i].slotFallback
+		}
+		return priority(visible[i]) < priority(visible[j])
+	})
+	var catalogRows []*rankedRow
+	for _, row := range visible {
+		if row.coldSlot {
+			catalogRows = append(catalogRows, row)
+		}
+	}
 	var tooSmall []core.HomeRow
 	visible = slices.DeleteFunc(visible, func(r *rankedRow) bool {
 		minimum := a.minItemsFor(r)
@@ -199,6 +221,7 @@ func (a *assembly) run() []core.HomeRow {
 	})
 	out := a.fill(visible, pinned)
 	a.countHeld(out)
+	out = a.appendColdSlotRows(out, catalogRows)
 	out = append(out, tooSmall...)
 	for _, r := range hidden {
 		items := r.items
@@ -212,6 +235,42 @@ func (a *assembly) run() []core.HomeRow {
 		out = append(out, hr)
 	}
 	return out
+}
+
+// Keep real catalog shelves in reserve for slots the regular draft cannot
+// fill. The final layout uses these only after the drafted rows, and still
+// applies the page's placement and title deduplication.
+func (a *assembly) appendColdSlotRows(rows []core.HomeRow, candidates []*rankedRow) []core.HomeRow {
+	if len(candidates) == 0 {
+		return rows
+	}
+	hubs := make(map[string]bool)
+	titles := make(map[string]bool)
+	for _, row := range rows {
+		if !row.Hidden && row.EmptyReason == "" {
+			hubs[row.HubID], titles[row.Title] = true, true
+		}
+	}
+	var reserve []core.HomeRow
+	recovered := make(map[string]bool)
+	for _, candidate := range candidates {
+		if hubs[candidate.hubID] || recovered[candidate.hubID] {
+			continue
+		}
+		count := min(a.rowCap(candidate.c), len(candidate.items))
+		if topTenRow(candidate.c.kind) && count < 10 {
+			continue
+		}
+		row := a.homeRow(candidate, candidate.items[:count], count < len(candidate.items))
+		if titles[row.Title] {
+			continue
+		}
+		titles[row.Title] = true
+		recovered[row.HubID] = true
+		reserve = append(reserve, row)
+	}
+	rows = slices.DeleteFunc(rows, func(row core.HomeRow) bool { return recovered[row.HubID] })
+	return append(rows, reserve...)
 }
 
 // applyRowCaps admits the best remaining rows under the variety caps. When a
@@ -278,7 +337,7 @@ func (a *assembly) minItemsFor(r *rankedRow) int {
 	minimum := r.c.minItems
 	if smallPersonalRow(r.c.kind) {
 		minimum = 1
-	} else if a.etherSpecs[r.hubID] == nil && r.c.source != core.RowSourceOwner && !a.ownerPlaced(r.c, r.hubID) {
+	} else if !r.slotFallback && a.etherSpecs[r.hubID] == nil && r.c.source != core.RowSourceOwner && !a.ownerPlaced(r.c, r.hubID) {
 		floor := a.minRow
 		if cap := a.rowCap(r.c); floor > cap {
 			floor = cap
@@ -468,8 +527,21 @@ func (a *assembly) fill(visible, pinned []*rankedRow) []core.HomeRow {
 		}
 		draftOrder := append([]*rankedRow(nil), sel...)
 		sort.SliceStable(draftOrder, func(i, j int) bool { return anchored(draftOrder[i].c) && !anchored(draftOrder[j].c) })
-		for _, phase := range []bool{true, false} {
-			inPhase := func(r *rankedRow) bool { return head == nil || (head[r] > 0) == phase }
+		// Draft the usual visible rows, then visible fallback rows, then
+		// the candidates the final layout might need if a producer is absent.
+		for phase := range 3 {
+			inPhase := func(r *rankedRow) bool {
+				switch {
+				case head == nil:
+					return phase == 0
+				case head[r] == 0:
+					return phase == 2
+				case r.slotFallback:
+					return phase == 1
+				default:
+					return phase == 0
+				}
+			}
 			// Ordered utility/collection rows retain their live order and priority.
 			if len(a.previous) > 0 {
 				for _, r := range sel {

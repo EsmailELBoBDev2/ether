@@ -50,7 +50,10 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 	wctx, cancel := context.WithTimeout(ctx, previewWait)
 	defer cancel()
 	_, pagePreview := previewKey(ctx)
-	p := e.home(wctx, user, hc, section, limit, !pagePreview)
+	// Everyone has no viewer build to wait for. Give the shared catalog
+	// model time to publish on the first preview, just as a new viewer uses
+	// it once it is ready.
+	p := e.home(wctx, user, hc, section, limit, !pagePreview || user.ID == 0)
 	if limit <= 0 {
 		limit = 12
 	}

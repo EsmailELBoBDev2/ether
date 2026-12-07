@@ -405,13 +405,12 @@ function PageRowView({
         onDropBefore();
       }}
       className={cn(
-        "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 focus:ring-2 focus:ring-primary sm:px-4",
+        "relative scroll-mt-3 rounded-xl border border-border bg-surface px-3 py-3 focus:ring-2 focus:ring-primary sm:px-4",
         selected && "ring-2 ring-primary",
         fresh && "border-dashed border-primary/70",
         canReorder && (over || dropTarget) && "ring-2 ring-primary",
         unavailable && "bg-surface/40 opacity-70",
         slot && "border-primary/60",
-        emptySlot ? "border-dashed py-0.5" : "py-3",
       )}
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -506,7 +505,7 @@ function PageRowView({
             (row.present.surface ? t("Only on Vela") : t("Each viewer sees their own titles"))}
         </p>
       ) : null}
-      {!unavailable && posters.length ? (
+      {emptySlot || (!unavailable && posters.length > 0) ? (
         <div
           className={cn(
             "mt-3",
@@ -516,6 +515,9 @@ function PageRowView({
               : "grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))]",
           )}
         >
+          {emptySlot ? (
+            <div aria-hidden="true" className={landscape ? "aspect-video" : "aspect-[2/3]"} />
+          ) : null}
           {posters.map((poster) => {
             const episode = poster.type === "episode";
             return (

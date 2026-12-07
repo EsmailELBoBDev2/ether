@@ -79,8 +79,52 @@ func device(r *http.Request) frontend.Device {
 		return ""
 	}
 	client := get("Client", "X-Emby-Client")
-	return frontend.Device{ID: get("DeviceId", "X-Emby-Device-Id"), Client: client, Product: client, Version: get("Version", "X-Emby-Client-Version"), DeviceName: get("Device", "X-Emby-Device-Name"), Language: r.Header.Get("Accept-Language")}
+	return frontend.Device{
+		ID:         get("DeviceId", "X-Emby-Device-Id"),
+		Client:     client,
+		Product:    client,
+		Version:    get("Version", "X-Emby-Client-Version"),
+		DeviceName: get("Device", "X-Emby-Device-Name"),
+		Platform:   platformFromUserAgent(r.UserAgent()),
+		Language:   r.Header.Get("Accept-Language"),
+	}
+}
 
+// platformFromUserAgent supplies platform clues missing from MediaBrowser
+// authorization. A browser on a phone or a PC still uses web rows.
+func platformFromUserAgent(userAgent string) string {
+	ua := strings.ToLower(userAgent)
+	switch {
+	case strings.Contains(ua, "tvos"), strings.Contains(ua, "apple tv"), strings.Contains(ua, "appletv"), strings.Contains(ua, "apple-tv"):
+		return "tvOS"
+	case strings.Contains(ua, "fire tv"), strings.Contains(ua, "firetv"), strings.Contains(ua, "fire-tv"):
+		return "Fire TV"
+	case strings.Contains(ua, "android tv"), strings.Contains(ua, "androidtv"), strings.Contains(ua, "android-tv"),
+		strings.Contains(ua, "google tv"), strings.Contains(ua, "googletv"), strings.Contains(ua, "google-tv"):
+		return "Android TV"
+	case strings.Contains(ua, "roku"):
+		return "Roku"
+	case strings.Contains(ua, "tizen"):
+		return "Tizen"
+	case strings.Contains(ua, "webos"):
+		return "webOS"
+	case strings.HasPrefix(ua, "mozilla/") && !strings.Contains(ua, "; wv"):
+		return "Web"
+	case strings.Contains(ua, "ipad"):
+		return "iPadOS"
+	case strings.Contains(ua, "iphone"), strings.Contains(ua, "ios"):
+		return "iOS"
+	case strings.Contains(ua, "android"):
+		return "Android"
+	case strings.Contains(ua, "mac os"), strings.Contains(ua, "macos"), strings.Contains(ua, "macintosh"):
+		return "macOS"
+	case strings.Contains(ua, "windows"), strings.Contains(ua, "win64"), strings.Contains(ua, "win32"):
+		return "Windows"
+	case strings.Contains(ua, "linux"):
+		return "Linux"
+	default:
+		return ""
+	}
 }
 
 func isJellyfinRoku(dev frontend.Device) bool {
@@ -171,7 +215,10 @@ func (i *instance) authenticate(r *http.Request) (*frontend.Viewer, string, erro
 			if claim.Version != "" {
 				stored.Version = claim.Version
 			}
-			stored.DeviceName, stored.Platform, stored.Language = claim.DeviceName, claim.Platform, claim.Language
+			if claim.Platform != "" {
+				stored.Platform = claim.Platform
+			}
+			stored.DeviceName, stored.Language = claim.DeviceName, claim.Language
 			*r = *r.WithContext(context.WithValue(r.Context(), verifiedDeviceKey{}, stored))
 			v = boundViewer
 		}

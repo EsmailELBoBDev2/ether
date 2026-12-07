@@ -25,6 +25,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/jellyfinweb"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
@@ -57,10 +58,18 @@ func (i *instance) hasDesignerHome() bool {
 	return i.personalConfig().layout != ""
 }
 
-func validatePersonalSettings(s frontend.Settings) error {
+func validatePersonalSettings(s frontend.Settings, jellyfin bool) error {
 	for key := range s {
 		switch key {
 		case "port", "serverName", "discovery", "quickConnect", "publicViewerPicker":
+		case "webTheme":
+			if name, ok := s[key].(string); !jellyfin || !ok || !jellyfinweb.ValidTheme(name) {
+				return fmt.Errorf("invalid %s", key)
+			}
+		case "customCss":
+			if css, ok := s[key].(string); !jellyfin || !ok || len(css) > jellyfinweb.MaxCustomCSS {
+				return fmt.Errorf("invalid %s", key)
+			}
 		default:
 			return fmt.Errorf("unknown setting %s", key)
 		}

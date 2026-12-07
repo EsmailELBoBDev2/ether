@@ -274,10 +274,6 @@ func (m *Manager) confirmRedirect(s *session, position time.Duration, state stri
 // Add-on destinations are unsigned public media addresses. Reject every query
 // (including unknown signing schemes), plus any configured credential found
 // in either form of the path or hostname.
-func sensitiveAddonURL(raw string, cfg config.Config) bool {
-	return sensitiveAddonURLWith(raw, cfg, nil, nil)
-}
-
 func sensitiveAddonURLWith(raw string, cfg config.Config, extraURLs, extraSecrets []string) bool {
 	dest, err := url.Parse(raw)
 	if err != nil || dest.Scheme != "https" || dest.Host == "" || dest.User != nil ||

@@ -35,7 +35,7 @@ type RecommendationPages interface {
 	// typical viewer.
 	PreviewPage(ctx context.Context, viewer *core.User, key core.PageKey, req core.PagePreviewRequest) (*core.PagePreview, error)
 	PreviewPageRow(ctx context.Context, viewer *core.User, key core.PageKey, req core.RowPreviewRequest) (*core.RowPreview, error)
-	PageImpact(ctx context.Context, key core.PageKey, draft core.RowPage, device string, at time.Time) (core.PageImpact, error)
+	PageImpact(ctx context.Context, key core.PageKey, draft core.RowPage) (core.PageImpact, error)
 	CollectionUsage(ctx context.Context, collectionID string, pageName func(core.PageKey) string) []core.PageUsage
 	WithCollectionPageCleanup(ctx context.Context, remove func() error) error
 }
@@ -319,23 +319,6 @@ func (h *Handler) previewViewer(w http.ResponseWriter, r *http.Request, id int64
 	return nil, false
 }
 
-// previewMoment checks a preview's device and defaults its moment to now.
-func previewMoment(w http.ResponseWriter, device *string, at *time.Time) bool {
-	*device = strings.ToLower(strings.TrimSpace(*device))
-	switch *device {
-	case "":
-		*device = core.DeviceTV
-	case core.DeviceTV, core.DeviceMobile, core.DeviceWeb, core.DeviceDesktop:
-	default:
-		writeValidationError(w, []FieldError{{Field: "device", Message: "must be tv, mobile, web or desktop"}})
-		return false
-	}
-	if at.IsZero() {
-		*at = time.Now()
-	}
-	return true
-}
-
 func (h *Handler) handlePagePreview(w http.ResponseWriter, r *http.Request) {
 	e, ok := h.pagesEngine(w)
 	if !ok {
@@ -350,9 +333,6 @@ func (h *Handler) handlePagePreview(w http.ResponseWriter, r *http.Request) {
 		writeValidationError(w, []FieldError{{Field: "body", Message: err.Error()}})
 		return
 	}
-	if !previewMoment(w, &body.Device, &body.At) {
-		return
-	}
 	if body.Count < 0 || body.Count > 100 {
 		writeValidationError(w, []FieldError{{Field: "count", Message: "must be 1-100"}})
 		return
@@ -364,7 +344,11 @@ func (h *Handler) handlePagePreview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cacheKey, cacheable := pagePreviewKey(r.Context(), e, viewer, key, body, time.Now())
+	now := time.Now()
+	if body.At.IsZero() {
+		body.At = now
+	}
+	cacheKey, cacheable := pagePreviewKey(r.Context(), e, viewer, key, body, now)
 	if cacheable {
 		if data := h.pagePreviews.get(cacheKey); data != nil {
 			writePagePreview(w, data)
@@ -379,7 +363,7 @@ func (h *Handler) handlePagePreview(w http.ResponseWriter, r *http.Request) {
 	response := map[string]any{
 		"summary": out.Summary, "rows": previewRows(out.Rows),
 		"access": out.Access, "generatedAt": out.GeneratedAt.UTC(),
-		"context": map[string]any{"device": out.Context.Device, "daypart": out.Context.Daypart, "weekend": out.Context.Weekend},
+		"context": map[string]any{"daypart": out.Context.Daypart, "weekend": out.Context.Weekend},
 	}
 	if out.PersonalPicksPendingFor != "" {
 		// Picks are still being built; a cached copy would keep saying so.
@@ -411,9 +395,6 @@ func (h *Handler) handlePageRowPreview(w http.ResponseWriter, r *http.Request) {
 		writeValidationError(w, []FieldError{{Field: "body", Message: err.Error()}})
 		return
 	}
-	if !previewMoment(w, &body.Device, &body.At) {
-		return
-	}
 	if body.Count < 0 || body.Count > 40 {
 		writeValidationError(w, []FieldError{{Field: "count", Message: "must be 1-40"}})
 		return
@@ -434,7 +415,7 @@ func (h *Handler) handlePageRowPreview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-// handlePageImpact takes {page, device?, at?} and answers "Affects N
+// handlePageImpact takes {page} and answers "Affects N
 // viewers · M have changes".
 func (h *Handler) handlePageImpact(w http.ResponseWriter, r *http.Request) {
 	e, ok := h.pagesEngine(w)
@@ -454,11 +435,8 @@ func (h *Handler) handlePageImpact(w http.ResponseWriter, r *http.Request) {
 		writeValidationError(w, []FieldError{{Field: "page", Message: "the draft page is required"}})
 		return
 	}
-	if !previewMoment(w, &body.Device, &body.At) {
-		return
-	}
 	body.Page.Key = key
-	out, err := e.PageImpact(r.Context(), key, *body.Page, body.Device, body.At)
+	out, err := e.PageImpact(r.Context(), key, *body.Page)
 	if err != nil {
 		writePageError(w, err)
 		return

@@ -30,7 +30,7 @@ func (a *App) migrateRowsPages(ctx context.Context) error {
 		}
 		for _, p := range legacy {
 			placements = append(placements, personalize.LegacyCollectionPlacement{ID: p.ID, MediaType: p.MediaType, Enabled: p.Enabled,
-				HomeRow: p.HomeRow, SectionRow: p.SectionRow, Viewers: p.Viewers, When: p.When, Devices: p.Devices})
+				HomeRow: p.HomeRow, SectionRow: p.SectionRow, Viewers: p.Viewers, When: p.When})
 		}
 	}
 	n, err := a.personalize.MigrateRowsPages(ctx, placements)

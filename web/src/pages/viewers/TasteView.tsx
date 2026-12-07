@@ -25,13 +25,7 @@ import { FacetSelect, LookupPicker } from "../../components/pickers";
 import { getLocale, localized, t } from "../../i18n";
 import { PAGE_HOME, type PagePreview, type PreviewRow } from "../../lib/pages";
 import { api, errorMessage } from "../../lib/api";
-import type {
-  Device,
-  OverrideKind,
-  TasteOverride,
-  TasteProfile,
-  TitleCard,
-} from "../../lib/contract";
+import type { OverrideKind, TasteOverride, TasteProfile, TitleCard } from "../../lib/contract";
 import { fixed, formatMinutes, formatPercent, relativeTime } from "../../lib/format";
 import { useAsync } from "../../lib/hooks";
 
@@ -176,25 +170,23 @@ export function isDisplayThemeKeyword(raw: string): boolean {
   return true;
 }
 
-type ContextPresetKey = "weeknight" | "weekend" | "mobile" | "late";
+type ContextPresetKey = "weeknight" | "weekend" | "afternoon" | "late";
 
 const CONTEXT_PRESETS: {
   key: ContextPresetKey;
   label: string;
-  device: Device;
   day: number;
   hour: number;
 }[] = localized(() => [
-  { key: "weeknight" as const, label: t("Weeknight TV"), device: "tv" as const, day: 2, hour: 20 },
-  { key: "weekend" as const, label: t("Weekend Night"), device: "tv" as const, day: 6, hour: 21 },
+  { key: "weeknight" as const, label: t("Weeknights"), day: 2, hour: 20 },
+  { key: "weekend" as const, label: t("Weekend Night"), day: 6, hour: 21 },
   {
-    key: "mobile" as const,
-    label: t("Phone / Tablet"),
-    device: "mobile" as const,
+    key: "afternoon" as const,
+    label: t("Afternoons"),
     day: 3,
     hour: 13,
   },
-  { key: "late" as const, label: t("Late Night"), device: "tv" as const, day: 4, hour: 23 },
+  { key: "late" as const, label: t("Late Night"), day: 4, hour: 23 },
 ]);
 
 function presetIso(day: number, hour: number): string {
@@ -336,7 +328,6 @@ export function TasteView({
         PAGE_HOME,
         {
           viewer: userId,
-          device: activePreset.device,
           at: presetIso(activePreset.day, activePreset.hour),
         },
         signal,

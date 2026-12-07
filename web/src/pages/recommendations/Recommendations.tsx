@@ -62,7 +62,7 @@ import { Workspace } from "../../components/workspace";
 import { t, tn } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { ApiError, api, errorMessage, isAbort } from "../../lib/api";
-import type { Device, Viewer } from "../../lib/contract";
+import type { Viewer } from "../../lib/contract";
 import { useAsync } from "../../lib/hooks";
 import {
   PAGE_HOME,
@@ -70,7 +70,6 @@ import {
   audienceNeedsViewer,
   variantFor,
   clearOverride,
-  deviceLabel,
   effectiveRow,
   experienceLabel,
   formatPreviewAt,
@@ -110,8 +109,6 @@ import { RatingBadge, episodeCaption } from "./RowVisuals";
 import { checkLivePreview } from "./previewRatings";
 import { ChildSetup } from "./ChildSetup";
 import { TuningPanel } from "./TuningPanel";
-
-const DEVICES: Device[] = ["tv", "mobile", "desktop", "web"];
 
 // ---------------------------------------------------------------- small parts
 
@@ -434,12 +431,7 @@ function PageRowView({
           ) : null}
         </div>
       </div>
-      {emptyHint ||
-      slot ||
-      justFor ||
-      personal ||
-      row.present.surface ||
-      pageRow?.placement.devices?.length ? (
+      {emptyHint || slot || justFor || personal || row.present.surface ? (
         <p className="mt-1 text-xs text-fg-muted">
           {slot && previewingViewer && row.kind !== "picked-by-ether" ? (
             <>
@@ -454,9 +446,7 @@ function PageRowView({
                 ? t("Just for {viewer}", { viewer: justFor })
                 : row.present.surface
                   ? t("Only on Vela")
-                  : pageRow?.placement.devices?.length
-                    ? pageRow.placement.devices.map((device) => deviceLabel(device)).join(", ")
-                    : t("Each viewer sees their own titles")))
+                  : t("Each viewer sees their own titles")))
           )}
         </p>
       ) : null}
@@ -739,7 +729,6 @@ function PageEditor({
   const [pending, setPending] = useState<Pending | null>(null);
   const [collectionPlacement, setCollectionPlacement] = useState(false);
   const [drawer, setDrawer] = useState<DrawerState | null>(null);
-  const [device, setDevice] = useState<Device>("tv");
   const [at, setAt] = useState<Date | null>(null);
   const [dedupeMove, setDedupeMove] = useState<{ context: string; preview: PagePreview } | null>(
     null,
@@ -828,12 +817,11 @@ function PageEditor({
         v: previewAs,
         editingFor,
         refresh: previewRefresh,
-        device,
         atIso,
       })
     : null;
-  const contextKey = JSON.stringify([pageKey, editingFor, previewAs, device, atIso]);
-  const dedupeContext = JSON.stringify([pageKey, previewAs, device, atIso]);
+  const contextKey = JSON.stringify([pageKey, editingFor, previewAs, atIso]);
+  const dedupeContext = JSON.stringify([pageKey, previewAs, atIso]);
   const response = previewResult?.context === contextKey ? previewResult.data : null;
   const previewRating =
     previewAs != null
@@ -864,11 +852,10 @@ function PageEditor({
   const previewContext = useMemo(
     () => ({
       ...(previewAs !== null ? { viewer: previewAs } : {}),
-      device,
       at: atIso ?? new Date().toISOString(),
       // Use the same instant for the page and the Content tab, including when set to Now.
     }),
-    [previewAs, device, atIso, previewSig],
+    [previewAs, atIso, previewSig],
   );
   useEffect(() => {
     if (!previewSig || !previewPage) return;
@@ -2120,29 +2107,11 @@ function PageEditor({
               aria-expanded={previewOpen}
             >
               <Eye size={13} />{" "}
-              {at
-                ? t("Preview on: {device} · {when}", {
-                    device: deviceLabel(device),
-                    when: formatPreviewAt(at),
-                  })
-                : t("Preview on {device}", { device: deviceLabel(device) })}
+              {at ? t("Preview: {when}", { when: formatPreviewAt(at) }) : t("Preview")}
               <ChevronDown size={13} />
             </Button>
           }
         >
-          <Line label={t("Device")}>
-            <Select
-              aria-label={t("Device")}
-              value={device}
-              onChange={(e) => setDevice(e.currentTarget.value as Device)}
-            >
-              {DEVICES.map((d) => (
-                <option key={d} value={d}>
-                  {deviceLabel(d)}
-                </option>
-              ))}
-            </Select>
-          </Line>
           <label className="inline-flex shrink-0 items-center gap-1.5 text-sm">
             <span className="sr-only">{t("At")}</span>
             <Input

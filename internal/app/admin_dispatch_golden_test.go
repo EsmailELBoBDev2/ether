@@ -98,7 +98,7 @@ func adminDispatchRequests(collide, draft string) []adminDispatchRequest {
 		// Collection pages are previewed from the originating Home row draft.
 		r("GET", "/pages/collection"), r("GET", "/pages/collection/sources"),
 		r("POST", "/pages/collection/preview", `{}`),
-		r("POST", "/pages/home/rows/preview", `{"device":"tv","collectionPage":true,"row":{"source":{"kind":"collection-cards","params":{"match":"No matching collection"}},"collectionPage":{"rows":[{"source":{"kind":"collection-recent"}}]}}}`),
+		r("POST", "/pages/home/rows/preview", `{"collectionPage":true,"row":{"source":{"kind":"collection-cards","params":{"match":"No matching collection"}},"collectionPage":{"rows":[{"source":{"kind":"collection-recent"}}]}}}`),
 
 		// Flows: reserved first segments, per-path 405 with Allow, flow IDs.
 		r("GET", "/flows"), r("GET", "/flows/"), r("HEAD", "/flows"), r("DELETE", "/flows"),

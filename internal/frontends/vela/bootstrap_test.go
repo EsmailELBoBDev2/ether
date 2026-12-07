@@ -600,7 +600,7 @@ func TestBootstrapCollectionCardsThroughArtworkPolicy(t *testing.T) {
 	}
 
 	preview, err := engine.PreviewPageRow(t.Context(), nil, core.PageHome, core.RowPreviewRequest{
-		Row: row, At: now, Device: "tv", CollectionPage: true,
+		Row: row, At: now, CollectionPage: true,
 	})
 	if err != nil {
 		t.Fatal(err)

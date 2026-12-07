@@ -242,7 +242,7 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 	}
 	viewer = active
 	req := frontend.RowRequest{
-		Viewer: viewer, Device: frontend.Device{ID: "ether-page-preview", Product: "Vela", Platform: previewPlatform(hc.Device)},
+		Viewer: viewer, Device: frontend.Device{ID: "ether-page-preview", Product: "Vela", Platform: "tvOS"},
 		Placement: frontend.PlacementHome, Limit: 50,
 	}
 	var pluginTab string
@@ -268,8 +268,8 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 		assembled = result.Rows
 	} else {
 		sit := situationFor(req)
-		sit.Device, sit.Now, sit.Daypart, sit.Weekend = hc.Device, hc.Now, hc.Daypart, hc.Weekend
-		assembled, err = reqmemo.Do(ctx, fmt.Sprintf("preview:vela:%d:%s:%s:%d", viewer.ID, key, hc.Device, hc.Now.UnixNano()), func() ([]frontend.Row, error) {
+		sit.Now, sit.Daypart, sit.Weekend = hc.Now, hc.Daypart, hc.Weekend
+		assembled, err = reqmemo.Do(ctx, fmt.Sprintf("preview:vela:%d:%s:%d", viewer.ID, key, hc.Now.UnixNano()), func() ([]frontend.Row, error) {
 			return svc.Service.SnapshotRows(rowSnapshotContext(ctx, sit), req)
 		})
 	}
@@ -311,15 +311,4 @@ func (a *App) recommendationAppRows(ctx context.Context, viewer *core.User, key 
 		rows = append(rows, home)
 	}
 	return rows, true, nil
-}
-
-func previewPlatform(device string) string {
-	switch device {
-	case core.DeviceTV:
-		return "tvOS"
-	case core.DeviceDesktop:
-		return "macOS"
-	default:
-		return device
-	}
 }

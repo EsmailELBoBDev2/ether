@@ -158,7 +158,7 @@ func (e *Engine) previewCollectionPage(ctx context.Context, viewer *core.User, r
 	if !ok {
 		return nil, core.ErrNotAvailable
 	}
-	ctx, user, hc, err := e.previewContext(ctx, viewer, core.PageHome, nil, req.Device, req.At)
+	ctx, user, hc, err := e.previewContext(ctx, viewer, core.PageHome, nil, req.At)
 	if err != nil {
 		return nil, err
 	}

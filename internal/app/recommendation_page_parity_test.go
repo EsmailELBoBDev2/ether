@@ -135,7 +135,7 @@ func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType, useDefau
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview, err := a.personalize.PreviewPage(ctx, viewer, key, core.PagePreviewRequest{Device: core.DeviceWeb, At: at, Count: 50})
+	preview, err := a.personalize.PreviewPage(ctx, viewer, key, core.PagePreviewRequest{At: at, Count: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType, useDefau
 			t.Fatalf("expected Continue Watching and Up Next with all their titles: %+v", rows)
 		}
 		drawer, err := a.personalize.PreviewPageRow(ctx, viewer, key, core.RowPreviewRequest{
-			Page: &page, Row: page.Rows[0], Device: core.DeviceWeb, At: at,
+			Page: &page, Row: page.Rows[0], At: at,
 		})
 		if err != nil || len(drawer.Rows) != 1 || len(drawer.Rows[0].Items) != 5 {
 			t.Fatalf("Content preview = %+v, %v", drawer, err)
@@ -246,7 +246,7 @@ func TestVelaFirstLibraryVisitMatchesPreviewAcrossModelPublication(t *testing.T)
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	preview, err := a.personalize.PreviewPage(ctx, viewer, key, core.PagePreviewRequest{Device: core.DeviceWeb, At: at, Count: 12})
+	preview, err := a.personalize.PreviewPage(ctx, viewer, key, core.PagePreviewRequest{At: at, Count: 12})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -816,7 +816,7 @@ func (e *Engine) FinalizeNeutralHomeFill(ctx context.Context, user *core.User, s
 
 func (e *Engine) finalizeNeutralHome(ctx context.Context, user *core.User, situation core.HomeSituation, section string, candidates []core.NeutralHomeRow, fill bool) ([]core.NeutralHomeRow, error) {
 	ctx = core.WithCatalogViewer(ctx, user)
-	hc := core.HubContext{Device: situation.Device, Daypart: situation.Daypart, Weekend: situation.Weekend, Now: situation.Now, SectionID: situation.LibraryID, Product: situation.Product, Platform: situation.Platform, SessionID: situation.SessionID, ClientID: situation.ClientID}
+	hc := core.HubContext{Daypart: situation.Daypart, Weekend: situation.Weekend, Now: situation.Now, SectionID: situation.LibraryID, Product: situation.Product, Platform: situation.Platform, SessionID: situation.SessionID, ClientID: situation.ClientID}
 	rows := make([]core.HomeRow, 0, len(candidates))
 	byID := make(map[string]core.NeutralHomeRow, len(candidates))
 	for _, candidate := range candidates {

@@ -17,7 +17,7 @@ import (
 )
 
 // Owner previews of Recommendations pages: the same assembly and
-// arrangement the apps get, for a viewer (or the typical viewer), a device
+// arrangement the apps get, for a viewer (or the typical viewer)
 // and a moment, under the saved page or an unsaved draft. Nothing is
 // persisted or recorded as an impression.
 
@@ -39,7 +39,7 @@ func (e *Engine) PreviewPage(ctx context.Context, viewer *core.User, key core.Pa
 		return nil, &ValidationError{Problems: []Problem{{"page", "must be home or library:<id>/<tab>"}}}
 	}
 	ctx = reqmemo.With(core.WithLocalResponse(ctx))
-	ctx, user, hc, err := e.previewContext(ctx, viewer, key, req.Page, req.Device, req.At)
+	ctx, user, hc, err := e.previewContext(ctx, viewer, key, req.Page, req.At)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +289,7 @@ func continuePreviewShow(item core.Title) core.RatingKey {
 
 // previewContext prepares a preview: the draft page (validated), the page
 // key, the viewer (nil is the typical viewer) and the request context.
-func (e *Engine) previewContext(ctx context.Context, viewer *core.User, key core.PageKey, draft *core.RowPage, device string, at time.Time) (context.Context, *core.User, core.HubContext, error) {
+func (e *Engine) previewContext(ctx context.Context, viewer *core.User, key core.PageKey, draft *core.RowPage, at time.Time) (context.Context, *core.User, core.HubContext, error) {
 	if draft != nil {
 		p := clonePage(*draft)
 		if p.Key == "" {
@@ -311,17 +311,11 @@ func (e *Engine) previewContext(ctx context.Context, viewer *core.User, key core
 	if user == nil {
 		user = &core.User{}
 	}
-	if device == "" {
-		device = core.DeviceTV
-	}
-	if !validDevices[device] {
-		return ctx, nil, core.HubContext{}, &ValidationError{Problems: []Problem{{"device", "must be tv, mobile, web or desktop"}}}
-	}
 	if at.IsZero() {
 		at = e.now()
 	}
 	at = at.In(e.loc)
-	hc := core.HubContext{Device: device, Now: at, Daypart: core.DaypartAt(at), Weekend: core.IsWeekend(at)}
+	hc := core.HubContext{Now: at, Daypart: core.DaypartAt(at), Weekend: core.IsWeekend(at)}
 	return ctx, user, hc, nil
 }
 
@@ -616,7 +610,7 @@ func (e *Engine) PreviewPageRow(ctx context.Context, viewer *core.User, key core
 			page.Rows = append(page.Rows, row)
 		}
 	}
-	pp, err := e.PreviewPage(ctx, viewer, key, core.PagePreviewRequest{Page: &page, Device: req.Device, At: req.At, Count: max(req.Count, 24)})
+	pp, err := e.PreviewPage(ctx, viewer, key, core.PagePreviewRequest{Page: &page, At: req.At, Count: max(req.Count, 24)})
 	if err != nil {
 		return nil, err
 	}
@@ -644,7 +638,7 @@ func (e *Engine) PreviewPageRow(ctx context.Context, viewer *core.User, key core
 // have changes of their own in it. A change to the page itself reaches
 // every viewer its rows' audiences include; a change made just for one
 // viewer reaches only that viewer.
-func (e *Engine) PageImpact(ctx context.Context, key core.PageKey, draft core.RowPage, device string, at time.Time) (core.PageImpact, error) {
+func (e *Engine) PageImpact(ctx context.Context, key core.PageKey, draft core.RowPage) (core.PageImpact, error) {
 	if !key.Valid() {
 		return core.PageImpact{}, &ValidationError{Problems: []Problem{{"page", "must be home or library:<id>/<tab>"}}}
 	}

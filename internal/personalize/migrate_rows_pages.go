@@ -29,7 +29,6 @@ type LegacyCollectionPlacement struct {
 	SectionRow bool
 	Viewers    []int64
 	When       *core.Schedule
-	Devices    []string
 }
 
 // legacy document shapes (pre-pages).
@@ -71,7 +70,6 @@ type legacyPolicy struct {
 		EndDate   string   `json:"endDate"`
 		FromHour  *int     `json:"fromHour"`
 		ToHour    *int     `json:"toHour"`
-		Devices   []string `json:"devices"`
 	} `json:"when"`
 }
 
@@ -214,14 +212,14 @@ func (e *Engine) MigrateRowsPages(ctx context.Context, placements []LegacyCollec
 				// schedule and audience join that row.
 				r := p.RowByID(b.id)
 				if r != nil && r.Placement.When == nil {
-					r.Placement.When, r.Placement.Devices = cp.When, cp.Devices
+					r.Placement.When = cp.When
 				}
 				if r != nil && cp.Viewers != nil && r.Placement.Audience.Mode == core.AudienceEveryone {
 					r.Placement.Audience = core.Audience{Mode: core.AudienceOnly, Viewers: cp.Viewers}
 				}
 				return
 			}
-			row := core.Row{ID: NewRowID(), Source: src, Placement: core.RowPlacement{Mode: core.PlacementAuto, When: cp.When, Devices: cp.Devices,
+			row := core.Row{ID: NewRowID(), Source: src, Placement: core.RowPlacement{Mode: core.PlacementAuto, When: cp.When,
 				Audience: core.Audience{Mode: core.AudienceEveryone}}}
 			if cp.Viewers != nil {
 				if len(cp.Viewers) == 0 {
@@ -352,13 +350,12 @@ func (e *Engine) legacyRow(page core.PageKey, pol legacyPolicy) (core.Row, bool)
 		if !s.IsZero() {
 			place.When = s
 		}
-		place.Devices = w.Devices
 	}
 	if place.NotAbove > 0 && place.NotBelow > 0 && place.NotBelow < place.NotAbove {
 		place.NotBelow = 0
 	}
 	row.Placement = place
-	if place.Mode == core.PlacementAuto && look == (core.RowLook{}) && place.When == nil && len(place.Devices) == 0 &&
+	if place.Mode == core.PlacementAuto && look == (core.RowLook{}) && place.When == nil &&
 		place.DaysPerWeek == 0 && place.NotAbove == 0 && place.NotBelow == 0 && place.Priority == 0 && lib == 0 && row.Source.Params["count"] == "" {
 		return core.Row{}, false // a plain Eligible was the default
 	}

@@ -468,11 +468,7 @@ function Activity({ viewer }: { viewer: ViewerDetail }) {
 function TheirHome({ viewer }: { viewer: Viewer }) {
   const home = useAsync(
     (signal) =>
-      api.previewPage(
-        PAGE_HOME,
-        { viewer: viewer.id, device: "tv", at: new Date().toISOString() },
-        signal,
-      ),
+      api.previewPage(PAGE_HOME, { viewer: viewer.id, at: new Date().toISOString() }, signal),
     [viewer.id],
   );
   const current = home.data;

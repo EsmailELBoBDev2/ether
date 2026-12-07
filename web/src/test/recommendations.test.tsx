@@ -17,7 +17,7 @@ import { calls, renderApp } from "./harness";
 
 const WAIT = { timeout: 4000 };
 
-type PreviewBody = { page?: RowPage; viewer?: number; device: string; at: string };
+type PreviewBody = { page?: RowPage; viewer?: number; at: string };
 
 function lastPreview(fake: Parameters<typeof calls>[0]): PreviewBody {
   return calls(fake, "POST", "/pages/home/preview").at(-1)!.body as PreviewBody;
@@ -65,7 +65,6 @@ describe("Recommendations designer", () => {
     const body = lastPreview(fake);
     expect(body.page).toBeUndefined();
     expect(body.viewer).toBe(1);
-    expect(body.device).toBe("tv");
     // No row list outside the page.
     expect(screen.queryByRole("tab", { name: "Overrides" })).toBeNull();
     expect(screen.getByRole("heading", { name: "Home Screens" })).toBeInTheDocument();
@@ -97,17 +96,20 @@ describe("Recommendations designer", () => {
     expect(within(row).queryAllByRole("img")).toHaveLength(0);
   });
 
-  it("opens Edit on a named Web preview for that viewer", async () => {
+  it("previews a chosen date and opens Edit for that viewer", async () => {
     const { fake } = renderApp("/recommendations?page=home&as=2");
     await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
-    fireEvent.click(screen.getByRole("button", { name: /Preview on/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Device" }));
-    fireEvent.click(screen.getByRole("option", { name: "Web" }));
-    await waitFor(
-      () => expect(lastPreview(fake)).toMatchObject({ device: "web", viewer: 2 }),
-      WAIT,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /Preview on/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Preview$/ }));
+    const at = "2026-12-25T20:30";
+    fireEvent.change(screen.getByLabelText("Preview at"), { target: { value: at } });
+    await waitFor(() => {
+      expect(lastPreview(fake)).toMatchObject({ viewer: 2, at: new Date(at).toISOString() });
+    }, WAIT);
+    expect(screen.getByRole("button", { name: /^Preview:/ })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /^Now$/ }));
+    const preview = screen.getByRole("button", { name: /^Preview$/ });
+    expect(preview).toBeVisible();
+    fireEvent.click(preview);
     const title = await screen.findByRole("button", { name: "Edit Continue Watching" }, WAIT);
     fireEvent.click(title);
     const scope = await screen.findByRole("group", { name: "Who should see this change?" }, WAIT);
@@ -312,7 +314,7 @@ describe("Recommendations designer", () => {
     }, WAIT);
     await waitFor(() => {
       const content = calls(fake, "POST", "/pages/home/rows/preview").at(-1)?.body as PreviewBody;
-      expect(content).toMatchObject({ device: "tv", at: lastPreview(fake).at });
+      expect(content).toMatchObject({ at: lastPreview(fake).at });
       expect(content).not.toHaveProperty("viewer");
       expect(
         content.page?.rows.find((row) => row.source.kind === "continue")?.look.hideWatched,

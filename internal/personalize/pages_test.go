@@ -2,6 +2,7 @@ package personalize
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -106,7 +107,7 @@ func TestListOrderKeepsListedRowsBeyondLegacyBudget(t *testing.T) {
 	}
 }
 
-func TestAudienceVariantsScheduleAndDevices(t *testing.T) {
+func TestAudienceVariantsAndSchedule(t *testing.T) {
 	rows := []core.HomeRow{pageServedRow("home.trending", KindTrending, 12), pageServedRow("home.popular", KindPopular, 12)}
 	kids := prow(KindPopular, core.PlacementAuto, 0)
 	kids.Placement.Audience = core.Audience{Mode: core.AudienceOnly, Viewers: []int64{5}}
@@ -122,9 +123,10 @@ func TestAudienceVariantsScheduleAndDevices(t *testing.T) {
 	if ids := pageVisibleIDs(got); len(ids) != 0 || pageHiddenReason(got, "home.trending") != "hidden_viewer" {
 		t.Fatalf("viewer 7 = %v %+v", ids, got)
 	}
-	// Weekend evenings on TV only.
-	tr.Placement.When = &core.Schedule{Days: []int{0, 6}}
-	tr.Placement.Devices = []string{core.DeviceTV}
+	// A saved device restriction is ignored while the schedule still applies.
+	if err := json.Unmarshal([]byte(`{"when":{"days":[0,6]},"devices":["tv"]}`), &tr.Placement); err != nil {
+		t.Fatal(err)
+	}
 	p2 := rpage(core.PageHome, tr)
 
 	weekday := time.Date(2026, 11, 24, 21, 0, 0, 0, time.UTC) // a Tuesday
@@ -132,11 +134,8 @@ func TestAudienceVariantsScheduleAndDevices(t *testing.T) {
 	if got := arrangePage(rows, compilePage(p2, true, 1, nil), 1, hubContext(weekday, core.DeviceTV), 8); pageHiddenReason(got, "home.trending") != "outside_schedule" {
 		t.Fatalf("weekday: %+v", got)
 	}
-	if got := arrangePage(rows, compilePage(p2, true, 1, nil), 1, hubContext(saturday, core.DeviceMobile), 8); pageHiddenReason(got, "home.trending") != "device" {
-		t.Fatalf("phone: %+v", got)
-	}
-	if ids := pageVisibleIDs(arrangePage(rows, compilePage(p2, true, 1, nil), 1, hubContext(saturday, core.DeviceTV), 8)); !slices.Contains(ids, "home.trending") {
-		t.Fatalf("Saturday TV: %v", ids)
+	if ids := pageVisibleIDs(arrangePage(rows, compilePage(p2, true, 1, nil), 1, hubContext(saturday, core.DeviceMobile), 8)); !slices.Contains(ids, "home.trending") {
+		t.Fatalf("Saturday: %v", ids)
 	}
 }
 
@@ -402,7 +401,7 @@ func TestMigrateRowsPagesFromTheOldLayout(t *testing.T) {
 		t.Fatalf("top rated = %+v", r)
 	}
 	r42 := find(home, SourceCollection, "42")
-	if r42 == nil || r42.Placement.When == nil || !slices.Equal(r42.Placement.Devices, []string{"tv"}) ||
+	if r42 == nil || r42.Placement.When == nil ||
 		r42.Placement.Audience.Mode != core.AudienceOnly || !slices.Equal(r42.Placement.Audience.Viewers, []int64{3, 4}) {
 		t.Fatalf("collection 42 = %+v", r42)
 	}
@@ -730,7 +729,7 @@ func TestPageCuratedViewerKeepsNewSharedRowsHidden(t *testing.T) {
 	draft := clonePage(base)
 	added := prow(KindTrending, core.PlacementPinned, 2)
 	draft.Rows = append(draft.Rows, added)
-	impact, err := h.e.PageImpact(ctx, core.PageHome, draft, core.DeviceWeb, testNow)
+	impact, err := h.e.PageImpact(ctx, core.PageHome, draft)
 	if err != nil || len(impact.NotAddedRowViewers[added.ID]) != 1 || impact.NotAddedRowViewers[added.ID][0].ID != curated ||
 		len(impact.SharedRowViewers[added.ID]) != 1 || impact.SharedRowViewers[added.ID][0].ID != automatic {
 		t.Fatalf("new shared row impact = %+v, %v", impact, err)

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -92,7 +91,7 @@ func (f *fakePages) PreviewPageRow(_ context.Context, _ *core.User, _ core.PageK
 	}
 	return out, nil
 }
-func (f *fakePages) PageImpact(context.Context, core.PageKey, core.RowPage, string, time.Time) (core.PageImpact, error) {
+func (f *fakePages) PageImpact(context.Context, core.PageKey, core.RowPage) (core.PageImpact, error) {
 	return core.PageImpact{Viewers: 3, WithChanges: 1}, nil
 }
 func (f *fakePages) WithCollectionPageCleanup(_ context.Context, remove func() error) error {
@@ -159,18 +158,14 @@ func TestPagesAPI(t *testing.T) {
 		t.Fatalf("invalid save: %d %s", rec.Code, rec.Body)
 	}
 
-	if rec := serve(h, req(http.MethodPost, kids+"/preview", `{"device":"tv"}`)); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"summary"`) {
+	if rec := serve(h, req(http.MethodPost, kids+"/preview", `{}`)); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"summary"`) {
 		t.Fatalf("preview: %d %s", rec.Code, rec.Body)
 	}
-	rec = serve(h, req(http.MethodPost, kids+"/rows/preview", `{"row":{"id":"","name":"Picks","source":{"kind":"trending"}},"device":"fridge"}`))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("bad device: %d %s", rec.Code, rec.Body)
-	}
-	rec = serve(h, req(http.MethodPost, kids+"/rows/preview", `{"row":{"id":"","name":"Picks","source":{"kind":"trending"}},"device":"tv"}`))
+	rec = serve(h, req(http.MethodPost, kids+"/rows/preview", `{"row":{"id":"","name":"Picks","source":{"kind":"trending"}}}`))
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"title":"The Signal"`) || !strings.Contains(rec.Body.String(), `"total":1`) {
 		t.Fatalf("row preview: %d %s", rec.Code, rec.Body)
 	}
-	rec = serve(h, req(http.MethodPost, "/ether/api/pages/home/rows/preview", `{"device":"tv","collectionPage":true,"row":{"source":{"kind":"collection-cards"},"collectionPage":{"rows":[{"source":{"kind":"collection-recent"}}]}}}`))
+	rec = serve(h, req(http.MethodPost, "/ether/api/pages/home/rows/preview", `{"collectionPage":true,"row":{"source":{"kind":"collection-cards"},"collectionPage":{"rows":[{"source":{"kind":"collection-recent"}}]}}}`))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"collectionPage":{"name":"Services"`) ||
 		!strings.Contains(rec.Body.String(), `"title":"Recent"`) || !strings.Contains(rec.Body.String(), `"title":"Popular"`) {
 		t.Fatalf("collection page preview: %d %s", rec.Code, rec.Body)

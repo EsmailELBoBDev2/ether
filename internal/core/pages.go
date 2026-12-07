@@ -205,9 +205,7 @@ type RowPlacement struct {
 	// Position is the 1-based slot of a pinned row.
 	Position int       `json:"position,omitempty"`
 	When     *Schedule `json:"when,omitempty"`
-	// Devices limits the row to device classes; empty is every device.
-	Devices  []string `json:"devices,omitempty"`
-	Audience Audience `json:"audience"`
+	Audience Audience  `json:"audience"`
 	// More options for unpinned rows.
 	NotAbove    int `json:"notAbove,omitempty"`
 	NotBelow    int `json:"notBelow,omitempty"`
@@ -291,7 +289,7 @@ var rowIDPattern = regexp.MustCompile(`^r[a-z0-9]{8}$`)
 func ValidRowID(id string) bool { return rowIDPattern.MatchString(id) }
 
 // ValidateStructure checks a page's shape: modes, positions, looks,
-// schedules, devices and audiences. Source kinds and parameters are checked
+// schedules and audiences. Source kinds and parameters are checked
 // by the source registry (internal/personalize).
 func (p *RowPage) ValidateStructure() error {
 	if !p.Key.Valid() {
@@ -396,11 +394,6 @@ func (pl RowPlacement) validate(viewer bool, maxPin int) error {
 	if err := pl.When.Validate(); err != nil {
 		return fmt.Errorf("when: %w", err)
 	}
-	for _, d := range pl.Devices {
-		if !validDeviceClass(d) {
-			return fmt.Errorf("devices: %q is not tv, mobile, web or desktop", d)
-		}
-	}
 	switch pl.Audience.Mode {
 	case "", AudienceEveryone:
 		if len(pl.Audience.Viewers) > 0 {
@@ -423,14 +416,6 @@ func (pl RowPlacement) validate(viewer bool, maxPin int) error {
 		return fmt.Errorf("placement: priority must be lower, normal or higher")
 	}
 	return nil
-}
-
-func validDeviceClass(d string) bool {
-	switch d {
-	case DeviceTV, DeviceMobile, DeviceWeb, DeviceDesktop:
-		return true
-	}
-	return false
 }
 
 // RowLayer says which layer a served row's placement came from (previews).
@@ -465,21 +450,17 @@ func (p *RowPage) NormalizePins() {
 		groups := map[string][]pin{}
 		var keys []string
 		for _, x := range pins {
-			a, d := x.pl.Audience, x.pl.Devices
+			a := x.pl.Audience
 			if a.Mode == "" {
 				a.Mode = AudienceEveryone
 			}
 			if len(a.Viewers) == 0 {
 				a.Viewers = nil
 			}
-			if len(d) == 0 {
-				d = nil
-			}
 			sig, _ := json.Marshal(struct {
 				A Audience
 				W *Schedule
-				D []string
-			}{a, x.pl.When, d})
+			}{a, x.pl.When})
 			k := string(sig)
 			if _, ok := groups[k]; !ok {
 				keys = append(keys, k)

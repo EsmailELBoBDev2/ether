@@ -99,7 +99,6 @@ func TestMigratePageSlots(t *testing.T) {
 	page.Rows = append(page.Rows, starterRows(page.Key, []templateRow{trendingWeek})...)
 	custom := prow(KindTrending, core.PlacementAuto, 0)
 	custom.Source.Params = map[string]string{"window": "day"}
-	custom.Placement.Devices = []string{core.DeviceTV}
 	page.Rows = append(page.Rows, custom, prow(KindContinue, core.PlacementPinned, 1))
 	hidden := custom.Placement
 	hidden.Mode = core.PlacementHide
@@ -124,8 +123,7 @@ func TestMigratePageSlots(t *testing.T) {
 	}
 	got := pages[core.PageHome]
 	if !got.ListOrder || len(got.Rows) != 3 || got.Rows[0].Source.Kind != KindContinue ||
-		got.Rows[1].Source.Kind != KindPickedByEther || got.Rows[2].Source.Param("window", "") != "day" ||
-		!slices.Equal(got.Rows[2].Placement.Devices, []string{core.DeviceTV}) {
+		got.Rows[1].Source.Kind != KindPickedByEther || got.Rows[2].Source.Param("window", "") != "day" {
 		t.Fatalf("migrated rows: %+v", got.Rows)
 	}
 	if override := got.VariantFor(7).Rows[0]; override.Row != custom.ID || override.Placement.Mode != core.PlacementHide {
@@ -140,7 +138,7 @@ func TestListRowsFillSlotsInPlace(t *testing.T) {
 	first := prow(KindPickedByEther, core.PlacementAuto, 0)
 	regular := prow(KindTrending, core.PlacementAuto, 0)
 	hidden := prow(KindNewReleases, core.PlacementAuto, 0)
-	hidden.Placement.Devices = []string{core.DeviceMobile}
+	hidden.Placement.When = &core.Schedule{Months: []int{int(testNow.AddDate(0, 1, 0).Month())}}
 	last := prow(KindPickedByEther, core.PlacementAuto, 0)
 	page := rpage(core.PageHome, first, regular, hidden, last)
 	page.ListOrder = true
@@ -157,7 +155,7 @@ func TestListRowsFillSlotsInPlace(t *testing.T) {
 	if ids := pageVisibleIDs(got); !slices.Equal(ids, []string{"home.gems", "home.trending", "home.toprated"}) {
 		t.Fatalf("visible order: %v", ids)
 	}
-	if got[0].RowID != first.ID || got[2].RowID != last.ID || got[3].HiddenCode != "device" || got[3].RowID != hidden.ID {
+	if got[0].RowID != first.ID || got[2].RowID != last.ID || got[3].HiddenCode != "outside_schedule" || got[3].RowID != hidden.ID {
 		t.Fatalf("slot and hidden row identities: %+v", got)
 	}
 }

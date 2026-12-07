@@ -1,7 +1,7 @@
 // Mock Recommendations API (/ether/api/pages…) for `vite --mode mock` and the
 // web tests. A small engine: pages of rows over the generated catalogue,
 // Viewer-specific arrangement, one-row-per-library fan-out (≤6),
-// audience, devices, schedules, viewer variants and a kid viewer with an age
+// audience, schedules, viewer variants and a kid viewer with an age
 // limit, so every designer screen renders without a server.
 import { normalizePins, pinRowsInListOrder } from "../lib/pages";
 import { t } from "../i18n";
@@ -836,12 +836,11 @@ export function createPagesMock(deps: Deps) {
 
   function preview(
     key: string,
-    body: { page?: RowPage; viewer?: number; device?: string; at?: string; count?: number },
+    body: { page?: RowPage; viewer?: number; at?: string; count?: number },
   ): PagePreview {
     const perRow = body.count ?? 12;
     const page = body.page ?? current(key).page;
     const at = body.at ? new Date(body.at) : new Date();
-    const device = body.device ?? "tv";
     const viewer = body.viewer ?? 0;
     const kid = viewer === KID;
     const variant = page.variants?.find((v) => v.viewer === viewer);
@@ -912,10 +911,6 @@ export function createPagesMock(deps: Deps) {
       }
       if (viewer && aud?.mode === "except" && aud.viewers?.includes(viewer)) {
         ghost(`Not for ${names.get(viewer) ?? "this viewer"}`);
-        continue;
-      }
-      if (pl.devices?.length && !pl.devices.includes(device as never)) {
-        ghost("Not on this device");
         continue;
       }
       if (slot) {
@@ -1265,7 +1260,6 @@ export function createPagesMock(deps: Deps) {
         page?: RowPage;
         collectionPage?: boolean;
         viewer?: number;
-        device?: string;
         at?: string;
         count?: number;
       };
@@ -1289,7 +1283,6 @@ export function createPagesMock(deps: Deps) {
       const p = preview(key, {
         page,
         viewer: b.viewer,
-        device: b.device,
         at: b.at,
         count: b.count,
       });

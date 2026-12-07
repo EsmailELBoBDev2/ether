@@ -471,13 +471,17 @@ func TestUserProfileCanUseSavedShelfOrder(t *testing.T) {
 		t.Fatal("instance type")
 	}
 	raw.PreparePersonalHomes(context.Background())
-	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/Users/Me", nil)
-	r.Header.Set("X-Emby-Token", "grant")
-	r.Header.Set("X-Emby-Device-Id", "living-room")
-	inst.Handler().ServeHTTP(w, r)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "saved-shelf") {
-		t.Fatal(w.Code, w.Body.String())
+	for _, platform := range []string{"Web", "Android TV"} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/Users/Me", nil)
+		r.Header.Set("X-Emby-Token", "grant")
+		r.Header.Set("X-Emby-Device-Id", platform)
+		r.Header.Set("X-Emby-Client", "Jellyfin")
+		r.Header.Set("X-Emby-Device-Name", platform)
+		inst.Handler().ServeHTTP(w, r)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "saved-shelf") {
+			t.Fatalf("%s: %d %s", platform, w.Code, w.Body.String())
+		}
 	}
 }
 

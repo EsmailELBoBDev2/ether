@@ -301,8 +301,8 @@ func TestAssemblyContextShapesRows(t *testing.T) {
 	sot := testRow(KindShortOnTime, "shortontime", items(cat, append(short, long...)...))
 	films := testRow(KindNewReleases, "newreleases", items(cat, long...))
 	m := emptyModel(sot, films)
-	score := func(device string, at time.Time) (float64, float64, *core.HomeRow) {
-		rows := run(m, func(a *assembly) { a.hc = hubContext(at, device); a.limit = 20 })
+	score := func(at time.Time) (float64, float64, *core.HomeRow) {
+		rows := run(m, func(a *assembly) { a.hc = hubContext(at, core.DeviceWeb); a.limit = 20 })
 		s, f := 0.0, 0.0
 		var sr *core.HomeRow
 		for i := range rows {
@@ -315,20 +315,20 @@ func TestAssemblyContextShapesRows(t *testing.T) {
 		}
 		return s, f, sr
 	}
-	weeknightPhone := time.Date(2026, 10, 14, 22, 30, 0, 0, time.UTC) // Wednesday, late
+	weeknight := time.Date(2026, 10, 14, 22, 30, 0, 0, time.UTC) // Wednesday, late
 	saturdayEvening := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
-	s1, f1, row := score(core.DeviceMobile, weeknightPhone)
-	s2, f2, _ := score(core.DeviceTV, saturdayEvening)
+	s1, f1, row := score(weeknight)
+	s2, f2, _ := score(saturdayEvening)
 	if s1/f1 <= s2/f2 {
-		t.Fatalf("Short on Time should matter more on a weeknight phone (%v/%v) than a Saturday-night TV (%v/%v)", s1, f1, s2, f2)
+		t.Fatalf("Short on Time should matter more on a late weeknight (%v/%v) than Saturday evening (%v/%v)", s1, f1, s2, f2)
 	}
 	for i, it := range row.Items {
 		if it.Runtime > shortMovieMinutes*time.Minute {
 			t.Fatalf("%s (%v) in Short on Time", it.Title, it.Runtime)
 		}
-		// On a phone late at night the episodes lead.
+		// Late on a weeknight the episodes lead.
 		if i < 4 && it.Runtime > 30*time.Minute {
-			t.Fatalf("%s (%v) leads Short on Time on a phone at 22:30: %v", it.Title, it.Runtime, row.Items)
+			t.Fatalf("%s (%v) leads Short on Time on a weeknight at 22:30: %v", it.Title, it.Runtime, row.Items)
 		}
 	}
 }

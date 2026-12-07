@@ -165,8 +165,6 @@ type PagePreviewRequest struct {
 	Page *RowPage `json:"page,omitempty"`
 	// Viewer previews as a viewer; 0 is the typical viewer.
 	Viewer int64 `json:"viewer,omitempty"`
-	// Device is tv, mobile, web or desktop.
-	Device string `json:"device"`
 	// At is the moment to preview (date and time, server local).
 	At    time.Time `json:"at"`
 	Count int       `json:"count,omitempty"`
@@ -237,7 +235,6 @@ type RowPreviewRequest struct {
 	Page           *RowPage  `json:"page,omitempty"`
 	Row            Row       `json:"row"`
 	Viewer         int64     `json:"viewer,omitempty"`
-	Device         string    `json:"device"`
 	At             time.Time `json:"at"`
 	Count          int       `json:"count,omitempty"`
 }

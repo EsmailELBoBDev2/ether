@@ -1028,7 +1028,7 @@ func (e *Engine) cachedOwnerCollection(user *core.User, hc core.HubContext, pl *
 
 // ownerRows returns the collection and plugin list rows the page places,
 // for the viewer, from a cache. The fetched rows do not depend on the hour,
-// daypart, weekend or device (row schedules apply per request), so the
+// daypart or weekend (row schedules apply per request), so the
 // cache is keyed by viewer, page, the placed set and local day only: a new
 // hour or daypart reuses the stored rows. A new day serves the previous
 // day's rows while it refreshes in the background, and a page that has

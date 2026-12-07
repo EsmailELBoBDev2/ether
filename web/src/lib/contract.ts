@@ -534,7 +534,6 @@ export interface TasteProfile {
   overrides: TasteOverride[];
 }
 
-export type Device = "tv" | "mobile" | "web" | "desktop";
 export type Daypart = "morning" | "afternoon" | "evening" | "late";
 
 interface RankerFeature {

@@ -53,8 +53,8 @@ ON CONFLICT(protocol, viewer_id, config) DO UPDATE SET body=excluded.body, updat
 		protocol, viewerID, config, string(body), time.Now().UnixMilli()); err != nil {
 		return err
 	}
-	deviceClass, _, _ := strings.Cut(config, "\n")
-	prefix := deviceClass + "\n"
+	version, _, _ := strings.Cut(config, "\n")
+	prefix := version + "\n"
 	_, err := p.app.db.ExecContext(ctx, `DELETE FROM mediabrowser_personal_home
 WHERE protocol=? AND viewer_id=? AND substr(config, 1, length(?))=? AND config<>?`, protocol, viewerID, prefix, prefix, config)
 	return err

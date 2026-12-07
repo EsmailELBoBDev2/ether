@@ -75,9 +75,9 @@ func TestRecommendationRowParityAcrossFrontends(t *testing.T) {
 	})
 
 	everyone := core.Audience{Mode: core.AudienceEveryone}
-	home := core.RowPage{Key: core.PageHome, Length: core.PageLength{Rows: 2}, Rows: []core.Row{
-		{ID: "raaaaaaaa", Name: "Parity trending", Source: core.RowSource{Kind: personalize.KindTrending}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2, Audience: everyone}},
-		{ID: "rbbbbbbbb", Name: "Parity short", Source: core.RowSource{Kind: personalize.KindShortOnTime}, Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 1, Audience: everyone}},
+	home := core.RowPage{Key: core.PageHome, ListOrder: true, Length: core.PageLength{Rows: 2}, Rows: []core.Row{
+		{ID: "rbbbbbbbb", Name: "Parity short", Source: core.RowSource{Kind: personalize.KindShortOnTime}, Placement: core.RowPlacement{Mode: core.PlacementAuto, Audience: everyone}},
+		{ID: "raaaaaaaa", Name: "Parity trending", Source: core.RowSource{Kind: personalize.KindTrending}, Placement: core.RowPlacement{Mode: core.PlacementAuto, Audience: everyone}},
 		{ID: "rcccccccc", Name: "Parity new", Source: core.RowSource{Kind: personalize.KindNewReleases}, Placement: core.RowPlacement{Mode: core.PlacementAuto, Audience: everyone}},
 	}, Variants: []core.PageVariant{{Viewer: viewer.ID, Rows: []core.RowOverride{
 		{Row: "rbbbbbbbb", Placement: &core.RowPlacement{Mode: core.PlacementHide, Audience: everyone}},
@@ -339,7 +339,7 @@ func TestRecommendationRowParityAcrossFrontends(t *testing.T) {
 	for _, meta := range catalog.Metas {
 		flattened = append(flattened, meta.Name)
 	}
-	wantFlattened := []string{"Trending item 1", "Trending item 2", "Trending item 3", "Trending item 4", "New item 1", "New item 2", "New item 3", "New item 4"}
+	wantFlattened := []string{"New item 1", "New item 2", "New item 3", "New item 4", "Trending item 1", "Trending item 2", "Trending item 3", "Trending item 4"}
 	if !slices.Equal(flattened, wantFlattened) {
 		t.Fatalf("Stremio flattened Home = %v, want %v", flattened, wantFlattened)
 	}

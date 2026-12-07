@@ -210,14 +210,19 @@ func compilePage(p core.RowPage, saved bool, viewer int64, libs map[core.Library
 		switch place.Mode {
 		case core.PlacementPinned:
 			r.Status = "always"
-			r.MinSlot, r.MaxSlot, r.MaxDaysPerWeek = 0, 0, 0
+			if !p.ListOrder {
+				r.MinSlot, r.MaxSlot, r.MaxDaysPerWeek = 0, 0, 0
+			}
 		case core.PlacementHide:
 			r.Status = "off"
 		default:
 			r.Status = "eligible"
 		}
 		if p.ListOrder && r.Status != "off" && r.Source != KindPickedByEther {
-			r.Status, r.Slot = "always", i+1
+			r.Status = "always"
+			if r.Slot == 0 {
+				r.Slot = i + 1
+			}
 		}
 		switch place.Priority {
 		case 1:

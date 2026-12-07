@@ -524,7 +524,7 @@ func (e *Engine) NormalizePage(ctx context.Context, p core.RowPage) (core.RowPag
 		for i := range p.Variants {
 			for j := range p.Variants[i].Rows {
 				if placement := p.Variants[i].Rows[j].Placement; placement != nil {
-					clearPosition(placement)
+					normalizeViewerListPlacement(placement)
 				}
 			}
 		}

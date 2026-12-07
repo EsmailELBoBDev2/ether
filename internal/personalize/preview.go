@@ -430,6 +430,7 @@ func (e *Engine) describeServedPage(ctx context.Context, user *core.User, key co
 	pl := e.planFor(ctx, user.ID, sectionOfKey(key))
 	shown := make(map[string]bool, len(served))
 	watchlists := visibleWatchlistCompanions(served)
+	visibleSlot := 0
 	for i := range served {
 		row := &served[i]
 		previous := byHub[row.HubID]
@@ -444,8 +445,10 @@ func (e *Engine) describeServedPage(ctx context.Context, user *core.User, key co
 		if rule != nil {
 			row.RowID, row.Look, row.Mode = rule.RowID, rule.Look, rule.Mode
 		}
+		row.Slot = 0
 		if !row.Hidden {
-			row.Slot = i + 1
+			visibleSlot++
+			row.Slot = visibleSlot
 		}
 		shown[row.HubID] = true
 		if row.RowID != "" {

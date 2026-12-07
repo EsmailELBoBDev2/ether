@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -65,9 +64,9 @@ func liveRecordingFail(w http.ResponseWriter, r *http.Request, err error) {
 		problem(w, http.StatusForbidden, "policy", "feature_unavailable")
 	case errors.Is(err, frontend.ErrLiveRecordingElsewhere):
 		problemMessage(w, http.StatusConflict, "conflict", "recording_elsewhere", err.Error())
-	case errors.Is(err, core.ErrNotFound):
+	case errors.Is(err, frontend.ErrNotFound):
 		problem(w, http.StatusNotFound, "not-found", "not_found")
-	case errors.Is(err, core.ErrUnauthorized):
+	case errors.Is(err, frontend.ErrUnauthorized):
 		fail(w, err, r)
 	default:
 		// Scheduling refusals ("the programme has ended", "a film has no

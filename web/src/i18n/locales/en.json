@@ -2524,6 +2524,7 @@
   "m_06c5b345a57ac2": "Ether downloads it from GitHub. You don’t need Profilarr.",
   "m_06c64f41bfed2a": "Included with Ether",
   "m_06c6a1ced2a28d": "Copy everything in “Movie pre-roll video”.",
+  "m_06c818289cf845": "Always Usenet only uses Usenet. Usenet first tries Usenet before other sources. For equally ranked releases, Start fastest favors the source that has started faster, and Debrid first favors debrid. Always cached debrid tries cached debrid across all quality levels, then falls back to other sources.",
   "m_06c83d0279c28f": "Search services…",
   "m_06cb18ea0a1860": "Last event {time}",
   "m_06cb455541e731": "per day",
@@ -5244,7 +5245,6 @@
   "m_0e4d446507f696": "Sets the source for artwork, credits and episode lists.",
   "m_0e4d48c7e3420d": "Preferred language, other region",
   "m_0e4d86e3c47baf": "Playback timezone",
-  "m_0e4e507a5957a2": "Start fastest picks whichever source has been quicker to start. Usenet first and Debrid first only decide between equal releases. The Always choices prefer that source regardless of quality, with fallback when nothing plays.",
   "m_0e4e570da64cb9": "Only record premieres",
   "m_0e4ecd8b648336": "Set up remote access",
   "m_0e4ee49208a5ee": "Loading catalogue artwork",
@@ -6156,7 +6156,6 @@
     "one": "Finish or remove the incomplete rule.",
     "other": "Finish or remove {count} incomplete rules."
   },
-  "m_10b5479cfc1045": "Prefer speed or a source.",
   "m_10b68bf6bc6714": "Every movie on TMDB",
   "m_10b6ee3109d35a": "How Ether chooses rows and the titles in them.",
   "m_10b701e9bbcf51": "You can add up to {max} published addresses.",

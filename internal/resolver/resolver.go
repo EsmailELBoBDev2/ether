@@ -606,6 +606,9 @@ func sourcesKey(cfg config.Config) string {
 		fmt.Fprintf(&b, "u|%s|%t\n", p.ID, p.Enabled)
 	}
 	fmt.Fprintf(&b, "hardsub|%s\n", cfg.Resolver.HardSubtitles)
+	if usenetOnlyConfigured(cfg.Resolver) {
+		b.WriteString("usenet-only\n")
+	}
 	fmt.Fprintf(&b, "d|%t\n", cfg.Debrid.CachedOnly)
 	for _, d := range cfg.Debrid.Providers {
 		fmt.Fprintf(&b, "d|%s|%s|%t\n", d.ID, d.Kind, d.Enabled)
@@ -910,6 +913,9 @@ func withManualSearch(req core.SearchRequest, terms string) core.SearchRequest {
 
 func (s *Service) searchRequest(ctx context.Context, t *core.Title) core.SearchRequest {
 	req := searchRequestFor(t)
+	if route, _ := ctx.Value(usenetRoutingKey{}).(*usenetRouting); route != nil {
+		req.UsenetOnly = route.only
+	}
 	if s != nil && s.specialTitles != nil && req.Type == core.TypeEpisode && req.Season == 0 && req.EpisodeSource != core.MetadataTVDB && req.IDs.TMDB > 0 {
 		req.SpecialTitles = s.specialTitles(ctx, req.IDs.TMDB)
 	}
@@ -1097,7 +1103,10 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	}
 }
 
-func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile, q config.Quality, dec profileDecision) (resolved *core.Resolution, resolveErr error) {
+func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile, q config.Quality, dec profileDecision, route *usenetRouting) (resolved *core.Resolution, resolveErr error) {
+	if route != nil {
+		ctx = context.WithValue(ctx, usenetRoutingKey{}, route)
+	}
 	if s.releaseHealth != nil {
 		ctx = releasehealth.WithLookupBudget(ctx)
 	}
@@ -1187,6 +1196,18 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 		)
 	}
 	defer func() {
+		if route != nil {
+			if route.only {
+				trace.Routing = "Always Usenet"
+			} else {
+				trace.Routing = "Usenet first"
+			}
+			if route.fallback {
+				trace.Candidates = append(route.first.Candidates, trace.Candidates...)
+				trace.Discovery = append(route.first.Discovery, trace.Discovery...)
+				trace.TotalDuration += route.first.TotalDuration
+			}
+		}
 		if resolved != nil && (req.Client.Protocol == "vela" || failedPreference != "") {
 			copy := *resolved
 			if choiceReason == "" && core.IsExplicitVersionSlotSelector(selector) && slotRelease == resolved.Release.ID {
@@ -1199,8 +1220,16 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 			}
 			resolved = &copy
 		}
-		trace.TotalDuration = time.Since(started)
+		trace.TotalDuration += time.Since(started)
 		trace.Queries, trace.QueriesDropped = queryLog.Queries()
+		if route != nil && route.fallback {
+			trace.Queries = append(route.first.Queries, trace.Queries...)
+			trace.QueriesDropped += route.first.QueriesDropped
+		}
+		if resolved == nil && route.retry(ctx, resolveErr) {
+			route.first = trace
+			return
+		}
 		if resolved != nil {
 			failedReleases = rejectedAttemptedReleaseIDs(&trace, resolved.Release.ID)
 			// A Plex playQueue probe and its decision request are separate
@@ -1233,6 +1262,9 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	// A preferred pin leads Auto unless it already failed. A strict pin
 	// retains its existing precedence relative to saved viewer choices.
 	pin, pinNote := s.pinForResolve(req)
+	if pin != nil && !route.allows(pin.Release) {
+		pin, pinNote = nil, ""
+	}
 	if pin != nil {
 		core.NotePrivate(ctx, []core.Release{pin.Release}) // a stored pin's privacy counts after a restart
 	}
@@ -1317,6 +1349,9 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 		exclude[failedPreference] = true
 	}
 	titleVC := s.viewerTitleChoiceForResolve(req, exclude)
+	if titleVC != nil && !route.allows(titleVC.Release) {
+		titleVC = nil
+	}
 	if titleVC != nil {
 		sreq := s.numberedRequest(ctx, s.searchRequest(ctx, t), true)
 		if s.rememberedChoiceRejectReason(titleVC.Release, sreq, exclude) == "" {
@@ -1361,6 +1396,12 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 		s.mu.Unlock()
 	}
 	prepared := preparedAutoSource(ctx)
+	var preparedAlternates []core.Release
+	if prepared != nil && !route.allows(prepared.Release) {
+		preparedAlternates = routedReleases(ctx, prepared.Alternates)
+		ctx = context.WithValue(ctx, preparedAutoKey{}, (*core.Resolution)(nil))
+		prepared = nil
+	}
 	if prepared != nil {
 		core.NotePrivate(ctx, []core.Release{prepared.Release})
 		core.NotePrivate(ctx, prepared.Alternates)
@@ -1473,7 +1514,10 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 	// request that already knows about specific releases, the viewer
 	// picked a specific version, or the owner pinned a release.
 	forceFresh := retry || forgotten
-	if playbackSearch(ctx) && !req.PreferredOnly {
+	if route != nil && route.fallback {
+		// Reuse the search completed by the Usenet pass, if available.
+		forceFresh = false
+	} else if playbackSearch(ctx) && !req.PreferredOnly {
 		followingSearch := hasExclude && core.IsAutoVersionSelector(req.Prefer) && s.activeLiveSearch(searchCacheKey(sreq)) != nil
 		forceFresh = forceFresh || (!followingSearch && s.searchNeedsRefresh(ctx, t, sreq))
 	} else if !forceFresh && !hasExclude && req.Prefer == "" && pin == nil && len(discovered) == 0 && len(library) == 0 {
@@ -1592,6 +1636,9 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 		results = withRelease(results, r)
 	}
 	for _, r := range discovered {
+		results = withRelease(results, r)
+	}
+	for _, r := range preparedAlternates {
 		results = withRelease(results, r)
 	}
 	if prepared != nil {
@@ -1825,7 +1872,7 @@ func (s *Service) resolve(ctx context.Context, req core.ResolveRequest, profile 
 			revision := s.notePoolRevision(t.Key, results)
 			core.ReportRankedCandidatePool(ctx, core.RankedCandidatePool{Revision: revision, Reusable: s.currentRescuePool(sreq)})
 		}
-		if failedPreference != "" || !settledCandidateChecks(trace.Candidates) {
+		if route.retry(ctx, resolveErr) || failedPreference != "" || !settledCandidateChecks(trace.Candidates) {
 			return
 		}
 		switch {
@@ -2264,6 +2311,9 @@ func titleOriginalLanguage(t *core.Title) string {
 // matches (searchCacheEntry.serves). The alias-only numbering search is a different search.
 func searchCacheKey(req core.SearchRequest) string {
 	key := fmt.Sprintf("%s|%v|%s|%d|%d|%d|only:%t", req.Type, req.IDs, strings.ToLower(req.Title), req.Year, req.Season, req.Episode, req.ReleaseAliasesOnly)
+	if req.UsenetOnly {
+		key += "|usenet"
+	}
 	if req.ManualQuery != "" {
 		key += fmt.Sprintf("|manual:%q", req.ManualQuery)
 	}
@@ -2810,6 +2860,7 @@ func (env *rankEnv) audio(profile core.QualityProfile, req core.ResolveRequest) 
 
 // rankWith is rankCandidates with its environment already prepared.
 func (s *Service) rankWith(ctx context.Context, env rankEnv, req core.ResolveRequest, sreq core.SearchRequest, profile core.QualityProfile, results []core.Release, trace *Trace, pinID string) ([]candidate, bool, error) {
+	results = routedReleases(ctx, results)
 	if !core.LocalResponse(ctx) {
 		s.prepareSeriesYears(ctx, req.Title, sreq, results)
 		s.prepareTitleIDVerifications(ctx, req.Title, sreq, env.lang, results)
@@ -2882,12 +2933,12 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	if len(results) > 0 && (menu || playbackSearch(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx)) {
 		rankKey, reuseRanking = s.versionRankingKey(req, sreq, profile, pinID)
 	}
-	if menu && reuseRanking {
+	if menu && reuseRanking && ctx.Value(usenetRoutingKey{}) == nil {
 		if ranked, ok := s.readVersionRanking(rankKey, results); ok {
 			return rankDevicePlayback(ranked, env.rcfg.PreferDirectVersions, pinID, true, nil, mobileAuto(req.Client)), false, titleRej, nil
 		}
 	}
-	captureRanking := reuseRanking && !menu && env.hot == nil && env.skipPreference == ""
+	captureRanking := reuseRanking && !menu && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil
 	policy, hot, exclude, rcfg, wanted, accepted := env.policy, env.hot, env.exclude, env.rcfg, env.wanted, env.accepted
 	deviceCaps, deviceRemoteCap := devicePlaybackCaps(req.Client, remoteCap, videoOff)
 	if !req.Client.Download && core.IsAutoVersionSelector(req.Prefer) && req.Client.PreferredSourceHeight >= 720 {

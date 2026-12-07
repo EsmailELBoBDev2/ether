@@ -2571,6 +2571,7 @@
   "m_06c5b345a57ac2": "O Ether baixa do GitHub. Você não precisa do Profilarr.",
   "m_06c64f41bfed2a": "Incluído no Ether",
   "m_06c6a1ced2a28d": "Copie tudo o que estiver em “Vídeo de pre-roll de filmes”.",
+  "m_06c818289cf845": "Sempre Usenet usa apenas o Usenet. Usenet primeiro tenta o Usenet antes das outras fontes. Entre versões com a mesma classificação, Início mais rápido favorece a fonte que iniciou mais rápido, e Debrid primeiro favorece o debrid. Sempre debrid em cache tenta versões em cache de qualquer qualidade antes de recorrer a outras fontes.",
   "m_06c83d0279c28f": "Pesquisar serviços…",
   "m_06cb18ea0a1860": "Último evento {time}",
   "m_06cb455541e731": "por dia",
@@ -5353,7 +5354,6 @@
   "m_0e4d446507f696": "Define a fonte das imagens, dos créditos e das listas de episódios.",
   "m_0e4d48c7e3420d": "Idioma preferido, outra região",
   "m_0e4d86e3c47baf": "Fuso horário da reprodução",
-  "m_0e4e507a5957a2": "Início mais rápido escolhe a fonte que iniciou mais rápido. Usenet primeiro e Debrid primeiro só desempatam releases equivalentes. As opções Sempre preferem essa fonte independentemente da qualidade, com fallback quando nada é reproduzido.",
   "m_0e4e570da64cb9": "Gravar apenas estreias",
   "m_0e4ecd8b648336": "Configurar acesso remoto",
   "m_0e4ee49208a5ee": "Carregando arte do catálogo",
@@ -6291,7 +6291,6 @@
     "one": "Conclua ou remova a regra incompleta.",
     "other": "Conclua ou remova {count} regras incompletas."
   },
-  "m_10b5479cfc1045": "Prefira velocidade ou uma fonte.",
   "m_10b68bf6bc6714": "Todos os filmes do TMDB",
   "m_10b6ee3109d35a": "Como o Ether escolhe as fileiras e os títulos nelas.",
   "m_10b701e9bbcf51": "Você pode adicionar até {max} endereços publicados.",

@@ -2521,6 +2521,7 @@
   "m_06c5b345a57ac2": "Ether downloadt het van GitHub. Je hebt Profilarr niet nodig.",
   "m_06c64f41bfed2a": "Inbegrepen bij Ether",
   "m_06c6a1ced2a28d": "Kopieer alles in “Pre-rollvideo voor films”.",
+  "m_06c818289cf845": "Altijd Usenet gebruikt alleen Usenet. Usenet eerst probeert Usenet vóór andere bronnen. Bij gelijkwaardige releases geeft Snelste start voorrang aan de bron die sneller is gestart, en Debrid eerst aan debrid. Altijd gecachte debrid probeert gecachte releases van elke kwaliteit en valt daarna terug op andere bronnen.",
   "m_06c83d0279c28f": "Diensten zoeken…",
   "m_06cb18ea0a1860": "Laatste gebeurtenis {time}",
   "m_06cb455541e731": "per dag",
@@ -5237,7 +5238,6 @@
   "m_0e4d446507f696": "Bepaalt de bron voor afbeeldingen, credits en afleveringslijsten.",
   "m_0e4d48c7e3420d": "Voorkeurstaal, andere regio",
   "m_0e4d86e3c47baf": "Tijdzone voor afspelen",
-  "m_0e4e507a5957a2": "Snelste start kiest de bron die sneller is gestart. Usenet eerst en Debrid eerst beslissen alleen tussen gelijkwaardige releases. De Altijd-opties geven die bron voorrang ongeacht de kwaliteit, met terugval als niets afspeelt.",
   "m_0e4e570da64cb9": "Alleen premières opnemen",
   "m_0e4ecd8b648336": "Externe toegang instellen",
   "m_0e4ee49208a5ee": "Catalogusartwork laden",
@@ -6149,7 +6149,6 @@
     "one": "Voltooi of verwijder de onvolledige regel.",
     "other": "Voltooi of verwijder {count} onvolledige regels."
   },
-  "m_10b5479cfc1045": "Geef de voorkeur aan snelheid of een bron.",
   "m_10b68bf6bc6714": "Alle films op TMDB",
   "m_10b6ee3109d35a": "Hoe Ether rijen en de titels daarin kiest.",
   "m_10b701e9bbcf51": "Je kunt maximaal {max} gepubliceerde adressen toevoegen.",

@@ -460,7 +460,7 @@ func (i *instance) grantDownload(w http.ResponseWriter, r *http.Request) {
 	url := "/vela/v0/download/" + token
 	audio, subs := offlineDownloadTracks(source.Media, declared.SubtitleFormats)
 	external, sidecars := i.downloadSidecars(ctx, v, &detail.Title, source, url)
-	markers := i.skipMarkers(ctx, k, source.Media)
+	markers := i.skipMarkers(ctx, k, source.Media, req.Client.Features.RecapPreviewMarkers || declared.Features.RecapPreviewMarkers)
 	expires := i.serverNow().Truncate(time.Second).Add(downloadTicketTTL)
 	filename := downloadFilename(source.Name, detail.Title.Title)
 	issued = i.downloads.issue(token, &downloadTicket{source: source, expiresAt: expires, filename: filename, sidecars: sidecars}, expires.Sub(i.serverNow()))

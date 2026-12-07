@@ -26,6 +26,9 @@ import (
 type client struct {
 	Features struct {
 		AdaptiveHLS bool `json:"adaptiveHLS,omitempty"`
+		// RecapPreviewMarkers: the app can label recap and preview skip
+		// ranges. Older apps showed "Skip credits" over them.
+		RecapPreviewMarkers bool `json:"recapPreviewMarkers,omitempty"`
 	} `json:"features,omitempty,omitzero"`
 	OriginalPlayback *frontend.OriginalPlaybackCapabilities `json:"originalPlayback,omitempty"`
 	Device           device                                 `json:"device"`
@@ -460,7 +463,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	if b.TitleID != "" {
 		p["titleId"] = b.TitleID
 		if !audioOnly {
-			setSkipMarkers(p, i.skipMarkers(r.Context(), item, plan.Media))
+			setSkipMarkers(p, i.skipMarkers(r.Context(), item, plan.Media, b.Client.Features.RecapPreviewMarkers))
 		}
 	} else {
 		p["channelId"] = b.ChannelID
@@ -1287,7 +1290,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		if !s.port(w, func() {
 			audioTracks, subtitleTracks, selectedAudio, selectedSub = i.playbackTracks(r.Context(), i.access(r, v), id, plan.Media, plan.Decision, plan.SubtitleStream(), original, formats, canBurn)
 			if !audioOnly {
-				markers = i.skipMarkers(r.Context(), markerItem, plan.Media)
+				markers = i.skipMarkers(r.Context(), markerItem, plan.Media, s.client.Features.RecapPreviewMarkers)
 			}
 		}) {
 			return

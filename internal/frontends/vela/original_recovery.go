@@ -19,6 +19,7 @@ func (i *instance) pollOriginalRecovery(ctx context.Context, v *frontend.Viewer,
 		return
 	}
 	source, seek, item, caps := s.source, s.seek, s.item, s.declaredCaps
+	recapPreview := s.client.Features.RecapPreviewMarkers
 	active := s.active
 	formats := append([]string(nil), s.subtitleFormats...)
 	s.mu.Unlock()
@@ -58,7 +59,7 @@ func (i *instance) pollOriginalRecovery(ctx context.Context, v *frontend.Viewer,
 		}
 	}
 	audio, subtitles, selectedAudio, selectedSub := i.playbackTracks(ctx, access, id, state.Media, state.Decision, state.Decision.SubtitleStream, original, formats, false)
-	markers := i.skipMarkers(ctx, item, state.Media)
+	markers := i.skipMarkers(ctx, item, state.Media, recapPreview)
 	if active.autoReason != "" && active.release.ID != state.ReleaseID {
 		active.autoReason = frontend.AutoSourceSelection
 	}

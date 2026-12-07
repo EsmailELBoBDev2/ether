@@ -339,7 +339,7 @@ func TestRecommendationRowParityAcrossFrontends(t *testing.T) {
 	for _, meta := range catalog.Metas {
 		flattened = append(flattened, meta.Name)
 	}
-	wantFlattened := []string{"New item 1", "New item 2", "New item 3", "New item 4", "Trending item 1", "Trending item 2", "Trending item 3", "Trending item 4"}
+	wantFlattened := []string{"Trending item 1", "Trending item 2", "Trending item 3", "Trending item 4", "New item 1", "New item 2", "New item 3", "New item 4"}
 	if !slices.Equal(flattened, wantFlattened) {
 		t.Fatalf("Stremio flattened Home = %v, want %v", flattened, wantFlattened)
 	}

@@ -22,6 +22,8 @@ CREATE TABLE notify_playback_failure (
 );
 CREATE INDEX notify_playback_failure_expiry ON notify_playback_failure(expires_at);
 `)
+	// Deduplication claims expire and belong to the viewer who made them.
+	store.RegisterViewerTable("notify_playback_failure", "notify_playback_failure", "viewer_id", store.ViewerMergeDrop)
 }
 
 // PlaybackFailure is the structured detail carried by webhook and MQTT events.

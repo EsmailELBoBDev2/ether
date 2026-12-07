@@ -79,6 +79,7 @@ admin/collections_api.go collectionRoutes GET /api/collections/template-bundles 
 admin/collections_api.go collectionRoutes GET /api/collections/templates | read
 admin/collections_api.go collectionRoutes GET /api/collections/{id} | read
 admin/collections_api.go collectionRoutes GET /api/collections/{id}/rebuild | read
+admin/collections_api.go collectionRoutes GET /api/collections/{id}/saved-build | read
 admin/collections_api.go collectionRoutes GET /api/collections/{id}/artwork | read
 admin/collections_api.go collectionRoutes GET /api/image | derived
 admin/collections_api.go collectionRoutes GET /api/image/generated | derived

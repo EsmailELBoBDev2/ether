@@ -30,9 +30,66 @@ CREATE INDEX livetv_dvr_recordings_rule ON livetv_dvr_recordings(rule_id, create
 CREATE TABLE livetv_dvr_leases(job_id TEXT PRIMARY KEY, holder TEXT NOT NULL, until_ms BIGINT NOT NULL);`)
 	// Recordings are listed newest first a page at a time.
 	store.Register(component, 2, `CREATE INDEX livetv_dvr_recordings_created ON livetv_dvr_recordings(created_ms, id);`)
-	store.RegisterViewerTable(component, "livetv_dvr_rules", "user_id", store.ViewerMergeMove)
-	store.RegisterViewerTable(component, "livetv_dvr_jobs", "user_id", store.ViewerMergeMove)
-	store.RegisterViewerTable(component, "livetv_dvr_recordings", "user_id", store.ViewerMergeMove)
+	// DVR IDs are unique across viewers. Keep both viewers' rows and update
+	// the owner in the stored payload as well as the indexed column.
+	for _, table := range []string{"livetv_dvr_jobs", "livetv_dvr_recordings", "livetv_dvr_rules"} {
+		store.RegisterViewerPurge(component, []string{table}, func(ctx context.Context, tx *sql.Tx, viewerID int64) error {
+			_, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE user_id=?", viewerID)
+			return err
+		})
+		store.RegisterViewerMerge(component, []string{table}, func(ctx context.Context, tx *sql.Tx, fromID, intoID int64) error {
+			return mergeViewerRows(ctx, tx, table, fromID, intoID)
+		})
+	}
+	// Recording triggers update both viewers' totals before this removes the old row.
+	store.RegisterViewerTable(component, "livetv_dvr_totals", "user_id", store.ViewerMergeDrop)
+}
+
+func mergeViewerRows(ctx context.Context, tx *sql.Tx, table string, fromID, intoID int64) error {
+	rows, err := tx.QueryContext(ctx, "SELECT id,data FROM "+table+" WHERE user_id=?", fromID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type viewerRow struct{ id, data string }
+	var pending []viewerRow
+	for rows.Next() {
+		var row viewerRow
+		if err := rows.Scan(&row.id, &row.data); err != nil {
+			return err
+		}
+		pending = append(pending, row)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, row := range pending {
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(row.data), &payload); err != nil {
+			return err
+		}
+		if payload == nil {
+			return fmt.Errorf("missing DVR data in %s row %s", table, row.id)
+		}
+		payload["userId"] = json.RawMessage(fmt.Sprintf("%d", intoID))
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, "UPDATE "+table+" SET user_id=?,data=? WHERE id=? AND user_id=? AND data=?",
+			intoID, string(data), row.id, fromID, row.data)
+		if err != nil {
+			return err
+		}
+		updated, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if updated != 1 {
+			return fmt.Errorf("DVR row %s in %s changed during viewer merge", row.id, table)
+		}
+	}
+	return nil
 }
 
 // ErrRunning is returned when a change needs a job that is recording to

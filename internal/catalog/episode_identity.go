@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -223,9 +224,50 @@ func (c *Catalog) episodeIdentity(ctx context.Context, show core.RatingKey, seas
 	return out, nil
 }
 
+type episodeTitleReadsKey struct{}
+
+type episodeTitleReadKey struct {
+	catalog *Catalog
+	show    core.RatingKey
+}
+
+type episodeTitleReads struct {
+	mu     sync.Mutex
+	byShow map[episodeTitleReadKey]map[core.RatingKey][]string
+}
+
+// WithEpisodeTitleReads shares stored titles across an operation's ranking
+// and admission checks. The caller owns the scope.
+func WithEpisodeTitleReads(ctx context.Context) context.Context {
+	if ctx.Value(episodeTitleReadsKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, episodeTitleReadsKey{}, &episodeTitleReads{
+		byShow: make(map[episodeTitleReadKey]map[core.RatingKey][]string),
+	})
+}
+
 // StoredEpisodeTitles reads only names already stored for episodes of show.
 // Provider order rows use the same canonical keys as the episode mirror.
+// Treat the returned map as read-only.
 func (c *Catalog) StoredEpisodeTitles(ctx context.Context, show core.RatingKey) (map[core.RatingKey][]string, error) {
+	if reads, ok := ctx.Value(episodeTitleReadsKey{}).(*episodeTitleReads); ok {
+		key := episodeTitleReadKey{catalog: c, show: show}
+		reads.mu.Lock()
+		defer reads.mu.Unlock()
+		if titles, ok := reads.byShow[key]; ok {
+			return titles, nil
+		}
+		titles, err := c.storedEpisodeTitles(ctx, show)
+		if err == nil {
+			reads.byShow[key] = titles
+		}
+		return titles, err
+	}
+	return c.storedEpisodeTitles(ctx, show)
+}
+
+func (c *Catalog) storedEpisodeTitles(ctx context.Context, show core.RatingKey) (map[core.RatingKey][]string, error) {
 	const maxTitles = 8192
 	ctx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
 	defer cancel()

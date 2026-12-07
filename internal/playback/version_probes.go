@@ -443,6 +443,58 @@ func (m *Manager) CachedReleaseProbe(rel core.Release) (core.MediaInfo, bool) {
 	return m.cachedReleaseProbe(context.Background(), rel)
 }
 
+type preloadedReleaseProbesKey struct{}
+
+// withPreloadedReleaseProbes batches cold durable probe reads for a candidate
+// pool. Live and vault tracks still take precedence in cachedReleaseProbe.
+func (m *Manager) withPreloadedReleaseProbes(ctx context.Context, pool []core.Release) context.Context {
+	m.releaseProbeMu.RLock()
+	complete := m.releaseProbesLoaded
+	m.releaseProbeMu.RUnlock()
+	if complete || m.deps.DB == nil {
+		return ctx
+	}
+	probes := make(map[string]core.MediaInfo)
+	var keys []string
+	for _, rel := range pool {
+		for _, key := range releaseProbeContentKeys(rel, nil, m.deps.ContentIDOf) {
+			if _, ok := probes[key]; !ok {
+				probes[key] = core.MediaInfo{}
+				keys = append(keys, key)
+			}
+		}
+	}
+	for chunk := range store.Chunks(keys, 500) {
+		args := make([]any, 0, len(chunk))
+		for _, key := range chunk {
+			args = append(args, key)
+		}
+		rows, err := m.deps.DB.QueryContext(ctx, `SELECT content_key, info_json FROM release_probes WHERE content_key IN (`+store.Placeholders(len(chunk))+`)`, args...)
+		if err != nil {
+			return ctx
+		}
+		for rows.Next() {
+			var key, raw string
+			if err = rows.Scan(&key, &raw); err != nil {
+				break
+			}
+			if len(raw) <= maxPersistedProbeBytes {
+				if info, ok := decodePersistedProbe(raw); ok {
+					if facts, ok := persistedProbeFacts(info); ok {
+						probes[key] = facts
+					}
+				}
+			}
+		}
+		scanErr := rows.Err()
+		rows.Close()
+		if err != nil || scanErr != nil {
+			return ctx
+		}
+	}
+	return context.WithValue(ctx, preloadedReleaseProbesKey{}, probes)
+}
+
 func (m *Manager) cachedReleaseProbe(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
 	if m == nil {
 		return core.MediaInfo{}, false
@@ -474,7 +526,14 @@ func (m *Manager) cachedReleaseProbe(ctx context.Context, rel core.Release) (cor
 		}
 	}
 	if !complete && m.deps.DB != nil && len(keys) > 0 {
+		preloaded, _ := ctx.Value(preloadedReleaseProbesKey{}).(map[string]core.MediaInfo)
 		for _, k := range keys {
+			if info, ok := preloaded[k]; ok {
+				if len(info.Streams) > 0 {
+					return core.CloneMediaInfo(info), true
+				}
+				continue
+			}
 			var raw string
 			if err := m.deps.DB.QueryRowContext(ctx, `SELECT info_json FROM release_probes WHERE content_key=?`, k).Scan(&raw); err == nil && len(raw) <= maxPersistedProbeBytes {
 				if info, ok := decodePersistedProbe(raw); ok {

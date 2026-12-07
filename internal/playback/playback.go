@@ -28,6 +28,7 @@ import (
 
 	"go.opentelemetry.io/otel/codes"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -1394,6 +1395,7 @@ func (m *Manager) expireAbandonedFlight(fk flightKey, f *flight, gen int) {
 }
 
 func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *core.User, caps core.ClientCaps) {
+	ctx = catalog.WithEpisodeTitleReads(ctx)
 	defer func() {
 		if r := recover(); r != nil {
 			m.mu.Lock()

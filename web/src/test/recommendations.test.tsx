@@ -131,7 +131,7 @@ describe("Recommendations designer", () => {
     expect(within(row).queryAllByRole("img")).toHaveLength(0);
   });
 
-  it("previews a chosen date and opens Edit for that viewer", async () => {
+  it("previews a chosen date and opens a row without choosing an edit scope", async () => {
     const { fake } = renderApp("/recommendations?page=home&as=2");
     await screen.findByRole("region", { name: "#1: Continue Watching" }, WAIT);
     fireEvent.click(screen.getByRole("button", { name: /^Preview$/ }));
@@ -147,10 +147,8 @@ describe("Recommendations designer", () => {
     fireEvent.click(preview);
     const title = await screen.findByRole("button", { name: "Edit Continue Watching" }, WAIT);
     fireEvent.click(title);
-    const scope = await screen.findByRole("group", { name: "Who should see this change?" }, WAIT);
-    expect(scope.closest("header")).toContainElement(scope);
-    fireEvent.click(within(scope).getByRole("button", { name: "Just for Sam Rivera" }));
     const drawer = await screen.findByRole("dialog", { name: "Continue Watching" }, WAIT);
+    expect(screen.queryByRole("group", { name: "Who should see this change?" })).toBeNull();
     fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
     expect(screen.queryByRole("button", { name: "Keep in this spot" })).toBeNull();
@@ -291,9 +289,22 @@ describe("Recommendations designer", () => {
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /The Kids/ }, WAIT));
     await waitFor(() => expect(recommendationContext()).toEqual({ page: "home", viewer: null }));
     fireEvent.click(screen.getByRole("button", { name: "How Ether picks rows" }));
-    const prompt = await screen.findByRole("group", { name: "Who should see this change?" }, WAIT);
-    fireEvent.click(within(prompt).getByRole("button", { name: "Just for The Kids" }));
-    await waitFor(() => expect(recommendationContext()).toEqual({ page: "home", viewer: 3 }));
+    const settings = await screen.findByRole("dialog", { name: "How Ether picks rows" }, WAIT);
+    const query = () => screen.queryByRole("group", { name: "Who should see this change?" });
+    expect(query()).toBeNull();
+    expect(recommendationContext()).toEqual({ page: "home", viewer: null });
+    const discovery = within(settings).getByRole("slider", { name: "Discovery" });
+    fireEvent.change(discovery, { target: { value: "60" } });
+    const prompt = within(settings).getByRole("group", { name: "Who should see this change?" });
+    expect(within(prompt).getByRole("button", { name: "Just for The Kids" })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(query()).toBeNull();
+    expect(discovery).toHaveValue("50");
+    fireEvent.change(discovery, { target: { value: "60" } });
+    fireEvent.click(within(query()!).getByRole("button", { name: "Cancel" }));
+    expect(query()).toBeNull();
+    expect(peekDraft("home")).toBeNull();
+    expect(recommendationContext()).toEqual({ page: "home", viewer: null });
   });
 
   it("offers to replace an existing source without adding another row", async () => {
@@ -656,12 +667,10 @@ describe("Recommendations designer", () => {
     expect(slot.getAllByText(/^(G|PG|TV-Y7|TV-PG)$/)).toHaveLength(heroCards.length);
     expect(screen.queryByRole("img", { name: "Nature at Night" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Edit Continue Watching" }));
-    const scope = within(
-      await screen.findByRole("group", { name: "Who should see this change?" }, WAIT),
-    );
-    fireEvent.click(scope.getByRole("button", { name: "Everyone" }));
     const drawer = within(await screen.findByRole("dialog", {}, WAIT));
     fireEvent.click(drawer.getByRole("radio", { name: "Only…" }));
+    const scope = within(drawer.getByRole("group", { name: "Who should see this change?" }));
+    fireEvent.click(scope.getByRole("button", { name: "Everyone" }));
     await waitFor(() => {
       const row = lastPreview(fake).page?.rows.find((row) => row.source.kind === "continue");
       expect(row?.placement.audience).toEqual({

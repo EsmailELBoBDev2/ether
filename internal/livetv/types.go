@@ -421,6 +421,10 @@ type Policy struct {
 	// Transcode forces IPTV compatibility conversion for this viewer on new tunes.
 	// It does not change channel settings or another viewer's playback.
 	Transcode bool `json:"transcode"`
+	// Record lets this viewer schedule recordings from their apps. The
+	// recordings use the viewer's own channel access and stream limit. The
+	// owner can always record.
+	Record bool `json:"record,omitempty"`
 	// Restricted limits the viewer to Channels (none when empty), private
 	// ones included. Unrestricted viewers see every public channel, including
 	// ones added later, plus the private channels in Granted; Channels is

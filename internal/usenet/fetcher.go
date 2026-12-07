@@ -835,9 +835,9 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 		}
 		workers := max(1, min(liveStatFanout, p.target()-1, len(ids)))
 		if commandPriority(ctx) == core.PriorityPrefetch {
-			pipeLimit := statDepth(core.PriorityPrefetch, int(p.statPipeLimit.Load()))
-			connBudget := min(p.target(), p.sem.stats().PrefetchMax)
-			workers = max(1, min(connBudget, (len(ids)+pipeLimit-1)/pipeLimit))
+			pipeLimit := statDepth(core.PriorityPrefetch, p.statLimiter.limit())
+			connBudget := min(p.target()-1, p.sem.stats().PrefetchMax)
+			workers = max(1, min(prefetchStatFanout, connBudget, (len(ids)+pipeLimit-1)/pipeLimit))
 		}
 		chunks := make([][]string, workers)
 		for i, id := range ids {

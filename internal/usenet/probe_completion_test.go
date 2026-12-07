@@ -241,12 +241,12 @@ func TestFailedWarmDialPublishesCooldownAndReleaseTogether(t *testing.T) {
 }
 
 func TestStatManyProvesRecoveryWithOneCommand(t *testing.T) {
-	for _, limit := range []int32{defaultStatPipelineLimit, 1} {
+	for _, limit := range []int{defaultStatPipelineLimit, 1} {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
 			s := nntptest.Start(t, nntptest.Options{})
 			addSeg(t, s, "present@x", []byte("present"))
 			p := newRecoveryTestPool(t, s)
-			p.statPipeLimit.Store(limit)
+			p.statLimiter.learned = limit
 			openConnectBackoff(p)
 			expireConnectBackoff(p)
 			s.SetFault(func(cmd, arg string) nntptest.Fault {

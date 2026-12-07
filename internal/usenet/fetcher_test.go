@@ -684,8 +684,8 @@ func TestStatManyFallsBackToSequentialOnMidPipelineDrop(t *testing.T) {
 	}
 }
 
-func TestPrefetchStatManyScalesWorkersAndStepsDown16To4To1(t *testing.T) {
-	// 1. Verify StatMany scales beyond 4 workers and pipelines up to 16-deep.
+func TestPrefetchStatManyCapsFanoutAndToleratesStalls(t *testing.T) {
+	// 1. Verify prefetch StatMany fans out to the per-call cap and pipelines 16-deep.
 	s := nntptest.Start(t, nntptest.Options{MaxConns: 12})
 	const totalIDs = 512
 	ids := make([]string, totalIDs)
@@ -695,12 +695,12 @@ func TestPrefetchStatManyScalesWorkersAndStepsDown16To4To1(t *testing.T) {
 		addSeg(t, s, id, []byte("ok"))
 	}
 	f := newFetcher(t, []config.UsenetProvider{s.Provider("primary", 10)}, Options{CommandTimeout: 2 * time.Second, PrefetchFraction: 0.8})
-	// Hold the first STAT from each worker until all eight
+	// Hold the first STAT from each worker's batch until all
 	// workers have acquired a connection. Fast replies can otherwise let
 	// the workers reuse idle sockets and hide the actual fan-out.
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	const workers = 8
+	const workers = prefetchStatFanout
 	first := make(map[string]bool, workers)
 	for _, id := range ids[:workers] {
 		first[id] = true
@@ -734,7 +734,8 @@ func TestPrefetchStatManyScalesWorkersAndStepsDown16To4To1(t *testing.T) {
 		t.Fatalf("peak concurrent STAT connections = %d, want %d", active, workers)
 	}
 
-	// 2. Verify two mid-batch stalls step down from 16 to 4 to sequential STAT.
+	// 2. Verify graceful step-down: one stall is tolerated, two within the
+	// window step 64 -> 16.
 	s2 := nntptest.Start(t, nntptest.Options{})
 	const stepIDsCount = 80
 	stepIDs := make([]string, stepIDsCount)
@@ -743,12 +744,12 @@ func TestPrefetchStatManyScalesWorkersAndStepsDown16To4To1(t *testing.T) {
 		stepIDs[i] = id
 		addSeg(t, s2, id, []byte("ok"))
 	}
-	// Drop once midway through the 16-deep batch, then again within the
-	// first four-deep retry. Already received replies are carried forward.
-	var drop16, drop4 atomic.Bool
+	// Drop twice in a 16-deep batch and its retry. Already received
+	// replies are carried forward.
+	var firstDrop, secondDrop atomic.Bool
 	s2.SetFault(func(cmd, arg string) nntptest.Fault {
-		if cmd == "STAT" && (arg == "step-010@x" && drop16.CompareAndSwap(false, true) ||
-			arg == "step-012@x" && drop4.CompareAndSwap(false, true)) {
+		if cmd == "STAT" && (arg == "step-010@x" && firstDrop.CompareAndSwap(false, true) ||
+			arg == "step-012@x" && secondDrop.CompareAndSwap(false, true)) {
 			return nntptest.Fault{Drop: true}
 		}
 		return nntptest.Fault{}
@@ -767,8 +768,8 @@ func TestPrefetchStatManyScalesWorkersAndStepsDown16To4To1(t *testing.T) {
 			t.Fatalf("missing %s after step-down", id)
 		}
 	}
-	if limit := f2.pools[0].statPipeLimit.Load(); limit != 1 {
-		t.Fatalf("statPipeLimit = %d, want 1 after the 16- and four-deep batches stalled", limit)
+	if limit := f2.pools[0].statLimiter.limit(); limit != 16 {
+		t.Fatalf("statPipeLimit = %d, want 16 after two stalls", limit)
 	}
 	if st := f2.Stats()[0]; st.State != StateOK {
 		t.Fatalf("step-down should not trip breaker; state=%s lastErr=%q", st.State, st.LastError)
@@ -1353,17 +1354,17 @@ func TestStatManyProtocolErrorDoesNotDemotePipeline(t *testing.T) {
 	})
 	f := newFetcher(t, []config.UsenetProvider{s.Provider("p", 2)}, Options{MinIdle: -1, Retries: -1})
 	p := f.pools[0]
-	before := p.statPipeLimit.Load()
+	before := p.statLimiter.limit()
 	_, err := p.statMany(context.Background(), ids)
 	if err == nil {
 		t.Fatal("expected 502 error")
 	}
-	if after := p.statPipeLimit.Load(); after != before {
+	if after := p.statLimiter.limit(); after != before {
 		t.Fatalf("protocol 502 error demoted statPipeLimit from %d to %d", before, after)
 	}
 }
 
-func TestStatManySequentialFallbackYieldsBetweenBatches(t *testing.T) {
+func TestSequentialPrefetchYieldsToBodyOnOneConnection(t *testing.T) {
 	s := nntptest.Start(t, nntptest.Options{})
 	ids := make([]string, 24)
 	for i := range ids {
@@ -1374,7 +1375,7 @@ func TestStatManySequentialFallbackYieldsBetweenBatches(t *testing.T) {
 	addSeg(t, s, "live@x", []byte("x"))
 	f := newFetcher(t, []config.UsenetProvider{s.Provider("p", 1)}, Options{MinIdle: -1})
 	p := f.pools[0]
-	p.statPipeLimit.Store(1)
+	p.statLimiter.learned = 1
 
 	firstBackground := make(chan struct{})
 	liveQueued := make(chan struct{})
@@ -1384,13 +1385,12 @@ func TestStatManySequentialFallbackYieldsBetweenBatches(t *testing.T) {
 		queueOnce.Do(func() { close(liveQueued) })
 	}
 	s.SetFault(func(cmd, arg string) nntptest.Fault {
-		if cmd == "STAT" {
-			if arg == "live@x" {
-				liveAfter.Store(bgCommands.Load())
-			} else if bgCommands.Add(1) == 1 {
-				close(firstBackground)
-				<-liveQueued
-			}
+		if cmd == "BODY" && arg == "live@x" {
+			liveAfter.Store(bgCommands.Load())
+		}
+		if cmd == "STAT" && bgCommands.Add(1) == 1 {
+			close(firstBackground)
+			<-liveQueued
 		}
 		return nntptest.Fault{}
 	})
@@ -1402,12 +1402,12 @@ func TestStatManySequentialFallbackYieldsBetweenBatches(t *testing.T) {
 		bgDone <- err
 	}()
 	<-firstBackground
-	ok, err := f.Stat(context.Background(), "live@x")
-	if err != nil || !ok {
-		t.Fatalf("live Stat = (%v, %v)", ok, err)
+	body, err := f.Body(t.Context(), "live@x", nil, core.PriorityLive)
+	if err != nil || string(body) != "x" {
+		t.Fatalf("live BODY = (%q, %v)", body, err)
 	}
 	if got := liveAfter.Load(); got != statSequentialBatchSize {
-		t.Fatalf("live STAT serviced after %d background commands, want %d", got, statSequentialBatchSize)
+		t.Fatalf("live BODY serviced after %d background commands, want %d", got, statSequentialBatchSize)
 	}
 	if err := <-bgDone; err != nil {
 		t.Fatalf("background StatMany: %v", err)
@@ -1437,7 +1437,7 @@ func TestStatManyRetriesDropBeforeFirstReplySequentially(t *testing.T) {
 	if got := p.statBatches.Load(); got != 2 {
 		t.Fatalf("STAT batches = %d, want one failed pipeline and one sequential batch", got)
 	}
-	if got := p.statPipeLimit.Load(); got != defaultStatPipelineLimit {
+	if got := p.statLimiter.limit(); got != defaultStatPipelineLimit {
 		t.Fatalf("single drop changed the provider's pipeline limit to %d", got)
 	}
 }

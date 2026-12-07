@@ -105,7 +105,7 @@ type pool struct {
 	authTime      atomic.Int64
 	statBatches   atomic.Int64
 	statBatchTime atomic.Int64
-	statPipeLimit atomic.Int32 // max pipelined STATs per batch; drops to 1 on mid-pipeline stall
+	statLimiter   statLimiter
 	bgRedials     atomic.Int64 // connections dialled by the floor janitor
 	redialFails   atomic.Int64 // failed background redials
 	limitRefusals atomic.Int64 // dials refused as over the server's connection limit
@@ -202,7 +202,6 @@ func newPool(key string, cfg config.UsenetProvider, o *Options, log *slog.Logger
 		p.brk.authMax = max(o.AuthRetryMax, p.brk.authMin)
 	}
 	p.minIdle.Store(int32(effectiveMinIdle(cfg, globalMinIdle)))
-	p.statPipeLimit.Store(defaultStatPipelineLimit)
 	p.setBackbone(cfg.Backbone)
 	p.addrs.dial = p.boundedDial(p.addrs.dial)
 	return p
@@ -1191,20 +1190,24 @@ func isStatPipelineStallOrDrop(err error) bool {
 func (p *pool) statSequential(ctx context.Context, prio core.Priority, ids []string, result map[string]bool) (time.Duration, error) {
 	var rtt time.Duration
 	for len(ids) > 0 {
-		batch := ids[:min(statSequentialBatchSize, len(ids))]
 		err := p.withConn(ctx, prio, func(c *Conn) error {
-			if c.recoveryProbe != 0 {
-				// Complete the breaker probe on the first reply before
-				// attempting any more commands on this connection.
-				batch = batch[:1]
-			}
 			started := time.Now()
 			defer func() {
 				p.statBatches.Add(1)
 				p.statBatchTime.Add(int64(time.Since(started)))
 			}()
-			for len(batch) > 0 {
-				id := batch[0]
+			// Prefetch can hold one connection for the whole chunk when
+			// the pool has a separate slot for live BODY reads.
+			for i := 0; len(ids) > 0; i++ {
+				// Keep live validation responsive and yield to BODY on
+				// one-slot pools, including after a capacity reduction.
+				if i >= statSequentialBatchSize && (prio != core.PriorityPrefetch || p.sem.stats().Size == 1) {
+					return nil
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				id := ids[0]
 				present, err := c.Stat(ctx, id)
 				if err != nil {
 					return err
@@ -1212,8 +1215,12 @@ func (p *pool) statSequential(ctx context.Context, prio core.Priority, ids []str
 				p.brk.commandCompleted()
 				result[id] = present
 				rtt = c.lastRTT
-				batch = batch[1:]
 				ids = ids[1:]
+				if c.recoveryProbe != 0 {
+					// The breaker probe completed on its first reply; go back
+					// through the pool before sending more on this connection.
+					return nil
+				}
 			}
 			return nil
 		})
@@ -1244,12 +1251,14 @@ func (p *pool) statMany(ctx context.Context, ids []string) (map[string]bool, err
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		learned := max(1, int(p.statPipeLimit.Load()))
-		limit := statDepth(prio, learned)
+		batch := p.statLimiter.begin(len(remaining))
+		limit := statDepth(prio, batch.limit)
 		if limit == 1 {
-
-			n := min(statSequentialBatchSize, len(remaining))
 			var err error
+			n := len(remaining)
+			if prio != core.PriorityPrefetch {
+				n = min(n, statSequentialBatchSize)
+			}
 			rtt, err = p.statSequential(ctx, slotPrio, remaining[:n], result)
 			if err != nil {
 				return nil, err
@@ -1261,11 +1270,12 @@ func (p *pool) statMany(ctx context.Context, ids []string) (map[string]bool, err
 		n := min(limit, len(remaining))
 		sub := remaining[:n]
 		rest := remaining[n:]
-		var stalled bool
+		var stalled, probeStalled, clean bool
+		var stallKind string
+		var received int
 		err := p.withConn(ctx, slotPrio, func(c *Conn) error {
 			started := time.Now()
 			if c.recoveryProbe != 0 {
-
 				// Try one STAT before pipelining on an unproven connection.
 				present, err := c.Stat(ctx, sub[0])
 				p.statBatches.Add(1)
@@ -1279,6 +1289,9 @@ func (p *pool) statMany(ctx context.Context, ids []string) (map[string]bool, err
 			}
 
 			partial, e := c.StatMany(ctx, sub)
+			if e != nil && len(partial) > 0 {
+				p.brk.commandCompleted()
+			}
 			p.statBatches.Add(1)
 			p.statBatchTime.Add(int64(time.Since(started)))
 			if e == nil {
@@ -1286,11 +1299,13 @@ func (p *pool) statMany(ctx context.Context, ids []string) (map[string]bool, err
 					result[k] = v
 				}
 				rtt = c.lastRTT
+				clean = len(sub) > 1
 				return nil
 			}
 			if len(sub) <= 1 || ctxErr(ctx) != nil || !isStatPipelineStallOrDrop(e) {
 				return e
 			}
+			probeStalled = batch.probe
 			if len(partial) == 0 {
 				if !isTimeoutError(e) {
 					return errRetryStatSequential
@@ -1314,23 +1329,21 @@ func (p *pool) statMany(ctx context.Context, ids []string) (map[string]bool, err
 			}
 			remaining = append(unchecked, rest...)
 			stalled = true
-			nextLimit := 1
-			if limit > liveStatPipelineLimit {
-				nextLimit = liveStatPipelineLimit
-			}
-			if p.statPipeLimit.CompareAndSwap(int32(learned), int32(nextLimit)) {
-				p.log.Info("usenet: STAT pipeline stalled mid-batch; stepping down STAT pipeline limit",
-					"from", limit,
-					"to", nextLimit,
-					"received", len(partial),
-					"batch_size", len(sub),
-					"outcome", logredact.ErrorKind(e),
-				)
-			}
+			stallKind = logredact.ErrorKind(e)
+			received = len(partial)
 			return nil
 		})
+		if batch.probe || stalled {
+			before, after := p.statLimiter.finish(batch, clean && !probeStalled, stalled || probeStalled)
+			switch {
+			case after < before:
+				p.log.Info("usenet: STAT pipeline stalled mid-batch; stepping down STAT pipeline limit",
+					"from", before, "to", after, "received", received, "batch_size", n, "outcome", stallKind)
+			case after > before:
+				p.log.Info("usenet: STAT pipeline limit recovered after probe", "from", before, "to", after)
+			}
+		}
 		if err == errRetryStatSequential {
-
 			rtt, err = p.statSequential(ctx, slotPrio, sub, result)
 		}
 		if err != nil {

@@ -521,26 +521,101 @@ func (m *frontendListeners) observe(id frontend.Protocol, mountPrefix string, ne
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			r = r.WithContext(context.WithValue(r.Context(), frontendQueryContextKey{}, true))
 		}
-		if (id == "jellyfin" || id == "emby") && r.Method == http.MethodPost {
-			path := strings.TrimPrefix(strings.ToLower(r.URL.Path), "/"+string(id)+"/")
-			path = "/" + strings.TrimPrefix(path, "/")
-			if strings.HasPrefix(path, "/items/") && strings.HasSuffix(path, "/playbackinfo") {
-				ctx, flush := debrid.DeferVerdictWrites(catalog.WithEpisodeTitleReads(r.Context()))
-				defer flush()
-				r = r.WithContext(ctx)
-			}
-		}
-		if id == "vela" && r.Method == http.MethodPost {
-			path := strings.TrimPrefix(r.URL.Path, "/vela/v0")
-			if path == "/playback" || strings.HasPrefix(path, "/sessions/") && strings.HasSuffix(path, "/commands") {
-				// A switch prepares the source and refreshes its version menu
-				// in the same request. Both read the same episode titles.
-				r = r.WithContext(catalog.WithEpisodeTitleReads(r.Context()))
+		if scoped, progressive := playbackDiscoveryRoute(id, r); scoped {
+			ctx, finish := debrid.DeferVerdictWrites(catalog.WithEpisodeTitleReads(r.Context()))
+			defer finish()
+			r = r.WithContext(ctx)
+			if progressive {
+				// A progressive start can stream for hours after admission.
+				// Hand off its verdicts when the response starts.
+				w = &playbackDiscoveryWriter{ResponseWriter: w, finish: finish}
 			}
 		}
 		observed.ServeHTTP(w, r)
 	})
 }
+
+// playbackDiscoveryRoute selects requests that can prepare a source or check
+// offered versions. Segment reads do neither.
+func playbackDiscoveryRoute(id frontend.Protocol, r *http.Request) (scoped, progressive bool) {
+	path := r.URL.Path
+	switch id {
+	case "jellyfin", "emby":
+		path = strings.TrimPrefix(strings.ToLower(path), "/"+string(id)+"/")
+		item, found := strings.CutPrefix(strings.TrimPrefix(path, "/"), "items/")
+		_, action, _ := strings.Cut(item, "/")
+		return r.Method == http.MethodPost && found && action == "playbackinfo", false
+	case "vela":
+		session, found := strings.CutPrefix(path, "/vela/v0/sessions/")
+		_, action, _ := strings.Cut(session, "/")
+		return r.Method == http.MethodPost && (path == "/vela/v0/playback" || found && action == "commands"), false
+	case "plex":
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			return false, false
+		}
+		if item, found := strings.CutPrefix(path, "/library/metadata/"); found && item != "" && !strings.Contains(item, "/") {
+			// A single item in an active play queue can start a foreground
+			// probe even when the request has no media flags.
+			if !strings.Contains(item, ",") {
+				return true, false
+			}
+			q := r.URL.Query()
+			for _, flag := range []string{"checkFiles", "asyncCheckFiles", "checkFileAvailability", "includeChapters", "includeMarkers", "includeStreams"} {
+				if n, err := strconv.Atoi(q.Get(flag)); err == nil && n == 1 {
+					return true, false
+				}
+			}
+			return false, false
+		}
+		kind, rest, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+		switch kind {
+		case "video", "music", "audio", "subtitles":
+			switch rest {
+			case ":/transcode/universal/decision", ":/transcode/universal/start.m3u8", ":/transcode/universal/start.mpd":
+				return true, false
+			case ":/transcode/universal/start", ":/transcode/universal/start.mkv", ":/transcode/universal/start.mp3",
+				":/transcode/universal/start.aac", ":/transcode/universal/start.m4a", ":/transcode/universal/start.flac",
+				":/transcode/universal/start.opus", ":/transcode/universal/start.ogg", ":/transcode/universal/start.wav", ":/transcode/universal/start.mp4":
+				return true, true
+			}
+		}
+	}
+	return false, false
+}
+
+type playbackDiscoveryWriter struct {
+	http.ResponseWriter
+	finish func()
+}
+
+func (w *playbackDiscoveryWriter) responseStarted() {
+	if w.finish != nil {
+		w.finish()
+		w.finish = nil
+	}
+}
+
+func (w *playbackDiscoveryWriter) WriteHeader(code int) {
+	w.ResponseWriter.WriteHeader(code)
+	if code >= 200 {
+		w.responseStarted()
+	}
+}
+
+func (w *playbackDiscoveryWriter) Write(p []byte) (int, error) {
+	w.responseStarted()
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *playbackDiscoveryWriter) Flush() { _ = w.FlushError() }
+
+func (w *playbackDiscoveryWriter) FlushError() error {
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	w.responseStarted()
+	return err
+}
+
+func (w *playbackDiscoveryWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (m *frontendListeners) observeTraffic(id frontend.Protocol, mountPrefix string, next http.Handler) http.Handler {
 	var tracker *faillog.Tracker

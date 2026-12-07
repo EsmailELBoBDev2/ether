@@ -315,12 +315,13 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 			landscapeMetadata(h.Metadata, h.Layout == frontend.RowStyleWide)
 		}
 		if h.RankedTop10 {
-			h.Metadata = append([]model.Metadata(nil), h.Metadata...)
-			h.Metadata = h.Metadata[:min(10, len(h.Metadata))]
+			h = capHubCards(h, 10)
+			h.Metadata = slices.Clone(h.Metadata)
 			rankedMetadata(h.Metadata)
 			h.Size = len(h.Metadata)
-			h.TotalSize = model.Ptr(h.Size)
-			h.More = false
+			if !h.More {
+				h.TotalSize = model.Ptr(h.Size)
+			}
 			h.Meta = rankedDisplayImageMeta(pr, h.Type)
 		} else if h.Layout == frontend.RowStyleWide {
 			h.Meta = wideDisplayImageMeta(pr, h)

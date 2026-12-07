@@ -21,7 +21,7 @@ func TestRankedRowPresentationPreservesReceipts(t *testing.T) {
 	}
 	for _, ranked := range []bool{false, true} {
 		row := frontend.Row{ID: "stable", Title: "Top 10", RankedTop10: ranked, Entries: entries, Handle: "row-receipt", More: true, PreviewOnFocus: true}
-		wire, err := inst.rowWire(httptest.NewRequest("GET", "/vela/v0/rows", nil), &frontend.Viewer{ID: 1}, "token", row, 0, nil, false)
+		wire, err := inst.rowWire(httptest.NewRequest("GET", "/vela/v0/rows", nil), &frontend.Viewer{ID: 1}, "token", row, 0, nil, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -33,7 +33,7 @@ func TestRankedRowPresentationPreservesReceipts(t *testing.T) {
 		if len(items) != want || wire["receiptToken"] != "row-receipt" || wire["previewOnFocus"] != true {
 			t.Fatal(wire)
 		}
-		if ranked && (wire["presentation"] != "ranked" || wire["continuation"] != "exhausted") {
+		if ranked && (wire["presentation"] != "ranked" || wire["continuation"] != "more" || wire["nextCursor"] == nil) {
 			t.Fatal(wire)
 		}
 		if !ranked {

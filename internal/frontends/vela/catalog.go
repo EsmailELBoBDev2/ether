@@ -862,9 +862,6 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 				}
 			}
 		}
-		if row.RankedTop10 {
-			ts = ts[:min(len(ts), 10)]
-		}
 		for _, title := range ts {
 			if !seenTitles[title.Key] {
 				seenTitles[title.Key] = true
@@ -931,13 +928,13 @@ func (i *instance) rowsToWire(r *http.Request, v *frontend.Viewer, token string,
 
 // rowWire retains source entry receipts while converting one authorized page.
 func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, row frontend.Row, sourceOffset int, excludedHeroes []string, hasViews bool) (object, error) {
-	if row.Layout.Present.Numbered {
-		row.RankedTop10 = true
-	}
-	if row.RankedTop10 {
-		row.Entries = row.Entries[:min(len(row.Entries), 10)]
-		row.Items = row.Items[:min(len(row.Items), 10)]
-		row.More = false
+	row.RankedTop10 = sourceOffset < 10 && (row.RankedTop10 || row.Layout.Present.Numbered)
+	row.Layout.Present.Numbered = row.RankedTop10
+	if row.RankedTop10 && hasViews {
+		remaining := 10 - sourceOffset
+		row.More = row.More || len(row.Entries) > remaining
+		row.Entries = row.Entries[:min(len(row.Entries), remaining)]
+		row.Items = row.Items[:min(len(row.Items), remaining)]
 	}
 	sourceEntries := len(row.Entries)
 	row = tracksEntries(row)
@@ -1096,9 +1093,6 @@ func (i *instance) rowWire(r *http.Request, v *frontend.Viewer, token string, ro
 	presentRow(wire, row)
 	if wire["role"] == "collection" && wire["card"] == nil {
 		wire["card"] = "poster"
-	}
-	if wire["presentation"] == "ranked" {
-		wire["continuation"] = "exhausted"
 	}
 	if row.PreviewOnFocus {
 		wire["previewOnFocus"] = true

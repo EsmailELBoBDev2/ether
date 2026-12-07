@@ -612,13 +612,20 @@ func (i *instance) session(w http.ResponseWriter, r *http.Request) (*frontend.Vi
 	s := i.sessions[id]
 	if s != nil {
 		s.mu.Lock()
-		expired := (!s.ended.IsZero() && time.Since(s.ended) >= 10*time.Minute) || (!s.previewExpires.IsZero() && !s.previewExpires.After(time.Now()))
-		if expired {
+		now := time.Now()
+		expired := (!s.ended.IsZero() && now.Sub(s.ended) >= 10*time.Minute) || (!s.previewExpires.IsZero() && !s.previewExpires.After(now))
+		remove := expired
+		if s.plan["purpose"] == "preview" {
+			remove = !now.Before(s.previewRouteExpiryLocked())
+		}
+		if remove {
 			s.clearDisconnectTimerLocked()
 		}
 		s.mu.Unlock()
-		if expired {
+		if remove {
 			delete(i.sessions, id)
+		}
+		if expired || remove {
 			s = nil
 		}
 	}

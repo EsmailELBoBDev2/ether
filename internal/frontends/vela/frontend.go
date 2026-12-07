@@ -1404,7 +1404,12 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	ended := !s.ended.IsZero() || (!s.previewExpires.IsZero() && !s.previewExpires.After(time.Now()))
+	now := time.Now()
+	ended := !s.ended.IsZero() || (!s.previewExpires.IsZero() && !s.previewExpires.After(now))
+	_, resource, _ := strings.Cut(tail, "/")
+	if resource == "preview.mp4" && s.plan["purpose"] == "preview" {
+		ended = !now.Before(s.previewRouteExpiryLocked())
+	}
 	scope, deviceID := s.scope, s.device
 	s.mu.Unlock()
 	sessionID, clientID = id, deviceID

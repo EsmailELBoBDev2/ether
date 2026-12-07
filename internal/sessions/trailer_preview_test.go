@@ -87,6 +87,21 @@ func TestTrailerPreviewPurposeIsolation(t *testing.T) {
 	if code := serve(grant, &access); code != 200 {
 		t.Fatal("preview not playable", code)
 	}
+	// A resume before the idle deadline renews the grant beyond the original
+	// two-minute cutoff, even if the broker prunes between requests.
+	for range 2 {
+		now = now.Add(90 * time.Second)
+		b.mu.Lock()
+		b.prunePreviewsLocked()
+		b.mu.Unlock()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, grant.URL, nil)
+		r.Header.Set("Range", "bytes=8-")
+		b.ServeMediaAccess(w, r, access)
+		if w.Code != http.StatusPartialContent || w.Body.String() != "bytes" {
+			t.Fatal("preview range resume failed", w.Code, w.Body.String())
+		}
+	}
 	wrong := access
 	wrong.Viewer = &core.Viewer{ID: 2}
 	if code := serve(grant, &wrong); code != 404 {
@@ -101,7 +116,7 @@ func TestTrailerPreviewPurposeIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code := serve(grant, nil); code != 404 {
+	if code := serve(grant, nil); code != http.StatusResetContent {
 		t.Fatal("replaced grant survived", code)
 	}
 	list, err := b.Sessions(ctx, access)
@@ -111,7 +126,7 @@ func TestTrailerPreviewPurposeIsolation(t *testing.T) {
 	if err = b.Command(ctx, req.Viewer, replacement.Grant.SessionID, frontend.Command{Kind: frontend.CommandStop}); err != nil {
 		t.Fatal(err)
 	}
-	if code := serve(replacement.Grant, nil); code != 404 {
+	if code := serve(replacement.Grant, nil); code != http.StatusResetContent {
 		t.Fatal("stopped grant survived", code)
 	}
 	req.IdempotencyKey = "focus-3"
@@ -120,7 +135,7 @@ func TestTrailerPreviewPurposeIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = now.Add(3 * time.Minute)
-	if code := serve(expired.Grant, nil); code != 404 {
+	if code := serve(expired.Grant, nil); code != http.StatusResetContent {
 		t.Fatal("expired grant survived", code)
 	}
 	// Cold focus must return promptly without promising a grant. A fresh poll

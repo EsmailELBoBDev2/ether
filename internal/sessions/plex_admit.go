@@ -346,8 +346,7 @@ func (b *Broker) StopProtocol(ctx context.Context, protocol frontend.Protocol) e
 	b.mu.Lock()
 	for id, s := range b.previews {
 		if s.public.Protocol == protocol {
-			s.cancel()
-			delete(b.previews, id)
+			b.retirePreviewLocked(id, s)
 		}
 	}
 	var sessionIDs, planIDs []string

@@ -42,6 +42,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/llm"
+	"github.com/braedonsaunders/ether/internal/mediaservers"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/speedtest"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -373,7 +374,8 @@ type Deps struct {
 
 	// PlexServers is watch sync with owner-run Plex Media Servers. Nil
 	// hides the routes.
-	PlexServers PlexServers
+	PlexServers  PlexServers
+	MediaServers *mediaservers.Service
 
 	// SharePlexViewer grants library access on plex.tv to the given username,
 	// email or user ID for this server. Nil ignores cloud library sharing.
@@ -750,6 +752,7 @@ func (h *Handler) routes() *route.Mux {
 	h.collectionRoutes(mux, api)
 	h.prerollRoutes(api)
 	h.plexServerRoutes(api)
+	h.mediaServerRoutes(api)
 	h.viewersPlexImportRoutes(api)
 	h.flowsRoutes(mux)
 

@@ -1,11 +1,15 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"path/filepath"
 	"sync"
 
 	"github.com/braedonsaunders/ether/internal/backup"
+	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/mediaservers"
 	"github.com/braedonsaunders/ether/internal/migrate"
 	"github.com/braedonsaunders/ether/internal/onair"
 )
@@ -24,6 +28,12 @@ func (a *App) buildAdoption() {
 	}})
 	a.wireTierMigration()
 	a.migration = migrate.New(a.db, a.catalog, migrate.Options{State: a.state, Logger: a.log.With("component", "migrate")})
+	if a.catalog != nil {
+		a.mediaServers = mediaservers.New(a.db, a.cfg, mediaServerCatalog{a.catalog}, a.log.With("component", "media-servers"))
+		if err := a.mediaServers.Reload(context.Background()); err != nil {
+			a.log.Warn("read media server snapshot", "error", err)
+		}
+	}
 	if err := a.buildPlexServers(); err != nil {
 		a.log.Warn("plex media server sync unavailable", "err", err.Error())
 	}
@@ -37,4 +47,18 @@ func (g *backgroundGroup) start(fn func()) { g.Add(1); go func() { defer g.Done(
 func adoptionHandlers(a *App, m map[string]http.Handler) {
 	m["adoption/migration"] = a.migration.Handler()
 	m["adoption/backups"] = a.backups.Handler()
+}
+
+type mediaServerCatalog struct{ *catalog.Catalog }
+
+func (c mediaServerCatalog) EpisodeKeys(ctx context.Context, show core.RatingKey) (map[[2]int]core.RatingKey, error) {
+	layout, _, err := c.CachedEpisodeLayout(ctx, show)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[[2]int]core.RatingKey, len(layout.Episodes))
+	for _, ep := range layout.Episodes {
+		out[[2]int{ep.Season, ep.Episode}] = ep.Key
+	}
+	return out, nil
 }

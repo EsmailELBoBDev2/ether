@@ -694,6 +694,37 @@ function durationMs(w: string): number {
 }
 
 export function createFakeServer(opts: FakeOptions = {}) {
+  let nextMediaServer = 4;
+  let mediaServers = [
+    {
+      id: 1,
+      protocol: "jellyfin",
+      name: "Living room",
+      url: "http://jellyfin.home:8096",
+      stepAside: false,
+      checkedAt: 1796641200,
+      problem: "",
+    },
+    {
+      id: 2,
+      protocol: "emby",
+      name: "Family room",
+      url: "http://emby.home:8096",
+      stepAside: false,
+      checkedAt: 1796641200,
+      problem: "",
+    },
+    {
+      id: 3,
+      protocol: "silo",
+      name: "Home server",
+      url: "http://silo.home:8000",
+      stepAside: false,
+      checkedAt: 1796641200,
+      problem: "",
+    },
+  ];
+
   const discMenusScenario =
     opts.discMenus ??
     (new URL(window.location.href).searchParams.get("discMenus") as
@@ -4293,6 +4324,35 @@ export function createFakeServer(opts: FakeOptions = {}) {
             dialogueBoost: false,
           },
       );
+    }
+    if (seg[0] === "media-servers") {
+      if (!seg[1] && method === "GET") return json(mediaServers);
+      const server = mediaServers.find((entry) => entry.id === Number(seg[1]));
+      const input = body as { protocol: string; name: string; url: string; stepAside: boolean };
+      if (!seg[1] && method === "POST") {
+        const saved = {
+          id: nextMediaServer++,
+          protocol: input.protocol,
+          name: input.name || input.url,
+          url: input.url,
+          stepAside: false,
+          checkedAt: 0,
+          problem: "",
+        };
+        mediaServers.push(saved);
+        return json(saved);
+      }
+      if (!server) return json({ error: "not_found" }, 404);
+      if (seg[2] === "explain") return json({ cause: "held", held: 0, aired: 0 });
+      if (seg[2] === "step-aside") server.stepAside = input.stepAside;
+      else if (seg[2] === "sync") server.checkedAt = Math.floor(Date.now() / 1000);
+      else if (method === "PUT")
+        Object.assign(server, { name: input.name || input.url, url: input.url });
+      else if (method === "DELETE") {
+        mediaServers = mediaServers.filter((entry) => entry !== server);
+        return new Response(null, { status: 204 });
+      }
+      return json(server);
     }
     if (seg[0] === "plex-servers") {
       // Demo: one owner-run Plex Media Server with the owner mapped.

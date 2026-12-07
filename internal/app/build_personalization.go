@@ -215,7 +215,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		LLM: a.llm, Trakt: a.trakt, Playlists: a.playlists, Favorites: a.favoriteSignals, FavoriteShowsFor: a.favorites.HasTitles, NotInterested: a.notInterestedSignals, NotInterestedSnapshot: a.notInterestedSnapshot,
 		ExtraHomeRows: a.extraHomeRows,
 		Dependencies: func(scorer core.PersonalScorer) (core.Recommender, core.CollectionLayoutSource, error) {
-			exclusions := newLibraryPageExclusionsFor(a, nil)
+			exclusions := newLibraryPageExclusionsFor(a, nil, "")
 			cardFilter := collections.WithCollectionCardFilter(func(ctx context.Context, u *core.User, typ core.MediaType) (core.Filter, bool, error) {
 				if !u.IsOwner && len(u.AllowedLibraries) != 0 {
 					allowed := false

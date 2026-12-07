@@ -978,6 +978,10 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 			}
 		}
 	}
+	if cond, a := c.stepAsideCondition("t.key", f); cond != "" {
+		conds = append(conds, cond)
+		args = append(args, a...)
+	}
 	if len(f.ExcludeKeys) > 0 {
 		cond, a := c.keyMembership("t.key", true, f.ExcludeKeys)
 		conds = append(conds, cond)

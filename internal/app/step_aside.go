@@ -6,13 +6,12 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
+	"github.com/braedonsaunders/ether/internal/mediaservers"
 )
 
-// newStepAsideFor builds a protocol-scoped StepAside policy. Only the Plex
-// surface steps aside for synced Plex Media Servers; Jellyfin, Emby, and Silo
-// viewers do not see the owner's PMS and always receive nil.
+// newStepAsideFor uses only the servers that apps on this surface can see.
 func (a *App) newStepAsideFor(protocol core.Protocol) *experience.StepAside {
-	if a == nil || protocol != "plex" {
+	if a == nil || (protocol != "plex" && !mediaservers.Supported(protocol)) {
 		return nil
 	}
 	var mu sync.Mutex
@@ -22,6 +21,9 @@ func (a *App) newStepAsideFor(protocol core.Protocol) *experience.StepAside {
 	sa := experience.NewStepAside(experience.StepAsideOptions{
 		StartRefresh: a.background.start,
 		Held: func() experience.StepAsideHeld {
+			if protocol != "plex" {
+				return a.mediaServers.Held(protocol)
+			}
 			if a.plexServers == nil {
 				return experience.StepAsideHeld{}
 			}
@@ -69,4 +71,14 @@ func (a *App) newStepAsideFor(protocol core.Protocol) *experience.StepAside {
 	})
 	sa.Prime()
 	return sa
+}
+
+// mediaServerFilter uses indexed membership with only the viewer's in-progress
+// titles as arguments, regardless of the connected servers' library sizes.
+func (a *App) mediaServerFilter(ctx context.Context, f core.Filter, stepAside *experience.StepAside, protocol core.Protocol) core.Filter {
+	if rev := a.mediaServers.IndexRevision(); rev != 0 && stepAside.Active() {
+		f.StepAsideProtocol, f.StepAsideRevision = protocol, rev
+		f.StepAsideKeepKeys = stepAside.ProgressKeys(ctx, core.CatalogViewerID(ctx))
+	}
+	return f
 }

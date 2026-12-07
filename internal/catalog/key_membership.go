@@ -55,3 +55,17 @@ func keySetDigest(keys []core.RatingKey) string {
 	}
 	return strconv.Itoa(len(keys)) + ":" + hex.EncodeToString(h.Sum(nil))
 }
+
+func (c *Catalog) stepAsideCondition(column string, f core.Filter) (string, []any) {
+	if f.StepAsideProtocol == "" {
+		return "", nil
+	}
+	cond := "NOT EXISTS (SELECT 1 FROM media_server_hidden msh WHERE msh.protocol=? AND msh.key=" + column + ")"
+	args := []any{f.StepAsideProtocol}
+	if len(f.StepAsideKeepKeys) > 0 {
+		keep, keys := c.keyMembership(column, false, f.StepAsideKeepKeys)
+		cond = "(" + cond + " OR " + keep + ")"
+		args = append(args, keys...)
+	}
+	return cond, args
+}

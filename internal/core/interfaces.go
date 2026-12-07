@@ -158,7 +158,10 @@ type Filter struct {
 	TabFallback             string             `json:"-"`
 	KnownAddedDate          bool               `json:"-"` // only released/aired titles, before pagination
 	// ExcludeKeys applies local visibility policy before counting and pagination.
-	ExcludeKeys []RatingKey `json:"-"`
+	ExcludeKeys       []RatingKey `json:"-"`
+	StepAsideProtocol Protocol    `json:"-"`
+	StepAsideRevision uint64      `json:"-"`
+	StepAsideKeepKeys []RatingKey `json:"-"`
 	// IncludeKeys, when set, restricts the page to these keys before
 	// counting and pagination. An empty list matches nothing.
 	IncludeKeys []RatingKey `json:"-"`

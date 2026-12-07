@@ -2,6 +2,7 @@ package experience
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -12,21 +13,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
-// StepAsideHeld is an immutable snapshot of matched movies, shows, and episodes
-// held across external servers configured to step aside.
-type StepAsideHeld struct {
-	Rev      uint64
-	Movies   map[core.RatingKey]struct{}
-	Episodes map[core.RatingKey]struct{}
-	Shows    []core.RatingKey
-}
+type StepAsideHeld = core.StepAsideHeld
 
 // StepAsideOptions configures protocol-scoped step-aside filtering.
 //
-// Only surfaces whose client apps already see the external server directly (i.e.
-// Plex clients when a synced Plex Media Server has "Step aside for titles on
-// this server" enabled) wire StepAside; Jellyfin, Emby, and Silo viewers cannot
-// see that server and remain unaffected.
+// Each surface uses the snapshot from connected servers of its own protocol.
 type StepAsideOptions struct {
 	// StartRefresh runs a cache refresh on the owning service lifetime.
 	StartRefresh func(func(context.Context)) bool
@@ -491,7 +482,10 @@ func (s *StepAside) compile(ctx context.Context, h StepAsideHeld, ck stepAsideCa
 		}
 	}
 	for ep := range h.Episodes {
-		sk := core.ShowKey(ep.TMDB())
+		sk := h.EpisodeShows[ep]
+		if sk == 0 {
+			sk = core.ShowKey(ep.TMDB())
+		}
 		showHasEps[sk] = struct{}{}
 		showSet[sk] = struct{}{}
 		heldByShow[sk] = append(heldByShow[sk], ep)
@@ -514,48 +508,7 @@ func (s *StepAside) compile(ctx context.Context, h StepAsideHeld, ck stepAsideCa
 		airedByShow, airedErr = s.opts.AiredEpisodes(ctx, allShows)
 	}
 
-	fullShows := make(map[core.RatingKey]struct{})
-	fullSeasons := make(map[core.RatingKey]struct{})
-	for _, showKey := range allShows {
-		eps := airedByShow[showKey]
-		if len(eps) == 0 {
-			continue
-		}
-		var regTotal, regHeld int
-		var specTotal, specHeld int
-		seasonTotal := map[int]int{}
-		seasonHeld := map[int]int{}
-		for _, ep := range eps {
-			season, epNum := ep.Season(), ep.Episode()
-			if epNum <= 0 || season < 0 {
-				continue
-			}
-			_, held := h.Episodes[ep]
-			seasonTotal[season]++
-			if held {
-				seasonHeld[season]++
-			}
-			if season > 0 {
-				regTotal++
-				if held {
-					regHeld++
-				}
-			} else {
-				specTotal++
-				if held {
-					specHeld++
-				}
-			}
-		}
-		if (regTotal > 0 && regHeld == regTotal) || (regTotal == 0 && specTotal > 0 && specHeld == specTotal) {
-			fullShows[showKey] = struct{}{}
-		}
-		for season, total := range seasonTotal {
-			if total > 0 && seasonHeld[season] == total {
-				fullSeasons[core.SeasonKey(showKey.TMDB(), season)] = struct{}{}
-			}
-		}
-	}
+	fullShows, fullSeasons := core.StepAsideCompleteness(h.Episodes, airedByShow, h.EpisodeShows != nil)
 
 	movieKeys := make([]core.RatingKey, 0, len(h.Movies))
 	for k := range h.Movies {
@@ -629,4 +582,17 @@ func (s *StepAside) viewerProgress(ctx context.Context, viewerID int64) viewerPr
 	}
 	got, _ := reqmemo.Do(ctx, "experience:step-aside-progress:"+strconv.FormatInt(viewerID, 10), load)
 	return got
+}
+
+// ProgressKeys returns only the viewer's protected titles and their containers.
+func (s *StepAside) ProgressKeys(ctx context.Context, viewer int64) []core.RatingKey {
+	prog := s.viewerProgress(ctx, viewer)
+	keys := make([]core.RatingKey, 0, len(prog.items)+len(prog.seasons)+len(prog.shows))
+	for _, group := range []map[core.RatingKey]struct{}{prog.items, prog.seasons, prog.shows} {
+		for key := range group {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return keys
 }

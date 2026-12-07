@@ -14,9 +14,10 @@ import (
 type availabilityCatalog struct {
 	*catalog.Catalog
 	availability *availability.Service
-	// stepAside is set on the Plex surface only: its section pages read this
-	// catalogue directly, so held titles are excluded here in SQL.
+	// Section pages that read this catalogue directly exclude held titles in SQL.
 	stepAside *experience.StepAside
+	app       *App
+	protocol  core.Protocol
 }
 
 func (c *availabilityCatalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
@@ -37,11 +38,14 @@ func (c *availabilityCatalog) Browse(ctx context.Context, q core.BrowseQuery) (c
 	return c.Catalog.Browse(ctx, q)
 }
 
-// withStepAside excludes the titles a step-aside Plex Media Server holds
-// (Plex surface only), keeping what the viewer has in progress on Ether.
+// withStepAside excludes titles held on matching servers while keeping what
+// the viewer has in progress on Ether.
 func (c *availabilityCatalog) withStepAside(ctx context.Context, f core.Filter) core.Filter {
 	if c.stepAside == nil {
 		return f
+	}
+	if c.app != nil && c.protocol != "plex" {
+		return c.app.mediaServerFilter(ctx, f, c.stepAside, c.protocol)
 	}
 	switch f.Type {
 	case core.TypeMovie, core.TypeShow, core.TypeSeason, core.TypeEpisode:

@@ -52,6 +52,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/loudness"
 	"github.com/braedonsaunders/ether/internal/markers"
 	"github.com/braedonsaunders/ether/internal/mdblist"
+	"github.com/braedonsaunders/ether/internal/mediaservers"
 	"github.com/braedonsaunders/ether/internal/migrate"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/notify"
@@ -313,6 +314,7 @@ type App struct {
 	plexMeta            *plexmeta.Service
 	plexWatch           *plexwatch.Service
 	plexServers         *plexwatch.Servers
+	mediaServers        *mediaservers.Service
 	users               *auth.Service
 	sessionEvents       *sessions.EventBus
 	sessionCoordination *sessions.Coordination
@@ -1048,6 +1050,11 @@ func (a *App) Run(ctx context.Context) error {
 	if a.plexWatch != nil {
 		background.start(func() { a.plexWatch.Run(ctx) })
 		background.start(func() { a.cluster.RunAsLeader(ctx, "plex watch imports", a.plexWatch.RunImports) })
+	}
+	if a.mediaServers != nil {
+		background.start(func() { a.mediaServers.Poll(ctx) })
+		background.start(func() { a.cluster.RunAsLeader(ctx, "media server sync", a.mediaServers.Run) })
+		background.start(func() { a.cluster.RunAsLeader(ctx, "media server index", a.mediaServers.RunIndex) })
 	}
 	if a.plexServers != nil {
 		background.start(func() { a.cluster.RunAsLeader(ctx, "plex media server sync", a.plexServers.Run) })

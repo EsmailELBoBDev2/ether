@@ -359,6 +359,7 @@ func (a *App) buildAdmin() http.Handler {
 		PlexWatch:             a.plexWatchAPI(),
 		Trakt:                 a.traktAPI(),
 		PlexServers:           a.plexServersAPI(),
+		MediaServers:          a.mediaServers,
 		SharePlexViewer:       a.sharePlexViewer,
 		SharePlexViewerNoSync: a.sharePlexViewerNoSync,
 		SyncPlexFriends:       a.syncPlexFriends,

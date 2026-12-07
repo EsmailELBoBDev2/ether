@@ -29,7 +29,6 @@ import {
   RotateCcw,
   Save,
   SlidersHorizontal,
-  ShieldCheck,
   Sparkles,
   Undo2,
 } from "lucide-react";
@@ -46,7 +45,6 @@ import {
 import { Link, useSearchParams } from "react-router-dom";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Artwork } from "../../components/Artwork";
-import { RatingLimitRow } from "../../components/UserLimits";
 import {
   equalValue,
   hasPageChanges,
@@ -247,7 +245,6 @@ function PageRowView({
   item,
   title,
   position,
-  justFor,
   pageRow,
   unavailable,
   emptyHint,
@@ -280,7 +277,6 @@ function PageRowView({
   item: DisplayRow;
   title: string;
   position?: number;
-  justFor?: string;
   pageRow?: PageRow;
   unavailable: boolean;
   emptyHint?: string;
@@ -444,15 +440,6 @@ function PageRowView({
               className="size-8 px-0"
               label={t("Actions for {row}", { row: title })}
               items={items}
-              footer={
-                onRemove ? (
-                  <p className="px-2 py-1 text-xs text-fg-muted">
-                    {removeForEveryone
-                      ? t("For everyone. Keeps all titles.")
-                      : t("Keeps all titles.")}
-                  </p>
-                ) : undefined
-              }
             />
           ) : null}
         </div>
@@ -500,17 +487,10 @@ function PageRowView({
           {t("Points at a collection that no longer exists")}
         </p>
       ) : null}
-      {(emptyHint && !missingCollection) ||
-      justFor ||
-      (!slot && personal) ||
-      row.present.surface ? (
+      {(emptyHint && !missingCollection) || (!slot && personal) || row.present.surface ? (
         <p className="mt-1 text-xs text-fg-muted">
           {emptyHint ??
-            (justFor
-              ? t("Just for {viewer}", { viewer: justFor })
-              : row.present.surface
-                ? t("Only on Vela")
-                : t("Each viewer sees their own titles"))}
+            (row.present.surface ? t("Only on Vela") : t("Each viewer sees their own titles"))}
         </p>
       ) : null}
       {!unavailable && posters.length ? (
@@ -732,8 +712,6 @@ function PageEditor({
   const [recovery, setRecovery] = useState<{ page: RowPage; base?: RowPage } | null>(null);
   const [changeDetails, setChangeDetails] = useState(false);
   const [limits, setLimits] = useState<Record<number, string>>({});
-  const [ratingDraft, setRatingDraft] = useState<{ viewer: number; value: string } | null>(null);
-  const [savingRating, setSavingRating] = useState(false);
   const [previewRefresh, setPreviewRefresh] = useState(0);
   if (doc.data !== adopted) {
     setAdopted(doc.data);
@@ -774,7 +752,6 @@ function PageEditor({
   // No "Leave site?" prompt: the draft is kept in local storage, which is
   // what "kept if you leave" promises.
 
-  const [dismissedLimits, setDismissedLimits] = useState<number[]>([]);
   const [saveSummary, setSaveSummary] = useState<{
     message: string;
     previewViewer?: number;
@@ -961,7 +938,6 @@ function PageEditor({
   // ---- derived ----------------------------------------------------------------------
   const viewerById = useMemo(() => new Map((viewers ?? []).map((v) => [v.id, v])), [viewers]);
   const editingViewer = editingFor != null ? (viewerById.get(editingFor) ?? null) : null;
-  const previewViewer = previewAs != null ? (viewerById.get(previewAs) ?? null) : null;
   const summary = pages.data?.find((p) => p.key === pageKey);
   const pageLibrary = doc.data?.library ?? null;
   const libraries = useMemo(
@@ -1441,19 +1417,6 @@ function PageEditor({
     setSaving(true);
     try {
       const scope = saveScope(saved, draft);
-      const reordered = rowEdits(saved, draft).some(({ moved, old, row }) => {
-        if (moved) return true;
-        if (!old?.scope.perLibrary || !row?.scope.perLibrary) return false;
-        const before = old.scope.libraries?.length
-          ? old.scope.libraries
-          : sourceByKind.get(old.source.kind)?.libraries;
-        const after = row.scope.libraries;
-        return (
-          after?.length &&
-          !equalValue(before, after) &&
-          (!before || equalValue([...before].sort(), [...after].sort()))
-        );
-      });
       let submitted = normalizePins(draft);
       const addedShared = (page: RowPage) =>
         page.rows.some(
@@ -1521,14 +1484,7 @@ function PageEditor({
           : [];
       setSaveSummary({
         previewViewer: editingViewer?.id,
-        message: reordered
-          ? t("Saved. Row order updated for everyone.")
-          : editingViewer
-            ? t("Saved. {viewer}’s {page} updated.", {
-                viewer: viewerName(editingViewer),
-                page: pageName,
-              })
-            : t("Saved. {page} updated.", { page: pageName }),
+        message: t("Saved. {page} updated.", { page: pageName }),
         shared: [
           ...(inherited
             ? Object.entries(inherited).flatMap(([row, people]) =>
@@ -1771,35 +1727,6 @@ function PageEditor({
         : [],
     [draft, saved, dirty, incompleteAudience, viewers],
   );
-  const affectedLabel =
-    affected.length === 1 && affected[0]
-      ? t("Affects only {viewer}", { viewer: viewerName(affected[0]) })
-      : affected.length > 0
-        ? t("Affects {viewers} viewers", { viewers: affected.length })
-        : null;
-  const pendingSaveScope = saved && draft && dirty ? saveScope(saved, draft) : undefined;
-  const pendingSaveViewer = pendingSaveScope ? viewerById.get(pendingSaveScope) : undefined;
-  const saveTarget =
-    pendingSaveScope === 0
-      ? t("Saving changes the Everyone page")
-      : pendingSaveViewer
-        ? t("Saving changes {viewer}’s page only", { viewer: viewerName(pendingSaveViewer) })
-        : t("Saving changes pages for multiple viewers");
-  const onlyFixed = draft
-    ? (variantFor(draft, editingFor)?.onlyFixed ?? draft.onlyFixed ?? false)
-    : false;
-  const setOnlyFixed = (value: boolean) => {
-    if (editingFor == null) return;
-    update((page) => withOnlyFixed(page, editingFor, value));
-  };
-  const configuredRating =
-    previewViewer &&
-    (limits[previewViewer.id] ??
-      (preview?.access?.viewer === previewViewer.id
-        ? preview.access.ageLimit
-        : previewViewer.ageLimit));
-  const hasNoRatingLimit =
-    previewViewer && !configuredRating && !dismissedLimits.includes(previewViewer.id);
   const visibleRows = display.filter(({ row }) => isOnPreviewPage(row));
   const listRows = display;
   const recommendedAnchor = draft ? preferredProgressRow(draft, editingFor, display) : undefined;
@@ -1855,25 +1782,36 @@ function PageEditor({
       run();
     }
   }
-  function chooseScope(scope: "everyone" | "viewer", action = scopeRequest) {
-    if (!shownViewerId) return;
-    const next = { ...scopes, [shownViewerId]: scope };
+  function rememberScopes(next: typeof scopes) {
     setScopes(next);
     try {
       sessionStorage.setItem("ether.recommendations.scopes", JSON.stringify(next));
     } catch {
       /* Storage can be unavailable. */
     }
+  }
+
+  function chooseScope(scope: "everyone" | "viewer", action = scopeRequest) {
+    if (!shownViewerId) return;
     setScopeRequest(null);
-    setQuery({ editing: null, as: String(shownViewerId) });
-    if (scope === "everyone" || !action?.reorder) {
-      action?.run(scope === "viewer" ? shownViewerId : null);
+    if (action?.reorder) {
+      action.run(null);
+      return;
     }
+    rememberScopes({ ...scopes, [shownViewerId]: scope });
+    setQuery({ editing: null, as: String(shownViewerId) });
+    action?.run(scope === "viewer" ? shownViewerId : null);
   }
 
   function chooseScreen(value: string) {
     closeDrawer();
     setScopeRequest(null);
+    const viewer = Number(value);
+    if (scopes[viewer]) {
+      const next = { ...scopes };
+      delete next[viewer];
+      rememberScopes(next);
+    }
     setQuery({ editing: null, as: value, row: null, add: null });
   }
 
@@ -1891,9 +1829,11 @@ function PageEditor({
           </Button>
         </div>
       ) : null}
-      {dirty && (shownViewer || affectedLabel) ? (
+      {dirty && affected.length > 0 ? (
         <span className="text-xs text-fg-muted">
-          {[shownViewer ? saveTarget : undefined, affectedLabel].filter(Boolean).join(" · ")}
+          {affected.length === 1
+            ? t("Affects 1 viewer")
+            : t("Affects {viewers} viewers", { viewers: affected.length })}
         </span>
       ) : null}
       {dirty && incompleteAudience ? (
@@ -2172,16 +2112,33 @@ function PageEditor({
               })),
           ]}
           footer={
-            childViewers.length
+            (draft && editingFor != null) || childViewers.length
               ? (close) => (
-                  <RowAction
-                    label={t("Set up a kid’s viewing")}
-                    close={close}
-                    onClick={() => {
-                      if (shownViewer && !shownViewer.isOwner) launchChild(shownViewer.id);
-                      else setChildPickerOpen(true);
-                    }}
-                  />
+                  <>
+                    {draft && editingFor != null ? (
+                      <label className="flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-sm hover:bg-bg-muted">
+                        <input
+                          type="checkbox"
+                          checked={!(variantFor(draft, editingFor)?.onlyFixed ?? draft.onlyFixed)}
+                          onChange={(event) => {
+                            const onlyFixed = !event.currentTarget.checked;
+                            update((page) => withOnlyFixed(page, editingFor, onlyFixed));
+                          }}
+                        />
+                        {t("Let Ether add rows")}
+                      </label>
+                    ) : null}
+                    {childViewers.length ? (
+                      <RowAction
+                        label={t("Set up a kid’s viewing")}
+                        close={close}
+                        onClick={() => {
+                          if (shownViewer && !shownViewer.isOwner) launchChild(shownViewer.id);
+                          else setChildPickerOpen(true);
+                        }}
+                      />
+                    ) : null}
+                  </>
                 )
               : undefined
           }
@@ -2470,14 +2427,6 @@ function PageEditor({
     const slot = stored?.source.kind === "picked-by-ether";
     const title = rowTitle(row, stored);
     const scopedMode = shownViewerId ? placement?.placement.mode : editPlacement?.placement.mode;
-    const justFor =
-      shownName &&
-      stored &&
-      previewPage &&
-      (placement?.placement.audience.mode === "only" ||
-        variantFor(previewPage, shownViewerId)?.rows.some(
-          (override) => override.row === stored.id && override.placement,
-        ));
     const ownRow = isViewerOnlyRow(stored, editingFor);
     const removeForEveryone = editingFor == null && stored?.placement.audience.mode !== "only";
     const previewAs = row.previewAs ? viewerById.get(row.previewAs) : undefined;
@@ -2488,9 +2437,7 @@ function PageEditor({
           ? t("Show again")
           : isResolvedPick(row)
             ? pickedHideLabel(row, shownName)
-            : rotatingSources.has(row.kind)
-              ? t("Hide the whole row for {viewer} (others keep it)", { viewer: shownName })
-              : t("Hide for {viewer} (others keep it)", { viewer: shownName });
+            : t("Hide for {viewer}", { viewer: shownName });
     return (
       <div>
         {dirty && backfilled?.row.hubId === row.hubId ? (
@@ -2532,7 +2479,6 @@ function PageEditor({
               : undefined
           }
           showRating={Boolean(shownViewer && preview?.access)}
-          justFor={justFor ? shownName : undefined}
           selected={Boolean(editingRowId && row.rowId === editingRowId)}
           fresh={Boolean(row.rowId && !savedIds.has(row.rowId))}
           movePositions={movePositions}
@@ -2605,23 +2551,6 @@ function PageEditor({
           {t("{viewer} isn’t set up yet", { viewer: shownName ?? "" })}
         </p>
       ) : null}
-      {shownName && (explicitEditor || scopes[shownViewerId!]) ? (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/35 bg-primary-subtle px-3 py-2 text-sm font-medium text-fg">
-          <div>
-            {editingViewer
-              ? t("Changing {page} just for {viewer}", { page: pageName, viewer: shownName })
-              : t("Changing {page} for everyone", { page: pageName })}
-            {!canReorder ? (
-              <p className="mt-0.5 text-xs font-normal text-fg-muted">
-                {t("Moving rows changes the shared order. Switch to Everyone to move them.")}
-              </p>
-            ) : null}
-          </div>
-          <Button variant="outline" size="sm" onClick={() => setScopeRequest({ run: () => {} })}>
-            {t("Change who this is for")}
-          </Button>
-        </div>
-      ) : null}
       {conflict ? (
         <div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning-subtle px-4 py-3 text-sm">
           <AlertTriangle size={16} className="text-warning" />
@@ -2637,163 +2566,6 @@ function PageEditor({
         <Button variant="outline" size="sm" className="mb-3" onClick={recover}>
           {t("Recover draft")}
         </Button>
-      ) : null}
-      {shownViewer ? (
-        <details
-          key={shownViewer.id}
-          open
-          className="mb-3 rounded-lg border border-border px-3 py-2 text-sm"
-        >
-          <summary className="cursor-pointer font-medium">{t("Viewer access")}</summary>
-          {!editingViewer && shownName ? (
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <Button variant="outline" size="sm" onClick={() => chooseScope("viewer")}>
-                {t("Just for {viewer}", { viewer: shownName })}
-              </Button>
-              <span className="text-xs text-fg-muted">
-                {t("Switches new edits to this viewer’s page.")}
-              </span>
-            </div>
-          ) : null}
-          {editingViewer ? (
-            <div className="mb-3 rounded-lg border border-border px-3 py-2 text-sm">
-              <div className="flex items-center justify-between gap-2">
-                <div className="inline-flex items-center gap-2">
-                  <Switch
-                    id="recommendations-allow-suggestions"
-                    checked={!onlyFixed}
-                    onChange={(event) => setOnlyFixed(!event.currentTarget.checked)}
-                  />
-                  <label htmlFor="recommendations-allow-suggestions">
-                    {t("Let Ether add rows")}
-                  </label>
-                </div>
-                <span>
-                  {t("Content rating limit")} · {configuredRating || t("Unrestricted")}
-                </span>
-              </div>
-              {onlyFixed && preview ? (
-                <p className="mt-2 text-fg-muted">
-                  {t("{viewer} will only see: {rows}", {
-                    viewer: viewerName(editingViewer),
-                    rows:
-                      new Intl.ListFormat(locale).format(
-                        visibleRows
-                          .filter(({ row }) => row.kind !== FEATURED_BANNER)
-                          .map(({ row }) => row.title),
-                      ) || t("No rows"),
-                  })}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-          {(hasNoRatingLimit || (editingViewer && !configuredRating && !editingViewer.isOwner)) &&
-          previewViewer ? (
-            <div
-              className={cn(
-                "mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-3 py-2 text-xs text-fg-muted",
-                editingViewer ? "border-warning/40 bg-warning-subtle" : "border-border",
-              )}
-            >
-              <span>
-                {editingViewer && !editingViewer.isOwner
-                  ? t("{viewer} can still browse everything, including R-rated titles.", {
-                      viewer: viewerName(editingViewer),
-                    })
-                  : t("Rows on {page} don’t limit what {viewer} can browse.", {
-                      page: pageName,
-                      viewer: viewerName(previewViewer),
-                    })}
-              </span>
-              <Link
-                to={`/viewers/${previewViewer.id}/limits`}
-                className="font-medium text-primary hover:underline"
-              >
-                {t("Set Parental controls →")}
-              </Link>
-              {editingViewer && !editingViewer.isOwner ? (
-                <div className="w-full">
-                  <RatingLimitRow
-                    value={ratingDraft?.viewer === editingViewer.id ? ratingDraft.value : ""}
-                    onChange={(value) => setRatingDraft({ viewer: editingViewer.id, value })}
-                  />
-                  <Button
-                    size="sm"
-                    disabled={
-                      savingRating || !ratingDraft?.value || ratingDraft.viewer !== editingViewer.id
-                    }
-                    onClick={async () => {
-                      if (!ratingDraft || ratingDraft.viewer !== editingViewer.id) return;
-                      setSavingRating(true);
-                      try {
-                        const updated = await api.updateUser(editingViewer.id, {
-                          maxContentRating: ratingDraft.value,
-                        });
-                        setLimits((current) => ({
-                          ...current,
-                          [editingViewer.id]: updated?.maxContentRating ?? ratingDraft.value,
-                        }));
-                        setPreviewRefresh((revision) => revision + 1);
-                        toast.success(t("Rating limit saved"));
-                      } catch (error) {
-                        toast.error(errorMessage(error));
-                      } finally {
-                        setSavingRating(false);
-                      }
-                    }}
-                  >
-                    {t("Set a content rating limit")}
-                  </Button>
-                </div>
-              ) : null}
-              <Button
-                variant="ghost"
-                size="sm"
-                className="ml-auto h-6 px-1"
-                aria-label={t("Dismiss")}
-                onClick={() => setDismissedLimits([...dismissedLimits, previewViewer.id])}
-              >
-                <X size={13} />
-              </Button>
-            </div>
-          ) : null}
-          {preview?.access ? (
-            <div
-              className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-primary/30 bg-primary-subtle/40 px-4 py-3 text-sm"
-              aria-label={t("Viewer access")}
-            >
-              <span className="inline-flex items-center gap-1.5 font-semibold text-fg">
-                <ShieldCheck size={16} className="text-primary" />
-                {preview.access.ageLimit
-                  ? t("{viewer} · age limit {limit}", {
-                      viewer: preview.access.name,
-                      limit: preview.access.ageLimit,
-                    })
-                  : preview.access.name}
-              </span>
-              <span className="text-fg-muted">
-                {preview.access.unrated === "hidden"
-                  ? t("Unrated titles hidden")
-                  : t("Unrated titles shown")}
-              </span>
-              <span className="text-fg-muted">
-                {preview.access.hiddenLibraries?.length
-                  ? t("Sees {seen} of {total} libraries (not {hidden})", {
-                      seen: preview.access.librariesSeen,
-                      total: preview.access.librariesTotal,
-                      hidden: preview.access.hiddenLibraries.join(", "),
-                    })
-                  : t("Sees all {total} libraries", { total: preview.access.librariesTotal })}
-              </span>
-              <Link
-                to={`/viewers/${preview.access.viewer}`}
-                className="ml-auto text-sm font-medium text-primary hover:underline"
-              >
-                {t("Change in Viewers ›")}
-              </Link>
-            </div>
-          ) : null}
-        </details>
       ) : null}
       {previewError ? (
         <ErrorPanel error={previewError} />

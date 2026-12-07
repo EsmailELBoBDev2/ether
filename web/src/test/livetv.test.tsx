@@ -1989,9 +1989,24 @@ describe("Live TV channel drawers and responsive workspace polish", () => {
   });
 });
 
-it("edits a DVR retention rule and protects a recording on the next page", async () => {
+it("searches DVR tabs, edits a retention rule and protects a recording on the next page", async () => {
   const { fake } = renderAppWith("/livetv/recordings", () => undefined);
-  const rule = await screen.findByText("Classic cinema");
+  const user = userEvent.setup();
+  const tabs = within(await screen.findByRole("tablist", { name: "Recordings" }));
+  expect(tabs.getByRole("tab", { name: "Upcoming", selected: true })).toBeVisible();
+  const search = screen.getByRole("searchbox", { name: "Search recordings" });
+  await user.type(search, "TCM");
+  const upcoming = within(screen.getByRole("region", { name: "Upcoming" }));
+  expect(await upcoming.findByText("The Third Man")).toBeVisible();
+  expect(upcoming.getAllByRole("listitem")).toHaveLength(1);
+  await user.clear(search);
+  await user.click(tabs.getByRole("tab", { name: "Recording rules" }));
+  expect(screen.getByRole("button", { name: "Add rule" })).toBeVisible();
+  await user.type(search, "classic thriller");
+  const rules = within(screen.getByRole("region", { name: "Recording rules" }));
+  const rule = await rules.findByText("Classic cinema");
+  expect(rules.getAllByRole("listitem")).toHaveLength(1);
+  await user.clear(search);
   await userEvent.click(within(rule.closest("li")!).getByRole("button", { name: "Edit" }));
   const drawer = within(await screen.findByRole("dialog", { name: "Edit recording rule" }));
   expect(drawer.getByRole("textbox", { name: "Word or phrase" })).toHaveValue("classic thriller");
@@ -2015,8 +2030,13 @@ it("edits a DVR retention rule and protects a recording on the next page", async
       postPad: 120_000_000_000,
     }),
   );
-  const recorded = within(screen.getByRole("heading", { name: "Recorded" }).closest("section")!);
-  await userEvent.click(recorded.getByRole("button", { name: "Next" }));
+  await user.click(tabs.getByRole("tab", { name: "Recorded" }));
+  const recorded = within(screen.getByRole("region", { name: "Recorded" }));
+  await user.type(search, "first snow");
+  expect(await recorded.findByText("First Snow")).toBeVisible();
+  expect(recorded.getAllByRole("listitem")).toHaveLength(1);
+  await user.clear(search);
+  await user.click(await recorded.findByRole("button", { name: "Next" }));
   await waitFor(() => expect(recorded.getAllByRole("listitem")).toHaveLength(4));
   const row = within(recorded.getAllByRole("listitem")[0]!);
   await userEvent.click(row.getByRole("button", { name: "Protect" }));
@@ -2033,7 +2053,8 @@ it("edits a DVR retention rule and protects a recording on the next page", async
 
   await waitFor(() => expect(recorded.getAllByRole("listitem")).toHaveLength(3));
 
-  const ruleRow = within(rule.closest("li")!);
+  await user.click(tabs.getByRole("tab", { name: "Recording rules" }));
+  const ruleRow = within(screen.getByText("Classic cinema").closest("li")!);
   await userEvent.click(ruleRow.getByRole("button", { name: "Delete" }));
   const ruleConfirm = within(
     await screen.findByRole("dialog", { name: "Delete this recording rule?" }),

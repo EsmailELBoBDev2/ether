@@ -15,27 +15,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const arrWebhookRoute = "/ether/arr/webhook/"
-
-func init() {
-	const migration = `
-CREATE TABLE arr_webhooks (
- connection_id TEXT PRIMARY KEY, secret TEXT NOT NULL, arr_url TEXT NOT NULL,
- notification_id BIGINT NOT NULL DEFAULT 0, callback TEXT NOT NULL DEFAULT '', last_event BIGINT NOT NULL DEFAULT 0,
- active BIGINT NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE arr_titles (
- source_id TEXT NOT NULL, arr_id BIGINT NOT NULL, key BIGINT NOT NULL, arr_url TEXT NOT NULL, data TEXT NOT NULL,
- PRIMARY KEY(source_id,arr_id)
-);
-CREATE INDEX arr_titles_key ON arr_titles(key);
-`
-	store.Register("arr_sync", 1, migration)
-	store.RegisterDialect("arr_sync", 1, store.Postgres, migration)
-}
 
 type arrLiveStatus struct {
 	Live      bool   `json:"live"`

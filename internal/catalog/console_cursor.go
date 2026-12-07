@@ -116,7 +116,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 				orders[0] = columns[0] + " DESC"
 			}
 		}
-		hint := ""
+		hint := c.browseIndexHint(typed)
 		// Availability projections can be much smaller than the title domain;
 		// let the planner drive those key sets before ordering the candidates.
 		selectiveEvidence := typed.Playable != "" || typed.DebridCached != "" || len(typed.Qualities) > 0 || len(typed.EvidenceResolutions) > 0 || len(typed.EvidenceHDR) > 0 || len(typed.EvidenceAudioLanguages) > 0 || typed.ReleaseGate != ""
@@ -129,7 +129,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 			}
 		}
 		for _, seek := range consoleSeekRanges(columns, specs, after, q.AfterKey) {
-			if !useRank && store.DialectOf(c.db) != store.Postgres && consolePositiveEvidence(typed) && len(specs) == 1 && specs[0].Sort == core.SortPopularity && specs[0].Desc && !c.config().ShowUpcomingMovies && c.indexHint("catalog_titles_console_pop_page") != "" {
+			if !useRank && arrLibrarySource(typed) == "" && store.DialectOf(c.db) != store.Postgres && consolePositiveEvidence(typed) && len(specs) == 1 && specs[0].Sort == core.SortPopularity && specs[0].Desc && !c.config().ShowUpcomingMovies && c.indexHint("catalog_titles_console_pop_page") != "" {
 				matches, complete, err := c.consoleEvidencePilot(ctx, typ, where, args, seek, limit)
 				if err != nil {
 					return core.Page{}, err

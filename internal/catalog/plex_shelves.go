@@ -52,10 +52,10 @@ func (c *Catalog) RecentPage(ctx context.Context, q core.BrowseQuery, kinds []co
 		var a []any
 		if kind == core.TypeEpisode {
 			where, a, err = c.storedEpisodesProbeWhere(f)
-			branches = append(branches, `SELECT key,stamp FROM (SELECT e.key AS key,e.released_ts AS stamp FROM catalog_titles e WHERE `+where+` ORDER BY e.released_ts DESC,e.key ASC LIMIT ?) recent_ep`)
+			branches = append(branches, `SELECT key,stamp FROM (SELECT e.key AS key,e.released_ts AS stamp FROM catalog_titles e`+c.arrIndexHint(f)+` WHERE `+where+` ORDER BY e.released_ts DESC,e.key ASC LIMIT ?) recent_ep`)
 		} else {
 			where, a, err = c.browseWhere(f)
-			branches = append(branches, `SELECT key,stamp FROM (SELECT t.key AS key,t.released_ts AS stamp FROM catalog_titles t WHERE `+where+` ORDER BY t.released_ts DESC,t.key ASC LIMIT ?) recent_title`)
+			branches = append(branches, `SELECT key,stamp FROM (SELECT t.key AS key,t.released_ts AS stamp FROM catalog_titles t`+c.arrIndexHint(f)+` WHERE `+where+` ORDER BY t.released_ts DESC,t.key ASC LIMIT ?) recent_title`)
 		}
 		if err != nil {
 			return core.Page{}, err

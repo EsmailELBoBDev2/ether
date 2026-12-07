@@ -157,7 +157,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 			// listing's total still comes from the tally (tallyTotal).
 			var ok bool
 			if total, ok, err = c.tallyTotal(ctx, q.Filter, where, args); err == nil && !ok {
-				err = c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t`+c.topicIndexHint(q.Filter)+` WHERE `+where, args...).Scan(&total)
+				err = c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(q.Filter)+` WHERE `+where, args...).Scan(&total)
 			}
 		} else {
 			total, err = c.countBrowse(ctx, q.Filter, ckey, where, args)
@@ -216,7 +216,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 				order = "CASE WHEN t.type='show' THEN t.show_added_ts ELSE t.released_ts END " + dir + browseSecondaryOrder("t", q.SecondarySorts)
 			}
 		}
-		items, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t WHERE `+where+` ORDER BY `+order+`, t.key ASC LIMIT ? OFFSET ?`, append(append([]any{}, args...), limit, offset)...)
+		items, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t`+c.browseIndexHint(q.Filter)+` WHERE `+where+` ORDER BY `+order+`, t.key ASC LIMIT ? OFFSET ?`, append(append([]any{}, args...), limit, offset)...)
 		if err != nil {
 			return core.Page{}, err
 		}
@@ -239,13 +239,13 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	// enumerating every matching title; the total (above) keeps the
 	// studio-index-driven IN-list form.
 	pageWhere = c.studioProbe(ctx, pageWhere, q.Filter)
-	keysetHint := c.topicIndexHint(q.Filter)
+	keysetHint := c.browseIndexHint(q.Filter)
 	if q.Sort == core.SortKey && q.AfterKey > 0 {
 		pageWhere += " AND t.key>?"
 		pageArgs = append(append([]any{}, args...), q.AfterKey)
 		// Pin the seek: planner statistics must never turn a keyset page back
 		// into a sort of the type's whole browse set.
-		if q.Filter.Topic == "" && q.Filter.Type != "" && store.DialectOf(c.db) != store.Postgres {
+		if q.Filter.Topic == "" && q.Filter.Type != "" && arrLibrarySource(q.Filter) == "" && store.DialectOf(c.db) != store.Postgres {
 			keysetHint = c.indexedBy(keysetIndex)
 		}
 	}
@@ -277,7 +277,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	// order from the (type, browsable, released_ts) index instead of a
 	// computed expression sorted over the whole library.
 	query := `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere + ` ORDER BY ` + order + `, t.key ASC LIMIT ? OFFSET ?`
-	if q.Filter.LocalOnly && q.NoTotal && !computedAdded && q.Filter.Type != "" {
+	if !computedAdded && (arrLibrarySource(q.Filter) != "" || (q.Filter.LocalOnly && q.NoTotal && q.Filter.Type != "")) {
 		hint := keysetHint
 		if store.DialectOf(c.db) != store.Postgres && !consolePositiveEvidence(q.Filter) && !consoleHasSparseCandidates(q.Filter) {
 			if len(q.Filter.Languages) == 1 && q.Filter.MinVotes > 0 {
@@ -306,7 +306,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		}
 		secOrder := browseSecondaryOrder("t", q.SecondarySorts)
 		outerSecOrder := browseSecondaryOrder("t", q.SecondarySorts)
-		query = `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t JOIN (SELECT t.key AS page_key, ` + airAddedSQL + ` AS page_added FROM catalog_titles t WHERE ` + pageWhere +
+		query = `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t JOIN (SELECT t.key AS page_key, ` + airAddedSQL + ` AS page_added FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere +
 			` ORDER BY page_added ` + dir + secOrder + `, t.key ASC LIMIT ? OFFSET ?) p ON t.key=p.page_key ORDER BY p.page_added ` + dir + outerSecOrder + `, p.page_key ASC`
 	}
 	queryArgs := append(append([]any{}, pageArgs...), orderArgs...)
@@ -783,7 +783,11 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 	}
 	arrSource := arrLibrarySource(f)
 	if arrSource != "" {
-		conds = append(conds, c.arrDownloadedSQL("t"), "t.adult=0")
+		downloaded := c.arrKeysCondition("t.key", c.arrBrowseKeys(f))
+		if f.IncludeKeys != nil {
+			downloaded = "EXISTS (SELECT 1 FROM arr_downloaded_titles d WHERE d.source_id=? AND d.kind=t.type AND d.key=t.key)"
+		}
+		conds = append(conds, downloaded, "t.adult=0")
 		args = append(args, arrSource)
 	} else if !membershipOnly {
 		if tier != browseMirrored && cfg.ShowUpcomingMovies && f.RuleVisibility == "" && (f.Type == "" || f.Type == core.TypeMovie) {
@@ -939,7 +943,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		}
 		sourceMembers := " FROM libraries_catalogue_members lcm WHERE lcm.source_id IN (" + strings.Join(marks, ",") + ")"
 		clause := "t.key IN (SELECT lcm.key" + sourceMembers + ")"
-		if f.IncludeKeys != nil {
+		if f.IncludeKeys != nil || arrSource != "" {
 			// Probe the candidate's membership through (source_id, key).
 			clause = "EXISTS (SELECT 1" + sourceMembers + " AND lcm.key=t.key)"
 		}
@@ -1420,7 +1424,7 @@ var recountEvery = 30 * time.Second
 // is bounded by an indexed small membership set rather than scaling with the
 // full catalogue.
 func cheapCountableFilter(f core.Filter) bool {
-	return f.IncludeKeys != nil || f.CollectionMembers != 0 || f.Collection > 0 || f.Person > 0 || (f.Group != nil && watchedOnly(*f.Group))
+	return arrLibrarySource(f) != "" || f.IncludeKeys != nil || f.CollectionMembers != 0 || f.Collection > 0 || f.Person > 0 || (f.Group != nil && watchedOnly(*f.Group))
 }
 
 func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, where string, args []any, cacheable bool) (int, bool, error) {
@@ -1434,7 +1438,7 @@ func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, whe
 		return 0, false, err
 	}
 	if !ok {
-		if f.FirstCharacter != "" && (f.Type == core.TypeMovie || f.Type == core.TypeShow) {
+		if arrLibrarySource(f) == "" && f.FirstCharacter != "" && (f.Type == core.TypeMovie || f.Type == core.TypeShow) {
 			// A rule-group letter count may not have a maintained tally.
 			// Prove the indexed title range is small before counting its
 			// matches. Large ranges remain inexact.
@@ -1461,7 +1465,7 @@ func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, whe
 			return 0, false, nil
 		}
 		if !ok {
-			if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t`+c.topicIndexHint(f)+` WHERE `+where, args...).Scan(&total); err != nil {
+			if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(f)+` WHERE `+where, args...).Scan(&total); err != nil {
 				return 0, false, err
 			}
 		}
@@ -1502,7 +1506,7 @@ func (c *Catalog) readBrowseCount(ctx context.Context, f core.Filter, read brows
 		return 0, err
 	}
 	if !ok {
-		if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t`+c.topicIndexHint(f)+` WHERE `+where, args...).Scan(&total); err != nil {
+		if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(f)+` WHERE `+where, args...).Scan(&total); err != nil {
 			return 0, err
 		}
 	}
@@ -1796,7 +1800,7 @@ func (c *Catalog) mergedTypeKeys(ctx context.Context, where string, args []any, 
 	desc := dir == "DESC"
 	var all []sortedKey
 	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow} {
-		hint := c.topicIndexHint(q.Filter)
+		hint := c.browseIndexHint(q.Filter)
 		if q.Filter.LocalOnly && q.Sort == core.SortPopularity && len(q.SecondarySorts) == 0 && store.DialectOf(c.db) != store.Postgres && !consoleHasSparseCandidates(q.Filter) {
 			hint = c.indexHint("catalog_titles_console_pop_page")
 		}

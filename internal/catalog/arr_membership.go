@@ -15,36 +15,92 @@ func arrLibrarySource(f core.Filter) string {
 	return ""
 }
 
-// arrDownloadedSQL reads the same snapshot as the Arr playback source. The
-// source and title key narrow the lookup before any file metadata is decoded.
-func (c *Catalog) arrDownloadedSQL(alias string) string {
-	return c.arrDownloadedFromSQL(alias, "?")
+// SQLite can satisfy an ORDER BY by walking a catalogue-wide sort index.
+// Keep Arr listings on their bounded candidate keys and sort that set.
+func (c *Catalog) arrIndexHint(f core.Filter) string {
+	if arrLibrarySource(f) != "" && store.DialectOf(c.db) == store.SQLite {
+		return " NOT INDEXED"
+	}
+	return ""
 }
 
-func (c *Catalog) arrDownloadedFromSQL(alias, source string) string {
-	d := store.DialectOf(c.db)
-	movie := "CAST(" + store.JSONText(d, "a.data", "hasFile") + " AS TEXT) IN ('1','true')"
-	count := "json_extract(a.data,'$.statistics.episodeFileCount')"
-	files := "json_each(a.data,'$.etherEpisodePaths') af"
-	file := "af.value"
-	if d == store.Postgres {
-		count = "(a.data::jsonb->'statistics'->>'episodeFileCount')::bigint"
-		files = "jsonb_array_elements(a.data::jsonb->'etherEpisodePaths') af(value)"
+// arrKeysCondition supplies an independent set of keys to the title lookup.
+func (c *Catalog) arrKeysCondition(column, keys string) string {
+	if store.DialectOf(c.db) == store.Postgres {
+		// An uncorrelated array is an index condition on the title key.
+		// A semi-join can instead hash the Arr side and scan the catalogue.
+		return column + " = ANY(ARRAY(" + keys + "))"
 	}
-	season := store.JSONInt(d, file, "season")
-	episode := store.JSONInt(d, file, "episode")
-	tvdb := "COALESCE(" + store.JSONInt(d, file, "tvdbId") + ",0)"
-	identityMatch := " FROM catalog_titles ae WHERE ae.type='episode' AND ae.show_key=" + alias + ".show_key AND " + tvdb + ">0 AND ae.tvdb=" + tvdb
-	matchingSeason := "(" + alias + ".type='season' AND " + alias + ".season=COALESCE((SELECT ae.season" + identityMatch + " ORDER BY ae.key LIMIT 1)," + season + "))"
-	matchingEpisode := "(" + alias + ".type='episode' AND ((" + tvdb + ">0 AND " + tvdb + "=" + alias + ".tvdb) OR (" +
-		season + "=" + alias + ".season AND " + episode + "=" + alias + ".episode AND (" + alias + ".tvdb=0 OR " + tvdb + "=0)" +
-		" AND NOT EXISTS (SELECT 1" + identityMatch + "))))"
-	hasChildFile := "EXISTS (SELECT 1 FROM " + files + " WHERE " + matchingSeason + " OR " + matchingEpisode + ")"
-	parentKey := "CASE WHEN " + alias + ".type IN ('season','episode') THEN " + alias + ".show_key ELSE " + alias + ".key END"
-	return "EXISTS (SELECT 1 FROM arr_titles a WHERE a.source_id=" + source + " AND a.key=" + parentKey + " AND (" +
-		"(" + alias + ".type='movie' AND " + movie + ") OR " +
-		"(" + alias + ".type='show' AND " + count + ">0) OR " +
-		"(" + alias + ".type IN ('season','episode') AND " + hasChildFile + ")))"
+	return column + " IN (" + keys + ")"
+}
+
+func (c *Catalog) arrBrowseKeys(f core.Filter) string {
+	keys := "SELECT d.key FROM arr_downloaded_titles d WHERE d.source_id=?"
+	if f.Type == core.TypeMovie || f.Type == core.TypeShow {
+		return keys + " AND d.kind='" + string(f.Type) + "'"
+	}
+	return keys + " AND EXISTS (SELECT 1 FROM catalog_titles a WHERE a.key=d.key AND a.type=d.kind)"
+}
+
+// Resolve episode identities against the current catalogue. For seasons the
+// lowest matching episode key wins, as it did in the raw snapshot lookup.
+const arrEpisodeIdentity = " FROM catalog_titles ae WHERE ae.type='episode' AND ae.tvdb>0 AND ae.show_key=af.key AND af.tvdb>0 AND ae.tvdb=af.tvdb"
+
+func arrChildMatch(alias string, kind core.MediaType) string {
+	switch kind {
+	case core.TypeSeason:
+		return alias + ".season=COALESCE((SELECT ae.season" + arrEpisodeIdentity + " ORDER BY ae.key LIMIT 1),af.season)"
+	default:
+		return "((af.tvdb>0 AND af.tvdb=" + alias + ".tvdb) OR (af.season=" + alias + ".season AND af.episode=" + alias +
+			".episode AND (" + alias + ".tvdb=0 OR af.tvdb=0) AND NOT EXISTS (SELECT 1" + arrEpisodeIdentity + ")))"
+	}
+}
+
+// Derive the child key set from downloaded files. The identity and numbering
+// lookups are separate so each uses its own index.
+func (c *Catalog) arrChildKeys(kind core.MediaType, oneShow bool) string {
+	d := store.DialectOf(c.db)
+	scope := " WHERE af.source_id=?"
+	if oneShow {
+		scope += " AND af.key=?"
+	}
+	fromFiles := func(from, scope, alias, match string) string {
+		if d == store.Postgres {
+			// Keep the indexed catalogue lookup inside the loop over files,
+			// even if the planner estimates more files than matching titles.
+			return "SELECT child.key FROM " + from + " CROSS JOIN LATERAL (SELECT " + alias +
+				".key FROM catalog_titles " + alias + " WHERE " + match + " OFFSET 0) child" + scope
+		}
+		where := " WHERE "
+		if scope != "" {
+			where = scope + " AND "
+		}
+		return "SELECT " + alias + ".key FROM " + from + " CROSS JOIN catalog_titles " + alias + where + match
+	}
+	files := "arr_downloaded_files af" + c.indexedBy("arr_downloaded_files_show")
+	if kind == core.TypeSeason {
+		return fromFiles(files, scope, "s",
+			"s.type='season' AND s.show_key=af.key AND "+arrChildMatch("s", kind))
+	}
+	const episode = "e.type='episode' AND e.show_key=af.key AND "
+	return `WITH files AS MATERIALIZED (
+ SELECT DISTINCT af.key,af.season,af.episode,af.tvdb FROM ` + files + scope + `
+)
+` + fromFiles("files af", "", "e", episode+"af.tvdb>0 AND e.tvdb>0 AND e.tvdb=af.tvdb") +
+		" UNION " + fromFiles("files af", "", "e", episode+"e.season=af.season AND e.episode=af.episode"+
+		" AND (e.tvdb=0 OR af.tvdb=0) AND NOT EXISTS (SELECT 1"+arrEpisodeIdentity+")")
+}
+
+func arrChildDownloaded(alias, source string, kind core.MediaType) string {
+	return "EXISTS (SELECT 1 FROM arr_downloaded_files af WHERE af.source_id=" + source +
+		" AND af.key=" + alias + ".show_key AND " + arrChildMatch(alias, kind) + ")"
+}
+
+func (c *Catalog) arrStoredChildCondition(alias string, f core.Filter, kind core.MediaType) string {
+	if f.IncludeKeys != nil {
+		return arrChildDownloaded(alias, "?", kind)
+	}
+	return c.arrKeysCondition(alias+".key", c.arrChildKeys(kind, false))
 }
 
 // ArrLibraryDownloaded permits direct detail and playback for media in an
@@ -58,7 +114,9 @@ func (c *Catalog) ArrLibraryDownloaded(ctx context.Context, key core.RatingKey) 
 		source = "(l.sources::jsonb->>0)"
 		length = "jsonb_array_length(l.sources::jsonb)"
 	}
-	downloaded := c.arrDownloadedFromSQL("t", source)
+	downloaded := "(EXISTS (SELECT 1 FROM arr_downloaded_titles d WHERE d.source_id=" + source +
+		" AND d.key=t.key AND d.kind=t.type) OR (t.type='season' AND " + arrChildDownloaded("t", source, core.TypeSeason) +
+		") OR (t.type='episode' AND " + arrChildDownloaded("t", source, core.TypeEpisode) + "))"
 	var one int
 	return c.db.QueryRowContext(ctx, "SELECT 1 FROM catalog_titles t WHERE t.key=? AND t.adult=0 AND EXISTS "+
 		"(SELECT 1 FROM libraries l WHERE l.deleted=0 AND l.source='catalogue' AND "+length+"=1 AND "+source+" LIKE 'arr:%' AND "+downloaded+")", key).Scan(&one) == nil
@@ -84,8 +142,8 @@ func (c *Catalog) ArrChildren(ctx context.Context, parent core.Title, recursive 
 	}
 	downloaded := make([]string, 0, len(sources))
 	for _, source := range sources {
-		downloaded = append(downloaded, c.arrDownloadedSQL("t"))
-		args = append(args, source)
+		downloaded = append(downloaded, c.arrKeysCondition("t.key", c.arrChildKeys(kind, true)))
+		args = append(args, source, show)
 	}
 	return c.queryPagedTitles(ctx, "SELECT "+prefixedCols("t")+" FROM catalog_titles t WHERE "+where+
 		" AND ("+strings.Join(downloaded, " OR ")+") ORDER BY t.season,t.episode,t.key", args...)

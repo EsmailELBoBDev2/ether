@@ -66,6 +66,9 @@ type SeasonOccasion struct {
 type SeasonsReply struct {
 	Occasions []SeasonOccasion `json:"occasions"`
 	Surfaces  []string         `json:"surfaces,omitempty"`
+	// ViewerChoice lets each viewer switch this plugin's occasions off for
+	// themselves (see SeasonPrefs). Shared surfaces ignore it.
+	ViewerChoice bool `json:"viewerChoice,omitempty"`
 }
 
 // ActiveSeason is the occasion a surface should show right now.
@@ -117,13 +120,14 @@ func (m *Manager) forgetSeasons(id string) {
 // are dropped one by one so a single mistake never hides the rest.
 func ParseSeasonsReply(body []byte) (SeasonsReply, error) {
 	var raw struct {
-		Occasions []json.RawMessage `json:"occasions"`
-		Surfaces  []string          `json:"surfaces"`
+		Occasions    []json.RawMessage `json:"occasions"`
+		Surfaces     []string          `json:"surfaces"`
+		ViewerChoice bool              `json:"viewerChoice"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return SeasonsReply{}, fmt.Errorf("seasons: %w", err)
 	}
-	var out SeasonsReply
+	out := SeasonsReply{ViewerChoice: raw.ViewerChoice}
 	for _, s := range raw.Surfaces {
 		switch s {
 		case SeasonSurfaceConsole, SeasonSurfacePortal, SeasonSurfaceJellyfin, SeasonSurfaceVela, SeasonSurfaceSilo:
@@ -242,7 +246,8 @@ func (m *Manager) seasonReplies(ctx context.Context) map[string]SeasonsReply {
 
 // ActiveSeason returns the occasion to show on surface for viewer (0 for a
 // server-wide surface, which only shows occasions meant for everyone), or
-// nil when none applies.
+// nil when none applies. A viewer's own SeasonPrefs hide the occasions of
+// plugins that let viewers choose; the next one in line shows instead.
 func (m *Manager) ActiveSeason(ctx context.Context, viewerID int64, surface string) *ActiveSeason {
 	if m == nil {
 		return nil
@@ -253,11 +258,15 @@ func (m *Manager) ActiveSeason(ctx context.Context, viewerID int64, surface stri
 		now = m.seasons.now()
 	}
 	m.seasons.mu.Unlock()
-	return pickSeason(m.seasonReplies(ctx), viewerID, surface, now)
+	var prefs SeasonPrefs
+	if viewerID > 0 {
+		prefs, _ = m.SeasonPrefs(ctx, viewerID)
+	}
+	return pickSeason(m.seasonReplies(ctx), viewerID, surface, now, prefs)
 }
 
 // pickSeason resolves the occasion for a viewer and surface at now.
-func pickSeason(replies map[string]SeasonsReply, viewerID int64, surface string, now time.Time) *ActiveSeason {
+func pickSeason(replies map[string]SeasonsReply, viewerID int64, surface string, now time.Time, prefs SeasonPrefs) *ActiveSeason {
 	ids := make([]string, 0, len(replies))
 	for id := range replies {
 		ids = append(ids, id)
@@ -273,6 +282,9 @@ func pickSeason(replies map[string]SeasonsReply, viewerID int64, surface string,
 		for i := range reply.Occasions {
 			o := &reply.Occasions[i]
 			if len(o.Viewers) > 0 && (viewerID == 0 || !slices.Contains(o.Viewers, viewerID)) {
+				continue
+			}
+			if viewerID > 0 && reply.ViewerChoice && prefs.hides(id, o.ID) {
 				continue
 			}
 			if !o.When.Allows(now) {

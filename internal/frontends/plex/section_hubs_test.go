@@ -69,8 +69,8 @@ func TestSectionHubsMatchPlannedDrawableRows(t *testing.T) {
 	for _, row := range planned {
 		want = append(want, row.ID)
 	}
-	if len(want) != 16 {
-		t.Fatalf("fixture's library plan returned %d rows, want 16", len(want))
+	if len(want) != len(drawable) {
+		t.Fatalf("fixture's library plan returned %d rows, want all %d drawable rows", len(want), len(drawable))
 	}
 	rec := f.get(t, "/hubs/sections/1?count=12&excludeContinueWatching=1",
 		"Accept", "application/json", "X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome")

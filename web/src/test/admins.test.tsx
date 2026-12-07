@@ -47,6 +47,7 @@ describe("Admins page", () => {
           body = {
             roles: [{ id: 1, name: "Activity viewer", permissions: ["viewers.view"], members: 1 }],
             members: [{ userId: 2, roleId: 1, name: "Sam", addedAt: "2026-12-07T10:00:00Z" }],
+            viewers: [{ id: 3, name: "Jordan" }],
             catalog: [
               { key: "activity", permissions: ["activity.view", "activity.control"], routes: [] },
               { key: "viewers", permissions: ["viewers.view", "viewers.manage"], routes: [] },
@@ -70,6 +71,14 @@ describe("Admins page", () => {
     expect(screen.getByRole("region", { name: "Members" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Roles" })).toBeNull();
     expect(screen.queryByRole("button", { name: "New role" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Viewer" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add administrator" }));
+    const memberDrawer = within(await screen.findByRole("dialog"));
+    expect(memberDrawer.getByRole("button", { name: "Viewer" })).toBeTruthy();
+    expect(memberDrawer.getByRole("button", { name: "Role" })).toBeTruthy();
+    expect(memberDrawer.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(memberDrawer.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     fireEvent.click(
       within(screen.getByRole("tablist", { name: "Administrators sections" })).getByRole("tab", {
@@ -78,7 +87,7 @@ describe("Admins page", () => {
     );
     expect(await screen.findByRole("region", { name: "Roles" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Members" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add to administrators" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add administrator" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "New role" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "Helpers" } });

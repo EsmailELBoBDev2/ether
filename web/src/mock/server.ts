@@ -1066,7 +1066,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       id: 2,
       name: "Library manager",
       color: "#0d9488",
-      permissions: ["library.manage"],
+      permissions: ["library.manage", "library.view"],
       members: 0,
     },
     { id: 3, name: "Server manager", fullAccess: true, permissions: [], members: 0 },

@@ -51,7 +51,7 @@ export default function Admins() {
   const [error, setError] = useState<unknown>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
-  const [adding, setAdding] = useState({ userId: 0, roleId: 0 });
+  const [adding, setAdding] = useState<{ userId: number; roleId: number } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -87,6 +87,8 @@ export default function Admins() {
   const candidates = (state?.viewers ?? []).filter(
     (v) => !memberIds.has(v.id) && v.id !== state?.self.userId,
   );
+
+  const grantableRoles = state?.roles.filter(canGrant) ?? [];
 
   const save = async () => {
     if (!draft) return;
@@ -132,11 +134,19 @@ export default function Admins() {
   const assign = async (userId: number, roleId: number) => {
     try {
       await api.setAdminsMember(userId, roleId);
-      setAdding({ userId: 0, roleId: 0 });
       await load();
+      return true;
     } catch (e) {
       toast.error(errorMessage(e));
+      return false;
     }
+  };
+
+  const saveMember = async () => {
+    if (!adding || !adding.userId || !adding.roleId) return;
+    setSaving(true);
+    if (await assign(adding.userId, adding.roleId)) setAdding(null);
+    setSaving(false);
   };
 
   const unassign = async (userId: number) => {
@@ -153,22 +163,31 @@ export default function Admins() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <SubtabNav
-          ariaLabel={t("{page} sections", { page: t("Administrators") })}
-          active={tab}
-          onSelect={(next) => {
-            setDraft(null);
-            navigate(next === "roles" ? "/viewers/admins/roles" : "/viewers/admins");
-          }}
-          tabs={tabs}
-        />
-        {tab === "roles" && (
-          <Button size="sm" onClick={() => setDraft(emptyDraft())}>
-            <Plus size={14} /> {t("New role")}
-          </Button>
-        )}
-      </div>
+      <SubtabNav
+        ariaLabel={t("{page} sections", { page: t("Administrators") })}
+        active={tab}
+        onSelect={(next) => {
+          setDraft(null);
+          setAdding(null);
+          navigate(next === "roles" ? "/viewers/admins/roles" : "/viewers/admins");
+        }}
+        tabs={tabs}
+        actions={
+          tab === "roles" ? (
+            <Button size="sm" onClick={() => setDraft(emptyDraft())}>
+              <Plus size={14} /> {t("New role")}
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              disabled={!candidates.length || !grantableRoles.length}
+              onClick={() => setAdding({ userId: 0, roleId: 0 })}
+            >
+              <Plus size={14} /> {t("Add administrator")}
+            </Button>
+          )
+        }
+      />
       {tab === "roles" ? (
         <section className="space-y-3" aria-label={t("Roles")}>
           {state.roles.length === 0 ? (
@@ -260,43 +279,6 @@ export default function Admins() {
         </section>
       ) : (
         <section className="space-y-3" aria-label={t("Members")}>
-          {state.roles.length > 0 ? (
-            <div className="flex flex-wrap items-end gap-2">
-              <Select
-                className="sm:w-56"
-                aria-label={t("Viewer")}
-                value={adding.userId}
-                onChange={(e) => setAdding({ ...adding, userId: Number(e.currentTarget.value) })}
-              >
-                <option value={0}>{t("Choose a viewer…")}</option>
-                {candidates.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name}
-                  </option>
-                ))}
-              </Select>
-              <Select
-                className="sm:w-48"
-                aria-label={t("Role")}
-                value={adding.roleId}
-                onChange={(e) => setAdding({ ...adding, roleId: Number(e.currentTarget.value) })}
-              >
-                <option value={0}>{t("Choose a role…")}</option>
-                {state.roles.filter(canGrant).map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name}
-                  </option>
-                ))}
-              </Select>
-              <Button
-                size="sm"
-                disabled={!adding.userId || !adding.roleId}
-                onClick={() => void assign(adding.userId, adding.roleId)}
-              >
-                <Plus size={14} /> {t("Add to administrators")}
-              </Button>
-            </div>
-          ) : null}
           {state.members.length === 0 ? (
             <p className="text-sm text-fg-muted">{t("Nobody but you runs this server yet.")}</p>
           ) : (
@@ -338,6 +320,68 @@ export default function Admins() {
               })}
             </ul>
           )}
+          <Drawer
+            open={adding !== null}
+            onClose={() => {
+              if (!saving) setAdding(null);
+            }}
+            title={t("Add administrator")}
+            size="lg"
+            footer={
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" disabled={saving} onClick={() => setAdding(null)}>
+                  {t("Cancel")}
+                </Button>
+                <Button
+                  disabled={saving || !adding?.userId || !adding.roleId}
+                  onClick={() => void saveMember()}
+                >
+                  {t("Save")}
+                </Button>
+              </div>
+            }
+          >
+            {adding ? (
+              <div className="space-y-4">
+                <div className="space-y-1 text-sm">
+                  <div className="text-fg-muted">{t("Viewer")}</div>
+                  <Select
+                    aria-label={t("Viewer")}
+                    disabled={saving}
+                    value={adding.userId}
+                    onChange={(e) =>
+                      setAdding({ ...adding, userId: Number(e.currentTarget.value) })
+                    }
+                  >
+                    <option value={0}>{t("Choose a viewer…")}</option>
+                    {candidates.map((viewer) => (
+                      <option key={viewer.id} value={viewer.id}>
+                        {viewer.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="space-y-1 text-sm">
+                  <div className="text-fg-muted">{t("Role")}</div>
+                  <Select
+                    aria-label={t("Role")}
+                    disabled={saving}
+                    value={adding.roleId}
+                    onChange={(e) =>
+                      setAdding({ ...adding, roleId: Number(e.currentTarget.value) })
+                    }
+                  >
+                    <option value={0}>{t("Choose a role…")}</option>
+                    {grantableRoles.map((role) => (
+                      <option key={role.id} value={role.id}>
+                        {role.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+            ) : null}
+          </Drawer>
         </section>
       )}
     </div>

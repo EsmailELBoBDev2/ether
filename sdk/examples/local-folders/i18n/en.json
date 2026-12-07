@@ -1,5 +1,5 @@
 {
-  "showing": "Showing {first}–{last} of {total}",
+  "showing": "Showing {first} to {last} of {total}",
   "previousPage": "Previous page",
   "nextPage": "Next page",
   "summary": "Match local video files to catalogue titles.",

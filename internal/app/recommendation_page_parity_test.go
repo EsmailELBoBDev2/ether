@@ -165,8 +165,8 @@ func checkLibraryPreviewMatchesVela(t *testing.T, media core.MediaType, useDefau
 				t.Errorf("visible row %s (%s) is missing from the default TV editor", row.HubID, row.RowID)
 			}
 		}
-	} else if len(rows) != 2 {
-		t.Fatalf("Vela rows = %d, expected both fixture rows", len(rows))
+	} else if len(rows) != len(page.Rows) {
+		t.Fatalf("Vela rows = %d, expected every fixture row (%d)", len(rows), len(page.Rows))
 	}
 	if len(shown) != len(rows) {
 		for _, row := range shown {

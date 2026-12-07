@@ -87,7 +87,7 @@ describe("Console labels, search, surface display and stream coalescing", () => 
         showRating={false}
       />,
     );
-    expect(screen.getByText(/Drawn by Sports in Vela\./)).toBeInTheDocument();
+    expect(screen.getByText(/Drawn by Sports in Vela/)).toBeInTheDocument();
     expect(screen.queryByText(/org\.ether\.sports/)).toBeNull();
   });
 

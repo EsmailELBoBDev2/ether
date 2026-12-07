@@ -8,7 +8,7 @@ import (
 )
 
 func init() {
-	store.Register("pluginitems", 32, `CREATE INDEX plugin_items_library_rating_presence ON plugin_items(library_id, rating_level, item_ref);`)
+	store.Register("pluginitems", 32, `CREATE INDEX IF NOT EXISTS plugin_items_library_rating_presence ON plugin_items(library_id, rating_level, item_ref);`)
 }
 
 // HasRatedItems checks the indexed rating range without counting or projecting items.

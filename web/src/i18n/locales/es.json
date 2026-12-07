@@ -6676,6 +6676,7 @@
     "many": "{count} de búsquedas en indexers",
     "other": "{count} búsquedas en indexers"
   },
+  "m_119ad5a08fd15b": "Auto envía las reproducciones directas aptas directamente a la fuente cuando ahorra subida o ayuda a que la reproducción comience antes. Las estadísticas de ancho de banda de Ether excluyen los bytes entregados directamente.",
   "m_119af205587009": "Técnico",
   "m_119b832aaa34b9": "App cliente",
   "m_119cbed8861c8b": "Ancho máx.",
@@ -6778,6 +6779,7 @@
   "m_11db55a99df8a6": "Haz sitio para una gran colección",
   "m_11db8142c5a316": "De una de tus reglas de dispositivo",
   "m_11ddfcff517e66": "Fuentes de streaming de debrid aportadas por plugins activos. Los resultados se clasifican junto a las cuentas de debrid integradas.",
+  "m_11de3080ecdb7f": "Redirigir a la fuente",
   "m_11decddf263206": "Después",
   "m_11dee724942736": "Populares",
   "m_11df91a9c7e362": "Películas y series originales de Disney+, seleccionadas por el equipo de Kometa en MDBList.",

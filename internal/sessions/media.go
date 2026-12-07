@@ -988,7 +988,15 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		http.NotFound(w, r)
 		return
 	}
-	_ = b.restoreNeutralBindingMode(r.Context(), parts[0], access, parts[1], string(protocol), true)
+	isDirectHop := len(parts) == 4 && parts[1] == "direct" && parts[2] != "" && parts[3] == "file"
+	if isDirectHop {
+		if r.Method != http.MethodGet || requestHeaderCredential(r) || requestQueryCredential(r.URL) {
+			http.NotFound(w, r)
+			return
+		}
+	} else {
+		_ = b.restoreNeutralBindingMode(r.Context(), parts[0], access, parts[1], string(protocol), true)
+	}
 	b.mu.Lock()
 	live, ok := b.sessions[parts[0]]
 	var tracker *core.ReadRetirement
@@ -1026,7 +1034,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 				return
 			}
 		}
-		if b.replacedMedia(parts[0], parts[1]) {
+		if !isDirectHop && b.replacedMedia(parts[0], parts[1]) {
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, "Session replaced", http.StatusConflict)
 			return
@@ -1061,17 +1069,35 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		http.NotFound(w, r)
 		return
 	}
-	viewer, ok := streamgrant.AuthenticateGrant(r.Context(), r.Method, parts[1], streamgrant.GrantBinding{Token: s.grant, ViewerID: s.public.ViewerID, Started: true}, func(ctx context.Context, id int64) *core.Viewer {
-		v, e := b.deps.ActiveViewer(ctx, id)
-		if e != nil {
-			return nil
+	var viewer *core.Viewer
+	if isDirectHop {
+		hop, hopOK := b.deliveryHops.take(b.deliveryNow(), parts[2], s.public.ID, s.public.Protocol)
+		if !hopOK || hop.viewerID != s.public.ViewerID || hop.playID != s.playID || requestCarriesGrant(r, s) {
+			b.logMasterFailure(r, s.public.ID, "media delivery hop denied")
+			http.NotFound(w, r)
+			return
 		}
-		return v
-	})
-	if !ok || viewer.ID != s.public.ViewerID {
-		b.logMasterFailure(r, s.public.ID, "media grant denied")
-		http.NotFound(w, r)
-		return
+		v, err := b.deps.ActiveViewer(r.Context(), s.public.ViewerID)
+		if err != nil || v == nil || v.ID != s.public.ViewerID {
+			b.logMasterFailure(r, s.public.ID, "media delivery hop viewer denied")
+			http.NotFound(w, r)
+			return
+		}
+		viewer = v
+	} else {
+		var grantOK bool
+		viewer, grantOK = streamgrant.AuthenticateGrant(r.Context(), r.Method, parts[1], streamgrant.GrantBinding{Token: s.grant, ViewerID: s.public.ViewerID, Started: true}, func(ctx context.Context, id int64) *core.Viewer {
+			v, e := b.deps.ActiveViewer(ctx, id)
+			if e != nil {
+				return nil
+			}
+			return v
+		})
+		if !grantOK || viewer.ID != s.public.ViewerID {
+			b.logMasterFailure(r, s.public.ID, "media grant denied")
+			http.NotFound(w, r)
+			return
+		}
 	}
 	// Grants do not freeze library, rating, release, or channel permissions.
 	// Check the current policy before handing any bytes to a backend.
@@ -1101,6 +1127,9 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		}
 	}
 	tail := parts[2:]
+	if isDirectHop {
+		tail = parts[3:]
+	}
 	if s.originalFailure && len(tail) == 1 && tail[0] == "file" {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Ether-Playback-Error", "version_unavailable")
@@ -1137,7 +1166,7 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		return
 	}
 	if len(tail) == 1 && tail[0] == "file" && (s.format == frontend.StreamDirect || (s.public.Protocol == "vela" && (s.opts.DirectPlay || s.opts.DirectStream))) {
-		if b.redirectOriginal(w, r, s) {
+		if b.redirectOriginal(w, r, s, isDirectHop) {
 			return
 		}
 		if s.decision.Reason == "original_runtime" {

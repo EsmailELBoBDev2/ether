@@ -340,6 +340,7 @@ type Broker struct {
 	discMenuStillFlight map[discMenuStillKey]*discMenuStillCall
 	discCache           *disccache.Store
 	discPrewarms        map[int64]*discPrewarm
+	deliveryHops        directDeliveryHopStore
 }
 
 func NewBroker(d BrokerDeps) (*Broker, error) {

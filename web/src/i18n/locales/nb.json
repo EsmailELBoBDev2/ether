@@ -6525,6 +6525,7 @@
     "one": "{count} indekserersøk",
     "other": "{count} indekserersøk"
   },
+  "m_119ad5a08fd15b": "Auto sender kvalifiserte direkteavspillinger rett til kilden når det sparer opplasting eller får avspillingen til å starte raskere. Ethers båndbreddestatistikk utelater byte som leveres direkte.",
   "m_119af205587009": "Teknisk",
   "m_119b832aaa34b9": "Klientapp",
   "m_119cbed8861c8b": "Maks. bredde",
@@ -6624,6 +6625,7 @@
   "m_11db55a99df8a6": "Gjør plass til en flott samling",
   "m_11db8142c5a316": "Fra en av enhetsreglene dine",
   "m_11ddfcff517e66": "Debrid-strømkilder fra aktiverte utvidelser. Resultatene rangeres sammen med innebygde debrid-kontoer.",
+  "m_11de3080ecdb7f": "Videresend til kilden",
   "m_11decddf263206": "Senere",
   "m_11dee724942736": "Populære",
   "m_11df91a9c7e362": "Disney+ originale filmer og serier, kuratert av Kometa-teamet på MDBList.",

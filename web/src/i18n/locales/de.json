@@ -6525,6 +6525,7 @@
     "one": "{count} Indexer-Suche",
     "other": "{count} Indexer-Suchen"
   },
+  "m_119ad5a08fd15b": "Auto leitet geeignete direkte Wiedergaben direkt an die Quelle weiter, wenn dies Upload spart oder die Wiedergabe schneller startet. Die Bandbreitenstatistik von Ether enthält keine direkt übertragenen Daten.",
   "m_119af205587009": "Technisch",
   "m_119b832aaa34b9": "Client-App",
   "m_119cbed8861c8b": "Max. Breite",
@@ -6624,6 +6625,7 @@
   "m_11db55a99df8a6": "Schaffe Platz für eine tolle Sammlung",
   "m_11db8142c5a316": "Aus einer deiner Geräteregeln",
   "m_11ddfcff517e66": "Debrid-Streamquellen aktivierter Plugins. Ergebnisse werden zusammen mit integrierten Debrid-Konten eingestuft.",
+  "m_11de3080ecdb7f": "Zur Quelle weiterleiten",
   "m_11decddf263206": "Später",
   "m_11dee724942736": "Beliebt",
   "m_11df91a9c7e362": "Originalfilme und Serien von Disney+, kuratiert vom Kometa-Team auf MDBList.",

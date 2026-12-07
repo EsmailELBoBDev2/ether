@@ -6829,6 +6829,7 @@
     "many": "{count} wyszukiwań w indekserach",
     "other": "{count} wyszukiwania w indekserach"
   },
+  "m_119ad5a08fd15b": "Auto kieruje kwalifikujące się odtwarzania bezpośrednie prosto do źródła, gdy oszczędza to wysyłanie lub przyspiesza start odtwarzania. Statystyki przepustowości Ether nie obejmują bajtów dostarczonych bezpośrednio.",
   "m_119af205587009": "Techniczne",
   "m_119b832aaa34b9": "Aplikacja kliencka",
   "m_119cbed8861c8b": "Maks. szerokość",
@@ -6934,6 +6935,7 @@
   "m_11db55a99df8a6": "Zrób miejsce na świetną kolekcję",
   "m_11db8142c5a316": "Z jednej z Twoich reguł urządzeń",
   "m_11ddfcff517e66": "Źródła strumieni debrid udostępniane przez włączone wtyczki. Wyniki są klasyfikowane wraz z wbudowanymi kontami debrid.",
+  "m_11de3080ecdb7f": "Przekieruj do źródła",
   "m_11decddf263206": "Później",
   "m_11dee724942736": "Popularne",
   "m_11df91a9c7e362": "Oryginalne filmy i seriale Disney+, których kuratorem jest zespół Kometa na MDBList.",

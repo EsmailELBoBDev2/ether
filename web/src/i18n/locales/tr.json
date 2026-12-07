@@ -6516,6 +6516,7 @@
     "one": "{count} dizinleyici araması",
     "other": "{count} dizinleyici araması"
   },
+  "m_119ad5a08fd15b": "Otomatik, yükleme bant genişliğinden tasarruf sağladığında veya oynatmanın daha hızlı başlamasına yardımcı olduğunda uygun doğrudan oynatmaları doğrudan kaynağa yönlendirir. Ether’in bant genişliği istatistikleri doğrudan iletilen baytları içermez.",
   "m_119af205587009": "Teknik",
   "m_119b832aaa34b9": "İstemci uygulaması",
   "m_119cbed8861c8b": "En fazla genişlik",
@@ -6615,6 +6616,7 @@
   "m_11db55a99df8a6": "Harika bir koleksiyon için yer açın",
   "m_11db8142c5a316": "Cihaz kurallarınızdan birinden",
   "m_11ddfcff517e66": "Etkin eklentilerin sağladığı debrid akış kaynakları. Sonuçlar yerleşik debrid hesaplarıyla birlikte sıralanır.",
+  "m_11de3080ecdb7f": "Kaynağa yönlendir",
   "m_11decddf263206": "Daha geç",
   "m_11dee724942736": "Popüler",
   "m_11df91a9c7e362": "MDBList'te Kometa ekibinin küratörlüğünü yaptığı Disney+ orijinal filmleri ve dizileri.",

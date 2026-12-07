@@ -6525,6 +6525,7 @@
     "one": "{count} indeksoijahaku",
     "other": "{count} indeksoijahakua"
   },
+  "m_119ad5a08fd15b": "Auto ohjaa soveltuvat suoratoistot suoraan lähteeseen, kun se säästää lähetyskaistaa tai nopeuttaa toiston alkamista. Etherin kaistanleveystilastot eivät sisällä suoraan toimitettuja tavuja.",
   "m_119af205587009": "Tekniset tiedot",
   "m_119b832aaa34b9": "Asiakassovellus",
   "m_119cbed8861c8b": "Enimmäisleveys",
@@ -6624,6 +6625,7 @@
   "m_11db55a99df8a6": "Tee tilaa upealle kokoelmalle",
   "m_11db8142c5a316": "Yhdestä laitesäännöstäsi",
   "m_11ddfcff517e66": "Käytössä olevien liitännäisten tarjoamat debrid-suoratoistolähteet. Tulokset järjestetään yhdessä sisäisten debrid-tilien kanssa.",
+  "m_11de3080ecdb7f": "Ohjaa lähteeseen",
   "m_11decddf263206": "Myöhemmin",
   "m_11dee724942736": "Suositut",
   "m_11df91a9c7e362": "Disney+ alkuperäisiä elokuvia ja sarjoja, jotka Kometa-tiimi kuratoi MDBListissä.",

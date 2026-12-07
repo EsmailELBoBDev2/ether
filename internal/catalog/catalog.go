@@ -237,6 +237,7 @@ type tmdbRef struct{ client TMDB }
 
 // Catalog implements core.Catalog.
 type Catalog struct {
+	libraryMembership     libraryMembershipCache
 	playbackPins          atomic.Pointer[func(core.RatingKey) bool]
 	pinVisibility         atomic.Pointer[pinVisibility]
 	pinGen                atomic.Uint64

@@ -1548,6 +1548,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
   }
 
   function matches(t: FakeTitle, r: Rule): boolean {
+    if (r.field === "library") {
+      if (r.value !== 10 || !arrDemoTitle) return false;
+      return (t.key === arrDemoTitle.key) === (r.op === "is");
+    }
     if (r.field === "group") {
       const children = r.value as Rule[];
       if (!children.length) return r.op !== "isNot";
@@ -7347,6 +7351,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
                     (r) =>
                       (r.field === "group" ||
                         r.field === "viewer" ||
+                        r.field === "library" ||
                         r.field.startsWith("browse:") ||
                         fieldValues(t, r.field).length > 0) &&
                       matches(t, r),
@@ -7355,6 +7360,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
                     (r) =>
                       (r.field === "group" ||
                         r.field === "viewer" ||
+                        r.field === "library" ||
                         r.field.startsWith("browse:") ||
                         fieldValues(t, r.field).length > 0) &&
                       matches(t, r),

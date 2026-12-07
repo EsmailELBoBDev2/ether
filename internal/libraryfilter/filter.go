@@ -21,6 +21,7 @@ import (
 
 type condition struct {
 	predicateMatch func(*core.Title) bool
+	libraryID      core.LibraryID
 
 	children      []condition
 	predicate     *core.Filter
@@ -204,6 +205,13 @@ func compileConditionDepth(r core.CollectionRule, depth int, browse BrowseCompil
 			c.children = append(c.children, child)
 		}
 		return c, nil
+	}
+	if r.Field == core.RuleFieldLibrary && !plugin {
+		var id core.LibraryID
+		if (r.Op != "is" && r.Op != "isNot") || json.Unmarshal(r.Value, &id) != nil || id <= 0 {
+			return condition{}, fmt.Errorf("choose a library and either is or is not")
+		}
+		return condition{field: r.Field, op: r.Op, libraryID: id}, nil
 	}
 	if strings.HasPrefix(r.Field, "browse:") || r.Field == "viewer" {
 		if r.Op != "is" && r.Op != "isNot" {
@@ -736,7 +744,7 @@ func (c condition) matches(t *core.Title) bool {
 		}
 		return yes
 	}
-	if c.predicate != nil {
+	if c.predicate != nil || c.libraryID != 0 {
 		if c.predicateMatch == nil {
 			return false
 		}
@@ -847,7 +855,7 @@ func (c condition) matches(t *core.Title) bool {
 }
 
 func (c condition) known(t *core.Title) bool {
-	if c.predicate != nil {
+	if c.predicate != nil || c.libraryID != 0 {
 		return t != nil && t.Key != 0
 	}
 	if c.field == "group" {
@@ -1038,7 +1046,7 @@ func (c condition) sql() (string, []any) {
 		return q, args
 	}
 
-	if c.predicate != nil {
+	if c.predicate != nil || c.libraryID != 0 {
 		if c.predicateSQL == "" {
 			return "0=1", nil
 		}
@@ -1153,7 +1161,7 @@ func (c condition) sql() (string, []any) {
 }
 
 func (c condition) knownSQL() string {
-	if c.predicate != nil {
+	if c.predicate != nil || c.libraryID != 0 {
 		return "1=1"
 	}
 	if c.field == "group" {
@@ -1233,7 +1241,7 @@ func (f *Filter) CatchCountsSQL() (string, []any) {
 
 // BindCatalogue compiles compound conditions using the catalogue's indexed
 // browse compiler. It returns a copy; shared policies remain immutable.
-func (f *Filter) BindCatalogue(compile func(core.Filter) (string, []any, error), evaluate func(string, []any, *core.Title) bool) (*Filter, error) {
+func (f *Filter) BindCatalogue(compile func(core.Filter) (string, []any, error), evaluate func(string, []any, *core.Title) bool, bindLibrary func(core.LibraryID, string) (string, []any, func(*core.Title) bool)) (*Filter, error) {
 	if f == nil {
 		return f, nil
 	}
@@ -1241,6 +1249,12 @@ func (f *Filter) BindCatalogue(compile func(core.Filter) (string, []any, error),
 	out.rules = append([]rule(nil), f.rules...)
 	var bind func(condition) (condition, error)
 	bind = func(c condition) (condition, error) {
+		if c.libraryID != 0 {
+			c.predicateSQL, c.predicateArgs, c.predicateMatch = bindLibrary(c.libraryID, c.op)
+			// The binder handles both operators so a removed library
+			// never matches, even for a negative comparison.
+			c.op = "is"
+		}
 		if c.predicate != nil {
 			q, a, err := compile(*c.predicate)
 			if err != nil {

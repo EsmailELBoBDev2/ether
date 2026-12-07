@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/identity"
+	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/plextv"
 )
 
@@ -28,6 +29,11 @@ import (
 // Silo, Stremio, Xtream), while keeping them visible in a custom Anime library
 // built from tmdb-tv, server-wide search, direct lookup and playback.
 func TestLibraryScopedHideRulesAcrossFrontends(t *testing.T) {
+	t.Run("keyword", func(t *testing.T) { checkLibraryScopedHideRules(t, false) })
+	t.Run("in library", func(t *testing.T) { checkLibraryScopedHideRules(t, true) })
+}
+
+func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	cfg, err := config.Open(dir)
@@ -98,6 +104,39 @@ func TestLibraryScopedHideRulesAcrossFrontends(t *testing.T) {
 			Name: "Hide Anime From TV Shows", Action: "hide", MediaType: "show", Match: "all", Scope: core.VisibilityLibrary,
 			Rules: []core.CollectionRule{{Field: "keyword", Op: "in", Value: json.RawMessage(`["anime"]`)}},
 		},
+	}
+	if membership {
+		const source = "arr:test-sonarr"
+		lib, err := a.libraries.Create(ctx, "Sonarr", core.TypeShow, nil, "show", core.Presentations{},
+			libraries.WithCatalogueSources([]string{source}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, key := range []core.RatingKey{narutoKey, aotKey} {
+			if _, err := a.db.ExecContext(ctx, "INSERT INTO arr_titles(source_id,arr_id,key,arr_url,data) VALUES(?,?,?,?,?)",
+				source, i+1, key, "", `{"statistics":{"episodeFileCount":1}}`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := a.catalog.RefreshLibraryMembership(ctx, source); err != nil {
+			t.Fatal(err)
+		}
+		value, err := json.Marshal(lib.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, op := range []string{"is", "isNot"} {
+			showRules[1].Rules[0] = core.CollectionRule{Field: core.RuleFieldLibrary, Op: op, Value: value}
+			policy, err := a.catalog.CompileLibraryRules(showRules, "show")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if policy.Hidden(&core.Title{Key: narutoKey, Type: core.TypeShow}) != (op == "is") ||
+				policy.Hidden(&core.Title{Key: bbKey, Type: core.TypeShow}) != (op == "isNot") {
+				t.Fatalf("downloaded membership was not applied for %s", op)
+			}
+		}
+		showRules[1].Rules[0] = core.CollectionRule{Field: core.RuleFieldLibrary, Op: "is", Value: value}
 	}
 	if err := a.libraries.SetRules(ctx, core.LibraryShows, showRules, "show"); err != nil {
 		t.Fatal(err)

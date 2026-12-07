@@ -448,7 +448,7 @@ func (c *Catalog) bindLibraryRulesModeForViewer(f *libraryfilter.Filter, members
 		var count int
 		err := c.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM catalog_titles t WHERE t.key=? AND (`+q+`)`, append([]any{int64(t.Key)}, args...)...).Scan(&count)
 		return err == nil && count > 0
-	})
+	}, c.bindLibraryMembership)
 }
 
 // CompileLibraryRules validates library writes using the same bound predicates

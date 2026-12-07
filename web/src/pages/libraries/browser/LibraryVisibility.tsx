@@ -231,6 +231,19 @@ export function RulesPanel({
     [canonicalId, libraryId, pluginLibrary, sources],
   );
   const inheritedPolicy = inherited.data;
+  const libraries = useAsync(
+    (signal) => (pluginLibrary ? Promise.resolve([]) : librariesApi.list(signal)),
+    [pluginLibrary],
+  );
+  const libraryChoices = (libraries.data ?? [])
+    .filter(
+      (lib) =>
+        lib.id !== libraryId &&
+        lib.source === "catalogue" &&
+        lib.sources?.length === 1 &&
+        lib.sources[0]?.startsWith("arr:"),
+    )
+    .map((lib) => ({ value: String(lib.id), label: lib.name }));
   const aliases: Record<string, string[]> = {
     genre: ["genre", "genres", "tags", "tag"],
     studio: ["studio", "studios"],
@@ -265,7 +278,7 @@ export function RulesPanel({
           f === "rating" ||
           (pluginFields[f] && !hiddenPluginFields.has(pluginFields[f])),
       )
-    : FIELDS;
+    : ([...FIELDS, "library"] satisfies RuleField[]);
   const newCondition = (): Rule =>
     pluginLibrary ? newBrowseCondition("year", pluginLibrary.kind) : blank();
   const [browse, setBrowse] = useState<"hidden" | "shown" | null>(null);
@@ -408,6 +421,7 @@ export function RulesPanel({
         }
         facetLibraryId={pluginLibrary?.id}
         facetFields={pluginFields}
+        libraryChoices={libraryChoices}
         metaFor={metaFor}
         inline
         openValue={fresh === j}

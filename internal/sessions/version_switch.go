@@ -660,7 +660,7 @@ func admittedAutoReason(res *core.Resolution) core.AutoSelectionReason {
 
 func exactVersionOpenError(err error) error {
 	switch {
-	case errors.Is(err, core.ErrPreparing), errors.Is(err, core.ErrPrepareSlow),
+	case errors.Is(err, core.ErrVersionUnavailable), errors.Is(err, core.ErrPreparing), errors.Is(err, core.ErrPrepareSlow),
 		errors.Is(err, core.ErrDownloadQueued), errors.Is(err, core.ErrDownloadRefused), errors.Is(err, core.ErrDownloadLimit):
 		return err
 	case errors.Is(err, core.ErrNotCached):

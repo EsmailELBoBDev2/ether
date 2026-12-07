@@ -955,7 +955,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			if errors.Is(err, core.ErrNotCached) {
 				return nil, &core.PickedVersionError{Uncached: true}
 			}
-			return nil, &core.PickedVersionError{}
+			return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, &core.PickedVersionError{})
 		}
 		allUncached = allUncached && errors.Is(err, core.ErrNotCached)
 		m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)

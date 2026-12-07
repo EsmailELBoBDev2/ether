@@ -125,6 +125,9 @@ func TestAndroidDirectPlayAudioDefaultOnUnprobedVersion(t *testing.T) {
 			if rec.Code != http.StatusOK || part == "" || streamAttr(part, "id") != streamAttr(block, "id") {
 				t.Fatalf("expected direct play of the same media: %d %s", rec.Code, body)
 			}
+			if len(audioTags(body)) != 13 || strings.Count(body, "<Media ") != 1 {
+				t.Fatalf("direct play must expose only the admitted Media and its real tracks: %s", body)
+			}
 			audios := selectedMediaAudioTags(body)
 			english := audioByLang(audios, "eng")
 			if len(audios) != 13 || streamAttr(english, "index") != "5" || streamAttr(english, "selected") != "1" {

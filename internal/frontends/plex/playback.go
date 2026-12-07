@@ -1814,10 +1814,12 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 		}
 	}
 	chosen := s.decisionMedia(t, ps, shown, p, pr.User)
+	androidProbedDirect := shown.Kind == frontend.DecisionDirectPlay && plexAndroidClient(pr) &&
+		onDemandSession(ps) && !ps.Info.Estimated && ps.Info.Video() != nil
 	// An Android client starting a different copy may still hold the track
 	// list it fetched before this source was probed. Advertise the resolved
 	// audio choice as the default on the admitted Part for direct play.
-	if shown.Kind == frontend.DecisionDirectPlay && plexAndroidClient(pr) && onDemandSession(ps) && !ps.Info.Estimated && ps.Info.Video() != nil {
+	if androidProbedDirect {
 		for i := range chosen.Part[0].Stream {
 			st := &chosen.Part[0].Stream[i]
 			if st.StreamType == 2 {
@@ -1825,7 +1827,10 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 			}
 		}
 	}
-	if pr.configuredSlots && len(md.Media) > 0 {
+	// For Android direct play, use PMS's single admitted Media. The full
+	// configured menu can put an unprobed slot ahead of the playing Part
+	// and expose its placeholder stream to the player's track picker.
+	if pr.configuredSlots && len(md.Media) > 0 && !androidProbedDirect {
 		replaced := false
 		for i := range md.Media {
 			md.Media[i].Selected = nil

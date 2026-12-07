@@ -2203,6 +2203,7 @@ export function RowDrawer({
   onSave,
   onPick,
   onExitComplete,
+  scopePrompt,
   onChange,
   onAdd,
   movingExisting,
@@ -2224,6 +2225,7 @@ export function RowDrawer({
   onSave: () => void;
   onPick: (s: PageSource, params: Record<string, string>) => void;
   onExitComplete?: () => void;
+  scopePrompt?: ReactNode;
   onChange: (r: PageRow) => void;
   onAdd: () => void;
   movingExisting?: boolean;
@@ -2415,7 +2417,8 @@ export function RowDrawer({
       }
       size="md"
       footer={
-        adding ? (
+        scopePrompt ??
+        (adding ? (
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <span className="text-sm text-fg-muted">
               {row && source
@@ -2475,7 +2478,7 @@ export function RowDrawer({
               </Button>
             )}
           </div>
-        )
+        ))
       }
     >
       <div ref={bodyStart} hidden />

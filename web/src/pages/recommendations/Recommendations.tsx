@@ -229,6 +229,15 @@ function isViewerOnlyRow(row: PageRow | undefined, viewer: number | null): boole
   );
 }
 
+/** Apply only the fields edited in the drawer to the chosen scope's settings. */
+function applyChangedFields<T extends object>(target: T, before: T, after: T): T {
+  const result = { ...target };
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)] as (keyof T)[])) {
+    if (!equalValue(before[key], after[key])) result[key] = after[key];
+  }
+  return result;
+}
+
 function hasMissingCollection(row?: PageRow, source?: PageSource): boolean {
   if (!row || !source) return false;
   const params = row.source.params;
@@ -664,11 +673,24 @@ function PageEditor({
   const workspaceScroll = useRef<HTMLDivElement>(null);
   const beforeRowEdits = useRef<RowPage | null>(null);
   const [childPickerOpen, setChildPickerOpen] = useState(false);
-  const scopePromptRef = useRef<HTMLDivElement>(null);
+  const scopeChoiceRef = useRef<HTMLButtonElement>(null);
+  const scopeTrigger = useRef<HTMLElement | null>(null);
+  const cancelScope = useCallback(() => {
+    setScopeRequest(null);
+    scopeTrigger.current?.focus({ preventScroll: true });
+  }, []);
   useEffect(() => {
     if (!scopeRequest) return;
-    scopePromptRef.current?.querySelector("button")?.focus({ preventScroll: true });
-  }, [scopeRequest]);
+    scopeChoiceRef.current?.focus({ preventScroll: true });
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelScope();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [scopeRequest, cancelScope]);
   const positionParam = Number(params.get("position"));
   const beforeParam = params.get("before");
   const configuringAdd = params.has("configure");
@@ -1191,26 +1213,34 @@ function PageEditor({
   // ---- edits --------------------------------------------------------------------------
   const update = (fn: (p: RowPage) => RowPage, _prefer?: string) =>
     setDraft((d) => (d ? fn(d) : d));
-  const updateRow = (row: PageRow, scope = editingFor) => {
+  const updateRow = (row: PageRow) => {
     if (!draft) return;
     if (pending && pending.row.id === row.id) {
       setPending({ ...pending, row });
       return;
     }
-    beforeRowEdits.current ??= draft;
-    if (
-      scope == null ||
-      (editorAudienceAllows(row, scope) &&
-        row.placement.audience.mode === "only" &&
-        rowOf(row.id)?.placement.audience.viewers?.length === 1 &&
-        rowOf(row.id)?.placement.audience.viewers?.[0] === scope)
-    ) {
-      update((page) => replaceRow(page, row));
-    } else {
+    const base = rowOf(row.id);
+    if (!base) return;
+    const current = effectiveRow(draft, base, editingFor);
+    if (equalValue(current, row)) return;
+    withScope((scope) => {
+      if (scope == null || (isViewerOnlyRow(base, scope) && isViewerOnlyRow(row, scope))) {
+        beforeRowEdits.current ??= draft;
+        update((page) => replaceRow(page, row));
+        return;
+      }
+      const target = effectiveRow(draft, base, scope);
+      const look = applyChangedFields(target.look, current.look, row.look);
+      const placement = applyChangedFields(target.placement, current.placement, row.placement);
+      if (equalValue(look, target.look) && equalValue(placement, target.placement)) return;
+      beforeRowEdits.current ??= draft;
       update((page) =>
-        setOverride(page, scope, row.id, { look: row.look, placement: row.placement }),
+        setOverride(page, scope, row.id, {
+          ...(!equalValue(look, target.look) ? { look } : {}),
+          ...(!equalValue(placement, target.placement) ? { placement } : {}),
+        }),
       );
-    }
+    });
   };
   const rowOf = (id: string | undefined) =>
     id && draft ? draft.rows.find((r) => r.id === id) : undefined;
@@ -1290,6 +1320,7 @@ function PageEditor({
     setDrawer({ kind: "add", at, picking: true, replacing: true });
   };
   const closeDrawer = () => {
+    setScopeRequest(null);
     beforeRowEdits.current = null;
     setPending(null);
     setDrawer(null);
@@ -1311,9 +1342,36 @@ function PageEditor({
     return pinRowsInListOrder(insertRow(page, row, entry.beforeId));
   }
   const addToDraft = (entry: Pending) => {
-    update((p) => insertPending(p, entry), entry.row.id);
-    setAddedRow(entry.row.id);
-    closeDrawer();
+    if (!draft) return;
+    const addFor = (viewer: number | null) => {
+      if (viewer == null || viewer === editingFor) return entry;
+      const row = {
+        ...entry.row,
+        id:
+          rowOf(entry.row.id) && !isViewerOnlyRow(rowOf(entry.row.id), viewer)
+            ? newRowId(draft.rows.map((row) => row.id))
+            : entry.row.id,
+        placement: {
+          ...entry.row.placement,
+          audience: { mode: "only" as const, viewers: [viewer] },
+        },
+      };
+      return { ...entry, row };
+    };
+    const viewerEntry = needsScopeChoice() ? addFor(shownViewerId) : entry;
+    if (
+      !hasPageChanges(draft, insertPending(draft, entry)) &&
+      !hasPageChanges(draft, insertPending(draft, viewerEntry))
+    ) {
+      closeDrawer();
+      return;
+    }
+    withScope((viewer) => {
+      const scoped = viewer == null ? entry : viewerEntry;
+      update((p) => insertPending(p, scoped), scoped.row.id);
+      setAddedRow(scoped.row.id);
+      closeDrawer();
+    });
   };
   const commitAdd = () => {
     if (pending && pendingComplete) addToDraft(pending);
@@ -1363,14 +1421,14 @@ function PageEditor({
         const to = target.row.library;
         if (!base || !from || !to || from === to) return;
         const supported = sourceByKind.get(base.source.kind)?.libraries;
-        const order = [
-          ...(base.scope.libraries?.length
-            ? base.scope.libraries
-            : (supported ??
-              display.filter((d) => d.row.rowId === base.id).flatMap((d) => d.row.library ?? []))),
-        ].filter((id) => id !== from);
+        const previous = base.scope.libraries?.length
+          ? base.scope.libraries
+          : (supported ??
+            display.filter((d) => d.row.rowId === base.id).flatMap((d) => d.row.library ?? []));
+        const order = previous.filter((id) => id !== from);
         const at = order.indexOf(to);
         order.splice(at < 0 ? order.length : at, 0, from);
+        if (equalValue(order, previous)) return;
         withReorderScope(() =>
           update((p) => replaceRow(p, { ...base, scope: { ...base.scope, libraries: order } })),
         );
@@ -1388,7 +1446,9 @@ function PageEditor({
 
   function reorder(item: DisplayRow, beforeId: string | null) {
     const base = rowOf(item.row.rowId);
-    if (!base || base.id === beforeId) return;
+    if (!draft || !base || base.id === beforeId) return;
+    const moved = insertRow(draft, base, beforeId);
+    if (moved.rows.every((row, index) => row.id === draft.rows[index]?.id)) return;
     withReorderScope(() => {
       if (preview) setDedupeMove({ context: dedupeContext, preview });
       update((page) => {
@@ -1646,8 +1706,8 @@ function PageEditor({
   };
   useEffect(dropTemplateRequest, [pageKey]);
   useEffect(() => () => void templateRequest.current++, []);
-  const withTemplate = async (apply: (p: RowPage, tpl: RowPage) => RowPage) => {
-    if (!draft || !pageKey || editingFor != null || loadingTemplate) return false;
+  const resetPage = async () => {
+    if (!draft || !pageKey || editingFor != null || loadingTemplate) return;
     const asked = { draft, pageKey };
     const id = ++templateRequest.current;
     setLoadingTemplate(true);
@@ -1659,23 +1719,26 @@ function PageEditor({
         setLoadingTemplate(false);
         toast.error(t("Couldn't load the default rows"), { description: errorMessage(e) });
       }
-      return false;
+      return;
     }
-    if (id !== templateRequest.current) return false;
+    if (id !== templateRequest.current) return;
     setLoadingTemplate(false);
     const now = live.current;
     if (now.pageKey !== asked.pageKey || now.editingFor != null || now.draft !== asked.draft) {
       toast.error(t("The page changed while the default rows loaded: try again"));
-      return false;
+      return;
     }
-    setDraft(normalizePins(apply(asked.draft, tpl)));
-    return true;
-  };
-  const resetPage = async () => {
-    const done = await withTemplate((p, tpl) => ({ ...tpl, key: p.key, revision: p.revision }));
-    if (!done) return;
-    setConfirmReset(false);
-    toast.success(t("Default rows are in the draft: save the page to keep them"));
+    const next = normalizePins({ ...tpl, key: asked.draft.key, revision: asked.draft.revision });
+    if (!hasPageChanges(asked.draft, next)) {
+      setConfirmReset(false);
+      return;
+    }
+    withScope((viewer) => {
+      setConfirmReset(false);
+      if (viewer != null || live.current.draft !== asked.draft) return;
+      setDraft(next);
+      toast.success(t("Default rows are in the draft: save the page to keep them"));
+    });
   };
 
   // ---- pickers -----------------------------------------------------------------------
@@ -1784,9 +1847,7 @@ function PageEditor({
   const recommendedAnchor = draft ? preferredProgressRow(draft, editingFor, display) : undefined;
   const recommendedSlot = (recommendedAnchor?.position ?? 0) + 1;
   const openRecommendedAdd = () =>
-    withScope(() =>
-      openAdd(recommendedSlot, display.find((item) => item.position === recommendedSlot)?.index),
-    );
+    openAdd(recommendedSlot, display.find((item) => item.position === recommendedSlot)?.index);
   const rotatingInstances = new Map<string, number>();
   for (const { row } of visibleRows) {
     if (row.rowId && rotatingSources.has(row.kind))
@@ -1819,8 +1880,13 @@ function PageEditor({
   const shownViewer = shownViewerId == null ? undefined : viewerById.get(shownViewerId);
   const shownName = shownViewer ? viewerName(shownViewer) : undefined;
 
+  function needsScopeChoice() {
+    return shownViewerId != null && shownName && !explicitEditor && !scopes[shownViewerId];
+  }
+
   function withScope(run: (viewer: number | null) => void) {
-    if (shownViewerId && !explicitEditor && !scopes[shownViewerId]) {
+    if (needsScopeChoice()) {
+      scopeTrigger.current = document.activeElement as HTMLElement | null;
       setScopeRequest({ run });
     } else {
       run(editingFor);
@@ -1829,6 +1895,7 @@ function PageEditor({
   function withReorderScope(run: () => void) {
     if (!canReorder) return;
     if (shownViewerId && shownName && !scopes[shownViewerId]) {
+      scopeTrigger.current = document.activeElement as HTMLElement | null;
       setScopeRequest({ run, reorder: true });
     } else {
       run();
@@ -2005,7 +2072,12 @@ function PageEditor({
       <TuningPanel
         tuning={editingFor != null ? undefined : draft.tuning}
         inherited={editingFor != null ? draft.tuning : undefined}
-        onChange={(tuning) => editingFor == null && update((p) => ({ ...p, tuning }))}
+        onChange={(tuning) => {
+          if (editingFor != null || equalValue(draft.tuning, tuning)) return;
+          withScope((viewer) => {
+            if (viewer == null) update((p) => ({ ...p, tuning }));
+          });
+        }}
         pageName={pageName}
         viewerName={editingViewer ? viewerName(editingViewer) : null}
         dials={editingFor == null}
@@ -2028,7 +2100,11 @@ function PageEditor({
               disabled={editingFor != null}
               onChange={(e) => {
                 const skipHome = e.currentTarget.checked;
-                update((p) => ({ ...p, skipHome: skipHome ? undefined : false }));
+                if (skipHome === (draft.skipHome ?? true)) return;
+                withScope((viewer) => {
+                  if (viewer == null)
+                    update((p) => ({ ...p, skipHome: skipHome ? undefined : false }));
+                });
               }}
             />
           </Line>
@@ -2086,7 +2162,6 @@ function PageEditor({
   const scopePrompt =
     scopeRequest && shownName ? (
       <div
-        ref={scopePromptRef}
         role="group"
         aria-label={
           scopeRequest.reorder ? t("Move rows for everyone") : t("Who should see this change?")
@@ -2098,15 +2173,20 @@ function PageEditor({
             ? t("Moving this row changes the order for everyone.")
             : t("Change this for everyone, or just for {viewer}?", { viewer: shownName })}
         </p>
-        <Button variant="outline" size="sm" onClick={() => chooseScope("everyone")}>
+        <Button
+          ref={scopeRequest.reorder ? scopeChoiceRef : undefined}
+          variant="outline"
+          size="sm"
+          onClick={() => chooseScope("everyone")}
+        >
           {t("Everyone")}
         </Button>
         {!scopeRequest.reorder ? (
-          <Button size="sm" onClick={() => chooseScope("viewer")}>
+          <Button ref={scopeChoiceRef} size="sm" onClick={() => chooseScope("viewer")}>
             {t("Just for {viewer}", { viewer: shownName })}
           </Button>
         ) : null}
-        <Button variant="ghost" size="sm" onClick={() => setScopeRequest(null)}>
+        <Button variant="ghost" size="sm" onClick={cancelScope}>
           {t("Cancel")}
         </Button>
       </div>
@@ -2243,12 +2323,7 @@ function PageEditor({
         </Popover>
         <div className="ml-auto flex min-w-0 items-center gap-2">
           {previewing ? <Spinner size={12} label={t("Building the page")} /> : null}
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-8 gap-1.5"
-            onClick={() => withScope(openSettings)}
-          >
+          <Button variant="outline" size="sm" className="h-8 gap-1.5" onClick={openSettings}>
             <SlidersHorizontal size={14} />
             {t("How Ether picks rows")}
           </Button>
@@ -2257,7 +2332,7 @@ function PageEditor({
           </Button>
         </div>
       </div>
-      {scopePrompt}
+      {!settingsOpen && !drawer && !collectionPlacement ? scopePrompt : null}
     </header>
   );
 
@@ -2466,9 +2541,13 @@ function PageEditor({
   const drawerPick = drawerItem && isResolvedPick(drawerItem.row) ? drawerItem.row : undefined;
   const removeOpen = () => {
     if (drawer?.kind !== "edit") return;
-    if (editingFor && drawerPick && !drawerOwnRow) stopPicking(drawerPick, editingFor);
-    else removeStoredRow(drawer.rowId);
-    closeDrawer();
+    const rowId = drawer.rowId;
+    withScope((viewer) => {
+      if (viewer && drawerPick && !isViewerOnlyRow(drawerBase, viewer))
+        stopPicking(drawerPick, viewer);
+      else removeStoredRow(rowId, viewer);
+      closeDrawer();
+    });
   };
 
   const movePositions = listRows.map(({ row }) => ({
@@ -2551,7 +2630,7 @@ function PageEditor({
             }
             reorder(item, rowIdAtOrAfter(at, row.rowId));
           }}
-          onEdit={() => withScope(() => openRow(item))}
+          onEdit={() => openRow(item)}
           onHide={() => hideForShownViewer(row)}
           removeForEveryone={removeForEveryone}
           pageName={pageName}
@@ -2636,7 +2715,7 @@ function PageEditor({
           {listRows.length > 0 ? (
             <InsertGap
               at={1}
-              onAdd={(position) => withScope(() => openAdd(position, 0))}
+              onAdd={(position) => openAdd(position, 0)}
               active={drawer?.kind === "add" && drawer.beforeIndex === 0}
               onDrop={canReorder ? () => dropBefore(dragRowKey(listRows[0]!.row)) : undefined}
               dropBeforeKey={canReorder ? dragRowKey(listRows[0]!.row) : undefined}
@@ -2652,7 +2731,7 @@ function PageEditor({
                 {item.row.kind !== FEATURED_BANNER ? (
                   <InsertGap
                     at={item.position! + 1}
-                    onAdd={(position) => withScope(() => openAdd(position, item.index + 1))}
+                    onAdd={(position) => openAdd(position, item.index + 1)}
                     active={drawer?.kind === "add" && drawer.beforeIndex === item.index + 1}
                     onDrop={canReorder ? () => dropBefore(beforeKey) : undefined}
                     dropBeforeKey={canReorder ? beforeKey : undefined}
@@ -2717,16 +2796,28 @@ function PageEditor({
       <Drawer
         open={settingsOpen}
         onClose={() => {
+          dropTemplateRequest();
+          setScopeRequest(null);
           setSettingsOpen(false);
           setConfirmReset(false);
         }}
         title={t("How Ether picks rows")}
         size="md"
         footer={
-          <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            {resetControls}
-            <Button onClick={() => setSettingsOpen(false)}>{t("Done")}</Button>
-          </div>
+          scopePrompt ?? (
+            <div className="flex w-full flex-wrap items-center justify-between gap-2">
+              {resetControls}
+              <Button
+                onClick={() => {
+                  dropTemplateRequest();
+                  setConfirmReset(false);
+                  setSettingsOpen(false);
+                }}
+              >
+                {t("Done")}
+              </Button>
+            </div>
+          )
         }
       >
         <div className="space-y-6">
@@ -2879,18 +2970,20 @@ function PageEditor({
           title={t("Where should {row} go?", { row: nameOf(pending.row) })}
           size="sm"
           footer={
-            <div className="flex w-full flex-wrap justify-between gap-2">
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setCollectionPlacement(false);
-                  setDrawer({ kind: "add", at: pending.at, picking: false });
-                }}
-              >
-                {t("More options")}
-              </Button>
-              <Button onClick={commitAdd}>{t("Add to {page}", { page: pageName })}</Button>
-            </div>
+            scopePrompt ?? (
+              <div className="flex w-full flex-wrap justify-between gap-2">
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setCollectionPlacement(false);
+                    setDrawer({ kind: "add", at: pending.at, picking: false });
+                  }}
+                >
+                  {t("More options")}
+                </Button>
+                <Button onClick={commitAdd}>{t("Add to {page}", { page: pageName })}</Button>
+              </div>
+            )
           }
         >
           <div className="space-y-2 p-4">
@@ -3002,6 +3095,7 @@ function PageEditor({
             closeDrawer();
           },
         }}
+        scopePrompt={!collectionPlacement ? scopePrompt : null}
         onClose={cancelRowDrawer}
         onSave={closeDrawer}
         onExitComplete={() => {

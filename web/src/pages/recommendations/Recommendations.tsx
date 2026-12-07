@@ -221,6 +221,16 @@ interface DisplayRow {
   index: number;
 }
 
+function isViewerOnlyRow(row: PageRow | undefined, viewer: number | null): boolean {
+  const audience = row?.placement.audience;
+  return (
+    viewer != null &&
+    audience?.mode === "only" &&
+    audience.viewers?.length === 1 &&
+    audience.viewers[0] === viewer
+  );
+}
+
 function hasMissingCollection(row?: PageRow, source?: PageSource): boolean {
   if (!row || !source) return false;
   const params = row.source.params;
@@ -238,7 +248,6 @@ function PageRowView({
   title,
   position,
   justFor,
-  rotating,
   pageRow,
   unavailable,
   emptyHint,
@@ -251,7 +260,8 @@ function PageRowView({
   onRemove,
   removeForEveryone,
   pageName,
-  hideFor,
+  hideLabel,
+  previewAsName,
   onReset,
   onPreviewAs,
   onPreviewAt,
@@ -271,7 +281,6 @@ function PageRowView({
   title: string;
   position?: number;
   justFor?: string;
-  rotating: boolean;
   pageRow?: PageRow;
   unavailable: boolean;
   emptyHint?: string;
@@ -279,10 +288,11 @@ function PageRowView({
   selected: boolean;
   fresh: boolean;
   showRating: boolean;
-  hideFor?: string;
+  hideLabel?: string;
+  previewAsName?: string;
   onEdit: () => void;
   onHide: () => void;
-  onRemove: () => void;
+  onRemove?: () => void;
   removeForEveryone: boolean;
   pageName: string;
   onReset?: () => void;
@@ -305,15 +315,8 @@ function PageRowView({
   const [target, setTarget] = useState<number | null>(null);
   const actions = useRef<HTMLDivElement>(null);
   const slot = pageRow?.source.kind === "picked-by-ether";
-  const mode = row.mode ?? pageRow?.placement.mode ?? "auto";
   const personal = row.personal || row.kind === "continue" || row.kind === "up-next";
   const draggable = canReorder && Boolean(pageRow);
-  const hideLabel =
-    mode === "hide"
-      ? t("Show again")
-      : rotating
-        ? t("Hide the whole row for {viewer} (others keep it)", { viewer: hideFor ?? "" })
-        : t("Hide for {viewer} (others keep it)", { viewer: hideFor ?? "" });
   const currentPosition = item.index;
   const showPositionPicker = canReorder && target !== null && movePositions.length > 2;
   const closePositionPicker = () => {
@@ -345,14 +348,16 @@ function PageRowView({
       onSelect: () => setTarget(currentPosition),
     });
   }
-  if (hideFor) items.push({ key: "hide", label: hideLabel, onSelect: onHide });
+  if (hideLabel) items.push({ key: "hide", label: hideLabel, onSelect: onHide });
   if (onReset) items.push({ key: "reset", label: t("Reset to Everyone"), onSelect: onReset });
-  items.push({
-    key: "remove",
-    label: t("Remove from {page}", { page: pageName }),
-    danger: true,
-    onSelect: onRemove,
-  });
+  if (onRemove) {
+    items.push({
+      key: "remove",
+      label: removeForEveryone ? t("Remove from {page}", { page: pageName }) : t("Remove row"),
+      danger: true,
+      onSelect: onRemove,
+    });
+  }
   const placeholder = row.emptyReason === "personal";
   const posters = placeholder ? [] : (row.items ?? []).slice(0, 24);
   const landscape =
@@ -440,11 +445,13 @@ function PageRowView({
               label={t("Actions for {row}", { row: title })}
               items={items}
               footer={
-                <p className="px-2 py-1 text-xs text-fg-muted">
-                  {removeForEveryone
-                    ? t("For everyone. Keeps all titles.")
-                    : t("Keeps all titles.")}
-                </p>
+                onRemove ? (
+                  <p className="px-2 py-1 text-xs text-fg-muted">
+                    {removeForEveryone
+                      ? t("For everyone. Keeps all titles.")
+                      : t("Keeps all titles.")}
+                  </p>
+                ) : undefined
               }
             />
           ) : null}
@@ -553,11 +560,11 @@ function PageRowView({
           })}
         </div>
       ) : null}
-      {onPreviewAs || onPreviewAt ? (
+      {(onPreviewAs && previewAsName) || onPreviewAt ? (
         <div className="mt-1 flex flex-wrap gap-3 text-xs">
-          {onPreviewAs ? (
+          {onPreviewAs && previewAsName ? (
             <button type="button" className="text-primary hover:underline" onClick={onPreviewAs}>
-              {t("Preview as")}
+              {t("Preview as {viewer}", { viewer: previewAsName })}
             </button>
           ) : null}
           {onPreviewAt ? (
@@ -1306,7 +1313,7 @@ function PageEditor({
   const removeStoredRow = (rowId: string, scope = editingFor) => {
     const row = rowOf(rowId);
     if (!row) return;
-    if (scope == null) update((p) => removeRow(p, rowId));
+    if (scope == null || isViewerOnlyRow(row, scope)) update((p) => removeRow(p, rowId));
     else
       update((p) => {
         const base = p.rows.find((candidate) => candidate.id === rowId);
@@ -1324,11 +1331,6 @@ function PageEditor({
           ? clearOverride(p, scope, rowId)
           : setOverride(p, scope, rowId, { placement: undefined });
       });
-  };
-  const removeOpen = () => {
-    if (drawer?.kind !== "edit") return;
-    removeStoredRow(drawer.rowId);
-    closeDrawer();
   };
   const dragging = useRef<string | null>(null);
   const [pointerOver, setPointerOver] = useState<string | null>(null);
@@ -1727,6 +1729,10 @@ function PageEditor({
       for (const item of edit.rows) {
         const draftRow = draft.rows.find((row) => row.id === item.id);
         const savedRow = saved.rows.find((row) => row.id === item.id);
+        if (item.row?.hub || item.old?.hub) {
+          changeList.push(t("Changed row suggestions for {viewer}", { viewer: name }));
+          continue;
+        }
         const row = nameOf(draftRow ?? savedRow);
         const before = savedRow ? effectiveRow(saved, savedRow, edit.viewer).placement : undefined;
         const after = draftRow ? effectiveRow(draft, draftRow, edit.viewer).placement : undefined;
@@ -2369,10 +2375,38 @@ function PageEditor({
     );
   };
 
+  const isResolvedPick = (row: PreviewRow) =>
+    rowOf(row.rowId)?.source.kind === "picked-by-ether" && isOnPreviewPage(row);
+
+  const stopPicking = (row: PreviewRow, viewer: number) => {
+    update((page) => {
+      const variant = variantFor(page, viewer);
+      return {
+        ...page,
+        variants: [
+          ...(page.variants ?? []).filter((entry) => entry.viewer !== viewer),
+          {
+            ...variant,
+            viewer,
+            rows: [
+              ...(variant?.rows ?? []).filter((entry) => entry.hub !== row.hubId),
+              { hub: row.hubId, placement: { mode: "hide", audience: { mode: "everyone" } } },
+            ],
+          },
+        ],
+      };
+    });
+  };
+
   const hideForShownViewer = (row: PreviewRow) => {
     if (!shownViewerId || !draft) return;
     const viewer = shownViewerId;
     const base = rowOf(row.rowId);
+    if (isResolvedPick(row)) {
+      setHidePreview(null);
+      chooseScope("viewer", { run: () => stopPicking(row, viewer) });
+      return;
+    }
     if (base) {
       if (preview && effectiveRow(draft, base, viewer).placement.mode !== "hide") {
         setHidePreview({ context: dedupeContext, before: preview, row: base.id });
@@ -2408,6 +2442,19 @@ function PageEditor({
     const source = sourceByKind.get(row.kind);
     return split ? row.title : previewRowName(row, stored?.name ? undefined : source?.title);
   };
+  const pickedHideLabel = (row: PreviewRow, viewer: string) =>
+    t("Stop picking {row} for {viewer}", { row: row.title, viewer });
+
+  const drawerBase = rowOf(drawerRow?.id);
+  const drawerOwnRow = isViewerOnlyRow(drawerBase, editingFor);
+  const drawerPick = drawerItem && isResolvedPick(drawerItem.row) ? drawerItem.row : undefined;
+  const removeOpen = () => {
+    if (drawer?.kind !== "edit") return;
+    if (editingFor && drawerPick && !drawerOwnRow) stopPicking(drawerPick, editingFor);
+    else removeStoredRow(drawer.rowId);
+    closeDrawer();
+  };
+
   const movePositions = listRows.map(({ row }) => ({
     key: row.hubId,
     title: rowTitle(row, rowOf(row.rowId)),
@@ -2431,7 +2478,19 @@ function PageEditor({
         variantFor(previewPage, shownViewerId)?.rows.some(
           (override) => override.row === stored.id && override.placement,
         ));
-    const removeForEveryone = Boolean(stored && stored.placement.audience.mode !== "only");
+    const ownRow = isViewerOnlyRow(stored, editingFor);
+    const removeForEveryone = editingFor == null && stored?.placement.audience.mode !== "only";
+    const previewAs = row.previewAs ? viewerById.get(row.previewAs) : undefined;
+    const hideLabel =
+      !shownName || ownRow
+        ? undefined
+        : scopedMode === "hide"
+          ? t("Show again")
+          : isResolvedPick(row)
+            ? pickedHideLabel(row, shownName)
+            : rotatingSources.has(row.kind)
+              ? t("Hide the whole row for {viewer} (others keep it)", { viewer: shownName })
+              : t("Hide for {viewer} (others keep it)", { viewer: shownName });
     return (
       <div>
         {dirty && backfilled?.row.hubId === row.hubId ? (
@@ -2450,7 +2509,6 @@ function PageEditor({
         <PageRowView
           item={item}
           title={title}
-          rotating={rotatingSources.has(row.kind)}
           position={item.position}
           pageRow={
             rowOf(row.rowId) ? (scopedMode === "hide" ? placement : editPlacement) : undefined
@@ -2493,10 +2551,11 @@ function PageEditor({
           onHide={() => hideForShownViewer(row)}
           removeForEveryone={removeForEveryone}
           pageName={pageName}
-          onRemove={() => {
-            if (row.rowId) removeStoredRow(row.rowId, removeForEveryone ? null : editingFor);
-          }}
-          hideFor={shownName}
+          onRemove={
+            editingFor == null || ownRow ? () => row.rowId && removeStoredRow(row.rowId) : undefined
+          }
+          hideLabel={hideLabel}
+          previewAsName={previewAs ? viewerName(previewAs) : undefined}
           onReset={
             shownViewerId && row.rowId && draft && hasOverride(draft, shownViewerId, row.rowId)
               ? () => update((p) => clearOverride(p, shownViewerId, row.rowId!))
@@ -2554,7 +2613,7 @@ function PageEditor({
               : t("Changing {page} for everyone", { page: pageName })}
             {!canReorder ? (
               <p className="mt-0.5 text-xs font-normal text-fg-muted">
-                {t("Row order is the same for everyone. Switch to Everyone to move rows.")}
+                {t("Moving rows changes the shared order. Switch to Everyone to move them.")}
               </p>
             ) : null}
           </div>
@@ -2580,7 +2639,11 @@ function PageEditor({
         </Button>
       ) : null}
       {shownViewer ? (
-        <details className="mb-3 rounded-lg border border-border px-3 py-2 text-sm">
+        <details
+          key={shownViewer.id}
+          open
+          className="mb-3 rounded-lg border border-border px-3 py-2 text-sm"
+        >
           <summary className="cursor-pointer font-medium">{t("Viewer access")}</summary>
           {!editingViewer && shownName ? (
             <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -2740,6 +2803,16 @@ function PageEditor({
         </div>
       ) : (
         <div className="space-y-2">
+          {listRows.length > 0 ? (
+            <InsertGap
+              at={1}
+              onAdd={(position) => withScope(() => openAdd(position, 0))}
+              active={drawer?.kind === "add" && drawer.beforeIndex === 0}
+              onDrop={canReorder ? () => dropBefore(dragRowKey(listRows[0]!.row)) : undefined}
+              dropBeforeKey={canReorder ? dragRowKey(listRows[0]!.row) : undefined}
+              dropTarget={pointerOver === dragRowKey(listRows[0]!.row)}
+            />
+          ) : null}
           {listRows.map((item, index) => {
             const next = listRows[index + 1];
             const beforeKey = next ? dragRowKey(next.row) : "";
@@ -3131,6 +3204,13 @@ function PageEditor({
             : undefined
         }
         onRemove={removeOpen}
+        removeLabel={
+          drawerOwnRow
+            ? t("Remove row")
+            : drawerPick && editingViewer
+              ? pickedHideLabel(drawerPick, viewerName(editingViewer))
+              : undefined
+        }
         onChangeSource={changeSource}
         onTab={(tab) => drawer && setDrawer({ ...drawer, tab })}
       />

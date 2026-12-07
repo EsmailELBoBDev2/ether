@@ -32,6 +32,40 @@ func pageVisibleIDs(rows []core.HomeRow) []string {
 	return out
 }
 
+func TestPickedSlotSkipsHiddenViewerHub(t *testing.T) {
+	first := prow(KindPickedByEther, core.PlacementAuto, 0)
+	first.ID = "rfirst"
+	second := first
+	second.ID = "rsecond"
+	rows := []core.HomeRow{
+		pageServedRow("home.top10.today", KindTop10Today, 10),
+		pageServedRow("home.popular", KindPopular, 5),
+		pageServedRow("home.trending", KindTrending, 5),
+	}
+	page := core.RowPage{
+		Key: core.PageHome, ListOrder: true, Rows: []core.Row{first, second},
+		Variants: []core.PageVariant{{Viewer: 1, Rows: []core.RowOverride{{
+			Hub: "home.top10.today", Placement: &core.RowPlacement{Mode: core.PlacementHide},
+		}}}},
+	}
+	for _, tt := range []struct {
+		viewer int64
+		want   []string
+	}{
+		{1, []string{"home.popular", "home.trending"}},
+		{2, []string{"home.top10.today", "home.popular"}},
+	} {
+		pl := compilePage(page, true, tt.viewer, nil)
+		got := arrangeListRows(rows, pl, tt.viewer, core.HubContext{}, nil, nil)
+		if ids := pageVisibleIDs(got); !slices.Equal(ids, tt.want) {
+			t.Fatalf("viewer %d: visible rows = %v, want %v", tt.viewer, ids, tt.want)
+		}
+		if got[0].RowID != first.ID || got[1].RowID != second.ID {
+			t.Fatalf("viewer %d: expected both Picked slots to stay filled", tt.viewer)
+		}
+	}
+}
+
 func TestMissingPinKeepsRoomForAutomaticRows(t *testing.T) {
 	first := &rule{Slot: 1, Mode: core.PlacementPinned}
 	missing := &rule{Slot: 2, Mode: core.PlacementPinned}

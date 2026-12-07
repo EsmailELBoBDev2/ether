@@ -864,7 +864,13 @@ export default function CollectionEditor() {
               disabled={saving || (!dirty && !isNew)}
             >
               <Save size={15} />{" "}
-              {saving ? t("Saving…") : fromTemplates ? t("Save & back to Templates") : t("Save")}
+              {saving
+                ? t("Saving…")
+                : fromTemplates
+                  ? homeSlot
+                    ? t("Save & back to Home Screens")
+                    : t("Save & back to Templates")
+                  : t("Save")}
             </Button>
             {summary && (!savedId || dirty) && (
               <Button

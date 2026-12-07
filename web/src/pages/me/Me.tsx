@@ -158,7 +158,9 @@ export default function Me() {
 
   useEffect(() => {
     let stop = false;
-    fetch("/ether/api/bootstrap")
+    fetch("/ether/api/bootstrap", {
+      headers: { Accept: "application/json", "X-Requested-With": "XMLHttpRequest" },
+    })
       .then((res) => (res.ok ? (res.json() as Promise<Bootstrap>) : null))
       .then((boot) => {
         if (stop) return;

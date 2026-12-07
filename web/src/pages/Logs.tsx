@@ -23,7 +23,15 @@ import { ActionMenu } from "../components/ActionMenu";
 import { ErrorPanel, LoadingRows } from "../components/feedback";
 import { Segmented } from "../components/fields";
 import { getLocale, localized, t, tn } from "../i18n";
-import { api, apiBlob, API_BASE, errorMessage, getToken, SESSION_HEADER } from "../lib/api";
+import {
+  api,
+  apiBlob,
+  API_BASE,
+  API_CALL_HEADERS,
+  errorMessage,
+  getToken,
+  SESSION_HEADER,
+} from "../lib/api";
 import { useDebouncedValue } from "../lib/hooks";
 import type { LogEntry } from "../lib/types";
 import { createStreamParser } from "../lib/stream";
@@ -84,11 +92,21 @@ export default function Logs() {
         const response = await fetch(
           API_BASE + "/logs/stream?" + new URLSearchParams({ level, q: query }),
           {
-            headers: { Accept: "text/event-stream", [SESSION_HEADER]: getToken() ?? "" },
+            headers: {
+              ...API_CALL_HEADERS,
+              Accept: "text/event-stream, application/json",
+              [SESSION_HEADER]: getToken() ?? "",
+            },
+            redirect: "manual",
             signal: ctl.signal,
           },
         );
-        if (response.status === 401 || response.status === 403) return;
+        if (
+          response.status === 401 ||
+          response.status === 403 ||
+          response.type === "opaqueredirect"
+        )
+          return;
         if (!response.ok || !response.body) throw new Error(response.statusText);
         const reader = response.body.getReader();
         const decoder = new TextDecoder();

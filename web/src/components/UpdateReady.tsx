@@ -1,6 +1,7 @@
 import { Button } from "@braedonsaunders/appkit-ui";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
+import { API_CALL_HEADERS } from "../lib/api";
 
 const POLL_MS = 20_000;
 
@@ -24,7 +25,10 @@ export function UpdateReady({ bootVersion }: { bootVersion?: string | null } = {
     let cancelled = false;
     const tick = async () => {
       try {
-        const res = await fetch("/ether/api/bootstrap");
+        const res = await fetch("/ether/api/bootstrap", {
+          headers: API_CALL_HEADERS,
+          redirect: "manual",
+        });
         if (!res.ok || cancelled) return;
         const boot = (await res.json()) as { version?: string };
         const next = boot.version ?? "";

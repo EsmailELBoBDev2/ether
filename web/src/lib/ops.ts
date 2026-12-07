@@ -1,5 +1,5 @@
 import { t } from "../i18n";
-import { API_BASE, ApiError, apiFetch, getToken, SESSION_HEADER } from "./api";
+import { API_BASE, API_CALL_HEADERS, ApiError, apiFetch, getToken, SESSION_HEADER } from "./api";
 
 // ---- Startup status ---------------------------------------------------------
 
@@ -53,7 +53,12 @@ export interface StartupStatus {
 export async function startupStatus(signal?: AbortSignal): Promise<StartupStatus> {
   let res: Response;
   try {
-    res = await fetch(API_BASE + "/startup-status", { cache: "no-store", signal });
+    res = await fetch(API_BASE + "/startup-status", {
+      cache: "no-store",
+      headers: API_CALL_HEADERS,
+      redirect: "manual",
+      signal,
+    });
   } catch (e) {
     if (e instanceof DOMException && e.name === "AbortError") throw e;
     throw new ApiError(0, "network", t("Can't reach Ether"));

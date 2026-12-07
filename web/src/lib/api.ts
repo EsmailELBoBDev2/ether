@@ -241,12 +241,20 @@ export function sessionXhrSetup(xhr: XMLHttpRequest, url: string): void {
   if (token && isConsoleApiUrl(url)) xhr.setRequestHeader(SESSION_HEADER, token);
 }
 
+/**
+ * Marks a console request as an API call. An auth proxy in front of the
+ * console (oauth2-proxy, Authelia) then answers an expired session with 401
+ * instead of redirecting to its sign-in page; a polled redirect would start a
+ * new proxy sign-in on every tick.
+ */
+export const API_CALL_HEADERS = {
+  Accept: "application/json",
+  "X-Requested-With": "XMLHttpRequest",
+} as const;
+
 function authHeaders(init: RequestInit, withSession = true): Headers {
   const headers = new Headers(init.headers);
-  // An auth proxy in front of the console (oauth2-proxy, Authelia) answers an
-  // expired session with 401 instead of a redirect to its sign-in page only
-  // when the request says it is an API call.
-  headers.set("X-Requested-With", "XMLHttpRequest");
+  headers.set("X-Requested-With", API_CALL_HEADERS["X-Requested-With"]);
   const token = getToken();
   if (token && withSession) headers.set(SESSION_HEADER, token);
   const method = (init.method ?? "GET").toUpperCase();
@@ -262,7 +270,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   let res: Response;
   try {
     const headers = authHeaders(init);
-    if (!headers.has("Accept")) headers.set("Accept", "application/json");
+    if (!headers.has("Accept")) headers.set("Accept", API_CALL_HEADERS.Accept);
     res = await fetch(API_BASE + path, { ...init, headers });
   } catch (e) {
     if (isAbort(e)) throw e;

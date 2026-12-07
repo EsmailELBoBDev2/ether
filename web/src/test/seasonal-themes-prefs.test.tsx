@@ -70,4 +70,33 @@ describe("SeasonalThemes", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(container.textContent).toBe("");
   });
+
+  it("keeps a locked occasion on, even with every theme off", async () => {
+    const locked = {
+      key: "p/mascot",
+      pluginId: "p",
+      id: "mascot",
+      name: "Mascot",
+      active: true,
+      locked: true,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ allOff: true, off: ["p/mascot"], choices: [...choices, locked] }),
+            {
+              status: 200,
+            },
+          ),
+      ),
+    );
+    render(<SeasonalThemes token="viewer-token" />);
+    const box = await screen.findByRole("checkbox", { name: /Mascot/ }, WAIT);
+    expect(box).toBeChecked();
+    expect(box).toBeDisabled();
+    expect(screen.getByText("Always on")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: /Halloween/ })).toBeNull();
+  });
 });

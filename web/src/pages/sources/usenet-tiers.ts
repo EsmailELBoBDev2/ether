@@ -1,74 +1,119 @@
-import { t } from "../../i18n";
+import type { DropPosition } from "../../components/Sortable";
 
 /** The fields of a Usenet provider that decide its place in the tiers. */
-export type Tiered = { id: string; priority: number; backfill: boolean; enabled: boolean };
+export type Tiered = { id: string; priority: number; backfill: boolean };
 
-/**
- * Display and request order: regular accounts before backfill accounts, then by
- * priority. Equal keys keep their saved order, so a shared tier never shuffles.
- */
+/** Regular accounts before backfill accounts. Equal keys keep their saved order. */
 export function sortTiers<T extends Tiered>(list: T[]): T[] {
-  return list
-    .map((p, i) => ({ p, i }))
-    .sort(
-      (a, b) =>
-        Number(a.p.backfill) - Number(b.p.backfill) || a.p.priority - b.p.priority || a.i - b.i,
-    )
-    .map(({ p }) => p);
+  return [...list].sort(
+    (a, b) => Number(a.backfill) - Number(b.backfill) || a.priority - b.priority,
+  );
 }
 
-/** True when two or more enabled, non-backfill accounts share this one's priority. */
-export function isPooled(p: Tiered, list: Tiered[]): boolean {
-  if (p.backfill || !p.enabled) return false;
-  return list.filter((o) => o.enabled && !o.backfill && o.priority === p.priority).length >= 2;
+function sameTier(a: Tiered, b: Tiered): boolean {
+  return a.backfill === b.backfill && a.priority === b.priority;
 }
 
-/** Row label: the account's actual priority, and whether it shares that tier. */
-export function tierRole(p: Tiered, list: Tiered[], balanced: boolean): string {
-  if (p.backfill) return t("Backfill");
-  if (balanced) return t("Shares load");
-  return isPooled(p, list)
-    ? t("Priority {number} · Pooled", { number: p.priority })
-    : t("Priority {number}", { number: p.priority });
+/** Consecutive equal priorities are presented together, including disabled members. */
+export function groupTiers<T extends Tiered>(sorted: T[]): T[][] {
+  const groups: T[][] = [];
+  for (const provider of sorted) {
+    const last = groups.at(-1);
+    if (last && sameTier(last[0]!, provider)) last.push(provider);
+    else groups.push([provider]);
+  }
+  return groups;
 }
 
 /**
- * Priorities after `next` (the new row order) replaced `prev`, with `movedId`
- * the row the owner moved. Accounts that were not moved keep their priority, so
- * shared tiers survive a reorder instead of being renumbered 0, 1, 2, ...
- *
- * - When the moved account and everything it passed each hold a priority of
- *   their own (and none is fixed by the sources file), the priorities of that
- *   stretch swap places, like the old one-account-per-priority behaviour.
- * - Otherwise the moved account joins the tier of the account it was dropped
- *   next to (the one it moved onto) and takes its priority.
+ * Make room for a distinct tier. Reuse the existing gap if possible, or shift
+ * only the editable tiers in the way. A tier containing a fixed account stays put.
  */
+function insertTier<T extends Tiered>(
+  groups: T[][],
+  moved: T,
+  at: number,
+  locked: (id: string) => boolean,
+): T[] | undefined {
+  const before = groups[at - 1]?.[0]?.priority;
+  const after = groups[at]?.[0]?.priority;
+  const existing = moved.priority;
+  const low = before === undefined ? Math.min(0, existing) : before + 1;
+  const high = after === undefined ? Infinity : after - 1;
+  if (low <= high) {
+    const priority = Math.max(low, Math.min(existing, high));
+    return [...groups.slice(0, at), [{ ...moved, priority }], ...groups.slice(at)].flat();
+  }
+
+  // Adjacent saved priorities leave no gap. Try making room on either side.
+  for (const direction of [1, -1] as const) {
+    const priority = direction === 1 ? low : high;
+    const next = [...groups];
+    let required = priority + direction;
+    let i = direction === 1 ? at : at - 1;
+    while (i >= 0 && i < groups.length) {
+      const tier = groups[i]!;
+      if ((tier[0]!.priority - required) * direction >= 0) break;
+      if (tier.some((p) => locked(p.id))) break;
+      next[i] = tier.map((p) => ({ ...p, priority: required }));
+      required += direction;
+      i += direction;
+    }
+    const blocked = groups[i]?.[0];
+    if (blocked && (blocked.priority - required) * direction < 0) continue;
+    next.splice(at, 0, [{ ...moved, priority }]);
+    return next.flat();
+  }
+}
+
+/** A center drop joins a tier. An edge drop creates a separate position. */
 export function reprioritize<T extends Tiered>(
   prev: T[],
-  next: T[],
-  movedId: string,
+  moved: T,
+  target: T,
+  position: DropPosition,
   locked: (id: string) => boolean = () => false,
-): T[] {
-  const from = prev.findIndex((p) => p.id === movedId);
-  const to = next.findIndex((p) => p.id === movedId);
-  if (from < 0 || to < 0 || from === to) return next;
-  const lo = Math.min(from, to);
-  const hi = Math.max(from, to);
-  const stretch = prev.slice(lo, hi + 1);
-  // Backfill accounts always follow regular ones; a move across that line is a no-op.
-  if (stretch.some((p) => p.backfill !== stretch[0]!.backfill)) return prev;
-  const alone = (p: T) => prev.filter((o) => o.priority === p.priority).length === 1;
-  const swappable = stretch.every((p) => alone(p) && !locked(p.id));
-  if (swappable) {
-    const slots = stretch.map((p) => p.priority);
-    return next.map((p, i) => (i >= lo && i <= hi ? { ...p, priority: slots[i - lo]! } : p));
+): T[] | undefined {
+  if (moved.id === target.id || moved.backfill !== target.backfill || locked(moved.id)) return prev;
+  if (position === "onto") {
+    if (sameTier(moved, target)) return prev;
+    return sortTiers(
+      prev.map((p) => (p.id === moved.id ? { ...p, priority: target.priority } : p)),
+    );
   }
-  // Moving up lands before the target; moving down lands after it.
-  const target = next[to < from ? to + 1 : to - 1]!;
-  return next.map((p) => (p.id === movedId ? { ...p, priority: target.priority } : p));
+
+  const current = groupTiers(prev.filter((p) => p.backfill === moved.backfill));
+  const from = current.findIndex((tier) => sameTier(tier[0]!, moved));
+  const to = current.findIndex((tier) => sameTier(tier[0]!, target));
+  if (current[from]?.length === 1) {
+    const at = to + Number(position === "after") - Number(from < to);
+    if (from === at) return prev;
+    const lo = Math.min(from, at);
+    const hi = Math.max(from, at);
+    const stretch = current.slice(lo, hi + 1);
+    if (stretch.every((tier) => tier.every((p) => !locked(p.id)))) {
+      const priorities = stretch.map((tier) => tier[0]!.priority);
+      const [tier] = stretch.splice(from - lo, 1);
+      stretch.splice(at - lo, 0, tier!);
+      current.splice(
+        lo,
+        stretch.length,
+        ...stretch.map((group, i) => group.map((p) => ({ ...p, priority: priorities[i]! }))),
+      );
+      return sortTiers([...prev.filter((p) => p.backfill !== moved.backfill), ...current.flat()]);
+    }
+  }
+
+  const groups = groupTiers(prev.filter((p) => p.backfill === moved.backfill && p.id !== moved.id));
+  const at = groups.findIndex((tier) => sameTier(tier[0]!, target)) + Number(position === "after");
+  const next = insertTier(groups, moved, at, locked);
+  return next && sortTiers([...prev.filter((p) => p.backfill !== moved.backfill), ...next]);
 }
 
-/** Priority for a new account: after every regular account, as its own tier. */
-export function nextPriority(list: Tiered[]): number {
-  return list.reduce((max, p) => (p.backfill ? max : Math.max(max, p.priority + 1)), 0);
+/** Priority for a new account: after the other accounts of its kind. */
+export function nextPriority(list: Tiered[], backfill = false): number {
+  return list.reduce(
+    (max, p) => (p.backfill === backfill ? Math.max(max, p.priority + 1) : max),
+    0,
+  );
 }

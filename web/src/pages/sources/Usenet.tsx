@@ -11,27 +11,28 @@ import {
   Badge,
   Button,
   EmptyState,
+  Popover,
   Select,
   SettingsSection,
   Switch,
   confirmDialog,
   toast,
 } from "@braedonsaunders/appkit-ui";
-import { Network, Plus } from "lucide-react";
+import { Ellipsis, Network, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "../../app-context";
 import { MoreOptions } from "../../components/ConfigSection";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { SecretInput, TestButton } from "../../components/fields";
 import { Section } from "../../components/layout";
-import { SortableList } from "../../components/Sortable";
+import { SortableList, type DropPosition } from "../../components/Sortable";
 import { SettingsRow } from "../../components/SettingsRow";
 import { api, newId } from "../../lib/api";
 import { formatBytes, formatThroughput, isPlainObject } from "../../lib/format";
 import { useAsync } from "../../lib/hooks";
 import type { EtherConfig, UsenetProvider } from "../../lib/types";
 import { environmentLockNote } from "../settings/SchemaForm";
-import { nextPriority, reprioritize, sortTiers, tierRole } from "./usenet-tiers";
+import { groupTiers, nextPriority, reprioritize, sortTiers } from "./usenet-tiers";
 import { ReleaseHealthSettings } from "./ReleaseHealthSettings";
 import { PluginSourceCards, SourceCard, usenetFix } from "./cards";
 import {
@@ -46,6 +47,51 @@ import {
   useTests,
   type Errors,
 } from "./form";
+
+function PoolOptions({
+  name,
+  disabled,
+  onSeparate,
+}: {
+  name: string;
+  disabled: boolean;
+  onSeparate: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      align="end"
+      trigger={
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-8"
+          aria-label={t("More options: {title}", { title: name })}
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          <Ellipsis size={16} />
+        </Button>
+      }
+    >
+      <div className="grid p-1">
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={disabled}
+          onClick={() => {
+            setOpen(false);
+            onSeparate();
+          }}
+        >
+          {t("Use separately")}
+        </Button>
+      </div>
+    </Popover>
+  );
+}
 
 function blankProvider(priority: number): UsenetProvider {
   return {
@@ -224,6 +270,7 @@ export function UsenetProviders({
       : undefined;
   const config = useAsync(() => api.getSection<EtherConfig["usenet"]>("usenet"), [importVersion]);
   const seenAdd = useRef(0);
+  const savingOrder = useRef(false);
   const [repairDraft, setRepairDraft] = useState<NonNullable<
     EtherConfig["usenet"]["repair"]
   > | null>(null);
@@ -341,6 +388,7 @@ export function UsenetProviders({
     }
   }
   const open = (index: number, draft: UsenetProvider) => {
+    if (savingOrder.current) return;
     setErrors({});
     setError(null);
     reset(draft.id);
@@ -361,7 +409,12 @@ export function UsenetProviders({
       setErrors({ id: t("Required") });
       return;
     }
-    const { index, draft } = editing;
+    const { index, draft: edited } = editing;
+    const saved = providers.find((p) => p.id === edited.id);
+    const draft =
+      (saved?.backfill ?? false) !== edited.backfill
+        ? { ...edited, priority: nextPriority(providers, edited.backfill) }
+        : edited;
     const list =
       index < providers.length
         ? providers.map((p, j) => (j === index ? draft : p))
@@ -405,15 +458,43 @@ export function UsenetProviders({
     }
   }
 
-  async function reorder(list: typeof providers, movedId: string) {
+  async function saveOrder(next: typeof providers | undefined) {
+    if (savingOrder.current || saving) return;
+    if (!next) {
+      toast.error(t("Couldn't reorder providers"));
+      return;
+    }
+    if (next.every((p, i) => p.id === providers[i]?.id && p.priority === providers[i]?.priority))
+      return;
+    savingOrder.current = true;
     try {
-      const next = sortTiers(reprioritize(providers, list, movedId, isDeclaredSource));
-      if (next.every((p, i) => p.id === providers[i]?.id && p.priority === providers[i]?.priority))
-        return;
       await commit(next, t("Provider order saved"));
     } catch (e) {
       toastError(t("Couldn't reorder providers"), e);
+    } finally {
+      savingOrder.current = false;
     }
+  }
+
+  function drop(p: UsenetProvider, target: UsenetProvider, position: DropPosition) {
+    void saveOrder(reprioritize(providers, p, target, position, isDeclaredSource));
+  }
+
+  function separate(p: UsenetProvider, pool: UsenetProvider[]) {
+    const peer = pool.find((member) => member.id !== p.id)!;
+    const after = reprioritize(providers, p, peer, "after", isDeclaredSource);
+    void saveOrder(after ?? reprioritize(providers, p, peer, "before", isDeclaredSource));
+  }
+
+  function move(from: number, to: number) {
+    const p = providers[from]!;
+    const target = providers[to]!;
+    if (p.backfill === target.backfill && p.priority === target.priority) {
+      // Up/down buttons and keyboard dragging can still order rows within a pool.
+      if (!isDeclaredSource(p.id)) void saveOrder(swap(providers, from, to));
+      return;
+    }
+    drop(p, target, from < to ? "after" : "before");
   }
 
   const savedProvider = editing ? providers.find((p) => p.id === editing.draft.id) : undefined;
@@ -423,6 +504,10 @@ export function UsenetProviders({
   if (!cfg) return <LoadingRows rows={3} />;
 
   const balanced = cfg.loadMode === "balanced";
+  const groups = groupTiers(providers);
+  const poolByProvider = new Map(
+    groups.filter((g) => g.length > 1).flatMap((g) => g.map((p) => [p.id, g] as const)),
+  );
   const streamSettings = streamSpeed(cfg);
   // Not clamped per keystroke (typing 15 passes through 1); speedPatch
   // clamps on save.
@@ -441,11 +526,6 @@ export function UsenetProviders({
 
   return (
     <>
-      {!balanced && providers.length > 1 ? (
-        <p className="text-sm text-fg-muted">
-          {t("Drag a card to choose which account Ether tries first.")}
-        </p>
-      ) : null}
       <Section
         id="sources-usenet"
         title={t("Usenet providers")}
@@ -481,17 +561,50 @@ export function UsenetProviders({
             items={providers}
             getId={(p) => p.id}
             className="space-y-3"
-            onReorder={(next, { to }) => void reorder(next, next[to]!.id)}
+            onReorder={(_, { from, to }) => move(from, to)}
+            onDropAt={drop}
+            canDropAt={(p, target) => p.backfill === target.backfill}
+            renderRows={(rows) => {
+              let start = 0;
+              return groups.map((group) => {
+                const members = rows.slice(start, start + group.length);
+                start += group.length;
+                if (group.length === 1) return members[0];
+                return (
+                  <div
+                    key={group[0]!.id}
+                    role="group"
+                    aria-label={t("Used together")}
+                    className="rounded-xl border border-border bg-surface"
+                  >
+                    <div className="border-b border-border px-4 py-2 text-sm font-medium text-fg-muted">
+                      {t("Used together")}
+                    </div>
+                    <div className="divide-y divide-border">{members}</div>
+                  </div>
+                );
+              });
+            }}
             canDrag={(p) => !isDeclaredSource(p.id)}
             renderItem={(p, handle, i) => {
               const stat = live.find((s) => s.id === p.id);
               const label = providerName(p, i);
+              const pool = poolByProvider.get(p.id);
               return (
                 <SourceCard
                   name={label}
-                  position={i + 1}
+                  grouped={Boolean(pool)}
+                  actions={
+                    pool ? (
+                      <PoolOptions
+                        name={label}
+                        disabled={isDeclaredSource(p.id)}
+                        onSeparate={() => separate(p, pool)}
+                      />
+                    ) : undefined
+                  }
                   description={[
-                    tierRole(p, providers, balanced),
+                    p.backfill ? t("Backfill") : balanced ? t("Shares load") : "",
                     p.host ? `${p.host}:${p.port}` : t("No host"),
                     ...connectionText(stat, p.connections),
                     stat?.bytes ? t("{size} fetched", { size: formatBytes(stat.bytes) }) : "",
@@ -523,7 +636,7 @@ export function UsenetProviders({
                       label={label}
                       i={i}
                       n={providers.length}
-                      onMove={(d) => void reorder(swap(providers, i, i + d), p.id)}
+                      onMove={(d) => move(i, i + d)}
                       disabled={isDeclaredSource(p.id)}
                     />
                   }
@@ -548,9 +661,7 @@ export function UsenetProviders({
                 ? t(
                     "Every non-backfill account takes requests, the least busy first. Use this when you pay for several unlimited accounts.",
                   )
-                : t(
-                    "The first account takes every request it has room for; the next ones only take overflow.",
-                  )
+                : t("Accounts are tried in the order shown.")
             }
             control={
               <Select
@@ -847,7 +958,15 @@ export function UsenetProviders({
         open={editing !== null}
         onClose={close}
         title={isNew ? t("New provider") : name}
-        description={editing && !isNew ? tierRole(editing.draft, providers, balanced) : undefined}
+        description={
+          editing && !isNew
+            ? draft?.backfill
+              ? t("Backfill")
+              : balanced
+                ? t("Shares load")
+                : undefined
+            : undefined
+        }
         onSave={() => void save()}
         saving={saving}
         saveLabel={t("Save")}
@@ -925,16 +1044,6 @@ export function UsenetProviders({
                 "How many downloads Ether opens at once. 20 suits a typical plan. Lower it only if the provider cuts you off.",
               )}
               onChange={(n) => set({ connections: n })}
-            />
-            <NumRow
-              label={t("Priority")}
-              value={draft.priority}
-              min={0}
-              error={errors.priority}
-              help={t(
-                "Lower numbers are tried first. Accounts with the same priority share their connections as one pool.",
-              )}
-              onChange={(n) => set({ priority: Math.max(0, Math.trunc(n) || 0) })}
             />
             <BoolRow
               label={t("Backfill only")}

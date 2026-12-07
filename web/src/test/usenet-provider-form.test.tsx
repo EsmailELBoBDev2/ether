@@ -26,32 +26,27 @@ describe("Sources › Usenet provider form", () => {
     }, WAIT);
   });
 
-  it("saves two servers with the same priority and labels the row as pooled", async () => {
-    const { fake } = renderApp("/sources/usenet");
-    expect(await screen.findByText(/^Priority 0 · /, undefined, WAIT)).toBeVisible();
-    expect(screen.queryByText(/Pooled/)).toBeNull();
-
-    fireEvent.click(await screen.findByRole("button", { name: "Add a Usenet provider" }, WAIT));
-    const dialog = await screen.findByRole("dialog", {}, WAIT);
-    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Second news" } });
-    fireEvent.change(within(dialog).getByLabelText("Host"), {
-      target: { value: "news2.example.com" },
+  it("groups saved peers and can use a server separately", async () => {
+    const { fake } = renderApp("/sources/usenet", {}, (f) => {
+      const providers = f.state.config.usenet.providers!;
+      providers.push({ ...providers[0]!, id: "p3", name: "Second news" });
     });
-    const priority = within(dialog).getByLabelText("Priority") as HTMLInputElement;
-    expect(priority).toBeVisible();
-    expect(priority.value).toBe("1");
-    fireEvent.change(priority, { target: { value: "0" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    const group = await screen.findByRole("group", { name: "Used together" }, WAIT);
+    expect(within(group).getByRole("button", { name: "Edit Primary news" })).toBeVisible();
+    expect(within(group).getByRole("button", { name: "Edit Second news" })).toBeVisible();
+    fireEvent.click(within(group).getByRole("button", { name: "More options: Second news" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use separately" }, WAIT));
 
     await waitFor(() => {
-      const puts = calls(fake, "PUT", "/config/usenet");
-      const body = puts.at(-1)?.body as {
-        providers?: Array<{ name?: string; priority?: number; backfill?: boolean }>;
-      };
-      const regular = body.providers?.filter((p) => !p.backfill) ?? [];
-      expect(regular.map((p) => p.priority)).toEqual([0, 0]);
+      expect(calls(fake, "PUT", "/config/usenet").at(-1)?.body).toMatchObject({
+        providers: [
+          { id: "p1", priority: 0 },
+          { id: "p3", priority: 1 },
+          { id: "p2", priority: 1 },
+        ],
+      });
+      expect(screen.queryByRole("group", { name: "Used together" })).toBeNull();
     }, WAIT);
-    expect((await screen.findAllByText(/^Priority 0 · Pooled/, undefined, WAIT)).length).toBe(2);
   });
 
   it("exposes Connections directly when adding a new provider", async () => {
@@ -63,5 +58,6 @@ describe("Sources › Usenet provider form", () => {
     const connInput = within(dialog).getByLabelText("Connections") as HTMLInputElement;
     expect(connInput).toBeVisible();
     expect(connInput.value).toBe("20");
+    expect(within(dialog).queryByLabelText("Priority")).toBeNull();
   });
 });

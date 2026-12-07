@@ -1,4 +1,4 @@
-import { Button, Input } from "@braedonsaunders/appkit-ui";
+import { Button, Input, cn } from "@braedonsaunders/appkit-ui";
 import { Eye, Pencil } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { DragHandle, type DragHandleProps } from "../../components/Sortable";
@@ -85,10 +85,14 @@ export function SourceCard({
   order,
   handle,
   logo,
+  grouped = false,
+  actions,
 }: {
   name: string;
   /** 1-based place in the try order. */
-  position: number;
+  position?: number;
+  grouped?: boolean;
+  actions?: ReactNode;
   description?: ReactNode;
   meta?: ReactNode;
   notice?: string | null;
@@ -103,7 +107,12 @@ export function SourceCard({
 }) {
   const hasDetails = Boolean(description || notice || problem);
   return (
-    <article className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-2 rounded-xl border border-border bg-surface p-3.5 sm:gap-x-3 sm:gap-y-1 sm:p-4">
+    <article
+      className={cn(
+        "grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-2 p-3.5 sm:gap-x-3 sm:gap-y-1 sm:p-4",
+        !grouped && "rounded-xl border border-border bg-surface",
+      )}
+    >
       <div className="col-start-1 row-start-1 flex shrink-0 items-center gap-2 sm:row-span-2">
         {handle ? (
           <DragHandle handle={handle} label={t("Drag to reorder {name}", { name })} />
@@ -111,7 +120,9 @@ export function SourceCard({
         <SourceMark name={name} logo={logo} compact />
       </div>
       <div className="col-start-2 row-start-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 self-center">
-        <span className="text-xs font-medium tabular-nums text-fg-subtle">{position}</span>
+        {position !== undefined ? (
+          <span className="text-xs font-medium tabular-nums text-fg-subtle">{position}</span>
+        ) : null}
         <h3 className="font-semibold text-fg">{name}</h3>
         {meta}
       </div>
@@ -121,6 +132,7 @@ export function SourceCard({
           {fileLocked ? <Eye size={13} /> : <Pencil size={13} />}
           <span className="hidden sm:inline">{fileLocked ? t("View") : t("Edit")}</span>
         </Button>
+        {actions}
       </div>
       {hasDetails ? (
         <div className="col-span-full row-start-2 min-w-0 sm:col-span-1 sm:col-start-2">

@@ -219,7 +219,7 @@ describe("Sources", () => {
     expect(screen.getByRole("button", { name: "Edit Block account" })).toBeInTheDocument();
   });
 
-  it("reorders providers without renumbering shared priorities", async () => {
+  it("moves a separate provider past a pool without joining it", async () => {
     const { fake } = renderApp("/sources/usenet", {}, (f) => {
       const providers = f.state.config.usenet.providers!;
       const base = providers[0]!;
@@ -238,10 +238,10 @@ describe("Sources", () => {
         providers: { id: string; priority: number }[];
       }
     ).providers;
-    // Last news joins the pooled tier; the untouched servers keep their priorities.
+    // Last news moves before the pool, which keeps its two members.
     expect(Object.fromEntries(saved.map((p) => [p.id, p.priority]))).toEqual({
-      p1: 0,
-      p3: 0,
+      p1: 5,
+      p3: 5,
       p4: 0,
       p2: 1,
     });

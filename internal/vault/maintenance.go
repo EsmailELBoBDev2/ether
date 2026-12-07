@@ -103,6 +103,11 @@ func (v *library) MigrateDir(ctx context.Context, dir string) error {
 			log.Info("vault migration progress", "done", seen, "total", total, "moved", moved, "setAside", setAside, "failed", remaining)
 		}
 	}
+	if moved > 0 {
+		if e := v.write(ctx, func(tx *sql.Tx) error { return v.evict(ctx, tx) }); e != nil {
+			return e
+		}
+	}
 	log.Info("vault migration pass finished", "total", total, "moved", moved, "setAside", setAside, "failed", remaining)
 	if fail != nil {
 		fail.Remaining = remaining
@@ -134,7 +139,8 @@ func (v *library) migrateOne(ctx context.Context, path, id string) error {
 		return e
 	}
 	if !ok || !v.sameNZB(ctx, k, want) {
-		if k, e = v.Put(ctx, PutRequest{NZB: b, Source: "legacy:nzb", Release: core.Release{IndexerID: LegacyAliasIndexer, ID: id}}); e != nil {
+		// Keep the new frame live until the legacy copy has been verified.
+		if k, e = v.put(ctx, PutRequest{NZB: b, Source: "legacy:nzb", Release: core.Release{IndexerID: LegacyAliasIndexer, ID: id}}, false); e != nil {
 			if errors.Is(e, invalid) {
 				return fmt.Errorf("%w: %v", errUnreadableNZB, e)
 			}

@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func recordKey(r *Record) Key {
@@ -146,6 +147,10 @@ func first(a []int) int {
 	return 0
 }
 func (v *library) Put(ctx context.Context, p PutRequest) (Key, error) {
+	return v.put(ctx, p, true)
+}
+
+func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, error) {
 	r := Record{Name: p.Release.Name, Kind: KindUsenet}
 	var size int64
 	segments := 0
@@ -312,7 +317,7 @@ func (v *library) Put(ctx context.Context, p PutRequest) (Key, error) {
 					return e
 				}
 			}
-			if r.Kind == KindUsenet && p.Release.IndexerID != LegacyAliasIndexer && p.Release.IndexerID != IndexerID {
+			if r.Kind == KindUsenet && p.Release.IndexerID != LegacyAliasIndexer && p.Release.IndexerID != IndexerID && p.Release.IndexerID != "import:arr" {
 				_, e = tx.ExecContext(ctx, `UPDATE vault_releases SET cache_id=? WHERE key=? AND cache_id=''`, cacheID, k)
 				if e != nil {
 					return e
@@ -321,10 +326,10 @@ func (v *library) Put(ctx context.Context, p PutRequest) (Key, error) {
 		}
 		if write {
 			if v.Events != nil && v.capBytes.Load() > 0 {
-				_ = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0), count(*) FROM vault_releases WHERE dead=0 AND kind<>'usenet'`).Scan(&quotaUsed, &quotaCount)
+				_ = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0), count(*) FROM vault_releases WHERE dead=0`).Scan(&quotaUsed, &quotaCount)
 			}
-			if err := v.evict(ctx, tx); err != nil {
-				return err
+			if enforceCap {
+				return v.evict(ctx, tx)
 			}
 		}
 		return nil
@@ -361,16 +366,72 @@ func (v *library) emitPayloadMissing(ctx context.Context, k Key, packID string) 
 		TitleKey: titleKey,
 	}, events.WithCorrelation(events.Correlation{TitleID: titleKey}))
 }
+
+// quotaEvicted distinguishes deliberate eviction from historical NZB
+// tombstones, which still suppress repeat grabs.
+const quotaEvicted = 2
+
 func (v *library) evict(ctx context.Context, tx *sql.Tx) error {
-	var total int64
-	if e := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0) FROM vault_releases WHERE dead=0 AND kind<>'usenet'`).Scan(&total); e != nil {
-		return e
-	}
 	limit := v.capBytes.Load()
-	if limit <= 0 || total <= limit {
+	if limit <= 0 {
 		return nil
 	}
-	_, e := tx.ExecContext(ctx, `UPDATE vault_releases SET dead=1 WHERE key IN (SELECT key FROM (SELECT key,sum(len) OVER(ORDER BY CASE WHEN uses<=1 THEN 0 ELSE 1 END,last_used,key) - len AS prior FROM vault_releases WHERE dead=0 AND kind<>'usenet') v WHERE prior<?)`, total-limit)
+	var total int64
+	if e := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0) FROM vault_releases WHERE dead=0`).Scan(&total); e != nil {
+		return e
+	}
+	if total <= limit {
+		return nil
+	}
+
+	ids := []string{}
+	if v.PinnedReleases != nil {
+		pins, err := v.PinnedReleases(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, pin := range pins {
+			ids = append(ids, pin.ID)
+			if pin.Target != nil && pin.Target.PackID != "" {
+				ids = append(ids, pin.Target.PackID)
+			}
+			if key := KeyOf(pin); key != "" {
+				ids = append(ids, string(key))
+			}
+			if pin.ContentID != "" {
+				ids = append(ids, pin.ContentID)
+			}
+			if pin.InfoHash != "" {
+				ids = append(ids, string(TorrentKey(strings.ToLower(pin.InfoHash))))
+			}
+		}
+	}
+	pinned, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	pinRows := `SELECT value FROM json_each(?)`
+	if store.DialectOf(v.DB) == store.Postgres {
+		pinRows = `SELECT jsonb_array_elements_text(CAST(? AS jsonb))`
+	}
+	_, e := tx.ExecContext(ctx, `
+		WITH pin_ids(id) AS (`+pinRows+`),
+		protected(key) AS (
+			SELECT a.key FROM pin_ids p JOIN vault_aliases a ON a.release_id=p.id
+		),
+		candidates AS (
+			SELECT r.key, sum(r.len) OVER (
+				ORDER BY CASE WHEN r.uses<=1 THEN 0 ELSE 1 END,r.last_used,r.key
+			) - r.len AS prior
+			FROM vault_releases r
+			WHERE r.dead=0 AND r.owner_match=0 AND r.source<>'import:arr'
+			  AND NOT EXISTS (SELECT 1 FROM vault_aliases a WHERE a.key=r.key AND a.indexer_id='import:arr')
+			  AND NOT EXISTS (SELECT 1 FROM protected p WHERE p.key=r.key)
+			  AND NOT EXISTS (SELECT 1 FROM pin_ids p
+			                  WHERE p.id IN (r.key,'vault-'||r.key,'vault-record:'||r.key,NULLIF(r.cache_id,'')))
+		)
+		UPDATE vault_releases SET dead=? WHERE key IN (SELECT key FROM candidates WHERE prior<?)`,
+		string(pinned), quotaEvicted, total-limit)
 	return e
 }
 func members(ctx context.Context, tx *sql.Tx, k Key, m []Member) error {

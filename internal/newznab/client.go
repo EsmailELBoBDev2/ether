@@ -3357,7 +3357,14 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 		if !ok || err != nil {
 			return nil, err
 		}
-		return read(key)
+		body, err := read(key)
+		if errors.Is(err, vault.ErrNotFound) {
+			// The quota may have evicted this record after the alias lookup.
+			if _, stillKept, lookupErr := c.vault.ByAlias(ctx, source, id); !stillKept && lookupErr == nil {
+				return nil, nil
+			}
+		}
+		return body, err
 	}
 	baseIDs := nzbReleaseIDs(r)
 	ids := baseIDs
@@ -3380,7 +3387,13 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 			return nil, err
 		}
 		if found {
-			return read(key)
+			body, err := read(key)
+			if errors.Is(err, vault.ErrNotFound) {
+				if _, stillKept, lookupErr := names.ByNZBName(ctx, r.Name, r.Size); !stillKept && lookupErr == nil {
+					return nil, nil
+				}
+			}
+			return body, err
 		}
 	}
 	for _, rid := range baseIDs {

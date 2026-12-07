@@ -2,6 +2,8 @@ package vault
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +17,63 @@ import (
 )
 
 const fixture = `<nzb><file subject="Movie.2020.mkv" poster="A"><groups><group>test</group></groups><segments><segment bytes="512" number="1">aa@a</segment><segment bytes="510" number="2">bb@b</segment><segment bytes="510" number="2">fill@c</segment></segments></file></nzb>`
+
+func TestQuotaEvictsNeverReplayedNZBBeforeReplayedTorrent(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	lib, err := Open(ctx, Options{
+		Dir: t.TempDir(), DB: db,
+		PinnedReleases: func(context.Context, *sql.Tx) ([]core.Release, error) {
+			return []core.Release{{ID: "pinned"}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(req PutRequest) Key {
+		t.Helper()
+		k, err := lib.Put(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	torrent := put(PutRequest{Torrent: &Torrent{InfoHash: "0123456789abcdef0123456789abcdef01234567"}})
+	if err := lib.Touch(ctx, torrent, true); err != nil {
+		t.Fatal(err)
+	}
+	pinned := put(PutRequest{
+		NZB:     []byte(strings.Replace(fixture, "aa@a", "pinned@a", 1)),
+		Release: core.Release{ID: "pinned", IndexerID: "indexer"},
+	})
+	unplayed := put(PutRequest{
+		NZB: []byte(fixture), Release: core.Release{ID: "unplayed", IndexerID: "indexer"},
+	})
+	var limit int64
+	if err := db.QueryRowContext(ctx, `SELECT sum(len) FROM vault_releases WHERE key IN (?,?)`, torrent, pinned).Scan(&limit); err != nil {
+		t.Fatal(err)
+	}
+	implementation := lib.(*library)
+	implementation.SetCapBytes(limit)
+	if err := implementation.write(ctx, func(tx *sql.Tx) error { return implementation.evict(ctx, tx) }); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := lib.Get(ctx, unplayed); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unplayed NZB: got %v, want ErrNotFound", err)
+	}
+	if key, found, err := lib.ByAlias(ctx, "indexer", "unplayed"); err != nil || found || key != "" {
+		t.Fatalf("evicted alias still resolves: key=%q found=%v err=%v", key, found, err)
+	}
+	for _, k := range []Key{torrent, pinned} {
+		if _, err := lib.Get(ctx, k); err != nil {
+			t.Fatalf("retained release %s: %v", k, err)
+		}
+	}
+	if stats, err := lib.Stats(ctx); err != nil || stats.Bytes != limit || stats.Releases != 2 {
+		t.Fatalf("stats after eviction: %+v, %v", stats, err)
+	}
+}
 
 func TestPackRecovery(t *testing.T) {
 	ctx := context.Background()

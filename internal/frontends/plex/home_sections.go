@@ -250,6 +250,9 @@ func (s *Server) preparePluginSectionHubs(ctx context.Context, pr *Request, sec 
 			if row.ScanTruncated {
 				mh.TotalSize = nil
 			}
+			if mh.More {
+				mh.HubKey = pageableHubKey(mh.HubKey, mh.Key)
+			}
 			plan.served[row.ID] = fh
 			return mh
 		}})
@@ -417,7 +420,10 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 				rem.ID = newID
 				s.rememberHub(ctx, pr, hubSpec{Hub: rem}, hc)
 				if strings.HasPrefix(mc.Hub[i].Key, "/hubs/items/") {
-					mc.Hub[i].Key = hubItemsKey(rem, hubCtx{section: sec.ID})
+					_, query, _ := strings.Cut(mc.Hub[i].Key, "?")
+					if shelfToken(query) == "" {
+						mc.Hub[i].Key = hubItemsKey(rem, hubCtx{section: sec.ID})
+					}
 					if mc.Hub[i].Layout == frontend.RowStyleWide && !mc.Hub[i].RankedTop10 {
 						mc.Hub[i].Key = wideShelfURL(mc.Hub[i].Key)
 					}

@@ -65,12 +65,18 @@ func capHubCards(row model.Hub, count int) model.Hub {
 	if len(row.Metadata) <= count {
 		return row
 	}
+	if !row.More {
+		row.TotalSize = model.Ptr(len(row.Metadata))
+	}
 	last := 0
 	row, _ = keepHubMetadata(row, func(model.Metadata) bool {
 		last++
 		return last <= count
 	})
 	row.More = true
+	if row.HubKey != "" && !strings.Contains(row.HubKey, "?") {
+		row.HubKey = pageableHubKey(row.HubKey, row.Key)
+	}
 	return row
 }
 

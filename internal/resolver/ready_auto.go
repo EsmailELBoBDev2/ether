@@ -102,6 +102,9 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 			!c.langOK || c.policy.Fallback > 0 || c.rel.OpensOnDemand() {
 			continue
 		}
+		if core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() && c.audioEvidence != core.AudioConfirmed {
+			continue
+		}
 		isPrepared := prepared != nil && prepared.Release.ID == c.rel.ID && len(prepared.NZB) > 0
 		if !isPrepared && prepared != nil && (c.rel.Info.Edition != baseline.rel.Info.Edition ||
 			c.trackPreference < baseline.trackPreference) {

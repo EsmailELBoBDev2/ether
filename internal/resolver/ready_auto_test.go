@@ -25,12 +25,16 @@ func (i *gatedReadyIndexer) SearchWith(ctx context.Context, _ core.SearchRequest
 }
 
 func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
-	for _, videoOff := range []bool{false, true} {
-		name := "encoder available keeps higher-scoring UHD"
-		if videoOff {
-			name = "disabled encoder uses SDR copy"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		videoOff       bool
+		preferredAudio bool
+	}{
+		{name: "encoder available keeps higher-scoring UHD"},
+		{name: "disabled encoder uses SDR copy", videoOff: true},
+		{name: "wrong audio waits for preferred language", preferredAudio: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				finish := make(chan struct{})
 				ctx, cancel := context.WithCancel(t.Context())
@@ -44,9 +48,10 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 				hd := vault.Entry{Key: "bt:ade449279c83427964987c34c28ee1256adf2e3c", Kind: vault.KindTorrent,
 					Name: "Dune 2021 BluRay 1080p DDP 5 1 x264-hallowed", Size: 12000 << 20, Health: vault.HealthOK}
 				hdID := vault.ReleaseFor(hd).ID
+				later := withParsed(rel("later", "Dune.2021.1080p.BluRay.x264.DUAL-C76", 14000))
 				ix := &gatedReadyIndexer{
 					finish:      finish,
-					fakeIndexer: fakeIndexer{releases: []core.Release{rel("later", "Dune.2021.1080p.BluRay.x264-LATER", 14000)}},
+					fakeIndexer: fakeIndexer{releases: []core.Release{later}},
 				}
 				s := New(ix, fakeHealth{}, nil, cfg, Options{
 					Now:   clock.now,
@@ -74,9 +79,17 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 				defer s.Close()
 				caps := appleTVCaps()
 				caps.Protocol = "vela"
-				caps.NoVideoTranscode = videoOff
+				caps.NoVideoTranscode = tc.videoOff
 				ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
-				ctx, _ = core.WithAudioSearch(ctx, func(core.Release) bool { return false })
+				ctx, search := core.WithAudioSearch(ctx, func(core.Release) bool { return false })
+				if tc.preferredAudio {
+					search.SetPreference(func(r core.Release, _ core.MediaInfo) core.AudioEvidence {
+						if r.ID == later.ID {
+							return core.AudioMultilingual
+						}
+						return core.AudioUnknown
+					})
+				}
 				decide := func(info core.MediaInfo, _ *core.Resolution) core.Decision {
 					if info.Video().Codec == "hevc" {
 						return core.Decision{Kind: core.DecisionTranscode, ToneMap: true}
@@ -97,8 +110,19 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 						&core.Resolution{Release: dv, NZB: []byte("stored-payload"), HealthVerified: true})
 				}()
 				synctest.Wait()
+				if tc.preferredAudio {
+					if got != nil || err != nil {
+						t.Fatalf("selected wrong audio before live results: %+v, %v", got, err)
+					}
+					close(finish)
+					synctest.Wait()
+					if err != nil || got == nil || got.Release.ID != later.ID {
+						t.Fatalf("after live search got %+v, %v, want %q", got, err, later.ID)
+					}
+					return
+				}
 				wantID, wantPayload := dv.ID, "stored-payload"
-				if videoOff {
+				if tc.videoOff {
 					wantID, wantPayload = hdID, "nzb:"+hdID
 				}
 				if err != nil || got == nil || got.Release.ID != wantID || string(got.NZB) != wantPayload {

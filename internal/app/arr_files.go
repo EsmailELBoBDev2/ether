@@ -110,12 +110,22 @@ func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []co
 			continue
 		}
 		fi, err := f.Stat()
-		_ = f.Close()
 		if err != nil {
+			_ = f.Close()
 			continue
 		}
 		name, size := filepath.Base(f.Name()), fi.Size()
-		if arrStreamLink(raw) || arrStreamLink(name) {
+		strm := arrStreamLink(raw) || arrStreamLink(name)
+		var grabID string
+		if strm && size <= maxArrSTRMBytes && a.arrDownloads != nil {
+			if link, err := readArrSTRM(f); err == nil {
+				if grabbed, owned, err := resolveArrSTRM(ctx, a, row.ID, link); owned && err == nil {
+					grabID = grabbed.ID
+				}
+			}
+		}
+		_ = f.Close()
+		if strm {
 			if size > maxArrSTRMBytes {
 				a.arrFileChecks.record(row, raw, unreachableArrFile{path: f.Name()})
 				continue
@@ -133,7 +143,7 @@ func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []co
 		}
 		guid := arrFileGUID(row, req.ArrTitleKey, season, episode, raw)
 		out = append(out, core.Release{ID: fmt.Sprintf("arr:%x", sha256.Sum256([]byte(guid))), GUID: guid,
-			Name: name, Indexer: row.Name, Protocol: "direct", Size: size, Info: info, Category: category,
+			Name: name, ArrGrabID: grabID, Indexer: row.Name, Protocol: "direct", Size: size, Info: info, Category: category,
 			TitleIDs: req.IDs, TitleIDsEchoed: true, PubDate: time.Now(), Grabs: 1_000_000,
 		})
 	}

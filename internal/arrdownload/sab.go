@@ -49,7 +49,11 @@ func (h Handler) sab(w http.ResponseWriter, r *http.Request, c Connection) {
 		g := Grab{Protocol: core.ProtocolUsenet, Category: r.Form.Get("cat")}
 		g.Name = r.Form.Get("nzbname")
 		if mode == "addfile" {
-			g.Name, g.Data, err = upload(r, "name")
+			var filename string
+			filename, g.Data, err = upload(r, "name")
+			if g.Name == "" {
+				g.Name = filename
+			}
 		} else {
 			g.URL = r.Form.Get("name")
 		}

@@ -169,6 +169,9 @@ func (s *Service) reuseVerifiedPlay(ctx context.Context, req core.ResolveRequest
 		return nil
 	}
 	c := ranked[0]
+	if core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() && c.audioEvidence != core.AudioConfirmed {
+		return nil
+	}
 	if c.identityWeak || c.identityConflict || c.audioUnverified || !pick.matches(c.rel) ||
 		s.checkReleaseChoice(ctx, c.rel, pick.nzb) != nil || ctx.Err() != nil {
 		return nil

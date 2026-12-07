@@ -246,7 +246,7 @@ func rankDevicePlayback(cands []candidate, mode, preferred string, menu bool, tr
 }
 
 func sameDevicePreferenceBand(a, b candidate, only bool) bool {
-	return a.localFirst == b.localFirst && a.identityWeak == b.identityWeak && a.audioUnverified == b.audioUnverified && a.trackPreference == b.trackPreference &&
+	return a.localFirst == b.localFirst && a.identityWeak == b.identityWeak && a.audioUnverified == b.audioUnverified && a.audioEvidence == b.audioEvidence && a.trackPreference == b.trackPreference &&
 		(only || a.policy.Fallback == b.policy.Fallback && a.langOK == b.langOK && a.bandwidth == b.bandwidth)
 }
 

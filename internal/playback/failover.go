@@ -190,6 +190,11 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 			return ok && len(releasepolicy.ProbedAudioLanguages(info.Streams)) > 0 &&
 				(!m.probedAudioAcceptable(s, profile, info) || probedRequiredAudioRejection(profile, s.title, rel, info, false) != "")
 		})
+		if len(wanted) > 0 && original != "" && releaseparse.LanguageMatch(wanted[0], original) == releaseparse.LanguageNoMatch {
+			audioSearch.SetPreference(func(rel core.Release, info core.MediaInfo) core.AudioEvidence {
+				return audioLanguageEvidence(rel, info, wanted[:1])
+			})
+		}
 	}
 	ctx, finishTrials := debrid.TrackPlayTrials(ctx)
 	defer func() {
@@ -243,7 +248,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 		}
 	}
 	if auto && res != nil && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
-		!s.caps.Download && s.caps.BroadcastBitrateKbps == 0 && !m.hasAuthoritativeAutoChoice(s, res.Release.ID) {
+		!s.caps.Download && s.caps.BroadcastBitrateKbps == 0 && !m.ownerChoiceCovers(s, res.Release.ID) {
 		if checker, ok := m.deps.Resolver.(interface {
 			RecheckPreparedAuto(context.Context, core.ResolveRequest, *core.Resolution) (*core.Resolution, error)
 		}); ok && !s.isKind() {
@@ -289,7 +294,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 			}
 		} else if ranker, ok := m.deps.Resolver.(interface {
 			BetterPreparedReleases(context.Context, core.ResolveRequest, core.QualityProfile, *core.Resolution, core.MediaInfo) []core.Release
-		}); ok {
+		}); ok && !m.hasAuthoritativeAutoChoice(s, res.Release.ID) {
 			u := m.effectiveResolveUser(ctx, s.user)
 			req := core.ResolveRequest{Title: s.title, Client: s.caps, User: &u}
 			var facts core.MediaInfo
@@ -772,7 +777,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 						}
 					}
 				} else if !checkedAudioPool && supportsAudioVerdicts && len(tried) == 0 &&
-					s.offlineOriginal == nil && !s.isKind() && s.caps.BroadcastReadyRelease == "" {
+					res.Release.ArrGrabID == "" && s.offlineOriginal == nil && !s.isKind() && s.caps.BroadcastReadyRelease == "" {
 					// Ask for the whole pool before excluding the prepared release.
 					// Exclusion retries skip feed and vault discovery.
 					if fallbackGen != nil {

@@ -101,6 +101,7 @@ type dvrLibrary struct {
 	// items is taken once at build: the sync runs in the background and
 	// must not read App fields that tests or shutdown may clear.
 	items *pluginitems.Service
+	libs  *libraries.Service
 
 	// register creates the libraries; registered records that it succeeded.
 	register   func(context.Context) error
@@ -122,7 +123,7 @@ func (a *App) buildDVRLibrary(ctx context.Context) {
 	}
 	kinds := a.pluginsRT.kindCatalog
 	root := func() string { return a.liveTVDVRSettings().Dir }
-	l := &dvrLibrary{a: a, store: dvr.NewStore(a.db, nil), items: a.pluginsRT.pluginitems}
+	l := &dvrLibrary{a: a, store: dvr.NewStore(a.db, nil), items: a.pluginsRT.pluginitems, libs: a.libraries}
 	l.register = func(ctx context.Context) error {
 		for _, k := range dvrKinds() {
 			_, err := kinds.RegisterHostKind(ctx, adapters.HostKind{PluginID: dvrLibraryPlugin, Kind: k, Root: root, Resolve: dvrResolve})
@@ -151,7 +152,7 @@ func (a *App) buildDVRLibrary(ctx context.Context) {
 func (l *dvrLibrary) registerOnce(ctx context.Context) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.registered {
+	if l.registered || l.register == nil {
 		return nil
 	}
 	if err := l.register(ctx); err != nil {
@@ -220,8 +221,8 @@ func (l *dvrLibrary) project(ctx context.Context, change dvr.Projection) error {
 	}
 	// An intentionally deleted library has no items to project. A delete
 	// can also arrive before the first recording was projected.
-	if l.a.libraries != nil {
-		_, err := l.a.libraries.ByPluginKind(ctx, dvrLibraryPlugin, kind)
+	if l.libs != nil {
+		_, err := l.libs.ByPluginKind(ctx, dvrLibraryPlugin, kind)
 		switch {
 		case errors.Is(err, libraries.ErrDeleted), change.Deleted && errors.Is(err, core.ErrNotFound):
 			return nil

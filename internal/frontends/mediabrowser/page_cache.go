@@ -129,6 +129,9 @@ func browseCacheKey(f frontend.PageFreshness, r *http.Request) string {
 		r.Header.Get("X-MediaBrowser-Token"),
 		r.Header.Get("X-Emby-Device-Id"),
 		r.Header.Get("X-Emby-Authorization"),
+		r.Header.Get("X-Emby-Client"),
+		r.Header.Get("X-Emby-Device-Name"),
+		r.Header.Get("User-Agent"),
 	}, "\n")))
 	return fmt.Sprintf("%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s|%s", f.Catalog, f.Config, f.Watch, f.Favorite, f.Hidden, f.Listed, f.Images, f.Grants, f.Accounts, f.Safety, f.Libraries, f.KindSync, f.Layout, f.Availability, r.URL.RequestURI(), hex.EncodeToString(sum[:8]), r.Header.Get("Accept-Language"))
 }

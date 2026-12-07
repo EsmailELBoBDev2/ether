@@ -185,6 +185,14 @@
     },
     {
       "protocol": "jellyfin",
+      "name": "Wholphin",
+      "identity": {"product": "Wholphin", "platform": "Android", "device": "Android TV"},
+      "devices": ["Android TV", "Google TV", "NVIDIA Shield"],
+      "directPlay": "reported",
+      "certification": "pending"
+    },
+    {
+      "protocol": "jellyfin",
       "name": "JellyCon",
       "devices": ["Kodi"],
       "directPlay": "open",
@@ -511,6 +519,13 @@
         {"field": "product", "op": "contains", "value": "emby for tv"},
         {"field": "product", "op": "contains", "value": "emby for android tv"}
       ]}
+    },
+    {
+      "id": "class-wholphin",
+      "role": "class",
+      "class": "tv",
+      "notes": "Wholphin is an Android TV Jellyfin app that can report plain Android.",
+      "match": {"field": "product", "op": "contains", "value": "wholphin"}
     },
     {
       "id": "class-emby-web",
@@ -947,23 +962,43 @@
       "class": "tv",
       "preset": "androidTV",
       "match": {
-        "all": [
+        "any": [
+          {"field": "product", "op": "contains", "value": "wholphin"},
           {
-            "any": [
-              {"field": "product", "op": "contains", "value": "android"},
+            "all": [
+              {"field": "product", "op": "notContains", "value": "web"},
               {
-                "all": [
-                  {"field": "product", "op": "equals", "value": "plezy"},
-                  {"field": "platform", "op": "equals", "value": "android"}
+                "any": [
+                  {"field": "platform", "op": "equals", "value": "android tv"},
+                  {"field": "platform", "op": "equals", "value": "androidtv"},
+                  {"field": "platform", "op": "equals", "value": "android-tv"},
+                  {"field": "platform", "op": "equals", "value": "google tv"},
+                  {"field": "platform", "op": "equals", "value": "googletv"},
+                  {"field": "platform", "op": "equals", "value": "google-tv"}
                 ]
               }
             ]
           },
           {
-            "any": [
-              {"field": "product", "op": "contains", "value": "tv"},
-              {"field": "device", "op": "contains", "value": "shield"},
-              {"field": "device", "op": "contains", "value": "tv"}
+            "all": [
+              {
+                "any": [
+                  {"field": "product", "op": "contains", "value": "android"},
+                  {
+                    "all": [
+                      {"field": "platform", "op": "equals", "value": "android"},
+                      {"field": "product", "op": "notContains", "value": "web"}
+                    ]
+                  }
+                ]
+              },
+              {
+                "any": [
+                  {"field": "product", "op": "contains", "value": "tv"},
+                  {"field": "device", "op": "contains", "value": "shield"},
+                  {"field": "device", "op": "contains", "value": "tv"}
+                ]
+              }
             ]
           }
         ]
@@ -1383,6 +1418,7 @@
             ]
           },
           {"field": "product", "op": "notContains", "value": "tv"},
+          {"field": "product", "op": "notContains", "value": "wholphin"},
           {"field": "device", "op": "notContains", "value": "shield"},
           {"field": "device", "op": "notContains", "value": "tv"}
         ]

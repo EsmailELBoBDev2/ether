@@ -225,10 +225,10 @@ func TestMultiLibraryPromotedHubsDedupesSubsetsAndCapsTotal(t *testing.T) {
 	// Restricted viewer allowed only Kids Movies (3) has no parent present, so its
 	// rows are neither suppressed nor suffixed.
 	_, _, _, kidHubs := decode("/hubs/promoted?contentDirectoryID=1,3,4,2&count=4&excludeContinueWatching=1", "X-Plex-Token", kidToken)
-	if len(kidHubs) != 2 {
-		t.Fatalf("kid-only viewer got %d hubs, want 2: %+v", len(kidHubs), kidHubs)
+	if len(kidHubs) != 3 || kidHubs[0].HubIdentifier != "movie.recentlyadded.3" {
+		t.Fatalf("kid-only viewer should get Recently Added and two recommendations: %+v", kidHubs)
 	}
-	if kidHubs[0].Title != "Top 10 for You" || kidHubs[1].Title != "Hidden Gems for You" {
+	if kidHubs[1].Title != "Top 10 for You" || kidHubs[2].Title != "Hidden Gems for You" {
 		t.Fatalf("kid-only viewer titles should stay unqualified: %+v", kidHubs)
 	}
 }

@@ -431,7 +431,9 @@ func (c *decodeProbeCache) probe(k decodeKey) (bool, string) {
 		}
 		return err == nil && (contains(args, "libsvtav1") || probeStderrClean(stderr.String()))
 	}
-	args := []string{"-f", "lavfi", "-i", "color=size=128x128:rate=25,format=" + pixel, "-frames:v", "2", "-an", "-c:v", enc, "-threads", "1", "-pix_fmt", pixel, "-profile:v", profile}
+	// 256x256 clears every hardware decoder's minimum frame size; NVDEC
+	// rejects HEVC narrower than 144 pixels.
+	args := []string{"-f", "lavfi", "-i", "color=size=256x256:rate=25,format=" + pixel, "-frames:v", "2", "-an", "-c:v", enc, "-threads", "1", "-pix_fmt", pixel, "-profile:v", profile}
 	switch enc {
 	case "libx264":
 		args = append(args, "-preset", "ultrafast")

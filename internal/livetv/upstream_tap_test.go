@@ -285,6 +285,7 @@ func TestTapBurstPauseRecovery(t *testing.T) {
 		disconnect bool
 		deadline   time.Duration
 		noBytes    bool
+		paceAhead  time.Duration
 		learned    time.Duration
 	}{
 		{name: "learned short rhythm with runway", depth: 8 * time.Second, deadline: tapStallDeadline, learned: 5 * time.Second},
@@ -294,6 +295,7 @@ func TestTapBurstPauseRecovery(t *testing.T) {
 		{name: "empty reserve", deadline: tapStallMax},
 		{name: "runway above floor", depth: 7 * time.Second, deadline: tapStallDeadline},
 		{name: "runway at floor", depth: 6 * time.Second, deadline: tapStallMax},
+		{name: "paced runway drains to the floor", depth: 5 * time.Second, paceAhead: 3 * time.Second, deadline: tapStallMax},
 		{name: "hard deadline", depth: 17 * time.Second, deadline: 12 * time.Second},
 		{name: "no bytes on new socket", depth: 17 * time.Second, deadline: tapStallMax, noBytes: true},
 		{name: "dead socket", depth: 17 * time.Second, disconnect: true},
@@ -333,7 +335,18 @@ func TestTapBurstPauseRecovery(t *testing.T) {
 				if tc.learned > 0 {
 					tap.stallAfter = tc.learned
 				}
-				tap.active = map[*tapReader]struct{}{{g: g}: {}, {g: g, off: tsPacket}: {}}
+				reader := &tapReader{g: g, off: tsPacket}
+				tap.active = map[*tapReader]struct{}{{g: g}: {}, reader: {}}
+				if tc.paceAhead > 0 {
+					reader.pace = &tapPace{
+						anchored: true, wall: now,
+						clock: tap.marks[1].clock - int64(tc.paceAhead/time.Second)*tsClockHz,
+					}
+					decision := tap.stallDecisionLocked(now)
+					if decision.minDepth != tc.depth+tc.paceAhead || decision.threshold != tapStallDeadline || decision.pictureThreshold != tapStallMax {
+						t.Fatalf("unexpected paced stall decision: %+v", decision)
+					}
+				}
 				if tc.depth == 0 {
 					tap.active[&tapReader{g: g, off: tap.written}] = struct{}{}
 				}

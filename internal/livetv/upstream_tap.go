@@ -308,6 +308,7 @@ type upstreamTap struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	body           io.Closer
+	eofReconnect   bool // the first reopen after a clean EOF is still pending
 
 	// Parallel replacement race state (TS only, guarded by mu).
 	raceActive bool
@@ -1650,6 +1651,10 @@ func (s *Service) pumpTap(t *upstreamTap, raw string, body io.Reader) {
 			decision = t.stallDecisionLocked(time.Now())
 		}
 		waitRace := t.raceDone
+		t.eofReconnect = old != nil && errors.Is(err, io.EOF) && t.epochBytes > 0
+		if t.eofReconnect {
+			t.publishLocked()
+		}
 		t.mu.Unlock()
 		if old != nil {
 			// The old connection closes before a serial reopen: an account
@@ -1710,6 +1715,10 @@ func (t *upstreamTap) activateSplicedLocked(fromRace bool) {
 	t.epochReads = 0
 	t.epochBytes = 0
 	t.ts.reconnect(fromRace || t.anySteadyLocked() || t.minDepthLocked() >= tapDedupeDepth)
+	if t.eofReconnect {
+		t.eofReconnect = false
+		t.publishLocked()
+	}
 }
 
 // fillTS copies the provider body through the splicer into the ring.
@@ -1877,7 +1886,7 @@ func (t *upstreamTap) observeRhythmLocked(now time.Time, gap time.Duration, cloc
 }
 
 // stallThresholdLocked is how long the connection may sit idle before it
-// counts as stalled, given the current minimum ring depth.
+// counts as stalled, given the smallest remaining runway among readers.
 func (t *upstreamTap) stallThresholdLocked(minDepth time.Duration) time.Duration {
 	limit := max(tapStallAfter, t.stallAfter)
 	// Don't cut while the media delivered by the latest burst still covers
@@ -1912,32 +1921,43 @@ func (t *upstreamTap) stallThresholdLocked(minDepth time.Duration) time.Duration
 }
 
 type tapStallDecision struct {
-	lastData                     time.Time
-	silence, threshold, minDepth time.Duration
+	lastData                                       time.Time
+	silence, threshold, minDepth, pictureThreshold time.Duration
 }
 
 func (t *upstreamTap) stallDecisionLocked(now time.Time) tapStallDecision {
-	// The furthest reader has the least media left in the ring. A reader
-	// that has fallen out of the ring has no verified continuous reserve.
-	// Exclude paced media already handed to the decoder.
-	var off int64
+	var ringDepth, runway time.Duration
+	first := true
+	ringStart := t.ringStartLocked()
 	for rd := range t.active {
-		if rd.off < t.ringStartLocked() {
-			off = t.written
-			break
+		var ring, ahead time.Duration
+		if rd.off >= ringStart {
+			// Round the ring start forward and the paced offset back to
+			// indexed timestamps. Both portions are lower bounds and do
+			// not overlap.
+			i := sort.Search(len(t.marks), func(i int) bool { return t.marks[i].off >= rd.off })
+			if rd.off < t.written && i < len(t.marks) {
+				ring = time.Duration(t.marks[len(t.marks)-1].clock-t.marks[i].clock) * time.Second / tsClockHz
+			}
+			if i < len(t.marks) && t.marks[i].off == rd.off {
+				i++
+			}
+			if p := rd.pace; p != nil && p.anchored && i > 0 {
+				held := t.marks[i-1].clock - p.dueClock(now)
+				ahead = min(time.Duration(max(held, 0))*time.Second/tsClockHz, tapPaceLead)
+			}
 		}
-		off = max(off, rd.off)
-	}
-	var depth time.Duration
-	if len(t.active) > 0 && off < t.written {
-		// Round the reader forward to the next indexed timestamp and use
-		// the last indexed timestamp as the edge, a lower bound on runway.
-		i := sort.Search(len(t.marks), func(i int) bool { return t.marks[i].off >= off })
-		if i < len(t.marks) {
-			depth = time.Duration(t.marks[len(t.marks)-1].clock-t.marks[i].clock) * time.Second / tsClockHz
+		if first {
+			ringDepth, runway = ring, ring+ahead
+			first = false
+		} else {
+			ringDepth, runway = min(ringDepth, ring), min(runway, ring+ahead)
 		}
 	}
-	return tapStallDecision{lastData: t.lastData, silence: now.Sub(t.lastData), threshold: t.stallThresholdLocked(depth), minDepth: depth}
+	return tapStallDecision{
+		lastData: t.lastData, silence: now.Sub(t.lastData), minDepth: runway,
+		threshold: t.stallThresholdLocked(runway), pictureThreshold: t.stallThresholdLocked(ringDepth),
+	}
 }
 
 // indexLocked appends marks, drops those that left the ring, measures the
@@ -2075,7 +2095,9 @@ func (t *upstreamTap) watch() {
 		now := time.Now()
 		decision := t.stallDecisionLocked(now)
 		silence, thresh := decision.silence, decision.threshold
-		picStall := t.body != nil && len(t.active) > 0 && t.minDepthLocked() == 0 && silence >= broadcastStall && (thresh <= tapStallAfter || silence >= thresh)
+		pictureThreshold := decision.pictureThreshold
+		picStall := t.body != nil && len(t.active) > 0 && t.minDepthLocked() == 0 && silence >= broadcastStall &&
+			(pictureThreshold <= tapStallAfter || silence >= pictureThreshold)
 		stall := !t.stalled && t.body != nil && silence >= thresh
 		if stall {
 			if t.reconnects > 0 && silence >= tapStallMax && t.ts != nil &&
@@ -2095,7 +2117,7 @@ func (t *upstreamTap) watch() {
 				wantRace = false
 			}
 		}
-		t.publishHealthLocked(now, thresh)
+		t.publishHealthLocked(now, decision)
 		t.measureBurstLocked()
 		due := now.Sub(t.rep.at) >= historyReportEvery
 		svc := t.svc
@@ -2415,6 +2437,10 @@ func (s *Service) reconnectTap(t *upstreamTap, raw string, cause error, decision
 		}
 		cause = err
 		t.mu.Lock()
+		if t.eofReconnect {
+			t.eofReconnect = false
+			t.publishLocked()
+		}
 		if tapRefusal(err) {
 			t.refusals++
 		} else {
@@ -2529,12 +2555,12 @@ func (t *upstreamTap) emit(kind UpstreamEventKind, err error) {
 // publishLocked refreshes the health snapshot of every grant on the tap.
 func (t *upstreamTap) publishLocked() {
 	now := time.Now()
-	t.publishHealthLocked(now, t.stallDecisionLocked(now).threshold)
+	t.publishHealthLocked(now, t.stallDecisionLocked(now))
 }
 
-func (t *upstreamTap) publishHealthLocked(now time.Time, threshold time.Duration) {
+func (t *upstreamTap) publishHealthLocked(now time.Time, decision tapStallDecision) {
 	for g := range t.refs {
-		g.snap.Store(&healthSnap{h: t.healthForLocked(g, now, threshold), since: &t.dataAt})
+		g.snap.Store(&healthSnap{h: t.healthForLocked(g, now, decision), since: &t.dataAt})
 	}
 }
 
@@ -2546,7 +2572,7 @@ func (g *inputGrant) snapHealth() (UpstreamHealth, bool) {
 }
 
 // healthForLocked reports the tap's health as seen by grant g's reader.
-func (t *upstreamTap) healthForLocked(g *inputGrant, now time.Time, threshold time.Duration) UpstreamHealth {
+func (t *upstreamTap) healthForLocked(g *inputGrant, now time.Time, decision tapStallDecision) UpstreamHealth {
 	liveSocket := !t.closed && t.body != nil
 	h := UpstreamHealth{
 		Stalled:    t.stalled,
@@ -2561,7 +2587,9 @@ func (t *upstreamTap) healthForLocked(g *inputGrant, now time.Time, threshold ti
 	h.EdgePTS = -1
 	if t.ts != nil {
 		h.Kind = "ts"
-		h.StallAfter = threshold
+		h.StallAfter = decision.threshold
+		h.pictureStallAfter = decision.pictureThreshold
+		h.bufferedEOFReconnect = !t.closed && !liveSocket && t.eofReconnect && decision.minDepth >= standbyReserveFloor
 		h.EdgePTS = t.ts.maxPTS
 	}
 	h.Connected = liveSocket && !t.stalled

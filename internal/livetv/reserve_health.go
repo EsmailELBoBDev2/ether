@@ -59,6 +59,20 @@ type UpstreamHealth struct {
 	// Behind the media between the newest of them and the oldest.
 	Readers int
 	Spread  time.Duration
+
+	// TS picture recovery uses the ring-only threshold because pace-ahead
+	// measures media handed off, even if the decoder cannot turn it into pictures.
+	pictureStallAfter time.Duration
+	// The first reopen after a clean EOF is pending and all readers have
+	// enough verified runway to defer opening a standby.
+	bufferedEOFReconnect bool
+}
+
+func (h UpstreamHealth) pictureThreshold() time.Duration {
+	if h.pictureStallAfter > 0 {
+		return h.pictureStallAfter
+	}
+	return h.StallAfter
 }
 
 // UpstreamEventKind names a change in an input's health.

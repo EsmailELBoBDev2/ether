@@ -693,7 +693,7 @@ func (s *RowViewService) ResolveRowView(ctx context.Context, req frontend.RowVie
 	}
 	imp := &core.NeutralImpression{RowID: snap.Row.ID, Kind: snap.Row.Kind, Title: snap.Row.Title, Purpose: snap.Row.Purpose, Rank: snap.Row.Rank, Situation: snap.Situation, Collection: snap.Row.Collection, Placement: string(snap.Placement), ViewID: snap.ViewID, Item: snap.Item}
 	for _, e := range page.Entries {
-		imp.Entries = append(imp.Entries, core.NeutralEntryRef{Kind: string(e.Kind), ID: entryIdentity(e)})
+		imp.Entries = append(imp.Entries, core.NeutralEntryRef{Kind: string(e.Kind), ID: entryIdentity(e), Watchlist: e.Watchlist})
 		if e.Title != nil {
 			imp.Items = append(imp.Items, e.Title.Key)
 		}

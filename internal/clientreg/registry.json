@@ -1217,6 +1217,74 @@
       }
     },
     {
+      "id": "fire-tv-4k",
+      "role": "patch",
+      "notes": "4K HDR10 Fire TVs reached through a plain Android identity (Plezy sends Platform Android and the bare model). https://developer.amazon.com/docs/device-specs/device-specifications-fire-tv-cube?v=ftvcubegen2 (AFTR), ?v=ftvcubegen1 (AFTA), the same page's default 3rd gen tab (AFTGAZL), and device-specifications-fire-tv-streaming-media-player?v=ftvstick4k (AFTMM), ?v=ftvgen3 (AFTN)",
+      "patchHeight": 2160,
+      "patchHdr10": true,
+      "match": {
+        "all": [
+          {
+            "any": [
+              {"field": "product", "op": "contains", "value": "android"},
+              {
+                "all": [
+                  {"field": "platform", "op": "equals", "value": "android"},
+                  {"field": "product", "op": "notContains", "value": "web"}
+                ]
+              }
+            ]
+          },
+          {
+            "any": [
+              {"field": "device", "op": "equals", "value": "AFTR"},
+              {"field": "model", "op": "equals", "value": "AFTR"},
+              {"field": "device", "op": "equals", "value": "AFTA"},
+              {"field": "model", "op": "equals", "value": "AFTA"},
+              {"field": "device", "op": "equals", "value": "AFTGAZL"},
+              {"field": "model", "op": "equals", "value": "AFTGAZL"},
+              {"field": "device", "op": "equals", "value": "AFTMM"},
+              {"field": "model", "op": "equals", "value": "AFTMM"},
+              {"field": "device", "op": "equals", "value": "AFTN"},
+              {"field": "model", "op": "equals", "value": "AFTN"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "fire-tv-no-av1",
+      "role": "patch",
+      "notes": "These Fire TVs list H.264, HEVC and VP9 but no AV1 decoder, so a Fire TV app on the Android TV preset must not be offered AV1. Same Amazon spec pages as fire-tv-4k.",
+      "video": ["h264", "hevc", "vp9"],
+      "match": {
+        "any": [
+          {"field": "device", "op": "equals", "value": "AFTR"},
+          {"field": "model", "op": "equals", "value": "AFTR"},
+          {"field": "device", "op": "equals", "value": "AFTA"},
+          {"field": "model", "op": "equals", "value": "AFTA"},
+          {"field": "device", "op": "equals", "value": "AFTMM"},
+          {"field": "model", "op": "equals", "value": "AFTMM"},
+          {"field": "device", "op": "equals", "value": "AFTN"},
+          {"field": "model", "op": "equals", "value": "AFTN"}
+        ]
+      }
+    },
+    {
+      "id": "fire-tv-av1",
+      "role": "patch",
+      "notes": "Hardware AV1 on Fire TV Stick 4K Max (1st gen) and Fire TV Cube (3rd gen). https://developer.amazon.com/docs/device-specs/device-specifications-fire-tv-streaming-media-player?v=ftvstick4kmax and https://developer.amazon.com/docs/device-specs/device-specifications-fire-tv-cube (3rd gen tab)",
+      "patchAddVideo": ["av1"],
+      "match": {
+        "any": [
+          {"field": "model", "op": "equals", "value": "AFTKA"},
+          {"field": "device", "op": "equals", "value": "AFTKA"},
+          {"field": "model", "op": "equals", "value": "AFTGAZL"},
+          {"field": "device", "op": "equals", "value": "AFTGAZL"}
+        ]
+      }
+    },
+    {
       "id": "google-tv-streamer-av1",
       "role": "patch",
       "notes": "Google TV Streamer supports AV1 Main. https://developers.google.com/cast/docs/media",

@@ -2068,19 +2068,24 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		}
 		return nil, firstErr
 	}
-	if fallbacks, ok := ctx.Value(consoleFallbackKey{}).(consoleFallbacks); ok {
+	rest := attempts[1:]
+	canProbeCats := usesDefaultCat && !catState.verified && catState.mode == searchCatDefault &&
+		len(capsSubcategories(caps, isTVRequest(req))) > 0
+	fallbacks, _ := ctx.Value(searchFallbackKey{}).(searchFallbacks)
+	if (len(rest) > 0 || canProbeCats) && fallbacks.appliesTo(c) {
 		var done func()
 		searchCtx, done = fallbacks.context(searchCtx)
 		defer done()
 	}
-	rest := attempts[1:]
 	if len(rest) > 0 {
 		// When the primary attempt misses on an uncapped indexer, fan out the
 		// fallback queries (alternate IDs, keyword search, OriginalTitle/aliases,
 		// season packs) in bounded parallel bursts so obscure titles resolve in
 		// a single round-trip instead of N serial timeouts. A capped indexer
-		// or background request tries them one at a time.
-		if !backgroundSearch(ctx) && c.DailyAPILimit() == 0 && firstErr == nil {
+		// or background request tries them one at a time. Prowlarr can
+		// pace upstream requests even when Ether has no daily limit.
+		prowlarrPlayback := (core.IndexerPurpose(ctx) == core.IndexerPurposePlayback || fallbacks.prowlarrOnly) && c.isProwlarr()
+		if !backgroundSearch(ctx) && !prowlarrPlayback && c.DailyAPILimit() == 0 && firstErr == nil {
 			const maxBurstWidth = 4
 			for base := 0; base < len(rest); {
 				if err := searchCtx.Err(); err != nil {
@@ -2181,8 +2186,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 			}
 		}
 	}
-	if firstErr == nil && usesDefaultCat && !catState.verified && catState.mode == searchCatDefault && !c.now().Before(catState.probeBackoffUntil) &&
-		len(capsSubcategories(caps, isTVRequest(req))) > 0 {
+	if firstErr == nil && canProbeCats && !c.now().Before(catState.probeBackoffUntil) {
 		probed, mode, perr := c.probeBroaderSearchCats(searchCtx, req, caps, attempts, id, media, identity)
 		if perr != nil {
 			if errors.Is(perr, core.ErrBudgetExhausted) || errors.Is(perr, core.ErrIndexerHostBusy) || transientFailure(perr) {

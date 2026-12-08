@@ -11,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -393,17 +394,44 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 // Keep the ranking grace for an unconfirmed language or an owner fallback.
 // An unknown torrent still gets time for its provider cache verdict to arrive.
 func (p *searchPreparation) foregroundLeadReady(c candidate, audio *core.AudioSearch) bool {
-	if c.policy.Fallback > 0 || c.fallback || c.belowScore || c.identityConflict || !c.langOK ||
-		audio.Exhausted() || audio.PrefersVerifiedAudio() && c.audioEvidence < core.AudioNamed {
-		return false
-	}
-	if protocolOf(c.rel) == core.ProtocolTorrent && !p.svc.knownCached(c.rel) {
+	if !p.foregroundLeadEligible(c, audio) {
 		return false
 	}
 	preference := p.svc.resolverCfg().SourcePreference
 	other := preference == PreferDebrid && protocolOf(c.rel) != core.ProtocolTorrent ||
 		preference == PreferUsenet && protocolOf(c.rel) != core.ProtocolUsenet
 	return !other || time.Since(p.first) >= rankedSourceGrace
+}
+
+func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.AudioSearch) bool {
+	if c.policy.Fallback > 0 || c.fallback || c.belowScore || c.identityConflict || !c.langOK ||
+		audio.Exhausted() || audio.PrefersVerifiedAudio() && c.audioEvidence < core.AudioNamed {
+		return false
+	}
+	return protocolOf(c.rel) != core.ProtocolTorrent || p.svc.knownCached(c.rel)
+}
+
+func (p *searchPreparation) searchPlaybackSources(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
+	if !playbackSearch(p.ctx) || !core.IsAutoVersionSelector(p.req.Prefer) {
+		return indexer.SearchWith(ctx, req, arrived)
+	}
+	audio := core.PlaybackAudioSearch(p.ctx)
+	usable := func(rows []core.Release) bool {
+		rows = p.svc.normalizeSearchResults(req, rows)
+		ranked, _, err := p.svc.rankCandidatesLocal(core.WithLocalResponse(p.ctx), p.req, req, p.profile, rows, nil, "", false)
+		return err == nil && slices.ContainsFunc(ranked, func(c candidate) bool {
+			return p.foregroundLeadEligible(c, audio) && !p.svc.isBadRelease(c.rel)
+		})
+	}
+	short, stop, found := newznab.UntilPlaybackMatch(ctx, usable)
+	defer stop()
+	results, err := indexer.SearchWith(short, req, arrived)
+	// A completed source's candidate can still be removed by the debrid
+	// wrapper. If none survived, give the alternates their full turn.
+	if found() && ctx.Err() == nil && !usable(results) {
+		return indexer.SearchWith(ctx, req, arrived)
+	}
+	return results, err
 }
 
 func (p *searchPreparation) searchLive(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, ls *liveSearch) ([]core.Release, bool, error) {
@@ -439,7 +467,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		defer p.svc.bgWG.Done()
 		defer cancel()
 		defer p.svc.finishLiveSearch(ls, nil)
-		r, e := indexer.SearchWith(searchCtx, req, onArrived)
+		r, e := p.searchPlaybackSources(searchCtx, indexer, req, onArrived)
 		r = filterOutPlaceholders(r)
 		// Publish every complete answer before notifying the caller. Completion
 		// can race with the early-play ticker: checking partial here could

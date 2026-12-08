@@ -700,8 +700,16 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	}
 	// Active playback takes priority over speculation, unless the caller
 	// is warming the next thing while the viewer watches (a trailer or
-	// the end of a film).
-	if !metadata && !opts.DuringPlayback && m.hasActivePlaybackLocked() {
+	// the end of a film). A detail warm (a viewer opened a title page) is
+	// small and the clearest sign of the next play, so only that viewer's
+	// own playback holds it back; other viewers watching do not.
+	busy := !metadata && !opts.DuringPlayback
+	if busy && reason == core.PrewarmDetail {
+		busy = m.userPlaybackActiveLocked(user.ID)
+	} else if busy {
+		busy = m.hasActivePlaybackLocked()
+	}
+	if busy {
 		m.mu.Unlock()
 		return false
 	}
@@ -1822,6 +1830,26 @@ func (m *Manager) hasActivePlaybackLocked() bool {
 		return true
 	}
 	for _, s := range m.sessions {
+		s.mu.Lock()
+		active := s.stopAt.IsZero() && s.viewerState != "paused"
+		s.mu.Unlock()
+		if active {
+			return true
+		}
+	}
+	return false
+}
+
+// userPlaybackActiveLocked reports a playback of userID that is starting
+// or playing (not paused or stopped).
+func (m *Manager) userPlaybackActiveLocked(userID int64) bool {
+	if m.pending[userID] > 0 {
+		return true
+	}
+	for _, s := range m.sessions {
+		if s.ident.userID != userID {
+			continue
+		}
 		s.mu.Lock()
 		active := s.stopAt.IsZero() && s.viewerState != "paused"
 		s.mu.Unlock()

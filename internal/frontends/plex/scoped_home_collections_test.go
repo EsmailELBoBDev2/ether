@@ -34,8 +34,60 @@ func (c *homeCollectionFixture) HomeRowsFor(context.Context, *core.User, core.Hu
 // page) must appear on their matching contentDirectoryID without leaking
 // across directories or into non-scoped library Recommended.
 func TestScopedHomePromotedIncludesHomeOnlyCollectionRows(t *testing.T) {
+	f := scopedHomeCollectionsFixture(t)
+
+	movieRes := f.get(t, "/hubs/promoted?contentDirectoryID=1&pinnedContentDirectoryID=1,2&excludeContinueWatching=1&count=20", iosHomeHeaders()...)
+	movieRows := hubRows(t, movieRes.Body.Bytes())
+	movieIDs := map[string]int{}
+	for _, r := range movieRows {
+		movieIDs[r.ID] = r.Size
+		if strings.HasPrefix(r.ID, "home.") {
+			t.Fatalf("contentDirectoryID=1 leaked unscoped home hub %q", r.ID)
+		}
+		if strings.Contains(r.ID, "series") {
+			t.Fatalf("contentDirectoryID=1 leaked show collection %q", r.ID)
+		}
+	}
+	for _, want := range []string{"collection.latest-movies@1", "collection.trending-movies@1"} {
+		if movieIDs[want] == 0 {
+			t.Fatalf("contentDirectoryID=1 missing %q; got %+v", want, movieRows)
+		}
+	}
+
+	showRes := f.get(t, "/hubs/promoted?contentDirectoryID=2&pinnedContentDirectoryID=1,2&excludeContinueWatching=1&count=20", iosHomeHeaders()...)
+	showRows := hubRows(t, showRes.Body.Bytes())
+	showIDs := map[string]int{}
+	for _, r := range showRows {
+		showIDs[r.ID] = r.Size
+		if strings.HasPrefix(r.ID, "home.") {
+			t.Fatalf("contentDirectoryID=2 leaked unscoped home hub %q", r.ID)
+		}
+		if strings.Contains(r.ID, "movies") {
+			t.Fatalf("contentDirectoryID=2 leaked movie collection %q", r.ID)
+		}
+	}
+	for _, want := range []string{"collection.latest-series@2", "collection.trending-series@2"} {
+		if showIDs[want] == 0 {
+			t.Fatalf("contentDirectoryID=2 missing %q; got %+v", want, showRows)
+		}
+	}
+
+	// Non-scoped library Recommended (/hubs/sections/1) still respects SectionRow=false.
+	secRes := f.get(t, "/hubs/sections/1?count=20", iosHomeHeaders()...)
+	for _, r := range hubRows(t, secRes.Body.Bytes()) {
+		if r.ID == "collection.latest-movies@1" || r.ID == "collection.trending-movies@1" {
+			t.Fatalf("HomeRow-only collection %q leaked into /hubs/sections/1", r.ID)
+		}
+	}
+}
+
+// scopedHomeCollectionsFixture saves a Home page of four collection rows:
+// latest-movies, trending-movies, latest-series and trending-series, in
+// that order unless order names the collection ids.
+func scopedHomeCollectionsFixture(t *testing.T, order ...string) *fixture {
+	t.Helper()
 	f := newFixture()
-	defer f.srv.Close()
+	t.Cleanup(func() { f.srv.Close() })
 
 	var latestMovies, trendingMovies, latestShows, trendingShows []core.Title
 	for i := int64(1); i <= 10; i++ {
@@ -125,10 +177,15 @@ func TestScopedHomePromotedIncludesHomeOnlyCollectionRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer eng.Close()
+	t.Cleanup(func() { eng.Close() })
+	if len(order) == 0 {
+		for _, c := range cols.rows {
+			order = append(order, c.CollectionID)
+		}
+	}
 	var rows []core.Row
-	for _, c := range cols.rows {
-		rows = append(rows, core.Row{Source: core.RowSource{Kind: personalize.SourceCollection, Params: map[string]string{"collection": c.CollectionID}}})
+	for _, id := range order {
+		rows = append(rows, core.Row{Source: core.RowSource{Kind: personalize.SourceCollection, Params: map[string]string{"collection": id}}})
 	}
 	saveCuratedPage(t, eng, core.PageHome, rows...)
 	f.srv.setRecommender(eng)
@@ -136,47 +193,5 @@ func TestScopedHomePromotedIncludesHomeOnlyCollectionRows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	movieRes := f.get(t, "/hubs/promoted?contentDirectoryID=1&pinnedContentDirectoryID=1,2&excludeContinueWatching=1&count=20", iosHomeHeaders()...)
-	movieRows := hubRows(t, movieRes.Body.Bytes())
-	movieIDs := map[string]int{}
-	for _, r := range movieRows {
-		movieIDs[r.ID] = r.Size
-		if strings.HasPrefix(r.ID, "home.") {
-			t.Fatalf("contentDirectoryID=1 leaked unscoped home hub %q", r.ID)
-		}
-		if strings.Contains(r.ID, "series") {
-			t.Fatalf("contentDirectoryID=1 leaked show collection %q", r.ID)
-		}
-	}
-	for _, want := range []string{"collection.latest-movies@1", "collection.trending-movies@1"} {
-		if movieIDs[want] == 0 {
-			t.Fatalf("contentDirectoryID=1 missing %q; got %+v", want, movieRows)
-		}
-	}
-
-	showRes := f.get(t, "/hubs/promoted?contentDirectoryID=2&pinnedContentDirectoryID=1,2&excludeContinueWatching=1&count=20", iosHomeHeaders()...)
-	showRows := hubRows(t, showRes.Body.Bytes())
-	showIDs := map[string]int{}
-	for _, r := range showRows {
-		showIDs[r.ID] = r.Size
-		if strings.HasPrefix(r.ID, "home.") {
-			t.Fatalf("contentDirectoryID=2 leaked unscoped home hub %q", r.ID)
-		}
-		if strings.Contains(r.ID, "movies") {
-			t.Fatalf("contentDirectoryID=2 leaked movie collection %q", r.ID)
-		}
-	}
-	for _, want := range []string{"collection.latest-series@2", "collection.trending-series@2"} {
-		if showIDs[want] == 0 {
-			t.Fatalf("contentDirectoryID=2 missing %q; got %+v", want, showRows)
-		}
-	}
-
-	// Non-scoped library Recommended (/hubs/sections/1) still respects SectionRow=false.
-	secRes := f.get(t, "/hubs/sections/1?count=20", iosHomeHeaders()...)
-	for _, r := range hubRows(t, secRes.Body.Bytes()) {
-		if r.ID == "collection.latest-movies@1" || r.ID == "collection.trending-movies@1" {
-			t.Fatalf("HomeRow-only collection %q leaked into /hubs/sections/1", r.ID)
-		}
-	}
+	return f
 }

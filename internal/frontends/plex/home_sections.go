@@ -671,6 +671,20 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 	}
 	firstSec := s.firstPinnedSectionID(pr.User, pinned)
+	// oneBlock (owner setting plex.homeOneBlock): a client that asks for its
+	// pinned libraries one at a time draws each answer as its own block, so
+	// the page order could only hold inside a library. The first pinned
+	// library's answer carries the whole arranged Home and the other
+	// libraries answer empty, so the owner's order holds across libraries
+	// and a combined row stays one row.
+	homeOneBlock := s.cfg().Plex.HomeOneBlock
+	oneBlock := homeOneBlock && onlySection != 0 && len(allowedSecs) > 1 && !shelves &&
+		slices.ContainsFunc(allowedSecs, func(sec Section) bool { return sec.ID == firstSec })
+	if oneBlock && onlySection != firstSec && selected == nil {
+		mc := hubContainer()
+		pageScopedHubs(pr, mc)
+		return homeBuild{mc: mc, section: onlySection}
+	}
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
 	includeContinue := false
 	// A hidden progress row still claims its Designer slot, matching /hubs.
@@ -1147,7 +1161,14 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	}
 	allRows = append(allRows, playlistRows...)
 	if composed {
-		allRows = s.arrangeScopedHomeRows(ctx, pr, allRows, layoutIDs, layoutTitles, rowSections, onlySection, excludeContinue)
+		arrangeSection := onlySection
+		if oneBlock {
+			arrangeSection = 0
+		}
+		allRows = s.arrangeScopedHomeRows(ctx, pr, allRows, layoutIDs, layoutTitles, rowSections, arrangeSection, excludeContinue)
+		if homeOneBlock && arrangeSection == 0 && !shelves {
+			allRows = mergeLibraryPieces(allRows, layoutIDs)
+		}
 		if excludeContinue {
 			delete(served, "home.continue")
 			delete(served, "home.ondeck")

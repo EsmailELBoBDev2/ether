@@ -100,6 +100,7 @@ var mixedSections = map[string]map[string]Scope{
 		"compatibilityVersion":       Shared,
 		"latestCompatibilityVersion": Shared,
 		"trackLatestVersion":         Shared,
+		"homeOneBlock":               Shared,
 		"token":                      Shared,
 		"clientIdentifier":           Shared,
 		"ownerPlexId":                Shared,

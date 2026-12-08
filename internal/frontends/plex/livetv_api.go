@@ -912,10 +912,16 @@ func (s *Server) handleLiveChannel(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLiveHubs(w http.ResponseWriter, r *http.Request) {
 	mc := &model.MediaContainer{Identifier: frontend.LiveTVProvider}
 	hubs := []model.Hub{}
-	if h := s.liveTVHub(r); h != nil {
-		hubs = append(hubs, *h)
+	promoted := r.URL.Query().Get("promoted") == "1"
+	// The promoted hub is the Home row apps add for the Live TV provider
+	// (What's On). It follows the Home page's Live row, so hiding that row
+	// hides it; the Live TV tab's own hubs stay.
+	if !promoted || s.homeLiveEnabled(r) {
+		if h := s.liveTVHub(r); h != nil {
+			hubs = append(hubs, *h)
+		}
 	}
-	if r.URL.Query().Get("promoted") != "1" {
+	if !promoted {
 		hubs = append(hubs, s.liveCategoryHubs(r)...)
 	}
 	if len(hubs) > 0 {
@@ -923,6 +929,14 @@ func (s *Server) handleLiveHubs(w http.ResponseWriter, r *http.Request) {
 		mc.Size = len(hubs)
 	}
 	s.write(w, r, mc)
+}
+
+// homeLiveEnabled reports whether the viewer's Home shows the Live row now.
+func (s *Server) homeLiveEnabled(r *http.Request) bool {
+	ctx := withStoredPolicy(r.Context())
+	pr := FromContext(ctx)
+	layout, ok := s.recommender().(frontend.HomeRowLayoutGate)
+	return !ok || pr == nil || layout.HomeRowEnabled(ctx, pr.User, s.hubContext(pr, 0), liveHomeHubID)
 }
 
 // Natural digit runs preserve channel subnumbers (4.2 precedes 4.10) and

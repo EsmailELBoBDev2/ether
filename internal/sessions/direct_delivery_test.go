@@ -69,6 +69,7 @@ type redirectProbePlayback struct {
 	finalCalls   int
 	rangeCalls   int
 	lastRange    string
+	failedIDs    []string
 }
 
 func (p *redirectProbePlayback) MediaRedirect(_ context.Context, _ string, _ bool, preview bool, byteRange string) (core.DirectSourceLink, bool) {
@@ -84,7 +85,10 @@ func (p *redirectProbePlayback) MediaRedirect(_ context.Context, _ string, _ boo
 	return p.link, true
 }
 
-func (p *redirectProbePlayback) RedirectFailed(string) bool { return false }
+func (p *redirectProbePlayback) RedirectFailed(id string) bool {
+	p.failedIDs = append(p.failedIDs, id)
+	return true
+}
 
 func (p *redirectProbePlayback) ServeRange(w http.ResponseWriter, _ *http.Request, _ string) {
 	p.rangeCalls++
@@ -104,7 +108,8 @@ func newDirectDeliveryBroker(t *testing.T, now *time.Time, protocol frontend.Pro
 	bus := NewEventBus(nil, active)
 	t.Cleanup(bus.Close)
 	b, err := NewBroker(BrokerDeps{
-		Playback:     pb,
+		SurfacePolicy: testSessionPolicy,
+		Playback:      pb,
 		ActiveViewer: active,
 		Lookup: func(_ context.Context, _ *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
 			return &core.Title{Key: key}, nil
@@ -491,4 +496,73 @@ func TestStaticReadRedirectSurvivesRangeIdleTimeout(t *testing.T) {
 	if got := sessionCount(); got != 0 {
 		t.Fatalf("relayed fallback StaticRead session count after rangeIdleTimeout = %d, want 0", got)
 	}
+}
+
+func TestSourceErrorRecordsRedirectFailedAcrossStoppedPaths(t *testing.T) {
+	t.Run("ReportItemProgress notifies RedirectFailed before stop", func(t *testing.T) {
+		now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+		pb := &redirectProbePlayback{
+			fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}},
+			link:         core.DirectSourceLink{URL: "https://cdn.example/movie.mkv", Edge: "cdn.example"},
+			allow:        true,
+		}
+		b, sessionID, _ := newDirectDeliveryBroker(t, &now, "jellyfin", pb)
+		b.mu.Lock()
+		b.sessions[sessionID].public.Device = core.Device{ID: "infuse-1"}
+		b.sessions[sessionID].clientID = clientKey("jellyfin", core.Device{ID: "infuse-1"})
+		b.mu.Unlock()
+
+		access := frontend.SessionAccess{
+			Viewer:   &core.Viewer{ID: 7, Username: "alice"},
+			Device:   core.Device{ID: "infuse-1"},
+			Protocol: "jellyfin",
+		}
+		err := b.ReportItemProgress(context.Background(), access, 101, frontend.Timeline{
+			State:       "stopped",
+			SourceError: true,
+		})
+		if err != nil {
+			t.Fatalf("ReportItemProgress: %v", err)
+		}
+		if len(pb.failedIDs) != 1 || pb.failedIDs[0] != "play-1" {
+			t.Fatalf("RedirectFailed IDs = %v, want [play-1]", pb.failedIDs)
+		}
+		b.mu.Lock()
+		_, stillLive := b.sessions[sessionID]
+		b.mu.Unlock()
+		if stillLive {
+			t.Fatalf("session %q still live after stopped ReportItemProgress", sessionID)
+		}
+	})
+
+	t.Run("Report notifies RedirectFailed when originalAwaitingProgress stops early", func(t *testing.T) {
+		now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+		pb := &redirectProbePlayback{
+			fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}},
+			link:         core.DirectSourceLink{URL: "https://cdn.example/movie.mkv", Edge: "cdn.example"},
+			allow:        true,
+		}
+		b, sessionID, _ := newDirectDeliveryBroker(t, &now, "emby", pb)
+		b.mu.Lock()
+		b.sessions[sessionID].public.Device = core.Device{ID: "emby-tv"}
+		b.sessions[sessionID].clientID = clientKey("emby", core.Device{ID: "emby-tv"})
+		b.sessions[sessionID].originalAwaitingProgress = true
+		b.mu.Unlock()
+
+		access := frontend.SessionAccess{
+			Viewer:   &core.Viewer{ID: 7, Username: "alice"},
+			Device:   core.Device{ID: "emby-tv"},
+			Protocol: "emby",
+		}
+		err := b.Report(context.Background(), access, sessionID, frontend.Timeline{
+			State:       "stopped",
+			SourceError: true,
+		})
+		if err != nil {
+			t.Fatalf("Report: %v", err)
+		}
+		if len(pb.failedIDs) != 1 || pb.failedIDs[0] != "play-1" {
+			t.Fatalf("RedirectFailed IDs = %v, want [play-1]", pb.failedIDs)
+		}
+	})
 }

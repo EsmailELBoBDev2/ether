@@ -1938,6 +1938,9 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		b.deps.OnEventError(err)
 	}
 	if (s.originalFailure || s.originalAwaitingProgress) && t.State == "stopped" {
+		if t.SourceError {
+			b.noteRedirectFailed(s)
+		}
 		return b.stopLocked(ctx, s)
 	}
 	if !s.live {
@@ -1948,15 +1951,16 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		if b.owners.StaleFor(s.ownerSurface(), s.public.ViewerID, s.clientID, s.public.Item, reportedID) {
 			rollbackSequence()
 			if b.owners.StaleFor(s.ownerSurface(), s.public.ViewerID, s.clientID, s.public.Item, s.playbackID) {
+				if t.SourceError {
+					b.noteRedirectFailed(s)
+				}
 				return b.stopLocked(ctx, s)
 			}
 			return nil
 		}
 	}
 	if t.SourceError {
-		if delivery, ok := b.deps.Playback.(core.MediaRedirector); ok {
-			delivery.RedirectFailed(s.playID)
-		}
+		b.noteRedirectFailed(s)
 	}
 	if s.live {
 		if s.public.Protocol == "vela" && (t.State == "playing" || t.State == "paused" || t.State == "buffering") {
@@ -2261,6 +2265,9 @@ func (b *Broker) ReportItemProgress(ctx context.Context, a frontend.SessionAcces
 		}
 		b.mu.Unlock()
 		for _, s := range toStop {
+			if t.SourceError {
+				b.noteRedirectFailed(s)
+			}
 			if err := b.stopLocked(ctx, s); err != nil {
 				return err
 			}

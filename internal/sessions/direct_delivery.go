@@ -284,3 +284,12 @@ func (b *Broker) clearLazyRedirected(sessionID string, idleTracked bool) {
 		b.startPlanSweeperLocked()
 	}
 }
+
+func (b *Broker) noteRedirectFailed(s *brokerSession) {
+	if s == nil || s.playID == "" {
+		return
+	}
+	if delivery, ok := b.deps.Playback.(core.MediaRedirector); ok {
+		delivery.RedirectFailed(s.playID)
+	}
+}

@@ -41,6 +41,7 @@ type readTicket struct {
 	createdAt time.Time
 	expiresAt time.Time
 	lastUsed  time.Time
+	expiry    *time.Timer
 }
 
 func (t *readTicket) close() {
@@ -50,6 +51,9 @@ func (t *readTicket) close() {
 		return
 	}
 	t.closed = true
+	if t.expiry != nil {
+		t.expiry.Stop()
+	}
 	m := t.media
 	t.media = nil
 	t.mu.Unlock()
@@ -293,6 +297,24 @@ func (i *instance) storeReadTicket(token string, entry *readTicket, now time.Tim
 		delete(i.readTickets, oldestKey)
 	}
 	i.readTickets[token] = entry
+	deadline := entry.expiresAt
+	entry.expiry = time.AfterFunc(deadline.Sub(now), func() {
+		i.readMu.Lock()
+		if i.readTickets[token] != entry {
+			i.readMu.Unlock()
+			return
+		}
+		// A read may have extended the ticket since this timer was scheduled.
+		if extended := entry.expiresAt; extended.After(deadline) {
+			entry.expiry.Reset(extended.Sub(deadline))
+			deadline = extended
+			i.readMu.Unlock()
+			return
+		}
+		delete(i.readTickets, token)
+		i.readMu.Unlock()
+		entry.close()
+	})
 	i.readMu.Unlock()
 	for _, old := range evicted {
 		old.close()

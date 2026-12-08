@@ -24,7 +24,7 @@ import { OverflowTabs } from "../../components/OverflowTabs";
 import { useRouteTab } from "../../components/layout";
 import { Workspace } from "../../components/workspace";
 import { localized, t, tn, tx } from "../../i18n";
-import { api, apiFetch } from "../../lib/api";
+import { api, apiFetch, ApiError } from "../../lib/api";
 import { formatBytes, formatNumber } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
 import type { ReleaseInfo } from "../../lib/releases";
@@ -260,6 +260,7 @@ export default function Cache() {
   const navigate = useNavigate();
   const [unit, setUnit] = useState<"GiB" | "TiB">("GiB");
   const [busy, setBusy] = useState<string | null>(null);
+  const cacheConflict = error instanceof ApiError && error.status === 409;
   const activeDirectory = live.data?.directory ?? config.data?.cache.dir ?? "";
   const disk = useAsync(() => api.disk(activeDirectory), [activeDirectory]);
   const patch = (v: Partial<Policy>) => setDraft((d) => (d ? { ...d, ...v } : d));
@@ -524,7 +525,7 @@ export default function Cache() {
         >
           {error && editor === null ? (
             <div className="shrink-0 px-4 pt-3">
-              <ErrorPanel error={error} />
+              <ErrorPanel error={error} messageAsTitle={cacheConflict} />
             </div>
           ) : null}
           {live.error ? (
@@ -1340,7 +1341,7 @@ export default function Cache() {
       <SaveBar
         dirty={dirty && editor === null}
         saving={saving}
-        error={editor === null ? error : null}
+        error={editor === null && !cacheConflict ? error : null}
         onSave={save}
         onDiscard={() => {
           reset();

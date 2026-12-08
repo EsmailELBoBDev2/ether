@@ -131,8 +131,10 @@ func (a *App) cacheHandler() http.Handler {
 		switch {
 		case errors.Is(err, blobcache.ErrNotFound):
 			http.NotFound(w, r)
+		case errors.Is(err, blobcache.ErrFileRetained):
+			cacheActionConflict(w, "cache_file_retained", "This file contains saved data and cannot be cleared from the cache.")
 		case errors.Is(err, blobcache.ErrFileInUse):
-			http.Error(w, "File is in use", http.StatusConflict)
+			cacheActionConflict(w, "cache_file_in_use", "This file is being played or cached right now. Try again when it is finished.")
 		case err != nil:
 			http.Error(w, "Could not clear file", http.StatusInternalServerError)
 		default:
@@ -273,7 +275,7 @@ func (a *App) cacheHandler() http.Handler {
 		}
 		cfg := a.runningCacheConfig()
 		if cfg.DisableSpeculation || cfg.Mode == "off" || !cfg.KeepInProgressWarm {
-			http.Error(w, "Enable resume warming first", http.StatusConflict)
+			cacheActionConflict(w, "cache_resume_warming_disabled", "Enable resume warming first.")
 			return
 		}
 		a.prefetch.WarmNow()
@@ -453,7 +455,9 @@ func clearMessage(block, shared, cleared bool) string {
 }
 
 func cacheConflict(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusConflict)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "playback_active", "message": "Stop active or paused playback before clearing this release."}})
+	cacheActionConflict(w, "playback_active", "Stop playback before clearing the cache.")
+}
+
+func cacheActionConflict(w http.ResponseWriter, code, message string) {
+	libJSON(w, http.StatusConflict, map[string]any{"error": map[string]string{"code": code, "message": message}})
 }

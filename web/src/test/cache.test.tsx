@@ -136,6 +136,29 @@ describe("Cache management", () => {
       ref: "blob:" + "a".repeat(64),
     });
   });
+  it("explains when a file becomes busy before it can be cleared", async () => {
+    renderApp("/cache/explorer");
+    const clear = await screen.findByRole("button", { name: "Clear Archive-one.iso" }, WAIT);
+    const originalFetch = fetch;
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+        String(input).endsWith("/cache/clear-file")
+          ? Promise.resolve(
+              Response.json({ error: { code: "cache_file_in_use" } }, { status: 409 }),
+            )
+          : originalFetch(input, init),
+      ),
+    );
+    fireEvent.click(clear);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "This file is being played or cached right now. Try again when it is finished.",
+    );
+    expect(alert).not.toHaveTextContent("Something went wrong");
+    expect(screen.getByText("Archive-one.iso")).toBeInTheDocument();
+  });
   it("filters retained titles and updates an owner pin", async () => {
     const { fake } = renderApp("/cache/explorer");
     expect(await screen.findByText("Arrival", {}, WAIT)).toBeInTheDocument();

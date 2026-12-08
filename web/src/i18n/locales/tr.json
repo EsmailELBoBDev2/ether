@@ -1266,6 +1266,7 @@
   "m_0362de7897c015": "Film veya dizi bul…",
   "m_03659451eb48d8": "Şimdi Sinemalarda Oynanıyor",
   "m_03664f0e5dc7a4": "Önbellek ayarlarını aç",
+  "m_0367afdfe48a5b": "Bu dosya şu anda oynatılıyor veya önbelleğe alınıyor. İşlem bitince tekrar deneyin.",
   "m_0367b2c4a4de27": "Yayımlanan özel bağlantı {address}",
   "m_0367bbbcb49a59": "plex.tv'nin son bağlantı denetimi sunucuya ulaşılabildiğini bildirdi.",
   "m_0367c89822bc63": "Japon Sineması",
@@ -2989,6 +2990,7 @@
   "m_0807ace938e408": "Yeni bir konum seçmek için yukarı veya aşağı sürükleyin",
   "m_08087856a4b701": "Nasıl öğrenir",
   "m_0808e1e92c9314": "Gizlenen: {count}",
+  "m_08092f156a9c7e": "Önbelleği temizlemeden önce oynatmayı durdurun.",
   "m_08093bffeca9d5": {
     "one": "Eksik {count} öğeyi kaldır",
     "other": "Eksik {count} öğeyi kaldır"
@@ -5910,6 +5912,7 @@
   "m_0fe092452d9160": "Bu satırın kullanacağı kütüphaneleri seçin.",
   "m_0fe2bc17cb0fd5": "Eklenti güncellemeleri",
   "m_0fe30eca3d167c": "{day} gününü göster",
+  "m_0fe310c8fc2973": "Önce kaldığınız yerden oynatma için ön yüklemeyi açın.",
   "m_0fe45b10a23fb0": "{folder} içe aktarımını yönet",
   "m_0fe4a646837f56": "Bu eşleştiğinde yinelenen say",
   "m_0fe51b274d2584": "Arama başarısı",
@@ -9311,6 +9314,7 @@
   "m_18cdd2a9b00054": "{role} · {name}",
   "m_18ce6fc7682991": "Bunu açmak için bu sunucuyu sahiplenin.",
   "m_18cf28ca20c78c": "Ortam değişkeniyle yönetiliyor",
+  "m_18cf62dd69e38a": "Bu dosya kayıtlı veriler içerdiği için önbellekten silinemez.",
   "m_18cf943a2b12c6": "Sonraki bölümün ne kadarının önceden çekileceği.",
   "m_18cfb13581691f": "Taslağa eklenir ve siz ayarlarken sayfada görünür.",
   "m_18cfc39f6aff4a": "Oynatılabilir sürüm bekleniyor",

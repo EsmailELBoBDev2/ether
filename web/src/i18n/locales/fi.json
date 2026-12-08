@@ -1266,6 +1266,7 @@
   "m_0362de7897c015": "Etsi elokuvaa tai sarjaa…",
   "m_03659451eb48d8": "Nyt pelataan teattereissa",
   "m_03664f0e5dc7a4": "Avaa välimuistin asetukset",
+  "m_0367afdfe48a5b": "Tiedostoa toistetaan tai tallennetaan parhaillaan välimuistiin. Yritä uudelleen, kun se on valmis.",
   "m_0367b2c4a4de27": "Julkaistu mukautettu yhteys {address}",
   "m_0367bbbcb49a59": "plex.tv:n viimeisin yhteystarkistus ilmoitti palvelimen olevan tavoitettavissa.",
   "m_0367c89822bc63": "Japanilainen elokuva",
@@ -2989,6 +2990,7 @@
   "m_0807ace938e408": "Valitse uusi sijainti vetämällä ylös tai alas",
   "m_08087856a4b701": "Miten se oppii",
   "m_0808e1e92c9314": "Piilotettu: {count}",
+  "m_08092f156a9c7e": "Pysäytä toisto ennen välimuistin tyhjentämistä.",
   "m_08093bffeca9d5": {
     "one": "Poista {count} puuttuva kohde",
     "other": "Poista {count} puuttuvaa kohdetta"
@@ -5919,6 +5921,7 @@
   "m_0fe092452d9160": "Valitse rivin käyttämät kirjastot.",
   "m_0fe2bc17cb0fd5": "Lisäosapäivitykset",
   "m_0fe30eca3d167c": "Näytä {day}",
+  "m_0fe310c8fc2973": "Ota ensin toiston jatkamisen esilataus käyttöön.",
   "m_0fe45b10a23fb0": "Hallitse kansion {folder} tuontia",
   "m_0fe4a646837f56": "Käsittele kaksoiskappaleina, kun tämä täsmää",
   "m_0fe51b274d2584": "Hakujen onnistuminen",
@@ -9323,6 +9326,7 @@
   "m_18cdd2a9b00054": "{role} · {name}",
   "m_18ce6fc7682991": "Varaa tämä palvelin, jotta voit ottaa tämän käyttöön.",
   "m_18cf28ca20c78c": "Ympäristömuuttujan hallitsema",
+  "m_18cf62dd69e38a": "Tämä tiedosto sisältää tallennettuja tietoja, eikä sitä voi poistaa välimuistista.",
   "m_18cf943a2b12c6": "Kuinka paljon seuraavasta jaksosta haetaan etukäteen.",
   "m_18cfb13581691f": "Se menee luonnokseen ja näkyy sivulla, kun asetat sitä.",
   "m_18cfc39f6aff4a": "Odottaa toistettavaa julkaisua",

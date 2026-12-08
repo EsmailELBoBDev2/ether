@@ -1454,7 +1454,14 @@ func (n *Namespace) removeFile(hash string, retained bool) (int64, error) {
 	if entry == nil {
 		return 0, ErrNotFound
 	}
-	if entry.Retained != retained || n.isOpenLocked(hash) {
+	if entry.Retained != retained || n.openCounts[hash] > 0 {
+		return 0, ErrFileInUse
+	}
+	busy, err := n.remoteLeaseBusy("read", hash)
+	if err != nil {
+		return 0, err
+	}
+	if busy {
 		return 0, ErrFileInUse
 	}
 	if err := os.Remove(n.blobPath(hash)); err != nil && !errors.Is(err, fs.ErrNotExist) {

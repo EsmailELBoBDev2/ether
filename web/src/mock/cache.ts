@@ -377,7 +377,8 @@ export function createCacheMock(
         (file) => file.libraryKey === target.libraryKey && file.ref === target.ref,
       );
       if (index < 0) return { status: 404, body: null };
-      if (files[index]!.inUse) return { status: 409, body: null };
+      if (files[index]!.inUse)
+        return { status: 409, body: { error: { code: "cache_file_in_use" } } };
       files.splice(index, 1);
       return { status: 204, body: null };
     }

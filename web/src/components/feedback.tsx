@@ -54,8 +54,10 @@ export function ErrorPanel({
   error,
   onRetry,
   className,
+  messageAsTitle = false,
 }: {
   error: unknown;
+  messageAsTitle?: boolean;
   onRetry?: () => void;
   className?: string;
 }) {
@@ -65,15 +67,18 @@ export function ErrorPanel({
     error instanceof ApiError &&
     error.status === 401 &&
     (proxyAuthEnabled || error.code === "proxy_redirect");
+  const message = errorMessage(error);
   return (
     <Alert variant="destructive" className={className} role="alert">
       <AlertTitle>
-        {error instanceof ApiError && error.status === 0
-          ? t("Can't reach Ether")
-          : t("Something went wrong")}
+        {messageAsTitle
+          ? message
+          : error instanceof ApiError && error.status === 0
+            ? t("Can't reach Ether")
+            : t("Something went wrong")}
       </AlertTitle>
       <AlertDescription>
-        <span className="block">{errorMessage(error)}</span>
+        {!messageAsTitle && <span className="block">{message}</span>}
         {canReload || onRetry ? (
           <div className="mt-3 flex flex-wrap gap-2">
             {canReload ? (

@@ -859,14 +859,20 @@ func (s *Server) liveTVHub(r *http.Request) *model.Hub {
 
 // liveTVHubProjection is the Home row of the Live source.
 func (s *Server) liveTVHubProjection(r *http.Request) (*model.Hub, frontend.Row) {
+	ctx := withStoredPolicy(r.Context())
+	pr := FromContext(ctx)
+	if layout, ok := s.recommender().(frontend.HomeRowLayoutGate); ok &&
+		!layout.HomeRowEnabled(ctx, pr.User, s.hubContext(pr, 0), liveHomeHubID) {
+		return nil, frontend.Row{}
+	}
 	items, channels, err := s.liveDiscoveryItems(r, "all", 96)
 	if err != nil || len(items) == 0 {
 		return nil, frontend.Row{}
 	}
-	if len(items) > 24 {
-		items = items[:24]
+	items, md := s.liveDiscoveryHubCards(r, items, channels)
+	if len(md) == 0 {
+		return nil, frontend.Row{}
 	}
-	md := s.liveDiscoveryToMetadata(r, items, channels)
 	h := &model.Hub{Key: liveProviderPath + "/watchnow/all", Title: rowtext.Label("On Now").Render(FromContext(r.Context()).RowLocale, "On Now"), Type: "mixed", HubIdentifier: liveHomeHubID, Context: "hub.livetv.onnow", Size: len(md), Style: "shelf", Promoted: model.Ptr(true), Metadata: md}
 	row := frontend.Row{ID: liveHomeHubID, Title: "On Now", Purpose: frontend.RowLive, Style: "shelf", Promoted: true}
 	for _, item := range items {
@@ -994,10 +1000,10 @@ func (s *Server) liveCategoryHubs(r *http.Request) []model.Hub {
 		if err != nil || len(items) == 0 {
 			continue
 		}
-		if len(items) > 24 {
-			items = items[:24]
+		_, md := s.liveDiscoveryHubCards(r, items, channels)
+		if len(md) == 0 {
+			continue
 		}
-		md := s.liveDiscoveryToMetadata(r, items, channels)
 		out = append(out, model.Hub{Key: b.key, Title: b.title, Type: "mixed", HubIdentifier: "livetv." + b.id, Context: "hub.livetv." + b.id, Size: len(md), Style: "shelf", Metadata: md})
 	}
 	return out

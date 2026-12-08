@@ -958,6 +958,12 @@ export function newId(prefix: string): string {
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 401) return t("Your session has expired. Sign in again.");
+    if (err.code === "cache_file_retained")
+      return t("This file contains saved data and cannot be cleared from the cache.");
+    if (err.code === "cache_file_in_use")
+      return t("This file is being played or cached right now. Try again when it is finished.");
+    if (err.code === "cache_resume_warming_disabled") return t("Enable resume warming first.");
+    if (err.code === "playback_active") return t("Stop playback before clearing the cache.");
     if (err.code === "self_library_rule") return t("A library cannot use itself in a rule.");
     if (err.code === "operator_policy") return t("Disabled by operator policy");
     if (err.code === "plex_required")

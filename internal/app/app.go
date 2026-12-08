@@ -478,6 +478,9 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 				err = fmt.Errorf("%w: %w", errRestoreRolledBack, err)
 			}
 		}
+		if a.built != nil {
+			close(a.built)
+		}
 	}()
 	if err := config.ValidateOperatorPolicy(); err != nil {
 		return nil, startFail(startup.FailConfig, err)
@@ -771,9 +774,6 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if err := a.build(ctx, cfg); err != nil {
 		a.Close()
 		return nil, err
-	}
-	if a.built != nil {
-		close(a.built)
 	}
 	phase("service construction")
 	a.connectClusterHooks()
@@ -1169,7 +1169,7 @@ func (a *App) Run(ctx context.Context) error {
 	case <-ctx.Done():
 	case err := <-front.errc:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return err
+			runErr = err
 		}
 	case runErr = <-watchdogErr:
 	case runErr = <-a.privateErrors():

@@ -158,6 +158,7 @@ type TrustedGatewayInput interface {
 // identity, origin/path, and lease, and must never redirect or substitute input.
 type Source struct {
 	// Gateway excludes URL/Lease. Resolver must never acquire an unused second lease.
+	// On error, return any acquired lease in Lease for retirement.
 	Gateway TrustedGatewayInput
 	URL     string
 	Lease   core.EncoderInputLease

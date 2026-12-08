@@ -390,6 +390,7 @@ func (a *App) runSpecialist(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.bindRestart(ctx, cancel)
+	defer a.cluster.Close()
 	var background backgroundGroup
 	defer background.Wait()
 	defer cancel()
@@ -399,7 +400,6 @@ func (a *App) runSpecialist(ctx context.Context) error {
 	if err := a.startCluster(ctx); err != nil {
 		return err
 	}
-	defer a.cluster.Close()
 	background.start(func() { a.runNodeControl(ctx) })
 	if a.fetcher != nil {
 		background.start(func() { a.runBudgets(ctx) })

@@ -769,6 +769,7 @@ func (r *Runtime) Tick(ctx context.Context) error {
 				// A peer may be clock-quarantined. Refusing extension does not
 				// revoke the previously accepted monotonic lease; retry until its cap.
 				result = ErrPending
+				continue
 			}
 		}
 		r.mu.Lock()

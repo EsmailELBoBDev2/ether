@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -21,7 +22,7 @@ type WorkerOptions struct {
 	Capabilities    Capabilities    // Explicit backend contract; zero retains fixed HLS.
 	ValidateRenewal ValidateRenewal // Nil explicitly disables renewal.
 	Boot            string
-	Capacity        int // Live records plus retired ones not yet forgotten; never evicts unresolved work.
+	Capacity        int // Bound on regular records. Total history, including empty denials, is bounded at twice Capacity.
 	MaxLease        time.Duration
 	Security        Security
 	Resolve         ResolveSource
@@ -37,6 +38,7 @@ type execution struct {
 	origin                    EvidenceOrigin
 	negativeBarrierGeneration uint64
 	backendInvoked            bool
+	emptyDenial               bool
 	validatingRenewals        uint32
 	responsibilityVersion     uint8
 	start                     Start // Immutable original grant and expiry, separate from current lease.
@@ -64,6 +66,8 @@ type Worker struct {
 	mu            sync.Mutex
 	opts          WorkerOptions
 	records       map[Identity]*execution
+	emptyDenials  int
+	startOrdinal  uint64
 	highest       map[string]uint64
 	closed        bool
 	forgetGrace   time.Duration
@@ -91,6 +95,12 @@ func (w *Worker) Close() error {
 		w.stop(e)
 	}
 	return nil
+}
+
+// Called under mu. Empty denials retain replay history in a separate allowance.
+func (w *Worker) hasRecordCapacity() bool {
+	retained := len(w.records)
+	return retained-w.emptyDenials < w.opts.Capacity && retained-w.opts.Capacity < w.opts.Capacity
 }
 
 // stop is called under mu. OwnedEncoderSession.RetireEncoder is bounded by contract.
@@ -232,7 +242,7 @@ func (w *Worker) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		w.mu.Lock()
 		e = w.records[m.Identity]
 	}
-	if e == nil && m.Op == "stop" && len(w.records) < w.opts.Capacity && !w.closed {
+	if e == nil && m.Op == "stop" && w.hasRecordCapacity() && !w.closed {
 		// Stop-before-start is a permanent tombstone for this generation.
 		e = &execution{id: m.Identity, stopped: true, origin: EvidenceStopBeforeStart, negativeBarrierGeneration: m.Identity.Generation}
 		w.records[m.Identity] = e
@@ -385,7 +395,7 @@ func (w *Worker) start(out http.ResponseWriter, r *http.Request, peer string, s 
 		return
 	}
 	key := s.Identity.Controller + "/" + s.Identity.Session
-	if w.closed || len(w.records) >= w.opts.Capacity || s.Identity.Generation <= w.highest[key] || !s.Expires.After(time.Now()) || time.Until(s.Expires) > w.opts.MaxLease {
+	if w.closed || !w.hasRecordCapacity() || w.startOrdinal == math.MaxUint64 || s.Identity.Generation <= w.highest[key] || !s.Expires.After(time.Now()) || time.Until(s.Expires) > w.opts.MaxLease {
 		w.mu.Unlock()
 		http.Error(out, "admission denied", 409)
 		return
@@ -409,19 +419,35 @@ func (w *Worker) start(out http.ResponseWriter, r *http.Request, peer string, s 
 	// Request cancellation seals a late start, but never forgets its responsibility.
 	disconnect := context.AfterFunc(r.Context(), func() { w.mu.Lock(); defer w.mu.Unlock(); w.stop(e) })
 	defer disconnect()
+	finished := false
+	var source Source
+	var gatewayLease core.EncoderInputLease
+	defer func() {
+		if finished {
+			return
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		e.failed = true
+		e.input = source.Lease
+		e.gatewayInput = gatewayLease
+		// A backend call without retirement proof must retain responsibility.
+		e.starting = e.backendInvoked && e.retirement == nil
+		e.responsibilityVersion++
+		w.stop(e)
+	}()
 	var resolverStart Start
 	_ = json.Unmarshal(encoded, &resolverStart) // Independent copy: trusted resolver cannot mutate immutable start.
-	source, err := w.opts.Resolve(ctx, peer, resolverStart)
+	var err error
+	source, err = w.opts.Resolve(ctx, peer, resolverStart)
 	var session core.HLSSession
 	var retirement core.EncoderRetirement
 	invoked := false
-	var gatewayLease core.EncoderInputLease
-	if source.Gateway != nil {
-		// Outside worker mutex. Preserve responsibility even when Resolve or the
-		// gateway fails, or when a resolver violates the mutually exclusive contract.
+	if err == nil && source.Gateway != nil {
+		// Outside worker mutex. Retain the lease even when gateway binding fails.
 		raw, lease, gatewayErr := source.Gateway.GatewayInput(s.Identity, s.Grant)
 		gatewayLease = lease
-		if err == nil && gatewayErr == nil && source.URL == "" && source.Lease == nil && gatewayURL(raw) && lease != nil {
+		if gatewayErr == nil && source.URL == "" && source.Lease == nil && gatewayURL(raw) && lease != nil {
 			source.URL = raw
 		} else {
 			err = errors.New("invalid trusted gateway input")
@@ -503,6 +529,7 @@ func (w *Worker) start(out http.ResponseWriter, r *http.Request, peer string, s 
 			}
 		}
 	}
+	finished = true
 	w.mu.Lock()
 	w.expire(e)
 	e.rungs = append([]core.HLSRung(nil), rungs...)
@@ -524,6 +551,11 @@ func (w *Worker) start(out http.ResponseWriter, r *http.Request, peer string, s 
 	if err != nil || e.stopped || ctx.Err() != nil {
 		e.failed = true
 		w.stop(e)
+		if !invoked && e.input == nil && e.gatewayInput == nil {
+			// Keep exact retirement evidence while freeing admission capacity.
+			e.emptyDenial = true
+			w.emptyDenials++
+		}
 	}
 	if err == nil && e.session == nil {
 		e.failed = true
@@ -759,6 +791,9 @@ func (w *Worker) Forget(ctx context.Context, limit int) int {
 				e.timer.Stop()
 			}
 			delete(w.records, e.id)
+			if e.emptyDenial {
+				w.emptyDenials--
+			}
 			forgotten++
 			key := e.id.Controller + "/" + e.id.Session
 			shared := false

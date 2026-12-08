@@ -1,6 +1,9 @@
 package core
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Indexer purposes say why an indexer API request was made. The owner
 // console breaks each indexer's real API hits and grabs down by purpose, so
@@ -104,4 +107,21 @@ func CachedIndexerSearch(ctx context.Context) bool {
 func IndexerSearchCacheOnly(ctx context.Context, fresh bool) bool {
 	detailRefresh := fresh && IndexerPurpose(ctx) == IndexerPurposeDetail && !IsUnattendedSearch(ctx)
 	return !detailRefresh && CachedIndexerSearch(ctx)
+}
+
+// BackgroundFileProbeTimeout limits work a viewer is not waiting on.
+const BackgroundFileProbeTimeout = 500 * time.Millisecond
+
+// IsBackgroundFileProbe reports whether a local file check can be deferred.
+func IsBackgroundFileProbe(ctx context.Context) bool {
+	return IsBackgroundCheck(ctx) || SpeculativeIndexerWork(ctx)
+}
+
+// LocalFileProbeTimeout lets a sleeping disk wake for playback while
+// bounding speculative checks.
+func LocalFileProbeTimeout(ctx context.Context) time.Duration {
+	if IsBackgroundFileProbe(ctx) {
+		return BackgroundFileProbeTimeout
+	}
+	return 20 * time.Second
 }

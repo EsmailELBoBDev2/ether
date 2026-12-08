@@ -340,8 +340,8 @@ func TestLocalFirstHungSourceFailsFastAndFallsBack(t *testing.T) {
 				t.Fatalf("got=%+v err=%v, want remote fallback", got, err)
 			}
 			synctest.Wait()
-			if elapsed > localFileAdmissionTimeout+time.Second {
-				t.Fatalf("hung folder lookup delayed fallback by %v (budget %v)", elapsed, localFileAdmissionTimeout)
+			if elapsed > core.LocalFileProbeTimeout(play)+time.Second {
+				t.Fatalf("hung folder lookup delayed fallback by %v (budget %v)", elapsed, core.LocalFileProbeTimeout(play))
 			}
 			if idx.tailAnswered.Load() {
 				t.Fatal("timed-out folder lookup stalled early remote admission")
@@ -369,8 +369,8 @@ func TestLocalFirstHungSourceFailsFastAndFallsBack(t *testing.T) {
 			if err != nil || got == nil || got.Release.ID != remote.ID {
 				t.Fatalf("got=%+v err=%v, want remote fallback", got, err)
 			}
-			if elapsed > localFileAdmissionTimeout+time.Second {
-				t.Fatalf("hung local health check delayed fallback by %v (budget %v)", elapsed, localFileAdmissionTimeout)
+			if elapsed > core.LocalFileProbeTimeout(play)+time.Second {
+				t.Fatalf("hung local health check delayed fallback by %v (budget %v)", elapsed, core.LocalFileProbeTimeout(play))
 			}
 		})
 	})

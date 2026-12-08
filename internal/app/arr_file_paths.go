@@ -18,6 +18,11 @@ type unreachableArrFile struct {
 
 func (e unreachableArrFile) Error() string { return "Arr file is unreachable" }
 
+type openedArrFile struct {
+	file *os.File
+	strm bool
+}
+
 type arrFileMapping struct {
 	remote string
 	local  string
@@ -61,41 +66,61 @@ func arrStreamLink(raw string) bool {
 	return strings.EqualFold(path.Ext(slashArrPath(raw)), ".strm")
 }
 
-func mappedArrHostPath(row config.ArrIntegration, raw string) string {
-	raw = slashArrPath(raw)
-	if relative, ok := relativeArrPath(row.ArrPath, raw); ok {
-		return filepath.Join(row.EtherPath, filepath.FromSlash(relative))
-	}
-	return raw
+func openMappedArrFile(row config.ArrIntegration, raw string) (*os.File, error) {
+	opened, err := openMappedArrFileWithOptions(row, raw, false)
+	return opened.file, err
 }
 
-func openMappedArrFile(row config.ArrIntegration, raw string) (*os.File, error) {
+func openMappedArrFileWithOptions(row config.ArrIntegration, raw string, skipSTRM bool) (openedArrFile, error) {
 	if raw == "" || row.ArrPath == "" || row.EtherPath == "" {
-		return nil, core.ErrNotAvailable
+		return openedArrFile{}, core.ErrNotAvailable
+	}
+	raw = slashArrPath(raw)
+	strm := arrStreamLink(raw)
+	if strm && skipSTRM {
+		return openedArrFile{strm: true}, core.ErrForegroundOnly
 	}
 	library := arrFileMapping{remote: row.ArrPath, local: row.EtherPath}
 	mount := arrFileMapping{remote: row.ArrMountPath, local: row.EtherMountPath}
-	raw = slashArrPath(raw)
 	relative, ok := relativeArrPath(library.remote, raw)
 	if !ok {
-		return nil, unreachableArrFile{path: raw}
+		return openedArrFile{}, unreachableArrFile{path: raw}
 	}
 	media := mappedArrPath{root: library, relative: relative}
 	for depth := 0; depth < 16; depth++ {
+		if arrStreamLink(media.relative) {
+			strm = true
+			if skipSTRM {
+				return openedArrFile{strm: true}, core.ErrForegroundOnly
+			}
+		}
 		hostPath := filepath.Join(media.root.local, filepath.FromSlash(media.relative))
 		f, link, err := followArrLibraryPath(media)
 		if err != nil {
-			return nil, unreachableArrFile{path: hostPath, symlink: depth > 0}
+			return openedArrFile{}, unreachableArrFile{path: hostPath, symlink: depth > 0}
 		}
 		if f != nil {
-			return f, nil
+			if arrStreamLink(f.Name()) {
+				strm = true
+				if skipSTRM {
+					_ = f.Close()
+					return openedArrFile{strm: true}, core.ErrForegroundOnly
+				}
+			}
+			return openedArrFile{file: f, strm: strm}, nil
+		}
+		if arrStreamLink(link.remote) || arrStreamLink(link.local) {
+			strm = true
+			if skipSTRM {
+				return openedArrFile{strm: true}, core.ErrForegroundOnly
+			}
 		}
 		media, ok = translateArrTarget(link, library, mount)
 		if !ok {
-			return nil, unreachableArrFile{path: link.local, symlink: true}
+			return openedArrFile{}, unreachableArrFile{path: link.local, symlink: true}
 		}
 	}
-	return nil, unreachableArrFile{path: filepath.Join(media.root.local, media.relative), symlink: true}
+	return openedArrFile{}, unreachableArrFile{path: filepath.Join(media.root.local, media.relative), symlink: true}
 }
 
 // followArrLibraryPath recognizes a link at any component without letting
@@ -146,7 +171,7 @@ func followArrLibraryPath(media mappedArrPath) (*os.File, arrFileMapping, error)
 		return nil, arrFileMapping{}, err
 	}
 	actual, err := f.Stat()
-	if err != nil || !os.SameFile(fi, actual) {
+	if err != nil || !os.SameFile(fi, actual) || !actual.Mode().IsRegular() || actual.Size() <= 0 {
 		_ = f.Close()
 		return nil, arrFileMapping{}, core.ErrNotAvailable
 	}

@@ -18,8 +18,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
-const arrLocalFileTimeout = 500 * time.Millisecond
-
 func arrMediaTypeForSearch(t core.MediaType) (string, bool) {
 	switch t {
 	case core.TypeMovie:
@@ -94,23 +92,24 @@ func (a *App) openArrFile(ctx context.Context, guid string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, arrLocalFileTimeout)
-	defer cancel()
-	f, err := a.checkArrFileContext(checkCtx, row, raw)
+	opened, err := a.checkArrFileContext(ctx, row, raw, true, nil)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
 		return nil, core.ErrNotAvailable
 	}
-	if arrStreamLink(raw) || arrStreamLink(f.Name()) {
-		_ = f.Close()
+	if opened.strm || arrStreamLink(raw) || arrStreamLink(opened.file.Name()) {
+		_ = opened.file.Close()
 		return nil, core.ErrNotAvailable
 	}
-	return f, nil
+	return opened.file, nil
 }
 
 // hasArrFile reports from the synced Arr snapshot, without touching the
 // filesystem, whether the catalogue knows of a mapped Arr file for req.
 func (a *App) hasArrFile(ctx context.Context, req core.SearchRequest) bool {
-	if req.ArrTitleKey == 0 || req.ReleaseAliasesOnly || core.IsBackgroundCheck(ctx) || core.SpeculativeIndexerWork(ctx) {
+	if req.ArrTitleKey == 0 || req.ReleaseAliasesOnly || ctx.Err() != nil {
 		return false
 	}
 	wantMedia, ok := arrMediaTypeForSearch(req.Type)
@@ -141,62 +140,40 @@ type arrLocalFileStat struct {
 	ok       bool
 }
 
-func (a *App) inspectArrLocalFile(ctx context.Context, row config.ArrIntegration, raw string) arrLocalFileStat {
-	checkCtx, cancel := context.WithTimeout(ctx, arrLocalFileTimeout)
-	defer cancel()
-	open := a.arrFileChecks.openFunc()
-	readSTRM := a.arrDownloads != nil && !arrBackgroundFileCheck(ctx)
-	ch := make(chan arrLocalFileStat, 1)
-	go func() {
-		f, err := open(row, raw)
-		a.recordArrFileOpen(row, raw, f, err)
-		if err != nil {
-			ch <- arrLocalFileStat{}
-			return
+func (a *App) inspectArrLocalFile(ctx context.Context, row config.ArrIntegration, raw string, skipSTRM bool) arrLocalFileStat {
+	var stat arrLocalFileStat
+	opened, err := a.checkArrFileContext(ctx, row, raw, skipSTRM, func(opened openedArrFile) error {
+		fi, err := opened.file.Stat()
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 {
+			return unreachableArrFile{path: opened.file.Name()}
 		}
-		defer f.Close()
-		fi, err := f.Stat()
-		if err != nil {
-			ch <- arrLocalFileStat{}
-			return
+		stat = arrLocalFileStat{fileName: opened.file.Name(), size: fi.Size(), strm: opened.strm, ok: true}
+		if opened.strm && fi.Size() <= maxArrSTRMBytes && a.arrDownloads != nil {
+			stat.link, _ = readArrSTRM(opened.file)
 		}
-		fileName, size := f.Name(), fi.Size()
-		strm := arrStreamLink(raw) || arrStreamLink(filepath.Base(fileName))
-		var link *url.URL
-		if strm && size <= maxArrSTRMBytes && readSTRM {
-			link, _ = readArrSTRM(f)
-		}
-		ch <- arrLocalFileStat{fileName: fileName, size: size, strm: strm, link: link, ok: true}
-	}()
-	select {
-	case res := <-ch:
-		return res
-	case <-checkCtx.Done():
-		if errors.Is(checkCtx.Err(), context.DeadlineExceeded) {
-			failed := unreachableArrFile{path: mappedArrHostPath(row, raw)}
-			a.arrFileChecks.record(row, raw, failed)
-			if a.log != nil {
-				a.log.Debug("Mapped Arr file timed out", "connection", row.ID, "path", failed.path)
-			}
-		}
+		return nil
+	})
+	if err != nil {
 		return arrLocalFileStat{}
 	}
-}
-
-func arrBackgroundFileCheck(ctx context.Context) bool {
-	return core.IsBackgroundCheck(ctx) || core.SpeculativeIndexerWork(ctx)
+	_ = opened.file.Close()
+	return stat
 }
 
 func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []core.Release {
-	if req.ArrTitleKey == 0 || req.ReleaseAliasesOnly || core.IsBackgroundCheck(ctx) || core.SpeculativeIndexerWork(ctx) {
+	if req.ArrTitleKey == 0 || req.ReleaseAliasesOnly || ctx.Err() != nil {
 		return nil
 	}
 	wantMedia, ok := arrMediaTypeForSearch(req.Type)
 	if !ok || a.cfg == nil || a.db == nil {
 		return nil
 	}
+	foregroundOnly := core.IsBackgroundFileProbe(ctx)
 	var out []core.Release
 	for _, row := range a.cfg.Read().ArrIntegrations {
+		if ctx.Err() != nil {
+			break
+		}
 		if row.Disabled || row.ArrPath == "" || row.EtherPath == "" || row.MediaType() != wantMedia {
 			continue
 		}
@@ -206,11 +183,11 @@ func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []co
 		}
 		season, episode := arrPlaybackCoordinates(item, req)
 		raw := arrPlaybackPath(item, season, episode)
-		if raw == "" || (arrBackgroundFileCheck(ctx) && arrStreamLink(raw)) {
+		if raw == "" || (foregroundOnly && arrStreamLink(raw)) {
 			continue
 		}
-		st := a.inspectArrLocalFile(ctx, row, raw)
-		if !st.ok || (arrBackgroundFileCheck(ctx) && st.strm) {
+		st := a.inspectArrLocalFile(ctx, row, raw, foregroundOnly)
+		if !st.ok || (st.strm && foregroundOnly) {
 			continue
 		}
 		name, size := filepath.Base(st.fileName), st.size
@@ -225,7 +202,9 @@ func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []co
 				a.arrFileChecks.record(row, raw, unreachableArrFile{path: st.fileName})
 				continue
 			}
-			name = strings.TrimSuffix(name, filepath.Ext(name))
+			if arrStreamLink(name) {
+				name = strings.TrimSuffix(name, filepath.Ext(name))
+			}
 			size = 0
 		}
 		info := releaseparse.Parse(name)
@@ -251,6 +230,8 @@ func (a *App) arrTitleFileIssue(ctx context.Context, row config.ArrIntegration, 
 	if row.ArrPath == "" {
 		return "mapping"
 	}
+	ctx, cancel := context.WithTimeout(ctx, core.BackgroundFileProbeTimeout)
+	defer cancel()
 	paths := []string{}
 	if item.HasFile {
 		paths = append(paths, arrPlaybackPath(item, 0, 0))
@@ -260,13 +241,17 @@ func (a *App) arrTitleFileIssue(ctx context.Context, row config.ArrIntegration, 
 	}
 	for _, raw := range paths {
 		if ctx.Err() != nil {
-			return ""
+			return "unknown"
 		}
-		f, err := a.checkArrFileContext(ctx, row, raw)
+		opened, err := a.checkArrFileContext(ctx, row, raw, core.IsBackgroundFileProbe(ctx), nil)
 		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, core.ErrForegroundOnly) {
+				return "unknown"
+			}
 			continue
 		}
-		if arrStreamLink(raw) || arrStreamLink(f.Name()) {
+		f := opened.file
+		if opened.strm || arrStreamLink(raw) || arrStreamLink(f.Name()) {
 			link, linkErr := readArrSTRM(f)
 			err = linkErr
 			if err == nil {

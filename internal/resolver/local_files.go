@@ -3,17 +3,14 @@ package resolver
 import (
 	"context"
 	"slices"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-const localFileAdmissionTimeout = 500 * time.Millisecond
-
 // MayHaveLocalFile reports without running plugin searches or filesystem I/O
 // whether req.Title may have a reachable local or Arr file.
 func (s *Service) MayHaveLocalFile(ctx context.Context, req core.ResolveRequest) bool {
-	if req.Title == nil || s.indexer == nil {
+	if req.Title == nil || s.indexer == nil || !s.resolverCfg().LocalFilesFirst() {
 		return false
 	}
 	return s.mayHaveLocalFileFor(ctx, s.searchRequest(ctx, req.Title))
@@ -32,11 +29,10 @@ func (s *Service) mayHaveLocalFileFor(ctx context.Context, search core.SearchReq
 }
 
 // resolveLocalFileFirst checks local sources before Auto can reuse a fetched
-// release or return early from discovery. Admission is bounded by a short
-// deadline so an unreachable or slow file falls back to fetched releases
-// immediately without stalling playback start.
+// release or return early from discovery. Admission honors the caller deadline and allows
+// foreground playback time to wake a sleeping disk.
 func (s *Service) resolveLocalFileFirst(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, arr []core.Release, trace *Trace) (*core.Resolution, bool, []string) {
-	localCtx, cancel := context.WithTimeout(ctx, localFileAdmissionTimeout)
+	localCtx, cancel := context.WithTimeout(ctx, core.LocalFileProbeTimeout(ctx))
 	defer cancel()
 
 	files := slices.Clone(arr)

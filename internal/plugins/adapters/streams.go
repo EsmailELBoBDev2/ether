@@ -30,12 +30,11 @@ import (
 )
 
 const (
-	localPayloadMagic      = "ETHER-LOCAL/1\n"
-	openDeadline           = 3 * time.Second
-	localFileLookupTimeout = 500 * time.Millisecond
-	movieCategory          = 2000
-	tvCategory             = 5000
-	maxPluginStreams       = 250
+	localPayloadMagic = "ETHER-LOCAL/1\n"
+	openDeadline      = 3 * time.Second
+	movieCategory     = 2000
+	tvCategory        = 5000
+	maxPluginStreams  = 250
 )
 
 // LocalPayload describes a local file stream authorized through a plugin's
@@ -329,8 +328,7 @@ func (s *StreamSources) MayHaveLocalFile(ctx context.Context, req core.SearchReq
 }
 
 // LocalFileReleases checks attached manual files and granted folder sources
-// independently of the wider indexer search, bounded by a short deadline so a
-// slow or unreachable source falls back to fetched releases immediately.
+// independently of the wider indexer search, using the local file probe budget.
 // Arr files are checked separately via ArrFileReleases.
 func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRequest) ([]core.Release, bool) {
 	manual, manualErr := s.manualReleases(ctx, req)
@@ -348,11 +346,12 @@ func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRe
 	if !ok {
 		return files, false
 	}
-	lookupCtx, cancel := context.WithTimeout(ctx, localFileLookupTimeout)
+	timeout := core.LocalFileProbeTimeout(ctx)
+	lookupCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	found, _ := indexer.SearchWithOptions(lookupCtx, req, core.IndexerSearchOptions{
 		OnlyIndexers: ids,
-		WaitTimeout:  localFileLookupTimeout,
+		WaitTimeout:  timeout,
 	})
 	return append(files, slices.DeleteFunc(found.Releases, notLocal)...), true
 }

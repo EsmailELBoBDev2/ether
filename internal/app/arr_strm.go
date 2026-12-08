@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/url"
 	"path"
@@ -58,20 +59,32 @@ func (a *App) prepareArrFile(ctx context.Context, release core.Release) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, arrLocalFileTimeout)
-	defer cancel()
-	f, err := a.checkArrFileContext(checkCtx, row, raw)
+	var link *url.URL
+	var linkErr error
+	opened, err := a.checkArrFileContext(ctx, row, raw, false, func(opened openedArrFile) error {
+		if opened.strm {
+			link, linkErr = readArrSTRM(opened.file)
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, core.ErrSourceUnavailable
+		switch {
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), errors.Is(err, core.ErrForegroundOnly):
+			return nil, err
+		default:
+			return nil, core.ErrSourceUnavailable
+		}
 	}
-	defer f.Close()
-	if !arrStreamLink(raw) && !arrStreamLink(f.Name()) {
+	f := opened.file
+	_ = f.Close()
+	if !opened.strm {
 		return (adapters.LocalPayload{ArrRef: release.GUID, ReleaseID: release.ID}).Encode(), nil
 	}
-	if core.IsBackgroundCheck(ctx) || core.SpeculativeIndexerWork(ctx) {
-		return nil, core.ErrForegroundOnly
+	var data []byte
+	err = linkErr
+	if err == nil {
+		data, err = a.prepareArrSTRM(ctx, row.ID, link, release)
 	}
-	data, err := a.prepareArrSTRM(ctx, row.ID, f, release)
 	failure := unreachableArrFile{}
 	if err != nil {
 		failure.path = f.Name()
@@ -79,18 +92,16 @@ func (a *App) prepareArrFile(ctx context.Context, release core.Release) ([]byte,
 			a.log.Debug("Arr STRM could not open a playable source", "connection", row.ID, "path", f.Name())
 		}
 	}
-	a.arrFileChecks.record(row, raw, failure)
+	if ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		a.arrFileChecks.record(row, raw, failure)
+	}
 	if err != nil {
 		return nil, core.ErrSourceUnavailable
 	}
 	return data, nil
 }
 
-func (a *App) prepareArrSTRM(ctx context.Context, connection string, r io.Reader, candidate core.Release) ([]byte, error) {
-	link, err := readArrSTRM(r)
-	if err != nil {
-		return nil, err
-	}
+func (a *App) prepareArrSTRM(ctx context.Context, connection string, link *url.URL, candidate core.Release) ([]byte, error) {
 	resolved, owned, err := resolveArrSTRM(ctx, a, connection, link)
 	if err != nil {
 		return nil, err

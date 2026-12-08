@@ -417,9 +417,9 @@ func TestArrLocalReleasesFiltersKindAndBoundsHungMount(t *testing.T) {
 
 	var openCalls atomic.Int32
 	a.arrFileChecks.mu.Lock()
-	a.arrFileChecks.opener = func(row config.ArrIntegration, raw string) (*os.File, error) {
+	a.arrFileChecks.opener = func(config.ArrIntegration, string, bool) (openedArrFile, error) {
 		openCalls.Add(1)
-		return nil, core.ErrNotAvailable
+		return openedArrFile{}, core.ErrNotAvailable
 	}
 	a.arrFileChecks.mu.Unlock()
 
@@ -434,32 +434,32 @@ func TestArrLocalReleasesFiltersKindAndBoundsHungMount(t *testing.T) {
 		t.Fatalf("filesystem opened %d times for titles without matching Arr files", openCalls.Load())
 	}
 
-	// A hung mount on a matching Arr file must fail fast within arrLocalFileTimeout.
+	// A hung mount on a matching Arr file must fail fast within core.BackgroundFileProbeTimeout.
 	synctest.Test(t, func(t *testing.T) {
 		block := make(chan struct{})
 		a.arrFileChecks.mu.Lock()
-		a.arrFileChecks.opener = func(row config.ArrIntegration, raw string) (*os.File, error) {
+		a.arrFileChecks.opener = func(config.ArrIntegration, string, bool) (openedArrFile, error) {
 			openCalls.Add(1)
 			<-block
-			return nil, core.ErrNotAvailable
+			return openedArrFile{}, core.ErrNotAvailable
 		}
 		a.arrFileChecks.mu.Unlock()
 		start := time.Now()
-		rels := a.arrLocalReleases(t.Context(), movieReq)
+		rels := a.arrLocalReleases(core.WithIndexerPurpose(t.Context(), core.IndexerPurposeAvailability), movieReq)
 		elapsed := time.Since(start)
 		close(block)
 		synctest.Wait()
 		if len(rels) != 0 {
 			t.Fatalf("expected empty fallback on hung mount, got %+v", rels)
 		}
-		if elapsed != arrLocalFileTimeout {
-			t.Fatalf("hung mount took %v, want %v", elapsed, arrLocalFileTimeout)
+		if elapsed != core.BackgroundFileProbeTimeout {
+			t.Fatalf("hung mount took %v, want %v", elapsed, core.BackgroundFileProbeTimeout)
 		}
 	})
 	if openCalls.Load() != 1 {
 		t.Fatalf("expected 1 bounded open attempt, got %d", openCalls.Load())
 	}
-	if status := a.arrFileChecks.status(radarr); status == nil || status.Unreachable != 1 {
-		t.Fatalf("expected timed-out file recorded as unreachable, got %+v", status)
+	if status := a.arrFileChecks.status(radarr); status != nil {
+		t.Fatalf("expected no status for a timed-out file, got %+v", status)
 	}
 }

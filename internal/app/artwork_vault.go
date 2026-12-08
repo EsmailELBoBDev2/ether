@@ -9,17 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
-	"github.com/braedonsaunders/ether/internal/store"
 )
-
-func init() {
-	store.RegisterAfter("artwork_retention", "state", "watchlist", "collections")
-	store.Register("artwork_retention", 1, `
-CREATE INDEX artwork_watched_titles ON state_watch(rating_key) WHERE view_count>0 OR view_offset_ns>0;
-CREATE INDEX artwork_watchlisted_titles ON watchlist_items(item_key);
-CREATE INDEX artwork_collection_titles ON collections_members(key);
-`)
-}
 
 func (a *App) registerArtworkStorage(mux *route.Mux) {
 	mux.HandleFunc("GET /artwork", func(w http.ResponseWriter, r *http.Request) {
@@ -79,15 +69,14 @@ func (a *App) keepArtwork(ctx context.Context, key core.RatingKey) bool {
 	if key.Kind() == core.KindEpisode {
 		parent = key.Parent().Parent()
 	}
-	var keep bool
-	err := a.db.QueryRowContext(ctx, `SELECT
-EXISTS(SELECT 1 FROM artwork_home_titles WHERE key IN (?,?))
-OR EXISTS(SELECT 1 FROM arr_titles WHERE key IN (?,?))
-OR EXISTS(SELECT 1 FROM state_watch WHERE rating_key IN (?,?) AND (view_count>0 OR view_offset_ns>0))
-OR EXISTS(SELECT 1 FROM watchlist_items WHERE item_key IN (?,?))
-OR EXISTS(SELECT 1 FROM collections_members WHERE key IN (?,?))`,
-		key, parent, key, parent, key, parent, key, parent, key, parent).Scan(&keep)
-	return err == nil && keep
+	var shown bool
+	if err := a.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artwork_home_titles WHERE key IN (?,?))`, key, parent).Scan(&shown); err == nil && shown {
+		return true
+	}
+	return (a.catalog != nil && a.catalog.HasArrTitle(ctx, key, parent)) ||
+		(a.state != nil && a.state.HasViewingActivity(ctx, key, parent)) ||
+		(a.watchlist != nil && a.watchlist.ContainsForAnyViewer(ctx, key, parent)) ||
+		(a.collections != nil && a.collections.HasStoredMember(ctx, key, parent))
 }
 
 // rememberHomeArtwork records source membership only. The image itself is

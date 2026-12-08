@@ -148,3 +148,10 @@ func (c *Catalog) ArrChildren(ctx context.Context, parent core.Title, recursive 
 	return c.queryPagedTitles(ctx, "SELECT "+prefixedCols("t")+" FROM catalog_titles t WHERE "+where+
 		" AND ("+strings.Join(downloaded, " OR ")+") ORDER BY t.season,t.episode,t.key", args...)
 }
+
+// HasArrTitle reports whether either title is in a synchronized Arr snapshot.
+func (c *Catalog) HasArrTitle(ctx context.Context, key, parent core.RatingKey) bool {
+	var found bool
+	err := c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM arr_titles WHERE key IN (?,?))`, key, parent).Scan(&found)
+	return err == nil && found
+}

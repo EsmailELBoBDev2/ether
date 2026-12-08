@@ -32,3 +32,10 @@ func (s *Service) Membership(ctx context.Context, userID int64, key core.RatingK
 	at := time.Unix(added.Int64, 0).UTC()
 	return true, &at, nil
 }
+
+// ContainsForAnyViewer reports whether either title is on at least one watchlist.
+func (s *Service) ContainsForAnyViewer(ctx context.Context, key, parent core.RatingKey) bool {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM watchlist_items WHERE item_key IN (?,?))`, key, parent).Scan(&found)
+	return err == nil && found
+}

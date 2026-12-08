@@ -93,6 +93,14 @@ func (im *Images) Bucket(width int) int {
 	return width
 }
 
+// BucketForRole keeps explicitly sized portraits at the device's requested size.
+func (im *Images) BucketForRole(ctx context.Context, width int) int {
+	if ctx.Value(artworkRoleKey{}) == "person" {
+		return width
+	}
+	return im.Bucket(width)
+}
+
 func (im *Images) vaultRead(key string) ([]byte, string, time.Time, bool) {
 	ctx, cancel := context.WithTimeout(im.bgCtx, 5*time.Second)
 	defer cancel()

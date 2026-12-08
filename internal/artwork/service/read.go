@@ -393,8 +393,8 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 }
 func (a Source) transform(ctx context.Context, reference string, data []byte, contentType string, transform frontend.ArtworkTransform) ([]byte, string, error) {
 	if a.Images != nil && a.Images.store != nil && !strings.HasPrefix(reference, frontend.ViewerAvatarPrefix) && !transform.Cover && !transform.Upscale {
-		transform.Width = a.Images.store.Bucket(transform.Width)
-		transform.Height = a.Images.store.Bucket(transform.Height)
+		transform.Width = a.Images.store.BucketForRole(ctx, transform.Width)
+		transform.Height = a.Images.store.BucketForRole(ctx, transform.Height)
 	}
 	if strings.HasPrefix(contentType, "image/svg+xml") {
 		if transform.Format == "" && !transform.Blur {

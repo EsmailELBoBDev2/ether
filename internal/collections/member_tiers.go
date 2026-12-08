@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type titlePromoter interface {
@@ -196,4 +197,16 @@ func (s *Service) snapshotForServe(ctx context.Context, keys []core.RatingKey, i
 		out.entries[t.Key] = entryFromTitle(t, in)
 	}
 	return out, nil
+}
+
+func init() {
+	store.RegisterAfter("collections_member_lookup", "collections")
+	store.Register("collections_member_lookup", 1, `CREATE INDEX collections_members_title ON collections_members(key);`)
+}
+
+// HasStoredMember reports whether a title or its parent is stored in a collection.
+func (s *Service) HasStoredMember(ctx context.Context, key, parent core.RatingKey) bool {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM collections_members WHERE key IN (?,?))`, key, parent).Scan(&found)
+	return err == nil && found
 }

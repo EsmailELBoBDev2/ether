@@ -198,6 +198,24 @@ func TestParseResultMutationDoesNotLeak(t *testing.T) {
 	if len(filled) != 5 {
 		t.Fatalf("corpus filled only %v", filled)
 	}
+	// Fail if core.ReleaseInfo gains a slice, map or pointer field that
+	// cloneReleaseInfo does not copy.
+	rt := reflect.TypeFor[core.ReleaseInfo]()
+	for i := range rt.NumField() {
+		f := rt.Field(i)
+		switch f.Type.Kind() {
+		case reflect.Bool, reflect.Int, reflect.String:
+		case reflect.Slice:
+			if !filled[f.Name] {
+				t.Fatalf("core.ReleaseInfo.%s is a slice not cloned/tested by cloneReleaseInfo", f.Name)
+			}
+			if elem := f.Type.Elem().Kind(); elem != reflect.Int && elem != reflect.String {
+				t.Fatalf("core.ReleaseInfo.%s has element kind %s; update cloneReleaseInfo", f.Name, elem)
+			}
+		default:
+			t.Fatalf("core.ReleaseInfo.%s has kind %s; update cloneReleaseInfo", f.Name, f.Type.Kind())
+		}
+	}
 }
 
 func TestMemoKeysOnYearAndStaysBounded(t *testing.T) {
@@ -258,7 +276,12 @@ func TestMemoizedSkipsLongNames(t *testing.T) {
 	calls := 0
 	f := func(string) int { calls++; return 7 }
 	long := strings.Repeat("a", memoMaxKey+1)
-	if memoized(c, long, f) != 7 || memoized(c, long, f) != 7 || calls != 2 {
+	for range 2 {
+		if got := memoized(c, long, f); got != 7 {
+			t.Fatalf("over-long name: got %d, want 7", got)
+		}
+	}
+	if calls != 2 {
 		t.Fatalf("over-long name: calls = %d", calls)
 	}
 	if n := memoLen(c); n != 0 {

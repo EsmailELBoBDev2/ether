@@ -292,7 +292,7 @@ func (m *Manager) SearchRescueWith(ctx context.Context, req core.SearchRequest, 
 	var wg sync.WaitGroup
 	for i, cl := range clients {
 		cfg := cl.Config()
-		if !cfg.Enabled || core.IndexerSkipped(ctx, cl.indexerID()) || (core.TorrentOnlySearch(ctx) && !cfg.IsTorrent()) {
+		if !cfg.Enabled || skipIndexerForRequest(ctx, req, cfg, cl.indexerID()) {
 			continue
 		}
 		wg.Add(1)
@@ -399,6 +399,11 @@ func classifySearchOutcomes(ctx context.Context, outcomes []searchOutcome) ([]co
 	return merged, nil
 }
 
+func skipIndexerForRequest(ctx context.Context, req core.SearchRequest, cfg config.Indexer, id string) bool {
+	return core.IndexerSkipped(ctx, id) || (core.TorrentOnlySearch(ctx) && !cfg.IsTorrent()) ||
+		(req.UsenetOnly && cfg.IsTorrent() && !cfg.IsAddon() && !cfg.IsStremio())
+}
+
 // SearchWith is Search, also handing each indexer's results to arrived as
 // soon as that indexer answers (concurrently, from its own goroutine), so
 // callers can start follow-up work, such as debrid cache checks, before
@@ -428,7 +433,7 @@ func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 		}
 		id := cl.indexerID()
 		name := cl.Name()
-		if core.IndexerSkipped(ctx, id) || (core.TorrentOnlySearch(ctx) && !cfg.IsTorrent()) || (req.UsenetOnly && cfg.IsTorrent() && !cfg.IsAddon() && !cfg.IsStremio()) {
+		if skipIndexerForRequest(ctx, req, cfg, id) {
 			slots[i].skipped = true
 			core.ObserveIndexerStatus(ctx, core.IndexerSearchStatus{
 				IndexerID: id,

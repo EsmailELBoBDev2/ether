@@ -2914,7 +2914,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		}
 		fetchRel := r
 		if fetchRel.NZBURL != "" {
-			authURL, aerr := c.authenticateLink(fetchRel.NZBURL)
+			authURL, aerr := c.resolveAuthenticatedLink(fetchRel.NZBURL)
 			if aerr != nil {
 				return nil, false, aerr
 			}
@@ -2971,11 +2971,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		rawURL = u
 	} else {
 		var err error
-		rawURL, err = c.resolveLink(rawURL)
-		if err != nil {
-			return nil, false, err
-		}
-		rawURL, err = c.authenticateLink(rawURL)
+		rawURL, err = c.resolveAuthenticatedLink(rawURL)
 		if err != nil {
 			return nil, false, err
 		}

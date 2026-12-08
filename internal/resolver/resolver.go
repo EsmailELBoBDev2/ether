@@ -384,6 +384,7 @@ type Service struct {
 	reps             map[string]reputation
 	avail            map[int64]availEntry
 	searchCache      map[string]searchCacheEntry
+	searchWrites     map[string]*searchWrite
 	poolRevisions    map[core.RatingKey]poolRevision // last ranked pool per title (candidate_revision.go)
 	recentWarmPicks  map[warmPickKey]recentWarmPick
 	retentionDays    int
@@ -915,6 +916,13 @@ func withManualSearch(req core.SearchRequest, terms string) core.SearchRequest {
 			req.AbsoluteEpisode = 0
 		}
 	}
+	return req
+}
+
+// titleSearchRequest identifies the search shared by playback and detail readers.
+func (s *Service) titleSearchRequest(t *core.Title) core.SearchRequest {
+	req := searchRequestFor(t)
+	req.UsenetOnly = usenetOnlyConfigured(s.resolverCfg())
 	return req
 }
 
@@ -2444,7 +2452,7 @@ func withSearchEnrichment(req, from core.SearchRequest) core.SearchRequest {
 // its cached search, so readers that cannot afford the cour lookup or the
 // episode-group numbering judge the cached results as Play did.
 func (s *Service) cachedSearchRequest(t *core.Title) core.SearchRequest {
-	req := searchRequestFor(t)
+	req := s.titleSearchRequest(t)
 	s.mu.RLock()
 	e, ok := s.searchCache[searchCacheKey(req)]
 	s.mu.RUnlock()
@@ -2463,6 +2471,8 @@ func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]c
 	if !ok {
 		return nil, ""
 	}
+	write := s.beginSearchWrite(req)
+	defer s.endSearchWrite(write)
 	key := searchCacheKey(req) + "|rescue"
 	primaryKey := searchCacheKey(req)
 	s.mu.RLock()
@@ -2511,16 +2521,18 @@ func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]c
 		return results, "live-complete"
 	}
 	s.mu.Lock()
+	if write.forgotten {
+		s.mu.Unlock()
+		return results, "live-complete"
+	}
 	now := s.now()
 	boundMap(s.searchCache, maxSearchCache, func(e searchCacheEntry) bool { return !now.Before(e.expires) })
 	private := gather.PrivateHashes()
 	s.searchCache[key] = searchCacheEntry{results: append([]core.Release(nil), results...), private: private, expires: s.now().Add(s.searchTTL()), refreshed: s.now(), req: req}
-	s.mu.Unlock()
 	// Merge rescued results into the primary search cache entry so Play
 	// Version (Variants) and subsequent resolves see the full candidate set,
 	// and the rescue's private copies even when it adds no row.
-	s.mu.Lock()
-	if pe, ok := s.searchCache[primaryKey]; ok {
+	if pe, ok := s.searchCache[primaryKey]; ok && !pe.forgotten {
 		extra := novelReleases(pe.results, results)
 		if len(extra) > 0 {
 			pe.results = append(append([]core.Release(nil), pe.results...), extra...)
@@ -2542,6 +2554,8 @@ func (s *Service) searchRescueRows(ctx context.Context, req core.SearchRequest, 
 	if !ok {
 		return nil
 	}
+	write := s.beginSearchWrite(req)
+	defer s.endSearchWrite(write)
 	key := searchCacheKey(req) + cacheSuffix
 	if !fresh {
 		s.mu.RLock()
@@ -2571,6 +2585,10 @@ func (s *Service) searchRescueRows(ctx context.Context, req core.SearchRequest, 
 	}
 	if err == nil && rctx.Err() == nil && !coverage.Incomplete() {
 		s.mu.Lock()
+		if write.forgotten {
+			s.mu.Unlock()
+			return results
+		}
 		now := s.now()
 		boundMap(s.searchCache, maxSearchCache, func(e searchCacheEntry) bool { return !now.Before(e.expires) })
 		s.searchCache[key] = searchCacheEntry{results: append([]core.Release(nil), results...), private: private.Hashes(), expires: s.now().Add(s.searchTTL()), refreshed: s.now(), req: req}
@@ -2798,7 +2816,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	// A drawer's episode search can include rows derived from a season
 	// answer. Keep those fleet results out of the per-episode cache.
 	if core.SeasonLookupFrom(ctx) == nil || req.Type != core.TypeEpisode || req.Episode <= 0 {
-		s.storeSearchCachePrivate(req, results, private.Hashes())
+		s.storeSearchCachePrivate(req, results, private.Hashes(), ls.write)
 	}
 	if !liveOwnedByBg {
 		s.finishLiveSearch(ls, results)
@@ -2861,14 +2879,18 @@ func (s *Service) normalizeSearchResults(req core.SearchRequest, results []core.
 }
 
 func (s *Service) storeSearchCache(req core.SearchRequest, results []core.Release) {
-	s.storeSearchCachePrivate(req, results, nil)
+	s.storeSearchCachePrivate(req, results, nil, nil)
 }
 
 // storeSearchCachePrivate is storeSearchCache with the private copies the
 // search saw (searchCacheEntry.private).
-func (s *Service) storeSearchCachePrivate(req core.SearchRequest, results []core.Release, private []string) {
+func (s *Service) storeSearchCachePrivate(req core.SearchRequest, results []core.Release, private []string, write *searchWrite) {
 	key := searchCacheKey(req)
 	s.mu.Lock()
+	if write != nil && write.forgotten {
+		s.mu.Unlock()
+		return
+	}
 	now := s.now()
 	boundMap(s.searchCache, maxSearchCache, func(e searchCacheEntry) bool { return !now.Before(e.expires) })
 	ttl := s.searchTTL()

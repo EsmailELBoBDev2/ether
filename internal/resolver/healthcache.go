@@ -139,11 +139,9 @@ func (s *Service) recentlyVerified(ctx context.Context, releaseID string) bool {
 			// request. markVerified clears it on this node; a check
 			// passed on another node is seen once the miss expires.
 			s.mu.Lock()
-			if s.verifiedMiss == nil {
-				s.verifiedMiss = map[string]time.Time{}
+			if ctx.Err() == nil {
+				s.cacheVerifiedMissLocked(releaseID, now)
 			}
-			boundMap(s.verifiedMiss, maxVerifiedEntries, func(at time.Time) bool { return now.Sub(at) >= verifiedMissTTL })
-			s.verifiedMiss[releaseID] = now
 			s.mu.Unlock()
 		}
 	}
@@ -184,6 +182,7 @@ func (s *Service) verifiedAmong(ctx context.Context, ids []string) map[string]bo
 	slices.Sort(missing)
 	missing = slices.Compact(missing)
 	found := map[string]time.Time{}
+	var read []string
 	for start := 0; start < len(missing); start += 500 {
 		batch := missing[start:min(start+500, len(missing))]
 		args := make([]any, len(batch))
@@ -197,34 +196,46 @@ func (s *Service) verifiedAmong(ctx context.Context, ids []string) map[string]bo
 		for rows.Next() {
 			var id string
 			var unix int64
-			if rows.Scan(&id, &unix) == nil {
-				found[id] = time.Unix(unix, 0)
+			if err = rows.Scan(&id, &unix); err != nil {
+				break
 			}
+			found[id] = time.Unix(unix, 0)
 		}
-		rows.Close()
+		closeErr := rows.Close()
+		if err == nil && closeErr == nil && rows.Err() == nil {
+			read = append(read, batch...)
+		}
 	}
 	s.mu.Lock()
 	if len(found) > 0 {
 		s.boundVerifiedLocked(now)
 	}
-	for _, id := range missing {
-		if at, ok := found[id]; ok && now.Sub(at) < s.healthTTL {
-			s.verified[id] = at
-			delete(s.verifiedMiss, id)
-			continue
-		}
-		// Absent or expired: remember the miss as recentlyVerified does.
-		if s.verifiedMiss == nil {
-			s.verifiedMiss = map[string]time.Time{}
-		}
-		boundMap(s.verifiedMiss, maxVerifiedEntries, func(at time.Time) bool { return now.Sub(at) >= verifiedMissTTL })
-		s.verifiedMiss[id] = now
-	}
-	s.mu.Unlock()
 	for id, at := range found {
 		out[id] = now.Sub(at) < s.healthTTL
+		if out[id] {
+			s.verified[id] = at
+			delete(s.verifiedMiss, id)
+		}
 	}
+	if ctx.Err() != nil {
+		read = nil
+	}
+	for _, id := range read {
+		s.cacheVerifiedMissLocked(id, now)
+	}
+	s.mu.Unlock()
 	return out
+}
+
+func (s *Service) cacheVerifiedMissLocked(id string, now time.Time) {
+	if at, ok := s.verified[id]; ok && now.Sub(at) < s.healthTTL {
+		return
+	}
+	if s.verifiedMiss == nil {
+		s.verifiedMiss = map[string]time.Time{}
+	}
+	boundMap(s.verifiedMiss, maxVerifiedEntries, func(at time.Time) bool { return now.Sub(at) >= verifiedMissTTL })
+	s.verifiedMiss[id] = now
 }
 
 func (s *Service) forgetVerified(ctx context.Context, releaseID string) {

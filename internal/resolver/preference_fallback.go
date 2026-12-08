@@ -32,8 +32,9 @@ func (s *Service) PreferredVersionRecovered(title *core.Title, prefer, played st
 	if title == nil {
 		return false
 	}
+	key := searchCacheKey(s.titleSearchRequest(title))
 	s.mu.RLock()
-	e, ok := s.searchCache[searchCacheKey(searchRequestFor(title))]
+	e, ok := s.searchCache[key]
 	s.mu.RUnlock()
 	if !ok || !e.refreshed.After(since) || !s.now().Before(e.expires) {
 		return false

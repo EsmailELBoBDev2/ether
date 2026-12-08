@@ -456,11 +456,7 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 			return equivalentHedge(cands[lead], cands[other], margin)
 		},
 		ImmediateOvertake: func(lead, other int) bool {
-			leadUncachedTorrent := cands[lead].keys.addonOrder == 0 && protocolOf(cands[lead].rel) == core.ProtocolTorrent && !s.knownCached(cands[lead].rel)
-			return leadUncachedTorrent &&
-				cands[other].keys.sourceBand == cands[lead].keys.sourceBand &&
-				s.knownCached(cands[other].rel) &&
-				cands[other].policy.Fallback <= cands[lead].policy.Fallback
+			return s.immediateCachedHedge(cands[lead], cands[other], margin)
 		},
 		SpendsGrab: func(i int) bool {
 			return spendsGrab(cands[i].rel)

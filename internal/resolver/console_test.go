@@ -3,6 +3,7 @@ package resolver
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -683,5 +684,54 @@ func TestReleaseBlockedReturnsContentLinkLookupError(t *testing.T) {
 	}
 	if blocked, err := s.ReleaseBlocked(ctx, "unknown-title"); err == nil || blocked {
 		t.Fatalf("ReleaseBlocked = %v, %v; want the lookup error", blocked, err)
+	}
+}
+
+func TestConsoleSearchRedactsPinnedCredentials(t *testing.T) {
+	s := New(&fakeIndexer{releases: movieReleases()}, fakeHealth{}, nil, testCfg(), Options{})
+	t.Cleanup(func() { _ = s.Close() })
+	title := matrixTitle()
+	release := movieReleases()[0]
+	release.NZBURL = "https://indexer.example/api?apikey=private-indexer-key"
+	release.GUID = release.NZBURL
+	release.MagnetURL = "magnet:?tr=https://tracker.example/private-tracker-key"
+	release.StreamURL = "https://addon.example/private-stream-key/video"
+	release.StreamHeaders = map[string]string{"Authorization": "Bearer private-bearer-token"}
+	release.StreamOrigin = "https://addon.example/private-origin-key/manifest.json"
+	if _, err := s.Pin(t.Context(), title.Key, title.Title, release, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.SearchReleases(t.Context(), title, SearchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Pin == nil || result.Pin.Release.ID != release.ID {
+		t.Fatal("search did not return the pin")
+	}
+	wire, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"private-indexer-key", "private-tracker-key", "private-stream-key", "private-bearer-token", "private-origin-key"} {
+		if strings.Contains(string(wire), key) {
+			t.Errorf("search JSON contains %s", key)
+		}
+	}
+}
+
+func TestCanceledVerificationLookupDoesNotCacheMiss(t *testing.T) {
+	db := openTestDB(t)
+	s := New(nil, nil, db, testCfg(), Options{HealthTTL: time.Hour})
+	t.Cleanup(func() { _ = s.Close() })
+	now := time.Unix(1750000000, 0)
+	s.now = func() time.Time { return now }
+	if _, err := db.ExecContext(t.Context(), "INSERT INTO resolver_verified(release_id, checked_at, sample_version) VALUES (?, ?, 1)", "verified", now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	s.verifiedAmong(canceled, []string{"verified"})
+	if !s.verifiedAmong(t.Context(), []string{"verified"})["verified"] {
+		t.Fatal("canceled lookup hid a verified release")
 	}
 }

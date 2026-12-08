@@ -435,7 +435,7 @@ func (m *Manager) legacyPluginDownload(hint core.Release) (core.Release, error) 
 			continue
 		}
 		basePath := strings.TrimRight(base.Path, "/")
-		root := strings.TrimSuffix(strings.TrimSuffix(basePath, "/api/newznab"), "/api")
+		root := indexerDownloadRoot(basePath)
 		var guid string
 		download := *u
 		download.RawPath = ""
@@ -629,6 +629,9 @@ const pluginTorrentSeal = "plugin-indexer-torrent/v1"
 
 // ResolvePluginTorrent accepts issued refs and validated native download routes.
 func (m *Manager) ResolvePluginTorrent(ctx context.Context, rel core.Release) (core.Release, error) {
+	if err := ctx.Err(); err != nil {
+		return rel, err
+	}
 	ref := rel.TorrentRef
 	if ref == "" {
 		ref, _ = strings.CutPrefix(rel.NZBURL, core.PluginTorrentRefPrefix)
@@ -636,6 +639,9 @@ func (m *Manager) ResolvePluginTorrent(ctx context.Context, rel core.Release) (c
 	if ref != "" {
 		stored, err := m.openPluginRef(ctx, pluginTorrentSeal, strings.TrimPrefix(ref, core.PluginTorrentRefPrefix))
 		if err != nil {
+			if ctx.Err() != nil {
+				return rel, ctx.Err()
+			}
 			return rel, core.ErrReleaseRejected
 		}
 		rel.ID, rel.GUID, rel.IndexerID = stored.ID, stored.GUID, stored.IndexerID
@@ -649,6 +655,12 @@ func (m *Manager) ResolvePluginTorrent(ctx context.Context, rel core.Release) (c
 	}
 	result, err := m.ResolveTorrent(ctx, rel)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return rel, err
+		}
+		if ctx.Err() != nil {
+			return rel, ctx.Err()
+		}
 		if errors.Is(err, core.ErrBudgetExhausted) {
 			return rel, core.ErrBudgetExhausted
 		}

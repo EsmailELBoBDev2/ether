@@ -231,7 +231,7 @@ func (s *Service) cachePreparedSources(title *core.Title, byID map[string]core.R
 	}
 	core.NotePrivateHashes(context.Background(), private)
 	if title != nil {
-		key := searchCacheKey(searchRequestFor(title))
+		key := searchCacheKey(s.titleSearchRequest(title))
 		s.mu.Lock()
 		cacheChanged := false
 		if e, ok := s.searchCache[key]; ok {

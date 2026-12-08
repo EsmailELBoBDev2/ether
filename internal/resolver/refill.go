@@ -60,7 +60,7 @@ func (s *Service) refillSearchCache(title *core.Title, unattended bool) <-chan s
 	if unattended {
 		purpose = core.IndexerPurposeWarmup
 	}
-	req := searchRequestFor(title)
+	req := s.titleSearchRequest(title)
 	if !unattended && req.Anime {
 		if e, ok := s.getAvailability(s.bgCtx, int64(title.Key)); !ok || e.available {
 			s.warmSeaDexForOpen(title, req)
@@ -119,6 +119,10 @@ func (s *Service) refillSearchCache(title *core.Title, unattended bool) <-chan s
 			s.finishLiveSearch(ls, nil)
 			cancel()
 			s.bgMu.Lock()
+			if s.refills[key].done != done {
+				close(done)
+				return
+			}
 			if s.refillRetryAfter == nil {
 				s.refillRetryAfter = make(map[string]refillMark)
 			}
@@ -137,7 +141,9 @@ func (s *Service) refillSearchCache(title *core.Title, unattended bool) <-chan s
 		// the answer is the one Play reads under the same key. The lookups
 		// may load their data, so they run here, never on the caller's path.
 		lookupCtx, cancelLookup := context.WithTimeout(s.bgCtx, searchRefillBudget)
-		sreq := s.explicitNumberedRequest(lookupCtx, s.searchRequest(lookupCtx, title))
+		sreq := s.searchRequest(lookupCtx, title)
+		sreq.UsenetOnly = req.UsenetOnly
+		sreq = s.explicitNumberedRequest(lookupCtx, sreq)
 		cancelLookup()
 		ls.retarget(sreq)
 		// Recheck the cache: a foreground search may have filled it since

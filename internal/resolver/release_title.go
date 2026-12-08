@@ -662,11 +662,7 @@ func (s *Service) runReleaseTitleWarmJob(job releaseTitleWarmJob) {
 	if releaseTitleMatchesExpected(ids, job.expectedIDs) {
 		// Drop short-lived detail variant snapshots so the next detail read
 		// sees the newly verified localized alias immediately.
-		s.bgMu.Lock()
-		if len(s.detailVariants) > 0 {
-			clear(s.detailVariants)
-		}
-		s.bgMu.Unlock()
+		s.InvalidateDetailVariants()
 	}
 }
 

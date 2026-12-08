@@ -32,7 +32,7 @@ func (m *Manager) reuseWarmSearch(ctx context.Context, req core.SearchRequest, c
 	allowed := make(map[*Client]bool, maxWarmSources)
 	for _, c := range clients {
 		cfg := c.Config()
-		if !cfg.Enabled || core.IndexerSkipped(ctx, c.indexerID()) || (core.TorrentOnlySearch(ctx) && !cfg.IsTorrent()) {
+		if !cfg.Enabled || skipIndexerForRequest(ctx, req, cfg, c.indexerID()) {
 			continue
 		}
 		c.capsMu.Lock()

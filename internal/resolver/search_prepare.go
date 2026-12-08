@@ -368,12 +368,7 @@ func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Relea
 				}
 				continue
 			}
-			leadUncachedTorrent := lead >= 0 &&
-				p.ranked[lead].keys.addonOrder == 0 &&
-				c.keys.sourceBand == p.ranked[lead].keys.sourceBand &&
-				protocolOf(p.ranked[lead].rel) == core.ProtocolTorrent &&
-				!p.svc.knownCached(p.ranked[lead].rel)
-			if lead >= 0 && !(leadUncachedTorrent && p.svc.knownCached(c.rel)) && (!equivalentHedge(p.ranked[lead], c, margin) || time.Since(p.first) < rankedSourceGrace) {
+			if lead >= 0 && !p.svc.immediateCachedHedge(p.ranked[lead], c, margin) && (!equivalentHedge(p.ranked[lead], c, margin) || time.Since(p.first) < rankedSourceGrace) {
 				continue
 			}
 			preference := p.svc.resolverCfg().SourcePreference
@@ -478,7 +473,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		if e == nil && len(r) > 0 {
 			norm = p.svc.normalizeSearchResults(req, append([]core.Release(nil), r...))
 			if !coverage.Incomplete() {
-				p.svc.storeSearchCachePrivate(req, norm, core.PrivateHashesFrom(searchCtx).Hashes())
+				p.svc.storeSearchCachePrivate(req, norm, core.PrivateHashesFrom(searchCtx).Hashes(), ls.write)
 			}
 		}
 		p.svc.finishLiveSearch(ls, norm)

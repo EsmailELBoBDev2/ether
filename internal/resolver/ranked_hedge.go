@@ -64,9 +64,15 @@ func (s *Service) healthHedgeDelay(rel core.Release) time.Duration {
 	return defaultHealthHedgeDelay
 }
 
+func (s *Service) immediateCachedHedge(lead, backup candidate, margin float64) bool {
+	return equivalentHedge(lead, backup, margin) && lead.keys.addonOrder == 0 &&
+		protocolOf(lead.rel) == core.ProtocolTorrent && !s.knownCached(lead.rel) && s.knownCached(backup.rel)
+}
+
 func equivalentHedge(lead, backup candidate, margin float64) bool {
 	return samePreferenceTier(lead, backup) && releasepolicy.Equivalent(lead.policy, backup.policy) && pluginKeysEqual(lead, backup) &&
 		!lead.verified && backup.bandwidth >= lead.bandwidth &&
+		lead.identityWeak == backup.identityWeak && lead.identityConflict == backup.identityConflict &&
 		sameTier(backup, lead) &&
 		backup.rel.Info.Edition == lead.rel.Info.Edition &&
 		backup.rel.Score >= lead.rel.Score-margin

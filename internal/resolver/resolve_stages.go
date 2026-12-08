@@ -103,9 +103,9 @@ func (s *Service) resolvePreferred(ctx context.Context, req core.ResolveRequest,
 		// A preferred pin does not need this: normal ranking can play instead.
 		ctx, inconclusive = withUnverifiedPool(ctx)
 	}
-	winner, nzb, err := s.validateCandidates(ctx, []candidate{candidates[index]}, trace, race)
+	winner, nzb, err := s.validateCandidates(ctx, candidates[index:index+1], trace, race)
 	if strictPin && winner < 0 {
-		if res := s.lastResort(ctx, inconclusive, req.Title.Key, []candidate{candidates[index]}, trace); res != nil {
+		if res := s.lastResort(ctx, inconclusive, req.Title.Key, candidates[index:index+1], trace); res != nil {
 			note(PinHealthy, unverifiedReason, "used unverified")
 			out.resolution = res
 			return out, nil

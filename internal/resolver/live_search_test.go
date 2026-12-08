@@ -177,3 +177,27 @@ func TestWatchVersionSlotsStreamsArrivalsBeforeSlowIndexerFinishes(t *testing.T)
 		t.Fatal("searchCache not populated after full fleet completed")
 	}
 }
+
+func TestForgetDropsUsenetSearchAndBlocksLatePublication(t *testing.T) {
+	cfg := testCfg()
+	cfg.Resolver.SourcePreference = PreferUsenet
+	cfg.Resolver.SourceAlwaysFirst = true
+	s := New(nil, nil, nil, cfg, Options{})
+	t.Cleanup(func() { _ = s.Close() })
+	title := matrixTitle()
+	req := s.titleSearchRequest(title)
+	s.storeSearchCache(req, movieReleases())
+	ls := s.beginLiveSearch(req)
+	if err := s.Forget(t.Context(), title); err != nil {
+		t.Fatal(err)
+	}
+	s.storeSearchCachePrivate(req, movieReleases(), nil, ls.write)
+	s.finishLiveSearch(ls, nil)
+	if _, ok := s.peekSearchCache(searchCacheKey(req)); ok {
+		t.Fatal("forgotten Usenet results were cached")
+	}
+	s.storeSearchCache(req, movieReleases())
+	if _, ok := s.peekSearchCache(searchCacheKey(req)); !ok {
+		t.Fatal("fresh search results were not cached")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -289,10 +290,15 @@ type SearchOptions struct {
 // addon's stream URL and headers can carry the addon's (or its debrid
 // account's) credentials; the console never needs any of them (pins and
 // health checks look releases up by ID in the server's own results), so
-// all are dropped. StreamOrigin is the owner's own addon origin and stays.
+// all are dropped. GUIDs may themselves be download links.
 func browserRelease(rel core.Release) core.Release {
-	rel.NZBURL, rel.MagnetURL = "", ""
+	rel.NZBURL, rel.MagnetURL, rel.GUID = "", "", ""
 	rel.StreamURL, rel.StreamHeaders = "", nil
+	if origin, err := url.Parse(rel.StreamOrigin); err == nil && origin.Host != "" {
+		rel.StreamOrigin = (&url.URL{Scheme: origin.Scheme, Host: origin.Host}).String()
+	} else {
+		rel.StreamOrigin = ""
+	}
 	rel.AddonSubtitles = nil
 	if rel.Protocol == core.ProtocolUnstated {
 		rel.Protocol = ""
@@ -385,7 +391,8 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	s.rememberReleases(t, results)
 	pinID := ""
 	if p, ok := s.PinFor(t.Key); ok {
-		out.Pin = &p
+		bp := browserPin(p)
+		out.Pin = &bp
 	}
 	pin, note := s.pinForResolve(req)
 	out.PinNote = note
@@ -1076,21 +1083,18 @@ func (s *Service) Forget(ctx context.Context, t *core.Title) error {
 	if t == nil {
 		return fmt.Errorf("resolver: nil title")
 	}
-	key := searchCacheKey(searchRequestFor(t))
+	req := searchRequestFor(t)
+	s.bgMu.Lock()
 	s.mu.Lock()
+	s.forgetSearchLocked(req)
 	for k := range s.recentWarmPicks {
 		if k.title == t.Key {
 			delete(s.recentWarmPicks, k)
 		}
 	}
-	if s.vault != nil {
-		boundMap(s.searchCache, maxSearchCache, func(e searchCacheEntry) bool { return !s.now().Before(e.expires) })
-		s.searchCache[key] = searchCacheEntry{forgotten: true}
-	} else {
-		delete(s.searchCache, key)
-	}
 	delete(s.avail, int64(t.Key))
 	s.mu.Unlock()
+	s.bgMu.Unlock()
 	s.InvalidateDetailVariants()
 	return s.forgetAvailability(ctx, t.Key)
 }

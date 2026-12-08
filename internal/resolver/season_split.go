@@ -346,6 +346,8 @@ func (s *Service) addSeasonSplit(ctx context.Context, req core.SearchRequest, re
 		core.LocalResponse(ctx) || core.CachedIndexerSearch(ctx) || ctx.Err() != nil {
 		return results
 	}
+	write := s.beginSearchWrite(req)
+	defer s.endSearchWrite(write)
 	var split core.SeasonSplit
 	var alreadyServes bool
 	if req.EpisodeSource == core.MetadataTVDB {
@@ -366,7 +368,7 @@ func (s *Service) addSeasonSplit(ctx context.Context, req core.SearchRequest, re
 		return results
 	}
 	if req.EpisodeSource == core.MetadataTVDB || alreadyServes {
-		return s.searchSplitLabels(ctx, req, split, results)
+		return s.searchSplitLabels(ctx, req, split, results, write)
 	}
 	if core.SearchCoverageFrom(ctx).Incomplete() {
 		return results
@@ -410,12 +412,12 @@ func (s *Service) addSeasonSplit(ctx context.Context, req core.SearchRequest, re
 		evidence = append(evidence, novelReleases(evidence, search(searchCtx))...)
 		out = addProvenSplit(req, split, results, evidence, only)
 	}
-	s.keepSeasonSplit(req, out)
+	s.keepSeasonSplit(req, out, write)
 	return out
 }
 
 // searchSplitLabels spends one numbered search on each possible reading.
-func (s *Service) searchSplitLabels(ctx context.Context, req core.SearchRequest, split core.SeasonSplit, results []core.Release) []core.Release {
+func (s *Service) searchSplitLabels(ctx context.Context, req core.SearchRequest, split core.SeasonSplit, results []core.Release, write *searchWrite) []core.Release {
 	restarted := req.Episode - split.Offset
 	if restarted <= 0 || restarted > split.Length {
 		return results
@@ -441,17 +443,17 @@ func (s *Service) searchSplitLabels(ctx context.Context, req core.SearchRequest,
 		}
 	}
 	out := addProvenSplit(req, split, results, evidence, splitPreference{})
-	s.keepSeasonSplit(req, out)
+	s.keepSeasonSplit(req, out, write)
 	return out
 }
 
 // keepSeasonSplit stores proven releases with the episode's cached search, so
 // the version picker and later plays see them without asking again.
-func (s *Service) keepSeasonSplit(req core.SearchRequest, results []core.Release) {
+func (s *Service) keepSeasonSplit(req core.SearchRequest, results []core.Release, write *searchWrite) {
 	key := searchCacheKey(req)
 	changed := false
 	s.mu.Lock()
-	if e, ok := s.searchCache[key]; ok {
+	if e, ok := s.searchCache[key]; ok && !e.forgotten && !write.forgotten {
 		merged := slices.Clone(e.results)
 		for _, rel := range results {
 			if !seasonSplitTarget(rel, req) {

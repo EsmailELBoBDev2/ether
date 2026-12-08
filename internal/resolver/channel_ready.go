@@ -16,9 +16,7 @@ func (s *Service) ReadyChannelRelease(ctx context.Context, req core.ResolveReque
 	if req.Title == nil || req.Client.BroadcastBitrateKbps <= 0 {
 		return core.Release{}, false
 	}
-	cfg := s.resolverCfg()
-	sreq := searchRequestFor(req.Title)
-	sreq.UsenetOnly = usenetOnlyConfigured(cfg)
+	sreq := s.titleSearchRequest(req.Title)
 	results, _ := s.peekSearchCache(searchCacheKey(sreq))
 	if req.Prefer != "" && !core.IsAutoVersionSelector(req.Prefer) {
 		if r, ok := s.LookupRelease(req.Prefer); ok {

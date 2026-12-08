@@ -288,8 +288,7 @@ func (m *Manager) SearchWithOptions(ctx context.Context, req core.SearchRequest,
 		}
 		id := cl.indexerID()
 		name := cl.Name()
-		skipped := core.IndexerSkipped(ctx, id) ||
-			(core.TorrentOnlySearch(ctx) && !cfg.IsTorrent()) ||
+		skipped := skipIndexerForRequest(ctx, req, cfg, id) ||
 			matchesIndexerFilter(skipSet, id, name) ||
 			(len(onlySet) > 0 && !matchesIndexerFilter(onlySet, id, name))
 		if skipped {

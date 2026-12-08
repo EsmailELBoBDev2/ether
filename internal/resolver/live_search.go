@@ -22,6 +22,7 @@ type liveSearchContextKey struct{}
 type liveSearch struct {
 	mu      sync.Mutex
 	key     string
+	write   *searchWrite
 	req     core.SearchRequest
 	all     []core.Release
 	byID    map[string]int
@@ -117,15 +118,14 @@ func (s *Service) beginLiveSearch(req core.SearchRequest) *liveSearch {
 		byID:    make(map[string]int),
 		changed: make(chan struct{}),
 	}
+	s.mu.Lock()
+	ls.write = s.beginSearchWriteLocked(req)
 	s.liveMu.Lock()
-	prev := s.liveSearches[key]
-	s.liveMu.Unlock()
-	if prev != nil {
+	if prev := s.liveSearches[key]; prev != nil {
 		if seed, _, _, _ := prev.snapshot(); len(seed) > 0 {
 			ls.mergeLocked(seed)
 		}
 	}
-	s.liveMu.Lock()
 	if s.liveSearches == nil {
 		s.liveSearches = make(map[string]*liveSearch)
 	}
@@ -133,6 +133,7 @@ func (s *Service) beginLiveSearch(req core.SearchRequest) *liveSearch {
 	waiters := s.liveWaiters[key]
 	delete(s.liveWaiters, key)
 	s.liveMu.Unlock()
+	s.mu.Unlock()
 	for _, w := range waiters {
 		close(w)
 	}
@@ -147,12 +148,15 @@ func (s *Service) finishLiveSearch(ls *liveSearch, final []core.Release) {
 	if ls == nil {
 		return
 	}
+	s.mu.RLock()
+	forgotten := ls.write.forgotten
+	s.mu.RUnlock()
 	ls.mu.Lock()
 	if ls.done {
 		ls.mu.Unlock()
 		return
 	}
-	if len(final) > 0 {
+	if len(final) > 0 && !forgotten {
 		ls.mergeLocked(final)
 	}
 	ls.done = true
@@ -165,6 +169,7 @@ func (s *Service) finishLiveSearch(ls *liveSearch, final []core.Release) {
 		delete(s.liveSearches, ls.key)
 	}
 	s.liveMu.Unlock()
+	s.endSearchWrite(ls.write)
 }
 
 func (s *Service) activeLiveSearch(key string) *liveSearch {
@@ -249,7 +254,7 @@ func (s *Service) WatchVersionSlots(
 	if kind := req.Title.Key.Kind(); kind != core.KindMovie && kind != core.KindEpisode {
 		return nil
 	}
-	key := searchCacheKey(searchRequestFor(req.Title))
+	key := searchCacheKey(s.titleSearchRequest(req.Title))
 
 	emitSlots := func(results []core.Release, searchWarm bool) {
 		if ctx.Err() != nil {
@@ -334,5 +339,76 @@ func (s *Service) WatchVersionSlots(
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+}
+
+// searchWrite is shared by active searches for a title across source modes
+// and rescue paths. Forget retires it so their results cannot refill the cache.
+// The resolver mutex protects both its lifetime and cache publication.
+type searchWrite struct {
+	key       string
+	active    int
+	forgotten bool
+}
+
+func searchWriteKey(req core.SearchRequest) string {
+	req.UsenetOnly, req.ReleaseAliasesOnly = false, false
+	return searchCacheKey(req)
+}
+
+func (s *Service) beginSearchWrite(req core.SearchRequest) *searchWrite {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.beginSearchWriteLocked(req)
+}
+
+func (s *Service) beginSearchWriteLocked(req core.SearchRequest) *searchWrite {
+	key := searchWriteKey(req)
+	write := s.searchWrites[key]
+	if write == nil {
+		if s.searchWrites == nil {
+			s.searchWrites = make(map[string]*searchWrite)
+		}
+		write = &searchWrite{key: key}
+		s.searchWrites[key] = write
+	}
+	write.active++
+	return write
+}
+
+func (s *Service) endSearchWrite(write *searchWrite) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	write.active--
+	if write.active == 0 && s.searchWrites[write.key] == write {
+		delete(s.searchWrites, write.key)
+	}
+}
+
+// forgetSearchLocked holds bgMu and mu while retiring the cached and live
+// answers. Existing callers can finish, while new callers start fresh.
+func (s *Service) forgetSearchLocked(req core.SearchRequest) {
+	key := searchWriteKey(req)
+	if write := s.searchWrites[key]; write != nil {
+		write.forgotten = true
+		delete(s.searchWrites, key)
+	}
+	s.liveMu.Lock()
+	for _, usenetOnly := range []bool{false, true} {
+		for _, aliasesOnly := range []bool{false, true} {
+			req.UsenetOnly, req.ReleaseAliasesOnly = usenetOnly, aliasesOnly
+			base := searchCacheKey(req)
+			delete(s.liveSearches, base)
+			delete(s.refills, base)
+			delete(s.refillRetryAfter, base)
+			for _, suffix := range []string{"", "|rescue", "|season-packs", "|split-rescue"} {
+				delete(s.searchCache, base+suffix)
+			}
+		}
+	}
+	s.liveMu.Unlock()
+	if s.vault != nil {
+		boundMap(s.searchCache, maxSearchCache, func(e searchCacheEntry) bool { return !s.now().Before(e.expires) })
+		s.searchCache[key] = searchCacheEntry{forgotten: true}
 	}
 }

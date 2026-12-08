@@ -128,6 +128,9 @@ func ParseTorrent(data []byte) (TorrentMeta, error) {
 		start := d.pos
 		switch string(key) {
 		case "info":
+			if d.peek() != 'd' {
+				return TorrentMeta{}, errNotTorrent
+			}
 			if err := d.skip(0); err != nil {
 				return TorrentMeta{}, err
 			}
@@ -565,15 +568,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 		}
 		fetchRel := r
 		if fetchRel.NZBURL != "" {
-			target := fetchRel.NZBURL
-			if !strings.Contains(target, "://") {
-				resolved, rerr := c.resolveLink(target)
-				if rerr != nil {
-					return r, false, rerr
-				}
-				target = resolved
-			}
-			authURL, aerr := c.authenticateLink(target)
+			authURL, aerr := c.resolveAuthenticatedLink(fetchRel.NZBURL)
 			if aerr != nil {
 				return r, false, aerr
 			}
@@ -595,11 +590,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	if r.NZBURL == "" {
 		return r, false, fmt.Errorf("newznab: torrent %q has no info hash, magnet or download URL: %w", r.Name, core.ErrReleaseRejected)
 	}
-	rawURL, err := c.resolveLink(r.NZBURL)
-	if err != nil {
-		return r, false, err
-	}
-	rawURL, err = c.authenticateLink(rawURL)
+	rawURL, err := c.resolveAuthenticatedLink(r.NZBURL)
 	if err != nil {
 		return r, false, err
 	}

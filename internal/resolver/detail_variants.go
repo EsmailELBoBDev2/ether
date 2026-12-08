@@ -67,7 +67,7 @@ func (s *Service) detailVariantKey(req core.ResolveRequest, limit int, slots boo
 			Runtime:   req.Title.Runtime,
 			Language:  req.Title.Language,
 			Countries: req.Title.Countries,
-			Search:    searchRequestFor(req.Title),
+			Search:    s.titleSearchRequest(req.Title),
 		},
 		Client:                  req.Client,
 		PlayedRelease:           req.PlayedRelease,
@@ -299,7 +299,7 @@ func (s *Service) detailVariantRead(req core.ResolveRequest, limit int, slots bo
 	if err := gob.NewDecoder(bytes.NewReader(request.Bytes())).Decode(&owned); err != nil {
 		s.bgMu.Lock()
 		entry.pending = false
-		if len(entry.variants) == 0 {
+		if len(entry.variants) == 0 && s.detailVariants[key] == entry {
 			delete(s.detailVariants, key)
 		}
 		s.detailVariantWorkers--
@@ -325,7 +325,7 @@ func (s *Service) detailVariantRead(req core.ResolveRequest, limit int, slots bo
 		if err == nil {
 			entry.variants = cloneDetailVariants(versions)
 			entry.until = s.now().Add(ttl)
-		} else if len(entry.variants) == 0 {
+		} else if len(entry.variants) == 0 && s.detailVariants[key] == entry {
 			delete(s.detailVariants, key)
 		}
 		s.bgMu.Unlock()

@@ -20,8 +20,9 @@ func (c *Catalog) GuideArtwork(ctx context.Context, title string, year int, kind
 	d := store.DialectOf(c.db)
 	found := false
 	for _, k := range kinds {
-		query := "SELECT poster, backdrop, adult FROM catalog_titles WHERE type=? AND " + store.FoldEqSQL(d, "title", title)
-		args := []any{k, title}
+		pred, fArgs := store.FoldShadowEqSQL(d, "title", "title_fold", title)
+		query := "SELECT poster, backdrop, adult FROM catalog_titles WHERE type=? AND " + pred
+		args := append([]any{k}, fArgs...)
 		if year > 0 {
 			query += " AND year=?"
 			args = append(args, year)

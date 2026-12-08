@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // A cold page stores its minimum provider payload in one short transaction.
@@ -22,7 +23,8 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem) error 
 	ctx, cancel := context.WithTimeout(ctx, detailWriteBudget)
 	defer cancel()
 	now := c.now().Unix()
-	template := titleUpsertSQL()
+	postgres := store.DialectOf(c.db) == store.Postgres
+	template := titleUpsertSQL(postgres)
 	begin := strings.Index(template, "\nVALUES ")
 	end := strings.Index(template, "\nON CONFLICT")
 	if begin < 0 || end <= begin {
@@ -34,10 +36,11 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem) error 
 		tail []any
 	}
 	groups := map[string]*group{}
-	joins := &joinBatch{}
+	joins := &joinBatch{postgres: postgres}
 	for _, item := range items {
 		o := item.o
 		o.region = c.config().Region
+		o.postgres = postgres
 		row, e := prepareTitleUpsert(item.t, o, now)
 		if e != nil {
 			return e

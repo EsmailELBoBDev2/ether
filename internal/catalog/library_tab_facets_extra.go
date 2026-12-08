@@ -631,12 +631,13 @@ func (c *Catalog) libraryFacetKeywords(
 		extra := ""
 		if lowerQuery != "" {
 			pat := "%" + escapeLike(lowerQuery) + "%"
-			extra = ` AND ` + store.FoldLikeSQL(d, "kw.keyword", pat)
-			qArgs = append(qArgs, pat)
+			pred, fArgs := store.FoldShadowLikeSQL(d, "kw.keyword", "kw.keyword_fold", pat)
+			extra = ` AND ` + pred
+			qArgs = append(qArgs, fArgs...)
 		}
 		kwKey := `LOWER(kw.keyword)`
 		if d != store.Postgres {
-			kwKey = `CASE WHEN kw.keyword GLOB '` + store.SQLiteNonASCIIGlob + `' THEN unicode_lower(kw.keyword) ELSE LOWER(kw.keyword) END`
+			kwKey = `COALESCE(kw.keyword_fold, CASE WHEN kw.keyword GLOB '` + store.SQLiteNonASCIIGlob + `' THEN unicode_lower(kw.keyword) ELSE LOWER(kw.keyword) END)`
 		}
 		orderClause := `cnt DESC, kid ASC`
 		if orderByName {
@@ -745,8 +746,10 @@ func (c *Catalog) libraryFacetKeywords(
 		branches := make([]string, 0, len(chunk))
 		qArgs := make([]any, 0, len(chunk)*(len(args)+3))
 		for _, kid := range chunk {
-			branches = append(branches, `SELECT ? AS v, (SELECT COUNT(*) FROM (SELECT 1 FROM catalog_keywords kw JOIN catalog_titles t ON t.key = kw.key WHERE `+store.FoldEqSQL(d, "kw.keyword", kid)+` AND (`+where+`) LIMIT ?) s) AS cnt`)
-			qArgs = append(qArgs, kid, kid)
+			kwEq, kwArgs := store.FoldShadowEqSQL(d, "kw.keyword", "kw.keyword_fold", kid)
+			branches = append(branches, `SELECT ? AS v, (SELECT COUNT(*) FROM (SELECT 1 FROM catalog_keywords kw JOIN catalog_titles t ON t.key = kw.key WHERE `+kwEq+` AND (`+where+`) LIMIT ?) s) AS cnt`)
+			qArgs = append(qArgs, kid)
+			qArgs = append(qArgs, kwArgs...)
 			qArgs = append(qArgs, args...)
 			qArgs = append(qArgs, kwCountCap)
 		}
@@ -1194,16 +1197,17 @@ func (c *Catalog) appendHydrateExtraNewestBranch(
 
 	case "keyword":
 		kid := strings.ToLower(strings.TrimSpace(b.ID))
-		kwEq := store.FoldEqSQL(store.DialectOf(c.db), "kw.keyword", kid)
+		kwEq, kwArgs := store.FoldShadowEqSQL(store.DialectOf(c.db), "kw.keyword", "kw.keyword_fold", kid)
 		if broadLibrary && b.ItemCount <= 512 {
 			*branches = append(*branches, `SELECT ? AS b, COALESCE((SELECT t.key FROM catalog_keywords kw JOIN catalog_titles t ON t.key = kw.key WHERE `+kwEq+` AND (`+where+`) ORDER BY t.released_ts DESC, t.key ASC LIMIT 1), 0) AS k`)
-			*qArgs = append(*qArgs, b.ID, kid)
+			*qArgs = append(*qArgs, b.ID)
+			*qArgs = append(*qArgs, kwArgs...)
 			*qArgs = append(*qArgs, whereArgs...)
 		} else {
 			*branches = append(*branches, `SELECT ? AS b, COALESCE((SELECT t.key FROM catalog_titles t WHERE (`+where+`) AND EXISTS (SELECT 1 FROM catalog_keywords kw WHERE kw.key = t.key AND `+kwEq+`) ORDER BY t.released_ts DESC, t.key ASC LIMIT 1), 0) AS k`)
 			*qArgs = append(*qArgs, b.ID)
 			*qArgs = append(*qArgs, whereArgs...)
-			*qArgs = append(*qArgs, kid)
+			*qArgs = append(*qArgs, kwArgs...)
 		}
 
 	case "resolution":

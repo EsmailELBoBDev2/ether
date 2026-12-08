@@ -1289,7 +1289,7 @@ func (c condition) sql(d store.Dialect) (string, []any) {
 	switch c.field {
 	case "country", "genre", "studio", "keyword":
 		if c.allCountries {
-			pred, args := store.FoldInSQL(d, "co.country", c.values)
+			pred, args := store.FoldShadowInSQL(d, "co.country", "co.country_fold", c.values)
 			return "EXISTS (SELECT 1 FROM catalog_countries co WHERE co.key=t.key) AND NOT EXISTS (SELECT 1 FROM catalog_countries co WHERE co.key=t.key AND NOT (" + pred + "))", args
 		}
 		table, col := "catalog_countries", "country"
@@ -1301,7 +1301,7 @@ func (c condition) sql(d store.Dialect) (string, []any) {
 		case "keyword":
 			table, col = "catalog_keywords", "keyword"
 		}
-		pred, args := store.FoldInSQL(d, "lf."+col, c.values)
+		pred, args := store.FoldShadowInSQL(d, "lf."+col, "lf."+col+"_fold", c.values)
 		match := "EXISTS (SELECT 1 FROM " + table + " lf WHERE lf.key=t.key AND " + pred + ")"
 		if c.op == "notIn" || c.op == "isNot" {
 			// Known values only: a title with none of this facet is not hidden.
@@ -1578,13 +1578,13 @@ func (c condition) indexedKeysSQL(d store.Dialect) (string, []any, bool) {
 		if (c.op != "in" && c.op != "is") || len(c.values) == 0 {
 			return "", nil, false
 		}
-		pred, args := store.FoldInSQL(d, "keyword", c.values)
+		pred, args := store.FoldShadowInSQL(d, "keyword", "keyword_fold", c.values)
 		return "SELECT key FROM catalog_keywords WHERE " + pred, args, true
 	case "country":
 		if (c.op != "in" && c.op != "is") || len(c.values) == 0 {
 			return "", nil, false
 		}
-		pred, args := store.FoldInSQL(d, "country", c.values)
+		pred, args := store.FoldShadowInSQL(d, "country", "country_fold", c.values)
 		return "SELECT key FROM catalog_countries WHERE " + pred, args, true
 	default:
 		return "", nil, false

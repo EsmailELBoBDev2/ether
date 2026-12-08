@@ -184,7 +184,7 @@ func TestStudioNamesLikeRestoresTrigramForASCIIAndUsesUnicodeLowerForNonASCII(t 
 		t.Fatalf("ASCII studioNamesLike = (%q, %v), want FTS5 trigram without unicode_lower", asciiSQL, asciiArgs)
 	}
 	uniSQL, uniArgs := c.studioNamesLike("%éclair%", "éclair")
-	if strings.Contains(uniSQL, "catalog_studio_names_fts") || !strings.Contains(uniSQL, "unicode_lower") || len(uniArgs) != 1 {
-		t.Fatalf("Unicode studioNamesLike = (%q, %v), want GLOB+unicode_lower without FTS5 trigram", uniSQL, uniArgs)
+	if strings.Contains(uniSQL, "catalog_studio_names_fts") || !strings.Contains(uniSQL, "n.studio_fold") || !strings.Contains(uniSQL, "unicode_lower") || len(uniArgs) != 2 {
+		t.Fatalf("Unicode studioNamesLike = (%q, %v), want shadow studio_fold + unfolded fallback without FTS5 trigram", uniSQL, uniArgs)
 	}
 }

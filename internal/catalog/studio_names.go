@@ -93,11 +93,12 @@ $$;`)
 // on non-ASCII in SQLite) and use a GLOB-guarded unicode_lower() match.
 func (c *Catalog) studioNamesLike(like, value string) (string, []any) {
 	d := store.DialectOf(c.db)
-	exact := `SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND ` + store.FoldLikeSQL(d, "n.studio", like)
+	pred, fArgs := store.FoldShadowLikeSQL(d, "n.studio", "n.studio_fold", like)
+	exact := `SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND ` + pred
 	if d == store.SQLite && store.IsASCII(value) && utf8.RuneCountInString(value) >= 3 && !strings.ContainsAny(value, `%_\`) && strings.HasPrefix(like, "%") && strings.HasSuffix(like, "%") {
-		return exact + ` AND n.rowid IN (SELECT rowid FROM catalog_studio_names_fts WHERE studio LIKE ?)`, []any{like, "%" + value + "%"}
+		return exact + ` AND n.rowid IN (SELECT rowid FROM catalog_studio_names_fts WHERE studio LIKE ?)`, append(fArgs, "%"+value+"%")
 	}
-	return exact, []any{like}
+	return exact, fArgs
 }
 
 // positiveStudioNames returns the studio-name vocabulary subquery and its
@@ -121,7 +122,8 @@ func (c *Catalog) positiveStudioNames(f core.Filter) (string, []any, bool) {
 	val := strings.ToLower(sf.Value)
 	switch sf.Op {
 	case "==":
-		return `SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND ` + store.FoldEqSQL(store.DialectOf(c.db), "n.studio", val), []any{val}, true
+		pred, fArgs := store.FoldShadowEqSQL(store.DialectOf(c.db), "n.studio", "n.studio_fold", val)
+		return `SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND ` + pred, fArgs, true
 	case "<=":
 		names, args := c.studioNamesLike(escapeLike(val)+"%", val)
 		return names, args, true

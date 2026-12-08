@@ -204,7 +204,8 @@ func (c *Catalog) readPeopleMatches(ctx context.Context, tokens []string, fetchL
 			ORDER BY credits DESC,person_tmdb LIMIT ?`, joinedName, min(fetchLimit, 64))
 	} else {
 		prefix = store.SQLiteOnly
-		add(`SELECT person_tmdb,name,credits FROM catalog_person_names WHERE `+store.FoldEqSQL(store.SQLite, "name", joinedName)+` AND credits>0 LIMIT ?`, joinedName, 16)
+		nameEq, nameArgs := store.FoldShadowEqSQL(store.SQLite, "name", "name_fold", joinedName)
+		add(`SELECT person_tmdb,name,credits FROM catalog_person_names WHERE `+nameEq+` AND credits>0 LIMIT ?`, append(nameArgs, 16)...)
 		exactParts := make([]string, len(tokens))
 		for i, token := range tokens {
 			exactParts[i] = `"` + token + `"`

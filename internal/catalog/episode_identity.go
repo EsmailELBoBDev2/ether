@@ -91,7 +91,7 @@ func (c *Catalog) episodeIdentity(ctx context.Context, show core.RatingKey, orde
 			if allASCII {
 				hint = c.indexedBy(index)
 			}
-			pred, fArgs := store.FoldInSQL(d, "s."+column, folded)
+			pred, fArgs := store.FoldShadowInSQL(d, "s."+column, "s."+column+"_fold", folded)
 			lookups = append(lookups, `SELECT * FROM (
 				SELECT `+strconv.Itoa(n)+` AS name_index, `+strconv.Itoa(order)+` AS match_order,
 				       s.key, s.`+column+` AS matched_title, s.year, s.language, s.released_ts

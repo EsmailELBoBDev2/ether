@@ -1041,18 +1041,21 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 			continue
 		}
 		if f.LocalOnly {
-			conds = append(conds, `t.key IN (SELECT key FROM catalog_keywords WHERE `+store.FoldEqSQL(d, "keyword", k)+`)`)
+			pred, fArgs := store.FoldShadowEqSQL(d, "keyword", "keyword_fold", k)
+			conds = append(conds, `t.key IN (SELECT key FROM catalog_keywords WHERE `+pred+`)`)
+			args = append(args, fArgs...)
 		} else {
-			conds = append(conds, `EXISTS (SELECT 1 FROM catalog_keywords kw WHERE kw.key=t.key AND `+store.FoldEqSQL(d, "kw.keyword", k)+`)`)
+			pred, fArgs := store.FoldShadowEqSQL(d, "kw.keyword", "kw.keyword_fold", k)
+			conds = append(conds, `EXISTS (SELECT 1 FROM catalog_keywords kw WHERE kw.key=t.key AND `+pred+`)`)
+			args = append(args, fArgs...)
 		}
-		args = append(args, k)
 	}
 	if len(f.ExcludeGenres) > 0 {
 		folded := make([]string, len(f.ExcludeGenres))
 		for i, g := range f.ExcludeGenres {
 			folded[i] = strings.ToLower(strings.TrimSpace(g))
 		}
-		pred, fArgs := store.FoldInSQL(d, "g.genre", folded)
+		pred, fArgs := store.FoldShadowInSQL(d, "g.genre", "g.genre_fold", folded)
 		conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_genres g WHERE g.key=t.key AND `+pred+`)`)
 		args = append(args, fArgs...)
 	}
@@ -1061,7 +1064,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		for i, k := range f.ExcludeKeywords {
 			folded[i] = strings.ToLower(strings.TrimSpace(k))
 		}
-		pred, fArgs := store.FoldInSQL(d, "k.keyword", folded)
+		pred, fArgs := store.FoldShadowInSQL(d, "k.keyword", "k.keyword_fold", folded)
 		conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_keywords k WHERE k.key=t.key AND `+pred+`)`)
 		args = append(args, fArgs...)
 	}
@@ -1301,14 +1304,17 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		val := strings.ToLower(sf.Value)
 		switch sf.Op {
 		case "==":
-			byStudio(`SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND `+store.FoldEqSQL(d, "n.studio", val), []any{val})
+			pred, fArgs := store.FoldShadowEqSQL(d, "n.studio", "n.studio_fold", val)
+			byStudio(`SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND `+pred, fArgs)
 		case "!==":
-			conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND `+store.FoldEqSQL(d, "s.studio", val)+`)`)
-			args = append(args, val)
+			pred, fArgs := store.FoldShadowEqSQL(d, "s.studio", "s.studio_fold", val)
+			conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND `+pred+`)`)
+			args = append(args, fArgs...)
 		case "!=":
 			pat := "%" + escapeLike(val) + "%"
-			conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND `+store.FoldLikeSQL(d, "s.studio", pat)+`)`)
-			args = append(args, pat)
+			pred, fArgs := store.FoldShadowLikeSQL(d, "s.studio", "s.studio_fold", pat)
+			conds = append(conds, `NOT EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND `+pred+`)`)
+			args = append(args, fArgs...)
 		case "<=":
 			byStudio(c.studioNamesLike(escapeLike(val)+"%", val))
 		case ">=":
@@ -1330,23 +1336,28 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		val := strings.ToLower(tf.Value)
 		switch tf.Op {
 		case "==":
-			conds = append(conds, store.FoldEqSQL(d, "t.title", val))
-			args = append(args, val)
+			pred, fArgs := store.FoldShadowEqSQL(d, "t.title", "t.title_fold", val)
+			conds = append(conds, pred)
+			args = append(args, fArgs...)
 		case "!==":
-			conds = append(conds, `NOT (`+store.FoldEqSQL(d, "t.title", val)+`)`)
-			args = append(args, val)
+			pred, fArgs := store.FoldShadowEqSQL(d, "t.title", "t.title_fold", val)
+			conds = append(conds, `NOT (`+pred+`)`)
+			args = append(args, fArgs...)
 		case "!=":
 			pat := "%" + escapeLike(val) + "%"
-			conds = append(conds, `NOT (`+store.FoldLikeSQL(d, "t.title", pat)+`)`)
-			args = append(args, pat)
+			pred, fArgs := store.FoldShadowLikeSQL(d, "t.title", "t.title_fold", pat)
+			conds = append(conds, `NOT (`+pred+`)`)
+			args = append(args, fArgs...)
 		case "<=":
 			pat := escapeLike(val) + "%"
-			conds = append(conds, store.FoldLikeSQL(d, "t.title", pat))
-			args = append(args, pat)
+			pred, fArgs := store.FoldShadowLikeSQL(d, "t.title", "t.title_fold", pat)
+			conds = append(conds, pred)
+			args = append(args, fArgs...)
 		case ">=":
 			pat := "%" + escapeLike(val)
-			conds = append(conds, store.FoldLikeSQL(d, "t.title", pat))
-			args = append(args, pat)
+			pred, fArgs := store.FoldShadowLikeSQL(d, "t.title", "t.title_fold", pat)
+			conds = append(conds, pred)
+			args = append(args, fArgs...)
 		default: // "="
 			match, matchArgs := c.titleMatch("t.", tf.Value)
 			conds = append(conds, match)

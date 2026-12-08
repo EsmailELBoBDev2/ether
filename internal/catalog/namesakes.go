@@ -83,7 +83,7 @@ func (c *Catalog) Namesakes(ctx context.Context, key core.RatingKey) (bool, erro
 		for i, v := range variants {
 			folded[i] = strings.ToLower(v)
 		}
-		pred, fArgs := store.FoldInSQL(store.DialectOf(c.db), "title", folded)
+		pred, fArgs := store.FoldShadowInSQL(store.DialectOf(c.db), "title", "title_fold", folded)
 		// Year is bound once in each bound (>= y-1, <= y+1) rather than as
 		// ABS(year-?)<=1 so the window reads the index range directly.
 		args := make([]any, 0, len(fArgs)+4)
@@ -155,7 +155,7 @@ func (c *Catalog) SeriesNamesake(ctx context.Context, key core.RatingKey, title 
 	for i, v := range variants {
 		folded[i] = strings.ToLower(v)
 	}
-	pred, fArgs := store.FoldInSQL(store.DialectOf(c.db), "title", folded)
+	pred, fArgs := store.FoldShadowInSQL(store.DialectOf(c.db), "title", "title_fold", folded)
 	args := make([]any, 0, len(fArgs)+3)
 	args = append(args, string(core.TypeShow))
 	args = append(args, fArgs...)

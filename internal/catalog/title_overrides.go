@@ -102,13 +102,13 @@ func readLockedValue(ctx context.Context, tx *sql.Tx, key core.RatingKey, field 
 	return string(raw), err
 }
 
-func applyLockedValue(ctx context.Context, tx *sql.Tx, key core.RatingKey, field, raw string) error {
+func applyLockedValue(ctx context.Context, tx *sql.Tx, key core.RatingKey, field, raw string, postgres bool) error {
 	if field == "genres" {
 		var genres []string
 		if err := json.Unmarshal([]byte(raw), &genres); err != nil {
 			return err
 		}
-		return writeFacets(ctx, tx, []core.Title{{Key: key, Genres: genres}}, map[int64]bool{})
+		return writeFacets(ctx, tx, []core.Title{{Key: key, Genres: genres}}, map[int64]bool{}, postgres)
 	}
 	cols := lockedColumns[field]
 	var values []json.RawMessage
@@ -118,10 +118,10 @@ func applyLockedValue(ctx context.Context, tx *sql.Tx, key core.RatingKey, field
 	if len(cols) == 0 || len(cols) != len(values) {
 		return fmt.Errorf("catalog: invalid stored override %q", field)
 	}
-	assign := make([]string, len(cols))
-	args := make([]any, 0, len(cols)+1)
+	assign := make([]string, 0, len(cols)+2)
+	args := make([]any, 0, len(cols)+3)
 	for i, col := range cols {
-		assign[i] = col + "=?"
+		assign = append(assign, col+"=?")
 		var value any
 		if err := json.Unmarshal(values[i], &value); err != nil {
 			return err
@@ -134,6 +134,12 @@ func applyLockedValue(ctx context.Context, tx *sql.Tx, key core.RatingKey, field
 			value = n
 		}
 		args = append(args, value)
+		if !postgres && (col == "title" || col == "original_title") {
+			if s, ok := value.(string); ok {
+				assign = append(assign, col+"_fold=?")
+				args = append(args, store.FoldColumnValue(s))
+			}
+		}
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET `+strings.Join(assign, ",")+` WHERE key=?`, append(args, key)...)
 	return err
@@ -252,7 +258,7 @@ func (c *Catalog) EditTitle(ctx context.Context, key core.RatingKey, edit TitleE
  WHERE key=? AND NOT EXISTS (SELECT 1 FROM catalog_manual_artwork WHERE key=? AND kind='still')`, core.ManualStill, key, key); err != nil {
 				return err
 			}
-		} else if err := applyLockedValue(ctx, tx, key, lock.field, lock.source); err != nil {
+		} else if err := applyLockedValue(ctx, tx, key, lock.field, lock.source, store.DialectOf(c.db) == store.Postgres); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_title_overrides WHERE key=? AND field=?`, key, lock.field); err != nil {
@@ -278,7 +284,7 @@ func (c *Catalog) EditTitle(ctx context.Context, key core.RatingKey, edit TitleE
 		 ON CONFLICT(key,field) DO UPDATE SET value=excluded.value`, key, field, source, value); err != nil {
 			return err
 		}
-		if err := applyLockedValue(ctx, tx, key, field, value); err != nil {
+		if err := applyLockedValue(ctx, tx, key, field, value, store.DialectOf(c.db) == store.Postgres); err != nil {
 			return err
 		}
 	}
@@ -332,13 +338,13 @@ func upsertProviderTitle(ctx context.Context, tx *sql.Tx, t core.Title, o upsert
 		if err := o.joins.flush(ctx, tx, now); err != nil {
 			return err
 		}
-		o.joins = &joinBatch{bulk: o.joins.bulk}
+		o.joins = &joinBatch{bulk: o.joins.bulk, postgres: o.postgres}
 	}
 	for _, lock := range locks {
 		if lock.field == "stillImage" {
 			continue
 		}
-		if err := applyLockedValue(ctx, tx, t.Key, lock.field, lock.source); err != nil {
+		if err := applyLockedValue(ctx, tx, t.Key, lock.field, lock.source, o.postgres); err != nil {
 			return err
 		}
 	}
@@ -361,7 +367,7 @@ func upsertProviderTitle(ctx context.Context, tx *sql.Tx, t core.Title, o upsert
 		if _, err := tx.ExecContext(ctx, `UPDATE catalog_title_overrides SET source_value=? WHERE key=? AND field=? AND source_value<>?`, source, t.Key, lock.field, source); err != nil {
 			return err
 		}
-		if err := applyLockedValue(ctx, tx, t.Key, lock.field, lock.value); err != nil {
+		if err := applyLockedValue(ctx, tx, t.Key, lock.field, lock.value, o.postgres); err != nil {
 			return err
 		}
 	}
@@ -370,7 +376,7 @@ func upsertProviderTitle(ctx context.Context, tx *sql.Tx, t core.Title, o upsert
 
 // reconcileTitleLocks carries owner edits over when providers establish that
 // two catalogue keys identify the same title. Reset targets the new source.
-func reconcileTitleLocks(ctx context.Context, tx *sql.Tx, from, to core.RatingKey, typ core.MediaType) error {
+func reconcileTitleLocks(ctx context.Context, tx *sql.Tx, from, to core.RatingKey, typ core.MediaType, postgres bool) error {
 	locks, err := readTitleLocks(ctx, tx, from)
 	if err != nil || len(locks) == 0 {
 		return err
@@ -389,7 +395,7 @@ func reconcileTitleLocks(ctx context.Context, tx *sql.Tx, from, to core.RatingKe
 			return err
 		}
 		if inserted > 0 {
-			if err := applyLockedValue(ctx, tx, to, lock.field, lock.value); err != nil {
+			if err := applyLockedValue(ctx, tx, to, lock.field, lock.value, postgres); err != nil {
 				return err
 			}
 		}

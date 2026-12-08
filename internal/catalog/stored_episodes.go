@@ -294,23 +294,28 @@ func (c *Catalog) childFilterConds(alias string, f core.Filter, childExclude []c
 		val := strings.ToLower(tf.Value)
 		switch tf.Op {
 		case "==":
-			conds = append(conds, store.FoldEqSQL(d, alias+".title", val))
-			args = append(args, val)
+			pred, fArgs := store.FoldShadowEqSQL(d, alias+".title", alias+".title_fold", val)
+			conds = append(conds, pred)
+			args = append(args, fArgs...)
 		case "!==":
-			conds = append(conds, "NOT ("+store.FoldEqSQL(d, alias+".title", val)+")")
-			args = append(args, val)
+			pred, fArgs := store.FoldShadowEqSQL(d, alias+".title", alias+".title_fold", val)
+			conds = append(conds, "NOT ("+pred+")")
+			args = append(args, fArgs...)
 		case "!=":
 			pat := "%" + escapeLike(val) + "%"
-			conds = append(conds, "NOT ("+store.FoldLikeSQL(d, alias+".title", pat)+")")
-			args = append(args, pat)
+			pred, fArgs := store.FoldShadowLikeSQL(d, alias+".title", alias+".title_fold", pat)
+			conds = append(conds, "NOT ("+pred+")")
+			args = append(args, fArgs...)
 		case "<=":
 			pat := escapeLike(val) + "%"
-			conds = append(conds, store.FoldLikeSQL(d, alias+".title", pat))
-			args = append(args, pat)
+			pred, fArgs := store.FoldShadowLikeSQL(d, alias+".title", alias+".title_fold", pat)
+			conds = append(conds, pred)
+			args = append(args, fArgs...)
 		case ">=":
 			pat := "%" + escapeLike(val)
-			conds = append(conds, store.FoldLikeSQL(d, alias+".title", pat))
-			args = append(args, pat)
+			pred, fArgs := store.FoldShadowLikeSQL(d, alias+".title", alias+".title_fold", pat)
+			conds = append(conds, pred)
+			args = append(args, fArgs...)
 		default:
 			match, matchArgs := c.titleMatch(alias+".", tf.Value)
 			conds = append(conds, match)

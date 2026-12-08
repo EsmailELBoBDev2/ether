@@ -480,12 +480,25 @@ func TestUnicodeRuleMatchingAndPostgresDialect(t *testing.T) {
 		t.Fatalf("Postgres SQLHidden = (%q, %v), want plain LOWER()", pgSQL, pgArgs)
 	}
 
-	if _, err := db.ExecContext(ctx, `
-		CREATE TABLE IF NOT EXISTS catalog_studios(key INTEGER NOT NULL, studio TEXT NOT NULL);
-		DELETE FROM catalog_studios;
-		INSERT INTO catalog_studios(key, studio) VALUES (1, 'Éditions Lumière'), (2, 'Plain Studio');
-	`); err != nil {
-		t.Fatal(err)
+	if store.DialectOf(db) == store.Postgres {
+		if _, err := db.ExecContext(ctx, `
+			CREATE TABLE IF NOT EXISTS catalog_studios(key BIGINT NOT NULL, studio TEXT NOT NULL);
+			DELETE FROM catalog_studios;
+			INSERT INTO catalog_studios(key, studio) VALUES (1, 'Éditions Lumière'), (2, 'Plain Studio');
+		`); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if _, err := db.ExecContext(ctx, `
+			CREATE TABLE IF NOT EXISTS catalog_studios(key INTEGER NOT NULL, studio TEXT NOT NULL, studio_fold TEXT);
+			DELETE FROM catalog_studios;
+			INSERT INTO catalog_studios(key, studio, studio_fold) VALUES
+				(1, 'Éditions Lumière', 'éditions lumière'),
+				(2, 'Plain Studio', NULL),
+				(3, 'Éditions Lumière', NULL);
+		`); err != nil {
+			t.Fatal(err)
+		}
 	}
 	pred, args := f.ForDialect(store.DialectOf(db)).SQLHidden()
 	var hit1, hit2 bool
@@ -497,5 +510,14 @@ func TestUnicodeRuleMatchingAndPostgresDialect(t *testing.T) {
 	}
 	if !hit1 || hit2 {
 		t.Fatalf("Unicode studio rule: hit1=%v hit2=%v, want true/false", hit1, hit2)
+	}
+	if store.DialectOf(db) == store.SQLite {
+		var hit3 bool
+		if err := db.QueryRowContext(ctx, `SELECT (`+pred+`) FROM (SELECT 3 AS key, 'movie' AS type) t`, args...).Scan(&hit3); err != nil {
+			t.Fatal(err)
+		}
+		if !hit3 {
+			t.Fatalf("Unicode studio rule on unfolded row (studio_fold IS NULL): got false, want true")
+		}
 	}
 }

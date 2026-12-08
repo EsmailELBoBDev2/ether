@@ -157,7 +157,7 @@ func (c *Catalog) storeOrderManifest(ctx context.Context, show *core.Title, orde
 		return err
 	}
 	defer tx.Rollback()
-	if err := writeOrderManifest(ctx, tx, show, order, rows, c.now().Unix()); err != nil {
+	if err := writeOrderManifest(ctx, tx, show, order, rows, c.now().Unix(), store.DialectOf(c.db) == store.Postgres); err != nil {
 		return err
 	}
 	if err := c.commitOrderWrite(tx); err != nil {
@@ -167,7 +167,7 @@ func (c *Catalog) storeOrderManifest(ctx context.Context, show *core.Title, orde
 	return nil
 }
 
-func writeOrderManifest(ctx context.Context, tx *sql.Tx, show *core.Title, order core.EpisodeOrder, rows []core.SeasonSummary, now int64) error {
+func writeOrderManifest(ctx context.Context, tx *sql.Tx, show *core.Title, order core.EpisodeOrder, rows []core.SeasonSummary, now int64, postgres bool) error {
 	seen := map[int]bool{}
 	for _, row := range rows {
 		if row.Season < 0 || seen[row.Season] {
@@ -197,7 +197,7 @@ func writeOrderManifest(ctx context.Context, tx *sql.Tx, show *core.Title, order
 		var exists int
 		err = tx.QueryRowContext(ctx, `SELECT 1 FROM catalog_titles WHERE key=?`, key).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {
-			if err = upsertOne(ctx, tx, t, upsertOpts{detail: true}, now); err != nil {
+			if err = upsertOne(ctx, tx, t, upsertOpts{detail: true, postgres: postgres}, now); err != nil {
 				return err
 			}
 		} else if err != nil {
@@ -452,7 +452,7 @@ func (c *Catalog) storeOrderSeason(ctx context.Context, show *core.Title, order 
 			}
 			t := core.Title{Key: key, Type: core.TypeEpisode, IDs: row.IDs, ShowKey: show.Key, ShowIDs: show.IDs, ShowTitle: show.Title, SeasonTitle: season.Title,
 				Season: sn, Episode: en, Title: row.Title, Summary: row.Summary, StillPath: row.StillPath, Released: metadataDate(row.AirDate), Runtime: time.Duration(row.RuntimeMinutes) * time.Minute}
-			if err := upsertOne(ctx, tx, t, upsertOpts{detail: true}, now); err != nil {
+			if err := upsertOne(ctx, tx, t, upsertOpts{detail: true, postgres: store.DialectOf(c.db) == store.Postgres}, now); err != nil {
 				return err
 			}
 		}

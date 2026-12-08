@@ -1102,7 +1102,7 @@ func (c *Catalog) upsertTx(ctx context.Context, items []upsertItem, budget time.
 				return err
 			}
 		}
-		joins := &joinBatch{personFold: c.personFold && anyCredits, bulk: bulk}
+		joins := &joinBatch{personFold: c.personFold && anyCredits, bulk: bulk, postgres: postgres}
 		for _, it := range items {
 			o := it.o
 			o.region, o.ratingCuts, o.stored, o.joins = region, &cuts, stored, joins
@@ -1290,22 +1290,34 @@ func prepareTitleUpsert(t core.Title, o upsertOpts, now int64) (preparedTitleUps
 	certsJSON := encodeCertifications(t.ContentRatings)
 	// Keep richer existing fields when a summary upsert would blank them:
 	// handled per-field with CASE in ON CONFLICT for a few detail-only fields.
-	return preparedTitleUpsert{t: t, releasedTS: releasedTS, detailInt: detailInt, preserveInt: preserveInt, args: []any{int64(t.Key), string(t.Type), t.IDs.TMDB, t.IDs.IMDB, t.IDs.TVDB, int64(t.ShowKey), showTMDB, t.ShowTitle, t.SeasonTitle, t.Season, t.Episode,
+	args := []any{int64(t.Key), string(t.Type), t.IDs.TMDB, t.IDs.IMDB, t.IDs.TVDB, int64(t.ShowKey), showTMDB, t.ShowTitle, t.SeasonTitle, t.Season, t.Episode,
 		t.Title, t.OriginalTitle, t.EnglishTitle, t.SortTitle, t.Tagline, t.Summary, t.Year, releasedTS, int64(t.Runtime.Seconds()), t.Status, t.Language,
 		t.ContentRating, rank, t.ContentRatingSource, t.EnforcementRating, certsJSON, t.Rating, t.VoteCount, t.Popularity, t.PosterPath, t.BackdropPath, t.StillPath, t.LogoPath,
 		t.CollectionID, t.CollectionName, t.ChildCount, t.LeafCount, browsableInt, addedAtFor(browsableInt, now), now, detailInt, t.Adult, detailAtFor(detailInt, now), lastAirTS,
-		insertYearSource, insertPrimary,
-		homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, preserveInt}}, nil
+		insertYearSource, insertPrimary}
+	if !o.postgres {
+		args = append(args, store.FoldColumnValue(t.Title), store.FoldColumnValue(t.OriginalTitle))
+	}
+	args = append(args, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, homeInt, preserveInt)
+	return preparedTitleUpsert{t: t, releasedTS: releasedTS, detailInt: detailInt, preserveInt: preserveInt, args: args}, nil
 }
 
-func titleUpsertSQL() string {
+func titleUpsertSQL(postgres bool) string {
+	foldCols, foldVals, foldUpdate := "", "", ""
+	if !postgres {
+		foldCols = ",title_fold,original_title_fold"
+		foldVals = ",?,?"
+		foldUpdate = `
+ title_fold=CASE WHEN excluded.title<>'' THEN excluded.title_fold ELSE catalog_titles.title_fold END,
+ original_title_fold=CASE WHEN excluded.original_title<>'' THEN excluded.original_title_fold ELSE catalog_titles.original_title_fold END,`
+	}
 	return `
 INSERT INTO catalog_titles (key,type,tmdb_id,imdb,tvdb,show_key,show_tmdb,show_title,season_title,season,episode,
  title,original_title,english_title,sort_title,tagline,summary,year,released_ts,runtime_sec,status,language,
  content_rating,content_rating_rank,content_rating_source,enforcement_rating,certifications,rating,vote_count,popularity,poster,backdrop,still,logo,
  collection_id,collection_name,child_count,leaf_count,browsable,added_at,fetched_at,detail,adult,detail_at,last_air_ts,
- year_source,primary_released_ts)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ year_source,primary_released_ts` + foldCols + `)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?` + foldVals + `)
 ON CONFLICT(key) DO UPDATE SET
  type=excluded.type, tmdb_id=excluded.tmdb_id, adult=excluded.adult,
  imdb=CASE WHEN excluded.imdb<>'' THEN excluded.imdb ELSE catalog_titles.imdb END,
@@ -1313,7 +1325,7 @@ ON CONFLICT(key) DO UPDATE SET
  show_key=excluded.show_key, show_tmdb=excluded.show_tmdb, show_title=excluded.show_title,
  season_title=excluded.season_title, season=excluded.season, episode=excluded.episode,
  title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE catalog_titles.title END,
- original_title=CASE WHEN excluded.original_title<>'' THEN excluded.original_title ELSE catalog_titles.original_title END,
+ original_title=CASE WHEN excluded.original_title<>'' THEN excluded.original_title ELSE catalog_titles.original_title END,` + foldUpdate + `
  english_title=CASE WHEN excluded.detail=1 OR excluded.english_title<>'' THEN excluded.english_title ELSE catalog_titles.english_title END,
  sort_title=CASE WHEN excluded.sort_title<>'' THEN excluded.sort_title ELSE catalog_titles.sort_title END,
  tagline=CASE WHEN excluded.tagline<>'' THEN excluded.tagline ELSE catalog_titles.tagline END,
@@ -1366,7 +1378,7 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 	}
 	t = prepared.t
 	releasedTS, detailInt, preserveInt := prepared.releasedTS, prepared.detailInt, prepared.preserveInt
-	result, err := tx.ExecContext(ctx, titleUpsertSQL(), prepared.args...)
+	result, err := tx.ExecContext(ctx, titleUpsertSQL(o.postgres), prepared.args...)
 	if err != nil {
 		return fmt.Errorf("catalog: upsert %d: %w", t.Key, err)
 	}
@@ -1480,7 +1492,7 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 	if o.joins != nil {
 		return o.joins.add(ctx, tx, t, now)
 	}
-	one := &joinBatch{}
+	one := &joinBatch{postgres: o.postgres}
 	if err := one.add(ctx, tx, t, now); err != nil {
 		return err
 	}

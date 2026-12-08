@@ -140,7 +140,7 @@ func foldPersonNames(ctx context.Context, tx *sql.Tx, credits []personCredit) er
 	for _, p := range people {
 		name, had := existing[p]
 		if !had {
-			inserted = append(inserted, p, last[p], count[p])
+			inserted = append(inserted, p, last[p], count[p], store.FoldColumnValue(last[p]))
 			fresh = append(fresh, p)
 			continue
 		}
@@ -149,9 +149,9 @@ func foldPersonNames(ctx context.Context, tx *sql.Tx, credits []personCredit) er
 			renamed = append(renamed, p, n)
 		}
 	}
-	for start := 0; start < len(inserted); start += 300 {
-		part := inserted[start:min(start+300, len(inserted))]
-		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_person_names(person_tmdb, name, credits) VALUES `+valueRows(len(part)/3, 3), part...); err != nil {
+	for start := 0; start < len(inserted); start += 400 {
+		part := inserted[start:min(start+400, len(inserted))]
+		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_person_names(person_tmdb, name, credits, name_fold) VALUES `+valueRows(len(part)/4, 4), part...); err != nil {
 			return err
 		}
 	}
@@ -165,7 +165,8 @@ func foldPersonNames(ctx context.Context, tx *sql.Tx, credits []personCredit) er
 	}
 	// Renames are rare; each keeps its own FTS update trigger.
 	for i := 0; i < len(renamed); i += 2 {
-		if _, err := tx.ExecContext(ctx, `UPDATE catalog_person_names SET name=? WHERE person_tmdb=?`, renamed[i+1], renamed[i]); err != nil {
+		name := renamed[i+1].(string)
+		if _, err := tx.ExecContext(ctx, `UPDATE catalog_person_names SET name=?, name_fold=? WHERE person_tmdb=?`, name, store.FoldColumnValue(name), renamed[i]); err != nil {
 			return err
 		}
 	}

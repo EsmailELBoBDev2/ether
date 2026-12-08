@@ -199,8 +199,9 @@ func (c *Catalog) libraryFacetCollectionsSQL(
 		qArgs = append(qArgs, args...)
 		extra := ""
 		if rawQuery != "" {
-			extra = ` AND ` + store.FoldLikeSQL(d, "g.genre", likeArg)
-			qArgs = append(qArgs, likeArg)
+			pred, fArgs := store.FoldShadowLikeSQL(d, "g.genre", "g.genre_fold", likeArg)
+			extra = ` AND ` + pred
+			qArgs = append(qArgs, fArgs...)
 		}
 		orderClause := `cnt DESC, LOWER(g.genre) ASC, g.genre ASC`
 		if orderByName {
@@ -249,8 +250,9 @@ func (c *Catalog) libraryFacetCollectionsSQL(
 		qArgs = append(qArgs, args...)
 		extra := ""
 		if rawQuery != "" {
-			extra = ` AND ` + store.FoldLikeSQL(d, "co.country", likeArg)
-			qArgs = append(qArgs, likeArg)
+			pred, fArgs := store.FoldShadowLikeSQL(d, "co.country", "co.country_fold", likeArg)
+			extra = ` AND ` + pred
+			qArgs = append(qArgs, fArgs...)
 		}
 		orderClause := `cnt DESC, LOWER(co.country) ASC, co.country ASC`
 		if orderByName {

@@ -312,7 +312,7 @@ func (c *Catalog) reconcileTitleIdentity(ctx context.Context, t *core.Title) err
 	if err != nil {
 		return err
 	}
-	if err := reconcileTitleLocks(ctx, tx, oldKey, candidate, t.Type); err != nil {
+	if err := reconcileTitleLocks(ctx, tx, oldKey, candidate, t.Type, store.DialectOf(c.db) == store.Postgres); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET browsable=0 WHERE key=?`, oldKey); err != nil {

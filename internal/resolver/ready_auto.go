@@ -25,13 +25,17 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 		(!selection.Options.DirectPlay && !selection.Options.DirectStream)) {
 		return nil
 	}
-	cached, hasSearch := s.peekSearchCacheFor(search)
+	cached, hasSearch := s.searchEntryFor(search)
 	mobile := mobileAuto(req.Client)
-	// Give mobile Auto a current ranked pool before a ready source can win.
-	if mobile && !hasSearch {
+	// A prepared release already has a payload. It can start while mobile
+	// quality ranking refreshes, provided it still passes admission.
+	if mobile && !hasSearch && prepared == nil {
 		return nil
 	}
-	pool := slices.Concat(library, feed, cached)
+	if !hasSearch {
+		cached.results = nil
+	}
+	pool := slices.Concat(library, feed, cached.results)
 	if prepared != nil {
 		pool = withRelease(pool, prepared.Release)
 		pool = append(pool, prepared.Alternates...)
@@ -92,8 +96,9 @@ func (s *Service) resolveReadyAuto(ctx context.Context, req core.ResolveRequest,
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
 	var ready []int
 	for i, c := range ranked {
-		if mobile && (c.keys.position != ranked[0].keys.position || c.keys.height != ranked[0].keys.height) {
-			break
+		if mobile && (c.keys.position != ranked[0].keys.position || c.keys.height != ranked[0].keys.height) &&
+			!((!hasSearch || cached.incomplete) && prepared != nil && c.rel.ID == prepared.Release.ID) {
+			continue
 		}
 		if attempt.Err() != nil {
 			return nil

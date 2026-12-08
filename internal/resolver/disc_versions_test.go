@@ -84,8 +84,8 @@ func TestDiscVariantsReturnsBeforeSlowIndexer(t *testing.T) {
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
 		t.Fatalf("progressive disc discovery took %v", elapsed)
 	}
-	if _, cached := svc.peekSearchCache(searchCacheKey(svc.searchRequest(ctx, title))); cached {
-		t.Fatal("partial discovery was cached as a full response")
+	if entry, cached := svc.searchEntryFor(svc.searchRequest(ctx, title)); !cached || !entry.incomplete {
+		t.Fatal("partial discovery was not cached as incomplete")
 	}
 	req.Prefer, req.PreferredOnly = disc.ID, true
 	resolved, err := svc.Resolve(core.WithDiscNavigation(ctx), req)

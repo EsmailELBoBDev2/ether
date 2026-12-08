@@ -223,12 +223,14 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	partialLive := false
 	if labels {
 		key := searchCacheKey(s.titleSearchRequest(req.Title))
-		var ok bool
-		results, ok = s.peekSearchCache(key)
-		searchWarm = ok
-		if !ok && allowLive {
+		entry, ok := s.searchEntry(key)
+		if ok {
+			results = slices.Clone(entry.results)
+			searchWarm = true
+		}
+		if (!ok || entry.incomplete) && allowLive {
 			if live := s.peekLiveSearch(key); len(live) > 0 {
-				results = live
+				results = append(live, novelReleases(live, results)...)
 				partialLive = true
 			}
 		}
@@ -1528,9 +1530,11 @@ func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest, exa
 	// there is no disc. An exact offer may come from an older snapshot or
 	// partial discovery, so give that request a fresh lookup if needed.
 	fresh := len(exclude) > 0
-	if exact != "" && !fresh {
-		cached, ok := s.peekSearchCacheFor(search)
-		fresh = !ok || !hasEligible(cached)
+	if !fresh {
+		entry, ok := s.searchEntryFor(search)
+		if exact != "" || ok && entry.incomplete {
+			fresh = !ok || !hasEligible(slices.Clone(entry.results))
+		}
 	}
 	results, _, err := s.searchWithNumbering(ctx, &search, fresh)
 	if err != nil {

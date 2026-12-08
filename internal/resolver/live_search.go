@@ -16,19 +16,20 @@ type liveSearchContextKey struct{}
 // liveSearch tracks normalized search results arriving from an in-flight
 // indexer search for one searchCacheKey. It allows concurrent version-header
 // probing (and play-intent VersionSlots renders while a slow straggler indexer
-// is still finishing) to see each version's release as soon as its indexer
-// answers or debrid confirms cache status, without writing an incomplete fleet
-// answer into searchCache.
+// is still finishing) and concurrent plays to see releases as soon as their
+// indexer answers or debrid confirms cache status.
 type liveSearch struct {
-	mu      sync.Mutex
-	key     string
-	write   *searchWrite
-	req     core.SearchRequest
-	all     []core.Release
-	byID    map[string]int
-	rev     uint64
-	done    bool
-	changed chan struct{}
+	mu        sync.Mutex
+	key       string
+	write     *searchWrite
+	req       core.SearchRequest
+	all       []core.Release
+	byID      map[string]int
+	rev       uint64
+	done      bool
+	changed   chan struct{}
+	sharePlay bool
+	answer    *searchCacheEntry
 }
 
 func mergeLiveRelease(existing, incoming core.Release) core.Release {
@@ -111,21 +112,38 @@ func (ls *liveSearch) snapshot() (results []core.Release, rev uint64, done bool,
 }
 
 func (s *Service) beginLiveSearch(req core.SearchRequest) *liveSearch {
+	ls, _ := s.startLiveSearch(req, false)
+	return ls
+}
+
+// startLiveSearch atomically joins or registers a search for ordinary Play.
+func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool) (*liveSearch, bool) {
 	key := searchCacheKey(req)
 	ls := &liveSearch{
-		key:     key,
-		req:     req,
-		byID:    make(map[string]int),
-		changed: make(chan struct{}),
+		key:       key,
+		req:       req,
+		byID:      make(map[string]int),
+		changed:   make(chan struct{}),
+		sharePlay: sharePlay,
 	}
 	s.mu.Lock()
-	ls.write = s.beginSearchWriteLocked(req)
 	s.liveMu.Lock()
-	if prev := s.liveSearches[key]; prev != nil {
-		if seed, _, _, _ := prev.snapshot(); len(seed) > 0 {
-			ls.mergeLocked(seed)
+	if prev := s.liveSearches[key]; prev != nil && !prev.write.forgotten {
+		prev.mu.Lock()
+		compatible := (searchCacheEntry{req: prev.req}).serves(req)
+		done := prev.done
+		if sharePlay && prev.sharePlay && compatible && !done {
+			prev.mu.Unlock()
+			s.liveMu.Unlock()
+			s.mu.Unlock()
+			return prev, true
 		}
+		if compatible && !done {
+			ls.mergeLocked(prev.all)
+		}
+		prev.mu.Unlock()
 	}
+	ls.write = s.beginSearchWriteLocked(req)
 	if s.liveSearches == nil {
 		s.liveSearches = make(map[string]*liveSearch)
 	}
@@ -137,7 +155,7 @@ func (s *Service) beginLiveSearch(req core.SearchRequest) *liveSearch {
 	for _, w := range waiters {
 		close(w)
 	}
-	return ls
+	return ls, false
 }
 
 // finishLiveSearch marks ls complete and removes it from s.liveSearches.
@@ -265,21 +283,29 @@ func (s *Service) WatchVersionSlots(
 		}
 	}
 
-	if results, ok := s.peekSearchCache(key); ok {
-		emitSlots(results, true)
+	emitComplete := func() bool {
+		if entry, ok := s.searchEntry(key); ok && !entry.incomplete {
+			emitSlots(slices.Clone(entry.results), true)
+			return true
+		}
+		return false
+	}
+	if emitComplete() {
 		return nil
 	}
 
 	ls := s.activeLiveSearch(key)
 	for ls == nil && waitForSearch != nil {
+		if entry, ok := s.searchEntry(key); ok && entry.incomplete {
+			emitSlots(slices.Clone(entry.results), false)
+			return nil
+		}
 		var w chan struct{}
 		ls, w = s.registerLiveWaiter(key)
 		if ls != nil {
 			break
 		}
-		// Re-check searchCache after registering the waiter: storeSearchCache
-		// writes searchCache before calling notifyLiveWaiters, so this closes
-		// the wakeup race without nesting locks.
+		// Recheck after registering to close the cache publication race.
 		if results, ok := s.peekSearchCache(key); ok {
 			s.removeLiveWaiter(key, w)
 			emitSlots(results, true)
@@ -287,17 +313,12 @@ func (s *Service) WatchVersionSlots(
 		}
 		select {
 		case <-w:
-			if results, ok := s.peekSearchCache(key); ok {
-				emitSlots(results, true)
+			if emitComplete() {
 				return nil
 			}
 			ls = s.activeLiveSearch(key)
 		case <-waitForSearch:
 			s.removeLiveWaiter(key, w)
-			if results, ok := s.peekSearchCache(key); ok {
-				emitSlots(results, true)
-				return nil
-			}
 			ls = s.activeLiveSearch(key)
 			waitForSearch = nil
 		case <-ctx.Done():

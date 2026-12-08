@@ -32,8 +32,9 @@ type searchRefill struct {
 // refillMark throttles repeated unattended refills. Only a complete empty
 // answer for a compatible request can also suppress a speculative search.
 type refillMark struct {
-	until    time.Time
-	emptyFor *core.SearchRequest
+	until      time.Time
+	readyUntil time.Time
+	emptyFor   *core.SearchRequest
 }
 
 // RefillSearchCache recovers candidates for an open detail page. It never
@@ -42,17 +43,17 @@ type refillMark struct {
 //
 // An open detail page can retry a miss using the bounded detail allowance.
 func (s *Service) RefillSearchCache(title *core.Title) <-chan struct{} {
-	return s.refillSearchCache(title, false)
+	return s.refillSearchCache(title, false, false)
 }
 
 // RefillWarmupSearchCache recovers picker candidates for a warm-up reusing
 // a remembered source. No viewer is waiting on this work, so it uses the
 // unattended share, even when the warm-up originated from a detail page.
 func (s *Service) RefillWarmupSearchCache(title *core.Title) <-chan struct{} {
-	return s.refillSearchCache(title, true)
+	return s.refillSearchCache(title, true, false)
 }
 
-func (s *Service) refillSearchCache(title *core.Title, unattended bool) <-chan struct{} {
+func (s *Service) refillSearchCache(title *core.Title, unattended, readyPlay bool) <-chan struct{} {
 	if title == nil || title.Key.IsPluginKey() {
 		return nil
 	}
@@ -61,7 +62,7 @@ func (s *Service) refillSearchCache(title *core.Title, unattended bool) <-chan s
 		purpose = core.IndexerPurposeWarmup
 	}
 	req := s.titleSearchRequest(title)
-	if !unattended && req.Anime {
+	if !unattended && !readyPlay && req.Anime {
 		if e, ok := s.getAvailability(s.bgCtx, int64(title.Key)); !ok || e.available {
 			s.warmSeaDexForOpen(title, req)
 		}
@@ -91,7 +92,11 @@ func (s *Service) refillSearchCache(title *core.Title, unattended bool) <-chan s
 		if e, ok := s.getAvailability(s.bgCtx, int64(title.Key)); ok && !e.available {
 			return nil
 		}
-	} else if _, cached := s.peekSearchCache(key); cached && !s.searchNeedsRefresh(s.bgCtx, title, req) {
+	} else if entry, cached := s.searchEntryFor(req); cached && !entry.incomplete &&
+		(readyPlay || !s.searchNeedsRefresh(s.bgCtx, title, req)) {
+		return nil
+	}
+	if readyPlay && s.now().Before(s.refillRetryAfter[key].readyUntil) {
 		return nil
 	}
 	if s.refills == nil {
@@ -131,6 +136,9 @@ func (s *Service) refillSearchCache(title *core.Title, unattended bool) <-chan s
 			if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, errSpeculativePaused) {
 				next = refillRetryDelay
 			}
+			if readyPlay {
+				mark.readyUntil = s.now().Add(min(next, incompleteSearchTTL))
+			}
 			mark.until = s.now().Add(next)
 			s.refillRetryAfter[key] = mark
 			delete(s.refills, key)
@@ -140,6 +148,9 @@ func (s *Service) refillSearchCache(title *core.Title, unattended bool) <-chan s
 		// Search as Play does (cour mapping, owner-chosen episode group), so
 		// the answer is the one Play reads under the same key. The lookups
 		// may load their data, so they run here, never on the caller's path.
+		if readyPlay && req.Anime {
+			s.warmSeaDexForOpen(title, req)
+		}
 		lookupCtx, cancelLookup := context.WithTimeout(s.bgCtx, searchRefillBudget)
 		sreq := s.searchRequest(lookupCtx, title)
 		sreq.UsenetOnly = req.UsenetOnly
@@ -150,7 +161,9 @@ func (s *Service) refillSearchCache(title *core.Title, unattended bool) <-chan s
 		// admission. No admin-console discovery/observation side effects.
 		var results []core.Release
 		ctx, coverage := core.WithSearchCoverage(ctx)
-		results, _, err = s.searchCached(ctx, sreq, !unattended && s.searchNeedsRefresh(ctx, title, sreq))
+		entry, _ := s.searchEntryFor(sreq)
+		fresh := !unattended && (entry.incomplete || s.searchNeedsRefresh(ctx, title, sreq))
+		results, _, err = s.searchCached(ctx, sreq, fresh)
 		if err == nil && len(results) == 0 && !coverage.Incomplete() && searchCacheKey(sreq) == key {
 			mark.emptyFor = &sreq
 		}

@@ -1342,6 +1342,23 @@ func (c *Client) searchAttempts(req core.SearchRequest, caps *Caps) []url.Values
 	return out
 }
 
+// uniqueSearchAttempts compares the actual request URLs after category routing
+// and identity parameters are applied. Equal text in search and tvsearch still
+// represents two distinct requests.
+func (c *Client) uniqueSearchAttempts(attempts []url.Values, id config.Identity) []url.Values {
+	seen := make(map[string]bool, len(attempts))
+	useNewznab := c.newznabPath.Load()
+	return slices.DeleteFunc(attempts, func(params url.Values) bool {
+		wire, err := c.apiURLForPath(params, id, useNewznab)
+		if err != nil {
+			return false
+		}
+		duplicate := seen[wire]
+		seen[wire] = true
+		return duplicate
+	})
+}
+
 func ordinalSeason(n int) string {
 	suffix := "th"
 	if n%100 < 11 || n%100 > 13 {
@@ -2015,6 +2032,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 	attempts := c.searchAttempts(req, caps)
 	usesDefaultCat = usesDefaultCat && !animeOnly(cfg, caps)
 	routeSearchAttempts(attempts, cats, usesDefaultCat, catState.mode)
+	attempts = c.uniqueSearchAttempts(attempts, id)
 	if len(attempts) == 0 {
 		return nil, fmt.Errorf("newznab: search request has no usable identifiers")
 	}
@@ -2588,6 +2606,7 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	usesDefaultCat := c.usesDefaultSearchCats(cfg, req) && !animeOnly(cfg, caps)
 	attempts := c.rescueAttempts(req, caps, packsFirst)
 	routeSearchAttempts(attempts, cats, usesDefaultCat, catState.mode)
+	attempts = c.uniqueSearchAttempts(attempts, id)
 	unfiltered := len(attempts) > 0 && attempts[0].Get("cat") == ""
 	if len(attempts) == 0 {
 		return nil, nil

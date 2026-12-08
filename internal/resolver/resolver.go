@@ -272,9 +272,10 @@ type TraceLimits struct {
 }
 
 type searchCacheEntry struct {
-	forgotten bool
-	refreshed time.Time
-	results   []core.Release
+	forgotten  bool
+	incomplete bool
+	refreshed  time.Time
+	results    []core.Release
 	// private holds the private copies the search saw
 	// (core.PrivateHashes), some of which a de-duplication may have
 	// dropped from results.
@@ -1512,6 +1513,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		return hit, nil
 	}
 	early := newSearchPreparation(ctx, s, req, sreq, profile, pinID, waitForLocal)
+	early.shareSearch = !retry && !forgotten && !hasExclude && !req.PreferredOnly &&
+		playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && !core.DiscNavigation(ctx)
 	defer early.close()
 	ctx = context.WithValue(ctx, searchPreparationKey{}, early)
 	var discovered []core.Release
@@ -1528,7 +1531,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			if req.Prefer != "" {
 				selector, slotRelease = req.Prefer, res.Release.ID
 			}
-			s.RefillSearchCache(t)
+			s.refillSearchCache(t, false, true)
 			return res, nil
 		}
 	}
@@ -2657,6 +2660,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	key := searchCacheKey(req)
 	ls, _ := ctx.Value(liveSearchContextKey{}).(*liveSearch)
 	speculative := core.SpeculativeIndexerWork(ctx)
+	early, _ := ctx.Value(searchPreparationKey{}).(*searchPreparation)
 	readCache := func() (searchCacheEntry, bool) {
 		if fresh {
 			return searchCacheEntry{}, false
@@ -2669,6 +2673,10 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	fromCache := func(entry searchCacheEntry) []core.Release {
 		cached := slices.Clone(entry.results)
 		core.NotePrivateHashes(ctx, entry.private)
+		if entry.incomplete {
+			core.NoteSearchIncomplete(ctx)
+			gather.MarkIncomplete()
+		}
 		if ls != nil {
 			s.finishLiveSearch(ls, cached)
 		}
@@ -2678,7 +2686,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	if cacheHit && len(entry.results) > 0 {
 		return fromCache(entry), true, nil
 	}
-	if early, _ := ctx.Value(searchPreparationKey{}).(*searchPreparation); early != nil &&
+	if early != nil &&
 		!early.disabled && !fresh && playbackSearch(ctx) && core.IsAutoVersionSelector(early.req.Prefer) &&
 		(len(early.req.Exclude) > 0 || len(early.req.ExcludeReleases) > 0) {
 		if live := s.activeLiveSearch(key); live != nil {
@@ -2688,6 +2696,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 			if results, _, _, _ := live.snapshot(); serves && len(results) > 0 {
 				early.live = live
 				early.partial.Store(true)
+				core.NoteSearchIncomplete(ctx)
 				gather.MarkIncomplete()
 				core.NotePrivate(ctx, results)
 				return results, false, nil
@@ -2707,15 +2716,16 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 			// Source preparation can use live candidates from the refill.
 			// Keep the same bound on waiting before starting its own search.
 			var bound <-chan time.Time
-			var early *searchPreparation
+			var prep *searchPreparation
 			if !speculative {
 				t := time.NewTimer(playStartDeadline)
 				defer t.Stop()
 				bound = t.C
-				early, _ = ctx.Value(searchPreparationKey{}).(*searchPreparation)
+				prep = early
 			}
-			results, complete, err := refill.wait(ctx, req, early, bound)
+			results, complete, err := refill.wait(ctx, req, prep, bound)
 			if err != nil || len(results) > 0 {
+				core.NoteSearchIncomplete(ctx)
 				gather.MarkIncomplete()
 				return results, false, err
 			}
@@ -2743,12 +2753,34 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		}
 		return nil, false, errSpeculativePaused
 	}
-	coverage := core.SearchCoverageFrom(ctx)
-	if coverage == nil {
-		ctx, coverage = core.WithSearchCoverage(ctx)
-	}
+	// Keep fleet coverage separate from other searches in this Resolve.
+	// An early handoff marks the caller incomplete while the fleet can
+	// still finish and upgrade its cache entry.
+	searchCtx, coverage := core.WithSearchCoverage(ctx)
 	if ls == nil {
-		ls = s.beginLiveSearch(req)
+		share := early != nil && early.shareSearch && !early.disabled && core.SeasonLookupFrom(ctx) == nil
+		for {
+			var joined bool
+			ls, joined = s.startLiveSearch(req, share)
+			if !joined {
+				break
+			}
+			answer, err := early.waitForPlaySearch(ctx, ls)
+			if err != nil {
+				return nil, false, err
+			}
+			if answer != nil {
+				core.NotePrivateHashes(ctx, answer.private)
+				core.NotePrivate(ctx, answer.results)
+				if answer.incomplete {
+					core.NoteSearchIncomplete(ctx)
+					gather.MarkIncomplete()
+				}
+				return answer.results, false, nil
+			}
+			// The leader failed before returning any candidates. Try with
+			// this caller's own context.
+		}
 	}
 	liveOwnedByBg := false
 	defer func() {
@@ -2761,18 +2793,18 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	}
 	partial := false
 	req.Fresh = fresh
-	if early, ok := ctx.Value(searchPreparationKey{}).(*searchPreparation); ok && early != nil {
+	if early != nil {
 		if streaming, ok := s.indexer.(core.StreamingIndexer); ok {
 			liveOwnedByBg = !early.disabled
-			results, partial, err = early.searchLive(ctx, streaming, req, ls)
+			results, partial, err = early.searchLive(searchCtx, streaming, req, ls)
 		} else {
-			results, err = s.indexer.Search(ctx, req)
+			results, err = s.indexer.Search(searchCtx, req)
 		}
 	} else if streaming, ok := s.indexer.(core.StreamingIndexer); ok {
 		var streamed []core.Release
 		var streamedMu sync.Mutex
 		season := core.SeasonLookupFrom(ctx) != nil
-		results, err = streaming.SearchWith(ctx, req, func(batch []core.Release) {
+		results, err = streaming.SearchWith(searchCtx, req, func(batch []core.Release) {
 			ls.add(s, batch)
 			if season {
 				streamedMu.Lock()
@@ -2792,7 +2824,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 			}
 		}
 	} else {
-		results, err = s.indexer.Search(ctx, req)
+		results, err = s.indexer.Search(searchCtx, req)
 	}
 	if err != nil {
 		if errors.Is(err, core.ErrBudgetExhausted) {
@@ -2801,24 +2833,15 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		return nil, false, err
 	}
 	results = s.normalizeSearchResults(req, results)
-	if partial || coverage.Incomplete() {
-		// Never cache an incomplete fleet answer: an early Play start,
-		// or an indexer that was paused or did not answer. Only an early
-		// Play start skips the search-time ask: playback does not wait.
-		if partial {
-			gather.MarkIncomplete()
-		}
-		if !liveOwnedByBg {
-			s.finishLiveSearch(ls, results)
-		}
-		return results, false, nil
-	}
-	// A drawer's episode search can include rows derived from a season
-	// answer. Keep those fleet results out of the per-episode cache.
-	if core.SeasonLookupFrom(ctx) == nil || req.Type != core.TypeEpisode || req.Episode <= 0 {
-		s.storeSearchCachePrivate(req, results, private.Hashes(), ls.write)
+	if partial {
+		core.NoteSearchIncomplete(ctx)
+		gather.MarkIncomplete()
 	}
 	if !liveOwnedByBg {
+		s.publishSearchAnswer(searchCtx, ls, searchCacheEntry{
+			req: req, results: results, private: private.Hashes(),
+			incomplete: partial || coverage.Incomplete() || ctx.Err() != nil,
+		})
 		s.finishLiveSearch(ls, results)
 	}
 	return results, false, nil
@@ -2879,25 +2902,50 @@ func (s *Service) normalizeSearchResults(req core.SearchRequest, results []core.
 }
 
 func (s *Service) storeSearchCache(req core.SearchRequest, results []core.Release) {
-	s.storeSearchCachePrivate(req, results, nil, nil)
+	s.storeSearchCacheEntry(searchCacheEntry{req: req, results: results}, nil)
 }
 
-// storeSearchCachePrivate is storeSearchCache with the private copies the
-// search saw (searchCacheEntry.private).
-func (s *Service) storeSearchCachePrivate(req core.SearchRequest, results []core.Release, private []string, write *searchWrite) {
-	key := searchCacheKey(req)
+const incompleteSearchTTL = 30 * time.Second
+
+// publishSearchAnswer records the shared fleet answer before waking followers.
+func (s *Service) publishSearchAnswer(ctx context.Context, ls *liveSearch, entry searchCacheEntry) {
+	// A drawer's episode search can include rows derived from a season
+	// answer. Keep those results out of the per-episode cache.
+	if core.SeasonLookupFrom(ctx) == nil || entry.req.Type != core.TypeEpisode || entry.req.Episode <= 0 {
+		s.storeSearchCacheEntry(entry, ls.write)
+	}
+	entry.results = slices.Clone(entry.results)
+	ls.mu.Lock()
+	ls.answer = &entry
+	ls.mu.Unlock()
+}
+
+func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWrite) {
+	if entry.incomplete && len(entry.results) == 0 {
+		return
+	}
+	key := searchCacheKey(entry.req)
 	s.mu.Lock()
 	if write != nil && write.forgotten {
 		s.mu.Unlock()
 		return
 	}
 	now := s.now()
+	old := s.searchCache[key]
+	if entry.incomplete && (old.forgotten || (!old.incomplete && len(old.results) > 0 && now.Before(old.expires) && old.serves(entry.req))) {
+		s.mu.Unlock()
+		return
+	}
 	boundMap(s.searchCache, maxSearchCache, func(e searchCacheEntry) bool { return !now.Before(e.expires) })
 	ttl := s.searchTTL()
-	if len(results) == 0 && ttl > freshReleaseCooloff {
-		ttl = freshReleaseCooloff
+	if entry.incomplete {
+		ttl = min(ttl, incompleteSearchTTL)
+	} else if len(entry.results) == 0 {
+		ttl = min(ttl, freshReleaseCooloff)
 	}
-	s.searchCache[key] = searchCacheEntry{results: append([]core.Release(nil), results...), private: private, expires: now.Add(ttl), refreshed: now, req: req}
+	entry.results = slices.Clone(entry.results)
+	entry.expires, entry.refreshed = now.Add(ttl), now
+	s.searchCache[key] = entry
 	s.mu.Unlock()
 	s.notifyLiveWaiters(key)
 	s.InvalidateDetailVariants()

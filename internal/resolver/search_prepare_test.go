@@ -82,8 +82,8 @@ func TestPlayableCandidateDoesNotWaitForSlowIndexer(t *testing.T) {
 	if err != nil || result.Release.ID != "fast" {
 		t.Fatalf("live selection: %v %v", result, err)
 	}
-	if len(s.searchCache) != 0 {
-		t.Fatal("partial fleet answer cached as complete")
+	if entry, ok := s.searchEntryFor(searchRequestFor(matrixTitle())); !ok || !entry.incomplete {
+		t.Fatal("partial fleet answer was not cached as incomplete")
 	}
 	if idx.joined.Load() {
 		t.Fatal("early start cancelled the remaining indexer search")
@@ -539,13 +539,13 @@ func TestBackgroundSearchCachesCompleteFleet(t *testing.T) {
 		if err != nil || got.Release.ID != "fast" {
 			t.Fatalf("early start: %+v %v", got, err)
 		}
-		if _, ok := s.peekSearchCache(searchCacheKey(searchRequestFor(matrixTitle()))); ok {
-			t.Fatal("partial fleet answer cached as complete")
+		if entry, ok := s.searchEntryFor(searchRequestFor(matrixTitle())); !ok || !entry.incomplete || len(entry.results) != 1 {
+			t.Fatalf("early cache: hit=%t incomplete=%t candidates=%d", ok, entry.incomplete, len(entry.results))
 		}
 		time.Sleep(2 * time.Second)
-		cached, ok := s.peekSearchCache(searchCacheKey(searchRequestFor(matrixTitle())))
-		if !ok || len(cached) != 2 {
-			t.Fatalf("background search did not cache the complete fleet: ok=%v n=%d", ok, len(cached))
+		entry, ok := s.searchEntryFor(searchRequestFor(matrixTitle()))
+		if !ok || entry.incomplete || len(entry.results) != 2 {
+			t.Fatalf("final cache: hit=%t incomplete=%t candidates=%d", ok, entry.incomplete, len(entry.results))
 		}
 	})
 }

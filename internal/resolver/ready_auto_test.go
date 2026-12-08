@@ -27,10 +27,12 @@ func (i *gatedReadyIndexer) SearchWith(ctx context.Context, _ core.SearchRequest
 func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
+		mobile         bool
 		videoOff       bool
 		preferredAudio bool
 	}{
 		{name: "encoder available keeps higher-scoring UHD"},
+		{name: "iPhone starts the prepared release with a cold cache", mobile: true},
 		{name: "disabled encoder uses SDR copy", videoOff: true},
 		{name: "wrong audio waits for preferred language", preferredAudio: true},
 	} {
@@ -79,6 +81,9 @@ func TestPreparedAutoRanksReadySourcesBeforeLiveSearchFinishes(t *testing.T) {
 				defer s.Close()
 				caps := appleTVCaps()
 				caps.Protocol = "vela"
+				if tc.mobile {
+					caps.Platform, caps.Device = "iOS", "iPhone"
+				}
 				caps.NoVideoTranscode = tc.videoOff
 				ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
 				ctx, search := core.WithAudioSearch(ctx, func(core.Release) bool { return false })

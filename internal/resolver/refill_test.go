@@ -165,14 +165,15 @@ func TestRefillSearchCacheDeadline(t *testing.T) {
 func TestSpeculativeSearchRetriesUnansweredRefill(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
+		cached     bool
 		cacheMiss  bool
 		incomplete bool
 		results    []core.Release
 		searches   int32
 	}{
-		{name: "cache-only refill", cacheMiss: true, results: variantReleases(), searches: 2},
+		{name: "cache-only refill", cached: true, cacheMiss: true, results: variantReleases(), searches: 2},
 		{name: "partial empty answer", incomplete: true, searches: 3},
-		{name: "partial releases", incomplete: true, results: variantReleases(), searches: 3},
+		{name: "partial releases", cached: true, incomplete: true, results: variantReleases(), searches: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -192,7 +193,7 @@ func TestSpeculativeSearchRetriesUnansweredRefill(t *testing.T) {
 				joinedDone := make(chan struct{}, 1)
 				go func() {
 					results, cached, err := s.searchCached(ctx, searchRequestFor(title), false)
-					if err != nil || cached || len(results) != len(tc.results) {
+					if err != nil || cached != (tc.cached && !tc.cacheMiss) || len(results) != len(tc.results) {
 						t.Errorf("joined search: %d results, cached = %t, err = %v", len(results), cached, err)
 					}
 					joinedDone <- struct{}{}
@@ -206,7 +207,7 @@ func TestSpeculativeSearchRetriesUnansweredRefill(t *testing.T) {
 				close(idx.release)
 				<-done
 				<-joinedDone
-				if results, cached, err := s.searchCached(ctx, searchRequestFor(title), false); err != nil || cached != tc.cacheMiss || len(results) != len(tc.results) {
+				if results, cached, err := s.searchCached(ctx, searchRequestFor(title), false); err != nil || cached != tc.cached || len(results) != len(tc.results) {
 					t.Errorf("later search: %d results, cached = %t, err = %v", len(results), cached, err)
 				}
 				if got := idx.searches.Load(); got != tc.searches {
@@ -277,4 +278,39 @@ func TestRefillSearchCacheShutdownCancelsAndJoins(t *testing.T) {
 	if s.RefillSearchCache(matrixTitle()) != nil || idx.searches.Load() != 1 {
 		t.Fatal("work started after shutdown")
 	}
+}
+
+func TestOrdinaryPlaySharesCompatibleLiveSearch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		idx := &refillIndexer{
+			started: make(chan refillSearch, 2), release: make(chan struct{}),
+			results: variantReleases(), incomplete: true,
+		}
+		svc := New(idx, nil, nil, testCfg(), Options{})
+		defer svc.Close()
+		title := refillEpisode(5)
+		req := searchRequestFor(title)
+		play := func(done chan<- bool) {
+			ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			ctx, coverage := core.WithSearchCoverage(ctx)
+			prep := &searchPreparation{ctx: ctx, svc: svc, shareSearch: true}
+			ctx = context.WithValue(ctx, searchPreparationKey{}, prep)
+			results, _, err := svc.searchCached(ctx, req, true)
+			done <- err == nil && len(results) == len(idx.results) && coverage.Incomplete()
+		}
+		done := make(chan bool, 2)
+		go play(done)
+		<-idx.started
+		go play(done)
+		synctest.Wait()
+		if got := idx.searches.Load(); got != 1 {
+			t.Errorf("parallel play started %d searches, want one", got)
+		}
+		close(idx.release)
+		for range 2 {
+			if !<-done {
+				t.Error("play did not receive the incomplete answer")
+			}
+		}
+	})
 }

@@ -319,24 +319,32 @@ func (s *Service) sameQualityAlternatives() int {
 }
 
 func (s *Service) peekSearchCache(key string) ([]core.Release, bool) {
+	entry, ok := s.searchEntry(key)
+	if !ok {
+		return nil, false
+	}
+	return slices.Clone(entry.results), true
+}
+
+func (s *Service) searchEntry(key string) (searchCacheEntry, bool) {
 	s.mu.RLock()
 	e, ok := s.searchCache[key]
 	s.mu.RUnlock()
-	if !ok || !s.now().Before(e.expires) {
-		return nil, false
-	}
-	return append([]core.Release(nil), e.results...), true
+	return e, ok && !e.forgotten && s.now().Before(e.expires)
 }
 
 // peekSearchCacheFor is peekSearchCache for an entry that answers req.
 func (s *Service) peekSearchCacheFor(req core.SearchRequest) ([]core.Release, bool) {
-	s.mu.RLock()
-	e, ok := s.searchCache[searchCacheKey(req)]
-	s.mu.RUnlock()
-	if !ok || !s.now().Before(e.expires) || !e.serves(req) {
+	entry, ok := s.searchEntryFor(req)
+	if !ok {
 		return nil, false
 	}
-	return append([]core.Release(nil), e.results...), true
+	return slices.Clone(entry.results), true
+}
+
+func (s *Service) searchEntryFor(req core.SearchRequest) (searchCacheEntry, bool) {
+	e, ok := s.searchEntry(searchCacheKey(req))
+	return e, ok && e.serves(req)
 }
 
 // qualityTier buckets a release for deduplication: height plus HDR kind.

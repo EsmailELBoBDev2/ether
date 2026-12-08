@@ -31,6 +31,7 @@ type searchPreparation struct {
 	profile         core.QualityProfile
 	preferredID     string
 	disabled        bool
+	shareSearch     bool
 	deferValidation bool
 	checks          candidateChecks
 	byID            map[string]*candidateCheck
@@ -449,6 +450,10 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		err      error
 	}
 	done := make(chan answer, 1)
+	// The foreground slate can race the final answer. Serialize publication
+	// so a late handoff never replaces the worker's final cache entry.
+	var publishMu sync.Mutex
+	finished := false
 	p.svc.bgMu.Lock()
 	if p.svc.bgClosed {
 		p.svc.bgMu.Unlock()
@@ -464,18 +469,19 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		defer p.svc.finishLiveSearch(ls, nil)
 		r, e := p.searchPlaybackSources(searchCtx, indexer, req, onArrived)
 		r = filterOutPlaceholders(r)
-		// Publish every complete answer before notifying the caller. Completion
-		// can race with the early-play ticker: checking partial here could
-		// miss an early return chosen just after the check, losing the cache.
-		// Normalizing before send also keeps the caller from mutating the
-		// same release slice while this worker writes the cache.
 		var norm []core.Release
-		if e == nil && len(r) > 0 {
-			norm = p.svc.normalizeSearchResults(req, append([]core.Release(nil), r...))
-			if !coverage.Incomplete() {
-				p.svc.storeSearchCachePrivate(req, norm, core.PrivateHashesFrom(searchCtx).Hashes(), ls.write)
-			}
+		if e == nil {
+			norm = p.svc.normalizeSearchResults(req, r)
 		}
+		publishMu.Lock()
+		if e == nil {
+			p.svc.publishSearchAnswer(ctx, ls, searchCacheEntry{
+				req: req, results: norm, private: core.PrivateHashesFrom(searchCtx).Hashes(),
+				incomplete: coverage.Incomplete() || searchCtx.Err() != nil,
+			})
+		}
+		finished = true
+		publishMu.Unlock()
 		p.svc.finishLiveSearch(ls, norm)
 		done <- answer{r, e}
 	}()
@@ -505,6 +511,15 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 					return nil, false, ctx.Err()
 				}
 				p.svc.log.Info(why, "candidates", len(ready), "elapsed", time.Since(p.first))
+				publishMu.Lock()
+				if !finished && (core.SeasonLookupFrom(ctx) == nil || req.Type != core.TypeEpisode || req.Episode <= 0) {
+					batch, _, _, _ := ls.snapshot()
+					p.svc.storeSearchCacheEntry(searchCacheEntry{
+						req: req, results: append(batch, novelReleases(batch, ready)...),
+						private: core.PrivateHashesFrom(searchCtx).Hashes(), incomplete: true,
+					}, ls.write)
+				}
+				publishMu.Unlock()
 				p.live = ls
 				p.partial.Store(true)
 				// SearchWith keeps running on bgCtx; the worker defers cancel.
@@ -517,6 +532,61 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 			return nil, false, ctx.Err()
 		}
 	}
+}
+
+// waitForPlaySearch prepares a follower's own candidates from the leader's
+// batches. The follower's deadline and cancellation do not stop discovery.
+func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearch) (*searchCacheEntry, error) {
+	deadline := time.NewTimer(playStartDeadline)
+	defer deadline.Stop()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	var seen uint64
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ls.mu.Lock()
+		rev, done, changed, answer := ls.rev, ls.done, ls.changed, ls.answer
+		var results []core.Release
+		if rev != seen {
+			results = slices.Clone(ls.all)
+		}
+		ls.mu.Unlock()
+		if done {
+			if answer != nil {
+				out := *answer
+				out.results = slices.Clone(out.results)
+				return &out, nil
+			}
+			if len(results) == 0 {
+				return nil, nil
+			}
+			return p.followPlaySearch(ls, results), nil
+		}
+		if len(results) > 0 {
+			p.arrived(results)
+		}
+		seen = rev
+		if ready := p.readyResults(); len(ready) > 0 {
+			return p.followPlaySearch(ls, ready), nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-changed:
+		case <-ticker.C:
+		case <-deadline.C:
+			results, _, _, _ := ls.snapshot()
+			return p.followPlaySearch(ls, results), nil
+		}
+	}
+}
+
+func (p *searchPreparation) followPlaySearch(ls *liveSearch, results []core.Release) *searchCacheEntry {
+	p.live = ls
+	p.partial.Store(true)
+	return &searchCacheEntry{results: results, incomplete: true}
 }
 
 // wait lets source preparation validate candidates as they arrive. The

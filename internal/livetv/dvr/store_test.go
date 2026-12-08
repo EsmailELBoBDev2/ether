@@ -99,8 +99,8 @@ func TestStoreScheduleOnceAndGuideErrors(t *testing.T) {
 	if err != nil || again.ID != j.ID {
 		t.Fatalf("second schedule made a new job: %+v, %v", again, err)
 	}
-	if _, err := st.ScheduleOnce(ctx, 9, airing("a", "Old", -3*time.Hour, time.Hour), 0, 0, 0); err == nil {
-		t.Fatal("scheduled an ended programme")
+	if _, err := st.ScheduleOnce(ctx, 9, airing("a", "Old", -3*time.Hour, time.Hour), 0, 0, 0); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("ended programme err = %v, want ErrInvalid", err)
 	}
 	// The user's guide is unavailable: nothing changes and the error is
 	// reported.
@@ -113,6 +113,71 @@ func TestStoreScheduleOnceAndGuideErrors(t *testing.T) {
 	}
 	if _, err := st.Job(ctx, "missing"); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("missing job: %v", err)
+	}
+}
+
+func TestStorePlannerSerializesWithScheduleOnce(t *testing.T) {
+	ctx := context.Background()
+	st := NewStore(store.OpenTest(t), func() time.Time { return t0 })
+	ep := episode(airing("a", "The Show", 2*time.Hour, time.Hour), 1, 1)
+	rule := Rule{UserID: 7, Title: "The Show", SlotMinute: -1, Enabled: true}
+	if err := st.SaveRule(ctx, &rule); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a plan computed before ScheduleOnce inserted a one-off for the
+	// same airing: apply must see the active airing and skip the duplicate.
+	plan := Expand(t0, time.UTC, []Rule{rule}, []Programme{ep}, nil, nil)
+	if len(plan.Insert) != 1 {
+		t.Fatalf("plan = %+v", plan)
+	}
+	once, created, err := st.ScheduleOnceResult(ctx, 7, ep, 0, 0, 100)
+	if err != nil || !created {
+		t.Fatalf("ScheduleOnceResult = %+v, %v, %v", once, created, err)
+	}
+	if err := st.apply(ctx, 7, t0, &plan); err != nil {
+		t.Fatalf("apply = %v", err)
+	}
+	jobs, err := st.Jobs(ctx, JobQuery{UserID: 7, Statuses: []JobStatus{JobScheduled, JobConflict, JobRecording}})
+	if err != nil || len(jobs) != 1 || jobs[0].ID != once.ID {
+		t.Fatalf("duplicate active jobs created: %+v, %v", jobs, err)
+	}
+}
+
+func TestStoreSetOneOffPaddingPreservesDriftAndChecksRunning(t *testing.T) {
+	ctx := context.Background()
+	st := NewStore(store.OpenTest(t), func() time.Time { return t0 })
+	p := airing("a", "Match", 3*time.Hour, time.Hour)
+	job, err := st.ScheduleOnce(ctx, 9, p, time.Minute, time.Minute, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate concurrent planner drift moving the start time by 10m and flipping to conflict.
+	drifted := job
+	drifted.Programme.Start = p.Start.Add(10 * time.Minute)
+	drifted.Programme.End = p.End.Add(10 * time.Minute)
+	drifted.Status = JobConflict
+	if err := st.UpdateJob(ctx, &drifted); err != nil {
+		t.Fatal(err)
+	}
+	// Caller holds stale job snapshot with new padding.
+	edit := job
+	edit.PrePad, edit.PostPad = 5*time.Minute, 10*time.Minute
+	if err := st.SetOneOffPadding(ctx, edit); err != nil {
+		t.Fatalf("SetOneOffPadding = %v", err)
+	}
+	got, err := st.Job(ctx, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PrePad != 5*time.Minute || got.PostPad != 10*time.Minute || !got.Programme.Start.Equal(drifted.Programme.Start) || got.Status != JobConflict {
+		t.Fatalf("drift lost or padding not updated: %+v", got)
+	}
+	// Once leased, SetOneOffPadding must return ErrRunning (not ErrNotFound).
+	if ok, err := st.AcquireLease(ctx, job.ID, "node-a", t0.Add(time.Minute)); err != nil || !ok {
+		t.Fatalf("AcquireLease = %v, %v", ok, err)
+	}
+	if err := st.SetOneOffPadding(ctx, edit); !errors.Is(err, ErrRunning) {
+		t.Fatalf("leased SetOneOffPadding = %v, want ErrRunning", err)
 	}
 }
 

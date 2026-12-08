@@ -41,14 +41,14 @@ const (
 type KeepMode string
 
 const (
-	KeepAll           KeepMode = "all"
-	KeepLatest        KeepMode = "latest"
-	KeepDays          KeepMode = "days"
-	KeepUntilWatched  KeepMode = "watched"
-	KeepUntilSpace    KeepMode = "space"
-	defaultKeepMode            = KeepUntilSpace
-	maxKeepCount               = 1000
-	maxRuleTextLength          = 300
+	KeepAll          KeepMode = "all"
+	KeepLatest       KeepMode = "latest"
+	KeepDays         KeepMode = "days"
+	KeepUntilWatched KeepMode = "watched"
+	KeepUntilSpace   KeepMode = "space"
+	defaultKeepMode           = KeepUntilSpace
+	maxKeepCount              = 1000
+	maxRuleTextLength         = 300
 )
 
 type Keep struct {
@@ -99,23 +99,23 @@ func (r *Rule) Normalize() error {
 		r.Kind = RuleSeries
 	case RuleSeries, RuleMovie, RuleKeyword:
 	default:
-		return fmt.Errorf("unknown rule kind %q", r.Kind)
+		return invalidError(fmt.Sprintf("unknown rule kind %q", r.Kind))
 	}
 	if r.Kind == RuleKeyword {
 		if NormTitle(r.Keyword) == "" {
-			return fmt.Errorf("a keyword rule needs a keyword")
+			return invalidError("a keyword rule needs a keyword")
 		}
 		if r.Title == "" {
 			r.Title = r.Keyword
 		}
 	} else if NormTitle(r.Title) == "" && r.ShowGUID == "" {
-		return fmt.Errorf("a rule needs a title")
+		return invalidError("a rule needs a title")
 	}
 	if r.Weekdays > 0x7f {
-		return fmt.Errorf("weekdays out of range")
+		return invalidError("weekdays out of range")
 	}
 	if r.SlotMinute < -1 || r.SlotMinute >= 24*60 {
-		return fmt.Errorf("time slot out of range")
+		return invalidError("time slot out of range")
 	}
 	var err error
 	if r.PrePad, err = pad(r.PrePad); err != nil {
@@ -135,17 +135,17 @@ func (k *Keep) normalize() error {
 		k.N = 0
 	case KeepLatest, KeepDays:
 		if k.N < 1 || k.N > maxKeepCount {
-			return fmt.Errorf("keep count out of range")
+			return invalidError("keep count out of range")
 		}
 	default:
-		return fmt.Errorf("unknown keep mode %q", k.Mode)
+		return invalidError(fmt.Sprintf("unknown keep mode %q", k.Mode))
 	}
 	return nil
 }
 
 func pad(d time.Duration) (time.Duration, error) {
 	if d < 0 || d > maxPad {
-		return 0, fmt.Errorf("padding out of range")
+		return 0, invalidError("padding out of range")
 	}
 	return d.Round(time.Second), nil
 }

@@ -3,7 +3,6 @@ package livetv
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -11,10 +10,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 )
 
-// Recording from a viewer's own apps. Every call is scoped to the signed-in
-// viewer: they see and change only the jobs and rules they made. Jobs run
-// as that viewer, so their channel access, parental rules and stream limit
-// apply to the recording too (see dvrUser).
+// Recording from a viewer's own apps. Non-owner viewers see and change only
+// the jobs and rules they made; the owner sees and manages all. Jobs run as
+// the viewer who scheduled them, so their channel access, parental rules and
+// stream limit apply to the recording too (see dvrUser).
 
 var (
 	// ErrDVRNotAllowed means the viewer may not schedule recordings: the
@@ -26,7 +25,14 @@ var (
 	// ErrDVRRecordingElsewhere means the recording runs on another server
 	// in the cluster and cannot be stopped from this one.
 	ErrDVRRecordingElsewhere = errors.New("this recording is running on another server")
+	// ErrDVRInvalid marks a caller validation error (HTTP 400).
+	ErrDVRInvalid = dvr.ErrInvalid
 )
+
+type dvrInvalidError string
+
+func (e dvrInvalidError) Error() string        { return string(e) }
+func (e dvrInvalidError) Is(target error) bool { return target == ErrDVRInvalid }
 
 // dvrViewerWindow bounds a viewer's recordings read: the guide never asks
 // for more than a week.
@@ -55,28 +61,36 @@ func (s *Service) DVRRecordAccess(ctx context.Context, u *core.User) error {
 	return nil
 }
 
-// DVRViewerJobs lists u's own jobs that overlap [from, until), leaving out
-// airings that were cancelled or skipped.
+// DVRViewerJobs lists jobs that overlap [from, until), leaving out airings
+// that were cancelled or skipped. Viewers see only their own; the owner sees all.
 func (s *Service) DVRViewerJobs(ctx context.Context, u *core.User, from, until time.Time) ([]dvr.Job, error) {
 	if err := s.DVRRecordAccess(ctx, u); err != nil {
 		return nil, err
 	}
 	if !until.After(from) || until.Sub(from) > dvrViewerWindow {
-		return nil, fmt.Errorf("the window must be positive and at most 7 days")
+		return nil, dvrInvalidError("the window must be positive and at most 7 days")
+	}
+	userID := u.ID
+	if u.IsOwner {
+		userID = 0
 	}
 	jobs, err := s.recorder.store.Jobs(ctx, dvr.JobQuery{
-		UserID: u.ID, From: from, Until: until, Limit: 2000,
+		UserID: userID, From: from, Until: until, Limit: 2000,
 		Statuses: []dvr.JobStatus{dvr.JobScheduled, dvr.JobConflict, dvr.JobRecording, dvr.JobCompleted, dvr.JobPartial, dvr.JobFailed},
 	})
 	return jobs, err
 }
 
-// DVRViewerRules lists u's own recording rules.
+// DVRViewerRules lists recording rules. Viewers see only their own; the owner sees all.
 func (s *Service) DVRViewerRules(ctx context.Context, u *core.User) ([]dvr.Rule, error) {
 	if err := s.DVRRecordAccess(ctx, u); err != nil {
 		return nil, err
 	}
-	return s.recorder.store.Rules(ctx, u.ID)
+	userID := u.ID
+	if u.IsOwner {
+		userID = 0
+	}
+	return s.recorder.store.Rules(ctx, userID)
 }
 
 // DVRRecordProgramme schedules one guide airing for u.
@@ -127,7 +141,7 @@ func (s *Service) DVRCreateSeries(ctx context.Context, u *core.User, programmeID
 		return dvr.Rule{}, false, err
 	}
 	if p.IsMovie() {
-		return dvr.Rule{}, false, fmt.Errorf("a film has no series to record")
+		return dvr.Rule{}, false, dvrInvalidError("a film has no series to record")
 	}
 	d := s.recorder
 	set := d.settings()
@@ -201,10 +215,16 @@ func (s *Service) DVRUpdateSubscription(ctx context.Context, u *core.User, id st
 		if err != nil {
 			return err
 		}
-		if r.UserID != u.ID || r.Kind != dvr.RuleSeries {
+		if !u.IsOwner && r.UserID != u.ID {
 			return core.ErrNotFound
 		}
-		if err := s.applyRecordingOptions(ctx, u, &r, options); err != nil {
+		target := u
+		if u.IsOwner && r.UserID != u.ID {
+			if found, err := s.dvrUser(ctx, r.UserID); err == nil && found != nil {
+				target = found
+			}
+		}
+		if err := s.applyRecordingOptions(ctx, target, &r, options); err != nil {
 			return err
 		}
 		if err := d.store.SaveRule(ctx, &r); err != nil {
@@ -215,7 +235,7 @@ func (s *Service) DVRUpdateSubscription(ctx context.Context, u *core.User, id st
 		if err != nil {
 			return err
 		}
-		if j.UserID != u.ID || j.RuleID != "" {
+		if (!u.IsOwner && j.UserID != u.ID) || j.RuleID != "" {
 			return core.ErrNotFound
 		}
 		j.PrePad, j.PostPad = recordingPadding(j.PrePad, j.PostPad, options)
@@ -235,8 +255,9 @@ func (s *Service) DVRReplan(ctx context.Context, u *core.User) error {
 	return nil
 }
 
-// DVRCancelJob cancels one of u's airings, or stops it and keeps what was
-// recorded when it is running. Another viewer's job is not found.
+// DVRCancelJob cancels an airing, or stops it and keeps what was recorded when
+// it is running. Non-owner viewers can only cancel their own; the owner can
+// cancel any.
 func (s *Service) DVRCancelJob(ctx context.Context, u *core.User, id string) (dvr.Job, error) {
 	if err := s.DVRRecordAccess(ctx, u); err != nil {
 		return dvr.Job{}, err
@@ -246,7 +267,7 @@ func (s *Service) DVRCancelJob(ctx context.Context, u *core.User, id string) (dv
 	if err != nil {
 		return dvr.Job{}, err
 	}
-	if j.UserID != u.ID {
+	if !u.IsOwner && j.UserID != u.ID {
 		return dvr.Job{}, core.ErrNotFound
 	}
 	j, err = d.store.CancelJob(ctx, id)
@@ -259,8 +280,9 @@ func (s *Service) DVRCancelJob(ctx context.Context, u *core.User, id string) (dv
 	return j, err
 }
 
-// DVRDeleteRule removes one of u's rules and its airings that have not
-// started. Finished recordings stay. Another viewer's rule is not found.
+// DVRDeleteRule removes a rule and its airings that have not started. Finished
+// recordings stay. Non-owner viewers can only delete their own; the owner can
+// delete any.
 func (s *Service) DVRDeleteRule(ctx context.Context, u *core.User, id string) error {
 	if err := s.DVRRecordAccess(ctx, u); err != nil {
 		return err
@@ -270,7 +292,7 @@ func (s *Service) DVRDeleteRule(ctx context.Context, u *core.User, id string) er
 	if err != nil {
 		return err
 	}
-	if r.UserID != u.ID {
+	if !u.IsOwner && r.UserID != u.ID {
 		return core.ErrNotFound
 	}
 	if err := d.store.DeleteRule(ctx, id); err != nil {

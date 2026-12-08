@@ -351,11 +351,11 @@ type LiveRecordingRule struct {
 	Options                           LiveRecordingOptions
 }
 
-// LiveRecorder optionally lets a viewer record Live TV from their app. Every
-// call is scoped to the viewer: they see and change only their own
-// recordings and rules. LiveRecordAccess returns ErrLiveRecordingOff when
-// the server has no recorder and ErrLiveRecordingNotAllowed when this viewer
-// may not record.
+// LiveRecorder optionally lets a viewer record Live TV from their app.
+// Non-owner viewers see and change only their own recordings and rules; the
+// owner sees and manages all. LiveRecordAccess returns ErrLiveRecordingOff
+// when the server has no recorder and ErrLiveRecordingNotAllowed when this
+// viewer may not record.
 type LiveRecorder interface {
 	LiveRecordAccess(context.Context, *Viewer) error
 	LiveRecordings(ctx context.Context, v *Viewer, from, until time.Time) ([]LiveRecording, []LiveRecordingRule, error)
@@ -369,6 +369,7 @@ var (
 	ErrLiveRecordingOff        = errors.New("live tv recording is not available")
 	ErrLiveRecordingBusy       = errors.New("this recording can no longer be edited")
 	ErrLiveRecordingNotAllowed = errors.New("this viewer may not record live tv")
+	ErrLiveRecordingInvalid    = errors.New("invalid live tv recording request")
 	// ErrLiveRecordingElsewhere: the recording runs on another server node.
 	ErrLiveRecordingElsewhere = errors.New("this recording is running on another server")
 )

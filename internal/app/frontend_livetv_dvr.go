@@ -8,11 +8,17 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 )
 
 var _ frontend.LiveDVR = surfaceLiveTV{}
+
+type liveRecordInvalidError string
+
+func (e liveRecordInvalidError) Error() string        { return string(e) }
+func (e liveRecordInvalidError) Is(target error) bool { return target == frontend.ErrLiveRecordingInvalid }
 
 // recorder resolves the signed-in viewer for a recording call. A delegated
 // credential keeps its flag, so it can never record.
@@ -110,6 +116,8 @@ func liveRecordError(err error) error {
 		return frontend.ErrLiveRecordingNotAllowed
 	case errors.Is(err, livetv.ErrDVRRecordingElsewhere):
 		return frontend.ErrLiveRecordingElsewhere
+	case errors.Is(err, livetv.ErrDVRInvalid):
+		return liveRecordInvalidError(err.Error())
 	}
 	return err
 }
@@ -122,7 +130,9 @@ func liveRecording(j dvr.Job) frontend.LiveRecording {
 		Programme: frontend.LiveTVProgramme{ID: j.Programme.ID, ChannelID: j.Programme.ChannelID, Start: j.Programme.Start, End: j.Programme.End,
 			Item: frontend.LiveTVItem{Title: j.Programme.Title, Summary: j.Programme.Summary, GUID: j.Programme.GUID,
 				ShowGUID: j.Programme.ShowGUID, ShowTitle: j.Programme.ShowTitle, EpisodeTitle: j.Programme.EpisodeTitle,
-				MediaType: j.Programme.MediaType, Rating: j.Programme.Rating, Season: j.Programme.Season, Episode: j.Programme.Episode}},
+				MediaType: j.Programme.MediaType, Thumb: j.Programme.Thumb, Rating: j.Programme.Rating,
+				Genres: append([]string(nil), j.Programme.Genres...), Season: j.Programme.Season, Episode: j.Programme.Episode,
+				Premiere: j.Programme.Premiere, ReleasedMS: j.Programme.ReleasedMS}},
 	}
 }
 
@@ -135,7 +145,6 @@ func liveRecordingRule(r dvr.Rule) frontend.LiveRecordingRule {
 	}
 	return frontend.LiveRecordingRule{ID: r.ID, Title: r.Title, ChannelID: r.ChannelID, ProgrammeID: r.ProgrammeID, ShowGUID: r.ShowGUID,
 		Options: frontend.LiveRecordingOptions{PrePad: &r.PrePad, PostPad: &r.PostPad, ChannelID: &r.ChannelID, SlotMinute: &r.SlotMinute, NewOnly: &r.NewOnly, KeepLatest: &keep}}
-
 }
 
 func (s surfaceLiveTV) LiveDVRDefaults(ctx context.Context, v *core.Viewer, change *frontend.LiveRecordingOptions) (frontend.LiveRecordingOptions, error) {
@@ -168,7 +177,7 @@ func (s surfaceLiveTV) LiveDVRLibrary(ctx context.Context, v *core.Viewer, movie
 		return 0, err
 	}
 	l := s.app.liveDVRLibrary
-	if l == nil {
+	if l == nil || l.libs == nil {
 		return 0, core.ErrNotAvailable
 	}
 	if ensure {
@@ -181,6 +190,9 @@ func (s surfaceLiveTV) LiveDVRLibrary(ctx context.Context, v *core.Viewer, movie
 		kind = dvrMoviesKind
 	}
 	lib, err := l.libs.ByPluginKind(ctx, dvrLibraryPlugin, kind)
+	if errors.Is(err, libraries.ErrDeleted) {
+		return 0, core.ErrNotFound
+	}
 	return lib.ID, err
 }
 

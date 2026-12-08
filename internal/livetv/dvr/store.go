@@ -99,6 +99,14 @@ func mergeViewerRows(ctx context.Context, tx *sql.Tx, table string, fromID, into
 // stop first. The recorder owns that transition.
 var ErrRunning = errors.New("dvr: job is recording")
 
+// ErrInvalid marks a caller validation error (HTTP 400).
+var ErrInvalid = errors.New("dvr: invalid request")
+
+type invalidError string
+
+func (e invalidError) Error() string        { return string(e) }
+func (e invalidError) Is(target error) bool { return target == ErrInvalid }
+
 // Store keeps rules, jobs and recordings.
 type Store struct {
 	db  *sql.DB
@@ -429,7 +437,7 @@ func (s *Store) ScheduleOnceResult(ctx context.Context, userID int64, p Programm
 		return Job{}, false, err
 	}
 	if !p.End.After(s.now()) {
-		return Job{}, false, fmt.Errorf("the programme has ended")
+		return Job{}, false, invalidError("the programme has ended")
 	}
 	tx, err := s.lockViewerRequests(ctx, userID)
 	if err != nil {
@@ -505,15 +513,35 @@ func boolInt(b bool) int {
 
 // SetOneOffPadding edits a job only while the scheduler can still move it.
 func (s *Store) SetOneOffPadding(ctx context.Context, j Job) error {
-	if j.RuleID != "" || !j.Status.Pending() {
-		return ErrRunning
-	}
-	var err error
-	if j.PrePad, err = pad(j.PrePad); err != nil {
+	prePad, err := pad(j.PrePad)
+	if err != nil {
 		return err
 	}
-	if j.PostPad, err = pad(j.PostPad); err != nil {
+	postPad, err := pad(j.PostPad)
+	if err != nil {
 		return err
 	}
-	return updateJob(ctx, s.db, s.now(), &j, true, j.Status)
+	for {
+		cur, err := s.Job(ctx, j.ID)
+		if err != nil {
+			return err
+		}
+		if cur.RuleID != "" || !cur.Status.Pending() {
+			return ErrRunning
+		}
+		previous := cur.Status
+		cur.PrePad, cur.PostPad = prePad, postPad
+		err = updateJob(ctx, s.db, s.now(), &cur, true, previous)
+		if !errors.Is(err, core.ErrNotFound) {
+			return err
+		}
+		var leased int
+		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_dvr_leases WHERE job_id=? AND until_ms>?`, j.ID, s.now().UnixMilli()).Scan(&leased)
+		if err != nil {
+			return err
+		}
+		if leased != 0 {
+			return ErrRunning
+		}
+	}
 }

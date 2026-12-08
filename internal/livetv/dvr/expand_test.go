@@ -1,6 +1,7 @@
 package dvr
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -166,6 +167,26 @@ func TestExpandOneOffFollowsItsAiring(t *testing.T) {
 	}
 }
 
+func TestExpandDoesNotDuplicateAiringCoveredByOneOff(t *testing.T) {
+	p := episode(airing("a", "The Show", 2*time.Hour, time.Hour), 1, 1)
+	next := episode(airing("a", "The Show", 26*time.Hour, time.Hour), 1, 2)
+	rule := seriesRule("The Show")
+	// Even when the one-off is keyed differently or RecordAgain is enabled,
+	// Expand must not schedule a second job for the same (channel, start) airing.
+	rule.RecordAgain = true
+	oneOff := Job{ID: "o1", UserID: 1, MatchKey: AiringKey(p), Programme: p, Status: JobScheduled}
+	plan := Expand(t0, time.UTC, []Rule{rule}, []Programme{p, next}, []Job{oneOff}, nil)
+	if len(plan.Insert) != 1 || plan.Insert[0].Programme.ID != next.ID {
+		t.Fatalf("duplicate job inserted for one-off airing: %+v", plan)
+	}
+	// A disabled rule job for the same airing must not revive while a one-off covers it.
+	disabled := Job{ID: "rjob", UserID: 1, RuleID: rule.ID, MatchKey: EpisodeKey(p), Programme: p, Status: JobSkipped, Reason: ReasonRuleDisabled}
+	plan = Expand(t0, time.UTC, []Rule{rule}, []Programme{p}, []Job{oneOff, disabled}, nil)
+	if !plan.Empty() {
+		t.Fatalf("revived rule job on an airing already covered by one-off: %+v", plan)
+	}
+}
+
 func TestRuleMatches(t *testing.T) {
 	p := airing("a", "Doctor Who (2023)", 8*time.Hour, time.Hour) // Friday 20:00 UTC
 	p.Summary = "The Doctor meets a robot."
@@ -207,8 +228,8 @@ func TestRuleNormalize(t *testing.T) {
 		{Title: "x", SlotMinute: -1, Keep: Keep{Mode: KeepLatest}},
 		{Title: "x", SlotMinute: -1, Kind: "weird"},
 	} {
-		if err := bad.Normalize(); err == nil {
-			t.Errorf("accepted %+v", bad)
+		if err := bad.Normalize(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("accepted or wrong error for %+v: %v", bad, err)
 		}
 	}
 }

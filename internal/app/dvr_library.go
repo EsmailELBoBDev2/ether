@@ -94,6 +94,11 @@ type dvrHints struct {
 	DurationSec float64 `json:"durationSec,omitempty"`
 }
 
+type dvrRegFlight struct {
+	done chan struct{}
+	err  error
+}
+
 // dvrLibrary keeps the recordings libraries in step with the DVR store.
 type dvrLibrary struct {
 	a     *App
@@ -106,6 +111,7 @@ type dvrLibrary struct {
 	// register creates the libraries; registered records that it succeeded.
 	register   func(context.Context) error
 	registered bool
+	regFlight  *dvrRegFlight
 
 	mu      sync.Mutex
 	running bool
@@ -149,18 +155,47 @@ func (a *App) buildDVRLibrary(ctx context.Context) {
 	l.changed()
 }
 
-// registerOnce creates (or re-registers) the recordings libraries.
+// registerOnce creates (or re-registers) the recordings libraries without
+// holding l.mu across SQL calls.
 func (l *dvrLibrary) registerOnce(ctx context.Context) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.registered || l.register == nil {
-		return nil
-	}
-	if err := l.register(ctx); err != nil {
+	for {
+		l.mu.Lock()
+		if l.registered || l.register == nil {
+			l.mu.Unlock()
+			return nil
+		}
+		if f := l.regFlight; f != nil {
+			l.mu.Unlock()
+			select {
+			case <-f.done:
+				if f.err == nil {
+					return nil
+				}
+				if ctx.Err() == nil && (errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded)) {
+					continue
+				}
+				return f.err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		f := &dvrRegFlight{done: make(chan struct{})}
+		l.regFlight = f
+		fn := l.register
+		l.mu.Unlock()
+
+		err := fn(ctx)
+
+		l.mu.Lock()
+		if err == nil {
+			l.registered = true
+		}
+		f.err = err
+		l.regFlight = nil
+		close(f.done)
+		l.mu.Unlock()
 		return err
 	}
-	l.registered = true
-	return nil
 }
 
 // changed resyncs in the background; changes during a sync run it again.

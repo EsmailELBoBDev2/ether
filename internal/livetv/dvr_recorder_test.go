@@ -195,6 +195,73 @@ func TestDVRShutdownKeepsRecording(t *testing.T) {
 	}
 }
 
+func TestDVRRecorderShutdownBeforeAccessDoesNotMarkRevoked(t *testing.T) {
+	nowFn, wait := dvrTestClock()
+	dir := t.TempDir()
+	owner := &core.User{ID: 1, IsOwner: true}
+	alice := &core.User{ID: 2}
+	s := testService(t, Options{
+		Now:       nowFn,
+		DVR:       func() DVRSettings { return DVRSettings{Dir: dir} },
+		InputUser: func(context.Context) (*core.User, error) { return owner, nil },
+		Users:     dvrTestUsers{*owner, *alice},
+	})
+	ctx := t.Context()
+	if err := s.SavePolicy(ctx, Policy{UserID: alice.ID, Record: true}); err != nil {
+		t.Fatal(err)
+	}
+	now := nowFn()
+	job, err := s.recorder.store.ScheduleOnce(ctx, alice.ID, dvr.Programme{
+		ID: "shutdown-access", ChannelID: "c", Start: now, End: now.Add(2 * time.Minute), Title: "News",
+	}, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	rec := &dvrRecorder{d: s.recorder, job: job, waitFor: wait}
+	rec.run(canceled)
+
+	got, err := s.recorder.store.Job(ctx, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status == dvr.JobFailed || strings.Contains(got.Reason, "no longer record") {
+		t.Fatalf("shutdown ctx falsely marked viewer revoked: %+v", got)
+	}
+}
+
+func TestDVRCancelBeforeOpenMarksCancelledNotFailed(t *testing.T) {
+	nowFn, wait := dvrTestClock()
+	dir := t.TempDir()
+	owner := &core.User{ID: 1, IsOwner: true}
+	s := testService(t, Options{
+		Now:       nowFn,
+		DVR:       func() DVRSettings { return DVRSettings{Dir: dir} },
+		InputUser: func(context.Context) (*core.User, error) { return owner, nil },
+	})
+	ctx := t.Context()
+	now := nowFn()
+	job, err := s.recorder.store.ScheduleOnce(ctx, owner.ID, dvr.Programme{
+		ID: "cancel-early", ChannelID: "c", Start: now, End: now.Add(2 * time.Minute), Title: "News",
+	}, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobCtx, cancel := context.WithCancel(ctx)
+	rec := &dvrRecorder{d: s.recorder, job: job, waitFor: wait, cancel: cancel}
+	rec.requestStop()
+	rec.run(jobCtx)
+
+	got, err := s.recorder.store.Job(ctx, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != dvr.JobCancelled {
+		t.Fatalf("cancelled before open got status %q (reason %q), want cancelled", got.Status, got.Reason)
+	}
+}
+
 func TestDVRRecorderFailsWithoutMedia(t *testing.T) {
 	nowFn, wait := dvrTestClock()
 	dir := t.TempDir()

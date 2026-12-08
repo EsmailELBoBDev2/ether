@@ -115,23 +115,36 @@ func (p *Planner) runUser(ctx context.Context, now time.Time, userID int64, rule
 	if plan.Empty() {
 		return plan, nil
 	}
-	return plan, p.Store.apply(ctx, now, &plan)
+	return plan, p.Store.apply(ctx, userID, now, &plan)
 }
 
-// apply writes one plan in a transaction. Updates only touch jobs that are
-// still pending (or skipped by the planner), so a job the recorder started
-// meanwhile is left alone.
-func (s *Store) apply(ctx context.Context, now time.Time, plan *Plan) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+// apply writes one plan in a transaction serialized with that viewer's live
+// recording requests. Updates only touch jobs that are still pending (or
+// skipped by the planner), so a job the recorder started meanwhile is left alone.
+func (s *Store) apply(ctx context.Context, userID int64, now time.Time, plan *Plan) error {
+	tx, err := s.lockViewerRequests(ctx, userID)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	inserted := plan.Insert[:0]
 	for i := range plan.Insert {
-		if err := insertJob(ctx, tx, now, &plan.Insert[i], true); err != nil {
+		j := &plan.Insert[i]
+		var exists int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM livetv_dvr_jobs WHERE user_id=? AND channel_id=? AND start_ms=?
+AND status IN ('scheduled','conflict','recording') LIMIT 1`, j.UserID, j.Programme.ChannelID, j.Programme.Start.UnixMilli()).Scan(&exists)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		if err := insertJob(ctx, tx, now, j, true); err != nil {
+			return err
+		}
+		inserted = append(inserted, *j)
 	}
+	plan.Insert = inserted
 	kept := plan.Update[:0]
 	for i := range plan.Update {
 		j := &plan.Update[i]

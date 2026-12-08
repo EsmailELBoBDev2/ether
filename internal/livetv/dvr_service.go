@@ -109,6 +109,9 @@ func (d *dvrRuntime) settings() DVRSettings {
 
 // DVRDefaultPadding returns the effective padding used for new recordings.
 func (s *Service) DVRDefaultPadding() (pre, post time.Duration) {
+	if s == nil || s.recorder == nil {
+		return dvr.DefaultPrePad, dvr.DefaultPostPad
+	}
 	cfg := s.recorder.settings()
 	return cfg.PrePad, cfg.PostPad
 }
@@ -196,48 +199,65 @@ func (d *dvrRuntime) startDue(ctx context.Context) {
 		}
 		d.mu.Lock()
 		_, running := d.active[j.ID]
-		d.mu.Unlock()
 		if running {
+			d.mu.Unlock()
 			continue
 		}
 		if !end.After(now) {
+			d.mu.Unlock()
 			// Missed entirely, or left recording by a node that stopped.
 			d.finishOrphan(ctx, j)
 			continue
 		}
+		// Register before acquiring the DB lease so a concurrent local cancel
+		// always sees the active recorder instead of reporting another node.
+		rec := &dvrRecorder{d: d, job: j, userID: j.UserID}
+		d.active[j.ID] = rec
+		d.mu.Unlock()
+		drop := func() {
+			d.mu.Lock()
+			delete(d.active, j.ID)
+			d.mu.Unlock()
+		}
 		ok, err := d.store.AcquireLease(ctx, j.ID, d.holder, now.Add(dvrLeaseFor))
 		if err != nil || !ok {
+			drop()
 			continue
 		}
 		fresh, err := d.store.Job(ctx, j.ID)
 		if err != nil || (!fresh.Status.Pending() && fresh.Status != dvr.JobRecording) {
 			_ = d.store.ReleaseLease(context.WithoutCancel(ctx), j.ID, d.holder)
+			drop()
 			continue
 		}
 		start, end = fresh.Window()
 		if start.After(now.Add(dvrStartEarly)) || !end.After(now) {
 			_ = d.store.ReleaseLease(context.WithoutCancel(ctx), j.ID, d.holder)
+			drop()
 			continue
 		}
 		if fresh.Status.Pending() && fresh.RuleID != "" {
 			rule, err := d.store.Rule(ctx, fresh.RuleID)
 			if err != nil || !rule.Enabled || !rule.Eligible(fresh.Programme, d.planner.Location) {
 				_ = d.store.ReleaseLease(context.WithoutCancel(ctx), j.ID, d.holder)
+				drop()
 				continue
 			}
 		}
-		rec := &dvrRecorder{d: d, job: fresh, userID: fresh.UserID}
-		d.mu.Lock()
-		d.active[j.ID] = rec
-		d.mu.Unlock()
+		rec.job = fresh
+		rec.userID = fresh.UserID
+		if rec.stopRequested() {
+			rec.cancelBeforeStart(context.WithoutCancel(ctx))
+			_ = d.store.ReleaseLease(context.WithoutCancel(ctx), j.ID, d.holder)
+			drop()
+			continue
+		}
 		d.s.wg.Add(1)
 		go func() {
 			defer d.s.wg.Done()
 			rec.run(ctx)
 			_ = d.store.ReleaseLease(context.WithoutCancel(ctx), j.ID, d.holder)
-			d.mu.Lock()
-			delete(d.active, j.ID)
-			d.mu.Unlock()
+			drop()
 		}()
 	}
 }
@@ -329,6 +349,12 @@ func (g dvrGuide) DVRGuideForChannels(ctx context.Context, userID int64, from, u
 	if err != nil {
 		return nil, err
 	}
+	if err := g.s.DVRRecordAccess(ctx, u); err != nil {
+		if errors.Is(err, ErrDVRNotAllowed) {
+			return nil, nil
+		}
+		return nil, err
+	}
 	var channels []Channel
 	if ids == nil {
 		channels, err = g.s.AllowedChannels(ctx, u)
@@ -375,8 +401,11 @@ type dvrTuneKey struct{}
 // yieldForViewer drops one recording subscription when it can free the
 // resource a viewer needs. The recorder can retry once admission finishes.
 func (d *dvrRuntime) yieldForViewer(ctx context.Context, u *core.User, channelID string, tuneErr error) bool {
-	streamLimit := errors.Is(tuneErr, core.ErrStreamLimit)
 	providerBusy := errors.Is(tuneErr, ErrProviderBusy)
+	providerPaced := errors.Is(tuneErr, ErrProviderPaced)
+	// ErrProviderBusy and ErrProviderPaced wrap core.ErrStreamLimit; only a
+	// per-viewer stream limit restricts yielding to the viewer's own jobs.
+	streamLimit := errors.Is(tuneErr, core.ErrStreamLimit) && !providerBusy && !providerPaced
 	if !streamLimit && !providerBusy && !errors.Is(tuneErr, transcode.ErrTooManyTranscodes) {
 		return false
 	}

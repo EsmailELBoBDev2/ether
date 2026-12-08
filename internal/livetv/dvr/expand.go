@@ -115,9 +115,13 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 		return false
 	}
 	byRule := map[string][]int{}
+	activeAirings := map[string]bool{}
 	for i, j := range jobs {
 		if j.RuleID != "" {
 			byRule[j.RuleID] = append(byRule[j.RuleID], i)
+		}
+		if j.Status.Pending() || j.Status == JobRecording {
+			activeAirings[AiringKey(j.Programme)] = true
 		}
 	}
 	changed := map[int]bool{}
@@ -203,6 +207,10 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 					if alreadyRecorded(key) {
 						continue
 					}
+					if activeAirings[AiringKey(p)] {
+						continue
+					}
+					activeAirings[AiringKey(p)] = true
 					j.Status, j.Reason = JobScheduled, ""
 					j.PrePad, j.PostPad, j.Priority = rule.PrePad, rule.PostPad, rule.Priority
 					follow(j, key, p)
@@ -220,6 +228,11 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 			if alreadyRecorded(key) {
 				continue
 			}
+			airingKey := AiringKey(p)
+			if activeAirings[airingKey] {
+				continue
+			}
+			activeAirings[airingKey] = true
 			plan.Insert = append(plan.Insert, Job{UserID: rule.UserID, RuleID: rule.ID, MatchKey: key, Programme: p, PrePad: rule.PrePad, PostPad: rule.PostPad, Priority: rule.Priority, Status: JobScheduled})
 		}
 		for _, i := range own {

@@ -96,29 +96,44 @@ func (r *dvrRecorder) run(parent context.Context) {
 	r.mu.Unlock()
 	defer cancel()
 	defer r.d.releaseSpace(r.job.ID)
-	if stopped {
-		cancel()
-	}
 	s := r.d.s
 	bg := context.WithoutCancel(parent)
+	if stopped {
+		r.cancelBeforeStart(bg)
+		return
+	}
 	log := s.logger().With("dvrJob", r.job.ID, "channel", r.job.Programme.ChannelID)
 	user, err := s.dvrUser(ctx, r.job.UserID)
 	if err != nil {
-		if parent.Err() == nil || r.stopRequested() {
+		if r.stopRequested() {
+			r.cancelBeforeStart(bg)
+			return
+		}
+		if parent.Err() == nil {
 			r.fail(bg, "the account that scheduled this recording is gone")
 		}
 		return
 	}
 	if err := s.DVRRecordAccess(ctx, user); err != nil {
-		if r.job.RecordingID != "" {
-			r.finishInterrupted(bg)
-		} else {
-			r.fail(bg, "the viewer can no longer record Live TV")
+		if r.stopRequested() {
+			r.cancelBeforeStart(bg)
+			return
+		}
+		if errors.Is(err, ErrDVRNotAllowed) {
+			if r.job.RecordingID != "" {
+				r.finishInterrupted(bg)
+			} else {
+				r.fail(bg, "the viewer can no longer record Live TV")
+			}
 		}
 		return
 	}
 	if reason := r.d.preflight(ctx, r.job); reason != "" {
-		if parent.Err() != nil && !r.stopRequested() {
+		if r.stopRequested() {
+			r.cancelBeforeStart(bg)
+			return
+		}
+		if parent.Err() != nil {
 			return
 		}
 		if r.job.RecordingID != "" {
@@ -126,6 +141,10 @@ func (r *dvrRecorder) run(parent context.Context) {
 		} else {
 			r.fail(bg, reason)
 		}
+		return
+	}
+	if r.stopRequested() {
+		r.cancelBeforeStart(bg)
 		return
 	}
 	rec, f, err := r.open(bg)
@@ -174,6 +193,27 @@ func (r *dvrRecorder) run(parent context.Context) {
 		prog.lastErr = "writing the file failed: " + writeErr.Error()
 	}
 	r.finish(bg, rec, prog)
+}
+
+// cancelBeforeStart marks a job cancelled/skipped when a stop arrived before
+// recording opened a file, or finalizes an interrupted file if resuming.
+func (r *dvrRecorder) cancelBeforeStart(ctx context.Context) {
+	if r.job.RecordingID != "" {
+		r.finishInterrupted(ctx)
+		return
+	}
+	if !r.job.Status.Pending() {
+		return
+	}
+	if r.job.RuleID == "" {
+		r.job.Status = dvr.JobCancelled
+	} else {
+		r.job.Status = dvr.JobSkipped
+	}
+	r.job.Reason = dvr.ReasonCancelled
+	if err := r.d.store.UpdateJob(ctx, &r.job); err != nil {
+		r.d.s.logger().Warn("dvr job cancel update failed", "dvrJob", r.job.ID, "error", err)
+	}
 }
 
 // open resumes the job's recording, or creates its file and row.

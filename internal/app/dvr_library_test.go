@@ -1,12 +1,15 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +18,45 @@ import (
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 )
+
+func TestDVRLibraryRegisterOnceDoesNotHoldLockAcrossRegister(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	l := &dvrLibrary{}
+	l.register = func(context.Context) error {
+		calls.Add(1)
+		if !l.mu.TryLock() {
+			t.Error("dvrLibrary.mu was held across register()")
+		} else {
+			l.mu.Unlock()
+		}
+		close(started)
+		<-release
+		return nil
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = l.registerOnce(t.Context())
+		}(i)
+	}
+	<-started
+	close(release)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("caller %d: %v", i, err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("register calls = %d, want 1", calls.Load())
+	}
+}
 
 func TestDVRLibraryItems(t *testing.T) {
 	at := time.Date(2026, 11, 27, 21, 0, 0, 0, time.Local)

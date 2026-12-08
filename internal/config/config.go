@@ -275,6 +275,10 @@ type Plex struct {
 	// order holds across libraries and a combined row stays one row. Off
 	// keeps each library's rows in its own block.
 	HomeOneBlock bool `json:"homeOneBlock,omitempty"`
+	// HideEpisodeCounts leaves leafCount and viewedLeafCount off shows and
+	// seasons in responses, so Plex apps draw no episode count badge on
+	// their posters.
+	HideEpisodeCounts bool `json:"hideEpisodeCounts,omitempty"`
 	// Token is the owner's plex.tv token from sign-in; the server token.
 	Token                  string `json:"token"`
 	ClientIdentifier       string `json:"clientIdentifier"` // X-Plex-Client-Identifier Ether uses towards plex.tv

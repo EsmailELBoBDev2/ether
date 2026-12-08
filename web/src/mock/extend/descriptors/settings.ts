@@ -351,6 +351,17 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
                 },
                 kind: "bool",
               },
+              {
+                key: "hideEpisodeCounts",
+                label: {
+                  source: "Hide episode counts on show posters",
+                },
+                help: {
+                  source:
+                    "Plex apps stop showing the episode count badge on show and season posters.",
+                },
+                kind: "bool",
+              },
             ],
           },
           {

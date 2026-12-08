@@ -56,6 +56,7 @@ const PLEX_TAB_KEYS = [
   "trackLatestVersion",
   "compatibilityVersion",
   "homeOneBlock",
+  "hideEpisodeCounts",
 ];
 const COMPATIBILITY_KEYS = [
   "plex.trackLatestVersion",

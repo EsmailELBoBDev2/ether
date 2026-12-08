@@ -478,6 +478,9 @@ func (s *Server) writeStatus(w http.ResponseWriter, r *http.Request, status int,
 // encodeResponse renders a response model in the client's format.
 func (s *Server) encodeResponse(r *http.Request, v any) ([]byte, error) {
 	pr := FromContext(r.Context())
+	if mc, ok := v.(*model.MediaContainer); ok && s.cfg().Plex.HideEpisodeCounts {
+		v = withoutEpisodeCounts(mc)
+	}
 	// allowSync on library containers follows the viewer's download
 	// permission; containers that don't carry the attribute keep not
 	// carrying it.

@@ -9,9 +9,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// PreferLocalFiles plays a granted local file before any fetched release,
+// Auto plays a granted local file before any fetched release,
 // even when the local copy is below the profile's preferred quality.
-func TestPreferLocalFilesRanksGrantedFileFirst(t *testing.T) {
+func TestLocalFirstRanksGrantedFileFirst(t *testing.T) {
 	local := rel("local", "The.Signal.1999.480p.WEB-DL.AAC2.0.H264-GRP.mkv", 900)
 	local.Protocol = "direct"
 	local.GUID = "plugin:tv.ether.examples.local-folders:file:/media/library/The Signal (1999)/The.Signal.1999.480p.WEB-DL.AAC2.0.H264-GRP.mkv"
@@ -21,44 +21,37 @@ func TestPreferLocalFilesRanksGrantedFileFirst(t *testing.T) {
 	lazy.GUID = "plugin:tv.ether.examples.local-folders:lazy:abc"
 	remote := rel("remote", "The.Signal.1999.1080p.WEB-DL.FRENCH.AAC2.0.H264-GRP", 6000)
 
-	for _, prefer := range []bool{false, true} {
-		cfg := testCfg()
-		cfg.Resolver.PreferLocalFiles = prefer
-		s := New(&fakeIndexer{}, fakeHealth{}, nil, cfg, Options{})
-		req := core.ResolveRequest{Title: matrixTitle(), Client: webCaps()}
-		profile := s.ProfileFor(webCaps(), nil)
-		profile.MinHeight = 720
-		profile.Language = "fr"
-		profile.AudioLanguageMode = core.AudioLanguageModeRequired
-		releases := []core.Release{withParsed(remote), withParsed(lazy), withParsed(local)}
-		cands, _, err := s.rankCandidates(t.Context(), req, searchRequestFor(req.Title), profile, releases, nil, "")
-		s.Close()
-		if err != nil || len(cands) != 3 {
-			t.Fatalf("prefer=%t: cands=%d err=%v", prefer, len(cands), err)
-		}
-		want := "remote"
-		if prefer {
-			want = "local"
-		}
-		if got := cands[0].rel.ID; got != want {
-			t.Fatalf("prefer=%t: first=%s, want %s", prefer, got, want)
-		}
-		if prefer && (cands[0].fallback || !cands[0].audioUnverified) {
-			t.Fatalf("local file should bypass the quality floor while retaining audio verification: %+v", cands[0])
-		}
-		if primary, _ := splitDowngrades(cands, 1080); prefer && primary[0].rel.ID != "local" {
-			t.Fatal("resolution fallback delayed the preferred local file")
-		}
-		if prefer && acceptableVariantAudio(cands)[0].rel.ID != "local" {
-			t.Fatal("the Auto version slot dropped the local file")
-		}
-		if prefer && cands[1].rel.ID != "remote" {
-			t.Fatalf("a lazy plugin stream is not a local file: second=%s", cands[1].rel.ID)
-		}
+	cfg := testCfg()
+	s := New(&fakeIndexer{}, fakeHealth{}, nil, cfg, Options{})
+	req := core.ResolveRequest{Title: matrixTitle(), Client: webCaps()}
+	profile := s.ProfileFor(webCaps(), nil)
+	profile.MinHeight = 720
+	profile.Language = "fr"
+	profile.AudioLanguageMode = core.AudioLanguageModeRequired
+	releases := []core.Release{withParsed(remote), withParsed(lazy), withParsed(local)}
+	cands, _, err := s.rankCandidates(t.Context(), req, searchRequestFor(req.Title), profile, releases, nil, "")
+	s.Close()
+	if err != nil || len(cands) != 3 {
+		t.Fatalf("cands=%d err=%v", len(cands), err)
+	}
+	if got := cands[0].rel.ID; got != "local" {
+		t.Fatalf("first=%s, want local", got)
+	}
+	if cands[0].fallback || !cands[0].audioUnverified {
+		t.Fatalf("local file should bypass the quality floor while retaining audio verification: %+v", cands[0])
+	}
+	if primary, _ := splitDowngrades(cands, 1080); primary[0].rel.ID != "local" {
+		t.Fatal("resolution fallback delayed the preferred local file")
+	}
+	if acceptableVariantAudio(cands)[0].rel.ID != "local" {
+		t.Fatal("the Auto version slot dropped the local file")
+	}
+	if cands[1].rel.ID != "remote" {
+		t.Fatalf("a lazy plugin stream is not a local file: second=%s", cands[1].rel.ID)
 	}
 }
 
-func TestPreferLocalFilesRanksBeforeSoftPolicyAndAudioPreferences(t *testing.T) {
+func TestLocalFirstRanksBeforeSoftPolicyAndAudioPreferences(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		policyFallback bool
@@ -68,7 +61,6 @@ func TestPreferLocalFilesRanksBeforeSoftPolicyAndAudioPreferences(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testCfg()
-			cfg.Resolver.PreferLocalFiles = true
 			s := New(&fakeIndexer{}, fakeHealth{}, nil, cfg, Options{})
 			t.Cleanup(func() { _ = s.Close() })
 			local := signalRelease("local", "FALLBACK", "french")
@@ -139,13 +131,12 @@ func (i *localFirstIndexer) LocalFileReleases(context.Context, core.SearchReques
 	return i.folders, true
 }
 
-func TestPreferLocalFilesRechecksPreparedAndRememberedAuto(t *testing.T) {
+func TestLocalFirstRechecksPreparedAndRememberedAuto(t *testing.T) {
 	for _, protocol := range []string{"vela", "plex"} {
 		for _, guid := range []string{"arr-file:radarr:key:0:0:hash", "plugin:folders:file:/media/signal.mkv"} {
 			t.Run(protocol+"/"+guid, func(t *testing.T) {
 				ctx := t.Context()
 				cfg := testCfg()
-				cfg.Resolver.PreferLocalFiles = true
 				cfg.Resolver.SourcePreference = PreferUsenet
 				cfg.Resolver.SourceAlwaysFirst = true
 				local := withParsed(rel("local", "The.Signal.1999.480p.WEB-DL.AAC2.0.H264-GRP.mkv", 900))

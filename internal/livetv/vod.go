@@ -561,7 +561,7 @@ func (v *VODIndexer) LocalFileReleases(ctx context.Context, req core.SearchReque
 	if local, ok := v.Inner.(core.LocalFileIndexer); ok {
 		return local.LocalFileReleases(ctx, req)
 	}
-	return nil, false
+	return nil, true
 }
 
 func (v *VODIndexer) Search(ctx context.Context, r core.SearchRequest) ([]core.Release, error) {

@@ -709,10 +709,6 @@ type Resolver struct {
 	HardSubtitles   string `json:"hardSubtitles,omitempty"`
 	HealthRace      int    `json:"healthRace"`      // 0 = ranked checks; >0 = first healthy of bounded concurrent candidates
 	OptimisticStart bool   `json:"optimisticStart"` // return top NZB before background health check
-	// PreferLocalFiles tries files from owner-granted folders and Arr
-	// before fetched releases, even below the profile quality floor.
-	// Never-play rules, required audio and device limits still apply.
-	PreferLocalFiles bool `json:"preferLocalFiles,omitempty"`
 	// CustomFormats are the custom format definitions profiles score
 	// (QualityProfile.CustomFormatScores).
 	CustomFormats      []core.CustomFormat `json:"customFormats,omitempty"`

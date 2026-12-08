@@ -448,8 +448,7 @@ func TestFoldersPluginLocalFilePlaysAsTopReleaseAndEnforcesContainment(t *testin
 	ctx := context.Background()
 	profile := env.res.ProfileFor(core.ClientCaps{MaxHeight: 2160}, nil)
 	env.res.UpdateConfig(config.Config{
-		Quality:  config.Quality{Default: profile.Name, Profiles: []core.QualityProfile{profile}},
-		Resolver: config.Resolver{PreferLocalFiles: true},
+		Quality: config.Quality{Default: profile.Name, Profiles: []core.QualityProfile{profile}},
 	})
 
 	grantedDir := t.TempDir()

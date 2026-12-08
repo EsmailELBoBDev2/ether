@@ -1058,7 +1058,9 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 		key += "/background"
 	}
 	playback := playbackSearch(ctx)
-	if playback && s.resolverCfg().PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer) {
+	_, hasFolders := s.indexer.(core.LocalFileIndexer)
+	_, hasArrFiles := s.indexer.(core.ArrFileIndexer)
+	if playback && core.IsAutoVersionSelector(req.Prefer) && (hasFolders || hasArrFiles) {
 		key += "/local-file-admission"
 	}
 	if warmKey, ok := recentWarmKey(req); ok && (playback || core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup) {
@@ -1366,12 +1368,12 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
 	localFiles := s.arrFilesFor(ctx, sreq)
-	preferLocal := s.resolverCfg().PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer)
-	localSearchComplete := false
+	preferLocal := core.IsAutoVersionSelector(req.Prefer)
+	waitForLocal := false
 	if preferLocal && playbackSearch(ctx) && !req.PreferredOnly && !core.DiscNavigation(ctx) &&
 		!channelAvailabilityCheck(ctx) && (route == nil || !route.fallback) {
 		res, complete := s.resolveLocalFileFirst(ctx, req, sreq, profile, localFiles, &trace)
-		localSearchComplete = complete
+		waitForLocal = !complete
 		if res != nil {
 			if req.Prefer != "" {
 				selector, slotRelease = req.Prefer, res.Release.ID
@@ -1478,7 +1480,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		core.NotePrivate(ctx, prepared.Alternates)
 	}
 	hdrAuto := velaHDRSourcePreference(req.Client, profile) && core.IsAutoVersionSelector(req.Prefer)
-	library, hit, retry, libErr := s.libraryCandidates(ctx, req, sreq, profile, fp, &trace, forgotten || hdrAuto || preferLocal || playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer))
+	library, hit, retry, libErr := s.libraryCandidates(ctx, req, sreq, profile, fp, &trace, forgotten || hdrAuto || preferLocal && (playbackSearch(ctx) || len(localFiles) > 0))
 	library = append(library, localFiles...)
 	if libErr != nil {
 		trace.Err = libErr.Error()
@@ -1487,7 +1489,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	if hit != nil && (showVC == nil || s.profileMatchesRelease(showVC.Profile, hit.Release)) {
 		return hit, nil
 	}
-	early := newSearchPreparation(ctx, s, req, sreq, profile, pinID, preferLocal && !localSearchComplete)
+	early := newSearchPreparation(ctx, s, req, sreq, profile, pinID, waitForLocal)
 	defer early.close()
 	ctx = context.WithValue(ctx, searchPreparationKey{}, early)
 	var discovered []core.Release
@@ -1509,8 +1511,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 	}
 
-	if !retry && !forgotten && pin == nil && showVC == nil && titleVC == nil && !preferLocal &&
-		playbackSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly &&
+	if !retry && !forgotten && pin == nil && showVC == nil && titleVC == nil && !waitForLocal &&
+		playbackSearch(ctx) && preferLocal && !req.PreferredOnly &&
 		!req.Client.Download && req.Client.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) && !channelAvailabilityCheck(ctx) {
 		pick := recentWarmPick{}
 		if key, ok := playPickKey(req); ok {
@@ -3148,7 +3150,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 		}
 		preferred := req.Prefer != "" && rel.ID == req.Prefer
-		preferLocal := rcfg.PreferLocalFiles && rel.GrantedLocalFile()
+		preferLocal := rel.GrantedLocalFile()
 		probe, probed := s.probedMediaFor(rel)
 		if prepared.releaseID != "" && rel.ID == prepared.releaseID {
 			probe, probed = prepared.info, true
@@ -3760,7 +3762,7 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 	if reason := sourceSuitabilityWithLanguages(rel, t, profile, preferred, probedLangs, viewerLangs); reason != "" {
 		// The catalogue's original language is not evidence of the audio in
 		// an untagged local file. Required audio is still checked at playback.
-		unknownLocalAudio := rcfg.PreferLocalFiles && rel.GrantedLocalFile() &&
+		unknownLocalAudio := rel.GrantedLocalFile() &&
 			len(rel.Info.Languages) == 0 && len(probedLangs) == 0
 		if !unknownLocalAudio || !strings.HasPrefix(reason, "audio is not in the profile's language (") {
 			return reason
@@ -3778,7 +3780,7 @@ func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.Sea
 	if reason := rejectIdentityMetadata(rel, t, sreq, s.catalogLanguage(), acceptYear, s.metadataTitleMatches(rel, sreq)); reason != "" {
 		return reason
 	}
-	return rejectPolicy(rel, t, profile, caps, preferred || rcfg.PreferLocalFiles && rel.GrantedLocalFile(), preferred && rcfg.OfferHigherVersions)
+	return rejectPolicy(rel, t, profile, caps, preferred || rel.GrantedLocalFile(), preferred && rcfg.OfferHigherVersions)
 }
 
 // rejectIdentity checks the result's reported identity without client policy.

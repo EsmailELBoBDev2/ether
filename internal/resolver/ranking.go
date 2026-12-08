@@ -57,7 +57,7 @@ func compareCandidates(a, b candidate) bool {
 		return !a.identityWeak
 	}
 	// A file the owner already has plays before any release Ether would
-	// fetch, whatever their qualities (Resolver.PreferLocalFiles).
+	// fetch, whatever their qualities.
 	if a.localFirst != b.localFirst {
 		return a.localFirst
 	}

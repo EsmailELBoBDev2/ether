@@ -3902,7 +3902,6 @@
   "m_0a7b65ea9137d5": "burada kullanılıyor",
   "m_0a7ef0b493aedf": "Meta veri kaynağı yapılandırılmamış. {link}.",
   "m_0a7f1858f2ec46": "Eylemler",
-  "m_0a7f411aa84f6e": "Önce yerel dosyaları oynat",
   "m_0a7fbf3b03875e": "Oynatmalar, bitirmeler ve yarıda bırakmalar olduğu anda burada görünür.",
   "m_0a802446997858": "Kaydettiğinizde Ether kendi adresini bulur.",
   "m_0a803516d3a252": "çarşamba",
@@ -5917,7 +5916,6 @@
     "other": "{count} yük devretme"
   },
   "m_1007ef37fb2888": "Geri yükleniyor",
-  "m_1009485dd7d75e": "Açıkken Ether, profilin en düşük çözünürlüğünün altında olsalar bile önce bağlı kitaplıklarındaki ve paylaşılan klasörlerindeki dosyaları dener. Cihaz sınırları, “Asla oynatma” kuralları ve ses gereksinimleri geçerliliğini korur.",
   "m_10095f9ae66019": "Yeniden başlatınca yeni önbellek depolamanız kullanılmaya başlar.",
   "m_1009be1ae479c6": "{duration} bekle",
   "m_1009e6a09a254b": "Dosyadan güncelle…",

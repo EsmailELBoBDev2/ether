@@ -27,7 +27,7 @@ func (s *Service) resolveLocalFileFirst(ctx context.Context, req core.ResolveReq
 		releases, complete := folders.LocalFileReleases(ctx, search)
 		return s.admitLocalFiles(ctx, req, search, profile, releases, trace), complete
 	}
-	return nil, false
+	return nil, true
 }
 
 func (s *Service) admitLocalFiles(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, files []core.Release, trace *Trace) *core.Resolution {

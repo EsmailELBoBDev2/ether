@@ -3992,7 +3992,6 @@
   "m_0a7b65ea9137d5": "usata qui",
   "m_0a7ef0b493aedf": "Nessuna fonte di metadati configurata. {link}.",
   "m_0a7f1858f2ec46": "Azioni",
-  "m_0a7f411aa84f6e": "Riproduci prima i file locali",
   "m_0a7fbf3b03875e": "Riproduzioni, completamenti e abbandoni compaiono qui man mano che avvengono.",
   "m_0a802446997858": "Ether rileverà il suo indirizzo al salvataggio.",
   "m_0a803516d3a252": "mercoledì",
@@ -6063,7 +6062,6 @@
     "other": "{count} failover"
   },
   "m_1007ef37fb2888": "Ripristino",
-  "m_1009485dd7d75e": "Se l’opzione è attiva, Ether prova prima i file delle librerie collegate e delle cartelle condivise, anche sotto la risoluzione minima del profilo. Restano validi i limiti del dispositivo, le regole «Non riprodurre mai» e i requisiti audio.",
   "m_10095f9ae66019": "Il riavvio mette in funzione la tua nuova archiviazione della cache.",
   "m_1009be1ae479c6": "Attendi {duration}",
   "m_1009e6a09a254b": "Aggiorna da file…",

@@ -170,7 +170,6 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	}
 	isSlot := core.IsExplicitVersionSlotSelector(s.prefer)
 	auto := !s.exact && isAutoVersionSelector(s.prefer)
-	preferLocal := auto && m.config().Resolver.PreferLocalFiles
 	hdrAuto := s.caps.Protocol == "vela" && (s.caps.DolbyVision && profile.AllowDolbyVision || s.caps.HDR10 && profile.AllowHDR)
 	wanted, _ := m.wantedAudioLanguages(s, profile)
 	if s.offer.Release.ID != "" {
@@ -194,7 +193,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			info, ok := m.CachedReleaseProbe(rel)
 			return ok && len(releasepolicy.ProbedAudioLanguages(info.Streams)) > 0 &&
 				(probedRequiredAudioRejection(profile, s.title, rel, info, false) != "" ||
-					!(preferLocal && rel.GrantedLocalFile()) && !m.probedAudioAcceptable(s, profile, info))
+					!(auto && rel.GrantedLocalFile()) && !m.probedAudioAcceptable(s, profile, info))
 		})
 		if len(wanted) > 0 && original != "" && releaseparse.LanguageMatch(wanted[0], original) == releaseparse.LanguageNoMatch {
 			audioSearch.SetPreference(func(rel core.Release, info core.MediaInfo) core.AudioEvidence {
@@ -255,7 +254,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		}
 	}
 	if auto && res != nil && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
-		s.caps.BroadcastBitrateKbps == 0 && (preferLocal && m.ownerPinAllows(s, "") || !s.caps.Download && !m.ownerChoiceCovers(s, res.Release.ID)) {
+		s.caps.BroadcastBitrateKbps == 0 && (m.ownerPinAllows(s, "") || !s.caps.Download && !m.ownerChoiceCovers(s, res.Release.ID)) {
 		if checker, ok := m.deps.Resolver.(interface {
 			RecheckPreparedAuto(context.Context, core.ResolveRequest, *core.Resolution) (*core.Resolution, error)
 		}); ok && !s.isKind() {
@@ -290,7 +289,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				} else {
 					if !slices.ContainsFunc(next.Alternates, func(alt core.Release) bool { return alt.ID == res.Release.ID }) {
 						preparedFallback, preparedFacts, preparedResume = res, cached, fromResume
-						recheckLocalFallback = preferLocal && next.Release.GrantedLocalFile()
+						recheckLocalFallback = next.Release.GrantedLocalFile()
 					}
 					cached = nil
 				}
@@ -525,7 +524,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	for attempt := 0; !capFallbackAttempted && (m.attemptAllowed(attempt) || res == nil && preparedFallback != nil) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
 		alternates = s.orderFallbackQuality(alternates)
 		if res == nil && preparedFallback != nil && (!hdrAuto || len(alternates) == 0) {
-			localAlternate := preferLocal && slices.ContainsFunc(alternates, func(r core.Release) bool {
+			localAlternate := auto && slices.ContainsFunc(alternates, func(r core.Release) bool {
 				return r.GrantedLocalFile() && !slices.Contains(tried, r.ID)
 			})
 			if !recheckLocalFallback && !localAlternate {
@@ -818,7 +817,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		if err == nil && auto && !pinned {
 			info := g.infoSnapshot()
 			required := probedRequiredAudioLanguage(profile, s.title, res.Release, info, fromResume)
-			local := preferLocal && res.Release.GrantedLocalFile()
+			local := res.Release.GrantedLocalFile()
 			audioOK := local || m.probedAudioAcceptable(s, profile, info)
 			if !audioOK && m.hasAuthoritativeAutoChoice(s, res.Release.ID) && m.ownerPinAllows(s, res.Release.ID) && m.rememberedChoiceAllows(s, res.Release.ID) {
 				audioOK = true
@@ -1278,7 +1277,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			return nil, core.ErrNotAvailable
 		}
 		req := core.ResolveRequest{Title: s.title, Client: s.caps, User: &u, Exclude: exclude, ExcludeReleases: slices.Clone(audioRejected), Prefer: s.caps.BroadcastReadyRelease}
-		if !s.exact && isAutoVersionSelector(s.prefer) && m.config().Resolver.PreferLocalFiles {
+		if !s.exact && isAutoVersionSelector(s.prefer) {
 			req.Prefer = ""
 		}
 		// A freshly verified source may already have its exact payload on

@@ -3902,7 +3902,6 @@
   "m_0a7b65ea9137d5": "käytössä täällä",
   "m_0a7ef0b493aedf": "Metatietolähdettä ei ole määritetty. {link}.",
   "m_0a7f1858f2ec46": "Toiminnot",
-  "m_0a7f411aa84f6e": "Toista paikalliset tiedostot ensin",
   "m_0a7fbf3b03875e": "Toistot, loppuunkatsomiset ja keskeytykset näkyvät täällä niiden tapahtuessa.",
   "m_0a802446997858": "Ether etsii osoitteensa, kun tallennat.",
   "m_0a803516d3a252": "keskiviikko",
@@ -5926,7 +5925,6 @@
     "other": "{count} vikasiirtoa"
   },
   "m_1007ef37fb2888": "Palautetaan",
-  "m_1009485dd7d75e": "Kun asetus on käytössä, Ether kokeilee ensin yhdistettyjen kirjastojen ja jaettujen kansioiden tiedostoja, vaikka niiden tarkkuus alittaisi profiilin vähimmäistarkkuuden. Laitteen rajoitukset, ”Älä koskaan toista” -säännöt ja äänivaatimukset ovat yhä voimassa.",
   "m_10095f9ae66019": "Uudelleenkäynnistys ottaa uuden välimuistitallennustilasi käyttöön.",
   "m_1009be1ae479c6": "Odota {duration}",
   "m_1009e6a09a254b": "Päivitä tiedostosta…",

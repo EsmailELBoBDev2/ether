@@ -787,7 +787,6 @@ func TestForegroundAudioAdmissionKeepsDiscoveryRunning(t *testing.T) {
 				r := rel("fast", "The.Signal.1999.1080p.BluRay.ENG.x264-GROUP", 6000)
 				idx := &foregroundAdmissionIndexer{fakeIndexer: fakeIndexer{releases: []core.Release{r}}}
 				cfg := testCfg()
-				cfg.Resolver.PreferLocalFiles = true
 				svc := New(idx, fakeHealth{}, nil, cfg, Options{})
 				defer svc.Close()
 				ctx, _ := core.WithAudioSearch(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), nil)

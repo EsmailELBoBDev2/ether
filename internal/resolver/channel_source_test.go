@@ -105,18 +105,17 @@ func TestChannelReadyUsenetSourceOrder(t *testing.T) {
 		r.NZBURL = ""
 		return r
 	}
-	newSvc := func(alwaysFirst, preferLocal bool) *Service {
+	newSvc := func(alwaysFirst bool) *Service {
 		cfg := testCfg()
 		cfg.Resolver.SourcePreference = PreferUsenet
 		cfg.Resolver.SourceAlwaysFirst = alwaysFirst
-		cfg.Resolver.PreferLocalFiles = preferLocal
 		svc := New(&fakeIndexer{}, fakeHealth{}, nil, cfg, Options{})
 		svc.SetSourceSignals(cachedSet{hashA: true})
 		return svc
 	}
 
 	t.Run("Usenet first prefers verified Usenet over higher-ranked cached torrent even past 32 torrents", func(t *testing.T) {
-		svc := newSvc(false, false)
+		svc := newSvc(false)
 		defer svc.Close()
 		var cached []core.Release
 		for i := range 35 {
@@ -136,7 +135,7 @@ func TestChannelReadyUsenetSourceOrder(t *testing.T) {
 	})
 
 	t.Run("Usenet first defers to Resolve when viable unverified Usenet exists", func(t *testing.T) {
-		svc := newSvc(false, false)
+		svc := newSvc(false)
 		defer svc.Close()
 		torrent := makeTorrent("torrent-1")
 		usenet := makeUsenet("usenet-unverified")
@@ -149,7 +148,7 @@ func TestChannelReadyUsenetSourceOrder(t *testing.T) {
 	})
 
 	t.Run("Usenet first falls back to cached torrent when no viable Usenet exists and ResolveReadyChannel opens it", func(t *testing.T) {
-		svc := newSvc(false, false)
+		svc := newSvc(false)
 		defer svc.Close()
 		torrent := makeTorrent("torrent-1")
 		heavyUsenet := rel("usenet-remux", "The.Signal.1999.1080p.BluRay.REMUX.H.264-GRP", 39000)
@@ -168,7 +167,7 @@ func TestChannelReadyUsenetSourceOrder(t *testing.T) {
 	})
 
 	t.Run("Always Usenet never falls back to cached torrent", func(t *testing.T) {
-		svc := newSvc(true, false)
+		svc := newSvc(true)
 		defer svc.Close()
 		torrent := makeTorrent("torrent-1")
 		svc.markVerified(ctx, torrent.ID)
@@ -185,7 +184,7 @@ func TestChannelReadyUsenetSourceOrder(t *testing.T) {
 	})
 
 	t.Run("strict and preferred owner pins win under Usenet first", func(t *testing.T) {
-		svc := newSvc(false, false)
+		svc := newSvc(false)
 		defer svc.Close()
 		torrent := makeTorrent("torrent-pin")
 		usenet := makeUsenet("usenet-1")
@@ -222,7 +221,7 @@ func TestChannelReadyUsenetSourceOrder(t *testing.T) {
 	})
 
 	t.Run("saved viewer version choice wins over Usenet under Usenet first", func(t *testing.T) {
-		svc := newSvc(false, false)
+		svc := newSvc(false)
 		defer svc.Close()
 		torrent := makeTorrent("torrent-choice")
 		usenet := makeUsenet("usenet-1")
@@ -239,8 +238,8 @@ func TestChannelReadyUsenetSourceOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("PreferLocalFiles keeps verified local release ahead of Usenet", func(t *testing.T) {
-		svc := newSvc(false, true)
+	t.Run("LocalFirst keeps verified local release ahead of Usenet", func(t *testing.T) {
+		svc := newSvc(false)
 		defer svc.Close()
 		local := makeLocal("local-1")
 		usenet := makeUsenet("usenet-1")
@@ -255,7 +254,7 @@ func TestChannelReadyUsenetSourceOrder(t *testing.T) {
 	})
 
 	t.Run("ReadyRememberedChannelRelease matches Usenet-first resume rules", func(t *testing.T) {
-		svc := newSvc(false, true)
+		svc := newSvc(false)
 		defer svc.Close()
 		torrent := makeTorrent("torrent-rem")
 		usenet := makeUsenet("usenet-rem")

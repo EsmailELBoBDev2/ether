@@ -135,7 +135,7 @@ func (x *Indexer) LocalFileReleases(ctx context.Context, req core.SearchRequest)
 	if local, ok := x.inner.(core.LocalFileIndexer); ok {
 		return local.LocalFileReleases(ctx, req)
 	}
-	return nil, false
+	return nil, true
 }
 
 func (x *Indexer) Search(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {

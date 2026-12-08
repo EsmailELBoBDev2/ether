@@ -61,7 +61,7 @@ func (m *Manager) AutomaticSourceMatchesPin(ctx context.Context, title *core.Tit
 	if !m.ownerPinAllowsRequest(req, "") {
 		return true
 	}
-	if m.config().Resolver.PreferLocalFiles && !core.DiscNavigation(ctx) {
+	if !core.DiscNavigation(ctx) {
 		return false
 	}
 	if id != "" {

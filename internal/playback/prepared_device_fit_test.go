@@ -158,7 +158,6 @@ func TestLocalFirstKeepsPausedAutoSource(t *testing.T) {
 	for _, protocol := range []core.Protocol{"plex", "jellyfin"} {
 		t.Run(string(protocol), func(t *testing.T) {
 			h := newHarness(t, []*fakeRelease{mkv("fetched", 2<<30, 136*time.Minute)}, []string{"fetched"}, func(h *harness, _ *Options) {
-				h.cfg.Resolver.PreferLocalFiles = true
 				h.resolver.candidates[0].Protocol = core.ProtocolUsenet
 			})
 			caps := defaultCaps("paused-client")

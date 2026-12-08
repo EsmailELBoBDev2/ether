@@ -74,7 +74,7 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 	sreq := s.cachedSearchRequest(req.Title)
 	var route *usenetRouting
 	if usenetFirstConfigured(cfg) && (cfg.SourceAlwaysFirst || core.IsAutoVersionSelector(req.Prefer)) {
-		route = &usenetRouting{only: cfg.SourceAlwaysFirst, preferLocal: cfg.PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer)}
+		route = &usenetRouting{only: cfg.SourceAlwaysFirst, preferLocal: core.IsAutoVersionSelector(req.Prefer)}
 		results = expandReleaseFallbacks(results)
 	}
 	exclude := channelExcludeSet(req.Exclude)
@@ -114,7 +114,7 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 		exclude[pin.Release.ID] = true
 	}
 
-	if cfg.PreferLocalFiles && !explicitPrefer {
+	if !explicitPrefer {
 		local := slices.DeleteFunc(slices.Clone(results), func(r core.Release) bool {
 			return !r.GrantedLocalFile() || !eligible(r, true)
 		})
@@ -177,14 +177,14 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 	if _, pending := pick(route, false); pending {
 		return core.Release{}, false
 	}
-	fallback := &usenetRouting{fallback: true, preferLocal: cfg.PreferLocalFiles}
+	fallback := &usenetRouting{fallback: true, preferLocal: true}
 	return pick(fallback, true)
 }
 
 // ResolveReadyChannel opens exactly the locally verified candidate selected by
 // the channel race, after checking for a preferred local file on Auto.
 func (s *Service) ResolveReadyChannel(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
-	if req.Title != nil && s.resolverCfg().PreferLocalFiles && core.IsAutoVersionSelector(req.Prefer) && s.PinnedReleaseID(req) == "" {
+	if req.Title != nil && core.IsAutoVersionSelector(req.Prefer) && s.PinnedReleaseID(req) == "" {
 		search := s.searchRequest(ctx, req.Title)
 		profile := SelectProfileForTitle(s.qualityCfg(), req.Client, req.User, req.Title, s.membershipFor(ctx, req.Title))
 		ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)

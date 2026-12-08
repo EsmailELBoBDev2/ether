@@ -364,11 +364,10 @@ func TestResolveUsenetSourceOrder(t *testing.T) {
 }
 
 func TestUsenetFirstPreservesCooloffPinsChoicesAndLocal(t *testing.T) {
-	newService := func(releases []core.Release, health fakeHealth, preferLocal bool) (*Service, *fakeIndexer) {
+	newService := func(releases []core.Release, health fakeHealth) (*Service, *fakeIndexer) {
 		cfg := testCfg()
 		cfg.Resolver.SourcePreference = PreferUsenet
 		cfg.Resolver.SourceAlwaysFirst = false
-		cfg.Resolver.PreferLocalFiles = preferLocal
 		idx := &fakeIndexer{releases: releases}
 		s := New(idx, health, nil, cfg, Options{})
 		s.SetSourceSignals(cachedSet{hashA: true})
@@ -376,7 +375,7 @@ func TestUsenetFirstPreservesCooloffPinsChoicesAndLocal(t *testing.T) {
 	}
 
 	t.Run("passive resolve honors unavailable cooloff without Pass 2 search", func(t *testing.T) {
-		s, idx := newService(routingReleases("The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-TORRENT"), fakeHealth{}, false)
+		s, idx := newService(routingReleases("The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-TORRENT"), fakeHealth{})
 		defer s.Close()
 		title := matrixTitle()
 		s.setAvailability(t.Context(), int64(title.Key), false, time.Hour)
@@ -391,7 +390,7 @@ func TestUsenetFirstPreservesCooloffPinsChoicesAndLocal(t *testing.T) {
 
 	t.Run("strict Usenet pin failure does not fall back to torrent", func(t *testing.T) {
 		releases := routingReleases("The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-TORRENT")
-		s, _ := newService(releases, fakeHealth{unhealthy: map[string]bool{"usenet": true}}, false)
+		s, _ := newService(releases, fakeHealth{unhealthy: map[string]bool{"usenet": true}})
 		defer s.Close()
 		title := matrixTitle()
 		if _, err := s.Pin(t.Context(), title.Key, title.Title, releases[0], "strict usenet"); err != nil {
@@ -406,7 +405,7 @@ func TestUsenetFirstPreservesCooloffPinsChoicesAndLocal(t *testing.T) {
 
 	t.Run("strict non-Usenet pin is honored under Usenet first", func(t *testing.T) {
 		releases := routingReleases("The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-TORRENT")
-		s, _ := newService(releases, fakeHealth{}, false)
+		s, _ := newService(releases, fakeHealth{})
 		defer s.Close()
 		title := matrixTitle()
 		if _, err := s.Pin(t.Context(), title.Key, title.Title, releases[1], "strict torrent"); err != nil {
@@ -420,7 +419,7 @@ func TestUsenetFirstPreservesCooloffPinsChoicesAndLocal(t *testing.T) {
 
 	t.Run("saved viewer version choice is honored under Usenet first", func(t *testing.T) {
 		releases := routingReleases("The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-TORRENT")
-		s, _ := newService(releases, fakeHealth{}, false)
+		s, _ := newService(releases, fakeHealth{})
 		defer s.Close()
 		title := matrixTitle()
 		if err := s.RecordViewerChoice(t.Context(), 7, title, releases[1].ID, releases[1], nil); err != nil {
@@ -436,14 +435,14 @@ func TestUsenetFirstPreservesCooloffPinsChoicesAndLocal(t *testing.T) {
 		}
 	})
 
-	t.Run("PreferLocalFiles keeps local release ahead of Usenet", func(t *testing.T) {
+	t.Run("LocalFirst keeps local release ahead of Usenet", func(t *testing.T) {
 		releases := routingReleases("The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-TORRENT")
 		local := rel("local-file", "The.Signal.1999.1080p.WEB-DL.DDP5.1.H.264-LOCAL", 8000)
 		local.Protocol = "direct"
 		local.GUID = "arr-file:1"
 		local.NZBURL = ""
 		releases = append(releases, local)
-		s, _ := newService(releases, fakeHealth{}, true)
+		s, _ := newService(releases, fakeHealth{})
 		defer s.Close()
 		res, err := s.Resolve(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), core.ResolveRequest{
 			Title:  matrixTitle(),

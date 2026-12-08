@@ -68,14 +68,14 @@ func (c *availabilityCatalog) Children(ctx context.Context, k core.RatingKey) ([
 	if e != nil {
 		return nil, e
 	}
-	return c.stepAside.FilterAvailable(ctx, c.availability.FilterDiscovery(ctx, c.Catalog.FilterVisibility(ctx, ts))), nil
+	return c.stepAside.FilterTV(ctx, c.availability.FilterDiscovery(ctx, c.Catalog.FilterVisibility(ctx, ts))), nil
 }
 func (c *availabilityCatalog) Grandchildren(ctx context.Context, k core.RatingKey) ([]core.Title, error) {
 	ts, e := c.Catalog.Grandchildren(ctx, k)
 	if e != nil {
 		return nil, e
 	}
-	return c.stepAside.FilterAvailable(ctx, c.availability.FilterDiscovery(ctx, c.Catalog.FilterVisibility(ctx, ts))), nil
+	return c.stepAside.FilterTV(ctx, c.availability.FilterDiscovery(ctx, c.Catalog.FilterVisibility(ctx, ts))), nil
 }
 func (c *availabilityCatalog) Search(ctx context.Context, q string, types []core.MediaType, n int) ([]core.Title, error) {
 	gf, err := c.availability.PagingFilter(ctx, core.Filter{})
@@ -86,7 +86,7 @@ func (c *availabilityCatalog) Search(ctx context.Context, q string, types []core
 	if e != nil {
 		return nil, e
 	}
-	return c.stepAside.FilterAvailable(ctx, c.availability.FilterDiscovery(ctx, c.Catalog.FilterVisibility(ctx, ts))), nil
+	return c.stepAside.FilterTV(ctx, c.availability.FilterDiscovery(ctx, c.Catalog.FilterVisibility(ctx, ts))), nil
 }
 func (c *availabilityCatalog) PeopleTitles(ctx context.Context, viewer *core.User, q string, n int) ([]core.Title, error) {
 	gf, err := c.availability.PagingFilter(ctx, core.Filter{})
@@ -97,5 +97,5 @@ func (c *availabilityCatalog) PeopleTitles(ctx context.Context, viewer *core.Use
 	if e != nil {
 		return nil, e
 	}
-	return c.stepAside.FilterAvailable(ctx, c.availability.FilterDiscovery(ctx, c.Catalog.FilterVisibility(ctx, ts))), nil
+	return c.stepAside.FilterTV(ctx, c.availability.FilterDiscovery(ctx, c.Catalog.FilterVisibility(ctx, ts))), nil
 }

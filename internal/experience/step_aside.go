@@ -100,11 +100,21 @@ func (s *StepAside) WrapAvailable(base func(context.Context, []core.Title) []cor
 // FilterAvailable removes movies, fully held shows/seasons, and held episodes
 // while preserving titles in progress for the request's viewer on Ether.
 func (s *StepAside) FilterAvailable(ctx context.Context, ts []core.Title) []core.Title {
-	if len(ts) == 0 {
-		return ts
+	return s.filter(ctx, ts, s.snapshot())
+}
+
+// FilterTV applies whole-show visibility on catalogue paths which already
+// handle movie visibility elsewhere.
+func (s *StepAside) FilterTV(ctx context.Context, ts []core.Title) []core.Title {
+	snap := s.snapshot()
+	if snap != nil {
+		snap.movies = nil
 	}
-	c := s.snapshot()
-	if c == nil {
+	return s.filter(ctx, ts, snap)
+}
+
+func (s *StepAside) filter(ctx context.Context, ts []core.Title, c *stepAsideSnapshot) []core.Title {
+	if c == nil || len(ts) == 0 {
 		return ts
 	}
 	anyCandidate := false

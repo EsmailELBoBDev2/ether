@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"net/http"
 	"sort"
 	"strconv"
@@ -56,7 +57,7 @@ func measure(p *core.PlaySession, release string) playMeasure {
 		q.bufferEvents, q.bufferMS = e.BufferEvents, e.Buffering.Milliseconds()
 	}
 	if len(release) > maxReleaseName {
-		release = release[:maxReleaseName]
+		release = textclip.Bytes(release, maxReleaseName)
 	}
 	q.release = release
 	q.sourceKbps = p.Info.BitrateKbps

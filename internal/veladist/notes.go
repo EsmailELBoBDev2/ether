@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/updater"
+
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // ErrNotesNotFound reports release notes for a version Ether does not know:
@@ -79,14 +81,7 @@ func (m *Manager) Notes(ctx context.Context, version string) (Notes, error) {
 			PublishedAt time.Time `json:"published_at"`
 		}
 		if json.Unmarshal(raw, &release) == nil && utf8.ValidString(release.Body) {
-			markdown := release.Body
-			if len(markdown) > updater.MaxReleaseNotesBytes {
-				markdown = markdown[:updater.MaxReleaseNotesBytes]
-				for !utf8.ValidString(markdown) {
-					markdown = markdown[:len(markdown)-1]
-				}
-			}
-			notes.Markdown = markdown
+			notes.Markdown = textclip.Bytes(release.Body, updater.MaxReleaseNotesBytes)
 			if strings.HasPrefix(release.HTMLURL, "https://") {
 				notes.NotesURL = release.HTMLURL
 			}

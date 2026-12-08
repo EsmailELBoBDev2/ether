@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
 	"github.com/braedonsaunders/ether/internal/langtag"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 const (
@@ -59,7 +60,7 @@ func (s *Service) StoreUpload(title *core.Title, filename, format, language stri
 		label = strings.ToUpper(lang)
 	}
 	if len(label) > maxUploadLabel {
-		label = strings.TrimSpace(label[:maxUploadLabel])
+		label = strings.TrimSpace(textclip.Bytes(label, maxUploadLabel))
 	}
 	srt, vtt, err := NormalizeLang(body, lang)
 	if err != nil {

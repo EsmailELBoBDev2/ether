@@ -8,6 +8,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // SyncAspect is an independent part of a title's account sync: watched
@@ -827,7 +828,7 @@ func (s *State) CompactSync(ctx context.Context, now time.Time) error {
 
 func trimErr(s string) string {
 	if len(s) > 200 {
-		return s[:200]
+		return textclip.Bytes(s, 200)
 	}
 	return s
 }

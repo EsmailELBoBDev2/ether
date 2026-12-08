@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/retryafter"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // rateLimiter is a token bucket whose rate can change at run time (a
@@ -516,7 +517,7 @@ func parseHTTPError(code int, b []byte) *HTTPError {
 	_ = json.Unmarshal(b, &payload)
 	body := strings.TrimSpace(string(b))
 	if len(body) > 512 {
-		body = body[:512]
+		body = textclip.Bytes(body, 512)
 	}
 	return &HTTPError{StatusCode: code, StatusMsg: payload.StatusMessage, Body: body}
 }

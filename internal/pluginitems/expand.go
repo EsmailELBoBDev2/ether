@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 const (
@@ -128,7 +129,7 @@ func (s *Service) FinishFacetExpansion(ctx context.Context, pluginID, kindKey st
 		return nil
 	}
 	if len(errMsg) > 1024 {
-		errMsg = errMsg[:1024]
+		errMsg = textclip.Bytes(errMsg, 1024)
 	}
 	nowUnix := s.Now().Unix()
 	_, err := s.db.ExecContext(ctx, `

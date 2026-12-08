@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -737,7 +738,7 @@ func (s *Server) handleLiveGuide(w http.ResponseWriter, r *http.Request) {
 	for _, name := range []string{"date", "channelGridKey"} {
 		if raw := strings.Join(r.URL.Query()[name], ","); raw != "" {
 			if len(raw) > 512 {
-				raw = raw[:512]
+				raw = textclip.Bytes(raw, 512)
 			}
 			attrs = append(attrs, name, raw)
 		}

@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 const (
@@ -82,7 +83,7 @@ func (h *HostJobHandle) SetProgress(progress string) {
 		return
 	}
 	if len(progress) > 1024 {
-		progress = progress[:1024]
+		progress = textclip.Bytes(progress, 1024)
 	}
 	h.job.mu.Lock()
 	h.job.status.Progress = progress
@@ -100,10 +101,10 @@ func (h *HostJobHandle) Finish(state, code, outcome, errMsg string, failure *Rou
 		now = h.m.now()
 	}
 	if len(outcome) > 1024 {
-		outcome = outcome[:1024]
+		outcome = textclip.Bytes(outcome, 1024)
 	}
 	if len(errMsg) > 1024 {
-		errMsg = errMsg[:1024]
+		errMsg = textclip.Bytes(errMsg, 1024)
 	}
 	h.job.mu.Lock()
 	h.job.status.State = state
@@ -288,7 +289,7 @@ func (r *ExpandJobRunner) Call(ctx context.Context, req Request) (Response, erro
 // SetProgress updates the job's human-readable progress string.
 func (r *ExpandJobRunner) SetProgress(progress string) {
 	if len(progress) > 1024 {
-		progress = progress[:1024]
+		progress = textclip.Bytes(progress, 1024)
 	}
 	r.job.mu.Lock()
 	r.job.status.Progress = progress
@@ -756,7 +757,7 @@ func summarizeJobErrorBody(body json.RawMessage, redact func(string) string) str
 	}
 	const maxInspectBytes = 64 << 10
 	if len(raw) > maxInspectBytes {
-		raw = raw[:maxInspectBytes]
+		raw = textclip.Bytes(raw, maxInspectBytes)
 	}
 	var text string
 	var env struct {

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // sanitizeDiagnostics drops URLs (relay grants, provider tokens) from decoder
@@ -11,7 +12,7 @@ import (
 func sanitizeDiagnostics(s string) string {
 	s = logredact.Source(s)
 	if len(s) > 900 {
-		s = s[:900] + "…"
+		s = textclip.Bytes(s, 900) + "…"
 	}
 	return s
 }

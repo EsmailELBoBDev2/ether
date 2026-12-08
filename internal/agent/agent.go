@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/llm"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 const systemPrompt = `You are Ask Ether, the assistant inside Ether, a self-hosted media server that presents a TMDB catalogue to official Plex apps and streams titles on demand. You help the server owner understand and run their server: playback problems, releases, sources, collections, Live TV, viewers and plugins.
@@ -288,7 +289,7 @@ const (
 
 func truncateOutput(b []byte) string {
 	if len(b) > maxToolOutputBytes {
-		return string(b[:maxToolOutputBytes]) + "…[truncated]"
+		return string(textclip.Bytes(b, maxToolOutputBytes)) + "…[truncated]"
 	}
 	return string(b)
 }
@@ -298,7 +299,7 @@ func truncateOutput(b []byte) string {
 func truncateToolOutput(toolName string, b []byte) string {
 	if toolName == "look_draft" || toolName == "livetv_look_draft" {
 		if len(b) > maxStyleToolOutputBytes {
-			return string(b[:maxStyleToolOutputBytes]) + "…[truncated]"
+			return string(textclip.Bytes(b, maxStyleToolOutputBytes)) + "…[truncated]"
 		}
 		return string(b)
 	}
@@ -494,8 +495,8 @@ func providerLabel(model Model) string {
 
 func threadTitle(prompt string) string {
 	t := strings.TrimSpace(prompt)
-	if len(t) > 80 {
-		t = strings.TrimSpace(t[:80]) + "…"
+	if prefix := textclip.Runes(t, 80); len(prefix) < len(t) {
+		t = strings.TrimSpace(prefix) + "…"
 	}
 	if t == "" {
 		t = "New conversation"

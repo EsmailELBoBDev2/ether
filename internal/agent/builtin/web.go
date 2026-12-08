@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/safefetch"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // webClient reaches public web pages only. The SSRF guard refuses loopback,
@@ -121,7 +122,7 @@ func webFetch(ctx context.Context, raw string, limit int) (tools.Result, error) 
 	}
 	truncated := len(text) > limit
 	if truncated {
-		text = text[:limit]
+		text = textclip.Bytes(text, limit)
 	}
 	return tools.Result{Data: map[string]any{
 		"url": resp.Request.URL.String(), "status": resp.StatusCode, "contentType": ctype,

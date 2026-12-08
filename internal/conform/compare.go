@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // Difference kinds. Missing, extra, type, status, header, parse and
@@ -191,7 +193,7 @@ func (n *schemaNode) sample() string {
 	}
 	s := vals[0]
 	if len(s) > 80 {
-		s = s[:77] + "..."
+		s = textclip.Bytes(s, 77) + "..."
 	}
 	return s
 }
@@ -256,12 +258,12 @@ func buildSchema(body []byte) (*schema, error) {
 		return newSchema(false), nil
 	}
 	if t[0] == '{' || t[0] == '[' {
-		v, e := decodeJSON(t)
+		v, e := DecodeJSON(t)
 		if e != nil {
 			// Fixtures recorded before Redact kept JSON valid can hold
 			// bare redaction markers ("multiuser":[REDACTED]); quote them.
 			var e2 error
-			if v, e2 = decodeJSON(repairRedactedJSON(t)); e2 != nil {
+			if v, e2 = DecodeJSON(repairRedactedJSON(t)); e2 != nil {
 				return nil, e
 			}
 		}
@@ -271,7 +273,7 @@ func buildSchema(body []byte) (*schema, error) {
 	}
 	if t[0] != '<' && json.Valid(t) {
 		// A bare JSON value, such as Jellyfin's /QuickConnect/Enabled `true`.
-		v, e := decodeJSON(t)
+		v, e := DecodeJSON(t)
 		if e != nil {
 			return nil, e
 		}
@@ -339,17 +341,24 @@ func repairRedactedJSON(b []byte) []byte {
 	return bareRedactionRE.ReplaceAll(b, []byte(`$1"$2"`))
 }
 
-func decodeJSON(b []byte) (any, error) {
+// DecodeJSON parses one complete JSON value and preserves number precision.
+func DecodeJSON(b []byte) (any, error) {
 	var v any
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
-	err := dec.Decode(&v)
-	return v, err
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, fmt.Errorf("unexpected data after JSON value at byte %d", dec.InputOffset())
+	}
+	return v, nil
 }
 
 func truncate(s string, n int) string {
 	if len(s) > n {
-		return s[:n] + "..."
+		return textclip.Bytes(s, n) + "..."
 	}
 	return s
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -356,7 +357,7 @@ func clip(s string, n int) string {
 	s = strings.Join(strings.Fields(s), " ")
 	s = strings.ReplaceAll(s, "|", "¦")
 	if len(s) > n {
-		return s[:n] + "…"
+		return textclip.Bytes(s, n) + "…"
 	}
 	return s
 }

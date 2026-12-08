@@ -26,6 +26,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -832,7 +833,7 @@ func runSession(ctx context.Context, mgr *transcode.Manager, cfg Config, info co
 
 func truncate(s string, n int) string {
 	if len(s) > n {
-		return s[:n]
+		return textclip.Bytes(s, n)
 	}
 	return s
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // Phase is what a starting (or stopping) server is doing.
@@ -277,7 +278,7 @@ func scrubText(s string) string {
 	s = dbUser.ReplaceAllString(s, "${1}…")
 	s = strings.TrimSpace(s)
 	if len(s) > maxDetail {
-		s = s[:maxDetail] + "…"
+		s = textclip.Bytes(s, maxDetail) + "…"
 	}
 	return s
 }

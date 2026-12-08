@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // Debrid accounts in a cluster.
@@ -241,7 +242,7 @@ func shortError(msg string) string {
 	if len(msg) <= limit {
 		return msg
 	}
-	return msg[:limit] + "…"
+	return textclip.Bytes(msg, limit) + "…"
 }
 
 // observe updates e's breaker after a call and broadcasts a pause or its

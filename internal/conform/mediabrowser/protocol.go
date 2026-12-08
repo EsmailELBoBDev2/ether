@@ -492,6 +492,9 @@ func (p *Protocol) CompareRequest(req conform.Request, reference, target conform
 		p.specOnce.Do(func() {
 			data, err := openapi.CachedSpecManifest(specs.Manifest, p.Dialect, "")
 			if err == nil {
+				data, err = specs.Extend(p.Dialect, data)
+			}
+			if err == nil {
 				p.spec, _ = openapi.Parse(data)
 			}
 		})

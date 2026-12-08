@@ -36,10 +36,12 @@ type EndpointSummary struct {
 
 // Blocking counts the endpoint's blocking path differences.
 func (e EndpointSummary) Blocking() int {
-	n := len(e.Missing) + len(e.Extra) + len(e.Type) + len(e.Other)
-	for _, p := range e.Value {
-		if p.Blocking {
-			n++
+	n := 0
+	for _, group := range [][]PathSummary{e.Missing, e.Extra, e.Type, e.Value, e.Other} {
+		for _, p := range group {
+			if p.Blocking {
+				n++
+			}
 		}
 	}
 	return n

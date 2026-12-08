@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"strings"
 	"time"
 )
@@ -20,7 +21,7 @@ func (s *Service) NaturalSearch(ctx context.Context, u *core.User, query string,
 	limit = min(limit, 50)
 	query = strings.TrimSpace(query)
 	if len(query) > 1000 {
-		query = query[:1000]
+		query = textclip.Bytes(query, 1000)
 	}
 	if !s.Enabled() {
 		if s == nil || s.catalog == nil {
@@ -115,7 +116,7 @@ func (s *Service) SeasonRecap(ctx context.Context, u *core.User, key core.Rating
 			return nil, nil, e
 		}
 		if len(content) > 4000 {
-			content = content[:4000]
+			content = textclip.Bytes(content, 4000)
 		}
 		return nil, []core.Title{{Summary: content}}, nil
 	}

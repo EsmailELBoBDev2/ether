@@ -18,6 +18,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/screendoc"
+
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // Plugin sources and plugin actions (docs/plugin-screens.md, Plugin sources
@@ -724,10 +726,7 @@ func (s *Service) PluginAction(ctx context.Context, viewer *core.User, req Actio
 	rc.mu.Unlock()
 	s.revs.stamp(recs, out.Records)
 	if toast := strings.TrimSpace(ans.Toast); toast != "" && !bareURLRe.MatchString(toast) {
-		if utf8.RuneCountInString(toast) > 200 {
-			toast = string([]rune(toast)[:200])
-		}
-		out.Toast = toast
+		out.Toast = textclip.Runes(toast, 200)
 	}
 	if nav := validNavigate(ans.Navigate); nav != nil {
 		out.Navigate = nav

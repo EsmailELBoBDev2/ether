@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/extras"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -702,7 +703,7 @@ func (s *Service) downloadHTTPFile(ctx context.Context, c *http.Client, raw, kin
 func cleanTitle(s string) string {
 	s = strings.TrimSpace(s)
 	if len(s) > 255 {
-		s = strings.TrimSpace(s[:255])
+		s = strings.TrimSpace(textclip.Bytes(s, 255))
 	}
 	return s
 }

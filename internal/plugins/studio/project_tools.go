@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // ProjectTools use the same draft service as human editing. Drafts are
@@ -158,10 +159,10 @@ func renderedPreview(ctx context.Context, s *Studio, p *Project) map[string]any 
 	}
 	spec, data := string(prev.Spec), string(prev.Data)
 	if len(spec) > 6<<10 {
-		spec = spec[:6<<10] + "…"
+		spec = textclip.Bytes(spec, 6<<10) + "…"
 	}
 	if len(data) > 4<<10 {
-		data = data[:4<<10] + "…"
+		data = textclip.Bytes(data, 4<<10) + "…"
 	}
 	out["spec"], out["data"] = spec, data
 	return out

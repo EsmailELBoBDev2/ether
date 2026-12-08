@@ -80,7 +80,7 @@ func (s *Service) Generate(ctx context.Context, prompt, mediaType string) (*core
 		return nil, "", &ValidationError{Fields: map[string]string{"prompt": "describe the collection you want"}}
 	}
 	if len(prompt) > 1000 {
-		prompt = prompt[:1000]
+		prompt = textclip.Bytes(prompt, 1000)
 	}
 	user := "Request: " + prompt + "\nToday is " + s.now().Format("2006-01-02") + "."
 	switch mediaType {

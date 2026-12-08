@@ -14,6 +14,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // Client talks to /audio/transcriptions.
@@ -108,7 +110,7 @@ func (c Client) Transcribe(ctx context.Context, audio io.Reader, filename, langu
 		}
 		msg := strings.TrimSpace(string(raw))
 		if len(msg) > 300 {
-			msg = msg[:300]
+			msg = textclip.Bytes(msg, 300)
 		}
 		if msg == "" {
 			msg = resp.Status

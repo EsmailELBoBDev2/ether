@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
@@ -713,7 +714,7 @@ func (w *statusReasonWriter) reason() string {
 		s = s[:i]
 	}
 	if len(s) > 200 {
-		s = s[:200]
+		s = textclip.Bytes(s, 200)
 	}
 	if s == "" {
 		if status := w.Status(); status != 0 {

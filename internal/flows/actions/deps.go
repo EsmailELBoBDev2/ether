@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -466,15 +467,15 @@ func parseHumanDuration(raw string) (time.Duration, error) {
 		return 0, fmt.Errorf("empty duration")
 	}
 	if strings.HasSuffix(s, "d") && !strings.ContainsAny(s[:len(s)-1], "hmsw") {
-		n, err := strconv.Atoi(strings.TrimSuffix(s, "d"))
-		if err != nil || n <= 0 {
+		n, err := strconv.ParseInt(strings.TrimSuffix(s, "d"), 10, 64)
+		if err != nil || n <= 0 || n > math.MaxInt64/int64(24*time.Hour) {
 			return 0, fmt.Errorf("invalid day duration %q", raw)
 		}
 		return time.Duration(n) * 24 * time.Hour, nil
 	}
 	if strings.HasSuffix(s, "w") && !strings.ContainsAny(s[:len(s)-1], "hmsd") {
-		n, err := strconv.Atoi(strings.TrimSuffix(s, "w"))
-		if err != nil || n <= 0 {
+		n, err := strconv.ParseInt(strings.TrimSuffix(s, "w"), 10, 64)
+		if err != nil || n <= 0 || n > math.MaxInt64/int64(7*24*time.Hour) {
 			return 0, fmt.Errorf("invalid week duration %q", raw)
 		}
 		return time.Duration(n) * 7 * 24 * time.Hour, nil

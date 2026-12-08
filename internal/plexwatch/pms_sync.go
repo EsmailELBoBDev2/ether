@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"net/http"
 	"strconv"
 	"strings"
@@ -926,14 +927,7 @@ func (s *Servers) noteUnmatched(ctx context.Context, p *pmsPair, dir, ref, title
 			s.now().Unix(), reason, p.serverID, p.userID, dir, ref)
 		return err
 	}
-	runes := 0
-	for i := range title {
-		if runes == 300 {
-			title = title[:i]
-			break
-		}
-		runes++
-	}
+	title = textclip.Runes(title, 300)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO plexwatch_pms_unmatched(server_id,user_id,dir,ref,title,reason,seen_at) VALUES(?,?,?,?,?,?,?)
 		ON CONFLICT(server_id,user_id,dir,ref) DO UPDATE SET title=excluded.title,reason=excluded.reason,seen_at=excluded.seen_at`,
 		p.serverID, p.userID, dir, ref, title, reason, s.now().Unix())

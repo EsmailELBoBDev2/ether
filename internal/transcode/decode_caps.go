@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // decodeCapabilities is independent of encoder support. Unknown means software
@@ -424,7 +425,7 @@ func (c *decodeProbeCache) probe(k decodeKey) (bool, string) {
 		err := c.runner.Run(ctx, Command{Path: c.ffmpeg, Args: append([]string{"-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", "-abort_on", "empty_output", "-threads", "1", "-filter_threads", "1"}, args...), Stderr: &stderr, Background: true})
 		detail = strings.TrimSpace(stderr.String())
 		if len(detail) > 500 {
-			detail = detail[:500]
+			detail = textclip.Bytes(detail, 500)
 		}
 		if err != nil && detail == "" {
 			detail = err.Error()

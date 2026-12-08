@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"github.com/google/uuid"
 )
 
@@ -179,7 +180,7 @@ func (e *Engine) Create(ctx context.Context, actor frontend.PartyActor, req fron
 		name = "Watch Party"
 	}
 	if len(name) > 80 {
-		name = name[:80]
+		name = textclip.Bytes(name, 80)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()

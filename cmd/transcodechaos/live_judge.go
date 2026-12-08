@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // The protocol judge reads the client playlist as an HLS player does and
@@ -227,7 +229,7 @@ func shortNetError(err error) string {
 		}
 	}
 	if len(s) > 60 {
-		s = s[:60]
+		s = textclip.Bytes(s, 60)
 	}
 	return s
 }

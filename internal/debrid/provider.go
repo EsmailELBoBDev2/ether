@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/httpclient"
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"io"
 	"log/slog"
 	"mime"
@@ -434,7 +435,7 @@ func cleanDiagnostic(s, key string) string {
 	s = diagnosticURL.ReplaceAllString(s, "[redacted-url]")
 	s = diagnosticCredential.ReplaceAllString(s, "${1}[redacted]")
 	if len(s) > 512 {
-		s = s[:512]
+		s = textclip.Bytes(s, 512)
 	}
 	return s
 }

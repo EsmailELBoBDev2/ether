@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/mediaproc"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 var (
@@ -108,7 +109,7 @@ func execRunner(ctx context.Context, name string, args []string) ([]byte, error)
 			msg = strings.TrimSpace(scrubProxyText(msg, rc.proxy))
 		}
 		if len(msg) > 256 {
-			msg = msg[:256]
+			msg = textclip.Bytes(msg, 256)
 		}
 		if msg != "" {
 			return nil, scrubProxyErr(fmt.Errorf("extras resolver: %w: %s", err, msg), rc.proxy)

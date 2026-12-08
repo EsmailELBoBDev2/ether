@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -1130,7 +1131,7 @@ func (s *segmentDamageScanner) consumeLine(raw string) {
 	s.damageLines++
 	if s.firstSample == "" {
 		if len(line) > segmentDamageSampleLimit {
-			line = line[:segmentDamageSampleLimit]
+			line = textclip.Bytes(line, segmentDamageSampleLimit)
 		}
 		s.firstSample = line
 	}

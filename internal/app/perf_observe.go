@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"log/slog"
 	"net/http"
 	"os"
@@ -537,7 +538,7 @@ func opaqueSegment(s string) bool {
 func summarizeStatement(st store.StatementStat) string {
 	sql := strings.Join(strings.Fields(st.SQL), " ")
 	if len(sql) > 160 {
-		sql = sql[:160] + "…"
+		sql = textclip.Bytes(sql, 160) + "…"
 	}
 	return sql + " ×" + strconv.FormatInt(st.Count, 10) + " rows=" + strconv.FormatInt(st.Rows, 10) + " " + st.Time.Round(time.Millisecond).String()
 }

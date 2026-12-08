@@ -105,6 +105,12 @@ func (p *borrowed) TrickplayFailed(id string, request *core.TrickplayRequest) bo
 }
 
 func (p *borrowed) RequestTrickplay(ctx context.Context, src core.TrickplaySource) {
+	o := p.owner
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.closed {
+		return
+	}
 	if demand, ok := p.TrickplayProvider.(core.TrickplayDemand); ok {
 		demand.RequestTrickplay(ctx, src)
 	}

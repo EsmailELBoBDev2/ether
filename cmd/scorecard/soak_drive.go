@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 type soakTiming struct {
@@ -1060,7 +1062,7 @@ func mustJSON(v any) []byte {
 
 func snippet(body []byte) string {
 	if len(body) > 160 {
-		body = body[:160]
+		body = textclip.Bytes(body, 160)
 	}
 	out := make([]byte, 0, len(body))
 	for _, b := range body {

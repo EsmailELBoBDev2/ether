@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/safefetch"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // hostFailingWindow is the time a failure stays visible without another fetch.
@@ -74,7 +75,7 @@ func (im *Images) noteHost(ctx context.Context, host string, res fetchResult) {
 	if res.err != nil {
 		errText = res.err.Error()
 		if len(errText) > 512 {
-			errText = strings.Clone(errText[:512])
+			errText = strings.Clone(textclip.Bytes(errText, 512))
 		}
 	}
 	loop := loopbackDial(res.err)

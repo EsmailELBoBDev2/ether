@@ -18,6 +18,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -1355,7 +1356,7 @@ func (s *Service) refreshSource(ctx context.Context, id, reason string) (Source,
 		at := s.o.Now().UTC().Format(time.RFC3339Nano)
 		msg := err.Error()
 		if len(msg) > 500 {
-			msg = msg[:500]
+			msg = textclip.Bytes(msg, 500)
 		}
 		q := `UPDATE livetv_sources SET data=json_set(data,'$.lastError',?,'$.lastErrorAt',?,'$.refreshFailures',COALESCE(json_extract(data,'$.refreshFailures'),0)+1) WHERE id=?`
 		if store.DialectOf(s.o.DB) == store.Postgres {

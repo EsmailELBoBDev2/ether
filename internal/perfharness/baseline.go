@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // BaselineRow is one step's measurements against one server: its cold
@@ -264,7 +266,7 @@ func oneLine(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	s = strings.ReplaceAll(s, "|", "/")
 	if len(s) > 60 {
-		s = s[:60] + "…"
+		s = textclip.Bytes(s, 60) + "…"
 	}
 	return s
 }

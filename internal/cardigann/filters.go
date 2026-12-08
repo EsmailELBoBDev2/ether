@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/braedonsaunders/ether/internal/textclip"
 	"html"
 	"log/slog"
 	"net/url"
@@ -232,8 +233,8 @@ func normalizeSpace(s string) string {
 // (case-insensitively). limit > 0 only considers that many characters of
 // the query.
 func andMatch(title, query string, limit int) bool {
-	if limit > 0 && len(query) > limit {
-		query = query[:limit]
+	if limit > 0 {
+		query = textclip.Runes(query, limit)
 	}
 	split := func(s string) []string {
 		s = strings.ToLower(s)

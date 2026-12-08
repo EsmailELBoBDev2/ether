@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 type providerBackoffWaiter interface {
@@ -1069,7 +1070,7 @@ func segmentHeaderSize(s *segData) int { return 4 + 8 + 8 + 4 + 2 + 1 + min(len(
 func appendSegmentHeader(b []byte, s *segData) []byte {
 	name := s.name
 	if len(name) > 1024 {
-		name = name[:1024]
+		name = textclip.Bytes(name, 1024)
 	}
 	magic, flags := segMagic, byte(0)
 	if s.rangeExact {

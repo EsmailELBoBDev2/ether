@@ -271,7 +271,7 @@ func (s *Service) Create(ctx context.Context, name string, mediaType core.MediaT
 	if err := tx.Commit(); err != nil {
 		return core.Library{}, err
 	}
-	s.gen.Add(1)
+	s.changed()
 	return lib, nil
 }
 
@@ -325,7 +325,7 @@ func (s *Service) CreateCollection(ctx context.Context, name string, collectionI
 	if err := tx.Commit(); err != nil {
 		return core.Library{}, err
 	}
-	s.gen.Add(1)
+	s.changed()
 	return lib, nil
 }
 
@@ -404,7 +404,7 @@ func (s *Service) UpsertPluginLibrary(ctx context.Context, pluginID, kindKey str
 		}
 		return core.Library{}, err
 	}
-	s.gen.Add(1)
+	s.changed()
 	return lib, nil
 }
 
@@ -490,7 +490,7 @@ func (s *Service) SetPresentAndOverrides(ctx context.Context, id core.LibraryID,
 	if n, _ := res.RowsAffected(); n == 0 {
 		return core.ErrNotFound
 	}
-	s.gen.Add(1)
+	s.changed()
 	if debuggate.Enabled(ctx, s.log) {
 		s.log.DebugContext(ctx, "libraries: updated presentation", "library_id", id)
 	}
@@ -609,7 +609,7 @@ func (s *Service) SetRules(ctx context.Context, id core.LibraryID, rules []core.
 	if n, _ := res.RowsAffected(); n == 0 {
 		return core.ErrNotFound
 	}
-	s.gen.Add(1)
+	s.changed()
 	if debuggate.Enabled(ctx, s.log) {
 		s.log.DebugContext(ctx, "libraries: updated rules", "library_id", id, "rules", len(normalized), "visibility_default", vis)
 	}
@@ -639,7 +639,7 @@ func (s *Service) Delete(ctx context.Context, id core.LibraryID) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.gen.Add(1)
+	s.changed()
 	if debuggate.Enabled(ctx, s.log) {
 		s.log.DebugContext(ctx, "libraries: deleted library", "library_id", id)
 	}
@@ -660,7 +660,7 @@ func (s *Service) RestorePluginLibrary(ctx context.Context, plugin, kind string,
 	if err != nil {
 		return core.Library{}, err
 	}
-	s.gen.Add(1)
+	s.changed()
 	return s.UpsertPluginLibrary(ctx, plugin, kind, decl)
 }
 
@@ -669,7 +669,7 @@ func (s *Service) RestorePluginLibrary(ctx context.Context, plugin, kind string,
 func (s *Service) Purge(ctx context.Context, id core.LibraryID) error {
 	_, err := s.db.ExecContext(ctx, "DELETE FROM libraries WHERE id=? AND deleted=0", int64(id))
 	if err == nil {
-		s.gen.Add(1)
+		s.changed()
 	}
 	return err
 }

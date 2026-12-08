@@ -34,7 +34,14 @@ func (s *Schedule) NextTransition(now time.Time) time.Time {
 	// One-off range edges start a fresh search. Moving holidays can vary
 	// across Gregorian cycles, so search the supported four-digit years.
 	lastYear := now.Year() + 400
+	datesEnd := 0
+	allDatesEnd := len(s.Dates) != 0
 	for _, r := range s.Dates {
+		if r.Yearly || r.To == "" {
+			allDatesEnd = false
+		} else if to, err := time.Parse(time.DateOnly, r.To); err == nil {
+			datesEnd = max(datesEnd, to.AddDate(0, 0, 1).Year())
+		}
 		if !r.Yearly {
 			for _, date := range []string{r.From, r.To} {
 				if edge, err := time.Parse(time.DateOnly, date); err == nil {
@@ -46,6 +53,9 @@ func (s *Schedule) NextTransition(now time.Time) time.Time {
 	if len(s.Holidays) != 0 {
 		lastYear = max(lastYear, 9999)
 	}
+	if allDatesEnd {
+		lastYear = min(lastYear, datesEnd)
+	}
 
 	loc := now.Location()
 	open := s.Allows(now)
@@ -54,6 +64,11 @@ func (s *Schedule) NextTransition(now time.Time) time.Time {
 	for at := now; at.Year() <= lastYear; {
 		_, offset := at.Zone()
 		_, zoneEnd := at.ZoneBounds()
+		if !zoneEnd.IsZero() && !zoneEnd.After(at) {
+			// The POSIX rule lookup can report a synthetic year end
+			// one day early in a leap year. Resume at the next UTC day.
+			zoneEnd = at.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+		}
 		local := at.UTC().Add(time.Duration(offset) * time.Second)
 		if local.Year() != edgeYear {
 			edgeYear = local.Year()

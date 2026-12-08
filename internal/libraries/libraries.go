@@ -218,6 +218,7 @@ type Service struct {
 	log                    *slog.Logger
 	now                    func() time.Time
 	gen                    atomic.Uint64
+	onChange               atomic.Pointer[func()]
 	snap                   atomic.Pointer[snapshot]
 }
 
@@ -274,6 +275,19 @@ func (s *Service) Touch() {
 		return
 	}
 	s.gen.Add(1)
+}
+
+// SetChangeHook sets the callback for committed library configuration changes.
+// The hook runs after the local generation has advanced.
+func (s *Service) SetChangeHook(hook func()) {
+	s.onChange.Store(&hook)
+}
+
+func (s *Service) changed() {
+	s.gen.Add(1)
+	if hook := s.onChange.Load(); hook != nil && *hook != nil {
+		(*hook)()
+	}
 }
 
 func (s *Service) seedBuiltins(ctx context.Context) error {

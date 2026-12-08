@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +19,12 @@ type scheduledLibrary struct {
 	plugin, kind string
 }
 
+type libraryScheduleEntry struct {
+	spec *core.Schedule
+	open bool
+	next time.Time
+}
+
 // Each node owns its client cache generation. A boundary only invalidates
 // that local cache, with no shared writes or cluster broadcasts.
 type librarySchedules struct {
@@ -31,13 +36,14 @@ type librarySchedules struct {
 	zone     atomic.Pointer[time.Location]
 
 	mu         sync.Mutex
-	schedules  map[scheduledLibrary]*core.Schedule
-	open       map[scheduledLibrary]bool
+	schedules  map[scheduledLibrary]libraryScheduleEntry
 	generation uint64
 	lastClock  time.Time
 	zoneSource string
+	zoneLoaded bool
 	zoneFile   os.FileInfo
-	timer      *time.Timer
+	stop       func()
+	afterFunc  func(time.Duration, func()) func()
 	sequence   uint64
 	retry      bool
 	closed     bool
@@ -69,21 +75,31 @@ func (s *librarySchedules) refreshLocked() {
 		s.log.Warn("read plugin library schedules", "err", err)
 		return
 	}
-	schedules := make(map[scheduledLibrary]*core.Schedule)
+	schedules := make(map[scheduledLibrary]libraryScheduleEntry)
 	for _, r := range records {
 		if e := r.Manifest.EffectiveEther(); e != nil {
 			for _, k := range e.Contributes.MediaKinds {
 				if k.HasLibrary() && !k.Library.When.IsZero() {
-					schedules[scheduledLibrary{r.ID, k.Key}] = k.Library.When
+					key := scheduledLibrary{r.ID, k.Key}
+					entry := s.schedules[key]
+					entry.spec = k.Library.When
+					schedules[key] = entry
 				}
 			}
 		}
 	}
-	s.schedules = schedules
-	if len(schedules) != 0 {
-		s.checkTimezone()
+	visibilityChanged := len(schedules) != len(s.schedules)
+	for key := range schedules {
+		if _, ok := s.schedules[key]; !ok {
+			visibilityChanged = true
+			break
+		}
 	}
-	s.rearm(s.now(), false)
+	s.schedules = schedules
+	if len(schedules) != 0 && s.checkTimezone() {
+		visibilityChanged = true
+	}
+	s.rearm(s.now(), true, visibilityChanged)
 }
 
 // check piggybacks on existing per-node housekeeping. In steady state it
@@ -104,7 +120,7 @@ func (s *librarySchedules) checkLocked() {
 	now := s.now()
 	changed := s.checkTimezone() || clockStepped(s.lastClock, now)
 	if changed || s.generation != s.libs.Generation() {
-		s.rearm(now, changed)
+		s.rearm(now, true, changed)
 	}
 	s.lastClock = now
 }
@@ -126,8 +142,8 @@ func (s *librarySchedules) checkTimezone() bool {
 	source, set := os.LookupEnv("TZ")
 	if !set {
 		if zone, changed := s.hostZone(); zone != nil {
-			overridden := s.zoneSource != "/etc/localtime"
-			s.zoneSource, s.zoneFile = "/etc/localtime", nil
+			overridden := !s.zoneLoaded || s.zoneSource != "/etc/localtime"
+			s.zoneSource, s.zoneFile, s.zoneLoaded = "/etc/localtime", nil, true
 			if changed || overridden {
 				s.zone.Store(zone)
 				return true
@@ -148,7 +164,7 @@ func (s *librarySchedules) checkTimezone() bool {
 	if path != "" {
 		info, _ = os.Stat(path)
 	}
-	if source == s.zoneSource && (info == nil && s.zoneFile == nil ||
+	if s.zoneLoaded && source == s.zoneSource && (info == nil && s.zoneFile == nil ||
 		info != nil && s.zoneFile != nil && os.SameFile(info, s.zoneFile) && info.ModTime().Equal(s.zoneFile.ModTime())) {
 		return false
 	}
@@ -164,34 +180,39 @@ func (s *librarySchedules) checkTimezone() bool {
 			zone, _ = time.LoadLocation(source)
 		}
 	}
-	s.zoneSource, s.zoneFile = source, info
+	s.zoneSource, s.zoneFile, s.zoneLoaded = source, info, true
 	s.zone.Store(zone)
 	return true
 }
 
-func (s *librarySchedules) rearm(raw time.Time, invalidate bool) {
+func (s *librarySchedules) rearm(raw time.Time, recalculate, invalidate bool) {
 	s.stopTimer()
 	now := raw
 	if zone := s.zone.Load(); zone != nil {
 		now = raw.In(zone)
 	}
-	open := make(map[scheduledLibrary]bool, len(s.schedules))
 	var next time.Time
-	for key, schedule := range s.schedules {
-		open[key] = schedule.Allows(now)
-		if edge := schedule.NextTransition(now); !edge.IsZero() && (next.IsZero() || edge.Before(next)) {
-			next = edge
+	for key, entry := range s.schedules {
+		if recalculate || !entry.next.IsZero() && !entry.next.After(now) {
+			open := entry.spec.Allows(now)
+			invalidate = invalidate || entry.open != open
+			entry.open = open
+			entry.next = entry.spec.NextTransition(now)
+			s.schedules[key] = entry
+		}
+		if !entry.next.IsZero() && (next.IsZero() || entry.next.Before(next)) {
+			next = entry.next
 		}
 	}
-	if !maps.Equal(open, s.open) || invalidate {
+	if invalidate {
 		s.libs.Touch()
 	}
-	s.open, s.generation, s.lastClock = open, s.libs.Generation(), raw
+	s.generation, s.lastClock = s.libs.Generation(), raw
 	if next.IsZero() {
 		return
 	}
 	sequence := s.sequence
-	s.timer = time.AfterFunc(next.Sub(s.now()), func() {
+	s.stop = s.afterFunc(next.Sub(s.now()), func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.closed || sequence != s.sequence {
@@ -199,15 +220,15 @@ func (s *librarySchedules) rearm(raw time.Time, invalidate bool) {
 		}
 		now := s.now()
 		changed := s.checkTimezone() || clockStepped(s.lastClock, now)
-		s.rearm(now, changed)
+		s.rearm(now, changed, changed)
 	})
 }
 
 func (s *librarySchedules) stopTimer() {
 	s.sequence++
-	if s.timer != nil {
-		s.timer.Stop()
-		s.timer = nil
+	if s.stop != nil {
+		s.stop()
+		s.stop = nil
 	}
 }
 

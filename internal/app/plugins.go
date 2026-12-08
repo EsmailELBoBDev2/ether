@@ -103,8 +103,18 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	} else {
 		hostZone = nil
 	}
-	schedules := &librarySchedules{now: now, hostZone: hostZone, libs: a.libraries, log: a.log}
-	a.closers = append(a.closers, schedules.close)
+	schedules := &librarySchedules{
+		now: now, hostZone: hostZone, libs: a.libraries, log: a.log,
+		afterFunc: func(delay time.Duration, fire func()) func() {
+			timer := time.AfterFunc(delay, fire)
+			return func() { timer.Stop() }
+		},
+	}
+	a.libraries.SetChangeHook(schedules.check)
+	a.closers = append(a.closers, func() {
+		a.libraries.SetChangeHook(nil)
+		schedules.close()
+	})
 	mgr, err := plugins.New(plugins.Deps{
 		OnRecordsChanged:                  schedules.refresh,
 		ScheduleManifestRefreshExternally: true,

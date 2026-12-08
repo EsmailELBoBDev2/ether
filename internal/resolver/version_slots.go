@@ -415,7 +415,12 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			}
 		}
 	}
-	return s.appendStereoVersions(ctx, req, out, stereoCandidates, wanted, searchWarm), nil
+	out = s.appendStereoVersions(ctx, req, out, stereoCandidates, wanted, searchWarm)
+	for i := range out {
+		v := &out[i]
+		v.AboveProfileLimit = !v.Auto && profile.MaxHeight > 0 && v.Release.Info.Height > profile.MaxHeight
+	}
+	return out, nil
 }
 
 // dedupeVersionSlots drops a filled slot whose release is already listed by
@@ -1084,15 +1089,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	reqLang := profileRequiredLanguage(p.profile)
 	requiredLangRejected := reqLang != "" && traceHasRequiredProfileLanguageRejection(p.trace)
 
-	if len(cands) == 0 {
-		if p.req.PreferredOnly {
-			if requiredLangRejected {
-				langErr := &core.RequiredAudioLanguageError{Language: releaseparse.LanguageDisplayName(reqLang)}
-				p.trace.Err = langErr.Error()
-				return nil, fmt.Errorf("%q: %w", t.Title, langErr)
-			}
-			return nil, core.ErrNotAvailable
-		}
+	if len(cands) == 0 && !p.req.PreferredOnly {
 		if p.searchErr == nil && ctx.Err() == nil && !speculative && !requiredLangRejected {
 			rescueTried = true
 			rescueReq := *p.req
@@ -1137,6 +1134,11 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 			}
 		}
 	}
+	if len(pool) == 0 && p.req.PreferredOnly && requiredLangRejected {
+		langErr := &core.RequiredAudioLanguageError{Language: releaseparse.LanguageDisplayName(reqLang)}
+		p.trace.Err = langErr.Error()
+		return nil, fmt.Errorf("%q: %w", t.Title, langErr)
+	}
 	auto, _ := s.slotAutoWithSource(autoReq, cands, titleVC, showVC)
 	picks := s.slotPicks(p.plan, pool, auto, *p.req, titleVC, false)
 	var slotPick core.Release
@@ -1147,7 +1149,9 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 			picks[p.selected] = shown
 		}
 	}
-	allowFulfill := slotPick.ID != ""
+	// A named tier can be fulfilled by a matching release that the menu
+	// reserved for Auto. An ordinal still needs its own ranked pick.
+	allowFulfill := slotPick.ID != "" || (p.req.PreferredOnly && p.slot.Kind == "tier" && p.slot.Ordinal == 0)
 	matcher := s.newSlotMatcher(p.slot, p.selected, picks, auto, titleOriginalLanguage(t))
 	if shown.ID != "" {
 		want := wantedAudio(p.profile, p.req.User, s.catalogLanguage())

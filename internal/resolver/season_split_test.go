@@ -315,6 +315,7 @@ func TestResolveTVDBSplitSeason(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		indexer := &splitIndexer{episode: []string{hdtv}, season: []string{remux, wrong}}
 		cfg := testCfg()
+		cfg.Resolver.AlternativesPerSource = true
 		for i := range cfg.Quality.Profiles {
 			cfg.Quality.Profiles[i].CustomFormatScores[core.SourceFormat(core.SourceRemux)] = 5000
 		}
@@ -330,8 +331,22 @@ func TestResolveTVDBSplitSeason(t *testing.T) {
 		title := &core.Title{Key: core.EpisodeKey(4242, 1, 21), Type: core.TypeEpisode, Title: "Answer", ShowTitle: "Night Harbor",
 			ShowKey: core.ShowKey(4242), ShowIDs: core.IDs{TMDB: 4242}, ShowYear: 2024, Season: 1, Episode: 21,
 			EpisodeOrder: core.EpisodeOrder{Source: core.MetadataTVDB, Kind: core.OrderAired}}
-		ctx := withSeasonSplit(context.Background(), nil, title)
+		ctx := context.Background()
 		req := searchRequestFor(title)
+		if !explicit {
+			// A canonical cache hit must still allow the first manual pick to
+			// discover the remux under its split-season number.
+			if _, _, err := svc.searchCached(ctx, req, false); err != nil {
+				t.Fatal(err)
+			}
+			pick := core.ResolveRequest{Title: title, Client: webCaps(), PreferredOnly: true,
+				Prefer: versionSlot{Kind: "tier", Height: 1080, Source: "remux"}.id()}
+			got, err := svc.Resolve(ctx, pick)
+			if err != nil || got.Release.Name != remux || !got.MatchesVersion(pick.Prefer) {
+				t.Fatalf("1080p Remux: %+v %v", got, err)
+			}
+		}
+		ctx = withSeasonSplit(ctx, nil, title)
 		found, _, err := svc.searchWithNumbering(ctx, &req, false)
 		if err != nil {
 			t.Fatal(err)

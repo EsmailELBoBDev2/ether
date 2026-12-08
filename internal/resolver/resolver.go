@@ -1609,10 +1609,11 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// request that already knows about specific releases, the viewer
 	// picked a specific version, or the owner pinned a release.
 	forceFresh := retry || forgotten
+	pickedSlot := core.IsExplicitVersionSlotSelector(req.Prefer)
 	if route != nil && route.fallback {
 		// Reuse the search completed by the Usenet pass, if available.
 		forceFresh = false
-	} else if playbackSearch(ctx) && !req.PreferredOnly {
+	} else if playbackSearch(ctx) && (!req.PreferredOnly || pickedSlot) {
 		followingSearch := hasExclude && core.IsAutoVersionSelector(req.Prefer) && s.activeLiveSearch(searchCacheKey(sreq)) != nil
 		forceFresh = forceFresh || (!followingSearch && s.searchNeedsRefresh(ctx, t, sreq))
 	} else if !forceFresh && !hasExclude && req.Prefer == "" && pin == nil && len(discovered) == 0 && len(library) == 0 {
@@ -1676,12 +1677,12 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			cached = true
 		}
 	}
+	searchCtx := ctx
+	if pickedSlot || (!req.PreferredOnly && !hasExclude && exactChoice.Release.ID == "") {
+		searchCtx = withSeasonSplit(ctx, wantedAudio(profile, req.User, s.catalogLanguage()), t)
+	}
 	cachedIncomplete := false
 	if !cached {
-		searchCtx := ctx
-		if !req.PreferredOnly && !hasExclude && core.PlaybackVersionOffer(ctx, req.Prefer).ID == "" {
-			searchCtx = withSeasonSplit(ctx, wantedAudio(profile, req.User, s.catalogLanguage()), t)
-		}
 		searchCtx, hitCoverage := core.WithSearchCoverage(searchCtx)
 		results, cached, searchErr = s.searchWithNumbering(searchCtx, &sreq, forceFresh)
 		cachedIncomplete = cached && hitCoverage.Incomplete()
@@ -1766,11 +1767,10 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		trace.Err = err.Error()
 		return nil, err
 	}
-	if len(cands) == 0 && cachedIncomplete && playbackSearch(ctx) && !core.CachedIndexerSearch(ctx) {
-		// The incomplete cached snapshot had no qualifying candidate for this
-		// request (e.g. profile, language, or failover exclusions). Re-search
-		// live before failing or running rescue.
-		freshResults, _, freshErr := s.searchWithNumbering(ctx, &sreq, true)
+	if (len(cands) == 0 || pickedSlot) && cachedIncomplete && playbackSearch(ctx) && !core.CachedIndexerSearch(ctx) {
+		// An incomplete snapshot can omit the picked slot even when it
+		// has candidates for Auto. Refresh before evaluating availability.
+		freshResults, _, freshErr := s.searchWithNumbering(searchCtx, &sreq, true)
 		if freshErr == nil && len(freshResults) > 0 {
 			s.rememberReleases(t, freshResults)
 			results = append(freshResults, novelReleases(freshResults, results)...)

@@ -54,6 +54,8 @@ type ReleaseVariant struct {
 	Edition string `json:"edition,omitempty"`
 	// Auto marks the resolver's own pick for this client ("Best for Device").
 	Auto bool `json:"auto,omitempty"`
+	// AboveProfileLimit marks a higher version offered for manual selection.
+	AboveProfileLimit bool `json:"aboveProfileLimit,omitempty"`
 	// Remembered marks a variant backed by the viewer's remembered choice.
 	Remembered bool `json:"remembered,omitempty"`
 	// Pinned marks a variant backed by the owner's pin for this title.

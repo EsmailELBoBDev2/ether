@@ -154,6 +154,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	out := make([]model.Media, 0, len(versions))
 	usedLabels := make(map[string]bool, len(versions))
 	caps := s.clientCapsForKey(pr, t.Key)
+	appleTV := strings.EqualFold(pr.Product, "Plex for Apple TV") || strings.EqualFold(pr.Platform, "tvOS")
 	stored := selection{}
 	if streams {
 		stored = s.selections.get(pr.User.ID, int64(t.Key))
@@ -213,13 +214,20 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 				v.Label = probedVariantTitle(v.Auto, v.Release, claimed, v.Info)
 			}
 		}
+		// Apple TV can choose a Media on its own for the main Play action.
+		// Give offers above Auto's ceiling the existing cold-slot shape until
+		// admission. Watch Version still has the label, position and stable ID.
+		manualOffer := appleTV && v.AboveProfileLimit && id != selected
+		if manualOffer {
+			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration}
+		}
 		v.Info = variantInfoForClient(v.Info, caps)
 		m := buildMediaVariant(t, v, stamp, id)
 		if !streams && v.Info.Estimated {
 			// A list row: a picked release reports what its name and size
 			// claim; a cold slot (no release yet) claims nothing.
 			var claim *frontend.Release
-			if v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, frontend.VersionSelectorPrefix) {
+			if !manualOffer && v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, frontend.VersionSelectorPrefix) {
 				claim = &v.Release
 			}
 			unprobedListMedia(&m, t, claim)

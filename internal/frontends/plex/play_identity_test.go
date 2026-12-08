@@ -47,6 +47,7 @@ type wirePart struct {
 }
 
 type wireMedia struct {
+	Height   int        `json:"height"`
 	ID       flexID     `json:"id"`
 	Selected flexBool   `json:"selected"`
 	Part     []wirePart `json:"Part"`

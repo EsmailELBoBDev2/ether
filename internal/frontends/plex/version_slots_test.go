@@ -98,6 +98,7 @@ func TestConfiguredAutoDetailUsesProbedReleaseWhilePickedSlotPlays(t *testing.T)
 	t.Run("stable IDs beat stale positions with higher slots", func(t *testing.T) {
 		f, pb, resolver := configuredVariantFixture(t)
 		plan := testVariantLists()[fightClub.Key]
+		plan[1].AboveProfileLimit = true
 		plan[1].ID = core.VersionSelectorPrefix + "eyJrIjoidGllciIsImgiOjIxNjAsInMiOiJyZW11eCJ9"
 		plan[2] = mkVariant("rel-1080-remux", "1080p Remux", "", false, 1080, "h264", "eac3", false, 9000)
 		plan[2].ID = core.VersionSelectorPrefix + "eyJrIjoidGllciIsImgiOjEwODAsInMiOiJyZW11eCJ9"
@@ -107,6 +108,9 @@ func TestConfiguredAutoDetailUsesProbedReleaseWhilePickedSlotPlays(t *testing.T)
 		media := configuredResponseMedia(t, f.get(t, path, headers...), fightClub.Key)
 		if len(media) != 3 {
 			t.Fatalf("expected Auto and two picks, got %+v", media)
+		}
+		if !media[0].Selected || media[1].Height != 0 || media[1].ID == media[0].ID || media[1].Part[0].Key == "" {
+			t.Fatalf("expected Auto selected and the higher offer selectable without advertising its file facts: %+v", media)
 		}
 		base := "/video/:/transcode/universal/decision?path=" + path + "&mediaIndex=1"
 		rec := f.get(t, base+"&session=auto&mediaID="+fmt.Sprint(media[0].ID), headers...)
@@ -122,6 +126,10 @@ func TestConfiguredAutoDetailUsesProbedReleaseWhilePickedSlotPlays(t *testing.T)
 		play, err := f.srv.parsePlayRequest(start.WithContext(withRequest(start.Context(), pr)))
 		if err != nil || play.partReleaseID != plan[2].ID {
 			t.Fatalf("start with the same stale position: selector %q, error %v", play.partReleaseID, err)
+		}
+		rec = f.get(t, base+"&session=uhd&mediaID="+fmt.Sprint(media[1].ID), headers...)
+		if rec.Code != http.StatusOK || len(pb.variantCalls) != 2 || pb.variantCalls[1] != plan[1].Release.ID {
+			t.Fatalf("4K pick: HTTP %d, exact opens %v", rec.Code, pb.variantCalls)
 		}
 	})
 

@@ -127,10 +127,10 @@ func TestConfiguredVersionSlots(t *testing.T) {
 		cfg.Quality.Rules = nil
 		cfg.Resolver.AlternativesPerResolution = true
 		cfg.Resolver.OfferHigherVersions = true
-		idx := &fakeIndexer{releases: []core.Release{rel("high", "The.Signal.1999.2160p.WEB-DL.HEVC.DDP5.1-GRP", 20000), rel("hd", "The.Signal.1999.1080p.WEB-DL.H.264.DDP5.1-GRP", 8000)}}
+		idx := &fakeIndexer{releases: []core.Release{rel("high", "The.Signal.1999.2160p.WEB-DL.HEVC.DDP5.1-GRP", 20000)}}
 		svc := New(idx, fakeHealth{}, nil, cfg, Options{})
 		defer svc.Close()
-		req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()}
+		req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps(), PreferredOnly: true}
 		slots, err := svc.VersionSlots(context.Background(), req, core.MaxVariants, false)
 		if err != nil {
 			t.Fatal(err)

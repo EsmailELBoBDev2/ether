@@ -1,6 +1,7 @@
 package vela
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -16,16 +17,37 @@ func (i *instance) resumeRevision() uint64 {
 	return 0
 }
 
-func (i *instance) projectClientResume(r *http.Request, viewer *frontend.Viewer, token string, key frontend.RatingKey, item object) {
-	fact, ok := item["clientLaunch"].(object)
-	if !ok {
-		return
-	}
+func (i *instance) pageClientResumes(r *http.Request, viewer *frontend.Viewer, titles []frontend.Title) (*http.Request, map[frontend.RatingKey]frontend.ClientResume) {
 	source, ok := i.host.ClientLaunch.(frontend.ClientResumeReader)
 	if !ok {
-		return
+		return r, nil
 	}
-	info, ok := source.ResumeDetails(r.Context(), viewer, key)
+	var keys []frontend.RatingKey
+	for _, title := range titles {
+		if title.KindLaunchable {
+			keys = append(keys, title.Key)
+		}
+	}
+	if len(keys) == 0 {
+		return r, nil
+	}
+	if batch, ok := source.(interface {
+		PrepareResumePage(context.Context, *frontend.Viewer, []frontend.RatingKey) (context.Context, map[frontend.RatingKey]frontend.ClientResume)
+	}); ok {
+		ctx, resumes := batch.PrepareResumePage(r.Context(), viewer, keys)
+		return r.WithContext(ctx), resumes
+	}
+	out := make(map[frontend.RatingKey]frontend.ClientResume)
+	for _, key := range keys {
+		if info, ok := source.ResumeDetails(r.Context(), viewer, key); ok {
+			out[key] = info
+		}
+	}
+	return r, out
+}
+
+func (i *instance) projectClientResume(r *http.Request, token string, key frontend.RatingKey, item object, info frontend.ClientResume) {
+	fact, ok := item["clientLaunch"].(object)
 	if !ok {
 		return
 	}

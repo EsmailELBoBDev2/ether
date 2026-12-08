@@ -1407,7 +1407,7 @@ func (s *Service) BatchTitles(ctx context.Context, viewer *core.Viewer, keys []c
 	}
 	allowed := make(map[core.RatingKey]core.Title, len(pluginKeys)+len(catalogKeys))
 	if len(pluginKeys) > 0 && s.d.PluginLibraries != nil {
-		views, err := s.d.PluginLibraries.ItemsMany(ctx, pluginKeys)
+		views, err := s.d.PluginLibraries.ItemsMany(core.WithCatalogViewer(ctx, v), pluginKeys)
 		if err != nil {
 			return nil, err
 		}

@@ -1003,9 +1003,12 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		m.mu.Unlock()
 		return Record{}, err
 	}
-	m.store.settingsRevision.Add(1)
+	m.store.invalidateSettings()
 	runtimes := m.detachRuntimesLocked(man.ID)
 	m.mu.Unlock()
+	if m.store.publishSettingsChange != nil {
+		m.store.publishSettingsChange(ctx)
+	}
 	m.finishRuntimeClose(man.ID, runtimes)
 	m.mu.Lock()
 	delete(m.runtimeReplacing, man.ID)

@@ -136,9 +136,7 @@ func (i *instance) gridImagesWithParents(r *http.Request, titles []frontend.Titl
 	}
 	rows := i.gridImageRows(r, batch, nil, nil)
 	for _, key := range parents {
-		if art, ok := rows[key]; ok {
-			cache[key] = art
-		}
+		cache[key] = rows[key]
 	}
 	return rows
 }

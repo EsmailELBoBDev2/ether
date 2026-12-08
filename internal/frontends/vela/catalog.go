@@ -343,6 +343,7 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 	showNames := i.resolveShowNames(r, v, ts)
 	regions := i.preferredRatingRegions(r)
 	loud := i.pageLoudness(r, ts)
+	r, resumes := i.pageClientResumes(r, v, ts)
 	out := []object{}
 	showFavorites := i.offersFavorites()
 	for _, t := range ts {
@@ -352,7 +353,9 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 			}
 		}
 		item := i.titleWithRelease(r, t, regions)
-		i.projectClientResume(r, v, token, t.Key, item)
+		if resume, ok := resumes[t.Key]; ok {
+			i.projectClientResume(r, token, t.Key, item, resume)
+		}
 		i.projectDisc(item, v.ID, t.Key)
 		if l, ok := loud[t.Key]; ok {
 			if media, ok := item["media"].(object); ok {

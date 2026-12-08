@@ -12,13 +12,13 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
-	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/textclip"
 )
@@ -260,10 +260,13 @@ type CallRecord struct {
 }
 
 type storage struct {
-	db               *sql.DB
-	sealer           config.FieldSealer
-	now              func() time.Time
-	settingsRevision atomic.Uint64
+	db                    *sql.DB
+	sealer                config.FieldSealer
+	now                   func() time.Time
+	settingsRevision      atomic.Uint64
+	settingsCache         sync.Map // plugin ID -> cachedSettings
+	settingsCacheTTL      time.Duration
+	publishSettingsChange func(context.Context)
 }
 
 const pluginRecordCols = `id,name,version,kind,manifest,source_kind,source_url,enabled,verified,shadow,auto_update,update_version,update_manifest,update_files,prev_version,installed_at,updated_at,roles_off,replace_libraries`
@@ -581,17 +584,50 @@ func readSettingsRow(ctx context.Context, db rowQueryer, plugin string) (setting
 	return doc.decode()
 }
 
-// Snapshot the encoded settings. Runtime callers can mutate their decoded
-// maps, so sharing a decoded document would leak mutations across reads.
+type cachedSettings struct {
+	doc      settingsDocument
+	revision uint64
+	expires  time.Time
+}
+
+func (s *storage) invalidateSettings() {
+	s.settingsRevision.Add(1)
+	s.settingsCache.Clear()
+}
+
+func (s *storage) settingsChanged(ctx context.Context) {
+	s.invalidateSettings()
+	if s.publishSettingsChange != nil {
+		s.publishSettingsChange(ctx)
+	}
+}
+
+// Cache only the encoded document. Runtime callers get independent maps.
 func (s *storage) requestSettings(ctx context.Context, plugin string) (settingsRow, error) {
-	key := fmt.Sprintf("plugins:settings:%p:%s:%d", s, plugin, s.settingsRevision.Load())
-	doc, err := reqmemo.Do(ctx, key, func() (settingsDocument, error) {
-		return s.readSettings(ctx, plugin)
-	})
+	revision := s.settingsRevision.Load()
+	var now time.Time
+	if s.settingsCacheTTL > 0 {
+		now = s.now()
+	}
+	if value, ok := s.settingsCache.Load(plugin); ok {
+		cached := value.(cachedSettings)
+		if cached.revision == revision && (cached.expires.IsZero() || now.Before(cached.expires)) {
+			return cached.doc.decode()
+		}
+	}
+	doc, err := s.readSettings(ctx, plugin)
 	if err != nil {
 		return settingsRow{}, err
 	}
-	return doc.decode()
+	row, err := doc.decode()
+	if err == nil && s.settingsRevision.Load() == revision {
+		cached := cachedSettings{doc: doc, revision: revision}
+		if !now.IsZero() {
+			cached.expires = now.Add(s.settingsCacheTTL)
+		}
+		s.settingsCache.Store(plugin, cached)
+	}
+	return row, err
 }
 
 func (s *storage) readSettings(ctx context.Context, plugin string) (settingsDocument, error) {
@@ -638,7 +674,7 @@ func (s *storage) putSettings(ctx context.Context, plugin string, row settingsRo
 	if err := s.writeSettings(ctx, s.db, plugin, row); err != nil {
 		return err
 	}
-	s.settingsRevision.Add(1)
+	s.settingsChanged(ctx)
 	return nil
 }
 
@@ -743,7 +779,7 @@ func (s *storage) migrateSettingsSecrets(ctx context.Context, rec Record) error 
 			return err
 		}
 		if count != 0 {
-			s.settingsRevision.Add(1)
+			s.settingsChanged(ctx)
 			return nil
 		}
 	}
@@ -1516,12 +1552,13 @@ func (s *storage) logEvent(ctx context.Context, ev Event) {
 
 // purge removes every row a plugin owns.
 func (s *storage) purge(ctx context.Context, plugin string) error {
+	const deleteSettings = `DELETE FROM plugins_settings WHERE plugin=?`
 	for _, q := range []string{
 		`DELETE FROM plugins_installed WHERE id=?`,
 		`DELETE FROM plugins_artifacts WHERE plugin=?`,
 		`DELETE FROM onair_feed_values WHERE plugin=?`,
 		`DELETE FROM plugins_grants WHERE plugin=?`,
-		`DELETE FROM plugins_settings WHERE plugin=?`,
+		deleteSettings,
 		`DELETE FROM plugins_derived_secrets WHERE plugin=?`,
 		`DELETE FROM plugins_setup WHERE plugin=?`,
 		`DELETE FROM plugins_kv WHERE plugin=?`,
@@ -1541,8 +1578,10 @@ func (s *storage) purge(ctx context.Context, plugin string) error {
 		if _, err := s.db.ExecContext(ctx, q, plugin); err != nil {
 			return err
 		}
+		if q == deleteSettings {
+			defer s.settingsChanged(ctx)
+		}
 	}
-	s.settingsRevision.Add(1)
 	return nil
 }
 

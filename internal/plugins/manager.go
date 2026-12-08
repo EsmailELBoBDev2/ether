@@ -33,6 +33,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/safefetch"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Backends are the Ether services host calls end in. Any may be nil; the
@@ -318,6 +319,21 @@ func New(deps Deps) (*Manager, error) {
 		aiSearchCache:     map[string]map[string]aiSearchCacheEntry{},
 		aiSearchInflight:  map[string]*aiSearchFlight{},
 	}
+	// Bound staleness if a shared database write comes from an older node or
+	// its notification is lost. A healthy cluster invalidates immediately.
+	if deps.Bus != nil || store.DialectOf(deps.DB) == store.Postgres {
+		m.store.settingsCacheTTL = 5 * time.Second
+	}
+	if deps.Bus != nil {
+		m.store.publishSettingsChange = func(ctx context.Context) {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), clusterbus.PublishTimeout)
+			defer cancel()
+			if err := deps.Bus.Publish(ctx, pluginSettingsInvalidation, []byte(m.busOrigin)); err != nil {
+				m.log.WarnContext(ctx, "publish plugin settings invalidation", "err", err)
+			}
+		}
+	}
+
 	return m, nil
 }
 
@@ -401,7 +417,10 @@ func (m *Manager) isLeader() bool {
 	return m.deps.IsLeader()
 }
 
+const pluginSettingsInvalidation = "invalidate:plugin-settings"
+
 func (m *Manager) broadcast(ctx context.Context) {
+	m.store.invalidateSettings()
 	if m.deps.OnRecordsChanged != nil {
 		m.deps.OnRecordsChanged()
 	}
@@ -416,10 +435,19 @@ func (m *Manager) SubscribeInvalidations() func() {
 	if m.deps.Bus == nil {
 		return func() {}
 	}
-	return m.deps.Bus.Subscribe("invalidate:plugins", func(origin []byte) {
+	unsubscribeSettings := m.deps.Bus.Subscribe(pluginSettingsInvalidation, func(origin []byte) {
+		if string(origin) != m.busOrigin {
+			m.store.invalidateSettings()
+		}
+	})
+	unsubscribeResync := m.deps.Bus.Subscribe(clusterbus.TopicResync, func([]byte) {
+		m.store.invalidateSettings()
+	})
+	unsubscribePlugins := m.deps.Bus.Subscribe("invalidate:plugins", func(origin []byte) {
 		if m.busOrigin != "" && string(origin) == m.busOrigin {
 			return
 		}
+		m.store.invalidateSettings()
 		if m.deps.OnRecordsChanged != nil {
 			defer m.deps.OnRecordsChanged()
 		}
@@ -482,6 +510,11 @@ func (m *Manager) SubscribeInvalidations() func() {
 			}
 		}
 	})
+	return func() {
+		unsubscribePlugins()
+		unsubscribeSettings()
+		unsubscribeResync()
+	}
 }
 
 // List returns every installed plugin.

@@ -658,12 +658,34 @@ func (i *instance) prefetchSeriesFacts(r *http.Request, viewer *frontend.Viewer,
 }
 
 // fillSeriesTitles copies each episode or season's show title onto the row
-// when the list item did not carry it. One lookup serves each distinct show.
+// when the list item did not carry it. A batch serves the page.
 func (i *instance) fillSeriesTitles(r *http.Request, viewer *frontend.Viewer, titles []frontend.Title) {
 	if i == nil || r == nil || viewer == nil || i.host.Experience == nil {
 		return
 	}
 	names := map[frontend.RatingKey]string{}
+	if batch, ok := i.host.Experience.(frontend.TitleBatchReader); ok {
+		var keys []frontend.RatingKey
+		for _, title := range titles {
+			if title.ShowTitle != "" || (title.Type != "episode" && title.Type != "season") {
+				continue
+			}
+			show := parentShowKey(title)
+			if _, seen := names[show]; show.IsPluginKey() && !seen {
+				keys = append(keys, show)
+				names[show] = ""
+			}
+		}
+		if len(keys) > 0 {
+			parents, _ := batch.BatchTitles(r.Context(), viewer, keys)
+			for _, parent := range parents {
+				if parent.Title != "" && (parent.Type == "" || parent.Type == "show") {
+					names[parent.Key] = parent.Title
+					i.rememberSeriesStudio(r, parent.Key, parent.Studios)
+				}
+			}
+		}
+	}
 	for n := range titles {
 		title := &titles[n]
 		if title.ShowTitle != "" || (title.Type != "episode" && title.Type != "season") {
@@ -1527,10 +1549,9 @@ func (i *instance) prefetchParentArtwork(r *http.Request, titles []frontend.Titl
 	if len(shows) == 0 {
 		return
 	}
-	// A series the batch did not sign is left to cachedShowArtwork, which
-	// signs it alone as before.
-	for key, art := range i.gridImagesFor(r, shows) {
-		cache[key] = art
+	signed := i.gridImagesFor(r, shows)
+	for _, show := range shows {
+		cache[show.Key] = signed[show.Key]
 	}
 }
 

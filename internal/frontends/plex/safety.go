@@ -346,15 +346,36 @@ type seriesRowsKey struct{}
 // rows preloads the series into its title cache instead.
 func (s *Server) withSeriesRows(ctx context.Context, u *frontend.User, ts []frontend.Title) context.Context {
 	have, _ := ctx.Value(seriesRowsKey{}).(map[frontend.RatingKey]frontend.Title)
-	var shows []frontend.RatingKey
+	var shows, pluginShows []frontend.RatingKey
 	seen := map[frontend.RatingKey]bool{}
 	for i := range ts {
 		if k := ts[i].ShowKey; k != 0 && !seen[k] {
 			seen[k] = true
 			if _, ok := have[k]; !ok {
-				shows = append(shows, k)
+				if k.IsPluginKey() {
+					pluginShows = append(pluginShows, k)
+				} else {
+					shows = append(shows, k)
+				}
 			}
 		}
+	}
+	if batch, ok := s.exp().(frontend.TitleBatchReader); ok && len(pluginShows) > 0 {
+		parents, _ := batch.BatchTitles(ctx, u, pluginShows)
+		merged := make(map[frontend.RatingKey]frontend.Title, len(have)+len(pluginShows))
+		for k, t := range have {
+			merged[k] = t
+		}
+		for _, k := range pluginShows {
+			merged[k] = frontend.Title{}
+		}
+		for _, t := range parents {
+			if sec, ok := s.sectionForLibraryCtx(ctx, t.LibraryID); t.LibraryID == 0 || ok && s.canSeeSectionCtx(ctx, u, sec.ID) {
+				merged[t.Key] = t
+			}
+		}
+		have = merged
+		ctx = context.WithValue(ctx, seriesRowsKey{}, have)
 	}
 	if len(shows) == 0 {
 		return ctx
@@ -383,6 +404,9 @@ func (s *Server) withSeriesRows(ctx context.Context, u *frontend.User, ts []fron
 func (s *Server) seriesTitle(ctx context.Context, key frontend.RatingKey) (*frontend.Title, error) {
 	if rows, _ := ctx.Value(seriesRowsKey{}).(map[frontend.RatingKey]frontend.Title); rows != nil {
 		if t, ok := rows[key]; ok {
+			if t.Key == 0 {
+				return nil, frontend.ErrNotFound
+			}
 			return &t, nil
 		}
 	}

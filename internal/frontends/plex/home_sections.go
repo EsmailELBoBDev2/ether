@@ -1179,6 +1179,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	allRows = append(allRows, playlistRows...)
 	if composed {
 		allRows = s.arrangeScopedHomeRows(ctx, pr, allRows, layoutIDs, layoutTitles, rowSections, onlySection, excludeContinue)
+		if onlySection == 0 && !shelves {
+			allRows = mergeLibraryPieces(allRows, layoutIDs)
+		}
 		if excludeContinue {
 			delete(served, "home.continue")
 			delete(served, "home.ondeck")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
@@ -281,51 +282,37 @@ func TestIssue624FirstPlayDualAudioDirectPlay(t *testing.T) {
 	}
 }
 
-// TestIssue624EstimatedPlaceholderWithPresumedLanguageStillIgnored proves that
-// even when an estimated release track carries a presumed language (e.g. from
-// release-name heuristics or a legacy estimate) at index 1, sending that
-// pre-probe ID back is treated as no explicit choice and resolves to the
-// viewer's preferred language on the real probed file.
-func TestIssue624EstimatedPlaceholderWithPresumedLanguageStillIgnored(t *testing.T) {
+func TestIssue624ColdIOSPublishesOnlyProbedAudioOrder(t *testing.T) {
 	placeholder := issue624PlaceholderInfo()
-	placeholder.Streams[1].Language = "pt" // presumed language on estimated track 1
-	probed := issue624ProbedDualAudio("pt")
-	f, _ := newIssue624Fixture(t, placeholder, probed, "usenet-624-est", "Movie.2017.1080p.DUAL-DM", false)
+	probed := issue624ProbedDualAudio("pl")
+	placeholder.Streams = append(placeholder.Streams[:1], probed.Streams[1], probed.Streams[2])
+	placeholder.Streams[1].Language, placeholder.Streams[2].Language = "en", "pl"
+	f, _ := newIssue624Fixture(t, placeholder, probed, "usenet-624-est", "Movie.2017.1080p.ENG.POL", false)
 	key := fightClub.Key.String()
+	path := "/library/metadata/" + key
 	hdr := []string{
-		"X-Plex-Product", "Plex for Apple TV",
-		"X-Plex-Platform", "tvOS",
-		"X-Plex-Client-Identifier", "atv-624-est",
-		"X-Plex-Session-Identifier", "play-atv-624-est",
+		"X-Plex-Product", "Plex for iOS",
+		"X-Plex-Platform", "iOS",
+		"X-Plex-Client-Identifier", "ios-624-est",
+		"X-Plex-Session-Identifier", "play-ios-624-est",
+	}
+	uri := url.QueryEscape("server://" + f.srv.identity().MachineIdentifier + "/com.plexapp.plugins.library" + path)
+	queue := f.request(t, http.MethodPost, "/playQueues?type=video&uri="+uri, headerMap(hdr...))
+	for _, rec := range []*httptest.ResponseRecorder{queue, f.get(t, path, hdr...)} {
+		if rec.Code != http.StatusOK || len(audioTags(rec.Body.String())) != 0 {
+			t.Fatalf("cold response should omit guessed tracks: %d %s", rec.Code, rec.Body.String())
+		}
 	}
 
-	preMeta := f.get(t, "/library/metadata/"+key, hdr...)
-	estID := streamAttr(audioTags(preMeta.Body.String())[0], "id")
-	if estID == "" {
-		t.Fatalf("missing estimated stream id:\n%s", preMeta.Body.String())
-	}
-
-	// Returning the estimated stream ID on /decision (or PUT) must NOT pin
-	// Portuguese; viewer preference (English) must win on the real streams.
-	dec := f.get(t, "/video/:/transcode/universal/decision?path=/library/metadata/"+key+
-		"&directPlay=0&directStream=1&protocol=hls&session=s624-est&audioStreamID="+estID, hdr...)
-	if dec.Code != http.StatusOK {
-		t.Fatalf("decision %d: %s", dec.Code, dec.Body.String())
-	}
-	if f.trans.lastOpts.AudioStream != 2 {
-		t.Fatalf("estimated stream ID overrode English preference: AudioStream=%d", f.trans.lastOpts.AudioStream)
-	}
-
-	// Follow-up start.m3u8 (even echoing the stale placeholder ID) must also
-	// deliver English (stream 2), never track 1.
-	start := f.get(t, "/video/:/transcode/universal/start.m3u8?path=/library/metadata/"+key+
-		"&directPlay=0&directStream=1&protocol=hls&session=s624-est&audioStreamID="+estID, hdr...)
-	if start.Code != http.StatusOK {
-		t.Fatalf("start.m3u8 %d: %s", start.Code, start.Body.String())
-	}
-	hs := f.trans.sessions["s624-est"]
-	if hs == nil || hs.req.Decision.AudioStream != 2 {
-		t.Fatalf("start.m3u8 audio = %+v, want stream 2 (English)", hs)
+	dec := f.get(t, "/video/:/transcode/universal/decision?path="+path+
+		"&hasMDE=1&directPlay=1&directStream=1&mediaIndex=0&partIndex=0&protocol=hls&session=s624-est", hdr...)
+	body := dec.Body.String()
+	tracks := selectedMediaAudioTags(body)
+	if dec.Code != http.StatusOK || !strings.Contains(body, `decision="directplay"`) || len(tracks) != 2 ||
+		streamAttr(tracks[0], "languageCode") != "pol" || streamAttr(tracks[0], "index") != "1" ||
+		streamAttr(tracks[1], "languageCode") != "eng" || streamAttr(tracks[1], "index") != "2" ||
+		streamAttr(tracks[1], "selected") != "1" {
+		t.Fatalf("decision should publish the probed order with English selected: %d %s", dec.Code, body)
 	}
 }
 
@@ -337,6 +324,8 @@ func TestIssue624EstimatedPlaceholderWithPresumedLanguageStillIgnored(t *testing
 func TestIssue624StartUpgradesEstimatedDecisionOnceProbed(t *testing.T) {
 	placeholder := issue624PlaceholderInfo()
 	probed := issue624ProbedDualAudio("pt")
+	placeholder.Streams[1].Language = "en"
+	placeholder.Streams = append(placeholder.Streams, core.StreamInfo{Index: 2, Type: "audio", Codec: "aac", Language: "pt"})
 	f := newFixture()
 	defer f.srv.Close()
 	f.playback.info = placeholder
@@ -366,8 +355,8 @@ func TestIssue624StartUpgradesEstimatedDecisionOnceProbed(t *testing.T) {
 	// Decision runs while session info is still estimated (audio stream 1).
 	dec := f.get(t, "/video/:/transcode/universal/decision?path=/library/metadata/"+key+
 		"&directPlay=0&directStream=1&protocol=hls&session=s624-late", hdr...)
-	if dec.Code != http.StatusOK {
-		t.Fatalf("decision %d: %s", dec.Code, dec.Body.String())
+	if dec.Code != http.StatusOK || len(audioTags(dec.Body.String())) != 0 {
+		t.Fatalf("estimated decision should omit guessed tracks: %d %s", dec.Code, dec.Body.String())
 	}
 	if f.trans.lastOpts.AudioStream != 1 {
 		t.Fatalf("estimated decision audio = %d, want 1", f.trans.lastOpts.AudioStream)

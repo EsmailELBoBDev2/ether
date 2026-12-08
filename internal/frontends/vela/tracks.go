@@ -46,7 +46,11 @@ func (i *instance) playbackTracks(ctx context.Context, access frontend.SessionAc
 			}
 		}
 	}
+	hideAudio := frontend.HideEstimatedAudioTracks(media)
 	for _, track := range media.Streams {
+		if hideAudio && track.Type == "audio" {
+			continue
+		}
 		if track.Type != "audio" && track.Type != "subtitle" {
 			continue
 		}
@@ -122,9 +126,10 @@ func sourceTrack(track frontend.StreamInfo) object {
 // Downloads only offer subtitles the client can read from the original bytes.
 func offlineDownloadTracks(media frontend.MediaInfo, formats []string) ([]object, []object) {
 	audio, subs := []object{}, []object{}
+	hideAudio := frontend.HideEstimatedAudioTracks(media)
 	for _, track := range media.Streams {
 		switch {
-		case track.Type == "audio":
+		case track.Type == "audio" && !hideAudio:
 			audio = append(audio, sourceTrack(track))
 		case track.Type == "subtitle" && !track.External && supportsEmbeddedSubtitle(track.Codec, formats):
 			t := sourceTrack(track)

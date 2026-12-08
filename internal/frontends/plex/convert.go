@@ -1383,7 +1383,11 @@ func (s *Server) renderStreams(key frontend.RatingKey, partID int64, info fronte
 			slotCounts[slot]++
 		}
 	}
+	hideAudio := frontend.HideEstimatedAudioTracks(info)
 	for i, st := range info.Streams {
+		if hideAudio && st.Type == "audio" {
+			continue
+		}
 		id := s.assignStream(context.Background(), u, frontend.StreamBinding{
 			Key: key, PartID: partID, Index: i, Info: st, Estimated: info.Estimated,
 			DistinguishSubtitleIndex: slotCounts[subtitleSlots[i]] > 1,

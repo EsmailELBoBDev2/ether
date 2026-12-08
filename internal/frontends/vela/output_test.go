@@ -49,6 +49,12 @@ func TestVelaPlaybackOutputInvariants(t *testing.T) {
 		if delivery["kind"] != "external" || delivery["format"] != "webvtt-window" || delivery["url"] != subs[1]["url"] || subs[1]["codec"] != "webvtt" {
 			t.Fatal(subs[1])
 		}
+		media.Estimated = true
+		estimatedAudio, _, estimatedSelected, _ := i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, d, -1, true, []string{"pgs", "ass"}, true)
+		if len(estimatedAudio) != 0 || estimatedSelected != "" {
+			t.Fatal(estimatedAudio, estimatedSelected)
+		}
+		media.Estimated = false
 		d.AudioStream = 7
 		d.AudioCopy = true
 		audio, subs, _, selected = i.playbackTracks(context.Background(), frontend.SessionAccess{}, "s", media, d, -1, true, []string{"pgs", "ass"}, true)

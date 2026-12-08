@@ -171,7 +171,7 @@ func (i *instance) shapeLiveMediaSource(source map[string]any, id, name, liveStr
 	if opened {
 		source["LiveStreamId"] = liveStreamID
 		source["TranscodingUrl"] = transcodingURL
-		source["MediaStreams"] = i.mediaStreams(media.Streams)
+		source["MediaStreams"] = i.mediaStreams(publishedMediaStreams(media))
 	}
 }
 

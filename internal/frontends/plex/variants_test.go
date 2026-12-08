@@ -115,7 +115,7 @@ func mkVariant(id, label, edition string, auto bool, height int, vcodec, acodec 
 	}
 	info := core.MediaInfo{
 		Container: "mkv", Duration: 139 * time.Minute, Size: 8_000_000_000, BitrateKbps: kbps, Estimated: true,
-		Streams: []core.StreamInfo{video, {Index: 1, Type: "audio", Codec: acodec, Language: "en", Channels: 6, SampleRate: 48000, Default: true}},
+		Streams: []core.StreamInfo{video, {Index: 1, Type: "audio", Codec: acodec, Channels: 6, SampleRate: 48000, Default: true}},
 	}
 	return core.ReleaseVariant{ID: id, Label: label, Edition: edition, Auto: auto, Release: core.Release{ID: id}, Info: info}
 }

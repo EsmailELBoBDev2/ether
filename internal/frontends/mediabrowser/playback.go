@@ -1141,7 +1141,7 @@ func mediaSourceDTO(id string, media frontend.MediaInfo) map[string]any {
 		// Jellyfin's strict SDK requires a boolean. Until the broker exposes
 		// version-scoped marker status, use the conservative false fallback.
 		"RequiresOpening": false, "RequiresClosing": false, "RequiresLooping": false, "SupportsProbing": !media.Estimated && len(media.Streams) > 0, "TranscodingSubProtocol": "http", "HasSegments": false,
-		"Formats": []string{}, "MediaAttachments": []any{}, "RequiredHttpHeaders": map[string]string{}, "MediaStreams": mediaStreams(media.Streams),
+		"Formats": []string{}, "MediaAttachments": []any{}, "RequiredHttpHeaders": map[string]string{}, "MediaStreams": mediaStreams(publishedMediaStreams(media)),
 	}
 	if size := mediaSourceSize(media); size > 0 {
 		source["Size"] = size
@@ -1164,8 +1164,17 @@ func mediaSourceSize(media frontend.MediaInfo) int64 {
 
 func (i *instance) mediaSourceDTO(id string, media frontend.MediaInfo) map[string]any {
 	source := mediaSourceDTO(id, media)
-	source["MediaStreams"] = i.mediaStreams(media.Streams)
+	source["MediaStreams"] = i.mediaStreams(publishedMediaStreams(media))
 	return source
+}
+
+func publishedMediaStreams(media frontend.MediaInfo) []frontend.StreamInfo {
+	if !frontend.HideEstimatedAudioTracks(media) {
+		return media.Streams
+	}
+	return slices.DeleteFunc(slices.Clone(media.Streams), func(stream frontend.StreamInfo) bool {
+		return stream.Type == "audio"
+	})
 }
 
 func (i *instance) mediaStreams(streams []frontend.StreamInfo) []any {

@@ -264,6 +264,10 @@ func TestDetailConformsToPMS(t *testing.T) {
 				defer f.srv.Close()
 				f.catalog.titles[burbs.Key] = burbs
 				f.playback.info = burbsInfo
+				f.srv.setPlayback(&listProbePlayback{
+					Playback: f.playback,
+					warm:     map[core.RatingKey]core.MediaInfo{burbs.Key: burbsInfo},
+				})
 				// This synthetic related item occupies Hellbender's row in the recording.
 				storePlexOverlay(t, f.srv.runtimeDB(), fightClub.Key, plexMetaGUID, plexmeta.Overlay{Slug: "hellbender"})
 				related := fightClub
@@ -354,6 +358,12 @@ func TestTVConformsToPMS(t *testing.T) {
 					f.catalog.children[nineShow.Key] = []core.RatingKey{nineS1.Key}
 					f.catalog.children[nineS1.Key] = []core.RatingKey{nineE1.Key}
 					f.playback.info = nineInfo
+					if !strings.HasSuffix(template, "/children") {
+						f.srv.setPlayback(&listProbePlayback{
+							Playback: f.playback,
+							warm:     map[core.RatingKey]core.MediaInfo{nineE1.Key: nineInfo},
+						})
+					}
 					target := strings.NewReplacer("{{showKey}}", nineShow.Key.String(), "{{seasonKey}}", nineS1.Key.String(), "{{episodeKey}}", nineE1.Key.String()).Replace(template)
 					hdr := []string{"Accept", "application/xml"}
 					if jsonMode {

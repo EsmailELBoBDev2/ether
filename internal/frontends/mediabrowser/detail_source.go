@@ -88,7 +88,9 @@ func (i *instance) completeDetailSources(r *http.Request, dto map[string]any, de
 	for n, raw := range sources {
 		source := raw.(map[string]any)
 		if n == 0 && len(detail.Tracks) > 0 && (!hasMediaStreams(source) || (!detail.TracksEstimated && source["SupportsProbing"] != true)) {
-			source["MediaStreams"] = i.mediaStreams(detail.Tracks)
+			source["MediaStreams"] = i.mediaStreams(publishedMediaStreams(frontend.MediaInfo{
+				Streams: detail.Tracks, Estimated: detail.TracksEstimated,
+			}))
 		}
 		i.completeFileSource(r, source, detail.Title, path)
 		if n == 0 {

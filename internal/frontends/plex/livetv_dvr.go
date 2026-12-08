@@ -626,6 +626,11 @@ func (s *Server) handleDVRPrefs(w http.ResponseWriter, r *http.Request) {
 		s.writeDVRError(w, r, err)
 		return
 	}
+	if change != nil {
+		// PMS returns the updated DVR resource after a preference write.
+		s.handleLiveDVRs(w, r)
+		return
+	}
 	settings := dvrPaddingSettings(recordingLabels(r), opts)
 	s.write(w, r, &dvrResponse{Size: len(settings), Setting: settings})
 }

@@ -89,6 +89,10 @@ func TestLiveDVRSubscriptionWire(t *testing.T) {
 	if !strings.Contains(providers(), `"flavor":"record"`) {
 		t.Fatal("recording provider feature missing")
 	}
+	prefs := f.request(t, http.MethodPut, "/livetv/dvrs/1/prefs?startOffsetMinutes=2", headers)
+	if prefs.Code != http.StatusOK || !strings.Contains(prefs.Body.String(), `"Dvr"`) {
+		t.Fatalf("DVR preference write: %d %s", prefs.Code, prefs.Body)
+	}
 	const path = "/media/subscriptions"
 	template := path + "/template?guid=" + url.QueryEscape("ether://livetv/"+rows[0].ID)
 	resp := f.request(t, http.MethodGet, template, headers)

@@ -684,6 +684,19 @@ func (e *Engine) Refresh(ctx context.Context, user *core.User) error {
 	if err := e.Rebuild(ctx, user); err != nil {
 		return err
 	}
+	// A taste correction saved just before queues its own background build,
+	// and pages show the generic model while it is pending. Wait for it so
+	// the refreshed viewer's next page uses their rebuilt model.
+	e.mu.Lock()
+	pending := e.flights[user.ID]
+	e.mu.Unlock()
+	if pending != nil {
+		select {
+		case <-pending.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	e.clearPageModel(user.ID)
 	e.clearPresentation(user.ID)
 	return nil

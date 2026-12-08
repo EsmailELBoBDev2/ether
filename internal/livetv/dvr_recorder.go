@@ -110,7 +110,11 @@ func (r *dvrRecorder) run(parent context.Context) {
 		return
 	}
 	if err := s.DVRRecordAccess(ctx, user); err != nil {
-		r.fail(bg, "the viewer can no longer record Live TV")
+		if r.job.RecordingID != "" {
+			r.finishInterrupted(bg)
+		} else {
+			r.fail(bg, "the viewer can no longer record Live TV")
+		}
 		return
 	}
 	if reason := r.d.preflight(ctx, r.job); reason != "" {
@@ -265,6 +269,11 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			return nil
 		}
 		if now.Sub(leaseAt) >= dvrLeaseFor/4 {
+			if err := s.DVRRecordAccess(ctx, user); errors.Is(err, ErrDVRNotAllowed) {
+				prog.lastErr = "the viewer can no longer record Live TV"
+				prog.gaps++
+				return nil
+			}
 			ok, err := r.d.store.AcquireLease(bg, r.job.ID, r.d.holder, now.Add(dvrLeaseFor))
 			if err != nil || !ok {
 				return errDVRLeaseLost

@@ -124,16 +124,37 @@ func (s *Server) metadataKeys(ctx, lookupParent context.Context, raw string) ([]
 	return keys, nil
 }
 
-// handleMetadataGUIDPath answers /library/metadata/plex://{type}/{id}[,...]:
-// the identities' slashes keep the path off the {key} route.
+// handleMetadataGUIDPath handles canonical Plex GUIDs whose slashes keep
+// them off the numeric metadata routes.
 func (s *Server) handleMetadataGUIDPath(w http.ResponseWriter, r *http.Request) {
 	rctx := chi.RouteContext(r.Context())
 	if rctx == nil {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
-	rctx.URLParams.Add("key", strings.TrimPrefix(r.URL.Path, "/library/metadata/"))
+	raw := strings.TrimPrefix(r.URL.Path, "/library/metadata/")
+	if guid, ok := strings.CutSuffix(raw, "/children"); ok {
+		rctx.URLParams.Add("key", guid)
+		s.handleChildren(w, r)
+		return
+	}
+	rctx.URLParams.Add("key", raw)
 	s.handleMetadata(w, r)
+}
+
+func (s *Server) childrenKey(r *http.Request) (frontend.RatingKey, error) {
+	raw := chi.URLParam(r, "key")
+	if !strings.Contains(raw, "://") && !strings.Contains(raw, "%") {
+		return keyParam(r)
+	}
+	keys, err := s.metadataKeys(r.Context(), r.Context(), raw)
+	if err != nil {
+		return 0, err
+	}
+	if len(keys) != 1 {
+		return 0, frontend.ErrNotFound
+	}
+	return keys[0], nil
 }
 
 func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
@@ -678,18 +699,18 @@ func (s *Server) projectDetailBlocks(ctx context.Context, pr *Request, t *fronte
 	if memo == nil {
 		memo = showEpisodes{}
 	}
-	if children && t.Type == frontend.TypeShow {
-		if t.Key.IsPluginKey() {
-			if kids, err := s.kindChildrenForParent(ctx, pr, t); err == nil {
-				base, _ := s.kindSectionBaseForTitle(t)
-				rendered := s.renderTitles(ctx, pr, kids, renderOpts{media: true, inSection: true, storedOnly: true, skipLeafCounts: true})
-				for i := range rendered {
-					rendered[i].Type = kindTypeForBase(base, rendered[i].Type, &kids[i])
-				}
-				md.Children = &model.Children{Size: len(rendered), Metadata: rendered}
+	if children && t.Type == frontend.TypeShow && t.Key.IsPluginKey() {
+		if kids, err := s.kindChildrenForParent(ctx, pr, t); err == nil {
+			base, _ := s.kindSectionBaseForTitle(t)
+			rendered := s.renderTitles(ctx, pr, kids, renderOpts{media: true, inSection: true, storedOnly: true, skipLeafCounts: true})
+			for i := range rendered {
+				rendered[i].Type = kindTypeForBase(base, rendered[i].Type, &kids[i])
 			}
-		} else if kids, err := s.metadataChildren(ctx, pr, t.Key); err == nil {
-			rendered := s.renderTitles(ctx, pr, kids, renderOpts{media: true, inSection: true, skipLeafCounts: t.Type == frontend.TypeShow})
+			md.Children = &model.Children{Size: len(rendered), Metadata: rendered}
+		}
+	} else if children && !t.Key.IsPluginKey() && (t.Type == frontend.TypeShow || t.Type == frontend.TypeSeason) {
+		if kids, err := s.metadataChildren(ctx, pr, t.Key); err == nil {
+			rendered := s.renderTitles(ctx, pr, kids, renderOpts{media: true, inSection: true, skipLeafCounts: true})
 			if t.Type == frontend.TypeShow {
 				s.applyLeafCounts(ctx, pr, rendered, kids, memo)
 			}
@@ -916,7 +937,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
 	startDetailPageWait(pr)
-	k, err := keyParam(r)
+	k, err := s.childrenKey(r)
 	if err != nil {
 		writeHTTPError(w, http.StatusNotFound)
 		return
@@ -1049,6 +1070,11 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
+	// Establish the visible collection before computing offsets and totals.
+	// Rendering must use that same set even if availability changes.
+	ctx = withStoredPolicy(ctx)
+	kids = s.openableTitles(ctx, pr.User, kids, shelfContainsAll(ctx, kids))
+	opts := renderOpts{media: true, inSection: true, membershipChecked: true, skipLeafCounts: parent.Type == frontend.TypeShow}
 	future := s.scheduledEpisodes(ctx, pr, k)
 	kids = appendScheduled(kids, future)
 	lo, hi := pr.window(len(kids))
@@ -1059,7 +1085,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(future) == 0 {
-		mc.Metadata = s.renderTitles(ctx, pr, page, renderOpts{media: true, inSection: true, skipLeafCounts: parent.Type == frontend.TypeShow})
+		mc.Metadata = s.renderTitles(ctx, pr, page, opts)
 	} else {
 		// Batch ordinary rendering without ever passing placeholders to media
 		// generation, then restore the canonical episode order.
@@ -1075,7 +1101,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		rendered := s.renderTitles(ctx, pr, aired, renderOpts{media: true, inSection: true, skipLeafCounts: parent.Type == frontend.TypeShow})
+		rendered := s.renderTitles(ctx, pr, aired, opts)
 		byKey := make(map[string]model.Metadata, len(rendered))
 		for _, md := range rendered {
 			byKey[md.RatingKey] = md

@@ -445,6 +445,12 @@ const identityExists = `EXISTS (SELECT 1 FROM plexguid_identity i WHERE i.rating
 // staleCreditsRule marks proofs predating mandatory year verification (rule 2).
 const staleCreditsRule = `EXISTS (SELECT 1 FROM plexguid_identity i WHERE i.rating_key=m.rating_key AND i.guid=m.guid AND i.credits_rule<>2)`
 
+// childGUIDCollision uses the reverse GUID index. If the reverse route
+// cannot identify a unique child, the forward route must fall back to its
+// local GUID as well. Reverify both claimants through their parent trees.
+var childGUIDCollision = `(` + verifiedKeyKind + ` IN (3,4) AND m.guid<>'' AND EXISTS
+ (SELECT 1 FROM plexguid_mappings peer WHERE peer.guid=m.guid AND peer.rating_key<>m.rating_key))`
+
 // identityCurrent is true when the mapping row carries a current rule-2 proof.
 const identityCurrent = `EXISTS (SELECT 1 FROM plexguid_identity i WHERE i.rating_key=m.rating_key AND i.guid=m.guid AND i.credits_rule=2)`
 
@@ -541,12 +547,12 @@ func (s *Service) queueRepair(k core.RatingKey) bool {
 // Cached returns only current proofs and queues older ones without network I/O.
 func (s *Service) Cached(ctx context.Context, k core.RatingKey) string {
 	var guid string
-	var hasIdentity, staleCredits bool
-	_ = s.db.QueryRowContext(ctx, `SELECT m.guid, `+identityExists+`, `+staleCreditsRule+` FROM plexguid_mappings m WHERE m.rating_key=? AND m.checked_at>? AND `+identityVerified, int64(k), time.Now().Add(-cacheTTL).Unix()).Scan(&guid, &hasIdentity, &staleCredits)
+	var hasIdentity, staleCredits, collision bool
+	_ = s.db.QueryRowContext(ctx, `SELECT m.guid, `+identityExists+`, `+staleCreditsRule+`, `+childGUIDCollision+` FROM plexguid_mappings m WHERE m.rating_key=? AND m.checked_at>? AND `+identityVerified, int64(k), time.Now().Add(-cacheTTL).Unix()).Scan(&guid, &hasIdentity, &staleCredits, &collision)
 	if guid == "" {
 		return ""
 	}
-	if !hasIdentity || staleCredits {
+	if !hasIdentity || staleCredits || collision {
 		s.enqueuePriority(k)
 		return ""
 	}
@@ -581,7 +587,7 @@ func (s *Service) CachedMany(ctx context.Context, keys []core.RatingKey) map[cor
 		end := min(start+chunkSize, len(uniq))
 		chunk := uniq[start:end]
 		var b strings.Builder
-		b.WriteString(`SELECT m.rating_key,m.guid, ` + identityExists + `, ` + staleCreditsRule + ` FROM plexguid_mappings m WHERE m.rating_key IN (`)
+		b.WriteString(`SELECT m.rating_key,m.guid, ` + identityExists + `, ` + staleCreditsRule + `, ` + childGUIDCollision + ` FROM plexguid_mappings m WHERE m.rating_key IN (`)
 		args := make([]any, 0, len(chunk)+1)
 		for i, k := range chunk {
 			if i > 0 {
@@ -603,14 +609,15 @@ func (s *Service) CachedMany(ctx context.Context, keys []core.RatingKey) map[cor
 			guid         string
 			hasIdentity  bool
 			staleCredits bool
+			collision    bool
 		}
 		var cands []candidate
 		for rows.Next() {
 			var rk int64
 			var guid string
-			var hasIdentity, staleCredits bool
-			if err := rows.Scan(&rk, &guid, &hasIdentity, &staleCredits); err == nil && guid != "" {
-				cands = append(cands, candidate{key: core.RatingKey(rk), guid: guid, hasIdentity: hasIdentity, staleCredits: staleCredits})
+			var hasIdentity, staleCredits, collision bool
+			if err := rows.Scan(&rk, &guid, &hasIdentity, &staleCredits, &collision); err == nil && guid != "" {
+				cands = append(cands, candidate{key: core.RatingKey(rk), guid: guid, hasIdentity: hasIdentity, staleCredits: staleCredits, collision: collision})
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -619,7 +626,7 @@ func (s *Service) CachedMany(ctx context.Context, keys []core.RatingKey) map[cor
 		_ = rows.Close()
 		for _, c := range cands {
 			// Old proofs must be re-verified before being exposed.
-			if !c.hasIdentity || c.staleCredits {
+			if !c.hasIdentity || c.staleCredits || c.collision {
 				s.enqueuePriority(c.key)
 				continue
 			}
@@ -633,7 +640,7 @@ func (s *Service) freshCached(ctx context.Context, k core.RatingKey) (string, bo
 	var cached string
 	var at int64
 	var hasIdentity, staleCredits bool
-	if e := s.db.QueryRowContext(ctx, `SELECT m.guid,m.checked_at, `+identityExists+`, `+staleCreditsRule+` FROM plexguid_mappings m WHERE m.rating_key=? AND (m.guid='' OR `+identityVerified+`) AND (`+verifiedKeyKind+` NOT IN (3,4) OR m.guid='' OR EXISTS (SELECT 1 FROM plexguid_parentage p WHERE p.rating_key=m.rating_key))`, int64(k)).Scan(&cached, &at, &hasIdentity, &staleCredits); e == nil && time.Since(time.Unix(at, 0)) < recheckInterval {
+	if e := s.db.QueryRowContext(ctx, `SELECT m.guid,m.checked_at, `+identityExists+`, `+staleCreditsRule+` FROM plexguid_mappings m WHERE m.rating_key=? AND (m.guid='' OR (`+identityVerified+` AND NOT `+childGUIDCollision+`)) AND (`+verifiedKeyKind+` NOT IN (3,4) OR m.guid='' OR EXISTS (SELECT 1 FROM plexguid_parentage p WHERE p.rating_key=m.rating_key))`, int64(k)).Scan(&cached, &at, &hasIdentity, &staleCredits); e == nil && time.Since(time.Unix(at, 0)) < recheckInterval {
 		// An unproven row on a namesake title is not fresh: it is withheld
 		// until re-verified, which either proves the guid or drops it.
 		if cached != "" && (!hasIdentity || staleCredits) {
@@ -1446,14 +1453,14 @@ func (s *Service) resolveSeason(ctx context.Context, k core.RatingKey) (string, 
 	now := time.Now().Unix()
 	found := ""
 	seen := make(map[int]string)
+	coordinates := make(map[string]int)
 	for _, item := range children {
 		if item.Type != "season" || !validKindGUID(item.GUID, "season") || item.Index == nil || *item.Index < 0 || *item.Index >= 9000 {
 			continue
 		}
-		if prior := seen[*item.Index]; prior != "" && prior != item.GUID {
-			return "", fmt.Errorf("ambiguous Plex season")
+		if err := noteChildGUID(seen, coordinates, *item.Index, item.GUID); err != nil {
+			return "", err
 		}
-		seen[*item.Index] = item.GUID
 	}
 	for n, guid := range seen {
 		sk := core.SeasonKey(showID, n)
@@ -1495,14 +1502,14 @@ func (s *Service) resolveEpisode(ctx context.Context, k core.RatingKey) (string,
 	now := time.Now().Unix()
 	found := ""
 	seen := make(map[int]string)
+	coordinates := make(map[string]int)
 	for _, item := range children {
 		if item.Type != "episode" || !validKindGUID(item.GUID, "episode") || item.Index == nil || *item.Index <= 0 || *item.Index >= 10000 || (item.ParentIndex != nil && *item.ParentIndex != seasonNum) {
 			continue
 		}
-		if prior := seen[*item.Index]; prior != "" && prior != item.GUID {
-			return "", fmt.Errorf("ambiguous Plex episode")
+		if err := noteChildGUID(seen, coordinates, *item.Index, item.GUID); err != nil {
+			return "", err
 		}
-		seen[*item.Index] = item.GUID
 	}
 	for n, guid := range seen {
 		ek := core.EpisodeKey(showID, seasonNum, n)
@@ -1519,4 +1526,17 @@ func (s *Service) resolveEpisode(ctx context.Context, k core.RatingKey) (string,
 		}
 	}
 	return found, nil
+}
+
+// A hierarchy proof requires a one-to-one correspondence between GUIDs and
+// positions. Identical rows can be repeated by the provider's pagination.
+func noteChildGUID(seen map[int]string, coordinates map[string]int, index int, guid string) error {
+	if prior := seen[index]; prior != "" && prior != guid {
+		return ErrAmbiguous
+	}
+	if prior, exists := coordinates[guid]; exists && prior != index {
+		return ErrAmbiguous
+	}
+	seen[index], coordinates[guid] = guid, index
+	return nil
 }

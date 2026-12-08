@@ -130,8 +130,8 @@ func TestTop10TodayPresentBeforeSharedModelLands(t *testing.T) {
 		t.Fatalf("HomeHubsFor missing home.top10.today before shared model landed: %v", hubIDsOf(hubs))
 	}
 
-	// Once the startup generic model lands, withSharedChart switches viewer 1
-	// onto the shared snapshot and subsequent viewer builds skip duplicating it.
+	previewRevision := h.e.PageListingRevision(viewer1.ID, hc.Now)
+	// Publish the shared chart between preview and the next listing.
 	release()
 	if err := waitGenericReady(h.e, ctx); err != nil {
 		t.Fatal(err)
@@ -140,7 +140,14 @@ func TestTop10TodayPresentBeforeSharedModelLands(t *testing.T) {
 	shared := h.e.models[genericID]
 	m1 := h.e.models[viewer1.ID]
 	h.e.mu.Unlock()
-	merged, chartVer := h.e.withSharedChart(m1)
+	if got := h.e.PageListingRevision(viewer1.ID, hc.Now); got != previewRevision {
+		t.Fatalf("chart publication changed the selected page revision: %s -> %s", previewRevision, got)
+	}
+	_, nextChart := h.e.pageModelFor(&viewer1, hc.Now.Add(time.Minute), "")
+	if nextChart != shared {
+		t.Fatal("the next minute did not select the shared chart")
+	}
+	merged, chartVer := withSharedChart(m1, shared)
 	if chartVer != shared.version || len(rowsOfKind(merged, KindTop10Today)) != 1 {
 		t.Fatalf("withSharedChart version = %d (want %d), chart rows = %d", chartVer, shared.version, len(rowsOfKind(merged, KindTop10Today)))
 	}

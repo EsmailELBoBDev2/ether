@@ -199,6 +199,7 @@ type pageModel struct {
 	rules      int64
 	exclusions string
 	model      *userModel
+	shared     *userModel
 }
 
 func (e *Engine) clearPageModel(viewer int64) {
@@ -209,29 +210,30 @@ func (e *Engine) clearPageModel(viewer int64) {
 
 type pageFallbackObserverKey struct{}
 
-func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubContext, exclusions string) *userModel {
+func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubContext, exclusions string) (*userModel, *userModel) {
 	if user.ID <= 0 {
-		return e.modelFor(ctx, user, false)
+		generic := e.modelFor(ctx, user, false)
+		return generic, generic
 	}
-	model := e.pageModelFor(user, hc.Now, exclusions)
+	model, shared := e.pageModelFor(user, hc.Now, exclusions)
 	if pending, ok := ctx.Value(pageFallbackObserverKey{}).(*atomic.Bool); ok && pending != nil && (model == nil || model.generic) {
 		pending.Store(true)
 	}
-	return model
+	return model, shared
 }
 
-func (e *Engine) pageTasteModel(ctx context.Context, user *core.User, hc core.HubContext) *userModel {
+func (e *Engine) pageTasteModel(ctx context.Context, user *core.User, hc core.HubContext) (*userModel, *userModel) {
 	_, exclusions, err := e.exclusions(ctx, user)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	return e.modelForPage(ctx, user, hc, exclusions)
 }
 
-// Share the selected model across clients for the minute. A new viewer can
+// Share the selected model and chart across clients for the minute. A new viewer can
 // use their first personal model as soon as it is ready. During a policy
 // rebuild, keep the generic selection until the next minute.
-func (e *Engine) pageModelFor(user *core.User, at time.Time, exclusions string) *userModel {
+func (e *Engine) pageModelFor(user *core.User, at time.Time, exclusions string) (*userModel, *userModel) {
 	var rules int64
 	if e.opts.CatalogRulesRevision != nil {
 		rules = e.opts.CatalogRulesRevision(user)
@@ -243,19 +245,20 @@ func (e *Engine) pageModelFor(user *core.User, at time.Time, exclusions string) 
 	if selected, ok := e.pageModels[user.ID]; ok &&
 		selected.minute == minute && selected.rules == rules && selected.exclusions == exclusions {
 		e.mu.Unlock()
-		return selected.model
+		return selected.model, selected.shared
 	}
 	pending := e.flights[user.ID]
 	m := e.models[user.ID]
+	shared := e.models[genericID]
 	if pending != nil && pending.fresh || m == nil || m.catalogRulesRevision != rules ||
 		(e.opts.NotInterestedSnapshot != nil && m.preferenceSignature != exclusions) {
-		m = e.models[genericID]
+		m = shared
 	}
 	if m != nil && (!m.generic || pending != nil && pending.fresh) && minute == now.Unix()/60 {
 		if e.pageModels == nil {
 			e.pageModels = make(map[int64]pageModel)
 		}
-		e.pageModels[user.ID] = pageModel{minute, rules, exclusions, m}
+		e.pageModels[user.ID] = pageModel{minute: minute, rules: rules, exclusions: exclusions, model: m, shared: shared}
 	}
 	e.mu.Unlock()
 	if pending == nil && (m == nil || m.generic || now.Sub(m.builtAt) > e.opts.ModelTTL) {
@@ -264,7 +267,7 @@ func (e *Engine) pageModelFor(user *core.User, at time.Time, exclusions string) 
 	if m == nil {
 		e.request(genericID)
 	}
-	return m
+	return m, shared
 }
 
 // PreparePageListing selects the model before a cached listing can bypass
@@ -274,11 +277,9 @@ func (e *Engine) PreparePageListing(ctx context.Context, viewer *core.User, at t
 	if err != nil {
 		return "", err
 	}
-	model := e.pageModelFor(viewer, at, exclusions)
+	model, shared := e.pageModelFor(viewer, at, exclusions)
 	_, intent := e.intentFor(viewer.ID, at)
-	e.mu.Lock()
-	revision := e.pageListingRevisionLocked(at, model)
-	e.mu.Unlock()
+	revision := e.pageListingRevision(at, model, shared)
 	return revision + "." + strconv.FormatUint(intent, 36), nil
 }
 
@@ -288,21 +289,22 @@ func (e *Engine) PageListingRevision(viewer int64, at time.Time) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	m := e.models[viewer]
+	shared := e.models[genericID]
 	if selected, ok := e.pageModels[viewer]; ok && selected.minute == at.Unix()/60 {
-		m = selected.model
+		m, shared = selected.model, selected.shared
 	} else if pending := e.flights[viewer]; m == nil || pending != nil && pending.fresh {
-		m = e.models[genericID]
+		m = shared
 	}
-	return e.pageListingRevisionLocked(at, m)
+	return e.pageListingRevision(at, m, shared)
 }
 
-func (e *Engine) pageListingRevisionLocked(at time.Time, m *userModel) string {
+func (e *Engine) pageListingRevision(at time.Time, m, shared *userModel) string {
 	var version uint64
 	if m != nil {
 		version = m.version
 	}
 	var chart uint64
-	if shared := e.models[genericID]; shared != nil {
+	if shared != nil {
 		chart = shared.version
 	}
 	return at.In(e.loc).Format("2006010215-0700") + "." + strconv.FormatUint(version, 36) + "." + strconv.FormatUint(chart, 36)

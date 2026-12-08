@@ -749,7 +749,7 @@ func (e *Engine) finalizeHomeRowsForSituation(ctx context.Context, user *core.Us
 	// only titles this viewer could plausibly want (toppicks.go), unless the
 	// page pins it and so wants any available additions.
 	var taste *Taste
-	model := e.pageTasteModel(ctx, user, hc)
+	model, _ := e.pageTasteModel(ctx, user, hc)
 	if model != nil {
 		taste = model.taste
 	}
@@ -1213,14 +1213,12 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 		hc.SectionID = e.firstSectionID(ctx, section)
 	}
 	pl := e.planFor(ctx, user.ID, e.sectionFor(section, hc))
-	selected := e.modelForPage(ctx, &user, hc, exclusionSig)
+	selected, shared := e.modelForPage(ctx, &user, hc, exclusionSig)
 	owner, _ := e.ownerRows(ctx, &user, hc, section, pl, false, selected)
 	models := []*userModel{selected}
-	e.mu.Lock()
-	if gm := e.models[genericID]; gm != nil && gm != selected {
-		models = append(models, gm)
+	if shared != nil && shared != selected {
+		models = append(models, shared)
 	}
-	e.mu.Unlock()
 	day := dayOf(hc.Now, e.loc)
 	intent, _ := e.intentFor(user.ID, hc.Now)
 	tune := resolveTuning(pl)
@@ -1230,7 +1228,10 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 		scopedLibrary = core.LibraryID(hc.SectionID)
 	}
 	for _, mod := range models {
-		mod, _ = e.withSharedChart(mod)
+		if mod == nil {
+			continue
+		}
+		mod, _ = withSharedChart(mod, shared)
 		a := &assembly{visit: int64(day), plan: pl, model: mod, user: user, hc: hc, section: section, limit: limit,
 			owner:   append(append([]*candRow{}, owner...), e.pageRows(ctx, pl, mod, owner, &user, section, scopedLibrary)...),
 			allowed: allowed, excluded: excluded, day: day, intent: intent, tune: &tune,

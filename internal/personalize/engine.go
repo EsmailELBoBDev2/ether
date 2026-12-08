@@ -724,13 +724,10 @@ func (e *Engine) hasSharedChart() bool {
 	return e.models[genericID] != nil
 }
 
-// Use one chart snapshot even when viewers' taste models were built at
-// different times. Keep its version in the assembled-page cache key.
-func (e *Engine) withSharedChart(model *userModel) (*userModel, uint64) {
-	e.mu.Lock()
-	shared := e.models[genericID]
-	e.mu.Unlock()
-	if shared == nil {
+// Use the selected chart even when the viewer's taste model was built at
+// a different time. Keep its version in the assembled-page cache key.
+func withSharedChart(model, shared *userModel) (*userModel, uint64) {
+	if model == nil || shared == nil {
 		return model, 0
 	}
 	if model == shared {
@@ -773,16 +770,19 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		e.log.Warn("personalize: recommendation exclusions unavailable", "user", u.ID, "err", exclusionErr)
 		return p
 	}
-	var m *userModel
+	var m, shared *userModel
 	if !wait {
-		m = e.modelForPage(ctx, &u, hc, exclusionSig)
+		m, shared = e.modelForPage(ctx, &u, hc, exclusionSig)
 	} else {
 		m = e.modelFor(ctx, &u, wait)
+		e.mu.Lock()
+		shared = e.models[genericID]
+		e.mu.Unlock()
 	}
 	if m == nil {
 		return p
 	}
-	m, chartVersion := e.withSharedChart(m)
+	m, chartVersion := withSharedChart(m, shared)
 	stats := e.statsFor(ctx)
 	var inprog []core.WatchStatus
 	if section == "" && !m.generic && e.state != nil {

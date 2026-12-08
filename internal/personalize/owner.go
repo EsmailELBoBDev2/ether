@@ -297,10 +297,8 @@ func (e *Engine) appendAbsentPageRows(ctx context.Context, rows []core.HomeRow, 
 	modelLoaded := false
 	getModel := func() *userModel {
 		if !modelLoaded {
-			model = e.pageTasteModel(ctx, user, hc)
-			if model != nil {
-				model, _ = e.withSharedChart(model)
-			}
+			taste, shared := e.pageTasteModel(ctx, user, hc)
+			model, _ = withSharedChart(taste, shared)
 			modelLoaded = true
 		}
 		return model

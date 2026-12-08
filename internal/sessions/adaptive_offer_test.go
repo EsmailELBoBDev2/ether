@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -30,6 +31,7 @@ func TestAdaptiveHLSUnavailableMatchesStart(t *testing.T) {
 		platform string
 		hevc     bool
 		want     string
+		wantErr  error
 	}{
 		{name: "sdr", info: capHDMP4},
 		{name: "uhd", info: capUHD},
@@ -40,6 +42,9 @@ func TestAdaptiveHLSUnavailableMatchesStart(t *testing.T) {
 		{name: "local_android_tv", info: capUHD, platform: "androidtv", want: "local_video_copy"},
 		// HLS cannot copy AV1 here: only the re-decision for HLS finds the encoded ladder.
 		{name: "av1_original", info: av1, want: ""},
+		// AV1 cannot copy into HLS and video transcoding is disabled: the check reports
+		// ErrNotAvailable so rechecks withdraw a stale offer instead of treating it as transient.
+		{name: "av1_video_transcoding_off", info: av1, videoOff: true, wantErr: core.ErrNotAvailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -89,6 +94,12 @@ func TestAdaptiveHLSUnavailableMatchesStart(t *testing.T) {
 			_, startErr := b.StartStream(ctx, access, session.ID, frontend.StreamRequest{Format: frontend.StreamHLS, LazyStart: true, Continuous: true, AdaptiveHLS: true, PrepareOnly: true})
 			if (checkErr != nil) != (startErr != nil) || startErr == nil && (tx.starts != 1 || reason != tx.last.AdaptiveUnavailable) {
 				t.Fatalf("check (%q, %v) differs from the start (%q, %v)", reason, checkErr, tx.last.AdaptiveUnavailable, startErr)
+			}
+			if tc.wantErr != nil {
+				if !errors.Is(checkErr, tc.wantErr) {
+					t.Fatalf("error %v, want %v", checkErr, tc.wantErr)
+				}
+				return
 			}
 			if checkErr != nil || reason != tc.want {
 				t.Fatalf("reason %q (%v), want %q", reason, checkErr, tc.want)

@@ -131,9 +131,12 @@ adaptive track selection enabled and do not pin an initial rendition or send
 a `switch` command in response to bandwidth changes. Explicit path switches
 remain available for manual quality choices. Eligible original files keep
 their direct-play primary. For an opted-in client, Ether also offers an
-`adaptive-hls` path with its own master URL. An offered adaptive path can
-keep `adaptive: true` with `readiness: "on-demand"` and no URL while another
-path is selected. Use `switch` with its `pathId` to return to Automatic.
+`adaptive-hls` path with `readiness: "on-demand"` and no URL until started by
+`switch`, `prepare-fallback`, `tracks`, or server handoff. An offered adaptive
+path keeps `adaptive: true` with `readiness: "on-demand"` and no URL while
+another path is selected, or carries `adaptiveUnavailable: {reason, message}`
+when decisions already prevent a switching set. Use `switch` with its `pathId`
+to switch to Automatic.
 
 `features.adaptiveHLS.serverHandoff` advertises Ether's automatic handoff.
 The playback plan, including plans in SSE events, carries

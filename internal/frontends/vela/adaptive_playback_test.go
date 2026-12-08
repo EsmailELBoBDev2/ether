@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -433,6 +434,144 @@ func TestVelaAdaptivePlaybackPaths(t *testing.T) {
 			call(i.command, object{"kind": "switch", "pathId": adaptivePathID, "sourceGeneration": 2, "seekGeneration": 2})
 			if req := requests[len(requests)-1]; req.Position != 257*time.Second {
 				t.Fatalf("path switch lost observed position: %+v", req)
+			}
+		})
+	}
+}
+
+// Racing an explicit switch to the on-demand adaptive path against a stalling
+// observation handoff must serialize via commandMu and start HLS at most once.
+func TestVelaAdaptiveSwitchAndHandoffRace(t *testing.T) {
+	const reportedTitle = "000000000000000100038d7ea4cf6b8a"
+	for _, winner := range []string{"switch", "handoff"} {
+		t.Run(winner+"_wins", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			output := &adaptiveOutputFixture{outputFixture: outputFixture{rungs: []core.HLSRung{
+				{ID: "base", Bandwidth: 6700000, Width: 1920, Height: 1080},
+				{ID: "720p", Bandwidth: 4600000, Width: 1280, Height: 720},
+			}}}
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var hlsMu sync.Mutex
+			var hlsReqs []frontend.StreamRequest
+			sessions := frontendtest.Sessions{
+				TranscodeForFunc: func(context.Context, string) (core.HLSSession, bool) { return output, true },
+				PlanFunc: func(context.Context, frontend.PlanRequest) (frontend.PlayPlan, error) {
+					return frontend.PlayPlan{
+						ID: "plan", HLS: true, DirectStream: true, Transcoding: true, ETag: "edition",
+						Decision: core.Decision{Kind: core.DecisionDirectPlay, Reason: "original_runtime", VideoCopy: true, AudioCopy: true},
+						Media: core.MediaInfo{Container: "mkv", Duration: time.Hour, BitrateKbps: 8000, Streams: []core.StreamInfo{
+							{Type: "video", Codec: "h264", Width: 1920, Height: 1080},
+							{Type: "audio", Codec: "truehd", Channels: 2},
+						}},
+					}, nil
+				},
+				OpenFunc: func(context.Context, frontend.OpenRequest) (frontend.Session, error) {
+					return frontend.Session{ID: "session"}, nil
+				},
+				StartStreamFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, req frontend.StreamRequest) (string, error) {
+					if req.Format == frontend.StreamDirect {
+						return "/sessions/media/session/grant/file", nil
+					}
+					hlsMu.Lock()
+					first := len(hlsReqs) == 0
+					hlsReqs = append(hlsReqs, req)
+					hlsMu.Unlock()
+					if first {
+						close(entered)
+						<-release
+					}
+					return "/sessions/media/session/grant/master.m3u8", nil
+				},
+			}
+			var gateCalls int
+			var gateReason string
+			var gateErr error
+			gate := adaptiveGateSessions{sessionFake: sessions, calls: &gateCalls, reason: &gateReason, err: &gateErr}
+			i := &instance{ctx: ctx, host: frontend.Host{Identity: identityFake{}, Sessions: brokersessions.BindSurface(gate, "vela"), Capabilities: frontendtest.Capabilities{}}, sessions: map[string]*playSession{}}
+
+			post := func(handler http.HandlerFunc, payload object) *httptest.ResponseRecorder {
+				raw, _ := json.Marshal(payload)
+				r := httptest.NewRequest(http.MethodPost, "/", nil)
+				r.SetPathValue("id", "session")
+				r.Header.Set("Authorization", "Bearer token")
+				r.Header.Set("X-Vela-Device-Id", "device")
+				r = r.WithContext(context.WithValue(r.Context(), bodyKey{}, json.RawMessage(raw)))
+				w := httptest.NewRecorder()
+				handler(w, r)
+				return w
+			}
+
+			initResp := post(i.playback, object{
+				"titleId": reportedTitle, "positionSeconds": 90,
+				"client": object{
+					"device": object{"id": "device", "platform": "ios"}, "hls": true,
+					"videoCodecs": []string{"h264", "hevc"}, "audioCodecs": []string{"aac"},
+					"maxWidth": 1920, "maxHeight": 1080, "features": object{"adaptiveHLS": true},
+					"originalPlayback": object{"version": 1, "range": true, "demuxContainers": []string{"mkv"}, "videoDecoders": []string{"h264"}, "audioDecoders": []string{"truehd", "aac"}},
+				},
+			})
+			if initResp.Code != http.StatusOK {
+				t.Fatalf("playback: %d %s", initResp.Code, initResp.Body.String())
+			}
+
+			switchPayload := object{"kind": "switch", "pathId": adaptivePathID, "atSeconds": 120, "sourceGeneration": 1, "seekGeneration": 1}
+			stallPayload := object{
+				"sourceGeneration": 1, "seekGeneration": 1, "sequence": 1,
+				"positionSeconds": 257, "state": "buffering", "selectedPathId": "primary",
+				"error": object{"class": "transient", "message": "Core startup made no byte, packet or PCM progress for 8 seconds"},
+			}
+
+			firstDone := make(chan *httptest.ResponseRecorder, 1)
+			secondDone := make(chan *httptest.ResponseRecorder, 1)
+			if winner == "switch" {
+				go func() { firstDone <- post(i.command, switchPayload) }()
+				<-entered
+				// Stalling observation sees commandActive and completes without a second HLS start.
+				secondDone <- post(i.observe, stallPayload)
+				close(release)
+			} else {
+				go func() { firstDone <- post(i.observe, stallPayload) }()
+				<-entered
+				// Switch blocks on commandMu until handoff finishes, then rejects with stale_generation.
+				go func() { secondDone <- post(i.command, switchPayload) }()
+				close(release)
+			}
+
+			firstResp := <-firstDone
+			secondResp := <-secondDone
+			if firstResp.Code != http.StatusOK {
+				t.Fatalf("%s failed: %d %s", winner, firstResp.Code, firstResp.Body.String())
+			}
+			if winner == "switch" && secondResp.Code != http.StatusOK {
+				t.Fatalf("concurrent observe failed: %d %s", secondResp.Code, secondResp.Body.String())
+			}
+			if winner == "handoff" && secondResp.Code != http.StatusConflict {
+				t.Fatalf("losing switch got %d, want 409 conflict: %s", secondResp.Code, secondResp.Body.String())
+			}
+
+			hlsMu.Lock()
+			got := append([]frontend.StreamRequest(nil), hlsReqs...)
+			hlsMu.Unlock()
+			if len(got) != 1 {
+				t.Fatalf("expected 1 HLS StartStream, got %d: %+v", len(got), got)
+			}
+			if wantReencode := winner == "handoff"; got[0].ReencodeVideo != wantReencode {
+				t.Fatalf("ReencodeVideo = %v, want %v", got[0].ReencodeVideo, wantReencode)
+			}
+
+			s := i.sessions["session"]
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.plan["selectedPathId"] != adaptivePathID || s.source != 2 || s.seek != 2 {
+				t.Fatalf("unexpected session state: selected=%v gen=%d/%d", s.plan["selectedPathId"], s.source, s.seek)
+			}
+			if winner == "handoff" && s.plan["serverHandoff"] != "completed" {
+				t.Fatalf("handoff winner did not mark serverHandoff completed: %v", s.plan["serverHandoff"])
+			}
+			if winner == "switch" && s.plan["serverHandoff"] != nil {
+				t.Fatalf("switch winner left serverHandoff=%v", s.plan["serverHandoff"])
 			}
 		})
 	}

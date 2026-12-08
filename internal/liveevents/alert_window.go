@@ -2,6 +2,7 @@ package liveevents
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -51,6 +52,8 @@ type trackedAlertWindow struct {
 }
 
 type feedScheduleState struct {
+	schedule          []core.LiveEvent
+	matchedFavorites  []ParsedEntityKey
 	lastScheduleFetch time.Time
 	lastPoll          time.Time
 	nextPollAt        time.Time
@@ -245,14 +248,20 @@ func (s *AlertScheduler) Step(ctx context.Context) (nextWake time.Time, hasWake 
 		st := s.feedState(fk)
 
 		// 1. Schedule discovery: at most 1 fetch per feed per scheduleInterval (1h).
+		refreshed := false
 		if st.lastScheduleFetch.IsZero() || !now.Before(st.lastScheduleFetch.Add(s.scheduleInterval)) {
 			res, fetchErr := s.poller.FetchSchedule(ctx, fk.pluginID, fk.feedID, now.Add(-scheduleLookbackWindow), now.Add(scheduleLookaheadWindow))
-			s.mu.Lock()
 			st.lastScheduleFetch = now
-			s.mu.Unlock()
 			if fetchErr == nil {
-				s.ingestSchedule(ctx, fk, feedFavs, favs, res.Events, now)
+				st.schedule = slices.Clone(res.Events)
+				refreshed = true
 			}
+		}
+		// A favorites change can open a window from the last schedule without
+		// spending another discovery request.
+		if refreshed || !slices.Equal(st.matchedFavorites, feedFavs) {
+			s.ingestSchedule(ctx, fk, feedFavs, favs, st.schedule, now)
+			st.matchedFavorites = feedFavs
 		}
 		considerWake(st.lastScheduleFetch.Add(s.scheduleInterval))
 
@@ -291,6 +300,15 @@ func (s *AlertScheduler) Step(ctx context.Context) (nextWake time.Time, hasWake 
 
 		if pollErr == nil {
 			s.ingestPollEvents(ctx, favs, res.Events, now)
+			// Keep terminal poll results from reopening stale cached windows
+			// when favorites change before the next schedule refresh.
+			for _, ev := range res.Events {
+				if isTerminalEventState(ev.Status.State) {
+					st.schedule = slices.DeleteFunc(st.schedule, func(cached core.LiveEvent) bool {
+						return cached.ID == ev.ID
+					})
+				}
+			}
 		}
 
 		// Re-check whether any windows remain open after processing poll updates

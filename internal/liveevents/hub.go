@@ -745,10 +745,8 @@ func (h *Hub) FetchEvents(ctx context.Context, pluginID, feedID string, q EventQ
 	}
 	h.mu.Unlock()
 
-	callCtx, cancel := context.WithTimeout(h.runCtx, defaultCallTimeout)
-	defer cancel()
 	fullQuery := q.From == "" && q.To == "" && q.League == "" && len(q.IDs) == 0
-	resp, err := h.sfEvents.Do(ctx, callCtx, cacheKey, func(runCtx context.Context) (core.LiveEventsResponse, error) {
+	resp, err := h.sfEvents.Do(ctx, h.runCtx, defaultCallTimeout, cacheKey, func(runCtx context.Context) (core.LiveEventsResponse, error) {
 		// A caller that missed the cache just before an earlier flight
 		// stored its answer must not start a second plugin call.
 		h.mu.Lock()
@@ -893,9 +891,7 @@ func (h *Hub) GetDetail(ctx context.Context, viewer *core.Viewer, eventID string
 	}
 	h.mu.Unlock()
 
-	callCtx, cancel := context.WithTimeout(h.runCtx, defaultCallTimeout)
-	defer cancel()
-	detail, err := h.sfDetail.Do(ctx, callCtx, fullID, func(runCtx context.Context) (core.LiveEventDetail, error) {
+	detail, err := h.sfDetail.Do(ctx, h.runCtx, defaultCallTimeout, fullID, func(runCtx context.Context) (core.LiveEventDetail, error) {
 		res, err := h.callEventDetail(runCtx, info, localID)
 		if err != nil {
 			return core.LiveEventDetail{}, err
@@ -965,9 +961,7 @@ func (h *Hub) getEntities(ctx context.Context, pluginID, feedID, kind, league, q
 	}
 	h.mu.Unlock()
 
-	callCtx, cancel := context.WithTimeout(h.runCtx, defaultCallTimeout)
-	defer cancel()
-	resp, err := h.sfEntities.Do(ctx, callCtx, cacheKey, func(runCtx context.Context) (core.LiveEventEntitiesResponse, error) {
+	resp, err := h.sfEntities.Do(ctx, h.runCtx, defaultCallTimeout, cacheKey, func(runCtx context.Context) (core.LiveEventEntitiesResponse, error) {
 		query := map[string]string{}
 		if v := strings.TrimSpace(kind); v != "" {
 			query["kind"] = v
@@ -1059,9 +1053,7 @@ func (h *Hub) GetStandings(ctx context.Context, pluginID, feedID, league string)
 	}
 	h.mu.Unlock()
 
-	callCtx, cancel := context.WithTimeout(h.runCtx, defaultCallTimeout)
-	defer cancel()
-	resp, err := h.sfStandings.Do(ctx, callCtx, cacheKey, func(runCtx context.Context) (core.LiveEventStandingsResponse, error) {
+	resp, err := h.sfStandings.Do(ctx, h.runCtx, defaultCallTimeout, cacheKey, func(runCtx context.Context) (core.LiveEventStandingsResponse, error) {
 		var query map[string]string
 		if v := strings.TrimSpace(league); v != "" {
 			query = map[string]string{"league": v}
@@ -1348,15 +1340,8 @@ func (h *Hub) deliverAlertLocal(ctx context.Context, viewerID int64, alert core.
 	if h == nil || h.alertHub == nil || h.alertHub.SubscriberCount(viewerID) == 0 {
 		return 0
 	}
-	spoilerFree, _ := h.spoilers.SpoilerFree(ctx, viewerID)
-	if spoilerFree {
-		revealed := false
-		if alert.EventID != "" {
-			revealed, _ = h.spoilers.IsRevealed(ctx, viewerID, alert.EventID)
-		}
-		if !revealed && !AllowAlertWhenSpoilerFree(alert.Kind) {
-			return 0
-		}
+	if !AllowAlertWhenSpoilerFree(alert.Kind) && h.spoilers.maskEvent(ctx, viewerID, alert.EventID) {
+		return 0
 	}
 	return h.alertHub.PublishAlert(viewerID, alert)
 }
@@ -1477,20 +1462,23 @@ func (h *Hub) ApplySpoilers(ctx context.Context, viewer *core.Viewer, events []c
 	for i, ev := range events {
 		out[i] = ev.Clone()
 	}
+	h.maskEvents(ctx, viewer, out)
+	return out
+}
+
+func (h *Hub) maskEvents(ctx context.Context, viewer *core.Viewer, events []core.LiveEvent) {
 	if h == nil || viewer == nil || viewer.ID <= 0 {
-		return out
+		return
 	}
 	spoilerFree, err := h.spoilers.SpoilerFree(ctx, viewer.ID)
-	if err != nil || !spoilerFree {
-		return out
+	if err == nil && !spoilerFree {
+		return
 	}
-	for i := range out {
-		revealed, _ := h.spoilers.IsRevealed(ctx, viewer.ID, out[i].ID)
-		if !revealed {
-			out[i] = MaskEvent(out[i])
+	for i := range events {
+		if err != nil || !h.spoilers.revealed(ctx, viewer.ID, events[i].ID) {
+			events[i] = MaskEvent(events[i])
 		}
 	}
-	return out
 }
 
 func (h *Hub) prepareEventsForViewer(ctx context.Context, viewer *core.Viewer, events []core.LiveEvent) []core.LiveEvent {
@@ -1507,19 +1495,7 @@ func (h *Hub) prepareEventsForViewer(ctx context.Context, viewer *core.Viewer, e
 	if enricher != nil && viewer != nil {
 		enricher(ctx, viewer, out)
 	}
-	if viewer == nil || viewer.ID <= 0 {
-		return out
-	}
-	spoilerFree, err := h.spoilers.SpoilerFree(ctx, viewer.ID)
-	if err != nil || !spoilerFree {
-		return out
-	}
-	for i := range out {
-		revealed, _ := h.spoilers.IsRevealed(ctx, viewer.ID, out[i].ID)
-		if !revealed {
-			out[i] = MaskEvent(out[i])
-		}
-	}
+	h.maskEvents(ctx, viewer, out)
 	return out
 }
 
@@ -1541,12 +1517,7 @@ func (h *Hub) prepareDetailForViewer(ctx context.Context, viewer *core.Viewer, d
 	if viewer == nil || viewer.ID <= 0 {
 		return &out
 	}
-	spoilerFree, err := h.spoilers.SpoilerFree(ctx, viewer.ID)
-	if err != nil || !spoilerFree {
-		return &out
-	}
-	revealed, _ := h.spoilers.IsRevealed(ctx, viewer.ID, out.ID)
-	if !revealed {
+	if h.spoilers.maskEvent(ctx, viewer.ID, out.ID) {
 		out = MaskDetail(out)
 	}
 	return &out
@@ -1727,11 +1698,10 @@ func (h *Hub) runFeedPoller(ctx context.Context, feedKey string) {
 		h.feedLastPolled[feedKey] = h.clock.Now()
 		h.mu.Unlock()
 
-		callCtx, cancel := context.WithTimeout(ctx, defaultCallTimeout)
 		cacheKey := q.canonicalKey(info.PluginID, info.FeedID)
 		var retryAfter time.Duration
 		var pollDelay time.Duration
-		resp, err := h.sfEvents.Do(ctx, callCtx, cacheKey, func(runCtx context.Context) (core.LiveEventsResponse, error) {
+		resp, err := h.sfEvents.Do(ctx, h.runCtx, defaultCallTimeout, cacheKey, func(runCtx context.Context) (core.LiveEventsResponse, error) {
 			res, ra, callErr := h.callFeedEvents(runCtx, info, q)
 			retryAfter = ra
 			if callErr != nil {
@@ -1742,11 +1712,10 @@ func (h *Hub) runFeedPoller(ctx context.Context, feedKey string) {
 			}
 			ttl := h.recordFeedPoll(info, 0, res.NextPollSec, true, nil)
 			pollDelay = ttl
-			h.ingestEvents(info.PluginID, info.FeedID, res.Events, true)
+			h.ingestEvents(info.PluginID, info.FeedID, res.Events, h.IsLeading())
 			h.storeQueryCache(cacheKey, res, ttl)
 			return res, nil
 		})
-		cancel()
 
 		var delay time.Duration
 		if err != nil {

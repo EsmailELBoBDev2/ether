@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/store"
-	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -84,39 +83,14 @@ func validateLookWithAssets(ctx context.Context, assets lookAssetQueryer, l Look
 			}
 		}
 	}
-	lum := func(v string) (float64, error) {
-		if len(v) != 7 || v[0] != '#' {
-			return 0, fmt.Errorf("palette must use #RRGGBB")
-		}
-		b, e := hex.DecodeString(v[1:])
-		if e != nil {
-			return 0, e
-		}
-		x := make([]float64, 3)
-		for i, n := range b {
-			x[i] = float64(n) / 255
-			if x[i] <= .04045 {
-				x[i] /= 12.92
-			} else {
-				x[i] = math.Pow((x[i]+.055)/1.055, 2.4)
-			}
-		}
-		return .2126*x[0] + .7152*x[1] + .0722*x[2], nil
+	bg, bgOK := hexLuminance(l.Brand.Palette.Background)
+	fg, fgOK := hexLuminance(l.Brand.Palette.Text)
+	_, accentOK := hexLuminance(l.Brand.Palette.Accent)
+	_, glowOK := hexLuminance(l.Brand.Palette.Glow)
+	if !bgOK || !fgOK || !accentOK || !glowOK {
+		return fmt.Errorf("palette must use #RRGGBB")
 	}
-	bg, e := lum(l.Brand.Palette.Background)
-	if e != nil {
-		return e
-	}
-	fg, e := lum(l.Brand.Palette.Text)
-	if e != nil {
-		return e
-	}
-	for _, v := range []string{l.Brand.Palette.Accent, l.Brand.Palette.Glow} {
-		if _, e = lum(v); e != nil {
-			return e
-		}
-	}
-	if (math.Max(bg, fg)+.05)/(math.Min(bg, fg)+.05) < 4.5 {
+	if contrastRatio(bg, fg) < minTextContrast {
 		return fmt.Errorf("text contrast must be at least 4.5:1")
 	}
 	if l.Brand.Energy < 0 || l.Brand.Energy > 1 {

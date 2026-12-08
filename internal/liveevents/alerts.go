@@ -310,12 +310,11 @@ func (e *AlertEngine) ProcessEventsWithFavorites(ctx context.Context, updated []
 		for viewerID, entityKey := range matchedByViewer {
 			spoilerFree := false
 			if e.policy != nil {
-				if sf, err := e.policy.SpoilerFree(ctx, viewerID); err == nil && sf {
-					revealed := false
-					if rev, err := e.policy.EventRevealed(ctx, viewerID, ev.ID); err == nil && rev {
-						revealed = true
-					}
-					spoilerFree = !revealed
+				sf, err := e.policy.SpoilerFree(ctx, viewerID)
+				spoilerFree = err != nil
+				if err == nil && sf {
+					revealed, err := e.policy.EventRevealed(ctx, viewerID, ev.ID)
+					spoilerFree = err != nil || !revealed
 				}
 			}
 

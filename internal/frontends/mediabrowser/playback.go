@@ -361,13 +361,13 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		playback, queued = false, true
 	}
 	opts := frontend.DecideOptions{DirectPlay: queryBool(r, "EnableDirectPlay", boolValue(body.EnableDirectPlay, true)), DirectStream: queryBool(r, "EnableDirectStream", boolValue(body.EnableDirectStream, true)), AudioStream: -1, SubtitleStream: -1}
-	if body.AudioStreamIndex != nil {
+	if body.AudioStreamIndex != nil && *body.AudioStreamIndex >= 0 {
 		opts.AudioStream = *body.AudioStreamIndex
 	}
 	if body.SubtitleStreamIndex != nil {
 		opts.SubtitleStream = *body.SubtitleStreamIndex
 	}
-	audioSet, subtitleSet := body.AudioStreamIndex != nil, body.SubtitleStreamIndex != nil
+	audioSet, subtitleSet := body.AudioStreamIndex != nil && *body.AudioStreamIndex >= 0, body.SubtitleStreamIndex != nil
 	// A subtitle index Jellyfin Web copied from its menu (a quoted body
 	// value); a query parameter below replaces it with an explicit one.
 	subtitleFromMenu := subtitleSet && body.SubtitleIndexQuoted
@@ -388,7 +388,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			*field.dest = n
-			*field.set = true
+			*field.set = field.name != "AudioStreamIndex" || n >= 0
 			if field.name == "SubtitleStreamIndex" {
 				subtitleFromMenu = false
 			}

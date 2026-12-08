@@ -577,3 +577,32 @@ func TestPlayingPingKeepsSessionAlive(t *testing.T) {
 		})
 	}
 }
+
+func TestPlaybackInfoNegativeAudioIndexLeavesAudioUnset(t *testing.T) {
+	viewer := &frontend.Viewer{ID: 1}
+	var got frontend.PlayIntent
+	broker := frontendtest.Sessions{PlanFunc: func(_ context.Context, r frontend.PlanRequest) (frontend.PlayPlan, error) {
+		got = r.Intent
+		return frontend.PlayPlan{Estimated: true}, nil
+	}}
+	ident := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return viewer, nil }}
+	inst, err := (Jellyfin{MachineID: "test"}).Mount(context.Background(), frontend.Host{Identity: ident, Sessions: broker, Capabilities: frontendtest.Capabilities{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, query, body string
+	}{
+		{"body", "", `{"IsPlayback":false,"AudioStreamIndex":-1,"SubtitleStreamIndex":-1}`},
+		{"query", "?AudioStreamIndex=-1&SubtitleStreamIndex=-1", `{"IsPlayback":false,"AudioStreamIndex":2}`},
+	} {
+		got = frontend.PlayIntent{}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/Items/"+ids.RatingKeyGUID(5)+"/PlaybackInfo"+tc.query, strings.NewReader(tc.body))
+		r.Header.Set("X-Emby-Token", "grant")
+		inst.Handler().ServeHTTP(w, r)
+		if w.Code != 200 || got.AudioSet || got.Options.AudioStream != -1 || !got.SubtitleSet || got.Options.SubtitleStream != -1 {
+			t.Fatalf("%s: status=%d intent=%+v", tc.name, w.Code, got)
+		}
+	}
+}

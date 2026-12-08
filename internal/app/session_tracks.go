@@ -37,9 +37,13 @@ func selectBrokerTracks(ctx context.Context, prefs experience.TrackPreferences, 
 	// Jellyfin: Streamyfin sends AudioStreamIndex 0 (the video stream) when
 	// the item it read had no default audio index. The viewer's preferences
 	// pick the track instead of failing the plan as NoCompatibleStream.
-	if audioSet && opts.AudioStream >= 0 {
-		var ok bool
-		if selection.Audio, ok = position("audio", opts.AudioStream); !ok {
+	if audioSet {
+		if opts.AudioStream < 0 {
+			selection.Audio, selection.AudioSet = -1, false
+			opts.AudioStream = -1
+		} else if pos, ok := position("audio", opts.AudioStream); ok {
+			selection.Audio = pos
+		} else {
 			selection.Audio, selection.AudioSet = -1, false
 			opts.AudioStream = -1
 		}

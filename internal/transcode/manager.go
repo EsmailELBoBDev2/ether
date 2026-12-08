@@ -1098,7 +1098,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	}
 	d = segmentableAudio(req.Info, d)
 	m.mu.Lock()
-	videoOff = videoOffForRequest(m.cfg, req)
+	videoOff = videoOffForRequest(m.cfg, req) || stereoVideo(req.Info)
 	rtxConfig, _ := normalizedRTX(m.cfg.RTXVideo)
 	adapt := adaptiveFromConfig(m.cfg)
 	if req.Ramp.Version != 0 {
@@ -1119,6 +1119,9 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		// Native VSR keeps a steady clock. Lower rungs use ordinary FFmpeg
 		// on that same clock; never change the timeline on a VSR fallback.
 		adapt.FastStart = false
+	}
+	if stereoVideo(req.Info) {
+		req.AdaptiveEncodeTop = false
 	}
 	atCap := m.transcodeFullLocked(req.MultiviewGroup, req.SessionID) || m.slotViewers.Len() > 0
 	m.mu.Unlock()

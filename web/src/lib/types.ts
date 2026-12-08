@@ -866,6 +866,7 @@ export interface QualityProfile {
    * "required" (or unset on existing profiles) strictly rejects other audio.
    */
   audioLanguageMode?: "required" | "preferred" | null;
+  threeDMode?: "prefer" | "require";
   allowCam: boolean;
   /** Imported profiles: the only source-resolution pairs allowed, e.g. "webdl-1080". */
   allowedQualities?: string[] | null;

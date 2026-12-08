@@ -14,6 +14,7 @@ import (
 // builtinFormatNames are the formats' names in traces and the explain
 // output; the console shows its own translated names by id.
 var builtinFormatNames = map[string]string{
+	core.Format3D:                      "3D video",
 	core.FormatDolbyVision:             "Dolby Vision",
 	core.FormatHDR:                     "HDR",
 	core.FormatHDR10:                   "HDR10",
@@ -97,6 +98,9 @@ func builtinFormatMatches(rel core.Release, profile core.QualityProfile, caps co
 	}
 	if slices.Contains(core.FormatAudioCodecs, info.AudioCodec) {
 		add(core.AudioFormat(info.AudioCodec))
+	}
+	if releaseparse.IsStereo(info.Stereo3D) {
+		add(core.Format3D)
 	}
 	if info.Atmos {
 		add(core.FormatAtmos)

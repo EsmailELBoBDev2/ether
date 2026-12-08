@@ -17,6 +17,8 @@ func TestStereoReleaseNames(t *testing.T) {
 		"Film.2020.Half.OU.1080p":             "HOU",
 		"Film.2020.3D.BluRay":                 "3D",
 		"Film.2020.1080p.BD3D.ISO":            "MVC",
+		"Film.2020.1080p.MV-HEVC.mkv":         "MV-HEVC",
+		"Film.2020.1080p.MVHEVC.mkv":          "MV-HEVC",
 		"Film.2020.MVC.BDMV":                  "MVC",
 		"Film [2020] {FSBS} 1080p":            "FSBS",
 		"Film.2020.FOU.1080p":                 "FOU",

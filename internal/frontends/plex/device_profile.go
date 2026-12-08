@@ -355,6 +355,11 @@ func deviceLimitValue(field string, p model.Part, v model.Stream, a *model.Strea
 }
 
 func deviceProfile(pr *Request) (devicePlaybackRule, bool) {
+	// Android is not the Quest player's legacy profile. Use its registry
+	// caps and request declarations instead of the legacy Android XML limits.
+	if playbackCaps(pr, nil).id == "meta-quest" {
+		return devicePlaybackRule{}, false
+	}
 	name := resolvedPlayerProfile(pr)
 	rule, ok := devicePlaybackRules[name]
 	return rule, ok

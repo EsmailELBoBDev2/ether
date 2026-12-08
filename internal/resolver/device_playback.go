@@ -250,11 +250,12 @@ func sameDevicePreferenceBand(a, b candidate, only bool) bool {
 		(only || a.policy.Fallback == b.policy.Fallback && a.langOK == b.langOK && a.bandwidth == b.bandwidth)
 }
 
-func (s *Service) autoVersionCandidates(caps core.ClientCaps, candidates []candidate) []candidate {
+func (s *Service) autoVersionCandidates(caps core.ClientCaps, profile core.QualityProfile, candidates []candidate) []candidate {
 	videoOff, _ := s.transcodeSettingsFor(caps)
 	var eligible []candidate
 	for _, c := range candidates {
-		if !releaseparse.IsStereo(c.rel.Info.Stereo3D) && (!videoOff || c.videoPenalty == 0) {
+		if preferredStereo(c, profile, caps) ||
+			(!releaseparse.IsStereo(c.rel.Info.Stereo3D) && profile.ThreeDMode != core.ThreeDRequire && (!videoOff || c.videoPenalty == 0)) {
 			eligible = append(eligible, c)
 		}
 	}

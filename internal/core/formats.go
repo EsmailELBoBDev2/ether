@@ -52,6 +52,7 @@ const (
 	FormatAudioTranscode    = "ether:audio-transcode"
 	FormatAtmosPassthrough  = "ether:atmos-passthrough"
 	FormatToneMapping       = "ether:tone-mapping"
+	Format3D                = "ether:3d"
 	FormatPastRetention     = "ether:past-retention"
 )
 
@@ -86,7 +87,7 @@ func BuiltinFormats() []BuiltinFormat {
 	for _, s := range FormatSources {
 		out = append(out, BuiltinFormat{ID: SourceFormat(s), Kind: FormatKindRelease, Family: FamilySource})
 	}
-	for _, id := range []string{FormatDolbyVision, FormatHDR, FormatHDR10} {
+	for _, id := range []string{FormatDolbyVision, FormatHDR, FormatHDR10, Format3D} {
 		out = append(out, BuiltinFormat{ID: id, Kind: FormatKindRelease})
 	}
 	for _, c := range FormatCodecs {

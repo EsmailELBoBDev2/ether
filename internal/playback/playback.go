@@ -1552,6 +1552,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	}
 	profile := m.selectProfile(caps, user, title.Key)
 	s := newSession(randomID(16), id, user, caps, title, profileKey(profile), m.now())
+	s.threeDMode = profile.ThreeDMode
 	s.qualityOrder = profile.QualityOrder
 	if f.addonPlay != nil {
 		s.addonPlay = f.addonPlay

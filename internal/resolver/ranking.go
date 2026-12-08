@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
 // The ranking is Radarr's and Sonarr's DownloadDecisionComparer with Ether's
@@ -115,6 +116,10 @@ func compareCandidates(a, b candidate) bool {
 	// Radarr/Sonarr.
 	if x.position != y.position {
 		return x.position > y.position
+	}
+	aStereo, bStereo := releaseparse.IsStereo(a.rel.Info.Stereo3D), releaseparse.IsStereo(b.rel.Info.Stereo3D)
+	if aStereo != bStereo {
+		return !aStereo
 	}
 	if a.subtitlePriority != b.subtitlePriority {
 		return a.subtitlePriority

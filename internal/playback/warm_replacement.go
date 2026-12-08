@@ -32,6 +32,7 @@ func (m *Manager) ReplaceWarmSource(ctx context.Context, user *core.User, key co
 	}
 	profile := m.selectProfile(caps, user, key)
 	s := newSession(randomID(16), id, user, caps, title, profileKey(profile), m.now())
+	s.threeDMode = profile.ThreeDMode
 	s.originalLanguage = title.Language
 	defer s.sources.seal()
 	res, err := m.deps.Resolver.Resolve(core.WithIndexerPurpose(core.WithUnattendedSearch(ctx), core.IndexerPurposeWarmup), core.ResolveRequest{Title: title, User: user, Client: caps, Exclude: []string{old.ID}, PreferVideoCodec: old.Info.VideoCodec})

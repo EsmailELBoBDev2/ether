@@ -599,6 +599,11 @@ const (
 	AudioLanguageModePreferred = "preferred"
 )
 
+const (
+	ThreeDPrefer  = "prefer"
+	ThreeDRequire = "require"
+)
+
 // QualityProfile is an owner-editable rule set ranking releases for the
 // libraries that choose it. One profile serves films and episodes alike;
 // the Episode* fields only apply to episodes.
@@ -639,8 +644,9 @@ type QualityProfile struct {
 	// below ConfiguredMaxHeight. Runtime-only, never persisted.
 	CeilingSource          string   `json:"-"`
 	FallbackBelowMin       bool     `json:"fallbackBelowMin,omitempty"`
-	MinHeight              int      `json:"minHeight"` // floor, e.g. 720
-	AllowHDR               bool     `json:"allowHdr"`  // only applied when the client also supports it
+	MinHeight              int      `json:"minHeight"`            // floor, e.g. 720
+	AllowHDR               bool     `json:"allowHdr"`             // only applied when the client also supports it
+	ThreeDMode             string   `json:"threeDMode,omitempty"` // "prefer", "require", or empty for explicit picks only
 	AllowDolbyVision       bool     `json:"allowDolbyVision"`
 	MinSizeMBPerMin        float64  `json:"minSizeMbPerMin"` // size sanity, per minute of runtime (movies, and fallback for TV)
 	MaxSizeMBPerMin        float64  `json:"maxSizeMbPerMin"`

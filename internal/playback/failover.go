@@ -1063,7 +1063,7 @@ func searchExhausted(err error) bool {
 func settledOpenFailure(err error) bool {
 	return errors.Is(err, core.ErrArticleMissing) || errors.Is(err, core.ErrArticleCorrupt) ||
 		errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrWrongContent) ||
-		errors.Is(err, core.ErrVideoTranscodingDisabled) || errors.Is(err, core.ErrStereoRequiresVersion)
+		errors.Is(err, core.ErrVideoTranscodingDisabled) || errors.Is(err, core.ErrStereoRequiresVersion) || errors.Is(err, core.ErrStereoVideoEncode)
 }
 
 // releasesFailed is the error after every attempted release failed to open.
@@ -1621,7 +1621,13 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	}
 	stereo := releaseparse.StereoLayout(res.Release, src.Name(), mi)
 	explicit := s.exact && res.Release.ID == s.prefer && !s.ident.automaticVersion && s.caps.BroadcastBitrateKbps == 0
-	if releaseparse.IsStereo(stereo) && !explicit && !pinned {
+	isStereo := releaseparse.IsStereo(stereo)
+	autoStereo := releaseparse.AutoStereo(stereo, s.threeDMode, s.caps)
+	if !isStereo && s.threeDMode == core.ThreeDRequire && !explicit && !pinned && !s.isKind() {
+		m.dropGeneration(g)
+		return nil, core.ErrThreeDRequired
+	}
+	if isStereo && !explicit && !pinned && !autoStereo {
 		if fileRetry < maxRuntimeFileRetries && res.Release.Protocol == core.ProtocolUsenet {
 			if selector, ok := src.(interface{ NZBWithoutStream([]byte) ([]byte, bool) }); ok {
 				if payload, ok := selector.NZBWithoutStream(res.NZB); ok {
@@ -1639,6 +1645,16 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			m.persistReleaseProbe(ctx, res.Release, res.NZB, mi)
 		}
 		return nil, core.ErrStereoRequiresVersion
+	}
+
+	if v := mi.Video(); v != nil && isStereo {
+		v.Stereo3D = stereo
+		if autoStereo && !explicit && !pinned {
+			if _, needs := m.probedNeedsVideoTranscode(mi, s.caps); needs {
+				m.dropGeneration(g)
+				return nil, core.ErrStereoVideoEncode
+			}
+		}
 	}
 
 	// Vela publishes stable source track identities in its initial plan. A

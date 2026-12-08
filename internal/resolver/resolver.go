@@ -3151,7 +3151,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	menu, _ := ctx.Value(versionMenuKey{}).(bool)
 	var rankKey [32]byte
 	var reuseRanking bool
-	if len(results) > 0 && (menu || playbackSearch(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx)) {
+	if profile.ThreeDMode == "" && len(results) > 0 && (menu || playbackSearch(ctx) && !channelAvailabilityCheck(ctx) && !core.DiscNavigation(ctx)) {
 		rankKey, reuseRanking = s.versionRankingKey(req, sreq, profile, pinID)
 	}
 	if menu && reuseRanking && ctx.Value(usenetRoutingKey{}) == nil {
@@ -3302,7 +3302,10 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if rel.Info.Stereo3D == "" || probed {
 			rel.Info.Stereo3D = releaseparse.StereoLayout(rel, "", probe)
 		}
-		if releaseparse.IsStereo(rel.Info.Stereo3D) && !menu && !(req.PreferredOnly && req.Prefer == rel.ID && req.Client.BroadcastBitrateKbps == 0 && !core.AutomaticVersion(ctx)) {
+		isStereo := releaseparse.IsStereo(rel.Info.Stereo3D)
+		explicitVersion := req.PreferredOnly && req.Prefer == rel.ID && req.Client.BroadcastBitrateKbps == 0 && !core.AutomaticVersion(ctx)
+		autoStereo := releaseparse.AutoStereo(rel.Info.Stereo3D, profile.ThreeDMode, req.Client)
+		if isStereo && !menu && !explicitVersion && !autoStereo {
 			captureRanking = false // the menu must retain this release
 			ct.Rejected, ct.Reason = true, "3D copies require Play Version"
 			if trace != nil {
@@ -3325,7 +3328,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		var reason string
 		identityReason := identity.reject(rel, t, candidateReq)
 		identityEv := identity.evidence(rel, t, candidateReq)
-		if excludedByRelease(env.excludeReleases, rel) || core.PlaybackAudioSearch(ctx).KnownWrong(rel) {
+		if profile.ThreeDMode == core.ThreeDRequire && !isStereo && !menu && !explicitVersion {
+			reason = "profile requires 3D"
+		} else if excludedByRelease(env.excludeReleases, rel) || core.PlaybackAudioSearch(ctx).KnownWrong(rel) {
 			reason = "excluded (already tried)"
 		} else if rcfg.HardSubtitles == "exclude" && hardSubbed {
 			reason = "blocked hardcoded subtitles"
@@ -3353,7 +3358,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		videoPenalty, audio := 0, audioUnknown
 		if (reason == "" || (videoOff && reason == ReasonAboveProfileMaxResolution)) &&
-			(videoOff || rcfg.PreferDirectVersions != "off" || menu || captureRanking || req.Client.PreferredSourceHeight >= 720) {
+			(autoStereo || videoOff || rcfg.PreferDirectVersions != "off" || menu || captureRanking || req.Client.PreferredSourceHeight >= 720) {
 			videoPenalty, audio = releaseDevicePenalties(rel, t, deviceCaps, deviceRemoteCap, probe, probed, rcfg.PreferDirectVersions != "off", wanted)
 			if req.Client.Protocol == "vela" && videoPenalty == 0 && sourceDecision.Compatibility != nil {
 				facts := probe
@@ -3367,7 +3372,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 					}
 				}
 			}
-			if videoOff && videoPenalty > 0 && !menu {
+			if (videoOff || autoStereo && !explicitVersion) && videoPenalty > 0 && !menu {
 				reason = ReasonNeedsVideoTranscode
 			}
 		}
@@ -3640,6 +3645,18 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				trace.Candidates[picked.trace].DevicePreference = "device can play this version without a video encode"
 			}
 		}
+	}
+	if profile.ThreeDMode != "" {
+		sort.SliceStable(ordered, func(i, j int) bool {
+			a, b := ordered[i], ordered[j]
+			if (a.rel.ID == pinID) != (b.rel.ID == pinID) {
+				return a.rel.ID == pinID
+			}
+			if a.identityWeak != b.identityWeak {
+				return !a.identityWeak
+			}
+			return preferredStereo(a, profile, req.Client) && !preferredStereo(b, profile, req.Client)
+		})
 	}
 	capCtx := releasepolicy.Context{OriginalLanguage: titleOriginalLanguage(t)}
 	if hot != nil {

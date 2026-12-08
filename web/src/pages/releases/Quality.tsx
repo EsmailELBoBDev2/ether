@@ -682,6 +682,28 @@ function ProfileList({
               <QualityOrderSection draft={draft} patch={patch} />
 
               <LanguageSection draft={draft} patch={patch} />
+
+              <SettingsSection title={t("3D video")}>
+                <SettingsRow title={t("Choose which versions play automatically")}>
+                  <div className="w-64 max-w-full">
+                    <SearchSelect
+                      {...searchSelectLabels()}
+                      ariaLabel={t("3D video")}
+                      value={draft.threeDMode ?? "manual"}
+                      onChange={(value) =>
+                        patch({
+                          threeDMode: value === "prefer" || value === "require" ? value : undefined,
+                        })
+                      }
+                      options={[
+                        { value: "manual", label: t("Play 3D only when picked") },
+                        { value: "prefer", label: t("Prefer 3D, otherwise play 2D") },
+                        { value: "require", label: t("Only play 3D") },
+                      ]}
+                    />
+                  </div>
+                </SettingsRow>
+              </SettingsSection>
             </>
           ) : drawerTab === "limits" ? (
             <SettingsSection

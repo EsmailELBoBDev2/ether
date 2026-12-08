@@ -150,6 +150,11 @@ func DeviceType(id Identity) string {
 	return found
 }
 
+// MetaQuest reports whether the client identity matches the Quest playback profile.
+func MetaQuest(caps core.ClientCaps) bool {
+	return first("playback", Identity{Product: caps.Product, Platform: caps.Platform, Device: caps.Device, DeviceName: caps.DeviceName, Model: caps.Model, Version: caps.Version}).ID == "meta-quest"
+}
+
 // DeviceTypeMatches reports whether a client of device type have fits a
 // rule naming device type want: the same type, or a type that narrows it
 // (an "Apple TV" rule covers "Apple TV HD").

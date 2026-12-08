@@ -328,6 +328,7 @@ func (s *QualitySyncer) apply(c *config.Config, name string, saved core.ProfileI
 	next.EpisodeMaxSizeMBPerMin = cur.EpisodeMaxSizeMBPerMin
 	next.Language = cur.Language
 	next.AudioLanguageMode = cur.AudioLanguageMode
+	next.ThreeDMode = cur.ThreeDMode
 	next.AllowCam = cur.AllowCam
 	next.CustomFormatScores = maps.Clone(plan.Profile.CustomFormatScores)
 	for id, v := range cur.CustomFormatScores {

@@ -344,7 +344,8 @@ func repostGroupCompatible(a, b candidate) bool {
 			return false
 		}
 	}
-	if a.rel.Info.FullSeason != b.rel.Info.FullSeason || a.rel.Info.Edition != b.rel.Info.Edition {
+	if a.rel.Info.FullSeason != b.rel.Info.FullSeason || a.rel.Info.Edition != b.rel.Info.Edition ||
+		releaseparse.IsStereo(a.rel.Info.Stereo3D) != releaseparse.IsStereo(b.rel.Info.Stereo3D) {
 		return false
 	}
 	if a.policy.Fallback != b.policy.Fallback ||

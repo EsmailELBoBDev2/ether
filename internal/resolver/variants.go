@@ -117,9 +117,10 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	strict = s.menuAudioCandidates(clearIdentityVariants(strict), langVersions, req.Title)
 	pool = s.menuAudioCandidates(clearIdentityVariants(pool), langVersions, req.Title)
 	stereo, pool := splitStereoCandidates(pool)
+	autoStrict := s.autoVersionCandidates(req.Client, profile, strict)
 	_, strict = splitStereoCandidates(strict)
 	wanted := wantedAudio(profile, req.User, s.catalogLanguage())
-	if len(strict) == 0 {
+	if len(strict) == 0 && len(autoStrict) == 0 {
 		if len(stereo) == 0 {
 			return nil, nil
 		}
@@ -128,10 +129,11 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 		auto := core.ReleaseVariant{ID: placeholder.ID, Label: placeholder.Name, Auto: true, Release: placeholder, Availability: core.VersionUnavailable}
 		return s.appendStereoVersions(ctx, req, []core.ReleaseVariant{auto}, stereo, wanted, ok), nil
 	}
-	autoStrict := s.autoVersionCandidates(req.Client, strict)
-	autoRel := strict[0].rel
+	var autoRel core.Release
 	if len(autoStrict) > 0 {
 		autoRel = autoStrict[0].rel
+	} else if len(strict) > 0 && profile.ThreeDMode != core.ThreeDRequire {
+		autoRel = strict[0].rel
 	}
 	autoRemembered := false
 	if titleVC != nil || showVC != nil {
@@ -160,7 +162,13 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 	if hasOwnerPin && len(vs) > 0 && vs[0].Release.ID == ownerPin.Release.ID {
 		played = "" // an eligible preference won Auto; a past play does not relabel it
 	}
-	lead := strict[0]
+	var lead candidate
+	if len(autoStrict) > 0 {
+		lead = autoStrict[0]
+	}
+	if profile.ThreeDMode != "" && !slotCandidate(autoStrict, nil, played) {
+		played = ""
+	}
 	if played != "" && (lead.trackPreference > 0 || lead.subtitlePriority) && !slices.ContainsFunc(pool, func(c candidate) bool {
 		return c.rel.ID == played && !weakerPlaybackPreference(c, lead)
 	}) {
@@ -176,7 +184,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 		}
 		if found {
 			identity := s.localEpisodeIdentity(ctx, req.Title, sreq, results)
-			if s.stereoRelease(r) || identity.reject(r, req.Title, sreq) != "" || (identity.ambiguous(r, req.Title, sreq) && !strict[0].identityWeak) {
+			if s.stereoRelease(r) || identity.reject(r, req.Title, sreq) != "" || (identity.ambiguous(r, req.Title, sreq) && (len(strict) == 0 || !strict[0].identityWeak)) {
 				played = ""
 			}
 		}
@@ -366,7 +374,11 @@ func qualityTier(info core.ReleaseInfo) string {
 }
 
 func variantKey(info core.ReleaseInfo) string {
-	return info.Edition + "|" + qualityTier(info)
+	key := info.Edition + "|" + qualityTier(info)
+	if releaseparse.IsStereo(info.Stereo3D) {
+		key += "|" + info.Stereo3D
+	}
+	return key
 }
 
 // pickVariants assembles up to max distinct versions: Auto first, then up to
@@ -405,7 +417,12 @@ func pickVariants(t *core.Title, caps core.ClientCaps, profile core.QualityProfi
 		out = append(out, variant(rel, variantLabel(rel, kind), isAuto))
 		return true
 	}
-	add(auto, "auto", true)
+	if auto.ID != "" {
+		add(auto, "auto", true)
+	} else {
+		slot := versionSlot{Kind: "auto"}
+		out = append(out, core.ReleaseVariant{ID: slot.id(), Label: slotLabel(slot), Auto: true, Availability: core.VersionUnavailable})
+	}
 
 	// 4K HDR / Dolby Vision, only when this client can direct-play it.
 	if canOffer4KHDR(caps, profile) {

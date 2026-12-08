@@ -107,7 +107,7 @@ func (s *Service) playbackAlternates(ctx context.Context, req core.ResolveReques
 	baseline := candidate{langOK: true}
 	var found bool
 	for _, c := range ranked {
-		if releaseparse.IsStereo(c.rel.Info.Stereo3D) {
+		if releaseparse.IsStereo(c.rel.Info.Stereo3D) && !preferredStereo(c, profile, req.Client) {
 			continue
 		}
 		if c.rel.ID == primary.Release.ID {
@@ -120,7 +120,7 @@ func (s *Service) playbackAlternates(ctx context.Context, req core.ResolveReques
 	}
 	var alternates []candidate
 	for _, c := range ranked {
-		if releaseparse.IsStereo(c.rel.Info.Stereo3D) {
+		if releaseparse.IsStereo(c.rel.Info.Stereo3D) && !preferredStereo(c, profile, req.Client) {
 			continue
 		}
 		if usenetFirst && c.rel.Protocol != core.ProtocolUsenet &&

@@ -76,6 +76,12 @@ export const BUILTIN_FORMATS: BuiltinFormat[] = localized(() => [
     label: "HDR10",
     help: t("An HDR10 layer the device and profile can show."),
   },
+  {
+    id: `${BUILTIN_PREFIX}3d`,
+    kind: "release",
+    label: t("3D video"),
+    help: t("Matches releases marked as 3D."),
+  },
   ...CODECS.map(([c, name]) => ({
     id: `${BUILTIN_PREFIX}codec-${c}`,
     kind: "release" as const,

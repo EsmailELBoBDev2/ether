@@ -3,6 +3,14 @@
   "apps": [
     {
       "protocol": "plex",
+      "name": "Plex for Meta Quest",
+      "identity": {"product": "Plex for Meta Quest", "platform": "Meta Horizon", "device": "Meta Quest"},
+      "devices": ["Meta Quest"],
+      "directPlay": "reported",
+      "certification": "builtin"
+    },
+    {
+      "protocol": "plex",
       "name": "Plex Web",
       "devices": ["Browser"],
       "directPlay": "browser",
@@ -328,6 +336,7 @@
     }
   ],
   "devices": [
+    {"name": "Meta Quest", "identity": {"product": "Plex for Meta Quest", "platform": "Meta Horizon", "device": "Meta Quest"}, "aliases": ["Quest", "Oculus Quest", "Horizon OS"]},
     {"id": "Apple TV", "name": "Apple TV 4K", "identity": {"product": "Plex for Apple TV", "platform": "tvOS", "device": "Apple TV", "model": "AppleTV14,1"}, "aliases": ["Apple TV", "tvOS"]},
     {"name": "Apple TV HD", "parent": "Apple TV", "identity": {"product": "Plex for Apple TV", "platform": "tvOS", "device": "Apple TV", "model": "AppleTV5,3"}, "aliases": ["AppleTV5,3"]},
     {"name": "iOS", "identity": {"product": "Plex for iOS", "platform": "iOS", "device": "iPhone"}, "aliases": ["iPhone", "iPad", "iPadOS"]},
@@ -458,6 +467,37 @@
     }
   },
   "definitions": [
+    {
+      "id": "meta-quest",
+      "role": "policy",
+      "family": "Meta Quest",
+      "preset": "text",
+      "match": {"any": [
+        {"field": "product", "op": "equals", "value": "Plex for Meta Quest"},
+        {"field": "platform", "op": "equals", "value": "Meta Horizon"},
+        {"field": "platform", "op": "equals", "value": "Horizon OS"},
+        {"field": "platform", "op": "equals", "value": "Meta Horizon OS"},
+        {"field": "device", "op": "prefix", "value": "Meta Quest"},
+        {"field": "device", "op": "prefix", "value": "Oculus Quest"}
+      ]}
+    },
+    {
+      "id": "meta-quest",
+      "role": "playback",
+      "video": ["h264", "hevc"],
+      "audio": ["aac"],
+      "containers": ["mp4", "mkv"],
+      "maxHeight": 2160,
+      "notes": "Conservative defaults; see internal/conform/research/plex-meta-quest.md.",
+      "match": {"any": [
+        {"field": "product", "op": "equals", "value": "Plex for Meta Quest"},
+        {"field": "platform", "op": "equals", "value": "Meta Horizon"},
+        {"field": "platform", "op": "equals", "value": "Horizon OS"},
+        {"field": "platform", "op": "equals", "value": "Meta Horizon OS"},
+        {"field": "device", "op": "prefix", "value": "Meta Quest"},
+        {"field": "device", "op": "prefix", "value": "Oculus Quest"}
+      ]}
+    },
     {
       "id": "class-media-apps-tv",
       "role": "class",

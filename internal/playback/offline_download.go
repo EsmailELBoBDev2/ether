@@ -35,6 +35,7 @@ func (m *Manager) OpenOriginalDownload(ctx context.Context, viewer *core.Viewer,
 	id := identity{userID: viewer.ID, clientID: caps.ClientID, key: title.Key, surface: m.playbackSurface(string(caps.Protocol))}
 	profile := m.selectProfile(caps, viewer, title.Key)
 	s := newSession(randomID(16), id, viewer, caps, title, profileKey(profile), m.now())
+	s.threeDMode = profile.ThreeDMode
 	defer s.sources.seal()
 	defer s.stopCancel()
 	s.prefer, s.exact = release, release != "" && !core.IsAutoVersionSelector(release)

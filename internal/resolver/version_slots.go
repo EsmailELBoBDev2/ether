@@ -315,7 +315,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 						}
 					}
 				}
-				auto, autoRemembered = s.slotAutoWithSource(req, s.autoVersionCandidates(req.Client, strictCands), titleVC, showVC)
+				auto, autoRemembered = s.slotAutoWithSource(req, s.autoVersionCandidates(req.Client, profile, strictCands), titleVC, showVC)
 				if hasOwnerPin && ownerPin.Fallback && auto.ID != ownerPin.Release.ID {
 					// The preference is not the eligible Auto winner, so it
 					// is labelled like any other release.

@@ -363,3 +363,18 @@ func TestManagerAdmitDecisionVAAPIToneMap(t *testing.T) {
 		}
 	})
 }
+
+func TestStereoVideoAdmission(t *testing.T) {
+	m := &Manager{}
+	for _, layout := range []string{"HSBS", "HOU", "MVC", "MV-HEVC"} {
+		info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Stereo3D: layout}}}
+		encode := core.Decision{Kind: core.DecisionTranscode}
+		if err := m.AdmitDecision(info, encode); !errors.Is(err, core.ErrStereoVideoEncode) {
+			t.Errorf("%s video encode admission = %v", layout, err)
+		}
+		audioOnly := core.Decision{Kind: core.DecisionTranscode, VideoCopy: true}
+		if err := m.AdmitDecision(info, audioOnly); err != nil {
+			t.Errorf("%s video copy with audio conversion = %v", layout, err)
+		}
+	}
+}

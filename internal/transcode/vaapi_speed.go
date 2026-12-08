@@ -496,6 +496,11 @@ func slowVAAPIToneMapMessage() string {
 	return "The measured tone-mapping paths cannot sustain real-time playback at this resolution."
 }
 
+func stereoVideo(info core.MediaInfo) bool {
+	v := info.Video()
+	return v != nil && v.Stereo3D != "" && v.Stereo3D != "2D"
+}
+
 // AdmitDecision checks whether a planned delivery decision can be built and
 // admitted in real time by this transcoder without starting a process or
 // reserving a slot. Direct play, video copy/remux, and audio-only decisions
@@ -507,6 +512,9 @@ func (m *Manager) AdmitDecision(info core.MediaInfo, d core.Decision) error {
 // AdmitReplacementDecision checks the delivery that will run after the broker
 // retires its own prior encoder. StartHLS still checks actual capacity.
 func (m *Manager) AdmitReplacementDecision(info core.MediaInfo, d core.Decision, sessionID string) error {
+	if stereoVideo(info) && d.Kind != core.DecisionDirectPlay && d.EncodesVideo(info) {
+		return core.ErrStereoVideoEncode
+	}
 	if m == nil || !d.EncodesVideo(info) {
 		return nil
 	}

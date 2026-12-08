@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -70,7 +71,7 @@ func stereoName(stem, spaced string, year, episode, airDate, metadata int) (layo
 }
 
 var stereoWord = regexp.MustCompile(`[\pL\pN]+`)
-var stereoTag = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:3D|BD3D|[HF]?SBS|[HF]?OU|TAB|MVC)(?:$|[^\pL\pN])`)
+var stereoTag = regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(?:3D|BD3D|[HF]?SBS|[HF]?OU|TAB|MVC|MV[ ._-]?HEVC)(?:$|[^\pL\pN])`)
 
 func stereoSeparator(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
 
@@ -85,6 +86,12 @@ func stereoToken(words []string) (string, int) {
 		return "TAB", 1
 	case "SBS", "HSBS", "FSBS", "OU", "HOU", "FOU", "MVC", "3D":
 		return words[0], 1
+	case "MVHEVC":
+		return "MV-HEVC", 1
+	case "MV":
+		if len(words) > 1 && words[1] == "HEVC" {
+			return "MV-HEVC", 2
+		}
 	case "BD3D":
 		return "MVC", 1
 	case "HALF", "H", "FULL", "F":
@@ -137,6 +144,23 @@ func StereoLayout(r core.Release, filename string, media core.MediaInfo) string 
 		}
 	}
 	return layout
+}
+
+// AutoStereo determines which 3D layouts a profile can pick automatically.
+func AutoStereo(layout string, mode string, caps core.ClientCaps) bool {
+	if !IsStereo(layout) || caps.BroadcastBitrateKbps > 0 || caps.Download ||
+		(mode != core.ThreeDPrefer && mode != core.ThreeDRequire) {
+		return false
+	}
+	if clientreg.MetaQuest(caps) {
+		switch layout {
+		case "SBS", "HSBS", "FSBS", "OU", "HOU", "FOU", "TAB", "TAB-half", "TAB-HALF":
+			return true
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func IsStereo(layout string) bool { return layout != "" && layout != "2D" }

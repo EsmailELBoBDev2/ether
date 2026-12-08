@@ -47,10 +47,11 @@ type Request struct {
 	Format model.Format
 	// excludeMedia: the response leaves Media out (excludeElements=Media),
 	// so listing rows skip building it.
-	excludeMedia bool
-	RemoteIP     netip.Addr
-	Remote       bool // not on a private/loopback network
-	Secure       bool // TLS directly or https via a trusted proxy
+	excludeMedia               bool
+	hideUnwatchedEpisodeCounts bool
+	RemoteIP                   netip.Addr
+	Remote                     bool // not on a private/loopback network
+	Secure                     bool // TLS directly or https via a trusted proxy
 
 	User *frontend.User
 

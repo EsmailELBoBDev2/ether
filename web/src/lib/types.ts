@@ -495,6 +495,7 @@ export interface EtherConfig {
     ownerUsername: string;
     claimed: boolean;
     claimedFromEnvironment?: boolean;
+    showUnwatchedEpisodeCounts?: boolean | null;
     usePlexMetadata?: boolean | null;
     disableWebhooks?: boolean;
     remoteAccess: boolean;

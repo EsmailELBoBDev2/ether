@@ -176,8 +176,11 @@ func traceSecretQuery(k string) bool {
 // parse attaches the parsed request context.
 func (s *Server) parse(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		server := s.cfg().Server
+		cfg := s.cfg()
+		server := cfg.Server
 		pr := parseRequest(r, clientnet.ProxyPrefixes(server.EffectiveTrustedProxyCIDRs()), server.HomeNetworks)
+		showCounts := cfg.Plex.ShowUnwatchedEpisodeCounts
+		pr.hideUnwatchedEpisodeCounts = showCounts != nil && !*showCounts && !requiresEpisodeCounts(pr.Product)
 		if pr.pagingInvalid {
 			writeHTTPError(w, http.StatusInternalServerError)
 			return
@@ -557,16 +560,15 @@ func (s *Server) encodeResponse(r *http.Request, v any) ([]byte, error) {
 				}
 			}
 		}
-		return model.MarshalWithExclusions(v, pr.Format, names("excludeFields"), elements)
+		return marshalResponse(v, pr, names("excludeFields"), elements)
 	}
 	if mc, ok := v.(*model.MediaContainer); ok {
 		if fields, elements := responseExclusions(r); len(fields) > 0 || len(elements) > 0 {
 			substituteExcludedCounts(mc, elements)
-			return model.MarshalWithExclusions(v, pr.Format, fields, elements)
+			return marshalResponse(v, pr, fields, elements)
 		}
 	}
-	return model.Marshal(v, pr.Format)
-
+	return marshalResponse(v, pr, nil, nil)
 }
 
 // writeBody writes an encoded body, gzip-compressed when the client accepts

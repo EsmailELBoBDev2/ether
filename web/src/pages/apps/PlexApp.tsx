@@ -376,9 +376,12 @@ export function PlexApp({
     const cfg = config.data;
     if (!cfg) return null;
     return {
-      plex: Object.fromEntries(
-        PLEX_TAB_KEYS.map((key) => [key, cfg.plex[key as keyof typeof cfg.plex]]),
-      ),
+      plex: {
+        ...Object.fromEntries(
+          PLEX_TAB_KEYS.map((key) => [key, cfg.plex[key as keyof typeof cfg.plex]]),
+        ),
+        showUnwatchedEpisodeCounts: cfg.plex.showUnwatchedEpisodeCounts !== false,
+      },
     };
   }, [config.data]);
   const { draft, setDraft, dirty, reset } = useDraft(saved);
@@ -541,6 +544,12 @@ export function PlexApp({
       />
       {active === "account" ? (
         <>
+          <OptionGroup
+            group={plexGroup("posters")}
+            value={draft.plex}
+            errors={activeErrors}
+            onChange={setPlex}
+          />
           <PlexLANSignIn lock={boot?.environmentLocks?.["plex.lanViewerId"]} />
           <PlexMetadata claimed={plexAccountClaimed(plex)} />
           <PlexWebhooks plex={plex} onSaved={config.reload} />

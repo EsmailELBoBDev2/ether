@@ -105,8 +105,14 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 			return nil, err
 		}
 	}
-	const seekPreviews = "ETHER_SEEK_PREVIEWS"
-	if raw := strings.ToLower(strings.TrimSpace(os.Getenv(seekPreviews))); raw != "" {
+	for _, setting := range []struct{ path, variable string }{
+		{"transcode.seekPreviews", "ETHER_SEEK_PREVIEWS"},
+		{"plex.showUnwatchedEpisodeCounts", "ETHER_PLEX_SHOW_UNWATCHED_EPISODE_COUNTS"},
+	} {
+		raw := strings.ToLower(strings.TrimSpace(os.Getenv(setting.variable)))
+		if raw == "" {
+			continue
+		}
 		enabled, err := strconv.ParseBool(raw)
 		switch raw {
 		case "on":
@@ -115,9 +121,9 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 			enabled, err = false, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s: expected true or false", seekPreviews)
+			return nil, fmt.Errorf("%s: expected true or false", setting.variable)
 		}
-		if err := add("transcode.seekPreviews", seekPreviews, enabled); err != nil {
+		if err := add(setting.path, setting.variable, enabled); err != nil {
 			return nil, err
 		}
 	}

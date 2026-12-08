@@ -216,6 +216,17 @@ export function clusterServerGroups(): FieldGroup[] {
 
 export const PLEX: FieldGroup[] = localized(() => [
   {
+    id: "posters",
+    title: t("Posters"),
+    fields: [
+      {
+        key: "showUnwatchedEpisodeCounts",
+        label: t("Show unwatched episode counts on show posters"),
+        kind: "bool",
+      },
+    ],
+  },
+  {
     id: "remote",
     title: t("Remote access"),
     description: t("Let Plex apps reach Ether from outside your network."),

@@ -285,7 +285,9 @@ type Plex struct {
 	// apps still display Plex's own rating. Date-added stays the catalogue
 	// release/air date.
 	UsePlexMetadata *bool `json:"usePlexMetadata,omitempty"`
-	DisableWebhooks bool  `json:"disableWebhooks,omitempty"`
+	// ShowUnwatchedEpisodeCounts defaults to on for existing configurations.
+	ShowUnwatchedEpisodeCounts *bool `json:"showUnwatchedEpisodeCounts,omitempty"`
+	DisableWebhooks            bool  `json:"disableWebhooks,omitempty"`
 	// Remote access
 	RemoteAccess bool     `json:"remoteAccess"`
 	UseUPnP      bool     `json:"useUpnp"`

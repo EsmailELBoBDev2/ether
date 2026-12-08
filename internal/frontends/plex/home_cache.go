@@ -309,7 +309,7 @@ func (s *Server) homeKey(route string, r *http.Request, pr *Request) string {
 	for _, part := range []string{route, strconv.FormatInt(pr.User.ID, 10), q.Encode(), strconv.Itoa(int(pr.Format)),
 		strconv.Itoa(pr.Start), strconv.Itoa(pr.Size), strconv.FormatBool(pr.HasPage), strconv.FormatBool(pr.Remote),
 		pr.Product, pr.Version, pr.Platform, pr.PlatformVersion, pr.Device, pr.Model,
-		pr.Language, pr.ProfileExtra, pr.ClientCapabilities, string(capsJSON)} {
+		pr.Language, pr.ProfileExtra, pr.ClientCapabilities, string(capsJSON), strconv.FormatBool(pr.hideUnwatchedEpisodeCounts)} {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
 	}

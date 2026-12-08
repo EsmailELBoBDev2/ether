@@ -163,10 +163,13 @@ func (m *Manager) serveDownloadRange(w http.ResponseWriter, r *http.Request, s *
 		return
 	}
 	defer g.release()
+	w, ctx, endRange := newSessionRangeWriter(w, r.Context(), s.stopCtx, m.opts.WriteStallTimeout)
+	defer endRange()
+	r = r.WithContext(ctx)
 	name, size := g.src.Name(), g.src.Size()
 	w.Header().Set("Content-Type", contentTypeForInfo(g.infoSnapshot(), name, sourceMIME(g.src)))
 	w.Header().Set("ETag", etag)
-	w = frontend.MeterMediaResponse(newStallWriter(w, m.opts.WriteStallTimeout), func(n int) {
+	w = frontend.MeterMediaResponse(w, func(n int) {
 		s.bytes.Add(int64(n))
 		s.recordMediaBytes(n, m.now())
 	})

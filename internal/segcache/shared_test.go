@@ -88,6 +88,23 @@ func TestSharedCachePinsAreNodeOwned(t *testing.T) {
 		t.Fatal("crashed node pin never expired")
 	}
 }
+func TestSharedCacheUnpinDropsInactiveRelease(t *testing.T) {
+	c, err := OpenShared(t.TempDir(), 1024, store.OpenTest(t), "node", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Pin("film", "playback:live"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Unpin("film", "playback:live"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.shared.active["film"]; ok {
+		t.Fatal("release still in heartbeat map after last pin was removed")
+	}
+}
+
 func TestSharedCacheConcurrentWritesAndMissingMount(t *testing.T) {
 	db, err := store.OpenMemory(context.Background())
 	if err != nil {

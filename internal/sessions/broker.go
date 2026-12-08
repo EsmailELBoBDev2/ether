@@ -2456,61 +2456,55 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 // playback session has already ended or expired, releasing their encoders,
 // lazy bindings, and grants cleanly without issuing a cluster stop command.
 func (b *Broker) CleanupStoppedPlayback(ctx context.Context, playID string) bool {
-	if b == nil || playID == "" {
-		return false
-	}
-	b.mu.Lock()
-	var entries []brokerSession
-	for _, s := range b.sessions {
-		if !s.live && s.playID == playID {
-			entries = append(entries, *s)
-		}
-	}
-	b.mu.Unlock()
-	if len(entries) == 0 {
-		return false
-	}
-	for i := range entries {
-		s := &entries[i]
-		unlock, err := b.gates.Acquire(ctx, fmt.Sprintf("broker/owner/%d/%s", s.public.ViewerID, s.clientID))
-		if err == nil {
-			_ = b.stopLocked(ctx, s)
-			unlock()
-		}
-	}
-	return true
+	return b.cleanupStoppedSource(ctx, playID, false)
 }
 
-// CleanupStoppedLive retires local broker live sessions (including multiview
-// tiles) whose underlying live session has already expired or stopped, freeing
-// broker state, cluster ownership, and frontend watchers independently of any
-// multiview group TTL.
+// CleanupStoppedLive retires local broker sessions whose live source has
+// stopped, including multiview tiles.
 func (b *Broker) CleanupStoppedLive(ctx context.Context, playID string) bool {
+	return b.cleanupStoppedSource(ctx, playID, true)
+}
+
+func (b *Broker) cleanupStoppedSource(ctx context.Context, playID string, live bool) bool {
 	if b == nil || playID == "" {
 		return false
 	}
 	b.mu.Lock()
 	var entries []brokerSession
 	for _, s := range b.sessions {
-		if s.live && s.playID == playID {
+		if s.live == live && s.playID == playID {
 			entries = append(entries, *s)
 		}
 	}
 	b.mu.Unlock()
-	if len(entries) == 0 {
+	stopped := len(entries) > 0
+	for i := range entries {
+		if !b.stopSourceSession(ctx, &entries[i], false) {
+			stopped = false
+		}
+	}
+	return stopped
+}
+
+func (b *Broker) stopSourceSession(ctx context.Context, s *brokerSession, command bool) bool {
+	gateKey := ownerGateKey(s.public.ViewerID, s.clientID)
+	if s.multiviewGroup != "" {
+		gateKey = tileGateKey(s.public.ViewerID, s.clientID, s.multiviewGroup, s.multiviewTile)
+	}
+	unlock, err := b.gates.Acquire(ctx, gateKey)
+	if err != nil {
 		return false
 	}
-	for i := range entries {
-		s := &entries[i]
-		gateKey := ownerGateKey(s.public.ViewerID, s.clientID)
-		if s.multiviewGroup != "" {
-			gateKey = tileGateKey(s.public.ViewerID, s.clientID, s.multiviewGroup, s.multiviewTile)
+	defer unlock()
+	if command {
+		cmd := frontend.Command{Kind: frontend.CommandStop}
+		b.publish(ctx, frontend.Event{Type: "SessionCommand", ViewerID: s.public.ViewerID, SessionID: s.public.ID, TargetProtocol: s.public.Protocol, TargetDeviceID: s.public.Device.ID, Command: &cmd})
+	}
+	if err := b.stopLocked(ctx, s); err != nil {
+		if b.deps.OnEventError != nil {
+			b.deps.OnEventError(err)
 		}
-		unlock, err := b.gates.Acquire(ctx, gateKey)
-		if err == nil {
-			_ = b.stopLocked(ctx, s)
-			unlock()
-		}
+		return false
 	}
 	return true
 }
@@ -2527,14 +2521,7 @@ func (b *Broker) StopPlayback(ctx context.Context, playID string) bool {
 	b.mu.Unlock()
 	stopped := true
 	for i := range entries {
-		s := &entries[i]
-		unlock, err := b.gates.Acquire(ctx, fmt.Sprintf("broker/owner/%d/%s", s.public.ViewerID, s.clientID))
-		if err == nil {
-			cmd := frontend.Command{Kind: frontend.CommandStop}
-			b.publish(ctx, frontend.Event{Type: "SessionCommand", ViewerID: s.public.ViewerID, SessionID: s.public.ID, TargetProtocol: s.public.Protocol, TargetDeviceID: s.public.Device.ID, Command: &cmd})
-			_ = b.stopLocked(ctx, s)
-			unlock()
-		} else {
+		if !b.stopSourceSession(ctx, &entries[i], true) {
 			stopped = false
 		}
 	}

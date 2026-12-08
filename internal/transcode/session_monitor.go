@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -287,35 +288,36 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 	if err != nil {
 		return
 	}
-	var openingErr error
-	if s.measuredArchive && !r.archivePrepared && len(p.entries) > 0 {
-		openingErr = trimArchiveAudio(filepath.Join(r.spec.Dir, p.entries[0].name))
-		r.archivePrepared = true
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if !s.canPollLocked(r) {
 		return
 	}
-	if r.stopped && s.cur != r {
-		return // superseded; its segments may already be discarded
-	}
-	if r.edits != nil && r.edits.failed {
-		return
-	}
-	if openingErr != nil {
-		s.failRunOutputLocked(r, fmt.Errorf("transcode: prepare archive opening: %w", openingErr))
-		return
+	if s.measuredArchive && !r.archivePrepared && len(p.entries) > 0 {
+		var openingErr error
+		if !s.withPollDiskLocked(r, func() {
+			openingErr = trimArchiveAudio(filepath.Join(r.spec.Dir, p.entries[0].name))
+		}) {
+			return
+		}
+		r.archivePrepared = true
+		if openingErr != nil {
+			s.failRunOutputLocked(r, fmt.Errorf("transcode: prepare archive opening: %w", openingErr))
+			return
+		}
 	}
 	changed := false
 	t := r.track
 	if t < 0 || t >= len(s.done) {
 		t = 0
 	}
-	for i, n := range p.segments {
-		if n < r.startSeg || (n <= r.maxDone && r.produced > 0) {
-			continue
-		}
+	// ffmpeg writes increasing segment numbers, including in rolling playlists.
+	next := max(r.pollNext, r.startSeg)
+	if r.produced > 0 {
+		next = max(next, r.maxDone+1)
+	}
+	for i := sort.SearchInts(p.segments, next); i < len(p.segments); i++ {
+		n := p.segments[i]
 		if r.spec.LiveKeyframeOpening && n != r.next() {
 			// A large connect burst can advance the private rolling
 			// playlist before the collector sees all its entries. Retry
@@ -330,20 +332,34 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 			break // its segments wait with it
 		}
 		if s.total > 0 && n >= s.total+2 {
+			r.pollNext = n + 1
 			continue // past any plausible trailing sliver
 		}
+		path := s.trackSegPath(t, n)
 		if r.planEnd > 0 && n >= r.planEnd {
 			// Produced past this run's mode boundary before we could stop
 			// it: drop the segment, the next run redoes it in its mode.
-			_ = os.Remove(s.trackSegPath(t, n))
+			if !s.withPollDiskLocked(r, func() { _ = os.Remove(path) }) {
+				return
+			}
+			r.pollNext = n + 1
 			continue
 		}
 		// ffmpeg can advertise a zero-byte HLS segment after seeking beyond
 		// a truncated input, yet exit successfully. Never publish it as media:
 		// treat the run as failed so playback can retry or select another source.
-		path := s.trackSegPath(t, n)
-		if st, err := os.Stat(path); err == nil && st.Size() == 0 {
-			_ = os.Remove(path)
+		var size int64 = -1
+		if !s.withPollDiskLocked(r, func() {
+			if st, err := os.Stat(path); err == nil {
+				size = st.Size()
+				if size == 0 {
+					_ = os.Remove(path)
+				}
+			}
+		}) {
+			return
+		}
+		if size == 0 {
 			s.failRunOutputLocked(r, fmt.Errorf("transcode: segment %d is empty", n))
 			break
 		}
@@ -353,7 +369,9 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 				d = p.entries[i].dur
 			}
 			if err := s.validateLiveDurationLocked(n, d); err != nil {
-				_ = os.Remove(path)
+				if !s.withPollDiskLocked(r, func() { _ = os.Remove(path) }) {
+					return
+				}
 				s.failRunOutputLocked(r, err)
 				break
 			}
@@ -378,19 +396,29 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 				s.failRunOutputLocked(r, fmt.Errorf("transcode: archive segment %d duration %s outside target %s", n, archiveDuration, s.liveTarget))
 				break
 			}
-			if err := restoreArchiveSEI(path); err != nil {
-				s.failRunOutputLocked(r, fmt.Errorf("transcode: restore archive segment %d SEI: %w", n, err))
+			var restoreErr error
+			if !s.withPollDiskLocked(r, func() {
+				restoreErr = restoreArchiveSEI(path)
+				if st, err := os.Stat(path); err == nil {
+					size = st.Size()
+				}
+			}) {
+				return
+			}
+			if restoreErr != nil {
+				s.failRunOutputLocked(r, fmt.Errorf("transcode: restore archive segment %d SEI: %w", n, restoreErr))
 				break
 			}
 		}
 		if s.heldToClock(r) {
-			path := s.trackSegPath(t, n)
 			err := s.moveOntoRetainedLocked(r, t, path)
 			if err == nil {
 				err = s.noteInitLocked(r, t)
 			}
 			if err != nil {
-				_ = os.Remove(path)
+				if !s.withPollDiskLocked(r, func() { _ = os.Remove(path) }) {
+					return
+				}
 				s.failRunOutputLocked(r, fmt.Errorf("transcode: segment %d on the retained clock: %w", n, err))
 				break
 			}
@@ -403,6 +431,7 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 		s.preparationLocked("first-segment", t)
 		r.produced++
 		r.maxDone = n
+		r.pollNext = n + 1
 		s.done[t][n] = true
 		if s.measuredArchive {
 			if n > 0 {
@@ -413,14 +442,35 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 		if s.liveInput && i < len(p.entries) {
 			s.noteLiveDurationLocked(t, n, p.entries[i].dur)
 		}
-		if t == 0 {
-			s.noteSegSizeLocked(n, s.trackSegPath(t, n))
+		// Retained-clock edits replace bytes without changing segment size.
+		if t == 0 && size >= 0 {
+			if s.segSizes == nil {
+				s.segSizes = map[int]int64{}
+			}
+			s.segSizes[n] = size
 		}
 		changed = true
 	}
 	if changed {
 		s.progressedLocked(r)
 	}
+}
+
+func (s *Session) canPollLocked(r *run) bool {
+	return !s.closed && (!r.stopped || s.cur == r) && (r.edits == nil || !r.edits.failed)
+}
+
+// A stopped run may share output paths with its replacement. Reaping waits
+// for this disk operation before the next encoder can reuse those paths.
+func (s *Session) withPollDiskLocked(r *run, work func()) bool {
+	done := make(chan struct{})
+	r.pollDisk = done
+	s.mu.Unlock()
+	work()
+	close(done)
+	s.mu.Lock()
+	r.pollDisk = nil
+	return s.canPollLocked(r)
 }
 
 // noteInitLocked publishes run r's init segment (fMP4 init or Matroska

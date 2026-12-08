@@ -1167,7 +1167,7 @@ func (s *Session) stopCurrentRunLocked() {
 		s.reaping = reaped
 		stopWork := r.stopWork
 		r.stopWork = nil
-		proc := r.proc
+		proc, pollDisk := r.proc, r.pollDisk
 		s.watchers.Add(1)
 		go func() {
 			defer stopWork.finish()
@@ -1179,6 +1179,9 @@ func (s *Session) stopCurrentRunLocked() {
 			}
 			if r.releaseArchiveInput != nil {
 				r.releaseArchiveInput()
+			}
+			if pollDisk != nil {
+				<-pollDisk
 			}
 			if previous != nil {
 				<-previous

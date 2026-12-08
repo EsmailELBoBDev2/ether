@@ -538,7 +538,7 @@ func TestRepairedGrownTailDoesNotOverlapNextFile(t *testing.T) {
 	if got, err := e2.segmentRaw(ctx, rel, file, 25, core.PriorityLive, fo); err != nil || !bytes.Equal(got.data, video[24*5120:]) {
 		t.Fatalf("reopened cache lost the repaired tail (error: %v)", err)
 	}
-	if got, ok := e2.cachedSegment(cacheID, 25, next, 0); !ok || !bytes.Equal(got.data, nextHead.data) {
+	if got, ok := e2.cachedSegment(context.Background(), cacheID, 25, next, 0); !ok || !bytes.Equal(got.data, nextHead.data) {
 		t.Fatal("repair changed the next file's original disk key")
 	}
 }

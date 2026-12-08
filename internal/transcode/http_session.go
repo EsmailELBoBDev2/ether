@@ -32,17 +32,16 @@ type audioSpool struct {
 	err      error
 	overflow bool
 	proc     Process
-	cancel   context.CancelFunc
+	reader   *io.PipeReader
 }
 
 func (sp *audioSpool) stop() {
 	sp.mu.Lock()
-	proc, cancel := sp.proc, sp.cancel
+	proc := sp.proc
 	sp.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
 	if proc != nil {
+		// Cmd.Wait can be waiting for the stdout copier to finish.
+		_ = sp.reader.CloseWithError(context.Canceled)
 		proc.Stop()
 	}
 }
@@ -423,8 +422,7 @@ func (s *httpSession) ensureAudioSpoolLocked() (*audioSpool, error) {
 	}
 	s.life.fenceProcess(proc, work[2])
 	s.life.markStarted()
-	ctx, cancel := context.WithCancel(context.Background())
-	sp := &audioSpool{path: f.Name(), proc: proc, cancel: cancel}
+	sp := &audioSpool{path: f.Name(), proc: proc, reader: pr}
 	sp.cond = sync.NewCond(&sp.mu)
 	s.spool = sp
 	go func() {
@@ -436,11 +434,6 @@ func (s *httpSession) ensureAudioSpoolLocked() (*audioSpool, error) {
 		defer work[1].finish()
 		defer f.Close()
 		defer pr.Close()
-		stopCancel := context.AfterFunc(ctx, func() {
-			_ = pr.CloseWithError(context.Canceled)
-			proc.Stop()
-		})
-		defer stopCancel()
 		buf := make([]byte, 32*1024)
 		var copyErr error
 		var written int64
@@ -450,12 +443,12 @@ func (s *httpSession) ensureAudioSpoolLocked() (*audioSpool, error) {
 			if n > 0 {
 				if written+int64(n) > audioSpoolMaxBytes {
 					overflow = true
-					proc.Stop()
+					sp.stop()
 					break
 				}
 				if _, werr := f.Write(buf[:n]); werr != nil {
 					copyErr = werr
-					proc.Stop()
+					sp.stop()
 					break
 				}
 				written += int64(n)
@@ -472,14 +465,23 @@ func (s *httpSession) ensureAudioSpoolLocked() (*audioSpool, error) {
 			}
 		}
 		<-proc.Done()
-		procErr := proc.Err()
-		sp.mu.Lock()
-		sp.overflow = overflow
-		if copyErr != nil {
-			sp.err = copyErr
-		} else if !overflow && procErr != nil && sp.written == 0 {
-			sp.err = procErr
+		if copyErr == nil && !overflow {
+			copyErr = proc.Err()
 		}
+		if copyErr != nil || (!overflow && written == 0) {
+			// Serialize detaching the failed spool with opening it for a
+			// request. Existing readers keep their own handles and see the error.
+			s.mu.Lock()
+			_ = f.Close()
+			_ = os.Remove(sp.path)
+			if s.spool == sp {
+				s.spool = nil
+			}
+			s.mu.Unlock()
+		}
+		sp.mu.Lock()
+		sp.err = copyErr
+		sp.overflow = overflow
 		sp.done = true
 		sp.proc = nil
 		sp.cond.Broadcast()
@@ -506,7 +508,7 @@ func (s *httpSession) serveAudioSpool(w http.ResponseWriter, r *http.Request) bo
 		s.mu.Unlock()
 		return false
 	}
-	f, err := os.Open(sp.path)
+	f, err := openMuxOutput(sp.path)
 	s.mu.Unlock()
 	if err != nil {
 		http.Error(w, "transcode failed", http.StatusBadGateway)
@@ -563,12 +565,12 @@ func (s *httpSession) serveAudioSpool(w http.ResponseWriter, r *http.Request) bo
 		for off >= sp.written && !sp.done && r.Context().Err() == nil {
 			sp.cond.Wait()
 		}
-		avail, finished, ov := sp.written, sp.done, sp.overflow
+		avail, finished, ov, spoolErr := sp.written, sp.done, sp.overflow, sp.err
 		sp.mu.Unlock()
 		if r.Context().Err() != nil {
 			return true
 		}
-		if ov {
+		if ov || spoolErr != nil {
 			panic(http.ErrAbortHandler)
 		}
 		for off < avail {

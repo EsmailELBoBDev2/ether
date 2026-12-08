@@ -823,3 +823,31 @@ func TestBrokerReportPrefersProbedDuration(t *testing.T) {
 		t.Fatalf("expected probed duration 75m and position 50m, got dur=%v pos=%v", progress.duration, progress.position)
 	}
 }
+
+type failingNeutralDelete struct {
+	DistributedHLS
+	neutralBindingStore
+}
+
+func (failingNeutralDelete) DeleteNeutralBinding(context.Context, string) error {
+	return errors.New("coordinator unavailable")
+}
+
+func TestStopPlaybackReportsBindingDeleteFailure(t *testing.T) {
+	s := &brokerSession{
+		public: frontend.Session{ID: "session", ViewerID: 1, Protocol: "plex"},
+		playID: "source", distributed: true,
+	}
+	events := NewEventBus(nil, nil)
+	defer events.Close()
+	b := &Broker{
+		deps:  BrokerDeps{DistributedHLS: failingNeutralDelete{}, Events: events},
+		gates: NewLifecycle(), sessions: map[string]*brokerSession{s.public.ID: s},
+	}
+	if b.StopPlayback(t.Context(), s.playID) {
+		t.Fatal("stop reported success after binding deletion failed")
+	}
+	if b.sessions[s.public.ID] != s {
+		t.Fatal("failed stop removed session")
+	}
+}

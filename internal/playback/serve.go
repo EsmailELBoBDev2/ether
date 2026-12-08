@@ -258,7 +258,6 @@ func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID s
 		http.Error(w, "source changed; restart playback", http.StatusConflict)
 		return
 	}
-	w = newStallWriter(w, m.opts.WriteStallTimeout)
 	rep := representation{
 		size:                  s.virtual.Size,
 		etag:                  s.etag,
@@ -305,6 +304,8 @@ func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID s
 		}
 	}
 	s.mu.Unlock()
+	w, readCtx, endRange := newSessionRangeWriter(w, r.Context(), s.stopCtx, m.opts.WriteStallTimeout)
+	defer endRange()
 	if policy.FilterContentType != nil {
 		rep.contentType = policy.FilterContentType(rep.contentType)
 	}
@@ -350,7 +351,7 @@ func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID s
 			if isRemote {
 				meter = &remoteDeliveryMeter{
 					m:            m,
-					ctx:          r.Context(),
+					ctx:          readCtx,
 					s:            s,
 					w:            w,
 					pos:          start,
@@ -362,7 +363,7 @@ func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID s
 				w = meter
 			}
 		}
-		err := m.streamClientRange(withViewPolicy(r.Context(), r), w, s, start, length, pinned, freshCoordinates, grant)
+		err := m.streamClientRange(withViewPolicy(readCtx, r), w, s, start, length, pinned, freshCoordinates, grant)
 		if errors.Is(err, core.ErrOriginalLost) && onOriginalLost != nil {
 			onOriginalLost()
 		}

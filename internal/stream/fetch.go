@@ -159,7 +159,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 
 	if id == "" {
 		if fo.cacheID != "" && e.cache != nil {
-			if seg, ok := e.cachedSegment(fo.cacheID, key.seg, pf, i); ok {
+			if seg, ok := e.cachedSegment(ctx, fo.cacheID, key.seg, pf, i); ok {
 				e.learnHot(rel, pf, i, seg)
 				return seg, false, nil
 			}
@@ -541,7 +541,7 @@ func (e *Engine) grantRaised(ctx context.Context, pf *postedFile, i int, fo fetc
 	e.mu.Unlock()
 	// A write that finished before the lookup above left the article on disk.
 	if !ok && fo.cacheID != "" && e.cache != nil {
-		seg, ok = e.cachedSegment(fo.cacheID, g.key.seg, pf, i)
+		seg, ok = e.cachedSegment(ctx, fo.cacheID, g.key.seg, pf, i)
 	}
 	if !ok {
 		return false
@@ -773,7 +773,7 @@ func (e *Engine) load(ctx context.Context, pf *postedFile, i int, id string, glo
 
 func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i int, id string, global int, prio core.Priority, fo fetchOpts) (*segData, bool, error) {
 	if fo.cacheID != "" && e.cache != nil {
-		if seg, ok := e.cachedSegment(fo.cacheID, global, pf, i); ok {
+		if seg, ok := e.cachedSegment(ctx, fo.cacheID, global, pf, i); ok {
 			e.cacheHits.Add(1)
 			return seg, true, nil
 		}
@@ -1118,8 +1118,8 @@ func encodeSpanRef(target int, s *segData) []byte {
 // cachedSegment reads and validates a disk record before it can teach the
 // slot's range. A rejected entry is a cache miss and a successful fetch
 // replaces it through the normal persistence path.
-func (e *Engine) cachedSegment(cacheID string, global int, pf *postedFile, i int) (*segData, bool) {
-	b, ok := e.cache.Get(cacheID, global)
+func (e *Engine) cachedSegment(ctx context.Context, cacheID string, global int, pf *postedFile, i int) (*segData, bool) {
+	b, ok := core.GetCachedSegment(ctx, e.cache, cacheID, global)
 	if !ok {
 		return nil, false
 	}
@@ -1133,7 +1133,7 @@ func (e *Engine) cachedSegment(cacheID string, global int, pf *postedFile, i int
 			(target >= pf.segBase+listed && target < pf.cacheSlot(listed)) {
 			return nil, false
 		}
-		b, ok = e.cache.Get(cacheID, target)
+		b, ok = core.GetCachedSegment(ctx, e.cache, cacheID, target)
 		if !ok {
 			return nil, false
 		}

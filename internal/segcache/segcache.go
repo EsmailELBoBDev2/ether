@@ -269,8 +269,16 @@ func (c *Cache) segCountSafe() int {
 // Get returns the cached payload (a fresh buffer owned by the caller) and marks it as
 // recently used. A missing, vanished or corrupt file is a miss.
 func (c *Cache) Get(releaseID string, segment int) ([]byte, bool) {
+	return c.GetContext(context.Background(), releaseID, segment)
+}
+
+// GetContext stops shared index lookups when the requesting read is canceled.
+func (c *Cache) GetContext(ctx context.Context, releaseID string, segment int) ([]byte, bool) {
+	if ctx.Err() != nil {
+		return nil, false
+	}
 	if c.shared != nil {
-		return c.shared.get(releaseID, segment)
+		return c.shared.get(ctx, releaseID, segment)
 	}
 	st := c.stripe(releaseID, segment)
 	st.RLock()
@@ -281,7 +289,7 @@ func (c *Cache) Get(releaseID string, segment int) ([]byte, bool) {
 		c.mu.Unlock()
 		return nil, false
 	}
-	r := c.discoverLocked(releaseID, segment)
+	r := c.discoverLocked(ctx, releaseID, segment)
 	if r == nil {
 		c.metrics.Misses++
 		c.mu.Unlock()
@@ -298,6 +306,9 @@ func (c *Cache) Get(releaseID string, segment int) ([]byte, bool) {
 
 	path := filepath.Join(r.dir, segName(segment))
 	data, err := readSegment(path, size)
+	if ctx.Err() != nil {
+		return nil, false
+	}
 	if err != nil {
 		// Holding the stripe read lock excludes our own renames/unlinks of this
 		// key. Keep the index and file when the read failed without evidence
@@ -378,7 +389,7 @@ func (c *Cache) Peek(releaseID string, segment, n int) ([]byte, int64, bool) {
 		c.mu.Unlock()
 		return nil, 0, false
 	}
-	r := c.discoverLocked(releaseID, segment)
+	r := c.discoverLocked(context.Background(), releaseID, segment)
 	var e *entry
 	if r != nil {
 		e = r.segs[segment]
@@ -427,7 +438,7 @@ func (c *Cache) Has(releaseID string, segment int) bool {
 	st := c.stripe(releaseID, segment)
 	st.RLock()
 	c.mu.Lock()
-	r := c.discoverLocked(releaseID, segment)
+	r := c.discoverLocked(context.Background(), releaseID, segment)
 	present := r != nil && r.segs[segment] != nil
 	unverified := present && r.segs[segment].unverified
 	c.mu.Unlock()
@@ -732,7 +743,7 @@ func (c *Cache) Remove(releaseID string) error {
 			st := c.stripe(releaseID, seg)
 			st.RLock()
 			c.mu.Lock()
-			c.discoverLocked(releaseID, seg)
+			c.discoverLocked(context.Background(), releaseID, seg)
 			c.mu.Unlock()
 			st.RUnlock()
 		}
@@ -1595,52 +1606,83 @@ func (c *Cache) loadPins() error {
 	return nil
 }
 
-// discoverLocked checks only the requested key. The caller holds mu and a
-// stripe lock; no cache or library traversal is allowed on this path.
-func (c *Cache) discoverLocked(id string, seg int) *release {
-	if c.passThrough || c.closed || validKey(id, seg) != nil {
+// discoverLocked checks only the requested key. The caller holds a stripe
+// lock and mu. Drop mu during disk I/O so other keys can continue.
+func (c *Cache) discoverLocked(ctx context.Context, id string, seg int) *release {
+	if c.passThrough || c.closed || ctx.Err() != nil || validKey(id, seg) != nil {
 		return nil
 	}
 	r := c.rels[id]
 	if r != nil && (r.segs[seg] != nil || r.deleting[seg] > 0) {
 		return r
 	}
+	loadHistory := r == nil
+	var generation uint64
+	if r != nil {
+		generation = r.unlinkGeneration
+	}
+	c.mu.Unlock()
 	dir := filepath.Join(c.dataDir, releaseDirRel(id))
 	path := filepath.Join(dir, segName(seg))
-	info, err := os.Stat(path)
-	if err != nil {
-		return r
-	}
-	stored, err := readReleaseMeta(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errCorrupt) {
-		return r
-	}
-	if stored != id || info.Size() < headerSize {
-		c.removeInvalidSegmentLocked(id, path)
-		return r
-	}
-	if _, err := peekSegment(path, info.Size()-headerSize, 0); err != nil {
-		if errors.Is(err, errCorrupt) {
-			c.removeInvalidSegmentLocked(id, path)
+	info, corrupt := inspectSegment(ctx, id, dir, path)
+	var history experience
+	if info != nil && loadHistory && ctx.Err() == nil {
+		if b, err := os.ReadFile(filepath.Join(dir, "experience.json")); err == nil {
+			_ = json.Unmarshal(b, &history)
 		}
+	}
+	c.mu.Lock()
+	if c.closed || ctx.Err() != nil {
+		return nil
+	}
+	r = c.rels[id]
+	if r != nil && (r.segs[seg] != nil || r.deleting[seg] > 0 || r.unlinkGeneration != generation) {
+		return r
+	}
+	if corrupt {
+		// Fence a concurrent discovery or startup stat across the unlink.
+		r = c.releaseLocked(id)
+		if r.deleting == nil {
+			r.deleting = make(map[int]int)
+		}
+		r.deleting[seg]++
+		c.mu.Unlock()
+		_ = os.Remove(path)
+		c.mu.Lock()
+		c.finishDeletingLocked(r, seg)
+		return r
+	}
+	if info == nil {
 		return r
 	}
 	if r == nil {
 		r = c.releaseLocked(id)
-		if b, err := os.ReadFile(filepath.Join(dir, "experience.json")); err == nil {
-			_ = json.Unmarshal(b, &r.experience)
-		}
+		r.experience = history
 	}
 	r.metaOK = true
 	c.insertLocked(r, seg, info.Size()-headerSize, info.ModTime().UnixNano())
 	return r
 }
 
-// removeInvalidSegmentLocked invalidates any startup stat taken before removal.
-func (c *Cache) removeInvalidSegmentLocked(id, path string) {
-	if err := os.Remove(path); err == nil || errors.Is(err, fs.ErrNotExist) {
-		c.releaseLocked(id).unlinkGeneration++
+func inspectSegment(ctx context.Context, id, dir, path string) (fs.FileInfo, bool) {
+	info, err := os.Stat(path)
+	if err != nil || ctx.Err() != nil {
+		return nil, false
 	}
+	stored, err := readReleaseMeta(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errCorrupt) {
+		return nil, false
+	}
+	if stored != id || info.Size() < headerSize {
+		return nil, true
+	}
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	if _, err := peekSegment(path, info.Size()-headerSize, 0); err != nil {
+		return nil, errors.Is(err, errCorrupt)
+	}
+	return info, false
 }
 
 // indexDisk accounts for existing local segments once. Run starts it after

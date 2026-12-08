@@ -241,10 +241,10 @@ func TestDiskPutMatchesStoredFormat(t *testing.T) {
 		if got := local.ReleaseBytes("file-1"); got != int64(want.recordLen) {
 			t.Fatalf("%s: local release bytes %d, want %d", c.label, got, want.recordLen)
 		}
-		if got, ok := f.diskGet(c.idx); !ok || !bytes.Equal(got, c.data) {
+		if got, ok := f.diskGet(t.Context(), c.idx); !ok || !bytes.Equal(got, c.data) {
 			t.Fatalf("%s: local read-back differs (found=%v)", c.label, ok)
 		}
-		if !f.diskHas(c.idx) {
+		if !f.diskHas(t.Context(), c.idx) {
 			t.Fatalf("%s: local Peek does not see the block", c.label)
 		}
 		local.Close()
@@ -266,7 +266,7 @@ func TestDiskPutMatchesStoredFormat(t *testing.T) {
 			t.Fatal(err)
 		}
 		diskPutFile(a, c.tag, c.idx, len(c.data)).diskPut(c.idx, c.data)
-		if got, ok := diskPutFile(b, c.tag, c.idx, len(c.data)).diskGet(c.idx); !ok || !bytes.Equal(got, c.data) {
+		if got, ok := diskPutFile(b, c.tag, c.idx, len(c.data)).diskGet(t.Context(), c.idx); !ok || !bytes.Equal(got, c.data) {
 			t.Fatalf("%s: other node reads a different block (found=%v)", c.label, ok)
 		}
 		if got := b.ReleaseBytes("file-1"); got != int64(want.recordLen) {

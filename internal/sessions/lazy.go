@@ -35,6 +35,7 @@ type lazySession struct {
 	id         string
 	expires    int64
 	viewer     int64
+	renewAfter time.Time
 	idleSince  time.Time // Raw reads keep a short warm session after their last range.
 	redirected bool      // Direct-URL redirect hands bytes off to the source; do not reap after 10s.
 }
@@ -896,7 +897,14 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writePlaybackError(w, r, err)
 		return
 	}
-	if expires <= s.broker.deps.Now().UnixMilli() || s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID) != nil || s.renewActiveBinding(ctx, hash, binding, reference, viewerID, id) != nil {
+	renewBinding := s.renewActiveBinding
+	if format == frontend.StreamHLS {
+		renewBinding = s.renewBindingIfDue
+	}
+	renew := func(ctx context.Context) error {
+		return renewBinding(ctx, hash, binding, reference, viewerID, id)
+	}
+	if expires <= s.broker.deps.Now().UnixMilli() || s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID) != nil || renew(ctx) != nil {
 		if opened {
 			if s.discardOpened(ctx, access, id) {
 				reserved = false // retry worker owns the reservation
@@ -948,7 +956,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(done)
 		defer s.broker.releaseLazyHeartbeat()
-		s.heartbeatBinding(streamCtx, cancelStream, hash, binding, reference, viewerID, id, req)
+		s.heartbeatBinding(streamCtx, cancelStream, reference, viewerID, id, req, renew)
 	}()
 	defer func() {
 		cancelStream()
@@ -1144,7 +1152,7 @@ func (b *Broker) releaseLazyHeartbeat() {
 	b.mu.Unlock()
 }
 
-func (s *lazyStreams) heartbeatBinding(ctx context.Context, cancel context.CancelFunc, hash, binding, reference string, viewerID int64, id string, req frontend.PlanRequest) {
+func (s *lazyStreams) heartbeatBinding(ctx context.Context, cancel context.CancelFunc, reference string, viewerID int64, id string, req frontend.PlanRequest, renew func(context.Context) error) {
 	interval := min(time.Minute, s.ttl/3)
 	var ticks <-chan time.Time
 	var stop func()
@@ -1190,12 +1198,27 @@ func (s *lazyStreams) heartbeatBinding(ctx context.Context, cancel context.Cance
 					return
 				}
 			}
-			if s.renewActiveBinding(ctx, hash, binding, reference, viewerID, id) != nil {
+			if renew(ctx) != nil {
 				cancel()
 				return
 			}
 		}
 	}
+}
+
+func (s *lazyStreams) renewBindingIfDue(ctx context.Context, hash, binding, reference string, viewerID int64, sessionID string) error {
+	if !s.bindingRenewalDue(binding, sessionID) {
+		return ctx.Err()
+	}
+	unlock, err := s.broker.gates.Acquire(ctx, "lazy-renew/"+hash)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if !s.bindingRenewalDue(binding, sessionID) {
+		return ctx.Err()
+	}
+	return s.renewActiveBinding(ctx, hash, binding, reference, viewerID, sessionID)
 }
 
 func (s *lazyStreams) renewActiveBinding(ctx context.Context, hash, binding, reference string, viewerID int64, sessionID string) error {
@@ -1239,10 +1262,18 @@ func (s *lazyStreams) renewActiveBinding(ctx context.Context, hash, binding, ref
 	s.broker.mu.Lock()
 	if entry, ok := s.broker.lazySessions[binding]; ok && entry.id == sessionID {
 		entry.expires = until.UnixMilli()
+		entry.renewAfter = now.Add(min(time.Minute, until.Sub(now)/3))
 		s.broker.lazySessions[binding] = entry
 	}
 	s.broker.mu.Unlock()
 	return nil
+}
+
+func (s *lazyStreams) bindingRenewalDue(binding, id string) bool {
+	s.broker.mu.Lock()
+	entry := s.broker.lazySessions[binding]
+	s.broker.mu.Unlock()
+	return entry.id != id || !s.broker.deps.Now().Before(entry.renewAfter)
 }
 
 func validLazyTail(tail string) bool {

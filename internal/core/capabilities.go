@@ -252,6 +252,19 @@ type SegmentCacheLimit interface{ UsageLimit() int64 }
 // SegmentPresence exposes the optional Has capability.
 type SegmentPresence interface{ Has(string, int) bool }
 
+// GetCachedSegment uses a cache's context-aware read when available.
+func GetCachedSegment(ctx context.Context, cache SegmentCache, releaseID string, segment int) ([]byte, bool) {
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	if reader, ok := cache.(interface {
+		GetContext(context.Context, string, int) ([]byte, bool)
+	}); ok {
+		return reader.GetContext(ctx, releaseID, segment)
+	}
+	return cache.Get(releaseID, segment)
+}
+
 // SegmentPartsWriter exposes the optional PutParts capability: it stores
 // head followed by payload as one segment, exactly as Put would store their
 // concatenation, without the caller joining them first. An implementation is

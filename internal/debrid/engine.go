@@ -1315,11 +1315,14 @@ func (f *remoteFile) presentOnDiskLocked(idx int64) bool {
 	return f.stored[idx]
 }
 
-func (f *remoteFile) diskGet(idx int64) ([]byte, bool) {
+func (f *remoteFile) diskGet(ctx context.Context, idx int64) ([]byte, bool) {
 	if f.e.cache == nil {
 		return nil, false
 	}
-	raw, ok := f.e.cache.Get(f.id, int(idx))
+	raw, ok := core.GetCachedSegment(ctx, f.e.cache, f.id, int(idx))
+	if ctx.Err() != nil {
+		return nil, false
+	}
 	if !ok || int64(len(raw)) != 8+f.blockLen(idx) || !bytes.Equal(raw[:8], f.tag[:]) {
 		// Evicted, or another file's block: not present for this file.
 		f.bmu.Lock()
@@ -1339,13 +1342,13 @@ type segmentPeeker interface {
 // diskHas reports whether this file's block idx is on disk, checking its
 // size and file tag without reading the block. Preload verification uses
 // it; diskGet read and checksummed every shelved block on each pass.
-func (f *remoteFile) diskHas(idx int64) bool {
+func (f *remoteFile) diskHas(ctx context.Context, idx int64) bool {
 	if f.e.cache == nil {
 		return false
 	}
 	p, ok := f.e.cache.(segmentPeeker)
 	if !ok {
-		_, ok = f.diskGet(idx)
+		_, ok = f.diskGet(ctx, idx)
 		return ok
 	}
 	prefix, size, ok := p.Peek(f.id, int(idx), 8)
@@ -1428,7 +1431,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		}
 		f.bmu.Unlock()
 		if fl == nil {
-			if d, ok := f.diskGet(idx); ok {
+			if d, ok := f.diskGet(ctx, idx); ok {
 				f.e.stats.diskHits.Add(1)
 				if mode != fetchPrefetch {
 					f.bmu.Lock()
@@ -1436,6 +1439,9 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 					f.bmu.Unlock()
 				}
 				return d, nil
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 			if runCtx == nil {
 				if isAnalysisRead(ctx) || mode == fetchPrefetch || mode == fetchMetadata {

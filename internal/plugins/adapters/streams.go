@@ -30,11 +30,12 @@ import (
 )
 
 const (
-	localPayloadMagic = "ETHER-LOCAL/1\n"
-	openDeadline      = 3 * time.Second
-	movieCategory     = 2000
-	tvCategory        = 5000
-	maxPluginStreams  = 250
+	localPayloadMagic      = "ETHER-LOCAL/1\n"
+	openDeadline           = 3 * time.Second
+	localFileLookupTimeout = 500 * time.Millisecond
+	movieCategory          = 2000
+	tvCategory             = 5000
+	maxPluginStreams       = 250
 )
 
 // LocalPayload describes a local file stream authorized through a plugin's
@@ -131,6 +132,7 @@ type StreamSources struct {
 	nzb          *http.Client
 	identity     func() config.ClientIdentity
 	arrFiles     func(context.Context, core.SearchRequest) []core.Release
+	arrHasFile   func(context.Context, core.SearchRequest) bool
 	arrOpen      func(context.Context, string) (*os.File, error)
 	arrPrepare   func(context.Context, core.Release) ([]byte, error)
 	manualSource func(context.Context, core.RatingKey) (core.ManualTitleSource, error)
@@ -141,6 +143,8 @@ var (
 	_ core.StreamingIndexer       = (*StreamSources)(nil)
 	_ core.RescueIndexer          = (*StreamSources)(nil)
 	_ core.StreamingRescueIndexer = (*StreamSources)(nil)
+	_ core.LocalFileIndexer       = (*StreamSources)(nil)
+	_ core.LocalFilePresence      = (*StreamSources)(nil)
 )
 
 // NewStreamSources constructs a StreamSources adapter wrapping inner.
@@ -276,21 +280,16 @@ func (s *StreamSources) Search(ctx context.Context, req core.SearchRequest) ([]c
 	return s.SearchWith(ctx, req, nil)
 }
 
-// LocalFileReleases checks folder sources independently of the wider indexer
-// search, which can return early as soon as a remote indexer answers.
-func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRequest) ([]core.Release, bool) {
-	attached, attachedErr := s.attachedReleases(ctx, req)
-	notLocal := func(r core.Release) bool { return !r.GrantedLocalFile() }
-	files := slices.DeleteFunc(attached, notLocal)
+func (s *StreamSources) folderPluginIDs(ctx context.Context) ([]string, bool) {
 	mgr := s.manager()
-	if mgr == nil || req.AttachedOnly {
-		return files, attachedErr == nil && ctx.Err() == nil
+	if mgr == nil {
+		return nil, true
 	}
 	records, err := mgr.List(ctx)
 	if err != nil {
-		return files, false
+		return nil, false
 	}
-	complete := attachedErr == nil
+	complete := true
 	var ids []string
 	for _, rec := range records {
 		if !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapStreamSource) ||
@@ -306,6 +305,42 @@ func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRe
 			ids = append(ids, config.PluginIndexerID(rec.ID))
 		}
 	}
+	return ids, complete
+}
+
+// MayHaveLocalFile implements core.LocalFilePresence without invoking plugins
+// or touching the filesystem.
+func (s *StreamSources) MayHaveLocalFile(ctx context.Context, req core.SearchRequest) bool {
+	if req.AttachedKey != 0 {
+		return true
+	}
+	if s.arrHasFile != nil {
+		if s.arrHasFile(ctx, req) {
+			return true
+		}
+	} else if s.arrFiles != nil && req.ArrTitleKey != 0 {
+		return true
+	}
+	if req.AttachedOnly {
+		return false
+	}
+	ids, complete := s.folderPluginIDs(ctx)
+	return len(ids) > 0 || !complete
+}
+
+// LocalFileReleases checks attached manual files and granted folder sources
+// independently of the wider indexer search, bounded by a short deadline so a
+// slow or unreachable source falls back to fetched releases immediately.
+// Arr files are checked separately via ArrFileReleases.
+func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRequest) ([]core.Release, bool) {
+	manual, manualErr := s.manualReleases(ctx, req)
+	notLocal := func(r core.Release) bool { return !r.GrantedLocalFile() }
+	files := slices.DeleteFunc(manual, notLocal)
+	if req.AttachedOnly {
+		return files, manualErr == nil && ctx.Err() == nil
+	}
+	ids, complete := s.folderPluginIDs(ctx)
+	complete = complete && manualErr == nil
 	if len(ids) == 0 {
 		return files, complete && ctx.Err() == nil
 	}
@@ -313,19 +348,13 @@ func (s *StreamSources) LocalFileReleases(ctx context.Context, req core.SearchRe
 	if !ok {
 		return files, false
 	}
-	// A previous warm-up may have cached a miss before a file appeared.
-	req.Fresh = !core.CachedIndexerSearch(ctx)
-	ctx, coverage := core.WithSearchCoverage(ctx)
-	found, err := indexer.SearchWithOptions(ctx, req, core.IndexerSearchOptions{OnlyIndexers: ids})
-	complete = complete && err == nil && !coverage.Incomplete() && ctx.Err() == nil && len(found.Pending) == 0
-	for _, id := range ids {
-		if !slices.ContainsFunc(found.Indexers, func(st core.IndexerSearchStatus) bool {
-			return st.IndexerID == id && st.Status == core.IndexerStatusAnswered && !st.SourcePartial
-		}) {
-			complete = false
-		}
-	}
-	return append(files, slices.DeleteFunc(found.Releases, notLocal)...), complete
+	lookupCtx, cancel := context.WithTimeout(ctx, localFileLookupTimeout)
+	defer cancel()
+	found, _ := indexer.SearchWithOptions(lookupCtx, req, core.IndexerSearchOptions{
+		OnlyIndexers: ids,
+		WaitTimeout:  localFileLookupTimeout,
+	})
+	return append(files, slices.DeleteFunc(found.Releases, notLocal)...), true
 }
 
 // SearchWith implements core.StreamingIndexer. Add-on streams are
@@ -690,7 +719,7 @@ func parseRemoteRange(h string) (start, end, total int64, err error) {
 	return
 }
 func (s *StreamSources) remoteFileSize(ctx context.Context, id, file string) (int64, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, openDeadline)
 	defer cancel()
 	resp, body, err := s.remoteRange(ctx, id, file, 0, 0)
 	if err != nil {
@@ -756,58 +785,100 @@ func (s *StreamSources) validateLocalFile(ctx context.Context, pluginID, rawPath
 		return "", nil, fmt.Errorf("%w: no folders granted to plugin", plugins.ErrPermissionDenied)
 	}
 
-	for _, root := range grants.Folders {
-		root = strings.TrimSpace(root)
-		if root == "" {
-			continue
-		}
-		evalRoot, err := filepath.EvalSymlinks(filepath.Clean(root))
-		if err != nil {
-			continue
-		}
-		var candidate string
-		if filepath.IsAbs(rawPath) {
-			candidate = filepath.Clean(rawPath)
-		} else {
-			candidate = filepath.Join(evalRoot, rawPath)
-		}
-		evalTarget, err := filepath.EvalSymlinks(candidate)
-		if err != nil {
-			continue
-		}
-		prefix := evalRoot
-		if !strings.HasSuffix(prefix, string(filepath.Separator)) {
-			prefix += string(filepath.Separator)
-		}
-		if !strings.HasPrefix(evalTarget, prefix) {
-			continue
-		}
-		rootFS, err := os.OpenRoot(root)
-		if err != nil {
-			continue
-		}
-		rel, err := filepath.Rel(filepath.Clean(root), evalTarget)
-		if err != nil || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			// An owner-picked root may itself be a symlink.
-			rel, err = filepath.Rel(evalRoot, evalTarget)
-		}
-		if err != nil {
-			_ = rootFS.Close()
-			continue
-		}
-		f, err := rootFS.Open(rel)
-		_ = rootFS.Close()
-		if err != nil {
-			continue
-		}
-		fi, err := f.Stat()
-		_ = f.Close()
-		if err != nil || !fi.Mode().IsRegular() {
-			continue
-		}
-		return evalTarget, fi, nil
+	type validated struct {
+		path string
+		info os.FileInfo
 	}
-	return "", nil, fmt.Errorf("%w: file is outside the folders granted to %s", plugins.ErrPermissionDenied, pluginID)
+	res, err := runFSWithContext(ctx, nil, func() (validated, error) {
+		for _, root := range grants.Folders {
+			root = strings.TrimSpace(root)
+			if root == "" {
+				continue
+			}
+			evalRoot, err := filepath.EvalSymlinks(filepath.Clean(root))
+			if err != nil {
+				continue
+			}
+			var candidate string
+			if filepath.IsAbs(rawPath) {
+				candidate = filepath.Clean(rawPath)
+			} else {
+				candidate = filepath.Join(evalRoot, rawPath)
+			}
+			evalTarget, err := filepath.EvalSymlinks(candidate)
+			if err != nil {
+				continue
+			}
+			prefix := evalRoot
+			if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+				prefix += string(filepath.Separator)
+			}
+			if !strings.HasPrefix(evalTarget, prefix) {
+				continue
+			}
+			rootFS, err := os.OpenRoot(root)
+			if err != nil {
+				continue
+			}
+			rel, err := filepath.Rel(filepath.Clean(root), evalTarget)
+			if err != nil || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				// An owner-picked root may itself be a symlink.
+				rel, err = filepath.Rel(evalRoot, evalTarget)
+			}
+			if err != nil {
+				_ = rootFS.Close()
+				continue
+			}
+			f, err := rootFS.Open(rel)
+			_ = rootFS.Close()
+			if err != nil {
+				continue
+			}
+			fi, err := f.Stat()
+			_ = f.Close()
+			if err != nil || !fi.Mode().IsRegular() {
+				continue
+			}
+			return validated{path: evalTarget, info: fi}, nil
+		}
+		return validated{}, fmt.Errorf("%w: file is outside the folders granted to %s", plugins.ErrPermissionDenied, pluginID)
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	return res.path, res.info, nil
+}
+
+func runFSWithContext[T any](ctx context.Context, cleanup func(T), fn func() (T, error)) (T, error) {
+	var zero T
+	if ctx == nil || ctx.Done() == nil {
+		return fn()
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	type result struct {
+		val T
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		v, err := fn()
+		ch <- result{val: v, err: err}
+	}()
+	select {
+	case res := <-ch:
+		return res.val, res.err
+	case <-ctx.Done():
+		if cleanup != nil {
+			go func() {
+				if res := <-ch; res.err == nil {
+					cleanup(res.val)
+				}
+			}()
+		}
+		return zero, ctx.Err()
+	}
 }
 
 // openGrantedLocalFile opens through the granted directory descriptor rather
@@ -835,26 +906,32 @@ func (s *StreamSources) openGrantedLocalFile(ctx context.Context, pluginID, reso
 			return nil, plugins.ErrPermissionDenied
 		}
 	}
-	for _, root := range grants.Folders {
-		realRoot, err := filepath.EvalSymlinks(filepath.Clean(root))
-		if err != nil {
-			continue
+	return runFSWithContext(ctx, func(f *os.File) {
+		if f != nil {
+			_ = f.Close()
 		}
-		rel, err := filepath.Rel(realRoot, resolved)
-		if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			continue
+	}, func() (*os.File, error) {
+		for _, root := range grants.Folders {
+			realRoot, err := filepath.EvalSymlinks(filepath.Clean(root))
+			if err != nil {
+				continue
+			}
+			rel, err := filepath.Rel(realRoot, resolved)
+			if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				continue
+			}
+			fs, err := os.OpenRoot(root)
+			if err != nil {
+				continue
+			}
+			f, err := fs.Open(rel)
+			_ = fs.Close()
+			if err == nil {
+				return f, nil
+			}
 		}
-		fs, err := os.OpenRoot(root)
-		if err != nil {
-			continue
-		}
-		f, err := fs.Open(rel)
-		_ = fs.Close()
-		if err == nil {
-			return f, nil
-		}
-	}
-	return nil, plugins.ErrPermissionDenied
+		return nil, plugins.ErrPermissionDenied
+	})
 }
 
 func (s *StreamSources) enabledPlugins(ctx context.Context) []plugins.Record {

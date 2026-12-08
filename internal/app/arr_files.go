@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,6 +17,19 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
+
+const arrLocalFileTimeout = 500 * time.Millisecond
+
+func arrMediaTypeForSearch(t core.MediaType) (string, bool) {
+	switch t {
+	case core.TypeMovie:
+		return string(core.TypeMovie), true
+	case core.TypeEpisode:
+		return string(core.TypeShow), true
+	default:
+		return "", false
+	}
+}
 
 func arrPlaybackPath(item collections.ArrItem, season, episode int) string {
 	if episode == 0 && item.HasFile {
@@ -79,7 +94,9 @@ func (a *App) openArrFile(ctx context.Context, guid string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := a.checkArrFile(row, raw)
+	checkCtx, cancel := context.WithTimeout(ctx, arrLocalFileTimeout)
+	defer cancel()
+	f, err := a.checkArrFileContext(checkCtx, row, raw)
 	if err != nil {
 		return nil, core.ErrNotAvailable
 	}
@@ -90,13 +107,93 @@ func (a *App) openArrFile(ctx context.Context, guid string) (*os.File, error) {
 	return f, nil
 }
 
+// hasArrFile reports from the synced Arr snapshot, without touching the
+// filesystem, whether the catalogue knows of a mapped Arr file for req.
+func (a *App) hasArrFile(ctx context.Context, req core.SearchRequest) bool {
+	if req.ArrTitleKey == 0 || req.ReleaseAliasesOnly || core.IsBackgroundCheck(ctx) || core.SpeculativeIndexerWork(ctx) {
+		return false
+	}
+	wantMedia, ok := arrMediaTypeForSearch(req.Type)
+	if !ok || a.cfg == nil || a.db == nil {
+		return false
+	}
+	for _, row := range a.cfg.Read().ArrIntegrations {
+		if row.Disabled || row.ArrPath == "" || row.EtherPath == "" || row.MediaType() != wantMedia {
+			continue
+		}
+		_, item, err := a.storedArrPlaybackItem(ctx, row, req.ArrTitleKey)
+		if err != nil {
+			continue
+		}
+		season, episode := arrPlaybackCoordinates(item, req)
+		if arrPlaybackPath(item, season, episode) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+type arrLocalFileStat struct {
+	fileName string
+	size     int64
+	strm     bool
+	link     *url.URL
+	ok       bool
+}
+
+func (a *App) inspectArrLocalFile(ctx context.Context, row config.ArrIntegration, raw string) arrLocalFileStat {
+	checkCtx, cancel := context.WithTimeout(ctx, arrLocalFileTimeout)
+	defer cancel()
+	open := a.arrFileChecks.openFunc()
+	readSTRM := a.arrDownloads != nil
+	ch := make(chan arrLocalFileStat, 1)
+	go func() {
+		f, err := open(row, raw)
+		a.recordArrFileOpen(row, raw, f, err)
+		if err != nil {
+			ch <- arrLocalFileStat{}
+			return
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			ch <- arrLocalFileStat{}
+			return
+		}
+		fileName, size := f.Name(), fi.Size()
+		strm := arrStreamLink(raw) || arrStreamLink(filepath.Base(fileName))
+		var link *url.URL
+		if strm && size <= maxArrSTRMBytes && readSTRM {
+			link, _ = readArrSTRM(f)
+		}
+		ch <- arrLocalFileStat{fileName: fileName, size: size, strm: strm, link: link, ok: true}
+	}()
+	select {
+	case res := <-ch:
+		return res
+	case <-checkCtx.Done():
+		if errors.Is(checkCtx.Err(), context.DeadlineExceeded) {
+			failed := unreachableArrFile{path: mappedArrHostPath(row, raw)}
+			a.arrFileChecks.record(row, raw, failed)
+			if a.log != nil {
+				a.log.Debug("Mapped Arr file timed out", "connection", row.ID, "path", failed.path)
+			}
+		}
+		return arrLocalFileStat{}
+	}
+}
+
 func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []core.Release {
 	if req.ArrTitleKey == 0 || req.ReleaseAliasesOnly || core.IsBackgroundCheck(ctx) || core.SpeculativeIndexerWork(ctx) {
 		return nil
 	}
+	wantMedia, ok := arrMediaTypeForSearch(req.Type)
+	if !ok || a.cfg == nil || a.db == nil {
+		return nil
+	}
 	var out []core.Release
 	for _, row := range a.cfg.Read().ArrIntegrations {
-		if row.Disabled || row.ArrPath == "" {
+		if row.Disabled || row.ArrPath == "" || row.EtherPath == "" || row.MediaType() != wantMedia {
 			continue
 		}
 		key, item, err := a.storedArrPlaybackItem(ctx, row, req.ArrTitleKey)
@@ -105,29 +202,23 @@ func (a *App) arrLocalReleases(ctx context.Context, req core.SearchRequest) []co
 		}
 		season, episode := arrPlaybackCoordinates(item, req)
 		raw := arrPlaybackPath(item, season, episode)
-		f, err := a.checkArrFile(row, raw)
-		if err != nil {
+		if raw == "" {
 			continue
 		}
-		fi, err := f.Stat()
-		if err != nil {
-			_ = f.Close()
+		st := a.inspectArrLocalFile(ctx, row, raw)
+		if !st.ok {
 			continue
 		}
-		name, size := filepath.Base(f.Name()), fi.Size()
-		strm := arrStreamLink(raw) || arrStreamLink(name)
+		name, size := filepath.Base(st.fileName), st.size
 		var grabID string
-		if strm && size <= maxArrSTRMBytes && a.arrDownloads != nil {
-			if link, err := readArrSTRM(f); err == nil {
-				if grabbed, owned, err := resolveArrSTRM(ctx, a, row.ID, link); owned && err == nil {
-					grabID = grabbed.ID
-				}
+		if st.link != nil && a.arrDownloads != nil {
+			if grabbed, owned, err := resolveArrSTRM(ctx, a, row.ID, st.link); owned && err == nil {
+				grabID = grabbed.ID
 			}
 		}
-		_ = f.Close()
-		if strm {
+		if st.strm {
 			if size > maxArrSTRMBytes {
-				a.arrFileChecks.record(row, raw, unreachableArrFile{path: f.Name()})
+				a.arrFileChecks.record(row, raw, unreachableArrFile{path: st.fileName})
 				continue
 			}
 			name = strings.TrimSuffix(name, filepath.Ext(name))
@@ -167,7 +258,7 @@ func (a *App) arrTitleFileIssue(ctx context.Context, row config.ArrIntegration, 
 		if ctx.Err() != nil {
 			return ""
 		}
-		f, err := a.checkArrFile(row, raw)
+		f, err := a.checkArrFileContext(ctx, row, raw)
 		if err != nil {
 			continue
 		}

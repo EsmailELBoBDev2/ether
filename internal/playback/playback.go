@@ -1045,13 +1045,17 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	if user == nil {
 		return nil, nil, core.ErrUnauthorized
 	}
+	var storedTitle *core.Title
 	if lookup, ok := m.deps.Catalog.(core.StoredTitleLookup); ok {
-		if title, err := lookup.StoredTitle(ctx, key); err == nil && title != nil && title.IsFutureRelease(m.now()) && !m.HasPlaybackPin(key) && !m.arrLibraryDownloaded(ctx, key) {
-			err := &core.UnreleasedError{Title: title.Title, Date: title.Released}
-			if !deferSupersession || playRequested || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx) {
-				m.ReportPlaybackFailure(ctx, user, key, title, caps, err)
+		if title, err := lookup.StoredTitle(ctx, key); err == nil && title != nil {
+			storedTitle = title
+			if title.IsFutureRelease(m.now()) && !m.HasPlaybackPin(key) && !m.arrLibraryDownloaded(ctx, key) {
+				err := &core.UnreleasedError{Title: title.Title, Date: title.Released}
+				if !deferSupersession || playRequested || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx) {
+					m.ReportPlaybackFailure(ctx, user, key, title, caps, err)
+				}
+				return nil, nil, err
 			}
-			return nil, nil, err
 		}
 	}
 	if prefer != "" && !exact && !m.HasPlaybackPin(key) && m.titleReleaseRejected(ctx, key, core.Release{ID: prefer}) {
@@ -1068,7 +1072,8 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	// A new Auto start must revisit local files after a passive preparation
 	// or a stopped session. A paused seek or resume can reuse its source.
 	recheckLocal := recordRefusal && !core.DiscNavigation(ctx) &&
-		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
+		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) &&
+		storedTitle != nil && m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: storedTitle, Client: caps, User: user})
 	fits := func(s *session, prefer string) bool {
 		if !m.sessionFitsSelection(s, caps, prefer, exact) {
 			return false

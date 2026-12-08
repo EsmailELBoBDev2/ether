@@ -61,6 +61,14 @@ func arrStreamLink(raw string) bool {
 	return strings.EqualFold(path.Ext(slashArrPath(raw)), ".strm")
 }
 
+func mappedArrHostPath(row config.ArrIntegration, raw string) string {
+	raw = slashArrPath(raw)
+	if relative, ok := relativeArrPath(row.ArrPath, raw); ok {
+		return filepath.Join(row.EtherPath, filepath.FromSlash(relative))
+	}
+	return raw
+}
+
 func openMappedArrFile(row config.ArrIntegration, raw string) (*os.File, error) {
 	if raw == "" || row.ArrPath == "" || row.EtherPath == "" {
 		return nil, core.ErrNotAvailable

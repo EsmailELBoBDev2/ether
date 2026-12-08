@@ -58,7 +58,9 @@ func (a *App) prepareArrFile(ctx context.Context, release core.Release) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	f, err := a.checkArrFile(row, raw)
+	checkCtx, cancel := context.WithTimeout(ctx, arrLocalFileTimeout)
+	defer cancel()
+	f, err := a.checkArrFileContext(checkCtx, row, raw)
 	if err != nil {
 		return nil, core.ErrSourceUnavailable
 	}

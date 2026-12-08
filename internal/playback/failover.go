@@ -27,6 +27,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
+const localFileOpenTimeout = time.Second
+
 type deferGenerationFillsKey struct{}
 type unreadableInputRecoveryKey struct{}
 
@@ -254,7 +256,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		}
 	}
 	if auto && res != nil && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
-		s.caps.BroadcastBitrateKbps == 0 && (m.ownerPinAllows(s, "") || !s.caps.Download && !m.ownerChoiceCovers(s, res.Release.ID)) {
+		s.caps.BroadcastBitrateKbps == 0 && (m.ownerPinAllows(s, "") && m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user}) || !s.caps.Download && !m.ownerChoiceCovers(s, res.Release.ID)) {
 		if checker, ok := m.deps.Resolver.(interface {
 			RecheckPreparedAuto(context.Context, core.ResolveRequest, *core.Resolution) (*core.Resolution, error)
 		}); ok && !s.isKind() {
@@ -1411,7 +1413,13 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	}
 	ctx = observeUsenetOpen(ctx)
 	openStarted := time.Now()
-	src, finish, err := m.openSource(ctx, s.sources, res)
+	openCtx := ctx
+	if !pinned && !s.exact && res.Release.GrantedLocalFile() && bytes.HasPrefix(res.NZB, []byte("ETHER-LOCAL/1\n")) {
+		var cancel context.CancelFunc
+		openCtx, cancel = context.WithTimeout(ctx, localFileOpenTimeout)
+		defer cancel()
+	}
+	src, finish, err := m.openSource(openCtx, s.sources, res)
 	m.log.Debug("playback candidate open", "session", s.id, "release", res.Release.ID, "duration", time.Since(openStarted), "ok", err == nil)
 	if err != nil {
 		m.rememberOpenFailure(s, res.Release, err)

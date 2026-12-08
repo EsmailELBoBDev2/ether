@@ -138,6 +138,15 @@ func (x *Indexer) LocalFileReleases(ctx context.Context, req core.SearchRequest)
 	return nil, true
 }
 
+func (x *Indexer) MayHaveLocalFile(ctx context.Context, req core.SearchRequest) bool {
+	if p, ok := x.inner.(core.LocalFilePresence); ok {
+		return p.MayHaveLocalFile(ctx, req)
+	}
+	_, hasFolders := x.inner.(core.LocalFileIndexer)
+	_, hasArr := x.inner.(core.ArrFileIndexer)
+	return hasFolders || hasArr
+}
+
 func (x *Indexer) Search(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
 	return x.SearchWith(ctx, req, nil)
 }

@@ -186,11 +186,13 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 func (s *Service) ResolveReadyChannel(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
 	if req.Title != nil && core.IsAutoVersionSelector(req.Prefer) && s.PinnedReleaseID(req) == "" {
 		search := s.searchRequest(ctx, req.Title)
-		profile := SelectProfileForTitle(s.qualityCfg(), req.Client, req.User, req.Title, s.membershipFor(ctx, req.Title))
-		ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
-		trace := Trace{}
-		if res, _ := s.resolveLocalFileFirst(ctx, req, search, profile, s.arrFilesFor(ctx, search), &trace); res != nil {
-			return res, nil
+		if s.mayHaveLocalFileFor(ctx, search) {
+			profile := SelectProfileForTitle(s.qualityCfg(), req.Client, req.User, req.Title, s.membershipFor(ctx, req.Title))
+			ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
+			trace := Trace{}
+			if res, _, _ := s.resolveLocalFileFirst(ctx, req, search, profile, s.arrFilesFor(ctx, search), &trace); res != nil {
+				return res, nil
+			}
 		}
 		req.Prefer = req.Client.BroadcastReadyRelease
 	}

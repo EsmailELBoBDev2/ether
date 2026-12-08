@@ -1058,9 +1058,7 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 		key += "/background"
 	}
 	playback := playbackSearch(ctx)
-	_, hasFolders := s.indexer.(core.LocalFileIndexer)
-	_, hasArrFiles := s.indexer.(core.ArrFileIndexer)
-	if playback && core.IsAutoVersionSelector(req.Prefer) && (hasFolders || hasArrFiles) {
+	if playback && core.IsAutoVersionSelector(req.Prefer) && s.MayHaveLocalFile(ctx, req) {
 		key += "/local-file-admission"
 	}
 	if warmKey, ok := recentWarmKey(req); ok && (playback || core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup) {
@@ -1367,12 +1365,17 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		return resolveOwnerPin()
 	}
 	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
-	localFiles := s.arrFilesFor(ctx, sreq)
+	mayHaveLocal := s.mayHaveLocalFileFor(ctx, sreq)
+	needArr := !req.PreferredOnly || req.Prefer == "" || strings.HasPrefix(req.Prefer, "arr:")
+	var localFiles []core.Release
+	if needArr && mayHaveLocal {
+		localFiles = s.arrFilesFor(ctx, sreq)
+	}
 	preferLocal := core.IsAutoVersionSelector(req.Prefer)
 	waitForLocal := false
-	if preferLocal && playbackSearch(ctx) && !req.PreferredOnly && !core.DiscNavigation(ctx) &&
+	if preferLocal && mayHaveLocal && playbackSearch(ctx) && !req.PreferredOnly && !core.DiscNavigation(ctx) &&
 		!channelAvailabilityCheck(ctx) && (route == nil || !route.fallback) {
-		res, complete := s.resolveLocalFileFirst(ctx, req, sreq, profile, localFiles, &trace)
+		res, complete, failedLocal := s.resolveLocalFileFirst(ctx, req, sreq, profile, localFiles, &trace)
 		waitForLocal = !complete
 		if res != nil {
 			if req.Prefer != "" {
@@ -1382,6 +1385,16 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if len(failedLocal) > 0 {
+			req.Exclude = slices.Clone(req.Exclude)
+			for _, id := range failedLocal {
+				if !exclude[id] {
+					exclude[id] = true
+					req.Exclude = append(req.Exclude, id)
+				}
+			}
+			localFiles = slices.DeleteFunc(localFiles, func(rel core.Release) bool { return exclude[rel.ID] })
 		}
 	}
 	if pin != nil {

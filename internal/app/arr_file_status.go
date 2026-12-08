@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
@@ -32,14 +33,24 @@ type arrCheckedConnection struct {
 type arrFileChecks struct {
 	mu          sync.Mutex
 	connections map[string]*arrCheckedConnection
+	opener      func(config.ArrIntegration, string) (*os.File, error)
+}
+
+func (c *arrFileChecks) openFunc() func(config.ArrIntegration, string) (*os.File, error) {
+	c.mu.Lock()
+	open := c.opener
+	c.mu.Unlock()
+	if open != nil {
+		return open
+	}
+	return openMappedArrFile
 }
 
 func arrMappingKey(row config.ArrIntegration) string {
 	return strings.Join([]string{row.URL, row.ArrPath, row.EtherPath, row.ArrMountPath, row.EtherMountPath}, "\x00")
 }
 
-func (a *App) checkArrFile(row config.ArrIntegration, raw string) (*os.File, error) {
-	f, err := openMappedArrFile(row, raw)
+func (a *App) recordArrFileOpen(row config.ArrIntegration, raw string, f *os.File, err error) {
 	var failed unreachableArrFile
 	switch {
 	case err == nil && !arrStreamLink(raw) && !arrStreamLink(f.Name()):
@@ -50,7 +61,50 @@ func (a *App) checkArrFile(row config.ArrIntegration, raw string) (*os.File, err
 			a.log.Debug("Mapped Arr file is unreachable", "connection", row.ID, "path", failed.path, "symlink_target", failed.symlink)
 		}
 	}
-	return f, err
+}
+
+func (a *App) checkArrFile(row config.ArrIntegration, raw string) (*os.File, error) {
+	return a.checkArrFileContext(context.Background(), row, raw)
+}
+
+func (a *App) checkArrFileContext(ctx context.Context, row config.ArrIntegration, raw string) (*os.File, error) {
+	open := a.arrFileChecks.openFunc()
+	if ctx == nil || ctx.Done() == nil {
+		f, err := open(row, raw)
+		a.recordArrFileOpen(row, raw, f, err)
+		return f, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type result struct {
+		f   *os.File
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		f, err := open(row, raw)
+		ch <- result{f: f, err: err}
+	}()
+	select {
+	case res := <-ch:
+		a.recordArrFileOpen(row, raw, res.f, res.err)
+		return res.f, res.err
+	case <-ctx.Done():
+		go func() {
+			if res := <-ch; res.f != nil {
+				_ = res.f.Close()
+			}
+		}()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			failed := unreachableArrFile{path: mappedArrHostPath(row, raw)}
+			a.arrFileChecks.record(row, raw, failed)
+			if a.log != nil {
+				a.log.Debug("Mapped Arr file timed out", "connection", row.ID, "path", failed.path)
+			}
+		}
+		return nil, ctx.Err()
+	}
 }
 
 // Record at most the most recently probed files for a connection. Only real

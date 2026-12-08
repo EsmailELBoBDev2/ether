@@ -564,6 +564,15 @@ func (v *VODIndexer) LocalFileReleases(ctx context.Context, req core.SearchReque
 	return nil, true
 }
 
+func (v *VODIndexer) MayHaveLocalFile(ctx context.Context, req core.SearchRequest) bool {
+	if p, ok := v.Inner.(core.LocalFilePresence); ok {
+		return p.MayHaveLocalFile(ctx, req)
+	}
+	_, hasFolders := v.Inner.(core.LocalFileIndexer)
+	_, hasArr := v.Inner.(core.ArrFileIndexer)
+	return hasFolders || hasArr
+}
+
 func (v *VODIndexer) Search(ctx context.Context, r core.SearchRequest) ([]core.Release, error) {
 	return v.SearchWith(ctx, r, nil)
 }

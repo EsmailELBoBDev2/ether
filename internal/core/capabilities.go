@@ -349,6 +349,12 @@ type LocalFileIndexer interface {
 	LocalFileReleases(context.Context, SearchRequest) (releases []Release, complete bool)
 }
 
+// LocalFilePresence reports without running plugin searches or filesystem I/O
+// whether a title may have a reachable local or Arr file.
+type LocalFilePresence interface {
+	MayHaveLocalFile(context.Context, SearchRequest) bool
+}
+
 // IndexerDirectory lists the owner's currently enabled indexers (without
 // secrets, API keys, URLs, or cookies) for status envelopes and the
 // sources.resolve({kind: "indexers"}) listing.

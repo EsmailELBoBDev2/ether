@@ -67,6 +67,12 @@ func (s *StreamSources) SetArrFiles(search func(context.Context, core.SearchRequ
 	s.arrFiles, s.arrPrepare, s.arrOpen = search, prepare, open
 }
 
+// SetArrFilePresence wires a lightweight snapshot check so callers can tell
+// without filesystem I/O whether a title has a mapped Arr file.
+func (s *StreamSources) SetArrFilePresence(fn func(context.Context, core.SearchRequest) bool) {
+	s.arrHasFile = fn
+}
+
 func (s *StreamSources) openArrFile(ctx context.Context, ref string) (*os.File, error) {
 	if s.arrOpen == nil {
 		return nil, core.ErrNotAvailable

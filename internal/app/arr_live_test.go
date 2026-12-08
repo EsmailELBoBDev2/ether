@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
@@ -363,5 +365,101 @@ func TestArrSymlinkPathMappings(t *testing.T) {
 	row.EtherMountPath = t.TempDir()
 	if status := a.arrFileChecks.status(row); status != nil {
 		t.Fatalf("mapping change reused stale checks: %+v", status)
+	}
+}
+
+func TestArrLocalReleasesFiltersKindAndBoundsHungMount(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	cat, err := catalog.New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	movie := core.Title{Key: core.MovieKey(101), Type: core.TypeMovie, IDs: core.IDs{TMDB: 101}, Title: "Sample Movie", Released: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}
+	if err := cat.UpsertDetailedTitle(ctx, movie); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	radarr := config.ArrIntegration{ID: "radarr", Name: "Radarr", Kind: "radarr", URL: "http://radarr.test", ArrPath: "/arr/movies", EtherPath: root}
+	sonarr := config.ArrIntegration{ID: "sonarr", Name: "Sonarr", Kind: "sonarr", URL: "http://sonarr.test", ArrPath: "/arr/tv", EtherPath: root}
+	cfgStore, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfgStore.Update(func(c *config.Config) error {
+		c.ArrIntegrations = []config.ArrIntegration{radarr, sonarr}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{cfg: cfgStore, db: db, catalog: cat, log: slog.New(slog.DiscardHandler)}
+
+	// Seed a single movie file in Radarr's arr_titles snapshot.
+	itemJSON := `{"path":"/arr/movies/Sample Movie","hasFile":true,"movieFile":{"relativePath":"movie.mkv"}}`
+	if _, err := db.ExecContext(ctx, `INSERT INTO arr_titles(source_id,arr_id,key,arr_url,data) VALUES(?,?,?,?,?)`,
+		core.CatalogueSourceStorageKey(core.ArrCatalogueSourcePrefix+radarr.ID), 17, int64(movie.Key), radarr.URL, itemJSON); err != nil {
+		t.Fatal(err)
+	}
+
+	movieReq := core.SearchRequest{Type: core.TypeMovie, ArrTitleKey: movie.Key, Title: movie.Title, IDs: movie.IDs}
+	otherMovieReq := core.SearchRequest{Type: core.TypeMovie, ArrTitleKey: core.MovieKey(999), Title: "Other"}
+	episodeReq := core.SearchRequest{Type: core.TypeEpisode, ArrTitleKey: movie.Key, Season: 1, Episode: 1}
+
+	if !a.hasArrFile(ctx, movieReq) {
+		t.Fatal("expected hasArrFile=true for movie in arr_titles")
+	}
+	if a.hasArrFile(ctx, otherMovieReq) {
+		t.Fatal("expected hasArrFile=false for movie absent from arr_titles")
+	}
+	if a.hasArrFile(ctx, episodeReq) {
+		t.Fatal("expected hasArrFile=false for episode against Radarr-only movie key")
+	}
+
+	var openCalls atomic.Int32
+	a.arrFileChecks.mu.Lock()
+	a.arrFileChecks.opener = func(row config.ArrIntegration, raw string) (*os.File, error) {
+		openCalls.Add(1)
+		return nil, core.ErrNotAvailable
+	}
+	a.arrFileChecks.mu.Unlock()
+
+	// Titles without an Arr row or of mismatched kind must do zero filesystem opens.
+	if rels := a.arrLocalReleases(ctx, otherMovieReq); len(rels) != 0 {
+		t.Fatalf("unexpected releases for missing movie: %+v", rels)
+	}
+	if rels := a.arrLocalReleases(ctx, episodeReq); len(rels) != 0 {
+		t.Fatalf("unexpected releases for mismatched kind: %+v", rels)
+	}
+	if openCalls.Load() != 0 {
+		t.Fatalf("filesystem opened %d times for titles without matching Arr files", openCalls.Load())
+	}
+
+	// A hung mount on a matching Arr file must fail fast within arrLocalFileTimeout.
+	synctest.Test(t, func(t *testing.T) {
+		block := make(chan struct{})
+		a.arrFileChecks.mu.Lock()
+		a.arrFileChecks.opener = func(row config.ArrIntegration, raw string) (*os.File, error) {
+			openCalls.Add(1)
+			<-block
+			return nil, core.ErrNotAvailable
+		}
+		a.arrFileChecks.mu.Unlock()
+		start := time.Now()
+		rels := a.arrLocalReleases(t.Context(), movieReq)
+		elapsed := time.Since(start)
+		close(block)
+		synctest.Wait()
+		if len(rels) != 0 {
+			t.Fatalf("expected empty fallback on hung mount, got %+v", rels)
+		}
+		if elapsed != arrLocalFileTimeout {
+			t.Fatalf("hung mount took %v, want %v", elapsed, arrLocalFileTimeout)
+		}
+	})
+	if openCalls.Load() != 1 {
+		t.Fatalf("expected 1 bounded open attempt, got %d", openCalls.Load())
+	}
+	if status := a.arrFileChecks.status(radarr); status == nil || status.Unreachable != 1 {
+		t.Fatalf("expected timed-out file recorded as unreachable, got %+v", status)
 	}
 }

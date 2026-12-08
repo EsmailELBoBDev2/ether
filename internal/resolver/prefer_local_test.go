@@ -3,7 +3,10 @@ package resolver
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -188,4 +191,144 @@ func TestLocalFirstRechecksPreparedAndRememberedAuto(t *testing.T) {
 			})
 		}
 	}
+}
+
+type presenceLocalIndexer struct {
+	fakeIndexer
+	mayHave      bool
+	arrCalls     atomic.Int32
+	folderCalls  atomic.Int32
+	arr          []core.Release
+	folders      []core.Release
+	hangFolders  bool
+	slowTail     bool
+	tailAnswered atomic.Bool
+}
+
+func (i *presenceLocalIndexer) MayHaveLocalFile(context.Context, core.SearchRequest) bool {
+	return i.mayHave
+}
+
+func (i *presenceLocalIndexer) ArrFileReleases(context.Context, core.SearchRequest) []core.Release {
+	i.arrCalls.Add(1)
+	return i.arr
+}
+
+func (i *presenceLocalIndexer) LocalFileReleases(ctx context.Context, _ core.SearchRequest) ([]core.Release, bool) {
+	i.folderCalls.Add(1)
+	if i.hangFolders {
+		<-ctx.Done()
+		return nil, false
+	}
+	return i.folders, true
+}
+
+func (i *presenceLocalIndexer) SearchWith(ctx context.Context, _ core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
+	if !i.slowTail {
+		if arrived != nil && len(i.releases) > 0 {
+			arrived(i.releases)
+		}
+		return i.releases, nil
+	}
+	arrived(i.releases)
+	select {
+	case <-time.After(rankedSourceGrace):
+		i.tailAnswered.Store(true)
+		return i.releases, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+type blockingHealth struct {
+	blockID string
+}
+
+func (h blockingHealth) Check(ctx context.Context, payload []byte) (bool, error) {
+	return h.CheckRelease(ctx, "", payload)
+}
+
+func (h blockingHealth) CheckRelease(ctx context.Context, releaseID string, _ []byte) (bool, error) {
+	if releaseID == h.blockID {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	return true, nil
+}
+
+func TestLocalFirstSkipsWhenNoLocalSourcesPresent(t *testing.T) {
+	remote := withParsed(rel("remote", "The.Signal.1999.1080p.WEB-DL.AAC2.0.H264-GRP", 6000))
+	idx := &presenceLocalIndexer{
+		fakeIndexer: fakeIndexer{releases: []core.Release{remote}},
+		mayHave:     false,
+	}
+	s := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+	defer s.Close()
+
+	play := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+	got, err := s.Resolve(play, core.ResolveRequest{Title: matrixTitle(), Client: webCaps()})
+	if err != nil || got == nil || got.Release.ID != remote.ID {
+		t.Fatalf("got=%+v err=%v, want remote", got, err)
+	}
+	if idx.arrCalls.Load() != 0 || idx.folderCalls.Load() != 0 {
+		t.Fatalf("local sources queried despite MayHaveLocalFile=false: arr=%d folders=%d",
+			idx.arrCalls.Load(), idx.folderCalls.Load())
+	}
+}
+
+func TestLocalFirstHungSourceFailsFastAndFallsBack(t *testing.T) {
+	t.Run("hung folder lookup", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			remote := withParsed(rel("remote", "The.Signal.1999.1080p.WEB-DL.AAC2.0.H264-GRP", 6000))
+			idx := &presenceLocalIndexer{
+				fakeIndexer: fakeIndexer{releases: []core.Release{remote}},
+				mayHave:     true,
+				hangFolders: true,
+				slowTail:    true,
+			}
+			s := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+			defer s.Close()
+
+			start := time.Now()
+			play := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			got, err := s.Resolve(play, core.ResolveRequest{Title: matrixTitle(), Client: webCaps()})
+			elapsed := time.Since(start)
+			if err != nil || got == nil || got.Release.ID != remote.ID {
+				t.Fatalf("got=%+v err=%v, want remote fallback", got, err)
+			}
+			synctest.Wait()
+			if elapsed > localFileAdmissionTimeout+time.Second {
+				t.Fatalf("hung folder lookup delayed fallback by %v (budget %v)", elapsed, localFileAdmissionTimeout)
+			}
+			if idx.tailAnswered.Load() {
+				t.Fatal("timed-out folder lookup stalled early remote admission")
+			}
+		})
+	})
+
+	t.Run("hung local health check", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			local := withParsed(rel("local", "The.Signal.1999.720p.WEB-DL.AAC2.0.H264-GRP.mkv", 2000))
+			local.Protocol, local.GUID = "direct", "arr-file:radarr:key:0:0:hash"
+			remote := withParsed(rel("remote", "The.Signal.1999.1080p.WEB-DL.AAC2.0.H264-GRP", 6000))
+			idx := &presenceLocalIndexer{
+				fakeIndexer: fakeIndexer{releases: []core.Release{remote}},
+				mayHave:     true,
+				arr:         []core.Release{local},
+			}
+			s := New(idx, blockingHealth{blockID: local.ID}, nil, testCfg(), Options{})
+			defer s.Close()
+
+			start := time.Now()
+			play := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			got, err := s.Resolve(play, core.ResolveRequest{Title: matrixTitle(), Client: webCaps()})
+			elapsed := time.Since(start)
+			if err != nil || got == nil || got.Release.ID != remote.ID {
+				t.Fatalf("got=%+v err=%v, want remote fallback", got, err)
+			}
+			if elapsed > localFileAdmissionTimeout+time.Second {
+				t.Fatalf("hung local health check delayed fallback by %v (budget %v)", elapsed, localFileAdmissionTimeout)
+			}
+		})
+	})
 }

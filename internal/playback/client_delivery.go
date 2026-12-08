@@ -61,7 +61,7 @@ func (m *Manager) AutomaticSourceMatchesPin(ctx context.Context, title *core.Tit
 	if !m.ownerPinAllowsRequest(req, "") {
 		return true
 	}
-	if !core.DiscNavigation(ctx) {
+	if !core.DiscNavigation(ctx) && m.mayHaveLocalFile(ctx, req) {
 		return false
 	}
 	if id != "" {
@@ -75,4 +75,16 @@ func (m *Manager) AutomaticSourceMatchesPin(ctx context.Context, title *core.Tit
 		}
 	}
 	return true
+}
+
+func (m *Manager) mayHaveLocalFile(ctx context.Context, req core.ResolveRequest) bool {
+	if req.Title == nil {
+		return false
+	}
+	if local, ok := m.deps.Resolver.(interface {
+		MayHaveLocalFile(context.Context, core.ResolveRequest) bool
+	}); ok {
+		return local.MayHaveLocalFile(ctx, req)
+	}
+	return false
 }

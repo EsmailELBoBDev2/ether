@@ -54,13 +54,39 @@ func TestLocalFirstRanksGrantedFileFirst(t *testing.T) {
 	}
 }
 
-func TestLocalFirstRanksBeforeSoftPolicyAndAudioPreferences(t *testing.T) {
+func TestLocalFirstRespectsPolicyAudioAndDeviceCapability(t *testing.T) {
+	t.Run("720p local beats 4K remote under Auto", func(t *testing.T) {
+		cfg := testCfg()
+		s := New(&fakeIndexer{}, fakeHealth{}, nil, cfg, Options{})
+		t.Cleanup(func() { _ = s.Close() })
+		local := withParsed(rel("local", "The.Signal.1999.720p.WEB-DL.AAC2.0.H264-GRP.mkv", 2500))
+		local.Protocol = "direct"
+		local.GUID = "plugin:tv.ether.examples.local-folders:file:/media/signal-720p.mkv"
+		remote4K := withParsed(rel("remote4k", "The.Signal.1999.2160p.WEB-DL.HDR.HEVC-GRP", 18000))
+		caps := webCaps()
+		caps.MaxHeight = 2160
+		caps.VideoCodecs = []string{"h264", "hevc"}
+		caps.HDR10 = true
+		profile := s.ProfileFor(caps, nil)
+		profile.MaxHeight = 2160
+		profile.MinHeight = 1080
+		profile.AllowHDR = true
+		req := core.ResolveRequest{Title: matrixTitle(), Client: caps}
+		cands, _, err := s.rankCandidates(t.Context(), req, searchRequestFor(req.Title), profile, []core.Release{remote4K, local}, nil, "")
+		if err != nil || len(cands) != 2 {
+			t.Fatalf("want both candidates, got %d err=%v", len(cands), err)
+		}
+		if cands[0].rel.ID != local.ID || !cands[0].localFirst || cands[0].fallback {
+			t.Fatalf("720p local should beat 4K remote under Auto, got %+v", cands)
+		}
+	})
+
 	for _, tc := range []struct {
 		name           string
 		policyFallback bool
 	}{
-		{name: "untagged policy fallback", policyFallback: true},
-		{name: "confirmed wrong audio"},
+		{name: "Never-play fallback tier ranks behind compliant remote", policyFallback: true},
+		{name: "confirmed wrong audio ranks behind compliant remote"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testCfg()
@@ -89,17 +115,34 @@ func TestLocalFirstRanksBeforeSoftPolicyAndAudioPreferences(t *testing.T) {
 			if err != nil || len(cands) != 2 {
 				t.Fatalf("want both candidates, got %d and %v", len(cands), err)
 			}
-			if cands[0].rel.ID != local.ID || !cands[0].localFirst || cands[0].fallback {
-				t.Fatalf("want local first even below minimum resolution, got %+v", cands)
+			if cands[0].rel.ID != remote.ID {
+				t.Fatalf("compliant remote should beat local outside policy/audio rules, got %+v", cands)
 			}
-			if tc.policyFallback && (!cands[0].audioUnverified || cands[0].policy.Fallback == 0) {
-				t.Fatal("local candidate did not exercise unverified audio and a policy fallback")
-			}
-			if !tc.policyFallback && (cands[0].langOK || cands[0].audioUnverified) {
-				t.Fatal("local candidate did not exercise confirmed wrong audio")
+			if cands[1].rel.ID != local.ID || cands[1].localFirst {
+				t.Fatalf("local outside policy/audio rules must not keep localFirst, got %+v", cands[1])
 			}
 		})
 	}
+
+	t.Run("device capability limits reject incompatible local file", func(t *testing.T) {
+		cfg := testCfg()
+		cfg.Transcode.VideoTranscoding = "off"
+		s := New(&fakeIndexer{}, fakeHealth{}, nil, cfg, Options{})
+		t.Cleanup(func() { _ = s.Close() })
+		local4K := withParsed(rel("local4k", "The.Signal.1999.2160p.WEB-DL.HEVC-GRP.mkv", 14000))
+		local4K.Protocol = "direct"
+		local4K.GUID = "plugin:tv.ether.examples.local-folders:file:/media/signal-4k.mkv"
+		remote1080 := withParsed(rel("remote1080", "The.Signal.1999.1080p.WEB-DL.AAC2.0.H264-GRP", 6000))
+		caps := webCaps()
+		caps.MaxHeight = 1080
+		caps.VideoCodecs = []string{"h264"}
+		profile := s.ProfileFor(caps, nil)
+		req := core.ResolveRequest{Title: matrixTitle(), Client: caps}
+		cands, _, err := s.rankCandidates(t.Context(), req, searchRequestFor(req.Title), profile, []core.Release{local4K, remote1080}, nil, "")
+		if err != nil || len(cands) != 1 || cands[0].rel.ID != remote1080.ID {
+			t.Fatalf("incompatible 4K HEVC local file should be rejected for 1080p H264 client, got cands=%+v err=%v", cands, err)
+		}
+	})
 }
 
 func TestGrantedLocalFile(t *testing.T) {

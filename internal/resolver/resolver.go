@@ -3187,6 +3187,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if rcfg.HardSubtitles != "allow" && hardSubbed {
 			policyResult.Fallback += 100
 		}
+		ruleFallback := policyResult.Fallback
 		unverifiedLangs, audioUnverified := classifyAudioVerification(policy, policyContext, &policyResult, profile, t, langRel)
 		if len(profile.ReleaseRules) > 0 {
 			ct.Preferences = &policyResult
@@ -3277,7 +3278,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			continue
 		}
 		langOK := audioAcceptable(langRel.Info, rel.SourceLanguage, accepted, t)
-		localFirst := preferLocal
+		localFirst := preferLocal && ruleFallback == 0 && (langOK || audioUnverified)
 		var langMatch viewerLanguageMatch
 		if langOK {
 			langMatch = matchViewerLanguageFor(langRel.Info, rel.SourceLanguage, wanted, profile, t)
@@ -3356,7 +3357,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 		}
 		belowScore := !addonOrdered && profile.MinCustomFormatScore != nil && sc.counted < *profile.MinCustomFormatScore
-		belowQuality := !preferLocal && !addonOrdered && belowPreferredQuality(rel.Info, profile)
+		belowQuality := !localFirst && !addonOrdered && belowPreferredQuality(rel.Info, profile)
 		if belowScore {
 			ct.MinimumFormatScore = profile.MinCustomFormatScore
 			ct.Reason = fmt.Sprintf("Best available — below this profile's minimum (score %d of %d)", sc.counted, *profile.MinCustomFormatScore)

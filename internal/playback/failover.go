@@ -195,7 +195,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			info, ok := m.CachedReleaseProbe(rel)
 			return ok && len(releasepolicy.ProbedAudioLanguages(info.Streams)) > 0 &&
 				(probedRequiredAudioRejection(profile, s.title, rel, info, false) != "" ||
-					!(auto && rel.GrantedLocalFile()) && !m.probedAudioAcceptable(s, profile, info))
+					!m.probedAudioAcceptable(s, profile, info))
 		})
 		if len(wanted) > 0 && original != "" && releaseparse.LanguageMatch(wanted[0], original) == releaseparse.LanguageNoMatch {
 			audioSearch.SetPreference(func(rel core.Release, info core.MediaInfo) core.AudioEvidence {
@@ -820,8 +820,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		if err == nil && auto && !pinned {
 			info := g.infoSnapshot()
 			required := probedRequiredAudioLanguage(profile, s.title, res.Release, info, fromResume)
-			local := res.Release.GrantedLocalFile()
-			audioOK := local || m.probedAudioAcceptable(s, profile, info)
+			audioOK := m.probedAudioAcceptable(s, profile, info)
 			if !audioOK && m.hasAuthoritativeAutoChoice(s, res.Release.ID) && m.ownerPinAllows(s, res.Release.ID) && m.rememberedChoiceAllows(s, res.Release.ID) {
 				audioOK = true
 			}
@@ -853,7 +852,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 					m.deps.OnVersionProbed(s.ident.key, res.Release)
 				}
 			}
-			if required != "" || burned && !local || !audioOK {
+			if required != "" || burned || !audioOK {
 				reason := "probed release lacks viewer audio language"
 				lang := ""
 				if required != "" {

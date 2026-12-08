@@ -29,7 +29,7 @@ type Set struct {
 func (s *Set) Bytes() int64 {
 	var n int64
 	for _, f := range s.Volumes {
-		n += f.Bytes()
+		n = addListedBytes(n, f.Bytes())
 	}
 	return n
 }

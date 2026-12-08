@@ -285,8 +285,11 @@ func ResolveZIPEntry(vols []Volume, entry ZIPEntry) (Member, int64, error) {
 }
 
 // OpenZIPDataReader decodes a stored or deflate ZIP member payload stream r
-// and verifies uncompressed length and IEEE CRC-32 at EOF.
+// and checks uncompressed length during reads and IEEE CRC-32 at EOF.
 func OpenZIPDataReader(r io.Reader, name string, method uint16, uncompSize int64, wantCRC uint32) (io.ReadCloser, error) {
+	if uncompSize < 0 {
+		return nil, fmt.Errorf("archive: zip member %q has negative size: %w", name, ErrCorrupt)
+	}
 	var raw io.ReadCloser
 	switch method {
 	case ZIPMethodStore:
@@ -297,11 +300,12 @@ func OpenZIPDataReader(r io.Reader, name string, method uint16, uncompSize int64
 		return nil, fmt.Errorf("archive: zip member %q method %s: %w", name, zipMethodName(method), ErrUnsupported)
 	}
 	return &zipVerifyReader{
-		rc:       raw,
-		crc:      crc32.NewIEEE(),
-		wantCRC:  wantCRC,
-		wantSize: uncompSize,
-		name:     name,
+		rc:        raw,
+		crc:       crc32.NewIEEE(),
+		wantCRC:   wantCRC,
+		wantSize:  uncompSize,
+		remaining: uncompSize,
+		name:      name,
 	}, nil
 }
 
@@ -394,29 +398,44 @@ func OpenZIPMember(vols []Volume, match func(nonDirIndex int, m Member) bool) (i
 }
 
 type zipVerifyReader struct {
-	rc       io.ReadCloser
-	crc      hash.Hash32
-	read     int64
-	wantCRC  uint32
-	wantSize int64
-	name     string
+	rc        io.ReadCloser
+	crc       hash.Hash32
+	remaining int64
+	wantCRC   uint32
+	wantSize  int64
+	name      string
 }
 
 func (z *zipVerifyReader) Read(p []byte) (int, error) {
-	n, err := z.rc.Read(p)
-	if n > 0 {
-		z.read += int64(n)
-		_, _ = z.crc.Write(p[:n])
+	if z.remaining < 0 {
+		return 0, z.sizeOverrun()
 	}
+	// Read at most one byte beyond the declared length to detect excess
+	// output without returning those bytes to the caller.
+	if int64(len(p)) > z.remaining {
+		p = p[:z.remaining+1]
+	}
+	n, err := z.rc.Read(p)
+	if int64(n) > z.remaining {
+		n = int(z.remaining)
+		z.remaining = -1
+		return n, z.sizeOverrun()
+	}
+	z.remaining -= int64(n)
+	_, _ = z.crc.Write(p[:n])
 	if err == io.EOF {
-		if z.read != z.wantSize {
-			return n, fmt.Errorf("archive: zip member %q unpacked %d bytes, want %d: %w", z.name, z.read, z.wantSize, ErrCorrupt)
+		if z.remaining != 0 {
+			return n, fmt.Errorf("archive: zip member %q unpacked %d bytes, want %d: %w", z.name, z.wantSize-z.remaining, z.wantSize, ErrCorrupt)
 		}
 		if got := z.crc.Sum32(); got != z.wantCRC {
 			return n, fmt.Errorf("archive: zip member %q crc32 %#08x, want %#08x: %w", z.name, got, z.wantCRC, ErrCorrupt)
 		}
 	}
 	return n, err
+}
+
+func (z *zipVerifyReader) sizeOverrun() error {
+	return fmt.Errorf("archive: zip member %q unpacked more than %d bytes: %w", z.name, z.wantSize, ErrCorrupt)
 }
 
 func (z *zipVerifyReader) Close() error {

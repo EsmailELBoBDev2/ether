@@ -654,6 +654,9 @@ func newSeqBufferedReaderAtWindows(ctx context.Context, r io.ReaderAt, size int6
 		ctx = context.Background()
 	}
 	hr, _ := r.(*HTTPReaderAt)
+	if verified, ok := r.(*verifyingHTTPSource); ok {
+		hr = verified.http
+	}
 	return &seqBufferedReaderAt{
 		ctx:    ctx,
 		r:      r,
@@ -721,9 +724,6 @@ func (b *seqBufferedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 					b.startPrefetch()
 				}
 				if result.err != nil {
-					if errors.Is(result.err, io.EOF) && off < b.size {
-						return total, io.ErrUnexpectedEOF
-					}
 					return total, result.err
 				}
 				continue
@@ -748,7 +748,7 @@ func (b *seqBufferedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 		} else {
 			b.buf = b.buf[:fetchLen]
 		}
-		n, err := b.rawReadAt(b.buf, off)
+		n, err := b.readWindow(b.ctx, b.buf, off)
 		if n > 0 {
 			b.buf = b.buf[:n]
 			b.bufOff = off
@@ -760,9 +760,6 @@ func (b *seqBufferedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 			b.bufOff = -1
 		}
 		if err != nil {
-			if errors.Is(err, io.EOF) && off < b.size {
-				return total, io.ErrUnexpectedEOF
-			}
 			return total, err
 		}
 		if sequential {
@@ -798,7 +795,7 @@ func (b *seqBufferedReaderAt) startPrefetch() {
 	}
 	b.prefetch = pending
 	go func() {
-		n, err := b.rawReadAtContext(ctx, pending.buf, pending.off)
+		n, err := b.readWindow(ctx, pending.buf, pending.off)
 		pending.done <- seqReadAheadResult{n: n, err: err}
 	}()
 }
@@ -813,14 +810,22 @@ func (b *seqBufferedReaderAt) stopPrefetch() {
 	b.prefetch = nil
 }
 
+func (b *seqBufferedReaderAt) readWindow(ctx context.Context, p []byte, off int64) (int, error) {
+	n, err := b.rawReadAtContext(ctx, p, off)
+	if errors.Is(err, io.EOF) {
+		if n == len(p) {
+			return n, nil
+		}
+		return n, io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
 func (b *seqBufferedReaderAt) rawReadAt(p []byte, off int64) (int, error) {
 	return b.rawReadAtContext(b.ctx, p, off)
 }
 
 func (b *seqBufferedReaderAt) rawReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
-	if b.hr != nil {
-		return b.hr.readAtCtx(ctx, p, off, true)
-	}
 	if cr, ok := b.r.(core.ConcurrentRangeReaderAt); ok {
 		return cr.ReadAtConcurrentContext(ctx, p, off)
 	}

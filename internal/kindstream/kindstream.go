@@ -254,10 +254,9 @@ func openSource(ctx context.Context, src core.PlayableSource, deps Deps) (ByteSo
 		if err != nil {
 			return nil, err
 		}
-		d := digestsOf(src)
-		keySum := sha256.Sum256(fmt.Appendf(nil, "%q|%q|%q|%q|%d|%t", memberKey, d.sha256, d.sha1, d.crc32, d.size, d.sizeApproximate))
+		keySum := sha256.Sum256([]byte(memberKey))
 		cacheKey := "container-" + hex.EncodeToString(keySum[:12]) + "-" + bs.Name()
-		return applyDigests(ctx, bs, d, src.MaxBytes, cacheKey, deps)
+		return applyDigests(ctx, bs, digestsOf(src), src.MaxBytes, cacheKey, deps)
 	case PatternRelease:
 		return openReleaseSource(ctx, src, deps)
 	default:
@@ -805,25 +804,23 @@ func openRangeSource(ctx context.Context, src core.PlayableSource, deps Deps) (B
 		AllowHost:             deps.AllowHost,
 		Backoff:               deps.Backoff,
 	})
+	digests := digestsOf(src)
 	if err == nil {
-		if derr := digestsOf(src).checkSize(hr.Size()); derr != nil {
-			_ = hr.Close()
-			return nil, derr
-		}
 		resolvedMIME, merr := verifyAndResolveMIME(hr.SniffBytes(), src.MIME, hr.Name())
 		if merr != nil {
 			_ = hr.Close()
 			return nil, merr
 		}
 		hr.mime = resolvedMIME
-		return hr, nil
+		key := downloadCacheKey(src.URL, deps.ItemIndex)
+		return applyDigests(ctx, hr, digests, src.MaxBytes, key, deps)
 	}
 
 	var noRange *noRangeSupportError
 	if errors.As(err, &noRange) {
 		defer noRange.closeBody()
 		// Demote range -> download when within maxBytes (spec §4.3, §5.2).
-		return downloadFromNoRangeResponse(ctx, src.URL, noRange, digestsOf(src), src.MIME, src.MaxBytes, deps)
+		return downloadFromNoRangeResponse(ctx, src.URL, noRange, digests, src.MIME, src.MaxBytes, deps)
 	}
 	return nil, err
 }
@@ -851,7 +848,7 @@ func downloadFromNoRangeResponse(
 		combined = &limitEnforcingReader{r: combined, max: limit}
 	}
 
-	cacheKey := downloadCacheKey(rawURL, deps.ItemIndex)
+	cacheKey := digests.cacheKey(downloadCacheKey(rawURL, deps.ItemIndex))
 	if deps.Cache != nil {
 		expectedSize := int64(-1)
 		if noRange.size > 0 {
@@ -902,7 +899,8 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, deps Deps)
 	}
 	secretKeys := secretHeaderNames(src.Headers)
 
-	cacheKey := downloadCacheKey(targetURL, deps.ItemIndex)
+	digests := digestsOf(src)
+	cacheKey := digests.cacheKey(downloadCacheKey(targetURL, deps.ItemIndex))
 	name := defaultNameFromURL(targetURL)
 
 	fetchStream := func(ctx context.Context) (*http.Response, error) {
@@ -964,7 +962,7 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, deps Deps)
 			if limit > 0 {
 				r = &limitEnforcingReader{r: resp.Body, max: limit}
 			}
-			ref, err := deps.Cache.PutWithExpectedSHA256(ctx, cacheKey, newDigestVerifyReader(r, digestsOf(src)), expectedSize, src.SHA256, src.MIME)
+			ref, err := deps.Cache.PutWithExpectedSHA256(ctx, cacheKey, newDigestVerifyReader(r, digests), expectedSize, digests.sha256, src.MIME)
 			if err != nil {
 				if errors.Is(err, blobcache.ErrTooLarge) {
 					return "", fmt.Errorf("%w: %v", ErrSizeLimitExceeded, err)
@@ -998,7 +996,7 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, deps Deps)
 	} else if resp.ContentLength > 0 {
 		expectedSize = resp.ContentLength
 	}
-	return readIntoMemoryByteSource(resp.Body, limit, expectedSize, digestsOf(src), name, src.MIME)
+	return readIntoMemoryByteSource(resp.Body, limit, expectedSize, digests, name, src.MIME)
 }
 
 // DirectSource represents a validated "direct" core.PlayableSource. Callers that
@@ -1413,14 +1411,12 @@ func openContainerOverVolumes(
 			closeAll()
 			return nil, wrapArchiveUnstreamable(err)
 		}
-		var head [probeHeadBytes]byte
-		headLen := min(selected.Size, int64(probeHeadBytes))
-		var headSlice []byte
-		if headLen > 0 {
-			n, _ := mr.ReadAt(head[:headLen], 0)
-			headSlice = head[:n]
+		head, err := readMemberHead(mr, selected.Size)
+		if err != nil {
+			closeAll()
+			return nil, err
 		}
-		resolvedMIME, merr := verifyAndResolveMIME(headSlice, declaredMIME, selected.Name)
+		resolvedMIME, merr := verifyAndResolveMIME(head, declaredMIME, selected.Name)
 		if merr != nil {
 			closeAll()
 			return nil, merr
@@ -1738,7 +1734,8 @@ func ServeLoopback(src ByteSource) (urlStr string, closeFn func() error, err err
 		})
 		return cerr
 	}
-	return "http://" + ln.Addr().String() + name, closeServer, nil
+	endpoint := url.URL{Scheme: "http", Host: ln.Addr().String(), Path: name}
+	return endpoint.String(), closeServer, nil
 }
 
 // MediaSource adapts a ByteSource into a core.MediaSource so any pipeline

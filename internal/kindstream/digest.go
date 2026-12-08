@@ -116,6 +116,15 @@ func selectedCandidateFile(rel *core.ReleaseHint) (core.ReleaseFile, bool) {
 func (d expectedDigests) hasHash() bool  { return d.sha256 != "" || d.sha1 != "" || d.crc32 != "" }
 func (d expectedDigests) hasCheck() bool { return d.hasHash() || d.size > 0 }
 
+// cacheKey binds a cache hit to the same verification contract as the writer.
+func (d expectedDigests) cacheKey(key string) string {
+	if !d.hasCheck() {
+		return key
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q|%q|%q|%q|%d|%t", key, d.sha256, d.sha1, d.crc32, d.size, d.sizeApproximate))
+	return "verified-" + hex.EncodeToString(sum[:])
+}
+
 func approxSizeTolerance(declared int64) int64 {
 	tol := declared / approxSizeToleranceDiv
 	if tol < approxSizeMinTolerance {
@@ -283,16 +292,14 @@ type DigestReporter interface {
 }
 
 // verifyingByteSource hashes bytes as they are read in order and fails the
-// read that completes the file when the digests disagree. A seek past the
-// hashed frontier makes verification impossible; bytes still serve, but the
-// source never reports verified.
+// read that completes the file when the digests disagree. Reads beyond the
+// hashed frontier leave verification pending until that gap is read.
 type verifyingByteSource struct {
 	ByteSource
 	mu       sync.Mutex
 	w        io.Writer
 	finish   func() error
 	frontier int64
-	broken   bool
 	failed   error
 	verified bool
 }
@@ -314,14 +321,10 @@ func (v *verifyingByteSource) account(p []byte, off int64, n int) error {
 	if v.failed != nil {
 		return v.failed
 	}
-	if v.broken || v.verified || n == 0 {
+	if v.verified || n == 0 || off > v.frontier {
 		return nil
 	}
 	end := off + int64(n)
-	if off > v.frontier {
-		v.broken = true
-		return nil
-	}
 	if end > v.frontier {
 		_, _ = v.w.Write(p[v.frontier-off : n])
 		v.frontier = end
@@ -358,6 +361,32 @@ func (v *verifyingByteSource) ReadAtContext(ctx context.Context, p []byte, off i
 	return n, err
 }
 
+// verifyingHTTPSource keeps range reads concurrent while accounting for
+// their bytes through the verifier.
+type verifyingHTTPSource struct {
+	*verifyingByteSource
+	http *HTTPReaderAt
+}
+
+func (v *verifyingHTTPSource) ReadAtConcurrentContext(ctx context.Context, p []byte, off int64) (int, error) {
+	return v.ReadAtContext(ctx, p, off)
+}
+
+type digestReaderAt struct {
+	io.ReaderAt
+	ctx context.Context
+}
+
+func (r digestReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if cr, ok := r.ReaderAt.(core.ContextReaderAt); ok {
+		return cr.ReadAtContext(r.ctx, p, off)
+	}
+	return r.ReaderAt.ReadAt(p, off)
+}
+
 // applyDigests enforces a source's declared size and digests on an opened
 // ByteSource. When the bytes fit the download limit they are read into the
 // cache (or memory) and verified before anything is served; larger sources
@@ -372,16 +401,19 @@ func applyDigests(ctx context.Context, bs ByteSource, d expectedDigests, maxByte
 	}
 	limit := effectiveDownloadMaxBytes(maxBytes, deps)
 	if limit > 0 && bs.Size() > limit {
-		return newVerifyingByteSource(bs, d), nil
+		verified := newVerifyingByteSource(bs, d)
+		if hr, ok := bs.(*HTTPReaderAt); ok {
+			return &verifyingHTTPSource{verifyingByteSource: verified, http: hr}, nil
+		}
+		return verified, nil
 	}
 	name, mime := bs.Name(), bs.MIME()
-	sr := io.NewSectionReader(bs, 0, bs.Size())
+	size := bs.Size()
 	if deps.Cache != nil {
+		cacheKey = d.cacheKey(cacheKey)
 		ref, err := deps.Cache.SingleFlightPut(ctx, cacheKey, func(ctx context.Context) (blobcache.Ref, error) {
-			if _, err := sr.Seek(0, io.SeekStart); err != nil {
-				return "", err
-			}
-			ref, err := deps.Cache.PutWithExpectedSHA256(ctx, cacheKey, newDigestVerifyReader(sr, d), bs.Size(), d.sha256, mime)
+			sr := io.NewSectionReader(digestReaderAt{bs, ctx}, 0, size)
+			ref, err := deps.Cache.PutWithExpectedSHA256(ctx, cacheKey, newDigestVerifyReader(sr, d), size, d.sha256, mime)
 			if err != nil {
 				if errors.Is(err, blobcache.ErrTooLarge) {
 					return "", fmt.Errorf("%w: %v", ErrSizeLimitExceeded, err)
@@ -401,10 +433,14 @@ func applyDigests(ctx context.Context, bs ByteSource, d expectedDigests, maxByte
 		}
 		return &renamedByteSource{ByteSource: cached, name: name, mime: mime}, nil
 	}
+	sr := io.NewSectionReader(digestReaderAt{bs, ctx}, 0, size)
 	data, err := io.ReadAll(sr)
 	_ = bs.Close()
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(data)) != size {
+		return nil, io.ErrUnexpectedEOF
 	}
 	if err := d.verifyBytes(data); err != nil {
 		return nil, err

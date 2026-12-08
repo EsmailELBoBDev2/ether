@@ -273,7 +273,7 @@ func (b *builder) inspectPostedBluRay(ctx context.Context, folder *discFolder) i
 		movieRead = movieReader.ReadAt
 	}
 	detect := func(ig bool) iso.Menus {
-		return iso.DetectBluRayMenusWithNavigation(indexReader.ReadAt, movieRead, ig)
+		return iso.DetectBluRayMenusWithNavigation(ctx, indexReader.ReadAt, movieRead, ig)
 	}
 	menus := detect(false)
 	if menus.TopMenu == discapi.BDJ && menus.FirstPlay == discapi.BDJ {

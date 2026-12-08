@@ -128,16 +128,10 @@ func openContainer(ctx context.Context, c core.ContainerRef, declaredMIME string
 			closeAll()
 			return nil, wrapArchiveUnstreamable(err)
 		}
-		headLen := min(selected.Size, int64(probeHeadBytes))
-		var head []byte
-		if headLen > 0 {
-			head = make([]byte, headLen)
-			n, rerr := mr.ReadAt(head, 0)
-			if rerr != nil && !errors.Is(rerr, io.EOF) {
-				closeAll()
-				return nil, fmt.Errorf("kindstream: read member head: %w", rerr)
-			}
-			head = head[:n]
+		head, err := readMemberHead(mr, selected.Size)
+		if err != nil {
+			closeAll()
+			return nil, err
 		}
 		resolvedMIME, err := verifyAndResolveMIME(head, declaredMIME, selected.Name)
 		if err != nil {
@@ -304,7 +298,7 @@ func extractFromOpenVolumes(
 
 	matchFn := makeMemberMatchFn(wantMember, selected.Name, nonDirIdx)
 	h := sha256.Sum256([]byte(fmt.Sprintf("%s|member=%s|idx=%d|item=%d", cacheSeed, normalizeArchivePath(selected.Name), nonDirIdx, deps.ItemIndex)))
-	extractKey := "extract-" + hex.EncodeToString(h[:12]) + "-" + memberDisplayName(selected.Name)
+	extractKey := digests.cacheKey("extract-" + hex.EncodeToString(h[:12]) + "-" + memberDisplayName(selected.Name))
 
 	ref, err := deps.Cache.SingleFlightPut(ctx, extractKey, func(ctx context.Context) (blobcache.Ref, error) {
 		bufVols := make([]archive.Volume, len(vols))
@@ -337,6 +331,21 @@ func extractFromOpenVolumes(
 		return nil, err
 	}
 	return finalizeExtractedMember(ref, selected.Name, declaredMIME, deps)
+}
+
+func readMemberHead(r io.ReaderAt, size int64) ([]byte, error) {
+	if size <= 0 {
+		return nil, nil
+	}
+	head := make([]byte, min(size, probeHeadBytes))
+	n, err := r.ReadAt(head, 0)
+	if err != nil && (!errors.Is(err, io.EOF) || n != len(head)) {
+		return nil, fmt.Errorf("kindstream: read member head: %w", err)
+	}
+	if n != len(head) {
+		return nil, fmt.Errorf("kindstream: read member head: %w", io.ErrUnexpectedEOF)
+	}
+	return head, nil
 }
 
 func finalizeExtractedMember(ref blobcache.Ref, memberName, declaredMIME string, deps Deps) (ByteSource, error) {

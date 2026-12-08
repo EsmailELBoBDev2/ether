@@ -78,7 +78,7 @@ func Analyze(ctx context.Context, r io.ReaderAt, size int64, progress func(done,
 	}
 	var ig bool
 	mf := resolveMainFeature(ctx, rs, entries, progress, &ig)
-	out.Menus = detectMenus(rs, out.Files, ig)
+	out.Menus = detectMenus(ctx, rs, out.Files, ig)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

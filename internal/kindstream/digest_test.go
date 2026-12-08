@@ -116,6 +116,9 @@ func TestReleaseSourceStreamingDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer bs.Close()
+	if _, err := bs.ReadAt(make([]byte, 1), bs.Size()-1); err != nil {
+		t.Fatalf("tail read before sequential verification: %v", err)
+	}
 	if _, err := io.ReadAll(io.NewSectionReader(bs, 0, bs.Size())); !errors.Is(err, ErrDigestMismatch) {
 		t.Fatalf("streaming mismatch err = %v, want ErrDigestMismatch", err)
 	}

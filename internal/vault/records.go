@@ -171,8 +171,8 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			return "", e
 		}
 		r.NZB = d
+		size = d.TotalBytes()
 		for _, f := range d.Files {
-			size += f.Bytes()
 			segments += len(f.Segments)
 		}
 		if r.Name == "" {
@@ -278,7 +278,11 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			written = true
 			writtenLoc = l
 			now := v.Now().Unix()
-			_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,owner_match) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders,dead=0,last_used=CASE WHEN vault_releases.dead<>0 THEN excluded.last_used ELSE vault_releases.last_used END,owner_match=CASE WHEN excluded.owner_match=1 THEN 1 ELSE vault_releases.owner_match END`, k, r.Name, r.Kind, titleKey, p.Release.TitleIDs.TMDB, year, season, episode, size, segments, l.pack, l.off, l.length, l.crc, v.node(), source, now, now, flag(p.Private || p.Release.Private), p.ProfileFP, string(metadata), flag(p.OwnerMatch))
+			_, e = tx.ExecContext(ctx, `INSERT INTO vault_releases(key,name,kind,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,private,profile_fp,info,owner_match) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+				ON CONFLICT(key) DO UPDATE SET pack=excluded.pack,off=excluded.off,len=excluded.len,crc=excluded.crc,holders=excluded.holders,
+					size=CASE WHEN excluded.size>0 THEN excluded.size ELSE vault_releases.size END,
+					last_used=CASE WHEN vault_releases.dead<>0 THEN excluded.last_used ELSE vault_releases.last_used END,
+					owner_match=CASE WHEN excluded.owner_match=1 THEN 1 ELSE vault_releases.owner_match END`, k, r.Name, r.Kind, titleKey, p.Release.TitleIDs.TMDB, year, season, episode, size, segments, l.pack, l.off, l.length, l.crc, v.node(), source, now, now, flag(p.Private || p.Release.Private), p.ProfileFP, string(metadata), flag(p.OwnerMatch))
 			if e != nil {
 				return e
 			}
@@ -292,13 +296,20 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 				}
 			}
 		}
-		_, e = tx.ExecContext(ctx, `UPDATE vault_releases SET private=CASE WHEN ?=1 THEN 1 ELSE private END,profile_fp=CASE WHEN ?<>'' THEN ? ELSE profile_fp END,tmdb=CASE WHEN tmdb=0 THEN ? ELSE tmdb END WHERE key=?`, flag(p.Private || p.Release.Private), p.ProfileFP, p.ProfileFP, p.Release.TitleIDs.TMDB, k)
+		_, e = tx.ExecContext(ctx, `UPDATE vault_releases
+			SET private=CASE WHEN ?=1 THEN 1 ELSE private END,
+				profile_fp=CASE WHEN ?<>'' THEN ? ELSE profile_fp END,
+				tmdb=CASE WHEN tmdb=0 THEN ? ELSE tmdb END,
+				health=CASE WHEN dead<>0 OR health=? THEN 0 ELSE health END,
+				health_at=CASE WHEN dead<>0 OR health=? THEN 0 ELSE health_at END,
+				dead=0
+			WHERE key=?`, flag(p.Private || p.Release.Private), p.ProfileFP, p.ProfileFP, p.Release.TitleIDs.TMDB, HealthDead, HealthDead, k)
 		if e != nil {
 			return e
 		}
 		if p.OwnerMatch {
 			now := v.Now().Unix()
-			_, e = tx.ExecContext(ctx, `UPDATE vault_releases SET owner_match=1,tmdb=?,title_key=?,year=?,season=?,episode=?,name=CASE WHEN ?<>'' THEN ? ELSE name END,info=?,last_used=?,dead=0,health=CASE WHEN health=2 THEN 0 ELSE health END WHERE key=?`,
+			_, e = tx.ExecContext(ctx, `UPDATE vault_releases SET owner_match=1,tmdb=?,title_key=?,year=?,season=?,episode=?,name=CASE WHEN ?<>'' THEN ? ELSE name END,info=?,last_used=? WHERE key=?`,
 				p.Release.TitleIDs.TMDB, titleKey, year, season, episode, p.Release.Name, p.Release.Name, string(metadata), now, k)
 			if e != nil {
 				return e
@@ -325,11 +336,13 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 			}
 		}
 		if write {
+			if enforceCap {
+				if err := v.evict(ctx, tx, k); err != nil {
+					return err
+				}
+			}
 			if v.Events != nil && v.capBytes.Load() > 0 {
 				_ = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(len),0), count(*) FROM vault_releases WHERE dead=0`).Scan(&quotaUsed, &quotaCount)
-			}
-			if enforceCap {
-				return v.evict(ctx, tx, k)
 			}
 		}
 		return nil

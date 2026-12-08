@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -95,9 +96,14 @@ type Segment struct {
 func (f *File) Bytes() int64 {
 	var n int64
 	for _, s := range f.Segments {
-		n += s.Bytes
+		n = addListedBytes(n, s.Bytes)
 	}
 	return n
+}
+
+func addListedBytes(total, size int64) int64 {
+	size = max(0, size)
+	return total + min(size, math.MaxInt64-total)
 }
 
 // OriginalName returns the original subject-derived file name before any
@@ -157,11 +163,7 @@ func (f *File) EstimatedDecodedBytes() int64 {
 	if n <= 0 {
 		return 0
 	}
-	est := n - (n*31)/1031
-	if est < 1 {
-		return 1
-	}
-	return est
+	return n - (n/1031)*31 - (n%1031)*31/1031
 }
 
 // SegmentCount is the number of part slots the file has: the highest
@@ -218,7 +220,7 @@ func (n *NZB) MetaValue(typ string) string {
 func (n *NZB) TotalBytes() int64 {
 	var t int64
 	for _, f := range n.Files {
-		t += f.Bytes()
+		t = addListedBytes(t, f.Bytes())
 	}
 	return t
 }
@@ -336,9 +338,8 @@ func buildFile(xf xmlFile) *File {
 			continue
 		}
 		b, _ := strconv.ParseInt(strings.TrimSpace(xs.Bytes), 10, 64)
-		if b < 0 {
-			b = 0
-		}
+		// A valid file's maximum number of segments must fit in int64.
+		b = min(max(b, 0), math.MaxInt64/maxSegmentNumber)
 		segs = append(segs, Segment{Number: num, Bytes: b, MessageID: id})
 	}
 	if len(segs) == 0 {

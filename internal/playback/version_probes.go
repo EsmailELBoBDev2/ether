@@ -152,6 +152,29 @@ func (m *Manager) preloadReleaseProbes() {
 	m.releaseProbeMu.Unlock()
 }
 
+
+// mergeKnownTrailerFacts preserves deferred trailer facts (chapters and
+// per-track bitrates) already stored for the same content key so an async
+// pre-trailer resume save cannot clobber a completed trailer fill.
+func mergeKnownTrailerFacts(dst *core.MediaInfo, prev core.MediaInfo) {
+	if prev.Size != dst.Size || prev.Duration != dst.Duration {
+		return
+	}
+	if prev.ChaptersProbed && !dst.ChaptersProbed {
+		dst.Chapters = append([]core.Chapter(nil), prev.Chapters...)
+		dst.ChaptersProbed = true
+	}
+	for i := range dst.Streams {
+		if dst.Streams[i].BitrateKbps == 0 && i < len(prev.Streams) &&
+			prev.Streams[i].Index == dst.Streams[i].Index &&
+			prev.Streams[i].Type == dst.Streams[i].Type &&
+			prev.Streams[i].Codec == dst.Streams[i].Codec &&
+			prev.Streams[i].BitrateKbps > 0 {
+			dst.Streams[i].BitrateKbps = prev.Streams[i].BitrateKbps
+		}
+	}
+}
+
 // noteReleaseProbeMemory updates the in-memory content-ID probe cache without
 // performing any disk or database I/O (safe on the play path).
 func (m *Manager) noteReleaseProbeMemory(rel core.Release, rawPayload []byte, info core.MediaInfo) (core.MediaInfo, []string, bool) {
@@ -169,6 +192,11 @@ func (m *Manager) noteReleaseProbeMemory(rel core.Release, rawPayload []byte, in
 	}
 	if m.releaseProbeKeys == nil {
 		m.releaseProbeKeys = make(map[string]string)
+	}
+	for _, k := range keys {
+		if prev, exists := m.releaseProbes[k]; exists {
+			mergeKnownTrailerFacts(&facts, prev)
+		}
 	}
 	for _, k := range keys {
 		if _, exists := m.releaseProbes[k]; !exists && len(m.releaseProbes) >= maxReleaseProbeCache {
@@ -343,7 +371,10 @@ func (m *Manager) noteItemProbeMemory(key core.RatingKey, info core.MediaInfo) (
 	if m.releaseProbes == nil {
 		m.releaseProbes = make(map[string]core.MediaInfo)
 	}
-	if _, exists := m.releaseProbes[ck]; exists || len(m.releaseProbes) < maxReleaseProbeCache {
+	if prev, exists := m.releaseProbes[ck]; exists {
+		mergeKnownTrailerFacts(&facts, prev)
+		m.releaseProbes[ck] = core.CloneMediaInfo(facts)
+	} else if len(m.releaseProbes) < maxReleaseProbeCache {
 		m.releaseProbes[ck] = core.CloneMediaInfo(facts)
 	} else {
 		m.releaseProbesLoaded = false

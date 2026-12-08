@@ -146,3 +146,40 @@ func TestProbedDurationSizesSourceReadAhead(t *testing.T) {
 		t.Fatalf("source read-ahead duration = %v, want the probed minute", got)
 	}
 }
+
+func TestNativeTrailerPersistsBitratesWithoutChapters(t *testing.T) {
+	filled := make(chan struct{})
+	h := newHarness(t, []*fakeRelease{mkv("rel", 10000, time.Minute)}, []string{"rel"}, withNativeProbe(
+		func(_ context.Context, src core.MediaSource) (*core.MediaInfo, error) {
+			info := nativeInfo(src)
+			info.ChaptersProbed = true // already known to have no chapters
+			return info, nil
+		},
+		func(_ context.Context, _ core.MediaSource, info *core.MediaInfo) bool {
+			defer close(filled)
+			info.Streams[0].BitrateKbps = 18500
+			info.Streams[1].BitrateKbps = 640
+			return true
+		}))
+	ps := h.prepare(owner, movieKey, "trailer-bitrates")
+	select {
+	case <-filled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("trailer fill never ran")
+	}
+	keys := releaseProbeContentKeys(ps.Resolution.Release, ps.Resolution.NZB, h.m.deps.ContentIDOf)
+	if len(keys) == 0 {
+		t.Fatal("expected release probe content key")
+	}
+	var cached core.MediaInfo
+	var ok bool
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		cached, ok = h.m.CachedProbeByKeys(keys)
+		if ok && len(cached.Streams) >= 2 && cached.Streams[0].BitrateKbps == 18500 {
+			break
+		}
+	}
+	if !ok || len(cached.Streams) < 2 || cached.Streams[0].BitrateKbps != 18500 || cached.Streams[1].BitrateKbps != 640 {
+		t.Fatalf("persisted probe = %+v (ok=%v), want filled stream bitrates", cached, ok)
+	}
+}

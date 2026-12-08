@@ -1913,9 +1913,14 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 		info, err := transcode.ProbeHeader(core.WithReadOrigin(probeCtx, "playback.probe", "container headers"), src, src.Size(), transcode.DefaultHeaderProbeBudget)
 		cancel()
 		m.log.DebugContext(ctx, "playback header probe", "release", g.releaseID(), "took", time.Since(started), "ok", err == nil)
-		if (err == nil && (addon || info != nil && info.Duration > 0)) ||
-			permanentSourceFailure(err) || errors.Is(err, core.ErrSourceUnavailable) {
-			return applyAuthoredDuration(info), "native", err
+		if err == nil && (addon || info != nil && info.Duration > 0) {
+			if m.opts.VerifyNativeProbe && g.res != nil && info != nil {
+				m.startProbeVerify(g.sess.sources, g.res, *info)
+			}
+			return applyAuthoredDuration(info), "native", nil
+		}
+		if ctx.Err() != nil || permanentSourceFailure(err) || errors.Is(err, core.ErrSourceUnavailable) {
+			return nil, "native", err
 		}
 	}
 	if m.deps.NativeProbe != nil {
@@ -1978,16 +1983,18 @@ func (m *Manager) startTrailerFill(g *generation) {
 			g.info.Chapters = slices.Clone(info.Chapters)
 			g.info.ChaptersProbed = true
 		}
+		bitrateRead := false
 		streams := slices.Clone(g.info.Streams)
 		for i := range streams {
-			if streams[i].BitrateKbps == 0 && i < len(info.Streams) && info.Streams[i].Index == streams[i].Index {
+			if streams[i].BitrateKbps == 0 && i < len(info.Streams) && info.Streams[i].Index == streams[i].Index && info.Streams[i].BitrateKbps > 0 {
 				streams[i].BitrateKbps = info.Streams[i].BitrateKbps
+				bitrateRead = true
 			}
 		}
 		g.info.Streams = streams
 		updated := core.CloneMediaInfo(g.info)
 		g.mu.Unlock()
-		if (chapterRead || len(updated.Chapters) > 0) && g.res != nil {
+		if (chapterRead || bitrateRead || len(updated.Chapters) > 0) && g.res != nil {
 			m.persistReleaseProbe(ctx, g.res.Release, g.res.NZB, updated)
 			if g.res.Title.IsPluginKey() {
 				m.persistItemProbe(ctx, g.res.Title, updated)

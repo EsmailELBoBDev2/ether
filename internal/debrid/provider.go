@@ -518,7 +518,7 @@ func logProviderHTTPError(ctx context.Context, key string, status int, body []by
 // never include the request URL: several providers take the key as a
 // query parameter.
 func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth func(*http.Request)) (status int, _ []byte, callErr error) {
-	if d, ok := ctx.Value(diagnosticKey{}).(providerDiagnostic); ok && d.log.Enabled(ctx, slog.LevelDebug) {
+	if d, ok := ctx.Value(diagnosticKey{}).(providerDiagnostic); ok && d.log != nil && d.log.Enabled(ctx, slog.LevelDebug) {
 		start := time.Now()
 		// Log only the endpoint class, which excludes provider URL and credentials.
 		defer func() {
@@ -700,6 +700,9 @@ const listTTL = time.Minute
 
 // known returns a fresh local listing without waiting behind an account refresh.
 func (c *listCache) known(now time.Time, hash string) string {
+	if hash == "" {
+		return ""
+	}
 	if !c.mu.TryLock() {
 		return ""
 	}
@@ -712,9 +715,12 @@ func (c *listCache) known(now time.Time, hash string) string {
 
 // listFlight publishes one shared refresh without holding mu during I/O.
 type listFlight struct {
-	done  chan struct{}
-	err   error
-	items map[string]string
+	done       chan struct{}
+	background bool
+	err        error
+	items      map[string]string
+	added      map[string]string
+	removed    map[string]struct{}
 }
 
 // shared starts a bounded refresh or joins the one already running. Detached
@@ -724,7 +730,7 @@ func (c *listCache) shared(ctx context.Context, now time.Time, load func(context
 	if c.flight != nil {
 		return c.flight
 	}
-	f := &listFlight{done: make(chan struct{})}
+	f := &listFlight{done: make(chan struct{}), background: lowPriority(ctx)}
 	c.flight = f
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), providerOpTimeout)
 	go func() {
@@ -733,12 +739,33 @@ func (c *listCache) shared(ctx context.Context, now time.Time, load func(context
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if err == nil {
+			if m == nil {
+				m = map[string]string{}
+			}
+			for h, id := range m {
+				if _, gone := f.removed[id]; gone {
+					delete(m, h)
+				}
+			}
+			for h, id := range f.added {
+				m[h] = id
+			}
 			c.byHash, c.at = m, now
-		}
-		var limited *rateLimitError
-		if errors.As(err, &limited) {
-			if next := now.Add(limited.retryAfter); next.After(c.nextBackground) {
-				c.nextBackground = next
+		} else {
+			var limited *rateLimitError
+			var wait time.Duration
+			switch {
+			case errors.As(err, &limited):
+				wait = max(limited.retryAfter, listTTL)
+			case errors.Is(err, ErrRateLimited), errors.Is(err, core.ErrDebridThrottled):
+				wait = listTTL
+			case errors.Is(err, ErrAuth):
+				wait = authBackoff
+			}
+			if wait > 0 {
+				if next := now.Add(wait); next.After(c.nextBackground) {
+					c.nextBackground = next
+				}
 			}
 		}
 		f.items, f.err = m, err
@@ -749,16 +776,20 @@ func (c *listCache) shared(ctx context.Context, now time.Time, load func(context
 }
 
 // background returns only fresh local state; a cold snapshot is fetched once
-// alongside the caller. Holding mu never entails waiting on network I/O.
+// alongside the caller at low priority. Holding mu never entails waiting on network I/O.
 func (c *listCache) background(ctx context.Context, now time.Time, hash string, load func(context.Context) (map[string]string, error)) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.byHash != nil && now.Sub(c.at) <= listTTL {
+		if hash == "" {
+			return ""
+		}
 		return c.byHash[strings.ToLower(hash)]
 	}
 	if c.flight == nil && !now.Before(c.nextBackground) {
 		c.nextBackground = now.Add(listTTL)
-		c.shared(ctx, now, load)
+		warmCtx, _ := core.WithSpeculative(ctx)
+		c.shared(warmCtx, now, load)
 	}
 	return ""
 }
@@ -766,6 +797,9 @@ func (c *listCache) background(ctx context.Context, now time.Time, hash string, 
 // reuse waits only for an already-running refresh, and returns a positive
 // fresh hint. A negative snapshot never substitutes for duplicate recovery.
 func (c *listCache) reuse(ctx context.Context, now time.Time, hash string) (string, error) {
+	if hash == "" {
+		return "", nil
+	}
 	c.mu.Lock()
 	f := c.flight
 	c.mu.Unlock()
@@ -785,42 +819,80 @@ func (c *listCache) reuse(ctx context.Context, now time.Time, hash string) (stri
 }
 
 func (c *listCache) find(ctx context.Context, now time.Time, hash string, load func(context.Context) (map[string]string, error)) (string, error) {
-	c.mu.Lock()
-	if c.byHash != nil && now.Sub(c.at) <= listTTL {
-		id := c.byHash[strings.ToLower(hash)]
+	if hash == "" {
+		return "", nil
+	}
+	key := strings.ToLower(hash)
+	for attempt := 0; attempt < 2; attempt++ {
+		c.mu.Lock()
+		if c.byHash != nil && now.Sub(c.at) <= listTTL {
+			id := c.byHash[key]
+			c.mu.Unlock()
+			return id, nil
+		}
+		f := c.shared(ctx, now, load)
+		c.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-f.done:
+		}
+		if f.err != nil {
+			// A foreground lookup that joined a low-priority background warm
+			// retries once at its own priority when that warm yields or fails.
+			if attempt == 0 && f.background && !lowPriority(ctx) {
+				continue
+			}
+			return "", f.err
+		}
+		c.mu.Lock()
+		id := f.items[key]
 		c.mu.Unlock()
 		return id, nil
 	}
-	f := c.shared(ctx, now, load)
-	c.mu.Unlock()
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case <-f.done:
-	}
-	if f.err != nil {
-		return "", f.err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return f.items[strings.ToLower(hash)], nil
+	return "", nil
 }
 
 // remember records an id the provider just returned.
 func (c *listCache) remember(hash, id string) {
+	if hash == "" || id == "" {
+		return
+	}
+	key := strings.ToLower(hash)
 	c.mu.Lock()
 	if c.byHash != nil {
-		c.byHash[strings.ToLower(hash)] = id
+		c.byHash[key] = id
+	}
+	if c.flight != nil {
+		if c.flight.added == nil {
+			c.flight.added = map[string]string{}
+		}
+		c.flight.added[key] = id
+		delete(c.flight.removed, id)
 	}
 	c.mu.Unlock()
 }
 
 // forget drops a removed torrent.
 func (c *listCache) forget(id string) {
+	if id == "" {
+		return
+	}
 	c.mu.Lock()
 	for h, v := range c.byHash {
 		if v == id {
 			delete(c.byHash, h)
+		}
+	}
+	if c.flight != nil {
+		if c.flight.removed == nil {
+			c.flight.removed = map[string]struct{}{}
+		}
+		c.flight.removed[id] = struct{}{}
+		for h, v := range c.flight.added {
+			if v == id {
+				delete(c.flight.added, h)
+			}
 		}
 	}
 	c.mu.Unlock()

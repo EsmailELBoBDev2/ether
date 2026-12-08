@@ -640,6 +640,9 @@ func probeMKVTrailer(ctx context.Context, src io.ReaderAt, size int64, m *core.M
 		changed = m.ChaptersProbed
 	}
 	if tracks == nil {
+		tracks = element(mkvTracks)
+	}
+	if tracks == nil {
 		return changed
 	}
 	parsed, err := mkvTracksOf(tracks)

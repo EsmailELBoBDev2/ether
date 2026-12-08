@@ -11,6 +11,9 @@ import (
 
 // The normal per-ID readiness request validates both local hints and fresh inventory.
 func (p *debridLink) findKnown(hash string) string {
+	if hash == "" {
+		return ""
+	}
 	p.knownMu.Lock()
 	id := p.known[strings.ToLower(hash)]
 	p.knownMu.Unlock()
@@ -21,6 +24,9 @@ func (p *debridLink) findKnown(hash string) string {
 }
 
 func (p *debridLink) rememberKnown(hash, id string) {
+	if hash == "" || id == "" {
+		return
+	}
 	p.knownMu.Lock()
 	defer p.knownMu.Unlock()
 	if p.known == nil {

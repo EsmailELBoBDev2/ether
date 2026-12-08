@@ -9,6 +9,9 @@ import (
 
 // The normal per-ID readiness request validates both local hints and fresh inventory.
 func (p *torBox) findKnown(hash string) string {
+	if hash == "" {
+		return ""
+	}
 	p.knownMu.Lock()
 	id := p.known[strings.ToLower(hash)]
 	p.knownMu.Unlock()
@@ -19,8 +22,10 @@ func (p *torBox) findKnown(hash string) string {
 }
 
 func (p *torBox) rememberKnown(hash, id string) {
+	if hash == "" || id == "" {
+		return
+	}
 	p.knownMu.Lock()
-	defer p.knownMu.Unlock()
 	if p.known == nil {
 		p.known = make(map[string]string)
 	}
@@ -32,6 +37,8 @@ func (p *torBox) rememberKnown(hash, id string) {
 		}
 	}
 	p.known[hash] = id
+	p.knownMu.Unlock()
+	p.list.remember(hash, id)
 }
 
 func (p *torBox) forgetKnown(id string) {

@@ -445,7 +445,7 @@ func (p *torBox) torrent(ctx context.Context, id string) (*tbTorrent, error) {
 		return nil, err
 	}
 	var t tbTorrent
-	if err := json.Unmarshal(data, &t); err != nil || t.ID.String() == "" {
+	if err := json.Unmarshal(data, &t); err != nil || tbID(t.ID) == "" {
 		return nil, fmt.Errorf("torbox: torrent %s not listed: %w", id, ErrGone)
 	}
 	return &t, nil
@@ -597,10 +597,14 @@ func (p *torBox) requestDL(ctx context.Context, torrentID, fileID string, size i
 	q := url.Values{"token": {p.key}, "torrent_id": {torrentID}, "file_id": {fileID}, "zip_link": {"false"}}
 	data, err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/torrents/requestdl", query: q})
 	if err != nil {
+		if errors.Is(err, ErrGone) {
+			p.forgetKnown(torrentID)
+		}
 		return DirectLink{}, err
 	}
 	var link string
 	if err := json.Unmarshal(data, &link); err != nil || link == "" {
+		p.forgetKnown(torrentID)
 		return DirectLink{}, fmt.Errorf("torbox: requestdl returned no link: %w", ErrGone)
 	}
 	return DirectLink{URL: link, Size: size, Expires: p.opts.Now().Add(torBoxLinkTTL)}, nil

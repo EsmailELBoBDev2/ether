@@ -1478,13 +1478,13 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		}
 		if !errors.Is(fl.err, errRunCancelled) {
 			var pause *mediaPauseError
-			if mode != fetchUrgent || !callerUrgent(ctx) || !errors.As(fl.err, &pause) {
+			if (mode != fetchUrgent && mode != fetchMetadata) || !callerUrgent(ctx) || !errors.As(fl.err, &pause) {
 				return nil, fl.err
 			}
-			// A demand reader can join a speculative flight that fails on a
-			// pause. Wait after the flight retires so it releases its slots
-			// and each reader can use its own deadline. Longer pauses still
-			// reach source failover promptly.
+			// A demand reader (playhead or foreground probe) can join a flight
+			// that fails on a short pause. Wait after the flight retires so it
+			// releases its slots and each reader can use its own deadline.
+			// Longer pauses still reach source failover promptly.
 			wait := max(0, pause.until.Sub(f.e.now()))
 			if wait > maxDemandMediaPause || wait >= time.Until(deadline) {
 				return nil, fl.err
@@ -1492,6 +1492,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 			if err := sleep(ctx, wait); err != nil {
 				return nil, err
 			}
+			attempt++
 			continue
 		}
 		attempt++
@@ -2399,7 +2400,8 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 							f.e.svc.analysisTotals.errors.Add(1)
 						}
 					}
-					if attempt == 0 && urgent && ra > 0 && ra <= maxDemandMediaPause {
+					demand := urgent || (mode == fetchMetadata && gateUrgent(ctx))
+					if attempt == 0 && demand && ra > 0 && ra <= maxDemandMediaPause {
 						f.pauseMedia(payload.Provider, u, resp.StatusCode, ra)
 						jitter := time.Duration(uint64(start)%250) * time.Millisecond
 						if err := sleep(ctx, ra+jitter); err != nil {
@@ -2416,7 +2418,8 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				if resp.Request != nil && urlHost(resp.Request.URL.String()) != urlHost(u) {
 					f.e.pauseMedia(payload.Provider, resp.Request.URL.String(), resp.StatusCode, ra)
 				}
-				if resp.StatusCode == http.StatusTooManyRequests && attempt == 0 && urgent && !payload.IsDirect() && f.e != nil && f.e.svc != nil && len(f.e.svc.active()) > 1 {
+				demand := urgent || (mode == fetchMetadata && gateUrgent(ctx))
+				if resp.StatusCode == http.StatusTooManyRequests && attempt == 0 && demand && !payload.IsDirect() && f.e != nil && f.e.svc != nil && len(f.e.svc.active()) > 1 {
 					if _, _, rerr := f.link(ctx, true, gen); rerr == nil {
 						if np, _ := f.payload(); np.Provider != "" && np.Provider != payload.Provider {
 							continue

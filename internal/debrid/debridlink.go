@@ -233,7 +233,7 @@ func (p *debridLink) loadList(ctx context.Context) (map[string]string, error) {
 	}
 	m := map[string]string{}
 	for _, it := range items {
-		if it.ID != "" && dlComplete(&it) {
+		if it.ID != "" && it.HashString != "" && dlComplete(&it) {
 			m[strings.ToLower(it.HashString)] = it.ID
 		}
 	}
@@ -393,6 +393,10 @@ func (p *debridLink) link(ctx context.Context, h Handle) (DirectLink, error) {
 	}
 	t, err := p.torrent(ctx, h.TorrentID)
 	if err != nil {
+		if errors.Is(err, ErrGone) {
+			p.list.forget(h.TorrentID)
+			p.forgetKnown(h.TorrentID)
+		}
 		return DirectLink{}, err
 	}
 	f := dlFileByID(t, h.FileID)

@@ -420,6 +420,9 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 	for polls := 0; !ready && polls < p.opts.ReadyPolls; polls++ {
 		st, err := p.status(ctx, id)
 		if err != nil {
+			if errors.Is(err, ErrGone) {
+				p.list.forget(id)
+			}
 			return nil, err
 		}
 		if st.StatusCode == adStatusReady {
@@ -428,6 +431,7 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 		}
 		if st.StatusCode > adStatusReady { // 5+ are errors
 			logProviderResponse(ctx, p.key, http.StatusOK, strconv.Itoa(st.StatusCode), "magnet failed")
+			p.list.forget(id)
 			cleanup()
 			var verdict error
 			switch st.StatusCode {
@@ -455,6 +459,9 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 	}
 	files, err := p.files(ctx, id)
 	if err != nil {
+		if errors.Is(err, ErrGone) {
+			p.list.forget(id)
+		}
 		return nil, err
 	}
 	chosen, err := req.Choose(files)
@@ -478,6 +485,9 @@ func (p *allDebrid) link(ctx context.Context, h Handle) (DirectLink, error) {
 		}
 		files, err := p.files(ctx, h.TorrentID)
 		if err != nil {
+			if errors.Is(err, ErrGone) {
+				p.list.forget(h.TorrentID)
+			}
 			return DirectLink{}, err
 		}
 		f, err := sameFile(Payload{Path: h.Path, Size: h.Size})(files)
